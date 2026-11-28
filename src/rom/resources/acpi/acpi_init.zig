@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! acpi.resource's ROM tag, and the init routine it names: the namespace
-//! made and the firmware's tables of bytecode loaded into it, once, at
-//! cold start.
+//! made with the names it starts with, and the firmware's tables found -
+//! loaded only when StartAcpi is called, since their code reaches the
+//! machine as it loads.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -13,15 +14,15 @@ const ExecBase = sdk.interface.exec.ExecBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 const ExpansionBase = sdk.interface.expansion.ExpansionBase;
 const acpi_lvo = @import("acpi_lvo.zig");
-const AcpiBase = @import("acpi_base.zig").AcpiBase;
+const acpi_base = @import("acpi_base.zig");
+const AcpiBase = acpi_base.AcpiBase;
 const machine = @import("machine/_machine.zig");
 const namespace = @import("namespace/_namespace.zig");
-const tables = @import("tables/_tables.zig");
 
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = acpi.ACPINAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 2;
+pub const RESOURCE_REVISION = 3;
 const BUILD_DATE = "28.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
@@ -57,20 +58,19 @@ fn boardFacts(sys: *ExecBase, ab: *AcpiBase) ?hardware_acpi.Root {
     return hardware_acpi.rootAt(ub.GetTagData(st.PART_Address, 0, part.tags));
 }
 
-/// ResInit: the namespace with the names it starts with, and the
-/// firmware's tables loaded into it - the DSDT, then each SSDT and PSDT
-/// in the root's order. A board without the firmware's tables has the
-/// starting names alone; a machine without memory for even those has no
-/// namespace, and every call answers null. What loading found is said in
-/// the log: a line for the whole, and one for each name defined again,
-/// each scope that is not there, and each term the interpreter cannot
-/// read.
+/// ResInit: the namespace with the names it starts with, the firmware's
+/// root and PCI's configuration space as the board's parts name them,
+/// and the RAM exec hands out, which a region's access never reaches.
+/// Nothing of the machine is touched: the tables are loaded by
+/// StartAcpi. A board without the firmware's tables has the starting
+/// names alone; a machine without memory for even those has no
+/// namespace, and every call answers null.
 ///
 /// CONTEXT:
 /// - Waits: for memory. - Interrupts: no; it runs on the exec task at
 ///   cold start.
-/// - Locks: none needed: nothing has the resource yet. - Process: a Task
-///   will do.
+/// - Locks: exec's list of memory, for a moment. - Process: a Task will
+///   do.
 fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(.c) ?*exec.Library {
     _ = seg_list;
     const ab = acpiBase(lib);
@@ -88,19 +88,33 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ab.connected = @splat(0);
     ab.notices = .{};
     ab.copies = null;
+    ab.started = false;
+    ab.firmware_lock = 0;
+    ab.control = .{ .{}, .{} };
     sys_base.InitSemaphore(&ab.lock);
+    sys_base.InitSemaphore(&ab.starting);
+    takeRam(sys_base, ab);
     ab.pool = sys_base.CreatePool(exec.MEMF_ANY, PUDDLE_SIZE, THRESHOLD) orelse return lib;
     if (!namespace.make(ab)) return lib;
     const root = boardFacts(sys_base, ab) orelse return lib;
     ab.firmware = root.at;
-    sys_base.ObtainSemaphore(&ab.lock);
-    tables.loadFirmware(ab, &root);
-    sys_base.ReleaseSemaphore(&ab.lock);
-    const loaded = ab.loaded;
-    machine.log(ab, exec.LOG_INFO, "%u tables, %u names; %u terms outside a method run, %u of them ended early; %u defined again, %u not there, %u not known, %u broken\n", .{
-        @as(u32, ab.tables), loaded.names, loaded.code, loaded.failed, loaded.again, loaded.missing, loaded.unknown, loaded.broken,
-    });
     return lib;
+}
+
+/// The regions exec hands memory out of, each from its header to the
+/// end of what it covers, into `ab.ram`: the first MOST_RAM of them.
+fn takeRam(sys: *ExecBase, ab: *AcpiBase) void {
+    ab.ram = @splat(.{});
+    ab.ram_count = 0;
+    const list = sys.LockExecList(exec.EXECLIST_MEMORY) orelse return;
+    defer sys.UnlockExecList(exec.EXECLIST_MEMORY);
+    var it = list.iterator();
+    while (it.next()) |node| {
+        if (ab.ram_count == acpi_base.MOST_RAM) break;
+        const region: *const exec.MemHeader = @fieldParentPtr("node", node);
+        ab.ram[ab.ram_count] = .{ .start = @intFromPtr(region), .end = @intFromPtr(region.upper) };
+        ab.ram_count += 1;
+    }
 }
 
 const init_table = exec.InitTable{

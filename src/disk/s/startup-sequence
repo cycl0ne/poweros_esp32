@@ -148,6 +148,17 @@ EndIf
 ; device says nothing and loses no time.
 Run >NIL: Execute S:Network-Startup
 
+; The firmware's own code started - its tables loaded, the machine put in
+; ACPI mode, each device's _STA and _INI run - in a shell of its own, so
+; that the boot waits for none of it, and after the network, so that a
+; machine one of its methods stops can still be reached. A start that
+; did not come back leaves ENVARC:Sys/acpi.trying behind, and is not
+; tried again until Acpi RETRY. A machine without the firmware's tables
+; says nothing; a disk without C:Acpi has none of it.
+If EXISTS C:Acpi
+  Run >NIL: C:Acpi >NIL: START
+EndIf
+
 ; Bluetooth: opening bluetooth.library brings the board's own
 ; controllers up - the Raspberry Pi 4 Model B's, beside its Wi-Fi - and
 ; the library's task keeps it open from then on, so that a bonded

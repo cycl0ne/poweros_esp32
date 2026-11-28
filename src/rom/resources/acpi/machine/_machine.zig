@@ -20,12 +20,19 @@
 //!
 //! **The address spaces** a field's units are read and written in are
 //! reached through `access`, one unit at a time. The resource's reaches
-//! memory where it is - every address is mapped as itself, but the first
-//! page, which is left out so that a null pointer faults -, the ports on
-//! a machine that has them, and PCI's configuration space through the
-//! window the board's bridge part names (the first segment's); any other
-//! space has nothing to reach it yet, and its accesses fail. The tool's
-//! keeps every space as memory of its own that starts out cleared.
+//! memory where it is - every address is mapped as itself -, but not the
+//! first page, which is left out so that a null pointer faults, and not
+//! the RAM exec hands out, which is the system's and never the
+//! firmware's to write (`AcpiBase.ram`): what the firmware's code reaches
+//! is its own memory and the devices'. It reaches the ports on a machine
+//! that has them, and PCI's configuration space through the window the
+//! board's bridge part names (the first segment's); any other space has
+//! nothing to reach it yet, and its accesses fail. The tool's keeps every
+//! space as memory of its own that starts out cleared.
+//!
+//! **The tables** a DataTableRegion and LoadTable name are found among
+//! those the firmware's root lists, and the control structure (FACS),
+//! which it does not list, through the fixed description.
 //!
 //! `Stack` is the interpreter's growable array, in the same memory: what
 //! an evaluation keeps of the methods it is in and the terms it is
@@ -120,7 +127,11 @@ fn romAccess(ab: *AcpiBase, request: *const Access, value: *u64) bool {
     switch (request.space) {
         hardware_acpi.SPACE_SYSTEM_MEMORY => {
             if (request.address < FIRST_ADDRESS or request.address > ~@as(usize, 0) - 8) return false;
-            return memoryAccess(@intCast(request.address), request.width, request.write, value);
+            const address: usize = @intCast(request.address);
+            for (ab.ram[0..ab.ram_count]) |range| {
+                if (address + request.width > range.start and address < range.end) return false;
+            }
+            return memoryAccess(address, request.width, request.write, value);
         },
         hardware_acpi.SPACE_SYSTEM_IO => {
             if (!on_x64 or request.address + request.width > 0x1_0000) return false;
@@ -188,6 +199,15 @@ fn portAccess(port: u16, width: u8, write: bool, value: *u64) bool {
 fn romFindTable(ab: *AcpiBase, signature: *const [4]u8, oem_id: []const u8, oem_table_id: []const u8) ?[]const u8 {
     if (ab.firmware == 0) return null;
     const root = hardware_acpi.rootAt(ab.firmware) orelse return null;
+    if (matches(signature, "FACS")) {
+        const fadt = root.find("FACP", 0);
+        if (fadt == 0) return null;
+        const facs = hardware_acpi.facsOf(fadt);
+        const length = hardware_acpi.facsLength(facs);
+        if (length == 0) return null;
+        const bytes: [*]const u8 = @ptrFromInt(facs);
+        return bytes[0..length];
+    }
     var index: u32 = 0;
     while (index < root.count) : (index += 1) {
         const table = root.table(index);

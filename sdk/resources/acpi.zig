@@ -5,12 +5,16 @@
 //!
 //! The namespace is a tree of names of four characters: `\` is its root,
 //! `\_SB` the scope of the devices on the system bus, `\_SB.PCI0` one of
-//! them and `\_SB.PCI0._HID` what that one is. FindAcpiNode finds a name
-//! by its path; NextAcpiDevice goes through the devices, all of them or
-//! those of one identity. GetAcpiResources reads what a device uses - its
-//! `_CRS`, a template of descriptors - into AcpiResource entries: ranges
-//! of memory, ports and bus numbers, interrupts, DMA channels, registers,
-//! GPIO and serial bus connections, pins and clocks.
+//! them and `\_SB.PCI0._HID` what that one is. Until StartAcpi it holds
+//! the names it starts with alone: StartAcpi loads the firmware's tables
+//! into it and starts what the firmware runs on the machine. FindAcpiNode
+//! finds a name by its path and GetAcpiPath says a name's path;
+//! NextAcpiDevice goes through the devices there are, all of them or
+//! those of one identity. EvaluateAcpi reads what a name holds or runs
+//! its method, into an AcpiValue. GetAcpiResources reads what a device
+//! uses - its `_CRS`, a template of descriptors - into AcpiResource
+//! entries: ranges of memory, ports and bus numbers, interrupts, DMA
+//! channels, registers, GPIO and serial bus connections, pins and clocks.
 //!
 //! The resource is the firmware's run-time half and nothing more. What
 //! the namespace says about the machine's hardware reaches the rest of
@@ -456,7 +460,10 @@ pub const ACPI_CHOICE_GOOD: u8 = 0;
 pub const ACPI_CHOICE_ACCEPTABLE: u8 = 1;
 pub const ACPI_CHOICE_SUBOPTIMAL: u8 = 2;
 
-/// Why GetAcpiResources answered null, in its `err`.
+// --- what a call says went wrong ------------------------------------------------
+
+/// What StartAcpi answers, and why GetAcpiResources and EvaluateAcpi
+/// answered null, in their `err`.
 pub const ACPIERR_OK: u32 = 0;
 /// No template: the device has no `_CRS`, or the name holds, or its
 /// method answers, something other than a buffer.
@@ -467,3 +474,80 @@ pub const ACPIERR_FAILED: u32 = 2;
 /// kind does not have, or the end missing; the log says where.
 pub const ACPIERR_BROKEN: u32 = 3;
 pub const ACPIERR_NO_MEMORY: u32 = 4;
+/// No name at the path.
+pub const ACPIERR_NOT_FOUND: u32 = 5;
+/// An argument a method cannot be given: of no kind of data, or more of
+/// them than a method takes.
+pub const ACPIERR_BAD_ARGS: u32 = 6;
+/// The machine has no firmware tables of bytecode to start from.
+pub const ACPIERR_NO_TABLES: u32 = 7;
+/// The machine would not enter the mode in which its events are the
+/// system's: nothing of the firmware's was run.
+pub const ACPIERR_NO_MODE: u32 = 8;
+
+// --- what a name holds (EvaluateAcpi) ----------------------------------------------
+
+/// What a name holds or a method answers, as EvaluateAcpi answers it -
+/// one block, freed with FreeAcpiValue, that holds every value, text and
+/// byte a package or a string points at - and what a method is given as
+/// its arguments.
+pub const AcpiValue = extern struct {
+    /// An integer's value. For ACPI_VALUE_OTHER, what kind of object it
+    /// is (ACPI_TYPE_*).
+    integer: u64 align(4) = 0,
+    /// What the value points at, by its kind.
+    to: AcpiValueData = .{ .none = null },
+    /// How many bytes a string (without its NUL) or a buffer has; how
+    /// many values a package.
+    count: u32 = 0,
+    /// ACPI_VALUE_*.
+    kind: u8 = ACPI_VALUE_NONE,
+};
+
+pub const AcpiValueData = extern union {
+    none: ?*const anyopaque,
+    /// ACPI_VALUE_STRING: the text, NUL-terminated.
+    text: [*:0]const u8,
+    /// ACPI_VALUE_BUFFER: the bytes.
+    bytes: [*]const u8,
+    /// ACPI_VALUE_PACKAGE: the values, in order.
+    elements: [*]const AcpiValue,
+    /// ACPI_VALUE_REFERENCE and ACPI_VALUE_OTHER: the name.
+    node: *AcpiNode,
+};
+
+/// A value's kinds. NONE: a method that answered nothing, or an element
+/// of a package nothing was put in. REFERENCE: a name referred to - an
+/// element of a package that names one, what RefOf answers. OTHER: what
+/// is no data - a device, a mutex, a region -, the name that holds it.
+pub const ACPI_VALUE_NONE: u8 = 0;
+pub const ACPI_VALUE_INTEGER: u8 = 1;
+pub const ACPI_VALUE_STRING: u8 = 2;
+pub const ACPI_VALUE_BUFFER: u8 = 3;
+pub const ACPI_VALUE_PACKAGE: u8 = 4;
+pub const ACPI_VALUE_REFERENCE: u8 = 5;
+pub const ACPI_VALUE_OTHER: u8 = 6;
+
+/// What kind of object an ACPI_VALUE_OTHER is, as the bytecode's
+/// ObjectType numbers them.
+pub const ACPI_TYPE_FIELD_UNIT: u32 = 5;
+pub const ACPI_TYPE_DEVICE: u32 = 6;
+pub const ACPI_TYPE_EVENT: u32 = 7;
+pub const ACPI_TYPE_METHOD: u32 = 8;
+pub const ACPI_TYPE_MUTEX: u32 = 9;
+pub const ACPI_TYPE_REGION: u32 = 10;
+pub const ACPI_TYPE_POWER: u32 = 11;
+pub const ACPI_TYPE_PROCESSOR: u32 = 12;
+pub const ACPI_TYPE_THERMAL: u32 = 13;
+pub const ACPI_TYPE_BUFFER_FIELD: u32 = 14;
+pub const ACPI_TYPE_DDB_HANDLE: u32 = 15;
+pub const ACPI_TYPE_DEBUG: u32 = 16;
+
+/// What a device's `_STA` answers, a bit each: it is there; it decodes
+/// its resources; it is to be shown to the user; it works; a battery is
+/// in it. A device without a `_STA` is all of the first four.
+pub const ACPI_STA_PRESENT: u32 = 1 << 0;
+pub const ACPI_STA_ENABLED: u32 = 1 << 1;
+pub const ACPI_STA_SHOWN: u32 = 1 << 2;
+pub const ACPI_STA_FUNCTIONING: u32 = 1 << 3;
+pub const ACPI_STA_BATTERY: u32 = 1 << 4;

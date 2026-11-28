@@ -2,9 +2,12 @@
 //! Acpi: the firmware's description tables - every one the root lists,
 //! and the two the fixed description points at - listed, saved as the
 //! files a disassembler reads as they are, and the fixed description read
-//! whole. Built against the SDK only.
+//! whole; and the firmware's own code started by acpi.resource, the
+//! devices its names describe listed, and a name read or its method run.
+//! Built against the SDK only.
 //!
 //!   Acpi [TO <drawer>] [ROOT <address>] [FIXED]
+//!   Acpi START | RETRY | DEVICES | EVAL <path> [ARGS <value> ...]
 //!
 //!   Acpi                   every table: its signature, its revision, its
 //!                          maker and the maker's name for it, its length,
@@ -32,11 +35,32 @@
 //!                          lock as it stands, and the embedded
 //!                          controller's table where there is one - each
 //!                          field under the name the tables give it
+//!   Acpi START             the firmware's code started: its tables loaded
+//!                          into acpi.resource's names, the machine put in
+//!                          ACPI mode, each device's _STA and _INI run;
+//!                          the log says what it did (C:Log). A start that
+//!                          did not come back the last time is not tried
+//!                          again (start.zig). The startup-sequence runs it
+//!   Acpi RETRY             the same, tried again after a start that did
+//!                          not come back
+//!   Acpi DEVICES           a line for each device the names describe that
+//!                          is there: its path, its _STA, its identity, its
+//!                          address, its unit and what it is compatible
+//!                          with (namespace.zig)
+//!   Acpi EVAL \_SB.PCI0._STA
+//!                          the name read, or its method run, and what it
+//!                          answered shown; ARGS gives the method its
+//!                          arguments, a number as an integer and anything
+//!                          else as a string: Acpi EVAL \_SB._OSI ARGS
+//!                          "Windows 2015". A method is the firmware's own
+//!                          code, and one may change the machine
 //!
 //! The tables are in the firmware's own memory, which the system keeps
 //! and maps where it is, so they are read in place; each is copied out
 //! before it goes to its file. A machine without the firmware part has
-//! no such tables, and Acpi says so and returns WARN.
+//! no such tables, and Acpi says so and returns WARN. START, RETRY,
+//! DEVICES and EVAL ask acpi.resource, and do nothing else: given with
+//! one another, they are done in that order.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -51,15 +75,23 @@ const st = st_expansion.systemtags;
 const Printf = dos.stdio.Printf;
 const names = @import("names.zig");
 const fixed = @import("fixed.zig");
+const start = @import("start.zig");
+const namespace = @import("namespace.zig");
+const rdargs = dos.rdargs;
 
 pub const COMMAND_NAME = "Acpi";
-const VERSION_STRING = "\x00$VER: Acpi 1.1 (28.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Acpi 1.2 (28.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "TO/K,ROOT/K,FIXED/S";
+const template = "TO/K,ROOT/K,FIXED/S,START/S,RETRY/S,DEVICES/S,EVAL/K,ARGS/M";
 const arg_to = 0;
 const arg_root = 1;
 const arg_fixed = 2;
+const arg_start = 3;
+const arg_retry = 4;
+const arg_devices = 5;
+const arg_eval = 6;
+const arg_args = 7;
 
 /// Room for a saved file's path: the drawer as given, then a table's name.
 const PATH_ROOM = 512;
@@ -71,12 +103,16 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(lib);
     const dl: *DosBase = @ptrCast(lib);
 
-    var argv: [3]usize = @splat(0);
+    var argv: [8]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_FAIL;
     };
     defer dl.FreeArgs(rda);
+
+    if (argv[arg_start] != 0 or argv[arg_retry] != 0 or argv[arg_devices] != 0 or argv[arg_eval] != 0) {
+        return askResource(sys, dl, &argv);
+    }
 
     var address: usize = 0;
     if (argv[arg_root] != 0) {
@@ -103,6 +139,25 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         return save(sys, dl, &root, drawer);
     }
     return dos.RETURN_OK;
+}
+
+/// START, RETRY, DEVICES and EVAL, in that order: the worst of their
+/// return codes, and none after one that failed.
+fn askResource(sys: *ExecBase, dl: *DosBase, argv: *const [8]usize) i32 {
+    var result: i32 = dos.RETURN_OK;
+    if (argv[arg_start] != 0 or argv[arg_retry] != 0) {
+        result = @max(result, start.start(sys, dl, argv[arg_retry] != 0));
+        if (result >= dos.RETURN_ERROR) return result;
+    }
+    if (argv[arg_devices] != 0) {
+        result = @max(result, namespace.devices(sys, dl));
+        if (result >= dos.RETURN_ERROR) return result;
+    }
+    if (argv[arg_eval] != 0) {
+        const path: [*:0]const u8 = @ptrFromInt(argv[arg_eval]);
+        result = @max(result, namespace.evaluate(sys, dl, path, rdargs.multi(argv[arg_args])));
+    }
+    return result;
 }
 
 /// The root's address, as the board's firmware part names it; null on a

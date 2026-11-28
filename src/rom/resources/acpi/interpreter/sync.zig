@@ -24,6 +24,12 @@
 //! A wait for a mutex or an event looks again every millisecond. Sleep
 //! is at most two seconds, Stall at most 255 microseconds, each said in
 //! the log where it asked for more.
+//!
+//! `\_GL` is the lock the firmware shares with the system as well: the
+//! first time an evaluation takes it, the firmware's side is taken too,
+//! and given back when the evaluation lets go of it the last time
+//! (`globallock.zig`). Where the firmware keeps its side, the mutex is
+//! not taken.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -35,6 +41,7 @@ const Object = object.Object;
 const interpreter = @import("_interpreter.zig");
 const Run = interpreter.Run;
 const Error = interpreter.Error;
+const globallock = @import("globallock.zig");
 
 /// What Acquire's and Wait's time limit is for none: it waits for good.
 pub const FOREVER: u64 = 0xFFFF;
@@ -62,6 +69,7 @@ pub fn take(run: *Run, mutex: *object.Mutex, timeout_ms: u64) Error!bool {
             run.ab.machine.sleep(run.ab, 1);
         }
     }
+    if (mutex.firmware and !globallock.take(run.ab)) return true;
     mutex.owner = me;
     mutex.depth = 1;
     return false;
@@ -72,7 +80,9 @@ pub fn take(run: *Run, mutex: *object.Mutex, timeout_ms: u64) Error!bool {
 pub fn give(run: *Run, mutex: *object.Mutex) void {
     if (mutex.owner != interpreter.ownerOf(run) or mutex.depth == 0) return;
     mutex.depth -= 1;
-    if (mutex.depth == 0) mutex.owner = null;
+    if (mutex.depth != 0) return;
+    mutex.owner = null;
+    if (mutex.firmware) globallock.give(run.ab);
 }
 
 /// The mutex `held` is: a mutex's own, or a serialized method's.
@@ -170,6 +180,7 @@ pub fn releaseAll(run: *Run) void {
             if (mutex.owner == me) {
                 mutex.owner = null;
                 mutex.depth = 0;
+                if (mutex.firmware) globallock.give(run.ab);
             }
         }
         object.release(run.ab, held);

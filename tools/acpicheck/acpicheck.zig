@@ -10,7 +10,9 @@
 //!
 //! The tables are loaded in the order the resource loads them: DSDT.aml,
 //! then SSDT1.aml, SSDT2.aml and on, then PSDT1.aml and on, each as long
-//! as its header says, the code at its own level run as it loads. Every
+//! as its header says, the code at its own level run as it loads - and,
+//! as the resource does before, the lock the firmware shares and the
+//! control blocks taken from FACP.aml and FACS.aml. Every
 //! table in the folder is there for what a method asks for by its
 //! signature (LoadTable, a DataTableRegion). A line for each table says
 //! how many names it made, how many terms outside a method it holds, how
@@ -22,16 +24,21 @@
 //! The machine is the host's: each address space is memory that reads 0
 //! until it is written, each function's configuration space its own; the
 //! clock moves only as the interpreter looks at it (100 microseconds a
-//! look), sleeps or stalls, so that nothing waits.
+//! look), sleeps or stalls, so that nothing waits. Its firmware answers
+//! the system's request for ACPI mode at once: the value FACP.aml names,
+//! written to its port, sets the first control block's SCI_EN.
 //!
-//! --run then does what the resource's start does - memory, ports, PCI's
-//! configuration and the clock's memory connected, `\_PIC(1)`, `\_INI`
-//! and `\_SB._INI`, each device's, processor's and thermal zone's `_STA`
-//! and `_INI` in the namespace's order (a child's only where its parent
-//! is present or functioning), `\_SB._OSC` asking for no capability - and
-//! then evaluates every `_CRS`, `_PRT`, `_CST` and `_CPC`, each thermal
-//! zone's `_TMP`, `\_S5` and `\_PTS(5)`. Each evaluation is a line with its
-//! path; the interpreter's lines follow, then what it answered, each
+//! --run then starts the machine with the resource's own start, as
+//! StartAcpi does once the tables are loaded - the machine asked into
+//! ACPI mode, `\_PIC(1)`, `\_INI` and `\_SB._INI`, memory, the ports and
+//! PCI's configuration space connected, each device's, processor's and
+//! thermal zone's `_STA` and `_INI` in the namespace's order (a child's
+//! only where its parent is present or functioning), `\_SB._OSC` asking
+//! for the capabilities the system has - and then evaluates every
+//! `_CRS`, `_PRT`, `_CST` and `_CPC`, each thermal zone's `_TMP`, `\_S5`
+//! and `\_PTS(5)`. Each evaluation is a line with its path (each space
+//! connected one with its number); the resource's lines follow, then
+//! what it answered, each
 //! place it touched - `mem`, `io`, `pci` segment:bus:device.function+
 //! offset, `cmos`, `ec`, any other space by its number - read (`r`) or
 //! written (`w`) at its width, and how often, what it waited for, and the
@@ -117,6 +124,11 @@ const Tool = struct {
     evaluations: u32 = 0,
     /// The evaluations that ended with an error.
     failed: u32 = 0,
+    /// The port and the value that ask the firmware for ACPI mode, and
+    /// the control block whose SCI_EN it sets: FACP.aml's.
+    mode_port: u64 = 0,
+    mode_value: u8 = 0,
+    control: hardware_acpi.Register = .{},
 };
 
 const machine = acpi.machine.Machine{
@@ -199,10 +211,23 @@ fn access(ab: *AcpiBase, request: *const acpi.machine.Access, value: *u64) bool 
         }
         value.* = read;
     }
+    if (request.write) answerMode(tool, request, value.*);
     const touch: Touch = .{ .space = request.space, .function = function, .address = request.address, .width = request.width, .write = request.write };
     count(tool, &tool.touched, touch) catch return false;
     count(tool, &tool.all, touch) catch return false;
     return true;
+}
+
+/// What the firmware does when it is asked for ACPI mode - the value
+/// FACP.aml names written to its port: the first control block's SCI_EN
+/// set, at once.
+fn answerMode(tool: *Tool, request: *const acpi.machine.Access, value: u64) void {
+    if (request.space != hardware_acpi.SPACE_SYSTEM_IO or tool.mode_port == 0) return;
+    if (request.address != tool.mode_port or @as(u8, @truncate(value)) != tool.mode_value) return;
+    if (!tool.control.present()) return;
+    const key: Key = .{ .space = tool.control.space_id, .function = 0, .address = tool.control.address };
+    const old = tool.bytes.get(key) orelse 0;
+    tool.bytes.put(tool.allocator, key, old | 1) catch {};
 }
 
 fn count(tool: *Tool, places: *Places, touch: Touch) !void {
@@ -348,6 +373,13 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("acpicheck: no memory for the namespace\n", .{});
         std.process.exit(2);
     }
+    if (findTable(ab, "FACP", "", "")) |fadt| {
+        const fixed = hardware_acpi.readFadt(@intFromPtr(fadt.ptr));
+        tool.mode_port = fixed.smi_cmd;
+        tool.mode_value = fixed.acpi_enable;
+        tool.control = fixed.pm1a_cnt_blk;
+    }
+    acpi.start.facts(ab);
 
     // The DSDT, then each SSDT and each PSDT by its number.
     var index: u16 = 0;
@@ -397,7 +429,9 @@ pub fn main(init: std.process.Init) !void {
 }
 
 /// Every table in `folder`: each `.aml` file whose header holds, in the
-/// order of their names, each as long as its header says.
+/// order of their names, each as long as its header says and aligned as
+/// the firmware aligns its own - the control structure's lock is reached
+/// as a word in place.
 fn readTables(io: Io, arena: mem.Allocator, folder: Io.Dir) ![]const []const u8 {
     var names: std.ArrayList([]const u8) = .empty;
     var walker = folder.iterate();
@@ -412,7 +446,9 @@ fn readTables(io: Io, arena: mem.Allocator, folder: Io.Dir) ![]const []const u8 
         if (code.len < 36) continue;
         const length = mem.readInt(u32, code[4..8], .little);
         if (length < 36 or length > code.len) continue;
-        try tables.append(arena, code[0..length]);
+        const aligned = try arena.alignedAlloc(u8, .@"64", length);
+        @memcpy(aligned, code[0..length]);
+        try tables.append(arena, aligned);
     }
     return tables.items;
 }
@@ -448,47 +484,15 @@ const ACPIEXEC_SPACES = [_]u8{
     0x80,                                   0xE4,
 };
 
-/// The spaces the resource's start connects: those it has handlers for.
-const START_SPACES = [_]u8{
-    hardware_acpi.SPACE_SYSTEM_MEMORY,
-    hardware_acpi.SPACE_SYSTEM_IO,
-    hardware_acpi.SPACE_PCI_CONFIG,
-    hardware_acpi.SPACE_SYSTEM_CMOS,
-};
-
-/// The platform-wide `_OSC`'s UUID, 0811B06E-4A27-44F9-8D60-3CBBC22E7B48,
-/// in the byte order ToUUID writes.
-const PLATFORM_OSC = [16]u8{ 0x6E, 0xB0, 0x11, 0x08, 0x27, 0x4A, 0xF9, 0x44, 0x8D, 0x60, 0x3C, 0xBB, 0xC2, 0x2E, 0x7B, 0x48 };
-
 fn runStart(tool: *Tool) !void {
     const ab = &tool.acpi;
     const root = ab.root orelse return;
     try put(tool, "--- the start\n");
-    for (START_SPACES) |space| {
-        try print(tool, "connect space {d}\n", .{space});
-        beginEvaluation(tool);
-        acpi.region.connectSpace(ab, space);
-        try showTouched(tool);
-        try showNotices(tool);
-    }
-    if (childOf(root, "_PIC")) |method| _ = try evaluate(tool, method, &.{.{ .integer = 1 }});
-    if (childOf(root, "_INI")) |method| _ = try evaluate(tool, method, &.{});
-    const system_bus = childOf(root, "_SB_");
-    if (system_bus) |bus| {
-        if (childOf(bus, "_INI")) |method| _ = try evaluate(tool, method, &.{});
-    }
-    try startDevices(tool, root, system_bus);
-    if (system_bus) |bus| {
-        if (childOf(bus, "_OSC")) |method| {
-            const uuid = try bufferOf(ab, &PLATFORM_OSC);
-            defer object.release(ab, uuid);
-            const capabilities = try bufferOf(ab, &[8]u8{ 0, 0, 0, 0, 0, 0, 0, 0 });
-            defer object.release(ab, capabilities);
-            _ = try evaluate(tool, method, &.{ .{ .object = uuid }, .{ .integer = 1 }, .{ .integer = 2 }, .{ .object = capabilities } });
-            try put(tool, "  the capabilities after it: ");
-            try showObject(tool, capabilities, 0);
-            try put(tool, "\n");
-        }
+    const answer = acpi.start.run(ab, &watch);
+    if (answer != acpi_types.ACPIERR_OK) {
+        try print(tool, "--- the start ended without starting the machine ({d})\n", .{answer});
+        tool.failed += 1;
+        return;
     }
 
     try put(tool, "--- what the steps after it ask\n");
@@ -501,6 +505,29 @@ fn runStart(tool: *Tool) !void {
     if (childOf(root, "_PTS")) |method| _ = try evaluate(tool, method, &.{.{ .integer = 5 }});
     try print(tool, "--- {d} evaluations, {d} ended with an error; every place touched:\n", .{ tool.evaluations, tool.failed });
     try showAll(tool);
+}
+
+/// The resource's start told of each evaluation and each space it
+/// connects, shown as the tool shows its own.
+const watch: acpi.start.Watch = .{ .before = watchBefore, .after = watchAfter, .connect = watchConnect };
+
+fn watchBefore(ab: *AcpiBase, node: *Node, args: []const Item) void {
+    begin(toolOf(ab), node, args) catch {};
+}
+
+fn watchAfter(ab: *AcpiBase, _: *Node, answer: interpreter.Error!Item) void {
+    finish(toolOf(ab), answer) catch {};
+}
+
+fn watchConnect(ab: *AcpiBase, space: u8, done: bool) void {
+    const tool = toolOf(ab);
+    if (!done) {
+        print(tool, "connect space {d}\n", .{space}) catch {};
+        beginEvaluation(tool);
+        return;
+    }
+    showTouched(tool) catch {};
+    showNotices(tool) catch {};
 }
 
 /// Each device's `_STA` below `scope`, in the namespace's order, as
@@ -532,29 +559,6 @@ fn askStatus(tool: *Tool, scope: *Node) void {
     }
 }
 
-/// Each device, processor and thermal zone below `scope` started in the
-/// namespace's order: its `_STA`, its `_INI` where that says it is
-/// present, and its children where it is present or functioning. A
-/// `_STA` that fails counts as functioning but not present. The system
-/// bus's own `_INI` was run before.
-fn startDevices(tool: *Tool, scope: *Node, system_bus: ?*Node) error{OutOfMemory}!void {
-    var at = scope.first;
-    while (at) |node| : (at = node.next) {
-        switch (node.kind()) {
-            .device, .processor, .thermal_zone => {
-                var status: u64 = 0x0F;
-                if (childOf(node, "_STA")) |method| status = try evaluate(tool, method, &.{}) orelse 0x08;
-                if (status & 0x01 != 0 and node != system_bus) {
-                    if (childOf(node, "_INI")) |method| _ = try evaluate(tool, method, &.{});
-                }
-                if (status & 0x09 != 0) try startDevices(tool, node, system_bus);
-            },
-            .method => {},
-            else => try startDevices(tool, node, system_bus),
-        }
-    }
-}
-
 /// Every name `name` in the namespace whose parent is of one of `kinds`,
 /// evaluated.
 fn evaluateEach(tool: *Tool, comptime name: *const [4]u8, kinds: []const object.Kind) !void {
@@ -572,23 +576,14 @@ fn childOf(scope: *Node, comptime name: *const [4]u8) ?*Node {
     return namespace.child(scope, namespace.nameOf(name));
 }
 
-fn bufferOf(ab: *AcpiBase, bytes: []const u8) !*Object {
-    const made = object.makeBytes(ab, @intCast(bytes.len)) orelse return error.OutOfMemory;
-    @memcpy(made.bytes[0..bytes.len], bytes);
-    return object.make(ab, .{ .buffer = made }) orelse error.OutOfMemory;
-}
-
 fn beginEvaluation(tool: *Tool) void {
     tool.touched.clearRetainingCapacity();
     tool.waited = 0;
 }
 
-/// `node` evaluated with `args`: a method called, what a name holds
-/// shown. Its line, what it answered, what it touched and what it
-/// queued; the integer it answered, null where it answered none or
-/// failed.
-fn evaluate(tool: *Tool, node: *Node, args: []const Item) error{OutOfMemory}!?u64 {
-    const ab = &tool.acpi;
+/// An evaluation's line: its path, and the arguments its method is
+/// given.
+fn begin(tool: *Tool, node: *Node, args: []const Item) error{OutOfMemory}!void {
     try showPath(tool, node);
     if (args.len > 0) {
         try put(tool, " (");
@@ -601,34 +596,34 @@ fn evaluate(tool: *Tool, node: *Node, args: []const Item) error{OutOfMemory}!?u6
     try put(tool, "\n");
     beginEvaluation(tool);
     tool.evaluations += 1;
-    var answer: ?u64 = null;
-    const held = node.object orelse return null;
-    if (held.value == .method) {
-        if (interpreter.call(ab, node, args)) |result| {
-            defer interpreter.release(ab, result);
-            try put(tool, "  = ");
-            try showItem(tool, result, 0);
-            try put(tool, "\n");
-            answer = switch (result) {
-                .integer => |value| value,
-                .object => |answered| switch (answered.value) {
-                    .integer => |value| value,
-                    else => null,
-                },
-                else => null,
-            };
-        } else |err| {
-            tool.failed += 1;
-            try print(tool, "  failed: {t}\n", .{err});
-        }
-    } else {
+}
+
+/// What an evaluation answered, or the error it ended with; what it
+/// touched and what it queued.
+fn finish(tool: *Tool, answer: interpreter.Error!Item) error{OutOfMemory}!void {
+    if (answer) |result| {
         try put(tool, "  = ");
-        try showObject(tool, held, 0);
+        try showItem(tool, result, 0);
         try put(tool, "\n");
+    } else |err| {
+        tool.failed += 1;
+        try print(tool, "  failed: {t}\n", .{err});
     }
     try showTouched(tool);
     try showNotices(tool);
-    return answer;
+}
+
+/// `node` evaluated with `args` as the resource evaluates a name - its
+/// method run, or what it holds read -, shown as the start's are: the
+/// integer it answered, null where it answered none or failed.
+fn evaluate(tool: *Tool, node: *Node, args: []const Item) error{OutOfMemory}!?u64 {
+    const ab = &tool.acpi;
+    try begin(tool, node, args);
+    const answer = interpreter.evaluate(ab, node, args);
+    try finish(tool, answer);
+    const result = answer catch return null;
+    defer interpreter.release(ab, result);
+    return acpi.start.integerIn(result);
 }
 
 // --- what was answered and touched -------------------------------------------------

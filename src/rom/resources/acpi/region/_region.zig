@@ -27,8 +27,9 @@
 //! field** writes its bank's number into its bank field before each unit.
 //! The value must fit the field it is written into. A field whose lock
 //! rule says so - or whose index, data or bank field's does - is reached
-//! holding `\_GL`, the mutex that stands for the firmware's global lock,
-//! from its first unit to its last.
+//! holding `\_GL`, the mutex that is the firmware's global lock as well,
+//! from its first unit to its last; one whose lock the firmware keeps is
+//! not reached.
 //!
 //! **The spaces.** Memory, the ports and the spaces drivers serve are the
 //! machine's to reach (`Machine.access`). A region of PCI's configuration
@@ -135,7 +136,9 @@ fn transaction(run: *Run, field: object.Field, transfer: Transfer) Error!void {
     }
 }
 
-/// `\_GL` taken (`take`) or given back for a field that asks for it.
+/// `\_GL` taken (`take`) or given back for a field that asks for it. A
+/// lock the firmware would not let go of is a field that cannot be
+/// reached.
 fn lockFor(run: *Run, field: object.Field, take: bool) Error!void {
     if (!needsLock(field)) return;
     const root = run.ab.root orelse return;
@@ -146,7 +149,7 @@ fn lockFor(run: *Run, field: object.Field, take: bool) Error!void {
         else => return,
     };
     if (take) {
-        _ = try sync.take(run, mutex, sync.FOREVER);
+        if (try sync.take(run, mutex, sync.FOREVER)) return error.Access;
     } else {
         sync.give(run, mutex);
     }

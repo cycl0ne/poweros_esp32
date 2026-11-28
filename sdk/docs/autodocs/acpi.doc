@@ -1,9 +1,93 @@
 TABLE OF CONTENTS
 
+acpi.resource/EvaluateAcpi
 acpi.resource/FindAcpiNode
 acpi.resource/FreeAcpiResources
+acpi.resource/FreeAcpiValue
+acpi.resource/GetAcpiPath
 acpi.resource/GetAcpiResources
 acpi.resource/NextAcpiDevice
+acpi.resource/StartAcpi
+acpi.resource/EvaluateAcpi                          acpi.resource/EvaluateAcpi
+
+   NAME
+	EvaluateAcpi -- What a name holds, or what its method answers.
+
+   SYNOPSIS
+	    fn EvaluateAcpi(ab: *AcpiBase, scope: ?*acpi.AcpiNode, path: ?[*:0]const u8, args: ?[*]const acpi.AcpiValue, count: u32, err: ?*u32) ?*acpi.AcpiValue
+
+   SINCE
+	1.3. LVO -24.
+
+   INPUTS
+	- `scope` - where `path` starts; null for the root.
+	- `path` - the name, as FindAcpiNode takes it ("\\_SB.PCI0._STA",
+	  "_HID" from a device); null or empty for `scope` itself.
+	- `args` - the values a method is given, Arg0 first; null for none.
+	- `count` - how many there are at `args`, at most seven.
+	- `err` - where the reason for no answer is put (ACPIERR_*), and
+	  ACPIERR_OK where there is one; null where it is not wanted.
+
+   RESULT
+	The value, in one block the caller gives back with FreeAcpiValue;
+	null where there is none: ACPIERR_NOT_FOUND where there is no such
+	name, ACPIERR_BAD_ARGS where an argument is no kind of data or there
+	are more than seven, ACPIERR_FAILED where the method or the read
+	ended with an error, ACPIERR_NO_MEMORY.
+
+   BEHAVIOR
+	A method is run with the arguments, and its answer is the value -
+	ACPI_VALUE_NONE where it answered nothing. Any other name is read
+	as the bytecode reads one: an integer, a string, a buffer or a
+	package as it holds it, a field or a buffer's field read from where
+	it is - its region reached, under `\_GL` where its lock rule says.
+	A name that holds no data - a device, a mutex, a region - is
+	ACPI_VALUE_OTHER: the name, and what kind of object it holds; one
+	that holds nothing is ACPI_VALUE_NONE. Arguments are not given to
+	what is not a method.
+
+	A package's values follow it in the block, each element a value of
+	its own, and an element that names something is that name
+	(ACPI_VALUE_REFERENCE). A method that answers a reference to a
+	package's element or to a local is answered what it refers to.
+	Strings and buffers are copied into the block; nothing in it changes
+	when the namespace does.
+
+   CONTEXT
+	- Waits: for the namespace; for the method, which may sleep or wait
+	  for the machine.
+	- Interrupts: no.
+	- Locks: takes the namespace for itself, given up while a method
+	  sleeps.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The answer is the caller's, given back with FreeAcpiValue; the nodes
+	it names are the resource's. `path` and `args` are the caller's, read
+	during the call.
+
+   NOTES
+	What a method does is the firmware's: one may change the machine -
+	`\_PTS` prepares it to go off. Before StartAcpi the namespace holds
+	the names it starts with alone.
+
+	Packages are answered eight deep; one inside the eighth is a
+	package of no values.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`FreeAcpiValue`, `FindAcpiNode`, `StartAcpi`
+
+   EXAMPLES
+	    var err: u32 = 0;
+	    if (ab.EvaluateAcpi(device, "_STA", null, 0, &err)) |value| {
+	        defer ab.FreeAcpiValue(value);
+	        if (value.kind == acpi.ACPI_VALUE_INTEGER and value.integer & acpi.ACPI_STA_PRESENT != 0) {
+	            // the device is there
+	        }
+	    }
 acpi.resource/FindAcpiNode                          acpi.resource/FindAcpiNode
 
    NAME
@@ -101,6 +185,97 @@ acpi.resource/NextAcpiDevice
    EXAMPLES
 	    const resources = ab.GetAcpiResources(device, null) orelse return;
 	    defer ab.FreeAcpiResources(resources);
+acpi.resource/FreeAcpiValue                        acpi.resource/FreeAcpiValue
+
+   NAME
+	FreeAcpiValue -- What EvaluateAcpi answered, given back.
+
+   SYNOPSIS
+	    fn FreeAcpiValue(ab: *AcpiBase, value: ?*acpi.AcpiValue) void
+
+   SINCE
+	1.3. LVO -28.
+
+   INPUTS
+	- `value` - what EvaluateAcpi answered; null does nothing.
+
+   RESULT
+	None.
+
+   BEHAVIOR
+	The block the value is in - with every value, text and byte it
+	points at - goes back to the resource's memory.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The block is the resource's again: nothing in it may be read after.
+
+   NOTES
+	Only the value EvaluateAcpi answered is given back, never one of the
+	values inside it.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`EvaluateAcpi`
+
+   EXAMPLES
+	    const value = ab.EvaluateAcpi(null, "\\_SB.PCI0._HID", null, 0, null) orelse return;
+	    defer ab.FreeAcpiValue(value);
+acpi.resource/GetAcpiPath                            acpi.resource/GetAcpiPath
+
+   NAME
+	GetAcpiPath -- A name's path from the root, as text.
+
+   SYNOPSIS
+	    fn GetAcpiPath(ab: *AcpiBase, node: ?*acpi.AcpiNode, buffer: [*]u8, size: u32) u32
+
+   SINCE
+	1.3. LVO -32.
+
+   INPUTS
+	- `node` - the name; null answers 0 and writes nothing.
+	- `buffer` - where the path goes.
+	- `size` - how many bytes `buffer` has, the NUL among them; 0 writes
+	  nothing.
+
+   RESULT
+	The length of the path written, without its NUL.
+
+   BEHAVIOR
+	The path is the one FindAcpiNode finds the name by from the root:
+	`\`, then each name from the root's child down, with a `.` between
+	them and each without the `_` that fill it out to four characters -
+	"\_SB.PCI0.GPP0", "\_PR.C000". The root itself is "\". A path longer
+	than `buffer` is cut, and still ends with its NUL.
+
+   CONTEXT
+	- Waits: for the namespace, while a method changes it.
+	- Interrupts: no.
+	- Locks: takes the namespace, shared with other readers.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	`buffer` is the caller's; the node is the resource's.
+
+   NOTES
+	A name is a path of at most 64 names below the root.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`FindAcpiNode`, `NextAcpiDevice`
+
+   EXAMPLES
+	    var path: [160]u8 = undefined;
+	    _ = ab.GetAcpiPath(device, &path, path.len);
 acpi.resource/GetAcpiResources                  acpi.resource/GetAcpiResources
 
    NAME
@@ -195,7 +370,8 @@ acpi.resource/NextAcpiDevice
 	  compatible with; null for every device.
 
    RESULT
-	The next device in the namespace's order, or null after the last.
+	The next device in the namespace's order that is there, or null after
+	the last.
 
    BEHAVIOR
 	The namespace's order is the order the names were defined in, each
@@ -204,15 +380,24 @@ acpi.resource/NextAcpiDevice
 	that holds a Device; processors, thermal zones and power resources
 	are not.
 
+	Whether a device is there is its `_STA`'s to say: one whose `_STA`
+	says it is not present is passed over, and so are the devices inside
+	it unless it says it works. A device without a `_STA` is there; one
+	whose `_STA` ends with an error, or answers no integer, is not, but
+	those inside it are asked.
+
 	Its identity is its `_HID`, and the identities it is compatible with
 	its `_CID`: a string, the integer the source's `EisaId ("PNP0C0C")`
-	makes, or a package of either. `id` is matched against each exactly,
-	as text, upper and lower case being different.
+	makes, or a package of either - each as the name holds it or as its
+	method answers it. `id` is matched against each exactly, as text,
+	upper and lower case being different.
 
    CONTEXT
-	- Waits: for the namespace, while a method changes it.
+	- Waits: for the namespace; for the methods of `_STA`, `_HID` and
+	  `_CID`.
 	- Interrupts: no.
-	- Locks: takes the namespace, shared with other readers.
+	- Locks: takes the namespace for itself, given up while a method
+	  sleeps.
 	- Process: a Task will do.
 
    OWNERSHIP
@@ -220,12 +405,12 @@ acpi.resource/NextAcpiDevice
 	system runs. `id` is the caller's, read during the call.
 
    NOTES
-	Whether a device is there at all is its `_STA`'s to say, which this
-	call does not ask: it goes through what the firmware describes.
+	Before StartAcpi the namespace holds the names it starts with alone,
+	`\_SB` and `\_TZ` the devices among them. Since 1.3 a device's
+	`_STA` is asked, and an identity a method answers is read.
 
    BUGS
-	An identity the firmware gives as a method, which answers it only when
-	run, is not read: the device is not found by it.
+	None known.
 
    SEE ALSO
 	`FindAcpiNode`
@@ -234,4 +419,78 @@ acpi.resource/NextAcpiDevice
 	    var button: ?*acpi.AcpiNode = null;
 	    while (ab.NextAcpiDevice(button, "PNP0C0C")) |found| : (button = found) {
 	        // a power button the firmware describes
+	    }
+acpi.resource/StartAcpi                                acpi.resource/StartAcpi
+
+   NAME
+	StartAcpi -- The firmware's tables loaded, and the machine started.
+
+   SYNOPSIS
+	    fn StartAcpi(ab: *AcpiBase) u32
+
+   SINCE
+	1.3. LVO -20.
+
+   INPUTS
+	None.
+
+   RESULT
+	ACPIERR_OK where the machine is started, by this call or by one
+	before it; ACPIERR_NO_TABLES where the machine has no firmware tables
+	of bytecode; ACPIERR_NO_MODE where it would not enter ACPI mode;
+	ACPIERR_NO_MEMORY where the resource had no memory for its namespace.
+
+   BEHAVIOR
+	Until this call the namespace holds the names it starts with alone,
+	and nothing of the firmware's has run: cold start only finds the
+	tables. The call loads them - the DSDT, then each SSDT and PSDT in
+	the root's order, the code at each table's own level run as it loads
+	- and says in the log what loading found. Then it starts the machine
+	in the order the firmware is written for: the machine in ACPI mode,
+	`\_PIC(1)`, `\_INI` and `\_SB._INI`, memory, the ports and PCI's
+	configuration space connected - the `_REG`s of the regions of PCI's
+	configuration space run -, each device's, processor's and thermal
+	zone's `_STA` and, where that says it is present, its `_INI`, in the
+	namespace's order, and `\_SB._OSC` asked for the platform's
+	capabilities the system has. The log says what the start did and
+	what `\_SB._OSC` granted.
+
+	A method that ends with an error is said in the log, and the start
+	goes on with the next. A machine that would not enter ACPI mode has
+	its tables loaded and nothing of theirs run; a later call asks for
+	the mode again, and loads nothing twice.
+
+   CONTEXT
+	- Waits: for the firmware's methods, which may sleep, wait for the
+	  machine, or take seconds; for a start another task has under way.
+	- Interrupts: no.
+	- Locks: takes the namespace for itself, given up while a method
+	  sleeps.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	Nothing is handed over.
+
+   NOTES
+	The firmware's methods reach the machine's hardware, and one that
+	goes wrong can stop the machine. `C:Acpi START` writes
+	ENVARC:Sys/acpi.trying before it calls this and deletes it after, so
+	that a start that never came back is not tried again by itself.
+
+	Each method is said in the log at the debug level before it runs,
+	which `C:Log LEVEL debug` keeps: the last such line of a start that
+	never came back names the method it stopped in.
+
+   BUGS
+	The machine's events are not heard yet: once it is in ACPI mode, what
+	the firmware reports through them - a button pressed, the embedded
+	controller's requests - waits for nobody.
+
+   SEE ALSO
+	`EvaluateAcpi`, `NextAcpiDevice`
+
+   EXAMPLES
+	    const err = ab.StartAcpi();
+	    if (err != acpi.ACPIERR_OK) {
+	        // not started; the log says why
 	    }

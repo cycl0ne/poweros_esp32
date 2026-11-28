@@ -39,6 +39,7 @@ test {
     _ = @import("tests/executor.zig");
     _ = @import("tests/fields.zig");
     _ = @import("tests/template.zig");
+    _ = @import("tests/start.zig");
 }
 
 fn setUp() !*AcpiBase {
@@ -172,5 +173,50 @@ test "a device's resources read through the jump table, and the block given back
     call(ab).FreeAcpiResources(nothing);
     try testing.expect(call(ab).GetAcpiResources(null, &err) == null);
     try testing.expectEqual(acpi.ACPIERR_NO_TEMPLATE, err);
+    try tearDown(ab);
+}
+
+test "StartAcpi on a machine without the firmware's tables; a value evaluated, its path read and the block given back through the jump table" {
+    const ab = try setUp();
+    defer kexec.deinit();
+    try testing.expectEqual(acpi.ACPIERR_NO_TABLES, call(ab).StartAcpi());
+    var table = builder.Table.init(testing.allocator, "DSDT", 2);
+    defer table.deinit();
+    try table.scope("\\_SB", struct {
+        fn body(sb: *builder.Table) anyerror!void {
+            try sb.device("DEV1", struct {
+                fn body(dev: *builder.Table) anyerror!void {
+                    try dev.nameText("_HID", "ABCD0001");
+                    try dev.method("_STA", 0, &.{ 0xA4, 0x0A, 0x0F }); // Return (0x0F)
+                    try dev.nameOf("_PRW", struct {
+                        fn data(prw: *builder.Table) anyerror!void {
+                            try prw.packageOf(2, struct {
+                                fn elements(list: *builder.Table) anyerror!void {
+                                    try list.integer(0x0D);
+                                    try list.integer(3);
+                                }
+                            }.elements);
+                        }
+                    }.data);
+                }
+            }.body);
+        }
+    }.body);
+    const loaded = load.loadTable(ab, .{ .code = try table.finish(), .index = 1 });
+    try testing.expectEqual(@as(u32, 0), loaded.unknown + loaded.broken + loaded.missing + loaded.again);
+    const device = call(ab).NextAcpiDevice(null, "ABCD0001") orelse return error.NoDevice;
+    var err: u32 = 99;
+    const status = call(ab).EvaluateAcpi(device, "_STA", null, 0, &err) orelse return error.NoValue;
+    try testing.expectEqual(acpi.ACPIERR_OK, err);
+    try testing.expectEqual(@as(u64, 0x0F), status.integer);
+    call(ab).FreeAcpiValue(status);
+    const wake = call(ab).EvaluateAcpi(null, "\\_SB.DEV1._PRW", null, 0, &err) orelse return error.NoValue;
+    try testing.expectEqual(acpi.ACPI_VALUE_PACKAGE, wake.kind);
+    try testing.expectEqual(@as(u32, 2), wake.count);
+    try testing.expectEqual(@as(u64, 3), wake.to.elements[1].integer);
+    call(ab).FreeAcpiValue(wake);
+    var path: [namespace.PATH_ROOM]u8 = undefined;
+    try testing.expectEqual(@as(u32, 9), call(ab).GetAcpiPath(device, &path, path.len));
+    try testing.expectEqualStrings("\\_SB.DEV1", std.mem.sliceTo(&path, 0));
     try tearDown(ab);
 }

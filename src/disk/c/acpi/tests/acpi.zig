@@ -5,11 +5,13 @@
 //! controller's table read whole, and of the names Acpi saves the tables
 //! under (names.zig), on a root, a list and tables built in memory as a
 //! firmware lays them out - the fixed description as the NucBox K6's
-//! firmware fills it in.
+//! firmware fills it in; and of the EISA identities DEVICES shows as
+//! text (namespace.zig).
 
 const std = @import("std");
 const acpi = @import("sdk").hardware.acpi;
 const names = @import("../names.zig");
+const namespace = @import("../namespace.zig");
 
 const testing = std.testing;
 
@@ -458,4 +460,16 @@ test "a table is saved under its letters, numbered where the list has several wi
     var name: [names.NAME_ROOM:0]u8 = @splat(0);
     try testing.expectEqualStrings("A_B_.aml", std.mem.span(names.nameOf(.{ 'A', '/', 'B', 0 }, .{}, &name)));
     try testing.expectEqualStrings("SSDT12.aml", std.mem.span(names.nameOf("SSDT".*, .{ .place = 12, .of = 40 }, &name)));
+}
+
+test "an EISA identity as its seven characters, and a number that is none" {
+    var text: [7]u8 = undefined;
+    try testing.expect(namespace.eisaText(0x080AD041, &text));
+    try testing.expectEqualStrings("PNP0A08", &text);
+    try testing.expect(namespace.eisaText(0x0C0CD041, &text));
+    try testing.expectEqualStrings("PNP0C0C", &text);
+    // A letter of 0, a number wider than 32 bits, the high bit set.
+    try testing.expect(!namespace.eisaText(0, &text));
+    try testing.expect(!namespace.eisaText(0x1_080A_D041, &text));
+    try testing.expect(!namespace.eisaText(0x080A_D0C1, &text));
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! acpi.resource's base: what the interpreter runs in, the namespace it
-//! built from the firmware's tables, and what loading them found.
+//! built from the firmware's tables, what loading them found, and what
+//! starting the machine took from the fixed description.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -68,7 +69,42 @@ pub const AcpiBase = extern struct {
     notices: Notices = .{},
     /// The tables Load copied in, which the namespace's methods run from.
     copies: ?*anyopaque = null,
+    /// Held by StartAcpi from its first step to its last, so that a
+    /// second waits for the first and finds it done.
+    starting: exec.SignalSemaphore = .{},
+    /// Whether StartAcpi has loaded the tables and started the machine.
+    started: bool = false,
+    /// Where the 32 bits of the lock the firmware shares with the system
+    /// are (its control structure's, `\_GL`'s other half); 0 where it has
+    /// none.
+    firmware_lock: usize = 0,
+    /// The fixed hardware's two control blocks, where the firmware is
+    /// told the lock is free again; an address of 0 where there is none.
+    control: [2]Register = .{ .{}, .{} },
+    /// The RAM the system hands out, which a region's access never
+    /// reaches: exec's regions as cold start found them.
+    ram: [MOST_RAM]Range = @splat(.{}),
+    ram_count: u32 = 0,
 };
+
+/// A register of the fixed hardware, as the fixed description gives it:
+/// its space (SPACE_* of sdk.hardware.acpi), its address there and how
+/// many bytes wide it is.
+pub const Register = extern struct {
+    address: u64 = 0,
+    space: u8 = 0,
+    width: u8 = 0,
+};
+
+/// A stretch of addresses, `end` past the last.
+pub const Range = extern struct {
+    start: usize = 0,
+    end: usize = 0,
+};
+
+/// The most of exec's memory regions kept; a machine with more has the
+/// rest reachable.
+pub const MOST_RAM = 16;
 
 /// The notifications the bytecode's Notify sent, oldest first: each the
 /// device it is about, held, and the value. One sent while it is full is

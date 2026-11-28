@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! acpi.resource's functions: the firmware's namespace - a name found by
-//! its path, the devices gone through, and what a device uses, read from
-//! its resource template. A resource: no Open or Close, its first
-//! function in the first slot. The base comes from
-//! OpenResource("acpi.resource").
+//! its path, the devices gone through, what a device uses, read from its
+//! resource template, the firmware's tables loaded and the machine
+//! started, a name's value read or its method run, and a name's path. A
+//! resource: no Open or Close, its first function in the first slot. The
+//! base comes from OpenResource("acpi.resource").
 ##include resources/acpi as acpi
 ##basetype AcpiBase
 ##name acpi.resource
@@ -23,4 +24,18 @@
 ?*acpi.AcpiResources GetAcpiResources(?*acpi.AcpiNode node, ?*u32 err)
 /// What GetAcpiResources answered given back; nothing for null.
 void FreeAcpiResources(?*acpi.AcpiResources resources)
+/// The firmware's tables loaded into the namespace and the machine
+/// started as the firmware asks to be: its mode, `\_PIC`, every present
+/// device's `_INI`, `\_SB._OSC`; ACPIERR_OK, also where it was started
+/// already, or why not.
+u32 StartAcpi()
+/// What the name at `path` from `scope` holds, or what its method
+/// answers given the `count` values at `args`, as one block; null, with
+/// the reason in `err` where it is given, where there is no answer.
+?*acpi.AcpiValue EvaluateAcpi(?*acpi.AcpiNode scope, ?[*:0]const u8 path, ?[*]const acpi.AcpiValue args, u32 count, ?*u32 err)
+/// What EvaluateAcpi answered given back; nothing for null.
+void FreeAcpiValue(?*acpi.AcpiValue value)
+/// `node`'s path from the root into `buffer` of `size` bytes,
+/// NUL-terminated and cut to fit; its length without the NUL.
+u32 GetAcpiPath(?*acpi.AcpiNode node, [*]u8 buffer, u32 size)
 ##end

@@ -310,6 +310,26 @@ pub fn callNested(outer: *Run, method: *Node, args: []const Item) Error!Item {
     return callIn(&run, method, args);
 }
 
+/// `node` evaluated from outside the bytecode: its method run with `args`
+/// as `call` runs it, or what it holds read as an operand naming it is -
+/// a field read, a name's data held, a reference to what is no data. An
+/// error a read ends with is said in the log, as a method's is.
+pub fn evaluate(ab: *AcpiBase, node: *Node, args: []const Item) Error!Item {
+    const at = namespace.target(node);
+    if (at.object) |held| {
+        if (held.value == .method) return call(ab, at, args);
+    }
+    var run: Run = .{ .ab = ab };
+    defer run.deinit();
+    defer sync.releaseAll(&run);
+    return store.readNode(&run, at) catch |err| {
+        var where: [namespace.PATH_ROOM]u8 = undefined;
+        _ = namespace.pathOf(at, &where);
+        machine.log(ab, exec.LOG_ERROR, "%s: %s\n", .{ @as([*:0]const u8, @ptrCast(&where)), reason(err) });
+        return err;
+    };
+}
+
 fn callIn(run: *Run, method: *Node, args: []const Item) Error!Item {
     defer run.deinit();
     const held = method.object orelse return error.Type;

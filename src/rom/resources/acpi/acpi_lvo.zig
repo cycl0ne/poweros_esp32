@@ -14,6 +14,10 @@ const FindAcpiNode = @import("namespace/findacpinode.zig").FindAcpiNode;
 const NextAcpiDevice = @import("namespace/nextacpidevice.zig").NextAcpiDevice;
 const GetAcpiResources = @import("template/getacpiresources.zig").GetAcpiResources;
 const FreeAcpiResources = @import("template/freeacpiresources.zig").FreeAcpiResources;
+const StartAcpi = @import("start/startacpi.zig").StartAcpi;
+const EvaluateAcpi = @import("evaluate/evaluateacpi.zig").EvaluateAcpi;
+const FreeAcpiValue = @import("evaluate/freeacpivalue.zig").FreeAcpiValue;
+const GetAcpiPath = @import("namespace/getacpipath.zig").GetAcpiPath;
 
 /// acpi.resource's interface, as the SDK generates it from
 /// sdk/fd/acpi_lib.fd.
@@ -42,6 +46,10 @@ const contract_files = [_][]const u8{
     @embedFile("namespace/nextacpidevice.zig"),
     @embedFile("template/getacpiresources.zig"),
     @embedFile("template/freeacpiresources.zig"),
+    @embedFile("start/startacpi.zig"),
+    @embedFile("evaluate/evaluateacpi.zig"),
+    @embedFile("evaluate/freeacpivalue.zig"),
+    @embedFile("namespace/getacpipath.zig"),
 };
 
 fn lvoFindAcpiNode(ab: *AcpiBase, scope: ?*acpi.AcpiNode, path: [*:0]const u8) callconv(.c) ?*acpi.AcpiNode {
@@ -56,6 +64,18 @@ fn lvoGetAcpiResources(ab: *AcpiBase, node: ?*acpi.AcpiNode, err: ?*u32) callcon
 fn lvoFreeAcpiResources(ab: *AcpiBase, resources: ?*acpi.AcpiResources) callconv(.c) void {
     FreeAcpiResources(ab, resources);
 }
+fn lvoStartAcpi(ab: *AcpiBase) callconv(.c) u32 {
+    return StartAcpi(ab);
+}
+fn lvoEvaluateAcpi(ab: *AcpiBase, scope: ?*acpi.AcpiNode, path: ?[*:0]const u8, args: ?[*]const acpi.AcpiValue, count: u32, err: ?*u32) callconv(.c) ?*acpi.AcpiValue {
+    return EvaluateAcpi(ab, scope, path, args, count, err);
+}
+fn lvoFreeAcpiValue(ab: *AcpiBase, value: ?*acpi.AcpiValue) callconv(.c) void {
+    FreeAcpiValue(ab, value);
+}
+fn lvoGetAcpiPath(ab: *AcpiBase, node: ?*acpi.AcpiNode, buffer: [*]u8, size: u32) callconv(.c) u32 {
+    return GetAcpiPath(ab, node, buffer, size);
+}
 
 /// The jump table, in slot order: a resource has no standard vectors, so
 /// its first function is in the first slot.
@@ -64,6 +84,10 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoNextAcpiDevice),
     vec(lvoGetAcpiResources),
     vec(lvoFreeAcpiResources),
+    vec(lvoStartAcpi),
+    vec(lvoEvaluateAcpi),
+    vec(lvoFreeAcpiValue),
+    vec(lvoGetAcpiPath),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

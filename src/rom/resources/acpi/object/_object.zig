@@ -140,10 +140,13 @@ pub const Builtin = enum(u8) { none, osi };
 
 /// A mutex: the level a task must not hold a higher one than to take it,
 /// and who holds it now (an evaluation, `Run`) and how many times over.
+/// `\_GL`'s is `firmware`: it is the firmware's lock as well, taken from
+/// the firmware's side too (interpreter/globallock.zig).
 pub const Mutex = struct {
     sync_level: u8 = 0,
     depth: u16 = 0,
     owner: ?*const anyopaque = null,
+    firmware: bool = false,
 };
 
 /// An event: how many times it was signalled and not yet waited for.

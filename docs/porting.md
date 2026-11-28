@@ -312,7 +312,13 @@ const part = eb.FindBoardPart(null, st.PARTKIND_CRYPTO, st.CHIP_JH7110_CRYPTO) o
   BIOS images (`CHIP_ACPI_VFCT`), which `amdgpu.resource` finds its
   device's image in, and the root of the tables themselves (`CHIP_ACPI`),
   from which `C:Acpi` lists them, saves them and reads the fixed
-  description whole. The module above cannot tell
+  description whole. acpi.resource finds the same root at cold start
+  and touches nothing; `C:Acpi START`, which the startup-sequence runs,
+  has it load the firmware's code and start the machine as that code
+  asks - ACPI mode, each device's `_STA` and `_INI`, `\_SB._OSC` - behind
+  a file that keeps a start that never came back from being tried
+  again. No driver reads the namespace to find its hardware: it finds
+  its part in the list, as on every board. The module above cannot tell
   the difference, and that is the point.
 - **A part nobody lists does not exist.** Every driver of a part answers
   null and goes away quietly, so a new machine starts with none of them

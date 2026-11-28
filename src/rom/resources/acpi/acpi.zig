@@ -19,14 +19,24 @@
 //! the firmware which spaces can be reached (`_REG`). `template/` reads
 //! what a device uses - the template of descriptors its `_CRS` answers -
 //! into entries of one block (`decode.zig`), with the two calls that
-//! make and free it.
+//! make and free it. `start/` loads the tables and starts the machine as
+//! the firmware asks (`_start.zig`, the order; `startacpi.zig`, the
+//! call); `evaluate/` answers what a name holds or its method answers,
+//! as one block of values, and takes a method's arguments the same way.
 //!
 //! **Where it runs.** `machine/` is what the interpreter asks of what it
 //! runs in - memory, the log, the lock, the clock and its waits, the
 //! firmware's tables, one access to an address space - as a table of
 //! calls the base points at. The resource's table is exec's; tools/
 //! acpicheck gives the same code its own and loads a folder of saved
-//! tables on the host, so what is proved there is the resource's code.
+//! tables on the host, so what is proved there is the resource's code -
+//! the start among it, which the tool runs after loading the tables
+//! itself.
+//!
+//! **When it runs.** Cold start makes the namespace with the names it
+//! starts with and finds the firmware's tables, touching nothing of the
+//! machine; StartAcpi, which `C:Acpi START` calls, loads them and starts
+//! the machine.
 //!
 //! The jump table is acpi_lvo.zig, the ROM tag and init acpi_init.zig,
 //! the base acpi_base.zig. This file is the module's root: the names the
@@ -63,3 +73,8 @@ pub const FindAcpiNode = @import("namespace/findacpinode.zig").FindAcpiNode;
 pub const NextAcpiDevice = @import("namespace/nextacpidevice.zig").NextAcpiDevice;
 pub const GetAcpiResources = @import("template/getacpiresources.zig").GetAcpiResources;
 pub const FreeAcpiResources = @import("template/freeacpiresources.zig").FreeAcpiResources;
+pub const start = @import("start/_start.zig");
+pub const StartAcpi = @import("start/startacpi.zig").StartAcpi;
+pub const EvaluateAcpi = @import("evaluate/evaluateacpi.zig").EvaluateAcpi;
+pub const FreeAcpiValue = @import("evaluate/freeacpivalue.zig").FreeAcpiValue;
+pub const GetAcpiPath = @import("namespace/getacpipath.zig").GetAcpiPath;

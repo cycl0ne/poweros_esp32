@@ -21,7 +21,7 @@
 //! `\_TZ` are devices, as ObjectType answers for them on the machines the
 //! firmware was tested on - and four objects of the interpreter's:
 //! `\_REV` (2), `\_OS` ("Microsoft Windows NT"), `\_GL`, the mutex that
-//! stands for the firmware's global lock, and `\_OSI`, the method that
+//! is the firmware's global lock as well, and `\_OSI`, the method that
 //! tells the firmware which interfaces this system has. They are made in
 //! that order, before any table is loaded.
 //!
@@ -270,6 +270,12 @@ fn adopt(parent: *Node, node: *Node) void {
 /// after the last.
 pub fn next(top: *const Node, node: *Node) ?*Node {
     if (node.first) |first| return first;
+    return after(top, node);
+}
+
+/// The node after `node` and everything inside it, in the namespace's
+/// order within the tree below `top`; null after the last.
+pub fn after(top: *const Node, node: *Node) ?*Node {
     var at = node;
     while (at != top) {
         if (at.next) |sibling| return sibling;
@@ -386,7 +392,7 @@ pub fn make(ab: *AcpiBase) bool {
         .{ .name = "_TZ_", .value = .{ .device = {} } },
         .{ .name = "_REV", .value = .{ .integer = 2 } },
         .{ .name = "_OS_", .text = "Microsoft Windows NT" },
-        .{ .name = "_GL_", .value = .{ .mutex = .{} } },
+        .{ .name = "_GL_", .value = .{ .mutex = .{ .firmware = true } } },
         .{ .name = "_OSI", .value = .{ .method = .{ .flags = 1, .builtin = .osi } } },
     };
     for (starts) |start| {
