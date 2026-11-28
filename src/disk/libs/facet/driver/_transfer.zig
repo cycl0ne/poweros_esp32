@@ -610,6 +610,21 @@ const Texel = union(enum) { one: u8, two: u16, four: u32, eight: u64, sixteen: u
 /// image's kind and not only on its format: a `texture` keeps an 8888 texel
 /// spread over 64 bits, ready for the filter to mix, which is what
 /// `texture.spread` makes of it.
+/// A texel of whole numbers `wholes` in `format`'s own bytes, each held
+/// to what its channel holds, or null where `format` is not of whole
+/// numbers: what a texture of them keeps, on the cores (since 1.70) and
+/// on a device of a layout of its own (since 1.242).
+fn wholeTexel(format: texture.Format, wholes: [4]i64) ?Texel {
+    return switch (format) {
+        .r8u, .r8i => .{ .one = wholePattern(format, u8, wholes) },
+        .rg8u, .rg8i, .r16u, .r16i => .{ .two = wholePattern(format, u16, wholes) },
+        .rgba8u, .rgba8i, .rg16u, .rg16i, .r32u, .r32i => .{ .four = wholePattern(format, u32, wholes) },
+        .rgba16u, .rgba16i, .rg32u, .rg32i => .{ .eight = wholePattern(format, u64, wholes) },
+        .rgba32u, .rgba32i => .{ .sixteen = wholePattern(format, u128, wholes) },
+        else => null,
+    };
+}
+
 fn texelOf(image: *const Image, color: u32, parts: [4]f32, words: [4]u32) ?Texel {
     // An image of whole numbers reads the colour's own words, signed
     // where its format is (since 1.70): a number above 1 is what such a
@@ -646,7 +661,9 @@ fn texelOf(image: *const Image, color: u32, parts: [4]f32, words: [4]u32) ?Texel
             .b10g11r11_ufloat_pack32 => .{ .four = pattern(.rg11b10f, u32, parts) },
             .e5b9g9r9_ufloat_pack32 => .{ .four = pattern(.rgb9e5, u32, parts) },
             .r32_sfloat => .{ .four = pattern(.r32f, u32, parts) },
-            else => null,
+            // And the whole numbers since 1.242, which the cores' texture
+            // of them keeps in a buffer's bytes as well.
+            else => wholeTexel(image.texels.format, wholes),
         } else switch (image.texels.format) {
             .rgba8888 => .{ .eight = texture.spread(color) },
             // A texel kept smaller than its colour (since 1.48): the word
@@ -676,11 +693,7 @@ fn texelOf(image: *const Image, color: u32, parts: [4]f32, words: [4]u32) ?Texel
             // (since 1.70), each held to what its channel holds: a clear
             // of such an image reads `uint32` or `int32` of the colour
             // rather than `float32`, as Vulkan has it.
-            .r8u, .r8i => .{ .one = wholePattern(image.texels.format, u8, wholes) },
-            .rg8u, .rg8i, .r16u, .r16i => .{ .two = wholePattern(image.texels.format, u16, wholes) },
-            .rgba8u, .rgba8i, .rg16u, .rg16i, .r32u, .r32i => .{ .four = wholePattern(image.texels.format, u32, wholes) },
-            .rgba16u, .rgba16i, .rg32u, .rg32i => .{ .eight = wholePattern(image.texels.format, u64, wholes) },
-            .rgba32u, .rgba32i => .{ .sixteen = wholePattern(image.texels.format, u128, wholes) },
+            .r8u, .r8i, .rg8u, .rg8i, .r16u, .r16i, .rgba8u, .rgba8i, .rg16u, .rg16i, .r32u, .r32i, .rgba16u, .rgba16i, .rg32u, .rg32i, .rgba32u, .rgba32i => wholeTexel(image.texels.format, wholes),
             // R8G8B8A8's four bytes as they lie, red first: how a texture a
             // view of another format may be made of keeps them (since
             // 1.131), and the same bytes its rows would hold.

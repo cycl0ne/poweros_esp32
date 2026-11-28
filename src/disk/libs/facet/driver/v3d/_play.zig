@@ -1779,22 +1779,12 @@ fn tmuConfiguration(queue: *Queue, set: u32, binding: u32, how: tiling.Sampled, 
 /// the per-pixel mask in P1, as the stream Mesa's back end makes for them
 /// has it (`compile.per_pixel_mask`, v3d_tex.c:313-321; since 1.236).
 fn textureUniforms(queue: *Queue, fixed: shader.Fixed) ?u32 {
-    const dref = fixed.kind == .texture_shadow;
-    const how: tiling.Sampled = if (fixed.needsSampler()) bound: {
-        const sampler = playerOf(queue).resources.samplerOf(0, 0, 0) orelse return null;
-        break :bound tiling.samplerOf(sampler, dref) orelse return null;
-    } else own: {
-        const filter: tiling.Filter = switch (fixed.sampling.filter) {
-            .nearest => .nearest,
-            .bilinear => .bilinear,
-        };
-        const wrap: tiling.Wrap = if (fixed.kind == .texture_cube or fixed.kind == .texture_cube_array) .clamp else switch (fixed.sampling.address) {
-            .wrap => .repeat,
-            .clamp => .clamp,
-        };
-        break :own .{ .state = .{ .mag = filter, .min = filter, .wrap = @splat(wrap) } };
-    };
-    const made = tmuConfiguration(queue, 0, 0, how, dref, false) orelse return null;
+    // A texture of whole numbers is read by the 2D form's programs of
+    // them alone (`wholeProgram`): every other form's program reads
+    // half-floats, which the TMU does not hand back of numbers, and draws
+    // `shader.missing` over one (since 1.242).
+    if (boundWholes(queue) != null) return null;
+    const made = fixedConfiguration(queue, fixed) orelse return null;
     // And after the two, where the program writes 32-bit floats, the
     // specifier its TLBU write reads (`qpu.wide`, since 1.228), after the
     // depth's where the program writes Z (since 1.236).
@@ -1808,6 +1798,64 @@ fn textureUniforms(queue: *Queue, fixed: shader.Fixed) ?u32 {
     if (drops) words[2] = qpu.no_color_specifier;
     if (wide) words[count - 1] = qpu.tlb_f32_specifier;
     return place.address;
+}
+
+/// The TMU's two words for a fixed form's texture, set 0's binding 0:
+/// read through the sampler bound beside it, or the form's own filter
+/// and wraps. A texture of whole numbers is read nearest whatever the
+/// form says, as the cores read one (`texture.wholeColor`): there is
+/// nothing between two numbers to mix.
+fn fixedConfiguration(queue: *Queue, fixed: shader.Fixed) ?Configuration {
+    const dref = fixed.kind == .texture_shadow;
+    const how: tiling.Sampled = if (fixed.needsSampler()) bound: {
+        const sampler = playerOf(queue).resources.samplerOf(0, 0, 0) orelse return null;
+        break :bound tiling.samplerOf(sampler, dref) orelse return null;
+    } else own: {
+        const filter: tiling.Filter = if (boundWholes(queue) != null) .nearest else switch (fixed.sampling.filter) {
+            .nearest => .nearest,
+            .bilinear => .bilinear,
+        };
+        const wrap: tiling.Wrap = if (fixed.kind == .texture_cube or fixed.kind == .texture_cube_array) .clamp else switch (fixed.sampling.address) {
+            .wrap => .repeat,
+            .clamp => .clamp,
+        };
+        break :own .{ .state = .{ .mag = filter, .min = filter, .wrap = @splat(wrap) } };
+    };
+    return tmuConfiguration(queue, 0, 0, how, dref, false);
+}
+
+/// Whether the texture a fixed form samples, set 0's binding 0, is of
+/// whole numbers to the TMU, and if so whether they are signed
+/// (`tiling.Texels.signedWholes`): its image's format as
+/// `tmuConfiguration` reads it. Null for anything else, or nothing bound
+/// (since 1.242).
+fn boundWholes(queue: *Queue) ?bool {
+    const sampled = resourcesOf(playerOf(queue)).sampled(0, 0, 0) orelse return null;
+    const view: *const _image.ImageView = @fieldParentPtr("texels", sampled);
+    const texels = tiling.texelsOf(view.image.format, view.stencil) orelse return null;
+    return texels.signedWholes();
+}
+
+const Whole = struct { made: *const driver.Shader, tmu: Configuration };
+
+/// The 2D texture form over a texture of whole numbers (since 1.242): the
+/// program of their sign for the frame's render target 0, Mesa's back
+/// end's of facet's shader of it (`qpu.whole_texture_fragment`), and the
+/// TMU's words, which its stream takes as a compiled program's does
+/// (`compile.whole_texture_stream`: four words of 32 bits). Null where the
+/// form is another or the texture is not of whole numbers. The texture
+/// of a layer of an array, a cube or a 3D one of them, and the forms that
+/// colour or compare or drop pixels, have no such program yet and draw
+/// `shader.missing` (`textureUniforms`).
+fn wholeProgram(queue: *Queue, fixed: shader.Fixed) ?Whole {
+    if (fixed.kind != .texture and fixed.kind != .texture_sampled) return null;
+    const signed = boundWholes(queue) orelse return null;
+    const tmu = fixedConfiguration(queue, fixed) orelse return null;
+    const player = playerOf(queue);
+    const hardware = player.hardware;
+    const wide = fixedWide(player);
+    const made = if (signed) (if (wide) &hardware.wide_signed_texture else &hardware.signed_texture) else if (wide) &hardware.wide_whole_texture else &hardware.whole_texture;
+    return .{ .made = made, .tmu = tmu };
 }
 
 /// The fixed forms' programs for the frame's render target 0, the one
@@ -2205,8 +2253,17 @@ fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_instan
         // And the shadow one, whose program writes the reference (since
         // 1.142), and a cube of an array, which writes which cube to TMUI
         // (`qpu.cube_array_fragment`, since 1.234).
-        .texture, .texture_color, .texture_array, .texture_cube, .texture_cube_array, .texture_3d, .texture_sampled, .texture_array_sampled, .texture_cube_sampled, .texture_cube_array_sampled, .texture_3d_sampled, .texture_shadow => {
+        .texture, .texture_color, .texture_array, .texture_cube, .texture_cube_array, .texture_3d, .texture_sampled, .texture_array_sampled, .texture_cube_sampled, .texture_cube_array_sampled, .texture_3d_sampled, .texture_shadow => texture: {
             if (fixed.kind == .texture_color) carried = .{ .colors_from = 2 };
+            // A 2D texture of whole numbers: the programs that read them
+            // as four words of 32 bits, kept as the cut-out's are so that
+            // the shader record says what Mesa says of them (since 1.242).
+            if (wholeProgram(queue, fixed)) |whole| {
+                fragment = whole.made.address;
+                own = whole.made;
+                uniforms = streamOf(queue, whole.made.stream(), &.{whole.tmu}, null, 0, .{}) orelse return noRoom(queue, "a draw with no memory for its uniforms");
+                break :texture;
+            }
             fragment = switch (fixed.kind) {
                 .texture, .texture_sampled => programs.texture,
                 .texture_color => programs.texture_color,

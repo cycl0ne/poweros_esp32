@@ -430,6 +430,76 @@ const colorless_cutout_code = cutout_code[0..11].* ++ [_]u64{ nop, nop };
 
 pub const colorless_cutout_fragment = Fragment{ .code = &colorless_cutout_code, .varyings = 2, .uniforms = 3, .center_w = true, .writes_z = true, .disable_ez = true };
 
+/// The texture form over a texture of whole numbers (since 1.242). The
+/// programs above read the TMU's two words of half-floats, which a
+/// texture of numbers hands back as numbers and not as floats; these read
+/// four words of 32 bits, P0 asking for four and P1 for words of 32 bits
+/// (output_type_32_bit, v3d_tex.c:244-256, :313-321), each made a float
+/// by UTOF, or ITOF where the numbers are signed, and held to 0 to 1 by
+/// fsat, an FMOV with the SAT unpack at 7.1 (nir_to_vir.c:1865-1882). That
+/// is how the cores hold one (`texture.wholeColor`): a number above 0 is
+/// its channel at the full, and a channel the format has not reads 0, or
+/// 1 for the alpha, which is what the TMU's swizzle gives
+/// (`tiling.writeTextureState`). These are the words Mesa's back end makes
+/// of facet's own shader of it (`glslc_whole_texture` and
+/// `glslc_signed_texture`, whose test in `compile.zig` holds them to it),
+/// into half-floats, and keyed with `f32_color_rb` into 32-bit floats,
+/// the first float to TLBU with `tlb_f32_specifier`, the uniform after
+/// P0 and P1. 22 registers, inside the 32 each of four threads has
+/// (`registers`).
+const whole_head = [_]u64{
+    0x3A81_3186_BB03_F000, // nop ; nop ; ldvary.rf4; wrtmuc
+    0x5681_D146_BB10_3000, // nop ; fmul rf5, rf4, rf3 ; ldvary.rf7; wrtmuc
+    0x5400_0206_051C_3005, // fadd rf6, rf0, rf5 ; fmul rf8, rf7, rf3
+    0x3820_2189_0503_F008, // fadd rf9, rf0, rf8 ; nop ; thrsw
+    0x3820_3886_BB24_3000, // nop ; mov tmut, rf9 ; thrsw
+    0x3800_3846_BB18_3000, // nop ; mov tmus, rf6
+    0x3882_B186_BB03_F000, // nop ; nop ; ldtmu.rf10
+};
+
+/// The four words made floats and held to 0 to 1: unsigned, by UTOF.
+const unsigned_floats = [_]u64{
+    0x3882_E18E_F603_F2A4, // utof rf14, rf10 ; nop ; ldtmu.rf11
+    0x3883_048F_F639_02E4, // utof rf15, rf11 ; fmov rf18, rf14.sat ; ldtmu.rf12
+    0x3883_44D0_F63D_0324, // utof rf16, rf12 ; fmov rf19, rf15.sat ; ldtmu.rf13
+    0x3800_0511_F641_0364, // utof rf17, rf13 ; fmov rf20, rf16.sat
+};
+
+/// The same signed, by ITOF.
+const signed_floats = [_]u64{
+    0x3882_E18E_F603_F2A0, // itof rf14, rf10 ; nop ; ldtmu.rf11
+    0x3883_048F_F639_02E0, // itof rf15, rf11 ; fmov rf18, rf14.sat ; ldtmu.rf12
+    0x3883_44D0_F63D_0320, // itof rf16, rf12 ; fmov rf19, rf15.sat ; ldtmu.rf13
+    0x3800_0511_F641_0360, // itof rf17, rf13 ; fmov rf20, rf16.sat
+};
+
+/// Into half-floats: two VFPACKs to the TLB, the last thread switch on
+/// the second.
+const whole_half_end = [_]u64{
+    0x3800_1547_3545_0493, // vfpack tlb, rf18, rf19 ; fmov rf21, rf17.sat
+    0x3820_3187_3503_F515, // vfpack tlb, rf20, rf21 ; nop ; thrsw
+    nop,
+    nop,
+};
+
+/// Into 32-bit floats: the first to TLBU, configured, the others to TLB.
+const whole_wide_end = [_]u64{
+    0x3800_1548_F945_0483, // mov tlbu, rf18 ; fmov rf21, rf17.sat
+    0x3820_31C6_BB4C_3000, // nop ; mov tlb, rf19 ; thrsw
+    0x3800_31C6_BB50_3000, // nop ; mov tlb, rf20
+    0x3800_31C6_BB54_3000, // nop ; mov tlb, rf21
+};
+
+const whole_texture_code = whole_head ++ unsigned_floats ++ whole_half_end;
+const wide_whole_texture_code = whole_head ++ unsigned_floats ++ whole_wide_end;
+const signed_texture_code = whole_head ++ signed_floats ++ whole_half_end;
+const wide_signed_texture_code = whole_head ++ signed_floats ++ whole_wide_end;
+
+pub const whole_texture_fragment = Fragment{ .code = &whole_texture_code, .varyings = 2, .uniforms = 2, .center_w = true };
+pub const wide_whole_texture_fragment = Fragment{ .code = &wide_whole_texture_code, .varyings = 2, .uniforms = 3, .center_w = true };
+pub const signed_texture_fragment = Fragment{ .code = &signed_texture_code, .varyings = 2, .uniforms = 2, .center_w = true };
+pub const wide_signed_texture_fragment = Fragment{ .code = &wide_signed_texture_code, .varyings = 2, .uniforms = 3, .center_w = true };
+
 /// What is left of a sample once it is started by S: the last section, and the
 /// two words read and passed on as they are.
 const sample_end = last_section ++ [_]u64{

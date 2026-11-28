@@ -1514,6 +1514,18 @@ pub const per_pixel_mask: u32 = 1 << 2;
 /// two half-floats a word otherwise (since 1.239).
 pub const output_type_32_bit: u32 = 1 << 0;
 
+/// The stream of the texture form over a texture of whole numbers, as
+/// Mesa's back end makes it of facet's shader of it (`qpu.whole_texture_fragment`,
+/// whose test holds it to it; since 1.242): P0 asking for four words, and
+/// P1 for words of 32 bits, helper pixels left out. Into 32-bit floats
+/// the TLB write's specifier follows (`whole_wide_stream`).
+pub const whole_texture_stream = [_]Word{
+    .{ .texture = .{ .unit = 0, .bits = to_vir.wide_texel_words } },
+    .{ .sampler = .{ .unit = 0, .bits = output_type_32_bit | per_pixel_mask } },
+};
+
+pub const whole_wide_stream = whole_texture_stream ++ [_]Word{.{ .float = @bitCast(qpu.tlb_f32_specifier) }};
+
 /// Whether a lookup through the sampler the module declares `which`th
 /// hands back 32-bit floats: Mesa's key->sampler_is_32b (v3d_tex.c:
 /// 240-245), and nir_lower_tex's packing_none where it does
@@ -16355,6 +16367,47 @@ test "texture_cutout's programs are what Mesa's back end makes of facet's cut-ou
     }
 }
 
+test "the texture form's programs over whole numbers are what Mesa's back end makes of facet's shaders of them, word for word: unsigned and signed, into half-floats and into 32-bit floats (since 1.242)" {
+    // As the cut-out's: keyed as v3dv keys a subpass of each
+    // (v3dv_pipeline.c:1240-1243), the sampler not RelaxedPrecision, so
+    // its texels come back four words of 32 bits (sampler_is_32b,
+    // v3dv_pipeline.c:775-787).
+    const keys = [_]Key{ .{}, .{ .f32_color_rb = 1 } };
+    const unsigned = [_]qpu.Fragment{ qpu.whole_texture_fragment, qpu.wide_whole_texture_fragment };
+    const signed = [_]qpu.Fragment{ qpu.signed_texture_fragment, qpu.wide_signed_texture_fragment };
+    const streams = [_][]const Word{ &whole_texture_stream, &whole_wide_stream };
+    inline for (.{ &reference.glslc_whole_texture, &reference.glslc_signed_texture }, .{ unsigned, signed }) |words, programs| {
+        for (keys, programs, streams) |key, fragment, stream| {
+            var work: Work = .{};
+            const code = try throughMesaKeyed(&work, words, key);
+            try testing.expectEqualSlices(u64, code.words, fragment.code);
+            try testing.expectEqual(code.varyings, fragment.varyings);
+            try testing.expectEqual(code.uniform_count, fragment.uniforms);
+            try testing.expectEqual(code.threads, fragment.threads);
+            try testing.expectEqual(code.center_w, fragment.center_w);
+            try testing.expectEqual(code.lock_scoreboard_on_first_thrsw, fragment.lock_scoreboard_on_first_thrsw);
+            try testing.expectEqual(code.writes_z, fragment.writes_z);
+            try testing.expectEqual(code.disable_ez, fragment.disable_ez);
+            try testing.expect(code.registers <= 32);
+            // The stream the draw writes for them (`_play.zig`'s
+            // `wholeProgram`): Mesa's, the specifier a NaN as a float and
+            // so held by its bits.
+            const made = code.stream();
+            try testing.expectEqual(stream.len, made.len);
+            try testing.expectEqual(stream[0], made[0]);
+            try testing.expectEqual(stream[1], made[1]);
+            if (stream.len == 3) try testing.expectEqual(@as(u32, @bitCast(stream[2].float)), @as(u32, @bitCast(made[2].float)));
+        }
+    }
+    // The one sample, its four words, and each converted by its sign.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_signed_texture);
+    try testing.expectEqual(@as(usize, 4), countOf(code, "ldtmu"));
+    try testing.expectEqual(@as(usize, 4), countOf(code, "itof"));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "utof"));
+    try testing.expectEqual(@as(usize, 4), countOf(code, ".sat"));
+}
+
 test "through Mesa's back end, alpha to coverage: FTOC of the colour's alpha, kept of MSF by SETMSF, then Z written through before the colour" {
     var work: Work = .{};
     const code = try throughMesaKeyed(&work, Smooth.words, .{ .sample_alpha_to_coverage = true });
@@ -24853,4 +24906,33 @@ test "imageSize of a 3D storage image as two integers, or as floats, is refused"
     try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&volume, .image_query_size, 0, 0, 24)));
     work = .{};
     try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&volume, .image_query_size, 0, 0, 47)));
+}
+
+test "three whole-number textures in one program, two sampled and one fetched, each four 32-bit words as v3dv returns them for a sampler not mediump: the unsigned made floats by UTOF, the signed by ITOF after its sum, the top half of a word by SHR (since 1.242)" {
+    // FacetBoth 1.90's "shipped whole numbers": v3dv's sampler_is_32b
+    // (v3dv_pipeline.c:775-787) whatever the texture's format, which the
+    // TMU reads as its own type (`tiling.Texels`).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_whole_three);
+    const wide_sampler = Word{ .sampler = .{ .unit = 0, .bits = per_pixel_mask | output_type_32_bit } };
+    var second_sampler = wide_sampler;
+    second_sampler.sampler.unit = 1;
+    // A sample's state and its sampler's, the fetch's state and its P1
+    // as a constant, the other sample's, and the three constants: 32768,
+    // 1/65536 and 16.
+    try expectStream(&.{ wideTexture(0), wide_sampler, wideTexture(2), wordOf(per_pixel_mask | output_type_32_bit), wideTexture(1), second_sampler, wordOf(32768), wordOf(0x3780_0000), wordOf(16) }, code.stream());
+    const sampled = code.sampled();
+    try testing.expectEqual(@as(usize, 3), sampled.len);
+    for (sampled, [3]u32{ 0, 2, 1 }, [3]Whole{ .unsigned, .unsigned, .signed }) |each, binding, whole| {
+        try testing.expectEqual(binding, each.binding);
+        try testing.expectEqual(whole, each.whole);
+        try testing.expect(!each.relaxed);
+    }
+    try testing.expectEqual(@as(usize, 12), countOf(code, "ldtmu"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "tmusf"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "mov tmus,"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "itof"));
+    try testing.expectEqual(@as(usize, 3), countOf(code, "utof"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "shr"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "vfpack tlb"));
 }

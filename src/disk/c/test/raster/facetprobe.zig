@@ -5255,10 +5255,13 @@ fn wholeChecks(probe: *Probe) void {
         return probe.check(false, "a texture of 8 by 8 of four bytes of whole number");
 
     // Four bytes a texel, as they lie: not the eight an unpacked 8888
-    // colour is kept spread in.
+    // colour is kept spread in. A device with a layout of its own rounds
+    // them up to its page: the V3D, which keeps them since facet 1.242,
+    // asks for 4096, as a kept float texture's check has it.
     var needs: facet.MemoryRequirements = undefined;
     fb.GetImageMemoryRequirements(device, numbers[0], &needs);
-    probe.check(needs.size >= across * across * 4 and needs.size < across * across * 8, "its memory is its numbers' own, four bytes a texel");
+    const paged = needs.size == 4096;
+    probe.check(needs.size >= across * across * 4 and (needs.size < across * across * 8 or paged), "its memory is its numbers' own, four bytes a texel, or the page they are rounded up to");
 
     const texels, const texel_bytes = probe.buffer(1024, facet.BUFFER_USAGE_TRANSFER_SRC) orelse
         return probe.check(false, "a buffer the texels come from");

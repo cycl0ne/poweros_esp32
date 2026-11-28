@@ -135,6 +135,15 @@ pub const Hardware = struct {
     cutout: Shader,
     wide_cutout: Shader,
     colorless_cutout: Shader,
+    /// The texture form's programs over a texture of whole numbers, the
+    /// same way: unsigned and signed, into half-floats and into 32-bit
+    /// floats (`qpu.whole_texture_fragment` and the others, since 1.242),
+    /// their streams Mesa's (`compile.whole_texture_stream`), which the
+    /// draw writes as a compiled program's (`_play.zig`'s `wholeProgram`).
+    whole_texture: Shader,
+    wide_whole_texture: Shader,
+    signed_texture: Shader,
+    wide_signed_texture: Shader,
     /// The table has changed since the MMU last read it.
     stale: bool = false,
     /// A job faulted or never ended. Nothing more is sent: what comes after
@@ -216,17 +225,17 @@ fn describe(sys: *ExecBase, physical: *PhysicalDevice) callconv(.c) bool {
             // and since 1.209 its TMU fetches a sample where the frame
             // stored it, in the pixel's quad (item 61's V7), as v3dv
             // reports 1 and 4 on this same V3D (`supported_sample_counts`,
-            // v3dv_device.c:1024-1027, :1179-1189). No whole-number format
-            // (`can.whole_textures`) and no stencil. A mask of no bits
-            // says the device samples no image of that kind at all, which
-            // is what Vulkan means by it. A storage image is of one sample,
+            // v3dv_device.c:1024-1027, :1179-1189). A whole-number format of
+            // one sample, the library's table (`can.whole_textures`, since
+            // 1.242), where v3dv says four as well; and a D24_UNORM_S8_UINT's
+            // stencil of one (`can.sampled_word_stencil`, since 1.240),
+            // which until 1.242 this said 0 of. A storage image is of one sample,
             // the library's table (since 1.217), as v3dv's is
             // (v3dv_device.c:1188), shaderStorageImageMultisample being
             // false.
             said.sampled_image_color_sample_counts = facet.SAMPLE_COUNT_1 | facet.SAMPLE_COUNT_4;
             said.sampled_image_depth_sample_counts = facet.SAMPLE_COUNT_1 | facet.SAMPLE_COUNT_4;
-            said.sampled_image_integer_sample_counts = 0;
-            said.sampled_image_stencil_sample_counts = 0;
+            said.sampled_image_stencil_sample_counts = facet.SAMPLE_COUNT_1;
             // The rasterizer places an edge in 1/64 of a pixel, not 1/256,
             // and a point's or a line's width is told apart that finely
             // with it.
@@ -388,9 +397,12 @@ fn describe(sys: *ExecBase, physical: *PhysicalDevice) callconv(.c) bool {
         // channel: a texture of its own channels is refused here (since
         // 1.69).
         .wide_channels = false,
-        // Nor a texture of whole numbers, for the same reason (since
-        // 1.70).
-        .whole_textures = false,
+        // A texture of whole numbers is kept as it lies, each format its
+        // TMU's type of them, R8I to RGBA32UI, as v3dv samples them
+        // (v3dvx_formats.c:127-183; `tiling.Texels`; since 1.242). The
+        // compiler reads them at 16 bits or 32 (since 1.239), and until
+        // 1.242 the format was refused here.
+        .whole_textures = true,
         // Storage buffer stores and atomics in a fragment program,
         // through the TMU (since 1.170).
         .fragment_stores = true,
@@ -604,7 +616,7 @@ const wide_fragments = [_]*const qpu.Fragment{ &qpu.wide_color_fragment, &qpu.wi
 
 /// Every program in one block of the V3D's.
 fn loadPrograms(hardware: *Hardware) bool {
-    const fragments = [_]*const qpu.Fragment{ &qpu.color_fragment, &qpu.texture_fragment, &qpu.texture_color_fragment, &qpu.array_fragment, &qpu.cube_fragment, &qpu.cube_array_fragment, &qpu.volume_fragment, &qpu.shadow_fragment, &qpu.no_color_fragment, &qpu.words_fragment, &qpu.targeted_color_fragment, &qpu.cutout_fragment, &qpu.wide_cutout_fragment, &qpu.colorless_cutout_fragment } ++ wide_fragments;
+    const fragments = [_]*const qpu.Fragment{ &qpu.color_fragment, &qpu.texture_fragment, &qpu.texture_color_fragment, &qpu.array_fragment, &qpu.cube_fragment, &qpu.cube_array_fragment, &qpu.volume_fragment, &qpu.shadow_fragment, &qpu.no_color_fragment, &qpu.words_fragment, &qpu.targeted_color_fragment, &qpu.cutout_fragment, &qpu.wide_cutout_fragment, &qpu.colorless_cutout_fragment, &qpu.whole_texture_fragment, &qpu.wide_whole_texture_fragment, &qpu.signed_texture_fragment, &qpu.wide_signed_texture_fragment } ++ wide_fragments;
     var words: usize = qpu.coordinate_program.len;
     for (0..qpu.most_varyings + 1) |varyings| words += qpu.vertexProgram(@intCast(varyings)).len;
     for (fragments) |fragment| words += fragment.code.len;
@@ -644,6 +656,11 @@ fn loadPrograms(hardware: *Hardware) bool {
     hardware.cutout = fixedShader(block, put(block, &used, qpu.cutout_fragment.code), &qpu.cutout_fragment);
     hardware.wide_cutout = fixedShader(block, put(block, &used, qpu.wide_cutout_fragment.code), &qpu.wide_cutout_fragment);
     hardware.colorless_cutout = fixedShader(block, put(block, &used, qpu.colorless_cutout_fragment.code), &qpu.colorless_cutout_fragment);
+    hardware.whole_texture = fixedShader(block, put(block, &used, qpu.whole_texture_fragment.code), &qpu.whole_texture_fragment);
+    hardware.wide_whole_texture = fixedShader(block, put(block, &used, qpu.wide_whole_texture_fragment.code), &qpu.wide_whole_texture_fragment);
+    hardware.signed_texture = fixedShader(block, put(block, &used, qpu.signed_texture_fragment.code), &qpu.signed_texture_fragment);
+    hardware.wide_signed_texture = fixedShader(block, put(block, &used, qpu.wide_signed_texture_fragment.code), &qpu.wide_signed_texture_fragment);
+    for ([_]*Shader{ &hardware.whole_texture, &hardware.wide_whole_texture, &hardware.signed_texture, &hardware.wide_signed_texture }) |made| wholeStream(made);
     hardware.space.toGpu(&block);
     hardware.programs_block = block;
     return true;
@@ -661,6 +678,18 @@ fn noColorShader(block: Block, address: u32) Shader {
 /// A program written here at `address` in `block`, as a compiled program
 /// is kept: what the shader record says of it, and no uniform stream of
 /// its own, which the draw writes (since 1.236; `noColorShader`'s before).
+/// A program of the texture form over whole numbers given its stream,
+/// Mesa's: P0 and P1, and into 32-bit floats the TLB write's specifier
+/// (since 1.242). Written where the Hardware keeps it: a Shader is
+/// 16 KiB, and one made and handed back by value four times over put
+/// 80 KiB on the stack of the task that opens the device, past the end
+/// of a shell's (`dos.CLI_DEFAULT_STACK`, 32 KiB) on the board.
+fn wholeStream(made: *Shader) void {
+    const stream: []const compile.Word = if (made.uniform_count == compile.whole_wide_stream.len) &compile.whole_wide_stream else &compile.whole_texture_stream;
+    std.debug.assert(stream.len == made.uniform_count);
+    @memcpy(made.uniforms[0..stream.len], stream);
+}
+
 fn fixedShader(block: Block, address: u32, fragment: *const qpu.Fragment) Shader {
     return .{
         .block = block,

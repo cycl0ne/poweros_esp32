@@ -8171,4 +8171,62 @@ pub const LIBRARY_VERSION = 1;
 /// "shipped float stored" 0 of 230400 apart and the other 337 as in
 /// 1.240, the four float textures among them now sampled in their own
 /// types.
-pub const LIBRARY_REVISION = 241;
+/// 242: **Textures of whole numbers on the V3D (docs/facet-vulkan10.md
+/// item 56, V3D-only; item 40's format set).** The TMU reads the twenty
+/// formats of them as v3dv has it read each, its own type of whole
+/// numbers, R8I (96) to RGBA32UI (113), under SWIZ_X001, SWIZ_XY01 or
+/// SWIZ_XYZW (v3dvx_formats.c:127-183, :193-194; v3d_packet.xml:402-421).
+/// Ported:
+/// - **The texture.** `Capabilities.whole_textures` is true on the V3D.
+///   `tiling.Texels` has the eighteen types, an A8B8G8R8 word R8G8B8A8's
+///   bytes, and `tiling.texelsOf` each format's. A clear on a device of
+///   a layout of its own writes the numbers held to each channel
+///   (`_transfer.wholeTexel`, the cores' arms of it made one function).
+/// - **The limits.** sampledImageIntegerSampleCounts is the table's one
+///   sample, and sampledImageStencilSampleCounts one, where the V3D said
+///   0 of both: a D24_UNORM_S8_UINT's stencil is sampled since 1.240.
+/// - Nothing in the sampler's state or the compiler changes: a border is
+///   one of the TMU's three modes for whole numbers too
+///   (v3dvx_device.c:210-228), and the programs took whole numbers at 16
+///   or 32 bits since 1.239 and 1.240.
+/// - **The fixed texture form over them.** The hand-written programs
+///   read the TMU's two words of half-floats, which it does not hand
+///   back of numbers: FacetProbe's two draws of a texture of RGBA8UI
+///   through the form came back black on the board. Four programs are
+///   new, Mesa's back end's of facet's own shader of the form over
+///   unsigned and over signed numbers, into half-floats and into 32-bit
+///   floats (`qpu.whole_texture_fragment` and the others, the shaders
+///   `glslc_whole_texture` and `glslc_signed_texture`): four words of 32
+///   bits, each UTOF or ITOF and held to 0 to 1 by fsat, the FMOV with
+///   the SAT unpack (nir_to_vir.c:1865-1882), which is how the cores
+///   hold one (`texture.wholeColor`). The draw picks one by the bound
+///   texture's format (`_play.wholeProgram`, `tiling.Texels.signedWholes`)
+///   and writes Mesa's stream for it, P0 of four words and P1 of 32-bit
+///   ones (`compile.whole_texture_stream`); the form's own filter is
+///   nearest over numbers. Their Shaders are written where the Hardware
+///   keeps them (`driver.wholeStream`): made and handed back by value,
+///   16 KiB each, they put 81 KiB on the opening task's stack, and the
+///   first build halted the board as the V3D opened.
+///
+/// Still left out: a texture of whole numbers of four samples
+/// (facet-wide, one sample on every device where v3dv says four); a
+/// stencil of four sampled on the V3D; and the V3D's other fixed forms
+/// over whole numbers - a layer of an array, a cube, a 3D texture, the
+/// texture coloured, the shadow and the cut-out - which draw
+/// `shader.missing` there rather than read numbers as half-floats
+/// (V3D-only: the cores draw every form over them).
+///
+/// Four host tests are new and three grow: a glslc program of three
+/// whole-number textures, two sampled and one fetched, through the back
+/// end; the four fixed-form programs held to Mesa's, word for word, with
+/// their streams; the eighteen texture types and swizzles, and which of
+/// them are whole and signed; six formats copied, cleared, copied out and
+/// blitted on a device of the V3D's layout; each format's `Texels` and
+/// bytes; and the V3D's stencil of one sample in the limits test. 4613
+/// of 4616 host tests pass, 3 skipped. Sixteen mutations: fifteen fail a
+/// host test, and the one that leaves `whole_textures` false on the V3D
+/// is FacetBoth's, its V3D side then refusing the textures. On the CM5,
+/// with exec 1.46: FacetProbe 1110 of 1110; FacetBoth 1.90's 339 cases
+/// the 338 before as they were, and "shipped whole numbers" 0 of 230400
+/// apart, 1 at worst.
+pub const LIBRARY_REVISION = 242;
