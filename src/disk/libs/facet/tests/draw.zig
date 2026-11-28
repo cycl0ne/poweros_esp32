@@ -20082,7 +20082,7 @@ test "a device whose tiles draw the fourteen as the V3D's do: each a colour atta
     fb.DestroyImage(device, read_back);
 }
 
-test "a device whose tiles draw the twenty-one as the V3D's do: each a colour attachment of its own format, never blended, kept for the key, and never an image both drawn and read back (since 1.229)" {
+test "a device whose tiles draw the twenty-one as the V3D's do: each a colour attachment of its own format, never blended, kept for the key, and an image both drawn and read back only where it keeps a texture of whole numbers (since 1.229; read back since 1.243)" {
     var bench = try Bench.up();
     defer bench.down();
     const fb = bench.rig.fb;
@@ -20119,16 +20119,27 @@ test "a device whose tiles draw the twenty-one as the V3D's do: each a colour at
         try testing.expectEqual(facet.Result.success, plain);
         defer fb.DestroyPipeline(device, pipeline);
         try testing.expectEqual(format, _objects.of(_pipeline.Pipeline, pipeline.?).color_formats[0]);
-        // Drawn into and copied out, made; sampled as well, or read as an
-        // input attachment, not: the TMU reads none of them where the
-        // tiles stored it.
+        // Drawn into and copied out, made. Sampled as well, or read as an
+        // input attachment: made where the device keeps a texture of them
+        // (`whole_textures`, the V3D's since 1.242), whose TMU reads each
+        // where the tiles stored it and whose subpass reads one it draws
+        // into out of the tile buffer (since 1.243); refused where it
+        // keeps none, as the V3D refused all twenty-one until then, and
+        // A2B10G10R10_UINT_PACK32, which is no texture's format, either
+        // way.
         var image: ?*facet.Image = null;
         try testing.expectEqual(facet.Result.success, fb.CreateImage(device, &.{ .format = format, .extent = extent, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT | facet.IMAGE_USAGE_TRANSFER_SRC | facet.IMAGE_USAGE_TRANSFER_DST }, &image));
         fb.DestroyImage(device, image);
         for ([2]u32{ facet.IMAGE_USAGE_SAMPLED, facet.IMAGE_USAGE_INPUT_ATTACHMENT }) |read| {
-            var refused: ?*facet.Image = null;
-            try testing.expectEqual(facet.Result.error_validation_failed, fb.CreateImage(device, &.{ .format = format, .extent = extent, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT | read }, &refused));
-            try testing.expect(refused == null);
+            for ([2]bool{ false, true }) |textures| {
+                physical.can.whole_textures = textures;
+                defer physical.can.whole_textures = true;
+                const kept = textures and format != .a2b10g10r10_uint_pack32;
+                var read_back: ?*facet.Image = null;
+                try testing.expectEqual(if (kept) facet.Result.success else facet.Result.error_validation_failed, fb.CreateImage(device, &.{ .format = format, .extent = extent, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT | read }, &read_back));
+                try testing.expectEqual(kept, read_back != null);
+                fb.DestroyImage(device, read_back);
+            }
         }
     }
     // The cores, which read back what they drew, make the same sampled.

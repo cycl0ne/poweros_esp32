@@ -59,6 +59,11 @@
 //! number made a fraction of a power of two: the V3D's TMU reads each as
 //! its own type of whole numbers and returns them at 32 bits (facet
 //! 1.242).
+//! The shipped whole own (since 1.91) is an R32_UINT that a subpass reads
+//! by glslc's subpassLoad where it draws into it, twice over a barrier by
+//! region, and the next subpass reads into the picture: the V3D reads the
+//! first out of the tile buffer a word a channel and the second through
+//! its TMU where the tiles stored it (facet 1.243).
 //! The texture stored by a function (since 1.76) is written by a compute
 //! function of the program's, each group a texel, and drawn: on the V3D
 //! the function runs on the cores, which write each texel where its TMU
@@ -212,7 +217,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.90 (28.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.91 (28.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K";
@@ -1909,6 +1914,53 @@ fn wholeNumbersFragment(fragments: *const shader.Fragments) callconv(.c) void {
     }
 }
 
+/// The number "shipped whole own" clears its attachment to: its top bit
+/// and its lowest, so that three times it carries past 32 bits (since
+/// 1.91).
+const whole_own_clear: u32 = 0x4000_0001;
+
+/// The whole number of the R32_UINT at the pixel, as `subpassLoad` of a
+/// `usubpassInput` reads it.
+fn wholeOwnAt(from: *const shader.Attachment, x: u32, y: u32) u32 {
+    return @truncate(@as(u64, @bitCast(from.intAt(x, y)[0])));
+}
+
+/// What `shipped_whole_own` computes, for the cores: the number the
+/// subpass's own attachment holds at the pixel three times over, and five
+/// times the pixel's x and seven times its y added, each carried past 32
+/// bits as GLSL's uint is, written as the four whole numbers of a uvec4
+/// (since 1.91).
+fn wholeOwnFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    const values = fragments.valuesOf(0);
+    const from = fragments.input(0, 0, 0);
+    for (fragments.quads[0..fragments.count], 0..) |quad, k| {
+        inline for (0..4) |i| {
+            const x = fragments.x + @as(u32, quad.x) + @as(u32, i & 1);
+            const y = fragments.y + @as(u32, quad.y) + @as(u32, i >> 1);
+            const v = if (from) |attachment| wholeOwnAt(attachment, x, y) else 0;
+            values[k][i] = .{ v *% 3 +% x *% 5 +% y *% 7, 0, 0, 1 };
+        }
+    }
+}
+
+/// What `shipped_whole_shown` computes, for the cores: the number's low
+/// byte red, its next green and its top one blue.
+fn wholeShownFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const from = fragments.input(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        var made: @Vector(4, u32) = undefined;
+        inline for (0..4) |i| {
+            const x = fragments.x + @as(u32, quad.x) + @as(u32, i & 1);
+            const y = fragments.y + @as(u32, quad.y) + @as(u32, i >> 1);
+            const v = wholeOwnAt(from, x, y);
+            made[i] = 0xFF00_0000 | (v & 0xFF) << 16 | (v >> 8 & 0xFF) << 8 | v >> 24;
+        }
+        out.* = made;
+    }
+}
+
 /// What `shipped_stencil_input` computes, for the cores: the stencil the
 /// input attachment holds at the pixel, the whole number of the plane a
 /// view of that aspect reads (`shader.Attachment.intAt`), its bit 0 as
@@ -3134,6 +3186,12 @@ const shipped_entries = [_]shader.Entry{
     // Three textures of whole numbers, two sampled and one fetched (since
     // 1.90).
     shader.fragment("shipped whole numbers", &wholeNumbersFragment, 2),
+    // An R32_UINT read where it is drawn into, then by the next subpass,
+    // under a vertex program of no varyings that writes the layer the
+    // second reads (since 1.91).
+    shader.vertex("shipped place", &placeVertex, 0),
+    shader.fragmentWriting("shipped whole own", &wholeOwnFragment, 0, 1, .uints),
+    shader.fragment("shipped whole shown", &wholeShownFragment, 0),
 };
 const shipped_words = [_]shader.Spirv{
     .{},                                            .{},                                        .{},                                           .{},
@@ -3166,7 +3224,8 @@ const shipped_words = [_]shader.Spirv{
     Shipped.CollapsedKept.spirv,                    shader.Spirv.of(&shipped_fetch_four),       shader.Spirv.of(&shipped_subpass),             shader.Spirv.of(&shipped_stored),
     shader.Spirv.of(&shipped_drawn_stored),         shader.Spirv.of(&shipped_two_colours),      shader.Spirv.of(&shipped_cubes),               shader.Spirv.of(&shipped_subpass_four),
     Shipped.Fine.spirv,                             shader.Spirv.of(&shipped_fine_mediump),     shader.Spirv.of(&shipped_stencil_input),       shader.Spirv.of(&shipped_half_stored),
-    shader.Spirv.of(&shipped_float_halved),         shader.Spirv.of(&shipped_whole_numbers),
+    shader.Spirv.of(&shipped_float_halved),         shader.Spirv.of(&shipped_whole_numbers),    shader.Spirv.of(&shipped_place),               shader.Spirv.of(&shipped_whole_own),
+    shader.Spirv.of(&shipped_whole_shown),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -3249,6 +3308,183 @@ const shipped_whole_numbers = [_]u32{
     0x00000048, 0x00000047, 0x0000004D, 0x00070050, 0x0000002E, 0x00000049,
     0x00000035, 0x0000003E, 0x00000043, 0x00000048, 0x0003003E, 0x00000030,
     0x00000049, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, of `placeVertex` as a vertex shader: the
+/// place moved by the instance's offset times W, and no varying. A
+/// program that reads an input attachment through the TMU reads the
+/// layer, which a vertex function run on the CPU does not lay down: the
+/// V3D draws it under a vertex program it compiled, which writes the
+/// layer as its first varying (`driver.compiled`; facet 1.215; since
+/// 1.91).
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 p;
+/// layout(location = 3) in vec2 moved;
+/// void main() {
+///     gl_Position = vec4(p.xy + moved * p.w, p.z, p.w);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=vert place.vert -o place.spv   # 214 words
+/// spirv-val --target-env vulkan1.0 place.spv            # no output, and 0
+/// ```
+const shipped_place = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000028, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00000011, 0x00000016,
+    0x00030047, 0x0000000B, 0x00000002, 0x00050048, 0x0000000B, 0x00000000,
+    0x0000000B, 0x00000000, 0x00050048, 0x0000000B, 0x00000001, 0x0000000B,
+    0x00000001, 0x00050048, 0x0000000B, 0x00000002, 0x0000000B, 0x00000003,
+    0x00050048, 0x0000000B, 0x00000003, 0x0000000B, 0x00000004, 0x00040047,
+    0x00000011, 0x0000001E, 0x00000000, 0x00040047, 0x00000016, 0x0000001E,
+    0x00000003, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
+    0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006,
+    0x00000004, 0x00040015, 0x00000008, 0x00000020, 0x00000000, 0x0004002B,
+    0x00000008, 0x00000009, 0x00000001, 0x0004001C, 0x0000000A, 0x00000006,
+    0x00000009, 0x0006001E, 0x0000000B, 0x00000007, 0x00000006, 0x0000000A,
+    0x0000000A, 0x00040020, 0x0000000C, 0x00000003, 0x0000000B, 0x0004003B,
+    0x0000000C, 0x0000000D, 0x00000003, 0x00040015, 0x0000000E, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000000E, 0x0000000F, 0x00000000, 0x00040020,
+    0x00000010, 0x00000001, 0x00000007, 0x0004003B, 0x00000010, 0x00000011,
+    0x00000001, 0x00040017, 0x00000012, 0x00000006, 0x00000002, 0x00040020,
+    0x00000015, 0x00000001, 0x00000012, 0x0004003B, 0x00000015, 0x00000016,
+    0x00000001, 0x0004002B, 0x00000008, 0x00000018, 0x00000003, 0x00040020,
+    0x00000019, 0x00000001, 0x00000006, 0x0004002B, 0x00000008, 0x0000001E,
+    0x00000002, 0x00040020, 0x00000026, 0x00000003, 0x00000007, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003D, 0x00000007, 0x00000013, 0x00000011, 0x0007004F, 0x00000012,
+    0x00000014, 0x00000013, 0x00000013, 0x00000000, 0x00000001, 0x0004003D,
+    0x00000012, 0x00000017, 0x00000016, 0x00050041, 0x00000019, 0x0000001A,
+    0x00000011, 0x00000018, 0x0004003D, 0x00000006, 0x0000001B, 0x0000001A,
+    0x0005008E, 0x00000012, 0x0000001C, 0x00000017, 0x0000001B, 0x00050081,
+    0x00000012, 0x0000001D, 0x00000014, 0x0000001C, 0x00050041, 0x00000019,
+    0x0000001F, 0x00000011, 0x0000001E, 0x0004003D, 0x00000006, 0x00000020,
+    0x0000001F, 0x00050051, 0x00000006, 0x00000023, 0x0000001D, 0x00000000,
+    0x00050051, 0x00000006, 0x00000024, 0x0000001D, 0x00000001, 0x00070050,
+    0x00000007, 0x00000025, 0x00000023, 0x00000024, 0x00000020, 0x0000001B,
+    0x00050041, 0x00000026, 0x00000027, 0x0000000D, 0x0000000F, 0x0003003E,
+    0x00000027, 0x00000025, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, for a subpass's own R32_UINT read where it
+/// draws into it: the number three times over, and five times the pixel's
+/// x and seven times its y added. The V3D reads it out of the tile buffer,
+/// render target 0, a word a channel, as v3dv keys a target of whole
+/// numbers f32_color_rb (facet 1.243; since 1.91).
+///
+/// ```glsl
+/// #version 450
+/// layout(input_attachment_index = 0, set = 0, binding = 0) uniform usubpassInput own;
+/// layout(location = 0) out uvec4 outValue;
+/// void main() {
+///     uint v = subpassLoad(own).r;
+///     outValue = uvec4(v * 3u + uint(gl_FragCoord.x) * 5u + uint(gl_FragCoord.y) * 7u, 0u, 0u, 1u);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag whole_own.frag -o whole_own.spv   # 226 words
+/// spirv-val --target-env vulkan1.0 whole_own.spv                # no output, and 0
+/// ```
+const shipped_whole_own = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002D, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000028, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000016,
+    0x0000001D, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x0000000B,
+    0x00000021, 0x00000000, 0x00040047, 0x0000000B, 0x00000022, 0x00000000,
+    0x00040047, 0x0000000B, 0x0000002B, 0x00000000, 0x00040047, 0x00000016,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000001D, 0x0000000B, 0x0000000F,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015,
+    0x00000006, 0x00000020, 0x00000000, 0x00090019, 0x00000009, 0x00000006,
+    0x00000006, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000000,
+    0x00040020, 0x0000000A, 0x00000000, 0x00000009, 0x0004003B, 0x0000000A,
+    0x0000000B, 0x00000000, 0x00040015, 0x0000000D, 0x00000020, 0x00000001,
+    0x0004002B, 0x0000000D, 0x0000000E, 0x00000000, 0x00040017, 0x0000000F,
+    0x0000000D, 0x00000002, 0x0005002C, 0x0000000F, 0x00000010, 0x0000000E,
+    0x0000000E, 0x00040017, 0x00000011, 0x00000006, 0x00000004, 0x0004002B,
+    0x00000006, 0x00000013, 0x00000000, 0x00040020, 0x00000015, 0x00000003,
+    0x00000011, 0x0004003B, 0x00000015, 0x00000016, 0x00000003, 0x0004002B,
+    0x00000006, 0x00000018, 0x00000003, 0x00030016, 0x0000001A, 0x00000020,
+    0x00040017, 0x0000001B, 0x0000001A, 0x00000004, 0x00040020, 0x0000001C,
+    0x00000001, 0x0000001B, 0x0004003B, 0x0000001C, 0x0000001D, 0x00000001,
+    0x00040020, 0x0000001E, 0x00000001, 0x0000001A, 0x0004002B, 0x00000006,
+    0x00000022, 0x00000005, 0x0004002B, 0x00000006, 0x00000025, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000029, 0x00000007, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x00000009, 0x0000000C, 0x0000000B, 0x00050062, 0x00000011, 0x00000012,
+    0x0000000C, 0x00000010, 0x00050051, 0x00000006, 0x00000014, 0x00000012,
+    0x00000000, 0x00050084, 0x00000006, 0x00000019, 0x00000014, 0x00000018,
+    0x00050041, 0x0000001E, 0x0000001F, 0x0000001D, 0x00000013, 0x0004003D,
+    0x0000001A, 0x00000020, 0x0000001F, 0x0004006D, 0x00000006, 0x00000021,
+    0x00000020, 0x00050084, 0x00000006, 0x00000023, 0x00000021, 0x00000022,
+    0x00050080, 0x00000006, 0x00000024, 0x00000019, 0x00000023, 0x00050041,
+    0x0000001E, 0x00000026, 0x0000001D, 0x00000025, 0x0004003D, 0x0000001A,
+    0x00000027, 0x00000026, 0x0004006D, 0x00000006, 0x00000028, 0x00000027,
+    0x00050084, 0x00000006, 0x0000002A, 0x00000028, 0x00000029, 0x00050080,
+    0x00000006, 0x0000002B, 0x00000024, 0x0000002A, 0x00070050, 0x00000011,
+    0x0000002C, 0x0000002B, 0x00000013, 0x00000013, 0x00000025, 0x0003003E,
+    0x00000016, 0x0000002C, 0x000100FD, 0x00010038,
+};
+
+/// The same R32_UINT read by the next subpass, which the V3D fetches
+/// through its TMU where the tiles stored it: the number's low byte red,
+/// its next green and its top one blue (facet 1.243; since 1.91).
+///
+/// ```glsl
+/// #version 450
+/// layout(input_attachment_index = 0, set = 0, binding = 0) uniform usubpassInput own;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     uint v = subpassLoad(own).r;
+///     outColor = vec4(float(v & 255u) / 255.0, float((v >> 8) & 255u) / 255.0, float(v >> 24) / 255.0, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag whole_shown.frag -o whole_shown.spv   # 205 words
+/// spirv-val --target-env vulkan1.0 whole_shown.spv                  # no output, and 0
+/// ```
+const shipped_whole_shown = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002D, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000028, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0006000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000018,
+    0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x00000021,
+    0x00000000, 0x00040047, 0x0000000B, 0x00000022, 0x00000000, 0x00040047,
+    0x0000000B, 0x0000002B, 0x00000000, 0x00040047, 0x00000018, 0x0000001E,
+    0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
+    0x00040015, 0x00000006, 0x00000020, 0x00000000, 0x00090019, 0x00000009,
+    0x00000006, 0x00000006, 0x00000000, 0x00000000, 0x00000000, 0x00000002,
+    0x00000000, 0x00040020, 0x0000000A, 0x00000000, 0x00000009, 0x0004003B,
+    0x0000000A, 0x0000000B, 0x00000000, 0x00040015, 0x0000000D, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000000D, 0x0000000E, 0x00000000, 0x00040017,
+    0x0000000F, 0x0000000D, 0x00000002, 0x0005002C, 0x0000000F, 0x00000010,
+    0x0000000E, 0x0000000E, 0x00040017, 0x00000011, 0x00000006, 0x00000004,
+    0x00030016, 0x00000015, 0x00000020, 0x00040017, 0x00000016, 0x00000015,
+    0x00000004, 0x00040020, 0x00000017, 0x00000003, 0x00000016, 0x0004003B,
+    0x00000017, 0x00000018, 0x00000003, 0x0004002B, 0x00000006, 0x0000001A,
+    0x000000FF, 0x0004002B, 0x0000000D, 0x00000020, 0x00000008, 0x0004002B,
+    0x0000000D, 0x00000026, 0x00000018, 0x0004002B, 0x00000015, 0x0000002A,
+    0x3F800000, 0x0004002B, 0x00000015, 0x0000002C, 0x3B808081, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003D, 0x00000009, 0x0000000C, 0x0000000B, 0x00050062, 0x00000011,
+    0x00000012, 0x0000000C, 0x00000010, 0x00050051, 0x00000006, 0x00000014,
+    0x00000012, 0x00000000, 0x000500C7, 0x00000006, 0x0000001B, 0x00000014,
+    0x0000001A, 0x00040070, 0x00000015, 0x0000001C, 0x0000001B, 0x00050085,
+    0x00000015, 0x0000001E, 0x0000001C, 0x0000002C, 0x000500C2, 0x00000006,
+    0x00000021, 0x00000014, 0x00000020, 0x000500C7, 0x00000006, 0x00000022,
+    0x00000021, 0x0000001A, 0x00040070, 0x00000015, 0x00000023, 0x00000022,
+    0x00050085, 0x00000015, 0x00000024, 0x00000023, 0x0000002C, 0x000500C2,
+    0x00000006, 0x00000027, 0x00000014, 0x00000026, 0x00040070, 0x00000015,
+    0x00000028, 0x00000027, 0x00050085, 0x00000015, 0x00000029, 0x00000028,
+    0x0000002C, 0x00070050, 0x00000016, 0x0000002B, 0x0000001E, 0x00000024,
+    0x00000029, 0x0000002A, 0x0003003E, 0x00000018, 0x0000002B, 0x000100FD,
+    0x00010038,
 };
 
 /// glslc's own output, at -O, for a sample of an image of four at the
@@ -10916,6 +11152,11 @@ const Side = struct {
     /// stopped it at `upInput` from 1.75 on (since 1.79).
     blocks: [64]?*facet.DeviceMemory = @splat(null),
     block_count: u32 = 0,
+    /// The fragment entry of the pipeline CreateGraphicsPipelines last
+    /// refused, and what it answered, for the line that says FacetBoth
+    /// stopped (since 1.91).
+    refused: ?[*:0]const u8 = null,
+    refused_with: facet.Result = .success,
     vertices: ?*facet.Buffer = null,
     places: ?*facet.Buffer = null,
     indices: ?*facet.Buffer = null,
@@ -11103,6 +11344,13 @@ const Side = struct {
     whole_layout: ?*facet.PipelineLayout = null,
     whole_set: ?*facet.DescriptorSet = null,
     whole_staging: ?*facet.Buffer = null,
+    /// "shipped whole own"'s R32_UINT, its view, the pass of two subpasses
+    /// that reads it, its framebuffer and its set (since 1.91).
+    whole_own: ?*facet.Image = null,
+    whole_own_view: ?*facet.ImageView = null,
+    whole_own_pass: ?*facet.RenderPass = null,
+    whole_own_frame: ?*facet.Framebuffer = null,
+    whole_own_set: ?*facet.DescriptorSet = null,
     rgba_stored_set: ?*facet.DescriptorSet = null,
     rgba_stored_sampled: ?*facet.DescriptorSet = null,
     drawn_resolving: ?*facet.RenderPass = null,
@@ -11236,8 +11484,9 @@ const Side = struct {
 
         const binding = facet.DescriptorSetLayoutBinding{ .binding = 0, .descriptor_type = .sampled_image, .stage_flags = facet.SHADER_STAGE_FRAGMENT };
         try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 1, .bindings = @ptrCast(&binding) }, &side.set_layout), error.Refused);
-        // The last two are "shipped stored"'s (since 1.77).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 }, &side.descriptor_pool), error.Refused);
+        // The last two are "shipped stored"'s (since 1.77), and the one
+        // after them "shipped whole own"'s (since 1.91).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -11326,6 +11575,54 @@ const Side = struct {
         try side.upMarks();
         try side.upStored();
         try side.upWholes();
+        try side.upWholeOwn();
+    }
+
+    /// "shipped whole own"'s R32_UINT, read by the subpass that draws into
+    /// it, in the general layout a loop is in, and by the next one into the
+    /// picture, as `own_pass` reads its colour (since 1.91). It is made
+    /// both drawn and read as an input attachment: on the V3D since facet
+    /// 1.243, which refused it before.
+    fn upWholeOwn(side: *Side) Failure!void {
+        const fb = side.fb;
+        const device = side.device.?;
+        const extent = facet.Extent3D{ .width = side.width, .height = side.height };
+        try side.image(.{ .format = .r32_uint, .extent = extent, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT | facet.IMAGE_USAGE_INPUT_ATTACHMENT }, 0, &side.whole_own);
+        side.whole_own_view = try side.view(side.whole_own.?, .r32_uint, facet.IMAGE_ASPECT_COLOR, 1);
+        const attachments = [2]facet.AttachmentDescription{
+            .{ .format = .r32_uint, .load_op = .clear, .store_op = .dont_care, .final_layout = .general },
+            .{ .format = formats[0], .load_op = .clear, .store_op = .store, .final_layout = .general },
+        };
+        const own = facet.AttachmentReference{ .attachment = 0, .layout = .general };
+        const picture = facet.AttachmentReference{ .attachment = 1, .layout = .general };
+        const subpasses = [2]facet.SubpassDescription{
+            .{ .input_attachment_count = 1, .input_attachments = @ptrCast(&own), .color_attachment_count = 1, .color_attachments = @ptrCast(&own) },
+            .{ .input_attachment_count = 1, .input_attachments = @ptrCast(&own), .color_attachment_count = 1, .color_attachments = @ptrCast(&picture) },
+        };
+        // The barriers inside the first are by region, as a subpass's
+        // dependency on itself is to say; the second waits for the first.
+        const written = facet.SubpassDependency{
+            .src_subpass = 0,
+            .dst_subpass = 1,
+            .src_stage_mask = facet.PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT,
+            .dst_stage_mask = facet.PIPELINE_STAGE_FRAGMENT_SHADER,
+            .src_access_mask = facet.ACCESS_COLOR_ATTACHMENT_WRITE,
+            .dst_access_mask = facet.ACCESS_INPUT_ATTACHMENT_READ,
+            .dependency_flags = facet.DEPENDENCY_BY_REGION,
+        };
+        const dependencies = [2]facet.SubpassDependency{
+            .{ .src_subpass = 0, .dst_subpass = 0, .src_stage_mask = written.src_stage_mask, .dst_stage_mask = written.dst_stage_mask, .src_access_mask = written.src_access_mask, .dst_access_mask = written.dst_access_mask, .dependency_flags = facet.DEPENDENCY_BY_REGION },
+            written,
+        };
+        try expect(fb.CreateRenderPass(device, &.{ .attachment_count = 2, .attachments = &attachments, .subpass_count = 2, .subpasses = &subpasses, .dependency_count = 2, .dependencies = &dependencies }, &side.whole_own_pass), error.Refused);
+        const views = [2]*facet.ImageView{ side.whole_own_view.?, side.picture_views[0].? };
+        try expect(fb.CreateFramebuffer(device, &.{ .render_pass = side.whole_own_pass.?, .attachment_count = 2, .attachments = &views, .width = side.width, .height = side.height }, &side.whole_own_frame), error.Refused);
+        var sets: [1]?*facet.DescriptorSet = undefined;
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 1, .set_layouts = @ptrCast(&side.input_set_layout) }, &sets), error.Refused);
+        side.whole_own_set = sets[0].?;
+        const info = facet.DescriptorImageInfo{ .image_view = side.whole_own_view.?, .image_layout = .general };
+        const write = facet.WriteDescriptorSet{ .dst_set = side.whole_own_set.?, .dst_binding = 0, .descriptor_type = .input_attachment, .image_info = @ptrCast(&info) };
+        fb.UpdateDescriptorSets(device, 1, @ptrCast(&write), 0, null);
     }
 
     /// "shipped whole numbers"' three textures, filled from a buffer
@@ -12229,6 +12526,10 @@ const Side = struct {
         fb.DestroyDescriptorSetLayout(device, side.input_set_layout);
         fb.DestroyImageView(device, side.input_view);
         fb.DestroyImage(device, side.input);
+        fb.DestroyFramebuffer(device, side.whole_own_frame);
+        fb.DestroyRenderPass(device, side.whole_own_pass);
+        fb.DestroyImageView(device, side.whole_own_view);
+        fb.DestroyImage(device, side.whole_own);
         fb.DestroyBuffer(device, side.whole_staging);
         fb.DestroyPipelineLayout(device, side.whole_layout);
         fb.DestroyDescriptorSetLayout(device, side.whole_set_layout);
@@ -12427,7 +12728,12 @@ const Side = struct {
     fn use(side: *Side, options: Options) Failure!void {
         const slot = &side.made[side.made_count];
         var made: ?*facet.Pipeline = null;
-        try expect(side.make(options, &made), error.Refused);
+        const result = side.make(options, &made);
+        if (result != .success) {
+            side.refused = options.fragment;
+            side.refused_with = result;
+        }
+        try expect(result, error.Refused);
         slot.* = made;
         side.made_count += 1;
         side.fb.CmdBindPipeline(side.commands.?, .graphics, made.?);
@@ -14095,6 +14401,32 @@ const Cases = struct {
     /// Three textures of whole numbers drawn over the quad by glslc's
     /// program, two sampled through the nearest sampler and one fetched
     /// (since 1.90).
+    /// An R32_UINT cleared to `whole_own_clear`, read where it is drawn
+    /// into by glslc's subpassLoad, twice, each after a barrier by region,
+    /// so that the second reads what the first drew; then the next subpass
+    /// reads it into the picture. The V3D reads the first two out of the
+    /// tile buffer, render target 0, a word a channel (docs/facet-vulkan10.md
+    /// item 56, facet 1.243), and fetches the last through the TMU where
+    /// the tiles stored it; the cores give the function the tile's numbers
+    /// (since 1.91).
+    fn shippedWholeOwn(side: *Side) Failure!void {
+        const fb = side.fb;
+        const commands = side.commands.?;
+        const clears = [2]facet.ClearValue{ .{ .color = .{ .uint32 = .{ whole_own_clear, 0, 0, 0 } } }, .{ .color = .{ .float32 = .{ 0.05, 0.1, 0.3, 1 } } } };
+        fb.CmdBeginRenderPass(commands, &.{ .render_pass = side.whole_own_pass.?, .framebuffer = side.whole_own_frame.?, .render_area = side.areaOf(null), .clear_value_count = 2, .clear_values = &clears }, .@"inline");
+        side.state();
+        fb.CmdBindDescriptorSets(commands, .graphics, side.input_layout.?, 0, 1, @ptrCast(&side.whole_own_set), 0, null);
+        try side.use(.{ .pass = side.whole_own_pass.?, .vertex = "shipped place", .fragment = "shipped whole own", .layout = side.input_layout.? });
+        const written = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_COLOR_ATTACHMENT_WRITE, .dst_access_mask = facet.ACCESS_INPUT_ATTACHMENT_READ };
+        for (0..2) |_| {
+            fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT, facet.PIPELINE_STAGE_FRAGMENT_SHADER, facet.DEPENDENCY_BY_REGION, 1, @ptrCast(&written), 0, null, 0, null);
+            side.draw(quad_at, 6);
+        }
+        fb.CmdNextSubpass(commands, .@"inline");
+        try side.use(.{ .pass = side.whole_own_pass.?, .subpass = 1, .vertex = "shipped place", .fragment = "shipped whole shown", .layout = side.input_layout.? });
+        side.draw(quad_at, 6);
+        side.end();
+    }
     fn shippedWholes(side: *Side) Failure!void {
         side.begin(.{});
         side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.whole_layout.?, 0, 1, @ptrCast(&side.whole_set), 0, null);
@@ -14487,6 +14819,7 @@ const cases = [_]Case{
     .{ .name = "shipped stored", .run = &Cases.shippedStored },
     .{ .name = "shipped float stored", .run = &Cases.shippedFloatStored },
     .{ .name = "shipped whole numbers", .run = &Cases.shippedWholes },
+    .{ .name = "shipped whole own", .run = &Cases.shippedWholeOwn },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles
     // since facet 1.219 (item 57 step 3).
     .{ .name = "shipped drawn stored", .run = &Cases.shippedDrawnStored },
@@ -14738,6 +15071,9 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
             error.Refused => "facet.library refused something",
             error.DeviceLost => "the device is lost",
         })});
+        for ([2]*const Side{ &cores, &gpu }, [2][*:0]const u8{ "the cores", "the other" }) |side, name| {
+            if (side.refused) |fragment| _ = Printf(dl, "  %s refused a pipeline of \"%s\": %ld\n", .{ name, fragment, @as(i64, @intFromEnum(side.refused_with)) });
+        }
         return dos.RETURN_FAIL;
     };
 }
