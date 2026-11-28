@@ -483,12 +483,15 @@ pub const Capabilities = extern struct {
     /// of the format reads one (`shader.Texels.colorAt`), a whole number
     /// being no colour. For a counter, an index into a table, an object
     /// id or a bitfield a function reads or writes a texel at a time.
-    /// True on the cores; false on the V3D, where CreateImage answers
-    /// `error_validation_failed` for such an image
-    /// (`error_format_not_supported` until 1.135) and
-    /// GetPhysicalDeviceFormatProperties says the format is sampled by
-    /// nothing. No such format is filtered linearly or drawn into, on any
-    /// device. (Since 1.70.)
+    /// True on the cores, and on the V3D since 1.242, whose TMU reads each
+    /// format as its own type of whole numbers (`tiling.Texels`) and whose
+    /// compiled programs sample them at 16 bits or 32. False there until
+    /// then, where CreateImage answered `error_validation_failed` for such
+    /// an image (`error_format_not_supported` until 1.135) and
+    /// GetPhysicalDeviceFormatProperties said the format was sampled by
+    /// nothing. No such format is filtered linearly on any device, nor
+    /// drawn into but where the tiles keep its numbers
+    /// (`whole_targets`, since 1.227). (Since 1.70.)
     whole_textures: bool = false,
     /// A fragment shader's SPIR-V may write a storage buffer and change
     /// its words through atomics (`fragment_stores_and_atomics`). True on

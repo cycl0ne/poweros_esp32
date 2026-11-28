@@ -281,6 +281,27 @@ const TEXTURE_R11F_G11F_B10F: u64 = 19;
 const TEXTURE_RGB9_E5: u64 = 20;
 const TEXTURE_R32F: u64 = 29;
 const TEXTURE_RGBA32F: u64 = 31;
+/// The whole numbers', as v3dv samples them, each of its own type
+/// (v3dvx_formats.c:127-183, :193-194; v3d_packet.xml:402-421): R8I is 96
+/// and RGBA32UI 113, signed before unsigned at each width and count.
+/// (Since 1.242.)
+const TEXTURE_R8I: u64 = 96;
+const TEXTURE_R8UI: u64 = 97;
+const TEXTURE_RG8I: u64 = 98;
+const TEXTURE_RG8UI: u64 = 99;
+const TEXTURE_RGBA8I: u64 = 100;
+const TEXTURE_R16I: u64 = 102;
+const TEXTURE_R16UI: u64 = 103;
+const TEXTURE_RG16I: u64 = 104;
+const TEXTURE_RG16UI: u64 = 105;
+const TEXTURE_RGBA16I: u64 = 106;
+const TEXTURE_RGBA16UI: u64 = 107;
+const TEXTURE_R32I: u64 = 108;
+const TEXTURE_R32UI: u64 = 109;
+const TEXTURE_RG32I: u64 = 110;
+const TEXTURE_RG32UI: u64 = 111;
+const TEXTURE_RGBA32I: u64 = 112;
+const TEXTURE_RGBA32UI: u64 = 113;
 
 const SWIZZLE_ZERO: u64 = 0;
 const SWIZZLE_ONE: u64 = 1;
@@ -329,6 +350,30 @@ pub const Texels = enum {
     /// SWIZ_XYZ1 (v3dvx_formats.c:200-201; since 1.241).
     rg11b10f,
     rgb9e5,
+    /// The whole numbers a texture keeps as they lie, where the device
+    /// keeps them (`Capabilities.whole_textures`; since 1.242): one, two
+    /// or four channels of 8, 16 or 32 bits, unsigned or signed, read as
+    /// v3dv reads them, (r, 0, 0, 1), (r, g, 0, 1) or (r, g, b, a), its
+    /// 1 a whole one (SWIZ_X001, SWIZ_XY01, SWIZ_XYZW; v3dvx_formats.c:
+    /// 127-183). The TMU filters none of them.
+    r8ui,
+    r8i,
+    rg8ui,
+    rg8i,
+    rgba8ui,
+    rgba8i,
+    r16ui,
+    r16i,
+    rg16ui,
+    rg16i,
+    rgba16ui,
+    rgba16i,
+    r32ui,
+    r32i,
+    rg32ui,
+    rg32i,
+    rgba32ui,
+    rgba32i,
 
     pub fn bytes(texels: Texels) u32 {
         return switch (texels) {
@@ -337,6 +382,36 @@ pub const Texels = enum {
             .r8 => 1,
             .rgba16f => 8,
             .rgba32f => 16,
+            .r8ui, .r8i => 1,
+            .rg8ui, .rg8i, .r16ui, .r16i => 2,
+            .rgba8ui, .rgba8i, .rg16ui, .rg16i, .r32ui, .r32i => 4,
+            .rgba16ui, .rgba16i, .rg32ui, .rg32i => 8,
+            .rgba32ui, .rgba32i => 16,
+        };
+    }
+
+    /// Whether the TMU hands back whole numbers of it, and if so whether
+    /// they are signed: null for a colour, a depth or a stencil. A fixed
+    /// form's texture of them is drawn by a program of its own
+    /// (`qpu.whole_texture_fragment`, `_play.zig`'s `wholeProgram`; since
+    /// 1.242).
+    pub fn signedWholes(texels: Texels) ?bool {
+        return switch (texels) {
+            .r8ui, .rg8ui, .rgba8ui, .r16ui, .rg16ui, .rgba16ui, .r32ui, .rg32ui, .rgba32ui => false,
+            .r8i, .rg8i, .rgba8i, .r16i, .rg16i, .rgba16i, .r32i, .rg32i, .rgba32i => true,
+            else => null,
+        };
+    }
+
+    /// How many of red, green, blue and alpha a texel holds: the rest
+    /// read 0, and the alpha 1.
+    fn channels(texels: Texels) u32 {
+        return switch (texels) {
+            .r8, .d16, .d24, .stencil, .r32f => 1,
+            .r8ui, .r8i, .r16ui, .r16i, .r32ui, .r32i => 1,
+            .rg8ui, .rg8i, .rg16ui, .rg16i, .rg32ui, .rg32i => 2,
+            .rgb565, .rg11b10f, .rgb9e5 => 3,
+            else => 4,
         };
     }
 };
@@ -370,6 +445,28 @@ pub fn texelsOf(format: facet.Format, stencil: bool) ?Texels {
         .r32_sfloat => .r32f,
         .b10g11r11_ufloat_pack32 => .rg11b10f,
         .e5b9g9r9_ufloat_pack32 => .rgb9e5,
+        // The whole numbers it keeps as they lie
+        // (`Capabilities.whole_textures`), each v3dv's type of them; an
+        // A8B8G8R8 word is R8G8B8A8's bytes (v3dvx_formats.c:127-183,
+        // :193-194; since 1.242).
+        .r8_uint => .r8ui,
+        .r8_sint => .r8i,
+        .r8g8_uint => .rg8ui,
+        .r8g8_sint => .rg8i,
+        .r8g8b8a8_uint, .a8b8g8r8_uint_pack32 => .rgba8ui,
+        .r8g8b8a8_sint, .a8b8g8r8_sint_pack32 => .rgba8i,
+        .r16_uint => .r16ui,
+        .r16_sint => .r16i,
+        .r16g16_uint => .rg16ui,
+        .r16g16_sint => .rg16i,
+        .r16g16b16a16_uint => .rgba16ui,
+        .r16g16b16a16_sint => .rgba16i,
+        .r32_uint => .r32ui,
+        .r32_sint => .r32i,
+        .r32g32_uint => .rg32ui,
+        .r32g32_sint => .rg32i,
+        .r32g32b32a32_uint => .rgba32ui,
+        .r32g32b32a32_sint => .rgba32i,
         else => null,
     };
 }
@@ -401,23 +498,36 @@ pub fn writeTextureState(into: []u8, layout: *const Layout, texels: Texels, pick
         .r32f => TEXTURE_R32F,
         .rg11b10f => TEXTURE_R11F_G11F_B10F,
         .rgb9e5 => TEXTURE_RGB9_E5,
+        .r8ui => TEXTURE_R8UI,
+        .r8i => TEXTURE_R8I,
+        .rg8ui => TEXTURE_RG8UI,
+        .rg8i => TEXTURE_RG8I,
+        .rgba8ui => TEXTURE_RGBA8UI,
+        .rgba8i => TEXTURE_RGBA8I,
+        .r16ui => TEXTURE_R16UI,
+        .r16i => TEXTURE_R16I,
+        .rg16ui => TEXTURE_RG16UI,
+        .rg16i => TEXTURE_RG16I,
+        .rgba16ui => TEXTURE_RGBA16UI,
+        .rgba16i => TEXTURE_RGBA16I,
+        .r32ui => TEXTURE_R32UI,
+        .r32i => TEXTURE_R32I,
+        .rg32ui => TEXTURE_RG32UI,
+        .rg32i => TEXTURE_RG32I,
+        .rgba32ui => TEXTURE_RGBA32UI,
+        .rgba32i => TEXTURE_RGBA32I,
     };
     // Which channel of the texel each of the four comes out of: a 565
     // texel has no alpha and an R8 one has red alone, so those read 1 and
     // 0, as Vulkan reads a format that is short of a channel. A depth is
     // red alone too, and so is a stencil (since 1.240), and one float
-    // (since 1.241).
+    // (since 1.241). Whole numbers are of one channel, two or four (since
+    // 1.242), v3dv's SWIZ_X001, SWIZ_XY01 and SWIZ_XYZW.
+    const channels = texels.channels();
     const red: u64 = if (texels == .bgra) SWIZZLE_BLUE else SWIZZLE_RED;
-    const alone = switch (texels) {
-        .r8, .d16, .d24, .stencil, .r32f => true,
-        else => false,
-    };
-    const green: u64 = if (alone) SWIZZLE_ZERO else SWIZZLE_GREEN;
-    const blue: u64 = if (texels == .bgra) SWIZZLE_RED else if (alone) SWIZZLE_ZERO else SWIZZLE_BLUE;
-    const alpha: u64 = switch (texels) {
-        .rgba, .bgra, .rgba16f, .rgba32f => SWIZZLE_ALPHA,
-        else => SWIZZLE_ONE,
-    };
+    const green: u64 = if (channels < 2) SWIZZLE_ZERO else SWIZZLE_GREEN;
+    const blue: u64 = if (texels == .bgra) SWIZZLE_RED else if (channels < 3) SWIZZLE_ZERO else SWIZZLE_BLUE;
+    const alpha: u64 = if (channels == 4) SWIZZLE_ALPHA else SWIZZLE_ONE;
     // And the view's swizzle over those, as v3dv composes the format's
     // with the view's (`util_format_compose_swizzles`,
     // src/broadcom/vulkan/v3dv_image.c:828-831): a channel the view takes
@@ -899,6 +1009,28 @@ test "each format the TMU reads is its Texels, of the bytes a texel of it takes,
         .{ .format = .r32_sfloat, .texels = .r32f, .bytes = 4 },
         .{ .format = .b10g11r11_ufloat_pack32, .texels = .rg11b10f, .bytes = 4 },
         .{ .format = .e5b9g9r9_ufloat_pack32, .texels = .rgb9e5, .bytes = 4 },
+        // The whole numbers (since 1.242): 1.70's twenty formats, the two
+        // A8B8G8R8 words R8G8B8A8's bytes.
+        .{ .format = .r8_uint, .texels = .r8ui, .bytes = 1 },
+        .{ .format = .r8_sint, .texels = .r8i, .bytes = 1 },
+        .{ .format = .r8g8_uint, .texels = .rg8ui, .bytes = 2 },
+        .{ .format = .r8g8_sint, .texels = .rg8i, .bytes = 2 },
+        .{ .format = .r8g8b8a8_uint, .texels = .rgba8ui, .bytes = 4 },
+        .{ .format = .r8g8b8a8_sint, .texels = .rgba8i, .bytes = 4 },
+        .{ .format = .a8b8g8r8_uint_pack32, .texels = .rgba8ui, .bytes = 4 },
+        .{ .format = .a8b8g8r8_sint_pack32, .texels = .rgba8i, .bytes = 4 },
+        .{ .format = .r16_uint, .texels = .r16ui, .bytes = 2 },
+        .{ .format = .r16_sint, .texels = .r16i, .bytes = 2 },
+        .{ .format = .r16g16_uint, .texels = .rg16ui, .bytes = 4 },
+        .{ .format = .r16g16_sint, .texels = .rg16i, .bytes = 4 },
+        .{ .format = .r16g16b16a16_uint, .texels = .rgba16ui, .bytes = 8 },
+        .{ .format = .r16g16b16a16_sint, .texels = .rgba16i, .bytes = 8 },
+        .{ .format = .r32_uint, .texels = .r32ui, .bytes = 4 },
+        .{ .format = .r32_sint, .texels = .r32i, .bytes = 4 },
+        .{ .format = .r32g32_uint, .texels = .rg32ui, .bytes = 8 },
+        .{ .format = .r32g32_sint, .texels = .rg32i, .bytes = 8 },
+        .{ .format = .r32g32b32a32_uint, .texels = .rgba32ui, .bytes = 16 },
+        .{ .format = .r32g32b32a32_sint, .texels = .rgba32i, .bytes = 16 },
     };
     for (each) |one| {
         try std.testing.expectEqual(one.texels, texelsOf(one.format, false).?);
@@ -928,6 +1060,51 @@ test "the floats a texture keeps are v3dv's types of them, read as v3dv's swizzl
         try std.testing.expectEqual(one.kind, second >> (100 - 64) & 0x7F);
         for (one.own, 0..) |swizzle, k| try std.testing.expectEqual(swizzle, second >> @intCast(108 - 64 + 3 * k) & 7);
     }
+}
+
+test "the whole numbers a texture keeps are v3dv's types of them, R8I 96 to RGBA32UI 113, read as (r, 0, 0, 1), (r, g, 0, 1) or (r, g, b, a) (since 1.242)" {
+    // v3dvx_formats.c:127-183, and v3d_packet.xml:402-421.
+    const x001 = [4]u64{ SWIZZLE_RED, SWIZZLE_ZERO, SWIZZLE_ZERO, SWIZZLE_ONE };
+    const xy01 = [4]u64{ SWIZZLE_RED, SWIZZLE_GREEN, SWIZZLE_ZERO, SWIZZLE_ONE };
+    const xyzw = [4]u64{ SWIZZLE_RED, SWIZZLE_GREEN, SWIZZLE_BLUE, SWIZZLE_ALPHA };
+    const each = [_]struct { texels: Texels, kind: u64, own: [4]u64 }{
+        .{ .texels = .r8i, .kind = 96, .own = x001 },
+        .{ .texels = .r8ui, .kind = 97, .own = x001 },
+        .{ .texels = .rg8i, .kind = 98, .own = xy01 },
+        .{ .texels = .rg8ui, .kind = 99, .own = xy01 },
+        .{ .texels = .rgba8i, .kind = 100, .own = xyzw },
+        .{ .texels = .rgba8ui, .kind = 101, .own = xyzw },
+        .{ .texels = .r16i, .kind = 102, .own = x001 },
+        .{ .texels = .r16ui, .kind = 103, .own = x001 },
+        .{ .texels = .rg16i, .kind = 104, .own = xy01 },
+        .{ .texels = .rg16ui, .kind = 105, .own = xy01 },
+        .{ .texels = .rgba16i, .kind = 106, .own = xyzw },
+        .{ .texels = .rgba16ui, .kind = 107, .own = xyzw },
+        .{ .texels = .r32i, .kind = 108, .own = x001 },
+        .{ .texels = .r32ui, .kind = 109, .own = x001 },
+        .{ .texels = .rg32i, .kind = 110, .own = xy01 },
+        .{ .texels = .rg32ui, .kind = 111, .own = xy01 },
+        .{ .texels = .rgba32i, .kind = 112, .own = xyzw },
+        .{ .texels = .rgba32ui, .kind = 113, .own = xyzw },
+    };
+    var state: [texture_state_bytes]u8 = undefined;
+    for (each) |one| {
+        const layout = layoutOf(one.texels.bytes(), 64, 64, 1, 1, false);
+        writeTextureState(&state, &layout, one.texels, own_picks, 0x10_0000, 0, 0, 1, 0);
+        const second = std.mem.readInt(u64, state[8..16], .little);
+        try std.testing.expectEqual(one.kind, second >> (100 - 64) & 0x7F);
+        for (one.own, 0..) |swizzle, k| try std.testing.expectEqual(swizzle, second >> @intCast(108 - 64 + 3 * k) & 7);
+    }
+    // A view's swizzle over them as over a colour: green from a texel of
+    // red alone is 0, and alpha from red is red.
+    const layout = layoutOf(4, 64, 64, 1, 1, false);
+    writeTextureState(&state, &layout, .r32ui, .{ .green, .alpha, .one, .red }, 0x10_0000, 0, 0, 1, 0);
+    const second = std.mem.readInt(u64, state[8..16], .little);
+    for ([4]u64{ SWIZZLE_ZERO, SWIZZLE_ONE, SWIZZLE_ONE, SWIZZLE_RED }, 0..) |swizzle, k| try std.testing.expectEqual(swizzle, second >> @intCast(108 - 64 + 3 * k) & 7);
+    // Each of them whole to a fixed form's program, signed where its type
+    // is even, and no other texels.
+    for (each) |one| try std.testing.expectEqual(one.kind % 2 == 0, one.texels.signedWholes().?);
+    for ([_]Texels{ .rgba, .bgra, .rgb565, .r8, .d16, .d24, .stencil, .rgba16f, .rgba32f, .r32f, .rg11b10f, .rgb9e5 }) |other| try std.testing.expectEqual(@as(?bool, null), other.signedWholes());
 }
 
 test "an image of four is a texture of twice the width and the height to the TMU, its level 0 in UIF" {
