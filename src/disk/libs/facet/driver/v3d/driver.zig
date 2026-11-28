@@ -467,7 +467,10 @@ fn describe(sys: *ExecBase, physical: *PhysicalDevice) callconv(.c) bool {
         // its twenty-one of whole numbers, written a word a channel and
         // held to the channel by the tiles (`cl.typeClamp`). Floats of 32
         // bits not blended, the tiles mixing bytes and half-floats alone;
-        // and none of them read back by the TMU.
+        // and none of them read back by the TMU but the whole numbers,
+        // which `whole_textures` reads where the tiles stored them, and a
+        // subpass out of the tile buffer a word a channel (f32_color_rb,
+        // v3dv_pipeline.c:1253-1256; since 1.243).
         .texel_targets = true,
         .whole_targets = true,
         .float32_blend = false,

@@ -132,6 +132,12 @@ pub const tile_samples_most = 4;
 pub const Tiles = struct {
     inputs: TileInputs = no_tile_inputs,
     samples: u8 = 1,
+    /// The render targets the tile buffer hands over a word a channel,
+    /// a bit each: the key's f32_color_rb, which v3dv sets for one of
+    /// 32-bit floats and for one of whole numbers (v3dv_pipeline.c:
+    /// 1240-1256), and which vir_emit_tlb_color_read reads as words
+    /// rather than halves (nir_to_vir.c:2762-2771; since 1.243).
+    words: u8 = 0,
 };
 /// A `tile_load`'s `at`: the render target, and which sample of it the
 /// step is, past it (since 1.238). Both are the step's, so two of one
@@ -1798,6 +1804,9 @@ pub const Work = struct {
     /// And the samples of a pixel each has (`Tiles.samples`, since
     /// 1.238).
     tile_samples: u8 = 1,
+    /// And which it hands over a word a channel (`Tiles.words`, since
+    /// 1.243).
+    tile_words: u8 = 0,
     /// Which sampler an id names: the variable, and the value an OpLoad
     /// of it answers. A sampler is not a value a step can hold, so it is
     /// carried beside the steps rather than among them.
@@ -2298,7 +2307,7 @@ pub fn compileComputeVir(work: *Work, words: []const u32, allocator: std.mem.All
 /// `compiler` is the register sets (`allocate.initRegSets`), made once
 /// for every compile.
 pub fn compileVir(work: *Work, words: []const u32, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: Key) (Error || std.mem.Allocator.Error)!Code {
-    try readModule(work, words, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1 });
+    try readModule(work, words, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb });
     return compileRead(work, allocator, compiler, key);
 }
 
@@ -2552,7 +2561,7 @@ fn readStage(work: *Work, words: []const u32, stage: spirv.ExecutionModel, key: 
     // own (since 1.177).
     var scratch: Scratch = .{};
     while (true) {
-        work.* = .{ .stage = stage, .vertex_key = key, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .scratch = scratch, .scratch_size = scratch.size() };
+        work.* = .{ .stage = stage, .vertex_key = key, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .scratch = scratch, .scratch_size = scratch.size() };
         // The VPM's layout, v3d_nir_setup_vpm_layout_vs (v3d_nir_lower_io.c:
         // 400-435): the coordinate program's position first, then the place
         // on screen; the vertex program's place, its Zs and 1/Wc. A point
@@ -11620,12 +11629,16 @@ fn readSubpass(work: *Work, operands: []const u32) Error!void {
     // (since 1.237). Its sample goes to the load, or 0 (:341-343).
     const index = work.samplers[which].input_index;
     if (index < work.tile_inputs.len and work.tile_inputs[index] != no_tile) {
-        // Whole numbers out of the tile buffer are refused: the read here
-        // is of floats, and the V3D keeps no attachment of whole numbers
-        // it reads back (`target_reads`), so none reaches it (since
-        // 1.240).
-        if (work.samplers[which].whole != .none) return Error.Refused;
-        work.step_of[id] = try tileLoadOf(work, work.tile_inputs[index], ms_index);
+        // Whole numbers out of the tile buffer are its words as they lie,
+        // as vir_emit_tlb_color_read reads a render target the key says
+        // f32_color_rb of, a TLB read a channel and nothing unpacked
+        // (nir_to_vir.c:2762-2771), which v3dv says of every target of
+        // whole numbers (v3dv_pipeline.c:1253-1256; since 1.243). Where
+        // the key says halves of the target there are none to read, and
+        // the read is refused, as it was of every target until 1.243.
+        const rt = work.tile_inputs[index];
+        if (work.samplers[which].whole != .none and work.tile_words & (@as(u8, 1) << @intCast(rt)) == 0) return Error.Refused;
+        work.step_of[id] = try tileLoadOf(work, rt, ms_index);
         return;
     }
     // The read's two words, each a constant of its own where it is one,
@@ -24935,4 +24948,49 @@ test "three whole-number textures in one program, two sampled and one fetched, e
     try testing.expectEqual(@as(usize, 3), countOf(code, "utof"));
     try testing.expectEqual(@as(usize, 1), countOf(code, "shr"));
     try testing.expectEqual(@as(usize, 2), countOf(code, "vfpack tlb"));
+}
+
+test "through Mesa's back end, a subpass's own attachment of whole numbers is read out of the tile buffer a word a channel, and the next subpass's read of it is the TMU's fetch of four 32-bit words (since 1.243)" {
+    // glslc's usubpassInput the subpass draws into as well, render target
+    // 0, which v3dv keys f32_color_rb as it keys every target of whole
+    // numbers (v3dv_pipeline.c:1253-1256): vir_emit_tlb_color_read's
+    // TLBU read of TLB_TYPE_F32_COLOR and a vector of four, 0xffffff3f,
+    // then a TLB read a word, none unpacked (nir_to_vir.c:2762-2771). Z
+    // is written through, as a program that reads an input attachment
+    // writes it (`Work.uses_images`), and the number a word a channel
+    // by the colour's own specifier, the same word.
+    const key = Key{ .tile_inputs = .{ 0, no_tile, no_tile, no_tile }, .f32_color_rb = 1 };
+    var work: Work = .{};
+    const own = try throughMesaKeyed(&work, &reference.glslc_whole_own, key);
+    try expectStream(&.{ wordOf(0xFFFF_FF3F), wordOf(0xFFFF_FF84), wordOf(0xFFFF_FF3F) }, own.stream());
+    try testing.expectEqual(@as(usize, 1), countOf(own, "ldtlbu"));
+    try testing.expectEqual(@as(usize, 4), countOf(own, "ldtlb"));
+    try testing.expectEqual(@as(usize, 0), countOf(own, ".l,"));
+    try testing.expectEqual(@as(usize, 0), countOf(own, "fmov"));
+    try testing.expectEqual(@as(usize, 0), countOf(own, "ldtmu"));
+    // The number three times over, and the place's two: vir_UMUL's
+    // MULTOP and UMUL24 each, a product of 32 bits.
+    try testing.expectEqual(@as(usize, 3), countOf(own, "umul24"));
+    try testing.expectEqual(@as(usize, 3), countOf(own, "multop"));
+    try testing.expectEqual(@as(usize, 2), countOf(own, "ftouz"));
+    try testing.expect(own.writes_z and own.disable_ez);
+    // Keyed to read halves of the target, there are no numbers to read:
+    // refused, as every read of whole numbers out of the tiles was until
+    // 1.243.
+    work = .{};
+    try expectRefusal(Error.Refused, throughMesaKeyed(&work, &reference.glslc_whole_own, .{ .tile_inputs = key.tile_inputs }));
+    // A target of 32-bit floats beside it, render target 1: still the
+    // first's bit that says.
+    work = .{};
+    try expectRefusal(Error.Refused, throughMesaKeyed(&work, &reference.glslc_whole_own, .{ .tile_inputs = key.tile_inputs, .cbufs = 0b11, .f32_color_rb = 0b10 }));
+    // The next subpass reads it through the TMU, where the tiles stored
+    // it: a fetch of four 32-bit words of whole numbers (since 1.240),
+    // the number's bytes taken by AND and SHR and made floats by UTOF.
+    work = .{};
+    const shown = try throughMesa(&work, &reference.glslc_whole_shown);
+    try testing.expectEqual(@as(usize, 4), countOf(shown, "ldtmu"));
+    try testing.expectEqual(@as(usize, 0), countOf(shown, "ldtlb"));
+    try testing.expectEqual(@as(usize, 3), countOf(shown, "utof"));
+    try testing.expectEqual(@as(usize, 2), countOf(shown, "shr"));
+    try testing.expectEqual(wideTexture(0), shown.stream()[0]);
 }

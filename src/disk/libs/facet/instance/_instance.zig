@@ -228,7 +228,11 @@ pub const Capabilities = extern struct {
     /// attachment. The cores read the rows they drew; the V3D's TMU knows
     /// none of these formats' texels where its tiles stored them yet, so
     /// on it an image of one of them that is sampled as well as drawn, or
-    /// read as an input attachment, is refused (since 1.228).
+    /// read as an input attachment, is refused (since 1.228). Not one of
+    /// whole numbers, but A2B10G10R10_UINT, where the device keeps a
+    /// texture of them (`whole_textures`): the V3D's TMU reads each where
+    /// its tiles stored it, and a subpass reads one it draws into out of
+    /// the tile buffer a word a channel (since 1.243).
     target_reads: bool = false,
     /// `input_attachment` descriptors and `SubpassDescription`'s
     /// `input_attachments`: an attachment a later subpass reads pixel by

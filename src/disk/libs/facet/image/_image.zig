@@ -1054,8 +1054,16 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
     // What the tiles drew of the fourteen or the twenty-one, read back by
     // a device that reads none of it where it lies
     // (`Capabilities.target_reads`): the V3D's TMU, whose texture state
-    // knows none of these formats in its tiles' output (since 1.228).
-    if (drawn_texels and !physical.can.target_reads and (sampled_rows or info.usage & facet.IMAGE_USAGE_INPUT_ATTACHMENT != 0)) return null;
+    // knew none of these formats in its tiles' output (since 1.228). But
+    // whole numbers, where the device keeps a texture of them
+    // (`whole_textures`): the TMU reads each where the tiles stored it,
+    // its texture in the slice's own tiling as the store is
+    // (v3dvx_cmd_buffer.c:364-406), and a subpass that draws into one
+    // reads it out of the tile buffer a word a channel (f32_color_rb,
+    // v3dv_pipeline.c:1253-1256; since 1.243). A2B10G10R10_UINT is none
+    // of those (`wholeNumbers`), and is refused as before.
+    const whole_read = wholeNumbers(info.format) and physical.can.whole_textures;
+    if (drawn_texels and !physical.can.target_reads and !whole_read and (sampled_rows or info.usage & facet.IMAGE_USAGE_INPUT_ATTACHMENT != 0)) return null;
     if (sampled_rows) {
         if (sampledRowFormat(info.format) == null) return null;
         const not_sampled = facet.IMAGE_USAGE_STORAGE | facet.IMAGE_USAGE_TRANSIENT_ATTACHMENT;

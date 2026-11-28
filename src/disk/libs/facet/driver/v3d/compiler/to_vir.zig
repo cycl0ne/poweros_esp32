@@ -1993,7 +1993,9 @@ fn tlbReadConfig(e: *Emit, rt: u32, components: u32) Error!u32 {
 /// `rt`'s four floats, read out of the tile buffer once and moved into
 /// the step's. A target of 32-bit floats hands one a read, one of
 /// half-floats two, which an FMOV each of the low and the high half
-/// takes apart. The first read is configured, but where its
+/// takes apart. One of whole numbers is keyed as one of 32-bit floats
+/// is, f32_color_rb (v3dv_pipeline.c:1253-1256), and hands its numbers
+/// over a word a read, as they lie (since 1.243). The first read is configured, but where its
 /// configuration is the default, 0xffffffff, which a read of render
 /// target 0's four half-floats is: then it reads as the others do, with
 /// no uniform. v3dv swaps no red and blue in

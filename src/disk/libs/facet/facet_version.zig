@@ -8229,4 +8229,43 @@ pub const LIBRARY_VERSION = 1;
 /// with exec 1.46: FacetProbe 1110 of 1110; FacetBoth 1.90's 339 cases
 /// the 338 before as they were, and "shipped whole numbers" 0 of 230400
 /// apart, 1 at worst.
-pub const LIBRARY_REVISION = 242;
+///
+/// 243: **Whole numbers out of the tile buffer, and an image of them both
+/// drawn and read back, on the V3D (docs/facet-vulkan10.md item 56,
+/// V3D-only).** A subpass that reads an attachment of whole numbers it
+/// draws into reads it as v3dv does, and the next subpass, or a draw
+/// that samples it, reads it where the tiles stored it. Ported:
+/// - **The program.** v3dv keys every target of whole numbers
+///   f32_color_rb (v3dv_pipeline.c:1253-1256), and vir_emit_tlb_color_read
+///   reads such a target a word a channel, TLB_TYPE_F32_COLOR and a
+///   vector of four, nothing unpacked (nir_to_vir.c:2762-2771), which the
+///   back end did for 32-bit floats since 1.237. The walk takes the key's
+///   bits (`Tiles.words`), and refuses a read of whole numbers out of the
+///   tiles only where the key says halves of that target, where until now
+///   it refused every one.
+/// - **The image.** CreateImage refused an image of the twenty-one that
+///   is drawn and sampled, or read as an input attachment, on a device
+///   that reads none of them back (`target_reads`). Of whole numbers, but
+///   A2B10G10R10_UINT, it makes one where the device keeps a texture of
+///   them (`whole_textures`): the V3D's TMU reads each where the tiles
+///   stored it, the texture in its slice's own tiling as the store is
+///   (v3dvx_cmd_buffer.c:364-406).
+///
+/// Still left out: the fourteen that are not whole numbers, drawn and
+/// read back on the V3D, the TMU knowing no texture of most of them
+/// (V3D-only); and A2B10G10R10_UINT read back (V3D-only).
+///
+/// Tests: one new and one grown. glslc's subpassLoad of a usubpassInput
+/// the subpass draws into, keyed as v3dv keys it, is one configured TLBU
+/// read and three TLB reads, nothing unpacked, and refused keyed for
+/// halves; the next subpass's read is the TMU's fetch of four words. The
+/// twenty are made drawn and read back where the device keeps whole
+/// textures, and refused where it does not. 4614 of 4617 host tests
+/// pass, 3 skipped. Mutations: seven of seven fail a host test.
+///
+/// On the CM5 (exec 1.46) FacetProbe passes 1110 of 1110. FacetBoth 1.91
+/// runs 340 cases: the 339 before are as at 1.242, and the new "shipped
+/// whole own" is 0 of 230400 apart. Its two programs are drawn under a
+/// compiled vertex program of no varyings, the second reading the layer
+/// (since 1.215).
+pub const LIBRARY_REVISION = 243;
