@@ -12,6 +12,8 @@ const acpi = sdk.resources.acpi;
 const AcpiBase = @import("acpi_base.zig").AcpiBase;
 const FindAcpiNode = @import("namespace/findacpinode.zig").FindAcpiNode;
 const NextAcpiDevice = @import("namespace/nextacpidevice.zig").NextAcpiDevice;
+const GetAcpiResources = @import("template/getacpiresources.zig").GetAcpiResources;
+const FreeAcpiResources = @import("template/freeacpiresources.zig").FreeAcpiResources;
 
 /// acpi.resource's interface, as the SDK generates it from
 /// sdk/fd/acpi_lib.fd.
@@ -38,6 +40,8 @@ comptime {
 const contract_files = [_][]const u8{
     @embedFile("namespace/findacpinode.zig"),
     @embedFile("namespace/nextacpidevice.zig"),
+    @embedFile("template/getacpiresources.zig"),
+    @embedFile("template/freeacpiresources.zig"),
 };
 
 fn lvoFindAcpiNode(ab: *AcpiBase, scope: ?*acpi.AcpiNode, path: [*:0]const u8) callconv(.c) ?*acpi.AcpiNode {
@@ -46,12 +50,20 @@ fn lvoFindAcpiNode(ab: *AcpiBase, scope: ?*acpi.AcpiNode, path: [*:0]const u8) c
 fn lvoNextAcpiDevice(ab: *AcpiBase, old: ?*acpi.AcpiNode, id: ?[*:0]const u8) callconv(.c) ?*acpi.AcpiNode {
     return NextAcpiDevice(ab, old, id);
 }
+fn lvoGetAcpiResources(ab: *AcpiBase, node: ?*acpi.AcpiNode, err: ?*u32) callconv(.c) ?*acpi.AcpiResources {
+    return GetAcpiResources(ab, node, err);
+}
+fn lvoFreeAcpiResources(ab: *AcpiBase, resources: ?*acpi.AcpiResources) callconv(.c) void {
+    FreeAcpiResources(ab, resources);
+}
 
 /// The jump table, in slot order: a resource has no standard vectors, so
 /// its first function is in the first slot.
 pub const vectors = [_]*const anyopaque{
     vec(lvoFindAcpiNode),
     vec(lvoNextAcpiDevice),
+    vec(lvoGetAcpiResources),
+    vec(lvoFreeAcpiResources),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

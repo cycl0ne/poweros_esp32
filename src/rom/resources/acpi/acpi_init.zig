@@ -21,7 +21,7 @@ const tables = @import("tables/_tables.zig");
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = acpi.ACPINAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 1;
+pub const RESOURCE_REVISION = 2;
 const BUILD_DATE = "28.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++

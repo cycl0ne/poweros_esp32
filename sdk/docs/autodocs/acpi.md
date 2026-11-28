@@ -1,8 +1,9 @@
 # acpi.resource
 
 acpi.resource's functions: the firmware's namespace - a name found by
-its path, and the devices gone through. A resource: no Open or Close,
-its first function in the first slot. The base comes from
+its path, the devices gone through, and what a device uses, read from
+its resource template. A resource: no Open or Close, its first
+function in the first slot. The base comes from
 OpenResource("acpi.resource").
 
 Generated from the source by `./zig build autodoc`.
@@ -10,6 +11,8 @@ Generated from the source by `./zig build autodoc`.
 ## Index
 
 - [FindAcpiNode](#findacpinode) - The name at `path` from `scope`.
+- [FreeAcpiResources](#freeacpiresources) - The block GetAcpiResources answered given back.
+- [GetAcpiResources](#getacpiresources) - The resources of `node`'s template, decoded.
 - [NextAcpiDevice](#nextacpidevice) - The device after `old` whose identity or compatible identity is `id`.
 
 ## FindAcpiNode
@@ -80,6 +83,153 @@ None known.
 ```zig
 const pci = ab.FindAcpiNode(null, "\\_SB.PCI0") orelse return;
 const routing = ab.FindAcpiNode(pci, "_PRT");
+```
+
+## FreeAcpiResources
+
+The block GetAcpiResources answered given back.
+
+**SYNOPSIS**
+
+```zig
+fn FreeAcpiResources(ab: *AcpiBase, resources: ?*acpi.AcpiResources) void
+```
+
+**SINCE**
+
+1.2. LVO -16.
+
+**INPUTS**
+
+- `resources` - what GetAcpiResources answered; null does nothing.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+The block goes back to the resource's memory whole: the entries and
+every array and name they point at.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing of the block may be used after.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`GetAcpiResources`
+
+**EXAMPLES**
+
+```zig
+const resources = ab.GetAcpiResources(device, null) orelse return;
+defer ab.FreeAcpiResources(resources);
+```
+
+## GetAcpiResources
+
+The resources of `node`'s template, decoded.
+
+**SYNOPSIS**
+
+```zig
+fn GetAcpiResources(ab: *AcpiBase, node: ?*acpi.AcpiNode, err: ?*u32) ?*acpi.AcpiResources
+```
+
+**SINCE**
+
+1.2. LVO -12.
+
+**INPUTS**
+
+- `node` - a device, a processor or a thermal zone, whose `_CRS` is
+  read; or the name of a template itself - a `_PRS`, an `_AEI`, a
+  name that holds a buffer, a method that answers one. Null is taken
+  as a node without a template.
+- `err` - where the reason goes when the answer is null (ACPIERR_*),
+  and ACPIERR_OK when it is not; null where the caller does not ask.
+
+**RESULT**
+
+The resources, `count` of them at `items` in the template's order;
+null where there are none to read: no template (ACPIERR_NO_TEMPLATE),
+a method that ended with an error (ACPIERR_FAILED), bytes that are no
+template (ACPIERR_BROKEN), no memory (ACPIERR_NO_MEMORY). A template
+with nothing but its end tag answers no resources, not null.
+
+**BEHAVIOR**
+
+A method is run with no arguments, as often as the call is made: a
+device's `_CRS` answers what it uses now, which its `_SRS` or the
+firmware's own state may change. Each descriptor becomes one entry
+(`AcpiResource`), of the kind that says what it is rather than which
+descriptor it was: a fixed 32-bit memory range and a QWord memory
+space are both ACPI_RES_MEMORY, an IRQ and an extended interrupt both
+ACPI_RES_INTERRUPT; `descriptor` keeps which it was. The start and the
+end of dependent functions in a `_PRS` are entries too
+(ACPI_RES_CHOICE, ACPI_RES_CHOICES_END). A descriptor of a kind not
+known is kept as ACPI_RES_UNKNOWN with its bytes; one of a known kind
+that goes past the template, or whose length is not that kind's, ends
+the call with ACPIERR_BROKEN, and the log says where. Bytes after the
+end tag are not read; its checksum is not checked.
+
+**CONTEXT**
+
+- Waits: yes: for the namespace, and for as long as the firmware's
+  method takes - it may sleep, wait for a mutex, or reach hardware.
+- Interrupts: no.
+- Locks: takes the namespace for itself while the method runs, given
+  up while the method sleeps.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The block is the caller's until FreeAcpiResources gives it back: the
+entries, and every array and name they point at, are in it, and none
+of it changes.
+
+**NOTES**
+
+The numbers of an IRQ descriptor are the ISA bus's (ACPI_RESF_ISA);
+those of an extended interrupt are global system interrupts. The
+MADT's interrupt source overrides, which may move an ISA interrupt to
+another GSI and change its trigger and polarity, are not applied.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`FreeAcpiResources`, `FindAcpiNode`, `NextAcpiDevice`
+
+**EXAMPLES**
+
+```zig
+const hpet = ab.NextAcpiDevice(null, "PNP0103") orelse return;
+var err: u32 = acpi.ACPIERR_OK;
+const resources = ab.GetAcpiResources(hpet, &err) orelse return;
+defer ab.FreeAcpiResources(resources);
+var base: u64 = 0;
+for (resources.items[0..resources.count]) |resource| {
+    if (resource.kind == acpi.ACPI_RES_MEMORY) base = resource.data.range.minimum;
+}
 ```
 
 ## NextAcpiDevice

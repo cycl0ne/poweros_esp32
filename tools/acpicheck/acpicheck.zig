@@ -3,9 +3,10 @@
 //! saved them to (`Acpi TO`) - into a namespace on the host, with
 //! acpi.resource's own interpreter, and says what loading them found;
 //! with --run it then runs the firmware's methods as the resource starts
-//! the machine, and says what each answered and what it touched.
+//! the machine, and says what each answered and what it touched; with
+//! --resources it reads every device's resource templates.
 //!
-//! usage: acpicheck [--namespace] [--acpiexec | --run] <folder>
+//! usage: acpicheck [--namespace] [--acpiexec | --run | --resources] <folder>
 //!
 //! The tables are loaded in the order the resource loads them: DSDT.aml,
 //! then SSDT1.aml, SSDT2.aml and on, then PSDT1.aml and on, each as long
@@ -46,6 +47,13 @@
 //! keeps those below it from being asked), so that what `_REG` and
 //! `_STA` set is the same in both dumps.
 //!
+//! --resources does the same, and then reads the templates of every
+//! device in the namespace's order, as acpiexec's "resources" does: a
+//! `Device:` line for each that has a `_CRS`, a `_PRS` or an `_AEI`, an
+//! `Evaluating` line for each of them, and a line for each resource
+//! GetAcpiResources read from it - its index, kind, descriptor, flags and
+//! the fields its kind has, `name=value` each - or why there were none.
+//!
 //! With --namespace the namespace follows, a name a line in its order -
 //! how deep, the name, what it holds and what that is - in the layout of
 //! acpiexec's ("namespace"), so that the two can be compared.
@@ -68,6 +76,8 @@ const object = acpi.object;
 const Object = object.Object;
 const interpreter = acpi.interpreter;
 const Item = interpreter.Item;
+const acpi_types = sdk.resources.acpi;
+const AcpiResource = acpi_types.AcpiResource;
 
 /// A byte of an address space: the space, the function whose
 /// configuration space it is in, its address.
@@ -294,11 +304,11 @@ fn print(tool: *Tool, comptime format: []const u8, args: anytype) !void {
 }
 
 fn usage() noreturn {
-    std.debug.print("usage: acpicheck [--namespace] [--acpiexec | --run] <folder>\n", .{});
+    std.debug.print("usage: acpicheck [--namespace] [--acpiexec | --run | --resources] <folder>\n", .{});
     std.process.exit(2);
 }
 
-const Mode = enum { load, acpiexec, run };
+const Mode = enum { load, acpiexec, run, resources };
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -314,6 +324,8 @@ pub fn main(init: std.process.Init) !void {
             mode = .run;
         } else if (mem.eql(u8, arg, "--acpiexec") and mode == .load) {
             mode = .acpiexec;
+        } else if (mem.eql(u8, arg, "--resources") and mode == .load) {
+            mode = .resources;
         } else if (folder_path == null and arg.len > 0 and arg[0] != '-') {
             folder_path = arg;
         } else usage();
@@ -368,9 +380,10 @@ pub fn main(init: std.process.Init) !void {
     try showNotices(&tool);
     switch (mode) {
         .load => {},
-        .acpiexec => {
+        .acpiexec, .resources => {
             for (ACPIEXEC_SPACES) |space| acpi.region.connectSpace(ab, space);
             if (ab.root) |root| askStatus(&tool, root);
+            if (mode == .resources) try showTemplates(&tool);
         },
         .run => try runStart(&tool),
     }
@@ -751,6 +764,137 @@ fn showAll(tool: *Tool) !void {
         }
         try put(tool, "\n");
     }
+}
+
+// --- the resource templates ------------------------------------------------------
+
+/// Each device's templates in the namespace's order, a line for each
+/// resource read from them.
+fn showTemplates(tool: *Tool) !void {
+    const ab = &tool.acpi;
+    const root = ab.root orelse return;
+    const names = [_]*const [4]u8{ "_CRS", "_PRS", "_AEI" };
+    var at: ?*Node = root;
+    while (at) |node| : (at = namespace.next(root, node)) {
+        if (node.kind() != .device) continue;
+        var any = false;
+        inline for (names) |name| any = any or childOf(node, name) != null;
+        if (!any) continue;
+        try put(tool, "\nDevice: ");
+        try showPath(tool, node);
+        try put(tool, "\n");
+        inline for (names) |name| {
+            if (childOf(node, name)) |template| {
+                try print(tool, "Evaluating {s}\n", .{name});
+                tool.evaluations += 1;
+                var err: u32 = acpi_types.ACPIERR_OK;
+                if (acpi.GetAcpiResources(ab, @ptrCast(template), &err)) |list| {
+                    defer acpi.FreeAcpiResources(ab, list);
+                    for (list.items[0..list.count], 0..) |*resource, index| try showResource(tool, index, resource);
+                } else {
+                    tool.failed += 1;
+                    try print(tool, "No resources: {s}\n", .{switch (err) {
+                        acpi_types.ACPIERR_NO_TEMPLATE => "no template",
+                        acpi_types.ACPIERR_FAILED => "the method failed",
+                        acpi_types.ACPIERR_BROKEN => "the template is broken",
+                        acpi_types.ACPIERR_NO_MEMORY => "no memory",
+                        else => "a reason not known",
+                    }});
+                }
+            }
+        }
+    }
+}
+
+/// The kinds' names, by ACPI_RES_*.
+const KIND_NAMES = [_][]const u8{
+    "none",  "memory",       "io",          "bus",       "space",              "interrupt",
+    "dma",   "register",     "gpio",        "i2c",       "spi",                "uart",
+    "csi2",  "pin_function", "pin_config",  "pin_group", "pin_group_function", "pin_group_config",
+    "clock", "choice",       "choices_end", "vendor",    "unknown",
+};
+
+/// The flags' names, by the bit of each ACPI_RESF_*.
+const FLAG_NAMES = [_][]const u8{
+    "producer",    "shared",     "wake",     "edge",             "low",       "both",
+    "isa",         "writable",   "decode16", "subtractive",      "min_fixed", "max_fixed",
+    "translate",   "sparse",     "master",   "device_initiated", "ten_bit",   "three_wire",
+    "select_high", "big_endian", "variable",
+};
+
+/// A resource as a line: its index, kind and descriptor, its flags, the
+/// fields its kind has, the controller it names, the vendor's bytes.
+fn showResource(tool: *Tool, index: usize, resource: *const AcpiResource) !void {
+    const kind = if (resource.kind < KIND_NAMES.len) KIND_NAMES[resource.kind] else "?";
+    try print(tool, "[{X:0>2}] {s} d=0x{X:0>2} rev={d} flags=", .{ index, kind, resource.descriptor, resource.revision });
+    var shown = false;
+    for (FLAG_NAMES, 0..) |name, bit| {
+        if (resource.flags & (@as(u32, 1) << @intCast(bit)) == 0) continue;
+        try print(tool, "{s}{s}", .{ if (shown) "," else "", name });
+        shown = true;
+    }
+    if (!shown) try put(tool, "-");
+    const data = resource.data;
+    switch (resource.kind) {
+        acpi_types.ACPI_RES_MEMORY, acpi_types.ACPI_RES_IO, acpi_types.ACPI_RES_BUS, acpi_types.ACPI_RES_SPACE => {
+            const range = data.range;
+            try print(tool, " space={d} min=0x{X} max=0x{X} len=0x{X} align=0x{X} gran=0x{X} tra=0x{X} attr=0x{X}", .{
+                range.space, range.minimum, range.maximum, range.length, range.alignment, range.granularity, range.translation, range.attributes,
+            });
+            try print(tool, " caching={d} memkind={d} ioranges={d} typeflags=0x{X}", .{ range.caching, range.memory_kind, range.io_ranges, range.type_flags });
+        },
+        acpi_types.ACPI_RES_INTERRUPT => try showNumbers(tool, "numbers", u32, data.interrupt.numbers[0..data.interrupt.count]),
+        acpi_types.ACPI_RES_DMA => {
+            try showNumbers(tool, "channels", u32, data.dma.channels[0..data.dma.count]);
+            try print(tool, " request={d} widths=0x{X} speed={d}", .{ data.dma.request_line, data.dma.widths, data.dma.speed });
+        },
+        acpi_types.ACPI_RES_REGISTER => try print(tool, " space={d} width={d} offset={d} access={d} address=0x{X}", .{
+            data.register.space, data.register.bit_width, data.register.bit_offset, data.register.access_size, data.register.address,
+        }),
+        acpi_types.ACPI_RES_GPIO => {
+            const gpio = data.gpio;
+            try print(tool, " connection={d} pull={d} restriction={d} drive={d} debounce={d}", .{
+                gpio.connection, gpio.pull, gpio.restriction, gpio.drive_strength, gpio.debounce,
+            });
+            try showNumbers(tool, "pins", u16, gpio.pins[0..gpio.count]);
+        },
+        acpi_types.ACPI_RES_I2C => try print(tool, " speed={d} address=0x{X} typerev={d}", .{ data.i2c.speed, data.i2c.address, data.i2c.type_revision }),
+        acpi_types.ACPI_RES_SPI => try print(tool, " speed={d} select={d} bits={d} phase={d} polarity={d} typerev={d}", .{
+            data.spi.speed, data.spi.chip_select, data.spi.data_bits, data.spi.phase, data.spi.polarity, data.spi.type_revision,
+        }),
+        acpi_types.ACPI_RES_UART => try print(tool, " baud={d} rx={d} tx={d} bits={d} stop={d} parity={d} flow={d} lines=0x{X} typerev={d}", .{
+            data.uart.baud,   data.uart.rx_fifo,      data.uart.tx_fifo, data.uart.data_bits,     data.uart.stop_bits,
+            data.uart.parity, data.uart.flow_control, data.uart.lines,   data.uart.type_revision,
+        }),
+        acpi_types.ACPI_RES_CSI2 => try print(tool, " phy={d} port={d} typerev={d}", .{ data.csi2.phy, data.csi2.port, data.csi2.type_revision }),
+        acpi_types.ACPI_RES_PIN_FUNCTION,
+        acpi_types.ACPI_RES_PIN_CONFIG,
+        acpi_types.ACPI_RES_PIN_GROUP,
+        acpi_types.ACPI_RES_PIN_GROUP_FUNCTION,
+        acpi_types.ACPI_RES_PIN_GROUP_CONFIG,
+        => {
+            const pins = data.pins;
+            try print(tool, " function={d} config={d} value={d}", .{ pins.function, pins.config, pins.value });
+            try showNumbers(tool, "pins", u16, pins.pins[0..pins.count]);
+            if (pins.label) |label| try print(tool, " label={s}", .{mem.span(label)});
+        },
+        acpi_types.ACPI_RES_CLOCK => try print(tool, " numerator={d} divisor={d} scale={d}", .{ data.clock.numerator, data.clock.divisor, data.clock.scale }),
+        acpi_types.ACPI_RES_CHOICE => try print(tool, " compatibility={d} performance={d}", .{ data.choice.compatibility, data.choice.performance }),
+        else => {},
+    }
+    if (resource.source) |source| try print(tool, " source={s} index={d}", .{ mem.span(source), resource.source_index });
+    if (resource.vendor) |bytes| {
+        try put(tool, " vendor=");
+        for (bytes[0..resource.vendor_length], 0..) |byte, at| try print(tool, "{s}{X:0>2}", .{ if (at == 0) "" else ",", byte });
+    }
+    try put(tool, "\n");
+}
+
+/// ` name=` and the numbers, by commas; `-` for none.
+fn showNumbers(tool: *Tool, name: []const u8, comptime T: type, numbers: []const T) !void {
+    try print(tool, " {s}=", .{name});
+    if (numbers.len == 0) return put(tool, "-");
+    for (numbers, 0..) |number, at| try print(tool, "{s}{d}", .{ if (at == 0) "" else ",", number });
 }
 
 // --- the namespace, as acpiexec lays it out ---------------------------------------

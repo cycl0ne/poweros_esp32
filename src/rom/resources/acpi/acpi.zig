@@ -16,7 +16,10 @@
 //! conversions, the references, the mutexes and events, the
 //! notifications queued, more tables loaded; `region/` reads and writes
 //! the fields of the address spaces' regions, unit by unit, and tells
-//! the firmware which spaces can be reached (`_REG`).
+//! the firmware which spaces can be reached (`_REG`). `template/` reads
+//! what a device uses - the template of descriptors its `_CRS` answers -
+//! into entries of one block (`decode.zig`), with the two calls that
+//! make and free it.
 //!
 //! **Where it runs.** `machine/` is what the interpreter asks of what it
 //! runs in - memory, the log, the lock, the clock and its waits, the
@@ -58,3 +61,5 @@ pub const notice = @import("interpreter/notice.zig");
 pub const region = @import("region/_region.zig");
 pub const FindAcpiNode = @import("namespace/findacpinode.zig").FindAcpiNode;
 pub const NextAcpiDevice = @import("namespace/nextacpidevice.zig").NextAcpiDevice;
+pub const GetAcpiResources = @import("template/getacpiresources.zig").GetAcpiResources;
+pub const FreeAcpiResources = @import("template/freeacpiresources.zig").FreeAcpiResources;

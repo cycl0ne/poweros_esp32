@@ -38,6 +38,7 @@ test {
     _ = @import("region/_region.zig");
     _ = @import("tests/executor.zig");
     _ = @import("tests/fields.zig");
+    _ = @import("tests/template.zig");
 }
 
 fn setUp() !*AcpiBase {
@@ -117,5 +118,59 @@ test "a table loaded into exec's pool, its devices found through the jump table,
     const pci = call(ab).NextAcpiDevice(null, "PNP0A08") orelse return error.NoBus;
     try testing.expectEqual(pci, call(ab).FindAcpiNode(null, "\\_SB.PCI0").?);
     try testing.expect(call(ab).FindAcpiNode(pci, "DID") != null);
+    try tearDown(ab);
+}
+
+test "a device's resources read through the jump table, and the block given back to exec's pool" {
+    const ab = try setUp();
+    defer kexec.deinit();
+    var table = builder.Table.init(testing.allocator, "DSDT", 2);
+    defer table.deinit();
+    try table.scope("\\_SB", struct {
+        fn body(sb: *builder.Table) anyerror!void {
+            try sb.device("HPET", struct {
+                fn body(timer: *builder.Table) anyerror!void {
+                    try timer.nameInteger("_HID", 0x0301D041); // EisaId ("PNP0103")
+                    try timer.nameOf("_CRS", struct {
+                        fn data(crs: *builder.Table) anyerror!void {
+                            // Memory32Fixed (ReadOnly, 0xFED00000, 0x400)  IRQNoFlags () {0, 8}
+                            try crs.buffer(17, &.{ 0x86, 0x09, 0x00, 0x00, 0x00, 0x00, 0xD0, 0xFE, 0x00, 0x04, 0x00, 0x00, 0x22, 0x01, 0x01, 0x79, 0x00 });
+                        }
+                    }.data);
+                }
+            }.body);
+            try sb.device("NULL", struct {
+                fn body(empty: *builder.Table) anyerror!void {
+                    try empty.nameOf("_CRS", struct {
+                        fn data(crs: *builder.Table) anyerror!void {
+                            try crs.buffer(2, &.{ 0x79, 0x00 });
+                        }
+                    }.data);
+                }
+            }.body);
+        }
+    }.body);
+    const loaded = load.loadTable(ab, .{ .code = try table.finish(), .index = 1 });
+    try testing.expectEqual(@as(u32, 0), loaded.unknown + loaded.broken + loaded.missing + loaded.again);
+    const timer = call(ab).NextAcpiDevice(null, "PNP0103") orelse return error.NoTimer;
+    var err: u32 = 99;
+    const resources = call(ab).GetAcpiResources(timer, &err) orelse return error.NoResources;
+    try testing.expectEqual(acpi.ACPIERR_OK, err);
+    try testing.expectEqual(@as(u32, 2), resources.count);
+    try testing.expectEqual(acpi.ACPI_RES_MEMORY, resources.items[0].kind);
+    try testing.expectEqual(@as(u32, 0), resources.items[0].flags);
+    try testing.expectEqual(@as(u64, 0xFED0_0000), resources.items[0].data.range.minimum);
+    try testing.expectEqual(@as(u64, 0x400), resources.items[0].data.range.length);
+    const interrupt = resources.items[1].data.interrupt;
+    try testing.expectEqualSlices(u32, &.{ 0, 8 }, interrupt.numbers[0..interrupt.count]);
+    call(ab).FreeAcpiResources(resources);
+    // A template of nothing but its end tag: no resources, which is not
+    // none to read.
+    const empty = call(ab).FindAcpiNode(null, "\\_SB.NULL") orelse return error.NoDevice;
+    const nothing = call(ab).GetAcpiResources(empty, &err) orelse return error.NoResources;
+    try testing.expectEqual(@as(u32, 0), nothing.count);
+    call(ab).FreeAcpiResources(nothing);
+    try testing.expect(call(ab).GetAcpiResources(null, &err) == null);
+    try testing.expectEqual(acpi.ACPIERR_NO_TEMPLATE, err);
     try tearDown(ab);
 }
