@@ -105,8 +105,13 @@ const allocate = @import("compiler/allocate.zig");
 pub const most_ids = 4096;
 /// The most values a body may compute. 128 since 1.152, where a call of
 /// GLSL.std.450 can lower to several; 256 since 1.189, where a program
-/// of several divisions by constants is more than 128.
-pub const most_steps = 256;
+/// of several divisions by constants is more than 128; 512 since 1.255,
+/// where a robust program's every access computes its range's
+/// comparison, and FacetBoth's "shipped branches" came to more than 256
+/// before the walk was done with them. Mesa has no such limit. The
+/// compile runs on the driver's own stack (`pipeline_stack_bytes`),
+/// 35 KiB of it at 512, and `Work`, 357 KiB, is allocated.
+pub const most_steps = 512;
 /// The varyings the hardware carries
 /// (`PhysicalDeviceLimits.max_vertex_output_components`).
 pub const most_varyings = qpu.most_varyings;
@@ -972,6 +977,15 @@ pub const Tag = enum {
     /// the word back (ntq_emit_tmu_general, nir_to_vir.c:502-725; since
     /// 1.169).
     ssbo_atomic,
+    /// NIR's get_ubo_size or get_ssbo_size of the buffer of slot `b`, a
+    /// uniform buffer's or a storage buffer's by `Work.ubos`: the range
+    /// nir_lower_robust_access holds a load, a store and an atomic of it
+    /// to (lower_buffer_load, lower_buffer_store and lower_buffer_atomic,
+    /// nir_lower_robust_access.c:113-139). v3d reads it as
+    /// QUNIFORM_GET_UBO_SIZE or _SSBO_SIZE of the slot (nir_to_vir.c:
+    /// 3685-3695), which v3dv writes as the descriptor's range
+    /// (write_ubo_ssbo_uniforms, v3dv_uniforms.c:299-302; since 1.255).
+    buffer_size,
     /// NIR's load_scratch, a float of a variable of the function's own
     /// that nir_lower_vars_to_scratch moved into scratch memory (vir.c:
     /// 2041-2044; since 1.177), at `at`: the byte offset already times
@@ -1428,8 +1442,12 @@ pub const Kept = struct {
     marks: [3]u16,
 };
 
-/// The most selections a program keeps branches.
-pub const most_kept = 8;
+/// The most selections a program keeps branches: 8 until 1.255, which
+/// keeps one round each store and atomic of a storage buffer where its
+/// accesses are robust (`Robust`), as nir_lower_robust_access wraps each
+/// in a nir_if (wrap_in_if, nir_lower_robust_access.c:66-93). Mesa has no
+/// limit. A `Region` holds two for each and the nesting's, under 256.
+pub const most_kept = 64;
 
 /// A varying the module declares.
 /// How a fragment program's varying is interpolated: vtn's
@@ -1671,6 +1689,12 @@ pub const Word = union(enum) {
     /// reads at (write_ubo_ssbo_uniforms, v3dv_uniforms.c:235-350; since
     /// 1.164).
     ssbo: StorageAddress,
+    /// The range of the buffer bound at `set`, `binding`, a uniform
+    /// buffer's or a storage buffer's: Mesa's QUNIFORM_GET_UBO_SIZE and
+    /// QUNIFORM_GET_SSBO_SIZE, which v3dv writes as the descriptor's range
+    /// whichever it is (write_ubo_ssbo_uniforms, v3dv_uniforms.c:299-302),
+    /// a `buffer_size` step's (since 1.255).
+    buffer_size: BufferAt,
     /// Where the pipeline's spill buffer is, and the bytes of it each
     /// thread has: QUNIFORM_SPILL_OFFSET and QUNIFORM_SPILL_SIZE_PER_THREAD,
     /// which v3dv writes as the buffer's address and the size it was made
@@ -1876,6 +1900,13 @@ pub const StorageAddress = struct {
     reach: u32,
 };
 
+/// A buffer bound at `set`, `binding`, whose range the stream holds
+/// (`Word.buffer_size`; since 1.255).
+pub const BufferAt = struct {
+    set: u16,
+    binding: u16,
+};
+
 /// A struct with member Offsets: one decorated Block, the push constants'
 /// or a uniform buffer's, or a struct inside one (since 1.161). Each
 /// member has its type and its byte offset, from OpMemberDecorate Offset,
@@ -1948,6 +1979,38 @@ pub const VertexKey = struct {
     /// (v3dv_pipeline.c:1875), and the coordinate program's reads of what
     /// it does not use are dead code (vir_opt_dead_code; since 1.192).
     system_values: SystemValues = .{},
+    /// Its buffers' accesses held to their ranges, as both programs'
+    /// (since 1.255).
+    robust: Robust = .{},
+};
+
+/// What Mesa's v3d_key says of robustness, the key every stage's starts
+/// with (v3d_compiler.h:357-369): robust_uniform_access, each load_ubo
+/// held to its buffer's range, and robust_storage_access, each
+/// load_ssbo, store_ssbo and atomic, by nir_lower_robust_access
+/// (should_lower_robustness, vir.c:1868-1893; :2025-2039). v3dv sets
+/// both where the pipeline's robustness is ROBUST_BUFFER_ACCESS
+/// (pipeline_populate_v3d_key, v3dv_pipeline.c:1123-1126), which the
+/// device's is where it was made with robustBufferAccess
+/// (vk_device_default_robust_buffer_behavior, vk_device.c:135-145,
+/// :299-302). Its robust_image_access and _2 are robustImageAccess's,
+/// which is no feature of Vulkan 1.0. Since 1.255.
+pub const Robust = struct {
+    uniform_access: bool = false,
+    storage_access: bool = false,
+
+    /// What a device made with robustBufferAccess, or without, compiles
+    /// for.
+    pub fn of(robust_buffer_access: bool) Robust {
+        return .{ .uniform_access = robust_buffer_access, .storage_access = robust_buffer_access };
+    }
+};
+
+/// What a compute pipeline says beside the words: v3dv's key of a compute
+/// shader is a v3d_key alone (pipeline_compile_compute,
+/// v3dv_pipeline.c:3320; since 1.255).
+pub const ComputeKey = struct {
+    robust: Robust = .{},
 };
 
 /// A vertex program's attributes, by location: how many floats of each it
@@ -2233,6 +2296,9 @@ pub const Work = struct {
     /// is compiled for (since 1.163).
     stage: spirv.ExecutionModel = .fragment,
     vertex_key: VertexKey = .{},
+    /// Whether its buffers' accesses are held to their ranges, each
+    /// stage's key's (since 1.255).
+    robust: Robust = .{},
     /// A vertex program's gl_PerVertex variable, and the position stored
     /// into it.
     per_vertex: u16 = none,
@@ -2414,7 +2480,7 @@ pub const Work = struct {
 /// follows a pointer out of them, and a module that is not one has
 /// already been turned down by `CreateShaderModule`.
 pub fn compile(work: *Work, words: []const u32) Error!Code {
-    try readModule(work, words, .{});
+    try readModule(work, words, .{}, .{});
     // Every hand-written program writes one colour, at location 0, which
     // the tile buffer takes without a configuration of its own
     // (`qpu.zig`): several are Mesa's back end's (since 1.231).
@@ -2430,7 +2496,7 @@ pub fn compile(work: *Work, words: []const u32) Error!Code {
     // reads it once.
     if (work.sample_count > 1) return Error.Samplers;
     for (work.program()) |each| switch (each.tag) {
-        .push, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return Error.Storage,
+        .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return Error.Storage,
         .discard => return Error.Discards,
         .sample_compared => return Error.Samplers,
         // Every one reads a 2D texture at s and t (since 1.179), at the
@@ -2498,7 +2564,7 @@ pub fn compileVertexThroughMesa(work: *Work, words: []const u32, child: std.mem.
 
 /// `compileVertexThroughMesa` with the register sets the caller's.
 pub fn compileVertexVir(work: *Work, words: []const u32, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: VertexKey) (Error || std.mem.Allocator.Error)!Code {
-    try readStage(work, words, .vertex, key, .{});
+    try readStage(work, words, .vertex, key, .{}, key.robust);
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -2506,17 +2572,17 @@ pub fn compileVertexVir(work: *Work, words: []const u32, allocator: std.mem.Allo
 /// compiles a compute pipeline's shader (pipeline_compile_compute,
 /// v3dv_pipeline.c:3320), its working memory `compileThroughMesa`'s
 /// (since 1.194).
-pub fn compileComputeThroughMesa(work: *Work, words: []const u32, child: std.mem.Allocator) (Error || std.mem.Allocator.Error)!Code {
+pub fn compileComputeThroughMesa(work: *Work, words: []const u32, child: std.mem.Allocator, key: ComputeKey) (Error || std.mem.Allocator.Error)!Code {
     var arena = std.heap.ArenaAllocator.init(child);
     defer arena.deinit();
     const allocator = arena.allocator();
     const compiler = allocate.initRegSets(allocator) catch return error.OutOfMemory;
-    return compileComputeVir(work, words, allocator, &compiler);
+    return compileComputeVir(work, words, allocator, &compiler, key);
 }
 
 /// `compileComputeThroughMesa` with the register sets the caller's.
-pub fn compileComputeVir(work: *Work, words: []const u32, allocator: std.mem.Allocator, compiler: *const vir.Compiler) (Error || std.mem.Allocator.Error)!Code {
-    try readStage(work, words, .gl_compute, .{}, .{});
+pub fn compileComputeVir(work: *Work, words: []const u32, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: ComputeKey) (Error || std.mem.Allocator.Error)!Code {
+    try readStage(work, words, .gl_compute, .{}, .{}, key.robust);
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -2527,7 +2593,7 @@ pub fn compileComputeVir(work: *Work, words: []const u32, allocator: std.mem.All
 /// `compiler` is the register sets (`allocate.initRegSets`), made once
 /// for every compile.
 pub fn compileVir(work: *Work, words: []const u32, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: Key) (Error || std.mem.Allocator.Error)!Code {
-    try readModule(work, words, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb });
+    try readModule(work, words, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb }, key.robust);
     return compileRead(work, allocator, compiler, key);
 }
 
@@ -2622,6 +2688,15 @@ fn compileRead(work: *Work, allocator: std.mem.Allocator, compiler: *const vir.C
                 const bound = work.ubos[data];
                 if (!bound.storage) return Error.Invalid;
                 break :ssbo .{ .ssbo = .{ .set = bound.set, .binding = bound.binding, .reach = reachOf(work, @intCast(data)) } };
+            },
+            // A buffer's range: the slot itself, unshifted, a uniform
+            // buffer's as a storage buffer's, as v3dv takes it
+            // (v3dv_uniforms.c:277-286; since 1.255).
+            .get_ubo_size, .get_ssbo_size => size: {
+                if (data >= work.ubo_count) return Error.Invalid;
+                const bound = work.ubos[data];
+                if (bound.storage != (contents == .get_ssbo_size)) return Error.Invalid;
+                break :size .{ .buffer_size = .{ .set = bound.set, .binding = bound.binding } };
             },
             // A word of the draw's viewport (since 1.163).
             .viewport_x_scale => .{ .viewport = .x_scale },
@@ -2772,20 +2847,21 @@ const Units = struct {
 
 /// The words looked at against the profile and read into `work`: what
 /// `compile` and `compileVir` share.
-fn readModule(work: *Work, words: []const u32, tiles: Tiles) Error!void {
-    return readStage(work, words, .fragment, .{}, tiles);
+fn readModule(work: *Work, words: []const u32, tiles: Tiles, robust: Robust) Error!void {
+    return readStage(work, words, .fragment, .{}, tiles, robust);
 }
 
 /// The words of a program of `stage`, read into `work`; a vertex program
 /// for `key` (since 1.163), a fragment program for a subpass whose input
 /// attachments `tiles` are among its render targets (since 1.237), of
-/// the samples `tiles` says (since 1.238).
-fn readStage(work: *Work, words: []const u32, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles) Error!void {
+/// the samples `tiles` says (since 1.238); its buffers' accesses held to
+/// their ranges where `robust` says so (since 1.255).
+fn readStage(work: *Work, words: []const u32, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust) Error!void {
     // The variables found to live in scratch so far, each a walk of its
     // own (since 1.177).
     var scratch: Scratch = .{};
     while (true) {
-        work.* = .{ .stage = stage, .vertex_key = key, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .scratch = scratch, .scratch_size = scratch.size() };
+        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .scratch = scratch, .scratch_size = scratch.size() };
         // The VPM's layout, v3d_nir_setup_vpm_layout_vs (v3d_nir_lower_io.c:
         // 400-435): the coordinate program's position first, then the place
         // on screen; the vertex program's place, its Zs and 1/Wc. A point
@@ -5110,7 +5186,7 @@ fn loopCost(work: *const Work, from: u16, to: u16) u32 {
                 cost += each.kind.parts();
                 continue;
             },
-            .push, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .discard, .sample, .sample_compared, .output, .viewport, .system, .image_load, .image_store, .image_size, .tile_load => {
+            .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .discard, .sample, .sample_compared, .output, .viewport, .system, .image_load, .image_store, .image_size, .tile_load => {
                 cost += 1;
                 continue;
             },
@@ -6630,8 +6706,10 @@ fn armCost(work: *const Work, from: u16, to: u16) u32 {
             // (since 1.177).
             // An image_load and an image_store neither (since 1.218), nor
             // an image_size (since 1.219), nor a read of the tile buffer,
-            // which is not speculated (since 1.237).
-            .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return std.math.maxInt(u32),
+            // which is not speculated (since 1.237). Nor a get_ssbo_size
+            // or get_ubo_size, which no case lets through (:235-236;
+            // since 1.255).
+            .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return std.math.maxInt(u32),
             // ineg and iabs are move-like, as fneg and fabs are
             // (nir_opt_peephole_select.c:251-264; since 1.165).
             .integer => switch (@as(Integer, @enumFromInt(each.at))) {
@@ -7925,6 +8003,9 @@ fn equalSteps(work: *const Work, a: Step, b: Step) bool {
     // load_ssbo's, which CAN_REORDER lets nir_opt_cse take as well
     // (nir_instr_set.c; since 1.164).
     if (a.tag == .ubo or a.tag == .ssbo) return a.b == b.b;
+    // A get_ubo_size's and a get_ssbo_size's too, which are CAN_REORDER
+    // (nir_intrinsics.py:488-491; since 1.255).
+    if (a.tag == .buffer_size) return a.b == b.b;
     // Its offset too, which is a step (since 1.166).
     if (a.tag == .ubo_indirect or a.tag == .ssbo_indirect) return a.b == b.b and sameFloat(work, a.a, b.a);
     const left = readsOf(a);
@@ -7971,7 +8052,7 @@ fn commutes(each: Step) bool {
 /// What a step reads, field by field.
 fn readsOf(each: Step) [4]?u16 {
     return switch (each.tag) {
-        .input, .constant, .push, .ubo, .ssbo, .viewport, .system, .begin_else, .end_if, .scratch => .{ null, null, null, null },
+        .input, .constant, .push, .buffer_size, .ubo, .ssbo, .viewport, .system, .begin_else, .end_if, .scratch => .{ null, null, null, null },
         // A phi reads its two floats where each way ends, which is where
         // nir_convert_from_ssa copies them (since 1.171); the condition
         // is the begin_if's.
@@ -8074,7 +8155,7 @@ fn replaceUses(work: *Work, from: u16, to: u16) void {
     };
     for (work.steps[0..work.step_count]) |*user| {
         switch (user.tag) {
-            .input, .constant, .push, .ubo, .ssbo, .barrier, .scratch, .control_barrier => {},
+            .input, .constant, .push, .buffer_size, .ubo, .ssbo, .barrier, .scratch, .control_barrier => {},
             .construct => for (user.from[0..user.kind.parts()]) |*of| {
                 if (of.* == from) of.* = to;
             },
@@ -9419,10 +9500,15 @@ fn blockLoad(work: *Work, variable: u16, dynamic: u16, offset: u32, kind: Kind, 
     if (variable != work.push_variable) {
         const slot = work.points[variable];
         const storage = work.ubos[slot].storage;
-        if (dynamic != none) {
+        // Held to the buffer's range where the key says so: its offset
+        // then no constant, as nir_lower_robust_access leaves a load of
+        // a constant one (since 1.255).
+        const robust = if (storage) work.robust.storage_access else work.robust.uniform_access;
+        if (dynamic != none or robust) {
             // At an offset computed: a column past a matrix's first adds
             // its own to it, as the deref of it does (since 1.166).
-            const at = if (offset == 0) dynamic else try integerOf(work, .iadd, dynamic, try integerSplat(work, .f32x1, @intCast(offset)));
+            var at = if (dynamic == none) try integerSplat(work, .f32x1, @intCast(offset)) else if (offset == 0) dynamic else try integerOf(work, .iadd, dynamic, try integerSplat(work, .f32x1, @intCast(offset)));
+            if (robust) at = try robustOffset(work, slot, at, kind);
             return put(work, .{ .tag = if (storage) .ssbo_indirect else .ubo_indirect, .kind = kind, .a = at, .b = slot, .non_writeable = storage and non_writable });
         }
         return put(work, .{ .tag = if (storage) .ssbo else .ubo, .kind = kind, .b = slot, .at = offset, .non_writeable = storage and non_writable });
@@ -9452,7 +9538,65 @@ fn blockStore(work: *Work, variable: u16, dynamic: u16, offset: u32, non_writabl
     if (!work.ubos[slot].storage or non_writable) return Error.Storage;
     const at = if (dynamic == none or offset == 0) dynamic else try integerOf(work, .iadd, dynamic, try integerSplat(work, .f32x1, @intCast(offset)));
     work.buffers_written = true;
-    _ = try put(work, .{ .tag = .ssbo_store, .kind = kind, .a = value, .b = slot, .at = if (dynamic == none) offset else 0, .from = .{ at, 0, 0, 0 } });
+    const made = Step{ .tag = .ssbo_store, .kind = kind, .a = value, .b = slot, .at = if (dynamic == none) offset else 0, .from = .{ at, 0, 0, 0 } };
+    // Held to the buffer's range: stored only where it is in it
+    // (lower_buffer_store, nir_lower_robust_access.c:128-133; since 1.255).
+    if (work.robust.storage_access) {
+        const start = if (at == none) try integerSplat(work, .f32x1, @intCast(offset)) else at;
+        _ = try guarded(work, try robustValid(work, slot, start, 4 * kind.parts()), made, false);
+        return;
+    }
+    _ = try put(work, made);
+}
+
+/// nir_lower_robust_access's rewrite_offset of a load_ubo or a load_ssbo
+/// (lower_buffer_load, nir_lower_robust_access.c:113-126; :44-59): the
+/// buffer's range, then, where the last byte the load reads, `at` and its
+/// size less one, is at or past it, 0 for `at`, as nir_bcsel of nir_uge
+/// makes it. A load past the range reads the buffer's first bytes, which
+/// robustBufferAccess lets it (since 1.255).
+fn robustOffset(work: *Work, slot: u16, at: u16, kind: Kind) Error!u16 {
+    const size = try put(work, .{ .tag = .buffer_size, .kind = .f32x1, .b = slot });
+    const last = try integerOf(work, .iadd, at, try integerSplat(work, .f32x1, @intCast(4 * kind.parts() - 1)));
+    const past = try put(work, compareOf(.uint_greater_equal, last, size));
+    var made = Step{ .tag = .select, .kind = .f32x1, .a = past, .b = try integerSplat(work, .f32x1, 0) };
+    made.from[0] = at;
+    return put(work, made);
+}
+
+/// nir_lower_robust_access's predicate_offset of a store_ssbo or an
+/// atomic (lower_buffer_store and lower_buffer_atomic,
+/// nir_lower_robust_access.c:128-139; :95-111): the buffer's range, then
+/// whether the last byte it writes, `at` and its `bytes` less one, is
+/// short of it, nir_ult (since 1.255).
+fn robustValid(work: *Work, slot: u16, at: u16, bytes: u32) Error!u16 {
+    const size = try put(work, .{ .tag = .buffer_size, .kind = .f32x1, .b = slot });
+    const last = try integerOf(work, .iadd, at, try integerSplat(work, .f32x1, @intCast(bytes - 1)));
+    return put(work, compareOf(.uint_less, last, size));
+}
+
+/// wrap_in_if (nir_lower_robust_access.c:66-93): `made`, a store_ssbo or
+/// an atomic, in a nir_if of `valid` with nothing in its else, and an
+/// atomic's value, where `valued`, the phi of what it gave and 0, which
+/// wrap_in_if makes before the if. The nir_if is a kept selection, as
+/// one of the module's is (`keepSelection`): its true arm the access, its
+/// false arm empty, its phi past its arms and its marks after. Since
+/// 1.255.
+fn guarded(work: *Work, valid: u16, made: Step, valued: bool) Error!u16 {
+    if (work.kept_count == most_kept) return Error.Branches;
+    const zero = if (valued) try integerSplat(work, .f32x1, 0) else none;
+    const from: u16 = @intCast(work.step_count);
+    const access = try put(work, made);
+    const split: u16 = @intCast(work.step_count);
+    const result = if (valued) try put(work, phiStep(valid, .{ .step = access, .part = 0 }, .{ .step = zero, .part = 0 })) else access;
+    const marks: [3]u16 = .{
+        try put(work, .{ .tag = .begin_if, .kind = .f32x1, .a = valid }),
+        try put(work, .{ .tag = .begin_else, .kind = .f32x1 }),
+        try put(work, .{ .tag = .end_if, .kind = .f32x1 }),
+    };
+    work.kept[work.kept_count] = .{ .from = from, .split = split, .to = split, .false_first = false, .marks = marks };
+    work.kept_count += 1;
+    return result;
 }
 
 /// The word an atomic's pointer names: a 32-bit integer of a storage
@@ -9524,7 +9668,15 @@ fn blockAtomic(work: *Work, variable: u16, dynamic: u16, offset: u32, non_writab
     if (!work.ubos[slot].storage or non_writable) return Error.Storage;
     const at = if (dynamic == none or offset == 0) dynamic else try integerOf(work, .iadd, dynamic, try integerSplat(work, .f32x1, @intCast(offset)));
     work.buffers_written = true;
-    return put(work, .{ .tag = .ssbo_atomic, .kind = .f32x1, .a = first, .b = slot, .at = if (dynamic == none) offset else 0, .from = .{ at, second, 0, 0 }, .atomic = atomic });
+    const made = Step{ .tag = .ssbo_atomic, .kind = .f32x1, .a = first, .b = slot, .at = if (dynamic == none) offset else 0, .from = .{ at, second, 0, 0 }, .atomic = atomic };
+    // Held to the buffer's range: done only where its word is in it, and
+    // 0 where it is not (lower_buffer_atomic,
+    // nir_lower_robust_access.c:135-139; since 1.255).
+    if (work.robust.storage_access) {
+        const start = if (at == none) try integerSplat(work, .f32x1, @intCast(offset)) else at;
+        return guarded(work, try robustValid(work, slot, start, 4), made, true);
+    }
+    return put(work, made);
 }
 
 /// SPIR-V's memory semantics, the bits vtn reads (spirv.h).
@@ -9880,8 +10032,13 @@ fn sizeOf(work: *Work, type_id: u16, stride: u16) Error!u32 {
 /// 1.164), store (since 1.168) or atomic (since 1.169). One at an offset
 /// computed reaches where the program says, which is its own to keep
 /// within the range bound, as Vulkan without robustBufferAccess has it:
-/// it counts for nothing here (since 1.166).
+/// it counts for nothing here (since 1.166). Nor does any where the
+/// accesses are robust (`Robust.storage_access`): each is held to the
+/// range the draw binds, a load read at 0 past it and a store or an
+/// atomic not done, so the draw need not hold the program to it (since
+/// 1.255).
 fn reachOf(work: *const Work, slot: u16) u32 {
+    if (work.robust.storage_access) return 0;
     var reach: u32 = 0;
     for (work.program()) |each| {
         const constant = each.tag == .ssbo or ((each.tag == .ssbo_store or each.tag == .ssbo_atomic) and each.from[0] == none);
@@ -12735,7 +12892,7 @@ fn settle(work: *Work) Error!void {
             // are already in registers, so neither costs an instruction.
             .input, .component, .construct => {},
             // Refused by `compile` before the plan is laid out.
-            .push, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return Error.Storage,
+            .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return Error.Storage,
             .compare, .discard => return Error.Discards,
             .sample_compared, .texture_size, .texture_levels => return Error.Samplers,
             .begin_if, .begin_else, .end_if, .phi => return Error.Branches,
@@ -18765,7 +18922,7 @@ fn Arms(comptime count: usize) type {
     });
 }
 
-test "a branch in a branch that nir_opt_collapse_if makes one, and a ninth branch refused" {
+test "a branch in a branch that nir_opt_collapse_if makes one, and a ninth branch kept (refused until 1.255)" {
     // The inner selection, kept for its cost, is all of the outer's true
     // arm but for its comparison, and neither has a false arm: at the
     // limit of 24 nir_opt_collapse_if makes the two one kept selection on
@@ -18801,8 +18958,12 @@ test "a branch in a branch that nir_opt_collapse_if makes one, and a ninth branc
     try testing.expectEqual(@as(usize, 8), countOf(code, "bu."));
     try testing.expectEqual(@as(usize, 0), opsOf(code, "xor.pushz"));
     try testing.expectEqual(@as(usize, 8), opsOf(code, "mov.ifa"));
+    // A ninth too since 1.255, which keeps 64 (`most_kept`): a store of
+    // a robust program is each kept round (`guarded`). Until then the
+    // ninth was refused.
     var nine: Work = .{};
-    try testing.expectError(Error.Branches, throughMesa(&nine, Arms(9).words));
+    _ = try throughMesa(&nine, Arms(9).words);
+    try testing.expectEqual(@as(usize, 9), stepsOf(&nine, .begin_if));
 }
 
 /// A kept selection's phi of a float made before it and one of a kept
@@ -22648,6 +22809,26 @@ const Shape = struct {
         switch (each.tag) {
             .constant => shape.add(std.fmt.bufPrint(&digits, "{d}", .{@as(i32, @bitCast(work.pool[each.at]))}) catch unreachable),
             .push => shape.add(std.fmt.bufPrint(&digits, "p{d}", .{each.at}) catch unreachable),
+            // A buffer's range by its slot, a comparison and a select as
+            // NIR names them (since 1.255).
+            .buffer_size => shape.add(std.fmt.bufPrint(&digits, "size{d}", .{each.b}) catch unreachable),
+            .compare => {
+                shape.add(@tagName(@as(Comparison, @enumFromInt(each.at))));
+                shape.add("(");
+                shape.of(work, each.a);
+                shape.add(", ");
+                shape.of(work, each.b);
+                shape.add(")");
+            },
+            .select => {
+                shape.add("bcsel(");
+                shape.of(work, each.a);
+                shape.add(", ");
+                shape.of(work, each.b);
+                shape.add(", ");
+                shape.of(work, each.from[0]);
+                shape.add(")");
+            },
             .integer => {
                 const op: Integer = @enumFromInt(each.at);
                 shape.add(@tagName(op));
@@ -24279,9 +24460,248 @@ test "a point size stored after the varyings is stored before them, as nir_move_
 }
 
 fn computeThroughMesa(work: *Work, words: []const u32) !Code {
+    return computeThroughMesaKeyed(work, words, .{});
+}
+
+fn computeThroughMesaKeyed(work: *Work, words: []const u32, key: ComputeKey) !Code {
     var compiler = try allocate.initRegSets(testing.allocator);
     defer compiler.deinit();
-    return compileComputeVir(work, words, testing.allocator, &compiler);
+    return compileComputeVir(work, words, testing.allocator, &compiler, key);
+}
+
+test "through Mesa's back end, FacetBoth's kept branches compile robust: thirteen stores thirteen more branches, over the 256 steps of 1.254 on the way" {
+    // The program as it was, then each store held: a branch of its
+    // range's comparison each, which needs more steps than 256 before
+    // the walk is done with them (`most_steps`; since 1.255).
+    var loose: Work = .{};
+    _ = try computeThroughMesa(&loose, &reference.glslc_robust_branches);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&loose, .begin_if));
+    const work = try testing.allocator.create(Work);
+    defer testing.allocator.destroy(work);
+    work.* = .{};
+    const code = try computeThroughMesaKeyed(work, &reference.glslc_robust_branches, .{ .robust = Robust.of(true) });
+    try testing.expectEqual(@as(usize, 16), stepsOf(work, .begin_if));
+    try testing.expectEqual(@as(usize, 16), countOf(code, "bu."));
+    try testing.expect(work.step_count > 128);
+}
+
+/// The shapes of a program's loads' offsets and of its branches'
+/// conditions, in its order, against `wanted`.
+fn expectGuards(work: *const Work, wanted: []const []const u8) !void {
+    var found: usize = 0;
+    for (work.program()) |each| switch (each.tag) {
+        .ubo_indirect, .ssbo_indirect, .begin_if => {
+            try testing.expect(found < wanted.len);
+            var shape = shapeOf(work, each.a);
+            try testing.expectEqualStrings(wanted[found], shape.text());
+            found += 1;
+        },
+        .ubo, .ssbo => return error.TestUnexpectedResult,
+        else => {},
+    };
+    try testing.expectEqual(wanted.len, found);
+}
+
+test "through Mesa's back end, FacetBoth 1.105's three robust programs are compiled, each access held to its range" {
+    // What ROBUST runs on the V3D: none refused, which would draw the
+    // cores' function on it and compare nothing (since 1.255).
+    const work = try testing.allocator.create(Work);
+    defer testing.allocator.destroy(work);
+    // "shipped robust read": the row at the pixel's x over 32 and the
+    // value at its y, both read at 0 past their ranges.
+    work.* = .{};
+    _ = try throughMesaKeyed(work, &reference.glslc_robust_read, .{ .robust = Robust.of(true) });
+    const index = "ishl(iand(ushr(f2u32(system), 5), 7), 4)";
+    try expectGuards(work, &.{
+        "bcsel(uint_greater_equal(iadd(" ++ index ++ ", 15), size0), 0, " ++ index ++ ")",
+        "bcsel(uint_greater_equal(iadd(" ++ index ++ ", 15), size1), 0, " ++ index ++ ")",
+    });
+    // "shipped robust vertex": the shift and the tint at gl_VertexIndex,
+    // the first vertex's and the batch's; the coordinate program reads
+    // the shift alone, which places the vertex.
+    const vertex = "ishl(iadd(system, system), 4)";
+    inline for (.{ false, true }) |coordinate| {
+        work.* = .{};
+        var key = VertexKey{ .coordinate = coordinate, .robust = Robust.of(true) };
+        key.reads[0] = 4;
+        key.reads[1] = 4;
+        _ = try vertexThroughMesa(work, &reference.glslc_robust_vertex, key);
+        const shift = "bcsel(uint_greater_equal(iadd(" ++ vertex ++ ", 15), size0), 0, " ++ vertex ++ ")";
+        const tint = "bcsel(uint_greater_equal(iadd(" ++ vertex ++ ", 15), size1), 0, " ++ vertex ++ ")";
+        try expectGuards(work, if (coordinate) &.{shift} else &.{ shift, tint });
+    }
+    // "shipped robust": the place, a vec2, at the invocation's id; the
+    // atomic at 72; and the ten floats stored at the id's ten.
+    work.* = .{};
+    _ = try computeThroughMesaKeyed(work, &reference.glslc_robust_shipped, .{ .robust = Robust.of(true) });
+    const id = "iadd(imul(iadd(iand(system, 65535), system), 3), ushr(system, 26))";
+    const floats = "ishl(imul(" ++ id ++ ", 10), 2)";
+    try expectGuards(work, &.{
+        "bcsel(uint_greater_equal(iadd(ishl(" ++ id ++ ", 3), 7), size0), 0, ishl(" ++ id ++ ", 3))",
+        "uint_less(75, size0)",
+        "uint_less(iadd(" ++ floats ++ ", 3), size1)",
+        "uint_less(iadd(7, " ++ floats ++ "), size1)",
+        "uint_less(iadd(11, " ++ floats ++ "), size1)",
+        "uint_less(iadd(15, " ++ floats ++ "), size1)",
+        "uint_less(iadd(19, " ++ floats ++ "), size1)",
+        "uint_less(iadd(23, " ++ floats ++ "), size1)",
+        "uint_less(iadd(27, " ++ floats ++ "), size1)",
+        "uint_less(iadd(31, " ++ floats ++ "), size1)",
+        "uint_less(iadd(35, " ++ floats ++ "), size1)",
+        "uint_less(iadd(39, " ++ floats ++ "), size1)",
+    });
+}
+
+test "through Mesa's back end, a robust store at a constant offset is held by its own last byte" {
+    // A vec4 at 48 and a word at 0: the branch of each on its last byte
+    // short of the range (predicate_offset, nir_lower_robust_access.c:
+    // 95-111; since 1.255).
+    var work: Work = .{};
+    _ = try computeThroughMesaKeyed(&work, &reference.glslc_robust_constant, .{ .robust = Robust.of(true) });
+    const wanted = [_][]const u8{ "uint_less(63, size0)", "uint_less(3, size0)" };
+    var found: usize = 0;
+    for (work.program()) |each| if (each.tag == .begin_if) {
+        try testing.expect(found < wanted.len);
+        var shape = shapeOf(&work, each.a);
+        try testing.expectEqualStrings(wanted[found], shape.text());
+        found += 1;
+    };
+    try testing.expectEqual(wanted.len, found);
+}
+
+test "through Mesa's back end, a robust store in the deepest of the selections a program may nest is a branch one deeper" {
+    // Eight selections, each kept a branch for its store, and each store
+    // a branch in its arm: the last nine deep, which the back end's
+    // branches hold one more than `most_nesting` for (since 1.255).
+    var loose: Work = .{};
+    const unkeyed = try computeThroughMesaKeyed(&loose, &reference.glslc_robust_deep, .{});
+    try testing.expectEqual(@as(usize, most_nesting), stepsOf(&loose, .begin_if));
+    try testing.expectEqual(@as(usize, most_nesting), countOf(unkeyed, "bu."));
+    var work: Work = .{};
+    const code = try computeThroughMesaKeyed(&work, &reference.glslc_robust_deep, .{ .robust = Robust.of(true) });
+    try testing.expectEqual(@as(usize, 2 * most_nesting), stepsOf(&work, .begin_if));
+    try testing.expectEqual(@as(usize, 2 * most_nesting), countOf(code, "bu."));
+}
+
+test "through Mesa's back end, a robust fragment program's uniform buffer reads and a robust vertex program's atomic are held to the ranges bound, and an atomic's value is 0 past it" {
+    // The fragment program's three reads, at 0, 16 and 24: the first
+    // reads at 0 either way, which (('bcsel', a, b, b), b) leaves it
+    // (nir_opt_algebraic.py:1936).
+    var work: Work = .{};
+    const code = try throughMesaKeyed(&work, &reference.glslc_uniform_buffer, .{ .robust = Robust.of(true) });
+    const wanted = [_][]const u8{ "0", "bcsel(uint_greater_equal(19, size0), 0, 16)", "bcsel(uint_greater_equal(31, size0), 0, 24)" };
+    var found: usize = 0;
+    for (work.program()) |each| if (each.tag == .ubo_indirect) {
+        try testing.expect(found < wanted.len);
+        var shape = shapeOf(&work, each.a);
+        try testing.expectEqualStrings(wanted[found], shape.text());
+        found += 1;
+    };
+    try testing.expectEqual(wanted.len, found);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .ubo));
+    try testing.expectEqual(Word{ .buffer_size = .{ .set = 0, .binding = 0 } }, code.stream()[0]);
+    // Unkeyed, read where they were.
+    var loose: Work = .{};
+    _ = try throughMesa(&loose, &reference.glslc_uniform_buffer);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&loose, .buffer_size));
+    // The vertex program's atomic, both programs of it.
+    inline for (.{ false, true }) |coordinate| {
+        var vertex: Work = .{};
+        const added = try vertexThroughMesa(&vertex, &reference.glslc_vertex_atomic, .{ .coordinate = coordinate, .robust = Robust.of(true) });
+        try testing.expectEqual(@as(usize, 1), stepsOf(&vertex, .begin_if));
+        for (vertex.program()) |each| if (each.tag == .begin_if) {
+            var shape = shapeOf(&vertex, each.a);
+            try testing.expectEqualStrings("uint_less(3, size0)", shape.text());
+        };
+        try testing.expectEqual(Word{ .buffer_size = .{ .set = 0, .binding = 1 } }, added.stream()[0]);
+    }
+    // An atomic's value, which is read back and stored: what it gave
+    // where its word is in the range, 0 where it is not, the phi of the
+    // two past the branch (wrap_in_if, nir_lower_robust_access.c:66-93).
+    var counted: Work = .{};
+    _ = try computeThroughMesaKeyed(&counted, &reference.glslc_compute_atomic, .{ .robust = Robust.of(true) });
+    try testing.expectEqual(@as(usize, 2), stepsOf(&counted, .begin_if));
+    var phis: usize = 0;
+    for (counted.program()) |each| if (each.tag == .phi) {
+        try testing.expectEqual(Tag.ssbo_atomic, counted.steps[each.a].tag);
+        try testing.expectEqual(Tag.constant, counted.steps[each.b].tag);
+        try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(counted.pool[counted.steps[each.b].at])));
+        try testing.expectEqual(Tag.compare, counted.steps[each.from[0]].tag);
+        phis += 1;
+    };
+    try testing.expectEqual(@as(usize, 1), phis);
+}
+
+test "through Mesa's back end, a robust compute program's buffer accesses are held to the ranges bound, as nir_lower_robust_access holds them" {
+    // Unkeyed, as before: each read and written where its offset says,
+    // the storage buffer's reach the draw's to check (`reachOf`).
+    var loose: Work = .{};
+    const unkeyed = try computeThroughMesaKeyed(&loose, &reference.glslc_robust, .{});
+    try testing.expectEqual(@as(usize, 0), stepsOf(&loose, .buffer_size));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&loose, .begin_if));
+    try testing.expectEqual(@as(usize, 0), countOf(unkeyed, "bu."));
+    try expectStream(&.{ wordOf(0xffff), .{ .work_group_base = 0 }, wordOf(26), wordOf(16), .{ .ssbo = .{ .set = 0, .binding = 1, .reach = 4 } }, wordOf(0xffff_fffc), .{ .ubo = .{ .set = 0, .binding = 0, .offset = 16 } }, wordOf(64), .{ .ssbo = .{ .set = 0, .binding = 1, .reach = 4 } }, wordOf(0xffff_fffc), wordOf(0xffff_ffc7) }, unkeyed.stream());
+    // Keyed: the load of the storage buffer at 0 where its last byte is
+    // at or past the range, the uniform buffer's too, at a constant
+    // offset (rewrite_offset, nir_lower_robust_access.c:44-59); the store
+    // and the atomic each in a branch of whether its last byte is short
+    // of it (predicate_offset and wrap_in_if, :66-111). Each range read
+    // once, which nir_opt_cse leaves of the get_ssbo_size and
+    // get_ubo_size the pass makes for each access (vir.c:2027-2033).
+    var work: Work = .{};
+    const code = try computeThroughMesaKeyed(&work, &reference.glslc_robust, .{ .robust = Robust.of(true) });
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .buffer_size));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_if));
+    try testing.expectEqual(@as(usize, 2), work.kept_count);
+    var shapes: [4][]const u8 = undefined;
+    var buffers: [4]Shape = undefined;
+    var found: usize = 0;
+    for (work.program(), 0..) |each, at| {
+        const of: ?u16 = switch (each.tag) {
+            .ssbo_indirect, .ubo_indirect => each.a,
+            .begin_if => each.a,
+            else => null,
+        };
+        if (of) |guard| {
+            try testing.expect(found < shapes.len);
+            buffers[found] = shapeOf(&work, guard);
+            shapes[found] = buffers[found].text();
+            found += 1;
+        }
+        // The store and the atomic are each all of their branch's true
+        // arm, the false arm empty.
+        if (each.tag == .ssbo_store or each.tag == .ssbo_atomic) {
+            try testing.expectEqual(Tag.begin_if, work.steps[at - 1].tag);
+            try testing.expectEqual(Tag.begin_else, work.steps[at + 1].tag);
+            try testing.expectEqual(Tag.end_if, work.steps[at + 2].tag);
+        }
+    }
+    try testing.expectEqual(@as(usize, 4), found);
+    // The global id: the work group's, from the group base on, by the
+    // eight of a group, and the local index.
+    const index = "iadd(ishl(iadd(iand(system, 65535), system), 3), ushr(system, 26))";
+    try testing.expectEqualStrings("bcsel(uint_greater_equal(iadd(31, ishl(" ++ index ++ ", 4)), size0), 0, iadd(16, ishl(" ++ index ++ ", 4)))", shapes[0]);
+    try testing.expectEqualStrings("bcsel(uint_greater_equal(31, size1), 0, 16)", shapes[1]);
+    try testing.expectEqualStrings("uint_less(iadd(79, ishl(" ++ index ++ ", 4)), size0)", shapes[2]);
+    try testing.expectEqualStrings("uint_less(3, size0)", shapes[3]);
+    // The ranges in the stream, by their buffers, and the storage
+    // buffer's reach nothing the draw holds the program to (`reachOf`).
+    var sizes: usize = 0;
+    for (code.stream()) |word| switch (word) {
+        .buffer_size => |each| {
+            try testing.expectEqual(@as(u16, 0), each.set);
+            try testing.expectEqual(@as(u16, if (sizes == 0) 1 else 0), each.binding);
+            sizes += 1;
+        },
+        .ssbo => |each| try testing.expectEqual(@as(u32, 0), each.reach),
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 2), sizes);
+    // A branch each, the TMU's three writes of the atomic and the store
+    // where they were.
+    try testing.expectEqual(@as(usize, 2), countOf(code, "bu."));
+    try testing.expectEqual(@as(usize, 3), countOf(code, "tmuau"));
+    try testing.expectEqual(@as(usize, 5), countOf(code, "ldtmu"));
 }
 
 /// A word of the stream that is a constant's bits.

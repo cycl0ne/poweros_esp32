@@ -180,6 +180,10 @@ pub const Key = struct {
     /// interpolation at a sample or an offset (nir_to_vir.c:4030-4093),
     /// is not taken here (since 1.238).
     msaa: bool = false,
+    /// Its buffers' accesses held to their ranges: v3d_key's robust_*,
+    /// which every stage's key starts with (`compile.Robust`; since
+    /// 1.255).
+    robust: compile.Robust = .{},
 };
 
 /// A program compiled: its instructions in `c.qpu_insts`, the uniforms it
@@ -313,8 +317,11 @@ const Emit = struct {
     web_divergent: [compile.most_steps]bool = undefined,
     selections: Selections = .{},
     /// The kept selections being emitted, the innermost last: one is in
-    /// an arm of the one before it (since 1.207).
-    branches: [compile.most_nesting]If = undefined,
+    /// an arm of the one before it (since 1.207). One more than a module
+    /// may nest: a robust program's store or atomic is a branch of its
+    /// own, which may be in the deepest of them (`compile.guarded`; since
+    /// 1.255), and has none in it.
+    branches: [compile.most_nesting + 1]If = undefined,
     branch_count: usize = 0,
     /// c->flat_shade_flags and c->noperspective_flags: the inputs that
     /// emit_fragment_varying made flat and without perspective, by the
@@ -965,6 +972,10 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         .push => {
             for (0..parts) |k| try storeDef(e, at, k, try c.uniform(.uniform, @intCast(each.at + k)));
         },
+        // ntq_emit_intrinsic's get_ssbo_size and get_ubo_size
+        // (nir_to_vir.c:3685-3695): the uniform of the slot, unshifted,
+        // which nir_lower_robust_access reads (since 1.255).
+        .buffer_size => try storeDef(e, at, 0, try c.uniform(if (e.work.ubos[each.b].storage) .get_ssbo_size else .get_ubo_size, each.b)),
         // ntq_emit_intrinsic's load_ubo (nir_to_vir.c:3634-3641): through
         // unifa, which its constant offset always allows here. A
         // load_ssbo too (:3638-3643), of a buffer nothing writes, which is
@@ -1732,7 +1743,7 @@ fn coalescable(e: *const Emit, marks: Marks, of: compile.Float, side: usize) boo
     const made = switch (each.tag) {
         .add, .mul, .sub, .min, .max, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .set_less, .integer, .round_to_int, .input => true,
         .select => !compile.isBool(e.work, of.step),
-        .push, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_atomic, .scratch, .scratch_indirect, .shared, .shared_atomic => scalar,
+        .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_atomic, .scratch, .scratch_indirect, .shared, .shared_atomic => scalar,
         else => false,
     };
     if (!made) return false;

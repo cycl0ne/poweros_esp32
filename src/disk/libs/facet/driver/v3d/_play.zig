@@ -1448,6 +1448,9 @@ fn streamOf(queue: *Queue, stream: []const compile.Word, tmus: []const Configura
         // `buffersBound` has found each.
         .ubo => |each| bufferAddress(queue, each, true) orelse 0,
         .ssbo => |each| storageAddress(queue, each, true) orelse 0,
+        // Its range, which a robust program holds its accesses to
+        // (since 1.255).
+        .buffer_size => |each| bufferSize(queue, each) orelse 0,
         // A vertex program's alone, which the draw gives `scale` to.
         .viewport => |which| @bitCast(if (scale) |each| viewportWord(each, which) else 0),
         // A vertex program's: the vertex its draw numbers its vertices
@@ -1559,9 +1562,23 @@ fn buffersBound(queue: *Queue, stream: []const compile.Word) bool {
     for (stream) |word| switch (word) {
         .ubo => |each| if (bufferAddress(queue, each, false) == null) return false,
         .ssbo => |each| if (storageAddress(queue, each, false) == null) return false,
+        .buffer_size => |each| if (bufferSize(queue, each) == null) return false,
         else => {},
     };
     return true;
+}
+
+/// A buffer's range as v3dv writes QUNIFORM_GET_UBO_SIZE and
+/// QUNIFORM_GET_SSBO_SIZE: the descriptor's (write_ubo_ssbo_uniforms,
+/// v3dv_uniforms.c:299-302), a dynamic offset moving it and not changing
+/// it, as `bufferAddress` and `storageAddress` have it. Null where
+/// nothing is bound there, or where the bind shifted the range past its
+/// buffer, as they are (since 1.255).
+fn bufferSize(queue: *Queue, at: compile.BufferAt) ?u32 {
+    const resources = resourcesOf(playerOf(queue));
+    const found = resources.slot(at.set, at.binding, 0) orelse return null;
+    if (found.pointer == null or resources.shiftOf(at.set, found) == shader.SHIFTED_OUT) return null;
+    return found.range;
 }
 
 /// A vertex's record's attributes, its programs and its shader state, and

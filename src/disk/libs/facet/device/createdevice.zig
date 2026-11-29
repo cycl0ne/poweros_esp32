@@ -106,6 +106,7 @@ pub fn CreateDevice(base: *FacetBase, physical: *facet.PhysicalDevice, info: *co
         .physical = owner,
         .queue = .{ .device = made, .priority = _device.taskPriority(maker.node.pri, priority) },
         .has_queue = has_queue,
+        .robust_buffer_access = if (info.enabled_features) |wanted| wanted.robust_buffer_access != facet.FALSE else false,
     };
     if (!_queue.start(&made.queue, sys, base.inline_queues or !has_queue)) {
         _objects.destroy(sys, made);

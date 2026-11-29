@@ -9,10 +9,14 @@
 //! shipped compute cases (since 1.59) write a draw's vertices and its
 //! numbers the same way, the V3D through its compute shader dispatcher.
 //!
-//!   FacetBoth SIZE/K,ONLY/K
+//!   FacetBoth SIZE/K,ONLY/K,ROBUST/S
 //!
 //! Pictures are SIZE big, WIDTHxHEIGHT: 640x360 if not given. ONLY runs the
-//! cases with that in their name. A job that never ends stops the V3D until
+//! cases with that in their name. ROBUST makes both devices with
+//! robustBufferAccess, which every compiled program of the V3D's is then
+//! held to (facet 1.255), and runs the three cases that reach past their
+//! ranges, "shipped robust", "shipped robust read" and "shipped robust
+//! vertex", as well (since 1.105). A job that never ends stops the V3D until
 //! the program goes, and with it the cases after it. It prints for
 //! each case how many pixels are further apart than two steps of a channel
 //! (five for anisotropic filtering, whose samples Vulkan leaves to the
@@ -214,6 +218,16 @@
 //! the V3D draws since facet 1.236 by the program Mesa's back end makes
 //! of a cut-out shader, is drawn over the quad, in front of the far
 //! triangle, and into a shadow map in a pass of the depth alone.
+//! The shipped robust case (since 1.105) is "shipped readonly"'s
+//! triangles read, counted by an atomic and written through a set whose
+//! ranges end short of what the program reaches, which a device made
+//! with robustBufferAccess holds every access to: the V3D as Mesa's
+//! nir_lower_robust_access lowers the program (facet 1.255), the cores'
+//! function by the same rule. The shipped robust read is a fragment
+//! program's, a uniform buffer's row and a storage buffer's vec4 at
+//! indexes of the pixel's place, and the shipped robust vertex a vertex
+//! program's, a shift and a tint at its gl_VertexIndex, each through
+//! ranges that end short of them likewise.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -228,10 +242,10 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.104 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.105 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "SIZE/K,ONLY/K";
+const template = "SIZE/K,ONLY/K,ROBUST/S";
 
 /// `Blocks` is a side's own table of memory blocks full, which is not the
 /// device's memory running out (since 1.79).
@@ -724,6 +738,127 @@ fn shippedReadonly(groups: *const shader.Groups) callconv(.c) void {
             .c = .{ 0.25 * (t + 1), 0.25 * @as(f32, @floatFromInt(corner + 1)), 0.5, 0.5 },
             .uv = .{ 0, 0 },
         };
+    }
+}
+
+/// The ranges "shipped robust"'s set binds, in bytes: the computed
+/// vertices' up to the eighth's third float, the numbers' up to the
+/// seventh place. Both end inside their buffers, so a device that did
+/// not hold the program to them would still reach only memory of its own
+/// (since 1.105).
+const robust_ranges = [2]u32{ 7 * @sizeOf(Vertex) + 12, 7 * 8 };
+
+/// Where in the numbers buffer the word "shipped robust"'s atomic counts
+/// into lies, past the nine places (since 1.105).
+const robust_past = 9 * 8;
+
+/// `shipped_robust`'s function, which the cores run and the V3D does not:
+/// `shippedReadonly`'s, each access held to its range as Mesa's
+/// nir_lower_robust_access holds it, which robustBufferAccess lets it: a
+/// place whose last byte is at or past the range read at 0
+/// (rewrite_offset), a float or the count whose last byte is past it not
+/// written, and the count's value 0 there (predicate_offset, wrap_in_if;
+/// since 1.105). The cores' own accesses are held to the ranges whatever
+/// the device was made with: this is the rule the V3D's are held to.
+fn shippedRobust(groups: *const shader.Groups) callconv(.c) void {
+    const out = groups.resources.storage(f32, 0, 0) orelse return;
+    const bytes = groups.resources.storage(u8, 0, 1) orelse return;
+    const along = groups.resources.constants([2]f32).*;
+    const triangle = groups.group[0];
+    const t: f32 = @floatFromInt(triangle);
+    for (0..3) |corner| {
+        const index = triangle * 3 + corner;
+        const from = if (8 * index + 7 >= bytes.len) 0 else 8 * index;
+        const p: [2]f32 = @bitCast(bytes[from..][0..8].*);
+        var n: u32 = 0;
+        if (robust_past + 3 < bytes.len) {
+            n = std.mem.readInt(u32, bytes[robust_past..][0..4], .little);
+            std.mem.writeInt(u32, bytes[robust_past..][0..4], n +% 1, .little);
+        }
+        const floats = [10]f32{ p[0] + along[0], p[1] + along[1], 0.75 - 0.25 * t, 1, 0.25 * (t + 1), 0.25 * @as(f32, @floatFromInt(corner + 1)), 0.5 + 0.25 * @as(f32, @floatFromInt(n)), 0.5, 0, 0 };
+        for (floats, index * 10..) |each, k| {
+            if (k < out.len) out[k] = each;
+        }
+    }
+}
+
+/// The vec4 a buffer's `bytes`, its range, hold at `offset`, read as
+/// nir_lower_robust_access reads one: at 0 where its last byte is at or
+/// past the range (rewrite_offset; since 1.105).
+fn robustVec4(bytes: []const u8, offset: usize) [4]f32 {
+    const from = if (offset + 15 >= bytes.len) 0 else offset;
+    return @bitCast(bytes[from..][0..16].*);
+}
+
+/// What "shipped robust read" and "shipped robust vertex" read, in
+/// `robust_buffer`: eight rows and eight values for the fragment program,
+/// eight shifts and eight tints for the vertex program, each 128 bytes,
+/// and the ranges `robust_read_set` and `robust_vertex_set` bind of them,
+/// each ending short of the eight: four rows, three values, three shifts
+/// and four tints. Every vec4 differs from the first of its eight, so a
+/// read past a range that did not read at 0 reads another (since 1.105).
+const robust_rows_at = 0;
+const robust_values_at = 128;
+const robust_shifts_at = 256;
+const robust_tints_at = 384;
+const robust_read_ranges = [2]u32{ 4 * 16, 3 * 16 };
+const robust_vertex_ranges = [2]u32{ 3 * 16, 4 * 16 };
+
+fn robustReadData() [32][4]f32 {
+    var made: [32][4]f32 = undefined;
+    for (0..8) |k| {
+        const f: f32 = @floatFromInt(k);
+        made[k] = .{ f * 0.125, 1 - f * 0.125, 0.25 + 0.5 * @as(f32, @floatFromInt(k % 2)), 1 };
+        made[8 + k] = .{ (7 - f) * 0.125, 0.25 * @as(f32, @floatFromInt(k % 4)), f * 0.125, 1 };
+        made[16 + k] = .{ 0.0625 * f - 0.125, 0.03125 * f, 0, 0 };
+        made[24 + k] = .{ 1 - 0.125 * f, 0.5 + 0.0625 * f, 0.25 + 0.0625 * f, 1 };
+    }
+    return made;
+}
+
+/// `shipped_robust_read`'s function, which the cores run and the V3D does
+/// not: at each pixel, the row of the uniform buffer at its x over 32 and
+/// the value of the storage buffer at its y over 32, each of eight, held
+/// to their ranges as nir_lower_robust_access holds them (`robustVec4`),
+/// half and half, and the colour's alpha (since 1.105).
+fn robustReadFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    const rows = fragments.resources.storage(u8, 0, 0) orelse return;
+    const values = fragments.resources.storage(u8, 0, 1) orelse return;
+    var planes_of = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = planes_of.at(quad);
+        const over = @as(shader.Pixels, @splat(1)) / planes[0];
+        var made: [4]shader.Pixels = undefined;
+        made[3] = planes[4] * over;
+        inline for (0..4) |i| {
+            const x = fragments.x + @as(u32, quad.x) + @as(u32, i & 1);
+            const y = fragments.y + @as(u32, quad.y) + @as(u32, i >> 1);
+            const row = robustVec4(rows, 16 * ((x >> 5) & 7));
+            const value = robustVec4(values, 16 * ((y >> 5) & 7));
+            inline for (0..3) |c| made[c][i] = row[c] * 0.5 + value[c] * 0.5;
+        }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// `shipped_robust_vertex`'s function, which the cores run and the V3D
+/// does not: each vertex moved by the uniform buffer's shift at its
+/// number and its colour times the storage buffer's tint there, each held
+/// to its range as nir_lower_robust_access holds it (`robustVec4`; since
+/// 1.105).
+fn robustVertex(vertices: *const shader.Vertices) callconv(.c) void {
+    const shifts = vertices.resources.storage(u8, 0, 0) orelse return;
+    const tints = vertices.resources.storage(u8, 0, 1) orelse return;
+    for (0..vertices.count) |k| {
+        const p = vertices.input(@intCast(k), 0);
+        const c = vertices.input(@intCast(k), 1);
+        const n: usize = vertices.first_vertex + @as(u32, @intCast(k));
+        const s = robustVec4(shifts, 16 * n);
+        const tint = robustVec4(tints, 16 * n);
+        vertices.output(@intCast(k))[0..8].* = .{ p[0] + s[0], p[1] + s[1], p[2], p[3], c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], c[3] * tint[3] };
     }
 }
 
@@ -3866,7 +4001,331 @@ const shipped_entries = [_]shader.Entry{
     // a compute program, and drawn (since 1.104).
     shader.computeGroup("shipped ten stored", &tenStored, .{ stored_group, stored_group, 1 }, 0),
     shader.fragment("shipped ten numbers", &tenNumbersFragment, 2),
+    // A group of three, through `robust_ranges` (since 1.105).
+    shader.computeGroup("shipped robust", &shippedRobust, .{ 3, 1, 1 }, 0),
+    // Through `robust_read_set` and `robust_vertex_set` (since 1.105).
+    shader.fragment("shipped robust read", &robustReadFragment, 4),
+    shader.vertex("shipped robust vertex", &robustVertex, 4),
 };
+/// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
+/// triangles read, counted and written through ranges that end short of
+/// what the program reaches, which a device made with robustBufferAccess
+/// holds it to (since 1.105).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped robust" (facet 1.255): "shipped readonly"'s
+/// // triangles, each corner's place read at the invocation's global id and
+/// // counted by an atomic, through a set whose ranges end short of what the
+/// // program reaches: the places' after the seventh, the corners' three
+/// // floats into the eighth, and the count past them. Each run only on a
+/// // device made with robustBufferAccess, which holds every access to its
+/// // range as Mesa's nir_lower_robust_access does: a read past it reads at
+/// // 0, a store past it and the atomic are not done, and the atomic gives 0.
+/// layout(local_size_x = 3) in;
+/// layout(std430, set = 0, binding = 0) buffer Computed { float f[]; } computed;
+/// layout(std430, set = 0, binding = 1) buffer Places { vec2 place[9]; uint past; } places;
+/// layout(push_constant) uniform Along { vec2 along; } pushed;
+/// void main() {
+///     uint at = gl_GlobalInvocationID.x;
+///     float t = float(gl_WorkGroupID.x);
+///     vec2 p = places.place[at];
+///     uint n = atomicAdd(places.past, 1u);
+///     uint o = at * 10u;
+///     computed.f[o + 0u] = p.x + pushed.along.x;
+///     computed.f[o + 1u] = p.y + pushed.along.y;
+///     computed.f[o + 2u] = 0.75 - 0.25 * t;
+///     computed.f[o + 3u] = 1.0;
+///     computed.f[o + 4u] = 0.25 * (t + 1.0);
+///     computed.f[o + 5u] = 0.25 * float(gl_LocalInvocationIndex + 1u);
+///     computed.f[o + 6u] = 0.5 + 0.25 * float(n);
+///     computed.f[o + 7u] = 0.5;
+///     computed.f[o + 8u] = 0.0;
+///     computed.f[o + 9u] = 0.0;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp shipped_robust.comp -o shipped_robust.spv   # 563 words
+/// spirv-val --target-env vulkan1.0 shipped_robust.spv   # no output, and 0
+/// ```
+const shipped_robust = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000007C, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x00000013, 0x00000060,
+    0x00060010, 0x00000004, 0x00000011, 0x00000003, 0x00000001, 0x00000001,
+    0x00040047, 0x0000000B, 0x0000000B, 0x0000001C, 0x00040047, 0x00000013,
+    0x0000000B, 0x0000001A, 0x00040047, 0x0000001B, 0x00000006, 0x00000008,
+    0x00030047, 0x0000001C, 0x00000003, 0x00050048, 0x0000001C, 0x00000000,
+    0x00000023, 0x00000000, 0x00050048, 0x0000001C, 0x00000001, 0x00000023,
+    0x00000048, 0x00040047, 0x0000001E, 0x00000021, 0x00000001, 0x00040047,
+    0x0000001E, 0x00000022, 0x00000000, 0x00040047, 0x0000002F, 0x00000006,
+    0x00000004, 0x00030047, 0x00000030, 0x00000003, 0x00050048, 0x00000030,
+    0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000032, 0x00000021,
+    0x00000000, 0x00040047, 0x00000032, 0x00000022, 0x00000000, 0x00030047,
+    0x00000037, 0x00000002, 0x00050048, 0x00000037, 0x00000000, 0x00000023,
+    0x00000000, 0x00040047, 0x00000060, 0x0000000B, 0x0000001D, 0x00040047,
+    0x0000007B, 0x0000000B, 0x00000019, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000000,
+    0x00040017, 0x00000009, 0x00000006, 0x00000003, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x0004002B, 0x00000006, 0x0000000C, 0x00000000, 0x00040020, 0x0000000D,
+    0x00000001, 0x00000006, 0x00030016, 0x00000010, 0x00000020, 0x0004003B,
+    0x0000000A, 0x00000013, 0x00000001, 0x00040017, 0x00000017, 0x00000010,
+    0x00000002, 0x0004002B, 0x00000006, 0x0000001A, 0x00000009, 0x0004001C,
+    0x0000001B, 0x00000017, 0x0000001A, 0x0004001E, 0x0000001C, 0x0000001B,
+    0x00000006, 0x00040020, 0x0000001D, 0x00000002, 0x0000001C, 0x0004003B,
+    0x0000001D, 0x0000001E, 0x00000002, 0x00040015, 0x0000001F, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000001F, 0x00000020, 0x00000000, 0x00040020,
+    0x00000022, 0x00000002, 0x00000017, 0x0004002B, 0x0000001F, 0x00000026,
+    0x00000001, 0x00040020, 0x00000027, 0x00000002, 0x00000006, 0x0004002B,
+    0x00000006, 0x00000029, 0x00000001, 0x0004002B, 0x00000006, 0x0000002D,
+    0x0000000A, 0x0003001D, 0x0000002F, 0x00000010, 0x0003001E, 0x00000030,
+    0x0000002F, 0x00040020, 0x00000031, 0x00000002, 0x00000030, 0x0004003B,
+    0x00000031, 0x00000032, 0x00000002, 0x0003001E, 0x00000037, 0x00000017,
+    0x00040020, 0x00000038, 0x00000009, 0x00000037, 0x0004003B, 0x00000038,
+    0x00000039, 0x00000009, 0x00040020, 0x0000003A, 0x00000009, 0x00000010,
+    0x00040020, 0x0000003E, 0x00000002, 0x00000010, 0x0004002B, 0x00000006,
+    0x00000049, 0x00000002, 0x0004002B, 0x00000010, 0x0000004B, 0x3F400000,
+    0x0004002B, 0x00000010, 0x0000004C, 0x3E800000, 0x0004002B, 0x00000006,
+    0x00000052, 0x00000003, 0x0004002B, 0x00000010, 0x00000054, 0x3F800000,
+    0x0004002B, 0x00000006, 0x00000057, 0x00000004, 0x0004002B, 0x00000006,
+    0x0000005E, 0x00000005, 0x0004003B, 0x0000000D, 0x00000060, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000067, 0x00000006, 0x0004002B, 0x00000010,
+    0x00000069, 0x3F000000, 0x0004002B, 0x00000006, 0x00000070, 0x00000007,
+    0x0004002B, 0x00000006, 0x00000074, 0x00000008, 0x0004002B, 0x00000010,
+    0x00000076, 0x00000000, 0x0006002C, 0x00000009, 0x0000007B, 0x00000052,
+    0x00000029, 0x00000029, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x0000000D, 0x0000000E,
+    0x0000000B, 0x0000000C, 0x0004003D, 0x00000006, 0x0000000F, 0x0000000E,
+    0x00050041, 0x0000000D, 0x00000014, 0x00000013, 0x0000000C, 0x0004003D,
+    0x00000006, 0x00000015, 0x00000014, 0x00040070, 0x00000010, 0x00000016,
+    0x00000015, 0x00060041, 0x00000022, 0x00000023, 0x0000001E, 0x00000020,
+    0x0000000F, 0x0004003D, 0x00000017, 0x00000024, 0x00000023, 0x00050041,
+    0x00000027, 0x00000028, 0x0000001E, 0x00000026, 0x000700EA, 0x00000006,
+    0x0000002A, 0x00000028, 0x00000029, 0x0000000C, 0x00000029, 0x00050084,
+    0x00000006, 0x0000002E, 0x0000000F, 0x0000002D, 0x00050051, 0x00000010,
+    0x00000036, 0x00000024, 0x00000000, 0x00060041, 0x0000003A, 0x0000003B,
+    0x00000039, 0x00000020, 0x0000000C, 0x0004003D, 0x00000010, 0x0000003C,
+    0x0000003B, 0x00050081, 0x00000010, 0x0000003D, 0x00000036, 0x0000003C,
+    0x00060041, 0x0000003E, 0x0000003F, 0x00000032, 0x00000020, 0x0000002E,
+    0x0003003E, 0x0000003F, 0x0000003D, 0x00050080, 0x00000006, 0x00000041,
+    0x0000002E, 0x00000029, 0x00050051, 0x00000010, 0x00000043, 0x00000024,
+    0x00000001, 0x00060041, 0x0000003A, 0x00000044, 0x00000039, 0x00000020,
+    0x00000029, 0x0004003D, 0x00000010, 0x00000045, 0x00000044, 0x00050081,
+    0x00000010, 0x00000046, 0x00000043, 0x00000045, 0x00060041, 0x0000003E,
+    0x00000047, 0x00000032, 0x00000020, 0x00000041, 0x0003003E, 0x00000047,
+    0x00000046, 0x00050080, 0x00000006, 0x0000004A, 0x0000002E, 0x00000049,
+    0x00050085, 0x00000010, 0x0000004E, 0x0000004C, 0x00000016, 0x00050083,
+    0x00000010, 0x0000004F, 0x0000004B, 0x0000004E, 0x00060041, 0x0000003E,
+    0x00000050, 0x00000032, 0x00000020, 0x0000004A, 0x0003003E, 0x00000050,
+    0x0000004F, 0x00050080, 0x00000006, 0x00000053, 0x0000002E, 0x00000052,
+    0x00060041, 0x0000003E, 0x00000055, 0x00000032, 0x00000020, 0x00000053,
+    0x0003003E, 0x00000055, 0x00000054, 0x00050080, 0x00000006, 0x00000058,
+    0x0000002E, 0x00000057, 0x00050081, 0x00000010, 0x0000005A, 0x00000016,
+    0x00000054, 0x00050085, 0x00000010, 0x0000005B, 0x0000004C, 0x0000005A,
+    0x00060041, 0x0000003E, 0x0000005C, 0x00000032, 0x00000020, 0x00000058,
+    0x0003003E, 0x0000005C, 0x0000005B, 0x00050080, 0x00000006, 0x0000005F,
+    0x0000002E, 0x0000005E, 0x0004003D, 0x00000006, 0x00000061, 0x00000060,
+    0x00050080, 0x00000006, 0x00000062, 0x00000061, 0x00000029, 0x00040070,
+    0x00000010, 0x00000063, 0x00000062, 0x00050085, 0x00000010, 0x00000064,
+    0x0000004C, 0x00000063, 0x00060041, 0x0000003E, 0x00000065, 0x00000032,
+    0x00000020, 0x0000005F, 0x0003003E, 0x00000065, 0x00000064, 0x00050080,
+    0x00000006, 0x00000068, 0x0000002E, 0x00000067, 0x00040070, 0x00000010,
+    0x0000006B, 0x0000002A, 0x00050085, 0x00000010, 0x0000006C, 0x0000004C,
+    0x0000006B, 0x00050081, 0x00000010, 0x0000006D, 0x00000069, 0x0000006C,
+    0x00060041, 0x0000003E, 0x0000006E, 0x00000032, 0x00000020, 0x00000068,
+    0x0003003E, 0x0000006E, 0x0000006D, 0x00050080, 0x00000006, 0x00000071,
+    0x0000002E, 0x00000070, 0x00060041, 0x0000003E, 0x00000072, 0x00000032,
+    0x00000020, 0x00000071, 0x0003003E, 0x00000072, 0x00000069, 0x00050080,
+    0x00000006, 0x00000075, 0x0000002E, 0x00000074, 0x00060041, 0x0000003E,
+    0x00000077, 0x00000032, 0x00000020, 0x00000075, 0x0003003E, 0x00000077,
+    0x00000076, 0x00050080, 0x00000006, 0x00000079, 0x0000002E, 0x0000001A,
+    0x00060041, 0x0000003E, 0x0000007A, 0x00000032, 0x00000020, 0x00000079,
+    0x0003003E, 0x0000007A, 0x00000076, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O: `robustReadFragment`, a uniform buffer's row
+/// and a storage buffer's vec4 at indexes of the pixel's place, through
+/// `robust_read_set`, whose ranges end short of them (since 1.105).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped robust read" (facet 1.255): a uniform buffer's row
+/// // and a storage buffer's vec4 at indexes the pixel's place makes, through
+/// // a set whose ranges end short of them: the rows' after the fourth, the
+/// // values' after the third. Run only on a device made with
+/// // robustBufferAccess, which reads one past the range at 0 as Mesa's
+/// // nir_lower_robust_access does, in the fragment program.
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 ocolor;
+/// layout(set = 0, binding = 0) uniform Block { vec4 rows[8]; } block;
+/// layout(set = 0, binding = 1) readonly buffer Storage { vec4 values[8]; } storage;
+/// void main() {
+///     uint i = (uint(gl_FragCoord.x) >> 5) & 7u;
+///     uint j = (uint(gl_FragCoord.y) >> 5) & 7u;
+///     ocolor = vec4(block.rows[i].rgb * 0.5 + storage.values[j].rgb * 0.5, vcolor.a);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O shipped_robust_read.frag -o shipped_robust_read.frag.spv   # 340 words
+/// spirv-val --target-env vulkan1.0 shipped_robust_read.frag.spv   # no output, and 0
+/// ```
+const shipped_robust_read = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000040, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000C, 0x0000001F, 0x00000038,
+    0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x0000000C, 0x0000000B,
+    0x0000000F, 0x00040047, 0x0000001F, 0x0000001E, 0x00000000, 0x00040047,
+    0x00000021, 0x00000006, 0x00000010, 0x00030047, 0x00000022, 0x00000002,
+    0x00050048, 0x00000022, 0x00000000, 0x00000023, 0x00000000, 0x00040047,
+    0x00000024, 0x00000021, 0x00000000, 0x00040047, 0x00000024, 0x00000022,
+    0x00000000, 0x00040047, 0x0000002E, 0x00000006, 0x00000010, 0x00030047,
+    0x0000002F, 0x00000003, 0x00040048, 0x0000002F, 0x00000000, 0x00000018,
+    0x00050048, 0x0000002F, 0x00000000, 0x00000023, 0x00000000, 0x00030047,
+    0x00000031, 0x00000018, 0x00040047, 0x00000031, 0x00000021, 0x00000001,
+    0x00040047, 0x00000031, 0x00000022, 0x00000000, 0x00040047, 0x00000038,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000000, 0x00030016,
+    0x00000009, 0x00000020, 0x00040017, 0x0000000A, 0x00000009, 0x00000004,
+    0x00040020, 0x0000000B, 0x00000001, 0x0000000A, 0x0004003B, 0x0000000B,
+    0x0000000C, 0x00000001, 0x0004002B, 0x00000006, 0x0000000D, 0x00000000,
+    0x00040020, 0x0000000E, 0x00000001, 0x00000009, 0x00040015, 0x00000012,
+    0x00000020, 0x00000001, 0x0004002B, 0x00000012, 0x00000013, 0x00000005,
+    0x0004002B, 0x00000006, 0x00000015, 0x00000007, 0x0004002B, 0x00000006,
+    0x00000018, 0x00000001, 0x00040020, 0x0000001E, 0x00000003, 0x0000000A,
+    0x0004003B, 0x0000001E, 0x0000001F, 0x00000003, 0x0004002B, 0x00000006,
+    0x00000020, 0x00000008, 0x0004001C, 0x00000021, 0x0000000A, 0x00000020,
+    0x0003001E, 0x00000022, 0x00000021, 0x00040020, 0x00000023, 0x00000002,
+    0x00000022, 0x0004003B, 0x00000023, 0x00000024, 0x00000002, 0x0004002B,
+    0x00000012, 0x00000025, 0x00000000, 0x00040017, 0x00000027, 0x00000009,
+    0x00000003, 0x00040020, 0x00000028, 0x00000002, 0x0000000A, 0x0004002B,
+    0x00000009, 0x0000002C, 0x3F000000, 0x0004001C, 0x0000002E, 0x0000000A,
+    0x00000020, 0x0003001E, 0x0000002F, 0x0000002E, 0x00040020, 0x00000030,
+    0x00000002, 0x0000002F, 0x0004003B, 0x00000030, 0x00000031, 0x00000002,
+    0x0004003B, 0x0000000B, 0x00000038, 0x00000001, 0x0004002B, 0x00000006,
+    0x00000039, 0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x0000000E, 0x0000000F,
+    0x0000000C, 0x0000000D, 0x0004003D, 0x00000009, 0x00000010, 0x0000000F,
+    0x0004006D, 0x00000006, 0x00000011, 0x00000010, 0x000500C2, 0x00000006,
+    0x00000014, 0x00000011, 0x00000013, 0x000500C7, 0x00000006, 0x00000016,
+    0x00000014, 0x00000015, 0x00050041, 0x0000000E, 0x00000019, 0x0000000C,
+    0x00000018, 0x0004003D, 0x00000009, 0x0000001A, 0x00000019, 0x0004006D,
+    0x00000006, 0x0000001B, 0x0000001A, 0x000500C2, 0x00000006, 0x0000001C,
+    0x0000001B, 0x00000013, 0x000500C7, 0x00000006, 0x0000001D, 0x0000001C,
+    0x00000015, 0x00060041, 0x00000028, 0x00000029, 0x00000024, 0x00000025,
+    0x00000016, 0x0004003D, 0x0000000A, 0x0000002A, 0x00000029, 0x0008004F,
+    0x00000027, 0x0000002B, 0x0000002A, 0x0000002A, 0x00000000, 0x00000001,
+    0x00000002, 0x0005008E, 0x00000027, 0x0000002D, 0x0000002B, 0x0000002C,
+    0x00060041, 0x00000028, 0x00000033, 0x00000031, 0x00000025, 0x0000001D,
+    0x0004003D, 0x0000000A, 0x00000034, 0x00000033, 0x0008004F, 0x00000027,
+    0x00000035, 0x00000034, 0x00000034, 0x00000000, 0x00000001, 0x00000002,
+    0x0005008E, 0x00000027, 0x00000036, 0x00000035, 0x0000002C, 0x00050081,
+    0x00000027, 0x00000037, 0x0000002D, 0x00000036, 0x00050041, 0x0000000E,
+    0x0000003A, 0x00000038, 0x00000039, 0x0004003D, 0x00000009, 0x0000003B,
+    0x0000003A, 0x00050051, 0x00000009, 0x0000003C, 0x00000037, 0x00000000,
+    0x00050051, 0x00000009, 0x0000003D, 0x00000037, 0x00000001, 0x00050051,
+    0x00000009, 0x0000003E, 0x00000037, 0x00000002, 0x00070050, 0x0000000A,
+    0x0000003F, 0x0000003C, 0x0000003D, 0x0000003E, 0x0000003B, 0x0003003E,
+    0x0000001F, 0x0000003F, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O: `robustVertex`, each vertex moved by a
+/// uniform buffer's vec4 and tinted by a storage buffer's at its
+/// gl_VertexIndex, through `robust_vertex_set`, whose ranges end short
+/// of them (since 1.105).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped robust vertex" (facet 1.255): each vertex moved by
+/// // a uniform buffer's vec4 and tinted by a storage buffer's at its
+/// // gl_VertexIndex, through a set whose ranges end short of them: the
+/// // shifts' after the third, the tints' after the fourth. Run only on a
+/// // device made with robustBufferAccess, which reads one past the range at
+/// // 0 as Mesa's nir_lower_robust_access does, in the vertex program and the
+/// // coordinate program both.
+/// layout(location = 0) in vec4 p;
+/// layout(location = 1) in vec4 c;
+/// layout(location = 0) out vec4 color;
+/// layout(set = 0, binding = 0) uniform Shifts { vec4 shift[8]; } shifts;
+/// layout(set = 0, binding = 1) readonly buffer Tints { vec4 tint[8]; } tints;
+/// void main() {
+///     vec4 s = shifts.shift[gl_VertexIndex];
+///     gl_Position = vec4(p.x + s.x, p.y + s.y, p.z, p.w);
+///     color = c * tints.tint[gl_VertexIndex];
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O shipped_robust_vertex.vert -o shipped_robust_vertex.vert.spv   # 356 words
+/// spirv-val --target-env vulkan1.0 shipped_robust_vertex.vert.spv   # no output, and 0
+/// ```
+const shipped_robust_vertex = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000040, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x000A000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000013, 0x0000001C, 0x0000001E,
+    0x00000035, 0x00000036, 0x00040047, 0x0000000C, 0x00000006, 0x00000010,
+    0x00030047, 0x0000000D, 0x00000002, 0x00050048, 0x0000000D, 0x00000000,
+    0x00000023, 0x00000000, 0x00040047, 0x0000000F, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000F, 0x00000022, 0x00000000, 0x00040047, 0x00000013,
+    0x0000000B, 0x0000002A, 0x00030047, 0x0000001A, 0x00000002, 0x00050048,
+    0x0000001A, 0x00000000, 0x0000000B, 0x00000000, 0x00050048, 0x0000001A,
+    0x00000001, 0x0000000B, 0x00000001, 0x00050048, 0x0000001A, 0x00000002,
+    0x0000000B, 0x00000003, 0x00050048, 0x0000001A, 0x00000003, 0x0000000B,
+    0x00000004, 0x00040047, 0x0000001E, 0x0000001E, 0x00000000, 0x00040047,
+    0x00000035, 0x0000001E, 0x00000000, 0x00040047, 0x00000036, 0x0000001E,
+    0x00000001, 0x00040047, 0x00000038, 0x00000006, 0x00000010, 0x00030047,
+    0x00000039, 0x00000003, 0x00040048, 0x00000039, 0x00000000, 0x00000018,
+    0x00050048, 0x00000039, 0x00000000, 0x00000023, 0x00000000, 0x00030047,
+    0x0000003B, 0x00000018, 0x00040047, 0x0000003B, 0x00000021, 0x00000001,
+    0x00040047, 0x0000003B, 0x00000022, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040015, 0x0000000A,
+    0x00000020, 0x00000000, 0x0004002B, 0x0000000A, 0x0000000B, 0x00000008,
+    0x0004001C, 0x0000000C, 0x00000007, 0x0000000B, 0x0003001E, 0x0000000D,
+    0x0000000C, 0x00040020, 0x0000000E, 0x00000002, 0x0000000D, 0x0004003B,
+    0x0000000E, 0x0000000F, 0x00000002, 0x00040015, 0x00000010, 0x00000020,
+    0x00000001, 0x0004002B, 0x00000010, 0x00000011, 0x00000000, 0x00040020,
+    0x00000012, 0x00000001, 0x00000010, 0x0004003B, 0x00000012, 0x00000013,
+    0x00000001, 0x00040020, 0x00000015, 0x00000002, 0x00000007, 0x0004002B,
+    0x0000000A, 0x00000018, 0x00000001, 0x0004001C, 0x00000019, 0x00000006,
+    0x00000018, 0x0006001E, 0x0000001A, 0x00000007, 0x00000006, 0x00000019,
+    0x00000019, 0x00040020, 0x0000001B, 0x00000003, 0x0000001A, 0x0004003B,
+    0x0000001B, 0x0000001C, 0x00000003, 0x00040020, 0x0000001D, 0x00000001,
+    0x00000007, 0x0004003B, 0x0000001D, 0x0000001E, 0x00000001, 0x0004002B,
+    0x0000000A, 0x0000001F, 0x00000000, 0x00040020, 0x00000020, 0x00000001,
+    0x00000006, 0x0004002B, 0x0000000A, 0x0000002C, 0x00000002, 0x0004002B,
+    0x0000000A, 0x0000002F, 0x00000003, 0x00040020, 0x00000033, 0x00000003,
+    0x00000007, 0x0004003B, 0x00000033, 0x00000035, 0x00000003, 0x0004003B,
+    0x0000001D, 0x00000036, 0x00000001, 0x0004001C, 0x00000038, 0x00000007,
+    0x0000000B, 0x0003001E, 0x00000039, 0x00000038, 0x00040020, 0x0000003A,
+    0x00000002, 0x00000039, 0x0004003B, 0x0000003A, 0x0000003B, 0x00000002,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x00000010, 0x00000014, 0x00000013, 0x00060041,
+    0x00000015, 0x00000016, 0x0000000F, 0x00000011, 0x00000014, 0x0004003D,
+    0x00000007, 0x00000017, 0x00000016, 0x00050041, 0x00000020, 0x00000021,
+    0x0000001E, 0x0000001F, 0x0004003D, 0x00000006, 0x00000022, 0x00000021,
+    0x00050051, 0x00000006, 0x00000025, 0x00000017, 0x00000000, 0x00050081,
+    0x00000006, 0x00000026, 0x00000022, 0x00000025, 0x00050041, 0x00000020,
+    0x00000027, 0x0000001E, 0x00000018, 0x0004003D, 0x00000006, 0x00000028,
+    0x00000027, 0x00050051, 0x00000006, 0x0000002A, 0x00000017, 0x00000001,
+    0x00050081, 0x00000006, 0x0000002B, 0x00000028, 0x0000002A, 0x00050041,
+    0x00000020, 0x0000002D, 0x0000001E, 0x0000002C, 0x0004003D, 0x00000006,
+    0x0000002E, 0x0000002D, 0x00050041, 0x00000020, 0x00000030, 0x0000001E,
+    0x0000002F, 0x0004003D, 0x00000006, 0x00000031, 0x00000030, 0x00070050,
+    0x00000007, 0x00000032, 0x00000026, 0x0000002B, 0x0000002E, 0x00000031,
+    0x00050041, 0x00000033, 0x00000034, 0x0000001C, 0x00000011, 0x0003003E,
+    0x00000034, 0x00000032, 0x0004003D, 0x00000007, 0x00000037, 0x00000036,
+    0x00060041, 0x00000015, 0x0000003D, 0x0000003B, 0x00000011, 0x00000014,
+    0x0004003D, 0x00000007, 0x0000003E, 0x0000003D, 0x00050085, 0x00000007,
+    0x0000003F, 0x00000037, 0x0000003E, 0x0003003E, 0x00000035, 0x0000003F,
+    0x000100FD, 0x00010038,
+};
+
 const shipped_words = [_]shader.Spirv{
     .{},                                            .{},                                        .{},                                           .{},
     Shipped.Smooth.spirv,                           Shipped.Flat.spirv,                         Shipped.Dimmed.spirv,                          Shipped.Textured.spirv,
@@ -3904,6 +4363,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_extended_numbers),     Shipped.FineBlue.spirv,                     shader.Spirv.of(&shipped_fine_blue_mediump),   shader.Spirv.of(&shipped_whole_loaded),
     shader.Spirv.of(&shipped_wide_stored),          shader.Spirv.of(&shipped_wide_numbers),     shader.Spirv.of(&shipped_narrow_stored),       shader.Spirv.of(&shipped_narrow_numbers),
     shader.Spirv.of(&shipped_snorm_stored),         shader.Spirv.of(&shipped_snorm_numbers),    shader.Spirv.of(&shipped_ten_stored),          shader.Spirv.of(&shipped_ten_numbers),
+    shader.Spirv.of(&shipped_robust),               shader.Spirv.of(&shipped_robust_read),      shader.Spirv.of(&shipped_robust_vertex),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -13619,6 +14079,22 @@ const Side = struct {
     number_bytes: [*]u8 = undefined,
     compute_set_layout: ?*facet.DescriptorSetLayout = null,
     compute_set: ?*facet.DescriptorSet = null,
+    /// The device made with robustBufferAccess: ROBUST (since 1.105).
+    robust: bool = false,
+    /// The computed buffer's bytes, which "shipped robust" fills with
+    /// `geometry` before its dispatch, and its set and pipeline (since
+    /// 1.105).
+    computed_bytes: [*]u8 = undefined,
+    robust_set: ?*facet.DescriptorSet = null,
+    robust_pipeline: ?*facet.Pipeline = null,
+    /// "shipped robust read"'s and "shipped robust vertex"'s buffer
+    /// (`robustReadData`), and the sets of it whose ranges end short
+    /// (since 1.105).
+    robust_buffer: ?*facet.Buffer = null,
+    robust_read_set: ?*facet.DescriptorSet = null,
+    robust_vertex_set_layout: ?*facet.DescriptorSetLayout = null,
+    robust_vertex_layout: ?*facet.PipelineLayout = null,
+    robust_vertex_set: ?*facet.DescriptorSet = null,
     /// What `Shipped.Uniformed` reads: a uniform buffer at binding 0 and
     /// a dynamic one at binding 1 of set 0, both in `uniforms`
     /// (`upUniforms`; since 1.28).
@@ -13670,7 +14146,10 @@ const Side = struct {
         const fb = side.fb;
         fb.GetPhysicalDeviceMemoryProperties(side.physical, &side.memory);
         const queue_info = facet.DeviceQueueCreateInfo{};
-        try expect(fb.CreateDevice(side.physical, &.{ .queue_create_info_count = 1, .queue_create_infos = @ptrCast(&queue_info) }, &side.device), error.NoDevice);
+        // With robustBufferAccess where ROBUST says so, the one feature
+        // asked for (since 1.105).
+        const robust_features = facet.PhysicalDeviceFeatures{ .robust_buffer_access = facet.TRUE };
+        try expect(fb.CreateDevice(side.physical, &.{ .queue_create_info_count = 1, .queue_create_infos = @ptrCast(&queue_info), .enabled_features = if (side.robust) &robust_features else null }, &side.device), error.NoDevice);
         var queue: ?*facet.Queue = null;
         fb.GetDeviceQueue(side.device.?, 0, 0, &queue);
         side.queue = queue.?;
@@ -13741,9 +14220,10 @@ const Side = struct {
         // 1.95), "shipped whole stored"'s two (since 1.96), "shipped
         // extended stored"'s two (since 1.97), "shipped wide stored"'s two
         // (since 1.100), "shipped narrow stored"'s two (since 1.102),
-        // "shipped snorm stored"'s two (since 1.103), and "shipped ten
-        // stored"'s two (since 1.104).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 }, &side.descriptor_pool), error.Refused);
+        // "shipped snorm stored"'s two (since 1.103), "shipped ten
+        // stored"'s two (since 1.104), and "shipped robust"'s three
+        // (since 1.105).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -13790,7 +14270,7 @@ const Side = struct {
         side.commands = commands[0];
         try expect(fb.AllocateCommandBuffers(device, &.{ .command_pool = side.command_pool.?, .level = .secondary }, &commands), error.Refused);
         side.secondary = commands[0];
-        _ = try side.buffer(@sizeOf(@TypeOf(geometry)), facet.BUFFER_USAGE_STORAGE_BUFFER | facet.BUFFER_USAGE_VERTEX_BUFFER, &side.computed);
+        side.computed_bytes = try side.buffer(@sizeOf(@TypeOf(geometry)), facet.BUFFER_USAGE_STORAGE_BUFFER | facet.BUFFER_USAGE_VERTEX_BUFFER, &side.computed);
         side.number_bytes = try side.buffer(256, facet.BUFFER_USAGE_STORAGE_BUFFER | facet.BUFFER_USAGE_INDIRECT_BUFFER, &side.numbers);
         const compute_bindings = [2]facet.DescriptorSetLayoutBinding{
             .{ .binding = 0, .descriptor_type = .storage_buffer, .stage_flags = facet.SHADER_STAGE_COMPUTE },
@@ -13818,6 +14298,20 @@ const Side = struct {
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped branches" }, .layout = side.compute_layout.? },
         };
         try expect(fb.CreateComputePipelines(device, null, compute_infos.len, &compute_infos, &side.compute_pipelines), error.Refused);
+        // "shipped robust"'s set: the same two buffers, each bound short
+        // of what the program reaches (`robust_ranges`; since 1.105).
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 1, .set_layouts = @ptrCast(&side.compute_set_layout) }, &made_sets), error.Refused);
+        side.robust_set = made_sets[0];
+        const robust_infos = [2]facet.DescriptorBufferInfo{ .{ .buffer = side.computed, .range = robust_ranges[0] }, .{ .buffer = side.numbers, .range = robust_ranges[1] } };
+        const robust_writes = [2]facet.WriteDescriptorSet{
+            .{ .dst_set = side.robust_set.?, .dst_binding = 0, .descriptor_type = .storage_buffer, .buffer_info = @ptrCast(&robust_infos[0]) },
+            .{ .dst_set = side.robust_set.?, .dst_binding = 1, .descriptor_type = .storage_buffer, .buffer_info = @ptrCast(&robust_infos[1]) },
+        };
+        fb.UpdateDescriptorSets(device, 2, &robust_writes, 0, null);
+        const robust_info = facet.ComputePipelineCreateInfo{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped robust" }, .layout = side.compute_layout.? };
+        var robust_made: [1]?*facet.Pipeline = .{null};
+        try expect(fb.CreateComputePipelines(device, null, 1, @ptrCast(&robust_info), &robust_made), error.Refused);
+        side.robust_pipeline = robust_made[0];
         try expect(fb.CreateFence(device, &.{}, &side.fence), error.Refused);
         try side.upUniforms();
         try side.stageTextures();
@@ -13835,6 +14329,48 @@ const Side = struct {
         try side.upWholeOwn();
         try side.upPlaced();
         try side.upVertexReached();
+        try side.upRobust();
+    }
+
+    /// "shipped robust read"'s set, of `indexed_set_layout`, and "shipped
+    /// robust vertex"'s, of its own, both of `robust_buffer`, each range
+    /// ending short of the eight vec4s the program reaches; every read
+    /// past one stays inside the buffer (since 1.105).
+    fn upRobust(side: *Side) Failure!void {
+        const fb = side.fb;
+        const device = side.device.?;
+        const bytes = try side.buffer(512, facet.BUFFER_USAGE_UNIFORM_BUFFER | facet.BUFFER_USAGE_STORAGE_BUFFER, &side.robust_buffer);
+        const data = robustReadData();
+        @memcpy(bytes[0..512], std.mem.asBytes(&data));
+        var made: [1]?*facet.DescriptorSet = undefined;
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 1, .set_layouts = @ptrCast(&side.indexed_set_layout) }, &made), error.Refused);
+        side.robust_read_set = made[0];
+        const read_infos = [2]facet.DescriptorBufferInfo{
+            .{ .buffer = side.robust_buffer, .offset = robust_rows_at, .range = robust_read_ranges[0] },
+            .{ .buffer = side.robust_buffer, .offset = robust_values_at, .range = robust_read_ranges[1] },
+        };
+        const read_writes = [2]facet.WriteDescriptorSet{
+            .{ .dst_set = side.robust_read_set.?, .dst_binding = 0, .descriptor_type = .uniform_buffer, .buffer_info = @ptrCast(&read_infos[0]) },
+            .{ .dst_set = side.robust_read_set.?, .dst_binding = 1, .descriptor_type = .storage_buffer, .buffer_info = @ptrCast(&read_infos[1]) },
+        };
+        fb.UpdateDescriptorSets(device, 2, &read_writes, 0, null);
+        const bindings = [2]facet.DescriptorSetLayoutBinding{
+            .{ .binding = 0, .descriptor_type = .uniform_buffer, .stage_flags = facet.SHADER_STAGE_VERTEX },
+            .{ .binding = 1, .descriptor_type = .storage_buffer, .stage_flags = facet.SHADER_STAGE_VERTEX },
+        };
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 2, .bindings = &bindings }, &side.robust_vertex_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.robust_vertex_set_layout) }, &side.robust_vertex_layout), error.Refused);
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 1, .set_layouts = @ptrCast(&side.robust_vertex_set_layout) }, &made), error.Refused);
+        side.robust_vertex_set = made[0];
+        const vertex_infos = [2]facet.DescriptorBufferInfo{
+            .{ .buffer = side.robust_buffer, .offset = robust_shifts_at, .range = robust_vertex_ranges[0] },
+            .{ .buffer = side.robust_buffer, .offset = robust_tints_at, .range = robust_vertex_ranges[1] },
+        };
+        const vertex_writes = [2]facet.WriteDescriptorSet{
+            .{ .dst_set = side.robust_vertex_set.?, .dst_binding = 0, .descriptor_type = .uniform_buffer, .buffer_info = @ptrCast(&vertex_infos[0]) },
+            .{ .dst_set = side.robust_vertex_set.?, .dst_binding = 1, .descriptor_type = .storage_buffer, .buffer_info = @ptrCast(&vertex_infos[1]) },
+        };
+        fb.UpdateDescriptorSets(device, 2, &vertex_writes, 0, null);
     }
 
     /// The vertex stage's combined image sampler and storage image, each
@@ -15122,9 +15658,13 @@ const Side = struct {
         fb.DestroyBuffer(device, side.written);
         fb.DestroyBuffer(device, side.counters);
         for (side.compute_pipelines) |each| fb.DestroyPipeline(device, each);
+        fb.DestroyPipeline(device, side.robust_pipeline);
         fb.DestroyPipelineLayout(device, side.compute_layout);
         fb.DestroyDescriptorSetLayout(device, side.compute_set_layout);
         fb.DestroyBuffer(device, side.computed);
+        fb.DestroyBuffer(device, side.robust_buffer);
+        fb.DestroyPipelineLayout(device, side.robust_vertex_layout);
+        fb.DestroyDescriptorSetLayout(device, side.robust_vertex_set_layout);
         fb.DestroyBuffer(device, side.numbers);
         fb.DestroyFence(device, side.fence);
         fb.DestroyFramebuffer(device, side.marks_frame);
@@ -15555,6 +16095,10 @@ const Case = struct {
     /// The case counts what it draws with `Side.queries`, and the two
     /// counts are compared as well as the pictures (since 1.18).
     counted: bool = false,
+    /// The case reaches past the ranges it binds, which only a device
+    /// made with robustBufferAccess holds it to: run with ROBUST alone
+    /// (since 1.105).
+    robust: bool = false,
 };
 
 const Cases = struct {
@@ -15970,6 +16514,62 @@ const Cases = struct {
         try side.use(.{ .blend = true });
         side.drawComputed();
         side.draw(0, 9);
+        side.end();
+    }
+    /// `shippedReadonly`'s triangles through "shipped robust"'s set, whose
+    /// ranges end short of what the program reaches: the eighth and ninth
+    /// places read at 0, the eighth corner written but for its first
+    /// three floats and the ninth not at all, both left `geometry`'s, and
+    /// the count not done and 0 - not the 1 written there, which a device
+    /// that did it would read. On the V3D as nir_lower_robust_access
+    /// lowers the program (facet 1.255); run only with ROBUST, both
+    /// devices made with robustBufferAccess (since 1.105).
+    fn shippedRobust(side: *Side) Failure!void {
+        const fb = side.fb;
+        const commands = side.commands.?;
+        const places = readonlyPlaces();
+        @memcpy(side.number_bytes[0..@sizeOf(@TypeOf(places))], std.mem.asBytes(&places));
+        std.mem.writeInt(u32, side.number_bytes[robust_past..][0..4], 1, .little);
+        @memcpy(side.computed_bytes[0..@sizeOf(@TypeOf(geometry))], std.mem.asBytes(&geometry));
+        const push = [2]f32{ 0.03125, -0.0625 };
+        fb.CmdBindPipeline(commands, .compute, side.robust_pipeline.?);
+        fb.CmdBindDescriptorSets(commands, .compute, side.compute_layout.?, 0, 1, @ptrCast(&side.robust_set), 0, null);
+        fb.CmdPushConstants(commands, side.compute_layout.?, facet.SHADER_STAGE_COMPUTE, 0, 8, &push);
+        fb.CmdDispatch(commands, 3, 1, 1);
+        side.begin(.{});
+        try side.use(.{ .blend = true });
+        side.drawComputed();
+        side.draw(0, 9);
+        side.end();
+    }
+    /// The two triangles and the quad drawn by "shipped robust read"
+    /// through `robust_read_set`: stripes of the rows 32 pixels wide and of
+    /// the values 32 high, the fifth row on and the fourth value on the
+    /// first one's, which a device that did not hold the reads to their
+    /// ranges would not draw. On the V3D as nir_lower_robust_access
+    /// lowers the fragment program (facet 1.255); run only with ROBUST
+    /// (since 1.105).
+    fn shippedRobustRead(side: *Side) Failure!void {
+        side.begin(.{});
+        try side.use(.{ .vertex = "as it is", .fragment = "shipped robust read", .layout = side.indexed_layout.? });
+        side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.indexed_layout.?, 0, 1, @ptrCast(&side.robust_read_set), 0, null);
+        side.draw(clockwise_at, 6);
+        side.draw(quad_at, 6);
+        side.end();
+    }
+    /// The quad drawn as vertices 0 to 5 by "shipped robust vertex"
+    /// through `robust_vertex_set`, "shipped smooth" mixing its colour:
+    /// the first triangle's corners moved each by its own shift, the
+    /// second's by the first's, past the shifts' range, and the last two
+    /// tinted by the first tint, past the tints'. On the V3D as
+    /// nir_lower_robust_access lowers the vertex program and the
+    /// coordinate program, which the binner places the triangles by
+    /// (facet 1.255); run only with ROBUST (since 1.105).
+    fn shippedRobustVertex(side: *Side) Failure!void {
+        side.begin(.{});
+        side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.robust_vertex_layout.?, 0, 1, @ptrCast(&side.robust_vertex_set), 0, null);
+        try side.use(.{ .vertex = "shipped robust vertex", .fragment = "shipped smooth", .layout = side.robust_vertex_layout.? });
+        side.drawQuadFromZero();
         side.end();
     }
     /// Triangles whose corners a compute shader writes through three
@@ -17819,6 +18419,14 @@ const cases = [_]Case{
     // 1.104: two storage images of the 2-10-10-10 words, which both
     // devices make since facet 1.254.
     .{ .name = "shipped ten stored", .run = &Cases.shippedTenStored },
+    // 1.105: a compute program's accesses past the ranges bound, which
+    // both devices hold to them since facet 1.255, made with
+    // robustBufferAccess.
+    .{ .name = "shipped robust", .run = &Cases.shippedRobust, .robust = true },
+    // 1.105: a fragment program's and a vertex program's reads past the
+    // ranges bound, likewise.
+    .{ .name = "shipped robust read", .run = &Cases.shippedRobustRead, .robust = true },
+    .{ .name = "shipped robust vertex", .run = &Cases.shippedRobustVertex, .robust = true },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles
@@ -17960,7 +18568,7 @@ fn named(case: *const Case, only: ?[*:0]const u8) bool {
     return std.mem.indexOf(u8, std.mem.span(case.name), wanted) != null;
 }
 
-fn runAll(dl: *DosBase, cores: *Side, gpu: *Side, only: ?[*:0]const u8) Failure!i32 {
+fn runAll(dl: *DosBase, cores: *Side, gpu: *Side, only: ?[*:0]const u8, robust: bool) Failure!i32 {
     try cores.up();
     try gpu.up();
     var result: i32 = dos.RETURN_OK;
@@ -17970,6 +18578,7 @@ fn runAll(dl: *DosBase, cores: *Side, gpu: *Side, only: ?[*:0]const u8) Failure!
     for (&cases) |*case| {
         if (dl.CheckSignal(exec.SIGBREAKF_CTRL_C) != 0) break;
         if (!named(case, only)) continue;
+        if (case.robust and !robust) continue;
         for ([2]*Side{ cores, gpu }) |side| {
             try Side.expect(side.fb.BeginCommandBuffer(side.commands.?, &.{ .flags = facet.COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT }), error.Refused);
             try case.run(side);
@@ -18041,7 +18650,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return dos.RETURN_FAIL;
     defer sys.CloseLibrary(lib);
     const dl: *DosBase = @ptrCast(lib);
-    var argv: [2]usize = @splat(0);
+    var argv: [3]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_FAIL;
@@ -18067,16 +18676,17 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         _ = Printf(dl, "There is no device after the cores to compare\n", .{});
         return dos.RETURN_WARN;
     }
+    const robust = argv[2] != 0;
     side_storage = .{
-        .{ .fb = fb, .width = size[0], .height = size[1], .physical = physical[0] },
-        .{ .fb = fb, .width = size[0], .height = size[1], .physical = physical[1] },
+        .{ .fb = fb, .width = size[0], .height = size[1], .physical = physical[0], .robust = robust },
+        .{ .fb = fb, .width = size[0], .height = size[1], .physical = physical[1], .robust = robust },
     };
     const cores = &side_storage[0];
     const gpu = &side_storage[1];
     defer cores.down();
     defer gpu.down();
     const only: ?[*:0]const u8 = if (argv[1] != 0) @ptrFromInt(argv[1]) else null;
-    return runAll(dl, cores, gpu, only) catch |err| {
+    return runAll(dl, cores, gpu, only, robust) catch |err| {
         _ = Printf(dl, "It stopped: %s\n", .{@as([*:0]const u8, switch (err) {
             error.NoMemory => "not enough memory",
             error.Blocks => "its table of memory blocks is full",
