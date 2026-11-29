@@ -382,22 +382,34 @@ fn describe(can: *const _instance.Capabilities, format: facet.Format) facet.Form
         .r32_sint,
         .r32g32_sint,
         .r32g32b32a32_sint,
+        // And the 2-10-10-10 word of them since 1.254, an attachment
+        // since 1.227: v3dv's RGB10_A2UI, not filtered
+        // (v3dvx_formats.c:197).
+        .a2b10g10r10_uint_pack32,
         => .{
             .linear_tiling_features = 0,
             .optimal_tiling_features = (if (can.whole_textures) nearest | facet.FORMAT_FEATURE_BLIT_SRC | storage | transfer else 0) | whole_target,
             .buffer_features = texels,
         },
-        // The sRGB words, A8B8G8R8_UNORM_PACK32 and
-        // A2B10G10R10_UNORM_PACK32: a texel buffer since 1.68, and an
-        // attachment where the tiles keep them in their own bytes (since
-        // 1.226). No sampler reads one yet (items 34 and 37). The two
-        // half-float formats were here until 1.252.
+        // The sRGB words and A8B8G8R8_UNORM_PACK32: a texel buffer since
+        // 1.68, and an attachment where the tiles keep them in their own
+        // bytes (since 1.226). No sampler reads one yet (item 34). The two
+        // half-float formats were here until 1.252, and
+        // A2B10G10R10_UNORM_PACK32 until 1.254.
         .r8g8b8a8_srgb,
         .b8g8r8a8_srgb,
         .a8b8g8r8_unorm_pack32,
         .a8b8g8r8_srgb_pack32,
-        .a2b10g10r10_unorm_pack32,
         => .{ .linear_tiling_features = 0, .optimal_tiling_features = target, .buffer_features = texels },
+        // The 2-10-10-10 word since 1.254, where the device keeps its
+        // channels: sampled and filtered, a blit's source, copied both
+        // ways and written through by a function, as v3dv's RGB10_A2
+        // (v3dvx_formats.c:196). An attachment since 1.226, as before.
+        .a2b10g10r10_unorm_pack32 => .{
+            .linear_tiling_features = 0,
+            .optimal_tiling_features = (if (can.wide_channels) sampled | storage | transfer else 0) | target,
+            .buffer_features = texels,
+        },
         // The signed channels of 8 bits and 16 since 1.253, a texel
         // buffer since 1.68: as the unsigned ones above where the device
         // keeps them as they lie, sampled and filtered, a blit's source,
@@ -424,16 +436,46 @@ fn describe(can: *const _instance.Capabilities, format: facet.Format) facet.Form
         .r32g32b32_uint,
         .r32g32b32_sint,
         => .{ .linear_tiling_features = 0, .optimal_tiling_features = 0, .buffer_features = texels },
-        // A texel buffer since 1.68, and an attachment of whole numbers
-        // where the tiles keep them (since 1.227). No sampler reads it yet
-        // (items 34 and 37).
-        .a2b10g10r10_uint_pack32 => .{ .linear_tiling_features = 0, .optimal_tiling_features = whole_target, .buffer_features = texels },
         else => .{ .linear_tiling_features = 0, .optimal_tiling_features = 0, .buffer_features = 0 },
     };
 }
 
 const std = @import("std");
 const testing = std.testing;
+
+test "the 2-10-10-10 words are sampled, blitted out of, copied both ways and written through by a function where the device keeps them, the unsigned normalized one filtered, and drawn into where the tiles keep them; a texel buffer of each either way (since 1.254)" {
+    // v3dv's RGB10_A2, filterable, and RGB10_A2UI, not
+    // (v3dvx_formats.c:196-197), each a storage image of
+    // StorageImageExtendedFormats.
+    const texels = facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER | facet.FORMAT_FEATURE_STORAGE_TEXEL_BUFFER;
+    const transfer = facet.FORMAT_FEATURE_TRANSFER_SRC | facet.FORMAT_FEATURE_TRANSFER_DST;
+    const read = facet.FORMAT_FEATURE_SAMPLED_IMAGE | facet.FORMAT_FEATURE_BLIT_SRC | facet.FORMAT_FEATURE_STORAGE_IMAGE | transfer;
+    const drawn = facet.FORMAT_FEATURE_COLOR_ATTACHMENT | facet.FORMAT_FEATURE_BLIT_DST | transfer;
+    const cases = [_]struct { format: facet.Format, kept: u32, drawn: u32 }{
+        .{ .format = .a2b10g10r10_unorm_pack32, .kept = read | facet.FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR, .drawn = drawn | facet.FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND },
+        .{ .format = .a2b10g10r10_uint_pack32, .kept = read, .drawn = drawn },
+    };
+    for (cases) |case| {
+        const kept = describe(&keeping, case.format);
+        try testing.expectEqual(case.kept, kept.optimal_tiling_features);
+        try testing.expectEqual(@as(u32, 0), kept.linear_tiling_features);
+        try testing.expectEqual(texels, kept.buffer_features);
+        // Drawn into as well where the tiles keep them, as before.
+        var tiles = keeping;
+        tiles.texel_targets = true;
+        tiles.whole_targets = true;
+        try testing.expectEqual(case.kept | case.drawn, describe(&tiles, case.format).optimal_tiling_features);
+        // Where the device unpacks them, nothing of an image.
+        const unpacked = describe(&unpacking, case.format);
+        try testing.expectEqual(@as(u32, 0), unpacked.optimal_tiling_features | unpacked.linear_tiling_features);
+        try testing.expectEqual(texels, unpacked.buffer_features);
+        // And on a device keeping all but the one's channels or the
+        // other's whole numbers, not either.
+        var others = keeping;
+        if (case.format == .a2b10g10r10_uint_pack32) others.whole_textures = false else others.wide_channels = false;
+        try testing.expectEqual(@as(u32, 0), describe(&others, case.format).optimal_tiling_features);
+    }
+}
 
 /// A device that keeps nothing it was given and samples no depth: what the
 /// V3D says of itself for the features read here.

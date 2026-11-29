@@ -618,7 +618,7 @@ fn wholeTexel(format: texture.Format, wholes: [4]i64) ?Texel {
     return switch (format) {
         .r8u, .r8i => .{ .one = wholePattern(format, u8, wholes) },
         .rg8u, .rg8i, .r16u, .r16i => .{ .two = wholePattern(format, u16, wholes) },
-        .rgba8u, .rgba8i, .rg16u, .rg16i, .r32u, .r32i => .{ .four = wholePattern(format, u32, wholes) },
+        .rgba8u, .rgba8i, .rg16u, .rg16i, .r32u, .r32i, .rgb10a2u => .{ .four = wholePattern(format, u32, wholes) },
         .rgba16u, .rgba16i, .rg32u, .rg32i => .{ .eight = wholePattern(format, u64, wholes) },
         .rgba32u, .rgba32i => .{ .sixteen = wholePattern(format, u128, wholes) },
         else => null,
@@ -678,6 +678,9 @@ fn texelOf(image: *const Image, color: u32, parts: [4]f32, words: [4]u32) ?Texel
             .r16_snorm => .{ .two = channelPattern(.r16sn, u16, parts) },
             .r16g16_snorm => .{ .four = channelPattern(.rg16sn, u32, parts) },
             .r16g16b16a16_snorm => .{ .eight = channelPattern(.rgba16sn, u64, parts) },
+            // And the 2-10-10-10 word since 1.254, each of its channels
+            // held to 0 to 1 at its width.
+            .a2b10g10r10_unorm_pack32 => .{ .four = channelPattern(.rgb10a2, u32, parts) },
             // And the whole numbers since 1.242, which the cores' texture
             // of them keeps in a buffer's bytes as well.
             else => wholeTexel(image.texels.format, wholes),
@@ -717,11 +720,13 @@ fn texelOf(image: *const Image, color: u32, parts: [4]f32, words: [4]u32) ?Texel
             .r16sn => .{ .two = channelPattern(.r16sn, u16, parts) },
             .rg16sn => .{ .four = channelPattern(.rg16sn, u32, parts) },
             .rgba16sn => .{ .eight = channelPattern(.rgba16sn, u64, parts) },
+            // And the 2-10-10-10 word (since 1.254).
+            .rgb10a2 => .{ .four = channelPattern(.rgb10a2, u32, parts) },
             // A texture of whole numbers takes the numbers themselves
             // (since 1.70), each held to what its channel holds: a clear
             // of such an image reads `uint32` or `int32` of the colour
             // rather than `float32`, as Vulkan has it.
-            .r8u, .r8i, .rg8u, .rg8i, .r16u, .r16i, .rgba8u, .rgba8i, .rg16u, .rg16i, .r32u, .r32i, .rgba16u, .rgba16i, .rg32u, .rg32i, .rgba32u, .rgba32i => wholeTexel(image.texels.format, wholes),
+            .r8u, .r8i, .rg8u, .rg8i, .r16u, .r16i, .rgba8u, .rgba8i, .rg16u, .rg16i, .r32u, .r32i, .rgba16u, .rgba16i, .rg32u, .rg32i, .rgba32u, .rgba32i, .rgb10a2u => wholeTexel(image.texels.format, wholes),
             // R8G8B8A8's four bytes as they lie, red first: how a texture a
             // view of another format may be made of keeps them (since
             // 1.131), and the same bytes its rows would hold.

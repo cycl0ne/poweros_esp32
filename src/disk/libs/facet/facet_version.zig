@@ -8504,4 +8504,44 @@ pub const LIBRARY_VERSION = 1;
 /// byte kept to its own half, where Mesa's fold lets a negative low one
 /// fill the high half with ones. The SDK's `spirv.ImageFormat` names the
 /// six. Facet-wide.
-pub const LIBRARY_REVISION = 253;
+///
+/// 254: **The 2-10-10-10 words as images, and
+/// shaderStorageImageExtendedFormats (docs/facet-vulkan10.md items 34,
+/// 37 and 57).** A2B10G10R10_UNORM_PACK32 was a texel buffer and a
+/// colour attachment, and A2B10G10R10_UINT_PACK32 a texel buffer and an
+/// attachment of whole numbers. They are textures now on both devices:
+/// `texture.Format.rgb10a2`, kept where the device keeps its channels
+/// (`can.wide_channels`), and `rgb10a2u`, kept where it keeps whole
+/// numbers (`can.whole_textures`), a word a texel, red in its low 10
+/// bits and the alpha in its top 2. `partsAt` reads the first's channels
+/// over 1023 and its alpha over 3, `setParts` writes the nearest of each
+/// float held to 0 to 1, and a sample's colour is the nearest of 255
+/// times each; the second's numbers are read and written as they are,
+/// held to 1023 and to 3. The first says SAMPLED_IMAGE, FILTER_LINEAR,
+/// BLIT_SRC, TRANSFER_SRC, TRANSFER_DST and STORAGE_IMAGE beside its
+/// attachment's, the second the same unfiltered, as v3dv's RGB10_A2 and
+/// RGB10_A2UI (v3dvx_formats.c:196-197). On the V3D the TMU reads them as
+/// RGB10_A2 (9) and RGB10_A2UI (114) (v3d_packet.xml:342, :422;
+/// `tiling.Texels`). A program reads either as two words of halves,
+/// neither being return_32 (v3d_nir_lower_image_load_store.c:48-62,
+/// :397-420), and stores them as v3d71_nir_lower_image_store does
+/// (:371-374): pack_r10g10b10a2_unorm's VFPACK of each pair, VFTOUNORM10LO
+/// of red and green, VFTOUNORM10HI of blue and the alpha and V10PACK of
+/// the two (:132-144), and pack_r10g10b10a2_uint's VPACK of each pair and
+/// V10PACK (:121-130), three new steps of the walk
+/// (`Integer.pack_unorm_10`, `pack_unorm_10_2` and `pack_10_10_10_2`;
+/// nir_to_vir.c:1821-1823, :1837-1843). A constant's VFTOUNORM10LO and HI
+/// are folded as the 10 and 2 bits the instructions make, where Mesa
+/// multiplies halves by the denormal halves 0x03ff and 0x0003
+/// (nir_constant_expressions.py:400-413) and makes no such numbers. With
+/// these the V3D's profile takes every format of
+/// StorageImageExtendedFormats, and that feature is true there
+/// (`can.storage_extended_formats`, as v3dv_device.c:363). The SDK's
+/// `spirv.ImageFormat` names Rgb10A2 and Rgb10a2ui. On the cores, which
+/// read back what they draw, an A2B10G10R10_UNORM_PACK32 or _UINT image
+/// is made both drawn into and sampled; the V3D refuses that of each, its
+/// TMU not reading what its tiles stored of them. The V3D's capabilities
+/// are a file of their own now (driver/v3d/capabilities.zig), which a
+/// host test reads. The textures are facet-wide, the storage formats and
+/// the feature V3D-only.
+pub const LIBRARY_REVISION = 254;

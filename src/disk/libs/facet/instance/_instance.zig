@@ -521,6 +521,16 @@ pub const Capabilities = extern struct {
     /// item 57; since 1.244). False on the cores, which compile no
     /// SPIR-V: what a vertex function writes is the program's.
     vertex_stores: bool = false,
+    /// A shader's SPIR-V may name every format of
+    /// StorageImageExtendedFormats as a storage image's, and each of the
+    /// Vulkan formats that are them says STORAGE_IMAGE in optimal tiling
+    /// (`shader_storage_image_extended_formats`). True on the V3D since
+    /// 1.254, whose compiled programs read and write each one kept as it
+    /// lies, the 2-10-10-10 words the last, as v3dv's do
+    /// (v3dv_device.c:363; v3d_nir_lower_image_load_store.c:354-394).
+    /// False on the cores, which compile no SPIR-V: a storage image there
+    /// is a function's.
+    storage_extended_formats: bool = false,
 };
 
 /// The most vertex buffers, attributes and floats a vertex function hands

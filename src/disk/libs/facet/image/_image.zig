@@ -358,7 +358,7 @@ pub fn targetTexels(format: facet.Format) shader.TexelFormat {
 /// numbers, its clears read as `uint32` or `int32`, never blended, and
 /// resolved by keeping one sample. (Since 1.227.)
 pub fn wholeTarget(format: facet.Format) bool {
-    return wholeNumbers(format) or format == .a2b10g10r10_uint_pack32;
+    return wholeNumbers(format);
 }
 
 /// How a shader function writes the pixels of an image kept in rows, as
@@ -380,11 +380,13 @@ pub fn rowTexture(format: facet.Format) ?texture.Format {
 /// Whether a texture of `format` keeps channels of its own rather than
 /// the 8888 colour a sample makes of them
 /// (`Capabilities.wide_channels`, since 1.69): and the signed ones of 8
-/// bits and 16 since 1.253, an A8B8G8R8 word R8G8B8A8's bytes.
+/// bits and 16 since 1.253, an A8B8G8R8 word R8G8B8A8's bytes, and the
+/// 2-10-10-10 word since 1.254.
 pub fn wideChannels(format: facet.Format) bool {
     return switch (format) {
         .r8g8_unorm, .r16_unorm, .r16g16_unorm, .r16g16b16a16_unorm => true,
         .r8_snorm, .r8g8_snorm, .r8g8b8a8_snorm, .a8b8g8r8_snorm_pack32, .r16_snorm, .r16g16_snorm, .r16g16b16a16_snorm => true,
+        .a2b10g10r10_unorm_pack32 => true,
         else => false,
     };
 }
@@ -393,9 +395,11 @@ pub fn wideChannels(format: facet.Format) bool {
 /// or a part of one: Vulkan's `_uint` and `_sint` formats, one channel,
 /// two or four, of 8, 16 or 32 bits
 /// (`Capabilities.whole_textures`, since 1.70), and since 1.127 the
-/// A8B8G8R8 words of the 8-bit four, which are the same bytes.
+/// A8B8G8R8 words of the 8-bit four, which are the same bytes, and since
+/// 1.254 the 2-10-10-10 word of whole numbers.
 pub fn wholeNumbers(format: facet.Format) bool {
     return switch (format) {
+        .a2b10g10r10_uint_pack32 => true,
         .r8_uint, .r8g8_uint, .r8g8b8a8_uint, .r8_sint, .r8g8_sint, .r8g8b8a8_sint => true,
         .a8b8g8r8_uint_pack32, .a8b8g8r8_sint_pack32 => true,
         .r16_uint, .r16g16_uint, .r16g16b16a16_uint, .r16_sint, .r16g16_sint, .r16g16b16a16_sint => true,
@@ -432,10 +436,11 @@ pub fn sampledRowFormat(format: facet.Format) ?texture.Format {
         // A colour attachment the tiles keep in its own bytes, as a
         // texture of the format reads them where they lie, where there
         // is one (since 1.226): R8_UNORM, R8G8_UNORM and the floats of
-        // four channels and of one, and the whole numbers but
-        // A2B10G10R10_UINT_PACK32 (since 1.227). A sampler reads none of
-        // the others yet, which their formats do not say SAMPLED_IMAGE of
-        // (items 34 and 37).
+        // four channels and of one, and the whole numbers (since 1.227);
+        // the floats of one channel and two since 1.252, and the
+        // 2-10-10-10 words since 1.254, A2B10G10R10_UINT_PACK32 among the
+        // whole numbers. A sampler reads none of the others yet, which
+        // their formats do not say SAMPLED_IMAGE of (item 34).
         else => if (targetTexels(format) != .none) lyingFormat(format) else rowTexture(format),
     };
 }
@@ -555,6 +560,9 @@ pub fn keptFormat(format: facet.Format, packed_texels: bool) ?texture.Format {
         .r16_snorm => .r16sn,
         .r16g16_snorm => .rg16sn,
         .r16g16b16a16_snorm => .rgba16sn,
+        // And the 2-10-10-10 word, three of 10 bits and an alpha of 2
+        // (since 1.254).
+        .a2b10g10r10_unorm_pack32 => .rgb10a2,
         // Whole numbers, likewise kept as they lie, on a device that says
         // so (`Capabilities.whole_textures`, since 1.70).
         .r8_uint => .r8u,
@@ -575,6 +583,8 @@ pub fn keptFormat(format: facet.Format, packed_texels: bool) ?texture.Format {
         .r32_sint => .r32i,
         .r32g32_sint => .rg32i,
         .r32g32b32a32_sint => .rgba32i,
+        // And the 2-10-10-10 word of them (since 1.254).
+        .a2b10g10r10_uint_pack32 => .rgb10a2u,
         // A depth sampled where it lies, in rows
         // (`Capabilities.sampled_depth`).
         .d16_unorm => .d16,
@@ -1080,9 +1090,12 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
     // its texture in the slice's own tiling as the store is
     // (v3dvx_cmd_buffer.c:364-406), and a subpass that draws into one
     // reads it out of the tile buffer a word a channel (f32_color_rb,
-    // v3dv_pipeline.c:1253-1256; since 1.243). A2B10G10R10_UINT is none
-    // of those (`wholeNumbers`), and is refused as before.
-    const whole_read = wholeNumbers(info.format) and physical.can.whole_textures;
+    // v3dv_pipeline.c:1253-1256; since 1.243). A2B10G10R10_UINT is
+    // refused as before: a texture keeps its word since 1.254
+    // (`wholeNumbers`), but the V3D's tiles keep it at 16 bits a channel
+    // and pack it as they store it, and its TMU has not read back what
+    // that store wrote (docs/facet-vulkan10.md item 36).
+    const whole_read = wholeNumbers(info.format) and info.format != .a2b10g10r10_uint_pack32 and physical.can.whole_textures;
     if (drawn_texels and !physical.can.target_reads and !whole_read and (sampled_rows or info.usage & facet.IMAGE_USAGE_INPUT_ATTACHMENT != 0)) return null;
     if (sampled_rows) {
         if (sampledRowFormat(info.format) == null) return null;
@@ -1956,6 +1969,9 @@ pub fn colorOfBytes(format: facet.Format, bytes: []const u8) u32 {
         // of what is above 0 (since 1.253).
         .r8g8_unorm, .r16_unorm, .r16g16_unorm, .r16g16b16a16_unorm => texture.channelColor(keptFormat(format, false).?, bytes.ptr),
         .r8_snorm, .r8g8_snorm, .r8g8b8a8_snorm, .a8b8g8r8_snorm_pack32, .r16_snorm, .r16g16_snorm, .r16g16b16a16_snorm => texture.channelColor(keptFormat(format, false).?, bytes.ptr),
+        // The 2-10-10-10 word as the nearest of 255 times each channel
+        // over 1023 and the alpha over 3 (since 1.254).
+        .a2b10g10r10_unorm_pack32 => texture.channelColor(.rgb10a2, bytes.ptr),
         // A float texel as a sample reads it, each channel held to 0 to 1
         // and rounded to 8 bits (since 1.126): what a blit reads of an
         // image that keeps its floats, in rows or a texture.
