@@ -146,6 +146,7 @@ fn meaningOf(value: u32) [*:0]const u8 {
         acpi.ACPI_NOTIFY_AFFINITY_UPDATE => "its affinity changed",
         acpi.ACPI_NOTIFY_MEMORY_UPDATE => "its memory changed",
         acpi.ACPI_NOTIFY_DISCONNECT_RECOVER => "it was disconnected and is to be recovered",
+        acpi.ACPI_NOTIFY_STARTED => "the firmware's code is started",
         else => if (value >= acpi.ACPI_NOTIFY_DEVICE_SPECIFIC) "the node's kind's own" else "-",
     };
 }

@@ -3,7 +3,8 @@
 //! MOST_NOTICES of them kept in the base, each the device, processor or
 //! thermal zone it is about, held, and its value, numbered as they are
 //! sent. Whoever asked to be told of one is signalled as it is sent
-//! (`notify/_notify.zig`).
+//! (`notify/_notify.zig`). The start sends one of its own as it ends,
+//! about the root (ACPI_NOTIFY_STARTED).
 //!
 //! **A reader keeps its own place**: the number of the next notification
 //! it takes. Reading takes nothing away - every reader sees every
@@ -51,11 +52,18 @@ pub fn queue(run: *Run, place: Place, value: u64) Error!void {
     var text: [namespace.PATH_ROOM]u8 = undefined;
     _ = namespace.pathOf(node, &text);
     machine.log(ab, exec.LOG_DEBUG, "Notify (%s, 0x%lx)\n", .{ @as([*:0]const u8, @ptrCast(&text)), value });
+    keep(ab, node, @truncate(value));
+}
+
+/// `value` about `node` kept, written over the oldest, and whoever asked
+/// to be told of it signalled: Notify's work, and the start's word that it
+/// is done. Under the namespace's lock, held for itself.
+pub fn keep(ab: *AcpiBase, node: *Node, value: u32) void {
     const notices = &ab.notices;
     const at = notices.sent % base.MOST_NOTICES;
     if (notices.nodes[at]) |old| namespace.unhold(ab, old);
     notices.nodes[at] = namespace.hold(node);
-    notices.values[at] = @truncate(value);
+    notices.values[at] = value;
     notices.sent +%= 1;
     _notify.tell(ab, node);
 }

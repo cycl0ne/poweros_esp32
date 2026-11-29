@@ -62,6 +62,10 @@ pub const GLOBAL_LOCK: u16 = @as(u16, 1) << @intCast(acpi.ACPI_FIXED_GLOBAL_LOCK
 pub const SLEEP_BUTTON: u16 = @as(u16, 1) << @intCast(acpi.ACPI_FIXED_SLEEP_BUTTON);
 pub const RTC: u16 = @as(u16, 1) << @intCast(acpi.ACPI_FIXED_RTC);
 const TIMER: u16 = 1 << 0;
+/// Every fixed event's status bit - the timer, bus masters, the lock, the
+/// two buttons, the clock, a PCI Express wake and the wake status: what
+/// is cleared before a sleep state is entered.
+const ALL_FIXED_STATUS: u16 = 0xC731;
 
 /// The fixed events the resource answers, in the order their counts are
 /// kept (`Events.fixed_raised`).
@@ -325,6 +329,37 @@ fn turnOn(ab: *AcpiBase, found: *Found) void {
         if (half.status.address == 0) continue;
         const enable = read(ab, half.enable) orelse continue;
         write(ab, half.enable, enable | on);
+    }
+}
+
+/// Every general event off and its status cleared, and every fixed
+/// event's status, the wake status among them: what entering a sleep
+/// state does before it writes the control blocks, so that nothing raised
+/// before wakes the machine at once. The server is held off for it.
+pub fn silence(ab: *AcpiBase) void {
+    const events = &ab.events;
+    ab.machine.holdServer(ab);
+    defer ab.machine.releaseServer(ab);
+    var register: u32 = 0;
+    while (register < events.registers) : (register += 1) {
+        write(ab, enableAt(events, register), 0);
+        write(ab, statusAt(events, register), 0xFF);
+    }
+    for (events.fixed) |half| {
+        if (half.status.address != 0) write(ab, half.status, ALL_FIXED_STATUS);
+    }
+}
+
+/// The general events that are to be on turned on again: what a sleep
+/// state the machine did not enter leaves behind.
+pub fn restore(ab: *AcpiBase) void {
+    const events = &ab.events;
+    const wanted = events.wanted orelse return;
+    ab.machine.holdServer(ab);
+    defer ab.machine.releaseServer(ab);
+    var register: u32 = 0;
+    while (register < events.registers) : (register += 1) {
+        if (wanted[register] != 0) write(ab, enableAt(events, register), wanted[register]);
     }
 }
 

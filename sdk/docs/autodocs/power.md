@@ -36,8 +36,13 @@ fn AddPowerNotify(pb: *PowerBase, task: *exec.Task, signals: u32) ?*power.PowerN
 **RESULT**
 
 The request, to be given back with RemPowerNotify; null on a machine
-whose button says nothing (PowerAbilities without POWERF_BUTTON), and
-without memory for the request.
+whose button says nothing (PowerAbilities without POWERF_BUTTON) and
+whose firmware has no code that may describe one, and without memory
+for the request.
+
+A machine whose button the firmware's code describes is heard once
+that code is started; a request made before then is taken, and told
+of a press from then on.
 
 **BEHAVIOR**
 
@@ -112,8 +117,10 @@ do neither, which is an honest answer and not a failure.
 
 **BEHAVIOR**
 
-The answer was worked out once, as the resource started: what the
-machine can do does not change while it runs. Asking costs nothing.
+The answer was worked out as the resource started, from the board's
+description and the firmware's own call, and is added to once the
+firmware's code is started: a button that code describes, and the
+off state it describes. It is never taken from. Asking costs nothing.
 
 **CONTEXT**
 
@@ -129,7 +136,9 @@ None.
 **NOTES**
 
 A program that offers to turn the machine off asks this first, so
-that it offers nothing the machine cannot do.
+that it offers nothing the machine cannot do. A program that started
+before the firmware's code may be answered without a button that
+comes with it, and asks again when it offers.
 
 **BUGS**
 
@@ -157,7 +166,7 @@ fn PowerOff(pb: *PowerBase) void
 
 **SINCE**
 
-1.0. LVO -8.
+1.0; the firmware's off state since 1.1. LVO -8.
 
 **INPUTS**
 
@@ -170,10 +179,15 @@ None. It does not return on a machine that goes off.
 **BEHAVIOR**
 
 The machine is turned off, through its firmware, which is what knows
-how this machine is to be put into that state. Nothing is written out
-first and nothing is asked: the caller has already done whatever is to
-be done - stopping the drives, so that what a file system holds is
-written - because once this is called there is no afterwards.
+how this machine is to be put into that state: where acpi.resource has
+started the firmware's code, into the off state its tables describe
+(`\_S5`), the firmware told first, so that what it looks after - an
+embedded controller among it - learns that the machine goes off;
+where it has not, or the machine went on running, by the firmware's
+own call. Nothing is written out first and nothing is asked: the
+caller has already done whatever is to be done - stopping the drives,
+so that what a file system holds is written - because once this is
+called there is no afterwards.
 
 It returns where the machine did not go off: one that cannot do it at
 all (PowerAbilities answers without POWERF_OFF), and one that was
@@ -182,7 +196,9 @@ machine, and says so rather than leaving it looking hung.
 
 **CONTEXT**
 
-- Waits: no, but the firmware's call may take as long as it takes.
+- Waits: for the firmware's namespace and as long as its methods take,
+  and up to eleven seconds where the machine does not go off into its
+  state; the firmware's own call may take as long as it takes.
 - Interrupts: no - it is called with interrupts on, from a task.
 - Locks: none.
 - Process: a Task will do.
@@ -203,7 +219,8 @@ None known.
 
 **SEE ALSO**
 
-`PowerAbilities`, exec's `ColdReboot`
+`PowerAbilities`, exec's `ColdReboot`, acpi.resource's
+`EnterAcpiState`
 
 **EXAMPLES**
 

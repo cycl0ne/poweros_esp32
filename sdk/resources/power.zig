@@ -17,6 +17,13 @@
 //! over: the resource then only tells it, and turning the machine off is
 //! that program's to do, after asking whoever is sitting in front of it.
 //!
+//! **A button the firmware's code describes** - on a machine whose button
+//! is not its chipset's fixed one - is heard once that code is started
+//! (`C:Acpi START`): PowerAbilities answers POWERF_BUTTON from then on,
+//! and a request made before is told of a press from then on too.
+//! Turning the machine off goes into the off state that code describes
+//! where it is started, and by the firmware's own call where it is not.
+//!
 //! Get its base with OpenResource(POWERNAME); its functions are in
 //! sdk/interface/power.zig.
 

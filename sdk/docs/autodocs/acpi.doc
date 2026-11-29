@@ -1,6 +1,7 @@
 TABLE OF CONTENTS
 
 acpi.resource/AddAcpiNotify
+acpi.resource/EnterAcpiState
 acpi.resource/EvaluateAcpi
 acpi.resource/FindAcpiNode
 acpi.resource/FreeAcpiResources
@@ -42,7 +43,10 @@ acpi.resource/StartAcpi
 
 	A notification is sent by the firmware's methods: those the machine's
 	events run (StartAcpi turns the events on), those the start runs, and
-	those EvaluateAcpi runs.
+	those EvaluateAcpi runs. The start sends one of its own as it ends,
+	about the root, to requests for any node (ACPI_NOTIFY_STARTED): a
+	request made before StartAcpi learns by it that the devices the
+	firmware describes are there to be found.
 
    CONTEXT
 	- Waits: for the namespace, while a method changes it.
@@ -70,6 +74,74 @@ acpi.resource/StartAcpi
 	    const bit = sys.AllocSignal(-1);
 	    const request = ab.AddAcpiNotify(button, sys.FindTask(null).?, @as(u32, 1) << @intCast(bit)) orelse return;
 	    defer ab.RemAcpiNotify(request);
+acpi.resource/EnterAcpiState                      acpi.resource/EnterAcpiState
+
+   NAME
+	EnterAcpiState -- The machine put into the sleep state `state`, as its firmware describes it.
+
+   SYNOPSIS
+	    fn EnterAcpiState(ab: *AcpiBase, state: u32) u32
+
+   SINCE
+	1.7. LVO -52.
+
+   INPUTS
+	- `state` - the sleep state (ACPI_STATE_*): ACPI_STATE_OFF, the one
+	  this enters.
+
+   RESULT
+	None where the machine goes off: the call does not return. Where it
+	returns, why the machine is still running - ACPIERR_NOT_STARTED, the
+	firmware's code not started; ACPIERR_NO_STATE, no `\_S5` that holds
+	two values, no control block, or another state than off;
+	ACPIERR_NOT_ENTERED, the machine asked and still running.
+
+   BEHAVIOR
+	The firmware is told first: `\_TTS(5)` and `\_PTS(5)` where it has
+	them, and `\_SI._SST(0)`, its indicators off; a method that ends with
+	an error is said in the log, and the machine goes off all the same.
+	Then every general event is turned off and cleared, and every fixed
+	event's status - the wake status among them - cleared, so that nothing
+	raised before wakes the machine at once. `\_S5`'s two values - a
+	package's first two integers, or the two low bytes of a single one -
+	are written into the two control blocks as their sleep type, the
+	first into the first and the second into the second, and then again
+	with the bit that enters the state; the rest of each block is kept.
+	Nothing is asked of the drives: the caller has stopped them.
+
+	A machine still running ten seconds after the write is asked again,
+	and one still running a second after that is given its events back,
+	and the call answers ACPIERR_NOT_ENTERED.
+
+   CONTEXT
+	- Waits: for the namespace, while another reads or changes it; for as
+	  long as the firmware's methods take; up to eleven seconds where the
+	  machine does not go off.
+	- Interrupts: no - from a task.
+	- Locks: takes the namespace for itself, and holds the event server
+	  off for the two writes.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	None.
+
+   NOTES
+	It is a service's to call - power.resource's PowerOff, on a machine
+	whose firmware describes its sleep states - and not a program's: a
+	program turns the machine off through power.resource, which stops the
+	drives first and goes another way where there is no `\_S5`.
+
+   BUGS
+	The sleeping states S1 to S4 are not entered: ACPIERR_NO_STATE. A
+	machine that leaves its control blocks out of the fixed description
+	and has sleep registers of its own instead is not put to sleep either.
+
+   SEE ALSO
+	`StartAcpi`, power.resource's `PowerOff`
+
+   EXAMPLES
+	    const why = ab.EnterAcpiState(acpi.ACPI_STATE_OFF);
+	    // still here: why says what kept the machine on
 acpi.resource/EvaluateAcpi                          acpi.resource/EvaluateAcpi
 
    NAME

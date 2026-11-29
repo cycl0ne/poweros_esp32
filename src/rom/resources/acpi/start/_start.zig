@@ -41,7 +41,10 @@
 //!   the devices' `_PRW`s name marked as waking the machine - all the
 //!   devices', there or not, but the buttons' and the lid's -, the server
 //!   put on the event line and the events with a method that wake
-//!   nothing turned on (events/_events.zig).
+//!   nothing turned on (events/_events.zig);
+//! - whoever asked to be told of the firmware's notifications told that
+//!   the start is done, by one about the root (ACPI_NOTIFY_STARTED): what
+//!   the namespace describes is there to be looked for from then on.
 //!
 //! An evaluation that ends with an error is said by the interpreter and
 //! counted, and the start goes on with the next. Each method is said in
@@ -66,6 +69,7 @@ const Error = interpreter.Error;
 const region = @import("../region/_region.zig");
 const idle = @import("idle.zig");
 const events = @import("../events/_events.zig");
+const notice = @import("../interpreter/notice.zig");
 
 /// Told of each name the start evaluates: before, with the arguments its
 /// method is given, and after, with what it answered or the error it
@@ -191,6 +195,7 @@ pub fn run(ab: *AcpiBase, watch: ?*const Watch) u32 {
     machine.log(ab, exec.LOG_INFO, "started: %u _STA asked, %u devices not there; %u _INI run; %u evaluations ended with an error\n", .{
         counts.statuses, counts.absent, counts.inits, counts.failed,
     });
+    notice.keep(ab, root, acpi.ACPI_NOTIFY_STARTED);
     return acpi.ACPIERR_OK;
 }
 

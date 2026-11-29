@@ -22,8 +22,13 @@ const _notify = @import("_notify.zig");
 ///
 /// RESULT:
 /// The request, to be given back with RemPowerNotify; null on a machine
-/// whose button says nothing (PowerAbilities without POWERF_BUTTON), and
-/// without memory for the request.
+/// whose button says nothing (PowerAbilities without POWERF_BUTTON) and
+/// whose firmware has no code that may describe one, and without memory
+/// for the request.
+///
+/// A machine whose button the firmware's code describes is heard once
+/// that code is started; a request made before then is taken, and told
+/// of a press from then on.
 ///
 /// BEHAVIOR:
 /// From now on `signals` reaches `task` whenever the button is pressed.
@@ -65,7 +70,7 @@ const _notify = @import("_notify.zig");
 /// const notify = pb.AddPowerNotify(sys.FindTask(null).?, @as(u32, 1) << @intCast(bit));
 /// ```
 pub fn AddPowerNotify(pb: *PowerBase, task: *exec.Task, signals: u32) ?*power.PowerNotify {
-    if (pb.abilities & power.POWERF_BUTTON == 0) return null;
+    if (pb.abilities & power.POWERF_BUTTON == 0 and pb.acpi_notify == null) return null;
     const sys = pb.sys_base;
     const memory = sys.AllocMem(@sizeOf(_notify.Record), exec.MEMF_CLEAR) orelse return null;
     const record: *_notify.Record = @ptrCast(@alignCast(memory));

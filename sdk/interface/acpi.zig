@@ -32,6 +32,7 @@ pub const LVO = struct {
     pub const NextAcpiNotify = libraries.lvo(9);
     pub const RemAcpiNotify = libraries.lvo(10);
     pub const GetAcpiEvents = libraries.lvo(11);
+    pub const EnterAcpiState = libraries.lvo(12);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -49,6 +50,7 @@ pub const Fn = struct {
     pub const NextAcpiNotify = *const fn (*AcpiBase, *acpi.AcpiNotify, *acpi.AcpiNotice) callconv(.c) bool;
     pub const RemAcpiNotify = *const fn (*AcpiBase, ?*acpi.AcpiNotify) callconv(.c) void;
     pub const GetAcpiEvents = *const fn (*AcpiBase, ?[*]acpi.AcpiEvent, u32) callconv(.c) u32;
+    pub const EnterAcpiState = *const fn (*AcpiBase, u32) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -134,5 +136,12 @@ pub const AcpiBase = opaque {
     /// most `count` of them: how many there are.
     pub fn GetAcpiEvents(self: *AcpiBase, events: ?[*]acpi.AcpiEvent, count: u32) u32 {
         return libraries.call(self, LVO.GetAcpiEvents, Fn.GetAcpiEvents, .{ events, count });
+    }
+
+    /// The machine put into the sleep state `state` (ACPI_STATE_*) as its
+    /// firmware describes it - off, for now. It returns only where that could
+    /// not be done: why (ACPIERR_*).
+    pub fn EnterAcpiState(self: *AcpiBase, state: u32) u32 {
+        return libraries.call(self, LVO.EnterAcpiState, Fn.EnterAcpiState, .{state});
     }
 };

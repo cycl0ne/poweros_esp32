@@ -22,6 +22,7 @@ const AddAcpiNotify = @import("notify/addacpinotify.zig").AddAcpiNotify;
 const NextAcpiNotify = @import("notify/nextacpinotify.zig").NextAcpiNotify;
 const RemAcpiNotify = @import("notify/remacpinotify.zig").RemAcpiNotify;
 const GetAcpiEvents = @import("events/getacpievents.zig").GetAcpiEvents;
+const EnterAcpiState = @import("sleep/enteracpistate.zig").EnterAcpiState;
 
 /// acpi.resource's interface, as the SDK generates it from
 /// sdk/fd/acpi_lib.fd.
@@ -58,6 +59,7 @@ const contract_files = [_][]const u8{
     @embedFile("notify/nextacpinotify.zig"),
     @embedFile("notify/remacpinotify.zig"),
     @embedFile("events/getacpievents.zig"),
+    @embedFile("sleep/enteracpistate.zig"),
 };
 
 fn lvoFindAcpiNode(ab: *AcpiBase, scope: ?*acpi.AcpiNode, path: [*:0]const u8) callconv(.c) ?*acpi.AcpiNode {
@@ -96,6 +98,9 @@ fn lvoRemAcpiNotify(ab: *AcpiBase, notify: ?*acpi.AcpiNotify) callconv(.c) void 
 fn lvoGetAcpiEvents(ab: *AcpiBase, events: ?[*]acpi.AcpiEvent, count: u32) callconv(.c) u32 {
     return GetAcpiEvents(ab, events, count);
 }
+fn lvoEnterAcpiState(ab: *AcpiBase, state: u32) callconv(.c) u32 {
+    return EnterAcpiState(ab, state);
+}
 
 /// The jump table, in slot order: a resource has no standard vectors, so
 /// its first function is in the first slot.
@@ -112,6 +117,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoNextAcpiNotify),
     vec(lvoRemAcpiNotify),
     vec(lvoGetAcpiEvents),
+    vec(lvoEnterAcpiState),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

@@ -22,7 +22,7 @@ const namespace = @import("namespace/_namespace.zig");
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = acpi.ACPINAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 6;
+pub const RESOURCE_REVISION = 7;
 const BUILD_DATE = "29.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
@@ -132,15 +132,16 @@ const init_table = exec.InitTable{
     .init = &init,
 };
 
-/// Cold start at 27: after expansion.library, which the firmware's root is
-/// found through, and after power.resource and thermal.resource, which
-/// come up from the board's parts alone.
+/// Cold start at 29: after expansion.library, which the firmware's root is
+/// found through, and before power.resource, which asks at its own init
+/// to be told of the firmware's notifications - its button among them,
+/// on a machine whose firmware describes the button as a device.
 pub export const acpi_resource_tag: exec.Resident linksection(".resident") = .{
     .match_tag = &acpi_resource_tag,
     .flags = exec.RTF_COLDSTART | exec.RTF_AUTOINIT,
     .version = RESOURCE_VERSION,
     .type = .resource,
-    .pri = 27,
+    .pri = 29,
     .name = RESOURCE_NAME,
     .id_string = RESOURCE_VERSION_STRING[1..],
     .init = &init_table,

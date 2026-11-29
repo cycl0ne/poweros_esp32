@@ -22,8 +22,10 @@ const PowerBase = @import("../power_base.zig").PowerBase;
 /// do neither, which is an honest answer and not a failure.
 ///
 /// BEHAVIOR:
-/// The answer was worked out once, as the resource started: what the
-/// machine can do does not change while it runs. Asking costs nothing.
+/// The answer was worked out as the resource started, from the board's
+/// description and the firmware's own call, and is added to once the
+/// firmware's code is started: a button that code describes, and the
+/// off state it describes. It is never taken from. Asking costs nothing.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -36,7 +38,9 @@ const PowerBase = @import("../power_base.zig").PowerBase;
 ///
 /// NOTES:
 /// A program that offers to turn the machine off asks this first, so
-/// that it offers nothing the machine cannot do.
+/// that it offers nothing the machine cannot do. A program that started
+/// before the firmware's code may be answered without a button that
+/// comes with it, and asks again when it offers.
 ///
 /// BUGS:
 /// None known.

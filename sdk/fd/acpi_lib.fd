@@ -54,4 +54,8 @@ void RemAcpiNotify(?*acpi.AcpiNotify notify)
 /// method or a wake, and the fixed ones it answers - into `events`, at
 /// most `count` of them: how many there are.
 u32 GetAcpiEvents(?[*]acpi.AcpiEvent events, u32 count)
+/// The machine put into the sleep state `state` (ACPI_STATE_*) as its
+/// firmware describes it - off, for now. It returns only where that could
+/// not be done: why (ACPIERR_*).
+u32 EnterAcpiState(u32 state)
 ##end

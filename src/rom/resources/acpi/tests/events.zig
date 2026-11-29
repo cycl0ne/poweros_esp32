@@ -17,6 +17,7 @@ const AcpiBase = @import("../acpi_base.zig").AcpiBase;
 const namespace = @import("../namespace/_namespace.zig");
 const _start = @import("../start/_start.zig");
 const _events = @import("../events/_events.zig");
+const notice = @import("../interpreter/notice.zig");
 const AddAcpiNotify = @import("../notify/addacpinotify.zig").AddAcpiNotify;
 const NextAcpiNotify = @import("../notify/nextacpinotify.zig").NextAcpiNotify;
 const RemAcpiNotify = @import("../notify/remacpinotify.zig").RemAcpiNotify;
@@ -188,6 +189,13 @@ test "the events found, the wake ones and those without a method left off, the s
     try testing.expectEqual(@as(i32, 0), test_machine.holding);
     try testing.expectEqual(@as(i32, 0), test_machine.held);
     try testing.expect(test_machine.said("started:"));
+
+    // The start's own word that it is done, about the root.
+    var place: u32 = 0;
+    const done = notice.next(ab, &place, null) orelse return error.NoNotice;
+    try testing.expectEqual(acpi.ACPI_NOTIFY_STARTED, done.value);
+    try testing.expectEqual(ab.root.?, done.node);
+    try testing.expect(notice.next(ab, &place, null) == null);
 }
 
 test "a level event cleared after its method, an edge one by the server, each turned on again; its Notify told to the request for its node" {

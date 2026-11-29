@@ -40,7 +40,10 @@ const Node = namespace.Node;
 ///
 /// A notification is sent by the firmware's methods: those the machine's
 /// events run (StartAcpi turns the events on), those the start runs, and
-/// those EvaluateAcpi runs.
+/// those EvaluateAcpi runs. The start sends one of its own as it ends,
+/// about the root, to requests for any node (ACPI_NOTIFY_STARTED): a
+/// request made before StartAcpi learns by it that the devices the
+/// firmware describes are there to be found.
 ///
 /// CONTEXT:
 /// - Waits: for the namespace, while a method changes it.

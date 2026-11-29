@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The power button: the hardware it is reported on started, and the
-//! server on the line it raises.
+//! server on the line it raises - or, where the firmware's code describes
+//! the button instead, the task that hears what that code notifies.
 //!
 //! The server does as little as a server must: it reads whether this is
 //! the button, clears it so the line drops - the line is held down while
@@ -38,6 +39,16 @@ pub fn start(pb: *PowerBase) bool {
     sys.AddIntServer(pb.source, &pb.server);
     pb.hooked = true;
     return true;
+}
+
+/// The task started to hear the button the firmware's code may describe,
+/// on a machine with that code (acpi.resource), whatever the board says
+/// of the button: which button there is is known only once the code is
+/// started (`../source/acpi.zig`). False where there is no such code or
+/// the task did not start.
+pub fn listen(pb: *PowerBase) bool {
+    if (pb.acpi == null) return false;
+    return task.start(pb);
 }
 
 /// The server on the line the machine's power management raises. The line

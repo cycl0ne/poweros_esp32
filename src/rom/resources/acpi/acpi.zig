@@ -26,7 +26,8 @@
 //! `events/` serves the machine's events - the server on the line the
 //! hardware raises, and the task that runs each event's method - with the
 //! call that lists them; `notify/` tells whoever asked of the
-//! notifications the methods send.
+//! notifications the methods send; `sleep/` puts the machine into a
+//! sleep state its firmware describes - off.
 //!
 //! **Where it runs.** `machine/` is what the interpreter asks of what it
 //! runs in - memory, the log, the lock, the clock and its waits, the
@@ -87,3 +88,4 @@ pub const AddAcpiNotify = @import("notify/addacpinotify.zig").AddAcpiNotify;
 pub const NextAcpiNotify = @import("notify/nextacpinotify.zig").NextAcpiNotify;
 pub const RemAcpiNotify = @import("notify/remacpinotify.zig").RemAcpiNotify;
 pub const GetAcpiEvents = @import("events/getacpievents.zig").GetAcpiEvents;
+pub const EnterAcpiState = @import("sleep/enteracpistate.zig").EnterAcpiState;

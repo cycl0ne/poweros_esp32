@@ -137,6 +137,7 @@ flowchart TB
     m_mouse_device --> m_timer_device
     m_nil_handler --> m_dos_library
     m_pipe_handler --> m_dos_library
+    m_power_resource --> m_acpi_resource
     m_power_resource --> m_dos_library
     m_ps2_resource --> m_keyboard_device
     m_ps2_resource --> m_mouse_device

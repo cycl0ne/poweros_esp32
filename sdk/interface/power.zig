@@ -51,7 +51,8 @@ pub const PowerBase = opaque {
     }
 
     /// `signals` sent to `task` when the machine's power button is pressed;
-    /// null on a machine with no such button, or without memory.
+    /// null on a machine with no such button nor firmware code that may
+    /// describe one, or without memory.
     pub fn AddPowerNotify(self: *PowerBase, task: *exec.Task, signals: u32) ?*power.PowerNotify {
         return libraries.call(self, LVO.AddPowerNotify, Fn.AddPowerNotify, .{ task, signals });
     }

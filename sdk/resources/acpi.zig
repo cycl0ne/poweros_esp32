@@ -465,8 +465,8 @@ pub const ACPI_CHOICE_SUBOPTIMAL: u8 = 2;
 
 // --- what a call says went wrong ------------------------------------------------
 
-/// What StartAcpi answers, and why GetAcpiResources and EvaluateAcpi
-/// answered null, in their `err`.
+/// What StartAcpi and EnterAcpiState answer, and why GetAcpiResources
+/// and EvaluateAcpi answered null, in their `err`.
 pub const ACPIERR_OK: u32 = 0;
 /// No template: the device has no `_CRS`, or the name holds, or its
 /// method answers, something other than a buffer.
@@ -487,6 +487,16 @@ pub const ACPIERR_NO_TABLES: u32 = 7;
 /// The machine would not enter the mode in which its events are the
 /// system's: nothing of the firmware's was run.
 pub const ACPIERR_NO_MODE: u32 = 8;
+/// The firmware's code has not been started (StartAcpi), so none of it
+/// can be asked: nothing was run.
+pub const ACPIERR_NOT_STARTED: u32 = 9;
+/// The firmware describes no such state - no `\_Sx`, or one that holds
+/// no package of integers -, the machine has no control block to enter
+/// it through, or it is a state EnterAcpiState does not enter: nothing
+/// was changed.
+pub const ACPIERR_NO_STATE: u32 = 10;
+/// The machine was put into the state, asked twice, and went on running.
+pub const ACPIERR_NOT_ENTERED: u32 = 11;
 
 // --- what a name holds (EvaluateAcpi) ----------------------------------------------
 
@@ -594,6 +604,10 @@ pub const ACPI_NOTIFY_MEMORY_UPDATE: u32 = 0x0E;
 pub const ACPI_NOTIFY_DISCONNECT_RECOVER: u32 = 0x0F;
 /// The first value whose meaning is the node's kind's own.
 pub const ACPI_NOTIFY_DEVICE_SPECIFIC: u32 = 0x80;
+/// Not the firmware's but the resource's own, above every value the
+/// firmware sends: StartAcpi is done, and what the namespace describes is
+/// there to be looked for. About the root.
+pub const ACPI_NOTIFY_STARTED: u32 = 0x100;
 
 // --- the machine's events (GetAcpiEvents) ------------------------------------------
 
@@ -635,3 +649,9 @@ pub const ACPI_EVENTF_ENABLED: u8 = 1 << 3;
 pub const ACPI_FIXED_GLOBAL_LOCK: u16 = 5;
 pub const ACPI_FIXED_SLEEP_BUTTON: u16 = 9;
 pub const ACPI_FIXED_RTC: u16 = 10;
+
+// --- the sleep states (EnterAcpiState) ----------------------------------------------
+
+/// S5, off: the machine without power but for what wakes it, nothing of
+/// what it ran kept.
+pub const ACPI_STATE_OFF: u32 = 5;

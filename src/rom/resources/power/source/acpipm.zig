@@ -19,8 +19,9 @@
 //! to write there, and the bit says when the request was granted.
 //!
 //! Nothing else of this hardware is touched. What a machine is written to
-//! in order to be off is in the tables' own language, which nothing here
-//! reads - that is the firmware's call to make
+//! in order to be off is in the tables' own language: acpi.resource
+//! writes it where it has started their code (`acpi.zig`), and the
+//! firmware's own call does where it has not
 //! (`sdk/hardware/x64uefi/system.zig`).
 
 const sdk = @import("sdk");

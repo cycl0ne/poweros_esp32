@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! power.resource's ROM tag, and the init routine it names: what the
-//! machine can do about its own power worked out once, the power
-//! management the board describes started, and the task that answers a
-//! press of the button started with it.
+//! machine can do about its own power worked out, the power management
+//! the board describes started, and the task that answers a press of the
+//! button started with it - and where the machine's firmware has code to
+//! run, with the task asking to be told of what it notifies.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -18,12 +19,13 @@ const PowerBase = @import("power_base.zig").PowerBase;
 const acpipm = @import("source/acpipm.zig");
 const _machine = @import("machine/_machine.zig");
 const _button = @import("button/_button.zig");
+const firmware = @import("source/acpi.zig");
 
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = power.POWERNAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 0;
-const BUILD_DATE = "04.11.2026";
+pub const RESOURCE_REVISION = 1;
+const BUILD_DATE = "29.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ RESOURCE_VERSION, RESOURCE_REVISION }) ++
@@ -68,7 +70,9 @@ fn findHardware(pb: *PowerBase) bool {
 /// line it raises, and the mode it reports in. Where any is missing the
 /// resource is made all the same and says the machine has no button; it
 /// may still be able to turn itself off, which is the firmware's doing
-/// and wants nothing of the board's.
+/// and wants nothing of the board's. Where the firmware has code to run,
+/// the task is started whatever the board says, to hear the button that
+/// code may describe once it is started.
 ///
 /// CONTEXT:
 /// - Waits: for memory, and for its own task to come up. - Interrupts:
@@ -86,11 +90,15 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     pb.source = 0;
     pb.stack = null;
     pb.press_signal = 0;
+    pb.notice_signal = 0;
     pb.starter = null;
+    pb.acpi_notify = null;
     sys_base.NewList(&pb.notify);
     sys_base.InitSemaphore(&pb.lock);
+    pb.acpi = firmware.open(pb);
     if (_machine.canOff()) pb.abilities |= power.POWERF_OFF;
     if (findHardware(pb) and _button.start(pb)) pb.abilities |= power.POWERF_BUTTON;
+    _ = _button.listen(pb);
     return lib;
 }
 
@@ -102,8 +110,8 @@ const init_table = exec.InitTable{
 };
 
 /// Cold start at 28: after expansion.library, which it finds the board's
-/// power management through, and before anything that may want to hear
-/// about the button.
+/// power management through, and acpi.resource, whose notifications it
+/// asks for; before anything that may want to hear about the button.
 pub export const power_resource_tag: exec.Resident linksection(".resident") = .{
     .match_tag = &power_resource_tag,
     .flags = exec.RTF_COLDSTART | exec.RTF_AUTOINIT,
