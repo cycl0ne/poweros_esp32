@@ -19,10 +19,13 @@
 //! makes a name of them and the instructions a task may use (CpuName,
 //! CpuFeature). A task runs on whichever core is free, so CpuFeature is
 //! what every core has, folded when it is first asked after a core has
-//! started and kept in the base. The one thing it
-//! changes is on request: SetMemoryType, a range of memory made uncached,
-//! write-combining or cached in the kernel's map, for a driver of a device
-//! that keeps memory of its own.
+//! started and kept in the base. What it changes, it changes on request:
+//! SetMemoryType, a range of memory made uncached, write-combining or
+//! cached in the kernel's map, for a driver of a device that keeps memory
+//! of its own; and SetIdleStates, the states a core rests in while it has
+//! nothing to run, which acpi.resource hands over from the firmware's
+//! tables and the chip's idle task chooses from (GetIdleStates says how
+//! each was used).
 //!
 //! GetPlatformInfo takes the size of the caller's structure and answers
 //! with how many bytes it wrote. A program on the flash disk outlives the
@@ -49,8 +52,8 @@ const identify = @import("identify.zig");
 
 pub const RESOURCE_NAME = types.PLATFORMNAME;
 const RESOURCE_VERSION = 1;
-const RESOURCE_REVISION = 5;
-const BUILD_DATE = "14.11.2026";
+const RESOURCE_REVISION = 6;
+const BUILD_DATE = "29.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ RESOURCE_VERSION, RESOURCE_REVISION }) ++
@@ -226,6 +229,7 @@ const x64 = struct {
     const mmu = @import("../../../arch/x64uefi/mmu.zig");
     const rendezvous = @import("../../../arch/x64uefi/rendezvous.zig");
     const core = @import("../../../arch/x64uefi/cpu.zig");
+    const rest = @import("../../../arch/x64uefi/rest.zig");
 };
 
 /// A range of memory made uncached, write-combining or cached to the
@@ -532,6 +536,148 @@ fn lvoGetCoreInfo(pb: *PlatformBase, core: u32, info: *CoreInfo, size: u32) call
     return GetCoreInfo(pb, core, info, size);
 }
 
+/// A core's idle states handed to the chip: what its idle task chooses
+/// from when the core has nothing to run.
+///
+/// SYNOPSIS:
+/// ```zig
+/// fn SetIdleStates(pb: *PlatformBase, core: u32,
+///     states: [*]const IdleState, count: u32) bool
+/// ```
+///
+/// SINCE: 1.6. LVO -36.
+///
+/// INPUTS:
+/// - `core` - 0 to one less than exec's CoreCount.
+/// - `states` - `count` states, the lightest first, as the machine's
+///   firmware describes them: how each is entered (IDLE_HALT, IDLE_MWAIT
+///   with its hint, IDLE_PORT with its port), its depth as the firmware
+///   numbers it, its latency and its power. `time_us` and `entered` are
+///   not read.
+/// - `count` - how many.
+///
+/// RESULT:
+/// True where the core keeps at least one of them; false, and the core's
+/// states as they were, where it keeps none, `core` is not one the system
+/// runs on, or the chip takes no such states, which every chip but x86-64
+/// is.
+///
+/// BEHAVIOR:
+/// The core keeps the states it can enter, in the order of their
+/// latencies, `IDLE_STATES_MAX` at most. A wait with a hint wants the
+/// core's `mwait`, sub-states of the state the hint names, and interrupts
+/// that end the wait while they are masked; a state of the first depth is
+/// the halt where those are missing. A state deeper than the first wants
+/// the core's timer and its counter to run on in it, and one of the third
+/// depth a core whose caches stay coherent in it. A list whose lightest
+/// state is deeper than the first depth gets the halt in front of it.
+///
+/// From then on each sleep of the core's idle task takes the deepest state
+/// the core is expected to stay in for twice its latency or more: the
+/// shorter of the time to the core's next tick or alarm and the average of
+/// its recent sleeps. The core's counts of each state start again from 0.
+/// Until it is handed any, a core halts.
+///
+/// CONTEXT:
+/// - Waits: no; the other cores are held for a few microseconds.
+/// - Interrupts: no - this core's are masked meanwhile.
+/// - Locks: none.
+/// - Process: a Task will do.
+///
+/// OWNERSHIP:
+/// `states` is the caller's and is copied.
+///
+/// NOTES:
+/// acpi.resource hands each core the states of its processor's `_CST`
+/// once the machine is started (StartAcpi). A program that hands a core
+/// fewer of the states it has (GetIdleStates) limits how deep it rests,
+/// which is how a state's worth is measured.
+///
+/// BUGS:
+/// The tick wakes every core 100 times a second, so no sleep lasts longer
+/// than a tick.
+///
+/// SEE ALSO:
+/// `GetIdleStates`, `GetCoreInfo`
+///
+/// EXAMPLES:
+/// ```zig
+/// const lightest = [_]platform.IdleState{.{ .entry = platform.IDLE_HALT, .depth = 1 }};
+/// _ = pb.SetIdleStates(core, &lightest, lightest.len); // the halt alone
+/// ```
+pub fn SetIdleStates(_: *PlatformBase, core: u32, states: [*]const types.IdleState, count: u32) bool {
+    if (comptime sdk.hardware.chip != .x64uefi) return false;
+    return x64.rest.set(core, states[0..count]);
+}
+
+fn lvoSetIdleStates(pb: *PlatformBase, core: u32, states: [*]const types.IdleState, count: u32) callconv(.c) bool {
+    return SetIdleStates(pb, core, states, count);
+}
+
+/// A core's idle states, with how often and how long the core rested in
+/// each.
+///
+/// SYNOPSIS:
+/// ```zig
+/// fn GetIdleStates(pb: *PlatformBase, core: u32, states: [*]IdleState,
+///     count: u32) u32
+/// ```
+///
+/// SINCE: 1.6. LVO -40.
+///
+/// INPUTS:
+/// - `core` - 0 to one less than exec's CoreCount.
+/// - `states` - room for `count` states.
+/// - `count` - how many fit; 0 to learn how many there are.
+///
+/// RESULT:
+/// How many states the core has - one, the halt, where it was handed
+/// none -, which may be more than `count`: the first `count` are written,
+/// the lightest first, each as the core keeps it, with `entered` the
+/// times it was entered and `time_us` how long the core rested in it
+/// since the states were handed over. 0 for a core the system does not
+/// run on, or a chip that keeps no such states.
+///
+/// BEHAVIOR:
+/// The counts go on while they are read, so one state's may be a sleep
+/// ahead of another's.
+///
+/// CONTEXT:
+/// - Waits: no.
+/// - Interrupts: no.
+/// - Locks: none.
+/// - Process: a Task will do.
+///
+/// OWNERSHIP:
+/// `states` is the caller's.
+///
+/// NOTES:
+/// A rest is counted from the moment the core was put to rest until the
+/// interrupt that ended it; the time a sleep's latency takes is in it.
+///
+/// BUGS:
+/// None known.
+///
+/// SEE ALSO:
+/// `SetIdleStates`, `GetCoreInfo`
+///
+/// EXAMPLES:
+/// ```zig
+/// var states: [platform.IDLE_STATES_MAX]platform.IdleState = undefined;
+/// const has = pb.GetIdleStates(0, &states, states.len);
+/// for (states[0..@min(has, states.len)]) |state| {
+///     // state.depth, state.entered, state.time_us
+/// }
+/// ```
+pub fn GetIdleStates(_: *PlatformBase, core: u32, states: [*]types.IdleState, count: u32) u32 {
+    if (comptime sdk.hardware.chip != .x64uefi) return 0;
+    return x64.rest.get(core, states[0..count]);
+}
+
+fn lvoGetIdleStates(pb: *PlatformBase, core: u32, states: [*]types.IdleState, count: u32) callconv(.c) u32 {
+    return GetIdleStates(pb, core, states, count);
+}
+
 /// exec has copied the tag's name, version and ID string into the base.
 fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(.c) ?*exec.Library {
     _ = seg_list;
@@ -552,6 +698,8 @@ const vectors = [_]*const anyopaque{
     vec(lvoCpuName),
     vec(lvoCpuFeature),
     vec(lvoGetCoreInfo),
+    vec(lvoSetIdleStates),
+    vec(lvoGetIdleStates),
 };
 
 const init_table = exec.InitTable{

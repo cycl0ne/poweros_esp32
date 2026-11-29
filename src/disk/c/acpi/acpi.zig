@@ -37,10 +37,12 @@
 //!                          field under the name the tables give it
 //!   Acpi START             the firmware's code started: its tables loaded
 //!                          into acpi.resource's names, the machine put in
-//!                          ACPI mode, each device's _STA and _INI run;
-//!                          the log says what it did (C:Log). A start that
-//!                          did not come back the last time is not tried
-//!                          again (start.zig). The startup-sequence runs it
+//!                          ACPI mode, each device's _STA and _INI run,
+//!                          each core handed the idle states of its
+//!                          processor's _CST; the log says what it did
+//!                          (C:Log). A start that did not come back the
+//!                          last time is not tried again (start.zig). The
+//!                          startup-sequence runs it
 //!   Acpi RETRY             the same, tried again after a start that did
 //!                          not come back
 //!   Acpi DEVICES           a line for each device the names describe that

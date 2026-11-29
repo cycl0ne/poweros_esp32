@@ -48,4 +48,16 @@ bool CpuFeature(u32 feature)
 /// does, and 0 with nothing written for a core the system does not run
 /// on.
 u32 GetCoreInfo(u32 core, *platform.CoreInfo info, u32 size)
+/// Core `core`'s idle states - 0 to one less than exec's CoreCount -
+/// handed to the chip: `count` of them from `states`, the lightest first,
+/// each as the machine's firmware describes it. The core's idle task
+/// chooses among those it can enter each time it has nothing to run.
+/// True where the core keeps at least one; false, and nothing changed,
+/// where it keeps none or the chip takes no such states.
+bool SetIdleStates(u32 core, [*]const platform.IdleState states, u32 count)
+/// Core `core`'s idle states into `states`, at most `count` of them, the
+/// lightest first, with how often and how long the core rested in each:
+/// how many the core has, which may be more than `count`. 0 for a core
+/// the system does not run on, or a chip that keeps no such states.
+u32 GetIdleStates(u32 core, [*]platform.IdleState states, u32 count)
 ##end

@@ -40,6 +40,7 @@ test {
     _ = @import("tests/fields.zig");
     _ = @import("tests/template.zig");
     _ = @import("tests/start.zig");
+    _ = @import("tests/idle.zig");
 }
 
 fn setUp() !*AcpiBase {

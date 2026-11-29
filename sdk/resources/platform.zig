@@ -165,5 +165,39 @@ pub const MEMTYPE_UNCACHED: u32 = 0;
 pub const MEMTYPE_GATHERED: u32 = 1;
 pub const MEMTYPE_CACHED: u32 = 2;
 
+/// A state a core rests in when it has nothing to run, as the machine's
+/// firmware describes it (SetIdleStates), and what the core made of it
+/// so far (GetIdleStates).
+pub const IdleState = extern struct {
+    /// IDLE_MWAIT: the hint the core waits with; IDLE_PORT: the port
+    /// that is read. First, where its 64-bit fields are on 8-byte places
+    /// on every chip.
+    address: u64 align(4) = 0,
+    /// How long the core rested in it, in microseconds (GetIdleStates).
+    time_us: u64 align(4) = 0,
+    /// How the core enters it: IDLE_HALT, IDLE_MWAIT or IDLE_PORT.
+    entry: u32 = IDLE_HALT,
+    /// Its depth as the firmware numbers it: 1 for the lightest, then 2
+    /// and 3.
+    depth: u32 = 1,
+    /// How long a core takes to come back from it, in microseconds.
+    latency_us: u32 = 0,
+    /// What a core draws in it, in milliwatts; 0 where it is not said.
+    power_mw: u32 = 0,
+    /// How many times the core entered it (GetIdleStates).
+    entered: u32 = 0,
+};
+
+/// How a core enters an idle state: it halts until an interrupt; it
+/// waits with a hint until an interrupt (an x86-64 core's `mwait`); it
+/// reads a port, which the machine answers by resting the core until an
+/// interrupt.
+pub const IDLE_HALT: u32 = 0;
+pub const IDLE_MWAIT: u32 = 1;
+pub const IDLE_PORT: u32 = 2;
+
+/// The most idle states a core keeps.
+pub const IDLE_STATES_MAX = 4;
+
 /// The resource's base, with its functions.
 pub const PlatformBase = @import("../interface/platform.zig").PlatformBase;

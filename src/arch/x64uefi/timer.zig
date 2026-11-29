@@ -210,13 +210,28 @@ fn measureLapicHz() u32 {
     return @intCast(@min((hz + 500) / 1000 * 1000, 0xFFFF_FFFF));
 }
 
-/// This core's comparator at the soonest of its tick and, on core 0, the
-/// alarms. Interrupts masked.
-fn program(core: u32) void {
+/// When this core's comparator fires next: the soonest of its tick and,
+/// on core 0, the alarms.
+fn soonestOf(core: u32) u64 {
     var soonest = next_tick[core];
     if (core == 0) {
         for (&systimer.alarms) |*alarm| soonest = @min(soonest, alarm.target);
     }
+    return soonest;
+}
+
+/// The counter's units from `at` until this core's comparator fires next,
+/// which is the longest an idle core can sleep: 0 where that is due
+/// already. From the core itself, its interrupts masked.
+pub fn untilComparator(core: u32, at: u64) u64 {
+    const soonest = soonestOf(core);
+    return if (soonest > at) soonest - at else 0;
+}
+
+/// This core's comparator at the soonest of its tick and, on core 0, the
+/// alarms. Interrupts masked.
+fn program(core: u32) void {
+    const soonest = soonestOf(core);
     if (deadline_mode) {
         cpu.writeMsr(lapic.MSR_TSC_DEADLINE, soonest);
         return;

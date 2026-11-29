@@ -9,9 +9,12 @@
 //! or LoadTable asks for are looked for among `tables`. Every address
 //! space is memory of its own, a byte for each address - each function's
 //! configuration space apart -, cleared until written; the accesses are
-//! counted, and one space can be made one the machine cannot reach.
+//! counted, and one space can be made one the machine cannot reach. The
+//! idle states handed to a core are kept, by its controller.
 
 const std = @import("std");
+const sdk = @import("sdk");
+const platform = sdk.resources.platform;
 const AcpiBase = @import("../acpi_base.zig").AcpiBase;
 const machine = @import("../machine/_machine.zig");
 const namespace = @import("../namespace/_namespace.zig");
@@ -58,6 +61,9 @@ pub const TestMachine = struct {
     unreachable_space: ?u8 = null,
     /// The first accesses, in order, each with the value read or written.
     trace: [64]Traced = undefined,
+    /// The idle states handed to the cores, in order.
+    handed: [8]Handed = undefined,
+    handed_count: u32 = 0,
 
     pub fn base(test_machine: *TestMachine) *AcpiBase {
         return &test_machine.acpi;
@@ -106,7 +112,25 @@ const table = Machine{
     .stall = stall,
     .findTable = findTable,
     .access = access,
+    .idleStates = idleStates,
 };
+
+/// The states a core was handed, by its controller.
+pub const Handed = struct {
+    controller: u32,
+    count: u32,
+    states: [platform.IDLE_STATES_MAX]platform.IdleState,
+};
+
+fn idleStates(ab: *AcpiBase, controller: u32, states: []const platform.IdleState) bool {
+    const test_machine = machineOf(ab);
+    if (test_machine.handed_count == test_machine.handed.len) return false;
+    var handed: Handed = .{ .controller = controller, .count = @intCast(states.len), .states = @splat(.{}) };
+    @memcpy(handed.states[0..states.len], states);
+    test_machine.handed[test_machine.handed_count] = handed;
+    test_machine.handed_count += 1;
+    return true;
+}
 
 fn access(ab: *AcpiBase, request: *const machine.Access, value: *u64) bool {
     const test_machine = machineOf(ab);

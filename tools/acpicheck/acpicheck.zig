@@ -34,9 +34,11 @@
 //! PCI's configuration space connected, each device's, processor's and
 //! thermal zone's `_STA` and `_INI` in the namespace's order (a child's
 //! only where its parent is present or functioning), `\_SB._OSC` asking
-//! for the capabilities the system has - and then evaluates every
-//! `_CRS`, `_PRT`, `_CST` and `_CPC`, each thermal zone's `_TMP`, `\_S5`
-//! and `\_PTS(5)`. Each evaluation is a line with its path (each space
+//! for the capabilities the system has, each processor's `_CST`, with
+//! the idle states its core would be handed (`idle`, the controller and
+//! each state) - and then evaluates every `_CRS`, `_PRT` and `_CPC`, each
+//! thermal zone's `_TMP`, `\_S5` and `\_PTS(5)`. Each evaluation is a
+//! line with its path (each space
 //! connected one with its number); the resource's lines follow, then
 //! what it answered, each
 //! place it touched - `mem`, `io`, `pci` segment:bus:device.function+
@@ -75,6 +77,7 @@ const mem = std.mem;
 const Io = std.Io;
 const sdk = @import("sdk");
 const hardware_acpi = sdk.hardware.acpi;
+const platform = sdk.resources.platform;
 const acpi = @import("acpi");
 const AcpiBase = acpi.AcpiBase;
 const namespace = acpi.namespace;
@@ -142,7 +145,24 @@ const machine = acpi.machine.Machine{
     .stall = stall,
     .findTable = findTable,
     .access = access,
+    .idleStates = idleStates,
 };
+
+/// The states a core would be handed, said: the controller, then each.
+fn idleStates(ab: *AcpiBase, controller: u32, states: []const platform.IdleState) bool {
+    const tool = toolOf(ab);
+    print(tool, "idle: the core of controller {d}:", .{controller}) catch return false;
+    for (states) |state| {
+        const entry = switch (state.entry) {
+            platform.IDLE_MWAIT => "wait",
+            platform.IDLE_PORT => "port",
+            else => "halt",
+        };
+        print(tool, " C{d} {s} 0x{x} {d} us {d} mW;", .{ state.depth, entry, state.address, state.latency_us, state.power_mw }) catch return false;
+    }
+    put(tool, "\n") catch return false;
+    return true;
+}
 
 fn toolOf(ab: *AcpiBase) *Tool {
     return @fieldParentPtr("acpi", ab);
@@ -498,7 +518,6 @@ fn runStart(tool: *Tool) !void {
     try put(tool, "--- what the steps after it ask\n");
     try evaluateEach(tool, "_CRS", &.{ .device, .processor, .thermal_zone, .power_resource });
     try evaluateEach(tool, "_PRT", &.{.device});
-    try evaluateEach(tool, "_CST", &.{ .device, .processor });
     try evaluateEach(tool, "_CPC", &.{ .device, .processor });
     try evaluateEach(tool, "_TMP", &.{.thermal_zone});
     if (childOf(root, "_S5_")) |node| _ = try evaluate(tool, node, &.{});

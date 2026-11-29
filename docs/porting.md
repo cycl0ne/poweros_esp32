@@ -315,9 +315,11 @@ const part = eb.FindBoardPart(null, st.PARTKIND_CRYPTO, st.CHIP_JH7110_CRYPTO) o
   description whole. acpi.resource finds the same root at cold start
   and touches nothing; `C:Acpi START`, which the startup-sequence runs,
   has it load the firmware's code and start the machine as that code
-  asks - ACPI mode, each device's `_STA` and `_INI`, `\_SB._OSC` - behind
-  a file that keeps a start that never came back from being tried
-  again. No driver reads the namespace to find its hardware: it finds
+  asks - ACPI mode, each device's `_STA` and `_INI`, `\_SB._OSC` - and
+  hand each core the idle states its processor's `_CST` describes
+  (platform.resource's SetIdleStates, which the chip's `idle` chooses
+  from), behind a file that keeps a start that never came back from
+  being tried again. No driver reads the namespace to find its hardware: it finds
   its part in the list, as on every board. The module above cannot tell
   the difference, and that is the point.
 - **A part nobody lists does not exist.** Every driver of a part answers

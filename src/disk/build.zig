@@ -274,7 +274,7 @@ const tests = [_][]const u8{
     "ribbon",      "taskbench",   "videodec",    "audiodec",     "film",
     "commodities", "filmdt",      "watchdog",    "dttime",       "names",
     "axes",        "bands",       "vchiq",       "expunge",      "dtwrite",
-    "btecho",      "btgatt",      "bthiddevice",
+    "btecho",      "btgatt",      "bthiddevice", "idle",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.
@@ -565,13 +565,14 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// update.library, C:Update and SYS:System/Update, which bring such a
 /// system up to date from a package. And the
 /// dock in SYS:WBStartup, started with the desktop, the tests of a chip's
-/// video decoder and of the VideoCore firmware's queue, DTS's module with its large tables, and the video codecs
+/// video decoder, of the VideoCore firmware's queue and of the cores' idle
+/// states, DTS's module with its large tables, and the video codecs
 /// in software: the ESP32s have neither the room for them on their flash
 /// disks nor the speed, and the 64-bit machines' disks are RAM.
 /// chip.vcodec goes with them: it drives videodec.resource, which no
 /// ESP32 has, and carries the parameter-set readers it reads a stream's
 /// colours with - 60 KB for a chip that is not there.
-const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "WBStartup/Dock", "videodec", "vchiq", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime" };
+const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime" };
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.

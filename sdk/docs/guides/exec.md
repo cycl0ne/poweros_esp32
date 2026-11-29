@@ -111,6 +111,25 @@ if (pr.GetCoreInfo(0, &info, @sizeOf(platform.CoreInfo)) != 0) {
 `platform.CoreKinds.of(pr, sys.CoreCount())` counts the cores by name,
 for a line that reads "4 ARM Cortex-A76 + 4 ARM Cortex-A55".
 
+What a core sleeps in while it has nothing to run is platform.resource's
+too. On x86-64 each core is handed the idle states its processor's
+`_CST` describes once acpi.resource has started the machine (`C:Acpi
+START`), and every sleep then takes the deepest of them the core is
+expected to stay in for twice its latency - the shorter of the time to
+its next tick and its recent sleeps; a core that was handed none halts.
+GetIdleStates says which states a core has, how often it entered each
+and how long it rested there; SetIdleStates hands it others - the first
+of them alone, say, to measure what the deeper ones are worth, which is
+what `C:test/Idle COMPARE` does:
+
+```zig
+var states: [platform.IDLE_STATES_MAX]platform.IdleState = undefined;
+const has = pr.GetIdleStates(0, &states, states.len);
+for (states[0..@min(has, states.len)]) |state| {
+    // state.depth, state.latency_us, state.entered, state.time_us
+}
+```
+
 ## Memory
 
 An ESP32 has two kinds of memory, and exec keeps each as a region with

@@ -34,6 +34,12 @@
 //! those the firmware's root lists, and the control structure (FACS),
 //! which it does not list, through the fixed description.
 //!
+//! **A core's idle states**, which the start reads from its processor's
+//! `_CST`, the resource's hands to platform.resource (SetIdleStates) for
+//! the core whose controller platform.resource names as the processor's
+//! (GetCoreInfo); the tool's says what each controller's core would be
+//! handed.
+//!
 //! `Stack` is the interpreter's growable array, in the same memory: what
 //! an evaluation keeps of the methods it is in and the terms it is
 //! working out, which is as deep as the firmware's bytecode goes and is
@@ -47,6 +53,8 @@ const sdk = @import("sdk");
 const exec = sdk.exec;
 const hardware_acpi = sdk.hardware.acpi;
 const ExecBase = sdk.interface.exec.ExecBase;
+const platform = sdk.resources.platform;
+const PlatformBase = sdk.interface.platform.PlatformBase;
 const AcpiBase = @import("../acpi_base.zig").AcpiBase;
 
 pub const Machine = struct {
@@ -79,6 +87,10 @@ pub const Machine = struct {
     /// `value`, the first the lowest, or written from it. False where the
     /// machine cannot reach the space or the address.
     access: *const fn (ab: *AcpiBase, request: *const Access, value: *u64) bool,
+    /// The idle states a processor's `_CST` describes handed to the core
+    /// whose own interrupt controller is `controller`: false where no core
+    /// answers to it, or it keeps none of them.
+    idleStates: *const fn (ab: *AcpiBase, controller: u32, states: []const platform.IdleState) bool,
 };
 
 /// One access to an address space, as a field's unit is read or written.
@@ -116,6 +128,7 @@ pub const rom = Machine{
     .stall = romStall,
     .findTable = romFindTable,
     .access = romAccess,
+    .idleStates = romIdleStates,
 };
 
 const on_x64 = sdk.hardware.chip == .x64uefi;
@@ -192,6 +205,22 @@ fn portAccess(port: u16, width: u8, write: bool, value: *u64) bool {
             else => return false,
         }
         return true;
+    }
+    return false;
+}
+
+/// The core whose controller is `controller`, by what platform.resource
+/// says of each core, handed `states` there.
+fn romIdleStates(ab: *AcpiBase, controller: u32, states: []const platform.IdleState) bool {
+    const sys = ab.sys_base;
+    const found = sys.OpenResource(platform.PLATFORMNAME) orelse return false;
+    const pb: *PlatformBase = @ptrCast(found);
+    const cores = sys.CoreCount();
+    var core: u32 = 0;
+    while (core < cores) : (core += 1) {
+        var info: platform.CoreInfo = .{};
+        if (pb.GetCoreInfo(core, &info, @sizeOf(platform.CoreInfo)) == 0 or info.id != controller) continue;
+        return pb.SetIdleStates(core, states.ptr, @intCast(states.len));
     }
     return false;
 }

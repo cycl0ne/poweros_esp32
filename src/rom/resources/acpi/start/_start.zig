@@ -32,7 +32,9 @@
 //!   inside it where it is present or works. One whose `_STA` fails, or
 //!   answers no integer, counts as working but not present;
 //! - `\_SB._OSC`: the capabilities of the platform the system has
-//!   (`PLATFORM_SUPPORT`) asked for, and what the firmware granted said.
+//!   (`PLATFORM_SUPPORT`) asked for, and what the firmware granted said;
+//! - each processor's `_CST`, its idle states handed to its core
+//!   (idle.zig).
 //!
 //! An evaluation that ends with an error is said by the interpreter and
 //! counted, and the start goes on with the next. Each method is said in
@@ -55,6 +57,7 @@ const interpreter = @import("../interpreter/_interpreter.zig");
 const Item = interpreter.Item;
 const Error = interpreter.Error;
 const region = @import("../region/_region.zig");
+const idle = @import("idle.zig");
 
 /// Told of each name the start evaluates: before, with the arguments its
 /// method is given, and after, with what it answered or the error it
@@ -162,6 +165,7 @@ pub fn run(ab: *AcpiBase, watch: ?*const Watch) u32 {
     }
     startDevices(ab, watch, root, system_bus, &counts);
     if (system_bus) |bus| askPlatform(ab, watch, bus, &counts);
+    idle.handOver(ab, watch, root, &counts);
     machine.log(ab, exec.LOG_INFO, "started: %u _STA asked, %u devices not there; %u _INI run; %u evaluations ended with an error\n", .{
         counts.statuses, counts.absent, counts.inits, counts.failed,
     });
@@ -344,7 +348,7 @@ fn runOnce(ab: *AcpiBase, watch: ?*const Watch, method: *Node, args: []const Ite
 
 /// `node` evaluated for the start: watched where it is watched, said at
 /// the debug level first otherwise, where it is a method.
-fn evaluate(ab: *AcpiBase, watch: ?*const Watch, node: *Node, args: []const Item) Error!Item {
+pub fn evaluate(ab: *AcpiBase, watch: ?*const Watch, node: *Node, args: []const Item) Error!Item {
     if (watch) |seen| {
         seen.before(ab, node, args);
         const answer = interpreter.evaluate(ab, node, args);

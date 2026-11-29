@@ -348,6 +348,7 @@ pub const TIMER = ext(0x33);
 pub const REGION = ext(0x80);
 pub const FIELD = ext(0x81);
 pub const DEVICE = ext(0x82);
+pub const PROCESSOR = ext(0x83);
 pub const THERMAL_ZONE = ext(0x85);
 pub const INDEX_FIELD = ext(0x86);
 pub const BANK_FIELD = ext(0x87);

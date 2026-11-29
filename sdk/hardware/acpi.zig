@@ -833,6 +833,34 @@ const MADT_LOCAL_WIDE: u8 = 9;
 const CORE_ENABLED: u32 = 1 << 0;
 const CORE_CAPABLE: u32 = 1 << 1;
 
+/// The controller id of the core the firmware's namespace knows as
+/// processor `uid` - a Processor term's number, or a processor device's
+/// `_UID` where `device` - by the interrupt table (MADT) at `table`: the
+/// entry for a core's own controller that names that processor, where the
+/// core can be used or brought online. A controller of the wide kind
+/// (x2APIC) names a processor declared as a device only. Null where no
+/// entry names it.
+pub fn madtController(table: usize, uid: u32, device: bool) ?u32 {
+    var at = table + MADT_ENTRIES;
+    const end = table + longAt(table + 4);
+    while (at + 2 <= end) {
+        const kind = byteAt(at);
+        const size = byteAt(at + 1);
+        if (size < 2 or at + size > end) break;
+        switch (kind) {
+            MADT_LOCAL => if (size >= 8 and longAt(at + 4) & (CORE_ENABLED | CORE_CAPABLE) != 0 and byteAt(at + 2) == uid) {
+                return byteAt(at + 3);
+            },
+            MADT_LOCAL_WIDE => if (device and size >= 16 and longAt(at + 8) & (CORE_ENABLED | CORE_CAPABLE) != 0 and longAt(at + 12) == uid) {
+                return longAt(at + 4);
+            },
+            else => {},
+        }
+        at += size;
+    }
+    return null;
+}
+
 fn takeInterrupts(facts: *Facts, table: usize, length: u32) void {
     facts.lapic_base = longAt(table + MADT_LAPIC);
     facts.madt = table;

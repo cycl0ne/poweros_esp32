@@ -574,9 +574,12 @@ in the order the firmware is written for: the machine in ACPI mode,
 configuration space connected - the `_REG`s of the regions of PCI's
 configuration space run -, each device's, processor's and thermal
 zone's `_STA` and, where that says it is present, its `_INI`, in the
-namespace's order, and `\_SB._OSC` asked for the platform's
-capabilities the system has. The log says what the start did and
-what `\_SB._OSC` granted.
+namespace's order, `\_SB._OSC` asked for the platform's capabilities
+the system has, and last each processor's `_CST` read and the idle
+states it describes handed to the processor's core (platform.resource's
+SetIdleStates), which rests in them from then on. The log says what
+the start did, what `\_SB._OSC` granted and how many cores were handed
+idle states.
 
 A method that ends with an error is said in the log, and the start
 goes on with the next. A machine that would not enter ACPI mode has
@@ -615,7 +618,7 @@ controller's requests - waits for nobody.
 
 **SEE ALSO**
 
-`EvaluateAcpi`, `NextAcpiDevice`
+`EvaluateAcpi`, `NextAcpiDevice`, platform.resource's `GetIdleStates`
 
 **EXAMPLES**
 

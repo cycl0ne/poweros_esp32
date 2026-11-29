@@ -24,6 +24,8 @@ pub const LVO = struct {
     pub const CpuName = libraries.lvo(5);
     pub const CpuFeature = libraries.lvo(6);
     pub const GetCoreInfo = libraries.lvo(7);
+    pub const SetIdleStates = libraries.lvo(8);
+    pub const GetIdleStates = libraries.lvo(9);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -37,6 +39,8 @@ pub const Fn = struct {
     pub const CpuName = *const fn (*PlatformBase) callconv(.c) [*:0]const u8;
     pub const CpuFeature = *const fn (*PlatformBase, u32) callconv(.c) bool;
     pub const GetCoreInfo = *const fn (*PlatformBase, u32, *platform.CoreInfo, u32) callconv(.c) u32;
+    pub const SetIdleStates = *const fn (*PlatformBase, u32, [*]const platform.IdleState, u32) callconv(.c) bool;
+    pub const GetIdleStates = *const fn (*PlatformBase, u32, [*]platform.IdleState, u32) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -108,5 +112,23 @@ pub const PlatformBase = opaque {
     /// on.
     pub fn GetCoreInfo(self: *PlatformBase, core: u32, info: *platform.CoreInfo, size: u32) u32 {
         return libraries.call(self, LVO.GetCoreInfo, Fn.GetCoreInfo, .{ core, info, size });
+    }
+
+    /// Core `core`'s idle states - 0 to one less than exec's CoreCount -
+    /// handed to the chip: `count` of them from `states`, the lightest first,
+    /// each as the machine's firmware describes it. The core's idle task
+    /// chooses among those it can enter each time it has nothing to run.
+    /// True where the core keeps at least one; false, and nothing changed,
+    /// where it keeps none or the chip takes no such states.
+    pub fn SetIdleStates(self: *PlatformBase, core: u32, states: [*]const platform.IdleState, count: u32) bool {
+        return libraries.call(self, LVO.SetIdleStates, Fn.SetIdleStates, .{ core, states, count });
+    }
+
+    /// Core `core`'s idle states into `states`, at most `count` of them, the
+    /// lightest first, with how often and how long the core rested in each:
+    /// how many the core has, which may be more than `count`. 0 for a core
+    /// the system does not run on, or a chip that keeps no such states.
+    pub fn GetIdleStates(self: *PlatformBase, core: u32, states: [*]platform.IdleState, count: u32) u32 {
+        return libraries.call(self, LVO.GetIdleStates, Fn.GetIdleStates, .{ core, states, count });
     }
 };
