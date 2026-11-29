@@ -8368,4 +8368,40 @@ pub const LIBRARY_VERSION = 1;
 /// (shaderStorageImageExtendedFormats, v3dv_device.c:363), V3D-only; and
 /// R8G8B8A8_SNORM, Rgba8Snorm's format, which has no image features at
 /// all though Vulkan asks for STORAGE_IMAGE of it, facet-wide.
-pub const LIBRARY_REVISION = 247;
+///
+/// 248: **Storage images of StorageImageExtendedFormats on the V3D
+/// (docs/facet-vulkan10.md item 57).** The V3D's profile takes that
+/// capability, and twelve of its formats: those whose texels the TMU
+/// keeps as they lie on this device, R8 (`tiling.Texels.r8`),
+/// R11fG11fB10f (`rg11b10f`), and the whole numbers of one channel and
+/// two, of 8, 16 and 32 bits (R8ui to Rg32i; `can.whole_textures`).
+/// v3dv keeps them as R8, R11F_G11F_B10F and R8I to RG32UI
+/// (v3dvx_formats.c:155-156, :161-162, :165-166, :169, :172-173,
+/// :178-179, :201). A read is 1.247's: words of halves, or 32-bit words for the
+/// Rg32s. A write packs as v3d71_nir_lower_image_store packs, the
+/// vector trimmed to the format's channels (:364-365):
+/// - **R8**: pack_8bit of one channel of 0 to 1, a VFPACK of the channel
+///   twice, VFTOUNORM8, and V8PACK of the pair twice (:153-195).
+/// - **The whole numbers**: pack_xbit (:241-274). R8ui's, R16ui's and
+///   R16i's channel goes as it is, and R8i's masked to its byte
+///   (pack_bits, :69-98; pack_16bit, :197-239). Rg8ui and Rg8i take a
+///   VPACK and V8PACK, Rg16ui a shift and an OR, Rg16i a VPACK, and the
+///   Rg32s their two words.
+/// - **R11fG11fB10f**: pack_11f11f10f (:110-119). The first two are a
+///   VFPACK, the third with any half another, and the pair a V11FPACK.
+///   The half Mesa leaves undefined is the third again here.
+///
+/// V11FPACK is a new step (`Integer.pack_11f11f10f`):
+/// pack_32_to_r11g11b10_v3d (nir_opcodes.py:1792-1799; nir_to_vir.c:
+/// 1817-1819). It folds as nir_constant_expressions folds it, through
+/// f32_to_uf11 and f32_to_uf10 (nir_constant_expressions.py:321-337;
+/// format_r11g11b10f.h:55-128, :164-237, `smallFloatOf`). V3D-only, but
+/// the SDK's spirv.ImageFormat values and Capability, which are
+/// facet-wide.
+///
+/// Still left out: the other eleven of the capability's formats, whose
+/// texels the V3D keeps unpacked to 8 bits a channel or not at all: R16,
+/// Rg16, Rgba16, Rg8, the five snorms, R16f, Rg16f, Rg32f, Rgb10A2 and
+/// Rgb10a2ui. shaderStorageImageExtendedFormats asks for them all, and
+/// stays false (v3dv_device.c:363). V3D-only.
+pub const LIBRARY_REVISION = 248;

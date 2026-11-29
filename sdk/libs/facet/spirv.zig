@@ -229,7 +229,7 @@ pub const Op = enum(u16) {
     _,
 };
 
-pub const Capability = enum(u32) { shader = 1, geometry = 2, tessellation = 3, float16 = 9, float64 = 10, int64 = 11, int16 = 22, image_cube_array = 34, int8 = 39, input_attachment = 40, sampled_cube_array = 45, image_query = 50, derivative_control = 51, variable_pointers = 4442, _ };
+pub const Capability = enum(u32) { shader = 1, geometry = 2, tessellation = 3, float16 = 9, float64 = 10, int64 = 11, int16 = 22, image_cube_array = 34, int8 = 39, input_attachment = 40, sampled_cube_array = 45, storage_image_extended_formats = 49, image_query = 50, derivative_control = 51, variable_pointers = 4442, _ };
 pub const AddressingModel = enum(u32) { logical = 0, _ };
 pub const MemoryModel = enum(u32) { simple = 0, glsl450 = 1, _ };
 pub const ExecutionModel = enum(u32) { vertex = 0, tessellation_control = 1, tessellation_evaluation = 2, geometry = 3, fragment = 4, gl_compute = 5, _ };
@@ -337,21 +337,35 @@ pub const Dim = enum(u32) { dim_1d = 0, dim_2d = 1, dim_3d = 2, cube = 3, subpas
 /// none of StorageImageExtendedFormats' (SPIR-V's Image Format table).
 /// Since facet 1.247 the eight of whole numbers of no capability but
 /// Shader as well: Rgba32i, Rgba16i, Rgba8i and R32i, and their unsigned
-/// four.
+/// four. Since facet 1.248 twelve of StorageImageExtendedFormats: R8,
+/// R11fG11fB10f, and the whole numbers of one channel and two, of 8, 16
+/// and 32 bits, but R32i and R32ui, which need no capability.
 pub const ImageFormat = enum(u32) {
     unknown = 0,
     rgba32f = 1,
     rgba16f = 2,
     r32f = 3,
     rgba8 = 4,
+    r11fg11fb10f = 8,
+    r8 = 15,
     rgba32i = 21,
     rgba16i = 22,
     rgba8i = 23,
     r32i = 24,
+    rg32i = 25,
+    rg16i = 26,
+    rg8i = 27,
+    r16i = 28,
+    r8i = 29,
     rgba32ui = 30,
     rgba16ui = 31,
     rgba8ui = 32,
     r32ui = 33,
+    rg32ui = 35,
+    rg16ui = 36,
+    rg8ui = 37,
+    r16ui = 38,
+    r8ui = 39,
     _,
 };
 pub const FunctionControl = enum(u32) { none = 0, _ };
