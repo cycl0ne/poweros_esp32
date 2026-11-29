@@ -230,12 +230,15 @@ pub fn vulkanOf(can: *const _instance.Capabilities) facet.PhysicalDeviceFeatures
         // The SPIR-V profile is what a module may hold (sdk/libs/facet/
         // spirv.zig's facet_profile, and driver/v3d/compile.zig's profile
         // for the V3D), and none of these is in it: no gather, no storage
-        // image of any kind, no array of descriptors indexed by anything
-        // the shader works out, no clip or cull distance, no 64- or 16-bit
-        // arithmetic. docs/facet-vulkan10.md item 59 is the profile's own
-        // growth.
+        // image of four samples or of no format, no array of descriptors
+        // indexed by anything the shader works out, no clip or cull
+        // distance, no 64- or 16-bit arithmetic. docs/facet-vulkan10.md
+        // item 59 is the profile's own growth.
         .shader_image_gather_extended = no,
-        .shader_storage_image_extended_formats = no,
+        // But every format of StorageImageExtendedFormats on the V3D since
+        // 1.254, the last two the 2-10-10-10 words
+        // (`can.storage_extended_formats`; v3dv_device.c:363).
+        .shader_storage_image_extended_formats = of(can.storage_extended_formats),
         .shader_storage_image_multisample = no,
         .shader_storage_image_read_without_format = no,
         .shader_storage_image_write_without_format = no,

@@ -578,6 +578,12 @@ pub const StorageFormat = enum(u6) {
     rgba16snorm,
     rg16snorm,
     r16snorm,
+    /// The 2-10-10-10 word, three channels of 10 bits and an alpha of 2,
+    /// of 0 to 1 and of whole numbers, which the device keeps as it lies
+    /// since 1.254 (`tiling.Texels.rgb10a2`, `rgb10a2ui`): the last two of
+    /// StorageImageExtendedFormats.
+    rgb10a2,
+    rgb10a2ui,
 
     /// The format a storage image's OpTypeImage names, or null for one
     /// none of these is.
@@ -620,6 +626,8 @@ pub const StorageFormat = enum(u6) {
             .rgba16snorm => .rgba16snorm,
             .rg16snorm => .rg16snorm,
             .r16snorm => .r16snorm,
+            .rgb10a2 => .rgb10a2,
+            .rgb10a2ui => .rgb10a2ui,
             else => null,
         };
     }
@@ -630,8 +638,8 @@ pub const StorageFormat = enum(u6) {
     pub fn whole(format: StorageFormat) Whole {
         return switch (format) {
             .rgba8, .rgba16f, .rgba32f, .r32f, .r8, .r11g11b10f, .rgba16, .rg16, .rg8, .r16, .r16f, .rg16f, .rg32f => .none,
-            .rgba8snorm, .rg8snorm, .r8snorm, .rgba16snorm, .rg16snorm, .r16snorm => .none,
-            .rgba8ui, .rgba16ui, .rgba32ui, .r32ui, .r8ui, .rg8ui, .r16ui, .rg16ui, .rg32ui => .unsigned,
+            .rgba8snorm, .rg8snorm, .r8snorm, .rgba16snorm, .rg16snorm, .r16snorm, .rgb10a2 => .none,
+            .rgba8ui, .rgba16ui, .rgba32ui, .r32ui, .r8ui, .rg8ui, .r16ui, .rg16ui, .rg32ui, .rgb10a2ui => .unsigned,
             .rgba8i, .rgba16i, .rgba32i, .r32i, .r8i, .rg8i, .r16i, .rg16i, .rg32i => .signed,
         };
     }
@@ -645,7 +653,9 @@ pub const StorageFormat = enum(u6) {
     /// floats since 1.252, and the 16 signed normalized bits of an
     /// Rgba16Snorm, an Rg16Snorm and an R16Snorm since 1.253. The others'
     /// come back as two words of four halves, and an RGBA16F one's, an
-    /// RG16F one's and an R16F one's are their own.
+    /// RG16F one's and an R16F one's are their own; the 10 bits of an
+    /// Rgb10A2 and an Rgb10a2ui are neither more than 16 nor 16 (since
+    /// 1.254).
     pub fn wide(format: StorageFormat) bool {
         return switch (format) {
             .rgba32f, .r32f, .rgba32ui, .rgba32i, .r32ui, .r32i, .rg32ui, .rg32i, .rgba16, .rg16, .r16, .rg32f => true,
@@ -852,10 +862,11 @@ pub const profile: spirv.Profile = .{
     // :164). Since 1.253 the signed channels: Rgba8Snorm, of no
     // capability but Shader, and the five snorms of
     // StorageImageExtendedFormats (:132, :154, :171, :138, :159, :176).
-    // The rest of that capability's, the 10/10/10/2 words, are kept
-    // unpacked to 8 bits a channel, and shaderStorageImageExtendedFormats,
-    // which asks for all of them, stays false.
-    .storage_formats = &.{ .rgba8, .rgba16f, .rgba32f, .r32f, .rgba8ui, .rgba8i, .rgba16ui, .rgba16i, .rgba32ui, .rgba32i, .r32ui, .r32i, .r8, .r11fg11fb10f, .r8ui, .r8i, .rg8ui, .rg8i, .r16ui, .r16i, .rg16ui, .rg16i, .rg32ui, .rg32i, .rgba16, .rg16, .rg8, .r16, .rg32f, .rg16f, .r16f, .rgba8snorm, .rg8snorm, .r8snorm, .rgba16snorm, .rg16snorm, .r16snorm },
+    // Since 1.254 the rest of that capability's, the 2-10-10-10 words,
+    // Rgb10A2 and Rgb10a2ui (:196-197), which it keeps as they lie as
+    // well, so that shaderStorageImageExtendedFormats is true: every
+    // format of the capability is here.
+    .storage_formats = &.{ .rgba8, .rgba16f, .rgba32f, .r32f, .rgba8ui, .rgba8i, .rgba16ui, .rgba16i, .rgba32ui, .rgba32i, .r32ui, .r32i, .r8, .r11fg11fb10f, .r8ui, .r8i, .rg8ui, .rg8i, .r16ui, .r16i, .rg16ui, .rg16i, .rg32ui, .rg32i, .rgba16, .rg16, .rg8, .r16, .rg32f, .rg16f, .r16f, .rgba8snorm, .rg8snorm, .r8snorm, .rgba16snorm, .rg16snorm, .r16snorm, .rgb10a2, .rgb10a2ui },
     // A bias, a level and a constant texel offset, TMUB's and P2's
     // (handle_tex_src, v3d_tex.c:129-170; since 1.180); and a gradient,
     // which nir_lower_tex's lower_txd makes a level (vir.c:802; since
@@ -1254,11 +1265,32 @@ pub const Integer = enum(u32) {
     /// channel of 16 signed normalized bits with
     /// (v3d_nir_lower_image_load_store.c:197-239; since 1.253).
     snorm_16,
+    /// Each half of a word, a half-float, made 10 bits of 0 to 1023 in the
+    /// low bits of its half: pack_2x16_to_unorm_2x10_v3d
+    /// (nir_opcodes.py:1838-1839), the V3D's VFTOUNORM10LO
+    /// (nir_to_vir.c:1837-1839), which pack_r10g10b10a2_unorm converts red
+    /// and green with (v3d_nir_lower_image_load_store.c:132-144; since
+    /// 1.254). Each is held to 0 to 1 and made the nearest even of 1023
+    /// times it, a NaN 0, as VFTOUNORM8 makes a byte (`unormOfHalf`); Mesa
+    /// folds it otherwise (`unorm10sOfHalves`).
+    pack_unorm_10,
+    /// The same of blue and the alpha: the low half 10 bits of 0 to 1023
+    /// and the high one 2 bits of 0 to 3, pack_2x16_to_unorm_10_2_v3d
+    /// (nir_opcodes.py:1841-1843), the V3D's VFTOUNORM10HI
+    /// (nir_to_vir.c:1841-1843; since 1.254).
+    pack_unorm_10_2,
+    /// The low 10 bits of each half of `a`, then of the low half of `b`,
+    /// and the low 2 bits of `b`'s high half, the four channels of a
+    /// 2-10-10-10 word, red lowest: pack_uint_32_to_r10g10b10a2_v3d
+    /// (nir_opcodes.py:1808-1815), the V3D's V10PACK (nir_to_vir.c:
+    /// 1821-1823), which pack_r10g10b10a2_uint and _unorm make the word
+    /// with (v3d_nir_lower_image_load_store.c:121-144; since 1.254).
+    pack_10_10_10_2,
 
     /// Whether it reads one value, not two.
     pub fn unary(op: Integer) bool {
         return switch (op) {
-            .ineg, .iabs, .inot, .f2i32, .f2u32, .i2f32, .u2f32, .b2f32, .b2i32, .uclz, .half_float, .pack_unorm_8, .unorm_16, .pack_snorm_8, .snorm_16 => true,
+            .ineg, .iabs, .inot, .f2i32, .f2u32, .i2f32, .u2f32, .b2f32, .b2i32, .uclz, .half_float, .pack_unorm_8, .unorm_16, .pack_snorm_8, .snorm_16, .pack_unorm_10, .pack_unorm_10_2 => true,
             else => false,
         };
     }
@@ -11371,6 +11403,9 @@ fn foldedInteger(work: *Work, op: Integer, a: u16, b: ?u16) Error!?u16 {
             .unorm_16 => unorm16Of(f),
             .pack_snorm_8 => snormsOfHalves(x),
             .snorm_16 => snorm16Of(f),
+            .pack_unorm_10 => unorm10sOfHalves(x, 1023),
+            .pack_unorm_10_2 => unorm10sOfHalves(x, 3),
+            .pack_10_10_10_2 => wordOf1010102(x, y),
         };
         work.pool[out + k] = @bitCast(word);
     }
@@ -11445,6 +11480,40 @@ fn snorm16Of(f: f32) u32 {
     if (std.math.isNan(f)) return 0;
     const value: i32 = @intFromFloat(roundEven(@min(@max(f, -1.0), 1.0) * 32767.0));
     return @as(u32, @bitCast(value)) & 0xffff;
+}
+
+/// The half in `word`'s low 16 bits as a whole number of 0 to `most`: 0
+/// below 0, `most` above 1, and else the nearest even of `most` times it,
+/// a NaN 0 as neither bound takes it, as `unormOfHalf` makes a byte of 255
+/// (since 1.254).
+fn unormOfHalfTo(word: u32, most: u32) u32 {
+    const f = floatOfHalf(word);
+    if (f < 0) return 0;
+    if (f > 1) return most;
+    if (std.math.isNan(f)) return 0;
+    return @intFromFloat(roundEven(f * @as(f32, @floatFromInt(most))));
+}
+
+/// VFTOUNORM10LO's word of `word`'s two halves, each of 0 to 1023 in the
+/// low bits of its own half, and VFTOUNORM10HI's, the high half of 0 to 3
+/// where `high_most` is 3 (since 1.254). Mesa folds both
+/// pack_2x16_to_unorm_2x10_v3d and pack_2x16_to_unorm_10_2_v3d as the
+/// halves of `word` held to 0 to 1 and multiplied as halves by the halves
+/// 0x03ff and 0x0003 (nir_constant_expressions.py:400-413), which are no
+/// 1023 and no 3 but denormals of 6.1e-5 and 1.8e-7: the halves that
+/// makes are no 10 bits a channel V10PACK can take. The whole numbers
+/// are what the instruction is for, as v3d71_nir_lower_image_store packs
+/// an Rgb10A2 with them (v3d_nir_lower_image_load_store.c:132-144), and
+/// what is folded here, nearest even as VFTOUNORM8's are.
+fn unorm10sOfHalves(word: u32, high_most: u32) u32 {
+    return unormOfHalfTo(word, 1023) | unormOfHalfTo(word >> 16, high_most) << 16;
+}
+
+/// pack_uint_32_to_r10g10b10a2_v3d's word (nir_opcodes.py:1808-1815): the
+/// low 10 bits of each half of `low` and of `high`'s low half, and the low
+/// 2 of `high`'s high half, red lowest (since 1.254).
+fn wordOf1010102(low: u32, high: u32) u32 {
+    return (low & 0x3ff) | (low >> 16 & 0x3ff) << 10 | (high & 0x3ff) << 20 | (high >> 16 & 0x3) << 30;
 }
 
 /// pack_4x16_to_4x8_v3d's word (nir_opcodes.py:1817-1824): the low byte of
@@ -12183,6 +12252,11 @@ fn readStorage(work: *Work, operands: []const u32) Error!void {
 /// an R16f's half and an Rg16f's two as an Rgba16f's, the pair one
 /// VFPACK and the one a VFPACK with 0 (:382-386), and an Rg32f's two
 /// floats as they are (:375-379).
+///
+/// Since 1.253 the signed channels, as the unsigned ones are packed but
+/// TO_SNORM, and since 1.254 the 2-10-10-10 words, Rgb10A2's and
+/// Rgb10a2ui's (:121-144, :371-374).
+///
 /// A compute program's
 /// or a fragment program's, as `readStorage`; a fragment program's is
 /// written where the pixel is covered alone, the TMU's per-pixel mask
@@ -12289,6 +12363,19 @@ fn writeStorage(work: *Work, operands: []const u32) Error!void {
             for (&snorms, channels) |*snorm, channel| snorm.* = try integerOf(work, .snorm_16, channel, null);
             break :words try vectorOf(work, &.{ try integerOf(work, .pack_2x16, snorms[0], snorms[1]), try integerOf(work, .pack_2x16, snorms[2], snorms[3]) });
         },
+        // The 2-10-10-10 word of 0 to 1 as pack_r10g10b10a2_unorm makes
+        // it: red and green a VFPACK made 10 bits each by VFTOUNORM10LO,
+        // blue and the alpha a VFPACK made 10 bits and 2 by VFTOUNORM10HI,
+        // and the two V10PACK (v3d_nir_lower_image_load_store.c:132-144,
+        // :373-374); and the one of whole numbers as
+        // pack_r10g10b10a2_uint makes it, each pair a VPACK and the two
+        // V10PACK (:121-130, :371-372; since 1.254).
+        .rgb10a2 => words: {
+            const low = try integerOf(work, .pack_unorm_10, try integerOf(work, .pack_half, channels[0], channels[1]), null);
+            const high = try integerOf(work, .pack_unorm_10_2, try integerOf(work, .pack_half, channels[2], channels[3]), null);
+            break :words try integerOf(work, .pack_10_10_10_2, low, high);
+        },
+        .rgb10a2ui => try integerOf(work, .pack_10_10_10_2, try integerOf(work, .pack_2x16, channels[0], channels[1]), try integerOf(work, .pack_2x16, channels[2], channels[3])),
     };
     _ = try put(work, .{ .tag = .image_store, .kind = .f32x1, .a = coordinate, .b = words, .at = which });
     work.images_written = true;
@@ -15110,15 +15197,19 @@ test "a constant texel stored to a storage image of StorageImageExtendedFormats 
     }, code.stream());
 }
 
-test "a storage image of StorageImageExtendedFormats the V3D does not keep as it lies is refused, and one of a Sampled Type of the other kind (since 1.248)" {
-    // glslc's R8 made an Rgb10A2 (11) and an Rgb10a2ui (34): no texture
-    // of them is kept on this device (`storage_formats`). Until 1.251 an
-    // R16 (14) and an Rg8 (13) were refused as well, until 1.252 an Rg16f
-    // (7) and an R16f (9), and until 1.253 the five snorms, Rgba16Snorm
-    // (16) to R8Snorm (20), and are taken since, as are an Rg32f (6) and
-    // an Rgba8Snorm (5).
-    inline for (.{ 11, 34 }) |format| try testing.expect(spirv.look(&comptime patched(&reference.glslc_extended_stored, .type_image, 0, 7, format), profile) == .fault);
-    inline for (.{ 14, 13, 9, 7, 6, 5, 16, 17, 18, 19, 20 }) |format| try testing.expect(spirv.look(&comptime patched(&reference.glslc_extended_stored, .type_image, 0, 7, format), profile) == .seen);
+test "a storage image of a format the V3D does not keep as it lies is refused, every one of StorageImageExtendedFormats taken, and one of a Sampled Type of the other kind refused (since 1.248)" {
+    // glslc's R8 made an Unknown (0), which no
+    // shaderStorageImageWriteWithoutFormat takes, and an R64ui (40) and an
+    // R64i (41) of Int64ImageEXT, which no Vulkan 1.0 device has. Until
+    // 1.251 an R16 (14) and an Rg8 (13) were refused as well, until 1.252
+    // an Rg16f (7) and an R16f (9), until 1.253 the five snorms,
+    // Rgba16Snorm (16) to R8Snorm (20), and until 1.254 an Rgb10A2 (11)
+    // and an Rgb10a2ui (34), and are taken since: every format of the
+    // capability (6 to 20, 25 to 29 and 34 to 39), and those of Shader
+    // (1 to 5, 21 to 24 and 30 to 33).
+    @setEvalBranchQuota(100_000);
+    inline for (.{ 0, 40, 41 }) |format| try testing.expect(spirv.look(&comptime patched(&reference.glslc_extended_stored, .type_image, 0, 7, format), profile) == .fault);
+    inline for (1..40) |format| try testing.expect(spirv.look(&comptime patched(&reference.glslc_extended_stored, .type_image, 0, 7, format), profile) == .seen);
     try testing.expect(spirv.look(&reference.glslc_extended_stored, profile) == .seen);
     try testing.expect(spirv.look(&reference.glslc_extended_others, profile) == .seen);
     // The R8 of unsigned integers (%10), and the Rg8ui of floats (%18).
@@ -15403,6 +15494,117 @@ test "VFTOSNORM8's word of two halves is the bytes Mesa folds pack_2x16_to_snorm
         const varying = try put(&work, .{ .tag = .input, .kind = .f32x4 });
         const made = try integerOf(&work, .snorm_16, try floatStep(&work, partOf(&work, varying, 0)), null);
         try testing.expectEqual(case.snorm, @as(u32, @bitCast(evaluatedOf(&work, made, .{ case.value, 0, 0, 0 }, 0)[0])));
+    }
+}
+
+test "through Mesa's back end, the 2-10-10-10 words as storage images: an Rgb10A2 and an Rgb10a2ui read as two words of halves, the first written by VFPACK, VFTOUNORM10LO, VFTOUNORM10HI and V10PACK, the second by VPACK and V10PACK (since 1.254)" {
+    // v3d71_nir_lower_image_store (v3d_nir_lower_image_load_store.c:
+    // 354-394): pack_r10g10b10a2_unorm's VFPACK of each pair,
+    // VFTOUNORM10LO of red and green and VFTOUNORM10HI of blue and the
+    // alpha, and V10PACK of the two (:132-144, :373-374);
+    // pack_r10g10b10a2_uint's VPACK of each pair and V10PACK of the two
+    // (:121-130, :371-372). Neither is return_32 (:48-62): each comes back
+    // as two words of halves, floats or whole numbers (:397-420).
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_ten_stored);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .storage = true, .format = .rgb10a2 }, code.sampled()[0]);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 1, .storage = true, .format = .rgb10a2ui, .whole = .unsigned }, code.sampled()[1]);
+    try testing.expectEqual(@as(usize, 2), countOf(code, "vfpack"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "vftounorm10lo"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "vftounorm10hi"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "v10pack"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "vpack"));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "vftounorm8") + countOf(code, "v8pack"));
+    // A word of each.
+    try testing.expectEqual(@as(usize, 2), countOf(code, "tmud"));
+    try expectStream(&.{
+        wordOf(0xFFFF),
+        wordOf(16),
+        .{ .work_group_base = 0 },
+        .{ .work_group_base = 1 },
+        wordOf(26),
+        // The loads: two words of halves each, of no 32-bit output.
+        .{ .image = .{ .unit = 0, .bits = 3 } },
+        .{ .image = .{ .unit = 1, .bits = 3 } },
+        // The stores, a word each.
+        .{ .image = .{ .unit = 0, .bits = 0 } },
+        .{ .image = .{ .unit = 1, .bits = 0 } },
+    }, code.stream());
+}
+
+test "a constant texel stored to a storage image of the 2-10-10-10 words is folded to the 10 bits and 2 its channels are, which Mesa folds to no such numbers (since 1.254)" {
+    // nir_opt_constant_folding of pack_r10g10b10a2_unorm
+    // (v3d_nir_lower_image_load_store.c:132-144): 0.5 is 511.5, the one
+    // tie a half can make, to 512; -1 held to 0; 2 held to 1023; and 0.6,
+    // the half 0.60010, 1.8003 of 3, to 2. Mesa folds VFTOUNORM10LO and
+    // HI as multiplications of halves by the denormal halves 0x03ff and
+    // 0x0003 (nir_constant_expressions.py:400-413), which make no such
+    // numbers (`unorm10sOfHalves`). And of pack_r10g10b10a2_uint (:121-130):
+    // each channel's low 10 bits, the alpha's low 2, 0x7FF and 7 being too
+    // wide for theirs.
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_ten_constants);
+    try expectStream(&.{
+        wordOf(0xFFFF),
+        wordOf(16),
+        .{ .work_group_base = 0 },
+        .{ .work_group_base = 1 },
+        wordOf(26),
+        // 512, 0, 1023 and 2.
+        wordOf(0xBFF0_0200),
+        .{ .image = .{ .unit = 0, .bits = 0 } },
+        // 1023, 0x3FF, 5 and 3.
+        wordOf(0xC05F_FFFF),
+        .{ .image = .{ .unit = 1, .bits = 0 } },
+    }, code.stream());
+}
+
+test "VFTOUNORM10LO's word of two halves is 10 bits of 0 to 1023 in each half, VFTOUNORM10HI's the high one 2 bits of 0 to 3, each the nearest of the half held to 0 to 1, a NaN 0, and V10PACK's word the low 10 bits of three halves and 2 of the fourth, folded and worked out on the host alike (since 1.254)" {
+    const pairs = [_]struct { word: u32, low: u32, high: u32 }{
+        // 0.5 and 1: 511.5 to 512, and 1023 or 3.
+        .{ .word = 0x3C00_3800, .low = 0x03FF_0200, .high = 0x0003_0200 },
+        // 2 and -2, held to 1023 and 0.
+        .{ .word = 0xC000_4000, .low = 0x0000_03FF, .high = 0x0000_03FF },
+        // A NaN and 0.
+        .{ .word = 0x0000_7E00, .low = 0, .high = 0 },
+        // 0.99951 and 0.33325: 1022.5005 to 1023, and 340.92 to 341 or
+        // 0.99976 to 1.
+        .{ .word = 0x3555_3BFF, .low = 0x0155_03FF, .high = 0x0001_03FF },
+        // 0.25 and 0.5: 255.75 to 256, not 255, and 1.5 to 2.
+        .{ .word = 0x3800_3400, .low = 0x0200_0100, .high = 0x0002_0100 },
+    };
+    for (pairs) |case| {
+        try testing.expectEqual(case.low, unorm10sOfHalves(case.word, 1023));
+        try testing.expectEqual(case.high, unorm10sOfHalves(case.word, 3));
+        for ([2]Integer{ .pack_unorm_10, .pack_unorm_10_2 }, [2]u32{ case.low, case.high }) |op, made_word| {
+            var work: Work = .{};
+            const folded = try integerOf(&work, op, try integerSplat(&work, .f32x1, @bitCast(case.word)), null);
+            try testing.expectEqual(Tag.constant, work.steps[folded].tag);
+            try testing.expectEqual(made_word, @as(u32, @bitCast(work.pool[work.steps[folded].at])));
+            work = .{};
+            const varying = try put(&work, .{ .tag = .input, .kind = .f32x4 });
+            const made = try integerOf(&work, op, try floatStep(&work, partOf(&work, varying, 0)), null);
+            try testing.expectEqual(made_word, @as(u32, @bitCast(evaluatedOf(&work, made, .{ @bitCast(case.word), 0, 0, 0 }, 0)[0])));
+        }
+    }
+    // V10PACK of the 10 low bits of each half of the first and the low
+    // half of the second, and the 2 of the second's high half
+    // (nir_opcodes.py:1808-1815).
+    const words = [_]struct { low: u32, high: u32, made: u32 }{
+        .{ .low = 0x07FF_03FF, .high = 0x0007_0005, .made = 0xC05F_FFFF },
+        .{ .low = 0x0001_0200, .high = 0x0002_03FF, .made = 0xBFF0_0600 },
+        .{ .low = 0xFC00_FC00, .high = 0xFFFC_FC00, .made = 0 },
+    };
+    for (words) |case| {
+        try testing.expectEqual(case.made, wordOf1010102(case.low, case.high));
+        var work: Work = .{};
+        const folded = try integerOf(&work, .pack_10_10_10_2, try integerSplat(&work, .f32x1, @bitCast(case.low)), try integerSplat(&work, .f32x1, @bitCast(case.high)));
+        try testing.expectEqual(Tag.constant, work.steps[folded].tag);
+        try testing.expectEqual(case.made, @as(u32, @bitCast(work.pool[work.steps[folded].at])));
+        work = .{};
+        const varying = try put(&work, .{ .tag = .input, .kind = .f32x4 });
+        const made = try integerOf(&work, .pack_10_10_10_2, try floatStep(&work, partOf(&work, varying, 0)), try floatStep(&work, partOf(&work, varying, 1)));
+        try testing.expectEqual(case.made, @as(u32, @bitCast(evaluatedOf(&work, made, .{ @bitCast(case.low), @bitCast(case.high), 0, 0 }, 0)[0])));
     }
 }
 
@@ -17002,6 +17204,9 @@ fn evaluatedStep(work: *const Work, values: *const [most_steps]?[4]f32, at: u16,
                     .unorm_16 => @bitCast(unorm16Of(x[k])),
                     .pack_snorm_8 => @bitCast(snormsOfHalves(u)),
                     .snorm_16 => @bitCast(snorm16Of(x[k])),
+                    .pack_unorm_10 => @bitCast(unorm10sOfHalves(u, 1023)),
+                    .pack_unorm_10_2 => @bitCast(unorm10sOfHalves(u, 3)),
+                    .pack_10_10_10_2 => @bitCast(wordOf1010102(u, v)),
                     else => @bitCast(switch (op) {
                         .iadd => u +% v,
                         .isub => u -% v,
@@ -25710,11 +25915,12 @@ test "a storage image in a vertex program is stored at its vertex index by both 
     }
     work = .{};
     try expectRefusal(Error.Refused, computeThroughMesa(&work, &comptime patched(&reference.glslc_storage_store, .type_image, 0, 5, 1)));
-    // Rgb10A2, which the V3D's profile does not take
-    // (`storage_formats`), being of StorageImageExtendedFormats. Until
-    // 1.241 Rgba32f, until 1.252 Rg32f, and until 1.253 Rgba16Snorm, which
-    // it takes since.
-    try testing.expect(spirv.look(&comptime patched(&reference.glslc_storage_store, .type_image, 0, 7, 11), profile) == .fault);
+    // An Unknown, which the V3D's profile does not take
+    // (`storage_formats`), it having no
+    // shaderStorageImageWriteWithoutFormat. Until 1.241 Rgba32f, until
+    // 1.252 Rg32f, until 1.253 Rgba16Snorm, and until 1.254 Rgb10A2,
+    // which it takes since.
+    try testing.expect(spirv.look(&comptime patched(&reference.glslc_storage_store, .type_image, 0, 7, 0), profile) == .fault);
     try testing.expect(spirv.look(&reference.glslc_storage_store, profile) == .seen);
     // A Sample, or any operand: none is in the profile.
     work = .{};

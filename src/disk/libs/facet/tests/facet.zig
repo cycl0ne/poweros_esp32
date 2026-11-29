@@ -241,6 +241,39 @@ test "fragmentStoresAndAtomics is the device's whose compiled fragment programs 
     rig.fb.DestroyDevice(device);
 }
 
+test "shaderStorageImageExtendedFormats is the device's whose compiled programs read and write every format of that capability as a storage image, and asking for it elsewhere is refused (since 1.254)" {
+    var rig = try Rig.up();
+    defer rig.down() catch |err| std.debug.panic("{}", .{err});
+    const instance, const physical = try rig.instance();
+    defer rig.fb.DestroyInstance(instance);
+    const record = _objects.of(_instance.PhysicalDevice, physical);
+    const queue_info = facet.DeviceQueueCreateInfo{};
+    const wanted = facet.PhysicalDeviceFeatures{ .shader_storage_image_extended_formats = facet.TRUE };
+    const asking = facet.DeviceCreateInfo{ .queue_create_info_count = 1, .queue_create_infos = @ptrCast(&queue_info), .enabled_features = &wanted };
+    var features: facet.PhysicalDeviceFeatures = undefined;
+    var device: ?*facet.Device = null;
+
+    // The cores compile no SPIR-V: a storage image is a function's there.
+    try testing.expect(!record.can.storage_extended_formats);
+    rig.fb.GetPhysicalDeviceFeatures(physical, &features);
+    try testing.expectEqual(facet.FALSE, features.shader_storage_image_extended_formats);
+    try testing.expectEqual(facet.Result.error_feature_not_present, rig.fb.CreateDevice(physical, &asking, &device));
+    try testing.expect(device == null);
+
+    // The V3D's own say it, as v3dv does (v3dv_device.c:363): its
+    // compiled programs take them all (`compile.StorageFormat`).
+    const v3d_can = @import("../driver/v3d/capabilities.zig").can;
+    try testing.expect(v3d_can.storage_extended_formats);
+
+    // A device that takes them all, as the V3D's compiled programs do.
+    record.can.storage_extended_formats = true;
+    defer record.can.storage_extended_formats = false;
+    rig.fb.GetPhysicalDeviceFeatures(physical, &features);
+    try testing.expectEqual(facet.TRUE, features.shader_storage_image_extended_formats);
+    try testing.expectEqual(facet.Result.success, rig.fb.CreateDevice(physical, &asking, &device));
+    rig.fb.DestroyDevice(device);
+}
+
 // The shape of the three structures a physical device is described by,
 // held without needing a Vulkan header - which the build cannot count on,
 // and `scripts/vulkan-struct-check.sh` is for. What that script does and

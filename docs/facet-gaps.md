@@ -841,8 +841,9 @@ Of textures:
 - **An image drawn into and sampled** since 1.119, on the cores: one
   made SAMPLED beside COLOR_ATTACHMENT or INPUT_ATTACHMENT, of
   B8G8R8A8, R8G8B8A8 or R5G6B5 - since 1.226 R8_UNORM, R8G8_UNORM and
-  the floats of one channel and of four as well, and since 1.227 the
-  whole numbers but A2B10G10R10_UINT_PACK32 - and one sample or four, is
+  the floats of one channel and of four as well, since 1.227 the whole
+  numbers, since 1.252 the floats of one channel and two, and since 1.254
+  the 2-10-10-10 words - and one sample or four, is
   kept in rows,
   with its levels and its layers, and a sampler reads it where a pass
   drew it: no copy into a texture between. A pass draws into the level
@@ -909,7 +910,9 @@ Of textures:
   1.54, on either device. The V3D keeps them since 1.251, and the
   signed channels (`_snorm`, of 8 bits and 16, -1 to 1) are kept on both
   devices since 1.253, a sample reading what is above 0 of each on the
-  cores. What is still out: the three-channel formats.
+  cores, and the 2-10-10-10 word (A2B10G10R10_UNORM_PACK32, and its
+  whole numbers among the whole numbers) since 1.254. What is still out:
+  the three-channel formats.
 - A texture keeps whole numbers since 1.70
   (`PhysicalDeviceFeatures.whole_textures`, the cores): Vulkan's `_uint`
   and `_sint` formats, one channel, two or four, of 8, 16 or 32 bits, for

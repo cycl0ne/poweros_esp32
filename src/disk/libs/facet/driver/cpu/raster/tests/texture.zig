@@ -649,6 +649,62 @@ test "the signed channels are kept as they lie, 1 to 8 bytes a texel, read as -1
     }
 }
 
+test "the 2-10-10-10 words are kept as they lie, a word a texel, red in its low 10 bits and the alpha in its top 2: of 0 to 1 read as each over 1023 and the alpha over 3, written as the nearest of the float held to 0 to 1, and sampled as the nearest of 255 times it; of whole numbers read and written as they are, held to 1023 and to 3 (since 1.254)" {
+    // A2B10G10R10_UNORM_PACK32 and A2B10G10R10_UINT_PACK32.
+    try testing.expectEqual(@as(usize, 16 * 4), try Texture.bytes(.rgb10a2, 4, 4, 1));
+    try testing.expectEqual(@as(usize, 16 * 4), try Texture.bytes(.rgb10a2u, 4, 4, 1));
+    try testing.expect(texture.Format.rgb10a2.channels() and texture.Format.rgb10a2.kept() and !texture.Format.rgb10a2.wholes() and texture.Format.rgb10a2.small());
+    try testing.expect(texture.Format.rgb10a2u.wholes() and texture.Format.rgb10a2u.kept() and !texture.Format.rgb10a2u.channels() and texture.Format.rgb10a2u.small());
+    try testing.expect(!texture.Format.rgb10a2.channelsOf().?.signed);
+    try testing.expect(!texture.Format.rgb10a2u.wholesOf().?.signed);
+    var memory: [8]u64 = undefined;
+    @memset(&memory, 0);
+    var made = try Texture.init(.rgb10a2, 4, 4, 1, @ptrCast(&memory));
+    // Above 1, below 0, 255.75 of 1023 up to 256 rather than down, and 1.5
+    // of 3 up to 2.
+    made.setParts(0, 0, 0, 0, .{ 2, -0.5, 0.25, 0.5 });
+    try testing.expectEqual([4]f32{ 1, 0, 256.0 / 1023.0, 2.0 / 3.0 }, made.partsAt(0, 0, 0, 0));
+    try testing.expectEqual([4]i64{ 1023, 0, 256, 2 }, made.wholesAt(0, 0, 0, 0));
+    var back: [4]u8 = undefined;
+    made.texelsAt(0, 0, 0, 0, &back);
+    try testing.expectEqual(@as(u32, 1023 | 256 << 20 | 2 << 30), std.mem.readInt(u32, &back, .little));
+    // Every bit set is each at the full.
+    made.putTexels(0, 0, 1, 0, &.{ 0xFF, 0xFF, 0xFF, 0xFF });
+    try testing.expectEqual([4]f32{ 1, 1, 1, 1 }, made.partsAt(0, 0, 1, 0));
+    try testing.expectEqual([4]i64{ 1023, 1023, 1023, 3 }, made.wholesAt(0, 0, 1, 0));
+    // Written whole, each held to its channel's bits; a channel written
+    // leaves the other three as they were.
+    made.setWholes(0, 0, 2, 0, .{ 2000, -5, 7, 9 });
+    try testing.expectEqual([4]i64{ 1023, 0, 7, 3 }, made.wholesAt(0, 0, 2, 0));
+    made.setWholes(0, 0, 3, 0, .{ 1, 2, 3, 1 });
+    made.texelsAt(0, 0, 3, 0, &back);
+    try testing.expectEqual(@as(u32, 1 | 2 << 10 | 3 << 20 | 1 << 30), std.mem.readInt(u32, &back, .little));
+    // A NaN is 0.
+    made.setParts(0, 0, 0, 1, .{ std.math.nan(f32), std.math.nan(f32), std.math.nan(f32), std.math.nan(f32) });
+    try testing.expectEqual([4]i64{ 0, 0, 0, 0 }, made.wholesAt(0, 0, 0, 1));
+    // A sample's colour, the nearest of 255 times each over 1023 and the
+    // alpha over 3: 256 is 63.81 to 64, and 2 of 3 is 170.
+    try testing.expectEqual(@as(u32, 0xAAFF_0040), made.colorAt(0, 0, 0, 0));
+    try testing.expectEqual(@as(u32, 0xFFFF_FFFF), made.colorAt(0, 0, 1, 0));
+    const nearest = texture.Sampling{ .format = .rgb10a2, .filter = .nearest, .address = .clamp };
+    try testing.expectEqual(@as(u32, 0xAAFF_0040), sampleAt(nearest, &made, 0, 1.0 / 8.0, 1.0 / 8.0));
+    try testing.expectEqual(@as(u32, 0xFFFF_FFFF), sampleAt(nearest, &made, 0, 3.0 / 8.0, 1.0 / 8.0));
+
+    @memset(&memory, 0);
+    var whole = try Texture.init(.rgb10a2u, 4, 4, 1, @ptrCast(&memory));
+    whole.setWholes(0, 0, 0, 0, .{ 2000, -5, 7, 9 });
+    try testing.expectEqual([4]i64{ 1023, 0, 7, 3 }, whole.wholesAt(0, 0, 0, 0));
+    try testing.expectEqual([4]f32{ 1023, 0, 7, 3 }, whole.partsAt(0, 0, 0, 0));
+    whole.texelsAt(0, 0, 0, 0, &back);
+    try testing.expectEqual(@as(u32, 1023 | 7 << 20 | 3 << 30), std.mem.readInt(u32, &back, .little));
+    // A float written as the nearest whole number.
+    whole.setParts(0, 0, 1, 0, .{ 511.6, 2, 1023, 1 });
+    try testing.expectEqual([4]i64{ 512, 2, 1023, 1 }, whole.wholesAt(0, 0, 1, 0));
+    // Sampled as what each number stands for: nothing, or at the full.
+    try testing.expectEqual(@as(u32, 0xFFFF_00FF), whole.colorAt(0, 0, 0, 0));
+    try testing.expectEqual(@as(u32, 0xFFFF_FFFF), whole.colorAt(0, 0, 1, 0));
+}
+
 /// A texture of `layers` layers, 4 x 4 with `levels` levels each: every
 /// texel of a level of a layer the colour `stackedColor` gives it.
 fn stacked(memory: []u64, layers: u32, levels: u32) !Texture {

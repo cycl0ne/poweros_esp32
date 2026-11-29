@@ -182,6 +182,12 @@ pub const Format = enum {
     r16sn,
     rg16sn,
     rgba16sn,
+    /// Vulkan's A2B10G10R10_UNORM_PACK32: a word of three channels of 10
+    /// bits and an alpha of 2, red in the low bits, read as each over 1023
+    /// and the alpha over 3. A sample rounds each to 8 bits, and
+    /// `Texture.partsAt` gives the whole of each (`Capabilities.wide_channels`).
+    /// (Since 1.254.)
+    rgb10a2,
     /// Whole numbers rather than a colour or a part of one: Vulkan's
     /// `_uint` and `_sint` formats, one channel, two or four, of 8, 16 or
     /// 32 bits. A counter, an index into a table, an object id or a
@@ -214,6 +220,10 @@ pub const Format = enum {
     r32i,
     rg32i,
     rgba32i,
+    /// Vulkan's A2B10G10R10_UINT_PACK32: the same word as `rgb10a2`'s,
+    /// its four numbers whole, 0 to 1023 and the alpha 0 to 3
+    /// (`Capabilities.whole_textures`). (Since 1.254.)
+    rgb10a2u,
     /// BC4 and BC5: one channel of red, and two of red and green, each a
     /// block of two endpoints and three bits for every texel between
     /// them - the very block BC3 keeps its alpha in. Read as
@@ -288,7 +298,7 @@ pub const Format = enum {
         return switch (format) {
             .rgba8888, .rgba16f, .rgba16, .rg32f, .rgba16sn => 3,
             .rgba32f => 4,
-            .argb8888, .rg11b10f, .rgb9e5, .r32f, .rg16, .rgba8, .d24, .rg16f, .rgba8sn, .rg16sn => 2,
+            .argb8888, .rg11b10f, .rgb9e5, .r32f, .rg16, .rgba8, .d24, .rg16f, .rgba8sn, .rg16sn, .rgb10a2, .rgb10a2u => 2,
             .rgb565, .d16, .rg8, .r16, .r16f, .rg8sn, .r16sn => 1,
             .r8sn => 0,
             .r8, .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7 => 0,
@@ -310,7 +320,7 @@ pub const Format = enum {
             // 16 texels of 8 bytes, and of 2.
             .rgba8888, .rgba16f, .rgba16, .rg32f, .rgba16sn => 7,
             .rgba32f => 8,
-            .argb8888, .rg11b10f, .rgb9e5, .r32f, .rg16, .rgba8, .d24, .rg16f, .rgba8sn, .rg16sn => 6,
+            .argb8888, .rg11b10f, .rgb9e5, .r32f, .rg16, .rgba8, .d24, .rg16f, .rgba8sn, .rg16sn, .rgb10a2, .rgb10a2u => 6,
             .rgb565, .d16, .rg8, .r16, .r16f, .rg8sn, .r16sn => 5,
             .r8sn => 4,
             // The whole numbers of 1.70, 16 texels of each width.
@@ -337,8 +347,8 @@ pub const Format = enum {
         return switch (format) {
             .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7 => true,
             .rgba8888, .argb8888, .rgb565, .r8, .d16, .d24, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => false,
-            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn => false,
-            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => false,
+            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn, .rgb10a2 => false,
+            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i, .rgb10a2u => false,
         };
     }
 
@@ -352,8 +362,8 @@ pub const Format = enum {
         return switch (format) {
             .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => true,
             .rgba8888, .argb8888, .rgb565, .r8, .d16, .d24, .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7 => false,
-            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn => false,
-            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => false,
+            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn, .rgb10a2 => false,
+            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i, .rgb10a2u => false,
         };
     }
 
@@ -368,11 +378,11 @@ pub const Format = enum {
     /// (since 1.253).
     pub fn channels(format: Format) bool {
         return switch (format) {
-            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn => true,
+            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn, .rgb10a2 => true,
             .rgba8888, .argb8888, .rgb565, .r8, .d16, .d24, .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7 => false,
             .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => false,
             // Whole numbers are their own kind: `wholes` (since 1.70).
-            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => false,
+            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i, .rgb10a2u => false,
         };
     }
 
@@ -390,7 +400,8 @@ pub const Format = enum {
 
     /// How many whole numbers a `wholes` format holds, how many bits each
     /// takes and whether it is signed: nothing for every other format.
-    /// (Since 1.70.)
+    /// (Since 1.70.) Bits 10 are a word of three of 10 bits and one of 2,
+    /// red lowest (since 1.254).
     pub fn wholesOf(format: Format) ?struct { parts: u32, bits: u32, signed: bool } {
         return switch (format) {
             .r8u => .{ .parts = 1, .bits = 8, .signed = false },
@@ -411,13 +422,17 @@ pub const Format = enum {
             .r32i => .{ .parts = 1, .bits = 32, .signed = true },
             .rg32i => .{ .parts = 2, .bits = 32, .signed = true },
             .rgba32i => .{ .parts = 4, .bits = 32, .signed = true },
+            // Bits 10 are the 2-10-10-10 word: three of 10 and an alpha of
+            // 2 (since 1.254, `widthAt`).
+            .rgb10a2u => .{ .parts = 4, .bits = 10, .signed = false },
             else => null,
         };
     }
 
     /// How many channels a `channels` format holds, how many bits each
     /// takes, and whether they are signed, -1 to 1 rather than 0 to 1
-    /// (since 1.253): nothing for every other format. (Since 1.69.)
+    /// (since 1.253): nothing for every other format. (Since 1.69.) Bits
+    /// 10 are the 2-10-10-10 word (since 1.254).
     pub fn channelsOf(format: Format) ?struct { parts: u32, bits: u32, signed: bool = false } {
         return switch (format) {
             .rg8 => .{ .parts = 2, .bits = 8 },
@@ -432,6 +447,8 @@ pub const Format = enum {
             .r16sn => .{ .parts = 1, .bits = 16, .signed = true },
             .rg16sn => .{ .parts = 2, .bits = 16, .signed = true },
             .rgba16sn => .{ .parts = 4, .bits = 16, .signed = true },
+            // The 2-10-10-10 word, as `wholesOf` has it (since 1.254).
+            .rgb10a2 => .{ .parts = 4, .bits = 10 },
             else => null,
         };
     }
@@ -454,6 +471,8 @@ pub const Format = enum {
             .argb8888, .r8, .rg8, .r16, .rg16, .rgba8 => true,
             // The signed ones under eight bytes as well (since 1.253).
             .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn => true,
+            // The 2-10-10-10 words, 4 bytes (since 1.254).
+            .rgb10a2, .rgb10a2u => true,
             .rgba8888, .rgb565, .d16, .d24, .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => false,
             // Eight bytes, as a spread colour is, and still read channel
             // by channel (since 1.69).
@@ -1028,8 +1047,8 @@ pub const Texture = struct {
             // Nothing is written a texel at a time into a texture that
             // keeps what it was given: `putTexels` moves the bytes.
             .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => {},
-            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn => {},
-            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => {},
+            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn, .rgb10a2 => {},
+            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i, .rgb10a2u => {},
         }
     }
 
@@ -1048,10 +1067,10 @@ pub const Texture = struct {
             inline .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => |one| floatTexel(one, at),
             // The channels made into a colour, as a float texel is
             // (since 1.69): the top 8 bits of each.
-            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn => channelColor(texture.format, at),
+            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn, .rgb10a2 => channelColor(texture.format, at),
             // And a texel of whole numbers as the colour they hold to
             // (since 1.70): nothing, or the channel at the full.
-            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => wholeColor(texture.format, at),
+            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i, .rgb10a2u => wholeColor(texture.format, at),
         };
     }
 
@@ -1173,8 +1192,8 @@ pub const Texture = struct {
             // texture: `putLayer` leaves it as it lies.
             .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7 => 0,
             .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => unreachable,
-            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn => unreachable,
-            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => unreachable,
+            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn, .rgb10a2 => unreachable,
+            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i, .rgb10a2u => unreachable,
         });
     }
 
@@ -1268,9 +1287,8 @@ pub const Texture = struct {
                 }
                 return;
             }
-            const most: f32 = if (one.bits == 8) 255 else 65535;
             var made: [4]f32 = undefined;
-            for (&made, parts) |*part, whole| part.* = @as(f32, @floatFromInt(heldWhole(whole, one.bits, false))) / most;
+            for (&made, parts, 0..) |*part, whole, k| part.* = @as(f32, @floatFromInt(heldWhole(whole, widthAt(one.bits, k), false))) / @as(f32, @floatFromInt(mostAt(one.bits, k)));
             return texture.putChannels(layer, lod, x, y, made);
         }
         var color: u32 = 0;
@@ -1378,8 +1396,8 @@ pub const Texture = struct {
             // Decoded already: `peekLayer` read it out of its block, out
             // of its floats, or out of its channels.
             .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => texel,
-            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn => texel,
-            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => texel,
+            .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn, .rgb10a2 => texel,
+            .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i, .rgb10a2u => texel,
         };
     }
 
@@ -1542,8 +1560,8 @@ pub const Texture = struct {
                     .d24 => std.mem.readInt(u32, row[x * 4 ..][0..4], .little) >> 8,
                     .r8 => row[x],
                     .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => unreachable,
-                    .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn => unreachable,
-                    .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => unreachable,
+                    .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn, .rgb10a2 => unreachable,
+                    .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i, .rgb10a2u => unreachable,
                 };
                 texture.put(lod, @intCast(x), @intCast(y), texel);
             }
@@ -1968,8 +1986,7 @@ pub fn channelParts(format: Format, at: [*]const u8) [4]f32 {
         for (0..one.parts) |k| made[k] = @max(@as(f32, @floatFromInt(signedChannelAt(at, one.bits, k))) / most, -1);
         return made;
     }
-    const most: f32 = if (one.bits == 8) 255 else 65535;
-    for (0..one.parts) |k| made[k] = @as(f32, @floatFromInt(channelAt(at, one.bits, k))) / most;
+    for (0..one.parts) |k| made[k] = @as(f32, @floatFromInt(channelAt(at, one.bits, k))) / @as(f32, @floatFromInt(mostAt(one.bits, k)));
     return made;
 }
 
@@ -1988,10 +2005,13 @@ pub fn putChannelParts(format: Format, at: [*]u8, parts: [4]f32) void {
         }
         return;
     }
-    const most: f32 = if (one.bits == 8) 255 else 65535;
     for (0..one.parts) |k| {
-        const value: u32 = @intFromFloat(@round(heldAt(parts[k], 1) * most));
-        if (one.bits == 8) at[k] = @truncate(value) else writeLittle(u16, at + k * 2, @truncate(value));
+        const value: u32 = @intFromFloat(@round(heldAt(parts[k], 1) * @as(f32, @floatFromInt(mostAt(one.bits, k)))));
+        switch (one.bits) {
+            8 => at[k] = @truncate(value),
+            10 => putTenAt(at, k, value),
+            else => writeLittle(u16, at + k * 2, @truncate(value)),
+        }
     }
 }
 
@@ -2013,14 +2033,52 @@ pub fn channelColor(format: Format, at: [*]const u8) u32 {
             continue;
         }
         const value = channelAt(at, one.bits, k);
+        // The 2-10-10-10 word's the nearest of 255 times each over 1023
+        // or 3 (since 1.254).
+        if (one.bits == 10) {
+            const most = mostAt(10, k);
+            channels[k] = (value * 255 + most / 2) / most;
+            continue;
+        }
         channels[k] = if (one.bits == 8) value else value >> 8;
     }
     return channels[3] << 24 | channels[0] << 16 | channels[1] << 8 | channels[2];
 }
 
-/// Channel `k` of a texel at `at`, as it lies. (Since 1.69.)
+/// Channel `k` of a texel at `at`, as it lies. (Since 1.69.) Bits 10
+/// are the 2-10-10-10 word (since 1.254).
 inline fn channelAt(at: [*]const u8, bits: u32, k: usize) u32 {
-    return if (bits == 8) at[k] else readLittle(u16, at + k * 2);
+    return switch (bits) {
+        8 => at[k],
+        10 => tenAt(at, k),
+        else => readLittle(u16, at + k * 2),
+    };
+}
+
+/// The bits channel `k` takes of a texel of `bits` a channel: the alpha
+/// of the 2-10-10-10 word 2, and every other channel `bits`.
+/// (Since 1.254.)
+inline fn widthAt(bits: u32, k: usize) u32 {
+    return if (bits == 10 and k == 3) 2 else bits;
+}
+
+/// The largest number channel `k` holds, unsigned. (Since 1.254.)
+inline fn mostAt(bits: u32, k: usize) u32 {
+    return (@as(u32, 1) << @intCast(widthAt(bits, k))) - 1;
+}
+
+/// Channel `k` of a 2-10-10-10 word at `at`, red in its low 10 bits and
+/// the alpha in its top 2, as Vulkan lays A2B10G10R10_*_PACK32 out.
+/// (Since 1.254.)
+inline fn tenAt(at: [*]const u8, k: usize) u32 {
+    return readLittle(u32, at) >> @intCast(k * 10) & mostAt(10, k);
+}
+
+/// The same written, held to the channel's bits and the rest of the word
+/// kept. (Since 1.254.)
+inline fn putTenAt(at: [*]u8, k: usize, value: u32) void {
+    const mask = mostAt(10, k) << @intCast(k * 10);
+    writeLittle(u32, at, (readLittle(u32, at) & ~mask) | (value << @intCast(k * 10) & mask));
 }
 
 /// The same of a signed channel, its two's complement read as the number
@@ -2056,9 +2114,10 @@ pub fn putWholeParts(format: Format, at: [*]u8, parts: [4]i64) void {
     @setRuntimeSafety(false);
     const one = format.wholesOf() orelse return;
     for (0..one.parts) |k| {
-        const bits: u64 = @bitCast(heldWhole(parts[k], one.bits, one.signed));
+        const bits: u64 = @bitCast(heldWhole(parts[k], widthAt(one.bits, k), one.signed));
         switch (one.bits) {
             8 => at[k] = @truncate(bits),
+            10 => putTenAt(at, k, @truncate(bits)),
             16 => writeLittle(u16, at + k * 2, @truncate(bits)),
             else => writeLittle(u32, at + k * 4, @truncate(bits)),
         }
@@ -2081,6 +2140,8 @@ pub fn wholeColor(format: Format, at: [*]const u8) u32 {
 
 /// Whole number `k` of a texel at `at`, as it lies. (Since 1.70.)
 inline fn wholeAt(at: [*]const u8, bits: u32, signed: bool, k: usize) i64 {
+    // The 2-10-10-10 word's, unsigned (since 1.254).
+    if (bits == 10) return tenAt(at, k);
     const from = at + k * (bits / 8);
     return switch (bits) {
         8 => if (signed) @as(i8, @bitCast(from[0])) else @as(i64, from[0]),
@@ -3279,10 +3340,10 @@ inline fn fetch(comptime format: Format, at: [*]const u8) u32 {
         .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => floatTexel(format, at),
         // Channels of its own read and made into a colour (since 1.69):
         // the top 8 bits of each, which is all a tile's colour holds.
-        .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn => channelColor(format, at),
+        .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn, .rgb10a2 => channelColor(format, at),
         // Whole numbers held to the colour they stand for (since 1.70):
         // nothing, or the channel at the full.
-        .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => wholeColor(format, at),
+        .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i, .rgb10a2u => wholeColor(format, at),
     };
 }
 
@@ -3292,8 +3353,8 @@ inline fn fetchSpread(comptime format: Format, at: [*]const u8) u64 {
     return switch (format) {
         .rgba8888 => @as(*const u64, @ptrCast(@alignCast(at))).*,
         .argb8888, .r8, .rgb565, .d16, .d24, .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => spread(fetch(format, at)),
-        .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn => spread(fetch(format, at)),
-        .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => spread(fetch(format, at)),
+        .rg8, .r16, .rg16, .rgba16, .rgba8, .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn, .rgb10a2 => spread(fetch(format, at)),
+        .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i, .rgb10a2u => spread(fetch(format, at)),
     };
 }
 

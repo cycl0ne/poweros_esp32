@@ -294,6 +294,11 @@ const TEXTURE_RGBA8_SNORM: u64 = 5;
 const TEXTURE_R16_SNORM: u64 = 11;
 const TEXTURE_RG16_SNORM: u64 = 13;
 const TEXTURE_RGBA16_SNORM: u64 = 15;
+/// The 2-10-10-10 word, red low and the alpha high, of 0 to 1 and of
+/// whole numbers, as v3dv samples A2B10G10R10_UNORM_PACK32 and _UINT
+/// (v3dvx_formats.c:196-197; v3d_packet.xml:342, :422). (Since 1.254.)
+const TEXTURE_RGB10_A2: u64 = 9;
+const TEXTURE_RGB10_A2UI: u64 = 114;
 const TEXTURE_R11F_G11F_B10F: u64 = 19;
 const TEXTURE_RGB9_E5: u64 = 20;
 const TEXTURE_R32F: u64 = 29;
@@ -399,6 +404,12 @@ pub const Texels = enum {
     r16sn,
     rg16sn,
     rgba16sn,
+    /// The 2-10-10-10 word, three channels of 10 bits and an alpha of 2,
+    /// red lowest, of 0 to 1 (RGB10_A2) and of whole numbers
+    /// (RGB10_A2UI), read as (r, g, b, a) (SWIZ_XYZW; v3dvx_formats.c:
+    /// 196-197). (Since 1.254.)
+    rgb10a2,
+    rgb10a2ui,
     /// The whole numbers a texture keeps as they lie, where the device
     /// keeps them (`Capabilities.whole_textures`; since 1.242): one, two
     /// or four channels of 8, 16 or 32 bits, unsigned or signed, read as
@@ -443,6 +454,7 @@ pub const Texels = enum {
             .rg8sn, .r16sn => 2,
             .rgba8sn, .rg16sn => 4,
             .rgba16sn => 8,
+            .rgb10a2, .rgb10a2ui => 4,
         };
     }
 
@@ -453,7 +465,7 @@ pub const Texels = enum {
     /// 1.242).
     pub fn signedWholes(texels: Texels) ?bool {
         return switch (texels) {
-            .r8ui, .rg8ui, .rgba8ui, .r16ui, .rg16ui, .rgba16ui, .r32ui, .rg32ui, .rgba32ui => false,
+            .r8ui, .rg8ui, .rgba8ui, .r16ui, .rg16ui, .rgba16ui, .r32ui, .rg32ui, .rgba32ui, .rgb10a2ui => false,
             .r8i, .rg8i, .rgba8i, .r16i, .rg16i, .rgba16i, .r32i, .rg32i, .rgba32i => true,
             else => null,
         };
@@ -522,6 +534,8 @@ pub fn texelsOf(format: facet.Format, stencil: bool) ?Texels {
         .r16_snorm => .r16sn,
         .r16g16_snorm => .rg16sn,
         .r16g16b16a16_snorm => .rgba16sn,
+        // And the 2-10-10-10 word (v3dvx_formats.c:196; since 1.254).
+        .a2b10g10r10_unorm_pack32 => .rgb10a2,
         // The whole numbers it keeps as they lie
         // (`Capabilities.whole_textures`), each v3dv's type of them; an
         // A8B8G8R8 word is R8G8B8A8's bytes (v3dvx_formats.c:127-183,
@@ -544,6 +558,9 @@ pub fn texelsOf(format: facet.Format, stencil: bool) ?Texels {
         .r32g32_sint => .rg32i,
         .r32g32b32a32_uint => .rgba32ui,
         .r32g32b32a32_sint => .rgba32i,
+        // And the 2-10-10-10 word of them (v3dvx_formats.c:197; since
+        // 1.254).
+        .a2b10g10r10_uint_pack32 => .rgb10a2ui,
         else => null,
     };
 }
@@ -588,6 +605,8 @@ pub fn writeTextureState(into: []u8, layout: *const Layout, texels: Texels, pick
         .r16sn => TEXTURE_R16_SNORM,
         .rg16sn => TEXTURE_RG16_SNORM,
         .rgba16sn => TEXTURE_RGBA16_SNORM,
+        .rgb10a2 => TEXTURE_RGB10_A2,
+        .rgb10a2ui => TEXTURE_RGB10_A2UI,
         .r8ui => TEXTURE_R8UI,
         .r8i => TEXTURE_R8I,
         .rg8ui => TEXTURE_RG8UI,
@@ -1137,6 +1156,9 @@ test "each format the TMU reads is its Texels, of the bytes a texel of it takes,
         .{ .format = .r16_snorm, .texels = .r16sn, .bytes = 2 },
         .{ .format = .r16g16_snorm, .texels = .rg16sn, .bytes = 4 },
         .{ .format = .r16g16b16a16_snorm, .texels = .rgba16sn, .bytes = 8 },
+        // And the 2-10-10-10 words (since 1.254).
+        .{ .format = .a2b10g10r10_unorm_pack32, .texels = .rgb10a2, .bytes = 4 },
+        .{ .format = .a2b10g10r10_uint_pack32, .texels = .rgb10a2ui, .bytes = 4 },
     };
     for (each) |one| {
         try std.testing.expectEqual(one.texels, texelsOf(one.format, false).?);
@@ -1146,9 +1168,11 @@ test "each format the TMU reads is its Texels, of the bytes a texel of it takes,
     // A view of the stencil of nothing else is the format's own.
     try std.testing.expectEqual(Texels.r8, texelsOf(.r8_unorm, true).?);
     // A format it reads no texture of: until 1.252 R16G16_SFLOAT, which
-    // it reads as RG16F since, and until 1.253 R16G16_SNORM, which it
-    // reads as RG16_SNORM since.
-    try std.testing.expectEqual(@as(?Texels, null), texelsOf(.a2b10g10r10_unorm_pack32, false));
+    // it reads as RG16F since, until 1.253 R16G16_SNORM, which it reads
+    // as RG16_SNORM since, and until 1.254 A2B10G10R10_UNORM_PACK32,
+    // which it reads as RGB10_A2 since. A1R5G5B5 is drawn into and never
+    // sampled (`_format`).
+    try std.testing.expectEqual(@as(?Texels, null), texelsOf(.a1r5g5b5_unorm_pack16, false));
 }
 
 test "the floats a texture keeps are v3dv's types of them, read as v3dv's swizzles have them (since 1.241)" {
@@ -1197,6 +1221,25 @@ test "the signed channels a texture keeps are v3dv's types of them, R8_SNORM 1 t
         const second = std.mem.readInt(u64, state[8..16], .little);
         try std.testing.expectEqual(one.kind, second >> (100 - 64) & 0x7F);
         for (one.own, 0..) |swizzle, k| try std.testing.expectEqual(swizzle, second >> @intCast(108 - 64 + 3 * k) & 7);
+    }
+}
+
+test "the 2-10-10-10 words a texture keeps are v3dv's types of them, RGB10_A2 9 and RGB10_A2UI 114, 4 bytes a texel read as (r, g, b, a), the second unsigned whole numbers (since 1.254)" {
+    // v3dvx_formats.c:196-197, and v3d_packet.xml:342, :422.
+    const xyzw = [4]u64{ SWIZZLE_RED, SWIZZLE_GREEN, SWIZZLE_BLUE, SWIZZLE_ALPHA };
+    const each = [_]struct { texels: Texels, kind: u64, wholes: ?bool }{
+        .{ .texels = .rgb10a2, .kind = 9, .wholes = null },
+        .{ .texels = .rgb10a2ui, .kind = 114, .wholes = false },
+    };
+    var state: [texture_state_bytes]u8 = undefined;
+    for (each) |one| {
+        try std.testing.expectEqual(@as(u32, 4), one.texels.bytes());
+        try std.testing.expectEqual(one.wholes, one.texels.signedWholes());
+        const layout = layoutOf(one.texels.bytes(), 64, 64, 1, 1, false);
+        writeTextureState(&state, &layout, one.texels, own_picks, 0x10_0000, 0, 0, 1, 0);
+        const second = std.mem.readInt(u64, state[8..16], .little);
+        try std.testing.expectEqual(one.kind, second >> (100 - 64) & 0x7F);
+        for (xyzw, 0..) |swizzle, k| try std.testing.expectEqual(swizzle, second >> @intCast(108 - 64 + 3 * k) & 7);
     }
 }
 

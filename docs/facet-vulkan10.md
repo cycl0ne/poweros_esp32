@@ -1323,7 +1323,7 @@ Vulkan mandates VERTEX_BUFFER for 45 formats; facet reports and implements 6. Th
 
 ### 34. Make the sRGB, A8B8G8R8_PACK32 and 2-10-10-10 formats real images, not only texel buffers
 
-*formats / sRGB and packed words* &mdash; conformance-blocking, large
+*formats / sRGB and packed words* &mdash; conformance-blocking, large &mdash; **the 2-10-10-10 words done in 1.254, on both devices** (item 57); the sRGB words and A8B8G8R8_UNORM_PACK32 left
 
 After: Item 36 for the attachment half
 
@@ -1332,6 +1332,8 @@ R8G8B8A8_SRGB, B8G8R8A8_SRGB and A8B8G8R8_SRGB_PACK32 are mandatory for SAMPLED_
 > Verified: driver/_format.zig:195-207 is a single arm ending `=> .{ .linear_tiling_features = 0, .optimal_tiling_features = 0, .buffer_features = texels },` and it holds r8_srgb, r8g8_srgb, r8g8b8a8_srgb, b8g8r8a8_srgb, a8b8g8r8_unorm_pack32, a8b8g8r8_srgb_pack32, both a2r10g10b10 and both a2b10g10r10 kinds, r8g8b8a8_snorm and the 16-bit channels. Decode exists for texel buffers at sdk/libs/facet/shader.zig:538-546.
 
 Found independently by: formats (2 items), semantics (1 item) — 3 overlapping findings merged.
+
+**Done in 1.254: the 2-10-10-10 words.** A2B10G10R10_UNORM_PACK32 and A2B10G10R10_UINT_PACK32 are textures on both devices, sampled, the first filtered, and storage images, a word a texel kept as it lies (`texture.Format.rgb10a2` and `rgb10a2u`; on the V3D the TMU's RGB10_A2 and RGB10_A2UI). Item 57 has the whole of it. Left: the sRGB words, whose transfer function no sample or store applies yet, and A8B8G8R8_UNORM_PACK32, which is an attachment and a texel buffer but no texture.
 
 ### 35. Add a wider depth format and a conformant combined depth+stencil format
 
@@ -1750,6 +1752,14 @@ Still left out after step 4. Each is marked *facet-wide* or *V3D-only*:
   lies. *Facet-wide* for A1R5G5B5, *V3D-only* for the floats.
 - **A2B10G10R10_UINT_PACK32 is not sampled**, as A2B10G10R10_UNORM is
   not (items 34 and 37), so it is no blit's source. *Facet-wide*.
+  **Done in 1.254** (item 57): both are textures on both devices, and
+  blits' sources. But an A2B10G10R10_UINT_PACK32 image drawn into and
+  sampled, or read as an input attachment, is still refused on the V3D:
+  its tiles keep the word at 16 bits a channel and pack it as they
+  store it (`target.zig`, RGB10_A2UI over a 16UI internal type, as
+  v3dvx_formats.c:197 has it), and the TMU has not been run on what
+  that store wrote. The other twenty are read back since 1.243.
+  *V3D-only*.
 - **Alpha to coverage reads no alpha of whole numbers**: Vulkan leaves
   it undefined for an integer colour attachment 0, and the cores take
   the coverage as it is. *Facet-wide*.
@@ -1769,7 +1779,15 @@ Still left out after step 4. Each is marked *facet-wide* or *V3D-only*:
   lies** (the sRGB words, A1R5G5B5, A2B10G10R10, R16_SFLOAT,
   R16G16_SFLOAT, R32G32_SFLOAT) may not be both sampled and drawn into:
   CreateImage refuses SAMPLED beside COLOR_ATTACHMENT, until items 34
-  and 37 sample them. *Facet-wide*.
+  and 37 sample them. *Facet-wide*. On the cores, which read back what
+  they draw (`target_reads`), the floats of one channel and two are
+  made both since 1.252 and A2B10G10R10_UNORM_PACK32 since 1.254, nine
+  of the fourteen with R8_UNORM, R8G8_UNORM and the other three
+  floats; the sRGB words, A8B8G8R8_UNORM_PACK32 and A1R5G5B5, which no
+  sampler reads where it lies, are refused still. The V3D refuses all
+  fourteen both ways: its TMU does not read what its tiles stored of
+  them (`target_reads` false, since 1.228). *Facet-wide* for those five,
+  *V3D-only* for the other nine.
 - **The cores blend these a pixel at a time** through `shader.Texels`,
   where llvmpipe blends a whole row of four in vectors at the format's
   width: correct, and slower than the three formats of 8 bits a channel
@@ -2877,9 +2895,34 @@ On the CM5 (package f279):
   - f277: FacetBoth's 64 memory blocks were too few for the four images, so it has 80 now.
   - f278: FacetBoth 1.100 ran past the command's 32 KiB stack and the CM5 halted. Its two sides (11 KiB) were in `_program_entry`'s frame, and the library's CreateImage takes up to 15.6 KiB more (see below). 1.101 keeps the sides in a global, and its deepest path is 10.4 KiB, where 1.98's was 16.5.
 
+**Done in 1.254: the 2-10-10-10 words, and shaderStorageImageExtendedFormats.** A2B10G10R10_UNORM_PACK32 was a texel buffer and a colour attachment, and A2B10G10R10_UINT_PACK32 a texel buffer and an attachment of whole numbers. Both are textures now on both devices, and storage images, the last two formats of StorageImageExtendedFormats (items 34 and 37).
+- **The cores.** `texture.Format.rgb10a2`, kept where the device keeps its channels (`can.wide_channels`), and `rgb10a2u`, kept where it keeps whole numbers (`can.whole_textures`): a word a texel, red in its low 10 bits and the alpha in its top 2, as Vulkan lays the PACK32 formats out. `partsAt` reads the first's channels over 1023 and its alpha over 3, and `setParts` writes the nearest of each float held to 0 to 1, a NaN as 0. A sample's colour is the nearest of 255 times each (`channelColor`). The second's numbers are read and written as they are, held to 1023 and to 3, and sampled as nothing or the channel at the full, as every whole number is.
+- **The features.** The first says SAMPLED_IMAGE, FILTER_LINEAR, BLIT_SRC, TRANSFER_SRC, TRANSFER_DST and STORAGE_IMAGE beside its attachment's; the second the same unfiltered, as v3dv's RGB10_A2 is filterable and RGB10_A2UI is not (v3dvx_formats.c:196-197).
+- **The V3D's texture.** The TMU reads them as RGB10_A2 (9) and RGB10_A2UI (114) under SWIZ_XYZW (v3d_packet.xml:342, :422; `tiling.Texels`). A clear writes the word, and a copy and a blit move it where the tiling puts it.
+- **The V3D's storage image.** Rgb10A2 and Rgb10a2ui are in its profile (`compile.StorageFormat`). Neither is return_32 (v3d_nir_lower_image_load_store.c:48-62): each loads as two words of halves, floats for the first and whole numbers for the second (:397-420). They are stored as v3d71_nir_lower_image_store stores them (:371-374). The first is pack_r10g10b10a2_unorm's: VFPACK of red and green and of blue and the alpha, VFTOUNORM10LO of the first pair and VFTOUNORM10HI of the second, and V10PACK of the two (:132-144). The second is pack_r10g10b10a2_uint's: VPACK of each pair and V10PACK of the two (:121-130).
+- **VFTOUNORM10LO, VFTOUNORM10HI and V10PACK** are three new steps of the walk (`Integer.pack_unorm_10`, `pack_unorm_10_2` and `pack_10_10_10_2`; nir_opcodes.py:1808-1815, :1838-1843; nir_to_vir.c:1821-1823, :1837-1843). V10PACK folds as Mesa folds it. The two conversions fold as 10 bits and 2 of each half held to 0 to 1, the nearest of 1023 or 3 times it, a NaN 0. Mesa folds them differently: it multiplies the saturated halves, as halves, by the halves 0x03ff and 0x0003 (nir_constant_expressions.py:400-413). Those are denormals of 6.1e-5 and 1.8e-7, not 1023 and 3, so its folded word holds no such numbers. A constant texel (0.5, -1, 2, 0.6) stored folds to 0xBFF0_0200 here: 512, 0, 1023 and 2.
+- **shaderStorageImageExtendedFormats** is true on the V3D now, as v3dv has it (v3dv_device.c:363): its profile takes every format of the capability, and each of the Vulkan formats that are them says STORAGE_IMAGE (`can.storage_extended_formats`, a capability of its own, as the cores compile no SPIR-V).
+- The SDK's `spirv.ImageFormat` names the two: Rgb10A2 11, Rgb10a2ui 34.
+
+Tests: nine new, and six changed.
+- On the cores, the two kept, read, written, held, a NaN, and sampled nearest; and cleared as textures, to their own words.
+- On a device of the V3D's layout, the two copied in where the tiling puts them, cleared, copied out, and blitted: the first as the colour this file's own decoder makes of the word, the second as its four numbers.
+- The features on a device keeping its channels and whole numbers, on one whose tiles keep them as well, and on one unpacking them.
+- Three from glslc and of the walk: a compute program loading and storing the two, by its packs (one VFTOUNORM10LO, one VFTOUNORM10HI, two V10PACK, two VPACK) and its TMU words; constant texels folded, 0xBFF0_0200 and 0xC05F_FFFF, numbers too wide for their channels among them; and the three steps' folds and the host's working out, past 0 and 1, a NaN, and 255.75 of 1023 up to 256.
+- tiling's types and swizzles of the two, RGB10_A2 9 and RGB10_A2UI 114; and the feature, on the device that takes the formats and on the one that does not.
+- Changed: 1.248's refusal test takes every format of the capability and refuses Unknown, R64ui and R64i; the vertex program's test refuses Unknown in Rgb10A2's place; tiling's format of no texture is A1R5G5B5; the blit test counts 42 sources; the twenty-one tests refuse the UINT word drawn and read back on the V3D and make it on the cores; and the fourteen test makes, on the cores, the nine of them a sampler reads where they lie, drawn and sampled.
+- **Drawn and sampled.** The cores read back what they draw (`target_reads`), so an image of either word is made a colour attachment and sampled there. The V3D refuses both: A2B10G10R10_UNORM_PACK32 with the other colours of 1.228, and A2B10G10R10_UINT_PACK32 apart from the other twenty whole numbers of 1.243, its tiles keeping the word at 16 bits a channel (RGB10_A2UI over a 16UI internal type, v3dvx_formats.c:197) and its TMU not yet run on what that store wrote.
+
+Mutation: 33 mutants across `texture.zig`, `_image`, `_format`, `_transfer`, `tiling`, `compile`, `to_vir`, the features and `spirv`. 29 were killed at once. Three would not compile as written (an unused argument and two numbers ImageFormat has already) and were killed as rewritten. One lived: the V3D said without the feature. Its capabilities were set in `describe`, which needs the GPU, so no host test read them. They are a file of their own now (driver/v3d/capabilities.zig), which `describe` hands its physical device, and the feature's test reads the V3D's own; the mutant has been killed since.
+
+4661 of 4664 host tests pass, 3 skipped, and the 319 SPIR-V modules of the gate.
+
+On the CM5 (package f282, exec 1.46): FacetProbe 1115 of 1115. FacetBoth 1.104 runs 355 cases, the 354 of 1.253 as they were, and its new "shipped ten stored". glslc's compute program reads the two words as storage images and writes each from the other: the colour from the numbers over 1023 and 3, one channel turned about, and the numbers from the colour's nearest, one changed by an XOR and one by an addition. A fragment program of glslc's then fetches them into a colour. It is 0 of 230400 apart on the two devices, 1 at worst. Its numbers keep each store at least 0.12 of a step from a midpoint, so the V3D's halves round as the cores' floats do. Its control, the same program with the cores' function doing nothing, is 124470 apart, 238 at worst.
+
 Still left out. Each is marked *facet-wide* or *V3D-only*:
 - **Robust access in a compiled program**: `robust_buffer_access` is claimed on every device (getphysicaldevicefeatures.zig), on the strength of the cores' functions, whose `storageAt` hands back a slice of the range. The V3D's compiled programs hold an access at a computed offset to nothing (`reachOf`, compile.zig: "which is its own to keep within the range bound"). v3dv claims the feature as mandatory (v3dv_device.c:329) and, where it is enabled, lowers each storage and uniform buffer and image access through `nir_lower_robust_access` (vir.c:1870-1890, :2025-2040). 1.92's and 1.93's FacetBoth stores, at vertex indices past six vec4s, were such accesses. Not the optional capability item 63 counts it as: Vulkan 1.0 requires the feature. *V3D-only*.
-- **The rest of StorageImageExtendedFormats** (whole numbers since 1.247, twelve of the capability's since 1.248, Rgba16, Rg16, R16 and Rg8 since 1.251, R16f, Rg16f and Rg32f since 1.252, the five snorms since 1.253): Rgb10A2 and Rgb10a2ui. The V3D keeps neither as it lies (`tiling.texelsOf` has no type of A2B10G10R10), where v3dv keeps each as it lies and packs it (pack_r10g10b10a2_uint and _unorm, v3d_nir_lower_image_load_store.c:121-144). `shaderStorageImageExtendedFormats`, which asks for all of them, stays false, where v3dv says true (v3dv_device.c:363). B10G11R11_UFLOAT_PACK32 and E5B9G9R9_UFLOAT_PACK32 say STORAGE_IMAGE for the functions the cores run beside the V3D, which write them where the TMU reads them; v3dv says it of the first alone (v3dv_formats.c:188-202). *V3D-only*.
+- **E5B9G9R9_UFLOAT_PACK32 says STORAGE_IMAGE** for the functions the cores run beside the V3D, which write it where the TMU reads it, where v3dv says it of B10G11R11_UFLOAT_PACK32 alone (v3dv_formats.c:188-202). No SPIR-V format names it, so no compiled program writes one. *V3D-only*. (Until 1.254 this was a part of "the rest of StorageImageExtendedFormats", which is done.)
+- **A 2-10-10-10 word of 0 to 1 is stored through halves**: VFPACK rounds each float to a half before VFTOUNORM10 makes its 10 bits, as Mesa's lowering does (v3d_nir_lower_image_load_store.c:132-144), so a value within a quarter of a step of a midpoint between two numbers can be stored one step off the nearest. The cores round the float itself. FacetBoth's numbers stay at least 0.12 of a step from a tie. *V3D-only*.
 - **A vector operation of a vector partly constant** is kept whole, and so is not folded channel by channel: nir_lower_alu_to_scalar makes each float its own (v3dv_pipeline.c:404), and nir_opt_constant_folding folds the constant ones. In "shipped stored" and "shipped drawn stored", `vec4(red, green, 128.0, 255.0) / 255.0` multiplies its blue and alpha at run time, where Mesa packs them to a constant word. The words are the same. *V3D-only*.
 - **A view of an image of four samples kept in quads** keeps the library's texture, so a function's fetch of a sample of such an image reads the wrong place. A storage image is of one sample (`shader_storage_image_multisample` is false). *Facet-wide*, for any device of a layout of its own: `deviceTexels` would need the sample as well as the place.
 - **The fast samplers** (`texture.sample`, `sampleAt`) read the library's blocks alone: a fragment function of the cores draws with them, and none draws on a device of a layout of its own. *Facet-wide*, likewise.
@@ -5970,7 +6013,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 - geometryShader, and shaderTessellationAndGeometryPointSize.
 - sampleRateShading, and with it the InterpolationFunction capability (Vulkan's SPIR-V capability table), so the interpolation functions (1.201). Mesa answers them with the plain varying where the draw is not multisampled (nir_to_vir.c:4075-4081).
 - dualSrcBlend, alphaToOne.
-- shaderImageGatherExtended, shaderStorageImageExtendedFormats, shaderStorageImageReadWithoutFormat.
+- shaderImageGatherExtended, shaderStorageImageReadWithoutFormat. (shaderStorageImageExtendedFormats until 1.254, which the V3D has since.)
 - shaderClipDistance; shaderInt16 on V3D 7.1.
 - textureCompressionETC2, textureCompressionASTC_LDR.
 - inheritedQueries.

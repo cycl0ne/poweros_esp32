@@ -917,6 +917,13 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
                     // :1850-1853; since 1.253).
                     .pack_snorm_8 => try c.mul(.vftosnorm8, .{a}),
                     .snorm_16 => try c.mul(.ftosnorm16, .{a}),
+                    // pack_2x16_to_unorm_2x10_v3d and _10_2_v3d,
+                    // VFTOUNORM10LO and VFTOUNORM10HI, and
+                    // pack_uint_32_to_r10g10b10a2_v3d, V10PACK
+                    // (:1821-1823, :1837-1843; since 1.254).
+                    .pack_unorm_10 => try c.mul(.vftounorm10lo, .{a}),
+                    .pack_unorm_10_2 => try c.mul(.vftounorm10hi, .{a}),
+                    .pack_10_10_10_2 => try c.add(.v10pack, .{ a, b }),
                     .half_float => half: {
                         const float = try c.mul(.fmov, .{a});
                         vir.setUnpack(c.defs[float.index].?, 0, .l);

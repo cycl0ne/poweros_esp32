@@ -4883,6 +4883,19 @@ fn sampledColor(format: facet.Format, bytes: []const u8, k: usize) ?u32 {
             }
             break :signed argb(rgba);
         },
+        // The 2-10-10-10 word (since 1.254): red in its low 10 bits, the
+        // alpha in its top 2, each the nearest of 255 times it over 1023
+        // or over 3.
+        .a2b10g10r10_unorm_pack32 => ten: {
+            const word = std.mem.readInt(u32, at[0..4], .little);
+            var rgba: [4]u8 = undefined;
+            for (&rgba, 0..) |*channel, c| {
+                const most: u32 = if (c == 3) 3 else 1023;
+                const number = word >> @intCast(c * 10) & most;
+                channel.* = @intCast((number * 255 + most / 2) / most);
+            }
+            break :ten argb(rgba);
+        },
         else => null,
     };
 }
@@ -5049,12 +5062,12 @@ test "every format whose features say BLIT_SRC is blitted out of as the colour a
     // EAC, five of floats, four of channels of their own, and B4G4R4A4 and
     // A1R5G5B5 since 1.127 - and D16_UNORM, and X8_D24_UNORM_PACK32 since
     // 1.222, R16_SFLOAT, R16G16_SFLOAT and R32G32_SFLOAT since 1.252,
-    // and the seven snorms since 1.253, A8B8G8R8_SNORM_PACK32 among them.
-    // Destinations: the three colour attachments in either tiling,
-    // R8_UNORM, D16_UNORM and X8_D24_UNORM_PACK32, and since 1.226 the
-    // thirteen other colour attachments the cores keep in their own bytes,
-    // in optimal tiling.
-    try testing.expectEqual(@as(u32, 41), sources);
+    // the seven snorms since 1.253, A8B8G8R8_SNORM_PACK32 among them, and
+    // A2B10G10R10_UNORM_PACK32 since 1.254. Destinations: the three colour
+    // attachments in either tiling, R8_UNORM, D16_UNORM and
+    // X8_D24_UNORM_PACK32, and since 1.226 the thirteen other colour
+    // attachments the cores keep in their own bytes, in optimal tiling.
+    try testing.expectEqual(@as(u32, 42), sources);
     try testing.expectEqual(@as(u32, 22), destinations);
 }
 
@@ -11827,6 +11840,81 @@ test "a device of the V3D's layout keeps the floats of one channel and two as th
     }
 }
 
+test "a device of the V3D's layout keeps the 2-10-10-10 words as they lie, a word a texel where its tiling puts it, clears them to the nearest 10 bits and 2 or to the numbers held, and blits the one of 0 to 1 as the colour a sample reads and the one of whole numbers as its numbers (since 1.254)" {
+    // v3dv's RGB10_A2 and RGB10_A2UI (v3dvx_formats.c:196-197), which the
+    // cores' capabilities say here (`Capabilities.wide_channels`,
+    // `whole_textures`), a texel of each where v3d_tiling places one of
+    // its 4 bytes.
+    var bench = try Bench.on(&QuadLayout.ops);
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const _image = @import("../image/_image.zig");
+    const Image = _image.Image;
+    const tiling = QuadLayout.tiling;
+    const usage = facet.IMAGE_USAGE_SAMPLED | facet.IMAGE_USAGE_TRANSFER_SRC | facet.IMAGE_USAGE_TRANSFER_DST;
+    const extent = facet.Extent3D{ .width = 20, .height = 9, .depth = 1 };
+    const staging, const staged = try bench.buffer(20 * 9 * 16, facet.BUFFER_USAGE_TRANSFER_SRC | facet.BUFFER_USAGE_TRANSFER_DST);
+    const wordOf = struct {
+        fn of(x: usize, y: usize) u32 {
+            return @truncate(x *% 0x9E37_79B9 +% y *% 0x85EB_CA6B +% 0x2C1B_3C6D);
+        }
+    }.of;
+    const Kind = struct { format: facet.Format, color: facet.ClearColorValue, cleared: u32 };
+    for ([_]Kind{
+        // -2 held to 0, 0.5 to 512, 0.3 to 307 and 0.6 to 2 of 3.
+        .{ .format = .a2b10g10r10_unorm_pack32, .color = .{ .float32 = .{ -2, 0.5, 0.3, 0.6 } }, .cleared = 512 << 10 | 307 << 20 | 2 << 30 },
+        // 2000 held to 1023, 5, 1023, and 9 held to 3.
+        .{ .format = .a2b10g10r10_uint_pack32, .color = .{ .uint32 = .{ 2000, 5, 1023, 9 } }, .cleared = 1023 | 5 << 10 | 1023 << 20 | 3 << 30 },
+    }) |kind| {
+        const made = try bench.bareImage(.{ .format = kind.format, .extent = extent, .mip_levels = 2, .usage = usage }, false);
+        const image = _objects.of(Image, made);
+        try testing.expect(_image.deviceLaid(image));
+        const layout = tiling.layoutOf(4, 20, 9, 1, 2, false);
+        try testing.expectEqual(std.mem.alignForward(u64, layout.bytes, tiling.alignment), image.bytes);
+        // Level 0 copied in.
+        for (0..9) |y| for (0..20) |x| std.mem.writeInt(u32, staged[(y * 20 + x) * 4 ..][0..4], wordOf(x, y), .little);
+        var commands = try bench.record();
+        fb.CmdCopyBufferToImage(commands, staging, made, .transfer_dst_optimal, 1, @ptrCast(&facet.BufferImageCopy{ .image_extent = extent }));
+        fb.CmdClearColorImage(commands, made, .transfer_dst_optimal, &kind.color, 1, @ptrCast(&facet.ImageSubresourceRange{ .base_mip_level = 1, .level_count = 1 }));
+        try bench.submit();
+        // Each word where the V3D's tiling puts one.
+        for (0..9) |y| for (0..20) |x| {
+            const offset = tiling.texelOffset(&layout, 0, @intCast(x), @intCast(y));
+            try testing.expectEqual(wordOf(x, y), std.mem.readInt(u32, image.data.?[offset..][0..4], .little));
+        };
+        // And level 1 copied out: the clear's word, each texel alike.
+        @memset(staged[0 .. 20 * 9 * 16], 0);
+        commands = try bench.record();
+        fb.CmdCopyImageToBuffer(commands, made, .transfer_src_optimal, staging, 1, @ptrCast(&facet.BufferImageCopy{ .image_subresource = .{ .mip_level = 1 }, .image_extent = .{ .width = 10, .height = 4, .depth = 1 } }));
+        try bench.submit();
+        for (0..40) |k| try testing.expectEqual(kind.cleared, std.mem.readInt(u32, staged[k * 4 ..][0..4], .little));
+        // And level 0 blitted, turned left to right: the one of 0 to 1
+        // into a B8G8R8A8, each texel the colour a sample reads, which this
+        // file's own decoder works out from the word; the one of whole
+        // numbers into an R32G32B32A32_UINT, each its four numbers.
+        var source: [20 * 9 * 4]u8 = undefined;
+        for (0..9) |y| for (0..20) |x| std.mem.writeInt(u32, source[(y * 20 + x) * 4 ..][0..4], wordOf(x, y), .little);
+        const whole = kind.format == .a2b10g10r10_uint_pack32;
+        const target = try bench.bareImage(.{ .format = if (whole) .r32g32b32a32_uint else .b8g8r8a8_unorm, .extent = extent, .usage = facet.IMAGE_USAGE_TRANSFER_SRC | facet.IMAGE_USAGE_TRANSFER_DST }, false);
+        const turned = facet.ImageBlit{ .src_offsets = .{ .{}, .{ .x = 20, .y = 9, .z = 1 } }, .dst_offsets = .{ .{ .x = 20 }, .{ .y = 9, .z = 1 } } };
+        @memset(staged[0 .. 20 * 9 * 16], 0);
+        commands = try bench.record();
+        fb.CmdBlitImage(commands, made, .transfer_src_optimal, target, .transfer_dst_optimal, 1, @ptrCast(&turned), .nearest);
+        fb.CmdCopyImageToBuffer(commands, target, .transfer_src_optimal, staging, 1, @ptrCast(&facet.BufferImageCopy{ .image_extent = extent }));
+        try bench.submit();
+        for (0..9) |y| for (0..20) |x| {
+            const k = y * 20 + 19 - x;
+            if (whole) {
+                const word = wordOf(19 - x, y);
+                const numbers = [4]u32{ word & 0x3ff, word >> 10 & 0x3ff, word >> 20 & 0x3ff, word >> 30 };
+                for (numbers, 0..) |number, c| try testing.expectEqual(number, std.mem.readInt(u32, staged[(y * 20 + x) * 16 + c * 4 ..][0..4], .little));
+            } else {
+                try testing.expectEqual(sampledColor(kind.format, &source, k).?, std.mem.readInt(u32, staged[(y * 20 + x) * 4 ..][0..4], .little));
+            }
+        };
+    }
+}
+
 test "a device of the V3D's layout keeps the signed channels as they lie, texels of 1 to 8 bytes where its tiling puts them, clears them to the numbers nearest the floats given, and blits them as the colour a sample reads (since 1.253)" {
     // v3dv's R8_SNORM, R8G8_SNORM, R8G8B8A8_SNORM, A8B8G8R8_SNORM_PACK32,
     // R16_SNORM, R16G16_SNORM and R16G16B16A16_SNORM (v3dvx_formats.c:171,
@@ -17802,6 +17890,35 @@ test "a clear of a texture of the floats of one channel and two writes them into
     }
 }
 
+test "a clear of a texture of a 2-10-10-10 word writes the nearest 10 bits and 2 of each float held to 0 to 1, or the numbers held to 1023 and 3, into its own word, on the cores (since 1.254)" {
+    var bench = try Bench.up();
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const _image = @import("../image/_image.zig");
+    const usage = facet.IMAGE_USAGE_SAMPLED | facet.IMAGE_USAGE_TRANSFER_DST | facet.IMAGE_USAGE_TRANSFER_SRC;
+    const side4 = facet.Extent3D{ .width = 4, .height = 4 };
+    const read_buffer, const read_back = try bench.buffer(16 * 4, facet.BUFFER_USAGE_TRANSFER_DST);
+    const Kind = struct { format: facet.Format, texels: facet.texture.Format, color: facet.ClearColorValue, word: u32 };
+    for ([_]Kind{
+        // -2 held to 0, 0.5 511.5 and so 512, 0.3 306.9 and so 307, and
+        // 0.6 1.8 of 3 and so 2.
+        .{ .format = .a2b10g10r10_unorm_pack32, .texels = .rgb10a2, .color = .{ .float32 = .{ -2, 0.5, 0.3, 0.6 } }, .word = 512 << 10 | 307 << 20 | 2 << 30 },
+        // 2000 held to 1023, 5, 1023, and 9 held to 3.
+        .{ .format = .a2b10g10r10_uint_pack32, .texels = .rgb10a2u, .color = .{ .uint32 = .{ 2000, 5, 1023, 9 } }, .word = 1023 | 5 << 10 | 1023 << 20 | 3 << 30 },
+    }) |kind| {
+        const made = try bench.bareImage(.{ .format = kind.format, .extent = side4, .usage = usage }, false);
+        const image = _objects.of(_image.Image, made);
+        try testing.expectEqual(_image.Kind.texture, image.kind);
+        try testing.expectEqual(kind.texels, image.texels.format);
+        @memset(read_back[0 .. 16 * 4], 0xAA);
+        const commands = try bench.record();
+        fb.CmdClearColorImage(commands, made, .transfer_dst_optimal, &kind.color, 1, @ptrCast(&facet.ImageSubresourceRange{}));
+        fb.CmdCopyImageToBuffer(commands, made, .transfer_src_optimal, read_buffer, 1, @ptrCast(&facet.BufferImageCopy{ .image_extent = side4 }));
+        try bench.submit();
+        for (0..16) |k| try testing.expectEqual(kind.word, std.mem.readInt(u32, read_back[k * 4 ..][0..4], .little));
+    }
+}
+
 test "a clear of a texture of the signed channels writes the nearest numbers into its own texel, what it has not got of the colour dropped, on the cores (since 1.253)" {
     var bench = try Bench.up();
     defer bench.down();
@@ -20456,6 +20573,21 @@ test "a device whose tiles draw the fourteen as the V3D's do: each a colour atta
     var read_back: ?*facet.Image = null;
     try testing.expectEqual(facet.Result.success, fb.CreateImage(device, &.{ .format = .r16g16b16a16_sfloat, .extent = extent, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT | facet.IMAGE_USAGE_SAMPLED }, &read_back));
     fb.DestroyImage(device, read_back);
+    // And of the fourteen each a sampler reads where it lies, which is
+    // each it says SAMPLED_IMAGE of but A1R5G5B5, unpacked as it is
+    // copied in: the floats of one channel and two since 1.252, and
+    // A2B10G10R10_UNORM_PACK32 since 1.254. The sRGB words and
+    // A8B8G8R8_UNORM_PACK32 are sampled by nothing yet (item 34).
+    var both: u32 = 0;
+    for (texel_targets) |format| {
+        fb.GetPhysicalDeviceFormatProperties(bench.physical, format, &properties);
+        const lies = properties.optimal_tiling_features & facet.FORMAT_FEATURE_SAMPLED_IMAGE != 0 and format != .a1r5g5b5_unorm_pack16;
+        if (lies) both += 1;
+        var drawn_read: ?*facet.Image = null;
+        try testing.expectEqual(if (lies) facet.Result.success else facet.Result.error_validation_failed, fb.CreateImage(device, &.{ .format = format, .extent = extent, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT | facet.IMAGE_USAGE_SAMPLED }, &drawn_read));
+        fb.DestroyImage(device, drawn_read);
+    }
+    try testing.expectEqual(@as(u32, 9), both);
 }
 
 test "a device whose tiles draw the twenty-one as the V3D's do: each a colour attachment of its own format, never blended, kept for the key, and an image both drawn and read back only where it keeps a texture of whole numbers (since 1.229; read back since 1.243)" {
@@ -20501,8 +20633,9 @@ test "a device whose tiles draw the twenty-one as the V3D's do: each a colour at
         // where the tiles stored it and whose subpass reads one it draws
         // into out of the tile buffer (since 1.243); refused where it
         // keeps none, as the V3D refused all twenty-one until then, and
-        // A2B10G10R10_UINT_PACK32, which is no texture's format, either
-        // way.
+        // A2B10G10R10_UINT_PACK32 either way: a texture keeps its word
+        // since 1.254, but what the V3D's tiles store of it has not been
+        // read back by its TMU.
         var image: ?*facet.Image = null;
         try testing.expectEqual(facet.Result.success, fb.CreateImage(device, &.{ .format = format, .extent = extent, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT | facet.IMAGE_USAGE_TRANSFER_SRC | facet.IMAGE_USAGE_TRANSFER_DST }, &image));
         fb.DestroyImage(device, image);
@@ -20518,11 +20651,14 @@ test "a device whose tiles draw the twenty-one as the V3D's do: each a colour at
             }
         }
     }
-    // The cores, which read back what they drew, make the same sampled.
+    // The cores, which read back what they drew, make the same sampled,
+    // and since 1.254 A2B10G10R10_UINT_PACK32 as well.
     physical.can.target_reads = true;
-    var read_back: ?*facet.Image = null;
-    try testing.expectEqual(facet.Result.success, fb.CreateImage(device, &.{ .format = .r32g32b32a32_uint, .extent = extent, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT | facet.IMAGE_USAGE_SAMPLED }, &read_back));
-    fb.DestroyImage(device, read_back);
+    for ([2]facet.Format{ .r32g32b32a32_uint, .a2b10g10r10_uint_pack32 }) |format| {
+        var read_back: ?*facet.Image = null;
+        try testing.expectEqual(facet.Result.success, fb.CreateImage(device, &.{ .format = format, .extent = extent, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT | facet.IMAGE_USAGE_SAMPLED }, &read_back));
+        fb.DestroyImage(device, read_back);
+    }
 }
 
 /// What the tests of the whole numbers draw with: the push constants'
