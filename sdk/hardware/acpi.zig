@@ -155,6 +155,10 @@ pub const Facts = struct {
     /// Which of that clock's registers holds the century, 0 where the
     /// tables name none and the year's two digits are all there is.
     rtc_century: u8 = 0,
+    /// Which hold its alarm's day of the month and its month, 0 where the
+    /// tables name none and the alarm matches less.
+    rtc_day_alarm: u8 = 0,
+    rtc_month_alarm: u8 = 0,
 
     /// Where the table of video BIOS images is (VFCT): the firmware's
     /// copy of each display device's own BIOS, which the device's driver
@@ -929,13 +933,16 @@ const FADT_PM1_CONTROL_LENGTH = 89;
 
 /// What the kernel takes of the fixed description (`readFadt`): the
 /// timer's port and how many bits of its counter count, whether the
-/// machine has the battery-backed clock and which of its registers holds
-/// the century, and the power management hardware. A table too short for
+/// machine has the battery-backed clock and which of its registers hold
+/// the century and the alarm's day and month, and the power management
+/// hardware. A table too short for
 /// the first revision's flags says nothing about any of them.
 fn takeFixed(facts: *Facts, table: usize) void {
     const fixed = readFadt(table);
     if (fixed.length < FADT_FLAGS + 4) return;
     facts.rtc_century = fixed.century;
+    facts.rtc_day_alarm = fixed.day_alrm;
+    facts.rtc_month_alarm = fixed.mon_alrm;
     facts.rtc = fixed.iapc_boot_arch & BOOT_CMOS_RTC_NOT_PRESENT == 0;
     takePower(facts, &fixed);
     if (fixed.pm_tmr_len != 4) return;

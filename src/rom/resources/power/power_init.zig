@@ -24,7 +24,7 @@ const firmware = @import("source/acpi.zig");
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = power.POWERNAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 1;
+pub const RESOURCE_REVISION = 2;
 const BUILD_DATE = "29.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
@@ -93,6 +93,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     pb.notice_signal = 0;
     pb.starter = null;
     pb.acpi_notify = null;
+    pb.wake_at = 0;
     sys_base.NewList(&pb.notify);
     sys_base.InitSemaphore(&pb.lock);
     pb.acpi = firmware.open(pb);

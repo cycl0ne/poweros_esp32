@@ -241,3 +241,45 @@ test "an x86-64 machine's clock: registers that hold no date" {
     try testing.expect(cmos.dateOf(.{ .second = 0, .minute = 0, .hour = 0x25, .day = 1, .month = 1, .year = 0x26 }, packed_hours) == null);
     try testing.expect(cmos.dateOf(.{ .second = 0, .minute = 0, .hour = 0, .day = 1, .month = 0x13, .year = 0x26 }, packed_hours) == null);
 }
+
+test "an x86-64 machine's clock: its alarm's registers, in the settings the clock is in" {
+    const evening: utility.ClockData = .{ .sec = 5, .min = 30, .hour = 19, .mday = 29, .month = 11, .year = 2026 };
+    // Two digits to a byte, hours round the clock once.
+    const packed_hours: u8 = 1 << 1;
+    const kept = cmos.alarmOf(evening, packed_hours);
+    try testing.expectEqual(@as(u8, 0x05), kept.second);
+    try testing.expectEqual(@as(u8, 0x30), kept.minute);
+    try testing.expectEqual(@as(u8, 0x19), kept.hour);
+    try testing.expectEqual(@as(u8, 0x29), kept.day);
+    try testing.expectEqual(@as(u8, 0x11), kept.month);
+    // Plain numbers, hours twice twelve: the evening's with the
+    // afternoon's mark, and both midnight and noon as twelve.
+    const plain: u8 = 1 << 2;
+    try testing.expectEqual(@as(u8, 7 | (1 << 7)), cmos.alarmOf(evening, plain).hour);
+    try testing.expectEqual(@as(u8, 30), cmos.alarmOf(evening, plain).minute);
+    try testing.expectEqual(@as(u8, 12), cmos.alarmOf(.{ .hour = 0, .mday = 1, .month = 1, .year = 2026 }, plain).hour);
+    try testing.expectEqual(@as(u8, 12 | (1 << 7)), cmos.alarmOf(.{ .hour = 12, .mday = 1, .month = 1, .year = 2026 }, plain).hour);
+}
+
+test "an alarm that matches the day comes round again a month on, one that matches the month a year on" {
+    const _clock = @import("clock/_clock.zig");
+    const today: utility.ClockData = .{ .sec = 0, .min = 0, .hour = 10, .mday = 31, .month = 1, .year = 2026 };
+    // A month on from the 31st of January: February's last day.
+    const month = _clock.nextSameDay(today, false);
+    try testing.expectEqual(@as(u16, 2), month.month);
+    try testing.expectEqual(@as(u16, 28), month.mday);
+    try testing.expectEqual(@as(u16, 2026), month.year);
+    try testing.expectEqual(@as(u16, 10), month.hour);
+    // In a leap year, the 29th.
+    try testing.expectEqual(@as(u16, 29), _clock.nextSameDay(.{ .mday = 31, .month = 1, .year = 2028 }, false).mday);
+    // December's next month is January of the next year.
+    const december = _clock.nextSameDay(.{ .mday = 15, .month = 12, .year = 2026 }, false);
+    try testing.expectEqual(@as(u16, 1), december.month);
+    try testing.expectEqual(@as(u16, 2027), december.year);
+    try testing.expectEqual(@as(u16, 15), december.mday);
+    // A year on from the 29th of February: the next year's 28th.
+    const year = _clock.nextSameDay(.{ .mday = 29, .month = 2, .year = 2028 }, true);
+    try testing.expectEqual(@as(u16, 2029), year.year);
+    try testing.expectEqual(@as(u16, 2), year.month);
+    try testing.expectEqual(@as(u16, 28), year.mday);
+}

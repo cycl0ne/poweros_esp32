@@ -29,7 +29,8 @@
 //! transaction a byte through its two ports, and its queries, asked as
 //! its event is raised; `notify/` tells whoever asked of the
 //! notifications the methods send; `sleep/` puts the machine into a
-//! sleep state its firmware describes - off.
+//! sleep state its firmware describes - off -, and has the clock's alarm
+//! wake it from one.
 //!
 //! **Where it runs.** `machine/` is what the interpreter asks of what it
 //! runs in - memory, the log, the lock, the clock and its waits, the
@@ -91,3 +92,4 @@ pub const NextAcpiNotify = @import("notify/nextacpinotify.zig").NextAcpiNotify;
 pub const RemAcpiNotify = @import("notify/remacpinotify.zig").RemAcpiNotify;
 pub const GetAcpiEvents = @import("events/getacpievents.zig").GetAcpiEvents;
 pub const EnterAcpiState = @import("sleep/enteracpistate.zig").EnterAcpiState;
+pub const SetAcpiWake = @import("sleep/setacpiwake.zig").SetAcpiWake;

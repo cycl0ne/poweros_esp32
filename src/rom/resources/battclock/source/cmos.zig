@@ -19,6 +19,15 @@
 //! may be half the old time and half the new; so a read waits for that
 //! mark to clear and then reads everything twice, and takes it only when
 //! the two agree.
+//!
+//! **Its alarm** is three more registers - the second, the minute and the
+//! hour it comes at -, and where the firmware's tables name them, one for
+//! the day of the month and one for the month (`PART_DayAlarm`,
+//! `PART_MonthAlarm`). Turned on, it raises the clock's interrupt as the
+//! time it holds comes round, which a machine's power management takes
+//! as the clock's alarm. Some chipsets take no write to those registers
+//! while the clock carries a second over, so they are written between two
+//! of its seconds, and again where a carry came in between.
 
 const sdk = @import("sdk");
 const utility = sdk.utility;
@@ -37,6 +46,12 @@ const MONTH = 0x08;
 const YEAR = 0x09;
 const STATUS_A = 0x0A;
 const STATUS_B = 0x0B;
+/// The alarm's registers, and the status register whose read clears what
+/// the clock raised.
+const SECONDS_ALARM = 0x01;
+const MINUTES_ALARM = 0x03;
+const HOURS_ALARM = 0x05;
+const STATUS_C = 0x0C;
 
 /// Status A, bit 7: the clock is carrying a second over just now.
 const UPDATING: u8 = 1 << 7;
@@ -46,6 +61,8 @@ const UPDATING: u8 = 1 << 7;
 const HOURS_24: u8 = 1 << 1;
 const BINARY: u8 = 1 << 2;
 const STOPPED: u8 = 1 << 7;
+/// Status B: the alarm raises the clock's interrupt as it comes.
+const ALARM_ON: u8 = 1 << 5;
 /// Twice-twelve hours mark the afternoon in the high bit of the hour.
 const AFTERNOON: u8 = 1 << 7;
 
@@ -109,10 +126,7 @@ pub fn read(century: u8) ?Registers {
     var last: ?Registers = null;
     var left: u32 = tries;
     while (left > 0) : (left -= 1) {
-        var waited: u32 = 0;
-        while (read8(STATUS_A) & UPDATING != 0) : (waited += 1) {
-            if (waited == patience) return null;
-        }
+        if (!settled()) return null;
         const now: Registers = .{
             .second = read8(SECONDS),
             .minute = read8(MINUTES),
@@ -166,36 +180,113 @@ pub fn dateOf(regs: Registers, status_b: u8) ?utility.ClockData {
     };
 }
 
+/// Whether the clock is not carrying a second over, waited for at most
+/// `patience` looks.
+fn settled() bool {
+    var waited: u32 = 0;
+    while (read8(STATUS_A) & UPDATING != 0) : (waited += 1) {
+        if (waited == patience) return false;
+    }
+    return true;
+}
+
 /// `date` into the clock, in the settings it is in: it is stopped while
 /// its registers are written, so that it cannot carry a second over
-/// between two of them, and started again afterwards. The weekday is
+/// between two of them, and started again afterwards, its status written
+/// back as it found it - the alarm's bit among it. The weekday is
 /// written too, since something else may read it, and the date's own
 /// count of it is 0 for Sunday where this part counts from 1.
 pub fn write(date: utility.ClockData, status_b: u8, century: u8) void {
     const plain = status_b & BINARY != 0;
-    const twice = status_b & HOURS_24 == 0;
-    var hour: u8 = @intCast(date.hour);
-    var mark: u8 = 0;
-    if (twice) {
-        mark = if (hour >= 12) AFTERNOON else 0;
-        hour = @intCast(if (hour % 12 == 0) 12 else hour % 12);
-    }
-    write8(STATUS_B, status_b | STOPPED);
+    const found = read8(STATUS_B);
+    write8(STATUS_B, found | STOPPED);
     putNumber(SECONDS, @intCast(date.sec), plain);
     putNumber(MINUTES, @intCast(date.min), plain);
-    write8(HOURS, (if (plain) hour else toPacked(hour)) | mark);
+    write8(HOURS, hourOf(@intCast(date.hour), status_b));
     putNumber(WEEKDAY, @intCast(date.wday + 1), plain);
     putNumber(DAY, @intCast(date.mday), plain);
     putNumber(MONTH, @intCast(date.month), plain);
     putNumber(YEAR, @intCast(date.year % 100), plain);
     if (century != 0) putNumber(century, @intCast(date.year / 100), plain);
-    write8(STATUS_B, status_b & ~STOPPED);
+    write8(STATUS_B, found & ~STOPPED);
 }
 
 /// One register written as the clock keeps its figures: a plain number,
 /// or two digits to a byte.
 fn putNumber(index: u8, value: u8, plain: bool) void {
-    write8(index, if (plain) value else toPacked(value));
+    write8(index, numberOf(value, plain));
+}
+
+/// A number as the clock keeps its figures.
+fn numberOf(value: u8, plain: bool) u8 {
+    return if (plain) value else toPacked(value);
+}
+
+/// An hour as the clock keeps it: around the clock, or twice twelve with
+/// the afternoon's mark - twelve for midnight and for noon.
+fn hourOf(hour: u8, status_b: u8) u8 {
+    const plain = status_b & BINARY != 0;
+    if (status_b & HOURS_24 != 0) return numberOf(hour, plain);
+    const mark: u8 = if (hour >= 12) AFTERNOON else 0;
+    const twelve: u8 = if (hour % 12 == 0) 12 else hour % 12;
+    return numberOf(twelve, plain) | mark;
+}
+
+/// The alarm as the clock keeps it: the time of day it comes at, and the
+/// day of the month and the month, for a clock with registers for them.
+pub const Alarm = struct {
+    second: u8 = 0,
+    minute: u8 = 0,
+    hour: u8 = 0,
+    day: u8 = 0,
+    month: u8 = 0,
+};
+
+/// `date` as the alarm's registers hold it, in the settings the clock is
+/// in.
+pub fn alarmOf(date: utility.ClockData, status_b: u8) Alarm {
+    const plain = status_b & BINARY != 0;
+    return .{
+        .second = numberOf(@intCast(date.sec), plain),
+        .minute = numberOf(@intCast(date.min), plain),
+        .hour = hourOf(@intCast(date.hour), status_b),
+        .day = numberOf(@intCast(date.mday), plain),
+        .month = numberOf(@intCast(date.month), plain),
+    };
+}
+
+/// The alarm set to `alarm` and turned on: `day` and `month` the indexes
+/// of its registers for the day of the month and the month, 0 where it
+/// has none. Whether the clock took it - false for one that never
+/// settles.
+///
+/// Its bit is turned off first, so that nothing the old alarm raised
+/// counts as the new one's; the registers are written between two of
+/// the clock's seconds, and again where a carry came in between; what the
+/// clock raised before is cleared, and the alarm turned on.
+pub fn setAlarm(alarm: Alarm, day: u8, month: u8) bool {
+    write8(STATUS_B, read8(STATUS_B) & ~ALARM_ON);
+    var left: u32 = tries;
+    while (left > 0) : (left -= 1) {
+        if (!settled()) return false;
+        const second = read8(SECONDS);
+        write8(HOURS_ALARM, alarm.hour);
+        write8(MINUTES_ALARM, alarm.minute);
+        write8(SECONDS_ALARM, alarm.second);
+        if (day != 0) write8(day, alarm.day);
+        if (month != 0) write8(month, alarm.month);
+        if (read8(STATUS_A) & UPDATING != 0 or read8(SECONDS) != second) continue;
+        _ = read8(STATUS_C);
+        write8(STATUS_B, read8(STATUS_B) | ALARM_ON);
+        return true;
+    }
+    return false;
+}
+
+/// The alarm turned off, and what it raised cleared.
+pub fn clearAlarm() void {
+    write8(STATUS_B, read8(STATUS_B) & ~ALARM_ON);
+    _ = read8(STATUS_C);
 }
 
 /// How the clock keeps its figures: status B, which the firmware set up

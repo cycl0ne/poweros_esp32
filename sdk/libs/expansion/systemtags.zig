@@ -402,6 +402,12 @@ pub const PART_SharedMemory = PART_Dummy + 0x58;
 /// can take more, and CTS, which tells it it may send.
 pub const PART_PinRts = PART_Dummy + 0x59;
 pub const PART_PinCts = PART_Dummy + 0x5A;
+/// Where a clock's alarm keeps the day of the month it comes on, and the
+/// month: the index of each register among the clock's own. Absent where
+/// the clock has no such register, and its alarm then matches the time
+/// of day alone - or the time and the day.
+pub const PART_DayAlarm = PART_Dummy + 0x5B;
+pub const PART_MonthAlarm = PART_Dummy + 0x5C;
 
 /// What PART_SharedMemory points at.
 pub const SharedMemory = extern struct {
@@ -778,8 +784,9 @@ pub const CHIP_UEFI_FB: u32 = 50;
 /// The battery-backed clock an x86-64 machine has always had
 /// (PARTKIND_RTC on BUS_PORT): PART_Address the first of its two ports,
 /// PART_Century the index of the register that holds the century where
-/// the firmware's tables name one. A cell keeps it while the machine is
-/// off.
+/// the firmware's tables name one, PART_DayAlarm and PART_MonthAlarm
+/// those of its alarm's day and month where they name them. A cell keeps
+/// it while the machine is off.
 pub const CHIP_MC146818: u32 = 51;
 /// The power management an x86-64 machine's chipset has (PARTKIND_POWER
 /// on BUS_PORT): PART_Address its event block and PART_PowerControl its

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! power.resource: the machine's own power - what can be done about it,
-//! turning it off, and who is told when its power button is pressed.
+//! turning it off and having it come back on at a time, and who is told
+//! when its power button is pressed.
 //!
 //! What the machine can do is worked out as the resource starts, added to
 //! once the firmware's code is started, and answered by PowerAbilities,
@@ -10,7 +11,9 @@
 //! tables, in their own language. Where acpi.resource has started their
 //! code the machine is put into the off state they describe, the
 //! firmware told first (`source/acpi.zig`); where it has not, the
-//! resource asks the firmware's own call.
+//! resource asks the firmware's own call. Coming back on at a time is
+//! the clock's alarm, which that off state wakes the machine on where the
+//! firmware's code is told to (SetPowerWake).
 //!
 //! The button is the board's PARTKIND_POWER part: where the hardware that
 //! reports a press is, and which line it raises (`source/acpipm.zig`). A
@@ -102,6 +105,16 @@ test "a request is told of a press, and given back" {
     // Null is nothing to give back.
     call(pb).RemPowerNotify(null);
     pb.abilities = 0;
+    try tearDown(pb);
+}
+
+test "a machine that cannot be woken at a time says so, and has no wake to take away" {
+    const pb = try setUp();
+    defer kexec.deinit();
+    try testing.expectEqual(power.POWERERR_NO_WAKE, call(pb).SetPowerWake(60));
+    try testing.expectEqual(@as(u32, 0), pb.wake_at);
+    try testing.expectEqual(power.POWERERR_OK, call(pb).SetPowerWake(0));
+    try testing.expectEqual(@as(u32, 0), pb.wake_at);
     try tearDown(pb);
 }
 

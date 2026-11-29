@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! power.resource's functions: what the machine can do about its own
-//! power, turning it off, and who is told when its power button is
-//! pressed. A resource: no Open or Close, its first function in the first
-//! slot. The base comes from OpenResource("power.resource").
+//! power, turning it off and having it come back on at a time, and who
+//! is told when its power button is pressed. A resource: no Open or
+//! Close, its first function in the first slot. The base comes from
+//! OpenResource("power.resource").
 ##include libs/exec/exec as exec
 ##include resources/power as power
 ##basetype PowerBase
@@ -20,4 +21,7 @@ void PowerOff()
 ?*power.PowerNotify AddPowerNotify(*exec.Task task, u32 signals)
 /// No more of that.
 void RemPowerNotify(?*power.PowerNotify notify)
+/// The machine woken `seconds` from now once it is off (PowerOff); 0
+/// takes the wake away. POWERERR_*.
+u32 SetPowerWake(u32 seconds)
 ##end

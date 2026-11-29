@@ -14,6 +14,7 @@ const PowerAbilities = @import("machine/powerabilities.zig").PowerAbilities;
 const PowerOff = @import("machine/poweroff.zig").PowerOff;
 const AddPowerNotify = @import("notify/addpowernotify.zig").AddPowerNotify;
 const RemPowerNotify = @import("notify/rempowernotify.zig").RemPowerNotify;
+const SetPowerWake = @import("machine/setpowerwake.zig").SetPowerWake;
 
 /// power.resource's interface, as the SDK generates it from
 /// sdk/fd/power_lib.fd.
@@ -42,6 +43,7 @@ const contract_files = [_][]const u8{
     @embedFile("machine/poweroff.zig"),
     @embedFile("notify/addpowernotify.zig"),
     @embedFile("notify/rempowernotify.zig"),
+    @embedFile("machine/setpowerwake.zig"),
 };
 
 fn lvoPowerAbilities(pb: *PowerBase) callconv(.c) u32 {
@@ -56,6 +58,9 @@ fn lvoAddPowerNotify(pb: *PowerBase, task: *exec.Task, signals: u32) callconv(.c
 fn lvoRemPowerNotify(pb: *PowerBase, notify: ?*power.PowerNotify) callconv(.c) void {
     RemPowerNotify(pb, notify);
 }
+fn lvoSetPowerWake(pb: *PowerBase, seconds: u32) callconv(.c) u32 {
+    return SetPowerWake(pb, seconds);
+}
 
 /// The jump table, in slot order: a resource has no standard vectors, so
 /// its first function is in the first slot.
@@ -64,4 +69,5 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoPowerOff),
     vec(lvoAddPowerNotify),
     vec(lvoRemPowerNotify),
+    vec(lvoSetPowerWake),
 };

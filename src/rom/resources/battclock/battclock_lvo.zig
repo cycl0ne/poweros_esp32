@@ -12,6 +12,7 @@ const BattClockBase = @import("battclock_base.zig").BattClockBase;
 const ResetBattClock = @import("clock/resetbattclock.zig").ResetBattClock;
 const ReadBattClock = @import("clock/readbattclock.zig").ReadBattClock;
 const WriteBattClock = @import("clock/writebattclock.zig").WriteBattClock;
+const WriteBattAlarm = @import("clock/writebattalarm.zig").WriteBattAlarm;
 
 /// battclock.resource's interface, as the SDK generates it from
 /// sdk/fd/battclock_lib.fd.
@@ -39,6 +40,7 @@ const contract_files = [_][]const u8{
     @embedFile("clock/resetbattclock.zig"),
     @embedFile("clock/readbattclock.zig"),
     @embedFile("clock/writebattclock.zig"),
+    @embedFile("clock/writebattalarm.zig"),
 };
 
 fn lvoResetBattClock(cb: *BattClockBase) callconv(.c) void {
@@ -50,6 +52,9 @@ fn lvoReadBattClock(cb: *BattClockBase) callconv(.c) u32 {
 fn lvoWriteBattClock(cb: *BattClockBase, seconds: u32) callconv(.c) void {
     WriteBattClock(cb, seconds);
 }
+fn lvoWriteBattAlarm(cb: *BattClockBase, seconds: u32) callconv(.c) u32 {
+    return WriteBattAlarm(cb, seconds);
+}
 
 /// The jump table, in slot order: a resource has no standard vectors, so
 /// its first function is in the first slot.
@@ -57,6 +62,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoResetBattClock),
     vec(lvoReadBattClock),
     vec(lvoWriteBattClock),
+    vec(lvoWriteBattAlarm),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

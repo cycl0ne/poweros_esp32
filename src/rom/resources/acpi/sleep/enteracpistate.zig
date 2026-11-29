@@ -5,9 +5,11 @@
 //! The firmware is told first, by the methods it has for it: `\_TTS`, the
 //! state the system is going to; `\_PTS`, to prepare for it - where a
 //! machine's embedded controller learns that it goes off -; and
-//! `\_SI._SST`, its indicators. Then every event is turned off and every
-//! status cleared, the wake status among them, and the two values the
-//! state's `\_S5` holds are written into the control blocks, each block
+//! `\_SI._SST`, its indicators. Then every general event is turned off
+//! and every status cleared, the wake status among them - the fixed
+//! events' enable bits kept, so that the clock's alarm wakes the machine
+//! where SetAcpiWake turned it on -, and the two values the state's
+//! `\_S5` holds are written into the control blocks, each block
 //! its own: the sleep type first, and then, in a second write, with the
 //! bit that enters the state, since some chipsets take the type only when
 //! it is written apart from that bit.
@@ -72,7 +74,9 @@ const GIVE_UP_MS = 1_000;
 /// an error is said in the log, and the machine goes off all the same.
 /// Then every general event is turned off and cleared, and every fixed
 /// event's status - the wake status among them - cleared, so that nothing
-/// raised before wakes the machine at once. `\_S5`'s two values - a
+/// raised before wakes the machine at once; the fixed events' enable bits
+/// are kept, so that the clock's alarm, where SetAcpiWake turned it on,
+/// wakes the machine as it comes. `\_S5`'s two values - a
 /// package's first two integers, or the two low bytes of a single one -
 /// are written into the two control blocks as their sleep type, the
 /// first into the first and the second into the second, and then again
@@ -107,7 +111,7 @@ const GIVE_UP_MS = 1_000;
 /// and has sleep registers of its own instead is not put to sleep either.
 ///
 /// SEE ALSO:
-/// `StartAcpi`, power.resource's `PowerOff`
+/// `StartAcpi`, `SetAcpiWake`, power.resource's `PowerOff`
 ///
 /// EXAMPLES:
 /// ```zig

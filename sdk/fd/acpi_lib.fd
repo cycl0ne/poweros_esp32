@@ -58,4 +58,7 @@ u32 GetAcpiEvents(?[*]acpi.AcpiEvent events, u32 count)
 /// firmware describes it - off, for now. It returns only where that could
 /// not be done: why (ACPIERR_*).
 u32 EnterAcpiState(u32 state)
+/// What wakes the machine from a sleep state turned on, the rest off:
+/// ACPI_WAKEF_*. Whether it could be done (ACPIERR_*).
+u32 SetAcpiWake(u32 wakes)
 ##end

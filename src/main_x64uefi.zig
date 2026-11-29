@@ -96,8 +96,9 @@ var screen: handover.Framebuffer = .{};
 var panel: [12]Tag = @splat(.done);
 /// The battery-backed clock's part, written where the firmware's tables
 /// do not say the machine is one of the few without that clock. Which of
-/// its registers holds the century is theirs to say as well.
-var clock_part: [7]Tag = @splat(.done);
+/// its registers hold the century and the alarm's day and month is
+/// theirs to say as well.
+var clock_part: [9]Tag = @splat(.done);
 /// PCI's part, where the firmware's tables say where its configuration
 /// space is. What is behind the bridge the firmware has already placed,
 /// and the kernel says so: moving anything would move the screen it is
@@ -187,6 +188,8 @@ fn takeClock() void {
         .value(st.PART_Bus, st.BUS_PORT),
         .value(st.PART_Address, hardware.map.RTC_INDEX),
         .value(st.PART_Century, tables.rtc_century),
+        .value(st.PART_DayAlarm, tables.rtc_day_alarm),
+        .value(st.PART_MonthAlarm, tables.rtc_month_alarm),
         .done,
     };
     _ = boards.system.addPart(&clock_part);

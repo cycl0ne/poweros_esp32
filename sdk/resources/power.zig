@@ -24,6 +24,14 @@
 //! Turning the machine off goes into the off state that code describes
 //! where it is started, and by the firmware's own call where it is not.
 //!
+//! **Back on at a time.** SetPowerWake has a machine PowerOff turns off
+//! come back on by itself: the clock's alarm is set (battclock.resource)
+//! and the firmware told to wake the machine on it, which takes the
+//! firmware's code started and a fixed event block that reports that
+//! alarm (POWERF_WAKE). The alarm reaches as far ahead as its registers
+//! match - the time of day, the day of the month, the month -: a day, a
+//! month or a year.
+//!
 //! Get its base with OpenResource(POWERNAME); its functions are in
 //! sdk/interface/power.zig.
 
@@ -34,6 +42,20 @@ pub const POWERNAME = "power.resource";
 pub const POWERF_OFF: u32 = 1 << 0;
 /// The machine has a power button, and says when it is pressed.
 pub const POWERF_BUTTON: u32 = 1 << 1;
+/// The machine can be woken at a time once it is off (SetPowerWake).
+pub const POWERF_WAKE: u32 = 1 << 2;
+
+/// What SetPowerWake answers: the wake set, or taken away;
+pub const POWERERR_OK: u32 = 0;
+/// nothing wakes this machine at a time - PowerAbilities answers without
+/// POWERF_WAKE -, or its clock did not take the alarm: no wake is left
+/// set;
+pub const POWERERR_NO_WAKE: u32 = 1;
+/// further ahead than the clock's alarm reaches - less than a day where
+/// it matches the time of day alone, before the same day and time of the
+/// next month where it matches the day as well, before those of the next
+/// year where it matches the month too: a wake set before is kept.
+pub const POWERERR_TOO_FAR: u32 = 2;
 
 /// A program told when the button is pressed (AddPowerNotify): the
 /// resource's, given back with RemPowerNotify.

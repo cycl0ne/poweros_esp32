@@ -11,7 +11,11 @@
 //! describes; and the clock's alarm, where the block reports it. The
 //! power button is power.resource's, and its bits are never touched here.
 //! The start clears the three and turns on the first two; the clock's
-//! alarm is only turned on to wake the machine at a time.
+//! alarm is only turned on to wake the machine at a time (SetAcpiWake),
+//! its status cleared first. A sleep state keeps it on, since entering
+//! one leaves the fixed enable bits as they are; an alarm that comes
+//! while the machine runs is said and turns it off, the wake it was for
+//! past.
 //!
 //! **The general events** are the bits of the two general event blocks,
 //! a status register and an enable register for each eight, numbered
@@ -377,6 +381,29 @@ pub fn silence(ab: *AcpiBase) void {
     }
 }
 
+/// The clock's alarm turned on - its status cleared first, so that an
+/// alarm that came before does not count - or off, in each fixed block,
+/// the server kept out: what SetAcpiWake does. False where the block
+/// does not report the alarm, and nothing is changed.
+pub fn setAlarm(ab: *AcpiBase, on: bool) bool {
+    const events = &ab.events;
+    if (events.fixed_served & RTC == 0) return false;
+    ab.machine.holdServer(ab);
+    defer ab.machine.releaseServer(ab);
+    for (events.fixed) |half| {
+        if (half.status.address == 0) continue;
+        const enable = read(ab, half.enable) orelse continue;
+        if (on) {
+            write(ab, half.status, RTC);
+            write(ab, half.enable, enable | RTC);
+        } else {
+            write(ab, half.enable, enable & ~@as(u64, RTC));
+        }
+    }
+    if (on) events.fixed_enabled |= RTC else events.fixed_enabled &= ~RTC;
+    return true;
+}
+
 /// The general events that are to be on turned on again: what a sleep
 /// state the machine did not enter leaves behind.
 pub fn restore(ab: *AcpiBase) void {
@@ -429,6 +456,9 @@ pub fn serve(ab: *AcpiBase) bool {
             const fired: u16 = @as(u16, @truncate(status & enable)) & events.fixed_served;
             if (fired == 0) continue;
             write(ab, half.status, fired);
+            // The clock's alarm has come: the wake it was turned on for
+            // is past.
+            if (fired & RTC != 0) write(ab, half.enable, enable & ~@as(u64, RTC));
             raised |= fired;
         }
         if (raised != 0) {
@@ -438,7 +468,10 @@ pub fn serve(ab: *AcpiBase) bool {
                 ab.machine.lockGiven(ab);
             }
             if (raised & SLEEP_BUTTON != 0) events.fixed_raised[1] +%= 1;
-            if (raised & RTC != 0) events.fixed_raised[2] +%= 1;
+            if (raised & RTC != 0) {
+                events.fixed_raised[2] +%= 1;
+                events.fixed_enabled &= ~RTC;
+            }
             const said = raised & (SLEEP_BUTTON | RTC);
             if (said != 0) {
                 _ = @atomicRmw(u32, &events.fixed_pending, .Or, said, .seq_cst);

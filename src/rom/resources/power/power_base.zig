@@ -32,6 +32,10 @@ pub const PowerBase = extern struct {
     /// Who asked to hear about a press, under `lock`. While this list has
     /// anything in it the machine is theirs to turn off.
     notify: exec.List = .{},
+    /// The clock's date the machine is to be woken at once it is off, in
+    /// the clock's seconds since 1 January 1978; 0 for none
+    /// (SetPowerWake), under `lock`.
+    wake_at: u32 = 0,
     lock: exec.SignalSemaphore = .{},
     /// The task that stops the drives and turns the machine off, the
     /// signals the server and the firmware's notifications wake it with,

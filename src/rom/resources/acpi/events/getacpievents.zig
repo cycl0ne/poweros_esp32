@@ -14,7 +14,8 @@ const _events = @import("_events.zig");
 /// fn GetAcpiEvents(ab: *AcpiBase, events: ?[*]acpi.AcpiEvent, count: u32) u32
 /// ```
 ///
-/// SINCE: 1.6; the embedded controller's event since 1.8. LVO -48.
+/// SINCE: 1.6; the embedded controller's event since 1.8, the clock's
+/// alarm turned on since 1.9. LVO -48.
 ///
 /// INPUTS:
 /// - `events` - where they go; null only counts them.
@@ -28,7 +29,9 @@ const _events = @import("_events.zig");
 /// The fixed events the resource answers come first (ACPI_EVENT_FIXED,
 /// `number` ACPI_FIXED_*): the firmware giving back the lock it shares,
 /// where the machine has one; the sleep button, where it is fixed
-/// hardware; the clock's alarm, where the fixed block reports it. Then
+/// hardware; the clock's alarm, where the fixed block reports it - on
+/// while SetAcpiWake has the machine wake on it, and off again once it
+/// came. Then
 /// each general event (ACPI_EVENT_GENERAL, by its number) that has a
 /// method, that wakes the machine, that is the embedded controller's, or
 /// that was raised: whether it is level-triggered, has a method, wakes
@@ -62,7 +65,7 @@ const _events = @import("_events.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `StartAcpi`, `AddAcpiNotify`
+/// `StartAcpi`, `AddAcpiNotify`, `SetAcpiWake`
 ///
 /// EXAMPLES:
 /// ```zig

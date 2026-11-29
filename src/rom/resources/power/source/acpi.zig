@@ -23,12 +23,23 @@
 //! off. Where the code was never started, or has no such state, it
 //! answers so, and the machine goes off by the firmware's own call
 //! (`machine/_machine.zig`).
+//!
+//! **Back on at a time** is the clock's alarm, set on the clock's own
+//! count (battclock.resource) and turned on as what wakes the machine
+//! from that state (SetAcpiWake): where the fixed event block reports the
+//! alarm, which the start's events say. The machine going off with a wake
+//! set checks the clock first: an alarm less than two seconds ahead
+//! would come before the machine is off and only come round again a day,
+//! a month or a year later, so it is taken away and the machine goes off
+//! without it.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const power = sdk.resources.power;
 const acpi = sdk.resources.acpi;
+const battclock = sdk.resources.battclock;
 const AcpiBase = acpi.AcpiBase;
+const BattClockBase = battclock.BattClockBase;
 const PowerBase = @import("../power_base.zig").PowerBase;
 
 /// The ids the button and the sleep button are described by.
@@ -36,6 +47,10 @@ const POWER_BUTTON = "PNP0C0C";
 const SLEEP_BUTTON = "PNP0C0E";
 /// What the firmware's code notifies a button with when it is pressed.
 const PRESSED = acpi.ACPI_NOTIFY_DEVICE_SPECIFIC;
+/// How far ahead of the clock a wake has to be as the machine goes off:
+/// the firmware's methods and the writes that put it off take well under
+/// a second.
+const WAKE_LEAD: u32 = 2;
 
 /// acpi.resource, where the machine has firmware code to run; null on
 /// every other.
@@ -84,19 +99,103 @@ pub fn heard(pb: *PowerBase) bool {
 /// which in the log.
 pub fn off(pb: *PowerBase) void {
     const ab = pb.acpi orelse return;
+    keepWake(pb);
     _ = ab.EnterAcpiState(acpi.ACPI_STATE_OFF);
 }
 
+/// The machine woken `seconds` from now once it is off: the clock's alarm
+/// set to the clock's own date that far on, and the firmware's code told
+/// to wake the machine on it. 0 takes both away. POWERERR_*; under the
+/// resource's semaphore.
+pub fn wake(pb: *PowerBase, seconds: u32) u32 {
+    if (seconds == 0) {
+        forget(pb);
+        return power.POWERERR_OK;
+    }
+    if (pb.abilities & power.POWERF_WAKE == 0) return power.POWERERR_NO_WAKE;
+    const ab = pb.acpi orelse return power.POWERERR_NO_WAKE;
+    const clock = clockOf(pb) orelse return power.POWERERR_NO_WAKE;
+    const now = clock.ReadBattClock();
+    if (now == 0) return power.POWERERR_NO_WAKE;
+    const at = now +| seconds;
+    switch (clock.WriteBattAlarm(at)) {
+        battclock.BATTALARM_SET => {},
+        battclock.BATTALARM_FAR => return power.POWERERR_TOO_FAR,
+        else => {
+            forget(pb);
+            return power.POWERERR_NO_WAKE;
+        },
+    }
+    pb.wake_at = at;
+    if (ab.SetAcpiWake(acpi.ACPI_WAKEF_ALARM) != acpi.ACPIERR_OK) {
+        forget(pb);
+        return power.POWERERR_NO_WAKE;
+    }
+    return power.POWERERR_OK;
+}
+
+/// A wake taken away: the clock's alarm, and the machine's waking on it.
+/// Nothing is touched where none was set, so that an alarm the firmware
+/// set for itself stays.
+fn forget(pb: *PowerBase) void {
+    if (pb.wake_at == 0) return;
+    pb.wake_at = 0;
+    if (clockOf(pb)) |clock| _ = clock.WriteBattAlarm(0);
+    if (pb.acpi) |ab| _ = ab.SetAcpiWake(0);
+}
+
+/// A wake looked at as the machine goes off: said, where it is still far
+/// enough ahead; taken away and said, where it is not.
+fn keepWake(pb: *PowerBase) void {
+    const sys = pb.sys_base;
+    sys.ObtainSemaphore(&pb.lock);
+    defer sys.ReleaseSemaphore(&pb.lock);
+    if (pb.wake_at == 0) return;
+    const now = if (clockOf(pb)) |clock| clock.ReadBattClock() else 0;
+    if (now != 0 and now +| WAKE_LEAD < pb.wake_at) {
+        exec.klog(sys, exec.LOG_INFO, "power: off, the clock's alarm to wake the machine in %u s\n", .{pb.wake_at - now});
+        return;
+    }
+    exec.klog(sys, exec.LOG_WARNING, "power: the wake's time has come before the machine is off: it goes off without it\n", .{});
+    forget(pb);
+}
+
+/// battclock.resource, which keeps the clock whose alarm wakes the
+/// machine; null where there is none.
+fn clockOf(pb: *PowerBase) ?*BattClockBase {
+    const resource = pb.sys_base.OpenResource(battclock.BATTCLOCKNAME) orelse return null;
+    return @ptrCast(@alignCast(resource));
+}
+
+/// Whether the clock's alarm can wake the machine from its off state:
+/// the fixed event block reports it - it is among the fixed events the
+/// start answers, which come first - and the clock holds a date to count
+/// an alarm from.
+fn alarmWakes(pb: *PowerBase, ab: *AcpiBase) bool {
+    var events: [3]acpi.AcpiEvent = undefined;
+    const listed = @min(ab.GetAcpiEvents(&events, events.len), events.len);
+    for (events[0..listed]) |event| {
+        if (event.kind != acpi.ACPI_EVENT_FIXED or event.number != acpi.ACPI_FIXED_RTC) continue;
+        const clock = clockOf(pb) orelse return false;
+        return clock.ReadBattClock() != 0;
+    }
+    return false;
+}
+
 /// What the started code describes taken into the abilities: a button
-/// that is a device, and the off state. Each is said once, as it is
+/// that is a device, the off state, and the clock's alarm waking the
+/// machine from it. The button and the wake are said once, as they are
 /// first found.
 fn look(pb: *PowerBase, ab: *AcpiBase) void {
     if (pb.abilities & power.POWERF_BUTTON == 0 and ab.NextAcpiDevice(null, POWER_BUTTON) != null) {
         pb.abilities |= power.POWERF_BUTTON;
         exec.klog(pb.sys_base, exec.LOG_INFO, "power: the power button the firmware describes is heard\n", .{});
     }
-    if (pb.abilities & power.POWERF_OFF == 0 and ab.FindAcpiNode(null, "\\_S5_") != null) {
-        pb.abilities |= power.POWERF_OFF;
+    if (ab.FindAcpiNode(null, "\\_S5_") == null) return;
+    pb.abilities |= power.POWERF_OFF;
+    if (pb.abilities & power.POWERF_WAKE == 0 and alarmWakes(pb, ab)) {
+        pb.abilities |= power.POWERF_WAKE;
+        exec.klog(pb.sys_base, exec.LOG_INFO, "power: the clock's alarm wakes the machine from off\n", .{});
     }
 }
 

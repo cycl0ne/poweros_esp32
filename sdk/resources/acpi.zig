@@ -465,8 +465,8 @@ pub const ACPI_CHOICE_SUBOPTIMAL: u8 = 2;
 
 // --- what a call says went wrong ------------------------------------------------
 
-/// What StartAcpi and EnterAcpiState answer, and why GetAcpiResources
-/// and EvaluateAcpi answered null, in their `err`.
+/// What StartAcpi, EnterAcpiState and SetAcpiWake answer, and why
+/// GetAcpiResources and EvaluateAcpi answered null, in their `err`.
 pub const ACPIERR_OK: u32 = 0;
 /// No template: the device has no `_CRS`, or the name holds, or its
 /// method answers, something other than a buffer.
@@ -497,6 +497,10 @@ pub const ACPIERR_NOT_STARTED: u32 = 9;
 pub const ACPIERR_NO_STATE: u32 = 10;
 /// The machine was put into the state, asked twice, and went on running.
 pub const ACPIERR_NOT_ENTERED: u32 = 11;
+/// A wake the machine does not have - its fixed event block does not
+/// report the clock's alarm -, or one SetAcpiWake does not know: nothing
+/// was changed.
+pub const ACPIERR_NO_WAKE: u32 = 12;
 
 // --- what a name holds (EvaluateAcpi) ----------------------------------------------
 
@@ -658,3 +662,7 @@ pub const ACPI_FIXED_RTC: u16 = 10;
 /// S5, off: the machine without power but for what wakes it, nothing of
 /// what it ran kept.
 pub const ACPI_STATE_OFF: u32 = 5;
+
+/// What wakes the machine from a sleep state (SetAcpiWake), a bit each:
+/// the clock's alarm, the fixed event block's event for it.
+pub const ACPI_WAKEF_ALARM: u32 = 1 << 0;

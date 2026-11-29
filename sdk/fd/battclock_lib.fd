@@ -15,4 +15,7 @@ void ResetBattClock()
 u32 ReadBattClock()
 /// Set the clock to `seconds` since 1 January 1978.
 void WriteBattClock(u32 seconds)
+/// Set the clock's alarm to `seconds` since 1 January 1978, as the clock
+/// counts them, or take it away for 0: BATTALARM_*.
+u32 WriteBattAlarm(u32 seconds)
 ##end

@@ -1,9 +1,10 @@
 # power.resource
 
 power.resource's functions: what the machine can do about its own
-power, turning it off, and who is told when its power button is
-pressed. A resource: no Open or Close, its first function in the first
-slot. The base comes from OpenResource("power.resource").
+power, turning it off and having it come back on at a time, and who
+is told when its power button is pressed. A resource: no Open or
+Close, its first function in the first slot. The base comes from
+OpenResource("power.resource").
 
 Generated from the source by `./zig build autodoc`.
 
@@ -13,6 +14,7 @@ Generated from the source by `./zig build autodoc`.
 - [PowerAbilities](#powerabilities) - What this machine can do about its own power (POWERF_*).
 - [PowerOff](#poweroff) - The machine turned off.
 - [RemPowerNotify](#rempowernotify) - A request of AddPowerNotify's given back.
+- [SetPowerWake](#setpowerwake) - The machine woken at a time once it is off.
 
 ## AddPowerNotify
 
@@ -103,7 +105,7 @@ fn PowerAbilities(pb: *PowerBase) u32
 
 **SINCE**
 
-1.0. LVO -4.
+1.0; POWERF_WAKE since 1.2. LVO -4.
 
 **INPUTS**
 
@@ -112,15 +114,18 @@ None.
 **RESULT**
 
 POWERF_OFF where the machine can turn itself off, POWERF_BUTTON where
-it has a power button that says when it is pressed; 0 where it can
-do neither, which is an honest answer and not a failure.
+it has a power button that says when it is pressed, POWERF_WAKE where
+it can be woken at a time once it is off; 0 where it can do none of
+them, which is an honest answer and not a failure.
 
 **BEHAVIOR**
 
 The answer was worked out as the resource started, from the board's
 description and the firmware's own call, and is added to once the
-firmware's code is started: a button that code describes, and the
-off state it describes. It is never taken from. Asking costs nothing.
+firmware's code is started: a button that code describes, the off
+state it describes, and the clock's alarm waking the machine from it
+where the fixed event block reports that alarm. It is never taken
+from. Asking costs nothing.
 
 **CONTEXT**
 
@@ -146,7 +151,7 @@ None known.
 
 **SEE ALSO**
 
-`PowerOff`, `AddPowerNotify`
+`PowerOff`, `AddPowerNotify`, `SetPowerWake`
 
 **EXAMPLES**
 
@@ -184,7 +189,10 @@ started the firmware's code, into the off state its tables describe
 (`\_S5`), the firmware told first, so that what it looks after - an
 embedded controller among it - learns that the machine goes off;
 where it has not, or the machine went on running, by the firmware's
-own call. Nothing is written out first and nothing is asked: the
+own call. Where a wake is set (SetPowerWake), the clock's alarm turns
+it back on at that time - taken away first, and said, where its time
+has come or would come before the machine is off. Nothing is written
+out first and nothing is asked: the
 caller has already done whatever is to be done - stopping the drives,
 so that what a file system holds is written - because once this is
 called there is no afterwards.
@@ -219,8 +227,8 @@ None known.
 
 **SEE ALSO**
 
-`PowerAbilities`, exec's `ColdReboot`, acpi.resource's
-`EnterAcpiState`
+`PowerAbilities`, `SetPowerWake`, exec's `ColdReboot`,
+acpi.resource's `EnterAcpiState`
 
 **EXAMPLES**
 
@@ -286,4 +294,86 @@ None known.
 ```zig
 pb.RemPowerNotify(notify);
 sys.FreeSignal(bit);
+```
+
+## SetPowerWake
+
+The machine woken at a time once it is off.
+
+**SYNOPSIS**
+
+```zig
+fn SetPowerWake(pb: *PowerBase, seconds: u32) u32
+```
+
+**SINCE**
+
+1.2. LVO -20.
+
+**INPUTS**
+
+- `seconds` - how long from now the machine is to come back on; 0
+  takes a wake away.
+
+**RESULT**
+
+POWERERR_OK where the wake is set, or taken away; POWERERR_NO_WAKE
+where nothing wakes this machine at a time, or its clock did not take
+the alarm, and no wake is left set; POWERERR_TOO_FAR where that is
+further ahead than the clock's alarm reaches, and a wake set before
+is kept.
+
+**BEHAVIOR**
+
+The clock's alarm is set to that time - on the clock's own count, so
+that the wake comes that long from now whatever the system time says
+- and the firmware told to wake the machine on it: once PowerOff has
+turned the machine off, the alarm turns it back on. The alarm matches
+the time of day, and the day of the month and the month where the
+clock has registers for them, so it reaches less than a day ahead, a
+month or a year. A second wake takes the place of the first; 0 takes
+it away, the alarm with it.
+
+A wake whose time has come by the time the machine goes off - less
+than two seconds ahead of the clock as PowerOff is called - is taken
+away, and the machine goes off without it, which the log says: it
+would only come round again a day, a month or a year later. One that
+comes while the machine runs is said in the log, and is past.
+
+**CONTEXT**
+
+- Waits: yes, for the resource's semaphore and battclock.resource's,
+  and for the clock to carry a second over.
+- Interrupts: no.
+- Locks: the resource's semaphore, for the call.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+It wakes the machine from the off state its firmware describes, which
+is where PowerOff puts it once the firmware's code is started
+(`C:Acpi START`): PowerAbilities answers POWERF_WAKE from then on,
+where the machine's fixed event block reports the clock's alarm.
+Whether the machine then comes back is its chipset's and its
+firmware's - one may keep the alarm from waking it from off, or let it
+only where its setup says so. `C:Shutdown WAKE` sets a wake.
+
+**BUGS**
+
+Only an x86-64 machine whose firmware's code is started is woken;
+every other answers POWERERR_NO_WAKE.
+
+**SEE ALSO**
+
+`PowerOff`, `PowerAbilities`, battclock.resource's `WriteBattAlarm`,
+acpi.resource's `SetAcpiWake`
+
+**EXAMPLES**
+
+```zig
+if (pb.SetPowerWake(8 * 60 * 60) == power.POWERERR_OK) pb.PowerOff();
 ```

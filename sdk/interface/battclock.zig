@@ -18,6 +18,7 @@ pub const LVO = struct {
     pub const ResetBattClock = libraries.lvo(0);
     pub const ReadBattClock = libraries.lvo(1);
     pub const WriteBattClock = libraries.lvo(2);
+    pub const WriteBattAlarm = libraries.lvo(3);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -26,6 +27,7 @@ pub const Fn = struct {
     pub const ResetBattClock = *const fn (*BattClockBase) callconv(.c) void;
     pub const ReadBattClock = *const fn (*BattClockBase) callconv(.c) u32;
     pub const WriteBattClock = *const fn (*BattClockBase, u32) callconv(.c) void;
+    pub const WriteBattAlarm = *const fn (*BattClockBase, u32) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -50,5 +52,11 @@ pub const BattClockBase = opaque {
     /// Set the clock to `seconds` since 1 January 1978.
     pub fn WriteBattClock(self: *BattClockBase, seconds: u32) void {
         return libraries.call(self, LVO.WriteBattClock, Fn.WriteBattClock, .{seconds});
+    }
+
+    /// Set the clock's alarm to `seconds` since 1 January 1978, as the clock
+    /// counts them, or take it away for 0: BATTALARM_*.
+    pub fn WriteBattAlarm(self: *BattClockBase, seconds: u32) u32 {
+        return libraries.call(self, LVO.WriteBattAlarm, Fn.WriteBattAlarm, .{seconds});
     }
 };

@@ -307,9 +307,11 @@ const part = eb.FindBoardPart(null, st.PARTKIND_CRYPTO, st.CHIP_JH7110_CRYPTO) o
 - **A machine that describes itself** has the kernel build the same kind
   of list at run time from its firmware's tables and add it, which
   `src/main_x64uefi.zig` does for its framebuffer (`CHIP_UEFI_FB`), its
-  clock (`CHIP_MC146818`), its power management (`CHIP_ACPI_PM`), its
-  PCI host (`CHIP_PCI_ECAM`), the table of its display devices' video
-  BIOS images (`CHIP_ACPI_VFCT`), which `amdgpu.resource` finds its
+  clock (`CHIP_MC146818`, with the registers of its alarm's day and
+  month the fixed description names), its power management
+  (`CHIP_ACPI_PM`), its PCI host (`CHIP_PCI_ECAM`), the table of its
+  display devices' video BIOS images (`CHIP_ACPI_VFCT`), which
+  `amdgpu.resource` finds its
   device's image in, and the root of the tables themselves (`CHIP_ACPI`),
   from which `C:Acpi` lists them, saves them and reads the fixed
   description whole. acpi.resource finds the same root at cold start
@@ -327,11 +329,13 @@ const part = eb.FindBoardPart(null, st.PARTKIND_CRYPTO, st.CHIP_JH7110_CRYPTO) o
   method notifies told to whoever asked (AddAcpiNotify: a service's
   source for that machine, never a driver; power.resource hears the
   button the tables describe so), and the machine put into the off
-  state they describe on power.resource's PowerOff (EnterAcpiState) -
-  behind a file that keeps a start that never came back from being
-  tried again. No driver reads the namespace to find its hardware: it finds
-  its part in the list, as on every board. The module above cannot tell
-  the difference, and that is the point.
+  state they describe on power.resource's PowerOff (EnterAcpiState),
+  with the clock's alarm turned on to wake it from there where
+  SetPowerWake asked for it (SetAcpiWake) - behind a file that keeps a
+  start that never came back from being tried again. No driver reads
+  the namespace to find its hardware: it finds its part in the list, as
+  on every board. The module above cannot tell the difference, and that
+  is the point.
 - **A part nobody lists does not exist.** Every driver of a part answers
   null and goes away quietly, so a new machine starts with none of them
   and gains one at a time. This is what makes a port showable at every
@@ -366,9 +370,9 @@ happens if it is not there?
 | **DMA** | the ESPs' GDMA, the P4's 2D-DMA, the DesignWare AXI DMA (the JH7110's, and the P4's DW-GDMA) and the JH7110 security block's PL080 | `dma.resource`, a subfolder per controller, handed out as channels | a driver that needs DMA is not started; nothing else notices |
 | **Sound out** | the ESPs' I2S into a codec or an amplifier (ES8311, NS4168, SC8002B), the JH7110's PWM-DAC and its HDMI, the BCM2712's HDMI, a PC's high definition audio controllers, USB audio | `rta.library` and a sink per path, under `audio.device`; the board lists `PARTKIND_CODEC` or `PARTKIND_AMPLIFIER`, or the driver finds its part on a bus that says what is on it | the null and file sinks, which are in the ROM: a program that plays sound still runs, and can record into a file |
 | **Sound over a display link** | every machine here that has a display link: the JH7110's, the BCM2712's, and the links of a PC's display engine | the sound itself is the sink's, but the link's half of it belongs to the display driver: which endpoint a link carries, the clock the samples are counted out by, and the answers the codec gives for that link are registers of the display engine. A machine whose firmware only lit the picture has all of that switched off, and nothing but a driver on the display side can switch it on (`rtg_driver/amdboard/dcn.zig` for an AMD engine). A sink asks the display's board for the link's half: `rtg.library`'s `SetBoardAudio`, which the display's driver answers (`audio`) | the codec's pin answers that there is nothing at the far end, the sink refuses to start, and the machine plays through another output - which is the right answer rather than a sink that cannot be heard |
-| **A clock that keeps time** | the ESPs' RTC timer, the JH7110's RTC, a PCF8563 on I2C, the Raspberry Pi's behind its firmware, and the battery-backed clock an x86-64 machine has in its port space | `battclock.resource`, one file per source in `source/`, picked by the chip and by `PARTKIND_RTC` | the date is what the file system last wrote, and `C:Date` sets it |
+| **A clock that keeps time** | the ESPs' RTC timer, the JH7110's RTC, a PCF8563 on I2C, the Raspberry Pi's behind its firmware, and the battery-backed clock an x86-64 machine has in its port space, with its alarm | `battclock.resource`, one file per source in `source/`, picked by the chip and by `PARTKIND_RTC`; the alarm by WriteBattAlarm | the date is what the file system last wrote, and `C:Date` sets it; without an alarm the machine is not woken at a time |
 | **Bytes that outlive a reset** | the ESPs keep them in the RTC's memory, past the clock's own (`hardware.rtc_timer.batt_memory`), and a `comptime` check refuses a build whose bits do not fit there | `battmem.resource`: `bits/_bits.zig` asks the chip whether there is such a memory, and the bits carry a magic number and a checksum so that what was never written reads as zeroes rather than as rubbish | the bits live in the resource's own base, so every call works and what they hold is lost at the next restart - which is what the three 64-bit machines do today. What is in them is the time zone's rule (`BATTMEM_ZONE`), which `C:SetClock ZONE` writes and utility.library's zone calls read, for the file systems and every program that turns local time into UTC - and the start-up sequence writes it back at every start (`C:SetClock ZONE`), so a machine whose bits do not survive loses nothing a user sees. A machine with a battery-backed clock usually has some bytes beside it - the clock an x86-64 machine has in its port space carries a hundred-odd - and putting them to use is a port's choice rather than a requirement |
-| **Turning the machine off** | the firmware's own call: PSCI, SBI, a UEFI runtime service, the chipset's power management block, or the off state the ACPI tables describe (acpi.resource's EnterAcpiState) | `power.resource`: `machine/_machine.zig` per chip, `source/` per hardware, `PARTKIND_POWER` | `C:Shutdown` says the machine cannot be turned off rather than leaving it looking hung |
+| **Turning the machine off** | the firmware's own call: PSCI, SBI, a UEFI runtime service, the chipset's power management block, or the off state the ACPI tables describe (acpi.resource's EnterAcpiState), and back on from there at a time: the clock's alarm, with the event that wakes the machine (acpi.resource's SetAcpiWake) | `power.resource`: `machine/_machine.zig` per chip, `source/` per hardware, `PARTKIND_POWER`; the time by SetPowerWake | `C:Shutdown` says the machine cannot be turned off rather than leaving it looking hung, and `C:Shutdown WAKE=` that it cannot be woken at a time |
 | **Temperature and fans** | the JH7110's sensor, the BCM2712's AVS monitor, a fan on an RP1 PWM channel | `thermal.resource`, a subfolder per chip, `PARTKIND_THERMAL` and `PARTKIND_FAN` | `C:Temperature` says there is no sensor |
 | **A watchdog** | the ESPs' main watchdog timers, an AMD chipset's on an x86-64 machine | `watchdog.resource`: `mwdt.zig` for the ESPs, `x64uefi/fch.zig` for the chipset, found by its SMBus function on PCI | nothing bites; ArmWatchdog refuses |
 | **Battery** | a charger with a readable voltage (CS8501), one whose status reaches only its LED (TP4054) | `battery.resource`, `PARTKIND_BATTERY` | no battery is reported |

@@ -27,7 +27,10 @@ const _machine = @import("_machine.zig");
 /// (`\_S5`), the firmware told first, so that what it looks after - an
 /// embedded controller among it - learns that the machine goes off;
 /// where it has not, or the machine went on running, by the firmware's
-/// own call. Nothing is written out first and nothing is asked: the
+/// own call. Where a wake is set (SetPowerWake), the clock's alarm turns
+/// it back on at that time - taken away first, and said, where its time
+/// has come or would come before the machine is off. Nothing is written
+/// out first and nothing is asked: the
 /// caller has already done whatever is to be done - stopping the drives,
 /// so that what a file system holds is written - because once this is
 /// called there is no afterwards.
@@ -57,8 +60,8 @@ const _machine = @import("_machine.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `PowerAbilities`, exec's `ColdReboot`, acpi.resource's
-/// `EnterAcpiState`
+/// `PowerAbilities`, `SetPowerWake`, exec's `ColdReboot`,
+/// acpi.resource's `EnterAcpiState`
 ///
 /// EXAMPLES:
 /// ```zig

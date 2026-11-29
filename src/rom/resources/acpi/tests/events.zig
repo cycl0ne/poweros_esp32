@@ -5,7 +5,8 @@
 //! not -, the server's work and the task's - an edge event
 //! cleared by the server, a level one after its method -, the fixed
 //! events the resource answers beside the power button it leaves alone,
-//! what a method's Notify tells the requests for it, and GetAcpiEvents.
+//! the clock's alarm turned on as a wake and off once it came, what a
+//! method's Notify tells the requests for it, and GetAcpiEvents.
 
 const std = @import("std");
 const testing = std.testing;
@@ -22,6 +23,7 @@ const AddAcpiNotify = @import("../notify/addacpinotify.zig").AddAcpiNotify;
 const NextAcpiNotify = @import("../notify/nextacpinotify.zig").NextAcpiNotify;
 const RemAcpiNotify = @import("../notify/remacpinotify.zig").RemAcpiNotify;
 const GetAcpiEvents = @import("../events/getacpievents.zig").GetAcpiEvents;
+const SetAcpiWake = @import("../sleep/setacpiwake.zig").SetAcpiWake;
 const TestMachine = @import("machine.zig").TestMachine;
 const run = @import("run.zig");
 const aml = @import("aml.zig");
@@ -55,9 +57,10 @@ fn putLong(bytes: []u8, at: usize, value: u32) void {
 }
 
 /// A fixed description with an event block of four bytes and a general
-/// block of four - two status registers and two enable registers -, the
-/// sleep button fixed hardware and the clock's alarm not in the block.
-fn fixedDescription(into: *[FADT_LENGTH]u8) void {
+/// block of four - two status registers and two enable registers -, and
+/// `flags`: the sleep button fixed hardware where they leave it so, the
+/// clock's alarm in the block where they do not say otherwise.
+fn fixedDescription(into: *[FADT_LENGTH]u8, flags: u32) void {
     into.* = @splat(0);
     @memcpy(into[0..4], "FACP");
     putLong(into, 4, FADT_LENGTH);
@@ -66,7 +69,7 @@ fn fixedDescription(into: *[FADT_LENGTH]u8) void {
     into[FADT_PM1_EVENT_LENGTH] = 4;
     putLong(into, FADT_GPE0, GENERAL);
     into[FADT_GPE0_LENGTH] = 4;
-    putLong(into, FADT_FLAGS, hardware_acpi.FLAG_FIX_RTC);
+    putLong(into, FADT_FLAGS, flags);
 }
 
 /// A control structure, its shared lock free.
@@ -133,9 +136,11 @@ const Started = struct {
     fadt: [FADT_LENGTH]u8 align(8) = undefined,
     facs: [64]u8 align(8) = undefined,
     tables: [2][]const u8 = undefined,
+    /// The fixed description's flags: the clock's alarm not in the block.
+    flags: u32 = hardware_acpi.FLAG_FIX_RTC,
 
     fn start(started: *Started) !*AcpiBase {
-        fixedDescription(&started.fadt);
+        fixedDescription(&started.fadt, started.flags);
         controlStructure(&started.facs);
         started.tables = .{ started.fadt[0..], started.facs[0..] };
         const test_machine = &started.test_machine;
@@ -295,6 +300,62 @@ test "the fixed events: the lock given back and the sleep button taken, the powe
     try testing.expectEqual(acpi.ACPI_EVENTF_METHOD | acpi.ACPI_EVENTF_WAKE, events[6].flags);
     try testing.expectEqual(@as(u32, 7), GetAcpiEvents(ab, null, 0));
     try testing.expectEqual(@as(i32, 0), test_machine.held);
+}
+
+test "the clock's alarm: on as a wake with what came before cleared, off once it comes, and nothing that names no wake" {
+    var started: Started = .{ .flags = 0 };
+    defer started.test_machine.deinit();
+    const ab = try started.start();
+    defer namespace.discard(ab);
+    const test_machine = &started.test_machine;
+    ab.started = true;
+    // Left off by the start (bit 10): the power button and the sleep
+    // button on (bits 8 and 9).
+    try testing.expectEqual(@as(u8, 0x03), test_machine.peek(IO, EVENTS + 3));
+
+    // An alarm that came before: cleared as the wake is turned on.
+    try test_machine.poke(IO, EVENTS + 1, 0x04);
+    try testing.expectEqual(acpi.ACPIERR_OK, SetAcpiWake(ab, acpi.ACPI_WAKEF_ALARM));
+    try testing.expectEqual(@as(u8, 0), test_machine.peek(IO, EVENTS + 1));
+    try testing.expectEqual(@as(u8, 0x07), test_machine.peek(IO, EVENTS + 3));
+    try testing.expectEqual(@as(i32, 0), test_machine.holding);
+    var events: [8]acpi.AcpiEvent = undefined;
+    _ = GetAcpiEvents(ab, &events, events.len);
+    try testing.expectEqual(acpi.ACPI_EVENT_FIXED, events[2].kind);
+    try testing.expectEqual(acpi.ACPI_FIXED_RTC, events[2].number);
+    try testing.expectEqual(acpi.ACPI_EVENTF_ENABLED, events[2].flags);
+
+    // It comes while the machine runs: cleared, said, and off - the wake
+    // it was for is past.
+    try test_machine.poke(IO, EVENTS + 1, 0x04);
+    try testing.expect(_events.serve(ab));
+    try testing.expectEqual(@as(u8, 0), test_machine.peek(IO, EVENTS + 1));
+    try testing.expectEqual(@as(u8, 0x03), test_machine.peek(IO, EVENTS + 3));
+    _events.dispatch(ab);
+    try testing.expect(test_machine.said("the clock's alarm was raised"));
+    _ = GetAcpiEvents(ab, &events, events.len);
+    try testing.expectEqual(@as(u32, 1), events[2].raised);
+    try testing.expectEqual(@as(u8, 0), events[2].flags);
+
+    // On again; a bit that names nothing changes nothing; off for none.
+    try testing.expectEqual(acpi.ACPIERR_OK, SetAcpiWake(ab, acpi.ACPI_WAKEF_ALARM));
+    try testing.expectEqual(acpi.ACPIERR_NO_WAKE, SetAcpiWake(ab, acpi.ACPI_WAKEF_ALARM | 1 << 7));
+    try testing.expectEqual(@as(u8, 0x07), test_machine.peek(IO, EVENTS + 3));
+    try testing.expectEqual(acpi.ACPIERR_OK, SetAcpiWake(ab, 0));
+    try testing.expectEqual(@as(u8, 0x03), test_machine.peek(IO, EVENTS + 3));
+    try testing.expectEqual(@as(i32, 0), test_machine.holding);
+}
+
+test "the clock's alarm is no wake before the start, nor where the fixed block does not report it" {
+    var started: Started = .{};
+    defer started.test_machine.deinit();
+    const ab = try started.start();
+    defer namespace.discard(ab);
+    const test_machine = &started.test_machine;
+    try testing.expectEqual(acpi.ACPIERR_NOT_STARTED, SetAcpiWake(ab, acpi.ACPI_WAKEF_ALARM));
+    ab.started = true;
+    try testing.expectEqual(acpi.ACPIERR_NO_WAKE, SetAcpiWake(ab, acpi.ACPI_WAKEF_ALARM));
+    try testing.expectEqual(@as(u8, 0x03), test_machine.peek(IO, EVENTS + 3));
 }
 
 test "a machine whose events' task does not start has every event left off" {
