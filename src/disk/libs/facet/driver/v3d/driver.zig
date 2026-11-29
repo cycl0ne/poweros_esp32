@@ -404,8 +404,10 @@ fn describe(sys: *ExecBase, physical: *PhysicalDevice) callconv(.c) bool {
         // 1.242 the format was refused here.
         .whole_textures = true,
         // Storage buffer stores and atomics in a fragment program,
-        // through the TMU (since 1.170).
+        // through the TMU (since 1.170), and a vertex program's, in its
+        // coordinate program as well (v3dv_device.c:359; since 1.244).
         .fragment_stores = true,
+        .vertex_stores = true,
         // A cube of an array, as v3dv has imageCubeArray
         // (v3dv_device.c:331; since 1.234): the view, told the TMU as
         // many cubes deep (`_play.zig`'s `tmuConfiguration`;
@@ -855,9 +857,21 @@ pub const VertexShader = struct {
     /// The bytes of the pipeline's spill buffer each thread of it needs
     /// (`compile.Code.spill_size`; since 1.177).
     spill_size: u32 = 0,
+    /// The texture or storage image of each of its units, by where the
+    /// draw binds it, which the draw configures as it does the fragment
+    /// program's (`_play.vertexUnits`): each program its own, the
+    /// coordinate program sampling only what its position is made of
+    /// (since 1.244; a vertex program's unit was given no texture until
+    /// then).
+    samplers: [compile.most_samplers]compile.Sampler = undefined,
+    sampler_count: u32 = 0,
 
     pub fn stream(made: *const VertexShader) []const compile.Word {
         return made.uniforms[0..made.uniform_count];
+    }
+
+    pub fn sampled(made: *const VertexShader) []const compile.Sampler {
+        return made.samplers[0..made.sampler_count];
     }
 };
 
@@ -1177,6 +1191,8 @@ fn vertexStage(pipeline: *const Pipeline, work: *compile.Work, hardware: *Hardwa
             .program = code.?.vertex,
             .tmu_dirty_rcl = code.?.tmu_dirty_rcl,
             .spill_size = code.?.spill_size,
+            .samplers = code.?.samplers,
+            .sampler_count = code.?.sampler_count,
         };
         @memcpy(made[k].uniforms[0..code.?.uniform_count], code.?.uniforms);
     }

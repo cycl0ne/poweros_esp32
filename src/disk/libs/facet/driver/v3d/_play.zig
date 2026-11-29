@@ -1911,6 +1911,14 @@ fn fixedWide(player: *const Player) bool {
     return at_zero.target.wide();
 }
 
+/// The TMU's configuration of each unit of a compiled vertex program
+/// into `into`, as `sampledBy` gives a fragment program's: false where
+/// one is missing, and the vertex function runs instead (since 1.244).
+fn vertexUnits(queue: *Queue, made: *const driver.VertexShader, into: *[compile.most_samplers]Configuration) bool {
+    for (made.sampled(), 0..) |each, k| into[k] = sampledBy(queue, each) orelse return false;
+    return true;
+}
+
 /// The TMU's two words for a generated program's sampler: the texture
 /// and the sampler the draw bound where the module named them. The
 /// module carries the set and the binding; the sampler carries how,
@@ -2361,7 +2369,15 @@ fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_instan
     // vertex function is not called then (since 1.163). Not where a
     // buffer either of its programs reads is not bound, which the vertex
     // function is left to make of (since 1.164).
-    const compiled_vertex: ?*const driver.VertexStage = if (own) |made| (if (made.vertex) |*stage| (if (buffersBound(queue, stage.vertex.stream()) and buffersBound(queue, stage.coordinate.stream())) stage else null) else null) else null;
+    const vertex_stage: ?*const driver.VertexStage = if (own) |made| (if (made.vertex) |*stage| (if (buffersBound(queue, stage.vertex.stream()) and buffersBound(queue, stage.coordinate.stream())) stage else null) else null) else null;
+    // And the TMU's two words of each unit either program samples or
+    // stores through, as the fragment program's are, from what the draw
+    // binds: not where one is not bound, which the vertex function is
+    // left to make of as well (since 1.244, where a vertex program first
+    // stores; until then each unit of one was given no texture).
+    var vertex_tmus: [compile.most_samplers]Configuration = undefined;
+    var coordinate_tmus: [compile.most_samplers]Configuration = undefined;
+    const compiled_vertex: ?*const driver.VertexStage = if (vertex_stage) |stage| (if (vertexUnits(queue, &stage.vertex, &vertex_tmus) and vertexUnits(queue, &stage.coordinate, &coordinate_tmus)) stage else null) else null;
     if (own) |made| if (made.tmu_dirty_rcl) {
         player.tmu_dirty_rcl = true;
     };
@@ -2394,8 +2410,8 @@ fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_instan
             const place = carve(queue, @intCast(@max(inputs_bytes, 16)), 16) orelse return noRoom(queue, "a draw with no memory for its attributes");
             const into: [*][4]f32 = @ptrCast(@alignCast(place.cpu));
             _vertices.readInputs(player, pipeline, lowest, vertices, instance, into[0 .. @as(usize, vertices) * locations]);
-            const vertex_uniforms = streamOf(queue, stage.vertex.stream(), &.{}, &scale, lowest, own.?.spillWords()) orelse return noRoom(queue, "a draw with no memory for its uniforms");
-            const coordinate_uniforms = streamOf(queue, stage.coordinate.stream(), &.{}, &scale, lowest, own.?.spillWords()) orelse return noRoom(queue, "a draw with no memory for its uniforms");
+            const vertex_uniforms = streamOf(queue, stage.vertex.stream(), vertex_tmus[0..stage.vertex.sampler_count], &scale, lowest, own.?.spillWords()) orelse return noRoom(queue, "a draw with no memory for its uniforms");
+            const coordinate_uniforms = streamOf(queue, stage.coordinate.stream(), coordinate_tmus[0..stage.coordinate.sampler_count], &scale, lowest, own.?.spillWords()) orelse return noRoom(queue, "a draw with no memory for its uniforms");
             if (!roomOnList(queue)) return noRoom(queue, "a draw with no memory for the binner's list");
             if (!sendCompiledVertices(queue, place.address, locations, stage, vertex_uniforms, coordinate_uniforms, fragment, uniforms, own.?)) return noRoom(queue, "a draw with no memory for its shader record");
             // Each instance is a draw of its own here, of its attributes
