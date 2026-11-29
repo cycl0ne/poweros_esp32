@@ -203,11 +203,13 @@ pub fn Pipeline(comptime config: Config) type {
         /// triangle out. error.OutOfMemory when the frame's memory ran out:
         /// what was set up by then is drawn, the rest not.
         /// error.BadTexture, and nothing drawn, for a pipeline with
-        /// `.texture` and no texture, or one in another format.
+        /// `.texture` and no texture, or one its sampler does not read: in
+        /// another format, or kept in rows, placed by its device or
+        /// swizzled (`Texture.fastFor`, since 1.258).
         pub fn drawInto(pipeline: *const Self, target: *Target, vertices: []const Vertex, indices: anytype) Error!void {
             const texture: TexturePointer = if (textured) texture: {
                 const given = pipeline.texture orelse return error.BadTexture;
-                if (given.format != config.sampling.format) return error.BadTexture;
+                if (!given.fastFor(config.sampling)) return error.BadTexture;
                 break :texture given;
             } else {};
             const started = target.now();

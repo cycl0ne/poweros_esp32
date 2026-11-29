@@ -8616,4 +8616,21 @@ pub const LIBRARY_VERSION = 1;
 /// place, out of the V3D's tiles. `Texture` is 4 bytes longer, an SDK
 /// struct. FacetBoth 1.106's "four samples fetched by a function" reads
 /// them so. Facet-wide.
-pub const LIBRARY_REVISION = 257;
+///
+/// 258: **The fast samplers read only a texture they can
+/// (docs/facet-vulkan10.md item 57).** `Texture.fastFor(sampling)` says
+/// whether `texture.sample`, `sampleAt` and the fixed forms' quads read a
+/// texture: of the sampling's format, in the library's blocks - not in
+/// rows, not placed by its device, not swizzled. Any other is read
+/// through `sampleLayer`, as llvmpipe takes its linear path only where
+/// `lp_linear_check_sampler` passes (lp_linear_sampler.c:887-927) and
+/// `lp_linear_init_sampler` does not turn the texture down
+/// (lp_linear_sampler.c:688-692), and shades the rest the general way
+/// (lp_rast_linear.c:111-118). `shader.textured` asks it, which adds the
+/// place to the format, rows and swizzle it asked: a view of a B8G8R8A8
+/// image the V3D lays out is `.argb8888`, a fast format, with no pitch.
+/// The raster pipeline asks it too, and refuses such a texture as it
+/// refused one of another format. FacetBoth 1.107's "texture sampled by
+/// a function" asks it in a compute function the cores run beside the
+/// V3D. Facet-wide.
+pub const LIBRARY_REVISION = 258;

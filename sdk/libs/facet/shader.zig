@@ -2057,13 +2057,17 @@ pub fn textured(comptime sampling: texture.Sampling, fragments: *const Fragments
     // so is a view that swizzles its channels (since 1.120), which the
     // fast path reads as they lie, as llvmpipe's linear path takes no
     // swizzle either (`lp_linear_check_sampler`,
-    // src/gallium/drivers/llvmpipe/lp_linear_sampler.c:918-924).
-    if (given.format != sampling.format or given.pitch != 0 or !given.swizzle.isIdentity()) return texturedOther(sampling, fragments, given);
+    // src/gallium/drivers/llvmpipe/lp_linear_sampler.c:918-924). And so
+    // is a texture its device places (`Texture.place`, since 1.258): a
+    // view's of an image the V3D lays out, whose texels the fast path
+    // would read as the library's blocks. `Texture.fastFor` asks all four.
+    if (!given.fastFor(sampling)) return texturedOther(sampling, fragments, given);
     if (fragments.exact) texturedQuads(sampling, true, fragments, given) else texturedQuads(sampling, false, fragments, given);
 }
 
 /// `textured` where the texture's format is not the form's, where it is
-/// kept in rows, or where its view swizzles it: the colours come from
+/// kept in rows, where its device places it (since 1.258), or where its
+/// view swizzles it: the colours come from
 /// `Texture.sampleLayer`, which reads any format and any layout at run
 /// time, swizzled, a pixel at a time. The level is
 /// the quad's own steps', as a GPU takes it. (Since 1.44.)

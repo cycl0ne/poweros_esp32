@@ -93,7 +93,13 @@
 //! fetched by a compute function of the program's into a storage image
 //! and drawn: on the V3D the function runs on the cores, which read each
 //! sample where the V3D's pass stored it, in the pixel's quad (facet
-//! 1.257).
+//! 1.257). The texture sampled by a function (since 1.107) is the first
+//! format's texture, sampled at each pixel of the picture by a compute
+//! function of the program's, through the fast sampler where
+//! `Texture.fastFor` says it reads the texture and `sampleLayer` where
+//! not, and drawn: on the V3D the cores run the function, and its view's
+//! texels are where the V3D's TMU reads them, which only `sampleLayer`
+//! reads (facet 1.258).
 //! The cases of
 //! no colour (since 1.18) draw a depth alone, then look at it in a pass of
 //! colour: a shadow map sampled, or a subpass after it tested against it;
@@ -248,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.106 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.107 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -362,6 +368,17 @@ fn textureVertex(vertices: *const shader.Vertices) callconv(.c) void {
         const p = place(vertices, k);
         const uv = vertices.input(@intCast(k), 2);
         vertices.output(@intCast(k))[0..6].* = .{ p[0], p[1], p[2], p[3], uv[0], uv[1] };
+    }
+}
+
+/// The quad over the whole picture from its texture coordinates, so that
+/// each pixel's centre is the centre of the texel under it of a texture
+/// of the picture's size, as `shadowVertex` lays it, and no texel is
+/// read at an edge (since 1.107).
+fn wholeVertex(vertices: *const shader.Vertices) callconv(.c) void {
+    for (0..vertices.count) |k| {
+        const uv = vertices.input(@intCast(k), 2);
+        vertices.output(@intCast(k))[0..6].* = .{ uv[0] * 2 - 1, uv[1] * 2 - 1, 0.5, 1, uv[0], uv[1] };
     }
 }
 
@@ -12971,6 +12988,8 @@ const plain_entries = [_]shader.Entry{
     shader.compute("stored", &storedTexels),
     // A four-sample image's samples, a group a texel (since 1.106).
     shader.compute("fetched four", &fetchedFourTexels),
+    // A texture sampled, a group a pixel of the picture (since 1.107).
+    shader.compute("sampled fast", &sampledFastTexels),
     shader.control("even", levelsOf(.{ 4, 4, 4, 4 }, .{ 4, 4 }), 0),
     shader.control("uneven", levelsOf(.{ 2, 3, 5, 7 }, .{ 3, 6 }), 0),
     shader.control("lines", levelsOf(.{ 5, 12, 1, 1 }, .{ 1, 1 }), 0),
@@ -12980,6 +12999,9 @@ const plain_entries = [_]shader.Entry{
     shader.evaluation("isolines", &quadEvaluation, 4, .{ .domain = .isolines }),
     shader.vertex("color", &colorVertex, 4),
     shader.vertex("texture", &textureVertex, 2),
+    // The whole picture, a texel of a picture-sized texture a pixel
+    // (since 1.107).
+    shader.vertex("whole", &wholeVertex, 2),
     shader.vertex("tiled", scaledVertex(8, 8), 2),
     shader.vertex("stretched", scaledVertex(32, 1), 2),
     shader.vertex("in texels", scaledVertex(texture_side, texture_side), 2),
@@ -13046,6 +13068,33 @@ fn fetchedFourTexels(groups: *const shader.Groups) callconv(.c) void {
     const x = groups.group[0];
     const y = groups.group[1];
     into.setColor(0, 0, x, y, from.sampleOf(x & 3).colorAt(0, 0, x, y));
+}
+
+/// "sampled fast": a group a texel of the storage image at set 0 binding
+/// 1, the nearest texel of level 0 of the texture at binding 0 at the
+/// texel's centre, across the whole texture. Through the fast sampler of
+/// the texture's own format where `Texture.fastFor` says it reads it -
+/// the cores' own, kept in the library's blocks - and through
+/// `sampleLayer` where it does not: a view of an image the V3D lays out,
+/// whose texels are where its TMU reads them (facet 1.258; since 1.107).
+fn sampledFastTexels(groups: *const shader.Groups) callconv(.c) void {
+    const from = groups.resources.sampled(0, 0, 0) orelse return;
+    const into = groups.resources.written(0, 1, 0) orelse return;
+    const x = groups.group[0];
+    const y = groups.group[1];
+    const u = (@as(f32, @floatFromInt(x)) + 0.5) / @as(f32, @floatFromInt(groups.count[0]));
+    const v = (@as(f32, @floatFromInt(y)) + 0.5) / @as(f32, @floatFromInt(groups.count[1]));
+    into.setColor(0, 0, x, y, sampledFast(from, u, v));
+}
+
+/// `sampledFastTexels`' colour at (u, v): the fast sampler's where it
+/// reads the texture, `sampleLayer`'s where it does not.
+fn sampledFast(from: *const facet.texture.Texture, u: f32, v: f32) u32 {
+    inline for ([2]facet.texture.Format{ .rgba8888, .argb8888 }) |format| {
+        const sampling = facet.texture.Sampling{ .format = format, .filter = .nearest, .address = .clamp };
+        if (from.format == format and from.fastFor(sampling)) return facet.texture.sample(sampling, from, &from.layout[0], u, v);
+    }
+    return from.sampleLayer(.{ .format = from.format, .filter = .nearest, .address = .clamp }, 0, 0, u, v);
 }
 
 /// "stored"'s texel at `x`, `y`: 0xAARRGGBB, whatever the format.
@@ -13967,6 +14016,10 @@ const Side = struct {
     fetched_pipeline: ?*facet.Pipeline = null,
     fetched_set: ?*facet.DescriptorSet = null,
     fetched_sampled: ?*facet.DescriptorSet = null,
+    /// "texture sampled by a function"'s pipeline, and its set: the first
+    /// format's texture read, `fetched` written (since 1.107).
+    fast_pipeline: ?*facet.Pipeline = null,
+    fast_set: ?*facet.DescriptorSet = null,
     /// "shipped stored"'s R8G8B8A8 image and all that writes and samples
     /// it (since 1.77).
     rgba_stored: ?*facet.Image = null,
@@ -14254,9 +14307,9 @@ const Side = struct {
         // (since 1.100), "shipped narrow stored"'s two (since 1.102),
         // "shipped snorm stored"'s two (since 1.103), "shipped ten
         // stored"'s two (since 1.104), "shipped robust"'s three (since
-        // 1.105), and "four samples fetched by a function"'s two (since
-        // 1.106).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 + 2 }, &side.descriptor_pool), error.Refused);
+        // 1.105), "four samples fetched by a function"'s two (since
+        // 1.106), and "texture sampled by a function"'s one (since 1.107).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 + 2 + 1 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -15016,6 +15069,23 @@ const Side = struct {
             .{ .dst_set = side.fetched_sampled.?, .dst_binding = 0, .descriptor_type = .sampled_image, .image_info = @ptrCast(&infos[2]) },
         };
         fb.UpdateDescriptorSets(device, 3, &writes, 0, null);
+        // "texture sampled by a function"'s, through the same layout
+        // (since 1.107).
+        const fast_info = facet.ComputePipelineCreateInfo{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "sampled fast" }, .layout = side.fetched_layout.? };
+        try expect(fb.CreateComputePipelines(device, null, 1, @ptrCast(&fast_info), &made), error.Refused);
+        side.fast_pipeline = made[0];
+        var fast_sets: [1]?*facet.DescriptorSet = undefined;
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 1, .set_layouts = @ptrCast(&side.fetched_set_layout) }, &fast_sets), error.Refused);
+        side.fast_set = fast_sets[0];
+        const fast_infos = [2]facet.DescriptorImageInfo{
+            .{ .image_view = side.texture_views[0], .image_layout = .shader_read_only_optimal },
+            .{ .image_view = side.fetched_view, .image_layout = .general },
+        };
+        const fast_writes = [2]facet.WriteDescriptorSet{
+            .{ .dst_set = side.fast_set.?, .dst_binding = 0, .descriptor_type = .sampled_image, .image_info = @ptrCast(&fast_infos[0]) },
+            .{ .dst_set = side.fast_set.?, .dst_binding = 1, .descriptor_type = .storage_image, .image_info = @ptrCast(&fast_infos[1]) },
+        };
+        fb.UpdateDescriptorSets(device, 2, &fast_writes, 0, null);
     }
 
     /// "shipped float stored"'s three images, R16G16B16A16_SFLOAT,
@@ -15840,6 +15910,7 @@ const Side = struct {
         fb.DestroyPipeline(device, side.rgba_stored_pipeline);
         fb.DestroyImageView(device, side.rgba_stored_view);
         fb.DestroyImage(device, side.rgba_stored);
+        fb.DestroyPipeline(device, side.fast_pipeline);
         fb.DestroyPipeline(device, side.fetched_pipeline);
         fb.DestroyPipelineLayout(device, side.fetched_layout);
         fb.DestroyDescriptorSetLayout(device, side.fetched_set_layout);
@@ -16422,8 +16493,10 @@ const Cases = struct {
         };
         side.fb.CmdBlitImage(side.commands.?, side.textures[1].?, .general, side.pictures[0].?, .general, 1, @ptrCast(&blit), .nearest);
     }
-    /// A texture written from a picture, then drawn: last of the cases, as it
-    /// changes the texture.
+    /// A texture written from a picture, then drawn. It changes the first
+    /// texture, where the two sides' linear blits differ, so a case after
+    /// it that samples that texture samples what it blitted: "texture
+    /// sampled by a function" runs before it (since 1.107).
     fn intoTexture(side: *Side) Failure!void {
         try Cases.drawnPicture(side);
         const blit = facet.ImageBlit{
@@ -17616,6 +17689,28 @@ const Cases = struct {
         side.draw(quad_at, 6);
         side.end();
     }
+    /// The first format's texture sampled at each pixel of the picture by
+    /// the compute function "sampled fast" into `fetched`, which is drawn
+    /// over the whole picture, a texel a pixel ("whole"): through the fast sampler on the cores' own
+    /// device, and through `sampleLayer` on the V3D's, whose view's texels
+    /// are where its TMU reads them, as `Texture.fastFor` says (facet
+    /// 1.258; since 1.107).
+    fn sampledByFunction(side: *Side) Failure!void {
+        const fb = side.fb;
+        const commands = side.commands.?;
+        fb.CmdBindPipeline(commands, .compute, side.fast_pipeline.?);
+        fb.CmdBindDescriptorSets(commands, .compute, side.fetched_layout.?, 0, 1, @ptrCast(&side.fast_set), 0, null);
+        fb.CmdDispatch(commands, side.width, side.height, 1);
+        const written = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
+        fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_COMPUTE_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&written), 0, null, 0, null);
+        side.begin(.{});
+        fb.CmdBindDescriptorSets(commands, .graphics, side.layout.?, 0, 1, @ptrCast(&side.fetched_sampled), 0, null);
+        // A texel of `fetched` a pixel, so that what the two sides draw
+        // is what the function wrote, with no texel picked at an edge.
+        try side.use(.{ .vertex = "whole", .fragment = "nearest" });
+        side.draw(quad_at, 6);
+        side.end();
+    }
     /// The first format's image that is drawn into and sampled, its level
     /// 0 cleared to a green, then the far and the near triangle and the
     /// glass at four samples resolved into it over `area` - in the V3D's
@@ -18391,6 +18486,10 @@ const cases = [_]Case{
     // TMU for: the last two of 32-bit floats, the second of half-floats.
     .{ .name = "shipped fine blue", .run = Cases.shipped("texture", "shipped fine blue", true, quad_at) },
     .{ .name = "shipped fine blue mediump", .run = Cases.shipped("texture", "shipped fine blue mediump", true, quad_at) },
+    // 1.107: a texture sampled by a function, fast where it can be.
+    // Before the blit into the first texture, which changes it, and where
+    // the two sides' linear blits differ.
+    .{ .name = "texture sampled by a function", .run = &Cases.sampledByFunction },
     .{ .name = "blit: into a texture, then drawn", .run = &Cases.intoTexture },
     .{ .name = "indirect: two draws", .run = &Cases.indirect },
     .{ .name = "indirect: indexed, instanced", .run = &Cases.indirectIndexed },
