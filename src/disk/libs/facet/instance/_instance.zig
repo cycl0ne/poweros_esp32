@@ -470,11 +470,14 @@ pub const Capabilities = extern struct {
     /// holds, while `texture.Texture.partsAt` gives the whole of them and
     /// `setParts` writes the whole of them - a height field, a shadow map
     /// of a program's own, or a texture a function writes through at more
-    /// than 8 bits a channel. True on the cores; false on the V3D, whose
-    /// texture unit is fed what the library unpacked, where CreateImage
-    /// answers `error_validation_failed` for such an image
+    /// than 8 bits a channel. True on the cores, and on the V3D since
+    /// 1.251, whose TMU reads each format as its own type of them, RG8,
+    /// R16, RG16 and RGBA16 (`tiling.Texels`), at 16 bits or 32 as the
+    /// program asks, and whose compiled programs read and write them as
+    /// storage images. False there until then, where CreateImage answered
+    /// `error_validation_failed` for such an image
     /// (`error_format_not_supported` until 1.135) and
-    /// GetPhysicalDeviceFormatProperties says the format is sampled by
+    /// GetPhysicalDeviceFormatProperties said the format was sampled by
     /// nothing. (Since 1.69.)
     wide_channels: bool = false,
     /// A texture may keep whole numbers rather than a colour: an image of

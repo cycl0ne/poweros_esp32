@@ -277,6 +277,14 @@ const TEXTURE_RGBA8UI: u64 = 101;
 /// four floats, one float, two floats of 11 bits and one of 10, and
 /// three of 9 bits with an exponent they share. (Since 1.241.)
 const TEXTURE_RGBA16F: u64 = 18;
+/// The channels of a texture's own, as v3dv samples them: two bytes of 0
+/// to 1, and 16 normalized bits a channel, one, two or four
+/// (v3dvx_formats.c:137, :152, :158, :175; v3d_packet.xml:335, :343,
+/// :345, :347). (Since 1.251.)
+const TEXTURE_RG8: u64 = 2;
+const TEXTURE_R16: u64 = 10;
+const TEXTURE_RG16: u64 = 12;
+const TEXTURE_RGBA16: u64 = 14;
 const TEXTURE_R11F_G11F_B10F: u64 = 19;
 const TEXTURE_RGB9_E5: u64 = 20;
 const TEXTURE_R32F: u64 = 29;
@@ -350,6 +358,15 @@ pub const Texels = enum {
     /// SWIZ_XYZ1 (v3dvx_formats.c:200-201; since 1.241).
     rg11b10f,
     rgb9e5,
+    /// The channels of a texture's own, which the device keeps as they lie
+    /// (`Capabilities.wide_channels`; since 1.251): two bytes of red and
+    /// green, and 16 bits of one channel, two or four, each of 0 to 1,
+    /// read as v3dv reads them, SWIZ_XY01, SWIZ_X001 and SWIZ_XYZW
+    /// (v3dvx_formats.c:137, :152, :158, :175). The TMU filters them.
+    rg8,
+    r16,
+    rg16,
+    rgba16,
     /// The whole numbers a texture keeps as they lie, where the device
     /// keeps them (`Capabilities.whole_textures`; since 1.242): one, two
     /// or four channels of 8, 16 or 32 bits, unsigned or signed, read as
@@ -387,6 +404,9 @@ pub const Texels = enum {
             .rgba8ui, .rgba8i, .rg16ui, .rg16i, .r32ui, .r32i => 4,
             .rgba16ui, .rgba16i, .rg32ui, .rg32i => 8,
             .rgba32ui, .rgba32i => 16,
+            .rg8, .r16 => 2,
+            .rg16 => 4,
+            .rgba16 => 8,
         };
     }
 
@@ -407,9 +427,9 @@ pub const Texels = enum {
     /// read 0, and the alpha 1.
     fn channels(texels: Texels) u32 {
         return switch (texels) {
-            .r8, .d16, .d24, .stencil, .r32f => 1,
+            .r8, .d16, .d24, .stencil, .r32f, .r16 => 1,
             .r8ui, .r8i, .r16ui, .r16i, .r32ui, .r32i => 1,
-            .rg8ui, .rg8i, .rg16ui, .rg16i, .rg32ui, .rg32i => 2,
+            .rg8ui, .rg8i, .rg16ui, .rg16i, .rg32ui, .rg32i, .rg8, .rg16 => 2,
             .rgb565, .rg11b10f, .rgb9e5 => 3,
             else => 4,
         };
@@ -445,6 +465,13 @@ pub fn texelsOf(format: facet.Format, stencil: bool) ?Texels {
         .r32_sfloat => .r32f,
         .b10g11r11_ufloat_pack32 => .rg11b10f,
         .e5b9g9r9_ufloat_pack32 => .rgb9e5,
+        // The channels of its own it keeps as they lie
+        // (`Capabilities.wide_channels`; v3dvx_formats.c:137, :152, :158,
+        // :175; since 1.251).
+        .r8g8_unorm => .rg8,
+        .r16_unorm => .r16,
+        .r16g16_unorm => .rg16,
+        .r16g16b16a16_unorm => .rgba16,
         // The whole numbers it keeps as they lie
         // (`Capabilities.whole_textures`), each v3dv's type of them; an
         // A8B8G8R8 word is R8G8B8A8's bytes (v3dvx_formats.c:127-183,
@@ -498,6 +525,10 @@ pub fn writeTextureState(into: []u8, layout: *const Layout, texels: Texels, pick
         .r32f => TEXTURE_R32F,
         .rg11b10f => TEXTURE_R11F_G11F_B10F,
         .rgb9e5 => TEXTURE_RGB9_E5,
+        .rg8 => TEXTURE_RG8,
+        .r16 => TEXTURE_R16,
+        .rg16 => TEXTURE_RG16,
+        .rgba16 => TEXTURE_RGBA16,
         .r8ui => TEXTURE_R8UI,
         .r8i => TEXTURE_R8I,
         .rg8ui => TEXTURE_RG8UI,
@@ -1031,6 +1062,11 @@ test "each format the TMU reads is its Texels, of the bytes a texel of it takes,
         .{ .format = .r32g32_sint, .texels = .rg32i, .bytes = 8 },
         .{ .format = .r32g32b32a32_uint, .texels = .rgba32ui, .bytes = 16 },
         .{ .format = .r32g32b32a32_sint, .texels = .rgba32i, .bytes = 16 },
+        // The channels of a texture's own (since 1.251).
+        .{ .format = .r8g8_unorm, .texels = .rg8, .bytes = 2 },
+        .{ .format = .r16_unorm, .texels = .r16, .bytes = 2 },
+        .{ .format = .r16g16_unorm, .texels = .rg16, .bytes = 4 },
+        .{ .format = .r16g16b16a16_unorm, .texels = .rgba16, .bytes = 8 },
     };
     for (each) |one| {
         try std.testing.expectEqual(one.texels, texelsOf(one.format, false).?);
@@ -1105,6 +1141,26 @@ test "the whole numbers a texture keeps are v3dv's types of them, R8I 96 to RGBA
     // is even, and no other texels.
     for (each) |one| try std.testing.expectEqual(one.kind % 2 == 0, one.texels.signedWholes().?);
     for ([_]Texels{ .rgba, .bgra, .rgb565, .r8, .d16, .d24, .stencil, .rgba16f, .rgba32f, .r32f, .rg11b10f, .rgb9e5 }) |other| try std.testing.expectEqual(@as(?bool, null), other.signedWholes());
+}
+
+test "the channels a texture keeps of its own are v3dv's types of them, RG8 2, R16 10, RG16 12 and RGBA16 14, read as (r, g, 0, 1), (r, 0, 0, 1) and (r, g, b, a), and no whole numbers (since 1.251)" {
+    // v3dvx_formats.c:137, :152, :158, :175, and v3d_packet.xml:335-347.
+    const each = [_]struct { texels: Texels, kind: u64, bytes: u32, own: [4]u64 }{
+        .{ .texels = .rg8, .kind = 2, .bytes = 2, .own = .{ SWIZZLE_RED, SWIZZLE_GREEN, SWIZZLE_ZERO, SWIZZLE_ONE } },
+        .{ .texels = .r16, .kind = 10, .bytes = 2, .own = .{ SWIZZLE_RED, SWIZZLE_ZERO, SWIZZLE_ZERO, SWIZZLE_ONE } },
+        .{ .texels = .rg16, .kind = 12, .bytes = 4, .own = .{ SWIZZLE_RED, SWIZZLE_GREEN, SWIZZLE_ZERO, SWIZZLE_ONE } },
+        .{ .texels = .rgba16, .kind = 14, .bytes = 8, .own = .{ SWIZZLE_RED, SWIZZLE_GREEN, SWIZZLE_BLUE, SWIZZLE_ALPHA } },
+    };
+    var state: [texture_state_bytes]u8 = undefined;
+    for (each) |one| {
+        try std.testing.expectEqual(one.bytes, one.texels.bytes());
+        const layout = layoutOf(one.texels.bytes(), 64, 64, 1, 1, false);
+        writeTextureState(&state, &layout, one.texels, own_picks, 0x10_0000, 0, 0, 1, 0);
+        const second = std.mem.readInt(u64, state[8..16], .little);
+        try std.testing.expectEqual(one.kind, second >> (100 - 64) & 0x7F);
+        for (one.own, 0..) |swizzle, k| try std.testing.expectEqual(swizzle, second >> @intCast(108 - 64 + 3 * k) & 7);
+        try std.testing.expectEqual(@as(?bool, null), one.texels.signedWholes());
+    }
 }
 
 test "an image of four is a texture of twice the width and the height to the TMU, its level 0 in UIF" {

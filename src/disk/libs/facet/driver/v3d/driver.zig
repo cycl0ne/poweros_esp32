@@ -393,10 +393,13 @@ fn describe(sys: *ExecBase, physical: *PhysicalDevice) callconv(.c) bool {
         // `tiling.Texels`, `compile.StorageFormat`; since 1.241). Neither
         // of 32-bit floats is filtered (`filtered_float32` stays false).
         .kept_floats = true,
-        // Its TMU is fed what the library unpacked, which is 8 bits a
-        // channel: a texture of its own channels is refused here (since
-        // 1.69).
-        .wide_channels = false,
+        // A texture of its own channels is kept as it lies, each format
+        // its TMU's type of them, RG8, R16, RG16 and RGBA16, as v3dv
+        // samples them (v3dvx_formats.c:137, :152, :158, :175;
+        // `tiling.Texels`; since 1.251), and a program reads and writes
+        // one as a storage image (`compile.StorageFormat`). Until 1.251 it
+        // was refused here, the TMU fed what the library unpacked.
+        .wide_channels = true,
         // A texture of whole numbers is kept as it lies, each format its
         // TMU's type of them, R8I to RGBA32UI, as v3dv samples them
         // (v3dvx_formats.c:127-183; `tiling.Texels`; since 1.242). The

@@ -29,7 +29,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetProbe";
-const VERSION_STRING = "\x00$VER: FacetProbe 1.64 (28.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetProbe 1.65 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "CORES/S,V3D/S,QUIET/S";
@@ -5073,8 +5073,23 @@ fn wideChecks(probe: *Probe) void {
     var needs: facet.MemoryRequirements = undefined;
     fb.GetImageMemoryRequirements(device, wides[0], &needs);
     probe.check(needs.size >= across * across * 8, "its memory is its channels' own, eight bytes a texel");
-    fb.GetImageMemoryRequirements(device, twos[0], &needs);
-    probe.check(needs.size < across * across * 4, "and two bytes a texel asks for less than a colour would");
+    // Two bytes a texel ask for less than a colour's four would, of
+    // images large enough that the device's alignment does not hide it:
+    // the V3D lays every image out in whole blocks of its tiling, and one
+    // of 8 by 8 asks for a block whatever its texels (since 1.65, when the
+    // V3D first kept these; facet 1.251).
+    const large = facet.Extent3D{ .width = 64, .height = 64 };
+    var measured: [2]?*facet.Image = .{ null, null };
+    var two_needs = facet.MemoryRequirements{ .size = 0, .alignment = 0, .memory_type_bits = 0 };
+    var color_needs = two_needs;
+    const both_made = fb.CreateImage(device, &.{ .format = .r8g8_unorm, .extent = large, .usage = sampled }, &measured[0]) == .success and
+        fb.CreateImage(device, &.{ .format = .b8g8r8a8_unorm, .extent = large, .usage = sampled }, &measured[1]) == .success;
+    if (both_made) {
+        fb.GetImageMemoryRequirements(device, measured[0].?, &two_needs);
+        fb.GetImageMemoryRequirements(device, measured[1].?, &color_needs);
+    }
+    for (measured) |one| if (one) |made| fb.DestroyImage(device, made);
+    probe.check(both_made and two_needs.size >= 64 * 64 * 2 and two_needs.size < color_needs.size, "and two bytes a texel ask for less than a colour's four would, of 64 by 64");
 
     const texels, const texel_bytes = probe.buffer(1024, facet.BUFFER_USAGE_TRANSFER_SRC) orelse
         return probe.check(false, "a buffer the texels come from");
