@@ -1839,12 +1839,14 @@ pub fn deviceLaid(image: *const Image) bool {
 /// reads a texture where its TMU reads it, and writes a storage image
 /// where the TMU will (since 1.217, docs/facet-vulkan10.md item 57); until
 /// then the view's texture read the library's own blocks out of the
-/// device's tiles. Not an image of four samples, each pixel's in a quad
-/// (`quads`), nor one kept in compressed blocks: those keep the texture
-/// they had.
+/// device's tiles. An image of four samples too, each pixel's in a quad
+/// (`quads`), each sample's texel where the device keeps it in the quad
+/// (`texture.Texture.sample`; since 1.257, until then the library's
+/// rows, every sample read at the first's place). Not one kept in
+/// compressed blocks: that keeps the texture it had.
 pub fn deviceTexels(view: *ImageView) void {
     const image = view.image;
-    if (!deviceLaid(image) or image.quads) return;
+    if (!deviceLaid(image)) return;
     const format = lyingFormat(image.format) orelse return;
     if (format.compressed()) return;
     view.texels.format = format;
@@ -1854,11 +1856,13 @@ pub fn deviceTexels(view: *ImageView) void {
 
 /// `texture.Texture.place` for `deviceTexels`: the device's own place of
 /// a texel of the view's levels and layers, counted from the texture's
-/// memory, which starts where the view's first level does.
+/// memory, which starts where the view's first level does. Of an image
+/// of four samples, the texel of the texture's sample (`sample`), where a
+/// copy reaches that sample's (`sampleOf`; since 1.257).
 fn texelPlace(texels: *const texture.Texture, layer: u32, lod: u32, x: u32, y: u32) callconv(.c) usize {
     const view: *const ImageView = @ptrCast(@alignCast(texels.owner.?));
     const image = view.image;
-    const at = image.device.physical.ops.texture_offset.?(image, view.base_level + lod, view.base_layer + layer, x, y);
+    const at = image.device.physical.ops.texture_offset.?(image, view.base_level + lod, view.base_layer + layer, x, y, texels.sample);
     return @intFromPtr(image.data.?) +% at -% @intFromPtr(texels.memory);
 }
 
@@ -1867,7 +1871,7 @@ fn texelPlace(texels: *const texture.Texture, layer: u32, lod: u32, x: u32, y: u
 /// the device too (since 1.141).
 fn deviceOffset(image: *const Image, level: u32, layer: u32, x: u32, y: u32) ?usize {
     if (!deviceLaid(image)) return null;
-    return image.device.physical.ops.texture_offset.?(image, level, layer, x, y);
+    return image.device.physical.ops.texture_offset.?(image, level, layer, x, y, image.sample);
 }
 
 /// Whether an image's texels can be read and written: it has memory, and they

@@ -1186,12 +1186,12 @@ fn textureMemory(format: facet.Format, width: u32, height: u32, depth: u32, leve
 }
 
 /// Where a texel of a layer of a texture is, or of a 3D texture's slice,
-/// in bytes from its memory. Of one sample's plane of an image of four,
-/// that sample's texel in the pixel's quad (`tiling.sampleTexel`, since
-/// 1.146).
-fn textureOffset(image: *const _image.Image, level: u32, layer: u32, x: u32, y: u32) callconv(.c) usize {
+/// in bytes from its memory. Of an image of four, `sample`'s texel in the
+/// pixel's quad (`tiling.sampleTexel`, since 1.146; the parameter since
+/// 1.257).
+fn textureOffset(image: *const _image.Image, level: u32, layer: u32, x: u32, y: u32, sample: u32) callconv(.c) usize {
     const layout = _play.imageLayout(image);
-    const at: [2]u32 = if (image.quads) tiling.sampleTexel(x, y, image.sample) else .{ x, y };
+    const at: [2]u32 = if (image.quads) tiling.sampleTexel(x, y, sample) else .{ x, y };
     return _play.layerAt(image, &layout, level, layer) + tiling.texelOffset(&layout, level, at[0], at[1]);
 }
 

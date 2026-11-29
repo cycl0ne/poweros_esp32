@@ -846,6 +846,13 @@ pub const Texture = struct {
     /// What `place` finds the texture's image by: the library's own, and
     /// nothing a program reads.
     owner: ?*const anyopaque = null,
+    /// The sample of each pixel `place` finds a texel of: what `sampleOf`
+    /// gives a texture `place` is given for, whose device keeps each
+    /// pixel's four samples together - the V3D's, each a 2 x 2 quad of an
+    /// image twice the size (`_image.Image.quads`) - where moving the
+    /// memory reaches none of them. 0 for every other texture (since
+    /// 1.257).
+    sample: u32 = 0,
 
     pub const Error = error{BadSize};
 
@@ -1143,6 +1150,12 @@ pub const Texture = struct {
     /// count (lp_bld_sample_soa.c:2985, :3166-3181). Of a texture of one
     /// sample, sample 0 is the texture itself.
     ///
+    /// Of a texture whose device places its texels (`place`), the same
+    /// memory, the sample the one `place` is asked for (`sample`): the
+    /// V3D finds it in the pixel's quad, as v3d's compiler fetches one
+    /// (v3d_nir_lower_txf_ms.c:46-51), where it lies no `sample_bytes`
+    /// from the one before (since 1.257).
+    ///
     /// What it gives is a copy of the texture, some 700 bytes: a function
     /// takes each sample's once a call, not once a pixel. (Since 1.110.)
     pub fn sampleOf(texture: *const Texture, which: u32) Texture {
@@ -1150,6 +1163,10 @@ pub const Texture = struct {
         one.samples = 1;
         if (which >= texture.samples) {
             one.layer_count = 0;
+            return one;
+        }
+        if (texture.place != null) {
+            one.sample = which;
             return one;
         }
         one.memory = texture.memory + @as(usize, which) * texture.sample_bytes;

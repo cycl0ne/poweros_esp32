@@ -122,10 +122,12 @@ pub const Ops = extern struct {
     /// Where a texel of such an image is, in bytes from its memory: null for
     /// the rasterizer's layout, kept as `Image.texels` says. `layer` is a
     /// layer, or a 3D image's slice (since 1.141; the library placed the
-    /// layers before, and a 3D image's slices as layers). Of a plane
-    /// `_image.sampleOf` made of an image whose samples lie together, the
-    /// texel of the plane's sample, `Image.sample` (since 1.146).
-    texture_offset: ?*const fn (image: *const @import("../image/_image.zig").Image, level: u32, layer: u32, x: u32, y: u32) callconv(.c) usize = null,
+    /// layers before, and a 3D image's slices as layers). Of an image whose
+    /// samples lie together (`Image.quads`), the texel of `sample` in the
+    /// pixel's quad: a plane's `Image.sample` that `_image.sampleOf` made
+    /// (since 1.146), or a view's texture's `texture.Texture.sample` (the
+    /// parameter since 1.257, which reads it with no copy of the image).
+    texture_offset: ?*const fn (image: *const @import("../image/_image.zig").Image, level: u32, layer: u32, x: u32, y: u32, sample: u32) callconv(.c) usize = null,
     /// Where a level of a layer of such an image lies, or of a 3D image's
     /// slice, all of it: what a clear fills (since 1.141). Null with the
     /// two above.

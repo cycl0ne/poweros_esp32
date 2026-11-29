@@ -88,6 +88,12 @@
 //! shipped drawn stored one (since 1.78) the same texels written by a
 //! draw, glslc's imageStore in a fragment program at each pixel's place
 //! modulo 64, which the V3D's TMU writes under its per-pixel mask.
+//! The four samples fetched by a function (since 1.106) are "four
+//! samples drawn into and fetched"'s, each texel's sample of its column
+//! fetched by a compute function of the program's into a storage image
+//! and drawn: on the V3D the function runs on the cores, which read each
+//! sample where the V3D's pass stored it, in the pixel's quad (facet
+//! 1.257).
 //! The cases of
 //! no colour (since 1.18) draw a depth alone, then look at it in a pass of
 //! colour: a shadow map sampled, or a subpass after it tested against it;
@@ -242,7 +248,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.105 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.106 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -12963,6 +12969,8 @@ const plain_entries = [_]shader.Entry{
     shader.compute("numbers", &computeNumbers),
     // A storage image's texels, a group each (since 1.76).
     shader.compute("stored", &storedTexels),
+    // A four-sample image's samples, a group a texel (since 1.106).
+    shader.compute("fetched four", &fetchedFourTexels),
     shader.control("even", levelsOf(.{ 4, 4, 4, 4 }, .{ 4, 4 }), 0),
     shader.control("uneven", levelsOf(.{ 2, 3, 5, 7 }, .{ 3, 6 }), 0),
     shader.control("lines", levelsOf(.{ 5, 12, 1, 1 }, .{ 1, 1 }), 0),
@@ -13025,6 +13033,19 @@ const stored_group: u32 = 8;
 fn storedTexels(groups: *const shader.Groups) callconv(.c) void {
     const image = groups.resources.written(0, 0, 0) orelse return;
     storeTexel(image, groups.group[0], groups.group[1]);
+}
+
+/// "fetched four": a group a texel of the storage image at set 0 binding
+/// 1, the sample of the four-sample image at binding 0 that its column
+/// picks, x & 3, as "shipped fetch four" picks one. On the V3D the cores
+/// run it, and read each sample where the V3D's pass stored it, in the
+/// pixel's quad (facet 1.257; since 1.106).
+fn fetchedFourTexels(groups: *const shader.Groups) callconv(.c) void {
+    const from = groups.resources.sampled(0, 0, 0) orelse return;
+    const into = groups.resources.written(0, 1, 0) orelse return;
+    const x = groups.group[0];
+    const y = groups.group[1];
+    into.setColor(0, 0, x, y, from.sampleOf(x & 3).colorAt(0, 0, x, y));
 }
 
 /// "stored"'s texel at `x`, `y`: 0xAARRGGBB, whatever the format.
@@ -13935,6 +13956,17 @@ const Side = struct {
     stored_pipeline: ?*facet.Pipeline = null,
     stored_set: ?*facet.DescriptorSet = null,
     stored_sampled: ?*facet.DescriptorSet = null,
+    /// "four samples fetched by a function"'s storage image of the
+    /// picture's size, its view, the set layout, layout, pipeline and set
+    /// the function reads `four_drawn` and writes it through, and the set
+    /// a draw samples it through (since 1.106).
+    fetched: ?*facet.Image = null,
+    fetched_view: ?*facet.ImageView = null,
+    fetched_set_layout: ?*facet.DescriptorSetLayout = null,
+    fetched_layout: ?*facet.PipelineLayout = null,
+    fetched_pipeline: ?*facet.Pipeline = null,
+    fetched_set: ?*facet.DescriptorSet = null,
+    fetched_sampled: ?*facet.DescriptorSet = null,
     /// "shipped stored"'s R8G8B8A8 image and all that writes and samples
     /// it (since 1.77).
     rgba_stored: ?*facet.Image = null,
@@ -14221,9 +14253,10 @@ const Side = struct {
         // extended stored"'s two (since 1.97), "shipped wide stored"'s two
         // (since 1.100), "shipped narrow stored"'s two (since 1.102),
         // "shipped snorm stored"'s two (since 1.103), "shipped ten
-        // stored"'s two (since 1.104), and "shipped robust"'s three
-        // (since 1.105).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 }, &side.descriptor_pool), error.Refused);
+        // stored"'s two (since 1.104), "shipped robust"'s three (since
+        // 1.105), and "four samples fetched by a function"'s two (since
+        // 1.106).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 + 2 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -14946,6 +14979,43 @@ const Side = struct {
         fb.UpdateDescriptorSets(device, 2, &writes, 0, null);
         try side.upRgbaStored();
         try side.upFloatStored();
+        try side.upFetched();
+    }
+
+    /// What "four samples fetched by a function" reads `four_drawn`
+    /// through and writes `fetched` through, and the set a draw samples
+    /// `fetched` through (since 1.106).
+    fn upFetched(side: *Side) Failure!void {
+        const fb = side.fb;
+        const device = side.device.?;
+        try side.image(.{ .format = formats[0], .extent = .{ .width = side.width, .height = side.height }, .usage = facet.IMAGE_USAGE_STORAGE | facet.IMAGE_USAGE_SAMPLED }, 0, &side.fetched);
+        side.fetched_view = try side.view(side.fetched.?, formats[0], facet.IMAGE_ASPECT_COLOR, 1);
+        const bindings = [2]facet.DescriptorSetLayoutBinding{
+            .{ .binding = 0, .descriptor_type = .sampled_image, .stage_flags = facet.SHADER_STAGE_COMPUTE },
+            .{ .binding = 1, .descriptor_type = .storage_image, .stage_flags = facet.SHADER_STAGE_COMPUTE },
+        };
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 2, .bindings = &bindings }, &side.fetched_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.fetched_set_layout) }, &side.fetched_layout), error.Refused);
+        const info = facet.ComputePipelineCreateInfo{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "fetched four" }, .layout = side.fetched_layout.? };
+        var made: [1]?*facet.Pipeline = undefined;
+        try expect(fb.CreateComputePipelines(device, null, 1, @ptrCast(&info), &made), error.Refused);
+        side.fetched_pipeline = made[0];
+        const layouts = [2]?*facet.DescriptorSetLayout{ side.fetched_set_layout, side.set_layout };
+        var sets: [2]?*facet.DescriptorSet = undefined;
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 2, .set_layouts = @ptrCast(&layouts) }, &sets), error.Refused);
+        side.fetched_set = sets[0];
+        side.fetched_sampled = sets[1];
+        const infos = [3]facet.DescriptorImageInfo{
+            .{ .image_view = side.four_drawn_view, .image_layout = .shader_read_only_optimal },
+            .{ .image_view = side.fetched_view, .image_layout = .general },
+            .{ .image_view = side.fetched_view, .image_layout = .general },
+        };
+        const writes = [3]facet.WriteDescriptorSet{
+            .{ .dst_set = side.fetched_set.?, .dst_binding = 0, .descriptor_type = .sampled_image, .image_info = @ptrCast(&infos[0]) },
+            .{ .dst_set = side.fetched_set.?, .dst_binding = 1, .descriptor_type = .storage_image, .image_info = @ptrCast(&infos[1]) },
+            .{ .dst_set = side.fetched_sampled.?, .dst_binding = 0, .descriptor_type = .sampled_image, .image_info = @ptrCast(&infos[2]) },
+        };
+        fb.UpdateDescriptorSets(device, 3, &writes, 0, null);
     }
 
     /// "shipped float stored"'s three images, R16G16B16A16_SFLOAT,
@@ -15770,6 +15840,11 @@ const Side = struct {
         fb.DestroyPipeline(device, side.rgba_stored_pipeline);
         fb.DestroyImageView(device, side.rgba_stored_view);
         fb.DestroyImage(device, side.rgba_stored);
+        fb.DestroyPipeline(device, side.fetched_pipeline);
+        fb.DestroyPipelineLayout(device, side.fetched_layout);
+        fb.DestroyDescriptorSetLayout(device, side.fetched_set_layout);
+        fb.DestroyImageView(device, side.fetched_view);
+        fb.DestroyImage(device, side.fetched);
         fb.DestroyPipeline(device, side.stored_pipeline);
         fb.DestroyPipelineLayout(device, side.stored_layout);
         fb.DestroyDescriptorSetLayout(device, side.stored_set_layout);
@@ -17500,6 +17575,47 @@ const Cases = struct {
         side.draw(quad_at, 6);
         side.end();
     }
+    /// The far and the near triangle and the glass at four samples, drawn
+    /// as `drawnFourFetched` draws them, then each texel's sample of its
+    /// column fetched by the compute function "fetched four" into
+    /// `fetched`, which the quad samples, nearest. On the V3D the function
+    /// runs on the cores, which read each sample where the V3D's pass
+    /// stored it, in the pixel's quad (facet 1.257): until then they read
+    /// the library's rows out of the V3D's tiles (since 1.106).
+    fn fetchedByFunction(side: *Side) Failure!void {
+        const fb = side.fb;
+        const commands = side.commands.?;
+        const clears = [2]facet.ClearValue{ .{ .color = .{ .float32 = .{ 0.3, 0.12, 0.05, 1 } } }, .{ .depth_stencil = .{ .depth = 1 } } };
+        fb.CmdBeginRenderPass(commands, &.{ .render_pass = side.four_drawn_pass.?, .framebuffer = side.four_drawn_frame.?, .render_area = side.areaOf(null), .clear_value_count = 2, .clear_values = &clears }, .@"inline");
+        side.state();
+        try side.use(.{ .pass = side.four_drawn_pass.?, .samples = 4, .sample_mask = 0x5, .test_depth = true, .write_depth = true });
+        side.draw(far_at, 3);
+        side.draw(near_at, 3);
+        try side.use(.{ .pass = side.four_drawn_pass.?, .samples = 4, .sample_mask = 0x6, .blend = true });
+        side.draw(glass_at, 3);
+        side.end();
+        // The function's fetches after the pass's stores, as Vulkan asks.
+        const drawn = facet.ImageMemoryBarrier{
+            .src_access_mask = facet.ACCESS_COLOR_ATTACHMENT_WRITE,
+            .dst_access_mask = facet.ACCESS_SHADER_READ,
+            .old_layout = .shader_read_only_optimal,
+            .new_layout = .shader_read_only_optimal,
+            .image = side.four_drawn.?,
+            .subresource_range = .{ .aspect_mask = facet.IMAGE_ASPECT_COLOR },
+        };
+        fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT, facet.PIPELINE_STAGE_COMPUTE_SHADER, 0, 0, null, 0, null, 1, @ptrCast(&drawn));
+        fb.CmdBindPipeline(commands, .compute, side.fetched_pipeline.?);
+        fb.CmdBindDescriptorSets(commands, .compute, side.fetched_layout.?, 0, 1, @ptrCast(&side.fetched_set), 0, null);
+        fb.CmdDispatch(commands, side.width, side.height, 1);
+        // The sample after the function's writes.
+        const written = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
+        fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_COMPUTE_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&written), 0, null, 0, null);
+        side.begin(.{});
+        fb.CmdBindDescriptorSets(commands, .graphics, side.layout.?, 0, 1, @ptrCast(&side.fetched_sampled), 0, null);
+        try side.use(.{ .vertex = "texture", .fragment = "nearest" });
+        side.draw(quad_at, 6);
+        side.end();
+    }
     /// The first format's image that is drawn into and sampled, its level
     /// 0 cleared to a green, then the far and the near triangle and the
     /// glass at four samples resolved into it over `area` - in the V3D's
@@ -18376,6 +18492,8 @@ const cases = [_]Case{
     .{ .name = "drawn into and sampled, r5g6b5", .run = Cases.drawnThenSampled(2, 0), .slack = 9 },
     .{ .name = "drawn into level 1 and sampled", .run = Cases.drawnThenSampled(0, 1) },
     .{ .name = "four samples drawn into and fetched", .run = &Cases.drawnFourFetched },
+    // 1.106: the same samples fetched by a function the cores run.
+    .{ .name = "four samples fetched by a function", .run = &Cases.fetchedByFunction },
     .{ .name = "four samples resolved into an image sampled", .run = Cases.resolvedThenSampled(null) },
     .{ .name = "four samples resolved over a part into an image sampled", .run = Cases.resolvedThenSampled(.{ 0.1, 0.15, 0.7, 0.8 }) },
     .{ .name = "four samples, covered by alpha", .run = &Cases.covered, .slack = 52 },
