@@ -43,7 +43,7 @@ const Task = exec.Task;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "TaskBench";
-const VERSION_STRING = "\x00$VER: TaskBench 1.4 (28.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: TaskBench 1.5 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "ROUNDS/N,HELD/S";
@@ -171,8 +171,12 @@ fn shareSpun(sys: *ExecBase, spun: *Spun, parts: u32) void {
 
 /// What HELD's holders and its second asker share with TaskBench.
 const Held = struct {
-    /// When the holders let go, by UptimeUs: 0 until every one spins.
+    /// When the holders let go, by UptimeUs, and whether that is set: 0
+    /// until every one spins, 1 once `until` is written - a word every
+    /// chip reads and writes in one access, where 64 bits are two on the
+    /// 32-bit ones.
     until: u64 = 0,
+    let_go: u32 = 0,
     /// How many holders are spinning.
     holding: u32 = 0,
     /// The second asker, its job and how many parts it asks for.
@@ -188,8 +192,7 @@ fn holderCode(sys: *ExecBase) callconv(.c) void {
     _ = sys.Wait(exec.SIGF_SINGLE);
     _ = @atomicRmw(u32, &held.holding, .Add, 1, .acq_rel);
     while (true) {
-        const until = @atomicLoad(u64, &held.until, .acquire);
-        if (until != 0 and sys.UptimeUs() >= until) break;
+        if (@atomicLoad(u32, &held.let_go, .acquire) != 0 and sys.UptimeUs() >= held.until) break;
     }
 }
 
@@ -274,6 +277,7 @@ fn heldPasses(run: *Run, port: *exec.MsgPort, rounds: u32) i32 {
             var ends: [parts_max]exec.Message = undefined;
             var made: u32 = 0;
             held.holding = 0;
+            held.let_go = 0;
             held.until = 0;
             var tasks: [parts_max]?*Task = @splat(null);
             while (made < holders and made + 1 < parts_max) : (made += 1) {
@@ -304,7 +308,8 @@ fn heldPasses(run: *Run, port: *exec.MsgPort, rounds: u32) i32 {
             const asked = sys.UptimeUs();
             while (@atomicLoad(u32, &held.holding, .acquire) < made and sys.UptimeUs() - asked < 500_000) sys.SpinUs(50);
             const spinning = @atomicLoad(u32, &held.holding, .acquire);
-            @atomicStore(u64, &held.until, sys.UptimeUs() + hold_us, .release);
+            held.until = sys.UptimeUs() + hold_us;
+            @atomicStore(u32, &held.let_go, 1, .release);
             if (made < holders or spinning < made) {
                 _ = Printf(dl, "  %u of %u holders spinning\n", .{ spinning, holders });
                 result = dos.RETURN_WARN;
