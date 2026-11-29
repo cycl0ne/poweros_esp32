@@ -57,7 +57,7 @@ const identify = @import("identify.zig");
 
 pub const RESOURCE_NAME = types.PLATFORMNAME;
 const RESOURCE_VERSION = 1;
-const RESOURCE_REVISION = 7;
+const RESOURCE_REVISION = 8;
 const BUILD_DATE = "29.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
@@ -723,8 +723,11 @@ fn lvoGetIdleStates(pb: *PlatformBase, core: u32, states: [*]types.IdleState, co
 /// the machine's reset switches off again - and is asked to run anywhere
 /// from the least its firmware asked for, or where it asked for none the
 /// lowest level that saves energy in proportion, to its highest, choosing
-/// for itself between them, balanced between speed and energy
-/// (PREFER_BALANCED). Handed it again, it is asked the same again.
+/// for itself between them, preferring speed (PREFER_PERFORMANCE): a core
+/// at rest rests in its idle states whatever it prefers, so the
+/// preference costs nothing there, and the short work that wakes a core -
+/// a signal, a task's end - is done sooner. Handed it again, it is asked
+/// the same again.
 ///
 /// On x86-64 this is AMD's collaborative performance control in the
 /// core's model registers, where CPUID says the core has it. The

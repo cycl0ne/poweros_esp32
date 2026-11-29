@@ -28,8 +28,10 @@
 //! anywhere from the least the firmware asked for - or, where it asked
 //! for none, the lowest level that saves energy in proportion - to its
 //! highest, choosing for itself between them (a desired level of 0) and
-//! balanced between speed and energy (PREFER_BALANCED). `request`
-//! (SetCoreSpeed) asks it for another.
+//! preferring speed (PREFER_PERFORMANCE): a core at rest rests in its idle
+//! states whatever it prefers, so the preference costs nothing there,
+//! and the short work that wakes a core - a signal, a task's end - is
+//! done sooner. `request` (SetCoreSpeed) asks it for another.
 //!
 //! **Another core's registers are that core's alone**, so a core asks
 //! another by its cross-core interrupt: the question in the core's slot,
@@ -291,7 +293,7 @@ pub fn scale(number: u32, running: u32, lowest_mhz: u32, nominal_mhz: u32) bool 
     const core = &cores_at[number];
     if (!core.controlled) core.firmware_minimum = @intCast(before.request >> 8 & 0xFF);
     const least = if (core.firmware_minimum != 0) @min(@max(core.firmware_minimum, levels.lowest), levels.highest) else levels.lowest_nonlinear;
-    _ = ask(number, .control, fieldsOf(least, levels.highest, platform.PREFER_BALANCED)) orelse return false;
+    _ = ask(number, .control, fieldsOf(least, levels.highest, platform.PREFER_PERFORMANCE)) orelse return false;
     core.nominal_mhz = nominal_mhz;
     core.controlled = true;
     return true;

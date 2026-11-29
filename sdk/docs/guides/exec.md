@@ -140,8 +140,10 @@ the start hands each core the frequencies its processor's `_CPC` gives
 those levels (SetSpeedScale), and from then on the system sets the
 core's speed: the core runs anywhere from the lowest level that saves
 energy in proportion to its highest, choosing between them by its load,
-balanced between speed and energy. GetCoreSpeed says a core's scale,
-what it is asked and its counters - two readings make how fast it ran
+preferring speed - which costs nothing at rest, where a core rests in
+its idle states whatever it prefers, and does the short work that wakes
+a core sooner. GetCoreSpeed says a core's scale, what it is asked and
+its counters - two readings make how fast it ran
 while it was awake and the share of the time it was -, SetCoreSpeed
 asks it for another range or preference, and ReadEnergy is the
 package's energy counter. `C:CpuClock` shows all of it, and

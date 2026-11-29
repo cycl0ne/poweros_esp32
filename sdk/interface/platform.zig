@@ -144,10 +144,10 @@ pub const PlatformBase = opaque {
     /// nominal level stands for and the least it runs at, in MHz. The chip
     /// takes the core's speed into the system's hands from then on - any
     /// speed from the lowest that saves energy in proportion to its highest,
-    /// its own choice between them, balanced (PREFER_BALANCED). True where it
-    /// does; false, and the core as it was, where the core has no such
-    /// control, the frequencies do not fit its levels, or `core` is not one
-    /// the system runs on.
+    /// its own choice between them, preferring speed (PREFER_PERFORMANCE).
+    /// True where it does; false, and the core as it was, where the core has
+    /// no such control, the frequencies do not fit its levels, or `core` is
+    /// not one the system runs on.
     pub fn SetSpeedScale(self: *PlatformBase, core: u32, lowest_mhz: u32, nominal_mhz: u32) bool {
         return libraries.call(self, LVO.SetSpeedScale, Fn.SetSpeedScale, .{ core, lowest_mhz, nominal_mhz });
     }

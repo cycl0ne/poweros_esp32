@@ -795,8 +795,11 @@ Handed its scale, the core has its control switched on - which only
 the machine's reset switches off again - and is asked to run anywhere
 from the least its firmware asked for, or where it asked for none the
 lowest level that saves energy in proportion, to its highest, choosing
-for itself between them, balanced between speed and energy
-(PREFER_BALANCED). Handed it again, it is asked the same again.
+for itself between them, preferring speed (PREFER_PERFORMANCE): a core
+at rest rests in its idle states whatever it prefers, so the
+preference costs nothing there, and the short work that wakes a core -
+a signal, a task's end - is done sooner. Handed it again, it is asked
+the same again.
 
 On x86-64 this is AMD's collaborative performance control in the
 core's model registers, where CPUID says the core has it. The
