@@ -310,8 +310,27 @@ fn describe(can: *const _instance.Capabilities, format: facet.Format) facet.Form
             .buffer_features = vertices | texels,
         },
         // R32G32_SFLOAT an attachment where the tiles keep its floats
-        // (since 1.226), and nothing else of an image yet.
-        .r32g32_sfloat => .{ .linear_tiling_features = 0, .optimal_tiling_features = float_target, .buffer_features = vertices | texels },
+        // (since 1.226), and since 1.252 sampled and written through as
+        // R32_SFLOAT is: its two floats kept where the device keeps
+        // floats, and filtered where it filters a float of 32 bits, as
+        // v3dv's RG32F is not (v3dvx_formats.c:164).
+        .r32g32_sfloat => .{
+            .linear_tiling_features = 0,
+            .optimal_tiling_features = float32_sampled | float_storage | facet.FORMAT_FEATURE_TRANSFER_DST | float_target |
+                if (can.kept_floats) facet.FORMAT_FEATURE_TRANSFER_SRC else 0,
+            .buffer_features = vertices | texels,
+        },
+        // The half-floats of one channel and two since 1.252, as
+        // R16G16B16A16_SFLOAT's four: sampled, filtered as v3dv's R16F and
+        // RG16F are (v3dvx_formats.c:177, :160), written through where the
+        // device keeps floats, and an attachment where the tiles keep
+        // them in their own bytes (since 1.226).
+        .r16_sfloat, .r16g16_sfloat => .{
+            .linear_tiling_features = 0,
+            .optimal_tiling_features = sampled | float_storage | facet.FORMAT_FEATURE_TRANSFER_DST | target |
+                if (can.kept_floats) facet.FORMAT_FEATURE_TRANSFER_SRC else 0,
+            .buffer_features = texels,
+        },
         .r32g32b32_sfloat => .{ .linear_tiling_features = 0, .optimal_tiling_features = 0, .buffer_features = vertices | texels },
         // A texel buffer and nothing else, since 1.54: no image is kept
         // in these, and no vertex attribute is read in one. The grid is
@@ -368,13 +387,11 @@ fn describe(can: *const _instance.Capabilities, format: facet.Format) facet.Form
             .optimal_tiling_features = (if (can.whole_textures) nearest | facet.FORMAT_FEATURE_BLIT_SRC | storage | transfer else 0) | whole_target,
             .buffer_features = texels,
         },
-        // The two half-float formats of one channel and two, and the
-        // sRGB words, A8B8G8R8_UNORM_PACK32 and A2B10G10R10_UNORM_PACK32:
-        // a texel buffer since 1.68, and an attachment where the tiles
-        // keep them in their own bytes (since 1.226). No sampler reads one
-        // yet (items 34 and 37).
-        .r16_sfloat,
-        .r16g16_sfloat,
+        // The sRGB words, A8B8G8R8_UNORM_PACK32 and
+        // A2B10G10R10_UNORM_PACK32: a texel buffer since 1.68, and an
+        // attachment where the tiles keep them in their own bytes (since
+        // 1.226). No sampler reads one yet (items 34 and 37). The two
+        // half-float formats were here until 1.252.
         .r8g8b8a8_srgb,
         .b8g8r8a8_srgb,
         .a8b8g8r8_unorm_pack32,
@@ -602,14 +619,15 @@ test "four channels in 16 bits are sampled and blitted out of on either device, 
     };
 }
 
-test "where the floats are kept, the two formats of 32-bit floats are filtered where the device filters them, and every one is a storage image (since 1.241)" {
+test "where the floats are kept, the formats of 32-bit floats are filtered where the device filters them, and every one is a storage image (since 1.241)" {
     // The V3D's: v3dv says RGBA16F, R11F_G11F_B10F and RGB9_E5
     // filterable and RGBA32F and R32F not (v3dvx_formats.c:136, :142,
-    // :181, :200-201).
+    // :181, :200-201); and since 1.252 R16F and RG16F filterable and
+    // RG32F not (:177, :160, :164).
     const tmu = _instance.Capabilities{ .kept_floats = true, .stored_stencil = true };
     const linear = facet.FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR;
-    const filtered = [_]facet.Format{ .r16g16b16a16_sfloat, .b10g11r11_ufloat_pack32, .e5b9g9r9_ufloat_pack32 };
-    const unfiltered = [_]facet.Format{ .r32g32b32a32_sfloat, .r32_sfloat };
+    const filtered = [_]facet.Format{ .r16g16b16a16_sfloat, .b10g11r11_ufloat_pack32, .e5b9g9r9_ufloat_pack32, .r16_sfloat, .r16g16_sfloat };
+    const unfiltered = [_]facet.Format{ .r32g32b32a32_sfloat, .r32_sfloat, .r32g32_sfloat };
     for (filtered ++ unfiltered) |format| {
         const said = describe(&tmu, format).optimal_tiling_features;
         try testing.expect(said & facet.FORMAT_FEATURE_SAMPLED_IMAGE != 0);

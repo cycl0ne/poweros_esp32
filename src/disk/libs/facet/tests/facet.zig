@@ -893,7 +893,9 @@ test "an image: a texture, rows or a depth, by what it is for" {
     // A float colour attachment, and one of two floats only copied, on the
     // cores since 1.226 (`Capabilities.texel_targets`): rows of the
     // format's own bytes, four and eight a pixel. A device whose tiles keep
-    // none of them, as the V3D's, makes neither, as before.
+    // none of them, as the V3D's, makes no such attachment, as before; the
+    // one only copied it makes since 1.252, rows of its two floats kept
+    // as they lie (`_decode.texelBytes`), as a texture of them would be.
     {
         const held = _objects.of(_instance.PhysicalDevice, physical);
         const drawn = [_]facet.ImageCreateInfo{
@@ -908,6 +910,13 @@ test "an image: a texture, rows or a depth, by what it is for" {
             rig.fb.DestroyImage(device, image);
             held.can.texel_targets = false;
             defer held.can.texel_targets = true;
+            if (info.format == .r32g32_sfloat) {
+                try testing.expectEqual(facet.Result.success, rig.fb.CreateImage(device, &info, &image));
+                try testing.expectEqual(_image.Kind.rows, _objects.of(_image.Image, image.?).kind);
+                try testing.expectEqual(pitch, _objects.of(_image.Image, image.?).pitch);
+                rig.fb.DestroyImage(device, image);
+                continue;
+            }
             try testing.expectEqual(facet.Result.error_validation_failed, rig.fb.CreateImage(device, &info, &image));
             try testing.expect(image == null);
         }

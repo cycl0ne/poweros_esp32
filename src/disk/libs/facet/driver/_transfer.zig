@@ -661,6 +661,9 @@ fn texelOf(image: *const Image, color: u32, parts: [4]f32, words: [4]u32) ?Texel
             .b10g11r11_ufloat_pack32 => .{ .four = pattern(.rg11b10f, u32, parts) },
             .e5b9g9r9_ufloat_pack32 => .{ .four = pattern(.rgb9e5, u32, parts) },
             .r32_sfloat => .{ .four = pattern(.r32f, u32, parts) },
+            .r16_sfloat => .{ .two = pattern(.r16f, u16, parts) },
+            .r16g16_sfloat => .{ .four = pattern(.rg16f, u32, parts) },
+            .r32g32_sfloat => .{ .eight = pattern(.rg32f, u64, parts) },
             // The channels of its own it keeps as they lie (since 1.251),
             // as the cores' texture of them takes them below: a buffer's
             // bytes of the format.
@@ -688,6 +691,10 @@ fn texelOf(image: *const Image, color: u32, parts: [4]f32, words: [4]u32) ?Texel
             .rg11b10f => .{ .four = pattern(.rg11b10f, u32, parts) },
             .rgb9e5 => .{ .four = pattern(.rgb9e5, u32, parts) },
             .r32f => .{ .four = pattern(.r32f, u32, parts) },
+            // One half-float and two, and two floats (since 1.252).
+            .r16f => .{ .two = pattern(.r16f, u16, parts) },
+            .rg16f => .{ .four = pattern(.rg16f, u32, parts) },
+            .rg32f => .{ .eight = pattern(.rg32f, u64, parts) },
             // A texture whose channels are its own takes them the same
             // way (since 1.69): each held to 0 to 1 and written at the
             // width that channel has, where a colour of 8 bits would

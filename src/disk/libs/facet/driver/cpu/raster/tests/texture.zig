@@ -519,6 +519,49 @@ test "a float texture is kept as its floats and rounded to 8 bits as it is sampl
     try testing.expectEqual(@as(u32, 0xFF80_40FF), shared.colorAt(0, 0, 0, 0));
 }
 
+test "the floats of one channel and two are kept as they lie, read as (red, 0, 0, 1) and (red, green, 0, 1), rounded to 8 bits as they are sampled, and written and read back whole by a function (since 1.252)" {
+    // R16_SFLOAT's half, R16G16_SFLOAT's two and R32G32_SFLOAT's two
+    // floats: 2, 4 and 8 bytes a texel.
+    try testing.expectEqual(@as(usize, 16 * 2), try Texture.bytes(.r16f, 4, 4, 1));
+    try testing.expectEqual(@as(usize, 16 * 4), try Texture.bytes(.rg16f, 4, 4, 1));
+    try testing.expectEqual(@as(usize, 16 * 8), try Texture.bytes(.rg32f, 4, 4, 1));
+    var memory: [16]u64 = undefined;
+    inline for ([_]texture.Format{ .r16f, .rg16f, .rg32f }) |format| {
+        try testing.expect(format.floats() and format.kept() and !format.compressed() and !format.small());
+        @memset(&memory, 0);
+        var made = try Texture.init(format, 4, 4, 1, @ptrCast(&memory));
+        const two = format != .r16f;
+        // Above 1, below 0 and between; the blue and the alpha given are
+        // dropped, and the green too where there is none.
+        made.setParts(0, 0, 0, 0, .{ 2, 0.5, 9, 9 });
+        made.setParts(0, 0, 1, 0, .{ -1, 0.25, 9, 9 });
+        try testing.expectEqual([4]f32{ 2, if (two) 0.5 else 0, 0, 1 }, made.partsAt(0, 0, 0, 0));
+        try testing.expectEqual([4]f32{ -1, if (two) 0.25 else 0, 0, 1 }, made.partsAt(0, 0, 1, 0));
+        // Its bytes as Vulkan lays them, red first: the half of 2 and of
+        // 0.5, or the floats.
+        const bytes: []const u8 = switch (format) {
+            .r16f => &.{ 0x00, 0x40 },
+            .rg16f => &.{ 0x00, 0x40, 0x00, 0x38 },
+            else => &.{ 0, 0, 0, 0x40, 0, 0, 0, 0x3F },
+        };
+        var back: [8]u8 = undefined;
+        made.texelsAt(0, 0, 0, 0, back[0..bytes.len]);
+        try testing.expectEqualSlices(u8, bytes, back[0..bytes.len]);
+        // A sample's colour: each held to 0 to 1 and rounded to 8 bits,
+        // what the format has not got 0 and its alpha whole.
+        const green: [2]u32 = if (two) .{ 0x80, 0x40 } else .{ 0, 0 };
+        try testing.expectEqual(0xFFFF_0000 | green[0] << 8, made.colorAt(0, 0, 0, 0));
+        try testing.expectEqual(0xFF00_0000 | green[1] << 8, made.colorAt(0, 0, 1, 0));
+        const nearest = texture.Sampling{ .format = format, .filter = .nearest, .address = .clamp };
+        const mixed = texture.Sampling{ .format = format, .filter = .bilinear, .address = .clamp };
+        try testing.expectEqual(0xFFFF_0000 | green[0] << 8, sampleAt(nearest, &made, 0, 1.0 / 8.0, 1.0 / 8.0));
+        try testing.expectEqual(0xFF00_0000 | green[1] << 8, sampleAt(nearest, &made, 0, 3.0 / 8.0, 1.0 / 8.0));
+        // The two mixed evenly, each channel rounded as the fixed path
+        // rounds it: red 255 and 0, green 128 and 64.
+        try testing.expectEqual(0xFF7F_0000 | (green[0] + green[1]) / 2 << 8, sampleAt(mixed, &made, 0, 0.25, 1.0 / 8.0));
+    }
+}
+
 /// A texture of `layers` layers, 4 x 4 with `levels` levels each: every
 /// texel of a level of a layer the colour `stackedColor` gives it.
 fn stacked(memory: []u64, layers: u32, levels: u32) !Texture {

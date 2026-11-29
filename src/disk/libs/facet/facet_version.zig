@@ -8459,4 +8459,23 @@ pub const LIBRARY_VERSION = 1;
 /// of the walk (`Integer.unorm_16`, f2unorm_16_v3d, nir_to_vir.c:
 /// 1845-1848), folded as pack_unorm_1x16 (nir_constant_expressions.py:
 /// 239-252). The SDK's `spirv.ImageFormat` names the four. V3D-only.
-pub const LIBRARY_REVISION = 251;
+///
+/// 252: **The floats of one channel and two as images (docs/
+/// facet-vulkan10.md items 37 and 57).** R16_SFLOAT, R16G16_SFLOAT and
+/// R32G32_SFLOAT were a texel buffer and a colour attachment alone. They
+/// are textures now on both devices, kept as their floats where the
+/// device keeps floats (`can.kept_floats`): `texture.Format.r16f`,
+/// `rg16f` and `rg32f`, read as (red, 0, 0, 1) and (red, green, 0, 1), a
+/// sample holding each to 0 to 1 and rounding it to 8 bits, and
+/// `partsAt` and `setParts` the floats themselves. They say SAMPLED_IMAGE,
+/// BLIT_SRC and TRANSFER_DST, FILTER_LINEAR but for the two floats on the
+/// V3D (as v3dv's RG32F, v3dvx_formats.c:164), and STORAGE_IMAGE. On the
+/// V3D the TMU reads them as R16F (16), RG16F (17) and RG32F (30) under
+/// SWIZ_X001 and SWIZ_XY01 (v3dvx_formats.c:177, :160, :164;
+/// `tiling.Texels`), and a program stores an R16f's half as a VFPACK with
+/// 0 and an Rg16f's two as one (nir_format_float_to_half,
+/// nir_format_convert.c:346-353; nir_opt_algebraic.py:2295, :2304), and
+/// an Rg32f's two floats as they are, return_32 (v3d_nir_lower_image_load_
+/// store.c:48-62, :375-379). The SDK's `spirv.ImageFormat` names the
+/// three. Facet-wide.
+pub const LIBRARY_REVISION = 252;

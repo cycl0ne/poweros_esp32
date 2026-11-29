@@ -248,6 +248,17 @@ pub const Format = enum {
     /// `sampleBy` alone, as `d16` is. A texel is the 24 bits: `putLayer`
     /// leaves the low byte as it was. (Since 1.222.)
     d24,
+    /// One half-float a texel and two, and two floats: Vulkan's
+    /// R16_SFLOAT, R16G16_SFLOAT and R32G32_SFLOAT as they lie, 2, 4 and
+    /// 8 bytes, read as (red, 0, 0, 1) and (red, green, 0, 1) the way
+    /// `r32f` is. A sample holds each channel between 0 and 1 and rounds
+    /// it to 8 bits, the tiles having no more, and `Texture.partsAt`
+    /// gives the floats themselves: what a velocity, a pair of
+    /// derivatives or a height of a program's own is kept in
+    /// (`Capabilities.kept_floats`). (Since 1.252.)
+    r16f,
+    rg16f,
+    rg32f,
 
     /// The bytes a texel is kept in; 0 for a compressed format, whose
     /// texels have no size of their own (`blockLog2`).
@@ -260,10 +271,10 @@ pub const Format = enum {
     /// block is what is addressed there.
     pub fn shift(format: Format) u5 {
         return switch (format) {
-            .rgba8888, .rgba16f, .rgba16 => 3,
+            .rgba8888, .rgba16f, .rgba16, .rg32f => 3,
             .rgba32f => 4,
-            .argb8888, .rg11b10f, .rgb9e5, .r32f, .rg16, .rgba8, .d24 => 2,
-            .rgb565, .d16, .rg8, .r16 => 1,
+            .argb8888, .rg11b10f, .rgb9e5, .r32f, .rg16, .rgba8, .d24, .rg16f => 2,
+            .rgb565, .d16, .rg8, .r16, .r16f => 1,
             .r8, .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7 => 0,
             // The whole numbers of 1.70: one channel, two or four, of 8,
             // 16 or 32 bits, which is 1 to 16 bytes a texel.
@@ -281,10 +292,10 @@ pub const Format = enum {
     pub fn blockLog2(format: Format) u5 {
         return switch (format) {
             // 16 texels of 8 bytes, and of 2.
-            .rgba8888, .rgba16f, .rgba16 => 7,
+            .rgba8888, .rgba16f, .rgba16, .rg32f => 7,
             .rgba32f => 8,
-            .argb8888, .rg11b10f, .rgb9e5, .r32f, .rg16, .rgba8, .d24 => 6,
-            .rgb565, .d16, .rg8, .r16 => 5,
+            .argb8888, .rg11b10f, .rgb9e5, .r32f, .rg16, .rgba8, .d24, .rg16f => 6,
+            .rgb565, .d16, .rg8, .r16, .r16f => 5,
             // The whole numbers of 1.70, 16 texels of each width.
             .rgba32u, .rgba32i => 8,
             .rgba16u, .rgba16i, .rg32u, .rg32i => 7,
@@ -308,7 +319,7 @@ pub const Format = enum {
     pub fn compressed(format: Format) bool {
         return switch (format) {
             .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7 => true,
-            .rgba8888, .argb8888, .rgb565, .r8, .d16, .d24, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => false,
+            .rgba8888, .argb8888, .rgb565, .r8, .d16, .d24, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => false,
             .rg8, .r16, .rg16, .rgba16, .rgba8 => false,
             .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => false,
         };
@@ -322,7 +333,7 @@ pub const Format = enum {
     /// (Since 1.45.)
     pub fn floats(format: Format) bool {
         return switch (format) {
-            .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => true,
+            .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => true,
             .rgba8888, .argb8888, .rgb565, .r8, .d16, .d24, .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7 => false,
             .rg8, .r16, .rg16, .rgba16, .rgba8 => false,
             .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => false,
@@ -340,7 +351,7 @@ pub const Format = enum {
         return switch (format) {
             .rg8, .r16, .rg16, .rgba16, .rgba8 => true,
             .rgba8888, .argb8888, .rgb565, .r8, .d16, .d24, .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7 => false,
-            .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => false,
+            .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => false,
             // Whole numbers are their own kind: `wholes` (since 1.70).
             .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => false,
         };
@@ -415,7 +426,7 @@ pub const Format = enum {
     pub fn small(format: Format) bool {
         return switch (format) {
             .argb8888, .r8, .rg8, .r16, .rg16, .rgba8 => true,
-            .rgba8888, .rgb565, .d16, .d24, .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => false,
+            .rgba8888, .rgb565, .d16, .d24, .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => false,
             // Eight bytes, as a spread colour is, and still read channel
             // by channel (since 1.69).
             .rgba16 => false,
@@ -988,7 +999,7 @@ pub const Texture = struct {
             .r8 => at[0] = @truncate(texel),
             // Nothing is written a texel at a time into a texture that
             // keeps what it was given: `putTexels` moves the bytes.
-            .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => {},
+            .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => {},
             .rg8, .r16, .rg16, .rgba16, .rgba8 => {},
             .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => {},
         }
@@ -1006,7 +1017,7 @@ pub const Texture = struct {
             .d24 => @as(*const u32, @ptrCast(@alignCast(at))).* >> 8,
             .r8 => at[0],
             inline .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7 => |one| blockOf(one, at)[(y % block) * block + (x % block)],
-            inline .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => |one| floatTexel(one, at),
+            inline .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => |one| floatTexel(one, at),
             // The channels made into a colour, as a float texel is
             // (since 1.69): the top 8 bits of each.
             .rg8, .r16, .rg16, .rgba16, .rgba8 => channelColor(texture.format, at),
@@ -1133,7 +1144,7 @@ pub const Texture = struct {
             // Nothing is written a texel at a time into a compressed
             // texture: `putLayer` leaves it as it lies.
             .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7 => 0,
-            .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => unreachable,
+            .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => unreachable,
             .rg8, .r16, .rg16, .rgba16, .rgba8 => unreachable,
             .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => unreachable,
         });
@@ -1233,7 +1244,7 @@ pub const Texture = struct {
     fn putParts(texture: *Texture, layer: u32, lod: u32, x: u32, y: u32, parts: [4]f32) void {
         const at = texture.memory + texture.placeOf(layer, lod, x, y);
         switch (texture.format) {
-            inline .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => |one| putFloatTexel(one, at, parts),
+            inline .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => |one| putFloatTexel(one, at, parts),
             else => {},
         }
     }
@@ -1256,7 +1267,7 @@ pub const Texture = struct {
         if (texture.format.floats()) {
             const at = texture.memory + texture.placeOf(layer, lod, x, y);
             return switch (texture.format) {
-                inline .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => |one| floatParts(one, at),
+                inline .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => |one| floatParts(one, at),
                 else => .{ 0, 0, 0, 0 },
             };
         }
@@ -1326,7 +1337,7 @@ pub const Texture = struct {
             .d24 => greyOf8(@truncate(texel >> 16)),
             // Decoded already: `peekLayer` read it out of its block, out
             // of its floats, or out of its channels.
-            .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => texel,
+            .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => texel,
             .rg8, .r16, .rg16, .rgba16, .rgba8 => texel,
             .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => texel,
         };
@@ -1490,7 +1501,7 @@ pub const Texture = struct {
                     .rgb565, .d16 => std.mem.readInt(u16, row[x * 2 ..][0..2], .little),
                     .d24 => std.mem.readInt(u32, row[x * 4 ..][0..4], .little) >> 8,
                     .r8 => row[x],
-                    .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => unreachable,
+                    .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => unreachable,
                     .rg8, .r16, .rg16, .rgba16, .rgba8 => unreachable,
                     .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => unreachable,
                 };
@@ -1848,6 +1859,11 @@ pub fn floatTexel(comptime format: Format, at: [*]const u8) u32 {
         },
         // One float, read as (red, 0, 0, 1) the way `r8` is (since 1.57).
         .r32f => 0xFF00_0000 | @as(u32, byteOfFloat(@bitCast(readLittle(u32, at)))) << 16,
+        // One half-float and two, and two floats, read as (red, 0, 0, 1)
+        // and (red, green, 0, 1) (since 1.252).
+        .r16f => 0xFF00_0000 | @as(u32, byteOfFloat(ofHalf(readLittle(u16, at)))) << 16,
+        .rg16f => 0xFF00_0000 | @as(u32, byteOfFloat(ofHalf(readLittle(u16, at)))) << 16 | @as(u32, byteOfFloat(ofHalf(readLittle(u16, at + 2)))) << 8,
+        .rg32f => 0xFF00_0000 | @as(u32, byteOfFloat(@bitCast(readLittle(u32, at)))) << 16 | @as(u32, byteOfFloat(@bitCast(readLittle(u32, at + 4)))) << 8,
         else => missing_texel,
     };
 }
@@ -1888,6 +1904,9 @@ pub fn floatParts(comptime format: Format, at: [*]const u8) [4]f32 {
             };
         },
         .r32f => .{ @bitCast(readLittle(u32, at)), 0, 0, 1 },
+        .r16f => .{ ofHalf(readLittle(u16, at)), 0, 0, 1 },
+        .rg16f => .{ ofHalf(readLittle(u16, at)), ofHalf(readLittle(u16, at + 2)), 0, 1 },
+        .rg32f => .{ @bitCast(readLittle(u32, at)), @bitCast(readLittle(u32, at + 4)), 0, 1 },
         else => .{ 0, 0, 0, 0 },
     };
 }
@@ -2015,6 +2034,9 @@ pub fn putFloatTexel(comptime format: Format, at: [*]u8, parts: [4]f32) void {
         .rg11b10f => writeLittle(u32, at, partsOf(parts[0], 6, 15) | partsOf(parts[1], 6, 15) << 11 | partsOf(parts[2], 5, 15) << 22),
         .rgb9e5 => writeLittle(u32, at, sharedExponent(parts[0], parts[1], parts[2])),
         .r32f => writeLittle(u32, at, @bitCast(parts[0])),
+        .r16f => writeLittle(u16, at, halfOf(parts[0])),
+        .rg16f => inline for (0..2) |k| writeLittle(u16, at + k * 2, halfOf(parts[k])),
+        .rg32f => inline for (0..2) |k| writeLittle(u32, at + k * 4, @bitCast(parts[k])),
         else => {},
     }
 }
@@ -3176,7 +3198,7 @@ inline fn fetch(comptime format: Format, at: [*]const u8) u32 {
         .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7 => missing_texel,
         // A float texel read and rounded where it lies (since 1.45): the
         // decoding is the cost of keeping the floats.
-        .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => floatTexel(format, at),
+        .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => floatTexel(format, at),
         // Channels of its own read and made into a colour (since 1.69):
         // the top 8 bits of each, which is all a tile's colour holds.
         .rg8, .r16, .rg16, .rgba16, .rgba8 => channelColor(format, at),
@@ -3191,7 +3213,7 @@ inline fn fetchSpread(comptime format: Format, at: [*]const u8) u64 {
     @setRuntimeSafety(false);
     return switch (format) {
         .rgba8888 => @as(*const u64, @ptrCast(@alignCast(at))).*,
-        .argb8888, .r8, .rgb565, .d16, .d24, .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => spread(fetch(format, at)),
+        .argb8888, .r8, .rgb565, .d16, .d24, .bc1, .bc1_rgb, .bc2, .bc3, .bc4, .bc5, .bc6hu, .bc6hs, .bc7, .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => spread(fetch(format, at)),
         .rg8, .r16, .rg16, .rgba16, .rgba8 => spread(fetch(format, at)),
         .r8u, .rg8u, .rgba8u, .r8i, .rg8i, .rgba8i, .r16u, .rg16u, .rgba16u, .r16i, .rg16i, .rgba16i, .r32u, .rg32u, .rgba32u, .r32i, .rg32i, .rgba32i => spread(fetch(format, at)),
     };
