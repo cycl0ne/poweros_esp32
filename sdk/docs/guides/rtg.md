@@ -1117,14 +1117,16 @@ loads nothing.
 
 A driver that hangs the machine as it is bound would hang every start.
 Before a file is loaded the driver's name is written to
-`ENVARC:Sys/display.trying`; `C:Rtg TRIED`, which the startup-sequence
-runs once the desktop is up, waits until every board has settled
-(`RTGCTRL_SETTLED`) - a board that starts part of its hardware in a
-process of its own, beside the desktop, is back once that process has
-ended - and then takes the names of the drivers that are on the list
-out of it again. A name left there is a driver that did not come back:
-it is passed over, the system's log says so, and `C:Rtg RETRY` tries it
-again.
+`ENVARC:Sys/display.trying`, and the file's handler is asked to put it
+on the medium at once (ACTION_FLUSH), so a driver that stops the
+machine the moment it is loaded still leaves its name. `C:Rtg TRIED`,
+which the startup-sequence runs once the desktop is up, waits until
+every board has settled (`RTGCTRL_SETTLED`) - a board that starts
+part of its hardware in a process of its own, beside the desktop, is
+back once that process has ended - and then takes the names of the
+drivers that are on the list out of it again. A name left there is a
+driver that did not come back: it is passed over, the system's log says
+so, and `C:Rtg RETRY` tries it again.
 
 ## What a driver keeps
 

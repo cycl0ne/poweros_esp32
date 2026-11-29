@@ -157,8 +157,10 @@ pub const LIBRARY_VERSION = 1;
 /// 46: ScalePixels hands the driver a picture to store (RTGPIXF_STORE),
 /// each pixel replacing the buffer's, its alpha with it; BlendPixels
 /// refuses one.
-pub const LIBRARY_REVISION = 46;
-const BUILD_DATE = "27.11.2026";
+/// 47: a driver's name, noted as being tried before its file is loaded,
+/// is put on the medium before the load.
+pub const LIBRARY_REVISION = 47;
+const BUILD_DATE = "29.11.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
