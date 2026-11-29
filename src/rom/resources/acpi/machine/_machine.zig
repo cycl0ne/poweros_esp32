@@ -25,10 +25,12 @@
 //! the RAM exec hands out, which is the system's and never the
 //! firmware's to write (`AcpiBase.ram`): what the firmware's code reaches
 //! is its own memory and the devices'. It reaches the ports on a machine
-//! that has them, and PCI's configuration space through the window the
-//! board's bridge part names (the first segment's); any other space has
-//! nothing to reach it yet, and its accesses fail. The tool's keeps every
-//! space as memory of its own that starts out cleared.
+//! that has them, PCI's configuration space through the window the
+//! board's bridge part names (the first segment's), and the embedded
+//! controller's space through the controller's two ports, a transaction
+//! for each byte (`ec/_ec.zig`); any other space has nothing to reach it
+//! yet, and its accesses fail. The tool's keeps every space as memory of
+//! its own that starts out cleared.
 //!
 //! **The tables** a DataTableRegion and LoadTable name are found among
 //! those the firmware's root lists, and the control structure (FACS),
@@ -66,6 +68,7 @@ const platform = sdk.resources.platform;
 const PlatformBase = sdk.interface.platform.PlatformBase;
 const AcpiBase = @import("../acpi_base.zig").AcpiBase;
 const event_task = @import("../events/task.zig");
+const _ec = @import("../ec/_ec.zig");
 
 pub const Machine = struct {
     /// `bytes` bytes, aligned for any of the interpreter's structures;
@@ -197,6 +200,7 @@ fn romAccess(ab: *AcpiBase, request: *const Access, value: *u64) bool {
             const at = ab.pci_config + (@as(usize, pci.bus) << 20 | @as(usize, pci.device & 0x1F) << 15 | @as(usize, pci.function & 0x07) << 12 | @as(usize, @intCast(request.address)));
             return memoryAccess(at, request.width, request.write, value);
         },
+        hardware_acpi.SPACE_EMBEDDED_CONTROL => return _ec.access(ab, request, value),
         else => return false,
     }
 }

@@ -94,7 +94,7 @@ const events = @import("events.zig");
 const rdargs = dos.rdargs;
 
 pub const COMMAND_NAME = "Acpi";
-const VERSION_STRING = "\x00$VER: Acpi 1.4 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Acpi 1.5 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TO/K,ROOT/K,FIXED/S,START/S,RETRY/S,DEVICES/S,EVAL/K,ARGS/M,EVENTS/S,WATCH/S";

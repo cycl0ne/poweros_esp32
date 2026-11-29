@@ -473,12 +473,13 @@ fn retire(ab: *AcpiBase, node: *Node) void {
 }
 
 /// The whole namespace freed: every node and what each holds, the
-/// notifications kept and the events' table first. The base has no
-/// namespace afterwards.
+/// notifications kept, the events' table and the embedded controller
+/// first. The base has no namespace afterwards.
 pub fn discard(ab: *AcpiBase) void {
     const root = ab.root orelse return;
     @import("../interpreter/notice.zig").forget(ab);
     @import("../events/_events.zig").forget(ab);
+    @import("../ec/_ec.zig").forget(ab);
     defer @import("../aml/load.zig").discardCopies(ab);
     var at: ?*Node = root;
     // Down to the first leaf, then each leaf freed and its parent's next

@@ -641,6 +641,9 @@ pub const ACPI_EVENTF_METHOD: u8 = 1 << 1;
 pub const ACPI_EVENTF_WAKE: u8 = 1 << 2;
 /// It is on: raising it interrupts the system.
 pub const ACPI_EVENTF_ENABLED: u8 = 1 << 3;
+/// The embedded controller's: it says it has something to tell, and what
+/// the event runs is each method the controller's answers name (`_Qxx`).
+pub const ACPI_EVENTF_CONTROLLER: u8 = 1 << 4;
 
 /// The fixed events the resource answers, by their bit in the fixed
 /// event block: the firmware giving the shared lock back, the sleep

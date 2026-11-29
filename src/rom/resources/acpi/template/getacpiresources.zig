@@ -102,7 +102,16 @@ pub fn GetAcpiResources(ab: *AcpiBase, node: ?*acpi.AcpiNode, err: ?*u32) ?*acpi
     }));
     ab.machine.lock(ab, false);
     defer ab.machine.unlock(ab);
-    const template = templateOf(ab, given, &reason) orelse return null;
+    return resourcesOf(ab, given, &reason);
+}
+
+/// The resources `given` describes - a device's `_CRS`, a method that
+/// answers a template, or a template itself - as one block, the caller
+/// holding the namespace: GetAcpiResources' work, and what the embedded
+/// controller's ports are read from (`ec/_ec.zig`). Null with the reason
+/// where there are none.
+pub fn resourcesOf(ab: *AcpiBase, given: *Node, reason: *u32) ?*acpi.AcpiResources {
+    const template = templateOf(ab, given, reason) orelse return null;
     defer object.release(ab, template.held);
     const bytes = template.held.value.buffer.slice();
     var counting: decode.Writer = .{};
@@ -112,18 +121,18 @@ pub fn GetAcpiResources(ab: *AcpiBase, node: ?*acpi.AcpiNode, err: ?*u32) ?*acpi
         machine.log(ab, exec.LOG_WARNING, "%s: the resource template is broken at byte %u\n", .{
             @as([*:0]const u8, @ptrCast(&where)), at,
         });
-        reason = acpi.ACPIERR_BROKEN;
+        reason.* = acpi.ACPIERR_BROKEN;
         return null;
     }
     const items_at = alignUp(@sizeOf(acpi.AcpiResources), @alignOf(acpi.AcpiResource));
     const tail_at = items_at + @as(usize, counting.count) * @sizeOf(acpi.AcpiResource);
     const size = tail_at + counting.used;
     if (size > 0xFFFF_FFFF) {
-        reason = acpi.ACPIERR_NO_MEMORY;
+        reason.* = acpi.ACPIERR_NO_MEMORY;
         return null;
     }
     const block = machine.allocBytes(ab, size) orelse {
-        reason = acpi.ACPIERR_NO_MEMORY;
+        reason.* = acpi.ACPIERR_NO_MEMORY;
         return null;
     };
     const items: [*]acpi.AcpiResource = @ptrCast(@alignCast(block + items_at));

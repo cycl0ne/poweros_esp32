@@ -28,8 +28,10 @@
 //! The value must fit the field it is written into. A field whose lock
 //! rule says so - or whose index, data or bank field's does - is reached
 //! holding `\_GL`, the mutex that is the firmware's global lock as well,
-//! from its first unit to its last; one whose lock the firmware keeps is
-//! not reached.
+//! from its first unit to its last, and so is a field of the embedded
+//! controller's space where the controller's `_GLK` asks for the lock
+//! around its transactions; one whose lock the firmware keeps is not
+//! reached.
 //!
 //! **The spaces.** Memory, the ports and the spaces drivers serve are the
 //! machine's to reach (`Machine.access`). A region of PCI's configuration
@@ -140,14 +142,8 @@ fn transaction(run: *Run, field: object.Field, transfer: Transfer) Error!void {
 /// lock the firmware would not let go of is a field that cannot be
 /// reached.
 fn lockFor(run: *Run, field: object.Field, take: bool) Error!void {
-    if (!needsLock(field)) return;
-    const root = run.ab.root orelse return;
-    const node = namespace.child(root, namespace.nameOf("_GL_")) orelse return;
-    const held = node.object orelse return;
-    const mutex = switch (held.value) {
-        .mutex => |*mutex| mutex,
-        else => return,
-    };
+    if (!needsLock(run.ab, field)) return;
+    const mutex = globalMutex(run.ab) orelse return;
     if (take) {
         if (try sync.take(run, mutex, sync.FOREVER)) return error.Access;
     } else {
@@ -155,21 +151,50 @@ fn lockFor(run: *Run, field: object.Field, take: bool) Error!void {
     }
 }
 
+/// `\_GL`'s mutex: what a field that asks for the lock takes, and the
+/// embedded controller's question where its `_GLK` asks for it
+/// (`ec/_ec.zig`).
+pub fn globalMutex(ab: *const AcpiBase) ?*object.Mutex {
+    const root = ab.root orelse return null;
+    const node = namespace.child(root, namespace.nameOf("_GL_")) orelse return null;
+    const held = node.object orelse return null;
+    return switch (held.value) {
+        .mutex => |*mutex| mutex,
+        else => null,
+    };
+}
+
 /// Whether reaching `field` takes `\_GL`: its own lock rule, or that of
-/// the field its index, its data or its bank goes through.
-fn needsLock(field: object.Field) bool {
+/// the field its index, its data or its bank goes through - or the
+/// embedded controller's space, which the field or one of those reaches,
+/// where the controller's `_GLK` asks for the lock.
+fn needsLock(ab: *const AcpiBase, field: object.Field) bool {
     if (field.flags & object.FIELD_LOCK != 0) return true;
+    const controller = ab.controller.global_lock;
+    if (controller and field.kind != .index and isControllers(field.container)) return true;
     if (field.kind == .region) return false;
     const fields = [2]?*Node{ if (field.kind == .index) field.container else null, field.second };
     for (fields) |maybe| {
         const node = maybe orelse continue;
         const held = namespace.target(node).object orelse continue;
         switch (held.value) {
-            .field_unit => |inner| if (inner.flags & object.FIELD_LOCK != 0) return true,
+            .field_unit => |inner| {
+                if (inner.flags & object.FIELD_LOCK != 0) return true;
+                if (controller and inner.kind != .index and isControllers(inner.container)) return true;
+            },
             else => {},
         }
     }
     return false;
+}
+
+/// Whether `node` is a region of the embedded controller's space.
+fn isControllers(node: *Node) bool {
+    const held = namespace.target(node).object orelse return false;
+    return switch (held.value) {
+        .region => |region| region.space == hardware_acpi.SPACE_EMBEDDED_CONTROL,
+        else => false,
+    };
 }
 
 // --- units ------------------------------------------------------------------------------

@@ -14,7 +14,7 @@ const _events = @import("_events.zig");
 /// fn GetAcpiEvents(ab: *AcpiBase, events: ?[*]acpi.AcpiEvent, count: u32) u32
 /// ```
 ///
-/// SINCE: 1.6. LVO -48.
+/// SINCE: 1.6; the embedded controller's event since 1.8. LVO -48.
 ///
 /// INPUTS:
 /// - `events` - where they go; null only counts them.
@@ -30,14 +30,17 @@ const _events = @import("_events.zig");
 /// where the machine has one; the sleep button, where it is fixed
 /// hardware; the clock's alarm, where the fixed block reports it. Then
 /// each general event (ACPI_EVENT_GENERAL, by its number) that has a
-/// method, that wakes the machine, or that was raised: whether it is
-/// level-triggered, has a method, wakes the machine and is on
-/// (ACPI_EVENTF_*), and how many times it was raised since StartAcpi
-/// turned the events on. An event wakes the machine where a device's
-/// `_PRW` names it, whether the device is there or not, but for the
-/// buttons' and the lid's: theirs is an event of the running machine
-/// too. The power button is power.resource's, and not
-/// among them.
+/// method, that wakes the machine, that is the embedded controller's, or
+/// that was raised: whether it is level-triggered, has a method, wakes
+/// the machine, is on and is the controller's (ACPI_EVENTF_*), and how
+/// many times it was raised since StartAcpi turned the events on. An
+/// event wakes the machine where a device's `_PRW` names it, whether the
+/// device is there or not, but for the buttons' and the lid's: theirs is
+/// an event of the running machine too. The controller's event is raised
+/// once each time the controller's status changes and runs the methods
+/// its answers name (`_Qxx`), with no method of its own; it is on
+/// whether it wakes the machine or not. The power button is
+/// power.resource's, and not among them.
 ///
 /// Before StartAcpi, and on a machine without the fixed hardware, there
 /// are none.
@@ -85,7 +88,7 @@ pub fn GetAcpiEvents(ab: *AcpiBase, events: ?[*]acpi.AcpiEvent, count: u32) u32 
     var slot: u32 = 0;
     while (slot < state.count) : (slot += 1) {
         const gpe = table[slot];
-        if (gpe.flags & (acpi.ACPI_EVENTF_METHOD | acpi.ACPI_EVENTF_WAKE) == 0 and gpe.raised == 0) continue;
+        if (gpe.flags & (acpi.ACPI_EVENTF_METHOD | acpi.ACPI_EVENTF_WAKE | acpi.ACPI_EVENTF_CONTROLLER) == 0 and gpe.raised == 0) continue;
         put(events, count, total, .{ .kind = acpi.ACPI_EVENT_GENERAL, .flags = gpe.flags, .number = @intCast(_events.numberOf(state, slot)), .raised = gpe.raised });
         total += 1;
     }

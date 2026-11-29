@@ -11,7 +11,10 @@
 //! configuration space apart -, cleared until written; the accesses are
 //! counted, and one space can be made one the machine cannot reach, and
 //! a range of addresses one whose bytes a write of a 1 clears, as an
-//! event block's status half is. The idle states and the speed's scales
+//! event block's status half is. A machine given a fake embedded
+//! controller (`FakeController`) has it on two of its ports, and reaches
+//! the controllers' space through it as the resource does, a transaction
+//! a byte. The idle states and the speed's scales
 //! handed to a core are kept, by its controller. The events' task and
 //! server are not started: the line they would be put on is kept, and
 //! the server's wakes of the task, its holds and the signals sent are
@@ -21,9 +24,11 @@ const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const platform = sdk.resources.platform;
+const hardware_acpi = sdk.hardware.acpi;
 const AcpiBase = @import("../acpi_base.zig").AcpiBase;
 const machine = @import("../machine/_machine.zig");
 const namespace = @import("../namespace/_namespace.zig");
+const _ec = @import("../ec/_ec.zig");
 const Machine = machine.Machine;
 const idMatches = machine.idMatches;
 
@@ -90,6 +95,8 @@ pub const TestMachine = struct {
     last_signal: ?struct { task: *exec.Task, signals: u32 } = null,
     given: u32 = 0,
     lock_waits: u32 = 0,
+    /// The embedded controller on two of its ports, where it has one.
+    controller: ?*FakeController = null,
 
     pub fn base(test_machine: *TestMachine) *AcpiBase {
         return &test_machine.acpi;
@@ -138,6 +145,113 @@ pub const TestMachine = struct {
             if (range.space == space and address >= range.start and address < range.end) return true;
         }
         return false;
+    }
+};
+
+/// The controller's status bits and the commands it knows: a byte to
+/// read, the last byte not taken yet, something to tell; a byte of its
+/// space read, one written, what it has to tell asked for.
+const OUTPUT_FULL: u8 = 0x01;
+const INPUT_FULL: u8 = 0x02;
+const EVENT_WAITING: u8 = 0x20;
+const READ: u8 = 0x80;
+const WRITE: u8 = 0x81;
+const QUERY: u8 = 0x84;
+
+/// An embedded controller on two of the machine's ports, as the
+/// resource's transactions find one: its own space of 256 bytes, the
+/// status it answers, what it has to tell, and how slow it is.
+pub const FakeController = struct {
+    data: u16 = 0x62,
+    command: u16 = 0x66,
+    space: [256]u8 = @splat(0),
+    /// What it has to tell, the first first: each the answer to a query.
+    queries: [8]u8 = @splat(0),
+    query_count: u32 = 0,
+    /// How many looks at its status each byte written keeps its input
+    /// buffer full.
+    slowness: u32 = 0,
+    /// It never takes a byte: its input buffer stays full.
+    dead: bool = false,
+    /// The commands it was given - the first 16 of them -, how many, and
+    /// how many of them with `\_GL` held.
+    commands: [16]u8 = @splat(0),
+    command_count: u32 = 0,
+    locked: u32 = 0,
+    /// The transaction it is in: its command (0 for none), how many bytes
+    /// were given after it and the address the first named; the byte it
+    /// answers, until it is read; the looks at its status it stays busy.
+    current: u8 = 0,
+    given: u32 = 0,
+    address: u8 = 0,
+    output: ?u8 = null,
+    busy: u32 = 0,
+
+    /// Something to tell, after what it has already.
+    pub fn raise(controller: *FakeController, answer: u8) void {
+        controller.queries[controller.query_count] = answer;
+        controller.query_count += 1;
+    }
+
+    fn status(controller: *FakeController) u8 {
+        if (controller.dead) return INPUT_FULL;
+        var bits: u8 = 0;
+        if (controller.busy > 0) {
+            bits |= INPUT_FULL;
+            controller.busy -= 1;
+        } else if (controller.output != null) {
+            bits |= OUTPUT_FULL;
+        }
+        if (controller.query_count > 0) bits |= EVENT_WAITING;
+        return bits;
+    }
+
+    fn writeCommand(controller: *FakeController, value: u8, locked: bool) void {
+        if (controller.command_count < controller.commands.len) controller.commands[controller.command_count] = value;
+        controller.command_count += 1;
+        if (locked) controller.locked += 1;
+        if (controller.dead) return;
+        controller.busy = controller.slowness;
+        controller.current = value;
+        controller.given = 0;
+        if (value == QUERY) {
+            controller.output = controller.next();
+            controller.current = 0;
+        }
+    }
+
+    fn writeData(controller: *FakeController, value: u8) void {
+        if (controller.dead) return;
+        controller.busy = controller.slowness;
+        switch (controller.current) {
+            READ => {
+                controller.output = controller.space[value];
+                controller.current = 0;
+            },
+            WRITE => if (controller.given == 0) {
+                controller.address = value;
+                controller.given = 1;
+            } else {
+                controller.space[controller.address] = value;
+                controller.current = 0;
+            },
+            else => {},
+        }
+    }
+
+    fn readData(controller: *FakeController) u8 {
+        const value = controller.output orelse 0;
+        controller.output = null;
+        return value;
+    }
+
+    /// The first thing it has to tell, taken; 0 where it has nothing.
+    fn next(controller: *FakeController) u8 {
+        if (controller.query_count == 0) return 0;
+        const first = controller.queries[0];
+        std.mem.copyForwards(u8, controller.queries[0 .. controller.query_count - 1], controller.queries[1..controller.query_count]);
+        controller.query_count -= 1;
+        return first;
     }
 };
 
@@ -243,6 +357,11 @@ fn access(ab: *AcpiBase, request: *const machine.Access, value: *u64) bool {
     if (test_machine.unreachable_space) |space| {
         if (space == request.space) return false;
     }
+    if (test_machine.controller) |controller| {
+        if (request.space == hardware_acpi.SPACE_EMBEDDED_CONTROL) return _ec.access(ab, request, value);
+        const port = request.space == hardware_acpi.SPACE_SYSTEM_IO and (request.address == controller.data or request.address == controller.command);
+        if (port) return controllerAccess(ab, controller, request, value);
+    }
     test_machine.accesses += 1;
     test_machine.last_access = request.*;
     const pci = request.pci;
@@ -268,6 +387,20 @@ fn access(ab: *AcpiBase, request: *const machine.Access, value: *u64) bool {
             .value = value.*,
             .locked = globalLockHeld(ab),
         };
+    }
+    return true;
+}
+
+/// A byte of one of the controller's two ports: its status or a command,
+/// its data. Neither counted nor traced among the machine's accesses - a
+/// transaction looks at the status many times -: the controller keeps
+/// its own counts.
+fn controllerAccess(ab: *AcpiBase, controller: *FakeController, request: *const machine.Access, value: *u64) bool {
+    if (request.width != 1) return false;
+    if (request.address == controller.command) {
+        if (request.write) controller.writeCommand(@truncate(value.*), globalLockHeld(ab)) else value.* = controller.status();
+    } else {
+        if (request.write) controller.writeData(@truncate(value.*)) else value.* = controller.readData();
     }
     return true;
 }

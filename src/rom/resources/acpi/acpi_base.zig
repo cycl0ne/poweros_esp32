@@ -97,7 +97,31 @@ pub const AcpiBase = extern struct {
     /// The task that runs the events' methods, the server that wakes it,
     /// and what starting it takes (events/task.zig).
     event_task: EventTask = .{},
+    /// The embedded controller (ec/_ec.zig).
+    controller: Controller = .{},
 };
+
+/// The embedded controller: its device, held - null where the start
+/// found only the ECDT's path and nothing there -, its two ports, the
+/// general event it raises (NO_EVENT for none) and whether each of its
+/// transactions takes the global lock; whether it can be reached; the
+/// queries it answered and the transactions it did not answer in time;
+/// and the answers it gave that name no method, a bit each, so that
+/// each is said once.
+pub const Controller = extern struct {
+    node: ?*Node = null,
+    data: u16 = 0,
+    command: u16 = 0,
+    event: u32 = NO_EVENT,
+    global_lock: bool = false,
+    reachable: bool = false,
+    queries: u32 = 0,
+    unanswered: u32 = 0,
+    unknown: [8]u32 = @splat(0),
+};
+
+/// A controller that names no general event.
+pub const NO_EVENT: u32 = 0xFFFF_FFFF;
 
 /// A register of the fixed hardware, as the fixed description gives it:
 /// its space (SPACE_* of sdk.hardware.acpi), its address there and how

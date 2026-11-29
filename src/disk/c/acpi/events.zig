@@ -5,10 +5,11 @@
 //! **EVENTS** is a line for each event the resource serves
 //! (GetAcpiEvents): the fixed ones first - the shared lock given back,
 //! the sleep button, the clock's alarm - by name, then each general
-//! event by its number; for each its method (`_L19`, `_E02`; a dash
-//! where it has none), whether it is one that wakes the machine and is
-//! left off while it runs, whether it is on, and how many times it was
-//! raised since the start.
+//! event by its number; for each its method (`_L19`, `_E02`; `_Qxx`
+//! for the embedded controller's, which runs the method each of the
+//! controller's answers names; a dash where it has none), whether it is
+//! one that wakes the machine and is left off while it runs, whether it
+//! is on, and how many times it was raised since the start.
 //!
 //! **WATCH** asks to be told of every notification (AddAcpiNotify for
 //! all nodes) and prints each as it comes: the node's path, the value,
@@ -77,8 +78,11 @@ fn fixedName(number: u16) [*:0]const u8 {
 
 /// The method's name, as the firmware names it after the event: `_L`
 /// for a level one, `_E` for an edge one, then its number in two
-/// hexadecimal digits; a dash where it has none.
+/// hexadecimal digits; `_Qxx` for the embedded controller's, which runs
+/// the method each of the controller's answers names; a dash where it
+/// has none.
 fn methodName(event: acpi.AcpiEvent) [4:0]u8 {
+    if (event.flags & acpi.ACPI_EVENTF_CONTROLLER != 0) return .{ '_', 'Q', 'x', 'x' };
     if (event.flags & acpi.ACPI_EVENTF_METHOD == 0 or event.number > 0xFF) return .{ '-', 0, 0, 0 };
     const kind: u8 = if (event.flags & acpi.ACPI_EVENTF_LEVEL != 0) 'L' else 'E';
     return .{ '_', kind, hexDigit(@intCast(event.number >> 4)), hexDigit(@intCast(event.number & 0x0F)) };

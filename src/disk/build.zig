@@ -274,7 +274,7 @@ const tests = [_][]const u8{
     "ribbon",      "taskbench",   "videodec",    "audiodec",     "film",
     "commodities", "filmdt",      "watchdog",    "dttime",       "names",
     "axes",        "bands",       "vchiq",       "expunge",      "dtwrite",
-    "btecho",      "btgatt",      "bthiddevice", "idle",
+    "btecho",      "btgatt",      "bthiddevice", "idle",         "powerbutton",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.

@@ -21,6 +21,10 @@
 //!   the first method: AMD's print through `\M460` to the UART whose
 //!   memory address or port `\M453` holds, when it is not 0, and every
 //!   method that prints then waits for that UART;
+//! - the embedded controller the ECDT describes, where the machine has
+//!   that table: reachable from here on, for the methods that reach it
+//!   before its device is found, its regions not told yet
+//!   (`ec/_ec.zig`);
 //! - `\_PIC(1)`: the interrupt controllers are the I/O APICs, so that
 //!   the routing the `_PRT`s give from then on is theirs;
 //! - `\_INI`, where there is one, and `\_SB._INI`;
@@ -33,6 +37,10 @@
 //!   answers no integer, counts as working but not present;
 //! - `\_SB._OSC`: the capabilities of the platform the system has
 //!   (`PLATFORM_SUPPORT`) asked for, and what the firmware granted said;
+//! - the embedded controller: the first device with its id whose `_CRS`
+//!   names its two ports, in place of the ECDT's, and its space
+//!   connected - the `_REG` of each region of it run, and the
+//!   controller's own where it has no such region;
 //! - each processor's `_CST`, its idle states handed to its core
 //!   (idle.zig), and its `_CPC`, the frequencies of its core's levels
 //!   handed to the core, whose speed the system sets from then on
@@ -41,7 +49,8 @@
 //!   the devices' `_PRW`s name marked as waking the machine - all the
 //!   devices', there or not, but the buttons' and the lid's -, the server
 //!   put on the event line and the events with a method that wake
-//!   nothing turned on (events/_events.zig);
+//!   nothing turned on, with the embedded controller's, which runs its
+//!   queries (events/_events.zig);
 //! - whoever asked to be told of the firmware's notifications told that
 //!   the start is done, by one about the root (ACPI_NOTIFY_STARTED): what
 //!   the namespace describes is there to be looked for from then on.
@@ -70,6 +79,7 @@ const region = @import("../region/_region.zig");
 const idle = @import("idle.zig");
 const events = @import("../events/_events.zig");
 const notice = @import("../interpreter/notice.zig");
+const _ec = @import("../ec/_ec.zig");
 
 /// Told of each name the start evaluates: before, with the arguments its
 /// method is given, and after, with what it answered or the error it
@@ -176,6 +186,7 @@ pub fn run(ab: *AcpiBase, watch: ?*const Watch) u32 {
     const root = ab.root orelse return acpi.ACPIERR_NO_MEMORY;
     if (!enterMode(ab)) return acpi.ACPIERR_NO_MODE;
     sayDebugPort(ab);
+    _ec.early(ab, root);
     var counts: Counts = .{};
     if (childOf(root, "_PIC")) |method| runOnce(ab, watch, method, &.{.{ .integer = 1 }}, &counts);
     if (childOf(root, "_INI")) |method| runOnce(ab, watch, method, &.{}, &counts);
@@ -190,6 +201,7 @@ pub fn run(ab: *AcpiBase, watch: ?*const Watch) u32 {
     }
     startDevices(ab, watch, root, system_bus, &counts);
     if (system_bus) |bus| askPlatform(ab, watch, bus, &counts);
+    _ec.start(ab, watch, root, &counts);
     idle.handOver(ab, watch, root, &counts);
     events.start(ab, watch, root, &counts);
     machine.log(ab, exec.LOG_INFO, "started: %u _STA asked, %u devices not there; %u _INI run; %u evaluations ended with an error\n", .{

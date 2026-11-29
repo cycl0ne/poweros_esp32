@@ -28,6 +28,13 @@
 //! turns every event off and clears it, puts the server on the line,
 //! and then turns on each event with a method that wakes nothing.
 //!
+//! **The embedded controller's event** (its `_GPE`, or the ECDT's) is
+//! raised once each time the controller's status changes, whatever the
+//! firmware's methods say of it, and is on whether a `_PRW` names it or
+//! not: what it runs is the controller's queries, each the method the
+//! controller's answer names, in place of a method under `\_GPE`
+//! (`ec/_ec.zig`).
+//!
 //! **An event served**: the server reads each status register that has
 //! an event turned on with its enable register, turns off what was
 //! raised - so that it does not raise the line again before its method
@@ -55,6 +62,7 @@ const Node = namespace.Node;
 const interpreter = @import("../interpreter/_interpreter.zig");
 const _start = @import("../start/_start.zig");
 const identifies = @import("../namespace/nextacpidevice.zig").identifies;
+const _ec = @import("../ec/_ec.zig");
 
 /// The fixed events' bits: those the resource answers, and the timer's
 /// overflow, which nothing wants and the start turns off.
@@ -115,7 +123,7 @@ fn blockOf(block: hardware_acpi.Register, length: u8, first: u8) acpi_base.Gener
 /// What the step found.
 const Found = struct {
     /// Events with a method, those of them a `_PRW` names, and those
-    /// turned on.
+    /// turned on - the embedded controller's among the last.
     methods: u32 = 0,
     wake: u32 = 0,
     enabled: u32 = 0,
@@ -127,9 +135,10 @@ const Found = struct {
 };
 
 /// The events found and served, as the start's last step: the general
-/// events' methods found, the wake events marked, everything turned off
-/// and cleared, the server put on the line, and then the events with a
-/// method that wake nothing turned on, with the fixed events the
+/// events' methods found, the wake events marked, the embedded
+/// controller's marked, everything turned off and cleared, the server put
+/// on the line, and then the events with a method that wake nothing and
+/// the controller's turned on, with the fixed events the
 /// resource answers. A machine without the blocks has none; one the
 /// board names no line for, or whose task does not start, has them all
 /// left off. Said in the log.
@@ -143,6 +152,7 @@ pub fn start(ab: *AcpiBase, watch: ?*const _start.Watch, root: *Node, counts: *_
     var found: Found = .{};
     findMethods(ab, root, &found);
     findWakes(ab, watch, root, counts, &found);
+    markController(ab);
     quiet(ab);
     if (events.line == 0) {
         machine.log(ab, exec.LOG_WARNING, "events: the board names no line for them: none served\n", .{});
@@ -284,6 +294,22 @@ fn markWake(ab: *AcpiBase, watch: ?*const _start.Watch, method: *Node, counts: *
     gpe.flags |= acpi.ACPI_EVENTF_WAKE;
 }
 
+/// The embedded controller's event marked as the controller's: raised
+/// once as its status changes, whatever its method's name says, and
+/// served by the controller's queries. One the blocks do not have is
+/// said, and the controller's queries are never asked.
+fn markController(ab: *AcpiBase) void {
+    const controller = &ab.controller;
+    if (!controller.reachable or controller.event == acpi_base.NO_EVENT) return;
+    const slot = slotOf(&ab.events, controller.event) orelse {
+        machine.log(ab, exec.LOG_WARNING, "events: the embedded controller's event 0x%02x is not in the blocks: its queries are never asked\n", .{controller.event});
+        return;
+    };
+    const gpe = &ab.events.table.?[slot];
+    gpe.flags = (gpe.flags | acpi.ACPI_EVENTF_CONTROLLER) & ~(acpi.ACPI_EVENTF_LEVEL | acpi.ACPI_EVENTF_METHOD);
+    ab.events.levels.?[slot / 8] &= ~bitOf(slot);
+}
+
 /// Every general event off and its status cleared; the fixed events the
 /// resource answers and the timer's overflow off and cleared, the rest of
 /// the fixed block - the power button's bits among it - as it was.
@@ -303,15 +329,16 @@ fn quiet(ab: *AcpiBase) void {
     }
 }
 
-/// The general events with a method that wake nothing turned on, and the
-/// fixed events the resource answers but the clock's alarm, with the
-/// server kept out.
+/// The general events with a method that wake nothing turned on, the
+/// embedded controller's, and the fixed events the resource answers but
+/// the clock's alarm, with the server kept out.
 fn turnOn(ab: *AcpiBase, found: *Found) void {
     const events = &ab.events;
     var slot: u32 = 0;
     while (slot < events.count) : (slot += 1) {
         const gpe = &events.table.?[slot];
-        if (gpe.flags & acpi.ACPI_EVENTF_METHOD == 0 or gpe.flags & acpi.ACPI_EVENTF_WAKE != 0) continue;
+        const served = gpe.flags & acpi.ACPI_EVENTF_METHOD != 0 and gpe.flags & acpi.ACPI_EVENTF_WAKE == 0;
+        if (!served and gpe.flags & acpi.ACPI_EVENTF_CONTROLLER == 0) continue;
         gpe.flags |= acpi.ACPI_EVENTF_ENABLED;
         events.wanted.?[slot / 8] |= bitOf(slot);
         found.enabled += 1;
@@ -465,10 +492,12 @@ pub fn dispatch(ab: *AcpiBase) void {
     }
 }
 
-/// The event at `slot` counted, and its method run where it has one.
+/// The event at `slot` counted, and its method run where it has one -
+/// the embedded controller's queries asked for the controller's.
 fn run(ab: *AcpiBase, slot: u32) void {
     const gpe = &ab.events.table.?[slot];
     gpe.raised +%= 1;
+    if (gpe.flags & acpi.ACPI_EVENTF_CONTROLLER != 0) return _ec.serve(ab);
     const method = gpe.method orelse return;
     ab.machine.lock(ab, false);
     defer ab.machine.unlock(ab);

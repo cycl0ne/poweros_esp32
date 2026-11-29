@@ -321,7 +321,9 @@ const part = eb.FindBoardPart(null, st.PARTKIND_CRYPTO, st.CHIP_JH7110_CRYPTO) o
   from) and the frequencies its `_CPC` gives the core's levels
   (SetSpeedScale), after which the chip sets the core's speed, and
   serve the machine's events from then on - each event's method under
-  `\_GPE` run on the resource's own task as the event is raised, what a
+  `\_GPE` run on the resource's own task as the event is raised, the
+  embedded controller's space reached through its two ports and the
+  methods its answers name run as its event is raised, what a
   method notifies told to whoever asked (AddAcpiNotify: a service's
   source for that machine, never a driver; power.resource hears the
   button the tables describe so), and the machine put into the off

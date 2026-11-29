@@ -478,7 +478,7 @@ fn GetAcpiEvents(ab: *AcpiBase, events: ?[*]acpi.AcpiEvent, count: u32) u32
 
 **SINCE**
 
-1.6. LVO -48.
+1.6; the embedded controller's event since 1.8. LVO -48.
 
 **INPUTS**
 
@@ -497,14 +497,17 @@ The fixed events the resource answers come first (ACPI_EVENT_FIXED,
 where the machine has one; the sleep button, where it is fixed
 hardware; the clock's alarm, where the fixed block reports it. Then
 each general event (ACPI_EVENT_GENERAL, by its number) that has a
-method, that wakes the machine, or that was raised: whether it is
-level-triggered, has a method, wakes the machine and is on
-(ACPI_EVENTF_*), and how many times it was raised since StartAcpi
-turned the events on. An event wakes the machine where a device's
-`_PRW` names it, whether the device is there or not, but for the
-buttons' and the lid's: theirs is an event of the running machine
-too. The power button is power.resource's, and not
-among them.
+method, that wakes the machine, that is the embedded controller's, or
+that was raised: whether it is level-triggered, has a method, wakes
+the machine, is on and is the controller's (ACPI_EVENTF_*), and how
+many times it was raised since StartAcpi turned the events on. An
+event wakes the machine where a device's `_PRW` names it, whether the
+device is there or not, but for the buttons' and the lid's: theirs is
+an event of the running machine too. The controller's event is raised
+once each time the controller's status changes and runs the methods
+its answers name (`_Qxx`), with no method of its own; it is on
+whether it wakes the machine or not. The power button is
+power.resource's, and not among them.
 
 Before StartAcpi, and on a machine without the fixed hardware, there
 are none.

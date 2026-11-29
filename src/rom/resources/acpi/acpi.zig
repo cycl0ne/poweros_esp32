@@ -25,7 +25,9 @@
 //! as one block of values, and takes a method's arguments the same way.
 //! `events/` serves the machine's events - the server on the line the
 //! hardware raises, and the task that runs each event's method - with the
-//! call that lists them; `notify/` tells whoever asked of the
+//! call that lists them; `ec/` is the embedded controller - its space a
+//! transaction a byte through its two ports, and its queries, asked as
+//! its event is raised; `notify/` tells whoever asked of the
 //! notifications the methods send; `sleep/` puts the machine into a
 //! sleep state its firmware describes - off.
 //!

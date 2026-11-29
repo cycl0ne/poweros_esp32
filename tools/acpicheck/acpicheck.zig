@@ -171,11 +171,12 @@ fn startEvents(ab: *AcpiBase, line: u32) bool {
     const events = &ab.events;
     const table = events.table orelse return true;
     for (table[0..events.count], 0..) |gpe, slot| {
-        if (gpe.flags & (sdk_acpi.ACPI_EVENTF_METHOD | sdk_acpi.ACPI_EVENTF_WAKE) == 0) continue;
+        if (gpe.flags & (sdk_acpi.ACPI_EVENTF_METHOD | sdk_acpi.ACPI_EVENTF_WAKE | sdk_acpi.ACPI_EVENTF_CONTROLLER) == 0) continue;
         const number = acpi.events.numberOf(events, @intCast(slot));
-        const kind = if (gpe.flags & sdk_acpi.ACPI_EVENTF_METHOD == 0) "-   " else if (gpe.flags & sdk_acpi.ACPI_EVENTF_LEVEL != 0) "_L.." else "_E..";
+        const controller = gpe.flags & sdk_acpi.ACPI_EVENTF_CONTROLLER != 0;
+        const kind = if (controller) "_Q.." else if (gpe.flags & sdk_acpi.ACPI_EVENTF_METHOD == 0) "-   " else if (gpe.flags & sdk_acpi.ACPI_EVENTF_LEVEL != 0) "_L.." else "_E..";
         const wake = gpe.flags & sdk_acpi.ACPI_EVENTF_WAKE != 0;
-        const on = gpe.flags & sdk_acpi.ACPI_EVENTF_METHOD != 0 and !wake;
+        const on = controller or (gpe.flags & sdk_acpi.ACPI_EVENTF_METHOD != 0 and !wake);
         print(tool, "events: 0x{X:0>2} {s}{s}{s}\n", .{ number, kind, if (wake) " wakes" else "", if (on) " on" else "" }) catch return false;
     }
     return true;
