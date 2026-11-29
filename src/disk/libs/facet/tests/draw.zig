@@ -11532,9 +11532,9 @@ const QuadLayout = struct {
         return .{ .bytes = layout.bytes, .alignment = tiling.alignment };
     }
 
-    fn offsetOf(image: *const _image.Image, level: u32, layer: u32, x: u32, y: u32) callconv(.c) usize {
+    fn offsetOf(image: *const _image.Image, level: u32, layer: u32, x: u32, y: u32, sample: u32) callconv(.c) usize {
         const layout = layoutOf(image);
-        const at: [2]u32 = if (image.quads) tiling.sampleTexel(x, y, image.sample) else .{ x, y };
+        const at: [2]u32 = if (image.quads) tiling.sampleTexel(x, y, sample) else .{ x, y };
         return layer * @as(usize, @intCast(image.layer_bytes)) + tiling.texelOffset(&layout, level, at[0], at[1]);
     }
 
@@ -12463,6 +12463,95 @@ test "a function run on the cores beside a device of the V3D's layout reads a te
     // read and wrote them there, and the copy back read them there: the
     // bytes come back as they went in.
     try testing.expectEqualSlices(u8, given_bytes[0..bytes], back_bytes[0..bytes]);
+}
+
+test "a function run on the cores beside a device of the V3D's layout fetches each of an image's four samples where that device keeps it in the pixel's quad (since 1.257)" {
+    const FetchedSamples = struct {
+        /// Each group fetches the four samples of texel (x, y) of the
+        /// view at binding 0, as a texelFetch of a sampler2DMS does, and
+        /// writes their colours into the buffer at binding 1, the pixel's
+        /// four one after another.
+        fn run(groups: *const shader.Groups) callconv(.c) void {
+            const from = groups.resources.sampled(0, 0, 0) orelse return;
+            const out = groups.resources.storage(u32, 0, 1) orelse return;
+            const x = groups.group[0];
+            const y = groups.group[1];
+            for (0..4) |s| out[(y * 20 + x) * 4 + s] = from.sampleOf(@intCast(s)).colorAt(0, 0, x, y);
+        }
+        const entries = [_]shader.Entry{shader.compute("main", &run)};
+        const code = shader.Code{ .entry_count = entries.len, .entries = &entries };
+    };
+    var bench = try Bench.on(&QuadLayout.ops);
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const device = bench.device;
+    const _image = @import("../image/_image.zig");
+    // An attachment of four samples a pixel, sampled: on this device in
+    // quads (`Image.quads`), each pixel's four a 2 x 2 quad of an image
+    // twice the size, as v3dv lays one out (v3dv_image.c:136-140).
+    const width = 20;
+    const height = 9;
+    const usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT | facet.IMAGE_USAGE_SAMPLED;
+    const image = try bench.bareImage(.{ .format = .r8g8b8a8_unorm, .extent = .{ .width = width, .height = height, .depth = 1 }, .samples = 4, .usage = usage }, false);
+    const view = try bench.viewOf(.{ .image = image, .format = .r8g8b8a8_unorm });
+    const made = _objects.of(_image.Image, image);
+    try testing.expect(made.quads);
+    const texels = &_objects.of(_image.ImageView, view).texels;
+    try testing.expect(texels.place != null);
+    try testing.expectEqual(@as(u32, 4), texels.samples);
+    // Each sample of each pixel a texel of its own, written where the
+    // device keeps it, as a pass's store would leave it: x, y and the
+    // sample, opaque.
+    for (0..4) |s| {
+        var plane = _image.sampleOf(made, @intCast(s));
+        for (0..height) |y| for (0..width) |x| {
+            const bytes = [4]u8{ @intCast(x * 8), @intCast(y * 16), @intCast(s * 64 + 1), 0xFF };
+            _image.writeTexel(&plane, 0, 0, @intCast(x), @intCast(y), &bytes);
+        };
+    }
+
+    const bindings = [2]facet.DescriptorSetLayoutBinding{
+        .{ .binding = 0, .descriptor_type = .sampled_image, .stage_flags = facet.SHADER_STAGE_COMPUTE },
+        .{ .binding = 1, .descriptor_type = .storage_buffer, .stage_flags = facet.SHADER_STAGE_COMPUTE },
+    };
+    var set_layout: ?*facet.DescriptorSetLayout = null;
+    try testing.expectEqual(facet.Result.success, fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 2, .bindings = &bindings }, &set_layout));
+    defer fb.DestroyDescriptorSetLayout(device, set_layout);
+    const layout = try pipelineLayout(&bench, &.{set_layout.?}, 0);
+    defer fb.DestroyPipelineLayout(device, layout);
+    var pool: ?*facet.DescriptorPool = null;
+    try testing.expectEqual(facet.Result.success, fb.CreateDescriptorPool(device, &.{ .max_sets = 1 }, &pool));
+    defer fb.DestroyDescriptorPool(device, pool);
+    var sets: [1]?*facet.DescriptorSet = undefined;
+    try testing.expectEqual(facet.Result.success, fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = pool.?, .descriptor_set_count = 1, .set_layouts = @ptrCast(&set_layout) }, &sets));
+    const bytes = width * height * 4 * 4;
+    const out, const out_bytes = try bench.buffer(bytes, facet.BUFFER_USAGE_STORAGE_BUFFER);
+    @memset(out_bytes[0..bytes], 0);
+    const image_info = facet.DescriptorImageInfo{ .image_view = view, .image_layout = .shader_read_only_optimal };
+    const buffer_info = facet.DescriptorBufferInfo{ .buffer = out, .offset = 0, .range = bytes };
+    const writes = [2]facet.WriteDescriptorSet{
+        .{ .dst_set = sets[0].?, .dst_binding = 0, .descriptor_type = .sampled_image, .image_info = @ptrCast(&image_info) },
+        .{ .dst_set = sets[0].?, .dst_binding = 1, .descriptor_type = .storage_buffer, .buffer_info = @ptrCast(&buffer_info) },
+    };
+    fb.UpdateDescriptorSets(device, 2, &writes, 0, null);
+    const module_made = try module(&bench, &FetchedSamples.code);
+    defer fb.DestroyShaderModule(device, module_made);
+    var computes: [1]?*facet.Pipeline = undefined;
+    const compute_info = facet.ComputePipelineCreateInfo{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = module_made }, .layout = layout };
+    try testing.expectEqual(facet.Result.success, fb.CreateComputePipelines(device, null, 1, @ptrCast(&compute_info), &computes));
+    defer fb.DestroyPipeline(device, computes[0]);
+    const commands = try bench.record();
+    fb.CmdBindPipeline(commands, .compute, computes[0].?);
+    fb.CmdBindDescriptorSets(commands, .compute, layout, 0, 1, @ptrCast(&sets), 0, null);
+    fb.CmdDispatch(commands, width, height, 1);
+    try bench.submit();
+    // Each sample fetched where it was written: its own x, y and number,
+    // as 0xAARRGGBB.
+    const fetched: [*]const u32 = @ptrCast(@alignCast(out_bytes));
+    for (0..height) |y| for (0..width) |x| for (0..4) |s| {
+        const want = @as(u32, 0xFF) << 24 | @as(u32, @intCast(x * 8)) << 16 | @as(u32, @intCast(y * 16)) << 8 | @as(u32, @intCast(s * 64 + 1));
+        try testing.expectEqual(want, fetched[(y * width + x) * 4 + s]);
+    };
 }
 
 test "a device of the V3D's layout keeps an image drawn into and sampled as it keeps a texture, each layer one of its own and each level in its tiling, where a copy, a clear and a resolve reach it (item 48's V3D half)" {

@@ -8598,4 +8598,22 @@ pub const LIBRARY_VERSION = 1;
 /// "shipped drawn stored" 28 where it was 29. A vector made partly
 /// constant by a rule in the loop of passes still stays whole
 /// (`Order.fold`). V3D-only.
-pub const LIBRARY_REVISION = 256;
+///
+/// 257: **A view of an image of four samples kept in quads, read where
+/// the device keeps each sample (docs/facet-vulkan10.md item 57).** A
+/// view's texture of such an image is placed by the device too
+/// (`_image.deviceTexels`), as one of one sample is since 1.217, each
+/// sample's texel where the device keeps it in the pixel's quad: the
+/// V3D's at (2x + (s & 1), 2y + (s >> 1)), as v3d's compiler fetches one
+/// (v3d_nir_lower_txf_ms.c:46-51). `texture.Texture` holds the sample
+/// its `place` is asked for (`sample`), which `sampleOf` sets where the
+/// device places the texels rather than moving the memory, and
+/// `texelPlace` hands it to the device: `Ops.texture_offset` takes the
+/// sample as a parameter, so no copy of the image is made a texel (a
+/// plane's own `Image.sample` for a copy's). So a function
+/// run on the cores beside the V3D fetches each sample where the V3D's
+/// pass stored it; until then all four read the library's rows, one
+/// place, out of the V3D's tiles. `Texture` is 4 bytes longer, an SDK
+/// struct. FacetBoth 1.106's "four samples fetched by a function" reads
+/// them so. Facet-wide.
+pub const LIBRARY_REVISION = 257;
