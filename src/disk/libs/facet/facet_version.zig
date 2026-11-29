@@ -8424,4 +8424,20 @@ pub const LIBRARY_VERSION = 1;
 /// mask, as Mesa's is (:386, :652). A word not asked for leaves its
 /// floats undefined, as an attribute float nir_opt_dce took out is. The
 /// stream's check takes any such mask. V3D-only.
-pub const LIBRARY_REVISION = 249;
+///
+/// 250: **Loads of an image nothing writes are CAN_REORDER
+/// (docs/facet-vulkan10.md item 57).** Until now no image_load was taken
+/// for another. nir_opt_access's update_access makes a load
+/// ACCESS_CAN_REORDER where the program does not write its memory: the
+/// image's variable is decorated NonWritable, or the program writes no
+/// image at all, which it counts apart from buffers
+/// (nir_opt_access.c:107-109, :247-297; `compile.reorders`). nir_opt_cse
+/// then takes such a load for an earlier one of the same image and
+/// coordinate (nir_instr_set.c:74), across a store to another image, and
+/// the walk's copy propagation finds the two one value (`oneValue`). No
+/// load is ACCESS_VOLATILE and no program uses fragment shader
+/// interlock: the walk refuses both. nir_opt_gcm, which would move such
+/// a load too, is not ported, as before, and v3d does not ask nir_opt_sink
+/// or nir_opt_move to move image loads (nir_to_vir.c:2364-2367,
+/// vir.c:2147-2149). V3D-only.
+pub const LIBRARY_REVISION = 250;

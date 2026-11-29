@@ -228,7 +228,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.98 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.99 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K";
@@ -2042,6 +2042,28 @@ fn wholeStored(groups: *const shader.Groups) callconv(.c) void {
     };
 }
 
+/// What `shipped_whole_loaded` computes, for the cores: of each texel of
+/// the group of 8x8, the R16G16B16A16_SINT's four numbers' low bytes into
+/// the R8G8B8A8_UINT, and its green, 32 bits of its sign shifted up 16,
+/// into the R32_UINT's word by XOR. The program reads the numbers twice,
+/// before the first store and after it, and the V3D's compiler makes the
+/// two one read of the readonly image (facet 1.250; since 1.99).
+fn wholeLoaded(groups: *const shader.Groups) callconv(.c) void {
+    const bytes = groups.resources.written(0, 0, 0) orelse return;
+    const halves = groups.resources.written(0, 1, 0) orelse return;
+    const word = groups.resources.written(0, 2, 0) orelse return;
+    for (0..stored_group) |j| for (0..stored_group) |i| {
+        const x = groups.group[0] * stored_group + @as(u32, @intCast(i));
+        const y = groups.group[1] * stored_group + @as(u32, @intCast(j));
+        const h = halves.wholesAt(0, 0, x, y);
+        bytes.setWholes(0, 0, x, y, .{ h[0] & 255, h[1] & 255, h[2] & 255, h[3] & 255 });
+        const of_green: u32 = @truncate(@as(u64, @bitCast(h[1])));
+        const w = word.wholesAt(0, 0, x, y);
+        const low: u32 = @truncate(@as(u64, @bitCast(w[0])));
+        word.setWholes(0, 0, x, y, .{ @as(i64, of_green << 16 ^ low), w[1], w[2], w[3] });
+    };
+}
+
 /// What `shipped_whole_numbers` computes, for the cores: the numbers of
 /// the three textures bound at set 0, bindings 0 to 2, at the texel the
 /// two floats of varying 0 times `whole_side` make integers towards
@@ -3478,6 +3500,9 @@ const shipped_entries = [_]shader.Entry{
     // for (since 1.98).
     Shipped.FineBlue.entry("shipped fine blue"),
     shader.fragment("shipped fine blue mediump", Shipped.FineBlue.function, Shipped.FineBlue.varyings),
+    // A readonly storage image read twice at one place, a store between
+    // (since 1.99).
+    shader.computeGroup("shipped whole loaded", &wholeLoaded, .{ stored_group, stored_group, 1 }, 0),
 };
 const shipped_words = [_]shader.Spirv{
     .{},                                            .{},                                        .{},                                           .{},
@@ -3513,7 +3538,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_float_halved),         shader.Spirv.of(&shipped_whole_numbers),    shader.Spirv.of(&shipped_place),               shader.Spirv.of(&shipped_whole_own),
     shader.Spirv.of(&shipped_whole_shown),          shader.Spirv.of(&shipped_placed_vertex),    shader.Spirv.of(&shipped_plain),               shader.Spirv.of(&shipped_placed_shown),
     shader.Spirv.of(&shipped_vertex_texture),       shader.Spirv.of(&shipped_vertex_image),     shader.Spirv.of(&shipped_whole_stored),        shader.Spirv.of(&shipped_extended_stored),
-    shader.Spirv.of(&shipped_extended_numbers),     Shipped.FineBlue.spirv,                     shader.Spirv.of(&shipped_fine_blue_mediump),
+    shader.Spirv.of(&shipped_extended_numbers),     Shipped.FineBlue.spirv,                     shader.Spirv.of(&shipped_fine_blue_mediump),   shader.Spirv.of(&shipped_whole_loaded),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -4662,6 +4687,80 @@ const shipped_fine_blue_mediump = [_]u32{
     0x0005008E, 0x00000007, 0x00000023, 0x00000021, 0x00000022, 0x0006000C,
     0x00000007, 0x00000024, 0x00000001, 0x0000000A, 0x00000023, 0x0003003E,
     0x00000015, 0x00000024, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, for "shipped whole loaded" (`wholeLoaded`):
+/// the readonly R16G16B16A16_SINT read twice at each place, a store to the
+/// R8G8B8A8_UINT between, which the V3D reads once where nir_opt_access
+/// makes both reads CAN_REORDER (facet 1.250; since 1.99).
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, rgba8ui) uniform writeonly uimage2D bytes;
+/// layout(set = 0, binding = 1, rgba16i) uniform readonly iimage2D halves;
+/// layout(set = 0, binding = 2, r32ui) uniform uimage2D word;
+/// void main() {
+///     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+///     imageStore(bytes, at, uvec4(imageLoad(halves, at) & 255));
+///     imageStore(word, at, uvec4((uint(imageLoad(halves, at).y) << 16) ^ imageLoad(word, at).x));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp whole_loaded.comp -o whole_loaded.spv   # 294 words
+/// spirv-val --target-env vulkan1.0 whole_loaded.spv                     # no output, and 0
+/// ```
+const shipped_whole_loaded = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000003A, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00060010, 0x00000004,
+    0x00000011, 0x00000008, 0x00000008, 0x00000001, 0x00040047, 0x0000000D,
+    0x0000000B, 0x0000001C, 0x00030047, 0x00000014, 0x00000019, 0x00040047,
+    0x00000014, 0x00000021, 0x00000000, 0x00040047, 0x00000014, 0x00000022,
+    0x00000000, 0x00030047, 0x00000019, 0x00000018, 0x00040047, 0x00000019,
+    0x00000021, 0x00000001, 0x00040047, 0x00000019, 0x00000022, 0x00000000,
+    0x00040047, 0x00000025, 0x00000021, 0x00000002, 0x00040047, 0x00000025,
+    0x00000022, 0x00000000, 0x00040047, 0x00000038, 0x0000000B, 0x00000019,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015,
+    0x00000006, 0x00000020, 0x00000001, 0x00040017, 0x00000007, 0x00000006,
+    0x00000002, 0x00040015, 0x0000000A, 0x00000020, 0x00000000, 0x00040017,
+    0x0000000B, 0x0000000A, 0x00000003, 0x00040020, 0x0000000C, 0x00000001,
+    0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000001, 0x00040017,
+    0x0000000E, 0x0000000A, 0x00000002, 0x00090019, 0x00000012, 0x0000000A,
+    0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000020,
+    0x00040020, 0x00000013, 0x00000000, 0x00000012, 0x0004003B, 0x00000013,
+    0x00000014, 0x00000000, 0x00090019, 0x00000017, 0x00000006, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000016, 0x00040020,
+    0x00000018, 0x00000000, 0x00000017, 0x0004003B, 0x00000018, 0x00000019,
+    0x00000000, 0x00040017, 0x0000001C, 0x00000006, 0x00000004, 0x0004002B,
+    0x00000006, 0x0000001E, 0x000000FF, 0x00040017, 0x00000021, 0x0000000A,
+    0x00000004, 0x00090019, 0x00000023, 0x0000000A, 0x00000001, 0x00000000,
+    0x00000000, 0x00000000, 0x00000002, 0x00000021, 0x00040020, 0x00000024,
+    0x00000000, 0x00000023, 0x0004003B, 0x00000024, 0x00000025, 0x00000000,
+    0x0004002B, 0x0000000A, 0x0000002B, 0x00000001, 0x0004002B, 0x00000006,
+    0x0000002E, 0x00000010, 0x0004002B, 0x0000000A, 0x00000037, 0x00000008,
+    0x0006002C, 0x0000000B, 0x00000038, 0x00000037, 0x00000037, 0x0000002B,
+    0x0007002C, 0x0000001C, 0x00000039, 0x0000001E, 0x0000001E, 0x0000001E,
+    0x0000001E, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000F, 0x0000000D,
+    0x0007004F, 0x0000000E, 0x00000010, 0x0000000F, 0x0000000F, 0x00000000,
+    0x00000001, 0x0004007C, 0x00000007, 0x00000011, 0x00000010, 0x0004003D,
+    0x00000012, 0x00000015, 0x00000014, 0x0004003D, 0x00000017, 0x0000001A,
+    0x00000019, 0x00050062, 0x0000001C, 0x0000001D, 0x0000001A, 0x00000011,
+    0x000500C7, 0x0000001C, 0x00000020, 0x0000001D, 0x00000039, 0x0004007C,
+    0x00000021, 0x00000022, 0x00000020, 0x00040063, 0x00000015, 0x00000011,
+    0x00000022, 0x0004003D, 0x00000023, 0x00000026, 0x00000025, 0x0004003D,
+    0x00000017, 0x00000028, 0x00000019, 0x00050062, 0x0000001C, 0x0000002A,
+    0x00000028, 0x00000011, 0x00050051, 0x00000006, 0x0000002C, 0x0000002A,
+    0x00000001, 0x0004007C, 0x0000000A, 0x0000002D, 0x0000002C, 0x000500C4,
+    0x0000000A, 0x0000002F, 0x0000002D, 0x0000002E, 0x0004003D, 0x00000023,
+    0x00000030, 0x00000025, 0x00050062, 0x00000021, 0x00000032, 0x00000030,
+    0x00000011, 0x00050051, 0x0000000A, 0x00000034, 0x00000032, 0x00000000,
+    0x000500C6, 0x0000000A, 0x00000035, 0x0000002F, 0x00000034, 0x00070050,
+    0x00000021, 0x00000036, 0x00000035, 0x00000035, 0x00000035, 0x00000035,
+    0x00040063, 0x00000026, 0x00000011, 0x00000036, 0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, for a D24_UNORM_S8_UINT's stencil read as
@@ -12334,6 +12433,9 @@ const Side = struct {
     whole_stored_set_layout: ?*facet.DescriptorSetLayout = null,
     whole_stored_layout: ?*facet.PipelineLayout = null,
     whole_stored_pipeline: ?*facet.Pipeline = null,
+    /// "shipped whole loaded"'s program, over the same three images
+    /// (since 1.99).
+    whole_loaded_pipeline: ?*facet.Pipeline = null,
     whole_stored_set: ?*facet.DescriptorSet = null,
     whole_stored_sampled: ?*facet.DescriptorSet = null,
     /// "shipped extended stored"'s five images, of `extended_formats`,
@@ -12783,10 +12885,14 @@ const Side = struct {
         for (&bindings, 0..) |*binding, k| binding.* = .{ .binding = @intCast(k), .descriptor_type = .storage_image, .stage_flags = facet.SHADER_STAGE_COMPUTE };
         try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 3, .bindings = &bindings }, &side.whole_stored_set_layout), error.Refused);
         try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.whole_stored_set_layout) }, &side.whole_stored_layout), error.Refused);
-        const info = facet.ComputePipelineCreateInfo{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped whole stored" }, .layout = side.whole_stored_layout.? };
-        var made: [1]?*facet.Pipeline = undefined;
-        try expect(fb.CreateComputePipelines(device, null, 1, @ptrCast(&info), &made), error.Refused);
+        const info = [2]facet.ComputePipelineCreateInfo{
+            .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped whole stored" }, .layout = side.whole_stored_layout.? },
+            .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped whole loaded" }, .layout = side.whole_stored_layout.? },
+        };
+        var made: [2]?*facet.Pipeline = undefined;
+        try expect(fb.CreateComputePipelines(device, null, 2, &info, &made), error.Refused);
         side.whole_stored_pipeline = made[0];
+        side.whole_loaded_pipeline = made[1];
         const layouts = [2]?*facet.DescriptorSetLayout{ side.whole_stored_set_layout, side.whole_set_layout };
         var sets: [2]?*facet.DescriptorSet = undefined;
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 2, .set_layouts = @ptrCast(&layouts) }, &sets), error.Refused);
@@ -13693,6 +13799,7 @@ const Side = struct {
             fb.DestroyImage(device, extended_image);
         }
         fb.DestroyPipeline(device, side.whole_stored_pipeline);
+        fb.DestroyPipeline(device, side.whole_loaded_pipeline);
         fb.DestroyPipelineLayout(device, side.whole_stored_layout);
         fb.DestroyDescriptorSetLayout(device, side.whole_stored_set_layout);
         for (side.whole_stored_views, side.whole_stored) |stored_view, stored_image| {
@@ -15735,10 +15842,23 @@ const Cases = struct {
     /// item 57, facet 1.247); the cores read and write their numbers
     /// (since 1.96).
     fn shippedWholeStored(side: *Side) Failure!void {
+        return wholeStoredBy(side, side.whole_stored_pipeline.?);
+    }
+    /// The same images through "shipped whole loaded", which reads the
+    /// readonly R16G16B16A16_SINT twice at each place, a store between:
+    /// one read on the V3D, as nir_opt_access makes both CAN_REORDER and
+    /// nir_opt_cse one (docs/facet-vulkan10.md item 57, facet 1.250;
+    /// since 1.99).
+    fn shippedWholeLoaded(side: *Side) Failure!void {
+        return wholeStoredBy(side, side.whole_loaded_pipeline.?);
+    }
+    /// A compute program over the three whole-number images, then the
+    /// images drawn by "shipped whole numbers".
+    fn wholeStoredBy(side: *Side, pipeline: *facet.Pipeline) Failure!void {
         const fb = side.fb;
         const commands = side.commands.?;
         const groups = whole_side / stored_group;
-        fb.CmdBindPipeline(commands, .compute, side.whole_stored_pipeline.?);
+        fb.CmdBindPipeline(commands, .compute, pipeline);
         fb.CmdBindDescriptorSets(commands, .compute, side.whole_stored_layout.?, 0, 1, @ptrCast(&side.whole_stored_set), 0, null);
         fb.CmdDispatch(commands, groups, groups, 1);
         const written = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
@@ -16179,6 +16299,9 @@ const cases = [_]Case{
     // 1.97: storage images of StorageImageExtendedFormats, which the V3D
     // compiles since facet 1.248.
     .{ .name = "shipped extended stored", .run = &Cases.shippedExtendedStored },
+    // 1.99: a readonly storage image read twice, which the V3D reads once
+    // since facet 1.250.
+    .{ .name = "shipped whole loaded", .run = &Cases.shippedWholeLoaded },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles

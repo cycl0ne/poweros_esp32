@@ -1238,6 +1238,8 @@ pub const Step = struct {
     /// `ssbo`, `ssbo_indirect`: the load's ACCESS_NON_WRITEABLE, which
     /// vtn gives a load through a member or of a variable decorated
     /// NonWritable (vtn_variables.c:397, :512, :1666-1667; since 1.168).
+    /// An `image_load`'s too, of an image whose variable is decorated
+    /// NonWritable (since 1.250).
     non_writeable: bool = false,
     /// An `ssbo_atomic`'s operation (since 1.169).
     atomic: Atomic = .iadd,
@@ -1970,6 +1972,16 @@ pub const Work = struct {
     /// buffers_written, without which every load of one is
     /// ACCESS_NON_WRITEABLE (nir_opt_access.c:266-272; since 1.168).
     buffers_written: bool = false,
+    /// The program writes a storage image: nir_opt_access's
+    /// images_written, without which every load of one is
+    /// ACCESS_NON_WRITEABLE and ACCESS_CAN_REORDER (nir_opt_access.c:
+    /// 107-109, :267-292; since 1.250).
+    images_written: bool = false,
+    /// Each sampler's variable decorated NonWritable, a storage image the
+    /// program may not write: vtn's ACCESS_NON_WRITEABLE
+    /// (vtn_variables.c:1666-1667), which update_access reads of the
+    /// image's variable (nir_opt_access.c:262-265; since 1.250).
+    image_non_writable: [most_samplers]bool = @splat(false),
     /// An access chain names a storage buffer's variable: info.num_ssbos
     /// is not 0, the variables vtn keeps being those the body names
     /// (spirv_to_nir.c:7533-7551; since 1.168).
@@ -3491,6 +3503,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.thing[id] = .variable;
                     work.class[id] = @intCast(@intFromEnum(class));
                     work.sampler_of[id] = @intCast(work.sampler_count);
+                    work.image_non_writable[work.sampler_count] = work.non_writable[id];
                     work.samplers[work.sampler_count] = .{ .set = work.set[id], .binding = work.binding[id], .dim = work.sampler_dim[pointee], .multisampled = work.multisampled.isSet(pointee), .input_attachment = subpass, .input_index = if (subpass) work.attachment_index[id] else no_tile, .storage = storage, .storage_cube = work.storage_cube.isSet(pointee), .format = work.storage_format[pointee], .relaxed = work.relaxed.isSet(id), .whole = wholeOf(work, pointee) };
                     work.sampler_count += 1;
                     continue;
@@ -6310,7 +6323,7 @@ fn oneValue(work: *const Work, x: Float, y: Float, depth: u32) bool {
     const q = work.steps[y.step];
     if (p.tag != q.tag or p.kind != q.kind) return false;
     if (p.tag == .constant or p.tag == .push) return equalSteps(work, p, q);
-    if (!computes(p.tag) or p.at != q.at or !sameLookup(p, q)) return false;
+    if (!(computes(p.tag) or reorders(work, p)) or p.at != q.at or !sameLookup(p, q)) return false;
     if (sameOperands(work, readsOf(p), readsOf(q), depth)) return true;
     if (!commutes(p)) return false;
     return sameOperands(work, .{ readsOf(p)[1], readsOf(p)[0], null, null }, readsOf(q), depth);
@@ -6927,13 +6940,15 @@ const Order = struct {
     /// unit, lookup, offset and sources are one tex (`sameLookup`;
     /// instr_can_rewrite, nir_instr_set.c:47-52), which spirv-opt leaves
     /// two (since 1.185). Varyings are each one step already, and a
-    /// discard is no value.
+    /// discard is no value. Since 1.250 two image_loads of one image at
+    /// one coordinate, where nir_opt_access has made them CAN_REORDER
+    /// (`reorders`; nir_instr_set.c:74).
     fn cse(list: *Order, work: *Work) bool {
         var progress = false;
         var at = list.first;
         while (at != none) : (at = list.next[at]) {
             const tag = work.steps[at].tag;
-            if (!list.present(at) or !(computes(tag) or tag == .push or tag == .constant)) continue;
+            if (!list.present(at) or !(computes(tag) or tag == .push or tag == .constant or reorders(work, work.steps[at]))) continue;
             var earlier = list.first;
             while (earlier != at) : (earlier = list.next[earlier]) {
                 if (!list.present(earlier)) continue;
@@ -7752,14 +7767,28 @@ fn oneFloat(work: *const Work, left: Float, right: Float) bool {
 /// component and a construct only name floats.
 fn computes(tag: Tag) bool {
     return switch (tag) {
-        // An image_load is not taken for another either: an image's
-        // loads are ACCESS_CAN_REORDER where nir_opt_access finds no store
-        // to any image (nir_opt_access.c:224-293), which is not ported
-        // (since 1.218). A tile_load is, as the txf it is made of is
-        // before it is one (v3dv_pipeline.c:386, :413; since 1.237).
+        // An image_load is taken for another only where nir_opt_access
+        // has made it CAN_REORDER (`reorders`; since 1.250). A tile_load
+        // is, as the txf it is made of is before it is one
+        // (v3dv_pipeline.c:386, :413; since 1.237).
         .input, .constant, .push, .component, .construct, .discard, .output, .viewport, .system, .ssbo_store, .ssbo_atomic, .barrier, .begin_if, .begin_else, .end_if, .phi, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store => false,
         else => true,
     };
+}
+
+/// Whether an image_load is ACCESS_CAN_REORDER, which nir_opt_access's
+/// update_access makes one of memory the program does not write: an image
+/// decorated NonWritable, or any where the program writes no image
+/// (nir_opt_access.c:247-297, v3dv's preprocess_nir running it at
+/// v3dv_pipeline.c:394-397). nir_opt_cse then takes it for an earlier one
+/// of the same sources (nir_instr_set.c:74; since 1.250). No load is
+/// ACCESS_VOLATILE, nor is fragment shader interlock used: the walk
+/// refuses the decorations and capabilities. nir_opt_gcm, which would
+/// move such a load as well, is not ported (`to_vir`'s header), and
+/// v3d's nir_opt_sink and nir_opt_move are not asked to move image loads
+/// (nir_to_vir.c:2364-2367, vir.c:2147-2149).
+fn reorders(work: *const Work, each: Step) bool {
+    return each.tag == .image_load and (!work.images_written or each.non_writeable);
 }
 
 /// Whether two steps compute the same: one operation, its own operand,
@@ -7783,6 +7812,9 @@ fn equalSteps(work: *const Work, a: Step, b: Step) bool {
     // (nir_opt_access.c:289-290), so nir_opt_cse leaves it be (since
     // 1.168).
     if ((a.tag == .ssbo or a.tag == .ssbo_indirect) and work.buffers_written and !(a.non_writeable and b.non_writeable)) return false;
+    // An image_load of memory the program may write is no CAN_REORDER
+    // (`reorders`; since 1.250).
+    if (a.tag == .image_load and !(reorders(work, a) and reorders(work, b))) return false;
     // A load_ubo's buffer is its `b`, which is no step, and a
     // load_ssbo's, which CAN_REORDER lets nir_opt_cse take as well
     // (nir_instr_set.c; since 1.164).
@@ -11946,11 +11978,12 @@ fn readStorage(work: *Work, operands: []const u32) Error!void {
     const whole = work.samplers[which].whole;
     if (!resultOf(work, type_id, whole)) return Error.Type;
     const coordinate = try storageCoordinate(work, operands[3], which);
+    const non_writeable = work.image_non_writable[which];
     if (work.samplers[which].format.wide()) {
-        work.step_of[id] = try put(work, .{ .tag = .image_load, .kind = .f32x4, .a = coordinate, .at = which });
+        work.step_of[id] = try put(work, .{ .tag = .image_load, .kind = .f32x4, .a = coordinate, .at = which, .non_writeable = non_writeable });
         return;
     }
-    const words = try put(work, .{ .tag = .image_load, .kind = .f32x2, .a = coordinate, .at = which });
+    const words = try put(work, .{ .tag = .image_load, .kind = .f32x2, .a = coordinate, .at = which, .non_writeable = non_writeable });
     const sixteen = try integerSplat(work, .f32x1, 16);
     var parts: [4]u16 = undefined;
     for (0..2) |k| {
@@ -12069,6 +12102,7 @@ fn writeStorage(work: *Work, operands: []const u32) Error!void {
         .r11g11b10f => try integerOf(work, .pack_11f11f10f, try integerOf(work, .pack_half, channels[0], channels[1]), try integerOf(work, .pack_half, channels[2], channels[2])),
     };
     _ = try put(work, .{ .tag = .image_store, .kind = .f32x1, .a = coordinate, .b = words, .at = which });
+    work.images_written = true;
 }
 
 /// Whether the program's stage reads and writes storage images: a
@@ -25535,6 +25569,64 @@ test "through Mesa's back end, a read of a texel asks for the words of the float
         text("vfpack tlb, rf19.l, rf20", "nop", ""),
     });
     try testing.expectEqual(@as(usize, 7), countOf(code, "ldtmu"));
+}
+
+test "through Mesa's back end, two loads of one image at one coordinate are one where nir_opt_access makes them CAN_REORDER: of an image decorated NonWritable, or where the program writes no image (since 1.250)" {
+    // update_access (nir_opt_access.c:247-297): a load of memory the
+    // program does not write is ACCESS_CAN_REORDER, which nir_opt_cse
+    // takes for an earlier load of the same sources (nir_instr_set.c:74).
+    // glslc_loads_readonly's image is readonly, so its two loads are one
+    // though the program stores to another image between them: one P0
+    // that hands back two words, and the two stores' none.
+    const store: Word = .{ .image = .{ .unit = 1, .bits = 0 } };
+    var work: Work = .{};
+    const readonly = try computeThroughMesa(&work, &reference.glslc_loads_readonly);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .image_load));
+    try testing.expect(work.images_written);
+    try expectStream(&.{ wordOf(0xFFFF), wordOf(16), .{ .work_group_base = 0 }, .{ .work_group_base = 1 }, wordOf(26), .{ .image = .{ .unit = 0, .bits = to_vir.texel_words } }, store, store }, readonly.stream());
+    try testing.expectEqual(@as(usize, 2), countOf(readonly, "ldtmu"));
+    // Not readonly, the program writing an image: neither load is
+    // CAN_REORDER, and the second is read after the store before it.
+    work = .{};
+    const written = try computeThroughMesa(&work, &reference.glslc_loads_written);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .image_load));
+    try expectStream(&.{ wordOf(0xFFFF), wordOf(16), .{ .work_group_base = 0 }, .{ .work_group_base = 1 }, wordOf(26), .{ .image = .{ .unit = 0, .bits = to_vir.texel_words } }, store, .{ .image = .{ .unit = 0, .bits = to_vir.texel_words } }, store }, written.stream());
+    try testing.expectEqual(@as(usize, 4), countOf(written, "ldtmu"));
+    // Not readonly, the program writing a storage buffer alone, which
+    // nir_opt_access counts apart from images (:104-109): both loads are
+    // CAN_REORDER, and one.
+    work = .{};
+    const buffer = try computeThroughMesa(&work, &reference.glslc_loads_buffer);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .image_load));
+    try testing.expect(!work.images_written and work.buffers_written);
+    try testing.expectEqual(@as(usize, 2), countOf(buffer, "ldtmu"));
+    var loads: usize = 0;
+    for (buffer.stream()) |word| switch (word) {
+        .image => |each| loads += @intFromBool(each.bits != 0),
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), loads);
+}
+
+test "an index loaded twice from a readonly image is one value to nir_opt_copy_prop_vars, and the array in no scratch; from one the program may write, two, and the array in scratch (since 1.250)" {
+    // glslc_scratch_twice's array, its index read from a storage image
+    // twice: CAN_REORDER where the image is readonly, so one SSA value once
+    // nir_opt_cse has run (`oneValue`), and nir_opt_copy_prop_vars takes
+    // the load for what was stored (nir_deref.c:513-640). The array is
+    // then dead, its index with it, and so are both loads of the image.
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_scratch_loaded);
+    try testing.expectEqual(@as(u32, 0), work.scratch_size);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .scratch_store));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .image_load));
+    // Not readonly, and the program writes another image: the loads are
+    // no CAN_REORDER, the two indices may differ, and the array is
+    // stored and loaded in scratch.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_scratch_written);
+    try testing.expect(work.scratch_size != 0);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .image_load));
+    try testing.expect(stepsOf(&work, .scratch_indirect) != 0);
 }
 
 test "through Mesa's back end, imageSize of a storage image is its view's width, height and layers as uniforms, and a 3D image's depth third" {
