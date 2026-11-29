@@ -522,6 +522,64 @@ fn bothWays(comptime Shape: type, comptime sampling: texture.Sampling, u: shader
     return .{ fixed[0], generated[0] };
 }
 
+/// One quad of four pixels drawn by the fixed form over `picture`, as
+/// `bothWays` draws its second.
+fn fixedOver(comptime sampling: texture.Sampling, picture: *const texture.Texture, u: shader.Plane, v: shader.Plane) [4]u32 {
+    var resources = shader.Resources{};
+    var quads = [1]shader.Quad{.{ .x = 0, .y = 0, .covered = 0xF, .kept = 0xF }};
+    var planes = [3]shader.Plane{ .{ .origin = 1, .dx = 0, .dy = 0 }, u, v };
+    var colors = [1][4]u32{@splat(0)};
+    const fragments = shader.Fragments{
+        .quads = &quads,
+        .count = 1,
+        .colors = &colors,
+        .planes = &planes,
+        .plane_count = 3,
+        .x = 0,
+        .y = 0,
+        .exact = true,
+        .resources = &resources,
+    };
+    shader.textured(sampling, &fragments, picture);
+    return colors[0];
+}
+
+/// Where `placedRows`' device keeps texel (x, y): rows of 8, a word a
+/// texel, which is not where the library's blocks keep it.
+fn rowPlace(_: *const texture.Texture, _: u32, _: u32, x: u32, y: u32) callconv(.c) usize {
+    return (@as(usize, y) * 8 + x) * 4;
+}
+
+test "the fixed form draws a texture its device places as it draws the library's own, through the sampler that reads any layout (since 1.258)" {
+    // The same eight by eight texels twice, in the library's blocks and
+    // where a device of a layout of its own would keep them (`place`), as
+    // a view's texture of an image the V3D lays out is (`_image.deviceTexels`).
+    var own_texels: [64 * 8]u8 align(8) = @splat(0);
+    var placed_texels: [64 * 8]u8 align(8) = @splat(0);
+    var own = try texture.Texture.init(.argb8888, 8, 8, 1, &own_texels);
+    var placed = try texture.Texture.init(.argb8888, 8, 8, 1, &placed_texels);
+    placed.place = &rowPlace;
+    for (0..8) |y| for (0..8) |x| {
+        own.setColor(0, 0, @intCast(x), @intCast(y), texelAt(@intCast(x), @intCast(y)));
+        placed.setColor(0, 0, @intCast(x), @intCast(y), texelAt(@intCast(x), @intCast(y)));
+    };
+    // The two lie differently, so the fast path, which reads the blocks,
+    // would draw other texels of the second.
+    try std.testing.expect(!std.mem.eql(u8, &own_texels, &placed_texels));
+    inline for ([2]texture.Address{ .wrap, .clamp }) |address| {
+        const sampling = texture.Sampling{ .format = .argb8888, .filter = .nearest, .address = address };
+        try std.testing.expect(own.fastFor(sampling));
+        try std.testing.expect(!placed.fastFor(sampling));
+        // Bit for bit, as `bothWays`' nearest test holds the fixed form's
+        // 1/256ths and the run-time sampler's floats to one texel.
+        for (0..17) |a| for (0..17) |b| {
+            const u = shader.Plane{ .origin = @as(f32, @floatFromInt(a)) / 16, .dx = 0.07, .dy = 0.11 };
+            const v = shader.Plane{ .origin = @as(f32, @floatFromInt(b)) / 16, .dx = 0.13, .dy = 0.03 };
+            try std.testing.expectEqual(fixedOver(sampling, &own, u, v), fixedOver(sampling, &placed, u, v));
+        };
+    }
+}
+
 test "a generated sampling function at the nearest texel is the fixed form, bit for bit" {
     // Equality and not nearness, which is why `nearest` is the one held
     // this way: the fixed form picks its texel in 1/256ths

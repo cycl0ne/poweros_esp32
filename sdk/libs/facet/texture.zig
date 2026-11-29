@@ -1173,6 +1173,25 @@ pub const Texture = struct {
         return one;
     }
 
+    /// Whether the fast samplers read this texture as `sampling` says
+    /// (`sample`, `sampleAt`, and the fixed forms' quads): one of
+    /// `sampling`'s format, kept in the library's blocks - not in rows
+    /// (`pitch`), nor where its device places each texel (`place`) - and
+    /// not swizzled by its view. Any other is read through `sampleLayer`,
+    /// a pixel at a time, which reads every layout. llvmpipe takes its
+    /// linear path the same way: only where `lp_linear_check_sampler`
+    /// says the sampler and the texture are its own
+    /// (src/gallium/drivers/llvmpipe/lp_linear_sampler.c:887-927, asked
+    /// at lp_linear.c:329), and where `lp_linear_init_sampler` does not
+    /// turn the texture down at run time (lp_linear_sampler.c:688-692);
+    /// else the rectangle is shaded the general way
+    /// (lp_rast_linear.c:111-118). Its sampler asks nothing a pixel, and
+    /// neither do these. (Since 1.258; until then a texture its device
+    /// placed was read as the library's blocks.)
+    pub fn fastFor(texture: *const Texture, sampling: Sampling) bool {
+        return texture.format == sampling.format and texture.pitch == 0 and texture.place == null and texture.swizzle.isIdentity();
+    }
+
     /// A texel of a layer set from 0xAARRGGBB, whatever its format:
     /// `colorAt` undone. What a shader function writes through a storage
     /// image with (`shader.Resources.written`).
@@ -3142,7 +3161,9 @@ inline fn lowRow(texel: u5) u32 {
     return @as(u32, block - 1) << (texel + 2);
 }
 
-/// The colour at (u, v) in a level, 0xAARRGGBB.
+/// The colour at (u, v) in a level, 0xAARRGGBB. The fast sampler: for a
+/// texture `Texture.fastFor` says it reads, which it does not ask again
+/// a pixel. Any other is read through `Texture.sampleLayer`.
 pub inline fn sample(comptime sampling: Sampling, texture: *const Texture, level: *const Level, u: f32, v: f32) u32 {
     return sampleAt(sampling, texture, level, place(u * level.across - bias(sampling)), place(v * level.down - bias(sampling)));
 }
@@ -3158,7 +3179,9 @@ pub fn bias(comptime sampling: Sampling) f32 {
 }
 
 /// The colour at (s, t) in a level, in 1/256ths of a texel from its top
-/// left, moved by `bias`; 0xAARRGGBB.
+/// left, moved by `bias`; 0xAARRGGBB. For a texture `Texture.fastFor`
+/// says it reads, as `sample`: it reads the library's blocks, where the
+/// level starts in `memory`, and nothing else.
 pub inline fn sampleAt(comptime sampling: Sampling, texture: *const Texture, level: *const Level, s: i32, t: i32) u32 {
     // This runs for every pixel; what it works out is held inside the
     // level, and checks would cost more than the work.

@@ -2984,12 +2984,36 @@ On the board (package f285, no `BOOT`: exec 1.46 on both partitions):
 - FacetBoth 1.106: the 355 cases of 1.105 are as they were, and so are the 358 under ROBUST.
 - "four samples fetched by a function" has 1 of 230400 pixels apart, 217 at worst, plain and ROBUST. That pixel, 352,102, is FF2633E6 on the cores and FF4D1F0D (the clear) on the V3D. "four samples drawn into and fetched" has the same colours at 4 pixels (since 1.74): a sample at an edge that the cores' rasterizer covers and the V3D's does not. The fetch itself reads each sample where the V3D stored it.
 
+**Done in 1.258: the fast samplers** read only a texture they can, and the rest goes to the sampler that reads any layout (until then a left-out, *facet-wide*).
+- `Texture.fastFor(sampling)` (new) says whether `texture.sample` and `sampleAt`, and the fixed forms' quads, read a texture. It must be of the sampling's format and in the library's blocks: not in rows (`pitch`), not placed by its device (`place`), and not swizzled by its view. Any other goes through `Texture.sampleLayer`, a pixel at a time.
+- llvmpipe takes its linear path the same way. It does so only where `lp_linear_check_sampler` says the sampler and texture are its own (lp_linear_sampler.c:887-927, asked at lp_linear.c:329), and where `lp_linear_init_sampler` does not turn the texture down at run time (lp_linear_sampler.c:688-692). Otherwise the rectangle is shaded the general way (lp_rast_linear.c:111-118). Its sampler asks nothing per pixel, and neither do these.
+- `shader.textured` asked the format, the rows and the swizzle since 1.44, 1.119 and 1.120. It asks `fastFor` now, which adds the place. A view's texture of an image the V3D lays out has the library's `.argb8888` for B8G8R8A8 (`lyingFormat`) and no pitch, so only the place told it apart.
+- The raster pipeline asked the format alone. It now refuses (`error.BadTexture`) a texture in rows, placed or swizzled, as it refused one of another format. It has no slower path of its own, and the textures its programs make are all the library's own (`Texture.init`).
+- `sample` and `sampleAt` say that a caller asks `fastFor` first. A function run on the cores beside the V3D, which a program writes, can be handed a view the V3D lays out.
+
+Tests: two new, which fail with 1.257's `shader.textured` and raster pipeline.
+- The fixed form draws an 8 x 8 texture whose `place` keeps it in rows as it draws the same texels in the library's blocks, bit for bit, nearest, wrapped and clamped. The two memories differ, so the fast path would have read other texels.
+- The raster pipeline draws a texture of its format and refuses one in rows, one placed and one swizzled.
+
+On the board, FacetBoth 1.107 has a case of its own, "texture sampled by a function". A compute function, which the cores run, samples the first format's texture at each pixel of the picture. It takes the fast sampler of the texture's own format where `fastFor` says so, and `sampleLayer` elsewhere: the cores' own device's texture is `.rgba8888` in blocks, and the V3D's view is `.argb8888` placed.
+
+Mutation: 7 mutants, all killed by `zig build test`.
+- `fastFor` without the place fails both new tests. Without the rows it fails the raster test and item 48's sample of the rows it drew. Without the swizzle it fails the raster test and 1.120's swizzle test. Without the format (written so that it still compiles) it fails four older tests.
+- `shader.textured` as in 1.257 fails the fixed-form test, and the raster pipeline as in 1.257 fails the raster test. `textured` never leaving the fast path fails four tests.
+
+Gate: `zig build test` 4671 of 4674 (3 skipped), SPIR-V valid, fmt clean, the CM5's build. FacetBoth's stack 11024.
+
+On the board (packages f286 to f288, no `BOOT`):
+- FacetProbe passed 1115 checks, none failed.
+- FacetBoth 1.107: the 356 cases of 1.106 are as they were, and so are the 359 under ROBUST. "texture sampled by a function" is 0 of 230400 apart, plain and ROBUST.
+- The case first ran after "blit: into a texture, then drawn". That case blits the picture into the first texture with a linear filter, and the two sides' blits differ (28 of 230400 apart, 71 at worst, since long before this). So the function sampled a texture that already differed: 60 apart where its output was drawn a texel a pixel, and the blit case's own 28 where it was drawn over the quad. Run without the blit before it, the case was 0 apart. It now runs before the blit. The blit's comment said it was "last of the cases" with 129 cases after it, and now says what it changes.
+- The case draws its output over the whole picture, a texel a pixel (vertex function "whole"), so that what the two sides compare is what the function wrote.
+
 Still left out. Each is marked *facet-wide* or *V3D-only*:
 - **E5B9G9R9_UFLOAT_PACK32 says STORAGE_IMAGE** for the functions the cores run beside the V3D, which write it where the TMU reads it, where v3dv says it of B10G11R11_UFLOAT_PACK32 alone (v3dv_formats.c:188-202). No SPIR-V format names it, so no compiled program writes one. *V3D-only*. (Until 1.254 this was a part of "the rest of StorageImageExtendedFormats", which is done.)
 - **A 2-10-10-10 word of 0 to 1 is stored through halves**: VFPACK rounds each float to a half before VFTOUNORM10 makes its 10 bits, as Mesa's lowering does (v3d_nir_lower_image_load_store.c:132-144), so a value within a quarter of a step of a midpoint between two numbers can be stored one step off the nearest. The cores round the float itself. FacetBoth's numbers stay at least 0.12 of a step from a tie. *V3D-only*.
 - **A vector operation none of whose floats folds** is one step of the vector, which the back end emits float by float, where nir_lower_alu_to_scalar has made it an instruction a float (v3dv_pipeline.c:404). The two are not the same program here: a mutant of 1.256 that split every vector changed 28 host tests' steps and instructions, some fewer (a sample nir_opt_cse finds, 39 instructions to 38) and some more (an fabs of an fneg, 3 to 4). Splitting them all wants what reads a whole vector - the rules, nir_opt_cse's match and the loops' analysis - to read a vec of floats. *V3D-only*.
 - **A vector made partly constant in the loop of passes** stays whole. `Order.fold` folds a vector whole or not at all, and `Order.split` splits an fneg, fabs, fadd, fsub or fmul only where a rule rewrites one of its floats (`floatFolds`), not where a float's operands have become constants. Mesa scalarizes again in each round of v3d_optimize_nir (nir_to_vir.c:2259), before its folding. The walk splits what is partly constant as it reads the module, before any rule. *V3D-only*.
-- **The fast samplers** (`texture.sample`, `sampleAt`) read the library's blocks alone: a fragment function of the cores draws with them, and none draws on a device of a layout of its own. *Facet-wide*, likewise.
 - **CreateImage on the caller's stack**: `_image.shapeFor` returns the `?Image` whole and `texelsOver` the `Texture`, so CreateImage takes up to 15.6 KiB of the calling task's stack (`shapeFor`'s frame alone is 7.8 KiB), and GetPhysicalDeviceImageFormatProperties 18 KiB. A command has 32 KiB (`CLI_DEFAULT_STACK`). FacetBoth 1.100 called CreateImage 18.4 KiB down and ran past its stack; 1.101 keeps its two sides out of its stack. Building the image where its object is allocated, rather than returning it by value, would bring both calls back to about their frames' own 2.3 and 4.7 KiB. *Facet-wide.*
 
 ### 58. V3D: a sampled depth image through the TMU **[critical path]**

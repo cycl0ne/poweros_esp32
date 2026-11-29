@@ -346,6 +346,36 @@ test "a texture missing, or in another format, is refused" {
     _ = target.finish();
 }
 
+/// Where `refusedLayouts`' placed texture's device keeps texel (x, y):
+/// rows of 4, a word a texel.
+fn rowPlace(_: *const Texture, _: u32, _: u32, x: u32, y: u32) callconv(.c) usize {
+    return (@as(usize, y) * 4 + x) * 4;
+}
+
+test "a texture of the pipeline's format its sampler does not read is refused: kept in rows, placed by its device, or swizzled (since 1.258)" {
+    var pixels: [width * height]u32 = undefined;
+    var log: common.Log = .{};
+    var target = try targetOn(&pixels, &log, false, .{});
+    defer target.deinit();
+    var memory: [32]u64 = undefined;
+    const Pictured = raster.Pipeline(.{ .color = .texture, .sampling = .{ .format = .argb8888, .filter = .nearest } });
+    const vertices = [3]Pictured.Vertex{ .{ .position = .{ 0, 0, 0.5 } }, .{ .position = .{ 1, 0, 0.5 } }, .{ .position = .{ 0, 1, 0.5 } } };
+    const own = try Texture.init(.argb8888, 4, 4, 1, @ptrCast(&memory));
+    var rows = own;
+    rows.pitch = 16;
+    var placed = own;
+    placed.place = &rowPlace;
+    var swizzled = own;
+    swizzled.swizzle.r = .blue;
+    // The library's own is drawn.
+    try drawOnce(&target, &Pictured{ .viewport = whole, .texture = &own }, &vertices, &[_]u16{ 0, 1, 2 });
+    target.begin();
+    for ([3]*const Texture{ &rows, &placed, &swizzled }) |refused| {
+        try testing.expectError(error.BadTexture, raster.draw(&target, &Pictured{ .viewport = whole, .texture = refused }, &vertices, &[_]u16{ 0, 1, 2 }));
+    }
+    _ = target.finish();
+}
+
 test "a colour added to what is there by its alpha, flat or smooth, stops at full" {
     const pixels = try testing.allocator.alloc(u32, width * height);
     defer testing.allocator.free(pixels);
