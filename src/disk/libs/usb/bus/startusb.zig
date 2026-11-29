@@ -6,6 +6,7 @@ const exec = sdk.exec;
 const dos = sdk.dos;
 const usb = sdk.usb;
 const st = sdk.expansion.systemtags;
+const BoardPart = sdk.expansion.BoardPart;
 const UsbBase = @import("../usb_base.zig").UsbBase;
 const _bus = @import("_bus.zig");
 const Bus = _bus.Bus;
@@ -97,7 +98,7 @@ pub fn StartUSB(base: *UsbBase, bus: u32) i32 {
     // the system's, not the task's that started it.
     const memory = sys.AllocMem(@sizeOf(Bus), exec.MEMF_CLEAR | exec.MEMF_SYSTEM) orelse return usb.USBERR_NOMEM;
     const record: *Bus = @ptrCast(@alignCast(memory));
-    record.* = .{ .usb_base = base, .number = bus, .hc_name = controller.name, .hc_unit = controller.unit };
+    record.* = .{ .usb_base = base, .number = bus, .hc_name = controller.name, .hc_unit = controller.unit, .part = controller.part };
     const signal = sys.AllocSignal(-1);
     if (signal < 0) {
         sys.FreeMem(memory, @sizeOf(Bus));
@@ -162,6 +163,8 @@ pub const Controller = struct {
     /// Whether it was found rather than described: a controller on PCI,
     /// which may simply not be there.
     found: bool = false,
+    /// The board's part for it, where it is one of the board's.
+    part: ?*const BoardPart = null,
 };
 
 /// Bus `bus`'s controller: the board's `bus`th USB part that may be a
@@ -182,12 +185,16 @@ fn findController(base: *UsbBase, bus: u32) ?Controller {
     defer sys.CloseLibrary(expansion_lib);
     const eb: *sdk.interface.expansion.ExpansionBase = @ptrCast(expansion_lib);
     var walk: Walk = .{ .bus = bus };
+    var own: ?*const BoardPart = null;
     var part = eb.FindBoardPart(null, st.PARTKIND_USB, st.CHIP_ANY);
     while (part) |it| : (part = eb.FindBoardPart(it, st.PARTKIND_USB, st.CHIP_ANY)) {
         if (ub.GetTagData(st.PART_UsbRoles, st.USBROLE_HOST, it.tags) & st.USBROLE_HOST == 0) continue;
+        if (walk.count == bus) own = it;
         walk.part(@truncate(ub.GetTagData(st.PART_Chip, st.CHIP_NONE, it.tags)), @truncate(ub.GetTagData(st.PART_BusUnit, 0, it.tags)));
     }
-    return walk.controller();
+    var controller = walk.controller() orelse return null;
+    if (!controller.found) controller.part = own;
+    return controller;
 }
 
 /// The board's USB parts that may be hosts, walked in the order they are

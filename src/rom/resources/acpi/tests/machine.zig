@@ -80,11 +80,12 @@ pub const TestMachine = struct {
     /// The speed's scales handed to the cores, in order.
     scaled: [8]Scaled = undefined,
     scaled_count: u32 = 0,
-    /// The parts handed over, their tag lists in order, and whether
-    /// adding them fails.
+    /// The parts handed over, their tag lists in order, whether adding
+    /// them fails, and how many are taken before it does.
     parts: [4][*]const utility.TagItem = undefined,
     part_count: u32 = 0,
     parts_fail: bool = false,
+    parts_room: u32 = 4,
     /// Ranges of addresses whose bytes a written 1 clears and a 0 leaves:
     /// status registers.
     clearing: [4]Clearing = undefined,
@@ -325,7 +326,7 @@ fn lockGiven(ab: *AcpiBase) void {
 
 fn addPart(ab: *AcpiBase, tags: [*]const utility.TagItem) bool {
     const test_machine = machineOf(ab);
-    if (test_machine.parts_fail or test_machine.part_count == test_machine.parts.len) return false;
+    if (test_machine.parts_fail or test_machine.part_count == @min(test_machine.parts_room, test_machine.parts.len)) return false;
     test_machine.parts[test_machine.part_count] = tags;
     test_machine.part_count += 1;
     return true;

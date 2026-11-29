@@ -51,7 +51,8 @@
 //! it ended, its packets `interval` frames apart. One the script puts a
 //! gap before starts that many frames later and says so in `iso_gap`, as
 //! a controller whose ring ran dry does; one with `UHF_ISO_FRAME` starts
-//! in the frame it asks for. UHCMD_QUERYDEVICE answers the frame now.
+//! in the frame it asks for. UHCMD_QUERYDEVICE answers the frame now,
+//! and the PCI function and port numbers a test gives it.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -178,6 +179,11 @@ pub const HC = extern struct {
     functions: [max_functions]Function = @splat(.{}),
     /// The function on the port reset last: the one address 0 reaches.
     at_zero: u8 = no_function,
+    /// What UHCMD_QUERYDEVICE says of it: its root hub's ports, the PCI
+    /// function it is, and its own numbers for the ports.
+    root_ports: u32 = 1,
+    function: u32 = usbhc.USBHC_NO_FUNCTION,
+    port_numbers: ?[*]const u8 = null,
 };
 
 pub fn hcOf(dev: *exec.Device) *HC {
@@ -269,7 +275,15 @@ fn serve(hc: *HC, req: *usbhc.IOUsbHC) ?i8 {
         },
         usbhc.UHCMD_QUERYDEVICE => {
             const info: *usbhc.USBHCInfo = @ptrCast(@alignCast(req.std.data.?));
-            info.* = .{ .name = "standin", .speed = usbhc.USB_SPEED_FULL, .channels = 4, .ports = 1, .frame = hc.frame & (usbhc.UHC_FRAMES - 1) };
+            info.* = .{
+                .name = "standin",
+                .speed = usbhc.USB_SPEED_FULL,
+                .channels = 4,
+                .ports = hc.root_ports,
+                .frame = hc.frame & (usbhc.UHC_FRAMES - 1),
+                .function = hc.function,
+                .port_numbers = hc.port_numbers,
+            };
             req.std.actual = @sizeOf(usbhc.USBHCInfo);
             return 0;
         },

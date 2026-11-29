@@ -349,7 +349,12 @@ const part = eb.FindBoardPart(null, st.PARTKIND_CRYPTO, st.CHIP_JH7110_CRYPTO) o
   (`PART_PciRoutes`). pci.library reads such a part as it reads a
   board's; one that arrives after its walk describes the host bridge of
   the same configuration space and first bus, whose functions' lines it
-  moves where the routes say, a driver's server with each.
+  moves where the routes say, a driver's server with each. After each
+  host bridge, acpi.resource adds each xHCI controller below it whose
+  ports' sockets the namespace describes, as a part of that PCI function
+  (`PARTKIND_PCI_FUNCTION`, found by `PART_PciAddress`), the sockets in
+  the tags a board writes in its own USB part (`PART_UsbSockets`), which
+  usb.library's `GetUSBSocket` answers for a device plugged in.
 - **A part nobody lists does not exist.** Every driver of a part answers
   null and goes away quietly, so a new machine starts with none of them
   and gains one at a time. This is what makes a port showable at every
@@ -362,7 +367,7 @@ const part = eb.FindBoardPart(null, st.PARTKIND_CRYPTO, st.CHIP_JH7110_CRYPTO) o
   that moves a reset from a pad to the expander changes its list and
   nothing else.
 
-`sdk/libs/expansion/systemtags.zig` names **32 kinds of part and 62
+`sdk/libs/expansion/systemtags.zig` names **33 kinds of part and 62
 chips**, which is the list of on-board hardware this system drives. It is
 the file to read before writing a driver: a part much like one already
 there usually wants the same tags.

@@ -4,8 +4,10 @@
 //!   USBInfo [DEVICE/K/N] [FULL/S] [PORTS/S]
 //!
 //!   USBInfo            every device: where it is, how fast, what it is,
-//!                      the most current it draws, and who drives each
-//!                      of its interfaces
+//!                      the most current it draws, who drives each of
+//!                      its interfaces, and the socket of the machine's
+//!                      it is plugged into, where the machine describes
+//!                      its sockets (GetUSBSocket)
 //!   USBInfo FULL       with each device's USB version and its own, its
 //!                      serial number, its place below the root hub, its
 //!                      speed, the current it draws of what its port
@@ -30,6 +32,7 @@ const exec = sdk.exec;
 const dos = sdk.dos;
 const usb = sdk.usb;
 const d = usb.descriptors;
+const st = sdk.expansion.systemtags;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const UsbBase = sdk.interface.usb.UsbBase;
@@ -38,7 +41,7 @@ const usbport = sdk.resources.usbport;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "USBInfo";
-const VERSION_STRING = "\x00$VER: USBInfo 1.4 (28.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: USBInfo 1.5 (29.11.2026)\r\n";
 
 const template = "DEVICE/K/N,FULL/S,PORTS/S";
 const arg_device = 0;
@@ -74,6 +77,9 @@ const Copy = struct {
     drivers: [usb.USB_MAX_INTERFACES][24]u8 = @splat(@splat(0)),
     config: [config_bytes]u8 = @splat(0),
     config_length: u32 = 0,
+    /// The socket it is plugged into, where the machine describes it.
+    socket: st.UsbSocket = .{},
+    has_socket: bool = false,
 };
 
 fn copyString(into: []u8, from: ?[*:0]const u8) void {
@@ -141,6 +147,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
             }
         }
         for (device.drivers, 0..) |driver, n| copyString(&copy.drivers[n], driver);
+        copy.has_socket = ub.GetUSBSocket(device, &copy.socket);
         if (device.config) |config| {
             copy.config_length = @min(device.config_length, config_bytes);
             @memcpy(copy.config[0..copy.config_length], config[0..copy.config_length]);
@@ -272,10 +279,52 @@ fn printDevice(dl: *DosBase, copy: *const Copy) void {
         if (current > portGives(copy).?) _ = dl.PutStr(" - draws more than its port gives");
     }
     _ = dl.PutStr("\n");
+    printSocket(dl, copy);
     for (copy.drivers, 0..) |driver, n| {
         if (driver[0] == 0) continue;
         _ = Printf(dl, "                                    interface %d: %s\n", .{ @as(u32, @intCast(n)), @as([*:0]const u8, @ptrCast(&driver)) });
     }
+}
+
+/// The socket it is plugged into, a line under it: its kind, the number
+/// the machine gives it and the side of the case it is on - or the port
+/// inside the machine, for one that is not on the case.
+fn printSocket(dl: *DosBase, copy: *const Copy) void {
+    if (!copy.has_socket) return;
+    const socket = copy.socket;
+    _ = dl.PutStr("                                    ");
+    if (copy.depth > 1) _ = dl.PutStr("behind a hub ");
+    if (socket.kind == st.USBSOCKET_INTERNAL or socket.flags & st.USBSOCKETF_VISIBLE == 0) {
+        _ = Printf(dl, "on port %d, inside the machine\n", .{@as(u32, socket.port)});
+        return;
+    }
+    _ = Printf(dl, "in the %s socket", .{socketName(socket.kind)});
+    if (socket.position != 0) _ = Printf(dl, " %d", .{@as(u32, socket.position)});
+    _ = Printf(dl, " on the %s\n", .{sideName(socket.side)});
+}
+
+fn socketName(kind: u8) [*:0]const u8 {
+    return switch (kind) {
+        st.USBSOCKET_A => "USB-A",
+        st.USBSOCKET_A3 => "USB-A 3",
+        st.USBSOCKET_C => "USB-C",
+        st.USBSOCKET_B => "USB-B",
+        st.USBSOCKET_MICRO => "micro USB",
+        else => "USB",
+    };
+}
+
+/// The side of the case; the case itself where the machine does not say.
+fn sideName(side: u8) [*:0]const u8 {
+    return switch (side) {
+        st.USBSIDE_FRONT => "front",
+        st.USBSIDE_BACK => "back",
+        st.USBSIDE_LEFT => "left",
+        st.USBSIDE_RIGHT => "right",
+        st.USBSIDE_TOP => "top",
+        st.USBSIDE_BOTTOM => "bottom",
+        else => "case",
+    };
 }
 
 /// The device's USB version and its own, its serial number, its place

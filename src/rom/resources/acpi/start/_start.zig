@@ -56,7 +56,9 @@
 //! - each host bridge there handed to the board's list as a PCI part,
 //!   with what its `_OSC` grants (grant.zig), where its `_PRT`s and
 //!   those of the bridges below it route its lines (routing.zig), and
-//!   the windows of its `_CRS` (bridges.zig);
+//!   the windows of its `_CRS` (bridges.zig); after it, each xHCI
+//!   controller below it whose ports' sockets are described, as the part
+//!   of its PCI function (sockets.zig);
 //! - whoever asked to be told of the firmware's notifications told that
 //!   the start is done, by one about the root (ACPI_NOTIFY_STARTED): what
 //!   the namespace describes is there to be looked for from then on.

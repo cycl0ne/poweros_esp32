@@ -9,6 +9,7 @@
 const libraries = @import("../libs/exec/libraries.zig");
 const exec = @import("../libs/exec/exec.zig");
 const usb = @import("../libs/usb/usb.zig");
+const st = @import("../libs/expansion/systemtags.zig");
 
 /// The name to open it by (OpenLibrary, OpenDevice).
 pub const NAME = "usb.library";
@@ -32,6 +33,7 @@ pub const LVO = struct {
     pub const AddUSBNotify = libraries.lvo(18);
     pub const RemUSBNotify = libraries.lvo(19);
     pub const OpenUSBStreamPipe = libraries.lvo(20);
+    pub const GetUSBSocket = libraries.lvo(21);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -54,6 +56,7 @@ pub const Fn = struct {
     pub const AddUSBNotify = *const fn (*UsbBase, *exec.Task, u32) callconv(.c) ?*usb.USBNotify;
     pub const RemUSBNotify = *const fn (*UsbBase, ?*usb.USBNotify) callconv(.c) void;
     pub const OpenUSBStreamPipe = *const fn (*UsbBase, *usb.USBDevice, u32, u32, *exec.MsgPort) callconv(.c) ?*usb.USBPipe;
+    pub const GetUSBSocket = *const fn (*UsbBase, *usb.USBDevice, *st.UsbSocket) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -160,5 +163,12 @@ pub const UsbBase = opaque {
     /// no such stream.
     pub fn OpenUSBStreamPipe(self: *UsbBase, device: *usb.USBDevice, endpoint_address: u32, stream: u32, reply_port: *exec.MsgPort) ?*usb.USBPipe {
         return libraries.call(self, LVO.OpenUSBStreamPipe, Fn.OpenUSBStreamPipe, .{ device, endpoint_address, stream, reply_port });
+    }
+
+    /// The socket of the machine's that `device` is plugged into, as the
+    /// board or the machine's firmware describes it, into `socket`; false
+    /// where neither describes one.
+    pub fn GetUSBSocket(self: *UsbBase, device: *usb.USBDevice, socket: *st.UsbSocket) bool {
+        return libraries.call(self, LVO.GetUSBSocket, Fn.GetUSBSocket, .{ device, socket });
     }
 };

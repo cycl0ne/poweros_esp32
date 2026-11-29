@@ -434,6 +434,19 @@ pub const PART_PciGrant = PART_Dummy + 0x5F;
 /// bridge's bus. A line no entry names goes where it went before.
 pub const PART_PciRoutes = PART_Dummy + 0x60;
 pub const PART_PciRouteCount = PART_Dummy + 0x61;
+/// The PCI function a part is (PARTKIND_PCI_FUNCTION): `segment << 16 |
+/// bus << 8 | device << 3 | function`, as a function's driver has it from
+/// its PCIDevice.
+pub const PART_PciAddress = PART_Dummy + 0x62;
+/// The sockets a USB controller's root ports are brought out to:
+/// PART_UsbSockets points at PART_UsbSocketCount `UsbSocket`s, one for
+/// each port the board or the machine's firmware describes, which the
+/// writer keeps for as long as the machine runs. In a board's own USB
+/// part for its controller (PARTKIND_USB), or in a PCI function's part
+/// for a controller on PCI (PARTKIND_PCI_FUNCTION). usb.library's
+/// GetUSBSocket answers them for a device plugged in.
+pub const PART_UsbSockets = PART_Dummy + 0x63;
+pub const PART_UsbSocketCount = PART_Dummy + 0x64;
 
 /// PART_PciGrant's bits. The capability structure: each PCI Express
 /// function's own registers there that no other bit names, the largest
@@ -461,6 +474,54 @@ pub const PciRoute = extern struct {
     /// a PCI function shares is - level-triggered, active low.
     interrupt: u32,
 };
+
+/// One entry of PART_UsbSockets: the socket one root port of a USB
+/// controller is brought out to.
+pub const UsbSocket = extern struct {
+    /// The controller's own number for the port, from 1: the one its
+    /// registers have it by - an xHCI's port register (PORTSC) number.
+    port: u8 = 0,
+    /// What plugs into it: USBSOCKET_*.
+    kind: u8 = USBSOCKET_UNKNOWN,
+    /// USBSOCKETF_*.
+    flags: u8 = 0,
+    /// The side of the machine's case it is on: USBSIDE_*.
+    side: u8 = USBSIDE_UNKNOWN,
+    /// The number the machine gives it among the sockets beside it, from
+    /// 1; 0 for none.
+    position: u8 = 0,
+    pad: [3]u8 = .{ 0, 0, 0 },
+};
+
+// What plugs into a USB socket (UsbSocket.kind).
+pub const USBSOCKET_UNKNOWN: u8 = 0;
+/// USB-A, of USB 2.
+pub const USBSOCKET_A: u8 = 1;
+/// USB-A with USB 3's contacts.
+pub const USBSOCKET_A3: u8 = 2;
+pub const USBSOCKET_C: u8 = 3;
+/// USB-B, of USB 2 or of USB 3.
+pub const USBSOCKET_B: u8 = 4;
+/// A mini or a micro socket.
+pub const USBSOCKET_MICRO: u8 = 5;
+/// No socket a person plugs into: the port is wired to something inside
+/// the machine.
+pub const USBSOCKET_INTERNAL: u8 = 6;
+
+// UsbSocket.flags.
+/// Something can be plugged into the port.
+pub const USBSOCKETF_CONNECTABLE: u8 = 1 << 0;
+/// It is on the case, where a person sees it.
+pub const USBSOCKETF_VISIBLE: u8 = 1 << 1;
+
+// The side of the case a socket is on (UsbSocket.side).
+pub const USBSIDE_UNKNOWN: u8 = 0;
+pub const USBSIDE_FRONT: u8 = 1;
+pub const USBSIDE_BACK: u8 = 2;
+pub const USBSIDE_LEFT: u8 = 3;
+pub const USBSIDE_RIGHT: u8 = 4;
+pub const USBSIDE_TOP: u8 = 5;
+pub const USBSIDE_BOTTOM: u8 = 6;
 
 /// What PART_SharedMemory points at.
 pub const SharedMemory = extern struct {
@@ -630,6 +691,12 @@ pub const PARTKIND_BLUETOOTH: u32 = 31;
 /// memory they are in is the firmware's and stays as long as the
 /// machine runs.
 pub const PARTKIND_VIDEO_BIOS: u32 = 32;
+/// A function on PCI that the machine's description says more of than
+/// its configuration space does (BUS_PCI): PART_PciAddress which
+/// function, PART_Chip what it is, and what is said of it in its other
+/// tags - a USB controller's sockets (PART_UsbSockets). It is found by
+/// that address.
+pub const PARTKIND_PCI_FUNCTION: u32 = 33;
 
 // Which chip. CHIP_NONE is a part that is no chip of its own: a bus, a
 // slot, a pad.

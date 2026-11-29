@@ -29,6 +29,7 @@ const ReleaseUSBInterface = @import("claim/releaseusbinterface.zig").ReleaseUSBI
 const AddUSBNotify = @import("notify/addusbnotify.zig").AddUSBNotify;
 const RemUSBNotify = @import("notify/remusbnotify.zig").RemUSBNotify;
 const OpenUSBStreamPipe = @import("pipe/openusbstreampipe.zig").OpenUSBStreamPipe;
+const GetUSBSocket = @import("bus/getusbsocket.zig").GetUSBSocket;
 
 /// usb.library's interface, as the SDK generates it from
 /// sdk/fd/usb_lib.fd.
@@ -70,6 +71,7 @@ const contract_files = [_][]const u8{
     @embedFile("notify/addusbnotify.zig"),
     @embedFile("notify/remusbnotify.zig"),
     @embedFile("pipe/openusbstreampipe.zig"),
+    @embedFile("bus/getusbsocket.zig"),
 };
 
 fn lvoStartUSB(base: *UsbBase, bus: u32) callconv(.c) i32 {
@@ -123,6 +125,9 @@ fn lvoRemUSBNotify(base: *UsbBase, notify: ?*usb.USBNotify) callconv(.c) void {
 fn lvoOpenUSBStreamPipe(base: *UsbBase, device: *usb.USBDevice, endpoint_address: u32, stream: u32, reply_port: *exec.MsgPort) callconv(.c) ?*usb.USBPipe {
     return OpenUSBStreamPipe(base, device, endpoint_address, stream, reply_port);
 }
+fn lvoGetUSBSocket(base: *UsbBase, device: *usb.USBDevice, socket: *sdk.expansion.systemtags.UsbSocket) callconv(.c) bool {
+    return GetUSBSocket(base, device, socket);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -148,6 +153,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoAddUSBNotify),
     vec(lvoRemUSBNotify),
     vec(lvoOpenUSBStreamPipe),
+    vec(lvoGetUSBSocket),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

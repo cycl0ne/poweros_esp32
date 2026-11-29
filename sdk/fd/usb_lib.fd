@@ -4,6 +4,7 @@
 //! OpenLibrary("usb.library", 1); the structures are in sdk.usb.
 ##include libs/exec/exec as exec
 ##include libs/usb/usb as usb
+##include libs/expansion/systemtags as st
 ##basetype UsbBase
 ##name usb.library
 ##bias 4
@@ -55,4 +56,8 @@ void RemUSBNotify(?*usb.USBNotify notify)
 /// `endpoint_address`, replying to `reply_port`; null if the endpoint has
 /// no such stream.
 ?*usb.USBPipe OpenUSBStreamPipe(*usb.USBDevice device, u32 endpoint_address, u32 stream, *exec.MsgPort reply_port)
+/// The socket of the machine's that `device` is plugged into, as the
+/// board or the machine's firmware describes it, into `socket`; false
+/// where neither describes one.
+bool GetUSBSocket(*usb.USBDevice device, *st.UsbSocket socket)
 ##end

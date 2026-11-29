@@ -11,6 +11,7 @@ const ExecBase = sdk.interface.exec.ExecBase;
 const Machine = @import("machine/_machine.zig").Machine;
 const Node = @import("namespace/_namespace.zig").Node;
 const Bridge = @import("start/bridges.zig").Bridge;
+const Function = @import("start/sockets.zig").Function;
 
 /// What loading the tables found, table by table and summed: the names
 /// made; terms at a table's own level, outside any method, which run as
@@ -104,6 +105,9 @@ pub const AcpiBase = extern struct {
     /// The host bridges handed over as parts, the latest first: each
     /// one's tag list and routes (start/bridges.zig).
     bridges: ?*Bridge = null,
+    /// The USB controllers handed over as their PCI functions' parts, the
+    /// latest first: each one's tag list and sockets (start/sockets.zig).
+    functions: ?*Function = null,
 };
 
 /// The embedded controller: its device, held - null where the start

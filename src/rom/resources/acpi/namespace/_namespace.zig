@@ -481,6 +481,7 @@ pub fn discard(ab: *AcpiBase) void {
     @import("../events/_events.zig").forget(ab);
     @import("../ec/_ec.zig").forget(ab);
     @import("../start/bridges.zig").forget(ab);
+    @import("../start/sockets.zig").forget(ab);
     defer @import("../aml/load.zig").discardCopies(ab);
     var at: ?*Node = root;
     // Down to the first leaf, then each leaf freed and its parent's next

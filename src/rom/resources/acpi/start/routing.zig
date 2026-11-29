@@ -85,6 +85,9 @@ const Gather = struct {
     ab: *AcpiBase,
     watch: ?*const _start.Watch,
     counts: *_start.Counts,
+    /// The host bridge's segment, whose configuration space says where
+    /// the bridges below it are.
+    segment: u16,
     into: [*]st.PciRoute,
     count: u32 = 0,
     full: bool = false,
@@ -92,14 +95,14 @@ const Gather = struct {
     link_count: u32 = 0,
 };
 
-/// The routes of the host bridge `host`, at `path`, whose first bus is
-/// `first_bus`: its `_PRT`'s and those of the bridges below it. None
-/// where it has none, or without memory.
-pub fn routesOf(ab: *AcpiBase, watch: ?*const _start.Watch, host: *Node, path: [*:0]const u8, first_bus: u8, counts: *_start.Counts) Routes {
+/// The routes of the host bridge `host`, at `path`, of segment `segment`
+/// and whose first bus is `first_bus`: its `_PRT`'s and those of the
+/// bridges below it. None where it has none, or without memory.
+pub fn routesOf(ab: *AcpiBase, watch: ?*const _start.Watch, host: *Node, path: [*:0]const u8, segment: u16, first_bus: u8, counts: *_start.Counts) Routes {
     const bytes = MOST_ROUTES * @sizeOf(st.PciRoute);
     const block = machine.allocBytes(ab, bytes) orelse return .{};
     defer machine.freeBytes(ab, block, bytes);
-    var gather: Gather = .{ .ab = ab, .watch = watch, .counts = counts, .into = @ptrCast(@alignCast(block)) };
+    var gather: Gather = .{ .ab = ab, .watch = watch, .counts = counts, .segment = segment, .into = @ptrCast(@alignCast(block)) };
     table(&gather, host, first_bus);
     below(&gather, host, first_bus, 0);
     if (gather.full) {
@@ -124,37 +127,43 @@ fn below(gather: *Gather, scope: *Node, bus: u8, depth: u32) void {
         const device = address >> 16 & 0xFFFF;
         const function = address & 0xFFFF;
         if (device > 31 or function > 7) continue;
-        const secondary = secondaryOf(gather.ab, bus, @intCast(device), @intCast(function)) orelse continue;
+        const secondary = secondaryOf(gather.ab, .{ .segment = gather.segment, .bus = bus, .device = @intCast(device), .function = @intCast(function) }) orelse continue;
         table(gather, node, secondary);
         below(gather, node, secondary, depth + 1);
     }
 }
 
-/// The secondary bus of the function at `bus`, `device`, `function`;
-/// null where it is no bridge, or its secondary bus is not set beyond
-/// its own.
-fn secondaryOf(ab: *AcpiBase, bus: u8, device: u8, function: u8) ?u8 {
-    const id = configWord(ab, bus, device, function, CONFIG_ID) orelse return null;
-    const vendor = id & 0xFFFF;
-    if (vendor == 0xFFFF or vendor == 0) return null;
-    const header = configWord(ab, bus, device, function, CONFIG_HEADER) orelse return null;
+/// The secondary bus of the function `at`; null where it is no bridge,
+/// or its secondary bus is not set beyond its own.
+pub fn secondaryOf(ab: *AcpiBase, at: machine.Pci) ?u8 {
+    if (!there(ab, at)) return null;
+    const header = configWord(ab, at, CONFIG_HEADER) orelse return null;
     if (header >> 16 & 0x7F != HEADER_BRIDGE) return null;
-    const buses = configWord(ab, bus, device, function, CONFIG_BUSES) orelse return null;
+    const buses = configWord(ab, at, CONFIG_BUSES) orelse return null;
     const secondary: u8 = @truncate(buses >> 8);
-    if (secondary <= bus) return null;
+    if (secondary <= at.bus) return null;
     return secondary;
 }
 
-/// The word at `offset` of a function's configuration space; null where
-/// the machine cannot reach it.
-fn configWord(ab: *AcpiBase, bus: u8, device: u8, function: u8, offset: u64) ?u32 {
+/// Whether there is a function at `at`: one whose vendor reads as
+/// neither all ones nor 0.
+pub fn there(ab: *AcpiBase, at: machine.Pci) bool {
+    const id = configWord(ab, at, CONFIG_ID) orelse return false;
+    const vendor = id & 0xFFFF;
+    return vendor != 0xFFFF and vendor != 0;
+}
+
+/// The word at `offset` of the configuration space of the function `at`;
+/// null where the machine cannot reach it - a segment other than the
+/// one the board's PCI part names.
+pub fn configWord(ab: *AcpiBase, at: machine.Pci, offset: u64) ?u32 {
     var value: u64 = 0;
     const request: machine.Access = .{
         .space = hardware_acpi.SPACE_PCI_CONFIG,
         .address = offset,
         .width = 4,
         .write = false,
-        .pci = .{ .bus = bus, .device = device, .function = function },
+        .pci = at,
     };
     if (!ab.machine.access(ab, &request, &value)) return null;
     return @truncate(value);

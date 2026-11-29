@@ -18,6 +18,9 @@
 //!   ports - each where the processor reaches it, and where it is on the
 //!   bus where those differ, as a board writes them for its PCI part.
 //!
+//! The USB controllers below it whose sockets are described follow it
+//! as parts of their own (sockets.zig).
+//!
 //! Each bridge's tag list, the path its part is labelled with and its
 //! routes are a record of the resource's memory, kept for as long as the
 //! machine runs - a part's tags are read for as long as that -, on a
@@ -40,6 +43,7 @@ const resourcesOf = @import("../template/getacpiresources.zig").resourcesOf;
 const _start = @import("_start.zig");
 const grant = @import("grant.zig");
 const routing = @import("routing.zig");
+const sockets = @import("sockets.zig");
 
 /// A PCI Express host bridge, and a PCI one.
 const EXPRESS_ID = "PNP0A08";
@@ -108,7 +112,9 @@ fn handOne(ab: *AcpiBase, watch: ?*const _start.Watch, node: *Node, counts: *_st
     const first_bus = described.first_bus orelse integerOf(ab, watch, node, "_BBN", counts) orelse 0;
     const config: usize = if (segment == 0 and first_bus <= LAST_BUS) ab.pci_config else 0;
     const granted = grant.askBridge(ab, watch, node, path, counts);
-    var routes: routing.Routes = if (first_bus <= LAST_BUS) routing.routesOf(ab, watch, node, path, @intCast(first_bus), counts) else .{};
+    const on_segment: ?u16 = if (segment <= 0xFFFF) @intCast(segment) else null;
+    const walked = on_segment != null and first_bus <= LAST_BUS;
+    var routes: routing.Routes = if (walked) routing.routesOf(ab, watch, node, path, on_segment.?, @intCast(first_bus), counts) else .{};
 
     var tags: Tags = .{ .into = &bridge.tags };
     tags.put(st.PART_Kind, st.PARTKIND_PCI);
@@ -153,6 +159,7 @@ fn handOne(ab: *AcpiBase, watch: ?*const _start.Watch, node: *Node, counts: *_st
         described.pref.cpu, described.pref.size,
         described.io.cpu,   described.io.size,
     });
+    if (walked) sockets.hand(ab, watch, node, on_segment.?, @intCast(first_bus), counts);
 }
 
 /// A part's tag list as it is written.
