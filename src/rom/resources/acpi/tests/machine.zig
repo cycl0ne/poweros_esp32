@@ -10,7 +10,8 @@
 //! space is memory of its own, a byte for each address - each function's
 //! configuration space apart -, cleared until written; the accesses are
 //! counted, and one space can be made one the machine cannot reach. The
-//! idle states handed to a core are kept, by its controller.
+//! idle states and the speed's scales handed to a core are kept, by its
+//! controller.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -64,6 +65,9 @@ pub const TestMachine = struct {
     /// The idle states handed to the cores, in order.
     handed: [8]Handed = undefined,
     handed_count: u32 = 0,
+    /// The speed's scales handed to the cores, in order.
+    scaled: [8]Scaled = undefined,
+    scaled_count: u32 = 0,
 
     pub fn base(test_machine: *TestMachine) *AcpiBase {
         return &test_machine.acpi;
@@ -113,6 +117,7 @@ const table = Machine{
     .findTable = findTable,
     .access = access,
     .idleStates = idleStates,
+    .speedScale = speedScale,
 };
 
 /// The states a core was handed, by its controller.
@@ -129,6 +134,21 @@ fn idleStates(ab: *AcpiBase, controller: u32, states: []const platform.IdleState
     @memcpy(handed.states[0..states.len], states);
     test_machine.handed[test_machine.handed_count] = handed;
     test_machine.handed_count += 1;
+    return true;
+}
+
+/// The scale a core was handed, by its controller.
+pub const Scaled = struct {
+    controller: u32,
+    lowest_mhz: u32,
+    nominal_mhz: u32,
+};
+
+fn speedScale(ab: *AcpiBase, controller: u32, lowest_mhz: u32, nominal_mhz: u32) bool {
+    const test_machine = machineOf(ab);
+    if (test_machine.scaled_count == test_machine.scaled.len) return false;
+    test_machine.scaled[test_machine.scaled_count] = .{ .controller = controller, .lowest_mhz = lowest_mhz, .nominal_mhz = nominal_mhz };
+    test_machine.scaled_count += 1;
     return true;
 }
 

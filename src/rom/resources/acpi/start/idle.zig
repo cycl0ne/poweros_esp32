@@ -2,6 +2,8 @@
 //! The cores' idle states: the last step of the start, each processor's
 //! `_CST` read and handed to the core the processor is (`handOver`),
 //! which rests in those states from then on while it has nothing to run.
+//! The same walk hands each core the frequencies of its processor's
+//! `_CPC` (speed.zig).
 //!
 //! **The processors** are the namespace's Processor terms, each by the
 //! number it declares, and its devices of the identity ACPI0007, each by
@@ -28,7 +30,7 @@
 //! its core halts.
 //!
 //! What the step found is a line in the log, each state it read one at
-//! the debug level.
+//! the debug level; speed.zig's a line of its own.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -44,6 +46,7 @@ const Object = object.Object;
 const interpreter = @import("../interpreter/_interpreter.zig");
 const Item = interpreter.Item;
 const _start = @import("_start.zig");
+const speed = @import("speed.zig");
 
 /// A generic register's descriptor: its tag, its size with the tag and
 /// the length word, and where its space, its class (the bit offset) and
@@ -72,19 +75,22 @@ const Found = struct {
     handed: u32 = 0,
 };
 
-/// Each processor's `_CST` below `root` read and handed to its core (see
-/// the file's header), the evaluations that end with an error counted in
-/// `counts`.
+/// Each processor's `_CST` and `_CPC` below `root` read and handed to its
+/// core (see the file's header), the evaluations that end with an error
+/// counted in `counts`.
 pub fn handOver(ab: *AcpiBase, watch: ?*const _start.Watch, root: *Node, counts: *_start.Counts) void {
     const table = ab.machine.findTable(ab, "APIC", "", "");
     var found: Found = .{};
+    var speeds: speed.Found = .{};
     var at = namespace.next(root, root);
     while (at) |node| {
         switch (node.kind()) {
             .processor, .device => if (processorOf(ab, node)) |processor| {
                 found.processors += 1;
                 if (_start.statusOf(ab, node, watch, null) & acpi.ACPI_STA_PRESENT != 0) {
-                    handTo(ab, watch, node, processor, table, counts, &found);
+                    const controller = if (table) |bytes| hardware_acpi.madtController(@intFromPtr(bytes.ptr), processor.uid, processor.device) else null;
+                    handTo(ab, watch, node, processor, controller, counts, &found);
+                    speed.handTo(ab, watch, node, controller, counts, &speeds);
                 }
             },
             .method => {
@@ -98,10 +104,12 @@ pub fn handOver(ab: *AcpiBase, watch: ?*const _start.Watch, root: *Node, counts:
     machine.log(ab, exec.LOG_INFO, "idle states: %u processors, %u with a _CST, %u cores handed theirs\n", .{
         found.processors, found.described, found.handed,
     });
+    speed.report(ab, &speeds);
 }
 
-/// `processor`'s `_CST`, which `node` holds, read and handed to its core.
-fn handTo(ab: *AcpiBase, watch: ?*const _start.Watch, node: *Node, processor: Processor, table: ?[]const u8, counts: *_start.Counts, found: *Found) void {
+/// `processor`'s `_CST`, which `node` holds, read and handed to its core,
+/// the one whose controller is `controller`.
+fn handTo(ab: *AcpiBase, watch: ?*const _start.Watch, node: *Node, processor: Processor, controller: ?u32, counts: *_start.Counts, found: *Found) void {
     const method = _start.childOf(node, "_CST") orelse return;
     const answer = _start.evaluate(ab, watch, method, &.{}) catch {
         counts.failed += 1;
@@ -123,12 +131,11 @@ fn handTo(ab: *AcpiBase, watch: ?*const _start.Watch, node: *Node, processor: Pr
             path, state.depth, entryName(state.entry), state.address, state.latency_us, state.power_mw,
         });
     }
-    const bytes = table orelse return;
-    const controller = hardware_acpi.madtController(@intFromPtr(bytes.ptr), processor.uid, processor.device) orelse {
+    const core = controller orelse {
         machine.log(ab, exec.LOG_DEBUG, "%s: the interrupt table names no core for processor %u\n", .{ path, processor.uid });
         return;
     };
-    if (ab.machine.idleStates(ab, controller, states[0..count])) found.handed += 1;
+    if (ab.machine.idleStates(ab, core, states[0..count])) found.handed += 1;
 }
 
 fn entryName(entry: u32) [*:0]const u8 {

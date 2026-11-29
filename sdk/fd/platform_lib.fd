@@ -60,4 +60,27 @@ bool SetIdleStates(u32 core, [*]const platform.IdleState states, u32 count)
 /// how many the core has, which may be more than `count`. 0 for a core
 /// the system does not run on, or a chip that keeps no such states.
 u32 GetIdleStates(u32 core, [*]platform.IdleState states, u32 count)
+/// Core `core`'s scale, as the machine's firmware describes it: what its
+/// nominal level stands for and the least it runs at, in MHz. The chip
+/// takes the core's speed into the system's hands from then on - any
+/// speed from the lowest that saves energy in proportion to its highest,
+/// its own choice between them, balanced (PREFER_BALANCED). True where it
+/// does; false, and the core as it was, where the core has no such
+/// control, the frequencies do not fit its levels, or `core` is not one
+/// the system runs on.
+bool SetSpeedScale(u32 core, u32 lowest_mhz, u32 nominal_mhz)
+/// Core `core`'s speed into `speed` (sdk/resources/platform.zig), of
+/// which `size` bytes are there - pass @sizeOf(CoreSpeed) -, read on that
+/// core: how many bytes were written, 0 for a core the system does not
+/// run on or one that did not answer. `flags` says what is there.
+u32 GetCoreSpeed(u32 core, *platform.CoreSpeed speed, u32 size)
+/// Core `core` asked to run between `minimum` and `maximum` - levels of
+/// its own scale, held to its lowest and its highest - and to choose
+/// between them by `preference` (PREFER_*, 0 to 255). False, and nothing
+/// changed, where the system does not set the core's speed (SetSpeedScale).
+bool SetCoreSpeed(u32 core, u32 minimum, u32 maximum, u32 preference)
+/// The machine's energy counter into `energy`; false where it has none
+/// the chip knows. A program reads it twice: the difference of the counts,
+/// which wrap, over `per_joule` is the joules used between.
+bool ReadEnergy(*platform.Energy energy)
 ##end

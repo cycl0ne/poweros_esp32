@@ -34,11 +34,11 @@
 //! those the firmware's root lists, and the control structure (FACS),
 //! which it does not list, through the fixed description.
 //!
-//! **A core's idle states**, which the start reads from its processor's
-//! `_CST`, the resource's hands to platform.resource (SetIdleStates) for
-//! the core whose controller platform.resource names as the processor's
-//! (GetCoreInfo); the tool's says what each controller's core would be
-//! handed.
+//! **A core's idle states and its speed's scale**, which the start reads
+//! from its processor's `_CST` and `_CPC`, the resource's hands to
+//! platform.resource (SetIdleStates, SetSpeedScale) for the core whose
+//! controller platform.resource names as the processor's (GetCoreInfo);
+//! the tool's says what each controller's core would be handed.
 //!
 //! `Stack` is the interpreter's growable array, in the same memory: what
 //! an evaluation keeps of the methods it is in and the terms it is
@@ -91,6 +91,11 @@ pub const Machine = struct {
     /// whose own interrupt controller is `controller`: false where no core
     /// answers to it, or it keeps none of them.
     idleStates: *const fn (ab: *AcpiBase, controller: u32, states: []const platform.IdleState) bool,
+    /// The frequencies a processor's `_CPC` gives its core's levels -
+    /// the least it runs at, and what its nominal level stands for -
+    /// handed to the core whose controller is `controller`: false where
+    /// no core answers to it, or its speed is not taken over.
+    speedScale: *const fn (ab: *AcpiBase, controller: u32, lowest_mhz: u32, nominal_mhz: u32) bool,
 };
 
 /// One access to an address space, as a field's unit is read or written.
@@ -129,6 +134,7 @@ pub const rom = Machine{
     .findTable = romFindTable,
     .access = romAccess,
     .idleStates = romIdleStates,
+    .speedScale = romSpeedScale,
 };
 
 const on_x64 = sdk.hardware.chip == .x64uefi;
@@ -212,17 +218,30 @@ fn portAccess(port: u16, width: u8, write: bool, value: *u64) bool {
 /// The core whose controller is `controller`, by what platform.resource
 /// says of each core, handed `states` there.
 fn romIdleStates(ab: *AcpiBase, controller: u32, states: []const platform.IdleState) bool {
+    const answering = coreOf(ab, controller) orelse return false;
+    return answering.pb.SetIdleStates(answering.core, states.ptr, @intCast(states.len));
+}
+
+/// The core whose controller is `controller` handed its scale there.
+fn romSpeedScale(ab: *AcpiBase, controller: u32, lowest_mhz: u32, nominal_mhz: u32) bool {
+    const answering = coreOf(ab, controller) orelse return false;
+    return answering.pb.SetSpeedScale(answering.core, lowest_mhz, nominal_mhz);
+}
+
+/// The core whose controller is `controller`, by what platform.resource
+/// says of each core, with the resource; null where none answers to it.
+fn coreOf(ab: *AcpiBase, controller: u32) ?struct { pb: *PlatformBase, core: u32 } {
     const sys = ab.sys_base;
-    const found = sys.OpenResource(platform.PLATFORMNAME) orelse return false;
+    const found = sys.OpenResource(platform.PLATFORMNAME) orelse return null;
     const pb: *PlatformBase = @ptrCast(found);
     const cores = sys.CoreCount();
     var core: u32 = 0;
     while (core < cores) : (core += 1) {
         var info: platform.CoreInfo = .{};
         if (pb.GetCoreInfo(core, &info, @sizeOf(platform.CoreInfo)) == 0 or info.id != controller) continue;
-        return pb.SetIdleStates(core, states.ptr, @intCast(states.len));
+        return .{ .pb = pb, .core = core };
     }
-    return false;
+    return null;
 }
 
 fn romFindTable(ab: *AcpiBase, signature: *const [4]u8, oem_id: []const u8, oem_table_id: []const u8) ?[]const u8 {

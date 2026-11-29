@@ -188,6 +188,8 @@ fn onCrossCoreLine(_: u6) void {
     cross_core_count[core] +%= 1;
     // Another core changed an alarm: core 0's comparator set again.
     if (core == 0) @import("timer.zig").rethinkIfAsked();
+    // Another core asked for this one's speed registers.
+    @import("speed.zig").answerIfAsked();
     // Held by the other core: parked until it lets go.
     rendezvous.parkIfAsked();
     // Otherwise poked: the dispatcher looks again at the exit.

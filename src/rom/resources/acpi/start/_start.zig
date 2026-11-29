@@ -34,7 +34,9 @@
 //! - `\_SB._OSC`: the capabilities of the platform the system has
 //!   (`PLATFORM_SUPPORT`) asked for, and what the firmware granted said;
 //! - each processor's `_CST`, its idle states handed to its core
-//!   (idle.zig).
+//!   (idle.zig), and its `_CPC`, the frequencies of its core's levels
+//!   handed to the core, whose speed the system sets from then on
+//!   (speed.zig).
 //!
 //! An evaluation that ends with an error is said by the interpreter and
 //! counted, and the start goes on with the next. Each method is said in
@@ -92,9 +94,15 @@ const CONNECTED = [_]u8{
 const PLATFORM_UUID = [16]u8{ 0x6E, 0xB0, 0x11, 0x08, 0x27, 0x4A, 0xF9, 0x44, 0x8D, 0x60, 0x3C, 0xBB, 0xC2, 0x2E, 0x7B, 0x48 };
 
 /// The platform's capabilities the system has, the second word of
-/// `\_SB._OSC`'s buffer: none yet. A step that gives the system one
-/// adds its bit here.
-pub const PLATFORM_SUPPORT: u32 = 0;
+/// `\_SB._OSC`'s buffer. A step that gives the system one adds its bit
+/// here: the cores' speed by their `_CPC`, in its first and second
+/// version (speed.zig).
+pub const PLATFORM_SUPPORT: u32 = OSC_CPPC | OSC_CPPC2;
+
+/// The capabilities' bits: collaborative performance control, and its
+/// second version.
+const OSC_CPPC: u32 = 1 << 5;
+const OSC_CPPC2: u32 = 1 << 6;
 
 /// What the start did, for the line it ends with.
 pub const Counts = struct {

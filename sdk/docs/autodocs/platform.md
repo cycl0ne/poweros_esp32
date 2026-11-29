@@ -14,11 +14,15 @@ Generated from the source by `./zig build autodoc`.
 - [CpuFeature](#cpufeature) - Whether a task may use one of the instruction sets a core can bring beyond its chip's base.
 - [CpuName](#cpuname) - The core the system runs on, by its own name.
 - [GetCoreInfo](#getcoreinfo) - One core of the machine: its name, what it has, and its number.
+- [GetCoreSpeed](#getcorespeed) - A core's speed: its levels, what it is asked, and its counters, read on the core.
 - [GetIdleStates](#getidlestates) - A core's idle states, with how often and how long the core rested in each.
 - [GetPlatformInfo](#getplatforminfo) - Fill in `info` (sdk/resources/platform.zig), of which `size` bytes are there - pass @sizeOf(PlatformInfo).
 - [PlatformName](#platformname) - The chip's name, a C string ("ESP32-S3").
+- [ReadEnergy](#readenergy) - The machine's energy counter.
+- [SetCoreSpeed](#setcorespeed) - A core asked to run between two of its levels, choosing between them by a preference.
 - [SetIdleStates](#setidlestates) - A core's idle states handed to the chip: what its idle task chooses from when the core has nothing to run.
 - [SetMemoryType](#setmemorytype) - A range of memory made uncached, write-combining or cached to the cores.
+- [SetSpeedScale](#setspeedscale) - A core's scale handed to the chip, and its speed taken into the system's hands.
 - [TickRate](#tickrate) - The kernel tick in Hz.
 
 ## CpuClock
@@ -266,6 +270,88 @@ while (core < sys.CoreCount()) : (core += 1) {
 }
 ```
 
+## GetCoreSpeed
+
+A core's speed: its levels, what it is asked, and its counters, read on the core.
+
+**SYNOPSIS**
+
+```zig
+fn GetCoreSpeed(pb: *PlatformBase, core: u32, speed: *CoreSpeed,
+    size: u32) u32
+```
+
+**SINCE**
+
+1.7. LVO -48.
+
+**INPUTS**
+
+- `core` - 0 to one less than exec's CoreCount.
+- `speed` - where the answer goes.
+- `size` - how many bytes are there: @sizeOf(CoreSpeed).
+
+**RESULT**
+
+How many bytes were written: the lesser of `size` and the structure
+as the resource knows it. 0, and nothing written, for a core the
+system does not run on, one that did not answer, and a `size` of 0.
+
+**BEHAVIOR**
+
+`flags` says what is there. SPEEDF_COUNTERS: `actual` and `reference`,
+the cycles the core ran while it was not resting, at its own speed and
+at the reference rate, and `counter`, the machine's counter as they
+were read. SPEEDF_LEVELS: the core's levels and rank, and what it is
+asked - the least, the most, the desired level and the preference - as
+its registers hold it; the levels in MHz once it was handed its scale.
+SPEEDF_SET: the system sets the core's speed (SetSpeedScale), which
+SetCoreSpeed changes. A core that has none of it - on every chip but
+x86-64 - is answered with `flags` 0.
+
+**CONTEXT**
+
+- Waits: yes - for another task's call on a core's speed; then it
+  spins for the core's answer, 100 ms at the most.
+- Interrupts: no.
+- Locks: the resource's lock for the cores' speeds.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`speed` is the caller's.
+
+**NOTES**
+
+Two readings make the core's speed between them: the machine's
+counter's rate (CpuClock), which is the reference rate, times the
+difference of `actual` over that of `reference` is how fast it ran
+while it was awake, and the difference of `reference` over that of
+`counter` the share of the time it was. A program built
+against another SDK than the resource checks the count before trusting
+a field near the end.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`SetSpeedScale`, `SetCoreSpeed`, `ReadEnergy`, `GetPlatformInfo`
+
+**EXAMPLES**
+
+```zig
+var before: platform.CoreSpeed = .{};
+var after: platform.CoreSpeed = .{};
+_ = pr.GetCoreSpeed(0, &before, @sizeOf(platform.CoreSpeed));
+dl.Delay(50); // dos.library's: a second
+if (pr.GetCoreSpeed(0, &after, @sizeOf(platform.CoreSpeed)) == 0) return;
+if (after.flags & platform.SPEEDF_COUNTERS == 0) return;
+const hz: u64 = pr.CpuClock();
+const mhz = hz * (after.actual - before.actual) / @max(after.reference - before.reference, 1) / 1_000_000;
+```
+
 ## GetIdleStates
 
 A core's idle states, with how often and how long the core rested in each.
@@ -366,6 +452,143 @@ The chip's name, a C string ("ESP32-S3").
 **BEHAVIOR**
 
 Never null.
+
+## ReadEnergy
+
+The machine's energy counter.
+
+**SYNOPSIS**
+
+```zig
+fn ReadEnergy(pb: *PlatformBase, energy: *Energy) bool
+```
+
+**SINCE**
+
+1.7. LVO -56.
+
+**INPUTS**
+
+- `energy` - where the counter goes.
+
+**RESULT**
+
+True where the machine has an energy counter the chip knows; false,
+and nothing written, where it has none - and on every chip but x86-64
+with AMD's or Hygon's cores.
+
+**BEHAVIOR**
+
+`count` is the energy the processor's package has used, in units of
+which `per_joule` make a joule, since a moment the machine chose. It
+wraps at 2^32 units, which on AMD's chips is 65536 joules - some 18
+minutes at 60 W.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`energy` is the caller's.
+
+**NOTES**
+
+Two readings make the joules used between them, the difference of the
+counts taken with wrapping over `per_joule`, and over the time between
+the package's power.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`GetCoreSpeed`, `GetIdleStates`
+
+**EXAMPLES**
+
+```zig
+var before: platform.Energy = .{};
+var after: platform.Energy = .{};
+if (!pr.ReadEnergy(&before)) return;
+dl.Delay(50); // dos.library's: a second
+_ = pr.ReadEnergy(&after);
+const millijoules = @as(u64, after.count -% before.count) * 1000 / after.per_joule;
+```
+
+## SetCoreSpeed
+
+A core asked to run between two of its levels, choosing between them by a preference.
+
+**SYNOPSIS**
+
+```zig
+fn SetCoreSpeed(pb: *PlatformBase, core: u32, minimum: u32,
+    maximum: u32, preference: u32) bool
+```
+
+**SINCE**
+
+1.7. LVO -52.
+
+**INPUTS**
+
+- `core` - 0 to one less than exec's CoreCount.
+- `minimum`, `maximum` - levels of the core's own scale
+  (GetCoreSpeed), held to its lowest and its highest, and the least to
+  no more than the most.
+- `preference` - 0 to 255: PREFER_PERFORMANCE its fastest,
+  PREFER_BALANCED, PREFER_QUIET its most sparing; more than 255 is
+  taken as 255.
+
+**RESULT**
+
+True where the core was asked; false, and nothing changed, where the
+system does not set its speed - it was not handed its scale, or has no
+such control - or it did not answer.
+
+**BEHAVIOR**
+
+The core chooses its speed between the two itself, by its load and the
+preference: the nearer 0, the sooner and the higher it runs fast; the
+nearer 255, the more it keeps to low speeds. It is asked for no level
+of its own to keep.
+
+**CONTEXT**
+
+- Waits: yes - for another task's call on a core's speed; then it
+  spins for the core's answer, 100 ms at the most.
+- Interrupts: no.
+- Locks: the resource's lock for the cores' speeds.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+`C:CpuClock PREFER` asks every core the same.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`GetCoreSpeed`, `SetSpeedScale`
+
+**EXAMPLES**
+
+```zig
+var speed: platform.CoreSpeed = .{};
+if (pr.GetCoreSpeed(core, &speed, @sizeOf(platform.CoreSpeed)) == 0) return;
+_ = pr.SetCoreSpeed(core, speed.minimum, speed.maximum, platform.PREFER_QUIET);
+```
 
 ## SetIdleStates
 
@@ -527,6 +750,95 @@ with: the screen takes one.
 if (!pb.SetMemoryType(piece, 2 * 1024 * 1024, platform.MEMTYPE_GATHERED)) {
     // stays uncached
 }
+```
+
+## SetSpeedScale
+
+A core's scale handed to the chip, and its speed taken into the system's hands.
+
+**SYNOPSIS**
+
+```zig
+fn SetSpeedScale(pb: *PlatformBase, core: u32, lowest_mhz: u32,
+    nominal_mhz: u32) bool
+```
+
+**SINCE**
+
+1.7. LVO -44.
+
+**INPUTS**
+
+- `core` - 0 to one less than exec's CoreCount.
+- `lowest_mhz` - the least the core runs at, as the machine's firmware
+  says.
+- `nominal_mhz` - what the core's nominal level stands for, as the
+  firmware says.
+
+**RESULT**
+
+True where the system sets the core's speed from now on; false, and
+the core as it was, where the core has no control of its speed the
+chip knows, the two frequencies do not fit its levels, the core did not
+answer, or `core` is not one the system runs on - and on every chip
+but x86-64.
+
+**BEHAVIOR**
+
+The core's levels are its own, 0 to 255 (GetCoreSpeed): a level stands
+for `nominal_mhz` times the level over the nominal level, rounded up.
+A scale is refused whose highest level would stand for less than
+`lowest_mhz`, or whose lowest level that saves energy in proportion
+would stand for less than `lowest_mhz` or more than `nominal_mhz`.
+
+Handed its scale, the core has its control switched on - which only
+the machine's reset switches off again - and is asked to run anywhere
+from the least its firmware asked for, or where it asked for none the
+lowest level that saves energy in proportion, to its highest, choosing
+for itself between them, balanced between speed and energy
+(PREFER_BALANCED). Handed it again, it is asked the same again.
+
+On x86-64 this is AMD's collaborative performance control in the
+core's model registers, where CPUID says the core has it. The
+registers are the core's own, so the core is asked by its cross-core
+interrupt.
+
+**CONTEXT**
+
+- Waits: yes - for another task's call on a core's speed; then it
+  spins for the core's answer, 100 ms at the most.
+- Interrupts: no.
+- Locks: the resource's lock for the cores' speeds.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+acpi.resource hands each core the frequencies of its processor's
+`_CPC` once the machine is started (StartAcpi). Where the cores' highest
+levels differ from core to core, the chip ranks its cores by them and
+the highest level of every core is the chip's own (GetCoreSpeed's
+`highest`; the rank is `rank`).
+
+**BUGS**
+
+On a chip of two kinds of cores each core's highest level is its own,
+also on the faster kind.
+
+**SEE ALSO**
+
+`GetCoreSpeed`, `SetCoreSpeed`, `SetIdleStates`, acpi.resource's
+`StartAcpi`
+
+**EXAMPLES**
+
+```zig
+// Core 0, as its firmware describes it: 400 MHz at the least, its
+// nominal level 3801.
+if (!pr.SetSpeedScale(0, 400, 3801)) return;
 ```
 
 ## TickRate

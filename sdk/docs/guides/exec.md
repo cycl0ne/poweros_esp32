@@ -132,6 +132,28 @@ for (states[0..@min(has, states.len)]) |state| {
 }
 ```
 
+How fast a core runs is platform.resource's as well. A core's speed is
+a level of its own scale, 0 to 255: its highest, its nominal, the
+lowest that still saves energy in proportion, and its lowest. On
+x86-64, where a core has AMD's performance control in its registers,
+the start hands each core the frequencies its processor's `_CPC` gives
+those levels (SetSpeedScale), and from then on the system sets the
+core's speed: the core runs anywhere from the lowest level that saves
+energy in proportion to its highest, choosing between them by its load,
+balanced between speed and energy. GetCoreSpeed says a core's scale,
+what it is asked and its counters - two readings make how fast it ran
+while it was awake and the share of the time it was -, SetCoreSpeed
+asks it for another range or preference, and ReadEnergy is the
+package's energy counter. `C:CpuClock` shows all of it, and
+`C:CpuClock PREFER=QUIET` asks every core to be the most sparing:
+
+```zig
+var speed: platform.CoreSpeed = .{};
+if (pr.GetCoreSpeed(0, &speed, @sizeOf(platform.CoreSpeed)) != 0 and speed.flags & platform.SPEEDF_SET != 0) {
+    _ = pr.SetCoreSpeed(0, speed.minimum, speed.maximum, platform.PREFER_QUIET);
+}
+```
+
 ## Memory
 
 An ESP32 has two kinds of memory, and exec keeps each as a region with

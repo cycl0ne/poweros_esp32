@@ -34,10 +34,11 @@
 //! PCI's configuration space connected, each device's, processor's and
 //! thermal zone's `_STA` and `_INI` in the namespace's order (a child's
 //! only where its parent is present or functioning), `\_SB._OSC` asking
-//! for the capabilities the system has, each processor's `_CST`, with
-//! the idle states its core would be handed (`idle`, the controller and
-//! each state) - and then evaluates every `_CRS`, `_PRT` and `_CPC`, each
-//! thermal zone's `_TMP`, `\_S5` and `\_PTS(5)`. Each evaluation is a
+//! for the capabilities the system has, each processor's `_CST` and
+//! `_CPC`, with the idle states and the scale its core would be handed
+//! (`idle`, the controller and each state; `speed`, the controller and
+//! the two frequencies) - and then evaluates every `_CRS` and `_PRT`,
+//! each thermal zone's `_TMP`, `\_S5` and `\_PTS(5)`. Each evaluation is a
 //! line with its path (each space
 //! connected one with its number); the resource's lines follow, then
 //! what it answered, each
@@ -146,7 +147,16 @@ const machine = acpi.machine.Machine{
     .findTable = findTable,
     .access = access,
     .idleStates = idleStates,
+    .speedScale = speedScale,
 };
+
+/// The scale a core would be handed, said: the controller and the two
+/// frequencies.
+fn speedScale(ab: *AcpiBase, controller: u32, lowest_mhz: u32, nominal_mhz: u32) bool {
+    const tool = toolOf(ab);
+    print(tool, "speed: the core of controller {d}: {d} MHz at the least, {d} at the nominal level\n", .{ controller, lowest_mhz, nominal_mhz }) catch return false;
+    return true;
+}
 
 /// The states a core would be handed, said: the controller, then each.
 fn idleStates(ab: *AcpiBase, controller: u32, states: []const platform.IdleState) bool {
@@ -518,7 +528,6 @@ fn runStart(tool: *Tool) !void {
     try put(tool, "--- what the steps after it ask\n");
     try evaluateEach(tool, "_CRS", &.{ .device, .processor, .thermal_zone, .power_resource });
     try evaluateEach(tool, "_PRT", &.{.device});
-    try evaluateEach(tool, "_CPC", &.{ .device, .processor });
     try evaluateEach(tool, "_TMP", &.{.thermal_zone});
     if (childOf(root, "_S5_")) |node| _ = try evaluate(tool, node, &.{});
     if (childOf(root, "_PTS")) |method| _ = try evaluate(tool, method, &.{.{ .integer = 5 }});

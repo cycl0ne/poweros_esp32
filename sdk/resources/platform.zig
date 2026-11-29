@@ -199,5 +199,66 @@ pub const IDLE_PORT: u32 = 2;
 /// The most idle states a core keeps.
 pub const IDLE_STATES_MAX = 4;
 
+/// What a core can run at, what it is asked to run at and how fast it
+/// ran (GetCoreSpeed). The levels are the core's own scale, 0 to 255: a
+/// level stands for `nominal_mhz` times the level over `nominal`.
+pub const CoreSpeed = extern struct {
+    /// The cycles the core ran while it was not resting, at its own speed
+    /// and at the reference rate, and the machine's counter as they were
+    /// read: two readings make the speed it ran at - the counter's rate
+    /// times the first's difference over the second's - and the share of
+    /// the time it was awake, the second's over the counter's. First,
+    /// where its 64-bit fields are on 8-byte places on every chip.
+    actual: u64 align(4) = 0,
+    reference: u64 align(4) = 0,
+    counter: u64 align(4) = 0,
+    /// SPEEDF_*: what of the rest is there.
+    flags: u32 = 0,
+    /// Its highest level, the speed it reaches; its nominal, which it
+    /// keeps under any load while it is cool enough; the lowest below
+    /// which running slower no longer saves energy in proportion; and its
+    /// lowest.
+    highest: u32 = 0,
+    nominal: u32 = 0,
+    lowest_nonlinear: u32 = 0,
+    lowest: u32 = 0,
+    /// Its rank among the machine's cores where they rank themselves -
+    /// the higher, the faster it runs alone -, `highest` where they do
+    /// not.
+    rank: u32 = 0,
+    /// The four levels in MHz, 0 until the machine's firmware has said
+    /// what they stand for (SetSpeedScale).
+    highest_mhz: u32 = 0,
+    nominal_mhz: u32 = 0,
+    lowest_nonlinear_mhz: u32 = 0,
+    lowest_mhz: u32 = 0,
+    /// What the core is asked: the least and the most it may run at, the
+    /// level it is to keep - 0 where it chooses between the two itself -
+    /// and how it chooses (PREFER_*).
+    minimum: u32 = 0,
+    maximum: u32 = 0,
+    desired: u32 = 0,
+    preference: u32 = 0,
+};
+
+/// What a CoreSpeed holds: the counters; the levels and the request; and
+/// that the system sets the core's speed, which SetCoreSpeed then changes.
+pub const SPEEDF_COUNTERS: u32 = 1 << 0;
+pub const SPEEDF_LEVELS: u32 = 1 << 1;
+pub const SPEEDF_SET: u32 = 1 << 2;
+
+/// Points on the scale of a core's preference between speed and energy,
+/// 0 to 255: its fastest, balanced, and its most sparing.
+pub const PREFER_PERFORMANCE: u32 = 0x00;
+pub const PREFER_BALANCED: u32 = 0x80;
+pub const PREFER_QUIET: u32 = 0xFF;
+
+/// The machine's energy counter (ReadEnergy): a count that wraps, and how
+/// many of it make a joule.
+pub const Energy = extern struct {
+    count: u32 = 0,
+    per_joule: u32 = 0,
+};
+
 /// The resource's base, with its functions.
 pub const PlatformBase = @import("../interface/platform.zig").PlatformBase;

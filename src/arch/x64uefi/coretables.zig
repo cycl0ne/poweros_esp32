@@ -31,6 +31,7 @@ const timer = @import("timer.zig");
 const apic = @import("apic.zig");
 const rendezvous = @import("rendezvous.zig");
 const rest = @import("rest.zig");
+const speed = @import("speed.zig");
 
 /// A block being handed out piece by piece. The same layout is run twice:
 /// once to count the bytes, with nowhere to put them, and once over the
@@ -64,6 +65,7 @@ fn lay(bump: *Bump, count: u32) void {
     apic.layTables(bump, count);
     rendezvous.layTables(bump, count);
     rest.layTables(bump, count);
+    speed.layTables(bump, count);
 }
 
 /// Tables for `count` cores. False where RAM has no room for them, which

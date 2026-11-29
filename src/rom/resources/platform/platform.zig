@@ -25,7 +25,12 @@
 //! of its own; and SetIdleStates, the states a core rests in while it has
 //! nothing to run, which acpi.resource hands over from the firmware's
 //! tables and the chip's idle task chooses from (GetIdleStates says how
-//! each was used).
+//! each was used); and SetSpeedScale, which takes a core's speed into the
+//! system's hands with the frequencies the firmware gives its levels,
+//! after which SetCoreSpeed asks it for others and GetCoreSpeed says what
+//! it has, is asked and ran at. ReadEnergy is the package's energy
+//! counter. A core's speed registers are its own, so those calls ask the
+//! core, one task at a time (`speed_lock`).
 //!
 //! GetPlatformInfo takes the size of the caller's structure and answers
 //! with how many bytes it wrote. A program on the flash disk outlives the
@@ -52,7 +57,7 @@ const identify = @import("identify.zig");
 
 pub const RESOURCE_NAME = types.PLATFORMNAME;
 const RESOURCE_VERSION = 1;
-const RESOURCE_REVISION = 6;
+const RESOURCE_REVISION = 7;
 const BUILD_DATE = "29.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
@@ -102,6 +107,9 @@ const PlatformBase = extern struct {
     /// The features every core has, bit CPUF_x for each, and above them
     /// how many cores that was folded over: `everyCore`.
     folded: u32,
+    /// Held around a call that asks a core for its speed registers: one
+    /// question out at a time.
+    speed_lock: exec.SignalSemaphore,
 };
 
 fn platformBase(lib: *exec.Library) *PlatformBase {
@@ -230,6 +238,7 @@ const x64 = struct {
     const rendezvous = @import("../../../arch/x64uefi/rendezvous.zig");
     const core = @import("../../../arch/x64uefi/cpu.zig");
     const rest = @import("../../../arch/x64uefi/rest.zig");
+    const speed = @import("../../../arch/x64uefi/speed.zig");
 };
 
 /// A range of memory made uncached, write-combining or cached to the
@@ -678,6 +687,316 @@ fn lvoGetIdleStates(pb: *PlatformBase, core: u32, states: [*]types.IdleState, co
     return GetIdleStates(pb, core, states, count);
 }
 
+/// A core's scale handed to the chip, and its speed taken into the
+/// system's hands.
+///
+/// SYNOPSIS:
+/// ```zig
+/// fn SetSpeedScale(pb: *PlatformBase, core: u32, lowest_mhz: u32,
+///     nominal_mhz: u32) bool
+/// ```
+///
+/// SINCE: 1.7. LVO -44.
+///
+/// INPUTS:
+/// - `core` - 0 to one less than exec's CoreCount.
+/// - `lowest_mhz` - the least the core runs at, as the machine's firmware
+///   says.
+/// - `nominal_mhz` - what the core's nominal level stands for, as the
+///   firmware says.
+///
+/// RESULT:
+/// True where the system sets the core's speed from now on; false, and
+/// the core as it was, where the core has no control of its speed the
+/// chip knows, the two frequencies do not fit its levels, the core did not
+/// answer, or `core` is not one the system runs on - and on every chip
+/// but x86-64.
+///
+/// BEHAVIOR:
+/// The core's levels are its own, 0 to 255 (GetCoreSpeed): a level stands
+/// for `nominal_mhz` times the level over the nominal level, rounded up.
+/// A scale is refused whose highest level would stand for less than
+/// `lowest_mhz`, or whose lowest level that saves energy in proportion
+/// would stand for less than `lowest_mhz` or more than `nominal_mhz`.
+///
+/// Handed its scale, the core has its control switched on - which only
+/// the machine's reset switches off again - and is asked to run anywhere
+/// from the least its firmware asked for, or where it asked for none the
+/// lowest level that saves energy in proportion, to its highest, choosing
+/// for itself between them, balanced between speed and energy
+/// (PREFER_BALANCED). Handed it again, it is asked the same again.
+///
+/// On x86-64 this is AMD's collaborative performance control in the
+/// core's model registers, where CPUID says the core has it. The
+/// registers are the core's own, so the core is asked by its cross-core
+/// interrupt.
+///
+/// CONTEXT:
+/// - Waits: yes - for another task's call on a core's speed; then it
+///   spins for the core's answer, 100 ms at the most.
+/// - Interrupts: no.
+/// - Locks: the resource's lock for the cores' speeds.
+/// - Process: a Task will do.
+///
+/// OWNERSHIP:
+/// Nothing is allocated.
+///
+/// NOTES:
+/// acpi.resource hands each core the frequencies of its processor's
+/// `_CPC` once the machine is started (StartAcpi). Where the cores' highest
+/// levels differ from core to core, the chip ranks its cores by them and
+/// the highest level of every core is the chip's own (GetCoreSpeed's
+/// `highest`; the rank is `rank`).
+///
+/// BUGS:
+/// On a chip of two kinds of cores each core's highest level is its own,
+/// also on the faster kind.
+///
+/// SEE ALSO:
+/// `GetCoreSpeed`, `SetCoreSpeed`, `SetIdleStates`, acpi.resource's
+/// `StartAcpi`
+///
+/// EXAMPLES:
+/// ```zig
+/// // Core 0, as its firmware describes it: 400 MHz at the least, its
+/// // nominal level 3801.
+/// if (!pr.SetSpeedScale(0, 400, 3801)) return;
+/// ```
+pub fn SetSpeedScale(pb: *PlatformBase, core: u32, lowest_mhz: u32, nominal_mhz: u32) bool {
+    if (comptime sdk.hardware.chip != .x64uefi) return false;
+    const sys = pb.sys_base;
+    const running = sys.CoreCount();
+    if (core >= running) return false;
+    sys.ObtainSemaphore(&pb.speed_lock);
+    defer sys.ReleaseSemaphore(&pb.speed_lock);
+    return x64.speed.scale(core, running, lowest_mhz, nominal_mhz);
+}
+
+fn lvoSetSpeedScale(pb: *PlatformBase, core: u32, lowest_mhz: u32, nominal_mhz: u32) callconv(.c) bool {
+    return SetSpeedScale(pb, core, lowest_mhz, nominal_mhz);
+}
+
+/// A core's speed: its levels, what it is asked, and its counters, read
+/// on the core.
+///
+/// SYNOPSIS:
+/// ```zig
+/// fn GetCoreSpeed(pb: *PlatformBase, core: u32, speed: *CoreSpeed,
+///     size: u32) u32
+/// ```
+///
+/// SINCE: 1.7. LVO -48.
+///
+/// INPUTS:
+/// - `core` - 0 to one less than exec's CoreCount.
+/// - `speed` - where the answer goes.
+/// - `size` - how many bytes are there: @sizeOf(CoreSpeed).
+///
+/// RESULT:
+/// How many bytes were written: the lesser of `size` and the structure
+/// as the resource knows it. 0, and nothing written, for a core the
+/// system does not run on, one that did not answer, and a `size` of 0.
+///
+/// BEHAVIOR:
+/// `flags` says what is there. SPEEDF_COUNTERS: `actual` and `reference`,
+/// the cycles the core ran while it was not resting, at its own speed and
+/// at the reference rate, and `counter`, the machine's counter as they
+/// were read. SPEEDF_LEVELS: the core's levels and rank, and what it is
+/// asked - the least, the most, the desired level and the preference - as
+/// its registers hold it; the levels in MHz once it was handed its scale.
+/// SPEEDF_SET: the system sets the core's speed (SetSpeedScale), which
+/// SetCoreSpeed changes. A core that has none of it - on every chip but
+/// x86-64 - is answered with `flags` 0.
+///
+/// CONTEXT:
+/// - Waits: yes - for another task's call on a core's speed; then it
+///   spins for the core's answer, 100 ms at the most.
+/// - Interrupts: no.
+/// - Locks: the resource's lock for the cores' speeds.
+/// - Process: a Task will do.
+///
+/// OWNERSHIP:
+/// `speed` is the caller's.
+///
+/// NOTES:
+/// Two readings make the core's speed between them: the machine's
+/// counter's rate (CpuClock), which is the reference rate, times the
+/// difference of `actual` over that of `reference` is how fast it ran
+/// while it was awake, and the difference of `reference` over that of
+/// `counter` the share of the time it was. A program built
+/// against another SDK than the resource checks the count before trusting
+/// a field near the end.
+///
+/// BUGS:
+/// None known.
+///
+/// SEE ALSO:
+/// `SetSpeedScale`, `SetCoreSpeed`, `ReadEnergy`, `GetPlatformInfo`
+///
+/// EXAMPLES:
+/// ```zig
+/// var before: platform.CoreSpeed = .{};
+/// var after: platform.CoreSpeed = .{};
+/// _ = pr.GetCoreSpeed(0, &before, @sizeOf(platform.CoreSpeed));
+/// dl.Delay(50); // dos.library's: a second
+/// if (pr.GetCoreSpeed(0, &after, @sizeOf(platform.CoreSpeed)) == 0) return;
+/// if (after.flags & platform.SPEEDF_COUNTERS == 0) return;
+/// const hz: u64 = pr.CpuClock();
+/// const mhz = hz * (after.actual - before.actual) / @max(after.reference - before.reference, 1) / 1_000_000;
+/// ```
+pub fn GetCoreSpeed(pb: *PlatformBase, core: u32, speed: *types.CoreSpeed, size: u32) u32 {
+    if (size == 0) return 0;
+    const sys = pb.sys_base;
+    const running = sys.CoreCount();
+    if (core >= running) return 0;
+    var whole: types.CoreSpeed = .{};
+    if (comptime sdk.hardware.chip == .x64uefi) {
+        sys.ObtainSemaphore(&pb.speed_lock);
+        defer sys.ReleaseSemaphore(&pb.speed_lock);
+        if (!x64.speed.get(core, running, &whole)) return 0;
+    }
+    const fits = @min(size, @sizeOf(types.CoreSpeed));
+    const from: [*]const u8 = @ptrCast(&whole);
+    const into: [*]u8 = @ptrCast(speed);
+    @memcpy(into[0..fits], from[0..fits]);
+    return fits;
+}
+
+fn lvoGetCoreSpeed(pb: *PlatformBase, core: u32, speed: *types.CoreSpeed, size: u32) callconv(.c) u32 {
+    return GetCoreSpeed(pb, core, speed, size);
+}
+
+/// A core asked to run between two of its levels, choosing between them
+/// by a preference.
+///
+/// SYNOPSIS:
+/// ```zig
+/// fn SetCoreSpeed(pb: *PlatformBase, core: u32, minimum: u32,
+///     maximum: u32, preference: u32) bool
+/// ```
+///
+/// SINCE: 1.7. LVO -52.
+///
+/// INPUTS:
+/// - `core` - 0 to one less than exec's CoreCount.
+/// - `minimum`, `maximum` - levels of the core's own scale
+///   (GetCoreSpeed), held to its lowest and its highest, and the least to
+///   no more than the most.
+/// - `preference` - 0 to 255: PREFER_PERFORMANCE its fastest,
+///   PREFER_BALANCED, PREFER_QUIET its most sparing; more than 255 is
+///   taken as 255.
+///
+/// RESULT:
+/// True where the core was asked; false, and nothing changed, where the
+/// system does not set its speed - it was not handed its scale, or has no
+/// such control - or it did not answer.
+///
+/// BEHAVIOR:
+/// The core chooses its speed between the two itself, by its load and the
+/// preference: the nearer 0, the sooner and the higher it runs fast; the
+/// nearer 255, the more it keeps to low speeds. It is asked for no level
+/// of its own to keep.
+///
+/// CONTEXT:
+/// - Waits: yes - for another task's call on a core's speed; then it
+///   spins for the core's answer, 100 ms at the most.
+/// - Interrupts: no.
+/// - Locks: the resource's lock for the cores' speeds.
+/// - Process: a Task will do.
+///
+/// OWNERSHIP:
+/// Nothing is allocated.
+///
+/// NOTES:
+/// `C:CpuClock PREFER` asks every core the same.
+///
+/// BUGS:
+/// None known.
+///
+/// SEE ALSO:
+/// `GetCoreSpeed`, `SetSpeedScale`
+///
+/// EXAMPLES:
+/// ```zig
+/// var speed: platform.CoreSpeed = .{};
+/// if (pr.GetCoreSpeed(core, &speed, @sizeOf(platform.CoreSpeed)) == 0) return;
+/// _ = pr.SetCoreSpeed(core, speed.minimum, speed.maximum, platform.PREFER_QUIET);
+/// ```
+pub fn SetCoreSpeed(pb: *PlatformBase, core: u32, minimum: u32, maximum: u32, preference: u32) bool {
+    if (comptime sdk.hardware.chip != .x64uefi) return false;
+    const sys = pb.sys_base;
+    const running = sys.CoreCount();
+    if (core >= running) return false;
+    sys.ObtainSemaphore(&pb.speed_lock);
+    defer sys.ReleaseSemaphore(&pb.speed_lock);
+    return x64.speed.request(core, running, minimum, maximum, preference);
+}
+
+fn lvoSetCoreSpeed(pb: *PlatformBase, core: u32, minimum: u32, maximum: u32, preference: u32) callconv(.c) bool {
+    return SetCoreSpeed(pb, core, minimum, maximum, preference);
+}
+
+/// The machine's energy counter.
+///
+/// SYNOPSIS:
+/// ```zig
+/// fn ReadEnergy(pb: *PlatformBase, energy: *Energy) bool
+/// ```
+///
+/// SINCE: 1.7. LVO -56.
+///
+/// INPUTS:
+/// - `energy` - where the counter goes.
+///
+/// RESULT:
+/// True where the machine has an energy counter the chip knows; false,
+/// and nothing written, where it has none - and on every chip but x86-64
+/// with AMD's or Hygon's cores.
+///
+/// BEHAVIOR:
+/// `count` is the energy the processor's package has used, in units of
+/// which `per_joule` make a joule, since a moment the machine chose. It
+/// wraps at 2^32 units, which on AMD's chips is 65536 joules - some 18
+/// minutes at 60 W.
+///
+/// CONTEXT:
+/// - Waits: no.
+/// - Interrupts: yes.
+/// - Locks: none.
+/// - Process: a Task will do.
+///
+/// OWNERSHIP:
+/// `energy` is the caller's.
+///
+/// NOTES:
+/// Two readings make the joules used between them, the difference of the
+/// counts taken with wrapping over `per_joule`, and over the time between
+/// the package's power.
+///
+/// BUGS:
+/// None known.
+///
+/// SEE ALSO:
+/// `GetCoreSpeed`, `GetIdleStates`
+///
+/// EXAMPLES:
+/// ```zig
+/// var before: platform.Energy = .{};
+/// var after: platform.Energy = .{};
+/// if (!pr.ReadEnergy(&before)) return;
+/// dl.Delay(50); // dos.library's: a second
+/// _ = pr.ReadEnergy(&after);
+/// const millijoules = @as(u64, after.count -% before.count) * 1000 / after.per_joule;
+/// ```
+pub fn ReadEnergy(_: *PlatformBase, energy: *types.Energy) bool {
+    if (comptime sdk.hardware.chip != .x64uefi) return false;
+    return x64.speed.energy(energy);
+}
+
+fn lvoReadEnergy(pb: *PlatformBase, energy: *types.Energy) callconv(.c) bool {
+    return ReadEnergy(pb, energy);
+}
+
 /// exec has copied the tag's name, version and ID string into the base.
 fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(.c) ?*exec.Library {
     _ = seg_list;
@@ -686,6 +1005,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     pb.sys_base = sys_base;
     coreName(0, &pb.cpu_name);
     pb.folded = 0;
+    sys_base.InitSemaphore(&pb.speed_lock);
     return lib;
 }
 
@@ -700,6 +1020,10 @@ const vectors = [_]*const anyopaque{
     vec(lvoGetCoreInfo),
     vec(lvoSetIdleStates),
     vec(lvoGetIdleStates),
+    vec(lvoSetSpeedScale),
+    vec(lvoGetCoreSpeed),
+    vec(lvoSetCoreSpeed),
+    vec(lvoReadEnergy),
 };
 
 const init_table = exec.InitTable{

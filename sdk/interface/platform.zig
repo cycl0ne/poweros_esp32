@@ -26,6 +26,10 @@ pub const LVO = struct {
     pub const GetCoreInfo = libraries.lvo(7);
     pub const SetIdleStates = libraries.lvo(8);
     pub const GetIdleStates = libraries.lvo(9);
+    pub const SetSpeedScale = libraries.lvo(10);
+    pub const GetCoreSpeed = libraries.lvo(11);
+    pub const SetCoreSpeed = libraries.lvo(12);
+    pub const ReadEnergy = libraries.lvo(13);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -41,6 +45,10 @@ pub const Fn = struct {
     pub const GetCoreInfo = *const fn (*PlatformBase, u32, *platform.CoreInfo, u32) callconv(.c) u32;
     pub const SetIdleStates = *const fn (*PlatformBase, u32, [*]const platform.IdleState, u32) callconv(.c) bool;
     pub const GetIdleStates = *const fn (*PlatformBase, u32, [*]platform.IdleState, u32) callconv(.c) u32;
+    pub const SetSpeedScale = *const fn (*PlatformBase, u32, u32, u32) callconv(.c) bool;
+    pub const GetCoreSpeed = *const fn (*PlatformBase, u32, *platform.CoreSpeed, u32) callconv(.c) u32;
+    pub const SetCoreSpeed = *const fn (*PlatformBase, u32, u32, u32, u32) callconv(.c) bool;
+    pub const ReadEnergy = *const fn (*PlatformBase, *platform.Energy) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -130,5 +138,40 @@ pub const PlatformBase = opaque {
     /// the system does not run on, or a chip that keeps no such states.
     pub fn GetIdleStates(self: *PlatformBase, core: u32, states: [*]platform.IdleState, count: u32) u32 {
         return libraries.call(self, LVO.GetIdleStates, Fn.GetIdleStates, .{ core, states, count });
+    }
+
+    /// Core `core`'s scale, as the machine's firmware describes it: what its
+    /// nominal level stands for and the least it runs at, in MHz. The chip
+    /// takes the core's speed into the system's hands from then on - any
+    /// speed from the lowest that saves energy in proportion to its highest,
+    /// its own choice between them, balanced (PREFER_BALANCED). True where it
+    /// does; false, and the core as it was, where the core has no such
+    /// control, the frequencies do not fit its levels, or `core` is not one
+    /// the system runs on.
+    pub fn SetSpeedScale(self: *PlatformBase, core: u32, lowest_mhz: u32, nominal_mhz: u32) bool {
+        return libraries.call(self, LVO.SetSpeedScale, Fn.SetSpeedScale, .{ core, lowest_mhz, nominal_mhz });
+    }
+
+    /// Core `core`'s speed into `speed` (sdk/resources/platform.zig), of
+    /// which `size` bytes are there - pass @sizeOf(CoreSpeed) -, read on that
+    /// core: how many bytes were written, 0 for a core the system does not
+    /// run on or one that did not answer. `flags` says what is there.
+    pub fn GetCoreSpeed(self: *PlatformBase, core: u32, speed: *platform.CoreSpeed, size: u32) u32 {
+        return libraries.call(self, LVO.GetCoreSpeed, Fn.GetCoreSpeed, .{ core, speed, size });
+    }
+
+    /// Core `core` asked to run between `minimum` and `maximum` - levels of
+    /// its own scale, held to its lowest and its highest - and to choose
+    /// between them by `preference` (PREFER_*, 0 to 255). False, and nothing
+    /// changed, where the system does not set the core's speed (SetSpeedScale).
+    pub fn SetCoreSpeed(self: *PlatformBase, core: u32, minimum: u32, maximum: u32, preference: u32) bool {
+        return libraries.call(self, LVO.SetCoreSpeed, Fn.SetCoreSpeed, .{ core, minimum, maximum, preference });
+    }
+
+    /// The machine's energy counter into `energy`; false where it has none
+    /// the chip knows. A program reads it twice: the difference of the counts,
+    /// which wrap, over `per_joule` is the joules used between.
+    pub fn ReadEnergy(self: *PlatformBase, energy: *platform.Energy) bool {
+        return libraries.call(self, LVO.ReadEnergy, Fn.ReadEnergy, .{energy});
     }
 };
