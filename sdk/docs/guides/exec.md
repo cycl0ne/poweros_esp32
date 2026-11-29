@@ -117,7 +117,9 @@ too. On x86-64 each core is handed the idle states its processor's
 START`), and every sleep then takes the deepest of them the core is
 expected to stay in for twice its latency - the shorter of the time to
 its next tick and its recent sleeps; a core that was handed none halts.
-GetIdleStates says which states a core has, how often it entered each
+The cores' ticks come at the same moments, so that between them every
+core rests at once, which is when the processor can rest beyond its
+cores, in states of its own. GetIdleStates says which states a core has, how often it entered each
 and how long it rested there; SetIdleStates hands it others - the first
 of them alone, say, to measure what the deeper ones are worth, which is
 what `C:test/Idle COMPARE` does:
