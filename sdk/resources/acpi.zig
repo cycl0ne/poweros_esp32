@@ -15,6 +15,9 @@
 //! uses - its `_CRS`, a template of descriptors - into AcpiResource
 //! entries: ranges of memory, ports and bus numbers, interrupts, DMA
 //! channels, registers, GPIO and serial bus connections, pins and clocks.
+//! AddAcpiNotify asks to be told when the firmware's code notifies a
+//! device, and NextAcpiNotify takes what it said; GetAcpiEvents lists the
+//! machine's events the firmware's methods run on.
 //!
 //! The resource is the firmware's run-time half and nothing more. What
 //! the namespace says about the machine's hardware reaches the rest of
@@ -551,3 +554,84 @@ pub const ACPI_STA_ENABLED: u32 = 1 << 1;
 pub const ACPI_STA_SHOWN: u32 = 1 << 2;
 pub const ACPI_STA_FUNCTIONING: u32 = 1 << 3;
 pub const ACPI_STA_BATTERY: u32 = 1 << 4;
+
+// --- the firmware's notifications (AddAcpiNotify) ----------------------------------
+
+/// A request to be told of the firmware's notifications: the resource's,
+/// from AddAcpiNotify until RemAcpiNotify.
+pub const AcpiNotify = opaque {};
+
+/// A notification the firmware's code sent, as NextAcpiNotify answers it.
+pub const AcpiNotice = extern struct {
+    /// The device, processor or thermal zone it is about.
+    node: ?*AcpiNode = null,
+    /// What it says: ACPI_NOTIFY_* below ACPI_NOTIFY_DEVICE_SPECIFIC;
+    /// from there on what the node's kind makes of it - a button's 0x80
+    /// is a press, a thermal zone's a change of its temperature, a
+    /// battery's a change of its state.
+    value: u32 = 0,
+    /// How many notifications were sent before this one, since the last
+    /// the request took, that are no longer kept - whatever they were
+    /// about: the request fell that far behind.
+    missed: u32 = 0,
+};
+
+/// The values every kind of node has.
+pub const ACPI_NOTIFY_BUS_CHECK: u32 = 0x00;
+pub const ACPI_NOTIFY_DEVICE_CHECK: u32 = 0x01;
+pub const ACPI_NOTIFY_DEVICE_WAKE: u32 = 0x02;
+pub const ACPI_NOTIFY_EJECT_REQUEST: u32 = 0x03;
+pub const ACPI_NOTIFY_DEVICE_CHECK_LIGHT: u32 = 0x04;
+pub const ACPI_NOTIFY_FREQUENCY_MISMATCH: u32 = 0x05;
+pub const ACPI_NOTIFY_BUS_MODE_MISMATCH: u32 = 0x06;
+pub const ACPI_NOTIFY_POWER_FAULT: u32 = 0x07;
+pub const ACPI_NOTIFY_CAPABILITIES_CHECK: u32 = 0x08;
+pub const ACPI_NOTIFY_LOCATION_CHECK: u32 = 0x09;
+pub const ACPI_NOTIFY_LOCALITY_UPDATE: u32 = 0x0B;
+pub const ACPI_NOTIFY_SHUTDOWN_REQUEST: u32 = 0x0C;
+pub const ACPI_NOTIFY_AFFINITY_UPDATE: u32 = 0x0D;
+pub const ACPI_NOTIFY_MEMORY_UPDATE: u32 = 0x0E;
+pub const ACPI_NOTIFY_DISCONNECT_RECOVER: u32 = 0x0F;
+/// The first value whose meaning is the node's kind's own.
+pub const ACPI_NOTIFY_DEVICE_SPECIFIC: u32 = 0x80;
+
+// --- the machine's events (GetAcpiEvents) ------------------------------------------
+
+/// An event the machine raises its event interrupt for, as GetAcpiEvents
+/// answers it.
+pub const AcpiEvent = extern struct {
+    /// ACPI_EVENT_GENERAL or ACPI_EVENT_FIXED.
+    kind: u8 = 0,
+    /// ACPI_EVENTF_*.
+    flags: u8 = 0,
+    /// A general event's number; a fixed one's ACPI_FIXED_*.
+    number: u16 = 0,
+    /// How many times it was raised since StartAcpi.
+    raised: u32 = 0,
+};
+
+/// One of the general events, numbered across the machine's two blocks,
+/// or one of the fixed hardware's own.
+pub const ACPI_EVENT_GENERAL: u8 = 1;
+pub const ACPI_EVENT_FIXED: u8 = 2;
+
+/// What holds for an event, a bit each. It is raised for as long as its
+/// cause lasts (its method a `_Lxx`), once as it begins (`_Exx`) without.
+pub const ACPI_EVENTF_LEVEL: u8 = 1 << 0;
+/// The firmware has a method for it, which runs each time it is raised.
+pub const ACPI_EVENTF_METHOD: u8 = 1 << 1;
+/// A device's `_PRW` names it - a device there or not, but no button
+/// and not the lid, whose events the running machine has as well: it
+/// wakes the machine from a sleep state, and is off while the machine
+/// runs.
+pub const ACPI_EVENTF_WAKE: u8 = 1 << 2;
+/// It is on: raising it interrupts the system.
+pub const ACPI_EVENTF_ENABLED: u8 = 1 << 3;
+
+/// The fixed events the resource answers, by their bit in the fixed
+/// event block: the firmware giving the shared lock back, the sleep
+/// button where it is fixed hardware, the clock's alarm. The power button
+/// is power.resource's.
+pub const ACPI_FIXED_GLOBAL_LOCK: u16 = 5;
+pub const ACPI_FIXED_SLEEP_BUTTON: u16 = 9;
+pub const ACPI_FIXED_RTC: u16 = 10;

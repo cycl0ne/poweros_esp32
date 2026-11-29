@@ -40,6 +40,15 @@
 //! controller platform.resource names as the processor's (GetCoreInfo);
 //! the tool's says what each controller's core would be handed.
 //!
+//! **The machine's events** are served by a task of the resource's and a
+//! server on the line the hardware raises (`events/task.zig`): the
+//! resource's starts both, wakes the task from the server, keeps the
+//! server from running while the task changes what it reads (Disable,
+//! which keeps every core's servers out), signals whoever asked to be
+//! told of a notification, and lets the evaluation that waits for the
+//! firmware's half of the shared lock wake as the firmware gives it back.
+//! The tool's starts nothing and says so; its task is the only one.
+//!
 //! `Stack` is the interpreter's growable array, in the same memory: what
 //! an evaluation keeps of the methods it is in and the terms it is
 //! working out, which is as deep as the firmware's bytecode goes and is
@@ -56,6 +65,7 @@ const ExecBase = sdk.interface.exec.ExecBase;
 const platform = sdk.resources.platform;
 const PlatformBase = sdk.interface.platform.PlatformBase;
 const AcpiBase = @import("../acpi_base.zig").AcpiBase;
+const event_task = @import("../events/task.zig");
 
 pub const Machine = struct {
     /// `bytes` bytes, aligned for any of the interpreter's structures;
@@ -96,6 +106,23 @@ pub const Machine = struct {
     /// handed to the core whose controller is `controller`: false where
     /// no core answers to it, or its speed is not taken over.
     speedScale: *const fn (ab: *AcpiBase, controller: u32, lowest_mhz: u32, nominal_mhz: u32) bool,
+    /// The events' task started and the server put on `line`: false
+    /// where either could not be, and then neither is.
+    startEvents: *const fn (ab: *AcpiBase, line: u32) bool,
+    /// The events' task woken, from the server.
+    wakeEvents: *const fn (ab: *AcpiBase) void,
+    /// The server kept from running, on every core, and let run again:
+    /// what the task changes the enable registers under.
+    holdServer: *const fn (ab: *AcpiBase) void,
+    releaseServer: *const fn (ab: *AcpiBase) void,
+    /// `signals` sent to `task`: someone told of a notification.
+    signal: *const fn (ab: *AcpiBase, task: *exec.Task, signals: u32) void,
+    /// The firmware gave the shared lock back, said from the server.
+    lockGiven: *const fn (ab: *AcpiBase) void,
+    /// `milliseconds` waited for by an evaluation that holds the
+    /// namespace, as `sleep` waits, or until the firmware gives the shared
+    /// lock back, whichever is first.
+    awaitLock: *const fn (ab: *AcpiBase, milliseconds: u32) void,
 };
 
 /// One access to an address space, as a field's unit is read or written.
@@ -135,6 +162,13 @@ pub const rom = Machine{
     .access = romAccess,
     .idleStates = romIdleStates,
     .speedScale = romSpeedScale,
+    .startEvents = romStartEvents,
+    .wakeEvents = romWakeEvents,
+    .holdServer = romHoldServer,
+    .releaseServer = romReleaseServer,
+    .signal = romSignal,
+    .lockGiven = romLockGiven,
+    .awaitLock = romAwaitLock,
 };
 
 const on_x64 = sdk.hardware.chip == .x64uefi;
@@ -303,6 +337,42 @@ fn romSleep(ab: *AcpiBase, milliseconds: u32) void {
 
 fn romStall(ab: *AcpiBase, microseconds: u32) void {
     ab.sys_base.SpinUs(microseconds);
+}
+
+fn romStartEvents(ab: *AcpiBase, line: u32) bool {
+    return event_task.start(ab, line);
+}
+
+fn romWakeEvents(ab: *AcpiBase) void {
+    ab.sys_base.Signal(&ab.event_task.task, ab.event_task.signal);
+}
+
+fn romHoldServer(ab: *AcpiBase) void {
+    ab.sys_base.Disable();
+}
+
+fn romReleaseServer(ab: *AcpiBase) void {
+    ab.sys_base.Enable();
+}
+
+fn romSignal(ab: *AcpiBase, task: *exec.Task, signals: u32) void {
+    ab.sys_base.Signal(task, signals);
+}
+
+fn romLockGiven(ab: *AcpiBase) void {
+    ab.sys_base.SignalWaitable(&ab.lock_given);
+}
+
+/// The wait given up early where the firmware gives the lock back - the
+/// waitable reset after it, so that the next wait is for the next time:
+/// one given back before the wait began ends it at once, and the caller
+/// tries the lock again.
+fn romAwaitLock(ab: *AcpiBase, milliseconds: u32) void {
+    const waitables = [1]*exec.Waitable{&ab.lock_given};
+    ab.sys_base.ReleaseSemaphore(&ab.lock);
+    _ = ab.sys_base.WaitForAny(&waitables, 1, @as(u64, milliseconds) * 1000);
+    ab.sys_base.ResetWaitable(&ab.lock_given);
+    ab.sys_base.ObtainSemaphore(&ab.lock);
 }
 
 fn romLock(ab: *AcpiBase, shared: bool) void {

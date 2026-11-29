@@ -3,22 +3,101 @@
 acpi.resource's functions: the firmware's namespace - a name found by
 its path, the devices gone through, what a device uses, read from its
 resource template, the firmware's tables loaded and the machine
-started, a name's value read or its method run, and a name's path. A
-resource: no Open or Close, its first function in the first slot. The
-base comes from OpenResource("acpi.resource").
+started, a name's value read or its method run, and a name's path -
+and what the firmware's code tells the system: its notifications, and
+the machine's events it runs on. A resource: no Open or Close, its
+first function in the first slot. The base comes from
+OpenResource("acpi.resource").
 
 Generated from the source by `./zig build autodoc`.
 
 ## Index
 
+- [AddAcpiNotify](#addacpinotify) - Asks to be told each time the firmware's code notifies `node`.
 - [EvaluateAcpi](#evaluateacpi) - What a name holds, or what its method answers.
 - [FindAcpiNode](#findacpinode) - The name at `path` from `scope`.
 - [FreeAcpiResources](#freeacpiresources) - The block GetAcpiResources answered given back.
 - [FreeAcpiValue](#freeacpivalue) - What EvaluateAcpi answered, given back.
+- [GetAcpiEvents](#getacpievents) - The machine's events the resource serves.
 - [GetAcpiPath](#getacpipath) - A name's path from the root, as text.
 - [GetAcpiResources](#getacpiresources) - The resources of `node`'s template, decoded.
 - [NextAcpiDevice](#nextacpidevice) - The device after `old` whose identity or compatible identity is `id`.
+- [NextAcpiNotify](#nextacpinotify) - The oldest notification for a request that it has not taken.
+- [RemAcpiNotify](#remacpinotify) - No more notifications for a request.
 - [StartAcpi](#startacpi) - The firmware's tables loaded, and the machine started.
+
+## AddAcpiNotify
+
+Asks to be told each time the firmware's code notifies `node`.
+
+**SYNOPSIS**
+
+```zig
+fn AddAcpiNotify(ab: *AcpiBase, node: ?*acpi.AcpiNode, task: *exec.Task, signals: u32) ?*acpi.AcpiNotify
+```
+
+**SINCE**
+
+1.6. LVO -36.
+
+**INPUTS**
+
+- `node` - the device, processor or thermal zone (FindAcpiNode,
+  NextAcpiDevice); null for every one of them.
+- `task` - who is told.
+- `signals` - what it is told with, the task's own signals.
+
+**RESULT**
+
+The request, or null without memory.
+
+**BEHAVIOR**
+
+From now on, each time the bytecode's Notify names `node` - or any
+node, where it is null - `signals` are sent to `task`, and the
+notification is kept for the request to take with NextAcpiNotify:
+what it is about and its value. Signals do not count, so a task woken
+takes every notification that waits, until NextAcpiNotify answers
+false. Only what is sent after the call reaches the request.
+
+A notification is sent by the firmware's methods: those the machine's
+events run (StartAcpi turns the events on), those the start runs, and
+those EvaluateAcpi runs.
+
+**CONTEXT**
+
+- Waits: for the namespace, while a method changes it.
+- Interrupts: no.
+- Locks: takes the namespace.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The request is the resource's until RemAcpiNotify gives it back,
+which the caller does before `task` ends or frees `signals`.
+
+**NOTES**
+
+The resource keeps the last 32 notifications: a request that falls
+further behind than that is told how many it missed
+(AcpiNotice.missed).
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`NextAcpiNotify`, `RemAcpiNotify`, `FindAcpiNode`
+
+**EXAMPLES**
+
+```zig
+const button = ab.NextAcpiDevice(null, "PNP0C0C") orelse return;
+const bit = sys.AllocSignal(-1);
+const request = ab.AddAcpiNotify(button, sys.FindTask(null).?, @as(u32, 1) << @intCast(bit)) orelse return;
+defer ab.RemAcpiNotify(request);
+```
 
 ## EvaluateAcpi
 
@@ -300,6 +379,83 @@ const value = ab.EvaluateAcpi(null, "\\_SB.PCI0._HID", null, 0, null) orelse ret
 defer ab.FreeAcpiValue(value);
 ```
 
+## GetAcpiEvents
+
+The machine's events the resource serves.
+
+**SYNOPSIS**
+
+```zig
+fn GetAcpiEvents(ab: *AcpiBase, events: ?[*]acpi.AcpiEvent, count: u32) u32
+```
+
+**SINCE**
+
+1.6. LVO -48.
+
+**INPUTS**
+
+- `events` - where they go; null only counts them.
+- `count` - how many `events` has room for.
+
+**RESULT**
+
+How many there are, which may be more than `count`: the first `count`
+of them are written.
+
+**BEHAVIOR**
+
+The fixed events the resource answers come first (ACPI_EVENT_FIXED,
+`number` ACPI_FIXED_*): the firmware giving back the lock it shares,
+where the machine has one; the sleep button, where it is fixed
+hardware; the clock's alarm, where the fixed block reports it. Then
+each general event (ACPI_EVENT_GENERAL, by its number) that has a
+method, that wakes the machine, or that was raised: whether it is
+level-triggered, has a method, wakes the machine and is on
+(ACPI_EVENTF_*), and how many times it was raised since StartAcpi
+turned the events on. An event wakes the machine where a device's
+`_PRW` names it, whether the device is there or not, but for the
+buttons' and the lid's: theirs is an event of the running machine
+too. The power button is power.resource's, and not
+among them.
+
+Before StartAcpi, and on a machine without the fixed hardware, there
+are none.
+
+**CONTEXT**
+
+- Waits: for the namespace, while a method changes it.
+- Interrupts: no.
+- Locks: takes the namespace, shared with other readers.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`events` is the caller's.
+
+**NOTES**
+
+The counts go on while the call reads them: two calls a second apart
+say how often each was raised in between.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`StartAcpi`, `AddAcpiNotify`
+
+**EXAMPLES**
+
+```zig
+var events: [64]acpi.AcpiEvent = undefined;
+const count = @min(ab.GetAcpiEvents(&events, events.len), events.len);
+for (events[0..count]) |event| {
+    if (event.flags & acpi.ACPI_EVENTF_ENABLED != 0) on += 1;
+}
+```
+
 ## GetAcpiPath
 
 A name's path from the root, as text.
@@ -535,6 +691,132 @@ var button: ?*acpi.AcpiNode = null;
 while (ab.NextAcpiDevice(button, "PNP0C0C")) |found| : (button = found) {
     // a power button the firmware describes
 }
+```
+
+## NextAcpiNotify
+
+The oldest notification for a request that it has not taken.
+
+**SYNOPSIS**
+
+```zig
+fn NextAcpiNotify(ab: *AcpiBase, notify: *acpi.AcpiNotify, notice: *acpi.AcpiNotice) bool
+```
+
+**SINCE**
+
+1.6. LVO -40.
+
+**INPUTS**
+
+- `notify` - the request, from AddAcpiNotify.
+- `notice` - where the notification goes.
+
+**RESULT**
+
+True with `notice` filled in; false where none waits, and `notice` is
+left as it was.
+
+**BEHAVIOR**
+
+The notifications are taken in the order they were sent, each once:
+`node` is what it is about, `value` what it says (ACPI_NOTIFY_*, or
+the node's kind's own from ACPI_NOTIFY_DEVICE_SPECIFIC on), `missed`
+how many were sent before it, since the request last took one, that
+the resource no longer keeps - not all of them need have been for
+the request.
+
+**CONTEXT**
+
+- Waits: for the namespace, while a method changes it.
+- Interrupts: no.
+- Locks: takes the namespace, shared with other readers.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`notice` is the caller's; the node in it the resource's, good for as
+long as the system runs.
+
+**NOTES**
+
+A request is one task's: two tasks taking from the same request take
+each notification once between them.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`AddAcpiNotify`, `RemAcpiNotify`, `GetAcpiPath`
+
+**EXAMPLES**
+
+```zig
+_ = sys.Wait(signals);
+var told: acpi.AcpiNotice = .{};
+while (ab.NextAcpiNotify(request, &told)) {
+    if (told.value == 0x80) pressed();
+}
+```
+
+## RemAcpiNotify
+
+No more notifications for a request.
+
+**SYNOPSIS**
+
+```zig
+fn RemAcpiNotify(ab: *AcpiBase, notify: ?*acpi.AcpiNotify) void
+```
+
+**SINCE**
+
+1.6. LVO -44.
+
+**INPUTS**
+
+- `notify` - the request, from AddAcpiNotify; null does nothing.
+
+**RESULT**
+
+Nothing.
+
+**BEHAVIOR**
+
+The task is signalled no more for the request, and what it has not
+taken is no longer its. A signal sent before the call may still be
+set: the task clears it where it waits for those signals again.
+
+**CONTEXT**
+
+- Waits: for the namespace, while a method changes it.
+- Interrupts: no.
+- Locks: takes the namespace.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The request is the resource's again: nothing may use it after.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`AddAcpiNotify`, `NextAcpiNotify`
+
+**EXAMPLES**
+
+```zig
+ab.RemAcpiNotify(request);
+sys.FreeSignal(bit);
 ```
 
 ## StartAcpi

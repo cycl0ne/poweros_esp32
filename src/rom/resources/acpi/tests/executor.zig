@@ -588,24 +588,31 @@ const notifications = aml.table("DSDT", 2, code(.{
     })),
 }));
 
-test "Notify keeps what it is about and its value for whatever takes them, and counts what it has no room for" {
+test "Notify keeps what it is about and its value for every reader, each at its own place, and the last of them only" {
     var test_machine: TestMachine = .{};
     defer test_machine.deinit();
     const ab = try loaded(&test_machine, notifications);
     defer namespace.discard(ab);
+    var place: u32 = 0;
     _ = try evaluate(ab, "N001", &.{});
-    const taken = notice.take(ab) orelse return error.NoNotice;
+    const taken = notice.next(ab, &place, null) orelse return error.NoNotice;
     try testing.expectEqual(nodeAt(ab, "\\_SB.DEV1").?, taken.node);
     try testing.expectEqual(@as(u32, 0x80), taken.value);
-    namespace.unhold(ab, taken.node);
-    try testing.expect(notice.take(ab) == null);
+    try testing.expectEqual(@as(u32, 0), taken.missed);
+    try testing.expect(notice.next(ab, &place, null) == null);
     try testing.expectError(error.Type, evaluate(ab, "N002", &.{}));
+    // Forty more: a reader that took none of them is told how many it
+    // missed, and goes on from the oldest kept.
     _ = try evaluate(ab, "N003", &.{});
-    try testing.expectEqual(@as(u32, base.MOST_NOTICES), ab.notices.count);
-    try testing.expectEqual(@as(u32, 40 - base.MOST_NOTICES), ab.notices.lost);
-    const first = notice.take(ab) orelse return error.NoNotice;
-    try testing.expectEqual(@as(u32, 0), first.value);
-    namespace.unhold(ab, first.node);
+    const first = notice.next(ab, &place, null) orelse return error.NoNotice;
+    try testing.expectEqual(@as(u32, 40 - base.MOST_NOTICES), first.missed);
+    try testing.expectEqual(@as(u32, 40 - base.MOST_NOTICES), first.value);
+    var count: u32 = 1;
+    while (notice.next(ab, &place, null)) |later| : (count += 1) try testing.expectEqual(@as(u32, 0), later.missed);
+    try testing.expectEqual(@as(u32, base.MOST_NOTICES), count);
+    // A reader for another node finds none.
+    var elsewhere: u32 = 0;
+    try testing.expect(notice.next(ab, &elsewhere, nodeAt(ab, "\\_SB").?) == null);
     // The rest are let go of with the namespace.
 }
 

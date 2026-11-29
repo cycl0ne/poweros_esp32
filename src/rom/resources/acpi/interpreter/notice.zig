@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The notifications the bytecode sends with Notify: kept in the base,
-//! oldest first, for whatever takes the system's notifications - each the
-//! device, processor or thermal zone it is about, held, and its value.
-//! One sent while as many wait as the base has room for is counted as
-//! lost, and said in the log.
+//! The notifications the bytecode sends with Notify: the last
+//! MOST_NOTICES of them kept in the base, each the device, processor or
+//! thermal zone it is about, held, and its value, numbered as they are
+//! sent. Whoever asked to be told of one is signalled as it is sent
+//! (`notify/_notify.zig`).
+//!
+//! **A reader keeps its own place**: the number of the next notification
+//! it takes. Reading takes nothing away - every reader sees every
+//! notification, each at its own pace -, and the oldest is written over
+//! as the next is sent, so a reader that falls more than MOST_NOTICES
+//! behind is told how many it missed.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -16,15 +22,18 @@ const interpreter = @import("_interpreter.zig");
 const Run = interpreter.Run;
 const Place = interpreter.Place;
 const Error = interpreter.Error;
+const _notify = @import("../notify/_notify.zig");
 
-/// A notification taken: what it is about, held by the taker, and its
-/// value.
+/// A notification read: what it is about, its value, and how many before
+/// it the reader missed.
 pub const Notice = struct {
     node: *Node,
     value: u32,
+    missed: u32 = 0,
 };
 
-/// Notify: `value` about what `place` names, kept.
+/// Notify: `value` about what `place` names, kept, and whoever asked to
+/// be told of it signalled.
 pub fn queue(run: *Run, place: Place, value: u64) Error!void {
     const node: *Node = switch (place) {
         .node => |node| namespace.target(node),
@@ -41,32 +50,43 @@ pub fn queue(run: *Run, place: Place, value: u64) Error!void {
     const ab = run.ab;
     var text: [namespace.PATH_ROOM]u8 = undefined;
     _ = namespace.pathOf(node, &text);
-    const notices = &ab.notices;
-    if (notices.count == base.MOST_NOTICES) {
-        notices.lost += 1;
-        machine.log(ab, exec.LOG_WARNING, "Notify (%s, 0x%lx) lost: too many wait\n", .{ @as([*:0]const u8, @ptrCast(&text)), value });
-        return;
-    }
     machine.log(ab, exec.LOG_DEBUG, "Notify (%s, 0x%lx)\n", .{ @as([*:0]const u8, @ptrCast(&text)), value });
-    const at = (notices.first + notices.count) % base.MOST_NOTICES;
+    const notices = &ab.notices;
+    const at = notices.sent % base.MOST_NOTICES;
+    if (notices.nodes[at]) |old| namespace.unhold(ab, old);
     notices.nodes[at] = namespace.hold(node);
     notices.values[at] = @truncate(value);
-    notices.count += 1;
+    notices.sent +%= 1;
+    _notify.tell(ab, node);
 }
 
-/// The oldest notification, taken; null where none waits.
-pub fn take(ab: *AcpiBase) ?Notice {
+/// The next notification after `place` that is about `about` - any where
+/// it is null -, `place` moved past it; null where none is, with `place`
+/// at the end. Under the namespace's lock, shared will do.
+pub fn next(ab: *AcpiBase, place: *u32, about: ?*Node) ?Notice {
     const notices = &ab.notices;
-    if (notices.count == 0) return null;
-    const at = notices.first;
-    const taken: Notice = .{ .node = notices.nodes[at].?, .value = notices.values[at] };
-    notices.nodes[at] = null;
-    notices.first = (at + 1) % base.MOST_NOTICES;
-    notices.count -= 1;
-    return taken;
+    var missed: u32 = 0;
+    if (notices.sent -% place.* > base.MOST_NOTICES) {
+        missed = notices.sent -% place.* - base.MOST_NOTICES;
+        place.* = notices.sent -% base.MOST_NOTICES;
+    }
+    while (place.* != notices.sent) {
+        const at = place.* % base.MOST_NOTICES;
+        place.* +%= 1;
+        const node = notices.nodes[at] orelse continue;
+        if (about) |wanted| {
+            if (node != wanted) continue;
+        }
+        return .{ .node = node, .value = notices.values[at], .missed = missed };
+    }
+    return null;
 }
 
-/// Every notification waiting let go of.
+/// Every notification kept let go of.
 pub fn forget(ab: *AcpiBase) void {
-    while (take(ab)) |taken| namespace.unhold(ab, taken.node);
+    for (&ab.notices.nodes) |*kept| {
+        const node = kept.* orelse continue;
+        namespace.unhold(ab, node);
+        kept.* = null;
+    }
 }

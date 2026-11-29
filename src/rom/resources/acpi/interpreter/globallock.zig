@@ -8,9 +8,12 @@
 //! indivisible exchange: bit 1 says one side holds it, bit 0 that the
 //! other waits for it. A side that finds it free takes it; one that finds
 //! it held sets the waiting bit, and is told when the holder lets go. The
-//! firmware tells the system by raising an event, which nothing hears
-//! yet, so the system looks again every millisecond instead; the system
-//! tells the firmware by setting the release bit in the control blocks.
+//! firmware tells the system by raising one of the machine's fixed
+//! events, whose server wakes the waiting evaluation at once
+//! (`events/_events.zig`); the evaluation looks again after a millisecond
+//! all the same, for a machine whose events are not served or a firmware
+//! that does not raise it. The system tells the firmware by setting the
+//! release bit in the control blocks.
 //!
 //! The firmware holds the lock for moments. One it keeps past two
 //! seconds is given up on: said in the log, and the evaluation that
@@ -46,7 +49,7 @@ pub fn take(ab: *AcpiBase) bool {
             machine.log(ab, exec.LOG_WARNING, "the firmware kept the global lock for %u ms: not taken\n", .{@as(u32, PATIENCE_MS)});
             return false;
         }
-        ab.machine.sleep(ab, 1);
+        ab.machine.awaitLock(ab, 1);
     }
 }
 

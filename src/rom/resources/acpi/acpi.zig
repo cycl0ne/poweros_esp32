@@ -23,6 +23,10 @@
 //! the firmware asks (`_start.zig`, the order; `startacpi.zig`, the
 //! call); `evaluate/` answers what a name holds or its method answers,
 //! as one block of values, and takes a method's arguments the same way.
+//! `events/` serves the machine's events - the server on the line the
+//! hardware raises, and the task that runs each event's method - with the
+//! call that lists them; `notify/` tells whoever asked of the
+//! notifications the methods send.
 //!
 //! **Where it runs.** `machine/` is what the interpreter asks of what it
 //! runs in - memory, the log, the lock, the clock and its waits, the
@@ -36,7 +40,7 @@
 //! **When it runs.** Cold start makes the namespace with the names it
 //! starts with and finds the firmware's tables, touching nothing of the
 //! machine; StartAcpi, which `C:Acpi START` calls, loads them and starts
-//! the machine.
+//! the machine, its events served from then on by the resource's task.
 //!
 //! The jump table is acpi_lvo.zig, the ROM tag and init acpi_init.zig,
 //! the base acpi_base.zig. This file is the module's root: the names the
@@ -74,7 +78,12 @@ pub const NextAcpiDevice = @import("namespace/nextacpidevice.zig").NextAcpiDevic
 pub const GetAcpiResources = @import("template/getacpiresources.zig").GetAcpiResources;
 pub const FreeAcpiResources = @import("template/freeacpiresources.zig").FreeAcpiResources;
 pub const start = @import("start/_start.zig");
+pub const events = @import("events/_events.zig");
 pub const StartAcpi = @import("start/startacpi.zig").StartAcpi;
 pub const EvaluateAcpi = @import("evaluate/evaluateacpi.zig").EvaluateAcpi;
 pub const FreeAcpiValue = @import("evaluate/freeacpivalue.zig").FreeAcpiValue;
 pub const GetAcpiPath = @import("namespace/getacpipath.zig").GetAcpiPath;
+pub const AddAcpiNotify = @import("notify/addacpinotify.zig").AddAcpiNotify;
+pub const NextAcpiNotify = @import("notify/nextacpinotify.zig").NextAcpiNotify;
+pub const RemAcpiNotify = @import("notify/remacpinotify.zig").RemAcpiNotify;
+pub const GetAcpiEvents = @import("events/getacpievents.zig").GetAcpiEvents;

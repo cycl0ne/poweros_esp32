@@ -3,11 +3,12 @@
 //! and the two the fixed description points at - listed, saved as the
 //! files a disassembler reads as they are, and the fixed description read
 //! whole; and the firmware's own code started by acpi.resource, the
-//! devices its names describe listed, and a name read or its method run.
+//! devices its names describe listed, the machine's events listed, a name
+//! read or its method run, and the firmware's notifications watched.
 //! Built against the SDK only.
 //!
 //!   Acpi [TO <drawer>] [ROOT <address>] [FIXED]
-//!   Acpi START | RETRY | DEVICES | EVAL <path> [ARGS <value> ...]
+//!   Acpi START | RETRY | DEVICES | EVENTS | EVAL <path> [ARGS <value> ...] | WATCH
 //!
 //!   Acpi                   every table: its signature, its revision, its
 //!                          maker and the maker's name for it, its length,
@@ -39,7 +40,9 @@
 //!                          into acpi.resource's names, the machine put in
 //!                          ACPI mode, each device's _STA and _INI run,
 //!                          each core handed the idle states of its
-//!                          processor's _CST; the log says what it did
+//!                          processor's _CST and the scale of its _CPC,
+//!                          the machine's events served from then on;
+//!                          the log says what it did
 //!                          (C:Log). A start that did not come back the
 //!                          last time is not tried again (start.zig). The
 //!                          startup-sequence runs it
@@ -49,6 +52,11 @@
 //!                          is there: its path, its _STA, its identity, its
 //!                          address, its unit and what it is compatible
 //!                          with (namespace.zig)
+//!   Acpi EVENTS            a line for each of the machine's events
+//!                          acpi.resource serves: the fixed ones by name,
+//!                          each general event by its number, its method,
+//!                          whether it wakes the machine, whether it is
+//!                          on, and how often it was raised (events.zig)
 //!   Acpi EVAL \_SB.PCI0._STA
 //!                          the name read, or its method run, and what it
 //!                          answered shown; ARGS gives the method its
@@ -56,13 +64,16 @@
 //!                          else as a string: Acpi EVAL \_SB._OSI ARGS
 //!                          "Windows 2015". A method is the firmware's own
 //!                          code, and one may change the machine
+//!   Acpi WATCH             each notification the firmware's code sends
+//!                          printed as it is sent - the node's path, the
+//!                          value and what it means - until Ctrl-C
 //!
 //! The tables are in the firmware's own memory, which the system keeps
 //! and maps where it is, so they are read in place; each is copied out
 //! before it goes to its file. A machine without the firmware part has
 //! no such tables, and Acpi says so and returns WARN. START, RETRY,
-//! DEVICES and EVAL ask acpi.resource, and do nothing else: given with
-//! one another, they are done in that order.
+//! DEVICES, EVENTS, EVAL and WATCH ask acpi.resource, and do nothing
+//! else: given with one another, they are done in that order.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -79,13 +90,14 @@ const names = @import("names.zig");
 const fixed = @import("fixed.zig");
 const start = @import("start.zig");
 const namespace = @import("namespace.zig");
+const events = @import("events.zig");
 const rdargs = dos.rdargs;
 
 pub const COMMAND_NAME = "Acpi";
-const VERSION_STRING = "\x00$VER: Acpi 1.2 (28.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Acpi 1.3 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "TO/K,ROOT/K,FIXED/S,START/S,RETRY/S,DEVICES/S,EVAL/K,ARGS/M";
+const template = "TO/K,ROOT/K,FIXED/S,START/S,RETRY/S,DEVICES/S,EVAL/K,ARGS/M,EVENTS/S,WATCH/S";
 const arg_to = 0;
 const arg_root = 1;
 const arg_fixed = 2;
@@ -94,6 +106,8 @@ const arg_retry = 4;
 const arg_devices = 5;
 const arg_eval = 6;
 const arg_args = 7;
+const arg_events = 8;
+const arg_watch = 9;
 
 /// Room for a saved file's path: the drawer as given, then a table's name.
 const PATH_ROOM = 512;
@@ -105,14 +119,14 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(lib);
     const dl: *DosBase = @ptrCast(lib);
 
-    var argv: [8]usize = @splat(0);
+    var argv: [10]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_FAIL;
     };
     defer dl.FreeArgs(rda);
 
-    if (argv[arg_start] != 0 or argv[arg_retry] != 0 or argv[arg_devices] != 0 or argv[arg_eval] != 0) {
+    if (argv[arg_start] != 0 or argv[arg_retry] != 0 or argv[arg_devices] != 0 or argv[arg_events] != 0 or argv[arg_eval] != 0 or argv[arg_watch] != 0) {
         return askResource(sys, dl, &argv);
     }
 
@@ -143,9 +157,9 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     return dos.RETURN_OK;
 }
 
-/// START, RETRY, DEVICES and EVAL, in that order: the worst of their
-/// return codes, and none after one that failed.
-fn askResource(sys: *ExecBase, dl: *DosBase, argv: *const [8]usize) i32 {
+/// START, RETRY, DEVICES, EVENTS, EVAL and WATCH, in that order: the
+/// worst of their return codes, and none after one that failed.
+fn askResource(sys: *ExecBase, dl: *DosBase, argv: *const [10]usize) i32 {
     var result: i32 = dos.RETURN_OK;
     if (argv[arg_start] != 0 or argv[arg_retry] != 0) {
         result = @max(result, start.start(sys, dl, argv[arg_retry] != 0));
@@ -155,10 +169,16 @@ fn askResource(sys: *ExecBase, dl: *DosBase, argv: *const [8]usize) i32 {
         result = @max(result, namespace.devices(sys, dl));
         if (result >= dos.RETURN_ERROR) return result;
     }
+    if (argv[arg_events] != 0) {
+        result = @max(result, events.events(sys, dl));
+        if (result >= dos.RETURN_ERROR) return result;
+    }
     if (argv[arg_eval] != 0) {
         const path: [*:0]const u8 = @ptrFromInt(argv[arg_eval]);
         result = @max(result, namespace.evaluate(sys, dl, path, rdargs.multi(argv[arg_args])));
+        if (result >= dos.RETURN_ERROR) return result;
     }
+    if (argv[arg_watch] != 0) result = @max(result, events.watch(sys, dl));
     return result;
 }
 

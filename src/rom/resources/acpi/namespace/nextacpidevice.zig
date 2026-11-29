@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! NextAcpiDevice: the namespace's devices that are there gone through,
-//! all of them or those of one identity.
+//! all of them or those of one identity - which the machine's events ask
+//! of a device too (`identifies`).
 
 const sdk = @import("sdk");
 const acpi = sdk.resources.acpi;
@@ -103,7 +104,7 @@ pub fn NextAcpiDevice(ab: *AcpiBase, old: ?*acpi.AcpiNode, id: ?[*:0]const u8) ?
 }
 
 /// Whether `device`'s identity, or one it is compatible with, is `id`.
-fn identifies(ab: *AcpiBase, device: *Node, id: [*:0]const u8) bool {
+pub fn identifies(ab: *AcpiBase, device: *Node, id: [*:0]const u8) bool {
     if (_namespace.child(device, _namespace.nameOf("_HID"))) |hid| {
         if (answers(ab, hid, id)) return true;
     }

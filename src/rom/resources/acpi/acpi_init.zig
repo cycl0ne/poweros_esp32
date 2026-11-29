@@ -22,7 +22,7 @@ const namespace = @import("namespace/_namespace.zig");
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = acpi.ACPINAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 5;
+pub const RESOURCE_REVISION = 6;
 const BUILD_DATE = "29.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
@@ -41,9 +41,10 @@ fn acpiBase(lib: *exec.Library) *AcpiBase {
 
 /// What the board's description says the interpreter needs: the
 /// firmware's root, as the firmware part names it - null on a board
-/// without one, or where it does not hold -, and PCI's configuration
-/// space, as the host bridge's part names it (`ab.pci_config`; 0 where
-/// there is none).
+/// without one, or where it does not hold -, PCI's configuration space,
+/// as the host bridge's part names it (`ab.pci_config`; 0 where there is
+/// none), and the line the machine's events raise, as the power part
+/// names it (`ab.events.line`; 0 where there is none).
 fn boardFacts(sys: *ExecBase, ab: *AcpiBase) ?hardware_acpi.Root {
     const utility_lib = sys.OpenLibrary(sdk.interface.utility.NAME, 1) orelse return null;
     defer sys.CloseLibrary(utility_lib);
@@ -53,6 +54,9 @@ fn boardFacts(sys: *ExecBase, ab: *AcpiBase) ?hardware_acpi.Root {
     const eb: *ExpansionBase = @ptrCast(expansion_lib);
     if (eb.FindBoardPart(null, st.PARTKIND_PCI, st.CHIP_PCI_ECAM)) |bridge| {
         ab.pci_config = ub.GetTagData(st.PART_PciConfig, 0, bridge.tags);
+    }
+    if (eb.FindBoardPart(null, st.PARTKIND_POWER, st.CHIP_ACPI_PM)) |power| {
+        ab.events.line = @truncate(ub.GetTagData(st.PART_Irq, 0, power.tags));
     }
     const part = eb.FindBoardPart(null, st.PARTKIND_FIRMWARE, st.CHIP_ACPI) orelse return null;
     return hardware_acpi.rootAt(ub.GetTagData(st.PART_Address, 0, part.tags));
@@ -87,6 +91,10 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ab.pci_config = 0;
     ab.connected = @splat(0);
     ab.notices = .{};
+    ab.asked = null;
+    ab.events = .{};
+    ab.lock_given = .{};
+    ab.event_task = .{};
     ab.copies = null;
     ab.started = false;
     ab.firmware_lock = 0;

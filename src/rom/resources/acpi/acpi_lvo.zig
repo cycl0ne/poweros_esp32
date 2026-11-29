@@ -18,6 +18,10 @@ const StartAcpi = @import("start/startacpi.zig").StartAcpi;
 const EvaluateAcpi = @import("evaluate/evaluateacpi.zig").EvaluateAcpi;
 const FreeAcpiValue = @import("evaluate/freeacpivalue.zig").FreeAcpiValue;
 const GetAcpiPath = @import("namespace/getacpipath.zig").GetAcpiPath;
+const AddAcpiNotify = @import("notify/addacpinotify.zig").AddAcpiNotify;
+const NextAcpiNotify = @import("notify/nextacpinotify.zig").NextAcpiNotify;
+const RemAcpiNotify = @import("notify/remacpinotify.zig").RemAcpiNotify;
+const GetAcpiEvents = @import("events/getacpievents.zig").GetAcpiEvents;
 
 /// acpi.resource's interface, as the SDK generates it from
 /// sdk/fd/acpi_lib.fd.
@@ -50,6 +54,10 @@ const contract_files = [_][]const u8{
     @embedFile("evaluate/evaluateacpi.zig"),
     @embedFile("evaluate/freeacpivalue.zig"),
     @embedFile("namespace/getacpipath.zig"),
+    @embedFile("notify/addacpinotify.zig"),
+    @embedFile("notify/nextacpinotify.zig"),
+    @embedFile("notify/remacpinotify.zig"),
+    @embedFile("events/getacpievents.zig"),
 };
 
 fn lvoFindAcpiNode(ab: *AcpiBase, scope: ?*acpi.AcpiNode, path: [*:0]const u8) callconv(.c) ?*acpi.AcpiNode {
@@ -76,6 +84,18 @@ fn lvoFreeAcpiValue(ab: *AcpiBase, value: ?*acpi.AcpiValue) callconv(.c) void {
 fn lvoGetAcpiPath(ab: *AcpiBase, node: ?*acpi.AcpiNode, buffer: [*]u8, size: u32) callconv(.c) u32 {
     return GetAcpiPath(ab, node, buffer, size);
 }
+fn lvoAddAcpiNotify(ab: *AcpiBase, node: ?*acpi.AcpiNode, task: *exec.Task, signals: u32) callconv(.c) ?*acpi.AcpiNotify {
+    return AddAcpiNotify(ab, node, task, signals);
+}
+fn lvoNextAcpiNotify(ab: *AcpiBase, notify: *acpi.AcpiNotify, notice: *acpi.AcpiNotice) callconv(.c) bool {
+    return NextAcpiNotify(ab, notify, notice);
+}
+fn lvoRemAcpiNotify(ab: *AcpiBase, notify: ?*acpi.AcpiNotify) callconv(.c) void {
+    RemAcpiNotify(ab, notify);
+}
+fn lvoGetAcpiEvents(ab: *AcpiBase, events: ?[*]acpi.AcpiEvent, count: u32) callconv(.c) u32 {
+    return GetAcpiEvents(ab, events, count);
+}
 
 /// The jump table, in slot order: a resource has no standard vectors, so
 /// its first function is in the first slot.
@@ -88,6 +108,10 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoEvaluateAcpi),
     vec(lvoFreeAcpiValue),
     vec(lvoGetAcpiPath),
+    vec(lvoAddAcpiNotify),
+    vec(lvoNextAcpiNotify),
+    vec(lvoRemAcpiNotify),
+    vec(lvoGetAcpiEvents),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

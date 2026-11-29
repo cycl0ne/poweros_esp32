@@ -2,9 +2,12 @@
 //! acpi.resource's functions: the firmware's namespace - a name found by
 //! its path, the devices gone through, what a device uses, read from its
 //! resource template, the firmware's tables loaded and the machine
-//! started, a name's value read or its method run, and a name's path. A
-//! resource: no Open or Close, its first function in the first slot. The
-//! base comes from OpenResource("acpi.resource").
+//! started, a name's value read or its method run, and a name's path -
+//! and what the firmware's code tells the system: its notifications, and
+//! the machine's events it runs on. A resource: no Open or Close, its
+//! first function in the first slot. The base comes from
+//! OpenResource("acpi.resource").
+##include libs/exec/exec as exec
 ##include resources/acpi as acpi
 ##basetype AcpiBase
 ##name acpi.resource
@@ -38,4 +41,17 @@ void FreeAcpiValue(?*acpi.AcpiValue value)
 /// `node`'s path from the root into `buffer` of `size` bytes,
 /// NUL-terminated and cut to fit; its length without the NUL.
 u32 GetAcpiPath(?*acpi.AcpiNode node, [*]u8 buffer, u32 size)
+/// `signals` sent to `task` each time the firmware's code notifies
+/// `node`, any node where it is null; NextAcpiNotify takes what it said.
+/// Null without memory.
+?*acpi.AcpiNotify AddAcpiNotify(?*acpi.AcpiNode node, *exec.Task task, u32 signals)
+/// The oldest notification for `notify` it has not taken into `notice`:
+/// false where none waits.
+bool NextAcpiNotify(*acpi.AcpiNotify notify, *acpi.AcpiNotice notice)
+/// No more of that; nothing for null.
+void RemAcpiNotify(?*acpi.AcpiNotify notify)
+/// The machine's events the resource serves - its general events with a
+/// method or a wake, and the fixed ones it answers - into `events`, at
+/// most `count` of them: how many there are.
+u32 GetAcpiEvents(?[*]acpi.AcpiEvent events, u32 count)
 ##end

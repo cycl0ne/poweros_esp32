@@ -37,7 +37,10 @@
 //! for the capabilities the system has, each processor's `_CST` and
 //! `_CPC`, with the idle states and the scale its core would be handed
 //! (`idle`, the controller and each state; `speed`, the controller and
-//! the two frequencies) - and then evaluates every `_CRS` and `_PRT`,
+//! the two frequencies), the machine's events found and turned on as the
+//! resource would - `events`, the line FACP.aml names, and each general
+//! event: its number, its method, whether it wakes the machine and
+//! whether it would be on - and then evaluates every `_CRS` and `_PRT`,
 //! each thermal zone's `_TMP`, `\_S5` and `\_PTS(5)`. Each evaluation is a
 //! line with its path (each space
 //! connected one with its number); the resource's lines follow, then
@@ -79,6 +82,7 @@ const Io = std.Io;
 const sdk = @import("sdk");
 const hardware_acpi = sdk.hardware.acpi;
 const platform = sdk.resources.platform;
+const sdk_acpi = sdk.resources.acpi;
 const acpi = @import("acpi");
 const AcpiBase = acpi.AcpiBase;
 const namespace = acpi.namespace;
@@ -133,6 +137,8 @@ const Tool = struct {
     mode_port: u64 = 0,
     mode_value: u8 = 0,
     control: hardware_acpi.Register = .{},
+    /// The notifications shown so far: the number of the next.
+    notices_shown: u32 = 0,
 };
 
 const machine = acpi.machine.Machine{
@@ -148,7 +154,39 @@ const machine = acpi.machine.Machine{
     .access = access,
     .idleStates = idleStates,
     .speedScale = speedScale,
+    .startEvents = startEvents,
+    .wakeEvents = wakeEvents,
+    .holdServer = holdServer,
+    .releaseServer = releaseServer,
+    .signal = signal,
+    .lockGiven = lockGiven,
+    .awaitLock = sleep,
 };
+
+/// The events' task and server, which the tool does not start: the line
+/// said, and each general event the resource found, as it would serve it.
+fn startEvents(ab: *AcpiBase, line: u32) bool {
+    const tool = toolOf(ab);
+    print(tool, "events: on line {d}\n", .{line}) catch return false;
+    const events = &ab.events;
+    const table = events.table orelse return true;
+    for (table[0..events.count], 0..) |gpe, slot| {
+        if (gpe.flags & (sdk_acpi.ACPI_EVENTF_METHOD | sdk_acpi.ACPI_EVENTF_WAKE) == 0) continue;
+        const number = acpi.events.numberOf(events, @intCast(slot));
+        const kind = if (gpe.flags & sdk_acpi.ACPI_EVENTF_METHOD == 0) "-   " else if (gpe.flags & sdk_acpi.ACPI_EVENTF_LEVEL != 0) "_L.." else "_E..";
+        const wake = gpe.flags & sdk_acpi.ACPI_EVENTF_WAKE != 0;
+        const on = gpe.flags & sdk_acpi.ACPI_EVENTF_METHOD != 0 and !wake;
+        print(tool, "events: 0x{X:0>2} {s}{s}{s}\n", .{ number, kind, if (wake) " wakes" else "", if (on) " on" else "" }) catch return false;
+    }
+    return true;
+}
+
+/// One task: the tool never runs the server, nor anyone to signal.
+fn wakeEvents(_: *AcpiBase) void {}
+fn holdServer(_: *AcpiBase) void {}
+fn releaseServer(_: *AcpiBase) void {}
+fn signal(_: *AcpiBase, _: *sdk.exec.Task, _: u32) void {}
+fn lockGiven(_: *AcpiBase) void {}
 
 /// The scale a core would be handed, said: the controller and the two
 /// frequencies.
@@ -408,6 +446,7 @@ pub fn main(init: std.process.Init) !void {
         tool.mode_port = fixed.smi_cmd;
         tool.mode_value = fixed.acpi_enable;
         tool.control = fixed.pm1a_cnt_blk;
+        ab.events.line = fixed.sci_int;
     }
     acpi.start.facts(ab);
 
@@ -754,11 +793,12 @@ fn showTouched(tool: *Tool) !void {
 
 fn showNotices(tool: *Tool) !void {
     const ab = &tool.acpi;
-    while (acpi.notice.take(ab)) |taken| {
+    while (acpi.notice.next(ab, &tool.notices_shown, null)) |taken| {
         try put(tool, "  notify ");
         try showPath(tool, taken.node);
-        try print(tool, " 0x{X}\n", .{taken.value});
-        namespace.unhold(ab, taken.node);
+        try print(tool, " 0x{X}", .{taken.value});
+        if (taken.missed != 0) try print(tool, " ({d} before it not kept)", .{taken.missed});
+        try put(tool, "\n");
     }
 }
 

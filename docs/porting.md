@@ -319,8 +319,12 @@ const part = eb.FindBoardPart(null, st.PARTKIND_CRYPTO, st.CHIP_JH7110_CRYPTO) o
   hand each core the idle states its processor's `_CST` describes
   (platform.resource's SetIdleStates, which the chip's `idle` chooses
   from) and the frequencies its `_CPC` gives the core's levels
-  (SetSpeedScale), after which the chip sets the core's speed, behind a
-  file that keeps a start that never came back from being tried again. No driver reads the namespace to find its hardware: it finds
+  (SetSpeedScale), after which the chip sets the core's speed, and
+  serve the machine's events from then on - each event's method under
+  `\_GPE` run on the resource's own task as the event is raised, what a
+  method notifies told to whoever asked (AddAcpiNotify: a service's
+  source for that machine, never a driver) - behind a file that keeps a
+  start that never came back from being tried again. No driver reads the namespace to find its hardware: it finds
   its part in the list, as on every board. The module above cannot tell
   the difference, and that is the point.
 - **A part nobody lists does not exist.** Every driver of a part answers

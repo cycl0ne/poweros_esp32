@@ -9,12 +9,17 @@
 //! or LoadTable asks for are looked for among `tables`. Every address
 //! space is memory of its own, a byte for each address - each function's
 //! configuration space apart -, cleared until written; the accesses are
-//! counted, and one space can be made one the machine cannot reach. The
-//! idle states and the speed's scales handed to a core are kept, by its
-//! controller.
+//! counted, and one space can be made one the machine cannot reach, and
+//! a range of addresses one whose bytes a write of a 1 clears, as an
+//! event block's status half is. The idle states and the speed's scales
+//! handed to a core are kept, by its controller. The events' task and
+//! server are not started: the line they would be put on is kept, and
+//! the server's wakes of the task, its holds and the signals sent are
+//! counted - a test runs the server's and the task's work itself.
 
 const std = @import("std");
 const sdk = @import("sdk");
+const exec = sdk.exec;
 const platform = sdk.resources.platform;
 const AcpiBase = @import("../acpi_base.zig").AcpiBase;
 const machine = @import("../machine/_machine.zig");
@@ -68,6 +73,23 @@ pub const TestMachine = struct {
     /// The speed's scales handed to the cores, in order.
     scaled: [8]Scaled = undefined,
     scaled_count: u32 = 0,
+    /// Ranges of addresses whose bytes a written 1 clears and a 0 leaves:
+    /// status registers.
+    clearing: [4]Clearing = undefined,
+    clearing_count: u32 = 0,
+    /// The line the events' server would be on, null before it is, and
+    /// whether starting it fails; the task's wakes, the server's holds -
+    /// how many now, and how many in all -, the signals sent and the last
+    /// one, the lock given back and the waits for it.
+    events_line: ?u32 = null,
+    events_fail: bool = false,
+    woken: u32 = 0,
+    holding: i32 = 0,
+    holds: u32 = 0,
+    signalled: u32 = 0,
+    last_signal: ?struct { task: *exec.Task, signals: u32 } = null,
+    given: u32 = 0,
+    lock_waits: u32 = 0,
 
     pub fn base(test_machine: *TestMachine) *AcpiBase {
         return &test_machine.acpi;
@@ -103,6 +125,27 @@ pub const TestMachine = struct {
     pub fn said(test_machine: *const TestMachine, text: []const u8) bool {
         return std.mem.indexOf(u8, std.mem.span(test_machine.last), text) != null;
     }
+
+    /// The bytes of `space` from `start`, `length` of them, made status
+    /// registers: a written 1 clears its bit, a 0 leaves it.
+    pub fn clears(test_machine: *TestMachine, space: u8, start: u64, length: u64) void {
+        test_machine.clearing[test_machine.clearing_count] = .{ .space = space, .start = start, .end = start + length };
+        test_machine.clearing_count += 1;
+    }
+
+    fn clearsAt(test_machine: *const TestMachine, space: u8, address: u64) bool {
+        for (test_machine.clearing[0..test_machine.clearing_count]) |range| {
+            if (range.space == space and address >= range.start and address < range.end) return true;
+        }
+        return false;
+    }
+};
+
+/// Addresses of a space whose bytes a written 1 clears.
+pub const Clearing = struct {
+    space: u8,
+    start: u64,
+    end: u64,
 };
 
 const table = Machine{
@@ -118,7 +161,50 @@ const table = Machine{
     .access = access,
     .idleStates = idleStates,
     .speedScale = speedScale,
+    .startEvents = startEvents,
+    .wakeEvents = wakeEvents,
+    .holdServer = holdServer,
+    .releaseServer = releaseServer,
+    .signal = signal,
+    .lockGiven = lockGiven,
+    .awaitLock = awaitLock,
 };
+
+fn startEvents(ab: *AcpiBase, line: u32) bool {
+    const test_machine = machineOf(ab);
+    if (test_machine.events_fail) return false;
+    test_machine.events_line = line;
+    return true;
+}
+
+fn wakeEvents(ab: *AcpiBase) void {
+    machineOf(ab).woken += 1;
+}
+
+fn holdServer(ab: *AcpiBase) void {
+    const test_machine = machineOf(ab);
+    test_machine.holding += 1;
+    test_machine.holds += 1;
+}
+
+fn releaseServer(ab: *AcpiBase) void {
+    machineOf(ab).holding -= 1;
+}
+
+fn signal(ab: *AcpiBase, task: *exec.Task, signals: u32) void {
+    const test_machine = machineOf(ab);
+    test_machine.signalled += 1;
+    test_machine.last_signal = .{ .task = task, .signals = signals };
+}
+
+fn lockGiven(ab: *AcpiBase) void {
+    machineOf(ab).given += 1;
+}
+
+fn awaitLock(ab: *AcpiBase, milliseconds: u32) void {
+    machineOf(ab).lock_waits += 1;
+    sleep(ab, milliseconds);
+}
 
 /// The states a core was handed, by its controller.
 pub const Handed = struct {
@@ -165,7 +251,9 @@ fn access(ab: *AcpiBase, request: *const machine.Access, value: *u64) bool {
     for (0..request.width) |at| {
         const key: Key = .{ .space = request.space, .function = function, .address = request.address + at };
         if (request.write) {
-            test_machine.bytes.put(std.testing.allocator, key, @truncate(value.* >> @intCast(at * 8))) catch return false;
+            var byte: u8 = @truncate(value.* >> @intCast(at * 8));
+            if (test_machine.clearsAt(request.space, key.address)) byte = (test_machine.bytes.get(key) orelse 0) & ~byte;
+            test_machine.bytes.put(std.testing.allocator, key, byte) catch return false;
         } else {
             read |= @as(u64, test_machine.bytes.get(key) orelse 0) << @intCast(at * 8);
         }

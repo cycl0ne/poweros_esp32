@@ -5,9 +5,9 @@
 //! same code.
 //!
 //! **Before the tables load** the fixed description says where the lock
-//! the firmware shares with the system is and where its control blocks
-//! are (`facts`): the tables' own code may take that lock as they load.
-//! Nothing is touched.
+//! the firmware shares with the system is, where its control blocks are
+//! and where its event blocks (`facts`): the tables' own code may take
+//! that lock as they load. Nothing is touched.
 //!
 //! **Then, in order** (`run`):
 //! - the mode in which the machine's events are the system's (ACPI
@@ -36,7 +36,12 @@
 //! - each processor's `_CST`, its idle states handed to its core
 //!   (idle.zig), and its `_CPC`, the frequencies of its core's levels
 //!   handed to the core, whose speed the system sets from then on
-//!   (speed.zig).
+//!   (speed.zig);
+//! - the machine's events: the methods under `\_GPE` found, the events
+//!   the devices' `_PRW`s name marked as waking the machine - all the
+//!   devices', there or not, but the buttons' and the lid's -, the server
+//!   put on the event line and the events with a method that wake
+//!   nothing turned on (events/_events.zig).
 //!
 //! An evaluation that ends with an error is said by the interpreter and
 //! counted, and the start goes on with the next. Each method is said in
@@ -60,6 +65,7 @@ const Item = interpreter.Item;
 const Error = interpreter.Error;
 const region = @import("../region/_region.zig");
 const idle = @import("idle.zig");
+const events = @import("../events/_events.zig");
 
 /// Told of each name the start evaluates: before, with the arguments its
 /// method is given, and after, with what it answered or the error it
@@ -116,14 +122,21 @@ pub const Counts = struct {
 };
 
 /// What the start and `\_GL` take from the fixed description before the
-/// tables load: the firmware's lock in its control structure, and the
-/// control blocks the firmware is told through. Nothing is touched; a
-/// machine without the fixed hardware has neither.
+/// tables load: the firmware's lock in its control structure, the
+/// control blocks the firmware is told through, and the event blocks.
+/// Nothing is touched; a machine without the fixed hardware has none of
+/// them.
 pub fn facts(ab: *AcpiBase) void {
     const fadt = ab.machine.findTable(ab, "FACP", "", "") orelse return;
     const fixed = hardware_acpi.readFadt(@intFromPtr(fadt.ptr));
     if (fixed.flags & hardware_acpi.FLAG_HW_REDUCED_ACPI != 0) return;
     ab.control = .{ registerOf(fixed.pm1a_cnt_blk), registerOf(fixed.pm1b_cnt_blk) };
+    sharedLock(ab);
+    events.facts(ab, &fixed);
+}
+
+/// The firmware's half of the shared lock, in its control structure.
+fn sharedLock(ab: *AcpiBase) void {
     const structure = ab.machine.findTable(ab, "FACS", "", "") orelse return;
     if (structure.len < FACS_LEAST) return;
     const control = hardware_acpi.readFacs(@intFromPtr(structure.ptr));
@@ -174,6 +187,7 @@ pub fn run(ab: *AcpiBase, watch: ?*const Watch) u32 {
     startDevices(ab, watch, root, system_bus, &counts);
     if (system_bus) |bus| askPlatform(ab, watch, bus, &counts);
     idle.handOver(ab, watch, root, &counts);
+    events.start(ab, watch, root, &counts);
     machine.log(ab, exec.LOG_INFO, "started: %u _STA asked, %u devices not there; %u _INI run; %u evaluations ended with an error\n", .{
         counts.statuses, counts.absent, counts.inits, counts.failed,
     });
