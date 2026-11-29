@@ -478,7 +478,9 @@ pub const Capabilities = extern struct {
     /// `error_validation_failed` for such an image
     /// (`error_format_not_supported` until 1.135) and
     /// GetPhysicalDeviceFormatProperties said the format was sampled by
-    /// nothing. (Since 1.69.)
+    /// nothing. (Since 1.69.) Since 1.253 the signed channels too, of 8
+    /// bits and of 16, `r8_snorm` to `r16g16b16a16_snorm`, read as -1 to
+    /// 1, which the 8888 colour cannot hold at all.
     wide_channels: bool = false,
     /// A texture may keep whole numbers rather than a colour: an image of
     /// Vulkan's `_uint` and `_sint` formats, one channel, two or four, of

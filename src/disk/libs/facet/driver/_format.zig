@@ -398,21 +398,27 @@ fn describe(can: *const _instance.Capabilities, format: facet.Format) facet.Form
         .a8b8g8r8_srgb_pack32,
         .a2b10g10r10_unorm_pack32,
         => .{ .linear_tiling_features = 0, .optimal_tiling_features = target, .buffer_features = texels },
-        // The rest of them since 1.68: `_snorm` read as -1 to 1, `_srgb`
-        // read through the transfer function, the words whose channels
-        // are packed into them, and three channels of 32 bits. An
-        // `a8b8g8r8_..._pack32` word is where `r8g8b8a8_...` keeps its
-        // bytes on a little-endian machine, so those two are the same
-        // texels read twice over.
-        .r8_snorm,
-        .r8g8_snorm,
-        .r8g8b8a8_snorm,
-        .r16_snorm,
-        .r16g16_snorm,
-        .r16g16b16a16_snorm,
+        // The signed channels of 8 bits and 16 since 1.253, a texel
+        // buffer since 1.68: as the unsigned ones above where the device
+        // keeps them as they lie, sampled and filtered, a blit's source,
+        // written through by a function and read back, as v3dv says each
+        // filterable (v3dvx_formats.c:132, :138, :154, :159, :171, :176,
+        // :192). An A8B8G8R8 word is R8G8B8A8's bytes. No colour
+        // attachment, Vulkan asking for none of them: v3dv draws none of
+        // the four of 8 bits (their render target NO).
+        .r8_snorm, .r8g8_snorm, .r8g8b8a8_snorm, .a8b8g8r8_snorm_pack32, .r16_snorm, .r16g16_snorm, .r16g16b16a16_snorm => .{
+            .linear_tiling_features = 0,
+            .optimal_tiling_features = if (can.wide_channels) sampled | storage | transfer else 0,
+            .buffer_features = texels,
+        },
+        // The rest of them since 1.68: `_srgb` read through the transfer
+        // function, the words whose channels are packed into them, and
+        // three channels of 32 bits. An `a8b8g8r8_..._pack32` word is
+        // where `r8g8b8a8_...` keeps its bytes on a little-endian machine,
+        // so those two are the same texels read twice over. The snorms
+        // were here until 1.253.
         .r8_srgb,
         .r8g8_srgb,
-        .a8b8g8r8_snorm_pack32,
         .a2r10g10b10_unorm_pack32,
         .a2r10g10b10_uint_pack32,
         .r32g32b32_uint,
@@ -644,6 +650,31 @@ test "where the floats are kept, the formats of 32-bit floats are filtered where
 // The one format whose four features a single bool used to stand for is
 // not the only one a device differs on, so each is read where it belongs:
 // a device that keeps nothing says nothing of an image it cannot keep.
+test "the signed channels are sampled, filtered, blitted out of, copied both ways and written through by a function where the device keeps its channels, and never drawn into or blitted into; a texel buffer of each either way (since 1.253)" {
+    // v3dv's seven, each filterable (v3dvx_formats.c:132, :138, :154,
+    // :159, :171, :176, :192); R8G8B8A8_SNORM's storage image Vulkan asks
+    // of every device, the other six StorageImageExtendedFormats'.
+    const want = facet.FORMAT_FEATURE_SAMPLED_IMAGE | facet.FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR |
+        facet.FORMAT_FEATURE_BLIT_SRC | facet.FORMAT_FEATURE_STORAGE_IMAGE |
+        facet.FORMAT_FEATURE_TRANSFER_SRC | facet.FORMAT_FEATURE_TRANSFER_DST;
+    const texels = facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER | facet.FORMAT_FEATURE_STORAGE_TEXEL_BUFFER;
+    for ([7]facet.Format{ .r8_snorm, .r8g8_snorm, .r8g8b8a8_snorm, .a8b8g8r8_snorm_pack32, .r16_snorm, .r16g16_snorm, .r16g16b16a16_snorm }) |format| {
+        const kept = describe(&keeping, format);
+        try testing.expectEqual(want, kept.optimal_tiling_features);
+        try testing.expectEqual(@as(u32, 0), kept.linear_tiling_features);
+        try testing.expectEqual(texels, kept.buffer_features);
+        // Where the device unpacks its channels, nothing of an image: it
+        // would turn a texel's sign into 8 bits of no sign.
+        const unpacked = describe(&unpacking, format);
+        try testing.expectEqual(@as(u32, 0), unpacked.optimal_tiling_features | unpacked.linear_tiling_features);
+        try testing.expectEqual(texels, unpacked.buffer_features);
+        // And on a device keeping all but its channels, not either.
+        var others = keeping;
+        others.wide_channels = false;
+        try testing.expectEqual(@as(u32, 0), describe(&others, format).optimal_tiling_features);
+    }
+}
+
 test "one bool could not have answered for all of them" {
     // Had `kept_floats` stood in for `wide_channels` as well, these two
     // would move together; they do not.

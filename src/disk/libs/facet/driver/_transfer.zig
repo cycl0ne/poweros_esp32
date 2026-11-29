@@ -671,6 +671,13 @@ fn texelOf(image: *const Image, color: u32, parts: [4]f32, words: [4]u32) ?Texel
             .r16_unorm => .{ .two = channelPattern(.r16, u16, parts) },
             .r16g16_unorm => .{ .four = channelPattern(.rg16, u32, parts) },
             .r16g16b16a16_unorm => .{ .eight = channelPattern(.rgba16, u64, parts) },
+            // And the signed ones since 1.253, each held to -1 to 1.
+            .r8_snorm => .{ .one = channelPattern(.r8sn, u8, parts) },
+            .r8g8_snorm => .{ .two = channelPattern(.rg8sn, u16, parts) },
+            .r8g8b8a8_snorm, .a8b8g8r8_snorm_pack32 => .{ .four = channelPattern(.rgba8sn, u32, parts) },
+            .r16_snorm => .{ .two = channelPattern(.r16sn, u16, parts) },
+            .r16g16_snorm => .{ .four = channelPattern(.rg16sn, u32, parts) },
+            .r16g16b16a16_snorm => .{ .eight = channelPattern(.rgba16sn, u64, parts) },
             // And the whole numbers since 1.242, which the cores' texture
             // of them keeps in a buffer's bytes as well.
             else => wholeTexel(image.texels.format, wholes),
@@ -703,6 +710,13 @@ fn texelOf(image: *const Image, color: u32, parts: [4]f32, words: [4]u32) ?Texel
             .r16 => .{ .two = channelPattern(.r16, u16, parts) },
             .rg16 => .{ .four = channelPattern(.rg16, u32, parts) },
             .rgba16 => .{ .eight = channelPattern(.rgba16, u64, parts) },
+            // And the signed ones, each held to -1 to 1 (since 1.253).
+            .r8sn => .{ .one = channelPattern(.r8sn, u8, parts) },
+            .rg8sn => .{ .two = channelPattern(.rg8sn, u16, parts) },
+            .rgba8sn => .{ .four = channelPattern(.rgba8sn, u32, parts) },
+            .r16sn => .{ .two = channelPattern(.r16sn, u16, parts) },
+            .rg16sn => .{ .four = channelPattern(.rg16sn, u32, parts) },
+            .rgba16sn => .{ .eight = channelPattern(.rgba16sn, u64, parts) },
             // A texture of whole numbers takes the numbers themselves
             // (since 1.70), each held to what its channel holds: a clear
             // of such an image reads `uint32` or `int32` of the colour

@@ -562,6 +562,93 @@ test "the floats of one channel and two are kept as they lie, read as (red, 0, 0
     }
 }
 
+test "the signed channels are kept as they lie, 1 to 8 bytes a texel, read as -1 to 1 with -128 and -32768 as -1, written as the nearest number of the float held to -1 to 1, sampled as the colour of what is above 0, and written and read back whole by a function as the numbers they are (since 1.253)" {
+    // R8_SNORM, R8G8_SNORM, R8G8B8A8_SNORM, R16_SNORM, R16G16_SNORM and
+    // R16G16B16A16_SNORM (A8B8G8R8_SNORM_PACK32 is R8G8B8A8_SNORM's bytes).
+    try testing.expectEqual(@as(usize, 16 * 1), try Texture.bytes(.r8sn, 4, 4, 1));
+    try testing.expectEqual(@as(usize, 16 * 2), try Texture.bytes(.rg8sn, 4, 4, 1));
+    try testing.expectEqual(@as(usize, 16 * 4), try Texture.bytes(.rgba8sn, 4, 4, 1));
+    try testing.expectEqual(@as(usize, 16 * 2), try Texture.bytes(.r16sn, 4, 4, 1));
+    try testing.expectEqual(@as(usize, 16 * 4), try Texture.bytes(.rg16sn, 4, 4, 1));
+    try testing.expectEqual(@as(usize, 16 * 8), try Texture.bytes(.rgba16sn, 4, 4, 1));
+    var memory: [16]u64 = undefined;
+    inline for ([_]texture.Format{ .r8sn, .rg8sn, .rgba8sn, .r16sn, .rg16sn, .rgba16sn }) |format| {
+        try testing.expect(format.channels() and format.kept() and !format.floats() and !format.wholes() and !format.compressed());
+        try testing.expectEqual(format != .rgba16sn, format.small());
+        const one = format.channelsOf().?;
+        try testing.expect(one.signed);
+        const wide = one.bits == 16;
+        const most: f32 = if (wide) 32767 else 127;
+        @memset(&memory, 0);
+        var made = try Texture.init(format, 4, 4, 1, @ptrCast(&memory));
+        // Above 1, below 0 on a tie, between, and below -1: 127, -64, 32
+        // and -127, or 32767, -16384, 8192 and -32767, what the format has
+        // not got dropped.
+        made.setParts(0, 0, 0, 0, .{ 2, -0.5, 0.25, -2 });
+        const numbers = if (wide) [4]i32{ 32767, -16384, 8192, -32767 } else [4]i32{ 127, -64, 32, -127 };
+        var want_parts = [4]f32{ 0, 0, 0, 1 };
+        var want_wholes = [4]i64{ 0, 0, 0, 1 };
+        for (0..one.parts) |k| {
+            want_parts[k] = @as(f32, @floatFromInt(numbers[k])) / most;
+            want_wholes[k] = numbers[k];
+        }
+        try testing.expectEqual(want_parts, made.partsAt(0, 0, 0, 0));
+        try testing.expectEqual(want_wholes, made.wholesAt(0, 0, 0, 0));
+        // Its bytes as Vulkan lays them, red first, each a two's complement.
+        var bytes: [8]u8 = undefined;
+        for (0..one.parts) |k| {
+            if (wide) std.mem.writeInt(i16, bytes[k * 2 ..][0..2], @intCast(numbers[k]), .little) else bytes[k] = @bitCast(@as(i8, @intCast(numbers[k])));
+        }
+        const size = one.parts * one.bits / 8;
+        var back: [8]u8 = undefined;
+        made.texelsAt(0, 0, 0, 0, back[0..size]);
+        try testing.expectEqualSlices(u8, bytes[0..size], back[0..size]);
+        // The smallest number, -128 or -32768, is -1 as -127 or -32767 is,
+        // and read whole as it is.
+        var least: [8]u8 = undefined;
+        for (0..one.parts) |k| {
+            if (wide) std.mem.writeInt(i16, least[k * 2 ..][0..2], -32768, .little) else least[k] = 0x80;
+        }
+        made.putTexels(0, 0, 1, 0, least[0..size]);
+        var ones = [4]f32{ 0, 0, 0, 1 };
+        var lowest = [4]i64{ 0, 0, 0, 1 };
+        for (0..one.parts) |k| {
+            ones[k] = -1;
+            lowest[k] = if (wide) -32768 else -128;
+        }
+        try testing.expectEqual(ones, made.partsAt(0, 0, 1, 0));
+        try testing.expectEqual(lowest, made.wholesAt(0, 0, 1, 0));
+        // And written whole as it is, where a float of it would be held to
+        // -1: the numbers past the channel's held to it.
+        @memset(&back, 0);
+        made.setWholes(0, 0, 2, 0, .{ -40000, 40000, -5, 7 });
+        made.texelsAt(0, 0, 2, 0, back[0..size]);
+        made.setWholes(0, 0, 3, 0, lowest);
+        var again: [8]u8 = undefined;
+        made.texelsAt(0, 0, 3, 0, again[0..size]);
+        try testing.expectEqualSlices(u8, least[0..size], again[0..size]);
+        const held = if (wide) [4]i64{ -32768, 32767, -5, 7 } else [4]i64{ -128, 127, -5, 7 };
+        var want_held = [4]i64{ 0, 0, 0, 1 };
+        for (0..one.parts) |k| want_held[k] = held[k];
+        try testing.expectEqual(want_held, made.wholesAt(0, 0, 2, 0));
+        // A NaN is 0.
+        made.setParts(0, 0, 0, 1, .{ std.math.nan(f32), std.math.nan(f32), std.math.nan(f32), std.math.nan(f32) });
+        try testing.expectEqual([4]i64{ 0, 0, 0, if (one.parts == 4) 0 else 1 }, made.wholesAt(0, 0, 0, 1));
+        // A sample's colour: below 0 is 0, the rest the nearest of 255
+        // times its number over 127 or 32767 (32 of 127 and 8192 of 32767
+        // are 64.25 of 255), what the format has not got 0 and its alpha
+        // whole. -128 is 0 as -127 is.
+        const colors = [_]u32{ 0xFFFF_0000, 0xFFFF_0000, 0x00FF_0040 };
+        const first = colors[if (one.parts == 1) 0 else if (one.parts == 2) 1 else 2];
+        const nothing: u32 = if (one.parts == 4) 0 else 0xFF00_0000;
+        try testing.expectEqual(first, made.colorAt(0, 0, 0, 0));
+        try testing.expectEqual(nothing, made.colorAt(0, 0, 1, 0));
+        const nearest = texture.Sampling{ .format = format, .filter = .nearest, .address = .clamp };
+        try testing.expectEqual(first, sampleAt(nearest, &made, 0, 1.0 / 8.0, 1.0 / 8.0));
+        try testing.expectEqual(nothing, sampleAt(nearest, &made, 0, 3.0 / 8.0, 1.0 / 8.0));
+    }
+}
+
 /// A texture of `layers` layers, 4 x 4 with `levels` levels each: every
 /// texel of a level of a layer the colour `stackedColor` gives it.
 fn stacked(memory: []u64, layers: u32, levels: u32) !Texture {

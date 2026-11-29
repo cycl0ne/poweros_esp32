@@ -8478,4 +8478,30 @@ pub const LIBRARY_VERSION = 1;
 /// an Rg32f's two floats as they are, return_32 (v3d_nir_lower_image_load_
 /// store.c:48-62, :375-379). The SDK's `spirv.ImageFormat` names the
 /// three. Facet-wide.
-pub const LIBRARY_REVISION = 252;
+///
+/// 253: **The signed channels as images (docs/facet-vulkan10.md items 37
+/// and 57).** R8_SNORM, R8G8_SNORM, R8G8B8A8_SNORM, A8B8G8R8_SNORM_PACK32,
+/// R16_SNORM, R16G16_SNORM and R16G16B16A16_SNORM were a texel buffer
+/// alone. They are textures now on both devices, kept as they lie where
+/// the device keeps its channels (`can.wide_channels`):
+/// `texture.Format.r8sn`, `rg8sn`, `rgba8sn`, `r16sn`, `rg16sn` and
+/// `rgba16sn`, an A8B8G8R8 word R8G8B8A8's bytes. `partsAt` reads a
+/// channel as its number over 127 or 32767, -128 and -32768 as -1;
+/// `setParts` writes the nearest number of the float held to -1 to 1, a
+/// NaN 0; `wholesAt` and `setWholes` take the numbers as they are; and a
+/// sample's colour is 0 below 0. They say SAMPLED_IMAGE, FILTER_LINEAR,
+/// BLIT_SRC, TRANSFER_SRC and TRANSFER_DST, and STORAGE_IMAGE: v3dv's
+/// seven, each filterable (v3dvx_formats.c:132, :138, :154, :159, :171,
+/// :176, :192). On the V3D the TMU reads them as R8_SNORM (1) to
+/// RGBA16_SNORM (15) (v3d_packet.xml:334-348; `tiling.Texels`), and a
+/// program stores them as v3d71_nir_lower_image_store does with TO_SNORM
+/// (v3d_nir_lower_image_load_store.c:242-274): the 8-bit ones a VFPACK,
+/// VFTOSNORM8 and V8PACK (:153-195), the 16-bit ones an FTOSNORM16 a
+/// channel and a VPACK a pair (:197-239), two new steps of the walk
+/// (`Integer.pack_snorm_8` and `snorm_16`; nir_to_vir.c:1833-1835,
+/// :1850-1853). A constant's VFTOSNORM8 is folded as
+/// pack_2x16_to_snorm_2x8_v3d is (nir_opcodes.py:1829-1830), but each
+/// byte kept to its own half, where Mesa's fold lets a negative low one
+/// fill the high half with ones. The SDK's `spirv.ImageFormat` names the
+/// six. Facet-wide.
+pub const LIBRARY_REVISION = 253;
