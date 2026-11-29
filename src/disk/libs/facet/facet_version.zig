@@ -8440,4 +8440,23 @@ pub const LIBRARY_VERSION = 1;
 /// a load too, is not ported, as before, and v3d does not ask nir_opt_sink
 /// or nir_opt_move to move image loads (nir_to_vir.c:2364-2367,
 /// vir.c:2147-2149). V3D-only.
-pub const LIBRARY_REVISION = 250;
+///
+/// 251: **A texture's own channels on the V3D (docs/facet-vulkan10.md
+/// item 57).** R8G8_UNORM, R16_UNORM, R16G16_UNORM and
+/// R16G16B16A16_UNORM, which the V3D refused until now
+/// (`can.wide_channels` false), are kept as they lie and the TMU reads
+/// each as its own type, RG8 (2), R16 (10), RG16 (12) and RGBA16 (14),
+/// under SWIZ_XY01, SWIZ_X001 and SWIZ_XYZW, as v3dv has them
+/// (v3dvx_formats.c:137, :152, :158, :175; `tiling.Texels`). A clear
+/// writes each channel held to 0 to 1 at its width, and a copy, a blit
+/// and a function on the cores read the bytes where the tiling put them.
+/// The four are storage formats of StorageImageExtendedFormats as well:
+/// Rgba16, Rg16 and R16 are return_32 (v3d_nir_lower_image_load_store.c:
+/// 48-62), read as 32-bit floats and written as pack_16bit writes them
+/// with TO_UNORM, each channel an FTOUNORM16 and each pair a VPACK
+/// (:197-239); Rg8 is read as two halves and written as pack_8bit writes
+/// it, VFPACK, VFTOUNORM8 and V8PACK (:153-195). FTOUNORM16 is a new step
+/// of the walk (`Integer.unorm_16`, f2unorm_16_v3d, nir_to_vir.c:
+/// 1845-1848), folded as pack_unorm_1x16 (nir_constant_expressions.py:
+/// 239-252). The SDK's `spirv.ImageFormat` names the four. V3D-only.
+pub const LIBRARY_REVISION = 251;

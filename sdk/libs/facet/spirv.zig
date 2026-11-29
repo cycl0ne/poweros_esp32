@@ -339,7 +339,9 @@ pub const Dim = enum(u32) { dim_1d = 0, dim_2d = 1, dim_3d = 2, cube = 3, subpas
 /// Shader as well: Rgba32i, Rgba16i, Rgba8i and R32i, and their unsigned
 /// four. Since facet 1.248 twelve of StorageImageExtendedFormats: R8,
 /// R11fG11fB10f, and the whole numbers of one channel and two, of 8, 16
-/// and 32 bits, but R32i and R32ui, which need no capability.
+/// and 32 bits, but R32i and R32ui, which need no capability. Since
+/// facet 1.251 four more of it: Rgba16, Rg16, Rg8 and R16, of 16 bits a
+/// channel or two bytes, normalized and unsigned.
 pub const ImageFormat = enum(u32) {
     unknown = 0,
     rgba32f = 1,
@@ -347,6 +349,10 @@ pub const ImageFormat = enum(u32) {
     r32f = 3,
     rgba8 = 4,
     r11fg11fb10f = 8,
+    rgba16 = 10,
+    rg16 = 12,
+    rg8 = 13,
+    r16 = 14,
     r8 = 15,
     rgba32i = 21,
     rgba16i = 22,

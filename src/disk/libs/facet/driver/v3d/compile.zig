@@ -555,6 +555,13 @@ pub const StorageFormat = enum(u5) {
     rg16i,
     rg32ui,
     rg32i,
+    /// The channels of the texture's own, of 16 bits a channel or two
+    /// bytes, normalized and unsigned, which the device keeps as they
+    /// lie since 1.251 (`tiling.Texels.rgba16`, `rg16`, `r16`, `rg8`).
+    rgba16,
+    rg16,
+    rg8,
+    r16,
 
     /// The format a storage image's OpTypeImage names, or null for one
     /// none of these is.
@@ -584,6 +591,10 @@ pub const StorageFormat = enum(u5) {
             .rg16i => .rg16i,
             .rg32ui => .rg32ui,
             .rg32i => .rg32i,
+            .rgba16 => .rgba16,
+            .rg16 => .rg16,
+            .rg8 => .rg8,
+            .r16 => .r16,
             else => null,
         };
     }
@@ -593,7 +604,7 @@ pub const StorageFormat = enum(u5) {
     /// where it is one (since 1.247).
     pub fn whole(format: StorageFormat) Whole {
         return switch (format) {
-            .rgba8, .rgba16f, .rgba32f, .r32f, .r8, .r11g11b10f => .none,
+            .rgba8, .rgba16f, .rgba32f, .r32f, .r8, .r11g11b10f, .rgba16, .rg16, .rg8, .r16 => .none,
             .rgba8ui, .rgba16ui, .rgba32ui, .r32ui, .r8ui, .rg8ui, .r16ui, .rg16ui, .rg32ui => .unsigned,
             .rgba8i, .rgba16i, .rgba32i, .r32i, .r8i, .rg8i, .r16i, .rg16i, .rg32i => .signed,
         };
@@ -603,11 +614,12 @@ pub const StorageFormat = enum(u5) {
     /// each, and takes them so: v3d_gl_format_is_return_32, a channel of
     /// more than 16 bits, or of 16 normalized
     /// (v3d_nir_lower_image_load_store.c:48-62), P1's output_type_32_bit
-    /// on a load and a store alike (v3d_tex.c:580). The others' come back
-    /// as two words of four halves, and an RGBA16F one's are its own.
+    /// on a load and a store alike (v3d_tex.c:580): Rgba16's, Rg16's and
+    /// R16's 16 normalized bits a channel since 1.251. The others' come
+    /// back as two words of four halves, and an RGBA16F one's are its own.
     pub fn wide(format: StorageFormat) bool {
         return switch (format) {
-            .rgba32f, .r32f, .rgba32ui, .rgba32i, .r32ui, .r32i, .rg32ui, .rg32i => true,
+            .rgba32f, .r32f, .rgba32ui, .rgba32i, .r32ui, .r32i, .rg32ui, .rg32i, .rgba16, .rg16, .r16 => true,
             else => false,
         };
     }
@@ -617,8 +629,8 @@ pub const StorageFormat = enum(u5) {
     /// v3d_nir_lower_image_load_store.c:363-364).
     pub fn channels(format: StorageFormat) u32 {
         return switch (format) {
-            .r32f, .r32ui, .r32i, .r8, .r8ui, .r8i, .r16ui, .r16i => 1,
-            .rg8ui, .rg8i, .rg16ui, .rg16i, .rg32ui, .rg32i => 2,
+            .r32f, .r32ui, .r32i, .r8, .r8ui, .r8i, .r16ui, .r16i, .r16 => 1,
+            .rg8ui, .rg8i, .rg16ui, .rg16i, .rg32ui, .rg32i, .rg16, .rg8 => 2,
             .r11g11b10f => 3,
             else => 4,
         };
@@ -802,11 +814,15 @@ pub const profile: spirv.Profile = .{
     // (`can.whole_textures`, since 1.242). Since 1.248 twelve of
     // StorageImageExtendedFormats, which it keeps as they lie as well:
     // R8 (`tiling.Texels.r8`), R11fG11fB10f (`rg11b10f`) and the whole
-    // numbers of one channel and two. The rest of that capability's are
-    // kept unpacked to 8 bits a channel, or not at all, and
-    // shaderStorageImageExtendedFormats, which asks for all of them,
-    // stays false.
-    .storage_formats = &.{ .rgba8, .rgba16f, .rgba32f, .r32f, .rgba8ui, .rgba8i, .rgba16ui, .rgba16i, .rgba32ui, .rgba32i, .r32ui, .r32i, .r8, .r11fg11fb10f, .r8ui, .r8i, .rg8ui, .rg8i, .r16ui, .r16i, .rg16ui, .rg16i, .rg32ui, .rg32i },
+    // numbers of one channel and two. Since 1.251 four more, the
+    // channels of the texture's own it keeps as they lie since then
+    // (`can.wide_channels`): Rgba16, Rg16, R16 and Rg8 (v3dvx_formats.c:
+    // 137, :152, :158, :175). The rest of that capability's, the snorms,
+    // the halves of one channel and two, the floats of two and the
+    // 10/10/10/2 words, are kept unpacked to 8 bits a channel or not at
+    // all, and shaderStorageImageExtendedFormats, which asks for all of
+    // them, stays false.
+    .storage_formats = &.{ .rgba8, .rgba16f, .rgba32f, .r32f, .rgba8ui, .rgba8i, .rgba16ui, .rgba16i, .rgba32ui, .rgba32i, .r32ui, .r32i, .r8, .r11fg11fb10f, .r8ui, .r8i, .rg8ui, .rg8i, .r16ui, .r16i, .rg16ui, .rg16i, .rg32ui, .rg32i, .rgba16, .rg16, .rg8, .r16 },
     // A bias, a level and a constant texel offset, TMUB's and P2's
     // (handle_tex_src, v3d_tex.c:129-170; since 1.180); and a gradient,
     // which nir_lower_tex's lower_txd makes a level (vir.c:802; since
@@ -1180,11 +1196,19 @@ pub const Integer = enum(u32) {
     /// R11fG11fB10f texel with (v3d_nir_lower_image_load_store.c:
     /// 110-119; since 1.248).
     pack_11f11f10f,
+    /// A float held to 0 to 1 and made the nearest even of 65535 times
+    /// it, in the low 16 bits of a word: f2unorm_16_v3d
+    /// (nir_opcodes.py:1833), _mesa_float_to_unorm16's pack_unorm_1x16
+    /// (nir_constant_expressions.py:239-252, :355-360), the V3D's
+    /// FTOUNORM16 (nir_to_vir.c:1845-1848), which pack_16bit converts a
+    /// channel of 16 normalized bits with (v3d_nir_lower_image_load_store.c:
+    /// 197-239; since 1.251).
+    unorm_16,
 
     /// Whether it reads one value, not two.
     pub fn unary(op: Integer) bool {
         return switch (op) {
-            .ineg, .iabs, .inot, .f2i32, .f2u32, .i2f32, .u2f32, .b2f32, .b2i32, .uclz, .half_float, .pack_unorm_8 => true,
+            .ineg, .iabs, .inot, .f2i32, .f2u32, .i2f32, .u2f32, .b2f32, .b2i32, .uclz, .half_float, .pack_unorm_8, .unorm_16 => true,
             else => false,
         };
     }
@@ -11294,6 +11318,7 @@ fn foldedInteger(work: *Work, op: Integer, a: u16, b: ?u16) Error!?u16 {
             .pack_4x8 => bytesOfPairs(x, y),
             .pack_2x16 => (x & 0xffff) | y << 16,
             .pack_11f11f10f => smallFloatsOf(x, y),
+            .unorm_16 => unorm16Of(f),
         };
         work.pool[out + k] = @bitCast(word);
     }
@@ -11318,6 +11343,15 @@ fn unormOfHalf(word: u32) u32 {
     if (f > 1) return 255;
     if (std.math.isNan(f)) return 0;
     return @intFromFloat(roundEven(f * 255));
+}
+
+/// pack_unorm_1x16 of `f` (nir_constant_expressions.py:239-252), which
+/// f2unorm_16_v3d folds to (:355-360): held to 0 to 1 and the nearest
+/// even of 65535 times it, a NaN 0, as `unormOfHalf` has one (since
+/// 1.251).
+fn unorm16Of(f: f32) u32 {
+    if (std.math.isNan(f)) return 0;
+    return @intFromFloat(roundEven(@min(@max(f, 0.0), 1.0) * 65535.0));
 }
 
 /// pack_2x16_to_unorm_2x8_v3d's word (nir_opcodes.py:1827-1828): each half
@@ -12045,6 +12079,13 @@ fn readStorage(work: *Work, operands: []const u32) Error!void {
 /// two a VFPACK, the third with any half another, and the two a
 /// V11FPACK (:110-119); the half Mesa leaves undefined is the third
 /// again here.
+///
+/// Since 1.251 the channels of the texture's own (`can.wide_channels`):
+/// an Rg8's two bytes of 0 to 1 as an R8's one, the two a VFPACK, its
+/// halves VFTOUNORM8 and the pair the four bytes twice (pack_8bit with
+/// TO_UNORM); an R16's, an Rg16's and an Rgba16's 16 normalized bits a
+/// channel each an FTOUNORM16 (f2unorm_16_v3d), and each pair a VPACK
+/// (pack_16bit with TO_UNORM, :197-239).
 /// A compute program's
 /// or a fragment program's, as `readStorage`; a fragment program's is
 /// written where the pixel is covered alone, the TMU's per-pixel mask
@@ -12100,6 +12141,23 @@ fn writeStorage(work: *Work, operands: []const u32) Error!void {
         .rg16i => try integerOf(work, .pack_2x16, channels[0], channels[1]),
         .rg32ui, .rg32i => try vectorOf(work, channels[0..2]),
         .r11g11b10f => try integerOf(work, .pack_11f11f10f, try integerOf(work, .pack_half, channels[0], channels[1]), try integerOf(work, .pack_half, channels[2], channels[2])),
+        // Two bytes of 0 to 1, as an R8's one is packed: the two a VFPACK,
+        // its halves VFTOUNORM8, and the pair the four bytes twice
+        // (pack_8bit with TO_UNORM, :153-195; since 1.251).
+        .rg8 => words: {
+            const pair = try integerOf(work, .pack_unorm_8, try integerOf(work, .pack_half, channels[0], channels[1]), null);
+            break :words try integerOf(work, .pack_4x8, pair, pair);
+        },
+        // And 16 normalized bits a channel: each FTOUNORM16, and each pair
+        // a VPACK, one word of two or two of four (pack_16bit with
+        // TO_UNORM, :197-239; since 1.251).
+        .r16 => try integerOf(work, .unorm_16, channels[0], null),
+        .rg16 => try integerOf(work, .pack_2x16, try integerOf(work, .unorm_16, channels[0], null), try integerOf(work, .unorm_16, channels[1], null)),
+        .rgba16 => words: {
+            var unorms: [4]u16 = undefined;
+            for (&unorms, channels) |*unorm, channel| unorm.* = try integerOf(work, .unorm_16, channel, null);
+            break :words try vectorOf(work, &.{ try integerOf(work, .pack_2x16, unorms[0], unorms[1]), try integerOf(work, .pack_2x16, unorms[2], unorms[3]) });
+        },
     };
     _ = try put(work, .{ .tag = .image_store, .kind = .f32x1, .a = coordinate, .b = words, .at = which });
     work.images_written = true;
@@ -14922,10 +14980,12 @@ test "a constant texel stored to a storage image of StorageImageExtendedFormats 
 }
 
 test "a storage image of StorageImageExtendedFormats the V3D does not keep as it lies is refused, and one of a Sampled Type of the other kind (since 1.248)" {
-    // glslc's R8 made an Rg16f (7), an R16 (14), and an Rg8 (13): their
-    // texels are kept unpacked to 8 bits a channel on this device, or
-    // not at all (`storage_formats`).
-    inline for (.{ 7, 14, 13 }) |format| try testing.expect(spirv.look(&comptime patched(&reference.glslc_extended_stored, .type_image, 0, 7, format), profile) == .fault);
+    // glslc's R8 made an Rg16f (7), an R16f (9), and an Rgba16Snorm (16):
+    // their texels are kept unpacked to 8 bits a channel on this device,
+    // or not at all (`storage_formats`). Until 1.251 an R16 (14) and an
+    // Rg8 (13) were refused as well, and are taken since.
+    inline for (.{ 7, 9, 16 }) |format| try testing.expect(spirv.look(&comptime patched(&reference.glslc_extended_stored, .type_image, 0, 7, format), profile) == .fault);
+    inline for (.{ 14, 13 }) |format| try testing.expect(spirv.look(&comptime patched(&reference.glslc_extended_stored, .type_image, 0, 7, format), profile) == .seen);
     try testing.expect(spirv.look(&reference.glslc_extended_stored, profile) == .seen);
     try testing.expect(spirv.look(&reference.glslc_extended_others, profile) == .seen);
     // The R8 of unsigned integers (%10), and the Rg8ui of floats (%18).
@@ -14933,6 +14993,135 @@ test "a storage image of StorageImageExtendedFormats the V3D does not keep as it
     try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_extended_stored, .type_image, 0, 1, 10)));
     work = .{};
     try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_extended_stored, .type_image, 2, 1, 18)));
+}
+
+test "through Mesa's back end, the four storage formats of a texture's own channels: an Rgba16, an Rg16 and an R16 read as 32-bit floats and written by FTOUNORM16 and VPACK, and an Rg8 read as two halves and written by VFPACK, VFTOUNORM8 and V8PACK (since 1.251)" {
+    // v3d71_nir_lower_image_store's pack_xbit of TO_UNORM
+    // (v3d_nir_lower_image_load_store.c:241-274): pack_16bit's
+    // f2unorm_16_v3d of each channel and VPACK of each pair (:197-239),
+    // pack_8bit's VFPACK, VFTOUNORM8 and V8PACK (:153-195). A channel of
+    // 16 normalized bits is return_32 (:48-62), its load and its store
+    // under output_type_32_bit (v3d_tex.c:580); two bytes are not, and
+    // come back as one word of two halves.
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_wide_stored);
+    for ([4]StorageFormat{ .rgba16, .rg16, .r16, .rg8 }, 0..) |format, k| try testing.expectEqual(Sampler{ .set = 0, .binding = @intCast(k), .storage = true, .format = format }, code.sampled()[k]);
+    // Four channels, two and one of 16 bits.
+    try testing.expectEqual(@as(usize, 7), countOf(code, "ftounorm16"));
+    // The Rgba16's two pairs and the Rg16's one.
+    try testing.expectEqual(@as(usize, 3), countOf(code, "vpack"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "vfpack"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "vftounorm8"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "v8pack"));
+    // Two words of the Rgba16 and one of each other.
+    try testing.expectEqual(@as(usize, 5), countOf(code, "tmud"));
+    // The Rgba16's four floats, the Rg16's two, the R16's one, and the
+    // Rg8's word of two halves.
+    try testing.expectEqual(@as(usize, 8), countOf(code, "ldtmu"));
+    try expectStream(&.{
+        wordOf(0xFFFF),
+        wordOf(16),
+        .{ .work_group_base = 0 },
+        .{ .work_group_base = 1 },
+        wordOf(26),
+        .{ .image = .{ .unit = 0, .bits = 15 } },
+        wordOf(per_pixel_mask | output_type_32_bit),
+        wordOf(@bitCast(@as(f32, 0.75))),
+        .{ .image = .{ .unit = 0, .bits = 0 } },
+        wordOf(per_pixel_mask | output_type_32_bit),
+        .{ .image = .{ .unit = 1, .bits = 3 } },
+        wordOf(per_pixel_mask | output_type_32_bit),
+        .{ .image = .{ .unit = 1, .bits = 0 } },
+        wordOf(per_pixel_mask | output_type_32_bit),
+        .{ .image = .{ .unit = 2, .bits = 1 } },
+        wordOf(per_pixel_mask | output_type_32_bit),
+        .{ .image = .{ .unit = 2, .bits = 0 } },
+        wordOf(per_pixel_mask | output_type_32_bit),
+        .{ .image = .{ .unit = 3, .bits = 1 } },
+        .{ .image = .{ .unit = 3, .bits = 0 } },
+    }, code.stream());
+}
+
+test "a constant texel stored to a storage image of a texture's own channels is folded to the words its packs make: an Rgba16's four 16 bits in two words, an Rg16's two in one, an R16's one, and an Rg8's two bytes twice (since 1.251)" {
+    // nir_opt_constant_folding of pack_16bit's f2unorm_16_v3d and VPACK
+    // (v3d_nir_lower_image_load_store.c:197-239): 0.25 is 0x4000, 0.75
+    // 0xBFFF, 0.5 the even 0x8000 of 32767.5, 1.5 and -1 held to 0xFFFF
+    // and 0, 0.125 0x2000; and of pack_8bit's VFPACK, VFTOUNORM8 and
+    // V8PACK of 0.25 and 0.75, 64 and 191 a byte (:153-195).
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_wide_constants);
+    try expectStream(&.{
+        wordOf(0xFFFF),
+        wordOf(16),
+        .{ .work_group_base = 0 },
+        .{ .work_group_base = 1 },
+        wordOf(26),
+        wordOf(0xBFFF_4000),
+        wordOf(0xFFFF_8000),
+        .{ .image = .{ .unit = 0, .bits = 0 } },
+        wordOf(per_pixel_mask | output_type_32_bit),
+        wordOf(0x0000_BFFF),
+        .{ .image = .{ .unit = 1, .bits = 0 } },
+        wordOf(per_pixel_mask | output_type_32_bit),
+        wordOf(0x2000),
+        .{ .image = .{ .unit = 2, .bits = 0 } },
+        wordOf(per_pixel_mask | output_type_32_bit),
+        wordOf(0xBF40_BF40),
+        .{ .image = .{ .unit = 3, .bits = 0 } },
+    }, code.stream());
+}
+
+test "a texelFetch at highp of an RGBA16, an RG16, an R16 and an RG8 texture asks the TMU for 32-bit floats, as many words as the program reads (since 1.251)" {
+    // v3dv samples a sampler not of RelaxedPrecision at 32 bits
+    // (v3dv_pipeline.c:775-787), whatever its format, and the TMU reads
+    // each as its own type (`tiling.Texels`).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_wide_numbers);
+    try testing.expectEqual(@as(usize, 9), countOf(code, "ldtmu"));
+    try expectStream(&.{
+        textureOf(0, 15),
+        wordOf(per_pixel_mask | output_type_32_bit),
+        textureOf(1, 3),
+        wordOf(per_pixel_mask | output_type_32_bit),
+        textureOf(2, 1),
+        wordOf(per_pixel_mask | output_type_32_bit),
+        textureOf(3, 3),
+        wordOf(per_pixel_mask | output_type_32_bit),
+        wordOf(@bitCast(@as(f32, 37.0))),
+    }, code.stream());
+}
+
+test "FTOUNORM16's word is the 16 bits Mesa folds f2unorm_16_v3d to: 0 below 0 and for a NaN, 65535 above 1, else the nearest even of 65535 times the float, folded and worked out on the host alike (since 1.251)" {
+    // pack_unorm_1x16 (nir_constant_expressions.py:239-252, :355-360).
+    const cases = [_]struct { value: f32, unorm: u32 }{
+        .{ .value = 0.0, .unorm = 0 },
+        .{ .value = 1.0, .unorm = 65535 },
+        .{ .value = -0.5, .unorm = 0 },
+        .{ .value = -std.math.inf(f32), .unorm = 0 },
+        .{ .value = 2.0, .unorm = 65535 },
+        .{ .value = std.math.inf(f32), .unorm = 65535 },
+        .{ .value = std.math.nan(f32), .unorm = 0 },
+        // 32767.5, a tie, to the even; 16383.75 up.
+        .{ .value = 0.5, .unorm = 32768 },
+        .{ .value = 0.25, .unorm = 16384 },
+        .{ .value = 1.0 / 65535.0, .unorm = 1 },
+        .{ .value = 0.4 / 65535.0, .unorm = 0 },
+        // Floats whose product with 65535 is a tie at an even number,
+        // 16384.5 and 40000.5: down, where a rounding away from 0 goes up.
+        .{ .value = @bitCast(@as(u32, 0x3E80_0180)), .unorm = 16384 },
+        .{ .value = @bitCast(@as(u32, 0x3F1C_411C)), .unorm = 40000 },
+    };
+    for (cases) |case| {
+        try testing.expectEqual(case.unorm, unorm16Of(case.value));
+        var work: Work = .{};
+        const folded = try integerOf(&work, .unorm_16, try integerSplat(&work, .f32x1, @bitCast(case.value)), null);
+        try testing.expectEqual(Tag.constant, work.steps[folded].tag);
+        try testing.expectEqual(case.unorm, @as(u32, @bitCast(work.pool[work.steps[folded].at])));
+        work = .{};
+        const varying = try put(&work, .{ .tag = .input, .kind = .f32x4 });
+        const made = try integerOf(&work, .unorm_16, try floatStep(&work, partOf(&work, varying, 0)), null);
+        try testing.expectEqual(case.unorm, @as(u32, @bitCast(evaluatedOf(&work, made, .{ case.value, 0, 0, 0 }, 0)[0])));
+    }
 }
 
 test "V11FPACK's word of two halves and one is the three floats of no sign of 11, 11 and 10 bits that Mesa folds it to, below 0 none, past the largest the largest, a NaN one, a tie to the even, and a denormal (since 1.248)" {
@@ -16446,6 +16635,7 @@ fn evaluatedStep(work: *const Work, values: *const [most_steps]?[4]f32, at: u16,
                     .pack_4x8 => @bitCast(bytesOfPairs(u, v)),
                     .pack_2x16 => @bitCast((u & 0xffff) | v << 16),
                     .pack_11f11f10f => @bitCast(smallFloatsOf(u, v)),
+                    .unorm_16 => @bitCast(unorm16Of(x[k])),
                     else => @bitCast(switch (op) {
                         .iadd => u +% v,
                         .isub => u -% v,

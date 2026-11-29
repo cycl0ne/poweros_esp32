@@ -228,7 +228,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.99 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.101 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K";
@@ -1953,6 +1953,96 @@ fn extendedTexel(which: usize, x: u32, y: u32, into: []u8) usize {
     }
 }
 
+/// The formats of "shipped wide stored"'s four images: the channels of a
+/// texture's own, of StorageImageExtendedFormats, each kept as it lies by
+/// the V3D since facet 1.251 (`Capabilities.wide_channels`; since 1.100).
+const wide_formats = [4]facet.Format{ .r16g16b16a16_unorm, .r16g16_unorm, .r16_unorm, .r8g8_unorm };
+
+/// Texel (`x`, `y`) of "shipped wide stored"'s image `which`, of
+/// `wide_formats`, into `into`, little end first; the bytes it takes. Each
+/// channel of 16 bits tells the texels apart in its low bits as well
+/// (since 1.100).
+fn wideTexel(which: usize, x: u32, y: u32, into: []u8) usize {
+    switch (which) {
+        0 => {
+            const four = [4]u32{ x * 4000 + y * 97 + 5, 65535 - y * 4000 - x * 31, x * y * 257 + 1234, 30000 + x * 1000 + y * 700 };
+            for (four, 0..) |channel, c| std.mem.writeInt(u16, into[c * 2 ..][0..2], @truncate(channel), .little);
+            return 8;
+        },
+        1 => {
+            std.mem.writeInt(u16, into[0..2], @truncate(x * 4300 + y * 7), .little);
+            std.mem.writeInt(u16, into[2..4], @truncate(y * 4300 + x * 11), .little);
+            return 4;
+        },
+        2 => {
+            std.mem.writeInt(u16, into[0..2], @truncate(x * 4096 + y * 256 + 17), .little);
+            return 2;
+        },
+        else => {
+            into[0..2].* = .{ @truncate(x * 16 + y), @truncate(255 - x * 8 - y) };
+            return 2;
+        },
+    }
+}
+
+/// What `shipped_wide_stored` computes, for the cores: each texel of the
+/// group of 8x8 in the four storage images at set 0, bindings 0 to 3,
+/// read and written back changed: the RGBA16's four reversed and each
+/// three quarters, the RG16's green taken from 1 and its red squared, the
+/// R16's half taken from 1, and the RG8's two swapped, the red taken from
+/// 1 (`Texture.partsAt`, `setParts`; since 1.100).
+fn wideStored(groups: *const shader.Groups) callconv(.c) void {
+    var images: [4]*facet.texture.Texture = undefined;
+    for (&images, 0..) |*image, k| image.* = groups.resources.written(0, @intCast(k), 0) orelse return;
+    for (0..stored_group) |j| for (0..stored_group) |i| {
+        const x = groups.group[0] * stored_group + @as(u32, @intCast(i));
+        const y = groups.group[1] * stored_group + @as(u32, @intCast(j));
+        const f = images[0].partsAt(0, 0, x, y);
+        images[0].setParts(0, 0, x, y, .{ f[3] * 0.75, f[2] * 0.75, f[1] * 0.75, f[0] * 0.75 });
+        const t = images[1].partsAt(0, 0, x, y);
+        images[1].setParts(0, 0, x, y, .{ 1 - t[1], t[0] * t[0], 0, 0 });
+        const o = images[2].partsAt(0, 0, x, y);
+        images[2].setParts(0, 0, x, y, .{ 1 - o[0] * 0.5, 1 - o[1] * 0.5, 1 - o[2] * 0.5, 1 - o[3] * 0.5 });
+        const b = images[3].partsAt(0, 0, x, y);
+        images[3].setParts(0, 0, x, y, .{ b[1], 1 - b[0], 0, 0 });
+    };
+}
+
+/// What `shipped_wide_numbers` computes, for the cores: the four textures
+/// at set 0, bindings 0 to 3, at the texel the two floats of varying 0
+/// times `whole_side` make integers towards zero, mixed into a colour.
+/// Blue is the fraction of 37 times the R16's red and the RGBA16's blue,
+/// which 16 bits a channel keep and 8 would not (since 1.100).
+fn wideNumbersFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    var textures: [4]*const facet.texture.Texture = undefined;
+    for (&textures, 0..) |*each, k| each.* = fragments.resources.sampled(0, @intCast(k), 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const row = rows.at(quad);
+        const w = @as(shader.Pixels, @splat(1)) / row[0];
+        const us: [4]f32 = row[1] * w;
+        const vs: [4]f32 = row[2] * w;
+        var made: [4]shader.Pixels = undefined;
+        inline for (0..4) |i| {
+            const x: u32 = @intCast(std.math.clamp(towardZero(us[i] * whole_side), 0, whole_side - 1));
+            const y: u32 = @intCast(std.math.clamp(towardZero(vs[i] * whole_side), 0, whole_side - 1));
+            const f = textures[0].partsAt(0, 0, x, y);
+            const t = textures[1].partsAt(0, 0, x, y);
+            const o = textures[2].partsAt(0, 0, x, y)[0];
+            const b = textures[3].partsAt(0, 0, x, y);
+            const turned = o * 37.0 + f[2];
+            made[0][i] = f[0] * 0.5 + t[0] * 0.5;
+            made[1][i] = f[1] * 0.5 + b[0] * 0.5;
+            made[2][i] = turned - @floor(turned);
+            made[3][i] = t[1] * 0.5 + b[1] * 0.5 * f[3];
+        }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
 /// What `shipped_extended_stored` computes, for the cores: each texel of
 /// the group of 8x8 in the five storage images at set 0, bindings 0 to
 /// 4, read and written back changed: the R8_UNORM's red taken from 1,
@@ -3503,6 +3593,10 @@ const shipped_entries = [_]shader.Entry{
     // A readonly storage image read twice at one place, a store between
     // (since 1.99).
     shader.computeGroup("shipped whole loaded", &wholeLoaded, .{ stored_group, stored_group, 1 }, 0),
+    // Four storage images of a texture's own channels read and written
+    // back by a compute program, and drawn (since 1.100).
+    shader.computeGroup("shipped wide stored", &wideStored, .{ stored_group, stored_group, 1 }, 0),
+    shader.fragment("shipped wide numbers", &wideNumbersFragment, 2),
 };
 const shipped_words = [_]shader.Spirv{
     .{},                                            .{},                                        .{},                                           .{},
@@ -3539,6 +3633,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_whole_shown),          shader.Spirv.of(&shipped_placed_vertex),    shader.Spirv.of(&shipped_plain),               shader.Spirv.of(&shipped_placed_shown),
     shader.Spirv.of(&shipped_vertex_texture),       shader.Spirv.of(&shipped_vertex_image),     shader.Spirv.of(&shipped_whole_stored),        shader.Spirv.of(&shipped_extended_stored),
     shader.Spirv.of(&shipped_extended_numbers),     Shipped.FineBlue.spirv,                     shader.Spirv.of(&shipped_fine_blue_mediump),   shader.Spirv.of(&shipped_whole_loaded),
+    shader.Spirv.of(&shipped_wide_stored),          shader.Spirv.of(&shipped_wide_numbers),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -4761,6 +4856,187 @@ const shipped_whole_loaded = [_]u32{
     0x000500C6, 0x0000000A, 0x00000035, 0x0000002F, 0x00000034, 0x00070050,
     0x00000021, 0x00000036, 0x00000035, 0x00000035, 0x00000035, 0x00000035,
     0x00040063, 0x00000026, 0x00000011, 0x00000036, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, of `wideStored` as a compute program: four
+/// storage images of a texture's own channels, each texel read and written
+/// back through the TMU, an RGBA16's, an RG16's and an R16's as 32-bit
+/// floats and by FTOUNORM16 (facet 1.251; since 1.100).
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, rgba16) uniform image2D four;
+/// layout(set = 0, binding = 1, rg16) uniform image2D two;
+/// layout(set = 0, binding = 2, r16) uniform image2D one;
+/// layout(set = 0, binding = 3, rg8) uniform image2D bytes;
+/// void main() {
+///     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+///     imageStore(four, at, imageLoad(four, at).wzyx * 0.75);
+///     vec4 t = imageLoad(two, at);
+///     imageStore(two, at, vec4(1.0 - t.g, t.r * t.r, 0.0, 0.0));
+///     imageStore(one, at, vec4(1.0) - imageLoad(one, at) * 0.5);
+///     vec4 b = imageLoad(bytes, at);
+///     imageStore(bytes, at, vec4(b.g, 1.0 - b.r, 0.0, 0.0));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp wide_stored.comp -o wide_stored.spv   # 380 words
+/// spirv-val --target-env vulkan1.0 wide_stored.spv                   # no output, and 0
+/// ```
+const shipped_wide_stored = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000054, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000031, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0006000F, 0x00000005, 0x00000004, 0x6E69616D, 0x00000000, 0x0000000D,
+    0x00060010, 0x00000004, 0x00000011, 0x00000008, 0x00000008, 0x00000001,
+    0x00040047, 0x0000000D, 0x0000000B, 0x0000001C, 0x00040047, 0x00000015,
+    0x00000021, 0x00000000, 0x00040047, 0x00000015, 0x00000022, 0x00000000,
+    0x00040047, 0x00000023, 0x00000021, 0x00000001, 0x00040047, 0x00000023,
+    0x00000022, 0x00000000, 0x00040047, 0x00000039, 0x00000021, 0x00000002,
+    0x00040047, 0x00000039, 0x00000022, 0x00000000, 0x00040047, 0x00000046,
+    0x00000021, 0x00000003, 0x00040047, 0x00000046, 0x00000022, 0x00000000,
+    0x00040047, 0x00000053, 0x0000000B, 0x00000019, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00040015,
+    0x0000000A, 0x00000020, 0x00000000, 0x00040017, 0x0000000B, 0x0000000A,
+    0x00000003, 0x00040020, 0x0000000C, 0x00000001, 0x0000000B, 0x0004003B,
+    0x0000000C, 0x0000000D, 0x00000001, 0x00040017, 0x0000000E, 0x0000000A,
+    0x00000002, 0x00030016, 0x00000012, 0x00000020, 0x00090019, 0x00000013,
+    0x00000012, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000002,
+    0x0000000A, 0x00040020, 0x00000014, 0x00000000, 0x00000013, 0x0004003B,
+    0x00000014, 0x00000015, 0x00000000, 0x00040017, 0x0000001A, 0x00000012,
+    0x00000004, 0x0004002B, 0x00000012, 0x0000001D, 0x3F400000, 0x00090019,
+    0x00000021, 0x00000012, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+    0x00000002, 0x0000000C, 0x00040020, 0x00000022, 0x00000000, 0x00000021,
+    0x0004003B, 0x00000022, 0x00000023, 0x00000000, 0x0004002B, 0x00000012,
+    0x00000029, 0x3F800000, 0x0004002B, 0x0000000A, 0x0000002A, 0x00000001,
+    0x0004002B, 0x00000012, 0x00000035, 0x00000000, 0x00090019, 0x00000037,
+    0x00000012, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000002,
+    0x0000000E, 0x00040020, 0x00000038, 0x00000000, 0x00000037, 0x0004003B,
+    0x00000038, 0x00000039, 0x00000000, 0x0007002C, 0x0000001A, 0x0000003C,
+    0x00000029, 0x00000029, 0x00000029, 0x00000029, 0x0004002B, 0x00000012,
+    0x00000040, 0x3F000000, 0x00090019, 0x00000044, 0x00000012, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x0000000D, 0x00040020,
+    0x00000045, 0x00000000, 0x00000044, 0x0004003B, 0x00000045, 0x00000046,
+    0x00000000, 0x0004002B, 0x0000000A, 0x00000052, 0x00000008, 0x0006002C,
+    0x0000000B, 0x00000053, 0x00000052, 0x00000052, 0x0000002A, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003D, 0x0000000B, 0x0000000F, 0x0000000D, 0x0007004F, 0x0000000E,
+    0x00000010, 0x0000000F, 0x0000000F, 0x00000000, 0x00000001, 0x0004007C,
+    0x00000007, 0x00000011, 0x00000010, 0x0004003D, 0x00000013, 0x00000016,
+    0x00000015, 0x0004003D, 0x00000013, 0x00000018, 0x00000015, 0x00050062,
+    0x0000001A, 0x0000001B, 0x00000018, 0x00000011, 0x0009004F, 0x0000001A,
+    0x0000001C, 0x0000001B, 0x0000001B, 0x00000003, 0x00000002, 0x00000001,
+    0x00000000, 0x0005008E, 0x0000001A, 0x0000001E, 0x0000001C, 0x0000001D,
+    0x00040063, 0x00000016, 0x00000011, 0x0000001E, 0x0004003D, 0x00000021,
+    0x00000024, 0x00000023, 0x00050062, 0x0000001A, 0x00000026, 0x00000024,
+    0x00000011, 0x0004003D, 0x00000021, 0x00000027, 0x00000023, 0x00050051,
+    0x00000012, 0x0000002D, 0x00000026, 0x00000001, 0x00050083, 0x00000012,
+    0x0000002E, 0x00000029, 0x0000002D, 0x00050051, 0x00000012, 0x00000031,
+    0x00000026, 0x00000000, 0x00050085, 0x00000012, 0x00000034, 0x00000031,
+    0x00000031, 0x00070050, 0x0000001A, 0x00000036, 0x0000002E, 0x00000034,
+    0x00000035, 0x00000035, 0x00040063, 0x00000027, 0x00000011, 0x00000036,
+    0x0004003D, 0x00000037, 0x0000003A, 0x00000039, 0x0004003D, 0x00000037,
+    0x0000003D, 0x00000039, 0x00050062, 0x0000001A, 0x0000003F, 0x0000003D,
+    0x00000011, 0x0005008E, 0x0000001A, 0x00000041, 0x0000003F, 0x00000040,
+    0x00050083, 0x0000001A, 0x00000042, 0x0000003C, 0x00000041, 0x00040063,
+    0x0000003A, 0x00000011, 0x00000042, 0x0004003D, 0x00000044, 0x00000047,
+    0x00000046, 0x00050062, 0x0000001A, 0x00000049, 0x00000047, 0x00000011,
+    0x0004003D, 0x00000044, 0x0000004A, 0x00000046, 0x00050051, 0x00000012,
+    0x0000004D, 0x00000049, 0x00000001, 0x00050051, 0x00000012, 0x0000004F,
+    0x00000049, 0x00000000, 0x00050083, 0x00000012, 0x00000050, 0x00000029,
+    0x0000004F, 0x00070050, 0x0000001A, 0x00000051, 0x0000004D, 0x00000050,
+    0x00000035, 0x00000035, 0x00040063, 0x0000004A, 0x00000011, 0x00000051,
+    0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, of `wideNumbersFragment`: the four images
+/// of "shipped wide stored" fetched at the texel the varying names, at
+/// highp, and mixed into a colour (facet 1.251; since 1.100).
+///
+/// ```glsl
+/// #version 450
+/// layout(set = 0, binding = 0) uniform sampler2D four;
+/// layout(set = 0, binding = 1) uniform sampler2D two;
+/// layout(set = 0, binding = 2) uniform sampler2D one;
+/// layout(set = 0, binding = 3) uniform sampler2D bytes;
+/// layout(location = 0) in vec2 uv;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     ivec2 at = ivec2(uv * 16.0);
+///     vec4 f = texelFetch(four, at, 0);
+///     vec2 t = texelFetch(two, at, 0).rg;
+///     float o = texelFetch(one, at, 0).r;
+///     vec2 b = texelFetch(bytes, at, 0).rg;
+///     color = vec4(f.r * 0.5 + t.r * 0.5, f.g * 0.5 + b.r * 0.5, fract(o * 37.0 + f.b), t.g * 0.5 + b.g * 0.5 * f.a);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag wide_numbers.frag -o wide_numbers.spv   # 347 words
+/// spirv-val --target-env vulkan1.0 wide_numbers.spv                    # no output, and 0
+/// ```
+const shipped_wide_numbers = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000067, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00000038, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000D, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000018, 0x00000021, 0x00000000, 0x00040047, 0x00000018,
+    0x00000022, 0x00000000, 0x00040047, 0x00000020, 0x00000021, 0x00000001,
+    0x00040047, 0x00000020, 0x00000022, 0x00000000, 0x00040047, 0x00000028,
+    0x00000021, 0x00000002, 0x00040047, 0x00000028, 0x00000022, 0x00000000,
+    0x00040047, 0x00000031, 0x00000021, 0x00000003, 0x00040047, 0x00000031,
+    0x00000022, 0x00000000, 0x00040047, 0x00000038, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015,
+    0x00000006, 0x00000020, 0x00000001, 0x00040017, 0x00000007, 0x00000006,
+    0x00000002, 0x00030016, 0x0000000A, 0x00000020, 0x00040017, 0x0000000B,
+    0x0000000A, 0x00000002, 0x00040020, 0x0000000C, 0x00000001, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000001, 0x0004002B, 0x0000000A,
+    0x0000000F, 0x41800000, 0x00040017, 0x00000012, 0x0000000A, 0x00000004,
+    0x00090019, 0x00000015, 0x0000000A, 0x00000001, 0x00000000, 0x00000000,
+    0x00000000, 0x00000001, 0x00000000, 0x0003001B, 0x00000016, 0x00000015,
+    0x00040020, 0x00000017, 0x00000000, 0x00000016, 0x0004003B, 0x00000017,
+    0x00000018, 0x00000000, 0x0004002B, 0x00000006, 0x0000001B, 0x00000000,
+    0x0004003B, 0x00000017, 0x00000020, 0x00000000, 0x0004003B, 0x00000017,
+    0x00000028, 0x00000000, 0x0004003B, 0x00000017, 0x00000031, 0x00000000,
+    0x00040020, 0x00000037, 0x00000003, 0x00000012, 0x0004003B, 0x00000037,
+    0x00000038, 0x00000003, 0x0004002B, 0x0000000A, 0x0000003B, 0x3F000000,
+    0x0004002B, 0x0000000A, 0x0000004A, 0x42140000, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000B, 0x0000000E, 0x0000000D, 0x0005008E, 0x0000000B, 0x00000010,
+    0x0000000E, 0x0000000F, 0x0004006E, 0x00000007, 0x00000011, 0x00000010,
+    0x0004003D, 0x00000016, 0x00000019, 0x00000018, 0x00040064, 0x00000015,
+    0x0000001C, 0x00000019, 0x0007005F, 0x00000012, 0x0000001D, 0x0000001C,
+    0x00000011, 0x00000002, 0x0000001B, 0x0004003D, 0x00000016, 0x00000021,
+    0x00000020, 0x00040064, 0x00000015, 0x00000023, 0x00000021, 0x0007005F,
+    0x00000012, 0x00000024, 0x00000023, 0x00000011, 0x00000002, 0x0000001B,
+    0x0004003D, 0x00000016, 0x00000029, 0x00000028, 0x00040064, 0x00000015,
+    0x0000002B, 0x00000029, 0x0007005F, 0x00000012, 0x0000002C, 0x0000002B,
+    0x00000011, 0x00000002, 0x0000001B, 0x00050051, 0x0000000A, 0x0000002F,
+    0x0000002C, 0x00000000, 0x0004003D, 0x00000016, 0x00000032, 0x00000031,
+    0x00040064, 0x00000015, 0x00000034, 0x00000032, 0x0007005F, 0x00000012,
+    0x00000035, 0x00000034, 0x00000011, 0x00000002, 0x0000001B, 0x00050051,
+    0x0000000A, 0x0000003A, 0x0000001D, 0x00000000, 0x00050051, 0x0000000A,
+    0x0000003E, 0x00000024, 0x00000000, 0x00050081, 0x0000000A, 0x00000065,
+    0x0000003A, 0x0000003E, 0x00050085, 0x0000000A, 0x00000040, 0x0000003B,
+    0x00000065, 0x00050051, 0x0000000A, 0x00000043, 0x0000001D, 0x00000001,
+    0x00050051, 0x0000000A, 0x00000046, 0x00000035, 0x00000000, 0x00050081,
+    0x0000000A, 0x00000066, 0x00000043, 0x00000046, 0x00050085, 0x0000000A,
+    0x00000048, 0x0000003B, 0x00000066, 0x00050085, 0x0000000A, 0x0000004B,
+    0x0000002F, 0x0000004A, 0x00050051, 0x0000000A, 0x0000004E, 0x0000001D,
+    0x00000002, 0x00050081, 0x0000000A, 0x0000004F, 0x0000004B, 0x0000004E,
+    0x0006000C, 0x0000000A, 0x00000050, 0x00000001, 0x0000000A, 0x0000004F,
+    0x00050051, 0x0000000A, 0x00000052, 0x00000024, 0x00000001, 0x00050085,
+    0x0000000A, 0x00000053, 0x00000052, 0x0000003B, 0x00050051, 0x0000000A,
+    0x00000055, 0x00000035, 0x00000001, 0x00050085, 0x0000000A, 0x00000056,
+    0x00000055, 0x0000003B, 0x00050051, 0x0000000A, 0x00000059, 0x0000001D,
+    0x00000003, 0x00050085, 0x0000000A, 0x0000005A, 0x00000056, 0x00000059,
+    0x00050081, 0x0000000A, 0x0000005B, 0x00000053, 0x0000005A, 0x00070050,
+    0x00000012, 0x0000005C, 0x00000040, 0x00000048, 0x00000050, 0x0000005B,
+    0x0003003E, 0x00000038, 0x0000005C, 0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, for a D24_UNORM_S8_UINT's stencil read as
@@ -12204,8 +12480,9 @@ const Side = struct {
     device: ?*facet.Device = null,
     queue: *facet.Queue = undefined,
     /// Every block `up` allocates, which were 43 a side by 1.78: 40
-    /// stopped it at `upInput` from 1.75 on (since 1.79).
-    blocks: [64]?*facet.DeviceMemory = @splat(null),
+    /// stopped it at `upInput` from 1.75 on (since 1.79). 64 stopped it
+    /// at `upWide`'s five in 1.100, before any case ran.
+    blocks: [80]?*facet.DeviceMemory = @splat(null),
     block_count: u32 = 0,
     /// The fragment entry of the pipeline CreateGraphicsPipelines last
     /// refused, and what it answered, for the line that says FacetBoth
@@ -12454,6 +12731,18 @@ const Side = struct {
     extended_sampled_set_layout: ?*facet.DescriptorSetLayout = null,
     extended_sampled_layout: ?*facet.PipelineLayout = null,
     extended_sampled: ?*facet.DescriptorSet = null,
+    /// "shipped wide stored"'s four images, of `wide_formats`, and the
+    /// rest as `extended`'s (since 1.100).
+    wide: [4]?*facet.Image = @splat(null),
+    wide_views: [4]?*facet.ImageView = @splat(null),
+    wide_staging: ?*facet.Buffer = null,
+    wide_set_layout: ?*facet.DescriptorSetLayout = null,
+    wide_layout: ?*facet.PipelineLayout = null,
+    wide_pipeline: ?*facet.Pipeline = null,
+    wide_set: ?*facet.DescriptorSet = null,
+    wide_sampled_set_layout: ?*facet.DescriptorSetLayout = null,
+    wide_sampled_layout: ?*facet.PipelineLayout = null,
+    wide_sampled: ?*facet.DescriptorSet = null,
     rgba_stored_set: ?*facet.DescriptorSet = null,
     rgba_stored_sampled: ?*facet.DescriptorSet = null,
     drawn_resolving: ?*facet.RenderPass = null,
@@ -12590,9 +12879,10 @@ const Side = struct {
         // The last two are "shipped stored"'s (since 1.77), and the two
         // after them "shipped whole own"'s (since 1.91) and "shipped
         // placed"'s (since 1.92); then the two of the vertex stage (since
-        // 1.95), "shipped whole stored"'s two (since 1.96), and "shipped
-        // extended stored"'s two (since 1.97).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 }, &side.descriptor_pool), error.Refused);
+        // 1.95), "shipped whole stored"'s two (since 1.96), "shipped
+        // extended stored"'s two (since 1.97), and "shipped wide
+        // stored"'s two (since 1.100).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -12821,6 +13111,7 @@ const Side = struct {
         try side.submit();
         try side.upWholeStored();
         try side.upExtended();
+        try side.upWide();
     }
 
     /// "shipped extended stored"'s images, filled, its program and its
@@ -12873,6 +13164,61 @@ const Side = struct {
                 used += extendedTexel(k, @intCast(x), @intCast(y), staged[used..room]);
             };
             fb.CmdCopyBufferToImage(commands, side.extended_staging.?, side.extended[k].?, .transfer_dst_optimal, 1, @ptrCast(&region));
+        }
+        try side.submit();
+    }
+
+    /// "shipped wide stored"'s images, filled, its program and its two
+    /// sets, as `upExtended` makes "shipped extended stored"'s (since
+    /// 1.100).
+    fn upWide(side: *Side) Failure!void {
+        const fb = side.fb;
+        const device = side.device.?;
+        const square = facet.Extent3D{ .width = whole_side, .height = whole_side };
+        for (wide_formats, 0..) |format, k| {
+            try side.image(.{ .format = format, .extent = square, .usage = facet.IMAGE_USAGE_SAMPLED | facet.IMAGE_USAGE_STORAGE | facet.IMAGE_USAGE_TRANSFER_DST }, 0, &side.wide[k]);
+            side.wide_views[k] = try side.view(side.wide[k].?, format, facet.IMAGE_ASPECT_COLOR, 1);
+        }
+        var storage_bindings: [4]facet.DescriptorSetLayoutBinding = undefined;
+        var sampled_bindings: [4]facet.DescriptorSetLayoutBinding = undefined;
+        for (&storage_bindings, &sampled_bindings, 0..) |*storage, *texture_binding, k| {
+            storage.* = .{ .binding = @intCast(k), .descriptor_type = .storage_image, .stage_flags = facet.SHADER_STAGE_COMPUTE };
+            texture_binding.* = .{ .binding = @intCast(k), .descriptor_type = .combined_image_sampler, .stage_flags = facet.SHADER_STAGE_FRAGMENT };
+        }
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 4, .bindings = &storage_bindings }, &side.wide_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.wide_set_layout) }, &side.wide_layout), error.Refused);
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 4, .bindings = &sampled_bindings }, &side.wide_sampled_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.wide_sampled_set_layout) }, &side.wide_sampled_layout), error.Refused);
+        const info = facet.ComputePipelineCreateInfo{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped wide stored" }, .layout = side.wide_layout.? };
+        var made: [1]?*facet.Pipeline = undefined;
+        try expect(fb.CreateComputePipelines(device, null, 1, @ptrCast(&info), &made), error.Refused);
+        side.wide_pipeline = made[0];
+        const layouts = [2]?*facet.DescriptorSetLayout{ side.wide_set_layout, side.wide_sampled_set_layout };
+        var sets: [2]?*facet.DescriptorSet = undefined;
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 2, .set_layouts = @ptrCast(&layouts) }, &sets), error.Refused);
+        side.wide_set = sets[0];
+        side.wide_sampled = sets[1];
+        var infos: [8]facet.DescriptorImageInfo = undefined;
+        var writes: [8]facet.WriteDescriptorSet = undefined;
+        for (0..4) |k| {
+            infos[k] = .{ .image_view = side.wide_views[k], .image_layout = .general };
+            writes[k] = .{ .dst_set = side.wide_set.?, .dst_binding = @intCast(k), .descriptor_type = .storage_image, .image_info = @ptrCast(&infos[k]) };
+            infos[4 + k] = .{ .sampler = side.sampler, .image_view = side.wide_views[k], .image_layout = .general };
+            writes[4 + k] = .{ .dst_set = side.wide_sampled.?, .dst_binding = @intCast(k), .descriptor_type = .combined_image_sampler, .image_info = @ptrCast(&infos[4 + k]) };
+        }
+        fb.UpdateDescriptorSets(device, 8, &writes, 0, null);
+
+        const room = whole_side * whole_side * 16;
+        const staged = try side.buffer(room, facet.BUFFER_USAGE_TRANSFER_SRC, &side.wide_staging);
+        const commands = side.commands.?;
+        try expect(fb.BeginCommandBuffer(commands, &.{ .flags = facet.COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT }), error.Refused);
+        var used: usize = 0;
+        for (0..4) |k| {
+            const region = facet.BufferImageCopy{ .buffer_offset = used, .image_extent = square };
+            for (0..whole_side) |y| for (0..whole_side) |x| {
+                used += wideTexel(k, @intCast(x), @intCast(y), staged[used..room]);
+            };
+            fb.CmdCopyBufferToImage(commands, side.wide_staging.?, side.wide[k].?, .transfer_dst_optimal, 1, @ptrCast(&region));
         }
         try side.submit();
     }
@@ -13797,6 +14143,16 @@ const Side = struct {
         for (side.extended_views, side.extended) |extended_view, extended_image| {
             fb.DestroyImageView(device, extended_view);
             fb.DestroyImage(device, extended_image);
+        }
+        fb.DestroyPipeline(device, side.wide_pipeline);
+        fb.DestroyPipelineLayout(device, side.wide_layout);
+        fb.DestroyDescriptorSetLayout(device, side.wide_set_layout);
+        fb.DestroyPipelineLayout(device, side.wide_sampled_layout);
+        fb.DestroyDescriptorSetLayout(device, side.wide_sampled_set_layout);
+        fb.DestroyBuffer(device, side.wide_staging);
+        for (side.wide_views, side.wide) |wide_view, wide_image| {
+            fb.DestroyImageView(device, wide_view);
+            fb.DestroyImage(device, wide_image);
         }
         fb.DestroyPipeline(device, side.whole_stored_pipeline);
         fb.DestroyPipeline(device, side.whole_loaded_pipeline);
@@ -15891,6 +16247,28 @@ const Cases = struct {
         side.draw(quad_at, 6);
         side.end();
     }
+    /// Four images of a texture's own channels, each texel read and
+    /// written back by glslc's compute program as a storage image, then
+    /// fetched by a fragment program of glslc's and mixed into a colour.
+    /// On the V3D the TMU reads them as RGBA16, RG16, R16 and RG8, and
+    /// the program writes the 16 bits of a channel by FTOUNORM16
+    /// (docs/facet-vulkan10.md item 57, facet 1.251); until then the V3D
+    /// refused them (since 1.100).
+    fn shippedWideStored(side: *Side) Failure!void {
+        const fb = side.fb;
+        const commands = side.commands.?;
+        const groups = whole_side / stored_group;
+        fb.CmdBindPipeline(commands, .compute, side.wide_pipeline.?);
+        fb.CmdBindDescriptorSets(commands, .compute, side.wide_layout.?, 0, 1, @ptrCast(&side.wide_set), 0, null);
+        fb.CmdDispatch(commands, groups, groups, 1);
+        const written = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
+        fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_COMPUTE_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&written), 0, null, 0, null);
+        side.begin(.{});
+        fb.CmdBindDescriptorSets(commands, .graphics, side.wide_sampled_layout.?, 0, 1, @ptrCast(&side.wide_sampled), 0, null);
+        try side.use(.{ .vertex = "texture", .fragment = "shipped wide numbers", .layout = side.wide_sampled_layout.? });
+        side.draw(quad_at, 6);
+        side.end();
+    }
     fn shippedWholes(side: *Side) Failure!void {
         side.begin(.{});
         side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.whole_layout.?, 0, 1, @ptrCast(&side.whole_set), 0, null);
@@ -16302,6 +16680,9 @@ const cases = [_]Case{
     // 1.99: a readonly storage image read twice, which the V3D reads once
     // since facet 1.250.
     .{ .name = "shipped whole loaded", .run = &Cases.shippedWholeLoaded },
+    // 1.100: four storage images of a texture's own channels, which the
+    // V3D keeps since facet 1.251.
+    .{ .name = "shipped wide stored", .run = &Cases.shippedWideStored },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles
@@ -16510,6 +16891,14 @@ fn compareCounts(dl: *DosBase, case: *const Case, cores: *const Side, gpu: *cons
     return like;
 }
 
+/// The two sides, here and not in `_program_entry`'s frame: they are
+/// 5 KiB each, and the command's stack is 32 KiB (CLI_DEFAULT_STACK),
+/// which facet.library's calls share. With them on it, 1.100's setup
+/// called CreateImage 18.4 KiB down, and CreateImage takes up to 15.6
+/// more (`_image.shapeFor`): the stack ran past its end and the CM5
+/// halted (since 1.101).
+var side_storage: [2]Side = undefined;
+
 export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv(.c) i32 {
     _ = args;
     _ = len;
@@ -16542,12 +16931,16 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         _ = Printf(dl, "There is no device after the cores to compare\n", .{});
         return dos.RETURN_WARN;
     }
-    var cores = Side{ .fb = fb, .width = size[0], .height = size[1], .physical = physical[0] };
-    var gpu = Side{ .fb = fb, .width = size[0], .height = size[1], .physical = physical[1] };
+    side_storage = .{
+        .{ .fb = fb, .width = size[0], .height = size[1], .physical = physical[0] },
+        .{ .fb = fb, .width = size[0], .height = size[1], .physical = physical[1] },
+    };
+    const cores = &side_storage[0];
+    const gpu = &side_storage[1];
     defer cores.down();
     defer gpu.down();
     const only: ?[*:0]const u8 = if (argv[1] != 0) @ptrFromInt(argv[1]) else null;
-    return runAll(dl, &cores, &gpu, only) catch |err| {
+    return runAll(dl, cores, gpu, only) catch |err| {
         _ = Printf(dl, "It stopped: %s\n", .{@as([*:0]const u8, switch (err) {
             error.NoMemory => "not enough memory",
             error.Blocks => "its table of memory blocks is full",
@@ -16555,7 +16948,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
             error.Refused => "facet.library refused something",
             error.DeviceLost => "the device is lost",
         })});
-        for ([2]*const Side{ &cores, &gpu }, [2][*:0]const u8{ "the cores", "the other" }) |side, name| {
+        for ([2]*const Side{ cores, gpu }, [2][*:0]const u8{ "the cores", "the other" }) |side, name| {
             if (side.refused) |fragment| _ = Printf(dl, "  %s refused a pipeline of \"%s\": %ld\n", .{ name, fragment, @as(i64, @intFromEnum(side.refused_with)) });
         }
         return dos.RETURN_FAIL;

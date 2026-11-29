@@ -661,6 +661,13 @@ fn texelOf(image: *const Image, color: u32, parts: [4]f32, words: [4]u32) ?Texel
             .b10g11r11_ufloat_pack32 => .{ .four = pattern(.rg11b10f, u32, parts) },
             .e5b9g9r9_ufloat_pack32 => .{ .four = pattern(.rgb9e5, u32, parts) },
             .r32_sfloat => .{ .four = pattern(.r32f, u32, parts) },
+            // The channels of its own it keeps as they lie (since 1.251),
+            // as the cores' texture of them takes them below: a buffer's
+            // bytes of the format.
+            .r8g8_unorm => .{ .two = channelPattern(.rg8, u16, parts) },
+            .r16_unorm => .{ .two = channelPattern(.r16, u16, parts) },
+            .r16g16_unorm => .{ .four = channelPattern(.rg16, u32, parts) },
+            .r16g16b16a16_unorm => .{ .eight = channelPattern(.rgba16, u64, parts) },
             // And the whole numbers since 1.242, which the cores' texture
             // of them keeps in a buffer's bytes as well.
             else => wholeTexel(image.texels.format, wholes),

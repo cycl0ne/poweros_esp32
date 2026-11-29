@@ -11619,6 +11619,80 @@ test "a device of the V3D's layout keeps a texture's whole numbers as they lie, 
     }
 }
 
+test "a device of the V3D's layout keeps a texture's own channels as they lie, texels of 2 to 8 bytes where its tiling puts them, clears each to its floats held to 0 to 1 at its width, and blits them as the colour of their top 8 bits (since 1.251)" {
+    // The V3D keeps them since 1.251 (`Capabilities.wide_channels`),
+    // which the cores' capabilities say here: v3dv's RG8, R16, RG16 and
+    // RGBA16, a texel of each where v3d_tiling places one of its bytes
+    // (v3dvx_formats.c:137, :152, :158, :175).
+    var bench = try Bench.on(&QuadLayout.ops);
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const _image = @import("../image/_image.zig");
+    const Image = _image.Image;
+    const tiling = QuadLayout.tiling;
+    const usage = facet.IMAGE_USAGE_SAMPLED | facet.IMAGE_USAGE_TRANSFER_SRC | facet.IMAGE_USAGE_TRANSFER_DST;
+    const extent = facet.Extent3D{ .width = 20, .height = 9, .depth = 1 };
+    const staging, const staged = try bench.buffer(20 * 9 * 16, facet.BUFFER_USAGE_TRANSFER_SRC | facet.BUFFER_USAGE_TRANSFER_DST);
+    // The clear's floats held to 0 to 1 and rounded at each channel's
+    // width: 0.25 a byte's 64 and 16 bits' 0x4000, 1.5 the most, -0.5
+    // none, and 0.5 16 bits' 0x8000, little end first.
+    const color = facet.ClearColorValue{ .float32 = .{ 0.25, 1.5, -0.5, 0.5 } };
+    const Kind = struct { format: facet.Format, pixel: u32, channels: u32, cleared: []const u8 };
+    for ([_]Kind{
+        .{ .format = .r8g8_unorm, .pixel = 2, .channels = 2, .cleared = &.{ 64, 255 } },
+        .{ .format = .r16_unorm, .pixel = 2, .channels = 1, .cleared = &.{ 0x00, 0x40 } },
+        .{ .format = .r16g16_unorm, .pixel = 4, .channels = 2, .cleared = &.{ 0x00, 0x40, 0xFF, 0xFF } },
+        .{ .format = .r16g16b16a16_unorm, .pixel = 8, .channels = 4, .cleared = &.{ 0x00, 0x40, 0xFF, 0xFF, 0, 0, 0x00, 0x80 } },
+    }) |kind| {
+        const pixel = kind.pixel;
+        const made = try bench.bareImage(.{ .format = kind.format, .extent = extent, .mip_levels = 2, .usage = usage }, false);
+        const image = _objects.of(Image, made);
+        try testing.expect(_image.deviceLaid(image));
+        const layout = tiling.layoutOf(pixel, 20, 9, 1, 2, false);
+        try testing.expectEqual(std.mem.alignForward(u64, layout.bytes, tiling.alignment), image.bytes);
+        // Level 0 copied in, each texel's bytes told apart.
+        for (0..9) |y| for (0..20) |x| for (0..pixel) |b| {
+            staged[(y * 20 + x) * pixel + b] = @truncate(x * 13 + y * 29 + b * 7 + 1);
+        };
+        var commands = try bench.record();
+        fb.CmdCopyBufferToImage(commands, staging, made, .transfer_dst_optimal, 1, @ptrCast(&facet.BufferImageCopy{ .image_extent = extent }));
+        fb.CmdClearColorImage(commands, made, .transfer_dst_optimal, &color, 1, @ptrCast(&facet.ImageSubresourceRange{ .base_mip_level = 1, .level_count = 1 }));
+        try bench.submit();
+        for (0..9) |y| for (0..20) |x| {
+            const offset = tiling.texelOffset(&layout, 0, @intCast(x), @intCast(y));
+            try testing.expectEqualSlices(u8, staged[(y * 20 + x) * pixel ..][0..pixel], image.data.?[offset..][0..pixel]);
+        };
+        // The clear where the tiling puts level 1's texels, and copied out.
+        for (0..4) |y| for (0..10) |x| {
+            const offset = tiling.texelOffset(&layout, 1, @intCast(x), @intCast(y));
+            try testing.expectEqualSlices(u8, kind.cleared, image.data.?[offset..][0..pixel]);
+        };
+        @memset(staged[0 .. 20 * 9 * 16], 0);
+        commands = try bench.record();
+        fb.CmdCopyImageToBuffer(commands, made, .transfer_src_optimal, staging, 1, @ptrCast(&facet.BufferImageCopy{ .image_subresource = .{ .mip_level = 1 }, .image_extent = .{ .width = 10, .height = 4, .depth = 1 } }));
+        try bench.submit();
+        for (0..40) |k| try testing.expectEqualSlices(u8, kind.cleared, staged[k * pixel ..][0..pixel]);
+        // And level 0 blitted, turned left to right, into a B8G8R8A8: each
+        // texel read where the tiling put it, as the colour of the top 8
+        // bits of each channel, what it has not got 0 and its alpha whole.
+        const target = try bench.bareImage(.{ .format = .b8g8r8a8_unorm, .extent = extent, .usage = facet.IMAGE_USAGE_TRANSFER_SRC | facet.IMAGE_USAGE_TRANSFER_DST }, false);
+        const turned = facet.ImageBlit{ .src_offsets = .{ .{}, .{ .x = 20, .y = 9, .z = 1 } }, .dst_offsets = .{ .{ .x = 20 }, .{ .y = 9, .z = 1 } } };
+        @memset(staged[0 .. 20 * 9 * 16], 0);
+        commands = try bench.record();
+        fb.CmdBlitImage(commands, made, .transfer_src_optimal, target, .transfer_dst_optimal, 1, @ptrCast(&turned), .nearest);
+        fb.CmdCopyImageToBuffer(commands, target, .transfer_src_optimal, staging, 1, @ptrCast(&facet.BufferImageCopy{ .image_extent = extent }));
+        try bench.submit();
+        const top = pixel / kind.channels;
+        for (0..9) |y| for (0..20) |x| {
+            const offset = tiling.texelOffset(&layout, 0, @intCast(19 - x), @intCast(y));
+            const texel = image.data.?[offset..][0..pixel];
+            var want = [4]u8{ 0, 0, 0, 255 };
+            for (0..kind.channels) |c| want[c] = texel[c * top + top - 1];
+            try testing.expectEqualSlices(u8, &.{ want[2], want[1], want[0], want[3] }, staged[(y * 20 + x) * 4 ..][0..4]);
+        };
+    }
+}
+
 test "a device of a layout of its own keeps an image's four samples together, each pixel a quad of the V3D's image of twice the size, and clears, copies and resolves through them (item 61, step V3)" {
     var bench = try Bench.on(&QuadLayout.ops);
     defer bench.down();
