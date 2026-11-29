@@ -762,17 +762,21 @@ pub fn keptDepth(image: *const Image) bool {
     return image.kind == .depth and image.usage & (facet.IMAGE_USAGE_SAMPLED | facet.IMAGE_USAGE_INPUT_ATTACHMENT) != 0;
 }
 
-/// An image as `info` asks for it, not yet bound; null for one
-/// facet.library does not make.
-pub fn shapeOf(device: *Device, info: *const facet.ImageCreateInfo) ?Image {
-    var made = shapeFor(device.physical, info) orelse return null;
-    made.device = device;
-    return made;
+/// An image as `info` asks for it, not yet bound, made in `image`; false
+/// for one facet.library does not make. CreateImage makes it in the
+/// object it allocated: an `Image` holds its texture, and returned by
+/// value through `shapeFor` and the functions under it the copies took
+/// 15.6 KiB of the caller's stack, where a command has 32 (since 1.259).
+pub fn shapeOf(image: *Image, device: *Device, info: *const facet.ImageCreateInfo) bool {
+    if (!shapeFor(image, device.physical, info)) return false;
+    image.device = device;
+    return true;
 }
 
 /// The same, for a physical device that no Device was made from yet: what
-/// GetPhysicalDeviceImageFormatProperties asks of a shape. The image's
-/// `device` is not filled in.
+/// GetPhysicalDeviceImageFormatProperties asks of a shape, in an image of
+/// its own. The image's `device` is not filled in, and on false the
+/// image is undefined.
 ///
 /// **An image made IMAGE_CREATE_MUTABLE_FORMAT** (since 1.131) is made
 /// only where every view Vulkan lets a program make of it is one this
@@ -802,24 +806,26 @@ pub fn shapeOf(device: *Device, info: *const facet.ImageCreateInfo) ?Image {
 /// in its tiles alone until it drew v3dv's D24_UNORM_S8_UINT (item 35,
 /// step 4). The transfers are not held, Vulkan 1.0 having no feature for
 /// them, where both drivers hold TRANSFER_SRC and TRANSFER_DST.
-pub fn shapeFor(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateInfo) ?Image {
+pub fn shapeFor(image: *Image, physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateInfo) bool {
     const own = physical.ops.format_properties(physical, info.format);
     const own_features = if (info.tiling == .optimal) own.optimal_tiling_features else own.linear_tiling_features;
     const held = info.usage & (facet.IMAGE_USAGE_SAMPLED | facet.IMAGE_USAGE_STORAGE | facet.IMAGE_USAGE_COLOR_ATTACHMENT | facet.IMAGE_USAGE_INPUT_ATTACHMENT | facet.IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT);
-    if (held != 0 and !viewable(own_features, held)) return null;
-    const image = laidOut(physical, info) orelse return null;
+    if (held != 0 and !viewable(own_features, held)) return false;
+    if (!laidOut(image, physical, info)) return false;
     if (image.mutable) for (std.enums.values(facet.Format)) |other| {
         if (other == info.format or !compatible(info.format, other)) continue;
         const described = physical.ops.format_properties(physical, other);
         const features = if (info.tiling == .optimal) described.optimal_tiling_features else described.linear_tiling_features;
-        if (viewable(features, info.usage) and !takesView(&physical.can, &image, other)) return null;
+        if (viewable(features, info.usage) and !takesView(&physical.can, image, other)) return false;
     };
-    return image;
+    return true;
 }
 
-/// The image `info` asks for, laid out, or null for one this library does
-/// not make: `shapeFor` before it looks at the views of another format.
-fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateInfo) ?Image {
+/// The image `info` asks for, laid out in `image`, or false for one this
+/// library does not make, `image` then undefined: `shapeFor` before it
+/// looks at the views of another format. Built where the caller keeps it
+/// rather than returned, as `shapeFor` is (since 1.259).
+fn laidOut(image: *Image, physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateInfo) bool {
     const extent = info.extent;
     const volume = info.image_type == .@"3d";
     // A 1D image is a texture of one row (since 1.86). Vulkan asks that
@@ -830,7 +836,7 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
     // special: it is sampled, copied and laid out as any texture of its
     // width is.
     const line = info.image_type == .@"1d";
-    if (info.image_type != .@"2d" and !volume and !line) return null;
+    if (info.image_type != .@"2d" and !volume and !line) return false;
     // TRANSIENT_ATTACHMENT beside the attachments' usage alone
     // (VUID-VkImageCreateInfo-usage-00963; since 1.135): until then a
     // depth attachment was made transient beside the transfers, and a
@@ -841,24 +847,24 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
     // ("Additional Image Capabilities").
     const attachment_usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT | facet.IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT | facet.IMAGE_USAGE_INPUT_ATTACHMENT;
     if (info.usage & facet.IMAGE_USAGE_TRANSIENT_ATTACHMENT != 0 and
-        info.usage & ~(attachment_usage | facet.IMAGE_USAGE_TRANSIENT_ATTACHMENT) != 0) return null;
-    if (info.samples != 1 and !multisampled(physical, info)) return null;
-    if (line and (extent.height != 1 or extent.depth != 1)) return null;
+        info.usage & ~(attachment_usage | facet.IMAGE_USAGE_TRANSIENT_ATTACHMENT) != 0) return false;
+    if (info.samples != 1 and !multisampled(physical, info)) return false;
+    if (line and (extent.height != 1 or extent.depth != 1)) return false;
     // A compressed format is no 1D image's, as neither Mesa driver makes
     // one (`lvp_get_image_format_properties`,
     // src/gallium/frontends/lavapipe/lvp_formats.c;
     // `get_image_format_properties`, src/broadcom/vulkan/v3dv_formats.c),
     // its blocks being four rows high. Until 1.97 one was made, and the
     // layout of a level a block across overflowed (`texture.Level`).
-    if (line and _decode.blockBytes(info.format) != 0) return null;
+    if (line and _decode.blockBytes(info.format) != 0) return false;
     const layers = if (volume) extent.depth else info.array_layers;
-    if (layers == 0 or (!volume and extent.depth != 1)) return null;
+    if (layers == 0 or (!volume and extent.depth != 1)) return false;
     // A 3D image's depth is its layers, and may be any number since 1.46;
     // its levels are each slice's own (`texture.Texture.slicesAt`).
-    if (volume and (info.array_layers != 1 or layers > _instance.max_image_dimension_3d)) return null;
-    if (layers > _instance.max_image_array_layers) return null;
+    if (volume and (info.array_layers != 1 or layers > _instance.max_image_dimension_3d)) return false;
+    if (layers > _instance.max_image_array_layers) return false;
     const cube = info.flags & facet.IMAGE_CREATE_CUBE_COMPATIBLE != 0;
-    if (cube and (volume or line or layers < 6 or extent.width != extent.height)) return null;
+    if (cube and (volume or line or layers < 6 or extent.width != extent.height)) return false;
     // A texel kept smaller than the colour it reads as, on a device that
     // keeps one (`Capabilities.small_texels`, since 1.48): an
     // 8888 texel in the 32 bits of its word rather than spread over 64,
@@ -881,25 +887,25 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
         .r8g8b8a8_unorm, .b8g8r8a8_unorm => true,
         else => false,
     };
-    if (packed_texels and !(physical.can.small_texels and in_texels and packs)) return null;
+    if (packed_texels and !(physical.can.small_texels and in_texels and packs)) return false;
     // A view of another format may be made of it (since 1.131), so its
     // texels are kept as they lie and each such format reads the same
     // bytes its own way.
     const mutable = info.flags & facet.IMAGE_CREATE_MUTABLE_FORMAT != 0;
-    if (info.format == .r8_unorm and !(physical.can.small_texels and in_texels) and !drawn_texels) return null;
+    if (info.format == .r8_unorm and !(physical.can.small_texels and in_texels) and !drawn_texels) return false;
     // A texture whose channels are its own, kept as they lie
     // (`Capabilities.wide_channels`, since 1.69): two bytes of
     // red and green, or 16 bits a channel. Such an image is for a
     // function to read or to write, as a small texel is, and a device
     // that keeps 8 bits a channel refuses it.
-    if (wideChannels(info.format) and !(physical.can.wide_channels and in_texels) and !drawn_texels) return null;
+    if (wideChannels(info.format) and !(physical.can.wide_channels and in_texels) and !drawn_texels) return false;
     // And a texture of whole numbers, which a function reads with
     // `texture.Texture.wholesAt` and writes with `setWholes`
     // (`Capabilities.whole_textures`, since 1.70): no colour
     // carries one, so an image of such a format is for a function and
     // nothing else.
     // One drawn into is rows of its numbers (since 1.227).
-    if (wholeNumbers(info.format) and !(physical.can.whole_textures and in_texels) and !drawn_texels) return null;
+    if (wholeNumbers(info.format) and !(physical.can.whole_textures and in_texels) and !drawn_texels) return false;
     // Layers want `optimal` tiling, as a format unpacked on the way in
     // does: a linear image is one layer, which is all Vulkan promises of
     // one. Until 1.91 an image of layers was also one a function reads or
@@ -911,8 +917,8 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
     // image's slices are not such layers and stay a function's: a pass
     // draws into a slice through a 2D view of it, which is Vulkan 1.1's
     // (VK_KHR_maintenance1's IMAGE_CREATE_2D_ARRAY_COMPATIBLE), not 1.0's.
-    if ((layers > 1 or _decode.unpacks(info.format)) and info.tiling != .optimal) return null;
-    if (layers > 1 and volume and !in_texels) return null;
+    if ((layers > 1 or _decode.unpacks(info.format)) and info.tiling != .optimal) return false;
+    if (layers > 1 and volume and !in_texels) return false;
     // A compressed image is kept in its blocks, and a float one in its
     // floats, where this device samples them
     // (`Capabilities.kept_compressed`, `kept_floats`); where it
@@ -931,21 +937,21 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
     // kept as it lies - a compressed image's blocks, a float one's floats
     // - is not (since 1.57, where a float image written through keeps its
     // floats and so needs no sampling).
-    if (kept_format != info.format and info.usage & facet.IMAGE_USAGE_SAMPLED == 0) return null;
+    if (kept_format != info.format and info.usage & facet.IMAGE_USAGE_SAMPLED == 0) return false;
     // Nor where a view of another format may be made of it: what is
     // unpacked is no longer the bytes such a view would read, and a device
     // whose images lie in a layout of its own reads none of this library's
     // views of another format yet (`Ops.texture_memory`), the V3D's half
     // of docs/facet-vulkan10.md item 42 being to come.
-    if (mutable and (kept_format != info.format or physical.ops.texture_memory != null)) return null;
-    if (extent.width == 0 or extent.height == 0 or extent.width > max_image_dimension or extent.height > max_image_dimension) return null;
-    if (info.mip_levels == 0) return null;
+    if (mutable and (kept_format != info.format or physical.ops.texture_memory != null)) return false;
+    if (extent.width == 0 or extent.height == 0 or extent.width > max_image_dimension or extent.height > max_image_dimension) return false;
+    if (info.mip_levels == 0) return false;
     // A block's bytes stand in for a texel's where the blocks are kept:
     // what rows would take is never asked of such an image, which is
     // sampled and nothing else.
     const pixel = if (keeps_blocks) _decode.blockBytes(info.format) else bytesOf(kept_format);
-    if (pixel == 0) return null;
-    var image = Image{
+    if (pixel == 0) return false;
+    image.* = .{
         .device = undefined,
         .format = kept_format,
         .given_format = info.format,
@@ -978,15 +984,15 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
         const sampled = info.usage & facet.IMAGE_USAGE_SAMPLED != 0;
         const read_back = info.usage & facet.IMAGE_USAGE_INPUT_ATTACHMENT != 0;
         if (sampled or read_back) {
-            if (!physical.can.sampled_depth) return null;
-            if (info.usage & facet.IMAGE_USAGE_TRANSIENT_ATTACHMENT != 0) return null;
+            if (!physical.can.sampled_depth) return false;
+            if (info.usage & facet.IMAGE_USAGE_TRANSIENT_ATTACHMENT != 0) return false;
         }
         // A stencil sampled where the device samples one (since 1.142):
         // the V3D samples a depth of its own alone, and reads an input
         // attachment through the same texture unit (since 1.216).
         // D24_UNORM_S8_UINT's stencil where it samples that one's alone
         // (since 1.240).
-        if ((sampled or read_back and physical.ops.texture_memory != null) and hasStencil(info.format) and !stencilSampled(physical.can, info.format)) return null;
+        if ((sampled or read_back and physical.ops.texture_memory != null) and hasStencil(info.format) and !stencilSampled(physical.can, info.format)) return false;
         var allowed = depth_usage;
         if (sampled) allowed |= facet.IMAGE_USAGE_SAMPLED;
         if (read_back) allowed |= facet.IMAGE_USAGE_INPUT_ATTACHMENT;
@@ -994,12 +1000,12 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
         // copied into, which Vulkan's SAMPLED_IMAGE on D16_UNORM lets a
         // program make, and the one image of a format of 24 bits of depth
         // there is while nothing draws one (item 35).
-        if (info.usage & ~allowed != 0) return null;
+        if (info.usage & ~allowed != 0) return false;
         // Levels since 1.63, and never a volume: a pass draws into the
         // rows of the level its framebuffer's view names, and a slice of
         // a 3D image is nothing it draws into.
-        if (info.tiling != .optimal or volume) return null;
-        if (info.mip_levels > mostLevels(extent.width, extent.height)) return null;
+        if (info.tiling != .optimal or volume) return false;
+        if (info.mip_levels > mostLevels(extent.width, extent.height)) return false;
         image.kind = .depth;
         // Rows, like a colour attachment's: what a render pass that stores
         // its depth writes, and what a transfer reads (`readTexel`). A
@@ -1011,7 +1017,7 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
         // names the level and the layer a pass draws into, and a sample
         // reads any of them.
         image.layer_bytes = 0;
-        for (0..info.mip_levels) |lod| image.layer_bytes += levelBytes(&image, @intCast(lod));
+        for (0..info.mip_levels) |lod| image.layer_bytes += levelBytes(image, @intCast(lod));
         image.bytes = image.layer_bytes * layers;
         // A sampled one on a device of a layout of its own lies as that
         // device's textures do, each layer a texture of its own, so the
@@ -1031,7 +1037,7 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
         if (info.samples > 1) if (physical.ops.texture_memory) |own| return inQuads(image, own(info.format, extent.width, extent.height, 1, 1, info.samples), info.samples);
         return withPlanes(image, info.samples);
     }
-    if (info.usage & facet.IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT != 0) return null;
+    if (info.usage & facet.IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT != 0) return false;
     // Drawn into, or read as an input attachment, and written through as a
     // storage image at once (since 1.56): the image stays in rows, as an
     // attachment is, and a function writes those rows. Not sampled as
@@ -1096,19 +1102,19 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
     // and pack it as they store it, and its TMU has not read back what
     // that store wrote (docs/facet-vulkan10.md item 36).
     const whole_read = wholeNumbers(info.format) and info.format != .a2b10g10r10_uint_pack32 and physical.can.whole_textures;
-    if (drawn_texels and !physical.can.target_reads and !whole_read and (sampled_rows or info.usage & facet.IMAGE_USAGE_INPUT_ATTACHMENT != 0)) return null;
+    if (drawn_texels and !physical.can.target_reads and !whole_read and (sampled_rows or info.usage & facet.IMAGE_USAGE_INPUT_ATTACHMENT != 0)) return false;
     if (sampled_rows) {
-        if (sampledRowFormat(info.format) == null) return null;
+        if (sampledRowFormat(info.format) == null) return false;
         const not_sampled = facet.IMAGE_USAGE_STORAGE | facet.IMAGE_USAGE_TRANSIENT_ATTACHMENT;
-        if (info.tiling != .optimal or volume or info.usage & not_sampled != 0) return null;
+        if (info.tiling != .optimal or volume or info.usage & not_sampled != 0) return false;
     }
     // Read as an input attachment: its pixels are read out of its rows,
     // so not in a texture's layout - sampled as well, it is
     // `sampled_rows` - and not a transient attachment, which has no
     // memory at all.
     if (info.usage & facet.IMAGE_USAGE_INPUT_ATTACHMENT != 0) {
-        if (info.usage & facet.IMAGE_USAGE_TRANSIENT_ATTACHMENT != 0) return null;
-        if (info.usage & facet.IMAGE_USAGE_STORAGE != 0 and !rows_written) return null;
+        if (info.usage & facet.IMAGE_USAGE_TRANSIENT_ATTACHMENT != 0) return false;
+        if (info.usage & facet.IMAGE_USAGE_STORAGE != 0 and !rows_written) return false;
         // On a device whose images lie in a layout of its own (the V3D)
         // it is read through the texture unit, where the pass stored it,
         // as v3dv reads one (try_lower_input_load's txf, nir_lower_input_
@@ -1118,7 +1124,7 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
         // (v3dv_formats.c:163-172, :512-516; since 1.216, docs/facet-
         // vulkan10.md item 56).
         if (physical.ops.texture_memory != null) {
-            if (sampledRowFormat(info.format) == null or info.tiling != .optimal or volume) return null;
+            if (sampledRowFormat(info.format) == null or info.tiling != .optimal or volume) return false;
         }
     }
     // Sampled, written through as a storage image, or both: all one kind,
@@ -1128,13 +1134,13 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
     // texture laid over them, so a copy into one made for the transfers
     // alone wrote through a texture that was never there.
     if ((info.usage & (facet.IMAGE_USAGE_SAMPLED | facet.IMAGE_USAGE_STORAGE) != 0 or keeps_blocks) and !rows_written and !sampled_rows) {
-        if (info.tiling != .optimal or info.usage & facet.IMAGE_USAGE_COLOR_ATTACHMENT != 0) return null;
+        if (info.tiling != .optimal or info.usage & facet.IMAGE_USAGE_COLOR_ATTACHMENT != 0) return false;
         // As they lie, where a view of another format may be made of it,
         // on a device that keeps its format so (since 1.131).
-        if (mutable and !keepsAsTheyLie(&physical.can, kept_format)) return null;
-        const kept = keptBy(&image) orelse return null;
+        if (mutable and !keepsAsTheyLie(&physical.can, kept_format)) return false;
+        const kept = keptBy(image) orelse return false;
         image.kind = .texture;
-        var one_layer: u64 = texture.Texture.bytes(kept, extent.width, extent.height, info.mip_levels) catch return null;
+        var one_layer: u64 = texture.Texture.bytes(kept, extent.width, extent.height, info.mip_levels) catch return false;
         one_layer = std.mem.alignForward(u64, one_layer, row_alignment);
         var all = one_layer * layers;
         if (physical.ops.texture_memory) |own| {
@@ -1153,16 +1159,16 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
         image.layer_bytes = one_layer;
         image.bytes = all;
         // Its levels' layout, over no memory yet: BindImageMemory moves it.
-        image.texels = texelsOver(&image, @ptrFromInt(_memory.alignment)) catch return null;
+        texelsIn(&image.texels, image, @ptrFromInt(_memory.alignment)) catch return false;
         return withPlanes(image, info.samples);
     }
-    if (info.usage & facet.IMAGE_USAGE_COLOR_ATTACHMENT != 0 and !drawable(info.format) and !drawn_texels) return null;
+    if (info.usage & facet.IMAGE_USAGE_COLOR_ATTACHMENT != 0 and !drawable(info.format) and !drawn_texels) return false;
     // Rows of a colour format, a layer's rows after the layer before
     // (since 1.91): `rowsAt` finds a layer's first row, and a
     // framebuffer's view the layer a pass begins at. Of a format the
     // tiles keep in its own bytes as well, which no texture may read
     // (since 1.226).
-    if (textureFormat(info.format) == null and !drawn_texels) return null;
+    if (textureFormat(info.format) == null and !drawn_texels) return false;
     // And levels since 1.119, as a depth attachment's: each in rows of its
     // own after the level before (`levelAt`), a pass drawing into the one
     // its framebuffer's view names. Vulkan has an optimal image's
@@ -1175,15 +1181,15 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
     // kept the one level). One of compressed blocks is never in rows since
     // 1.126.
     if (info.mip_levels != 1) {
-        if (info.tiling != .optimal or volume) return null;
-        if (info.mip_levels > mostLevels(extent.width, extent.height)) return null;
+        if (info.tiling != .optimal or volume) return false;
+        if (info.mip_levels > mostLevels(extent.width, extent.height)) return false;
     }
     // Of four samples on a device of a layout of its own: in its own, as
     // a depth image is (since 1.146).
     if (info.samples > 1) if (physical.ops.texture_memory) |own| return inQuads(image, own(info.format, extent.width, extent.height, 1, 1, info.samples), info.samples);
     image.pitch = std.mem.alignForward(u32, extent.width * pixel, row_alignment);
     image.layer_bytes = 0;
-    for (0..info.mip_levels) |lod| image.layer_bytes += levelBytes(&image, @intCast(lod));
+    for (0..info.mip_levels) |lod| image.layer_bytes += levelBytes(image, @intCast(lod));
     image.bytes = image.layer_bytes * layers;
     // Sampled, or of more than one level, on a device of a layout of its
     // own: as that device keeps a texture, each layer one of its own, so
@@ -1201,7 +1207,7 @@ fn laidOut(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateIn
     };
     // Written through as a storage image as well: the rows are the
     // texture a function writes, over no memory yet (since 1.56).
-    if (rows_written) image.texels = texelsOver(&image, @ptrFromInt(_memory.alignment)) catch return null;
+    if (rows_written) texelsIn(&image.texels, image, @ptrFromInt(_memory.alignment)) catch return false;
     return withPlanes(image, info.samples);
 }
 
@@ -1274,47 +1280,49 @@ pub fn planesOf(image: *const Image) u32 {
 /// `image`, of `samples` samples a pixel kept together in `memory`, as a
 /// device of a layout of its own lays them out (`Image.quads`): each
 /// layer the device's image of four, on the device's alignment.
-fn inQuads(image: Image, memory: _driver.TextureMemory, samples: u32) Image {
-    var made = image;
-    made.quads = true;
-    made.samples = samples;
-    made.sample_bytes = 0;
-    made.pitch = 0;
-    made.layer_bytes = std.mem.alignForward(u64, memory.bytes, memory.alignment);
-    made.bytes = made.layer_bytes * image.layers;
-    made.alignment = memory.alignment;
-    return made;
+fn inQuads(image: *Image, memory: _driver.TextureMemory, samples: u32) bool {
+    image.quads = true;
+    image.samples = samples;
+    image.sample_bytes = 0;
+    image.pitch = 0;
+    image.layer_bytes = std.mem.alignForward(u64, memory.bytes, memory.alignment);
+    image.bytes = image.layer_bytes * image.layers;
+    image.alignment = memory.alignment;
+    return true;
 }
 
 /// `image`, whose `bytes` are what it takes at one sample a pixel, with
 /// `samples` planes of them, one after another (`Image.samples`).
-fn withPlanes(image: Image, samples: u32) Image {
-    var made = image;
-    made.samples = samples;
-    made.sample_bytes = image.bytes;
-    made.bytes = image.bytes * samples;
-    return made;
+fn withPlanes(image: *Image, samples: u32) bool {
+    image.samples = samples;
+    image.sample_bytes = image.bytes;
+    image.bytes *= samples;
+    return true;
 }
 
-/// A texture image's levels and layers as a sample reads them, over `memory`.
-/// A depth image's rows are the texture themselves: one level, of whatever
-/// size the image is (`texture.Texture.linear`).
-pub fn texelsOver(image: *const Image, memory: [*]u8) texture.Texture.Error!texture.Texture {
+/// A texture image's levels and layers as a sample reads them, over `memory`,
+/// made in `into`, where the image keeps it (since 1.259: until then
+/// returned, and copied on the caller's stack). A depth image's rows are
+/// the texture themselves: one level, of whatever size the image is
+/// (`texture.Texture.linear`).
+pub fn texelsIn(into: *texture.Texture, image: *const Image, memory: [*]u8) texture.Texture.Error!void {
     // Its own plane, all its layers: the depth where the format has one
     // and the stencil where it has not. The aspect a view asks for picks
     // the plane again (`depthPlane`, since 1.58).
-    if (image.kind == .depth) return planeOver(image, 0, 0, image.levels, 0, image.layers, memory).?;
+    if (image.kind == .depth) {
+        if (!planeIn(into, image, 0, 0, image.levels, 0, image.layers, memory)) unreachable;
+        return;
+    }
     // A colour attachment written through as a storage image: its rows
     // are the texture, as a sampled depth's are (since 1.56).
-    if (writtenRows(image)) return texture.Texture.linear(rowTexture(image.format).?, image.width, image.height, image.pitch, memory);
+    if (writtenRows(image)) return into.linearByIn(rowTexture(image.format).?, image.width, image.height, image.pitch, 0, memory);
     // An image kept in rows sampled where they lie: every level of every
     // layer of sample 0's plane, each sample's plane after it - one of
     // four samples since 1.110, and one drawn into as well since 1.119.
-    if (sampledRows(image)) return levelsOver(image, sampledRowFormat(image.format).?, 0, 0, 0, image.levels, 0, image.layers, memory);
-    var made = try texture.Texture.init(keptBy(image).?, image.width, image.height, image.levels, memory);
-    made.layer_count = image.layers;
-    made.layer_bytes = @intCast(image.layer_bytes);
-    return made;
+    if (sampledRows(image)) return levelsIn(into, image, sampledRowFormat(image.format).?, 0, 0, 0, image.levels, 0, image.layers, memory);
+    try into.initIn(keptBy(image).?, image.width, image.height, image.levels, memory);
+    into.layer_count = image.layers;
+    into.layer_bytes = @intCast(image.layer_bytes);
 }
 
 /// What an image needs of its memory: a transient depth attachment any
@@ -1349,12 +1357,20 @@ pub fn requirements(image: *const Image) facet.MemoryRequirements {
 /// stencil alone (`lvp_create_samplerview`). Null for an aspect the format
 /// has not got. (Since 1.58.)
 fn planeOver(image: *const Image, aspect: u32, first_level: u32, levels: u32, first_layer: u32, layers: u32, memory: [*]u8) ?texture.Texture {
-    const plane = planeAt(image, aspect) orelse return null;
+    var made: texture.Texture = undefined;
+    return if (planeIn(&made, image, aspect, first_level, levels, first_layer, layers, memory)) made else null;
+}
+
+/// The same made in `into` (since 1.259); false, and `into` untouched,
+/// for an aspect the format has not got.
+fn planeIn(into: *texture.Texture, image: *const Image, aspect: u32, first_level: u32, levels: u32, first_layer: u32, layers: u32, memory: [*]u8) bool {
+    const plane = planeAt(image, aspect) orelse return false;
     // The depth is read as 16 bits of depth or 24 (since 1.222) and the
     // stencil as one byte, which `texture.Format.r8` reads as (red, 0, 0,
     // 1).
     const kept: texture.Format = if (!plane.depth) .r8 else if (depthBits(image.format) == 24) .d24 else .d16;
-    return levelsOver(image, kept, plane.at, plane.stride, first_level, levels, first_layer, layers, memory);
+    levelsIn(into, image, kept, plane.at, plane.stride, first_level, levels, first_layer, layers, memory);
+    return true;
 }
 
 /// The levels from `first_level` on, `levels` of them, of the layers from
@@ -1367,9 +1383,16 @@ fn planeOver(image: *const Image, aspect: u32, first_level: u32, levels: u32, fi
 /// (since 1.58, levels since 1.63, samples since 1.110), and since 1.119
 /// so is a colour image kept in rows and sampled.
 fn levelsOver(image: *const Image, kept: texture.Format, at: u32, stride: u32, first_level: u32, levels: u32, first_layer: u32, layers: u32, memory: [*]u8) texture.Texture {
+    var made: texture.Texture = undefined;
+    levelsIn(&made, image, kept, at, stride, first_level, levels, first_layer, layers, memory);
+    return made;
+}
+
+/// The same made in `made`, where the caller keeps it (since 1.259).
+fn levelsIn(made: *texture.Texture, image: *const Image, kept: texture.Format, at: u32, stride: u32, first_level: u32, levels: u32, first_layer: u32, layers: u32, memory: [*]u8) void {
     const first = levelSize(image, first_level);
     const begins = rowsAt(image, first_level, first_layer);
-    var made = texture.Texture.linearBy(kept, first[0], first[1], begins.pitch, stride, memory + at + begins.at);
+    made.linearByIn(kept, first[0], first[1], begins.pitch, stride, memory + at + begins.at);
     for (first_level + 1..first_level + levels) |lod| {
         const size = levelSize(image, @intCast(lod));
         const rows = rowsAt(image, @intCast(lod), first_layer);
@@ -1379,7 +1402,6 @@ fn levelsOver(image: *const Image, kept: texture.Format, at: u32, stride: u32, f
     made.layer_bytes = @intCast(image.layer_bytes);
     made.samples = image.samples;
     made.sample_bytes = @intCast(image.sample_bytes);
-    return made;
 }
 
 /// Where one plane of a depth attachment's pixels lies: `at` the bytes
@@ -1440,8 +1462,9 @@ fn mostLevels(width: u32, height: u32) u32 {
 /// keeps halves the width and the height alone (`texture.Texture.bytes`),
 /// so it makes a 3D image of as many levels as those give and no more
 /// (docs/facet-vulkan10.md item 93). CreateImage asks it of an image it
-/// has refused. (Since 1.135.)
-pub fn levelsPastSides(physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateInfo) bool {
+/// has refused, in `scratch`, which it leaves undefined: the object it
+/// had allocated for the image (since 1.259). (Since 1.135.)
+pub fn levelsPastSides(scratch: *Image, physical: *_instance.PhysicalDevice, info: *const facet.ImageCreateInfo) bool {
     if (info.image_type != .@"3d") return false;
     const extent = info.extent;
     const sides = mostLevels(extent.width, extent.height);
@@ -1449,7 +1472,7 @@ pub fn levelsPastSides(physical: *_instance.PhysicalDevice, info: *const facet.I
     if (info.mip_levels <= sides or info.mip_levels > chain) return false;
     var fewer = info.*;
     fewer.mip_levels = sides;
-    return shapeFor(physical, &fewer) != null;
+    return shapeFor(scratch, physical, &fewer);
 }
 
 /// The bytes from one row of a level of an image kept in rows to the

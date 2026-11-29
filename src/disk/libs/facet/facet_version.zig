@@ -8633,4 +8633,15 @@ pub const LIBRARY_VERSION = 1;
 /// refused one of another format. FacetBoth 1.107's "texture sampled by
 /// a function" asks it in a compute function the cores run beside the
 /// V3D. Facet-wide.
-pub const LIBRARY_REVISION = 258;
+///
+/// 259: **CreateImage built where it is kept (docs/facet-vulkan10.md
+/// item 57).** `_image.shapeOf`, `shapeFor` and `laidOut` build the
+/// `Image` in one the caller gives rather than return a `?Image`, and
+/// `texelsIn`, `planeIn` and `levelsIn` its texture, over the new
+/// `texture.Texture.initIn` and `linearByIn`. CreateImage makes the image
+/// in the object it allocated, and frees it for an image it refuses; the
+/// format query makes its four shapes in one image of its own. On the
+/// CM5's build CreateImage takes 1152 bytes of the caller's stack, where
+/// it took 15760, and GetPhysicalDeviceImageFormatProperties 2368, where
+/// it took 18208: a command has 32 KiB. Facet-wide.
+pub const LIBRARY_REVISION = 259;

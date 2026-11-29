@@ -71,6 +71,6 @@ pub fn BindImageMemory(base: *FacetBase, device: *facet.Device, image: *facet.Im
     made.memory = block;
     made.offset = offset;
     made.data = _memory.at(block, offset);
-    if (_image.hasTexels(made)) made.texels = _image.texelsOver(made, made.data.?) catch unreachable;
+    if (_image.hasTexels(made)) _image.texelsIn(&made.texels, made, made.data.?) catch unreachable;
     return .success;
 }
