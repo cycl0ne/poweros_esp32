@@ -8337,4 +8337,35 @@ pub const LIBRARY_VERSION = 1;
 /// (ntq_emit_image_size, nir_to_vir.c:2653-2679; v3dv_uniforms.c:
 /// 402-407). A size of the other count is refused, as a 3D image's of
 /// two has been since 1.219. V3D-only.
-pub const LIBRARY_REVISION = 246;
+///
+/// 247: **Storage images of whole numbers (docs/facet-vulkan10.md item
+/// 57).** Until now a storage image of a format of whole numbers was
+/// refused, and SPIR-V's ImageFormat named none. The eight of no
+/// capability but Shader are taken now: Rgba8ui, Rgba8i, Rgba16ui,
+/// Rgba16i, Rgba32ui, Rgba32i, R32ui and R32i (`spirv.ImageFormat`,
+/// `compile.StorageFormat`), which the V3D keeps as they lie
+/// (v3dvx_formats.c:133-144, :182-183). The Sampled Type has to be of the
+/// format's sign, and a read's result too. Ported from
+/// v3d_nir_lower_image_load_store.c:
+/// - **A read** of a format of 32 bits a channel returns its words as
+///   they are, under P1's 32-bit output (:402-403). One of 8 or 16 bits
+///   returns two words of four halves, which nir_format_unpack_uint, or
+///   _sint where they are signed, takes out by shifts (:408-411;
+///   nir_format_convert.c:57-96).
+/// - **A write** packs as pack_xbit packs one of no conversion
+///   (:241-274). A byte a channel takes pack_8bit's two VPACKs and a
+///   V8PACK (:153-195), and 16 bits signed pack_16bit's VPACKs
+///   (:197-239). 16 bits unsigned is a shift and an OR (pack_bits,
+///   :69-98). 32 bits a channel stores its words as they are
+///   (:375-379).
+///
+/// The V3D's VPACK is a new step of the walk (`Integer.pack_2x16`,
+/// pack_2x32_to_2x16_v3d, nir_opcodes.py:1800-1805; nir_to_vir.c:
+/// 1813-1815). V3D-only, but for the ImageFormat values, which are
+/// facet-wide.
+///
+/// Still left out: the formats of StorageImageExtendedFormats
+/// (shaderStorageImageExtendedFormats, v3dv_device.c:363), V3D-only; and
+/// R8G8B8A8_SNORM, Rgba8Snorm's format, which has no image features at
+/// all though Vulkan asks for STORAGE_IMAGE of it, facet-wide.
+pub const LIBRARY_REVISION = 247;
