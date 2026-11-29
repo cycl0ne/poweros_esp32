@@ -8404,4 +8404,24 @@ pub const LIBRARY_VERSION = 1;
 /// Rg16, Rgba16, Rg8, the five snorms, R16f, Rg16f, Rg32f, Rgb10A2 and
 /// Rgb10a2ui. shaderStorageImageExtendedFormats asks for them all, and
 /// stays false (v3dv_device.c:363). V3D-only.
-pub const LIBRARY_REVISION = 248;
+///
+/// 249: **The words a read of a texel asks for (docs/facet-vulkan10.md
+/// item 57).** Until now the TMU handed back every word of a texel,
+/// whatever the program read of it: both words of halves, or four of
+/// 32 bits. Now P0 asks for those of the floats something live reads, as
+/// nir_def_components_read finds them once nir_opt_dce is done
+/// (`compile.liveFloats`, which counts a fragment program's colours too):
+/// - **A sample** asks for the mask of its words read
+///   (v3d_tex.c:253-255): of 32 bits a float each; of halves, red and
+///   green in the first word, blue and alpha in the second
+///   (lower_tex_packing, nir_lower_tex.c:1157-1196). A sample of its
+///   alpha alone asks for the fourth word alone (`to_vir.sampleWords`).
+/// - **A load** asks for its words up to the last read
+///   (return_channels_required, v3d_tex.c:531-561, :586-590;
+///   `to_vir.loadWords`). An Rgba32f load of blue alone asks for three.
+///
+/// The LDTMUs and the flush are of those words, and `ldtmu_count` is the
+/// mask, as Mesa's is (:386, :652). A word not asked for leaves its
+/// floats undefined, as an attribute float nir_opt_dce took out is. The
+/// stream's check takes any such mask. V3D-only.
+pub const LIBRARY_REVISION = 249;

@@ -30,11 +30,6 @@
 //!   drops what the fragment program does not read.
 //! - interpolateAt is not in the profile, so emit_fragment_varying's copy
 //!   of the C coefficient for it is left out.
-//! - The TMU hands back every word of a texel whatever the program reads
-//!   of it: both of half-floats, or the four of 32-bit floats (since
-//!   1.239), where Mesa asks for the words read (nir_def_components_read,
-//!   v3d_tex.c:253-255). A comparison's one float is its one word, as
-//!   Mesa's is.
 //! - The colour is moved out where the body ends and not at its OpStore,
 //!   which the steps do not keep: what comes after the store is not
 //!   handed on.
@@ -114,11 +109,14 @@ const tlb_v42_depth_type_invariant: u32 = 0 << 3;
 /// half-floats, which is what `tiling.parameter0` writes beside the
 /// texture's state for a fixed form, and what a RelaxedPrecision
 /// sampler's texel is (since 1.239). TMU Config Parameter 0's return
-/// words are its bits 0 to 3 (cle/v3d_packet.xml:1537).
+/// words are its bits 0 to 3 (cle/v3d_packet.xml:1537). Since 1.249 a
+/// sample or a load asks for those of them the program reads
+/// (`sampleWords`, `loadWords`).
 pub const texel_words: u32 = 0b11;
 
 /// What it hands back of a texel of 32-bit floats: its four words, a
-/// float each (v3d_tex.c:253-255; since 1.239).
+/// float each (v3d_tex.c:253-255; since 1.239), of which a sample or a
+/// load asks for those read (since 1.249).
 pub const wide_texel_words: u32 = 0b1111;
 
 /// What it hands back of a comparison, which answers one float: the first
@@ -303,6 +301,11 @@ const Emit = struct {
     /// (nir_from_ssa.c:164-169, :938; since 1.189).
     uses: [compile.most_steps][4]Mask = undefined,
     at_end: [compile.most_steps][4]bool = undefined,
+    /// The floats of each step something live reads, a bit each
+    /// (`compile.liveFloats`): what nir_def_components_read finds of a
+    /// sample's or a load's def, which the words the TMU hands back are
+    /// limited to (since 1.249).
+    live: [compile.most_steps]u8 = undefined,
     /// The web each copy at a way's end is in, by its phi, and whether a
     /// web differs from lane to lane (merge_set's divergent; since
     /// 1.207); and the kept selections and their phis.
@@ -617,6 +620,7 @@ fn emitFlatVarying(c: *Compile, vary: Reg, c_reg: Reg) Error!Reg {
 /// it.
 fn emitBlock(e: *Emit) Error!void {
     try fromSsa(e);
+    e.live = compile.liveFloats(e.work);
     // A register for each web something is in: one merged into another
     // has nothing.
     var held: [compile.most_steps]bool = @splat(false);
@@ -1946,8 +1950,15 @@ fn getWord(e: *Emit, step: u16, i: usize) Error!Reg {
 /// uniform, which no small immediate holds (since 1.240).
 fn unpackTexel(e: *Emit, at: u16, wide: bool) Error!void {
     const c = e.c;
+    // The words handed back alone (`sampleWords`; since 1.249). The
+    // floats of the others nothing live reads, as nothing reads a vertex
+    // program's attribute float nir_opt_dce has taken out.
+    const words = sampleWords(e, at, wide);
+    e.defs[at] = @splat(c.undef);
     if (wide) {
-        for (0..4) |k| e.defs[at][k] = try getWord(e, at, k);
+        for (0..4) |k| {
+            if (words & @as(u32, 1) << @intCast(k) != 0) e.defs[at][k] = try getWord(e, at, k);
+        }
         return;
     }
     const whole = e.work.samplers[e.work.steps[at].at].whole;
@@ -1955,6 +1966,7 @@ fn unpackTexel(e: *Emit, at: u16, wide: bool) Error!void {
         const sixteen = try c.uniformUi(16);
         const down: vir.AddOp = if (whole == .signed) .asr else .shr;
         for (0..2) |word| {
+            if (words & @as(u32, 1) << @intCast(word) == 0) continue;
             const pair = try getWord(e, at, word);
             e.defs[at][word * 2] = try c.add(down, .{ try c.add(.shl, .{ pair, sixteen }), sixteen });
             e.defs[at][word * 2 + 1] = try c.add(down, .{ pair, sixteen });
@@ -1962,6 +1974,7 @@ fn unpackTexel(e: *Emit, at: u16, wide: bool) Error!void {
         return;
     }
     for (0..2) |word| {
+        if (words & @as(u32, 1) << @intCast(word) == 0) continue;
         const pair = try getWord(e, at, word);
         for ([_]instr.InputUnpack{ .l, .h }, 0..) |half, k| {
             const float = try c.mul(.fmov, .{pair});
@@ -1969,6 +1982,30 @@ fn unpackTexel(e: *Emit, at: u16, wide: bool) Error!void {
             e.defs[at][word * 2 + k] = float;
         }
     }
+}
+
+/// The words a sample hands back (v3d_tex.c:253-255; since 1.249): of
+/// 32-bit floats a word each, those of the floats something live reads;
+/// of 16-bit ones, two to a word, red and green in the first, the words
+/// of those floats, as nir_def_components_read finds of the def whose
+/// first two words lower_tex_packing reads (nir_lower_tex.c:1157-1196). A sample
+/// nothing reads, which nir_opt_dce would have taken out, hands back the
+/// first.
+fn sampleWords(e: *const Emit, at: u16, wide: bool) u32 {
+    const read: u32 = e.live[at];
+    const words: u32 = if (wide) read & wide_texel_words else @as(u32, @intFromBool(read & 0b0011 != 0)) | @as(u32, @intFromBool(read & 0b1100 != 0)) << 1;
+    return if (words == 0) 1 else words;
+}
+
+/// The words a load hands back: each up to the last of those something
+/// live reads, of two words of 16-bit floats or of four of 32 bits
+/// (return_channels_required, v3d_tex.c:531-561, :586-590; since 1.249).
+/// A load nothing reads, which nir_opt_dce would have taken out, hands
+/// back the first.
+fn loadWords(e: *const Emit, at: u16, wide: bool) u32 {
+    const read: u32 = e.live[at] & if (wide) wide_texel_words else texel_words;
+    const channels: u5 = if (read == 0) 1 else @intCast(32 - @clz(read));
+    return (@as(u32, 1) << channels) - 1;
 }
 
 /// The configuration of a read of render target `rt`'s colour, of
@@ -2084,9 +2121,10 @@ fn emitTex(e: *Emit, each: Step, at: u16) Error!bool {
     const dim = e.work.samplers[each.at].dim;
     const wide = compile.wideOf(e.work, each.at, each.lookup.fetches());
     // P0: the words to hand back, of 16-bit floats two to a word or of
-    // 32-bit ones a word each (v3d_tex.c:253-255): all of a texel's, and a
-    // comparison's one (since 1.239); P2, the default, regular lookup.
-    const return_words: u32 = if (compared) compared_words else if (wide) wide_texel_words else texel_words;
+    // 32-bit ones a word each (v3d_tex.c:253-255): those of the floats
+    // read (`sampleWords`, since 1.249; all of a texel's since 1.239), and
+    // a comparison's one; P2, the default, regular lookup.
+    const return_words: u32 = if (compared) compared_words else sampleWords(e, at, wide);
 
     // get_required_tex_tmu_writes (v3d_tex.c:222): S and T, R or I where
     // the image has a third float, I as well for a cube of an array
@@ -2188,12 +2226,12 @@ fn emitTex(e: *Emit, each: Step, at: u16) Error!bool {
 /// P0 the words to hand back, and the image's number in its high bits for
 /// the driver to put the image's state there (:609-613), as a sample's;
 /// a store hands back none (return_channels_required, :531-561), a load
-/// both words of its four 16-bit floats, the output of an image of 8 bits
-/// a channel (v3d_gl_format_is_return_32,
-/// v3d_nir_lower_image_load_store.c:48-62), whatever the program reads of
-/// them, as a sample does (`texel_words`); since 1.241 the four words of
-/// an image of 32-bit floats, Rgba32f's or R32f's, a float each
-/// (`wide_texel_words`). P1 has the per-pixel mask and the 16-bit output
+/// of the two words of its four 16-bit floats, the output of an image of
+/// 8 bits a channel (v3d_gl_format_is_return_32,
+/// v3d_nir_lower_image_load_store.c:48-62), or since 1.241 of the four of
+/// an image of 32-bit floats, Rgba32f's or R32f's, a float each, those
+/// up to the last the program reads (`loadWords`; since 1.249, all of
+/// them before). P1 has the per-pixel mask and the 16-bit output
 /// (:576-580), or the 32-bit one for those two, a store's as well as a
 /// load's; P2 the regular operation (:592). Both are the defaults,
 /// p1_unpacked_default's and p2_unpacked_default's, so neither is
@@ -2218,7 +2256,7 @@ fn emitImageLoadStore(e: *Emit, each: Step, at: u16) Error!void {
     // Of 32-bit words where the format's are (`compile.StorageFormat.wide`;
     // since 1.241): four of them, a float each.
     const wide = e.work.samplers[each.at].format.wide();
-    const return_words: u32 = if (is_store) 0 else if (wide) wide_texel_words else texel_words;
+    const return_words: u32 = if (is_store) 0 else loadWords(e, at, wide);
     const data: u32 = if (is_store) @intCast(e.work.steps[each.b].kind.parts()) else 0;
     if (is_store) c.tmu_dirty_rcl = true;
 
@@ -2488,7 +2526,12 @@ fn flushTmu(e: *Emit) Error!void {
                 if (pending.component_mask & @as(u32, 1) << @intCast(j) != 0) {
                     const word = try c.mul(.mov, .{try c.ldtmu()});
                     if (general) try storeDef(e, pending.step, j, word) else e.words[pending.step][j] = word;
-                }
+                } else if (general) {
+                    // A storage image's word not handed back, which
+                    // nothing live reads (`loadWords`; since 1.249), and
+                    // a sample's (`sampleWords`).
+                    e.defs[pending.step][j] = c.undef;
+                } else e.words[pending.step][j] = c.undef;
             }
             if (general) e.defined[pending.step] = true else e.words_defined[pending.step] = true;
         } else if (!emitted_tmuwt) {

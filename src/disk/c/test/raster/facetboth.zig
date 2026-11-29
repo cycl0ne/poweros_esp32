@@ -228,7 +228,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.97 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.98 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K";
@@ -840,6 +840,18 @@ const Shipped = struct {
     const Fine = ir.Fragment(struct {
         pub fn body(b: *ir.Build) void {
             b.color(b.fract(b.scale(b.sample(0, 0, b.input(0, .f32x2)), b.scalar(61))));
+        }
+    });
+    /// `Fine` of the texel's blue and alpha alone, (b, b, b, a). The
+    /// program reads the last two of the sample's floats, so the V3D's
+    /// TMU is asked for those words alone: the last two of 32-bit floats,
+    /// or the second of half-floats where the sampler is mediump
+    /// (`shipped_fine_blue_mediump`; facet 1.249, since 1.98).
+    const FineBlue = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const taken = b.sample(0, 0, b.input(0, .f32x2));
+            const bl = b.component(taken, 2);
+            b.color(b.fract(b.scale(b.vector(&.{ bl, bl, bl, b.component(taken, 3) }), b.scalar(61))));
         }
     });
     /// The push constants (`Side.push_layout`): a colour at 0, and a
@@ -3462,6 +3474,10 @@ const shipped_entries = [_]shader.Entry{
     // written back by a compute program, and drawn (since 1.97).
     shader.computeGroup("shipped extended stored", &extendedStored, .{ stored_group, stored_group, 1 }, 0),
     shader.fragment("shipped extended numbers", &extendedNumbersFragment, 2),
+    // A texel's blue and alpha alone, whose words alone the V3D asks
+    // for (since 1.98).
+    Shipped.FineBlue.entry("shipped fine blue"),
+    shader.fragment("shipped fine blue mediump", Shipped.FineBlue.function, Shipped.FineBlue.varyings),
 };
 const shipped_words = [_]shader.Spirv{
     .{},                                            .{},                                        .{},                                           .{},
@@ -3497,7 +3513,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_float_halved),         shader.Spirv.of(&shipped_whole_numbers),    shader.Spirv.of(&shipped_place),               shader.Spirv.of(&shipped_whole_own),
     shader.Spirv.of(&shipped_whole_shown),          shader.Spirv.of(&shipped_placed_vertex),    shader.Spirv.of(&shipped_plain),               shader.Spirv.of(&shipped_placed_shown),
     shader.Spirv.of(&shipped_vertex_texture),       shader.Spirv.of(&shipped_vertex_image),     shader.Spirv.of(&shipped_whole_stored),        shader.Spirv.of(&shipped_extended_stored),
-    shader.Spirv.of(&shipped_extended_numbers),
+    shader.Spirv.of(&shipped_extended_numbers),     Shipped.FineBlue.spirv,                     shader.Spirv.of(&shipped_fine_blue_mediump),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -4596,6 +4612,56 @@ const shipped_fine_mediump = [_]u32{
     0x00000012, 0x0005008E, 0x00000007, 0x00000015, 0x00000013, 0x00000014,
     0x0006000C, 0x00000007, 0x00000016, 0x00000001, 0x0000000A, 0x00000015,
     0x0003003E, 0x00000009, 0x00000016, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, for `Shipped.FineBlue` with its sampler
+/// mediump: the texel's blue and alpha alone, the second of the two words
+/// of half-floats the TMU hands back, and the one the V3D asks for
+/// (facet 1.249; since 1.98).
+///
+/// ```glsl
+/// #version 450
+/// layout(set = 0, binding = 0) uniform mediump sampler2D tex;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec4 t = texture(tex, at);
+///     outColor = fract(vec4(t.zzz, t.w) * 61.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag fine_blue_mediump.frag -o fine_blue_mediump.spv   # 160 words
+/// spirv-val --target-env vulkan1.0 fine_blue_mediump.spv                          # no output, and 0
+/// ```
+const shipped_fine_blue_mediump = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000025, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000011, 0x00000015, 0x00030010,
+    0x00000004, 0x00000007, 0x00030047, 0x0000000D, 0x00000000, 0x00040047,
+    0x0000000D, 0x00000021, 0x00000000, 0x00040047, 0x0000000D, 0x00000022,
+    0x00000000, 0x00030047, 0x0000000E, 0x00000000, 0x00040047, 0x00000011,
+    0x0000001E, 0x00000000, 0x00030047, 0x00000013, 0x00000000, 0x00040047,
+    0x00000015, 0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017,
+    0x00000007, 0x00000006, 0x00000004, 0x00090019, 0x0000000A, 0x00000006,
+    0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000,
+    0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C, 0x00000000,
+    0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040017,
+    0x0000000F, 0x00000006, 0x00000002, 0x00040020, 0x00000010, 0x00000001,
+    0x0000000F, 0x0004003B, 0x00000010, 0x00000011, 0x00000001, 0x00040020,
+    0x00000014, 0x00000003, 0x00000007, 0x0004003B, 0x00000014, 0x00000015,
+    0x00000003, 0x0004002B, 0x00000006, 0x00000022, 0x42740000, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D, 0x0000000F,
+    0x00000012, 0x00000011, 0x00050057, 0x00000007, 0x00000013, 0x0000000E,
+    0x00000012, 0x00050051, 0x00000006, 0x0000001D, 0x00000013, 0x00000003,
+    0x00050051, 0x00000006, 0x0000001E, 0x00000013, 0x00000002, 0x00070050,
+    0x00000007, 0x00000021, 0x0000001E, 0x0000001E, 0x0000001E, 0x0000001D,
+    0x0005008E, 0x00000007, 0x00000023, 0x00000021, 0x00000022, 0x0006000C,
+    0x00000007, 0x00000024, 0x00000001, 0x0000000A, 0x00000023, 0x0003003E,
+    0x00000015, 0x00000024, 0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, for a D24_UNORM_S8_UINT's stencil read as
@@ -15980,6 +16046,10 @@ const cases = [_]Case{
     // filters may make a level apart, and the fractions 61 levels.
     .{ .name = "shipped fine texel", .run = Cases.shipped("texture", "shipped fine texel", true, quad_at) },
     .{ .name = "shipped fine texel mediump", .run = Cases.shipped("texture", "shipped fine texel mediump", true, quad_at) },
+    // 1.98: a texel's blue and alpha alone, the words facet 1.249 asks the
+    // TMU for: the last two of 32-bit floats, the second of half-floats.
+    .{ .name = "shipped fine blue", .run = Cases.shipped("texture", "shipped fine blue", true, quad_at) },
+    .{ .name = "shipped fine blue mediump", .run = Cases.shipped("texture", "shipped fine blue mediump", true, quad_at) },
     .{ .name = "blit: into a texture, then drawn", .run = &Cases.intoTexture },
     .{ .name = "indirect: two draws", .run = &Cases.indirect },
     .{ .name = "indirect: indexed, instanced", .run = &Cases.indirectIndexed },

@@ -2468,17 +2468,21 @@ fn compileRead(work: *Work, allocator: std.mem.Allocator, compiler: *const vir.C
             // and the output of 32 bits (since 1.239). The unit `to_vir`
             // puts in the high bits is the sampler the module declares,
             // made the program's own here (since 1.173).
+            // Since 1.249 those of the floats the program reads, any of
+            // the four (`to_vir.sampleWords`).
             .tmu_config_p0 => texture: {
                 const bits = vir.unitDataGetOffset(data);
-                if (bits != to_vir.texel_words and bits != to_vir.wide_texel_words and bits != to_vir.compared_words) return Error.Invalid;
+                if (bits == 0 or bits & ~to_vir.wide_texel_words != 0) return Error.Invalid;
                 break :texture .{ .texture = .{ .unit = try units.at(vir.unitDataGetUnit(data)), .bits = bits } };
             },
             .tmu_config_p1 => if (vir.unitDataGetOffset(data) & ~(per_pixel_mask | output_type_32_bit) == 0) .{ .sampler = .{ .unit = try units.at(vir.unitDataGetUnit(data)), .bits = vir.unitDataGetOffset(data) } } else return Error.Invalid,
             // A storage image's: the words a load hands back, or a
-            // store's none (since 1.218), and four of 32 bits since 1.241.
+            // store's none (since 1.218), and four of 32 bits since 1.241;
+            // since 1.249 each up to the last the program reads
+            // (`to_vir.loadWords`).
             .image_tmu_config_p0 => image: {
                 const bits = vir.unitDataGetOffset(data);
-                if (bits != 0 and bits != to_vir.texel_words and bits != to_vir.wide_texel_words) return Error.Invalid;
+                if (bits & (bits + 1) != 0 or bits & ~to_vir.wide_texel_words != 0) return Error.Invalid;
                 break :image .{ .image = .{ .unit = try units.at(vir.unitDataGetUnit(data)), .bits = bits } };
             },
             // A word of the push constants: `Step.at` of a `.push`.
@@ -4225,8 +4229,19 @@ fn fixedOutputs(work: *Work) Error!void {
 /// an operand of an operation float by float, the one of a scalar, the
 /// float a phi chooses of each way, as nir_lower_phis_to_scalar leaves it
 /// (since 1.205), and every float of what anything else reads.
-fn liveFloats(work: *const Work) [most_steps]u8 {
+///
+/// Since 1.249 a fragment program's colours too, the four floats of the
+/// step stored into a colour out, which the program writes to the tile
+/// buffer where its body ends (`Work.stored`, `to_vir.emitColorWrite`):
+/// what the back end asks the TMU for
+/// of a sample or a load is what this finds read of it, as
+/// nir_def_components_read finds it once nir_opt_dce is done
+/// (v3d_tex.c:253-255, :531-561; `to_vir.sampleWords`, `loadWords`).
+pub fn liveFloats(work: *const Work) [most_steps]u8 {
     var reads: [most_steps]u8 = @splat(0);
+    for (work.stored) |stored| {
+        if (stored != none) reads[stored] = 0b1111;
+    }
     var at = work.step_count;
     while (at > 0) {
         at -= 1;
@@ -13518,6 +13533,12 @@ fn comparedTexture(unit: u8) Word {
     return .{ .texture = .{ .unit = unit, .bits = to_vir.compared_words } };
 }
 
+/// A sample's texture state, P0, of the words `bits` the program reads
+/// (since 1.249).
+fn textureOf(unit: u8, bits: u32) Word {
+    return .{ .texture = .{ .unit = unit, .bits = bits } };
+}
+
 test "the interpolated colour comes to the program that was written by hand, word for word" {
     var work: Work = .{};
     const code = try compile(&work, Smooth.words);
@@ -15236,7 +15257,8 @@ test "a sample at a level the program gives wants no helper pixels for its coord
     // needs its coordinate in the helper pixels. A txl's coordinate the
     // texel of another sample: that sample's result wanted in no helper
     // pixel, its P1 has the per-pixel mask (v3d_tex.c:311-321; since
-    // 1.180).
+    // 1.180). Of the first texel the program reads red and green, so its
+    // P0 asks for those two words (v3d_tex.c:253-255; since 1.249).
     var work: Work = .{};
     const code = try throughMesa(&work, &reference.glslc_dependent);
     var samples: usize = 0;
@@ -15247,7 +15269,7 @@ test "a sample at a level the program gives wants no helper pixels for its coord
     };
     try testing.expectEqual(@as(usize, 2), samples);
     const sampler: Word = .{ .sampler = .{ .bits = per_pixel_mask | output_type_32_bit } };
-    try testing.expectEqualSlices(Word, &.{ wideTexture(0), sampler, wideTexture(0), sampler }, code.stream());
+    try testing.expectEqualSlices(Word, &.{ textureOf(0, 0b0011), sampler, wideTexture(0), sampler }, code.stream());
     try testing.expectEqual(@as(usize, 1), countOf(code, "tmuslod"));
     try testing.expectEqual(@as(usize, 1), countOf(code, "mov tmus,"));
 }
@@ -15648,8 +15670,9 @@ test "a texel the helper pixels need writes P1, the constant of the per-pixel ma
     var work: Work = .{};
     const code = try throughMesa(&work, &reference.glslc_fetch_dependent);
     const sampler: Word = .{ .sampler = .{ .bits = per_pixel_mask | output_type_32_bit } };
-    // The constant of 32-bit floats alone (since 1.239).
-    try testing.expectEqualSlices(Word, &[_]Word{ wideTexture(0), .{ .float = @bitCast(output_type_32_bit) }, wideTexture(0), sampler }, code.stream());
+    // The constant of 32-bit floats alone (since 1.239); the fetch's red
+    // and green, the coordinate, the words it hands back (since 1.249).
+    try testing.expectEqualSlices(Word, &[_]Word{ textureOf(0, 0b0011), .{ .float = @bitCast(output_type_32_bit) }, wideTexture(0), sampler }, code.stream());
     // A cube is no image a texel is fetched of (OpImageFetch's Dim;
     // v3d_tex.c:376): glslc_fetch's image made a cube.
     var cube = reference.glslc_fetch;
@@ -18292,8 +18315,10 @@ test "through Mesa's back end, nested selections on a push constant and on a var
     try testing.expectEqual(@as(usize, 1), countOf(code, "bu.alla "));
     try testing.expectEqual(@as(usize, 5), countOf(code, "bu."));
     try testing.expectEqual(@as(usize, 1), countOf(code, ".nornz"));
-    try testing.expectEqual(@as(usize, 16), countOf(code, "ldtmu"));
-    try testing.expectEqual(@as(usize, 87), code.words.len);
+    // The words each sample's floats read are, three, three, one and one
+    // (v3d_tex.c:253-255; since 1.249; four each before).
+    try testing.expectEqual(@as(usize, 8), countOf(code, "ldtmu"));
+    try testing.expectEqual(@as(usize, 82), code.words.len);
 }
 
 test "through Mesa's back end, a compute program's store in an arm of a selection whose arm stores" {
@@ -18389,8 +18414,9 @@ test "through Mesa's back end, nir_opt_collapse_if of a kept selection: not past
     const apart = try throughMesa(&work, &reference.glslc_collapse_apart);
     try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_if));
     try testing.expectEqual(@as(usize, 1), countOf(apart, ".nornz"));
-    try testing.expectEqual(@as(usize, 8), countOf(apart, "ldtmu"));
-    try testing.expectEqual(@as(usize, 44), apart.words.len);
+    // The first sample's red alone is read, a word (since 1.249).
+    try testing.expectEqual(@as(usize, 5), countOf(apart, "ldtmu"));
+    try testing.expectEqual(@as(usize, 42), apart.words.len);
     // glslc_collapse_sampled: the block before the inner selection makes
     // k, which the outer merge chooses. The collapse moves the block
     // before the selection on the iand (:498-502), and the empty outer
@@ -25002,11 +25028,11 @@ test "through Mesa's back end, an imageLoad of an Rgba16f storage image is two w
 test "through Mesa's back end, an R32f storage image is read as four 32-bit words and written as the one, each under P1's 32-bit output (since 1.241)" {
     // v3d_gl_format_is_return_32 is true of a channel of 32 bits
     // (v3d_nir_lower_image_load_store.c:48-62): the load is left as it is
-    // (:401-402), its P0 four words of floats (`wide_texel_words`, all
-    // four read as a sample's are, where return_channels_required would
-    // read the red alone, v3d_tex.c:531-561), and the store's texel
-    // trimmed to the format's one channel (:363-364), one TMUD. P1 is 5
-    // for both, a constant after each P0.
+    // (:401-402), its P0 the one word of the red the program reads
+    // (return_channels_required, v3d_tex.c:531-561; since 1.249, the four
+    // of 32-bit floats before), and the store's texel trimmed to the
+    // format's one channel (:363-364), one TMUD. P1 is 5 for both, a
+    // constant after each P0.
     var work: Work = .{};
     const code = try computeThroughMesa(&work, &reference.glslc_storage_one_float);
     try expectText(code, &.{
@@ -25025,11 +25051,9 @@ test "through Mesa's back end, an R32f storage image is read as four 32-bit word
         text("nop", "mov tmusf, rf13", ""),
         text("nop", "nop", ""),
         text("nop", "mov tmut, rf15", "ldtmu.rf16; wrtmuc"),
-        text("nop", "nop", "ldtmu.rf17; wrtmuc"),
-        text("nop", "fmul rf20, rf16, 0x40000000", ""),
-        text("nop", "nop", "ldtmu.rf18"),
-        text("fadd rf21, rf20, 0x3f800000", "nop", ""),
-        text("nop", "mov tmud, rf21", "thrsw; ldtmu.rf19"),
+        text("nop", "fmul rf17, rf16, 0x40000000", ""),
+        text("fadd rf18, rf17, 0x3f800000", "nop", ""),
+        text("nop", "mov tmud, rf18", "thrsw; wrtmuc"),
         text("nop", "mov tmusf, rf13", "thrsw"),
         text("nop", "nop", ""),
         text("tmuwt -", "nop", "thrsw"),
@@ -25042,7 +25066,7 @@ test "through Mesa's back end, an R32f storage image is read as four 32-bit word
         .{ .work_group_base = 0 },
         .{ .work_group_base = 1 },
         wordOf(26),
-        .{ .image = .{ .unit = 0, .bits = to_vir.wide_texel_words } },
+        .{ .image = .{ .unit = 0, .bits = 0b0001 } },
         wordOf(per_pixel_mask | output_type_32_bit),
         .{ .image = .{ .unit = 0, .bits = 0 } },
         wordOf(per_pixel_mask | output_type_32_bit),
@@ -25267,10 +25291,12 @@ test "a stencil read as an input attachment, glslc's usubpassInput, is the fetch
     var work: Work = .{};
     const code = try throughMesa(&work, &reference.glslc_stencil_input);
     try testing.expectEqual(Whole.unsigned, work.samplers[0].whole);
-    try testing.expectEqual(@as(usize, 4), countOf(code, "ldtmu"));
+    // Its red alone is read, the one word P0 asks for (v3d_tex.c:253-255;
+    // since 1.249).
+    try testing.expectEqual(@as(usize, 1), countOf(code, "ldtmu"));
     // P1 the constant of its 32 bits, the per-pixel mask beside it, and
     // P2 the default's after it, as glslc_subpass's (since 1.215).
-    try expectStream(&.{ wideTexture(0), wordOf(per_pixel_mask | output_type_32_bit), wordOf(0xFFFF_FF84) }, code.stream());
+    try expectStream(&.{ textureOf(0, 0b0001), wordOf(per_pixel_mask | output_type_32_bit), wordOf(0xFFFF_FF84) }, code.stream());
     // The first word alone is read: its lowest bit by AND, the next by a
     // shift and an AND, the rest by a shift, each made a float by UTOF.
     try expectText(code, &.{
@@ -25282,15 +25308,15 @@ test "a stencil read as an input attachment, glslc's usubpassInput, is the fetch
         text("nop", "mov tmui, rf7", "thrsw"),
         text("nop", "mov tmusf, rf8", ""),
         text("nop", "mov tlbu, rf5", "ldtmu.rf10"),
-        text("shr rf16, rf10, 1", "nop", ""),
-        text("and rf14, rf10, 1", "nop", ""),
-        text("shr rf19, rf10, 2", "nop", ""),
-        text("and rf17, rf16, 1", "nop", ""),
-        text("utof rf15, rf14", "nop", "ldtmu.rf11"),
-        text("utof rf20, rf19", "nop", "ldtmu.rf12"),
-        text("utof rf18, rf17", "fmul rf21, rf20, 0x3e800000", ""),
-        text("vfpack tlb, rf15, rf18", "nop", "thrsw; ldtmu.rf13"),
-        text("vfpack tlb, rf21, 0x3f800000", "nop", ""),
+        text("shr rf13, rf10, 1", "nop", ""),
+        text("and rf11, rf10, 1", "nop", ""),
+        text("shr rf16, rf10, 2", "nop", ""),
+        text("and rf14, rf13, 1", "nop", ""),
+        text("utof rf12, rf11", "nop", ""),
+        text("utof rf17, rf16", "nop", ""),
+        text("utof rf15, rf14", "fmul rf18, rf17, 0x3e800000", ""),
+        text("vfpack tlb, rf12, rf15", "nop", "thrsw"),
+        text("vfpack tlb, rf18, 0x3f800000", "nop", ""),
         text("nop", "nop", ""),
     });
 }
@@ -25407,18 +25433,20 @@ test "through Mesa's back end, a fragment program's imageLoad that a sample's co
         text("ftoiz rf6, rf4", "mov tmut, rf7", ""),
         text("nop", "mov tmusf, rf6", ""),
         text("nop", "nop", "ldtmu.rf8; wrtmuc"),
-        text("fmov rf10, rf8.l", "fmov rf11, rf8.h", "thrsw; ldtmu.rf9; wrtmuc"),
-        text("nop", "mov tmut, rf11", "thrsw"),
-        text("nop", "mov tmus, rf10", ""),
+        text("fmov rf9, rf8.l", "fmov rf10, rf8.h", "thrsw; wrtmuc"),
+        text("nop", "mov tmut, rf10", "thrsw"),
+        text("nop", "mov tmus, rf9", ""),
         // The sample's four words a float each (since 1.239).
-        text("nop", "mov tlbu, rf5", "ldtmu.rf12"),
-        text("nop", "nop", "ldtmu.rf13"),
-        text("vfpack tlb, rf12, rf13", "nop", "thrsw; ldtmu.rf14"),
-        text("nop", "nop", "ldtmu.rf15"),
-        text("vfpack tlb, rf14, rf15", "nop", ""),
+        text("nop", "mov tlbu, rf5", "ldtmu.rf11"),
+        text("nop", "nop", "ldtmu.rf12"),
+        text("vfpack tlb, rf11, rf12", "nop", "thrsw; ldtmu.rf13"),
+        text("nop", "nop", "ldtmu.rf14"),
+        text("vfpack tlb, rf13, rf14", "nop", ""),
     });
+    // The load's red and green alone are read, its first word, one LDTMU
+    // (return_channels_required, v3d_tex.c:531-561; since 1.249).
     try expectStream(&.{
-        .{ .image = .{ .unit = 1, .bits = to_vir.texel_words } },
+        .{ .image = .{ .unit = 1, .bits = 0b0001 } },
         wordOf(0),
         wideTexture(0),
         .{ .sampler = .{ .unit = 0, .bits = per_pixel_mask | output_type_32_bit } },
@@ -25428,13 +25456,14 @@ test "through Mesa's back end, a fragment program's imageLoad that a sample's co
     try testing.expectEqual(Sampler{ .set = 0, .binding = 1 }, kept.sampled()[0]);
     try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .storage = true }, kept.sampled()[1]);
 
-    // Of Rgba32f (since 1.241): four words of floats, and P1 the 32-bit
-    // output alone, the per-pixel mask off (v3d_tex.c:576-580); the
-    // sample's coordinate is the first two words as they are.
+    // Of Rgba32f (since 1.241): words of floats, and P1 the 32-bit output
+    // alone, the per-pixel mask off (v3d_tex.c:576-580); the sample's
+    // coordinate is the first two words as they are, the two P0 asks for
+    // (since 1.249).
     work = .{};
     const wide = try throughMesa(&work, &comptime patched(&reference.glslc_storage_helpers, .type_image, 0, 7, 1));
     try expectStream(&.{
-        .{ .image = .{ .unit = 1, .bits = to_vir.wide_texel_words } },
+        .{ .image = .{ .unit = 1, .bits = 0b0011 } },
         wordOf(output_type_32_bit),
         wideTexture(0),
         .{ .sampler = .{ .unit = 0, .bits = per_pixel_mask | output_type_32_bit } },
@@ -25459,6 +25488,53 @@ test "through Mesa's back end, a fragment program's imageLoad that a sample's co
         wordOf(0xFFFF_FF84),
     }, skipped.stream());
     try testing.expect(skipped.writes_z and skipped.disable_ez);
+}
+
+test "through Mesa's back end, a read of a texel asks for the words of the floats read: a load for those up to the last, a sample for those alone (since 1.249)" {
+    // return_channels_required (v3d_tex.c:531-561): of a load the
+    // channels up to the highest nir_def_components_read finds read, of
+    // the two words v3d_nir_lower_image_load leaves of halves
+    // (v3d_nir_lower_image_load_store.c:397-420) or of four of 32 bits
+    // (:401-402), P0 their mask (:586-590). Of a sample the mask of those
+    // read itself (:253-255), of the two words lower_tex_packing reads of
+    // a mediump sampler's (nir_lower_tex.c:1157-1196) or of four. Blue
+    // alone of each but the last, whose alpha alone is read.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_words_read);
+    try expectStream(&.{
+        .{ .image = .{ .unit = 2, .bits = 0b0011 } },
+        .{ .image = .{ .unit = 3, .bits = 0b0111 } },
+        wordOf(per_pixel_mask | output_type_32_bit),
+        textureOf(0, 0b0010),
+        .{ .sampler = .{ .unit = 0, .bits = per_pixel_mask } },
+        textureOf(1, 0b1000),
+        .{ .sampler = .{ .unit = 1, .bits = per_pixel_mask | output_type_32_bit } },
+        wordOf(0xFFFF_FF84),
+    }, code.stream());
+    // Two LDTMUs, three, one and one: the colour the first load's second
+    // word's low half, the other's third, the mediump sample's one
+    // word's low half, and the other's one word.
+    try expectText(code, &.{
+        text("fycd rf5", "nop", "ldvary.rf6; wrtmuc"),
+        text("fxcd rf4", "fmul rf7, rf6, rf3", ""),
+        text("ftoiz rf13, rf5", "nop", "thrsw"),
+        text("ftoiz rf12, rf4", "mov tmut, rf13", "ldvary.rf9"),
+        text("fadd rf8, rf0, rf7", "mov tmusf, rf12", ""),
+        text("mov tmut, rf13", "fmul rf10, rf9, rf3", "thrsw; ldtmu.rf14; wrtmuc"),
+        text("fadd rf11, rf0, rf10", "nop", "ldtmu.rf15; wrtmuc"),
+        text("nop", "mov tmusf, rf12", ""),
+        text("nop", "mov tmut, rf11", "ldtmu.rf16; wrtmuc"),
+        text("nop", "nop", "thrsw; ldtmu.rf17; wrtmuc"),
+        text("nop", "nop", "ldtmu.rf18"),
+        text("nop", "mov tmus, rf8", ""),
+        text("nop", "mov tmut, rf11", "thrsw; ldtmu.rf19; wrtmuc"),
+        text("nop", "mov tmus, rf8", "thrsw; wrtmuc"),
+        text("nop", "nop", ""),
+        text("nop", "mov tlbu, rf5", "thrsw; ldtmu.rf20"),
+        text("vfpack tlb, rf15.l, rf18", "nop", ""),
+        text("vfpack tlb, rf19.l, rf20", "nop", ""),
+    });
+    try testing.expectEqual(@as(usize, 7), countOf(code, "ldtmu"));
 }
 
 test "through Mesa's back end, imageSize of a storage image is its view's width, height and layers as uniforms, and a 3D image's depth third" {
@@ -25542,8 +25618,10 @@ test "three whole-number textures in one program, two sampled and one fetched, e
     second_sampler.sampler.unit = 1;
     // A sample's state and its sampler's, the fetch's state and its P1
     // as a constant, the other sample's, and the three constants: 32768,
-    // 1/65536 and 16.
-    try expectStream(&.{ wideTexture(0), wide_sampler, wideTexture(2), wordOf(per_pixel_mask | output_type_32_bit), wideTexture(1), second_sampler, wordOf(32768), wordOf(0x3780_0000), wordOf(16) }, code.stream());
+    // 1/65536 and 16. Each P0 the words of the floats read: the first
+    // sample's red and alpha, the fetch's green, the other sample's red
+    // (v3d_tex.c:253-255; since 1.249).
+    try expectStream(&.{ textureOf(0, 0b1001), wide_sampler, textureOf(2, 0b0010), wordOf(per_pixel_mask | output_type_32_bit), textureOf(1, 0b0001), second_sampler, wordOf(32768), wordOf(0x3780_0000), wordOf(16) }, code.stream());
     const sampled = code.sampled();
     try testing.expectEqual(@as(usize, 3), sampled.len);
     for (sampled, [3]u32{ 0, 2, 1 }, [3]Whole{ .unsigned, .unsigned, .signed }) |each, binding, whole| {
@@ -25551,7 +25629,7 @@ test "three whole-number textures in one program, two sampled and one fetched, e
         try testing.expectEqual(whole, each.whole);
         try testing.expect(!each.relaxed);
     }
-    try testing.expectEqual(@as(usize, 12), countOf(code, "ldtmu"));
+    try testing.expectEqual(@as(usize, 4), countOf(code, "ldtmu"));
     try testing.expectEqual(@as(usize, 1), countOf(code, "tmusf"));
     try testing.expectEqual(@as(usize, 2), countOf(code, "mov tmus,"));
     try testing.expectEqual(@as(usize, 1), countOf(code, "itof"));
@@ -25594,13 +25672,14 @@ test "through Mesa's back end, a subpass's own attachment of whole numbers is re
     work = .{};
     try expectRefusal(Error.Refused, throughMesaKeyed(&work, &reference.glslc_whole_own, .{ .tile_inputs = key.tile_inputs, .cbufs = 0b11, .f32_color_rb = 0b10 }));
     // The next subpass reads it through the TMU, where the tiles stored
-    // it: a fetch of four 32-bit words of whole numbers (since 1.240),
-    // the number's bytes taken by AND and SHR and made floats by UTOF.
+    // it: a fetch of 32-bit words of whole numbers (since 1.240), the
+    // number's bytes taken by AND and SHR and made floats by UTOF; of the
+    // four the red alone is read, the one word P0 asks for (since 1.249).
     work = .{};
     const shown = try throughMesa(&work, &reference.glslc_whole_shown);
-    try testing.expectEqual(@as(usize, 4), countOf(shown, "ldtmu"));
+    try testing.expectEqual(@as(usize, 1), countOf(shown, "ldtmu"));
     try testing.expectEqual(@as(usize, 0), countOf(shown, "ldtlb"));
     try testing.expectEqual(@as(usize, 3), countOf(shown, "utof"));
     try testing.expectEqual(@as(usize, 2), countOf(shown, "shr"));
-    try testing.expectEqual(wideTexture(0), shown.stream()[0]);
+    try testing.expectEqual(textureOf(0, 0b0001), shown.stream()[0]);
 }
