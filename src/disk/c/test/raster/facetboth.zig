@@ -64,6 +64,11 @@
 //! region, and the next subpass reads into the picture: the V3D reads the
 //! first out of the tile buffer a word a channel and the second through
 //! its TMU where the tiles stored it (facet 1.243).
+//! The shipped placed (since 1.92) are six vec4s a vertex program stores,
+//! each at its vertex index, of the floats of its place, and a second
+//! pass paints from them: the V3D stores through its TMU in the binner's
+//! coordinate program and the renderer's vertex program, each the same
+//! floats (facet 1.244).
 //! The texture stored by a function (since 1.76) is written by a compute
 //! function of the program's, each group a texel, and drawn: on the V3D
 //! the function runs on the cores, which write each texel where its TMU
@@ -217,7 +222,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.91 (28.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.92 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K";
@@ -1961,6 +1966,53 @@ fn wholeShownFragment(fragments: *const shader.Fragments) callconv(.c) void {
     }
 }
 
+/// Where "shipped placed" keeps its six vec4s in `Side.uniforms`, and how
+/// many bytes (since 1.92).
+const placed_offset = 128;
+const placed_bytes = 6 * 16;
+
+/// What `shipped_placed_vertex` computes, for the cores: each vertex's
+/// place, as `placeVertex` gives it, and at its vertex index in the
+/// storage buffer half its x and y plus a half, its z and 1 (since 1.92).
+fn placedVertex(vertices: *const shader.Vertices) callconv(.c) void {
+    const placed = vertices.resources.storage([4]f32, 0, 0);
+    for (0..vertices.count) |k| {
+        const p = vertices.input(@intCast(k), 0);
+        if (placed) |into| {
+            const index = vertices.first_vertex + @as(u32, @intCast(k));
+            if (index < into.len) into[index] = .{ p[0] * 0.5 + 0.5, p[1] * 0.5 + 0.5, p[2], 1 };
+        }
+        vertices.output(@intCast(k))[0..4].* = place(vertices, k);
+    }
+}
+
+/// What `shipped_plain` computes, for the cores: one colour.
+fn plainFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    shader.fill(fragments, 0xFF40_80BF);
+}
+
+/// What `shipped_placed_shown` computes, for the cores: half of the vec4
+/// the pixel's x over 16 picks of the first four, and half of the one
+/// its y over 16 picks of the last two.
+fn placedShownFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const placed = fragments.resources.storage([4]f32, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    if (placed.len < 6) return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        var made: [4]shader.Pixels = undefined;
+        inline for (0..4) |i| {
+            const x = (fragments.x + @as(u32, quad.x) + @as(u32, i & 1)) >> 4;
+            const y = (fragments.y + @as(u32, quad.y) + @as(u32, i >> 1)) >> 4;
+            const a = placed[x & 3];
+            const b = placed[4 + (y & 1)];
+            inline for (0..4) |c| made[c][i] = a[c] * 0.5 + b[c] * 0.5;
+        }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
 /// What `shipped_stencil_input` computes, for the cores: the stencil the
 /// input attachment holds at the pixel, the whole number of the plane a
 /// view of that aspect reads (`shader.Attachment.intAt`), its bit 0 as
@@ -3192,6 +3244,12 @@ const shipped_entries = [_]shader.Entry{
     shader.vertex("shipped place", &placeVertex, 0),
     shader.fragmentWriting("shipped whole own", &wholeOwnFragment, 0, 1, .uints),
     shader.fragment("shipped whole shown", &wholeShownFragment, 0),
+    // A vertex program that stores at its vertex index, under a plain
+    // fragment program, then a pass that paints from what it stored
+    // (since 1.92).
+    shader.vertex("shipped placed vertex", &placedVertex, 0),
+    shader.fragment("shipped plain", &plainFragment, 0),
+    shader.fragment("shipped placed shown", &placedShownFragment, 0),
 };
 const shipped_words = [_]shader.Spirv{
     .{},                                            .{},                                        .{},                                           .{},
@@ -3225,7 +3283,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_drawn_stored),         shader.Spirv.of(&shipped_two_colours),      shader.Spirv.of(&shipped_cubes),               shader.Spirv.of(&shipped_subpass_four),
     Shipped.Fine.spirv,                             shader.Spirv.of(&shipped_fine_mediump),     shader.Spirv.of(&shipped_stencil_input),       shader.Spirv.of(&shipped_half_stored),
     shader.Spirv.of(&shipped_float_halved),         shader.Spirv.of(&shipped_whole_numbers),    shader.Spirv.of(&shipped_place),               shader.Spirv.of(&shipped_whole_own),
-    shader.Spirv.of(&shipped_whole_shown),
+    shader.Spirv.of(&shipped_whole_shown),          shader.Spirv.of(&shipped_placed_vertex),    shader.Spirv.of(&shipped_plain),               shader.Spirv.of(&shipped_placed_shown),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -3308,6 +3366,177 @@ const shipped_whole_numbers = [_]u32{
     0x00000048, 0x00000047, 0x0000004D, 0x00070050, 0x0000002E, 0x00000049,
     0x00000035, 0x0000003E, 0x00000043, 0x00000048, 0x0003003E, 0x00000030,
     0x00000049, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, of `placedVertex` as a vertex shader: the
+/// place moved by the instance's offset times W, and half its x and y
+/// plus a half, its z and 1 stored at its vertex index. The V3D stores
+/// them through the TMU in both its programs, the binner's and the
+/// renderer's (vertexPipelineStoresAndAtomics; facet 1.244; since 1.92).
+///
+/// ```glsl
+/// #version 450
+/// layout(set = 0, binding = 0) buffer Placed { vec4 placed[]; };
+/// layout(location = 0) in vec4 p;
+/// layout(location = 3) in vec2 moved;
+/// void main() {
+///     placed[gl_VertexIndex] = vec4(p.xy * 0.5 + 0.5, p.z, 1.0);
+///     gl_Position = vec4(p.xy + moved * p.w, p.z, p.w);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=vert placed_vertex.vert -o placed_vertex.spv   # 318 words
+/// spirv-val --target-env vulkan1.0 placed_vertex.spv                    # no output, and 0
+/// ```
+const shipped_placed_vertex = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000003E, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0009000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000F, 0x00000012, 0x00000029,
+    0x0000002D, 0x00040047, 0x00000008, 0x00000006, 0x00000010, 0x00030047,
+    0x00000009, 0x00000003, 0x00050048, 0x00000009, 0x00000000, 0x00000023,
+    0x00000000, 0x00040047, 0x0000000B, 0x00000021, 0x00000000, 0x00040047,
+    0x0000000B, 0x00000022, 0x00000000, 0x00040047, 0x0000000F, 0x0000000B,
+    0x0000002A, 0x00040047, 0x00000012, 0x0000001E, 0x00000000, 0x00030047,
+    0x00000027, 0x00000002, 0x00050048, 0x00000027, 0x00000000, 0x0000000B,
+    0x00000000, 0x00050048, 0x00000027, 0x00000001, 0x0000000B, 0x00000001,
+    0x00050048, 0x00000027, 0x00000002, 0x0000000B, 0x00000003, 0x00050048,
+    0x00000027, 0x00000003, 0x0000000B, 0x00000004, 0x00040047, 0x0000002D,
+    0x0000001E, 0x00000003, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x0003001D, 0x00000008, 0x00000007, 0x0003001E,
+    0x00000009, 0x00000008, 0x00040020, 0x0000000A, 0x00000002, 0x00000009,
+    0x0004003B, 0x0000000A, 0x0000000B, 0x00000002, 0x00040015, 0x0000000C,
+    0x00000020, 0x00000001, 0x0004002B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040020, 0x0000000E, 0x00000001, 0x0000000C, 0x0004003B, 0x0000000E,
+    0x0000000F, 0x00000001, 0x00040020, 0x00000011, 0x00000001, 0x00000007,
+    0x0004003B, 0x00000011, 0x00000012, 0x00000001, 0x00040017, 0x00000013,
+    0x00000006, 0x00000002, 0x0004002B, 0x00000006, 0x00000016, 0x3F000000,
+    0x00040015, 0x0000001A, 0x00000020, 0x00000000, 0x0004002B, 0x0000001A,
+    0x0000001B, 0x00000002, 0x00040020, 0x0000001C, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x0000001F, 0x3F800000, 0x00040020, 0x00000023,
+    0x00000002, 0x00000007, 0x0004002B, 0x0000001A, 0x00000025, 0x00000001,
+    0x0004001C, 0x00000026, 0x00000006, 0x00000025, 0x0006001E, 0x00000027,
+    0x00000007, 0x00000006, 0x00000026, 0x00000026, 0x00040020, 0x00000028,
+    0x00000003, 0x00000027, 0x0004003B, 0x00000028, 0x00000029, 0x00000003,
+    0x00040020, 0x0000002C, 0x00000001, 0x00000013, 0x0004003B, 0x0000002C,
+    0x0000002D, 0x00000001, 0x0004002B, 0x0000001A, 0x0000002F, 0x00000003,
+    0x00040020, 0x0000003B, 0x00000003, 0x00000007, 0x0005002C, 0x00000013,
+    0x0000003D, 0x00000016, 0x00000016, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000C,
+    0x00000010, 0x0000000F, 0x0004003D, 0x00000007, 0x00000014, 0x00000012,
+    0x0007004F, 0x00000013, 0x00000015, 0x00000014, 0x00000014, 0x00000000,
+    0x00000001, 0x0005008E, 0x00000013, 0x00000017, 0x00000015, 0x00000016,
+    0x00050081, 0x00000013, 0x00000019, 0x00000017, 0x0000003D, 0x00050041,
+    0x0000001C, 0x0000001D, 0x00000012, 0x0000001B, 0x0004003D, 0x00000006,
+    0x0000001E, 0x0000001D, 0x00050051, 0x00000006, 0x00000020, 0x00000019,
+    0x00000000, 0x00050051, 0x00000006, 0x00000021, 0x00000019, 0x00000001,
+    0x00070050, 0x00000007, 0x00000022, 0x00000020, 0x00000021, 0x0000001E,
+    0x0000001F, 0x00060041, 0x00000023, 0x00000024, 0x0000000B, 0x0000000D,
+    0x00000010, 0x0003003E, 0x00000024, 0x00000022, 0x0004003D, 0x00000013,
+    0x0000002E, 0x0000002D, 0x00050041, 0x0000001C, 0x00000030, 0x00000012,
+    0x0000002F, 0x0004003D, 0x00000006, 0x00000031, 0x00000030, 0x0005008E,
+    0x00000013, 0x00000032, 0x0000002E, 0x00000031, 0x00050081, 0x00000013,
+    0x00000033, 0x00000015, 0x00000032, 0x00050051, 0x00000006, 0x00000038,
+    0x00000033, 0x00000000, 0x00050051, 0x00000006, 0x00000039, 0x00000033,
+    0x00000001, 0x00070050, 0x00000007, 0x0000003A, 0x00000038, 0x00000039,
+    0x0000001E, 0x00000031, 0x00050041, 0x0000003B, 0x0000003C, 0x00000029,
+    0x0000000D, 0x0003003E, 0x0000003C, 0x0000003A, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, of a fragment shader of one colour, under
+/// which the V3D compiles the vertex program as well (since 1.92).
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = vec4(0.25, 0.5, 0.75, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag plain.frag -o plain.spv   # 84 words
+/// spirv-val --target-env vulkan1.0 plain.spv            # no output, and 0
+/// ```
+const shipped_plain = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000000F, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00030010, 0x00000004,
+    0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020,
+    0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008, 0x00000009,
+    0x00000003, 0x0004002B, 0x00000006, 0x0000000A, 0x3E800000, 0x0004002B,
+    0x00000006, 0x0000000B, 0x3F000000, 0x0004002B, 0x00000006, 0x0000000C,
+    0x3F400000, 0x0004002B, 0x00000006, 0x0000000D, 0x3F800000, 0x0007002C,
+    0x00000007, 0x0000000E, 0x0000000A, 0x0000000B, 0x0000000C, 0x0000000D,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0003003E, 0x00000009, 0x0000000E, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, of `placedShownFragment` as a fragment
+/// shader: the six vec4s read back through the TMU (since 1.92).
+///
+/// ```glsl
+/// #version 450
+/// layout(set = 0, binding = 0) readonly buffer Placed { vec4 placed[]; };
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     uint x = uint(gl_FragCoord.x) >> 4;
+///     uint y = uint(gl_FragCoord.y) >> 4;
+///     outColor = placed[x & 3u] * 0.5 + placed[4u + (y & 1u)] * 0.5;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag placed_shown.frag -o placed_shown.spv   # 245 words
+/// spirv-val --target-env vulkan1.0 placed_shown.spv                   # no output, and 0
+/// ```
+const shipped_placed_shown = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000032, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000C, 0x0000001C, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000C, 0x0000000B, 0x0000000F,
+    0x00040047, 0x0000001C, 0x0000001E, 0x00000000, 0x00040047, 0x0000001D,
+    0x00000006, 0x00000010, 0x00030047, 0x0000001E, 0x00000003, 0x00040048,
+    0x0000001E, 0x00000000, 0x00000018, 0x00050048, 0x0000001E, 0x00000000,
+    0x00000023, 0x00000000, 0x00030047, 0x00000020, 0x00000018, 0x00040047,
+    0x00000020, 0x00000021, 0x00000000, 0x00040047, 0x00000020, 0x00000022,
+    0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
+    0x00040015, 0x00000006, 0x00000020, 0x00000000, 0x00030016, 0x00000009,
+    0x00000020, 0x00040017, 0x0000000A, 0x00000009, 0x00000004, 0x00040020,
+    0x0000000B, 0x00000001, 0x0000000A, 0x0004003B, 0x0000000B, 0x0000000C,
+    0x00000001, 0x0004002B, 0x00000006, 0x0000000D, 0x00000000, 0x00040020,
+    0x0000000E, 0x00000001, 0x00000009, 0x00040015, 0x00000012, 0x00000020,
+    0x00000001, 0x0004002B, 0x00000012, 0x00000013, 0x00000004, 0x0004002B,
+    0x00000006, 0x00000016, 0x00000001, 0x00040020, 0x0000001B, 0x00000003,
+    0x0000000A, 0x0004003B, 0x0000001B, 0x0000001C, 0x00000003, 0x0003001D,
+    0x0000001D, 0x0000000A, 0x0003001E, 0x0000001E, 0x0000001D, 0x00040020,
+    0x0000001F, 0x00000002, 0x0000001E, 0x0004003B, 0x0000001F, 0x00000020,
+    0x00000002, 0x0004002B, 0x00000012, 0x00000021, 0x00000000, 0x0004002B,
+    0x00000006, 0x00000023, 0x00000003, 0x00040020, 0x00000025, 0x00000002,
+    0x0000000A, 0x0004002B, 0x00000009, 0x00000028, 0x3F000000, 0x0004002B,
+    0x00000006, 0x0000002A, 0x00000004, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x0000000E,
+    0x0000000F, 0x0000000C, 0x0000000D, 0x0004003D, 0x00000009, 0x00000010,
+    0x0000000F, 0x0004006D, 0x00000006, 0x00000011, 0x00000010, 0x000500C2,
+    0x00000006, 0x00000014, 0x00000011, 0x00000013, 0x00050041, 0x0000000E,
+    0x00000017, 0x0000000C, 0x00000016, 0x0004003D, 0x00000009, 0x00000018,
+    0x00000017, 0x0004006D, 0x00000006, 0x00000019, 0x00000018, 0x000500C2,
+    0x00000006, 0x0000001A, 0x00000019, 0x00000013, 0x000500C7, 0x00000006,
+    0x00000024, 0x00000014, 0x00000023, 0x00060041, 0x00000025, 0x00000026,
+    0x00000020, 0x00000021, 0x00000024, 0x0004003D, 0x0000000A, 0x00000027,
+    0x00000026, 0x0005008E, 0x0000000A, 0x00000029, 0x00000027, 0x00000028,
+    0x000500C7, 0x00000006, 0x0000002C, 0x0000001A, 0x00000016, 0x00050080,
+    0x00000006, 0x0000002D, 0x0000002A, 0x0000002C, 0x00060041, 0x00000025,
+    0x0000002E, 0x00000020, 0x00000021, 0x0000002D, 0x0004003D, 0x0000000A,
+    0x0000002F, 0x0000002E, 0x0005008E, 0x0000000A, 0x00000030, 0x0000002F,
+    0x00000028, 0x00050081, 0x0000000A, 0x00000031, 0x00000029, 0x00000030,
+    0x0003003E, 0x0000001C, 0x00000031, 0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, of `placeVertex` as a vertex shader: the
@@ -11351,6 +11580,12 @@ const Side = struct {
     whole_own_pass: ?*facet.RenderPass = null,
     whole_own_frame: ?*facet.Framebuffer = null,
     whole_own_set: ?*facet.DescriptorSet = null,
+    /// "shipped placed"'s set layout of one storage buffer the vertex
+    /// and the fragment stage reach, its pipeline layout and its set, of
+    /// `placed_bytes` of `uniforms` (since 1.92).
+    placed_set_layout: ?*facet.DescriptorSetLayout = null,
+    placed_layout: ?*facet.PipelineLayout = null,
+    placed_set: ?*facet.DescriptorSet = null,
     rgba_stored_set: ?*facet.DescriptorSet = null,
     rgba_stored_sampled: ?*facet.DescriptorSet = null,
     drawn_resolving: ?*facet.RenderPass = null,
@@ -11484,9 +11719,10 @@ const Side = struct {
 
         const binding = facet.DescriptorSetLayoutBinding{ .binding = 0, .descriptor_type = .sampled_image, .stage_flags = facet.SHADER_STAGE_FRAGMENT };
         try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 1, .bindings = @ptrCast(&binding) }, &side.set_layout), error.Refused);
-        // The last two are "shipped stored"'s (since 1.77), and the one
-        // after them "shipped whole own"'s (since 1.91).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 }, &side.descriptor_pool), error.Refused);
+        // The last two are "shipped stored"'s (since 1.77), and the two
+        // after them "shipped whole own"'s (since 1.91) and "shipped
+        // placed"'s (since 1.92).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -11576,6 +11812,24 @@ const Side = struct {
         try side.upStored();
         try side.upWholes();
         try side.upWholeOwn();
+        try side.upPlaced();
+    }
+
+    /// "shipped placed"'s set: `placed_bytes` of `uniforms`, zero until a
+    /// vertex program stores there, a storage buffer to the vertex and
+    /// the fragment stage (since 1.92).
+    fn upPlaced(side: *Side) Failure!void {
+        const fb = side.fb;
+        const device = side.device.?;
+        const binding = facet.DescriptorSetLayoutBinding{ .binding = 0, .descriptor_type = .storage_buffer, .stage_flags = facet.SHADER_STAGE_VERTEX | facet.SHADER_STAGE_FRAGMENT };
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 1, .bindings = @ptrCast(&binding) }, &side.placed_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.placed_set_layout) }, &side.placed_layout), error.Refused);
+        var sets: [1]?*facet.DescriptorSet = undefined;
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 1, .set_layouts = @ptrCast(&side.placed_set_layout) }, &sets), error.Refused);
+        side.placed_set = sets[0].?;
+        const info = facet.DescriptorBufferInfo{ .buffer = side.uniforms, .offset = placed_offset, .range = placed_bytes };
+        const write = facet.WriteDescriptorSet{ .dst_set = side.placed_set.?, .dst_binding = 0, .descriptor_type = .storage_buffer, .buffer_info = @ptrCast(&info) };
+        fb.UpdateDescriptorSets(device, 1, @ptrCast(&write), 0, null);
     }
 
     /// "shipped whole own"'s R32_UINT, read by the subpass that draws into
@@ -12526,6 +12780,8 @@ const Side = struct {
         fb.DestroyDescriptorSetLayout(device, side.input_set_layout);
         fb.DestroyImageView(device, side.input_view);
         fb.DestroyImage(device, side.input);
+        fb.DestroyPipelineLayout(device, side.placed_layout);
+        fb.DestroyDescriptorSetLayout(device, side.placed_set_layout);
         fb.DestroyFramebuffer(device, side.whole_own_frame);
         fb.DestroyRenderPass(device, side.whole_own_pass);
         fb.DestroyImageView(device, side.whole_own_view);
@@ -14427,6 +14683,30 @@ const Cases = struct {
         side.draw(quad_at, 6);
         side.end();
     }
+    /// The quad drawn by a vertex program that stores each vertex's
+    /// floats at its vertex index, under a plain fragment program; then,
+    /// after a barrier from the vertex stage's writes to the fragment
+    /// stage's reads, a pass that paints from them. On the V3D the vertex
+    /// program stores through the TMU in the binner's coordinate program
+    /// and the renderer's vertex program (docs/facet-vulkan10.md item 57,
+    /// facet 1.244); the cores' vertex function stores the same floats
+    /// (since 1.92).
+    fn shippedPlaced(side: *Side) Failure!void {
+        const fb = side.fb;
+        const commands = side.commands.?;
+        side.begin(.{});
+        fb.CmdBindDescriptorSets(commands, .graphics, side.placed_layout.?, 0, 1, @ptrCast(&side.placed_set), 0, null);
+        try side.use(.{ .vertex = "shipped placed vertex", .fragment = "shipped plain", .layout = side.placed_layout.? });
+        side.draw(quad_at, 6);
+        side.end();
+        const placed = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
+        fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_VERTEX_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&placed), 0, null, 0, null);
+        side.begin(.{});
+        fb.CmdBindDescriptorSets(commands, .graphics, side.placed_layout.?, 0, 1, @ptrCast(&side.placed_set), 0, null);
+        try side.use(.{ .vertex = "shipped place", .fragment = "shipped placed shown", .layout = side.placed_layout.? });
+        side.draw(quad_at, 6);
+        side.end();
+    }
     fn shippedWholes(side: *Side) Failure!void {
         side.begin(.{});
         side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.whole_layout.?, 0, 1, @ptrCast(&side.whole_set), 0, null);
@@ -14820,6 +15100,7 @@ const cases = [_]Case{
     .{ .name = "shipped float stored", .run = &Cases.shippedFloatStored },
     .{ .name = "shipped whole numbers", .run = &Cases.shippedWholes },
     .{ .name = "shipped whole own", .run = &Cases.shippedWholeOwn },
+    .{ .name = "shipped placed", .run = &Cases.shippedPlaced },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles
     // since facet 1.219 (item 57 step 3).
     .{ .name = "shipped drawn stored", .run = &Cases.shippedDrawnStored },

@@ -314,11 +314,13 @@ pub fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_in
     //
     // The vertex function itself is not run where there is no
     // tessellation to feed, and that is honest only because
-    // `vertex_pipeline_stores_and_atomics` is false on both devices: a
+    // `vertex_pipeline_stores_and_atomics` is false on the cores: a
     // vertex function writes its outputs and nothing else, and the outputs
-    // of a draw that rasterises nothing cannot be read. The day a device
-    // claims that feature this has to run the stage for real. Tessellated,
-    // it runs, and the tessellation with it, for what those stages count.
+    // of a draw that rasterises nothing cannot be read. The V3D claims it
+    // for its compiled vertex programs (since 1.244) and skips such a
+    // draw as well, which is left out there (docs/facet-vulkan10.md item
+    // 57). Tessellated, it runs, and the tessellation with it, for what
+    // those stages count.
     const discarded = pipeline.draws_nothing and !pipeline.culls_everything;
     if (pipeline.tessellated == null) {
         if (!discarded) _query.add(counters.clipping_invocations, @as(u64, corner_count / per_primitive) * instances);

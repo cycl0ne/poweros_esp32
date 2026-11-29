@@ -507,6 +507,15 @@ pub const Capabilities = extern struct {
     /// cores, which draw with the program's own function and compile no
     /// SPIR-V of their own: what that function writes is the program's.
     fragment_stores: bool = false,
+    /// A vertex shader's SPIR-V may write a storage buffer or a storage
+    /// image and change a buffer's words through atomics
+    /// (`vertex_pipeline_stores_and_atomics`). True on the V3D, whose
+    /// compiled vertex programs store through the TMU in the coordinate
+    /// program as well, as v3dv's do (v3dv_device.c:359): Vulkan lets a
+    /// vertex shader run more than once a vertex (docs/facet-vulkan10.md
+    /// item 57; since 1.244). False on the cores, which compile no
+    /// SPIR-V: what a vertex function writes is the program's.
+    vertex_stores: bool = false,
 };
 
 /// The most vertex buffers, attributes and floats a vertex function hands

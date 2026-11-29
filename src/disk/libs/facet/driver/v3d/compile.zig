@@ -4110,7 +4110,11 @@ fn fixedOutputs(work: *Work) Error!void {
 /// float an instruction. An output and a discard are live, and so is a
 /// kept selection's begin_if, its nir_if, whose condition nir_opt_dce
 /// keeps (since 1.205): one nir_opt_dead_cf took out is not here any
-/// more. What a live float is computed from is live: the same float of
+/// more. So is every store, atomic and barrier, an intrinsic without
+/// NIR_INTRINSIC_CAN_ELIMINATE, which nir_opt_dce's is_live keeps
+/// whether its result is read or not (nir_opt_dce.c:82-87): a vertex
+/// program's attributes and VPM values that only a store reads are read
+/// (since 1.244, where a vertex program first stores). What a live float is computed from is live: the same float of
 /// an operand of an operation float by float, the one of a scalar, the
 /// float a phi chooses of each way, as nir_lower_phis_to_scalar leaves it
 /// (since 1.205), and every float of what anything else reads.
@@ -4120,7 +4124,11 @@ fn liveFloats(work: *const Work) [most_steps]u8 {
     while (at > 0) {
         at -= 1;
         const each = work.steps[at];
-        if (each.tag == .output or each.tag == .discard or each.tag == .begin_if) reads[at] = 1;
+        switch (each.tag) {
+            .output, .discard, .begin_if => reads[at] = 1,
+            .ssbo_store, .ssbo_atomic, .image_store, .shared_store, .shared_atomic, .scratch_store, .barrier, .control_barrier => reads[at] |= 1,
+            else => {},
+        }
         const floats = reads[at];
         if (floats == 0) continue;
         switch (each.tag) {
@@ -9168,9 +9176,11 @@ fn blockLoad(work: *Work, variable: u16, dynamic: u16, offset: u32, kind: Kind, 
 /// v3dv's 32bit_index_offset format, the same as a load's
 /// (v3dv_pipeline.c:415-425; since 1.168). The push constants and a
 /// uniform buffer are not the program's to write, nor is what is
-/// NonWritable. A vertex program's is refused: v3dv runs it twice, as
-/// the coordinate program too. A compute program's is taken (since
-/// 1.194).
+/// NonWritable. A compute program's is taken (since 1.194), and a vertex
+/// program's since 1.244: v3dv runs it in the coordinate program as well
+/// (vertexPipelineStoresAndAtomics, v3dv_device.c:359), as Vulkan lets
+/// a vertex shader run more than once for a vertex, and nothing in
+/// Mesa's back end takes a store out of a coordinate shader.
 fn blockStore(work: *Work, variable: u16, dynamic: u16, offset: u32, non_writable: bool, value: u16, kind: Kind) Error!void {
     if (offset >= none or variable == work.push_variable) return Error.Storage;
     // A store_shared (since 1.203).
@@ -9180,7 +9190,6 @@ fn blockStore(work: *Work, variable: u16, dynamic: u16, offset: u32, non_writabl
     }
     const slot = work.points[variable];
     if (!work.ubos[slot].storage or non_writable) return Error.Storage;
-    if (work.stage == .vertex) return Error.Storage;
     const at = if (dynamic == none or offset == 0) dynamic else try integerOf(work, .iadd, dynamic, try integerSplat(work, .f32x1, @intCast(offset)));
     work.buffers_written = true;
     _ = try put(work, .{ .tag = .ssbo_store, .kind = kind, .a = value, .b = slot, .at = if (dynamic == none) offset else 0, .from = .{ at, 0, 0, 0 } });
@@ -9246,14 +9255,13 @@ fn atomicOf(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
 
 /// An ssbo_atomic on the word at `offset` of `variable`'s buffer, or at
 /// the offset `dynamic` computes, held to what `blockStore` holds a store
-/// to (since 1.169).
+/// to (since 1.169), a vertex program's among them (since 1.244).
 fn blockAtomic(work: *Work, variable: u16, dynamic: u16, offset: u32, non_writable: bool, atomic: Atomic, first: u16, second: u16) Error!u16 {
     if (offset >= none or variable == work.push_variable) return Error.Storage;
     // A shared_atomic or shared_atomic_swap (since 1.203).
     if (isShared(work, variable)) return put(work, .{ .tag = .shared_atomic, .kind = .f32x1, .a = first, .at = if (dynamic == none) offset else 0, .from = .{ try offsetStep(work, dynamic, offset), second, 0, 0 }, .atomic = atomic });
     const slot = work.points[variable];
     if (!work.ubos[slot].storage or non_writable) return Error.Storage;
-    if (work.stage == .vertex) return Error.Storage;
     const at = if (dynamic == none or offset == 0) dynamic else try integerOf(work, .iadd, dynamic, try integerSplat(work, .f32x1, @intCast(offset)));
     work.buffers_written = true;
     return put(work, .{ .tag = .ssbo_atomic, .kind = .f32x1, .a = first, .b = slot, .at = if (dynamic == none) offset else 0, .from = .{ at, second, 0, 0 }, .atomic = atomic });
@@ -11749,8 +11757,8 @@ fn storageCoordinate(work: *Work, word: u32, which: u16) Error!u16 {
 /// image of four's, which is refused, and no other is in the profile. A
 /// compute program's (since 1.218) or a fragment program's (since 1.219),
 /// whose load leaves its helper pixels out where nothing derived from
-/// it wants them (`lanes`); a vertex program's is refused, the device
-/// taking no stores there (`vertexPipelineStoresAndAtomics`).
+/// it wants them (`lanes`); a vertex program's since 1.244, which has no
+/// helpers, its stores taken (`vertexPipelineStoresAndAtomics`).
 fn readStorage(work: *Work, operands: []const u32) Error!void {
     // ResultType, Result, Image, Coordinate.
     if (operands.len < 4) return Error.Body;
@@ -11836,7 +11844,7 @@ fn writeStorage(work: *Work, operands: []const u32) Error!void {
 /// compute program's (since 1.218) and a fragment program's (since
 /// 1.219).
 fn takesStorage(work: *const Work) bool {
-    return work.stage == .gl_compute or work.stage == .fragment;
+    return work.stage == .gl_compute or work.stage == .fragment or work.stage == .vertex;
 }
 
 /// OpImageQuerySize of a storage image, vtn's image_deref_size, which
@@ -20830,15 +20838,73 @@ test "through Mesa's back end, a whole matrix stored into a storage buffer is it
     try testing.expectEqual(@as(usize, 57), code.words.len);
 }
 
-test "a store into a uniform buffer, or in a vertex program, is refused" {
+test "a store into a uniform buffer is refused, and a vertex program's into a storage buffer is taken by both its programs (since 1.244)" {
     // glslc_writes's `OpDecorate %22 BufferBlock` made Block: the buffer
     // it writes is a uniform buffer.
     var uniform: Work = .{};
     try testing.expectError(Error.Storage, throughMesa(&uniform, &comptime patched(&reference.glslc_writes, .decorate, 2, 1, @intFromEnum(spirv.Decoration.block))));
-    // A vertex program runs as the coordinate shader too, and would
-    // write twice.
-    var vertex: Work = .{};
-    try testing.expectError(Error.Storage, vertexThroughMesa(&vertex, &reference.glslc_vertex_store, .{}));
+    // A vertex program's store, which v3dv runs in the coordinate
+    // program as well (vertexPipelineStoresAndAtomics, v3dv_device.c:359;
+    // refused until 1.244): the word through the TMU, the job's caches
+    // cleaned after it, and the TMU waited for before the end.
+    inline for (.{ false, true }) |coordinate| {
+        var vertex: Work = .{};
+        const code = try vertexThroughMesa(&vertex, &reference.glslc_vertex_store, .{ .coordinate = coordinate });
+        try testing.expect(code.tmu_dirty_rcl);
+        try testing.expectEqual(@as(usize, 1), countOf(code, "tmud"));
+        try testing.expectEqual(@as(usize, 1), countOf(code, "tmuwt"));
+        try testing.expect(streamHas(code, .ssbo));
+    }
+}
+
+/// Whether `code`'s stream holds a word of `tag`'s kind.
+fn streamHas(code: Code, tag: std.meta.Tag(Word)) bool {
+    for (code.stream()) |each| if (std.meta.activeTag(each) == tag) return true;
+    return false;
+}
+
+test "through Mesa's back end, a vertex program's store at its vertex index of floats of its attribute reads the index and the attribute in both its programs, which nothing else reads (since 1.244)" {
+    // nir_opt_dce keeps the store, an intrinsic it may not take out
+    // (nir_opt_dce.c:82-87), and with it the index and the floats it is
+    // made of: the VPM's row of the vertex id (ntq_setup_vs_inputs,
+    // nir_to_vir.c:2416-2438), and the attribute's.
+    inline for (.{ false, true }) |coordinate| {
+        var work: Work = .{};
+        const code = try vertexThroughMesa(&work, &reference.glslc_vertex_placed, .{ .coordinate = coordinate });
+        try testing.expect(code.vertex.system_values.vertex_id);
+        try testing.expect(!code.vertex.system_values.instance_id);
+        try testing.expectEqual(@as(u8, 1), code.vertex.attribute_count);
+        // The four floats, each a TMUD, then their place by TMUAU: the
+        // index plus the first vertex, times the 16 bytes of a vec4.
+        try testing.expectEqual(@as(usize, 4), countOf(code, "mov tmud"));
+        try testing.expectEqual(@as(usize, 1), countOf(code, "tmuau"));
+        try testing.expectEqual(@as(usize, 1), countOf(code, "tmuwt"));
+        try testing.expectEqual(@as(usize, 1), countOf(code, "shl"));
+        try testing.expect(streamHas(code, .ssbo) and streamHas(code, .first_vertex));
+        try testing.expect(code.tmu_dirty_rcl);
+    }
+}
+
+test "through Mesa's back end, a vertex program that samples into its varying alone samples in the vertex program, and its coordinate program samples nothing (since 1.244)" {
+    // What the coordinate program does not write it does not compute
+    // (v3d_nir_lower_io's coordinate shader stores the position alone,
+    // v3d_nir_lower_io.c:414-427), and the sample with it: each program
+    // has its own units, which the draw configures for each
+    // (`driver.VertexShader.samplers`).
+    var key = VertexKey{};
+    key.reads[0] = 4;
+    var work: Work = .{};
+    const vertex = try vertexThroughMesa(&work, &reference.glslc_vertex_texture, key);
+    try testing.expectEqual(@as(u32, 1), vertex.sampler_count);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .dim = .flat }, vertex.sampled()[0]);
+    try testing.expect(streamHas(vertex, .texture) and streamHas(vertex, .sampler));
+    try testing.expectEqual(@as(usize, 4), countOf(vertex, "ldtmu"));
+    key.coordinate = true;
+    work = .{};
+    const coordinate = try vertexThroughMesa(&work, &reference.glslc_vertex_texture, key);
+    try testing.expectEqual(@as(u32, 0), coordinate.sampler_count);
+    try testing.expectEqual(@as(usize, 0), countOf(coordinate, "ldtmu"));
+    try testing.expect(!streamHas(coordinate, .texture));
 }
 
 test "through Mesa's back end, a storage buffer's atomics are the TMU's own operations, an add of 1 its increment, each a pixel's and each read back" {
@@ -21029,7 +21095,7 @@ test "through Mesa's back end, a readonly buffer's words an atomic program wrote
     try testing.expectEqual(@as(usize, 46), code.words.len);
 }
 
-test "an atomic in an arm is a branch, and one on a uniform buffer, or in a vertex program, is refused" {
+test "an atomic in an arm is a branch, one on a uniform buffer is refused, and a vertex program's is taken by both its programs (since 1.244)" {
     // An atomic is a write peephole_select cannot make a select of
     // (block_check_for_allowed_instrs, nir_opt_peephole_select.c:106-236),
     // so its arm is a branch. Its address goes to the TMU under the mask
@@ -21049,9 +21115,15 @@ test "an atomic in an arm is a branch, and one on a uniform buffer, or in a vert
     // glslc_atomics's `OpDecorate %21 BufferBlock` made Block.
     var uniform: Work = .{};
     try testing.expectError(Error.Storage, throughMesa(&uniform, &comptime patched(&reference.glslc_atomics, .decorate, 1, 1, @intFromEnum(spirv.Decoration.block))));
-    // The coordinate shader would add as well.
-    var vertex: Work = .{};
-    try testing.expectError(Error.Storage, vertexThroughMesa(&vertex, &reference.glslc_vertex_atomic, .{}));
+    // The coordinate program adds as well, as v3dv's does (refused
+    // until 1.244): Vulkan counts no vertex shader's invocations.
+    inline for (.{ false, true }) |coordinate| {
+        var vertex: Work = .{};
+        const added = try vertexThroughMesa(&vertex, &reference.glslc_vertex_atomic, .{ .coordinate = coordinate });
+        try testing.expect(added.tmu_dirty_rcl);
+        try testing.expect(streamHas(added, .ssbo));
+        try testing.expectEqual(@as(usize, 1), countOf(added, "tmuau"));
+    }
 }
 
 test "an index computed into the push constants is refused, and the plan holds no block read" {
@@ -24479,11 +24551,21 @@ test "a storage image's texel packs as the V3D's VFTOUNORM8 and V8PACK do: 0 bel
     try testing.expectEqual(@as(u32, 0x1122_FF80), @as(u32, @bitCast(work.pool[work.steps[word].at])));
 }
 
-test "a storage image in a vertex program, of four samples, of a format other than the profile's, or with an image operand, is refused" {
-    // A vertex program's store asks for vertexPipelineStoresAndAtomics,
-    // which the device does not take (since 1.219).
+test "a storage image in a vertex program is stored at its vertex index by both its programs, and one of four samples, of a format other than the profile's, or with an image operand, is refused" {
+    // A vertex program's store, taken with vertexPipelineStoresAndAtomics
+    // since 1.244 (refused since 1.219): the vertex index, which only
+    // the store reads, is read in both programs, where the back end until
+    // then left it unset and stopped in `to_qpu` on it.
     var work: Work = .{};
-    try expectRefusal(Error.Refused, vertexThroughMesa(&work, &reference.glslc_storage_vertex, .{}));
+    inline for (.{ false, true }) |coordinate| {
+        work = .{};
+        const code = try vertexThroughMesa(&work, &reference.glslc_storage_vertex, .{ .coordinate = coordinate });
+        try testing.expect(code.vertex.system_values.vertex_id);
+        try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .storage = true }, code.sampled()[0]);
+        try testing.expect(streamHas(code, .image));
+        try testing.expectEqual(@as(usize, 1), countOf(code, "tmusf"));
+        try testing.expect(code.tmu_dirty_rcl);
+    }
     work = .{};
     try expectRefusal(Error.Refused, computeThroughMesa(&work, &comptime patched(&reference.glslc_storage_store, .type_image, 0, 5, 1)));
     // Rg32f, which the V3D's profile does not take (`storage_formats`),

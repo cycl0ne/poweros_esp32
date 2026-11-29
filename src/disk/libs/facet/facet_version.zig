@@ -8268,4 +8268,36 @@ pub const LIBRARY_VERSION = 1;
 /// whole own" is 0 of 230400 apart. Its two programs are drawn under a
 /// compiled vertex program of no varyings, the second reading the layer
 /// (since 1.215).
-pub const LIBRARY_REVISION = 243;
+///
+/// 244: **A store and a load in a vertex program, on the V3D
+/// (docs/facet-vulkan10.md item 57).** vertexPipelineStoresAndAtomics is
+/// the V3D's, as v3dv says it (v3dv_device.c:359; facet-wide: the
+/// feature hangs on a capability of its own, `vertex_stores`). Ported:
+/// - **The programs.** A vertex program's store into a storage buffer,
+///   its atomic and its storage image's load and store are taken, where
+///   they were refused: v3dv runs the vertex shader in the binner's
+///   coordinate program as well, and nothing in Mesa's back end takes a
+///   store out of one, as Vulkan lets a vertex shader run more than once
+///   a vertex. The walk's liveness keeps every store, atomic and barrier,
+///   as nir_opt_dce's is_live keeps an intrinsic it may not eliminate
+///   (nir_opt_dce.c:82-87): a vertex index or an attribute that a store
+///   alone reads is read. Until then the VPM's row of it was left out,
+///   and the back end stopped in `to_qpu` on a source it never set.
+///   V3D-only.
+/// - **The units.** Each of a vertex stage's two programs keeps its own
+///   samplers (`VertexShader.samplers`), and the draw configures the TMU
+///   of each from what is bound, as it does the fragment program's
+///   (`_play.vertexUnits`), the vertex function running where one is not
+///   bound. Until now a vertex program's units were given no texture: a
+///   vertex program that sampled, which the back end took, read the
+///   state at 0. V3D-only.
+///
+/// Still left out: a vertex program's stores where the draw rasterises
+/// nothing - its rasterizer discarding, every face culled, or a sample
+/// mask of none - which the V3D makes no program for and returns from,
+/// where v3dv bins with neither face (v3dvx_cmd_buffer.c:2127-2141) and
+/// its coordinate program stores (V3D-only); and a FacetBoth case of a
+/// vertex program's texture or storage image (V3D-only).
+///
+/// RESULTS
+pub const LIBRARY_REVISION = 244;

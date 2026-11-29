@@ -195,7 +195,7 @@ test "a device asked for a feature it has not got is refused, which is Vulkan's 
     rig.fb.DestroyDevice(device);
 }
 
-test "fragmentStoresAndAtomics is the device's whose compiled fragment programs store, and vertexPipelineStoresAndAtomics no device's" {
+test "fragmentStoresAndAtomics is the device's whose compiled fragment programs store, and vertexPipelineStoresAndAtomics the one's whose vertex programs do (since 1.244)" {
     var rig = try Rig.up();
     defer rig.down() catch |err| std.debug.panic("{}", .{err});
     const instance, const physical = try rig.instance();
@@ -217,8 +217,8 @@ test "fragmentStoresAndAtomics is the device's whose compiled fragment programs 
     try testing.expect(device == null);
 
     // A device whose fragment programs store, as the V3D's do (since
-    // 1.170): the fragment feature is there to be asked for, the vertex
-    // one still not, a vertex program running twice there.
+    // 1.170): the fragment feature is there to be asked for, and the
+    // vertex one not where its vertex programs do not.
     record.can.fragment_stores = true;
     defer record.can.fragment_stores = false;
     rig.fb.GetPhysicalDeviceFeatures(physical, &features);
@@ -229,6 +229,16 @@ test "fragmentStoresAndAtomics is the device's whose compiled fragment programs 
     wanted = .{ .vertex_pipeline_stores_and_atomics = facet.TRUE };
     device = null;
     try testing.expectEqual(facet.Result.error_feature_not_present, rig.fb.CreateDevice(physical, &asking, &device));
+    try testing.expect(device == null);
+
+    // And one whose vertex programs store as well, as the V3D's do in
+    // both programs (v3dv_device.c:359; since 1.244).
+    record.can.vertex_stores = true;
+    defer record.can.vertex_stores = false;
+    rig.fb.GetPhysicalDeviceFeatures(physical, &features);
+    try testing.expectEqual(facet.TRUE, features.vertex_pipeline_stores_and_atomics);
+    try testing.expectEqual(facet.Result.success, rig.fb.CreateDevice(physical, &asking, &device));
+    rig.fb.DestroyDevice(device);
 }
 
 // The shape of the three structures a physical device is described by,
