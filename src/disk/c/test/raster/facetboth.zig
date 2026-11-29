@@ -69,6 +69,12 @@
 //! pass paints from them: the V3D stores through its TMU in the binner's
 //! coordinate program and the renderer's vertex program, each the same
 //! floats (facet 1.244).
+//! The shipped placed unseen (since 1.93) are the same stores by a draw
+//! that rasterises nothing - its rasterizer discarding, every face
+//! culled, or a sample mask of none - into the six vec4s zeroed first:
+//! the V3D bins such a draw with neither face, and its coordinate
+//! program stores; the cores run the vertex function and set nothing up
+//! (facet 1.245).
 //! The texture stored by a function (since 1.76) is written by a compute
 //! function of the program's, each group a texel, and drawn: on the V3D
 //! the function runs on the cores, which write each texel where its TMU
@@ -222,7 +228,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.92 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.93 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K";
@@ -11354,6 +11360,8 @@ const Options = struct {
     alpha_to_coverage: bool = false,
     /// No fragment stage at all: the vertex stage alone (since 1.18).
     no_fragment: bool = false,
+    /// The rasterizer discards every primitive (since 1.93).
+    discard: bool = false,
 };
 
 /// What a pass of a case is.
@@ -12640,7 +12648,9 @@ const Side = struct {
     fn upUniforms(side: *Side) Failure!void {
         const fb = side.fb;
         const device = side.device.?;
-        const bytes = try side.buffer(1024, facet.BUFFER_USAGE_UNIFORM_BUFFER | facet.BUFFER_USAGE_STORAGE_BUFFER, &side.uniforms);
+        // Filled where "shipped placed unseen" zeroes its vec4s, so a
+        // transfer's destination too (since 1.93).
+        const bytes = try side.buffer(1024, facet.BUFFER_USAGE_UNIFORM_BUFFER | facet.BUFFER_USAGE_STORAGE_BUFFER | facet.BUFFER_USAGE_TRANSFER_DST, &side.uniforms);
         @memset(bytes[0..1024], 0);
         const floats: [*]align(1) f32 = @ptrCast(bytes);
         @memcpy(floats[4..8], &[4]f32{ 0.5, 1, 0.75, 1 });
@@ -13021,7 +13031,7 @@ const Side = struct {
         const viewports = facet.PipelineViewportStateCreateInfo{};
         const dynamic_states = [3]facet.DynamicState{ .viewport, .scissor, if (options.dynamic_reference) .stencil_reference else .blend_constants };
         const dynamic = facet.PipelineDynamicStateCreateInfo{ .dynamic_state_count = if (options.dynamic_constants or options.dynamic_reference) 3 else 2, .dynamic_states = &dynamic_states };
-        const rasterization = facet.PipelineRasterizationStateCreateInfo{ .cull_mode = options.cull, .front_face = options.winding, .polygon_mode = options.polygon_mode, .line_width = options.line_width };
+        const rasterization = facet.PipelineRasterizationStateCreateInfo{ .rasterizer_discard_enable = options.discard, .cull_mode = options.cull, .front_face = options.winding, .polygon_mode = options.polygon_mode, .line_width = options.line_width };
         const depth = facet.PipelineDepthStencilStateCreateInfo{ .depth_test_enable = options.test_depth, .depth_write_enable = options.write_depth, .depth_compare_op = options.compare, .stencil_test_enable = options.stencil_test, .front = options.front, .back = options.back };
         const blend_attachment = options.mixing orelse facet.PipelineColorBlendAttachmentState{
             .blend_enable = options.blend,
@@ -14707,6 +14717,52 @@ const Cases = struct {
         side.draw(quad_at, 6);
         side.end();
     }
+    /// The quad drawn by the vertex program that stores, with a pipeline
+    /// that rasterises nothing (`options`), into the six vec4s zeroed
+    /// first; then the pass that paints from them, as "shipped placed"
+    /// paints. On the V3D the draw is binned with neither face, so that
+    /// the binner's coordinate program runs and stores (facet 1.245, as
+    /// v3dv bins it, v3dvx_cmd_buffer.c:2127-2141); the cores run the
+    /// vertex function and set nothing up, as llvmpipe's setup drops each
+    /// primitive of a vertex it shaded (since 1.93). Where the stores
+    /// are missing the picture is black.
+    fn placedUnseen(side: *Side, options: Options) Failure!void {
+        const fb = side.fb;
+        const commands = side.commands.?;
+        fb.CmdFillBuffer(commands, side.uniforms.?, placed_offset, placed_bytes, 0);
+        const zeroed = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_TRANSFER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_WRITE };
+        fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_TRANSFER, facet.PIPELINE_STAGE_VERTEX_SHADER, 0, 1, @ptrCast(&zeroed), 0, null, 0, null);
+        side.begin(.{});
+        fb.CmdBindDescriptorSets(commands, .graphics, side.placed_layout.?, 0, 1, @ptrCast(&side.placed_set), 0, null);
+        var unseen = options;
+        unseen.vertex = "shipped placed vertex";
+        unseen.fragment = "shipped plain";
+        unseen.layout = side.placed_layout.?;
+        try side.use(unseen);
+        side.draw(quad_at, 6);
+        side.end();
+        const placed = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
+        fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_VERTEX_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&placed), 0, null, 0, null);
+        side.begin(.{});
+        fb.CmdBindDescriptorSets(commands, .graphics, side.placed_layout.?, 0, 1, @ptrCast(&side.placed_set), 0, null);
+        try side.use(.{ .vertex = "shipped place", .fragment = "shipped placed shown", .layout = side.placed_layout.? });
+        side.draw(quad_at, 6);
+        side.end();
+    }
+    /// Its rasterizer discarding, and no fragment stage, the one Vulkan
+    /// allows beside that (since 1.93).
+    fn shippedPlacedDiscarded(side: *Side) Failure!void {
+        try placedUnseen(side, .{ .discard = true, .no_fragment = true });
+    }
+    /// Every face culled (since 1.93).
+    fn shippedPlacedCulled(side: *Side) Failure!void {
+        try placedUnseen(side, .{ .cull = facet.CULL_MODE_FRONT_AND_BACK });
+    }
+    /// A sample mask of none, which Vulkan applies after rasterisation:
+    /// the pipeline draws, and its mask covers nothing (since 1.93).
+    fn shippedPlacedMasked(side: *Side) Failure!void {
+        try placedUnseen(side, .{ .sample_mask = 0 });
+    }
     fn shippedWholes(side: *Side) Failure!void {
         side.begin(.{});
         side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.whole_layout.?, 0, 1, @ptrCast(&side.whole_set), 0, null);
@@ -15101,6 +15157,9 @@ const cases = [_]Case{
     .{ .name = "shipped whole numbers", .run = &Cases.shippedWholes },
     .{ .name = "shipped whole own", .run = &Cases.shippedWholeOwn },
     .{ .name = "shipped placed", .run = &Cases.shippedPlaced },
+    .{ .name = "shipped placed discarded", .run = &Cases.shippedPlacedDiscarded },
+    .{ .name = "shipped placed culled", .run = &Cases.shippedPlacedCulled },
+    .{ .name = "shipped placed masked", .run = &Cases.shippedPlacedMasked },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles
     // since facet 1.219 (item 57 step 3).
     .{ .name = "shipped drawn stored", .run = &Cases.shippedDrawnStored },
