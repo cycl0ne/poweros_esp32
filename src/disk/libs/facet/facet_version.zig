@@ -8544,4 +8544,39 @@ pub const LIBRARY_VERSION = 1;
 /// are a file of their own now (driver/v3d/capabilities.zig), which a
 /// host test reads. The textures are facet-wide, the storage formats and
 /// the feature V3D-only.
-pub const LIBRARY_REVISION = 254;
+///
+/// 255: **Robust access in a compiled program (docs/facet-vulkan10.md
+/// item 57).** A device made with robustBufferAccess keeps it
+/// (`Device.robust_buffer_access`), as vk_device keeps its pipelines'
+/// robustness (vk_device.c:135-145, :299-302), and the V3D keys each
+/// compiled program by it, its uniform and storage buffers both
+/// (`compile.Robust`; pipeline_populate_v3d_key,
+/// v3dv_pipeline.c:1123-1126). A keyed program's accesses are held to
+/// the ranges bound, as nir_lower_robust_access holds them (vir.c:
+/// 2025-2039): a load_ubo's or a load_ssbo's offset 0 where its last
+/// byte is at or past the range (rewrite_offset,
+/// nir_lower_robust_access.c:44-59), a uniform buffer's at a constant
+/// offset too, which (('bcsel', a, b, b), b) leaves at 0 where it is 0;
+/// and a store_ssbo or an atomic in a branch of whether its last byte is
+/// short of it, an atomic's value the phi of what it gave and 0
+/// (predicate_offset and wrap_in_if, :66-111). The range is a new step,
+/// `Tag.buffer_size`, which the back end reads as QUNIFORM_GET_UBO_SIZE
+/// or QUNIFORM_GET_SSBO_SIZE of the slot (nir_to_vir.c:3685-3695), taken
+/// for another of the same slot as nir_opt_cse takes a get_*_size, which
+/// are CAN_REORDER (nir_intrinsics.py:488-491), and never speculated
+/// (nir_opt_peephole_select.c:235-236); the player writes the
+/// descriptor's range there (write_ubo_ssbo_uniforms,
+/// v3dv_uniforms.c:299-302). A program keyed so reaches nothing the draw
+/// must hold it to (`reachOf`). A program keeps up to 64 selections now
+/// (`compile.most_kept`), where it kept 8: each store of a robust one is
+/// one. The back end's branches hold one more than a module may nest,
+/// for a guard in the deepest, and a body computes up to 512 values
+/// (`most_steps`), where it did 256, which FacetBoth's "shipped branches"
+/// came to more than on the way, robust. Images are not held: v3dv keys
+/// them by robustImageAccess, which is no feature of Vulkan 1.0.
+/// FacetBoth 1.105's ROBUST makes both devices with the feature and runs
+/// three cases that reach past their ranges: a compute program's read,
+/// atomic and stores, a fragment program's reads and a vertex program's.
+/// V3D-only: the cores' functions are held to their ranges whatever the
+/// device was made with.
+pub const LIBRARY_REVISION = 255;

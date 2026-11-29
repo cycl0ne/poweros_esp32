@@ -860,7 +860,10 @@ fn compiled(pipeline: *Pipeline) facet.Result {
     // v3dv_pipeline.c:2125-2135; since 1.237), a sample at a time where
     // the pipeline draws four (msaa, :2115; since 1.238).
     const colors = v3d.target.colorKey(&pipeline.color_formats);
-    const key = compile.Key{ .sample_alpha_to_coverage = coverageOf(pipeline), .cbufs = if (pipeline.colorless) 0 else colors.cbufs, .f32_color_rb = colors.f32_color_rb, .tile_inputs = pipeline.tile_inputs, .msaa = pipeline.samples > 1 };
+    // Its buffers held to their ranges where the device was made with
+    // robustBufferAccess, as every stage's v3d_key is
+    // (pipeline_populate_v3d_key, v3dv_pipeline.c:1123-1126; since 1.255).
+    const key = compile.Key{ .sample_alpha_to_coverage = coverageOf(pipeline), .cbufs = if (pipeline.colorless) 0 else colors.cbufs, .f32_color_rb = colors.f32_color_rb, .tile_inputs = pipeline.tile_inputs, .msaa = pipeline.samples > 1, .robust = compile.Robust.of(device.robust_buffer_access) };
     const code = compile.compileThroughMesa(work, pipeline.fragment_words, v3d.heap.of(sys), key) catch |err| return switch (err) {
         error.OutOfMemory => .error_out_of_host_memory,
         else => .error_feature_not_present,
@@ -1000,6 +1003,9 @@ fn vertexStage(pipeline: *const Pipeline, work: *compile.Work, hardware: *Hardwa
     for (0..2) |k| {
         var key = reads;
         key.coordinate = k == 1;
+        // Both held to their buffers' ranges where the device says so
+        // (since 1.255).
+        key.robust = compile.Robust.of(pipeline.device.robust_buffer_access);
         // The vertex program's VPM values, which the coordinate program
         // reads rows for (`compile.VertexKey.system_values`; since 1.192).
         if (k == 1) key.system_values = made[0].program.system_values;
@@ -1054,7 +1060,9 @@ fn computePipeline(pipeline: *Pipeline) facet.Result {
     const sys = device.sys;
     const work = _objects.create(sys, compile.Work) orelse return .error_out_of_host_memory;
     defer _objects.destroy(sys, work);
-    const code = compile.compileComputeThroughMesa(work, pipeline.compute_words, v3d.heap.of(sys)) catch |err| return switch (err) {
+    // Its buffers held to their ranges where the device says so (since
+    // 1.255).
+    const code = compile.compileComputeThroughMesa(work, pipeline.compute_words, v3d.heap.of(sys), .{ .robust = compile.Robust.of(device.robust_buffer_access) }) catch |err| return switch (err) {
         error.OutOfMemory => .error_out_of_host_memory,
         else => .success,
     };

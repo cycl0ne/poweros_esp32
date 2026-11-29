@@ -22,6 +22,13 @@ pub const Device = struct {
     has_queue: bool = false,
     /// The blocks of memory allocated and not yet freed.
     allocations: u32 = 0,
+    /// It was made with robustBufferAccess: what Mesa's vk_device keeps
+    /// of its enabled features as its pipelines' robustness, uniform and
+    /// storage buffers held to their ranges (vk_device.c:135-145,
+    /// :299-302), which a compiled program reads (`compile.Robust`). The
+    /// cores' functions are held to them whatever it says
+    /// (getphysicaldevicefeatures.zig). Since 1.255.
+    robust_buffer_access: bool = false,
     /// Its driver cannot carry on: nothing more is played or shown, and
     /// what is asked of it answers `error_device_lost`.
     lost: bool = false,

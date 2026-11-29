@@ -192,6 +192,23 @@ test "a device asked for a feature it has not got is refused, which is Vulkan's 
     device = null;
     wanted = .{ .robust_buffer_access = facet.TRUE };
     try testing.expectEqual(facet.Result.success, rig.fb.CreateDevice(physical, &asking, &device));
+    // Which the device keeps, as vk_device keeps it for its pipelines'
+    // robustness (vk_device.c:135-145; since 1.255): a compiled program
+    // of it holds its buffer accesses to their ranges.
+    const Device = @import("../device/_device.zig").Device;
+    try testing.expect(_objects.of(Device, device.?).robust_buffer_access);
+    rig.fb.DestroyDevice(device);
+    // And a device made without it, or with no features named, does not.
+    device = null;
+    wanted = .{};
+    try testing.expectEqual(facet.Result.success, rig.fb.CreateDevice(physical, &asking, &device));
+    try testing.expect(!_objects.of(Device, device.?).robust_buffer_access);
+    rig.fb.DestroyDevice(device);
+    device = null;
+    var bare = asking;
+    bare.enabled_features = null;
+    try testing.expectEqual(facet.Result.success, rig.fb.CreateDevice(physical, &bare, &device));
+    try testing.expect(!_objects.of(Device, device.?).robust_buffer_access);
     rig.fb.DestroyDevice(device);
 }
 
