@@ -18,6 +18,12 @@
 //! there, an operand of the wrong kind - leaves out the term it is. Each
 //! is said in the log, at the table and the offset, and counted
 //! (`Loaded`); the rest of the table is loaded all the same.
+//!
+//! **The names among a package's elements** are resolved once the
+//! firmware's tables are loaded (tables/_tables.zig), and again once
+//! each table Load or LoadTable brings is (interpreter/resolve.zig): a
+//! name a table's package refers to may come after it, in its table or
+//! in another.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -31,6 +37,7 @@ const Path = namespace.Path;
 const aml = @import("_aml.zig");
 const Reader = aml.Reader;
 const interpreter = @import("../interpreter/_interpreter.zig");
+const resolve = @import("../interpreter/resolve.zig");
 
 /// A table as the loader is given it: its bytes, header first, as long
 /// as its header says; its place in the order the tables are loaded,
@@ -83,9 +90,10 @@ pub fn lengthOf(header: *const [HEADER_SIZE]u8) u32 {
 /// A table that Load or LoadTable names, `code` header first, loaded at
 /// `scope` by the evaluation `owner`: copied first where `copy` - what
 /// Load reads is the bytecode's, and gone when it is done - and kept as
-/// long as the namespace is; the regions it defines in a space already
-/// connected told so once it is loaded. False where its header does not
-/// hold: too short, or longer than `code`.
+/// long as the namespace is; the names among its packages' elements
+/// resolved, and the regions it defines in a space already connected
+/// told so, once it is loaded. False where its header does not hold: too
+/// short, or longer than `code`.
 pub fn loadMore(ab: *AcpiBase, code: []const u8, scope: *Node, owner: ?*const anyopaque, copy: bool) bool {
     if (code.len < HEADER_SIZE) return false;
     const length = lengthOf(code[0..HEADER_SIZE]);
@@ -94,6 +102,7 @@ pub fn loadMore(ab: *AcpiBase, code: []const u8, scope: *Node, owner: ?*const an
     var loading: Load = .{ .ab = ab, .table = .{ .code = bytes, .index = ab.tables + 1 }, .owner = owner };
     for (bytes[0..4], 0..) |char, index| loading.signature[index] = char;
     interpreter.runTable(ab, &loading, Reader.of(bytes, HEADER_SIZE), scope);
+    resolve.loaded(ab);
     @import("../region/_region.zig").tellLoaded(ab);
     const loaded = finish(&loading);
     machine.log(ab, exec.LOG_INFO, "%s loaded: %u names\n", .{ signatureOf(&loading), loaded.names });

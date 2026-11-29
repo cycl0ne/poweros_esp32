@@ -12,6 +12,7 @@ const Node = namespace.Node;
 const object = @import("../object/_object.zig");
 const load = @import("../aml/load.zig");
 const interpreter = @import("../interpreter/_interpreter.zig");
+const resolve = @import("../interpreter/resolve.zig");
 const Item = interpreter.Item;
 const TestMachine = @import("machine.zig").TestMachine;
 
@@ -19,7 +20,8 @@ const TestMachine = @import("machine.zig").TestMachine;
 pub const ALL: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
 /// The namespace made on `test_machine` and `table` loaded into it,
-/// which has to load without a fault.
+/// which has to load without a fault, the names among its packages'
+/// elements resolved as the start resolves them.
 pub fn loaded(test_machine: *TestMachine, table: []const u8) !*AcpiBase {
     const ab = test_machine.base();
     if (!namespace.make(ab)) return error.NoMemory;
@@ -28,6 +30,7 @@ pub fn loaded(test_machine: *TestMachine, table: []const u8) !*AcpiBase {
         namespace.discard(ab);
         return error.LoadFailed;
     }
+    resolve.loaded(ab);
     return ab;
 }
 

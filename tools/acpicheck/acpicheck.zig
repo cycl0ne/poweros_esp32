@@ -533,6 +533,7 @@ pub fn main(init: std.process.Init) !void {
             try loadOne(&tool, code, signature, &index, place);
         }
     }
+    acpi.resolve.loaded(ab);
     const sum = ab.loaded;
     try print(&tool, "{d} tables, {d} names; {d} terms outside a method; {d} defined again, {d} not there, {d} not known, {d} broken\n", .{
         ab.tables, sum.names, sum.code, sum.again, sum.missing, sum.unknown, sum.broken,

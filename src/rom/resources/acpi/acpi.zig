@@ -75,6 +75,7 @@ pub const namespace = @import("namespace/_namespace.zig");
 pub const object = @import("object/_object.zig");
 pub const load = @import("aml/load.zig");
 pub const interpreter = @import("interpreter/_interpreter.zig");
+pub const resolve = @import("interpreter/resolve.zig");
 pub const notice = @import("interpreter/notice.zig");
 pub const region = @import("region/_region.zig");
 pub const FindAcpiNode = @import("namespace/findacpinode.zig").FindAcpiNode;

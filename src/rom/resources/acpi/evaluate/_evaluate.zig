@@ -10,9 +10,11 @@
 //! second writes them into the block made for that many. An answer that
 //! is a reference other than to a name is what it refers to, read once
 //! before the passes (`resolved`), which read nothing themselves: an
-//! element of a package that names something is the name it names,
-//! looked up then - none where there is no such name -, and one that
-//! refers to data is that data; any other is none. A package nested
+//! element of a package that still keeps a name (interpreter/
+//! resolve.zig) is looked up then - what the name holds where that is
+//! data, the name where it is anything else, a field among them, none
+//! where there is no such name -, and one that refers to data is that
+//! data; any other is none. A package nested
 //! deeper than MOST_DEPTH is cut there: its elements are none.
 //!
 //! **An argument** is what the bytecode gives a method: an integer, cut
@@ -186,7 +188,11 @@ fn putObject(run: *Run, held: *Object, into: *acpi.AcpiValue, writer: *Writer, d
             into.* = .{ .kind = acpi.ACPI_VALUE_PACKAGE, .count = package.count, .to = if (elements) |list| .{ .elements = list } else .{ .none = null } };
         },
         .name => |name| {
-            const node = store.nameOf(run, name) catch return;
+            const node = namespace.target(store.nameOf(run, name) catch return);
+            if (node.object) |inner| switch (inner.value) {
+                .integer, .string, .buffer, .package => return putObject(run, inner, into, writer, depth),
+                else => {},
+            };
             into.* = .{ .kind = acpi.ACPI_VALUE_REFERENCE, .to = .{ .node = @ptrCast(node) } };
         },
         .reference => |reference| switch (reference) {

@@ -7,6 +7,9 @@
 //! from 1 in the list's order, which is the number C:Acpi saves it under
 //! (SSDT22.aml).
 //!
+//! Once they are, the names among the elements of the packages they made
+//! are resolved (interpreter/resolve.zig).
+//!
 //! A table whose length is not one a table can have is left out. One
 //! whose checksum does not hold is loaded all the same, with a warning:
 //! the length is what says where its bytecode ends, and a firmware that
@@ -18,8 +21,10 @@ const hardware_acpi = sdk.hardware.acpi;
 const AcpiBase = @import("../acpi_base.zig").AcpiBase;
 const machine = @import("../machine/_machine.zig");
 const load = @import("../aml/load.zig");
+const resolve = @import("../interpreter/resolve.zig");
 
-/// The tables `root` lists, and the DSDT, loaded in their order.
+/// The tables `root` lists, and the DSDT, loaded in their order, and the
+/// names among their packages' elements resolved.
 pub fn loadFirmware(ab: *AcpiBase, root: *const hardware_acpi.Root) void {
     var index: u16 = 0;
     const fadt = root.find("FACP", 0);
@@ -42,6 +47,7 @@ pub fn loadFirmware(ab: *AcpiBase, root: *const hardware_acpi.Root) void {
             loadAt(ab, table, &index, psdts);
         }
     }
+    resolve.loaded(ab);
 }
 
 fn same(signature: *const [4]u8, letters: *const [4]u8) bool {

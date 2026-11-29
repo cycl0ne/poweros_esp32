@@ -310,7 +310,7 @@ const values = aml.table("DSDT", 2, code(.{
     nameOf("INT1", dword(0x12345678)),
     nameOf("STR1", text("hello")),
     nameOf("BUF1", buffer(byte(3), &[_]u8{ 1, 2, 3 })),
-    nameOf("PKG1", package(3, code(.{ ONE, text("ab"), package(2, code(.{ name("INT1"), name("NONE") })) }))),
+    nameOf("PKG1", package(3, code(.{ ONE, text("ab"), package(3, code(.{ name("INT1"), name("NONE"), name("\\_SB.DEV1") })) }))),
     method("ADD2", 2, code(.{ RETURN, aml.ADD, ARG0, ARG1, ZERO })),
     method("SIZE", 1, code(.{ RETURN, aml.SIZE_OF, ARG0 })),
     method("PICK", 1, code(.{ RETURN, aml.DEREF_OF, aml.INDEX, ARG0, ONE, ZERO })),
@@ -352,8 +352,8 @@ test "EvaluateAcpi: what names hold and methods answer, in one block each, and t
     try testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, bytes.to.bytes[0..bytes.count]);
     FreeAcpiValue(ab, bytes);
 
-    // A package: its values after it, a name as the node it names, one
-    // that is not there as none.
+    // A package: its values after it, a name of data as what the name
+    // holds, one that is not there as none, a device's as the name.
     const list = evaluate(ab, "\\PKG1", &.{}, &err) orelse return error.NoValue;
     try testing.expectEqual(acpi.ACPI_VALUE_PACKAGE, list.kind);
     try testing.expectEqual(@as(u32, 3), list.count);
@@ -362,9 +362,12 @@ test "EvaluateAcpi: what names hold and methods answer, in one block each, and t
     try testing.expectEqualStrings("ab", std.mem.span(elements[1].to.text));
     const inner = elements[2];
     try testing.expectEqual(acpi.ACPI_VALUE_PACKAGE, inner.kind);
-    try testing.expectEqual(acpi.ACPI_VALUE_REFERENCE, inner.to.elements[0].kind);
-    try testing.expectEqual(@as(*Node, @ptrCast(@alignCast(inner.to.elements[0].to.node))), run.nodeAt(ab, "\\INT1").?);
+    try testing.expectEqual(@as(u32, 3), inner.count);
+    try testing.expectEqual(acpi.ACPI_VALUE_INTEGER, inner.to.elements[0].kind);
+    try testing.expectEqual(@as(u64, 0x12345678), inner.to.elements[0].integer);
     try testing.expectEqual(acpi.ACPI_VALUE_NONE, inner.to.elements[1].kind);
+    try testing.expectEqual(acpi.ACPI_VALUE_REFERENCE, inner.to.elements[2].kind);
+    try testing.expectEqual(@as(*Node, @ptrCast(@alignCast(inner.to.elements[2].to.node))), run.nodeAt(ab, "\\_SB.DEV1").?);
     FreeAcpiValue(ab, list);
 
     // A field read from where it is.

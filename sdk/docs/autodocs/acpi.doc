@@ -185,9 +185,13 @@ acpi.resource/StartAcpi
 	what is not a method.
 
 	A package's values follow it in the block, each element a value of
-	its own, and an element that names something is that name
-	(ACPI_VALUE_REFERENCE). A method that answers a reference to a
-	package's element or to a local is answered what it refers to.
+	its own. An element that names an integer, a string, a buffer or a
+	package is what the name holds. One that names a field is the value
+	read as the method ran, where a method made the package, and the
+	field's name in a table's own package (ACPI_VALUE_REFERENCE), as one
+	that names a device, a method or another kind only a name holds is.
+	A method that answers a reference to a package's element or to a
+	local is answered what it refers to.
 	Strings and buffers are copied into the block; nothing in it changes
 	when the namespace does.
 

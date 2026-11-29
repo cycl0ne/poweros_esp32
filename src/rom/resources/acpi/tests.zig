@@ -48,6 +48,7 @@ test {
     _ = @import("tests/ec.zig");
     _ = @import("tests/bridges.zig");
     _ = @import("tests/sockets.zig");
+    _ = @import("tests/resolve.zig");
 }
 
 fn setUp() !*AcpiBase {

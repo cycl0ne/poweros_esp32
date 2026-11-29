@@ -465,7 +465,7 @@ fn startTerm(run: *Run, frame: *Frame, want: Want) Error!void {
 }
 
 /// The next element of a package started: a name among them is kept as
-/// the name.
+/// the name, resolved once the package is made (resolve.zig).
 pub fn startElement(run: *Run, frame: *Frame) Error!void {
     return startTerm(run, frame, .element);
 }
@@ -490,8 +490,10 @@ fn nameTerm(run: *Run, frame: *Frame, want: Want, start: usize) Error!void {
             return give(run, frame, want, .{ .place = .{ .node = node } });
         },
         .element => {
-            // A package's element that names something: kept as the name,
-            // looked up when it is read.
+            // A package's element that names something: kept as the name
+            // until the package is made, or the tables are loaded
+            // (resolve.zig), and looked up when it is read where it stays
+            // one.
             const held = object.make(run.ab, .{ .name = .{
                 .scope = frame.scope,
                 .path = reader.code[start..].ptr,

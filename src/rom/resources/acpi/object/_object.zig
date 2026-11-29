@@ -51,7 +51,8 @@ pub const Kind = enum(u8) {
     thermal_zone = 13,
     buffer_field = 14,
     debug = 16,
-    /// A package's element that names an object, looked up when it is read.
+    /// A package's element that keeps the name of an object, where it is
+    /// not resolved (interpreter/resolve.zig): looked up when it is read.
     name = 0x80,
     /// Another name for a node (Alias).
     alias = 0x81,

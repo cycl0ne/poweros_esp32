@@ -32,8 +32,9 @@
 //! initial bytes, whichever is longer; Package and VarPackage a package
 //! of as many elements as their count, each element worked out in turn -
 //! one past the count left out, one the count has more of than are
-//! written left empty. A name among the elements is kept as the name, to
-//! be looked up when it is read.
+//! written left empty. A name among the elements is resolved to what it
+//! holds (resolve.zig): in a method as the package is made, in a table's
+//! own code once the tables are loaded.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -50,6 +51,7 @@ const Reader = aml.Reader;
 const opcodes = @import("../aml/opcodes.zig");
 const load = @import("../aml/load.zig");
 const interpreter = @import("_interpreter.zig");
+const resolve = @import("resolve.zig");
 const Run = interpreter.Run;
 const Frame = interpreter.Frame;
 const Op = interpreter.Op;
@@ -503,11 +505,15 @@ fn packageOp(run: *Run, frame: *Frame, op: *Op) Error!void {
 }
 
 /// The next element of the package the op on top fills worked out, or
-/// the package done at its end.
+/// the package done at its end - a method's with its names resolved.
 pub fn fill(run: *Run, frame: *Frame, op: *Op) Error!void {
     if (frame.reader.at >= op.end) {
         const result = op.items[2];
         op.items[2] = .none;
+        if (frame.method != null) resolve.made(run, result.object) catch |err| {
+            interpreter.release(run.ab, result);
+            return err;
+        };
         return interpreter.finish(run, frame, result);
     }
     return interpreter.startElement(run, frame);
