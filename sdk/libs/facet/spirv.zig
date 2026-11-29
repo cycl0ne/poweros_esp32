@@ -335,7 +335,25 @@ pub const Dim = enum(u32) { dim_1d = 0, dim_2d = 1, dim_3d = 2, cube = 3, subpas
 /// (since facet 1.218). Rgba32f, Rgba16f and R32f since facet 1.241: like
 /// Rgba8, formats a storage image takes with no capability but Shader,
 /// none of StorageImageExtendedFormats' (SPIR-V's Image Format table).
-pub const ImageFormat = enum(u32) { unknown = 0, rgba32f = 1, rgba16f = 2, r32f = 3, rgba8 = 4, _ };
+/// Since facet 1.247 the eight of whole numbers of no capability but
+/// Shader as well: Rgba32i, Rgba16i, Rgba8i and R32i, and their unsigned
+/// four.
+pub const ImageFormat = enum(u32) {
+    unknown = 0,
+    rgba32f = 1,
+    rgba16f = 2,
+    r32f = 3,
+    rgba8 = 4,
+    rgba32i = 21,
+    rgba16i = 22,
+    rgba8i = 23,
+    r32i = 24,
+    rgba32ui = 30,
+    rgba16ui = 31,
+    rgba8ui = 32,
+    r32ui = 33,
+    _,
+};
 pub const FunctionControl = enum(u32) { none = 0, _ };
 pub const SelectionControl = enum(u32) { none = 0, _ };
 

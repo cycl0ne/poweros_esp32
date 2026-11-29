@@ -899,6 +899,9 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
                     // 1.218).
                     .pack_unorm_8 => try c.mul(.vftounorm8, .{a}),
                     .pack_4x8 => try c.add(.v8pack, .{ a, b }),
+                    // pack_2x32_to_2x16_v3d, VPACK (:1813-1815; since
+                    // 1.247).
+                    .pack_2x16 => try c.add(.vpack, .{ a, b }),
                     .half_float => half: {
                         const float = try c.mul(.fmov, .{a});
                         vir.setUnpack(c.defs[float.index].?, 0, .l);

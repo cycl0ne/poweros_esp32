@@ -228,7 +228,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.95 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.96 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K";
@@ -1890,6 +1890,30 @@ fn wholeTexel(which: usize, x: u32, y: u32, into: []u8) usize {
     }
 }
 
+/// What `shipped_whole_stored` computes, for the cores: each texel of
+/// the group of 8x8 in the three storage images at set 0, bindings 0 to
+/// 2, read and written back changed: the R8G8B8A8_UINT's four bytes
+/// reversed and each taken from 255, the R16G16B16A16_SINT's four
+/// numbers shifted down two by their sign, which a load that did not
+/// extend the sign would lose where they are below 0, and the R32_UINT's
+/// word with its top half flipped (`Texture.wholesAt`, `setWholes`;
+/// since 1.96).
+fn wholeStored(groups: *const shader.Groups) callconv(.c) void {
+    const bytes = groups.resources.written(0, 0, 0) orelse return;
+    const halves = groups.resources.written(0, 1, 0) orelse return;
+    const word = groups.resources.written(0, 2, 0) orelse return;
+    for (0..stored_group) |j| for (0..stored_group) |i| {
+        const x = groups.group[0] * stored_group + @as(u32, @intCast(i));
+        const y = groups.group[1] * stored_group + @as(u32, @intCast(j));
+        const b = bytes.wholesAt(0, 0, x, y);
+        bytes.setWholes(0, 0, x, y, .{ 255 - b[3], 255 - b[2], 255 - b[1], 255 - b[0] });
+        const h = halves.wholesAt(0, 0, x, y);
+        halves.setWholes(0, 0, x, y, .{ h[0] >> 2, h[1] >> 2, h[2] >> 2, h[3] >> 2 });
+        const w = word.wholesAt(0, 0, x, y);
+        word.setWholes(0, 0, x, y, .{ w[0] ^ 0xFFFF_0000, w[1], w[2], w[3] });
+    };
+}
+
 /// What `shipped_whole_numbers` computes, for the cores: the numbers of
 /// the three textures bound at set 0, bindings 0 to 2, at the texel the
 /// two floats of varying 0 times `whole_side` make integers towards
@@ -3315,6 +3339,9 @@ const shipped_entries = [_]shader.Entry{
     // storage image and stores into it (since 1.95).
     shader.vertex("shipped vertex texture", &vertexTextureVertex, 4),
     shader.vertex("shipped vertex image", &vertexImageVertex, 4),
+    // Three storage images of whole numbers read and written back by a
+    // compute program (since 1.96).
+    shader.computeGroup("shipped whole stored", &wholeStored, .{ stored_group, stored_group, 1 }, 0),
 };
 const shipped_words = [_]shader.Spirv{
     .{},                                            .{},                                        .{},                                           .{},
@@ -3349,7 +3376,7 @@ const shipped_words = [_]shader.Spirv{
     Shipped.Fine.spirv,                             shader.Spirv.of(&shipped_fine_mediump),     shader.Spirv.of(&shipped_stencil_input),       shader.Spirv.of(&shipped_half_stored),
     shader.Spirv.of(&shipped_float_halved),         shader.Spirv.of(&shipped_whole_numbers),    shader.Spirv.of(&shipped_place),               shader.Spirv.of(&shipped_whole_own),
     shader.Spirv.of(&shipped_whole_shown),          shader.Spirv.of(&shipped_placed_vertex),    shader.Spirv.of(&shipped_plain),               shader.Spirv.of(&shipped_placed_shown),
-    shader.Spirv.of(&shipped_vertex_texture),       shader.Spirv.of(&shipped_vertex_image),
+    shader.Spirv.of(&shipped_vertex_texture),       shader.Spirv.of(&shipped_vertex_image),     shader.Spirv.of(&shipped_whole_stored),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -3756,6 +3783,82 @@ const shipped_vertex_image = [_]u32{
     0x00070050, 0x00000007, 0x00000046, 0x00000044, 0x00000045, 0x0000002C,
     0x0000003D, 0x00050041, 0x00000008, 0x00000047, 0x00000035, 0x00000021,
     0x0003003E, 0x00000047, 0x00000046, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, of `wholeStored` as a compute program:
+/// three storage images of whole numbers, each texel read and written
+/// back through the TMU, two words of halves of the first two and four
+/// words of the third (facet 1.247; since 1.96).
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, rgba8ui) uniform uimage2D bytes;
+/// layout(set = 0, binding = 1, rgba16i) uniform iimage2D halves;
+/// layout(set = 0, binding = 2, r32ui) uniform uimage2D word;
+/// void main() {
+///     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+///     imageStore(bytes, at, uvec4(255) - imageLoad(bytes, at).wzyx);
+///     imageStore(halves, at, imageLoad(halves, at) >> 2);
+///     imageStore(word, at, imageLoad(word, at) ^ uvec4(0xFFFF0000u));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp whole_stored.comp -o whole_stored.spv   # 298 words
+/// spirv-val --target-env vulkan1.0 whole_stored.spv                    # no output, and 0
+/// ```
+const shipped_whole_stored = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000003A, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00060010, 0x00000004,
+    0x00000011, 0x00000008, 0x00000008, 0x00000001, 0x00040047, 0x0000000D,
+    0x0000000B, 0x0000001C, 0x00040047, 0x00000014, 0x00000021, 0x00000000,
+    0x00040047, 0x00000014, 0x00000022, 0x00000000, 0x00040047, 0x00000021,
+    0x00000021, 0x00000001, 0x00040047, 0x00000021, 0x00000022, 0x00000000,
+    0x00040047, 0x0000002D, 0x00000021, 0x00000002, 0x00040047, 0x0000002D,
+    0x00000022, 0x00000000, 0x00040047, 0x00000038, 0x0000000B, 0x00000019,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015,
+    0x00000006, 0x00000020, 0x00000001, 0x00040017, 0x00000007, 0x00000006,
+    0x00000002, 0x00040015, 0x0000000A, 0x00000020, 0x00000000, 0x00040017,
+    0x0000000B, 0x0000000A, 0x00000003, 0x00040020, 0x0000000C, 0x00000001,
+    0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000001, 0x00040017,
+    0x0000000E, 0x0000000A, 0x00000002, 0x00090019, 0x00000012, 0x0000000A,
+    0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000020,
+    0x00040020, 0x00000013, 0x00000000, 0x00000012, 0x0004003B, 0x00000013,
+    0x00000014, 0x00000000, 0x00040017, 0x00000017, 0x0000000A, 0x00000004,
+    0x0004002B, 0x0000000A, 0x00000018, 0x000000FF, 0x0007002C, 0x00000017,
+    0x00000019, 0x00000018, 0x00000018, 0x00000018, 0x00000018, 0x00090019,
+    0x0000001F, 0x00000006, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+    0x00000002, 0x00000016, 0x00040020, 0x00000020, 0x00000000, 0x0000001F,
+    0x0004003B, 0x00000020, 0x00000021, 0x00000000, 0x00040017, 0x00000026,
+    0x00000006, 0x00000004, 0x0004002B, 0x00000006, 0x00000028, 0x00000002,
+    0x00090019, 0x0000002B, 0x0000000A, 0x00000001, 0x00000000, 0x00000000,
+    0x00000000, 0x00000002, 0x00000021, 0x00040020, 0x0000002C, 0x00000000,
+    0x0000002B, 0x0004003B, 0x0000002C, 0x0000002D, 0x00000000, 0x0004002B,
+    0x0000000A, 0x00000033, 0xFFFF0000, 0x0007002C, 0x00000017, 0x00000034,
+    0x00000033, 0x00000033, 0x00000033, 0x00000033, 0x0004002B, 0x0000000A,
+    0x00000036, 0x00000008, 0x0004002B, 0x0000000A, 0x00000037, 0x00000001,
+    0x0006002C, 0x0000000B, 0x00000038, 0x00000036, 0x00000036, 0x00000037,
+    0x0007002C, 0x00000026, 0x00000039, 0x00000028, 0x00000028, 0x00000028,
+    0x00000028, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000F, 0x0000000D,
+    0x0007004F, 0x0000000E, 0x00000010, 0x0000000F, 0x0000000F, 0x00000000,
+    0x00000001, 0x0004007C, 0x00000007, 0x00000011, 0x00000010, 0x0004003D,
+    0x00000012, 0x00000015, 0x00000014, 0x0004003D, 0x00000012, 0x0000001A,
+    0x00000014, 0x00050062, 0x00000017, 0x0000001C, 0x0000001A, 0x00000011,
+    0x0009004F, 0x00000017, 0x0000001D, 0x0000001C, 0x0000001C, 0x00000003,
+    0x00000002, 0x00000001, 0x00000000, 0x00050082, 0x00000017, 0x0000001E,
+    0x00000019, 0x0000001D, 0x00040063, 0x00000015, 0x00000011, 0x0000001E,
+    0x0004003D, 0x0000001F, 0x00000022, 0x00000021, 0x0004003D, 0x0000001F,
+    0x00000024, 0x00000021, 0x00050062, 0x00000026, 0x00000027, 0x00000024,
+    0x00000011, 0x000500C3, 0x00000026, 0x0000002A, 0x00000027, 0x00000039,
+    0x00040063, 0x00000022, 0x00000011, 0x0000002A, 0x0004003D, 0x0000002B,
+    0x0000002E, 0x0000002D, 0x0004003D, 0x0000002B, 0x00000030, 0x0000002D,
+    0x00050062, 0x00000017, 0x00000032, 0x00000030, 0x00000011, 0x000500C6,
+    0x00000017, 0x00000035, 0x00000032, 0x00000034, 0x00040063, 0x0000002E,
+    0x00000011, 0x00000035, 0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, of `placeVertex` as a vertex shader: the
@@ -11818,6 +11921,18 @@ const Side = struct {
     vertex_image_set_layout: ?*facet.DescriptorSetLayout = null,
     vertex_image_layout: ?*facet.PipelineLayout = null,
     vertex_image_set: ?*facet.DescriptorSet = null,
+    /// "shipped whole stored"'s three images, of the formats of
+    /// `wholes` and filled as they are, their views, the set layout of
+    /// three storage images, its pipeline layout, the program, the set it
+    /// writes through, and the set of `whole_set_layout` they are drawn
+    /// through (since 1.96).
+    whole_stored: [3]?*facet.Image = @splat(null),
+    whole_stored_views: [3]?*facet.ImageView = @splat(null),
+    whole_stored_set_layout: ?*facet.DescriptorSetLayout = null,
+    whole_stored_layout: ?*facet.PipelineLayout = null,
+    whole_stored_pipeline: ?*facet.Pipeline = null,
+    whole_stored_set: ?*facet.DescriptorSet = null,
+    whole_stored_sampled: ?*facet.DescriptorSet = null,
     rgba_stored_set: ?*facet.DescriptorSet = null,
     rgba_stored_sampled: ?*facet.DescriptorSet = null,
     drawn_resolving: ?*facet.RenderPass = null,
@@ -11954,8 +12069,8 @@ const Side = struct {
         // The last two are "shipped stored"'s (since 1.77), and the two
         // after them "shipped whole own"'s (since 1.91) and "shipped
         // placed"'s (since 1.92); then the two of the vertex stage (since
-        // 1.95).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 }, &side.descriptor_pool), error.Refused);
+        // 1.95), and "shipped whole stored"'s two (since 1.96).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -12149,6 +12264,10 @@ const Side = struct {
         for (kinds, 0..) |format, k| {
             try side.image(.{ .format = format, .extent = square, .usage = facet.IMAGE_USAGE_SAMPLED | facet.IMAGE_USAGE_TRANSFER_DST }, 0, &side.wholes[k]);
             side.whole_views[k] = try side.view(side.wholes[k].?, format, facet.IMAGE_ASPECT_COLOR, 1);
+            // "shipped whole stored"'s, a storage image as well (since
+            // 1.96).
+            try side.image(.{ .format = format, .extent = square, .usage = facet.IMAGE_USAGE_SAMPLED | facet.IMAGE_USAGE_STORAGE | facet.IMAGE_USAGE_TRANSFER_DST }, 0, &side.whole_stored[k]);
+            side.whole_stored_views[k] = try side.view(side.whole_stored[k].?, format, facet.IMAGE_ASPECT_COLOR, 1);
         }
         var bindings: [3]facet.DescriptorSetLayoutBinding = undefined;
         for (&bindings, 0..) |*binding, k| binding.* = .{ .binding = @intCast(k), .descriptor_type = .combined_image_sampler, .stage_flags = facet.SHADER_STAGE_FRAGMENT };
@@ -12175,8 +12294,38 @@ const Side = struct {
                 used += wholeTexel(k, @intCast(x), @intCast(y), staged[used .. whole_side * whole_side * 16]);
             };
             fb.CmdCopyBufferToImage(commands, side.whole_staging.?, side.wholes[k].?, .transfer_dst_optimal, 1, @ptrCast(&region));
+            fb.CmdCopyBufferToImage(commands, side.whole_staging.?, side.whole_stored[k].?, .transfer_dst_optimal, 1, @ptrCast(&region));
         }
         try side.submit();
+        try side.upWholeStored();
+    }
+
+    /// "shipped whole stored"'s program and its two sets (since 1.96).
+    fn upWholeStored(side: *Side) Failure!void {
+        const fb = side.fb;
+        const device = side.device.?;
+        var bindings: [3]facet.DescriptorSetLayoutBinding = undefined;
+        for (&bindings, 0..) |*binding, k| binding.* = .{ .binding = @intCast(k), .descriptor_type = .storage_image, .stage_flags = facet.SHADER_STAGE_COMPUTE };
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 3, .bindings = &bindings }, &side.whole_stored_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.whole_stored_set_layout) }, &side.whole_stored_layout), error.Refused);
+        const info = facet.ComputePipelineCreateInfo{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped whole stored" }, .layout = side.whole_stored_layout.? };
+        var made: [1]?*facet.Pipeline = undefined;
+        try expect(fb.CreateComputePipelines(device, null, 1, @ptrCast(&info), &made), error.Refused);
+        side.whole_stored_pipeline = made[0];
+        const layouts = [2]?*facet.DescriptorSetLayout{ side.whole_stored_set_layout, side.whole_set_layout };
+        var sets: [2]?*facet.DescriptorSet = undefined;
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 2, .set_layouts = @ptrCast(&layouts) }, &sets), error.Refused);
+        side.whole_stored_set = sets[0];
+        side.whole_stored_sampled = sets[1];
+        var infos: [6]facet.DescriptorImageInfo = undefined;
+        var writes: [6]facet.WriteDescriptorSet = undefined;
+        for (0..3) |k| {
+            infos[k] = .{ .image_view = side.whole_stored_views[k], .image_layout = .general };
+            writes[k] = .{ .dst_set = side.whole_stored_set.?, .dst_binding = @intCast(k), .descriptor_type = .storage_image, .image_info = @ptrCast(&infos[k]) };
+            infos[3 + k] = .{ .sampler = side.sampler, .image_view = side.whole_stored_views[k], .image_layout = .general };
+            writes[3 + k] = .{ .dst_set = side.whole_stored_sampled.?, .dst_binding = @intCast(k), .descriptor_type = .combined_image_sampler, .image_info = @ptrCast(&infos[3 + k]) };
+        }
+        fb.UpdateDescriptorSets(device, 6, &writes, 0, null);
     }
 
     /// The image of four samples, its depth, and the two passes over them:
@@ -13057,6 +13206,13 @@ const Side = struct {
         for (side.whole_views, side.wholes) |whole_view, whole_image| {
             fb.DestroyImageView(device, whole_view);
             fb.DestroyImage(device, whole_image);
+        }
+        fb.DestroyPipeline(device, side.whole_stored_pipeline);
+        fb.DestroyPipelineLayout(device, side.whole_stored_layout);
+        fb.DestroyDescriptorSetLayout(device, side.whole_stored_set_layout);
+        for (side.whole_stored_views, side.whole_stored) |stored_view, stored_image| {
+            fb.DestroyImageView(device, stored_view);
+            fb.DestroyImage(device, stored_image);
         }
         for (side.float_pipelines) |pipeline| fb.DestroyPipeline(device, pipeline);
         fb.DestroyPipelineLayout(device, side.float_layout);
@@ -15085,6 +15241,29 @@ const Cases = struct {
         side.draw(quad_at, 6);
         side.end();
     }
+    /// The three textures of "shipped whole numbers", each texel read
+    /// and written back by glslc's compute program as a storage image of
+    /// whole numbers, then drawn as "shipped whole numbers" draws them. On
+    /// the V3D the program reads two words of halves of the first two,
+    /// taken out by shifts, and four words of the third, and writes each
+    /// packed as v3d71_nir_lower_image_store packs it (docs/facet-vulkan10.md
+    /// item 57, facet 1.247); the cores read and write their numbers
+    /// (since 1.96).
+    fn shippedWholeStored(side: *Side) Failure!void {
+        const fb = side.fb;
+        const commands = side.commands.?;
+        const groups = whole_side / stored_group;
+        fb.CmdBindPipeline(commands, .compute, side.whole_stored_pipeline.?);
+        fb.CmdBindDescriptorSets(commands, .compute, side.whole_stored_layout.?, 0, 1, @ptrCast(&side.whole_stored_set), 0, null);
+        fb.CmdDispatch(commands, groups, groups, 1);
+        const written = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
+        fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_COMPUTE_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&written), 0, null, 0, null);
+        side.begin(.{});
+        fb.CmdBindDescriptorSets(commands, .graphics, side.whole_layout.?, 0, 1, @ptrCast(&side.whole_stored_sampled), 0, null);
+        try side.use(.{ .vertex = "texture", .fragment = "shipped whole numbers", .layout = side.whole_layout.? });
+        side.draw(quad_at, 6);
+        side.end();
+    }
     fn shippedWholes(side: *Side) Failure!void {
         side.begin(.{});
         side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.whole_layout.?, 0, 1, @ptrCast(&side.whole_set), 0, null);
@@ -15483,6 +15662,9 @@ const cases = [_]Case{
     .{ .name = "shipped placed culled", .run = &Cases.shippedPlacedCulled },
     .{ .name = "shipped placed masked", .run = &Cases.shippedPlacedMasked },
     // 1.95: a texture and a storage image the vertex stage reaches.
+    // 1.96: storage images of whole numbers, which the V3D compiles since
+    // facet 1.247.
+    .{ .name = "shipped whole stored", .run = &Cases.shippedWholeStored },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles

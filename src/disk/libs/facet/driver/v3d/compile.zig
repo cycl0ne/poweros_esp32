@@ -521,12 +521,24 @@ pub const Whole = enum(u2) { none, unsigned, signed };
 /// four bytes of 0 to 1 (since 1.218), and since 1.241 four halves, four
 /// floats and one float, v3dv's RGBA16F, RGBA32F and R32F
 /// (v3dvx_formats.c:136, :142, :181), which the TMU keeps as they lie
-/// (`tiling.Texels`).
-pub const StorageFormat = enum(u2) {
+/// (`tiling.Texels`). Since 1.247 the eight of whole numbers of no
+/// capability but Shader: four bytes, four of 16 bits, four words and
+/// one word, signed and not, v3dv's RGBA8I, RGBA8UI, RGBA16I, RGBA16UI,
+/// RGBA32I, RGBA32UI, R32I and R32UI (:133-134, :139-140, :143-144,
+/// :182-183).
+pub const StorageFormat = enum(u4) {
     rgba8,
     rgba16f,
     rgba32f,
     r32f,
+    rgba8ui,
+    rgba8i,
+    rgba16ui,
+    rgba16i,
+    rgba32ui,
+    rgba32i,
+    r32ui,
+    r32i,
 
     /// The format a storage image's OpTypeImage names, or null for one
     /// none of these is.
@@ -536,7 +548,26 @@ pub const StorageFormat = enum(u2) {
             .rgba16f => .rgba16f,
             .rgba32f => .rgba32f,
             .r32f => .r32f,
+            .rgba8ui => .rgba8ui,
+            .rgba8i => .rgba8i,
+            .rgba16ui => .rgba16ui,
+            .rgba16i => .rgba16i,
+            .rgba32ui => .rgba32ui,
+            .rgba32i => .rgba32i,
+            .r32ui => .r32ui,
+            .r32i => .r32i,
             else => null,
+        };
+    }
+
+    /// Whether its texels are whole numbers, and of which sign: what the
+    /// image's Sampled Type has to be, an OpTypeInt of that signedness
+    /// where it is one (since 1.247).
+    pub fn whole(format: StorageFormat) Whole {
+        return switch (format) {
+            .rgba8, .rgba16f, .rgba32f, .r32f => .none,
+            .rgba8ui, .rgba16ui, .rgba32ui, .r32ui => .unsigned,
+            .rgba8i, .rgba16i, .rgba32i, .r32i => .signed,
         };
     }
 
@@ -547,14 +578,20 @@ pub const StorageFormat = enum(u2) {
     /// on a load and a store alike (v3d_tex.c:580). The others' come back
     /// as two words of four halves, and an RGBA16F one's are its own.
     pub fn wide(format: StorageFormat) bool {
-        return format == .rgba32f or format == .r32f;
+        return switch (format) {
+            .rgba32f, .r32f, .rgba32ui, .rgba32i, .r32ui, .r32i => true,
+            else => false,
+        };
     }
 
     /// How many channels a texel of it holds, util_format_get_nr_components,
     /// which a store's texel is trimmed to (v3d71_nir_lower_image_store,
     /// v3d_nir_lower_image_load_store.c:363-364).
     pub fn channels(format: StorageFormat) u32 {
-        return if (format == .r32f) 1 else 4;
+        return switch (format) {
+            .r32f, .r32ui, .r32i => 1,
+            else => 4,
+        };
     }
 };
 
@@ -728,8 +765,10 @@ pub const profile: spirv.Profile = .{
     // Vulkan's storage formats of no StorageImageExtendedFormats this
     // device keeps in its own layout. Of the others it keeps, BGRA8 and
     // RGB565 have no SPIR-V format, and R8 and the 11/11/10 floats need
-    // that capability.
-    .storage_formats = &.{ .rgba8, .rgba16f, .rgba32f, .r32f },
+    // that capability. Since 1.247 the eight of whole numbers of no
+    // capability but Shader, which it keeps as they lie
+    // (`can.whole_textures`, since 1.242).
+    .storage_formats = &.{ .rgba8, .rgba16f, .rgba32f, .r32f, .rgba8ui, .rgba8i, .rgba16ui, .rgba16i, .rgba32ui, .rgba32i, .r32ui, .r32i },
     // A bias, a level and a constant texel offset, TMUB's and P2's
     // (handle_tex_src, v3d_tex.c:129-170; since 1.180); and a gradient,
     // which nir_lower_tex's lower_txd makes a level (vir.c:802; since
@@ -1090,6 +1129,12 @@ pub const Integer = enum(u32) {
     /// 1822-1824), the V3D's V8PACK (nir_to_vir.c:1825-1827; since
     /// 1.218).
     pack_4x8,
+    /// The low 16 bits of `a` and of `b`, the two halves of a word, `a`'s
+    /// the low one: pack_2x32_to_2x16_v3d (nir_opcodes.py:1800-1805), the
+    /// V3D's VPACK (nir_to_vir.c:1813-1815), which
+    /// v3d71_nir_lower_image_store packs a texel of whole numbers with
+    /// (since 1.247).
+    pack_2x16,
 
     /// Whether it reads one value, not two.
     pub fn unary(op: Integer) bool {
@@ -3173,12 +3218,16 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 // cubes (v3dvx_image.c:89-93, :171-174).
                 if (operands[6] == 2 and dim != .subpass_data) {
                     if (operands[5] == 1) return Error.Refused;
-                    // A format of whole numbers is none of the profile's
-                    // (`spirv.ImageFormat`), and each of its formats
-                    // holds floats: Rgba8, and since 1.241 Rgba16f,
-                    // Rgba32f and R32f (`StorageFormat`).
-                    if (work.whole_image.isSet(id)) return Error.Refused;
-                    work.storage_format[id] = StorageFormat.of(@enumFromInt(operands[7])) orelse return Error.Refused;
+                    // Its formats: Rgba8, since 1.241 Rgba16f, Rgba32f and
+                    // R32f, and since 1.247 the eight of whole numbers
+                    // (`StorageFormat`). The Sampled Type is the format's:
+                    // a float of one of floats, and an integer of its sign
+                    // of one of whole numbers, as SPIR-V's OpTypeImage
+                    // asks of a format that is not Unknown. Until 1.247
+                    // an image of whole numbers was refused.
+                    const format = StorageFormat.of(@enumFromInt(operands[7])) orelse return Error.Refused;
+                    if (format.whole() != wholeOf(work, id)) return Error.Type;
+                    work.storage_format[id] = format;
                     work.sampler_dim[id] = switch (dim) {
                         .dim_2d => if (arrayed) .layers else .flat,
                         .dim_3d => if (arrayed) return Error.Refused else .volume,
@@ -11151,6 +11200,7 @@ fn foldedInteger(work: *Work, op: Integer, a: u16, b: ?u16) Error!?u16 {
             .half_float => @bitCast(floatOfHalf(x)),
             .pack_unorm_8 => unormsOfHalves(x),
             .pack_4x8 => bytesOfPairs(x, y),
+            .pack_2x16 => (x & 0xffff) | y << 16,
         };
         work.pool[out + k] = @bitCast(word);
     }
@@ -11772,6 +11822,17 @@ fn storageCoordinate(work: *Work, word: u32, which: u16) Error!u16 {
 /// whose load leaves its helper pixels out where nothing derived from
 /// it wants them (`lanes`); a vertex program's since 1.244, which has no
 /// helpers, its stores taken (`vertexPipelineStoresAndAtomics`).
+///
+/// Since 1.247 an image of whole numbers, its result of integers of the
+/// image's sign (`resultOf`). One of 32-bit words, Rgba32ui's, Rgba32i's,
+/// R32ui's or R32i's, returns them as they are (:402-403). One of 8 or
+/// 16 bits a channel returns two words of four halves, which
+/// v3d_nir_lower_image_load takes out with nir_format_unpack_uint, or
+/// _sint where they are signed, of bits16 (:408-411): the low half moved
+/// up 16 and down again, the high one moved down, down a shift of the
+/// sign for a signed one (nir_format_convert.c:57-96, its ishl by 0 of
+/// the high half folded away), as a sample of whole numbers at 16 bits
+/// is taken out (`to_vir.unpackTexel`).
 fn readStorage(work: *Work, operands: []const u32) Error!void {
     // ResultType, Result, Image, Coordinate.
     if (operands.len < 4) return Error.Body;
@@ -11781,6 +11842,8 @@ fn readStorage(work: *Work, operands: []const u32) Error!void {
     const id = try idOf(operands[1]);
     if (try kindOf(work, type_id) != .f32x4) return Error.Type;
     const which = storageOf(work, operands, 2) orelse return Error.Body;
+    const whole = work.samplers[which].whole;
+    if (!resultOf(work, type_id, whole)) return Error.Type;
     const coordinate = try storageCoordinate(work, operands[3], which);
     if (work.samplers[which].format.wide()) {
         work.step_of[id] = try put(work, .{ .tag = .image_load, .kind = .f32x4, .a = coordinate, .at = which });
@@ -11788,13 +11851,19 @@ fn readStorage(work: *Work, operands: []const u32) Error!void {
     }
     const words = try put(work, .{ .tag = .image_load, .kind = .f32x2, .a = coordinate, .at = which });
     const sixteen = try integerSplat(work, .f32x1, 16);
-    var floats: [4]u16 = undefined;
+    var parts: [4]u16 = undefined;
     for (0..2) |k| {
         const word = try channelOf(work, words, @intCast(k));
-        floats[2 * k] = try integerOf(work, .half_float, word, null);
-        floats[2 * k + 1] = try integerOf(work, .half_float, try integerOf(work, .ushr, word, sixteen), null);
+        if (whole == .none) {
+            parts[2 * k] = try integerOf(work, .half_float, word, null);
+            parts[2 * k + 1] = try integerOf(work, .half_float, try integerOf(work, .ushr, word, sixteen), null);
+        } else {
+            const down: Integer = if (whole == .signed) .ishr else .ushr;
+            parts[2 * k] = try integerOf(work, down, try integerOf(work, .ishl, word, sixteen), sixteen);
+            parts[2 * k + 1] = try integerOf(work, down, word, sixteen);
+        }
     }
-    work.step_of[id] = try vectorOf(work, &floats);
+    work.step_of[id] = try vectorOf(work, &parts);
 }
 
 /// OpImageWrite of a storage image, vtn's image_deref_store, an
@@ -11816,6 +11885,17 @@ fn readStorage(work: *Work, operands: []const u32) Error!void {
 /// the one, as they are, the vector trimmed to the format's channels
 /// (:363-364, :375-379; `StorageFormat.channels`). Each a constant where
 /// its floats are, as nir_opt_constant_folding makes it (`Order.fold`).
+///
+/// Since 1.247 one of whole numbers, as pack_xbit packs one of no
+/// conversion (:241-274). Of a byte a channel, Rgba8ui's and Rgba8i's,
+/// pack_8bit's: the first two and the last two each the two halves of a
+/// word (pack_2x32_to_2x16_v3d, VPACK), and the two pairs the four bytes
+/// of one (pack_4x16_to_4x8_v3d, V8PACK; :153-195). Of 16 bits unsigned,
+/// Rgba16ui's, pack_bits' bits_16 with no mask: the second of a pair
+/// shifted up 16 and ORed over the first (:69-98). Of 16 bits signed,
+/// Rgba16i's, pack_16bit's, each pair a VPACK (:197-239), the sign above
+/// 16 bits being the mask pack_bits would need. Of 32-bit words, as they
+/// are (:375-379).
 /// A compute program's
 /// or a fragment program's, as `readStorage`; a fragment program's is
 /// written where the pixel is covered alone, the TMU's per-pixel mask
@@ -11847,8 +11927,16 @@ fn writeStorage(work: *Work, operands: []const u32) Error!void {
             break :words try integerOf(work, .pack_4x8, low, high);
         },
         .rgba16f => try vectorOf(work, &.{ try integerOf(work, .pack_half, channels[0], channels[1]), try integerOf(work, .pack_half, channels[2], channels[3]) }),
-        .rgba32f => try vectorOf(work, &channels),
-        .r32f => channels[0],
+        .rgba32f, .rgba32ui, .rgba32i => try vectorOf(work, &channels),
+        .r32f, .r32ui, .r32i => channels[0],
+        .rgba8ui, .rgba8i => try integerOf(work, .pack_4x8, try integerOf(work, .pack_2x16, channels[0], channels[1]), try integerOf(work, .pack_2x16, channels[2], channels[3])),
+        .rgba16ui => words: {
+            const sixteen = try integerSplat(work, .f32x1, 16);
+            const low = try integerOf(work, .ior, channels[0], try integerOf(work, .ishl, channels[1], sixteen));
+            const high = try integerOf(work, .ior, channels[2], try integerOf(work, .ishl, channels[3], sixteen));
+            break :words try vectorOf(work, &.{ low, high });
+        },
+        .rgba16i => try vectorOf(work, &.{ try integerOf(work, .pack_2x16, channels[0], channels[1]), try integerOf(work, .pack_2x16, channels[2], channels[3]) }),
     };
     _ = try put(work, .{ .tag = .image_store, .kind = .f32x1, .a = coordinate, .b = words, .at = which });
 }
@@ -14530,6 +14618,121 @@ test "a storage cube of an array, of ImageCubeArray, is read and written as its 
     try testing.expectEqual(@as(usize, 1), sizes);
 }
 
+test "through Mesa's back end, a storage image of whole numbers of 8 or 16 bits a channel is read as two words of halves taken out by SHL and SHR or ASR, and written as VPACKs, a byte's as V8PACK of two; one of a word a channel is read as its four words and written as its words under P1's 32-bit output (since 1.247)" {
+    // v3d_nir_lower_image_load's nir_format_unpack_uint and _sint of
+    // bits16 (v3d_nir_lower_image_load_store.c:408-411;
+    // nir_format_convert.c:57-96), and v3d71_nir_lower_image_store's
+    // pack_xbit of no conversion (:241-274): pack_8bit's VPACKs and
+    // V8PACK of an Rgba8ui (:153-195), pack_16bit's VPACKs of an Rgba16i
+    // (:197-239). An R32ui is return_32 (:48-62), its word stored as it is
+    // (:375-379), under output_type_32_bit (v3d_tex.c:580).
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_whole_stored);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .storage = true, .format = .rgba8ui, .whole = .unsigned }, code.sampled()[0]);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 1, .storage = true, .format = .rgba16i, .whole = .signed }, code.sampled()[1]);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 2, .storage = true, .format = .r32ui, .whole = .unsigned }, code.sampled()[2]);
+    // The bytes' two words: each low half up 16 and down by SHR, each
+    // high half down; the halves' by ASR, each then shifted down two.
+    // Two more SHLs make the texel's place of the group and the
+    // invocation.
+    try testing.expectEqual(@as(usize, 6), countOf(code, "shl rf"));
+    try testing.expectEqual(@as(usize, 8), countOf(code, "asr"));
+    try testing.expectEqual(@as(usize, 4), countOf(code, "vpack"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "v8pack"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "xor"));
+    // One word of bytes, two of halves and one word.
+    try testing.expectEqual(@as(usize, 4), countOf(code, "tmud"));
+    // Two words back of each of the first two, all four of the word's,
+    // and none of a store; P1 the 32-bit output for the word's load and
+    // its store.
+    try expectStream(&.{
+        wordOf(0xFFFF),
+        wordOf(16),
+        .{ .work_group_base = 0 },
+        .{ .work_group_base = 1 },
+        wordOf(26),
+        .{ .image = .{ .unit = 0, .bits = 3 } },
+        wordOf(255),
+        wordOf(255),
+        .{ .image = .{ .unit = 0, .bits = 0 } },
+        .{ .image = .{ .unit = 1, .bits = 3 } },
+        .{ .image = .{ .unit = 1, .bits = 0 } },
+        .{ .image = .{ .unit = 2, .bits = 15 } },
+        wordOf(per_pixel_mask | output_type_32_bit),
+        wordOf(0xFFFF_0000),
+        .{ .image = .{ .unit = 2, .bits = 0 } },
+        wordOf(per_pixel_mask | output_type_32_bit),
+    }, code.stream());
+}
+
+test "a word of two halves of whole numbers, taken out by a shift up and down, of the sign or not, and put back by VPACK, is the word, worked out on the host (since 1.247)" {
+    // nir_format_unpack_uint and _sint of bits16 (nir_format_convert.c:
+    // 57-96), as `readStorage` takes a texel of 16 bits a channel out,
+    // and pack_2x32_to_2x16_v3d (nir_opcodes.py:1800-1805), as
+    // `writeStorage` puts an Rgba16i's back.
+    const words = [_]u32{ 0, 1, 0x7FFF, 0x8000, 0xFFFF, 0x1_0000, 0x7FFF_8000, 0x8000_7FFF, 0xFFFF_FFFF, 0x1234_ABCD, 0xDEAD_BEEF };
+    for ([2]Integer{ .ushr, .ishr }) |down| {
+        var work: Work = .{};
+        const varying = try put(&work, .{ .tag = .input, .kind = .f32x4 });
+        const word = try floatStep(&work, partOf(&work, varying, 0));
+        const sixteen = try integerSplat(&work, .f32x1, 16);
+        const low = try integerOf(&work, down, try integerOf(&work, .ishl, word, sixteen), sixteen);
+        const high = try integerOf(&work, down, word, sixteen);
+        const back = try integerOf(&work, .pack_2x16, low, high);
+        for (words) |each| {
+            const color = [4]f32{ @bitCast(each), 0, 0, 0 };
+            const halves = [2]u16{ @truncate(each), @truncate(each >> 16) };
+            for ([2]u16{ low, high }, halves) |taken, half| {
+                const expected: u32 = if (down == .ishr) @bitCast(@as(i32, @as(i16, @bitCast(half)))) else half;
+                try testing.expectEqual(expected, @as(u32, @bitCast(evaluatedOf(&work, taken, color, 0)[0])));
+            }
+            try testing.expectEqual(each, @as(u32, @bitCast(evaluatedOf(&work, back, color, 0)[0])));
+        }
+    }
+}
+
+test "through Mesa's back end, the other five storage formats of whole numbers of no capability but Shader: an Rgba8i read by ASR and written by VPACKs and V8PACK, an Rgba16ui written by SHL and OR, and an Rgba32ui, an Rgba32i and an R32i as their words (since 1.247)" {
+    // pack_xbit (v3d_nir_lower_image_load_store.c:241-274): pack_8bit of
+    // an Rgba8i as of an Rgba8ui, and pack_bits' bits_16 of an Rgba16ui,
+    // with no mask, the second of a pair up 16 and ORed over the first
+    // (:69-98); the three of 32 bits a channel as they are (:375-379).
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_whole_others);
+    const made = [5]struct { StorageFormat, Whole }{ .{ .rgba8i, .signed }, .{ .rgba16ui, .unsigned }, .{ .rgba32ui, .unsigned }, .{ .rgba32i, .signed }, .{ .r32i, .signed } };
+    for (made, 0..) |each, k| try testing.expectEqual(Sampler{ .set = 0, .binding = @intCast(k), .storage = true, .format = each[0], .whole = each[1] }, code.sampled()[k]);
+    try testing.expectEqual(@as(usize, 2), countOf(code, "vpack"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "v8pack"));
+    // A word of bytes, two of halves, four, four and one.
+    try testing.expectEqual(@as(usize, 12), countOf(code, "tmud"));
+    var wide: usize = 0;
+    for (code.stream()) |word| switch (word) {
+        .image => |image| if (image.bits == 15) {
+            wide += 1;
+        } else try testing.expect(image.bits == 3 or image.bits == 0),
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 3), wide);
+}
+
+test "a storage image of whole numbers whose Sampled Type is not of the format's sign, or of a format of floats, or read into integers of the other sign, is refused (since 1.247)" {
+    // Until 1.247 every image of whole numbers was refused, Error.Refused.
+    // glslc's Rgba8ui made of signed integers (%6), its Rgba16i of
+    // unsigned ones (%10), and the Rgba8ui made an Rgba8 (4).
+    var work: Work = .{};
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_whole_stored, .type_image, 0, 1, 6)));
+    work = .{};
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_whole_stored, .type_image, 1, 1, 10)));
+    work = .{};
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_whole_stored, .type_image, 0, 7, 4)));
+    // The bytes read into an ivec4 (%38), vtn's base type of the result
+    // (`resultOf`).
+    work = .{};
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_whole_stored, .image_read, 0, 0, 38)));
+    // As glslc made it.
+    work = .{};
+    _ = try computeThroughMesa(&work, &reference.glslc_whole_stored);
+}
+
 test "a storage cube, not of an array, is read and written as its faces' layers, the third word to TMUI, and its size is two integers, its width and height (since 1.246)" {
     // vtn's image_size keeps the image's Dim and Arrayed and is sized by
     // its result (spirv_to_nir.c:4034-4035, :4172-4177), and
@@ -15919,6 +16122,7 @@ fn evaluatedStep(work: *const Work, values: *const [most_steps]?[4]f32, at: u16,
                     // A storage image's texel packed (since 1.218).
                     .pack_unorm_8 => @bitCast(unormsOfHalves(u)),
                     .pack_4x8 => @bitCast(bytesOfPairs(u, v)),
+                    .pack_2x16 => @bitCast((u & 0xffff) | v << 16),
                     else => @bitCast(switch (op) {
                         .iadd => u +% v,
                         .isub => u -% v,
@@ -24602,6 +24806,11 @@ test "a storage image's texel packs as the V3D's VFTOUNORM8 and V8PACK do: 0 bel
     const word = try integerOf(&work, .pack_4x8, try integerSplat(&work, .f32x1, 0x00FF_0080), try integerSplat(&work, .f32x1, 0x0011_0022));
     try testing.expectEqual(Tag.constant, work.steps[word].tag);
     try testing.expectEqual(@as(u32, 0x1122_FF80), @as(u32, @bitCast(work.pool[work.steps[word].at])));
+    // pack_2x32_to_2x16_v3d (nir_opcodes.py:1800-1805), the low 16 bits
+    // of each, the first's low (since 1.247).
+    const pair = try integerOf(&work, .pack_2x16, try integerSplat(&work, .f32x1, 0x1234_5678), try integerSplat(&work, .f32x1, @bitCast(@as(u32, 0xABCD_EF01))));
+    try testing.expectEqual(Tag.constant, work.steps[pair].tag);
+    try testing.expectEqual(@as(u32, 0xEF01_5678), @as(u32, @bitCast(work.pool[work.steps[pair].at])));
 }
 
 test "a storage image in a vertex program is stored at its vertex index by both its programs, and one of four samples, of a format other than the profile's, or with an image operand, is refused" {
