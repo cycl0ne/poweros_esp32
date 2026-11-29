@@ -44,22 +44,43 @@
 //! then nothing goes out and nothing comes in - so a fault before that
 //! point is silent.
 //!
-//! RawPutChar sends "\n" as "\r\n" and drops NULs, so a terminal need not
-//! be in any particular mode and RawDoFmt's terminating NUL costs nothing.
-//! Where a line starts it puts the time since the boot and the writer in
-//! front - `[  12.345678 exec] ` - the writer being the running task's
-//! name, `int` in an interrupt, or `boot` before there are tasks. Every
-//! character, prefix included, is also kept in the system log (log/),
-//! from the first byte on, whether or not the port is set up yet.
-//! `kprintf` is RawDoFmt to RawPutChar, for kernel code, which may run
-//! before SysBase exists.
+//! The port gets "\n" as "\r\n" and no NULs, so a terminal need not be in
+//! any particular mode and RawDoFmt's terminating NUL costs nothing.
+//! Where a line starts the time since the boot and the writer go in front
+//! - `[  12.345678 exec] ` - the writer being the running task's name,
+//! `int` in an interrupt, or `boot` before there are tasks. Every line,
+//! its front included, is also kept in the system log (log/), from the
+//! first byte on, whether or not the port is set up yet. RawPutFmt
+//! formats as RawDoFmt does and writes what it makes; `kprintf` is the
+//! same for kernel code, which may run before SysBase exists; RawPutChar
+//! writes one character.
+//!
+//! **A line goes out whole.** A call holds what it formats until a line
+//! is complete (`Line`), or as much of one as its room holds, then keeps
+//! it in the log with its front in one hold of the ring, so that two
+//! writers' lines never mix there, whichever cores they run on. A task
+//! sends its lines to the port in its turn (`takePort`), which it waits
+//! for while another task's line goes out: the port shows the lines in
+//! the log's order. It takes the turn over from a holder that is not
+//! running - one that sent last from the core the waiting task runs on,
+//! or has sent nothing for MOST_STALL_US. What an interrupt writes, a
+//! task that holds a spinlock or is between Disable and Enable, and
+//! anything while an alert is shown or before exec runs, goes out at
+//! once, without a turn, since nothing there may wait - its core may be
+//! the one the holder needs - in the middle of a task's line, where one
+//! is going out. A line a call leaves open - one without its "\n" - stays
+//! its writer's: the writer's next call goes on with it, and another
+//! writer's line closes it first, the rest following on a line of its
+//! own.
 //!
 //! **A line has a level** (sdk/libs/exec/log.zig): one that starts with
 //! `LOG_MARK` and a digit is at that level, any other is information. A
 //! line below the level the log keeps goes nowhere - not to the port, not
 //! to the log - and one that is not information gets its level's letter
-//! after the prefix (`E: `, `W: `, `D: `). While an alert is shown every
-//! line goes out (`unfiltered`).
+//! after the front (`E: `, `W: `, `D: `). The mark is read where a call
+//! starts a line, so a line's level comes with the call that writes it:
+//! a mark that RawPutChar puts alone goes nowhere. While an alert is
+//! shown every line goes out (`unfiltered`).
 //!
 //! **The USB console** gets a copy of what goes out (`mirror`) while the
 //! log is wanted there and no driver has the port yet; usbserial.device
@@ -83,6 +104,7 @@ const builtin = @import("builtin");
 const sdk = @import("sdk");
 const exec = @import("../exec.zig");
 const _log = @import("../log/_log.zig");
+const _interrupt = @import("../interrupt/_interrupt.zig");
 const exec_base = @import("../exec_base.zig");
 
 const PutChProc = sdk.exec.PutChProc;
@@ -102,19 +124,6 @@ pub var raw_io_hardware: RawIOHardware = if (builtin.is_test) no_raw_io else chi
 /// Set by RawIOInit: before it, the raw port is silent.
 pub var raw_ready = false;
 
-/// exec, for the core's own line (`OutLine`): set by RawIOInit, which is
-/// the first thing exec's init does. Two cores writing at once mix their
-/// characters on the port, but each line is read right.
-pub var owner: ?*exec_base.ExecBase = null;
-
-/// The line before exec has its cores' state: one core, one line.
-var boot_line: exec_base.OutLine = .{};
-
-/// Where this core's line stands.
-fn lineOf() *exec_base.OutLine {
-    const base = owner orelse return &boot_line;
-    return &base.cpu().out_line;
-}
 /// Every line goes out, whatever its level: set while an alert is shown,
 /// which must reach the port.
 pub var unfiltered = false;
@@ -144,55 +153,6 @@ fn noInit() void {}
 fn noPut(_: u8) void {}
 fn noGet() ?u8 {
     return null;
-}
-
-/// One character out on the raw port, "\n" as "\r\n", and into the
-/// system log; a line's first character gets the time and the writer in
-/// front. A NUL goes nowhere, and before RawIOInit only into the log.
-///
-/// INPUTS:
-/// - `character` - the byte to send.
-pub fn putChar(character: u8) void {
-    if (character == 0) return;
-    const line = lineOf();
-    if (line.marked) {
-        line.marked = false;
-        if (character >= '1' and character <= '4') return startLine(line, character - '0');
-        // No level after the mark: the mark goes, the line is information.
-        startLine(line, sdk.exec.LOG_INFO);
-    } else if (line.start and character == sdk.exec.log.LOG_MARK) {
-        line.marked = true;
-        return;
-    } else if (line.start and character != '\n') {
-        startLine(line, sdk.exec.LOG_INFO);
-    }
-    if (line.dropping) {
-        if (character == '\n') {
-            line.dropping = false;
-            line.start = true;
-        }
-        return;
-    }
-    emit(character);
-    if (character == '\n') line.start = true;
-}
-
-/// A line at `level` begins: dropped when the log keeps less, else its
-/// prefix, and its level's letter when it is not information.
-fn startLine(line: *exec_base.OutLine, level: u32) void {
-    line.start = false;
-    line.dropping = !unfiltered and level > _log.level;
-    if (line.dropping) return;
-    linePrefix();
-    const letter: u8 = switch (level) {
-        sdk.exec.LOG_ERROR => 'E',
-        sdk.exec.LOG_WARNING => 'W',
-        sdk.exec.LOG_DEBUG => 'D',
-        else => return,
-    };
-    emit(letter);
-    emit(':');
-    emit(' ');
 }
 
 /// The USB console's copy set as the log's settings say: the port itself
@@ -225,39 +185,360 @@ pub fn setBoardMirror(second: ?*const RawIOHardware) void {
     setMirror();
 }
 
-/// A character to the log and the port, with nothing in front.
-fn emit(character: u8) void {
-    _log.keep(character);
-    if (mirror) |second| {
-        if (character == '\n') second.put('\r');
-        second.put(character);
+// --- lines ------------------------------------------------------------------
+
+/// The most of a line a call holds before it writes it: a longer one goes
+/// out in parts this long, one after the other in the writer's turn.
+const LINE_ROOM = 96;
+
+/// The most of what goes in front of a part of a line: the newline that
+/// closes another writer's line, the time, the writer and the letter.
+const HEAD_ROOM = 80;
+
+/// The writers that are no task: the boot, before exec runs, and an
+/// interrupt, by its core's number after this. No task is at so low an
+/// address.
+const BOOT_WRITER: usize = 1;
+const INTERRUPT_WRITER: usize = 2;
+const FIRST_TASK_WRITER: usize = 0x100;
+
+/// A line as one call writes it: held until it is complete, or its room
+/// full, and then written (`flush`).
+const Line = struct {
+    bytes: [LINE_ROOM]u8 = undefined,
+    length: usize = 0,
+    /// Who writes it (`writerId`).
+    writer: usize,
+    /// Nothing of the line taken yet: its first character may be its mark.
+    at_start: bool = true,
+    /// The mark taken, the level's digit next.
+    marked: bool = false,
+    /// Its level: information, unless its mark says otherwise.
+    level: u32 = sdk.exec.LOG_INFO,
+    /// Below the level the log keeps: none of it goes anywhere.
+    dropping: bool = false,
+    /// Nothing of it written yet.
+    first: bool = true,
+    /// The port's turn taken for it (`takePort`).
+    turn: bool = false,
+};
+
+/// What `format_string` makes of `data_stream`, written a whole line at a
+/// time: RawPutFmt, and the kernel's kprintf and klog.
+///
+/// INPUTS:
+/// - `format_string` - a RawDoFmt format.
+/// - `data_stream` - its values, packed, as RawDoFmt takes them.
+pub fn putFormat(format_string: [*:0]const u8, data_stream: ?*const anyopaque) void {
+    var line: Line = .{ .writer = writerId() };
+    _ = format(format_string, data_stream, &linePut, &line);
+    finish(&line);
+}
+
+/// One character written at once: RawPutChar. A NUL goes nowhere, and a
+/// mark alone neither.
+///
+/// INPUTS:
+/// - `character` - the byte to send.
+pub fn putChar(character: u8) void {
+    var line: Line = .{ .writer = writerId() };
+    take(&line, character);
+    finish(&line);
+}
+
+/// `format`'s output function for a line.
+fn linePut(character: u8, data: ?*anyopaque) callconv(.c) void {
+    take(@ptrCast(@alignCast(data.?)), character);
+}
+
+/// The line's next character: its mark read at its start, a line at a
+/// level the log does not keep left out, and the line written at its
+/// "\n", or when its room is full.
+fn take(line: *Line, character: u8) void {
+    if (character == 0) return;
+    if (line.marked) {
+        line.marked = false;
+        if (character >= '1' and character <= '4') {
+            line.level = character - '0';
+            begin(line);
+            return;
+        }
+        // No level after the mark: the mark goes, the line is information.
+        begin(line);
+    } else if (line.at_start) {
+        if (character == sdk.exec.log.LOG_MARK) {
+            line.marked = true;
+            return;
+        }
+        if (character != '\n') begin(line);
     }
-    if (!raw_ready) return;
-    if (character == '\n') raw_io_hardware.put('\r');
-    raw_io_hardware.put(character);
+    if (line.dropping) {
+        if (character == '\n') line.* = .{ .writer = line.writer };
+        return;
+    }
+    line.bytes[line.length] = character;
+    line.length += 1;
+    if (character == '\n') {
+        flush(line, true);
+    } else if (line.length == line.bytes.len) {
+        flush(line, false);
+    }
 }
 
-/// `format`'s output function for the prefix: `emit`, NUL dropped.
-fn emitPut(character: u8, _: ?*anyopaque) callconv(.c) void {
-    if (character != 0) emit(character);
+/// The line's first character taken: whether the log keeps its level.
+fn begin(line: *Line) void {
+    line.at_start = false;
+    line.dropping = !unfiltered and line.level > _log.level;
 }
 
-/// A line's time and writer: `[  12.345678 exec] `.
-fn linePrefix() void {
+/// The call's end: what the line holds written, open, and its turn given
+/// back.
+fn finish(line: *Line) void {
+    if (line.length != 0) flush(line, false);
+    if (line.turn) releasePort(line.writer);
+}
+
+/// What the line holds written - in its writer's turn on the port, taken
+/// again where another task took it over meanwhile -, and the line done
+/// where it `ends`.
+fn flush(line: *Line, ends: bool) void {
+    if (!line.turn or @atomicLoad(usize, &port_writer, .monotonic) != line.writer) line.turn = takePort(line.writer);
+    write(line.writer, line.bytes[0..line.length], line.first, line.level, ends, line.turn);
+    line.length = 0;
+    line.first = false;
+    if (!ends) return;
+    if (line.turn) releasePort(line.writer);
+    line.* = .{ .writer = line.writer };
+}
+
+/// Who has a line open in the log and on the port - its writer - or 0
+/// where the next character starts one; and the writer whose open line
+/// another's closed last, which its next part goes on with. Under the
+/// ring's lock.
+var open_by: usize = 0;
+var cut_by: usize = 0;
+
+/// What goes in front of a part of a line.
+const Head = struct {
+    bytes: [HEAD_ROOM]u8 = undefined,
+    length: usize = 0,
+
+    fn add(head: *Head, character: u8) void {
+        if (head.length == head.bytes.len) return;
+        head.bytes[head.length] = character;
+        head.length += 1;
+    }
+
+    /// The letter of a level that is not information, and its colon.
+    fn letter(head: *Head, level: u32) void {
+        const name: u8 = switch (level) {
+            sdk.exec.LOG_ERROR => 'E',
+            sdk.exec.LOG_WARNING => 'W',
+            sdk.exec.LOG_DEBUG => 'D',
+            else => return,
+        };
+        head.add(name);
+        head.add(':');
+        head.add(' ');
+    }
+};
+
+/// `format`'s output function for a line's front.
+fn headPut(character: u8, data: ?*anyopaque) callconv(.c) void {
+    if (character != 0) @as(*Head, @ptrCast(@alignCast(data.?))).add(character);
+}
+
+/// `piece`, a part of `writer`'s line - its first (`first`), at `level`,
+/// the last where it `ends` -, kept in the log in one hold of the ring
+/// with what goes in front of it, and sent, in the writer's turn where it
+/// has one (`turn`): another writer's line open there closed first, and
+/// the time, the writer and, on a line's first part, its level's letter
+/// in front where a line starts. A line another writer closed goes on, on
+/// a line of its own, with the time and the writer again; one whose rest
+/// is its "\n" alone is done with nothing more.
+fn write(writer: usize, piece: []const u8, first: bool, level: u32, ends: bool, turn: bool) void {
+    var head: Head = .{};
+    const newline_only = piece.len == 1 and piece[0] == '\n';
+    const state = _log.lock();
+    if (open_by != 0 and open_by != writer) {
+        head.add('\n');
+        cut_by = open_by;
+        open_by = 0;
+    }
+    const starts = first and cut_by != writer;
+    if (cut_by == writer) cut_by = 0;
+    if (open_by == 0 and newline_only and !starts) {
+        _log.unlock(state);
+        return;
+    }
+    // A blank line has nothing in front of it either.
+    if (open_by == 0 and !newline_only) {
+        linePrefix(&head);
+        if (starts) head.letter(level);
+    }
+    _log.keepHeld(head.bytes[0..head.length]);
+    _log.keepHeld(piece);
+    open_by = if (ends) 0 else writer;
+    _log.unlock(state);
+    send(head.bytes[0..head.length], turn);
+    send(piece, turn);
+}
+
+/// A line's time and writer, `[  12.345678 exec] `, into `head`. The ring
+/// is held, so the task is not moved to another core meanwhile.
+fn linePrefix(head: *Head) void {
     const us = _log.clock();
-    const writer: [*:0]const u8 = if (!exec.initialized)
+    const name: [*:0]const u8 = if (!exec.initialized)
         "boot"
     else if (exec.SysBase.cpu().int_depth != 0)
         "int"
     else
         exec.SysBase.cpu().this_task.node.name orelse "?";
-    const stream = sdk.exec.fmtStream(.{ us / 1_000_000, us % 1_000_000, writer });
-    comptime sdk.exec.checkFormat("[%4ld.%06ld %.24s] ", @TypeOf(.{ @as(u64, 0), @as(u64, 0), writer }));
-    _ = format("[%4ld.%06ld %.24s] ", &stream, &emitPut, null);
+    const stream = sdk.exec.fmtStream(.{ us / 1_000_000, us % 1_000_000, name });
+    comptime sdk.exec.checkFormat("[%4ld.%06ld %.24s] ", @TypeOf(.{ @as(u64, 0), @as(u64, 0), name }));
+    _ = format("[%4ld.%06ld %.24s] ", &stream, &headPut, head);
+}
+
+/// Who writes: the running task, an interrupt on its core, or the boot.
+/// Read with the core's interrupts masked, so that a task moved to
+/// another core in between does not read the task that runs here now.
+fn writerId() usize {
+    if (!exec.initialized) return BOOT_WRITER;
+    const state = _interrupt.mask();
+    defer _interrupt.unmask(state);
+    const cpu = exec.SysBase.cpu();
+    if (cpu.int_depth != 0) return INTERRUPT_WRITER + exec_base.coreId();
+    return @intFromPtr(cpu.this_task);
+}
+
+/// Characters out to the mirror and the port, "\n" as "\r\n"; by the
+/// task that has the turn (`turn`), each with the core it is sent from.
+fn send(bytes: []const u8, turn: bool) void {
+    for (bytes) |character| {
+        if (mirror) |second| {
+            if (character == '\n') second.put('\r');
+            second.put(character);
+        }
+        if (raw_ready) {
+            if (character == '\n') raw_io_hardware.put('\r');
+            raw_io_hardware.put(character);
+        }
+        @atomicStore(u32, &port_sent, port_sent +% 1, .monotonic);
+        if (turn) @atomicStore(u32, &port_core, exec_base.coreId(), .monotonic);
+    }
+}
+
+// --- the port's turn ----------------------------------------------------------
+
+/// The task whose lines go out on the port, or 0: one task's at a time,
+/// so that a line goes out whole. Internal memory (.bss), where the
+/// compare-and-set is atomic.
+var port_writer: usize = 0;
+
+/// Counts the characters sent: a task waiting for the turn that sees it
+/// stand still takes the turn over.
+var port_sent: u32 = 0;
+
+/// The core the task that has the turn sent from last, or took it on: a
+/// task waiting on that core knows the holder is not running.
+var port_core: u32 = 0;
+
+/// How many looks of a waiting task go by between two that read its own
+/// core: each masks the core's interrupts for a moment, which an
+/// emulator makes dear.
+const CORE_LOOKS = 256;
+
+/// How long the port stands still before a waiting task takes the turn
+/// from its holder - one moved off its core and not run since, or ended
+/// -, in microseconds; and in looks, where the machine has no clock.
+const MOST_STALL_US = 20_000;
+const MOST_STALL_LOOKS = 50_000_000;
+
+/// The port's turn for `writer`, a task: waited for while another task's
+/// line goes out, and taken over from a holder that is not running - one
+/// that sent last from the core this task runs on, or has sent nothing
+/// for MOST_STALL_US. False, and nothing taken, where nothing may wait or
+/// nothing has to: in an interrupt, in a task that holds a spinlock or is
+/// between Disable and Enable, while an alert is shown, before exec runs,
+/// and for the task that has the turn already - a line written while its
+/// own goes out.
+fn takePort(writer: usize) bool {
+    if (writer < FIRST_TASK_WRITER or unfiltered) return false;
+    var holder = @atomicLoad(usize, &port_writer, .monotonic);
+    if (holder == writer or !mayWait()) return false;
+    var sent = @atomicLoad(u32, &port_sent, .monotonic);
+    var since = _log.clock();
+    var looks: u32 = 0;
+    var rounds: u32 = 0;
+    while (true) : (rounds +%= 1) {
+        if (holder == 0) {
+            holder = @cmpxchgWeak(usize, &port_writer, 0, writer, .acquire, .monotonic) orelse return turnTaken();
+            continue;
+        }
+        const now = @atomicLoad(u32, &port_sent, .monotonic);
+        if (now != sent) {
+            sent = now;
+            since = _log.clock();
+            looks = 0;
+        } else {
+            looks += 1;
+        }
+        const stalled = looks != 0 and (_log.clock() -% since > MOST_STALL_US or looks > MOST_STALL_LOOKS);
+        if (stalled or (rounds % CORE_LOOKS == 0 and holderHere())) {
+            holder = @cmpxchgStrong(usize, &port_writer, holder, writer, .acquire, .monotonic) orelse return turnTaken();
+            continue;
+        }
+        holder = @atomicLoad(usize, &port_writer, .monotonic);
+    }
+}
+
+/// The turn just taken, on the core the task runs on now.
+fn turnTaken() bool {
+    @atomicStore(u32, &port_core, exec_base.coreId(), .monotonic);
+    return true;
+}
+
+/// Whether the running task may wait for the turn: one its core may
+/// switch away from, holding no spinlock and not between Disable and
+/// Enable. One that may not would spin while the task that has the turn
+/// could be the one its core is kept from running.
+fn mayWait() bool {
+    const state = _interrupt.mask();
+    defer _interrupt.unmask(state);
+    const cpu = exec.SysBase.cpu();
+    return cpu.hold_count == 0 and cpu.id_nest_cnt < 0;
+}
+
+/// Whether the task that has the turn sent last from the core the caller
+/// runs on - so that it is not running, since the caller is. Read with
+/// the core's interrupts masked, so that the caller is not moved between
+/// the two reads.
+fn holderHere() bool {
+    const state = _interrupt.mask();
+    defer _interrupt.unmask(state);
+    return @atomicLoad(u32, &port_core, .monotonic) == exec_base.coreId();
+}
+
+/// `writer`'s turn given back - unless another task took it over.
+fn releasePort(writer: usize) void {
+    _ = @cmpxchgStrong(usize, &port_writer, writer, 0, .release, .monotonic);
+}
+
+/// For the host tests: the turn given to a holder that sends nothing,
+/// which sent last from `core`, and who has it.
+pub fn setStalledHolder(holder: usize, core: u32) void {
+    if (!builtin.is_test) @compileError("for the host tests");
+    port_writer = holder;
+    port_core = core;
+}
+pub fn portHolder() usize {
+    if (!builtin.is_test) @compileError("for the host tests");
+    return port_writer;
 }
 
 /// kprintf for kernel code: `format_string` with `args` (checked at compile
-/// time, as sdk.exec.kprintf's) through the formatter to the raw port.
+/// time, as sdk.exec.kprintf's) through the formatter, each line written
+/// whole.
 ///
 /// INPUTS:
 /// - `format_string` - a RawDoFmt format.
@@ -268,7 +549,7 @@ pub fn kprintf(comptime format_string: [:0]const u8, args: anytype) void {
     // Direct, not through the table: kprintf is the kernel's own output
     // and runs before SysBase exists and after the machine has broken,
     // where there is no table to call through (codex rule 1).
-    _ = format(format_string, &stream, &rawPut, null);
+    putFormat(format_string, &stream);
 }
 
 /// kprintf at a level of the system log (sdk.exec.LOG_*): the line is
@@ -280,11 +561,6 @@ pub fn kprintf(comptime format_string: [:0]const u8, args: anytype) void {
 /// - `args` - a tuple of the values.
 pub fn klog(comptime level: u32, comptime format_string: [:0]const u8, args: anytype) void {
     kprintf(sdk.exec.log.levelMark(level) ++ format_string, args);
-}
-
-/// `kprintf`'s output function: the character to the raw port.
-fn rawPut(character: u8, _: ?*anyopaque) callconv(.c) void {
-    putChar(character); // direct, for the same reason as kprintf
 }
 
 /// The characters of a NUL-terminated string, without it.

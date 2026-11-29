@@ -780,10 +780,13 @@ has the line.
 ## The system log
 
 Everything written to the serial console - `sdk.exec.kprintf`, which is
-`RawDoFmt` to `RawPutChar`, and the kernel's own lines - is kept by exec
+`RawPutFmt` with the values, and the kernel's own lines - is kept by exec
 in a ring from the first byte of the boot: 16 KiB, unless the board says
 otherwise (`SYSTAG_LogSize`). Each line gets the time since the boot and
-its writer in front, the running task's name, or `int` in an interrupt:
+its writer in front, the running task's name, or `int` in an interrupt,
+and goes into the ring whole, so that lines written on several cores at
+once never mix there; a task's lines go out on the port in turn, in the
+ring's order:
 
 ```
 [   1.595693 Background CLI [2]] openeth.device: the Ethernet MAC does not answer

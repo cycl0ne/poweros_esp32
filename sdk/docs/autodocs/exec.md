@@ -109,6 +109,7 @@ Generated from the source by `./zig build autodoc`.
 - [RawIOInit](#rawioinit) - Sets exec's own console up, before anything can be printed.
 - [RawMayGetChar](#rawmaygetchar) - Takes a character from exec's own console if one is waiting.
 - [RawPutChar](#rawputchar) - Sends one character to exec's own console.
+- [RawPutFmt](#rawputfmt) - Formats text as RawDoFmt does and writes it to exec's own console and the system log, each line whole.
 - [ReadCoreTimes](#readcoretimes) - Reads how a core has spent its time since it started.
 - [ReadLog](#readlog) - Reads the system log from a byte's running number on.
 - [ReleaseLock](#releaselock) - Gives a spinlock back.
@@ -7045,6 +7046,13 @@ Nothing.
 A newline goes out as carriage return and newline, so a terminal need
 not be in any particular mode to be readable.
 
+The character is written at once, and kept in the system log: where
+it starts a line, with the time and the writer in front, and where the
+caller's line is open, as the next character of it - another writer's
+line closes it first. A line it starts is information: a line's level
+comes with a RawPutFmt call that writes the line, and a `LOG_MARK` put
+alone goes nowhere.
+
 It is **polled**: the call returns when the character has been handed to
 the hardware, which at the port's speed is slow enough to matter in a
 tight loop. Nothing before `RawIOInit` goes anywhere.
@@ -7074,12 +7082,93 @@ None known.
 
 **SEE ALSO**
 
-`RawDoFmt`, `RawMayGetChar`, `RawIOInit`
+`RawPutFmt`, `RawDoFmt`, `RawMayGetChar`, `RawIOInit`
 
 **EXAMPLES**
 
 ```zig
 sys.RawPutChar('!');
+```
+
+## RawPutFmt
+
+Formats text as RawDoFmt does and writes it to exec's own console and the system log, each line whole.
+
+**SYNOPSIS**
+
+```zig
+fn RawPutFmt(_: *ExecBase, format_string: [*:0]const u8, data_stream: ?*const anyopaque) void
+```
+
+**SINCE**
+
+1.48. LVO -624.
+
+**INPUTS**
+
+- `format_string` - a RawDoFmt format.
+- `data_stream` - the values, packed as RawDoFmt reads them
+  (`sdk.exec.fmtStream`); null gives 0 and null for each.
+
+**RESULT**
+
+Nothing.
+
+**BEHAVIOR**
+
+The text is held until a line of it is complete, then kept in the log
+in one piece, the time since the boot and the writer in front of it -
+`[  12.345678 exec] ` -, so two writers' lines never mix there,
+whichever cores they run on. A task sends its lines to the port in its
+turn, which it waits for while another task's line goes out, so the
+port shows them in the log's order; an interrupt's go out at once.
+A line longer than the call holds at once goes out in parts, in the
+same turn. A newline goes out as carriage return and newline.
+
+A line that starts with `LOG_MARK` and a level's digit is at that
+level (`klog`): one below the level the log keeps goes nowhere, and
+one that is not information has its level's letter after the front
+(`W: `). What the call leaves open - text after its last newline -
+goes out at once, and the writer's next call goes on with that line;
+another writer's line closes it first.
+
+**CONTEXT**
+
+- Waits: no, but it spins on the transmitter, and a task spins for its
+  turn while another task's line goes out - taking the turn over from
+  one that is not running: one that sent last from the caller's core,
+  or has sent nothing for 20 ms. A task that holds a spinlock or is
+  between Disable and Enable waits for no turn.
+- Interrupts: safe; an interrupt's line does not wait for a turn, and
+  may go out in the middle of a task's on the port, though never in
+  the log - as does the line of a task that waits for none.
+- Locks: none needed. It may be called holding any lock.
+- Process: a Task will do. It works with no task at all.
+
+**OWNERSHIP**
+
+Nothing is allocated. `format_string` and `data_stream` are the
+caller's, read during the call.
+
+**NOTES**
+
+This is the kernel's output, not a program's: it always goes to the
+raw port and the log, whatever else the machine is doing.
+`sdk.exec.kprintf` and `klog` call it with their values.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`RawDoFmt`, `RawPutChar`, `ReadLog`, `LogControl`
+
+**EXAMPLES**
+
+```zig
+const stream = sdk.exec.fmtStream(.{ @as(u32, 3), "sd0" });
+sys.RawPutFmt("%u blocks on %s\n", &stream);
 ```
 
 ## ReadCoreTimes

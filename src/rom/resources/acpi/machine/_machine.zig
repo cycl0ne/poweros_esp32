@@ -417,13 +417,7 @@ fn romFree(ab: *AcpiBase, memory: [*]u8, bytes: usize) void {
 }
 
 fn romLog(ab: *AcpiBase, format: [*:0]const u8, stream: ?*const anyopaque) void {
-    _ = ab.sys_base.RawDoFmt(format, stream, &rawPut, ab.sys_base);
-}
-
-fn rawPut(char: u8, put_ch_data: ?*anyopaque) callconv(.c) void {
-    if (char == 0) return; // the final NUL
-    const sys: *ExecBase = @ptrCast(put_ch_data.?);
-    sys.RawPutChar(char);
+    ab.sys_base.RawPutFmt(format, stream);
 }
 
 /// A `T`, its fields undefined; null without memory.

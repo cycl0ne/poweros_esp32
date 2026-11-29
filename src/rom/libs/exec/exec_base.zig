@@ -85,17 +85,6 @@ pub inline fn coreId() u32 {
     }
 }
 
-/// Where a core's line on the raw port stands, as both exec's output and
-/// the log write it: the next character starts a line, and gets the time
-/// and the writer in front of it; a `LOG_MARK` started the line, so the
-/// next character is its level; the line being written is below the level
-/// kept, and goes nowhere.
-pub const OutLine = extern struct {
-    start: bool = true,
-    marked: bool = false,
-    dropping: bool = false,
-};
-
 /// What each core has of its own: the task it runs, its Disable state and
 /// its share of the system's two locks, its scheduling flags and time
 /// slice, how deep it is in exceptions, its counts, and the spinlocks it
@@ -177,8 +166,6 @@ pub const CpuState = extern struct {
     engine_wait_max: u32 = 0,
     engine_held_max: u32 = 0,
     engine_taken_at: u32 = 0,
-    /// Where the core's line on the raw port stands (`rawio/_rawio.zig`).
-    out_line: OutLine = .{},
     /// The spinlocks the core holds, the latest last (AcquireLock): what
     /// the lock rules are checked against. They are the core's, not a
     /// task's - a holder is not switched away while it holds them.

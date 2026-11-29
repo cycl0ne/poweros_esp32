@@ -11,8 +11,9 @@
 //!
 //! The level travels with the line: a line that starts with `LOG_MARK`
 //! and a level's digit ('1' to '4') is at that level, which is how `klog`
-//! marks its lines. So it works through RawDoFmt and RawPutChar, from any
-//! context, with nothing else to call.
+//! marks its lines. So it works through RawPutFmt, from any context, with
+//! nothing else to call; the mark is read where a call starts a line, so
+//! it comes in the same call as the line.
 
 /// A line's level, from the most to the least urgent.
 pub const LOG_ERROR: u32 = 1;

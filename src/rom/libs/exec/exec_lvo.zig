@@ -77,6 +77,7 @@ const contract_files = [_][]const u8{
     @embedFile("task/gettaskspot.zig"),
     @embedFile("task/killtask.zig"),
     @embedFile("task/findtaskbyid.zig"),
+    @embedFile("rawio/rawputfmt.zig"),
     @embedFile("task/lockcoretasks.zig"),
     @embedFile("task/unlockcoretasks.zig"),
     @embedFile("list/lockexeclist.zig"),
@@ -381,6 +382,7 @@ pub const exec_vectors = [_]*const anyopaque{
     vec(lvoGetTaskSpot),
     vec(lvoKillTask),
     vec(lvoFindTaskById),
+    vec(lvoRawPutFmt),
 };
 
 // --- libraries --------------------------------------------------------------
@@ -750,6 +752,10 @@ fn lvoRawDoFmt(base: *ExecBase, format_string: [*:0]const u8, data_stream: ?*con
 
 fn lvoRawPutChar(base: *ExecBase, ch: u8) callconv(.c) void {
     exec.RawPutChar(base, ch);
+}
+
+fn lvoRawPutFmt(base: *ExecBase, format_string: [*:0]const u8, data_stream: ?*const anyopaque) callconv(.c) void {
+    exec.RawPutFmt(base, format_string, data_stream);
 }
 
 fn lvoRawMayGetChar(base: *ExecBase) callconv(.c) i32 {

@@ -27,6 +27,13 @@ const ExecBase = @import("../exec.zig").ExecBase;
 /// A newline goes out as carriage return and newline, so a terminal need
 /// not be in any particular mode to be readable.
 ///
+/// The character is written at once, and kept in the system log: where
+/// it starts a line, with the time and the writer in front, and where the
+/// caller's line is open, as the next character of it - another writer's
+/// line closes it first. A line it starts is information: a line's level
+/// comes with a RawPutFmt call that writes the line, and a `LOG_MARK` put
+/// alone goes nowhere.
+///
 /// It is **polled**: the call returns when the character has been handed to
 /// the hardware, which at the port's speed is slow enough to matter in a
 /// tight loop. Nothing before `RawIOInit` goes anywhere.
@@ -51,7 +58,7 @@ const ExecBase = @import("../exec.zig").ExecBase;
 /// None known.
 ///
 /// SEE ALSO:
-/// `RawDoFmt`, `RawMayGetChar`, `RawIOInit`
+/// `RawPutFmt`, `RawDoFmt`, `RawMayGetChar`, `RawIOInit`
 ///
 /// EXAMPLES:
 /// ```zig

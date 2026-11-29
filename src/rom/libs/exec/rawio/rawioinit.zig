@@ -53,8 +53,7 @@ const ExecBase = @import("../exec.zig").ExecBase;
 /// ```zig
 /// sys.RawIOInit();
 /// ```
-pub fn RawIOInit(base: *ExecBase) void {
-    _rawio.owner = base;
+pub fn RawIOInit(_: *ExecBase) void {
     _rawio.raw_io_hardware.init();
     _rawio.raw_ready = true;
 }
