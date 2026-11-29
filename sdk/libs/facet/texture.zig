@@ -880,7 +880,16 @@ pub const Texture = struct {
     /// of a depth attachment that holds both is read, one byte of every
     /// four. (Since 1.58.)
     pub fn linearBy(format: Format, across: u32, down: u32, pitch: u32, stride: u32, memory: [*]u8) Texture {
-        var made = Texture{
+        var made: Texture = undefined;
+        made.linearByIn(format, across, down, pitch, stride, memory);
+        return made;
+    }
+
+    /// The same made in `made`, where the caller keeps it, rather than
+    /// returned: a `Texture` is some 700 bytes, and each copy of one is
+    /// as many on the stack (since 1.259).
+    pub fn linearByIn(made: *Texture, format: Format, across: u32, down: u32, pitch: u32, stride: u32, memory: [*]u8) void {
+        made.* = .{
             .format = format,
             .width_log2 = 0,
             .height_log2 = 0,
@@ -908,7 +917,6 @@ pub const Texture = struct {
             // which holds a coordinate inside the level itself.
             .tiles = false,
         };
-        return made;
     }
 
     /// Another level of a texture kept in rows, in rows of its own:
@@ -945,8 +953,16 @@ pub const Texture = struct {
     /// `load`). error.BadSize for a side of nothing or over `most_side`, or
     /// more levels than halving the longer side gives.
     pub fn init(format: Format, across: u32, down: u32, levels: u32, memory: [*]u8) Error!Texture {
+        var made: Texture = undefined;
+        try made.initIn(format, across, down, levels, memory);
+        return made;
+    }
+
+    /// The same made in `texture`, where the caller keeps it, rather than
+    /// returned, as `linearByIn` is (since 1.259). Undefined on an error.
+    pub fn initIn(texture: *Texture, format: Format, across: u32, down: u32, levels: u32, memory: [*]u8) Error!void {
         const sizes = try Sizes.of(across, down, levels);
-        var texture = Texture{
+        texture.* = .{
             .format = format,
             .width_log2 = sizes.width_log2,
             .height_log2 = sizes.height_log2,
@@ -959,7 +975,6 @@ pub const Texture = struct {
             texture.layout[lod] = .of(format, sizes, @intCast(lod), at);
             at += sizes.blocks(@intCast(lod)) * format.blockBytes();
         }
-        return texture;
     }
 
     /// A texture of `count` levels of `whole`, from `base` on, over

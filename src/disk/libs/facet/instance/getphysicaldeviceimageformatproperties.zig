@@ -167,31 +167,36 @@ pub fn GetPhysicalDeviceImageFormatProperties(base: *FacetBase, physical: *facet
         .tiling = tiling,
         .usage = usage,
     };
-    var largest = _image.shapeFor(device, &asked) orelse return .error_format_not_supported;
+    // One image the rules make each shape in, of which only its bytes are
+    // kept: an `Image` holds its texture, and four of them returned by
+    // value took 18 KiB of the caller's stack (since 1.259).
+    var shape: _image.Image = undefined;
+    if (!_image.shapeFor(&shape, device, &asked)) return .error_format_not_supported;
+    var largest = shape.bytes;
     // Its levels and its layers, each asked of those same rules rather
     // than worked out here: as many levels as halving the longest side
     // gives, and the device's limit of layers, kept where CreateImage
     // takes them and dropped where it does not. A 3D image's layers are
     // its depth, which the extent holds already.
     asked.mip_levels = levelsOf(side);
-    if (_image.shapeFor(device, &asked)) |deeper| largest = deeper else asked.mip_levels = 1;
+    if (_image.shapeFor(&shape, device, &asked)) largest = shape.bytes else asked.mip_levels = 1;
     if (!volume) {
         const fewest = asked.array_layers;
         asked.array_layers = limits.max_image_array_layers;
-        if (_image.shapeFor(device, &asked)) |wider| largest = wider else asked.array_layers = fewest;
+        if (_image.shapeFor(&shape, device, &asked)) largest = shape.bytes else asked.array_layers = fewest;
     }
     // Four samples a pixel, asked of CreateImage's rules the same way:
     // the largest extent with the most layers at one level, which is all
     // a multisampled image may have (since 1.98). Where that is made,
     // every smaller one is.
     var counts = facet.SAMPLE_COUNT_1;
-    var bytes = largest.bytes;
+    var bytes = largest;
     var four = asked;
     four.mip_levels = 1;
     four.samples = 4;
-    if (_image.shapeFor(device, &four)) |multisampled| {
+    if (_image.shapeFor(&shape, device, &four)) {
         counts |= facet.SAMPLE_COUNT_4;
-        bytes = @max(bytes, multisampled.bytes);
+        bytes = @max(bytes, shape.bytes);
     }
     properties.* = .{
         .max_extent = asked.extent,

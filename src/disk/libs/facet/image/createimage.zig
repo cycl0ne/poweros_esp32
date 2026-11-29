@@ -291,13 +291,19 @@ pub fn CreateImage(base: *FacetBase, device: *facet.Device, info: *const facet.I
     // beside an attachment ("Additional Image Capabilities"). Since 1.135.
     const attachments = facet.IMAGE_USAGE_COLOR_ATTACHMENT | facet.IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT | facet.IMAGE_USAGE_INPUT_ATTACHMENT;
     if (info.usage & facet.IMAGE_USAGE_TRANSIENT_ATTACHMENT != 0 and info.usage & attachments == 0) return .error_validation_failed;
+    // Made where it is kept, in the object allocated for it, rather than
+    // returned and copied in: an `Image` holds its texture, and the copies
+    // took 15.6 KiB of the caller's stack, where a command has 32 (since
+    // 1.259, docs/facet-vulkan10.md item 57).
+    const made = _objects.create(base.sys_base, _image.Image) orelse return .error_out_of_host_memory;
     // Every image refused breaks one of VkImageCreateInfo's rules, the
     // format query's limits among them, but a 3D image's levels past its
     // sides, which Vulkan allows (item 93).
-    const shape = _image.shapeOf(owner, info) orelse
-        return if (_image.levelsPastSides(owner.physical, info)) .error_feature_not_present else .error_validation_failed;
-    const made = _objects.create(base.sys_base, _image.Image) orelse return .error_out_of_host_memory;
-    made.* = shape;
+    if (!_image.shapeOf(made, owner, info)) {
+        const past_sides = _image.levelsPastSides(made, owner.physical, info);
+        _objects.destroy(base.sys_base, made);
+        return if (past_sides) .error_feature_not_present else .error_validation_failed;
+    }
     image.* = _objects.handle(facet.Image, made);
     return .success;
 }
