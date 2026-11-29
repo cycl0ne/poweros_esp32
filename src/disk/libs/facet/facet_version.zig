@@ -8579,4 +8579,23 @@ pub const LIBRARY_VERSION = 1;
 /// atomic and stores, a fragment program's reads and a vertex program's.
 /// V3D-only: the cores' functions are held to their ranges whatever the
 /// device was made with.
-pub const LIBRARY_REVISION = 255;
+///
+/// 256: **A vector operation of a vector partly constant, scalarized and
+/// folded (docs/facet-vulkan10.md item 57).** A float or integer
+/// operation of a vector, one of whose floats has constant operands and
+/// another not, is an operation of each float (`compile.channelsOf`), as
+/// nir_lower_alu_to_scalar makes it (preprocess_nir,
+/// v3dv_pipeline.c:404; v3d_optimize_nir, nir_to_vir.c:2259): each float
+/// of constants the constant nir_opt_constant_folding makes of it
+/// (:2281), and the vector the vec of them. Where no float folds the
+/// operation stays whole, as before, which is not Mesa's, and the SFU's
+/// functions are not folded. OpVectorTimesScalar is vtn's
+/// fmul (vtn_alu.c:885-888) through `binary` now, and
+/// nir_normalize_cubemap_coords' operations are folded likewise.
+/// FacetBoth's `vec4(red, green, 128.0, 255.0) / 255.0` is two
+/// multiplications, its blue and alpha the constant word the Rgba8 store
+/// packs: "shipped stored" is 29 instructions where it was 30, and
+/// "shipped drawn stored" 28 where it was 29. A vector made partly
+/// constant by a rule in the loop of passes still stays whole
+/// (`Order.fold`). V3D-only.
+pub const LIBRARY_REVISION = 256;
