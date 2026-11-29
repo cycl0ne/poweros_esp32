@@ -228,7 +228,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.93 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.94 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K";
@@ -13075,6 +13075,24 @@ const Side = struct {
         side.fb.CmdDraw(side.commands.?, count, 1, first, 0);
     }
 
+    /// The quad drawn as vertices 0 to 5, its vertex buffer bound where
+    /// the quad starts, then bound as before: gl_VertexIndex, and
+    /// `first_vertex` on the cores, number it from 0, so that a shader
+    /// that stores at its vertex index stores into the six vec4s or
+    /// texels it is given (since 1.94). Drawn from `quad_at` until then,
+    /// its stores fell past them, robust buffer access dropped each, and
+    /// both devices painted the same zeros.
+    fn drawQuadFromZero(side: *Side) void {
+        const fb = side.fb;
+        const commands = side.commands.?;
+        const buffers = [2]*facet.Buffer{ side.vertices.?, side.places.? };
+        const moved = [2]u64{ quad_at * @sizeOf(Vertex), 0 };
+        fb.CmdBindVertexBuffers(commands, 0, 2, &buffers, &moved);
+        fb.CmdDraw(commands, 6, 1, 0, 0);
+        const back = [2]u64{ 0, 0 };
+        fb.CmdBindVertexBuffers(commands, 0, 2, &buffers, &back);
+    }
+
     fn texture(side: *Side, format: usize) void {
         side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.layout.?, 0, 1, @ptrCast(&side.sets[format]), 0, null);
     }
@@ -14707,7 +14725,7 @@ const Cases = struct {
         side.begin(.{});
         fb.CmdBindDescriptorSets(commands, .graphics, side.placed_layout.?, 0, 1, @ptrCast(&side.placed_set), 0, null);
         try side.use(.{ .vertex = "shipped placed vertex", .fragment = "shipped plain", .layout = side.placed_layout.? });
-        side.draw(quad_at, 6);
+        side.drawQuadFromZero();
         side.end();
         const placed = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
         fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_VERTEX_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&placed), 0, null, 0, null);
@@ -14739,7 +14757,7 @@ const Cases = struct {
         unseen.fragment = "shipped plain";
         unseen.layout = side.placed_layout.?;
         try side.use(unseen);
-        side.draw(quad_at, 6);
+        side.drawQuadFromZero();
         side.end();
         const placed = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
         fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_VERTEX_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&placed), 0, null, 0, null);
