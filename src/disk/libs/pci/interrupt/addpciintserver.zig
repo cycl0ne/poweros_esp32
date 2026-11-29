@@ -23,8 +23,9 @@ const _host = @import("../host/_host.zig");
 ///
 /// RESULT:
 /// True when the server is on the line; false for a function that has
-/// no INTx line (`interrupt_pin` 0), or signals messages instead
-/// (AllocPCIVectors), which switched it off.
+/// no INTx line (`interrupt_pin` 0) or none routed (`interrupt` 0),
+/// signals messages instead (AllocPCIVectors), which switched it off, or
+/// has two servers on its line already.
 ///
 /// BEHAVIOR:
 /// Where the host bridge's lines are sources of the interrupt controller
@@ -40,10 +41,17 @@ const _host = @import("../host/_host.zig");
 /// interrupt was its function's: the line may be shared with other
 /// functions, whose servers come after.
 ///
+/// Where the host bridge's description arrives after the walk and routes
+/// the function's line elsewhere (PART_PciRoutes) - a machine whose
+/// firmware's tables are read once the system runs -, the library moves
+/// the server to the new line, and `interrupt` says that one from then
+/// on.
+///
 /// CONTEXT:
 /// - Waits: no. The server itself must not wait.
 /// - Interrupts: safe. It takes Disable.
-/// - Locks: takes Disable, which guards the chains.
+/// - Locks: takes Disable, which guards the chains and the function's
+///   servers.
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:
@@ -71,7 +79,10 @@ const _host = @import("../host/_host.zig");
 /// ```
 pub fn AddPCIIntServer(_: *PCIBase, device: *pci.PCIDevice, server: *exec.Interrupt) bool {
     const entry = _host.entryOf(device);
-    if (entry.root_pin == 0 or device.interrupt == 0 or device.vectors != 0) return false;
-    _host.addServer(entry, server);
-    return true;
+    if (entry.root_pin == 0 or device.vectors != 0) return false;
+    const sys = entry.host.sys;
+    sys.Disable();
+    defer sys.Enable();
+    if (device.interrupt == 0) return false;
+    return _host.addLineServer(entry, server);
 }

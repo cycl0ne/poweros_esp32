@@ -195,6 +195,10 @@ fn addPart(ab: *AcpiBase, tags: [*]const sdk.utility.TagItem) bool {
     var chip: usize = 0;
     var label: [*:0]const u8 = "";
     var config: usize = 0;
+    var first_bus: usize = 0;
+    var grant: ?usize = null;
+    var routes: usize = 0;
+    var windows: [3][2]usize = @splat(@splat(0));
     var at: usize = 0;
     while (tags[at].tag != sdk.utility.TAG_DONE) : (at += 1) {
         const item = tags[at];
@@ -203,11 +207,26 @@ fn addPart(ab: *AcpiBase, tags: [*]const sdk.utility.TagItem) bool {
             st.PART_Chip => chip = item.data,
             st.PART_Label => label = @ptrFromInt(item.data),
             st.PART_PciConfig => config = item.data,
+            st.PART_PciFirstBus => first_bus = item.data,
+            st.PART_PciGrant => grant = item.data,
+            st.PART_PciRouteCount => routes = item.data,
+            st.PART_PciMem => windows[0][0] = item.data,
+            st.PART_PciMemSize => windows[0][1] = item.data,
+            st.PART_PciPref => windows[1][0] = item.data,
+            st.PART_PciPrefSize => windows[1][1] = item.data,
+            st.PART_PciIo => windows[2][0] = item.data,
+            st.PART_PciIoSize => windows[2][1] = item.data,
             else => {},
         }
     }
     print(tool, "part: kind {d}, chip {d}, \"{s}\"", .{ kind, chip, mem.span(label) }) catch return false;
-    if (config != 0) print(tool, ", configuration space at 0x{x}", .{config}) catch return false;
+    if (config != 0) print(tool, ", configuration space at 0x{x} from bus {d}", .{ config, first_bus }) catch return false;
+    if (grant) |granted| print(tool, ", granted 0x{x}", .{granted}) catch return false;
+    if (routes != 0) print(tool, ", {d} lines routed", .{routes}) catch return false;
+    const names = [3][]const u8{ "memory", "above 4 GiB", "ports" };
+    for (windows, names) |window, window_name| {
+        if (window[1] != 0) print(tool, ", {s} 0x{x} (0x{x})", .{ window_name, window[0], window[1] }) catch return false;
+    }
     put(tool, "\n") catch return false;
     return true;
 }

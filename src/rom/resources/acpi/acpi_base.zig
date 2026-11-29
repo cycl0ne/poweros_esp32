@@ -102,7 +102,7 @@ pub const AcpiBase = extern struct {
     /// The embedded controller (ec/_ec.zig).
     controller: Controller = .{},
     /// The host bridges handed over as parts, the latest first: each
-    /// one's tag list (start/bridges.zig).
+    /// one's tag list and routes (start/bridges.zig).
     bridges: ?*Bridge = null,
 };
 

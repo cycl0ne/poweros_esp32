@@ -104,7 +104,7 @@ var clock_part: [9]Tag = @splat(.done);
 /// and the kernel says so: moving anything would move the screen it is
 /// drawing on, and the windows things may be placed in are written in the
 /// tables' own language, which nothing here reads.
-var pci_part: [12]Tag = @splat(.done);
+var pci_part: [14]Tag = @splat(.done);
 /// The power management's part, where the firmware's tables say where its
 /// registers are: power.resource turns the machine off through it and
 /// hears its power button on it.
@@ -137,11 +137,14 @@ fn addPart(part: [*]const Tag) bool {
 }
 
 /// PCI's configuration space, written into the board's description as
-/// its host bridge - with where a function's messages go, what the first
-/// of them carries and which interrupt source it arrives on. On this
-/// machine a message goes to a core's own interrupt controller rather
-/// than to the bridge, so each has a source of its own and carries the
-/// number its source's interrupt comes in on (`apic.vectorOf`).
+/// its host bridge - with its first bus, where a function's messages go,
+/// what the first of them carries and which interrupt source it arrives
+/// on. On this machine a message goes to a core's own interrupt
+/// controller rather than to the bridge, so each has a source of its own
+/// and carries the number its source's interrupt comes in on
+/// (`apic.vectorOf`). Nothing of PCI Express is granted yet: what the
+/// firmware hands over is in its tables, and comes with the bridge's
+/// description once they are read (acpi.resource).
 fn takePci() void {
     if (tables.ecam_base == 0) return;
     pci_part = .{
@@ -150,7 +153,9 @@ fn takePci() void {
         .pointer(st.PART_ChipName, "pcie-ecam"),
         .value(st.PART_Bus, st.BUS_MEMORY),
         .value(st.PART_PciConfig, @intCast(tables.ecam_base)),
+        .value(st.PART_PciFirstBus, tables.ecam_first_bus),
         .value(st.PART_PciPlaced, 1),
+        .value(st.PART_PciGrant, 0),
         .value(st.PART_PciMsiAddress, apic.messageAddress(0)),
         .value(st.PART_PciMsiData, apic.vectorOf(hardware.intbits.INTB_MSI_FIRST)),
         .value(st.PART_PciMsiSource, hardware.intbits.INTB_MSI_FIRST),

@@ -24,14 +24,19 @@ const _host = @import("../host/_host.zig");
 /// Nothing.
 ///
 /// BEHAVIOR:
-/// The server is off its chain when this returns and is not run again.
-/// Where the bridge gathers the lines, a line with no server left is
-/// masked, and the bridge's interrupt let go once no line has one.
+/// The server is off its chain when this returns and is not run again:
+/// off the line the function's INTx is on now, which is another than the
+/// one it was put on where the host bridge's description routed the line
+/// elsewhere since (see AddPCIIntServer). Where the bridge gathers the
+/// lines, a line with no server left is masked, and the bridge's
+/// interrupt let go once no line has one. A server that is not on the
+/// function's line is left alone.
 ///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: safe. It takes Disable.
-/// - Locks: takes Disable.
+/// - Locks: takes Disable, which guards the chains and the function's
+///   servers.
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:
@@ -52,6 +57,9 @@ const _host = @import("../host/_host.zig");
 /// ```
 pub fn RemPCIIntServer(_: *PCIBase, device: *pci.PCIDevice, server: *exec.Interrupt) void {
     const entry = _host.entryOf(device);
-    if (entry.root_pin == 0 or device.interrupt == 0) return;
-    _host.remServer(entry, server);
+    if (entry.root_pin == 0) return;
+    const sys = entry.host.sys;
+    sys.Disable();
+    defer sys.Enable();
+    _host.remLineServer(entry, server);
 }

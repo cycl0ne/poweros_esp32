@@ -338,9 +338,10 @@ pub const PART_Century = PART_Dummy + 0x48;
 /// A PCI host bridge whose functions the firmware has already placed and
 /// whose windows are therefore nobody's to name: every BAR stays where
 /// the firmware put it. This is what a machine started by UEFI firmware
-/// is - its windows are in the tables' own language and not in anything
-/// read here, and its screen is already being read from the address the
-/// firmware gave it.
+/// is - its screen is already being read from the address the firmware
+/// gave it, and its windows, its lines and what it hands over are in its
+/// tables, which a description of the same bridge brings once they are
+/// read (PART_PciRoutes, PART_PciGrant).
 pub const PART_PciPlaced = PART_Dummy + 0x49;
 /// Where a PCI function's messages go on the bus, what the first of this
 /// bridge's vectors must carry to be told from the others, which
@@ -412,6 +413,54 @@ pub const PART_MonthAlarm = PART_Dummy + 0x5C;
 /// thousandths of a degree: taken off each of its readings. Absent where
 /// it reads what it measures.
 pub const PART_TempOffset = PART_Dummy + 0x5D;
+/// A PCI host bridge's first bus: the one its own functions are on,
+/// which its walk starts from. Its configuration space (PART_PciConfig)
+/// is where bus 0's is all the same, as ECAM numbers the buses. Absent,
+/// bus 0.
+pub const PART_PciFirstBus = PART_Dummy + 0x5E;
+/// What of PCI Express the system may set up itself behind a host bridge
+/// whose firmware keeps the rest (PCIGRANT_* or'd): where a bit is not
+/// set, the registers it names are the firmware's and stay as it left
+/// them. Absent, all of it - a board whose firmware keeps nothing. 0 is
+/// also where the firmware has not said yet: a description of the same
+/// bridge that arrives later (AddBoardPart) may grant more.
+pub const PART_PciGrant = PART_Dummy + 0x5F;
+/// Where the INTx lines of a host bridge's functions go, where that is
+/// written down rather than wired as the bridge's chip wires it:
+/// PART_PciRoutes points at PART_PciRouteCount `PciRoute`s. A function's
+/// line is the one the entry for its bus, its device and its line names;
+/// a function without one has its line where the bridge above it has
+/// it, moved on by the bridge's rotation - and so on up to the host
+/// bridge's bus. A line no entry names goes where it went before.
+pub const PART_PciRoutes = PART_Dummy + 0x60;
+pub const PART_PciRouteCount = PART_Dummy + 0x61;
+
+/// PART_PciGrant's bits. The capability structure: each PCI Express
+/// function's own registers there that no other bit names, the largest
+/// payload among them. The others: a slot's native hot plug, the power
+/// management events a function sends, the errors it reports (AER),
+/// the latencies it is told it may take (LTR), and the ports that stop
+/// a link that failed (DPC).
+pub const PCIGRANT_CAPABILITY: u32 = 1 << 0;
+pub const PCIGRANT_HOTPLUG: u32 = 1 << 1;
+pub const PCIGRANT_PME: u32 = 1 << 2;
+pub const PCIGRANT_AER: u32 = 1 << 3;
+pub const PCIGRANT_LTR: u32 = 1 << 4;
+pub const PCIGRANT_DPC: u32 = 1 << 5;
+pub const PCIGRANT_ALL: u32 = 0x3F;
+
+/// One entry of PART_PciRoutes: where one INTx line of a device on a bus
+/// goes, for each of its functions.
+pub const PciRoute = extern struct {
+    /// The bus, the device on it, and its line: 1 to 4, INTA to INTD.
+    bus: u8,
+    device: u8,
+    pin: u8,
+    /// The interrupt it goes to, as exec numbers its sources, and taken
+    /// as the machine takes that source: on a PC, from 16 up, as a line
+    /// a PCI function shares is - level-triggered, active low.
+    interrupt: u32,
+};
 
 /// What PART_SharedMemory points at.
 pub const SharedMemory = extern struct {

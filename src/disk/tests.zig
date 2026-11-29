@@ -87,6 +87,7 @@ test {
     _ = @import("libs/rdb/tests/rdb.zig");
     _ = @import("libs/rdb/tests/gpt.zig");
     _ = @import("libs/pci/tests/pci.zig");
+    _ = @import("libs/pci/tests/routes.zig");
     _ = @import("libs/facet/tests/spirv.zig");
     _ = @import("libs/facet/tests/ir.zig");
     _ = @import("libs/facet/tests/facet.zig");

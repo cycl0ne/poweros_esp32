@@ -26,13 +26,23 @@
 //!
 //! **A function** is an `Entry`: the `PCIDevice` programs read, the host
 //! it is behind, its INTx line at the host bridge, where its capabilities
-//! are, and the vectors it was given.
+//! are, the vectors it was given, and the servers on its INTx line -
+//! which the library moves with the line where the bridge's description
+//! routes it elsewhere after the walk (routes.zig).
+//!
+//! **What a part says** of its host bridge - its windows, what of PCI
+//! Express its firmware grants, where its lines go - is read as the
+//! bridge is made, and again from a description of the same bridge that
+//! arrives later (describe.zig): `windowsOf`, `take`.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const pci = sdk.pci;
 const st = sdk.expansion.systemtags;
+const utility = sdk.utility;
 const ExecBase = sdk.interface.exec.ExecBase;
+const UtilityBase = sdk.interface.utility.UtilityBase;
+const BoardPart = sdk.expansion.BoardPart;
 const scan = @import("../scan/scan.zig");
 const place = @import("../scan/place.zig");
 const _state = @import("_state.zig");
@@ -46,6 +56,8 @@ pub const Address = scan.Address;
 
 /// How many host bridges the library keeps.
 pub const max_hosts = 4;
+/// How many servers a function's INTx line takes.
+pub const max_line_servers = 2;
 /// The most vectors a host bridge tells apart.
 pub const max_vectors = 32;
 
@@ -67,6 +79,20 @@ pub const Host = struct {
     /// stays where it put it (PART_PciPlaced): then the windows above are
     /// nobody's to name and none is.
     placed: bool = false,
+    /// The bus its own functions are on, which the walk starts from
+    /// (PART_PciFirstBus).
+    first_bus: u8 = 0,
+    /// What of PCI Express the system may set up behind it
+    /// (PART_PciGrant): PCIGRANT_*.
+    grant: u32 = st.PCIGRANT_ALL,
+    /// Where its functions' lines go, where that is written down
+    /// (PART_PciRoutes): the part's entries, which stay for as long as
+    /// the machine runs.
+    routes: []const st.PciRoute = &.{},
+    /// The part it was made from, and its functions, in the order the
+    /// walk found them.
+    part: ?*const BoardPart = null,
+    entries: []Entry = &.{},
     /// PART_Irq.
     irq: u32 = 0,
     /// The line that holds what is plugged in in reset (a BoardPin).
@@ -112,6 +138,9 @@ pub const Entry = struct {
     /// MSI-X table while it has MSI-X.
     vector_base: u8 = 0,
     msix_table: usize = 0,
+    /// The servers on its INTx line (AddPCIIntServer), which go with the
+    /// line where it is routed elsewhere; changed under Disable.
+    servers: [max_line_servers]?*exec.Interrupt = @splat(null),
     /// What the walk set up in it, for a function with a PCI_HEADER_NORMAL
     /// header: ClaimPCIDevice puts it back should the function have been
     /// reset since (`_state.zig`).
@@ -314,6 +343,29 @@ pub fn interruptOf(host: *const Host, root_device: u8, root_pin: u8) u32 {
     };
 }
 
+/// `server` on a function's line, and kept with the function: false
+/// where its line has `max_line_servers` already. Under Disable.
+pub fn addLineServer(entry: *Entry, server: *exec.Interrupt) bool {
+    for (&entry.servers) |*slot| {
+        if (slot.* != null) continue;
+        slot.* = server;
+        addServer(entry, server);
+        return true;
+    }
+    return false;
+}
+
+/// `server` off a function's line, where it is one of the function's.
+/// Under Disable.
+pub fn remLineServer(entry: *Entry, server: *exec.Interrupt) void {
+    for (&entry.servers) |*slot| {
+        if (slot.* != server) continue;
+        slot.* = null;
+        remServer(entry, server);
+        return;
+    }
+}
+
 /// `server` on a function's line.
 pub fn addServer(entry: *Entry, server: *exec.Interrupt) void {
     const host = entry.host;
@@ -385,6 +437,46 @@ pub fn giveVectors(host: *Host, first: u8, count: u16) void {
     if (count == 0) return;
     const run: u32 = if (count >= 32) 0xFFFF_FFFF else (@as(u32, 1) << @intCast(count)) - 1;
     host.msi_used &= ~(run << @intCast(first));
+}
+
+/// The windows a part gives its host bridge: each where the processor
+/// reaches it, where it is on the bus - absent, the same, and for the
+/// ports port 0 - and its size.
+pub fn windowsOf(ub: *UtilityBase, tags: ?[*]const utility.TagItem) place.Windows {
+    const mem = ub.GetTagData(st.PART_PciMem, 0, tags);
+    const pref = ub.GetTagData(st.PART_PciPref, 0, tags);
+    return .{
+        .io = .ofIo(
+            ub.GetTagData(st.PART_PciIo, 0, tags),
+            ub.GetTagData(st.PART_PciIoBus, 0, tags),
+            ub.GetTagData(st.PART_PciIoSize, 0, tags),
+        ),
+        .mem = .of(mem, ub.GetTagData(st.PART_PciMemBus, mem, tags), ub.GetTagData(st.PART_PciMemSize, 0, tags)),
+        .pref = .of(pref, ub.GetTagData(st.PART_PciPrefBus, pref, tags), ub.GetTagData(st.PART_PciPrefSize, 0, tags)),
+    };
+}
+
+/// Whether `tags` describe `host`: a part of its chip, its configuration
+/// space and its first bus.
+pub fn describes(ub: *UtilityBase, host: *const Host, tags: ?[*]const utility.TagItem) bool {
+    const chip = chipOf(@truncate(ub.GetTagData(st.PART_Chip, st.CHIP_NONE, tags))) orelse return false;
+    return chip == host.chip and
+        ub.GetTagData(st.PART_PciConfig, 0, tags) == host.config and
+        ub.GetTagData(st.PART_PciFirstBus, 0, tags) == host.first_bus;
+}
+
+/// What a part says of `host` beyond where it is, taken into it: what
+/// its firmware grants (kept where the part does not say), its windows
+/// (where the host has none yet) and its routes (where it has them).
+/// Whether it gave routes.
+pub fn take(ub: *UtilityBase, host: *Host, tags: ?[*]const utility.TagItem) bool {
+    host.grant = @truncate(ub.GetTagData(st.PART_PciGrant, host.grant, tags));
+    if (host.windows.io.size == 0 and host.windows.mem.size == 0 and host.windows.pref.size == 0) host.windows = windowsOf(ub, tags);
+    const routes = ub.GetTagData(st.PART_PciRoutes, 0, tags);
+    const count = ub.GetTagData(st.PART_PciRouteCount, 0, tags);
+    if (routes == 0 or count == 0) return false;
+    host.routes = @as([*]const st.PciRoute, @ptrFromInt(routes))[0..count];
+    return true;
 }
 
 /// The configuration space, as the walk asks it (scan.zig).

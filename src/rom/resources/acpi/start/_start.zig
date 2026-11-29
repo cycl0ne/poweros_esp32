@@ -37,6 +37,8 @@
 //!   answers no integer, counts as working but not present;
 //! - `\_SB._OSC`: the capabilities of the platform the system has
 //!   (`PLATFORM_SUPPORT`) asked for, and what the firmware granted said;
+//!   and what USB4's would hand over of its tunnels said, nothing taken
+//!   (grant.zig);
 //! - the embedded controller: the first device with its id whose `_CRS`
 //!   names its two ports, in place of the ECDT's, and its space
 //!   connected - the `_REG` of each region of it run, and the
@@ -51,8 +53,10 @@
 //!   put on the event line and the events with a method that wake
 //!   nothing turned on, with the embedded controller's, which runs its
 //!   queries (events/_events.zig);
-//! - each host bridge there handed to the board's list as a PCI part
-//!   (bridges.zig);
+//! - each host bridge there handed to the board's list as a PCI part,
+//!   with what its `_OSC` grants (grant.zig), where its `_PRT`s and
+//!   those of the bridges below it route its lines (routing.zig), and
+//!   the windows of its `_CRS` (bridges.zig);
 //! - whoever asked to be told of the firmware's notifications told that
 //!   the start is done, by one about the root (ACPI_NOTIFY_STARTED): what
 //!   the namespace describes is there to be looked for from then on.
@@ -83,6 +87,7 @@ const events = @import("../events/_events.zig");
 const notice = @import("../interpreter/notice.zig");
 const _ec = @import("../ec/_ec.zig");
 const bridges = @import("bridges.zig");
+const grant = @import("grant.zig");
 
 /// Told of each name the start evaluates: before, with the arguments its
 /// method is given, and after, with what it answered or the error it
@@ -203,7 +208,10 @@ pub fn run(ab: *AcpiBase, watch: ?*const Watch) u32 {
         if (watch) |seen| seen.connect(ab, space, true);
     }
     startDevices(ab, watch, root, system_bus, &counts);
-    if (system_bus) |bus| askPlatform(ab, watch, bus, &counts);
+    if (system_bus) |bus| {
+        askPlatform(ab, watch, bus, &counts);
+        grant.askUsb4(ab, watch, bus, &counts);
+    }
     _ec.start(ab, watch, root, &counts);
     idle.handOver(ab, watch, root, &counts);
     events.start(ab, watch, root, &counts);
@@ -340,7 +348,7 @@ fn askPlatform(ab: *AcpiBase, watch: ?*const Watch, system_bus: *Node, counts: *
 }
 
 /// A buffer object of `bytes`; null without memory.
-fn bufferOf(ab: *AcpiBase, bytes: []const u8) ?*Object {
+pub fn bufferOf(ab: *AcpiBase, bytes: []const u8) ?*Object {
     const made = object.makeBytes(ab, @intCast(bytes.len)) orelse return null;
     @memcpy(made.bytes[0..bytes.len], bytes);
     return object.make(ab, .{ .buffer = made }) orelse {
@@ -350,12 +358,12 @@ fn bufferOf(ab: *AcpiBase, bytes: []const u8) ?*Object {
 }
 
 /// The 32-bit word `index` of `bytes`, the lowest byte first.
-fn wordOf(bytes: []const u8, index: usize) u32 {
+pub fn wordOf(bytes: []const u8, index: usize) u32 {
     const at = index * 4;
     return @as(u32, bytes[at]) | @as(u32, bytes[at + 1]) << 8 | @as(u32, bytes[at + 2]) << 16 | @as(u32, bytes[at + 3]) << 24;
 }
 
-fn putWord(bytes: []u8, index: usize, value: u32) void {
+pub fn putWord(bytes: []u8, index: usize, value: u32) void {
     const at = index * 4;
     bytes[at] = @truncate(value);
     bytes[at + 1] = @truncate(value >> 8);
@@ -419,12 +427,21 @@ pub fn integerIn(item: Item) ?u64 {
 }
 
 /// The bytes of the buffer `item` holds; null for anything else.
-fn bytesIn(item: Item) ?[]const u8 {
+pub fn bytesIn(item: Item) ?[]const u8 {
     return switch (item) {
         .object => |held| switch (held.value) {
             .buffer => |buffer| buffer.slice(),
             else => null,
         },
+        else => null,
+    };
+}
+
+/// The integer a package's element is; null for anything else.
+pub fn elementInteger(element: ?*Object) ?u64 {
+    const held = element orelse return null;
+    return switch (held.value) {
+        .integer => |value| value,
         else => null,
     };
 }

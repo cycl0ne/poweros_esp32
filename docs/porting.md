@@ -341,7 +341,15 @@ const part = eb.FindBoardPart(null, st.PARTKIND_CRYPTO, st.CHIP_JH7110_CRYPTO) o
   part can come later asks to be told when one of its kind comes or goes
   (`AddPartNotify`) and looks again. acpi.resource adds each host bridge
   the namespace describes as its start ends, a PCI part labelled with
-  its path, which `C:ShowConfig` lists.
+  its path, which `C:ShowConfig` lists: its configuration space and its
+  first bus (`PART_PciConfig`, `PART_PciFirstBus`), its windows in the
+  tags a board writes by hand (`PART_PciMem`, `PART_PciPref`,
+  `PART_PciIo`), what of PCI Express its firmware lets the system set
+  up (`PART_PciGrant`) and where its functions' lines go
+  (`PART_PciRoutes`). pci.library reads such a part as it reads a
+  board's; one that arrives after its walk describes the host bridge of
+  the same configuration space and first bus, whose functions' lines it
+  moves where the routes say, a driver's server with each.
 - **A part nobody lists does not exist.** Every driver of a part answers
   null and goes away quietly, so a new machine starts with none of them
   and gains one at a time. This is what makes a port showable at every

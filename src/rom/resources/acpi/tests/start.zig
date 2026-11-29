@@ -142,14 +142,16 @@ test "the start's order: _PIC, \\_INI, \\_SB._INI, the _REGs, each device's _STA
 
     // No fixed description: a machine with no other mode.
     try testing.expectEqual(acpi.ACPIERR_OK, _start.run(ab, &Watched.watch));
-    try testing.expectEqual(@as(u64, 0x1237456), try run.integerAt(ab, "\\SEQ_"));
+    // \_SB._OSC twice: for the platform's capabilities, then USB4's
+    // query, the last with three words.
+    try testing.expectEqual(@as(u64, 0x12374566), try run.integerAt(ab, "\\SEQ_"));
     try testing.expectEqual(@as(u64, 1), try run.integerAt(ab, "\\PICM"));
     try testing.expectEqual(@as(u64, 1), try run.integerAt(ab, "\\OSCR"));
-    try testing.expectEqual(@as(u64, 2), try run.integerAt(ab, "\\OSCC"));
+    try testing.expectEqual(@as(u64, 3), try run.integerAt(ab, "\\OSCC"));
     try testing.expect(watched.test_machine.said("started:"));
-    // _PIC, \_INI, \_SB._INI, four _STAs, DEV1's and KID2's _INI, _OSC;
-    // the _REG is the region's, not the start's.
-    try testing.expectEqual(@as(u32, 10), watched.before);
+    // _PIC, \_INI, \_SB._INI, four _STAs, DEV1's and KID2's _INI, the two
+    // _OSCs; the _REG is the region's, not the start's.
+    try testing.expectEqual(@as(u32, 11), watched.before);
     try testing.expectEqual(watched.before, watched.after);
     try testing.expectEqual(@as(u32, 1), watched.failed);
     try testing.expectEqual(@as(u32, 3), watched.connected);
@@ -227,7 +229,7 @@ test "a machine not in ACPI mode is asked, and one that would not change is left
     // Once it is, the start goes on.
     try test_machine.poke(SPACE_IO, CONTROL, 0x01);
     try testing.expectEqual(acpi.ACPIERR_OK, _start.run(ab, null));
-    try testing.expectEqual(@as(u64, 0x1237456), try run.integerAt(ab, "\\SEQ_"));
+    try testing.expectEqual(@as(u64, 0x12374566), try run.integerAt(ab, "\\SEQ_"));
     try testing.expectEqual(@as(i32, 0), test_machine.held);
 }
 

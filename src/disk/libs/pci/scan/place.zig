@@ -38,7 +38,9 @@
 //! **The payload.** A PCI Express function sends and takes transactions
 //! of up to its maximum payload, and one larger than what a link partner
 //! takes is a malformed packet: every PCI Express function behind the host
-//! bridge is set to the smallest that all of them take.
+//! bridge is set to the smallest that all of them take - where its
+//! firmware lets the system set the capability structure up
+//! (PART_PciGrant); where it does not, each stays as the firmware set it.
 
 const sdk = @import("sdk");
 const pci = sdk.pci;
@@ -125,15 +127,14 @@ const granularity = [3]u64{ 0x1000, 1 << 20, 1 << 20 };
 /// window is rewritten, and what the firmware decided is simply read back
 /// - `scan.zig` kept each BAR's address as it sized it - and switched on.
 ///
-/// It is the only way on such a machine. Where the windows a host bridge
-/// may place things in are written down in the firmware's tables, they
-/// are written in a language this does not read; and the screen the
-/// kernel is already drawing on is at an address the firmware chose, so
-/// moving anything would be moving that.
+/// It is the only way on such a machine: the screen the kernel is already
+/// drawing on is at an address the firmware chose, so moving anything
+/// would be moving that.
 ///
-/// The payload is still set: it is a property of the links and not of
-/// where anything was put.
-pub fn keep(space: anytype, nodes: []Node) void {
+/// The payload is still set where `with_payload` says the firmware lets
+/// it be: it is a property of the links and not of where anything was
+/// put.
+pub fn keep(space: anytype, nodes: []Node, with_payload: bool) void {
     for (nodes) |*node| {
         node.kind = @splat(null);
         node.bus = @splat(0);
@@ -149,7 +150,7 @@ pub fn keep(space: anytype, nodes: []Node) void {
         }
     }
     for (nodes) |*node| switchOn(space, node);
-    payload(space, nodes);
+    if (with_payload) payload(space, nodes);
 }
 
 /// What `keep` writes: the decoding a function's BARs want, and a bridge
@@ -175,8 +176,9 @@ fn switchOn(space: anytype, node: *const Node) void {
 }
 
 /// Everything the walk found placed, the functions and bridges told, and
-/// the payload set. `windows` are filled to where the placing left them.
-pub fn place(space: anytype, nodes: []Node, windows: *Windows) void {
+/// the payload set where `with_payload` says it may be. `windows` are
+/// filled to where the placing left them.
+pub fn place(space: anytype, nodes: []Node, windows: *Windows, with_payload: bool) void {
     const start = windows.*;
     if (!assign(nodes, windows, true)) {
         windows.* = start;
@@ -184,7 +186,7 @@ pub fn place(space: anytype, nodes: []Node, windows: *Windows) void {
     }
     for (nodes) |*node| addresses(node, windows);
     for (nodes) |*node| program(space, node);
-    payload(space, nodes);
+    if (with_payload) payload(space, nodes);
 }
 
 /// Every piece's kind, every bridge's windows sized, and the pieces given
