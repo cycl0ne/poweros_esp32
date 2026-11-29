@@ -8299,8 +8299,6 @@ pub const LIBRARY_VERSION = 1;
 /// its coordinate program stores (V3D-only); and a FacetBoth case of a
 /// vertex program's texture or storage image (V3D-only).
 ///
-/// RESULTS
-///
 /// 245: **A vertex stage's stores where the draw rasterises nothing
 /// (docs/facet-vulkan10.md item 57).** A draw whose rasterizer discards,
 /// whose every face is culled, or whose sample mask covers nothing runs
@@ -8327,5 +8325,16 @@ pub const LIBRARY_VERSION = 1;
 ///   lp_setup_line.c:743, lp_setup_point.c:626). Their
 ///   vertexPipelineStoresAndAtomics stays false. Facet-wide.
 ///
-/// RESULTS
-pub const LIBRARY_REVISION = 245;
+/// 246: **The size of a storage cube (docs/facet-vulkan10.md item 57).**
+/// A storage cube is its faces' layers in the walk, as a cube of an
+/// array and a 2D array are, and until now a size of two integers or of
+/// three was taken of any of them. The walk keeps a cube's own Dim and
+/// Arrayed (`compile.Sampler.storage_cube`), as vtn keeps them on the
+/// image_size and sizes it by the result (spirv_to_nir.c:4034-4035,
+/// :4172-4177). A cube's size is two integers, its width and height. A
+/// cube of an array's and a 2D array's is three, the third the array's
+/// size, which the draw answers as the view's cubes or its layers
+/// (ntq_emit_image_size, nir_to_vir.c:2653-2679; v3dv_uniforms.c:
+/// 402-407). A size of the other count is refused, as a 3D image's of
+/// two has been since 1.219. V3D-only.
+pub const LIBRARY_REVISION = 246;
