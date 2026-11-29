@@ -57,6 +57,10 @@ pub fn texelBytes(format: facet.Format) u32 {
         .r32g32b32a32_sfloat => 16,
         // One float a texel, since 1.57.
         .b10g11r11_ufloat_pack32, .e5b9g9r9_ufloat_pack32, .r32_sfloat => 4,
+        // One half-float and two, and two floats (since 1.252).
+        .r16_sfloat => 2,
+        .r16g16_sfloat => 4,
+        .r32g32_sfloat => 8,
         else => 0,
     };
 }
@@ -388,6 +392,10 @@ fn keptFloats(format: facet.Format) ?texture.Format {
         .e5b9g9r9_ufloat_pack32 => .rgb9e5,
         // One float a texel, since 1.57.
         .r32_sfloat => .r32f,
+        // One half-float and two, and two floats (since 1.252).
+        .r16_sfloat => .r16f,
+        .r16g16_sfloat => .rg16f,
+        .r32g32_sfloat => .rg32f,
         else => null,
     };
 }
@@ -415,7 +423,7 @@ pub fn texel(format: facet.Format, bytes: []const u8) Rgba {
     const kept = keptFloats(format) orelse return .{ 0, 0, 0, 0 };
     var made: Rgba = .{ 0, 0, 0, 0 };
     switch (kept) {
-        inline .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f => |one| {
+        inline .rgba16f, .rgba32f, .rg11b10f, .rgb9e5, .r32f, .r16f, .rg16f, .rg32f => |one| {
             const color = texture.floatTexel(one, bytes.ptr);
             made = .{
                 @intCast(color >> 16 & 0xFF),

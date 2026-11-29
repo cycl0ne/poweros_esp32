@@ -528,6 +528,11 @@ pub fn keptFormat(format: facet.Format, packed_texels: bool) ?texture.Format {
         // height field, a mask or an accumulation buffer a function
         // writes through.
         .r32_sfloat => .r32f,
+        // One half-float a texel and two, and two floats, read as
+        // (red, 0, 0, 1) and (red, green, 0, 1) (since 1.252).
+        .r16_sfloat => .r16f,
+        .r16g16_sfloat => .rg16f,
+        .r32g32_sfloat => .rg32f,
         // Channels of the texture's own, kept as they lie, on a device
         // that says so (`Capabilities.wide_channels`, since
         // 1.69): two bytes of red and green, and 16 bits a channel.
@@ -1942,6 +1947,9 @@ pub fn colorOfBytes(format: facet.Format, bytes: []const u8) u32 {
         .b10g11r11_ufloat_pack32 => texture.floatTexel(.rg11b10f, bytes.ptr),
         .e5b9g9r9_ufloat_pack32 => texture.floatTexel(.rgb9e5, bytes.ptr),
         .r32_sfloat => texture.floatTexel(.r32f, bytes.ptr),
+        .r16_sfloat => texture.floatTexel(.r16f, bytes.ptr),
+        .r16g16_sfloat => texture.floatTexel(.rg16f, bytes.ptr),
+        .r32g32_sfloat => texture.floatTexel(.rg32f, bytes.ptr),
         else => if (wholeNumbers(format))
             // The whole numbers held to the colour they stand for (since
             // 1.70): nothing, or the channel at the full.

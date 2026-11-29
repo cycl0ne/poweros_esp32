@@ -228,7 +228,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.101 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.102 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K";
@@ -2043,6 +2043,94 @@ fn wideNumbersFragment(fragments: *const shader.Fragments) callconv(.c) void {
     }
 }
 
+/// The formats of "shipped narrow stored"'s three images: the floats of one
+/// channel and two, which both devices keep as images since facet 1.252
+/// (since 1.102).
+const narrow_formats = [3]facet.Format{ .r16_sfloat, .r16g16_sfloat, .r32g32_sfloat };
+
+/// Texel (`x`, `y`) of "shipped narrow stored"'s image `which`, of
+/// `narrow_formats`, into `into`, little end first; the bytes it takes.
+/// Each a multiple of 1/64 below 8, below 0 and above 1, which a half
+/// holds exactly, and so does every sum the programs make of them, on
+/// either device (since 1.102).
+fn narrowTexel(which: usize, x: u32, y: u32, into: []u8) usize {
+    const across: f32 = @floatFromInt(x);
+    const down: f32 = @floatFromInt(y);
+    switch (which) {
+        0 => {
+            std.mem.writeInt(u16, into[0..2], facet.texture.halfOf(across / 16 - down / 32 + 0.25), .little);
+            return 2;
+        },
+        1 => {
+            std.mem.writeInt(u16, into[0..2], facet.texture.halfOf(across / 8 - 0.5), .little);
+            std.mem.writeInt(u16, into[2..4], facet.texture.halfOf(1.5 - down / 16), .little);
+            return 4;
+        },
+        else => {
+            std.mem.writeInt(u32, into[0..4], @bitCast(down / 4 - 1 + across / 64), .little);
+            std.mem.writeInt(u32, into[4..8], @bitCast(2 - across / 16), .little);
+            return 8;
+        },
+    }
+}
+
+/// What `shipped_narrow_stored` computes, for the cores: each texel of the
+/// group of 8x8 in the three storage images at set 0, bindings 0 to 2,
+/// all three read and then written back changed: the R16F's red twice
+/// itself less the RG16F's green, the RG16F's two its green and the
+/// RG32F's red with the R16F's, and the RG32F's two its green halved and
+/// the RG16F's red less 1.5 (`Texture.partsAt`, `setParts`; since 1.102).
+fn narrowStored(groups: *const shader.Groups) callconv(.c) void {
+    var images: [3]*facet.texture.Texture = undefined;
+    for (&images, 0..) |*image, k| image.* = groups.resources.written(0, @intCast(k), 0) orelse return;
+    for (0..stored_group) |j| for (0..stored_group) |i| {
+        const x = groups.group[0] * stored_group + @as(u32, @intCast(i));
+        const y = groups.group[1] * stored_group + @as(u32, @intCast(j));
+        const h = images[0].partsAt(0, 0, x, y);
+        const t = images[1].partsAt(0, 0, x, y);
+        const f = images[2].partsAt(0, 0, x, y);
+        images[0].setParts(0, 0, x, y, .{ h[0] * 2 - t[1], 0, 0, 0 });
+        images[1].setParts(0, 0, x, y, .{ t[1], f[0] + h[0], 0, 0 });
+        images[2].setParts(0, 0, x, y, .{ f[1] * 0.5, t[0] - 1.5, 0, 0 });
+    };
+}
+
+/// What `shipped_narrow_numbers` computes, for the cores: the three
+/// textures at set 0, bindings 0 to 2, at the texel the two floats of
+/// varying 0 times `whole_side` make integers towards zero, mixed into a
+/// colour: fractions of what is below 0 and above 1, which 8 bits a
+/// channel would have held to 0 to 1 (since 1.102).
+fn narrowNumbersFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    var textures: [3]*const facet.texture.Texture = undefined;
+    for (&textures, 0..) |*each, k| each.* = fragments.resources.sampled(0, @intCast(k), 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const row = rows.at(quad);
+        const w = @as(shader.Pixels, @splat(1)) / row[0];
+        const us: [4]f32 = row[1] * w;
+        const vs: [4]f32 = row[2] * w;
+        var made: [4]shader.Pixels = undefined;
+        inline for (0..4) |i| {
+            const x: u32 = @intCast(std.math.clamp(towardZero(us[i] * whole_side), 0, whole_side - 1));
+            const y: u32 = @intCast(std.math.clamp(towardZero(vs[i] * whole_side), 0, whole_side - 1));
+            const h = textures[0].partsAt(0, 0, x, y)[0];
+            const t = textures[1].partsAt(0, 0, x, y);
+            const f = textures[2].partsAt(0, 0, x, y);
+            const reds = h * 0.75;
+            const greens = t[1] * 0.5 + t[0];
+            const blues = f[0] * 0.25 + 0.5;
+            made[0][i] = reds - @floor(reds);
+            made[1][i] = greens - @floor(greens);
+            made[2][i] = blues - @floor(blues);
+            made[3][i] = std.math.clamp(f[1] * 0.125 + 0.5, 0, 1);
+        }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
 /// What `shipped_extended_stored` computes, for the cores: each texel of
 /// the group of 8x8 in the five storage images at set 0, bindings 0 to
 /// 4, read and written back changed: the R8_UNORM's red taken from 1,
@@ -3597,6 +3685,10 @@ const shipped_entries = [_]shader.Entry{
     // back by a compute program, and drawn (since 1.100).
     shader.computeGroup("shipped wide stored", &wideStored, .{ stored_group, stored_group, 1 }, 0),
     shader.fragment("shipped wide numbers", &wideNumbersFragment, 2),
+    // Three storage images of the floats of one channel and two read and
+    // written back by a compute program, and drawn (since 1.102).
+    shader.computeGroup("shipped narrow stored", &narrowStored, .{ stored_group, stored_group, 1 }, 0),
+    shader.fragment("shipped narrow numbers", &narrowNumbersFragment, 2),
 };
 const shipped_words = [_]shader.Spirv{
     .{},                                            .{},                                        .{},                                           .{},
@@ -3633,7 +3725,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_whole_shown),          shader.Spirv.of(&shipped_placed_vertex),    shader.Spirv.of(&shipped_plain),               shader.Spirv.of(&shipped_placed_shown),
     shader.Spirv.of(&shipped_vertex_texture),       shader.Spirv.of(&shipped_vertex_image),     shader.Spirv.of(&shipped_whole_stored),        shader.Spirv.of(&shipped_extended_stored),
     shader.Spirv.of(&shipped_extended_numbers),     Shipped.FineBlue.spirv,                     shader.Spirv.of(&shipped_fine_blue_mediump),   shader.Spirv.of(&shipped_whole_loaded),
-    shader.Spirv.of(&shipped_wide_stored),          shader.Spirv.of(&shipped_wide_numbers),
+    shader.Spirv.of(&shipped_wide_stored),          shader.Spirv.of(&shipped_wide_numbers),     shader.Spirv.of(&shipped_narrow_stored),       shader.Spirv.of(&shipped_narrow_numbers),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -5037,6 +5129,171 @@ const shipped_wide_numbers = [_]u32{
     0x00050081, 0x0000000A, 0x0000005B, 0x00000053, 0x0000005A, 0x00070050,
     0x00000012, 0x0000005C, 0x00000040, 0x00000048, 0x00000050, 0x0000005B,
     0x0003003E, 0x00000038, 0x0000005C, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, of `narrowStored` as a compute program: three
+/// storage images of the floats of one channel and two, each texel read and
+/// written back through the TMU, the halves as two words and by VFPACK, the
+/// two floats as they are (facet 1.252; since 1.102).
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, r16f) uniform image2D one;
+/// layout(set = 0, binding = 1, rg16f) uniform image2D two;
+/// layout(set = 0, binding = 2, rg32f) uniform image2D floats;
+/// void main() {
+///     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+///     vec4 h = imageLoad(one, at);
+///     vec4 t = imageLoad(two, at);
+///     vec4 f = imageLoad(floats, at);
+///     imageStore(one, at, vec4(h.r * 2.0 - t.g, 0.0, 0.0, 0.0));
+///     imageStore(two, at, vec4(t.g, f.r + h.r, 0.0, 0.0));
+///     imageStore(floats, at, vec4(f.g * 0.5, t.r - 1.5, 0.0, 0.0));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp narrow_stored.comp -o narrow_stored.spv   # 329 words
+/// spirv-val --target-env vulkan1.0 narrow_stored.spv                     # no output, and 0
+/// ```
+const shipped_narrow_stored = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000004F, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000031, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0006000F, 0x00000005, 0x00000004, 0x6E69616D, 0x00000000, 0x0000000D,
+    0x00060010, 0x00000004, 0x00000011, 0x00000008, 0x00000008, 0x00000001,
+    0x00040047, 0x0000000D, 0x0000000B, 0x0000001C, 0x00040047, 0x00000018,
+    0x00000021, 0x00000000, 0x00040047, 0x00000018, 0x00000022, 0x00000000,
+    0x00040047, 0x0000001F, 0x00000021, 0x00000001, 0x00040047, 0x0000001F,
+    0x00000022, 0x00000000, 0x00040047, 0x00000026, 0x00000021, 0x00000002,
+    0x00040047, 0x00000026, 0x00000022, 0x00000000, 0x00040047, 0x0000004E,
+    0x0000000B, 0x00000019, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000001, 0x00040017,
+    0x00000007, 0x00000006, 0x00000002, 0x00040015, 0x0000000A, 0x00000020,
+    0x00000000, 0x00040017, 0x0000000B, 0x0000000A, 0x00000003, 0x00040020,
+    0x0000000C, 0x00000001, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D,
+    0x00000001, 0x00040017, 0x0000000E, 0x0000000A, 0x00000002, 0x00030016,
+    0x00000012, 0x00000020, 0x00040017, 0x00000013, 0x00000012, 0x00000004,
+    0x00090019, 0x00000016, 0x00000012, 0x00000001, 0x00000000, 0x00000000,
+    0x00000000, 0x00000002, 0x00000009, 0x00040020, 0x00000017, 0x00000000,
+    0x00000016, 0x0004003B, 0x00000017, 0x00000018, 0x00000000, 0x00090019,
+    0x0000001D, 0x00000012, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+    0x00000002, 0x00000007, 0x00040020, 0x0000001E, 0x00000000, 0x0000001D,
+    0x0004003B, 0x0000001E, 0x0000001F, 0x00000000, 0x00090019, 0x00000024,
+    0x00000012, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000002,
+    0x00000006, 0x00040020, 0x00000025, 0x00000000, 0x00000024, 0x0004003B,
+    0x00000025, 0x00000026, 0x00000000, 0x0004002B, 0x00000012, 0x00000030,
+    0x40000000, 0x0004002B, 0x0000000A, 0x00000032, 0x00000001, 0x0004002B,
+    0x00000012, 0x00000036, 0x00000000, 0x0004002B, 0x00000012, 0x00000046,
+    0x3F000000, 0x0004002B, 0x00000012, 0x0000004A, 0x3FC00000, 0x0004002B,
+    0x0000000A, 0x0000004D, 0x00000008, 0x0006002C, 0x0000000B, 0x0000004E,
+    0x0000004D, 0x0000004D, 0x00000032, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B,
+    0x0000000F, 0x0000000D, 0x0007004F, 0x0000000E, 0x00000010, 0x0000000F,
+    0x0000000F, 0x00000000, 0x00000001, 0x0004007C, 0x00000007, 0x00000011,
+    0x00000010, 0x0004003D, 0x00000016, 0x00000019, 0x00000018, 0x00050062,
+    0x00000013, 0x0000001B, 0x00000019, 0x00000011, 0x0004003D, 0x0000001D,
+    0x00000020, 0x0000001F, 0x00050062, 0x00000013, 0x00000022, 0x00000020,
+    0x00000011, 0x0004003D, 0x00000024, 0x00000027, 0x00000026, 0x00050062,
+    0x00000013, 0x00000029, 0x00000027, 0x00000011, 0x0004003D, 0x00000016,
+    0x0000002A, 0x00000018, 0x00050051, 0x00000012, 0x0000002F, 0x0000001B,
+    0x00000000, 0x00050085, 0x00000012, 0x00000031, 0x0000002F, 0x00000030,
+    0x00050051, 0x00000012, 0x00000034, 0x00000022, 0x00000001, 0x00050083,
+    0x00000012, 0x00000035, 0x00000031, 0x00000034, 0x00070050, 0x00000013,
+    0x00000037, 0x00000035, 0x00000036, 0x00000036, 0x00000036, 0x00040063,
+    0x0000002A, 0x00000011, 0x00000037, 0x0004003D, 0x0000001D, 0x00000038,
+    0x0000001F, 0x00050051, 0x00000012, 0x0000003D, 0x00000029, 0x00000000,
+    0x00050081, 0x00000012, 0x00000040, 0x0000003D, 0x0000002F, 0x00070050,
+    0x00000013, 0x00000041, 0x00000034, 0x00000040, 0x00000036, 0x00000036,
+    0x00040063, 0x00000038, 0x00000011, 0x00000041, 0x0004003D, 0x00000024,
+    0x00000042, 0x00000026, 0x00050051, 0x00000012, 0x00000045, 0x00000029,
+    0x00000001, 0x00050085, 0x00000012, 0x00000047, 0x00000045, 0x00000046,
+    0x00050051, 0x00000012, 0x00000049, 0x00000022, 0x00000000, 0x00050083,
+    0x00000012, 0x0000004B, 0x00000049, 0x0000004A, 0x00070050, 0x00000013,
+    0x0000004C, 0x00000047, 0x0000004B, 0x00000036, 0x00000036, 0x00040063,
+    0x00000042, 0x00000011, 0x0000004C, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, of `narrowNumbersFragment`: the three images
+/// of "shipped narrow stored" fetched at the texel the varying names, at
+/// highp, and mixed into a colour (facet 1.252; since 1.102).
+///
+/// ```glsl
+/// #version 450
+/// layout(set = 0, binding = 0) uniform sampler2D one;
+/// layout(set = 0, binding = 1) uniform sampler2D two;
+/// layout(set = 0, binding = 2) uniform sampler2D floats;
+/// layout(location = 0) in vec2 uv;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     ivec2 at = ivec2(uv * 16.0);
+///     float h = texelFetch(one, at, 0).r;
+///     vec2 t = texelFetch(two, at, 0).rg;
+///     vec2 f = texelFetch(floats, at, 0).rg;
+///     color = vec4(fract(h * 0.75), fract(t.g * 0.5 + t.r), fract(f.r * 0.25 + 0.5), clamp(f.g * 0.125 + 0.5, 0.0, 1.0));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag narrow_numbers.frag -o narrow_numbers.spv   # 321 words
+/// spirv-val --target-env vulkan1.0 narrow_numbers.spv                      # no output, and 0
+/// ```
+const shipped_narrow_numbers = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000004E, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00000031, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000D, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000017, 0x00000021, 0x00000000, 0x00040047, 0x00000017,
+    0x00000022, 0x00000000, 0x00040047, 0x00000023, 0x00000021, 0x00000001,
+    0x00040047, 0x00000023, 0x00000022, 0x00000000, 0x00040047, 0x0000002A,
+    0x00000021, 0x00000002, 0x00040047, 0x0000002A, 0x00000022, 0x00000000,
+    0x00040047, 0x00000031, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00030016,
+    0x0000000A, 0x00000020, 0x00040017, 0x0000000B, 0x0000000A, 0x00000002,
+    0x00040020, 0x0000000C, 0x00000001, 0x0000000B, 0x0004003B, 0x0000000C,
+    0x0000000D, 0x00000001, 0x0004002B, 0x0000000A, 0x0000000F, 0x41800000,
+    0x00090019, 0x00000014, 0x0000000A, 0x00000001, 0x00000000, 0x00000000,
+    0x00000000, 0x00000001, 0x00000000, 0x0003001B, 0x00000015, 0x00000014,
+    0x00040020, 0x00000016, 0x00000000, 0x00000015, 0x0004003B, 0x00000016,
+    0x00000017, 0x00000000, 0x0004002B, 0x00000006, 0x0000001A, 0x00000000,
+    0x00040017, 0x0000001C, 0x0000000A, 0x00000004, 0x0004003B, 0x00000016,
+    0x00000023, 0x00000000, 0x0004003B, 0x00000016, 0x0000002A, 0x00000000,
+    0x00040020, 0x00000030, 0x00000003, 0x0000001C, 0x0004003B, 0x00000030,
+    0x00000031, 0x00000003, 0x0004002B, 0x0000000A, 0x00000033, 0x3F400000,
+    0x0004002B, 0x0000000A, 0x00000039, 0x3F000000, 0x0004002B, 0x0000000A,
+    0x00000041, 0x3E800000, 0x0004002B, 0x0000000A, 0x00000047, 0x3E000000,
+    0x0004002B, 0x0000000A, 0x0000004A, 0x00000000, 0x0004002B, 0x0000000A,
+    0x0000004B, 0x3F800000, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000E,
+    0x0000000D, 0x0005008E, 0x0000000B, 0x00000010, 0x0000000E, 0x0000000F,
+    0x0004006E, 0x00000007, 0x00000011, 0x00000010, 0x0004003D, 0x00000015,
+    0x00000018, 0x00000017, 0x00040064, 0x00000014, 0x0000001B, 0x00000018,
+    0x0007005F, 0x0000001C, 0x0000001D, 0x0000001B, 0x00000011, 0x00000002,
+    0x0000001A, 0x00050051, 0x0000000A, 0x00000020, 0x0000001D, 0x00000000,
+    0x0004003D, 0x00000015, 0x00000024, 0x00000023, 0x00040064, 0x00000014,
+    0x00000026, 0x00000024, 0x0007005F, 0x0000001C, 0x00000027, 0x00000026,
+    0x00000011, 0x00000002, 0x0000001A, 0x0004003D, 0x00000015, 0x0000002B,
+    0x0000002A, 0x00040064, 0x00000014, 0x0000002D, 0x0000002B, 0x0007005F,
+    0x0000001C, 0x0000002E, 0x0000002D, 0x00000011, 0x00000002, 0x0000001A,
+    0x00050085, 0x0000000A, 0x00000034, 0x00000020, 0x00000033, 0x0006000C,
+    0x0000000A, 0x00000035, 0x00000001, 0x0000000A, 0x00000034, 0x00050051,
+    0x0000000A, 0x00000038, 0x00000027, 0x00000001, 0x00050085, 0x0000000A,
+    0x0000003A, 0x00000038, 0x00000039, 0x00050051, 0x0000000A, 0x0000003C,
+    0x00000027, 0x00000000, 0x00050081, 0x0000000A, 0x0000003D, 0x0000003A,
+    0x0000003C, 0x0006000C, 0x0000000A, 0x0000003E, 0x00000001, 0x0000000A,
+    0x0000003D, 0x00050051, 0x0000000A, 0x00000040, 0x0000002E, 0x00000000,
+    0x00050085, 0x0000000A, 0x00000042, 0x00000040, 0x00000041, 0x00050081,
+    0x0000000A, 0x00000043, 0x00000042, 0x00000039, 0x0006000C, 0x0000000A,
+    0x00000044, 0x00000001, 0x0000000A, 0x00000043, 0x00050051, 0x0000000A,
+    0x00000046, 0x0000002E, 0x00000001, 0x00050085, 0x0000000A, 0x00000048,
+    0x00000046, 0x00000047, 0x00050081, 0x0000000A, 0x00000049, 0x00000048,
+    0x00000039, 0x0008000C, 0x0000000A, 0x0000004C, 0x00000001, 0x0000002B,
+    0x00000049, 0x0000004A, 0x0000004B, 0x00070050, 0x0000001C, 0x0000004D,
+    0x00000035, 0x0000003E, 0x00000044, 0x0000004C, 0x0003003E, 0x00000031,
+    0x0000004D, 0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, for a D24_UNORM_S8_UINT's stencil read as
@@ -12481,8 +12738,9 @@ const Side = struct {
     queue: *facet.Queue = undefined,
     /// Every block `up` allocates, which were 43 a side by 1.78: 40
     /// stopped it at `upInput` from 1.75 on (since 1.79). 64 stopped it
-    /// at `upWide`'s five in 1.100, before any case ran.
-    blocks: [80]?*facet.DeviceMemory = @splat(null),
+    /// at `upWide`'s five in 1.100, before any case ran; `upNarrow` takes
+    /// four more (since 1.102).
+    blocks: [96]?*facet.DeviceMemory = @splat(null),
     block_count: u32 = 0,
     /// The fragment entry of the pipeline CreateGraphicsPipelines last
     /// refused, and what it answered, for the line that says FacetBoth
@@ -12743,6 +13001,18 @@ const Side = struct {
     wide_sampled_set_layout: ?*facet.DescriptorSetLayout = null,
     wide_sampled_layout: ?*facet.PipelineLayout = null,
     wide_sampled: ?*facet.DescriptorSet = null,
+    /// "shipped narrow stored"'s three images, of `narrow_formats`, and the
+    /// rest as `wide`'s (since 1.102).
+    narrow: [3]?*facet.Image = @splat(null),
+    narrow_views: [3]?*facet.ImageView = @splat(null),
+    narrow_staging: ?*facet.Buffer = null,
+    narrow_set_layout: ?*facet.DescriptorSetLayout = null,
+    narrow_layout: ?*facet.PipelineLayout = null,
+    narrow_pipeline: ?*facet.Pipeline = null,
+    narrow_set: ?*facet.DescriptorSet = null,
+    narrow_sampled_set_layout: ?*facet.DescriptorSetLayout = null,
+    narrow_sampled_layout: ?*facet.PipelineLayout = null,
+    narrow_sampled: ?*facet.DescriptorSet = null,
     rgba_stored_set: ?*facet.DescriptorSet = null,
     rgba_stored_sampled: ?*facet.DescriptorSet = null,
     drawn_resolving: ?*facet.RenderPass = null,
@@ -12880,9 +13150,9 @@ const Side = struct {
         // after them "shipped whole own"'s (since 1.91) and "shipped
         // placed"'s (since 1.92); then the two of the vertex stage (since
         // 1.95), "shipped whole stored"'s two (since 1.96), "shipped
-        // extended stored"'s two (since 1.97), and "shipped wide
-        // stored"'s two (since 1.100).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 }, &side.descriptor_pool), error.Refused);
+        // extended stored"'s two (since 1.97), "shipped wide stored"'s two
+        // (since 1.100), and "shipped narrow stored"'s two (since 1.102).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -13112,6 +13382,7 @@ const Side = struct {
         try side.upWholeStored();
         try side.upExtended();
         try side.upWide();
+        try side.upNarrow();
     }
 
     /// "shipped extended stored"'s images, filled, its program and its
@@ -13219,6 +13490,60 @@ const Side = struct {
                 used += wideTexel(k, @intCast(x), @intCast(y), staged[used..room]);
             };
             fb.CmdCopyBufferToImage(commands, side.wide_staging.?, side.wide[k].?, .transfer_dst_optimal, 1, @ptrCast(&region));
+        }
+        try side.submit();
+    }
+
+    /// "shipped narrow stored"'s images, filled, its program and its two
+    /// sets, as `upWide` makes "shipped wide stored"'s (since 1.102).
+    fn upNarrow(side: *Side) Failure!void {
+        const fb = side.fb;
+        const device = side.device.?;
+        const square = facet.Extent3D{ .width = whole_side, .height = whole_side };
+        for (narrow_formats, 0..) |format, k| {
+            try side.image(.{ .format = format, .extent = square, .usage = facet.IMAGE_USAGE_SAMPLED | facet.IMAGE_USAGE_STORAGE | facet.IMAGE_USAGE_TRANSFER_DST }, 0, &side.narrow[k]);
+            side.narrow_views[k] = try side.view(side.narrow[k].?, format, facet.IMAGE_ASPECT_COLOR, 1);
+        }
+        var storage_bindings: [3]facet.DescriptorSetLayoutBinding = undefined;
+        var sampled_bindings: [3]facet.DescriptorSetLayoutBinding = undefined;
+        for (&storage_bindings, &sampled_bindings, 0..) |*storage, *texture_binding, k| {
+            storage.* = .{ .binding = @intCast(k), .descriptor_type = .storage_image, .stage_flags = facet.SHADER_STAGE_COMPUTE };
+            texture_binding.* = .{ .binding = @intCast(k), .descriptor_type = .combined_image_sampler, .stage_flags = facet.SHADER_STAGE_FRAGMENT };
+        }
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 3, .bindings = &storage_bindings }, &side.narrow_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.narrow_set_layout) }, &side.narrow_layout), error.Refused);
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 3, .bindings = &sampled_bindings }, &side.narrow_sampled_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.narrow_sampled_set_layout) }, &side.narrow_sampled_layout), error.Refused);
+        const info = facet.ComputePipelineCreateInfo{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped narrow stored" }, .layout = side.narrow_layout.? };
+        var made: [1]?*facet.Pipeline = undefined;
+        try expect(fb.CreateComputePipelines(device, null, 1, @ptrCast(&info), &made), error.Refused);
+        side.narrow_pipeline = made[0];
+        const layouts = [2]?*facet.DescriptorSetLayout{ side.narrow_set_layout, side.narrow_sampled_set_layout };
+        var sets: [2]?*facet.DescriptorSet = undefined;
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 2, .set_layouts = @ptrCast(&layouts) }, &sets), error.Refused);
+        side.narrow_set = sets[0];
+        side.narrow_sampled = sets[1];
+        var infos: [6]facet.DescriptorImageInfo = undefined;
+        var writes: [6]facet.WriteDescriptorSet = undefined;
+        for (0..3) |k| {
+            infos[k] = .{ .image_view = side.narrow_views[k], .image_layout = .general };
+            writes[k] = .{ .dst_set = side.narrow_set.?, .dst_binding = @intCast(k), .descriptor_type = .storage_image, .image_info = @ptrCast(&infos[k]) };
+            infos[3 + k] = .{ .sampler = side.sampler, .image_view = side.narrow_views[k], .image_layout = .general };
+            writes[3 + k] = .{ .dst_set = side.narrow_sampled.?, .dst_binding = @intCast(k), .descriptor_type = .combined_image_sampler, .image_info = @ptrCast(&infos[3 + k]) };
+        }
+        fb.UpdateDescriptorSets(device, 6, &writes, 0, null);
+
+        const room = whole_side * whole_side * 16;
+        const staged = try side.buffer(room, facet.BUFFER_USAGE_TRANSFER_SRC, &side.narrow_staging);
+        const commands = side.commands.?;
+        try expect(fb.BeginCommandBuffer(commands, &.{ .flags = facet.COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT }), error.Refused);
+        var used: usize = 0;
+        for (0..3) |k| {
+            const region = facet.BufferImageCopy{ .buffer_offset = used, .image_extent = square };
+            for (0..whole_side) |y| for (0..whole_side) |x| {
+                used += narrowTexel(k, @intCast(x), @intCast(y), staged[used..room]);
+            };
+            fb.CmdCopyBufferToImage(commands, side.narrow_staging.?, side.narrow[k].?, .transfer_dst_optimal, 1, @ptrCast(&region));
         }
         try side.submit();
     }
@@ -14153,6 +14478,16 @@ const Side = struct {
         for (side.wide_views, side.wide) |wide_view, wide_image| {
             fb.DestroyImageView(device, wide_view);
             fb.DestroyImage(device, wide_image);
+        }
+        fb.DestroyPipeline(device, side.narrow_pipeline);
+        fb.DestroyPipelineLayout(device, side.narrow_layout);
+        fb.DestroyDescriptorSetLayout(device, side.narrow_set_layout);
+        fb.DestroyPipelineLayout(device, side.narrow_sampled_layout);
+        fb.DestroyDescriptorSetLayout(device, side.narrow_sampled_set_layout);
+        fb.DestroyBuffer(device, side.narrow_staging);
+        for (side.narrow_views, side.narrow) |narrow_view, narrow_image| {
+            fb.DestroyImageView(device, narrow_view);
+            fb.DestroyImage(device, narrow_image);
         }
         fb.DestroyPipeline(device, side.whole_stored_pipeline);
         fb.DestroyPipeline(device, side.whole_loaded_pipeline);
@@ -16269,6 +16604,28 @@ const Cases = struct {
         side.draw(quad_at, 6);
         side.end();
     }
+    /// Three images of the floats of one channel and two, each texel read
+    /// and written back by glslc's compute program as a storage image,
+    /// then fetched by a fragment program of glslc's and mixed into a
+    /// colour. On the V3D the TMU reads them as R16F, RG16F and RG32F, and
+    /// the program writes the halves by VFPACK (docs/facet-vulkan10.md
+    /// item 37, facet 1.252); until then neither device made such an
+    /// image (since 1.102).
+    fn shippedNarrowStored(side: *Side) Failure!void {
+        const fb = side.fb;
+        const commands = side.commands.?;
+        const groups = whole_side / stored_group;
+        fb.CmdBindPipeline(commands, .compute, side.narrow_pipeline.?);
+        fb.CmdBindDescriptorSets(commands, .compute, side.narrow_layout.?, 0, 1, @ptrCast(&side.narrow_set), 0, null);
+        fb.CmdDispatch(commands, groups, groups, 1);
+        const written = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
+        fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_COMPUTE_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&written), 0, null, 0, null);
+        side.begin(.{});
+        fb.CmdBindDescriptorSets(commands, .graphics, side.narrow_sampled_layout.?, 0, 1, @ptrCast(&side.narrow_sampled), 0, null);
+        try side.use(.{ .vertex = "texture", .fragment = "shipped narrow numbers", .layout = side.narrow_sampled_layout.? });
+        side.draw(quad_at, 6);
+        side.end();
+    }
     fn shippedWholes(side: *Side) Failure!void {
         side.begin(.{});
         side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.whole_layout.?, 0, 1, @ptrCast(&side.whole_set), 0, null);
@@ -16683,6 +17040,9 @@ const cases = [_]Case{
     // 1.100: four storage images of a texture's own channels, which the
     // V3D keeps since facet 1.251.
     .{ .name = "shipped wide stored", .run = &Cases.shippedWideStored },
+    // 1.102: three storage images of the floats of one channel and two,
+    // which both devices make since facet 1.252.
+    .{ .name = "shipped narrow stored", .run = &Cases.shippedNarrowStored },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles
