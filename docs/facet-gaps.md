@@ -906,8 +906,10 @@ Of textures:
   that is only copied into and out of is refused, as is a colour
   attachment of the format, and the V3D refuses them all, its TMU being
   fed what the library unpacked. A texel buffer has read all four since
-  1.54, on either device. What is still out: the signed channels
-  (`_snorm`), and the three-channel formats.
+  1.54, on either device. The V3D keeps them since 1.251, and the
+  signed channels (`_snorm`, of 8 bits and 16, -1 to 1) are kept on both
+  devices since 1.253, a sample reading what is above 0 of each on the
+  cores. What is still out: the three-channel formats.
 - A texture keeps whole numbers since 1.70
   (`PhysicalDeviceFeatures.whole_textures`, the cores): Vulkan's `_uint`
   and `_sint` formats, one channel, two or four, of 8, 16 or 32 bits, for

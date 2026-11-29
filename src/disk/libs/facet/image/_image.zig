@@ -379,10 +379,12 @@ pub fn rowTexture(format: facet.Format) ?texture.Format {
 
 /// Whether a texture of `format` keeps channels of its own rather than
 /// the 8888 colour a sample makes of them
-/// (`Capabilities.wide_channels`, since 1.69).
+/// (`Capabilities.wide_channels`, since 1.69): and the signed ones of 8
+/// bits and 16 since 1.253, an A8B8G8R8 word R8G8B8A8's bytes.
 pub fn wideChannels(format: facet.Format) bool {
     return switch (format) {
         .r8g8_unorm, .r16_unorm, .r16g16_unorm, .r16g16b16a16_unorm => true,
+        .r8_snorm, .r8g8_snorm, .r8g8b8a8_snorm, .a8b8g8r8_snorm_pack32, .r16_snorm, .r16g16_snorm, .r16g16b16a16_snorm => true,
         else => false,
     };
 }
@@ -458,6 +460,11 @@ pub fn bytesOf(format: facet.Format) u32 {
         .r8g8_unorm, .r16_unorm => 2,
         .r16g16_unorm => 4,
         .r16g16b16a16_unorm => 8,
+        // And the signed ones (since 1.253).
+        .r8_snorm => 1,
+        .r8g8_snorm, .r16_snorm => 2,
+        .r8g8b8a8_snorm, .a8b8g8r8_snorm_pack32, .r16g16_snorm => 4,
+        .r16g16b16a16_snorm => 8,
         // The whole numbers of 1.70: one channel, two or four, of 8, 16
         // or 32 bits.
         .r8_uint, .r8_sint => 1,
@@ -540,6 +547,14 @@ pub fn keptFormat(format: facet.Format, packed_texels: bool) ?texture.Format {
         .r16_unorm => .r16,
         .r16g16_unorm => .rg16,
         .r16g16b16a16_unorm => .rgba16,
+        // And the signed ones of 8 bits and 16, -1 to 1 a channel (since
+        // 1.253); an A8B8G8R8 word is R8G8B8A8's bytes.
+        .r8_snorm => .r8sn,
+        .r8g8_snorm => .rg8sn,
+        .r8g8b8a8_snorm, .a8b8g8r8_snorm_pack32 => .rgba8sn,
+        .r16_snorm => .r16sn,
+        .r16g16_snorm => .rg16sn,
+        .r16g16b16a16_snorm => .rgba16sn,
         // Whole numbers, likewise kept as they lie, on a device that says
         // so (`Capabilities.whole_textures`, since 1.70).
         .r8_uint => .r8u,
@@ -1937,8 +1952,10 @@ pub fn colorOfBytes(format: facet.Format, bytes: []const u8) u32 {
             break :color @as(u32, rgba[3]) << 24 | @as(u32, rgba[0]) << 16 | @as(u32, rgba[1]) << 8 | rgba[2];
         },
         // The channels a texture keeps as they lie, as the colour of
-        // their top 8 bits (since 1.69).
+        // their top 8 bits (since 1.69), and the signed ones as the colour
+        // of what is above 0 (since 1.253).
         .r8g8_unorm, .r16_unorm, .r16g16_unorm, .r16g16b16a16_unorm => texture.channelColor(keptFormat(format, false).?, bytes.ptr),
+        .r8_snorm, .r8g8_snorm, .r8g8b8a8_snorm, .a8b8g8r8_snorm_pack32, .r16_snorm, .r16g16_snorm, .r16g16b16a16_snorm => texture.channelColor(keptFormat(format, false).?, bytes.ptr),
         // A float texel as a sample reads it, each channel held to 0 to 1
         // and rounded to 8 bits (since 1.126): what a blit reads of an
         // image that keeps its floats, in rows or a texture.
