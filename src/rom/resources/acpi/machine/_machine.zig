@@ -51,6 +51,10 @@
 //! firmware's half of the shared lock wake as the firmware gives it back.
 //! The tool's starts nothing and says so; its task is the only one.
 //!
+//! **The parts the namespace describes**, which the start hands over as
+//! it ends - the host bridges -, the resource's adds to the board's list
+//! (expansion.library's AddBoardPart); the tool's says each.
+//!
 //! `Stack` is the interpreter's growable array, in the same memory: what
 //! an evaluation keeps of the methods it is in and the terms it is
 //! working out, which is as deep as the firmware's bytecode goes and is
@@ -66,6 +70,8 @@ const hardware_acpi = sdk.hardware.acpi;
 const ExecBase = sdk.interface.exec.ExecBase;
 const platform = sdk.resources.platform;
 const PlatformBase = sdk.interface.platform.PlatformBase;
+const ExpansionBase = sdk.interface.expansion.ExpansionBase;
+const TagItem = sdk.utility.TagItem;
 const AcpiBase = @import("../acpi_base.zig").AcpiBase;
 const event_task = @import("../events/task.zig");
 const _ec = @import("../ec/_ec.zig");
@@ -126,6 +132,10 @@ pub const Machine = struct {
     /// namespace, as `sleep` waits, or until the firmware gives the shared
     /// lock back, whichever is first.
     awaitLock: *const fn (ab: *AcpiBase, milliseconds: u32) void,
+    /// A part the namespace describes added to the board's, from its tag
+    /// list, which the resource keeps for as long as the machine runs:
+    /// false where it could not be.
+    addPart: *const fn (ab: *AcpiBase, tags: [*]const TagItem) bool,
 };
 
 /// One access to an address space, as a field's unit is read or written.
@@ -172,6 +182,7 @@ pub const rom = Machine{
     .signal = romSignal,
     .lockGiven = romLockGiven,
     .awaitLock = romAwaitLock,
+    .addPart = romAddPart,
 };
 
 const on_x64 = sdk.hardware.chip == .x64uefi;
@@ -377,6 +388,16 @@ fn romAwaitLock(ab: *AcpiBase, milliseconds: u32) void {
     _ = ab.sys_base.WaitForAny(&waitables, 1, @as(u64, milliseconds) * 1000);
     ab.sys_base.ResetWaitable(&ab.lock_given);
     ab.sys_base.ObtainSemaphore(&ab.lock);
+}
+
+/// The part added through expansion.library, which stays in the ROM and
+/// keeps the part once its opening is closed again.
+fn romAddPart(ab: *AcpiBase, tags: [*]const TagItem) bool {
+    const sys = ab.sys_base;
+    const library = sys.OpenLibrary(sdk.expansion.EXPANSIONNAME, 1) orelse return false;
+    defer sys.CloseLibrary(library);
+    const eb: *ExpansionBase = @ptrCast(library);
+    return eb.AddBoardPart(tags) != null;
 }
 
 fn romLock(ab: *AcpiBase, shared: bool) void {

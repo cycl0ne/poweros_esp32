@@ -18,11 +18,13 @@
 //! handed to a core are kept, by its controller. The events' task and
 //! server are not started: the line they would be put on is kept, and
 //! the server's wakes of the task, its holds and the signals sent are
-//! counted - a test runs the server's and the task's work itself.
+//! counted - a test runs the server's and the task's work itself. The
+//! parts handed over are kept, their tag lists in order.
 
 const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
+const utility = sdk.utility;
 const platform = sdk.resources.platform;
 const hardware_acpi = sdk.hardware.acpi;
 const AcpiBase = @import("../acpi_base.zig").AcpiBase;
@@ -78,6 +80,11 @@ pub const TestMachine = struct {
     /// The speed's scales handed to the cores, in order.
     scaled: [8]Scaled = undefined,
     scaled_count: u32 = 0,
+    /// The parts handed over, their tag lists in order, and whether
+    /// adding them fails.
+    parts: [4][*]const utility.TagItem = undefined,
+    part_count: u32 = 0,
+    parts_fail: bool = false,
     /// Ranges of addresses whose bytes a written 1 clears and a 0 leaves:
     /// status registers.
     clearing: [4]Clearing = undefined,
@@ -282,6 +289,7 @@ const table = Machine{
     .signal = signal,
     .lockGiven = lockGiven,
     .awaitLock = awaitLock,
+    .addPart = addPart,
 };
 
 fn startEvents(ab: *AcpiBase, line: u32) bool {
@@ -313,6 +321,14 @@ fn signal(ab: *AcpiBase, task: *exec.Task, signals: u32) void {
 
 fn lockGiven(ab: *AcpiBase) void {
     machineOf(ab).given += 1;
+}
+
+fn addPart(ab: *AcpiBase, tags: [*]const utility.TagItem) bool {
+    const test_machine = machineOf(ab);
+    if (test_machine.parts_fail or test_machine.part_count == test_machine.parts.len) return false;
+    test_machine.parts[test_machine.part_count] = tags;
+    test_machine.part_count += 1;
+    return true;
 }
 
 fn awaitLock(ab: *AcpiBase, milliseconds: u32) void {

@@ -8,10 +8,11 @@ const utility = sdk.utility;
 const BoardPart = sdk.expansion.BoardPart;
 const ExecBase = sdk.interface.exec.ExecBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const Added = @import("part/_part.zig").Added;
 
 /// The base: the system tag list it was started with, one BoardPart per
-/// part on it, in the board's order, and the disks' device nodes kept
-/// until dos.library is up.
+/// part on it, in the board's order, the parts readers added since, and
+/// the disks' device nodes kept until dos.library is up.
 pub const ExpansionBase = extern struct {
     lib: exec.Library,
     sys_base: *ExecBase,
@@ -22,6 +23,17 @@ pub const ExpansionBase = extern struct {
     /// The parts, in one allocation of `part_count`.
     parts: ?[*]BoardPart = null,
     part_count: u32 = 0,
+    /// The parts AddBoardPart added, in the order they came: the chain's
+    /// first entry and its last (part/_part.zig). An entry stays on it
+    /// for as long as the machine runs.
+    added: ?*Added = null,
+    added_tail: ?*Added = null,
+    /// The AddPartNotify requests.
+    part_notify: exec.List = .{},
+    /// Held by who adds or takes away a part, and by who asks to be told
+    /// of them or stops: a semaphore, so that FindBoardPart, which takes
+    /// nothing, is never held up by it.
+    added_lock: exec.SignalSemaphore = .{},
     /// The BootNodes AddBootNode kept, by boot priority, until
     /// EnterBootNodes hands them to dos. Under `boot_lock`, a semaphore:
     /// who holds it opens dos.library and adds to its list.

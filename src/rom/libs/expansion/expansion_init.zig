@@ -20,9 +20,12 @@ const ExpansionBase = expansion_base.ExpansionBase;
 pub const LIBRARY_NAME = expansion.EXPANSIONNAME;
 pub const LIBRARY_VERSION = 1;
 /// 6: ClaimBoardPin, ReleaseBoardPin and SetBoardPin - a part's line
-/// taken, driven and given back, whatever kind it is.
-pub const LIBRARY_REVISION = 6;
-const BUILD_DATE = "17.11.2026";
+/// taken, driven and given back, whatever kind it is. 7: AddBoardPart,
+/// RemBoardPart, AddPartNotify and RemPartNotify - parts a reader adds
+/// while the system runs, found after the board's, and a task told of
+/// them coming and going.
+pub const LIBRARY_REVISION = 7;
+const BUILD_DATE = "29.11.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -34,8 +37,9 @@ fn expansionBase(lib: *exec.Library) *ExpansionBase {
     return @alignCast(@fieldParentPtr("lib", lib));
 }
 
-/// The name a part goes by when the board gives it none: its kind's.
-fn kindName(kind: u32) [*:0]const u8 {
+/// The name a part goes by when the board gives it none: its kind's -
+/// the board's own parts' and those AddBoardPart adds.
+pub fn kindName(kind: u32) [*:0]const u8 {
     return switch (kind) {
         st.PARTKIND_I2CBUS => "i2cbus",
         st.PARTKIND_SDSLOT => "sdslot",
@@ -98,6 +102,10 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     eb.boot_drive_known = false;
     eb.boot_nodes.init(.unknown);
     sys_base.InitSemaphore(&eb.boot_lock);
+    eb.added = null;
+    eb.added_tail = null;
+    eb.part_notify.init(.unknown);
+    sys_base.InitSemaphore(&eb.added_lock);
     const ub = eb.utility_base;
 
     // How many parts, then all of them in one allocation.

@@ -2,13 +2,15 @@
 //! acpi.resource's base: what the interpreter runs in, the namespace it
 //! built from the firmware's tables, what loading them found, what
 //! starting the machine took from the fixed description, and the
-//! machine's events with the task that serves them.
+//! machine's events with the task that serves them, and the parts the
+//! start handed over.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const ExecBase = sdk.interface.exec.ExecBase;
 const Machine = @import("machine/_machine.zig").Machine;
 const Node = @import("namespace/_namespace.zig").Node;
+const Bridge = @import("start/bridges.zig").Bridge;
 
 /// What loading the tables found, table by table and summed: the names
 /// made; terms at a table's own level, outside any method, which run as
@@ -99,6 +101,9 @@ pub const AcpiBase = extern struct {
     event_task: EventTask = .{},
     /// The embedded controller (ec/_ec.zig).
     controller: Controller = .{},
+    /// The host bridges handed over as parts, the latest first: each
+    /// one's tag list (start/bridges.zig).
+    bridges: ?*Bridge = null,
 };
 
 /// The embedded controller: its device, held - null where the start

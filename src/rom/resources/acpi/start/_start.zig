@@ -51,6 +51,8 @@
 //!   put on the event line and the events with a method that wake
 //!   nothing turned on, with the embedded controller's, which runs its
 //!   queries (events/_events.zig);
+//! - each host bridge there handed to the board's list as a PCI part
+//!   (bridges.zig);
 //! - whoever asked to be told of the firmware's notifications told that
 //!   the start is done, by one about the root (ACPI_NOTIFY_STARTED): what
 //!   the namespace describes is there to be looked for from then on.
@@ -80,6 +82,7 @@ const idle = @import("idle.zig");
 const events = @import("../events/_events.zig");
 const notice = @import("../interpreter/notice.zig");
 const _ec = @import("../ec/_ec.zig");
+const bridges = @import("bridges.zig");
 
 /// Told of each name the start evaluates: before, with the arguments its
 /// method is given, and after, with what it answered or the error it
@@ -204,6 +207,7 @@ pub fn run(ab: *AcpiBase, watch: ?*const Watch) u32 {
     _ec.start(ab, watch, root, &counts);
     idle.handOver(ab, watch, root, &counts);
     events.start(ab, watch, root, &counts);
+    bridges.hand(ab, watch, root, &counts);
     machine.log(ab, exec.LOG_INFO, "started: %u _STA asked, %u devices not there; %u _INI run; %u evaluations ended with an error\n", .{
         counts.statuses, counts.absent, counts.inits, counts.failed,
     });

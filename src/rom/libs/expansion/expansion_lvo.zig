@@ -10,6 +10,7 @@ const exec = sdk.exec;
 const utility = sdk.utility;
 const dos = sdk.dos;
 const BoardPart = sdk.expansion.BoardPart;
+const PartNotify = sdk.expansion.PartNotify;
 const vec = exec.vec;
 const expansion_base = @import("expansion_base.zig");
 const ExpansionBase = expansion_base.ExpansionBase;
@@ -26,6 +27,10 @@ const BootDrive = @import("boot/bootdrive.zig").BootDrive;
 const ClaimBoardPin = @import("pin/claimboardpin.zig").ClaimBoardPin;
 const ReleaseBoardPin = @import("pin/releaseboardpin.zig").ReleaseBoardPin;
 const SetBoardPin = @import("pin/setboardpin.zig").SetBoardPin;
+const AddBoardPart = @import("part/addboardpart.zig").AddBoardPart;
+const RemBoardPart = @import("part/remboardpart.zig").RemBoardPart;
+const AddPartNotify = @import("part/addpartnotify.zig").AddPartNotify;
+const RemPartNotify = @import("part/rempartnotify.zig").RemPartNotify;
 
 /// expansion.library's interface, as the SDK generates it from
 /// sdk/fd/expansion_lib.fd.
@@ -63,6 +68,10 @@ const contract_files = [_][]const u8{
     @embedFile("pin/claimboardpin.zig"),
     @embedFile("pin/releaseboardpin.zig"),
     @embedFile("pin/setboardpin.zig"),
+    @embedFile("part/addboardpart.zig"),
+    @embedFile("part/remboardpart.zig"),
+    @embedFile("part/addpartnotify.zig"),
+    @embedFile("part/rempartnotify.zig"),
 };
 
 fn lvoFindBoardPart(eb: *ExpansionBase, old: ?*const BoardPart, kind: u32, chip: u32) callconv(.c) ?*const BoardPart {
@@ -104,6 +113,18 @@ fn lvoReleaseBoardPin(eb: *ExpansionBase, pin: usize) callconv(.c) void {
 fn lvoSetBoardPin(eb: *ExpansionBase, pin: usize, asserted: bool) callconv(.c) bool {
     return SetBoardPin(eb, pin, asserted);
 }
+fn lvoAddBoardPart(eb: *ExpansionBase, tags: [*]const utility.TagItem) callconv(.c) ?*const BoardPart {
+    return AddBoardPart(eb, tags);
+}
+fn lvoRemBoardPart(eb: *ExpansionBase, part: ?*const BoardPart) callconv(.c) bool {
+    return RemBoardPart(eb, part);
+}
+fn lvoAddPartNotify(eb: *ExpansionBase, kind: u32, task: *exec.Task, signals: u32) callconv(.c) ?*PartNotify {
+    return AddPartNotify(eb, kind, task, signals);
+}
+fn lvoRemPartNotify(eb: *ExpansionBase, notify: ?*PartNotify) callconv(.c) void {
+    RemPartNotify(eb, notify);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -125,6 +146,10 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoClaimBoardPin),
     vec(lvoReleaseBoardPin),
     vec(lvoSetBoardPin),
+    vec(lvoAddBoardPart),
+    vec(lvoRemBoardPart),
+    vec(lvoAddPartNotify),
+    vec(lvoRemPartNotify),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

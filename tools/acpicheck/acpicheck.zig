@@ -40,7 +40,9 @@
 //! the two frequencies), the machine's events found and turned on as the
 //! resource would - `events`, the line FACP.aml names, and each general
 //! event: its number, its method, whether it wakes the machine and
-//! whether it would be on - and then evaluates every `_CRS` and `_PRT`,
+//! whether it would be on -, the parts it would hand over - `part`, the
+//! kind, the chip, the label and the configuration space of each host
+//! bridge's - and then evaluates every `_CRS` and `_PRT`,
 //! each thermal zone's `_TMP`, `\_S5` and `\_PTS(5)`. Each evaluation is a
 //! line with its path (each space
 //! connected one with its number); the resource's lines follow, then
@@ -83,6 +85,7 @@ const sdk = @import("sdk");
 const hardware_acpi = sdk.hardware.acpi;
 const platform = sdk.resources.platform;
 const sdk_acpi = sdk.resources.acpi;
+const st = sdk.expansion.systemtags;
 const acpi = @import("acpi");
 const AcpiBase = acpi.AcpiBase;
 const namespace = acpi.namespace;
@@ -161,6 +164,7 @@ const machine = acpi.machine.Machine{
     .signal = signal,
     .lockGiven = lockGiven,
     .awaitLock = sleep,
+    .addPart = addPart,
 };
 
 /// The events' task and server, which the tool does not start: the line
@@ -179,6 +183,32 @@ fn startEvents(ab: *AcpiBase, line: u32) bool {
         const on = controller or (gpe.flags & sdk_acpi.ACPI_EVENTF_METHOD != 0 and !wake);
         print(tool, "events: 0x{X:0>2} {s}{s}{s}\n", .{ number, kind, if (wake) " wakes" else "", if (on) " on" else "" }) catch return false;
     }
+    return true;
+}
+
+/// A part the start hands over, said: its kind, its chip, its label and
+/// its configuration space, where it has one. The tool has no board to
+/// add it to.
+fn addPart(ab: *AcpiBase, tags: [*]const sdk.utility.TagItem) bool {
+    const tool = toolOf(ab);
+    var kind: usize = 0;
+    var chip: usize = 0;
+    var label: [*:0]const u8 = "";
+    var config: usize = 0;
+    var at: usize = 0;
+    while (tags[at].tag != sdk.utility.TAG_DONE) : (at += 1) {
+        const item = tags[at];
+        switch (item.tag) {
+            st.PART_Kind => kind = item.data,
+            st.PART_Chip => chip = item.data,
+            st.PART_Label => label = @ptrFromInt(item.data),
+            st.PART_PciConfig => config = item.data,
+            else => {},
+        }
+    }
+    print(tool, "part: kind {d}, chip {d}, \"{s}\"", .{ kind, chip, mem.span(label) }) catch return false;
+    if (config != 0) print(tool, ", configuration space at 0x{x}", .{config}) catch return false;
+    put(tool, "\n") catch return false;
     return true;
 }
 

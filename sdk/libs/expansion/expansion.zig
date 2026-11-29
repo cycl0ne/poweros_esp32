@@ -10,6 +10,13 @@
 //! carries no board facts of its own, so the same module serves every
 //! board that has its part.
 //!
+//! A machine whose firmware describes more of it than its board's list
+//! can - the devices its code names, once that code runs - has a reader
+//! that adds each as a part while the system runs (AddBoardPart), and
+//! takes it away where it goes (RemBoardPart). The parts it adds are
+//! found after the board's, and a driver whose part can come later asks
+//! to be told when one of its kind comes or goes (AddPartNotify).
+//!
 //! It also keeps the disks' partitions until dos.library is up: a disk's
 //! driver starts before dos, so it makes a device node per partition with
 //! MakeDosNode and hands it over with AddBootNode, and dos's init takes
@@ -24,6 +31,10 @@ pub const bootdisk = @import("bootdisk.zig");
 
 pub const BoardPart = @import("boardpart.zig").BoardPart;
 pub const BoardPin = boardpin.BoardPin;
+
+/// A task told when a part of a kind comes or goes (AddPartNotify): the
+/// library's, given back with RemPartNotify.
+pub const PartNotify = opaque {};
 
 /// The name to open it by.
 pub const EXPANSIONNAME = "expansion.library";

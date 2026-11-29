@@ -22,7 +22,7 @@ const namespace = @import("namespace/_namespace.zig");
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = acpi.ACPINAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 10;
+pub const RESOURCE_REVISION = 11;
 const BUILD_DATE = "29.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
@@ -98,6 +98,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ab.copies = null;
     ab.started = false;
     ab.firmware_lock = 0;
+    ab.bridges = null;
     ab.control = .{ .{}, .{} };
     sys_base.InitSemaphore(&ab.lock);
     sys_base.InitSemaphore(&ab.starting);

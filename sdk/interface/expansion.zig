@@ -3,7 +3,8 @@
 //! soldered on it. The board's ROM carries a description of it - the system
 //! tag list (sdk/libs/expansion/systemtags.zig) - and this library hands
 //! each part out as a BoardPart, so a module asks for its part rather than
-//! knowing any board. A disk's driver hands it the device nodes of the
+//! knowing any board; a reader adds the parts the firmware describes while
+//! the system runs, and a driver hears of them coming. A disk's driver hands it the device nodes of the
 //! disk's partitions, which dos.library takes in once it is up. A program
 //! finds the devices of a kind - every serial line, every block device -
 //! by the command sets they say they speak, with their units on this
@@ -36,6 +37,10 @@ pub const LVO = struct {
     pub const ClaimBoardPin = libraries.lvo(14);
     pub const ReleaseBoardPin = libraries.lvo(15);
     pub const SetBoardPin = libraries.lvo(16);
+    pub const AddBoardPart = libraries.lvo(17);
+    pub const RemBoardPart = libraries.lvo(18);
+    pub const AddPartNotify = libraries.lvo(19);
+    pub const RemPartNotify = libraries.lvo(20);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -54,6 +59,10 @@ pub const Fn = struct {
     pub const ClaimBoardPin = *const fn (*ExpansionBase, usize, [*:0]const u8) callconv(.c) ?[*:0]const u8;
     pub const ReleaseBoardPin = *const fn (*ExpansionBase, usize) callconv(.c) void;
     pub const SetBoardPin = *const fn (*ExpansionBase, usize, bool) callconv(.c) bool;
+    pub const AddBoardPart = *const fn (*ExpansionBase, [*]const utility.TagItem) callconv(.c) ?*const expansion.BoardPart;
+    pub const RemBoardPart = *const fn (*ExpansionBase, ?*const expansion.BoardPart) callconv(.c) bool;
+    pub const AddPartNotify = *const fn (*ExpansionBase, u32, *exec.Task, u32) callconv(.c) ?*expansion.PartNotify;
+    pub const RemPartNotify = *const fn (*ExpansionBase, ?*expansion.PartNotify) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -65,8 +74,9 @@ pub const ExpansionBase = opaque {
     }
 
     /// The next part after `old` (null: the first) whose kind is `kind` and
-    /// whose chip is `chip`, in the order the board lists them. PARTKIND_ANY
-    /// and CHIP_ANY match every kind and every chip. Null when there is none.
+    /// whose chip is `chip`, in the order the board lists them, then those
+    /// AddBoardPart added. PARTKIND_ANY and CHIP_ANY match every kind and
+    /// every chip. Null when there is none.
     pub fn FindBoardPart(self: *ExpansionBase, old: ?*const expansion.BoardPart, kind: u32, chip: u32) ?*const expansion.BoardPart {
         return libraries.call(self, LVO.FindBoardPart, Fn.FindBoardPart, .{ old, kind, chip });
     }
@@ -156,5 +166,31 @@ pub const ExpansionBase = opaque {
     /// not be driven. Not from interrupts.
     pub fn SetBoardPin(self: *ExpansionBase, pin: usize, asserted: bool) bool {
         return libraries.call(self, LVO.SetBoardPin, Fn.SetBoardPin, .{ pin, asserted });
+    }
+
+    /// A part a reader found while the system runs, from its tag list - kept
+    /// by the caller for as long as the machine runs -, found after the
+    /// board's from now on; every AddPartNotify of its kind told. Null
+    /// without memory or PART_Kind.
+    pub fn AddBoardPart(self: *ExpansionBase, tags: [*]const utility.TagItem) ?*const expansion.BoardPart {
+        return libraries.call(self, LVO.AddBoardPart, Fn.AddBoardPart, .{tags});
+    }
+
+    /// A part AddBoardPart added, taken away: FindBoardPart answers it no
+    /// more, the part and its tags stay readable. False for the board's own
+    /// and one taken away already.
+    pub fn RemBoardPart(self: *ExpansionBase, part: ?*const expansion.BoardPart) bool {
+        return libraries.call(self, LVO.RemBoardPart, Fn.RemBoardPart, .{part});
+    }
+
+    /// `signals` sent to `task` each time a part of `kind` (PARTKIND_ANY:
+    /// any) is added or taken away. Null without memory.
+    pub fn AddPartNotify(self: *ExpansionBase, kind: u32, task: *exec.Task, signals: u32) ?*expansion.PartNotify {
+        return libraries.call(self, LVO.AddPartNotify, Fn.AddPartNotify, .{ kind, task, signals });
+    }
+
+    /// A request AddPartNotify made, ended and freed.
+    pub fn RemPartNotify(self: *ExpansionBase, notify: ?*expansion.PartNotify) void {
+        return libraries.call(self, LVO.RemPartNotify, Fn.RemPartNotify, .{notify});
     }
 };

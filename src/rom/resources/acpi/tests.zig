@@ -46,6 +46,7 @@ test {
     _ = @import("tests/events.zig");
     _ = @import("tests/sleep.zig");
     _ = @import("tests/ec.zig");
+    _ = @import("tests/bridges.zig");
 }
 
 fn setUp() !*AcpiBase {

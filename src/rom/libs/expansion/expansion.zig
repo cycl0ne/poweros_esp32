@@ -68,6 +68,7 @@ const BootNode = @import("boot/_boot.zig").BootNode;
 const ObtainDeviceUnits = @import("device/obtaindeviceunits.zig").ObtainDeviceUnits;
 const ReleaseDeviceUnits = @import("device/releasedeviceunits.zig").ReleaseDeviceUnits;
 const _device = @import("device/_device.zig");
+const _part = @import("part/_part.zig");
 const dos = sdk.dos;
 const loadfile = dos.loadfile;
 const devices = expansion.devices;
@@ -227,11 +228,16 @@ fn setUp(board: ?*Board) !*ExpansionBase {
 }
 
 /// expansion.library's own share taken down - its utility.library opening
-/// closed, its parts and its base freed - leaving utility.library and the
-/// leak check to whoever takes down the rest.
+/// closed, its parts, those added included, and its base freed - leaving
+/// utility.library and the leak check to whoever takes down the rest.
 fn takeDown(eb: *ExpansionBase) *kutility.UtilityBase {
     kexec.SysBase.res_modules = null;
     if (eb.parts) |parts| kexec.FreeMem(kexec.SysBase, @ptrCast(parts), eb.part_count * @sizeOf(expansion.BoardPart));
+    var added = eb.added;
+    while (added) |entry| {
+        added = entry.next;
+        kexec.FreeMem(kexec.SysBase, @ptrCast(entry), @sizeOf(_part.Added));
+    }
     const ub: *kutility.UtilityBase = @ptrCast(@alignCast(eb.utility_base));
     _ = kexec.CloseLibrary(kexec.SysBase, &ub.lib);
     kexec.Remove(kexec.SysBase, &eb.lib.node);
@@ -324,6 +330,129 @@ test "a ROM without a system tag list is a board with no parts" {
     try testing.expectEqual(@as(u32, 0), eb.part_count);
     try testing.expectEqual(@as(?*const expansion.BoardPart, null), FindBoardPart(eb, null, st.PARTKIND_ANY, st.CHIP_ANY));
     try testing.expectEqual(utility.TAG_DONE, SystemTags(eb)[0].tag);
+    try tearDown(eb);
+}
+
+/// The library as a caller reaches it, through its jump table.
+fn library(eb: *ExpansionBase) *sdk.interface.expansion.ExpansionBase {
+    return @ptrCast(&eb.lib);
+}
+
+/// An I2C bus a reader found, named `name` where it is not null.
+fn addedBus(name: ?[*:0]const u8) [3]TagItem {
+    return .{
+        .{ .tag = st.PART_Kind, .data = st.PARTKIND_I2CBUS },
+        if (name) |given| .{ .tag = st.PART_ChipName, .data = @intFromPtr(given) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
+        .{ .tag = utility.TAG_DONE, .data = 0 },
+    };
+}
+
+/// The names of every part, in the order FindBoardPart answers them.
+fn namesOf(eb: *ExpansionBase, names: *[8][]const u8) usize {
+    var count: usize = 0;
+    var part = library(eb).FindBoardPart(null, st.PARTKIND_ANY, st.CHIP_ANY);
+    while (part) |it| : (part = library(eb).FindBoardPart(it, st.PARTKIND_ANY, st.CHIP_ANY)) {
+        names[count] = std.mem.span(it.node.name.?);
+        count += 1;
+    }
+    return count;
+}
+
+test "a part added is found after the board's, numbered after its kind's; one taken away is not" {
+    var board: Board = .{};
+    const eb = try setUp(&board);
+    defer kexec.deinit();
+    const lib = library(eb);
+
+    const first_tags = addedBus("extra");
+    const first = lib.AddBoardPart(&first_tags) orelse return error.NotAdded;
+    // The board has two I2C buses: the one added is the third.
+    try testing.expectEqual(@as(u32, 2), first.unit);
+    try testing.expectEqual(st.PARTKIND_I2CBUS, first.kind);
+    try testing.expectEqual(@intFromPtr(&first_tags), @intFromPtr(first.tags.?));
+    const second_tags = addedBus(null);
+    const second = lib.AddBoardPart(&second_tags) orelse return error.NotAdded;
+    try testing.expectEqual(@as(u32, 3), second.unit);
+
+    var names: [8][]const u8 = undefined;
+    try testing.expectEqual(@as(usize, 6), namesOf(eb, &names));
+    try testing.expectEqualStrings("sdslot", names[3]);
+    try testing.expectEqualStrings("extra", names[4]);
+    // Without a chip name, the kind's.
+    try testing.expectEqualStrings("i2cbus", names[5]);
+    // The board's second bus is followed by the first added.
+    const board_second = FindBoardPart(eb, FindBoardPart(eb, null, st.PARTKIND_I2CBUS, st.CHIP_ANY), st.PARTKIND_I2CBUS, st.CHIP_ANY).?;
+    try testing.expectEqual(first, lib.FindBoardPart(board_second, st.PARTKIND_I2CBUS, st.CHIP_ANY).?);
+
+    try testing.expect(lib.RemBoardPart(first));
+    try testing.expectEqual(@as(usize, 5), namesOf(eb, &names));
+    try testing.expectEqualStrings("i2cbus", names[4]);
+    try testing.expectEqual(second, lib.FindBoardPart(board_second, st.PARTKIND_I2CBUS, st.CHIP_ANY).?);
+    // A walk from the part taken away goes on from where it was, and the
+    // part still reads as it did.
+    try testing.expectEqual(second, lib.FindBoardPart(first, st.PARTKIND_ANY, st.CHIP_ANY).?);
+    try testing.expectEqual(@intFromPtr(&first_tags), @intFromPtr(first.tags.?));
+    // Taken away once; the board's own, and nothing, never.
+    try testing.expect(!lib.RemBoardPart(first));
+    try testing.expect(!lib.RemBoardPart(board_second));
+    try testing.expect(!lib.RemBoardPart(null));
+    // Its unit is the next one's.
+    const third = lib.AddBoardPart(&first_tags) orelse return error.NotAdded;
+    try testing.expectEqual(@as(u32, 2), third.unit);
+    // A list without a kind is no part.
+    const kindless = [_]TagItem{
+        .{ .tag = st.PART_Address, .data = 0x50 },
+        .{ .tag = utility.TAG_DONE, .data = 0 },
+    };
+    try testing.expectEqual(@as(?*const expansion.BoardPart, null), lib.AddBoardPart(&kindless));
+    try tearDown(eb);
+}
+
+test "a request is told of the parts of its kind coming and going, and of no other" {
+    var board: Board = .{};
+    const eb = try setUp(&board);
+    defer kexec.deinit();
+    const lib = library(eb);
+    const sys = eb.sys_base;
+    const task = sys.FindTask(null).?;
+    const buses: u32 = 1 << 20;
+    const any: u32 = 1 << 21;
+    const touches: u32 = 1 << 22;
+    const all = buses | any | touches;
+    const for_buses = lib.AddPartNotify(st.PARTKIND_I2CBUS, task, buses) orelse return error.NoNotify;
+    const for_any = lib.AddPartNotify(st.PARTKIND_ANY, task, any) orelse return error.NoNotify;
+    const for_touches = lib.AddPartNotify(st.PARTKIND_TOUCH, task, touches) orelse return error.NoNotify;
+    _ = sys.SetSignal(0, all);
+
+    const tags = addedBus("extra");
+    const part = lib.AddBoardPart(&tags) orelse return error.NotAdded;
+    try testing.expectEqual(buses | any, sys.SetSignal(0, all) & all);
+    try testing.expect(lib.RemBoardPart(part));
+    try testing.expectEqual(buses | any, sys.SetSignal(0, all) & all);
+    // Nothing taken away, nothing told.
+    try testing.expect(!lib.RemBoardPart(part));
+    try testing.expectEqual(@as(u32, 0), sys.SetSignal(0, all) & all);
+
+    lib.RemPartNotify(for_buses);
+    lib.RemPartNotify(for_any);
+    lib.RemPartNotify(for_touches);
+    lib.RemPartNotify(null);
+    _ = lib.AddBoardPart(&tags) orelse return error.NotAdded;
+    try testing.expectEqual(@as(u32, 0), sys.SetSignal(0, all) & all);
+    try tearDown(eb);
+}
+
+test "a board without parts finds those added" {
+    const eb = try setUp(null);
+    defer kexec.deinit();
+    const lib = library(eb);
+    const tags = addedBus("extra");
+    const part = lib.AddBoardPart(&tags) orelse return error.NotAdded;
+    try testing.expectEqual(@as(u32, 0), part.unit);
+    try testing.expectEqual(part, lib.FindBoardPart(null, st.PARTKIND_ANY, st.CHIP_ANY).?);
+    try testing.expectEqual(@as(?*const expansion.BoardPart, null), lib.FindBoardPart(part, st.PARTKIND_ANY, st.CHIP_ANY));
+    try testing.expect(lib.RemBoardPart(part));
+    try testing.expectEqual(@as(?*const expansion.BoardPart, null), lib.FindBoardPart(null, st.PARTKIND_ANY, st.CHIP_ANY));
     try tearDown(eb);
 }
 

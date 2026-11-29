@@ -334,6 +334,14 @@ const part = eb.FindBoardPart(null, st.PARTKIND_CRYPTO, st.CHIP_JH7110_CRYPTO) o
   again. No driver reads the namespace to find its hardware: it finds its
   part in the list, as on every board. The module above cannot tell the
   difference, and that is the point.
+- **A part the firmware's code describes** is added while the system
+  runs, by the reader of that code (`AddBoardPart`, from a tag list the
+  reader keeps), and taken away where it goes (`RemBoardPart`):
+  `FindBoardPart` finds it after the board's own, and a driver whose
+  part can come later asks to be told when one of its kind comes or goes
+  (`AddPartNotify`) and looks again. acpi.resource adds each host bridge
+  the namespace describes as its start ends, a PCI part labelled with
+  its path, which `C:ShowConfig` lists.
 - **A part nobody lists does not exist.** Every driver of a part answers
   null and goes away quietly, so a new machine starts with none of them
   and gains one at a time. This is what makes a port showable at every
@@ -407,8 +415,9 @@ says true only of what the kernel keeps the registers of.
 
 ### The pattern
 
-The hardware is named in `systemtags.zig`, listed by the board or added
-by the kernel, found by `FindBoardPart`, and absent without consequence. A port that writes none
+The hardware is named in `systemtags.zig`, listed by the board, added
+by the kernel or by a reader of the firmware's code, found by
+`FindBoardPart`, and absent without consequence. A port that writes none
 of them still reaches the desktop; each one it writes is a stage of its
 own, which is why section 9's order is worth keeping to.
 
