@@ -156,6 +156,8 @@ flowchart TB
     m_sound_drivers --> m_rta_library
     m_sound_drivers --> m_rtg_library
     m_sound_drivers --> m_timer_device
+    m_thermal_resource --> m_acpi_resource
+    m_thermal_resource --> m_power_resource
     m_thermal_resource --> m_timer_device
     m_touch_device --> m_expander_resource
     m_touch_device --> m_gpio_resource

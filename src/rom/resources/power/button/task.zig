@@ -2,7 +2,8 @@
 //! The task behind the power button: it waits for the server's signal,
 //! or for what the firmware's code notifies (`../source/acpi.zig`),
 //! tells whoever asked to be told of a press, and where nobody did, turns
-//! the machine off itself.
+//! the machine off itself - as it does, whoever asked, on ShutDown's word
+//! (`../machine/shutdown.zig`).
 //!
 //! **What turning it off means here**: every drive a device feeds is
 //! stopped first, so that a file system writes out what it is holding and
@@ -63,6 +64,7 @@ pub fn start(pb: *PowerBase) bool {
 fn powerTask(sys: *ExecBase) callconv(.c) void {
     const pb: *PowerBase = @alignCast(@fieldParentPtr("task", sys.FindTask(null).?));
     pb.press_signal = signalOf(sys.AllocSignal(-1));
+    if (pb.press_signal != 0) pb.off_signal = signalOf(sys.AllocSignal(-1));
     if (pb.press_signal != 0 and pb.acpi != null) {
         pb.notice_signal = signalOf(sys.AllocSignal(-1));
         if (pb.notice_signal != 0) firmware.listen(pb);
@@ -76,7 +78,11 @@ fn powerTask(sys: *ExecBase) callconv(.c) void {
     // stack stays with the resource, as a running task's would.
     if (pb.press_signal == 0) return;
     while (true) {
-        const woken = sys.Wait(pb.press_signal | pb.notice_signal);
+        const woken = sys.Wait(pb.press_signal | pb.notice_signal | pb.off_signal);
+        if (woken & pb.off_signal != 0) {
+            turnOff(pb);
+            continue;
+        }
         var pressed = woken & pb.press_signal != 0;
         if (woken & pb.notice_signal != 0 and firmware.heard(pb)) pressed = true;
         if (!pressed) continue;
@@ -94,8 +100,8 @@ fn signalOf(bit: i32) u32 {
 
 /// The drives stopped and the machine turned off. Where it does not go
 /// off, the drives are let go again: the machine is still running and is
-/// to go on being usable.
-fn turnOff(pb: *PowerBase) void {
+/// to go on being usable. ShutDown's too, where there is no task.
+pub fn turnOff(pb: *PowerBase) void {
     const sys = pb.sys_base;
     const dos_lib = sys.OpenLibrary(dos.DOSNAME, 0);
     var mounted: drives.List = .{};

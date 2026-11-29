@@ -24,4 +24,7 @@ void RemPowerNotify(?*power.PowerNotify notify)
 /// The machine woken `seconds` from now once it is off (PowerOff); 0
 /// takes the wake away. POWERERR_*.
 u32 SetPowerWake(u32 seconds)
+/// The machine shut down as an unheard press of its button shuts it
+/// down - its drives stopped, then off -, `why` said in the log.
+void ShutDown(?[*:0]const u8 why)
 ##end

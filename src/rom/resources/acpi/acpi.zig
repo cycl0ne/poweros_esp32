@@ -8,29 +8,29 @@
 //! (`_aml.zig`), every opcode's shape, so that a term can be stepped over
 //! whole (`opcodes.zig`), and the loader, which makes each name a table
 //! defines (`load.zig`); `namespace/` is the tree of names, their paths
-//! and the rules a name is looked up by, with the two calls a program
-//! makes (`findacpinode.zig`, `nextacpidevice.zig`); `object/` what a
-//! name holds. `interpreter/` runs the bytecode - the code at a table's
-//! own level as the table loads, and a method when it is called: terms
-//! and their operands on stacks of its own, not on the caller's, the
-//! conversions, the references, the mutexes and events, the
+//! and the rules a name is looked up by, with the three calls a program
+//! makes (`findacpinode.zig`, `nextacpidevice.zig`, `nextacpizone.zig`);
+//! `object/` what a name holds. `interpreter/` runs the bytecode - the
+//! code at a table's own level as the table loads, and a method when it
+//! is called: terms and their operands on stacks of its own, not on the
+//! caller's, the conversions, the references, the mutexes and events, the
 //! notifications queued, more tables loaded; `region/` reads and writes
-//! the fields of the address spaces' regions, unit by unit, and tells
-//! the firmware which spaces can be reached (`_REG`). `template/` reads
-//! what a device uses - the template of descriptors its `_CRS` answers -
-//! into entries of one block (`decode.zig`), with the two calls that
-//! make and free it. `start/` loads the tables and starts the machine as
-//! the firmware asks (`_start.zig`, the order; `startacpi.zig`, the
-//! call); `evaluate/` answers what a name holds or its method answers,
-//! as one block of values, and takes a method's arguments the same way.
+//! the fields of the address spaces' regions, unit by unit, and tells the
+//! firmware which spaces can be reached (`_REG`). `template/` reads what
+//! a device uses - the template of descriptors its `_CRS` answers - into
+//! entries of one block (`decode.zig`), with the two calls that make and
+//! free it. `start/` loads the tables and starts the machine as the
+//! firmware asks (`_start.zig`, the order; `startacpi.zig`, the call);
+//! `evaluate/` answers what a name holds or its method answers, as one
+//! block of values, and takes a method's arguments the same way.
 //! `events/` serves the machine's events - the server on the line the
 //! hardware raises, and the task that runs each event's method - with the
 //! call that lists them; `ec/` is the embedded controller - its space a
 //! transaction a byte through its two ports, and its queries, asked as
 //! its event is raised; `notify/` tells whoever asked of the
-//! notifications the methods send; `sleep/` puts the machine into a
-//! sleep state its firmware describes - off -, and has the clock's alarm
-//! wake it from one.
+//! notifications the methods send; `sleep/` puts the machine into a sleep
+//! state its firmware describes - off -, and has the clock's alarm wake
+//! it from one.
 //!
 //! **Where it runs.** `machine/` is what the interpreter asks of what it
 //! runs in - memory, the log, the lock, the clock and its waits, the
@@ -93,3 +93,4 @@ pub const RemAcpiNotify = @import("notify/remacpinotify.zig").RemAcpiNotify;
 pub const GetAcpiEvents = @import("events/getacpievents.zig").GetAcpiEvents;
 pub const EnterAcpiState = @import("sleep/enteracpistate.zig").EnterAcpiState;
 pub const SetAcpiWake = @import("sleep/setacpiwake.zig").SetAcpiWake;
+pub const NextAcpiZone = @import("namespace/nextacpizone.zig").NextAcpiZone;

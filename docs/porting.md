@@ -304,38 +304,36 @@ const part = eb.FindBoardPart(null, st.PARTKIND_CRYPTO, st.CHIP_JH7110_CRYPTO) o
   (`PART_Bus`: memory, PCI, I2C, I2S, SDIO, RMII, RGMII, the port
   space), its registers (`PART_Address`), its interrupt (`PART_Irq`),
   and whatever that kind of part needs besides - 121 tags in all.
-- **A machine that describes itself** has the kernel build the same kind
-  of list at run time from its firmware's tables and add it, which
+- **A machine that describes itself** has the kernel build the same kind of
+  list at run time from its firmware's tables and add it, which
   `src/main_x64uefi.zig` does for its framebuffer (`CHIP_UEFI_FB`), its
-  clock (`CHIP_MC146818`, with the registers of its alarm's day and
-  month the fixed description names), its power management
-  (`CHIP_ACPI_PM`), its PCI host (`CHIP_PCI_ECAM`), the table of its
-  display devices' video BIOS images (`CHIP_ACPI_VFCT`), which
-  `amdgpu.resource` finds its
-  device's image in, and the root of the tables themselves (`CHIP_ACPI`),
-  from which `C:Acpi` lists them, saves them and reads the fixed
-  description whole. acpi.resource finds the same root at cold start
-  and touches nothing; `C:Acpi START`, which the startup-sequence runs,
-  has it load the firmware's code and start the machine as that code
-  asks - ACPI mode, each device's `_STA` and `_INI`, `\_SB._OSC` - and
-  hand each core the idle states its processor's `_CST` describes
-  (platform.resource's SetIdleStates, which the chip's `idle` chooses
-  from) and the frequencies its `_CPC` gives the core's levels
-  (SetSpeedScale), after which the chip sets the core's speed, and
-  serve the machine's events from then on - each event's method under
-  `\_GPE` run on the resource's own task as the event is raised, the
-  embedded controller's space reached through its two ports and the
-  methods its answers name run as its event is raised, what a
-  method notifies told to whoever asked (AddAcpiNotify: a service's
-  source for that machine, never a driver; power.resource hears the
-  button the tables describe so), and the machine put into the off
-  state they describe on power.resource's PowerOff (EnterAcpiState),
-  with the clock's alarm turned on to wake it from there where
-  SetPowerWake asked for it (SetAcpiWake) - behind a file that keeps a
-  start that never came back from being tried again. No driver reads
-  the namespace to find its hardware: it finds its part in the list, as
-  on every board. The module above cannot tell the difference, and that
-  is the point.
+  clock (`CHIP_MC146818`, with the registers of its alarm's day and month
+  the fixed description names), its power management (`CHIP_ACPI_PM`), its
+  PCI host (`CHIP_PCI_ECAM`), the table of its display devices' video BIOS
+  images (`CHIP_ACPI_VFCT`), which `amdgpu.resource` finds its device's
+  image in, and the root of the tables themselves (`CHIP_ACPI`), from which
+  `C:Acpi` lists them, saves them and reads the fixed description whole.
+  acpi.resource finds the same root at cold start and touches nothing;
+  `C:Acpi START`, which the startup-sequence runs, has it load the
+  firmware's code and start the machine as that code asks - ACPI mode, each
+  device's `_STA` and `_INI`, `\_SB._OSC` - and hand each core the idle
+  states its processor's `_CST` describes (platform.resource's
+  SetIdleStates, which the chip's `idle` chooses from) and the frequencies
+  its `_CPC` gives the core's levels (SetSpeedScale), after which the chip
+  sets the core's speed, and serve the machine's events from then on - each
+  event's method under `\_GPE` run on the resource's own task as the event
+  is raised, the embedded controller's space reached through its two ports
+  and the methods its answers name run as its event is raised, what a method
+  notifies told to whoever asked (AddAcpiNotify: a service's source for that
+  machine, never a driver; power.resource hears the button the tables
+  describe so, and thermal.resource the thermal zones, which it finds with
+  NextAcpiZone), and the machine put into the off state they describe on
+  power.resource's PowerOff (EnterAcpiState), with the clock's alarm turned
+  on to wake it from there where SetPowerWake asked for it (SetAcpiWake) -
+  behind a file that keeps a start that never came back from being tried
+  again. No driver reads the namespace to find its hardware: it finds its
+  part in the list, as on every board. The module above cannot tell the
+  difference, and that is the point.
 - **A part nobody lists does not exist.** Every driver of a part answers
   null and goes away quietly, so a new machine starts with none of them
   and gains one at a time. This is what makes a port showable at every
@@ -373,7 +371,7 @@ happens if it is not there?
 | **A clock that keeps time** | the ESPs' RTC timer, the JH7110's RTC, a PCF8563 on I2C, the Raspberry Pi's behind its firmware, and the battery-backed clock an x86-64 machine has in its port space, with its alarm | `battclock.resource`, one file per source in `source/`, picked by the chip and by `PARTKIND_RTC`; the alarm by WriteBattAlarm | the date is what the file system last wrote, and `C:Date` sets it; without an alarm the machine is not woken at a time |
 | **Bytes that outlive a reset** | the ESPs keep them in the RTC's memory, past the clock's own (`hardware.rtc_timer.batt_memory`), and a `comptime` check refuses a build whose bits do not fit there | `battmem.resource`: `bits/_bits.zig` asks the chip whether there is such a memory, and the bits carry a magic number and a checksum so that what was never written reads as zeroes rather than as rubbish | the bits live in the resource's own base, so every call works and what they hold is lost at the next restart - which is what the three 64-bit machines do today. What is in them is the time zone's rule (`BATTMEM_ZONE`), which `C:SetClock ZONE` writes and utility.library's zone calls read, for the file systems and every program that turns local time into UTC - and the start-up sequence writes it back at every start (`C:SetClock ZONE`), so a machine whose bits do not survive loses nothing a user sees. A machine with a battery-backed clock usually has some bytes beside it - the clock an x86-64 machine has in its port space carries a hundred-odd - and putting them to use is a port's choice rather than a requirement |
 | **Turning the machine off** | the firmware's own call: PSCI, SBI, a UEFI runtime service, the chipset's power management block, or the off state the ACPI tables describe (acpi.resource's EnterAcpiState), and back on from there at a time: the clock's alarm, with the event that wakes the machine (acpi.resource's SetAcpiWake) | `power.resource`: `machine/_machine.zig` per chip, `source/` per hardware, `PARTKIND_POWER`; the time by SetPowerWake | `C:Shutdown` says the machine cannot be turned off rather than leaving it looking hung, and `C:Shutdown WAKE=` that it cannot be woken at a time |
-| **Temperature and fans** | the JH7110's sensor, the BCM2712's AVS monitor, a fan on an RP1 PWM channel | `thermal.resource`, a subfolder per chip, `PARTKIND_THERMAL` and `PARTKIND_FAN` | `C:Temperature` says there is no sensor |
+| **Temperature and fans** | the JH7110's sensor, the BCM2712's AVS monitor, the temperature AMD's processors since the family 17h report of themselves on their internal network, a fan on an RP1 PWM channel; and on a machine whose firmware has code to run, the thermal zones and fans that code describes, a zone at its critical temperature shutting the machine down (power.resource's ShutDown) | `thermal.resource`, a subfolder per chip, `PARTKIND_THERMAL` and `PARTKIND_FAN` - the processor's part (`CHIP_AMD_TCTL`) written by the x86-64 kernel where CPUID and the root complex say it is there; the zones and fans through acpi.resource (`acpi/`) once its start is done | `C:Temperature` says there is no sensor |
 | **A watchdog** | the ESPs' main watchdog timers, an AMD chipset's on an x86-64 machine | `watchdog.resource`: `mwdt.zig` for the ESPs, `x64uefi/fch.zig` for the chipset, found by its SMBus function on PCI | nothing bites; ArmWatchdog refuses |
 | **Battery** | a charger with a readable voltage (CS8501), one whose status reaches only its LED (TP4054) | `battery.resource`, `PARTKIND_BATTERY` | no battery is reported |
 | **Touch** | GT911, ST7123 controllers on I2C | `touch.device`, `PARTKIND_TOUCH` | the mouse |

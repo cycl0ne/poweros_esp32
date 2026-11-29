@@ -11,6 +11,7 @@ acpi.resource/GetAcpiPath
 acpi.resource/GetAcpiResources
 acpi.resource/NextAcpiDevice
 acpi.resource/NextAcpiNotify
+acpi.resource/NextAcpiZone
 acpi.resource/RemAcpiNotify
 acpi.resource/SetAcpiWake
 acpi.resource/StartAcpi
@@ -677,6 +678,62 @@ acpi.resource/StartAcpi
 	    var told: acpi.AcpiNotice = .{};
 	    while (ab.NextAcpiNotify(request, &told)) {
 	        if (told.value == 0x80) pressed();
+	    }
+acpi.resource/NextAcpiZone                          acpi.resource/NextAcpiZone
+
+   NAME
+	NextAcpiZone -- The thermal zone after `old`.
+
+   SYNOPSIS
+	    fn NextAcpiZone(ab: *AcpiBase, old: ?*acpi.AcpiNode) ?*acpi.AcpiNode
+
+   SINCE
+	1.10. LVO -60.
+
+   INPUTS
+	- `old` - the zone the last call answered, or any other node; null to
+	  start at the beginning.
+
+   RESULT
+	The next thermal zone in the namespace's order, or null after the
+	last.
+
+   BEHAVIOR
+	The namespace's order is NextAcpiDevice's: the order the names were
+	defined in, each name followed by those inside it. A thermal zone is
+	a name that holds a ThermalZone - `\_TZ.TZ01`, or one inside a device
+	under `\_SB`. A zone has no `_STA` of its own and is always there;
+	one inside a device whose `_STA` says it is neither present nor
+	working is passed over with the device, and one inside a device that
+	works without being present is not.
+
+   CONTEXT
+	- Waits: for the namespace; for the `_STA` of the devices on the way.
+	- Interrupts: no.
+	- Locks: takes the namespace for itself, given up while a method
+	  sleeps.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The node is the resource's and stays where it is for as long as the
+	system runs.
+
+   NOTES
+	What a zone says of itself is read with EvaluateAcpi: its temperature
+	(`_TMP`), its hot and critical ones (`_HOT`, `_CRT`), how often it
+	wants to be read (`_TZP`), each in its own units. Before StartAcpi
+	the namespace holds the names it starts with alone, and no zone.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`NextAcpiDevice`, `EvaluateAcpi`, `AddAcpiNotify`
+
+   EXAMPLES
+	    var zone: ?*acpi.AcpiNode = null;
+	    while (ab.NextAcpiZone(zone)) |found| : (zone = found) {
+	        // a thermal zone the firmware describes
 	    }
 acpi.resource/RemAcpiNotify                        acpi.resource/RemAcpiNotify
 

@@ -38,13 +38,14 @@ pub const PowerBase = extern struct {
     wake_at: u32 = 0,
     lock: exec.SignalSemaphore = .{},
     /// The task that stops the drives and turns the machine off, the
-    /// signals the server and the firmware's notifications wake it with,
-    /// and its stack: none on a machine with neither a button nor
-    /// firmware code to describe one.
+    /// signals the server, the firmware's notifications and ShutDown
+    /// wake it with, and its stack: none on a machine with neither a
+    /// button nor firmware code to describe one.
     task: exec.Task = .{},
     stack: ?*anyopaque = null,
     press_signal: u32 = 0,
     notice_signal: u32 = 0,
+    off_signal: u32 = 0,
     /// Who started the task, and the signal it is told with that the task
     /// is up: both only until it is.
     starter: ?*exec.Task = null,

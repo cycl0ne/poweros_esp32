@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! thermal.resource's functions: the board's temperatures, as its sensors
-//! last read them, and who is told when one runs hot. A resource: no Open
-//! or Close, its first function in the first slot. The base comes from
-//! OpenResource("thermal.resource").
+//! thermal.resource's functions: the machine's temperatures, as its
+//! sensors last read them, who is told when one runs hot, and its fans. A
+//! resource: no Open or Close, its first function in the first slot. The
+//! base comes from OpenResource("thermal.resource").
 ##include libs/exec/exec as exec
 ##include resources/thermal as thermal
 ##basetype ThermalBase
@@ -17,4 +17,8 @@ bool ReadTemperature(u32 unit, *thermal.ThermalState state)
 ?*thermal.ThermalNotify AddThermalNotify(*exec.Task task, u32 signals)
 /// No more of that.
 void RemThermalNotify(?*thermal.ThermalNotify notify)
+/// Fan `unit` as last read or turned, into `state`: the board's fans
+/// first, then the firmware's. False if there is no such fan, or it has
+/// given nothing yet.
+bool ReadFan(u32 unit, *thermal.FanState state)
 ##end

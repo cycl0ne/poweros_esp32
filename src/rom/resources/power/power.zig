@@ -25,7 +25,9 @@
 //! with AddPowerNotify - and where nobody did, stops the drives so that
 //! what they hold is written out and turns the machine off
 //! (`button/task.zig`), which is what a press means on a machine nobody
-//! is watching.
+//! is watching. A service that finds the machine must stop - a thermal
+//! zone at its critical temperature - has the task do the same with
+//! ShutDown, whoever is watching.
 //!
 //! Each call is a file of its own under `machine/` and `notify/`. The
 //! jump table is power_lvo.zig, the ROM tag and init power_init.zig, the
@@ -115,6 +117,18 @@ test "a machine that cannot be woken at a time says so, and has no wake to take 
     try testing.expectEqual(@as(u32, 0), pb.wake_at);
     try testing.expectEqual(power.POWERERR_OK, call(pb).SetPowerWake(0));
     try testing.expectEqual(@as(u32, 0), pb.wake_at);
+    try tearDown(pb);
+}
+
+test "a shutdown on a machine that cannot go off leaves it running" {
+    const pb = try setUp();
+    defer kexec.deinit();
+    // No task on the host's machine: the work is the caller's, and the
+    // machine, which cannot go off, goes on running - with a reason and
+    // without one.
+    try testing.expectEqual(@as(u32, 0), pb.off_signal);
+    call(pb).ShutDown("a test");
+    call(pb).ShutDown(null);
     try tearDown(pb);
 }
 

@@ -22,6 +22,7 @@ pub const LVO = struct {
     pub const AddPowerNotify = libraries.lvo(2);
     pub const RemPowerNotify = libraries.lvo(3);
     pub const SetPowerWake = libraries.lvo(4);
+    pub const ShutDown = libraries.lvo(5);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -32,6 +33,7 @@ pub const Fn = struct {
     pub const AddPowerNotify = *const fn (*PowerBase, *exec.Task, u32) callconv(.c) ?*power.PowerNotify;
     pub const RemPowerNotify = *const fn (*PowerBase, ?*power.PowerNotify) callconv(.c) void;
     pub const SetPowerWake = *const fn (*PowerBase, u32) callconv(.c) u32;
+    pub const ShutDown = *const fn (*PowerBase, ?[*:0]const u8) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -69,5 +71,11 @@ pub const PowerBase = opaque {
     /// takes the wake away. POWERERR_*.
     pub fn SetPowerWake(self: *PowerBase, seconds: u32) u32 {
         return libraries.call(self, LVO.SetPowerWake, Fn.SetPowerWake, .{seconds});
+    }
+
+    /// The machine shut down as an unheard press of its button shuts it
+    /// down - its drives stopped, then off -, `why` said in the log.
+    pub fn ShutDown(self: *PowerBase, why: ?[*:0]const u8) void {
+        return libraries.call(self, LVO.ShutDown, Fn.ShutDown, .{why});
     }
 };

@@ -41,13 +41,16 @@ pub const speeds = [_]u8{ 0, 125, 150, 175, 250 };
 pub const top: u8 = trips.len;
 
 /// A fan: its chip and where its registers are, as its part gives them,
-/// its pin, the step it is at, and whether it started.
+/// its pin, the step it is at, whether it started, what its part names
+/// it, and how many times it was turned.
 pub const Fan = extern struct {
     chip: u32 = 0,
     base: usize = 0,
     pin: u8 = 0,
     step: u8 = top,
     started: bool = false,
+    name: ?[*:0]const u8 = null,
+    serial: u32 = 0,
 };
 
 /// The board's fans into `tb`, each started at full speed; none without
@@ -64,10 +67,13 @@ pub fn find(tb: *ThermalBase) void {
     while (tb.fan_count < max_fans) {
         part = eb.FindBoardPart(part, st.PARTKIND_FAN, st.CHIP_ANY) orelse break;
         const tags = part.?.tags;
+        const label = ub.GetTagData(st.PART_Label, 0, tags);
+        const named = if (label != 0) label else ub.GetTagData(st.PART_ChipName, 0, tags);
         var fan: Fan = .{
             .chip = @truncate(ub.GetTagData(st.PART_Chip, 0, tags)),
             .base = ub.GetTagData(st.PART_Address, 0, tags),
             .pin = boardpin.BoardPin.of(ub.GetTagData(st.PART_Pin, 0, tags)).number,
+            .name = if (named != 0) @ptrFromInt(named) else null,
         };
         fan.started = start(&fan);
         tb.fans[tb.fan_count] = fan;
@@ -90,6 +96,7 @@ fn start(fan: *const Fan) bool {
 pub fn turn(tb: *ThermalBase, reading: ?i32) void {
     for (tb.fans[0..tb.fan_count]) |*fan| {
         if (!fan.started) continue;
+        fan.serial +%= 1;
         const step = stepFor(fan.step, reading);
         if (step == fan.step) continue;
         fan.step = step;
@@ -97,6 +104,13 @@ pub fn turn(tb: *ThermalBase, reading: ?i32) void {
             if (fan.chip == st.CHIP_RP1_PWM) rp1.set(fan.base, fan.pin, speeds[step]);
         }
     }
+}
+
+/// The share of its full speed a fan at `step` is driven at, in
+/// hundredths, rounded.
+pub fn percentOf(step: u8) u32 {
+    const speed: u32 = speeds[@min(step, top)];
+    return (speed * 100 + 127) / 255;
 }
 
 /// The step for `reading` of a fan at step `was`: each trip from the first

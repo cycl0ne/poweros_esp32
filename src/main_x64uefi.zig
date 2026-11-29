@@ -112,6 +112,10 @@ var power_part: [15]Tag = @splat(.done);
 /// The video BIOS images' part, where the firmware's tables have a table
 /// of them: the display device's driver reads its own out of it.
 var video_bios_part: [6]Tag = @splat(.done);
+/// The processor's own temperature sensor's part, where the processor
+/// reports its temperature itself and its root complex is where the
+/// firmware's configuration space begins.
+var sensor_part: [8]Tag = @splat(.done);
 /// The firmware's tables' own part, where their root was found and holds:
 /// where that root is, for what reads more of them than the kernel does -
 /// `C:Acpi`, which lists them and saves them.
@@ -120,6 +124,17 @@ var tables_part: [7]Tag = @splat(.done);
 /// gathered writes: both go in the boot's lines.
 var screen_declared = false;
 var screen_gathered = false;
+/// How many parts the firmware described found no room in the board's
+/// list: said in the boot's lines, as `firmware_parts` to raise.
+var parts_left_out: u32 = 0;
+
+/// `part` added to the board's description: false, and one more left
+/// out, where its list has no room left.
+fn addPart(part: [*]const Tag) bool {
+    const added = boards.system.addPart(part);
+    if (!added) parts_left_out += 1;
+    return added;
+}
 
 /// PCI's configuration space, written into the board's description as
 /// its host bridge - with where a function's messages go, what the first
@@ -143,7 +158,75 @@ fn takePci() void {
         .pointer(st.PART_Label, "PCI Express"),
         .done,
     };
-    _ = boards.system.addPart(&pci_part);
+    _ = addPart(&pci_part);
+}
+
+/// The processor's temperature, written into the board's description as
+/// a thermal part where the processor reports it of itself - AMD's since
+/// the family 17h, Hygon's of the family 18h - on its internal network,
+/// which its root complex's configuration space reaches: thermal.resource
+/// reads it there (`src/rom/resources/thermal/amd/sensor.zig`). The root
+/// complex is looked at through PCI's two ports, since the memory its
+/// configuration space is in is not mapped yet, and is AMD's or Hygon's
+/// host bridge at bus 0, device 0, function 0, at the start of the
+/// configuration space the tables name. A processor that reads above its
+/// die by a fixed amount - a few of the family 17h, as their brand names
+/// them - has it in the part.
+fn takeSensor() void {
+    if (tables.ecam_base == 0 or tables.ecam_first_bus != 0) return;
+    const top = cpu.leaf(0, 0);
+    const basic = cpu.leaf(1, 0);
+    const base_family = basic.eax >> 8 & 0xF;
+    const family = base_family + if (base_family == 0xF) basic.eax >> 20 & 0xFF else 0;
+    const amd = top.ebx == 0x6874_7541 and top.edx == 0x6974_6E65 and top.ecx == 0x444D_4163; // "AuthenticAMD"
+    const hygon = top.ebx == 0x6F67_7948 and top.edx == 0x6E65_476E and top.ecx == 0x656E_6975; // "HygonGenuine"
+    const reports = (amd and (family == 0x17 or family == 0x19 or family == 0x1A)) or (hygon and family == 0x18);
+    if (!reports) return;
+    const id = rootWord(0);
+    const vendor = id & 0xFFFF;
+    if (vendor != 0x1022 and vendor != 0x1D94) return;
+    if (rootWord(8) >> 16 != 0x0600) return;
+    sensor_part = .{
+        .value(st.PART_Kind, st.PARTKIND_THERMAL),
+        .value(st.PART_Chip, st.CHIP_AMD_TCTL),
+        .pointer(st.PART_ChipName, "amd tctl"),
+        .value(st.PART_Bus, st.BUS_MEMORY),
+        .value(st.PART_Address, @intCast(tables.ecam_base)),
+        .value(st.PART_TempOffset, if (family == 0x17) tctlOffset() else 0),
+        .pointer(st.PART_Label, "Processor"),
+        .done,
+    };
+    _ = addPart(&sensor_part);
+}
+
+/// A word of the root complex's configuration space, at `offset`, read
+/// through PCI's two ports.
+fn rootWord(offset: u8) u32 {
+    hardware.mmio.out32(hardware.map.PCI_CONFIG_ADDRESS, 0x8000_0000 | @as(u32, offset));
+    return hardware.mmio.in32(hardware.map.PCI_CONFIG_DATA);
+}
+
+/// The processors of the family 17h that read above their die, by what
+/// their brand says, and by how much, in thousandths of a degree.
+const TctlOffset = struct { brand: []const u8, offset: u32 };
+const tctl_offsets = [_]TctlOffset{
+    .{ .brand = "AMD Ryzen 5 1600X", .offset = 20_000 },
+    .{ .brand = "AMD Ryzen 7 1700X", .offset = 20_000 },
+    .{ .brand = "AMD Ryzen 7 1800X", .offset = 20_000 },
+    .{ .brand = "AMD Ryzen 7 2700X", .offset = 10_000 },
+    .{ .brand = "AMD Ryzen Threadripper 19", .offset = 27_000 },
+    .{ .brand = "AMD Ryzen Threadripper 29", .offset = 27_000 },
+};
+
+/// How far this processor of the family 17h reads above its die: 0 for
+/// one whose brand is not among them.
+fn tctlOffset() u32 {
+    const said = cpu.identity();
+    const brand = std.mem.sliceTo(&said.brand, 0);
+    for (tctl_offsets) |entry| {
+        if (std.mem.indexOf(u8, brand, entry.brand) != null) return entry.offset;
+    }
+    return 0;
 }
 
 /// The machine's power management, written into the board's description:
@@ -173,7 +256,7 @@ fn takePower() void {
         .pointer(st.PART_Label, "power"),
         .done,
     };
-    _ = boards.system.addPart(&power_part);
+    _ = addPart(&power_part);
 }
 
 /// The machine's battery-backed clock, written into the board's
@@ -192,7 +275,7 @@ fn takeClock() void {
         .value(st.PART_MonthAlarm, tables.rtc_month_alarm),
         .done,
     };
-    _ = boards.system.addPart(&clock_part);
+    _ = addPart(&clock_part);
 }
 
 /// The firmware's table of video BIOS images, written into the board's
@@ -209,7 +292,7 @@ fn takeVideoBios() void {
         .value(st.PART_Address, @intCast(tables.vfct)),
         .done,
     };
-    _ = boards.system.addPart(&video_bios_part);
+    _ = addPart(&video_bios_part);
 }
 
 /// The firmware's tables, written into the board's description as its
@@ -227,7 +310,7 @@ fn takeTables() void {
         .pointer(st.PART_Label, "firmware tables"),
         .done,
     };
-    _ = boards.system.addPart(&tables_part);
+    _ = addPart(&tables_part);
 }
 
 /// The framebuffer the firmware lit, written into the board's description
@@ -265,7 +348,7 @@ fn takeScreen() void {
         .value(rtg.tags.RTGA_Compose, 1),
         .done,
     };
-    screen_declared = boards.system.addPart(&panel);
+    screen_declared = addPart(&panel);
 }
 
 /// The machine's figures, from the board, the handover and the firmware's
@@ -293,6 +376,7 @@ fn takeBoard(machine: *const handover.Handover) void {
     tables = hardware.acpi.read(tables_at);
     takeClock();
     takePci();
+    takeSensor();
     takePower();
     takeVideoBios();
     takeTables();
@@ -543,6 +627,9 @@ export fn kmain(at: usize) callconv(.c) noreturn {
             @as(u64, screen.base),
             @as([*:0]const u8, if (screen_gathered) "gathered" else "one by one: the map could not gather them"),
         });
+    }
+    if (parts_left_out != 0) {
+        note("%u parts the firmware describes left out: the board's list has no room for them (firmware_parts)", .{parts_left_out});
     }
     note("random numbers from %s", .{
         @as([*:0]const u8, if (hardware.rng.fromHardware()) "the core's own generator" else "timing jitter: no generator"),

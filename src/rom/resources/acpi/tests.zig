@@ -28,6 +28,7 @@ test {
     _ = @import("namespace/_namespace.zig");
     _ = @import("namespace/findacpinode.zig");
     _ = @import("namespace/nextacpidevice.zig");
+    _ = @import("namespace/nextacpizone.zig");
     _ = @import("aml/_aml.zig");
     _ = @import("aml/opcodes.zig");
     _ = @import("aml/load.zig");

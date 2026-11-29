@@ -61,4 +61,7 @@ u32 EnterAcpiState(u32 state)
 /// What wakes the machine from a sleep state turned on, the rest off:
 /// ACPI_WAKEF_*. Whether it could be done (ACPIERR_*).
 u32 SetAcpiWake(u32 wakes)
+/// The thermal zone after `old` in the namespace's order (null: the
+/// first); null after the last.
+?*acpi.AcpiNode NextAcpiZone(?*acpi.AcpiNode old)
 ##end

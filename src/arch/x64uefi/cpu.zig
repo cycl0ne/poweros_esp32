@@ -98,7 +98,8 @@ pub fn identifyHere() void {
     identities[coreId()] = identity();
 }
 
-fn identity() Identity {
+/// What the core this runs on says of itself, read now.
+pub fn identity() Identity {
     var said: Identity = .{};
     if (leaf(0x8000_0000, 0).eax >= 0x8000_0004) {
         for (0..3) |index| {

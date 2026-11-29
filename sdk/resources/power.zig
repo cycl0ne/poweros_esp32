@@ -32,6 +32,10 @@
 //! match - the time of day, the day of the month, the month -: a day, a
 //! month or a year.
 //!
+//! **When the machine must stop** - a service finds it at a critical
+//! temperature - ShutDown does what a press does where nobody listens,
+//! whoever does: the drives stopped, then the machine off.
+//!
 //! Get its base with OpenResource(POWERNAME); its functions are in
 //! sdk/interface/power.zig.
 

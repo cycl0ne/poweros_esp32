@@ -408,6 +408,10 @@ pub const PART_PinCts = PART_Dummy + 0x5A;
 /// of day alone - or the time and the day.
 pub const PART_DayAlarm = PART_Dummy + 0x5B;
 pub const PART_MonthAlarm = PART_Dummy + 0x5C;
+/// How far a temperature sensor reads above what it measures, in
+/// thousandths of a degree: taken off each of its readings. Absent where
+/// it reads what it measures.
+pub const PART_TempOffset = PART_Dummy + 0x5D;
 
 /// What PART_SharedMemory points at.
 pub const SharedMemory = extern struct {
@@ -868,6 +872,14 @@ pub const CHIP_BCM2711_RNG200: u32 = 59;
 /// INTD the three interrupts after it. On the Raspberry Pi 4 Model B the
 /// VL805 behind it is the USB-A sockets.
 pub const CHIP_BCM2711_PCIE: u32 = 60;
+/// The temperature AMD's processors since the family 17h - and Hygon's of
+/// the family 18h - report of themselves (PARTKIND_THERMAL on
+/// BUS_MEMORY): PART_Address the configuration space of the processor's
+/// root complex (bus 0, device 0, function 0), through which the
+/// register is reached on the processor's own network; PART_TempOffset
+/// where the processor reads above its die. The processor names its
+/// family, and the kernel puts it here.
+pub const CHIP_AMD_TCTL: u32 = 63;
 
 // How a part is reached.
 pub const BUS_NONE: u32 = 0;
