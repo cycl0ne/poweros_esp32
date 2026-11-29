@@ -9422,7 +9422,9 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             if (kind == .f32x1) return Error.Type;
             const vector = try operand(work, operands[2], kind);
             const scalar = try operand(work, operands[3], .f32x1);
-            work.step_of[id] = try put(work, .{ .tag = .mul, .kind = kind, .a = vector, .b = scalar });
+            // vtn's fmul of the vector and the scalar, read in each float
+            // (vtn_alu.c:885-888), folded as any (since 1.256).
+            work.step_of[id] = try binary(work, .mul, vector, scalar);
         },
         .transpose, .matrix_times_scalar, .matrix_times_vector, .vector_times_matrix, .matrix_times_matrix, .outer_product => {
             // vtn_handle_matrix_alu's matrix opcodes (vtn_alu.c:182-237)
@@ -10914,10 +10916,7 @@ fn immediateOf(work: *Work, value: f32, kind: Kind) Error!u16 {
 /// functions - fexp2, flog2, fsin, fcos - which NIR folds with the host's
 /// libm, to no bit the walk could promise.
 fn foldedOf(work: *Work, tag: Tag, a: u16, b: ?u16) Error!?u16 {
-    switch (tag) {
-        .add, .sub, .mul, .min, .max, .set_less, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .sat, .sign => {},
-        else => return null,
-    }
+    if (!foldsFloats(tag)) return null;
     // Each float of a constant, or of a vec or a component of one, which
     // nir_opt_constant_folding makes a load_const first (since 1.176).
     const parts = work.steps[a].kind.parts();
@@ -10933,32 +10932,91 @@ fn foldedOf(work: *Work, tag: Tag, a: u16, b: ?u16) Error!?u16 {
     }
     if (work.pool_count + parts > work.pool.len) return Error.Uniforms;
     const out = work.pool_count;
-    for (0..parts) |k| {
-        const x = xs[k];
-        const y = ys[k];
-        work.pool[out + k] = switch (tag) {
-            .add => x + y,
-            .sub => x - y,
-            .mul => x * y,
-            // util_min_num and util_max_num: a NaN loses.
-            .min => if (std.math.isNan(x)) y else if (std.math.isNan(y)) x else @min(x, y),
-            .max => if (std.math.isNan(x)) y else if (std.math.isNan(y)) x else @max(x, y),
-            .set_less => if (x < y) 1.0 else 0.0,
-            .negate => -x,
-            .abs => @abs(x),
-            .floor => @floor(x),
-            .ceil => @ceil(x),
-            .trunc => @trunc(x),
-            .round => roundEven(x),
-            .recip => 1.0 / x,
-            .rsqrt => 1.0 / @sqrt(x),
-            .sat => if (std.math.isNan(x)) 0.0 else @min(@max(x, 0.0), 1.0),
-            .sign => if (std.math.isNan(x)) 0.0 else if (x == 0.0) x else if (x > 0.0) 1.0 else -1.0,
-            else => unreachable,
-        };
-    }
+    for (0..parts) |k| work.pool[out + k] = floatFolded(tag, xs[k], ys[k]);
     work.pool_count += parts;
     return try put(work, .{ .tag = .constant, .kind = work.steps[a].kind, .at = out });
+}
+
+/// Whether `foldedOf` folds `tag`.
+fn foldsFloats(tag: Tag) bool {
+    return switch (tag) {
+        .add, .sub, .mul, .min, .max, .set_less, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .sat, .sign => true,
+        else => false,
+    };
+}
+
+/// `tag` of the floats `x` and `y`, as nir_opcodes.py has it; `y` is
+/// `x` again for an operation of one.
+fn floatFolded(tag: Tag, x: f32, y: f32) f32 {
+    return switch (tag) {
+        .add => x + y,
+        .sub => x - y,
+        .mul => x * y,
+        // util_min_num and util_max_num: a NaN loses.
+        .min => if (std.math.isNan(x)) y else if (std.math.isNan(y)) x else @min(x, y),
+        .max => if (std.math.isNan(x)) y else if (std.math.isNan(y)) x else @max(x, y),
+        .set_less => if (x < y) 1.0 else 0.0,
+        .negate => -x,
+        .abs => @abs(x),
+        .floor => @floor(x),
+        .ceil => @ceil(x),
+        .trunc => @trunc(x),
+        .round => roundEven(x),
+        .recip => 1.0 / x,
+        .rsqrt => 1.0 / @sqrt(x),
+        .sat => if (std.math.isNan(x)) 0.0 else @min(@max(x, 0.0), 1.0),
+        .sign => if (std.math.isNan(x)) 0.0 else if (x == 0.0) x else if (x > 0.0) 1.0 else -1.0,
+        else => unreachable,
+    };
+}
+
+/// nir_lower_alu_to_scalar's operation of a vector one of whose floats
+/// folds and another does not (preprocess_nir, v3dv_pipeline.c:404, and
+/// v3d_optimize_nir again, nir_to_vir.c:2259): an operation of each
+/// float, the constant nir_opt_constant_folding makes of it where its
+/// operands are (:2281), and the vec of them, which the back end reads
+/// float by float as it reads any. `op` is a `Tag` that `foldedOf` folds
+/// or an `Integer`, `b` of `a`'s kind or one float, read in each. Null
+/// where every float folds, which `foldedOf` and `foldedInteger` fold
+/// whole, and where none does: the operation is kept whole then, as it
+/// was before, where Mesa's is still an instruction a float
+/// (docs/facet-vulkan10.md item 57's left-outs). Until 1.256 a vector of
+/// floats some constant was an operation of it all, which multiplied the
+/// constants at run time.
+fn channelsOf(work: *Work, comptime Op: type, op: Op, a: u16, b: ?u16) Error!?u16 {
+    if (Op == Tag and !foldsFloats(op)) return null;
+    const parts = work.steps[a].kind.parts();
+    if (parts == 1) return null;
+    var xs: [4]?u32 = undefined;
+    var ys: [4]?u32 = undefined;
+    var folding: usize = 0;
+    for (0..parts) |k| {
+        xs[k] = floatBits(work, partOf(work, a, @intCast(k)));
+        ys[k] = if (b) |at| floatBits(work, partOf(work, at, channelIn(work, at, k))) else xs[k];
+        if (xs[k] != null and ys[k] != null) folding += 1;
+    }
+    if (folding == 0 or folding == parts) return null;
+    var floats: [4]u16 = undefined;
+    for (0..parts) |k| {
+        if (xs[k] != null and ys[k] != null) {
+            const x = xs[k].?;
+            const y = ys[k].?;
+            floats[k] = try wordConstant(work, if (Op == Tag) @bitCast(floatFolded(op, @bitCast(x), @bitCast(y))) else wordFolded(op, x, y));
+            continue;
+        }
+        // A constant's float a component of it, as `dotOf` reads one,
+        // which the back end reads as one uniform of the vector.
+        const x = try floatOf(work, partOf(work, a, @intCast(k)));
+        const y = if (b) |at| try floatOf(work, partOf(work, at, channelIn(work, at, k))) else 0;
+        floats[k] = try put(work, if (Op == Tag) .{ .tag = op, .kind = .f32x1, .a = x, .b = y } else integerStep(op, .f32x1, x, y));
+    }
+    return try vectorOf(work, floats[0..parts]);
+}
+
+/// The float of `at` an operation's float `k` reads: `k`, or the one
+/// float of one.
+fn channelIn(work: *const Work, at: u16, k: usize) u8 {
+    return if (work.steps[at].kind == .f32x1) 0 else @intCast(k);
 }
 
 /// _mesa_roundevenf: to the nearest whole float, a half to the even one.
@@ -10991,6 +11049,7 @@ fn dotOf(work: *Work, a: u16, b: u16) Error!u16 {
 /// `tag` of `a`, or the constant it folds to.
 fn unary(work: *Work, tag: Tag, a: u16) Error!u16 {
     if (try foldedOf(work, tag, a, null)) |constant| return constant;
+    if (try channelsOf(work, Tag, tag, a, null)) |vector| return vector;
     return put(work, .{ .tag = tag, .kind = work.steps[a].kind, .a = a });
 }
 
@@ -10998,6 +11057,7 @@ fn unary(work: *Work, tag: Tag, a: u16) Error!u16 {
 /// Or the constant it folds to.
 fn integerOf(work: *Work, op: Integer, a: u16, b: ?u16) Error!u16 {
     if (try foldedInteger(work, op, a, b)) |constant| return constant;
+    if (try channelsOf(work, Integer, op, a, b)) |vector| return vector;
     return put(work, .{ .tag = .integer, .kind = work.steps[a].kind, .a = a, .b = b orelse 0, .at = @intFromEnum(op) });
 }
 
@@ -11521,53 +11581,54 @@ fn foldedInteger(work: *Work, op: Integer, a: u16, b: ?u16) Error!?u16 {
     const parts = of_a.kind.parts();
     if (work.pool_count + parts > work.pool.len) return Error.Uniforms;
     const out = work.pool_count;
-    for (0..parts) |k| {
-        const x: u32 = @bitCast(work.pool[of_a.at + k]);
-        const y: u32 = @bitCast(work.pool[of_b.at + k]);
-        const sx: i32 = @bitCast(x);
-        const sy: i32 = @bitCast(y);
-        const f: f32 = @bitCast(x);
-        const word: u32 = switch (op) {
-            .iadd => x +% y,
-            .isub => x -% y,
-            .imul => x *% y,
-            .ineg => 0 -% x,
-            .iabs => @bitCast(if (sx < 0) 0 -% sx else sx),
-            .imin => @bitCast(@min(sx, sy)),
-            .imax => @bitCast(@max(sx, sy)),
-            .umin => @min(x, y),
-            .umax => @max(x, y),
-            .ishl => x << @intCast(y & 31),
-            .ishr => @bitCast(sx >> @intCast(y & 31)),
-            .ushr => x >> @intCast(y & 31),
-            .iand => x & y,
-            .ior => x | y,
-            .ixor => x ^ y,
-            .inot => ~x,
-            .f2i32 => @bitCast(if (std.math.isNan(f)) 0 else @as(i32, @intFromFloat(@min(@max(@trunc(f), -2147483648.0), 2147483520.0)))),
-            .f2u32 => if (std.math.isNan(f)) 0 else @as(u32, @intFromFloat(@min(@max(@trunc(f), 0.0), 4294967040.0))),
-            .i2f32 => @bitCast(@as(f32, @floatFromInt(sx))),
-            .u2f32 => @bitCast(@as(f32, @floatFromInt(x))),
-            .b2f32 => if (x != 0) @as(u32, @bitCast(@as(f32, 1.0))) else 0,
-            .b2i32 => if (x != 0) 1 else 0,
-            .uclz => @clz(x),
-            .pack_half => halvesOf(f, @bitCast(y)),
-            .half_float => @bitCast(floatOfHalf(x)),
-            .pack_unorm_8 => unormsOfHalves(x),
-            .pack_4x8 => bytesOfPairs(x, y),
-            .pack_2x16 => (x & 0xffff) | y << 16,
-            .pack_11f11f10f => smallFloatsOf(x, y),
-            .unorm_16 => unorm16Of(f),
-            .pack_snorm_8 => snormsOfHalves(x),
-            .snorm_16 => snorm16Of(f),
-            .pack_unorm_10 => unorm10sOfHalves(x, 1023),
-            .pack_unorm_10_2 => unorm10sOfHalves(x, 3),
-            .pack_10_10_10_2 => wordOf1010102(x, y),
-        };
-        work.pool[out + k] = @bitCast(word);
-    }
+    for (0..parts) |k| work.pool[out + k] = @bitCast(wordFolded(op, @bitCast(work.pool[of_a.at + k]), @bitCast(work.pool[of_b.at + k])));
     work.pool_count += parts;
     return try put(work, .{ .tag = .constant, .kind = of_a.kind, .at = out });
+}
+
+/// `op` of the words `x` and `y`, as `foldedInteger` folds it; `y` is
+/// `x` again for an operation of one.
+fn wordFolded(op: Integer, x: u32, y: u32) u32 {
+    const sx: i32 = @bitCast(x);
+    const sy: i32 = @bitCast(y);
+    const f: f32 = @bitCast(x);
+    return switch (op) {
+        .iadd => x +% y,
+        .isub => x -% y,
+        .imul => x *% y,
+        .ineg => 0 -% x,
+        .iabs => @bitCast(if (sx < 0) 0 -% sx else sx),
+        .imin => @bitCast(@min(sx, sy)),
+        .imax => @bitCast(@max(sx, sy)),
+        .umin => @min(x, y),
+        .umax => @max(x, y),
+        .ishl => x << @intCast(y & 31),
+        .ishr => @bitCast(sx >> @intCast(y & 31)),
+        .ushr => x >> @intCast(y & 31),
+        .iand => x & y,
+        .ior => x | y,
+        .ixor => x ^ y,
+        .inot => ~x,
+        .f2i32 => @bitCast(if (std.math.isNan(f)) 0 else @as(i32, @intFromFloat(@min(@max(@trunc(f), -2147483648.0), 2147483520.0)))),
+        .f2u32 => if (std.math.isNan(f)) 0 else @as(u32, @intFromFloat(@min(@max(@trunc(f), 0.0), 4294967040.0))),
+        .i2f32 => @bitCast(@as(f32, @floatFromInt(sx))),
+        .u2f32 => @bitCast(@as(f32, @floatFromInt(x))),
+        .b2f32 => if (x != 0) @as(u32, @bitCast(@as(f32, 1.0))) else 0,
+        .b2i32 => if (x != 0) 1 else 0,
+        .uclz => @clz(x),
+        .pack_half => halvesOf(f, @bitCast(y)),
+        .half_float => @bitCast(floatOfHalf(x)),
+        .pack_unorm_8 => unormsOfHalves(x),
+        .pack_4x8 => bytesOfPairs(x, y),
+        .pack_2x16 => (x & 0xffff) | y << 16,
+        .pack_11f11f10f => smallFloatsOf(x, y),
+        .unorm_16 => unorm16Of(f),
+        .pack_snorm_8 => snormsOfHalves(x),
+        .snorm_16 => snorm16Of(f),
+        .pack_unorm_10 => unorm10sOfHalves(x, 1023),
+        .pack_unorm_10_2 => unorm10sOfHalves(x, 3),
+        .pack_10_10_10_2 => wordOf1010102(x, y),
+    };
 }
 
 /// pack_half_2x16_split's word of `low` and `high`, each the half
@@ -11726,6 +11787,7 @@ fn smallFloatOf(value: f32, comptime bits: u5) u32 {
 
 fn binary(work: *Work, tag: Tag, a: u16, b: u16) Error!u16 {
     if (try foldedOf(work, tag, a, b)) |constant| return constant;
+    if (try channelsOf(work, Tag, tag, a, b)) |vector| return vector;
     return put(work, .{ .tag = tag, .kind = work.steps[a].kind, .a = a, .b = b });
 }
 
@@ -12784,14 +12846,13 @@ fn directionOf(work: *Work, coordinate: u16) Error!u16 {
 /// it from what is left (since 1.179).
 fn normalizedCube(work: *Work, coordinate: u16) Error!u16 {
     const direction = try directionOf(work, coordinate);
-    const magnitudes = try put(work, .{ .tag = .abs, .kind = .f32x3, .a = direction });
-    var largest = try floatOf(work, .{ .step = magnitudes, .part = 0 });
+    const magnitudes = try unary(work, .abs, direction);
+    var largest = try floatOf(work, partOf(work, magnitudes, 0));
     for (1..3) |k| {
-        const next = try floatOf(work, .{ .step = magnitudes, .part = @intCast(k) });
-        largest = try put(work, .{ .tag = .max, .kind = .f32x1, .a = largest, .b = next });
+        const next = try floatOf(work, partOf(work, magnitudes, @intCast(k)));
+        largest = try binary(work, .max, largest, next);
     }
-    const reciprocal = try put(work, .{ .tag = .recip, .kind = .f32x1, .a = largest });
-    return put(work, .{ .tag = .mul, .kind = .f32x3, .a = direction, .b = reciprocal });
+    return binary(work, .mul, direction, try unary(work, .recip, largest));
 }
 
 fn operand(work: *Work, word: u32, kind: Kind) Error!u16 {
@@ -24550,6 +24611,92 @@ test "through Mesa's back end, FacetBoth 1.105's three robust programs are compi
         "uint_less(iadd(35, " ++ floats ++ "), size1)",
         "uint_less(iadd(39, " ++ floats ++ "), size1)",
     });
+}
+
+/// How many steps of `tag`, and of `op` where it is `.integer`, the
+/// program has of one float and how many of more.
+fn countedSteps(work: *const Work, tag: Tag, op: ?Integer) [2]usize {
+    var counted = [2]usize{ 0, 0 };
+    for (work.program()) |each| {
+        if (each.tag != tag) continue;
+        if (op) |which| if (!isIntegerOp(each, which)) continue;
+        counted[@intFromBool(each.kind != .f32x1)] += 1;
+    }
+    return counted;
+}
+
+/// The one step of `tag` of the program, at `at` where it is given.
+fn onlyStep(work: *const Work, tag: Tag, at: ?u32) !Step {
+    var found: ?Step = null;
+    for (work.program()) |each| {
+        if (each.tag != tag) continue;
+        if (at) |which| if (each.at != which) continue;
+        if (found != null) return error.TestUnexpectedResult;
+        found = each;
+    }
+    return found orelse error.TestUnexpectedResult;
+}
+
+test "through Mesa's back end, a vector some of whose floats are constant is an operation of each float, the constant ones folded" {
+    // nir_lower_alu_to_scalar, then nir_opt_constant_folding (since
+    // 1.256): FacetBoth's vec4(red, green, 128.0, 255.0) / 255.0 is two
+    // multiplications, and its blue and alpha the constant bytes 128 and
+    // 255, which the Rgba8 store packs with the computed pair: a VFPACK
+    // and a VFTOUNORM8 fewer, and the two multiplications of constants.
+    const work = try testing.allocator.create(Work);
+    defer testing.allocator.destroy(work);
+    work.* = .{};
+    const stored = try computeThroughMesa(work, &reference.glslc_partly_constant);
+    try testing.expectEqual([2]usize{ 2, 0 }, countedSteps(work, .mul, null));
+    try testing.expectEqual([2]usize{ 1, 0 }, countedSteps(work, .integer, .pack_unorm_8));
+    const word = work.steps[(try onlyStep(work, .image_store, null)).b];
+    try testing.expect(isIntegerOp(word, .pack_4x8));
+    try testing.expectEqual(@as(?u32, 0x00ff_0080), floatBits(work, .{ .step = word.b, .part = 0 }));
+    try testing.expectEqual(@as(usize, 29), stored.words.len);
+    // The same vector's blue doubled and alpha -1, stored as halves: the
+    // second pair one constant word, the halves of 128 / 255 * 2 and -1.
+    work.* = .{};
+    _ = try computeThroughMesa(work, &reference.glslc_partly_constant_half);
+    try testing.expectEqual([2]usize{ 5, 0 }, countedSteps(work, .mul, null));
+    const halves = work.steps[(try onlyStep(work, .image_store, 0)).b];
+    try testing.expectEqual(Tag.construct, halves.tag);
+    var over: f32 = 255.0;
+    _ = &over;
+    const blue = 128.0 * (1.0 / over) * 2.0;
+    try testing.expectEqual(@as(?u32, halvesOf(blue, -1.0)), floatBits(work, partOf(work, halves.from[1], halves.part[1])));
+    // Of integers: uvec2(i, 3u) * uvec2(5u, 7u) + uvec2(1u, 2u), the
+    // second 23 and the first computed.
+    work.* = .{};
+    _ = try computeThroughMesa(work, &reference.glslc_partly_integer);
+    try testing.expectEqual([2]usize{ 1, 0 }, countedSteps(work, .integer, .imul));
+    const pair = work.steps[(try onlyStep(work, .ssbo_store, null)).a];
+    try testing.expectEqual(Tag.construct, pair.tag);
+    try testing.expectEqual(@as(?u32, 23), floatBits(work, partOf(work, pair.from[1], pair.part[1])));
+    const sum = work.steps[pair.from[0]];
+    try testing.expect(isIntegerOp(sum, .iadd));
+    try testing.expectEqual(@as(?u32, 1), floatBits(work, partOf(work, sum.b, 0)));
+    const product = work.steps[sum.a];
+    try testing.expect(isIntegerOp(product, .imul));
+    try testing.expectEqual(@as(?u32, 5), floatBits(work, partOf(work, product.b, 0)));
+    var shape = shapeOf(work, product.a);
+    try testing.expectEqualStrings("iadd(ishl(iadd(iand(system, 65535), system), 3), ushr(system, 26))", shape.text());
+    // A cube's direction (x, 1.0, -0.5), normalized: the magnitude of x
+    // alone taken, the largest of it, 1.0 and 0.5, and the direction's
+    // second float the reciprocal itself, fmul(1.0, r) being r.
+    work.* = .{};
+    _ = try throughMesa(work, &reference.glslc_partly_cube);
+    try testing.expectEqual([2]usize{ 1, 0 }, countedSteps(work, .abs, null));
+    try testing.expectEqual([2]usize{ 3, 0 }, countedSteps(work, .mul, null));
+    const direction = work.steps[(try onlyStep(work, .sample, null)).a];
+    try testing.expectEqual(Tag.construct, direction.tag);
+    try testing.expectEqual(Tag.recip, work.steps[direction.from[1]].tag);
+    // An exp2 of vec2(y, 3.0) stays one operation of the two: the SFU's
+    // functions are not folded (`foldedOf`), so splitting it would fold
+    // nothing.
+    work.* = .{};
+    _ = try throughMesa(work, &reference.glslc_partly_gradient);
+    try testing.expectEqual([2]usize{ 0, 1 }, countedSteps(work, .exp2, null));
+    try testing.expectEqual([2]usize{ 0, 0 }, countedSteps(work, .abs, null));
 }
 
 test "through Mesa's back end, a robust store at a constant offset is held by its own last byte" {
