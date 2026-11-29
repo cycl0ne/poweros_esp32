@@ -8300,4 +8300,32 @@ pub const LIBRARY_VERSION = 1;
 /// vertex program's texture or storage image (V3D-only).
 ///
 /// RESULTS
-pub const LIBRARY_REVISION = 244;
+///
+/// 245: **A vertex stage's stores where the draw rasterises nothing
+/// (docs/facet-vulkan10.md item 57).** A draw whose rasterizer discards,
+/// whose every face is culled, or whose sample mask covers nothing runs
+/// its vertex stage, which may store (vertexPipelineStoresAndAtomics on
+/// the V3D, since 1.244). Ported:
+/// - **The V3D.** Such a pipeline is made whole, as v3dv makes every
+///   pipeline (`driver.nothingDrawn`). Its fragment program is the
+///   program of no colour, copied into a block of its own as v3dv adds a
+///   no-op fragment shader to a pipeline of none (v3dv_pipeline.c:
+///   2616-2645), and its vertex stage is compiled where it can be. Its
+///   draw bins with neither face, as v3dv's under a discarding
+///   rasterizer (v3dv_pipeline.c:3118-3123, v3dvx_cmd_buffer.c:
+///   2127-2141), so the binner's coordinate program runs and stores, and
+///   nothing is rasterised. A clip window of no size and a pipeline of no
+///   viewport do not stop it (v3dv_cmd_buffer.c:2249-2250, :2309-2320).
+///   It still returns where the compiled programs write nothing, which is
+///   exact: no statistics on this device. A masked draw is binned with
+///   neither face too, where v3dv keeps the faces and lets the mask drop
+///   each sample; in a frame of one v3dv reads no mask
+///   (v3dv_pipeline.c:2903-2913). V3D-only.
+/// - **The cores.** The vertex function runs, and nothing it made is
+///   set up, as llvmpipe's draw module shades the vertices and its setup
+///   drops each primitive (`triangle_noop`, lp_setup_tri.c:1241-1246;
+///   lp_setup_line.c:743, lp_setup_point.c:626). Their
+///   vertexPipelineStoresAndAtomics stays false. Facet-wide.
+///
+/// RESULTS
+pub const LIBRARY_REVISION = 245;

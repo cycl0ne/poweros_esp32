@@ -312,20 +312,19 @@ pub fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_in
     // as llvmpipe's `triangle_noop` stops them, so they are counted going
     // in and none coming out (since 1.92; both were left at zero before).
     //
-    // The vertex function itself is not run where there is no
-    // tessellation to feed, and that is honest only because
-    // `vertex_pipeline_stores_and_atomics` is false on the cores: a
-    // vertex function writes its outputs and nothing else, and the outputs
-    // of a draw that rasterises nothing cannot be read. The V3D claims it
-    // for its compiled vertex programs (since 1.244) and skips such a
-    // draw as well, which is left out there (docs/facet-vulkan10.md item
-    // 57). Tessellated, it runs, and the tessellation with it, for what
-    // those stages count.
+    // The vertex function runs all the same, and nothing of what it
+    // made is set up: llvmpipe's draw module shades the vertices of such
+    // a draw, and its setup drops each primitive, `triangle_noop` for a
+    // triangle (lp_setup_tri.c:1241-1246) and the line's and the point's
+    // own under the discard (lp_setup_line.c:743, lp_setup_point.c:626).
+    // A vertex shader may store, and the V3D's does
+    // (vertexPipelineStoresAndAtomics, since 1.244), so a draw that
+    // rasterises nothing is where FacetBoth reads both devices' stores
+    // side by side. Until 1.245 the function was not run here, which was
+    // honest only while no device claimed that feature. Tessellated, it
+    // runs, and the tessellation with it, as it always did.
     const discarded = pipeline.draws_nothing and !pipeline.culls_everything;
-    if (pipeline.tessellated == null) {
-        if (!discarded) _query.add(counters.clipping_invocations, @as(u64, corner_count / per_primitive) * instances);
-        if (pipeline.draws_nothing) return;
-    }
+    if (pipeline.tessellated == null and !discarded) _query.add(counters.clipping_invocations, @as(u64, corner_count / per_primitive) * instances);
     const per_drawn = _vertices.cornersPerPrimitive(pipeline.drawn_topology, 0);
 
     for (0..instances) |k| {
@@ -359,6 +358,7 @@ pub fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_in
             }
             continue;
         }
+        if (pipeline.draws_nothing) continue;
         // Out of the frame's memory: what was set up is drawn, the rest
         // not, as Vulkan leaves a device that runs out mid-frame.
         if (wide) {

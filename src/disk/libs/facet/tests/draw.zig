@@ -229,6 +229,16 @@ const Flat = struct {
         }
     }
 
+    /// The vertices `counted` has shaded since a test set it to 0.
+    var shaded: usize = 0;
+
+    /// `vertex`, counting the vertices it is handed: what a vertex shader
+    /// that stores would leave its mark with (since 1.245).
+    fn counted(vertices: *const shader.Vertices) callconv(.c) void {
+        shaded += vertices.count;
+        vertex(vertices);
+    }
+
     const entries = [_]shader.Entry{
         shader.vertex("main", &vertex, 0),
         shader.fragment("main", &fragment, 0),
@@ -236,6 +246,8 @@ const Flat = struct {
         shader.fragment("sized", &fragment, 0),
         shader.vertex("both", &vertex, 0),
         shader.fragmentOutputs("both", &both, 0, 2),
+        shader.vertex("counted", &counted, 0),
+        shader.fragment("counted", &fragment, 0),
     };
     const code = shader.Code{ .entry_count = entries.len, .entries = &entries };
 };
@@ -14928,7 +14940,7 @@ test "the sample mask at one sample a pixel: bit 0 alone, and a masked draw stil
     }
 }
 
-test "the primitives input assembly counted, by topology, what a draw that draws nothing still owes, and what clipping lets through" {
+test "the primitives input assembly counted, by topology, what a draw that draws nothing still owes and the vertex function it still runs, and what clipping lets through" {
     var bench = try Bench.up();
     defer bench.down();
     const fb = bench.rig.fb;
@@ -15028,11 +15040,17 @@ test "the primitives input assembly counted, by topology, what a draw that draws
         .{ .rasterizer_discard_enable = true },
         .{ .cull_mode = facet.CULL_MODE_FRONT_AND_BACK },
     }) |raster| {
-        const result, const made = makePipeline(&bench, .{ .module = flat, .layout = layout, .pass = pass, .raster = raster });
+        const result, const made = makePipeline(&bench, .{ .module = flat, .layout = layout, .pass = pass, .raster = raster, .name = "counted" });
         try testing.expectEqual(facet.Result.success, result);
         defer fb.DestroyPipeline(device, made);
         try testing.expect(_objects.of(_pipeline.Pipeline, made.?).draws_nothing);
+        Flat.shaded = 0;
         const values = try Shot.of(&bench, statistics, made.?, vertex_buffer, &offset, layout, pass, frame, &blue, &green, 12, 2);
+        // The vertex function ran for each vertex of both instances, as
+        // llvmpipe's draw module shades them before its setup drops each
+        // primitive (`triangle_noop`): a vertex shader may store. Until
+        // 1.245 it was not run.
+        try testing.expectEqual(@as(usize, 24), Flat.shaded);
         try testing.expectEqual(@as(u64, 24), values[0]);
         try testing.expectEqual(@as(u64, 8), values[1]);
         try testing.expectEqual(@as(u64, 24), values[2]);

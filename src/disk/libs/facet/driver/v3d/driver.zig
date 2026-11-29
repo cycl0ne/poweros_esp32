@@ -935,13 +935,14 @@ fn makePipelineHere(arg: ?*anyopaque) callconv(.c) i32 {
 fn madePipeline(pipeline: *Pipeline) facet.Result {
     if (pipeline.compute != null) return computePipeline(pipeline);
     // A pipeline that draws nothing - its rasterizer discarding, or every
-    // face culled - has no program to make: a draw with it ends before one
-    // is read (`_play.draw`), and this device counts no statistics a
-    // stage would owe. So such a pipeline of no fragment stage is made
-    // here, which is the one Vulkan allows beside a discarding rasterizer
-    // (VUID-VkGraphicsPipelineCreateInfo-pStages-06894; since 1.134,
-    // refused before as item 85's V3D half refuses the others).
-    if (pipeline.draws_nothing) return .success;
+    // face culled - is made whole, as v3dv makes every pipeline: its
+    // vertex stage may store (`nothingDrawn`, since 1.245). Until then it
+    // had no program, and a draw with it ended before one was read. A
+    // pipeline of no fragment stage, the one Vulkan allows beside a
+    // discarding rasterizer (VUID-VkGraphicsPipelineCreateInfo-pStages-
+    // 06894), is made so as well (since 1.134, refused before as item
+    // 85's V3D half refuses the others).
+    if (pipeline.draws_nothing) return nothingDrawn(pipeline);
     const fixed = pipeline.fixed;
     // Alpha to coverage, in a pipeline of four samples alone, as v3dv
     // keys it (v3dv_pipeline.c:1321-1324): one of one sample draws
@@ -990,6 +991,55 @@ fn madePipeline(pipeline: *Pipeline) facet.Result {
 
 /// Whether the pipeline's program covers by its colour's alpha: alpha to
 /// coverage, at four samples (`makePipeline`).
+/// A pipeline that draws nothing, made whole as v3dv makes every pipeline
+/// (since 1.245). Its fragment program is the program of no colour,
+/// copied into a block of its own as v3dv adds a no-op fragment shader to
+/// a pipeline of none (v3dv_pipeline.c:2616-2645), and its vertex stage
+/// is compiled for the QPU where it can be, reading no varying. A draw
+/// with it bins with neither face (`_play.draw`), so that the binner's
+/// coordinate program runs, and stores where the vertex shader stores,
+/// and nothing is rasterised: v3dv builds such a pipeline as if it
+/// rasterised and switches both faces off in CFG_BITS
+/// (v3dv_pipeline.c:3118-3123, v3dvx_cmd_buffer.c:2127-2141). The
+/// pipeline's own fragment program, where it has one, is not compiled:
+/// it never runs, and one the back end refused would refuse a pipeline
+/// whose draws draw nothing, which was made until now.
+fn nothingDrawn(pipeline: *Pipeline) facet.Result {
+    const device = pipeline.device;
+    const base = device.base;
+    const sys = device.sys;
+    const work = _objects.create(sys, compile.Work) orelse return .error_out_of_host_memory;
+    defer _objects.destroy(sys, work);
+    const kept = _objects.create(sys, Shader) orelse return .error_out_of_host_memory;
+    const hardware = holdAgain(base);
+    const code = qpu.no_color_fragment.code;
+    sys.ObtainSemaphore(&base.v3d_lock);
+    const block = hardware.space.alloc(@intCast(code.len * 8));
+    if (block) |each| {
+        const into: [*]u64 = @ptrCast(@alignCast(each.cpu));
+        @memcpy(into[0..code.len], code);
+        hardware.space.toGpu(&each);
+        hardware.stale = true;
+    }
+    sys.ReleaseSemaphore(&base.v3d_lock);
+    const made = block orelse {
+        letGo(base, hardware);
+        _objects.destroy(sys, kept);
+        return .error_out_of_device_memory;
+    };
+    kept.* = noColorShader(made, made.address);
+    kept.vertex = @as(VertexStage, undefined);
+    if (!vertexStage(pipeline, work, hardware, .{}, &kept.vertex.?)) kept.vertex = null;
+    if (!checkSpillSize(base, hardware, kept, 0)) {
+        freeShader(base, hardware, kept);
+        letGo(base, hardware);
+        _objects.destroy(sys, kept);
+        return .error_out_of_device_memory;
+    }
+    pipeline.driver = kept;
+    return .success;
+}
+
 fn coverageOf(pipeline: *const Pipeline) bool {
     return pipeline.alpha_to_coverage and pipeline.samples > 1;
 }

@@ -2048,8 +2048,40 @@ fn sampleMaskOf(player: *const Player, pipeline: *const Pipeline) u4 {
     return if (pipeline.samples > 1) @truncate(pipeline.sample_mask) else 0xF;
 }
 
+/// Whether a draw of `pipeline` that rasterises nothing has nothing else
+/// to do either: its vertex stage compiled for the QPU, and neither of
+/// its programs writing memory. A vertex function run on the CPU in its
+/// place is the same shader, and writes nothing as well. Where the stage
+/// was not compiled - lines, points, tessellation, or a vertex shader the
+/// back end refused - its vertex function may store, and the draw runs
+/// it (since 1.245).
+fn quiet(pipeline: *const Pipeline) bool {
+    const made: *const driver.Shader = @ptrCast(@alignCast(pipeline.driver orelse return false));
+    const stage = made.vertex orelse return false;
+    return !stage.vertex.tmu_dirty_rcl and !stage.coordinate.tmu_dirty_rcl;
+}
+
+/// The viewport a draw is drawn through: the pipeline's, or what a
+/// command set where it left it dynamic. A draw that rasterises nothing
+/// takes the render area's in place of one of no size: Vulkan has no
+/// viewport state read beside a discarding rasterizer, and a pipeline
+/// may have none, which v3dv leaves the viewport as it was for
+/// (`emit_scissor`, v3dv_cmd_buffer.c:2249-2250). Nothing is drawn
+/// through it (since 1.245).
+fn viewportOf(player: *const Player, pipeline: *const Pipeline, nothing: bool) facet.Viewport {
+    const viewport = pipeline.viewport orelse player.viewport;
+    if (!nothing or (viewport.width != 0 and viewport.height != 0)) return viewport;
+    const area = player.area;
+    return .{ .x = @floatFromInt(area.left), .y = @floatFromInt(area.top), .width = @floatFromInt(area.right - area.left), .height = @floatFromInt(area.bottom - area.top), .min_depth = 0, .max_depth = 1 };
+}
+
 /// What a draw is drawn with, or null where nothing of it can be seen.
-fn drawStateOf(player: *const Player, pipeline: *const Pipeline, viewport: *const facet.Viewport) ?frames.DrawState {
+/// A draw that rasterises nothing (`nothing`) has both faces off, and
+/// is drawn where its scissor leaves no pixel too, its clip window of no
+/// size, as v3dv's is where the scissor lies outside the viewport
+/// (v3dv_cmd_buffer.c:2309-2320): its vertex stage runs all the same
+/// (since 1.245).
+fn drawStateOf(player: *const Player, pipeline: *const Pipeline, viewport: *const facet.Viewport, nothing: bool) ?frames.DrawState {
     const scissor = pipeline.scissor orelse player.scissor;
     const area = player.area;
     const x = @as(i64, scissor.offset.x);
@@ -2058,7 +2090,8 @@ fn drawStateOf(player: *const Player, pipeline: *const Pipeline, viewport: *cons
     const top: u32 = @intCast(std.math.clamp(y, area.top, area.bottom));
     const right: u32 = @intCast(std.math.clamp(x + scissor.extent.width, left, area.right));
     const bottom: u32 = @intCast(std.math.clamp(y + scissor.extent.height, top, area.bottom));
-    if (left == right or top == bottom or viewport.width == 0 or viewport.height == 0) return null;
+    if (!nothing and (left == right or top == bottom)) return null;
+    if (viewport.width == 0 or viewport.height == 0) return null;
     const has_depth = player.frame.depth;
     const stencil = if (player.frame.stencil) player.stencil.of(pipeline) else null;
     const mixings = mixingsOf(player, pipeline);
@@ -2072,9 +2105,12 @@ fn drawStateOf(player: *const Player, pipeline: *const Pipeline, viewport: *cons
         .clip = .{ .left = left, .top = top, .right = right, .bottom = bottom },
         .cfg = .{
             // Lines and points are not culled, and a triangle's edges were
-            // as they were made.
-            .forward = pipeline.cull != .front or _vertices.widens(pipeline),
-            .reverse = pipeline.cull != .back or _vertices.widens(pipeline),
+            // as they were made. Neither face where nothing is
+            // rasterised, as v3dv leaves both off under a discarding
+            // rasterizer (v3dvx_cmd_buffer.c:2127-2141), and as a cull of
+            // both has them for a triangle (since 1.245).
+            .forward = !nothing and (pipeline.cull != .front or _vertices.widens(pipeline)),
+            .reverse = !nothing and (pipeline.cull != .back or _vertices.widens(pipeline)),
             // As Mesa has it: the hardware calls the other way round so.
             .clockwise = pipeline.front == .counter_clockwise,
             .compare = if (has_depth) (if (pipeline.depth_test) |compare| @intFromEnum(compare) else cl.COMPARE_ALWAYS) else cl.COMPARE_ALWAYS,
@@ -2161,13 +2197,24 @@ fn addTallies(player: *Player, space: *const v3d.Space) void {
 fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_instance: u32, instances: u32) void {
     const player = playerOf(queue);
     const pipeline = player.pipeline orelse return;
-    // The sample mask covering nothing is one more way to draw nothing,
-    // and on this device that is the whole of it: it reports
-    // `pipeline_statistics_queries = false` (driver.zig), so unlike the
-    // cores there is no counter that a masked-off draw still owes, and
-    // returning here is exact. (Since 1.89, item 61 of
-    // docs/facet-vulkan10.md.)
-    if (pipeline.draws_nothing or sampleMaskOf(player, pipeline) == 0 or count == 0 or instances == 0) return;
+    if (count == 0 or instances == 0) return;
+    // A draw that rasterises nothing: its pipeline's rasterizer
+    // discarding or every face culled, or its sample mask covering
+    // nothing. Its vertex stage still runs, as v3dv bins such a draw with
+    // neither face (v3dvx_cmd_buffer.c:2127-2141), and the binner's
+    // coordinate program stores where the vertex shader stores
+    // (vertexPipelineStoresAndAtomics, since 1.244). Until 1.245 such a
+    // draw returned here. It still does where its compiled vertex
+    // programs write nothing: this device reports
+    // `pipeline_statistics_queries = false` (driver.zig), so there is no
+    // counter such a draw owes either, and returning is exact. A masked
+    // draw is binned with neither face as well, where v3dv keeps the
+    // faces and has the mask drop each sample: in a frame of one, v3dv
+    // reads no mask at all (`pipeline_set_sample_mask`,
+    // v3dv_pipeline.c:2903-2913), and the hardware there wants all four
+    // bits or none.
+    const nothing = pipeline.draws_nothing or sampleMaskOf(player, pipeline) == 0;
+    if (nothing and quiet(pipeline)) return;
     // A frame of no attachment, started again at four where its first
     // draw's pipeline draws four (item 61's V8, since 1.150). Before
     // anything of this draw's is carved: starting again gives the frame's
@@ -2177,8 +2224,8 @@ fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_instan
         player.drawing = false;
         return noRoom(queue, "a frame of no attachment started again at four samples");
     }
-    const viewport = pipeline.viewport orelse player.viewport;
-    var state = drawStateOf(player, pipeline, &viewport) orelse return;
+    const viewport = viewportOf(player, pipeline, nothing);
+    var state = drawStateOf(player, pipeline, &viewport, nothing) orelse return;
     const indices = _vertices.indicesOf(player, pipeline, first, count, vertex_offset) orelse return;
     const lowest, const highest = _vertices.range(indices) orelse return;
     if (highest - lowest >= most_vertices) return noRoom(queue, "a draw of more vertices than one works");
@@ -2248,8 +2295,17 @@ fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_instan
     // compiled for its subpass (`Pipeline.colorless`) and draws itself, and
     // so does the cut-out, which drops pixels (`qpu.colorless_cutout_fragment`,
     // since 1.236).
-    var no_color = player.drawn[0] == null and fixed.kind != .none and !fixed.discards();
-    if (!no_color) switch (fixed.kind) {
+    var no_color = !pipeline.draws_nothing and player.drawn[0] == null and fixed.kind != .none and !fixed.discards();
+    // A pipeline that draws nothing, its own program of no colour, and its
+    // vertex stage (`driver.nothingDrawn`, since 1.245).
+    if (pipeline.draws_nothing) {
+        const made: *const driver.Shader = @ptrCast(@alignCast(pipeline.driver orelse return));
+        varyings = made.varyings;
+        carried = .as_they_are;
+        fragment = made.address;
+        own = made;
+        uniforms = streamOf(queue, made.stream(), &.{}, null, 0, made.spillWords()) orelse return noRoom(queue, "a draw with no memory for its uniforms");
+    } else if (!no_color) switch (fixed.kind) {
         .color => {
             carried = .{ .colors_from = 0 };
             fragment = programs.color;
