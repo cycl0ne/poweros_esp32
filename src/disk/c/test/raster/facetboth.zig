@@ -228,7 +228,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.94 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.95 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K";
@@ -2019,6 +2019,61 @@ fn placedShownFragment(fragments: *const shader.Fragments) callconv(.c) void {
     }
 }
 
+/// A colour of 0xAARRGGBB, its channels 0 to 1, red first, as a sampled
+/// texel of eight bits a channel reads into a program (since 1.95).
+fn partsOfColor(color: u32) [4]f32 {
+    const shifts = [4]u5{ 16, 8, 0, 24 };
+    var made: [4]f32 = undefined;
+    for (&made, shifts) |*part, shift| part.* = @as(f32, @floatFromInt((color >> shift) & 0xFF)) / 255;
+    return made;
+}
+
+/// What `shipped_vertex_texture` computes, for the cores: each vertex's
+/// place, as `place` gives it, and the texel the combined image sampler
+/// at set 0 binding 0 has at half its x and y plus a half, of the first
+/// level, as the words' textureLod reads it (since 1.95).
+fn vertexTextureVertex(vertices: *const shader.Vertices) callconv(.c) void {
+    const given = vertices.resources.sampled(0, 0, 0);
+    const with = vertices.resources.samplerOf(0, 0, 0);
+    for (0..vertices.count) |k| {
+        const p = vertices.input(@intCast(k), 0);
+        var color: [4]f32 = @splat(0);
+        if (given != null and with != null) {
+            const texel = facet.texture.sampleBy(given.?, with.?, 0, .{ .u = p[0] * 0.5 + 0.5, .v = p[1] * 0.5 + 0.5 });
+            color = partsOfColor(texel);
+        }
+        vertices.output(@intCast(k))[0..8].* = place(vertices, k) ++ color;
+    }
+}
+
+/// A texel's column or row from a place, cut toward 0 as SPIR-V's
+/// OpConvertFToS cuts it; 0 for one before the first.
+fn texelOf(coordinate: f32) u32 {
+    return if (coordinate > 0) @intFromFloat(coordinate) else 0;
+}
+
+/// What `shipped_vertex_image` computes, for the cores: each vertex's
+/// place, and the texel the storage image at set 0 binding 0 holds at 64
+/// times half its x and y plus a half, which the words' imageLoad reads;
+/// and at its vertex index in the first row it stores half its x and y
+/// plus a half, its z and 1, which the words' imageStore writes. The
+/// quad's vertices load from rows 8 and 56 and store into row 0, so no
+/// vertex reads what another writes (since 1.95).
+fn vertexImageVertex(vertices: *const shader.Vertices) callconv(.c) void {
+    const image = vertices.resources.written(0, 0, 0);
+    for (0..vertices.count) |k| {
+        const p = vertices.input(@intCast(k), 0);
+        const u = p[0] * 0.5 + 0.5;
+        const v = p[1] * 0.5 + 0.5;
+        var color: [4]f32 = @splat(0);
+        if (image) |into| {
+            color = into.partsAt(0, 0, texelOf(u * 64), texelOf(v * 64));
+            into.setParts(0, 0, vertices.first_vertex + @as(u32, @intCast(k)), 0, .{ u, v, p[2], 1 });
+        }
+        vertices.output(@intCast(k))[0..8].* = place(vertices, k) ++ color;
+    }
+}
+
 /// What `shipped_stencil_input` computes, for the cores: the stencil the
 /// input attachment holds at the pixel, the whole number of the plane a
 /// view of that aspect reads (`shader.Attachment.intAt`), its bit 0 as
@@ -3256,6 +3311,10 @@ const shipped_entries = [_]shader.Entry{
     shader.vertex("shipped placed vertex", &placedVertex, 0),
     shader.fragment("shipped plain", &plainFragment, 0),
     shader.fragment("shipped placed shown", &placedShownFragment, 0),
+    // A vertex program that samples a texture, and one that loads from a
+    // storage image and stores into it (since 1.95).
+    shader.vertex("shipped vertex texture", &vertexTextureVertex, 4),
+    shader.vertex("shipped vertex image", &vertexImageVertex, 4),
 };
 const shipped_words = [_]shader.Spirv{
     .{},                                            .{},                                        .{},                                           .{},
@@ -3290,6 +3349,7 @@ const shipped_words = [_]shader.Spirv{
     Shipped.Fine.spirv,                             shader.Spirv.of(&shipped_fine_mediump),     shader.Spirv.of(&shipped_stencil_input),       shader.Spirv.of(&shipped_half_stored),
     shader.Spirv.of(&shipped_float_halved),         shader.Spirv.of(&shipped_whole_numbers),    shader.Spirv.of(&shipped_place),               shader.Spirv.of(&shipped_whole_own),
     shader.Spirv.of(&shipped_whole_shown),          shader.Spirv.of(&shipped_placed_vertex),    shader.Spirv.of(&shipped_plain),               shader.Spirv.of(&shipped_placed_shown),
+    shader.Spirv.of(&shipped_vertex_texture),       shader.Spirv.of(&shipped_vertex_image),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -3543,6 +3603,159 @@ const shipped_placed_shown = [_]u32{
     0x0000002F, 0x0000002E, 0x0005008E, 0x0000000A, 0x00000030, 0x0000002F,
     0x00000028, 0x00050081, 0x0000000A, 0x00000031, 0x00000029, 0x00000030,
     0x0003003E, 0x0000001C, 0x00000031, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, of `vertexTextureVertex` as a vertex
+/// shader: a texel sampled through the TMU at each vertex, at the first
+/// level (since 1.95).
+///
+/// ```glsl
+/// #version 450
+/// layout(set = 0, binding = 0) uniform sampler2D tex;
+/// layout(location = 0) in vec4 p;
+/// layout(location = 3) in vec2 moved;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     color = textureLod(tex, p.xy * 0.5 + 0.5, 0.0);
+///     gl_Position = vec4(p.xy + moved * p.w, p.z, p.w);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=vert vertex_texture.vert -o vertex_texture.spv   # 288 words
+/// spirv-val --target-env vulkan1.0 vertex_texture.spv                      # no output, and 0
+/// ```
+const shipped_vertex_texture = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000037, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0009000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000010, 0x0000001F,
+    0x00000025, 0x00040047, 0x00000009, 0x0000001E, 0x00000000, 0x00040047,
+    0x0000000D, 0x00000021, 0x00000000, 0x00040047, 0x0000000D, 0x00000022,
+    0x00000000, 0x00040047, 0x00000010, 0x0000001E, 0x00000000, 0x00030047,
+    0x0000001D, 0x00000002, 0x00050048, 0x0000001D, 0x00000000, 0x0000000B,
+    0x00000000, 0x00050048, 0x0000001D, 0x00000001, 0x0000000B, 0x00000001,
+    0x00050048, 0x0000001D, 0x00000002, 0x0000000B, 0x00000003, 0x00050048,
+    0x0000001D, 0x00000003, 0x0000000B, 0x00000004, 0x00040047, 0x00000025,
+    0x0000001E, 0x00000003, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C,
+    0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040020, 0x0000000F, 0x00000001, 0x00000007, 0x0004003B, 0x0000000F,
+    0x00000010, 0x00000001, 0x00040017, 0x00000011, 0x00000006, 0x00000002,
+    0x0004002B, 0x00000006, 0x00000014, 0x3F000000, 0x0004002B, 0x00000006,
+    0x00000018, 0x00000000, 0x00040015, 0x0000001A, 0x00000020, 0x00000000,
+    0x0004002B, 0x0000001A, 0x0000001B, 0x00000001, 0x0004001C, 0x0000001C,
+    0x00000006, 0x0000001B, 0x0006001E, 0x0000001D, 0x00000007, 0x00000006,
+    0x0000001C, 0x0000001C, 0x00040020, 0x0000001E, 0x00000003, 0x0000001D,
+    0x0004003B, 0x0000001E, 0x0000001F, 0x00000003, 0x00040015, 0x00000020,
+    0x00000020, 0x00000001, 0x0004002B, 0x00000020, 0x00000021, 0x00000000,
+    0x00040020, 0x00000024, 0x00000001, 0x00000011, 0x0004003B, 0x00000024,
+    0x00000025, 0x00000001, 0x0004002B, 0x0000001A, 0x00000027, 0x00000003,
+    0x00040020, 0x00000028, 0x00000001, 0x00000006, 0x0004002B, 0x0000001A,
+    0x0000002D, 0x00000002, 0x0005002C, 0x00000011, 0x00000036, 0x00000014,
+    0x00000014, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D,
+    0x0004003D, 0x00000007, 0x00000012, 0x00000010, 0x0007004F, 0x00000011,
+    0x00000013, 0x00000012, 0x00000012, 0x00000000, 0x00000001, 0x0005008E,
+    0x00000011, 0x00000015, 0x00000013, 0x00000014, 0x00050081, 0x00000011,
+    0x00000017, 0x00000015, 0x00000036, 0x00070058, 0x00000007, 0x00000019,
+    0x0000000E, 0x00000017, 0x00000002, 0x00000018, 0x0003003E, 0x00000009,
+    0x00000019, 0x0004003D, 0x00000011, 0x00000026, 0x00000025, 0x00050041,
+    0x00000028, 0x00000029, 0x00000010, 0x00000027, 0x0004003D, 0x00000006,
+    0x0000002A, 0x00000029, 0x0005008E, 0x00000011, 0x0000002B, 0x00000026,
+    0x0000002A, 0x00050081, 0x00000011, 0x0000002C, 0x00000013, 0x0000002B,
+    0x00050041, 0x00000028, 0x0000002E, 0x00000010, 0x0000002D, 0x0004003D,
+    0x00000006, 0x0000002F, 0x0000002E, 0x00050051, 0x00000006, 0x00000032,
+    0x0000002C, 0x00000000, 0x00050051, 0x00000006, 0x00000033, 0x0000002C,
+    0x00000001, 0x00070050, 0x00000007, 0x00000034, 0x00000032, 0x00000033,
+    0x0000002F, 0x0000002A, 0x00050041, 0x00000008, 0x00000035, 0x0000001F,
+    0x00000021, 0x0003003E, 0x00000035, 0x00000034, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, of `vertexImageVertex` as a vertex
+/// shader: a texel of an R8G8B8A8 storage image loaded at each vertex
+/// and one stored, each through the TMU (since 1.95).
+///
+/// ```glsl
+/// #version 450
+/// layout(set = 0, binding = 0, rgba8) uniform image2D img;
+/// layout(location = 0) in vec4 p;
+/// layout(location = 3) in vec2 moved;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     color = imageLoad(img, ivec2((p.xy * 0.5 + 0.5) * 64.0));
+///     imageStore(img, ivec2(gl_VertexIndex, 0), vec4(p.xy * 0.5 + 0.5, p.z, 1.0));
+///     gl_Position = vec4(p.xy + moved * p.w, p.z, p.w);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=vert vertex_image.vert -o vertex_image.spv   # 347 words
+/// spirv-val --target-env vulkan1.0 vertex_image.spv                    # no output, and 0
+/// ```
+const shipped_vertex_image = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000049, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x000A000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000F, 0x0000001F,
+    0x00000035, 0x00000039, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000000C, 0x00000021, 0x00000000, 0x00040047, 0x0000000C,
+    0x00000022, 0x00000000, 0x00040047, 0x0000000F, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000001F, 0x0000000B, 0x0000002A, 0x00030047, 0x00000033,
+    0x00000002, 0x00050048, 0x00000033, 0x00000000, 0x0000000B, 0x00000000,
+    0x00050048, 0x00000033, 0x00000001, 0x0000000B, 0x00000001, 0x00050048,
+    0x00000033, 0x00000002, 0x0000000B, 0x00000003, 0x00050048, 0x00000033,
+    0x00000003, 0x0000000B, 0x00000004, 0x00040047, 0x00000039, 0x0000001E,
+    0x00000003, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
+    0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006,
+    0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003B,
+    0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A, 0x00000006,
+    0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000004,
+    0x00040020, 0x0000000B, 0x00000000, 0x0000000A, 0x0004003B, 0x0000000B,
+    0x0000000C, 0x00000000, 0x00040020, 0x0000000E, 0x00000001, 0x00000007,
+    0x0004003B, 0x0000000E, 0x0000000F, 0x00000001, 0x00040017, 0x00000010,
+    0x00000006, 0x00000002, 0x0004002B, 0x00000006, 0x00000013, 0x3F000000,
+    0x0004002B, 0x00000006, 0x00000017, 0x42800000, 0x00040015, 0x00000019,
+    0x00000020, 0x00000001, 0x00040017, 0x0000001A, 0x00000019, 0x00000002,
+    0x00040020, 0x0000001E, 0x00000001, 0x00000019, 0x0004003B, 0x0000001E,
+    0x0000001F, 0x00000001, 0x0004002B, 0x00000019, 0x00000021, 0x00000000,
+    0x00040015, 0x00000028, 0x00000020, 0x00000000, 0x0004002B, 0x00000028,
+    0x00000029, 0x00000002, 0x00040020, 0x0000002A, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x0000002D, 0x3F800000, 0x0004002B, 0x00000028,
+    0x00000031, 0x00000001, 0x0004001C, 0x00000032, 0x00000006, 0x00000031,
+    0x0006001E, 0x00000033, 0x00000007, 0x00000006, 0x00000032, 0x00000032,
+    0x00040020, 0x00000034, 0x00000003, 0x00000033, 0x0004003B, 0x00000034,
+    0x00000035, 0x00000003, 0x00040020, 0x00000038, 0x00000001, 0x00000010,
+    0x0004003B, 0x00000038, 0x00000039, 0x00000001, 0x0004002B, 0x00000028,
+    0x0000003B, 0x00000003, 0x0005002C, 0x00000010, 0x00000048, 0x00000013,
+    0x00000013, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003D, 0x0000000A, 0x0000000D, 0x0000000C,
+    0x0004003D, 0x00000007, 0x00000011, 0x0000000F, 0x0007004F, 0x00000010,
+    0x00000012, 0x00000011, 0x00000011, 0x00000000, 0x00000001, 0x0005008E,
+    0x00000010, 0x00000014, 0x00000012, 0x00000013, 0x00050081, 0x00000010,
+    0x00000016, 0x00000014, 0x00000048, 0x0005008E, 0x00000010, 0x00000018,
+    0x00000016, 0x00000017, 0x0004006E, 0x0000001A, 0x0000001B, 0x00000018,
+    0x00050062, 0x00000007, 0x0000001C, 0x0000000D, 0x0000001B, 0x0003003E,
+    0x00000009, 0x0000001C, 0x0004003D, 0x0000000A, 0x0000001D, 0x0000000C,
+    0x0004003D, 0x00000019, 0x00000020, 0x0000001F, 0x00050050, 0x0000001A,
+    0x00000022, 0x00000020, 0x00000021, 0x00050041, 0x0000002A, 0x0000002B,
+    0x0000000F, 0x00000029, 0x0004003D, 0x00000006, 0x0000002C, 0x0000002B,
+    0x00050051, 0x00000006, 0x0000002E, 0x00000016, 0x00000000, 0x00050051,
+    0x00000006, 0x0000002F, 0x00000016, 0x00000001, 0x00070050, 0x00000007,
+    0x00000030, 0x0000002E, 0x0000002F, 0x0000002C, 0x0000002D, 0x00040063,
+    0x0000001D, 0x00000022, 0x00000030, 0x0004003D, 0x00000010, 0x0000003A,
+    0x00000039, 0x00050041, 0x0000002A, 0x0000003C, 0x0000000F, 0x0000003B,
+    0x0004003D, 0x00000006, 0x0000003D, 0x0000003C, 0x0005008E, 0x00000010,
+    0x0000003E, 0x0000003A, 0x0000003D, 0x00050081, 0x00000010, 0x0000003F,
+    0x00000012, 0x0000003E, 0x00050051, 0x00000006, 0x00000044, 0x0000003F,
+    0x00000000, 0x00050051, 0x00000006, 0x00000045, 0x0000003F, 0x00000001,
+    0x00070050, 0x00000007, 0x00000046, 0x00000044, 0x00000045, 0x0000002C,
+    0x0000003D, 0x00050041, 0x00000008, 0x00000047, 0x00000035, 0x00000021,
+    0x0003003E, 0x00000047, 0x00000046, 0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, of `placeVertex` as a vertex shader: the
@@ -11594,6 +11807,17 @@ const Side = struct {
     placed_set_layout: ?*facet.DescriptorSetLayout = null,
     placed_layout: ?*facet.PipelineLayout = null,
     placed_set: ?*facet.DescriptorSet = null,
+    /// "shipped vertex texture"'s set layout of one combined image
+    /// sampler the vertex stage reaches, its pipeline layout and its set,
+    /// of `sampler` and the first texture; "shipped vertex image"'s of one
+    /// storage image the vertex stage reaches, and its set, of
+    /// `rgba_stored` (since 1.95).
+    vertex_sampler_set_layout: ?*facet.DescriptorSetLayout = null,
+    vertex_sampler_layout: ?*facet.PipelineLayout = null,
+    vertex_sampler_set: ?*facet.DescriptorSet = null,
+    vertex_image_set_layout: ?*facet.DescriptorSetLayout = null,
+    vertex_image_layout: ?*facet.PipelineLayout = null,
+    vertex_image_set: ?*facet.DescriptorSet = null,
     rgba_stored_set: ?*facet.DescriptorSet = null,
     rgba_stored_sampled: ?*facet.DescriptorSet = null,
     drawn_resolving: ?*facet.RenderPass = null,
@@ -11729,8 +11953,9 @@ const Side = struct {
         try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 1, .bindings = @ptrCast(&binding) }, &side.set_layout), error.Refused);
         // The last two are "shipped stored"'s (since 1.77), and the two
         // after them "shipped whole own"'s (since 1.91) and "shipped
-        // placed"'s (since 1.92).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 }, &side.descriptor_pool), error.Refused);
+        // placed"'s (since 1.92); then the two of the vertex stage (since
+        // 1.95).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -11821,6 +12046,32 @@ const Side = struct {
         try side.upWholes();
         try side.upWholeOwn();
         try side.upPlaced();
+        try side.upVertexReached();
+    }
+
+    /// The vertex stage's combined image sampler and storage image, each
+    /// a set layout of one binding of the vertex stage alone (since
+    /// 1.95).
+    fn upVertexReached(side: *Side) Failure!void {
+        const fb = side.fb;
+        const device = side.device.?;
+        const sampler_binding = facet.DescriptorSetLayoutBinding{ .binding = 0, .descriptor_type = .combined_image_sampler, .stage_flags = facet.SHADER_STAGE_VERTEX };
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 1, .bindings = @ptrCast(&sampler_binding) }, &side.vertex_sampler_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.vertex_sampler_set_layout) }, &side.vertex_sampler_layout), error.Refused);
+        const image_binding = facet.DescriptorSetLayoutBinding{ .binding = 0, .descriptor_type = .storage_image, .stage_flags = facet.SHADER_STAGE_VERTEX };
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 1, .bindings = @ptrCast(&image_binding) }, &side.vertex_image_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.vertex_image_set_layout) }, &side.vertex_image_layout), error.Refused);
+        const layouts = [2]?*facet.DescriptorSetLayout{ side.vertex_sampler_set_layout, side.vertex_image_set_layout };
+        var sets: [2]?*facet.DescriptorSet = undefined;
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 2, .set_layouts = @ptrCast(&layouts) }, &sets), error.Refused);
+        side.vertex_sampler_set = sets[0].?;
+        side.vertex_image_set = sets[1].?;
+        const infos = [2]facet.DescriptorImageInfo{ .{ .sampler = side.sampler, .image_view = side.texture_views[0] }, .{ .image_view = side.rgba_stored_view, .image_layout = .general } };
+        const writes = [2]facet.WriteDescriptorSet{
+            .{ .dst_set = side.vertex_sampler_set.?, .dst_binding = 0, .descriptor_type = .combined_image_sampler, .image_info = @ptrCast(&infos[0]) },
+            .{ .dst_set = side.vertex_image_set.?, .dst_binding = 0, .descriptor_type = .storage_image, .image_info = @ptrCast(&infos[1]) },
+        };
+        fb.UpdateDescriptorSets(device, 2, &writes, 0, null);
     }
 
     /// "shipped placed"'s set: `placed_bytes` of `uniforms`, zero until a
@@ -12792,6 +13043,10 @@ const Side = struct {
         fb.DestroyImage(device, side.input);
         fb.DestroyPipelineLayout(device, side.placed_layout);
         fb.DestroyDescriptorSetLayout(device, side.placed_set_layout);
+        fb.DestroyPipelineLayout(device, side.vertex_sampler_layout);
+        fb.DestroyDescriptorSetLayout(device, side.vertex_sampler_set_layout);
+        fb.DestroyPipelineLayout(device, side.vertex_image_layout);
+        fb.DestroyDescriptorSetLayout(device, side.vertex_image_set_layout);
         fb.DestroyFramebuffer(device, side.whole_own_frame);
         fb.DestroyRenderPass(device, side.whole_own_pass);
         fb.DestroyImageView(device, side.whole_own_view);
@@ -14781,6 +15036,55 @@ const Cases = struct {
     fn shippedPlacedMasked(side: *Side) Failure!void {
         try placedUnseen(side, .{ .sample_mask = 0 });
     }
+    /// The quad drawn by glslc's vertex program that samples the first
+    /// texture at each vertex, at its first level through the nearest
+    /// sampler, and hands the texel on as the colour "shipped smooth"
+    /// mixes: on the V3D the vertex program reads it through the TMU, in
+    /// the renderer's vertex program (docs/facet-vulkan10.md item 57,
+    /// facet 1.244); the cores sample it in the vertex function (since
+    /// 1.95).
+    fn shippedVertexTexture(side: *Side) Failure!void {
+        side.begin(.{});
+        side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.vertex_sampler_layout.?, 0, 1, @ptrCast(&side.vertex_sampler_set), 0, null);
+        try side.use(.{ .vertex = "shipped vertex texture", .fragment = "shipped smooth", .layout = side.vertex_sampler_layout.? });
+        side.draw(quad_at, 6);
+        side.end();
+    }
+    /// "shipped stored"'s texels written by its compute program, then the
+    /// quad drawn as vertices 0 to 5 by glslc's vertex program that loads
+    /// a texel of them at each vertex, the colour "shipped smooth" mixes,
+    /// and stores one at its vertex index in the first row; then, after a
+    /// barrier from the vertex stage's writes to the fragment stage's
+    /// reads, the image drawn over the quad in the top left quarter,
+    /// nearest, where the first row's six stored texels are a line at its
+    /// top. On the V3D the vertex program loads and stores through the TMU
+    /// (docs/facet-vulkan10.md item 57, facet 1.244); the cores do both in
+    /// the vertex function (since 1.95).
+    fn shippedVertexImage(side: *Side) Failure!void {
+        const fb = side.fb;
+        const commands = side.commands.?;
+        const groups = stored_side / stored_group;
+        fb.CmdBindPipeline(commands, .compute, side.rgba_stored_pipeline.?);
+        fb.CmdBindDescriptorSets(commands, .compute, side.stored_layout.?, 0, 1, @ptrCast(&side.rgba_stored_set), 0, null);
+        fb.CmdDispatch(commands, groups, groups, 1);
+        const computed = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ | facet.ACCESS_SHADER_WRITE };
+        fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_COMPUTE_SHADER, facet.PIPELINE_STAGE_VERTEX_SHADER, 0, 1, @ptrCast(&computed), 0, null, 0, null);
+        side.begin(.{});
+        fb.CmdBindDescriptorSets(commands, .graphics, side.vertex_image_layout.?, 0, 1, @ptrCast(&side.vertex_image_set), 0, null);
+        try side.use(.{ .vertex = "shipped vertex image", .fragment = "shipped smooth", .layout = side.vertex_image_layout.? });
+        side.drawQuadFromZero();
+        side.end();
+        const vertex_written = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
+        fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_VERTEX_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&vertex_written), 0, null, 0, null);
+        side.begin(.{ .load = true });
+        const w: f32 = @floatFromInt(side.width);
+        const h: f32 = @floatFromInt(side.height);
+        side.setViewport(0, 0, w * 0.5, h * 0.5, 0, 1);
+        fb.CmdBindDescriptorSets(commands, .graphics, side.layout.?, 0, 1, @ptrCast(&side.rgba_stored_sampled), 0, null);
+        try side.use(.{ .vertex = "texture", .fragment = "nearest" });
+        side.draw(quad_at, 6);
+        side.end();
+    }
     fn shippedWholes(side: *Side) Failure!void {
         side.begin(.{});
         side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.whole_layout.?, 0, 1, @ptrCast(&side.whole_set), 0, null);
@@ -15178,6 +15482,9 @@ const cases = [_]Case{
     .{ .name = "shipped placed discarded", .run = &Cases.shippedPlacedDiscarded },
     .{ .name = "shipped placed culled", .run = &Cases.shippedPlacedCulled },
     .{ .name = "shipped placed masked", .run = &Cases.shippedPlacedMasked },
+    // 1.95: a texture and a storage image the vertex stage reaches.
+    .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
+    .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles
     // since facet 1.219 (item 57 step 3).
     .{ .name = "shipped drawn stored", .run = &Cases.shippedDrawnStored },
