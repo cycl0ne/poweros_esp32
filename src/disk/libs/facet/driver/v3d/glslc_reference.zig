@@ -14644,6 +14644,122 @@ pub const glslc_cubes_size = [_]u32{
     0x0003003E, 0x00000009, 0x0000001D, 0x000100FD, 0x00010038,
 };
 
+/// A storage cube, Dim Cube and not arrayed: a compute program that
+/// reads a texel of face 1 at its size less one less the invocation and
+/// writes it into face 5, its size two integers, glslc -O, 225 words
+/// (since 1.246).
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, rgba8) uniform imageCube faces;
+/// void main() {
+///     ivec2 size = imageSize(faces);
+///     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+///     imageStore(faces, ivec3(at, 5), imageLoad(faces, ivec3(size - 1 - at, 1)));
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 48
+/// ; Schema: 0
+///                OpCapability Shader
+///                OpCapability ImageQuery
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint GLCompute %4 "main" %20
+///                OpExecutionMode %4 LocalSize 8 8 1
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %20 BuiltIn GlobalInvocationId
+///                OpDecorate %46 BuiltIn WorkgroupSize
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 1
+///           %7 = OpTypeVector %6 2
+///          %10 = OpTypeFloat 32
+///          %11 = OpTypeImage %10 Cube 0 0 0 2 Rgba8
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %17 = OpTypeInt 32 0
+///          %18 = OpTypeVector %17 3
+///          %19 = OpTypePointer Input %18
+///          %20 = OpVariable %19 Input
+///          %21 = OpTypeVector %17 2
+///          %27 = OpConstant %6 5
+///          %28 = OpTypeVector %6 3
+///          %34 = OpConstant %6 1
+///          %42 = OpTypeVector %10 4
+///          %44 = OpConstant %17 8
+///          %45 = OpConstant %17 1
+///          %46 = OpConstantComposite %18 %44 %44 %45
+///          %47 = OpConstantComposite %7 %34 %34
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %15 = OpImageQuerySize %7 %14
+///          %22 = OpLoad %18 %20
+///          %23 = OpVectorShuffle %21 %22 %22 0 1
+///          %24 = OpBitcast %7 %23
+///          %25 = OpLoad %11 %13
+///          %29 = OpCompositeExtract %6 %24 0
+///          %30 = OpCompositeExtract %6 %24 1
+///          %31 = OpCompositeConstruct %28 %29 %30 %27
+///          %32 = OpLoad %11 %13
+///          %36 = OpISub %7 %15 %47
+///          %38 = OpISub %7 %36 %24
+///          %39 = OpCompositeExtract %6 %38 0
+///          %40 = OpCompositeExtract %6 %38 1
+///          %41 = OpCompositeConstruct %28 %39 %40 %34
+///          %43 = OpImageRead %42 %32 %41
+///                OpImageWrite %25 %31 %43
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_cube_storage = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000030, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000032, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0006000F, 0x00000005, 0x00000004, 0x6E69616D, 0x00000000, 0x00000014,
+    0x00060010, 0x00000004, 0x00000011, 0x00000008, 0x00000008, 0x00000001,
+    0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047, 0x0000000D,
+    0x00000022, 0x00000000, 0x00040047, 0x00000014, 0x0000000B, 0x0000001C,
+    0x00040047, 0x0000002E, 0x0000000B, 0x00000019, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00030016,
+    0x0000000A, 0x00000020, 0x00090019, 0x0000000B, 0x0000000A, 0x00000003,
+    0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000004, 0x00040020,
+    0x0000000C, 0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D,
+    0x00000000, 0x00040015, 0x00000011, 0x00000020, 0x00000000, 0x00040017,
+    0x00000012, 0x00000011, 0x00000003, 0x00040020, 0x00000013, 0x00000001,
+    0x00000012, 0x0004003B, 0x00000013, 0x00000014, 0x00000001, 0x00040017,
+    0x00000015, 0x00000011, 0x00000002, 0x0004002B, 0x00000006, 0x0000001B,
+    0x00000005, 0x00040017, 0x0000001C, 0x00000006, 0x00000003, 0x0004002B,
+    0x00000006, 0x00000022, 0x00000001, 0x00040017, 0x0000002A, 0x0000000A,
+    0x00000004, 0x0004002B, 0x00000011, 0x0000002C, 0x00000008, 0x0004002B,
+    0x00000011, 0x0000002D, 0x00000001, 0x0006002C, 0x00000012, 0x0000002E,
+    0x0000002C, 0x0000002C, 0x0000002D, 0x0005002C, 0x00000007, 0x0000002F,
+    0x00000022, 0x00000022, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000E,
+    0x0000000D, 0x00040068, 0x00000007, 0x0000000F, 0x0000000E, 0x0004003D,
+    0x00000012, 0x00000016, 0x00000014, 0x0007004F, 0x00000015, 0x00000017,
+    0x00000016, 0x00000016, 0x00000000, 0x00000001, 0x0004007C, 0x00000007,
+    0x00000018, 0x00000017, 0x0004003D, 0x0000000B, 0x00000019, 0x0000000D,
+    0x00050051, 0x00000006, 0x0000001D, 0x00000018, 0x00000000, 0x00050051,
+    0x00000006, 0x0000001E, 0x00000018, 0x00000001, 0x00060050, 0x0000001C,
+    0x0000001F, 0x0000001D, 0x0000001E, 0x0000001B, 0x0004003D, 0x0000000B,
+    0x00000020, 0x0000000D, 0x00050082, 0x00000007, 0x00000024, 0x0000000F,
+    0x0000002F, 0x00050082, 0x00000007, 0x00000026, 0x00000024, 0x00000018,
+    0x00050051, 0x00000006, 0x00000027, 0x00000026, 0x00000000, 0x00050051,
+    0x00000006, 0x00000028, 0x00000026, 0x00000001, 0x00060050, 0x0000001C,
+    0x00000029, 0x00000027, 0x00000028, 0x00000022, 0x00050062, 0x0000002A,
+    0x0000002B, 0x00000020, 0x00000029, 0x00040063, 0x00000019, 0x0000001F,
+    0x0000002B, 0x000100FD, 0x00010038,
+};
+
 /// A storage cube of an array, ImageCubeArray: a compute program that
 /// reads a texel of layer 1 and writes it into the last layer, its size's
 /// cubes times six less one, glslc -O, 217 words (since 1.235).

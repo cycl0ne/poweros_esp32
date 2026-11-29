@@ -484,6 +484,15 @@ pub const Sampler = struct {
     /// (pipeline_get_descriptor_map, v3dv_pipeline.c:601-606; since
     /// 1.218).
     storage: bool = false,
+    /// A storage image of one cube, Dim Cube and not arrayed (since
+    /// 1.246). Its `dim` is layers, its faces', as a cube of an array's
+    /// is, and only its size tells the two apart: two integers, where a
+    /// cube of an array's and a 2D array's are three. vtn keeps the
+    /// image's own Dim and Arrayed on the image_size and sizes it by the
+    /// result (spirv_to_nir.c:4034-4035, :4172-4177), and
+    /// ntq_emit_image_size takes a third, the array's size, only of an
+    /// array (nir_to_vir.c:2653-2679).
+    storage_cube: bool = false,
     /// A storage image's format, as its OpTypeImage names it (since
     /// 1.241): what its texels are written in and how the TMU hands them
     /// back (`StorageFormat`).
@@ -1825,6 +1834,9 @@ pub const Work = struct {
     storage_image: std.StaticBitSet(most_ids) = .initEmpty(),
     /// A storage image type's format (since 1.241).
     storage_format: [most_ids]StorageFormat = @splat(.rgba8),
+    /// A storage image type of Dim Cube, not arrayed
+    /// (`Sampler.storage_cube`; since 1.246).
+    storage_cube: std.StaticBitSet(most_ids) = .initEmpty(),
     /// An id decorated RelaxedPrecision (since 1.239). Only a sampler's
     /// variable is read for it: v3dv sets no mediump_16bit_alu, so vtn
     /// keeps every other value at its own width (vtn_value_needs_mediump_16bit,
@@ -3173,6 +3185,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         .cube => .layers,
                         else => return Error.Refused,
                     };
+                    work.storage_cube.setValue(id, dim == .cube and !arrayed);
                     work.storage_image.set(id);
                     work.thing[id] = .image;
                     continue;
@@ -3380,7 +3393,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.thing[id] = .variable;
                     work.class[id] = @intCast(@intFromEnum(class));
                     work.sampler_of[id] = @intCast(work.sampler_count);
-                    work.samplers[work.sampler_count] = .{ .set = work.set[id], .binding = work.binding[id], .dim = work.sampler_dim[pointee], .multisampled = work.multisampled.isSet(pointee), .input_attachment = subpass, .input_index = if (subpass) work.attachment_index[id] else no_tile, .storage = storage, .format = work.storage_format[pointee], .relaxed = work.relaxed.isSet(id), .whole = wholeOf(work, pointee) };
+                    work.samplers[work.sampler_count] = .{ .set = work.set[id], .binding = work.binding[id], .dim = work.sampler_dim[pointee], .multisampled = work.multisampled.isSet(pointee), .input_attachment = subpass, .input_index = if (subpass) work.attachment_index[id] else no_tile, .storage = storage, .storage_cube = work.storage_cube.isSet(pointee), .format = work.storage_format[pointee], .relaxed = work.relaxed.isSet(id), .whole = wholeOf(work, pointee) };
                     work.sampler_count += 1;
                     continue;
                 }
@@ -11851,9 +11864,9 @@ fn takesStorage(work: *const Work) bool {
 /// nir_lower_image makes an image_size of the image's unit
 /// (spirv_to_nir.c:6444-6451; vtn_handle_image, :3885-3893, :4080-4082):
 /// as many integers as the result names, two for a 2D image and a cube,
-/// three for a 3D image and a 2D array, the array's layers last. Its level
-/// is 0, which ntq_emit_image_size asserts (nir_to_vir.c:2653-2679; since
-/// 1.219).
+/// three for a 3D image, a 2D array and a cube of an array, the array's
+/// layers or cubes last. Its level is 0, which ntq_emit_image_size
+/// asserts (nir_to_vir.c:2653-2679; since 1.219).
 fn sizeOfStorage(work: *Work, operands: []const u32) Error!void {
     // ResultType, Result, Image.
     if (operands.len != 3) return Error.Body;
@@ -11864,12 +11877,14 @@ fn sizeOfStorage(work: *Work, operands: []const u32) Error!void {
     const which = storageOf(work, operands, 2) orelse return Error.Body;
     const kind = try kindOf(work, type_id);
     // A cube is its faces' layers here (`Sampler.storage`), its size two
-    // integers, a 2D array's three: of layers either is taken, the two
-    // being told apart by nothing here, and the third, where there is
-    // one, is the layers (ntq_emit_image_size's is_array).
+    // integers; a 2D array's and a cube of an array's are three, the third
+    // the array's size (ntq_emit_image_size's is_array), which the draw
+    // answers as the view's layers, or its cubes (v3dv_uniforms.c:
+    // 402-407). Until 1.246 a size of two or of three was taken of any of
+    // the three.
     const fits = switch (work.samplers[which].dim) {
         .flat => kind == .f32x2,
-        .layers => kind == .f32x2 or kind == .f32x3,
+        .layers => kind == if (work.samplers[which].storage_cube) Kind.f32x2 else Kind.f32x3,
         .volume => kind == .f32x3,
         .cube, .cubes => false,
     };
@@ -14513,6 +14528,44 @@ test "a storage cube of an array, of ImageCubeArray, is read and written as its 
         else => {},
     };
     try testing.expectEqual(@as(usize, 1), sizes);
+}
+
+test "a storage cube, not of an array, is read and written as its faces' layers, the third word to TMUI, and its size is two integers, its width and height (since 1.246)" {
+    // vtn's image_size keeps the image's Dim and Arrayed and is sized by
+    // its result (spirv_to_nir.c:4034-4035, :4172-4177), and
+    // ntq_emit_image_size takes no third of an image not arrayed
+    // (nir_to_vir.c:2653-2679): IMAGE_WIDTH and IMAGE_HEIGHT.
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_cube_storage);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .dim = .layers, .storage = true, .storage_cube = true }, code.sampled()[0]);
+    try testing.expectEqual(@as(usize, 2), countOf(code, "mov tmui"));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "mov tmur"));
+    var fields: [3]TextureSize.Field = undefined;
+    var sizes: usize = 0;
+    for (code.stream()) |word| switch (word) {
+        .texture_size => |size| {
+            if (sizes < fields.len) fields[sizes] = size.field;
+            sizes += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 2), sizes);
+    try testing.expectEqualSlices(TextureSize.Field, &.{ .width, .height }, fields[0..2]);
+}
+
+test "a storage image's size of as many integers as its Dim and Arrayed do not name is refused: a cube's of three, a cube of an array's and a 2D array's of two (since 1.246)" {
+    // The three are of `dim` layers alike, and until 1.246 a size of two
+    // or of three was taken of any of them. Arrayed, the OpTypeImage's
+    // fifth operand, made 0: glslc's cube of an array a cube, its size
+    // still three integers.
+    var work: Work = .{};
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_cubes_storage, .type_image, 0, 4, 0)));
+    // Arrayed made 1: glslc's cube a cube of an array, its size still two.
+    work = .{};
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_cube_storage, .type_image, 0, 4, 1)));
+    // And its Dim made 2D (1) as well: a 2D array, its size two.
+    work = .{};
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&patched(&reference.glslc_cube_storage, .type_image, 0, 4, 1), .type_image, 0, 2, 1)));
 }
 
 /// The uniform stream of a sample whose P2 is `p2`: its texture, its
