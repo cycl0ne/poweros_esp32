@@ -112,6 +112,14 @@ pub const Op = enum(u16) {
     image_sample_explicit_lod = 88,
     image_sample_dref_implicit_lod = 89,
     image_sample_dref_explicit_lod = 90,
+    // The four of a projected place, GLSL's textureProj: the coordinate's
+    // last float q, which the place, and a Dref's reference, are divided
+    // by (vtn_handle_texture's nir_tex_src_projector, spirv_to_nir.c:
+    // 3039-3067, :3328-3340; since facet 1.266).
+    image_sample_proj_implicit_lod = 91,
+    image_sample_proj_explicit_lod = 92,
+    image_sample_proj_dref_implicit_lod = 93,
+    image_sample_proj_dref_explicit_lod = 94,
     // A texel of an image of a sampled image at a level: NIR's txf
     // (vtn_handle_texture, spirv_to_nir.c; since 1.182).
     image_fetch = 95,
@@ -1093,9 +1101,18 @@ pub fn look(words: []const u32, profile: Profile) Outcome {
             // no option there (since 1.180). A fetch has the same four as
             // a sample, its Image where a sample's SampledImage is, and
             // its mask optional (since 1.182).
-            .image_sample_implicit_lod, .image_sample_dref_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_explicit_lod, .image_fetch => {
-                const dref = instruction.op == .image_sample_dref_implicit_lod or instruction.op == .image_sample_dref_explicit_lod;
-                const explicit = instruction.op == .image_sample_explicit_lod or instruction.op == .image_sample_dref_explicit_lod;
+            //
+            // A projected sample has the same operands as the sample it
+            // projects (since 1.266).
+            .image_sample_implicit_lod, .image_sample_dref_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_explicit_lod, .image_fetch, .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => {
+                const dref = switch (instruction.op) {
+                    .image_sample_dref_implicit_lod, .image_sample_dref_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => true,
+                    else => false,
+                };
+                const explicit = switch (instruction.op) {
+                    .image_sample_explicit_lod, .image_sample_dref_explicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_explicit_lod => true,
+                    else => false,
+                };
                 const fixed: u32 = if (dref) 5 else 4;
                 if (operands.len < fixed + @intFromBool(explicit)) return .{ .fault = .truncated_instruction };
                 if (operands.len > fixed) {

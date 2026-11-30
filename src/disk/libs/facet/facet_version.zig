@@ -8695,4 +8695,14 @@ pub const LIBRARY_VERSION = 1;
 /// (lp_state_fs.c:1216-1230); the V3D's compiled program writes the
 /// constant into the TLB, as v3dv keys it (v3dv_pipeline.c:1326,
 /// nir_to_vir.c:2004-2005). Facet-wide.
-pub const LIBRARY_REVISION = 265;
+///
+/// 266: **textureProj** (docs/facet-vulkan10.md item 59), SPIR-V's four
+/// OpImageSampleProj* of Vulkan 1.0's Shader capability, which the
+/// V3D's profile refused. vtn takes the coordinate's float past those the
+/// image names as the projector (spirv_to_nir.c:3328-3340), of a 2D or a
+/// 3D image of no array (:3039-3067); v3d lowers every one
+/// (`lower_txp = ~0`, vir.c:807) as project_src does
+/// (nir_lower_tex.c:53-109): the frcp of q, and the place and a Dref's
+/// reference times it, before the sample. Facet-wide: the profile
+/// refused it whatever the device.
+pub const LIBRARY_REVISION = 266;
