@@ -469,6 +469,21 @@ pub const Sampler = struct {
     /// 2D (v3d_nir_lower_txf_ms.c:46-59). `dim` is that one: flat, or
     /// layers for an array of them (since 1.209).
     multisampled: bool = false,
+    /// A 1D image, Dim 1D, of Sampled1D or of Image1D (since 1.270).
+    /// facet lays one out as a 2D image one row high (1.86), and the TMU
+    /// reads it as one: its coordinate is made a 2D image's as
+    /// nir_lower_tex's lower_1d makes it (nir_lower_tex.c:209-276), a
+    /// second float of 0.5 after the first, or of 0 for a fetch and a
+    /// storage image's texel, and an array's layer after that
+    /// (`lineWidened`). `dim` is flat, or layers for an array. v3d
+    /// samples a 1D image as one, its coordinate's first float alone in
+    /// TMUS (handle_tex_src, v3d_tex.c:107-120;
+    /// vir_image_emit_register_writes, :449-452, :473-478), of the
+    /// raster layout v3dv gives every 1D image (v3dv_image.c:476-479,
+    /// :189-191), whose height the TMU reads as the width's upper bits
+    /// (v3dvx_image.c:97-102). facet's V3D lays out a 1D image as its
+    /// 2D textures, which that lookup would read wrongly (*V3D-only*).
+    line: bool = false,
     /// An input attachment, an image of Dim SubpassData: read only by a
     /// subpassLoad, a fetch at the pixel's place and layer, which is why
     /// `dim` is layers (`readSubpass`). The draw points the TMU at the
@@ -739,8 +754,10 @@ pub const profile: spirv.Profile = .{
     // StorageImageExtendedFormats: the formats of it this device keeps
     // as they lie (`storage_formats`; since 1.248).
     // DerivativeControl, a derivative's Fine and Coarse forms (since
-    // 1.267).
-    .capabilities = &.{ .shader, .image_query, .input_attachment, .sampled_cube_array, .image_cube_array, .storage_image_extended_formats, .derivative_control },
+    // 1.267). Matrix, which Shader implies and a module may declare
+    // all the same, and Sampled1D and Image1D, a 1D image sampled and
+    // as a storage image (`Sampler.line`; since 1.270).
+    .capabilities = &.{ .matrix, .shader, .image_query, .input_attachment, .sampled_cube_array, .image_cube_array, .storage_image_extended_formats, .derivative_control, .sampled_1d, .image_1d },
     .opcodes = &.{
         .capability,                          .memory_model,                        .entry_point,                    .execution_mode,
         .decorate,                            .type_void,                           .type_float,                     .type_vector,
@@ -869,8 +886,9 @@ pub const profile: spirv.Profile = .{
     },
     // Workgroup: a compute program's shared memory (since 1.203).
     .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
-    // SubpassData: an input attachment (since 1.215).
-    .image_dims = &.{ .dim_2d, .dim_3d, .cube, .subpass_data },
+    // SubpassData: an input attachment (since 1.215). 1D, a 2D image
+    // one row high to the TMU (`Sampler.line`; since 1.270).
+    .image_dims = &.{ .dim_1d, .dim_2d, .dim_3d, .cube, .subpass_data },
     // A storage image of 8 bits a channel, R8G8B8A8_UNORM's, which the
     // TMU keeps as RGBA8 (v3dvx_formats.c:131; since 1.218), and since
     // 1.241 of four halves, four floats and one float, which it keeps as
@@ -2152,6 +2170,9 @@ pub const Work = struct {
     /// A storage image type of Dim Cube, not arrayed
     /// (`Sampler.storage_cube`; since 1.246).
     storage_cube: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// An image type of Dim 1D, and a sampled image type of one
+    /// (`Sampler.line`; since 1.270).
+    line: std.StaticBitSet(most_ids) = .initEmpty(),
     /// An id decorated RelaxedPrecision (since 1.239). Only a sampler's
     /// variable is read for it: v3dv sets no mediump_16bit_alu, so vtn
     /// keeps every other value at its own width (vtn_value_needs_mediump_16bit,
@@ -3480,7 +3501,8 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 // ImageFormat. `look` has held the dimensionality to the
                 // profile's and Sampled to 1 already, or 2 for SubpassData:
                 // a 2D image, a 3D one or a cube (since 1.179), each its
-                // `SamplerDim`, or an input attachment (since 1.215). An
+                // `SamplerDim`, or an input attachment (since 1.215), or
+                // since 1.270 a 1D image, a 2D one's (`Sampler.line`). An
                 // arrayed 2D one has its layer in TMUI, and so has a cube
                 // of an array its cube, of SampledCubeArray (since
                 // 1.235); a 3D one cannot be arrayed (SPIR-V's
@@ -3530,12 +3552,15 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     const format = StorageFormat.of(@enumFromInt(operands[7])) orelse return Error.Refused;
                     if (format.whole() != wholeOf(work, id)) return Error.Type;
                     work.storage_format[id] = format;
+                    // A 1D image's texel is a 2D image's of the first
+                    // row (`Sampler.line`; since 1.270).
                     work.sampler_dim[id] = switch (dim) {
-                        .dim_2d => if (arrayed) .layers else .flat,
+                        .dim_1d, .dim_2d => if (arrayed) .layers else .flat,
                         .dim_3d => if (arrayed) return Error.Refused else .volume,
                         .cube => .layers,
                         else => return Error.Refused,
                     };
+                    work.line.setValue(id, dim == .dim_1d);
                     work.storage_cube.setValue(id, dim == .cube and !arrayed);
                     work.storage_image.set(id);
                     work.thing[id] = .image;
@@ -3551,7 +3576,9 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.multisampled.set(id);
                 }
                 work.sampler_dim[id] = switch (dim) {
-                    .dim_2d => if (arrayed) .layers else .flat,
+                    // A 1D image is sampled as a 2D image one row high
+                    // (`Sampler.line`; since 1.270).
+                    .dim_1d, .dim_2d => if (arrayed) .layers else .flat,
                     .dim_3d => if (arrayed) return Error.Refused else .volume,
                     .cube => if (arrayed) .cubes else .cube,
                     // An input attachment, which try_lower_input_load
@@ -3566,6 +3593,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     },
                     else => return Error.Refused,
                 };
+                work.line.setValue(id, dim == .dim_1d);
                 work.thing[id] = .image;
             },
             .type_sampled_image => {
@@ -3577,6 +3605,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 work.points[id] = image;
                 work.sampler_dim[id] = work.sampler_dim[image];
                 work.multisampled.setValue(id, work.multisampled.isSet(image));
+                work.line.setValue(id, work.line.isSet(image));
                 work.whole_image.setValue(id, work.whole_image.isSet(image));
                 work.signed.setValue(id, work.signed.isSet(image));
             },
@@ -3745,7 +3774,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.class[id] = @intCast(@intFromEnum(class));
                     work.sampler_of[id] = @intCast(work.sampler_count);
                     work.image_non_writable[work.sampler_count] = work.non_writable[id];
-                    work.samplers[work.sampler_count] = .{ .set = work.set[id], .binding = work.binding[id], .dim = work.sampler_dim[pointee], .multisampled = work.multisampled.isSet(pointee), .input_attachment = subpass, .input_index = if (subpass) work.attachment_index[id] else no_tile, .storage = storage, .storage_cube = work.storage_cube.isSet(pointee), .format = work.storage_format[pointee], .relaxed = work.relaxed.isSet(id), .whole = wholeOf(work, pointee) };
+                    work.samplers[work.sampler_count] = .{ .set = work.set[id], .binding = work.binding[id], .dim = work.sampler_dim[pointee], .multisampled = work.multisampled.isSet(pointee), .line = work.line.isSet(pointee), .input_attachment = subpass, .input_index = if (subpass) work.attachment_index[id] else no_tile, .storage = storage, .storage_cube = work.storage_cube.isSet(pointee), .format = work.storage_format[pointee], .relaxed = work.relaxed.isSet(id), .whole = wholeOf(work, pointee) };
                     work.sampler_count += 1;
                     continue;
                 }
@@ -9565,13 +9594,18 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             const which = work.sampler_of[try idOf(operands[2])];
             if (which == none) return Error.Body;
             const kind = try kindOf(work, type_id);
-            const sizes: u32 = switch (work.samplers[which].dim) {
+            const sizes: u8 = switch (work.samplers[which].dim) {
                 .flat, .cube => 2,
                 .layers, .volume, .cubes => 3,
             };
-            if (kind.parts() != sizes) return Error.Type;
+            // A 1D image's is one integer, an array's two, which lower_1d
+            // takes out of the 2D image's (`lineSize`; since 1.270).
+            const line = work.samplers[which].line;
+            if (kind.parts() != sizes - @intFromBool(line)) return Error.Type;
             const level = try operand(work, operands[3], .f32x1);
-            work.step_of[id] = try put(work, .{ .tag = .texture_size, .kind = kind, .at = which, .from = .{ level, 0, 0, 0 } });
+            const wide = std.enums.fromInt(Kind, sizes) orelse return Error.Type;
+            const size = try put(work, .{ .tag = .texture_size, .kind = if (line) wide else kind, .at = which, .from = .{ level, 0, 0, 0 } });
+            work.step_of[id] = if (line) try lineSize(work, size, sizes == 3) else size;
         },
         .image_query_levels => {
             // ResultType, Result, Image: vtn's query_levels, one integer
@@ -12366,13 +12400,16 @@ fn readSample(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
     var made: Step = .{
         .tag = if (compared) .sample_compared else .sample,
         .kind = if (compared) .f32x1 else .f32x4,
-        .a = try sampledAt(work, operands[3], dim),
+        .a = try sampledAt(work, operands[3], work.samplers[which]),
         // One float, compared with the reference (since 1.143).
         .b = if (compared) try operand(work, operands[4], .f32x1) else 0,
         .at = which,
         .from = .{ none, 0, 0, 0 },
     };
-    if (projective) try projected(work, &made, dim);
+    if (projective) try projected(work, &made, floatsOf(work.samplers[which]));
+    // lower_1d comes after project_src (nir_lower_tex.c:1664, :1690), and
+    // so widens the coordinate projected (since 1.270).
+    if (work.samplers[which].line) made.a = try lineWidened(work, made.a, dim == .layers, fetch);
     if (operands.len > fixed) {
         const mask = operands[fixed];
         var next = fixed + 1;
@@ -12404,7 +12441,7 @@ fn readSample(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
         }
         if (mask & const_offset != 0) {
             if (next >= operands.len) return Error.Body;
-            made.offsets = try texelOffsets(work, operands[next], dim);
+            made.offsets = try texelOffsets(work, operands[next], dim, work.samplers[which].line);
             next += 1;
         }
         // The sample of an image of four, and of nothing else (vtn_assert,
@@ -12470,12 +12507,13 @@ fn readGather(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
     if (!resultOf(work, type_id, work.samplers[which].whole)) return Error.Type;
     const dim = work.samplers[which].dim;
     // vtn_assert of a 2D image or a cube (spirv_to_nir.c:3083-3085), an
-    // array of either; an image of four is sampled by no tg4.
-    if (dim == .volume or work.samplers[which].multisampled) return Error.Body;
+    // array of either; an image of four is sampled by no tg4, and a 1D
+    // image is no 2D one to SPIR-V (OpImageGather; since 1.270).
+    if (dim == .volume or work.samplers[which].multisampled or work.samplers[which].line) return Error.Body;
     var made: Step = .{
         .tag = if (compared) .sample_compared else .sample,
         .kind = .f32x4,
-        .a = try sampledAt(work, operands[3], dim),
+        .a = try sampledAt(work, operands[3], work.samplers[which]),
         .b = if (compared) try operand(work, operands[4], .f32x1) else 0,
         .at = which,
         .from = .{ none, 0, 0, 0 },
@@ -12487,7 +12525,7 @@ fn readGather(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
         const const_offset = @intFromEnum(spirv.ImageOperands.const_offset);
         if (mask & ~const_offset != 0) return Error.Operands;
         if (operands.len != 6 + @as(usize, @popCount(mask))) return Error.Body;
-        if (mask != 0) made.offsets = try texelOffsets(work, operands[6], dim);
+        if (mask != 0) made.offsets = try texelOffsets(work, operands[6], dim, false);
     }
     const gathered = try put(work, made);
     if (work.sampled == none) work.sampled = gathered;
@@ -12511,7 +12549,8 @@ fn gatherComponent(work: *const Work, word: u32) Error!u2 {
 
 /// An OpImageQueryLod, vtn's lod (spirv_to_nir.c:3110-3116), of a 2D
 /// or a 3D image or a cube, or an array of a 2D image or of cubes
-/// (vtn_assert, :3111-3114; a 1D image is no image this device takes):
+/// (vtn_assert, :3111-3114), and since 1.270 of a 1D image or an array
+/// of one, a 2D image's one row high (`Sampler.line`):
 /// two floats, the level a sample there would read and the level of
 /// detail it works out. Its coordinate is the image's floats but a
 /// layer: vtn counts none for a lod's array (:3279-3283) and trims the
@@ -12542,7 +12581,7 @@ fn readQueryLod(work: *Work, operands: []const u32) Error!void {
     const queried = try put(work, .{
         .tag = .sample,
         .kind = .f32x2,
-        .a = try queriedAt(work, operands[3], work.samplers[which].dim),
+        .a = try queriedAt(work, operands[3], work.samplers[which]),
         .at = which,
         .from = .{ none, 0, 0, 0 },
         .lookup = .query,
@@ -12709,8 +12748,7 @@ fn derivativeStep(work: *Work, tag: Tag, form: Derivative, x: u16) Error!u16 {
 /// reference times it. A projected image is of no array, so no layer is
 /// left as it was (:76-103). A coordinate with no float for q is no
 /// projected sample's (since 1.266).
-fn projected(work: *Work, made: *Step, dim: SamplerDim) Error!void {
-    const count = dim.components();
+fn projected(work: *Work, made: *Step, count: u8) Error!void {
     if (work.steps[made.a].kind.parts() <= count) return Error.Type;
     const q = try floatOf(work, partOf(work, made.a, count));
     const inverse = try unary(work, .recip, q);
@@ -12767,9 +12805,52 @@ fn storageOf(work: *const Work, operands: []const u32, at: usize) ?u16 {
 /// image_deref_store: an integer for each word its image's `dim` names, x
 /// and y, and the layer, a cube's face or a 3D image's slice
 /// (vir_image_emit_register_writes, v3d_tex.c:449-480; since 1.218).
+///
+/// A 1D image's x, and an array's layer, are made a 2D image's at row 0
+/// (`Sampler.line`; since 1.270).
 fn storageCoordinate(work: *Work, word: u32, which: u16) Error!u16 {
-    const kind: Kind = if (work.samplers[which].dim == .flat) .f32x2 else .f32x3;
+    const sampler = work.samplers[which];
+    if (sampler.line) return lineWidened(work, try operand(work, word, if (sampler.dim == .flat) .f32x1 else .f32x2), sampler.dim == .layers, true);
+    const kind: Kind = if (sampler.dim == .flat) .f32x2 else .f32x3;
     return operand(work, word, kind);
+}
+
+/// The floats of a sample's coordinate that its image names: a 1D
+/// image's one, and an array's two, one fewer than the 2D image's they
+/// are widened to (`lineWidened`; since 1.270).
+fn floatsOf(sampler: Sampler) u8 {
+    return sampler.dim.components() - @intFromBool(sampler.line);
+}
+
+/// lower_1d's coordinate (nir_lower_tex.c:220-243): a 1D image's x, a
+/// float after it of 0.5, or of 0 for a fetch (:226-227), and an
+/// array's layer after that, a 2D image's coordinate, which samples
+/// texel 0 down whatever the wrap (since 1.270). A lod's has no layer
+/// (:231). A storage image's texel is a fetch's, at row 0. Of
+/// constants it is the constant nir_opt_constant_folding makes of the
+/// vector (`vectorOf`).
+fn lineWidened(work: *Work, coordinate: u16, arrayed: bool, fetch: bool) Error!u16 {
+    var parts: [3]u16 = undefined;
+    parts[0] = try floatOf(work, partOf(work, coordinate, 0));
+    parts[1] = try immediate(work, if (fetch) 0.0 else 0.5);
+    if (arrayed) parts[2] = try floatOf(work, partOf(work, coordinate, 1));
+    return vectorOf(work, parts[0 .. @as(usize, 2) + @intFromBool(arrayed)]);
+}
+
+/// A 1D image's derivative padded to a 2D image's, a 0 after it
+/// (nir_pad_vector_imm_int, nir_lower_tex.c:250-256; since 1.270).
+fn paddedGradient(work: *Work, word: u32) Error!u16 {
+    return vectorOf(work, &.{ try operand(work, word, .f32x1), try immediate(work, 0.0) });
+}
+
+/// A 1D image's size out of the 2D image's it is read as: lower_1d's
+/// txs of one more integer, its first, and an array's layers, the third
+/// (nir_lower_tex.c:258-275; since 1.270). The image size of a storage
+/// image is taken out the same way.
+fn lineSize(work: *Work, size: u16, arrayed: bool) Error!u16 {
+    const width = try floatOf(work, partOf(work, size, 0));
+    if (!arrayed) return width;
+    return vectorOf(work, &.{ width, try floatOf(work, partOf(work, size, 2)) });
 }
 
 /// OpImageRead of a storage image, vtn's image_deref_load, which
@@ -13062,13 +13143,22 @@ fn sizeOfStorage(work: *Work, operands: []const u32) Error!void {
     // answers as the view's layers, or its cubes (v3dv_uniforms.c:
     // 402-407). Until 1.246 a size of two or of three was taken of any of
     // the three.
+    // A 1D image's is one integer, an array's two, its layers, taken out
+    // of the 2D image's (`lineSize`; since 1.270).
+    const line = work.samplers[which].line;
     const fits = switch (work.samplers[which].dim) {
-        .flat => kind == .f32x2,
-        .layers => kind == if (work.samplers[which].storage_cube) Kind.f32x2 else Kind.f32x3,
+        .flat => kind == if (line) Kind.f32x1 else Kind.f32x2,
+        .layers => kind == if (line or work.samplers[which].storage_cube) Kind.f32x2 else Kind.f32x3,
         .volume => kind == .f32x3,
         .cube, .cubes => false,
     };
     if (!fits) return Error.Type;
+    if (line) {
+        const arrayed = work.samplers[which].dim == .layers;
+        const size = try put(work, .{ .tag = .image_size, .kind = if (arrayed) .f32x3 else .f32x2, .at = which });
+        work.step_of[id] = try lineSize(work, size, arrayed);
+        return;
+    }
     work.step_of[id] = try put(work, .{ .tag = .image_size, .kind = kind, .at = which });
 }
 
@@ -13108,8 +13198,12 @@ fn gradientLevel(work: *Work, which: u16, dim: SamplerDim, coordinate: u16, dx: 
     if (dim.cubic()) return cubeGradientLevel(work, which, try directionOf(work, coordinate), dx, dy);
     const count: u8 = if (dim == .layers) 2 else dim.components();
     const kind = std.enums.fromInt(Kind, count) orelse return Error.Type;
-    const ddx = try operand(work, dx, kind);
-    const ddy = try operand(work, dy, kind);
+    // A 1D image's derivatives, one float each, which lower_1d pads with
+    // a 0 (nir_lower_tex.c:250-256), before lower_gradient makes them a
+    // level (:1690, :1844; since 1.270).
+    const line = work.samplers[which].line;
+    const ddx = if (line) try paddedGradient(work, dx) else try operand(work, dx, kind);
+    const ddy = if (line) try paddedGradient(work, dy) else try operand(work, dy, kind);
     const sizes: Kind = if (dim == .flat) .f32x2 else .f32x3;
     const size = try put(work, .{ .tag = .texture_size, .kind = sizes, .at = which, .from = .{ try immediate(work, 0.0), 0, 0, 0 } });
     // nir_channels of the i2f32 (:881-884): an array's layers are read
@@ -13200,9 +13294,11 @@ fn pairOf(work: *Work, first: u16, second: u16) Error!u16 {
 /// V3D_MAX_TEXEL_OFFSET, which handle_tex_src packs into P2 (:158-170).
 /// SPIR-V gives a cube none; one past the device's limits is refused
 /// rather than cut to its four bits (since 1.180).
-fn texelOffsets(work: *const Work, word: u32, dim: SamplerDim) Error![3]i8 {
+fn texelOffsets(work: *const Work, word: u32, dim: SamplerDim, line: bool) Error![3]i8 {
     const id = try idOf(word);
-    const count: u8 = if (dim == .layers) 2 else dim.components();
+    // A 1D image's one, which lower_1d pads with a 0
+    // (nir_pad_vector_imm_int, nir_lower_tex.c:245-248; since 1.270).
+    const count: u8 = if (line) 1 else if (dim == .layers) 2 else dim.components();
     if (dim.cubic()) return Error.Body;
     if (!isConstant(work, id) or work.wide[id] != count) return Error.Type;
     var made: [3]i8 = @splat(0);
@@ -13246,9 +13342,9 @@ fn sampleTexelOf(work: *Work, coordinate: u16, ms_index: u16, dim: SamplerDim) E
     return put(work, made);
 }
 
-fn sampledAt(work: *Work, word: u32, dim: SamplerDim) Error!u16 {
-    const coordinate = try floatsAt(work, word, dim.components());
-    return switch (dim) {
+fn sampledAt(work: *Work, word: u32, sampler: Sampler) Error!u16 {
+    const coordinate = try floatsAt(work, word, floatsOf(sampler));
+    return switch (sampler.dim) {
         .cube => normalizedCube(work, coordinate),
         .cubes => normalizedCubes(work, coordinate),
         else => coordinate,
@@ -13258,8 +13354,12 @@ fn sampledAt(work: *Work, word: u32, dim: SamplerDim) Error!u16 {
 /// A lod query's coordinate (`readQueryLod`): the image's floats but a
 /// layer, two of a 2D image's or a 2D array's and three of the others',
 /// a cube's and a cube of an array's direction normalized as a cube's
-/// (since 1.269).
-fn queriedAt(work: *Work, word: u32, dim: SamplerDim) Error!u16 {
+/// (since 1.269). A 1D image's one float, and an array's, which has no
+/// layer here, is made two as lower_1d makes a lod's, of no layer
+/// whatever the array (nir_lower_tex.c:231-240; since 1.270).
+fn queriedAt(work: *Work, word: u32, sampler: Sampler) Error!u16 {
+    const dim = sampler.dim;
+    if (sampler.line) return lineWidened(work, try floatsAt(work, word, 1), false, false);
     const coordinate = try floatsAt(work, word, if (dim == .flat or dim == .layers) 2 else 3);
     return if (dim.cubic()) normalizedCube(work, coordinate) else coordinate;
 }
@@ -16217,6 +16317,217 @@ test "a lod query's result is two floats, its coordinate at least the image's fl
     try testing.expectEqual(@as(usize, 1), stepsOf(&arm, .begin_if));
     try testing.expectEqual(@as(usize, 0), stepsOf(&arm, .select));
     _ = try queryOf(&arm);
+}
+
+/// That the coordinate step `at` is lower_1d's: of `floats` floats, its
+/// second the constant `second` (since 1.270).
+fn expectLineCoordinate(work: *const Work, at: u16, floats: usize, second: f32) !void {
+    try testing.expectEqual(floats, @as(usize, work.steps[at].kind.parts()));
+    const of = partOf(work, at, 1);
+    const made = work.steps[of.step];
+    try testing.expectEqual(Tag.constant, made.tag);
+    try testing.expectEqual(@as(u32, @bitCast(second)), @as(u32, @bitCast(work.pool[made.at + of.part])));
+}
+
+/// The source of `code`'s TMU write `name`, the `which`th of it
+/// (`tmuSource`'s first; since 1.270).
+fn tmuSourceAt(code: Code, name: []const u8, which: usize, names: *[8][2][16]u8, into: *[8]TmuWrite) ?[]const u8 {
+    var seen: usize = 0;
+    for (tmuWrites(code, names, into)) |each| if (std.mem.eql(u8, each.name, name)) {
+        if (seen == which) return each.source;
+        seen += 1;
+    };
+    return null;
+}
+
+/// `words` with an OpCapability of `which` before its first
+/// instruction, where the capabilities are (since 1.270).
+fn withCapability(comptime words: []const u32, comptime which: spirv.Capability) [words.len + 2]u32 {
+    comptime {
+        var made: [words.len + 2]u32 = undefined;
+        @memcpy(made[0..5], words[0..5]);
+        made[5] = (2 << 16) | @as(u32, @intFromEnum(spirv.Op.capability));
+        made[6] = @intFromEnum(which);
+        @memcpy(made[7..], words[5..]);
+        return made;
+    }
+}
+
+test "a 1D image, of Sampled1D, is sampled as a 2D image one row high, as lower_1d makes it: a 0.5 to TMUT after its one float, an array's layer to TMUI, a level to TMUB, and a fetch's 0" {
+    // lower_1d (nir_lower_tex.c:209-276): the coordinate made a 2D
+    // image's, a second float of 0.5, which samples texel 0 down whatever
+    // the wrap, or of 0 for a txf (:220-227), and an array's layer after
+    // it (:231-238). facet lays out a 1D image as a 2D one row high
+    // (1.86), which the TMU reads as it reads one (since 1.270).
+    var names: [8][2][16]u8 = undefined;
+    var into: [8]TmuWrite = undefined;
+    var line: Work = .{};
+    const line_code = try throughMesa(&line, &reference.glslc_line);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .line = true }, line_code.sampled()[0]);
+    try expectTmuWrites(line_code, &.{ "tmut", "tmus" });
+    try testing.expectEqualStrings("0x3f000000", tmuSourceAt(line_code, "tmut", 0, &names, &into).?);
+    const sampled = try onlySample(&line);
+    try testing.expectEqual(Lookup.implicit, sampled.lookup);
+    try expectLineCoordinate(&line, sampled.a, 2, 0.5);
+    try expectStream(&.{ textureOf(0, 0b1111), .{ .sampler = .{ .bits = per_pixel_mask | output_type_32_bit } } }, line_code.stream());
+    // An array's layer, the coordinate's second float, goes after the
+    // 0.5, to TMUI.
+    var lines: Work = .{};
+    const lines_code = try throughMesa(&lines, &reference.glslc_lines);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .dim = .layers, .line = true }, lines_code.sampled()[0]);
+    try expectTmuWrites(lines_code, &.{ "tmut", "tmui", "tmus" });
+    try testing.expectEqualStrings("0x3f000000", tmuSourceAt(lines_code, "tmut", 0, &names, &into).?);
+    const layered = try onlySample(&lines);
+    try expectLineCoordinate(&lines, layered.a, 3, 0.5);
+    try testing.expect(work_constant: {
+        const layer = partOf(&lines, layered.a, 2);
+        break :work_constant lines.steps[layer.step].tag != .constant;
+    });
+    // A level, at TMUB and TMUSLOD as a 2D image's.
+    var lod: Work = .{};
+    const lod_code = try throughMesa(&lod, &reference.glslc_line_lod);
+    try expectTmuWrites(lod_code, &.{ "tmut", "tmub", "tmuslod" });
+    try testing.expectEqual(Lookup.lod, (try onlySample(&lod)).lookup);
+    // A fetch's second word is 0, of a 1D image and of an array, whose
+    // layer is a constant here.
+    var fetch: Work = .{};
+    const fetch_code = try throughMesa(&fetch, &reference.glslc_line_fetch);
+    try expectTmuWrites(fetch_code, &.{ "tmub", "tmut", "tmusf" });
+    try testing.expectEqualStrings("0", tmuSourceAt(fetch_code, "tmut", 0, &names, &into).?);
+    const fetched = try onlySample(&fetch);
+    try testing.expectEqual(Lookup.fetch, fetched.lookup);
+    try expectLineCoordinate(&fetch, fetched.a, 2, 0.0);
+    var fetches: Work = .{};
+    const fetches_code = try throughMesa(&fetches, &reference.glslc_lines_fetch);
+    // Its level and its second word are both the small immediate 0.
+    try expectTmuWritesEnding(fetches_code, &.{ "tmui", "tmut", "tmub" }, "tmusf");
+    try testing.expectEqualStrings("0", tmuSourceAt(fetches_code, "tmut", 0, &names, &into).?);
+    try testing.expectEqualStrings("2", tmuSourceAt(fetches_code, "tmui", 0, &names, &into).?);
+    try expectLineCoordinate(&fetches, (try onlySample(&fetches)).a, 3, 0.0);
+}
+
+test "a 1D image's size is the 2D image's first integer, an array's its first and its layers, and its lod query is at its one float and a 0.5, of an array too, which has no layer" {
+    // lower_1d's txs (nir_lower_tex.c:258-275): the 2D image's size of
+    // one more integer, its .x, or an array's .xz, so the height is read
+    // by nothing and the draw's uniform of it is left out. A lod's
+    // coordinate is two floats, of an array too (:231), and so is a
+    // 2D array's lod's TMUI the second (v3d_tex.c:122-127; since 1.270).
+    var size: Work = .{};
+    const size_code = try throughMesa(&size, &reference.glslc_line_size);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&size, .texture_size));
+    try expectStream(&.{.{ .texture_size = .{ .unit = 0, .field = .width } }}, size_code.stream());
+    var sizes: Work = .{};
+    const sizes_code = try throughMesa(&sizes, &reference.glslc_lines_size);
+    try expectStream(&.{ .{ .texture_size = .{ .unit = 0, .field = .width } }, .{ .texture_size = .{ .unit = 0, .field = .array_size } } }, sizes_code.stream());
+    var names: [8][2][16]u8 = undefined;
+    var into: [8]TmuWrite = undefined;
+    var query: Work = .{};
+    const query_code = try throughMesa(&query, &reference.glslc_line_query_lod);
+    const queried = try queryOf(&query);
+    try expectLineCoordinate(&query, queried.a, 2, 0.5);
+    try expectTmuWritesEnding(query_code, &.{"tmut"}, "tmus");
+    try testing.expectEqualStrings("0x3f000000", tmuSourceAt(query_code, "tmut", 0, &names, &into).?);
+    try expectStream(&.{ textureOf(0, 0b11), .{ .sampler = .{ .bits = per_pixel_mask | output_type_32_bit } }, .{ .float = @bitCast(query_p2) } }, query_code.stream());
+    var queries: Work = .{};
+    const queries_code = try throughMesa(&queries, &reference.glslc_lines_query_lod);
+    try expectLineCoordinate(&queries, (try queryOf(&queries)).a, 2, 0.5);
+    try expectTmuWritesEnding(queries_code, &.{ "tmut", "tmui" }, "tmus");
+    try testing.expectEqualStrings("0x3f000000", tmuSourceAt(queries_code, "tmui", 0, &names, &into).?);
+}
+
+test "a 1D image's projected sample divides its one float and then widens it, its gradient is a float each padded with a 0, its offset one integer, and a sampler1DShadow's second float is the 0.5 and not the coordinate's own" {
+    // project_src comes before lower_1d (nir_lower_tex.c:1664, :1690),
+    // so the 0.5 is not divided; lower_1d pads an offset and the
+    // derivatives with a 0 (:245-256), which lower_gradient then reads
+    // as a 2D image's (:1844), the height times a 0 read by nothing
+    // (since 1.270).
+    var names: [8][2][16]u8 = undefined;
+    var into: [8]TmuWrite = undefined;
+    var projected_work: Work = .{};
+    const projected_code = try throughMesa(&projected_work, &reference.glslc_line_proj);
+    try testing.expectEqual(@as(usize, 1), countOf(projected_code, "recip"));
+    try expectLineCoordinate(&projected_work, (try onlySample(&projected_work)).a, 2, 0.5);
+    try testing.expectEqualStrings("0x3f000000", tmuSourceAt(projected_code, "tmut", 0, &names, &into).?);
+    var grad: Work = .{};
+    const grad_code = try throughMesa(&grad, &reference.glslc_line_grad);
+    try testing.expectEqual(Lookup.lod, (try onlySample(&grad)).lookup);
+    try expectTmuWrites(grad_code, &.{ "tmut", "tmub", "tmuslod" });
+    try expectStream(&.{ .{ .texture_size = .{ .unit = 0, .field = .width } }, textureOf(0, 0b1111), .{ .sampler = .{ .bits = per_pixel_mask | output_type_32_bit } } }, grad_code.stream());
+    var offset: Work = .{};
+    _ = try throughMesa(&offset, &reference.glslc_line_offset);
+    try testing.expectEqual([3]i8{ 3, 0, 0 }, (try onlySample(&offset)).offsets);
+    var shadow: Work = .{};
+    const shadow_code = try throughMesa(&shadow, &reference.glslc_line_shadow);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .compared = true, .line = true }, shadow_code.sampled()[0]);
+    try expectTmuWrites(shadow_code, &.{ "tmut", "tmudref", "tmus" });
+    try testing.expectEqualStrings("0x3f000000", tmuSourceAt(shadow_code, "tmut", 0, &names, &into).?);
+}
+
+test "a 1D storage image, of Image1D, is read and written at row 0 of the 2D image it lies as, an array's layer to TMUI, and its size is the width, an array's the width and the layers" {
+    // vir_image_emit_register_writes of the 2D image (v3d_tex.c:
+    // 449-480), its y the 0 lower_1d gives a txf, and ntq_emit_image_size
+    // of it (nir_to_vir.c:2653-2679) taken out as lower_1d takes a
+    // txs's (`lineSize`; since 1.270).
+    var names: [8][2][16]u8 = undefined;
+    var into: [8]TmuWrite = undefined;
+    var stored: Work = .{};
+    const stored_code = try computeThroughMesa(&stored, &reference.glslc_line_stored);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .line = true, .storage = true }, stored_code.sampled()[0]);
+    try testing.expectEqual(@as(usize, 0), countOf(stored_code, "mov tmui"));
+    try testing.expectEqualStrings("0", tmuSourceAt(stored_code, "tmut", 0, &names, &into).?);
+    try testing.expectEqualStrings("0", tmuSourceAt(stored_code, "tmut", 1, &names, &into).?);
+    for (stored.program()) |each| if (each.tag == .image_load or each.tag == .image_store) {
+        try expectLineCoordinate(&stored, each.a, 2, 0.0);
+    };
+    var layered: Work = .{};
+    const layered_code = try computeThroughMesa(&layered, &reference.glslc_lines_stored);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .dim = .layers, .line = true, .storage = true }, layered_code.sampled()[0]);
+    try testing.expectEqual(@as(usize, 2), countOf(layered_code, "mov tmui"));
+    try testing.expectEqualStrings("0", tmuSourceAt(layered_code, "tmut", 1, &names, &into).?);
+    var fields: [2]TextureSize.Field = undefined;
+    var count: usize = 0;
+    for (layered_code.stream()) |word| switch (word) {
+        .texture_size => |each| {
+            fields[count] = each.field;
+            count += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 2), count);
+    try testing.expectEqual([2]TextureSize.Field{ .width, .array_size }, fields);
+    var sized: Work = .{};
+    const sized_code = try computeThroughMesa(&sized, &reference.glslc_line_stored_size);
+    count = 0;
+    for (sized_code.stream()) |word| switch (word) {
+        .texture_size => |each| {
+            try testing.expectEqual(TextureSize.Field.width, each.field);
+            count += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), count);
+}
+
+test "a 1D image is no gather's, of no four samples, of no projected array, its size of one integer or an array's two; and a module that declares Matrix, which Shader implies, is taken as one that does not" {
+    var work: Work = .{};
+    // OpImageGather of a 2D image, a cube or Rect alone (vtn_assert,
+    // spirv_to_nir.c:3083-3085); MS of a 2D image alone; a projected
+    // sample of no array (:3061-3066; since 1.270).
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.glslc_gather, .type_image, 0, 2, 0)));
+    try expectRefusal(Error.Refused, throughMesa(&work, &comptime patched(&reference.glslc_line, .type_image, 0, 5, 1)));
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.glslc_line_proj, .type_image, 0, 4, 1)));
+    try expectRefusal(Error.Type, throughMesa(&work, &comptime patched(&reference.glslc_lines_size, .type_image, 0, 4, 0)));
+    try expectRefusal(Error.Type, throughMesa(&work, &comptime patched(&reference.glslc_line_size, .type_image, 0, 4, 1)));
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_line_stored_size, .type_image, 0, 4, 1)));
+    // Matrix is a capability Shader declares implicitly (SPIR-V's
+    // capability table), which vtn takes (spirv_to_nir.c:5059-5062).
+    const declared = comptime withCapability(&reference.glslc_line, .matrix);
+    try testing.expect(spirv.look(&declared, profile) == .seen);
+    var undeclared: Work = .{};
+    const undeclared_code = try throughMesa(&undeclared, &reference.glslc_line);
+    var matrix: Work = .{};
+    const matrix_code = try throughMesa(&matrix, &declared);
+    try testing.expectEqualSlices(u64, undeclared_code.words, matrix_code.words);
 }
 
 test "a cube of an array, of SampledCubeArray, is sampled at its direction normalized as a cube's and its cube as it is: the third float to TMUR, the fourth to TMUI, the lookup at TMUSCM (since 1.235)" {
