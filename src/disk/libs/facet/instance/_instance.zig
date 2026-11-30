@@ -303,6 +303,12 @@ pub const Capabilities = extern struct {
     /// reads them (`_image.deviceTexels`). And the texel buffer kinds.
     storage_images: bool = false,
     texel_buffers: bool = false,
+    /// A texel buffer of three channels of 32 bits, R32G32B32's floats
+    /// and whole numbers, 12 bytes a texel. The cores; the V3D's TMU,
+    /// which reads its texel buffers (`compile.Sampler.buffer`), has no
+    /// texture type of them, v3dv's R32G32B32 being NO
+    /// (v3dvx_formats.c:147-149), and makes none (since 1.271).
+    three_channel_texels: bool = false,
     /// `uniform_buffer_dynamic` and `storage_buffer_dynamic`: a buffer
     /// descriptor whose bytes start where CmdBindDescriptorSets'
     /// `dynamic_offsets` says, so one set serves draw after draw with a

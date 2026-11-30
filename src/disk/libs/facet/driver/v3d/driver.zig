@@ -208,6 +208,12 @@ fn describe(sys: *ExecBase, physical: *PhysicalDevice) callconv(.c) bool {
             // attachments as v3dv has them, MAX_INPUT_ATTACHMENTS a stage
             // and a set (v3dv_limits.h:52; v3dv_device.c:1092, :1107;
             // since 1.216): each a unit of the TMU's, as a texture is.
+            // A texel buffer's offset as v3dv has it, V3D_TMU_TEXEL_ALIGN
+            // (`tiling.texel_buffer_alignment`; v3dv_device.c:1166; since
+            // 1.271): the state's base pointer has flags in its low 6
+            // bits. A buffer of texel usage is aligned to it
+            // (`_buffer.requirements`).
+            said.min_texel_buffer_offset_alignment = tiling.texel_buffer_alignment;
             said.max_per_stage_descriptor_storage_images = 4;
             said.max_descriptor_set_storage_images = 24;
             said.max_per_stage_descriptor_input_attachments = 4;

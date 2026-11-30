@@ -2176,7 +2176,11 @@ fn emitTex(e: *Emit, each: Step, at: u16) Error!bool {
     // (since 1.235), the comparator's TMUDREF, and a bias's or a level's
     // TMUB (since 1.180), which a fetch of a sample has not (since
     // 1.209). The input FIFO has 16 slots across all threads.
-    const tmu_writes: u32 = 2 + @as(u32, @intFromBool(dim != .flat)) + @intFromBool(dim == .cubes) + @intFromBool(compared) + @intFromBool(each.lookup.leveled());
+    // A texel buffer's lookup is the TMU's 1D one, of S alone
+    // (`compile.Sampler.buffer`; non_array_components 1, v3d_tex.c:
+    // 108-113, :211-213; since 1.271).
+    const buffer = e.work.samplers[each.at].buffer;
+    const tmu_writes: u32 = 2 - @as(u32, @intFromBool(buffer)) + @intFromBool(dim != .flat) + @intFromBool(dim == .cubes) + @intFromBool(compared) + @intFromBool(each.lookup.leveled());
     while (tmu_writes > 16 / @as(u32, c.threads)) c.threads /= 2;
 
     // Pipelining it would overflow the TMU's FIFOs: flush what waits.
@@ -2197,7 +2201,7 @@ fn emitTex(e: *Emit, each: Step, at: u16) Error!bool {
     // last, the level makes the same programs.
     if (each.lookup == .fetch_sample_level) _ = try tmuWrite(c, .tmub, try getSrc(e, each.from[0], 0));
     const s = try getSrc(e, each.a, 0);
-    _ = try tmuWrite(c, .tmut, try getSrc(e, each.a, 1));
+    if (!buffer) _ = try tmuWrite(c, .tmut, try getSrc(e, each.a, 1));
     // A lod query's coordinate has no layer, and handle_tex_src writes
     // its last float to TMUI all the same, of an array's: the
     // coordinate's coord_components less one, which non_array_components
@@ -2315,9 +2319,13 @@ fn emitImageLoadStore(e: *Emit, each: Step, at: u16) Error!void {
     const data: u32 = if (is_store) @intCast(e.work.steps[each.b].kind.parts()) else 0;
     if (is_store) c.tmu_dirty_rcl = true;
 
-    // The count, each source read as the writes read it.
-    var tmu_writes: u32 = 1;
-    _ = try getSrc(e, each.a, 1);
+    // The count, each source read as the writes read it. A texel
+    // buffer's texel is x alone, the TMU's 1D lookup, which
+    // vir_image_emit_register_writes' arm of GLSL_SAMPLER_DIM_BUF writes
+    // no T for (v3d_tex.c:453-454; since 1.271).
+    const buffer = e.work.samplers[each.at].buffer;
+    var tmu_writes: u32 = @intFromBool(!buffer);
+    if (!buffer) _ = try getSrc(e, each.a, 1);
     if (dim != .flat) {
         _ = try getSrc(e, each.a, 2);
         tmu_writes += 1;
@@ -2333,7 +2341,7 @@ fn emitImageLoadStore(e: *Emit, each: Step, at: u16) Error!void {
     const per_pixel = c.stage != .fragment or is_store or e.work.skip_helpers[at];
     const p1_packed: u32 = (if (per_pixel) compile.per_pixel_mask else 0) | if (wide) compile.output_type_32_bit else 0;
     if (p1_packed != compile.per_pixel_mask) try wrtmuc(c, .constant, p1_packed);
-    _ = try tmuWrite(c, .tmut, try getSrc(e, each.a, 1));
+    if (!buffer) _ = try tmuWrite(c, .tmut, try getSrc(e, each.a, 1));
     switch (dim) {
         .flat => {},
         .volume => _ = try tmuWrite(c, .tmur, try getSrc(e, each.a, 2)),

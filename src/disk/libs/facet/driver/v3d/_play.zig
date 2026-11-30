@@ -1955,6 +1955,8 @@ fn vertexUnits(queue: *Queue, made: *const driver.VertexShader, into: *[compile.
 /// cores' fast path, and so painted that colour for every sampler but one
 /// filter, one wrap of two and every level as it is.
 fn sampledBy(queue: *Queue, which: compile.Sampler) ?Configuration {
+    // A texel buffer, of a view of no image (since 1.271).
+    if (which.buffer) return texelsBy(queue, which);
     // An input attachment has no sampler, and its fetch reads no sampler
     // state: the TMU is pointed at the view with a default one, as v3dv
     // binds one for a txf with none (v3dv_pipeline.c:1877-1891, :833-841;
@@ -1981,12 +1983,46 @@ fn sampledBy(queue: *Queue, which: compile.Sampler) ?Configuration {
 /// storage buffer's is. Null where nothing of the V3D's layout is bound
 /// there.
 fn storageBy(queue: *Queue, which: compile.Sampler) ?Configuration {
+    // A texel buffer, a dispatch's of either kind (since 1.271).
+    if (which.buffer) return texelsBy(queue, which);
     const player = playerOf(queue);
     const texels = resourcesOf(player).written(which.set, which.binding, 0) orelse return null;
     const view: *const _image.ImageView = @fieldParentPtr("texels", texels);
     const made = tmuConfiguration(queue, which.set, which.binding, tiling.samplerOf(&input_sampler, false).?, false, true) orelse return null;
     keepStorage(player, .{ .at = view.image.data.?, .bytes = @intCast(view.image.bytes) });
     return made;
+}
+
+/// The TMU's state of a texel buffer (`compile.Sampler.buffer`; since
+/// 1.271): the view the job's sets bind at its set and binding
+/// (`resourcesOf`), as v3dv writes a buffer view's state
+/// (`tiling.writeBufferState`), with the default sampler an input
+/// attachment's fetch is given, which a fetch, the one lookup of a texel
+/// buffer, never reads (v3dv's of a txf with no sampler,
+/// v3dv_pipeline.c:1877-1891). Its bytes out of the CPU's caches first,
+/// as a uniform buffer's are, and a storage one's kept to be dropped from
+/// them after the job, as a storage buffer's is. Its size is its count,
+/// v3dv's width of a buffer view (get_texture_size_from_buffer_view,
+/// v3dv_uniforms.c:420-434). Null where nothing is bound there, where a
+/// storage one is bound as a uniform one, for a format the TMU reads no
+/// buffer of (`tiling.bufferTexelsOf`), whose views the device makes
+/// none of, for texels the V3D cannot reach, or for no memory.
+fn texelsBy(queue: *Queue, which: compile.Sampler) ?Configuration {
+    const player = playerOf(queue);
+    const found = resourcesOf(player).texels(which.set, which.binding, 0) orelse return null;
+    if (which.storage and !found.writable) return null;
+    const read = tiling.bufferTexelsOf(found.format) orelse return null;
+    const address = std.math.cast(u32, @intFromPtr(found.bytes)) orelse return null;
+    if (address % tiling.texel_buffer_alignment != 0) return null;
+    const bytes = found.count * found.format.bytes();
+    const state = carve(queue, tiling.texture_state_bytes, tiling.texture_state_alignment) orelse return null;
+    tiling.writeBufferState(state.cpu[0..tiling.texture_state_bytes], read, address, found.count);
+    const how = tiling.samplerOf(&input_sampler, false).?;
+    const sampler = carve(queue, tiling.sampler_state_bytes, tiling.sampler_state_alignment) orelse return null;
+    tiling.writeSamplerState(sampler.cpu[0..tiling.sampler_state_bytes], how.state);
+    player.hardware.space.rangeToGpu(found.bytes, bytes);
+    if (which.storage) keepStorage(player, .{ .at = found.bytes, .bytes = bytes });
+    return .{ .texture = tiling.parameter0(state.address), .sampler = tiling.parameter1(sampler.address, how.unnormalized), .sizes = .{ found.count, 1, 1, 1, 1, 1 } };
 }
 
 /// The sampler state an input attachment's view is given: nearest, at

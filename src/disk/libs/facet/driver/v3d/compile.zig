@@ -484,6 +484,17 @@ pub const Sampler = struct {
     /// (v3dvx_image.c:97-102). facet's V3D lays out a 1D image as its
     /// 2D textures, which that lookup would read wrongly (*V3D-only*).
     line: bool = false,
+    /// A texel buffer, Dim Buffer, of SampledBuffer or of ImageBuffer
+    /// (since 1.271): read by a fetch, or as a storage image, at one
+    /// integer, which the TMU takes as its 1D lookup, S alone, of a
+    /// raster texture whose height is the upper 14 bits of a 28-bit
+    /// width (handle_tex_src, v3d_tex.c:100-113, non_array_components 1,
+    /// :211-213; vir_image_emit_register_writes, whose arm of
+    /// GLSL_SAMPLER_DIM_BUF writes no T, :453-454; v3dvx_image.c:195-204),
+    /// which the hardware reads a 1D texture as (v3dv_formats.c:164-167).
+    /// The draw's texture state is v3dv's of a buffer view
+    /// (`_play.texelsConfiguration`). `dim` is flat.
+    buffer: bool = false,
     /// An input attachment, an image of Dim SubpassData: read only by a
     /// subpassLoad, a fetch at the pixel's place and layer, which is why
     /// `dim` is layers (`readSubpass`). The draw points the TMU at the
@@ -757,7 +768,7 @@ pub const profile: spirv.Profile = .{
     // 1.267). Matrix, which Shader implies and a module may declare
     // all the same, and Sampled1D and Image1D, a 1D image sampled and
     // as a storage image (`Sampler.line`; since 1.270).
-    .capabilities = &.{ .matrix, .shader, .image_query, .input_attachment, .sampled_cube_array, .image_cube_array, .storage_image_extended_formats, .derivative_control, .sampled_1d, .image_1d },
+    .capabilities = &.{ .matrix, .shader, .image_query, .input_attachment, .sampled_cube_array, .image_cube_array, .storage_image_extended_formats, .derivative_control, .sampled_1d, .image_1d, .sampled_buffer, .image_buffer },
     .opcodes = &.{
         .capability,                          .memory_model,                        .entry_point,                    .execution_mode,
         .decorate,                            .type_void,                           .type_float,                     .type_vector,
@@ -887,8 +898,9 @@ pub const profile: spirv.Profile = .{
     // Workgroup: a compute program's shared memory (since 1.203).
     .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
     // SubpassData: an input attachment (since 1.215). 1D, a 2D image
-    // one row high to the TMU (`Sampler.line`; since 1.270).
-    .image_dims = &.{ .dim_1d, .dim_2d, .dim_3d, .cube, .subpass_data },
+    // one row high to the TMU (`Sampler.line`; since 1.270). Buffer, a
+    // texel buffer, the TMU's 1D lookup (`Sampler.buffer`; since 1.271).
+    .image_dims = &.{ .dim_1d, .dim_2d, .dim_3d, .cube, .buffer, .subpass_data },
     // A storage image of 8 bits a channel, R8G8B8A8_UNORM's, which the
     // TMU keeps as RGBA8 (v3dvx_formats.c:131; since 1.218), and since
     // 1.241 of four halves, four floats and one float, which it keeps as
@@ -2173,6 +2185,8 @@ pub const Work = struct {
     /// An image type of Dim 1D, and a sampled image type of one
     /// (`Sampler.line`; since 1.270).
     line: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// The image types of Dim Buffer (`Sampler.buffer`; since 1.271).
+    buffer: std.StaticBitSet(most_ids) = .initEmpty(),
     /// An id decorated RelaxedPrecision (since 1.239). Only a sampler's
     /// variable is read for it: v3dv sets no mediump_16bit_alu, so vtn
     /// keeps every other value at its own width (vtn_value_needs_mediump_16bit,
@@ -3554,13 +3568,17 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.storage_format[id] = format;
                     // A 1D image's texel is a 2D image's of the first
                     // row (`Sampler.line`; since 1.270).
+                    // A texel buffer's texel is one integer along it
+                    // (`Sampler.buffer`; since 1.271), of no array.
                     work.sampler_dim[id] = switch (dim) {
                         .dim_1d, .dim_2d => if (arrayed) .layers else .flat,
                         .dim_3d => if (arrayed) return Error.Refused else .volume,
                         .cube => .layers,
+                        .buffer => if (arrayed) return Error.Refused else .flat,
                         else => return Error.Refused,
                     };
                     work.line.setValue(id, dim == .dim_1d);
+                    work.buffer.setValue(id, dim == .buffer);
                     work.storage_cube.setValue(id, dim == .cube and !arrayed);
                     work.storage_image.set(id);
                     work.thing[id] = .image;
@@ -3581,6 +3599,9 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     .dim_1d, .dim_2d => if (arrayed) .layers else .flat,
                     .dim_3d => if (arrayed) return Error.Refused else .volume,
                     .cube => if (arrayed) .cubes else .cube,
+                    // A uniform texel buffer, read by a fetch alone
+                    // (`Sampler.buffer`; since 1.271).
+                    .buffer => if (arrayed) return Error.Refused else .flat,
                     // An input attachment, which try_lower_input_load
                     // reads with a txf of is_array, the layer its
                     // coordinate's third word (nir_lower_input_attachments.c:
@@ -3594,6 +3615,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     else => return Error.Refused,
                 };
                 work.line.setValue(id, dim == .dim_1d);
+                work.buffer.setValue(id, dim == .buffer);
                 work.thing[id] = .image;
             },
             .type_sampled_image => {
@@ -3606,6 +3628,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 work.sampler_dim[id] = work.sampler_dim[image];
                 work.multisampled.setValue(id, work.multisampled.isSet(image));
                 work.line.setValue(id, work.line.isSet(image));
+                work.buffer.setValue(id, work.buffer.isSet(image));
                 work.whole_image.setValue(id, work.whole_image.isSet(image));
                 work.signed.setValue(id, work.signed.isSet(image));
             },
@@ -3758,10 +3781,13 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     // one TMU, it is configured from two words of the
                     // uniform stream, and where those words come from is
                     // the set and the binding the draw looks up.
-                    // Or a storage image (since 1.218).
+                    // Or a storage image (since 1.218). Or a texel
+                    // buffer's image of no sampler, a textureBuffer,
+                    // which a fetch reads with none (since 1.271).
                     const subpass = work.thing[pointee] == .image and work.subpass.isSet(pointee);
                     const storage = work.thing[pointee] == .image and work.storage_image.isSet(pointee);
-                    if (work.thing[pointee] != .sampled_image and !subpass and !storage) return Error.Storage;
+                    const texels = work.thing[pointee] == .image and work.buffer.isSet(pointee);
+                    if (work.thing[pointee] != .sampled_image and !subpass and !storage and !texels) return Error.Storage;
                     // This is the table's bound, not the device's: what
                     // the device can run is one *sample*, and a module
                     // may declare many samplers and sample one of them.
@@ -3774,7 +3800,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.class[id] = @intCast(@intFromEnum(class));
                     work.sampler_of[id] = @intCast(work.sampler_count);
                     work.image_non_writable[work.sampler_count] = work.non_writable[id];
-                    work.samplers[work.sampler_count] = .{ .set = work.set[id], .binding = work.binding[id], .dim = work.sampler_dim[pointee], .multisampled = work.multisampled.isSet(pointee), .line = work.line.isSet(pointee), .input_attachment = subpass, .input_index = if (subpass) work.attachment_index[id] else no_tile, .storage = storage, .storage_cube = work.storage_cube.isSet(pointee), .format = work.storage_format[pointee], .relaxed = work.relaxed.isSet(id), .whole = wholeOf(work, pointee) };
+                    work.samplers[work.sampler_count] = .{ .set = work.set[id], .binding = work.binding[id], .dim = work.sampler_dim[pointee], .multisampled = work.multisampled.isSet(pointee), .line = work.line.isSet(pointee), .buffer = work.buffer.isSet(pointee), .input_attachment = subpass, .input_index = if (subpass) work.attachment_index[id] else no_tile, .storage = storage, .storage_cube = work.storage_cube.isSet(pointee), .format = work.storage_format[pointee], .relaxed = work.relaxed.isSet(id), .whole = wholeOf(work, pointee) };
                     work.sampler_count += 1;
                     continue;
                 }
@@ -9567,7 +9593,8 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
         .image_read => if (storageOf(work, operands, 2) != null) try readStorage(work, operands) else try readSubpass(work, operands),
         // A storage image's size (since 1.219), or an image of four's
         // (since 1.263).
-        .image_query_size => if (storageOf(work, operands, 2) != null) try sizeOfStorage(work, operands) else try sizeOfFour(work, operands),
+        // A uniform texel buffer's (since 1.271).
+        .image_query_size => if (storageOf(work, operands, 2) != null) try sizeOfStorage(work, operands) else if (texelsOf(work, operands, 2) != null) try sizeOfTexels(work, operands) else try sizeOfFour(work, operands),
         .image_write => try writeStorage(work, operands),
         .image => {
             // ResultType, Result, SampledImage: the image of a sampled
@@ -9592,7 +9619,9 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             if (!isIntegerType(work, type_id)) return Error.Type;
             const id = try idOf(operands[1]);
             const which = work.sampler_of[try idOf(operands[2])];
-            if (which == none) return Error.Body;
+            // OpImageQuerySizeLod is of a 1D, 2D, 3D or cube image alone:
+            // a texel buffer's has OpImageQuerySize (since 1.271).
+            if (which == none or work.samplers[which].buffer) return Error.Body;
             const kind = try kindOf(work, type_id);
             const sizes: u8 = switch (work.samplers[which].dim) {
                 .flat, .cube => 2,
@@ -9615,7 +9644,9 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             if (!isIntegerType(work, type_id) or try kindOf(work, type_id) != .f32x1) return Error.Type;
             const id = try idOf(operands[1]);
             const which = work.sampler_of[try idOf(operands[2])];
-            if (which == none) return Error.Body;
+            // And of no texel buffer, which has one level (OpImageQueryLevels'
+            // Dim; since 1.271).
+            if (which == none or work.samplers[which].buffer) return Error.Body;
             work.step_of[id] = try put(work, .{ .tag = .texture_levels, .kind = .f32x1, .at = which });
         },
         .image_query_samples => {
@@ -12391,6 +12422,13 @@ fn readSample(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
     if (!compared and !resultOf(work, type_id, work.samplers[which].whole)) return Error.Type;
     const dim = work.samplers[which].dim;
     if (fetch and dim.cubic()) return Error.Body;
+    // A texel buffer is fetched and nothing else: vtn's txf of
+    // GLSL_SAMPLER_DIM_BUF, of no image operands, the Lod being of a 1D,
+    // 2D, 3D or cube image alone (SPIR-V's Lod image operand; since
+    // 1.271).
+    const buffer = work.samplers[which].buffer;
+    if (buffer and !fetch) return Error.Body;
+    if (buffer and operands.len > fixed) return Error.Operands;
     const multisampled = work.samplers[which].multisampled;
     if (multisampled and !fetch) return Error.Body;
     // A projected sample is of a 2D or a 3D image alone, of no array
@@ -12457,6 +12495,14 @@ fn readSample(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
         made.a = try sampleTexelOf(work, made.a, ms_index orelse return Error.Body, dim);
         made.lookup = .fetch_sample;
     }
+    // A texel buffer's fetch, of no Lod, is given the level of 0 that
+    // nir_lower_tex gives every txf without one (nir_lower_tex.c:
+    // 1849-1858), which handle_tex_src writes to TMUB (v3d_tex.c:137-139;
+    // since 1.271).
+    if (buffer) {
+        made.lookup = .fetch;
+        made.from[0] = try immediate(work, 0.0);
+    }
     // An explicit level's sample has its Lod or its Grad (since 1.183); a
     // fetch its Lod (since 1.182), but of an image of four its Sample
     // (since 1.209).
@@ -12509,7 +12555,7 @@ fn readGather(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
     // vtn_assert of a 2D image or a cube (spirv_to_nir.c:3083-3085), an
     // array of either; an image of four is sampled by no tg4, and a 1D
     // image is no 2D one to SPIR-V (OpImageGather; since 1.270).
-    if (dim == .volume or work.samplers[which].multisampled or work.samplers[which].line) return Error.Body;
+    if (dim == .volume or work.samplers[which].multisampled or work.samplers[which].line or work.samplers[which].buffer) return Error.Body;
     var made: Step = .{
         .tag = if (compared) .sample_compared else .sample,
         .kind = .f32x4,
@@ -12576,8 +12622,9 @@ fn readQueryLod(work: *Work, operands: []const u32) Error!void {
     const which = work.sampler_of[try idOf(operands[2])];
     if (which == none) return Error.Body;
     // An image of four is sampled by no lod (the Vulkan environment's
-    // OpImageQueryLod of an image of MS 0).
-    if (work.samplers[which].multisampled) return Error.Body;
+    // OpImageQueryLod of an image of MS 0), nor a texel buffer
+    // (OpImageQueryLod's Dim 1D, 2D, 3D or Cube; since 1.271).
+    if (work.samplers[which].multisampled or work.samplers[which].buffer) return Error.Body;
     const queried = try put(work, .{
         .tag = .sample,
         .kind = .f32x2,
@@ -12801,6 +12848,34 @@ fn storageOf(work: *const Work, operands: []const u32, at: usize) ?u16 {
     return which;
 }
 
+/// The uniform texel buffer the OpLoad of `operands[at]` reads, or the
+/// OpImage of one, as the sampler the module declares it: null where it
+/// reads another kind (since 1.271).
+fn texelsOf(work: *const Work, operands: []const u32, at: usize) ?u16 {
+    if (operands.len <= at) return null;
+    const id = idOf(operands[at]) catch return null;
+    const which = work.sampler_of[id];
+    if (which == none or !work.samplers[which].buffer or work.samplers[which].storage) return null;
+    return which;
+}
+
+/// OpImageQuerySize of a uniform texel buffer, textureSize of a
+/// samplerBuffer: vtn's txs, of no level (spirv_to_nir.c:3098-3108),
+/// which nir_lower_tex gives the level of 0 (nir_lower_tex.c:1849-1858)
+/// and ntq_emit_txs answers with the width uniform minified to it
+/// (nir_to_vir.c:915-960), the draw's count of the view's texels
+/// (get_texture_size_from_buffer_view, v3dv_uniforms.c:420-434). One
+/// integer (since 1.271).
+fn sizeOfTexels(work: *Work, operands: []const u32) Error!void {
+    // ResultType, Result, Image.
+    if (operands.len != 3) return Error.Body;
+    const type_id = try idOf(operands[0]);
+    if (!isIntegerType(work, type_id) or try kindOf(work, type_id) != .f32x1) return Error.Type;
+    const id = try idOf(operands[1]);
+    const which = texelsOf(work, operands, 2) orelse return Error.Body;
+    work.step_of[id] = try put(work, .{ .tag = .texture_size, .kind = .f32x1, .at = which, .from = .{ try immediate(work, 0.0), 0, 0, 0 } });
+}
+
 /// A storage image's coordinate, as vtn hands it to image_deref_load and
 /// image_deref_store: an integer for each word its image's `dim` names, x
 /// and y, and the layer, a cube's face or a 3D image's slice
@@ -12810,6 +12885,8 @@ fn storageOf(work: *const Work, operands: []const u32, at: usize) ?u16 {
 /// (`Sampler.line`; since 1.270).
 fn storageCoordinate(work: *Work, word: u32, which: u16) Error!u16 {
     const sampler = work.samplers[which];
+    // A texel buffer's one integer (`Sampler.buffer`; since 1.271).
+    if (sampler.buffer) return operand(work, word, .f32x1);
     if (sampler.line) return lineWidened(work, try operand(work, word, if (sampler.dim == .flat) .f32x1 else .f32x2), sampler.dim == .layers, true);
     const kind: Kind = if (sampler.dim == .flat) .f32x2 else .f32x3;
     return operand(work, word, kind);
@@ -12819,6 +12896,8 @@ fn storageCoordinate(work: *Work, word: u32, which: u16) Error!u16 {
 /// image's one, and an array's two, one fewer than the 2D image's they
 /// are widened to (`lineWidened`; since 1.270).
 fn floatsOf(sampler: Sampler) u8 {
+    // A texel buffer's one integer (since 1.271).
+    if (sampler.buffer) return 1;
     return sampler.dim.components() - @intFromBool(sampler.line);
 }
 
@@ -13146,8 +13225,11 @@ fn sizeOfStorage(work: *Work, operands: []const u32) Error!void {
     // A 1D image's is one integer, an array's two, its layers, taken out
     // of the 2D image's (`lineSize`; since 1.270).
     const line = work.samplers[which].line;
+    // A texel buffer's is one integer, its texels, the width the draw
+    // writes (get_texture_size_from_buffer_view, v3dv_uniforms.c:420-434;
+    // since 1.271).
     const fits = switch (work.samplers[which].dim) {
-        .flat => kind == if (line) Kind.f32x1 else Kind.f32x2,
+        .flat => kind == if (line or work.samplers[which].buffer) Kind.f32x1 else Kind.f32x2,
         .layers => kind == if (line or work.samplers[which].storage_cube) Kind.f32x2 else Kind.f32x3,
         .volume => kind == .f32x3,
         .cube, .cubes => false,
@@ -16506,6 +16588,98 @@ test "a 1D storage image, of Image1D, is read and written at row 0 of the 2D ima
         else => {},
     };
     try testing.expectEqual(@as(usize, 1), count);
+}
+
+test "a texel buffer, of SampledBuffer, is fetched by the TMU's 1D lookup: a level of 0 to TMUB and its one integer to TMUSF, no TMUT; through a sampler or none, of floats or whole numbers, and its size one integer, the width" {
+    // vtn's txf of GLSL_SAMPLER_DIM_BUF, of no Lod, given one of 0 by
+    // nir_lower_tex (nir_lower_tex.c:1849-1858), and handle_tex_src's
+    // coordinate of non_array_components 1 and its level to TMUB
+    // (v3d_tex.c:100-113, :137-141, :211-213); txs of
+    // one component (since 1.271).
+    var names: [8][2][16]u8 = undefined;
+    var into: [8]TmuWrite = undefined;
+    inline for (.{ "glslc_texels", "glslc_texels_alone", "glslc_texels_whole" }) |name| {
+        var work: Work = .{};
+        const code = try throughMesa(&work, &@field(reference, name));
+        try testing.expect(code.sampled()[0].buffer);
+        try testing.expectEqual(SamplerDim.flat, code.sampled()[0].dim);
+        try testing.expect(!code.sampled()[0].storage);
+        try testing.expectEqualStrings("0", tmuSourceAt(code, "tmub", 0, &names, &into).?);
+        try testing.expect(tmuSourceAt(code, "tmusf", 0, &names, &into) != null);
+        try testing.expect(tmuSourceAt(code, "tmut", 0, &names, &into) == null);
+        try testing.expect(tmuSourceAt(code, "tmus", 0, &names, &into) == null);
+        try testing.expectEqual(@as(usize, 2), tmuWrites(code, &names, &into).len);
+        for (work.program()) |each| if (each.tag == .sample) {
+            try testing.expectEqual(Lookup.fetch, each.lookup);
+            try testing.expectEqual(@as(usize, 1), @as(usize, work.steps[each.a].kind.parts()));
+        };
+    }
+    var whole: Work = .{};
+    try testing.expectEqual(Whole.unsigned, (try throughMesa(&whole, &reference.glslc_texels_whole)).sampled()[0].whole);
+    var sized: Work = .{};
+    const sized_code = try throughMesa(&sized, &reference.glslc_texels_size);
+    var count: usize = 0;
+    for (sized_code.stream()) |word| switch (word) {
+        .texture_size => |each| {
+            try testing.expectEqual(TextureSize.Field.width, each.field);
+            count += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), count);
+}
+
+test "a storage texel buffer, of ImageBuffer, is read and written at x alone to TMUSF, no TMUT, and its size is the width" {
+    // vir_image_emit_register_writes, whose arm of GLSL_SAMPLER_DIM_BUF
+    // writes no T (v3d_tex.c:453-454), and
+    // ntq_emit_image_size of one component (nir_to_vir.c:2653-2679;
+    // since 1.271).
+    var names: [8][2][16]u8 = undefined;
+    var into: [8]TmuWrite = undefined;
+    var stored: Work = .{};
+    const stored_code = try computeThroughMesa(&stored, &reference.glslc_texels_stored);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .buffer = true, .storage = true }, stored_code.sampled()[0]);
+    try testing.expect(tmuSourceAt(stored_code, "tmut", 0, &names, &into) == null);
+    try testing.expect(tmuSourceAt(stored_code, "tmusf", 1, &names, &into) != null);
+    for (stored.program()) |each| if (each.tag == .image_load or each.tag == .image_store) {
+        try testing.expectEqual(@as(usize, 1), @as(usize, stored.steps[each.a].kind.parts()));
+    };
+    var whole: Work = .{};
+    const whole_code = try computeThroughMesa(&whole, &reference.glslc_texels_stored_whole);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .buffer = true, .storage = true, .format = .r32i, .whole = .signed }, whole_code.sampled()[0]);
+    try testing.expect(tmuSourceAt(whole_code, "tmut", 0, &names, &into) == null);
+    var sized: Work = .{};
+    const sized_code = try computeThroughMesa(&sized, &reference.glslc_texels_stored_size);
+    try testing.expect(tmuSourceAt(sized_code, "tmut", 0, &names, &into) == null);
+    var count: usize = 0;
+    for (sized_code.stream()) |word| switch (word) {
+        .texture_size => |each| {
+            try testing.expectEqual(TextureSize.Field.width, each.field);
+            count += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 1), count);
+}
+
+test "a texel buffer is fetched and nothing else, of no Lod, of no array, its size by OpImageQuerySize alone" {
+    var work: Work = .{};
+    // A texel buffer's lookup is a fetch alone, of no image operands
+    // (SPIR-V's Lod being of a 1D, 2D, 3D or cube image's; since
+    // 1.271): a 1D sample, a fetch at a level and a size at one made of
+    // Dim Buffer.
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.glslc_line, .type_image, 0, 2, 5)));
+    try expectRefusal(Error.Operands, throughMesa(&work, &comptime patched(&reference.glslc_line_fetch, .type_image, 0, 2, 5)));
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.glslc_line_size, .type_image, 0, 2, 5)));
+    // And no array of them, sampled or stored.
+    try expectRefusal(Error.Refused, throughMesa(&work, &comptime patched(&reference.glslc_texels, .type_image, 0, 4, 1)));
+    try expectRefusal(Error.Refused, computeThroughMesa(&work, &comptime patched(&reference.glslc_texels_stored, .type_image, 0, 4, 1)));
+    // Nor a gather or a lod query of one (OpImageGather's and
+    // OpImageQueryLod's Dim).
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.glslc_gather, .type_image, 0, 2, 5)));
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.glslc_query_lod, .type_image, 0, 2, 5)));
+    // Its size one integer, not a 2D array's three.
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&patched(&reference.glslc_storage_size, .type_image, 0, 2, 5), .type_image, 0, 4, 0)));
 }
 
 test "a 1D image is no gather's, of no four samples, of no projected array, its size of one integer or an array's two; and a module that declares Matrix, which Shader implies, is taken as one that does not" {

@@ -254,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.116 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.117 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -2381,6 +2381,119 @@ fn linesStored(groups: *const shader.Groups) callconv(.c) void {
     }
 }
 
+/// The colour of four pixels' channels, each made a byte as the
+/// picture keeps it (since 1.117).
+fn texelPixels(made: [4][4]f32) @Vector(4, u32) {
+    var bytes: [4]@Vector(4, u32) = undefined;
+    inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+    return bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+}
+
+/// What `shipped_texels` and `shipped_texels_alone` compute, for the
+/// cores: the texel of the uniform texel buffer bound at set 0, binding
+/// 0 at the first float of varying 0 times 64 made an integer towards
+/// zero, as texelFetch reads it (`shader.Texels.at`; since 1.117).
+fn texelsFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const given = fragments.resources.texels(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const row = rows.at(quad);
+        const w = @as(shader.Pixels, @splat(1)) / row[0];
+        const xs: [4]f32 = row[1] * w;
+        var made: [4][4]f32 = undefined;
+        for (xs, 0..) |x, i| {
+            const texel = given.at(@bitCast(towardZero(x * 64.0)));
+            for (0..4) |c| made[c][i] = texel[c];
+        }
+        out.* = texelPixels(made);
+    }
+}
+
+/// What `shipped_texels_whole` computes, for the cores: the texel of the
+/// uniform texel buffer of unsigned whole numbers bound at set 0, binding
+/// 0, where `texelsFragment` reads one, each channel's lowest 8 bits
+/// over 255 (since 1.117).
+fn texelsWholeFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const given = fragments.resources.texels(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const row = rows.at(quad);
+        const w = @as(shader.Pixels, @splat(1)) / row[0];
+        const xs: [4]f32 = row[1] * w;
+        var made: [4][4]f32 = undefined;
+        for (xs, 0..) |x, i| {
+            const texel = given.intAt(@bitCast(towardZero(x * 64.0)));
+            for (0..4) |c| made[c][i] = @as(f32, @floatFromInt(texel[c] & 255)) / 255.0;
+        }
+        out.* = texelPixels(made);
+    }
+}
+
+/// What `shipped_texels_size` computes, for the cores: the texel of the
+/// uniform texel buffer bound at set 0, binding 0 at the first float of
+/// varying 0 times its count, its red and green, and the count over 64
+/// in blue, as textureSize gives it (since 1.117).
+fn texelsSizeFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const given = fragments.resources.texels(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    const count: f32 = @floatFromInt(given.count);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const row = rows.at(quad);
+        const w = @as(shader.Pixels, @splat(1)) / row[0];
+        const xs: [4]f32 = row[1] * w;
+        var made: [4][4]f32 = undefined;
+        for (xs, 0..) |x, i| {
+            const texel = given.at(@bitCast(towardZero(x * count)));
+            made[0][i] = texel[0];
+            made[1][i] = texel[1];
+            made[2][i] = count * (1.0 / 64.0);
+            made[3][i] = 1;
+        }
+        out.* = texelPixels(made);
+    }
+}
+
+/// `shipped_texels_stored`'s function, which the cores run: of each x of
+/// a group of 8, the storage texel buffer of Rgba8 at set 0, binding 0
+/// read, and written its blue, its red, x over 64 and 1 (since 1.117).
+fn texelsStored(groups: *const shader.Groups) callconv(.c) void {
+    var texels = groups.resources.texels(0, 0, 0) orelse return;
+    for (0..8) |i| {
+        const x = groups.group[0] * 8 + @as(u32, @intCast(i));
+        const texel = texels.at(x);
+        texels.set(x, .{ texel[2], texel[0], @as(f32, @floatFromInt(x)) * (1.0 / 64.0), 1 });
+    }
+}
+
+/// `shipped_texels_stored_whole`'s function, which the cores run: of each
+/// x of a group of 8, the storage texel buffer of R32i at set 0, binding 0
+/// read, and written three times its number less x times 1000003, as a
+/// 32-bit int wraps (since 1.117).
+fn texelsStoredWhole(groups: *const shader.Groups) callconv(.c) void {
+    var texels = groups.resources.texels(0, 0, 0) orelse return;
+    for (0..8) |i| {
+        const x = groups.group[0] * 8 + @as(u32, @intCast(i));
+        const number: i32 = @truncate(texels.intAt(x)[0]);
+        texels.setInt(x, .{ number *% 3 -% @as(i32, @bitCast(x)) *% 1000003, 0, 0, 0 });
+    }
+}
+
+/// `shipped_texels_stored_size`'s function, which the cores run: of each
+/// x of a group of 8, the storage texel buffer of R32f at set 0, binding
+/// 0 written its count over 128 and x's lowest three bits over 16 (since
+/// 1.117).
+fn texelsStoredSize(groups: *const shader.Groups) callconv(.c) void {
+    var texels = groups.resources.texels(0, 0, 0) orelse return;
+    const count: f32 = @floatFromInt(texels.count);
+    for (0..8) |i| {
+        const x = groups.group[0] * 8 + @as(u32, @intCast(i));
+        texels.set(x, .{ count * (1.0 / 128.0) + @as(f32, @floatFromInt(x & 7)) * (1.0 / 16.0), 0, 0, 1 });
+    }
+}
+
 /// What `shipped_size_four` computes, for the cores: the sides and the
 /// samples of the image of four bound at set 0, binding 0, as
 /// textureSize and textureSamples give them (`Texture.width`, `height`
@@ -4493,6 +4606,17 @@ const shipped_entries = [_]shader.Entry{
     shader.fragment("shipped line plain", lineFragment(.plain), 2),
     shader.computeGroup("shipped line stored", &lineStored, .{ 8, 1, 1 }, 0),
     shader.computeGroup("shipped lines stored", &linesStored, .{ 8, 1, 1 }, 0),
+    // Texel buffers, read by the TMU's 1D lookup on the V3D: fetched
+    // through a sampler and none, of whole numbers, and the size, and
+    // written by three compute programs as storage texel buffers (since
+    // 1.117).
+    shader.fragment("shipped texels", &texelsFragment, 2),
+    shader.fragment("shipped texels alone", &texelsFragment, 2),
+    shader.fragment("shipped texels whole", &texelsWholeFragment, 2),
+    shader.fragment("shipped texels size", &texelsSizeFragment, 2),
+    shader.computeGroup("shipped texels stored", &texelsStored, .{ 8, 1, 1 }, 0),
+    shader.computeGroup("shipped texels stored whole", &texelsStoredWhole, .{ 8, 1, 1 }, 0),
+    shader.computeGroup("shipped texels stored size", &texelsStoredSize, .{ 8, 1, 1 }, 0),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -4856,7 +4980,9 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_gather_mediump),       shader.Spirv.of(&shipped_gather_shadow),    shader.Spirv.of(&shipped_query_lod),           shader.Spirv.of(&shipped_query_lod_mediump),
     shader.Spirv.of(&shipped_line),                 shader.Spirv.of(&shipped_line_lod),         shader.Spirv.of(&shipped_lines),               shader.Spirv.of(&shipped_line_fetch),
     shader.Spirv.of(&shipped_line_proj),            shader.Spirv.of(&shipped_line_grad),        shader.Spirv.of(&shipped_line_query_lod),      shader.Spirv.of(&shipped_line_plain),
-    shader.Spirv.of(&shipped_line_stored),          shader.Spirv.of(&shipped_lines_stored),
+    shader.Spirv.of(&shipped_line_stored),          shader.Spirv.of(&shipped_lines_stored),     shader.Spirv.of(&shipped_texels),              shader.Spirv.of(&shipped_texels_alone),
+    shader.Spirv.of(&shipped_texels_whole),         shader.Spirv.of(&shipped_texels_size),      shader.Spirv.of(&shipped_texels_stored),       shader.Spirv.of(&shipped_texels_stored_whole),
+    shader.Spirv.of(&shipped_texels_stored_size),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -6886,6 +7012,392 @@ const shipped_lines_stored = [_]u32{
     0x00000032, 0x0000002C, 0x00000031, 0x00070050, 0x00000034, 0x00000035,
     0x00000021, 0x00000027, 0x00000032, 0x00000033, 0x00040063, 0x00000019,
     0x00000011, 0x00000035, 0x000100FD, 0x00010038,
+};
+
+/// "shipped texels", whose cores' half is `texelsFragment`: a uniform
+/// texel buffer of SampledBuffer, fetched by the TMU's 1D lookup at one
+/// integer (facet 1.271; since 1.117).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.271: a uniform texel buffer's texel at the first float of
+/// // varying 0 times 64, as it lies.
+/// layout(set = 0, binding = 0) uniform samplerBuffer texels;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = texelFetch(texels, int(at.x * 64.0));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_texels.frag -o ship_texels.spv   # 159 words
+/// spirv-val --target-env vulkan1.0 ship_texels.spv   # no output, and 0
+/// ```
+const shipped_texels = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001D, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002E, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000009,
+    0x00000011, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000005, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C,
+    0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040017, 0x0000000F, 0x00000006, 0x00000002, 0x00040020, 0x00000010,
+    0x00000001, 0x0000000F, 0x0004003B, 0x00000010, 0x00000011, 0x00000001,
+    0x00040015, 0x00000012, 0x00000020, 0x00000000, 0x0004002B, 0x00000012,
+    0x00000013, 0x00000000, 0x00040020, 0x00000014, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x00000017, 0x42800000, 0x00040015, 0x00000019,
+    0x00000020, 0x00000001, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000E,
+    0x0000000D, 0x00050041, 0x00000014, 0x00000015, 0x00000011, 0x00000013,
+    0x0004003D, 0x00000006, 0x00000016, 0x00000015, 0x00050085, 0x00000006,
+    0x00000018, 0x00000016, 0x00000017, 0x0004006E, 0x00000019, 0x0000001A,
+    0x00000018, 0x00040064, 0x0000000A, 0x0000001B, 0x0000000E, 0x0005005F,
+    0x00000007, 0x0000001C, 0x0000001B, 0x0000001A, 0x0003003E, 0x00000009,
+    0x0000001C, 0x000100FD, 0x00010038,
+};
+
+/// "shipped texels alone", whose cores' half is `texelsFragment` too: the
+/// same through a textureBuffer, of no sampler (facet 1.271; since 1.117).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.271: the same through a textureBuffer, the image of a uniform
+/// // texel buffer with no sampler.
+/// layout(set = 0, binding = 0) uniform textureBuffer texels;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = texelFetch(texels, int(at.x * 64.0));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_texels_alone.frag -o ship_texels_alone.spv   # 152 words
+/// spirv-val --target-env vulkan1.0 ship_texels_alone.spv   # no output, and 0
+/// ```
+const shipped_texels_alone = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001B, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002E, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000009,
+    0x00000010, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000000C, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000C, 0x00000022, 0x00000000, 0x00040047, 0x00000010,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000005, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x00040020, 0x0000000B, 0x00000000, 0x0000000A, 0x0004003B,
+    0x0000000B, 0x0000000C, 0x00000000, 0x00040017, 0x0000000E, 0x00000006,
+    0x00000002, 0x00040020, 0x0000000F, 0x00000001, 0x0000000E, 0x0004003B,
+    0x0000000F, 0x00000010, 0x00000001, 0x00040015, 0x00000011, 0x00000020,
+    0x00000000, 0x0004002B, 0x00000011, 0x00000012, 0x00000000, 0x00040020,
+    0x00000013, 0x00000001, 0x00000006, 0x0004002B, 0x00000006, 0x00000016,
+    0x42800000, 0x00040015, 0x00000018, 0x00000020, 0x00000001, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003D, 0x0000000A, 0x0000000D, 0x0000000C, 0x00050041, 0x00000013,
+    0x00000014, 0x00000010, 0x00000012, 0x0004003D, 0x00000006, 0x00000015,
+    0x00000014, 0x00050085, 0x00000006, 0x00000017, 0x00000015, 0x00000016,
+    0x0004006E, 0x00000018, 0x00000019, 0x00000017, 0x0005005F, 0x00000007,
+    0x0000001A, 0x0000000D, 0x00000019, 0x0003003E, 0x00000009, 0x0000001A,
+    0x000100FD, 0x00010038,
+};
+
+/// "shipped texels whole", whose cores' half is `texelsWholeFragment`: a
+/// uniform texel buffer of unsigned whole numbers (facet 1.271; since
+/// 1.117).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.271: a uniform texel buffer of unsigned whole numbers, each
+/// // channel's lowest 8 bits over 255.
+/// layout(set = 0, binding = 0) uniform usamplerBuffer texels;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     uvec4 texel = texelFetch(texels, int(at.x * 64.0));
+///     outColor = vec4(texel & 255u) / 255.0;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_texels_whole.frag -o ship_texels_whole.spv   # 199 words
+/// spirv-val --target-env vulkan1.0 ship_texels_whole.spv   # no output, and 0
+/// ```
+const shipped_texels_whole = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002C, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002E, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000012,
+    0x0000001F, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x0000000D,
+    0x00000021, 0x00000000, 0x00040047, 0x0000000D, 0x00000022, 0x00000000,
+    0x00040047, 0x00000012, 0x0000001E, 0x00000000, 0x00040047, 0x0000001F,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000000, 0x00040017,
+    0x00000007, 0x00000006, 0x00000004, 0x00090019, 0x0000000A, 0x00000006,
+    0x00000005, 0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000,
+    0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C, 0x00000000,
+    0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000, 0x00030016,
+    0x0000000F, 0x00000020, 0x00040017, 0x00000010, 0x0000000F, 0x00000002,
+    0x00040020, 0x00000011, 0x00000001, 0x00000010, 0x0004003B, 0x00000011,
+    0x00000012, 0x00000001, 0x0004002B, 0x00000006, 0x00000013, 0x00000000,
+    0x00040020, 0x00000014, 0x00000001, 0x0000000F, 0x0004002B, 0x0000000F,
+    0x00000017, 0x42800000, 0x00040015, 0x00000019, 0x00000020, 0x00000001,
+    0x00040017, 0x0000001D, 0x0000000F, 0x00000004, 0x00040020, 0x0000001E,
+    0x00000003, 0x0000001D, 0x0004003B, 0x0000001E, 0x0000001F, 0x00000003,
+    0x0004002B, 0x00000006, 0x00000021, 0x000000FF, 0x0007002C, 0x00000007,
+    0x00000028, 0x00000021, 0x00000021, 0x00000021, 0x00000021, 0x0004002B,
+    0x0000000F, 0x0000002A, 0x3B808081, 0x0007002C, 0x0000001D, 0x0000002B,
+    0x0000002A, 0x0000002A, 0x0000002A, 0x0000002A, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000B, 0x0000000E, 0x0000000D, 0x00050041, 0x00000014, 0x00000015,
+    0x00000012, 0x00000013, 0x0004003D, 0x0000000F, 0x00000016, 0x00000015,
+    0x00050085, 0x0000000F, 0x00000018, 0x00000016, 0x00000017, 0x0004006E,
+    0x00000019, 0x0000001A, 0x00000018, 0x00040064, 0x0000000A, 0x0000001B,
+    0x0000000E, 0x0005005F, 0x00000007, 0x0000001C, 0x0000001B, 0x0000001A,
+    0x000500C7, 0x00000007, 0x00000023, 0x0000001C, 0x00000028, 0x00040070,
+    0x0000001D, 0x00000024, 0x00000023, 0x00050085, 0x0000001D, 0x00000027,
+    0x00000024, 0x0000002B, 0x0003003E, 0x0000001F, 0x00000027, 0x000100FD,
+    0x00010038,
+};
+
+/// "shipped texels size", whose cores' half is `texelsSizeFragment`: a
+/// uniform texel buffer's size, one integer, the view's count (facet
+/// 1.271; since 1.117).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.271: a uniform texel buffer's texel at the first float of
+/// // varying 0 times its size, its red and green, and its size over 64 in
+/// // blue.
+/// layout(set = 0, binding = 0) uniform samplerBuffer texels;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     int size = textureSize(texels);
+///     vec4 texel = texelFetch(texels, int(at.x * float(size)));
+///     outColor = vec4(texel.rg, float(size) / 64.0, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_texels_size.frag -o ship_texels_size.spv   # 203 words
+/// spirv-val --target-env vulkan1.0 ship_texels_size.spv   # no output, and 0
+/// ```
+const shipped_texels_size = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000030, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002E, 0x00020011, 0x00000032, 0x0006000B,
+    0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E, 0x00000000, 0x0003000E,
+    0x00000000, 0x00000001, 0x0007000F, 0x00000004, 0x00000004, 0x6E69616D,
+    0x00000000, 0x00000017, 0x00000024, 0x00030010, 0x00000004, 0x00000007,
+    0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047, 0x0000000D,
+    0x00000022, 0x00000000, 0x00040047, 0x00000017, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000024, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00030016, 0x00000009, 0x00000020, 0x00090019, 0x0000000A,
+    0x00000009, 0x00000005, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C,
+    0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040017, 0x00000011, 0x00000009, 0x00000004, 0x00040017, 0x00000015,
+    0x00000009, 0x00000002, 0x00040020, 0x00000016, 0x00000001, 0x00000015,
+    0x0004003B, 0x00000016, 0x00000017, 0x00000001, 0x00040015, 0x00000018,
+    0x00000020, 0x00000000, 0x0004002B, 0x00000018, 0x00000019, 0x00000000,
+    0x00040020, 0x0000001A, 0x00000001, 0x00000009, 0x00040020, 0x00000023,
+    0x00000003, 0x00000011, 0x0004003B, 0x00000023, 0x00000024, 0x00000003,
+    0x0004002B, 0x00000009, 0x0000002B, 0x3F800000, 0x0004002B, 0x00000009,
+    0x0000002F, 0x3C800000, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000E,
+    0x0000000D, 0x00040064, 0x0000000A, 0x0000000F, 0x0000000E, 0x00040068,
+    0x00000006, 0x00000010, 0x0000000F, 0x0004003D, 0x0000000B, 0x00000014,
+    0x0000000D, 0x00050041, 0x0000001A, 0x0000001B, 0x00000017, 0x00000019,
+    0x0004003D, 0x00000009, 0x0000001C, 0x0000001B, 0x0004006F, 0x00000009,
+    0x0000001E, 0x00000010, 0x00050085, 0x00000009, 0x0000001F, 0x0000001C,
+    0x0000001E, 0x0004006E, 0x00000006, 0x00000020, 0x0000001F, 0x00040064,
+    0x0000000A, 0x00000021, 0x00000014, 0x0005005F, 0x00000011, 0x00000022,
+    0x00000021, 0x00000020, 0x00050085, 0x00000009, 0x0000002A, 0x0000001E,
+    0x0000002F, 0x00050051, 0x00000009, 0x0000002C, 0x00000022, 0x00000000,
+    0x00050051, 0x00000009, 0x0000002D, 0x00000022, 0x00000001, 0x00070050,
+    0x00000011, 0x0000002E, 0x0000002C, 0x0000002D, 0x0000002A, 0x0000002B,
+    0x0003003E, 0x00000024, 0x0000002E, 0x000100FD, 0x00010038,
+};
+
+/// "shipped texels stored", whose cores' half is `texelsStored`: a storage
+/// texel buffer of ImageBuffer, Rgba8, read and written at x alone (facet
+/// 1.271; since 1.117).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.271: a storage texel buffer of Rgba8 read and written at each
+/// // x: its blue, its red, x over 64 and 1.
+/// layout(local_size_x = 8) in;
+/// layout(set = 0, binding = 0, rgba8) uniform imageBuffer texels;
+/// void main() {
+///     int x = int(gl_GlobalInvocationID.x);
+///     vec4 texel = imageLoad(texels, x);
+///     imageStore(texels, x, vec4(texel.b, texel.r, float(x) / 64.0, 1.0));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp ship_texels_stored.comp -o ship_texels_stored.spv   # 190 words
+/// spirv-val --target-env vulkan1.0 ship_texels_stored.spv   # no output, and 0
+/// ```
+const shipped_texels_stored = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000030, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002F, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0006000F, 0x00000005, 0x00000004, 0x6E69616D, 0x00000000, 0x0000000C,
+    0x00060010, 0x00000004, 0x00000011, 0x00000008, 0x00000001, 0x00000001,
+    0x00040047, 0x0000000C, 0x0000000B, 0x0000001C, 0x00040047, 0x00000018,
+    0x00000021, 0x00000000, 0x00040047, 0x00000018, 0x00000022, 0x00000000,
+    0x00040047, 0x0000002C, 0x0000000B, 0x00000019, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00040015, 0x00000009, 0x00000020, 0x00000000, 0x00040017,
+    0x0000000A, 0x00000009, 0x00000003, 0x00040020, 0x0000000B, 0x00000001,
+    0x0000000A, 0x0004003B, 0x0000000B, 0x0000000C, 0x00000001, 0x0004002B,
+    0x00000009, 0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001,
+    0x00000009, 0x00030016, 0x00000012, 0x00000020, 0x00040017, 0x00000013,
+    0x00000012, 0x00000004, 0x00090019, 0x00000016, 0x00000012, 0x00000005,
+    0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000004, 0x00040020,
+    0x00000017, 0x00000000, 0x00000016, 0x0004003B, 0x00000017, 0x00000018,
+    0x00000000, 0x0004002B, 0x00000012, 0x00000028, 0x3F800000, 0x0004002B,
+    0x00000009, 0x0000002A, 0x00000008, 0x0004002B, 0x00000009, 0x0000002B,
+    0x00000001, 0x0006002C, 0x0000000A, 0x0000002C, 0x0000002A, 0x0000002B,
+    0x0000002B, 0x0004002B, 0x00000012, 0x0000002F, 0x3C800000, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x00050041, 0x0000000E, 0x0000000F, 0x0000000C, 0x0000000D, 0x0004003D,
+    0x00000009, 0x00000010, 0x0000000F, 0x0004007C, 0x00000006, 0x00000011,
+    0x00000010, 0x0004003D, 0x00000016, 0x00000019, 0x00000018, 0x00050062,
+    0x00000013, 0x0000001B, 0x00000019, 0x00000011, 0x0004003D, 0x00000016,
+    0x0000001C, 0x00000018, 0x00050051, 0x00000012, 0x00000021, 0x0000001B,
+    0x00000002, 0x00050051, 0x00000012, 0x00000023, 0x0000001B, 0x00000000,
+    0x0004006F, 0x00000012, 0x00000025, 0x00000011, 0x00050085, 0x00000012,
+    0x00000027, 0x00000025, 0x0000002F, 0x00070050, 0x00000013, 0x00000029,
+    0x00000021, 0x00000023, 0x00000027, 0x00000028, 0x00040063, 0x0000001C,
+    0x00000011, 0x00000029, 0x000100FD, 0x00010038,
+};
+
+/// "shipped texels stored whole", whose cores' half is
+/// `texelsStoredWhole`: a storage texel buffer of R32i read and written
+/// (facet 1.271; since 1.117).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.271: a storage texel buffer of R32i read and written at each
+/// // x: three times its number less x times 1000003, wrapping.
+/// layout(local_size_x = 8) in;
+/// layout(set = 0, binding = 0, r32i) uniform iimageBuffer texels;
+/// void main() {
+///     int x = int(gl_GlobalInvocationID.x);
+///     int number = imageLoad(texels, x).x;
+///     imageStore(texels, x, ivec4(number * 3 - x * 1000003, 0, 0, 0));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp ship_texels_stored_whole.comp -o ship_texels_stored_whole.spv   # 192 words
+/// spirv-val --target-env vulkan1.0 ship_texels_stored_whole.spv   # no output, and 0
+/// ```
+const shipped_texels_stored_whole = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000029, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002F, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0006000F, 0x00000005, 0x00000004, 0x6E69616D, 0x00000000, 0x0000000C,
+    0x00060010, 0x00000004, 0x00000011, 0x00000008, 0x00000001, 0x00000001,
+    0x00040047, 0x0000000C, 0x0000000B, 0x0000001C, 0x00040047, 0x00000015,
+    0x00000021, 0x00000000, 0x00040047, 0x00000015, 0x00000022, 0x00000000,
+    0x00040047, 0x00000028, 0x0000000B, 0x00000019, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00040015, 0x00000009, 0x00000020, 0x00000000, 0x00040017,
+    0x0000000A, 0x00000009, 0x00000003, 0x00040020, 0x0000000B, 0x00000001,
+    0x0000000A, 0x0004003B, 0x0000000B, 0x0000000C, 0x00000001, 0x0004002B,
+    0x00000009, 0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001,
+    0x00000009, 0x00090019, 0x00000013, 0x00000006, 0x00000005, 0x00000000,
+    0x00000000, 0x00000000, 0x00000002, 0x00000018, 0x00040020, 0x00000014,
+    0x00000000, 0x00000013, 0x0004003B, 0x00000014, 0x00000015, 0x00000000,
+    0x00040017, 0x00000018, 0x00000006, 0x00000004, 0x0004002B, 0x00000006,
+    0x0000001E, 0x00000003, 0x0004002B, 0x00000006, 0x00000021, 0x000F4243,
+    0x0004002B, 0x00000006, 0x00000024, 0x00000000, 0x0004002B, 0x00000009,
+    0x00000026, 0x00000008, 0x0004002B, 0x00000009, 0x00000027, 0x00000001,
+    0x0006002C, 0x0000000A, 0x00000028, 0x00000026, 0x00000027, 0x00000027,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x00050041, 0x0000000E, 0x0000000F, 0x0000000C, 0x0000000D,
+    0x0004003D, 0x00000009, 0x00000010, 0x0000000F, 0x0004007C, 0x00000006,
+    0x00000011, 0x00000010, 0x0004003D, 0x00000013, 0x00000016, 0x00000015,
+    0x00050062, 0x00000018, 0x00000019, 0x00000016, 0x00000011, 0x00050051,
+    0x00000006, 0x0000001A, 0x00000019, 0x00000000, 0x0004003D, 0x00000013,
+    0x0000001B, 0x00000015, 0x00050084, 0x00000006, 0x0000001F, 0x0000001A,
+    0x0000001E, 0x00050084, 0x00000006, 0x00000022, 0x00000011, 0x00000021,
+    0x00050082, 0x00000006, 0x00000023, 0x0000001F, 0x00000022, 0x00070050,
+    0x00000018, 0x00000025, 0x00000023, 0x00000024, 0x00000024, 0x00000024,
+    0x00040063, 0x0000001B, 0x00000011, 0x00000025, 0x000100FD, 0x00010038,
+};
+
+/// "shipped texels stored size", whose cores' half is `texelsStoredSize`:
+/// a storage texel buffer of R32f written with its size (facet 1.271;
+/// since 1.117).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.271: a storage texel buffer of R32f written at each x: its
+/// // size over 128 and x's lowest three bits over 16.
+/// layout(local_size_x = 8) in;
+/// layout(set = 0, binding = 0, r32f) uniform writeonly imageBuffer texels;
+/// void main() {
+///     int x = int(gl_GlobalInvocationID.x);
+///     imageStore(texels, x, vec4(float(imageSize(texels)) / 128.0 + float(x & 7) / 16.0));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp ship_texels_stored_size.comp -o ship_texels_stored_size.spv   # 207 words
+/// spirv-val --target-env vulkan1.0 ship_texels_stored_size.spv   # no output, and 0
+/// ```
+const shipped_texels_stored_size = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002B, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002F, 0x00020011, 0x00000032, 0x0006000B,
+    0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E, 0x00000000, 0x0003000E,
+    0x00000000, 0x00000001, 0x0006000F, 0x00000005, 0x00000004, 0x6E69616D,
+    0x00000000, 0x0000000C, 0x00060010, 0x00000004, 0x00000011, 0x00000008,
+    0x00000001, 0x00000001, 0x00040047, 0x0000000C, 0x0000000B, 0x0000001C,
+    0x00030047, 0x00000015, 0x00000019, 0x00040047, 0x00000015, 0x00000021,
+    0x00000000, 0x00040047, 0x00000015, 0x00000022, 0x00000000, 0x00040047,
+    0x00000028, 0x0000000B, 0x00000019, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000001,
+    0x00040015, 0x00000009, 0x00000020, 0x00000000, 0x00040017, 0x0000000A,
+    0x00000009, 0x00000003, 0x00040020, 0x0000000B, 0x00000001, 0x0000000A,
+    0x0004003B, 0x0000000B, 0x0000000C, 0x00000001, 0x0004002B, 0x00000009,
+    0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001, 0x00000009,
+    0x00030016, 0x00000012, 0x00000020, 0x00090019, 0x00000013, 0x00000012,
+    0x00000005, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000003,
+    0x00040020, 0x00000014, 0x00000000, 0x00000013, 0x0004003B, 0x00000014,
+    0x00000015, 0x00000000, 0x0004002B, 0x00000006, 0x0000001E, 0x00000007,
+    0x00040017, 0x00000024, 0x00000012, 0x00000004, 0x0004002B, 0x00000009,
+    0x00000026, 0x00000008, 0x0004002B, 0x00000009, 0x00000027, 0x00000001,
+    0x0006002C, 0x0000000A, 0x00000028, 0x00000026, 0x00000027, 0x00000027,
+    0x0004002B, 0x00000012, 0x00000029, 0x3C000000, 0x0004002B, 0x00000012,
+    0x0000002A, 0x3D800000, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x0000000E, 0x0000000F,
+    0x0000000C, 0x0000000D, 0x0004003D, 0x00000009, 0x00000010, 0x0000000F,
+    0x0004007C, 0x00000006, 0x00000011, 0x00000010, 0x0004003D, 0x00000013,
+    0x00000016, 0x00000015, 0x0004003D, 0x00000013, 0x00000018, 0x00000015,
+    0x00040068, 0x00000006, 0x00000019, 0x00000018, 0x0004006F, 0x00000012,
+    0x0000001A, 0x00000019, 0x00050085, 0x00000012, 0x0000001C, 0x0000001A,
+    0x00000029, 0x000500C7, 0x00000006, 0x0000001F, 0x00000011, 0x0000001E,
+    0x0004006F, 0x00000012, 0x00000020, 0x0000001F, 0x00050085, 0x00000012,
+    0x00000022, 0x00000020, 0x0000002A, 0x00050081, 0x00000012, 0x00000023,
+    0x0000001C, 0x00000022, 0x00070050, 0x00000024, 0x00000025, 0x00000023,
+    0x00000023, 0x00000023, 0x00000023, 0x00040063, 0x00000016, 0x00000011,
+    0x00000025, 0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, for textureSize and textureSamples of a
@@ -15825,6 +16337,97 @@ const shipped_cubes_throughs = shipped: {
     break :shipped made;
 };
 
+/// A texel buffer drawn through a shipped fragment shader over the quad,
+/// a view of `format` of `count` texels at region `region` of the
+/// uniform buffer (`fillTexels`), or of the stored buffer where a compute
+/// program writes it first (since 1.117). A format v3dv makes no texel
+/// buffer of - an sRGB one, 565 and E5B9G9R9 - read by the TMU as a
+/// texture of it is (`tiling.bufferTexelsOf`).
+const TexelThrough = struct {
+    what: [:0]const u8,
+    fragment: [*:0]const u8 = "shipped texels",
+    format: facet.Format,
+    region: u32 = 0,
+    count: u32 = texel_count,
+    /// Which of `texel_stored_names` writes region `region` of the stored
+    /// buffer first, that buffer being the one read.
+    stored: ?u32 = null,
+    slack: ?u32 = null,
+};
+
+/// The bytes of a texel of each of `texel_throughs`' formats.
+fn texelBytes(format: facet.Format) u32 {
+    return switch (format) {
+        .r8_unorm => 1,
+        .r5g6b5_unorm_pack16 => 2,
+        .r16g16b16a16_sfloat => 8,
+        .r32g32b32a32_sfloat => 16,
+        else => 4,
+    };
+}
+
+/// The texels a view reads, and the bytes of a region of the buffers.
+const texel_count = 64;
+const texel_region = 1024;
+/// The uniform buffer's regions: bytes, floats, halves, 11-11-10 words
+/// and shared exponents (`fillTexels`).
+const texel_regions = 5;
+
+const texel_throughs = [_]TexelThrough{
+    .{ .what = "R8G8B8A8_UNORM", .format = .r8g8b8a8_unorm },
+    .{ .what = "B8G8R8A8_UNORM", .format = .b8g8r8a8_unorm },
+    .{ .what = "R5G6B5_UNORM_PACK16", .format = .r5g6b5_unorm_pack16 },
+    .{ .what = "R8G8B8A8_SRGB", .format = .r8g8b8a8_srgb },
+    .{ .what = "B8G8R8A8_SRGB", .format = .b8g8r8a8_srgb },
+    .{ .what = "A2B10G10R10_UNORM_PACK32", .format = .a2b10g10r10_unorm_pack32 },
+    .{ .what = "A2R10G10B10_UNORM_PACK32, red and blue swapped", .format = .a2r10g10b10_unorm_pack32 },
+    .{ .what = "R8G8B8A8_SNORM", .format = .r8g8b8a8_snorm },
+    .{ .what = "R8_UNORM", .format = .r8_unorm },
+    .{ .what = "R16G16_UNORM", .format = .r16g16_unorm },
+    .{ .what = "R32G32B32A32_SFLOAT", .format = .r32g32b32a32_sfloat, .region = 1 },
+    .{ .what = "R32_SFLOAT", .format = .r32_sfloat, .region = 1 },
+    .{ .what = "R16G16B16A16_SFLOAT", .format = .r16g16b16a16_sfloat, .region = 2 },
+    .{ .what = "B10G11R11_UFLOAT_PACK32", .format = .b10g11r11_ufloat_pack32, .region = 3 },
+    .{ .what = "E5B9G9R9_UFLOAT_PACK32", .format = .e5b9g9r9_ufloat_pack32, .region = 4 },
+    .{ .what = "of no sampler", .fragment = "shipped texels alone", .format = .r8g8b8a8_unorm },
+    .{ .what = "whole R8G8B8A8_UINT", .fragment = "shipped texels whole", .format = .r8g8b8a8_uint },
+    .{ .what = "whole A2R10G10B10_UINT_PACK32", .fragment = "shipped texels whole", .format = .a2r10g10b10_uint_pack32 },
+    .{ .what = "whole R32_UINT", .fragment = "shipped texels whole", .format = .r32_uint },
+    .{ .what = "its size, of 48", .fragment = "shipped texels size", .format = .r8g8b8a8_unorm, .count = 48 },
+    .{ .what = "stored, Rgba8", .format = .r8g8b8a8_unorm, .stored = 0 },
+    .{ .what = "stored, R32i, read as bytes", .format = .r8g8b8a8_unorm, .region = 1, .stored = 1 },
+    .{ .what = "stored, R32f, with its size", .format = .r32_sfloat, .region = 2, .stored = 2 },
+};
+
+/// The compute programs that write the stored buffer's regions 0 to 2,
+/// each through a storage view of its format (since 1.117).
+const texel_stored_names = [3][*:0]const u8{ "shipped texels stored", "shipped texels stored whole", "shipped texels stored size" };
+const texel_stored_formats = [3]facet.Format{ .r8g8b8a8_unorm, .r32_sint, .r32_sfloat };
+
+/// The uniform texel buffer's regions, each as its formats read it well:
+/// bytes of no pattern a channel shows, floats and halves of 0 to about
+/// 1.5, and 11-11-10 and shared-exponent words of no infinity or NaN, so
+/// that a channel is a number either side reads the same (since 1.117).
+fn fillTexels(bytes: [*]u8) void {
+    for (0..texel_region) |i| bytes[i] = @truncate(i * 37 + (i >> 3) * 11 + 5);
+    for (0..texel_count * 4) |k| {
+        const value = @as(f32, @floatFromInt(k * 7 % 97)) / 64.0;
+        std.mem.writeInt(u32, bytes[texel_region + k * 4 ..][0..4], @bitCast(value), .little);
+        std.mem.writeInt(u16, bytes[2 * texel_region + k * 2 ..][0..2], @bitCast(@as(f16, @floatCast(value))), .little);
+    }
+    for (0..texel_count) |n| {
+        const i: u32 = @intCast(n);
+        // An exponent of 12 to 15 a channel: 1/8 to under 2.
+        const first: u32 = (12 + i % 4) << 6 | (i * 5) & 63;
+        const second: u32 = (12 + i / 4 % 4) << 6 | (i * 3 + 7) & 63;
+        const third: u32 = (12 + i % 3) << 5 | (i * 7) & 31;
+        std.mem.writeInt(u32, bytes[3 * texel_region + n * 4 ..][0..4], first | second << 11 | third << 22, .little);
+        // A shared exponent of 13 to 15: a quarter to one.
+        const shared: u32 = (i * 13) & 511 | ((i * 29 + 100) & 511) << 9 | ((i * 7 + 300) & 511) << 18 | (13 + i % 3) << 27;
+        std.mem.writeInt(u32, bytes[4 * texel_region + n * 4 ..][0..4], shared, .little);
+    }
+}
+
 const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs ++ line_throughs;
 
 /// What the shadow-map cases compare with (`Cases.shadowed`): the
@@ -16279,6 +16882,21 @@ const Side = struct {
     /// (since 1.116).
     line_stored_pipelines: [2]?*facet.Pipeline = @splat(null),
     line_stored_sets: [2]?*facet.DescriptorSet = @splat(null),
+    /// The texel buffer cases' two buffers, `fillTexels`'s and the one
+    /// the compute programs write, a view and a set of each of
+    /// `texel_throughs`, their layouts, and the stored buffer's three
+    /// storage views, sets and programs (since 1.117).
+    texel_buffer: ?*facet.Buffer = null,
+    texel_stored_buffer: ?*facet.Buffer = null,
+    texel_views: [texel_throughs.len]?*facet.BufferView = @splat(null),
+    texel_sets: [texel_throughs.len]?*facet.DescriptorSet = @splat(null),
+    texel_set_layout: ?*facet.DescriptorSetLayout = null,
+    texel_layout: ?*facet.PipelineLayout = null,
+    texel_stored_set_layout: ?*facet.DescriptorSetLayout = null,
+    texel_stored_layout: ?*facet.PipelineLayout = null,
+    texel_stored_views: [3]?*facet.BufferView = @splat(null),
+    texel_stored_sets: [3]?*facet.DescriptorSet = @splat(null),
+    texel_stored_pipelines: [3]?*facet.Pipeline = @splat(null),
     /// "shipped float stored"'s images, of halves, of one float and of
     /// four, and their views, the layout of a set of `stored_set_layout`
     /// for each, the two programs, each image's set and the last's sampled
@@ -16564,8 +17182,9 @@ const Side = struct {
         // 1.105), "four samples fetched by a function"'s two (since
         // 1.106), "texture sampled by a function"'s one (since 1.107),
         // and the two the 1D storage images are written through (since
-        // 1.116).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 + 2 + 1 + 2 }, &side.descriptor_pool), error.Refused);
+        // 1.116), and the texel buffer cases' sets and the three their
+        // stored buffer is written through (since 1.117).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 + 2 + 1 + 2 + texel_throughs.len + 3 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -17291,6 +17910,48 @@ const Side = struct {
         try side.upFloatStored();
         try side.upFetched();
         try side.upLineStored();
+        try side.upTexels();
+    }
+
+    /// The texel buffer cases' buffers, filled (`fillTexels`), a view and
+    /// a set of each of `texel_throughs`, and the three compute programs
+    /// with the storage views they write the stored buffer through (since
+    /// 1.117). The uniform buffer is of uniform texel usage alone, which
+    /// E5B9G9R9 is a texel buffer of.
+    fn upTexels(side: *Side) Failure!void {
+        const fb = side.fb;
+        const device = side.device.?;
+        const uniform = facet.DescriptorSetLayoutBinding{ .binding = 0, .descriptor_type = .uniform_texel_buffer, .stage_flags = facet.SHADER_STAGE_FRAGMENT };
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 1, .bindings = @ptrCast(&uniform) }, &side.texel_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.texel_set_layout) }, &side.texel_layout), error.Refused);
+        const storage = facet.DescriptorSetLayoutBinding{ .binding = 0, .descriptor_type = .storage_texel_buffer, .stage_flags = facet.SHADER_STAGE_COMPUTE };
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 1, .bindings = @ptrCast(&storage) }, &side.texel_stored_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.texel_stored_set_layout) }, &side.texel_stored_layout), error.Refused);
+        const bytes = try side.buffer(texel_regions * texel_region, facet.BUFFER_USAGE_UNIFORM_TEXEL_BUFFER, &side.texel_buffer);
+        fillTexels(bytes);
+        // The stored buffer's first region is read as Rgba8, its second as
+        // R32i, before each is written; its third is written alone.
+        const stored = try side.buffer(3 * texel_region, facet.BUFFER_USAGE_UNIFORM_TEXEL_BUFFER | facet.BUFFER_USAGE_STORAGE_TEXEL_BUFFER, &side.texel_stored_buffer);
+        fillTexels(stored);
+        const layouts: [texel_throughs.len]?*facet.DescriptorSetLayout = @splat(side.texel_set_layout);
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = texel_throughs.len, .set_layouts = @ptrCast(&layouts) }, &side.texel_sets), error.Refused);
+        for (texel_throughs, &side.texel_views, side.texel_sets) |each, *made, set| {
+            const of = if (each.stored != null) side.texel_stored_buffer.? else side.texel_buffer.?;
+            const size: u64 = texelBytes(each.format);
+            try expect(fb.CreateBufferView(device, &.{ .buffer = of, .format = each.format, .offset = each.region * texel_region, .range = each.count * size }, made), error.Refused);
+            const write = facet.WriteDescriptorSet{ .dst_set = set.?, .dst_binding = 0, .descriptor_type = .uniform_texel_buffer, .texel_buffer_view = @ptrCast(made) };
+            fb.UpdateDescriptorSets(device, 1, @ptrCast(&write), 0, null);
+        }
+        var infos: [3]facet.ComputePipelineCreateInfo = undefined;
+        for (&infos, texel_stored_names) |*info, name| info.* = .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = name }, .layout = side.texel_stored_layout.? };
+        try expect(fb.CreateComputePipelines(device, null, 3, &infos, &side.texel_stored_pipelines), error.Refused);
+        const stored_layouts: [3]?*facet.DescriptorSetLayout = @splat(side.texel_stored_set_layout);
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 3, .set_layouts = @ptrCast(&stored_layouts) }, &side.texel_stored_sets), error.Refused);
+        for (texel_stored_formats, &side.texel_stored_views, side.texel_stored_sets, 0..) |format, *made, set, k| {
+            try expect(fb.CreateBufferView(device, &.{ .buffer = side.texel_stored_buffer.?, .format = format, .offset = k * texel_region, .range = texel_count * 4 }, made), error.Refused);
+            const write = facet.WriteDescriptorSet{ .dst_set = set.?, .dst_binding = 0, .descriptor_type = .storage_texel_buffer, .texel_buffer_view = @ptrCast(made) };
+            fb.UpdateDescriptorSets(device, 1, @ptrCast(&write), 0, null);
+        }
     }
 
     /// "shipped line stored"'s and "shipped lines stored"'s programs and
@@ -18225,6 +18886,15 @@ const Side = struct {
         }
         fb.DestroyPipeline(device, side.rgba_stored_pipeline);
         for (side.line_stored_pipelines) |each| fb.DestroyPipeline(device, each);
+        for (side.texel_stored_pipelines) |each| fb.DestroyPipeline(device, each);
+        for (side.texel_stored_views) |each| fb.DestroyBufferView(device, each);
+        for (side.texel_views) |each| fb.DestroyBufferView(device, each);
+        fb.DestroyBuffer(device, side.texel_buffer);
+        fb.DestroyBuffer(device, side.texel_stored_buffer);
+        fb.DestroyPipelineLayout(device, side.texel_layout);
+        fb.DestroyDescriptorSetLayout(device, side.texel_set_layout);
+        fb.DestroyPipelineLayout(device, side.texel_stored_layout);
+        fb.DestroyDescriptorSetLayout(device, side.texel_stored_set_layout);
         fb.DestroyImageView(device, side.rgba_stored_view);
         fb.DestroyImage(device, side.rgba_stored);
         fb.DestroyPipeline(device, side.fast_pipeline);
@@ -19648,6 +20318,29 @@ const Cases = struct {
             }
         }.run;
     }
+    /// A texel buffer through `texel_throughs[k]`, the compute program
+    /// that writes it first where it is a stored one (since 1.117).
+    fn texelThrough(comptime k: usize) *const fn (side: *Side) Failure!void {
+        return &struct {
+            fn run(side: *Side) Failure!void {
+                const each = texel_throughs[k];
+                const fb = side.fb;
+                const commands = side.commands.?;
+                if (each.stored) |which| {
+                    fb.CmdBindPipeline(commands, .compute, side.texel_stored_pipelines[which].?);
+                    fb.CmdBindDescriptorSets(commands, .compute, side.texel_stored_layout.?, 0, 1, @ptrCast(&side.texel_stored_sets[which]), 0, null);
+                    fb.CmdDispatch(commands, texel_count / 8, 1, 1);
+                    const written = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
+                    fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_COMPUTE_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&written), 0, null, 0, null);
+                }
+                side.begin(.{});
+                fb.CmdBindDescriptorSets(commands, .graphics, side.texel_layout.?, 0, 1, @ptrCast(&side.texel_sets[k]), 0, null);
+                try side.use(.{ .vertex = "texture", .fragment = each.fragment, .layout = side.texel_layout.? });
+                fb.CmdDraw(commands, 6, 1, quad_at, 0);
+                side.end();
+            }
+        }.run;
+    }
     /// A colour pushed, drawn; then its green alone pushed again, by
     /// four bytes at offset 4, and drawn over another part of the
     /// picture. Each draw reads what was pushed before it, and the bytes
@@ -20858,7 +21551,7 @@ const cases = [_]Case{
     .{ .name = "shipped index place", .run = Cases.numbered("shipped index place") },
     .{ .name = "shipped point size", .run = Cases.shipped("shipped point size", "shipped smooth", false, clockwise_at) },
     .{ .name = "shipped point one", .run = Cases.shipped("shipped point one", "shipped smooth", false, clockwise_at) },
-} ++ throughCases() ++ [_]Case{
+} ++ throughCases() ++ texelCases() ++ [_]Case{
     .{ .name = "no texture", .run = &Cases.missing },
     .{ .name = "drawn in rgba", .target = .rgba, .run = Cases.onTarget(.rgba) },
     .{ .name = "drawn in 565", .target = .rgb565, .run = Cases.onTarget(.rgb565) },
@@ -21072,6 +21765,13 @@ const cases = [_]Case{
     .{ .name = "no attachment, counted", .run = Cases.counted(1), .counted = true },
     .{ .name = "no attachment, four samples, counted", .run = Cases.counted(4), .counted = true },
 };
+
+/// A case for each of `texel_throughs`, after `throughs` (since 1.117).
+fn texelCases() [texel_throughs.len]Case {
+    var made: [texel_throughs.len]Case = undefined;
+    inline for (&made, texel_throughs, 0..) |*into, each, k| into.* = .{ .name = "shipped texel buffer, " ++ each.what, .run = Cases.texelThrough(k), .slack = each.slack };
+    return made;
+}
 
 /// A case for each of `throughs`, after the shipped ones.
 fn throughCases() [throughs.len]Case {

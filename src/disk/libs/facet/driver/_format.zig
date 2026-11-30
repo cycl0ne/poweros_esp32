@@ -93,6 +93,9 @@ fn describe(can: *const _instance.Capabilities, format: facet.Format) facet.Form
     // storage one is written through as well (CreateBufferView).
     const texels = facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER | facet.FORMAT_FEATURE_STORAGE_TEXEL_BUFFER;
     const vertices = facet.FORMAT_FEATURE_VERTEX_BUFFER;
+    // Three channels of 32 bits only where the device reads such a texel
+    // (`Capabilities.three_channel_texels`; since 1.271).
+    const three_texels: u32 = if (can.three_channel_texels) texels else 0;
     // A colour attachment the tiles keep in its own bytes, on a device
     // that draws one (`Capabilities.texel_targets`, since 1.226,
     // docs/facet-vulkan10.md item 36): drawn into and blended, as lavapipe
@@ -346,7 +349,9 @@ fn describe(can: *const _instance.Capabilities, format: facet.Format) facet.Form
                 if (can.kept_floats) facet.FORMAT_FEATURE_TRANSFER_SRC else 0,
             .buffer_features = texels,
         },
-        .r32g32b32_sfloat => .{ .linear_tiling_features = 0, .optimal_tiling_features = 0, .buffer_features = vertices | texels },
+        // A texel buffer where the device reads one of 12 bytes a texel
+        // (`Capabilities.three_channel_texels`; since 1.271).
+        .r32g32b32_sfloat => .{ .linear_tiling_features = 0, .optimal_tiling_features = 0, .buffer_features = vertices | three_texels },
         // A texel buffer and nothing else, since 1.54: no image is kept
         // in these, and no vertex attribute is read in one. The grid is
         // one channel, two or four, of 8, 16 or 32 bits, as 0 to 1, as
@@ -448,9 +453,8 @@ fn describe(can: *const _instance.Capabilities, format: facet.Format) facet.Form
         .r8g8_srgb,
         .a2r10g10b10_unorm_pack32,
         .a2r10g10b10_uint_pack32,
-        .r32g32b32_uint,
-        .r32g32b32_sint,
         => .{ .linear_tiling_features = 0, .optimal_tiling_features = 0, .buffer_features = texels },
+        .r32g32b32_uint, .r32g32b32_sint => .{ .linear_tiling_features = 0, .optimal_tiling_features = 0, .buffer_features = three_texels },
         else => .{ .linear_tiling_features = 0, .optimal_tiling_features = 0, .buffer_features = 0 },
     };
 }
@@ -740,6 +744,28 @@ test "the signed channels are sampled, filtered, blitted out of, copied both way
         others.wide_channels = false;
         try testing.expectEqual(@as(u32, 0), describe(&others, format).optimal_tiling_features);
     }
+}
+
+test "a texel buffer of three channels of 32 bits only where the device reads one, and every other format's features the same either way (since 1.271)" {
+    // The V3D's TMU has no type of 12 bytes a texel, v3dv's R32G32B32
+    // being NO (v3dvx_formats.c:147-149).
+    var reading = keeping;
+    reading.three_channel_texels = true;
+    const texels = facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER | facet.FORMAT_FEATURE_STORAGE_TEXEL_BUFFER;
+    for (std.enums.values(facet.Format)) |format| {
+        const without = describe(&keeping, format);
+        const with = describe(&reading, format);
+        switch (format) {
+            .r32g32b32_sfloat, .r32g32b32_uint, .r32g32b32_sint => {
+                try testing.expectEqual(@as(u32, 0), without.buffer_features & texels);
+                try testing.expectEqual(texels, with.buffer_features & texels);
+                try testing.expectEqual(with.buffer_features & ~texels, without.buffer_features);
+            },
+            else => try testing.expectEqual(with, without),
+        }
+    }
+    // A vertex attribute of three floats either way.
+    try testing.expectEqual(facet.FORMAT_FEATURE_VERTEX_BUFFER, describe(&keeping, .r32g32b32_sfloat).buffer_features);
 }
 
 test "one bool could not have answered for all of them" {

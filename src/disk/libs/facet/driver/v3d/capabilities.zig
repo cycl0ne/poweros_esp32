@@ -152,9 +152,12 @@ pub const can: _instance.Capabilities = .{
     // runs its function on the cores.
     .storage_images = true,
     // A texel buffer is a buffer's bytes and a format: nothing of a
-    // device's own layout is in it, so every device takes one. What
-    // reads it is a function of the program's, which on a device
-    // without them is its compute functions, run on the cores.
+    // device's own layout is in it, so every device takes one. A
+    // function of the program's reads it on the cores, and since 1.271
+    // the TMU a compiled program's, as v3dv reads one
+    // (`compile.Sampler.buffer`, `_play.texelsBy`): of every format but
+    // the three of three channels of 32 bits, which it has no type of
+    // (`three_channel_texels` false).
     .texel_buffers = true,
     // A fragment program reads an input attachment through the TMU,
     // where the pass stored it (`compile.readSubpass`; since 1.216,
