@@ -8832,4 +8832,30 @@ pub const LIBRARY_VERSION = 1;
 /// (facet-wide, item 71), and a tessellation stage given any. An
 /// OpSpecConstantOp of a bool vector or QuantizeToF16 (1.275), or of a
 /// matrix, array or struct, is refused (facet-wide).
-pub const LIBRARY_REVISION = 274;
+///
+/// 275: **vectors of bools** (docs/facet-vulkan10.md item 59), and OpAny
+/// and OpAll, which the V3D's profile refused. v3dv makes each operation
+/// of a vector one of each component before anything else reads the body
+/// (nir_lower_alu_to_scalar, v3dv_pipeline.c:404; nir_lower_phis_to_scalar,
+/// nir_to_vir.c:2260), so the walk holds a vector of bools as the bool of
+/// each component (`Truths`) and the back end never sees one. The
+/// comparisons of vectors of floats and integers, ordered and unordered,
+/// LogicalAnd, LogicalOr, LogicalNot, LogicalEqual and LogicalNotEqual, a
+/// Select on one (vtn_alu.c:324), and a phi at a selection's merge are
+/// each component's, the comparisons first and then the inots of the
+/// unordered ones; a construct, shuffle, extract, insert, copy, constant,
+/// null or undefined vector of bools names its bools; a variable of the
+/// function's own holds a bool of each, written and read whole or a bool
+/// at a time. OpAny and OpAll are vtn's bany_inequal of false and
+/// ball_iequal of true (vtn_alu.c:809-815, nir_builder.h:895-928), which
+/// lower_reduction makes an ine or an ieq of each component from the last,
+/// gathered by an ior or an iand (nir_lower_alu_width.c:95-126, :222-228,
+/// :379-384), and nir_opt_algebraic each ine of false and ieq of true its
+/// bool (nir_opt_algebraic.py:1927, :1929). OpSpecConstantOps of them are
+/// each component's too. Still refused (facet-wide): a phi of them at a
+/// kept selection's merge or a loop's header, and an array or struct of
+/// them. OpIsNan, OpIsInf, OpFUnordEqual and OpFOrdNotEqual (1.276), whose
+/// NIR nir_opt_algebraic_late reshapes (:3718-3724), and FMod, FRem,
+/// QuantizeToF16, the dynamic extract and insert and the carry and
+/// extended multiplies (1.277), are refused (facet-wide).
+pub const LIBRARY_REVISION = 275;

@@ -4207,6 +4207,44 @@ With the cores' function made wrong on purpose it is 46,565 apart. The other 294
   - An OpSpecConstantOp of a bool vector or QuantizeToF16 (1.275), or a CompositeExtract or CompositeInsert of a matrix, an array or a struct, is refused (*facet-wide*).
   - The pipeline layer's look at a fragment module's words (`spirv.facet_profile`, creategraphicspipelines.zig) stops at the specialization instructions, as it has at OpConstantTrue and OpConstantFalse since 1.273, and takes the module as one that may drop a pixel. On the cores, which run the function given no constants, its depth is then written after the function rather than before (`batched.zig`'s `discards`): slower, not wrong (*facet-wide*).
 
+**Done in 1.275: vectors of bools,** and OpAny and OpAll, which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes one for every `bvec`, every `lessThan`, `equal` or `greaterThan` of vectors, every `any` and `all`, and every `mix` on a `bvec`.
+- **How the V3D compiles them.** v3dv makes each operation of a vector one of each component before anything else reads the body (nir_lower_alu_to_scalar, v3dv_pipeline.c:404), and the back end's loop does the same to phis (nir_lower_phis_to_scalar, nir_to_vir.c:2259-2260). So the walk holds a vector of bools as the bool of each component (`Truths`, `Thing.truth_vector`), and the back end never sees one:
+  - the comparisons of vectors of floats, ordered and unordered, and of signed and unsigned integers, with vtn_alu.c's swaps (:390-397): a comparison of each component, then the inot of each unordered one;
+  - LogicalAnd, LogicalOr, LogicalNot, LogicalEqual and LogicalNotEqual, and a Select on a vector of bools (vtn_alu.c:324), of floats, integers or bools: each component's;
+  - a construct, shuffle, extract, insert or copy of one, and one constant, null or undefined: the bools it names. A shuffle's bool left undefined (0xFFFFFFFF) is refused rather than made up, as a float's is;
+  - a variable of the function's own: a bool of each part, written and read whole or a bool at a time;
+  - a phi at a selection's merge: on a known bool the way taken's (nir_opt_dead_cf), else a bcsel of each bool.
+- **OpAny and OpAll** are vtn's nir_bany and nir_ball (vtn_alu.c:809-815): bany_inequal of the vector and false, ball_iequal of it and true (nir_builder.h:895-928). lower_reduction makes each an ine or an ieq of each component, from the last, gathered by an ior or an iand (nir_lower_alu_width.c:95-126, :222-228, :379-384). nir_opt_algebraic then takes each ine of false and ieq of true for its bool (nir_opt_algebraic.py:1927, :1929), the walk's `Order.truthCompareRule` since 1.273. The twins below show the result: the ior or iand of the bools alone.
+- **OpSpecConstantOps of vectors of bools** (vtn_handle_spec_constant_op, vtn_constants.c:158-504) are each component's: the comparisons of vectors of integers, the logical operations, Select on a vector of bools, VectorShuffle, CompositeExtract and CompositeInsert.
+- **The references:**
+  - from glslc: glslc_bvec (-O0, through variables) and glslc_bvec_o (-O), comparisons of vectors, any, all, a mix on a bvec and the logical operations of them; glslc_bvec_loop and glslc_bvec_array, refused; glslc_bvec_kept, a phi of one at a kept selection's merge, refused; glslc_ship_bool_vector_branch, FacetBoth 1.121's.
+  - assembled by spirv-as with their ids kept: assembled_bvec_twin, glslc_bvec_o of bools alone, written by hand; assembled_bvec_ops, what else a vector of bools is made of and read by, and its twin assembled_bvec_ops_twin; assembled_spec_bvec, OpSpecConstantOps of vectors of bools, with assembled_spec_bvec_twin and assembled_spec_bvec_given_twin, its constants of their own values and of the values given, worked out apart from the walk (gen_spec_bvec.py).
+- **The host tests,** five new in the V3D's module:
+  - glslc's comparisons of vectors, Any, All, a Select on a vector of bools and its logical operations compile to what the same shader of bools alone does, through variables or not: glslc_bvec and glslc_bvec_o to assembled_bvec_twin's code;
+  - the integer and unordered comparisons, the logical operations, a Select of vectors of bools and of integers, constructs, shuffles, inserts, copies, constants, null and undefined vectors, a variable written and read a bool at a time, phis, Any of three and All of four: assembled_bvec_ops to its twin's code;
+  - the refusals: a phi of them at a kept selection's merge, two ways (kept at the merge by DontFlatten, and kept as the arm is read by an implicit-derivative sample: glslc_bvec_kept), at a loop's header, an array of them, a shuffle's bool undefined;
+  - OpSpecConstantOps of them compile to their twins of constants, given nothing and given values, and the two differ;
+  - FacetBoth's "shipped bool vector branch" compiles with no branch and no phi left.
+
+  The test of specialization constants refused (1.274's) now has the comparison of vectors read.
+- **The V3D's tests** are 544, five new (539 at 1.274); `zig build test` counts 4984 (4717 at 1.274's gate; main's acpi merge, which came in with 1.274's merge, brought the other 262) (4717), and the gate's SPIR-V step 467 modules, none refused (455). 30 mutations, all of the compiler, since the pipeline layer did not change:
+  - 23 failed a test at once: a comparison, a logical operation or a LogicalEqual of part 0 alone; Any from the first, against true, or gathered by an ior; a Select of floats the wrong way or of part 0; a shuffle's second vector; an extract; a construct reversed; a phi's bcsel of one way twice; a loop's phi not refused; a bool stored at part 0; a vector stored or read whole of part 0; a null vector true; an OpSpecConstantOp comparison, LogicalOr, Select or shuffle of one component; a spec Select of integers inverted; a known phi of the way not taken.
+  - Four failed only to compile (an unordered comparison not inverted, an integer one unswapped, a Select of bools the wrong way, a constant vector of part 0), and were rewritten so that they compiled. Three then failed a test at once; the integer comparison unswapped failed only two older tests of scalar comparisons, which take the same code (`comparedParts` of one part), so the twins changed with it.
+  - Three needed a test made stronger, and then failed one: CompositeInsert at index 0, which assembled_bvec_ops inserted at; a bool of a variable read at part 0, where parts 0 and 2 held the same bool (its shuffle and insert now differ); and a kept selection's phi taken, which `keepSelection` refused first where DontFlatten keeps the selection only at its merge (glslc_bvec_kept, kept as its arm is read).
+- **FacetBoth 1.121:** two cases, glslc's words on the V3D and the cores' functions beside them:
+  - "shipped bool vectors": glslc -O0's comparisons of vectors in variables of the function's own, Any, All, a mix on a vector of bools, and LogicalEqual and LogicalNot of them (`Shipped.BoolVectors`);
+  - "shipped bool vector branch": glslc -O's comparisons of vectors of signed and unsigned integers and of floats, Any of three and All of four, a Select of integers on a vector of bools, and a phi of one at a selection's merge (`Shipped.BoolVectorBranch`).
+- **On the CM5** (f306) the kernel is main's exec 1.48 (the acpi merge), written with BOOT, tried and confirmed. FacetProbe 1.70 is 1131 of 1131 on both devices.
+
+  f306's FacetBoth held the two shaders but not their cases in the list it runs (`bool_vector_throughs`), so f307 is FacetBoth alone with them. Its two new cases, plain and ROBUST alike: "shipped bool vectors" 0 of 230400 apart, 1 at worst, and "shipped bool vector branch" 0, 0 at worst. Plain went from 425 cases to 427, ROBUST from 428 to 430, and no other case changed from 1.274's runs. So the V3D compiles glslc's vectors of bools, through variables or not, its integer comparisons of them, Any, All and a phi of one, to what the cores compute.
+
+  The first ROBUST run lost three cases' lines to a Guru written in the middle of them: the desktop's process ("Anvil [2]", 39 s after the start) gave exec's AddHead a null value (`list/insert.zig:65`), not facet's code. After a reboot the board sat idle past that time with none, and the run again was whole.
+- **Left out.**
+  - A phi of vectors of bools at a kept selection's merge, as of bools since 1.171, or at a loop's header, is refused (*facet-wide*).
+  - An array of them is refused at its type (glslc_bvec_array), and a struct of them likewise, a bool vector being none of the members `type_struct` takes (*facet-wide*).
+  - nir_opt_algebraic's iors and iands of comparisons sharing a float (:1157-1190), which the walk has not ported since it first met them (`algebraic`'s doc), now meet vectors too: where Mesa makes `any(lessThan(v, vec2(c)))` one flt of an fmin, the walk compiles the two comparisons and their ior (*facet-wide*): slower, not wrong.
+  - OpIsNan, OpIsInf, OpFUnordEqual and OpFOrdNotEqual, whose NIR nir_opt_algebraic_late reshapes (nir_opt_algebraic.py:3718-3724), are 1.276; FMod, FRem, QuantizeToF16, the dynamic extract and insert, and the carry and extended multiplies 1.277 (*facet-wide*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6451,10 +6489,11 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 - A colour attachment that is sampled and written through as a storage image at once (1.210, item 48). Each device samples an image it draws into where it lies, but neither writes one through as well.
 
 **SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** Corrected at 1.272. From 1.266 to 1.271 this named OpImageTexelPointer and OpSpecConstant alone, measured against the image and specialization instructions and not against the whole grammar. Measured at 1.272 against SPIR-V 1.0's grammar (spirv.core.grammar.json, in Mesa's tree): each instruction, decoration, built-in, execution mode and storage class of the Shader capability, or of one Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl). The V3D's profile still refuses:
-- **29 instructions:**
-  - OpFunctionParameter, OpFunctionCall and OpReturnValue: a module of one function alone, the entry point (1.276).
-  - OpSwitch and OpUnreachable; OpCopyMemory, OpInBoundsAccessChain and OpArrayLength (1.277).
-  - OpVectorExtractDynamic, OpVectorInsertDynamic, OpQuantizeToF16, OpFRem, OpFMod, OpIAddCarry, OpISubBorrow, OpUMulExtended, OpSMulExtended, OpAny, OpAll, OpIsNan, OpIsInf, OpFUnordEqual and OpFOrdNotEqual (1.275).
+- **27 instructions:**
+  - OpFunctionParameter, OpFunctionCall and OpReturnValue: a module of one function alone, the entry point (1.278).
+  - OpSwitch and OpUnreachable; OpCopyMemory, OpInBoundsAccessChain and OpArrayLength (1.279).
+  - OpIsNan, OpIsInf, OpFUnordEqual and OpFOrdNotEqual, whose NIR nir_opt_algebraic_late reshapes (nir_opt_algebraic.py:3718-3724), a pass the walk has not ported (1.276).
+  - OpVectorExtractDynamic, OpVectorInsertDynamic, OpQuantizeToF16, OpFRem, OpFMod, OpIAddCarry, OpISubBorrow, OpUMulExtended and OpSMulExtended (1.277).
   - OpTypeSampler and OpSampledImage: a sampler apart from its image.
   - OpImageTexelPointer, so the atomics on an R32 storage image that STORAGE_IMAGE_ATOMIC owes.
   - OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
@@ -6465,14 +6504,14 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 - **Built-ins:** a fragment program's FrontFacing, PointCoord, SampleMask, FragDepth and HelperInvocation; a vertex program's PointSize on a variable of its own rather than a member of gl_PerVertex.
 - **Execution modes:** EarlyFragmentTests, DepthReplacing, DepthGreater, DepthLess and DepthUnchanged.
 - **Storage classes:** Private; and Image, which only OpImageTexelPointer points into.
-- **Types:** vectors of bools (1.275).
 
 Each is facet-wide: the profile refuses it whatever the device. Taken since 1.266:
 - OpImageSampleProj* at 1.266, the derivatives at 1.267, OpImageGather and OpImageDrefGather at 1.268, and OpImageQueryLod at 1.269.
 - Dim 1D, of Sampled1D and Image1D, and a module that declares Matrix at 1.270; Dim Buffer, of SampledBuffer and ImageBuffer, at 1.271.
 - At 1.272: OpNop, OpLine, OpNoLine, OpString, OpSourceContinued, OpExtension, the decoration groups (OpDecorationGroup, OpGroupDecorate, OpGroupMemberDecorate), OpUndef, OpConstantNull and OpCopyObject.
 - At 1.273: OpConstantTrue and OpConstantFalse. The walk still refuses a loop whose test is one, whatever the device.
-- At 1.274: OpSpecConstantTrue, OpSpecConstantFalse, OpSpecConstant, OpSpecConstantComposite and OpSpecConstantOp, and the SpecId decoration. An OpSpecConstantOp of a bool vector or QuantizeToF16 (1.275), or of a matrix, an array or a struct, is still refused, whatever the device.
+- At 1.274: OpSpecConstantTrue, OpSpecConstantFalse, OpSpecConstant, OpSpecConstantComposite and OpSpecConstantOp, and the SpecId decoration. An OpSpecConstantOp of QuantizeToF16 (1.277), or of a matrix, an array or a struct, is still refused, whatever the device.
+- At 1.275: vectors of bools, and OpAny and OpAll, and OpSpecConstantOps of vectors of bools. The walk still refuses a phi of them at a kept selection's merge or at a loop's header, and an array or a struct of them, whatever the device.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 
