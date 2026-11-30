@@ -731,14 +731,14 @@ pub fn takesView(can: *const _instance.Capabilities, image: *const Image, format
 /// irrespective of the format, with only the interpretation of the bit
 /// pattern changing". Compatible formats take the same bytes a texel, or
 /// a block, so the levels lie where the image's own lie. (Since 1.131.)
-pub fn readAs(texels: texture.Texture, image: *const Image, format: facet.Format) texture.Texture {
-    var made = texels;
-    made.format = switch (image.kind) {
+/// The view's `texels` changed in place (since 1.261; copied and
+/// returned until then).
+pub fn readAsIn(texels: *texture.Texture, image: *const Image, format: facet.Format) void {
+    texels.format = switch (image.kind) {
         .texture => lyingFormat(format).?,
         .rows => if (writtenRows(image)) rowTexture(format).? else sampledRowFormat(format).?,
         .depth => unreachable,
     };
-    return made;
 }
 
 /// Whether an image is a depth attachment's that may also be sampled: its
@@ -1355,14 +1355,10 @@ pub fn requirements(image: *const Image) facet.MemoryRequirements {
 /// no descriptor may hold one, so this is only what a sample of it would
 /// read regardless - lavapipe's answer, which takes the stencil for the
 /// stencil alone (`lvp_create_samplerview`). Null for an aspect the format
-/// has not got. (Since 1.58.)
-fn planeOver(image: *const Image, aspect: u32, first_level: u32, levels: u32, first_layer: u32, layers: u32, memory: [*]u8) ?texture.Texture {
-    var made: texture.Texture = undefined;
-    return if (planeIn(&made, image, aspect, first_level, levels, first_layer, layers, memory)) made else null;
-}
-
-/// The same made in `into` (since 1.259); false, and `into` untouched,
-/// for an aspect the format has not got.
+/// has not got. (Since 1.58.) Made in `into`, where the image or the view
+/// keeps it, and false, `into` untouched, for an aspect the format has
+/// not got (since 1.259; returned by value until then, as `planeOver`,
+/// whose last caller went in 1.261).
 fn planeIn(into: *texture.Texture, image: *const Image, aspect: u32, first_level: u32, levels: u32, first_layer: u32, layers: u32, memory: [*]u8) bool {
     const plane = planeAt(image, aspect) orelse return false;
     // The depth is read as 16 bits of depth or 24 (since 1.222) and the
@@ -1382,13 +1378,9 @@ fn planeIn(into: *texture.Texture, image: *const Image, aspect: u32, first_level
 /// after the one before. A depth attachment's plane is read this way
 /// (since 1.58, levels since 1.63, samples since 1.110), and since 1.119
 /// so is a colour image kept in rows and sampled.
-fn levelsOver(image: *const Image, kept: texture.Format, at: u32, stride: u32, first_level: u32, levels: u32, first_layer: u32, layers: u32, memory: [*]u8) texture.Texture {
-    var made: texture.Texture = undefined;
-    levelsIn(&made, image, kept, at, stride, first_level, levels, first_layer, layers, memory);
-    return made;
-}
-
-/// The same made in `made`, where the caller keeps it (since 1.259).
+/// Made in `made`, where the image or the view keeps it (since 1.259;
+/// returned by value until then, as `levelsOver`, whose last caller went
+/// in 1.261).
 fn levelsIn(made: *texture.Texture, image: *const Image, kept: texture.Format, at: u32, stride: u32, first_level: u32, levels: u32, first_layer: u32, layers: u32, memory: [*]u8) void {
     const first = levelSize(image, first_level);
     const begins = rowsAt(image, first_level, first_layer);
@@ -1541,33 +1533,36 @@ pub fn depthRows(image: *const Image, aspect: u32, level: u32, first_layer: u32)
 }
 
 /// The same over the image's own memory, for a view of it: the levels and
-/// the layers it names (levels since 1.63). (Since 1.58.)
-pub fn depthPlane(image: *const Image, aspect: u32, first_level: u32, levels: u32, first_layer: u32, layers: u32) ?texture.Texture {
-    return planeOver(image, aspect, first_level, levels, first_layer, layers, image.data orelse return null);
+/// the layers it names (levels since 1.63). (Since 1.58.) Made in `into`,
+/// the view's own, and false for an image with no memory or an aspect
+/// its format has not got (since 1.261; returned by value until then).
+pub fn depthPlaneIn(into: *texture.Texture, image: *const Image, aspect: u32, first_level: u32, levels: u32, first_layer: u32, layers: u32) bool {
+    return planeIn(into, image, aspect, first_level, levels, first_layer, layers, image.data orelse return false);
 }
 
 /// A texture image's levels from `base` on, `count` of them, of the layers
 /// from `first_layer` on, `layers` of them, over its memory as a sample reads
-/// them.
-pub fn levelsFrom(image: *const Image, base: u32, count: u32, first_layer: u32, layers: u32) texture.Texture {
+/// them, made in `into`, the view's own (since 1.261; returned by value
+/// until then).
+pub fn levelsFromIn(into: *texture.Texture, image: *const Image, base: u32, count: u32, first_layer: u32, layers: u32) void {
     const whole = &image.texels;
     // The levels of the whole from `base` on, laid out as the whole laid
     // them out: a width that is not a power of two is laid out by the next
     // one up, which a texture of that level's own size would not be
     // (`texture.Texture.from`).
-    var made = texture.Texture.from(whole, base, count, whole.memory + first_layer * @as(usize, @intCast(image.layer_bytes)) + whole.layout[base].start);
-    made.layer_count = layers;
-    made.layer_bytes = @intCast(image.layer_bytes);
-    return made;
+    into.fromIn(whole, base, count, whole.memory + first_layer * @as(usize, @intCast(image.layer_bytes)) + whole.layout[base].start);
+    into.layer_count = layers;
+    into.layer_bytes = @intCast(image.layer_bytes);
 }
 
 /// Of an image kept in rows sampled where they lie, the levels from
 /// `first_level` on, `levels` of them, of the layers from `first_layer` on,
 /// `layers` of them, as the texture a view of them reads: the image's own
 /// rows, begun at that level of that layer (`sampledRows`; layers since
-/// 1.110, levels since 1.119).
-pub fn rowLevels(image: *const Image, first_level: u32, levels: u32, first_layer: u32, layers: u32) texture.Texture {
-    return levelsOver(image, sampledRowFormat(image.format).?, 0, 0, first_level, levels, first_layer, layers, image.data.?);
+/// 1.110, levels since 1.119). Made in `into`, the view's own (since
+/// 1.261; returned by value until then).
+pub fn rowLevelsIn(into: *texture.Texture, image: *const Image, first_level: u32, levels: u32, first_layer: u32, layers: u32) void {
+    levelsIn(into, image, sampledRowFormat(image.format).?, 0, 0, first_level, levels, first_layer, layers, image.data.?);
 }
 
 /// The layers a copy's subresource and depth reach.

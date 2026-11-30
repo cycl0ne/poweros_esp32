@@ -3037,11 +3037,21 @@ On the board (packages f286 to f288, no `BOOT`):
 - Six mutants, five killed: E5B9G9R9 a storage image again, a storage texel buffer again, or no texel buffer at all; and CreateBufferView's storage check gone, or held to the uniform bit. The sixth, the uniform check gone, lives: every format that says STORAGE_TEXEL_BUFFER says UNIFORM_TEXEL_BUFFER too, so nothing reaches that check today.
 - On the CM5 (f290): FacetProbe passes 1119 checks, 1.259's 1115 with each device's write of E5B9G9R9 through a storage image gone and its three refusals added. FacetBoth's 357 cases and ROBUST's 360 are each what 1.259 gave.
 
+**Done in 1.261: CreateImageView built where it is kept** (until then a left-out, *facet-wide*, found in 1.259's measurements).
+- The view's texture is built in the view's object, as 1.259 builds an image's:
+  - `_image.levelsFromIn`, over the new `texture.Texture.fromIn`;
+  - `rowLevelsIn` and `depthPlaneIn`, over 1.259's `levelsIn` and `planeIn`;
+  - `readAsIn` changes the view's format in place.
+  They were `levelsFrom`, `rowLevels`, `depthPlane` and `readAs`, each returning a texture by value. `planeOver` and `levelsOver` had no caller left and are gone.
+- CreateImageView allocates its object after every check it makes, as before, and builds the depth plane after the other textures, as it set it last before.
+- The stack on the CM5's build: CreateImageView from 9648 bytes to 896. Since then every entry point of facet.library takes under 2.5 KiB, counted statically (calls through a pointer, the drivers' ops, are not followed): CreateInstance is the deepest at 2480.
+- Five mutants, all killed by the host tests: `fromIn`'s starts not taken back, a view of one layer, a view of another format read as the image's, no plane for a sampled depth, and a sampled image's rows from level 0.
+- On the CM5 (f291): FacetProbe passes 1119 checks, and FacetBoth's 357 cases and ROBUST's 360 are each what 1.260 gave.
+
 Still left out. Each is marked *facet-wide* or *V3D-only*:
 - **A 2-10-10-10 word of 0 to 1 is stored through halves**: VFPACK rounds each float to a half before VFTOUNORM10 makes its 10 bits, as Mesa's lowering does (v3d_nir_lower_image_load_store.c:132-144), so a value within a quarter of a step of a midpoint between two numbers can be stored one step off the nearest. The cores round the float itself. FacetBoth's numbers stay at least 0.12 of a step from a tie. *V3D-only*.
 - **A vector operation none of whose floats folds** is one step of the vector, which the back end emits float by float, where nir_lower_alu_to_scalar has made it an instruction a float (v3dv_pipeline.c:404). The two are not the same program here: a mutant of 1.256 that split every vector changed 28 host tests' steps and instructions, some fewer (a sample nir_opt_cse finds, 39 instructions to 38) and some more (an fabs of an fneg, 3 to 4). Splitting them all wants what reads a whole vector - the rules, nir_opt_cse's match and the loops' analysis - to read a vec of floats. *V3D-only*.
 - **A vector made partly constant in the loop of passes** stays whole. `Order.fold` folds a vector whole or not at all, and `Order.split` splits an fneg, fabs, fadd, fsub or fmul only where a rule rewrites one of its floats (`floatFolds`), not where a float's operands have become constants. Mesa scalarizes again in each round of v3d_optimize_nir (nir_to_vir.c:2259), before its folding. The walk splits what is partly constant as it reads the module, before any rule. *V3D-only*.
-- **CreateImageView on the caller's stack**: 9.6 KiB of it, its own frame 6.1 KiB and `_image.depthPlane` 3.0 KiB. The view's texture is built and returned by value through `depthPlane`, `levelsFrom` and `rowLevels`, as CreateImage's was until 1.259. Building it in the view's object, as `texelsIn` builds an image's, would bring it to about its own locals. *Facet-wide*.
 
 ### 58. V3D: a sampled depth image through the TMU **[critical path]**
 

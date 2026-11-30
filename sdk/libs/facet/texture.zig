@@ -983,8 +983,16 @@ pub const Texture = struct {
     /// that a view of some of an image's levels reads the texels the image
     /// holds. (Since 1.42.)
     pub fn from(whole: *const Texture, base: u32, count: u32, memory: [*]u8) Texture {
+        var made: Texture = undefined;
+        made.fromIn(whole, base, count, memory);
+        return made;
+    }
+
+    /// The same made in `made`, where the caller keeps it, rather than
+    /// returned, as `linearByIn` is (since 1.261). `made` is not `whole`.
+    pub fn fromIn(made: *Texture, whole: *const Texture, base: u32, count: u32, memory: [*]u8) void {
         const first = @min(base, whole.levels - 1);
-        var made = whole.*;
+        made.* = whole.*;
         made.memory = memory;
         made.levels = @max(@min(count, whole.levels - first), 1);
         made.width_log2 = whole.width_log2 -| @as(u5, @intCast(@min(first, 31)));
@@ -994,7 +1002,6 @@ pub const Texture = struct {
             made.layout[k] = whole.layout[first + k];
             made.layout[k].start -= start;
         }
-        return made;
     }
 
     /// A level's width and height, as the level itself carries them: a
