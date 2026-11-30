@@ -8653,4 +8653,12 @@ pub const LIBRARY_VERSION = 1;
 /// refused, and CreateBufferView holds each texel usage of its buffer to
 /// the format's own feature (VUID-VkBufferViewCreateInfo-format-08778,
 /// -format-08779). Facet-wide.
-pub const LIBRARY_REVISION = 260;
+///
+/// 261: **CreateImageView built where it is kept.** The view's texture is
+/// built in the view's object, as 1.259 builds an image's:
+/// `_image.levelsFromIn` over the new `texture.Texture.fromIn`,
+/// `rowLevelsIn`, `depthPlaneIn` and `readAsIn`, where `levelsFrom`,
+/// `rowLevels`, `depthPlane` and `readAs` returned a texture by value.
+/// On the CM5's build CreateImageView takes 896 bytes of the caller's
+/// stack, where it took 9648. Facet-wide.
+pub const LIBRARY_REVISION = 261;
