@@ -2,6 +2,8 @@
 # writes and reads dates in, and the order letters sort in. A word left
 # out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Eesti
 # The days, then their short names.
 DAY_1=pühapäev DAY_2=esmaspäev DAY_3=teisipäev DAY_4=kolmapäev
 DAY_5=neljapäev DAY_6=reede DAY_7=laupäev

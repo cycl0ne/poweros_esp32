@@ -4,9 +4,13 @@
 //!
 //!   ShowConfig DEVICES/S,SPEAKS/K
 //!
-//! First the board's own facts - its name, its flash and PSRAM, where its
-//! console is, and where the firmware says it started the system from on
-//! a board whose firmware says - then a line per part: which one of its kind, the kind, the
+//! First the board's own facts - its name, the machine as its firmware
+//! names it where it does (its maker and model, its kind, its board, the
+//! firmware's version and day, the memory modules fitted: a PC's SMBIOS
+//! tables; a maker named once where the name after it starts with it),
+//! its flash and PSRAM, where its console is, and where the
+//! firmware says it started the system from on a board whose firmware
+//! says - then a line per part: which one of its kind, the kind, the
 //! chip, the bus it is reached over with the bus's unit and the address on
 //! it - a PCI function's as its bus, device and function -, and every
 //! line the part has, each as the pad or expander pin it is wired to. What is printed is the board's description, read the way any
@@ -38,7 +42,7 @@ const ExpansionBase = sdk.interface.expansion.ExpansionBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "ShowConfig";
-const VERSION_STRING = "\x00$VER: ShowConfig 1.15 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: ShowConfig 1.17 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "DEVICES/S,SPEAKS/K";
@@ -81,6 +85,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const root = eb.SystemTags();
     const name: [*:0]const u8 = @ptrFromInt(ub.GetTagData(st.SYSTAG_Name, @intFromPtr("(no name)"), root));
     _ = Printf(dl, "board    %s\n", .{name});
+    const machine: ?*const st.Machine = @ptrFromInt(ub.GetTagData(st.SYSTAG_Machine, 0, root));
+    if (machine) |named| printMachine(dl, ub, named);
     _ = Printf(dl, "flash    %d MiB, the disk from %d KiB\n", .{
         @as(u32, @truncate(ub.GetTagData(st.SYSTAG_FlashSize, 0, root) >> 20)),
         @as(u32, @truncate(ub.GetTagData(st.SYSTAG_DiskOffset, 0, root) >> 10)),
@@ -126,6 +132,99 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     }
     printHolders(sys, dl);
     return dos.RETURN_OK;
+}
+
+/// The machine as its firmware names it: who made it and what it is, its
+/// board, its firmware and its memory modules, each line where there is
+/// something to say. The version has no "version" of ours before it where
+/// the firmware's text starts with the word ("Version 1.0").
+fn printMachine(dl: *DosBase, ub: *UtilityBase, machine: *const st.Machine) void {
+    if (machine.maker[0] != 0 or machine.model[0] != 0) {
+        _ = dl.PutStr("machine  ");
+        printNames(dl, ub, &machine.maker, &machine.model);
+        if (machine.version[0] != 0) {
+            if (startsWithWord(ub, textOf(&machine.version), "version")) {
+                _ = Printf(dl, ", %s", .{textOf(&machine.version)});
+            } else {
+                _ = Printf(dl, ", version %s", .{textOf(&machine.version)});
+            }
+        }
+        if (machineKind(machine.kind)) |kind| _ = Printf(dl, ", %s", .{kind});
+        _ = dl.PutStr("\n");
+    }
+    if (machine.board_maker[0] != 0 or machine.board_model[0] != 0) {
+        _ = dl.PutStr("         on a board ");
+        printNames(dl, ub, &machine.board_maker, &machine.board_model);
+        _ = dl.PutStr("\n");
+    }
+    if (machine.firmware_vendor[0] != 0 or machine.firmware_version[0] != 0) {
+        _ = Printf(dl, "firmware %s%s%s", .{ textOf(&machine.firmware_vendor), spaceBetween(&machine.firmware_vendor, &machine.firmware_version), textOf(&machine.firmware_version) });
+        if (machine.firmware_year != 0) {
+            _ = Printf(dl, " of %02u.%02u.%u", .{ @as(u32, machine.firmware_day), @as(u32, machine.firmware_month), @as(u32, machine.firmware_year) });
+        }
+        _ = dl.PutStr("\n");
+    }
+    if (machine.memory_modules != 0) {
+        _ = Printf(dl, "memory   %u module%s", .{ machine.memory_modules, @as([*:0]const u8, if (machine.memory_modules == 1) "" else "s") });
+        const mebibytes = machine.memory_bytes >> 20;
+        if (mebibytes >= 1024) {
+            const tenths = machine.memory_bytes * 10 >> 30;
+            if (tenths % 10 == 0) {
+                _ = Printf(dl, ", %lu GB", .{tenths / 10});
+            } else {
+                _ = Printf(dl, ", %lu.%lu GB", .{ tenths / 10, tenths % 10 });
+            }
+        } else if (mebibytes != 0) {
+            _ = Printf(dl, ", %lu MB", .{mebibytes});
+        }
+        if (machine.memory_kind[0] != 0) _ = Printf(dl, " %s", .{@as([*:0]const u8, @ptrCast(&machine.memory_kind))});
+        if (machine.memory_speed != 0) _ = Printf(dl, " at %u MT/s", .{machine.memory_speed});
+        _ = dl.PutStr("\n");
+    }
+}
+
+fn textOf(field: *const [st.MACHINE_TEXT]u8) [*:0]const u8 {
+    return @ptrCast(field);
+}
+
+/// A maker and a name, a space between them where both say something -
+/// or the name alone where it names the maker again, as all of it or as
+/// its first word ("GMKtec" and "GMKtec", "HP" and "HP ProDesk 400").
+fn printNames(dl: *DosBase, ub: *UtilityBase, maker: *const [st.MACHINE_TEXT]u8, name: *const [st.MACHINE_TEXT]u8) void {
+    if (startsWithWord(ub, textOf(name), textOf(maker))) {
+        _ = dl.PutStr(textOf(name));
+    } else {
+        _ = Printf(dl, "%s%s%s", .{ textOf(maker), spaceBetween(maker, name), textOf(name) });
+    }
+}
+
+/// Whether `text` starts with `word` as a word of its own - all of it,
+/// or it and a space after it - letters' case aside; never for an empty
+/// word.
+fn startsWithWord(ub: *UtilityBase, text: [*:0]const u8, word: [*:0]const u8) bool {
+    var length: usize = 0;
+    while (word[length] != 0) length += 1;
+    if (length == 0 or ub.Strnicmp(text, word, @intCast(length)) != 0) return false;
+    return text[length] == 0 or text[length] == ' ';
+}
+
+/// A space between two texts where both have something to say.
+fn spaceBetween(first: *const [st.MACHINE_TEXT]u8, second: *const [st.MACHINE_TEXT]u8) [*:0]const u8 {
+    return if (first[0] != 0 and second[0] != 0) " " else "";
+}
+
+/// What a machine's kind is called, where it says one.
+fn machineKind(kind: u32) ?[*:0]const u8 {
+    return switch (kind) {
+        st.MACHINE_DESKTOP => "a desktop",
+        st.MACHINE_LAPTOP => "a laptop",
+        st.MACHINE_MINI => "a mini PC",
+        st.MACHINE_ALL_IN_ONE => "an all-in-one",
+        st.MACHINE_TABLET => "a tablet",
+        st.MACHINE_SERVER => "a server",
+        st.MACHINE_EMBEDDED => "built into another",
+        else => null,
+    };
 }
 
 /// A PCI function's address in the address column: its bus, device and

@@ -2,6 +2,8 @@
 # writes and reads dates in, and the order letters sort in. A word left
 # out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Čeština
 # The days, then their short names.
 DAY_1=neděle DAY_2=pondělí DAY_3=úterý DAY_4=středa DAY_5=čtvrtek
 DAY_6=pátek DAY_7=sobota

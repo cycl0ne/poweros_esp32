@@ -167,10 +167,14 @@ The programs on the disk:
   range, joined and left, and the one joined at start - Network - an
   interface's addresses, DHCP or fixed, its name servers and IPv6 -
   Bluetooth - the controllers set, the devices around found, paired
-  with and linked to - Update, CPULoad, NetLoad, MemMap, Clock, and on
-  the 64-bit machines SystemScan and ACPI - the firmware's tables, the
-  devices its code describes with each one's resources, its events and
-  the notifications it sends, and any of its names read or run
+  with and linked to - Update, CPULoad, NetLoad, MemMap, Clock,
+  Dashboard - the machine at a glance: its processor and each core's
+  load, the machine as its firmware names it, the load over time, the
+  memory by who holds it, the temperatures and fans, the network and the
+  drives -, and on the 64-bit machines SystemScan and ACPI - the
+  firmware's tables, the devices its code describes with each one's
+  resources, its events and the notifications it sends, and any of its
+  names read or run
 - **`SYS:Commodities`** - Exchange, Blanker, FKey, Emoji, AutoPoint,
   ClickToFront, MouseBlanker, NoCapsLock, NumericPad and MediaKeys - the
   media keys of keyboards and headphones from any window
@@ -216,7 +220,9 @@ board runs is in [Boards](#boards).
 | `rpi_cm4` | Raspberry Pi Compute Module 4 on Waveshare's CM4-NANO-B: BCM2711 with four Cortex-A72 cores and a GIC-400, eMMC, Ethernet, HDMI, USB 2.0, no serial pins; started by the bootloader in its EEPROM from the eMMC, or from a PC over USB-C with `rpiboot` | runs: the kernel's lines on the picture the firmware lit, four cores, dos from the eMMC - eight lines on both clock edges at 52 MHz, 32 MiB written on posfs in 0.5 s and read in 0.45 s - the system put on it by `C:Install`, brought up to date by `C:Update` and a new kernel tried once with `C:Reboot TRYBOOT`; the desktop on HDMI through the chip's video scaler in the mode the firmware lit, sound over HDMI at 48000 Hz stereo; H.265 in the chip's own block (4K at 32 frames a second, 1080p at 112), H.264 and JPEG through the VideoCore's firmware; Ethernet and the USB port; random numbers from the chip's generator; not yet tried on the module: the kernel linked at 2 MiB and the 128 MiB disk image |
 | `rpi4b` | Raspberry Pi 4 Model B: BCM2711 with four Cortex-A72 cores and a GIC-400, 1 to 8 GB, microSD, gigabit Ethernet, two micro-HDMI ports, four USB-A on a VL805 on PCI Express, the console on the PL011 (pins 8 and 10 of the 40-pin header); started by the bootloader in its EEPROM from the card or, with none in, from a USB stick | runs (a 1 GB board): the start from a USB stick (`./zig build stick -Dboard=rpi4b`) with the system in RAM, and from a microSD card with the system installed on it (`./zig build card -Dboard=rpi4b`), the console, four cores (at 1.8 GHz from the board's revision 1.4 on, 1.5 GHz before), the desktop on the first HDMI port in the mode the firmware lit, Ethernet's link at 1000 Mbit/s with a NAS's share read over it (smb-handler); Wi-Fi from the board's CYW43455 on the chip's older SD host (`networks/cyw43455.device`): networks scanned, a WPA2 network joined, an address from DHCP and IPv6's, and HTTPS over it alone; the CYW43455's Bluetooth on the mini UART (`bluetooth/cyw43455bt.device`): its patch loaded, the line at 921600 bit/s with RTS and CTS, and the controller brought up by bluetooth.library with the address the firmware gives it, finding the devices around it and found by them, its name and visibility kept across a restart, links made to another machine's controller and taken from it over BR/EDR and a bond made with it, the numbers compared; links made to a computer's over LE and bonds made with it by each of LE's ways - the numbers compared, a passkey typed on either side, Just Works - with Secure Connections, the bond read again after a restart and the link encrypted with it; over BR/EDR, the computer's services asked for (SDP) and its own SDP client answered, and channels opened to the computer's protocol and taken from it with a bond, their frames echoed both ways; over LE, the computer's GATT services and their characteristics listed at an MTU of 517 bytes, its values read and written, one indicated each second, and the board's own GATT server read by the computer - its name and appearance; as a keyboard and a mouse (`C:test/BTHidDevice`), paired with another PowerOS machine, whose bthid.device took its keys, moves and Caps Lock - the light going back - and took its channels again after that machine's restart, from the services it kept with the bond; LE's links come up while the board's Wi-Fi is on 5 GHz, and on a 2.4 GHz channel, whose air the radio's Wi-Fi and Bluetooth share, most of them are not established; the USB-A ports - PCI Express through pci.library, the VL805 through xhci.device with the code the VideoCore's firmware loads into it - with a mouse and a USB stick at SuperSpeed; sound over HDMI through `rta-hdmi` and audio.device; films through the VideoCore's H.264 decoder (`videodec.resource`), 1280×720 at 60 frames a second; not driven yet: a system on the stick itself |
 
-`C:ShowConfig` lists what the running board has, and `ShowConfig DEVICES`
+`C:ShowConfig` lists what the running board has - on an x86-64 machine
+also the machine, its board, its firmware and its memory as the
+firmware's SMBIOS tables name them -, and `ShowConfig DEVICES`
 every device by what it speaks - serial lines, block devices, network
 devices, ... (`SPEAKS=serial`) - with its units on this board, none of
 them opened or loaded to find out.

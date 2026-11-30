@@ -2,6 +2,8 @@
 # writes and reads dates in, and the order letters sort in. A word left
 # out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Hrvatski
 # The days, then their short names.
 DAY_1=nedjelja DAY_2=ponedjeljak DAY_3=utorak DAY_4=srijeda
 DAY_5=četvrtak DAY_6=petak DAY_7=subota

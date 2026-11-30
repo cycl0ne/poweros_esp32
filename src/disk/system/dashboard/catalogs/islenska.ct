@@ -1,0 +1,163 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language islenska
+## codeset 106
+; Dashboard's strings in Icelandic.
+;
+; The window.
+MSG_WINDOW_TITLE
+Mælaborð
+;
+; The menus.
+MSG_MENU_PROJECT
+Verkefni
+MSG_MENU_ABOUT
+Um...
+MSG_MENU_QUIT
+Hætta
+;
+; The requester.
+MSG_ABOUT_TITLE
+Um Mælaborð
+MSG_ABOUT
+%s\n\nYfirlit yfir vélina: örgjörvi, minni,\nhitastig, drif og net.
+MSG_OK
+Í lagi
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Örgjörvi
+MSG_CARD_SYSTEM
+Kerfi
+MSG_CARD_LOAD
+Álag
+MSG_CARD_MEMORY
+Minni
+MSG_CARD_TEMPERATURES
+Hitastig
+MSG_CARD_NETWORK
+Net
+MSG_CARD_DRIVES
+Drif
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+álag
+MSG_ONE_CORE
+1 kjarni
+MSG_CORES
+Kjarnar: %u
+MSG_SPEED
+Hraði
+MSG_POWER
+Afl
+MSG_TEMPERATURE
+Hitastig
+MSG_UNKNOWN
+Óþekktur örgjörvi
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Móðurborð
+MSG_FIRMWARE
+Fastbúnaður
+MSG_INSTALLED
+Minni
+MSG_RELEASE
+Útgáfa
+MSG_KERNEL
+Kjarni
+MSG_HOST
+Hýsilnafn
+MSG_UP
+Uppitími
+MSG_KIND_DESKTOP
+Borðtölva
+MSG_KIND_LAPTOP
+Fartölva
+MSG_KIND_MINI
+Smátölva
+MSG_KIND_ALL_IN_ONE
+Allt-í-einu tölva
+MSG_KIND_TABLET
+Spjaldtölva
+MSG_KIND_SERVER
+Netþjónn
+MSG_KIND_EMBEDDED
+Innbyggt borð
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+Dagar: %u, %u klst. %u mín.
+MSG_UP_DAY
+1 dagur, %u klst. %u mín.
+MSG_UP_HOURS
+%u klst. %u mín.
+MSG_UP_MINUTES
+%u mín. %u sek.
+MSG_UP_SECONDS
+%u sek.
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+alls
+MSG_MEMORY_SYSTEM
+Kerfi
+MSG_MEMORY_TASKS
+Verk
+MSG_MEMORY_ENDED
+Lokin verk
+MSG_MEMORY_FREE
+Laust
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Hér er ekkert hitastig mælt
+MSG_SENSOR
+Nemi
+MSG_FAN
+Vifta
+MSG_FAN_RPM
+%u sn./mín.
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Ekkert net
+MSG_LINK_DOWN
+Ekki tengt
+MSG_NO_ADDRESS
+Ekkert vistfang ennþá
+MSG_RECEIVED
+Móttekið
+MSG_SENT
+Sent
+;
+; The drives.
+MSG_DRIVES_ASKED
+Spyr drifin...
+MSG_NO_DRIVES
+Engin drif
+MSG_DRIVE_FREE
+%s laus af %s
+MSG_DRIVE_FREE_SHORT
+%s laus
+MSG_DRIVES_MORE
+og %u í viðbót
+MSG_DRIVES_BACK
+aftur á byrjun
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: get ekki opnað %s\n
+MSG_NOMEMORY
+%s: ekki nóg minni\n
+MSG_NOWINDOW
+%s: get ekki opnað gluggann sinn\n

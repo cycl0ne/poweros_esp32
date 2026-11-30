@@ -2,6 +2,8 @@
 # locale.library writes and reads dates in, and the order letters sort
 # in. A word left out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Slovenščina
 # The days, then their short names.
 DAY_1=nedelja DAY_2=ponedeljek DAY_3=torek DAY_4=sreda DAY_5=četrtek
 DAY_6=petek DAY_7=sobota

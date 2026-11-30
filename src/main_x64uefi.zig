@@ -36,6 +36,7 @@ const layout = @import("arch/x64uefi/layout.zig");
 const mmu = @import("arch/x64uefi/mmu.zig");
 const ram = @import("arch/x64uefi/ram.zig");
 const screentext = @import("arch/screentext.zig");
+const smbios = @import("arch/x64uefi/smbios.zig");
 const timer = @import("arch/x64uefi/timer.zig");
 const trap = @import("arch/x64uefi/trap.zig");
 const shell = @import("rom/libs/exec/_shell/shell.zig");
@@ -86,6 +87,8 @@ var tables_at: usize = 0;
 var system_table: usize = 0;
 /// Where the firmware's framebuffer is, as the stub found it.
 var screen: handover.Framebuffer = .{};
+/// Whether the firmware's SMBIOS tables named the machine.
+var machine_named = false;
 /// The panel part the kernel writes for that framebuffer, into the slot
 /// the board's list keeps for it: the display driver asks
 /// expansion.library for it and copies the picture into it
@@ -388,6 +391,8 @@ fn takeBoard(machine: *const handover.Handover) void {
     // The firmware's own restart and its way to turn the machine off,
     // which only it can do: its runtime half is still where it left it.
     firmware.take(system_table);
+    // What the machine is, as its firmware names it.
+    if (@hasDecl(boards.system, "machine")) machine_named = smbios.read(system_table, &boards.system.machine);
     hardware.apic.lapic_base = if (tables.lapic_base != 0) @intCast(tables.lapic_base) else hardware.map.LAPIC;
     hardware.apic.io_count = 0;
     for (tables.controllers()) |controller| {
@@ -584,6 +589,17 @@ export fn kmain(at: usize) callconv(.c) noreturn {
         });
     } else note("the firmware's tables could not be read: the board's figures stand alone", .{});
     if (tables.vfct != 0) note("video BIOS images at 0x%lx", .{@as(u64, tables.vfct)});
+    if (@hasDecl(boards.system, "machine")) {
+        if (machine_named) {
+            const named = &boards.system.machine;
+            note("machine: %s %s, firmware %s %s", .{
+                @as([*:0]const u8, @ptrCast(&named.maker)),
+                @as([*:0]const u8, @ptrCast(&named.model)),
+                @as([*:0]const u8, @ptrCast(&named.firmware_vendor)),
+                @as([*:0]const u8, @ptrCast(&named.firmware_version)),
+            });
+        } else note("the firmware's SMBIOS tables could not be read: the machine is known by the board's name", .{});
+    }
     note("map: %s pages above the first gibibyte, up to 0x%lx", .{
         @as([*:0]const u8, if (mmu.large_pages) "1 GiB" else "2 MiB"),
         @as(u64, mmu.mapped_end),

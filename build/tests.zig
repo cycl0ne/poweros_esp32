@@ -111,7 +111,10 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const amd_engine_code = b.createModule(.{
         .root_source_file = poweros_sdk.addGPUCode(b, b.path("src/rom/libs/rtg_driver/amdboard/kernels/engine.zig"), "amd_engine_test"),
     });
-    for ([_][]const u8{ "src/tests.zig", "src/rom/devs/timer/timeval.zig" }) |path| {
+    // The kernel's reader of the firmware's SMBIOS tables is a root of its
+    // own: it is the kernel's (src/arch/), which no module imports, and
+    // its tests run on tables written down.
+    for ([_][]const u8{ "src/tests.zig", "src/rom/devs/timer/timeval.zig", "src/arch/x64uefi/smbios.zig" }) |path| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(path),
             .target = b.graph.host,

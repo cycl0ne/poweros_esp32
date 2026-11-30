@@ -170,6 +170,64 @@ pub const BootStart = extern struct {
     guid: [16]u8 = @splat(0),
 };
 
+/// The machine as its firmware names it: a `*const Machine`, filled in by
+/// the kernel from the firmware's own tables before anything runs (a
+/// PC's SMBIOS). Absent where the firmware names nothing, and the
+/// board's name (SYSTAG_Name) is then what there is - which on a board
+/// whose image runs on one kind of machine is the machine.
+pub const SYSTAG_Machine = SYSTAG_Dummy + 37;
+
+/// The most a `Machine`'s text holds, its NUL included.
+pub const MACHINE_TEXT = 64;
+
+/// What SYSTAG_Machine points at. Each text is a C string as the firmware
+/// gives it, cut to fit, and empty where the firmware says nothing or
+/// leaves only a placeholder ("To Be Filled By O.E.M.", "Default
+/// string"); a number is 0 where it says nothing.
+pub const Machine = extern struct {
+    /// The bytes of the memory modules fitted, together. First, where a
+    /// 64-bit field is on an 8-byte place on every chip.
+    memory_bytes: u64 align(4) = 0,
+    /// Who made the machine, what it is called and its version, as the
+    /// maker gives them ("GMKtec", "NucBox K6").
+    maker: [MACHINE_TEXT]u8 = @splat(0),
+    model: [MACHINE_TEXT]u8 = @splat(0),
+    version: [MACHINE_TEXT]u8 = @splat(0),
+    /// The board in it, where the firmware names it apart.
+    board_maker: [MACHINE_TEXT]u8 = @splat(0),
+    board_model: [MACHINE_TEXT]u8 = @splat(0),
+    /// The firmware: whose it is and its version.
+    firmware_vendor: [MACHINE_TEXT]u8 = @splat(0),
+    firmware_version: [MACHINE_TEXT]u8 = @splat(0),
+    /// The day the firmware gives itself: its year, month (1 to 12) and
+    /// day (1 to 31), all 0 where it gives none that reads.
+    firmware_year: u16 = 0,
+    firmware_month: u8 = 0,
+    firmware_day: u8 = 0,
+    /// What kind of machine its case says it is (MACHINE_*).
+    kind: u32 = MACHINE_UNKNOWN,
+    /// How many memory modules are fitted, and their speed in millions
+    /// of transfers a second (the first that says, as it is set up).
+    memory_modules: u32 = 0,
+    memory_speed: u32 = 0,
+    /// The modules' kind ("DDR5", "LPDDR5"), empty where it is not one
+    /// of these.
+    memory_kind: [16]u8 = @splat(0),
+};
+
+/// A `Machine`'s kinds: a desktop, a laptop or one that folds, a small
+/// box (a mini PC or a stick), an all-in-one with its screen, a tablet
+/// or one held in the hand, a server, and a machine built into
+/// something else.
+pub const MACHINE_UNKNOWN: u32 = 0;
+pub const MACHINE_DESKTOP: u32 = 1;
+pub const MACHINE_LAPTOP: u32 = 2;
+pub const MACHINE_MINI: u32 = 3;
+pub const MACHINE_ALL_IN_ONE: u32 = 4;
+pub const MACHINE_TABLET: u32 = 5;
+pub const MACHINE_SERVER: u32 = 6;
+pub const MACHINE_EMBEDDED: u32 = 7;
+
 pub const PSRAM_NONE: usize = 0;
 pub const PSRAM_QUAD: usize = 1;
 pub const PSRAM_OCTAL: usize = 2;

@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language bulgarski
+## codeset 106
+; Dashboard's strings in Bulgarian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Табло
+;
+; The menus.
+MSG_MENU_PROJECT
+Проект
+MSG_MENU_ABOUT
+Относно...
+MSG_MENU_QUIT
+Изход
+;
+; The requester.
+MSG_ABOUT_TITLE
+Относно Табло
+MSG_ABOUT
+%s\n\nКомпютърът с един поглед: процесор, памет,\nтемператури, дискове и мрежа.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Процесор
+MSG_CARD_SYSTEM
+Система
+MSG_CARD_LOAD
+Натоварване
+MSG_CARD_MEMORY
+Памет
+MSG_CARD_TEMPERATURES
+Температури
+MSG_CARD_NETWORK
+Мрежа
+MSG_CARD_DRIVES
+Дискове
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+натоварване
+MSG_ONE_CORE
+1 ядро
+MSG_CORES
+%u ядра
+MSG_SPEED
+Честота
+MSG_POWER
+Мощност
+MSG_TEMPERATURE
+Температура
+MSG_UNKNOWN
+Неизвестен процесор
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Платка
+MSG_FIRMWARE
+Фърмуер
+MSG_INSTALLED
+Памет
+MSG_RELEASE
+Издание
+MSG_KERNEL
+Ядро
+MSG_HOST
+Име на хоста
+MSG_UP
+Работи от
+MSG_KIND_DESKTOP
+Настолен компютър
+MSG_KIND_LAPTOP
+Лаптоп
+MSG_KIND_MINI
+Мини компютър
+MSG_KIND_ALL_IN_ONE
+Всичко в едно
+MSG_KIND_TABLET
+Таблет
+MSG_KIND_SERVER
+Сървър
+MSG_KIND_EMBEDDED
+Вградена платка
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u дни, %u ч %u мин
+MSG_UP_DAY
+1 ден, %u ч %u мин
+MSG_UP_HOURS
+%u ч %u мин
+MSG_UP_MINUTES
+%u мин %u сек
+MSG_UP_SECONDS
+%u сек
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+общо
+MSG_MEMORY_SYSTEM
+Система
+MSG_MEMORY_TASKS
+Задачи
+MSG_MEMORY_ENDED
+Завърш. задачи
+MSG_MEMORY_FREE
+Свободна
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Тук не се измерват температури
+MSG_SENSOR
+Сензор
+MSG_FAN
+Вентилатор
+MSG_FAN_RPM
+%u об/мин
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Няма мрежа
+MSG_LINK_DOWN
+Няма връзка
+MSG_NO_ADDRESS
+Все още няма адрес
+MSG_RECEIVED
+Получаване
+MSG_SENT
+Изпращане
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Запитване към дисковете...
+MSG_NO_DRIVES
+Няма дискове
+MSG_DRIVE_FREE
+%s свободни от %s
+MSG_DRIVE_FREE_SHORT
+%s свободни
+MSG_DRIVES_MORE
+и още %u
+MSG_DRIVES_BACK
+обратно към началото
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: %s не може да бъде отворена\n
+MSG_NOMEMORY
+%s: няма достатъчно памет\n
+MSG_NOWINDOW
+%s: прозорецът не може да бъде отворен\n

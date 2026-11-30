@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language eesti
+## codeset 106
+; Dashboard's strings in Estonian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Armatuurlaud
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_ABOUT
+Teave...
+MSG_MENU_QUIT
+Välju
+;
+; The requester.
+MSG_ABOUT_TITLE
+Teave: Armatuurlaud
+MSG_ABOUT
+%s\n\nMasin ühe pilguga: protsessor, mälu,\ntemperatuurid, draivid ja võrk.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Protsessor
+MSG_CARD_SYSTEM
+Süsteem
+MSG_CARD_LOAD
+Koormus
+MSG_CARD_MEMORY
+Mälu
+MSG_CARD_TEMPERATURES
+Temperatuurid
+MSG_CARD_NETWORK
+Võrk
+MSG_CARD_DRIVES
+Draivid
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+koormus
+MSG_ONE_CORE
+1 tuum
+MSG_CORES
+%u tuuma
+MSG_SPEED
+Kiirus
+MSG_POWER
+Võimsus
+MSG_TEMPERATURE
+Temperatuur
+MSG_UNKNOWN
+Tundmatu protsessor
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Emaplaat
+MSG_FIRMWARE
+Püsivara
+MSG_INSTALLED
+Mälu
+MSG_RELEASE
+Väljalase
+MSG_KERNEL
+Tuum
+MSG_HOST
+Hostinimi
+MSG_UP
+Tööaeg
+MSG_KIND_DESKTOP
+Lauaarvuti
+MSG_KIND_LAPTOP
+Sülearvuti
+MSG_KIND_MINI
+Miniarvuti
+MSG_KIND_ALL_IN_ONE
+Kõik-ühes-arvuti
+MSG_KIND_TABLET
+Tahvelarvuti
+MSG_KIND_SERVER
+Server
+MSG_KIND_EMBEDDED
+Manussüsteemi plaat
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u päeva, %u h %u min
+MSG_UP_DAY
+1 päev, %u h %u min
+MSG_UP_HOURS
+%u h %u min
+MSG_UP_MINUTES
+%u min %u s
+MSG_UP_SECONDS
+%u s
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+kokku
+MSG_MEMORY_SYSTEM
+Süsteem
+MSG_MEMORY_TASKS
+Tegumid
+MSG_MEMORY_ENDED
+Lõppenud tegumid
+MSG_MEMORY_FREE
+Vaba
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Siin ei mõõdeta temperatuure
+MSG_SENSOR
+Andur
+MSG_FAN
+Ventilaator
+MSG_FAN_RPM
+%u p/min
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Võrku pole
+MSG_LINK_DOWN
+Pole ühendatud
+MSG_NO_ADDRESS
+Aadressi veel pole
+MSG_RECEIVED
+Vastuvõtt
+MSG_SENT
+Saatmine
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Draivide pärimine...
+MSG_NO_DRIVES
+Draive pole
+MSG_DRIVE_FREE
+%s vaba / %s
+MSG_DRIVE_FREE_SHORT
+%s vaba
+MSG_DRIVES_MORE
+ja veel %u
+MSG_DRIVES_BACK
+tagasi algusse
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: ei saa avada teeki %s\n
+MSG_NOMEMORY
+%s: mälu ei jätku\n
+MSG_NOWINDOW
+%s: ei saa oma akent avada\n

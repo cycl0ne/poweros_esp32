@@ -1,0 +1,52 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- SYS:System/Dashboard's picture, drawn in the style of the Tango icons
+     the disk's other pictures come from: a dark panel, lit from above,
+     with a ring of load in blue, three bars in teal, blue and orange and
+     a curve along its foot, over a soft shadow. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <defs>
+    <radialGradient id="shadow" cx="24" cy="43" r="20" gradientTransform="matrix(1 0 0 0.1842 0 35.08)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#000000" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="panel" x1="0" y1="6" x2="0" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3b4a63"/>
+      <stop offset="1" stop-color="#1b2433"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="7" x2="0" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="9" y1="12" x2="22" y2="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a6d0ff"/>
+      <stop offset="1" stop-color="#3d8beb"/>
+    </linearGradient>
+    <linearGradient id="teal" x1="0" y1="18" x2="0" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#96eae2"/>
+      <stop offset="1" stop-color="#1fb0a6"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="13" x2="0" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a6d0ff"/>
+      <stop offset="1" stop-color="#3d8beb"/>
+    </linearGradient>
+    <linearGradient id="orange" x1="0" y1="21" x2="0" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffca92"/>
+      <stop offset="1" stop-color="#f28c28"/>
+    </linearGradient>
+    <linearGradient id="under" x1="0" y1="28" x2="0" y2="37" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1fb0a6" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#1fb0a6" stop-opacity="0.05"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="24" cy="43" rx="20" ry="3.5" fill="url(#shadow)"/>
+  <rect x="3.5" y="6.5" width="41" height="33" rx="4" ry="4" fill="url(#panel)" stroke="#1a2130" stroke-width="1"/>
+  <rect x="4.5" y="7.5" width="39" height="31" rx="3" ry="3" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1"/>
+  <path d="M 5 10 Q 5 8 7 8 L 41 8 Q 43 8 43 10 L 43 17 C 33 20 15 20 5 17 Z" fill="url(#gloss)"/>
+  <circle cx="15.5" cy="19" r="6.25" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="3.5"/>
+  <path d="M 15.5 12.75 A 6.25 6.25 0 1 1 9.56 20.93" fill="none" stroke="url(#ring)" stroke-width="3.5" stroke-linecap="round"/>
+  <rect x="25.5" y="18" width="3.5" height="9" rx="1" fill="url(#teal)"/>
+  <rect x="30.75" y="13" width="3.5" height="14" rx="1" fill="url(#blue)"/>
+  <rect x="36" y="21" width="3.5" height="6" rx="1" fill="url(#orange)"/>
+  <path d="M 7.5 34 L 12 31.5 L 16.5 33 L 21 29.5 L 26 31.5 L 30.5 28.5 L 35 30.5 L 40.5 29 L 40.5 37 L 7.5 37 Z" fill="url(#under)"/>
+  <path d="M 7.5 34 L 12 31.5 L 16.5 33 L 21 29.5 L 26 31.5 L 30.5 28.5 L 35 30.5 L 40.5 29" fill="none" stroke="#96eae2" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

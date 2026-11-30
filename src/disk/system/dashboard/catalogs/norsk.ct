@@ -1,0 +1,163 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language norsk
+## codeset 106
+; Dashboard's strings in Norwegian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Instrumentbord
+;
+; The menus.
+MSG_MENU_PROJECT
+Prosjekt
+MSG_MENU_ABOUT
+Om...
+MSG_MENU_QUIT
+Avslutt
+;
+; The requester.
+MSG_ABOUT_TITLE
+Om Instrumentbord
+MSG_ABOUT
+%s\n\nOversikt over maskinen: prosessor, minne,\ntemperaturer, stasjoner og nettverk.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Prosessor
+MSG_CARD_SYSTEM
+System
+MSG_CARD_LOAD
+Belastning
+MSG_CARD_MEMORY
+Minne
+MSG_CARD_TEMPERATURES
+Temperaturer
+MSG_CARD_NETWORK
+Nettverk
+MSG_CARD_DRIVES
+Stasjoner
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+belastning
+MSG_ONE_CORE
+1 kjerne
+MSG_CORES
+%u kjerner
+MSG_SPEED
+Hastighet
+MSG_POWER
+Effekt
+MSG_TEMPERATURE
+Temperatur
+MSG_UNKNOWN
+Ukjent prosessor
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Hovedkort
+MSG_FIRMWARE
+Fastvare
+MSG_INSTALLED
+Minne
+MSG_RELEASE
+Utgave
+MSG_KERNEL
+Kjerne
+MSG_HOST
+Vertsnavn
+MSG_UP
+Oppetid
+MSG_KIND_DESKTOP
+Stasjonær PC
+MSG_KIND_LAPTOP
+Bærbar PC
+MSG_KIND_MINI
+Mini-PC
+MSG_KIND_ALL_IN_ONE
+Alt-i-ett-PC
+MSG_KIND_TABLET
+Nettbrett
+MSG_KIND_SERVER
+Server
+MSG_KIND_EMBEDDED
+Innebygd kort
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u dager, %u t %u min
+MSG_UP_DAY
+1 dag, %u t %u min
+MSG_UP_HOURS
+%u t %u min
+MSG_UP_MINUTES
+%u min %u s
+MSG_UP_SECONDS
+%u s
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+totalt
+MSG_MEMORY_SYSTEM
+System
+MSG_MEMORY_TASKS
+Oppgaver
+MSG_MEMORY_ENDED
+Avsluttede
+MSG_MEMORY_FREE
+Ledig
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Her måles ingen temperaturer
+MSG_SENSOR
+Sensor
+MSG_FAN
+Vifte
+MSG_FAN_RPM
+%u o/min
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Ingen nettverk
+MSG_LINK_DOWN
+Ikke tilkoblet
+MSG_NO_ADDRESS
+Ingen adresse ennå
+MSG_RECEIVED
+Mottatt
+MSG_SENT
+Sendt
+;
+; The drives.
+MSG_DRIVES_ASKED
+Spør stasjonene...
+MSG_NO_DRIVES
+Ingen stasjoner
+MSG_DRIVE_FREE
+%s ledig av %s
+MSG_DRIVE_FREE_SHORT
+%s ledig
+MSG_DRIVES_MORE
+og %u til
+MSG_DRIVES_BACK
+tilbake til starten
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u %%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: kan ikke åpne %s\n
+MSG_NOMEMORY
+%s: ikke nok minne\n
+MSG_NOWINDOW
+%s: kan ikke åpne vinduet sitt\n

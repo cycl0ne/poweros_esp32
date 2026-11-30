@@ -3,6 +3,8 @@
 # codes, which is the dictionary's. A word left out is the English one;
 # a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=한국어
 # The days, then their short names.
 DAY_1=일요일 DAY_2=월요일 DAY_3=화요일 DAY_4=수요일
 DAY_5=목요일 DAY_6=금요일 DAY_7=토요일

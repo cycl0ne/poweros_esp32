@@ -3,9 +3,10 @@
 # locale whose settings name this country. A value with a blank is in
 # quotes; a key left out is the United States' own.
 #
-# The country's ISO code, its telephone code, its measures, the first day
-# of its week, and the language spoken there unless the settings say
-# otherwise.
+# The country's own name, as a list of countries shows it, its ISO code,
+# its telephone code, its measures, the first day of its week, and the
+# language spoken there unless the settings say otherwise.
+NAME=Россия
 CODE=RU
 TELEPHONE=7
 MEASURE=METRIC

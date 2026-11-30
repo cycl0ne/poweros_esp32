@@ -2,6 +2,8 @@
 # writes and reads dates in, and the order letters sort in. A word left
 # out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Gaeilge
 # The days, then their short names.
 DAY_1="Dé Domhnaigh" DAY_2="Dé Luain" DAY_3="Dé Máirt"
 DAY_4="Dé Céadaoin" DAY_5=Déardaoin DAY_6="Dé hAoine"

@@ -18,8 +18,11 @@ a program's catalogs, and what dos does with the default.
 
 Prefs' Region page sets it: the country from those in
 `LOCALE:Countries`, the languages from those in `LOCALE:Languages` and
-English, each one picked going on the preferred list after the ones on
-it, the time zone, and the keymap the keyboard types by; a date, a
+English, each listed by the name its file gives it (`NAME`) and a
+language no program has a catalog in marked as giving only its dates,
+each one picked going on the preferred list after the ones on
+it, where Up and Down move one and Remove takes it off, the time zone,
+and the keymap the keyboard types by; a date, a
 time, a number and an amount of money show how the settings look
 before they are saved. Save and Use write the
 file and hand it over as described below. By hand:
@@ -106,6 +109,7 @@ Windows, and is read as that.
 
 | Key | What | Example |
 |---|---|---|
+| `NAME` | the country's own name, which lists of countries show; the library passes it over | `Deutschland` |
 | `CODE` | the country's ISO 3166 code | `DE` |
 | `TELEPHONE` | its telephone code | `49` |
 | `MEASURE` | `METRIC`, `AMERICAN`, `IMPERIAL` or `BRITISH` | `METRIC` |
@@ -141,6 +145,13 @@ Its words by their names in `sdk.locale` - `DAY_1` (Sunday) to `DAY_7`,
 ```
 DAY_1=Sonntag DAY_2=Montag ...
 YESTERDAYSTR=Gestern TODAYSTR=Heute TOMORROWSTR=Morgen FUTURESTR=Zukunft
+```
+
+its own name, which lists of languages show and the library passes
+over:
+
+```
+NAME=Deutsch
 ```
 
 and the letters the language sorts after one of the alphabet's rather
@@ -347,7 +358,8 @@ keeps them open.
 Notepad, Sheet, Paint, the Player, Movie and Weather have their texts in
 catalogs, German on the disk
 (`LOCALE:Catalogs/deutsch/programs/<Program>.catalog`), and so have the
-Clock (`LOCALE:Catalogs/deutsch/System/Clock.catalog`), the Emoji
+Clock (`LOCALE:Catalogs/deutsch/System/Clock.catalog`), the Dashboard
+(`LOCALE:Catalogs/deutsch/System/Dashboard.catalog`), the Emoji
 commodity, the desktop (`LOCALE:Catalogs/deutsch/sys/anvil.catalog`),
 http.library and, on the 64-bit machines' disks, Bluetooth's window
 (`LOCALE:Catalogs/deutsch/System/Bluetooth.catalog`), the ACPI window

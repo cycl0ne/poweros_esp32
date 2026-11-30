@@ -160,6 +160,7 @@ pub const translated_strings = [_]Translated{
     .{ .descriptor = "system/clock/clock.cd", .translations = "system/clock/catalogs", .name = "System/Clock.catalog" },
     .{ .descriptor = "system/bluetooth/bluetooth.cd", .translations = "system/bluetooth/catalogs", .name = "System/Bluetooth.catalog" },
     .{ .descriptor = "system/acpi/acpi.cd", .translations = "system/acpi/catalogs", .name = "System/ACPI.catalog", .wide = true },
+    .{ .descriptor = "system/dashboard/dashboard.cd", .translations = "system/dashboard/catalogs", .name = "System/Dashboard.catalog" },
     .{ .descriptor = "commodities/emoji/emoji.cd", .translations = "commodities/emoji/catalogs", .name = "Commodities/Emoji.catalog", .except = &not_emoji },
     .{ .descriptor = "libs/anvil/anvil.cd", .translations = "libs/anvil/catalogs", .name = "sys/anvil.catalog" },
     .{ .descriptor = "libs/http/http.cd", .translations = "libs/http/catalogs", .name = "sys/http.catalog" },
@@ -322,6 +323,7 @@ const window_programs = [_]Program{
     .{ .disk = "Installer", .source = "installer/installer.zig", .name = "installer", .set = .storage, .imports = &.{"install"}, .strings = "installer/installer.cd" },
     .{ .disk = "System/SystemScan", .source = "system/systemscan/systemscan.zig", .name = "systemscan", .set = .gui },
     .{ .disk = "System/ACPI", .source = "system/acpi/acpi.zig", .name = "sysacpi", .set = .gui, .strings = "system/acpi/acpi.cd" },
+    .{ .disk = "System/Dashboard", .source = "system/dashboard/dashboard.zig", .name = "dashboard", .set = .gui, .strings = "system/dashboard/dashboard.cd" },
     .{ .disk = "Commodities/Exchange", .source = "commodities/exchange/exchange.zig", .name = "exchange", .set = .commodities },
     .{ .disk = "Commodities/NoCapsLock", .source = "commodities/nocapslock/nocapslock.zig", .name = "nocapslock", .set = .commodities, .imports = &.{"commodity"} },
     .{ .disk = "Commodities/NumericPad", .source = "commodities/numericpad/numericpad.zig", .name = "numericpad", .set = .commodities, .imports = &.{"commodity"} },
@@ -1107,6 +1109,7 @@ pub const files = [_]File{
     .{ .disk = "System/Docs/Update.md", .source = "system/update/README.md" },
     .{ .disk = "System/Docs/SystemScan.md", .source = "system/systemscan/README.md" },
     .{ .disk = "System/Docs/ACPI.md", .source = "system/acpi/README.md" },
+    .{ .disk = "System/Docs/Dashboard.md", .source = "system/dashboard/README.md" },
     // SYS:Commodities/Docs - the same for the commodities.
     .{ .disk = "Commodities/Docs/Exchange.md", .source = "commodities/exchange/README.md" },
     .{ .disk = "Commodities/Docs/NoCapsLock.md", .source = "commodities/nocapslock/README.md" },

@@ -1,0 +1,163 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language deutsch
+## codeset 106
+; Dashboard's strings in German.
+;
+; The window.
+MSG_WINDOW_TITLE
+Dashboard
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_ABOUT
+Über...
+MSG_MENU_QUIT
+Beenden
+;
+; The requester.
+MSG_ABOUT_TITLE
+Über Dashboard
+MSG_ABOUT
+%s\n\nDer Rechner auf einen Blick: sein Prozessor, Speicher,\nTemperaturen, Laufwerke und Netzwerk.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Prozessor
+MSG_CARD_SYSTEM
+System
+MSG_CARD_LOAD
+Auslastung
+MSG_CARD_MEMORY
+Speicher
+MSG_CARD_TEMPERATURES
+Temperaturen
+MSG_CARD_NETWORK
+Netzwerk
+MSG_CARD_DRIVES
+Laufwerke
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+Auslastung
+MSG_ONE_CORE
+1 Kern
+MSG_CORES
+%u Kerne
+MSG_SPEED
+Takt
+MSG_POWER
+Leistung
+MSG_TEMPERATURE
+Temperatur
+MSG_UNKNOWN
+Unbekannter Prozessor
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Platine
+MSG_FIRMWARE
+Firmware
+MSG_INSTALLED
+Speicher
+MSG_RELEASE
+Version
+MSG_KERNEL
+Kernel
+MSG_HOST
+Rechnername
+MSG_UP
+Laufzeit
+MSG_KIND_DESKTOP
+Desktop-PC
+MSG_KIND_LAPTOP
+Notebook
+MSG_KIND_MINI
+Mini-PC
+MSG_KIND_ALL_IN_ONE
+All-in-One-PC
+MSG_KIND_TABLET
+Tablet
+MSG_KIND_SERVER
+Server
+MSG_KIND_EMBEDDED
+Embedded-Board
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u Tage, %u h %u min
+MSG_UP_DAY
+1 Tag, %u h %u min
+MSG_UP_HOURS
+%u h %u min
+MSG_UP_MINUTES
+%u min %u s
+MSG_UP_SECONDS
+%u s
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+insgesamt
+MSG_MEMORY_SYSTEM
+System
+MSG_MEMORY_TASKS
+Tasks
+MSG_MEMORY_ENDED
+Beendete Tasks
+MSG_MEMORY_FREE
+Frei
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Hier werden keine Temperaturen gemessen
+MSG_SENSOR
+Sensor
+MSG_FAN
+Lüfter
+MSG_FAN_RPM
+%u U/min
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Kein Netzwerk
+MSG_LINK_DOWN
+Nicht verbunden
+MSG_NO_ADDRESS
+Noch keine Adresse
+MSG_RECEIVED
+Empfangen
+MSG_SENT
+Gesendet
+;
+; The drives.
+MSG_DRIVES_ASKED
+Laufwerke werden abgefragt...
+MSG_NO_DRIVES
+Keine Laufwerke
+MSG_DRIVE_FREE
+%s frei von %s
+MSG_DRIVE_FREE_SHORT
+%s frei
+MSG_DRIVES_MORE
+und %u weitere
+MSG_DRIVES_BACK
+zurück zum Anfang
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u %%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: %s lässt sich nicht öffnen\n
+MSG_NOMEMORY
+%s: nicht genug Speicher\n
+MSG_NOWINDOW
+%s: kein Fenster\n

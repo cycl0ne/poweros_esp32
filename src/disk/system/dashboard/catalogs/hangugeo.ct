@@ -1,0 +1,166 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language hangugeo
+## codeset 106
+; Dashboard's strings in Korean. A draft: it waits for a reader of Korean
+; to go through it.
+;
+; The window.
+MSG_WINDOW_TITLE
+대시보드
+;
+; The menus.
+MSG_MENU_PROJECT
+프로젝트
+MSG_MENU_ABOUT
+프로그램 정보...
+MSG_MENU_QUIT
+종료
+;
+; The requester.
+MSG_ABOUT_TITLE
+대시보드 정보
+MSG_ABOUT
+%s\n\n컴퓨터의 프로세서, 메모리, 온도, 드라이브,\n네트워크를 한눈에 보여 줍니다.
+MSG_OK
+확인
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+프로세서
+MSG_CARD_SYSTEM
+시스템
+MSG_CARD_LOAD
+부하
+MSG_CARD_MEMORY
+메모리
+MSG_CARD_TEMPERATURES
+온도
+MSG_CARD_NETWORK
+네트워크
+MSG_CARD_DRIVES
+드라이브
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+부하
+MSG_ONE_CORE
+코어 1개
+MSG_CORES
+코어 %u개
+MSG_SPEED
+속도
+MSG_POWER
+전력
+MSG_TEMPERATURE
+온도
+MSG_UNKNOWN
+알 수 없는 프로세서
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+보드
+MSG_FIRMWARE
+펌웨어
+MSG_INSTALLED
+메모리
+MSG_RELEASE
+릴리스
+MSG_KERNEL
+커널
+MSG_HOST
+호스트 이름
+MSG_UP
+가동 시간
+MSG_KIND_DESKTOP
+데스크톱
+MSG_KIND_LAPTOP
+노트북
+MSG_KIND_MINI
+미니 PC
+MSG_KIND_ALL_IN_ONE
+일체형 PC
+MSG_KIND_TABLET
+태블릿
+MSG_KIND_SERVER
+서버
+MSG_KIND_EMBEDDED
+임베디드 보드
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u일 %u시간 %u분
+MSG_UP_DAY
+1일 %u시간 %u분
+MSG_UP_HOURS
+%u시간 %u분
+MSG_UP_MINUTES
+%u분 %u초
+MSG_UP_SECONDS
+%u초
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+전체
+MSG_MEMORY_SYSTEM
+시스템
+MSG_MEMORY_TASKS
+작업
+MSG_MEMORY_ENDED
+종료된 작업
+MSG_MEMORY_FREE
+여유
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+여기서는 온도를 측정하지 않습니다
+MSG_SENSOR
+센서
+MSG_FAN
+팬
+MSG_FAN_RPM
+%u RPM
+MSG_DEGREES_C
+%ld°C
+MSG_DEGREES_F
+%ld°F
+;
+; The network.
+MSG_NO_NETWORK
+네트워크 없음
+MSG_LINK_DOWN
+연결 안 됨
+MSG_NO_ADDRESS
+아직 주소 없음
+MSG_RECEIVED
+수신
+MSG_SENT
+송신
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+드라이브 조회 중...
+MSG_NO_DRIVES
+드라이브 없음
+MSG_DRIVE_FREE
+여유 %s / %s
+MSG_DRIVE_FREE_SHORT
+여유 %s
+MSG_DRIVES_MORE
+외 %u개
+MSG_DRIVES_BACK
+처음으로
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: %s을(를) 열 수 없음\n
+MSG_NOMEMORY
+%s: 메모리 부족\n
+MSG_NOWINDOW
+%s: 창을 열 수 없음\n

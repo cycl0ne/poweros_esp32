@@ -3,6 +3,8 @@
 # own order, which the library has for every language. A word left out
 # is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=हिन्दी
 # The days, then their short names.
 DAY_1=रविवार DAY_2=सोमवार DAY_3=मंगलवार DAY_4=बुधवार
 DAY_5=गुरुवार DAY_6=शुक्रवार DAY_7=शनिवार

@@ -4,6 +4,8 @@
 # letter: Ґ, Є, І and Ї, whose codes lie past Я, come after it. A word
 # left out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Українська
 # The days, then their short names.
 DAY_1=неділя DAY_2=понеділок DAY_3=вівторок DAY_4=середа
 DAY_5=четвер DAY_6=п'ятниця DAY_7=субота

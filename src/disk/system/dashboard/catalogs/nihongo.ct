@@ -1,0 +1,166 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language nihongo
+## codeset 106
+; Dashboard's strings in Japanese. A draft: it waits for a reader of
+; Japanese to go through it.
+;
+; The window.
+MSG_WINDOW_TITLE
+ダッシュボード
+;
+; The menus.
+MSG_MENU_PROJECT
+プロジェクト
+MSG_MENU_ABOUT
+ダッシュボードについて...
+MSG_MENU_QUIT
+終了
+;
+; The requester.
+MSG_ABOUT_TITLE
+ダッシュボードについて
+MSG_ABOUT
+%s\n\nマシンのプロセッサ、メモリ、温度、ドライブ、\nネットワークをひと目で確認できます。
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+プロセッサ
+MSG_CARD_SYSTEM
+システム
+MSG_CARD_LOAD
+負荷
+MSG_CARD_MEMORY
+メモリ
+MSG_CARD_TEMPERATURES
+温度
+MSG_CARD_NETWORK
+ネットワーク
+MSG_CARD_DRIVES
+ドライブ
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+負荷
+MSG_ONE_CORE
+1 コア
+MSG_CORES
+%u コア
+MSG_SPEED
+速度
+MSG_POWER
+電力
+MSG_TEMPERATURE
+温度
+MSG_UNKNOWN
+不明なプロセッサ
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+ボード
+MSG_FIRMWARE
+ファームウェア
+MSG_INSTALLED
+メモリ
+MSG_RELEASE
+リリース
+MSG_KERNEL
+カーネル
+MSG_HOST
+ホスト名
+MSG_UP
+稼働時間
+MSG_KIND_DESKTOP
+デスクトップ
+MSG_KIND_LAPTOP
+ノートパソコン
+MSG_KIND_MINI
+ミニ PC
+MSG_KIND_ALL_IN_ONE
+一体型 PC
+MSG_KIND_TABLET
+タブレット
+MSG_KIND_SERVER
+サーバー
+MSG_KIND_EMBEDDED
+組み込みボード
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u 日 %u 時間 %u 分
+MSG_UP_DAY
+1 日 %u 時間 %u 分
+MSG_UP_HOURS
+%u 時間 %u 分
+MSG_UP_MINUTES
+%u 分 %u 秒
+MSG_UP_SECONDS
+%u 秒
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+合計
+MSG_MEMORY_SYSTEM
+システム
+MSG_MEMORY_TASKS
+タスク
+MSG_MEMORY_ENDED
+終了したタスク
+MSG_MEMORY_FREE
+空き
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+ここでは温度を測定していません
+MSG_SENSOR
+センサー
+MSG_FAN
+ファン
+MSG_FAN_RPM
+%u rpm
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+ネットワークがありません
+MSG_LINK_DOWN
+未接続
+MSG_NO_ADDRESS
+アドレスはまだありません
+MSG_RECEIVED
+受信
+MSG_SENT
+送信
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+ドライブに問い合わせています...
+MSG_NO_DRIVES
+ドライブがありません
+MSG_DRIVE_FREE
+空き %s / %s
+MSG_DRIVE_FREE_SHORT
+空き %s
+MSG_DRIVES_MORE
+さらに %u 件
+MSG_DRIVES_BACK
+最初に戻る
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: %s を開けません\n
+MSG_NOMEMORY
+%s: メモリが足りません\n
+MSG_NOWINDOW
+%s: ウィンドウを開けません\n

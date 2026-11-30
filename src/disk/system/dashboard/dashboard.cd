@@ -1,0 +1,166 @@
+; Dashboard's strings, in English: the program is built with these, and a
+; translation in LOCALE:Catalogs/<language>/System/Dashboard.catalog
+; stands in for them. A text with values is written by RawDoFmt, which
+; takes them in order: a translation keeps them so.
+#version 1
+;
+; The window.
+MSG_WINDOW_TITLE (1//)
+Dashboard
+;
+; The menus.
+MSG_MENU_PROJECT (//)
+Project
+MSG_MENU_ABOUT (//)
+About...
+MSG_MENU_QUIT (//)
+Quit
+;
+; The requester.
+MSG_ABOUT_TITLE (//)
+About Dashboard
+MSG_ABOUT (//)
+%s\n\nThe machine at a glance: its processor, memory,\ntemperatures, drives and network.
+MSG_OK (//)
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR (//)
+Processor
+MSG_CARD_SYSTEM (//)
+System
+MSG_CARD_LOAD (//)
+Load
+MSG_CARD_MEMORY (//)
+Memory
+MSG_CARD_TEMPERATURES (//)
+Temperatures
+MSG_CARD_NETWORK (//)
+Network
+MSG_CARD_DRIVES (//)
+Drives
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD (//)
+load
+MSG_ONE_CORE (//)
+1 core
+MSG_CORES (//)
+%u cores
+MSG_SPEED (//)
+Speed
+MSG_POWER (//)
+Power
+MSG_TEMPERATURE (//)
+Temperature
+MSG_UNKNOWN (//)
+Unknown processor
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD (//)
+Board
+MSG_FIRMWARE (//)
+Firmware
+MSG_INSTALLED (//)
+Memory
+MSG_RELEASE (//)
+Release
+MSG_KERNEL (//)
+Kernel
+MSG_HOST (//)
+Host name
+MSG_UP (//)
+Up
+MSG_KIND_DESKTOP (//)
+Desktop
+MSG_KIND_LAPTOP (//)
+Laptop
+MSG_KIND_MINI (//)
+Mini PC
+MSG_KIND_ALL_IN_ONE (//)
+All-in-one
+MSG_KIND_TABLET (//)
+Tablet
+MSG_KIND_SERVER (//)
+Server
+MSG_KIND_EMBEDDED (//)
+Embedded board
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS (//)
+%u days, %u h %u min
+MSG_UP_DAY (//)
+1 day, %u h %u min
+MSG_UP_HOURS (//)
+%u h %u min
+MSG_UP_MINUTES (//)
+%u min %u s
+MSG_UP_SECONDS (//)
+%u s
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL (//)
+in all
+MSG_MEMORY_SYSTEM (//)
+System
+MSG_MEMORY_TASKS (//)
+Tasks
+MSG_MEMORY_ENDED (//)
+Ended tasks
+MSG_MEMORY_FREE (//)
+Free
+;
+; The temperatures and fans.
+MSG_NO_SENSORS (//)
+No temperatures are measured here
+MSG_SENSOR (//)
+Sensor
+MSG_FAN (//)
+Fan
+MSG_FAN_RPM (//)
+%u rpm
+MSG_DEGREES_C (//)
+%ld °C
+MSG_DEGREES_F (//)
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK (//)
+No network
+MSG_LINK_DOWN (//)
+Not connected
+MSG_NO_ADDRESS (//)
+No address yet
+MSG_RECEIVED (//)
+In
+MSG_SENT (//)
+Out
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED (//)
+Asking the drives...
+MSG_NO_DRIVES (//)
+No drives
+MSG_DRIVE_FREE (//)
+%s free of %s
+MSG_DRIVE_FREE_SHORT (//)
+%s free
+MSG_DRIVES_MORE (//)
+and %u more
+MSG_DRIVES_BACK (//)
+back to the start
+;
+; A share, as a whole percent.
+MSG_PERCENT (//)
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY (//)
+%s: can't open %s\n
+MSG_NOMEMORY (//)
+%s: no memory\n
+MSG_NOWINDOW (//)
+%s: no window\n

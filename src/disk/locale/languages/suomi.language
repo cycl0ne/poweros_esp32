@@ -2,6 +2,8 @@
 # writes and reads dates in, and the order letters sort in. A word left
 # out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Suomi
 # The days, then their short names.
 DAY_1=sunnuntai DAY_2=maanantai DAY_3=tiistai DAY_4=keskiviikko
 DAY_5=torstai DAY_6=perjantai DAY_7=lauantai
