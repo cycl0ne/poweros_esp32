@@ -740,61 +740,61 @@ pub const profile: spirv.Profile = .{
     // as they lie (`storage_formats`; since 1.248).
     .capabilities = &.{ .shader, .image_query, .input_attachment, .sampled_cube_array, .image_cube_array, .storage_image_extended_formats },
     .opcodes = &.{
-        .capability,                   .memory_model,                   .entry_point,                    .execution_mode,
-        .decorate,                     .type_void,                      .type_float,                     .type_vector,
-        .type_pointer,                 .type_function,                  .constant,                       .constant_composite,
-        .variable,                     .function,                       .label,                          .load,
+        .capability,                          .memory_model,                        .entry_point,                    .execution_mode,
+        .decorate,                            .type_void,                           .type_float,                     .type_vector,
+        .type_pointer,                        .type_function,                       .constant,                       .constant_composite,
+        .variable,                            .function,                            .label,                          .load,
         // What a real toolchain writes around the instructions: an
         // extended set imported but not used (`ext_inst` is absent, so a
         // call into one is still refused) and the names and source
         // strings glslc always emits. None of them is computation.
-        .ext_inst_import,              .source,                         .source_extension,               .name,
-        .member_name,                  .store,                          .composite_extract,              .composite_construct,
-        .f_add,                        .f_mul,                          .vector_times_scalar,            .returns,
-        .function_end,                 .type_image,                     .type_sampled_image,             .image_sample_implicit_lod,
+        .ext_inst_import,                     .source,                              .source_extension,               .name,
+        .member_name,                         .store,                               .composite_extract,              .composite_construct,
+        .f_add,                               .f_mul,                               .vector_times_scalar,            .returns,
+        .function_end,                        .type_image,                          .type_sampled_image,             .image_sample_implicit_lod,
         // A pixel dropped where a float is less or greater than another,
         // in the one shape a conditional discard has in SPIR-V: the
         // comparison, a selection whose true block is `OpKill` alone, and
         // the merge block the body goes on in (since 1.139). An `OpKill`
         // in any other place is refused by name, `Error.Discards`.
-        .kill,                         .type_bool,                      .f_ord_less_than,                .f_ord_greater_than,
-        .selection_merge,              .branch_conditional,
+        .kill,                                .type_bool,                           .f_ord_less_than,                .f_ord_greater_than,
+        .selection_merge,                     .branch_conditional,
         // The integer type a constant texel offset is declared with,
         // first taken so that such a module was refused for the operand
         // (`Error.Operands`) and since 1.180 read as the offset P2 carries
         // (`profile.image_operands`). Since 1.138 an integer is also what
         // an access chain into the push constants is indexed with, and
         // since 1.165 a value of its own.
-                    .type_int,
+                         .type_int,
         // The push constants: a block of floats and vectors of them, one
         // member read at a time through an access chain whose indexes
         // are constants (since 1.138); then arrays, structs and matrices
         // in a block, and the matrix arithmetic vtn lowers to columns of
         // vector arithmetic (since 1.161).
                               .type_struct,
-        .member_decorate,              .access_chain,                   .type_array,                     .type_matrix,
-        .matrix_times_vector,          .vector_times_matrix,            .matrix_times_matrix,            .matrix_times_scalar,
-        .transpose,                    .outer_product,
+        .member_decorate,                     .access_chain,                        .type_array,                     .type_matrix,
+        .matrix_times_vector,                 .vector_times_matrix,                 .matrix_times_matrix,            .matrix_times_scalar,
+        .transpose,                           .outer_product,
         // A depth compared with a reference, the TMU told it through
         // TMUDREF (v3d_tex.c:155-157; since 1.143).
-                         .image_sample_dref_implicit_lod,
+                              .image_sample_dref_implicit_lod,
         // The float arithmetic, a call of GLSL.std.450 among it, lowered
         // as v3dv's NIR options have Mesa lower it; and a vector's floats
         // named by a shuffle, or a varying's one float by an access chain,
         // which compute nothing (since 1.152).
         .f_sub,
-        .f_negate,                     .f_div,                          .dot,                            .ext_inst,
+        .f_negate,                            .f_div,                               .dot,                            .ext_inst,
         // The shuffle, then the other comparisons glslc writes and a float
         // chosen by one (since 1.153), then a selection's arms, their
         // values chosen at its merge and one float of a vector replaced
         // (since 1.154).
-        .vector_shuffle,               .f_unord_not_equal,              .f_ord_less_than_equal,          .f_ord_greater_than_equal,
-        .select,                       .f_ord_equal,                    .composite_insert,               .phi,
+        .vector_shuffle,                      .f_unord_not_equal,                   .f_ord_less_than_equal,          .f_ord_greater_than_equal,
+        .select,                              .f_ord_equal,                         .composite_insert,               .phi,
         .branch,
         // Then bools of bools and the unordered comparisons, as glslc
         // writes &&, || and ! (since 1.157).
-                              .logical_and,                    .f_unord_greater_than_equal,     .f_unord_greater_than,
-        .logical_or,                   .f_unord_less_than,              .f_unord_less_than_equal,        .logical_not,
+                                     .logical_and,                         .f_unord_greater_than_equal,     .f_unord_greater_than,
+        .logical_or,                          .f_unord_less_than,                   .f_unord_less_than_equal,        .logical_not,
         // A storage buffer's last member, read at constant indexes
         // (since 1.164).
         .type_runtime_array,
@@ -803,24 +803,24 @@ pub const profile: spirv.Profile = .{
         // them (since 1.165). The divisions and remainders v3d has
         // nir_lower_idiv lower to a sequence of float and integer steps
         // (since 1.187).
-                  .i_add,                          .i_sub,                          .i_mul,
-        .u_div,                        .s_div,                          .u_mod,                          .s_rem,
-        .s_mod,                        .s_negate,                       .shift_left_logical,             .shift_right_logical,
-        .shift_right_arithmetic,       .bitwise_and,                    .bitwise_or,                     .bitwise_xor,
-        .not,                          .bitcast,                        .convert_f_to_s,                 .convert_f_to_u,
-        .convert_s_to_f,               .convert_u_to_f,                 .i_equal,                        .i_not_equal,
-        .s_less_than,                  .s_less_than_equal,              .s_greater_than,                 .s_greater_than_equal,
-        .u_less_than,                  .u_less_than_equal,              .u_greater_than,                 .u_greater_than_equal,
-        .logical_equal,                .logical_not_equal,
+                         .i_add,                               .i_sub,                          .i_mul,
+        .u_div,                               .s_div,                               .u_mod,                          .s_rem,
+        .s_mod,                               .s_negate,                            .shift_left_logical,             .shift_right_logical,
+        .shift_right_arithmetic,              .bitwise_and,                         .bitwise_or,                     .bitwise_xor,
+        .not,                                 .bitcast,                             .convert_f_to_s,                 .convert_f_to_u,
+        .convert_s_to_f,                      .convert_u_to_f,                      .i_equal,                        .i_not_equal,
+        .s_less_than,                         .s_less_than_equal,                   .s_greater_than,                 .s_greater_than_equal,
+        .u_less_than,                         .u_less_than_equal,                   .u_greater_than,                 .u_greater_than_equal,
+        .logical_equal,                       .logical_not_equal,
         // A storage buffer's atomics, as vtn makes them ssbo_atomic and
         // ssbo_atomic_swap, a load_ssbo and a store_ssbo, and the barriers
         // their memory semantics and OpMemoryBarrier ask for
         // (vtn_handle_atomics, spirv_to_nir.c:4288-4480; since 1.169).
-                     .memory_barrier,                 .atomic_load,
-        .atomic_store,                 .atomic_exchange,                .atomic_i_increment,             .atomic_compare_exchange,
-        .atomic_compare_exchange_weak, .atomic_i_decrement,             .atomic_i_add,                   .atomic_i_sub,
-        .atomic_s_min,                 .atomic_u_min,                   .atomic_s_max,                   .atomic_u_max,
-        .atomic_and,                   .atomic_or,                      .atomic_xor,
+                          .memory_barrier,                 .atomic_load,
+        .atomic_store,                        .atomic_exchange,                     .atomic_i_increment,             .atomic_compare_exchange,
+        .atomic_compare_exchange_weak,        .atomic_i_decrement,                  .atomic_i_add,                   .atomic_i_sub,
+        .atomic_s_min,                        .atomic_u_min,                        .atomic_s_max,                   .atomic_u_max,
+        .atomic_and,                          .atomic_or,                           .atomic_xor,
         // A loop, unrolled as nir_opt_loop_unroll unrolls it (since
         // 1.172).
                             .loop_merge,
@@ -828,18 +828,24 @@ pub const profile: spirv.Profile = .{
         // and a sampled image's image, its size at a level and its levels,
         // NIR's txs and query_levels (since 1.181); and a texel of the
         // image at a level, NIR's txf (since 1.182).
-        .image,                        .image_fetch,                    .image_query_size_lod,           .image_query_levels,
-        .image_sample_explicit_lod,    .image_sample_dref_explicit_lod,
+        .image,                               .image_fetch,                         .image_query_size_lod,           .image_query_levels,
+        .image_sample_explicit_lod,           .image_sample_dref_explicit_lod,
+        // A projected sample, textureProj, each of its four: the place
+        // and a Dref's reference divided by the coordinate's last float,
+        // as nir_lower_tex's lower_txp has v3d divide them (vir.c:807,
+        // nir_lower_tex.c:53-109; since 1.266).
+             .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod,
+        .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod,
         // An input attachment read where the pixel is, a subpassLoad
         // (since 1.215), or a storage image's texel; and one written
         // (since 1.218); and a storage image's size (since 1.219), and
         // an image of four's, and its samples (since 1.263).
         .image_read,                     .image_write,
-        .image_query_size,             .image_query_samples,
+        .image_query_size,                    .image_query_samples,
         // The bit operations, as nir_lower_alu and nir_opt_algebraic lower
         // them for a device of no BFE, BFM or BFI (since 1.202).
-                   .bit_field_insert,               .bit_field_s_extract,
-        .bit_field_u_extract,          .bit_reverse,                    .bit_count,
+                        .bit_field_insert,               .bit_field_s_extract,
+        .bit_field_u_extract,                 .bit_reverse,                         .bit_count,
         // A compute program's workgroup waiting for all its invocations
         // (since 1.203).
                              .control_barrier,
@@ -4232,6 +4238,8 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         // (nir_to_vir.c:2265, :2269-2279), which finds
                         // the arm without it (since 1.185).
                         .image_sample_implicit_lod, .image_sample_dref_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_explicit_lod, .image_fetch, .image_query_size_lod, .image_query_levels, .image_query_samples => texture = true,
+                        // So is a projected sample (since 1.266).
+                        .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => texture = true,
                         // A subpassLoad is a txf; a storage image's texel
                         // read or written an image_load or an
                         // image_store, intrinsics
@@ -9435,6 +9443,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             work.step_of[id] = try glslCall(work, operands[3], kind, operands[4..]);
         },
         .image_sample_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_implicit_lod, .image_sample_dref_explicit_lod, .image_fetch => try readSample(work, instruction.op, operands),
+        .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => try readSample(work, instruction.op, operands),
         // An input attachment's subpassLoad, or a storage image's texel
         // (since 1.218).
         .image_read => if (storageOf(work, operands, 2) != null) try readStorage(work, operands) else try readSubpass(work, operands),
@@ -12215,10 +12224,28 @@ fn isIntegerType(work: *const Work, type_id: u16) bool {
 /// ConstOffset is refused: v3d's lowering leaves it to P2, which would
 /// move the fetch by samples, not by pixels, and GLSL has no
 /// texelFetchOffset of a multisampled sampler that would give one.
+///
+/// An OpImageSampleProj* is the sample it projects, with the
+/// coordinate's float past those its image names its projector q
+/// (spirv_to_nir.c:3328-3340), of a 2D or a 3D image and of no array
+/// (:3039-3067). v3d lowers every projector (`lower_txp = ~0`, vir.c:807)
+/// as project_src does (nir_lower_tex.c:53-109): the frcp of q, and the
+/// place and a Dref's reference each times it, put before the sample
+/// (`projected`; since 1.266).
 fn readSample(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
-    const compared = op == .image_sample_dref_implicit_lod or op == .image_sample_dref_explicit_lod;
+    const compared = switch (op) {
+        .image_sample_dref_implicit_lod, .image_sample_dref_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => true,
+        else => false,
+    };
+    const projective = switch (op) {
+        .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => true,
+        else => false,
+    };
     const fetch = op == .image_fetch;
-    const explicit = op == .image_sample_explicit_lod or op == .image_sample_dref_explicit_lod or fetch;
+    const explicit = switch (op) {
+        .image_sample_explicit_lod, .image_sample_dref_explicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_explicit_lod, .image_fetch => true,
+        else => false,
+    };
     const fixed: usize = if (compared) 5 else 4;
     if (operands.len < fixed) return Error.Body;
     const type_id = try idOf(operands[0]);
@@ -12234,6 +12261,9 @@ fn readSample(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
     if (fetch and dim.cubic()) return Error.Body;
     const multisampled = work.samplers[which].multisampled;
     if (multisampled and !fetch) return Error.Body;
+    // A projected sample is of a 2D or a 3D image alone, of no array
+    // (vtn_assert, spirv_to_nir.c:3041-3046, :3061-3066).
+    if (projective and dim != .flat and dim != .volume) return Error.Body;
     var ms_index: ?u16 = null;
     var made: Step = .{
         .tag = if (compared) .sample_compared else .sample,
@@ -12244,6 +12274,7 @@ fn readSample(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
         .at = which,
         .from = .{ none, 0, 0, 0 },
     };
+    if (projective) try projected(work, &made, dim);
     if (operands.len > fixed) {
         const mask = operands[fixed];
         var next = fixed + 1;
@@ -12397,6 +12428,29 @@ fn readSubpass(work: *Work, operands: []const u32) Error!void {
     work.step_of[id] = at;
     if (work.sampled == none) work.sampled = at;
     work.sample_count += 1;
+}
+
+/// project_src (nir_lower_tex.c:53-109), which v3d runs on every
+/// projected sample (`lower_txp = ~0`, vir.c:807): the frcp of the
+/// projector, the coordinate's float past those `dim` names, which vtn
+/// takes as its own source (spirv_to_nir.c:3328-3340), and the place
+/// vtn trims to those floats (:3294-3296) times it, then a Dref's
+/// reference times it. A projected image is of no array, so no layer is
+/// left as it was (:76-103). A coordinate with no float for q is no
+/// projected sample's (since 1.266).
+fn projected(work: *Work, made: *Step, dim: SamplerDim) Error!void {
+    const count = dim.components();
+    if (work.steps[made.a].kind.parts() <= count) return Error.Type;
+    const q = try floatOf(work, partOf(work, made.a, count));
+    const inverse = try unary(work, .recip, q);
+    var trimmed: Step = .{ .tag = .construct, .kind = std.enums.fromInt(Kind, count) orelse return Error.Type };
+    for (0..count) |k| {
+        const of = partOf(work, made.a, @intCast(k));
+        trimmed.from[k] = of.step;
+        trimmed.part[k] = of.part;
+    }
+    made.a = try binary(work, .mul, try put(work, trimmed), inverse);
+    if (made.tag == .sample_compared) made.b = try binary(work, .mul, made.b, inverse);
 }
 
 /// The colour of render target `rt` out of the tile buffer at `sample`,
@@ -15295,6 +15349,129 @@ test "a cube or an array of depths compared takes the floats its image names of 
     try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .compared = true, .dim = .layers }, layers_code.sampled()[0]);
     try expectTmuWrites(layers_code, &.{ "tmut", "tmui", "tmudref", "tmus" });
     try testing.expect(writtenWith(layers_code, "fmul", tmuSource(layers_code, "tmui", &names, &into).?));
+}
+
+/// The first step of `tag` in the program.
+fn firstStep(work: *const Work, tag: Tag) ?Step {
+    for (work.program()) |each| if (each.tag == tag) return each;
+    return null;
+}
+
+test "a projected sample, textureProj, is the sample at its place divided by the coordinate's last float, the frcp of it and the products put before the sample as project_src puts them" {
+    // vtn takes the float past those the image names as the projector
+    // (spirv_to_nir.c:3328-3340), and v3d lowers every one
+    // (`lower_txp = ~0`, vir.c:807): project_src's frcp of it, and the
+    // place, trimmed to the image's floats (:3294-3296), times it
+    // (nir_lower_tex.c:53-109). glslc_proj's place is the varying times
+    // q, so it comes to the varying again (since 1.266).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_proj);
+    try testing.expectEqual(SamplerDim.flat, code.sampled()[0].dim);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .recip));
+    const sampled = firstStep(&work, .sample) orelse return error.TestUnexpectedResult;
+    const place = work.steps[sampled.a];
+    try testing.expectEqual(Tag.mul, place.tag);
+    try testing.expectEqual(Kind.f32x2, place.kind);
+    try testing.expectEqual(Tag.recip, work.steps[place.b].tag);
+    const colors = [_][4]f32{ .{ 0.25, 0.75, 0, 0 }, .{ 0, 0, 0, 0 }, .{ 1, 1, 0, 0 }, .{ 0.6, 0.1, 0, 0 } };
+    for (colors) |color| {
+        const at = evaluatedOf(&work, sampled.a, color, 0);
+        for (0..2) |k| try testing.expectApproxEqAbs(color[k], at[k], 1e-6);
+    }
+    // A plain 2D sample's writes, and the one reciprocal.
+    try expectTmuWrites(code, &.{ "tmut", "tmus" });
+    try testing.expectEqual(@as(usize, 1), countOf(code, "recip "));
+    var names: [8][2][16]u8 = undefined;
+    var into: [8]TmuWrite = undefined;
+    for ([_][]const u8{ "tmut", "tmus" }) |name| try testing.expect(writtenWith(code, "fmul", tmuSource(code, name, &names, &into).?));
+    // At a vec4, glslang puts q in the third float, and the place's
+    // third, 7, is no float the sample reads.
+    var four: Work = .{};
+    _ = try throughMesa(&four, &reference.glslc_proj_four);
+    const four_sampled = firstStep(&four, .sample) orelse return error.TestUnexpectedResult;
+    for (colors) |color| {
+        const at = evaluatedOf(&four, four_sampled.a, color, 0);
+        for (0..2) |k| try testing.expectApproxEqAbs(color[k], at[k], 1e-6);
+    }
+    // At a level the program gives, and at one with an offset: the two
+    // projectors are the one q, whose frcp and products nir_opt_cse
+    // makes one (vir.c:2099).
+    var levels: Work = .{};
+    const levels_code = try throughMesa(&levels, &reference.glslc_proj_lod);
+    try testing.expectEqual(@as(usize, 1), countOf(levels_code, "recip "));
+    var lods: usize = 0;
+    var moved: usize = 0;
+    for (levels.program()) |each| if (each.tag == .sample) {
+        try testing.expectEqual(Lookup.lod, each.lookup);
+        lods += 1;
+        if (std.mem.eql(i8, &each.offsets, &.{ 1, -2, 0 })) moved += 1;
+        for (colors) |color| {
+            const at = evaluatedOf(&levels, each.a, color, 0);
+            for (0..2) |k| try testing.expectApproxEqAbs(color[k], at[k], 1e-6);
+        }
+    };
+    try testing.expectEqual(@as(usize, 2), lods);
+    try testing.expectEqual(@as(usize, 1), moved);
+    // A 3D texture's q is the fourth float, and R the third of the place.
+    var volume: Work = .{};
+    const volume_code = try throughMesa(&volume, &reference.glslc_proj_volume);
+    try testing.expectEqual(SamplerDim.volume, volume_code.sampled()[0].dim);
+    try expectTmuWrites(volume_code, &.{ "tmut", "tmur", "tmus" });
+    const volume_sampled = firstStep(&volume, .sample) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(Kind.f32x3, volume.steps[volume_sampled.a].kind);
+    for ([_][4]f32{ .{ 0.25, 0.75, 0.5, 0 }, .{ 1, 0, 1, 0 } }) |color| {
+        const at = evaluatedOf(&volume, volume_sampled.a, color, 0);
+        for (0..3) |k| try testing.expectApproxEqAbs(color[k], at[k], 1e-6);
+    }
+    // The plan, which computes no reciprocal, refuses it.
+    var plan: Work = .{};
+    try testing.expectError(Error.Body, compile(&plan, &reference.glslc_proj));
+    // In a selection's arm it is a tex instruction, which
+    // block_check_for_allowed_instrs lets through no arm
+    // (nir_opt_peephole_select.c:59-326), so the arm is kept.
+    var arm: Work = .{};
+    _ = try throughMesa(&arm, &reference.glslc_proj_arm);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&arm, .begin_if));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&arm, .select));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&arm, .recip));
+}
+
+test "a projected comparison divides its reference by q as it divides the place, and a projected sample is of a 2D or a 3D image alone" {
+    // project_src projects the comparator as it does the coordinate
+    // (nir_lower_tex.c:64-74). glslc_proj_shadow's reference is the
+    // second varying times q; on the host each varying is the one colour,
+    // so both come to its floats again (since 1.266).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_proj_shadow);
+    try testing.expect(code.sampled()[0].compared);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "recip "));
+    const compared = firstStep(&work, .sample_compared) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(Tag.mul, work.steps[compared.b].tag);
+    try testing.expectEqual(Tag.recip, work.steps[work.steps[compared.b].b].tag);
+    for ([_][4]f32{ .{ 0.25, 0.75, 0, 0 }, .{ 0.9, 0.3, 0, 0 } }) |color| {
+        const at = evaluatedOf(&work, compared.a, color, 0);
+        for (0..2) |k| try testing.expectApproxEqAbs(color[k], at[k], 1e-6);
+        try testing.expectApproxEqAbs(color[0], evaluatedOf(&work, compared.b, color, 0)[0], 1e-6);
+    }
+    try expectTmuWrites(code, &.{ "tmut", "tmudref", "tmus" });
+    var names: [8][2][16]u8 = undefined;
+    var into: [8]TmuWrite = undefined;
+    try testing.expect(writtenWith(code, "fmul", tmuSource(code, "tmudref", &names, &into).?));
+    // At a level the program gives.
+    var levels: Work = .{};
+    _ = try throughMesa(&levels, &reference.glslc_proj_shadow_lod);
+    const level_compared = firstStep(&levels, .sample_compared) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(Lookup.lod, level_compared.lookup);
+    try testing.expectApproxEqAbs(@as(f32, 0.4), evaluatedOf(&levels, level_compared.b, .{ 0.4, 0.2, 0, 0 }, 0)[0], 1e-6);
+    // A cube, or a layer of an array, is no projected sample's
+    // (spirv_to_nir.c:3041-3046).
+    var cube: Work = .{};
+    try expectRefusal(Error.Body, throughMesa(&cube, &comptime withOpcode(&reference.glslc_cube, .image_sample_implicit_lod, .image_sample_proj_implicit_lod)));
+    var layers: Work = .{};
+    try expectRefusal(Error.Body, throughMesa(&layers, &comptime withOpcode(&reference.glslc_layers, .image_sample_implicit_lod, .image_sample_proj_implicit_lod)));
+    // A 3D texture's place of three floats has none left for q.
+    var short: Work = .{};
+    try expectRefusal(Error.Type, throughMesa(&short, &comptime withOpcode(&reference.glslc_volume, .image_sample_implicit_lod, .image_sample_proj_implicit_lod)));
 }
 
 test "a cube of an array, of SampledCubeArray, is sampled at its direction normalized as a cube's and its cube as it is: the third float to TMUR, the fourth to TMUI, the lookup at TMUSCM (since 1.235)" {

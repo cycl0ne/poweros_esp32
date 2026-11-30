@@ -3962,6 +3962,27 @@ On the CM5 FacetBoth 1.66's new case, "shipped bit operations", is 42 of 230400 
 
 With the cores' function made wrong on purpose it is 46,565 apart. The other 294 cases are each as they were at 1.201, and FacetProbe is 890 of 890.
 
+**Done in 1.266: textureProj**, SPIR-V's four OpImageSampleProj*, of Vulkan 1.0's Shader capability, which the V3D's profile refused (*facet-wide*: whatever the device).
+- **The front end.** vtn takes the coordinate's float past those the image names as the projector (spirv_to_nir.c:3328-3340). The sample is a 2D or a 3D image's, of no array (:3039-3067); a cube or a layer is refused. The image operands are the sample's it projects, and a Dref's reference is its fifth operand.
+- **The lowering.** v3d lowers every projector (`lower_txp = ~0`, vir.c:807) as project_src does (nir_lower_tex.c:53-109). `projected` puts the frcp of q before the sample, then the place, trimmed to the image's floats (spirv_to_nir.c:3294-3296), times it, then a Dref's reference times it.
+- **The references:**
+  - glslc_proj, of a vec3;
+  - glslc_proj_four, of a vec4 whose fourth float glslang moves into the third;
+  - glslc_proj_lod, at a level and at a level with an offset, the two frcps one by nir_opt_cse;
+  - glslc_proj_shadow and glslc_proj_shadow_lod, of a sampler2DShadow;
+  - glslc_proj_volume, of a sampler3D.
+- **The host tests.** Each place is the varying times q, and on the host it comes back to the varying within 10^-6, the reference too. A cube, a layer and a 3D place of three floats are refused.
+- **FacetBoth 1.112:**
+  - "shipped projected", at levels mixed and at the nearest, which the cores sample at the varyings as `texture_sampled` does;
+  - "shadow map, generated, projected", flat and of a slope, which they compare as `texture_shadow` does.
+- **The V3D's tests** are 505, two new. Of 11 mutations, all 11 fail the tests.
+- **On the CM5** (f296), FacetProbe is 1131 of 1131. FacetBoth 1.112's new cases:
+  - "shipped projected, the nearest" is 0 of 230400 apart.
+  - "shadow map, generated, projected" is 3 apart and "..., a slope" 4, where the unprojected "shadow map, generated, less than a half" is 3 and its slope 5.
+  - "shipped projected, levels mixed" is 762 apart, 3 at worst, in rows along the picture where the level crosses from one to the next. The V3D finds the level from the place divided again, through the SFU's RECIP, and the cores from the varyings as they are, so the two levels' weights differ by a little where the level's fraction is near a step.
+
+  Without the division, the sample would be at the varyings times q, and nearly every pixel would differ. The other 362 cases are each as they were at 1.265, plain and ROBUST.
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6205,7 +6226,14 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 **Images CreateImage refuses that Vulkan lets a program make.** These are facet-wide: both devices refuse them.
 - A colour attachment that is sampled and written through as a storage image at once (1.210, item 48). Each device samples an image it draws into where it lies, but neither writes one through as well.
 
-**SPIR-V the profile refused that a Vulkan 1.0 shader may hold:** none since 1.263 (item 61). OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) are now taken. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
+**SPIR-V the profile refused that a Vulkan 1.0 shader may hold.** Corrected at 1.266: this said none since 1.263, which was true of the image-of-four queries alone. Measured at 1.266 against SPIR-V's Shader capability and the capabilities Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl), the V3D's profile still refuses:
+- OpDPdx, OpDPdy and OpFwidth, and their Fine and Coarse forms of DerivativeControl;
+- OpImageGather and OpImageDrefGather, and OpImageQueryLod;
+- OpImageTexelPointer, so the atomics on an R32 storage image that STORAGE_IMAGE_ATOMIC owes;
+- Dim 1D, of Sampled1D and Image1D, and Dim Buffer, of SampledBuffer and ImageBuffer;
+- a module that declares the Matrix capability, which Shader implies.
+
+Each is facet-wide: the profile refuses it whatever the device. OpImageSampleProj* was among them until 1.266. OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 
 ## Deferred by the decision, not out of reach
 

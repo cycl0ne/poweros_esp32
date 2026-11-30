@@ -254,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.111 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.112 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -2047,6 +2047,25 @@ fn fourFetchedFragment(fragments: *const shader.Fragments) callconv(.c) void {
 /// float times 8, its two lowest bits, modulo the samples, says, its red
 /// and green 0.8 of themselves; the blue the width over 1000 and the
 /// alpha the height times the samples over 2000 (since 1.109).
+/// What `shipped_proj` computes, for the cores: the texture bound at set
+/// 0, binding 0, through the sampler beside it, at the two floats of
+/// varying 0, which the program's place divided by its q is
+/// (`shader.texturedBy`, as the form `texture_sampled` reads it; since
+/// 1.112).
+fn projectedFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    shader.texturedBy(false, .{}, fragments, fragments.resources.sampled(0, 0, 0), fragments.resources.samplerOf(0, 0, 0));
+}
+
+/// What `shipped_proj_shadow` computes, for the cores: the shadow map
+/// bound at set 0, binding 0, compared through the sampler beside it at
+/// the two floats of varying 0 with the reference varying 1 carries,
+/// which the program's place and reference divided by its q are; what
+/// passed in red and alpha 1 (`shader.texturedBy`, as the form
+/// `texture_shadow` reads it; since 1.112).
+fn projectedShadowFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    shader.texturedBy(true, .{}, fragments, fragments.resources.sampled(0, 0, 0), fragments.resources.samplerOf(0, 0, 0));
+}
+
 fn fourSizedFragment(fragments: *const shader.Fragments) callconv(.c) void {
     const given = fragments.resources.sampled(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
     @setRuntimeSafety(false);
@@ -4121,6 +4140,9 @@ const shipped_entries = [_]shader.Entry{
     shader.fragment("shipped size four", &fourSizedFragment, 2),
     // "shipped shared" through 32 KiB of shared memory (since 1.110).
     shader.computeGroup("shipped shared far", &shippedSharedFar, .{ 3, 1, 1 }, 32748),
+    // textureProj of a texture and of a shadow map (since 1.112).
+    shader.fragment("shipped projected", &projectedFragment, 2),
+    shader.fragment("shipped shadow projected", &projectedShadowFragment, 3),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -4479,7 +4501,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_wide_stored),          shader.Spirv.of(&shipped_wide_numbers),     shader.Spirv.of(&shipped_narrow_stored),       shader.Spirv.of(&shipped_narrow_numbers),
     shader.Spirv.of(&shipped_snorm_stored),         shader.Spirv.of(&shipped_snorm_numbers),    shader.Spirv.of(&shipped_ten_stored),          shader.Spirv.of(&shipped_ten_numbers),
     shader.Spirv.of(&shipped_robust),               shader.Spirv.of(&shipped_robust_read),      shader.Spirv.of(&shipped_robust_vertex),       shader.Spirv.of(&shipped_partly_in_loop),
-    shader.Spirv.of(&shipped_size_four),            shader.Spirv.of(&shipped_shared_far),
+    shader.Spirv.of(&shipped_size_four),            shader.Spirv.of(&shipped_shared_far),       shader.Spirv.of(&shipped_proj),                shader.Spirv.of(&shipped_proj_shadow),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -5388,6 +5410,137 @@ const shipped_whole_shown = [_]u32{
 /// glslc -O -fshader-stage=frag size_four.frag -o size_four.spv   # 294 words
 /// spirv-val --target-env vulkan1.0 size_four.spv   # no output, and 0
 /// ```
+/// glslc's own output, at -O, for textureProj of a sampler2D at the two
+/// floats of varying 0 times a q that changes over the picture, and q:
+/// OpImageSampleProjImplicitLod, which the V3D divides by q again before
+/// its TMU writes (facet 1.266); the V3D's half of "shipped projected",
+/// whose cores' half is `projectedFragment` (since 1.112). The V3D's host
+/// tests' glslc_proj.
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.266: textureProj of a sampler2D, SPIR-V's
+/// // OpImageSampleProjImplicitLod. The place is the varying times a q that
+/// // changes over the picture, q the third float, so the sample is at the
+/// // varying itself, where the cores' texture_sampled form reads it.
+/// layout(set = 0, binding = 0) uniform sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     float q = 0.5 + at.x + at.y * 2.0;
+///     outColor = textureProj(picture, vec3(at * q, q));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag proj.frag -o proj.spv   # 201 words
+/// spirv-val --target-env vulkan1.0 proj.spv   # no output, and 0
+/// ```
+const shipped_proj = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002A, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000C, 0x0000001B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000C, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000001B, 0x0000001E, 0x00000000, 0x00040047, 0x0000001F,
+    0x00000021, 0x00000000, 0x00040047, 0x0000001F, 0x00000022, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x0004002B, 0x00000006, 0x00000009, 0x3F000000,
+    0x00040017, 0x0000000A, 0x00000006, 0x00000002, 0x00040020, 0x0000000B,
+    0x00000001, 0x0000000A, 0x0004003B, 0x0000000B, 0x0000000C, 0x00000001,
+    0x00040015, 0x0000000D, 0x00000020, 0x00000000, 0x0004002B, 0x0000000D,
+    0x0000000E, 0x00000000, 0x00040020, 0x0000000F, 0x00000001, 0x00000006,
+    0x0004002B, 0x0000000D, 0x00000013, 0x00000001, 0x0004002B, 0x00000006,
+    0x00000016, 0x40000000, 0x00040017, 0x00000019, 0x00000006, 0x00000004,
+    0x00040020, 0x0000001A, 0x00000003, 0x00000019, 0x0004003B, 0x0000001A,
+    0x0000001B, 0x00000003, 0x00090019, 0x0000001C, 0x00000006, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x0000001D, 0x0000001C, 0x00040020, 0x0000001E, 0x00000000, 0x0000001D,
+    0x0004003B, 0x0000001E, 0x0000001F, 0x00000000, 0x00040017, 0x00000025,
+    0x00000006, 0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x0000000F, 0x00000010,
+    0x0000000C, 0x0000000E, 0x0004003D, 0x00000006, 0x00000011, 0x00000010,
+    0x00050081, 0x00000006, 0x00000012, 0x00000009, 0x00000011, 0x00050041,
+    0x0000000F, 0x00000014, 0x0000000C, 0x00000013, 0x0004003D, 0x00000006,
+    0x00000015, 0x00000014, 0x00050085, 0x00000006, 0x00000017, 0x00000015,
+    0x00000016, 0x00050081, 0x00000006, 0x00000018, 0x00000012, 0x00000017,
+    0x0004003D, 0x0000001D, 0x00000020, 0x0000001F, 0x0004003D, 0x0000000A,
+    0x00000021, 0x0000000C, 0x0005008E, 0x0000000A, 0x00000023, 0x00000021,
+    0x00000018, 0x00050051, 0x00000006, 0x00000026, 0x00000023, 0x00000000,
+    0x00050051, 0x00000006, 0x00000027, 0x00000023, 0x00000001, 0x00060050,
+    0x00000025, 0x00000028, 0x00000026, 0x00000027, 0x00000018, 0x0005005B,
+    0x00000019, 0x00000029, 0x00000020, 0x00000028, 0x0003003E, 0x0000001B,
+    0x00000029, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, for textureProj of a sampler2DShadow, the
+/// place and the reference of varyings 0 and 1 each times a q that changes
+/// over the picture: OpImageSampleProjDrefImplicitLod, which the V3D
+/// divides, the reference too, by q again (facet 1.266); the V3D's half of
+/// "shadow map, generated, projected", whose cores' half is
+/// `projectedShadowFragment` (since 1.112). The V3D's host tests'
+/// glslc_proj_shadow.
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.266: textureProj of a sampler2DShadow,
+/// // OpImageSampleProjDrefImplicitLod: the reference is the vec4's third
+/// // float, divided by q as the place is.
+/// layout(set = 0, binding = 0) uniform sampler2DShadow map;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 1) in float reference;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     float q = 0.5 + at.x * 1.5;
+///     float passed = textureProj(map, vec4(at * q, reference * q, q));
+///     outColor = vec4(passed, 0.0, 0.0, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag proj_shadow.frag -o proj_shadow.spv   # 220 words
+/// spirv-val --target-env vulkan1.0 proj_shadow.spv   # no output, and 0
+/// ```
+const shipped_proj_shadow = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000031, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000C, 0x0000001E, 0x0000002C,
+    0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x0000000C, 0x0000001E,
+    0x00000000, 0x00040047, 0x00000019, 0x00000021, 0x00000000, 0x00040047,
+    0x00000019, 0x00000022, 0x00000000, 0x00040047, 0x0000001E, 0x0000001E,
+    0x00000001, 0x00040047, 0x0000002C, 0x0000001E, 0x00000000, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x0004002B, 0x00000006, 0x00000009, 0x3F000000, 0x00040017,
+    0x0000000A, 0x00000006, 0x00000002, 0x00040020, 0x0000000B, 0x00000001,
+    0x0000000A, 0x0004003B, 0x0000000B, 0x0000000C, 0x00000001, 0x00040015,
+    0x0000000D, 0x00000020, 0x00000000, 0x0004002B, 0x0000000D, 0x0000000E,
+    0x00000000, 0x00040020, 0x0000000F, 0x00000001, 0x00000006, 0x0004002B,
+    0x00000006, 0x00000012, 0x3FC00000, 0x00090019, 0x00000016, 0x00000006,
+    0x00000001, 0x00000001, 0x00000000, 0x00000000, 0x00000001, 0x00000000,
+    0x0003001B, 0x00000017, 0x00000016, 0x00040020, 0x00000018, 0x00000000,
+    0x00000017, 0x0004003B, 0x00000018, 0x00000019, 0x00000000, 0x0004003B,
+    0x0000000F, 0x0000001E, 0x00000001, 0x00040017, 0x00000023, 0x00000006,
+    0x00000004, 0x00040020, 0x0000002B, 0x00000003, 0x00000023, 0x0004003B,
+    0x0000002B, 0x0000002C, 0x00000003, 0x0004002B, 0x00000006, 0x0000002E,
+    0x00000000, 0x0004002B, 0x00000006, 0x0000002F, 0x3F800000, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x00050041, 0x0000000F, 0x00000010, 0x0000000C, 0x0000000E, 0x0004003D,
+    0x00000006, 0x00000011, 0x00000010, 0x00050085, 0x00000006, 0x00000013,
+    0x00000011, 0x00000012, 0x00050081, 0x00000006, 0x00000014, 0x00000009,
+    0x00000013, 0x0004003D, 0x00000017, 0x0000001A, 0x00000019, 0x0004003D,
+    0x0000000A, 0x0000001B, 0x0000000C, 0x0005008E, 0x0000000A, 0x0000001D,
+    0x0000001B, 0x00000014, 0x0004003D, 0x00000006, 0x0000001F, 0x0000001E,
+    0x00050085, 0x00000006, 0x00000021, 0x0000001F, 0x00000014, 0x00050051,
+    0x00000006, 0x00000024, 0x0000001D, 0x00000000, 0x00050051, 0x00000006,
+    0x00000025, 0x0000001D, 0x00000001, 0x00070050, 0x00000023, 0x00000026,
+    0x00000024, 0x00000025, 0x00000021, 0x00000014, 0x00060052, 0x00000023,
+    0x00000029, 0x00000014, 0x00000026, 0x00000002, 0x0006005D, 0x00000006,
+    0x0000002A, 0x0000001A, 0x00000029, 0x00000021, 0x00070050, 0x00000023,
+    0x00000030, 0x0000002A, 0x0000002E, 0x0000002E, 0x0000002F, 0x0003003E,
+    0x0000002C, 0x00000030, 0x000100FD, 0x00010038,
+};
+
 const shipped_size_four = [_]u32{
     0x07230203, 0x00010000, 0x000D000B, 0x0000004B, 0x00000000, 0x00020011,
     0x00000001, 0x00020011, 0x00000032, 0x0006000B, 0x00000001, 0x4C534C47,
@@ -13877,6 +14030,27 @@ const levelled_throughs = [_]Through{
     },
 };
 
+/// A texture through glslc's textureProj, its place the varyings times
+/// a q that changes over the picture and divided by q again: the V3D's
+/// `shipped_proj`, the cores' `projectedFragment`, which samples at the
+/// varyings as they are (facet 1.266; since 1.112).
+const projected_throughs = [_]Through{
+    .{
+        .label = "shipped projected",
+        .what = "a place divided by its q, levels mixed",
+        .fragment = "shipped projected",
+        .info = .{ .mipmap_mode = .linear, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "tiled",
+    },
+    .{
+        .label = "shipped projected",
+        .what = "a place divided by its q, the nearest",
+        .fragment = "shipped projected",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+    },
+};
+
 /// A texture's sides at a level the program gives, and its levels:
 /// glslc's `shipped_size`, `shipped_size_layers` and
 /// `shipped_size_volume`, the cores' `sizedFragment`. "texture" runs the
@@ -14052,7 +14226,7 @@ const shipped_cubes_throughs = shipped: {
     break :shipped made;
 };
 
-const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs;
+const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs;
 
 /// What the shadow-map cases compare with (`Cases.shadowed`): the
 /// reference less than the depth, and greater (since 1.14).
@@ -19081,6 +19255,9 @@ const cases = [_]Case{
     .{ .name = "shadow map, generated, less than a half", .run = Cases.shadowed(false, 0, "whole at a half", "shipped shadow") },
     .{ .name = "shadow map, generated, greater than 0.6", .run = Cases.shadowed(false, 1, "whole at 0.6", "shipped shadow") },
     .{ .name = "shadow map, generated, a slope less than a half", .run = Cases.shadowed(true, 0, "whole at a half", "shipped shadow") },
+    // 1.112: textureProj of a shadow map (facet 1.266).
+    .{ .name = "shadow map, generated, projected", .run = Cases.shadowed(false, 0, "whole at a half", "shipped shadow projected") },
+    .{ .name = "shadow map, generated, projected, a slope", .run = Cases.shadowed(true, 0, "whole at a half", "shipped shadow projected") },
     // Four samples a pixel (since 1.16), which the V3D draws since facet
     // 1.148: resolved in its tiles over all of the picture or over a part
     // of whole supertiles - at 640 wide, a quarter is five tiles of 32 -
