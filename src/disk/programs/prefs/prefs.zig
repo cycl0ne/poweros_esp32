@@ -45,7 +45,8 @@
 //!   gadgets in the title bars are wide.
 //! - **Region**: the country - its dates, numbers and money - the
 //!   languages wanted, the preferred first, picked from those in
-//!   LOCALE:Languages and English, and the time zone, by the places that
+//!   LOCALE:Languages and English, each one on the preferred list moved
+//!   up or down it or taken off, and the time zone, by the places that
 //!   keep it (`sdk.dos.timezone.places`) or as a POSIX TZ rule typed; the
 //!   keymap the keyboard types by, from keymap.library's and the files
 //!   of DEVS:Keymaps, kept with the country in locale.prefs; and
@@ -158,8 +159,8 @@ const looks = intuition.style;
 const Pen = graphics.Pen;
 
 pub const COMMAND_NAME = "Prefs";
-const VERSION = "1.29";
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (20.11.2026)\r\n";
+const VERSION = "1.30";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -230,6 +231,12 @@ const ID_CLEAR = 182;
 const ID_ZONE = 183;
 const ID_ZONE_RULE = 184;
 const ID_KEYMAP = 185;
+/// The preferred list, and the buttons that move the language picked on
+/// it up or down or take it off.
+const ID_PICKED = 192;
+const ID_PICKED_UP = 193;
+const ID_PICKED_DOWN = 194;
+const ID_PICKED_REMOVE = 195;
 
 const band_count = audio.AUDIO_EQ_BANDS;
 
@@ -396,9 +403,11 @@ const ListEntry = struct {
     node: exec.Node = .{},
     name: [locale_file.name_len:0]u8 = @splat(0),
 };
-/// The most countries and languages the region page lists.
-const max_countries = 48;
-const max_languages = 24;
+/// The most countries and languages the region page lists: LOCALE: has
+/// 47 countries, and 33 languages besides English. Should a drawer hold
+/// more, the names that sort last are left out.
+const max_countries = 64;
+const max_languages = 64;
 /// The most keymaps its chooser lists, and what stands before them: no
 /// keymap named, so the one in use stays - the machine's own after a
 /// start, or one `C:SetMap` set.
@@ -600,9 +609,15 @@ const Editor = struct {
     language_count: usize = 0,
     picked: exec.List = .{},
     picked_nodes: [locale_file.max_languages]ListEntry = @splat(.{}),
+    /// The line picked on the preferred list, which Up, Down and Remove
+    /// act on; none after Clear or Remove.
+    picked_line: ?usize = null,
     country_list: *Object = undefined,
     language_list: *Object = undefined,
     picked_list: *Object = undefined,
+    picked_up: *Object = undefined,
+    picked_down: *Object = undefined,
+    picked_remove: *Object = undefined,
     clear_languages: *Object = undefined,
     zone_rule: [96:0]u8 = @splat(0),
     zone_chooser: *Object = undefined,
@@ -1491,7 +1506,11 @@ const Editor = struct {
 
     /// The names of the files in `dir` that end in `suffix` (in capitals),
     /// without it, and `builtin` when given - a name with no file - onto
-    /// `list` from `nodes`, in order of their names; how many.
+    /// `list` from `nodes`, in order of their names; how many. Each name
+    /// read goes in its place among those sorted so far; on a full list
+    /// the one that sorts last makes room for it, or it stays out, so the
+    /// names left out are the same whatever order the drawer gives them
+    /// in.
     fn readNames(e: *Editor, dir: [*:0]const u8, suffix: []const u8, builtin: ?[]const u8, nodes: []ListEntry, list: *exec.List) usize {
         list.init(.unknown);
         var count: usize = 0;
@@ -1505,29 +1524,27 @@ const Editor = struct {
             var fib: dos.FileInfoBlock = .{};
             if (dl.Examine(lock, &fib)) {
                 while (dl.ExNext(lock, &fib)) {
-                    if (dos.isDirectory(fib.dir_entry_type) or count == nodes.len) continue;
+                    if (dos.isDirectory(fib.dir_entry_type)) continue;
                     var len: usize = 0;
                     while (fib.file_name[len] != 0) len += 1;
                     if (len <= suffix.len or len - suffix.len > locale_file.name_len) continue;
                     const stem = len - suffix.len;
                     if (!style_file.same(fib.file_name[stem..len], suffix)) continue;
                     if (builtin) |name| if (sameText(fib.file_name[0..stem], name)) continue;
-                    @memcpy(nodes[count].name[0..stem], fib.file_name[0..stem]);
-                    nodes[count].name[stem] = 0;
+                    var found: ListEntry = .{};
+                    @memcpy(found.name[0..stem], fib.file_name[0..stem]);
+                    if (count == nodes.len) {
+                        if (!sortsBefore(&found.name, &nodes[count - 1].name)) continue;
+                        count -= 1;
+                    }
+                    var slot = count;
+                    while (slot > 0 and sortsBefore(&found.name, &nodes[slot - 1].name)) : (slot -= 1) nodes[slot] = nodes[slot - 1];
+                    nodes[slot] = found;
                     count += 1;
                 }
             }
         }
         const all = nodes[0..count];
-        var i: usize = 1;
-        while (i < all.len) : (i += 1) {
-            var j = i;
-            while (j > 0 and sortsBefore(&all[j].name, &all[j - 1].name)) : (j -= 1) {
-                const swap = all[j];
-                all[j] = all[j - 1];
-                all[j - 1] = swap;
-            }
-        }
         for (all) |*entry| {
             entry.node.name = @ptrCast(&entry.name);
             e.sys.AddTail(list, &entry.node);
@@ -1614,30 +1631,80 @@ const Editor = struct {
     fn takeLanguage(e: *Editor, index: usize) void {
         if (index >= e.language_count) return;
         if (e.region.language_count == locale_file.max_languages) {
-            e.sayRegion("Ten languages at most: Clear, and pick them anew");
+            e.sayRegion("Ten languages at most: remove one first");
             return;
         }
         if (!e.region.addLanguage(std_span(&e.language_nodes[index].name))) {
             e.sayRegion("That language is picked already");
             return;
         }
+        e.sayRegion("");
         e.showPicked();
         e.showSample();
     }
 
     fn clearLanguages(e: *Editor) void {
         e.region.clearLanguages();
+        e.picked_line = null;
+        e.showPicked();
+        e.showSample();
+    }
+
+    /// The line picked on the preferred list: what Up, Down and Remove
+    /// act on.
+    fn takePicked(e: *Editor, line: usize) void {
+        e.picked_line = if (line < e.region.language_count) line else null;
+        e.showPickedButtons();
+    }
+
+    /// The language picked on the preferred list moved a place up or
+    /// down, the one there taking its place, and still picked.
+    fn movePicked(e: *Editor, up: bool) void {
+        const from = e.picked_line orelse return;
+        if (if (up) from == 0 else from + 1 >= e.region.language_count) return;
+        const into = if (up) from - 1 else from + 1;
+        const moved = e.region.languages[into];
+        e.region.languages[into] = e.region.languages[from];
+        e.region.languages[from] = moved;
+        e.picked_line = into;
+        e.showPicked();
+        e.showSample();
+    }
+
+    /// The language picked on the preferred list taken off it, those
+    /// after it moving up a place.
+    fn removePicked(e: *Editor) void {
+        const from = e.picked_line orelse return;
+        const count = e.region.language_count;
+        if (from >= count) return;
+        for (from..count - 1) |i| e.region.languages[i] = e.region.languages[i + 1];
+        e.region.languages[count - 1] = @splat(0);
+        e.region.language_count = count - 1;
+        e.picked_line = null;
+        e.sayRegion("");
         e.showPicked();
         e.showSample();
     }
 
     /// The languages picked onto their list, the list given to its view
-    /// anew, and Clear ghosted while there are none.
+    /// anew with the line picked still picked, and the buttons under it.
     fn showPicked(e: *Editor) void {
         e.set(page_region, e.picked_list, &.{ pair(lv.LISTVIEW_Labels, lv.LISTVIEW_DETACH), .{} });
         e.fillPicked();
-        e.set(page_region, e.picked_list, &.{ pair(lv.LISTVIEW_Labels, @intFromPtr(&e.picked)), .{} });
-        e.set(page_region, e.clear_languages, &.{ pair(gc.GA_Disabled, @intFromBool(e.region.language_count == 0)), .{} });
+        const line: usize = e.picked_line orelse lv.LISTVIEW_NONE;
+        e.set(page_region, e.picked_list, &.{ pair(lv.LISTVIEW_Labels, @intFromPtr(&e.picked)), pair(lv.LISTVIEW_Selected, line), .{} });
+        e.showPickedButtons();
+    }
+
+    /// Up, Down and Remove ghosted where they cannot act on the line
+    /// picked, or with none picked; Clear while the list is empty.
+    fn showPickedButtons(e: *Editor) void {
+        const count = e.region.language_count;
+        const line = e.picked_line;
+        e.set(page_region, e.picked_up, &.{ pair(gc.GA_Disabled, @intFromBool(line == null or line.? == 0)), .{} });
+        e.set(page_region, e.picked_down, &.{ pair(gc.GA_Disabled, @intFromBool(line == null or line.? + 1 >= count)), .{} });
+        e.set(page_region, e.picked_remove, &.{ pair(gc.GA_Disabled, @intFromBool(line == null)), .{} });
+        e.set(page_region, e.clear_languages, &.{ pair(gc.GA_Disabled, @intFromBool(count == 0)), .{} });
     }
 
     fn fillPicked(e: *Editor) void {
@@ -2885,17 +2952,32 @@ noinline fn buildRegion(e: *Editor) ?*Object {
     }) orelse return null;
     e.fillPicked();
     e.picked_list = ib.NewObjectTagList(null, lv.LISTVIEW_CLASS, &[_]TagItem{
-        pair(lv.LISTVIEW_Labels, @intFromPtr(&e.picked)),
-        pair(lv.LISTVIEW_ReadOnly, 1),
-        .{},
-    }) orelse return null;
-    e.clear_languages = ib.NewObjectTagList(null, classusr.FRBUTTONCLASS, &[_]TagItem{
-        pair(gc.GA_Text, @intFromPtr("C_lear")),
-        pair(gc.GA_ID, ID_CLEAR),
+        pair(gc.GA_ID, ID_PICKED),
         pair(gc.GA_RelVerify, 1),
-        pair(gc.GA_Disabled, @intFromBool(e.region.language_count == 0)),
+        pair(lv.LISTVIEW_Labels, @intFromPtr(&e.picked)),
+        pair(lv.LISTVIEW_ShowSelected, 1),
         .{},
     }) orelse return null;
+    // Under it what is done with the line picked, none at first, and
+    // Clear.
+    const picked_buttons = [_]struct { made: **Object, label: [*:0]const u8, id: u32, ghosted: bool }{
+        .{ .made = &e.picked_up, .label = "U_p", .id = ID_PICKED_UP, .ghosted = true },
+        .{ .made = &e.picked_down, .label = "_Down", .id = ID_PICKED_DOWN, .ghosted = true },
+        .{ .made = &e.picked_remove, .label = "Re_move", .id = ID_PICKED_REMOVE, .ghosted = true },
+        .{ .made = &e.clear_languages, .label = "C_lear", .id = ID_CLEAR, .ghosted = e.region.language_count == 0 },
+    };
+    var buttons: [picked_buttons.len]?*Object = undefined;
+    for (picked_buttons, 0..) |spec, i| {
+        spec.made.* = ib.NewObjectTagList(null, classusr.FRBUTTONCLASS, &[_]TagItem{
+            pair(gc.GA_Text, @intFromPtr(spec.label)),
+            pair(gc.GA_ID, spec.id),
+            pair(gc.GA_RelVerify, 1),
+            pair(gc.GA_Disabled, @intFromBool(spec.ghosted)),
+            .{},
+        }) orelse return null;
+        buttons[i] = spec.made.*;
+    }
+    const button_row = row(ib, &buttons) orelse return null;
     var lists: [3]?*Object = undefined;
     const titles = [3][*:0]const u8{ "Country", "Languages", "Preferred, in order" };
     const views = [3]*Object{ e.country_list, e.language_list, e.picked_list };
@@ -2908,7 +2990,7 @@ noinline fn buildRegion(e: *Editor) ?*Object {
             pair(lg.LAYOUTA_AddChild, @intFromPtr(view)),
             pair(lg.CHILDA_MinWidth, 130),
             pair(lg.CHILDA_MinHeight, 110),
-            if (i == 2) pair(lg.LAYOUTA_AddChild, @intFromPtr(e.clear_languages)) else .{},
+            if (i == 2) pair(lg.LAYOUTA_AddChild, @intFromPtr(button_row)) else .{},
             if (i == 2) pair(lg.CHILDA_WeightHeight, 0) else .{},
             .{},
         }) orelse return null;
@@ -2916,7 +2998,7 @@ noinline fn buildRegion(e: *Editor) ?*Object {
     const all_lists = row(ib, &lists) orelse return null;
     const note = ib.NewObjectTagList(null, tx.TEXT_CLASS, &[_]TagItem{
         pair(tx.TEXT_Wrap, 1),
-        pair(tx.TEXT_Text, @intFromPtr("A language picked goes on the preferred list, after those on it: texts are in the first that has them. With none picked, the country's own.")),
+        pair(tx.TEXT_Text, @intFromPtr("A language picked goes on the preferred list, after those on it: texts are in the first that has them, and with none there in the country's own. Up, Down and Remove act on the one picked on that list.")),
         .{},
     }) orelse return null;
 
@@ -3378,6 +3460,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
                         ID_GROUND_PICK => e.pickGround(),
                         ID_COUNTRY => e.takeCountry(code & ~lv.LISTVIEW_DOUBLE),
                         ID_LANGUAGE => e.takeLanguage(code & ~lv.LISTVIEW_DOUBLE),
+                        ID_PICKED => e.takePicked(code & ~lv.LISTVIEW_DOUBLE),
+                        ID_PICKED_UP => e.movePicked(true),
+                        ID_PICKED_DOWN => e.movePicked(false),
+                        ID_PICKED_REMOVE => e.removePicked(),
                         ID_CLEAR => e.clearLanguages(),
                         ID_ZONE => e.takeZone(code),
                         ID_ZONE_RULE => _ = e.takeZoneRule(),

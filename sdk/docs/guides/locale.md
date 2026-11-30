@@ -19,7 +19,8 @@ a program's catalogs, and what dos does with the default.
 Prefs' Region page sets it: the country from those in
 `LOCALE:Countries`, the languages from those in `LOCALE:Languages` and
 English, each one picked going on the preferred list after the ones on
-it, the time zone, and the keymap the keyboard types by; a date, a
+it, where Up and Down move one and Remove takes it off, the time zone,
+and the keymap the keyboard types by; a date, a
 time, a number and an amount of money show how the settings look
 before they are saved. Save and Use write the
 file and hand it over as described below. By hand:
