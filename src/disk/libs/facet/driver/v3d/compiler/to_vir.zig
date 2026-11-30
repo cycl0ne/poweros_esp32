@@ -778,8 +778,12 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         // One operand each, the add side's: the rounding (:1769-1779) and
         // the SFU's, which at 7.1 are add operations written to any
         // register (VIR_SFU, v3d_compiler.h:1331-1346; :1756-1766).
-        .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2 => for (0..parts) |k| {
+        // A derivative is FDX or FDY, whatever its form (:4114-4127;
+        // since 1.267).
+        .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .ddx, .ddy => for (0..parts) |k| {
             const op: vir.AddOp = switch (each.tag) {
+                .ddx => .fdx,
+                .ddy => .fdy,
                 .floor => .ffloor,
                 .ceil => .fceil,
                 .trunc => .ftrunc,
@@ -1546,7 +1550,7 @@ fn readAgain(steps: []const Step, node: Node, time: Time) bool {
     const each = steps[time.at];
     const operands: [2]?u16 = switch (each.tag) {
         .add, .mul, .sub, .min, .max => .{ each.a, each.b },
-        .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2 => .{ each.a, null },
+        .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .ddx, .ddy => .{ each.a, null },
         .integer => integer: {
             const op: Integer = @enumFromInt(each.at);
             // An f2i32 of an fround_even is an FTOIN of what that reads.
@@ -1750,7 +1754,7 @@ fn coalescable(e: *const Emit, marks: Marks, of: compile.Float, side: usize) boo
     if (each.tag == .phi) return true;
     const scalar = each.kind == .f32x1;
     const made = switch (each.tag) {
-        .add, .mul, .sub, .min, .max, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .set_less, .integer, .round_to_int, .input => true,
+        .add, .mul, .sub, .min, .max, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .ddx, .ddy, .set_less, .integer, .round_to_int, .input => true,
         .select => !compile.isBool(e.work, of.step),
         .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_atomic, .scratch, .scratch_indirect, .shared, .shared_atomic => scalar,
         else => false,

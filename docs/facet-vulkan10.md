@@ -3983,6 +3983,36 @@ With the cores' function made wrong on purpose it is 46,565 apart. The other 294
 
   Without the division, the sample would be at the varyings times q, and nearly every pixel would differ. The other 362 cases are each as they were at 1.265, plain and ROBUST.
 
+**Done in 1.267: derivatives**, OpDPdx, OpDPdy and OpFwidth of the Shader capability, and their Fine and Coarse forms of DerivativeControl, which Vulkan 1.0 requires of every device. The V3D's profile refused them all (*facet-wide*: whatever the device).
+- **The front end.** vtn_handle_derivative makes each a ddx or a ddy intrinsic of its form, and fwidth the fadd of their fabs (vtn_alu.c:627-655). v3dv scalarizes them (`scalarize_ddx`, v3dv_pipeline.c:220, nir_build_deriv in nir_builder.h:2265-2283), so a vector's are one of each float. A derivative is a fragment program's: SPIR-V has it of the Fragment execution model alone. vtn's zero of a compute program's (:620-625) is for one of a derivative group, which facet does not take.
+- **The steps.** `ddx` and `ddy`, the form in `at`:
+  - nir_opt_cse holds the forms apart, each its own intrinsic (nir_instr_set.c:59-73), so a fine and a coarse of one float are two.
+  - nir_opt_constant_folding makes one of a constant 0, and NaN of one not finite (nir_opt_constant_folding.c:336-352).
+  - A derivative reads the quad's other lanes. It is QUADGROUP, which has SUBGROUP's semantics (nir_intrinsics.py:107, :518-521), so what it reads needs the helper lanes (nir_opt_load_skip_helpers.c:28-32): a sample it reads does not skip them.
+- **In a selection's arm** block_check_for_allowed_instrs lets a derivative through where `alu_ok`, its limit not 0, and counts none (nir_opt_peephole_select.c:63, :197-211). v3d's pass of limit 24 flattens such an arm. The pass of limit 0, a DontFlatten selection (:339-342) and a collapse's count of the outer arm in that pass (:465-472) do not: `needsAlu` and `underLimit` say so.
+- **The back end.** ntq makes every form FDX or FDY (nir_to_vir.c:4114-4127), add operations of one operand, which the QPU's pack table has (qpu_pack.c:735-742). Copy propagation already gave them no abs unpack (vir_opt_copy_propagate.c:192-206, opt.zig:101).
+- **The references:**
+  - glslc_derivatives, a dFdx of a float, a dFdy of a vec2 and an fwidth;
+  - glslc_derivatives_fine, the six forms of DerivativeControl;
+  - glslc_derivatives_twice, one dFdx asked twice;
+  - glslc_derivative_arm, a dFdx alone in an arm;
+  - glslc_derivative_nested, one alone in a nested selection's arm, under an outer arm with work before it;
+  - glslc_derivative_outer, one alone in an outer arm, over a nested selection whose arm is a negation alone;
+  - glslc_derivative_texture, a dFdx of a texel at a level the program gives.
+- **The host tests.**
+  - FDX and FDY counts, and fwidth's FADD of two abs unpacks.
+  - The forms are held apart, and one asked twice is one.
+  - A vertex program's derivative is refused.
+  - A derivative's texel is sampled in the helper lanes, where the same program with the derivative made an FNegate skips them.
+  - The arm is flattened, and asked not to be it is a branch.
+  - The nested pair is collapsed by the pass of limit 24, whose iand is the inner condition and the outer, built after the inner comparison.
+  - A derivative counts 0 in an arm. Alone in the outer arm, it keeps the pass of limit 0 from collapsing the pair, so the inner selection is flattened first and the select of a select is one on the iand of the outer condition and the inner.
+  - Two derivatives of a constant fold to nothing.
+- **FacetBoth 1.113:** "shipped derivatives", of dFdx, dFdy and fwidth, and "..., their Fine and Coarse forms". The cores take each change of each quad, as FDX and FDY do: across, in each row, the right pixel's less the left's; down, in each column, the bottom pixel's less the top's (`acrossOf`, `downOf`). Every form is the fine one there, which is what the V3D's one FDX and FDY give each form.
+- **The V3D's tests** are 509, four new. Of 19 mutations, all 19 fail the tests. One of them, the derivative left out of what an operation reads, fails by an abort.
+- **On the CM5** (f297), FacetProbe is 1131 of 1131. FacetBoth 1.113's "shipped derivatives" and "..., their Fine and Coarse forms" are each 0 of 230400 apart, 1 at worst. So FDY's sign is Vulkan's, down the picture, and FDX's and FDY's axes are the quad's. The other 366 cases are each as they were at 1.266, plain and ROBUST.
+- **Left out.** Whether the V3D's FDX is fine or coarse is not seen. The curves are smooth, and across one quad a fine and a coarse change differ by less than a level. Mesa gives every form the one FDX, and so does facet (*V3D-only*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6227,13 +6257,13 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 - A colour attachment that is sampled and written through as a storage image at once (1.210, item 48). Each device samples an image it draws into where it lies, but neither writes one through as well.
 
 **SPIR-V the profile refused that a Vulkan 1.0 shader may hold.** Corrected at 1.266: this said none since 1.263, which was true of the image-of-four queries alone. Measured at 1.266 against SPIR-V's Shader capability and the capabilities Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl), the V3D's profile still refuses:
-- OpDPdx, OpDPdy and OpFwidth, and their Fine and Coarse forms of DerivativeControl;
 - OpImageGather and OpImageDrefGather, and OpImageQueryLod;
 - OpImageTexelPointer, so the atomics on an R32 storage image that STORAGE_IMAGE_ATOMIC owes;
 - Dim 1D, of Sampled1D and Image1D, and Dim Buffer, of SampledBuffer and ImageBuffer;
-- a module that declares the Matrix capability, which Shader implies.
+- a module that declares the Matrix capability, which Shader implies;
+- OpSpecConstant and its kin: the front end knows none, and a pipeline that specializes a constant is refused (item 5).
 
-Each is facet-wide: the profile refuses it whatever the device. OpImageSampleProj* was among them until 1.266. OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
+Each is facet-wide: the profile refuses it whatever the device. OpImageSampleProj* was among them until 1.266, and the derivatives until 1.267. OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 
 ## Deferred by the decision, not out of reach
 

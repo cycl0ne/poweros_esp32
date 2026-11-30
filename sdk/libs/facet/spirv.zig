@@ -209,6 +209,14 @@ pub const Op = enum(u16) {
     dpdx = 207,
     dpdy = 208,
     fwidth = 209,
+    // The Fine and Coarse forms, of DerivativeControl (since facet
+    // 1.267).
+    dpdx_fine = 210,
+    dpdy_fine = 211,
+    fwidth_fine = 212,
+    dpdx_coarse = 213,
+    dpdy_coarse = 214,
+    fwidth_coarse = 215,
     control_barrier = 224,
     memory_barrier = 225,
     atomic_load = 227,

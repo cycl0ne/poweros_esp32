@@ -8705,4 +8705,15 @@ pub const LIBRARY_VERSION = 1;
 /// (nir_lower_tex.c:53-109): the frcp of q, and the place and a Dref's
 /// reference times it, before the sample. Facet-wide: the profile
 /// refused it whatever the device.
-pub const LIBRARY_REVISION = 266;
+///
+/// 267: **derivatives** (docs/facet-vulkan10.md item 59), OpDPdx, OpDPdy
+/// and OpFwidth, and their Fine and Coarse forms of DerivativeControl,
+/// which the V3D's profile refused. vtn makes each a ddx or a ddy of its
+/// form, and fwidth the fadd of their fabs (vtn_alu.c:627-655), one of
+/// each float (`scalarize_ddx`, v3dv_pipeline.c:220); ntq makes every
+/// form FDX or FDY (nir_to_vir.c:4114-4127). The helper lanes are kept
+/// for what a derivative reads (nir_opt_load_skip_helpers.c:28-32), one
+/// of a constant is 0 (nir_opt_constant_folding.c:336-352), and an arm's
+/// is let through uncounted where the limit is not 0
+/// (nir_opt_peephole_select.c:63, :197-211). Facet-wide.
+pub const LIBRARY_REVISION = 267;

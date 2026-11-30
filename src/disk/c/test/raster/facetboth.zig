@@ -254,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.112 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.113 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -2039,14 +2039,6 @@ fn fourFetchedFragment(fragments: *const shader.Fragments) callconv(.c) void {
     }
 }
 
-/// What `shipped_size_four` computes, for the cores: the sides and the
-/// samples of the image of four bound at set 0, binding 0, as
-/// textureSize and textureSamples give them (`Texture.width`, `height`
-/// and `samples`); of the texel at the place the two floats of varying 0
-/// times the sides make integers towards zero, the sample the first
-/// float times 8, its two lowest bits, modulo the samples, says, its red
-/// and green 0.8 of themselves; the blue the width over 1000 and the
-/// alpha the height times the samples over 2000 (since 1.109).
 /// What `shipped_proj` computes, for the cores: the texture bound at set
 /// 0, binding 0, through the sampler beside it, at the two floats of
 /// varying 0, which the program's place divided by its q is
@@ -2066,6 +2058,83 @@ fn projectedShadowFragment(fragments: *const shader.Fragments) callconv(.c) void
     shader.texturedBy(true, .{}, fragments, fragments.resources.sampled(0, 0, 0), fragments.resources.samplerOf(0, 0, 0));
 }
 
+/// How `v` changes to the right across each quad, as the V3D's FDX takes
+/// it: in each row, the right pixel's less the left's (since 1.113).
+fn acrossOf(v: shader.Pixels) shader.Pixels {
+    return @shuffle(f32, v, undefined, @Vector(4, i32){ 1, 1, 3, 3 }) - @shuffle(f32, v, undefined, @Vector(4, i32){ 0, 0, 2, 2 });
+}
+
+/// How `v` changes down each quad, as FDY takes it: in each column, the
+/// bottom pixel's less the top's (since 1.113).
+fn downOf(v: shader.Pixels) shader.Pixels {
+    return @shuffle(f32, v, undefined, @Vector(4, i32){ 2, 3, 2, 3 }) - @shuffle(f32, v, undefined, @Vector(4, i32){ 0, 1, 0, 1 });
+}
+
+/// What `shipped_derivatives` computes, for the cores: of the two floats
+/// x and y of varying 0, with the curve x x 40 + y 25 and the bend
+/// (x y 60, y y 30), the curve's change across times 3 and 0.4 in red,
+/// the bend's change down times 2 and 0.3 in green and blue, and the sum
+/// of the magnitudes of the two changes of the curve and the bend's first
+/// float times 2 in alpha (since 1.113).
+fn derivativesFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = rows.at(quad);
+        const over = @as(shader.Pixels, @splat(1)) / planes[0];
+        const x = planes[1] * over;
+        const y = planes[2] * over;
+        const curve = x * x * @as(shader.Pixels, @splat(40)) + y * @as(shader.Pixels, @splat(25));
+        const bend_x = x * y * @as(shader.Pixels, @splat(60));
+        const bend_y = y * y * @as(shader.Pixels, @splat(30));
+        const sum = curve + bend_x;
+        var made: [4]shader.Pixels = undefined;
+        made[0] = acrossOf(curve) * @as(shader.Pixels, @splat(3)) + @as(shader.Pixels, @splat(0.4));
+        made[1] = downOf(bend_x) * @as(shader.Pixels, @splat(2)) + @as(shader.Pixels, @splat(0.3));
+        made[2] = downOf(bend_y) * @as(shader.Pixels, @splat(2)) + @as(shader.Pixels, @splat(0.3));
+        made[3] = (@abs(acrossOf(sum)) + @abs(downOf(sum))) * @as(shader.Pixels, @splat(2));
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, made) |*channel, value| channel.* = channelOf(value);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// What `shipped_derivatives_fine` computes, for the cores, every form
+/// the fine one the V3D's FDX and FDY take: of the two floats x and y of
+/// varying 0 and the curve x y 50, the curve's change across times 8 in
+/// red and down times 4 in green, the sum of the magnitudes of x 30's
+/// two changes times 10 in blue, and y's change across, x's down and
+/// the sum of the magnitudes of the curve's two, times 3, in alpha
+/// (since 1.113).
+fn fineFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = rows.at(quad);
+        const over = @as(shader.Pixels, @splat(1)) / planes[0];
+        const x = planes[1] * over;
+        const y = planes[2] * over;
+        const curve = x * y * @as(shader.Pixels, @splat(50));
+        const scaled = x * @as(shader.Pixels, @splat(30));
+        var made: [4]shader.Pixels = undefined;
+        made[0] = acrossOf(curve) * @as(shader.Pixels, @splat(8));
+        made[1] = downOf(curve) * @as(shader.Pixels, @splat(4));
+        made[2] = (@abs(acrossOf(scaled)) + @abs(downOf(scaled))) * @as(shader.Pixels, @splat(10));
+        made[3] = (acrossOf(y) + downOf(x) + (@abs(acrossOf(curve)) + @abs(downOf(curve)))) * @as(shader.Pixels, @splat(3));
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, made) |*channel, value| channel.* = channelOf(value);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// What `shipped_size_four` computes, for the cores: the sides and the
+/// samples of the image of four bound at set 0, binding 0, as
+/// textureSize and textureSamples give them (`Texture.width`, `height`
+/// and `samples`); of the texel at the place the two floats of varying 0
+/// times the sides make integers towards zero, the sample the first
+/// float times 8, its two lowest bits, modulo the samples, says, its red
+/// and green 0.8 of themselves; the blue the width over 1000 and the
+/// alpha the height times the samples over 2000 (since 1.109).
 fn fourSizedFragment(fragments: *const shader.Fragments) callconv(.c) void {
     const given = fragments.resources.sampled(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
     @setRuntimeSafety(false);
@@ -4143,6 +4212,9 @@ const shipped_entries = [_]shader.Entry{
     // textureProj of a texture and of a shadow map (since 1.112).
     shader.fragment("shipped projected", &projectedFragment, 2),
     shader.fragment("shipped shadow projected", &projectedShadowFragment, 3),
+    // dFdx, dFdy and fwidth, and their Fine and Coarse forms (since 1.113).
+    shader.fragment("shipped derivatives", &derivativesFragment, 2),
+    shader.fragment("shipped derivatives fine", &fineFragment, 2),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -4502,6 +4574,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_snorm_stored),         shader.Spirv.of(&shipped_snorm_numbers),    shader.Spirv.of(&shipped_ten_stored),          shader.Spirv.of(&shipped_ten_numbers),
     shader.Spirv.of(&shipped_robust),               shader.Spirv.of(&shipped_robust_read),      shader.Spirv.of(&shipped_robust_vertex),       shader.Spirv.of(&shipped_partly_in_loop),
     shader.Spirv.of(&shipped_size_four),            shader.Spirv.of(&shipped_shared_far),       shader.Spirv.of(&shipped_proj),                shader.Spirv.of(&shipped_proj_shadow),
+    shader.Spirv.of(&shipped_derivatives),          shader.Spirv.of(&shipped_derivatives_fine),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -5379,37 +5452,6 @@ const shipped_whole_shown = [_]u32{
     0x00010038,
 };
 
-/// glslc's own output, at -O, for textureSize and textureSamples of a
-/// sampler2DMS: OpImageQuerySize and OpImageQuerySamples of an image of
-/// four, which the V3D answers with the words the draw writes of the
-/// view's sides and of the image's samples (facet 1.263); the V3D's half
-/// of "shipped size of four samples", whose cores' half is
-/// `fourSizedFragment` (since 1.109). The V3D's host tests'
-/// glslc_size_four.
-///
-/// ```glsl
-/// #version 450
-/// #extension GL_ARB_shader_texture_image_samples : require
-/// // facet 1.263: textureSize and textureSamples of a sampler2DMS, SPIR-V's
-/// // OpImageQuerySize and OpImageQuerySamples of an image of four. The size
-/// // places the fetch, and the samples pick the sample, so that a wrong one
-/// // shows; the blue and the alpha are each the size and the count, none
-/// // a channel at a half of a byte.
-/// layout(set = 0, binding = 0) uniform sampler2DMS picture;
-/// layout(location = 0) in vec2 at;
-/// layout(location = 0) out vec4 outColor;
-/// void main() {
-///     ivec2 size = textureSize(picture);
-///     int samples = textureSamples(picture);
-///     vec4 texel = texelFetch(picture, ivec2(at * vec2(size)), (int(at.x * 8.0) & 3) % samples);
-///     outColor = vec4(texel.rg * 0.8, float(size.x) / 1000.0, float(size.y * samples) / 2000.0);
-/// }
-/// ```
-///
-/// ```sh
-/// glslc -O -fshader-stage=frag size_four.frag -o size_four.spv   # 294 words
-/// spirv-val --target-env vulkan1.0 size_four.spv   # no output, and 0
-/// ```
 /// glslc's own output, at -O, for textureProj of a sampler2D at the two
 /// floats of varying 0 times a q that changes over the picture, and q:
 /// OpImageSampleProjImplicitLod, which the V3D divides by q again before
@@ -5541,6 +5583,172 @@ const shipped_proj_shadow = [_]u32{
     0x0000002C, 0x00000030, 0x000100FD, 0x00010038,
 };
 
+/// glslc's own output, at -O, for dFdx, dFdy and fwidth of curves of the
+/// two floats of varying 0: OpDPdx, OpDPdy of a vec2 and OpFwidth, which
+/// the V3D makes FDX and FDY, one of each float, and fwidth the sum of
+/// their magnitudes (facet 1.267); the V3D's half of "shipped
+/// derivatives", whose cores' half is `derivativesFragment` (since 1.113).
+/// The V3D's host tests' glslc_derivatives.
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.267: dFdx, dFdy and fwidth, SPIR-V's OpDPdx, OpDPdy and
+/// // OpFwidth: the steps of curves of the varying across the quad, each
+/// // scaled into a channel, so that a wrong axis or sign shows.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     float curve = at.x * at.x * 40.0 + at.y * 25.0;
+///     vec2 bent = vec2(at.x * at.y * 60.0, at.y * at.y * 30.0);
+///     outColor = vec4(dFdx(curve) * 3.0 + 0.4, dFdy(bent) * 2.0 + 0.3, fwidth(curve + bent.x) * 2.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag derivatives.frag -o derivatives.spv   # 253 words
+/// spirv-val --target-env vulkan1.0 derivatives.spv   # no output, and 0
+/// ```
+const shipped_derivatives = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000048, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x0000002F, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000002F, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000009, 0x00000006, 0x00000002, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x00040015, 0x0000000C, 0x00000020, 0x00000000, 0x0004002B, 0x0000000C,
+    0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x00000014, 0x42200000, 0x0004002B, 0x0000000C,
+    0x00000016, 0x00000001, 0x0004002B, 0x00000006, 0x00000019, 0x41C80000,
+    0x0004002B, 0x00000006, 0x00000023, 0x42700000, 0x0004002B, 0x00000006,
+    0x0000002A, 0x41F00000, 0x00040017, 0x0000002D, 0x00000006, 0x00000004,
+    0x00040020, 0x0000002E, 0x00000003, 0x0000002D, 0x0004003B, 0x0000002E,
+    0x0000002F, 0x00000003, 0x0004002B, 0x00000006, 0x00000032, 0x40400000,
+    0x0004002B, 0x00000006, 0x00000034, 0x3ECCCCCD, 0x0004002B, 0x00000006,
+    0x00000038, 0x40000000, 0x0004002B, 0x00000006, 0x0000003A, 0x3E99999A,
+    0x0005002C, 0x00000009, 0x00000047, 0x0000003A, 0x0000003A, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x00050041, 0x0000000E, 0x0000000F, 0x0000000B, 0x0000000D, 0x0004003D,
+    0x00000006, 0x00000010, 0x0000000F, 0x00050085, 0x00000006, 0x00000013,
+    0x00000010, 0x00000010, 0x00050085, 0x00000006, 0x00000015, 0x00000013,
+    0x00000014, 0x00050041, 0x0000000E, 0x00000017, 0x0000000B, 0x00000016,
+    0x0004003D, 0x00000006, 0x00000018, 0x00000017, 0x00050085, 0x00000006,
+    0x0000001A, 0x00000018, 0x00000019, 0x00050081, 0x00000006, 0x0000001B,
+    0x00000015, 0x0000001A, 0x00050085, 0x00000006, 0x00000022, 0x00000010,
+    0x00000018, 0x00050085, 0x00000006, 0x00000024, 0x00000022, 0x00000023,
+    0x00050085, 0x00000006, 0x00000029, 0x00000018, 0x00000018, 0x00050085,
+    0x00000006, 0x0000002B, 0x00000029, 0x0000002A, 0x00050050, 0x00000009,
+    0x0000002C, 0x00000024, 0x0000002B, 0x000400CF, 0x00000006, 0x00000031,
+    0x0000001B, 0x00050085, 0x00000006, 0x00000033, 0x00000031, 0x00000032,
+    0x00050081, 0x00000006, 0x00000035, 0x00000033, 0x00000034, 0x000400D0,
+    0x00000009, 0x00000037, 0x0000002C, 0x0005008E, 0x00000009, 0x00000039,
+    0x00000037, 0x00000038, 0x00050081, 0x00000009, 0x0000003C, 0x00000039,
+    0x00000047, 0x00050081, 0x00000006, 0x00000040, 0x0000001B, 0x00000024,
+    0x000400D1, 0x00000006, 0x00000041, 0x00000040, 0x00050085, 0x00000006,
+    0x00000042, 0x00000041, 0x00000038, 0x00050051, 0x00000006, 0x00000043,
+    0x0000003C, 0x00000000, 0x00050051, 0x00000006, 0x00000044, 0x0000003C,
+    0x00000001, 0x00070050, 0x0000002D, 0x00000045, 0x00000035, 0x00000043,
+    0x00000044, 0x00000042, 0x0003003E, 0x0000002F, 0x00000045, 0x000100FD,
+    0x00010038,
+};
+
+/// glslc's own output, at -O, for the Fine and Coarse forms of
+/// DerivativeControl, of curves of the two floats of varying 0, which the
+/// V3D makes the one FDX and FDY (facet 1.267); the V3D's half of
+/// "shipped derivatives fine and coarse", whose cores' half is
+/// `fineFragment` (since 1.113). The V3D's host tests'
+/// glslc_derivatives_fine.
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.267: the Fine and Coarse forms of DerivativeControl, which
+/// // v3d answers with the one FDX and FDY, each its own intrinsic until
+/// // then, so a fine and a coarse of one value are two.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     float curve = at.x * at.y * 50.0;
+///     outColor = vec4(dFdxFine(curve) * 8.0, dFdyCoarse(curve) * 4.0, fwidthFine(at.x * 30.0) * 10.0,
+///                     (dFdxCoarse(at.y) + dFdyFine(at.x) + fwidthCoarse(curve)) * 3.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag derivatives_fine.frag -o derivatives_fine.spv   # 214 words
+/// spirv-val --target-env vulkan1.0 derivatives_fine.spv   # no output, and 0
+/// ```
+const shipped_derivatives_fine = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000036, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000033, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x0000000B,
+    0x00000019, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x0000000B,
+    0x0000001E, 0x00000000, 0x00040047, 0x00000019, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000009, 0x00000006, 0x00000002,
+    0x00040020, 0x0000000A, 0x00000001, 0x00000009, 0x0004003B, 0x0000000A,
+    0x0000000B, 0x00000001, 0x00040015, 0x0000000C, 0x00000020, 0x00000000,
+    0x0004002B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040020, 0x0000000E,
+    0x00000001, 0x00000006, 0x0004002B, 0x0000000C, 0x00000011, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000015, 0x42480000, 0x00040017, 0x00000017,
+    0x00000006, 0x00000004, 0x00040020, 0x00000018, 0x00000003, 0x00000017,
+    0x0004003B, 0x00000018, 0x00000019, 0x00000003, 0x0004002B, 0x00000006,
+    0x0000001C, 0x41000000, 0x0004002B, 0x00000006, 0x00000020, 0x40800000,
+    0x0004002B, 0x00000006, 0x00000024, 0x41F00000, 0x0004002B, 0x00000006,
+    0x00000027, 0x41200000, 0x0004002B, 0x00000006, 0x00000033, 0x40400000,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x00050041, 0x0000000E, 0x0000000F, 0x0000000B, 0x0000000D,
+    0x0004003D, 0x00000006, 0x00000010, 0x0000000F, 0x00050041, 0x0000000E,
+    0x00000012, 0x0000000B, 0x00000011, 0x0004003D, 0x00000006, 0x00000013,
+    0x00000012, 0x00050085, 0x00000006, 0x00000014, 0x00000010, 0x00000013,
+    0x00050085, 0x00000006, 0x00000016, 0x00000014, 0x00000015, 0x000400D2,
+    0x00000006, 0x0000001B, 0x00000016, 0x00050085, 0x00000006, 0x0000001D,
+    0x0000001B, 0x0000001C, 0x000400D6, 0x00000006, 0x0000001F, 0x00000016,
+    0x00050085, 0x00000006, 0x00000021, 0x0000001F, 0x00000020, 0x00050085,
+    0x00000006, 0x00000025, 0x00000010, 0x00000024, 0x000400D4, 0x00000006,
+    0x00000026, 0x00000025, 0x00050085, 0x00000006, 0x00000028, 0x00000026,
+    0x00000027, 0x000400D5, 0x00000006, 0x0000002B, 0x00000013, 0x000400D3,
+    0x00000006, 0x0000002E, 0x00000010, 0x00050081, 0x00000006, 0x0000002F,
+    0x0000002B, 0x0000002E, 0x000400D7, 0x00000006, 0x00000031, 0x00000016,
+    0x00050081, 0x00000006, 0x00000032, 0x0000002F, 0x00000031, 0x00050085,
+    0x00000006, 0x00000034, 0x00000032, 0x00000033, 0x00070050, 0x00000017,
+    0x00000035, 0x0000001D, 0x00000021, 0x00000028, 0x00000034, 0x0003003E,
+    0x00000019, 0x00000035, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, for textureSize and textureSamples of a
+/// sampler2DMS: OpImageQuerySize and OpImageQuerySamples of an image of
+/// four, which the V3D answers with the words the draw writes of the
+/// view's sides and of the image's samples (facet 1.263); the V3D's half
+/// of "shipped size of four samples", whose cores' half is
+/// `fourSizedFragment` (since 1.109). The V3D's host tests'
+/// glslc_size_four.
+///
+/// ```glsl
+/// #version 450
+/// #extension GL_ARB_shader_texture_image_samples : require
+/// // facet 1.263: textureSize and textureSamples of a sampler2DMS, SPIR-V's
+/// // OpImageQuerySize and OpImageQuerySamples of an image of four. The size
+/// // places the fetch, and the samples pick the sample, so that a wrong one
+/// // shows; the blue and the alpha are each the size and the count, none
+/// // a channel at a half of a byte.
+/// layout(set = 0, binding = 0) uniform sampler2DMS picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     ivec2 size = textureSize(picture);
+///     int samples = textureSamples(picture);
+///     vec4 texel = texelFetch(picture, ivec2(at * vec2(size)), (int(at.x * 8.0) & 3) % samples);
+///     outColor = vec4(texel.rg * 0.8, float(size.x) / 1000.0, float(size.y * samples) / 2000.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag size_four.frag -o size_four.spv   # 294 words
+/// spirv-val --target-env vulkan1.0 size_four.spv   # no output, and 0
+/// ```
 const shipped_size_four = [_]u32{
     0x07230203, 0x00010000, 0x000D000B, 0x0000004B, 0x00000000, 0x00020011,
     0x00000001, 0x00020011, 0x00000032, 0x0006000B, 0x00000001, 0x4C534C47,
@@ -14051,6 +14259,27 @@ const projected_throughs = [_]Through{
     },
 };
 
+/// Derivatives of curves of the varyings, across each quad and down it:
+/// the V3D's `shipped_derivatives` and `shipped_derivatives_fine`, the
+/// cores' `derivativesFragment` and `fineFragment`. The texture bound is
+/// not read (facet 1.267; since 1.113).
+const derivative_throughs = [_]Through{
+    .{
+        .label = "shipped derivatives",
+        .what = "dFdx, dFdy and fwidth across each quad",
+        .fragment = "shipped derivatives",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped derivatives",
+        .what = "their Fine and Coarse forms",
+        .fragment = "shipped derivatives fine",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+    },
+};
+
 /// A texture's sides at a level the program gives, and its levels:
 /// glslc's `shipped_size`, `shipped_size_layers` and
 /// `shipped_size_volume`, the cores' `sizedFragment`. "texture" runs the
@@ -14226,7 +14455,7 @@ const shipped_cubes_throughs = shipped: {
     break :shipped made;
 };
 
-const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs;
+const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs;
 
 /// What the shadow-map cases compare with (`Cases.shadowed`): the
 /// reference less than the depth, and greater (since 1.14).
