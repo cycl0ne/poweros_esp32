@@ -3768,7 +3768,8 @@ fn CreateBufferView(base: *FacetBase, device: *facet.Device, info: *const facet.
 
 `success`; `error_feature_not_present` where the device has no texel
 buffers; `error_validation_failed` for a format no view takes, whose
-features have neither texel buffer bit
+features have neither texel buffer bit, or one whose features have not
+got the bit of each texel usage the buffer was made with (since 1.260)
 (VUID-VkBufferViewCreateInfo-format-08778, -format-08779;
 `error_format_not_supported` until 1.135), for a buffer not made for
 them (-buffer-00932; `error_feature_not_present` until 1.133), and for

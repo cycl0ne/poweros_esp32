@@ -279,11 +279,26 @@ fn describe(can: *const _instance.Capabilities, format: facet.Format) facet.Form
         // And a texel buffer of either since 1.68, read where it lies by
         // the same code a texture of the format is read with
         // (`shader.TexelFormat.rg11b10f`, `rgb9e5`).
-        .b10g11r11_ufloat_pack32, .e5b9g9r9_ufloat_pack32 => .{
+        .b10g11r11_ufloat_pack32 => .{
             .linear_tiling_features = 0,
             .optimal_tiling_features = sampled | float_storage | facet.FORMAT_FEATURE_TRANSFER_DST |
                 if (can.kept_floats) facet.FORMAT_FEATURE_TRANSFER_SRC else 0,
             .buffer_features = texels,
+        },
+        // E5B9G9R9 the same, but written through by nothing, as neither
+        // driver writes one (since 1.260). lavapipe says STORAGE_IMAGE
+        // and STORAGE_TEXEL_BUFFER of what llvmpipe takes as a shader
+        // image (lvp_formats.c:141-146, :185-190), and llvmpipe's
+        // storage formats leave it out (lp_storage_image_format_supported,
+        // lp_screen.c:579-633). v3dv says both of B10G11R11 alone of the
+        // packed floats (v3dv_formats.c:188-202, :330-333). Nor does a
+        // SPIR-V image format name it. A uniform texel buffer still, as
+        // lavapipe has one (lvp_formats.c:136-139), where v3dv has none.
+        .e5b9g9r9_ufloat_pack32 => .{
+            .linear_tiling_features = 0,
+            .optimal_tiling_features = sampled | facet.FORMAT_FEATURE_TRANSFER_DST |
+                if (can.kept_floats) facet.FORMAT_FEATURE_TRANSFER_SRC else 0,
+            .buffer_features = facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER,
         },
         // The same, and a texel buffer of half-floats as well since 1.54.
         .r16g16b16a16_sfloat => .{
@@ -616,9 +631,17 @@ test "each of the four kept features answers for its own formats" {
     try testing.expectEqual(@as(u32, 0), describe(&unpacking, .r16g16b16a16_sfloat).optimal_tiling_features & src);
     try testing.expectEqual(src, describe(&keeping, .r16g16b16a16_sfloat).optimal_tiling_features & src);
     // And only one that keeps the floats writes them through (since 1.220).
-    for ([5]facet.Format{ .r16g16b16a16_sfloat, .r32g32b32a32_sfloat, .b10g11r11_ufloat_pack32, .e5b9g9r9_ufloat_pack32, .r32_sfloat }) |format| {
+    for ([4]facet.Format{ .r16g16b16a16_sfloat, .r32g32b32a32_sfloat, .b10g11r11_ufloat_pack32, .r32_sfloat }) |format| {
         try testing.expectEqual(@as(u32, 0), describe(&unpacking, format).optimal_tiling_features & facet.FORMAT_FEATURE_STORAGE_IMAGE);
         try testing.expectEqual(facet.FORMAT_FEATURE_STORAGE_IMAGE, describe(&keeping, format).optimal_tiling_features & facet.FORMAT_FEATURE_STORAGE_IMAGE);
+    }
+    // E5B9G9R9 on none, as neither driver writes one, and a uniform
+    // texel buffer alone (since 1.260).
+    for ([2]*const _instance.Capabilities{ &unpacking, &keeping }) |can| {
+        const said = describe(can, .e5b9g9r9_ufloat_pack32);
+        try testing.expectEqual(@as(u32, 0), said.optimal_tiling_features & facet.FORMAT_FEATURE_STORAGE_IMAGE);
+        try testing.expect(said.optimal_tiling_features & facet.FORMAT_FEATURE_SAMPLED_IMAGE != 0);
+        try testing.expectEqual(facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER, said.buffer_features);
     }
 
     // A texture's own channels and its whole numbers are not an image at all
@@ -667,7 +690,7 @@ test "four channels in 16 bits are sampled and blitted out of on either device, 
     };
 }
 
-test "where the floats are kept, the formats of 32-bit floats are filtered where the device filters them, and every one is a storage image (since 1.241)" {
+test "where the floats are kept, the formats of 32-bit floats are filtered where the device filters them, and every one but E5B9G9R9 is a storage image (since 1.241)" {
     // The V3D's: v3dv says RGBA16F, R11F_G11F_B10F and RGB9_E5
     // filterable and RGBA32F and R32F not (v3dvx_formats.c:136, :142,
     // :181, :200-201); and since 1.252 R16F and RG16F filterable and
@@ -679,7 +702,9 @@ test "where the floats are kept, the formats of 32-bit floats are filtered where
     for (filtered ++ unfiltered) |format| {
         const said = describe(&tmu, format).optimal_tiling_features;
         try testing.expect(said & facet.FORMAT_FEATURE_SAMPLED_IMAGE != 0);
-        try testing.expect(said & facet.FORMAT_FEATURE_STORAGE_IMAGE != 0);
+        // v3dv writes no E5B9G9R9 through (v3dv_formats.c:188-202), and
+        // since 1.260 nor does facet.
+        try testing.expectEqual(format != .e5b9g9r9_ufloat_pack32, said & facet.FORMAT_FEATURE_STORAGE_IMAGE != 0);
         try testing.expectEqual(std.mem.indexOfScalar(facet.Format, &unfiltered, format) == null, said & linear != 0);
         // The cores filter each, and a device that unpacks them into
         // 8888 does too, writing none through.

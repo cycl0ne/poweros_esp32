@@ -3021,8 +3021,23 @@ On the board (packages f286 to f288, no `BOOT`):
 - Ten mutants, all killed by the host tests: a refused image's object kept (the rig's region check), `withPlanes`' order and its planes, `inQuads`' layers, each of the format query's three kept sizes, `texelsIn` letting a depth fall through, `linearByIn`'s stride, and `initIn`'s levels.
 - On the CM5 (f289): FacetProbe passes 1115 checks. FacetBoth's 357 cases and ROBUST's 360 are each what 1.258 gave, and so is every other line either printed.
 
+**Done in 1.260: E5B9G9R9 is not written through** (until then a left-out, marked *V3D-only*, though it was on both devices).
+- E5B9G9R9_UFLOAT_PACK32 said STORAGE_IMAGE and STORAGE_TEXEL_BUFFER on both devices from 1.57 and 1.68. Neither Mesa driver writes one through:
+  - lavapipe says both of what llvmpipe takes as a shader image (lvp_formats.c:141-146, :185-190), and llvmpipe's storage formats leave it out (`lp_storage_image_format_supported`, lp_screen.c:579-633);
+  - v3dv says both of B10G11R11_UFLOAT_PACK32 alone among the packed floats (v3dv_formats.c:188-202, :330-333).
+  No SPIR-V image format names it either, so only the cores' own functions ever wrote one.
+- Since 1.260 it says SAMPLED_IMAGE, its filtering and the transfers, and UNIFORM_TEXEL_BUFFER, as lavapipe has it (lvp_formats.c:136-139). v3dv has no texel buffer of it at all; facet's V3D keeps the uniform one, as the cores do.
+- A storage image of it is refused, and the format query says the same (`_image.viewable`, since 1.221).
+- CreateBufferView holds each texel usage of its buffer to the format's own feature (VUID-VkBufferViewCreateInfo-format-08778, -format-08779), where it took any format with either bit. A view of E5B9G9R9 over a storage texel buffer is refused.
+- Tests:
+  - the host's write of four floats through each float format no longer writes E5B9G9R9, which has joined the refusals there;
+  - the texel grid has it say the uniform bit alone, and refuses its view over a storage texel buffer, and over one that is both;
+  - `_format.zig`'s two tests say it on a device that keeps floats and on one that unpacks them.
+- FacetProbe 1.66 asks the same on the board: the format's features, the refused image and query, and the refused view.
+- Six mutants, five killed: E5B9G9R9 a storage image again, a storage texel buffer again, or no texel buffer at all; and CreateBufferView's storage check gone, or held to the uniform bit. The sixth, the uniform check gone, lives: every format that says STORAGE_TEXEL_BUFFER says UNIFORM_TEXEL_BUFFER too, so nothing reaches that check today.
+- On the CM5 (f290): FacetProbe passes 1119 checks, 1.259's 1115 with each device's write of E5B9G9R9 through a storage image gone and its three refusals added. FacetBoth's 357 cases and ROBUST's 360 are each what 1.259 gave.
+
 Still left out. Each is marked *facet-wide* or *V3D-only*:
-- **E5B9G9R9_UFLOAT_PACK32 says STORAGE_IMAGE** for the functions the cores run beside the V3D, which write it where the TMU reads it, where v3dv says it of B10G11R11_UFLOAT_PACK32 alone (v3dv_formats.c:188-202). No SPIR-V format names it, so no compiled program writes one. *V3D-only*. (Until 1.254 this was a part of "the rest of StorageImageExtendedFormats", which is done.)
 - **A 2-10-10-10 word of 0 to 1 is stored through halves**: VFPACK rounds each float to a half before VFTOUNORM10 makes its 10 bits, as Mesa's lowering does (v3d_nir_lower_image_load_store.c:132-144), so a value within a quarter of a step of a midpoint between two numbers can be stored one step off the nearest. The cores round the float itself. FacetBoth's numbers stay at least 0.12 of a step from a tie. *V3D-only*.
 - **A vector operation none of whose floats folds** is one step of the vector, which the back end emits float by float, where nir_lower_alu_to_scalar has made it an instruction a float (v3dv_pipeline.c:404). The two are not the same program here: a mutant of 1.256 that split every vector changed 28 host tests' steps and instructions, some fewer (a sample nir_opt_cse finds, 39 instructions to 38) and some more (an fabs of an fneg, 3 to 4). Splitting them all wants what reads a whole vector - the rules, nir_opt_cse's match and the loops' analysis - to read a vec of floats. *V3D-only*.
 - **A vector made partly constant in the loop of passes** stays whole. `Order.fold` folds a vector whole or not at all, and `Order.split` splits an fneg, fabs, fadd, fsub or fmul only where a rule rewrites one of its floats (`floatFolds`), not where a float's operands have become constants. Mesa scalarizes again in each round of v3d_optimize_nir (nir_to_vir.c:2259), before its folding. The walk splits what is partly constant as it reads the module, before any rule. *V3D-only*.
