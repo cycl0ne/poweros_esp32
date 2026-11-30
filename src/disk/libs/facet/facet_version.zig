@@ -8681,4 +8681,10 @@ pub const LIBRARY_VERSION = 1;
 /// which the V3D's draw answers with the image's samples
 /// (v3dv_uniforms.c:410-412). The front end refused both until then.
 /// Facet-wide.
-pub const LIBRARY_REVISION = 263;
+///
+/// 264: **32 KiB of shared memory a workgroup** (docs/facet-vulkan10.md
+/// item 60), maxComputeSharedMemorySize as v3dv's
+/// (V3D_MAX_COMPUTE_SHARED_MEMORY_SIZE, v3d_limits.h:79) and llvmpipe's
+/// (lp_screen.c:177) are; it was 16 KiB, the least Vulkan allows.
+/// Facet-wide.
+pub const LIBRARY_REVISION = 264;

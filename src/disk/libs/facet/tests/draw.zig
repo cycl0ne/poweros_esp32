@@ -2523,9 +2523,12 @@ test "a compute group of many invocations, which share memory" {
             shader.compute("alone", &alone),
             shader.computeGroup("peek", &peek, .{ 1, 1, 1 }, 1024),
             // Refused: more invocations a group than the device holds, and
-            // more shared memory than it has.
+            // more shared memory than it has, a KiB past its 32 (since
+            // 1.264; 32 KiB was refused until then).
             shader.computeGroup("crowd", &run, .{ 1024, 1024, 64 }, 0),
-            shader.computeGroup("greedy", &run, .{ 1, 1, 1 }, 32 * 1024),
+            shader.computeGroup("greedy", &run, .{ 1, 1, 1 }, 33 * 1024),
+            // Made: as much as it has (since 1.264).
+            shader.computeGroup("most", &run, .{ 1, 1, 1 }, 32 * 1024),
         };
         const code = shader.Code{ .entry_count = entries.len, .entries = &entries };
     };
@@ -2536,7 +2539,8 @@ test "a compute group of many invocations, which share memory" {
     try testing.expectEqual([3]u32{ 1, 1, 1 }, Reduce.entries[1].localSize());
     try testing.expectEqual(@as(u32, 0), Reduce.entries[1].sharedBytes());
     try testing.expectEqual([3]u32{ 1024, 1024, 64 }, Reduce.entries[3].localSize());
-    try testing.expectEqual(@as(u32, 32 * 1024), Reduce.entries[4].sharedBytes());
+    try testing.expectEqual(@as(u32, 33 * 1024), Reduce.entries[4].sharedBytes());
+    try testing.expectEqual(@as(u32, 32 * 1024), Reduce.entries[5].sharedBytes());
     // An axis under one is one, and one over what it holds is what it holds.
     const cut = shader.computeGroup("cut", &Reduce.alone, .{ 0, 4096, 4096 }, 1);
     try testing.expectEqual([3]u32{ 1, 1024, 64 }, cut.localSize());
@@ -2551,7 +2555,7 @@ test "a compute group of many invocations, which share memory" {
     fb.GetPhysicalDeviceProperties(bench.physical, &properties);
     try testing.expectEqual([3]u32{ 1024, 1024, 64 }, properties.limits.max_compute_work_group_size);
     try testing.expectEqual(@as(u32, 1024), properties.limits.max_compute_work_group_invocations);
-    try testing.expectEqual(@as(u32, 16 * 1024), properties.limits.max_compute_shared_memory_size);
+    try testing.expectEqual(@as(u32, 32 * 1024), properties.limits.max_compute_shared_memory_size);
 
     const code = try module(&bench, &Reduce.code);
     defer fb.DestroyShaderModule(device, code);
@@ -2587,6 +2591,12 @@ test "a compute group of many invocations, which share memory" {
         try testing.expectEqual(facet.Result.error_validation_failed, fb.CreateComputePipelines(device, null, 1, @ptrCast(&over), &refused));
         try testing.expectEqual(@as(?*facet.Pipeline, null), refused[0]);
     }
+    // And one of as much shared memory as the limit says is made.
+    var most: [1]?*facet.Pipeline = .{null};
+    const at_most = facet.ComputePipelineCreateInfo{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = code, .name = "most" }, .layout = layout };
+    try testing.expectEqual(facet.Result.success, fb.CreateComputePipelines(device, null, 1, @ptrCast(&at_most), &most));
+    try testing.expect(most[0] != null);
+    fb.DestroyPipeline(device, most[0]);
 
     // Two groups of eight invocations, and what a statistics query counts is
     // the invocations: the groups times what each holds.

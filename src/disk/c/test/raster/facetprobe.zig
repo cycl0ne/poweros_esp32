@@ -29,7 +29,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetProbe";
-const VERSION_STRING = "\x00$VER: FacetProbe 1.66 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetProbe 1.67 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "CORES/S,V3D/S,QUIET/S";
@@ -3519,6 +3519,10 @@ const Grouped = struct {
         // shared memory than it has.
         facet.shader.computeGroup("crowd", &run, .{ 64, 64, 1 }, 0),
         facet.shader.computeGroup("greedy", &run, .{ 1, 1, 1 }, 60 * 1024),
+        // As much as a group may share, 32 KiB, made; and a KiB more,
+        // refused (since 1.67).
+        facet.shader.computeGroup("most", &run, .{ 1, 1, 1 }, 32 * 1024),
+        facet.shader.computeGroup("past", &run, .{ 1, 1, 1 }, 33 * 1024),
     };
     const code = facet.shader.Code{ .entry_count = entries.len, .entries = &entries };
 };
@@ -3538,7 +3542,7 @@ fn groupChecks(probe: *Probe) void {
     const limits = &properties.limits;
     probe.check(limits.max_compute_work_group_size[0] >= 8 and limits.max_compute_work_group_size[1] >= 2, "the limits say how large a group may be");
     probe.check(limits.max_compute_work_group_invocations >= 16, "and how many invocations it may hold");
-    probe.check(limits.max_compute_shared_memory_size >= 1024, "and how much they may share");
+    probe.checkEqual(32 * 1024, limits.max_compute_shared_memory_size, "and how much they may share: 32 KiB, as v3dv's and llvmpipe's");
 
     var module: ?*facet.ShaderModule = null;
     if (fb.CreateShaderModule(device, &.{ .code = &Grouped.code }, &module) != .success) return probe.check(false, "the shader module");
@@ -3569,12 +3573,17 @@ fn groupChecks(probe: *Probe) void {
     for (pipelines) |made| _ = Probe.keep(&probe.pipelines, made);
 
     // A group over the device's limits is refused, not cut to what fits.
-    for ([2][*:0]const u8{ "crowd", "greedy" }) |name| {
+    for ([3][*:0]const u8{ "crowd", "greedy", "past" }) |name| {
         var refused: [1]?*facet.Pipeline = undefined;
         const over = facet.ComputePipelineCreateInfo{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = module.?, .name = name }, .layout = layout.? };
         probe.check(fb.CreateComputePipelines(device, null, 1, @ptrCast(&over), &refused) == .error_validation_failed, "a group over the limits refused");
         probe.check(refused[0] == null, "and nothing given back for it");
     }
+    // And one that shares as much as the limit says is made.
+    var most: [1]?*facet.Pipeline = .{null};
+    const at_most = facet.ComputePipelineCreateInfo{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = module.?, .name = "most" }, .layout = layout.? };
+    probe.check(fb.CreateComputePipelines(device, null, 1, @ptrCast(&at_most), &most) == .success and most[0] != null, "a group sharing 32 KiB made");
+    _ = Probe.keep(&probe.pipelines, most[0]);
 
     // Two groups of sixteen invocations: thirty-two in all, each writing
     // where its own number in the dispatch says.
