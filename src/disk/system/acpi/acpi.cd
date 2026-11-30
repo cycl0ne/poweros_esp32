@@ -1,0 +1,582 @@
+; ACPI's strings, in English: the program is built with these, and a
+; translation in LOCALE:Catalogs/<language>/System/ACPI.catalog stands in
+; for them. A text with values is written by RawDoFmt, which takes them in
+; order: a translation keeps them so.
+#version 1
+;
+; The window.
+MSG_WINDOW_TITLE (1//)
+ACPI
+MSG_START (//)
+_Start...
+MSG_TAB_TABLES (//)
+Tables
+MSG_TAB_DEVICES (//)
+Devices
+MSG_TAB_EVENTS (//)
+Events
+MSG_TAB_EVALUATE (//)
+Evaluate
+MSG_NOTICES (//)
+Notifications
+MSG_PATH (//)
+_Name
+MSG_ARGS (//)
+_Arguments
+MSG_RUN (//)
+_Run
+MSG_EVAL_WARNING (//)
+A method is the firmware's own code: one run here may change the machine.
+MSG_PICK_DEVICE (//)
+Pick a device to see its resources.
+MSG_RESOURCES_OF (//)
+Resources of %s
+;
+; The status line.
+MSG_NO_RESOURCE (//)
+This machine has no acpi.resource: there is no firmware code to start.
+MSG_NO_TABLES (//)
+The board has no firmware tables.
+MSG_HELD (//)
+The last start of the firmware's code did not come back: Start tries it again.
+MSG_FIRMWARE (//)
+Firmware tables by %s: %u listed.
+MSG_STARTING (//)
+Starting the firmware's code ...
+MSG_STARTED (//)
+The firmware's code is started: C:Log says what it did.
+MSG_NO_CODE (//)
+The firmware has no tables of code: there is nothing to start.
+MSG_NO_MODE (//)
+The machine would not go into ACPI mode, and nothing of the firmware's was run: C:Log says why.
+MSG_START_FAILED (//)
+The firmware's code could not be started: C:Log says why.
+MSG_NO_COMMAND (//)
+C:Acpi could not be run.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK (//)
+Starting the firmware's code runs its methods,\nand a method can stop the machine.\n\nStart it?
+MSG_RETRY_ASK (//)
+The last start of the firmware's code did not come back:\na method may have stopped the machine.\n\nStart it again?
+MSG_START_BUTTONS (//)
+Start|Cancel
+;
+; The tables' columns.
+MSG_COLUMN_TABLE (//)
+Table
+MSG_COLUMN_TABLE_KIND (//)
+What it is
+MSG_COLUMN_REVISION (//)
+Revision
+MSG_COLUMN_MAKER (//)
+Maker
+MSG_COLUMN_MAKERS_NAME (//)
+Maker's name
+MSG_COLUMN_LENGTH (//)
+Length
+MSG_COLUMN_ADDRESS (//)
+Address
+MSG_COLUMN_CHECKSUM (//)
+Checksum
+;
+; What a table is.
+MSG_TABLE_ROOT (//)
+The root
+MSG_TABLE_LIST (//)
+The list of tables
+MSG_TABLE_FIXED (//)
+The fixed hardware
+MSG_TABLE_CODE (//)
+The code
+MSG_TABLE_MORE_CODE (//)
+More code
+MSG_TABLE_CONTROL (//)
+The firmware's control structure
+MSG_TABLE_INTERRUPTS (//)
+The interrupt controllers
+MSG_TABLE_PCI (//)
+PCI configuration space
+MSG_TABLE_TIMER (//)
+The event timer
+MSG_TABLE_EC (//)
+The embedded controller
+MSG_TABLE_PICTURE (//)
+The start picture
+MSG_TABLE_TIMES (//)
+The firmware's times
+MSG_TABLE_TPM (//)
+The security chip
+MSG_TABLE_PROTECTIONS (//)
+The firmware's protections
+MSG_TABLE_IOMMU (//)
+The IOMMU
+MSG_TABLE_TOPOLOGY (//)
+Processors and memory
+MSG_TABLE_DISTANCES (//)
+Distances between nodes
+MSG_TABLE_VIDEO (//)
+The video firmware
+MSG_TABLE_ERRORS (//)
+Hardware errors
+MSG_TABLE_CONSOLE (//)
+The serial console
+MSG_TABLE_DEBUG (//)
+The debug port
+MSG_TABLE_WATCHDOG (//)
+The watchdog
+MSG_TABLE_IDLE (//)
+Idle states
+MSG_TABLE_UEFI (//)
+UEFI's own
+MSG_TABLE_IDENTITY (//)
+The firmware's identity
+MSG_TABLE_EMULATED (//)
+Emulated devices
+MSG_TABLE_EMPTY (//)
+entry %u of the list is empty
+MSG_TABLE_FACS_MISSING (//)
+the control structure at 0x%lx is not there
+MSG_SUM_HOLDS (//)
+holds
+MSG_SUM_BROKEN (//)
+broken
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE (//)
+Device
+MSG_COLUMN_DEVICE_KIND (//)
+What it is
+MSG_COLUMN_IDENTITY (//)
+Identity
+MSG_COLUMN_COMPATIBLE (//)
+Compatible with
+MSG_COLUMN_BUS_ADDRESS (//)
+Address
+MSG_COLUMN_UNIT (//)
+Unit
+MSG_COLUMN_STATE (//)
+State
+MSG_NO_DEVICES (//)
+No devices: the firmware's code is not started, or describes none.
+;
+; A device's state.
+MSG_STATE_ON (//)
+on
+MSG_STATE_OFF (//)
+off
+MSG_STATE_FAILING (//)
+failing
+;
+; What a device is.
+MSG_KIND_PCI_HOST (//)
+PCI host bridge
+MSG_KIND_PCIE_HOST (//)
+PCI Express host bridge
+MSG_KIND_ISA_BUS (//)
+ISA bus
+MSG_KIND_CONTAINER (//)
+Container
+MSG_KIND_EC (//)
+Embedded controller
+MSG_KIND_POWER_BUTTON (//)
+Power button
+MSG_KIND_SLEEP_BUTTON (//)
+Sleep button
+MSG_KIND_LID (//)
+Lid
+MSG_KIND_BATTERY (//)
+Battery
+MSG_KIND_MAINS (//)
+Mains adapter
+MSG_KIND_FAN (//)
+Fan
+MSG_KIND_WMI (//)
+Firmware's management calls
+MSG_KIND_CLOCK (//)
+Real-time clock
+MSG_KIND_EVENT_TIMER (//)
+Event timer
+MSG_KIND_TIMER (//)
+Interval timer
+MSG_KIND_DMA (//)
+DMA controller
+MSG_KIND_PIC (//)
+Interrupt controller
+MSG_KIND_SYSTEM_BOARD (//)
+System board
+MSG_KIND_BOARD_RESOURCES (//)
+The board's resources
+MSG_KIND_KEYBOARD (//)
+Keyboard
+MSG_KIND_MOUSE (//)
+Mouse
+MSG_KIND_SERIAL (//)
+Serial port
+MSG_KIND_PRINTER_PORT (//)
+Printer port
+MSG_KIND_FLOPPY (//)
+Floppy disk controller
+MSG_KIND_SPEAKER (//)
+Speaker
+MSG_KIND_FPU (//)
+Maths coprocessor
+MSG_KIND_LINK (//)
+Interrupt link
+MSG_KIND_PROCESSOR (//)
+Processor
+MSG_KIND_PROCESSORS (//)
+Processor container
+MSG_KIND_GPE_BLOCK (//)
+Event block
+MSG_KIND_TIME_ALARM (//)
+Time and alarm
+MSG_KIND_POWER_METER (//)
+Power meter
+MSG_KIND_MODULE (//)
+Module
+MSG_KIND_EVENT_DEVICE (//)
+Generic events
+MSG_KIND_HID_I2C (//)
+Input device on I2C
+MSG_KIND_BUTTONS (//)
+Buttons
+MSG_KIND_TPM (//)
+Security chip
+MSG_KIND_GPIO (//)
+GPIO controller
+MSG_KIND_I2C (//)
+I2C controller
+MSG_KIND_UART (//)
+UART
+MSG_KIND_SD (//)
+SD card controller
+MSG_KIND_POWER_ENGINE (//)
+Power management controller
+MSG_KIND_FIRMWARE_CONFIG (//)
+Firmware configuration
+MSG_KIND_MEMORY (//)
+Memory
+MSG_KIND_S0_IDLE (//)
+Low-power idle
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE (//)
+Resource
+MSG_COLUMN_WHERE (//)
+Where
+MSG_COLUMN_DETAILS (//)
+Details
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE (//)
+The device names no resources.
+MSG_RES_BROKEN (//)
+The device's resources cannot be read: C:Log says where.
+MSG_RES_FAILED (//)
+The device's method for its resources ended with an error: C:Log says which.
+MSG_RES_NO_MEMORY (//)
+There is not enough memory for the device's resources.
+;
+; What a resource is.
+MSG_RES_MEMORY (//)
+Memory
+MSG_RES_IO (//)
+I/O ports
+MSG_RES_BUS (//)
+Bus numbers
+MSG_RES_SPACE (//)
+Space %u
+MSG_RES_INTERRUPT (//)
+Interrupt
+MSG_RES_DMA (//)
+DMA channel
+MSG_RES_REGISTER (//)
+Register
+MSG_RES_GPIO (//)
+GPIO
+MSG_RES_GPIO_INTERRUPT (//)
+GPIO interrupt
+MSG_RES_I2C (//)
+I2C device
+MSG_RES_SPI (//)
+SPI device
+MSG_RES_UART (//)
+UART
+MSG_RES_CSI2 (//)
+Camera link
+MSG_RES_PINS (//)
+Pins
+MSG_RES_CLOCK (//)
+Clock
+MSG_RES_CHOICE (//)
+A choice of resources
+MSG_RES_CHOICES_END (//)
+End of the choices
+MSG_RES_VENDOR (//)
+The maker's own
+MSG_RES_UNKNOWN (//)
+Unknown
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH (//)
+through %s
+MSG_RES_OF (//)
+of %s
+MSG_RES_CHIP_SELECT (//)
+chip select %u
+MSG_RES_PORT (//)
+port %u
+MSG_RES_NO_LENGTH (//)
+empty
+MSG_RES_MOVES (//)
+placed within these, 0x%lx long
+MSG_RES_TRANSLATED (//)
+0x%lx added on the parent's side
+MSG_RES_PRODUCER (//)
+passed on below
+MSG_RES_WRITABLE (//)
+writable
+MSG_RES_READ_ONLY (//)
+read-only
+MSG_RES_CACHEABLE (//)
+cacheable
+MSG_RES_WRITE_COMBINING (//)
+write-combining
+MSG_RES_PREFETCHABLE (//)
+prefetchable
+MSG_RES_DECODE16 (//)
+16-bit decode
+MSG_RES_EDGE (//)
+edge
+MSG_RES_LEVEL (//)
+level
+MSG_RES_ACTIVE_HIGH (//)
+active high
+MSG_RES_ACTIVE_LOW (//)
+active low
+MSG_RES_ACTIVE_BOTH (//)
+both edges
+MSG_RES_SHARED (//)
+shared
+MSG_RES_WAKES (//)
+wakes the machine
+MSG_RES_BUS_MASTER (//)
+bus master
+MSG_RES_BITS (//)
+%u bits from bit %u
+MSG_RES_TEN_BIT (//)
+10-bit address
+MSG_RES_WORD_BITS (//)
+%u-bit words
+MSG_RES_DEBOUNCE (//)
+debounce %u.%02u ms
+MSG_RES_INPUT (//)
+input
+MSG_RES_OUTPUT (//)
+output
+MSG_RES_PRESERVE (//)
+kept as it is
+MSG_RES_IN_OUT (//)
+input and output
+MSG_RES_PULL_UP (//)
+pulled up
+MSG_RES_PULL_DOWN (//)
+pulled down
+MSG_RES_FUNCTION (//)
+function %u
+MSG_RES_CONFIG (//)
+configuration %u: %u
+MSG_RES_RATED (//)
+compatibility %s, performance %s
+MSG_RES_BYTES (//)
+%u bytes
+MSG_RATING_GOOD (//)
+good
+MSG_RATING_ACCEPTABLE (//)
+acceptable
+MSG_RATING_SUBOPTIMAL (//)
+poor
+;
+; A register's space.
+MSG_SPACE_MEMORY (//)
+in memory
+MSG_SPACE_IO (//)
+among the I/O ports
+MSG_SPACE_PCI (//)
+in PCI configuration space
+MSG_SPACE_EC (//)
+in the embedded controller
+MSG_SPACE_FIXED (//)
+in the processor
+MSG_SPACE_OTHER (//)
+in another space
+;
+; The events' columns.
+MSG_COLUMN_EVENT (//)
+Event
+MSG_COLUMN_METHOD (//)
+Method
+MSG_COLUMN_WAKES (//)
+Wakes
+MSG_COLUMN_ON (//)
+On
+MSG_COLUMN_RAISED (//)
+Raised
+MSG_NO_EVENTS (//)
+No events: the firmware's code is not started, or the machine reports none.
+;
+; An event.
+MSG_EVENT_LOCK (//)
+The firmware's lock given back
+MSG_EVENT_SLEEP_BUTTON (//)
+The sleep button
+MSG_EVENT_ALARM (//)
+The clock's alarm
+MSG_EVENT_FIXED (//)
+Fixed event %u
+MSG_EVENT_GENERAL (//)
+General event %u
+MSG_EVENT_CONTROLLER (//)
+General event %u: the embedded controller's
+MSG_EVENT_WAKES (//)
+the machine
+MSG_EVENT_ON (//)
+yes
+MSG_EVENT_OFF (//)
+no
+;
+; The notifications' columns.
+MSG_COLUMN_TIME (//)
+Time
+MSG_COLUMN_NODE (//)
+About
+MSG_COLUMN_VALUE (//)
+Value
+MSG_COLUMN_MEANING (//)
+What it means
+MSG_NOTICES_MISSED (//)
+%u notifications before this one were missed
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK (//)
+Look for devices on the bus again
+MSG_NOTIFY_DEVICE_CHECK (//)
+Look for the device again
+MSG_NOTIFY_WAKE (//)
+The device woke the machine
+MSG_NOTIFY_EJECT (//)
+The device is asked to be taken out
+MSG_NOTIFY_CHECK_LIGHT (//)
+Look for the device again, without its children
+MSG_NOTIFY_FREQUENCY (//)
+The device cannot run at the bus's speed
+MSG_NOTIFY_BUS_MODE (//)
+The device cannot work in the bus's mode
+MSG_NOTIFY_POWER_FAULT (//)
+The device's power failed
+MSG_NOTIFY_CAPABILITIES (//)
+The device's capabilities changed
+MSG_NOTIFY_LOCATION (//)
+The device's place changed
+MSG_NOTIFY_LOCALITY (//)
+The device's nearness to processors and memory changed
+MSG_NOTIFY_SHUTDOWN (//)
+The machine is asked to be shut down
+MSG_NOTIFY_AFFINITY (//)
+The device's processors changed
+MSG_NOTIFY_MEMORY (//)
+The memory's bandwidth changed
+MSG_NOTIFY_RECOVER (//)
+The device was disconnected and should be recovered
+MSG_NOTIFY_STARTED (//)
+The firmware's code is started
+MSG_NOTIFY_RESERVED (//)
+A value with no meaning yet
+MSG_NOTIFY_OWN (//)
+The device's own
+MSG_NOTIFY_PRESSED (//)
+The button was pressed
+MSG_NOTIFY_LID (//)
+The lid was opened or closed
+MSG_NOTIFY_BATTERY_STATE (//)
+The battery's state changed
+MSG_NOTIFY_BATTERY_INFO (//)
+The battery was put in, taken out, or changed
+MSG_NOTIFY_MAINS (//)
+The mains adapter was plugged in or out
+MSG_NOTIFY_SPEEDS (//)
+The processor's speeds changed
+MSG_NOTIFY_IDLE (//)
+The processor's idle states changed
+MSG_NOTIFY_TEMPERATURE (//)
+The temperature changed
+MSG_NOTIFY_TRIP_POINTS (//)
+The temperatures to act at changed
+;
+; What a name answered.
+MSG_COLUMN_ANSWER (//)
+Answer
+MSG_EVAL_NOT_FOUND (//)
+There is no such name.
+MSG_EVAL_FAILED (//)
+The method ended with an error: C:Log says which.
+MSG_EVAL_BAD_ARGS (//)
+The arguments were refused.
+MSG_EVAL_NO_MEMORY (//)
+There is not enough memory for the answer.
+MSG_EVAL_NOT_STARTED (//)
+The firmware's code is not started.
+MSG_EVAL_TOO_MANY (//)
+A method takes at most %u arguments.
+MSG_EVAL_BUFFER (//)
+a buffer of %u bytes
+MSG_EVAL_PACKAGE (//)
+a package of %u
+MSG_EVAL_NAME (//)
+the name %s
+MSG_EVAL_OTHER (//)
+%s %s
+MSG_EVAL_NOTHING (//)
+nothing
+MSG_EVAL_MORE_ROWS (//)
+%u more rows not shown
+;
+; What is no data.
+MSG_TYPE_FIELD (//)
+the field
+MSG_TYPE_DEVICE (//)
+the device
+MSG_TYPE_EVENT (//)
+the event
+MSG_TYPE_METHOD (//)
+the method
+MSG_TYPE_MUTEX (//)
+the mutex
+MSG_TYPE_REGION (//)
+the region
+MSG_TYPE_POWER (//)
+the power resource
+MSG_TYPE_PROCESSOR (//)
+the processor
+MSG_TYPE_THERMAL (//)
+the thermal zone
+MSG_TYPE_BUFFER_FIELD (//)
+the buffer field
+MSG_TYPE_TABLE (//)
+the table
+MSG_TYPE_DEBUG (//)
+the debug object
+MSG_TYPE_OTHER (//)
+the object
+;
+; Said on the console.
+MSG_BAD_PAGE (//)
+%s: PAGE is TABLES, DEVICES, EVENTS or EVALUATE\n
+MSG_NO_LIBRARY (//)
+%s: %s cannot be opened\n
+MSG_NO_MEMORY (//)
+%s: not enough memory\n
+MSG_NO_WINDOW (//)
+%s: the window cannot be opened\n

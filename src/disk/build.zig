@@ -320,6 +320,7 @@ const window_programs = [_]Program{
     .{ .disk = "System/Update", .source = "system/update/update.zig", .name = "sysupdate", .set = .storage },
     .{ .disk = "Installer", .source = "installer/installer.zig", .name = "installer", .set = .storage, .imports = &.{"install"}, .strings = "installer/installer.cd" },
     .{ .disk = "System/SystemScan", .source = "system/systemscan/systemscan.zig", .name = "systemscan", .set = .gui },
+    .{ .disk = "System/ACPI", .source = "system/acpi/acpi.zig", .name = "sysacpi", .set = .gui, .strings = "system/acpi/acpi.cd" },
     .{ .disk = "Commodities/Exchange", .source = "commodities/exchange/exchange.zig", .name = "exchange", .set = .commodities },
     .{ .disk = "Commodities/NoCapsLock", .source = "commodities/nocapslock/nocapslock.zig", .name = "nocapslock", .set = .commodities, .imports = &.{"commodity"} },
     .{ .disk = "Commodities/NumericPad", .source = "commodities/numericpad/numericpad.zig", .name = "numericpad", .set = .commodities, .imports = &.{"commodity"} },
@@ -560,7 +561,8 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// What the 64-bit machines - RISC-V 64 under SBI, AArch64 under PSCI,
 /// x86-64 under UEFI - have and the ESP32s do not: PCI, the command that
 /// lists it, and the USB controllers and SSDs on it; the command that lists
-/// and saves a firmware's description tables. The install, which
+/// and saves a firmware's description tables, and the window that shows
+/// them and what the firmware's code describes. The install, which
 /// puts a system onto a card or an SSD for a machine whose firmware loads
 /// a kernel from a partition - an ESP32's kernel is in its flash - and
 /// update.library, C:Update and SYS:System/Update, which bring such a
@@ -573,7 +575,7 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// chip.vcodec goes with them: it drives videodec.resource, which no
 /// ESP32 has, and carries the parameter-set readers it reads a stream's
 /// colours with - 60 KB for a chip that is not there.
-const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime" };
+const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime" };
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.
@@ -600,6 +602,7 @@ const no_3d = [_][]const u8{ "facet.library", "raster", "cube", "facetcube", "fa
 const rv64_only_files = [_][]const u8{
     "System/Docs/Update.md",
     "System/Docs/SystemScan.md",
+    "System/Docs/ACPI.md",
     "tests/datatypes/Paints.json",
 };
 
@@ -1102,6 +1105,7 @@ pub const files = [_]File{
     .{ .disk = "System/Docs/Network.md", .source = "system/network/README.md" },
     .{ .disk = "System/Docs/Update.md", .source = "system/update/README.md" },
     .{ .disk = "System/Docs/SystemScan.md", .source = "system/systemscan/README.md" },
+    .{ .disk = "System/Docs/ACPI.md", .source = "system/acpi/README.md" },
     // SYS:Commodities/Docs - the same for the commodities.
     .{ .disk = "Commodities/Docs/Exchange.md", .source = "commodities/exchange/README.md" },
     .{ .disk = "Commodities/Docs/NoCapsLock.md", .source = "commodities/nocapslock/README.md" },
