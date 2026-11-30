@@ -4480,8 +4480,24 @@ The parts:
 - **The texture state.** `tiling.Layout.four` gives the TMU twice the width and twice the height, as v3dv's image of four does (v3dvx_image.c:48, :95-96). Its level 0 is UIF, as V3 laid it out.
 - **The masks and the image.** The V3D's sampled colour and depth masks say 1|4, as v3dv's do (v3dv_device.c:1026-1027, 1179-1189). An image of four that is sampled is made in quads: a colour that is no attachment, filled by a copy or a clear, and a depth attachment, which the frame of four stores into its quads since 1.147.
 
+**Done in 1.263: textureSize and textureSamples of an image of four** (until then a left-out, *facet-wide*: the front end refused both, for every device).
+- **The size.** OpImageQuerySize of a sampled image of four is vtn's txs of no level (spirv_to_nir.c:3098-3108). `sizeOfFour` makes it the `texture_size` an OpImageQuerySizeLod makes, at level 0, the one level an image of four has. ntq_emit_txs answers it from the words the draw writes of the view's sides (nir_to_vir.c:915-960): two integers, or three for an array, the layers last and not minified (:944-947).
+  - The draw's sides are the image's own, not the twice-as-wide ones `tiling.Layout.four` gives the TMU.
+  - Of a sampled image of one sample, the walk refuses it (Error.Body), as vtn asserts.
+- **The samples.** OpImageQuerySamples (107) is vtn's texture_samples (:3137-3141). It is a step of its own, `Tag.texture_samples`, which `to_vir` makes QUNIFORM_TEXTURE_SAMPLES (nir_to_vir.c:976-978). The draw writes the image's samples, as v3dv does (v3dv_uniforms.c:410-412), as the sixth of `Configuration.sizes` (`TextureSize.Field.samples`). It is taken of an image of four alone, and gives the image a unit when nothing else does.
+- **Both are tex instructions** where nir_opt_peephole_select looks, so an arm that asks either stays a branch, as one that samples does. A storage image's size stays an intrinsic, as before.
+- **The cores** read both off the Texture their function is given (`width`, `height`, `samples`), as they did. FacetBoth's `fourSizedFragment` does.
+- **Four new references:**
+  - `glslc_size_four`, at -O, places a fetch by the size and picks its sample by the count;
+  - `glslc_size_four_layers` asks both of a sampler2DMSArray;
+  - `glslc_samples_four` asks the samples alone;
+  - `glslc_four_arms` asks each in an arm of its own, and both arms stay branches.
+- **The host tests** check the steps, the size's level, and the words each program asks of the draw. They also check four refusals: either query of a sampler2D, a size of one integer, and a count of two.
+- **Ten mutants, nine killed by the host tests.** The one that lives keeps an arm's size of four as a storage image's size is kept, not as a tex instruction. Both leave the arm a branch. They differ only where the arm repeats a size query made before the selection, which nir_opt_cse takes out first (1.185), and glslc -O merges such a repeat itself.
+- **On the CM5 (f293):** FacetProbe passes 1119 checks. FacetBoth's 358 old cases and ROBUST's 361 are each what 1.262 gave. The new case is 4 pixels apart, 122 at worst. They are the 4 pixels at which "four samples drawn into and fetched" is apart, where the two devices' images of four differ, each texel read at 0.8: the first, at 331,100, is (0x26, 0x33) made (0x1E, 0x29) on the cores and (0x4D, 0x1F) made (0x3E, 0x19) on the V3D. Its blue, 0xA3, the width over 1000, and its alpha, 0xB8, the height times the samples over 2000, are the same on both.
+- **FacetBoth 1.109** draws `glslc_size_four` as "shipped size of four samples", over the image of four that "four samples drawn into and fetched" draws. Its blue is the width over 1000 and its alpha the height times the samples over 2000, so that no channel sits at a half of a byte, where a conversion to UNORM may give either neighbour.
+
 Still left out. Each is marked *facet-wide* or *V3D-only*, as above:
-- **OpImageQuerySize and OpImageQuerySamples**, textureSize and textureSamples of an image of four. The profile takes neither, for any image. v3d answers textureSamples with a uniform (QUNIFORM_TEXTURE_SAMPLES, nir_to_vir.c:976-978), and textureSize through ntq_emit_txs (:980-982). *Facet-wide*.
 - **A ConstOffset on a fetch of four**, refused (Error.Operands). GLSL has no texelFetchOffset of a sampler2DMS, so glslc writes none. *Facet-wide*.
 - **An image of four that is sampled and a colour attachment**, refused as one of one is, until item 48's V3D half. The format query holds the 1 bit wherever it holds the 4, so the two go together. *V3D-only*. Made since 1.210.
 - **An input attachment of four**, refused until item 56. *V3D-only*. Made since 1.216; a pipeline that reads one through SubpassDataMS is still refused (item 56).
@@ -6166,8 +6182,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 **Images CreateImage refuses that Vulkan lets a program make.** These are facet-wide: both devices refuse them.
 - A colour attachment that is sampled and written through as a storage image at once (1.210, item 48). Each device samples an image it draws into where it lies, but neither writes one through as well.
 
-**SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** These are facet-wide: the compiler's front end refuses them on every device.
-- OpImageQuerySize and OpImageQuerySamples of an image of four, textureSize and textureSamples of a sampler2DMS (1.209). Both are the ImageQuery capability's, which the profile takes. v3d answers textureSamples with a uniform (nir_to_vir.c:976-978), and textureSize through ntq_emit_txs (:980-982).
+**SPIR-V the profile refused that a Vulkan 1.0 shader may hold:** none since 1.263 (item 61). OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) are now taken. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 
 ## Deferred by the decision, not out of reach
 

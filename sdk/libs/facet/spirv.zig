@@ -130,6 +130,9 @@ pub const Op = enum(u16) {
     // spirv_to_nir.c; since facet 1.219).
     image_query_size = 104,
     image_query_levels = 106,
+    // The samples of an image of four: NIR's texture_samples
+    // (vtn_handle_texture, spirv_to_nir.c; since facet 1.263).
+    image_query_samples = 107,
     convert_f_to_u = 109,
     convert_f_to_s = 110,
     convert_s_to_f = 111,
