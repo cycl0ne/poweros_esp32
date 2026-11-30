@@ -838,26 +838,30 @@ pub const profile: spirv.Profile = .{
         // nir_lower_tex.c:53-109; since 1.266).
              .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod,
         .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod,
+        // A gather of four texels, one component of each or each compared,
+        // textureGather: vtn's tg4 (spirv_to_nir.c:3079-3087), which the
+        // TMU gathers in P2's gather mode (v3d_tex.c:261-264; since 1.268).
+        .image_gather,                   .image_dref_gather,
         // A fragment program's derivatives, dFdx, dFdy and fwidth, and
         // their Fine and Coarse forms: vtn's ddx and ddy intrinsics
         // (vtn_alu.c:627-655), which v3d makes FDX and FDY
         // (nir_to_vir.c:4114-4127; since 1.267).
-        .dpdx,                           .dpdy,
-        .fwidth,                              .dpdx_fine,                           .dpdy_fine,                      .fwidth_fine,
-        .dpdx_coarse,                         .dpdy_coarse,                         .fwidth_coarse,
+        .dpdx,                                .dpdy,                                .fwidth,                         .dpdx_fine,
+        .dpdy_fine,                           .fwidth_fine,                         .dpdx_coarse,                    .dpdy_coarse,
+        .fwidth_coarse,
         // An input attachment read where the pixel is, a subpassLoad
         // (since 1.215), or a storage image's texel; and one written
         // (since 1.218); and a storage image's size (since 1.219), and
         // an image of four's, and its samples (since 1.263).
-                         .image_read,
-        .image_write,                         .image_query_size,                    .image_query_samples,
+                              .image_read,                          .image_write,                    .image_query_size,
+        .image_query_samples,
         // The bit operations, as nir_lower_alu and nir_opt_algebraic lower
         // them for a device of no BFE, BFM or BFI (since 1.202).
-                   .bit_field_insert,
-        .bit_field_s_extract,                 .bit_field_u_extract,                 .bit_reverse,                    .bit_count,
+                        .bit_field_insert,                    .bit_field_s_extract,            .bit_field_u_extract,
+        .bit_reverse,                         .bit_count,
         // A compute program's workgroup waiting for all its invocations
         // (since 1.203).
-        .control_barrier,
+                                  .control_barrier,
     },
     // Workgroup: a compute program's shared memory (since 1.203).
     .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
@@ -1398,6 +1402,9 @@ pub const Step = struct {
     /// A sample's ConstOffset, in texels along s, t and r, each -8 to 7
     /// (since 1.180).
     offsets: [3]i8 = @splat(0),
+    /// A gather's Component, the channel P2's gather_component takes of
+    /// each texel (v3d_tex.c:261-262; since 1.268).
+    component: u2 = 0,
 };
 
 /// How a sample's level of detail is found, a nir_tex_instr's op: from
@@ -1430,6 +1437,14 @@ pub const Lookup = enum(u8) {
     /// writes the sources in their order (v3d_tex.c:205-218; since
     /// 1.238).
     fetch_sample_level,
+    /// A gather, NIR's tg4: of the first level, which P2's
+    /// disable_autolod tells the TMU, no level written, and the lookup
+    /// started at TMUS, or TMUSCM for a cube (v3d_tex.c:261-264,
+    /// :375-384). Its level is no derivative's: Vulkan's tg4 is not
+    /// is_gather_implicit_lod, which ImageGatherBiasLodAMD alone makes
+    /// one (nir_tex_instr_has_implicit_derivative, nir.c:3637-3649;
+    /// spirv_to_nir.c:3517-3524; since 1.268).
+    gather,
 
     /// nir_tex_instr_has_implicit_derivative: whether the quad's helper
     /// pixels are needed for the coordinate.
@@ -4258,8 +4273,9 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         // (nir_to_vir.c:2265, :2269-2279), which finds
                         // the arm without it (since 1.185).
                         .image_sample_implicit_lod, .image_sample_dref_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_explicit_lod, .image_fetch, .image_query_size_lod, .image_query_levels, .image_query_samples => texture = true,
-                        // So is a projected sample (since 1.266).
-                        .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => texture = true,
+                        // So is a projected sample (since 1.266), and a
+                        // gather (since 1.268).
+                        .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod, .image_gather, .image_dref_gather => texture = true,
                         // A subpassLoad is a txf; a storage image's texel
                         // read or written an image_load or an
                         // image_store, intrinsics
@@ -8166,7 +8182,9 @@ fn equalSteps(work: *const Work, a: Step, b: Step) bool {
 /// nir_opt_cse would merge them: not ported (since 1.185).
 fn sameLookup(a: Step, b: Step) bool {
     if (a.tag != .sample and a.tag != .sample_compared) return true;
-    return a.lookup == b.lookup and std.mem.eql(i8, &a.offsets, &b.offsets);
+    // A gather's component is the tex instruction's own field, which
+    // nir_instrs_equal compares (nir_instr_set.c; since 1.268).
+    return a.lookup == b.lookup and std.mem.eql(i8, &a.offsets, &b.offsets) and a.component == b.component;
 }
 
 /// Whether a step's two operands may be either way about
@@ -9501,6 +9519,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
         },
         .image_sample_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_implicit_lod, .image_sample_dref_explicit_lod, .image_fetch => try readSample(work, instruction.op, operands),
         .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => try readSample(work, instruction.op, operands),
+        .image_gather, .image_dref_gather => try readGather(work, instruction.op, operands),
         .dpdx, .dpdy, .fwidth, .dpdx_fine, .dpdy_fine, .fwidth_fine, .dpdx_coarse, .dpdy_coarse, .fwidth_coarse => try derivative(work, instruction.op, operands),
         // An input attachment's subpassLoad, or a storage image's texel
         // (since 1.218).
@@ -12398,6 +12417,84 @@ fn readSample(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
     work.step_of[id] = at;
     if (work.sampled == none) work.sampled = at;
     work.sample_count += 1;
+}
+
+/// An OpImageGather or an OpImageDrefGather, vtn's tg4 (spirv_to_nir.c:
+/// 3079-3087): the four texels a bilinear sample at the coordinate would
+/// mix, of a 2D image, a cube or an array of either (:3083-3085). A
+/// gather's Component is a constant (vtn_constant_uint, :3359-3363), the
+/// channel P2 gathers of each texel (gather_component, v3d_tex.c:262); a
+/// Dref gather's reference is its comparator (:3352-3357), which goes to
+/// TMUDREF (v3d_tex.c:155-159). Its result is four floats of either.
+///
+/// Of the image operands a ConstOffset alone, P2's as a sample's
+/// (handle_tex_src, v3d_tex.c:158-170), held to -8..7, which is v3dv's
+/// minTexelGatherOffset and maxTexelGatherOffset (v3dv_device.c:
+/// 1171-1172). A Bias and a Lod are a gather's only under
+/// ImageGatherBiasLodAMD (spirv_to_nir.c:3423-3439, :3517-3524); an
+/// Offset and ConstOffsets want ImageGatherExtended, which the profile
+/// does not take, and so is no Offset or ConstOffsets here.
+///
+/// What the TMU hands back is in its own order, which v3d has
+/// lower_tg4_broadcom_swizzle put in Vulkan's (vir.c:804): (2, 3, 1, 0)
+/// of it (swizzle_tg4_broadcom, nir_lower_tex.c:1087-1097, :1779-1781),
+/// a construct of the gather's floats here. It reads them unpacked:
+/// lower_tex_packing puts its unpacking straight after the tex and hands
+/// it the tex's later uses, the swizzle's among them (:1172, :1216,
+/// :1807-1811; since 1.268).
+fn readGather(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
+    const compared = op == .image_dref_gather;
+    // ResultType, Result, SampledImage, Coordinate, the Component or the
+    // Dref, and then the image operands.
+    if (operands.len < 5) return Error.Body;
+    const type_id = try idOf(operands[0]);
+    const id = try idOf(operands[1]);
+    if (try kindOf(work, type_id) != .f32x4) return Error.Type;
+    const which = work.sampler_of[try idOf(operands[2])];
+    if (which == none) return Error.Body;
+    // A comparison of whole numbers is no SPIR-V (OpImageDrefGather's
+    // Sampled Type a float).
+    if (compared and work.samplers[which].whole != .none) return Error.Type;
+    if (!resultOf(work, type_id, work.samplers[which].whole)) return Error.Type;
+    const dim = work.samplers[which].dim;
+    // vtn_assert of a 2D image or a cube (spirv_to_nir.c:3083-3085), an
+    // array of either; an image of four is sampled by no tg4.
+    if (dim == .volume or work.samplers[which].multisampled) return Error.Body;
+    var made: Step = .{
+        .tag = if (compared) .sample_compared else .sample,
+        .kind = .f32x4,
+        .a = try sampledAt(work, operands[3], dim),
+        .b = if (compared) try operand(work, operands[4], .f32x1) else 0,
+        .at = which,
+        .from = .{ none, 0, 0, 0 },
+        .lookup = .gather,
+    };
+    if (!compared) made.component = try gatherComponent(work, operands[4]);
+    if (operands.len > 5) {
+        const mask = operands[5];
+        const const_offset = @intFromEnum(spirv.ImageOperands.const_offset);
+        if (mask & ~const_offset != 0) return Error.Operands;
+        if (operands.len != 6 + @as(usize, @popCount(mask))) return Error.Body;
+        if (mask != 0) made.offsets = try texelOffsets(work, operands[6], dim);
+    }
+    const gathered = try put(work, made);
+    if (work.sampled == none) work.sampled = gathered;
+    work.sample_count += 1;
+    var swizzled: Step = .{ .tag = .construct, .kind = .f32x4 };
+    swizzled.from = @splat(gathered);
+    swizzled.part = .{ 2, 3, 1, 0 };
+    work.step_of[id] = try put(work, swizzled);
+}
+
+/// A gather's Component: a constant, as vtn_constant_uint asks
+/// (spirv_to_nir.c:3359-3363), of 0 to 3, which SPIR-V's OpImageGather
+/// leaves undefined past (since 1.268).
+fn gatherComponent(work: *const Work, word: u32) Error!u2 {
+    const id = try idOf(word);
+    if (!isConstant(work, id) or work.wide[id] != 1) return Error.Type;
+    const value: u32 = @bitCast(work.pool[work.points[id]]);
+    if (value > 3) return Error.Operands;
+    return @intCast(value);
 }
 
 /// An OpImageRead of an input attachment, vtn's image_deref_load of a
@@ -15753,6 +15850,162 @@ test "a texel a derivative reads is sampled in the quad's helper lanes too, wher
         skipped = k;
     };
     try testing.expect(negated.skip_helpers[skipped.?]);
+}
+
+/// The step a gather is, its program's one sample (since 1.268).
+fn gatherOf(work: *const Work) !Step {
+    const gathered = try onlySample(work);
+    try testing.expectEqual(Lookup.gather, gathered.lookup);
+    return gathered;
+}
+
+/// That the colour `work` stores is a gather's floats 2, 3, 1 and 0
+/// (since 1.268).
+fn expectGatherOrder(work: *const Work) !void {
+    for ([4]u8{ 2, 3, 1, 0 }, 0..) |want, k| {
+        const float = partOf(work, work.stored[0], @intCast(k));
+        const tag = work.steps[float.step].tag;
+        try testing.expect(tag == .sample or tag == .sample_compared);
+        try testing.expectEqual(want, float.part);
+    }
+}
+
+test "a gather, textureGather, is a tg4 of the first level: P2's gather mode and component with the automatic level disabled, the lookup at TMUS, and its floats the TMU's 2, 3, 1 and 0" {
+    // vtn's tg4, its Component a constant (spirv_to_nir.c:3079-3087,
+    // :3359-3363). v3d_vir_emit_tex sets P2's gather_mode, its
+    // gather_component and disable_autolod of a tg4 (v3d_tex.c:261-264),
+    // so P2 is written (:306-309, :370-371), and the lookup is a regular
+    // one at TMUS (:382-384). V3D42_TMU_CONFIG_PARAMETER_2: the op 15 at bit 20,
+    // gather mode at 7, the component at 5-6, disable_autolod at 1
+    // (v3d_packet.xml:1578-1593). The four floats are
+    // swizzle_tg4_broadcom's (2, 3, 1, 0) of the TMU's (nir_lower_tex.c:
+    // 1087-1097; since 1.268).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_gather);
+    const gathered = try gatherOf(&work);
+    try testing.expectEqual(Tag.sample, gathered.tag);
+    try testing.expectEqual(@as(u2, 1), gathered.component);
+    try testing.expectEqual(none, gathered.from[0]);
+    try expectTmuWritesEnding(code, &.{"tmut"}, "tmus");
+    try testing.expectEqualSlices(Word, &sampledStream(0x00F000A2), code.stream());
+    try testing.expectEqual(@as(usize, 4), countOf(code, "ldtmu"));
+    try expectGatherOrder(&work);
+    // It skips the helper lanes its varying's place differs over.
+    for (work.program(), 0..) |each, k| if (each.tag == .sample) {
+        try testing.expect(work.skip_helpers[k]);
+    };
+    // Its level is no derivative's (nir_tex_instr_has_implicit_derivative,
+    // nir.c:3637-3649), so the texel it reads its place from needs no
+    // helper lanes either (nir_opt_load_skip_helpers.c:151-156), as that
+    // of a sample whose level the quad's derivatives give would.
+    var dependent: Work = .{};
+    _ = try throughMesa(&dependent, &reference.glslc_gather_dependent);
+    var levelled: ?usize = null;
+    for (dependent.program(), 0..) |each, k| if (each.tag == .sample and each.lookup == .lod) {
+        levelled = k;
+    };
+    try testing.expect(dependent.skip_helpers[levelled.?]);
+    // The plan writes no P2.
+    var plan: Work = .{};
+    try testing.expectError(Error.Operands, compile(&plan, &reference.glslc_gather));
+}
+
+test "a gather's ConstOffset is P2's as a sample's, and a RelaxedPrecision gather's four half-floats are the TMU's two words, the first float the low half of the second" {
+    // handle_tex_src packs the offset into P2 (v3d_tex.c:158-170), beside
+    // the gather's fields (:261-264). lower_tex_packing's packing_16
+    // unpacks the half-floats (nir_lower_tex.c:1166-1218) before
+    // swizzle_tg4_broadcom's swizzle reads them (:1779-1781, :1807-1811),
+    // so the colour's x is the TMU's third half, the second word's low
+    // (since 1.268).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_gather_offset);
+    const gathered = try gatherOf(&work);
+    try testing.expectEqual(@as(u2, 0), gathered.component);
+    try testing.expectEqual([3]i8{ 1, -2, 0 }, gathered.offsets);
+    try testing.expectEqualSlices(Word, &sampledStream(0x00F0E182), code.stream());
+    try expectGatherOrder(&work);
+    // Of a RelaxedPrecision sampler: two words.
+    var half: Work = .{};
+    const half_code = try throughMesa(&half, &reference.glslc_gather_mediump);
+    try testing.expectEqual(@as(u2, 2), (try gatherOf(&half)).component);
+    try expectStream(&.{ halfTexture(0), .{ .sampler = .{ .bits = per_pixel_mask } }, .{ .float = @bitCast(@as(u32, 0x00F000C2)) } }, half_code.stream());
+    try testing.expectEqual(@as(usize, 2), countOf(half_code, "ldtmu"));
+    try expectGatherOrder(&half);
+    // Its x alone: the second word alone handed back.
+    var first: Work = .{};
+    const first_code = try throughMesa(&first, &reference.glslc_gather_x);
+    _ = try gatherOf(&first);
+    try expectStream(&.{ .{ .texture = .{ .unit = 0, .bits = 0b10 } }, .{ .sampler = .{ .bits = per_pixel_mask } }, .{ .float = @bitCast(@as(u32, 0x00F000A2)) } }, first_code.stream());
+    try testing.expectEqual(@as(usize, 1), countOf(first_code, "ldtmu"));
+}
+
+test "a Dref gather compares each of four texels with the reference TMUDREF takes and hands back four floats; a cube's is started at TMUSCM, a layer's written to TMUI" {
+    // vtn's tg4 of a comparator (spirv_to_nir.c:3352-3357), TMUDREF's
+    // (v3d_tex.c:155-157), its four floats as a gather's (since 1.268).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_gather_shadow);
+    const compared = try gatherOf(&work);
+    try testing.expectEqual(Tag.sample_compared, compared.tag);
+    try testing.expectEqual(Kind.f32x4, compared.kind);
+    try expectTmuWritesEnding(code, &.{ "tmut", "tmudref" }, "tmus");
+    // The place's 0.75 before the sample's words.
+    const shadow_stream = code.stream();
+    try testing.expectEqualSlices(Word, &sampledStream(0x00F00082), shadow_stream[shadow_stream.len - 3 ..]);
+    try testing.expectEqual(@as(usize, 4), countOf(code, "ldtmu"));
+    try expectGatherOrder(&work);
+    const cases = .{
+        .{ &reference.glslc_gather_cube, &[_][]const u8{ "tmut", "tmur" }, "tmuscm", 0x00F000E2 },
+        .{ &reference.glslc_gather_layers, &[_][]const u8{ "tmut", "tmui" }, "tmus", 0x00F000C2 },
+        .{ &reference.glslc_gather_cube_shadow, &[_][]const u8{ "tmut", "tmur", "tmudref" }, "tmuscm", 0x00F00082 },
+    };
+    inline for (cases) |case| {
+        var each: Work = .{};
+        const each_code = try throughMesa(&each, case[0]);
+        _ = try gatherOf(&each);
+        try expectTmuWritesEnding(each_code, case[1], case[2]);
+        const stream = each_code.stream();
+        try testing.expectEqualSlices(Word, &sampledStream(case[3]), stream[stream.len - 3 ..]);
+        try expectGatherOrder(&each);
+    }
+}
+
+test "two gathers at one place are one where their components are, and two where they are not; a gather's component is a constant of 0 to 3, its image 2D or a cube, and its operands a ConstOffset alone" {
+    // nir_opt_cse compares a tex's component (nir_instr_set.c; since
+    // 1.268).
+    var two: Work = .{};
+    _ = try throughMesa(&two, &reference.glslc_gather_two);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&two, .sample));
+    var merged: Work = .{};
+    _ = try throughMesa(&merged, &comptime patched(&reference.glslc_gather_two, .image_gather, 1, 4, 20));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&merged, .sample));
+    // vtn_constant_uint (spirv_to_nir.c:3359-3363): the place is no
+    // constant; and 4 is no component.
+    var work: Work = .{};
+    try expectRefusal(Error.Type, throughMesa(&work, &comptime patched(&reference.glslc_gather, .image_gather, 0, 4, 18)));
+    // Nor is an id of one float that is no constant: a Dref gather's
+    // reference made a gather's component, and the variable it is
+    // loaded from, which has a width as a constant has.
+    try expectRefusal(Error.Type, throughMesa(&work, &comptime withOpcode(&reference.glslc_gather_shadow, .image_dref_gather, .image_gather)));
+    try expectRefusal(Error.Type, throughMesa(&work, &comptime patched(&withOpcode(&reference.glslc_gather_shadow, .image_dref_gather, .image_gather), .image_gather, 0, 4, 25)));
+    try expectRefusal(Error.Operands, throughMesa(&work, &comptime patched(&reference.glslc_gather, .constant, 0, 2, 4)));
+    // A 3D image's gather is no SPIR-V (vtn_assert, :3083-3085).
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.glslc_gather, .type_image, 0, 2, 2)));
+    // A Bias is ImageGatherBiasLodAMD's; an offset past -8..7 is not
+    // v3dv's (v3dv_device.c:1171-1172).
+    try expectRefusal(Error.Operands, throughMesa(&work, &comptime patched(&reference.glslc_gather_offset, .image_gather, 0, 5, 1)));
+    try expectRefusal(Error.Operands, throughMesa(&work, &comptime patched(&reference.glslc_gather_offset, .constant, 1, 2, @bitCast(@as(i32, -9)))));
+    // ConstOffsets and an Offset the program computes want
+    // ImageGatherExtended, which the profile does not take.
+    try expectRefusal(Error.Refused, throughMesa(&work, &reference.glslc_gather_offsets));
+    try expectRefusal(Error.Refused, throughMesa(&work, &reference.glslc_gather_dynamic));
+    // In a selection's arm a gather is a tex instruction, which
+    // block_check_for_allowed_instrs lets through no arm
+    // (nir_opt_peephole_select.c:59-326), so the arm is kept.
+    var arm: Work = .{};
+    _ = try throughMesa(&arm, &reference.glslc_gather_arm);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&arm, .begin_if));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&arm, .select));
+    _ = try gatherOf(&arm);
 }
 
 test "a cube of an array, of SampledCubeArray, is sampled at its direction normalized as a cube's and its cube as it is: the third float to TMUR, the fourth to TMUI, the lookup at TMUSCM (since 1.235)" {

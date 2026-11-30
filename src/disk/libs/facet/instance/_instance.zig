@@ -806,10 +806,11 @@ pub const limits: facet.PhysicalDeviceLimits = .{
     // asks for and the range this takes. **The V3D overrides both to 0**,
     // because it refuses the operand (`compile.Error.Operands`).
     //
-    // No gather of four texels is taken: `OpImageGather` is in no profile
-    // here and `shader_image_gather_extended` is reported false, which is
-    // what makes 0 the mandatory value for the gather pair rather than a
-    // shortfall.
+    // No gather of four texels is taken on the cores: `OpImageGather` is
+    // in no profile of theirs, and `shader_image_gather_extended` is
+    // reported false, which is what makes 0 the mandatory value for the
+    // gather pair rather than a shortfall. The V3D's profile takes it
+    // since 1.268, and its driver says the texel offsets' range instead.
     .min_texel_offset = facet.texture.least_texel_offset,
     .max_texel_offset = facet.texture.most_texel_offset,
     .min_texel_gather_offset = 0,

@@ -44449,6 +44449,1234 @@ pub const glslc_derivative_outer = [_]u32{
     0x00010038,
 };
 
+/// textureGather of a sampler2D's green: OpImageGather of Component 1,
+/// vtn's tg4, which the TMU gathers in P2's gather mode, its component 1
+/// and the automatic level disabled, started at TMUS (v3d_tex.c:261-264;
+/// since 1.268). FacetBoth's "shipped gather", `shipped_gather` there.
+/// 128 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather.frag -o gather.spv
+/// spirv-val --target-env vulkan1.0 gather.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGather of a sampler2D's green, SPIR-V's
+/// // OpImageGather of Component 1: the four texels a bilinear sample would
+/// // mix, their green each.
+/// layout(set = 0, binding = 0) uniform sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGather(picture, at, 1);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 22
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %17
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %17 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeImage %6 2D 0 0 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypeVector %6 2
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %19 = OpTypeInt 32 1
+///          %20 = OpConstant %19 1
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %18 = OpLoad %15 %17
+///          %21 = OpImageGather %7 %14 %18 %20
+///                OpStore %9 %21
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000016, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047, 0x0000000D,
+    0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000003, 0x00090019, 0x0000000A, 0x00000006, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x0000000B, 0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040017, 0x0000000F,
+    0x00000006, 0x00000002, 0x00040020, 0x00000010, 0x00000001, 0x0000000F,
+    0x0004003B, 0x00000010, 0x00000011, 0x00000001, 0x00040015, 0x00000013,
+    0x00000020, 0x00000001, 0x0004002B, 0x00000013, 0x00000014, 0x00000001,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D,
+    0x0000000F, 0x00000012, 0x00000011, 0x00060060, 0x00000007, 0x00000015,
+    0x0000000E, 0x00000012, 0x00000014, 0x0003003E, 0x00000009, 0x00000015,
+    0x000100FD, 0x00010038,
+};
+
+/// textureGatherOffset of a sampler2D's red, (1, -2) texels away: the
+/// ConstOffset in P2's offset fields as a sample's (since 1.268).
+/// FacetBoth's "shipped gather offset", `shipped_gather_offset` there.
+/// 147 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_offset.frag -o gather_offset.spv
+/// spirv-val --target-env vulkan1.0 gather_offset.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGatherOffset of a sampler2D's red, (1, -2) texels
+/// // away: OpImageGather of Component 0 with a ConstOffset.
+/// layout(set = 0, binding = 0) uniform sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGatherOffset(picture, at, ivec2(1, -2), 0);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 26
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %17
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %17 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeImage %6 2D 0 0 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypeVector %6 2
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %19 = OpTypeInt 32 1
+///          %20 = OpTypeVector %19 2
+///          %21 = OpConstant %19 1
+///          %22 = OpConstant %19 -2
+///          %23 = OpConstantComposite %20 %21 %22
+///          %24 = OpConstant %19 0
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %18 = OpLoad %15 %17
+///          %25 = OpImageGather %7 %14 %18 %24 ConstOffset %23
+///                OpStore %9 %25
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather_offset = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001A, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047, 0x0000000D,
+    0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000003, 0x00090019, 0x0000000A, 0x00000006, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x0000000B, 0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040017, 0x0000000F,
+    0x00000006, 0x00000002, 0x00040020, 0x00000010, 0x00000001, 0x0000000F,
+    0x0004003B, 0x00000010, 0x00000011, 0x00000001, 0x00040015, 0x00000013,
+    0x00000020, 0x00000001, 0x00040017, 0x00000014, 0x00000013, 0x00000002,
+    0x0004002B, 0x00000013, 0x00000015, 0x00000001, 0x0004002B, 0x00000013,
+    0x00000016, 0xFFFFFFFE, 0x0005002C, 0x00000014, 0x00000017, 0x00000015,
+    0x00000016, 0x0004002B, 0x00000013, 0x00000018, 0x00000000, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D, 0x0000000F,
+    0x00000012, 0x00000011, 0x00080060, 0x00000007, 0x00000019, 0x0000000E,
+    0x00000012, 0x00000018, 0x00000008, 0x00000017, 0x0003003E, 0x00000009,
+    0x00000019, 0x000100FD, 0x00010038,
+};
+
+/// textureGather of a RelaxedPrecision sampler2D's blue: four half-floats
+/// in two words, which lower_tex_packing unpacks before the swizzle
+/// (since 1.268). FacetBoth's "shipped gather mediump",
+/// `shipped_gather_mediump` there.
+/// 137 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_mediump.frag -o gather_mediump.spv
+/// spirv-val --target-env vulkan1.0 gather_mediump.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGather of a RelaxedPrecision sampler2D's blue,
+/// // whose four come back as half-floats, two to a word.
+/// layout(set = 0, binding = 0) uniform mediump sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGather(picture, at, 2);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 22
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %17
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %13 RelaxedPrecision
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %14 RelaxedPrecision
+///                OpDecorate %17 Location 0
+///                OpDecorate %21 RelaxedPrecision
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeImage %6 2D 0 0 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypeVector %6 2
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %19 = OpTypeInt 32 1
+///          %20 = OpConstant %19 2
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %18 = OpLoad %15 %17
+///          %21 = OpImageGather %7 %14 %18 %20
+///                OpStore %9 %21
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather_mediump = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000016, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00030047, 0x0000000D, 0x00000000, 0x00040047, 0x0000000D, 0x00000021,
+    0x00000000, 0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00030047,
+    0x0000000E, 0x00000000, 0x00040047, 0x00000011, 0x0000001E, 0x00000000,
+    0x00030047, 0x00000015, 0x00000000, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017,
+    0x00000007, 0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003,
+    0x00000007, 0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019,
+    0x0000000A, 0x00000006, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+    0x00000001, 0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020,
+    0x0000000C, 0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D,
+    0x00000000, 0x00040017, 0x0000000F, 0x00000006, 0x00000002, 0x00040020,
+    0x00000010, 0x00000001, 0x0000000F, 0x0004003B, 0x00000010, 0x00000011,
+    0x00000001, 0x00040015, 0x00000013, 0x00000020, 0x00000001, 0x0004002B,
+    0x00000013, 0x00000014, 0x00000002, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B,
+    0x0000000E, 0x0000000D, 0x0004003D, 0x0000000F, 0x00000012, 0x00000011,
+    0x00060060, 0x00000007, 0x00000015, 0x0000000E, 0x00000012, 0x00000014,
+    0x0003003E, 0x00000009, 0x00000015, 0x000100FD, 0x00010038,
+};
+
+/// textureGather of a sampler2DShadow: OpImageDrefGather, each texel
+/// compared with the reference TMUDREF takes, four floats (since 1.268).
+/// FacetBoth's "shipped gather shadow", `shipped_gather_shadow` there.
+/// 160 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_shadow.frag -o gather_shadow.spv
+/// spirv-val --target-env vulkan1.0 gather_shadow.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGather of a sampler2DShadow, SPIR-V's
+/// // OpImageDrefGather: each of the four texels compared with the
+/// // reference. The place is moved off the map's texel centres, which a
+/// // picture-sized map has each pixel's centre on.
+/// layout(set = 0, binding = 0) uniform sampler2DShadow shadow;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 1) in float reference;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGather(shadow, at * 0.75 + 0.125, reference);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 29
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %17 %25
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %17 Location 0
+///                OpDecorate %25 Location 1
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeImage %6 2D 1 0 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypeVector %6 2
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %19 = OpConstant %6 0.75
+///          %21 = OpConstant %6 0.125
+///          %24 = OpTypePointer Input %6
+///          %25 = OpVariable %24 Input
+///          %28 = OpConstantComposite %15 %21 %21
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %18 = OpLoad %15 %17
+///          %20 = OpVectorTimesScalar %15 %18 %19
+///          %23 = OpFAdd %15 %20 %28
+///          %26 = OpLoad %6 %25
+///          %27 = OpImageDrefGather %7 %14 %23 %26
+///                OpStore %9 %27
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather_shadow = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001D, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00000019,
+    0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E,
+    0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047,
+    0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x0000001E,
+    0x00000000, 0x00040047, 0x00000019, 0x0000001E, 0x00000001, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020,
+    0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008, 0x00000009,
+    0x00000003, 0x00090019, 0x0000000A, 0x00000006, 0x00000001, 0x00000001,
+    0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B, 0x0000000B,
+    0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B, 0x0004003B,
+    0x0000000C, 0x0000000D, 0x00000000, 0x00040017, 0x0000000F, 0x00000006,
+    0x00000002, 0x00040020, 0x00000010, 0x00000001, 0x0000000F, 0x0004003B,
+    0x00000010, 0x00000011, 0x00000001, 0x0004002B, 0x00000006, 0x00000013,
+    0x3F400000, 0x0004002B, 0x00000006, 0x00000015, 0x3E000000, 0x00040020,
+    0x00000018, 0x00000001, 0x00000006, 0x0004003B, 0x00000018, 0x00000019,
+    0x00000001, 0x0005002C, 0x0000000F, 0x0000001C, 0x00000015, 0x00000015,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D,
+    0x0000000F, 0x00000012, 0x00000011, 0x0005008E, 0x0000000F, 0x00000014,
+    0x00000012, 0x00000013, 0x00050081, 0x0000000F, 0x00000017, 0x00000014,
+    0x0000001C, 0x0004003D, 0x00000006, 0x0000001A, 0x00000019, 0x00060061,
+    0x00000007, 0x0000001B, 0x0000000E, 0x00000017, 0x0000001A, 0x0003003E,
+    0x00000009, 0x0000001B, 0x000100FD, 0x00010038,
+};
+
+/// textureGather of a samplerCube's alpha, started at TMUSCM (since
+/// 1.268).
+/// 128 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_cube.frag -o gather_cube.spv
+/// spirv-val --target-env vulkan1.0 gather_cube.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGather of a samplerCube's alpha.
+/// layout(set = 0, binding = 0) uniform samplerCube cube;
+/// layout(location = 0) in vec3 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGather(cube, at, 3);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 22
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %17
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %17 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeImage %6 Cube 0 0 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypeVector %6 3
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %19 = OpTypeInt 32 1
+///          %20 = OpConstant %19 3
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %18 = OpLoad %15 %17
+///          %21 = OpImageGather %7 %14 %18 %20
+///                OpStore %9 %21
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather_cube = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000016, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047, 0x0000000D,
+    0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000003, 0x00090019, 0x0000000A, 0x00000006, 0x00000003,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x0000000B, 0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040017, 0x0000000F,
+    0x00000006, 0x00000003, 0x00040020, 0x00000010, 0x00000001, 0x0000000F,
+    0x0004003B, 0x00000010, 0x00000011, 0x00000001, 0x00040015, 0x00000013,
+    0x00000020, 0x00000001, 0x0004002B, 0x00000013, 0x00000014, 0x00000003,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D,
+    0x0000000F, 0x00000012, 0x00000011, 0x00060060, 0x00000007, 0x00000015,
+    0x0000000E, 0x00000012, 0x00000014, 0x0003003E, 0x00000009, 0x00000015,
+    0x000100FD, 0x00010038,
+};
+
+/// textureGather of a sampler2DArray's blue, the layer to TMUI (since
+/// 1.268).
+/// 128 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_layers.frag -o gather_layers.spv
+/// spirv-val --target-env vulkan1.0 gather_layers.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGather of a sampler2DArray's blue.
+/// layout(set = 0, binding = 0) uniform sampler2DArray layers;
+/// layout(location = 0) in vec3 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGather(layers, at, 2);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 22
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %17
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %17 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeImage %6 2D 0 1 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypeVector %6 3
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %19 = OpTypeInt 32 1
+///          %20 = OpConstant %19 2
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %18 = OpLoad %15 %17
+///          %21 = OpImageGather %7 %14 %18 %20
+///                OpStore %9 %21
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather_layers = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000016, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047, 0x0000000D,
+    0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000003, 0x00090019, 0x0000000A, 0x00000006, 0x00000001,
+    0x00000000, 0x00000001, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x0000000B, 0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040017, 0x0000000F,
+    0x00000006, 0x00000003, 0x00040020, 0x00000010, 0x00000001, 0x0000000F,
+    0x0004003B, 0x00000010, 0x00000011, 0x00000001, 0x00040015, 0x00000013,
+    0x00000020, 0x00000001, 0x0004002B, 0x00000013, 0x00000014, 0x00000002,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D,
+    0x0000000F, 0x00000012, 0x00000011, 0x00060060, 0x00000007, 0x00000015,
+    0x0000000E, 0x00000012, 0x00000014, 0x0003003E, 0x00000009, 0x00000015,
+    0x000100FD, 0x00010038,
+};
+
+/// textureGather of a samplerCubeShadow: a cube's Dref gather (since
+/// 1.268).
+/// 137 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_cube_shadow.frag -o gather_cube_shadow.spv
+/// spirv-val --target-env vulkan1.0 gather_cube_shadow.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGather of a samplerCubeShadow.
+/// layout(set = 0, binding = 0) uniform samplerCubeShadow cube;
+/// layout(location = 0) in vec3 at;
+/// layout(location = 1) in float reference;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGather(cube, at, reference);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 23
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %17 %20
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %17 Location 0
+///                OpDecorate %20 Location 1
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeImage %6 Cube 1 0 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypeVector %6 3
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %19 = OpTypePointer Input %6
+///          %20 = OpVariable %19 Input
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %18 = OpLoad %15 %17
+///          %21 = OpLoad %6 %20
+///          %22 = OpImageDrefGather %7 %14 %18 %21
+///                OpStore %9 %22
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather_cube_shadow = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000017, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00000014,
+    0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E,
+    0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047,
+    0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x0000001E,
+    0x00000000, 0x00040047, 0x00000014, 0x0000001E, 0x00000001, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020,
+    0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008, 0x00000009,
+    0x00000003, 0x00090019, 0x0000000A, 0x00000006, 0x00000003, 0x00000001,
+    0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B, 0x0000000B,
+    0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B, 0x0004003B,
+    0x0000000C, 0x0000000D, 0x00000000, 0x00040017, 0x0000000F, 0x00000006,
+    0x00000003, 0x00040020, 0x00000010, 0x00000001, 0x0000000F, 0x0004003B,
+    0x00000010, 0x00000011, 0x00000001, 0x00040020, 0x00000013, 0x00000001,
+    0x00000006, 0x0004003B, 0x00000013, 0x00000014, 0x00000001, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D, 0x0000000F,
+    0x00000012, 0x00000011, 0x0004003D, 0x00000006, 0x00000015, 0x00000014,
+    0x00060061, 0x00000007, 0x00000016, 0x0000000E, 0x00000012, 0x00000015,
+    0x0003003E, 0x00000009, 0x00000016, 0x000100FD, 0x00010038,
+};
+
+/// The first float of a RelaxedPrecision gather alone, the texel at
+/// (i0, j1), which the TMU hands back as the low half of its second word
+/// (since 1.268).
+/// 152 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_x.frag -o gather_x.spv
+/// spirv-val --target-env vulkan1.0 gather_x.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: the first float of a RelaxedPrecision gather alone, the
+/// // texel at (i0, j1), which the TMU hands back in its second word.
+/// layout(set = 0, binding = 0) uniform mediump sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = vec4(textureGather(picture, at, 1).x);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 26
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %17
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %13 RelaxedPrecision
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %14 RelaxedPrecision
+///                OpDecorate %17 Location 0
+///                OpDecorate %21 RelaxedPrecision
+///                OpDecorate %24 RelaxedPrecision
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeImage %6 2D 0 0 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypeVector %6 2
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %19 = OpTypeInt 32 1
+///          %20 = OpConstant %19 1
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %18 = OpLoad %15 %17
+///          %21 = OpImageGather %7 %14 %18 %20
+///          %24 = OpCompositeExtract %6 %21 0
+///          %25 = OpCompositeConstruct %7 %24 %24 %24 %24
+///                OpStore %9 %25
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather_x = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001A, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00030047, 0x0000000D, 0x00000000, 0x00040047, 0x0000000D, 0x00000021,
+    0x00000000, 0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00030047,
+    0x0000000E, 0x00000000, 0x00040047, 0x00000011, 0x0000001E, 0x00000000,
+    0x00030047, 0x00000015, 0x00000000, 0x00030047, 0x00000018, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000003, 0x00090019, 0x0000000A, 0x00000006, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x0000000B, 0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040017, 0x0000000F,
+    0x00000006, 0x00000002, 0x00040020, 0x00000010, 0x00000001, 0x0000000F,
+    0x0004003B, 0x00000010, 0x00000011, 0x00000001, 0x00040015, 0x00000013,
+    0x00000020, 0x00000001, 0x0004002B, 0x00000013, 0x00000014, 0x00000001,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D,
+    0x0000000F, 0x00000012, 0x00000011, 0x00060060, 0x00000007, 0x00000015,
+    0x0000000E, 0x00000012, 0x00000014, 0x00050051, 0x00000006, 0x00000018,
+    0x00000015, 0x00000000, 0x00070050, 0x00000007, 0x00000019, 0x00000018,
+    0x00000018, 0x00000018, 0x00000018, 0x0003003E, 0x00000009, 0x00000019,
+    0x000100FD, 0x00010038,
+};
+
+/// Two gathers at one place, of two components: two tg4s, which
+/// nir_opt_cse holds apart by their component (since 1.268).
+/// 156 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_two.frag -o gather_two.spv
+/// spirv-val --target-env vulkan1.0 gather_two.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: two gathers at one place, of two components.
+/// layout(set = 0, binding = 0) uniform sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGather(picture, at, 1) * 0.5 + textureGather(picture, at, 2);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 29
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %17
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %17 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeImage %6 2D 0 0 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypeVector %6 2
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %19 = OpTypeInt 32 1
+///          %20 = OpConstant %19 1
+///          %22 = OpConstant %6 0.5
+///          %26 = OpConstant %19 2
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %18 = OpLoad %15 %17
+///          %21 = OpImageGather %7 %14 %18 %20
+///          %23 = OpVectorTimesScalar %7 %21 %22
+///          %24 = OpLoad %11 %13
+///          %27 = OpImageGather %7 %24 %18 %26
+///          %28 = OpFAdd %7 %23 %27
+///                OpStore %9 %28
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather_two = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001D, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047, 0x0000000D,
+    0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000003, 0x00090019, 0x0000000A, 0x00000006, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x0000000B, 0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040017, 0x0000000F,
+    0x00000006, 0x00000002, 0x00040020, 0x00000010, 0x00000001, 0x0000000F,
+    0x0004003B, 0x00000010, 0x00000011, 0x00000001, 0x00040015, 0x00000013,
+    0x00000020, 0x00000001, 0x0004002B, 0x00000013, 0x00000014, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000016, 0x3F000000, 0x0004002B, 0x00000013,
+    0x0000001A, 0x00000002, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000E,
+    0x0000000D, 0x0004003D, 0x0000000F, 0x00000012, 0x00000011, 0x00060060,
+    0x00000007, 0x00000015, 0x0000000E, 0x00000012, 0x00000014, 0x0005008E,
+    0x00000007, 0x00000017, 0x00000015, 0x00000016, 0x0004003D, 0x0000000B,
+    0x00000018, 0x0000000D, 0x00060060, 0x00000007, 0x0000001B, 0x00000018,
+    0x00000012, 0x0000001A, 0x00050081, 0x00000007, 0x0000001C, 0x00000017,
+    0x0000001B, 0x0003003E, 0x00000009, 0x0000001C, 0x000100FD, 0x00010038,
+};
+
+/// textureGatherOffsets: OpImageGather's ConstOffsets, which wants
+/// ImageGatherExtended, refused (since 1.268).
+/// 179 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_offsets.frag -o gather_offsets.spv
+/// spirv-val --target-env vulkan1.0 gather_offsets.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGatherOffsets, OpImageGather's ConstOffsets, which
+/// // wants ImageGatherExtended.
+/// layout(set = 0, binding = 0) uniform sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGatherOffsets(picture, at, ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1)), 1);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 32
+/// ; Schema: 0
+///                OpCapability Shader
+///                OpCapability ImageGatherExtended
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %17
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %17 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeImage %6 2D 0 0 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypeVector %6 2
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %19 = OpTypeInt 32 1
+///          %20 = OpTypeVector %19 2
+///          %21 = OpTypeInt 32 0
+///          %22 = OpConstant %21 4
+///          %23 = OpTypeArray %20 %22
+///          %24 = OpConstant %19 0
+///          %25 = OpConstantComposite %20 %24 %24
+///          %26 = OpConstant %19 1
+///          %27 = OpConstantComposite %20 %26 %24
+///          %28 = OpConstantComposite %20 %24 %26
+///          %29 = OpConstantComposite %20 %26 %26
+///          %30 = OpConstantComposite %23 %25 %27 %28 %29
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %18 = OpLoad %15 %17
+///          %31 = OpImageGather %7 %14 %18 %26 ConstOffsets %30
+///                OpStore %9 %31
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather_offsets = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000020, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000019, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000009,
+    0x00000011, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C,
+    0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040017, 0x0000000F, 0x00000006, 0x00000002, 0x00040020, 0x00000010,
+    0x00000001, 0x0000000F, 0x0004003B, 0x00000010, 0x00000011, 0x00000001,
+    0x00040015, 0x00000013, 0x00000020, 0x00000001, 0x00040017, 0x00000014,
+    0x00000013, 0x00000002, 0x00040015, 0x00000015, 0x00000020, 0x00000000,
+    0x0004002B, 0x00000015, 0x00000016, 0x00000004, 0x0004001C, 0x00000017,
+    0x00000014, 0x00000016, 0x0004002B, 0x00000013, 0x00000018, 0x00000000,
+    0x0005002C, 0x00000014, 0x00000019, 0x00000018, 0x00000018, 0x0004002B,
+    0x00000013, 0x0000001A, 0x00000001, 0x0005002C, 0x00000014, 0x0000001B,
+    0x0000001A, 0x00000018, 0x0005002C, 0x00000014, 0x0000001C, 0x00000018,
+    0x0000001A, 0x0005002C, 0x00000014, 0x0000001D, 0x0000001A, 0x0000001A,
+    0x0007002C, 0x00000017, 0x0000001E, 0x00000019, 0x0000001B, 0x0000001C,
+    0x0000001D, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D,
+    0x0004003D, 0x0000000F, 0x00000012, 0x00000011, 0x00080060, 0x00000007,
+    0x0000001F, 0x0000000E, 0x00000012, 0x0000001A, 0x00000020, 0x0000001E,
+    0x0003003E, 0x00000009, 0x0000001F, 0x000100FD, 0x00010038,
+};
+
+/// textureGatherOffset of an offset the program computes: OpImageGather's
+/// Offset, which wants ImageGatherExtended, refused (since 1.268).
+/// 149 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_dynamic.frag -o gather_dynamic.spv
+/// spirv-val --target-env vulkan1.0 gather_dynamic.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGatherOffset of an offset the program computes,
+/// // OpImageGather's Offset, which wants ImageGatherExtended.
+/// layout(set = 0, binding = 0) uniform sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGatherOffset(picture, at, ivec2(at * 4.0), 1);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 27
+/// ; Schema: 0
+///                OpCapability Shader
+///                OpCapability ImageGatherExtended
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %17
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %17 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeImage %6 2D 0 0 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypeVector %6 2
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %20 = OpConstant %6 4
+///          %22 = OpTypeInt 32 1
+///          %23 = OpTypeVector %22 2
+///          %25 = OpConstant %22 1
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %18 = OpLoad %15 %17
+///          %21 = OpVectorTimesScalar %15 %18 %20
+///          %24 = OpConvertFToS %23 %21
+///          %26 = OpImageGather %7 %14 %18 %25 Offset %24
+///                OpStore %9 %26
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather_dynamic = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001B, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000019, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000009,
+    0x00000011, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C,
+    0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040017, 0x0000000F, 0x00000006, 0x00000002, 0x00040020, 0x00000010,
+    0x00000001, 0x0000000F, 0x0004003B, 0x00000010, 0x00000011, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000014, 0x40800000, 0x00040015, 0x00000016,
+    0x00000020, 0x00000001, 0x00040017, 0x00000017, 0x00000016, 0x00000002,
+    0x0004002B, 0x00000016, 0x00000019, 0x00000001, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D, 0x0000000F, 0x00000012,
+    0x00000011, 0x0005008E, 0x0000000F, 0x00000015, 0x00000012, 0x00000014,
+    0x0004006E, 0x00000017, 0x00000018, 0x00000015, 0x00080060, 0x00000007,
+    0x0000001A, 0x0000000E, 0x00000012, 0x00000019, 0x00000010, 0x00000018,
+    0x0003003E, 0x00000009, 0x0000001A, 0x000100FD, 0x00010038,
+};
+
+/// A gather in a selection's arm: a tex instruction, which
+/// nir_opt_peephole_select lets through no arm, so the selection stays a
+/// branch (since 1.268).
+/// 191 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_arm.frag -o gather_arm.spv
+/// spirv-val --target-env vulkan1.0 gather_arm.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: a gather in a selection's arm, a tex instruction, which
+/// // nir_opt_peephole_select lets through no arm: the selection stays a
+/// // branch.
+/// layout(set = 0, binding = 0) uniform sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec4 color = vec4(0.25);
+///     if (at.x > 0.5) {
+///         color = textureGather(picture, at, 1);
+///     }
+///     outColor = color;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 38
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %14 %35
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %14 Location 0
+///                OpDecorate %28 Binding 0
+///                OpDecorate %28 DescriptorSet 0
+///                OpDecorate %35 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %10 = OpConstant %6 0.25
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeVector %6 2
+///          %13 = OpTypePointer Input %12
+///          %14 = OpVariable %13 Input
+///          %15 = OpTypeInt 32 0
+///          %16 = OpConstant %15 0
+///          %17 = OpTypePointer Input %6
+///          %20 = OpConstant %6 0.5
+///          %21 = OpTypeBool
+///          %25 = OpTypeImage %6 2D 0 0 0 1 Unknown
+///          %26 = OpTypeSampledImage %25
+///          %27 = OpTypePointer UniformConstant %26
+///          %28 = OpVariable %27 UniformConstant
+///          %31 = OpTypeInt 32 1
+///          %32 = OpConstant %31 1
+///          %34 = OpTypePointer Output %7
+///          %35 = OpVariable %34 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %18 = OpAccessChain %17 %14 %16
+///          %19 = OpLoad %6 %18
+///          %22 = OpFOrdGreaterThan %21 %19 %20
+///                OpSelectionMerge %24 None
+///                OpBranchConditional %22 %23 %24
+///          %23 = OpLabel
+///          %29 = OpLoad %26 %28
+///          %30 = OpLoad %12 %14
+///          %33 = OpImageGather %7 %29 %30 %32
+///                OpBranch %24
+///          %24 = OpLabel
+///          %37 = OpPhi %7 %11 %5 %33 %23
+///                OpStore %35 %37
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather_arm = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000026, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000E, 0x00000023, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000E, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000001C, 0x00000021, 0x00000000, 0x00040047, 0x0000001C,
+    0x00000022, 0x00000000, 0x00040047, 0x00000023, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x0004002B, 0x00000006, 0x0000000A, 0x3E800000, 0x0007002C, 0x00000007,
+    0x0000000B, 0x0000000A, 0x0000000A, 0x0000000A, 0x0000000A, 0x00040017,
+    0x0000000C, 0x00000006, 0x00000002, 0x00040020, 0x0000000D, 0x00000001,
+    0x0000000C, 0x0004003B, 0x0000000D, 0x0000000E, 0x00000001, 0x00040015,
+    0x0000000F, 0x00000020, 0x00000000, 0x0004002B, 0x0000000F, 0x00000010,
+    0x00000000, 0x00040020, 0x00000011, 0x00000001, 0x00000006, 0x0004002B,
+    0x00000006, 0x00000014, 0x3F000000, 0x00020014, 0x00000015, 0x00090019,
+    0x00000019, 0x00000006, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+    0x00000001, 0x00000000, 0x0003001B, 0x0000001A, 0x00000019, 0x00040020,
+    0x0000001B, 0x00000000, 0x0000001A, 0x0004003B, 0x0000001B, 0x0000001C,
+    0x00000000, 0x00040015, 0x0000001F, 0x00000020, 0x00000001, 0x0004002B,
+    0x0000001F, 0x00000020, 0x00000001, 0x00040020, 0x00000022, 0x00000003,
+    0x00000007, 0x0004003B, 0x00000022, 0x00000023, 0x00000003, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x00050041, 0x00000011, 0x00000012, 0x0000000E, 0x00000010, 0x0004003D,
+    0x00000006, 0x00000013, 0x00000012, 0x000500BA, 0x00000015, 0x00000016,
+    0x00000013, 0x00000014, 0x000300F7, 0x00000018, 0x00000000, 0x000400FA,
+    0x00000016, 0x00000017, 0x00000018, 0x000200F8, 0x00000017, 0x0004003D,
+    0x0000001A, 0x0000001D, 0x0000001C, 0x0004003D, 0x0000000C, 0x0000001E,
+    0x0000000E, 0x00060060, 0x00000007, 0x00000021, 0x0000001D, 0x0000001E,
+    0x00000020, 0x000200F9, 0x00000018, 0x000200F8, 0x00000018, 0x000700F5,
+    0x00000007, 0x00000025, 0x0000000B, 0x00000005, 0x00000021, 0x00000017,
+    0x0003003E, 0x00000023, 0x00000025, 0x000100FD, 0x00010038,
+};
+
+/// A gather at a place read from another texel at a level the program
+/// gives: the gather has no implicit derivative, so that texel needs no
+/// helper lanes and is sampled skipping them (since 1.268).
+/// 150 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_dependent.frag -o gather_dependent.spv
+/// spirv-val --target-env vulkan1.0 gather_dependent.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: a gather at a place read from another texel: the gather
+/// // derives no level, so the texel it reads its place from needs no helper
+/// // lanes.
+/// layout(set = 0, binding = 0) uniform sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec2 moved = textureLod(picture, at, 0.0).xy;
+///     outColor = textureGather(picture, moved, 1);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 29
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %16 %23
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %16 Location 0
+///                OpDecorate %23 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 2
+///          %10 = OpTypeImage %6 2D 0 0 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypePointer Input %7
+///          %16 = OpVariable %15 Input
+///          %18 = OpConstant %6 0
+///          %19 = OpTypeVector %6 4
+///          %22 = OpTypePointer Output %19
+///          %23 = OpVariable %22 Output
+///          %26 = OpTypeInt 32 1
+///          %27 = OpConstant %26 1
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %17 = OpLoad %7 %16
+///          %20 = OpImageSampleExplicitLod %19 %14 %17 Lod %18
+///          %21 = OpVectorShuffle %7 %20 %20 0 1
+///          %24 = OpLoad %11 %13
+///          %28 = OpImageGather %19 %24 %21 %27
+///                OpStore %23 %28
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_gather_dependent = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001D, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000010, 0x00000017, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000010,
+    0x0000001E, 0x00000000, 0x00040047, 0x00000017, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000002,
+    0x00090019, 0x0000000A, 0x00000006, 0x00000001, 0x00000000, 0x00000000,
+    0x00000000, 0x00000001, 0x00000000, 0x0003001B, 0x0000000B, 0x0000000A,
+    0x00040020, 0x0000000C, 0x00000000, 0x0000000B, 0x0004003B, 0x0000000C,
+    0x0000000D, 0x00000000, 0x00040020, 0x0000000F, 0x00000001, 0x00000007,
+    0x0004003B, 0x0000000F, 0x00000010, 0x00000001, 0x0004002B, 0x00000006,
+    0x00000012, 0x00000000, 0x00040017, 0x00000013, 0x00000006, 0x00000004,
+    0x00040020, 0x00000016, 0x00000003, 0x00000013, 0x0004003B, 0x00000016,
+    0x00000017, 0x00000003, 0x00040015, 0x0000001A, 0x00000020, 0x00000001,
+    0x0004002B, 0x0000001A, 0x0000001B, 0x00000001, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D, 0x00000007, 0x00000011,
+    0x00000010, 0x00070058, 0x00000013, 0x00000014, 0x0000000E, 0x00000011,
+    0x00000002, 0x00000012, 0x0007004F, 0x00000007, 0x00000015, 0x00000014,
+    0x00000014, 0x00000000, 0x00000001, 0x0004003D, 0x0000000B, 0x00000018,
+    0x0000000D, 0x00060060, 0x00000013, 0x0000001C, 0x00000018, 0x00000015,
+    0x0000001B, 0x0003003E, 0x00000017, 0x0000001C, 0x000100FD, 0x00010038,
+};
+
 /// textureSize and textureSamples of a sampler2DMSArray: the size's third
 /// integer the array's layers, which ntq_emit_txs does not minify
 /// (nir_to_vir.c:944-947; since 1.263).

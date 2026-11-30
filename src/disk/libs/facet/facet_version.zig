@@ -8716,4 +8716,17 @@ pub const LIBRARY_VERSION = 1;
 /// of a constant is 0 (nir_opt_constant_folding.c:336-352), and an arm's
 /// is let through uncounted where the limit is not 0
 /// (nir_opt_peephole_select.c:63, :197-211). Facet-wide.
-pub const LIBRARY_REVISION = 267;
+///
+/// 268: **textureGather** (docs/facet-vulkan10.md item 59),
+/// OpImageGather and OpImageDrefGather of Vulkan 1.0's Shader
+/// capability, which the V3D's profile refused: vtn's tg4
+/// (spirv_to_nir.c:3079-3087), its Component a constant (:3359-3363),
+/// of a 2D image, a cube or an array of either, with a ConstOffset. The
+/// TMU gathers in P2's gather mode, of the component, the automatic
+/// level disabled (v3d_tex.c:261-264), and lower_tg4_broadcom_swizzle
+/// puts its four in Vulkan's order (nir_lower_tex.c:1087-1097). The V3D
+/// says -8 and 7 for the gather offsets, as v3dv does
+/// (v3dv_device.c:1171-1172). The cores' `texture.gatherBy` is
+/// llvmpipe's gather (lp_bld_sample_soa.c:1715-1765), for FacetBoth.
+/// Facet-wide: the profile refused it whatever the device.
+pub const LIBRARY_REVISION = 268;

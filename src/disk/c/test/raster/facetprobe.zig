@@ -29,7 +29,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetProbe";
-const VERSION_STRING = "\x00$VER: FacetProbe 1.68 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetProbe 1.69 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "CORES/S,V3D/S,QUIET/S";
@@ -2214,9 +2214,16 @@ fn queryChecks(probe: *Probe) void {
     }
     // The gather pair rides on `shader_image_gather_extended`, which this
     // library reports false, so 0 is their mandatory value rather than a
-    // shortfall of either device.
-    probe.check(limits.min_texel_gather_offset == 0, "and no gather offset");
-    probe.check(limits.max_texel_gather_offset == 0, "at either end");
+    // shortfall of either device, and a device may say more. The V3D
+    // gathers at a constant offset since facet 1.268, P2's as a sample's,
+    // and says the sample's range; the cores gather nothing and say 0.
+    if (limits.max_texel_gather_offset != 0) {
+        probe.check(limits.min_texel_gather_offset == limits.min_texel_offset, "a device that gathers at an offset says a sample's least");
+        probe.check(limits.max_texel_gather_offset == limits.max_texel_offset, "and its most");
+    } else {
+        probe.check(limits.min_texel_gather_offset == 0, "and no gather offset");
+        probe.check(limits.max_texel_gather_offset == 0, "at either end");
+    }
 
     // 1.119: an attachment that is sampled too is made, and sampled where
     // the pass drew it - in rows on the cores since 1.119, and since 1.210

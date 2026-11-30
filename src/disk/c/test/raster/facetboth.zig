@@ -254,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.113 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.114 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -2124,6 +2124,60 @@ fn fineFragment(fragments: *const shader.Fragments) callconv(.c) void {
         var bytes: [4]@Vector(4, u32) = undefined;
         inline for (&bytes, made) |*channel, value| channel.* = channelOf(value);
         out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// What `shipped_gather`, `shipped_gather_offset` and
+/// `shipped_gather_mediump` compute, for the cores: the four texels of
+/// the first level of the texture bound at set 0, binding 0 that a
+/// bilinear sample at the two floats of varying 0, `moved` texels away,
+/// would mix, the channel `component` of each, in red (i0, j1), green
+/// (i1, j1), blue (i1, j0) and alpha (i0, j0) (`texture.gatherBy`; since
+/// 1.114).
+fn gatheredFragment(comptime component: u2, comptime moved: [2]i32) shader.FragmentFn {
+    return &struct {
+        fn run(fragments: *const shader.Fragments) callconv(.c) void {
+            const given = fragments.resources.sampled(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+            const with = fragments.resources.samplerOf(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+            @setRuntimeSafety(false);
+            var rows = shader.Rows(3).of(fragments);
+            for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+                const row = rows.at(quad);
+                const w = @as(shader.Pixels, @splat(1)) / row[0];
+                const us: [4]f32 = row[1] * w;
+                const vs: [4]f32 = row[2] * w;
+                var colors: [4]u32 = undefined;
+                for (&colors, us, vs) |*color, u, v| {
+                    color.* = facet.texture.gatherBy(given, with, 0, .{ .u = u, .v = v, .offset = moved }, component);
+                }
+                out.* = colors;
+            }
+        }
+    }.run;
+}
+
+/// What `shipped_gather_shadow` computes, for the cores: the four texels
+/// of the shadow map bound at set 0, binding 0 that a bilinear sample at
+/// the two floats of varying 0 times 0.75 plus 0.125 would mix, each
+/// compared through the sampler beside it with the reference varying 1
+/// carries, 0xFF in its channel where it passed (`texture.gatherBy`;
+/// since 1.114).
+fn gatheredShadowFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const given = fragments.resources.sampled(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    const with = fragments.resources.samplerOf(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(4).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const row = rows.at(quad);
+        const w = @as(shader.Pixels, @splat(1)) / row[0];
+        const us: [4]f32 = row[1] * w;
+        const vs: [4]f32 = row[2] * w;
+        const references: [4]f32 = row[3] * w;
+        var colors: [4]u32 = undefined;
+        for (&colors, us, vs, references) |*color, u, v, reference| {
+            color.* = facet.texture.gatherBy(given, with, 0, .{ .u = u * 0.75 + 0.125, .v = v * 0.75 + 0.125, .reference = reference }, 0);
+        }
+        out.* = colors;
     }
 }
 
@@ -4215,6 +4269,12 @@ const shipped_entries = [_]shader.Entry{
     // dFdx, dFdy and fwidth, and their Fine and Coarse forms (since 1.113).
     shader.fragment("shipped derivatives", &derivativesFragment, 2),
     shader.fragment("shipped derivatives fine", &fineFragment, 2),
+    // textureGather of a texture's green, of its red at an offset, of a
+    // RelaxedPrecision one's blue, and of a shadow map (since 1.114).
+    shader.fragment("shipped gather", gatheredFragment(1, .{ 0, 0 }), 2),
+    shader.fragment("shipped gather offset", gatheredFragment(0, .{ 1, -2 }), 2),
+    shader.fragment("shipped gather mediump", gatheredFragment(2, .{ 0, 0 }), 2),
+    shader.fragment("shipped gather shadow", &gatheredShadowFragment, 3),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -4574,7 +4634,8 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_snorm_stored),         shader.Spirv.of(&shipped_snorm_numbers),    shader.Spirv.of(&shipped_ten_stored),          shader.Spirv.of(&shipped_ten_numbers),
     shader.Spirv.of(&shipped_robust),               shader.Spirv.of(&shipped_robust_read),      shader.Spirv.of(&shipped_robust_vertex),       shader.Spirv.of(&shipped_partly_in_loop),
     shader.Spirv.of(&shipped_size_four),            shader.Spirv.of(&shipped_shared_far),       shader.Spirv.of(&shipped_proj),                shader.Spirv.of(&shipped_proj_shadow),
-    shader.Spirv.of(&shipped_derivatives),          shader.Spirv.of(&shipped_derivatives_fine),
+    shader.Spirv.of(&shipped_derivatives),          shader.Spirv.of(&shipped_derivatives_fine), shader.Spirv.of(&shipped_gather),              shader.Spirv.of(&shipped_gather_offset),
+    shader.Spirv.of(&shipped_gather_mediump),       shader.Spirv.of(&shipped_gather_shadow),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -5716,6 +5777,207 @@ const shipped_derivatives_fine = [_]u32{
     0x00000006, 0x00000034, 0x00000032, 0x00000033, 0x00070050, 0x00000017,
     0x00000035, 0x0000001D, 0x00000021, 0x00000028, 0x00000034, 0x0003003E,
     0x00000019, 0x00000035, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, for textureGather of a sampler2D's green at
+/// the two floats of varying 0: OpImageGather, which the V3D's TMU gathers
+/// in P2's gather mode (facet 1.268); the V3D's half of "shipped gather",
+/// whose cores' half is `gatheredFragment(1, ...)` (since 1.114). The V3D's
+/// host tests' glslc_gather.
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGather of a sampler2D's green, SPIR-V's
+/// // OpImageGather of Component 1: the four texels a bilinear sample would
+/// // mix, their green each.
+/// layout(set = 0, binding = 0) uniform sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGather(picture, at, 1);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather.frag -o gather.spv   # 128 words
+/// spirv-val --target-env vulkan1.0 gather.spv   # no output, and 0
+/// ```
+const shipped_gather = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000016, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047, 0x0000000D,
+    0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000003, 0x00090019, 0x0000000A, 0x00000006, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x0000000B, 0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040017, 0x0000000F,
+    0x00000006, 0x00000002, 0x00040020, 0x00000010, 0x00000001, 0x0000000F,
+    0x0004003B, 0x00000010, 0x00000011, 0x00000001, 0x00040015, 0x00000013,
+    0x00000020, 0x00000001, 0x0004002B, 0x00000013, 0x00000014, 0x00000001,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D,
+    0x0000000F, 0x00000012, 0x00000011, 0x00060060, 0x00000007, 0x00000015,
+    0x0000000E, 0x00000012, 0x00000014, 0x0003003E, 0x00000009, 0x00000015,
+    0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, for textureGatherOffset of a sampler2D's red
+/// (1, -2) texels away: a ConstOffset in P2 beside the gather's fields
+/// (facet 1.268); the V3D's half of "shipped gather offset", whose cores'
+/// half is `gatheredFragment(0, .{ 1, -2 })` (since 1.114). The V3D's host
+/// tests' glslc_gather_offset.
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGatherOffset of a sampler2D's red, (1, -2) texels
+/// // away: OpImageGather of Component 0 with a ConstOffset.
+/// layout(set = 0, binding = 0) uniform sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGatherOffset(picture, at, ivec2(1, -2), 0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_offset.frag -o gather_offset.spv   # 147 words
+/// spirv-val --target-env vulkan1.0 gather_offset.spv   # no output, and 0
+/// ```
+const shipped_gather_offset = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001A, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047, 0x0000000D,
+    0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000003, 0x00090019, 0x0000000A, 0x00000006, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x0000000B, 0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040017, 0x0000000F,
+    0x00000006, 0x00000002, 0x00040020, 0x00000010, 0x00000001, 0x0000000F,
+    0x0004003B, 0x00000010, 0x00000011, 0x00000001, 0x00040015, 0x00000013,
+    0x00000020, 0x00000001, 0x00040017, 0x00000014, 0x00000013, 0x00000002,
+    0x0004002B, 0x00000013, 0x00000015, 0x00000001, 0x0004002B, 0x00000013,
+    0x00000016, 0xFFFFFFFE, 0x0005002C, 0x00000014, 0x00000017, 0x00000015,
+    0x00000016, 0x0004002B, 0x00000013, 0x00000018, 0x00000000, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D, 0x0000000F,
+    0x00000012, 0x00000011, 0x00080060, 0x00000007, 0x00000019, 0x0000000E,
+    0x00000012, 0x00000018, 0x00000008, 0x00000017, 0x0003003E, 0x00000009,
+    0x00000019, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, for textureGather of a RelaxedPrecision
+/// sampler2D's blue, whose four come back as half-floats, two to a word
+/// (facet 1.268); the V3D's half of "shipped gather mediump", whose cores'
+/// half is `gatheredFragment(2, ...)` (since 1.114). The V3D's host tests'
+/// glslc_gather_mediump.
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGather of a RelaxedPrecision sampler2D's blue,
+/// // whose four come back as half-floats, two to a word.
+/// layout(set = 0, binding = 0) uniform mediump sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGather(picture, at, 2);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_mediump.frag -o gather_mediump.spv   # 137 words
+/// spirv-val --target-env vulkan1.0 gather_mediump.spv   # no output, and 0
+/// ```
+const shipped_gather_mediump = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000016, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00030047, 0x0000000D, 0x00000000, 0x00040047, 0x0000000D, 0x00000021,
+    0x00000000, 0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00030047,
+    0x0000000E, 0x00000000, 0x00040047, 0x00000011, 0x0000001E, 0x00000000,
+    0x00030047, 0x00000015, 0x00000000, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017,
+    0x00000007, 0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003,
+    0x00000007, 0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019,
+    0x0000000A, 0x00000006, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+    0x00000001, 0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020,
+    0x0000000C, 0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D,
+    0x00000000, 0x00040017, 0x0000000F, 0x00000006, 0x00000002, 0x00040020,
+    0x00000010, 0x00000001, 0x0000000F, 0x0004003B, 0x00000010, 0x00000011,
+    0x00000001, 0x00040015, 0x00000013, 0x00000020, 0x00000001, 0x0004002B,
+    0x00000013, 0x00000014, 0x00000002, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B,
+    0x0000000E, 0x0000000D, 0x0004003D, 0x0000000F, 0x00000012, 0x00000011,
+    0x00060060, 0x00000007, 0x00000015, 0x0000000E, 0x00000012, 0x00000014,
+    0x0003003E, 0x00000009, 0x00000015, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, for textureGather of a sampler2DShadow:
+/// OpImageDrefGather, each of the four texels compared with the reference
+/// (facet 1.268); the V3D's half of "shadow map, generated, gathered",
+/// whose cores' half is `gatheredShadowFragment` (since 1.114). The V3D's
+/// host tests' glslc_gather_shadow.
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.268: textureGather of a sampler2DShadow, SPIR-V's
+/// // OpImageDrefGather: each of the four texels compared with the
+/// // reference. The place is moved off the map's texel centres, which a
+/// // picture-sized map has each pixel's centre on.
+/// layout(set = 0, binding = 0) uniform sampler2DShadow shadow;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 1) in float reference;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGather(shadow, at * 0.75 + 0.125, reference);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag gather_shadow.frag -o gather_shadow.spv   # 160 words
+/// spirv-val --target-env vulkan1.0 gather_shadow.spv   # no output, and 0
+/// ```
+const shipped_gather_shadow = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001D, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000011, 0x00000019,
+    0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E,
+    0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047,
+    0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011, 0x0000001E,
+    0x00000000, 0x00040047, 0x00000019, 0x0000001E, 0x00000001, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020,
+    0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008, 0x00000009,
+    0x00000003, 0x00090019, 0x0000000A, 0x00000006, 0x00000001, 0x00000001,
+    0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B, 0x0000000B,
+    0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B, 0x0004003B,
+    0x0000000C, 0x0000000D, 0x00000000, 0x00040017, 0x0000000F, 0x00000006,
+    0x00000002, 0x00040020, 0x00000010, 0x00000001, 0x0000000F, 0x0004003B,
+    0x00000010, 0x00000011, 0x00000001, 0x0004002B, 0x00000006, 0x00000013,
+    0x3F400000, 0x0004002B, 0x00000006, 0x00000015, 0x3E000000, 0x00040020,
+    0x00000018, 0x00000001, 0x00000006, 0x0004003B, 0x00000018, 0x00000019,
+    0x00000001, 0x0005002C, 0x0000000F, 0x0000001C, 0x00000015, 0x00000015,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D,
+    0x0000000F, 0x00000012, 0x00000011, 0x0005008E, 0x0000000F, 0x00000014,
+    0x00000012, 0x00000013, 0x00050081, 0x0000000F, 0x00000017, 0x00000014,
+    0x0000001C, 0x0004003D, 0x00000006, 0x0000001A, 0x00000019, 0x00060061,
+    0x00000007, 0x0000001B, 0x0000000E, 0x00000017, 0x0000001A, 0x0003003E,
+    0x00000009, 0x0000001B, 0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, for textureSize and textureSamples of a
@@ -14280,6 +14542,44 @@ const derivative_throughs = [_]Through{
     },
 };
 
+/// textureGather of the texture's first level, the four texels a
+/// bilinear sample would mix: the V3D's `shipped_gather`,
+/// `shipped_gather_offset` and `shipped_gather_mediump`, the cores'
+/// `gatheredFragment`. "texture" lays the 64 texels over 480 pixels and
+/// "tiled" 512, so no pixel's centre is within 1/30 of a texel of where
+/// the four change, which either device could round to the other side
+/// (facet 1.268; since 1.114).
+const gathered_throughs = [_]Through{
+    .{
+        .label = "shipped gather",
+        .what = "the green of four texels",
+        .fragment = "shipped gather",
+        .info = .{ .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped gather",
+        .what = "the green of four, eight times over and mirrored",
+        .fragment = "shipped gather",
+        .info = .{ .address_mode_u = .mirrored_repeat, .address_mode_v = .mirrored_repeat, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "tiled",
+    },
+    .{
+        .label = "shipped gather",
+        .what = "the red of four, (1, -2) texels away",
+        .fragment = "shipped gather offset",
+        .info = .{ .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped gather",
+        .what = "the blue of four, in half-floats",
+        .fragment = "shipped gather mediump",
+        .info = .{ .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+    },
+};
+
 /// A texture's sides at a level the program gives, and its levels:
 /// glslc's `shipped_size`, `shipped_size_layers` and
 /// `shipped_size_volume`, the cores' `sizedFragment`. "texture" runs the
@@ -14455,7 +14755,7 @@ const shipped_cubes_throughs = shipped: {
     break :shipped made;
 };
 
-const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs;
+const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs;
 
 /// What the shadow-map cases compare with (`Cases.shadowed`): the
 /// reference less than the depth, and greater (since 1.14).
@@ -19487,6 +19787,10 @@ const cases = [_]Case{
     // 1.112: textureProj of a shadow map (facet 1.266).
     .{ .name = "shadow map, generated, projected", .run = Cases.shadowed(false, 0, "whole at a half", "shipped shadow projected") },
     .{ .name = "shadow map, generated, projected, a slope", .run = Cases.shadowed(true, 0, "whole at a half", "shipped shadow projected") },
+    // Each of four texels compared, textureGather of a sampler2DShadow
+    // (facet 1.268; since 1.114).
+    .{ .name = "shadow map, generated, gathered", .run = Cases.shadowed(false, 0, "whole at a half", "shipped gather shadow") },
+    .{ .name = "shadow map, generated, gathered, a slope", .run = Cases.shadowed(true, 0, "whole at a half", "shipped gather shadow") },
     // Four samples a pixel (since 1.16), which the V3D draws since facet
     // 1.148: resolved in its tiles over all of the picture or over a part
     // of whole supertiles - at 640 wide, a quarter is five tiles of 32 -

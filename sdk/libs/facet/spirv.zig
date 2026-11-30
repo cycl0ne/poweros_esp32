@@ -123,6 +123,12 @@ pub const Op = enum(u16) {
     // A texel of an image of a sampled image at a level: NIR's txf
     // (vtn_handle_texture, spirv_to_nir.c; since 1.182).
     image_fetch = 95,
+    // The four texels a bilinear sample would mix, one component of each
+    // or each compared with a reference, at the first level: GLSL's
+    // textureGather, vtn's tg4 (spirv_to_nir.c:3079-3087, :3352-3365;
+    // since facet 1.268).
+    image_gather = 96,
+    image_dref_gather = 97,
     // A subpassLoad, an input attachment read where the pixel is: Dim
     // SubpassData, as vtn's image_deref_load of it
     // (nir_lower_input_attachments; since facet 1.215).
@@ -1112,16 +1118,20 @@ pub fn look(words: []const u32, profile: Profile) Outcome {
             //
             // A projected sample has the same operands as the sample it
             // projects (since 1.266).
-            .image_sample_implicit_lod, .image_sample_dref_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_explicit_lod, .image_fetch, .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => {
+            //
+            // A gather has a fifth as well, the Component of an
+            // OpImageGather and the Dref of an OpImageDrefGather, and its
+            // mask optional (since 1.268).
+            .image_sample_implicit_lod, .image_sample_dref_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_explicit_lod, .image_fetch, .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod, .image_gather, .image_dref_gather => {
                 const dref = switch (instruction.op) {
-                    .image_sample_dref_implicit_lod, .image_sample_dref_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => true,
+                    .image_sample_dref_implicit_lod, .image_sample_dref_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod, .image_dref_gather => true,
                     else => false,
                 };
                 const explicit = switch (instruction.op) {
                     .image_sample_explicit_lod, .image_sample_dref_explicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_explicit_lod => true,
                     else => false,
                 };
-                const fixed: u32 = if (dref) 5 else 4;
+                const fixed: u32 = if (dref or instruction.op == .image_gather) 5 else 4;
                 if (operands.len < fixed + @intFromBool(explicit)) return .{ .fault = .truncated_instruction };
                 if (operands.len > fixed) {
                     var mask = operands[fixed];

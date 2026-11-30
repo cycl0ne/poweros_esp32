@@ -816,7 +816,11 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         // first word: one float out, as nir_lower_tex's packing_16 leaves
         // the one component a shadow sample's def has; or the first word
         // whole, where the TMU hands back 32-bit floats (since 1.239).
-        .sample_compared => {
+        // A Dref gather's are four, each texel's, which lower_tex_packing
+        // unpacks as a sample's (nir_lower_tex.c:1166-1218; since 1.268).
+        .sample_compared => if (each.lookup == .gather) {
+            try unpackTexel(e, at, try emitTex(e, each, at));
+        } else {
             if (try emitTex(e, each, at)) {
                 e.defs[at][0] = try getWord(e, at, 0);
             } else {
@@ -2162,8 +2166,9 @@ fn emitTex(e: *Emit, each: Step, at: u16) Error!bool {
     // P0: the words to hand back, of 16-bit floats two to a word or of
     // 32-bit ones a word each (v3d_tex.c:253-255): those of the floats
     // read (`sampleWords`, since 1.249; all of a texel's since 1.239), and
-    // a comparison's one; P2, the default, regular lookup.
-    const return_words: u32 = if (compared) compared_words else sampleWords(e, at, wide);
+    // a comparison's one, but a Dref gather's those of its four floats
+    // read, as a gather's (since 1.268); P2, the default, regular lookup.
+    const return_words: u32 = if (compared and each.lookup != .gather) compared_words else sampleWords(e, at, wide);
 
     // get_required_tex_tmu_writes (v3d_tex.c:222): S and T, R or I where
     // the image has a third float, I as well for a cube of an array
@@ -2228,7 +2233,10 @@ fn emitTex(e: *Emit, each: Step, at: u16) Error!bool {
     // in its offset fields, as many as the image's coordinate names but
     // a layer (:158-170), and a cube's level disabling the automatic one,
     // which TMUSLOD does for every other image (:135-150; since 1.180).
-    const p2_packed = texConfigP2(each.offsets, each.lookup == .lod and dim.cubic());
+    // A gather's gather mode and component, and the automatic level
+    // disabled, its level the first (:261-264; since 1.268).
+    const gathers = each.lookup == .gather;
+    const p2_packed = texConfigP2(each.offsets, gathers or each.lookup == .lod and dim.cubic(), if (gathers) each.component else null);
     const needs_p2 = p2_packed != p2_default;
     if (!each.lookup.fetches()) {
         try wrtmuc(c, .tmu_config_p1, p1_packed | @as(u32, each.at) << 24);
@@ -2347,10 +2355,12 @@ fn minify(c: *Compile, size: Reg, level: Reg) Error!Reg {
 /// packs it (v3d_packet.xml:1578-1593): the operation in bits 20-23, the
 /// offsets along r, t and s four bits each at 16, 12 and 8, the automatic
 /// level disabled at bit 1. A sample's is V3D_TMU_OP_REGULAR and the
-/// fields it sets, a gather's, a gradient's and a level query's fields
-/// not taken here (since 1.180).
-fn texConfigP2(offsets: [3]i8, disable_autolod: bool) u32 {
+/// fields it sets (since 1.180), and a gather's mode at bit 7 and the
+/// component it gathers at bits 5-6 (since 1.268); a gradient's and a
+/// level query's fields are not taken here.
+fn texConfigP2(offsets: [3]i8, disable_autolod: bool, gather: ?u2) u32 {
     var packed_word: u32 = tmu_op_regular << 20 | @as(u32, @intFromBool(disable_autolod)) << 1;
+    if (gather) |component| packed_word |= 1 << 7 | @as(u32, component) << 5;
     for (offsets, 0..) |offset, k| {
         const nibble: u32 = @as(u4, @bitCast(@as(i4, @intCast(offset))));
         packed_word |= nibble << @intCast(8 + 4 * k);
