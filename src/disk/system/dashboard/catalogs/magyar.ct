@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language magyar
+## codeset 106
+; Dashboard's strings in Hungarian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Irányítópult
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_ABOUT
+Névjegy...
+MSG_MENU_QUIT
+Kilépés
+;
+; The requester.
+MSG_ABOUT_TITLE
+Az Irányítópult névjegye
+MSG_ABOUT
+%s\n\nA gép egy pillantásra: processzor, memória,\nhőmérsékletek, meghajtók és hálózat.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Processzor
+MSG_CARD_SYSTEM
+Rendszer
+MSG_CARD_LOAD
+Terhelés
+MSG_CARD_MEMORY
+Memória
+MSG_CARD_TEMPERATURES
+Hőmérsékletek
+MSG_CARD_NETWORK
+Hálózat
+MSG_CARD_DRIVES
+Meghajtók
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+terhelés
+MSG_ONE_CORE
+1 mag
+MSG_CORES
+%u mag
+MSG_SPEED
+Sebesség
+MSG_POWER
+Teljesítmény
+MSG_TEMPERATURE
+Hőmérséklet
+MSG_UNKNOWN
+Ismeretlen processzor
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Alaplap
+MSG_FIRMWARE
+Firmware
+MSG_INSTALLED
+Memória
+MSG_RELEASE
+Kiadás
+MSG_KERNEL
+Rendszermag
+MSG_HOST
+Állomásnév
+MSG_UP
+Üzemidő
+MSG_KIND_DESKTOP
+Asztali számítógép
+MSG_KIND_LAPTOP
+Laptop
+MSG_KIND_MINI
+Mini PC
+MSG_KIND_ALL_IN_ONE
+All-in-one számítógép
+MSG_KIND_TABLET
+Táblagép
+MSG_KIND_SERVER
+Kiszolgáló
+MSG_KIND_EMBEDDED
+Beágyazott rendszer
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u nap, %u ó %u p
+MSG_UP_DAY
+1 nap, %u ó %u p
+MSG_UP_HOURS
+%u ó %u p
+MSG_UP_MINUTES
+%u p %u mp
+MSG_UP_SECONDS
+%u mp
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+összesen
+MSG_MEMORY_SYSTEM
+Rendszer
+MSG_MEMORY_TASKS
+Feladatok
+MSG_MEMORY_ENDED
+Kilépett feladatok
+MSG_MEMORY_FREE
+Szabad
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Itt nincs hőmérsékletmérés
+MSG_SENSOR
+Érzékelő
+MSG_FAN
+Ventilátor
+MSG_FAN_RPM
+%u ford./perc
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Nincs hálózat
+MSG_LINK_DOWN
+Nincs csatlakoztatva
+MSG_NO_ADDRESS
+Még nincs cím
+MSG_RECEIVED
+Fogadás
+MSG_SENT
+Küldés
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Meghajtók lekérdezése...
+MSG_NO_DRIVES
+Nincsenek meghajtók
+MSG_DRIVE_FREE
+%s szabad, összesen %s
+MSG_DRIVE_FREE_SHORT
+%s szabad
+MSG_DRIVES_MORE
+és még %u
+MSG_DRIVES_BACK
+vissza az elejére
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: %s nem nyitható meg\n
+MSG_NOMEMORY
+%s: nincs elég memória\n
+MSG_NOWINDOW
+%s: az ablak nem nyitható meg\n

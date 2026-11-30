@@ -347,7 +347,8 @@ keeps them open.
 Notepad, Sheet, Paint, the Player, Movie and Weather have their texts in
 catalogs, German on the disk
 (`LOCALE:Catalogs/deutsch/programs/<Program>.catalog`), and so have the
-Clock (`LOCALE:Catalogs/deutsch/System/Clock.catalog`), the Emoji
+Clock (`LOCALE:Catalogs/deutsch/System/Clock.catalog`), the Dashboard
+(`LOCALE:Catalogs/deutsch/System/Dashboard.catalog`), the Emoji
 commodity, the desktop (`LOCALE:Catalogs/deutsch/sys/anvil.catalog`),
 http.library and, on the 64-bit machines' disks, Bluetooth's window
 (`LOCALE:Catalogs/deutsch/System/Bluetooth.catalog`), the ACPI window

@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language polski
+## codeset 106
+; Dashboard's strings in Polish.
+;
+; The window.
+MSG_WINDOW_TITLE
+Pulpit nawigacyjny
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_ABOUT
+O programie...
+MSG_MENU_QUIT
+Zakończ
+;
+; The requester.
+MSG_ABOUT_TITLE
+O programie Pulpit nawigacyjny
+MSG_ABOUT
+%s\n\nKomputer w skrócie: procesor, pamięć,\ntemperatury, dyski i sieć.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Procesor
+MSG_CARD_SYSTEM
+System
+MSG_CARD_LOAD
+Obciążenie
+MSG_CARD_MEMORY
+Pamięć
+MSG_CARD_TEMPERATURES
+Temperatury
+MSG_CARD_NETWORK
+Sieć
+MSG_CARD_DRIVES
+Dyski
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+obciążenie
+MSG_ONE_CORE
+1 rdzeń
+MSG_CORES
+Rdzenie: %u
+MSG_SPEED
+Szybkość
+MSG_POWER
+Moc
+MSG_TEMPERATURE
+Temperatura
+MSG_UNKNOWN
+Nieznany procesor
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Płyta główna
+MSG_FIRMWARE
+Firmware
+MSG_INSTALLED
+Pamięć
+MSG_RELEASE
+Wydanie
+MSG_KERNEL
+Jądro
+MSG_HOST
+Nazwa hosta
+MSG_UP
+Czas pracy
+MSG_KIND_DESKTOP
+Komputer stacjonarny
+MSG_KIND_LAPTOP
+Laptop
+MSG_KIND_MINI
+Mini PC
+MSG_KIND_ALL_IN_ONE
+Komputer all-in-one
+MSG_KIND_TABLET
+Tablet
+MSG_KIND_SERVER
+Serwer
+MSG_KIND_EMBEDDED
+Płytka wbudowana
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u dni, %u godz. %u min
+MSG_UP_DAY
+1 dzień, %u godz. %u min
+MSG_UP_HOURS
+%u godz. %u min
+MSG_UP_MINUTES
+%u min %u s
+MSG_UP_SECONDS
+%u s
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+łącznie
+MSG_MEMORY_SYSTEM
+System
+MSG_MEMORY_TASKS
+Zadania
+MSG_MEMORY_ENDED
+Zakończone
+MSG_MEMORY_FREE
+Wolna
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Temperatury nie są tu mierzone
+MSG_SENSOR
+Czujnik
+MSG_FAN
+Wentylator
+MSG_FAN_RPM
+%u obr./min
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Brak sieci
+MSG_LINK_DOWN
+Brak połączenia
+MSG_NO_ADDRESS
+Jeszcze bez adresu
+MSG_RECEIVED
+Odbieranie
+MSG_SENT
+Wysyłanie
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Odpytywanie dysków...
+MSG_NO_DRIVES
+Brak dysków
+MSG_DRIVE_FREE
+Wolne: %s z %s
+MSG_DRIVE_FREE_SHORT
+Wolne: %s
+MSG_DRIVES_MORE
+i jeszcze %u
+MSG_DRIVES_BACK
+wróć na początek
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: nie można otworzyć %s\n
+MSG_NOMEMORY
+%s: za mało pamięci\n
+MSG_NOWINDOW
+%s: nie można otworzyć okna\n

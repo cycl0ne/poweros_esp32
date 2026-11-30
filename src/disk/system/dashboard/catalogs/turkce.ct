@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language turkce
+## codeset 106
+; Dashboard's strings in Turkish.
+;
+; The window.
+MSG_WINDOW_TITLE
+Gösterge Paneli
+;
+; The menus.
+MSG_MENU_PROJECT
+Proje
+MSG_MENU_ABOUT
+Hakkında...
+MSG_MENU_QUIT
+Çıkış
+;
+; The requester.
+MSG_ABOUT_TITLE
+Gösterge Paneli hakkında
+MSG_ABOUT
+%s\n\nBilgisayar bir bakışta: işlemcisi, belleği,\nsıcaklıkları, sürücüleri ve ağı.
+MSG_OK
+Tamam
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+İşlemci
+MSG_CARD_SYSTEM
+Sistem
+MSG_CARD_LOAD
+Yük
+MSG_CARD_MEMORY
+Bellek
+MSG_CARD_TEMPERATURES
+Sıcaklıklar
+MSG_CARD_NETWORK
+Ağ
+MSG_CARD_DRIVES
+Sürücüler
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+yük
+MSG_ONE_CORE
+1 çekirdek
+MSG_CORES
+%u çekirdek
+MSG_SPEED
+Hız
+MSG_POWER
+Güç
+MSG_TEMPERATURE
+Sıcaklık
+MSG_UNKNOWN
+Bilinmeyen işlemci
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Anakart
+MSG_FIRMWARE
+Üretici yazılımı
+MSG_INSTALLED
+Bellek
+MSG_RELEASE
+Sürüm
+MSG_KERNEL
+Çekirdek
+MSG_HOST
+Ana bilgisayar adı
+MSG_UP
+Çalışma süresi
+MSG_KIND_DESKTOP
+Masaüstü
+MSG_KIND_LAPTOP
+Dizüstü
+MSG_KIND_MINI
+Mini PC
+MSG_KIND_ALL_IN_ONE
+Hepsi bir arada
+MSG_KIND_TABLET
+Tablet
+MSG_KIND_SERVER
+Sunucu
+MSG_KIND_EMBEDDED
+Gömülü kart
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u gün, %u sa %u dk
+MSG_UP_DAY
+1 gün, %u sa %u dk
+MSG_UP_HOURS
+%u sa %u dk
+MSG_UP_MINUTES
+%u dk %u sn
+MSG_UP_SECONDS
+%u sn
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+toplam
+MSG_MEMORY_SYSTEM
+Sistem
+MSG_MEMORY_TASKS
+Görevler
+MSG_MEMORY_ENDED
+Biten görevler
+MSG_MEMORY_FREE
+Boş
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Burada hiçbir sıcaklık ölçülmüyor
+MSG_SENSOR
+Sensör
+MSG_FAN
+Fan
+MSG_FAN_RPM
+%u dev/dk
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Ağ yok
+MSG_LINK_DOWN
+Bağlı değil
+MSG_NO_ADDRESS
+Henüz adres yok
+MSG_RECEIVED
+Gelen
+MSG_SENT
+Giden
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Sürücüler sorgulanıyor...
+MSG_NO_DRIVES
+Sürücü yok
+MSG_DRIVE_FREE
+%s boş / %s
+MSG_DRIVE_FREE_SHORT
+%s boş
+MSG_DRIVES_MORE
+ve %u tane daha
+MSG_DRIVES_BACK
+başa dön
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%%%u
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: %s açılamıyor\n
+MSG_NOMEMORY
+%s: yeterli bellek yok\n
+MSG_NOWINDOW
+%s: penceresi açılamıyor\n

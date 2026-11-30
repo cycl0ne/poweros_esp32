@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language hrvatski
+## codeset 106
+; Dashboard's strings in Croatian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Nadzorna ploča
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_ABOUT
+O programu...
+MSG_MENU_QUIT
+Izlaz
+;
+; The requester.
+MSG_ABOUT_TITLE
+O programu Nadzorna ploča
+MSG_ABOUT
+%s\n\nRačunalo na jedan pogled: procesor, memorija,\ntemperature, pogoni i mreža.
+MSG_OK
+U redu
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Procesor
+MSG_CARD_SYSTEM
+Sustav
+MSG_CARD_LOAD
+Opterećenje
+MSG_CARD_MEMORY
+Memorija
+MSG_CARD_TEMPERATURES
+Temperature
+MSG_CARD_NETWORK
+Mreža
+MSG_CARD_DRIVES
+Pogoni
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+opterećenje
+MSG_ONE_CORE
+1 jezgra
+MSG_CORES
+Jezgre: %u
+MSG_SPEED
+Brzina
+MSG_POWER
+Snaga
+MSG_TEMPERATURE
+Temperatura
+MSG_UNKNOWN
+Nepoznat procesor
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Matična ploča
+MSG_FIRMWARE
+Firmver
+MSG_INSTALLED
+Memorija
+MSG_RELEASE
+Izdanje
+MSG_KERNEL
+Jezgra
+MSG_HOST
+Naziv računala
+MSG_UP
+Vrijeme rada
+MSG_KIND_DESKTOP
+Stolno računalo
+MSG_KIND_LAPTOP
+Prijenosno računalo
+MSG_KIND_MINI
+Mini računalo
+MSG_KIND_ALL_IN_ONE
+Računalo sve u jednom
+MSG_KIND_TABLET
+Tablet
+MSG_KIND_SERVER
+Poslužitelj
+MSG_KIND_EMBEDDED
+Ugradbena ploča
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u d, %u h %u min
+MSG_UP_DAY
+1 dan, %u h %u min
+MSG_UP_HOURS
+%u h %u min
+MSG_UP_MINUTES
+%u min %u s
+MSG_UP_SECONDS
+%u s
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+ukupno
+MSG_MEMORY_SYSTEM
+Sustav
+MSG_MEMORY_TASKS
+Zadaci
+MSG_MEMORY_ENDED
+Završeni zadaci
+MSG_MEMORY_FREE
+Slobodno
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Ovdje se temperature ne mjere
+MSG_SENSOR
+Senzor
+MSG_FAN
+Ventilator
+MSG_FAN_RPM
+%u okr./min
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Nema mreže
+MSG_LINK_DOWN
+Nije povezano
+MSG_NO_ADDRESS
+Još bez adrese
+MSG_RECEIVED
+Primanje
+MSG_SENT
+Slanje
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Ispitivanje pogona...
+MSG_NO_DRIVES
+Nema pogona
+MSG_DRIVE_FREE
+%s slobodno od %s
+MSG_DRIVE_FREE_SHORT
+%s slobodno
+MSG_DRIVES_MORE
+i još %u
+MSG_DRIVES_BACK
+natrag na početak
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u %%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: nije moguće otvoriti %s\n
+MSG_NOMEMORY
+%s: nema dovoljno memorije\n
+MSG_NOWINDOW
+%s: nije moguće otvoriti prozor\n

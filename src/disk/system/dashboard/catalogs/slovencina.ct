@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language slovencina
+## codeset 106
+; Dashboard's strings in Slovak.
+;
+; The window.
+MSG_WINDOW_TITLE
+Dashboard
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_ABOUT
+O programe...
+MSG_MENU_QUIT
+Ukončiť
+;
+; The requester.
+MSG_ABOUT_TITLE
+O programe Dashboard
+MSG_ABOUT
+%s\n\nPočítač v kocke: procesor, pamäť,\nteploty, jednotky a sieť.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Procesor
+MSG_CARD_SYSTEM
+Systém
+MSG_CARD_LOAD
+Zaťaženie
+MSG_CARD_MEMORY
+Pamäť
+MSG_CARD_TEMPERATURES
+Teploty
+MSG_CARD_NETWORK
+Sieť
+MSG_CARD_DRIVES
+Jednotky
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+zaťaženie
+MSG_ONE_CORE
+1 jadro
+MSG_CORES
+Jadrá: %u
+MSG_SPEED
+Rýchlosť
+MSG_POWER
+Príkon
+MSG_TEMPERATURE
+Teplota
+MSG_UNKNOWN
+Neznámy procesor
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Základná doska
+MSG_FIRMWARE
+Firmvér
+MSG_INSTALLED
+Pamäť
+MSG_RELEASE
+Vydanie
+MSG_KERNEL
+Jadro
+MSG_HOST
+Názov hostiteľa
+MSG_UP
+Doba behu
+MSG_KIND_DESKTOP
+Stolný počítač
+MSG_KIND_LAPTOP
+Notebook
+MSG_KIND_MINI
+Mini PC
+MSG_KIND_ALL_IN_ONE
+Počítač all-in-one
+MSG_KIND_TABLET
+Tablet
+MSG_KIND_SERVER
+Server
+MSG_KIND_EMBEDDED
+Vstavaná doska
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u d, %u h %u min
+MSG_UP_DAY
+1 deň, %u h %u min
+MSG_UP_HOURS
+%u h %u min
+MSG_UP_MINUTES
+%u min %u s
+MSG_UP_SECONDS
+%u s
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+celkom
+MSG_MEMORY_SYSTEM
+Systém
+MSG_MEMORY_TASKS
+Úlohy
+MSG_MEMORY_ENDED
+Ukončené úlohy
+MSG_MEMORY_FREE
+Voľná
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Teploty sa tu nemerajú
+MSG_SENSOR
+Snímač
+MSG_FAN
+Ventilátor
+MSG_FAN_RPM
+%u ot./min
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Žiadna sieť
+MSG_LINK_DOWN
+Nepripojené
+MSG_NO_ADDRESS
+Zatiaľ bez adresy
+MSG_RECEIVED
+Príjem
+MSG_SENT
+Odosielanie
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Dopytovanie jednotiek...
+MSG_NO_DRIVES
+Žiadne jednotky
+MSG_DRIVE_FREE
+Voľné: %s z %s
+MSG_DRIVE_FREE_SHORT
+Voľné: %s
+MSG_DRIVES_MORE
+a ešte %u
+MSG_DRIVES_BACK
+späť na začiatok
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u %%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: nemožno otvoriť %s\n
+MSG_NOMEMORY
+%s: nedostatok pamäte\n
+MSG_NOWINDOW
+%s: nemožno otvoriť okno\n

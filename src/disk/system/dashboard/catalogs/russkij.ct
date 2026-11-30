@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language russkij
+## codeset 106
+; Dashboard's strings in Russian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Панель мониторинга
+;
+; The menus.
+MSG_MENU_PROJECT
+Проект
+MSG_MENU_ABOUT
+О программе...
+MSG_MENU_QUIT
+Выход
+;
+; The requester.
+MSG_ABOUT_TITLE
+О программе «Панель мониторинга»
+MSG_ABOUT
+%s\n\nКомпьютер одним взглядом: его процессор, память,\nтемпературы, диски и сеть.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Процессор
+MSG_CARD_SYSTEM
+Система
+MSG_CARD_LOAD
+Загрузка
+MSG_CARD_MEMORY
+Память
+MSG_CARD_TEMPERATURES
+Температуры
+MSG_CARD_NETWORK
+Сеть
+MSG_CARD_DRIVES
+Диски
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+загрузка
+MSG_ONE_CORE
+1 ядро
+MSG_CORES
+Ядер: %u
+MSG_SPEED
+Частота
+MSG_POWER
+Мощность
+MSG_TEMPERATURE
+Температура
+MSG_UNKNOWN
+Неизвестный процессор
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Плата
+MSG_FIRMWARE
+Прошивка
+MSG_INSTALLED
+Память
+MSG_RELEASE
+Выпуск
+MSG_KERNEL
+Ядро
+MSG_HOST
+Имя хоста
+MSG_UP
+Время работы
+MSG_KIND_DESKTOP
+Настольный компьютер
+MSG_KIND_LAPTOP
+Ноутбук
+MSG_KIND_MINI
+Мини-ПК
+MSG_KIND_ALL_IN_ONE
+Моноблок
+MSG_KIND_TABLET
+Планшет
+MSG_KIND_SERVER
+Сервер
+MSG_KIND_EMBEDDED
+Встраиваемая плата
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u дн., %u ч %u мин
+MSG_UP_DAY
+1 день, %u ч %u мин
+MSG_UP_HOURS
+%u ч %u мин
+MSG_UP_MINUTES
+%u мин %u с
+MSG_UP_SECONDS
+%u с
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+всего
+MSG_MEMORY_SYSTEM
+Система
+MSG_MEMORY_TASKS
+Задачи
+MSG_MEMORY_ENDED
+Заверш. задачи
+MSG_MEMORY_FREE
+Свободно
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Здесь температуры не измеряются
+MSG_SENSOR
+Датчик
+MSG_FAN
+Вентилятор
+MSG_FAN_RPM
+%u об/мин
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Нет сети
+MSG_LINK_DOWN
+Не подключено
+MSG_NO_ADDRESS
+Адреса пока нет
+MSG_RECEIVED
+Приём
+MSG_SENT
+Передача
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Опрос дисков...
+MSG_NO_DRIVES
+Нет дисков
+MSG_DRIVE_FREE
+%s свободно из %s
+MSG_DRIVE_FREE_SHORT
+%s свободно
+MSG_DRIVES_MORE
+и ещё %u
+MSG_DRIVES_BACK
+назад к началу
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u %%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: не удаётся открыть %s\n
+MSG_NOMEMORY
+%s: недостаточно памяти\n
+MSG_NOWINDOW
+%s: не удаётся открыть окно\n

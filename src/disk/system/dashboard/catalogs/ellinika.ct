@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language ellinika
+## codeset 106
+; Dashboard's strings in Greek.
+;
+; The window.
+MSG_WINDOW_TITLE
+Πίνακας εργαλείων
+;
+; The menus.
+MSG_MENU_PROJECT
+Έργο
+MSG_MENU_ABOUT
+Σχετικά...
+MSG_MENU_QUIT
+Έξοδος
+;
+; The requester.
+MSG_ABOUT_TITLE
+Σχετικά με τον Πίνακα εργαλείων
+MSG_ABOUT
+%s\n\nΟ υπολογιστής με μια ματιά: ο επεξεργαστής του, η μνήμη,\nοι θερμοκρασίες, οι μονάδες δίσκου και το δίκτυο.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Επεξεργαστής
+MSG_CARD_SYSTEM
+Σύστημα
+MSG_CARD_LOAD
+Φόρτος
+MSG_CARD_MEMORY
+Μνήμη
+MSG_CARD_TEMPERATURES
+Θερμοκρασίες
+MSG_CARD_NETWORK
+Δίκτυο
+MSG_CARD_DRIVES
+Μονάδες δίσκου
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+φόρτος
+MSG_ONE_CORE
+1 πυρήνας
+MSG_CORES
+%u πυρήνες
+MSG_SPEED
+Συχνότητα
+MSG_POWER
+Ισχύς
+MSG_TEMPERATURE
+Θερμοκρασία
+MSG_UNKNOWN
+Άγνωστος επεξεργαστής
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Πλακέτα
+MSG_FIRMWARE
+Υλικολογισμικό
+MSG_INSTALLED
+Μνήμη
+MSG_RELEASE
+Έκδοση
+MSG_KERNEL
+Πυρήνας
+MSG_HOST
+Όνομα Η/Υ
+MSG_UP
+Σε λειτουργία
+MSG_KIND_DESKTOP
+Επιτραπέζιος υπολογιστής
+MSG_KIND_LAPTOP
+Φορητός υπολογιστής
+MSG_KIND_MINI
+Μίνι υπολογιστής
+MSG_KIND_ALL_IN_ONE
+Υπολογιστής όλα σε ένα
+MSG_KIND_TABLET
+Ταμπλέτα
+MSG_KIND_SERVER
+Διακομιστής
+MSG_KIND_EMBEDDED
+Ενσωματωμένη πλακέτα
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u ημέρες, %u ώρ. %u λεπ.
+MSG_UP_DAY
+1 ημέρα, %u ώρ. %u λεπ.
+MSG_UP_HOURS
+%u ώρ. %u λεπ.
+MSG_UP_MINUTES
+%u λεπ. %u δευτ.
+MSG_UP_SECONDS
+%u δευτ.
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+συνολικά
+MSG_MEMORY_SYSTEM
+Σύστημα
+MSG_MEMORY_TASKS
+Εργασίες
+MSG_MEMORY_ENDED
+Τερμ. εργασίες
+MSG_MEMORY_FREE
+Ελεύθερη
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Εδώ δεν μετριούνται θερμοκρασίες
+MSG_SENSOR
+Αισθητήρας
+MSG_FAN
+Ανεμιστήρας
+MSG_FAN_RPM
+%u σ.α.λ.
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Δεν υπάρχει δίκτυο
+MSG_LINK_DOWN
+Χωρίς σύνδεση
+MSG_NO_ADDRESS
+Δεν υπάρχει ακόμη διεύθυνση
+MSG_RECEIVED
+Λήψη
+MSG_SENT
+Αποστολή
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Ερώτηση μονάδων δίσκου...
+MSG_NO_DRIVES
+Δεν υπάρχουν μονάδες δίσκου
+MSG_DRIVE_FREE
+%s ελεύθερα από %s
+MSG_DRIVE_FREE_SHORT
+%s ελεύθερα
+MSG_DRIVES_MORE
+και %u ακόμη
+MSG_DRIVES_BACK
+πίσω στην αρχή
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: δεν ανοίγει το %s\n
+MSG_NOMEMORY
+%s: δεν υπάρχει αρκετή μνήμη\n
+MSG_NOWINDOW
+%s: δεν ανοίγει το παράθυρό του\n

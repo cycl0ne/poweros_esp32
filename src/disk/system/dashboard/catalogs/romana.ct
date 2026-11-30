@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language romana
+## codeset 106
+; Dashboard's strings in Romanian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Tablou de bord
+;
+; The menus.
+MSG_MENU_PROJECT
+Proiect
+MSG_MENU_ABOUT
+Despre...
+MSG_MENU_QUIT
+Ieșire
+;
+; The requester.
+MSG_ABOUT_TITLE
+Despre Tablou de bord
+MSG_ABOUT
+%s\n\nMașina dintr-o privire: procesorul, memoria,\ntemperaturile, unitățile și rețeaua.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Procesor
+MSG_CARD_SYSTEM
+Sistem
+MSG_CARD_LOAD
+Încărcare
+MSG_CARD_MEMORY
+Memorie
+MSG_CARD_TEMPERATURES
+Temperaturi
+MSG_CARD_NETWORK
+Rețea
+MSG_CARD_DRIVES
+Unități
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+încărcare
+MSG_ONE_CORE
+1 nucleu
+MSG_CORES
+Nuclee: %u
+MSG_SPEED
+Viteză
+MSG_POWER
+Putere
+MSG_TEMPERATURE
+Temperatură
+MSG_UNKNOWN
+Procesor necunoscut
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Placă de bază
+MSG_FIRMWARE
+Firmware
+MSG_INSTALLED
+Memorie
+MSG_RELEASE
+Versiune
+MSG_KERNEL
+Kernel
+MSG_HOST
+Nume gazdă
+MSG_UP
+Pornit de
+MSG_KIND_DESKTOP
+Desktop
+MSG_KIND_LAPTOP
+Laptop
+MSG_KIND_MINI
+Mini PC
+MSG_KIND_ALL_IN_ONE
+All-in-one
+MSG_KIND_TABLET
+Tabletă
+MSG_KIND_SERVER
+Server
+MSG_KIND_EMBEDDED
+Placă încorporată
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+zile: %u, %u h %u min
+MSG_UP_DAY
+1 zi, %u h %u min
+MSG_UP_HOURS
+%u h %u min
+MSG_UP_MINUTES
+%u min %u s
+MSG_UP_SECONDS
+%u s
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+în total
+MSG_MEMORY_SYSTEM
+Sistem
+MSG_MEMORY_TASKS
+Sarcini
+MSG_MEMORY_ENDED
+Sarcini încheiate
+MSG_MEMORY_FREE
+Liberă
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Aici nu se măsoară nicio temperatură
+MSG_SENSOR
+Senzor
+MSG_FAN
+Ventilator
+MSG_FAN_RPM
+%u rot/min
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Nicio rețea
+MSG_LINK_DOWN
+Neconectat
+MSG_NO_ADDRESS
+Încă nicio adresă
+MSG_RECEIVED
+Primire
+MSG_SENT
+Trimitere
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Se interoghează unitățile...
+MSG_NO_DRIVES
+Nicio unitate
+MSG_DRIVE_FREE
+%s liberi din %s
+MSG_DRIVE_FREE_SHORT
+%s liberi
+MSG_DRIVES_MORE
+și încă %u
+MSG_DRIVES_BACK
+înapoi la început
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: nu se poate deschide %s\n
+MSG_NOMEMORY
+%s: memorie insuficientă\n
+MSG_NOWINDOW
+%s: nu își poate deschide fereastra\n

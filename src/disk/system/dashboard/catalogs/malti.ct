@@ -1,0 +1,163 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language malti
+## codeset 106
+; Dashboard's strings in Maltese.
+;
+; The window.
+MSG_WINDOW_TITLE
+Dashboard
+;
+; The menus.
+MSG_MENU_PROJECT
+Proġett
+MSG_MENU_ABOUT
+Dwar...
+MSG_MENU_QUIT
+Oħroġ
+;
+; The requester.
+MSG_ABOUT_TITLE
+Dwar Dashboard
+MSG_ABOUT
+%s\n\nIl-magna f'daqqa t'għajn: il-proċessur, il-memorja,\nit-temperaturi, id-drajvs u n-netwerk.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Proċessur
+MSG_CARD_SYSTEM
+Sistema
+MSG_CARD_LOAD
+Tagħbija
+MSG_CARD_MEMORY
+Memorja
+MSG_CARD_TEMPERATURES
+Temperaturi
+MSG_CARD_NETWORK
+Netwerk
+MSG_CARD_DRIVES
+Drajvs
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+tagħbija
+MSG_ONE_CORE
+1 core
+MSG_CORES
+Cores: %u
+MSG_SPEED
+Veloċità
+MSG_POWER
+Qawwa
+MSG_TEMPERATURE
+Temperatura
+MSG_UNKNOWN
+Proċessur mhux magħruf
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Bord
+MSG_FIRMWARE
+Firmware
+MSG_INSTALLED
+Memorja
+MSG_RELEASE
+Ħarġa
+MSG_KERNEL
+Kernel
+MSG_HOST
+Isem tal-host
+MSG_UP
+Mixgħula minn
+MSG_KIND_DESKTOP
+Desktop
+MSG_KIND_LAPTOP
+Laptop
+MSG_KIND_MINI
+Mini PC
+MSG_KIND_ALL_IN_ONE
+All-in-one
+MSG_KIND_TABLET
+Tablet
+MSG_KIND_SERVER
+Server
+MSG_KIND_EMBEDDED
+Bord integrat
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+Jiem: %u, %u h %u min
+MSG_UP_DAY
+Jum wieħed, %u h %u min
+MSG_UP_HOURS
+%u h %u min
+MSG_UP_MINUTES
+%u min %u s
+MSG_UP_SECONDS
+%u s
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+b'kollox
+MSG_MEMORY_SYSTEM
+Sistema
+MSG_MEMORY_TASKS
+Kompiti
+MSG_MEMORY_ENDED
+Kompiti mitmuma
+MSG_MEMORY_FREE
+Ħielsa
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Hawn ma titkejjel l-ebda temperatura
+MSG_SENSOR
+Sensur
+MSG_FAN
+Fann
+MSG_FAN_RPM
+%u rpm
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+M'hemmx netwerk
+MSG_LINK_DOWN
+Mhux konness
+MSG_NO_ADDRESS
+Għad m'hemmx indirizz
+MSG_RECEIVED
+Riċevut
+MSG_SENT
+Mibgħut
+;
+; The drives.
+MSG_DRIVES_ASKED
+Qed jistaqsi lid-drajvs...
+MSG_NO_DRIVES
+M'hemmx drajvs
+MSG_DRIVE_FREE
+%s ħielsa minn %s
+MSG_DRIVE_FREE_SHORT
+%s ħielsa
+MSG_DRIVES_MORE
+u %u aktar
+MSG_DRIVES_BACK
+lura għall-bidu
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: ma jistax jiftaħ %s\n
+MSG_NOMEMORY
+%s: m'hemmx biżżejjed memorja\n
+MSG_NOWINDOW
+%s: ma jistax jiftaħ it-tieqa tiegħu\n

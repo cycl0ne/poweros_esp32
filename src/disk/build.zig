@@ -160,6 +160,7 @@ pub const translated_strings = [_]Translated{
     .{ .descriptor = "system/clock/clock.cd", .translations = "system/clock/catalogs", .name = "System/Clock.catalog" },
     .{ .descriptor = "system/bluetooth/bluetooth.cd", .translations = "system/bluetooth/catalogs", .name = "System/Bluetooth.catalog" },
     .{ .descriptor = "system/acpi/acpi.cd", .translations = "system/acpi/catalogs", .name = "System/ACPI.catalog", .wide = true },
+    .{ .descriptor = "system/dashboard/dashboard.cd", .translations = "system/dashboard/catalogs", .name = "System/Dashboard.catalog" },
     .{ .descriptor = "commodities/emoji/emoji.cd", .translations = "commodities/emoji/catalogs", .name = "Commodities/Emoji.catalog", .except = &not_emoji },
     .{ .descriptor = "libs/anvil/anvil.cd", .translations = "libs/anvil/catalogs", .name = "sys/anvil.catalog" },
     .{ .descriptor = "libs/http/http.cd", .translations = "libs/http/catalogs", .name = "sys/http.catalog" },

@@ -1,0 +1,166 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language zhongwen
+## codeset 106
+; Dashboard's strings in Chinese, simplified. A draft: it waits for a
+; reader of Chinese to go through it.
+;
+; The window.
+MSG_WINDOW_TITLE
+仪表板
+;
+; The menus.
+MSG_MENU_PROJECT
+项目
+MSG_MENU_ABOUT
+关于...
+MSG_MENU_QUIT
+退出
+;
+; The requester.
+MSG_ABOUT_TITLE
+关于仪表板
+MSG_ABOUT
+%s\n\n本机概况一目了然：处理器、内存、\n温度、驱动器和网络。
+MSG_OK
+确定
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+处理器
+MSG_CARD_SYSTEM
+系统
+MSG_CARD_LOAD
+负载
+MSG_CARD_MEMORY
+内存
+MSG_CARD_TEMPERATURES
+温度
+MSG_CARD_NETWORK
+网络
+MSG_CARD_DRIVES
+驱动器
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+负载
+MSG_ONE_CORE
+1 个核心
+MSG_CORES
+%u 个核心
+MSG_SPEED
+速度
+MSG_POWER
+功率
+MSG_TEMPERATURE
+温度
+MSG_UNKNOWN
+未知处理器
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+主板
+MSG_FIRMWARE
+固件
+MSG_INSTALLED
+内存
+MSG_RELEASE
+发行版
+MSG_KERNEL
+内核
+MSG_HOST
+主机名
+MSG_UP
+已运行
+MSG_KIND_DESKTOP
+台式机
+MSG_KIND_LAPTOP
+笔记本电脑
+MSG_KIND_MINI
+迷你主机
+MSG_KIND_ALL_IN_ONE
+一体机
+MSG_KIND_TABLET
+平板电脑
+MSG_KIND_SERVER
+服务器
+MSG_KIND_EMBEDDED
+嵌入式主板
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u 天 %u 小时 %u 分钟
+MSG_UP_DAY
+1 天 %u 小时 %u 分钟
+MSG_UP_HOURS
+%u 小时 %u 分钟
+MSG_UP_MINUTES
+%u 分钟 %u 秒
+MSG_UP_SECONDS
+%u 秒
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+总计
+MSG_MEMORY_SYSTEM
+系统
+MSG_MEMORY_TASKS
+任务
+MSG_MEMORY_ENDED
+已结束任务
+MSG_MEMORY_FREE
+可用
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+此处未测量温度
+MSG_SENSOR
+传感器
+MSG_FAN
+风扇
+MSG_FAN_RPM
+%u 转/分
+MSG_DEGREES_C
+%ld°C
+MSG_DEGREES_F
+%ld°F
+;
+; The network.
+MSG_NO_NETWORK
+无网络
+MSG_LINK_DOWN
+未连接
+MSG_NO_ADDRESS
+尚无地址
+MSG_RECEIVED
+接收
+MSG_SENT
+发送
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+正在查询驱动器...
+MSG_NO_DRIVES
+无驱动器
+MSG_DRIVE_FREE
+可用 %s，共 %s
+MSG_DRIVE_FREE_SHORT
+可用 %s
+MSG_DRIVES_MORE
+还有 %u 个
+MSG_DRIVES_BACK
+返回开头
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: 无法打开 %s\n
+MSG_NOMEMORY
+%s: 内存不足\n
+MSG_NOWINDOW
+%s: 无法打开窗口\n

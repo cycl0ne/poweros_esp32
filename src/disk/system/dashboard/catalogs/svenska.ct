@@ -1,0 +1,163 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language svenska
+## codeset 106
+; Dashboard's strings in Swedish.
+;
+; The window.
+MSG_WINDOW_TITLE
+Instrumentpanel
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_ABOUT
+Om...
+MSG_MENU_QUIT
+Avsluta
+;
+; The requester.
+MSG_ABOUT_TITLE
+Om Instrumentpanel
+MSG_ABOUT
+%s\n\nÖversikt över datorn: processor, minne,\ntemperaturer, enheter och nätverk.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Processor
+MSG_CARD_SYSTEM
+System
+MSG_CARD_LOAD
+Belastning
+MSG_CARD_MEMORY
+Minne
+MSG_CARD_TEMPERATURES
+Temperaturer
+MSG_CARD_NETWORK
+Nätverk
+MSG_CARD_DRIVES
+Enheter
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+belastning
+MSG_ONE_CORE
+1 kärna
+MSG_CORES
+%u kärnor
+MSG_SPEED
+Hastighet
+MSG_POWER
+Effekt
+MSG_TEMPERATURE
+Temperatur
+MSG_UNKNOWN
+Okänd processor
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Moderkort
+MSG_FIRMWARE
+Fast programvara
+MSG_INSTALLED
+Minne
+MSG_RELEASE
+Utgåva
+MSG_KERNEL
+Kärna
+MSG_HOST
+Värdnamn
+MSG_UP
+Drifttid
+MSG_KIND_DESKTOP
+Stationär dator
+MSG_KIND_LAPTOP
+Bärbar dator
+MSG_KIND_MINI
+Mini-pc
+MSG_KIND_ALL_IN_ONE
+Allt-i-ett-dator
+MSG_KIND_TABLET
+Surfplatta
+MSG_KIND_SERVER
+Server
+MSG_KIND_EMBEDDED
+Inbyggt kort
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u dagar, %u h %u min
+MSG_UP_DAY
+1 dag, %u h %u min
+MSG_UP_HOURS
+%u h %u min
+MSG_UP_MINUTES
+%u min %u s
+MSG_UP_SECONDS
+%u s
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+totalt
+MSG_MEMORY_SYSTEM
+System
+MSG_MEMORY_TASKS
+Uppgifter
+MSG_MEMORY_ENDED
+Avslutade
+MSG_MEMORY_FREE
+Ledigt
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Här mäts inga temperaturer
+MSG_SENSOR
+Sensor
+MSG_FAN
+Fläkt
+MSG_FAN_RPM
+%u varv/min
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Inget nätverk
+MSG_LINK_DOWN
+Inte ansluten
+MSG_NO_ADDRESS
+Ingen adress ännu
+MSG_RECEIVED
+Mottaget
+MSG_SENT
+Skickat
+;
+; The drives.
+MSG_DRIVES_ASKED
+Frågar enheterna...
+MSG_NO_DRIVES
+Inga enheter
+MSG_DRIVE_FREE
+%s ledigt av %s
+MSG_DRIVE_FREE_SHORT
+%s ledigt
+MSG_DRIVES_MORE
+och %u till
+MSG_DRIVES_BACK
+tillbaka till början
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u %%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: kan inte öppna %s\n
+MSG_NOMEMORY
+%s: inte tillräckligt med minne\n
+MSG_NOWINDOW
+%s: inget fönster\n

@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language suomi
+## codeset 106
+; Dashboard's strings in Finnish.
+;
+; The window.
+MSG_WINDOW_TITLE
+Koontinäyttö
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekti
+MSG_MENU_ABOUT
+Tietoja...
+MSG_MENU_QUIT
+Lopeta
+;
+; The requester.
+MSG_ABOUT_TITLE
+Tietoja: Koontinäyttö
+MSG_ABOUT
+%s\n\nKone yhdellä silmäyksellä: suoritin, muisti,\nlämpötilat, asemat ja verkko.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Suoritin
+MSG_CARD_SYSTEM
+Järjestelmä
+MSG_CARD_LOAD
+Kuormitus
+MSG_CARD_MEMORY
+Muisti
+MSG_CARD_TEMPERATURES
+Lämpötilat
+MSG_CARD_NETWORK
+Verkko
+MSG_CARD_DRIVES
+Asemat
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+kuormitus
+MSG_ONE_CORE
+1 ydin
+MSG_CORES
+%u ydintä
+MSG_SPEED
+Nopeus
+MSG_POWER
+Teho
+MSG_TEMPERATURE
+Lämpötila
+MSG_UNKNOWN
+Tuntematon suoritin
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Emolevy
+MSG_FIRMWARE
+Laiteohjelmisto
+MSG_INSTALLED
+Muisti
+MSG_RELEASE
+Julkaisu
+MSG_KERNEL
+Ydin
+MSG_HOST
+Isäntänimi
+MSG_UP
+Käynnissä
+MSG_KIND_DESKTOP
+Pöytäkone
+MSG_KIND_LAPTOP
+Kannettava
+MSG_KIND_MINI
+Minitietokone
+MSG_KIND_ALL_IN_ONE
+All-in-one-kone
+MSG_KIND_TABLET
+Tabletti
+MSG_KIND_SERVER
+Palvelin
+MSG_KIND_EMBEDDED
+Sulautettu kortti
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u päivää, %u h %u min
+MSG_UP_DAY
+1 päivä, %u h %u min
+MSG_UP_HOURS
+%u h %u min
+MSG_UP_MINUTES
+%u min %u s
+MSG_UP_SECONDS
+%u s
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+yhteensä
+MSG_MEMORY_SYSTEM
+Järjestelmä
+MSG_MEMORY_TASKS
+Tehtävät
+MSG_MEMORY_ENDED
+Lopetetut tehtävät
+MSG_MEMORY_FREE
+Vapaana
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Täällä ei mitata lämpötiloja
+MSG_SENSOR
+Anturi
+MSG_FAN
+Tuuletin
+MSG_FAN_RPM
+%u kierr./min
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Ei verkkoa
+MSG_LINK_DOWN
+Ei yhdistetty
+MSG_NO_ADDRESS
+Ei vielä osoitetta
+MSG_RECEIVED
+Vastaanotto
+MSG_SENT
+Lähetys
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Kysytään asemilta...
+MSG_NO_DRIVES
+Ei asemia
+MSG_DRIVE_FREE
+%s vapaana / %s
+MSG_DRIVE_FREE_SHORT
+%s vapaana
+MSG_DRIVES_MORE
+ja %u lisää
+MSG_DRIVES_BACK
+takaisin alkuun
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u %%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: kirjastoa %s ei voi avata\n
+MSG_NOMEMORY
+%s: muisti ei riitä\n
+MSG_NOWINDOW
+%s: ikkunaa ei voi avata\n

@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language ukrainska
+## codeset 106
+; Dashboard's strings in Ukrainian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Інформаційна панель
+;
+; The menus.
+MSG_MENU_PROJECT
+Проєкт
+MSG_MENU_ABOUT
+Про програму...
+MSG_MENU_QUIT
+Вихід
+;
+; The requester.
+MSG_ABOUT_TITLE
+Про програму «Інформаційна панель»
+MSG_ABOUT
+%s\n\nКомп'ютер одним поглядом: його процесор, пам'ять,\nтемператури, диски й мережа.
+MSG_OK
+OK
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Процесор
+MSG_CARD_SYSTEM
+Система
+MSG_CARD_LOAD
+Навантаження
+MSG_CARD_MEMORY
+Пам'ять
+MSG_CARD_TEMPERATURES
+Температури
+MSG_CARD_NETWORK
+Мережа
+MSG_CARD_DRIVES
+Диски
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+навантаження
+MSG_ONE_CORE
+1 ядро
+MSG_CORES
+Ядер: %u
+MSG_SPEED
+Частота
+MSG_POWER
+Потужність
+MSG_TEMPERATURE
+Температура
+MSG_UNKNOWN
+Невідомий процесор
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Плата
+MSG_FIRMWARE
+Мікропрограма
+MSG_INSTALLED
+Пам'ять
+MSG_RELEASE
+Випуск
+MSG_KERNEL
+Ядро
+MSG_HOST
+Ім'я хоста
+MSG_UP
+Час роботи
+MSG_KIND_DESKTOP
+Настільний комп'ютер
+MSG_KIND_LAPTOP
+Ноутбук
+MSG_KIND_MINI
+Міні-ПК
+MSG_KIND_ALL_IN_ONE
+Моноблок
+MSG_KIND_TABLET
+Планшет
+MSG_KIND_SERVER
+Сервер
+MSG_KIND_EMBEDDED
+Вбудована плата
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u дн., %u год %u хв
+MSG_UP_DAY
+1 день, %u год %u хв
+MSG_UP_HOURS
+%u год %u хв
+MSG_UP_MINUTES
+%u хв %u с
+MSG_UP_SECONDS
+%u с
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+усього
+MSG_MEMORY_SYSTEM
+Система
+MSG_MEMORY_TASKS
+Задачі
+MSG_MEMORY_ENDED
+Завершені задачі
+MSG_MEMORY_FREE
+Вільно
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Тут температури не вимірюються
+MSG_SENSOR
+Датчик
+MSG_FAN
+Вентилятор
+MSG_FAN_RPM
+%u об/хв
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Немає мережі
+MSG_LINK_DOWN
+Не підключено
+MSG_NO_ADDRESS
+Адреси ще немає
+MSG_RECEIVED
+Отримання
+MSG_SENT
+Надсилання
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Опитування дисків...
+MSG_NO_DRIVES
+Немає дисків
+MSG_DRIVE_FREE
+%s вільно з %s
+MSG_DRIVE_FREE_SHORT
+%s вільно
+MSG_DRIVES_MORE
+і ще %u
+MSG_DRIVES_BACK
+назад до початку
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u%%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: не вдається відкрити %s\n
+MSG_NOMEMORY
+%s: недостатньо пам'яті\n
+MSG_NOWINDOW
+%s: не вдається відкрити вікно\n

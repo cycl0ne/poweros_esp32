@@ -1,0 +1,165 @@
+## version $VER: System/Dashboard.catalog 1.0 (30.11.2026)
+## language lietuviu
+## codeset 106
+; Dashboard's strings in Lithuanian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Prietaisų skydelis
+;
+; The menus.
+MSG_MENU_PROJECT
+Projektas
+MSG_MENU_ABOUT
+Apie...
+MSG_MENU_QUIT
+Išeiti
+;
+; The requester.
+MSG_ABOUT_TITLE
+Apie Prietaisų skydelį
+MSG_ABOUT
+%s\n\nKompiuteris vienu žvilgsniu: procesorius, atmintis,\ntemperatūros, diskai ir tinklas.
+MSG_OK
+Gerai
+;
+; The cards' titles.
+MSG_CARD_PROCESSOR
+Procesorius
+MSG_CARD_SYSTEM
+Sistema
+MSG_CARD_LOAD
+Apkrova
+MSG_CARD_MEMORY
+Atmintis
+MSG_CARD_TEMPERATURES
+Temperatūros
+MSG_CARD_NETWORK
+Tinklas
+MSG_CARD_DRIVES
+Diskai
+;
+; The processor: under the load in its ring, its cores, and its figures.
+MSG_LOAD
+apkrova
+MSG_ONE_CORE
+1 branduolys
+MSG_CORES
+Branduoliai: %u
+MSG_SPEED
+Sparta
+MSG_POWER
+Galia
+MSG_TEMPERATURE
+Temperatūra
+MSG_UNKNOWN
+Nežinomas procesorius
+;
+; The system's rows, and the kinds of machine.
+MSG_BOARD
+Plokštė
+MSG_FIRMWARE
+Mikroprograma
+MSG_INSTALLED
+Atmintis
+MSG_RELEASE
+Leidimas
+MSG_KERNEL
+Branduolys
+MSG_HOST
+Mazgo vardas
+MSG_UP
+Veikia
+MSG_KIND_DESKTOP
+Stalinis kompiuteris
+MSG_KIND_LAPTOP
+Nešiojamasis kompiuteris
+MSG_KIND_MINI
+Mini kompiuteris
+MSG_KIND_ALL_IN_ONE
+Monoblokas
+MSG_KIND_TABLET
+Planšetinis kompiuteris
+MSG_KIND_SERVER
+Serveris
+MSG_KIND_EMBEDDED
+Įterptinė plokštė
+;
+; The time up: days, hours and minutes; below an hour minutes and seconds,
+; below a minute seconds.
+MSG_UP_DAYS
+%u d., %u val. %u min.
+MSG_UP_DAY
+1 diena, %u val. %u min.
+MSG_UP_HOURS
+%u val. %u min.
+MSG_UP_MINUTES
+%u min. %u sek.
+MSG_UP_SECONDS
+%u sek.
+;
+; The memory: in the middle of its ring, and its legend.
+MSG_MEMORY_TOTAL
+iš viso
+MSG_MEMORY_SYSTEM
+Sistema
+MSG_MEMORY_TASKS
+Užduotys
+MSG_MEMORY_ENDED
+Baigtos užduotys
+MSG_MEMORY_FREE
+Laisva
+;
+; The temperatures and fans.
+MSG_NO_SENSORS
+Čia temperatūros nematuojamos
+MSG_SENSOR
+Jutiklis
+MSG_FAN
+Ventiliatorius
+MSG_FAN_RPM
+%u aps./min
+MSG_DEGREES_C
+%ld °C
+MSG_DEGREES_F
+%ld °F
+;
+; The network.
+MSG_NO_NETWORK
+Nėra tinklo
+MSG_LINK_DOWN
+Neprijungta
+MSG_NO_ADDRESS
+Dar nėra adreso
+MSG_RECEIVED
+Gavimas
+MSG_SENT
+Siuntimas
+;
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
+MSG_DRIVES_ASKED
+Apklausiami diskai...
+MSG_NO_DRIVES
+Nėra diskų
+MSG_DRIVE_FREE
+Laisva %s iš %s
+MSG_DRIVE_FREE_SHORT
+Laisva %s
+MSG_DRIVES_MORE
+ir dar %u
+MSG_DRIVES_BACK
+atgal į pradžią
+;
+; A share, as a whole percent.
+MSG_PERCENT
+%u %%
+;
+; What the shell is told when the window cannot open.
+MSG_NOLIBRARY
+%s: nepavyksta atidaryti %s\n
+MSG_NOMEMORY
+%s: nepakanka atminties\n
+MSG_NOWINDOW
+%s: nepavyksta atidaryti lango\n

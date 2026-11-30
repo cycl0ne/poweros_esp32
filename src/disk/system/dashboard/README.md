@@ -59,6 +59,15 @@ Dashboard INTERVAL/K/N
 While the window is sized, the picture is shown stretched; it is drawn
 anew once the sizing ends.
 
+Its words are in the language chosen on Prefs' Region page, where there
+is a catalog for that language. German is in
+`LOCALE:Catalogs/deutsch/System/Dashboard.catalog`, and the system's
+other languages are beside it; otherwise the words are in English.
+Numbers have the locale's decimal point, and temperatures are in its
+measuring system's degrees. What the firmware names - the machine, its
+board, its firmware - and the names of the drives, sensors, fans and
+interfaces are shown as they are given, in every language.
+
 ## Where the figures come from
 
 The cores' load is exec's own count of each core's time in tasks, at
