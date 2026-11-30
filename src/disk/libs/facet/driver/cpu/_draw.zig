@@ -269,6 +269,7 @@ pub fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_in
         .varyings = pipeline.varyings,
         .discards = pipeline.discards,
         .alpha_to_coverage = pipeline.alpha_to_coverage,
+        .alpha_to_one = pipeline.alpha_to_one,
         .fragment = pipeline.fragment,
         .written = pipeline.written,
         .resources = resources,

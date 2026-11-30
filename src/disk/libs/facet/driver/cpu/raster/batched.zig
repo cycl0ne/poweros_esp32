@@ -258,6 +258,10 @@ pub const State = struct {
     /// (`alpha_to_coverage_enable`, `Batch.coverByAlpha`). It drops what
     /// it cuts as `discards` drops a pixel. (Since 1.108.)
     alpha_to_coverage: bool = false,
+    /// Each colour the function wrote is given an alpha of one, after
+    /// `alpha_to_coverage` has read its own (`alpha_to_one_enable`,
+    /// `Batch.alphaToOne`; since 1.265).
+    alpha_to_one: bool = false,
     fragment: shader.FragmentFn,
     resources: *const shader.Resources,
     /// Whether the fragment function is given the pixels already in the
@@ -340,6 +344,8 @@ const Shading = struct {
     late: bool,
     /// `State.alpha_to_coverage`. (Since 1.108.)
     alpha_to_coverage: bool,
+    /// `State.alpha_to_one`. (Since 1.265.)
+    alpha_to_one: bool,
     /// What a quad's samples are cut to at four samples a pixel, bit
     /// 4s + i sample s of its pixel i (`walk.sampleMask`): each of
     /// `State.sample_mask`'s four bits spread over its sample's four, as
@@ -528,6 +534,7 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
         .discards = drops,
         .late = drops and writes_stencil,
         .alpha_to_coverage = state.alpha_to_coverage,
+        .alpha_to_one = state.alpha_to_one,
         .sample_bits = sampleBits(state.sample_mask),
         .samples = state.samples,
         .fragments = state.fragments,
@@ -1231,6 +1238,9 @@ const Batch = struct {
         batch.fragments.count = batch.count;
         batch.shading.fragment(&batch.fragments);
         if (batch.shading.alpha_to_coverage) batch.coverByAlpha(samples);
+        // After the coverage, which reads the alpha the function wrote
+        // (lp_state_fs.c:1216-1230, after :1180-1214).
+        if (batch.shading.alpha_to_one) batch.alphaToOne();
         // After it, not before: the quads' `kept` is what the function left.
         if (batch.shading.late) {
             batch.testLate(samples, Kept);
@@ -1483,6 +1493,27 @@ const Batch = struct {
             if (samples == 1) {
                 quad.kept &= @truncate(keep);
             } else batch.masks[k] &= keep;
+        }
+    }
+
+    /// Each colour the function wrote given an alpha of one
+    /// (`alpha_to_one_enable`, since 1.265): at each location it writes,
+    /// 0xFF as the byte of 0xAARRGGBB, and 1.0's word as the fourth of
+    /// four words a pixel, whatever the words are, as llvmpipe stores
+    /// 1.0 into each colour output's alpha (lp_state_fs.c:1216-1230) and
+    /// v3dv's program writes it into the TLB (nir_to_vir.c:2004-2005).
+    fn alphaToOne(batch: *Batch) void {
+        @setRuntimeSafety(false);
+        const quads = batch.shading.output_count * batch.count;
+        if (batch.shading.written == .colors) {
+            for (batch.fragments.colors[0..quads]) |*quad| {
+                for (quad) |*color| color.* |= 0xFF00_0000;
+            }
+            return;
+        }
+        const one: u32 = @bitCast(@as(f32, 1));
+        for (batch.fragments.values[0..quads]) |*quad| {
+            for (quad) |*words| words[3] = one;
         }
     }
 

@@ -45,8 +45,9 @@ const _instance = @import("../instance/_instance.zig");
 /// 1.80); `error_validation_failed` for state Vulkan does not allow on the
 /// device (since 1.133, `error_feature_not_present` before): a feature it
 /// reports false - `depth_clamp`, `depth_bounds`, `independent_blend`,
-/// `logic_op`, `multi_viewport`, `dual_src_blend`, `sample_rate_shading`,
-/// `alpha_to_one`, and `geometry_shader` for the topologies of adjacency -
+/// `logic_op`, `multi_viewport`, `dual_src_blend`, `sample_rate_shading`
+/// (and `alpha_to_one` until 1.265), and `geometry_shader` for the
+/// topologies of adjacency -
 /// a sample count it does not draw, a vertex binding, stride, attribute or
 /// location past its limits, or a topology, polygon mode, blend factor or
 /// blend operation that is none of Vulkan 1.0's;
@@ -540,9 +541,16 @@ fn settle(made: *Pipeline, device: *Device, info: *const facet.GraphicsPipelineC
     const depth_stencil_state = if (rasterizes and first.depth != null) info.depth_stencil_state else null;
     const color_blend_state = if (rasterizes and first.color_count != 0) info.color_blend_state else null;
     if (multisample_state) |multisample| {
-        // Features no device has (VUID-VkPipelineMultisampleStateCreateInfo-sampleShadingEnable-00784,
-        // -alphaToOneEnable-00785).
-        if (multisample.sample_shading_enable or multisample.alpha_to_one_enable) return .error_validation_failed;
+        // A feature no device has (VUID-VkPipelineMultisampleStateCreateInfo-sampleShadingEnable-00784;
+        // alpha to one too until 1.265, -alphaToOneEnable-00785).
+        if (multisample.sample_shading_enable) return .error_validation_failed;
+        // Each colour's alpha made one, after alpha to coverage has read
+        // it: llvmpipe stores 1.0 into each colour output's alpha after
+        // the coverage (lp_state_fs.c:1216-1230), and v3dv keys the
+        // program to write it into the TLB (v3dv_pipeline.c:1326). A
+        // pipeline of no fragment stage writes no colour to make one
+        // (since 1.265).
+        if (multisample.alpha_to_one_enable and fragment != null) made.alpha_to_one = true;
         // It drops samples after the fragment function, as a form that
         // drops pixels does, so it has no depth pre-pass (since 1.108).
         // Not where there is no fragment stage: llvmpipe takes the alpha

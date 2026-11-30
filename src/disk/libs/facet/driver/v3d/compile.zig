@@ -18303,6 +18303,50 @@ test "through Mesa's back end, a module's colour in a key of no render target: n
     try testing.expectEqual(@as(u32, 4), code.varyings);
 }
 
+test "through Mesa's back end, alpha to one: the TLB given the constant 1.0 for the alpha, of half-floats and of floats, and alpha to coverage still the program's own alpha" {
+    // Smooth hands its interpolated colour on. Keyed for alpha to one, the
+    // alpha the TLB is given is the constant 1.0 (nir_to_vir.c:2004-2005):
+    // a uniform that vir_opt_small_immediates makes the small immediate
+    // of 1.0's word (vir_opt_small_immediates.c:42), so the program reads
+    // no uniform more. Of half-floats, the second VFPACK packs it beside
+    // the blue (:2035).
+    var as_it_is: Work = .{};
+    const unkeyed = try throughMesa(&as_it_is, Smooth.words);
+    try testing.expectEqual(@as(usize, 0), unkeyed.stream().len);
+    try testing.expectEqual(@as(usize, 0), countOf(unkeyed, "0x3f800000"));
+    var halves: Work = .{};
+    const code = try throughMesaKeyed(&halves, Smooth.words, .{ .sample_alpha_to_one = true });
+    try testing.expectEqual(@as(usize, 0), code.stream().len);
+    try testing.expectEqual(@as(usize, 2), countOf(code, "vfpack tlb"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, ", 0x3f800000"));
+    var lines: [disasm.most_text]u8 = undefined;
+    var packed_one: usize = 0;
+    for (code.words) |word| {
+        const line = disasm.disasm(word, &lines).?;
+        if (std.mem.indexOf(u8, line, "vfpack tlb") != null and std.mem.indexOf(u8, line, ", 0x3f800000") != null) packed_one += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), packed_one);
+    // Of floats, the specifier the one uniform, and 1.0 the fourth word
+    // moved to the TLB (:2023).
+    var words: Work = .{};
+    const floats = try throughMesaKeyed(&words, Smooth.words, .{ .sample_alpha_to_one = true, .f32_color_rb = 1 });
+    try testing.expectEqual(@as(usize, 1), floats.stream().len);
+    try testing.expectEqual(qpu.tlb_f32_specifier, @as(u32, @bitCast(floats.stream()[0].float)));
+    try testing.expectEqual(@as(usize, 3), countOf(floats, "mov tlb,"));
+    try testing.expectEqual(@as(usize, 1), countOf(floats, "mov tlb, 0x3f800000"));
+    try testing.expectEqual(@as(usize, 0), countOf(floats, "vfpack"));
+    // With alpha to coverage, the FTOC still of the program's alpha, and
+    // the constant written to the TLB beside it.
+    var both: Work = .{};
+    const covered = try throughMesaKeyed(&both, Smooth.words, .{ .sample_alpha_to_coverage = true, .sample_alpha_to_one = true });
+    try testing.expectEqual(@as(usize, 1), countOf(covered, "ftoc "));
+    try testing.expectEqual(@as(usize, 1), countOf(covered, ", 0x3f800000"));
+    for (covered.words) |word| {
+        const line = disasm.disasm(word, &lines).?;
+        if (std.mem.indexOf(u8, line, "ftoc ") != null) try testing.expect(std.mem.indexOf(u8, line, "0x3f800000") == null);
+    }
+}
+
 test "through Mesa's back end, a colour into a render target of 32-bit floats: four floats moved to the TLB, the first to TLBU with its specifier, nothing packed (since 1.228)" {
     var work: Work = .{};
     const code = try throughMesaKeyed(&work, Smooth.words, .{ .f32_color_rb = 1 });

@@ -152,6 +152,13 @@ pub const Key = struct {
     /// nir_lower_alpha_to_coverage, which is for a key that blends in the
     /// program (vir.c:1293-1299).
     sample_alpha_to_coverage: bool = false,
+    /// Each colour's alpha written as one: alpha to one, which v3dv keys
+    /// whatever the samples (v3dv_pipeline.c:1326), and which the program
+    /// writes into the TLB as a constant (`emitTlbColorWrite`,
+    /// nir_to_vir.c:2004-2005), not nir_lower_alpha_to_one, which is for
+    /// a key that blends in the program (vir.c:1301-1302). Alpha to
+    /// coverage reads the program's own alpha before it (since 1.265).
+    sample_alpha_to_one: bool = false,
     /// The render targets the subpass draws, a bit each: Mesa's cbufs,
     /// which v3dv sets for each colour attachment that is not
     /// ATTACHMENT_UNUSED (v3dv_pipeline.c:2137-2142). A part drawn alone
@@ -2719,7 +2726,8 @@ fn readsReg(inst: *const Inst, r: Reg) bool {
 /// since 1.228) four words, a channel each, the first to TLBU with its
 /// specifier; into any other two pairs packed as half-floats, the first
 /// with its specifier where it is not the one the register is preloaded
-/// with.
+/// with. The alpha is the constant 1.0 where the key asks for alpha to
+/// one (nir_to_vir.c:2004-2005, since 1.265).
 fn emitTlbColorWrite(e: *Emit, rt: u32) Error!void {
     const c = e.c;
     if (e.key.cbufs & (@as(u8, 1) << @intCast(rt)) == 0 or !hasColorAt(e, rt)) return;
@@ -2737,12 +2745,13 @@ fn emitTlbColorWrite(e: *Emit, rt: u32) Error!void {
     }
 
     const color = e.outputs[rt];
+    const alpha = if (e.key.sample_alpha_to_one) try c.uniformF(1.0) else color[3];
     if (f32_color) {
         const inst = try c.mulDest(.mov, vir.magicReg(.tlbu), .{color[0]});
         inst.uniform = try c.getUniformIndex(.constant, conf);
         if (num_components >= 2) _ = try c.mulDest(.mov, vir.magicReg(.tlb), .{color[1]});
         if (num_components >= 3) _ = try c.mulDest(.mov, vir.magicReg(.tlb), .{color[2]});
-        if (num_components >= 4) _ = try c.mulDest(.mov, vir.magicReg(.tlb), .{color[3]});
+        if (num_components >= 4) _ = try c.mulDest(.mov, vir.magicReg(.tlb), .{alpha});
         return;
     }
     const inst = try c.addDest(.vfpack, vir.magicReg(.tlb), .{ color[0], color[1] });
@@ -2750,7 +2759,7 @@ fn emitTlbColorWrite(e: *Emit, rt: u32) Error!void {
         inst.dst = vir.magicReg(.tlbu);
         inst.uniform = try c.getUniformIndex(.constant, conf);
     }
-    if (num_components >= 3) _ = try c.addDest(.vfpack, vir.magicReg(.tlb), .{ color[2], color[3] });
+    if (num_components >= 3) _ = try c.addDest(.vfpack, vir.magicReg(.tlb), .{ color[2], alpha });
 }
 
 /// vir_check_payload_w (nir_to_vir.c:5117).

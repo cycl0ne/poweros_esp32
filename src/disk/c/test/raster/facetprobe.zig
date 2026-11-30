@@ -29,7 +29,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetProbe";
-const VERSION_STRING = "\x00$VER: FacetProbe 1.67 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetProbe 1.68 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "CORES/S,V3D/S,QUIET/S";
@@ -550,6 +550,8 @@ const Shape = struct {
     /// where Vulkan shares the one set (since 1.51); null, and they all
     /// blend by the shared one.
     constants: ?[*]const [4]f32 = null,
+    /// The multisample state; none where it is null (since 1.68).
+    multisample: ?*const facet.PipelineMultisampleStateCreateInfo = null,
 };
 
 /// A copy of `shape` with the fields of `change` put over it: the probe
@@ -603,6 +605,7 @@ fn pipelineOf(probe: *Probe, pass: *facet.RenderPass, module: *facet.ShaderModul
         .input_assembly_state = &assembly,
         .viewport_state = &view,
         .rasterization_state = &raster,
+        .multisample_state = shape.multisample,
         .depth_stencil_state = &depth,
         .color_blend_state = &blend,
         .dynamic_state = &dynamic,
@@ -7542,6 +7545,28 @@ fn compiledTargetChecks(probe: *Probe) void {
         const last = (side * side - 1) * one.bytes;
         probe.check(std.mem.eql(u8, one.inside[0..one.bytes], backed[0..one.bytes]) and std.mem.eql(u8, one.outside[0..one.bytes], backed[last..][0..one.bytes]), one.says);
     }
+
+    // Alpha to one, which each device says it has: the program's pipeline
+    // made with it, which the V3D compiles with the constant in its TLB
+    // write (facet 1.265; since 1.68).
+    probe.check(probe.features.alpha_to_one == facet.TRUE, "the device says it has alpha to one");
+    const to_one = facet.PipelineMultisampleStateCreateInfo{ .alpha_to_one_enable = true };
+    const one_description = facet.AttachmentDescription{ .format = .b8g8r8a8_unorm, .load_op = .clear, .store_op = .store, .final_layout = .color_attachment_optimal };
+    const one_reference = facet.AttachmentReference{ .attachment = 0, .layout = .color_attachment_optimal };
+    const one_subpass = facet.SubpassDescription{ .color_attachment_count = 1, .color_attachments = @ptrCast(&one_reference) };
+    const one_pass = probe.renderPass(.{ .attachment_count = 1, .attachments = @ptrCast(&one_description), .subpass_count = 1, .subpasses = @ptrCast(&one_subpass) }) orelse
+        return probe.check(false, "a pass to draw with alpha to one");
+    probe.check(pipelineOf(probe, one_pass, module.?, layout.?, .{ .multisample = &to_one }) != null, "and the program's pipeline made with it");
+    // A fixed form of it, which the cores draw by calling its function
+    // and whose hand-written program on the V3D has no key for it:
+    // refused there, as a fixed form of four that covers by alpha is.
+    var painted: ?*facet.ShaderModule = null;
+    if (fb.CreateShaderModule(device, &.{ .code = &Painted.code }, &painted) != .success) return probe.check(false, "the shader module of a fixed form");
+    _ = Probe.keep(&probe.modules, painted);
+    const form_made = pipelineOf(probe, one_pass, painted.?, layout.?, .{ .attributes = &Painted.attributes, .stride = Painted.stride, .multisample = &to_one });
+    if (probe.can.fragment_functions) {
+        probe.check(form_made != null, "a fixed form's pipeline made with it where its function is called");
+    } else probe.check(form_made == null, "a fixed form's pipeline refused with it where its program is hand-written");
 }
 
 fn fixedTargetsDrawn(probe: *Probe, cases: []const FixedCase) void {

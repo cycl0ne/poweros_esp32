@@ -160,16 +160,20 @@ pub fn vulkanOf(can: *const _instance.Capabilities) facet.PhysicalDeviceFeatures
         // docs/facet-vulkan10.md item 60 is the SPIR-V side of it.
         .tessellation_shader = no,
         // Optional, and off on both devices whether or not they draw four
-        // samples a pixel (`can.multisampling`): a pipeline asking for
-        // either is refused (pipeline/creategraphicspipelines.zig). Both
-        // Mesa drivers have them, v3dv on this same GPU and lavapipe on
-        // the cores (src/broadcom/vulkan/v3dv_device.c,
-        // src/gallium/frontends/lavapipe/lvp_device.c), so they are a port
-        // of their own after docs/facet-vulkan10.md item 61. Sample rate
-        // shading would bring the three interpolation-offset limits with
-        // it, which are 0 here (_instance.zig).
+        // samples a pixel (`can.multisampling`): a pipeline asking for it
+        // is refused (pipeline/creategraphicspipelines.zig). Both Mesa
+        // drivers have it, v3dv on this same GPU and lavapipe on the
+        // cores (src/broadcom/vulkan/v3dv_device.c,
+        // src/gallium/frontends/lavapipe/lvp_device.c), so it is a port
+        // of its own after docs/facet-vulkan10.md item 61, and it would
+        // bring the three interpolation-offset limits with it, which are
+        // 0 here (_instance.zig).
         .sample_rate_shading = no,
-        .alpha_to_one = no,
+        // On both devices, at one sample a pixel and at four, as v3dv
+        // (v3dv_device.c:347) and lavapipe (lvp_device.c:461) say it:
+        // each colour's alpha is made one after alpha to coverage has
+        // read it (`Pipeline.alpha_to_one`, since 1.265).
+        .alpha_to_one = yes,
         // The blend factors that read a second source colour are refused.
         // docs/facet-vulkan10.md item 62.
         .dual_src_blend = no,
