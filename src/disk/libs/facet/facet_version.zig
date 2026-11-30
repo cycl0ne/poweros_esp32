@@ -8772,4 +8772,21 @@ pub const LIBRARY_VERSION = 1;
 /// buffer's on the V3D, its TMU having no type of them, as v3dv makes
 /// none (v3dvx_formats.c:147-149); sRGB, 565 and E5B9G9R9 ones, which
 /// v3dv makes none of either, the TMU reads as textures of them are.
-pub const LIBRARY_REVISION = 271;
+///
+/// 272: **what computes nothing, and the values of no computation**
+/// (docs/facet-vulkan10.md item 59), which a Vulkan 1.0 module may hold
+/// and the V3D's profile refused. `spirv.Reader` steps over OpNop, OpLine
+/// and OpNoLine wherever they stand, as vtn_foreach_instruction does
+/// (spirv_to_nir.c:800-813), each held to its word count. OpString,
+/// OpSourceContinued and OpExtension are read and kept by nothing
+/// (:5026-5036). A decoration group's decorations are each of its
+/// targets', of OpGroupMemberDecorate the member it names, and none the
+/// group's own id's (vtn_handle_decoration, :1149-1231). OpConstantNull is the
+/// zeros of its float, integer or vector (vtn_null_constant,
+/// vtn_constants.c:13-24), and OpUndef the same, as v3d leaves an undef
+/// after nir_lower_undef_to_zero (nir_to_vir.c:2353); nir_opt_undef's
+/// folds before it are not ported (*V3D-only*). OpCopyObject is the
+/// value it copies (vtn_copy_value, spirv_to_nir.c:4774-4776); a copy of
+/// a pointer, an image or a sampler is refused, and a null or undefined
+/// bool, matrix, array or struct (facet-wide).
+pub const LIBRARY_REVISION = 272;

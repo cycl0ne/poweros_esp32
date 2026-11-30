@@ -4069,6 +4069,37 @@ With the cores' function made wrong on purpose it is 46,565 apart. The other 294
 - **On the CM5** (f302), FacetProbe 1.70 is 1131 of 1131 on both devices, the V3D refusing the views of three whole words. All 23 of FacetBoth 1.117's texel buffer cases are 0 of 230400 apart, plain and ROBUST: 1 at worst for 565, both sRGB words, both 2-10-10-10 words and R8G8B8A8_SNORM, 0 for the rest. So the TMU's 1D lookup, the state's count, type, swizzle and transfer function, the size, and the storage texel buffers' texels read and written at x alone are Vulkan's, for the sRGB, 565 and E5B9G9R9 views v3dv makes none of as well. The seven shipped modules compile on the host through the V3D's compiler as they are shipped, each a texel buffer unit with no TMUT write, so the board drew them through the TMU and not on the cores; a view the TMU could not read would have been drawn in `shader.missing`. The other 390 cases (393 ROBUST) are as they were at 1.270.
 - **Left out.** Texel buffers of three channels of 32 bits on the V3D (*V3D-only*, above). The native 1D lookup now serves texel buffers; a 1D image is still a 2D one row high (1.270, *V3D-only*).
 
+**Done in 1.272: what computes nothing, and the values of no computation.** A Vulkan 1.0 module may hold each of these, and the V3D's profile refused them all (*facet-wide*: whatever the device). glslc -g writes the debug lines into every module it makes, and spirv-opt and other toolchains write decoration groups, OpUndef and OpCopyObject.
+- **Debug lines and the like.** `spirv.Reader` steps over OpNop, OpLine and OpNoLine wherever they stand, as vtn_foreach_instruction takes them before any handler sees one (spirv_to_nir.c:800-813). Each is held to its word count: an OpNop or OpNoLine of one word, an OpLine of four. OpString, OpSourceContinued and OpExtension are read and kept by nothing, as vtn_handle_debug_text and the arm of OpExtension keep them (:5026-5036). OpSource's text was already read and dropped.
+- **Decoration groups.** Before the declarations, `read` finds each OpDecorationGroup and the decorations that name it. Each OpGroupDecorate then gives them to each target, and each OpGroupMemberDecorate to the member it names, as if the target had been decorated so (vtn_handle_decoration, :1149-1231). The group's own id is decorated with nothing. An OpGroupDecorate of an id that is no group is refused. `decorate` and `memberDecorate` are now functions of their own, which both the plain decorations and the groups go through.
+- **OpConstantNull and OpUndef** are the zeros of their float, integer or vector, constants like any other. OpConstantNull is vtn_null_constant's zeros (vtn_constants.c:13-24). An OpUndef is the 0 nir_lower_undef_to_zero makes of what nir_opt_undef leaves (nir_to_vir.c:2342, :2353).
+- **OpCopyObject** is the value it copies (vtn_copy_value, spirv_to_nir.c:4774-4776): a value's step, a constant, or a matrix's or an aggregate's value.
+- **The references:** glslc_debug (glslc -g), glslc_debug_stripped (the same through spirv-opt --strip-debug) and glslc_debug_plain (glslc -O). Also, assembled by spirv-as with their ids kept, each beside the glslc module it is the same program as:
+  - assembled_marks: glslc_debug_plain with OpLine, OpNoLine and OpNop wherever SPIR-V lets each stand;
+  - assembled_groups, assembled_steady_groups, assembled_interpolations_groups and assembled_stored_groups: Locations, RelaxedPrecision, Flat and NoPerspective, DescriptorSets and Bindings, Blocks and a member's Offset through groups, of a fragment and a compute program;
+  - assembled_zeros and assembled_zeros_plain.
+- **The host tests,** four in the V3D's module and one of the reader:
+  - Each module compiles to the very words of its plain twin.
+  - An OpLine, OpNop or OpNoLine of the wrong count is refused.
+  - A group given to the wrong target is refused, as is an OpGroupDecorate of no group.
+  - A null and an undefined value of a pointer type are refused, as are a copy of an access chain and a copy of a variable.
+  - The reader's test walks OpNop, OpLine and OpNoLine to the one instruction between them, and refuses each of a count it does not have.
+- **The V3D's tests** are 531, four new; `zig build test` counts 4709 (4704 at 1.271). All 19 mutations fail a test:
+  - the reader handing OpLine or OpNoLine on, or taking any count of the three;
+  - OpString refused;
+  - the groups not recorded, a group's decoration given to the group's own id, OpGroupMemberDecorate giving nothing, a group given to its first target alone, and another group's decorations given;
+  - the zeros not zero, an integer's null a float, a vector's of one float, and a pointer's taken;
+  - a copy of anything, a copy of nothing, a copied constant read elsewhere, and a copy given no step;
+  - OpUndef refused.
+
+  Two needed a test made stronger: the counts, which the reader's test now gives as many words as each says it has, and the copy of nothing, now tested as a copy of a value made further down. One first failed only to compile; it was rewritten so that it compiled, and then failed a test.
+- **FacetBoth 1.118:** "shipped debug lines" (glslc -g's module, an unoptimized body of Function variables), "shipped decoration groups" and "shipped zeros". All three are the cores' `debugFragment`: x, y half plus a quarter, x y plus an eighth, and 1, of varying 0.
+- **On the CM5** (f303), FacetProbe 1.70 is 1131 of 1131 on both devices. FacetBoth 1.118's three new cases are 0 of 230400 apart, plain and ROBUST, 1 at worst, and no other case changed from 1.271's runs. So the debug lines, the decoration groups, and the nulls, undefined values and copies compile on the V3D to what the cores' function draws.
+- **Left out.**
+  - nir_opt_undef's folds (*V3D-only*): an undefined operand of a select is not the other value here, nor is an ALU operation of one a NaN, nor is a store of one dropped. The program computes with 0, which an undefined value allows.
+  - An OpConstantNull or OpUndef of a bool (1.273), a matrix, an array or a struct is refused (*facet-wide*).
+  - A copy of a pointer, an image or a sampler is refused (*facet-wide*): the ids `read` holds a variable by would not know the copy.
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6312,11 +6343,32 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 **Images CreateImage refuses that Vulkan lets a program make.** These are facet-wide: both devices refuse them.
 - A colour attachment that is sampled and written through as a storage image at once (1.210, item 48). Each device samples an image it draws into where it lies, but neither writes one through as well.
 
-**SPIR-V the profile refused that a Vulkan 1.0 shader may hold.** Corrected at 1.266: this said none since 1.263, which was true of the image-of-four queries alone. Measured at 1.266 against SPIR-V's Shader capability and the capabilities Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl), the V3D's profile still refuses:
-- OpImageTexelPointer, so the atomics on an R32 storage image that STORAGE_IMAGE_ATOMIC owes;
-- OpSpecConstant and its kin: the front end knows none, and a pipeline that specializes a constant is refused (item 5).
+**SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** Corrected at 1.272. From 1.266 to 1.271 this named OpImageTexelPointer and OpSpecConstant alone, measured against the image and specialization instructions and not against the whole grammar. Measured at 1.272 against SPIR-V 1.0's grammar (spirv.core.grammar.json, in Mesa's tree): each instruction, decoration, built-in, execution mode and storage class of the Shader capability, or of one Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl). The V3D's profile still refuses:
+- **36 instructions:**
+  - OpConstantTrue and OpConstantFalse: the front end keeps bools as comparisons alone (1.273).
+  - OpSpecConstantTrue, OpSpecConstantFalse, OpSpecConstant, OpSpecConstantComposite and OpSpecConstantOp, so a pipeline that specializes a constant is refused (item 5; 1.274).
+  - OpFunctionParameter, OpFunctionCall and OpReturnValue: a module of one function alone, the entry point (1.276).
+  - OpSwitch and OpUnreachable; OpCopyMemory, OpInBoundsAccessChain and OpArrayLength (1.277).
+  - OpVectorExtractDynamic, OpVectorInsertDynamic, OpQuantizeToF16, OpFRem, OpFMod, OpIAddCarry, OpISubBorrow, OpUMulExtended, OpSMulExtended, OpAny, OpAll, OpIsNan, OpIsInf, OpFUnordEqual and OpFOrdNotEqual (1.275).
+  - OpTypeSampler and OpSampledImage: a sampler apart from its image.
+  - OpImageTexelPointer, so the atomics on an R32 storage image that STORAGE_IMAGE_ATOMIC owes.
+  - OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
+- **Decorations:**
+  - SpecId (1.274).
+  - Centroid, Invariant, Restrict, Aliased, Volatile, Coherent, Uniform, Component and NoContraction.
+  - Index, which only dualSrcBlend's second colour has, and FPRoundingMode, which Vulkan allows only on a conversion to 16-bit floats.
+  - GLSLShared and GLSLPacked, which Vulkan's environment forbids in any case.
+- **Built-ins:** a fragment program's FrontFacing, PointCoord, SampleMask, FragDepth and HelperInvocation; a vertex program's PointSize on a variable of its own rather than a member of gl_PerVertex.
+- **Execution modes:** EarlyFragmentTests, DepthReplacing, DepthGreater, DepthLess and DepthUnchanged.
+- **Storage classes:** Private; and Image, which only OpImageTexelPointer points into.
+- **Types:** vectors of bools (1.275).
 
-Each is facet-wide: the profile refuses it whatever the device. OpImageSampleProj* was among them until 1.266, the derivatives until 1.267, OpImageGather and OpImageDrefGather until 1.268, OpImageQueryLod until 1.269, Dim 1D, of Sampled1D and Image1D, and a module that declares Matrix until 1.270, and Dim Buffer, of SampledBuffer and ImageBuffer, until 1.271. OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
+Each is facet-wide: the profile refuses it whatever the device. Taken since 1.266:
+- OpImageSampleProj* at 1.266, the derivatives at 1.267, OpImageGather and OpImageDrefGather at 1.268, and OpImageQueryLod at 1.269.
+- Dim 1D, of Sampled1D and Image1D, and a module that declares Matrix at 1.270; Dim Buffer, of SampledBuffer and ImageBuffer, at 1.271.
+- At 1.272: OpNop, OpLine, OpNoLine, OpString, OpSourceContinued, OpExtension, the decoration groups (OpDecorationGroup, OpGroupDecorate, OpGroupMemberDecorate), OpUndef, OpConstantNull and OpCopyObject.
+
+OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 
 ## Deferred by the decision, not out of reach
 

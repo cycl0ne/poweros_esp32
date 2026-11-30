@@ -254,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.117 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.118 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -2494,6 +2494,29 @@ fn texelsStoredSize(groups: *const shader.Groups) callconv(.c) void {
     }
 }
 
+/// What `shipped_debug_lines`, `shipped_decoration_groups` and
+/// `shipped_zeros` compute, for the cores: of the two floats x and y of
+/// varying 0, x in red, y half plus a quarter in green, x y plus an
+/// eighth in blue, and 1 in alpha (since 1.118).
+fn debugFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = rows.at(quad);
+        const over = @as(shader.Pixels, @splat(1)) / planes[0];
+        const x = planes[1] * over;
+        const y = planes[2] * over;
+        var made: [4]shader.Pixels = undefined;
+        made[0] = x;
+        made[1] = y * @as(shader.Pixels, @splat(0.5)) + @as(shader.Pixels, @splat(0.25));
+        made[2] = x * y + @as(shader.Pixels, @splat(0.125));
+        made[3] = @splat(1);
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, made) |*channel, value| channel.* = channelOf(value);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
 /// What `shipped_size_four` computes, for the cores: the sides and the
 /// samples of the image of four bound at set 0, binding 0, as
 /// textureSize and textureSamples give them (`Texture.width`, `height`
@@ -4617,6 +4640,11 @@ const shipped_entries = [_]shader.Entry{
     shader.computeGroup("shipped texels stored", &texelsStored, .{ 8, 1, 1 }, 0),
     shader.computeGroup("shipped texels stored whole", &texelsStoredWhole, .{ 8, 1, 1 }, 0),
     shader.computeGroup("shipped texels stored size", &texelsStoredSize, .{ 8, 1, 1 }, 0),
+    // Debug lines, decoration groups, and nulls, undefined values and
+    // copies: one sum three ways (since 1.118).
+    shader.fragment("shipped debug lines", &debugFragment, 2),
+    shader.fragment("shipped decoration groups", &debugFragment, 2),
+    shader.fragment("shipped zeros", &debugFragment, 2),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -4982,7 +5010,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_line_proj),            shader.Spirv.of(&shipped_line_grad),        shader.Spirv.of(&shipped_line_query_lod),      shader.Spirv.of(&shipped_line_plain),
     shader.Spirv.of(&shipped_line_stored),          shader.Spirv.of(&shipped_lines_stored),     shader.Spirv.of(&shipped_texels),              shader.Spirv.of(&shipped_texels_alone),
     shader.Spirv.of(&shipped_texels_whole),         shader.Spirv.of(&shipped_texels_size),      shader.Spirv.of(&shipped_texels_stored),       shader.Spirv.of(&shipped_texels_stored_whole),
-    shader.Spirv.of(&shipped_texels_stored_size),
+    shader.Spirv.of(&shipped_texels_stored_size),   shader.Spirv.of(&shipped_debug_lines),      shader.Spirv.of(&shipped_decoration_groups),   shader.Spirv.of(&shipped_zeros),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -7398,6 +7426,300 @@ const shipped_texels_stored_size = [_]u32{
     0x0000001C, 0x00000022, 0x00070050, 0x00000024, 0x00000025, 0x00000023,
     0x00000023, 0x00000023, 0x00000023, 0x00040063, 0x00000016, 0x00000011,
     0x00000025, 0x000100FD, 0x00010038,
+};
+
+/// "shipped debug lines", whose cores' half is `debugFragment`: glslc -g's
+/// module, its OpString, OpSource's text and an OpLine before each line's
+/// instructions, which compute nothing, around an unoptimized body of
+/// Function variables (facet 1.272; since 1.118).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.272: glslc -g's debug information, OpString, OpSource's text
+/// // and OpLine, around a little arithmetic of varying 0.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     float x = at.x;
+///     float y = at.y;
+///     float both = x * y;
+///     outColor = vec4(x, y * 0.5 + 0.25, both + 0.125, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -g -fshader-stage=frag ship_debug.frag -o ship_debug.spv   # 404 words
+/// spirv-val --target-env vulkan1.0 ship_debug.spv   # no output, and 0
+/// ```
+const shipped_debug_lines = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000028, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000002, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000005, 0x6E69616D, 0x00000000, 0x0000000C, 0x0000001C, 0x00030010,
+    0x00000005, 0x00000007, 0x00060007, 0x00000001, 0x70696873, 0x6265645F,
+    0x662E6775, 0x00676172, 0x00860003, 0x00000002, 0x000001C2, 0x00000001,
+    0x4F202F2F, 0x646F4D70, 0x50656C75, 0x65636F72, 0x64657373, 0x746E6520,
+    0x702D7972, 0x746E696F, 0x69616D20, 0x2F2F0A6E, 0x4D704F20, 0x6C75646F,
+    0x6F725065, 0x73736563, 0x63206465, 0x6E65696C, 0x75762074, 0x6E616B6C,
+    0x0A303031, 0x4F202F2F, 0x646F4D70, 0x50656C75, 0x65636F72, 0x64657373,
+    0x72617420, 0x2D746567, 0x20766E65, 0x6B6C7576, 0x2E316E61, 0x2F2F0A30,
+    0x4D704F20, 0x6C75646F, 0x6F725065, 0x73736563, 0x65206465, 0x7972746E,
+    0x696F702D, 0x6D20746E, 0x0A6E6961, 0x6E696C23, 0x0A312065, 0x72657623,
+    0x6E6F6973, 0x30353420, 0x202F2F0A, 0x65636166, 0x2E312074, 0x3A323732,
+    0x736C6720, 0x2D20636C, 0x20732767, 0x75626564, 0x6E692067, 0x6D726F66,
+    0x6F697461, 0x4F202C6E, 0x72745370, 0x2C676E69, 0x53704F20, 0x6372756F,
+    0x20732765, 0x74786574, 0x202F2F0A, 0x20646E61, 0x694C704F, 0x202C656E,
+    0x756F7261, 0x6120646E, 0x74696C20, 0x20656C74, 0x74697261, 0x74656D68,
+    0x6F206369, 0x61762066, 0x6E697972, 0x2E302067, 0x79616C0A, 0x2874756F,
+    0x61636F6C, 0x6E6F6974, 0x30203D20, 0x6E692029, 0x63657620, 0x74612032,
+    0x616C0A3B, 0x74756F79, 0x636F6C28, 0x6F697461, 0x203D206E, 0x6F202930,
+    0x76207475, 0x20346365, 0x4374756F, 0x726F6C6F, 0x6F760A3B, 0x6D206469,
+    0x286E6961, 0x0A7B2029, 0x20202020, 0x616F6C66, 0x20782074, 0x7461203D,
+    0x0A3B782E, 0x20202020, 0x616F6C66, 0x20792074, 0x7461203D, 0x0A3B792E,
+    0x20202020, 0x616F6C66, 0x6F622074, 0x3D206874, 0x2A207820, 0x0A3B7920,
+    0x20202020, 0x4374756F, 0x726F6C6F, 0x76203D20, 0x28346365, 0x79202C78,
+    0x30202A20, 0x2B20352E, 0x322E3020, 0x62202C35, 0x2068746F, 0x2E30202B,
+    0x2C353231, 0x302E3120, 0x7D0A3B29, 0x0000000A, 0x000A0004, 0x475F4C47,
+    0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C, 0x7269645F,
+    0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F, 0x6E695F45,
+    0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005, 0x00000005,
+    0x6E69616D, 0x00000000, 0x00030005, 0x00000009, 0x00000078, 0x00030005,
+    0x0000000C, 0x00007461, 0x00030005, 0x00000012, 0x00000079, 0x00040005,
+    0x00000016, 0x68746F62, 0x00000000, 0x00050005, 0x0000001C, 0x4374756F,
+    0x726F6C6F, 0x00000000, 0x00040047, 0x0000000C, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000001C, 0x0000001E, 0x00000000, 0x00020013, 0x00000003,
+    0x00030021, 0x00000004, 0x00000003, 0x00030016, 0x00000007, 0x00000020,
+    0x00040020, 0x00000008, 0x00000007, 0x00000007, 0x00040017, 0x0000000A,
+    0x00000007, 0x00000002, 0x00040020, 0x0000000B, 0x00000001, 0x0000000A,
+    0x0004003B, 0x0000000B, 0x0000000C, 0x00000001, 0x00040015, 0x0000000D,
+    0x00000020, 0x00000000, 0x0004002B, 0x0000000D, 0x0000000E, 0x00000000,
+    0x00040020, 0x0000000F, 0x00000001, 0x00000007, 0x0004002B, 0x0000000D,
+    0x00000013, 0x00000001, 0x00040017, 0x0000001A, 0x00000007, 0x00000004,
+    0x00040020, 0x0000001B, 0x00000003, 0x0000001A, 0x0004003B, 0x0000001B,
+    0x0000001C, 0x00000003, 0x0004002B, 0x00000007, 0x0000001F, 0x3F000000,
+    0x0004002B, 0x00000007, 0x00000021, 0x3E800000, 0x0004002B, 0x00000007,
+    0x00000024, 0x3E000000, 0x0004002B, 0x00000007, 0x00000026, 0x3F800000,
+    0x00040008, 0x00000001, 0x00000006, 0x0000000B, 0x00050036, 0x00000003,
+    0x00000005, 0x00000000, 0x00000004, 0x000200F8, 0x00000006, 0x0004003B,
+    0x00000008, 0x00000009, 0x00000007, 0x0004003B, 0x00000008, 0x00000012,
+    0x00000007, 0x0004003B, 0x00000008, 0x00000016, 0x00000007, 0x00040008,
+    0x00000001, 0x00000007, 0x00000000, 0x00050041, 0x0000000F, 0x00000010,
+    0x0000000C, 0x0000000E, 0x0004003D, 0x00000007, 0x00000011, 0x00000010,
+    0x0003003E, 0x00000009, 0x00000011, 0x00040008, 0x00000001, 0x00000008,
+    0x00000000, 0x00050041, 0x0000000F, 0x00000014, 0x0000000C, 0x00000013,
+    0x0004003D, 0x00000007, 0x00000015, 0x00000014, 0x0003003E, 0x00000012,
+    0x00000015, 0x00040008, 0x00000001, 0x00000009, 0x00000000, 0x0004003D,
+    0x00000007, 0x00000017, 0x00000009, 0x0004003D, 0x00000007, 0x00000018,
+    0x00000012, 0x00050085, 0x00000007, 0x00000019, 0x00000017, 0x00000018,
+    0x0003003E, 0x00000016, 0x00000019, 0x00040008, 0x00000001, 0x0000000A,
+    0x00000000, 0x0004003D, 0x00000007, 0x0000001D, 0x00000009, 0x0004003D,
+    0x00000007, 0x0000001E, 0x00000012, 0x00050085, 0x00000007, 0x00000020,
+    0x0000001E, 0x0000001F, 0x00050081, 0x00000007, 0x00000022, 0x00000020,
+    0x00000021, 0x0004003D, 0x00000007, 0x00000023, 0x00000016, 0x00050081,
+    0x00000007, 0x00000025, 0x00000023, 0x00000024, 0x00070050, 0x0000001A,
+    0x00000027, 0x0000001D, 0x00000022, 0x00000025, 0x00000026, 0x0003003E,
+    0x0000001C, 0x00000027, 0x00040008, 0x00000001, 0x0000000B, 0x00000000,
+    0x000100FD, 0x00010038,
+};
+
+/// "shipped decoration groups", whose cores' half is `debugFragment` too:
+/// `shipped_debug_lines`' source at -O, its Locations given through a
+/// decoration group and RelaxedPrecision through another (facet 1.272;
+/// since 1.118).
+///
+/// ```
+/// ; facet 1.272: glslc -O of ship_debug.frag, its input's and its
+/// ; output's Location through one decoration group, and a group of
+/// ; RelaxedPrecision given to two products.
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %11 %27
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %40 Location 0
+///          %40 = OpDecorationGroup
+///                OpDecorate %41 RelaxedPrecision
+///          %41 = OpDecorationGroup
+///                OpGroupDecorate %40 %11 %27
+///                OpGroupDecorate %41 %24 %31
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %9 = OpTypeVector %6 2
+///          %10 = OpTypePointer Input %9
+///          %11 = OpVariable %10 Input
+///          %12 = OpTypeInt 32 0
+///          %13 = OpConstant %12 0
+///          %14 = OpTypePointer Input %6
+///          %18 = OpConstant %12 1
+///          %25 = OpTypeVector %6 4
+///          %26 = OpTypePointer Output %25
+///          %27 = OpVariable %26 Output
+///          %30 = OpConstant %6 0.5
+///          %32 = OpConstant %6 0.25
+///          %35 = OpConstant %6 0.125
+///          %37 = OpConstant %6 1
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpAccessChain %14 %11 %13
+///          %16 = OpLoad %6 %15
+///          %19 = OpAccessChain %14 %11 %18
+///          %20 = OpLoad %6 %19
+///          %24 = OpFMul %6 %16 %20
+///          %31 = OpFMul %6 %20 %30
+///          %33 = OpFAdd %6 %31 %32
+///          %36 = OpFAdd %6 %24 %35
+///          %38 = OpCompositeConstruct %25 %16 %33 %36 %37
+///                OpStore %27 %38
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+///
+/// ```sh
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 ship_groups.spvasm -o ship_groups.spv   # 166 words
+/// spirv-val --target-env vulkan1.0 ship_groups.spv   # no output, and 0
+/// ```
+const shipped_decoration_groups = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x0000002A, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x0000001B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000028, 0x0000001E, 0x00000000,
+    0x00020049, 0x00000028, 0x00030047, 0x00000029, 0x00000000, 0x00020049,
+    0x00000029, 0x0004004A, 0x00000028, 0x0000000B, 0x0000001B, 0x0004004A,
+    0x00000029, 0x00000018, 0x0000001F, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017,
+    0x00000009, 0x00000006, 0x00000002, 0x00040020, 0x0000000A, 0x00000001,
+    0x00000009, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001, 0x00040015,
+    0x0000000C, 0x00000020, 0x00000000, 0x0004002B, 0x0000000C, 0x0000000D,
+    0x00000000, 0x00040020, 0x0000000E, 0x00000001, 0x00000006, 0x0004002B,
+    0x0000000C, 0x00000012, 0x00000001, 0x00040017, 0x00000019, 0x00000006,
+    0x00000004, 0x00040020, 0x0000001A, 0x00000003, 0x00000019, 0x0004003B,
+    0x0000001A, 0x0000001B, 0x00000003, 0x0004002B, 0x00000006, 0x0000001E,
+    0x3F000000, 0x0004002B, 0x00000006, 0x00000020, 0x3E800000, 0x0004002B,
+    0x00000006, 0x00000023, 0x3E000000, 0x0004002B, 0x00000006, 0x00000025,
+    0x3F800000, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x00050041, 0x0000000E, 0x0000000F, 0x0000000B,
+    0x0000000D, 0x0004003D, 0x00000006, 0x00000010, 0x0000000F, 0x00050041,
+    0x0000000E, 0x00000013, 0x0000000B, 0x00000012, 0x0004003D, 0x00000006,
+    0x00000014, 0x00000013, 0x00050085, 0x00000006, 0x00000018, 0x00000010,
+    0x00000014, 0x00050085, 0x00000006, 0x0000001F, 0x00000014, 0x0000001E,
+    0x00050081, 0x00000006, 0x00000021, 0x0000001F, 0x00000020, 0x00050081,
+    0x00000006, 0x00000024, 0x00000018, 0x00000023, 0x00070050, 0x00000019,
+    0x00000026, 0x00000010, 0x00000021, 0x00000024, 0x00000025, 0x0003003E,
+    0x0000001B, 0x00000026, 0x000100FD, 0x00010038,
+};
+
+/// "shipped zeros", whose cores' half is `debugFragment` too: the same
+/// computed through OpConstantNull, OpUndef and OpCopyObject, a null and an
+/// undefined value being zeros (facet 1.272; since 1.118).
+///
+/// ```
+/// ; facet 1.272: glslc -O of ship_debug.frag, computed through
+/// ; OpConstantNull, OpUndef and OpCopyObject: x read at the null index, x
+/// ; and the constant 0.25
+/// ; copied, a float's and a vector's null added, and the colour inserted
+/// ; into an undefined vector, every float of it, as are the two floats of
+/// ; varying 0 into an undefined vector in the block.
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %11 %27
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %11 Location 0
+///                OpDecorate %27 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %9 = OpTypeVector %6 2
+///          %10 = OpTypePointer Input %9
+///          %11 = OpVariable %10 Input
+///          %12 = OpTypeInt 32 0
+///          %13 = OpConstant %12 0
+///          %14 = OpTypePointer Input %6
+///          %18 = OpConstant %12 1
+///          %25 = OpTypeVector %6 4
+///          %26 = OpTypePointer Output %25
+///          %27 = OpVariable %26 Output
+///          %30 = OpConstant %6 0.5
+///          %32 = OpConstant %6 0.25
+///          %35 = OpConstant %6 0.125
+///          %37 = OpConstant %6 1
+///          %40 = OpConstantNull %6
+///          %41 = OpConstantNull %25
+///          %42 = OpUndef %25
+///          %56 = OpConstantNull %12
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %43 = OpUndef %9
+///          %15 = OpAccessChain %14 %11 %56
+///          %16 = OpLoad %6 %15
+///          %19 = OpAccessChain %14 %11 %18
+///          %20 = OpLoad %6 %19
+///          %44 = OpCompositeInsert %9 %16 %43 0
+///          %45 = OpCompositeInsert %9 %20 %44 1
+///          %46 = OpCompositeExtract %6 %45 0
+///          %47 = OpCompositeExtract %6 %45 1
+///          %48 = OpCopyObject %6 %46
+///          %49 = OpCopyObject %6 %32
+///          %24 = OpFMul %6 %48 %47
+///          %31 = OpFMul %6 %47 %30
+///          %33 = OpFAdd %6 %31 %49
+///          %50 = OpFAdd %6 %24 %40
+///          %36 = OpFAdd %6 %50 %35
+///          %51 = OpCompositeInsert %25 %48 %42 0
+///          %52 = OpCompositeInsert %25 %33 %51 1
+///          %53 = OpCompositeInsert %25 %36 %52 2
+///          %54 = OpCompositeInsert %25 %37 %53 3
+///          %38 = OpFAdd %25 %54 %41
+///                OpStore %27 %38
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+///
+/// ```sh
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 ship_zeros.spvasm -o ship_zeros.spv   # 227 words
+/// spirv-val --target-env vulkan1.0 ship_zeros.spv   # no output, and 0
+/// ```
+const shipped_zeros = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x00000039, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x0000001B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000001B, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000009, 0x00000006, 0x00000002, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x00040015, 0x0000000C, 0x00000020, 0x00000000, 0x0004002B, 0x0000000C,
+    0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001, 0x00000006,
+    0x0004002B, 0x0000000C, 0x00000012, 0x00000001, 0x00040017, 0x00000019,
+    0x00000006, 0x00000004, 0x00040020, 0x0000001A, 0x00000003, 0x00000019,
+    0x0004003B, 0x0000001A, 0x0000001B, 0x00000003, 0x0004002B, 0x00000006,
+    0x0000001E, 0x3F000000, 0x0004002B, 0x00000006, 0x00000020, 0x3E800000,
+    0x0004002B, 0x00000006, 0x00000023, 0x3E000000, 0x0004002B, 0x00000006,
+    0x00000025, 0x3F800000, 0x0003002E, 0x00000006, 0x00000028, 0x0003002E,
+    0x00000019, 0x00000029, 0x00030001, 0x00000019, 0x0000002A, 0x0003002E,
+    0x0000000C, 0x00000038, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x00030001, 0x00000009, 0x0000002B,
+    0x00050041, 0x0000000E, 0x0000000F, 0x0000000B, 0x00000038, 0x0004003D,
+    0x00000006, 0x00000010, 0x0000000F, 0x00050041, 0x0000000E, 0x00000013,
+    0x0000000B, 0x00000012, 0x0004003D, 0x00000006, 0x00000014, 0x00000013,
+    0x00060052, 0x00000009, 0x0000002C, 0x00000010, 0x0000002B, 0x00000000,
+    0x00060052, 0x00000009, 0x0000002D, 0x00000014, 0x0000002C, 0x00000001,
+    0x00050051, 0x00000006, 0x0000002E, 0x0000002D, 0x00000000, 0x00050051,
+    0x00000006, 0x0000002F, 0x0000002D, 0x00000001, 0x00040053, 0x00000006,
+    0x00000030, 0x0000002E, 0x00040053, 0x00000006, 0x00000031, 0x00000020,
+    0x00050085, 0x00000006, 0x00000018, 0x00000030, 0x0000002F, 0x00050085,
+    0x00000006, 0x0000001F, 0x0000002F, 0x0000001E, 0x00050081, 0x00000006,
+    0x00000021, 0x0000001F, 0x00000031, 0x00050081, 0x00000006, 0x00000032,
+    0x00000018, 0x00000028, 0x00050081, 0x00000006, 0x00000024, 0x00000032,
+    0x00000023, 0x00060052, 0x00000019, 0x00000033, 0x00000030, 0x0000002A,
+    0x00000000, 0x00060052, 0x00000019, 0x00000034, 0x00000021, 0x00000033,
+    0x00000001, 0x00060052, 0x00000019, 0x00000035, 0x00000024, 0x00000034,
+    0x00000002, 0x00060052, 0x00000019, 0x00000036, 0x00000025, 0x00000035,
+    0x00000003, 0x00050081, 0x00000019, 0x00000026, 0x00000036, 0x00000029,
+    0x0003003E, 0x0000001B, 0x00000026, 0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, for textureSize and textureSamples of a
@@ -16428,7 +16750,35 @@ fn fillTexels(bytes: [*]u8) void {
     }
 }
 
-const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs ++ line_throughs;
+/// What computes nothing and the values of no computation, drawn through
+/// the V3D's `shipped_debug_lines`, `shipped_decoration_groups` and
+/// `shipped_zeros`, each the cores' `debugFragment`: the texture bound is
+/// not read (facet 1.272; since 1.118).
+const debug_throughs = [_]Through{
+    .{
+        .label = "shipped debug lines",
+        .what = "glslc -g's OpString, OpSource's text and OpLine",
+        .fragment = "shipped debug lines",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped decoration groups",
+        .what = "Locations and RelaxedPrecision through groups",
+        .fragment = "shipped decoration groups",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped zeros",
+        .what = "OpConstantNull, OpUndef and OpCopyObject",
+        .fragment = "shipped zeros",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+};
+
+const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs ++ line_throughs ++ debug_throughs;
 
 /// What the shadow-map cases compare with (`Cases.shadowed`): the
 /// reference less than the depth, and greater (since 1.14).

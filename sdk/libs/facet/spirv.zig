@@ -66,10 +66,22 @@ pub const most_ids: u32 = 4194303;
 /// specification's and were read out of modules assembled by `spirv-as`.
 pub const Op = enum(u16) {
     nop = 0,
+    // A value of no definition, which vtn makes an undef (vtn_variables.c)
+    // and v3d makes 0 (nir_lower_undef_to_zero; since facet 1.272).
+    undef = 1,
+    // A source's text past what OpSource held, a string an OpLine names,
+    // and the file, line and column an instruction came from: debug
+    // information, which vtn keeps for its messages and nothing else
+    // (vtn_handle_debug_text, vtn_foreach_instruction,
+    // spirv_to_nir.c:800-813; since 1.272). `Reader` steps over OpLine
+    // and OpNoLine, and OpNop, wherever they stand.
+    source_continued = 2,
     source = 3,
     source_extension = 4,
     name = 5,
     member_name = 6,
+    string = 7,
+    line = 8,
     extension = 10,
     ext_inst_import = 11,
     ext_inst = 12,
@@ -93,6 +105,9 @@ pub const Op = enum(u16) {
     type_function = 33,
     constant = 43,
     constant_composite = 44,
+    // A constant of zeros, of the type it names (vtn_null_constant,
+    // vtn_constants.c; since 1.272).
+    constant_null = 46,
     function = 54,
     function_end = 56,
     function_call = 57,
@@ -102,10 +117,19 @@ pub const Op = enum(u16) {
     access_chain = 65,
     decorate = 71,
     member_decorate = 72,
+    // A group of decorations, and the ids and members they are given to:
+    // vtn links each a decoration of the group (vtn_handle_decoration,
+    // spirv_to_nir.c:1149-1231; since 1.272).
+    decoration_group = 73,
+    group_decorate = 74,
+    group_member_decorate = 75,
     vector_shuffle = 79,
     composite_construct = 80,
     composite_extract = 81,
     composite_insert = 82,
+    // The same value under another id: vtn_copy_value
+    // (spirv_to_nir.c:4774-4776; since 1.272).
+    copy_object = 83,
     transpose = 84,
     sampled_image = 86,
     image_sample_implicit_lod = 87,
@@ -255,6 +279,7 @@ pub const Op = enum(u16) {
     kill = 252,
     returns = 253,
     return_value = 254,
+    no_line = 317,
     _,
 };
 
@@ -967,6 +992,13 @@ pub const Instruction = struct {
 
 /// A walk over a module's instructions. It checks each word count against
 /// what is left, so a reader cannot be walked off the end by a module.
+///
+/// OpNop, OpLine and OpNoLine are stepped over wherever they stand, as
+/// vtn_foreach_instruction handles them before any instruction's own
+/// handler sees one (spirv_to_nir.c:800-813): a do-nothing, and the file,
+/// line and column the instructions after it came from, which vtn keeps
+/// for its messages alone. Each is still held to its word count, 1, 4 and
+/// 1 (since facet 1.272).
 pub const Reader = struct {
     words: []const u32,
     at: u32 = header_words,
@@ -978,18 +1010,24 @@ pub const Reader = struct {
     /// The next instruction, or null at the end. A word count of 0, or one
     /// that reaches past the end, answers `error.Malformed`.
     pub fn next(reader: *Reader) error{Malformed}!?Instruction {
-        if (reader.at == reader.words.len) return null;
-        if (reader.at > reader.words.len) return error.Malformed;
-        const first = reader.words[reader.at];
-        const count = first >> 16;
-        if (count == 0) return error.Malformed;
-        if (reader.at + count > reader.words.len) return error.Malformed;
-        const made = Instruction{
-            .op = @enumFromInt(@as(u16, @truncate(first))),
-            .words = reader.words[reader.at .. reader.at + count],
-        };
-        reader.at += count;
-        return made;
+        while (true) {
+            if (reader.at == reader.words.len) return null;
+            if (reader.at > reader.words.len) return error.Malformed;
+            const first = reader.words[reader.at];
+            const count = first >> 16;
+            if (count == 0) return error.Malformed;
+            if (reader.at + count > reader.words.len) return error.Malformed;
+            const made = Instruction{
+                .op = @enumFromInt(@as(u16, @truncate(first))),
+                .words = reader.words[reader.at .. reader.at + count],
+            };
+            reader.at += count;
+            switch (made.op) {
+                .nop, .no_line => if (count != 1) return error.Malformed,
+                .line => if (count != 4) return error.Malformed,
+                else => return made,
+            }
+        }
     }
 };
 

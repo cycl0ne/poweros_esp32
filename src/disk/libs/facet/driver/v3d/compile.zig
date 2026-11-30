@@ -894,6 +894,16 @@ pub const profile: spirv.Profile = .{
         // A compute program's workgroup waiting for all its invocations
         // (since 1.203).
                              .control_barrier,
+        // What computes nothing: a source's text continued, a string an
+        // OpLine names (`spirv.Reader` steps over OpLine, OpNoLine and
+        // OpNop before the profile sees one), an extension declared, which
+        // vtn does nothing for (spirv_to_nir.c:5034-5036), and decorations
+        // given through a group (spirv_to_nir.c:1149-1231). Then a value of
+        // no definition, a constant of zeros, and a value under another id
+        // (since 1.272).
+        .source_continued,                    .string,                              .extension,                      .decoration_group,
+        .group_decorate,                      .group_member_decorate,               .undef,                          .constant_null,
+        .copy_object,
     },
     // Workgroup: a compute program's shared memory (since 1.203).
     .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
@@ -2187,6 +2197,8 @@ pub const Work = struct {
     line: std.StaticBitSet(most_ids) = .initEmpty(),
     /// The image types of Dim Buffer (`Sampler.buffer`; since 1.271).
     buffer: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// The ids OpDecorationGroup makes (`decorationGroups`; since 1.272).
+    groups: std.StaticBitSet(most_ids) = .initEmpty(),
     /// An id decorated RelaxedPrecision (since 1.239). Only a sampler's
     /// variable is read for it: v3dv sets no mediump_16bit_alu, so vtn
     /// keeps every other value at its own width (vtn_value_needs_mediump_16bit,
@@ -2994,6 +3006,7 @@ fn readStage(work: *Work, words: []const u32, stage: spirv.ExecutionModel, key: 
 /// declared before it.
 fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
     try namedPointers(work, words);
+    try decorationGroups(work, words);
     var reader = spirv.Reader.of(words);
     var in_body = false;
     var blocks: u32 = 0;
@@ -3122,6 +3135,17 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
             // fall to the body arm below, which would answer Error.Body.
             .capability, .memory_model, .entry_point, .type_void, .type_function => {},
             .source, .source_extension, .name, .member_name => {},
+            // Debug text, and an extension declared: vtn_handle_debug_text
+            // keeps the text for its messages, and an OpExtension it does
+            // nothing for (spirv_to_nir.c:5026-5036). What an extension
+            // adds is refused where it is used, as anything else the
+            // profile has not got (since 1.272).
+            .source_continued, .string, .extension => {},
+            // A decoration group, named by the decorations it collects and
+            // given by OpGroupDecorate and OpGroupMemberDecorate below
+            // (since 1.272).
+            .decoration_group => {},
+            .group_decorate, .group_member_decorate => try groupDecorate(work, words, operands, instruction.op == .group_member_decorate),
             .ext_inst_import => {
                 // Result, Name. GLSL.std.450 is the set whose calls the
                 // walk lowers; any other is imported for nothing, and a
@@ -3150,206 +3174,13 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 if (mode != .origin_upper_left or work.stage == .gl_compute) return Error.Refused;
             },
             .decorate => {
-                if (operands.len < 2) return Error.Body;
-                const id = try idOf(operands[0]);
-                const what = std.enums.fromInt(spirv.Decoration, operands[1]) orelse return Error.Refused;
-                // A Location, a DescriptorSet and a Binding are read;
-                // every other decoration is refused rather than ignored,
-                // as taking one and dropping it would draw the wrong
-                // pixels and say nothing.
-                //
-                // Which decoration it is is read before how many
-                // operands it has, because the three that are taken
-                // carry a literal and others do not: a real `OpDecorate
-                // %x Flat` is two words of operands, so demanding three
-                // would answer `Body` for a decoration that is refused
-                // by name, or taken.
-                switch (what) {
-                    // How a varying is interpolated, which is its own
-                    // and no literal: one with a literal is no decoration
-                    // vtn reads (since 1.190; refused before, as
-                    // `qpu.varying` does not, and the plan still is).
-                    .flat, .no_perspective => {
-                        if (operands.len != 2) return Error.Refused;
-                        work.interpolation[id] = if (what == .flat) .flat else .noperspective;
-                        continue;
-                    },
-                    // A vertex program's VertexIndex or InstanceIndex,
-                    // which vtn reads as SYSTEM_VALUE_VERTEX_ID and
-                    // _INSTANCE_INDEX (vtn_variables.c:908-921; since
-                    // 1.192). Any other built-in of a variable, and either
-                    // of a fragment program, is still refused, and so is
-                    // either on two variables.
-                    //
-                    // A compute program's NumWorkgroups, WorkgroupId,
-                    // LocalInvocationId, GlobalInvocationId and
-                    // LocalInvocationIndex, vtn's SYSTEM_VALUE_NUM_WORKGROUPS,
-                    // _WORKGROUP_ID, _LOCAL_INVOCATION_ID,
-                    // _GLOBAL_INVOCATION_ID and _LOCAL_INVOCATION_INDEX
-                    // (vtn_variables.c:1039-1062), and the WorkgroupSize of
-                    // a constant, which is the workgroup's size where it is
-                    // (vtn_constants.c:144-157, spirv_to_nir.c:7424-7435;
-                    // since 1.194).
-                    .built_in => {
-                        if (operands.len != 3) return Error.Refused;
-                        const which: Builtin = switch (work.stage) {
-                            .vertex => switch (operands[2]) {
-                                @intFromEnum(spirv.BuiltIn.vertex_index) => .vertex_index,
-                                @intFromEnum(spirv.BuiltIn.instance_index) => .instance_index,
-                                else => return Error.Refused,
-                            },
-                            .gl_compute => switch (operands[2]) {
-                                @intFromEnum(spirv.BuiltIn.num_workgroups) => .num_workgroups,
-                                @intFromEnum(spirv.BuiltIn.workgroup_id) => .workgroup_id,
-                                @intFromEnum(spirv.BuiltIn.local_invocation_id) => .local_invocation_id,
-                                @intFromEnum(spirv.BuiltIn.global_invocation_id) => .global_invocation_id,
-                                @intFromEnum(spirv.BuiltIn.local_invocation_index) => .local_invocation_index,
-                                @intFromEnum(spirv.BuiltIn.workgroup_size) => {
-                                    if (work.workgroup_size_id != none) return Error.Refused;
-                                    work.workgroup_size_id = id;
-                                    continue;
-                                },
-                                else => return Error.Refused,
-                            },
-                            // A fragment program's FragCoord, vtn's
-                            // SYSTEM_VALUE_FRAG_COORD (vtn_variables.c:
-                            // 997-1000), which v3dv makes the input of
-                            // VARYING_SLOT_POS (nir_lower_sysvals_to_varyings's
-                            // frag_coord, v3dv_pipeline.c:367-368; since
-                            // 1.214).
-                            .fragment => switch (operands[2]) {
-                                @intFromEnum(spirv.BuiltIn.frag_coord) => .frag_coord,
-                                else => return Error.Refused,
-                            },
-                            else => return Error.Refused,
-                        };
-                        if (work.system_ids[@intFromEnum(which)] != none) return Error.Refused;
-                        work.system_ids[@intFromEnum(which)] = id;
-                        continue;
-                    },
-                    .location, .descriptor_set, .binding => {},
-                    // A precision of medium, which carries no literal
-                    // (since 1.239): of a sampler's variable, its texels
-                    // in 16-bit floats (`Sampler.relaxed`); of anything
-                    // else, nothing.
-                    .relaxed_precision => {
-                        if (operands.len != 2) return Error.Refused;
-                        work.relaxed.set(id);
-                        continue;
-                    },
-                    // An input attachment's index in its subpass, which
-                    // v3dv reads only to read the attachment from the
-                    // tile buffer, where the subpass draws into it too
-                    // (lower_tlb_input_attachment_instr, v3dv_pipeline.c:
-                    // 301-356): the TMU's read goes by the set and the
-                    // binding, as a texture's does (lower_tex_src, :767-
-                    // 799; since 1.215).
-                    .input_attachment_index => {
-                        if (operands.len != 3) return Error.Body;
-                        work.attachment_index[id] = @intCast(@min(operands[2], no_tile));
-                        continue;
-                    },
-                    // How far an array's elements are apart in a block
-                    // (since 1.161).
-                    .array_stride => {},
-                    // A block, which carries no literal: the push
-                    // constants', or a uniform buffer's (since 1.160).
-                    .block => {
-                        _ = try blockOf(work, id);
-                        continue;
-                    },
-                    // A storage buffer's, as SPIR-V 1.0 declares one
-                    // (since 1.164).
-                    .buffer_block => {
-                        (try blockOf(work, id)).storage = true;
-                        continue;
-                    },
-                    // A buffer the program may not write: its loads are
-                    // ACCESS_NON_WRITEABLE (vtn_variables.c:1666-1667;
-                    // since 1.168).
-                    .non_writable => {
-                        work.non_writable[id] = true;
-                        continue;
-                    },
-                    // A storage image the program reads none of, which
-                    // glslc says of a writeonly one: vtn's
-                    // ACCESS_NON_READABLE (vtn_variables.c:1669-1670),
-                    // which v3d does not read (since 1.218).
-                    .non_readable => continue,
-                    else => return Error.Refused,
-                }
-                if (operands.len < 3) return Error.Body;
-                // The literal is the module's own number, so it is held
-                // against the table before it is stored: `none` is
-                // 0xFFFF, and a literal of exactly 65535 would otherwise
-                // land on it and be read back as "never decorated".
-                if (operands[2] >= @as(u32, none)) return Error.Numbered;
-                const value: u16 = @intCast(operands[2]);
-                switch (what) {
-                    .location => work.location[id] = value,
-                    .descriptor_set => work.set[id] = value,
-                    .binding => work.binding[id] = value,
-                    // A word apart at least: ldunifa reads words.
-                    .array_stride => {
-                        if (value == 0 or value % 4 != 0) return Error.Storage;
-                        work.array_stride[id] = value;
-                    },
-                    else => unreachable,
-                }
+                // A decoration of a group is given to each id the group is,
+                // where an OpGroupDecorate or OpGroupMemberDecorate names
+                // it, as vtn links them (since 1.272).
+                if (operands.len >= 1 and operands[0] < most_ids and work.groups.isSet(operands[0])) continue;
+                try decorate(work, operands);
             },
-            .member_decorate => {
-                // StructureType, Member, Decoration, its literal. The
-                // member's byte offset is where its floats are in the
-                // block: a word of them each, so it is a multiple of
-                // four. Whether they fit is for the variable to say,
-                // whose class tells the push constants from a uniform
-                // buffer. A matrix member's MatrixStride is how far its
-                // columns are apart, and ColMajor is how they are laid
-                // out anyway (since 1.161); RowMajor, whose columns are
-                // not a vector's floats side by side, and the vertex
-                // stage's built-ins are not here.
-                if (operands.len < 3) return Error.Body;
-                const id = try idOf(operands[0]);
-                const what = std.enums.fromInt(spirv.Decoration, operands[2]) orelse return Error.Refused;
-                if (what == .built_in and work.stage == .vertex) {
-                    // gl_PerVertex's members, which glslc declares whole
-                    // whatever the program writes of them (since 1.163).
-                    if (operands.len < 4) return Error.Body;
-                    if (operands[1] >= most_members or operands[3] >= none) return Error.Storage;
-                    const block = try blockOf(work, id);
-                    block.member_builtin[operands[1]] = @intCast(operands[3]);
-                    block.per_vertex = true;
-                    continue;
-                }
-                // A member's precision, which vtn does nothing with
-                // (struct_member_decoration_cb, spirv_to_nir.c:1622-1626;
-                // since 1.239).
-                if (what == .relaxed_precision) {
-                    if (operands.len != 3) return Error.Refused;
-                    continue;
-                }
-                if (what != .offset and what != .matrix_stride and what != .col_major and what != .non_writable) return Error.Refused;
-                const block = try blockOf(work, id);
-                const member = operands[1];
-                if (member >= most_members) return Error.Storage;
-                // A storage buffer's member NonWritable, which a load
-                // through it is (vtn_handle_access_qualifier,
-                // spirv_to_nir.c:1568-1575, :1627-1628; since 1.168).
-                if (what == .non_writable) {
-                    block.member_non_writable[member] = true;
-                    continue;
-                }
-                if (what == .col_major) continue;
-                if (operands.len < 4) return Error.Body;
-                const literal = operands[3];
-                if (literal % 4 != 0 or literal >= none) return Error.Storage;
-                if (what == .matrix_stride) {
-                    if (literal == 0) return Error.Storage;
-                    block.member_stride[member] = @intCast(literal);
-                    continue;
-                }
-                block.member_offset[member] = @intCast(literal);
-            },
+            .member_decorate => try memberDecorate(work, operands),
             .type_float => {
                 if (operands.len < 2) return Error.Body;
                 const id = try idOf(operands[0]);
@@ -3734,6 +3565,12 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     try localSize(work, .{ @bitCast(work.pool[at]), @bitCast(work.pool[at + 1]), @bitCast(work.pool[at + 2]) });
                 }
             },
+            // ResultType, Result: zeros (`zeroOf`; since 1.272).
+            .undef, .constant_null => {
+                if (operands.len != 2) return Error.Body;
+                try zeroOf(work, try idOf(operands[0]), try idOf(operands[1]));
+            },
+            .copy_object => try copyObject(work, operands),
             .variable => {
                 if (operands.len < 3) return Error.Body;
                 const type_id = try idOf(operands[0]);
@@ -4648,6 +4485,317 @@ fn attributes(work: *Work) Error!void {
     }
     work.attribute_count = driver;
     work.vpm_output_size = @max(1, work.varyings_vpm_offset + usedOutputs(&work.vertex_key));
+}
+
+/// OpDecorate's operands, Target, Decoration and its literals: what it
+/// says of the id, as `read` takes each, and through a group as well
+/// (`groupDecorate`; since 1.272 a function of its own).
+fn decorate(work: *Work, operands: []const u32) Error!void {
+    if (operands.len < 2) return Error.Body;
+    const id = try idOf(operands[0]);
+    const what = std.enums.fromInt(spirv.Decoration, operands[1]) orelse return Error.Refused;
+    // A Location, a DescriptorSet and a Binding are read;
+    // every other decoration is refused rather than ignored,
+    // as taking one and dropping it would draw the wrong
+    // pixels and say nothing.
+    //
+    // Which decoration it is is read before how many
+    // operands it has, because the three that are taken
+    // carry a literal and others do not: a real `OpDecorate
+    // %x Flat` is two words of operands, so demanding three
+    // would answer `Body` for a decoration that is refused
+    // by name, or taken.
+    switch (what) {
+        // How a varying is interpolated, which is its own
+        // and no literal: one with a literal is no decoration
+        // vtn reads (since 1.190; refused before, as
+        // `qpu.varying` does not, and the plan still is).
+        .flat, .no_perspective => {
+            if (operands.len != 2) return Error.Refused;
+            work.interpolation[id] = if (what == .flat) .flat else .noperspective;
+            return;
+        },
+        // A vertex program's VertexIndex or InstanceIndex,
+        // which vtn reads as SYSTEM_VALUE_VERTEX_ID and
+        // _INSTANCE_INDEX (vtn_variables.c:908-921; since
+        // 1.192). Any other built-in of a variable, and either
+        // of a fragment program, is still refused, and so is
+        // either on two variables.
+        //
+        // A compute program's NumWorkgroups, WorkgroupId,
+        // LocalInvocationId, GlobalInvocationId and
+        // LocalInvocationIndex, vtn's SYSTEM_VALUE_NUM_WORKGROUPS,
+        // _WORKGROUP_ID, _LOCAL_INVOCATION_ID,
+        // _GLOBAL_INVOCATION_ID and _LOCAL_INVOCATION_INDEX
+        // (vtn_variables.c:1039-1062), and the WorkgroupSize of
+        // a constant, which is the workgroup's size where it is
+        // (vtn_constants.c:144-157, spirv_to_nir.c:7424-7435;
+        // since 1.194).
+        .built_in => {
+            if (operands.len != 3) return Error.Refused;
+            const which: Builtin = switch (work.stage) {
+                .vertex => switch (operands[2]) {
+                    @intFromEnum(spirv.BuiltIn.vertex_index) => .vertex_index,
+                    @intFromEnum(spirv.BuiltIn.instance_index) => .instance_index,
+                    else => return Error.Refused,
+                },
+                .gl_compute => switch (operands[2]) {
+                    @intFromEnum(spirv.BuiltIn.num_workgroups) => .num_workgroups,
+                    @intFromEnum(spirv.BuiltIn.workgroup_id) => .workgroup_id,
+                    @intFromEnum(spirv.BuiltIn.local_invocation_id) => .local_invocation_id,
+                    @intFromEnum(spirv.BuiltIn.global_invocation_id) => .global_invocation_id,
+                    @intFromEnum(spirv.BuiltIn.local_invocation_index) => .local_invocation_index,
+                    @intFromEnum(spirv.BuiltIn.workgroup_size) => {
+                        if (work.workgroup_size_id != none) return Error.Refused;
+                        work.workgroup_size_id = id;
+                        return;
+                    },
+                    else => return Error.Refused,
+                },
+                // A fragment program's FragCoord, vtn's
+                // SYSTEM_VALUE_FRAG_COORD (vtn_variables.c:
+                // 997-1000), which v3dv makes the input of
+                // VARYING_SLOT_POS (nir_lower_sysvals_to_varyings's
+                // frag_coord, v3dv_pipeline.c:367-368; since
+                // 1.214).
+                .fragment => switch (operands[2]) {
+                    @intFromEnum(spirv.BuiltIn.frag_coord) => .frag_coord,
+                    else => return Error.Refused,
+                },
+                else => return Error.Refused,
+            };
+            if (work.system_ids[@intFromEnum(which)] != none) return Error.Refused;
+            work.system_ids[@intFromEnum(which)] = id;
+            return;
+        },
+        .location, .descriptor_set, .binding => {},
+        // A precision of medium, which carries no literal
+        // (since 1.239): of a sampler's variable, its texels
+        // in 16-bit floats (`Sampler.relaxed`); of anything
+        // else, nothing.
+        .relaxed_precision => {
+            if (operands.len != 2) return Error.Refused;
+            work.relaxed.set(id);
+            return;
+        },
+        // An input attachment's index in its subpass, which
+        // v3dv reads only to read the attachment from the
+        // tile buffer, where the subpass draws into it too
+        // (lower_tlb_input_attachment_instr, v3dv_pipeline.c:
+        // 301-356): the TMU's read goes by the set and the
+        // binding, as a texture's does (lower_tex_src, :767-
+        // 799; since 1.215).
+        .input_attachment_index => {
+            if (operands.len != 3) return Error.Body;
+            work.attachment_index[id] = @intCast(@min(operands[2], no_tile));
+            return;
+        },
+        // How far an array's elements are apart in a block
+        // (since 1.161).
+        .array_stride => {},
+        // A block, which carries no literal: the push
+        // constants', or a uniform buffer's (since 1.160).
+        .block => {
+            _ = try blockOf(work, id);
+            return;
+        },
+        // A storage buffer's, as SPIR-V 1.0 declares one
+        // (since 1.164).
+        .buffer_block => {
+            (try blockOf(work, id)).storage = true;
+            return;
+        },
+        // A buffer the program may not write: its loads are
+        // ACCESS_NON_WRITEABLE (vtn_variables.c:1666-1667;
+        // since 1.168).
+        .non_writable => {
+            work.non_writable[id] = true;
+            return;
+        },
+        // A storage image the program reads none of, which
+        // glslc says of a writeonly one: vtn's
+        // ACCESS_NON_READABLE (vtn_variables.c:1669-1670),
+        // which v3d does not read (since 1.218).
+        .non_readable => return,
+        else => return Error.Refused,
+    }
+    if (operands.len < 3) return Error.Body;
+    // The literal is the module's own number, so it is held
+    // against the table before it is stored: `none` is
+    // 0xFFFF, and a literal of exactly 65535 would otherwise
+    // land on it and be read back as "never decorated".
+    if (operands[2] >= @as(u32, none)) return Error.Numbered;
+    const value: u16 = @intCast(operands[2]);
+    switch (what) {
+        .location => work.location[id] = value,
+        .descriptor_set => work.set[id] = value,
+        .binding => work.binding[id] = value,
+        // A word apart at least: ldunifa reads words.
+        .array_stride => {
+            if (value == 0 or value % 4 != 0) return Error.Storage;
+            work.array_stride[id] = value;
+        },
+        else => unreachable,
+    }
+}
+
+/// OpMemberDecorate's operands, Structure Type, Member, Decoration and its
+/// literals (since 1.272 a function of its own, for `groupDecorate`).
+fn memberDecorate(work: *Work, operands: []const u32) Error!void {
+    // StructureType, Member, Decoration, its literal. The
+    // member's byte offset is where its floats are in the
+    // block: a word of them each, so it is a multiple of
+    // four. Whether they fit is for the variable to say,
+    // whose class tells the push constants from a uniform
+    // buffer. A matrix member's MatrixStride is how far its
+    // columns are apart, and ColMajor is how they are laid
+    // out anyway (since 1.161); RowMajor, whose columns are
+    // not a vector's floats side by side, and the vertex
+    // stage's built-ins are not here.
+    if (operands.len < 3) return Error.Body;
+    const id = try idOf(operands[0]);
+    const what = std.enums.fromInt(spirv.Decoration, operands[2]) orelse return Error.Refused;
+    if (what == .built_in and work.stage == .vertex) {
+        // gl_PerVertex's members, which glslc declares whole
+        // whatever the program writes of them (since 1.163).
+        if (operands.len < 4) return Error.Body;
+        if (operands[1] >= most_members or operands[3] >= none) return Error.Storage;
+        const block = try blockOf(work, id);
+        block.member_builtin[operands[1]] = @intCast(operands[3]);
+        block.per_vertex = true;
+        return;
+    }
+    // A member's precision, which vtn does nothing with
+    // (struct_member_decoration_cb, spirv_to_nir.c:1622-1626;
+    // since 1.239).
+    if (what == .relaxed_precision) {
+        if (operands.len != 3) return Error.Refused;
+        return;
+    }
+    if (what != .offset and what != .matrix_stride and what != .col_major and what != .non_writable) return Error.Refused;
+    const block = try blockOf(work, id);
+    const member = operands[1];
+    if (member >= most_members) return Error.Storage;
+    // A storage buffer's member NonWritable, which a load
+    // through it is (vtn_handle_access_qualifier,
+    // spirv_to_nir.c:1568-1575, :1627-1628; since 1.168).
+    if (what == .non_writable) {
+        block.member_non_writable[member] = true;
+        return;
+    }
+    if (what == .col_major) return;
+    if (operands.len < 4) return Error.Body;
+    const literal = operands[3];
+    if (literal % 4 != 0 or literal >= none) return Error.Storage;
+    if (what == .matrix_stride) {
+        if (literal == 0) return Error.Storage;
+        block.member_stride[member] = @intCast(literal);
+        return;
+    }
+    block.member_offset[member] = @intCast(literal);
+}
+
+/// The decorations of a group, OpDecorationGroup's result, given to each
+/// id an OpGroupDecorate names, or to each member an OpGroupMemberDecorate
+/// names, as if each had been decorated so on its own: vtn links each id
+/// a decoration that points at the group, and reads the group's through
+/// it (vtn_handle_decoration, spirv_to_nir.c:1207-1231). Each OpDecorate
+/// of the group, in the module's order (since 1.272).
+fn groupDecorate(work: *Work, words: []const u32, operands: []const u32, members: bool) Error!void {
+    if (operands.len < 1) return Error.Body;
+    const group = try idOf(operands[0]);
+    if (!work.groups.isSet(group)) return Error.Body;
+    const targets = operands[1..];
+    if (members and targets.len % 2 != 0) return Error.Body;
+    var reader = spirv.Reader.of(words);
+    while (reader.next() catch return Error.Refused) |each| {
+        if (each.op != .decorate) continue;
+        const given = each.operands();
+        if (given.len < 2 or given[0] != group) continue;
+        var made: [most_decoration_words]u32 = undefined;
+        if (given.len + 1 > made.len) return Error.Refused;
+        if (members) {
+            var at: usize = 0;
+            while (at < targets.len) : (at += 2) {
+                made[0] = targets[at];
+                made[1] = targets[at + 1];
+                @memcpy(made[2 .. given.len + 1], given[1..]);
+                try memberDecorate(work, made[0 .. given.len + 1]);
+            }
+        } else for (targets) |target| {
+            made[0] = target;
+            @memcpy(made[1..given.len], given[1..]);
+            try decorate(work, made[0..given.len]);
+        }
+    }
+}
+
+/// The ids OpDecorationGroup makes, a pass over the words before they
+/// are read: a decoration of one is the group's, which `read` does not
+/// give the group's own id (since 1.272).
+fn decorationGroups(work: *Work, words: []const u32) Error!void {
+    var reader = spirv.Reader.of(words);
+    while (reader.next() catch return Error.Refused) |each| {
+        if (each.op != .decoration_group) continue;
+        const operands = each.operands();
+        if (operands.len != 1) return Error.Body;
+        work.groups.set(try idOf(operands[0]));
+    }
+}
+
+/// The most words an OpDecorate of a group is given to an id with: a
+/// member's Structure Type, Member and Decoration, and two literals, more
+/// than any decoration `decorate` takes has (since 1.272).
+const most_decoration_words = 5;
+
+/// A value of no definition, or a constant of zeros, of the float, the
+/// integer or the vector of either `type_id`, as the pool's zeros.
+/// OpConstantNull is vtn_null_constant's zeros (vtn_constants.c:13-24),
+/// and an OpUndef the 0 nir_lower_undef_to_zero makes of what
+/// nir_opt_undef leaves (nir_to_vir.c:2342, :2353). nir_opt_undef itself
+/// is not ported: a select of one and another value is not that other
+/// value here, nor an ALU operation of one taken with a NaN, nor a store
+/// of one dropped. The program computes with 0 where v3d's would have
+/// chosen otherwise, which an undefined value allows. A bool's, a
+/// matrix's, an array's and a struct's are refused (since 1.272).
+fn zeroOf(work: *Work, type_id: u16, id: u16) Error!void {
+    const parts: u32 = switch (work.thing[type_id]) {
+        .float, .int => 1,
+        .vector => switch (work.thing[work.points[type_id]]) {
+            .float, .int => work.wide[type_id],
+            else => return Error.Type,
+        },
+        else => return Error.Type,
+    };
+    if (work.pool_count + parts > work.pool.len) return Error.Uniforms;
+    work.thing[id] = if (work.thing[type_id] == .int) .int_constant else .constant;
+    work.points[id] = @intCast(work.pool_count);
+    work.wide[id] = @intCast(parts);
+    @memset(work.pool[work.pool_count .. work.pool_count + parts], 0);
+    work.pool_count += parts;
+}
+
+/// OpCopyObject: the value `operands[2]` names, under the id
+/// `operands[1]`, as vtn_copy_value makes it the same vtn_value
+/// (spirv_to_nir.c:4774-4776): a value's step, a constant, or a matrix's
+/// or an aggregate's value. A copy of a pointer, an image or a sampler is
+/// refused, as what `read` holds a variable by would not know the copy
+/// (since 1.272).
+fn copyObject(work: *Work, operands: []const u32) Error!void {
+    if (operands.len != 3) return Error.Body;
+    const id = try idOf(operands[1]);
+    const from = try idOf(operands[2]);
+    switch (work.thing[from]) {
+        .constant, .int_constant, .constant_matrix, .constant_aggregate, .matrix_value, .aggregate_value => {
+            work.thing[id] = work.thing[from];
+            work.points[id] = work.points[from];
+            work.wide[id] = work.wide[from];
+            work.aggregate[id] = work.aggregate[from];
+        },
+        .none, .value => if (work.step_of[from] == none) return Error.Refused,
+        else => return Error.Refused,
+    }
+    work.step_of[id] = work.step_of[from];
 }
 
 fn idOf(word: u32) Error!u16 {
@@ -16680,6 +16828,100 @@ test "a texel buffer is fetched and nothing else, of no Lod, of no array, its si
     try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.glslc_query_lod, .type_image, 0, 2, 5)));
     // Its size one integer, not a 2D array's three.
     try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&patched(&reference.glslc_storage_size, .type_image, 0, 2, 5), .type_image, 0, 4, 0)));
+}
+
+/// `words` with the first instruction of `op` given the word count
+/// `count`, its words past that left as they are: an instruction that says
+/// it is other than it is (since 1.272).
+fn recounted(comptime words: []const u32, comptime op: spirv.Op, comptime count: u32) [words.len]u32 {
+    comptime {
+        var copy: [words.len]u32 = words[0..words.len].*;
+        var k: usize = 5;
+        while (k < copy.len) {
+            const was = copy[k] >> 16;
+            if (copy[k] & 0xFFFF == @intFromEnum(op)) {
+                copy[k] = count << 16 | @intFromEnum(op);
+                return copy;
+            }
+            k += was;
+        }
+        @compileError("no such instruction to recount");
+    }
+}
+
+/// The program `words` compiles to, as the words of its instructions.
+fn programOf(work: *Work, words: []const u32) ![]const u64 {
+    return (try throughMesa(work, words)).words;
+}
+
+test "glslc -g's debug information, OpString, OpSource's text and OpLine, is no part of the program: it compiles to what the module without it does" {
+    // vtn_handle_debug_text keeps OpString and OpSource's text for its
+    // messages, and vtn_foreach_instruction OpLine's file, line and
+    // column (spirv_to_nir.c:800-813, :5026-5033; since 1.272).
+    try testing.expect(spirv.look(&reference.glslc_debug, profile) == .seen);
+    var debug: Work = .{};
+    var stripped: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&stripped, &reference.glslc_debug_stripped), try programOf(&debug, &reference.glslc_debug));
+}
+
+test "OpLine, OpNoLine and OpNop are stepped over wherever they stand, each held to its word count" {
+    // vtn_foreach_instruction takes OpNop, OpLine and OpNoLine before any
+    // handler sees one (spirv_to_nir.c:800-813), and `spirv.Reader` steps
+    // over them (since 1.272): among the declarations, between OpFunction
+    // and its OpLabel, before OpReturn.
+    var marks: Work = .{};
+    var bare: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&bare, &reference.glslc_debug_plain), try programOf(&marks, &reference.assembled_marks));
+    // An OpLine of no column, an OpNop or an OpNoLine of a word more: a
+    // malformed module, which `spirv.look` refuses.
+    var work: Work = .{};
+    try expectRefusal(Error.Refused, throughMesa(&work, &comptime recounted(&reference.assembled_marks, .line, 3)));
+    try expectRefusal(Error.Refused, throughMesa(&work, &comptime recounted(&reference.assembled_marks, .nop, 2)));
+    try expectRefusal(Error.Refused, throughMesa(&work, &comptime recounted(&reference.assembled_marks, .no_line, 2)));
+}
+
+test "decorations given through a group are each target's, as if each had been decorated so: Locations, interpolations, sets and bindings, Blocks, and a member's Offset" {
+    // vtn_handle_decoration links each target a decoration of the group
+    // (spirv_to_nir.c:1207-1231), and a decoration of the group is the
+    // group's alone (since 1.272).
+    var groups: Work = .{};
+    var bare: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&bare, &reference.glslc_debug_plain), try programOf(&groups, &reference.assembled_groups));
+    var steady_groups: Work = .{};
+    var steady: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&steady, &reference.glslc_steady), try programOf(&steady_groups, &reference.assembled_steady_groups));
+    var interpolations_groups: Work = .{};
+    var interpolations: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&interpolations, &reference.glslc_interpolations), try programOf(&interpolations_groups, &reference.assembled_interpolations_groups));
+    var stored_groups: Work = .{};
+    var stored: Work = .{};
+    const stored_code = try computeThroughMesa(&stored, &reference.glslc_texels_stored);
+    try testing.expectEqualSlices(u64, stored_code.words, (try computeThroughMesa(&stored_groups, &reference.assembled_stored_groups)).words);
+    // The ids a group is given are its targets alone: the input's Location
+    // given to the output twice leaves the input of none.
+    var work: Work = .{};
+    try expectRefusal(Error.Location, throughMesa(&work, &comptime patched(&reference.assembled_groups, .group_decorate, 0, 1, 27)));
+    // An OpGroupDecorate of an id that is no group.
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.assembled_groups, .group_decorate, 0, 0, 11)));
+}
+
+test "OpConstantNull and OpUndef are zeros of their float, integer or vector, and OpCopyObject the value it copies" {
+    // vtn_null_constant (vtn_constants.c:13-24); the 0
+    // nir_lower_undef_to_zero makes of an undef (nir_to_vir.c:2353);
+    // vtn_copy_value (spirv_to_nir.c:4774-4776; since 1.272).
+    var zeros: Work = .{};
+    var bare: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&bare, &reference.assembled_zeros_plain), try programOf(&zeros, &reference.assembled_zeros));
+    var work: Work = .{};
+    // A null and an undefined value of a pointer type: refused.
+    try expectRefusal(Error.Type, throughMesa(&work, &comptime patched(&reference.assembled_zeros, .constant_null, 0, 0, 10)));
+    try expectRefusal(Error.Type, throughMesa(&work, &comptime patched(&reference.assembled_zeros, .undef, 0, 0, 26)));
+    // A copy of a pointer, the access chain to x, and of a variable.
+    try expectRefusal(Error.Refused, throughMesa(&work, &comptime patched(&reference.assembled_zeros, .copy_object, 0, 2, 15)));
+    try expectRefusal(Error.Refused, throughMesa(&work, &comptime patched(&reference.assembled_zeros, .copy_object, 0, 2, 11)));
+    // A copy of a value not yet made: the vector the colour's second
+    // insert makes, further down.
+    try expectRefusal(Error.Refused, throughMesa(&work, &comptime patched(&reference.assembled_zeros, .copy_object, 0, 2, 52)));
 }
 
 test "a 1D image is no gather's, of no four samples, of no projected array, its size of one integer or an array's two; and a module that declares Matrix, which Shader implies, is taken as one that does not" {
