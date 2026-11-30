@@ -3491,6 +3491,46 @@ pub fn sampleBy(texture: *const Texture, sampler: *const Sampler, layer: u32, po
     return sampledOver(texture, sampler, .{ .layer = layer }, point);
 }
 
+/// The four texels a bilinear sample of a layer's first level at a point
+/// would mix, one component of each in the colour's four channels:
+/// SPIR-V's OpImageGather, Vulkan's texel gathering. `component` is the
+/// texel's channel as the texture's swizzle gives it, 0 red to 3 alpha.
+/// Red holds texel (i0, j1), green (i1, j1), blue (i1, j0) and alpha
+/// (i0, j0), as llvmpipe lays them (lp_build_sample_image_linear,
+/// gallivm/lp_bld_sample_soa.c:1715-1734). With a comparison, which an
+/// OpImageDrefGather's sampler has, each channel is whether its texel
+/// passed, 0xFF or 0 (:1755-1765).
+///
+/// A gather is the linear filter with the mixing left out (:3372-3381),
+/// so a texel is where `sampledAt`'s four are: the point's offset added,
+/// and past the level's edge as the sampler's wrap says. Its level is the
+/// first: vtn's tg4 has no level unless an AMD capability gives one
+/// (spirv_to_nir.c:3517-3524), and llvmpipe samples it of no mipmap
+/// (lp_bld_sample_soa.c:3372-3381). (Since facet 1.268.)
+pub fn gatherBy(texture: *const Texture, sampler: *const Sampler, layer: u32, point: Point, component: u2) u32 {
+    const reads: Reads = .{ .layer = layer };
+    const across: f32 = @floatFromInt(texture.width(0));
+    const down: f32 = @floatFromInt(texture.height(0));
+    const x = if (sampler.unnormalized) sane(point.u) else sane(point.u) * across;
+    const y = if (sampler.unnormalized) sane(point.v) else sane(point.v) * down;
+    const left: i32 = @as(i32, @intFromFloat(@floor(x - 0.5))) + point.offset[0];
+    const top: i32 = @as(i32, @intFromFloat(@floor(y - 0.5))) + point.offset[1];
+    // Red, green, blue and alpha, each its texel and its place in
+    // 0xAARRGGBB.
+    const places = [4][2]i32{ .{ left, top + 1 }, .{ left + 1, top + 1 }, .{ left + 1, top }, .{ left, top } };
+    const into = [4]u5{ 16, 8, 0, 24 };
+    const from = into[component];
+    var made: u32 = 0;
+    for (places, into) |texel, shift| {
+        const value: u32 = if (sampler.compare != .none)
+            (if (sampler.compare.passes(valueAt(texture, sampler, reads, 0, texel[0], texel[1]), point.reference)) 0xFF else 0)
+        else
+            texelAt(texture, sampler, reads, 0, texel[0], texel[1]) >> from & 0xFF;
+        made |= value << shift;
+    }
+    return made;
+}
+
 /// A cube's colour the way a direction looks, as `sampler` says: `first`
 /// is the cube's first face - 0 for a single cube, a multiple of six for
 /// one of an array (`cubeNear`) - and `face` the face the direction fell
@@ -3790,4 +3830,35 @@ pub inline fn greyOf8(value: u8) u32 {
 /// 1.48).
 pub inline fn redOf8(value: u8) u32 {
     return 0xFF00_0000 | @as(u32, value) << 16;
+}
+
+test "a gather reads the four texels a bilinear sample would mix, red (i0, j1), green (i1, j1), blue (i1, j0) and alpha (i0, j0), one channel of each, at the offset and wrapped, or each compared (since facet 1.268)" {
+    const testing = std.testing;
+    // Red 0x10 x + y, green 0x10 y + x, blue 0x80 | x, alpha 0xF0 | y:
+    // each texel its own red and green.
+    var texels: [64 * 8]u8 align(8) = @splat(0);
+    var made = try Texture.init(.argb8888, 8, 8, 1, &texels);
+    for (0..8) |y| for (0..8) |x| {
+        const u: u32 = @intCast(x);
+        const v: u32 = @intCast(y);
+        made.setColor(0, 0, u, v, (0xF0 | v) << 24 | (0x10 * u + v) << 16 | (0x10 * v + u) << 8 | (0x80 | u));
+    };
+    const sampler = Sampler{};
+    // At (2.8, 5.1) in texels: i0 2, i1 3, j0 4, j1 5.
+    const point = Point{ .u = 2.8 / 8.0, .v = 5.1 / 8.0 };
+    try testing.expectEqual(@as(u32, 0x2425_3534), gatherBy(&made, &sampler, 0, point, 0));
+    try testing.expectEqual(@as(u32, 0x4252_5343), gatherBy(&made, &sampler, 0, point, 1));
+    try testing.expectEqual(@as(u32, 0x8282_8383), gatherBy(&made, &sampler, 0, point, 2));
+    try testing.expectEqual(@as(u32, 0xF4F5_F5F4), gatherBy(&made, &sampler, 0, point, 3));
+    // (1, -2) texels away: i0 3, j0 2.
+    var moved = point;
+    moved.offset = .{ 1, -2 };
+    try testing.expectEqual(@as(u32, 0x3233_4342), gatherBy(&made, &sampler, 0, moved, 0));
+    // Past the left edge, repeated: i0 7, i1 0.
+    try testing.expectEqual(@as(u32, 0x7475_0504), gatherBy(&made, &sampler, 0, .{ .u = 0.2 / 8.0, .v = 5.1 / 8.0 }, 0));
+    // Compared, less: the reference below a texel's red passes.
+    const compared = Sampler{ .compare = .less };
+    var referred = point;
+    referred.reference = @as(f32, 0x30) / 255.0;
+    try testing.expectEqual(@as(u32, 0x0000_FFFF), gatherBy(&made, &compared, 0, referred, 0));
 }

@@ -267,6 +267,16 @@ fn describe(sys: *ExecBase, physical: *PhysicalDevice) callconv(.c) bool {
             const offsets = compile.profile.takesImageOperand(.const_offset);
             said.min_texel_offset = if (offsets) _instance.limits.min_texel_offset else 0;
             said.max_texel_offset = if (offsets) _instance.limits.max_texel_offset else 0;
+            // A gather's constant offset is P2's as a sample's
+            // (handle_tex_src, v3d_tex.c:158-170; since 1.268), so the
+            // gather pair is the sample's range, -8 and 7, which v3dv
+            // says on this V3D (v3dv_device.c:1171-1172). Vulkan asks it
+            // of a device with shaderImageGatherExtended, which this one
+            // is not, and lets one without say more than 0. Read off the
+            // profile, for the reason the texel offsets are.
+            const gathers = offsets and compile.profile.takes(.image_gather);
+            said.min_texel_gather_offset = if (gathers) _instance.limits.min_texel_offset else 0;
+            said.max_texel_gather_offset = if (gathers) _instance.limits.max_texel_offset else 0;
             // The varyings a vertex hands on: eight, which is the limit of
             // this library's own QPU code and not of the V3D. The hardware
             // takes 64 - Mesa's v3dv reports `16 * 4` for both rows on this
