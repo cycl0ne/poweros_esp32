@@ -103,6 +103,10 @@ pub const Op = enum(u16) {
     type_struct = 30,
     type_pointer = 32,
     type_function = 33,
+    // A bool constant (vtn_handle_constants, vtn_constants.c:514-532;
+    // since 1.273).
+    constant_true = 41,
+    constant_false = 42,
     constant = 43,
     constant_composite = 44,
     // A constant of zeros, of the type it names (vtn_null_constant,

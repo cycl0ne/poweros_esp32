@@ -981,8 +981,15 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         .discard => {
             e.uses_discard = true;
             try flushTmu(e);
-            const cond = try boolToCond(e, each.a);
-            vir.setCond(try c.addDest(.setmsf, vir.nopReg(), .{try c.uniformUi(0)}), cond);
+            // A terminate, a discard on a true, in no control flow that
+            // differs between the lanes: SETMSF of 0 under no condition
+            // (nir_to_vir.c:3815-3831; since 1.273).
+            if (compile.isTruth(e.work, each.a, true)) {
+                _ = try c.addDest(.setmsf, vir.nopReg(), .{try c.uniformUi(0)});
+            } else {
+                const cond = try boolToCond(e, each.a);
+                vir.setCond(try c.addDest(.setmsf, vir.nopReg(), .{try c.uniformUi(0)}), cond);
+            }
         },
         // try_emit_uniform (nir_to_vir.c:2847): a word of the push
         // constants each, as QUNIFORM_UNIFORM at the offset over four.

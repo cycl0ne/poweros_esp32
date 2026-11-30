@@ -8789,4 +8789,19 @@ pub const LIBRARY_VERSION = 1;
 /// value it copies (vtn_copy_value, spirv_to_nir.c:4774-4776); a copy of
 /// a pointer, an image or a sampler is refused, and a null or undefined
 /// bool, matrix, array or struct (facet-wide).
-pub const LIBRARY_REVISION = 272;
+///
+/// 273: **bool constants** (docs/facet-vulkan10.md item 59),
+/// OpConstantTrue and OpConstantFalse, which the V3D's profile refused.
+/// Each is a load_const of one bit (vtn_constants.c:514-532), ~0 or 0
+/// once nir_lower_bool_to_int32 runs (vir.c:2104), a uniform of its value
+/// (ntq_emit_load_const, nir_to_vir.c:2640-2651); a null or undefined
+/// bool is false. A selection on a bool Mesa's passes make a constant is
+/// nir_opt_dead_cf's (opt_constant_if, nir_opt_dead_cf.c:72-112): the arm
+/// not taken is not read, the phis are the arm taken's, and it takes no
+/// part in nir_opt_collapse_if; a pixel dropped in the arm taken is
+/// dropped always, SETMSF under no condition (nir_to_vir.c:3815-3831).
+/// nir_opt_algebraic.py's rules of a bool constant (:985-990,
+/// :1725-1730, :1927-1934) and nir_opt_constant_folding's bools of
+/// constants and terminate_if of one (:268-289) are `Order`'s. A loop
+/// whose test is a bool constant is still refused (facet-wide).
+pub const LIBRARY_REVISION = 273;

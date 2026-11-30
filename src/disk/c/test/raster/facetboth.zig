@@ -254,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.118 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.119 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -1319,6 +1319,82 @@ const Shipped = struct {
             const half = b.scalar(0.5);
             b.discardIf(b.both(b.lessThan(b.component(v, 1), half), b.lessThan(b.component(v, 0), half)));
             b.color(v);
+        }
+    });
+    /// What `shipped_known_bools` computes, for the cores: x and y of
+    /// varying 0 three quarters each, blue 0.375 and a half where x is
+    /// under a half, alpha 1 (since 1.119).
+    const KnownBools = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const v = b.input(0, .f32x2);
+            const x = b.component(v, 0);
+            const quarters = b.scalar(0.75);
+            const shade = b.select(b.lessThan(x, b.scalar(0.5)), b.scalar(0.5), b.scalar(0.375));
+            b.color(b.vector(&.{ b.mul(x, quarters), b.mul(b.component(v, 1), quarters), shade, b.scalar(1) }));
+        }
+    });
+    /// What `shipped_bool_rules` computes, for the cores: of near, x under
+    /// a half, and high, y over a quarter, each bool a rule leaves made 1
+    /// or 0 and summed an eighth each, red and green a half of x and of y
+    /// more, blue an eighth more (since 1.119).
+    const BoolRules = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const v = b.input(0, .f32x2);
+            const x = b.component(v, 0);
+            const y = b.component(v, 1);
+            const one = b.scalar(1);
+            const zero = b.scalar(0);
+            const eighth = b.scalar(0.125);
+            const half = b.scalar(0.5);
+            const near = b.lessThan(x, half);
+            const high = b.greaterThan(y, b.scalar(0.25));
+            const sums = [3]u16{
+                b.add(b.add(b.add(b.select(b.either(near, high), one, zero), b.select(b.both(near, high), one, zero)), b.select(b.either(b.not(near), high), one, zero)), b.select(b.both(b.not(near), high), one, zero)),
+                b.add(b.add(b.select(high, one, zero), b.select(near, one, zero)), one),
+                b.mul(b.add(b.select(near, one, zero), b.select(b.both(b.not(high), near), one, zero)), b.scalar(2)),
+            };
+            const parted = b.add(b.mul(sums[2], eighth), eighth);
+            b.color(b.vector(&.{ b.add(b.mul(sums[0], eighth), b.mul(x, half)), b.add(b.mul(sums[1], eighth), b.mul(y, half)), parted, one }));
+        }
+    });
+    /// What `shipped_bool_loop` computes, for the cores: the first of 0,
+    /// 1, 2 and 3 whose quarter x is under, a quarter of it in red, and
+    /// whether there was one in green; y in blue and alpha 1 (since 1.119).
+    const LoopFlag = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const v = b.input(0, .f32x2);
+            const x = b.component(v, 0);
+            const zero = b.scalar(0);
+            const upper = b.select(b.lessThan(x, b.scalar(0.75)), b.scalar(3), zero);
+            const middle = b.select(b.lessThan(x, b.scalar(0.5)), b.scalar(2), upper);
+            const lower = b.select(b.lessThan(x, b.scalar(0.25)), b.scalar(1), middle);
+            const first = b.select(b.lessThan(x, zero), zero, lower);
+            const found = b.select(b.lessThan(x, b.scalar(0.75)), b.scalar(1), zero);
+            b.color(b.vector(&.{ b.mul(first, b.scalar(0.25)), found, b.component(v, 1), b.scalar(1) }));
+        }
+    });
+    /// What `shipped_known_discard` computes, for the cores: the pixel
+    /// dropped where x is under a half, else x, y, a half and 1 (since
+    /// 1.119).
+    const KnownDiscard = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const v = b.input(0, .f32x2);
+            const x = b.component(v, 0);
+            const half = b.scalar(0.5);
+            b.discardIf(b.lessThan(x, half));
+            b.color(b.vector(&.{ x, b.component(v, 1), half, b.scalar(1) }));
+        }
+    });
+    /// What `shipped_terminate` computes, for the cores: every pixel
+    /// dropped, x under a half or not, its colour x, y, an eighth and 1
+    /// written by none (since 1.119).
+    const Terminate = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const v = b.input(0, .f32x2);
+            const x = b.component(v, 0);
+            const half = b.scalar(0.5);
+            b.discardIf(b.either(b.lessThan(x, half), b.greaterEqual(x, half)));
+            b.color(b.vector(&.{ x, b.component(v, 1), b.scalar(0.125), b.scalar(1) }));
         }
     });
     /// What `uniform_nested` computes, for the cores, and in its order:
@@ -4645,6 +4721,13 @@ const shipped_entries = [_]shader.Entry{
     shader.fragment("shipped debug lines", &debugFragment, 2),
     shader.fragment("shipped decoration groups", &debugFragment, 2),
     shader.fragment("shipped zeros", &debugFragment, 2),
+    // Bool constants: selections on them, Mesa's rules of them, one in a
+    // loop, and a pixel dropped in a selection on true (since 1.119).
+    Shipped.KnownBools.entry("shipped known bools"),
+    Shipped.BoolRules.entry("shipped bool rules"),
+    Shipped.LoopFlag.entry("shipped bool loop"),
+    Shipped.KnownDiscard.entry("shipped known discard"),
+    Shipped.Terminate.entry("shipped terminate"),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -5011,6 +5094,8 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_line_stored),          shader.Spirv.of(&shipped_lines_stored),     shader.Spirv.of(&shipped_texels),              shader.Spirv.of(&shipped_texels_alone),
     shader.Spirv.of(&shipped_texels_whole),         shader.Spirv.of(&shipped_texels_size),      shader.Spirv.of(&shipped_texels_stored),       shader.Spirv.of(&shipped_texels_stored_whole),
     shader.Spirv.of(&shipped_texels_stored_size),   shader.Spirv.of(&shipped_debug_lines),      shader.Spirv.of(&shipped_decoration_groups),   shader.Spirv.of(&shipped_zeros),
+    shader.Spirv.of(&shipped_known_bools),          shader.Spirv.of(&shipped_bool_rules),       shader.Spirv.of(&shipped_bool_loop),           shader.Spirv.of(&shipped_known_discard),
+    shader.Spirv.of(&shipped_terminate),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -7720,6 +7805,564 @@ const shipped_zeros = [_]u32{
     0x00000002, 0x00060052, 0x00000019, 0x00000036, 0x00000025, 0x00000035,
     0x00000003, 0x00050081, 0x00000019, 0x00000026, 0x00000036, 0x00000029,
     0x0003003E, 0x0000001B, 0x00000026, 0x000100FD, 0x00010038,
+};
+
+/// "shipped known bools", whose cores' half is `Shipped.KnownBools`:
+/// glslc -O0's selections on OpConstantFalse, OpConstantTrue and an && of
+/// false, which nir_opt_dead_cf takes out (facet 1.273; since 1.119).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.273: selections on bools known at compile time, as a debug
+/// // switch and a feature flag leave them: the arm not taken drops out.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// const bool debugging = false;
+/// const bool shaded = true;
+/// void main() {
+///     float x = at.x;
+///     float y = at.y;
+///     vec4 colour = vec4(x, y, 0.5, 1.0);
+///     if (debugging) {
+///         colour = vec4(1.0, 0.0, 1.0, 1.0);
+///     }
+///     if (shaded) {
+///         colour.rgb *= 0.75;
+///     } else {
+///         colour.rgb = vec3(0.0);
+///     }
+///     if (!debugging && x < 0.5) {
+///         colour.b += 0.125;
+///     }
+///     outColor = colour;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag ship_known.frag -o ship_known.spv   # 429 words
+/// spirv-val --target-env vulkan1.0 ship_known.spv   # no output, and 0
+/// ```
+const shipped_known_bools = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000047, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x00000045, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00030005, 0x00000008, 0x00000078,
+    0x00030005, 0x0000000B, 0x00007461, 0x00030005, 0x00000011, 0x00000079,
+    0x00040005, 0x00000017, 0x6F6C6F63, 0x00007275, 0x00050005, 0x00000045,
+    0x4374756F, 0x726F6C6F, 0x00000000, 0x00040047, 0x0000000B, 0x0000001E,
+    0x00000000, 0x00040047, 0x00000045, 0x0000001E, 0x00000000, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040020, 0x00000007, 0x00000007, 0x00000006, 0x00040017,
+    0x00000009, 0x00000006, 0x00000002, 0x00040020, 0x0000000A, 0x00000001,
+    0x00000009, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001, 0x00040015,
+    0x0000000C, 0x00000020, 0x00000000, 0x0004002B, 0x0000000C, 0x0000000D,
+    0x00000000, 0x00040020, 0x0000000E, 0x00000001, 0x00000006, 0x0004002B,
+    0x0000000C, 0x00000012, 0x00000001, 0x00040017, 0x00000015, 0x00000006,
+    0x00000004, 0x00040020, 0x00000016, 0x00000007, 0x00000015, 0x0004002B,
+    0x00000006, 0x0000001A, 0x3F000000, 0x0004002B, 0x00000006, 0x0000001B,
+    0x3F800000, 0x00020014, 0x0000001D, 0x0003002A, 0x0000001D, 0x0000001E,
+    0x0004002B, 0x00000006, 0x00000021, 0x00000000, 0x0007002C, 0x00000015,
+    0x00000022, 0x0000001B, 0x00000021, 0x0000001B, 0x0000001B, 0x00030029,
+    0x0000001D, 0x00000023, 0x0004002B, 0x00000006, 0x00000026, 0x3F400000,
+    0x00040017, 0x00000027, 0x00000006, 0x00000003, 0x0004002B, 0x0000000C,
+    0x0000002F, 0x00000002, 0x0006002C, 0x00000027, 0x00000033, 0x00000021,
+    0x00000021, 0x00000021, 0x0004002B, 0x00000006, 0x0000003F, 0x3E000000,
+    0x00040020, 0x00000044, 0x00000003, 0x00000015, 0x0004003B, 0x00000044,
+    0x00000045, 0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003B, 0x00000007, 0x00000008,
+    0x00000007, 0x0004003B, 0x00000007, 0x00000011, 0x00000007, 0x0004003B,
+    0x00000016, 0x00000017, 0x00000007, 0x00050041, 0x0000000E, 0x0000000F,
+    0x0000000B, 0x0000000D, 0x0004003D, 0x00000006, 0x00000010, 0x0000000F,
+    0x0003003E, 0x00000008, 0x00000010, 0x00050041, 0x0000000E, 0x00000013,
+    0x0000000B, 0x00000012, 0x0004003D, 0x00000006, 0x00000014, 0x00000013,
+    0x0003003E, 0x00000011, 0x00000014, 0x0004003D, 0x00000006, 0x00000018,
+    0x00000008, 0x0004003D, 0x00000006, 0x00000019, 0x00000011, 0x00070050,
+    0x00000015, 0x0000001C, 0x00000018, 0x00000019, 0x0000001A, 0x0000001B,
+    0x0003003E, 0x00000017, 0x0000001C, 0x000300F7, 0x00000020, 0x00000000,
+    0x000400FA, 0x0000001E, 0x0000001F, 0x00000020, 0x000200F8, 0x0000001F,
+    0x0003003E, 0x00000017, 0x00000022, 0x000200F9, 0x00000020, 0x000200F8,
+    0x00000020, 0x000300F7, 0x00000025, 0x00000000, 0x000400FA, 0x00000023,
+    0x00000024, 0x00000032, 0x000200F8, 0x00000024, 0x0004003D, 0x00000015,
+    0x00000028, 0x00000017, 0x0008004F, 0x00000027, 0x00000029, 0x00000028,
+    0x00000028, 0x00000000, 0x00000001, 0x00000002, 0x0005008E, 0x00000027,
+    0x0000002A, 0x00000029, 0x00000026, 0x00050041, 0x00000007, 0x0000002B,
+    0x00000017, 0x0000000D, 0x00050051, 0x00000006, 0x0000002C, 0x0000002A,
+    0x00000000, 0x0003003E, 0x0000002B, 0x0000002C, 0x00050041, 0x00000007,
+    0x0000002D, 0x00000017, 0x00000012, 0x00050051, 0x00000006, 0x0000002E,
+    0x0000002A, 0x00000001, 0x0003003E, 0x0000002D, 0x0000002E, 0x00050041,
+    0x00000007, 0x00000030, 0x00000017, 0x0000002F, 0x00050051, 0x00000006,
+    0x00000031, 0x0000002A, 0x00000002, 0x0003003E, 0x00000030, 0x00000031,
+    0x000200F9, 0x00000025, 0x000200F8, 0x00000032, 0x00050041, 0x00000007,
+    0x00000034, 0x00000017, 0x0000000D, 0x00050051, 0x00000006, 0x00000035,
+    0x00000033, 0x00000000, 0x0003003E, 0x00000034, 0x00000035, 0x00050041,
+    0x00000007, 0x00000036, 0x00000017, 0x00000012, 0x00050051, 0x00000006,
+    0x00000037, 0x00000033, 0x00000001, 0x0003003E, 0x00000036, 0x00000037,
+    0x00050041, 0x00000007, 0x00000038, 0x00000017, 0x0000002F, 0x00050051,
+    0x00000006, 0x00000039, 0x00000033, 0x00000002, 0x0003003E, 0x00000038,
+    0x00000039, 0x000200F9, 0x00000025, 0x000200F8, 0x00000025, 0x0004003D,
+    0x00000006, 0x0000003A, 0x00000008, 0x000500B8, 0x0000001D, 0x0000003B,
+    0x0000003A, 0x0000001A, 0x000500A7, 0x0000001D, 0x0000003C, 0x00000023,
+    0x0000003B, 0x000300F7, 0x0000003E, 0x00000000, 0x000400FA, 0x0000003C,
+    0x0000003D, 0x0000003E, 0x000200F8, 0x0000003D, 0x00050041, 0x00000007,
+    0x00000040, 0x00000017, 0x0000002F, 0x0004003D, 0x00000006, 0x00000041,
+    0x00000040, 0x00050081, 0x00000006, 0x00000042, 0x00000041, 0x0000003F,
+    0x00050041, 0x00000007, 0x00000043, 0x00000017, 0x0000002F, 0x0003003E,
+    0x00000043, 0x00000042, 0x000200F9, 0x0000003E, 0x000200F8, 0x0000003E,
+    0x0004003D, 0x00000015, 0x00000046, 0x00000017, 0x0003003E, 0x00000045,
+    0x00000046, 0x000100FD, 0x00010038,
+};
+
+/// "shipped bool rules", whose cores' half is `Shipped.BoolRules`: a bool
+/// constant in each place one of nir_opt_algebraic.py's rules takes one out
+/// (facet 1.273; since 1.119).
+///
+/// ```
+/// ; facet 1.273: a bool constant in each of the places Mesa's rules take
+/// ; one out (nir_opt_algebraic.py): a bcsel's arm (:985, :987, :989-990),
+/// ; an iand's and an ior's operand (:1725-1726, :1729-1730), an ieq's and
+/// ; an ine's (:1927-1930), an inot of one and a comparison of two constants
+/// ; (nir_opt_constant_folding), and a bcsel's condition (:1933-1934). Each
+/// ; bool is made a float of 1 or 0, and they are summed into the colour.
+/// ; The two that :1928 and :1930 make an inot are read through an iand,
+/// ; which no rule takes, as nir_algebraic_impl rewrites the last instruction
+/// ; first (nir_search.c:880-906): a bcsel on one would be rewritten before
+/// ; the inot is made, and its rules would leave a twin of another order.
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %11 %27
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %11 Location 0
+///                OpDecorate %27 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %9 = OpTypeVector %6 2
+///          %10 = OpTypePointer Input %9
+///          %11 = OpVariable %10 Input
+///          %12 = OpTypeInt 32 0
+///          %13 = OpConstant %12 0
+///          %14 = OpTypePointer Input %6
+///          %18 = OpConstant %12 1
+///          %25 = OpTypeVector %6 4
+///          %26 = OpTypePointer Output %25
+///          %27 = OpVariable %26 Output
+///          %30 = OpConstant %6 0.5
+///          %32 = OpConstant %6 0.25
+///          %35 = OpConstant %6 0.125
+///          %37 = OpConstant %6 1
+///          %60 = OpTypeBool
+///          %61 = OpConstantTrue %60
+///          %62 = OpConstantFalse %60
+///          %63 = OpConstant %6 0
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpAccessChain %14 %11 %13
+///          %16 = OpLoad %6 %15
+///          %19 = OpAccessChain %14 %11 %18
+///          %20 = OpLoad %6 %19
+///          %70 = OpFOrdLessThan %60 %16 %30
+///          %71 = OpFOrdGreaterThan %60 %20 %32
+///          %72 = OpSelect %60 %70 %61 %71
+///          %73 = OpSelect %60 %70 %71 %62
+///          %74 = OpSelect %60 %70 %71 %61
+///          %75 = OpSelect %60 %70 %62 %71
+///          %76 = OpLogicalAnd %60 %70 %62
+///          %77 = OpLogicalAnd %60 %61 %71
+///          %78 = OpLogicalOr %60 %62 %70
+///          %79 = OpLogicalOr %60 %71 %61
+///          %80 = OpLogicalEqual %60 %70 %61
+///          %81 = OpLogicalNotEqual %60 %61 %71
+///          %82 = OpLogicalNotEqual %60 %70 %62
+///          %83 = OpLogicalEqual %60 %62 %71
+///          %84 = OpLogicalNot %60 %61
+///          %85 = OpFOrdLessThan %60 %30 %32
+///          %86 = OpSelect %6 %61 %16 %20
+///          %87 = OpSelect %6 %62 %16 %20
+///         %100 = OpSelect %6 %72 %37 %63
+///         %101 = OpSelect %6 %73 %37 %63
+///         %102 = OpSelect %6 %74 %37 %63
+///         %103 = OpSelect %6 %75 %37 %63
+///         %104 = OpSelect %6 %76 %37 %63
+///         %105 = OpSelect %6 %77 %37 %63
+///         %106 = OpSelect %6 %78 %37 %63
+///         %107 = OpSelect %6 %79 %37 %63
+///         %108 = OpSelect %6 %80 %37 %63
+///         %181 = OpLogicalAnd %60 %81 %70
+///         %109 = OpSelect %6 %181 %37 %63
+///         %110 = OpSelect %6 %82 %37 %63
+///         %183 = OpLogicalAnd %60 %83 %70
+///         %111 = OpSelect %6 %183 %37 %63
+///         %112 = OpSelect %6 %84 %37 %63
+///         %113 = OpSelect %6 %85 %37 %63
+///         %120 = OpFAdd %6 %100 %101
+///         %121 = OpFAdd %6 %120 %102
+///         %122 = OpFAdd %6 %121 %103
+///         %123 = OpFMul %6 %122 %35
+///         %124 = OpFMul %6 %86 %30
+///         %125 = OpFAdd %6 %123 %124
+///         %130 = OpFAdd %6 %104 %105
+///         %131 = OpFAdd %6 %130 %106
+///         %132 = OpFAdd %6 %131 %107
+///         %133 = OpFMul %6 %132 %35
+///         %134 = OpFMul %6 %87 %30
+///         %135 = OpFAdd %6 %133 %134
+///         %140 = OpFAdd %6 %108 %109
+///         %141 = OpFAdd %6 %140 %110
+///         %142 = OpFAdd %6 %141 %111
+///         %143 = OpFMul %6 %142 %35
+///         %144 = OpFAdd %6 %112 %113
+///         %145 = OpFMul %6 %144 %32
+///         %146 = OpFAdd %6 %143 %145
+///         %147 = OpFAdd %6 %146 %35
+///         %150 = OpCompositeConstruct %25 %125 %135 %147 %37
+///                OpStore %27 %150
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+///
+/// ```sh
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 ship_truths.spvasm -o ship_truths.spv   # 436 words
+/// spirv-val --target-env vulkan1.0 ship_truths.spv   # no output, and 0
+/// ```
+const shipped_bool_rules = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x000000B8, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x0000001B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000001B, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000009, 0x00000006, 0x00000002, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x00040015, 0x0000000C, 0x00000020, 0x00000000, 0x0004002B, 0x0000000C,
+    0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001, 0x00000006,
+    0x0004002B, 0x0000000C, 0x00000012, 0x00000001, 0x00040017, 0x00000019,
+    0x00000006, 0x00000004, 0x00040020, 0x0000001A, 0x00000003, 0x00000019,
+    0x0004003B, 0x0000001A, 0x0000001B, 0x00000003, 0x0004002B, 0x00000006,
+    0x0000001E, 0x3F000000, 0x0004002B, 0x00000006, 0x00000020, 0x3E800000,
+    0x0004002B, 0x00000006, 0x00000023, 0x3E000000, 0x0004002B, 0x00000006,
+    0x00000025, 0x3F800000, 0x00020014, 0x0000003C, 0x00030029, 0x0000003C,
+    0x0000003D, 0x0003002A, 0x0000003C, 0x0000003E, 0x0004002B, 0x00000006,
+    0x0000003F, 0x00000000, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x0000000E, 0x0000000F,
+    0x0000000B, 0x0000000D, 0x0004003D, 0x00000006, 0x00000010, 0x0000000F,
+    0x00050041, 0x0000000E, 0x00000013, 0x0000000B, 0x00000012, 0x0004003D,
+    0x00000006, 0x00000014, 0x00000013, 0x000500B8, 0x0000003C, 0x00000046,
+    0x00000010, 0x0000001E, 0x000500BA, 0x0000003C, 0x00000047, 0x00000014,
+    0x00000020, 0x000600A9, 0x0000003C, 0x00000048, 0x00000046, 0x0000003D,
+    0x00000047, 0x000600A9, 0x0000003C, 0x00000049, 0x00000046, 0x00000047,
+    0x0000003E, 0x000600A9, 0x0000003C, 0x0000004A, 0x00000046, 0x00000047,
+    0x0000003D, 0x000600A9, 0x0000003C, 0x0000004B, 0x00000046, 0x0000003E,
+    0x00000047, 0x000500A7, 0x0000003C, 0x0000004C, 0x00000046, 0x0000003E,
+    0x000500A7, 0x0000003C, 0x0000004D, 0x0000003D, 0x00000047, 0x000500A6,
+    0x0000003C, 0x0000004E, 0x0000003E, 0x00000046, 0x000500A6, 0x0000003C,
+    0x0000004F, 0x00000047, 0x0000003D, 0x000500A4, 0x0000003C, 0x00000050,
+    0x00000046, 0x0000003D, 0x000500A5, 0x0000003C, 0x00000051, 0x0000003D,
+    0x00000047, 0x000500A5, 0x0000003C, 0x00000052, 0x00000046, 0x0000003E,
+    0x000500A4, 0x0000003C, 0x00000053, 0x0000003E, 0x00000047, 0x000400A8,
+    0x0000003C, 0x00000054, 0x0000003D, 0x000500B8, 0x0000003C, 0x00000055,
+    0x0000001E, 0x00000020, 0x000600A9, 0x00000006, 0x00000056, 0x0000003D,
+    0x00000010, 0x00000014, 0x000600A9, 0x00000006, 0x00000057, 0x0000003E,
+    0x00000010, 0x00000014, 0x000600A9, 0x00000006, 0x00000064, 0x00000048,
+    0x00000025, 0x0000003F, 0x000600A9, 0x00000006, 0x00000065, 0x00000049,
+    0x00000025, 0x0000003F, 0x000600A9, 0x00000006, 0x00000066, 0x0000004A,
+    0x00000025, 0x0000003F, 0x000600A9, 0x00000006, 0x00000067, 0x0000004B,
+    0x00000025, 0x0000003F, 0x000600A9, 0x00000006, 0x00000068, 0x0000004C,
+    0x00000025, 0x0000003F, 0x000600A9, 0x00000006, 0x00000069, 0x0000004D,
+    0x00000025, 0x0000003F, 0x000600A9, 0x00000006, 0x0000006A, 0x0000004E,
+    0x00000025, 0x0000003F, 0x000600A9, 0x00000006, 0x0000006B, 0x0000004F,
+    0x00000025, 0x0000003F, 0x000600A9, 0x00000006, 0x0000006C, 0x00000050,
+    0x00000025, 0x0000003F, 0x000500A7, 0x0000003C, 0x000000B5, 0x00000051,
+    0x00000046, 0x000600A9, 0x00000006, 0x0000006D, 0x000000B5, 0x00000025,
+    0x0000003F, 0x000600A9, 0x00000006, 0x0000006E, 0x00000052, 0x00000025,
+    0x0000003F, 0x000500A7, 0x0000003C, 0x000000B7, 0x00000053, 0x00000046,
+    0x000600A9, 0x00000006, 0x0000006F, 0x000000B7, 0x00000025, 0x0000003F,
+    0x000600A9, 0x00000006, 0x00000070, 0x00000054, 0x00000025, 0x0000003F,
+    0x000600A9, 0x00000006, 0x00000071, 0x00000055, 0x00000025, 0x0000003F,
+    0x00050081, 0x00000006, 0x00000078, 0x00000064, 0x00000065, 0x00050081,
+    0x00000006, 0x00000079, 0x00000078, 0x00000066, 0x00050081, 0x00000006,
+    0x0000007A, 0x00000079, 0x00000067, 0x00050085, 0x00000006, 0x0000007B,
+    0x0000007A, 0x00000023, 0x00050085, 0x00000006, 0x0000007C, 0x00000056,
+    0x0000001E, 0x00050081, 0x00000006, 0x0000007D, 0x0000007B, 0x0000007C,
+    0x00050081, 0x00000006, 0x00000082, 0x00000068, 0x00000069, 0x00050081,
+    0x00000006, 0x00000083, 0x00000082, 0x0000006A, 0x00050081, 0x00000006,
+    0x00000084, 0x00000083, 0x0000006B, 0x00050085, 0x00000006, 0x00000085,
+    0x00000084, 0x00000023, 0x00050085, 0x00000006, 0x00000086, 0x00000057,
+    0x0000001E, 0x00050081, 0x00000006, 0x00000087, 0x00000085, 0x00000086,
+    0x00050081, 0x00000006, 0x0000008C, 0x0000006C, 0x0000006D, 0x00050081,
+    0x00000006, 0x0000008D, 0x0000008C, 0x0000006E, 0x00050081, 0x00000006,
+    0x0000008E, 0x0000008D, 0x0000006F, 0x00050085, 0x00000006, 0x0000008F,
+    0x0000008E, 0x00000023, 0x00050081, 0x00000006, 0x00000090, 0x00000070,
+    0x00000071, 0x00050085, 0x00000006, 0x00000091, 0x00000090, 0x00000020,
+    0x00050081, 0x00000006, 0x00000092, 0x0000008F, 0x00000091, 0x00050081,
+    0x00000006, 0x00000093, 0x00000092, 0x00000023, 0x00070050, 0x00000019,
+    0x00000096, 0x0000007D, 0x00000087, 0x00000093, 0x00000025, 0x0003003E,
+    0x0000001B, 0x00000096, 0x000100FD, 0x00010038,
+};
+
+/// "shipped bool loop", whose cores' half is `Shipped.LoopFlag`: a flag
+/// found in a loop, a bool phi from OpConstantFalse and an OpSelect of
+/// OpConstantTrue (facet 1.273; since 1.119).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.273: a flag found in a loop, a bool phi from false and a select
+/// // of true, which the unrolled loop folds.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     float sum = 0.0;
+///     bool found = false;
+///     for (int i = 0; i < 4; i++) {
+///         if (!found && at.x < float(i) * 0.25) { sum = float(i); found = true; }
+///     }
+///     outColor = vec4(sum * 0.25, found ? 1.0 : 0.0, at.y, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_loopflag.frag -o ship_loopflag.spv   # 287 words
+/// spirv-val --target-env vulkan1.0 ship_loopflag.spv   # no output, and 0
+/// ```
+const shipped_bool_loop = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000004A, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000020, 0x00000036, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000020, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000036, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x0004002B, 0x00000006, 0x00000009, 0x00000000, 0x00020014, 0x0000000A,
+    0x0003002A, 0x0000000A, 0x0000000D, 0x00040015, 0x0000000E, 0x00000020,
+    0x00000001, 0x0004002B, 0x0000000E, 0x00000011, 0x00000000, 0x0004002B,
+    0x0000000E, 0x00000018, 0x00000004, 0x00040017, 0x0000001E, 0x00000006,
+    0x00000002, 0x00040020, 0x0000001F, 0x00000001, 0x0000001E, 0x0004003B,
+    0x0000001F, 0x00000020, 0x00000001, 0x00040015, 0x00000021, 0x00000020,
+    0x00000000, 0x0004002B, 0x00000021, 0x00000022, 0x00000000, 0x00040020,
+    0x00000023, 0x00000001, 0x00000006, 0x0004002B, 0x00000006, 0x00000028,
+    0x3E800000, 0x00030029, 0x0000000A, 0x00000030, 0x0004002B, 0x0000000E,
+    0x00000032, 0x00000001, 0x00040017, 0x00000034, 0x00000006, 0x00000004,
+    0x00040020, 0x00000035, 0x00000003, 0x00000034, 0x0004003B, 0x00000035,
+    0x00000036, 0x00000003, 0x0004002B, 0x00000006, 0x0000003A, 0x3F800000,
+    0x0004002B, 0x00000021, 0x0000003C, 0x00000001, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x000200F9,
+    0x00000012, 0x000200F8, 0x00000012, 0x000700F5, 0x0000000A, 0x00000042,
+    0x0000000D, 0x00000005, 0x00000049, 0x00000015, 0x000700F5, 0x00000006,
+    0x00000041, 0x00000009, 0x00000005, 0x00000045, 0x00000015, 0x000700F5,
+    0x0000000E, 0x00000040, 0x00000011, 0x00000005, 0x00000033, 0x00000015,
+    0x000500B1, 0x0000000A, 0x00000019, 0x00000040, 0x00000018, 0x000400F6,
+    0x00000014, 0x00000015, 0x00000000, 0x000400FA, 0x00000019, 0x00000013,
+    0x00000014, 0x000200F8, 0x00000013, 0x000400A8, 0x0000000A, 0x0000001B,
+    0x00000042, 0x000300F7, 0x0000001D, 0x00000000, 0x000400FA, 0x0000001B,
+    0x0000001C, 0x0000001D, 0x000200F8, 0x0000001C, 0x00050041, 0x00000023,
+    0x00000024, 0x00000020, 0x00000022, 0x0004003D, 0x00000006, 0x00000025,
+    0x00000024, 0x0004006F, 0x00000006, 0x00000027, 0x00000040, 0x00050085,
+    0x00000006, 0x00000029, 0x00000027, 0x00000028, 0x000500B8, 0x0000000A,
+    0x0000002A, 0x00000025, 0x00000029, 0x000200F9, 0x0000001D, 0x000200F8,
+    0x0000001D, 0x000700F5, 0x0000000A, 0x0000002B, 0x0000001B, 0x00000013,
+    0x0000002A, 0x0000001C, 0x000300F7, 0x0000002D, 0x00000000, 0x000400FA,
+    0x0000002B, 0x0000002C, 0x0000002D, 0x000200F8, 0x0000002C, 0x0004006F,
+    0x00000006, 0x0000002F, 0x00000040, 0x000200F9, 0x0000002D, 0x000200F8,
+    0x0000002D, 0x000700F5, 0x00000006, 0x00000045, 0x00000041, 0x0000001D,
+    0x0000002F, 0x0000002C, 0x000600A9, 0x0000000A, 0x00000049, 0x0000002B,
+    0x00000030, 0x00000042, 0x000200F9, 0x00000015, 0x000200F8, 0x00000015,
+    0x00050080, 0x0000000E, 0x00000033, 0x00000040, 0x00000032, 0x000200F9,
+    0x00000012, 0x000200F8, 0x00000014, 0x00050085, 0x00000006, 0x00000038,
+    0x00000041, 0x00000028, 0x000600A9, 0x00000006, 0x0000003B, 0x00000042,
+    0x0000003A, 0x00000009, 0x00050041, 0x00000023, 0x0000003D, 0x00000020,
+    0x0000003C, 0x0004003D, 0x00000006, 0x0000003E, 0x0000003D, 0x00070050,
+    0x00000034, 0x0000003F, 0x00000038, 0x0000003B, 0x0000003E, 0x0000003A,
+    0x0003003E, 0x00000036, 0x0000003F, 0x000100FD, 0x00010038,
+};
+
+/// "shipped known discard", whose cores' half is `Shipped.KnownDiscard`:
+/// the pixel dropped where x < 0.5 in a selection on true (facet 1.273;
+/// since 1.119).
+///
+/// ```
+/// ; facet 1.273: a selection on true whose arm is a selection that drops
+/// ; the pixel where x < 0.5: nir_opt_dead_cf leaves the inner one, a
+/// ; terminate_if of x < 0.5. The colour x, y, a half and 1.
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %11 %27
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %11 Location 0
+///                OpDecorate %27 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %9 = OpTypeVector %6 2
+///          %10 = OpTypePointer Input %9
+///          %11 = OpVariable %10 Input
+///          %12 = OpTypeInt 32 0
+///          %13 = OpConstant %12 0
+///          %14 = OpTypePointer Input %6
+///          %18 = OpConstant %12 1
+///          %25 = OpTypeVector %6 4
+///          %26 = OpTypePointer Output %25
+///          %27 = OpVariable %26 Output
+///          %30 = OpConstant %6 0.5
+///          %32 = OpConstant %6 0.25
+///          %35 = OpConstant %6 0.125
+///          %37 = OpConstant %6 1
+///          %60 = OpTypeBool
+///          %61 = OpConstantTrue %60
+///          %62 = OpConstantFalse %60
+///          %63 = OpConstant %6 0
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpAccessChain %14 %11 %13
+///          %16 = OpLoad %6 %15
+///          %19 = OpAccessChain %14 %11 %18
+///          %20 = OpLoad %6 %19
+///          %70 = OpFOrdLessThan %60 %16 %30
+///                OpSelectionMerge %301 None
+///                OpBranchConditional %61 %302 %301
+///         %302 = OpLabel
+///                OpSelectionMerge %303 None
+///                OpBranchConditional %70 %304 %303
+///         %304 = OpLabel
+///                OpKill
+///         %303 = OpLabel
+///                OpBranch %301
+///         %301 = OpLabel
+///         %305 = OpCompositeConstruct %25 %16 %20 %30 %37
+///                OpStore %27 %305
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+///
+/// ```sh
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 ship_known_discard.spvasm -o ship_known_discard.spv   # 177 words
+/// spirv-val --target-env vulkan1.0 ship_known_discard.spv   # no output, and 0
+/// ```
+const shipped_known_discard = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x00000132, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x0000001B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000001B, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000009, 0x00000006, 0x00000002, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x00040015, 0x0000000C, 0x00000020, 0x00000000, 0x0004002B, 0x0000000C,
+    0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001, 0x00000006,
+    0x0004002B, 0x0000000C, 0x00000012, 0x00000001, 0x00040017, 0x00000019,
+    0x00000006, 0x00000004, 0x00040020, 0x0000001A, 0x00000003, 0x00000019,
+    0x0004003B, 0x0000001A, 0x0000001B, 0x00000003, 0x0004002B, 0x00000006,
+    0x0000001E, 0x3F000000, 0x0004002B, 0x00000006, 0x00000020, 0x3E800000,
+    0x0004002B, 0x00000006, 0x00000023, 0x3E000000, 0x0004002B, 0x00000006,
+    0x00000025, 0x3F800000, 0x00020014, 0x0000003C, 0x00030029, 0x0000003C,
+    0x0000003D, 0x0003002A, 0x0000003C, 0x0000003E, 0x0004002B, 0x00000006,
+    0x0000003F, 0x00000000, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x0000000E, 0x0000000F,
+    0x0000000B, 0x0000000D, 0x0004003D, 0x00000006, 0x00000010, 0x0000000F,
+    0x00050041, 0x0000000E, 0x00000013, 0x0000000B, 0x00000012, 0x0004003D,
+    0x00000006, 0x00000014, 0x00000013, 0x000500B8, 0x0000003C, 0x00000046,
+    0x00000010, 0x0000001E, 0x000300F7, 0x0000012D, 0x00000000, 0x000400FA,
+    0x0000003D, 0x0000012E, 0x0000012D, 0x000200F8, 0x0000012E, 0x000300F7,
+    0x0000012F, 0x00000000, 0x000400FA, 0x00000046, 0x00000130, 0x0000012F,
+    0x000200F8, 0x00000130, 0x000100FC, 0x000200F8, 0x0000012F, 0x000200F9,
+    0x0000012D, 0x000200F8, 0x0000012D, 0x00070050, 0x00000019, 0x00000131,
+    0x00000010, 0x00000014, 0x0000001E, 0x00000025, 0x0003003E, 0x0000001B,
+    0x00000131, 0x000100FD, 0x00010038,
+};
+
+/// "shipped terminate", whose cores' half is `Shipped.Terminate`: the
+/// pixel dropped in a selection on true, so every pixel, SETMSF under no
+/// condition (facet 1.273; since 1.119).
+///
+/// ```
+/// ; facet 1.273: a selection on true whose arm drops the pixel: the
+/// ; terminate nir_opt_dead_cf leaves in the block, which drops every pixel.
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %11 %27
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %11 Location 0
+///                OpDecorate %27 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %9 = OpTypeVector %6 2
+///          %10 = OpTypePointer Input %9
+///          %11 = OpVariable %10 Input
+///          %12 = OpTypeInt 32 0
+///          %13 = OpConstant %12 0
+///          %14 = OpTypePointer Input %6
+///          %18 = OpConstant %12 1
+///          %25 = OpTypeVector %6 4
+///          %26 = OpTypePointer Output %25
+///          %27 = OpVariable %26 Output
+///          %30 = OpConstant %6 0.5
+///          %32 = OpConstant %6 0.25
+///          %35 = OpConstant %6 0.125
+///          %37 = OpConstant %6 1
+///          %60 = OpTypeBool
+///          %61 = OpConstantTrue %60
+///          %62 = OpConstantFalse %60
+///          %63 = OpConstant %6 0
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpAccessChain %14 %11 %13
+///          %16 = OpLoad %6 %15
+///          %19 = OpAccessChain %14 %11 %18
+///          %20 = OpLoad %6 %19
+///          %70 = OpFOrdLessThan %60 %16 %30
+///                OpSelectionMerge %301 None
+///                OpBranchConditional %61 %302 %301
+///         %302 = OpLabel
+///                OpKill
+///         %301 = OpLabel
+///         %303 = OpCompositeConstruct %25 %16 %20 %35 %37
+///                OpStore %27 %303
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+///
+/// ```sh
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 ship_terminate.spvasm -o ship_terminate.spv   # 164 words
+/// spirv-val --target-env vulkan1.0 ship_terminate.spv   # no output, and 0
+/// ```
+const shipped_terminate = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x00000130, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x0000001B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000001B, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000009, 0x00000006, 0x00000002, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x00040015, 0x0000000C, 0x00000020, 0x00000000, 0x0004002B, 0x0000000C,
+    0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001, 0x00000006,
+    0x0004002B, 0x0000000C, 0x00000012, 0x00000001, 0x00040017, 0x00000019,
+    0x00000006, 0x00000004, 0x00040020, 0x0000001A, 0x00000003, 0x00000019,
+    0x0004003B, 0x0000001A, 0x0000001B, 0x00000003, 0x0004002B, 0x00000006,
+    0x0000001E, 0x3F000000, 0x0004002B, 0x00000006, 0x00000020, 0x3E800000,
+    0x0004002B, 0x00000006, 0x00000023, 0x3E000000, 0x0004002B, 0x00000006,
+    0x00000025, 0x3F800000, 0x00020014, 0x0000003C, 0x00030029, 0x0000003C,
+    0x0000003D, 0x0003002A, 0x0000003C, 0x0000003E, 0x0004002B, 0x00000006,
+    0x0000003F, 0x00000000, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x0000000E, 0x0000000F,
+    0x0000000B, 0x0000000D, 0x0004003D, 0x00000006, 0x00000010, 0x0000000F,
+    0x00050041, 0x0000000E, 0x00000013, 0x0000000B, 0x00000012, 0x0004003D,
+    0x00000006, 0x00000014, 0x00000013, 0x000500B8, 0x0000003C, 0x00000046,
+    0x00000010, 0x0000001E, 0x000300F7, 0x0000012D, 0x00000000, 0x000400FA,
+    0x0000003D, 0x0000012E, 0x0000012D, 0x000200F8, 0x0000012E, 0x000100FC,
+    0x000200F8, 0x0000012D, 0x00070050, 0x00000019, 0x0000012F, 0x00000010,
+    0x00000014, 0x00000023, 0x00000025, 0x0003003E, 0x0000001B, 0x0000012F,
+    0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, for textureSize and textureSamples of a
@@ -16778,7 +17421,49 @@ const debug_throughs = [_]Through{
     },
 };
 
-const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs ++ line_throughs ++ debug_throughs;
+/// Bool constants drawn through the V3D's `shipped_known_bools`,
+/// `shipped_bool_rules`, `shipped_bool_loop`, `shipped_known_discard`
+/// and `shipped_terminate`, each beside its `Shipped` twin on the cores:
+/// the texture bound is not read (facet 1.273; since 1.119).
+const truth_throughs = [_]Through{
+    .{
+        .label = "shipped known bools",
+        .what = "selections on OpConstantTrue and OpConstantFalse",
+        .fragment = "shipped known bools",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped bool rules",
+        .what = "the rules of a bool constant",
+        .fragment = "shipped bool rules",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped bool loop",
+        .what = "a flag of OpConstantFalse found in a loop",
+        .fragment = "shipped bool loop",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped known discard",
+        .what = "a pixel dropped in a selection on true",
+        .fragment = "shipped known discard",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped terminate",
+        .what = "every pixel dropped, SETMSF under no condition",
+        .fragment = "shipped terminate",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+};
+
+const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs ++ line_throughs ++ debug_throughs ++ truth_throughs;
 
 /// What the shadow-map cases compare with (`Cases.shadowed`): the
 /// reference less than the depth, and greater (since 1.14).
