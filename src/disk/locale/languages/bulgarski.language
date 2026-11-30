@@ -4,6 +4,8 @@
 # letter. A word left out is the English one; a word with a blank is in
 # quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Български
 # The days, then their short names.
 DAY_1=неделя DAY_2=понеделник DAY_3=вторник DAY_4=сряда
 DAY_5=четвъртък DAY_6=петък DAY_7=събота

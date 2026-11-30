@@ -4,6 +4,8 @@
 # every Greek letter. A word left out is the English one; a word with a
 # blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Ελληνικά
 # The days, then their short names.
 DAY_1=Κυριακή DAY_2=Δευτέρα DAY_3=Τρίτη DAY_4=Τετάρτη DAY_5=Πέμπτη
 DAY_6=Παρασκευή DAY_7=Σάββατο

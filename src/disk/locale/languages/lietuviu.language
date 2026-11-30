@@ -2,6 +2,8 @@
 # writes and reads dates in, and the order letters sort in. A word left
 # out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Lietuvių
 # The days, then their short names.
 DAY_1=sekmadienis DAY_2=pirmadienis DAY_3=antradienis
 DAY_4=trečiadienis DAY_5=ketvirtadienis DAY_6=penktadienis

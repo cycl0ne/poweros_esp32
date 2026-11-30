@@ -2,6 +2,8 @@
 # writes and reads dates in, and the order letters sort in. A word left
 # out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Íslenska
 # The days, then their short names.
 DAY_1=sunnudagur DAY_2=mánudagur DAY_3=þriðjudagur DAY_4=miðvikudagur
 DAY_5=fimmtudagur DAY_6=föstudagur DAY_7=laugardagur

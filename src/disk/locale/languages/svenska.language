@@ -2,6 +2,8 @@
 # writes and reads dates in, and the order letters sort in. A word left
 # out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Svenska
 # The days, then their short names.
 DAY_1=Söndag DAY_2=Måndag DAY_3=Tisdag DAY_4=Onsdag DAY_5=Torsdag
 DAY_6=Fredag DAY_7=Lördag

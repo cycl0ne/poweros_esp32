@@ -2,6 +2,8 @@
 # writes and reads dates in, and the order letters sort in. A word left
 # out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Română
 # The days, then their short names.
 DAY_1=duminică DAY_2=luni DAY_3=marți DAY_4=miercuri DAY_5=joi
 DAY_6=vineri DAY_7=sâmbătă

@@ -4,6 +4,8 @@
 # which the library does for every language. A word left out is the
 # English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=日本語
 # The days, then their short names.
 DAY_1=日曜日 DAY_2=月曜日 DAY_3=火曜日 DAY_4=水曜日
 DAY_5=木曜日 DAY_6=金曜日 DAY_7=土曜日

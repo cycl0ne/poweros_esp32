@@ -46,7 +46,9 @@
 //! - **Region**: the country - its dates, numbers and money - the
 //!   languages wanted, the preferred first, picked from those in
 //!   LOCALE:Languages and English, each one on the preferred list moved
-//!   up or down it or taken off, and the time zone, by the places that
+//!   up or down it or taken off - each country and language by the name
+//!   its file gives it, a language no program is translated into marked
+//!   as giving its dates alone -, and the time zone, by the places that
 //!   keep it (`sdk.dos.timezone.places`) or as a POSIX TZ rule typed; the
 //!   keymap the keyboard types by, from keymap.library's and the files
 //!   of DEVS:Keymaps, kept with the country in locale.prefs; and
@@ -159,7 +161,7 @@ const looks = intuition.style;
 const Pen = graphics.Pen;
 
 pub const COMMAND_NAME = "Prefs";
-const VERSION = "1.30";
+const VERSION = "1.31";
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
@@ -398,11 +400,26 @@ const Preset = struct {
     name: [32:0]u8 = @splat(0),
 };
 
-/// A country or a language, on the list a list view shows.
+/// A country or a language, on the list a list view shows: its file's
+/// name, and what the list shows - the name the file gives it (`NAME`),
+/// else the file's, and for a language no program is translated into,
+/// that it gives its dates alone.
 const ListEntry = struct {
     node: exec.Node = .{},
     name: [locale_file.name_len:0]u8 = @splat(0),
+    label: [label_len:0]u8 = @splat(0),
+    dates_only: bool = false,
 };
+/// The longest label a list shows, in bytes of UTF-8.
+const label_len = 63;
+/// A list's name with no file behind it, and what the list shows for it:
+/// English, which every program has built in.
+const Builtin = struct { name: []const u8, label: []const u8 };
+const builtin_language = Builtin{ .name = "english", .label = "English" };
+/// What follows the name of a language no program is translated into,
+/// and what the page says when it is picked.
+const dates_only_mark = ": dates only";
+const dates_only_note = "Dates only: programs' texts come from the languages after it, else English";
 /// The most countries and languages the region page lists: LOCALE: has
 /// 47 countries, and 33 languages besides English. Should a drawer hold
 /// more, the names that sort last are left out.
@@ -1506,16 +1523,17 @@ const Editor = struct {
 
     /// The names of the files in `dir` that end in `suffix` (in capitals),
     /// without it, and `builtin` when given - a name with no file - onto
-    /// `list` from `nodes`, in order of their names; how many. Each name
+    /// `list` from `nodes`, in order of their names, each labelled with the
+    /// name its file gives it and `builtin` with its own; how many. Each name
     /// read goes in its place among those sorted so far; on a full list
     /// the one that sorts last makes room for it, or it stays out, so the
     /// names left out are the same whatever order the drawer gives them
     /// in.
-    fn readNames(e: *Editor, dir: [*:0]const u8, suffix: []const u8, builtin: ?[]const u8, nodes: []ListEntry, list: *exec.List) usize {
+    fn readNames(e: *Editor, dir: [*:0]const u8, suffix: []const u8, builtin: ?Builtin, nodes: []ListEntry, list: *exec.List) usize {
         list.init(.unknown);
         var count: usize = 0;
-        if (builtin) |name| {
-            @memcpy(nodes[0].name[0..name.len], name);
+        if (builtin) |given| {
+            @memcpy(nodes[0].name[0..given.name.len], given.name);
             count = 1;
         }
         const dl = e.dl;
@@ -1530,7 +1548,7 @@ const Editor = struct {
                     if (len <= suffix.len or len - suffix.len > locale_file.name_len) continue;
                     const stem = len - suffix.len;
                     if (!style_file.same(fib.file_name[stem..len], suffix)) continue;
-                    if (builtin) |name| if (sameText(fib.file_name[0..stem], name)) continue;
+                    if (builtin) |given| if (sameText(fib.file_name[0..stem], given.name)) continue;
                     var found: ListEntry = .{};
                     @memcpy(found.name[0..stem], fib.file_name[0..stem]);
                     if (count == nodes.len) {
@@ -1546,10 +1564,76 @@ const Editor = struct {
         }
         const all = nodes[0..count];
         for (all) |*entry| {
-            entry.node.name = @ptrCast(&entry.name);
+            if (builtin != null and sameText(std_span(&entry.name), builtin.?.name)) {
+                setLabel(entry, builtin.?.label);
+            } else {
+                e.readLabel(dir, suffix, entry);
+            }
+            entry.node.name = @ptrCast(&entry.label);
             e.sys.AddTail(list, &entry.node);
         }
         return count;
+    }
+
+    /// `entry`'s label from its file in `dir`: the `NAME` the file gives,
+    /// else the file's own name.
+    fn readLabel(e: *Editor, dir: [*:0]const u8, suffix: []const u8, entry: *ListEntry) void {
+        const name = std_span(&entry.name);
+        setLabel(entry, name);
+        const drawer = std_span(dir);
+        var path: [96:0]u8 = @splat(0);
+        if (drawer.len + 1 + name.len + suffix.len > path.len) return;
+        @memcpy(path[0..drawer.len], drawer);
+        path[drawer.len] = '/';
+        @memcpy(path[drawer.len + 1 ..][0..name.len], name);
+        @memcpy(path[drawer.len + 1 + name.len ..][0..suffix.len], suffix);
+        const text = prefs.loadWhole(e.sys, e.dl, &path) orelse return;
+        defer e.sys.FreeVec(text.ptr);
+        var lines = prefs.Lines{ .text = text };
+        while (lines.next()) |line| {
+            if (!style_file.hasWords(line.text)) continue;
+            var settings = prefs.Pairs.init(e.ub, line.text);
+            while (settings.next() catch null) |setting| {
+                if (style_file.same(setting.key, "NAME") and setting.value.len != 0) {
+                    setLabel(entry, setting.value);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The languages no program is translated into - those with no
+    /// drawer in LOCALE:Catalogs - marked as giving their dates alone;
+    /// English is built into every program.
+    fn markDatesOnly(e: *Editor) void {
+        const drawer = locale.catalogs_dir;
+        for (e.language_nodes[0..e.language_count]) |*entry| {
+            const name = std_span(&entry.name);
+            if (sameText(name, builtin_language.name)) continue;
+            var path: [64:0]u8 = @splat(0);
+            if (drawer.len + 1 + name.len > path.len) continue;
+            @memcpy(path[0..drawer.len], drawer);
+            path[drawer.len] = '/';
+            @memcpy(path[drawer.len + 1 ..][0..name.len], name);
+            if (e.dl.Lock(&path, dos.SHARED_LOCK)) |lock| {
+                e.dl.UnLock(lock);
+                continue;
+            }
+            entry.dates_only = true;
+            const shown = std_span(&entry.label).len;
+            if (shown + dates_only_mark.len > label_len) continue;
+            @memcpy(entry.label[shown..][0..dates_only_mark.len], dates_only_mark);
+            entry.label[shown + dates_only_mark.len] = 0;
+        }
+    }
+
+    /// What the list of languages shows for `name`: its label there, or
+    /// the name itself for a language the list does not hold.
+    fn languageLabel(e: *const Editor, name: *const [locale_file.name_len:0]u8) []const u8 {
+        for (e.language_nodes[0..e.language_count]) |*entry| {
+            if (sameWord(&entry.name, name)) return std_span(&entry.label);
+        }
+        return std_span(name);
     }
 
     /// The country's place on its list; LISTVIEW_NONE for none there.
@@ -1641,6 +1725,8 @@ const Editor = struct {
         e.sayRegion("");
         e.showPicked();
         e.showSample();
+        // Unless the sample said a file could not be read.
+        if (e.language_nodes[index].dates_only and e.region_status_text[0] == 0) e.sayRegion(dates_only_note);
     }
 
     fn clearLanguages(e: *Editor) void {
@@ -1712,7 +1798,8 @@ const Editor = struct {
         for (0..e.region.language_count) |i| {
             const entry = &e.picked_nodes[i];
             entry.name = e.region.languages[i];
-            entry.node.name = @ptrCast(&entry.name);
+            setLabel(entry, e.languageLabel(&entry.name));
+            entry.node.name = @ptrCast(&entry.label);
             e.sys.AddTail(&e.picked, &entry.node);
         }
     }
@@ -2213,6 +2300,15 @@ fn sameText(a: []const u8, b: []const u8) bool {
     if (a.len != b.len) return false;
     for (a, b) |x, y| if (x != y) return false;
     return true;
+}
+
+/// `text` as `entry`'s label, cut where it is too long at the start of a
+/// character.
+fn setLabel(entry: *ListEntry, text: []const u8) void {
+    var len = @min(text.len, label_len);
+    while (len > 0 and len < text.len and (text[len] & 0xC0) == 0x80) len -= 1;
+    @memcpy(entry.label[0..len], text[0..len]);
+    entry.label[len] = 0;
 }
 
 /// Whether `a` is `b`, letters' case aside.
@@ -3355,7 +3451,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     }
     e.readKeymaps();
     e.country_count = e.readNames(locale.countries_dir, ".COUNTRY", null, &e.country_nodes, &e.countries);
-    e.language_count = e.readNames(locale.languages_dir, ".LANGUAGE", "english", &e.language_nodes, &e.languages);
+    e.language_count = e.readNames(locale.languages_dir, ".LANGUAGE", builtin_language, &e.language_nodes, &e.languages);
+    e.markDatesOnly();
     const locale_lib = sys.OpenLibrary(locale.LOCALENAME, 1);
     defer if (locale_lib) |lib| sys.CloseLibrary(lib);
     e.locale_base = @ptrCast(locale_lib);

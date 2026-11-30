@@ -3,6 +3,8 @@
 # characters sort by their codes: by radical, then by strokes. A word
 # left out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME="中文 (繁體)"
 # The days, then their short names.
 DAY_1=星期日 DAY_2=星期一 DAY_3=星期二 DAY_4=星期三
 DAY_5=星期四 DAY_6=星期五 DAY_7=星期六

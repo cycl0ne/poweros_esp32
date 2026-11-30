@@ -4,6 +4,8 @@
 # letter. A word left out is the English one; a word with a blank is in
 # quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Русский
 # The days, then their short names.
 DAY_1=воскресенье DAY_2=понедельник DAY_3=вторник DAY_4=среда
 DAY_5=четверг DAY_6=пятница DAY_7=суббота

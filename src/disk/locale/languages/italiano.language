@@ -2,6 +2,8 @@
 # writes and reads dates in, and the order letters sort in. A word left
 # out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Italiano
 # The days, then their short names.
 DAY_1=Domenica DAY_2=Lunedì DAY_3=Martedì DAY_4=Mercoledì
 DAY_5=Giovedì DAY_6=Venerdì DAY_7=Sabato

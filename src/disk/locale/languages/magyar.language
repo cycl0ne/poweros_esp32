@@ -2,6 +2,8 @@
 # writes and reads dates in, and the order letters sort in. A word left
 # out is the English one; a word with a blank is in quotes.
 #
+# Its own name, as a list of languages shows it.
+NAME=Magyar
 # The days, then their short names.
 DAY_1=vasárnap DAY_2=hétfő DAY_3=kedd DAY_4=szerda DAY_5=csütörtök
 DAY_6=péntek DAY_7=szombat
