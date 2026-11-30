@@ -1,0 +1,588 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language hindi
+## codeset 106
+; ACPI's strings in Hindi. A draft: it waits for a reader of Hindi
+; to go through it.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_शुरू करें...
+MSG_TAB_TABLES
+तालिकाएँ
+MSG_TAB_DEVICES
+डिवाइस
+MSG_TAB_EVENTS
+इवेंट
+MSG_TAB_EVALUATE
+मूल्यांकन
+MSG_NOTICES
+सूचनाएँ
+MSG_PATH
+_नाम
+MSG_ARGS
+_आर्ग्युमेंट
+MSG_RUN
+_चलाएँ
+MSG_EVAL_WARNING
+मेथड फ़र्मवेयर का अपना कोड है: यहाँ एक बार चलाने से मशीन की स्थिति बदल सकती है।
+MSG_PICK_DEVICE
+किसी डिवाइस के संसाधन देखने के लिए उसे चुनें।
+MSG_RESOURCES_OF
+%s के संसाधन
+;
+; The status line.
+MSG_NO_RESOURCE
+इस मशीन में acpi.resource नहीं है: शुरू करने के लिए कोई फ़र्मवेयर कोड नहीं है।
+MSG_NO_TABLES
+बोर्ड में कोई फ़र्मवेयर तालिका नहीं है।
+MSG_HELD
+फ़र्मवेयर के कोड की पिछली शुरुआत पूरी नहीं हुई: "शुरू करें" इसे फिर से आज़माता है।
+MSG_FIRMWARE_STARTED
+%s की फ़र्मवेयर तालिकाएँ, सूची में %u: उनका कोड शुरू हो चुका है।
+MSG_FIRMWARE_NOT_STARTED
+%s की फ़र्मवेयर तालिकाएँ, सूची में %u: उनका कोड शुरू नहीं हुआ है।
+MSG_STARTING
+फ़र्मवेयर का कोड शुरू हो रहा है ...
+MSG_STARTED
+फ़र्मवेयर का कोड शुरू हो गया: C:Log बताता है कि उसने क्या किया।
+MSG_NO_CODE
+फ़र्मवेयर में कोड की कोई तालिका नहीं है: शुरू करने को कुछ नहीं है।
+MSG_NO_MODE
+मशीन ACPI मोड में नहीं गई, और फ़र्मवेयर का कुछ भी नहीं चलाया गया: C:Log बताता है कि क्यों।
+MSG_START_FAILED
+फ़र्मवेयर का कोड शुरू नहीं किया जा सका: C:Log बताता है कि क्यों।
+MSG_NO_COMMAND
+C:Acpi नहीं चलाया जा सका।
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+फ़र्मवेयर का कोड शुरू करने से उसके मेथड चलते हैं,\nऔर कोई मेथड मशीन को रोक सकता है।\n\nइसे शुरू करें?
+MSG_RETRY_ASK
+फ़र्मवेयर के कोड की पिछली शुरुआत पूरी नहीं हुई:\nहो सकता है किसी मेथड ने मशीन को रोक दिया हो।\n\nइसे फिर से शुरू करें?
+MSG_START_BUTTONS
+शुरू करें|रद्द करें
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+तालिका
+MSG_COLUMN_TABLE_KIND
+प्रकार
+MSG_COLUMN_REVISION
+संशोधन
+MSG_COLUMN_MAKER
+निर्माता
+MSG_COLUMN_MAKERS_NAME
+निर्माता-प्रदत्त नाम
+MSG_COLUMN_LENGTH
+लंबाई
+MSG_COLUMN_ADDRESS
+पता
+MSG_COLUMN_CHECKSUM
+चेकसम
+;
+; What a table is.
+MSG_TABLE_ROOT
+रूट
+MSG_TABLE_LIST
+तालिकाओं की सूची
+MSG_TABLE_FIXED
+स्थिर हार्डवेयर
+MSG_TABLE_CODE
+कोड
+MSG_TABLE_MORE_CODE
+अतिरिक्त कोड
+MSG_TABLE_CONTROL
+फ़र्मवेयर की नियंत्रण संरचना
+MSG_TABLE_INTERRUPTS
+इंटरप्ट कंट्रोलर
+MSG_TABLE_PCI
+PCI कॉन्फ़िगरेशन स्पेस
+MSG_TABLE_TIMER
+इवेंट टाइमर
+MSG_TABLE_EC
+एम्बेडेड कंट्रोलर
+MSG_TABLE_PICTURE
+शुरुआत का चित्र
+MSG_TABLE_TIMES
+फ़र्मवेयर में लगा समय
+MSG_TABLE_TPM
+सुरक्षा चिप
+MSG_TABLE_PROTECTIONS
+फ़र्मवेयर के सुरक्षा उपाय
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+प्रोसेसर और मेमोरी
+MSG_TABLE_DISTANCES
+नोडों के बीच की दूरियाँ
+MSG_TABLE_VIDEO
+वीडियो फ़र्मवेयर
+MSG_TABLE_ERRORS
+हार्डवेयर त्रुटियाँ
+MSG_TABLE_CONSOLE
+सीरियल कंसोल
+MSG_TABLE_DEBUG
+डीबग पोर्ट
+MSG_TABLE_WATCHDOG
+वॉचडॉग
+MSG_TABLE_IDLE
+निष्क्रिय स्थितियाँ
+MSG_TABLE_UEFI
+UEFI की अपनी तालिका
+MSG_TABLE_IDENTITY
+फ़र्मवेयर की पहचान
+MSG_TABLE_EMULATED
+एम्युलेट किए गए डिवाइस
+MSG_TABLE_EMPTY
+सूची की प्रविष्टि %u खाली है
+MSG_TABLE_FACS_MISSING
+0x%lx पर नियंत्रण संरचना मौजूद नहीं है
+MSG_SUM_HOLDS
+सही
+MSG_SUM_BROKEN
+ग़लत
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+डिवाइस
+MSG_COLUMN_DEVICE_KIND
+प्रकार
+MSG_COLUMN_IDENTITY
+पहचान
+MSG_COLUMN_COMPATIBLE
+संगत
+MSG_COLUMN_BUS_ADDRESS
+पता
+MSG_COLUMN_UNIT
+यूनिट
+MSG_COLUMN_STATE
+स्थिति
+MSG_NO_DEVICES
+कोई डिवाइस नहीं: फ़र्मवेयर का कोड किसी डिवाइस का वर्णन नहीं करता।
+MSG_DEVICES_NOT_STARTED
+कोई डिवाइस नहीं: फ़र्मवेयर का कोड शुरू नहीं हुआ है।
+;
+; A device's state.
+MSG_STATE_ON
+चालू
+MSG_STATE_OFF
+बंद
+MSG_STATE_FAILING
+विफल
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI होस्ट ब्रिज
+MSG_KIND_PCIE_HOST
+PCI Express होस्ट ब्रिज
+MSG_KIND_ISA_BUS
+ISA बस
+MSG_KIND_CONTAINER
+कंटेनर
+MSG_KIND_EC
+एम्बेडेड कंट्रोलर
+MSG_KIND_POWER_BUTTON
+पावर बटन
+MSG_KIND_SLEEP_BUTTON
+स्लीप बटन
+MSG_KIND_LID
+ढक्कन
+MSG_KIND_BATTERY
+बैटरी
+MSG_KIND_MAINS
+पावर एडेप्टर
+MSG_KIND_FAN
+पंखा
+MSG_KIND_WMI
+फ़र्मवेयर के प्रबंधन कॉल
+MSG_KIND_CLOCK
+रियल-टाइम घड़ी
+MSG_KIND_EVENT_TIMER
+इवेंट टाइमर
+MSG_KIND_TIMER
+इंटरवल टाइमर
+MSG_KIND_DMA
+DMA कंट्रोलर
+MSG_KIND_PIC
+इंटरप्ट कंट्रोलर
+MSG_KIND_SYSTEM_BOARD
+सिस्टम बोर्ड
+MSG_KIND_BOARD_RESOURCES
+बोर्ड के संसाधन
+MSG_KIND_KEYBOARD
+कीबोर्ड
+MSG_KIND_MOUSE
+माउस
+MSG_KIND_SERIAL
+सीरियल पोर्ट
+MSG_KIND_PRINTER_PORT
+प्रिंटर पोर्ट
+MSG_KIND_FLOPPY
+फ़्लॉपी डिस्क कंट्रोलर
+MSG_KIND_SPEAKER
+स्पीकर
+MSG_KIND_FPU
+गणितीय सह-प्रोसेसर
+MSG_KIND_LINK
+इंटरप्ट लिंक
+MSG_KIND_PROCESSOR
+प्रोसेसर
+MSG_KIND_PROCESSORS
+प्रोसेसर कंटेनर
+MSG_KIND_GPE_BLOCK
+इवेंट ब्लॉक
+MSG_KIND_TIME_ALARM
+समय और अलार्म
+MSG_KIND_POWER_METER
+पावर मीटर
+MSG_KIND_MODULE
+मॉड्यूल
+MSG_KIND_EVENT_DEVICE
+सामान्य इवेंट
+MSG_KIND_HID_I2C
+I2C पर इनपुट डिवाइस
+MSG_KIND_BUTTONS
+बटन
+MSG_KIND_TPM
+सुरक्षा चिप
+MSG_KIND_GPIO
+GPIO कंट्रोलर
+MSG_KIND_I2C
+I2C कंट्रोलर
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD कार्ड कंट्रोलर
+MSG_KIND_POWER_ENGINE
+पावर प्रबंधन कंट्रोलर
+MSG_KIND_FIRMWARE_CONFIG
+फ़र्मवेयर कॉन्फ़िगरेशन
+MSG_KIND_MEMORY
+मेमोरी
+MSG_KIND_S0_IDLE
+कम-पावर निष्क्रियता
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+संसाधन
+MSG_COLUMN_WHERE
+स्थान
+MSG_COLUMN_DETAILS
+विवरण
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+डिवाइस कोई संसाधन नहीं बताता।
+MSG_RES_BROKEN
+डिवाइस के संसाधन पढ़े नहीं जा सकते: C:Log बताता है कि कहाँ।
+MSG_RES_FAILED
+संसाधनों के लिए डिवाइस का मेथड त्रुटि के साथ समाप्त हुआ: C:Log बताता है कि कौन-सी।
+MSG_RES_NO_MEMORY
+डिवाइस के संसाधनों के लिए पर्याप्त मेमोरी नहीं है।
+;
+; What a resource is.
+MSG_RES_MEMORY
+मेमोरी
+MSG_RES_IO
+I/O पोर्ट
+MSG_RES_BUS
+बस संख्याएँ
+MSG_RES_SPACE
+स्पेस %u
+MSG_RES_INTERRUPT
+इंटरप्ट
+MSG_RES_DMA
+DMA चैनल
+MSG_RES_REGISTER
+रजिस्टर
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO इंटरप्ट
+MSG_RES_I2C
+I2C डिवाइस
+MSG_RES_SPI
+SPI डिवाइस
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+कैमरा लिंक
+MSG_RES_PINS
+पिन
+MSG_RES_CLOCK
+क्लॉक
+MSG_RES_CHOICE
+संसाधनों के विकल्प
+MSG_RES_CHOICES_END
+विकल्पों का अंत
+MSG_RES_VENDOR
+निर्माता का अपना संसाधन
+MSG_RES_UNKNOWN
+अज्ञात
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+%s के ज़रिए
+MSG_RES_OF
+%s पर
+MSG_RES_CHIP_SELECT
+चिप सेलेक्ट %u
+MSG_RES_PORT
+पोर्ट %u
+MSG_RES_NO_LENGTH
+खाली
+MSG_RES_MOVES
+इनमें रखा जाता है, लंबाई 0x%lx
+MSG_RES_TRANSLATED
+ऊपरी स्तर पर 0x%lx जुड़ता है
+MSG_RES_PRODUCER
+नीचे सौंपा जाता है
+MSG_RES_WRITABLE
+लिखने योग्य
+MSG_RES_READ_ONLY
+केवल पढ़ने के लिए
+MSG_RES_CACHEABLE
+कैश योग्य
+MSG_RES_WRITE_COMBINING
+राइट-कंबाइनिंग
+MSG_RES_PREFETCHABLE
+प्रीफ़ेच योग्य
+MSG_RES_DECODE16
+16-बिट डिकोड
+MSG_RES_EDGE
+एज
+MSG_RES_LEVEL
+लेवल
+MSG_RES_ACTIVE_HIGH
+एक्टिव हाई
+MSG_RES_ACTIVE_LOW
+एक्टिव लो
+MSG_RES_ACTIVE_BOTH
+दोनों एज
+MSG_RES_SHARED
+साझा
+MSG_RES_WAKES
+मशीन को जगाता है
+MSG_RES_BUS_MASTER
+बस मास्टर
+MSG_RES_BITS
+%u बिट, बिट %u से
+MSG_RES_TEN_BIT
+10-बिट पता
+MSG_RES_WORD_BITS
+%u-बिट वर्ड
+MSG_RES_DEBOUNCE
+डिबाउंस %u.%02u ms
+MSG_RES_INPUT
+इनपुट
+MSG_RES_OUTPUT
+आउटपुट
+MSG_RES_PRESERVE
+जैसा है वैसा रखा जाता है
+MSG_RES_IN_OUT
+इनपुट और आउटपुट
+MSG_RES_PULL_UP
+पुल-अप
+MSG_RES_PULL_DOWN
+पुल-डाउन
+MSG_RES_FUNCTION
+फ़ंक्शन %u
+MSG_RES_CONFIG
+कॉन्फ़िगरेशन %u: %u
+MSG_RES_RATED
+संगतता %s, प्रदर्शन %s
+MSG_RES_BYTES
+%u बाइट
+MSG_RATING_GOOD
+उत्तम
+MSG_RATING_ACCEPTABLE
+स्वीकार्य
+MSG_RATING_SUBOPTIMAL
+कमज़ोर
+;
+; A register's space.
+MSG_SPACE_MEMORY
+मेमोरी में
+MSG_SPACE_IO
+I/O पोर्ट में
+MSG_SPACE_PCI
+PCI कॉन्फ़िगरेशन स्पेस में
+MSG_SPACE_EC
+एम्बेडेड कंट्रोलर में
+MSG_SPACE_FIXED
+प्रोसेसर में
+MSG_SPACE_OTHER
+किसी अन्य स्पेस में
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+इवेंट
+MSG_COLUMN_METHOD
+मेथड
+MSG_COLUMN_WAKES
+जगाना
+MSG_COLUMN_ON
+चालू
+MSG_COLUMN_RAISED
+कितनी बार
+MSG_NO_EVENTS
+कोई इवेंट नहीं: मशीन कोई इवेंट नहीं बताती।
+MSG_EVENTS_NOT_STARTED
+कोई इवेंट नहीं: फ़र्मवेयर का कोड शुरू नहीं हुआ है।
+;
+; An event.
+MSG_EVENT_LOCK
+फ़र्मवेयर का लॉक लौटाया गया
+MSG_EVENT_SLEEP_BUTTON
+स्लीप बटन
+MSG_EVENT_ALARM
+घड़ी का अलार्म
+MSG_EVENT_FIXED
+स्थिर इवेंट %u
+MSG_EVENT_GENERAL
+सामान्य इवेंट %u
+MSG_EVENT_CONTROLLER
+सामान्य इवेंट %u: एम्बेडेड कंट्रोलर का
+MSG_EVENT_WAKES
+मशीन
+MSG_EVENT_ON
+हाँ
+MSG_EVENT_OFF
+नहीं
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+समय
+MSG_COLUMN_NODE
+विषय
+MSG_COLUMN_VALUE
+मान
+MSG_COLUMN_MEANING
+अर्थ
+MSG_NOTICES_MISSED
+इससे पहले छूटी सूचनाएँ: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+बस पर डिवाइस फिर से ढूँढें
+MSG_NOTIFY_DEVICE_CHECK
+डिवाइस को फिर से ढूँढें
+MSG_NOTIFY_WAKE
+डिवाइस ने मशीन को जगाया
+MSG_NOTIFY_EJECT
+डिवाइस को निकालने का अनुरोध
+MSG_NOTIFY_CHECK_LIGHT
+डिवाइस को फिर से ढूँढें, उसके उप-डिवाइस के बिना
+MSG_NOTIFY_FREQUENCY
+डिवाइस बस की गति पर नहीं चल सकता
+MSG_NOTIFY_BUS_MODE
+डिवाइस बस के मोड में काम नहीं कर सकता
+MSG_NOTIFY_POWER_FAULT
+डिवाइस की बिजली आपूर्ति विफल हुई
+MSG_NOTIFY_CAPABILITIES
+डिवाइस की क्षमताएँ बदल गईं
+MSG_NOTIFY_LOCATION
+डिवाइस का स्थान बदल गया
+MSG_NOTIFY_LOCALITY
+प्रोसेसर और मेमोरी से डिवाइस की निकटता बदल गई
+MSG_NOTIFY_SHUTDOWN
+मशीन को बंद करने का अनुरोध
+MSG_NOTIFY_AFFINITY
+डिवाइस के प्रोसेसर बदल गए
+MSG_NOTIFY_MEMORY
+मेमोरी की बैंडविड्थ बदल गई
+MSG_NOTIFY_RECOVER
+डिवाइस डिसकनेक्ट हो गया और उसे बहाल किया जाना चाहिए
+MSG_NOTIFY_STARTED
+फ़र्मवेयर का कोड शुरू हो गया
+MSG_NOTIFY_RESERVED
+ऐसा मान जिसका अभी कोई अर्थ नहीं
+MSG_NOTIFY_OWN
+डिवाइस का अपना मान
+MSG_NOTIFY_PRESSED
+बटन दबाया गया
+MSG_NOTIFY_LID
+ढक्कन खोला या बंद किया गया
+MSG_NOTIFY_BATTERY_STATE
+बैटरी की स्थिति बदल गई
+MSG_NOTIFY_BATTERY_INFO
+बैटरी लगाई, निकाली या बदली गई
+MSG_NOTIFY_MAINS
+पावर एडेप्टर लगाया या निकाला गया
+MSG_NOTIFY_SPEEDS
+प्रोसेसर की गतियाँ बदल गईं
+MSG_NOTIFY_IDLE
+प्रोसेसर की निष्क्रिय स्थितियाँ बदल गईं
+MSG_NOTIFY_TEMPERATURE
+तापमान बदल गया
+MSG_NOTIFY_TRIP_POINTS
+जिन तापमानों पर कार्रवाई होती है, वे बदल गए
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+उत्तर
+MSG_EVAL_NOT_FOUND
+ऐसा कोई नाम नहीं है।
+MSG_EVAL_FAILED
+मेथड त्रुटि के साथ समाप्त हुआ: C:Log बताता है कि कौन-सी।
+MSG_EVAL_BAD_ARGS
+आर्ग्युमेंट अस्वीकार कर दिए गए।
+MSG_EVAL_NO_MEMORY
+उत्तर के लिए पर्याप्त मेमोरी नहीं है।
+MSG_EVAL_NOT_STARTED
+फ़र्मवेयर का कोड शुरू नहीं हुआ है।
+MSG_EVAL_TOO_MANY
+मेथड अधिकतम %u आर्ग्युमेंट लेता है।
+MSG_EVAL_BUFFER
+%u बाइट का बफ़र
+MSG_EVAL_PACKAGE
+पैकेज, तत्व: %u
+MSG_EVAL_NAME
+नाम %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+कुछ नहीं
+MSG_EVAL_MORE_ROWS
+न दिखाई गई पंक्तियाँ: %u
+;
+; What is no data.
+MSG_TYPE_FIELD
+फ़ील्ड
+MSG_TYPE_DEVICE
+डिवाइस
+MSG_TYPE_EVENT
+इवेंट
+MSG_TYPE_METHOD
+मेथड
+MSG_TYPE_MUTEX
+म्यूटेक्स
+MSG_TYPE_REGION
+क्षेत्र
+MSG_TYPE_POWER
+पावर संसाधन
+MSG_TYPE_PROCESSOR
+प्रोसेसर
+MSG_TYPE_THERMAL
+थर्मल ज़ोन
+MSG_TYPE_BUFFER_FIELD
+बफ़र फ़ील्ड
+MSG_TYPE_TABLE
+तालिका
+MSG_TYPE_DEBUG
+डीबग ऑब्जेक्ट
+MSG_TYPE_OTHER
+ऑब्जेक्ट
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE का मान TABLES, DEVICES, EVENTS या EVALUATE होता है\n
+MSG_NO_LIBRARY
+%s: %s नहीं खुल सका\n
+MSG_NO_MEMORY
+%s: पर्याप्त मेमोरी नहीं\n
+MSG_NO_WINDOW
+%s: अपनी विंडो नहीं खोल सका\n

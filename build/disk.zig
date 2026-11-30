@@ -221,7 +221,10 @@ const image_dirs = [_][]const u8{
 /// LOCALE:Catalogs' drawers: one for each language, and in it the
 /// drawers its catalogs are in, parents first.
 const catalog_dirs = dirs: {
-    @setEvalBranchQuota(1_000_000);
+    // Each language's drawers are looked for among all the catalogs, so
+    // the work grows with the languages times the catalogs: every program
+    // translated brings a catalog in each language.
+    @setEvalBranchQuota(10_000_000);
     const places = [_][]const u8{ "sys", "c", "c/test", "programs", "System", "Commodities" };
     var made: []const []const u8 = &.{};
     for (poweros_userland.languages) |language| {

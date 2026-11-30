@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language dansk
+## codeset 106
+; ACPI's strings in Danish.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Start...
+MSG_TAB_TABLES
+Tabeller
+MSG_TAB_DEVICES
+Enheder
+MSG_TAB_EVENTS
+Hændelser
+MSG_TAB_EVALUATE
+Evaluer
+MSG_NOTICES
+Meddelelser
+MSG_PATH
+_Navn
+MSG_ARGS
+_Argumenter
+MSG_RUN
+_Kør
+MSG_EVAL_WARNING
+En metode er firmwarens egen kode: én kørsel her kan ændre maskinen.
+MSG_PICK_DEVICE
+Vælg en enhed for at se dens ressourcer.
+MSG_RESOURCES_OF
+Ressourcer for %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Denne maskine har ingen acpi.resource: der er ingen firmwarekode at starte.
+MSG_NO_TABLES
+Kortet har ingen firmwaretabeller.
+MSG_HELD
+Den sidste start af firmwarekoden kom ikke tilbage: Start prøver igen.
+MSG_FIRMWARE_STARTED
+Firmwaretabeller fra %s, %u opført: deres kode er startet.
+MSG_FIRMWARE_NOT_STARTED
+Firmwaretabeller fra %s, %u opført: deres kode er ikke startet.
+MSG_STARTING
+Starter firmwarekoden ...
+MSG_STARTED
+Firmwarekoden er startet: C:Log siger, hvad den gjorde.
+MSG_NO_CODE
+Firmwaren har ingen tabeller med kode: der er intet at starte.
+MSG_NO_MODE
+Maskinen ville ikke gå i ACPI-tilstand, og intet fra firmwaren blev kørt: C:Log siger hvorfor.
+MSG_START_FAILED
+Firmwarekoden kunne ikke startes: C:Log siger hvorfor.
+MSG_NO_COMMAND
+C:Acpi kunne ikke køres.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Når firmwarekoden startes, køres dens metoder,\nog en metode kan stoppe maskinen.\n\nStart den?
+MSG_RETRY_ASK
+Den sidste start af firmwarekoden kom ikke tilbage:\nen metode kan have stoppet maskinen.\n\nStart den igen?
+MSG_START_BUTTONS
+Start|Annuller
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tabel
+MSG_COLUMN_TABLE_KIND
+Hvad det er
+MSG_COLUMN_REVISION
+Revision
+MSG_COLUMN_MAKER
+Producent
+MSG_COLUMN_MAKERS_NAME
+Betegnelse
+MSG_COLUMN_LENGTH
+Længde
+MSG_COLUMN_ADDRESS
+Adresse
+MSG_COLUMN_CHECKSUM
+Kontrolsum
+;
+; What a table is.
+MSG_TABLE_ROOT
+Roden
+MSG_TABLE_LIST
+Listen over tabeller
+MSG_TABLE_FIXED
+Den faste hardware
+MSG_TABLE_CODE
+Koden
+MSG_TABLE_MORE_CODE
+Mere kode
+MSG_TABLE_CONTROL
+Firmwarens kontrolstruktur
+MSG_TABLE_INTERRUPTS
+Afbrydelsescontrollerne
+MSG_TABLE_PCI
+PCI-konfigurationsrum
+MSG_TABLE_TIMER
+Hændelsestimeren
+MSG_TABLE_EC
+Den indlejrede controller
+MSG_TABLE_PICTURE
+Startbilledet
+MSG_TABLE_TIMES
+Firmwarens tider
+MSG_TABLE_TPM
+Sikkerhedschippen
+MSG_TABLE_PROTECTIONS
+Firmwarens beskyttelser
+MSG_TABLE_IOMMU
+IOMMU'en
+MSG_TABLE_TOPOLOGY
+Processorer og hukommelse
+MSG_TABLE_DISTANCES
+Afstande mellem knuder
+MSG_TABLE_VIDEO
+Videofirmwaren
+MSG_TABLE_ERRORS
+Hardwarefejl
+MSG_TABLE_CONSOLE
+Den serielle konsol
+MSG_TABLE_DEBUG
+Debugporten
+MSG_TABLE_WATCHDOG
+Watchdoggen
+MSG_TABLE_IDLE
+Tomgangstilstande
+MSG_TABLE_UEFI
+UEFI's egen
+MSG_TABLE_IDENTITY
+Firmwarens identitet
+MSG_TABLE_EMULATED
+Emulerede enheder
+MSG_TABLE_EMPTY
+post %u på listen er tom
+MSG_TABLE_FACS_MISSING
+kontrolstrukturen på 0x%lx er der ikke
+MSG_SUM_HOLDS
+stemmer
+MSG_SUM_BROKEN
+afviger
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Enhed
+MSG_COLUMN_DEVICE_KIND
+Hvad det er
+MSG_COLUMN_IDENTITY
+Identitet
+MSG_COLUMN_COMPATIBLE
+Kompatibel med
+MSG_COLUMN_BUS_ADDRESS
+Adresse
+MSG_COLUMN_UNIT
+Nr.
+MSG_COLUMN_STATE
+Tilstand
+MSG_NO_DEVICES
+Ingen enheder: firmwarekoden beskriver ingen.
+MSG_DEVICES_NOT_STARTED
+Ingen enheder: firmwarekoden er ikke startet.
+;
+; A device's state.
+MSG_STATE_ON
+til
+MSG_STATE_OFF
+fra
+MSG_STATE_FAILING
+fejler
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI-værtsbro
+MSG_KIND_PCIE_HOST
+PCI Express-værtsbro
+MSG_KIND_ISA_BUS
+ISA-bus
+MSG_KIND_CONTAINER
+Container
+MSG_KIND_EC
+Indlejret controller
+MSG_KIND_POWER_BUTTON
+Tænd/sluk-knap
+MSG_KIND_SLEEP_BUTTON
+Slumreknap
+MSG_KIND_LID
+Låg
+MSG_KIND_BATTERY
+Batteri
+MSG_KIND_MAINS
+Netadapter
+MSG_KIND_FAN
+Blæser
+MSG_KIND_WMI
+Firmwarens administrationskald
+MSG_KIND_CLOCK
+Realtidsur
+MSG_KIND_EVENT_TIMER
+Hændelsestimer
+MSG_KIND_TIMER
+Intervaltimer
+MSG_KIND_DMA
+DMA-controller
+MSG_KIND_PIC
+Afbrydelsescontroller
+MSG_KIND_SYSTEM_BOARD
+Systemkort
+MSG_KIND_BOARD_RESOURCES
+Kortets ressourcer
+MSG_KIND_KEYBOARD
+Tastatur
+MSG_KIND_MOUSE
+Mus
+MSG_KIND_SERIAL
+Seriel port
+MSG_KIND_PRINTER_PORT
+Printerport
+MSG_KIND_FLOPPY
+Disketcontroller
+MSG_KIND_SPEAKER
+Højttaler
+MSG_KIND_FPU
+Matematisk coprocessor
+MSG_KIND_LINK
+Afbrydelseslink
+MSG_KIND_PROCESSOR
+Processor
+MSG_KIND_PROCESSORS
+Processorcontainer
+MSG_KIND_GPE_BLOCK
+Hændelsesblok
+MSG_KIND_TIME_ALARM
+Tid og alarm
+MSG_KIND_POWER_METER
+Effektmåler
+MSG_KIND_MODULE
+Modul
+MSG_KIND_EVENT_DEVICE
+Generelle hændelser
+MSG_KIND_HID_I2C
+Inputenhed på I2C
+MSG_KIND_BUTTONS
+Knapper
+MSG_KIND_TPM
+Sikkerhedschip
+MSG_KIND_GPIO
+GPIO-controller
+MSG_KIND_I2C
+I2C-controller
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD-kortcontroller
+MSG_KIND_POWER_ENGINE
+Strømstyringscontroller
+MSG_KIND_FIRMWARE_CONFIG
+Firmwarekonfiguration
+MSG_KIND_MEMORY
+Hukommelse
+MSG_KIND_S0_IDLE
+Strømbesparende tomgang
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Ressource
+MSG_COLUMN_WHERE
+Hvor
+MSG_COLUMN_DETAILS
+Detaljer
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Enheden nævner ingen ressourcer.
+MSG_RES_BROKEN
+Enhedens ressourcer kan ikke læses: C:Log siger hvor.
+MSG_RES_FAILED
+Enhedens metode til dens ressourcer endte med en fejl: C:Log siger hvilken.
+MSG_RES_NO_MEMORY
+Der er ikke nok hukommelse til enhedens ressourcer.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Hukommelse
+MSG_RES_IO
+I/O-porte
+MSG_RES_BUS
+Busnumre
+MSG_RES_SPACE
+Adresserum %u
+MSG_RES_INTERRUPT
+Afbrydelse
+MSG_RES_DMA
+DMA-kanal
+MSG_RES_REGISTER
+Register
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO-afbrydelse
+MSG_RES_I2C
+I2C-enhed
+MSG_RES_SPI
+SPI-enhed
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Kameraforbindelse
+MSG_RES_PINS
+Ben
+MSG_RES_CLOCK
+Ur
+MSG_RES_CHOICE
+Et valg af ressourcer
+MSG_RES_CHOICES_END
+Slut på valgene
+MSG_RES_VENDOR
+Producentens egen
+MSG_RES_UNKNOWN
+Ukendt
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+via %s
+MSG_RES_OF
+på %s
+MSG_RES_CHIP_SELECT
+chip select %u
+MSG_RES_PORT
+port %u
+MSG_RES_NO_LENGTH
+tom
+MSG_RES_MOVES
+flytbar, 0x%lx lang
+MSG_RES_TRANSLATED
+0x%lx lagt til ovenfor
+MSG_RES_PRODUCER
+givet videre nedad
+MSG_RES_WRITABLE
+skrivbar
+MSG_RES_READ_ONLY
+skrivebeskyttet
+MSG_RES_CACHEABLE
+cachebar
+MSG_RES_WRITE_COMBINING
+write-combining
+MSG_RES_PREFETCHABLE
+prefetchbar
+MSG_RES_DECODE16
+16-bit-afkodning
+MSG_RES_EDGE
+flanke
+MSG_RES_LEVEL
+niveau
+MSG_RES_ACTIVE_HIGH
+aktiv høj
+MSG_RES_ACTIVE_LOW
+aktiv lav
+MSG_RES_ACTIVE_BOTH
+begge flanker
+MSG_RES_SHARED
+delt
+MSG_RES_WAKES
+vækker maskinen
+MSG_RES_BUS_MASTER
+busmaster
+MSG_RES_BITS
+%u bit fra bit %u
+MSG_RES_TEN_BIT
+10-bit-adresse
+MSG_RES_WORD_BITS
+%u-bit-ord
+MSG_RES_DEBOUNCE
+afprelning %u,%02u ms
+MSG_RES_INPUT
+indgang
+MSG_RES_OUTPUT
+udgang
+MSG_RES_PRESERVE
+bevares som den er
+MSG_RES_IN_OUT
+indgang og udgang
+MSG_RES_PULL_UP
+pull-up
+MSG_RES_PULL_DOWN
+pull-down
+MSG_RES_FUNCTION
+funktion %u
+MSG_RES_CONFIG
+konfiguration %u: %u
+MSG_RES_RATED
+kompatibilitet %s, ydeevne %s
+MSG_RES_BYTES
+%u byte
+MSG_RATING_GOOD
+god
+MSG_RATING_ACCEPTABLE
+acceptabel
+MSG_RATING_SUBOPTIMAL
+dårlig
+;
+; A register's space.
+MSG_SPACE_MEMORY
+i hukommelsen
+MSG_SPACE_IO
+blandt I/O-portene
+MSG_SPACE_PCI
+i PCI-konfigurationsrummet
+MSG_SPACE_EC
+i den indlejrede controller
+MSG_SPACE_FIXED
+i processoren
+MSG_SPACE_OTHER
+i et andet adresserum
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Hændelse
+MSG_COLUMN_METHOD
+Metode
+MSG_COLUMN_WAKES
+Vækker
+MSG_COLUMN_ON
+Til
+MSG_COLUMN_RAISED
+Udløst
+MSG_NO_EVENTS
+Ingen hændelser: maskinen melder ingen.
+MSG_EVENTS_NOT_STARTED
+Ingen hændelser: firmwarekoden er ikke startet.
+;
+; An event.
+MSG_EVENT_LOCK
+Firmwarens lås givet tilbage
+MSG_EVENT_SLEEP_BUTTON
+Slumreknappen
+MSG_EVENT_ALARM
+Urets alarm
+MSG_EVENT_FIXED
+Fast hændelse %u
+MSG_EVENT_GENERAL
+Generel hændelse %u
+MSG_EVENT_CONTROLLER
+Generel hændelse %u: den indlejrede controllers
+MSG_EVENT_WAKES
+maskinen
+MSG_EVENT_ON
+ja
+MSG_EVENT_OFF
+nej
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Tid
+MSG_COLUMN_NODE
+Vedrører
+MSG_COLUMN_VALUE
+Værdi
+MSG_COLUMN_MEANING
+Betydning
+MSG_NOTICES_MISSED
+%u meddelelser før denne gik tabt
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Søg efter enheder på bussen igen
+MSG_NOTIFY_DEVICE_CHECK
+Søg efter enheden igen
+MSG_NOTIFY_WAKE
+Enheden vækkede maskinen
+MSG_NOTIFY_EJECT
+Enheden bedes taget ud
+MSG_NOTIFY_CHECK_LIGHT
+Søg efter enheden igen, uden dens underordnede enheder
+MSG_NOTIFY_FREQUENCY
+Enheden kan ikke køre med bussens hastighed
+MSG_NOTIFY_BUS_MODE
+Enheden kan ikke arbejde i bussens tilstand
+MSG_NOTIFY_POWER_FAULT
+Enhedens strøm svigtede
+MSG_NOTIFY_CAPABILITIES
+Enhedens egenskaber ændrede sig
+MSG_NOTIFY_LOCATION
+Enhedens placering ændrede sig
+MSG_NOTIFY_LOCALITY
+Enhedens nærhed til processorer og hukommelse ændrede sig
+MSG_NOTIFY_SHUTDOWN
+Maskinen bedes lukket ned
+MSG_NOTIFY_AFFINITY
+Enhedens processorer ændrede sig
+MSG_NOTIFY_MEMORY
+Hukommelsens båndbredde ændrede sig
+MSG_NOTIFY_RECOVER
+Enheden blev afbrudt og bør genoprettes
+MSG_NOTIFY_STARTED
+Firmwarekoden er startet
+MSG_NOTIFY_RESERVED
+En værdi uden betydning endnu
+MSG_NOTIFY_OWN
+Enhedens egen
+MSG_NOTIFY_PRESSED
+Der blev trykket på knappen
+MSG_NOTIFY_LID
+Låget blev åbnet eller lukket
+MSG_NOTIFY_BATTERY_STATE
+Batteriets tilstand ændrede sig
+MSG_NOTIFY_BATTERY_INFO
+Batteriet blev sat i, taget ud eller skiftet
+MSG_NOTIFY_MAINS
+Netadapteren blev sat i eller taget ud
+MSG_NOTIFY_SPEEDS
+Processorens hastigheder ændrede sig
+MSG_NOTIFY_IDLE
+Processorens tomgangstilstande ændrede sig
+MSG_NOTIFY_TEMPERATURE
+Temperaturen ændrede sig
+MSG_NOTIFY_TRIP_POINTS
+Udløsningstemperaturerne ændrede sig
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Svar
+MSG_EVAL_NOT_FOUND
+Der er intet sådant navn.
+MSG_EVAL_FAILED
+Metoden endte med en fejl: C:Log siger hvilken.
+MSG_EVAL_BAD_ARGS
+Argumenterne blev afvist.
+MSG_EVAL_NO_MEMORY
+Der er ikke nok hukommelse til svaret.
+MSG_EVAL_NOT_STARTED
+Firmwarekoden er ikke startet.
+MSG_EVAL_TOO_MANY
+En metode tager højst %u argumenter.
+MSG_EVAL_BUFFER
+en buffer på %u byte
+MSG_EVAL_PACKAGE
+en pakke med %u
+MSG_EVAL_NAME
+navnet %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+intet
+MSG_EVAL_MORE_ROWS
+%u rækker mere vises ikke
+;
+; What is no data.
+MSG_TYPE_FIELD
+feltet
+MSG_TYPE_DEVICE
+enheden
+MSG_TYPE_EVENT
+hændelsen
+MSG_TYPE_METHOD
+metoden
+MSG_TYPE_MUTEX
+mutex'en
+MSG_TYPE_REGION
+regionen
+MSG_TYPE_POWER
+strømressourcen
+MSG_TYPE_PROCESSOR
+processoren
+MSG_TYPE_THERMAL
+den termiske zone
+MSG_TYPE_BUFFER_FIELD
+bufferfeltet
+MSG_TYPE_TABLE
+tabellen
+MSG_TYPE_DEBUG
+debugobjektet
+MSG_TYPE_OTHER
+objektet
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE er TABLES, DEVICES, EVENTS eller EVALUATE\n
+MSG_NO_LIBRARY
+%s: kan ikke åbne %s\n
+MSG_NO_MEMORY
+%s: ikke nok hukommelse\n
+MSG_NO_WINDOW
+%s: vinduet kan ikke åbnes\n

@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language norsk
+## codeset 106
+; ACPI's strings in Norwegian (Bokmål).
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Start...
+MSG_TAB_TABLES
+Tabeller
+MSG_TAB_DEVICES
+Enheter
+MSG_TAB_EVENTS
+Hendelser
+MSG_TAB_EVALUATE
+Evaluer
+MSG_NOTICES
+Varsler
+MSG_PATH
+_Navn
+MSG_ARGS
+_Argumenter
+MSG_RUN
+_Kjør
+MSG_EVAL_WARNING
+En metode er fastvarens egen kode: én kjøring her kan endre maskinen.
+MSG_PICK_DEVICE
+Velg en enhet for å se ressursene dens.
+MSG_RESOURCES_OF
+Ressurser for %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Denne maskinen har ingen acpi.resource: det finnes ingen fastvarekode å starte.
+MSG_NO_TABLES
+Kortet har ingen fastvaretabeller.
+MSG_HELD
+Den siste starten av fastvarekoden kom ikke tilbake: Start prøver igjen.
+MSG_FIRMWARE_STARTED
+Fastvaretabeller fra %s, %u oppført: koden deres er startet.
+MSG_FIRMWARE_NOT_STARTED
+Fastvaretabeller fra %s, %u oppført: koden deres er ikke startet.
+MSG_STARTING
+Starter fastvarekoden ...
+MSG_STARTED
+Fastvarekoden er startet: C:Log sier hva den gjorde.
+MSG_NO_CODE
+Fastvaren har ingen tabeller med kode: det er ingenting å starte.
+MSG_NO_MODE
+Maskinen ville ikke gå over i ACPI-modus, og ingenting fra fastvaren ble kjørt: C:Log sier hvorfor.
+MSG_START_FAILED
+Fastvarekoden kunne ikke startes: C:Log sier hvorfor.
+MSG_NO_COMMAND
+C:Acpi kunne ikke kjøres.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Når fastvarekoden startes, kjøres metodene dens,\nog en metode kan stoppe maskinen.\n\nStarte den?
+MSG_RETRY_ASK
+Den siste starten av fastvarekoden kom ikke tilbake:\nen metode kan ha stoppet maskinen.\n\nStarte den igjen?
+MSG_START_BUTTONS
+Start|Avbryt
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tabell
+MSG_COLUMN_TABLE_KIND
+Hva det er
+MSG_COLUMN_REVISION
+Revisjon
+MSG_COLUMN_MAKER
+Produsent
+MSG_COLUMN_MAKERS_NAME
+Betegnelse
+MSG_COLUMN_LENGTH
+Lengde
+MSG_COLUMN_ADDRESS
+Adresse
+MSG_COLUMN_CHECKSUM
+Sjekksum
+;
+; What a table is.
+MSG_TABLE_ROOT
+Roten
+MSG_TABLE_LIST
+Listen over tabeller
+MSG_TABLE_FIXED
+Den faste maskinvaren
+MSG_TABLE_CODE
+Koden
+MSG_TABLE_MORE_CODE
+Mer kode
+MSG_TABLE_CONTROL
+Fastvarens kontrollstruktur
+MSG_TABLE_INTERRUPTS
+Avbruddskontrollerne
+MSG_TABLE_PCI
+PCI-konfigurasjonsrom
+MSG_TABLE_TIMER
+Hendelsestimeren
+MSG_TABLE_EC
+Den innebygde kontrolleren
+MSG_TABLE_PICTURE
+Oppstartsbildet
+MSG_TABLE_TIMES
+Fastvarens tider
+MSG_TABLE_TPM
+Sikkerhetsbrikken
+MSG_TABLE_PROTECTIONS
+Fastvarens beskyttelser
+MSG_TABLE_IOMMU
+IOMMU-en
+MSG_TABLE_TOPOLOGY
+Prosessorer og minne
+MSG_TABLE_DISTANCES
+Avstander mellom noder
+MSG_TABLE_VIDEO
+Videofastvaren
+MSG_TABLE_ERRORS
+Maskinvarefeil
+MSG_TABLE_CONSOLE
+Den serielle konsollen
+MSG_TABLE_DEBUG
+Feilsøkingsporten
+MSG_TABLE_WATCHDOG
+Vakthunden
+MSG_TABLE_IDLE
+Tomgangstilstander
+MSG_TABLE_UEFI
+UEFIs egen
+MSG_TABLE_IDENTITY
+Fastvarens identitet
+MSG_TABLE_EMULATED
+Emulerte enheter
+MSG_TABLE_EMPTY
+oppføring %u i listen er tom
+MSG_TABLE_FACS_MISSING
+kontrollstrukturen på 0x%lx finnes ikke
+MSG_SUM_HOLDS
+stemmer
+MSG_SUM_BROKEN
+avviker
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Enhet
+MSG_COLUMN_DEVICE_KIND
+Hva det er
+MSG_COLUMN_IDENTITY
+Identitet
+MSG_COLUMN_COMPATIBLE
+Kompatibel med
+MSG_COLUMN_BUS_ADDRESS
+Adresse
+MSG_COLUMN_UNIT
+Nr.
+MSG_COLUMN_STATE
+Tilstand
+MSG_NO_DEVICES
+Ingen enheter: fastvarekoden beskriver ingen.
+MSG_DEVICES_NOT_STARTED
+Ingen enheter: fastvarekoden er ikke startet.
+;
+; A device's state.
+MSG_STATE_ON
+på
+MSG_STATE_OFF
+av
+MSG_STATE_FAILING
+svikter
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI-vertsbro
+MSG_KIND_PCIE_HOST
+PCI Express-vertsbro
+MSG_KIND_ISA_BUS
+ISA-buss
+MSG_KIND_CONTAINER
+Beholder
+MSG_KIND_EC
+Innebygd kontroller
+MSG_KIND_POWER_BUTTON
+Av/på-knapp
+MSG_KIND_SLEEP_BUTTON
+Hvileknapp
+MSG_KIND_LID
+Lokk
+MSG_KIND_BATTERY
+Batteri
+MSG_KIND_MAINS
+Strømadapter
+MSG_KIND_FAN
+Vifte
+MSG_KIND_WMI
+Fastvarens administrasjonskall
+MSG_KIND_CLOCK
+Sanntidsklokke
+MSG_KIND_EVENT_TIMER
+Hendelsestimer
+MSG_KIND_TIMER
+Intervalltimer
+MSG_KIND_DMA
+DMA-kontroller
+MSG_KIND_PIC
+Avbruddskontroller
+MSG_KIND_SYSTEM_BOARD
+Systemkort
+MSG_KIND_BOARD_RESOURCES
+Kortets ressurser
+MSG_KIND_KEYBOARD
+Tastatur
+MSG_KIND_MOUSE
+Mus
+MSG_KIND_SERIAL
+Seriell port
+MSG_KIND_PRINTER_PORT
+Skriverport
+MSG_KIND_FLOPPY
+Diskettkontroller
+MSG_KIND_SPEAKER
+Høyttaler
+MSG_KIND_FPU
+Matematisk koprosessor
+MSG_KIND_LINK
+Avbruddslenke
+MSG_KIND_PROCESSOR
+Prosessor
+MSG_KIND_PROCESSORS
+Prosessorbeholder
+MSG_KIND_GPE_BLOCK
+Hendelsesblokk
+MSG_KIND_TIME_ALARM
+Tid og alarm
+MSG_KIND_POWER_METER
+Effektmåler
+MSG_KIND_MODULE
+Modul
+MSG_KIND_EVENT_DEVICE
+Generelle hendelser
+MSG_KIND_HID_I2C
+Inndataenhet på I2C
+MSG_KIND_BUTTONS
+Knapper
+MSG_KIND_TPM
+Sikkerhetsbrikke
+MSG_KIND_GPIO
+GPIO-kontroller
+MSG_KIND_I2C
+I2C-kontroller
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD-kortkontroller
+MSG_KIND_POWER_ENGINE
+Strømstyringskontroller
+MSG_KIND_FIRMWARE_CONFIG
+Fastvarekonfigurasjon
+MSG_KIND_MEMORY
+Minne
+MSG_KIND_S0_IDLE
+Strømsparende tomgang
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Ressurs
+MSG_COLUMN_WHERE
+Hvor
+MSG_COLUMN_DETAILS
+Detaljer
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Enheten nevner ingen ressurser.
+MSG_RES_BROKEN
+Enhetens ressurser kan ikke leses: C:Log sier hvor.
+MSG_RES_FAILED
+Enhetens metode for ressursene dens endte med en feil: C:Log sier hvilken.
+MSG_RES_NO_MEMORY
+Det er ikke nok minne til enhetens ressurser.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Minne
+MSG_RES_IO
+I/O-porter
+MSG_RES_BUS
+Bussnumre
+MSG_RES_SPACE
+Adresserom %u
+MSG_RES_INTERRUPT
+Avbrudd
+MSG_RES_DMA
+DMA-kanal
+MSG_RES_REGISTER
+Register
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO-avbrudd
+MSG_RES_I2C
+I2C-enhet
+MSG_RES_SPI
+SPI-enhet
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Kamerakobling
+MSG_RES_PINS
+Pinner
+MSG_RES_CLOCK
+Klokke
+MSG_RES_CHOICE
+Et valg av ressurser
+MSG_RES_CHOICES_END
+Slutt på valgene
+MSG_RES_VENDOR
+Produsentens egen
+MSG_RES_UNKNOWN
+Ukjent
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+via %s
+MSG_RES_OF
+på %s
+MSG_RES_CHIP_SELECT
+brikkevalg %u
+MSG_RES_PORT
+port %u
+MSG_RES_NO_LENGTH
+tom
+MSG_RES_MOVES
+flyttbar, 0x%lx lang
+MSG_RES_TRANSLATED
+0x%lx lagt til ovenfor
+MSG_RES_PRODUCER
+gitt videre nedover
+MSG_RES_WRITABLE
+skrivbar
+MSG_RES_READ_ONLY
+skrivebeskyttet
+MSG_RES_CACHEABLE
+kan hurtigbufres
+MSG_RES_WRITE_COMBINING
+skrivekombinerende
+MSG_RES_PREFETCHABLE
+kan forhåndshentes
+MSG_RES_DECODE16
+16-bits dekoding
+MSG_RES_EDGE
+flanke
+MSG_RES_LEVEL
+nivå
+MSG_RES_ACTIVE_HIGH
+aktiv høy
+MSG_RES_ACTIVE_LOW
+aktiv lav
+MSG_RES_ACTIVE_BOTH
+begge flanker
+MSG_RES_SHARED
+delt
+MSG_RES_WAKES
+vekker maskinen
+MSG_RES_BUS_MASTER
+bussmaster
+MSG_RES_BITS
+%u biter fra bit %u
+MSG_RES_TEN_BIT
+10-bits adresse
+MSG_RES_WORD_BITS
+%u-bits ord
+MSG_RES_DEBOUNCE
+avprelling %u,%02u ms
+MSG_RES_INPUT
+inngang
+MSG_RES_OUTPUT
+utgang
+MSG_RES_PRESERVE
+beholdes som den er
+MSG_RES_IN_OUT
+inngang og utgang
+MSG_RES_PULL_UP
+trukket opp
+MSG_RES_PULL_DOWN
+trukket ned
+MSG_RES_FUNCTION
+funksjon %u
+MSG_RES_CONFIG
+konfigurasjon %u: %u
+MSG_RES_RATED
+kompatibilitet %s, ytelse %s
+MSG_RES_BYTES
+%u byte
+MSG_RATING_GOOD
+god
+MSG_RATING_ACCEPTABLE
+akseptabel
+MSG_RATING_SUBOPTIMAL
+dårlig
+;
+; A register's space.
+MSG_SPACE_MEMORY
+i minnet
+MSG_SPACE_IO
+blant I/O-portene
+MSG_SPACE_PCI
+i PCI-konfigurasjonsrommet
+MSG_SPACE_EC
+i den innebygde kontrolleren
+MSG_SPACE_FIXED
+i prosessoren
+MSG_SPACE_OTHER
+i et annet adresserom
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Hendelse
+MSG_COLUMN_METHOD
+Metode
+MSG_COLUMN_WAKES
+Vekker
+MSG_COLUMN_ON
+På
+MSG_COLUMN_RAISED
+Utløst
+MSG_NO_EVENTS
+Ingen hendelser: maskinen melder ingen.
+MSG_EVENTS_NOT_STARTED
+Ingen hendelser: fastvarekoden er ikke startet.
+;
+; An event.
+MSG_EVENT_LOCK
+Fastvarens lås gitt tilbake
+MSG_EVENT_SLEEP_BUTTON
+Hvileknappen
+MSG_EVENT_ALARM
+Klokkens alarm
+MSG_EVENT_FIXED
+Fast hendelse %u
+MSG_EVENT_GENERAL
+Generell hendelse %u
+MSG_EVENT_CONTROLLER
+Generell hendelse %u: den innebygde kontrollerens
+MSG_EVENT_WAKES
+maskinen
+MSG_EVENT_ON
+ja
+MSG_EVENT_OFF
+nei
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Tid
+MSG_COLUMN_NODE
+Gjelder
+MSG_COLUMN_VALUE
+Verdi
+MSG_COLUMN_MEANING
+Betydning
+MSG_NOTICES_MISSED
+%u varsler før dette gikk tapt
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Søk etter enheter på bussen igjen
+MSG_NOTIFY_DEVICE_CHECK
+Søk etter enheten igjen
+MSG_NOTIFY_WAKE
+Enheten vekket maskinen
+MSG_NOTIFY_EJECT
+Enheten bes tatt ut
+MSG_NOTIFY_CHECK_LIGHT
+Søk etter enheten igjen, uten underordnede enheter
+MSG_NOTIFY_FREQUENCY
+Enheten kan ikke kjøre med bussens hastighet
+MSG_NOTIFY_BUS_MODE
+Enheten kan ikke arbeide i bussens modus
+MSG_NOTIFY_POWER_FAULT
+Strømmen til enheten sviktet
+MSG_NOTIFY_CAPABILITIES
+Enhetens egenskaper endret seg
+MSG_NOTIFY_LOCATION
+Enhetens plassering endret seg
+MSG_NOTIFY_LOCALITY
+Enhetens nærhet til prosessorer og minne endret seg
+MSG_NOTIFY_SHUTDOWN
+Maskinen bes slått av
+MSG_NOTIFY_AFFINITY
+Enhetens prosessorer endret seg
+MSG_NOTIFY_MEMORY
+Minnets båndbredde endret seg
+MSG_NOTIFY_RECOVER
+Enheten ble koblet fra og bør gjenopprettes
+MSG_NOTIFY_STARTED
+Fastvarekoden er startet
+MSG_NOTIFY_RESERVED
+En verdi uten betydning ennå
+MSG_NOTIFY_OWN
+Enhetens egen
+MSG_NOTIFY_PRESSED
+Det ble trykket på knappen
+MSG_NOTIFY_LID
+Lokket ble åpnet eller lukket
+MSG_NOTIFY_BATTERY_STATE
+Batteriets tilstand endret seg
+MSG_NOTIFY_BATTERY_INFO
+Batteriet ble satt inn, tatt ut eller byttet
+MSG_NOTIFY_MAINS
+Strømadapteren ble koblet til eller fra
+MSG_NOTIFY_SPEEDS
+Prosessorens hastigheter endret seg
+MSG_NOTIFY_IDLE
+Prosessorens tomgangstilstander endret seg
+MSG_NOTIFY_TEMPERATURE
+Temperaturen endret seg
+MSG_NOTIFY_TRIP_POINTS
+Utløsertemperaturene endret seg
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Svar
+MSG_EVAL_NOT_FOUND
+Det finnes ikke noe slikt navn.
+MSG_EVAL_FAILED
+Metoden endte med en feil: C:Log sier hvilken.
+MSG_EVAL_BAD_ARGS
+Argumentene ble avvist.
+MSG_EVAL_NO_MEMORY
+Det er ikke nok minne til svaret.
+MSG_EVAL_NOT_STARTED
+Fastvarekoden er ikke startet.
+MSG_EVAL_TOO_MANY
+En metode tar høyst %u argumenter.
+MSG_EVAL_BUFFER
+en buffer på %u byte
+MSG_EVAL_PACKAGE
+en pakke med %u
+MSG_EVAL_NAME
+navnet %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+ingenting
+MSG_EVAL_MORE_ROWS
+%u rader til vises ikke
+;
+; What is no data.
+MSG_TYPE_FIELD
+feltet
+MSG_TYPE_DEVICE
+enheten
+MSG_TYPE_EVENT
+hendelsen
+MSG_TYPE_METHOD
+metoden
+MSG_TYPE_MUTEX
+mutexen
+MSG_TYPE_REGION
+regionen
+MSG_TYPE_POWER
+strømressursen
+MSG_TYPE_PROCESSOR
+prosessoren
+MSG_TYPE_THERMAL
+den termiske sonen
+MSG_TYPE_BUFFER_FIELD
+bufferfeltet
+MSG_TYPE_TABLE
+tabellen
+MSG_TYPE_DEBUG
+feilsøkingsobjektet
+MSG_TYPE_OTHER
+objektet
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE er TABLES, DEVICES, EVENTS eller EVALUATE\n
+MSG_NO_LIBRARY
+%s: kan ikke åpne %s\n
+MSG_NO_MEMORY
+%s: ikke nok minne\n
+MSG_NO_WINDOW
+%s: vinduet kan ikke åpnes\n

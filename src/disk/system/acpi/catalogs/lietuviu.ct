@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language lietuviu
+## codeset 106
+; ACPI's strings in Lithuanian.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+Pa_leisti...
+MSG_TAB_TABLES
+Lentelės
+MSG_TAB_DEVICES
+Įrenginiai
+MSG_TAB_EVENTS
+Įvykiai
+MSG_TAB_EVALUATE
+Įvertinimas
+MSG_NOTICES
+Pranešimai
+MSG_PATH
+_Pavadinimas
+MSG_ARGS
+_Argumentai
+MSG_RUN
+_Vykdyti
+MSG_EVAL_WARNING
+Metodas yra pačios mikroprogramos kodas: vienas jo vykdymas čia gali ką nors pakeisti kompiuteryje.
+MSG_PICK_DEVICE
+Pasirinkite įrenginį, kad pamatytumėte jo išteklius.
+MSG_RESOURCES_OF
+Įrenginio %s ištekliai
+;
+; The status line.
+MSG_NO_RESOURCE
+Šiame kompiuteryje nėra acpi.resource: nėra mikroprogramos kodo, kurį būtų galima paleisti.
+MSG_NO_TABLES
+Plokštė neturi mikroprogramos lentelių.
+MSG_HELD
+Paskutinis mikroprogramos kodo paleidimas nesibaigė: „Paleisti“ bandys dar kartą.
+MSG_FIRMWARE_STARTED
+Mikroprogramos lentelės (gamintojas: %s, sąraše: %u): jų kodas paleistas.
+MSG_FIRMWARE_NOT_STARTED
+Mikroprogramos lentelės (gamintojas: %s, sąraše: %u): jų kodas nepaleistas.
+MSG_STARTING
+Paleidžiamas mikroprogramos kodas ...
+MSG_STARTED
+Mikroprogramos kodas paleistas: C:Log rodo, ką jis padarė.
+MSG_NO_CODE
+Mikroprograma neturi kodo lentelių: nėra ko paleisti.
+MSG_NO_MODE
+Kompiuteris neperėjo į ACPI režimą ir nieko iš mikroprogramos nebuvo vykdyta: C:Log rodo, kodėl.
+MSG_START_FAILED
+Mikroprogramos kodo paleisti nepavyko: C:Log rodo, kodėl.
+MSG_NO_COMMAND
+C:Acpi paleisti nepavyko.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Paleidus mikroprogramos kodą, vykdomi jo metodai,\no metodas gali sustabdyti kompiuterį.\n\nPaleisti jį?
+MSG_RETRY_ASK
+Paskutinis mikroprogramos kodo paleidimas nesibaigė:\nmetodas galėjo sustabdyti kompiuterį.\n\nPaleisti jį dar kartą?
+MSG_START_BUTTONS
+Paleisti|Atšaukti
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Lentelė
+MSG_COLUMN_TABLE_KIND
+Kas tai
+MSG_COLUMN_REVISION
+Revizija
+MSG_COLUMN_MAKER
+Kūrėjas
+MSG_COLUMN_MAKERS_NAME
+Žymėjimas
+MSG_COLUMN_LENGTH
+Ilgis
+MSG_COLUMN_ADDRESS
+Adresas
+MSG_COLUMN_CHECKSUM
+Suma
+;
+; What a table is.
+MSG_TABLE_ROOT
+Šaknis
+MSG_TABLE_LIST
+Lentelių sąrašas
+MSG_TABLE_FIXED
+Fiksuota aparatinė įranga
+MSG_TABLE_CODE
+Kodas
+MSG_TABLE_MORE_CODE
+Papildomas kodas
+MSG_TABLE_CONTROL
+Mikroprogramos valdymo struktūra
+MSG_TABLE_INTERRUPTS
+Pertraukimų valdikliai
+MSG_TABLE_PCI
+PCI konfigūracijos erdvė
+MSG_TABLE_TIMER
+Įvykių laikmatis
+MSG_TABLE_EC
+Įterptinis valdiklis
+MSG_TABLE_PICTURE
+Paleisties paveikslėlis
+MSG_TABLE_TIMES
+Mikroprogramos laikai
+MSG_TABLE_TPM
+Saugos lustas
+MSG_TABLE_PROTECTIONS
+Mikroprogramos apsaugos
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Procesoriai ir atmintis
+MSG_TABLE_DISTANCES
+Atstumai tarp mazgų
+MSG_TABLE_VIDEO
+Vaizdo plokštės mikroprograma
+MSG_TABLE_ERRORS
+Aparatinės įrangos klaidos
+MSG_TABLE_CONSOLE
+Nuoseklioji konsolė
+MSG_TABLE_DEBUG
+Derinimo prievadas
+MSG_TABLE_WATCHDOG
+Sargybinis laikmatis
+MSG_TABLE_IDLE
+Neveikos būsenos
+MSG_TABLE_UEFI
+Priklauso UEFI
+MSG_TABLE_IDENTITY
+Mikroprogramos tapatybė
+MSG_TABLE_EMULATED
+Emuliuojami įrenginiai
+MSG_TABLE_EMPTY
+sąrašo įrašas %u tuščias
+MSG_TABLE_FACS_MISSING
+valdymo struktūros adresu 0x%lx nėra
+MSG_SUM_HOLDS
+teisinga
+MSG_SUM_BROKEN
+sugadinta
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Įrenginys
+MSG_COLUMN_DEVICE_KIND
+Kas tai
+MSG_COLUMN_IDENTITY
+Tapatybė
+MSG_COLUMN_COMPATIBLE
+Suderinamas su
+MSG_COLUMN_BUS_ADDRESS
+Adresas
+MSG_COLUMN_UNIT
+Įtaisas
+MSG_COLUMN_STATE
+Būsena
+MSG_NO_DEVICES
+Įrenginių nėra: mikroprogramos kodas neaprašo nė vieno.
+MSG_DEVICES_NOT_STARTED
+Įrenginių nėra: mikroprogramos kodas nepaleistas.
+;
+; A device's state.
+MSG_STATE_ON
+įjungtas
+MSG_STATE_OFF
+išjungtas
+MSG_STATE_FAILING
+neveikia
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI pagrindinis tiltas
+MSG_KIND_PCIE_HOST
+PCI Express pagrindinis tiltas
+MSG_KIND_ISA_BUS
+ISA magistralė
+MSG_KIND_CONTAINER
+Konteineris
+MSG_KIND_EC
+Įterptinis valdiklis
+MSG_KIND_POWER_BUTTON
+Maitinimo mygtukas
+MSG_KIND_SLEEP_BUTTON
+Miego mygtukas
+MSG_KIND_LID
+Dangtis
+MSG_KIND_BATTERY
+Akumuliatorius
+MSG_KIND_MAINS
+Kintamosios srovės adapteris
+MSG_KIND_FAN
+Ventiliatorius
+MSG_KIND_WMI
+Mikroprogramos valdymo iškvietos
+MSG_KIND_CLOCK
+Realaus laiko laikrodis
+MSG_KIND_EVENT_TIMER
+Įvykių laikmatis
+MSG_KIND_TIMER
+Intervalų laikmatis
+MSG_KIND_DMA
+DMA valdiklis
+MSG_KIND_PIC
+Pertraukimų valdiklis
+MSG_KIND_SYSTEM_BOARD
+Sisteminė plokštė
+MSG_KIND_BOARD_RESOURCES
+Plokštės ištekliai
+MSG_KIND_KEYBOARD
+Klaviatūra
+MSG_KIND_MOUSE
+Pelė
+MSG_KIND_SERIAL
+Nuoseklusis prievadas
+MSG_KIND_PRINTER_PORT
+Spausdintuvo prievadas
+MSG_KIND_FLOPPY
+Diskelių įrenginio valdiklis
+MSG_KIND_SPEAKER
+Garsiakalbis
+MSG_KIND_FPU
+Matematinis koprocesorius
+MSG_KIND_LINK
+Pertraukimų jungtis
+MSG_KIND_PROCESSOR
+Procesorius
+MSG_KIND_PROCESSORS
+Procesorių konteineris
+MSG_KIND_GPE_BLOCK
+Įvykių blokas
+MSG_KIND_TIME_ALARM
+Laikas ir žadintuvas
+MSG_KIND_POWER_METER
+Galios matuoklis
+MSG_KIND_MODULE
+Modulis
+MSG_KIND_EVENT_DEVICE
+Bendrieji įvykiai
+MSG_KIND_HID_I2C
+I2C įvesties įrenginys
+MSG_KIND_BUTTONS
+Mygtukai
+MSG_KIND_TPM
+Saugos lustas
+MSG_KIND_GPIO
+GPIO valdiklis
+MSG_KIND_I2C
+I2C valdiklis
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD kortelių valdiklis
+MSG_KIND_POWER_ENGINE
+Energijos tvarkymo valdiklis
+MSG_KIND_FIRMWARE_CONFIG
+Mikroprogramos konfigūracija
+MSG_KIND_MEMORY
+Atmintis
+MSG_KIND_S0_IDLE
+Mažos galios neveika
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Išteklius
+MSG_COLUMN_WHERE
+Kur
+MSG_COLUMN_DETAILS
+Išsami informacija
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Įrenginys nenurodo jokių išteklių.
+MSG_RES_BROKEN
+Įrenginio išteklių perskaityti negalima: C:Log rodo, kur.
+MSG_RES_FAILED
+Įrenginio išteklių metodas baigėsi klaida: C:Log rodo, kokia.
+MSG_RES_NO_MEMORY
+Įrenginio ištekliams nepakanka atminties.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Atmintis
+MSG_RES_IO
+I/O prievadai
+MSG_RES_BUS
+Magistralių numeriai
+MSG_RES_SPACE
+Erdvė %u
+MSG_RES_INTERRUPT
+Pertraukimas
+MSG_RES_DMA
+DMA kanalas
+MSG_RES_REGISTER
+Registras
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO pertraukimas
+MSG_RES_I2C
+I2C įrenginys
+MSG_RES_SPI
+SPI įrenginys
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Kameros jungtis
+MSG_RES_PINS
+Kontaktai
+MSG_RES_CLOCK
+Taktinis signalas
+MSG_RES_CHOICE
+Išteklių pasirinkimas
+MSG_RES_CHOICES_END
+Pasirinkimų pabaiga
+MSG_RES_VENDOR
+Būdingas gamintojui
+MSG_RES_UNKNOWN
+Nežinomas
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+per %s
+MSG_RES_OF
+įrenginyje %s
+MSG_RES_CHIP_SELECT
+lusto parinkimas %u
+MSG_RES_PORT
+prievadas %u
+MSG_RES_NO_LENGTH
+tuščias
+MSG_RES_MOVES
+perkeliamas, ilgis 0x%lx
+MSG_RES_TRANSLATED
+0x%lx pridedama viršuje
+MSG_RES_PRODUCER
+perduodamas žemyn
+MSG_RES_WRITABLE
+rašoma
+MSG_RES_READ_ONLY
+tik skaitoma
+MSG_RES_CACHEABLE
+podėliuojama
+MSG_RES_WRITE_COMBINING
+įrašų jungimas
+MSG_RES_PREFETCHABLE
+skaitoma iš anksto
+MSG_RES_DECODE16
+16 bitų dekodavimas
+MSG_RES_EDGE
+frontas
+MSG_RES_LEVEL
+lygis
+MSG_RES_ACTIVE_HIGH
+aktyvus aukštu lygiu
+MSG_RES_ACTIVE_LOW
+aktyvus žemu lygiu
+MSG_RES_ACTIVE_BOTH
+abu frontai
+MSG_RES_SHARED
+bendras
+MSG_RES_WAKES
+pažadina kompiuterį
+MSG_RES_BUS_MASTER
+valdo magistralę
+MSG_RES_BITS
+bitų skaičius: %u, nuo bito %u
+MSG_RES_TEN_BIT
+10 bitų adresas
+MSG_RES_WORD_BITS
+%u bitų žodžiai
+MSG_RES_DEBOUNCE
+atšokimų slopinimas %u,%02u ms
+MSG_RES_INPUT
+įvestis
+MSG_RES_OUTPUT
+išvestis
+MSG_RES_PRESERVE
+paliekamas nepakeistas
+MSG_RES_IN_OUT
+įvestis ir išvestis
+MSG_RES_PULL_UP
+patraukta aukštyn
+MSG_RES_PULL_DOWN
+patraukta žemyn
+MSG_RES_FUNCTION
+funkcija %u
+MSG_RES_CONFIG
+konfigūracija %u: %u
+MSG_RES_RATED
+suderinamumas: %s, našumas: %s
+MSG_RES_BYTES
+%u B
+MSG_RATING_GOOD
+geras
+MSG_RATING_ACCEPTABLE
+priimtinas
+MSG_RATING_SUBOPTIMAL
+prastas
+;
+; A register's space.
+MSG_SPACE_MEMORY
+atmintyje
+MSG_SPACE_IO
+tarp I/O prievadų
+MSG_SPACE_PCI
+PCI konfigūracijos erdvėje
+MSG_SPACE_EC
+įterptiniame valdiklyje
+MSG_SPACE_FIXED
+procesoriuje
+MSG_SPACE_OTHER
+kitoje erdvėje
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Įvykis
+MSG_COLUMN_METHOD
+Metodas
+MSG_COLUMN_WAKES
+Pažadina
+MSG_COLUMN_ON
+Įjungtas
+MSG_COLUMN_RAISED
+Sukelta
+MSG_NO_EVENTS
+Įvykių nėra: kompiuteris nepraneša nė vieno.
+MSG_EVENTS_NOT_STARTED
+Įvykių nėra: mikroprogramos kodas nepaleistas.
+;
+; An event.
+MSG_EVENT_LOCK
+Mikroprogramos užraktas grąžintas
+MSG_EVENT_SLEEP_BUTTON
+Miego mygtukas
+MSG_EVENT_ALARM
+Laikrodžio žadintuvas
+MSG_EVENT_FIXED
+Fiksuotas įvykis %u
+MSG_EVENT_GENERAL
+Bendrasis įvykis %u
+MSG_EVENT_CONTROLLER
+Bendrasis įvykis %u: įterptinio valdiklio
+MSG_EVENT_WAKES
+kompiuterį
+MSG_EVENT_ON
+taip
+MSG_EVENT_OFF
+ne
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Laikas
+MSG_COLUMN_NODE
+Susiję su
+MSG_COLUMN_VALUE
+Reikšmė
+MSG_COLUMN_MEANING
+Ką tai reiškia
+MSG_NOTICES_MISSED
+Prarasti pranešimai prieš šį: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Iš naujo ieškoti įrenginių magistralėje
+MSG_NOTIFY_DEVICE_CHECK
+Iš naujo ieškoti įrenginio
+MSG_NOTIFY_WAKE
+Įrenginys pažadino kompiuterį
+MSG_NOTIFY_EJECT
+Prašoma išimti įrenginį
+MSG_NOTIFY_CHECK_LIGHT
+Iš naujo ieškoti įrenginio, be jo antrinių įrenginių
+MSG_NOTIFY_FREQUENCY
+Įrenginys negali veikti magistralės sparta
+MSG_NOTIFY_BUS_MODE
+Įrenginys negali veikti magistralės režimu
+MSG_NOTIFY_POWER_FAULT
+Sutriko įrenginio maitinimas
+MSG_NOTIFY_CAPABILITIES
+Pasikeitė įrenginio galimybės
+MSG_NOTIFY_LOCATION
+Pasikeitė įrenginio vieta
+MSG_NOTIFY_LOCALITY
+Pasikeitė įrenginio artumas procesoriams ir atminčiai
+MSG_NOTIFY_SHUTDOWN
+Prašoma išjungti kompiuterį
+MSG_NOTIFY_AFFINITY
+Pasikeitė įrenginio procesoriai
+MSG_NOTIFY_MEMORY
+Pasikeitė atminties pralaidumas
+MSG_NOTIFY_RECOVER
+Įrenginys buvo atjungtas ir jį reikėtų atkurti
+MSG_NOTIFY_STARTED
+Mikroprogramos kodas paleistas
+MSG_NOTIFY_RESERVED
+Reikšmė, kuri dar neturi prasmės
+MSG_NOTIFY_OWN
+Būdinga įrenginiui
+MSG_NOTIFY_PRESSED
+Mygtukas buvo paspaustas
+MSG_NOTIFY_LID
+Dangtis buvo atidarytas arba uždarytas
+MSG_NOTIFY_BATTERY_STATE
+Pasikeitė akumuliatoriaus būsena
+MSG_NOTIFY_BATTERY_INFO
+Akumuliatorius buvo įdėtas, išimtas arba pakeistas
+MSG_NOTIFY_MAINS
+Kintamosios srovės adapteris buvo prijungtas arba atjungtas
+MSG_NOTIFY_SPEEDS
+Pasikeitė procesoriaus spartos
+MSG_NOTIFY_IDLE
+Pasikeitė procesoriaus neveikos būsenos
+MSG_NOTIFY_TEMPERATURE
+Pasikeitė temperatūra
+MSG_NOTIFY_TRIP_POINTS
+Pasikeitė temperatūrų slenksčiai
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Atsakymas
+MSG_EVAL_NOT_FOUND
+Tokio pavadinimo nėra.
+MSG_EVAL_FAILED
+Metodas baigėsi klaida: C:Log rodo, kokia.
+MSG_EVAL_BAD_ARGS
+Argumentai buvo atmesti.
+MSG_EVAL_NO_MEMORY
+Atsakymui nepakanka atminties.
+MSG_EVAL_NOT_STARTED
+Mikroprogramos kodas nepaleistas.
+MSG_EVAL_TOO_MANY
+Didžiausias metodo argumentų skaičius: %u.
+MSG_EVAL_BUFFER
+buferis, dydis %u B
+MSG_EVAL_PACKAGE
+paketas, elementų skaičius: %u
+MSG_EVAL_NAME
+pavadinimas %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+nieko
+MSG_EVAL_MORE_ROWS
+Dar neparodyta eilučių: %u
+;
+; What is no data.
+MSG_TYPE_FIELD
+laukas
+MSG_TYPE_DEVICE
+įrenginys
+MSG_TYPE_EVENT
+įvykis
+MSG_TYPE_METHOD
+metodas
+MSG_TYPE_MUTEX
+muteksas
+MSG_TYPE_REGION
+sritis
+MSG_TYPE_POWER
+maitinimo išteklius
+MSG_TYPE_PROCESSOR
+procesorius
+MSG_TYPE_THERMAL
+šiluminė zona
+MSG_TYPE_BUFFER_FIELD
+buferio laukas
+MSG_TYPE_TABLE
+lentelė
+MSG_TYPE_DEBUG
+derinimo objektas
+MSG_TYPE_OTHER
+objektas
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE yra TABLES, DEVICES, EVENTS arba EVALUATE\n
+MSG_NO_LIBRARY
+%s: nepavyksta atidaryti %s\n
+MSG_NO_MEMORY
+%s: nepakanka atminties\n
+MSG_NO_WINDOW
+%s: nepavyksta atidaryti lango\n

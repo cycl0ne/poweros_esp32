@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language nederlands
+## codeset 106
+; ACPI's strings in Dutch.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Starten...
+MSG_TAB_TABLES
+Tabellen
+MSG_TAB_DEVICES
+Apparaten
+MSG_TAB_EVENTS
+Gebeurtenissen
+MSG_TAB_EVALUATE
+Evalueren
+MSG_NOTICES
+Meldingen
+MSG_PATH
+_Naam
+MSG_ARGS
+_Argumenten
+MSG_RUN
+_Uitvoeren
+MSG_EVAL_WARNING
+Een methode is de eigen code van de firmware: één aanroep hier kan de machine veranderen.
+MSG_PICK_DEVICE
+Kies een apparaat om zijn bronnen te zien.
+MSG_RESOURCES_OF
+Bronnen van %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Deze machine heeft geen acpi.resource: er is geen firmwarecode om te starten.
+MSG_NO_TABLES
+Het bord heeft geen firmwaretabellen.
+MSG_HELD
+De laatste start van de firmwarecode kwam niet terug: Starten probeert het opnieuw.
+MSG_FIRMWARE_STARTED
+Firmwaretabellen van %s, %u vermeld: hun code is gestart.
+MSG_FIRMWARE_NOT_STARTED
+Firmwaretabellen van %s, %u vermeld: hun code is niet gestart.
+MSG_STARTING
+De firmwarecode wordt gestart ...
+MSG_STARTED
+De firmwarecode is gestart: C:Log zegt wat hij deed.
+MSG_NO_CODE
+De firmware heeft geen tabellen met code: er is niets te starten.
+MSG_NO_MODE
+De machine wilde niet naar de ACPI-modus, en er is niets van de firmware uitgevoerd: C:Log zegt waarom.
+MSG_START_FAILED
+De firmwarecode kon niet worden gestart: C:Log zegt waarom.
+MSG_NO_COMMAND
+C:Acpi kon niet worden uitgevoerd.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Het starten van de firmwarecode voert zijn methoden uit,\nen een methode kan de machine stilzetten.\n\nDe code starten?
+MSG_RETRY_ASK
+De laatste start van de firmwarecode kwam niet terug:\neen methode heeft de machine misschien stilgezet.\n\nOpnieuw starten?
+MSG_START_BUTTONS
+Starten|Annuleren
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tabel
+MSG_COLUMN_TABLE_KIND
+Wat het is
+MSG_COLUMN_REVISION
+Revisie
+MSG_COLUMN_MAKER
+Fabrikant
+MSG_COLUMN_MAKERS_NAME
+Aanduiding
+MSG_COLUMN_LENGTH
+Lengte
+MSG_COLUMN_ADDRESS
+Adres
+MSG_COLUMN_CHECKSUM
+Controle
+;
+; What a table is.
+MSG_TABLE_ROOT
+De wortel
+MSG_TABLE_LIST
+De lijst van tabellen
+MSG_TABLE_FIXED
+De vaste hardware
+MSG_TABLE_CODE
+De code
+MSG_TABLE_MORE_CODE
+Meer code
+MSG_TABLE_CONTROL
+Besturingsstructuur van de firmware
+MSG_TABLE_INTERRUPTS
+De interruptcontrollers
+MSG_TABLE_PCI
+PCI-configuratieruimte
+MSG_TABLE_TIMER
+De gebeurtenistimer
+MSG_TABLE_EC
+De embedded controller
+MSG_TABLE_PICTURE
+De opstartafbeelding
+MSG_TABLE_TIMES
+De tijden van de firmware
+MSG_TABLE_TPM
+De beveiligingschip
+MSG_TABLE_PROTECTIONS
+De beschermingen van de firmware
+MSG_TABLE_IOMMU
+De IOMMU
+MSG_TABLE_TOPOLOGY
+Processors en geheugen
+MSG_TABLE_DISTANCES
+Afstanden tussen knooppunten
+MSG_TABLE_VIDEO
+De videofirmware
+MSG_TABLE_ERRORS
+Hardwarefouten
+MSG_TABLE_CONSOLE
+De seriële console
+MSG_TABLE_DEBUG
+De debugpoort
+MSG_TABLE_WATCHDOG
+De watchdog
+MSG_TABLE_IDLE
+Rusttoestanden
+MSG_TABLE_UEFI
+Van UEFI zelf
+MSG_TABLE_IDENTITY
+De identiteit van de firmware
+MSG_TABLE_EMULATED
+Geëmuleerde apparaten
+MSG_TABLE_EMPTY
+item %u van de lijst is leeg
+MSG_TABLE_FACS_MISSING
+de besturingsstructuur op 0x%lx is er niet
+MSG_SUM_HOLDS
+klopt
+MSG_SUM_BROKEN
+klopt niet
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Apparaat
+MSG_COLUMN_DEVICE_KIND
+Wat het is
+MSG_COLUMN_IDENTITY
+Identiteit
+MSG_COLUMN_COMPATIBLE
+Compatibel met
+MSG_COLUMN_BUS_ADDRESS
+Adres
+MSG_COLUMN_UNIT
+Eenheid
+MSG_COLUMN_STATE
+Status
+MSG_NO_DEVICES
+Geen apparaten: de firmwarecode beschrijft er geen.
+MSG_DEVICES_NOT_STARTED
+Geen apparaten: de firmwarecode is niet gestart.
+;
+; A device's state.
+MSG_STATE_ON
+aan
+MSG_STATE_OFF
+uit
+MSG_STATE_FAILING
+defect
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI-hostbrug
+MSG_KIND_PCIE_HOST
+PCI Express-hostbrug
+MSG_KIND_ISA_BUS
+ISA-bus
+MSG_KIND_CONTAINER
+Container
+MSG_KIND_EC
+Embedded controller
+MSG_KIND_POWER_BUTTON
+Aan/uit-knop
+MSG_KIND_SLEEP_BUTTON
+Slaapknop
+MSG_KIND_LID
+Deksel
+MSG_KIND_BATTERY
+Accu
+MSG_KIND_MAINS
+Netadapter
+MSG_KIND_FAN
+Ventilator
+MSG_KIND_WMI
+Beheeraanroepen van de firmware
+MSG_KIND_CLOCK
+Realtimeklok
+MSG_KIND_EVENT_TIMER
+Gebeurtenistimer
+MSG_KIND_TIMER
+Intervaltimer
+MSG_KIND_DMA
+DMA-controller
+MSG_KIND_PIC
+Interruptcontroller
+MSG_KIND_SYSTEM_BOARD
+Systeembord
+MSG_KIND_BOARD_RESOURCES
+De bronnen van het bord
+MSG_KIND_KEYBOARD
+Toetsenbord
+MSG_KIND_MOUSE
+Muis
+MSG_KIND_SERIAL
+Seriële poort
+MSG_KIND_PRINTER_PORT
+Printerpoort
+MSG_KIND_FLOPPY
+Diskettecontroller
+MSG_KIND_SPEAKER
+Luidspreker
+MSG_KIND_FPU
+Wiskundige coprocessor
+MSG_KIND_LINK
+Interruptkoppeling
+MSG_KIND_PROCESSOR
+Processor
+MSG_KIND_PROCESSORS
+Processorcontainer
+MSG_KIND_GPE_BLOCK
+Gebeurtenisblok
+MSG_KIND_TIME_ALARM
+Tijd en alarm
+MSG_KIND_POWER_METER
+Vermogensmeter
+MSG_KIND_MODULE
+Module
+MSG_KIND_EVENT_DEVICE
+Algemene gebeurtenissen
+MSG_KIND_HID_I2C
+Invoerapparaat op I2C
+MSG_KIND_BUTTONS
+Knoppen
+MSG_KIND_TPM
+Beveiligingschip
+MSG_KIND_GPIO
+GPIO-controller
+MSG_KIND_I2C
+I2C-controller
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD-kaartcontroller
+MSG_KIND_POWER_ENGINE
+Energiebeheercontroller
+MSG_KIND_FIRMWARE_CONFIG
+Firmwareconfiguratie
+MSG_KIND_MEMORY
+Geheugen
+MSG_KIND_S0_IDLE
+Energiezuinige rusttoestand
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Bron
+MSG_COLUMN_WHERE
+Waar
+MSG_COLUMN_DETAILS
+Details
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Het apparaat noemt geen bronnen.
+MSG_RES_BROKEN
+De bronnen van het apparaat kunnen niet worden gelezen: C:Log zegt waar.
+MSG_RES_FAILED
+De methode van het apparaat voor zijn bronnen eindigde met een fout: C:Log zegt welke.
+MSG_RES_NO_MEMORY
+Er is niet genoeg geheugen voor de bronnen van het apparaat.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Geheugen
+MSG_RES_IO
+I/O-poorten
+MSG_RES_BUS
+Busnummers
+MSG_RES_SPACE
+Adresruimte %u
+MSG_RES_INTERRUPT
+Interrupt
+MSG_RES_DMA
+DMA-kanaal
+MSG_RES_REGISTER
+Register
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO-interrupt
+MSG_RES_I2C
+I2C-apparaat
+MSG_RES_SPI
+SPI-apparaat
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Cameraverbinding
+MSG_RES_PINS
+Pinnen
+MSG_RES_CLOCK
+Klok
+MSG_RES_CHOICE
+Een keuze uit bronnen
+MSG_RES_CHOICES_END
+Einde van de keuzes
+MSG_RES_VENDOR
+Fabrikantspecifiek
+MSG_RES_UNKNOWN
+Onbekend
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+via %s
+MSG_RES_OF
+van %s
+MSG_RES_CHIP_SELECT
+chip select %u
+MSG_RES_PORT
+poort %u
+MSG_RES_NO_LENGTH
+leeg
+MSG_RES_MOVES
+plaatsbaar, 0x%lx lang
+MSG_RES_TRANSLATED
+0x%lx hogerop opgeteld
+MSG_RES_PRODUCER
+omlaag doorgegeven
+MSG_RES_WRITABLE
+schrijfbaar
+MSG_RES_READ_ONLY
+alleen-lezen
+MSG_RES_CACHEABLE
+cachebaar
+MSG_RES_WRITE_COMBINING
+write-combining
+MSG_RES_PREFETCHABLE
+prefetchbaar
+MSG_RES_DECODE16
+16-bits decodering
+MSG_RES_EDGE
+flank
+MSG_RES_LEVEL
+niveau
+MSG_RES_ACTIVE_HIGH
+actief hoog
+MSG_RES_ACTIVE_LOW
+actief laag
+MSG_RES_ACTIVE_BOTH
+beide flanken
+MSG_RES_SHARED
+gedeeld
+MSG_RES_WAKES
+wekt de machine
+MSG_RES_BUS_MASTER
+busmaster
+MSG_RES_BITS
+%u bits vanaf bit %u
+MSG_RES_TEN_BIT
+10-bits adres
+MSG_RES_WORD_BITS
+%u-bits woorden
+MSG_RES_DEBOUNCE
+ontdendering %u,%02u ms
+MSG_RES_INPUT
+invoer
+MSG_RES_OUTPUT
+uitvoer
+MSG_RES_PRESERVE
+blijft ongewijzigd
+MSG_RES_IN_OUT
+invoer en uitvoer
+MSG_RES_PULL_UP
+pull-up
+MSG_RES_PULL_DOWN
+pull-down
+MSG_RES_FUNCTION
+functie %u
+MSG_RES_CONFIG
+configuratie %u: %u
+MSG_RES_RATED
+compatibiliteit %s, prestaties %s
+MSG_RES_BYTES
+%u bytes
+MSG_RATING_GOOD
+goed
+MSG_RATING_ACCEPTABLE
+aanvaardbaar
+MSG_RATING_SUBOPTIMAL
+slecht
+;
+; A register's space.
+MSG_SPACE_MEMORY
+in het geheugen
+MSG_SPACE_IO
+tussen de I/O-poorten
+MSG_SPACE_PCI
+in de PCI-configuratieruimte
+MSG_SPACE_EC
+in de embedded controller
+MSG_SPACE_FIXED
+in de processor
+MSG_SPACE_OTHER
+in een andere adresruimte
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Gebeurtenis
+MSG_COLUMN_METHOD
+Methode
+MSG_COLUMN_WAKES
+Wekt
+MSG_COLUMN_ON
+Aan
+MSG_COLUMN_RAISED
+Opgetreden
+MSG_NO_EVENTS
+Geen gebeurtenissen: de machine meldt er geen.
+MSG_EVENTS_NOT_STARTED
+Geen gebeurtenissen: de firmwarecode is niet gestart.
+;
+; An event.
+MSG_EVENT_LOCK
+De vergrendeling van de firmware teruggegeven
+MSG_EVENT_SLEEP_BUTTON
+De slaapknop
+MSG_EVENT_ALARM
+Het alarm van de klok
+MSG_EVENT_FIXED
+Vaste gebeurtenis %u
+MSG_EVENT_GENERAL
+Algemene gebeurtenis %u
+MSG_EVENT_CONTROLLER
+Algemene gebeurtenis %u: van de embedded controller
+MSG_EVENT_WAKES
+de machine
+MSG_EVENT_ON
+ja
+MSG_EVENT_OFF
+nee
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Tijd
+MSG_COLUMN_NODE
+Betreft
+MSG_COLUMN_VALUE
+Waarde
+MSG_COLUMN_MEANING
+Betekenis
+MSG_NOTICES_MISSED
+%u meldingen vóór deze zijn gemist
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Opnieuw zoeken naar apparaten op de bus
+MSG_NOTIFY_DEVICE_CHECK
+Opnieuw zoeken naar het apparaat
+MSG_NOTIFY_WAKE
+Het apparaat heeft de machine gewekt
+MSG_NOTIFY_EJECT
+Het apparaat moet eruit worden gehaald
+MSG_NOTIFY_CHECK_LIGHT
+Opnieuw zoeken naar het apparaat, niet naar onderliggende
+MSG_NOTIFY_FREQUENCY
+Het apparaat kan niet op de snelheid van de bus werken
+MSG_NOTIFY_BUS_MODE
+Het apparaat kan niet in de modus van de bus werken
+MSG_NOTIFY_POWER_FAULT
+De voeding van het apparaat is uitgevallen
+MSG_NOTIFY_CAPABILITIES
+De mogelijkheden van het apparaat zijn veranderd
+MSG_NOTIFY_LOCATION
+De plaats van het apparaat is veranderd
+MSG_NOTIFY_LOCALITY
+De nabijheid tot processors en geheugen is veranderd
+MSG_NOTIFY_SHUTDOWN
+De machine moet worden afgesloten
+MSG_NOTIFY_AFFINITY
+De processors van het apparaat zijn veranderd
+MSG_NOTIFY_MEMORY
+De bandbreedte van het geheugen is veranderd
+MSG_NOTIFY_RECOVER
+Het apparaat is losgekoppeld en moet worden hersteld
+MSG_NOTIFY_STARTED
+De firmwarecode is gestart
+MSG_NOTIFY_RESERVED
+Een waarde die nog geen betekenis heeft
+MSG_NOTIFY_OWN
+Apparaatspecifiek
+MSG_NOTIFY_PRESSED
+De knop is ingedrukt
+MSG_NOTIFY_LID
+Het deksel is geopend of gesloten
+MSG_NOTIFY_BATTERY_STATE
+De status van de accu is veranderd
+MSG_NOTIFY_BATTERY_INFO
+De accu is geplaatst, verwijderd of vervangen
+MSG_NOTIFY_MAINS
+De netadapter is aangesloten of losgekoppeld
+MSG_NOTIFY_SPEEDS
+De snelheden van de processor zijn veranderd
+MSG_NOTIFY_IDLE
+De rusttoestanden van de processor zijn veranderd
+MSG_NOTIFY_TEMPERATURE
+De temperatuur is veranderd
+MSG_NOTIFY_TRIP_POINTS
+De schakeltemperaturen zijn veranderd
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Antwoord
+MSG_EVAL_NOT_FOUND
+Zo'n naam bestaat niet.
+MSG_EVAL_FAILED
+De methode eindigde met een fout: C:Log zegt welke.
+MSG_EVAL_BAD_ARGS
+De argumenten zijn geweigerd.
+MSG_EVAL_NO_MEMORY
+Er is niet genoeg geheugen voor het antwoord.
+MSG_EVAL_NOT_STARTED
+De firmwarecode is niet gestart.
+MSG_EVAL_TOO_MANY
+Een methode accepteert hoogstens %u argumenten.
+MSG_EVAL_BUFFER
+een buffer van %u bytes
+MSG_EVAL_PACKAGE
+een pakket van %u
+MSG_EVAL_NAME
+de naam %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+niets
+MSG_EVAL_MORE_ROWS
+nog %u rijen niet getoond
+;
+; What is no data.
+MSG_TYPE_FIELD
+het veld
+MSG_TYPE_DEVICE
+het apparaat
+MSG_TYPE_EVENT
+de gebeurtenis
+MSG_TYPE_METHOD
+de methode
+MSG_TYPE_MUTEX
+de mutex
+MSG_TYPE_REGION
+de regio
+MSG_TYPE_POWER
+de voedingsbron
+MSG_TYPE_PROCESSOR
+de processor
+MSG_TYPE_THERMAL
+de thermische zone
+MSG_TYPE_BUFFER_FIELD
+het bufferveld
+MSG_TYPE_TABLE
+de tabel
+MSG_TYPE_DEBUG
+het debugobject
+MSG_TYPE_OTHER
+het object
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE is TABLES, DEVICES, EVENTS of EVALUATE\n
+MSG_NO_LIBRARY
+%s: kan %s niet openen\n
+MSG_NO_MEMORY
+%s: niet genoeg geheugen\n
+MSG_NO_WINDOW
+%s: het venster kan niet worden geopend\n

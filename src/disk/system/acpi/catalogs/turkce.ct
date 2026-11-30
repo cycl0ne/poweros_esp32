@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language turkce
+## codeset 106
+; ACPI's strings in Turkish.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Başlat...
+MSG_TAB_TABLES
+Tablolar
+MSG_TAB_DEVICES
+Aygıtlar
+MSG_TAB_EVENTS
+Olaylar
+MSG_TAB_EVALUATE
+Değerlendirme
+MSG_NOTICES
+Bildirimler
+MSG_PATH
+_Ad
+MSG_ARGS
+Bağımsız _değişkenler
+MSG_RUN
+Ça_lıştır
+MSG_EVAL_WARNING
+Bir yöntem, üretici yazılımının kendi kodudur: burada çalıştırılan bir yöntem bilgisayarı değiştirebilir.
+MSG_PICK_DEVICE
+Kaynaklarını görmek için bir aygıt seçin.
+MSG_RESOURCES_OF
+%s kaynakları
+;
+; The status line.
+MSG_NO_RESOURCE
+Bu bilgisayarda acpi.resource yok: başlatılacak üretici yazılımı kodu yok.
+MSG_NO_TABLES
+Kartta üretici yazılımı tablosu yok.
+MSG_HELD
+Üretici yazılımı kodunun son başlatılışı geri dönmedi: Başlat yeniden dener.
+MSG_FIRMWARE_STARTED
+Üretici yazılımı tabloları %s yapımı, listede %u tane: kodları başlatıldı.
+MSG_FIRMWARE_NOT_STARTED
+Üretici yazılımı tabloları %s yapımı, listede %u tane: kodları başlatılmadı.
+MSG_STARTING
+Üretici yazılımı kodu başlatılıyor ...
+MSG_STARTED
+Üretici yazılımı kodu başlatıldı: ne yaptığını C:Log gösterir.
+MSG_NO_CODE
+Üretici yazılımının kod tablosu yok: başlatılacak bir şey yok.
+MSG_NO_MODE
+Bilgisayar ACPI moduna geçmedi ve üretici yazılımından hiçbir şey çalıştırılmadı: nedenini C:Log gösterir.
+MSG_START_FAILED
+Üretici yazılımı kodu başlatılamadı: nedenini C:Log gösterir.
+MSG_NO_COMMAND
+C:Acpi çalıştırılamadı.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Üretici yazılımı kodunu başlatmak yöntemlerini çalıştırır\nve bir yöntem bilgisayarı durdurabilir.\n\nBaşlatılsın mı?
+MSG_RETRY_ASK
+Üretici yazılımı kodunun son başlatılışı geri dönmedi:\nbir yöntem bilgisayarı durdurmuş olabilir.\n\nTekrar başlatılsın mı?
+MSG_START_BUTTONS
+Başlat|İptal
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tablo
+MSG_COLUMN_TABLE_KIND
+Ne olduğu
+MSG_COLUMN_REVISION
+Revizyon
+MSG_COLUMN_MAKER
+Üretici
+MSG_COLUMN_MAKERS_NAME
+Tablo adı
+MSG_COLUMN_LENGTH
+Uzunluk
+MSG_COLUMN_ADDRESS
+Adres
+MSG_COLUMN_CHECKSUM
+Sağlama
+;
+; What a table is.
+MSG_TABLE_ROOT
+Kök
+MSG_TABLE_LIST
+Tablo listesi
+MSG_TABLE_FIXED
+Sabit donanım
+MSG_TABLE_CODE
+Kod
+MSG_TABLE_MORE_CODE
+Ek kod
+MSG_TABLE_CONTROL
+Üretici yazılımının denetim yapısı
+MSG_TABLE_INTERRUPTS
+Kesme denetleyicileri
+MSG_TABLE_PCI
+PCI yapılandırma alanı
+MSG_TABLE_TIMER
+Olay zamanlayıcısı
+MSG_TABLE_EC
+Gömülü denetleyici
+MSG_TABLE_PICTURE
+Açılış resmi
+MSG_TABLE_TIMES
+Üretici yazılımının süreleri
+MSG_TABLE_TPM
+Güvenlik yongası
+MSG_TABLE_PROTECTIONS
+Üretici yazılımının korumaları
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+İşlemciler ve bellek
+MSG_TABLE_DISTANCES
+Düğümler arası uzaklıklar
+MSG_TABLE_VIDEO
+Video üretici yazılımı
+MSG_TABLE_ERRORS
+Donanım hataları
+MSG_TABLE_CONSOLE
+Seri konsol
+MSG_TABLE_DEBUG
+Hata ayıklama bağlantı noktası
+MSG_TABLE_WATCHDOG
+Bekçi zamanlayıcısı
+MSG_TABLE_IDLE
+Boşta kalma durumları
+MSG_TABLE_UEFI
+UEFI'ye özgü
+MSG_TABLE_IDENTITY
+Üretici yazılımının kimliği
+MSG_TABLE_EMULATED
+Öykünülen aygıtlar
+MSG_TABLE_EMPTY
+listenin %u. girdisi boş
+MSG_TABLE_FACS_MISSING
+0x%lx adresindeki denetim yapısı yok
+MSG_SUM_HOLDS
+doğru
+MSG_SUM_BROKEN
+bozuk
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Aygıt
+MSG_COLUMN_DEVICE_KIND
+Ne olduğu
+MSG_COLUMN_IDENTITY
+Kimlik
+MSG_COLUMN_COMPATIBLE
+Uyumlu olduğu
+MSG_COLUMN_BUS_ADDRESS
+Adres
+MSG_COLUMN_UNIT
+Birim
+MSG_COLUMN_STATE
+Durum
+MSG_NO_DEVICES
+Aygıt yok: üretici yazılımı kodu hiçbirini tanımlamıyor.
+MSG_DEVICES_NOT_STARTED
+Aygıt yok: üretici yazılımı kodu başlatılmadı.
+;
+; A device's state.
+MSG_STATE_ON
+açık
+MSG_STATE_OFF
+kapalı
+MSG_STATE_FAILING
+arızalı
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI ana köprüsü
+MSG_KIND_PCIE_HOST
+PCI Express ana köprüsü
+MSG_KIND_ISA_BUS
+ISA veri yolu
+MSG_KIND_CONTAINER
+Kapsayıcı
+MSG_KIND_EC
+Gömülü denetleyici
+MSG_KIND_POWER_BUTTON
+Güç düğmesi
+MSG_KIND_SLEEP_BUTTON
+Uyku düğmesi
+MSG_KIND_LID
+Kapak
+MSG_KIND_BATTERY
+Pil
+MSG_KIND_MAINS
+Şebeke adaptörü
+MSG_KIND_FAN
+Fan
+MSG_KIND_WMI
+Üretici yazılımının yönetim çağrıları
+MSG_KIND_CLOCK
+Gerçek zamanlı saat
+MSG_KIND_EVENT_TIMER
+Olay zamanlayıcısı
+MSG_KIND_TIMER
+Aralık zamanlayıcısı
+MSG_KIND_DMA
+DMA denetleyicisi
+MSG_KIND_PIC
+Kesme denetleyicisi
+MSG_KIND_SYSTEM_BOARD
+Sistem kartı
+MSG_KIND_BOARD_RESOURCES
+Kartın kaynakları
+MSG_KIND_KEYBOARD
+Klavye
+MSG_KIND_MOUSE
+Fare
+MSG_KIND_SERIAL
+Seri bağlantı noktası
+MSG_KIND_PRINTER_PORT
+Yazıcı bağlantı noktası
+MSG_KIND_FLOPPY
+Disket denetleyicisi
+MSG_KIND_SPEAKER
+Hoparlör
+MSG_KIND_FPU
+Matematik yardımcı işlemcisi
+MSG_KIND_LINK
+Kesme bağlantısı
+MSG_KIND_PROCESSOR
+İşlemci
+MSG_KIND_PROCESSORS
+İşlemci kapsayıcısı
+MSG_KIND_GPE_BLOCK
+Olay bloğu
+MSG_KIND_TIME_ALARM
+Saat ve alarm
+MSG_KIND_POWER_METER
+Güç ölçer
+MSG_KIND_MODULE
+Modül
+MSG_KIND_EVENT_DEVICE
+Genel olaylar
+MSG_KIND_HID_I2C
+I2C üzerinde giriş aygıtı
+MSG_KIND_BUTTONS
+Düğmeler
+MSG_KIND_TPM
+Güvenlik yongası
+MSG_KIND_GPIO
+GPIO denetleyicisi
+MSG_KIND_I2C
+I2C denetleyicisi
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD kart denetleyicisi
+MSG_KIND_POWER_ENGINE
+Güç yönetimi denetleyicisi
+MSG_KIND_FIRMWARE_CONFIG
+Üretici yazılımı yapılandırması
+MSG_KIND_MEMORY
+Bellek
+MSG_KIND_S0_IDLE
+Düşük güçte boşta kalma
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Kaynak
+MSG_COLUMN_WHERE
+Konum
+MSG_COLUMN_DETAILS
+Ayrıntılar
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Aygıt hiçbir kaynak belirtmiyor.
+MSG_RES_BROKEN
+Aygıtın kaynakları okunamıyor: nerede olduğunu C:Log gösterir.
+MSG_RES_FAILED
+Aygıtın kaynak yöntemi bir hatayla sona erdi: hangi hata olduğunu C:Log gösterir.
+MSG_RES_NO_MEMORY
+Aygıtın kaynakları için yeterli bellek yok.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Bellek
+MSG_RES_IO
+I/O bağlantı noktaları
+MSG_RES_BUS
+Veri yolu numaraları
+MSG_RES_SPACE
+Alan %u
+MSG_RES_INTERRUPT
+Kesme
+MSG_RES_DMA
+DMA kanalı
+MSG_RES_REGISTER
+Yazmaç
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO kesmesi
+MSG_RES_I2C
+I2C aygıtı
+MSG_RES_SPI
+SPI aygıtı
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Kamera bağlantısı
+MSG_RES_PINS
+Pinler
+MSG_RES_CLOCK
+Saat
+MSG_RES_CHOICE
+Bir kaynak seçeneği
+MSG_RES_CHOICES_END
+Seçeneklerin sonu
+MSG_RES_VENDOR
+Üreticiye özgü
+MSG_RES_UNKNOWN
+Bilinmeyen
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+%s üzerinden
+MSG_RES_OF
+%s üzerinde
+MSG_RES_CHIP_SELECT
+yonga seçimi %u
+MSG_RES_PORT
+bağlantı noktası %u
+MSG_RES_NO_LENGTH
+boş
+MSG_RES_MOVES
+kaydırılabilir, boyut 0x%lx
+MSG_RES_TRANSLATED
+yukarıda 0x%lx eklenir
+MSG_RES_PRODUCER
+aşağıya aktarılır
+MSG_RES_WRITABLE
+yazılabilir
+MSG_RES_READ_ONLY
+salt okunur
+MSG_RES_CACHEABLE
+önbelleğe alınabilir
+MSG_RES_WRITE_COMBINING
+yazma birleştirme
+MSG_RES_PREFETCHABLE
+önceden getirilebilir
+MSG_RES_DECODE16
+16 bit kod çözme
+MSG_RES_EDGE
+kenar
+MSG_RES_LEVEL
+düzey
+MSG_RES_ACTIVE_HIGH
+etkin yüksek
+MSG_RES_ACTIVE_LOW
+etkin düşük
+MSG_RES_ACTIVE_BOTH
+her iki kenar
+MSG_RES_SHARED
+paylaşımlı
+MSG_RES_WAKES
+bilgisayarı uyandırır
+MSG_RES_BUS_MASTER
+veri yolu yöneticisi
+MSG_RES_BITS
+%u bit, %u. bitten başlayarak
+MSG_RES_TEN_BIT
+10 bit adres
+MSG_RES_WORD_BITS
+%u bitlik sözcükler
+MSG_RES_DEBOUNCE
+sıçrama önleme %u,%02u ms
+MSG_RES_INPUT
+giriş
+MSG_RES_OUTPUT
+çıkış
+MSG_RES_PRESERVE
+olduğu gibi korunur
+MSG_RES_IN_OUT
+giriş ve çıkış
+MSG_RES_PULL_UP
+yukarı çekilmiş
+MSG_RES_PULL_DOWN
+aşağı çekilmiş
+MSG_RES_FUNCTION
+işlev %u
+MSG_RES_CONFIG
+yapılandırma %u: %u
+MSG_RES_RATED
+uyumluluk %s, performans %s
+MSG_RES_BYTES
+%u bayt
+MSG_RATING_GOOD
+iyi
+MSG_RATING_ACCEPTABLE
+kabul edilebilir
+MSG_RATING_SUBOPTIMAL
+zayıf
+;
+; A register's space.
+MSG_SPACE_MEMORY
+bellekte
+MSG_SPACE_IO
+I/O bağlantı noktaları arasında
+MSG_SPACE_PCI
+PCI yapılandırma alanında
+MSG_SPACE_EC
+gömülü denetleyicide
+MSG_SPACE_FIXED
+işlemcide
+MSG_SPACE_OTHER
+başka bir alanda
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Olay
+MSG_COLUMN_METHOD
+Yöntem
+MSG_COLUMN_WAKES
+Uyandırır
+MSG_COLUMN_ON
+Açık
+MSG_COLUMN_RAISED
+Tetiklenme
+MSG_NO_EVENTS
+Olay yok: bilgisayar hiçbirini bildirmiyor.
+MSG_EVENTS_NOT_STARTED
+Olay yok: üretici yazılımı kodu başlatılmadı.
+;
+; An event.
+MSG_EVENT_LOCK
+Üretici yazılımının kilidi geri verildi
+MSG_EVENT_SLEEP_BUTTON
+Uyku düğmesi
+MSG_EVENT_ALARM
+Saatin alarmı
+MSG_EVENT_FIXED
+Sabit olay %u
+MSG_EVENT_GENERAL
+Genel olay %u
+MSG_EVENT_CONTROLLER
+Genel olay %u: gömülü denetleyicinin
+MSG_EVENT_WAKES
+bilgisayarı
+MSG_EVENT_ON
+evet
+MSG_EVENT_OFF
+hayır
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Saat
+MSG_COLUMN_NODE
+İlgili
+MSG_COLUMN_VALUE
+Değer
+MSG_COLUMN_MEANING
+Anlamı
+MSG_NOTICES_MISSED
+bundan önceki %u bildirim kaçırıldı
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Veri yolundaki aygıtlar yeniden aranmalı
+MSG_NOTIFY_DEVICE_CHECK
+Aygıt yeniden aranmalı
+MSG_NOTIFY_WAKE
+Aygıt bilgisayarı uyandırdı
+MSG_NOTIFY_EJECT
+Aygıtın çıkarılması isteniyor
+MSG_NOTIFY_CHECK_LIGHT
+Aygıt, alt öğeleri olmadan yeniden aranmalı
+MSG_NOTIFY_FREQUENCY
+Aygıt veri yolunun hızında çalışamıyor
+MSG_NOTIFY_BUS_MODE
+Aygıt veri yolunun modunda çalışamıyor
+MSG_NOTIFY_POWER_FAULT
+Aygıtın gücü kesildi
+MSG_NOTIFY_CAPABILITIES
+Aygıtın yetenekleri değişti
+MSG_NOTIFY_LOCATION
+Aygıtın yeri değişti
+MSG_NOTIFY_LOCALITY
+Aygıtın işlemcilere ve belleğe yakınlığı değişti
+MSG_NOTIFY_SHUTDOWN
+Bilgisayarın kapatılması isteniyor
+MSG_NOTIFY_AFFINITY
+Aygıtın işlemcileri değişti
+MSG_NOTIFY_MEMORY
+Belleğin bant genişliği değişti
+MSG_NOTIFY_RECOVER
+Aygıtın bağlantısı kesildi ve kurtarılmalı
+MSG_NOTIFY_STARTED
+Üretici yazılımı kodu başlatıldı
+MSG_NOTIFY_RESERVED
+Henüz anlamı olmayan bir değer
+MSG_NOTIFY_OWN
+Aygıta özgü
+MSG_NOTIFY_PRESSED
+Düğmeye basıldı
+MSG_NOTIFY_LID
+Kapak açıldı ya da kapandı
+MSG_NOTIFY_BATTERY_STATE
+Pilin durumu değişti
+MSG_NOTIFY_BATTERY_INFO
+Pil takıldı, çıkarıldı ya da değiştirildi
+MSG_NOTIFY_MAINS
+Şebeke adaptörü takıldı ya da çıkarıldı
+MSG_NOTIFY_SPEEDS
+İşlemcinin hızları değişti
+MSG_NOTIFY_IDLE
+İşlemcinin boşta kalma durumları değişti
+MSG_NOTIFY_TEMPERATURE
+Sıcaklık değişti
+MSG_NOTIFY_TRIP_POINTS
+Sıcaklık eşikleri değişti
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Yanıt
+MSG_EVAL_NOT_FOUND
+Böyle bir ad yok.
+MSG_EVAL_FAILED
+Yöntem bir hatayla sona erdi: hangi hata olduğunu C:Log gösterir.
+MSG_EVAL_BAD_ARGS
+Bağımsız değişkenler reddedildi.
+MSG_EVAL_NO_MEMORY
+Yanıt için yeterli bellek yok.
+MSG_EVAL_NOT_STARTED
+Üretici yazılımı kodu başlatılmadı.
+MSG_EVAL_TOO_MANY
+Bir yöntem en fazla %u bağımsız değişken alır.
+MSG_EVAL_BUFFER
+%u baytlık bir arabellek
+MSG_EVAL_PACKAGE
+%u öğeli bir paket
+MSG_EVAL_NAME
+%s adı
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+hiçbir şey
+MSG_EVAL_MORE_ROWS
+gösterilmeyen %u satır daha
+;
+; What is no data.
+MSG_TYPE_FIELD
+alan
+MSG_TYPE_DEVICE
+aygıt
+MSG_TYPE_EVENT
+olay
+MSG_TYPE_METHOD
+yöntem
+MSG_TYPE_MUTEX
+mutex
+MSG_TYPE_REGION
+bölge
+MSG_TYPE_POWER
+güç kaynağı
+MSG_TYPE_PROCESSOR
+işlemci
+MSG_TYPE_THERMAL
+termal bölge
+MSG_TYPE_BUFFER_FIELD
+arabellek alanı
+MSG_TYPE_TABLE
+tablo
+MSG_TYPE_DEBUG
+hata ayıklama nesnesi
+MSG_TYPE_OTHER
+nesne
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE değeri TABLES, DEVICES, EVENTS ya da EVALUATE olabilir\n
+MSG_NO_LIBRARY
+%s: %s açılamıyor\n
+MSG_NO_MEMORY
+%s: yeterli bellek yok\n
+MSG_NO_WINDOW
+%s: pencere açılamıyor\n

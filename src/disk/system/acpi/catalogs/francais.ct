@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language francais
+## codeset 106
+; ACPI's strings in French.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Démarrer...
+MSG_TAB_TABLES
+Tables
+MSG_TAB_DEVICES
+Périphériques
+MSG_TAB_EVENTS
+Événements
+MSG_TAB_EVALUATE
+Évaluation
+MSG_NOTICES
+Notifications
+MSG_PATH
+_Nom
+MSG_ARGS
+_Arguments
+MSG_RUN
+_Exécuter
+MSG_EVAL_WARNING
+Une méthode est le code propre du micrologiciel : en exécuter une ici peut modifier la machine.
+MSG_PICK_DEVICE
+Choisissez un périphérique pour voir ses ressources.
+MSG_RESOURCES_OF
+Ressources de %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Cette machine n'a pas d'acpi.resource : il n'y a pas de code du micrologiciel à démarrer.
+MSG_NO_TABLES
+La carte n'a pas de tables du micrologiciel.
+MSG_HELD
+Le dernier démarrage du code du micrologiciel n'a pas rendu la main : Démarrer le relance.
+MSG_FIRMWARE_STARTED
+Tables du micrologiciel par %s, %u répertoriées : leur code est démarré.
+MSG_FIRMWARE_NOT_STARTED
+Tables du micrologiciel par %s, %u répertoriées : leur code n'est pas démarré.
+MSG_STARTING
+Démarrage du code du micrologiciel ...
+MSG_STARTED
+Le code du micrologiciel est démarré : C:Log indique ce qu'il a fait.
+MSG_NO_CODE
+Le micrologiciel n'a pas de tables de code : il n'y a rien à démarrer.
+MSG_NO_MODE
+La machine n'a pas voulu passer en mode ACPI, et rien du micrologiciel n'a été exécuté : C:Log indique pourquoi.
+MSG_START_FAILED
+Le code du micrologiciel n'a pas pu être démarré : C:Log indique pourquoi.
+MSG_NO_COMMAND
+C:Acpi n'a pas pu être exécuté.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Démarrer le code du micrologiciel exécute ses méthodes,\net une méthode peut arrêter la machine.\n\nLe démarrer ?
+MSG_RETRY_ASK
+Le dernier démarrage du code du micrologiciel n'a pas rendu la main :\nune méthode a peut-être arrêté la machine.\n\nLe démarrer à nouveau ?
+MSG_START_BUTTONS
+Démarrer|Annuler
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Table
+MSG_COLUMN_TABLE_KIND
+Nature
+MSG_COLUMN_REVISION
+Révision
+MSG_COLUMN_MAKER
+Fabricant
+MSG_COLUMN_MAKERS_NAME
+Désignation
+MSG_COLUMN_LENGTH
+Longueur
+MSG_COLUMN_ADDRESS
+Adresse
+MSG_COLUMN_CHECKSUM
+Somme
+;
+; What a table is.
+MSG_TABLE_ROOT
+La racine
+MSG_TABLE_LIST
+La liste des tables
+MSG_TABLE_FIXED
+Le matériel fixe
+MSG_TABLE_CODE
+Le code
+MSG_TABLE_MORE_CODE
+Code supplémentaire
+MSG_TABLE_CONTROL
+Structure de contrôle du micrologiciel
+MSG_TABLE_INTERRUPTS
+Les contrôleurs d'interruptions
+MSG_TABLE_PCI
+Espace de configuration PCI
+MSG_TABLE_TIMER
+Le temporisateur d'événements
+MSG_TABLE_EC
+Le contrôleur intégré
+MSG_TABLE_PICTURE
+L'image de démarrage
+MSG_TABLE_TIMES
+Les temps du micrologiciel
+MSG_TABLE_TPM
+La puce de sécurité
+MSG_TABLE_PROTECTIONS
+Les protections du micrologiciel
+MSG_TABLE_IOMMU
+L'IOMMU
+MSG_TABLE_TOPOLOGY
+Processeurs et mémoire
+MSG_TABLE_DISTANCES
+Distances entre nœuds
+MSG_TABLE_VIDEO
+Le micrologiciel vidéo
+MSG_TABLE_ERRORS
+Erreurs matérielles
+MSG_TABLE_CONSOLE
+La console série
+MSG_TABLE_DEBUG
+Le port de débogage
+MSG_TABLE_WATCHDOG
+Le chien de garde
+MSG_TABLE_IDLE
+États d'inactivité
+MSG_TABLE_UEFI
+Propre à l'UEFI
+MSG_TABLE_IDENTITY
+L'identité du micrologiciel
+MSG_TABLE_EMULATED
+Périphériques émulés
+MSG_TABLE_EMPTY
+l'entrée %u de la liste est vide
+MSG_TABLE_FACS_MISSING
+la structure de contrôle à 0x%lx est absente
+MSG_SUM_HOLDS
+correcte
+MSG_SUM_BROKEN
+erronée
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Périphérique
+MSG_COLUMN_DEVICE_KIND
+Nature
+MSG_COLUMN_IDENTITY
+Identité
+MSG_COLUMN_COMPATIBLE
+Compatible avec
+MSG_COLUMN_BUS_ADDRESS
+Adresse
+MSG_COLUMN_UNIT
+Unité
+MSG_COLUMN_STATE
+État
+MSG_NO_DEVICES
+Aucun périphérique : le code du micrologiciel n'en décrit aucun.
+MSG_DEVICES_NOT_STARTED
+Aucun périphérique : le code du micrologiciel n'est pas démarré.
+;
+; A device's state.
+MSG_STATE_ON
+activé
+MSG_STATE_OFF
+désactivé
+MSG_STATE_FAILING
+défaillant
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+Pont hôte PCI
+MSG_KIND_PCIE_HOST
+Pont hôte PCI Express
+MSG_KIND_ISA_BUS
+Bus ISA
+MSG_KIND_CONTAINER
+Conteneur
+MSG_KIND_EC
+Contrôleur intégré
+MSG_KIND_POWER_BUTTON
+Bouton d'alimentation
+MSG_KIND_SLEEP_BUTTON
+Bouton de mise en veille
+MSG_KIND_LID
+Capot
+MSG_KIND_BATTERY
+Batterie
+MSG_KIND_MAINS
+Adaptateur secteur
+MSG_KIND_FAN
+Ventilateur
+MSG_KIND_WMI
+Appels de gestion du micrologiciel
+MSG_KIND_CLOCK
+Horloge temps réel
+MSG_KIND_EVENT_TIMER
+Temporisateur d'événements
+MSG_KIND_TIMER
+Temporisateur d'intervalles
+MSG_KIND_DMA
+Contrôleur DMA
+MSG_KIND_PIC
+Contrôleur d'interruptions
+MSG_KIND_SYSTEM_BOARD
+Carte système
+MSG_KIND_BOARD_RESOURCES
+Les ressources de la carte
+MSG_KIND_KEYBOARD
+Clavier
+MSG_KIND_MOUSE
+Souris
+MSG_KIND_SERIAL
+Port série
+MSG_KIND_PRINTER_PORT
+Port imprimante
+MSG_KIND_FLOPPY
+Contrôleur de disquettes
+MSG_KIND_SPEAKER
+Haut-parleur
+MSG_KIND_FPU
+Coprocesseur mathématique
+MSG_KIND_LINK
+Lien d'interruption
+MSG_KIND_PROCESSOR
+Processeur
+MSG_KIND_PROCESSORS
+Conteneur de processeurs
+MSG_KIND_GPE_BLOCK
+Bloc d'événements
+MSG_KIND_TIME_ALARM
+Heure et alarme
+MSG_KIND_POWER_METER
+Wattmètre
+MSG_KIND_MODULE
+Module
+MSG_KIND_EVENT_DEVICE
+Événements génériques
+MSG_KIND_HID_I2C
+Périphérique d'entrée sur I2C
+MSG_KIND_BUTTONS
+Boutons
+MSG_KIND_TPM
+Puce de sécurité
+MSG_KIND_GPIO
+Contrôleur GPIO
+MSG_KIND_I2C
+Contrôleur I2C
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+Contrôleur de cartes SD
+MSG_KIND_POWER_ENGINE
+Contrôleur de gestion de l'énergie
+MSG_KIND_FIRMWARE_CONFIG
+Configuration du micrologiciel
+MSG_KIND_MEMORY
+Mémoire
+MSG_KIND_S0_IDLE
+Inactivité à faible consommation
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Ressource
+MSG_COLUMN_WHERE
+Emplacement
+MSG_COLUMN_DETAILS
+Détails
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Le périphérique n'indique aucune ressource.
+MSG_RES_BROKEN
+Les ressources du périphérique ne peuvent pas être lues : C:Log indique où.
+MSG_RES_FAILED
+La méthode du périphérique pour ses ressources s'est terminée par une erreur : C:Log indique laquelle.
+MSG_RES_NO_MEMORY
+Il n'y a pas assez de mémoire pour les ressources du périphérique.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Mémoire
+MSG_RES_IO
+Ports I/O
+MSG_RES_BUS
+Numéros de bus
+MSG_RES_SPACE
+Espace %u
+MSG_RES_INTERRUPT
+Interruption
+MSG_RES_DMA
+Canal DMA
+MSG_RES_REGISTER
+Registre
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+Interruption GPIO
+MSG_RES_I2C
+Périphérique I2C
+MSG_RES_SPI
+Périphérique SPI
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Liaison caméra
+MSG_RES_PINS
+Broches
+MSG_RES_CLOCK
+Horloge
+MSG_RES_CHOICE
+Un choix de ressources
+MSG_RES_CHOICES_END
+Fin des choix
+MSG_RES_VENDOR
+Propre au fabricant
+MSG_RES_UNKNOWN
+Inconnue
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+via %s
+MSG_RES_OF
+de %s
+MSG_RES_CHIP_SELECT
+sélection de puce %u
+MSG_RES_PORT
+port %u
+MSG_RES_NO_LENGTH
+vide
+MSG_RES_MOVES
+mobile, taille 0x%lx
+MSG_RES_TRANSLATED
+0x%lx ajouté en amont
+MSG_RES_PRODUCER
+transmis en aval
+MSG_RES_WRITABLE
+lecture/écriture
+MSG_RES_READ_ONLY
+lecture seule
+MSG_RES_CACHEABLE
+mise en cache
+MSG_RES_WRITE_COMBINING
+écritures combinées
+MSG_RES_PREFETCHABLE
+préchargeable
+MSG_RES_DECODE16
+décodage 16 bits
+MSG_RES_EDGE
+front
+MSG_RES_LEVEL
+niveau
+MSG_RES_ACTIVE_HIGH
+active à l'état haut
+MSG_RES_ACTIVE_LOW
+active à l'état bas
+MSG_RES_ACTIVE_BOTH
+les deux fronts
+MSG_RES_SHARED
+partagée
+MSG_RES_WAKES
+réveille la machine
+MSG_RES_BUS_MASTER
+maître de bus
+MSG_RES_BITS
+%u bits à partir du bit %u
+MSG_RES_TEN_BIT
+adresse sur 10 bits
+MSG_RES_WORD_BITS
+mots de %u bits
+MSG_RES_DEBOUNCE
+anti-rebond %u,%02u ms
+MSG_RES_INPUT
+entrée
+MSG_RES_OUTPUT
+sortie
+MSG_RES_PRESERVE
+conservé tel quel
+MSG_RES_IN_OUT
+entrée et sortie
+MSG_RES_PULL_UP
+tiré vers le haut
+MSG_RES_PULL_DOWN
+tiré vers le bas
+MSG_RES_FUNCTION
+fonction %u
+MSG_RES_CONFIG
+configuration %u : %u
+MSG_RES_RATED
+%s pour la compatibilité, %s pour les performances
+MSG_RES_BYTES
+%u octets
+MSG_RATING_GOOD
+bon
+MSG_RATING_ACCEPTABLE
+acceptable
+MSG_RATING_SUBOPTIMAL
+médiocre
+;
+; A register's space.
+MSG_SPACE_MEMORY
+en mémoire
+MSG_SPACE_IO
+parmi les ports I/O
+MSG_SPACE_PCI
+dans l'espace de configuration PCI
+MSG_SPACE_EC
+dans le contrôleur intégré
+MSG_SPACE_FIXED
+dans le processeur
+MSG_SPACE_OTHER
+dans un autre espace
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Événement
+MSG_COLUMN_METHOD
+Méthode
+MSG_COLUMN_WAKES
+Réveille
+MSG_COLUMN_ON
+Activé
+MSG_COLUMN_RAISED
+Déclenchements
+MSG_NO_EVENTS
+Aucun événement : la machine n'en signale aucun.
+MSG_EVENTS_NOT_STARTED
+Aucun événement : le code du micrologiciel n'est pas démarré.
+;
+; An event.
+MSG_EVENT_LOCK
+Le verrou du micrologiciel rendu
+MSG_EVENT_SLEEP_BUTTON
+Le bouton de mise en veille
+MSG_EVENT_ALARM
+L'alarme de l'horloge
+MSG_EVENT_FIXED
+Événement fixe %u
+MSG_EVENT_GENERAL
+Événement général %u
+MSG_EVENT_CONTROLLER
+Événement général %u : celui du contrôleur intégré
+MSG_EVENT_WAKES
+la machine
+MSG_EVENT_ON
+oui
+MSG_EVENT_OFF
+non
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Heure
+MSG_COLUMN_NODE
+Concerne
+MSG_COLUMN_VALUE
+Valeur
+MSG_COLUMN_MEANING
+Signification
+MSG_NOTICES_MISSED
+%u notifications avant celle-ci ont été manquées
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Rechercher à nouveau les périphériques sur le bus
+MSG_NOTIFY_DEVICE_CHECK
+Rechercher à nouveau le périphérique
+MSG_NOTIFY_WAKE
+Le périphérique a réveillé la machine
+MSG_NOTIFY_EJECT
+Le retrait du périphérique est demandé
+MSG_NOTIFY_CHECK_LIGHT
+Rechercher à nouveau le périphérique, sans ses enfants
+MSG_NOTIFY_FREQUENCY
+Le périphérique ne peut pas fonctionner à la vitesse du bus
+MSG_NOTIFY_BUS_MODE
+Le périphérique ne peut pas fonctionner dans le mode du bus
+MSG_NOTIFY_POWER_FAULT
+L'alimentation du périphérique a fait défaut
+MSG_NOTIFY_CAPABILITIES
+Les capacités du périphérique ont changé
+MSG_NOTIFY_LOCATION
+L'emplacement du périphérique a changé
+MSG_NOTIFY_LOCALITY
+La proximité avec les processeurs et la mémoire a changé
+MSG_NOTIFY_SHUTDOWN
+L'arrêt de la machine est demandé
+MSG_NOTIFY_AFFINITY
+Les processeurs du périphérique ont changé
+MSG_NOTIFY_MEMORY
+La bande passante de la mémoire a changé
+MSG_NOTIFY_RECOVER
+Le périphérique a été déconnecté et doit être récupéré
+MSG_NOTIFY_STARTED
+Le code du micrologiciel est démarré
+MSG_NOTIFY_RESERVED
+Une valeur encore sans signification
+MSG_NOTIFY_OWN
+Propre au périphérique
+MSG_NOTIFY_PRESSED
+Le bouton a été pressé
+MSG_NOTIFY_LID
+Le capot a été ouvert ou fermé
+MSG_NOTIFY_BATTERY_STATE
+L'état de la batterie a changé
+MSG_NOTIFY_BATTERY_INFO
+La batterie a été insérée, retirée ou remplacée
+MSG_NOTIFY_MAINS
+L'adaptateur secteur a été branché ou débranché
+MSG_NOTIFY_SPEEDS
+Les vitesses du processeur ont changé
+MSG_NOTIFY_IDLE
+Les états d'inactivité du processeur ont changé
+MSG_NOTIFY_TEMPERATURE
+La température a changé
+MSG_NOTIFY_TRIP_POINTS
+Les seuils de température ont changé
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Réponse
+MSG_EVAL_NOT_FOUND
+Ce nom n'existe pas.
+MSG_EVAL_FAILED
+La méthode s'est terminée par une erreur : C:Log indique laquelle.
+MSG_EVAL_BAD_ARGS
+Les arguments ont été refusés.
+MSG_EVAL_NO_MEMORY
+Il n'y a pas assez de mémoire pour la réponse.
+MSG_EVAL_NOT_STARTED
+Le code du micrologiciel n'est pas démarré.
+MSG_EVAL_TOO_MANY
+Une méthode accepte au plus %u arguments.
+MSG_EVAL_BUFFER
+un tampon de %u octets
+MSG_EVAL_PACKAGE
+un paquet de %u
+MSG_EVAL_NAME
+le nom %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+rien
+MSG_EVAL_MORE_ROWS
+%u lignes de plus non affichées
+;
+; What is no data.
+MSG_TYPE_FIELD
+le champ
+MSG_TYPE_DEVICE
+le périphérique
+MSG_TYPE_EVENT
+l'événement
+MSG_TYPE_METHOD
+la méthode
+MSG_TYPE_MUTEX
+le mutex
+MSG_TYPE_REGION
+la région
+MSG_TYPE_POWER
+la ressource d'alimentation
+MSG_TYPE_PROCESSOR
+le processeur
+MSG_TYPE_THERMAL
+la zone thermique
+MSG_TYPE_BUFFER_FIELD
+le champ de tampon
+MSG_TYPE_TABLE
+la table
+MSG_TYPE_DEBUG
+l'objet de débogage
+MSG_TYPE_OTHER
+l'objet
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s : PAGE vaut TABLES, DEVICES, EVENTS ou EVALUATE\n
+MSG_NO_LIBRARY
+%s : impossible d'ouvrir %s\n
+MSG_NO_MEMORY
+%s : mémoire insuffisante\n
+MSG_NO_WINDOW
+%s : impossible d'ouvrir la fenêtre\n

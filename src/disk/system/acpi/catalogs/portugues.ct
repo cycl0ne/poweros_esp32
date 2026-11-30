@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language portugues
+## codeset 106
+; ACPI's strings in Portuguese.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Iniciar...
+MSG_TAB_TABLES
+Tabelas
+MSG_TAB_DEVICES
+Dispositivos
+MSG_TAB_EVENTS
+Eventos
+MSG_TAB_EVALUATE
+Avaliação
+MSG_NOTICES
+Notificações
+MSG_PATH
+_Nome
+MSG_ARGS
+_Argumentos
+MSG_RUN
+_Executar
+MSG_EVAL_WARNING
+Um método é o próprio código do firmware: executar um aqui pode alterar a máquina.
+MSG_PICK_DEVICE
+Escolha um dispositivo para ver os seus recursos.
+MSG_RESOURCES_OF
+Recursos de %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Esta máquina não tem acpi.resource: não há código do firmware para iniciar.
+MSG_NO_TABLES
+A placa não tem tabelas do firmware.
+MSG_HELD
+O último arranque do código do firmware não voltou: Iniciar tenta de novo.
+MSG_FIRMWARE_STARTED
+Tabelas do firmware de %s, %u na lista: o seu código está iniciado.
+MSG_FIRMWARE_NOT_STARTED
+Tabelas do firmware de %s, %u na lista: o seu código não está iniciado.
+MSG_STARTING
+A iniciar o código do firmware ...
+MSG_STARTED
+O código do firmware está iniciado: C:Log indica o que fez.
+MSG_NO_CODE
+O firmware não tem tabelas de código: não há nada para iniciar.
+MSG_NO_MODE
+A máquina não quis passar ao modo ACPI, e nada do firmware foi executado: C:Log indica porquê.
+MSG_START_FAILED
+Não foi possível iniciar o código do firmware: C:Log indica porquê.
+MSG_NO_COMMAND
+Não foi possível executar C:Acpi.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Iniciar o código do firmware executa os seus métodos,\ne um método pode parar a máquina.\n\nIniciá-lo?
+MSG_RETRY_ASK
+O último arranque do código do firmware não voltou:\num método pode ter parado a máquina.\n\nIniciá-lo de novo?
+MSG_START_BUTTONS
+Iniciar|Cancelar
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tabela
+MSG_COLUMN_TABLE_KIND
+O que é
+MSG_COLUMN_REVISION
+Revisão
+MSG_COLUMN_MAKER
+Fabricante
+MSG_COLUMN_MAKERS_NAME
+Designação
+MSG_COLUMN_LENGTH
+Tamanho
+MSG_COLUMN_ADDRESS
+Endereço
+MSG_COLUMN_CHECKSUM
+Soma
+;
+; What a table is.
+MSG_TABLE_ROOT
+A raiz
+MSG_TABLE_LIST
+A lista de tabelas
+MSG_TABLE_FIXED
+O hardware fixo
+MSG_TABLE_CODE
+O código
+MSG_TABLE_MORE_CODE
+Mais código
+MSG_TABLE_CONTROL
+A estrutura de controlo do firmware
+MSG_TABLE_INTERRUPTS
+Os controladores de interrupções
+MSG_TABLE_PCI
+Espaço de configuração PCI
+MSG_TABLE_TIMER
+O temporizador de eventos
+MSG_TABLE_EC
+O controlador incorporado
+MSG_TABLE_PICTURE
+A imagem de arranque
+MSG_TABLE_TIMES
+Os tempos do firmware
+MSG_TABLE_TPM
+O chip de segurança
+MSG_TABLE_PROTECTIONS
+As proteções do firmware
+MSG_TABLE_IOMMU
+A IOMMU
+MSG_TABLE_TOPOLOGY
+Processadores e memória
+MSG_TABLE_DISTANCES
+Distâncias entre nós
+MSG_TABLE_VIDEO
+O firmware de vídeo
+MSG_TABLE_ERRORS
+Erros de hardware
+MSG_TABLE_CONSOLE
+A consola série
+MSG_TABLE_DEBUG
+A porta de depuração
+MSG_TABLE_WATCHDOG
+O temporizador de vigilância
+MSG_TABLE_IDLE
+Estados de inatividade
+MSG_TABLE_UEFI
+Própria da UEFI
+MSG_TABLE_IDENTITY
+A identidade do firmware
+MSG_TABLE_EMULATED
+Dispositivos emulados
+MSG_TABLE_EMPTY
+a entrada %u da lista está vazia
+MSG_TABLE_FACS_MISSING
+a estrutura de controlo em 0x%lx não está presente
+MSG_SUM_HOLDS
+correta
+MSG_SUM_BROKEN
+incorreta
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Dispositivo
+MSG_COLUMN_DEVICE_KIND
+O que é
+MSG_COLUMN_IDENTITY
+Identidade
+MSG_COLUMN_COMPATIBLE
+Compatível com
+MSG_COLUMN_BUS_ADDRESS
+Endereço
+MSG_COLUMN_UNIT
+Unidade
+MSG_COLUMN_STATE
+Estado
+MSG_NO_DEVICES
+Nenhum dispositivo: o código do firmware não descreve nenhum.
+MSG_DEVICES_NOT_STARTED
+Nenhum dispositivo: o código do firmware não está iniciado.
+;
+; A device's state.
+MSG_STATE_ON
+ativado
+MSG_STATE_OFF
+inativo
+MSG_STATE_FAILING
+com falha
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+Ponte de anfitrião PCI
+MSG_KIND_PCIE_HOST
+Ponte de anfitrião PCI Express
+MSG_KIND_ISA_BUS
+Barramento ISA
+MSG_KIND_CONTAINER
+Contentor
+MSG_KIND_EC
+Controlador incorporado
+MSG_KIND_POWER_BUTTON
+Botão de energia
+MSG_KIND_SLEEP_BUTTON
+Botão de suspensão
+MSG_KIND_LID
+Tampa
+MSG_KIND_BATTERY
+Bateria
+MSG_KIND_MAINS
+Adaptador de corrente
+MSG_KIND_FAN
+Ventoinha
+MSG_KIND_WMI
+Chamadas de gestão do firmware
+MSG_KIND_CLOCK
+Relógio de tempo real
+MSG_KIND_EVENT_TIMER
+Temporizador de eventos
+MSG_KIND_TIMER
+Temporizador de intervalos
+MSG_KIND_DMA
+Controlador DMA
+MSG_KIND_PIC
+Controlador de interrupções
+MSG_KIND_SYSTEM_BOARD
+Placa de sistema
+MSG_KIND_BOARD_RESOURCES
+Os recursos da placa
+MSG_KIND_KEYBOARD
+Teclado
+MSG_KIND_MOUSE
+Rato
+MSG_KIND_SERIAL
+Porta série
+MSG_KIND_PRINTER_PORT
+Porta de impressora
+MSG_KIND_FLOPPY
+Controlador de disquetes
+MSG_KIND_SPEAKER
+Altifalante
+MSG_KIND_FPU
+Coprocessador matemático
+MSG_KIND_LINK
+Ligação de interrupção
+MSG_KIND_PROCESSOR
+Processador
+MSG_KIND_PROCESSORS
+Contentor de processadores
+MSG_KIND_GPE_BLOCK
+Bloco de eventos
+MSG_KIND_TIME_ALARM
+Hora e alarme
+MSG_KIND_POWER_METER
+Medidor de potência
+MSG_KIND_MODULE
+Módulo
+MSG_KIND_EVENT_DEVICE
+Eventos genéricos
+MSG_KIND_HID_I2C
+Dispositivo de entrada em I2C
+MSG_KIND_BUTTONS
+Botões
+MSG_KIND_TPM
+Chip de segurança
+MSG_KIND_GPIO
+Controlador GPIO
+MSG_KIND_I2C
+Controlador I2C
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+Controlador de cartões SD
+MSG_KIND_POWER_ENGINE
+Controlador de gestão de energia
+MSG_KIND_FIRMWARE_CONFIG
+Configuração do firmware
+MSG_KIND_MEMORY
+Memória
+MSG_KIND_S0_IDLE
+Inatividade de baixo consumo
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Recurso
+MSG_COLUMN_WHERE
+Localização
+MSG_COLUMN_DETAILS
+Detalhes
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+O dispositivo não indica nenhum recurso.
+MSG_RES_BROKEN
+Não é possível ler os recursos do dispositivo: C:Log indica onde.
+MSG_RES_FAILED
+O método do dispositivo para os seus recursos terminou com um erro: C:Log indica qual.
+MSG_RES_NO_MEMORY
+Não há memória suficiente para os recursos do dispositivo.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Memória
+MSG_RES_IO
+Portas de I/O
+MSG_RES_BUS
+Barramentos
+MSG_RES_SPACE
+Espaço %u
+MSG_RES_INTERRUPT
+Interrupção
+MSG_RES_DMA
+Canal DMA
+MSG_RES_REGISTER
+Registo
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+Interrupção GPIO
+MSG_RES_I2C
+Dispositivo I2C
+MSG_RES_SPI
+Dispositivo SPI
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Ligação de câmara
+MSG_RES_PINS
+Pinos
+MSG_RES_CLOCK
+Relógio
+MSG_RES_CHOICE
+Opção de recursos
+MSG_RES_CHOICES_END
+Fim das opções
+MSG_RES_VENDOR
+Próprio do fabricante
+MSG_RES_UNKNOWN
+Desconhecido
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+através de %s
+MSG_RES_OF
+de %s
+MSG_RES_CHIP_SELECT
+seleção de chip %u
+MSG_RES_PORT
+porta %u
+MSG_RES_NO_LENGTH
+vazio
+MSG_RES_MOVES
+móvel, 0x%lx bytes
+MSG_RES_TRANSLATED
+0x%lx somado acima
+MSG_RES_PRODUCER
+passado para baixo
+MSG_RES_WRITABLE
+gravável
+MSG_RES_READ_ONLY
+só leitura
+MSG_RES_CACHEABLE
+armazenável em cache
+MSG_RES_WRITE_COMBINING
+combinação de escritas
+MSG_RES_PREFETCHABLE
+pré-carregável
+MSG_RES_DECODE16
+descodificação de 16 bits
+MSG_RES_EDGE
+flanco
+MSG_RES_LEVEL
+nível
+MSG_RES_ACTIVE_HIGH
+ativa em alto
+MSG_RES_ACTIVE_LOW
+ativa em baixo
+MSG_RES_ACTIVE_BOTH
+ambos os flancos
+MSG_RES_SHARED
+partilhada
+MSG_RES_WAKES
+acorda a máquina
+MSG_RES_BUS_MASTER
+mestre de barramento
+MSG_RES_BITS
+%u bits a partir do bit %u
+MSG_RES_TEN_BIT
+endereço de 10 bits
+MSG_RES_WORD_BITS
+palavras de %u bits
+MSG_RES_DEBOUNCE
+anti-ressalto %u,%02u ms
+MSG_RES_INPUT
+entrada
+MSG_RES_OUTPUT
+saída
+MSG_RES_PRESERVE
+mantido como está
+MSG_RES_IN_OUT
+entrada e saída
+MSG_RES_PULL_UP
+levado a nível alto
+MSG_RES_PULL_DOWN
+levado a nível baixo
+MSG_RES_FUNCTION
+função %u
+MSG_RES_CONFIG
+configuração %u: %u
+MSG_RES_RATED
+%s para a compatibilidade, %s para o desempenho
+MSG_RES_BYTES
+%u bytes
+MSG_RATING_GOOD
+boa
+MSG_RATING_ACCEPTABLE
+aceitável
+MSG_RATING_SUBOPTIMAL
+fraca
+;
+; A register's space.
+MSG_SPACE_MEMORY
+na memória
+MSG_SPACE_IO
+entre as portas de I/O
+MSG_SPACE_PCI
+no espaço de configuração PCI
+MSG_SPACE_EC
+no controlador incorporado
+MSG_SPACE_FIXED
+no processador
+MSG_SPACE_OTHER
+noutro espaço
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Evento
+MSG_COLUMN_METHOD
+Método
+MSG_COLUMN_WAKES
+Acorda
+MSG_COLUMN_ON
+Ativado
+MSG_COLUMN_RAISED
+Ocorrências
+MSG_NO_EVENTS
+Nenhum evento: a máquina não indica nenhum.
+MSG_EVENTS_NOT_STARTED
+Nenhum evento: o código do firmware não está iniciado.
+;
+; An event.
+MSG_EVENT_LOCK
+O bloqueio do firmware devolvido
+MSG_EVENT_SLEEP_BUTTON
+O botão de suspensão
+MSG_EVENT_ALARM
+O alarme do relógio
+MSG_EVENT_FIXED
+Evento fixo %u
+MSG_EVENT_GENERAL
+Evento geral %u
+MSG_EVENT_CONTROLLER
+Evento geral %u: o do controlador incorporado
+MSG_EVENT_WAKES
+a máquina
+MSG_EVENT_ON
+sim
+MSG_EVENT_OFF
+não
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Hora
+MSG_COLUMN_NODE
+Relativo a
+MSG_COLUMN_VALUE
+Valor
+MSG_COLUMN_MEANING
+Significado
+MSG_NOTICES_MISSED
+%u notificações anteriores a esta perderam-se
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Procurar de novo dispositivos no barramento
+MSG_NOTIFY_DEVICE_CHECK
+Procurar de novo o dispositivo
+MSG_NOTIFY_WAKE
+O dispositivo acordou a máquina
+MSG_NOTIFY_EJECT
+Pede-se que o dispositivo seja retirado
+MSG_NOTIFY_CHECK_LIGHT
+Procurar de novo o dispositivo, sem os seus filhos
+MSG_NOTIFY_FREQUENCY
+O dispositivo não consegue operar à velocidade do barramento
+MSG_NOTIFY_BUS_MODE
+O dispositivo não consegue funcionar no modo do barramento
+MSG_NOTIFY_POWER_FAULT
+A alimentação do dispositivo falhou
+MSG_NOTIFY_CAPABILITIES
+As capacidades do dispositivo mudaram
+MSG_NOTIFY_LOCATION
+A localização do dispositivo mudou
+MSG_NOTIFY_LOCALITY
+A proximidade do dispositivo a processadores e memória mudou
+MSG_NOTIFY_SHUTDOWN
+Pede-se que a máquina seja desligada
+MSG_NOTIFY_AFFINITY
+Os processadores do dispositivo mudaram
+MSG_NOTIFY_MEMORY
+A largura de banda da memória mudou
+MSG_NOTIFY_RECOVER
+O dispositivo foi desligado e deve ser recuperado
+MSG_NOTIFY_STARTED
+O código do firmware está iniciado
+MSG_NOTIFY_RESERVED
+Um valor ainda sem significado
+MSG_NOTIFY_OWN
+Próprio do dispositivo
+MSG_NOTIFY_PRESSED
+O botão foi premido
+MSG_NOTIFY_LID
+A tampa foi aberta ou fechada
+MSG_NOTIFY_BATTERY_STATE
+O estado da bateria mudou
+MSG_NOTIFY_BATTERY_INFO
+A bateria foi colocada, retirada ou trocada
+MSG_NOTIFY_MAINS
+O adaptador de corrente foi ligado ou desligado
+MSG_NOTIFY_SPEEDS
+As velocidades do processador mudaram
+MSG_NOTIFY_IDLE
+Os estados de inatividade do processador mudaram
+MSG_NOTIFY_TEMPERATURE
+A temperatura mudou
+MSG_NOTIFY_TRIP_POINTS
+Os limiares de temperatura mudaram
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Resposta
+MSG_EVAL_NOT_FOUND
+Esse nome não existe.
+MSG_EVAL_FAILED
+O método terminou com um erro: C:Log indica qual.
+MSG_EVAL_BAD_ARGS
+Os argumentos foram recusados.
+MSG_EVAL_NO_MEMORY
+Não há memória suficiente para a resposta.
+MSG_EVAL_NOT_STARTED
+O código do firmware não está iniciado.
+MSG_EVAL_TOO_MANY
+Um método aceita no máximo %u argumentos.
+MSG_EVAL_BUFFER
+um buffer de %u bytes
+MSG_EVAL_PACKAGE
+um pacote de %u
+MSG_EVAL_NAME
+o nome %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+nada
+MSG_EVAL_MORE_ROWS
+mais %u linhas não mostradas
+;
+; What is no data.
+MSG_TYPE_FIELD
+o campo
+MSG_TYPE_DEVICE
+o dispositivo
+MSG_TYPE_EVENT
+o evento
+MSG_TYPE_METHOD
+o método
+MSG_TYPE_MUTEX
+o mutex
+MSG_TYPE_REGION
+a região
+MSG_TYPE_POWER
+o recurso de energia
+MSG_TYPE_PROCESSOR
+o processador
+MSG_TYPE_THERMAL
+a zona térmica
+MSG_TYPE_BUFFER_FIELD
+o campo de buffer
+MSG_TYPE_TABLE
+a tabela
+MSG_TYPE_DEBUG
+o objeto de depuração
+MSG_TYPE_OTHER
+o objeto
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE é TABLES, DEVICES, EVENTS ou EVALUATE\n
+MSG_NO_LIBRARY
+%s: não é possível abrir %s\n
+MSG_NO_MEMORY
+%s: memória insuficiente\n
+MSG_NO_WINDOW
+%s: não é possível abrir a janela\n

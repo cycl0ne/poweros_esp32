@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language ukrainska
+## codeset 106
+; ACPI's strings in Ukrainian.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Запустити...
+MSG_TAB_TABLES
+Таблиці
+MSG_TAB_DEVICES
+Пристрої
+MSG_TAB_EVENTS
+Події
+MSG_TAB_EVALUATE
+Обчислення
+MSG_NOTICES
+Сповіщення
+MSG_PATH
+_Ім'я
+MSG_ARGS
+_Аргументи
+MSG_RUN
+_Виконати
+MSG_EVAL_WARNING
+Метод - це власний код мікропрограми: запущений тут, він може змінити стан комп'ютера.
+MSG_PICK_DEVICE
+Виберіть пристрій, щоб побачити його ресурси.
+MSG_RESOURCES_OF
+Ресурси %s
+;
+; The status line.
+MSG_NO_RESOURCE
+На цьому комп'ютері немає acpi.resource: коду мікропрограми для запуску немає.
+MSG_NO_TABLES
+Плата не має таблиць мікропрограми.
+MSG_HELD
+Останній запуск коду мікропрограми не завершився: «Запустити» спробує ще раз.
+MSG_FIRMWARE_STARTED
+Таблиці мікропрограми від %s, у списку %u: їхній код запущено.
+MSG_FIRMWARE_NOT_STARTED
+Таблиці мікропрограми від %s, у списку %u: їхній код не запущено.
+MSG_STARTING
+Запуск коду мікропрограми ...
+MSG_STARTED
+Код мікропрограми запущено: C:Log показує, що він зробив.
+MSG_NO_CODE
+У мікропрограмі немає таблиць коду: запускати нічого.
+MSG_NO_MODE
+Комп'ютер не перейшов у режим ACPI, і нічого з мікропрограми не запускалося: причину показує C:Log.
+MSG_START_FAILED
+Не вдалося запустити код мікропрограми: причину показує C:Log.
+MSG_NO_COMMAND
+Не вдалося запустити C:Acpi.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Запуск коду мікропрограми виконує його методи,\nа метод може зупинити комп'ютер.\n\nЗапустити його?
+MSG_RETRY_ASK
+Останній запуск коду мікропрограми не завершився:\nможливо, метод зупинив комп'ютер.\n\nЗапустити його знову?
+MSG_START_BUTTONS
+Запустити|Скасувати
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Таблиця
+MSG_COLUMN_TABLE_KIND
+Що це
+MSG_COLUMN_REVISION
+Ревізія
+MSG_COLUMN_MAKER
+Виробник
+MSG_COLUMN_MAKERS_NAME
+Назва у вироб.
+MSG_COLUMN_LENGTH
+Довжина
+MSG_COLUMN_ADDRESS
+Адреса
+MSG_COLUMN_CHECKSUM
+Сума
+;
+; What a table is.
+MSG_TABLE_ROOT
+Корінь
+MSG_TABLE_LIST
+Список таблиць
+MSG_TABLE_FIXED
+Фіксоване обладнання
+MSG_TABLE_CODE
+Код
+MSG_TABLE_MORE_CODE
+Додатковий код
+MSG_TABLE_CONTROL
+Структура керування мікропрограми
+MSG_TABLE_INTERRUPTS
+Контролери переривань
+MSG_TABLE_PCI
+Конфігураційний простір PCI
+MSG_TABLE_TIMER
+Таймер подій
+MSG_TABLE_EC
+Вбудований контролер
+MSG_TABLE_PICTURE
+Зображення під час запуску
+MSG_TABLE_TIMES
+Часові показники мікропрограми
+MSG_TABLE_TPM
+Мікросхема безпеки
+MSG_TABLE_PROTECTIONS
+Засоби захисту мікропрограми
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Процесори й пам'ять
+MSG_TABLE_DISTANCES
+Відстані між вузлами
+MSG_TABLE_VIDEO
+Мікропрограма відеоадаптера
+MSG_TABLE_ERRORS
+Апаратні помилки
+MSG_TABLE_CONSOLE
+Послідовна консоль
+MSG_TABLE_DEBUG
+Порт налагодження
+MSG_TABLE_WATCHDOG
+Сторожовий таймер
+MSG_TABLE_IDLE
+Стани простою
+MSG_TABLE_UEFI
+Власна таблиця UEFI
+MSG_TABLE_IDENTITY
+Ідентифікатор мікропрограми
+MSG_TABLE_EMULATED
+Емульовані пристрої
+MSG_TABLE_EMPTY
+запис %u списку порожній
+MSG_TABLE_FACS_MISSING
+керувальної структури за адресою 0x%lx немає
+MSG_SUM_HOLDS
+вірна
+MSG_SUM_BROKEN
+невірна
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Пристрій
+MSG_COLUMN_DEVICE_KIND
+Що це
+MSG_COLUMN_IDENTITY
+ІД
+MSG_COLUMN_COMPATIBLE
+Сумісний з
+MSG_COLUMN_BUS_ADDRESS
+Адреса
+MSG_COLUMN_UNIT
+Модуль
+MSG_COLUMN_STATE
+Стан
+MSG_NO_DEVICES
+Немає пристроїв: код мікропрограми не описує жодного.
+MSG_DEVICES_NOT_STARTED
+Немає пристроїв: код мікропрограми не запущено.
+;
+; A device's state.
+MSG_STATE_ON
+увімкнено
+MSG_STATE_OFF
+вимкнено
+MSG_STATE_FAILING
+збій
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+Хост-міст PCI
+MSG_KIND_PCIE_HOST
+Хост-міст PCI Express
+MSG_KIND_ISA_BUS
+Шина ISA
+MSG_KIND_CONTAINER
+Контейнер
+MSG_KIND_EC
+Вбудований контролер
+MSG_KIND_POWER_BUTTON
+Кнопка живлення
+MSG_KIND_SLEEP_BUTTON
+Кнопка сну
+MSG_KIND_LID
+Кришка
+MSG_KIND_BATTERY
+Акумулятор
+MSG_KIND_MAINS
+Адаптер живлення
+MSG_KIND_FAN
+Вентилятор
+MSG_KIND_WMI
+Керув. виклики мікропрограми
+MSG_KIND_CLOCK
+Годинник реального часу
+MSG_KIND_EVENT_TIMER
+Таймер подій
+MSG_KIND_TIMER
+Інтервальний таймер
+MSG_KIND_DMA
+Контролер DMA
+MSG_KIND_PIC
+Контролер переривань
+MSG_KIND_SYSTEM_BOARD
+Системна плата
+MSG_KIND_BOARD_RESOURCES
+Ресурси плати
+MSG_KIND_KEYBOARD
+Клавіатура
+MSG_KIND_MOUSE
+Миша
+MSG_KIND_SERIAL
+Послідовний порт
+MSG_KIND_PRINTER_PORT
+Порт принтера
+MSG_KIND_FLOPPY
+Контролер гнучких дисків
+MSG_KIND_SPEAKER
+Динамік
+MSG_KIND_FPU
+Математичний співпроцесор
+MSG_KIND_LINK
+Канал переривання
+MSG_KIND_PROCESSOR
+Процесор
+MSG_KIND_PROCESSORS
+Контейнер процесорів
+MSG_KIND_GPE_BLOCK
+Блок подій
+MSG_KIND_TIME_ALARM
+Час і будильник
+MSG_KIND_POWER_METER
+Вимірювач потужності
+MSG_KIND_MODULE
+Модульний пристрій
+MSG_KIND_EVENT_DEVICE
+Загальні події
+MSG_KIND_HID_I2C
+Пристрій введення на I2C
+MSG_KIND_BUTTONS
+Кнопки
+MSG_KIND_TPM
+Мікросхема безпеки
+MSG_KIND_GPIO
+Контролер GPIO
+MSG_KIND_I2C
+Контролер I2C
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+Контролер карток SD
+MSG_KIND_POWER_ENGINE
+Контролер керування живленням
+MSG_KIND_FIRMWARE_CONFIG
+Конфігурація мікропрограми
+MSG_KIND_MEMORY
+Пам'ять
+MSG_KIND_S0_IDLE
+Простій з низьким споживанням
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Ресурс
+MSG_COLUMN_WHERE
+Де
+MSG_COLUMN_DETAILS
+Подробиці
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Пристрій не вказує жодних ресурсів.
+MSG_RES_BROKEN
+Ресурси пристрою не вдається прочитати: де саме, показує C:Log.
+MSG_RES_FAILED
+Метод пристрою для його ресурсів завершився з помилкою: якою саме, показує C:Log.
+MSG_RES_NO_MEMORY
+Недостатньо пам'яті для ресурсів пристрою.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Пам'ять
+MSG_RES_IO
+Порти I/O
+MSG_RES_BUS
+Номери шин
+MSG_RES_SPACE
+Простір %u
+MSG_RES_INTERRUPT
+Переривання
+MSG_RES_DMA
+Канал DMA
+MSG_RES_REGISTER
+Регістр
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+Переривання GPIO
+MSG_RES_I2C
+Пристрій I2C
+MSG_RES_SPI
+Пристрій SPI
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Підключення камери
+MSG_RES_PINS
+Виводи
+MSG_RES_CLOCK
+Тактовий сигнал
+MSG_RES_CHOICE
+Варіант ресурсів
+MSG_RES_CHOICES_END
+Кінець варіантів
+MSG_RES_VENDOR
+Від виробника
+MSG_RES_UNKNOWN
+Невідомий
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+через %s
+MSG_RES_OF
+на %s
+MSG_RES_CHIP_SELECT
+вибір кристала %u
+MSG_RES_PORT
+порт %u
+MSG_RES_NO_LENGTH
+порожньо
+MSG_RES_MOVES
+рухомий, довжина 0x%lx
+MSG_RES_TRANSLATED
+0x%lx додано вище
+MSG_RES_PRODUCER
+передано нижче
+MSG_RES_WRITABLE
+для запису
+MSG_RES_READ_ONLY
+лише читання
+MSG_RES_CACHEABLE
+з кешуванням
+MSG_RES_WRITE_COMBINING
+об'єднання запису
+MSG_RES_PREFETCHABLE
+передвибірка
+MSG_RES_DECODE16
+16-бітне декодування
+MSG_RES_EDGE
+за фронтом
+MSG_RES_LEVEL
+за рівнем
+MSG_RES_ACTIVE_HIGH
+активний високий
+MSG_RES_ACTIVE_LOW
+активний низький
+MSG_RES_ACTIVE_BOTH
+обидва фронти
+MSG_RES_SHARED
+спільне
+MSG_RES_WAKES
+будить комп'ютер
+MSG_RES_BUS_MASTER
+майстер шини
+MSG_RES_BITS
+бітів: %u, від біта %u
+MSG_RES_TEN_BIT
+10-бітна адреса
+MSG_RES_WORD_BITS
+%u-бітні слова
+MSG_RES_DEBOUNCE
+придушення брязкоту %u.%02u мс
+MSG_RES_INPUT
+вхід
+MSG_RES_OUTPUT
+вихід
+MSG_RES_PRESERVE
+зберігається як є
+MSG_RES_IN_OUT
+вхід і вихід
+MSG_RES_PULL_UP
+підтягування вгору
+MSG_RES_PULL_DOWN
+підтягування вниз
+MSG_RES_FUNCTION
+функція %u
+MSG_RES_CONFIG
+конфігурація %u: %u
+MSG_RES_RATED
+сумісність %s, продуктивність %s
+MSG_RES_BYTES
+байтів: %u
+MSG_RATING_GOOD
+добра
+MSG_RATING_ACCEPTABLE
+прийнятна
+MSG_RATING_SUBOPTIMAL
+низька
+;
+; A register's space.
+MSG_SPACE_MEMORY
+у пам'яті
+MSG_SPACE_IO
+серед портів I/O
+MSG_SPACE_PCI
+у конфігураційному просторі PCI
+MSG_SPACE_EC
+у вбудованому контролері
+MSG_SPACE_FIXED
+у процесорі
+MSG_SPACE_OTHER
+в іншому просторі
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Подія
+MSG_COLUMN_METHOD
+Метод
+MSG_COLUMN_WAKES
+Пробуджує
+MSG_COLUMN_ON
+Увімкнено
+MSG_COLUMN_RAISED
+Спрацювання
+MSG_NO_EVENTS
+Немає подій: комп'ютер не повідомляє про жодну.
+MSG_EVENTS_NOT_STARTED
+Немає подій: код мікропрограми не запущено.
+;
+; An event.
+MSG_EVENT_LOCK
+Блокування мікропрограми звільнено
+MSG_EVENT_SLEEP_BUTTON
+Кнопка сну
+MSG_EVENT_ALARM
+Будильник годинника
+MSG_EVENT_FIXED
+Фіксована подія %u
+MSG_EVENT_GENERAL
+Загальна подія %u
+MSG_EVENT_CONTROLLER
+Загальна подія %u: вбудованого контролера
+MSG_EVENT_WAKES
+комп'ютер
+MSG_EVENT_ON
+так
+MSG_EVENT_OFF
+ні
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Час
+MSG_COLUMN_NODE
+Об'єкт
+MSG_COLUMN_VALUE
+Значення
+MSG_COLUMN_MEANING
+Що означає
+MSG_NOTICES_MISSED
+пропущено сповіщень перед цим: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Заново шукати пристрої на шині
+MSG_NOTIFY_DEVICE_CHECK
+Заново шукати пристрій
+MSG_NOTIFY_WAKE
+Пристрій пробудив комп'ютер
+MSG_NOTIFY_EJECT
+Запитано виймання пристрою
+MSG_NOTIFY_CHECK_LIGHT
+Заново шукати пристрій, без його дочірніх
+MSG_NOTIFY_FREQUENCY
+Пристрій не може працювати на швидкості шини
+MSG_NOTIFY_BUS_MODE
+Пристрій не може працювати в режимі шини
+MSG_NOTIFY_POWER_FAULT
+Збій живлення пристрою
+MSG_NOTIFY_CAPABILITIES
+Можливості пристрою змінилися
+MSG_NOTIFY_LOCATION
+Розташування пристрою змінилося
+MSG_NOTIFY_LOCALITY
+Близькість пристрою до процесорів і пам'яті змінилася
+MSG_NOTIFY_SHUTDOWN
+Запитано вимкнення комп'ютера
+MSG_NOTIFY_AFFINITY
+Процесори пристрою змінилися
+MSG_NOTIFY_MEMORY
+Пропускна здатність пам'яті змінилася
+MSG_NOTIFY_RECOVER
+Пристрій від'єднався, і його слід відновити
+MSG_NOTIFY_STARTED
+Код мікропрограми запущено
+MSG_NOTIFY_RESERVED
+Значення поки нічого не означає
+MSG_NOTIFY_OWN
+Власне значення пристрою
+MSG_NOTIFY_PRESSED
+Кнопку натиснуто
+MSG_NOTIFY_LID
+Кришку відкрито або закрито
+MSG_NOTIFY_BATTERY_STATE
+Стан акумулятора змінився
+MSG_NOTIFY_BATTERY_INFO
+Акумулятор вставлено, вийнято або замінено
+MSG_NOTIFY_MAINS
+Адаптер живлення під'єднано або від'єднано
+MSG_NOTIFY_SPEEDS
+Частоти процесора змінилися
+MSG_NOTIFY_IDLE
+Стани простою процесора змінилися
+MSG_NOTIFY_TEMPERATURE
+Температура змінилася
+MSG_NOTIFY_TRIP_POINTS
+Температури спрацювання змінилися
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Відповідь
+MSG_EVAL_NOT_FOUND
+Такого імені немає.
+MSG_EVAL_FAILED
+Метод завершився з помилкою: якою саме, показує C:Log.
+MSG_EVAL_BAD_ARGS
+Аргументи відхилено.
+MSG_EVAL_NO_MEMORY
+Недостатньо пам'яті для відповіді.
+MSG_EVAL_NOT_STARTED
+Код мікропрограми не запущено.
+MSG_EVAL_TOO_MANY
+Найбільша кількість аргументів методу: %u.
+MSG_EVAL_BUFFER
+буфер, байтів: %u
+MSG_EVAL_PACKAGE
+пакет із %u
+MSG_EVAL_NAME
+ім'я %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+нічого
+MSG_EVAL_MORE_ROWS
+не показано ще рядків: %u
+;
+; What is no data.
+MSG_TYPE_FIELD
+поле
+MSG_TYPE_DEVICE
+пристрій
+MSG_TYPE_EVENT
+подія
+MSG_TYPE_METHOD
+метод
+MSG_TYPE_MUTEX
+м'ютекс
+MSG_TYPE_REGION
+область
+MSG_TYPE_POWER
+ресурс живлення
+MSG_TYPE_PROCESSOR
+процесор
+MSG_TYPE_THERMAL
+теплова зона
+MSG_TYPE_BUFFER_FIELD
+поле буфера
+MSG_TYPE_TABLE
+таблиця
+MSG_TYPE_DEBUG
+об'єкт налагодження
+MSG_TYPE_OTHER
+об'єкт
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE може бути TABLES, DEVICES, EVENTS або EVALUATE\n
+MSG_NO_LIBRARY
+%s: не вдається відкрити %s\n
+MSG_NO_MEMORY
+%s: недостатньо пам'яті\n
+MSG_NO_WINDOW
+%s: не вдається відкрити вікно\n

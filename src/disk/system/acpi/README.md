@@ -6,6 +6,13 @@ events the code serves and the notifications it sends. It can read any of
 the code's names, or run a name's method. It does all this through
 acpi.resource, as `C:Acpi` does, in one window.
 
+Its words are in the language chosen on Prefs' Region page, where there
+is a catalog for that language. German is in
+`LOCALE:Catalogs/deutsch/System/ACPI.catalog`, and the system's other
+languages are beside it; otherwise the words are in English. What the
+firmware gives - its names, its strings, the tables' letters and makers,
+and numbers - is shown as the firmware gives it, in every language.
+
 ## Starting it
 
 Double-click its icon, or type in a shell:

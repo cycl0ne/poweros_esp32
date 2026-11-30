@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language magyar
+## codeset 106
+; ACPI's strings in Hungarian.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Indítás...
+MSG_TAB_TABLES
+Táblák
+MSG_TAB_DEVICES
+Eszközök
+MSG_TAB_EVENTS
+Események
+MSG_TAB_EVALUATE
+Kiértékelés
+MSG_NOTICES
+Értesítések
+MSG_PATH
+_Név
+MSG_ARGS
+_Argumentumok
+MSG_RUN
+_Futtatás
+MSG_EVAL_WARNING
+A metódus a firmware saját kódja: egyetlen futtatása itt megváltoztathat valamit a gépen.
+MSG_PICK_DEVICE
+Válasszon ki egy eszközt az erőforrásai megtekintéséhez.
+MSG_RESOURCES_OF
+%s erőforrásai
+;
+; The status line.
+MSG_NO_RESOURCE
+Ezen a gépen nincs acpi.resource: nincs elindítható firmware-kód.
+MSG_NO_TABLES
+Az alaplapon nincsenek firmware-táblák.
+MSG_HELD
+A firmware kódjának legutóbbi indítása nem tért vissza: az Indítás gomb újra megpróbálja.
+MSG_FIRMWARE_STARTED
+Firmware-táblák (gyártó: %s, a listán: %u): a kódjuk el van indítva.
+MSG_FIRMWARE_NOT_STARTED
+Firmware-táblák (gyártó: %s, a listán: %u): a kódjuk nincs elindítva.
+MSG_STARTING
+A firmware kódjának indítása ...
+MSG_STARTED
+A firmware kódja el van indítva: a C:Log megmutatja, mit tett.
+MSG_NO_CODE
+A firmware-nek nincsenek kódtáblái: nincs mit elindítani.
+MSG_NO_MODE
+A gép nem lépett ACPI módba, és a firmware-ből semmi sem futott: a C:Log megmutatja, miért.
+MSG_START_FAILED
+A firmware kódját nem lehetett elindítani: a C:Log megmutatja, miért.
+MSG_NO_COMMAND
+A C:Acpi-t nem lehetett futtatni.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+A firmware kódjának indítása lefuttatja a metódusait,\nés egy metódus leállíthatja a gépet.\n\nElindítja?
+MSG_RETRY_ASK
+A firmware kódjának legutóbbi indítása nem tért vissza:\nlehet, hogy egy metódus leállította a gépet.\n\nÚjra elindítja?
+MSG_START_BUTTONS
+Indítás|Mégse
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tábla
+MSG_COLUMN_TABLE_KIND
+Mi ez
+MSG_COLUMN_REVISION
+Revízió
+MSG_COLUMN_MAKER
+Gyártó
+MSG_COLUMN_MAKERS_NAME
+Gyártói név
+MSG_COLUMN_LENGTH
+Hossz
+MSG_COLUMN_ADDRESS
+Cím
+MSG_COLUMN_CHECKSUM
+Összeg
+;
+; What a table is.
+MSG_TABLE_ROOT
+Gyökér
+MSG_TABLE_LIST
+Táblák listája
+MSG_TABLE_FIXED
+Rögzített hardver
+MSG_TABLE_CODE
+Kód
+MSG_TABLE_MORE_CODE
+További kód
+MSG_TABLE_CONTROL
+A firmware vezérlőstruktúrája
+MSG_TABLE_INTERRUPTS
+Megszakításvezérlők
+MSG_TABLE_PCI
+PCI-konfigurációs tér
+MSG_TABLE_TIMER
+Eseményidőzítő
+MSG_TABLE_EC
+Beágyazott vezérlő
+MSG_TABLE_PICTURE
+Indítási kép
+MSG_TABLE_TIMES
+A firmware időadatai
+MSG_TABLE_TPM
+Biztonsági chip
+MSG_TABLE_PROTECTIONS
+A firmware védelmei
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Processzorok és memória
+MSG_TABLE_DISTANCES
+Csomópontok közötti távolságok
+MSG_TABLE_VIDEO
+A videokártya firmware-e
+MSG_TABLE_ERRORS
+Hardverhibák
+MSG_TABLE_CONSOLE
+Soros konzol
+MSG_TABLE_DEBUG
+Hibakeresési port
+MSG_TABLE_WATCHDOG
+Felügyeleti időzítő
+MSG_TABLE_IDLE
+Üresjárati állapotok
+MSG_TABLE_UEFI
+Az UEFI sajátja
+MSG_TABLE_IDENTITY
+A firmware azonosítója
+MSG_TABLE_EMULATED
+Emulált eszközök
+MSG_TABLE_EMPTY
+a lista %u. bejegyzése üres
+MSG_TABLE_FACS_MISSING
+a 0x%lx címen nincs vezérlőstruktúra
+MSG_SUM_HOLDS
+egyezik
+MSG_SUM_BROKEN
+hibás
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Eszköz
+MSG_COLUMN_DEVICE_KIND
+Mi ez
+MSG_COLUMN_IDENTITY
+Azonosító
+MSG_COLUMN_COMPATIBLE
+Kompatibilis
+MSG_COLUMN_BUS_ADDRESS
+Cím
+MSG_COLUMN_UNIT
+Egység
+MSG_COLUMN_STATE
+Állapot
+MSG_NO_DEVICES
+Nincsenek eszközök: a firmware kódja egyet sem ír le.
+MSG_DEVICES_NOT_STARTED
+Nincsenek eszközök: a firmware kódja nincs elindítva.
+;
+; A device's state.
+MSG_STATE_ON
+be
+MSG_STATE_OFF
+ki
+MSG_STATE_FAILING
+hibás
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI-gazdahíd
+MSG_KIND_PCIE_HOST
+PCI Express-gazdahíd
+MSG_KIND_ISA_BUS
+ISA-busz
+MSG_KIND_CONTAINER
+Tároló
+MSG_KIND_EC
+Beágyazott vezérlő
+MSG_KIND_POWER_BUTTON
+Főkapcsoló
+MSG_KIND_SLEEP_BUTTON
+Alvás gomb
+MSG_KIND_LID
+Fedél
+MSG_KIND_BATTERY
+Akkumulátor
+MSG_KIND_MAINS
+Hálózati tápegység
+MSG_KIND_FAN
+Ventilátor
+MSG_KIND_WMI
+A firmware felügyeleti hívásai
+MSG_KIND_CLOCK
+Valós idejű óra
+MSG_KIND_EVENT_TIMER
+Eseményidőzítő
+MSG_KIND_TIMER
+Intervallum-időzítő
+MSG_KIND_DMA
+DMA-vezérlő
+MSG_KIND_PIC
+Megszakításvezérlő
+MSG_KIND_SYSTEM_BOARD
+Alaplap
+MSG_KIND_BOARD_RESOURCES
+Az alaplap erőforrásai
+MSG_KIND_KEYBOARD
+Billentyűzet
+MSG_KIND_MOUSE
+Egér
+MSG_KIND_SERIAL
+Soros port
+MSG_KIND_PRINTER_PORT
+Nyomtatóport
+MSG_KIND_FLOPPY
+Hajlékonylemez-vezérlő
+MSG_KIND_SPEAKER
+Hangszóró
+MSG_KIND_FPU
+Matematikai társprocesszor
+MSG_KIND_LINK
+Megszakítási kapcsolat
+MSG_KIND_PROCESSOR
+Processzor
+MSG_KIND_PROCESSORS
+Processzortároló
+MSG_KIND_GPE_BLOCK
+Eseményblokk
+MSG_KIND_TIME_ALARM
+Idő és ébresztés
+MSG_KIND_POWER_METER
+Teljesítménymérő
+MSG_KIND_MODULE
+Modul
+MSG_KIND_EVENT_DEVICE
+Általános események
+MSG_KIND_HID_I2C
+I2C-s beviteli eszköz
+MSG_KIND_BUTTONS
+Gombok
+MSG_KIND_TPM
+Biztonsági chip
+MSG_KIND_GPIO
+GPIO-vezérlő
+MSG_KIND_I2C
+I2C-vezérlő
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD-kártya-vezérlő
+MSG_KIND_POWER_ENGINE
+Energiagazdálkodási vezérlő
+MSG_KIND_FIRMWARE_CONFIG
+Firmware-konfiguráció
+MSG_KIND_MEMORY
+Memória
+MSG_KIND_S0_IDLE
+Alacsony fogyasztású üresjárat
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Erőforrás
+MSG_COLUMN_WHERE
+Hol
+MSG_COLUMN_DETAILS
+Részletek
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Az eszköz nem nevez meg erőforrást.
+MSG_RES_BROKEN
+Az eszköz erőforrásai nem olvashatók be: a C:Log megmutatja, hol.
+MSG_RES_FAILED
+Az eszköz erőforrásait megadó metódus hibával ért véget: a C:Log megmutatja, melyikkel.
+MSG_RES_NO_MEMORY
+Nincs elég memória az eszköz erőforrásaihoz.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Memória
+MSG_RES_IO
+I/O portok
+MSG_RES_BUS
+Buszszámok
+MSG_RES_SPACE
+%u. tér
+MSG_RES_INTERRUPT
+Megszakítás
+MSG_RES_DMA
+DMA-csatorna
+MSG_RES_REGISTER
+Regiszter
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO-megszakítás
+MSG_RES_I2C
+I2C-eszköz
+MSG_RES_SPI
+SPI-eszköz
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Kamerakapcsolat
+MSG_RES_PINS
+Lábak
+MSG_RES_CLOCK
+Órajel
+MSG_RES_CHOICE
+Erőforrás-választék
+MSG_RES_CHOICES_END
+A választék vége
+MSG_RES_VENDOR
+Gyártóspecifikus
+MSG_RES_UNKNOWN
+Ismeretlen
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+a(z) %s eszközön keresztül
+MSG_RES_OF
+a(z) %s eszközön
+MSG_RES_CHIP_SELECT
+chipválasztó: %u
+MSG_RES_PORT
+%u. port
+MSG_RES_NO_LENGTH
+üres
+MSG_RES_MOVES
+eltolható, hossza 0x%lx
+MSG_RES_TRANSLATED
+0x%lx hozzáadva a szülőnél
+MSG_RES_PRODUCER
+továbbadva lefelé
+MSG_RES_WRITABLE
+írható
+MSG_RES_READ_ONLY
+írásvédett
+MSG_RES_CACHEABLE
+gyorsítótárazható
+MSG_RES_WRITE_COMBINING
+írásegyesítő
+MSG_RES_PREFETCHABLE
+előolvasható
+MSG_RES_DECODE16
+16 bites dekódolás
+MSG_RES_EDGE
+él
+MSG_RES_LEVEL
+szint
+MSG_RES_ACTIVE_HIGH
+magas szinten aktív
+MSG_RES_ACTIVE_LOW
+alacsony szinten aktív
+MSG_RES_ACTIVE_BOTH
+mindkét él
+MSG_RES_SHARED
+megosztott
+MSG_RES_WAKES
+felébreszti a gépet
+MSG_RES_BUS_MASTER
+buszmester
+MSG_RES_BITS
+%u bit, kezdőbit: %u
+MSG_RES_TEN_BIT
+10 bites cím
+MSG_RES_WORD_BITS
+%u bites szavak
+MSG_RES_DEBOUNCE
+pergésmentesítés %u,%02u ms
+MSG_RES_INPUT
+bemenet
+MSG_RES_OUTPUT
+kimenet
+MSG_RES_PRESERVE
+változatlanul hagyva
+MSG_RES_IN_OUT
+bemenet és kimenet
+MSG_RES_PULL_UP
+felhúzva
+MSG_RES_PULL_DOWN
+lehúzva
+MSG_RES_FUNCTION
+%u. funkció
+MSG_RES_CONFIG
+%u. konfiguráció: %u
+MSG_RES_RATED
+kompatibilitás: %s, teljesítmény: %s
+MSG_RES_BYTES
+%u bájt
+MSG_RATING_GOOD
+jó
+MSG_RATING_ACCEPTABLE
+elfogadható
+MSG_RATING_SUBOPTIMAL
+gyenge
+;
+; A register's space.
+MSG_SPACE_MEMORY
+a memóriában
+MSG_SPACE_IO
+az I/O portok között
+MSG_SPACE_PCI
+a PCI-konfigurációs térben
+MSG_SPACE_EC
+a beágyazott vezérlőben
+MSG_SPACE_FIXED
+a processzorban
+MSG_SPACE_OTHER
+egy másik térben
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Esemény
+MSG_COLUMN_METHOD
+Metódus
+MSG_COLUMN_WAKES
+Ébreszt
+MSG_COLUMN_ON
+Bekapcsolva
+MSG_COLUMN_RAISED
+Kiváltva
+MSG_NO_EVENTS
+Nincsenek események: a gép egyet sem jelez.
+MSG_EVENTS_NOT_STARTED
+Nincsenek események: a firmware kódja nincs elindítva.
+;
+; An event.
+MSG_EVENT_LOCK
+A firmware zárolása feloldva
+MSG_EVENT_SLEEP_BUTTON
+Alvás gomb
+MSG_EVENT_ALARM
+Az óra ébresztője
+MSG_EVENT_FIXED
+%u. rögzített esemény
+MSG_EVENT_GENERAL
+%u. általános esemény
+MSG_EVENT_CONTROLLER
+%u. általános esemény: a beágyazott vezérlőé
+MSG_EVENT_WAKES
+a gépet
+MSG_EVENT_ON
+igen
+MSG_EVENT_OFF
+nem
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Idő
+MSG_COLUMN_NODE
+Érintett
+MSG_COLUMN_VALUE
+Érték
+MSG_COLUMN_MEANING
+Jelentés
+MSG_NOTICES_MISSED
+Elveszett értesítések ez előtt: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Eszközök újbóli keresése a buszon
+MSG_NOTIFY_DEVICE_CHECK
+Az eszköz újbóli keresése
+MSG_NOTIFY_WAKE
+Az eszköz felébresztette a gépet
+MSG_NOTIFY_EJECT
+Az eszköz eltávolítását kérik
+MSG_NOTIFY_CHECK_LIGHT
+Az eszköz újbóli keresése, az alárendelt eszközei nélkül
+MSG_NOTIFY_FREQUENCY
+Az eszköz nem tud a busz sebességén működni
+MSG_NOTIFY_BUS_MODE
+Az eszköz nem tud a busz üzemmódjában működni
+MSG_NOTIFY_POWER_FAULT
+Az eszköz tápellátása meghibásodott
+MSG_NOTIFY_CAPABILITIES
+Az eszköz képességei megváltoztak
+MSG_NOTIFY_LOCATION
+Az eszköz helye megváltozott
+MSG_NOTIFY_LOCALITY
+A közelsége a processzorokhoz és a memóriához megváltozott
+MSG_NOTIFY_SHUTDOWN
+A gép leállítását kérik
+MSG_NOTIFY_AFFINITY
+Az eszköz processzorai megváltoztak
+MSG_NOTIFY_MEMORY
+A memória sávszélessége megváltozott
+MSG_NOTIFY_RECOVER
+Az eszközt leválasztották, és helyre kellene állítani
+MSG_NOTIFY_STARTED
+A firmware kódja el van indítva
+MSG_NOTIFY_RESERVED
+Egyelőre jelentés nélküli érték
+MSG_NOTIFY_OWN
+Eszközspecifikus
+MSG_NOTIFY_PRESSED
+A gombot megnyomták
+MSG_NOTIFY_LID
+A fedelet kinyitották vagy lecsukták
+MSG_NOTIFY_BATTERY_STATE
+Az akkumulátor állapota megváltozott
+MSG_NOTIFY_BATTERY_INFO
+Az akkumulátort behelyezték, kivették vagy kicserélték
+MSG_NOTIFY_MAINS
+A hálózati tápegységet csatlakoztatták vagy leválasztották
+MSG_NOTIFY_SPEEDS
+A processzor sebességei megváltoztak
+MSG_NOTIFY_IDLE
+A processzor üresjárati állapotai megváltoztak
+MSG_NOTIFY_TEMPERATURE
+A hőmérséklet megváltozott
+MSG_NOTIFY_TRIP_POINTS
+A beavatkozási hőmérsékletek megváltoztak
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Válasz
+MSG_EVAL_NOT_FOUND
+Nincs ilyen név.
+MSG_EVAL_FAILED
+A metódus hibával ért véget: a C:Log megmutatja, melyikkel.
+MSG_EVAL_BAD_ARGS
+Az argumentumokat elutasították.
+MSG_EVAL_NO_MEMORY
+Nincs elég memória a válaszhoz.
+MSG_EVAL_NOT_STARTED
+A firmware kódja nincs elindítva.
+MSG_EVAL_TOO_MANY
+Egy metódus legfeljebb %u argumentumot fogad.
+MSG_EVAL_BUFFER
+%u bájtos puffer
+MSG_EVAL_PACKAGE
+%u elemű csomag
+MSG_EVAL_NAME
+a(z) %s név
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+semmi
+MSG_EVAL_MORE_ROWS
+További %u sor nem látható
+;
+; What is no data.
+MSG_TYPE_FIELD
+mező
+MSG_TYPE_DEVICE
+eszköz
+MSG_TYPE_EVENT
+esemény
+MSG_TYPE_METHOD
+metódus
+MSG_TYPE_MUTEX
+mutex
+MSG_TYPE_REGION
+régió
+MSG_TYPE_POWER
+tápellátási erőforrás
+MSG_TYPE_PROCESSOR
+processzor
+MSG_TYPE_THERMAL
+hőzóna
+MSG_TYPE_BUFFER_FIELD
+puffermező
+MSG_TYPE_TABLE
+tábla
+MSG_TYPE_DEBUG
+hibakeresési objektum
+MSG_TYPE_OTHER
+objektum
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: a PAGE értéke TABLES, DEVICES, EVENTS vagy EVALUATE\n
+MSG_NO_LIBRARY
+%s: %s nem nyitható meg\n
+MSG_NO_MEMORY
+%s: nincs elég memória\n
+MSG_NO_WINDOW
+%s: az ablak nem nyitható meg\n

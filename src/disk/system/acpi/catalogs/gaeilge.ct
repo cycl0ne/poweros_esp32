@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language gaeilge
+## codeset 106
+; ACPI's strings in Irish.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Tosaigh...
+MSG_TAB_TABLES
+Táblaí
+MSG_TAB_DEVICES
+Gléasanna
+MSG_TAB_EVENTS
+Teagmhais
+MSG_TAB_EVALUATE
+Luacháil
+MSG_NOTICES
+Fógraí
+MSG_PATH
+Ai_nm
+MSG_ARGS
+_Argóintí
+MSG_RUN
+_Rith
+MSG_EVAL_WARNING
+Cód de chuid na ndochtearraí féin is ea modh: d'fhéadfadh rith amháin anseo an meaisín a athrú.
+MSG_PICK_DEVICE
+Roghnaigh gléas chun a acmhainní a fheiceáil.
+MSG_RESOURCES_OF
+Acmhainní %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Níl acpi.resource ag an meaisín seo: níl aon chód dochtearraí le tosú.
+MSG_NO_TABLES
+Níl aon táblaí dochtearraí ag an mbord.
+MSG_HELD
+Níor tháinig an tosú deireanach de chód na ndochtearraí ar ais: baineann Tosaigh triail eile as.
+MSG_FIRMWARE_STARTED
+Táblaí dochtearraí ó %s, %u liostaithe: tá a gcód tosaithe.
+MSG_FIRMWARE_NOT_STARTED
+Táblaí dochtearraí ó %s, %u liostaithe: níl a gcód tosaithe.
+MSG_STARTING
+Cód na ndochtearraí á thosú ...
+MSG_STARTED
+Tá cód na ndochtearraí tosaithe: insíonn C:Log cad a rinne sé.
+MSG_NO_CODE
+Níl aon táblaí cóid ag na dochtearraí: níl aon rud le tosú.
+MSG_NO_MODE
+Ní rachadh an meaisín i mód ACPI, agus níor ritheadh aon rud de chuid na ndochtearraí: insíonn C:Log cén fáth.
+MSG_START_FAILED
+Níorbh fhéidir cód na ndochtearraí a thosú: insíonn C:Log cén fáth.
+MSG_NO_COMMAND
+Níorbh fhéidir C:Acpi a rith.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Nuair a thosaítear cód na ndochtearraí, ritheann sé a mhodhanna,\nagus is féidir le modh an meaisín a stopadh.\n\nÉ a thosú?
+MSG_RETRY_ASK
+Níor tháinig an tosú deireanach de chód na ndochtearraí ar ais:\nb'fhéidir gur stop modh an meaisín.\n\nÉ a thosú arís?
+MSG_START_BUTTONS
+Tosaigh|Cealaigh
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tábla
+MSG_COLUMN_TABLE_KIND
+Cad is ea é
+MSG_COLUMN_REVISION
+Leagan
+MSG_COLUMN_MAKER
+Déantóir
+MSG_COLUMN_MAKERS_NAME
+Ainm
+MSG_COLUMN_LENGTH
+Fad
+MSG_COLUMN_ADDRESS
+Seoladh
+MSG_COLUMN_CHECKSUM
+Seiceáil
+;
+; What a table is.
+MSG_TABLE_ROOT
+An fhréamh
+MSG_TABLE_LIST
+Liosta na dtáblaí
+MSG_TABLE_FIXED
+Na crua-earraí seasta
+MSG_TABLE_CODE
+An cód
+MSG_TABLE_MORE_CODE
+Tuilleadh cóid
+MSG_TABLE_CONTROL
+Struchtúr rialaithe na ndochtearraí
+MSG_TABLE_INTERRUPTS
+Na rialaitheoirí idirbhristeacha
+MSG_TABLE_PCI
+Spás cumraíochta PCI
+MSG_TABLE_TIMER
+An t-amadóir teagmhas
+MSG_TABLE_EC
+An rialaitheoir leabaithe
+MSG_TABLE_PICTURE
+An pictiúr tosaithe
+MSG_TABLE_TIMES
+Amanna na ndochtearraí
+MSG_TABLE_TPM
+An tslis slándála
+MSG_TABLE_PROTECTIONS
+Cosaintí na ndochtearraí
+MSG_TABLE_IOMMU
+An IOMMU
+MSG_TABLE_TOPOLOGY
+Próiseálaithe agus cuimhne
+MSG_TABLE_DISTANCES
+Achair idir nóid
+MSG_TABLE_VIDEO
+Na dochtearraí físe
+MSG_TABLE_ERRORS
+Earráidí crua-earraí
+MSG_TABLE_CONSOLE
+An consól sraitheach
+MSG_TABLE_DEBUG
+An port dífhabhtaithe
+MSG_TABLE_WATCHDOG
+An madra faire
+MSG_TABLE_IDLE
+Staideanna díomhaoine
+MSG_TABLE_UEFI
+Ceann de chuid UEFI
+MSG_TABLE_IDENTITY
+Aitheantas na ndochtearraí
+MSG_TABLE_EMULATED
+Gléasanna aithrisithe
+MSG_TABLE_EMPTY
+tá iontráil %u den liosta folamh
+MSG_TABLE_FACS_MISSING
+níl an struchtúr rialaithe ag 0x%lx ann
+MSG_SUM_HOLDS
+ceart
+MSG_SUM_BROKEN
+mícheart
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Gléas
+MSG_COLUMN_DEVICE_KIND
+Cad is ea é
+MSG_COLUMN_IDENTITY
+Aitheantas
+MSG_COLUMN_COMPATIBLE
+Comhoiriúnach le
+MSG_COLUMN_BUS_ADDRESS
+Seoladh
+MSG_COLUMN_UNIT
+Aonad
+MSG_COLUMN_STATE
+Staid
+MSG_NO_DEVICES
+Níl aon ghléas ann: ní chuireann cód na ndochtearraí síos ar aon cheann.
+MSG_DEVICES_NOT_STARTED
+Níl aon ghléas ann: níl cód na ndochtearraí tosaithe.
+;
+; A device's state.
+MSG_STATE_ON
+air
+MSG_STATE_OFF
+as
+MSG_STATE_FAILING
+ag teip
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+Droichead óstach PCI
+MSG_KIND_PCIE_HOST
+Droichead óstach PCI Express
+MSG_KIND_ISA_BUS
+Bus ISA
+MSG_KIND_CONTAINER
+Coimeádán
+MSG_KIND_EC
+Rialaitheoir leabaithe
+MSG_KIND_POWER_BUTTON
+Cnaipe cumhachta
+MSG_KIND_SLEEP_BUTTON
+Cnaipe codlata
+MSG_KIND_LID
+Clúdach
+MSG_KIND_BATTERY
+Ceallra
+MSG_KIND_MAINS
+Cuibheoir príomhlíonra
+MSG_KIND_FAN
+Gaothrán
+MSG_KIND_WMI
+Glaonna bainistíochta dochtearraí
+MSG_KIND_CLOCK
+Clog fíor-ama
+MSG_KIND_EVENT_TIMER
+Amadóir teagmhas
+MSG_KIND_TIMER
+Amadóir eatraimh
+MSG_KIND_DMA
+Rialaitheoir DMA
+MSG_KIND_PIC
+Rialaitheoir idirbhristeacha
+MSG_KIND_SYSTEM_BOARD
+Bord córais
+MSG_KIND_BOARD_RESOURCES
+Acmhainní an bhoird
+MSG_KIND_KEYBOARD
+Méarchlár
+MSG_KIND_MOUSE
+Luch
+MSG_KIND_SERIAL
+Port sraitheach
+MSG_KIND_PRINTER_PORT
+Port printéara
+MSG_KIND_FLOPPY
+Rialaitheoir diosca flapaigh
+MSG_KIND_SPEAKER
+Callaire
+MSG_KIND_FPU
+Comhphróiseálaí matamaitice
+MSG_KIND_LINK
+Nasc idirbhristeacha
+MSG_KIND_PROCESSOR
+Próiseálaí
+MSG_KIND_PROCESSORS
+Coimeádán próiseálaithe
+MSG_KIND_GPE_BLOCK
+Bloc teagmhas
+MSG_KIND_TIME_ALARM
+Am agus aláram
+MSG_KIND_POWER_METER
+Méadar cumhachta
+MSG_KIND_MODULE
+Modúl
+MSG_KIND_EVENT_DEVICE
+Teagmhais ghinearálta
+MSG_KIND_HID_I2C
+Gléas ionchuir ar I2C
+MSG_KIND_BUTTONS
+Cnaipí
+MSG_KIND_TPM
+Slis slándála
+MSG_KIND_GPIO
+Rialaitheoir GPIO
+MSG_KIND_I2C
+Rialaitheoir I2C
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+Rialaitheoir cártaí SD
+MSG_KIND_POWER_ENGINE
+Rialaitheoir bainistithe cumhachta
+MSG_KIND_FIRMWARE_CONFIG
+Cumraíocht na ndochtearraí
+MSG_KIND_MEMORY
+Cuimhne
+MSG_KIND_S0_IDLE
+Díomhaointeas ísealchumhachta
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Acmhainn
+MSG_COLUMN_WHERE
+Áit
+MSG_COLUMN_DETAILS
+Sonraí
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Ní ainmníonn an gléas aon acmhainn.
+MSG_RES_BROKEN
+Ní féidir acmhainní an ghléis a léamh: insíonn C:Log cén áit.
+MSG_RES_FAILED
+Chríochnaigh modh an ghléis dá acmhainní le hearráid: insíonn C:Log cén ceann.
+MSG_RES_NO_MEMORY
+Níl dóthain cuimhne ann d'acmhainní an ghléis.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Cuimhne
+MSG_RES_IO
+Poirt I/O
+MSG_RES_BUS
+Uimhreacha bus
+MSG_RES_SPACE
+Spás seoltaí %u
+MSG_RES_INTERRUPT
+Idirbhriseadh
+MSG_RES_DMA
+Cainéal DMA
+MSG_RES_REGISTER
+Tabhall
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+Idirbhriseadh GPIO
+MSG_RES_I2C
+Gléas I2C
+MSG_RES_SPI
+Gléas SPI
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Nasc ceamara
+MSG_RES_PINS
+Bioráin
+MSG_RES_CLOCK
+Clog
+MSG_RES_CHOICE
+Rogha acmhainní
+MSG_RES_CHOICES_END
+Deireadh na roghanna
+MSG_RES_VENDOR
+Ceann an déantóra féin
+MSG_RES_UNKNOWN
+Anaithnid
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+trí %s
+MSG_RES_OF
+ar %s
+MSG_RES_CHIP_SELECT
+roghnú slise %u
+MSG_RES_PORT
+port %u
+MSG_RES_NO_LENGTH
+folamh
+MSG_RES_MOVES
+inbhogtha, fad 0x%lx
+MSG_RES_TRANSLATED
+0x%lx curtha leis thuas
+MSG_RES_PRODUCER
+tugtha ar aghaidh síos
+MSG_RES_WRITABLE
+inscríofa
+MSG_RES_READ_ONLY
+inléite amháin
+MSG_RES_CACHEABLE
+intaisceáilte
+MSG_RES_WRITE_COMBINING
+scríobh comhcheangail
+MSG_RES_PREFETCHABLE
+inréamhfhaighte
+MSG_RES_DECODE16
+díchódú 16 giotán
+MSG_RES_EDGE
+imeall
+MSG_RES_LEVEL
+leibhéal
+MSG_RES_ACTIVE_HIGH
+gníomhach ard
+MSG_RES_ACTIVE_LOW
+gníomhach íseal
+MSG_RES_ACTIVE_BOTH
+an dá imeall
+MSG_RES_SHARED
+comhroinnte
+MSG_RES_WAKES
+múscailt an mheaisín
+MSG_RES_BUS_MASTER
+máistir bus
+MSG_RES_BITS
+%u giotán ó ghiotán %u
+MSG_RES_TEN_BIT
+seoladh 10 giotán
+MSG_RES_WORD_BITS
+focail %u giotán
+MSG_RES_DEBOUNCE
+díphreabadh %u.%02u ms
+MSG_RES_INPUT
+ionchur
+MSG_RES_OUTPUT
+aschur
+MSG_RES_PRESERVE
+coinnithe mar atá
+MSG_RES_IN_OUT
+ionchur agus aschur
+MSG_RES_PULL_UP
+tarraingthe suas
+MSG_RES_PULL_DOWN
+tarraingthe síos
+MSG_RES_FUNCTION
+feidhm %u
+MSG_RES_CONFIG
+cumraíocht %u: %u
+MSG_RES_RATED
+comhoiriúnacht %s, feidhmíocht %s
+MSG_RES_BYTES
+%u beart
+MSG_RATING_GOOD
+maith
+MSG_RATING_ACCEPTABLE
+inghlactha
+MSG_RATING_SUBOPTIMAL
+lag
+;
+; A register's space.
+MSG_SPACE_MEMORY
+sa chuimhne
+MSG_SPACE_IO
+i measc na bport I/O
+MSG_SPACE_PCI
+sa spás cumraíochta PCI
+MSG_SPACE_EC
+sa rialaitheoir leabaithe
+MSG_SPACE_FIXED
+sa phróiseálaí
+MSG_SPACE_OTHER
+i spás eile
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Teagmhas
+MSG_COLUMN_METHOD
+Modh
+MSG_COLUMN_WAKES
+Músclaíonn
+MSG_COLUMN_ON
+Air
+MSG_COLUMN_RAISED
+Tarlaithe
+MSG_NO_EVENTS
+Níl aon teagmhas ann: ní thuairiscíonn an meaisín aon cheann.
+MSG_EVENTS_NOT_STARTED
+Níl aon teagmhas ann: níl cód na ndochtearraí tosaithe.
+;
+; An event.
+MSG_EVENT_LOCK
+Glas na ndochtearraí tugtha ar ais
+MSG_EVENT_SLEEP_BUTTON
+An cnaipe codlata
+MSG_EVENT_ALARM
+Aláram an chloig
+MSG_EVENT_FIXED
+Teagmhas seasta %u
+MSG_EVENT_GENERAL
+Teagmhas ginearálta %u
+MSG_EVENT_CONTROLLER
+Teagmhas ginearálta %u: ceann an rialaitheora leabaithe
+MSG_EVENT_WAKES
+an meaisín
+MSG_EVENT_ON
+tá
+MSG_EVENT_OFF
+níl
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Am
+MSG_COLUMN_NODE
+Maidir le
+MSG_COLUMN_VALUE
+Luach
+MSG_COLUMN_MEANING
+Brí
+MSG_NOTICES_MISSED
+Fógraí roimh an gceann seo a cailleadh: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Cuardaigh gléasanna ar an mbus arís
+MSG_NOTIFY_DEVICE_CHECK
+Cuardaigh an gléas arís
+MSG_NOTIFY_WAKE
+Mhúscail an gléas an meaisín
+MSG_NOTIFY_EJECT
+Iarrtar an gléas a bhaint amach
+MSG_NOTIFY_CHECK_LIGHT
+Cuardaigh an gléas arís, gan a leanaí
+MSG_NOTIFY_FREQUENCY
+Ní féidir leis an ngléas rith ag luas an bhus
+MSG_NOTIFY_BUS_MODE
+Ní féidir leis an ngléas oibriú i mód an bhus
+MSG_NOTIFY_POWER_FAULT
+Theip ar chumhacht an ghléis
+MSG_NOTIFY_CAPABILITIES
+D'athraigh cumais an ghléis
+MSG_NOTIFY_LOCATION
+D'athraigh áit an ghléis
+MSG_NOTIFY_LOCALITY
+D'athraigh a ghaireacht do phróiseálaithe agus do chuimhne
+MSG_NOTIFY_SHUTDOWN
+Iarrtar an meaisín a mhúchadh
+MSG_NOTIFY_AFFINITY
+D'athraigh próiseálaithe an ghléis
+MSG_NOTIFY_MEMORY
+D'athraigh bandaleithead na cuimhne
+MSG_NOTIFY_RECOVER
+Dícheanglaíodh an gléas agus ba cheart é a aisghabháil
+MSG_NOTIFY_STARTED
+Tá cód na ndochtearraí tosaithe
+MSG_NOTIFY_RESERVED
+Luach gan bhrí fós
+MSG_NOTIFY_OWN
+Ceann an ghléis féin
+MSG_NOTIFY_PRESSED
+Brúdh an cnaipe
+MSG_NOTIFY_LID
+Osclaíodh nó dúnadh an clúdach
+MSG_NOTIFY_BATTERY_STATE
+D'athraigh staid an cheallra
+MSG_NOTIFY_BATTERY_INFO
+Cuireadh an ceallra isteach, baineadh amach é, nó athraíodh é
+MSG_NOTIFY_MAINS
+Plugáladh an cuibheoir príomhlíonra isteach nó amach
+MSG_NOTIFY_SPEEDS
+D'athraigh luasanna an phróiseálaí
+MSG_NOTIFY_IDLE
+D'athraigh staideanna díomhaoine an phróiseálaí
+MSG_NOTIFY_TEMPERATURE
+D'athraigh an teocht
+MSG_NOTIFY_TRIP_POINTS
+D'athraigh na teochtaí gníomhaíochta
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Freagra
+MSG_EVAL_NOT_FOUND
+Níl a leithéid d'ainm ann.
+MSG_EVAL_FAILED
+Chríochnaigh an modh le hearráid: insíonn C:Log cén ceann.
+MSG_EVAL_BAD_ARGS
+Diúltaíodh do na hargóintí.
+MSG_EVAL_NO_MEMORY
+Níl dóthain cuimhne ann don fhreagra.
+MSG_EVAL_NOT_STARTED
+Níl cód na ndochtearraí tosaithe.
+MSG_EVAL_TOO_MANY
+Glacann modh %u argóint ar a mhéad.
+MSG_EVAL_BUFFER
+maolán %u beart
+MSG_EVAL_PACKAGE
+pacáiste ina bhfuil %u
+MSG_EVAL_NAME
+an t-ainm %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+dada
+MSG_EVAL_MORE_ROWS
+Rónna eile nach dtaispeántar: %u
+;
+; What is no data.
+MSG_TYPE_FIELD
+an réimse
+MSG_TYPE_DEVICE
+an gléas
+MSG_TYPE_EVENT
+an teagmhas
+MSG_TYPE_METHOD
+an modh
+MSG_TYPE_MUTEX
+an mutex
+MSG_TYPE_REGION
+an réigiún
+MSG_TYPE_POWER
+an acmhainn chumhachta
+MSG_TYPE_PROCESSOR
+an próiseálaí
+MSG_TYPE_THERMAL
+an crios teirmeach
+MSG_TYPE_BUFFER_FIELD
+an réimse maoláin
+MSG_TYPE_TABLE
+an tábla
+MSG_TYPE_DEBUG
+an réad dífhabhtaithe
+MSG_TYPE_OTHER
+an réad
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: is ceann de TABLES, DEVICES, EVENTS nó EVALUATE é PAGE\n
+MSG_NO_LIBRARY
+%s: ní féidir %s a oscailt\n
+MSG_NO_MEMORY
+%s: níl dóthain cuimhne ann\n
+MSG_NO_WINDOW
+%s: ní féidir an fhuinneog a oscailt\n

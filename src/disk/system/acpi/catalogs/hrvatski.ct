@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language hrvatski
+## codeset 106
+; ACPI's strings in Croatian.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Pokreni...
+MSG_TAB_TABLES
+Tablice
+MSG_TAB_DEVICES
+Uređaji
+MSG_TAB_EVENTS
+Događaji
+MSG_TAB_EVALUATE
+Evaluacija
+MSG_NOTICES
+Obavijesti
+MSG_PATH
+_Naziv
+MSG_ARGS
+_Argumenti
+MSG_RUN
+_Izvrši
+MSG_EVAL_WARNING
+Metoda je vlastiti kod firmvera: jedno izvršavanje ovdje može nešto promijeniti u računalu.
+MSG_PICK_DEVICE
+Odaberite uređaj da biste vidjeli njegove resurse.
+MSG_RESOURCES_OF
+Resursi uređaja %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Ovo računalo nema acpi.resource: nema koda firmvera za pokretanje.
+MSG_NO_TABLES
+Ploča nema tablica firmvera.
+MSG_HELD
+Posljednje pokretanje koda firmvera nije završilo: Pokreni će pokušati ponovno.
+MSG_FIRMWARE_STARTED
+Tablice firmvera (proizvođač: %s, na popisu: %u): njihov kod je pokrenut.
+MSG_FIRMWARE_NOT_STARTED
+Tablice firmvera (proizvođač: %s, na popisu: %u): njihov kod nije pokrenut.
+MSG_STARTING
+Pokretanje koda firmvera ...
+MSG_STARTED
+Kod firmvera je pokrenut: C:Log kaže što je učinio.
+MSG_NO_CODE
+Firmver nema tablica s kodom: nema se što pokrenuti.
+MSG_NO_MODE
+Računalo nije prešlo u način rada ACPI i ništa od firmvera nije izvršeno: C:Log kaže zašto.
+MSG_START_FAILED
+Kod firmvera nije bilo moguće pokrenuti: C:Log kaže zašto.
+MSG_NO_COMMAND
+C:Acpi nije bilo moguće pokrenuti.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Pokretanje koda firmvera izvršava njegove metode,\na metoda može zaustaviti računalo.\n\nPokrenuti ga?
+MSG_RETRY_ASK
+Posljednje pokretanje koda firmvera nije završilo:\nmetoda je možda zaustavila računalo.\n\nPokrenuti ga ponovno?
+MSG_START_BUTTONS
+Pokreni|Odustani
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tablica
+MSG_COLUMN_TABLE_KIND
+Što je
+MSG_COLUMN_REVISION
+Revizija
+MSG_COLUMN_MAKER
+Izrađivač
+MSG_COLUMN_MAKERS_NAME
+Oznaka
+MSG_COLUMN_LENGTH
+Duljina
+MSG_COLUMN_ADDRESS
+Adresa
+MSG_COLUMN_CHECKSUM
+Zbroj
+;
+; What a table is.
+MSG_TABLE_ROOT
+Korijen
+MSG_TABLE_LIST
+Popis tablica
+MSG_TABLE_FIXED
+Fiksni hardver
+MSG_TABLE_CODE
+Kod
+MSG_TABLE_MORE_CODE
+Dodatni kod
+MSG_TABLE_CONTROL
+Upravljačka struktura firmvera
+MSG_TABLE_INTERRUPTS
+Kontroleri prekida
+MSG_TABLE_PCI
+Konfiguracijski prostor PCI
+MSG_TABLE_TIMER
+Mjerač vremena događaja
+MSG_TABLE_EC
+Ugrađeni kontroler
+MSG_TABLE_PICTURE
+Slika pri pokretanju
+MSG_TABLE_TIMES
+Vremena firmvera
+MSG_TABLE_TPM
+Sigurnosni čip
+MSG_TABLE_PROTECTIONS
+Zaštite firmvera
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Procesori i memorija
+MSG_TABLE_DISTANCES
+Udaljenosti među čvorovima
+MSG_TABLE_VIDEO
+Firmver grafičke kartice
+MSG_TABLE_ERRORS
+Pogreške hardvera
+MSG_TABLE_CONSOLE
+Serijska konzola
+MSG_TABLE_DEBUG
+Priključak za otklanjanje pogrešaka
+MSG_TABLE_WATCHDOG
+Nadzorni mjerač vremena
+MSG_TABLE_IDLE
+Stanja neaktivnosti
+MSG_TABLE_UEFI
+Pripada UEFI-ju
+MSG_TABLE_IDENTITY
+Identitet firmvera
+MSG_TABLE_EMULATED
+Emulirani uređaji
+MSG_TABLE_EMPTY
+stavka %u popisa je prazna
+MSG_TABLE_FACS_MISSING
+upravljačka struktura na adresi 0x%lx ne postoji
+MSG_SUM_HOLDS
+ispravan
+MSG_SUM_BROKEN
+neispravan
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Uređaj
+MSG_COLUMN_DEVICE_KIND
+Što je
+MSG_COLUMN_IDENTITY
+Identifikator
+MSG_COLUMN_COMPATIBLE
+Kompatibilan s
+MSG_COLUMN_BUS_ADDRESS
+Adresa
+MSG_COLUMN_UNIT
+Jedinica
+MSG_COLUMN_STATE
+Stanje
+MSG_NO_DEVICES
+Nema uređaja: kod firmvera ne opisuje nijedan.
+MSG_DEVICES_NOT_STARTED
+Nema uređaja: kod firmvera nije pokrenut.
+;
+; A device's state.
+MSG_STATE_ON
+uključen
+MSG_STATE_OFF
+isključen
+MSG_STATE_FAILING
+ne radi
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+Glavni most PCI
+MSG_KIND_PCIE_HOST
+Glavni most PCI Express
+MSG_KIND_ISA_BUS
+Sabirnica ISA
+MSG_KIND_CONTAINER
+Spremnik
+MSG_KIND_EC
+Ugrađeni kontroler
+MSG_KIND_POWER_BUTTON
+Gumb za napajanje
+MSG_KIND_SLEEP_BUTTON
+Gumb za stanje mirovanja
+MSG_KIND_LID
+Poklopac
+MSG_KIND_BATTERY
+Baterija
+MSG_KIND_MAINS
+Strujni adapter
+MSG_KIND_FAN
+Ventilator
+MSG_KIND_WMI
+Upravljački pozivi firmvera
+MSG_KIND_CLOCK
+Sat stvarnog vremena
+MSG_KIND_EVENT_TIMER
+Mjerač vremena događaja
+MSG_KIND_TIMER
+Intervalni mjerač vremena
+MSG_KIND_DMA
+Kontroler DMA
+MSG_KIND_PIC
+Kontroler prekida
+MSG_KIND_SYSTEM_BOARD
+Sistemska ploča
+MSG_KIND_BOARD_RESOURCES
+Resursi matične ploče
+MSG_KIND_KEYBOARD
+Tipkovnica
+MSG_KIND_MOUSE
+Miš
+MSG_KIND_SERIAL
+Serijski priključak
+MSG_KIND_PRINTER_PORT
+Priključak pisača
+MSG_KIND_FLOPPY
+Kontroler disketnog pogona
+MSG_KIND_SPEAKER
+Zvučnik
+MSG_KIND_FPU
+Matematički koprocesor
+MSG_KIND_LINK
+Veza prekida
+MSG_KIND_PROCESSOR
+Procesor
+MSG_KIND_PROCESSORS
+Spremnik procesora
+MSG_KIND_GPE_BLOCK
+Blok događaja
+MSG_KIND_TIME_ALARM
+Vrijeme i alarm
+MSG_KIND_POWER_METER
+Mjerač snage
+MSG_KIND_MODULE
+Modul
+MSG_KIND_EVENT_DEVICE
+Opći događaji
+MSG_KIND_HID_I2C
+Ulazni uređaj preko I2C
+MSG_KIND_BUTTONS
+Gumbi
+MSG_KIND_TPM
+Sigurnosni čip
+MSG_KIND_GPIO
+Kontroler GPIO
+MSG_KIND_I2C
+Kontroler I2C
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+Kontroler SD kartica
+MSG_KIND_POWER_ENGINE
+Kontroler upravljanja napajanjem
+MSG_KIND_FIRMWARE_CONFIG
+Konfiguracija firmvera
+MSG_KIND_MEMORY
+Memorija
+MSG_KIND_S0_IDLE
+Neaktivnost uz nisku potrošnju
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Resurs
+MSG_COLUMN_WHERE
+Gdje
+MSG_COLUMN_DETAILS
+Pojedinosti
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Uređaj ne navodi nikakve resurse.
+MSG_RES_BROKEN
+Resurse uređaja nije moguće pročitati: C:Log kaže gdje.
+MSG_RES_FAILED
+Metoda uređaja za njegove resurse završila je pogreškom: C:Log kaže kojom.
+MSG_RES_NO_MEMORY
+Nema dovoljno memorije za resurse uređaja.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Memorija
+MSG_RES_IO
+Priključci I/O
+MSG_RES_BUS
+Brojevi sabirnica
+MSG_RES_SPACE
+Prostor %u
+MSG_RES_INTERRUPT
+Prekid
+MSG_RES_DMA
+Kanal DMA
+MSG_RES_REGISTER
+Registar
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+Prekid GPIO
+MSG_RES_I2C
+Uređaj I2C
+MSG_RES_SPI
+Uređaj SPI
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Veza kamere
+MSG_RES_PINS
+Pinovi
+MSG_RES_CLOCK
+Taktni signal
+MSG_RES_CHOICE
+Izbor resursa
+MSG_RES_CHOICES_END
+Kraj izbora
+MSG_RES_VENDOR
+Svojstven proizvođaču
+MSG_RES_UNKNOWN
+Nepoznat
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+preko %s
+MSG_RES_OF
+na %s
+MSG_RES_CHIP_SELECT
+odabir čipa %u
+MSG_RES_PORT
+priključak %u
+MSG_RES_NO_LENGTH
+prazan
+MSG_RES_MOVES
+pomičan, duljina 0x%lx
+MSG_RES_TRANSLATED
+0x%lx dodano iznad
+MSG_RES_PRODUCER
+prosljeđuje se niže
+MSG_RES_WRITABLE
+zapisiva
+MSG_RES_READ_ONLY
+samo za čitanje
+MSG_RES_CACHEABLE
+s predmemorijom
+MSG_RES_WRITE_COMBINING
+spajanje zapisa
+MSG_RES_PREFETCHABLE
+s predohvatom
+MSG_RES_DECODE16
+16-bitno dekodiranje
+MSG_RES_EDGE
+brid
+MSG_RES_LEVEL
+razina
+MSG_RES_ACTIVE_HIGH
+aktivan na visokoj razini
+MSG_RES_ACTIVE_LOW
+aktivan na niskoj razini
+MSG_RES_ACTIVE_BOTH
+oba brida
+MSG_RES_SHARED
+zajednički
+MSG_RES_WAKES
+budi računalo
+MSG_RES_BUS_MASTER
+upravlja sabirnicom
+MSG_RES_BITS
+broj bitova: %u, od bita %u
+MSG_RES_TEN_BIT
+10-bitna adresa
+MSG_RES_WORD_BITS
+%u-bitne riječi
+MSG_RES_DEBOUNCE
+uklanjanje titranja %u,%02u ms
+MSG_RES_INPUT
+ulaz
+MSG_RES_OUTPUT
+izlaz
+MSG_RES_PRESERVE
+bez promjene
+MSG_RES_IN_OUT
+ulaz i izlaz
+MSG_RES_PULL_UP
+povučeno prema napajanju
+MSG_RES_PULL_DOWN
+povučeno prema masi
+MSG_RES_FUNCTION
+funkcija %u
+MSG_RES_CONFIG
+konfiguracija %u: %u
+MSG_RES_RATED
+kompatibilnost: %s, učinkovitost: %s
+MSG_RES_BYTES
+%u B
+MSG_RATING_GOOD
+dobra
+MSG_RATING_ACCEPTABLE
+prihvatljiva
+MSG_RATING_SUBOPTIMAL
+slaba
+;
+; A register's space.
+MSG_SPACE_MEMORY
+u memoriji
+MSG_SPACE_IO
+među priključcima I/O
+MSG_SPACE_PCI
+u konfiguracijskom prostoru PCI
+MSG_SPACE_EC
+u ugrađenom kontroleru
+MSG_SPACE_FIXED
+u procesoru
+MSG_SPACE_OTHER
+u drugom prostoru
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Događaj
+MSG_COLUMN_METHOD
+Metoda
+MSG_COLUMN_WAKES
+Budi
+MSG_COLUMN_ON
+Uključeno
+MSG_COLUMN_RAISED
+Pojavljivanja
+MSG_NO_EVENTS
+Nema događaja: računalo ne prijavljuje nijedan.
+MSG_EVENTS_NOT_STARTED
+Nema događaja: kod firmvera nije pokrenut.
+;
+; An event.
+MSG_EVENT_LOCK
+Zaključavanje firmvera otpušteno
+MSG_EVENT_SLEEP_BUTTON
+Gumb za stanje mirovanja
+MSG_EVENT_ALARM
+Alarm sata
+MSG_EVENT_FIXED
+Fiksni događaj %u
+MSG_EVENT_GENERAL
+Opći događaj %u
+MSG_EVENT_CONTROLLER
+Opći događaj %u: ugrađenog kontrolera
+MSG_EVENT_WAKES
+računalo
+MSG_EVENT_ON
+da
+MSG_EVENT_OFF
+ne
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Vrijeme
+MSG_COLUMN_NODE
+Odnosi se na
+MSG_COLUMN_VALUE
+Vrijednost
+MSG_COLUMN_MEANING
+Značenje
+MSG_NOTICES_MISSED
+Izgubljene obavijesti prije ove: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Ponovno potražiti uređaje na sabirnici
+MSG_NOTIFY_DEVICE_CHECK
+Ponovno potražiti uređaj
+MSG_NOTIFY_WAKE
+Uređaj je probudio računalo
+MSG_NOTIFY_EJECT
+Zahtjev za vađenje uređaja
+MSG_NOTIFY_CHECK_LIGHT
+Ponovno potražiti uređaj, bez njegovih podređenih uređaja
+MSG_NOTIFY_FREQUENCY
+Uređaj ne može raditi brzinom sabirnice
+MSG_NOTIFY_BUS_MODE
+Uređaj ne može raditi u načinu rada sabirnice
+MSG_NOTIFY_POWER_FAULT
+Napajanje uređaja je zakazalo
+MSG_NOTIFY_CAPABILITIES
+Mogućnosti uređaja su se promijenile
+MSG_NOTIFY_LOCATION
+Mjesto uređaja se promijenilo
+MSG_NOTIFY_LOCALITY
+Blizina uređaja procesorima i memoriji se promijenila
+MSG_NOTIFY_SHUTDOWN
+Zahtjev za isključivanje računala
+MSG_NOTIFY_AFFINITY
+Procesori uređaja su se promijenili
+MSG_NOTIFY_MEMORY
+Propusnost memorije se promijenila
+MSG_NOTIFY_RECOVER
+Uređaj je odspojen i trebalo bi ga oporaviti
+MSG_NOTIFY_STARTED
+Kod firmvera je pokrenut
+MSG_NOTIFY_RESERVED
+Vrijednost koja još nema značenje
+MSG_NOTIFY_OWN
+Specifično za uređaj
+MSG_NOTIFY_PRESSED
+Gumb je pritisnut
+MSG_NOTIFY_LID
+Poklopac je otvoren ili zatvoren
+MSG_NOTIFY_BATTERY_STATE
+Stanje baterije se promijenilo
+MSG_NOTIFY_BATTERY_INFO
+Baterija je umetnuta, izvađena ili zamijenjena
+MSG_NOTIFY_MAINS
+Strujni adapter je priključen ili isključen
+MSG_NOTIFY_SPEEDS
+Brzine procesora su se promijenile
+MSG_NOTIFY_IDLE
+Stanja neaktivnosti procesora su se promijenila
+MSG_NOTIFY_TEMPERATURE
+Temperatura se promijenila
+MSG_NOTIFY_TRIP_POINTS
+Temperaturni pragovi su se promijenili
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Odgovor
+MSG_EVAL_NOT_FOUND
+Takav naziv ne postoji.
+MSG_EVAL_FAILED
+Metoda je završila pogreškom: C:Log kaže kojom.
+MSG_EVAL_BAD_ARGS
+Argumenti su odbijeni.
+MSG_EVAL_NO_MEMORY
+Nema dovoljno memorije za odgovor.
+MSG_EVAL_NOT_STARTED
+Kod firmvera nije pokrenut.
+MSG_EVAL_TOO_MANY
+Najveći broj argumenata metode: %u.
+MSG_EVAL_BUFFER
+međuspremnik veličine %u B
+MSG_EVAL_PACKAGE
+paket, broj elemenata: %u
+MSG_EVAL_NAME
+naziv %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+ništa
+MSG_EVAL_MORE_ROWS
+Još neprikazanih redaka: %u
+;
+; What is no data.
+MSG_TYPE_FIELD
+polje
+MSG_TYPE_DEVICE
+uređaj
+MSG_TYPE_EVENT
+događaj
+MSG_TYPE_METHOD
+metoda
+MSG_TYPE_MUTEX
+mutex
+MSG_TYPE_REGION
+regija
+MSG_TYPE_POWER
+resurs napajanja
+MSG_TYPE_PROCESSOR
+procesor
+MSG_TYPE_THERMAL
+toplinska zona
+MSG_TYPE_BUFFER_FIELD
+polje međuspremnika
+MSG_TYPE_TABLE
+tablica
+MSG_TYPE_DEBUG
+objekt za otklanjanje pogrešaka
+MSG_TYPE_OTHER
+objekt
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE je TABLES, DEVICES, EVENTS ili EVALUATE\n
+MSG_NO_LIBRARY
+%s: nije moguće otvoriti %s\n
+MSG_NO_MEMORY
+%s: nema dovoljno memorije\n
+MSG_NO_WINDOW
+%s: nije moguće otvoriti prozor\n

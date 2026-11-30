@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language cestina
+## codeset 106
+; ACPI's strings in Czech.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Spustit...
+MSG_TAB_TABLES
+Tabulky
+MSG_TAB_DEVICES
+Zařízení
+MSG_TAB_EVENTS
+Události
+MSG_TAB_EVALUATE
+Vyhodnocení
+MSG_NOTICES
+Oznámení
+MSG_PATH
+_Název
+MSG_ARGS
+_Argumenty
+MSG_RUN
+_Provést
+MSG_EVAL_WARNING
+Metoda je vlastní kód firmwaru: jedno její provedení zde může v počítači něco změnit.
+MSG_PICK_DEVICE
+Vyberte zařízení a uvidíte jeho prostředky.
+MSG_RESOURCES_OF
+Prostředky zařízení %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Tento počítač nemá acpi.resource: není žádný kód firmwaru ke spuštění.
+MSG_NO_TABLES
+Deska nemá žádné tabulky firmwaru.
+MSG_HELD
+Poslední spuštění kódu firmwaru nedoběhlo: Spustit to zkusí znovu.
+MSG_FIRMWARE_STARTED
+Tabulky firmwaru (výrobce: %s, v seznamu: %u): jejich kód je spuštěn.
+MSG_FIRMWARE_NOT_STARTED
+Tabulky firmwaru (výrobce: %s, v seznamu: %u): jejich kód není spuštěn.
+MSG_STARTING
+Spouštění kódu firmwaru ...
+MSG_STARTED
+Kód firmwaru je spuštěn: C:Log uvádí, co udělal.
+MSG_NO_CODE
+Firmware nemá žádné tabulky s kódem: není co spustit.
+MSG_NO_MODE
+Počítač nepřešel do režimu ACPI a nic z firmwaru nebylo spuštěno: C:Log uvádí, proč.
+MSG_START_FAILED
+Kód firmwaru se nepodařilo spustit: C:Log uvádí, proč.
+MSG_NO_COMMAND
+C:Acpi se nepodařilo spustit.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Spuštění kódu firmwaru provede jeho metody\na metoda může počítač zastavit.\n\nSpustit jej?
+MSG_RETRY_ASK
+Poslední spuštění kódu firmwaru nedoběhlo:\nmetoda mohla počítač zastavit.\n\nSpustit jej znovu?
+MSG_START_BUTTONS
+Spustit|Zrušit
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tabulka
+MSG_COLUMN_TABLE_KIND
+Co to je
+MSG_COLUMN_REVISION
+Revize
+MSG_COLUMN_MAKER
+Výrobce
+MSG_COLUMN_MAKERS_NAME
+Označení
+MSG_COLUMN_LENGTH
+Délka
+MSG_COLUMN_ADDRESS
+Adresa
+MSG_COLUMN_CHECKSUM
+Součet
+;
+; What a table is.
+MSG_TABLE_ROOT
+Kořen
+MSG_TABLE_LIST
+Seznam tabulek
+MSG_TABLE_FIXED
+Pevný hardware
+MSG_TABLE_CODE
+Kód
+MSG_TABLE_MORE_CODE
+Další kód
+MSG_TABLE_CONTROL
+Řídicí struktura firmwaru
+MSG_TABLE_INTERRUPTS
+Řadiče přerušení
+MSG_TABLE_PCI
+Konfigurační prostor PCI
+MSG_TABLE_TIMER
+Časovač událostí
+MSG_TABLE_EC
+Vestavěný řadič
+MSG_TABLE_PICTURE
+Spouštěcí obrázek
+MSG_TABLE_TIMES
+Časy firmwaru
+MSG_TABLE_TPM
+Bezpečnostní čip
+MSG_TABLE_PROTECTIONS
+Ochrany firmwaru
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Procesory a paměť
+MSG_TABLE_DISTANCES
+Vzdálenosti mezi uzly
+MSG_TABLE_VIDEO
+Firmware grafické karty
+MSG_TABLE_ERRORS
+Chyby hardwaru
+MSG_TABLE_CONSOLE
+Sériová konzole
+MSG_TABLE_DEBUG
+Ladicí port
+MSG_TABLE_WATCHDOG
+Hlídací časovač
+MSG_TABLE_IDLE
+Stavy nečinnosti
+MSG_TABLE_UEFI
+Patřící UEFI
+MSG_TABLE_IDENTITY
+Identita firmwaru
+MSG_TABLE_EMULATED
+Emulovaná zařízení
+MSG_TABLE_EMPTY
+položka %u seznamu je prázdná
+MSG_TABLE_FACS_MISSING
+řídicí struktura na adrese 0x%lx chybí
+MSG_SUM_HOLDS
+správný
+MSG_SUM_BROKEN
+chybný
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Zařízení
+MSG_COLUMN_DEVICE_KIND
+Co to je
+MSG_COLUMN_IDENTITY
+Identifikátor
+MSG_COLUMN_COMPATIBLE
+Kompatibilní s
+MSG_COLUMN_BUS_ADDRESS
+Adresa
+MSG_COLUMN_UNIT
+Jednotka
+MSG_COLUMN_STATE
+Stav
+MSG_NO_DEVICES
+Žádná zařízení: kód firmwaru žádné nepopisuje.
+MSG_DEVICES_NOT_STARTED
+Žádná zařízení: kód firmwaru není spuštěn.
+;
+; A device's state.
+MSG_STATE_ON
+zapnuté
+MSG_STATE_OFF
+vypnuté
+MSG_STATE_FAILING
+nefunkční
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+Hostitelský můstek PCI
+MSG_KIND_PCIE_HOST
+Hostitelský můstek PCI Express
+MSG_KIND_ISA_BUS
+Sběrnice ISA
+MSG_KIND_CONTAINER
+Kontejner
+MSG_KIND_EC
+Vestavěný řadič
+MSG_KIND_POWER_BUTTON
+Tlačítko napájení
+MSG_KIND_SLEEP_BUTTON
+Tlačítko režimu spánku
+MSG_KIND_LID
+Víko
+MSG_KIND_BATTERY
+Baterie
+MSG_KIND_MAINS
+Napájecí adaptér
+MSG_KIND_FAN
+Ventilátor
+MSG_KIND_WMI
+Správcovská volání firmwaru
+MSG_KIND_CLOCK
+Hodiny reálného času
+MSG_KIND_EVENT_TIMER
+Časovač událostí
+MSG_KIND_TIMER
+Intervalový časovač
+MSG_KIND_DMA
+Řadič DMA
+MSG_KIND_PIC
+Řadič přerušení
+MSG_KIND_SYSTEM_BOARD
+Systémová deska
+MSG_KIND_BOARD_RESOURCES
+Prostředky základní desky
+MSG_KIND_KEYBOARD
+Klávesnice
+MSG_KIND_MOUSE
+Myš
+MSG_KIND_SERIAL
+Sériový port
+MSG_KIND_PRINTER_PORT
+Port tiskárny
+MSG_KIND_FLOPPY
+Řadič disketové jednotky
+MSG_KIND_SPEAKER
+Reproduktor
+MSG_KIND_FPU
+Matematický koprocesor
+MSG_KIND_LINK
+Linka přerušení
+MSG_KIND_PROCESSOR
+Procesor
+MSG_KIND_PROCESSORS
+Kontejner procesorů
+MSG_KIND_GPE_BLOCK
+Blok událostí
+MSG_KIND_TIME_ALARM
+Čas a budík
+MSG_KIND_POWER_METER
+Měřič příkonu
+MSG_KIND_MODULE
+Modul
+MSG_KIND_EVENT_DEVICE
+Obecné události
+MSG_KIND_HID_I2C
+Vstupní zařízení na I2C
+MSG_KIND_BUTTONS
+Tlačítka
+MSG_KIND_TPM
+Bezpečnostní čip
+MSG_KIND_GPIO
+Řadič GPIO
+MSG_KIND_I2C
+Řadič I2C
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+Řadič karet SD
+MSG_KIND_POWER_ENGINE
+Řadič správy napájení
+MSG_KIND_FIRMWARE_CONFIG
+Konfigurace firmwaru
+MSG_KIND_MEMORY
+Paměť
+MSG_KIND_S0_IDLE
+Nečinnost s nízkou spotřebou
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Prostředek
+MSG_COLUMN_WHERE
+Kde
+MSG_COLUMN_DETAILS
+Podrobnosti
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Zařízení neuvádí žádné prostředky.
+MSG_RES_BROKEN
+Prostředky zařízení nelze přečíst: C:Log uvádí, kde.
+MSG_RES_FAILED
+Metoda zařízení pro jeho prostředky skončila chybou: C:Log uvádí, kterou.
+MSG_RES_NO_MEMORY
+Na prostředky zařízení není dost paměti.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Paměť
+MSG_RES_IO
+Porty I/O
+MSG_RES_BUS
+Čísla sběrnic
+MSG_RES_SPACE
+Prostor %u
+MSG_RES_INTERRUPT
+Přerušení
+MSG_RES_DMA
+Kanál DMA
+MSG_RES_REGISTER
+Registr
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+Přerušení GPIO
+MSG_RES_I2C
+Zařízení I2C
+MSG_RES_SPI
+Zařízení SPI
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Propojení kamery
+MSG_RES_PINS
+Piny
+MSG_RES_CLOCK
+Hodinový signál
+MSG_RES_CHOICE
+Volba prostředků
+MSG_RES_CHOICES_END
+Konec voleb
+MSG_RES_VENDOR
+Specifický pro výrobce
+MSG_RES_UNKNOWN
+Neznámý
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+přes %s
+MSG_RES_OF
+na %s
+MSG_RES_CHIP_SELECT
+výběr čipu %u
+MSG_RES_PORT
+port %u
+MSG_RES_NO_LENGTH
+prázdný
+MSG_RES_MOVES
+posuvný, délka 0x%lx
+MSG_RES_TRANSLATED
+0x%lx přičteno výše
+MSG_RES_PRODUCER
+předáváno níže
+MSG_RES_WRITABLE
+zapisovatelná
+MSG_RES_READ_ONLY
+jen pro čtení
+MSG_RES_CACHEABLE
+s mezipamětí
+MSG_RES_WRITE_COMBINING
+slučování zápisů
+MSG_RES_PREFETCHABLE
+lze přednačítat
+MSG_RES_DECODE16
+16bitové dekódování
+MSG_RES_EDGE
+hrana
+MSG_RES_LEVEL
+úroveň
+MSG_RES_ACTIVE_HIGH
+aktivní ve vysoké úrovni
+MSG_RES_ACTIVE_LOW
+aktivní v nízké úrovni
+MSG_RES_ACTIVE_BOTH
+obě hrany
+MSG_RES_SHARED
+sdílené
+MSG_RES_WAKES
+probouzí počítač
+MSG_RES_BUS_MASTER
+řídí sběrnici
+MSG_RES_BITS
+počet bitů: %u, od bitu %u
+MSG_RES_TEN_BIT
+10bitová adresa
+MSG_RES_WORD_BITS
+%ubitová slova
+MSG_RES_DEBOUNCE
+potlačení zákmitů %u,%02u ms
+MSG_RES_INPUT
+vstup
+MSG_RES_OUTPUT
+výstup
+MSG_RES_PRESERVE
+beze změny
+MSG_RES_IN_OUT
+vstup i výstup
+MSG_RES_PULL_UP
+přitaženo k napájení
+MSG_RES_PULL_DOWN
+přitaženo k zemi
+MSG_RES_FUNCTION
+funkce %u
+MSG_RES_CONFIG
+konfigurace %u: %u
+MSG_RES_RATED
+kompatibilita: %s, výkonnost: %s
+MSG_RES_BYTES
+%u B
+MSG_RATING_GOOD
+dobrá
+MSG_RATING_ACCEPTABLE
+přijatelná
+MSG_RATING_SUBOPTIMAL
+slabá
+;
+; A register's space.
+MSG_SPACE_MEMORY
+v paměti
+MSG_SPACE_IO
+mezi porty I/O
+MSG_SPACE_PCI
+v konfiguračním prostoru PCI
+MSG_SPACE_EC
+ve vestavěném řadiči
+MSG_SPACE_FIXED
+v procesoru
+MSG_SPACE_OTHER
+v jiném prostoru
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Událost
+MSG_COLUMN_METHOD
+Metoda
+MSG_COLUMN_WAKES
+Probouzí
+MSG_COLUMN_ON
+Zapnuto
+MSG_COLUMN_RAISED
+Vyvoláno
+MSG_NO_EVENTS
+Žádné události: počítač žádné nehlásí.
+MSG_EVENTS_NOT_STARTED
+Žádné události: kód firmwaru není spuštěn.
+;
+; An event.
+MSG_EVENT_LOCK
+Zámek firmwaru uvolněn
+MSG_EVENT_SLEEP_BUTTON
+Tlačítko režimu spánku
+MSG_EVENT_ALARM
+Budík hodin
+MSG_EVENT_FIXED
+Pevná událost %u
+MSG_EVENT_GENERAL
+Obecná událost %u
+MSG_EVENT_CONTROLLER
+Obecná událost %u: vestavěného řadiče
+MSG_EVENT_WAKES
+počítač
+MSG_EVENT_ON
+ano
+MSG_EVENT_OFF
+ne
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Čas
+MSG_COLUMN_NODE
+Týká se
+MSG_COLUMN_VALUE
+Hodnota
+MSG_COLUMN_MEANING
+Význam
+MSG_NOTICES_MISSED
+Ztracená oznámení před tímto: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Znovu vyhledat zařízení na sběrnici
+MSG_NOTIFY_DEVICE_CHECK
+Znovu vyhledat zařízení
+MSG_NOTIFY_WAKE
+Zařízení probudilo počítač
+MSG_NOTIFY_EJECT
+Žádost o vyjmutí zařízení
+MSG_NOTIFY_CHECK_LIGHT
+Znovu vyhledat zařízení, bez jeho podřízených zařízení
+MSG_NOTIFY_FREQUENCY
+Zařízení nemůže pracovat rychlostí sběrnice
+MSG_NOTIFY_BUS_MODE
+Zařízení nemůže pracovat v režimu sběrnice
+MSG_NOTIFY_POWER_FAULT
+Selhalo napájení zařízení
+MSG_NOTIFY_CAPABILITIES
+Změnily se schopnosti zařízení
+MSG_NOTIFY_LOCATION
+Změnilo se umístění zařízení
+MSG_NOTIFY_LOCALITY
+Změnila se blízkost zařízení k procesorům a paměti
+MSG_NOTIFY_SHUTDOWN
+Žádost o vypnutí počítače
+MSG_NOTIFY_AFFINITY
+Změnily se procesory zařízení
+MSG_NOTIFY_MEMORY
+Změnila se propustnost paměti
+MSG_NOTIFY_RECOVER
+Zařízení bylo odpojeno a mělo by být obnoveno
+MSG_NOTIFY_STARTED
+Kód firmwaru je spuštěn
+MSG_NOTIFY_RESERVED
+Hodnota zatím bez významu
+MSG_NOTIFY_OWN
+Specifický pro zařízení
+MSG_NOTIFY_PRESSED
+Tlačítko bylo stisknuto
+MSG_NOTIFY_LID
+Víko bylo otevřeno nebo zavřeno
+MSG_NOTIFY_BATTERY_STATE
+Změnil se stav baterie
+MSG_NOTIFY_BATTERY_INFO
+Baterie byla vložena, vyjmuta nebo vyměněna
+MSG_NOTIFY_MAINS
+Napájecí adaptér byl připojen nebo odpojen
+MSG_NOTIFY_SPEEDS
+Změnily se rychlosti procesoru
+MSG_NOTIFY_IDLE
+Změnily se stavy nečinnosti procesoru
+MSG_NOTIFY_TEMPERATURE
+Změnila se teplota
+MSG_NOTIFY_TRIP_POINTS
+Změnily se teplotní prahy
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Odpověď
+MSG_EVAL_NOT_FOUND
+Takový název neexistuje.
+MSG_EVAL_FAILED
+Metoda skončila chybou: C:Log uvádí, kterou.
+MSG_EVAL_BAD_ARGS
+Argumenty byly odmítnuty.
+MSG_EVAL_NO_MEMORY
+Na odpověď není dost paměti.
+MSG_EVAL_NOT_STARTED
+Kód firmwaru není spuštěn.
+MSG_EVAL_TOO_MANY
+Nejvyšší počet argumentů metody: %u.
+MSG_EVAL_BUFFER
+vyrovnávací paměť o velikosti %u B
+MSG_EVAL_PACKAGE
+balíček, počet prvků: %u
+MSG_EVAL_NAME
+název %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+nic
+MSG_EVAL_MORE_ROWS
+Další nezobrazené řádky: %u
+;
+; What is no data.
+MSG_TYPE_FIELD
+pole
+MSG_TYPE_DEVICE
+zařízení
+MSG_TYPE_EVENT
+událost
+MSG_TYPE_METHOD
+metoda
+MSG_TYPE_MUTEX
+mutex
+MSG_TYPE_REGION
+oblast
+MSG_TYPE_POWER
+napájecí prostředek
+MSG_TYPE_PROCESSOR
+procesor
+MSG_TYPE_THERMAL
+tepelná zóna
+MSG_TYPE_BUFFER_FIELD
+pole vyrovnávací paměti
+MSG_TYPE_TABLE
+tabulka
+MSG_TYPE_DEBUG
+ladicí objekt
+MSG_TYPE_OTHER
+objekt
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE je TABLES, DEVICES, EVENTS nebo EVALUATE\n
+MSG_NO_LIBRARY
+%s: nelze otevřít %s\n
+MSG_NO_MEMORY
+%s: nedostatek paměti\n
+MSG_NO_WINDOW
+%s: nelze otevřít okno\n

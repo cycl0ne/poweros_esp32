@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language ellinika
+## codeset 106
+; ACPI's strings in Greek.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Εκκίνηση...
+MSG_TAB_TABLES
+Πίνακες
+MSG_TAB_DEVICES
+Συσκευές
+MSG_TAB_EVENTS
+Συμβάντα
+MSG_TAB_EVALUATE
+Αποτίμηση
+MSG_NOTICES
+Ειδοποιήσεις
+MSG_PATH
+Ό_νομα
+MSG_ARGS
+_Ορίσματα
+MSG_RUN
+Ε_κτέλεση
+MSG_EVAL_WARNING
+Μια μέθοδος είναι ο κώδικας του ίδιου του υλικολογισμικού: αν εκτελεστεί εδώ, μπορεί να αλλάξει την κατάσταση του υπολογιστή.
+MSG_PICK_DEVICE
+Επιλέξτε μια συσκευή για να δείτε τους πόρους της.
+MSG_RESOURCES_OF
+Πόροι του %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Αυτός ο υπολογιστής δεν έχει acpi.resource: δεν υπάρχει κώδικας υλικολογισμικού για εκκίνηση.
+MSG_NO_TABLES
+Η πλακέτα δεν έχει πίνακες υλικολογισμικού.
+MSG_HELD
+Η τελευταία εκκίνηση του κώδικα του υλικολογισμικού δεν ολοκληρώθηκε: η «Εκκίνηση» θα δοκιμάσει ξανά.
+MSG_FIRMWARE_STARTED
+Πίνακες υλικολογισμικού από %s, %u στη λίστα: ο κώδικάς τους έχει ξεκινήσει.
+MSG_FIRMWARE_NOT_STARTED
+Πίνακες υλικολογισμικού από %s, %u στη λίστα: ο κώδικάς τους δεν έχει ξεκινήσει.
+MSG_STARTING
+Εκκίνηση του κώδικα του υλικολογισμικού ...
+MSG_STARTED
+Ο κώδικας του υλικολογισμικού ξεκίνησε: το C:Log δείχνει τι έκανε.
+MSG_NO_CODE
+Το υλικολογισμικό δεν έχει πίνακες κώδικα: δεν υπάρχει τίποτα για εκκίνηση.
+MSG_NO_MODE
+Ο υπολογιστής δεν πέρασε σε λειτουργία ACPI και δεν εκτελέστηκε τίποτα από το υλικολογισμικό: το C:Log δείχνει γιατί.
+MSG_START_FAILED
+Δεν ήταν δυνατή η εκκίνηση του κώδικα του υλικολογισμικού: το C:Log δείχνει γιατί.
+MSG_NO_COMMAND
+Δεν ήταν δυνατή η εκτέλεση του C:Acpi.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Η εκκίνηση του κώδικα του υλικολογισμικού εκτελεί τις μεθόδους του,\nκαι μια μέθοδος μπορεί να σταματήσει τον υπολογιστή.\n\nΝα γίνει εκκίνηση;
+MSG_RETRY_ASK
+Η τελευταία εκκίνηση του κώδικα του υλικολογισμικού δεν ολοκληρώθηκε:\nίσως μια μέθοδος σταμάτησε τον υπολογιστή.\n\nΝα γίνει ξανά εκκίνηση;
+MSG_START_BUTTONS
+Εκκίνηση|Άκυρο
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Πίνακας
+MSG_COLUMN_TABLE_KIND
+Τι είναι
+MSG_COLUMN_REVISION
+Αναθεώρ.
+MSG_COLUMN_MAKER
+Κατασκ.
+MSG_COLUMN_MAKERS_NAME
+Όνομα κατασκ.
+MSG_COLUMN_LENGTH
+Μήκος
+MSG_COLUMN_ADDRESS
+Διεύθυνση
+MSG_COLUMN_CHECKSUM
+Άθροισμα
+;
+; What a table is.
+MSG_TABLE_ROOT
+Ρίζα
+MSG_TABLE_LIST
+Λίστα πινάκων
+MSG_TABLE_FIXED
+Σταθερό υλικό
+MSG_TABLE_CODE
+Κώδικας
+MSG_TABLE_MORE_CODE
+Επιπλέον κώδικας
+MSG_TABLE_CONTROL
+Δομή ελέγχου του υλικολογισμικού
+MSG_TABLE_INTERRUPTS
+Ελεγκτές διακοπών
+MSG_TABLE_PCI
+Χώρος διαμόρφωσης PCI
+MSG_TABLE_TIMER
+Χρονομετρητής συμβάντων
+MSG_TABLE_EC
+Ενσωματωμένος ελεγκτής
+MSG_TABLE_PICTURE
+Εικόνα εκκίνησης
+MSG_TABLE_TIMES
+Χρόνοι του υλικολογισμικού
+MSG_TABLE_TPM
+Τσιπ ασφαλείας
+MSG_TABLE_PROTECTIONS
+Προστασίες του υλικολογισμικού
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Επεξεργαστές και μνήμη
+MSG_TABLE_DISTANCES
+Αποστάσεις μεταξύ κόμβων
+MSG_TABLE_VIDEO
+Υλικολογισμικό βίντεο
+MSG_TABLE_ERRORS
+Σφάλματα υλικού
+MSG_TABLE_CONSOLE
+Σειριακή κονσόλα
+MSG_TABLE_DEBUG
+Θύρα αποσφαλμάτωσης
+MSG_TABLE_WATCHDOG
+Χρονομετρητής επιτήρησης
+MSG_TABLE_IDLE
+Καταστάσεις αδράνειας
+MSG_TABLE_UEFI
+Πίνακας του ίδιου του UEFI
+MSG_TABLE_IDENTITY
+Ταυτότητα του υλικολογισμικού
+MSG_TABLE_EMULATED
+Εξομοιωμένες συσκευές
+MSG_TABLE_EMPTY
+η καταχώριση %u της λίστας είναι κενή
+MSG_TABLE_FACS_MISSING
+η δομή ελέγχου στο 0x%lx δεν υπάρχει
+MSG_SUM_HOLDS
+σωστό
+MSG_SUM_BROKEN
+λάθος
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Συσκευή
+MSG_COLUMN_DEVICE_KIND
+Τι είναι
+MSG_COLUMN_IDENTITY
+Ταυτότητα
+MSG_COLUMN_COMPATIBLE
+Συμβατή με
+MSG_COLUMN_BUS_ADDRESS
+Διεύθυνση
+MSG_COLUMN_UNIT
+Μονάδα
+MSG_COLUMN_STATE
+Κατάστ.
+MSG_NO_DEVICES
+Καμία συσκευή: ο κώδικας του υλικολογισμικού δεν περιγράφει καμία.
+MSG_DEVICES_NOT_STARTED
+Καμία συσκευή: ο κώδικας του υλικολογισμικού δεν έχει ξεκινήσει.
+;
+; A device's state.
+MSG_STATE_ON
+ενεργή
+MSG_STATE_OFF
+ανενεργή
+MSG_STATE_FAILING
+με βλάβη
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+Κεντρική γέφυρα PCI
+MSG_KIND_PCIE_HOST
+Κεντρική γέφυρα PCI Express
+MSG_KIND_ISA_BUS
+Δίαυλος ISA
+MSG_KIND_CONTAINER
+Περιέκτης
+MSG_KIND_EC
+Ενσωματωμένος ελεγκτής
+MSG_KIND_POWER_BUTTON
+Κουμπί τροφοδοσίας
+MSG_KIND_SLEEP_BUTTON
+Κουμπί αναστολής
+MSG_KIND_LID
+Καπάκι
+MSG_KIND_BATTERY
+Μπαταρία
+MSG_KIND_MAINS
+Τροφοδοτικό ρεύματος
+MSG_KIND_FAN
+Ανεμιστήρας
+MSG_KIND_WMI
+Κλήσεις διαχείρ. υλικολογισμικού
+MSG_KIND_CLOCK
+Ρολόι πραγματικού χρόνου
+MSG_KIND_EVENT_TIMER
+Χρονομετρητής συμβάντων
+MSG_KIND_TIMER
+Χρονομετρητής διαστημάτων
+MSG_KIND_DMA
+Ελεγκτής DMA
+MSG_KIND_PIC
+Ελεγκτής διακοπών
+MSG_KIND_SYSTEM_BOARD
+Πλακέτα συστήματος
+MSG_KIND_BOARD_RESOURCES
+Πόροι της πλακέτας
+MSG_KIND_KEYBOARD
+Πληκτρολόγιο
+MSG_KIND_MOUSE
+Ποντίκι
+MSG_KIND_SERIAL
+Σειριακή θύρα
+MSG_KIND_PRINTER_PORT
+Θύρα εκτυπωτή
+MSG_KIND_FLOPPY
+Ελεγκτής δισκέτας
+MSG_KIND_SPEAKER
+Ηχείο
+MSG_KIND_FPU
+Μαθηματικός συνεπεξεργαστής
+MSG_KIND_LINK
+Σύνδεσμος διακοπής
+MSG_KIND_PROCESSOR
+Επεξεργαστής
+MSG_KIND_PROCESSORS
+Περιέκτης επεξεργαστών
+MSG_KIND_GPE_BLOCK
+Μπλοκ συμβάντων
+MSG_KIND_TIME_ALARM
+Ώρα και ξυπνητήρι
+MSG_KIND_POWER_METER
+Μετρητής ισχύος
+MSG_KIND_MODULE
+Λειτουργική μονάδα
+MSG_KIND_EVENT_DEVICE
+Γενικά συμβάντα
+MSG_KIND_HID_I2C
+Συσκευή εισόδου σε I2C
+MSG_KIND_BUTTONS
+Κουμπιά
+MSG_KIND_TPM
+Τσιπ ασφαλείας
+MSG_KIND_GPIO
+Ελεγκτής GPIO
+MSG_KIND_I2C
+Ελεγκτής I2C
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+Ελεγκτής καρτών SD
+MSG_KIND_POWER_ENGINE
+Ελεγκτής διαχείρισης ενέργειας
+MSG_KIND_FIRMWARE_CONFIG
+Διαμόρφωση υλικολογισμικού
+MSG_KIND_MEMORY
+Μνήμη
+MSG_KIND_S0_IDLE
+Αδράνεια χαμηλής κατανάλωσης
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Πόρος
+MSG_COLUMN_WHERE
+Πού
+MSG_COLUMN_DETAILS
+Λεπτομέρειες
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Η συσκευή δεν δηλώνει πόρους.
+MSG_RES_BROKEN
+Οι πόροι της συσκευής δεν διαβάζονται: το C:Log δείχνει πού.
+MSG_RES_FAILED
+Η μέθοδος της συσκευής για τους πόρους της τελείωσε με σφάλμα: το C:Log δείχνει ποιο.
+MSG_RES_NO_MEMORY
+Δεν υπάρχει αρκετή μνήμη για τους πόρους της συσκευής.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Μνήμη
+MSG_RES_IO
+Θύρες I/O
+MSG_RES_BUS
+Αριθμοί διαύλων
+MSG_RES_SPACE
+Χώρος %u
+MSG_RES_INTERRUPT
+Διακοπή
+MSG_RES_DMA
+Κανάλι DMA
+MSG_RES_REGISTER
+Καταχωρητής
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+Διακοπή GPIO
+MSG_RES_I2C
+Συσκευή I2C
+MSG_RES_SPI
+Συσκευή SPI
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Σύνδεση κάμερας
+MSG_RES_PINS
+Ακροδέκτες
+MSG_RES_CLOCK
+Σήμα χρονισμού
+MSG_RES_CHOICE
+Επιλογή πόρων
+MSG_RES_CHOICES_END
+Τέλος των επιλογών
+MSG_RES_VENDOR
+Του κατασκευαστή
+MSG_RES_UNKNOWN
+Άγνωστος
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+μέσω %s
+MSG_RES_OF
+του %s
+MSG_RES_CHIP_SELECT
+επιλογή τσιπ %u
+MSG_RES_PORT
+θύρα %u
+MSG_RES_NO_LENGTH
+κενό
+MSG_RES_MOVES
+κινητό, μήκος 0x%lx
+MSG_RES_TRANSLATED
+0x%lx προστίθεται πάνω
+MSG_RES_PRODUCER
+μεταβιβάζεται κάτω
+MSG_RES_WRITABLE
+εγγράψιμη
+MSG_RES_READ_ONLY
+μη εγγράψιμη
+MSG_RES_CACHEABLE
+με κρυφή μνήμη
+MSG_RES_WRITE_COMBINING
+με συνδυασμό εγγραφών
+MSG_RES_PREFETCHABLE
+με προανάκτηση
+MSG_RES_DECODE16
+αποκωδικοποίηση 16 bit
+MSG_RES_EDGE
+ακμή
+MSG_RES_LEVEL
+στάθμη
+MSG_RES_ACTIVE_HIGH
+ενεργό σε υψηλό
+MSG_RES_ACTIVE_LOW
+ενεργό σε χαμηλό
+MSG_RES_ACTIVE_BOTH
+και οι δύο ακμές
+MSG_RES_SHARED
+κοινή
+MSG_RES_WAKES
+αφυπνίζει τον υπολογιστή
+MSG_RES_BUS_MASTER
+κύριος διαύλου
+MSG_RES_BITS
+%u bit από το bit %u
+MSG_RES_TEN_BIT
+διεύθυνση 10 bit
+MSG_RES_WORD_BITS
+λέξεις %u bit
+MSG_RES_DEBOUNCE
+εξάλειψη αναπηδήσεων %u.%02u ms
+MSG_RES_INPUT
+είσοδος
+MSG_RES_OUTPUT
+έξοδος
+MSG_RES_PRESERVE
+διατηρείται ως έχει
+MSG_RES_IN_OUT
+είσοδος και έξοδος
+MSG_RES_PULL_UP
+έλξη προς τα πάνω
+MSG_RES_PULL_DOWN
+έλξη προς τα κάτω
+MSG_RES_FUNCTION
+λειτουργία %u
+MSG_RES_CONFIG
+διαμόρφωση %u: %u
+MSG_RES_RATED
+συμβατότητα %s, απόδοση %s
+MSG_RES_BYTES
+%u byte
+MSG_RATING_GOOD
+καλή
+MSG_RATING_ACCEPTABLE
+αποδεκτή
+MSG_RATING_SUBOPTIMAL
+χαμηλή
+;
+; A register's space.
+MSG_SPACE_MEMORY
+στη μνήμη
+MSG_SPACE_IO
+στις θύρες I/O
+MSG_SPACE_PCI
+στον χώρο διαμόρφωσης PCI
+MSG_SPACE_EC
+στον ενσωματωμένο ελεγκτή
+MSG_SPACE_FIXED
+στον επεξεργαστή
+MSG_SPACE_OTHER
+σε άλλο χώρο
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Συμβάν
+MSG_COLUMN_METHOD
+Μέθοδος
+MSG_COLUMN_WAKES
+Αφυπνίζει
+MSG_COLUMN_ON
+Ενεργό
+MSG_COLUMN_RAISED
+Εμφανίσεις
+MSG_NO_EVENTS
+Κανένα συμβάν: ο υπολογιστής δεν αναφέρει κανένα.
+MSG_EVENTS_NOT_STARTED
+Κανένα συμβάν: ο κώδικας του υλικολογισμικού δεν έχει ξεκινήσει.
+;
+; An event.
+MSG_EVENT_LOCK
+Το κλείδωμα του υλικολογισμικού απελευθερώθηκε
+MSG_EVENT_SLEEP_BUTTON
+Το κουμπί αναστολής
+MSG_EVENT_ALARM
+Το ξυπνητήρι του ρολογιού
+MSG_EVENT_FIXED
+Σταθερό συμβάν %u
+MSG_EVENT_GENERAL
+Γενικό συμβάν %u
+MSG_EVENT_CONTROLLER
+Γενικό συμβάν %u: του ενσωματωμένου ελεγκτή
+MSG_EVENT_WAKES
+τον υπολογιστή
+MSG_EVENT_ON
+ναι
+MSG_EVENT_OFF
+όχι
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Ώρα
+MSG_COLUMN_NODE
+Αφορά
+MSG_COLUMN_VALUE
+Τιμή
+MSG_COLUMN_MEANING
+Τι σημαίνει
+MSG_NOTICES_MISSED
+ειδοποιήσεις που χάθηκαν πριν από αυτήν: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Νέα αναζήτηση συσκευών στον δίαυλο
+MSG_NOTIFY_DEVICE_CHECK
+Νέα αναζήτηση της συσκευής
+MSG_NOTIFY_WAKE
+Η συσκευή αφύπνισε τον υπολογιστή
+MSG_NOTIFY_EJECT
+Ζητείται αφαίρεση της συσκευής
+MSG_NOTIFY_CHECK_LIGHT
+Νέα αναζήτηση της συσκευής, χωρίς τις θυγατρικές της
+MSG_NOTIFY_FREQUENCY
+Δεν μπορεί να λειτουργήσει στην ταχύτητα του διαύλου
+MSG_NOTIFY_BUS_MODE
+Δεν μπορεί να δουλέψει στον τρόπο λειτουργίας του διαύλου
+MSG_NOTIFY_POWER_FAULT
+Η τροφοδοσία της συσκευής απέτυχε
+MSG_NOTIFY_CAPABILITIES
+Οι δυνατότητες της συσκευής άλλαξαν
+MSG_NOTIFY_LOCATION
+Η θέση της συσκευής άλλαξε
+MSG_NOTIFY_LOCALITY
+Η εγγύτητα της συσκευής σε επεξεργαστές και μνήμη άλλαξε
+MSG_NOTIFY_SHUTDOWN
+Ζητείται τερματισμός του υπολογιστή
+MSG_NOTIFY_AFFINITY
+Οι επεξεργαστές της συσκευής άλλαξαν
+MSG_NOTIFY_MEMORY
+Το εύρος ζώνης της μνήμης άλλαξε
+MSG_NOTIFY_RECOVER
+Η συσκευή αποσυνδέθηκε και πρέπει να ανακτηθεί
+MSG_NOTIFY_STARTED
+Ο κώδικας του υλικολογισμικού ξεκίνησε
+MSG_NOTIFY_RESERVED
+Τιμή χωρίς σημασία ακόμη
+MSG_NOTIFY_OWN
+Τιμή της ίδιας της συσκευής
+MSG_NOTIFY_PRESSED
+Το κουμπί πατήθηκε
+MSG_NOTIFY_LID
+Το καπάκι άνοιξε ή έκλεισε
+MSG_NOTIFY_BATTERY_STATE
+Η κατάσταση της μπαταρίας άλλαξε
+MSG_NOTIFY_BATTERY_INFO
+Η μπαταρία τοποθετήθηκε, αφαιρέθηκε ή αλλάχθηκε
+MSG_NOTIFY_MAINS
+Το τροφοδοτικό ρεύματος συνδέθηκε ή αποσυνδέθηκε
+MSG_NOTIFY_SPEEDS
+Οι συχνότητες του επεξεργαστή άλλαξαν
+MSG_NOTIFY_IDLE
+Οι καταστάσεις αδράνειας του επεξεργαστή άλλαξαν
+MSG_NOTIFY_TEMPERATURE
+Η θερμοκρασία άλλαξε
+MSG_NOTIFY_TRIP_POINTS
+Οι θερμοκρασίες ενεργοποίησης άλλαξαν
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Απάντηση
+MSG_EVAL_NOT_FOUND
+Δεν υπάρχει τέτοιο όνομα.
+MSG_EVAL_FAILED
+Η μέθοδος τελείωσε με σφάλμα: το C:Log δείχνει ποιο.
+MSG_EVAL_BAD_ARGS
+Τα ορίσματα απορρίφθηκαν.
+MSG_EVAL_NO_MEMORY
+Δεν υπάρχει αρκετή μνήμη για την απάντηση.
+MSG_EVAL_NOT_STARTED
+Ο κώδικας του υλικολογισμικού δεν έχει ξεκινήσει.
+MSG_EVAL_TOO_MANY
+Μέγιστος αριθμός ορισμάτων μιας μεθόδου: %u.
+MSG_EVAL_BUFFER
+προσωρινή μνήμη %u byte
+MSG_EVAL_PACKAGE
+πακέτο με %u
+MSG_EVAL_NAME
+το όνομα %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+τίποτα
+MSG_EVAL_MORE_ROWS
+άλλες γραμμές που δεν εμφανίζονται: %u
+;
+; What is no data.
+MSG_TYPE_FIELD
+το πεδίο
+MSG_TYPE_DEVICE
+η συσκευή
+MSG_TYPE_EVENT
+το συμβάν
+MSG_TYPE_METHOD
+η μέθοδος
+MSG_TYPE_MUTEX
+το mutex
+MSG_TYPE_REGION
+η περιοχή
+MSG_TYPE_POWER
+ο πόρος τροφοδοσίας
+MSG_TYPE_PROCESSOR
+ο επεξεργαστής
+MSG_TYPE_THERMAL
+η θερμική ζώνη
+MSG_TYPE_BUFFER_FIELD
+το πεδίο προσωρινής μνήμης
+MSG_TYPE_TABLE
+ο πίνακας
+MSG_TYPE_DEBUG
+το αντικείμενο αποσφαλμάτωσης
+MSG_TYPE_OTHER
+το αντικείμενο
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: το PAGE είναι TABLES, DEVICES, EVENTS ή EVALUATE\n
+MSG_NO_LIBRARY
+%s: δεν ανοίγει το %s\n
+MSG_NO_MEMORY
+%s: δεν υπάρχει αρκετή μνήμη\n
+MSG_NO_WINDOW
+%s: δεν ανοίγει το παράθυρο\n

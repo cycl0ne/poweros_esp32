@@ -350,7 +350,8 @@ catalogs, German on the disk
 Clock (`LOCALE:Catalogs/deutsch/System/Clock.catalog`), the Emoji
 commodity, the desktop (`LOCALE:Catalogs/deutsch/sys/anvil.catalog`),
 http.library and, on the 64-bit machines' disks, Bluetooth's window
-(`LOCALE:Catalogs/deutsch/System/Bluetooth.catalog`) and the Installer
+(`LOCALE:Catalogs/deutsch/System/Bluetooth.catalog`), the ACPI window
+(`LOCALE:Catalogs/deutsch/System/ACPI.catalog`) and the Installer
 (`LOCALE:Catalogs/<language>/Installer.catalog`); their descriptors and
 translations are beside their sources. The same catalogs are there in every other language of
 `LOCALE:Languages` but zhongwen-fanti: the languages of Europe on every

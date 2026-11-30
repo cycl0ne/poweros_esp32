@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language svenska
+## codeset 106
+; ACPI's strings in Swedish.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Starta...
+MSG_TAB_TABLES
+Tabeller
+MSG_TAB_DEVICES
+Enheter
+MSG_TAB_EVENTS
+Händelser
+MSG_TAB_EVALUATE
+Utvärdera
+MSG_NOTICES
+Meddelanden
+MSG_PATH
+_Namn
+MSG_ARGS
+_Argument
+MSG_RUN
+_Kör
+MSG_EVAL_WARNING
+En metod är den fasta programvarans egen kod: en körning här kan ändra datorn.
+MSG_PICK_DEVICE
+Välj en enhet för att se dess resurser.
+MSG_RESOURCES_OF
+Resurser för %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Den här datorn har ingen acpi.resource: det finns ingen kod från den fasta programvaran att starta.
+MSG_NO_TABLES
+Kortet har inga tabeller i fast programvara.
+MSG_HELD
+Den senaste starten av den fasta programvarans kod kom inte tillbaka: Starta försöker igen.
+MSG_FIRMWARE_STARTED
+Tabeller i fast programvara från %s, %u listade: deras kod är startad.
+MSG_FIRMWARE_NOT_STARTED
+Tabeller i fast programvara från %s, %u listade: deras kod är inte startad.
+MSG_STARTING
+Startar den fasta programvarans kod ...
+MSG_STARTED
+Den fasta programvarans kod är startad: C:Log säger vad den gjorde.
+MSG_NO_CODE
+Den fasta programvaran har inga tabeller med kod: det finns inget att starta.
+MSG_NO_MODE
+Datorn ville inte gå över till ACPI-läge, och inget från den fasta programvaran kördes: C:Log säger varför.
+MSG_START_FAILED
+Den fasta programvarans kod kunde inte startas: C:Log säger varför.
+MSG_NO_COMMAND
+C:Acpi kunde inte köras.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+När den fasta programvarans kod startas körs dess metoder,\noch en metod kan stoppa datorn.\n\nStarta den?
+MSG_RETRY_ASK
+Den senaste starten av den fasta programvarans kod kom inte tillbaka:\nen metod kan ha stoppat datorn.\n\nStarta den igen?
+MSG_START_BUTTONS
+Starta|Avbryt
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tabell
+MSG_COLUMN_TABLE_KIND
+Vad det är
+MSG_COLUMN_REVISION
+Revision
+MSG_COLUMN_MAKER
+Tillverkare
+MSG_COLUMN_MAKERS_NAME
+Beteckning
+MSG_COLUMN_LENGTH
+Längd
+MSG_COLUMN_ADDRESS
+Adress
+MSG_COLUMN_CHECKSUM
+Kontroll
+;
+; What a table is.
+MSG_TABLE_ROOT
+Roten
+MSG_TABLE_LIST
+Listan över tabeller
+MSG_TABLE_FIXED
+Den fasta maskinvaran
+MSG_TABLE_CODE
+Koden
+MSG_TABLE_MORE_CODE
+Mer kod
+MSG_TABLE_CONTROL
+Den fasta programvarans styrstruktur
+MSG_TABLE_INTERRUPTS
+Avbrottsstyrenheterna
+MSG_TABLE_PCI
+PCI-konfigurationsrymd
+MSG_TABLE_TIMER
+Händelsetimern
+MSG_TABLE_EC
+Den inbyggda styrenheten
+MSG_TABLE_PICTURE
+Startbilden
+MSG_TABLE_TIMES
+Den fasta programvarans tider
+MSG_TABLE_TPM
+Säkerhetskretsen
+MSG_TABLE_PROTECTIONS
+Den fasta programvarans skydd
+MSG_TABLE_IOMMU
+IOMMU:n
+MSG_TABLE_TOPOLOGY
+Processorer och minne
+MSG_TABLE_DISTANCES
+Avstånd mellan noder
+MSG_TABLE_VIDEO
+Den fasta programvaran för video
+MSG_TABLE_ERRORS
+Maskinvarufel
+MSG_TABLE_CONSOLE
+Den seriella konsolen
+MSG_TABLE_DEBUG
+Felsökningsporten
+MSG_TABLE_WATCHDOG
+Vakthunden
+MSG_TABLE_IDLE
+Tomgångslägen
+MSG_TABLE_UEFI
+UEFI:s egen
+MSG_TABLE_IDENTITY
+Den fasta programvarans identitet
+MSG_TABLE_EMULATED
+Emulerade enheter
+MSG_TABLE_EMPTY
+post %u i listan är tom
+MSG_TABLE_FACS_MISSING
+styrstrukturen på 0x%lx finns inte
+MSG_SUM_HOLDS
+stämmer
+MSG_SUM_BROKEN
+stämmer ej
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Enhet
+MSG_COLUMN_DEVICE_KIND
+Vad det är
+MSG_COLUMN_IDENTITY
+Identitet
+MSG_COLUMN_COMPATIBLE
+Kompatibel med
+MSG_COLUMN_BUS_ADDRESS
+Adress
+MSG_COLUMN_UNIT
+Nr
+MSG_COLUMN_STATE
+Tillstånd
+MSG_NO_DEVICES
+Inga enheter: den fasta programvarans kod beskriver inga.
+MSG_DEVICES_NOT_STARTED
+Inga enheter: den fasta programvarans kod är inte startad.
+;
+; A device's state.
+MSG_STATE_ON
+på
+MSG_STATE_OFF
+av
+MSG_STATE_FAILING
+ur funktion
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI-värdbrygga
+MSG_KIND_PCIE_HOST
+PCI Express-värdbrygga
+MSG_KIND_ISA_BUS
+ISA-buss
+MSG_KIND_CONTAINER
+Behållare
+MSG_KIND_EC
+Inbyggd styrenhet
+MSG_KIND_POWER_BUTTON
+Strömknapp
+MSG_KIND_SLEEP_BUTTON
+Viloknapp
+MSG_KIND_LID
+Lock
+MSG_KIND_BATTERY
+Batteri
+MSG_KIND_MAINS
+Nätadapter
+MSG_KIND_FAN
+Fläkt
+MSG_KIND_WMI
+Hanteringsanrop i fast programvara
+MSG_KIND_CLOCK
+Realtidsklocka
+MSG_KIND_EVENT_TIMER
+Händelsetimer
+MSG_KIND_TIMER
+Intervalltimer
+MSG_KIND_DMA
+DMA-styrenhet
+MSG_KIND_PIC
+Avbrottsstyrenhet
+MSG_KIND_SYSTEM_BOARD
+Systemkort
+MSG_KIND_BOARD_RESOURCES
+Kortets resurser
+MSG_KIND_KEYBOARD
+Tangentbord
+MSG_KIND_MOUSE
+Mus
+MSG_KIND_SERIAL
+Serieport
+MSG_KIND_PRINTER_PORT
+Skrivarport
+MSG_KIND_FLOPPY
+Diskettstyrenhet
+MSG_KIND_SPEAKER
+Högtalare
+MSG_KIND_FPU
+Matematisk samprocessor
+MSG_KIND_LINK
+Avbrottslänk
+MSG_KIND_PROCESSOR
+Processor
+MSG_KIND_PROCESSORS
+Processorbehållare
+MSG_KIND_GPE_BLOCK
+Händelseblock
+MSG_KIND_TIME_ALARM
+Tid och larm
+MSG_KIND_POWER_METER
+Effektmätare
+MSG_KIND_MODULE
+Modul
+MSG_KIND_EVENT_DEVICE
+Allmänna händelser
+MSG_KIND_HID_I2C
+Inmatningsenhet på I2C
+MSG_KIND_BUTTONS
+Knappar
+MSG_KIND_TPM
+Säkerhetskrets
+MSG_KIND_GPIO
+GPIO-styrenhet
+MSG_KIND_I2C
+I2C-styrenhet
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD-kortstyrenhet
+MSG_KIND_POWER_ENGINE
+Energihanteringsstyrenhet
+MSG_KIND_FIRMWARE_CONFIG
+Konfiguration av fast programvara
+MSG_KIND_MEMORY
+Minne
+MSG_KIND_S0_IDLE
+Strömsnål tomgång
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Resurs
+MSG_COLUMN_WHERE
+Var
+MSG_COLUMN_DETAILS
+Detaljer
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Enheten nämner inga resurser.
+MSG_RES_BROKEN
+Enhetens resurser kan inte läsas: C:Log säger var.
+MSG_RES_FAILED
+Enhetens metod för dess resurser slutade med ett fel: C:Log säger vilket.
+MSG_RES_NO_MEMORY
+Det finns inte tillräckligt med minne för enhetens resurser.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Minne
+MSG_RES_IO
+I/O-portar
+MSG_RES_BUS
+Bussnummer
+MSG_RES_SPACE
+Adressrymd %u
+MSG_RES_INTERRUPT
+Avbrott
+MSG_RES_DMA
+DMA-kanal
+MSG_RES_REGISTER
+Register
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO-avbrott
+MSG_RES_I2C
+I2C-enhet
+MSG_RES_SPI
+SPI-enhet
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Kameralänk
+MSG_RES_PINS
+Stift
+MSG_RES_CLOCK
+Klocka
+MSG_RES_CHOICE
+Ett val av resurser
+MSG_RES_CHOICES_END
+Slut på valen
+MSG_RES_VENDOR
+Tillverkarens egen
+MSG_RES_UNKNOWN
+Okänd
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+via %s
+MSG_RES_OF
+på %s
+MSG_RES_CHIP_SELECT
+kretsval %u
+MSG_RES_PORT
+port %u
+MSG_RES_NO_LENGTH
+tom
+MSG_RES_MOVES
+flyttbar, 0x%lx lång
+MSG_RES_TRANSLATED
+0x%lx tillagt ovanför
+MSG_RES_PRODUCER
+vidarebefordrad nedåt
+MSG_RES_WRITABLE
+skrivbar
+MSG_RES_READ_ONLY
+skrivskyddad
+MSG_RES_CACHEABLE
+cachebar
+MSG_RES_WRITE_COMBINING
+skrivkombinerande
+MSG_RES_PREFETCHABLE
+förhämtningsbar
+MSG_RES_DECODE16
+16-bitars avkodning
+MSG_RES_EDGE
+flank
+MSG_RES_LEVEL
+nivå
+MSG_RES_ACTIVE_HIGH
+aktiv hög
+MSG_RES_ACTIVE_LOW
+aktiv låg
+MSG_RES_ACTIVE_BOTH
+båda flankerna
+MSG_RES_SHARED
+delad
+MSG_RES_WAKES
+väcker datorn
+MSG_RES_BUS_MASTER
+bussmaster
+MSG_RES_BITS
+%u bitar från bit %u
+MSG_RES_TEN_BIT
+10-bitars adress
+MSG_RES_WORD_BITS
+%u-bitars ord
+MSG_RES_DEBOUNCE
+avstudsning %u,%02u ms
+MSG_RES_INPUT
+ingång
+MSG_RES_OUTPUT
+utgång
+MSG_RES_PRESERVE
+behålls som den är
+MSG_RES_IN_OUT
+ingång och utgång
+MSG_RES_PULL_UP
+uppdragen
+MSG_RES_PULL_DOWN
+neddragen
+MSG_RES_FUNCTION
+funktion %u
+MSG_RES_CONFIG
+konfiguration %u: %u
+MSG_RES_RATED
+kompatibilitet %s, prestanda %s
+MSG_RES_BYTES
+%u byte
+MSG_RATING_GOOD
+bra
+MSG_RATING_ACCEPTABLE
+godtagbar
+MSG_RATING_SUBOPTIMAL
+dålig
+;
+; A register's space.
+MSG_SPACE_MEMORY
+i minnet
+MSG_SPACE_IO
+bland I/O-portarna
+MSG_SPACE_PCI
+i PCI-konfigurationsrymden
+MSG_SPACE_EC
+i den inbyggda styrenheten
+MSG_SPACE_FIXED
+i processorn
+MSG_SPACE_OTHER
+i en annan adressrymd
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Händelse
+MSG_COLUMN_METHOD
+Metod
+MSG_COLUMN_WAKES
+Väcker
+MSG_COLUMN_ON
+På
+MSG_COLUMN_RAISED
+Utlöst
+MSG_NO_EVENTS
+Inga händelser: datorn rapporterar inga.
+MSG_EVENTS_NOT_STARTED
+Inga händelser: den fasta programvarans kod är inte startad.
+;
+; An event.
+MSG_EVENT_LOCK
+Den fasta programvarans lås återlämnat
+MSG_EVENT_SLEEP_BUTTON
+Viloknappen
+MSG_EVENT_ALARM
+Klockans larm
+MSG_EVENT_FIXED
+Fast händelse %u
+MSG_EVENT_GENERAL
+Allmän händelse %u
+MSG_EVENT_CONTROLLER
+Allmän händelse %u: den inbyggda styrenhetens
+MSG_EVENT_WAKES
+datorn
+MSG_EVENT_ON
+ja
+MSG_EVENT_OFF
+nej
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Tid
+MSG_COLUMN_NODE
+Gäller
+MSG_COLUMN_VALUE
+Värde
+MSG_COLUMN_MEANING
+Betydelse
+MSG_NOTICES_MISSED
+%u meddelanden före detta missades
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Sök efter enheter på bussen igen
+MSG_NOTIFY_DEVICE_CHECK
+Sök efter enheten igen
+MSG_NOTIFY_WAKE
+Enheten väckte datorn
+MSG_NOTIFY_EJECT
+Enheten ska tas ut
+MSG_NOTIFY_CHECK_LIGHT
+Sök efter enheten igen, utan dess underordnade enheter
+MSG_NOTIFY_FREQUENCY
+Enheten kan inte köras i bussens hastighet
+MSG_NOTIFY_BUS_MODE
+Enheten kan inte arbeta i bussens läge
+MSG_NOTIFY_POWER_FAULT
+Strömmen till enheten bröts
+MSG_NOTIFY_CAPABILITIES
+Enhetens förmågor ändrades
+MSG_NOTIFY_LOCATION
+Enhetens plats ändrades
+MSG_NOTIFY_LOCALITY
+Enhetens närhet till processorer och minne ändrades
+MSG_NOTIFY_SHUTDOWN
+Datorn ska stängas av
+MSG_NOTIFY_AFFINITY
+Enhetens processorer ändrades
+MSG_NOTIFY_MEMORY
+Minnets bandbredd ändrades
+MSG_NOTIFY_RECOVER
+Enheten kopplades från och bör återställas
+MSG_NOTIFY_STARTED
+Den fasta programvarans kod är startad
+MSG_NOTIFY_RESERVED
+Ett värde utan betydelse ännu
+MSG_NOTIFY_OWN
+Enhetens egen
+MSG_NOTIFY_PRESSED
+Knappen trycktes ned
+MSG_NOTIFY_LID
+Locket öppnades eller stängdes
+MSG_NOTIFY_BATTERY_STATE
+Batteriets tillstånd ändrades
+MSG_NOTIFY_BATTERY_INFO
+Batteriet sattes i, togs ut eller byttes
+MSG_NOTIFY_MAINS
+Nätadaptern kopplades in eller ur
+MSG_NOTIFY_SPEEDS
+Processorns hastigheter ändrades
+MSG_NOTIFY_IDLE
+Processorns tomgångslägen ändrades
+MSG_NOTIFY_TEMPERATURE
+Temperaturen ändrades
+MSG_NOTIFY_TRIP_POINTS
+Utlösningstemperaturerna ändrades
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Svar
+MSG_EVAL_NOT_FOUND
+Det finns inget sådant namn.
+MSG_EVAL_FAILED
+Metoden slutade med ett fel: C:Log säger vilket.
+MSG_EVAL_BAD_ARGS
+Argumenten avvisades.
+MSG_EVAL_NO_MEMORY
+Det finns inte tillräckligt med minne för svaret.
+MSG_EVAL_NOT_STARTED
+Den fasta programvarans kod är inte startad.
+MSG_EVAL_TOO_MANY
+En metod tar högst %u argument.
+MSG_EVAL_BUFFER
+en buffert på %u byte
+MSG_EVAL_PACKAGE
+ett paket med %u
+MSG_EVAL_NAME
+namnet %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+ingenting
+MSG_EVAL_MORE_ROWS
+%u rader till visas inte
+;
+; What is no data.
+MSG_TYPE_FIELD
+fältet
+MSG_TYPE_DEVICE
+enheten
+MSG_TYPE_EVENT
+händelsen
+MSG_TYPE_METHOD
+metoden
+MSG_TYPE_MUTEX
+mutexen
+MSG_TYPE_REGION
+regionen
+MSG_TYPE_POWER
+strömresursen
+MSG_TYPE_PROCESSOR
+processorn
+MSG_TYPE_THERMAL
+den termiska zonen
+MSG_TYPE_BUFFER_FIELD
+buffertfältet
+MSG_TYPE_TABLE
+tabellen
+MSG_TYPE_DEBUG
+felsökningsobjektet
+MSG_TYPE_OTHER
+objektet
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE är TABLES, DEVICES, EVENTS eller EVALUATE\n
+MSG_NO_LIBRARY
+%s: kan inte öppna %s\n
+MSG_NO_MEMORY
+%s: inte tillräckligt med minne\n
+MSG_NO_WINDOW
+%s: fönstret kan inte öppnas\n

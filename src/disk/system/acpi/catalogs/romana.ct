@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language romana
+## codeset 106
+; ACPI's strings in Romanian.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Pornire...
+MSG_TAB_TABLES
+Tabele
+MSG_TAB_DEVICES
+Dispozitive
+MSG_TAB_EVENTS
+Evenimente
+MSG_TAB_EVALUATE
+Evaluare
+MSG_NOTICES
+Notificări
+MSG_PATH
+_Nume
+MSG_ARGS
+_Argumente
+MSG_RUN
+_Executare
+MSG_EVAL_WARNING
+O metodă este chiar codul firmware-ului: rularea uneia aici poate schimba mașina.
+MSG_PICK_DEVICE
+Alegeți un dispozitiv pentru a-i vedea resursele.
+MSG_RESOURCES_OF
+Resursele dispozitivului %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Această mașină nu are acpi.resource: nu există cod de firmware de pornit.
+MSG_NO_TABLES
+Placa nu are tabele de firmware.
+MSG_HELD
+Ultima pornire a codului firmware-ului nu a revenit: Pornire încearcă din nou.
+MSG_FIRMWARE_STARTED
+Tabele de firmware de la %s, %u în listă: codul lor este pornit.
+MSG_FIRMWARE_NOT_STARTED
+Tabele de firmware de la %s, %u în listă: codul lor nu este pornit.
+MSG_STARTING
+Se pornește codul firmware-ului ...
+MSG_STARTED
+Codul firmware-ului este pornit: C:Log spune ce a făcut.
+MSG_NO_CODE
+Firmware-ul nu are tabele de cod: nu există nimic de pornit.
+MSG_NO_MODE
+Mașina nu a vrut să treacă în modul ACPI și nu s-a rulat nimic din firmware: C:Log spune de ce.
+MSG_START_FAILED
+Codul firmware-ului nu a putut fi pornit: C:Log spune de ce.
+MSG_NO_COMMAND
+C:Acpi nu a putut fi rulat.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Pornirea codului firmware-ului îi rulează metodele,\niar o metodă poate opri mașina.\n\nÎl porniți?
+MSG_RETRY_ASK
+Ultima pornire a codului firmware-ului nu a revenit:\no metodă poate să fi oprit mașina.\n\nÎl porniți din nou?
+MSG_START_BUTTONS
+Pornire|Anulare
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tabel
+MSG_COLUMN_TABLE_KIND
+Ce este
+MSG_COLUMN_REVISION
+Revizie
+MSG_COLUMN_MAKER
+Fabricant
+MSG_COLUMN_MAKERS_NAME
+Denumire
+MSG_COLUMN_LENGTH
+Lungime
+MSG_COLUMN_ADDRESS
+Adresă
+MSG_COLUMN_CHECKSUM
+Sumă
+;
+; What a table is.
+MSG_TABLE_ROOT
+Rădăcina
+MSG_TABLE_LIST
+Lista de tabele
+MSG_TABLE_FIXED
+Hardware-ul fix
+MSG_TABLE_CODE
+Codul
+MSG_TABLE_MORE_CODE
+Cod suplimentar
+MSG_TABLE_CONTROL
+Structura de control a firmware-ului
+MSG_TABLE_INTERRUPTS
+Controlerele de întreruperi
+MSG_TABLE_PCI
+Spațiul de configurare PCI
+MSG_TABLE_TIMER
+Temporizatorul de evenimente
+MSG_TABLE_EC
+Controlerul încorporat
+MSG_TABLE_PICTURE
+Imaginea de pornire
+MSG_TABLE_TIMES
+Timpii firmware-ului
+MSG_TABLE_TPM
+Cipul de securitate
+MSG_TABLE_PROTECTIONS
+Protecțiile firmware-ului
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Procesoare și memorie
+MSG_TABLE_DISTANCES
+Distanțe între noduri
+MSG_TABLE_VIDEO
+Firmware-ul video
+MSG_TABLE_ERRORS
+Erori hardware
+MSG_TABLE_CONSOLE
+Consola serială
+MSG_TABLE_DEBUG
+Portul de depanare
+MSG_TABLE_WATCHDOG
+Temporizatorul de supraveghere
+MSG_TABLE_IDLE
+Stări de inactivitate
+MSG_TABLE_UEFI
+Propriu UEFI
+MSG_TABLE_IDENTITY
+Identitatea firmware-ului
+MSG_TABLE_EMULATED
+Dispozitive emulate
+MSG_TABLE_EMPTY
+intrarea %u din listă este goală
+MSG_TABLE_FACS_MISSING
+structura de control de la 0x%lx lipsește
+MSG_SUM_HOLDS
+corectă
+MSG_SUM_BROKEN
+greșită
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Dispozitiv
+MSG_COLUMN_DEVICE_KIND
+Ce este
+MSG_COLUMN_IDENTITY
+Identitate
+MSG_COLUMN_COMPATIBLE
+Compatibil cu
+MSG_COLUMN_BUS_ADDRESS
+Adresă
+MSG_COLUMN_UNIT
+Unitate
+MSG_COLUMN_STATE
+Stare
+MSG_NO_DEVICES
+Niciun dispozitiv: codul firmware-ului nu descrie niciunul.
+MSG_DEVICES_NOT_STARTED
+Niciun dispozitiv: codul firmware-ului nu este pornit.
+;
+; A device's state.
+MSG_STATE_ON
+activat
+MSG_STATE_OFF
+dezactivat
+MSG_STATE_FAILING
+defect
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+Punte gazdă PCI
+MSG_KIND_PCIE_HOST
+Punte gazdă PCI Express
+MSG_KIND_ISA_BUS
+Magistrală ISA
+MSG_KIND_CONTAINER
+Container
+MSG_KIND_EC
+Controler încorporat
+MSG_KIND_POWER_BUTTON
+Buton de alimentare
+MSG_KIND_SLEEP_BUTTON
+Buton de repaus
+MSG_KIND_LID
+Capac
+MSG_KIND_BATTERY
+Baterie
+MSG_KIND_MAINS
+Adaptor de alimentare
+MSG_KIND_FAN
+Ventilator
+MSG_KIND_WMI
+Apeluri de gestionare din firmware
+MSG_KIND_CLOCK
+Ceas în timp real
+MSG_KIND_EVENT_TIMER
+Temporizator de evenimente
+MSG_KIND_TIMER
+Temporizator de intervale
+MSG_KIND_DMA
+Controler DMA
+MSG_KIND_PIC
+Controler de întreruperi
+MSG_KIND_SYSTEM_BOARD
+Placă de sistem
+MSG_KIND_BOARD_RESOURCES
+Resursele plăcii
+MSG_KIND_KEYBOARD
+Tastatură
+MSG_KIND_MOUSE
+Mouse
+MSG_KIND_SERIAL
+Port serial
+MSG_KIND_PRINTER_PORT
+Port de imprimantă
+MSG_KIND_FLOPPY
+Controler de dischete
+MSG_KIND_SPEAKER
+Difuzor
+MSG_KIND_FPU
+Coprocesor matematic
+MSG_KIND_LINK
+Legătură de întrerupere
+MSG_KIND_PROCESSOR
+Procesor
+MSG_KIND_PROCESSORS
+Container de procesoare
+MSG_KIND_GPE_BLOCK
+Bloc de evenimente
+MSG_KIND_TIME_ALARM
+Oră și alarmă
+MSG_KIND_POWER_METER
+Contor de putere
+MSG_KIND_MODULE
+Modul
+MSG_KIND_EVENT_DEVICE
+Evenimente generice
+MSG_KIND_HID_I2C
+Dispozitiv de intrare pe I2C
+MSG_KIND_BUTTONS
+Butoane
+MSG_KIND_TPM
+Cip de securitate
+MSG_KIND_GPIO
+Controler GPIO
+MSG_KIND_I2C
+Controler I2C
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+Controler de carduri SD
+MSG_KIND_POWER_ENGINE
+Controler de gestionare a energiei
+MSG_KIND_FIRMWARE_CONFIG
+Configurația firmware-ului
+MSG_KIND_MEMORY
+Memorie
+MSG_KIND_S0_IDLE
+Inactivitate cu consum redus
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Resursă
+MSG_COLUMN_WHERE
+Locație
+MSG_COLUMN_DETAILS
+Detalii
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Dispozitivul nu indică nicio resursă.
+MSG_RES_BROKEN
+Resursele dispozitivului nu pot fi citite: C:Log spune unde.
+MSG_RES_FAILED
+Metoda dispozitivului pentru resursele sale s-a încheiat cu o eroare: C:Log spune care.
+MSG_RES_NO_MEMORY
+Nu este destulă memorie pentru resursele dispozitivului.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Memorie
+MSG_RES_IO
+Porturi I/O
+MSG_RES_BUS
+Numere de magistrală
+MSG_RES_SPACE
+Spațiul %u
+MSG_RES_INTERRUPT
+Întrerupere
+MSG_RES_DMA
+Canal DMA
+MSG_RES_REGISTER
+Registru
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+Întrerupere GPIO
+MSG_RES_I2C
+Dispozitiv I2C
+MSG_RES_SPI
+Dispozitiv SPI
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Legătură de cameră
+MSG_RES_PINS
+Pini
+MSG_RES_CLOCK
+Ceas
+MSG_RES_CHOICE
+O alegere de resurse
+MSG_RES_CHOICES_END
+Sfârșitul alegerilor
+MSG_RES_VENDOR
+Proprie producătorului
+MSG_RES_UNKNOWN
+Necunoscută
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+prin %s
+MSG_RES_OF
+pe %s
+MSG_RES_CHIP_SELECT
+selecție de cip %u
+MSG_RES_PORT
+portul %u
+MSG_RES_NO_LENGTH
+gol
+MSG_RES_MOVES
+relocabilă, lungime 0x%lx
+MSG_RES_TRANSLATED
+0x%lx adăugat mai sus
+MSG_RES_PRODUCER
+transmis mai jos
+MSG_RES_WRITABLE
+inscriptibilă
+MSG_RES_READ_ONLY
+doar citire
+MSG_RES_CACHEABLE
+stocabilă în cache
+MSG_RES_WRITE_COMBINING
+scrieri combinate
+MSG_RES_PREFETCHABLE
+preîncărcabilă
+MSG_RES_DECODE16
+decodare pe 16 biți
+MSG_RES_EDGE
+front
+MSG_RES_LEVEL
+nivel
+MSG_RES_ACTIVE_HIGH
+activă pe nivel înalt
+MSG_RES_ACTIVE_LOW
+activă pe nivel jos
+MSG_RES_ACTIVE_BOTH
+ambele fronturi
+MSG_RES_SHARED
+partajată
+MSG_RES_WAKES
+trezește mașina
+MSG_RES_BUS_MASTER
+master de magistrală
+MSG_RES_BITS
+%u biți de la bitul %u
+MSG_RES_TEN_BIT
+adresă pe 10 biți
+MSG_RES_WORD_BITS
+cuvinte de %u biți
+MSG_RES_DEBOUNCE
+anti-vibrații %u,%02u ms
+MSG_RES_INPUT
+intrare
+MSG_RES_OUTPUT
+ieșire
+MSG_RES_PRESERVE
+păstrat așa cum este
+MSG_RES_IN_OUT
+intrare și ieșire
+MSG_RES_PULL_UP
+tras la nivel înalt
+MSG_RES_PULL_DOWN
+tras la nivel jos
+MSG_RES_FUNCTION
+funcția %u
+MSG_RES_CONFIG
+configurația %u: %u
+MSG_RES_RATED
+compatibilitate %s, performanță %s
+MSG_RES_BYTES
+%u octeți
+MSG_RATING_GOOD
+bună
+MSG_RATING_ACCEPTABLE
+acceptabilă
+MSG_RATING_SUBOPTIMAL
+slabă
+;
+; A register's space.
+MSG_SPACE_MEMORY
+în memorie
+MSG_SPACE_IO
+printre porturile I/O
+MSG_SPACE_PCI
+în spațiul de configurare PCI
+MSG_SPACE_EC
+în controlerul încorporat
+MSG_SPACE_FIXED
+în procesor
+MSG_SPACE_OTHER
+în alt spațiu
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Eveniment
+MSG_COLUMN_METHOD
+Metodă
+MSG_COLUMN_WAKES
+Trezește
+MSG_COLUMN_ON
+Activat
+MSG_COLUMN_RAISED
+Declanșări
+MSG_NO_EVENTS
+Niciun eveniment: mașina nu raportează niciunul.
+MSG_EVENTS_NOT_STARTED
+Niciun eveniment: codul firmware-ului nu este pornit.
+;
+; An event.
+MSG_EVENT_LOCK
+Blocarea firmware-ului returnată
+MSG_EVENT_SLEEP_BUTTON
+Butonul de repaus
+MSG_EVENT_ALARM
+Alarma ceasului
+MSG_EVENT_FIXED
+Eveniment fix %u
+MSG_EVENT_GENERAL
+Eveniment general %u
+MSG_EVENT_CONTROLLER
+Eveniment general %u: al controlerului încorporat
+MSG_EVENT_WAKES
+mașina
+MSG_EVENT_ON
+da
+MSG_EVENT_OFF
+nu
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Ora
+MSG_COLUMN_NODE
+Despre
+MSG_COLUMN_VALUE
+Valoare
+MSG_COLUMN_MEANING
+Ce înseamnă
+MSG_NOTICES_MISSED
+%u notificări dinaintea acesteia au fost pierdute
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+A se căuta din nou dispozitivele de pe magistrală
+MSG_NOTIFY_DEVICE_CHECK
+A se căuta din nou dispozitivul
+MSG_NOTIFY_WAKE
+Dispozitivul a trezit mașina
+MSG_NOTIFY_EJECT
+Se cere scoaterea dispozitivului
+MSG_NOTIFY_CHECK_LIGHT
+A se căuta din nou dispozitivul, fără copiii săi
+MSG_NOTIFY_FREQUENCY
+Dispozitivul nu poate funcționa la viteza magistralei
+MSG_NOTIFY_BUS_MODE
+Dispozitivul nu poate funcționa în modul magistralei
+MSG_NOTIFY_POWER_FAULT
+Alimentarea dispozitivului a cedat
+MSG_NOTIFY_CAPABILITIES
+Capacitățile dispozitivului s-au schimbat
+MSG_NOTIFY_LOCATION
+Locul dispozitivului s-a schimbat
+MSG_NOTIFY_LOCALITY
+Apropierea dispozitivului de procesoare și memorie s-a schimbat
+MSG_NOTIFY_SHUTDOWN
+Se cere oprirea mașinii
+MSG_NOTIFY_AFFINITY
+Procesoarele dispozitivului s-au schimbat
+MSG_NOTIFY_MEMORY
+Lățimea de bandă a memoriei s-a schimbat
+MSG_NOTIFY_RECOVER
+Dispozitivul a fost deconectat și trebuie recuperat
+MSG_NOTIFY_STARTED
+Codul firmware-ului este pornit
+MSG_NOTIFY_RESERVED
+O valoare încă fără semnificație
+MSG_NOTIFY_OWN
+Propriu dispozitivului
+MSG_NOTIFY_PRESSED
+Butonul a fost apăsat
+MSG_NOTIFY_LID
+Capacul a fost deschis sau închis
+MSG_NOTIFY_BATTERY_STATE
+Starea bateriei s-a schimbat
+MSG_NOTIFY_BATTERY_INFO
+Bateria a fost introdusă, scoasă sau schimbată
+MSG_NOTIFY_MAINS
+Adaptorul de alimentare a fost conectat sau deconectat
+MSG_NOTIFY_SPEEDS
+Vitezele procesorului s-au schimbat
+MSG_NOTIFY_IDLE
+Stările de inactivitate ale procesorului s-au schimbat
+MSG_NOTIFY_TEMPERATURE
+Temperatura s-a schimbat
+MSG_NOTIFY_TRIP_POINTS
+Pragurile de temperatură s-au schimbat
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Răspuns
+MSG_EVAL_NOT_FOUND
+Nu există un astfel de nume.
+MSG_EVAL_FAILED
+Metoda s-a încheiat cu o eroare: C:Log spune care.
+MSG_EVAL_BAD_ARGS
+Argumentele au fost refuzate.
+MSG_EVAL_NO_MEMORY
+Nu este destulă memorie pentru răspuns.
+MSG_EVAL_NOT_STARTED
+Codul firmware-ului nu este pornit.
+MSG_EVAL_TOO_MANY
+O metodă primește cel mult %u argumente.
+MSG_EVAL_BUFFER
+un buffer de %u octeți
+MSG_EVAL_PACKAGE
+un pachet de %u
+MSG_EVAL_NAME
+numele %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+nimic
+MSG_EVAL_MORE_ROWS
+încă %u rânduri neafișate
+;
+; What is no data.
+MSG_TYPE_FIELD
+câmpul
+MSG_TYPE_DEVICE
+dispozitivul
+MSG_TYPE_EVENT
+evenimentul
+MSG_TYPE_METHOD
+metoda
+MSG_TYPE_MUTEX
+mutexul
+MSG_TYPE_REGION
+regiunea
+MSG_TYPE_POWER
+resursa de alimentare
+MSG_TYPE_PROCESSOR
+procesorul
+MSG_TYPE_THERMAL
+zona termică
+MSG_TYPE_BUFFER_FIELD
+câmpul de buffer
+MSG_TYPE_TABLE
+tabelul
+MSG_TYPE_DEBUG
+obiectul de depanare
+MSG_TYPE_OTHER
+obiectul
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE este TABLES, DEVICES, EVENTS sau EVALUATE\n
+MSG_NO_LIBRARY
+%s: nu se poate deschide %s\n
+MSG_NO_MEMORY
+%s: memorie insuficientă\n
+MSG_NO_WINDOW
+%s: fereastra nu poate fi deschisă\n
