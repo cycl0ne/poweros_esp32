@@ -52,7 +52,8 @@ const Device = @import("../device/_device.zig").Device;
 /// RESULT:
 /// `success`; `error_feature_not_present` where the device has no texel
 /// buffers; `error_validation_failed` for a format no view takes, whose
-/// features have neither texel buffer bit
+/// features have neither texel buffer bit, or one whose features have not
+/// got the bit of each texel usage the buffer was made with (since 1.260)
 /// (VUID-VkBufferViewCreateInfo-format-08778, -format-08779;
 /// `error_format_not_supported` until 1.135), for a buffer not made for
 /// them (-buffer-00932; `error_feature_not_present` until 1.133), and for
@@ -148,6 +149,12 @@ pub fn CreateBufferView(base: *FacetBase, device: *facet.Device, info: *const fa
     const buffer = _objects.of(Buffer, info.buffer);
     const wanted = facet.BUFFER_USAGE_UNIFORM_TEXEL_BUFFER | facet.BUFFER_USAGE_STORAGE_TEXEL_BUFFER;
     if (buffer.usage & wanted == 0) return .error_validation_failed;
+    // Each texel usage of the buffer held to the format's own feature
+    // (VUID-VkBufferViewCreateInfo-format-08778, -format-08779): since
+    // 1.260 E5B9G9R9 is a uniform texel buffer and not a storage one.
+    const features = owner.physical.ops.format_properties(owner.physical, info.format).buffer_features;
+    if (buffer.usage & facet.BUFFER_USAGE_UNIFORM_TEXEL_BUFFER != 0 and features & facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER == 0) return .error_validation_failed;
+    if (buffer.usage & facet.BUFFER_USAGE_STORAGE_TEXEL_BUFFER != 0 and features & facet.FORMAT_FEATURE_STORAGE_TEXEL_BUFFER == 0) return .error_validation_failed;
     if (buffer.data == null) return .error_validation_failed;
     const size = texels.bytes();
     const alignment = owner.physical.properties.limits.min_texel_buffer_offset_alignment;

@@ -29,7 +29,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetProbe";
-const VERSION_STRING = "\x00$VER: FacetProbe 1.65 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetProbe 1.66 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "CORES/S,V3D/S,QUIET/S";
@@ -1138,7 +1138,9 @@ fn storageImageChecks(probe: *Probe) void {
     // --- 1.57: a storage image of floats, and one float a texel ---
     // Every float format says it may be written through, and R32_SFLOAT
     // is an image format of its own.
-    const float_formats = [5]facet.Format{ .r16g16b16a16_sfloat, .r32g32b32a32_sfloat, .b10g11r11_ufloat_pack32, .e5b9g9r9_ufloat_pack32, .r32_sfloat };
+    // E5B9G9R9 is not among them since facet 1.260, as neither lavapipe nor
+    // v3dv writes one through: checked after them.
+    const float_formats = [4]facet.Format{ .r16g16b16a16_sfloat, .r32g32b32a32_sfloat, .b10g11r11_ufloat_pack32, .r32_sfloat };
     // Where the floats are not kept, as on the V3D until facet 1.241,
     // which unpacked them into 8 bits a channel, none is (since 1.49,
     // facet 1.220); since then the V3D keeps them and says each. CreateImage
@@ -1154,6 +1156,20 @@ fn storageImageChecks(probe: *Probe) void {
     if (!probe.can.kept_floats) {
         probe.check(!any_storage, "no float format says it may be written through where its floats are not kept");
     } else probe.check(all_storage, "every float format says it may be written through");
+    // E5B9G9R9 on neither device (since facet 1.260): it says no
+    // STORAGE_IMAGE, so a storage image of it is refused and the format
+    // query says the same; and a view of it over a storage texel buffer
+    // is refused in the texel buffers' checks.
+    {
+        fb.GetPhysicalDeviceFormatProperties(probe.physical, .e5b9g9r9_ufloat_pack32, &properties);
+        const said = properties.optimal_tiling_features;
+        probe.check(said & facet.FORMAT_FEATURE_STORAGE_IMAGE == 0 and said & facet.FORMAT_FEATURE_SAMPLED_IMAGE != 0, "E5B9G9R9 sampled and never written through, as lavapipe and v3dv have it");
+        const shared_usage = facet.IMAGE_USAGE_STORAGE | facet.IMAGE_USAGE_SAMPLED;
+        var shared_shape: facet.ImageFormatProperties = undefined;
+        const refused = fb.CreateImage(device, &.{ .format = .e5b9g9r9_ufloat_pack32, .extent = .{ .width = 8, .height = 8 }, .usage = shared_usage }, &denied) != .success and denied == null;
+        const queried = fb.GetPhysicalDeviceImageFormatProperties(probe.physical, .e5b9g9r9_ufloat_pack32, .@"2d", .optimal, shared_usage, 0, &shared_shape) == .error_format_not_supported;
+        probe.check(refused and queried, "and a storage image of it refused, the format query saying the same");
+    }
     // The three Vulkan has filtered wherever they are sampled, kept or
     // unpacked; the two of 32-bit floats it does not ask it of, and the
     // V3D, which keeps them since facet 1.241, filters neither, as v3dv
@@ -1173,7 +1189,6 @@ fn storageImageChecks(probe: *Probe) void {
         .{ .format = .r16g16b16a16_sfloat, .want = .{ 1.5, 2.5, 0.25, 0.5 }, .mercy = 0, .says = "four halves kept and read as floats" },
         .{ .format = .r32g32b32a32_sfloat, .want = .{ 1.5, 2.5, 0.25, 0.5 }, .mercy = 0, .says = "four floats kept as they were given" },
         .{ .format = .b10g11r11_ufloat_pack32, .want = .{ 1.5, 2.5, 0.25, 1 }, .mercy = 0.02, .says = "packed floats of 11, 11 and 10 bits" },
-        .{ .format = .e5b9g9r9_ufloat_pack32, .want = .{ 1.5, 2.5, 0.25, 1 }, .mercy = 0.02, .says = "three mantissas over a shared exponent" },
         .{ .format = .r32_sfloat, .want = .{ 1.5, 0, 0, 1 }, .mercy = 0, .says = "one float a texel, read as red alone" },
     };
     const given = [4]f32{ 1.5, 2.5, 0.25, 0.5 };
@@ -1497,7 +1512,8 @@ fn texelBufferChecks(probe: *Probe) void {
     for (grid) |grain| {
         var properties: facet.FormatProperties = undefined;
         fb.GetPhysicalDeviceFormatProperties(probe.physical, grain.format, &properties);
-        if (properties.buffer_features & texel_features != texel_features) all_told = false;
+        const told: u32 = if (grain.format == .e5b9g9r9_ufloat_pack32) facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER else texel_features;
+        if (properties.buffer_features & texel_features != told) all_told = false;
         if (properties.buffer_features & facet.FORMAT_FEATURE_VERTEX_BUFFER != 0) all_bare = false;
         var view: ?*facet.BufferView = null;
         if (fb.CreateBufferView(device, &.{ .buffer = floats, .format = grain.format }, &view) != .success) {
@@ -1517,7 +1533,13 @@ fn texelBufferChecks(probe: *Probe) void {
     }
     probe.check(all_made, "a view of every format a texel buffer takes, 1.68's among them");
     probe.check(all_counted, "each counting its texels by its own size");
-    probe.check(all_told, "and each saying UNIFORM_TEXEL_BUFFER and STORAGE_TEXEL_BUFFER");
+    probe.check(all_told, "and each saying UNIFORM_TEXEL_BUFFER and STORAGE_TEXEL_BUFFER, E5B9G9R9 the first alone");
+    // A view of E5B9G9R9 over a storage texel buffer refused
+    // (VUID-VkBufferViewCreateInfo-format-08779; since facet 1.260).
+    {
+        var refused_view: ?*facet.BufferView = null;
+        probe.check(fb.CreateBufferView(device, &.{ .buffer = colors, .format = .e5b9g9r9_ufloat_pack32 }, &refused_view) == .error_validation_failed and refused_view == null, "an E5B9G9R9 view of a storage texel buffer refused");
+    }
     probe.check(all_bare, "and none of them a vertex format");
 
     // A whole number read as itself: 7 and 200 of r8_uint, copied into

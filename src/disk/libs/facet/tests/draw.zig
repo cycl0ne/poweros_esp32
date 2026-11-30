@@ -3230,10 +3230,19 @@ test "storage images of floats and of channels of their own: a texel written and
     // Every float format says it may be written through since 1.57, and
     // one float a texel is a format of its own: R32_SFLOAT as an image.
     // The channels of 1.69 say the same.
-    for ([9]facet.Format{ .r16g16b16a16_sfloat, .r32g32b32a32_sfloat, .b10g11r11_ufloat_pack32, .e5b9g9r9_ufloat_pack32, .r32_sfloat, .r8g8_unorm, .r16_unorm, .r16g16_unorm, .r16g16b16a16_unorm }) |format| {
+    for ([8]facet.Format{ .r16g16b16a16_sfloat, .r32g32b32a32_sfloat, .b10g11r11_ufloat_pack32, .r32_sfloat, .r8g8_unorm, .r16_unorm, .r16g16_unorm, .r16g16b16a16_unorm }) |format| {
         var properties: facet.FormatProperties = undefined;
         fb.GetPhysicalDeviceFormatProperties(bench.physical, format, &properties);
         try testing.expect(properties.optimal_tiling_features & facet.FORMAT_FEATURE_STORAGE_IMAGE != 0);
+        try testing.expect(properties.optimal_tiling_features & facet.FORMAT_FEATURE_SAMPLED_IMAGE != 0);
+    }
+    // But E5B9G9R9, which neither lavapipe nor v3dv writes through
+    // (lp_screen.c:579-633, v3dv_formats.c:188-202): sampled, and since
+    // 1.260 not a storage image, where it was one from 1.57.
+    {
+        var properties: facet.FormatProperties = undefined;
+        fb.GetPhysicalDeviceFormatProperties(bench.physical, .e5b9g9r9_ufloat_pack32, &properties);
+        try testing.expectEqual(@as(u32, 0), properties.optimal_tiling_features & facet.FORMAT_FEATURE_STORAGE_IMAGE);
         try testing.expect(properties.optimal_tiling_features & facet.FORMAT_FEATURE_SAMPLED_IMAGE != 0);
     }
     // The whole numbers of 1.70 say the same, but are never filtered
@@ -3287,8 +3296,6 @@ test "storage images of floats and of channels of their own: a texel written and
         .{ .format = .r32g32b32a32_sfloat, .want = .{ 1.5, 2.5, 0.25, 0.5 }, .mercy = 0, .says = "four floats" },
         // 11, 11 and 10 bits, no sign and no alpha: the alpha reads as 1.
         .{ .format = .b10g11r11_ufloat_pack32, .want = .{ 1.5, 2.5, 0.25, 1 }, .mercy = 0.02, .says = "packed floats" },
-        // Three mantissas over one exponent, and no alpha either.
-        .{ .format = .e5b9g9r9_ufloat_pack32, .want = .{ 1.5, 2.5, 0.25, 1 }, .mercy = 0.02, .says = "a shared exponent" },
         // One float, read as (red, 0, 0, 1) the way one byte of red is.
         .{ .format = .r32_sfloat, .want = .{ 1.5, 0, 0, 1 }, .mercy = 0, .says = "one float a texel" },
         // 1.69: channels of the texture's own, each held to 0 to 1 - a
@@ -3346,6 +3353,9 @@ test "storage images of floats and of channels of their own: a texel written and
         // 1.226, the cores drawing R16G16B16A16_SFLOAT since.
         .{ .format = .r16g16b16a16_unorm, .usage = facet.IMAGE_USAGE_INPUT_ATTACHMENT | facet.IMAGE_USAGE_TRANSFER_DST },
         .{ .format = .bc1_rgba_unorm_block, .usage = facet.IMAGE_USAGE_INPUT_ATTACHMENT | facet.IMAGE_USAGE_TRANSFER_DST },
+        // Three mantissas over one exponent, written through from 1.57
+        // to 1.259 and since refused, as lavapipe and v3dv have it.
+        .{ .format = .e5b9g9r9_ufloat_pack32, .usage = facet.IMAGE_USAGE_STORAGE | facet.IMAGE_USAGE_SAMPLED | facet.IMAGE_USAGE_TRANSFER_SRC },
     };
     var denied: ?*facet.Image = null;
     var shape: facet.ImageFormatProperties = undefined;
@@ -3918,12 +3928,14 @@ test "texel buffers of whole numbers and of 16 bits a channel: every format of t
     // Every one of them says a texel buffer and nothing else - no image
     // is kept in them, and no vertex attribute is read in one. The two
     // that an image is kept in, r8_unorm and r16g16b16a16_sfloat, say
-    // what they always said as well.
+    // what they always said as well. E5B9G9R9 is a uniform texel buffer
+    // alone since 1.260, as lavapipe has it (lvp_formats.c:136-146).
     const texel_features = facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER | facet.FORMAT_FEATURE_STORAGE_TEXEL_BUFFER;
     for (grid) |grain| {
         var properties: facet.FormatProperties = undefined;
         fb.GetPhysicalDeviceFormatProperties(bench.physical, grain.format, &properties);
-        try testing.expectEqual(texel_features, properties.buffer_features & texel_features);
+        const said = if (grain.format == .e5b9g9r9_ufloat_pack32) facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER else texel_features;
+        try testing.expectEqual(said, properties.buffer_features & texel_features);
         try testing.expectEqual(@as(u32, 0), properties.buffer_features & facet.FORMAT_FEATURE_VERTEX_BUFFER);
     }
 
@@ -4020,6 +4032,21 @@ test "texel buffers of whole numbers and of 16 bits a channel: every format of t
             try testing.expectEqual(facet.Result.error_validation_failed, fb.CreateBufferView(device, &.{ .buffer = source, .format = grain.format, .offset = grain.size }, &short));
             try testing.expect(short == null);
         }
+    }
+    // Each texel usage of a buffer is held to the format's own feature
+    // (VUID-VkBufferViewCreateInfo-format-08778, -format-08779; since
+    // 1.260): E5B9G9R9 viewed over a storage texel buffer is refused,
+    // where B10G11R11, which says both, is made.
+    {
+        var refused: ?*facet.BufferView = null;
+        try testing.expectEqual(facet.Result.error_validation_failed, fb.CreateBufferView(device, &.{ .buffer = target, .format = .e5b9g9r9_ufloat_pack32 }, &refused));
+        try testing.expect(refused == null);
+        const both, _ = try bench.buffer(span, facet.BUFFER_USAGE_UNIFORM_TEXEL_BUFFER | facet.BUFFER_USAGE_STORAGE_TEXEL_BUFFER);
+        try testing.expectEqual(facet.Result.error_validation_failed, fb.CreateBufferView(device, &.{ .buffer = both, .format = .e5b9g9r9_ufloat_pack32 }, &refused));
+        try testing.expect(refused == null);
+        var made: ?*facet.BufferView = null;
+        try testing.expectEqual(facet.Result.success, fb.CreateBufferView(device, &.{ .buffer = target, .format = .b10g11r11_ufloat_pack32 }, &made));
+        fb.DestroyBufferView(device, made);
     }
 
     // A view of `format` over `buffer`, written into binding `at`.

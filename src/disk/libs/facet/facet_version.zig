@@ -8644,4 +8644,13 @@ pub const LIBRARY_VERSION = 1;
 /// CM5's build CreateImage takes 1152 bytes of the caller's stack, where
 /// it took 15760, and GetPhysicalDeviceImageFormatProperties 2368, where
 /// it took 18208: a command has 32 KiB. Facet-wide.
-pub const LIBRARY_REVISION = 259;
+///
+/// 260: **E5B9G9R9 is not written through.** E5B9G9R9_UFLOAT_PACK32 says
+/// neither STORAGE_IMAGE nor STORAGE_TEXEL_BUFFER, on either device, as
+/// neither lavapipe nor v3dv writes one (lp_screen.c:579-633,
+/// v3dv_formats.c:188-202, :330-333): sampled, filtered, copied and a
+/// uniform texel buffer, as lavapipe has it. A storage image of it is
+/// refused, and CreateBufferView holds each texel usage of its buffer to
+/// the format's own feature (VUID-VkBufferViewCreateInfo-format-08778,
+/// -format-08779). Facet-wide.
+pub const LIBRARY_REVISION = 260;
