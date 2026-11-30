@@ -49,7 +49,11 @@ pub fn events(sys: *ExecBase, dl: *DosBase) i32 {
     const found: [*]acpi.AcpiEvent = @ptrCast(@alignCast(list));
     const total = ab.GetAcpiEvents(found, MOST_EVENTS);
     if (total == 0) {
-        _ = dl.PutStr("no events: the firmware's code has not been started (Acpi START), or the machine reports none\n");
+        if (ab.IsAcpiStarted()) {
+            _ = dl.PutStr("no events: the machine reports none\n");
+        } else {
+            _ = dl.PutStr("no events: the firmware's code is not started (Acpi START)\n");
+        }
         return dos.RETURN_WARN;
     }
     _ = dl.PutStr("event         method  wakes  on   raised\n");

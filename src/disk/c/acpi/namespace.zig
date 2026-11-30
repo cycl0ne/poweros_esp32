@@ -10,7 +10,9 @@
 //! (`_CID`) and its unit (`_UID`), which can be a line of text and so
 //! comes last; a dash for each it does not have. An identity the
 //! firmware gives as a number is shown as the seven characters it stands
-//! for ("PNP0A08").
+//! for ("PNP0A08"). Before the firmware's code is started the namespace
+//! has only the two scopes every machine has, `\_SB` and `\_TZ`, and
+//! the list says so.
 //!
 //! **EVAL** reads a name, or runs its method with the arguments after
 //! ARGS - a number (decimal, or hexadecimal after "0x" or "$") as an
@@ -53,6 +55,7 @@ pub fn devices(sys: *ExecBase, dl: *DosBase) i32 {
         listed += 1;
     }
     _ = Printf(dl, "%u devices\n", .{listed});
+    if (!ab.IsAcpiStarted()) _ = dl.PutStr("the firmware's code is not started (Acpi START): these are the scopes every machine has\n");
     return dos.RETURN_OK;
 }
 

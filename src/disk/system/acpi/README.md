@@ -19,18 +19,19 @@ SYS:System/ACPI PAGE=DEVICES
 
 ## The top of the window
 
-- **The line** says who made the firmware's tables and how many the list
-  names. It says instead when the machine has no firmware tables, or no
-  acpi.resource. It also says when the last start of the firmware's code
-  did not come back. After **Start**, it says what the start answered.
+- **The line** says who made the firmware's tables, how many the list
+  names, and whether their code is started. It says instead when the
+  machine has no firmware tables, or no acpi.resource. It also says when
+  the last start of the firmware's code did not come back. After
+  **Start**, it says what the start answered.
 - **Start...** starts the firmware's code the way `C:Acpi START` does,
   behind the file `ENVARC:Sys/acpi.trying`. That file is written before
   the start and deleted once the start has come back. If a start stops
   the machine, the file is left behind, and the next boot does not try
   again. Where the file is there, Start tries again the way
   `C:Acpi RETRY` does. A requester asks first, because starting the code
-  runs the firmware's methods and a method can stop the machine. Where
-  the code is started already, Start answers at once.
+  runs the firmware's methods and a method can stop the machine. Once
+  the code is started, Start is dimmed: there is nothing more to start.
 
 ## Tables
 
@@ -74,7 +75,7 @@ named. A general event is listed with its number and its method (`_L19`,
 name (`_Qxx`). Each row also says whether the event wakes the machine,
 whether it is on, and how many times it was raised since the start. The
 counts are read again every second while the page is shown. Before the
-firmware's code is started, there are no events.
+firmware's code is started, there are no events, and the list says so.
 
 Below the events are the notifications the firmware's code sends, from
 the moment the window opens, newest first. Each row gives the time, the

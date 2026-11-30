@@ -39,8 +39,10 @@ MSG_NO_TABLES (//)
 The board has no firmware tables.
 MSG_HELD (//)
 The last start of the firmware's code did not come back: Start tries it again.
-MSG_FIRMWARE (//)
-Firmware tables by %s: %u listed.
+MSG_FIRMWARE_STARTED (//)
+Firmware tables by %s, %u listed: their code is started.
+MSG_FIRMWARE_NOT_STARTED (//)
+Firmware tables by %s, %u listed: their code is not started.
 MSG_STARTING (//)
 Starting the firmware's code ...
 MSG_STARTED (//)
@@ -159,7 +161,9 @@ Unit
 MSG_COLUMN_STATE (//)
 State
 MSG_NO_DEVICES (//)
-No devices: the firmware's code is not started, or describes none.
+No devices: the firmware's code describes none.
+MSG_DEVICES_NOT_STARTED (//)
+No devices: the firmware's code is not started.
 ;
 ; A device's state.
 MSG_STATE_ON (//)
@@ -425,7 +429,9 @@ On
 MSG_COLUMN_RAISED (//)
 Raised
 MSG_NO_EVENTS (//)
-No events: the firmware's code is not started, or the machine reports none.
+No events: the machine reports none.
+MSG_EVENTS_NOT_STARTED (//)
+No events: the firmware's code is not started.
 ;
 ; An event.
 MSG_EVENT_LOCK (//)

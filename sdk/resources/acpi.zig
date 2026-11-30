@@ -7,7 +7,8 @@
 //! `\_SB` the scope of the devices on the system bus, `\_SB.PCI0` one of
 //! them and `\_SB.PCI0._HID` what that one is. Until StartAcpi it holds
 //! the names it starts with alone: StartAcpi loads the firmware's tables
-//! into it and starts what the firmware runs on the machine. FindAcpiNode
+//! into it and starts what the firmware runs on the machine, and
+//! IsAcpiStarted says whether that has been done. FindAcpiNode
 //! finds a name by its path and GetAcpiPath says a name's path;
 //! NextAcpiDevice goes through the devices there are, all of them or
 //! those of one identity. EvaluateAcpi reads what a name holds or runs

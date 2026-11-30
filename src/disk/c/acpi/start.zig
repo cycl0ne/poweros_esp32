@@ -13,7 +13,8 @@
 //! no file. Where the file cannot be written the start goes on, and says
 //! that a start that does not come back is tried again at the next. A
 //! machine without acpi.resource has nothing to start, and nothing is
-//! written.
+//! written; nor is anything where the code is started already
+//! (IsAcpiStarted): START and RETRY say so, and leave the file as it is.
 //!
 //! Those two - a start not tried, a file not written - are put in the
 //! system log as well, marked "Acpi:": the startup-sequence runs START
@@ -45,6 +46,10 @@ pub fn start(sys: *ExecBase, dl: *DosBase, again: bool) i32 {
         _ = dl.PutStr("no acpi.resource: there is no firmware code to start on this machine\n");
         return dos.RETURN_WARN;
     };
+    if (ab.IsAcpiStarted()) {
+        _ = dl.PutStr("the firmware's code is started already: C:Log says what its start did\n");
+        return dos.RETURN_OK;
+    }
     if (again) {
         _ = dl.DeleteFile(TRYING_FILE);
     } else if (exists(dl)) {

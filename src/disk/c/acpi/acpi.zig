@@ -44,7 +44,8 @@
 //!                          the machine's events served from then on;
 //!                          the log says what it did
 //!                          (C:Log). A start that did not come back the
-//!                          last time is not tried again (start.zig). The
+//!                          last time is not tried again (start.zig), and
+//!                          code started already is not started twice. The
 //!                          startup-sequence runs it
 //!   Acpi RETRY             the same, tried again after a start that did
 //!                          not come back
@@ -94,7 +95,7 @@ const events = @import("events.zig");
 const rdargs = dos.rdargs;
 
 pub const COMMAND_NAME = "Acpi";
-const VERSION_STRING = "\x00$VER: Acpi 1.5 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Acpi 1.6 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TO/K,ROOT/K,FIXED/S,START/S,RETRY/S,DEVICES/S,EVAL/K,ARGS/M,EVENTS/S,WATCH/S";

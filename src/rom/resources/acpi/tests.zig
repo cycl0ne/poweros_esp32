@@ -90,6 +90,20 @@ test "made on a machine without the firmware's tables: the names it starts with,
     try tearDown(ab);
 }
 
+test "IsAcpiStarted: not before a start, nor after one that found no tables; true once a start has started the machine" {
+    const ab = try setUp();
+    defer kexec.deinit();
+    try testing.expect(!call(ab).IsAcpiStarted());
+    try testing.expectEqual(acpi.ACPIERR_NO_TABLES, call(ab).StartAcpi());
+    try testing.expect(!call(ab).IsAcpiStarted());
+    // What StartAcpi sets as its last step where the start went through:
+    // the host has no firmware to start.
+    ab.started = true;
+    try testing.expect(call(ab).IsAcpiStarted());
+    try testing.expectEqual(acpi.ACPIERR_OK, call(ab).StartAcpi());
+    try tearDown(ab);
+}
+
 test "a table loaded into exec's pool, its devices found through the jump table, all of it given back" {
     const ab = try setUp();
     defer kexec.deinit();

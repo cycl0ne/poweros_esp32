@@ -8,16 +8,17 @@
 //!
 //! PAGE opens it on a page: TABLES, DEVICES, EVENTS or EVALUATE.
 //!
-//! **The line at the top** says who made the firmware's tables and how
-//! many there are, or that the machine has none, or no acpi.resource to
-//! start them with; once a start has been asked for, what it answered.
-//! **Start** starts the firmware's code as `C:Acpi START` does - behind
-//! the file a start under way leaves (ENVARC:Sys/acpi.trying), so that a
-//! start that stops the machine is not tried again at the next boot -
-//! and as `C:Acpi RETRY` does where that file says the last start did not
-//! come back; a requester asks first, since the firmware's methods run
-//! and one may stop the machine. A start asked for once the code is
-//! started answers at once.
+//! **The line at the top** says who made the firmware's tables, how
+//! many there are and whether their code is started (IsAcpiStarted), or
+//! that the machine has none, or no acpi.resource to start them with;
+//! once a start has been asked for, what it answered. **Start** starts
+//! the firmware's code as `C:Acpi START` does - behind the file a start
+//! under way leaves (ENVARC:Sys/acpi.trying), so that a start that stops
+//! the machine is not tried again at the next boot - and as `C:Acpi
+//! RETRY` does where that file says the last start did not come back; a
+//! requester asks first, since the firmware's methods run and one may
+//! stop the machine. Once the code is started, Start is dimmed: there is
+//! nothing more to start.
 //!
 //! Four pages under tabs:
 //!
@@ -80,7 +81,7 @@ const ct = sdk.gadgets.clicktab;
 const pgc = sdk.gadgets.page;
 
 pub const COMMAND_NAME = "ACPI";
-const VERSION = "1.0";
+const VERSION = "1.1";
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -328,18 +329,36 @@ const App = struct {
 
     // --- the status line and the start -------------------------------------------
 
+    /// Whether the firmware's code is started.
+    fn codeStarted(app: *const App) bool {
+        const ab = app.ab orelse return false;
+        return ab.IsAcpiStarted();
+    }
+
     /// The line as the window opens: what holds the firmware's code back,
-    /// or whose its tables are.
+    /// or whose its tables are and whether their code is started.
     fn sayFirmware(app: *App) void {
         const words = app.words;
         const line = &app.status;
         line.clear();
         if (app.ab == null) return line.word(words, .MSG_NO_RESOURCE);
         const root = app.root orelse return line.word(words, .MSG_NO_TABLES);
-        if (held(app.dl)) return line.word(words, .MSG_HELD);
+        const running = app.codeStarted();
+        if (!running and held(app.dl)) return line.word(words, .MSG_HELD);
         var maker: Line = .{};
         tables.makerOf(&root, &maker);
-        line.say(words, .MSG_FIRMWARE, .{ maker.ptr(), root.count });
+        if (running) {
+            line.say(words, .MSG_FIRMWARE_STARTED, .{ maker.ptr(), root.count });
+        } else {
+            line.say(words, .MSG_FIRMWARE_NOT_STARTED, .{ maker.ptr(), root.count });
+        }
+    }
+
+    /// Start dimmed once the firmware's code is started: there is nothing
+    /// more to start.
+    fn dimStart(app: *App) void {
+        if (!app.codeStarted()) return;
+        app.set(null, app.start_button, &.{ pair(gc.GA_Disabled, 1), .{} });
     }
 
     /// Start: asked first, then `C:Acpi START` - or RETRY, where the last
@@ -381,6 +400,7 @@ const App = struct {
             else => if (code < 0) .MSG_NO_COMMAND else .MSG_START_FAILED,
         });
         app.showStatus();
+        app.dimStart();
         // A start made now has left its notification already: taken here,
         // it reads the devices and events once, and where none came - the
         // code was started already, or no notification is asked for -
@@ -430,7 +450,7 @@ const App = struct {
         app.devices_read = true;
         if (app.devices_rows.count == 0) {
             for (&app.cells) |*cell| cell.clear();
-            app.cells[0].word(app.words, .MSG_NO_DEVICES);
+            app.cells[0].word(app.words, if (app.codeStarted()) .MSG_NO_DEVICES else .MSG_DEVICES_NOT_STARTED);
             _ = app.devices_rows.add(app.sys, &app.cells, 0, 0, 0);
             app.picked = null;
         }
@@ -490,7 +510,7 @@ const App = struct {
         const total = events.read(app.sys, ab, app.words, &app.event_list, &app.events_rows, &app.cells);
         if (total == 0) {
             for (&app.cells) |*cell| cell.clear();
-            app.cells[0].word(app.words, .MSG_NO_EVENTS);
+            app.cells[0].word(app.words, if (app.codeStarted()) .MSG_NO_EVENTS else .MSG_EVENTS_NOT_STARTED);
             _ = app.events_rows.add(app.sys, &app.cells, 0, 0, 0);
         }
         app.showRows(page_events, app.events_list, &app.events_rows);
@@ -536,6 +556,7 @@ const App = struct {
             app.status.clear();
             app.status.word(app.words, .MSG_STARTED);
             app.showStatus();
+            app.dimStart();
             app.afterStart();
         } else if (devices_changed) {
             app.devices_read = false;
@@ -685,7 +706,7 @@ noinline fn buildLayout(app: *App) ?*Object {
     const words = app.words;
     const row_height = fontHeight(app);
     const list_width = window_columns * fontWidth(app);
-    const usable = app.ab != null and app.root != null;
+    const usable = app.ab != null and app.root != null and !app.codeStarted();
 
     app.status_gadget = textGadget(ib, app.shown_status.ptr());
     app.start_button = button(ib, words.get(.MSG_START), ID_START, usable);

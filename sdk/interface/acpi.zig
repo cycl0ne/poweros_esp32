@@ -35,6 +35,7 @@ pub const LVO = struct {
     pub const EnterAcpiState = libraries.lvo(12);
     pub const SetAcpiWake = libraries.lvo(13);
     pub const NextAcpiZone = libraries.lvo(14);
+    pub const IsAcpiStarted = libraries.lvo(15);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -55,6 +56,7 @@ pub const Fn = struct {
     pub const EnterAcpiState = *const fn (*AcpiBase, u32) callconv(.c) u32;
     pub const SetAcpiWake = *const fn (*AcpiBase, u32) callconv(.c) u32;
     pub const NextAcpiZone = *const fn (*AcpiBase, ?*acpi.AcpiNode) callconv(.c) ?*acpi.AcpiNode;
+    pub const IsAcpiStarted = *const fn (*AcpiBase) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -159,5 +161,11 @@ pub const AcpiBase = opaque {
     /// first); null after the last.
     pub fn NextAcpiZone(self: *AcpiBase, old: ?*acpi.AcpiNode) ?*acpi.AcpiNode {
         return libraries.call(self, LVO.NextAcpiZone, Fn.NextAcpiZone, .{old});
+    }
+
+    /// Whether StartAcpi has started the machine: true once a start came
+    /// back with ACPIERR_OK, false before that and while one is under way.
+    pub fn IsAcpiStarted(self: *AcpiBase) bool {
+        return libraries.call(self, LVO.IsAcpiStarted, Fn.IsAcpiStarted, .{});
     }
 };

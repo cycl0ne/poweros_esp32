@@ -64,4 +64,7 @@ u32 SetAcpiWake(u32 wakes)
 /// The thermal zone after `old` in the namespace's order (null: the
 /// first); null after the last.
 ?*acpi.AcpiNode NextAcpiZone(?*acpi.AcpiNode old)
+/// Whether StartAcpi has started the machine: true once a start came
+/// back with ACPIERR_OK, false before that and while one is under way.
+bool IsAcpiStarted()
 ##end
