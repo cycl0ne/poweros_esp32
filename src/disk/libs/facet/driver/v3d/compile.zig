@@ -904,6 +904,9 @@ pub const profile: spirv.Profile = .{
         .source_continued,                    .string,                              .extension,                      .decoration_group,
         .group_decorate,                      .group_member_decorate,               .undef,                          .constant_null,
         .copy_object,
+        // A bool constant, which the walk folds as Mesa's passes do
+        // (`truthStep`; since 1.273).
+                                .constant_true,                       .constant_false,
     },
     // Workgroup: a compute program's shared memory (since 1.203).
     .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
@@ -1395,12 +1398,13 @@ pub const Integer = enum(u32) {
     }
 };
 
-/// Whether a step is a bool: a comparison, a bool of bools, or one of two
-/// bools chosen.
+/// Whether a step is a bool: a comparison, a bool of bools, one of two
+/// bools chosen, or since 1.273 a bool constant.
 pub fn isBool(work: *const Work, at: u16) bool {
     const each = work.steps[at];
     return switch (each.tag) {
         .compare, .logic => true,
+        .constant => each.truth,
         .select => isBool(work, each.b),
         .phi => isBool(work, each.a),
         else => false,
@@ -1449,6 +1453,9 @@ pub const Step = struct {
     /// A gather's Component, the channel P2's gather_component takes of
     /// each texel (v3d_tex.c:261-262; since 1.268).
     component: u2 = 0,
+    /// A `constant`'s: a bool's, ~0 or 0, not a float of the same bits
+    /// (`truthStep`; since 1.273).
+    truth: bool = false,
 };
 
 /// How a sample's level of detail is found, a nir_tex_instr's op: from
@@ -3075,7 +3082,13 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
             // One over the limit is kept a branch, as one whose arm holds
             // what is not flattened (since 1.171); the arms of one
             // flattened are in the block it is in.
-            const kept = inner.kept or (!inner.collapsed and !underLimit(armCost(work, inner.arms_from, inner.arms_to), needsAlu(work, inner.arms_from, inner.arms_to), limitOf(inner.control, peephole_limit)));
+            // One on a known bool is nir_opt_dead_cf's, and its arm
+            // taken is in the block it is in (since 1.273). An arm taken
+            // that holds a selection kept, which would stay a branch in
+            // that block, is refused: the walk flattens no selection a
+            // kept one is in.
+            if (inner.known != null and inner.kept) return Error.Branches;
+            const kept = inner.known == null and (inner.kept or (!inner.collapsed and !underLimit(armCost(work, inner.arms_from, inner.arms_to), needsAlu(work, inner.arms_from, inner.arms_to), limitOf(inner.control, peephole_limit))));
             if (kept) {
                 try keepSelection(work, &inner);
             } else {
@@ -3108,6 +3121,13 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
             if (depth > 0) {
                 const outer = &nest[depth - 1];
                 outer.lone = inner.no == inner.merge or inner.quiet_no;
+                // One on a known bool is no selection by the time
+                // nir_opt_collapse_if looks (nir_to_vir.c:2264-2279): its
+                // arm taken is work in the outer arm (since 1.273).
+                if (inner.known != null) {
+                    outer.inner -= 1;
+                    outer.lone = false;
+                }
                 // An arm that holds a selection kept holds control flow,
                 // which nir_opt_peephole_select flattens none of: the
                 // selection it is in is kept too (:538-541; since 1.207).
@@ -3565,6 +3585,15 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     try localSize(work, .{ @bitCast(work.pool[at]), @bitCast(work.pool[at + 1]), @bitCast(work.pool[at + 2]) });
                 }
             },
+            // ResultType, Result: a bool constant, a step from the start
+            // (`truthStep`; since 1.273).
+            .constant_true, .constant_false => {
+                if (operands.len != 2) return Error.Body;
+                // Its type a bool (vtn_handle_constants,
+                // vtn_constants.c:514-532).
+                if (work.thing[try idOf(operands[0])] != .boolean) return Error.Type;
+                work.step_of[try idOf(operands[1])] = try truthStep(work, instruction.op == .constant_true);
+            },
             // ResultType, Result: zeros (`zeroOf`; since 1.272).
             .undef, .constant_null => {
                 if (operands.len != 2) return Error.Body;
@@ -3922,13 +3951,18 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         // in NIR, whether NIR's block is empty is not known
                         // here, and the shape is refused as before.
                         const no_else = selection.no == selection.merge or selection.quiet_no;
-                        if (selection.collapses and no_else and !selection.kept_first) {
+                        // nir_opt_dead_cf has taken one on a known bool out
+                        // before (nir_to_vir.c:2264-2279; since 1.273).
+                        if (selection.known == null and selection.collapses and no_else and !selection.kept_first) {
                             if (selection.held.iand == none) return Error.Branches;
                             selection.collapsed = try collapseOf(work, selection, level, reader);
                         }
                         // A discard nested in an arm is terminate_if of
                         // the iand, which only the collapse makes.
-                        if (selection.held.killed and !selection.collapsed) return Error.Discards;
+                        // In the arm taken of one on a known bool, the
+                        // iand is of the inner condition and a true, which
+                        // :1726 makes the inner condition (since 1.273).
+                        if (selection.held.killed and !selection.collapsed and selection.known == null) return Error.Discards;
                         if (selection.collapsed) {
                             // The inner selection is on the iand now: its
                             // selects, or where it is kept, its phis and
@@ -3960,10 +3994,16 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         selection.seen_no = true;
                         selection.enter(id);
                         flow = .arm;
+                    } else if (id == selection.untaken) {
+                        try skipUntaken(&reader, selection);
                     } else return Error.Branches,
                     // After the block that drops the pixel, the merge
-                    // block, where nothing is chosen.
-                    .killed => {
+                    // block, where nothing is chosen; or the arm not taken
+                    // of a selection on a known bool, before it (since
+                    // 1.273).
+                    .killed => if (id == selection.untaken) {
+                        try skipUntaken(&reader, selection);
+                    } else {
                         if (id != selection.merge) return Error.Branches;
                         selection.arms_to = @intCast(work.step_count);
                         mergeCopies(work, selection, depth);
@@ -4029,12 +4069,25 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 selection.yes = operands[1];
                 selection.no = operands[2];
                 if (selection.yes == selection.no) return Error.Branches;
+                // On a bool Mesa has made a constant: nir_opt_dead_cf
+                // takes the if out, the arm not taken with it, and puts
+                // the other where the if was (opt_constant_if,
+                // nir_opt_dead_cf.c:72-112), before
+                // nir_opt_peephole_select or nir_opt_collapse_if looks at
+                // it (nir_to_vir.c:2264-2279). The arm not taken is not
+                // read, and that way is the merge block's (since 1.273).
+                if (knownTruth(work, condition, most_truth_depth)) |value| {
+                    selection.known = value;
+                    const away = if (value) &selection.no else &selection.yes;
+                    if (away.* != selection.merge) selection.untaken = away.*;
+                    away.* = selection.merge;
+                }
                 // nir_opt_collapse_if's iand of this condition and the one
                 // of the selection it is in, where it builds it: after the
                 // block before this selection (:492-496). Made wherever
                 // the two may collapse, and read only where they do; a
                 // selection deeper in is not taken (since 1.159).
-                if (depth == 2) {
+                if (depth == 2 and selection.known == null) {
                     const outer = &nest[0];
                     if (outer.arm == outer.yes and outer.no == outer.merge and outer.inner == 1 and selection.no == selection.merge)
                         selection.iand = try put(work, logicOf(.iand, condition, outer.condition));
@@ -4095,9 +4148,20 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 // two conditions' iand, once nir_opt_collapse_if has made
                 // the two one (rewrite_instr, :351-410; since 1.159).
                 if (flow != .arm or !selection.empty) return Error.Discards;
-                if (depth > 1 and selection.iand == none) return Error.Discards;
-                if (selection.arm != selection.yes or selection.no != selection.merge) return Error.Branches;
-                _ = try put(work, .{ .tag = .discard, .kind = .f32x1, .a = if (depth > 1) selection.iand else selection.condition });
+                // The arm of a selection on a known bool that is read is
+                // the one taken, either arm: nir_opt_dead_cf leaves the
+                // terminate in the block the if was in, a pixel dropped
+                // always, which is a discard on a true. One nested in
+                // another selection's arm is refused, as the collapse
+                // takes no such shape (since 1.273).
+                if (selection.known != null) {
+                    if (depth > 1) return Error.Discards;
+                } else {
+                    if (depth > 1 and selection.iand == none) return Error.Discards;
+                    if (selection.arm != selection.yes or selection.no != selection.merge) return Error.Branches;
+                }
+                const on = if (selection.known != null) try truthStep(work, true) else if (depth > 1) selection.iand else selection.condition;
+                _ = try put(work, .{ .tag = .discard, .kind = .f32x1, .a = on });
                 selection.killed = true;
                 flow = .killed;
             },
@@ -4756,9 +4820,15 @@ const most_decoration_words = 5;
 /// is not ported: a select of one and another value is not that other
 /// value here, nor an ALU operation of one taken with a NaN, nor a store
 /// of one dropped. The program computes with 0 where v3d's would have
-/// chosen otherwise, which an undefined value allows. A bool's, a
-/// matrix's, an array's and a struct's are refused (since 1.272).
+/// chosen otherwise, which an undefined value allows. A matrix's, an
+/// array's and a struct's are refused (since 1.272). A bool's is false,
+/// the 0 it is lowered to, and nir_opt_dead_cf takes an if on an
+/// undefined one as on false (nir_opt_dead_cf.c:288-290; since 1.273).
 fn zeroOf(work: *Work, type_id: u16, id: u16) Error!void {
+    if (work.thing[type_id] == .boolean) {
+        work.step_of[id] = try truthStep(work, false);
+        return;
+    }
     const parts: u32 = switch (work.thing[type_id]) {
         .float, .int => 1,
         .vector => switch (work.thing[work.points[type_id]]) {
@@ -4796,6 +4866,164 @@ fn copyObject(work: *Work, operands: []const u32) Error!void {
         else => return Error.Refused,
     }
     work.step_of[id] = work.step_of[from];
+}
+
+/// The arm of a selection on a known bool that nir_opt_dead_cf takes out
+/// (opt_constant_if, nir_opt_dead_cf.c:72-112): its blocks, from the
+/// label `reader` has just read up to the merge block or the arm taken,
+/// are not read (since 1.273).
+fn skipUntaken(reader: *spirv.Reader, selection: *Selection) Error!void {
+    var past = reader.*;
+    while (past.next() catch return Error.Body) |each| {
+        if (each.op != .label or each.words.len < 2) continue;
+        const next = each.words[1];
+        // The way not taken is the merge block's by now, so it is among
+        // the two.
+        const ahead = (next == selection.yes and !selection.seen_yes) or (next == selection.no and !selection.seen_no);
+        if (!ahead) continue;
+        reader.at = past.at - @as(u32, @intCast(each.words.len));
+        selection.untaken = 0;
+        return;
+    }
+    return Error.Branches;
+}
+
+/// A bool constant, NIR's load_const of one bit. v3d lowers a bool to
+/// 32 bits only after its loop of passes (nir_lower_bool_to_int32,
+/// vir.c:2104), as ~0 and 0, and emits a load_const as a uniform of its
+/// value (ntq_emit_load_const, nir_to_vir.c:2640-2651): a `constant` of
+/// that word, which `truth` tells from a float of the same bits. Made
+/// for an OpConstantTrue or OpConstantFalse where it is declared, and
+/// by the folds of the walk and of `Order` (since 1.273).
+fn truthStep(work: *Work, value: bool) Error!u16 {
+    if (work.pool_count == work.pool.len) return Error.Uniforms;
+    const at = work.pool_count;
+    work.pool[at] = @bitCast(@as(u32, if (value) 0xFFFF_FFFF else 0));
+    work.pool_count += 1;
+    return put(work, .{ .tag = .constant, .kind = .f32x1, .at = at, .truth = true });
+}
+
+/// Whether the step `at` is the bool constant `value` (since 1.273).
+pub fn isTruth(work: *const Work, at: u16, value: bool) bool {
+    const each = work.steps[at];
+    if (each.tag != .constant or !each.truth) return false;
+    return (@as(u32, @bitCast(work.pool[each.at])) != 0) == value;
+}
+
+/// How far `knownTruth` looks back through the bools a bool is made of.
+const most_truth_depth = 8;
+
+/// What a bool comes to where Mesa's passes have made it a constant by
+/// the time nir_opt_dead_cf looks at an if on it (nir_to_vir.c:2264),
+/// or null: a bool constant; nir_opt_constant_folding's iand, ior or inot
+/// of known bools and comparison of two constants; an iand of a false
+/// or an ior of a true, whatever the other (nir_opt_algebraic.py:1725,
+/// :1730); an ieq or an ine of a bool and a constant, the bool or its
+/// inot (:1927-1930); a bcsel on a known condition, its arm
+/// (:1933-1934), or of two arms known the same (:1936). Looked through
+/// no more than `most_truth_depth` deep, on the board's stack (since
+/// 1.273).
+fn knownTruth(work: *const Work, at: u16, depth: u32) ?bool {
+    if (depth == 0 or at == none) return null;
+    const each = work.steps[at];
+    switch (each.tag) {
+        .constant => return if (each.truth) @as(u32, @bitCast(work.pool[each.at])) != 0 else null,
+        .logic => {
+            const a = knownTruth(work, each.a, depth - 1);
+            const which: Logic = @enumFromInt(each.at);
+            if (which == .inot) return if (a) |value| !value else null;
+            const b = knownTruth(work, each.b, depth - 1);
+            const deciding = which == .ior;
+            if (a) |value| if (value == deciding) return deciding;
+            if (b) |value| if (value == deciding) return deciding;
+            if (a != null and b != null) return !deciding;
+            return null;
+        },
+        .compare => {
+            const which: Comparison = @enumFromInt(each.at);
+            if (isBool(work, each.a)) {
+                const a = knownTruth(work, each.a, depth - 1) orelse return null;
+                const b = knownTruth(work, each.b, depth - 1) orelse return null;
+                return switch (which) {
+                    .int_equal => a == b,
+                    .int_not_equal => a != b,
+                    else => null,
+                };
+            }
+            const x = floatBits(work, partOf(work, each.a, 0)) orelse return null;
+            const y = floatBits(work, partOf(work, each.b, 0)) orelse return null;
+            return comparisonHolds(which, x, y);
+        },
+        .select => {
+            if (!isBool(work, each.b)) return null;
+            if (knownTruth(work, each.a, depth - 1)) |condition| return knownTruth(work, if (condition) each.b else each.from[0], depth - 1);
+            const yes = knownTruth(work, each.b, depth - 1) orelse return null;
+            const no = knownTruth(work, each.from[0], depth - 1) orelse return null;
+            return if (yes == no) yes else null;
+        },
+        else => return null,
+    }
+}
+
+/// A comparison of two constants' bits, as nir_opcodes.py has each one
+/// folded: floats by the host's IEEE comparisons, which a NaN fails but
+/// for fneu's, integers signed or not (since 1.273).
+fn comparisonHolds(which: Comparison, x: u32, y: u32) bool {
+    const fx: f32 = @bitCast(x);
+    const fy: f32 = @bitCast(y);
+    const ix: i32 = @bitCast(x);
+    const iy: i32 = @bitCast(y);
+    return switch (which) {
+        .less => fx < fy,
+        .greater => fx > fy,
+        .equal => fx == fy,
+        .not_equal => fx != fy,
+        .greater_equal => fx >= fy,
+        .less_equal => fx <= fy,
+        .int_equal => x == y,
+        .int_not_equal => x != y,
+        .int_less => ix < iy,
+        .int_greater_equal => ix >= iy,
+        .uint_less => x < y,
+        .uint_greater_equal => x >= y,
+    };
+}
+
+/// What nir_opt_constant_folding makes of a comparison or a bool of
+/// bools whose operands are all constants, or null (since 1.273).
+fn foldedTruth(work: *const Work, each: Step) ?bool {
+    switch (each.tag) {
+        .logic => {
+            const a = knownConstant(work, each.a) orelse return null;
+            const which: Logic = @enumFromInt(each.at);
+            if (which == .inot) return !a;
+            const b = knownConstant(work, each.b) orelse return null;
+            return if (which == .iand) a and b else a or b;
+        },
+        .compare => {
+            const which: Comparison = @enumFromInt(each.at);
+            if (isBool(work, each.a)) {
+                const a = knownConstant(work, each.a) orelse return null;
+                const b = knownConstant(work, each.b) orelse return null;
+                return switch (which) {
+                    .int_equal => a == b,
+                    .int_not_equal => a != b,
+                    else => null,
+                };
+            }
+            const x = floatBits(work, partOf(work, each.a, 0)) orelse return null;
+            const y = floatBits(work, partOf(work, each.b, 0)) orelse return null;
+            return comparisonHolds(which, x, y);
+        },
+        else => return null,
+    }
+}
+
+/// A bool constant's value, or null where the step is none (since 1.273).
+fn knownConstant(work: *const Work, at: u16) ?bool {
+    if (isTruth(work, at, true)) return true;
+    if (isTruth(work, at, false)) return false;
+    return null;
 }
 
 fn idOf(word: u32) Error!u16 {
@@ -5583,6 +5811,15 @@ const Selection = struct {
     split: u16 = 0,
     false_first: bool = false,
     one_way: bool = false,
+    /// On a bool known where Mesa's passes have made it a constant
+    /// (`knownTruth`; since 1.273): its value, and the arm not taken,
+    /// which nir_opt_dead_cf takes out (opt_constant_if,
+    /// nir_opt_dead_cf.c:72-112) and the walk does not read, or 0 where
+    /// that way is the merge block. That way is the merge block's here,
+    /// so `merge` chooses each variable between the arm taken and what it
+    /// held before, on the bool constant, which :1933-1934 take out.
+    known: ?bool = null,
+    untaken: u32 = 0,
 
     /// An arm holds what is not flattened: the selection is kept a branch
     /// (since 1.171), in a program of any stage (since 1.205), and in an
@@ -5846,6 +6083,21 @@ fn phiOf(work: *Work, selection: *const Selection, operands: []const u32) Error!
     const boolean = work.thing[type_id] == .boolean;
     const kind: Kind = if (boolean) .f32x1 else try kindOf(work, type_id);
     const id = try idOf(operands[1]);
+    // On a known bool, nir_opt_dead_cf's phi: the value of the way taken,
+    // the other not read (opt_constant_if, nir_opt_dead_cf.c:85-101; since
+    // 1.273).
+    if (selection.known) |value| {
+        const taken: usize = if (value) 0 else 1;
+        const arm = if (value) selection.yes else selection.no;
+        for ([2]usize{ 2, 4 }) |at| {
+            const parent = operands[at + 1];
+            const came = if (arm == selection.merge) parent == selection.header else parent == selection.ends_in[taken];
+            if (!came) continue;
+            work.step_of[id] = if (boolean) try boolOf(work, operands[at]) else try operand(work, operands[at], kind);
+            return;
+        }
+        return Error.Branches;
+    }
     // Which way each value came: an arm's block, or the selection's own
     // where the other label is the merge block.
     var by: [2]u16 = .{ none, none };
@@ -7054,8 +7306,8 @@ fn readsStep(user: Step, target: u16) bool {
     return false;
 }
 
-/// An operand id as a bool step: a comparison, a bool of bools or a bool
-/// chosen. A bool constant is not here.
+/// An operand id as a bool step: a comparison, a bool of bools, a bool
+/// chosen, or a bool constant (since 1.273).
 fn boolOf(work: *const Work, word: u32) Error!u16 {
     const at = work.step_of[try idOf(word)];
     if (at == none) return Error.Body;
@@ -7117,6 +7369,14 @@ fn boolOf(work: *const Work, word: u32) Error!u16 {
 ///   bcsel read once in an arm of another, sharing the other arm's value,
 ///   one bcsel on the iand or ior of the two conditions (:2512-2515),
 ///   what two nested selections flattened come to.
+/// - Of a bool constant (since 1.273): a bcsel one of whose arms is one,
+///   an ior or an iand of the condition or of its inot (:985, :987,
+///   :989-990), and one on one, its arm (:1933-1934); an iand or an ior
+///   of one (:1725-1726, :1729-1730); an ieq or an ine of one, the bool or
+///   its inot (:1927-1930, `Order.truthCompareRule`). The comparisons of
+///   constants and the bools of bool constants are
+///   nir_opt_constant_folding's, as is a terminate_if of one
+///   (`Order.fold`).
 ///
 /// Not ported: the bcsels made an fmin or fmax, an fabs or an fsqrt, or a
 /// float itself, which want floats proven numbers or not zero (:823-838,
@@ -7124,7 +7384,8 @@ fn boolOf(work: *const Work, word: u32) Error!u16 {
 /// opposite, which wants the same (:745-746); the iands and iors of
 /// comparisons sharing a float (:1157-1190) and of iands and iors
 /// (:1796-1797 and others); the bcsels of two of one operation hoisted
-/// (:3483-3496); and every rule of a bool constant, which is not here.
+/// (:3483-3496); and an iand or an ior of a bool and its inot (:1727,
+/// :1731).
 /// Of integers: an iadd of two products or shifts sharing an operand
 /// (:248-249), a shift of three iadds (:732-733), a product of a shift
 /// (:597), the products of a negation and of products reassociated
@@ -7299,6 +7560,24 @@ const Order = struct {
         while (at != none) : (at = list.next[at]) {
             if (!list.present(at)) continue;
             const each = work.steps[at];
+            // A comparison of two constants and a bool of known bools,
+            // the bool constant they make; a terminate_if of false
+            // taken out, and of true a terminate, which `to_vir` emits
+            // as one (try_fold_intrinsic, nir_opt_constant_folding.c:
+            // 268-289; since 1.273).
+            if (each.tag == .compare or each.tag == .logic) {
+                const value = foldedTruth(work, each) orelse continue;
+                _ = list.replaced(work, at, list.link(work, at, try truthStep(work, value)));
+                progress = true;
+                continue;
+            }
+            if (each.tag == .discard) {
+                if (isTruth(work, each.a, false)) {
+                    list.removed[at] = true;
+                    progress = true;
+                }
+                continue;
+            }
             if (each.tag == .integer) {
                 const op: Integer = @enumFromInt(each.at);
                 const b: ?u16 = if (op.unary()) null else each.b;
@@ -7591,7 +7870,16 @@ const Order = struct {
                     }
                     if (operand_step.tag == .logic and operand_step.at == @intFromEnum(Logic.inot)) return list.replaced(work, at, operand_step.a);
                 },
-                .iand, .ior => if (each.a == each.b) return list.replaced(work, at, each.a),
+                .iand, .ior => {
+                    if (each.a == each.b) return list.replaced(work, at, each.a);
+                    // A bool constant either side (:1725-1726,
+                    // :1729-1730; since 1.273): an iand's false and an
+                    // ior's true, then the other where it is the other.
+                    const is_and = each.at == @intFromEnum(Logic.iand);
+                    const pairs = [2][2]u16{ .{ each.a, each.b }, .{ each.b, each.a } };
+                    for (pairs) |pair| if (isTruth(work, pair[1], !is_and)) return list.replaced(work, at, pair[1]);
+                    for (pairs) |pair| if (isTruth(work, pair[1], is_and)) return list.replaced(work, at, pair[0]);
+                },
             },
             .integer => if (try list.addressRule(work, at)) |left| return left,
             .select => {
@@ -7618,8 +7906,25 @@ const Order = struct {
                         return try list.rebuilt(work, at, selectOf(y.a, inner, y.from[0]));
                     }
                 }
+                // An arm a bool constant (:985, :987, :989-990; since
+                // 1.273), each in its place among :986 and :988.
+                if (isTruth(work, yes, true)) return try list.rebuilt(work, at, logicOf(.ior, condition, no));
                 if (yes == condition) return try list.rebuilt(work, at, logicOf(.ior, condition, no));
+                if (isTruth(work, no, false)) return try list.rebuilt(work, at, logicOf(.iand, condition, yes));
                 if (no == condition) return try list.rebuilt(work, at, logicOf(.iand, condition, yes));
+                if (isTruth(work, no, true)) {
+                    const turned = try list.before(work, at, logicOf(.inot, condition, 0));
+                    return try list.rebuilt(work, at, logicOf(.ior, turned, yes));
+                }
+                if (isTruth(work, yes, false)) {
+                    const turned = try list.before(work, at, logicOf(.inot, condition, 0));
+                    return try list.rebuilt(work, at, logicOf(.iand, turned, no));
+                }
+                // The condition a bool constant: its arm (:1933-1934;
+                // since 1.273). :1931-1932, a bcsel of two bool
+                // constants, :985 and :989 have taken first.
+                if (isTruth(work, condition, true)) return list.replaced(work, at, yes);
+                if (isTruth(work, condition, false)) return list.replaced(work, at, no);
                 if (sameFloat(work, yes, no)) return list.replaced(work, at, yes);
                 if (try list.boolFloatRule(work, at, condition, yes, no)) |left| return left;
                 if (yes_select and list.usesOf(work, yes) == 1) {
@@ -7645,10 +7950,49 @@ const Order = struct {
                     }
                 }
             },
+            .compare => if (try list.truthCompareRule(work, at)) |left| return left,
             .negate, .abs, .add, .sub, .mul => if (try list.floatRule(work, at)) |left| return left,
             else => {},
         }
         return null;
+    }
+
+    /// An ieq or an ine of a bool and a bool constant, in the order
+    /// nir_opt_algebraic.py has them, each either way about as the two
+    /// commute (:1927-1930; since 1.273): ieq of true and ine of false
+    /// the bool, ine of true and ieq of false its inot where no if is
+    /// on the comparison (is_not_used_by_if): a kept selection's
+    /// `begin_if`.
+    fn truthCompareRule(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        const which: Comparison = @enumFromInt(each.at);
+        if (which != .int_equal and which != .int_not_equal) return null;
+        if (!isBool(work, each.a)) return null;
+        const rules = [4]struct { equal: bool, value: bool, kept: bool }{
+            .{ .equal = true, .value = true, .kept = true },
+            .{ .equal = false, .value = true, .kept = false },
+            .{ .equal = false, .value = false, .kept = true },
+            .{ .equal = true, .value = false, .kept = false },
+        };
+        const pairs = [2][2]u16{ .{ each.a, each.b }, .{ each.b, each.a } };
+        for (rules) |rule_of| {
+            if (rule_of.equal != (which == .int_equal)) continue;
+            if (!rule_of.kept and list.usedByIf(work, at)) continue;
+            for (pairs) |pair| {
+                if (!isTruth(work, pair[1], rule_of.value)) continue;
+                if (rule_of.kept) return list.replaced(work, at, pair[0]);
+                return try list.rebuilt(work, at, logicOf(.inot, pair[0], 0));
+            }
+        }
+        return null;
+    }
+
+    /// Whether a kept selection's if is on `at` (since 1.273).
+    fn usedByIf(list: *const Order, work: *const Work, at: u16) bool {
+        for (work.steps[0..work.step_count], 0..) |user, k| {
+            if (user.tag == .begin_if and user.a == at and list.present(@intCast(k))) return true;
+        }
+        return false;
     }
 
     /// The identities of float arithmetic (since 1.174): `at`, an fneg,
@@ -8348,7 +8692,9 @@ fn reorders(work: *const Work, each: Step) bool {
 fn equalSteps(work: *const Work, a: Step, b: Step) bool {
     // A constant's words are in the pool, where `at` says (since 1.166).
     if (a.tag == .constant and b.tag == .constant) {
-        if (a.kind != b.kind) return false;
+        // A bool constant is of one bit in NIR, which no float's
+        // load_const is (since 1.273).
+        if (a.kind != b.kind or a.truth != b.truth) return false;
         for (0..a.kind.parts()) |k| {
             if (@as(u32, @bitCast(work.pool[a.at + k])) != @as(u32, @bitCast(work.pool[b.at + k]))) return false;
         }
@@ -8527,6 +8873,15 @@ fn replaceUses(work: *Work, from: u16, to: u16) void {
                 if (of.* == from) of.* = to;
             },
             .select => {
+                if (user.a == from) user.a = to;
+                if (user.b == from) user.b = to;
+                if (user.from[0] == from) user.from[0] = to;
+            },
+            // A phi names its selection's condition too, the begin_if's,
+            // which `layOut` renames and `lanes` reads: since 1.273 a rule
+            // may put another in its place (:1929), as cse may one the
+            // same as another.
+            .phi => {
                 if (user.a == from) user.a = to;
                 if (user.b == from) user.b = to;
                 if (user.from[0] == from) user.from[0] = to;
@@ -16922,6 +17277,164 @@ test "OpConstantNull and OpUndef are zeros of their float, integer or vector, an
     // A copy of a value not yet made: the vector the colour's second
     // insert makes, further down.
     try expectRefusal(Error.Refused, throughMesa(&work, &comptime patched(&reference.assembled_zeros, .copy_object, 0, 2, 52)));
+}
+
+/// Whether a program's steps hold a bool constant still.
+fn holdsTruth(work: *const Work) bool {
+    for (work.program()) |each| {
+        if (each.tag == .constant and each.truth) return true;
+    }
+    return false;
+}
+
+/// The comparison a program's first kept selection is on, or null.
+fn conditionOfIf(work: *const Work) ?Comparison {
+    const program = work.program();
+    for (program) |each| {
+        if (each.tag != .begin_if) continue;
+        const on = program[each.a];
+        return if (on.tag == .compare) @enumFromInt(on.at) else null;
+    }
+    return null;
+}
+
+test "OpConstantTrue and OpConstantFalse are bool constants, and each of Mesa's rules of one compiles to what it leaves" {
+    // A load_const of one bit, ~0 or 0 once nir_lower_bool_to_int32 has
+    // run (vir.c:2104). nir_opt_algebraic.py's rules of a bool constant,
+    // :985-990, :1725-1730 and :1927-1934, and nir_opt_constant_folding's
+    // bools of constants leave none in the program (since 1.273).
+    var truths: Work = .{};
+    var bare: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&bare, &reference.assembled_truths_plain), try programOf(&truths, &reference.assembled_truths));
+    try testing.expect(!holdsTruth(&truths));
+    // glslc -O0's bool variable stored false and then true in a
+    // selection, and glslc -O's phi of the comparison: one program.
+    var flag: Work = .{};
+    var flag_unoptimized: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&flag, &reference.glslc_flag), try programOf(&flag_unoptimized, &reference.glslc_flag_unoptimized));
+    try testing.expect(!holdsTruth(&flag_unoptimized));
+    // A flag found in a loop, its phi from false and a select of true,
+    // which the loop unrolled folds; and the same flag a variable.
+    var loop: Work = .{};
+    _ = try throughMesa(&loop, &reference.glslc_loopflag);
+    try testing.expect(!holdsTruth(&loop));
+    var loop_unoptimized: Work = .{};
+    _ = try throughMesa(&loop_unoptimized, &reference.glslc_loopflag_unoptimized);
+    try testing.expect(!holdsTruth(&loop_unoptimized));
+    // A bool constant of a float type is refused, as is one with no
+    // result.
+    var work: Work = .{};
+    try expectRefusal(Error.Type, throughMesa(&work, &comptime patched(&reference.assembled_truths, .constant_true, 0, 0, 6)));
+    try expectRefusal(Error.Type, throughMesa(&work, &comptime patched(&reference.assembled_truths, .constant_false, 0, 0, 6)));
+    // Under a kept selection's if, :1928 leaves the ine of a bool and true
+    // (is_not_used_by_if); :1929 takes the ine of one and false all the
+    // same, the if then on x < 0.5 itself.
+    var kept: Work = .{};
+    _ = try throughMesa(&kept, &reference.assembled_kept_ine);
+    try testing.expectEqual(@as(?Comparison, .int_not_equal), conditionOfIf(&kept));
+    var kept_false: Work = .{};
+    _ = try throughMesa(&kept_false, &comptime patched(&reference.assembled_kept_ine, .logical_not_equal, 0, 3, 62));
+    try testing.expectEqual(@as(?Comparison, .less), conditionOfIf(&kept_false));
+}
+
+test "a selection on a bool known at compile time is the arm taken, as nir_opt_dead_cf leaves it" {
+    // opt_constant_if (nir_opt_dead_cf.c:72-112) puts the arm taken where
+    // the if was and the phis' values of that way, before
+    // nir_opt_peephole_select or nir_opt_collapse_if looks
+    // (nir_to_vir.c:2264-2279; since 1.273).
+    var known: Work = .{};
+    var bare: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&bare, &reference.glslc_known_plain), try programOf(&known, &reference.glslc_known));
+    var assembled: Work = .{};
+    var assembled_bare: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&assembled_bare, &reference.assembled_known_plain), try programOf(&assembled, &reference.assembled_known));
+    var logic: Work = .{};
+    var logic_bare: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&logic_bare, &reference.assembled_known_logic_plain), try programOf(&logic, &reference.assembled_known_logic));
+    // One in the arm of a selection on x < 0.5: its arm taken is work in
+    // the outer arm, which is flattened, nir_opt_collapse_if never seeing
+    // the inner one.
+    var inner: Work = .{};
+    var inner_bare: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&inner_bare, &reference.assembled_known_inner_plain), try programOf(&inner, &reference.assembled_known_inner));
+    // One on 0.25 < 0.5 asked not to be flattened, DontFlatten:
+    // nir_opt_dead_cf takes it out all the same.
+    var dont: Work = .{};
+    var dont_bare: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&dont_bare, &reference.assembled_known_plain), try programOf(&dont, &comptime patched(&reference.assembled_known, .selection_merge, 4, 1, 2)));
+    // Each of those selections DontFlatten: a bool `knownTruth` did not
+    // find known would be kept a branch, and the last, on a bcsel of true
+    // and false on x < 0.5, is not one of them.
+    var logic_dont: Work = .{};
+    var logic_dont_bare: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&logic_dont_bare, &reference.assembled_known_logic_plain), try programOf(&logic_dont, &reference.assembled_known_logic_dont));
+    // In an arm, one on true and then one that drops the pixel: the
+    // second is all of the arm but for the block before it, which
+    // nir_opt_collapse_if takes into the outer one
+    // (nir_opt_peephole_select.c:412-506).
+    var then_kill: Work = .{};
+    var then_kill_bare: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&then_kill_bare, &reference.assembled_known_then_kill_plain), try programOf(&then_kill, &reference.assembled_known_then_kill));
+    var work: Work = .{};
+    // The selection on the inot of true made one on true: its arm, the
+    // selection that drops the pixel where x < 0.5, is read, an
+    // terminate_if of the inner condition, and the iand with the true
+    // that nir_opt_collapse_if never saw (:1726).
+    var nested: Work = .{};
+    const nested_code = try throughMesa(&nested, &comptime patched(&reference.assembled_known, .branch_conditional, 2, 0, 61));
+    try testing.expect(nested_code.words.len > 0);
+    try testing.expect(stepsOf(&nested, .discard) == 1);
+    try testing.expect(!holdsTruth(&nested));
+    // That inner selection on true too: a pixel dropped always in an arm,
+    // refused.
+    try expectRefusal(Error.Discards, throughMesa(&work, &comptime patched(&patched(&reference.assembled_known, .branch_conditional, 2, 0, 61), .branch_conditional, 3, 0, 61)));
+    // The arm taken of the selection on 0.25 < 0.5 holding a selection
+    // kept, DontFlatten: refused.
+    try expectRefusal(Error.Branches, throughMesa(&work, &comptime patched(&reference.assembled_known, .selection_merge, 5, 1, 2)));
+    // A loop whose test is a bool constant, do { } while (false): refused.
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_do_while_false));
+}
+
+test "two selections kept on one comparison computed twice: the second's phi is on the comparison cse keeps" {
+    // nir_opt_cse makes the second x < 0.5 the first, and the second
+    // selection's if and its phi are on that one. Until 1.273 the phi
+    // kept the comparison cse took out, and `lanes` read past its list.
+    var twice: Work = .{};
+    var once: Work = .{};
+    try testing.expectEqualSlices(u64, try programOf(&once, &reference.assembled_kept_twice_plain), try programOf(&twice, &reference.assembled_kept_twice));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&twice, .begin_if));
+}
+
+test "a pixel dropped in the arm taken of a selection on a known bool is dropped always, and one on a bool folded false is not dropped" {
+    // nir_opt_dead_cf leaves the terminate in the block: SETMSF under no
+    // condition (nir_to_vir.c:3815-3831), its 0 a small immediate. Either
+    // arm: on true, or the else arm on false with the true arm after it.
+    var terminate: Work = .{};
+    var terminate_else: Work = .{};
+    const code = try throughMesa(&terminate, &reference.assembled_terminate);
+    try testing.expectEqualSlices(u64, code.words, try programOf(&terminate_else, &reference.assembled_terminate_else));
+    var unconditional: usize = 0;
+    for (code.words) |word| {
+        var buffer: [disasm.most_text]u8 = undefined;
+        const line = disasm.disasm(word, &buffer).?;
+        try testing.expect(!std.mem.startsWith(u8, line, "setmsf."));
+        if (std.mem.startsWith(u8, line, "setmsf -, 0")) unconditional += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), unconditional);
+    // A conditional discard on a comparison only nir_opt_constant_folding
+    // makes a constant (try_fold_intrinsic, nir_opt_constant_folding.c:
+    // 268-289): of true a terminate, of false taken out.
+    var folded_true: Work = .{};
+    try testing.expectEqualSlices(u64, code.words, try programOf(&folded_true, &reference.assembled_kill_folded_true));
+    var folded_false: Work = .{};
+    var no_kill: Work = .{};
+    const kept_colour = try programOf(&no_kill, &reference.assembled_no_kill);
+    try testing.expectEqualSlices(u64, kept_colour, try programOf(&folded_false, &reference.assembled_kill_folded_false));
+    // Nine inots of true, past what `knownTruth` looks through: read as a
+    // terminate_if, whose condition `Order` folds false and then takes
+    // out.
+    var deep: Work = .{};
+    try testing.expectEqualSlices(u64, kept_colour, try programOf(&deep, &reference.assembled_kill_deep_false));
 }
 
 test "a 1D image is no gather's, of no four samples, of no projected array, its size of one integer or an array's two; and a module that declares Matrix, which Shader implies, is taken as one that does not" {

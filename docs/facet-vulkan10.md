@@ -4100,6 +4100,61 @@ With the cores' function made wrong on purpose it is 46,565 apart. The other 294
   - An OpConstantNull or OpUndef of a bool (1.273), a matrix, an array or a struct is refused (*facet-wide*).
   - A copy of a pointer, an image or a sampler is refused (*facet-wide*): the ids `read` holds a variable by would not know the copy.
 
+**Done in 1.273: bool constants.** OpConstantTrue and OpConstantFalse, which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc -O0 writes one for every `true` and `false` in the source, a `const bool` debug switch or a flag a loop sets, and glslc -O leaves them in phis and selects.
+- **What a bool constant is.** vtn makes it a load_const of one bit (vtn_constants.c:514-532), and refuses one whose type is no bool. v3d lowers bools to 32 bits only after its loop of passes (nir_lower_bool_to_int32, vir.c:2104), and a load_const left over is a uniform of its value (ntq_emit_load_const, nir_to_vir.c:2640-2651). `truthStep` makes it a `constant` of ~0 or 0, whose `truth` flag tells it from a float of the same bits, so cse never takes the one for the other. A null or undefined bool is false, as nir_opt_dead_cf takes an if on an undefined one (nir_opt_dead_cf.c:288-290).
+- **A selection on a bool known at compile time.** In v3d's loop nir_opt_dead_cf runs before nir_opt_peephole_select (nir_to_vir.c:2264-2279). On a constant condition, opt_constant_if puts the arm taken where the if was, each phi the value of that way, and the other arm is gone (nir_opt_dead_cf.c:72-112).
+  - `knownTruth` says which bools Mesa's passes make a constant before then: a bool constant; the iand, ior or inot of known bools; an iand of a false or an ior of a true, whatever the other (nir_opt_algebraic.py:1725, :1730); an ieq or ine of a bool and a constant (:1927-1930); a comparison of two constants; a bcsel on a known condition, or of two arms known the same (:1933-1936). It looks 8 bools back at most, on the board's stack.
+  - The walk then does not read the arm not taken, and takes each phi's value of the way taken. That way is the merge block's, so a variable is chosen between what the arm taken left and what it held before, on the bool constant, and :1933-1934 take the choice out: the program opt_constant_if's.
+  - Such a selection takes no part in nir_opt_collapse_if's shape, around an arm or in one. One asked not to be flattened (DontFlatten) is taken out all the same.
+- **A pixel dropped in the arm taken** is dropped always: the terminate opt_constant_if leaves in the block, SETMSF under no condition (nir_to_vir.c:3815-3831), its 0 a small immediate. Either arm: the true arm on true, or the else arm on false.
+- **Mesa's rules of a bool constant** are `Order`'s, each where nir_opt_algebraic.py has it among the others:
+  - a bcsel one of whose arms is one, the ior or iand of the condition or of its inot (:985, :987, :989-990), and one on one, its arm (:1933-1934);
+  - an iand or ior of one (:1725-1726, :1729-1730);
+  - an ieq or ine of one, the bool or its inot (:1927-1930), the inot not where an if is on the comparison (is_not_used_by_if).
+
+  nir_opt_constant_folding's comparisons of constants and bools of bool constants are `Order.fold`'s, as is a terminate_if of one (try_fold_intrinsic, nir_opt_constant_folding.c:268-289): of false taken out, of true a terminate.
+- **Fixed: two selections kept on one comparison computed twice.** cse made the second comparison the first, and the second selection's phi kept the one cse took out, which `layOut` names none: `lanes` read past its list. In the host tests that was a panic; it was there at 1.272 too, measured. `replaceUses` now gives a phi the new condition as well. Found by the test of :1929 under a kept if, the first rule that puts another bool in a comparison's place.
+- **The references,** each of the same program as its plain twin where it has one:
+  - from glslc: glslc_known and glslc_known_plain (-O0: a debug switch, a feature flag and an && of false); glslc_flag (-O) and glslc_flag_unoptimized (-O0, the flag a bool variable stored false, then true); glslc_loopflag and glslc_loopflag_unoptimized (a flag found in a loop); glslc_do_while_false (refused);
+  - assembled by spirv-as with their ids kept:
+    - assembled_truths and its plain twin: a bool constant in each place a rule takes one out;
+    - assembled_known, assembled_known_logic, assembled_known_inner and assembled_known_then_kill, each with a plain twin: selections on known bools of each shape and of each kind of known bool, one in another's arm, and one before a pixel dropped in the same arm;
+    - assembled_known_logic_dont: assembled_known_logic with each known selection DontFlatten;
+    - assembled_terminate, assembled_terminate_else, assembled_no_kill, assembled_kill_folded_false, assembled_kill_folded_true and assembled_kill_deep_false: pixels dropped;
+    - assembled_kept_ine: a kept if on an ine of true;
+    - assembled_kept_twice and its plain twin: the fix.
+- **The host tests,** four new in the V3D's module:
+  - The rules, flag, loop and kept-if test: each twin compiles to the very words, no bool constant is left in the steps, a bool constant of a float type is refused, and a kept if stays on the ine of true but not on the ine of false.
+  - The selections test: each twin. Also:
+    - assembled_known_logic_dont compiles to the plain twin's words, so no bool `knownTruth` misjudges is kept a branch;
+    - assembled_known, with one selection on true DontFlatten, compiles to its twin's words too;
+    - the selection on true holding one that drops the pixel is a terminate_if of the inner condition.
+    - Refused: that inner one on true too (a pixel dropped always in an arm), an arm taken holding a kept selection, and a loop whose test is false.
+  - The pixel test:
+    - on true, and in the else arm on false: one SETMSF under no condition and none under one;
+    - of a comparison folded true: the same words;
+    - of one folded false, and of nine inots of true: the words of no discard.
+  - The kept-twice test: the twin's words, two ifs.
+- **The V3D's tests** are 535, four new (531 at 1.272); `zig build test` counts 4713 (4709 at 1.272), and the gate's SPIR-V step 437 modules, none refused (410). 32 mutations:
+  - 26 failed a test at once: the truth flag, a null bool, `knownTruth`'s iand, ior and comparisons, the arm taken, the phi's way, a known selection kept or collapsed, a kill nested, the folds, each rule, the kept if's ine, the phi's condition in `replaceUses`, and the terminate.
+  - One failed only to compile, and was rewritten so that it compiled; it then failed a test.
+  - Three needed a test made stronger, and then failed one: the arm a known bcsel takes (assembled_known_logic_dont), a known selection still counted in an arm (assembled_known_then_kill), and a discard of false kept (assembled_kill_deep_false). Each survived because `Order` folds the bool afterwards to the same program where both arms flatten.
+  - Two showed code that did nothing, and it was taken out: a copy of the arm taken's values over the other way's, which the merge's select on the bool constant made the same, and a test for the merge block in the skip that the way not taken already was.
+- **FacetBoth 1.119:** five cases, each beside an `ir` twin on the cores:
+  - "shipped known bools", glslc -O0's selections on bool constants;
+  - "shipped bool rules", assembled_truths;
+  - "shipped bool loop", glslc -O's flag found in a loop;
+  - "shipped known discard", the pixel dropped where x < 0.5 in a selection on true;
+  - "shipped terminate", every pixel dropped.
+- **On the CM5** (f304), FacetProbe 1.70 is 1131 of 1131 on both devices. FacetBoth 1.119's five new cases are 0 of 230400 apart, plain and ROBUST, 1 at worst ("shipped terminate" 0, neither device drawing a pixel); plain went from 416 cases to 421, ROBUST from 419 to 424, and no other case changed from 1.272's runs. So the selections on known bools, the rules of a bool constant, a flag found in a loop, and the pixels dropped in a selection on true compile on the V3D to what the cores' `ir` twins draw.
+- **Left out.**
+  - A loop whose test is a bool constant, `do { } while (false)` or `while (true)` with a break, is refused (*facet-wide*): the walk's loops are those that test an induction variable.
+  - A pixel dropped in the arm taken of a selection on a known bool that is nested in another's arm is refused (*V3D-only*): the walk takes a discard in a nested arm only as nir_opt_collapse_if's terminate_if of the iand.
+  - An arm taken that holds a kept selection is refused (*V3D-only*): the walk flattens no selection a kept one is in.
+  - A selection on a known bool in an arm leaves that arm neither empty nor quiet, even where the arm taken is empty (*V3D-only*), so a pixel dropped after one in the same arm is refused.
+  - A bool known only past 8 bools, or only once `Order` folds floats (0.25 + 0.25 < 0.5), is read as any other (*V3D-only*): flattened, and its selects then folded to the arm taken, the same program; an arm too costly to flatten is kept, a branch on a constant, where Mesa takes it out.
+  - nir_opt_algebraic.py's iand and ior of a bool and its inot (:1727, :1731) are not ported, as before (*V3D-only*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6344,8 +6399,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 - A colour attachment that is sampled and written through as a storage image at once (1.210, item 48). Each device samples an image it draws into where it lies, but neither writes one through as well.
 
 **SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** Corrected at 1.272. From 1.266 to 1.271 this named OpImageTexelPointer and OpSpecConstant alone, measured against the image and specialization instructions and not against the whole grammar. Measured at 1.272 against SPIR-V 1.0's grammar (spirv.core.grammar.json, in Mesa's tree): each instruction, decoration, built-in, execution mode and storage class of the Shader capability, or of one Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl). The V3D's profile still refuses:
-- **36 instructions:**
-  - OpConstantTrue and OpConstantFalse: the front end keeps bools as comparisons alone (1.273).
+- **34 instructions:**
   - OpSpecConstantTrue, OpSpecConstantFalse, OpSpecConstant, OpSpecConstantComposite and OpSpecConstantOp, so a pipeline that specializes a constant is refused (item 5; 1.274).
   - OpFunctionParameter, OpFunctionCall and OpReturnValue: a module of one function alone, the entry point (1.276).
   - OpSwitch and OpUnreachable; OpCopyMemory, OpInBoundsAccessChain and OpArrayLength (1.277).
@@ -6367,6 +6421,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - OpImageSampleProj* at 1.266, the derivatives at 1.267, OpImageGather and OpImageDrefGather at 1.268, and OpImageQueryLod at 1.269.
 - Dim 1D, of Sampled1D and Image1D, and a module that declares Matrix at 1.270; Dim Buffer, of SampledBuffer and ImageBuffer, at 1.271.
 - At 1.272: OpNop, OpLine, OpNoLine, OpString, OpSourceContinued, OpExtension, the decoration groups (OpDecorationGroup, OpGroupDecorate, OpGroupMemberDecorate), OpUndef, OpConstantNull and OpCopyObject.
+- At 1.273: OpConstantTrue and OpConstantFalse. The walk still refuses a loop whose test is one, whatever the device.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 
