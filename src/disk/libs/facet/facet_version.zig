@@ -8741,4 +8741,18 @@ pub const LIBRARY_VERSION = 1;
 /// coordinate needs the helper lanes (nir.c:3637-3649). The cores'
 /// `texture.lodBy` is llvmpipe's LODQ (lp_bld_sample_soa.c:3705-3718), for
 /// FacetBoth. Facet-wide: the profile refused it whatever the device.
-pub const LIBRARY_REVISION = 269;
+///
+/// 270: **1D images** (docs/facet-vulkan10.md item 59), Dim 1D of the
+/// Sampled1D and Image1D capabilities, and a module that declares Matrix,
+/// all of which Vulkan 1.0 asks of every device and the V3D's profile
+/// refused. A 1D image is sampled and written as the 2D image one row
+/// high facet lays it out as (1.86): its coordinate made a 2D image's as
+/// nir_lower_tex's lower_1d makes it (nir_lower_tex.c:209-276), a 0.5
+/// after its one float, a 0 for a fetch and a storage image's texel,
+/// and an array's layer after that, after the projection (:1664,
+/// :1690); its offset and derivatives padded with a 0; its size the 2D
+/// image's first integer and an array's layers. v3d samples a 1D image
+/// as one (v3d_tex.c:107-120, :449-452), of the raster layout v3dv gives
+/// it (v3dv_image.c:476-479), which facet's V3D does not keep
+/// (*V3D-only*). Facet-wide: the profile refused it whatever the device.
+pub const LIBRARY_REVISION = 270;

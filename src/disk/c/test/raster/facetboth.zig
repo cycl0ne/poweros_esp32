@@ -254,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.115 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.116 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -2219,6 +2219,165 @@ fn queriedFragment(fragments: *const shader.Fragments) callconv(.c) void {
         const in_red = channelOf(@as(shader.Pixels, levels) * @as(shader.Pixels, @splat(0.25)));
         const in_green = channelOf(@as(shader.Pixels, details) * @as(shader.Pixels, @splat(0.0625)) + @as(shader.Pixels, @splat(0.5)));
         out.* = @as(@Vector(4, u32), @splat(0xFF00_0000)) | in_red << @splat(16) | in_green << @splat(8);
+    }
+}
+
+/// How a shipped 1D sample's coordinate is made of the two floats of
+/// varying 0, and at what level it is read (since 1.116).
+const Line = enum {
+    /// The first float, at the level the quad's steps give.
+    plain,
+    /// Their product times 64.
+    product,
+    /// The first times 1.5 less a quarter, at four times the second.
+    lod,
+    /// The first times 1.5 less a quarter, the layer the second times
+    /// 3: a 1D array of one level, whose texels a coordinate many times
+    /// the texture across would read through no level that averages
+    /// them, as `product` does.
+    layers,
+    /// Their product times 32 over the second and a half.
+    proj,
+    /// The first times 1.5 less a quarter, two texels on, of a gradient
+    /// of a quarter of the second across and an eighth of the first down.
+    grad,
+};
+
+/// What the shipped 1D samples compute, for the cores: the 1D texture
+/// bound at set 0, binding 0 through the sampler beside it, a texture one
+/// row high read at its middle, 0.5 down, as lower_1d has the V3D read it
+/// (nir_lower_tex.c:220-243), at the place `how` makes of the two floats
+/// of varying 0. The level is the quad's steps of it, as the TMU takes
+/// them, or one the program names, 2^L texels a pixel across; an array's
+/// layer the nearest (since 1.116).
+fn lineFragment(comptime how: Line) shader.FragmentFn {
+    return &struct {
+        fn run(fragments: *const shader.Fragments) callconv(.c) void {
+            const given = fragments.resources.sampled(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+            const with = fragments.resources.samplerOf(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+            @setRuntimeSafety(false);
+            const across: f32 = @floatFromInt(given.width(0));
+            var rows = shader.Rows(3).of(fragments);
+            for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+                const row = rows.at(quad);
+                const w = @as(shader.Pixels, @splat(1)) / row[0];
+                const xs: [4]f32 = row[1] * w;
+                const ys: [4]f32 = row[2] * w;
+                var us: [4]f32 = undefined;
+                for (&us, xs, ys) |*u, x, y| u.* = switch (how) {
+                    .plain => x,
+                    .product => x * y * 64.0,
+                    .lod, .grad, .layers => x * 1.5 - 0.25,
+                    .proj => x * y * 32.0 * (1.0 / (y + 0.5)),
+                };
+                var colors: [4]u32 = @splat(0);
+                for (&colors, us, xs, ys, 0..) |*color, u, x, y, i| {
+                    if (quad.covered >> @intCast(i) & 1 == 0) continue;
+                    var point = facet.texture.Point{ .u = u, .v = 0.5, .du_dx = us[1] - us[0], .du_dy = us[2] - us[0] };
+                    switch (how) {
+                        .lod => {
+                            point.du_dx = @exp2(y * 4.0) / across;
+                            point.du_dy = 0;
+                        },
+                        .grad => {
+                            point.du_dx = y * 0.25;
+                            point.du_dy = x * 0.125;
+                            point.offset = .{ 2, 0 };
+                        },
+                        else => {},
+                    }
+                    const layer = if (how == .layers) given.layerNear(y * 3.0) else 0;
+                    color.* = facet.texture.sampleBy(given, with, layer, point);
+                }
+                out.* = colors;
+            }
+        }
+    }.run;
+}
+
+/// What `shipped_line_fetch` computes, for the cores: the texel of the
+/// 1D texture bound at set 0, binding 0 at the level four times the
+/// second float of varying 0 makes an integer towards zero, at the first
+/// times that level's width made one too, its red and green, and the
+/// width over 64 in blue, as texelFetch and textureSize read them
+/// (since 1.116).
+fn lineFetchedFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const given = fragments.resources.sampled(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const row = rows.at(quad);
+        const w = @as(shader.Pixels, @splat(1)) / row[0];
+        const xs: [4]f32 = row[1] * w;
+        const ys: [4]f32 = row[2] * w;
+        var made: [4][4]f32 = undefined;
+        for (xs, ys, 0..) |x, y, i| {
+            const level: u32 = @bitCast(towardZero(y * 4.0));
+            const width: f32 = @floatFromInt(given.width(level));
+            const texel = given.partsAt(0, level, @bitCast(towardZero(x * width)), 0);
+            made[0][i] = texel[0];
+            made[1][i] = texel[1];
+            made[2][i] = width * (1.0 / 64.0);
+            made[3][i] = 1;
+        }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// What `shipped_line_query_lod` computes, for the cores: `queriedFragment`'s
+/// colour of textureQueryLod of the 1D texture bound at set 0, binding 0
+/// at the product of the two floats of varying 0 times 64, the texture
+/// one row high and read at its middle, so that the steps down are none
+/// (since 1.116).
+fn lineQueriedFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const given = fragments.resources.sampled(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    const with = fragments.resources.samplerOf(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const row = rows.at(quad);
+        const w = @as(shader.Pixels, @splat(1)) / row[0];
+        const us: [4]f32 = row[1] * w * row[2] * w * @as(shader.Pixels, @splat(64));
+        var levels: [4]f32 = undefined;
+        var details: [4]f32 = undefined;
+        for (&levels, &details, us) |*level, *detail, u| {
+            const lod = facet.texture.lodBy(given, with, .{ .u = u, .v = 0.5, .du_dx = us[1] - us[0], .du_dy = us[2] - us[0] });
+            level.* = lod[0];
+            detail.* = lod[1];
+        }
+        const in_red = channelOf(@as(shader.Pixels, levels) * @as(shader.Pixels, @splat(0.25)));
+        const in_green = channelOf(@as(shader.Pixels, details) * @as(shader.Pixels, @splat(0.0625)) + @as(shader.Pixels, @splat(0.5)));
+        out.* = @as(@Vector(4, u32), @splat(0xFF00_0000)) | in_red << @splat(16) | in_green << @splat(8);
+    }
+}
+
+/// `shipped_line_stored`'s function, which the cores run: of each x of a
+/// group of 8, the 1D storage image at set 0, binding 0 written x over
+/// 64, x's lowest three bits over 8, the width over 128 and 1, as the
+/// words' imageStore writes them (since 1.116).
+fn lineStored(groups: *const shader.Groups) callconv(.c) void {
+    const image = groups.resources.written(0, 0, 0) orelse return;
+    const width: f32 = @floatFromInt(image.width(0));
+    for (0..8) |i| {
+        const x = groups.group[0] * 8 + @as(u32, @intCast(i));
+        image.setParts(0, 0, x, 0, .{ @as(f32, @floatFromInt(x)) * (1.0 / 64.0), @as(f32, @floatFromInt(x & 7)) * 0.125, width * (1.0 / 128.0), 1 });
+    }
+}
+
+/// `shipped_lines_stored`'s function, which the cores run: of each x of
+/// a group of 8, at the group's layer, the 1D storage array at set 0,
+/// binding 0 written x over 64, the layer over 4, the width over 128 and
+/// the layers over 16, and 1 (since 1.116).
+fn linesStored(groups: *const shader.Groups) callconv(.c) void {
+    const image = groups.resources.written(0, 0, 0) orelse return;
+    const width: f32 = @floatFromInt(image.width(0));
+    const layers: f32 = @floatFromInt(image.layer_count);
+    const layer = groups.group[1];
+    for (0..8) |i| {
+        const x = groups.group[0] * 8 + @as(u32, @intCast(i));
+        image.setParts(layer, 0, x, 0, .{ @as(f32, @floatFromInt(x)) * (1.0 / 64.0), @as(f32, @floatFromInt(layer)) * 0.25, width * (1.0 / 128.0) + layers * (1.0 / 16.0), 1 });
     }
 }
 
@@ -4320,6 +4479,20 @@ const shipped_entries = [_]shader.Entry{
     // RelaxedPrecision one (since 1.115).
     shader.fragment("shipped query lod", &queriedFragment, 2),
     shader.fragment("shipped query lod mediump", &queriedFragment, 2),
+    // 1D images, of Sampled1D and Image1D: sampled at a level the quad
+    // gives and at one named, an array, a fetch and the size, a projected
+    // sample, a gradient and an offset, a lod query, and written by two
+    // compute programs as storage images (since 1.116).
+    shader.fragment("shipped line", lineFragment(.product), 2),
+    shader.fragment("shipped line lod", lineFragment(.lod), 2),
+    shader.fragment("shipped lines", lineFragment(.layers), 2),
+    shader.fragment("shipped line fetch", &lineFetchedFragment, 2),
+    shader.fragment("shipped line proj", lineFragment(.proj), 2),
+    shader.fragment("shipped line grad", lineFragment(.grad), 2),
+    shader.fragment("shipped line query lod", &lineQueriedFragment, 2),
+    shader.fragment("shipped line plain", lineFragment(.plain), 2),
+    shader.computeGroup("shipped line stored", &lineStored, .{ 8, 1, 1 }, 0),
+    shader.computeGroup("shipped lines stored", &linesStored, .{ 8, 1, 1 }, 0),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -4681,6 +4854,9 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_size_four),            shader.Spirv.of(&shipped_shared_far),       shader.Spirv.of(&shipped_proj),                shader.Spirv.of(&shipped_proj_shadow),
     shader.Spirv.of(&shipped_derivatives),          shader.Spirv.of(&shipped_derivatives_fine), shader.Spirv.of(&shipped_gather),              shader.Spirv.of(&shipped_gather_offset),
     shader.Spirv.of(&shipped_gather_mediump),       shader.Spirv.of(&shipped_gather_shadow),    shader.Spirv.of(&shipped_query_lod),           shader.Spirv.of(&shipped_query_lod_mediump),
+    shader.Spirv.of(&shipped_line),                 shader.Spirv.of(&shipped_line_lod),         shader.Spirv.of(&shipped_lines),               shader.Spirv.of(&shipped_line_fetch),
+    shader.Spirv.of(&shipped_line_proj),            shader.Spirv.of(&shipped_line_grad),        shader.Spirv.of(&shipped_line_query_lod),      shader.Spirv.of(&shipped_line_plain),
+    shader.Spirv.of(&shipped_line_stored),          shader.Spirv.of(&shipped_lines_stored),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -6142,6 +6318,574 @@ const shipped_query_lod_mediump = [_]u32{
     0x00000026, 0x00070050, 0x00000017, 0x0000002A, 0x00000020, 0x00000027,
     0x00000028, 0x00000029, 0x0003003E, 0x00000019, 0x0000002A, 0x000100FD,
     0x00010038,
+};
+
+/// glslc's own output, at -O, of "shipped line", whose cores' half is
+/// `lineFragment(.product)`: a 1D texture, which the V3D samples as one
+/// row high at 0.5 down (facet 1.270; since 1.116).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.270: a 1D texture at the product of the two floats of
+/// // varying 0 times 64, whose steps across each quad make a level of 3
+/// // at the far corner and ever less towards the near one.
+/// layout(set = 0, binding = 0) uniform sampler1D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = texture(picture, at.x * at.y * 64.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_line.frag -o ship_line.spv   # 165 words
+/// spirv-val --target-env vulkan1.0 ship_line.spv   # no output, and 0
+/// ```
+const shipped_line = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001E, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002B, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000009,
+    0x00000011, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C,
+    0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040017, 0x0000000F, 0x00000006, 0x00000002, 0x00040020, 0x00000010,
+    0x00000001, 0x0000000F, 0x0004003B, 0x00000010, 0x00000011, 0x00000001,
+    0x00040015, 0x00000012, 0x00000020, 0x00000000, 0x0004002B, 0x00000012,
+    0x00000013, 0x00000000, 0x00040020, 0x00000014, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000012, 0x00000017, 0x00000001, 0x0004002B, 0x00000006,
+    0x0000001B, 0x42800000, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000E,
+    0x0000000D, 0x00050041, 0x00000014, 0x00000015, 0x00000011, 0x00000013,
+    0x0004003D, 0x00000006, 0x00000016, 0x00000015, 0x00050041, 0x00000014,
+    0x00000018, 0x00000011, 0x00000017, 0x0004003D, 0x00000006, 0x00000019,
+    0x00000018, 0x00050085, 0x00000006, 0x0000001A, 0x00000016, 0x00000019,
+    0x00050085, 0x00000006, 0x0000001C, 0x0000001A, 0x0000001B, 0x00050057,
+    0x00000007, 0x0000001D, 0x0000000E, 0x0000001C, 0x0003003E, 0x00000009,
+    0x0000001D, 0x000100FD, 0x00010038,
+};
+
+/// "shipped line lod", whose cores' half is `lineFragment(.lod)`: a 1D
+/// texture at a level it names, past both its ends (facet 1.270; since
+/// 1.116).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.270: a 1D texture at the first float of varying 0 times 1.5
+/// // less a quarter, past both its ends, at a level of four times the
+/// // second.
+/// layout(set = 0, binding = 0) uniform sampler1D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureLod(picture, at.x * 1.5 - 0.25, at.y * 4.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_line_lod.frag -o ship_line_lod.spv   # 180 words
+/// spirv-val --target-env vulkan1.0 ship_line_lod.spv   # no output, and 0
+/// ```
+const shipped_line_lod = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000021, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002B, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000009,
+    0x00000011, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C,
+    0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040017, 0x0000000F, 0x00000006, 0x00000002, 0x00040020, 0x00000010,
+    0x00000001, 0x0000000F, 0x0004003B, 0x00000010, 0x00000011, 0x00000001,
+    0x00040015, 0x00000012, 0x00000020, 0x00000000, 0x0004002B, 0x00000012,
+    0x00000013, 0x00000000, 0x00040020, 0x00000014, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x00000017, 0x3FC00000, 0x0004002B, 0x00000006,
+    0x00000019, 0x3E800000, 0x0004002B, 0x00000012, 0x0000001B, 0x00000001,
+    0x0004002B, 0x00000006, 0x0000001E, 0x40800000, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000B, 0x0000000E, 0x0000000D, 0x00050041, 0x00000014, 0x00000015,
+    0x00000011, 0x00000013, 0x0004003D, 0x00000006, 0x00000016, 0x00000015,
+    0x00050085, 0x00000006, 0x00000018, 0x00000016, 0x00000017, 0x00050083,
+    0x00000006, 0x0000001A, 0x00000018, 0x00000019, 0x00050041, 0x00000014,
+    0x0000001C, 0x00000011, 0x0000001B, 0x0004003D, 0x00000006, 0x0000001D,
+    0x0000001C, 0x00050085, 0x00000006, 0x0000001F, 0x0000001D, 0x0000001E,
+    0x00070058, 0x00000007, 0x00000020, 0x0000000E, 0x0000001A, 0x00000002,
+    0x0000001F, 0x0003003E, 0x00000009, 0x00000020, 0x000100FD, 0x00010038,
+};
+
+/// "shipped lines", whose cores' half is `lineFragment(.layers)`: a 1D
+/// array, its layer to TMUI after the 0.5 (facet 1.270; since 1.116).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.270: a 1D array at the first float of varying 0 times 1.5
+/// // less a quarter, its layer three times the second.
+/// layout(set = 0, binding = 0) uniform sampler1DArray picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = texture(picture, vec2(at.x * 1.5 - 0.25, at.y * 3.0));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_lines.frag -o ship_lines.spv   # 183 words
+/// spirv-val --target-env vulkan1.0 ship_lines.spv   # no output, and 0
+/// ```
+const shipped_lines = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000022, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002B, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000009,
+    0x00000011, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C,
+    0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040017, 0x0000000F, 0x00000006, 0x00000002, 0x00040020, 0x00000010,
+    0x00000001, 0x0000000F, 0x0004003B, 0x00000010, 0x00000011, 0x00000001,
+    0x00040015, 0x00000012, 0x00000020, 0x00000000, 0x0004002B, 0x00000012,
+    0x00000013, 0x00000000, 0x00040020, 0x00000014, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x00000017, 0x3FC00000, 0x0004002B, 0x00000006,
+    0x00000019, 0x3E800000, 0x0004002B, 0x00000012, 0x0000001B, 0x00000001,
+    0x0004002B, 0x00000006, 0x0000001E, 0x40400000, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000B, 0x0000000E, 0x0000000D, 0x00050041, 0x00000014, 0x00000015,
+    0x00000011, 0x00000013, 0x0004003D, 0x00000006, 0x00000016, 0x00000015,
+    0x00050085, 0x00000006, 0x00000018, 0x00000016, 0x00000017, 0x00050083,
+    0x00000006, 0x0000001A, 0x00000018, 0x00000019, 0x00050041, 0x00000014,
+    0x0000001C, 0x00000011, 0x0000001B, 0x0004003D, 0x00000006, 0x0000001D,
+    0x0000001C, 0x00050085, 0x00000006, 0x0000001F, 0x0000001D, 0x0000001E,
+    0x00050050, 0x0000000F, 0x00000020, 0x0000001A, 0x0000001F, 0x00050057,
+    0x00000007, 0x00000021, 0x0000000E, 0x00000020, 0x0003003E, 0x00000009,
+    0x00000021, 0x000100FD, 0x00010038,
+};
+
+/// "shipped line fetch", whose cores' half is `lineFetchedFragment`: a
+/// 1D texture's texel and its width at a level (facet 1.270; since
+/// 1.116).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.270: a 1D texture's texel at the level four times the second
+/// // float of varying 0 makes, at the first times that level's width, its
+/// // red and green, and the width over 64 in blue.
+/// layout(set = 0, binding = 0) uniform sampler1D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     int level = int(at.y * 4.0);
+///     int width = textureSize(picture, level);
+///     vec4 texel = texelFetch(picture, int(at.x * float(width)), level);
+///     outColor = vec4(texel.rg, float(width) / 64.0, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_line_fetch.frag -o ship_line_fetch.spv   # 232 words
+/// spirv-val --target-env vulkan1.0 ship_line_fetch.spv   # no output, and 0
+/// ```
+const shipped_line_fetch = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000039, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002B, 0x00020011, 0x00000032, 0x0006000B,
+    0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E, 0x00000000, 0x0003000E,
+    0x00000000, 0x00000001, 0x0007000F, 0x00000004, 0x00000004, 0x6E69616D,
+    0x00000000, 0x0000000C, 0x0000002D, 0x00030010, 0x00000004, 0x00000007,
+    0x00040047, 0x0000000C, 0x0000001E, 0x00000000, 0x00040047, 0x00000019,
+    0x00000021, 0x00000000, 0x00040047, 0x00000019, 0x00000022, 0x00000000,
+    0x00040047, 0x0000002D, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00030016, 0x00000009, 0x00000020, 0x00040017, 0x0000000A,
+    0x00000009, 0x00000002, 0x00040020, 0x0000000B, 0x00000001, 0x0000000A,
+    0x0004003B, 0x0000000B, 0x0000000C, 0x00000001, 0x00040015, 0x0000000D,
+    0x00000020, 0x00000000, 0x0004002B, 0x0000000D, 0x0000000E, 0x00000001,
+    0x00040020, 0x0000000F, 0x00000001, 0x00000009, 0x0004002B, 0x00000009,
+    0x00000012, 0x40800000, 0x00090019, 0x00000016, 0x00000009, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x00000017, 0x00000016, 0x00040020, 0x00000018, 0x00000000, 0x00000017,
+    0x0004003B, 0x00000018, 0x00000019, 0x00000000, 0x00040017, 0x0000001E,
+    0x00000009, 0x00000004, 0x0004002B, 0x0000000D, 0x00000022, 0x00000000,
+    0x00040020, 0x0000002C, 0x00000003, 0x0000001E, 0x0004003B, 0x0000002C,
+    0x0000002D, 0x00000003, 0x0004002B, 0x00000009, 0x00000034, 0x3F800000,
+    0x0004002B, 0x00000009, 0x00000038, 0x3C800000, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x00050041,
+    0x0000000F, 0x00000010, 0x0000000C, 0x0000000E, 0x0004003D, 0x00000009,
+    0x00000011, 0x00000010, 0x00050085, 0x00000009, 0x00000013, 0x00000011,
+    0x00000012, 0x0004006E, 0x00000006, 0x00000014, 0x00000013, 0x0004003D,
+    0x00000017, 0x0000001A, 0x00000019, 0x00040064, 0x00000016, 0x0000001C,
+    0x0000001A, 0x00050067, 0x00000006, 0x0000001D, 0x0000001C, 0x00000014,
+    0x0004003D, 0x00000017, 0x00000021, 0x00000019, 0x00050041, 0x0000000F,
+    0x00000023, 0x0000000C, 0x00000022, 0x0004003D, 0x00000009, 0x00000024,
+    0x00000023, 0x0004006F, 0x00000009, 0x00000026, 0x0000001D, 0x00050085,
+    0x00000009, 0x00000027, 0x00000024, 0x00000026, 0x0004006E, 0x00000006,
+    0x00000028, 0x00000027, 0x00040064, 0x00000016, 0x0000002A, 0x00000021,
+    0x0007005F, 0x0000001E, 0x0000002B, 0x0000002A, 0x00000028, 0x00000002,
+    0x00000014, 0x00050085, 0x00000009, 0x00000033, 0x00000026, 0x00000038,
+    0x00050051, 0x00000009, 0x00000035, 0x0000002B, 0x00000000, 0x00050051,
+    0x00000009, 0x00000036, 0x0000002B, 0x00000001, 0x00070050, 0x0000001E,
+    0x00000037, 0x00000035, 0x00000036, 0x00000033, 0x00000034, 0x0003003E,
+    0x0000002D, 0x00000037, 0x000100FD, 0x00010038,
+};
+
+/// "shipped line proj", whose cores' half is `lineFragment(.proj)`: a
+/// projected 1D sample, the 0.5 put after the division (facet 1.270;
+/// since 1.116).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.270: a 1D texture at the product of the two floats of
+/// // varying 0 times 32, projected by the second and a half.
+/// layout(set = 0, binding = 0) uniform sampler1D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureProj(picture, vec2(at.x * at.y * 32.0, at.y + 0.5));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_line_proj.frag -o ship_line_proj.spv   # 179 words
+/// spirv-val --target-env vulkan1.0 ship_line_proj.spv   # no output, and 0
+/// ```
+const shipped_line_proj = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000023, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002B, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000009,
+    0x00000011, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C,
+    0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040017, 0x0000000F, 0x00000006, 0x00000002, 0x00040020, 0x00000010,
+    0x00000001, 0x0000000F, 0x0004003B, 0x00000010, 0x00000011, 0x00000001,
+    0x00040015, 0x00000012, 0x00000020, 0x00000000, 0x0004002B, 0x00000012,
+    0x00000013, 0x00000000, 0x00040020, 0x00000014, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000012, 0x00000017, 0x00000001, 0x0004002B, 0x00000006,
+    0x0000001B, 0x42000000, 0x0004002B, 0x00000006, 0x0000001F, 0x3F000000,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x00050041,
+    0x00000014, 0x00000015, 0x00000011, 0x00000013, 0x0004003D, 0x00000006,
+    0x00000016, 0x00000015, 0x00050041, 0x00000014, 0x00000018, 0x00000011,
+    0x00000017, 0x0004003D, 0x00000006, 0x00000019, 0x00000018, 0x00050085,
+    0x00000006, 0x0000001A, 0x00000016, 0x00000019, 0x00050085, 0x00000006,
+    0x0000001C, 0x0000001A, 0x0000001B, 0x00050081, 0x00000006, 0x00000020,
+    0x00000019, 0x0000001F, 0x00050050, 0x0000000F, 0x00000021, 0x0000001C,
+    0x00000020, 0x0005005B, 0x00000007, 0x00000022, 0x0000000E, 0x00000021,
+    0x0003003E, 0x00000009, 0x00000022, 0x000100FD, 0x00010038,
+};
+
+/// "shipped line grad", whose cores' half is `lineFragment(.grad)`: a
+/// 1D gradient and offset, each padded with a 0 (facet 1.270; since
+/// 1.116).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.270: a 1D texture at the first float of varying 0 times 1.5
+/// // less a quarter, two texels on, of a gradient of a quarter of the
+/// // second across and an eighth of the first down.
+/// layout(set = 0, binding = 0) uniform sampler1D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = textureGradOffset(picture, at.x * 1.5 - 0.25, at.y * 0.25, at.x * 0.125, 2);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_line_grad.frag -o ship_line_grad.spv   # 195 words
+/// spirv-val --target-env vulkan1.0 ship_line_grad.spv   # no output, and 0
+/// ```
+const shipped_line_grad = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000026, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002B, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000009,
+    0x00000011, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C,
+    0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040017, 0x0000000F, 0x00000006, 0x00000002, 0x00040020, 0x00000010,
+    0x00000001, 0x0000000F, 0x0004003B, 0x00000010, 0x00000011, 0x00000001,
+    0x00040015, 0x00000012, 0x00000020, 0x00000000, 0x0004002B, 0x00000012,
+    0x00000013, 0x00000000, 0x00040020, 0x00000014, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x00000017, 0x3FC00000, 0x0004002B, 0x00000006,
+    0x00000019, 0x3E800000, 0x0004002B, 0x00000012, 0x0000001B, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000021, 0x3E000000, 0x00040015, 0x00000023,
+    0x00000020, 0x00000001, 0x0004002B, 0x00000023, 0x00000024, 0x00000002,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x00050041,
+    0x00000014, 0x00000015, 0x00000011, 0x00000013, 0x0004003D, 0x00000006,
+    0x00000016, 0x00000015, 0x00050085, 0x00000006, 0x00000018, 0x00000016,
+    0x00000017, 0x00050083, 0x00000006, 0x0000001A, 0x00000018, 0x00000019,
+    0x00050041, 0x00000014, 0x0000001C, 0x00000011, 0x0000001B, 0x0004003D,
+    0x00000006, 0x0000001D, 0x0000001C, 0x00050085, 0x00000006, 0x0000001E,
+    0x0000001D, 0x00000019, 0x00050085, 0x00000006, 0x00000022, 0x00000016,
+    0x00000021, 0x00090058, 0x00000007, 0x00000025, 0x0000000E, 0x0000001A,
+    0x0000000C, 0x0000001E, 0x00000022, 0x00000024, 0x0003003E, 0x00000009,
+    0x00000025, 0x000100FD, 0x00010038,
+};
+
+/// "shipped line query lod", whose cores' half is `lineQueriedFragment`:
+/// textureQueryLod of a 1D texture (facet 1.270; since 1.116).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.270: textureQueryLod of a 1D texture at the product of the
+/// // two floats of varying 0 times 64: the level a sample would read in
+/// // red, a quarter of itself, and the level of detail in green, a
+/// // sixteenth of itself and a half.
+/// layout(set = 0, binding = 0) uniform sampler1D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec2 lod = textureQueryLod(picture, at.x * at.y * 64.0);
+///     outColor = vec4(lod.x * 0.25, lod.y * 0.0625 + 0.5, 0.0, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_line_query_lod.frag -o ship_line_query_lod.spv   # 219 words
+/// spirv-val --target-env vulkan1.0 ship_line_query_lod.spv   # no output, and 0
+/// ```
+const shipped_line_query_lod = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002E, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002B, 0x00020011, 0x00000032, 0x0006000B,
+    0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E, 0x00000000, 0x0003000E,
+    0x00000000, 0x00000001, 0x0007000F, 0x00000004, 0x00000004, 0x6E69616D,
+    0x00000000, 0x00000010, 0x0000001F, 0x00030010, 0x00000004, 0x00000007,
+    0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047, 0x0000000D,
+    0x00000022, 0x00000000, 0x00040047, 0x00000010, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000001F, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C,
+    0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040020, 0x0000000F, 0x00000001, 0x00000007, 0x0004003B, 0x0000000F,
+    0x00000010, 0x00000001, 0x00040015, 0x00000011, 0x00000020, 0x00000000,
+    0x0004002B, 0x00000011, 0x00000012, 0x00000000, 0x00040020, 0x00000013,
+    0x00000001, 0x00000006, 0x0004002B, 0x00000011, 0x00000016, 0x00000001,
+    0x0004002B, 0x00000006, 0x0000001A, 0x42800000, 0x00040017, 0x0000001D,
+    0x00000006, 0x00000004, 0x00040020, 0x0000001E, 0x00000003, 0x0000001D,
+    0x0004003B, 0x0000001E, 0x0000001F, 0x00000003, 0x0004002B, 0x00000006,
+    0x00000023, 0x3E800000, 0x0004002B, 0x00000006, 0x00000027, 0x3D800000,
+    0x0004002B, 0x00000006, 0x00000029, 0x3F000000, 0x0004002B, 0x00000006,
+    0x0000002B, 0x00000000, 0x0004002B, 0x00000006, 0x0000002C, 0x3F800000,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x00050041,
+    0x00000013, 0x00000014, 0x00000010, 0x00000012, 0x0004003D, 0x00000006,
+    0x00000015, 0x00000014, 0x00050041, 0x00000013, 0x00000017, 0x00000010,
+    0x00000016, 0x0004003D, 0x00000006, 0x00000018, 0x00000017, 0x00050085,
+    0x00000006, 0x00000019, 0x00000015, 0x00000018, 0x00050085, 0x00000006,
+    0x0000001B, 0x00000019, 0x0000001A, 0x00050069, 0x00000007, 0x0000001C,
+    0x0000000E, 0x0000001B, 0x00050051, 0x00000006, 0x00000022, 0x0000001C,
+    0x00000000, 0x00050085, 0x00000006, 0x00000024, 0x00000022, 0x00000023,
+    0x00050051, 0x00000006, 0x00000026, 0x0000001C, 0x00000001, 0x00050085,
+    0x00000006, 0x00000028, 0x00000026, 0x00000027, 0x00050081, 0x00000006,
+    0x0000002A, 0x00000028, 0x00000029, 0x00070050, 0x0000001D, 0x0000002D,
+    0x00000024, 0x0000002A, 0x0000002B, 0x0000002C, 0x0003003E, 0x0000001F,
+    0x0000002D, 0x000100FD, 0x00010038,
+};
+
+/// "shipped line plain", whose cores' half is `lineFragment(.plain)`: a
+/// 1D texture at the first float, which the stored cases draw with
+/// (facet 1.270; since 1.116).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.270: a 1D texture at the first float of varying 0.
+/// layout(set = 0, binding = 0) uniform sampler1D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     outColor = texture(picture, at.x);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_line_plain.frag -o ship_line_plain.spv   # 138 words
+/// spirv-val --target-env vulkan1.0 ship_line_plain.spv   # no output, and 0
+/// ```
+const shipped_line_plain = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000018, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002B, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000009,
+    0x00000011, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x0003001B, 0x0000000B, 0x0000000A, 0x00040020, 0x0000000C,
+    0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000000,
+    0x00040017, 0x0000000F, 0x00000006, 0x00000002, 0x00040020, 0x00000010,
+    0x00000001, 0x0000000F, 0x0004003B, 0x00000010, 0x00000011, 0x00000001,
+    0x00040015, 0x00000012, 0x00000020, 0x00000000, 0x0004002B, 0x00000012,
+    0x00000013, 0x00000000, 0x00040020, 0x00000014, 0x00000001, 0x00000006,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x00050041,
+    0x00000014, 0x00000015, 0x00000011, 0x00000013, 0x0004003D, 0x00000006,
+    0x00000016, 0x00000015, 0x00050057, 0x00000007, 0x00000017, 0x0000000E,
+    0x00000016, 0x0003003E, 0x00000009, 0x00000017, 0x000100FD, 0x00010038,
+};
+
+/// "shipped line stored", whose cores' half is `lineStored`: a 1D
+/// storage image of Image1D written at row 0 of the 2D image it lies as,
+/// and its width (facet 1.270; since 1.116).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.270: a 1D storage image written at each x: x over 64, x's
+/// // lowest three bits over 8, and the image's width over 128.
+/// layout(local_size_x = 8) in;
+/// layout(set = 0, binding = 0, rgba8) uniform writeonly image1D picture;
+/// void main() {
+///     int x = int(gl_GlobalInvocationID.x);
+///     imageStore(picture, x, vec4(float(x) / 64.0, float(x & 7) / 8.0, float(imageSize(picture)) / 128.0, 1.0));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp ship_line_stored.comp -o ship_line_stored.spv   # 219 words
+/// spirv-val --target-env vulkan1.0 ship_line_stored.spv   # no output, and 0
+/// ```
+const shipped_line_stored = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000030, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002C, 0x00020011, 0x00000032, 0x0006000B,
+    0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E, 0x00000000, 0x0003000E,
+    0x00000000, 0x00000001, 0x0006000F, 0x00000005, 0x00000004, 0x6E69616D,
+    0x00000000, 0x0000000C, 0x00060010, 0x00000004, 0x00000011, 0x00000008,
+    0x00000001, 0x00000001, 0x00040047, 0x0000000C, 0x0000000B, 0x0000001C,
+    0x00030047, 0x00000015, 0x00000019, 0x00040047, 0x00000015, 0x00000021,
+    0x00000000, 0x00040047, 0x00000015, 0x00000022, 0x00000000, 0x00040047,
+    0x0000002C, 0x0000000B, 0x00000019, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000001,
+    0x00040015, 0x00000009, 0x00000020, 0x00000000, 0x00040017, 0x0000000A,
+    0x00000009, 0x00000003, 0x00040020, 0x0000000B, 0x00000001, 0x0000000A,
+    0x0004003B, 0x0000000B, 0x0000000C, 0x00000001, 0x0004002B, 0x00000009,
+    0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001, 0x00000009,
+    0x00030016, 0x00000012, 0x00000020, 0x00090019, 0x00000013, 0x00000012,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000004,
+    0x00040020, 0x00000014, 0x00000000, 0x00000013, 0x0004003B, 0x00000014,
+    0x00000015, 0x00000000, 0x0004002B, 0x00000006, 0x0000001D, 0x00000007,
+    0x0004002B, 0x00000012, 0x00000027, 0x3F800000, 0x00040017, 0x00000028,
+    0x00000012, 0x00000004, 0x0004002B, 0x00000009, 0x0000002A, 0x00000008,
+    0x0004002B, 0x00000009, 0x0000002B, 0x00000001, 0x0006002C, 0x0000000A,
+    0x0000002C, 0x0000002A, 0x0000002B, 0x0000002B, 0x0004002B, 0x00000012,
+    0x0000002D, 0x3C800000, 0x0004002B, 0x00000012, 0x0000002E, 0x3E000000,
+    0x0004002B, 0x00000012, 0x0000002F, 0x3C000000, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x00050041,
+    0x0000000E, 0x0000000F, 0x0000000C, 0x0000000D, 0x0004003D, 0x00000009,
+    0x00000010, 0x0000000F, 0x0004007C, 0x00000006, 0x00000011, 0x00000010,
+    0x0004003D, 0x00000013, 0x00000016, 0x00000015, 0x0004006F, 0x00000012,
+    0x00000019, 0x00000011, 0x00050085, 0x00000012, 0x0000001B, 0x00000019,
+    0x0000002D, 0x000500C7, 0x00000006, 0x0000001E, 0x00000011, 0x0000001D,
+    0x0004006F, 0x00000012, 0x0000001F, 0x0000001E, 0x00050085, 0x00000012,
+    0x00000021, 0x0000001F, 0x0000002E, 0x0004003D, 0x00000013, 0x00000022,
+    0x00000015, 0x00040068, 0x00000006, 0x00000023, 0x00000022, 0x0004006F,
+    0x00000012, 0x00000024, 0x00000023, 0x00050085, 0x00000012, 0x00000026,
+    0x00000024, 0x0000002F, 0x00070050, 0x00000028, 0x00000029, 0x0000001B,
+    0x00000021, 0x00000026, 0x00000027, 0x00040063, 0x00000016, 0x00000011,
+    0x00000029, 0x000100FD, 0x00010038,
+};
+
+/// "shipped lines stored", whose cores' half is `linesStored`: a 1D
+/// storage array, its layer to TMUI, and its size of two integers (facet
+/// 1.270; since 1.116).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.270: a 1D storage array written at each x and layer: x over
+/// // 64, the layer over 4, and the width over 128 and the layers over 16.
+/// layout(local_size_x = 8) in;
+/// layout(set = 0, binding = 0, rgba8) uniform writeonly image1DArray picture;
+/// void main() {
+///     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+///     ivec2 size = imageSize(picture);
+///     imageStore(picture, at, vec4(float(at.x) / 64.0, float(at.y) / 4.0, float(size.x) / 128.0 + float(size.y) / 16.0, 1.0));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp ship_lines_stored.comp -o ship_lines_stored.spv   # 250 words
+/// spirv-val --target-env vulkan1.0 ship_lines_stored.spv   # no output, and 0
+/// ```
+const shipped_lines_stored = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000040, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002C, 0x00020011, 0x00000032, 0x0006000B,
+    0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E, 0x00000000, 0x0003000E,
+    0x00000000, 0x00000001, 0x0006000F, 0x00000005, 0x00000004, 0x6E69616D,
+    0x00000000, 0x0000000D, 0x00060010, 0x00000004, 0x00000011, 0x00000008,
+    0x00000001, 0x00000001, 0x00040047, 0x0000000D, 0x0000000B, 0x0000001C,
+    0x00030047, 0x00000016, 0x00000019, 0x00040047, 0x00000016, 0x00000021,
+    0x00000000, 0x00040047, 0x00000016, 0x00000022, 0x00000000, 0x00040047,
+    0x00000037, 0x0000000B, 0x00000019, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000001,
+    0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00040015, 0x0000000A,
+    0x00000020, 0x00000000, 0x00040017, 0x0000000B, 0x0000000A, 0x00000003,
+    0x00040020, 0x0000000C, 0x00000001, 0x0000000B, 0x0004003B, 0x0000000C,
+    0x0000000D, 0x00000001, 0x00040017, 0x0000000E, 0x0000000A, 0x00000002,
+    0x00030016, 0x00000013, 0x00000020, 0x00090019, 0x00000014, 0x00000013,
+    0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x00000002, 0x00000004,
+    0x00040020, 0x00000015, 0x00000000, 0x00000014, 0x0004003B, 0x00000015,
+    0x00000016, 0x00000000, 0x0004002B, 0x0000000A, 0x00000022, 0x00000001,
+    0x0004002B, 0x00000013, 0x00000033, 0x3F800000, 0x00040017, 0x00000034,
+    0x00000013, 0x00000004, 0x0004002B, 0x0000000A, 0x00000036, 0x00000008,
+    0x0006002C, 0x0000000B, 0x00000037, 0x00000036, 0x00000022, 0x00000022,
+    0x0004002B, 0x00000013, 0x0000003C, 0x3C800000, 0x0004002B, 0x00000013,
+    0x0000003D, 0x3E800000, 0x0004002B, 0x00000013, 0x0000003E, 0x3C000000,
+    0x0004002B, 0x00000013, 0x0000003F, 0x3D800000, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000B, 0x0000000F, 0x0000000D, 0x0007004F, 0x0000000E, 0x00000010,
+    0x0000000F, 0x0000000F, 0x00000000, 0x00000001, 0x0004007C, 0x00000007,
+    0x00000011, 0x00000010, 0x0004003D, 0x00000014, 0x00000017, 0x00000016,
+    0x00040068, 0x00000007, 0x00000018, 0x00000017, 0x0004003D, 0x00000014,
+    0x00000019, 0x00000016, 0x00050051, 0x00000006, 0x0000001E, 0x00000011,
+    0x00000000, 0x0004006F, 0x00000013, 0x0000001F, 0x0000001E, 0x00050085,
+    0x00000013, 0x00000021, 0x0000001F, 0x0000003C, 0x00050051, 0x00000006,
+    0x00000024, 0x00000011, 0x00000001, 0x0004006F, 0x00000013, 0x00000025,
+    0x00000024, 0x00050085, 0x00000013, 0x00000027, 0x00000025, 0x0000003D,
+    0x00050051, 0x00000006, 0x00000029, 0x00000018, 0x00000000, 0x0004006F,
+    0x00000013, 0x0000002A, 0x00000029, 0x00050085, 0x00000013, 0x0000002C,
+    0x0000002A, 0x0000003E, 0x00050051, 0x00000006, 0x0000002E, 0x00000018,
+    0x00000001, 0x0004006F, 0x00000013, 0x0000002F, 0x0000002E, 0x00050085,
+    0x00000013, 0x00000031, 0x0000002F, 0x0000003F, 0x00050081, 0x00000013,
+    0x00000032, 0x0000002C, 0x00000031, 0x00070050, 0x00000034, 0x00000035,
+    0x00000021, 0x00000027, 0x00000032, 0x00000033, 0x00040063, 0x00000019,
+    0x00000011, 0x00000035, 0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, for textureSize and textureSamples of a
@@ -14454,6 +15198,7 @@ const Through = struct {
     view: View = .texture,
     /// `Case.slack`.
     slack: ?u32 = null,
+    dispatch: Dispatch = .none,
 
     const View = enum {
         /// The first texture, all its levels.
@@ -14466,7 +15211,17 @@ const Through = struct {
         /// The two cubes of an array (since 1.82).
         cubes,
         volume,
+        /// The 1D texture, the 1D array, and the two written as storage
+        /// images (since 1.116).
+        line,
+        lines,
+        line_stored,
+        lines_stored,
     };
+
+    /// A compute program run before the draw, which writes the view it
+    /// samples (since 1.116).
+    const Dispatch = enum { none, line, lines };
 };
 
 /// What a sampler says beyond one filter, one wrap and every level as it
@@ -14782,6 +15537,119 @@ const queried_throughs = [_]Through{
     },
 };
 
+/// The 1D textures through samplers of their own: the V3D samples each
+/// as a texture one row high at 0.5 down, as lower_1d makes it
+/// (nir_lower_tex.c:209-276), which a border down would show were it at
+/// 0; the cores' `lineFragment`, `lineFetchedFragment` and
+/// `lineQueriedFragment` read the row as it lies. The two written as
+/// storage images by a compute program first are drawn through the
+/// nearest. A sampler's filters are linear unless it names them. The
+/// array is read at no more than 96 texels across the quad: a texture
+/// read many times across at its one level makes each pixel's colour
+/// hang on the place's last bits, and the V3D snaps a vertex to 1/64
+/// of a pixel (V3D_COORD_SHIFT, v3d_limits.h:54; v3dv_device.c:1151),
+/// the cores to 1/256 (raster/setup.zig) (facet 1.270; since 1.116).
+const line_throughs = [_]Through{
+    .{
+        .label = "shipped line",
+        .what = "levels mixed",
+        .fragment = "shipped line",
+        .info = .{ .mag_filter = .linear, .min_filter = .linear, .mipmap_mode = .linear, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+        .view = .line,
+    },
+    .{
+        .label = "shipped line lod",
+        .what = "the nearest texel, levels mixed",
+        .fragment = "shipped line lod",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest, .mipmap_mode = .linear, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+        .view = .line,
+    },
+    .{
+        .label = "shipped line lod",
+        .what = "levels mixed, held to the border",
+        .fragment = "shipped line lod",
+        .info = .{ .mag_filter = .linear, .min_filter = .linear, .mipmap_mode = .linear, .address_mode_u = .clamp_to_border, .address_mode_v = .clamp_to_border, .border_color = .float_opaque_white, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+        .view = .line,
+    },
+    .{
+        .label = "shipped line lod",
+        .what = "mirrored",
+        .fragment = "shipped line lod",
+        .info = .{ .mag_filter = .linear, .min_filter = .linear, .mipmap_mode = .linear, .address_mode_u = .mirrored_repeat, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+        .view = .line,
+    },
+    .{
+        .label = "shipped lines",
+        .what = "the nearest",
+        .fragment = "shipped lines",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+        .view = .lines,
+    },
+    .{
+        .label = "shipped lines",
+        .what = "linear",
+        .fragment = "shipped lines",
+        .info = .{ .mag_filter = .linear, .min_filter = .linear },
+        .vertex = "texture",
+        .view = .lines,
+    },
+    .{
+        .label = "shipped line fetch",
+        .what = "levels 0 to 4, and the width",
+        .fragment = "shipped line fetch",
+        .info = .{},
+        .vertex = "texture",
+        .view = .line,
+    },
+    .{
+        .label = "shipped line proj",
+        .what = "levels mixed",
+        .fragment = "shipped line proj",
+        .info = .{ .mag_filter = .linear, .min_filter = .linear, .mipmap_mode = .linear, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+        .view = .line,
+    },
+    .{
+        .label = "shipped line grad",
+        .what = "levels mixed, two texels on",
+        .fragment = "shipped line grad",
+        .info = .{ .mag_filter = .linear, .min_filter = .linear, .mipmap_mode = .linear, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+        .view = .line,
+    },
+    .{
+        .label = "shipped line query lod",
+        .what = "levels mixed",
+        .fragment = "shipped line query lod",
+        .info = .{ .mipmap_mode = .linear, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+        .view = .line,
+    },
+    .{
+        .label = "shipped line stored",
+        .what = "drawn through the nearest",
+        .fragment = "shipped line plain",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+        .view = .line_stored,
+        .dispatch = .line,
+    },
+    .{
+        .label = "shipped lines stored",
+        .what = "drawn through the nearest",
+        .fragment = "shipped lines",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+        .view = .lines_stored,
+        .dispatch = .lines,
+    },
+};
+
 /// A texture's sides at a level the program gives, and its levels:
 /// glslc's `shipped_size`, `shipped_size_layers` and
 /// `shipped_size_volume`, the cores' `sizedFragment`. "texture" runs the
@@ -14957,7 +15825,7 @@ const shipped_cubes_throughs = shipped: {
     break :shipped made;
 };
 
-const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs;
+const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs ++ line_throughs;
 
 /// What the shadow-map cases compare with (`Cases.shadowed`): the
 /// reference less than the depth, and greater (since 1.14).
@@ -14969,6 +15837,11 @@ const array_levels = 3;
 const volume_side: u32 = 16;
 const volume_depth = 8;
 const unpacked_side: u32 = 16;
+/// The 1D textures' width, the levels of the first, down to 1, and the
+/// layers of the array (since 1.116).
+const line_side: u32 = 64;
+const line_levels = 7;
+const line_layers = 3;
 
 /// The textures of layers, and their views.
 const Layered = enum(u8) {
@@ -14989,6 +15862,14 @@ const Layered = enum(u8) {
     float,
     packed_float,
     shared_exponent,
+    /// A 1D texture of `line_levels` levels, and a 1D array of
+    /// `line_layers` (since 1.116).
+    line,
+    lines,
+    /// The two a compute program writes as storage images, of one level
+    /// (since 1.116).
+    line_stored,
+    lines_stored,
 };
 const layered_count = @typeInfo(Layered).@"enum".fields.len;
 const compressed_and_float = [_]struct { which: Layered, format: facet.Format }{
@@ -15010,6 +15891,16 @@ fn layerTexel(layer: usize, level: u32, x: usize, y: usize) [4]u8 {
     const color = layer_colors[layer];
     const shift: u3 = @intCast(((x >> 2) ^ (y >> 2)) & 1);
     return .{ color[0] >> shift, color[1] >> shift, @intCast(@min(@as(u32, color[2] >> shift) + level * 0x30, 0xFF)), 0xFF };
+}
+
+/// A 1D texture's texel: a colour of the level's or the layer's own, in
+/// checks of two texels, and a white first texel that shows which way it
+/// lies (since 1.116).
+fn lineTexel(which: usize, x: usize) [4]u8 {
+    if (x == 0) return .{ 0xFF, 0xFF, 0xFF, 0xFF };
+    const color = layer_colors[which];
+    const shift: u3 = @intCast((x >> 1) & 1);
+    return .{ color[0] >> shift, color[1] >> shift, color[2] >> shift, 0xFF };
 }
 
 fn rgb565(r: u32, g: u32, b: u32) u16 {
@@ -15383,6 +16274,11 @@ const Side = struct {
     rgba_stored: ?*facet.Image = null,
     rgba_stored_view: ?*facet.ImageView = null,
     rgba_stored_pipeline: ?*facet.Pipeline = null,
+    /// "shipped line stored"'s and "shipped lines stored"'s programs, and
+    /// each one's set of `stored_set_layout`, of the layered 1D images
+    /// (since 1.116).
+    line_stored_pipelines: [2]?*facet.Pipeline = @splat(null),
+    line_stored_sets: [2]?*facet.DescriptorSet = @splat(null),
     /// "shipped float stored"'s images, of halves, of one float and of
     /// four, and their views, the layout of a set of `stored_set_layout`
     /// for each, the two programs, each image's set and the last's sampled
@@ -15666,8 +16562,10 @@ const Side = struct {
         // "shipped snorm stored"'s two (since 1.103), "shipped ten
         // stored"'s two (since 1.104), "shipped robust"'s three (since
         // 1.105), "four samples fetched by a function"'s two (since
-        // 1.106), and "texture sampled by a function"'s one (since 1.107).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 + 2 + 1 }, &side.descriptor_pool), error.Refused);
+        // 1.106), "texture sampled by a function"'s one (since 1.107),
+        // and the two the 1D storage images are written through (since
+        // 1.116).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 + 2 + 1 + 2 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -16392,6 +17290,31 @@ const Side = struct {
         try side.upRgbaStored();
         try side.upFloatStored();
         try side.upFetched();
+        try side.upLineStored();
+    }
+
+    /// "shipped line stored"'s and "shipped lines stored"'s programs and
+    /// the sets they write the layered 1D images through, which their
+    /// throughs then sample (since 1.116).
+    fn upLineStored(side: *Side) Failure!void {
+        const fb = side.fb;
+        const device = side.device.?;
+        const infos = [2]facet.ComputePipelineCreateInfo{
+            .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped line stored" }, .layout = side.stored_layout.? },
+            .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped lines stored" }, .layout = side.stored_layout.? },
+        };
+        try expect(fb.CreateComputePipelines(device, null, 2, &infos, &side.line_stored_pipelines), error.Refused);
+        const layouts = [2]?*facet.DescriptorSetLayout{ side.stored_set_layout, side.stored_set_layout };
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 2, .set_layouts = @ptrCast(&layouts) }, &side.line_stored_sets), error.Refused);
+        const images = [2]facet.DescriptorImageInfo{
+            .{ .image_view = side.layered_views[@intFromEnum(Layered.line_stored)], .image_layout = .general },
+            .{ .image_view = side.layered_views[@intFromEnum(Layered.lines_stored)], .image_layout = .general },
+        };
+        const writes = [2]facet.WriteDescriptorSet{
+            .{ .dst_set = side.line_stored_sets[0].?, .dst_binding = 0, .descriptor_type = .storage_image, .image_info = @ptrCast(&images[0]) },
+            .{ .dst_set = side.line_stored_sets[1].?, .dst_binding = 0, .descriptor_type = .storage_image, .image_info = @ptrCast(&images[1]) },
+        };
+        fb.UpdateDescriptorSets(device, 2, &writes, 0, null);
     }
 
     /// What "four samples fetched by a function" reads `four_drawn`
@@ -16770,6 +17693,10 @@ const Side = struct {
                 .cube => side.layered_views[@intFromEnum(Layered.cube)],
                 .cubes => side.layered_views[@intFromEnum(Layered.cubes)],
                 .volume => side.layered_views[@intFromEnum(Layered.volume)],
+                .line => side.layered_views[@intFromEnum(Layered.line)],
+                .lines => side.layered_views[@intFromEnum(Layered.lines)],
+                .line_stored => side.layered_views[@intFromEnum(Layered.line_stored)],
+                .lines_stored => side.layered_views[@intFromEnum(Layered.lines_stored)],
             };
             const info = facet.DescriptorImageInfo{ .sampler = made.*, .image_view = read };
             const write = facet.WriteDescriptorSet{ .dst_set = set.?, .dst_binding = 0, .descriptor_type = .combined_image_sampler, .image_info = @ptrCast(&info) };
@@ -16854,6 +17781,14 @@ const Side = struct {
         try side.image(.{ .format = kept, .flags = facet.IMAGE_CREATE_CUBE_COMPATIBLE, .extent = square, .array_layers = 12, .usage = usage }, 0, side.layeredImage(.cubes));
         try side.image(.{ .format = kept, .image_type = .@"3d", .extent = .{ .width = volume_side, .height = volume_side, .depth = volume_depth }, .usage = usage }, 0, side.layeredImage(.volume));
         try side.image(.{ .format = kept, .extent = square, .array_layers = 2, .usage = usage }, 0, side.layeredImage(.copied));
+        // The 1D ones, and the two written as storage images (since
+        // 1.116).
+        const line_extent = facet.Extent3D{ .width = line_side, .height = 1 };
+        const stored_usage = facet.IMAGE_USAGE_SAMPLED | facet.IMAGE_USAGE_STORAGE;
+        try side.image(.{ .image_type = .@"1d", .format = kept, .extent = line_extent, .mip_levels = line_levels, .usage = usage }, 0, side.layeredImage(.line));
+        try side.image(.{ .image_type = .@"1d", .format = kept, .extent = line_extent, .array_layers = line_layers, .usage = usage }, 0, side.layeredImage(.lines));
+        try side.image(.{ .image_type = .@"1d", .format = kept, .extent = line_extent, .usage = stored_usage }, 0, side.layeredImage(.line_stored));
+        try side.image(.{ .image_type = .@"1d", .format = kept, .extent = line_extent, .array_layers = line_layers, .usage = stored_usage }, 0, side.layeredImage(.lines_stored));
         const small = facet.Extent3D{ .width = unpacked_side, .height = unpacked_side };
         for (compressed_and_float) |each| try side.image(.{ .format = each.format, .extent = small, .usage = usage }, 0, side.layeredImage(each.which));
 
@@ -16865,6 +17800,10 @@ const Side = struct {
         try side.layeredView(.array_layer, .{ .image = array, .format = kept, .subresource_range = .{ .level_count = 1, .base_array_layer = 2, .layer_count = 1 } });
         try side.layeredView(.copied, .{ .image = side.layeredImage(.copied).*.?, .format = kept, .subresource_range = .{ .base_array_layer = 1, .layer_count = 1 } });
         for (compressed_and_float) |each| try side.layeredView(each.which, .{ .image = side.layeredImage(each.which).*.?, .format = each.format });
+        try side.layeredView(.line, .{ .image = side.layeredImage(.line).*.?, .format = kept, .view_type = .@"1d" });
+        try side.layeredView(.lines, .{ .image = side.layeredImage(.lines).*.?, .format = kept, .view_type = .@"1d_array" });
+        try side.layeredView(.line_stored, .{ .image = side.layeredImage(.line_stored).*.?, .format = kept, .view_type = .@"1d" });
+        try side.layeredView(.lines_stored, .{ .image = side.layeredImage(.lines_stored).*.?, .format = kept, .view_type = .@"1d_array" });
 
         const layouts: [layered_count]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(side.device.?, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = layered_count, .set_layouts = @ptrCast(&layouts) }, &side.layered_sets), error.Refused);
@@ -16915,6 +17854,24 @@ const Side = struct {
             used += 4;
         };
         fb.CmdCopyBufferToImage(commands, side.layered_staging.?, side.layeredImage(.volume).*.?, .transfer_dst_optimal, 1, @ptrCast(&slices));
+        // The 1D texture a level at a time, and the array's layers in one
+        // region (since 1.116).
+        for (0..line_levels) |l| {
+            const level: u32 = @intCast(l);
+            const across: u32 = line_side >> @intCast(level);
+            const region = facet.BufferImageCopy{ .buffer_offset = used, .image_subresource = .{ .mip_level = level }, .image_extent = .{ .width = across, .height = 1 } };
+            for (0..across) |x| {
+                staged[used..][0..4].* = lineTexel(l, x);
+                used += 4;
+            }
+            fb.CmdCopyBufferToImage(commands, side.layered_staging.?, side.layeredImage(.line).*.?, .transfer_dst_optimal, 1, @ptrCast(&region));
+        }
+        const line_rows = facet.BufferImageCopy{ .buffer_offset = used, .image_subresource = .{ .layer_count = line_layers }, .image_extent = .{ .width = line_side, .height = 1 } };
+        for (0..line_layers) |layer| for (0..line_side) |x| {
+            staged[used..][0..4].* = lineTexel(line_levels - 1 - layer, x);
+            used += 4;
+        };
+        fb.CmdCopyBufferToImage(commands, side.layered_staging.?, side.layeredImage(.lines).*.?, .transfer_dst_optimal, 1, @ptrCast(&line_rows));
         for (compressed_and_float) |each| {
             const region = facet.BufferImageCopy{ .buffer_offset = used, .image_extent = small };
             switch (each.format) {
@@ -17267,6 +18224,7 @@ const Side = struct {
             fb.DestroyImage(device, float_image);
         }
         fb.DestroyPipeline(device, side.rgba_stored_pipeline);
+        for (side.line_stored_pipelines) |each| fb.DestroyPipeline(device, each);
         fb.DestroyImageView(device, side.rgba_stored_view);
         fb.DestroyImage(device, side.rgba_stored);
         fb.DestroyPipeline(device, side.fast_pipeline);
@@ -18669,6 +19627,19 @@ const Cases = struct {
         return &struct {
             fn run(side: *Side) Failure!void {
                 const each = throughs[k];
+                // The compute program that writes the view first, then
+                // the sample after its writes, as Vulkan asks (since
+                // 1.116).
+                if (each.dispatch != .none) {
+                    const fb = side.fb;
+                    const commands = side.commands.?;
+                    const which: usize = if (each.dispatch == .line) 0 else 1;
+                    fb.CmdBindPipeline(commands, .compute, side.line_stored_pipelines[which].?);
+                    fb.CmdBindDescriptorSets(commands, .compute, side.stored_layout.?, 0, 1, @ptrCast(&side.line_stored_sets[which]), 0, null);
+                    fb.CmdDispatch(commands, line_side / 8, if (which == 0) 1 else line_layers, 1);
+                    const written = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
+                    fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_COMPUTE_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&written), 0, null, 0, null);
+                }
                 side.begin(.{});
                 side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.sampler_layout.?, 0, 1, @ptrCast(&side.through_sets[k]), 0, null);
                 try side.use(.{ .vertex = each.vertex, .fragment = each.fragment, .layout = side.sampler_layout.? });
