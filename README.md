@@ -167,10 +167,14 @@ The programs on the disk:
   range, joined and left, and the one joined at start - Network - an
   interface's addresses, DHCP or fixed, its name servers and IPv6 -
   Bluetooth - the controllers set, the devices around found, paired
-  with and linked to - Update, CPULoad, NetLoad, MemMap, Clock, and on
-  the 64-bit machines SystemScan and ACPI - the firmware's tables, the
-  devices its code describes with each one's resources, its events and
-  the notifications it sends, and any of its names read or run
+  with and linked to - Update, CPULoad, NetLoad, MemMap, Clock,
+  Dashboard - the machine at a glance: its processor and each core's
+  load, the machine as its firmware names it, the load over time, the
+  memory by who holds it, the temperatures and fans, the network and the
+  drives -, and on the 64-bit machines SystemScan and ACPI - the
+  firmware's tables, the devices its code describes with each one's
+  resources, its events and the notifications it sends, and any of its
+  names read or run
 - **`SYS:Commodities`** - Exchange, Blanker, FKey, Emoji, AutoPoint,
   ClickToFront, MouseBlanker, NoCapsLock, NumericPad and MediaKeys - the
   media keys of keyboards and headphones from any window

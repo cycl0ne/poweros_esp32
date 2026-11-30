@@ -129,6 +129,23 @@ The screen's own pens are set on Prefs' Palette page and kept in
   segments white at 10 %; the date in metal, AM and PM in blue's light
   tone.
 
+**The Dashboard** (`SYS:System/Dashboard`):
+
+- The machine: its case built up in the layers, over a soft shadow - a
+  mini PC, a tower or a server's units in metal, their ports, bays and
+  drives in iron; a laptop's lid, a screen's frame and a tablet in iron
+  round a screen from blue's light tone to its dark one, on a base or a
+  foot in metal; a board in green with an iron chip and metal legs. A
+  mini PC's and a tower's lamp in blue's light tone with a glow of it, a
+  server's lamps in green's light tone.
+- The figures: a core's bar and the processor's ring from teal at rest
+  through blue and orange to red at its busiest; the memory's ring blue
+  for the system, violet for the tasks, red for what ended tasks left; a
+  temperature's bar from teal through green, yellow and orange to red as
+  it heats; what the network receives in teal and what it sends in
+  orange; a drive's bar blue, orange from three quarters full, red from
+  nine tenths.
+
 **Docklets** draw on the same shapes in the screen's pens: the clock's
 face in the shine pen ringed in the text pen, the CPU's bars in the fill
 pen, the battery red once it is low.
