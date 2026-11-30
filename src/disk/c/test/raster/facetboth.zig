@@ -254,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.114 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.115 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -2178,6 +2178,47 @@ fn gatheredShadowFragment(fragments: *const shader.Fragments) callconv(.c) void 
             color.* = facet.texture.gatherBy(given, with, 0, .{ .u = u * 0.75 + 0.125, .v = v * 0.75 + 0.125, .reference = reference }, 0);
         }
         out.* = colors;
+    }
+}
+
+/// What `shipped_query_lod` and `shipped_query_lod_mediump` compute, for
+/// the cores: textureQueryLod of the texture bound at set 0, binding 0
+/// through the sampler beside it, at the square of the two floats of
+/// varying 0 times 32, the level a sample would read a quarter of itself
+/// in red and the level of detail a sixteenth of itself and a half in
+/// green (`texture.lodBy`). The level is the quad's steps', as the TMU
+/// takes them: the pixel to the right's less the first's across, and the
+/// one below's less the first's down (since 1.115).
+fn queriedFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const given = fragments.resources.sampled(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    const with = fragments.resources.samplerOf(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    const thirty_two: shader.Pixels = @splat(32);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const row = rows.at(quad);
+        const w = @as(shader.Pixels, @splat(1)) / row[0];
+        const x = row[1] * w;
+        const y = row[2] * w;
+        const us: [4]f32 = x * x * thirty_two;
+        const vs: [4]f32 = y * y * thirty_two;
+        var levels: [4]f32 = undefined;
+        var details: [4]f32 = undefined;
+        for (&levels, &details, us, vs) |*level, *detail, u, v| {
+            const lod = facet.texture.lodBy(given, with, .{
+                .u = u,
+                .v = v,
+                .du_dx = us[1] - us[0],
+                .dv_dx = vs[1] - vs[0],
+                .du_dy = us[2] - us[0],
+                .dv_dy = vs[2] - vs[0],
+            });
+            level.* = lod[0];
+            detail.* = lod[1];
+        }
+        const in_red = channelOf(@as(shader.Pixels, levels) * @as(shader.Pixels, @splat(0.25)));
+        const in_green = channelOf(@as(shader.Pixels, details) * @as(shader.Pixels, @splat(0.0625)) + @as(shader.Pixels, @splat(0.5)));
+        out.* = @as(@Vector(4, u32), @splat(0xFF00_0000)) | in_red << @splat(16) | in_green << @splat(8);
     }
 }
 
@@ -4275,6 +4316,10 @@ const shipped_entries = [_]shader.Entry{
     shader.fragment("shipped gather offset", gatheredFragment(0, .{ 1, -2 }), 2),
     shader.fragment("shipped gather mediump", gatheredFragment(2, .{ 0, 0 }), 2),
     shader.fragment("shipped gather shadow", &gatheredShadowFragment, 3),
+    // textureQueryLod, through a sampler of 32-bit floats and through a
+    // RelaxedPrecision one (since 1.115).
+    shader.fragment("shipped query lod", &queriedFragment, 2),
+    shader.fragment("shipped query lod mediump", &queriedFragment, 2),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -4635,7 +4680,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_robust),               shader.Spirv.of(&shipped_robust_read),      shader.Spirv.of(&shipped_robust_vertex),       shader.Spirv.of(&shipped_partly_in_loop),
     shader.Spirv.of(&shipped_size_four),            shader.Spirv.of(&shipped_shared_far),       shader.Spirv.of(&shipped_proj),                shader.Spirv.of(&shipped_proj_shadow),
     shader.Spirv.of(&shipped_derivatives),          shader.Spirv.of(&shipped_derivatives_fine), shader.Spirv.of(&shipped_gather),              shader.Spirv.of(&shipped_gather_offset),
-    shader.Spirv.of(&shipped_gather_mediump),       shader.Spirv.of(&shipped_gather_shadow),
+    shader.Spirv.of(&shipped_gather_mediump),       shader.Spirv.of(&shipped_gather_shadow),    shader.Spirv.of(&shipped_query_lod),           shader.Spirv.of(&shipped_query_lod_mediump),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -5978,6 +6023,125 @@ const shipped_gather_shadow = [_]u32{
     0x0000001C, 0x0004003D, 0x00000006, 0x0000001A, 0x00000019, 0x00060061,
     0x00000007, 0x0000001B, 0x0000000E, 0x00000017, 0x0000001A, 0x0003003E,
     0x00000009, 0x0000001B, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O, for textureQueryLod of a sampler2D at the
+/// square of the two floats of varying 0 times 32: OpImageQueryLod, which
+/// the V3D's TMU answers of P2's lod_query (facet 1.269); the V3D's half of
+/// "shipped query lod", whose cores' half is `queriedFragment` (since
+/// 1.115).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.269: textureQueryLod at the square of the two floats of
+/// // varying 0 times 32, whose steps across each quad make a level of 3 at
+/// // the far corner and ever less towards the near one: the level a sample
+/// // would read in red, a quarter of itself, and the level of detail in
+/// // green, a sixteenth of itself and a half.
+/// layout(set = 0, binding = 0) uniform sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec2 lod = textureQueryLod(picture, at * at * 32.0);
+///     outColor = vec4(lod.x * 0.25, lod.y * 0.0625 + 0.5, 0.0, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_query_lod.frag -o ship_query_lod.spv   # 187 words
+/// spirv-val --target-env vulkan1.0 ship_query_lod.spv   # no output, and 0
+/// ```
+const shipped_query_lod = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002B, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000032, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000010,
+    0x00000019, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x0000000D,
+    0x00000021, 0x00000000, 0x00040047, 0x0000000D, 0x00000022, 0x00000000,
+    0x00040047, 0x00000010, 0x0000001E, 0x00000000, 0x00040047, 0x00000019,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000002, 0x00090019, 0x0000000A, 0x00000006, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x0000000B, 0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040020, 0x0000000F,
+    0x00000001, 0x00000007, 0x0004003B, 0x0000000F, 0x00000010, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000014, 0x42000000, 0x00040017, 0x00000017,
+    0x00000006, 0x00000004, 0x00040020, 0x00000018, 0x00000003, 0x00000017,
+    0x0004003B, 0x00000018, 0x00000019, 0x00000003, 0x0004002B, 0x00000006,
+    0x0000001F, 0x3E800000, 0x0004002B, 0x00000006, 0x00000024, 0x3D800000,
+    0x0004002B, 0x00000006, 0x00000026, 0x3F000000, 0x0004002B, 0x00000006,
+    0x00000028, 0x00000000, 0x0004002B, 0x00000006, 0x00000029, 0x3F800000,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D,
+    0x00000007, 0x00000011, 0x00000010, 0x00050085, 0x00000007, 0x00000013,
+    0x00000011, 0x00000011, 0x0005008E, 0x00000007, 0x00000015, 0x00000013,
+    0x00000014, 0x00050069, 0x00000007, 0x00000016, 0x0000000E, 0x00000015,
+    0x00050051, 0x00000006, 0x0000001E, 0x00000016, 0x00000000, 0x00050085,
+    0x00000006, 0x00000020, 0x0000001E, 0x0000001F, 0x00050051, 0x00000006,
+    0x00000023, 0x00000016, 0x00000001, 0x00050085, 0x00000006, 0x00000025,
+    0x00000023, 0x00000024, 0x00050081, 0x00000006, 0x00000027, 0x00000025,
+    0x00000026, 0x00070050, 0x00000017, 0x0000002A, 0x00000020, 0x00000027,
+    0x00000028, 0x00000029, 0x0003003E, 0x00000019, 0x0000002A, 0x000100FD,
+    0x00010038,
+};
+
+/// `shipped_query_lod` through a RelaxedPrecision sampler, whose TMU hands
+/// back the two as half-floats in one word (facet 1.269); the V3D's half of
+/// "shipped query lod mediump", whose cores' half is `queriedFragment`
+/// (since 1.115).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.269: "shipped query lod" through a RelaxedPrecision sampler,
+/// // whose TMU hands back the two as half-floats in one word.
+/// layout(set = 0, binding = 0) uniform mediump sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec2 lod = textureQueryLod(picture, at * at * 32.0);
+///     outColor = vec4(lod.x * 0.25, lod.y * 0.0625 + 0.5, 0.0, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_query_lod_mediump.frag -o ship_query_lod_mediump.spv   # 193 words
+/// spirv-val --target-env vulkan1.0 ship_query_lod_mediump.spv   # no output, and 0
+/// ```
+const shipped_query_lod_mediump = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002B, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000032, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000010,
+    0x00000019, 0x00030010, 0x00000004, 0x00000007, 0x00030047, 0x0000000D,
+    0x00000000, 0x00040047, 0x0000000D, 0x00000021, 0x00000000, 0x00040047,
+    0x0000000D, 0x00000022, 0x00000000, 0x00030047, 0x0000000E, 0x00000000,
+    0x00040047, 0x00000010, 0x0000001E, 0x00000000, 0x00040047, 0x00000019,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000002, 0x00090019, 0x0000000A, 0x00000006, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x0000000B, 0x0000000A, 0x00040020, 0x0000000C, 0x00000000, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040020, 0x0000000F,
+    0x00000001, 0x00000007, 0x0004003B, 0x0000000F, 0x00000010, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000014, 0x42000000, 0x00040017, 0x00000017,
+    0x00000006, 0x00000004, 0x00040020, 0x00000018, 0x00000003, 0x00000017,
+    0x0004003B, 0x00000018, 0x00000019, 0x00000003, 0x0004002B, 0x00000006,
+    0x0000001F, 0x3E800000, 0x0004002B, 0x00000006, 0x00000024, 0x3D800000,
+    0x0004002B, 0x00000006, 0x00000026, 0x3F000000, 0x0004002B, 0x00000006,
+    0x00000028, 0x00000000, 0x0004002B, 0x00000006, 0x00000029, 0x3F800000,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D,
+    0x00000007, 0x00000011, 0x00000010, 0x00050085, 0x00000007, 0x00000013,
+    0x00000011, 0x00000011, 0x0005008E, 0x00000007, 0x00000015, 0x00000013,
+    0x00000014, 0x00050069, 0x00000007, 0x00000016, 0x0000000E, 0x00000015,
+    0x00050051, 0x00000006, 0x0000001E, 0x00000016, 0x00000000, 0x00050085,
+    0x00000006, 0x00000020, 0x0000001E, 0x0000001F, 0x00050051, 0x00000006,
+    0x00000023, 0x00000016, 0x00000001, 0x00050085, 0x00000006, 0x00000025,
+    0x00000023, 0x00000024, 0x00050081, 0x00000006, 0x00000027, 0x00000025,
+    0x00000026, 0x00070050, 0x00000017, 0x0000002A, 0x00000020, 0x00000027,
+    0x00000028, 0x00000029, 0x0003003E, 0x00000019, 0x0000002A, 0x000100FD,
+    0x00010038,
 };
 
 /// glslc's own output, at -O, for textureSize and textureSamples of a
@@ -14580,6 +14744,44 @@ const gathered_throughs = [_]Through{
     },
 };
 
+/// textureQueryLod, the level a sample would read and the level of
+/// detail: the V3D's `shipped_query_lod` and `shipped_query_lod_mediump`,
+/// the cores' `queriedFragment`. "texture" lays the texture once over
+/// the quad, so the level of detail runs from about -6 at its near
+/// corner to 3 at the far one, and the level from 0 to 3; through the
+/// nearest level, and a bias of 1.5 with the level held to 1 and 2.5
+/// (facet 1.269; since 1.115).
+const queried_throughs = [_]Through{
+    .{
+        .label = "shipped query lod",
+        .what = "levels mixed",
+        .fragment = "shipped query lod",
+        .info = .{ .mipmap_mode = .linear, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped query lod",
+        .what = "the nearest level",
+        .fragment = "shipped query lod",
+        .info = .{ .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped query lod",
+        .what = "a bias of 1.5, the level held to 1 and 2.5",
+        .fragment = "shipped query lod",
+        .info = .{ .mipmap_mode = .linear, .mip_lod_bias = 1.5, .min_lod = 1, .max_lod = 2.5 },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped query lod",
+        .what = "levels mixed, in half-floats",
+        .fragment = "shipped query lod mediump",
+        .info = .{ .mipmap_mode = .linear, .max_lod = facet.texture.lod_unclamped },
+        .vertex = "texture",
+    },
+};
+
 /// A texture's sides at a level the program gives, and its levels:
 /// glslc's `shipped_size`, `shipped_size_layers` and
 /// `shipped_size_volume`, the cores' `sizedFragment`. "texture" runs the
@@ -14755,7 +14957,7 @@ const shipped_cubes_throughs = shipped: {
     break :shipped made;
 };
 
-const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs;
+const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs;
 
 /// What the shadow-map cases compare with (`Cases.shadowed`): the
 /// reference less than the depth, and greater (since 1.14).

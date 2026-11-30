@@ -2004,7 +2004,8 @@ fn unpackTexel(e: *Emit, at: u16, wide: bool) Error!void {
         }
         return;
     }
-    const whole = e.work.samplers[e.work.steps[at].at].whole;
+    // A lod query's two are half-floats of any image's (since 1.269).
+    const whole = if (e.work.steps[at].lookup == .query) .none else e.work.samplers[e.work.steps[at].at].whole;
     if (whole != .none) {
         const sixteen = try c.uniformUi(16);
         const down: vir.AddOp = if (whole == .signed) .asr else .shr;
@@ -2197,13 +2198,18 @@ fn emitTex(e: *Emit, each: Step, at: u16) Error!bool {
     if (each.lookup == .fetch_sample_level) _ = try tmuWrite(c, .tmub, try getSrc(e, each.from[0], 0));
     const s = try getSrc(e, each.a, 0);
     _ = try tmuWrite(c, .tmut, try getSrc(e, each.a, 1));
+    // A lod query's coordinate has no layer, and handle_tex_src writes
+    // its last float to TMUI all the same, of an array's: the
+    // coordinate's coord_components less one, which non_array_components
+    // keeps whole for a lod (v3d_tex.c:122-127, :211-213; since 1.269).
+    const queries = each.lookup == .query;
     switch (dim) {
         .flat => {},
         .volume, .cube => _ = try tmuWrite(c, .tmur, try getSrc(e, each.a, 2)),
-        .layers => _ = try tmuWrite(c, .tmui, try getSrc(e, each.a, 2)),
+        .layers => _ = try tmuWrite(c, .tmui, try getSrc(e, each.a, if (queries) 1 else 2)),
         .cubes => {
             _ = try tmuWrite(c, .tmur, try getSrc(e, each.a, 2));
-            _ = try tmuWrite(c, .tmui, try getSrc(e, each.a, 3));
+            _ = try tmuWrite(c, .tmui, try getSrc(e, each.a, if (queries) 2 else 3));
         },
     }
     // The comparator after the coordinate, as NIR's sources come
@@ -2234,9 +2240,11 @@ fn emitTex(e: *Emit, each: Step, at: u16) Error!bool {
     // a layer (:158-170), and a cube's level disabling the automatic one,
     // which TMUSLOD does for every other image (:135-150; since 1.180).
     // A gather's gather mode and component, and the automatic level
-    // disabled, its level the first (:261-264; since 1.268).
+    // disabled, its level the first (:261-264; since 1.268). A lod
+    // query's lod_query (:265), which has P2 written (:306-309; since
+    // 1.269).
     const gathers = each.lookup == .gather;
-    const p2_packed = texConfigP2(each.offsets, gathers or each.lookup == .lod and dim.cubic(), if (gathers) each.component else null);
+    const p2_packed = texConfigP2(each.offsets, gathers or each.lookup == .lod and dim.cubic(), if (gathers) each.component else null, queries);
     const needs_p2 = p2_packed != p2_default;
     if (!each.lookup.fetches()) {
         try wrtmuc(c, .tmu_config_p1, p1_packed | @as(u32, each.at) << 24);
@@ -2355,11 +2363,12 @@ fn minify(c: *Compile, size: Reg, level: Reg) Error!Reg {
 /// packs it (v3d_packet.xml:1578-1593): the operation in bits 20-23, the
 /// offsets along r, t and s four bits each at 16, 12 and 8, the automatic
 /// level disabled at bit 1. A sample's is V3D_TMU_OP_REGULAR and the
-/// fields it sets (since 1.180), and a gather's mode at bit 7 and the
-/// component it gathers at bits 5-6 (since 1.268); a gradient's and a
-/// level query's fields are not taken here.
-fn texConfigP2(offsets: [3]i8, disable_autolod: bool, gather: ?u2) u32 {
-    var packed_word: u32 = tmu_op_regular << 20 | @as(u32, @intFromBool(disable_autolod)) << 1;
+/// fields it sets (since 1.180), a gather's mode at bit 7 and the
+/// component it gathers at bits 5-6 (since 1.268), and a level of detail
+/// query's lod_query at bit 24 (since 1.269); a gradient's coefficient
+/// mode is not taken here.
+fn texConfigP2(offsets: [3]i8, disable_autolod: bool, gather: ?u2, lod_query: bool) u32 {
+    var packed_word: u32 = tmu_op_regular << 20 | @as(u32, @intFromBool(lod_query)) << 24 | @as(u32, @intFromBool(disable_autolod)) << 1;
     if (gather) |component| packed_word |= 1 << 7 | @as(u32, component) << 5;
     for (offsets, 0..) |offset, k| {
         const nibble: u32 = @as(u4, @bitCast(@as(i4, @intCast(offset))));

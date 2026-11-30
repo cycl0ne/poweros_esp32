@@ -143,6 +143,10 @@ pub const Op = enum(u16) {
     // A storage image's size: NIR's image_size (vtn_handle_image,
     // spirv_to_nir.c; since facet 1.219).
     image_query_size = 104,
+    // The level a sample would read and the level of detail it works
+    // out, GLSL's textureQueryLod: vtn's lod (spirv_to_nir.c:3110-3116;
+    // since facet 1.269).
+    image_query_lod = 105,
     image_query_levels = 106,
     // The samples of an image of four: NIR's texture_samples
     // (vtn_handle_texture, spirv_to_nir.c; since facet 1.263).

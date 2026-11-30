@@ -8729,4 +8729,16 @@ pub const LIBRARY_VERSION = 1;
 /// (v3dv_device.c:1171-1172). The cores' `texture.gatherBy` is
 /// llvmpipe's gather (lp_bld_sample_soa.c:1715-1765), for FacetBoth.
 /// Facet-wide: the profile refused it whatever the device.
-pub const LIBRARY_REVISION = 268;
+///
+/// 269: **textureQueryLod** (docs/facet-vulkan10.md item 59),
+/// OpImageQueryLod of Vulkan 1.0's ImageQuery capability, which the V3D's
+/// profile refused: vtn's lod (spirv_to_nir.c:3110-3116), at the image's
+/// floats but a layer (:3279-3283), of a 2D or a 3D image, a cube or an
+/// array of a 2D image or of cubes. The TMU answers it of P2's lod_query
+/// (v3d_tex.c:265), and writes TMUI the coordinate's last float of an
+/// array (:122-127, :211-213); lower_tex_packing unpacks its two as
+/// half-floats where the sampler's are (nir_lower_tex.c:1182-1194). Its
+/// coordinate needs the helper lanes (nir.c:3637-3649). The cores'
+/// `texture.lodBy` is llvmpipe's LODQ (lp_bld_sample_soa.c:3705-3718), for
+/// FacetBoth. Facet-wide: the profile refused it whatever the device.
+pub const LIBRARY_REVISION = 269;

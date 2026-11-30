@@ -349,6 +349,29 @@ test "anisotropy spreads its samples along the longer axis, at the shorter one's
     try testing.expectEqual(@as(u32, 0xFF80_8080), texture.sampleBy(&made, &wide, 0, point));
 }
 
+test "anisotropy reads the level of the shorter axis, which one sample would not (since facet 1.269)" {
+    const side = 8;
+    var memory: [side * side * 2]u64 = undefined;
+    try testing.expect(try Texture.bytes(.rgba8888, side, side, 4) <= @sizeOf(@TypeOf(memory)));
+    var made = try Texture.init(.rgba8888, side, side, 4, @ptrCast(&memory));
+    const black: u32 = 0xFF00_0000;
+    const white: u32 = 0xFFFF_FFFF;
+    // The first level white, the others black.
+    for (0..4) |level| {
+        const across = @as(u32, side) >> @intCast(level);
+        for (0..across) |y| for (0..across) |x| {
+            made.put(@intCast(level), @intCast(x), @intCast(y), if (level == 0) white else black);
+        };
+    }
+    // Eight texels across and one down: one sample reads level 3, and
+    // eight along the row read level 0, 8 / 8 texels each.
+    const point = Point{ .u = 0.5, .v = 0.5, .du_dx = 1, .dv_dy = 1.0 / @as(f32, side) };
+    var sampler = Sampler{ .mag_filter = .nearest, .min_filter = .nearest };
+    try testing.expectEqual(black, texture.sampleBy(&made, &sampler, 0, point));
+    sampler.anisotropy = 8;
+    try testing.expectEqual(white, texture.sampleBy(&made, &sampler, 0, point));
+}
+
 test "a shadow sample compares what it read with its reference, and mixes what passed" {
     const side = 4;
     var memory: [side * side]u64 = undefined;

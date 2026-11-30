@@ -842,26 +842,30 @@ pub const profile: spirv.Profile = .{
         // textureGather: vtn's tg4 (spirv_to_nir.c:3079-3087), which the
         // TMU gathers in P2's gather mode (v3d_tex.c:261-264; since 1.268).
         .image_gather,                   .image_dref_gather,
+        // A level of detail query, textureQueryLod: vtn's lod
+        // (spirv_to_nir.c:3110-3116), which the TMU answers of P2's
+        // lod_query (v3d_tex.c:265; since 1.269).
+        .image_query_lod,
         // A fragment program's derivatives, dFdx, dFdy and fwidth, and
         // their Fine and Coarse forms: vtn's ddx and ddy intrinsics
         // (vtn_alu.c:627-655), which v3d makes FDX and FDY
         // (nir_to_vir.c:4114-4127; since 1.267).
-        .dpdx,                                .dpdy,                                .fwidth,                         .dpdx_fine,
-        .dpdy_fine,                           .fwidth_fine,                         .dpdx_coarse,                    .dpdy_coarse,
-        .fwidth_coarse,
+                            .dpdx,                                .dpdy,                           .fwidth,
+        .dpdx_fine,                           .dpdy_fine,                           .fwidth_fine,                    .dpdx_coarse,
+        .dpdy_coarse,                         .fwidth_coarse,
         // An input attachment read where the pixel is, a subpassLoad
         // (since 1.215), or a storage image's texel; and one written
         // (since 1.218); and a storage image's size (since 1.219), and
         // an image of four's, and its samples (since 1.263).
-                              .image_read,                          .image_write,                    .image_query_size,
-        .image_query_samples,
+                              .image_read,                     .image_write,
+        .image_query_size,                    .image_query_samples,
         // The bit operations, as nir_lower_alu and nir_opt_algebraic lower
         // them for a device of no BFE, BFM or BFI (since 1.202).
-                        .bit_field_insert,                    .bit_field_s_extract,            .bit_field_u_extract,
-        .bit_reverse,                         .bit_count,
+                        .bit_field_insert,               .bit_field_s_extract,
+        .bit_field_u_extract,                 .bit_reverse,                         .bit_count,
         // A compute program's workgroup waiting for all its invocations
         // (since 1.203).
-                                  .control_barrier,
+                             .control_barrier,
     },
     // Workgroup: a compute program's shared memory (since 1.203).
     .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
@@ -1445,11 +1449,17 @@ pub const Lookup = enum(u8) {
     /// one (nir_tex_instr_has_implicit_derivative, nir.c:3637-3649;
     /// spirv_to_nir.c:3517-3524; since 1.268).
     gather,
+    /// A level of detail query, NIR's lod: P2's lod_query set, no level
+    /// written, and the lookup started at TMUS, or TMUSCM for a cube
+    /// (v3d_tex.c:265, :375-384). Its level is the quad's derivatives',
+    /// as a sample's of no Lod is (nir_tex_instr_has_implicit_derivative,
+    /// nir.c:3637-3649; since 1.269).
+    query,
 
     /// nir_tex_instr_has_implicit_derivative: whether the quad's helper
     /// pixels are needed for the coordinate.
     pub fn derived(lookup: Lookup) bool {
-        return lookup == .implicit or lookup == .bias;
+        return lookup == .implicit or lookup == .bias or lookup == .query;
     }
 
     /// Whether `from[0]` is a bias or a level, a TMUB write (since 1.209,
@@ -4273,9 +4283,10 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         // (nir_to_vir.c:2265, :2269-2279), which finds
                         // the arm without it (since 1.185).
                         .image_sample_implicit_lod, .image_sample_dref_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_explicit_lod, .image_fetch, .image_query_size_lod, .image_query_levels, .image_query_samples => texture = true,
-                        // So is a projected sample (since 1.266), and a
-                        // gather (since 1.268).
-                        .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod, .image_gather, .image_dref_gather => texture = true,
+                        // So is a projected sample (since 1.266), a
+                        // gather (since 1.268) and a level of detail
+                        // query (since 1.269).
+                        .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod, .image_gather, .image_dref_gather, .image_query_lod => texture = true,
                         // A subpassLoad is a txf; a storage image's texel
                         // read or written an image_load or an
                         // image_store, intrinsics
@@ -9520,6 +9531,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
         .image_sample_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_implicit_lod, .image_sample_dref_explicit_lod, .image_fetch => try readSample(work, instruction.op, operands),
         .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => try readSample(work, instruction.op, operands),
         .image_gather, .image_dref_gather => try readGather(work, instruction.op, operands),
+        .image_query_lod => try readQueryLod(work, operands),
         .dpdx, .dpdy, .fwidth, .dpdx_fine, .dpdy_fine, .fwidth_fine, .dpdx_coarse, .dpdy_coarse, .fwidth_coarse => try derivative(work, instruction.op, operands),
         // An input attachment's subpassLoad, or a storage image's texel
         // (since 1.218).
@@ -12497,6 +12509,49 @@ fn gatherComponent(work: *const Work, word: u32) Error!u2 {
     return @intCast(value);
 }
 
+/// An OpImageQueryLod, vtn's lod (spirv_to_nir.c:3110-3116), of a 2D
+/// or a 3D image or a cube, or an array of a 2D image or of cubes
+/// (vtn_assert, :3111-3114; a 1D image is no image this device takes):
+/// two floats, the level a sample there would read and the level of
+/// detail it works out. Its coordinate is the image's floats but a
+/// layer: vtn counts none for a lod's array (:3279-3283) and trims the
+/// coordinate to the count (:3294); nir_normalize_cubemap_coords
+/// normalizes a cube's, of no fourth float to put back for an array's
+/// (nir_normalize_cubemap_coords.c:31-65). It has no image operands.
+///
+/// The TMU answers it of P2's lod_query (v3d_tex.c:265), which has P2
+/// written (:306-309), the lookup started at TMUS or, for a cube, at
+/// TMUSCM (:375-384). It hands back the two floats as a sample does its
+/// first two: a word each, or, of 16-bit floats, the halves of one word,
+/// which lower_tex_packing unpacks as half-floats whatever the image's
+/// numbers are, the lod's dest_type a float's (spirv_to_nir.c:3115;
+/// nir_lower_tex.c:1182-1194, :1807-1811). Its level is the quad's
+/// derivatives', so the floats its coordinate is made of need the
+/// helper lanes (since 1.269).
+fn readQueryLod(work: *Work, operands: []const u32) Error!void {
+    // ResultType, Result, SampledImage, Coordinate.
+    if (operands.len != 4) return Error.Body;
+    const type_id = try idOf(operands[0]);
+    const id = try idOf(operands[1]);
+    if (try kindOf(work, type_id) != .f32x2) return Error.Type;
+    const which = work.sampler_of[try idOf(operands[2])];
+    if (which == none) return Error.Body;
+    // An image of four is sampled by no lod (the Vulkan environment's
+    // OpImageQueryLod of an image of MS 0).
+    if (work.samplers[which].multisampled) return Error.Body;
+    const queried = try put(work, .{
+        .tag = .sample,
+        .kind = .f32x2,
+        .a = try queriedAt(work, operands[3], work.samplers[which].dim),
+        .at = which,
+        .from = .{ none, 0, 0, 0 },
+        .lookup = .query,
+    });
+    work.step_of[id] = queried;
+    if (work.sampled == none) work.sampled = queried;
+    work.sample_count += 1;
+}
+
 /// An OpImageRead of an input attachment, vtn's image_deref_load of a
 /// GLSL_SAMPLER_DIM_SUBPASS, which nir_lower_input_attachments makes a
 /// txf of the attachment where the pixel is (try_lower_input_load,
@@ -13192,18 +13247,32 @@ fn sampleTexelOf(work: *Work, coordinate: u16, ms_index: u16, dim: SamplerDim) E
 }
 
 fn sampledAt(work: *Work, word: u32, dim: SamplerDim) Error!u16 {
-    const id = try idOf(word);
-    const kind = if (work.step_of[id] != none)
-        work.steps[work.step_of[id]].kind
-    else
-        std.enums.fromInt(Kind, work.wide[id]) orelse return Error.Type;
-    if (kind.parts() < dim.components()) return Error.Type;
-    const coordinate = try operand(work, word, kind);
+    const coordinate = try floatsAt(work, word, dim.components());
     return switch (dim) {
         .cube => normalizedCube(work, coordinate),
         .cubes => normalizedCubes(work, coordinate),
         else => coordinate,
     };
+}
+
+/// A lod query's coordinate (`readQueryLod`): the image's floats but a
+/// layer, two of a 2D image's or a 2D array's and three of the others',
+/// a cube's and a cube of an array's direction normalized as a cube's
+/// (since 1.269).
+fn queriedAt(work: *Work, word: u32, dim: SamplerDim) Error!u16 {
+    const coordinate = try floatsAt(work, word, if (dim == .flat or dim == .layers) 2 else 3);
+    return if (dim.cubic()) normalizedCube(work, coordinate) else coordinate;
+}
+
+/// A coordinate of at least `floats` floats, as it is.
+fn floatsAt(work: *Work, word: u32, floats: u8) Error!u16 {
+    const id = try idOf(word);
+    const kind = if (work.step_of[id] != none)
+        work.steps[work.step_of[id]].kind
+    else
+        std.enums.fromInt(Kind, work.wide[id]) orelse return Error.Type;
+    if (kind.parts() < floats) return Error.Type;
+    return operand(work, word, kind);
 }
 
 /// A cube of an array's coordinate, nir_normalize_cubemap_coords's
@@ -16006,6 +16075,148 @@ test "two gathers at one place are one where their components are, and two where
     try testing.expectEqual(@as(usize, 1), stepsOf(&arm, .begin_if));
     try testing.expectEqual(@as(usize, 0), stepsOf(&arm, .select));
     _ = try gatherOf(&arm);
+}
+
+/// The one sample of `work`'s program, a lod query (since 1.269).
+fn queryOf(work: *const Work) !Step {
+    const queried = try onlySample(work);
+    try testing.expectEqual(Lookup.query, queried.lookup);
+    try testing.expectEqual(Kind.f32x2, queried.kind);
+    return queried;
+}
+
+/// V3D42_TMU_CONFIG_PARAMETER_2 of a lod query: the op 15 at bit 20 and
+/// lod_query at 24 (v3d_packet.xml:1578-1593; since 1.269).
+const query_p2: u32 = 0x01F0_0000;
+
+test "a level of detail query, textureQueryLod, is vtn's lod: P2's lod_query, the lookup at TMUS, its two floats the TMU's first two words, and its place needing the helper lanes" {
+    // vtn's lod (spirv_to_nir.c:3110-3116); v3d_vir_emit_tex sets P2's
+    // lod_query (v3d_tex.c:265), which has P2 written (:306-309), and
+    // starts the lookup at TMUS (:382-384). Its P0 asks for the words
+    // of the floats read (:253-255), here both, a word each of 32-bit
+    // floats.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_query_lod);
+    const queried = try queryOf(&work);
+    try testing.expectEqual(Tag.sample, queried.tag);
+    try testing.expectEqual(none, queried.from[0]);
+    try expectTmuWritesEnding(code, &.{"tmut"}, "tmus");
+    try expectStream(&.{ textureOf(0, 0b11), .{ .sampler = .{ .bits = per_pixel_mask | output_type_32_bit } }, .{ .float = @bitCast(query_p2) } }, code.stream());
+    try testing.expectEqual(@as(usize, 2), countOf(code, "ldtmu"));
+    // The query itself skips the helper lanes, as a sample does that
+    // nothing a helper needs reads (nir_opt_load_skip_helpers.c:142-147).
+    for (work.program(), 0..) |each, k| if (each.tag == .sample) {
+        try testing.expect(work.skip_helpers[k]);
+    };
+    // Its level is the quad's derivatives'
+    // (nir_tex_instr_has_implicit_derivative, nir.c:3637-3649), so the
+    // texel it reads its place from needs the helper lanes
+    // (nir_opt_load_skip_helpers.c:151-156).
+    try testing.expect(Lookup.query.derived() and !Lookup.query.leveled() and !Lookup.query.fetches());
+    var dependent: Work = .{};
+    _ = try throughMesa(&dependent, &reference.glslc_query_lod_dependent);
+    var levelled: ?usize = null;
+    for (dependent.program(), 0..) |each, k| if (each.tag == .sample and each.lookup == .lod) {
+        levelled = k;
+    };
+    try testing.expect(!dependent.skip_helpers[levelled.?]);
+    // The plan writes no P2.
+    var plan: Work = .{};
+    try testing.expectError(Error.Operands, compile(&plan, &reference.glslc_query_lod));
+}
+
+test "a lod query's two half-floats are the halves of the TMU's first word, of an image of whole numbers too, and its level of detail alone the second word of 32-bit floats" {
+    // lower_tex_packing's packing_16 takes the lod's two floats out of
+    // the def's first 32 bits (nir_lower_tex.c:1182-1194), so the word
+    // read is the first alone; its dest_type is a float's
+    // (spirv_to_nir.c:3115), so an image of whole numbers gives the
+    // same unpacking (since 1.269).
+    var half: Work = .{};
+    const half_code = try throughMesa(&half, &reference.glslc_query_lod_mediump);
+    _ = try queryOf(&half);
+    try expectStream(&.{ textureOf(0, 0b01), .{ .sampler = .{ .bits = per_pixel_mask } }, .{ .float = @bitCast(query_p2) } }, half_code.stream());
+    try testing.expectEqual(@as(usize, 1), countOf(half_code, "ldtmu"));
+    var whole: Work = .{};
+    const whole_code = try throughMesa(&whole, &reference.glslc_query_lod_whole);
+    _ = try queryOf(&whole);
+    try testing.expectEqual(@as(usize, 0), countOf(whole_code, "shl") + countOf(whole_code, "shr") + countOf(whole_code, "asr"));
+    try testing.expectEqualSlices(Word, half_code.stream(), whole_code.stream());
+    try testing.expectEqualSlices(u64, half_code.words, whole_code.words);
+    // The second float alone: the second word.
+    var second: Work = .{};
+    const second_code = try throughMesa(&second, &reference.glslc_query_lod_y);
+    _ = try queryOf(&second);
+    try expectStream(&.{ textureOf(0, 0b10), .{ .sampler = .{ .bits = per_pixel_mask | output_type_32_bit } }, .{ .float = @bitCast(query_p2) } }, second_code.stream());
+    try testing.expectEqual(@as(usize, 1), countOf(second_code, "ldtmu"));
+}
+
+test "a lod query of a 2D array is at two floats and writes the second to TMUI as well, of a cube at TMUSCM, of a cube of an array at three, the third to TMUI, of a 3D image at TMUS, and of a comparison's sampler compares nothing" {
+    // vtn counts no layer for a lod (spirv_to_nir.c:3279-3283), and
+    // handle_tex_src writes the coordinate's last float to TMUI of an
+    // array, non_array_components the whole coordinate for a lod
+    // (v3d_tex.c:122-127, :211-213). A cube's lookup is started at
+    // TMUSCM (:378-379; since 1.269).
+    var layers: Work = .{};
+    const layers_code = try throughMesa(&layers, &reference.glslc_query_lod_layers);
+    _ = try queryOf(&layers);
+    try expectTmuWritesEnding(layers_code, &.{ "tmut", "tmui" }, "tmus");
+    var names: [8][2][16]u8 = undefined;
+    var into: [8]TmuWrite = undefined;
+    const writes = tmuWrites(layers_code, &names, &into);
+    var t_source: ?[]const u8 = null;
+    var i_source: ?[]const u8 = null;
+    for (writes) |each| {
+        if (std.mem.eql(u8, each.name, "tmut")) t_source = each.source;
+        if (std.mem.eql(u8, each.name, "tmui")) i_source = each.source;
+    }
+    try testing.expectEqualStrings(t_source.?, i_source.?);
+    const cases = .{
+        .{ &reference.glslc_query_lod_cube, &[_][]const u8{ "tmut", "tmur" }, "tmuscm" },
+        .{ &reference.glslc_query_lod_cubes, &[_][]const u8{ "tmut", "tmur", "tmui" }, "tmuscm" },
+        .{ &reference.glslc_query_lod_volume, &[_][]const u8{ "tmut", "tmur" }, "tmus" },
+        .{ &reference.glslc_query_lod_shadow, &[_][]const u8{"tmut"}, "tmus" },
+    };
+    inline for (cases) |case| {
+        var each: Work = .{};
+        const each_code = try throughMesa(&each, case[0]);
+        _ = try queryOf(&each);
+        try expectTmuWritesEnding(each_code, case[1], case[2]);
+        const stream = each_code.stream();
+        try testing.expectEqual(Word{ .float = @bitCast(query_p2) }, stream[stream.len - 1]);
+    }
+    // A cube's direction is normalized, by the reciprocal of its largest
+    // magnitude (nir_normalize_cubemap_coords.c:56-58), and of a cube of
+    // an array TMUI has the float TMUR has, the normalized r.
+    var cube: Work = .{};
+    try testing.expectEqual(@as(usize, 1), countOf(try throughMesa(&cube, &reference.glslc_query_lod_cube), "recip"));
+    var cubes: Work = .{};
+    const cubes_code = try throughMesa(&cubes, &reference.glslc_query_lod_cubes);
+    try testing.expectEqual(@as(usize, 1), countOf(cubes_code, "recip"));
+    const cube_writes = tmuWrites(cubes_code, &names, &into);
+    var r_source: ?[]const u8 = null;
+    i_source = null;
+    for (cube_writes) |each| {
+        if (std.mem.eql(u8, each.name, "tmur")) r_source = each.source;
+        if (std.mem.eql(u8, each.name, "tmui")) i_source = each.source;
+    }
+    try testing.expectEqualStrings(r_source.?, i_source.?);
+}
+
+test "a lod query's result is two floats, its coordinate at least the image's floats but a layer, and its image not one of four; in a selection's arm it keeps the selection a branch" {
+    var work: Work = .{};
+    // Four floats are no OpImageQueryLod's result, nor one float its
+    // coordinate (since 1.269).
+    try expectRefusal(Error.Type, throughMesa(&work, &comptime patched(&reference.glslc_query_lod, .image_query_lod, 0, 0, 7)));
+    try expectRefusal(Error.Type, throughMesa(&work, &comptime patched(&reference.glslc_query_lod, .image_query_lod, 0, 3, 20)));
+    // An image of four.
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.glslc_query_lod, .type_image, 0, 5, 1)));
+    // A tex instruction, which block_check_for_allowed_instrs lets
+    // through no arm (nir_opt_peephole_select.c:59-326).
+    var arm: Work = .{};
+    _ = try throughMesa(&arm, &reference.glslc_query_lod_arm);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&arm, .begin_if));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&arm, .select));
+    _ = try queryOf(&arm);
 }
 
 test "a cube of an array, of SampledCubeArray, is sampled at its direction normalized as a cube's and its cube as it is: the third float to TMUR, the fourth to TMUI, the lookup at TMUSCM (since 1.235)" {
