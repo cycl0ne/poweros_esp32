@@ -254,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.107 (29.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.108 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -3792,6 +3792,19 @@ fn insertedOf(base: u32, insert: u32, offset: u32, bits: u32) u32 {
     return (base & ~mask) | (@as(u32, @truncate(@as(u64, insert) << @intCast(offset))) & mask);
 }
 
+/// What `shipped_partly_in_loop` makes of `color` (since 1.108): the
+/// first of each pair is of `q.x * 0`, so a constant, and the second
+/// computed - the words' 7 q.y + 2 held to a byte, the floats' 3 q.z +
+/// 0.25 of the blue made a byte too.
+fn partlyInLoopOf(color: [4]f32) [4]f32 {
+    var q: [3]u32 = undefined;
+    for (&q, color[0..3]) |*each, v| each.* = @intFromFloat(@max(v * 255.0, 0.0));
+    const none = q[0] *% 0;
+    const w = [2]u32{ none *% 5 +% 1, q[1] *% 7 +% 2 };
+    const f = [2]f32{ @as(f32, @floatFromInt(none +% 4)) * 2.0 + 0.5, @as(f32, @floatFromInt(q[2])) * 3.0 + 0.25 };
+    return .{ @as(f32, @floatFromInt(w[0])) * 0.125, @as(f32, @floatFromInt(w[1] & 255)) / 255.0, f[0] * 0.0625, f[1] / 1024.0 };
+}
+
 /// What `shipped_bits` makes of `color`, by GLSL's definitions:
 /// @popCount and @bitReverse, and the field's bits worked out in 64
 /// (since 1.66).
@@ -4029,6 +4042,9 @@ const shipped_entries = [_]shader.Entry{
     // Through `robust_read_set` and `robust_vertex_set` (since 1.105).
     shader.fragment("shipped robust read", &robustReadFragment, 4),
     shader.vertex("shipped robust vertex", &robustVertex, 4),
+    // A vector made partly constant in the V3D's loop of passes (since
+    // 1.108).
+    shader.fragment("shipped partly in loop", curveFragment(partlyInLoopOf), 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -4386,7 +4402,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_extended_numbers),     Shipped.FineBlue.spirv,                     shader.Spirv.of(&shipped_fine_blue_mediump),   shader.Spirv.of(&shipped_whole_loaded),
     shader.Spirv.of(&shipped_wide_stored),          shader.Spirv.of(&shipped_wide_numbers),     shader.Spirv.of(&shipped_narrow_stored),       shader.Spirv.of(&shipped_narrow_numbers),
     shader.Spirv.of(&shipped_snorm_stored),         shader.Spirv.of(&shipped_snorm_numbers),    shader.Spirv.of(&shipped_ten_stored),          shader.Spirv.of(&shipped_ten_numbers),
-    shader.Spirv.of(&shipped_robust),               shader.Spirv.of(&shipped_robust_read),      shader.Spirv.of(&shipped_robust_vertex),
+    shader.Spirv.of(&shipped_robust),               shader.Spirv.of(&shipped_robust_read),      shader.Spirv.of(&shipped_robust_vertex),       shader.Spirv.of(&shipped_partly_in_loop),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -10898,6 +10914,111 @@ const shipped_determinant4 = [_]u32{
     0x00000078, 0x00000074, 0x00050081, 0x00000006, 0x0000007B, 0x00000079,
     0x0000007A, 0x00070050, 0x00000007, 0x0000007C, 0x0000005E, 0x00000068,
     0x00000076, 0x0000007B, 0x0003003E, 0x0000005A, 0x0000007C, 0x000100FD,
+    0x00010038,
+};
+
+/// glslc's own output, without -O, for a vector made partly constant only
+/// in v3d's loop of passes: the V3D's half of "shipped partly constant in
+/// the loop", whose cores' half is `partlyInLoopOf` (since 1.108).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.262: a vector made partly constant only in v3d's loop of
+/// // passes. q.x * 0u is 0 by nir_opt_algebraic's (('imul', a, 0), 0), so
+/// // the first of each pair below is a constant from the second round on:
+/// // the words one product and one sum of the second, and the floats too,
+/// // their conversion and their 4.0 * 2.0 split and folded. Compiled
+/// // without -O, whose spirv-opt would fold the product itself.
+/// layout(location = 0) in vec4 color;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     uvec2 q = uvec2(color.xy * 255.0);
+///     uint none = q.x * 0u;
+///     uvec2 w = uvec2(none, q.y) * uvec2(5u, 7u) + uvec2(1u, 2u);
+///     vec2 f = vec2(uvec2(none + 4u, uint(color.z * 255.0))) * vec2(2.0, 3.0) + vec2(0.5, 0.25);
+///     outColor = vec4(float(w.x) * 0.125, float(w.y & 255u) / 255.0, f.x * 0.0625, f.y / 1024.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag partly_drawn.frag -o partly_drawn.spv   # 445 words
+/// spirv-val --target-env vulkan1.0 partly_drawn.spv   # no output, and 0
+/// ```
+const shipped_partly_in_loop = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000052, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x0000003C, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00030005, 0x00000009, 0x00000071,
+    0x00040005, 0x0000000D, 0x6F6C6F63, 0x00000072, 0x00040005, 0x00000015,
+    0x656E6F6E, 0x00000000, 0x00030005, 0x0000001A, 0x00000077, 0x00030005,
+    0x00000028, 0x00000066, 0x00050005, 0x0000003C, 0x4374756F, 0x726F6C6F,
+    0x00000000, 0x00040047, 0x0000000D, 0x0000001E, 0x00000000, 0x00040047,
+    0x0000003C, 0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000000,
+    0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00040020, 0x00000008,
+    0x00000007, 0x00000007, 0x00030016, 0x0000000A, 0x00000020, 0x00040017,
+    0x0000000B, 0x0000000A, 0x00000004, 0x00040020, 0x0000000C, 0x00000001,
+    0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000001, 0x00040017,
+    0x0000000E, 0x0000000A, 0x00000002, 0x0004002B, 0x0000000A, 0x00000011,
+    0x437F0000, 0x00040020, 0x00000014, 0x00000007, 0x00000006, 0x0004002B,
+    0x00000006, 0x00000016, 0x00000000, 0x0004002B, 0x00000006, 0x0000001C,
+    0x00000001, 0x0004002B, 0x00000006, 0x00000020, 0x00000005, 0x0004002B,
+    0x00000006, 0x00000021, 0x00000007, 0x0005002C, 0x00000007, 0x00000022,
+    0x00000020, 0x00000021, 0x0004002B, 0x00000006, 0x00000024, 0x00000002,
+    0x0005002C, 0x00000007, 0x00000025, 0x0000001C, 0x00000024, 0x00040020,
+    0x00000027, 0x00000007, 0x0000000E, 0x0004002B, 0x00000006, 0x0000002A,
+    0x00000004, 0x00040020, 0x0000002C, 0x00000001, 0x0000000A, 0x0004002B,
+    0x0000000A, 0x00000033, 0x40000000, 0x0004002B, 0x0000000A, 0x00000034,
+    0x40400000, 0x0005002C, 0x0000000E, 0x00000035, 0x00000033, 0x00000034,
+    0x0004002B, 0x0000000A, 0x00000037, 0x3F000000, 0x0004002B, 0x0000000A,
+    0x00000038, 0x3E800000, 0x0005002C, 0x0000000E, 0x00000039, 0x00000037,
+    0x00000038, 0x00040020, 0x0000003B, 0x00000003, 0x0000000B, 0x0004003B,
+    0x0000003B, 0x0000003C, 0x00000003, 0x0004002B, 0x0000000A, 0x00000040,
+    0x3E000000, 0x0004002B, 0x00000006, 0x00000044, 0x000000FF, 0x00040020,
+    0x00000048, 0x00000007, 0x0000000A, 0x0004002B, 0x0000000A, 0x0000004B,
+    0x3D800000, 0x0004002B, 0x0000000A, 0x0000004F, 0x44800000, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000007, 0x0004003B, 0x00000014,
+    0x00000015, 0x00000007, 0x0004003B, 0x00000008, 0x0000001A, 0x00000007,
+    0x0004003B, 0x00000027, 0x00000028, 0x00000007, 0x0004003D, 0x0000000B,
+    0x0000000F, 0x0000000D, 0x0007004F, 0x0000000E, 0x00000010, 0x0000000F,
+    0x0000000F, 0x00000000, 0x00000001, 0x0005008E, 0x0000000E, 0x00000012,
+    0x00000010, 0x00000011, 0x0004006D, 0x00000007, 0x00000013, 0x00000012,
+    0x0003003E, 0x00000009, 0x00000013, 0x00050041, 0x00000014, 0x00000017,
+    0x00000009, 0x00000016, 0x0004003D, 0x00000006, 0x00000018, 0x00000017,
+    0x00050084, 0x00000006, 0x00000019, 0x00000018, 0x00000016, 0x0003003E,
+    0x00000015, 0x00000019, 0x0004003D, 0x00000006, 0x0000001B, 0x00000015,
+    0x00050041, 0x00000014, 0x0000001D, 0x00000009, 0x0000001C, 0x0004003D,
+    0x00000006, 0x0000001E, 0x0000001D, 0x00050050, 0x00000007, 0x0000001F,
+    0x0000001B, 0x0000001E, 0x00050084, 0x00000007, 0x00000023, 0x0000001F,
+    0x00000022, 0x00050080, 0x00000007, 0x00000026, 0x00000023, 0x00000025,
+    0x0003003E, 0x0000001A, 0x00000026, 0x0004003D, 0x00000006, 0x00000029,
+    0x00000015, 0x00050080, 0x00000006, 0x0000002B, 0x00000029, 0x0000002A,
+    0x00050041, 0x0000002C, 0x0000002D, 0x0000000D, 0x00000024, 0x0004003D,
+    0x0000000A, 0x0000002E, 0x0000002D, 0x00050085, 0x0000000A, 0x0000002F,
+    0x0000002E, 0x00000011, 0x0004006D, 0x00000006, 0x00000030, 0x0000002F,
+    0x00050050, 0x00000007, 0x00000031, 0x0000002B, 0x00000030, 0x00040070,
+    0x0000000E, 0x00000032, 0x00000031, 0x00050085, 0x0000000E, 0x00000036,
+    0x00000032, 0x00000035, 0x00050081, 0x0000000E, 0x0000003A, 0x00000036,
+    0x00000039, 0x0003003E, 0x00000028, 0x0000003A, 0x00050041, 0x00000014,
+    0x0000003D, 0x0000001A, 0x00000016, 0x0004003D, 0x00000006, 0x0000003E,
+    0x0000003D, 0x00040070, 0x0000000A, 0x0000003F, 0x0000003E, 0x00050085,
+    0x0000000A, 0x00000041, 0x0000003F, 0x00000040, 0x00050041, 0x00000014,
+    0x00000042, 0x0000001A, 0x0000001C, 0x0004003D, 0x00000006, 0x00000043,
+    0x00000042, 0x000500C7, 0x00000006, 0x00000045, 0x00000043, 0x00000044,
+    0x00040070, 0x0000000A, 0x00000046, 0x00000045, 0x00050088, 0x0000000A,
+    0x00000047, 0x00000046, 0x00000011, 0x00050041, 0x00000048, 0x00000049,
+    0x00000028, 0x00000016, 0x0004003D, 0x0000000A, 0x0000004A, 0x00000049,
+    0x00050085, 0x0000000A, 0x0000004C, 0x0000004A, 0x0000004B, 0x00050041,
+    0x00000048, 0x0000004D, 0x00000028, 0x0000001C, 0x0004003D, 0x0000000A,
+    0x0000004E, 0x0000004D, 0x00050088, 0x0000000A, 0x00000050, 0x0000004E,
+    0x0000004F, 0x00070050, 0x0000000B, 0x00000051, 0x00000041, 0x00000047,
+    0x0000004C, 0x00000050, 0x0003003E, 0x0000003C, 0x00000051, 0x000100FD,
     0x00010038,
 };
 
@@ -18461,6 +18582,9 @@ const cases = [_]Case{
     .{ .name = "shipped matrix inverse", .run = Cases.shipped("as it is", "shipped matrix inverse", false, clockwise_at) },
     .{ .name = "shipped determinant of a mat4", .run = Cases.shipped("as it is", "shipped determinant of a mat4", false, clockwise_at) },
     .{ .name = "shipped bit operations", .run = Cases.shipped("as it is", "shipped bits", false, clockwise_at) },
+    // A vector made partly constant in the V3D's loop of passes, and
+    // float(0u) folded there (facet 1.262; since 1.108).
+    .{ .name = "shipped partly constant in the loop", .run = Cases.shipped("as it is", "shipped partly in loop", false, clockwise_at) },
     .{ .name = "shipped flat varying", .run = Cases.shipped("shipped flat vertex", "shipped flat colour", false, clockwise_at) },
     .{ .name = "shipped flat integer", .run = Cases.shipped("shipped flat integer vertex", "shipped flat integer", false, clockwise_at) },
     .{ .name = "shipped noperspective", .run = Cases.shipped("shipped noperspective vertex", "shipped noperspective", false, clockwise_at) },
