@@ -3573,6 +3573,17 @@ fn chosenLevel(texture: *const Texture, sampler: *const Sampler, point: Point) C
     const wanted = levelOf(texture, point);
     // Vulkan's rule: the level before it is held says which filter it is.
     const filter = if (wanted + sampler.lod_bias <= 0) sampler.mag_filter else sampler.min_filter;
+    const along = spreadOf(texture, sampler, point, wanted);
+    return .{ .level = held(along.level + sampler.lod_bias, sampler, last), .taps = along.taps, .filter = filter };
+}
+
+/// A level and the samples taken at it: the point's own, `wanted`, and
+/// one, or where the sampler is anisotropic up to `anisotropy` samples
+/// along the longer axis at the level of the shorter. (Since 1.269, out
+/// of `chosenLevel`.)
+const Spread = struct { level: f32, taps: u32 };
+
+fn spreadOf(texture: *const Texture, sampler: *const Sampler, point: Point, wanted: f32) Spread {
     var taps: u32 = 1;
     var level = wanted;
     if (sampler.anisotropy > 1 and texture.levels > 0) {
@@ -3591,7 +3602,41 @@ fn chosenLevel(texture: *const Texture, sampler: *const Sampler, point: Point) C
             level = @log2(longer / @as(f32, @floatFromInt(taps)));
         }
     }
-    return .{ .level = held(level + sampler.lod_bias, sampler, last), .taps = taps, .filter = filter };
+    return .{ .level = level, .taps = taps };
+}
+
+/// What SPIR-V's OpImageQueryLod gives, GLSL's textureQueryLod: the level
+/// a sample at `point` would read, first, and the level of detail it
+/// works out, as lavapipe's llvmpipe has them (LP_SAMPLER_OP_LODQ,
+/// gallivm/lp_bld_sample_soa.c:3705-3718).
+///
+/// The level of detail is log2 of the longer of the distances the
+/// coordinates move in texels of level 0, as lp_build_lod_selector takes
+/// it for a query: the logarithm exact and rho not approximated
+/// (lp_bld_sample.c:1244-1247; lp_bld_sample_soa.c:3343-3348), so -inf
+/// where the point does not move; the shorter axis's where the sampler
+/// is anisotropic (`spreadOf`), and the sampler's bias added
+/// (lp_bld_sample.c:1265-1277). The level is that held to the sampler's
+/// clamp (:1279-1314), the nearest whole one, the even one of two, where
+/// `mipmap` is `nearest` (lp_build_round's llvm.roundeven, lp_bld_arit.c:
+/// 1889-1906), and held to the texture's levels
+/// (lp_bld_sample_soa.c:2466-2481). A 2D texture's or a layer's, the
+/// point's u and v. (Since 1.269.)
+pub fn lodBy(texture: *const Texture, sampler: *const Sampler, point: Point) [2]f32 {
+    const sides = sidesOf(texture);
+    const across = axisLength(point.du_dx * sides[0], point.dv_dx * sides[1]);
+    const down = axisLength(point.du_dy * sides[0], point.dv_dy * sides[1]);
+    const lod = spreadOf(texture, sampler, point, @log2(@max(across, down))).level + sampler.lod_bias;
+    var level = @min(@max(lod, sampler.min_lod), sampler.max_lod);
+    if (sampler.mipmap == .nearest) level = roundEven(level);
+    const last: f32 = @floatFromInt(texture.levels - 1);
+    return .{ @min(@max(level, 0), last), lod };
+}
+
+/// The nearest whole number, the even one of two: llvm.roundeven's.
+inline fn roundEven(value: f32) f32 {
+    if (@abs(value - @trunc(value)) == 0.5) return 2 * @round(value / 2);
+    return @round(value);
 }
 
 /// The levels a sample reads and how much of the second: the nearer one
@@ -3861,4 +3906,35 @@ test "a gather reads the four texels a bilinear sample would mix, red (i0, j1), 
     var referred = point;
     referred.reference = @as(f32, 0x30) / 255.0;
     try testing.expectEqual(@as(u32, 0x0000_FFFF), gatherBy(&made, &compared, 0, referred, 0));
+}
+
+test "a level of detail query gives the level a sample would read and the level of detail, the sampler's bias in both, the level held to its clamp and the texture's levels, the nearest of two the even one (since facet 1.269)" {
+    const testing = std.testing;
+    var texels: [32768]u8 align(8) = undefined;
+    try testing.expect(try Texture.bytes(.argb8888, 64, 64, 7) <= texels.len);
+    const made = try Texture.init(.argb8888, 64, 64, 7, &texels);
+    const mixed = Sampler{ .mipmap = .linear };
+    // Four texels a pixel along u: level 2; a quarter of one: -2, which
+    // reads the first level.
+    try testing.expectEqual([2]f32{ 2, 2 }, lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5, .du_dx = 4.0 / 64.0 }));
+    try testing.expectEqual([2]f32{ 0, -2 }, lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5, .dv_dy = 0.25 / 64.0 }));
+    // The longer of the two axes; past the last level, the last.
+    try testing.expectEqual([2]f32{ 3, 3 }, lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5, .du_dx = 2.0 / 64.0, .du_dy = 8.0 / 64.0 }));
+    try testing.expectEqual([2]f32{ 6, 10 }, lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5, .du_dx = 1024.0 / 64.0 }));
+    // A point that does not move: -inf.
+    const still = lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5 });
+    try testing.expectEqual(@as(f32, 0), still[0]);
+    try testing.expect(std.math.isNegativeInf(still[1]));
+    // The bias in both, the level held to 1 and 2.5.
+    const shifted = Sampler{ .mipmap = .linear, .lod_bias = 1.5, .min_lod = 1, .max_lod = 2.5 };
+    try testing.expectEqual([2]f32{ 2.5, 3.5 }, lodBy(&made, &shifted, .{ .u = 0.5, .v = 0.5, .du_dx = 4.0 / 64.0 }));
+    try testing.expectEqual([2]f32{ 1, -1.5 }, lodBy(&made, &shifted, .{ .u = 0.5, .v = 0.5, .du_dx = 0.125 / 64.0 }));
+    // The nearest level: 1.5 is 2 and 2.5 is 2 as well.
+    const nearest = Sampler{ .lod_bias = 0.5 };
+    try testing.expectEqual([2]f32{ 2, 1.5 }, lodBy(&made, &nearest, .{ .u = 0.5, .v = 0.5, .du_dx = 2.0 / 64.0 }));
+    try testing.expectEqual([2]f32{ 2, 2.5 }, lodBy(&made, &nearest, .{ .u = 0.5, .v = 0.5, .du_dx = 4.0 / 64.0 }));
+    try testing.expectEqual([2]f32{ 3, 3.25 }, lodBy(&made, &Sampler{ .lod_bias = -0.75 }, .{ .u = 0.5, .v = 0.5, .du_dx = 16.0 / 64.0 }));
+    // Anisotropic: four samples along 8 texels, at the level of 2.
+    const spreading = Sampler{ .mipmap = .linear, .anisotropy = 4 };
+    try testing.expectEqual([2]f32{ 1, 1 }, lodBy(&made, &spreading, .{ .u = 0.5, .v = 0.5, .du_dx = 8.0 / 64.0, .dv_dy = 2.0 / 64.0 }));
 }
