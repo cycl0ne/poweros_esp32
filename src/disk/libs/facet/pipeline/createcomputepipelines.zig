@@ -7,7 +7,8 @@ const FacetBase = @import("../facet_base.zig").FacetBase;
 const shader = facet.shader;
 const _objects = @import("../_objects.zig");
 const Device = @import("../device/_device.zig").Device;
-const Pipeline = @import("_pipeline.zig").Pipeline;
+const _pipeline = @import("_pipeline.zig");
+const Pipeline = _pipeline.Pipeline;
 const _shader = @import("../shader/_shader.zig");
 
 /// `count` compute pipelines, one for each of `infos`, into `pipelines`.
@@ -37,7 +38,10 @@ const _shader = @import("../shader/_shader.zig");
 /// device's limits (VUID-RuntimeSpirv-x-06429, -y-06430, -z-06431,
 /// -x-06432, -Workgroup-06530; `error_feature_not_present` until 1.133);
 /// `error_feature_not_present` for a stage whose `specialization_info`
-/// names a constant (since 1.80); `error_out_of_host_memory`, and
+/// names a constant on a device that does not compile the stage's SPIR-V
+/// (since 1.80, on every device until 1.274); `error_validation_failed`
+/// for a `specialization_info` whose entries are not inside its data, or
+/// name one constant twice (since 1.274); `error_out_of_host_memory`, and
 /// `error_out_of_device_memory` where the device found no memory for its
 /// program (since 1.195). Those made are made either way.
 ///
@@ -59,14 +63,20 @@ const _shader = @import("../shader/_shader.zig");
 /// `max_compute_shared_memory_size` bytes, is refused here rather than cut
 /// to what fits.
 ///
-/// Specialization constants are not honoured: a stage whose
-/// `specialization_info` names any (`map_entry_count` above 0) is refused
-/// with `error_feature_not_present` rather than made with the constants
-/// dropped, which would run what the program did not ask for (since 1.80;
-/// before it the pointer was read by nothing and no one was told). A
-/// `SpecializationInfo` of no entries specializes nothing, as in Vulkan,
-/// and is made: a program that fills the struct for every stage and leaves
-/// it empty where it has no constants is not turned away.
+/// Specialization constants are honoured by a device that compiles the
+/// stage's SPIR-V: a CM5's V3D compiles a compute shader with the values
+/// `specialization_info` gives its constants, as spirv_to_nir specializes
+/// the module it reads (vk_nir.c:279-284, vtn_constants.c:80-101), a
+/// workgroup size among them, and refuses the pipeline with
+/// `error_feature_not_present` where it cannot, rather than run the
+/// function, which knows nothing of them (since 1.274). The cores refuse
+/// every stage whose `specialization_info` names any (`map_entry_count`
+/// above 0), as every device did from 1.80 to 1.273, rather than run it
+/// with the constants dropped; before 1.80 the pointer was read by nothing
+/// and no one was told. A `SpecializationInfo` of no entries specializes
+/// nothing, as in Vulkan, and is made: a program that fills the struct for
+/// every stage and leaves it empty where it has no constants is not
+/// turned away.
 ///
 /// CONTEXT:
 /// - Waits: yes, for memory.
@@ -99,17 +109,15 @@ pub fn CreateComputePipelines(base: *FacetBase, device: *facet.Device, cache: ?*
     var result: facet.Result = .success;
     for (infos[0..count], pipelines[0..count]) |*info, *pipeline| {
         pipeline.* = null;
-        // Specialization constants are not honoured, and a pipeline that
-        // ran with them dropped would run something the program did not
-        // ask for: refused instead (since 1.80). A `SpecializationInfo` of
-        // no entries specializes nothing, which is what a program that
-        // fills the struct unconditionally gives: that is not refused.
-        if (info.stage.specialization_info) |asked| {
-            if (asked.map_entry_count != 0) {
-                if (result == .success) result = .error_feature_not_present;
-                continue;
-            }
-        }
+        // Its specialization constants, which the driver compiles the
+        // words with or refuses the pipeline over (since 1.274; refused
+        // here on every device from 1.80). A `SpecializationInfo` of no
+        // entries specializes nothing, which is what a program that fills
+        // the struct unconditionally gives: that is null.
+        const specialization = _pipeline.specializationOf(info.stage.specialization_info) catch {
+            if (result == .success) result = .error_validation_failed;
+            continue;
+        };
         const module = _objects.of(_shader.ShaderModule, info.stage.module);
         const at = (if (info.stage.stage == facet.SHADER_STAGE_COMPUTE) _shader.findAt(module, facet.SHADER_STAGE_COMPUTE, info.stage.name) else null) orelse {
             if (result == .success) result = .error_invalid_shader_nv;
@@ -142,7 +150,10 @@ pub fn CreateComputePipelines(base: *FacetBase, device: *facet.Device, cache: ?*
         // The words beside the function, which a device that compiles
         // makes its program of (since 1.195).
         made.compute_words = module.wordsAt(at);
+        made.compute_specialization = specialization;
         const translated = owner.physical.ops.make_pipeline(made);
+        // The program's memory, read in `make_pipeline` alone.
+        made.compute_specialization = null;
         if (translated != .success) {
             _objects.destroy(base.sys_base, made);
             if (result == .success) result = translated;

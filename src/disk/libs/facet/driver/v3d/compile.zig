@@ -907,6 +907,10 @@ pub const profile: spirv.Profile = .{
         // A bool constant, which the walk folds as Mesa's passes do
         // (`truthStep`; since 1.273).
                                 .constant_true,                       .constant_false,
+        // Specialization constants, each read with the value the pipeline
+        // gives its SpecId (`specializedWord`; since 1.274).
+                        .spec_constant_true,
+        .spec_constant_false,                 .spec_constant,                       .spec_constant_composite,        .spec_constant_op,
     },
     // Workgroup: a compute program's shared memory (since 1.203).
     .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
@@ -2168,6 +2172,12 @@ pub const Work = struct {
     binding: [most_ids]u16 = @splat(none),
     /// From OpDecorate InputAttachmentIndex, or `no_tile` (since 1.237).
     attachment_index: [most_ids]u8 = @splat(no_tile),
+    /// From OpDecorate SpecId, where `specialized` is set: the id the
+    /// pipeline gives a specialization constant's value by (since 1.274).
+    spec_id: [most_ids]u32 = @splat(0),
+    specialized: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// The values the pipeline gives them (`specializedWord`; since 1.274).
+    specialization: Specialization = .{},
     /// What the fragment program is compiled for: the render target each
     /// input attachment of the subpass is, by its index, where the
     /// subpass draws into it as well (`Key.tile_inputs`, since 1.237).
@@ -2648,33 +2658,55 @@ pub fn compile(work: *Work, words: []const u32) Error!Code {
 /// sets as well, which Mesa makes once for the device (v3d_compiler_init,
 /// vir.c:535) and which are four classes of 64 registers or fewer here.
 /// What it answers is in `work`, as `compile`'s is.
-pub fn compileThroughMesa(work: *Work, words: []const u32, child: std.mem.Allocator, key: Key) (Error || std.mem.Allocator.Error)!Code {
+pub fn compileThroughMesa(work: *Work, words: []const u32, specialization: Specialization, child: std.mem.Allocator, key: Key) (Error || std.mem.Allocator.Error)!Code {
     var arena = std.heap.ArenaAllocator.init(child);
     defer arena.deinit();
     const allocator = arena.allocator();
     const compiler = allocate.initRegSets(allocator) catch return error.OutOfMemory;
-    return compileVir(work, words, allocator, &compiler, key);
+    return compileVir(work, words, specialization, allocator, &compiler, key);
 }
 
 /// What the pipeline says beside the words (`to_vir.Key`, since 1.149).
 pub const Key = to_vir.Key;
+
+/// The specialization constants a stage is compiled with: Vulkan's
+/// VkSpecializationInfo as vk_spec_info_to_nir_spirv hands it to
+/// spirv_to_nir (vk_util.c:86-115, vk_nir.c:279-284), each entry the
+/// bytes in `data` of the value of the constant whose SpecId it names
+/// (`specializedWord`). CreateGraphicsPipelines and
+/// CreateComputePipelines have held each entry inside `data`, as
+/// vk_spec_info_to_nir_spirv asserts (vk_util.c:101-102; since 1.274).
+pub const Specialization = struct {
+    entries: []const sdk.facet.SpecializationMapEntry = &.{},
+    data: []const u8 = &.{},
+
+    /// What `info` names; nothing where it is null or names no entry,
+    /// which specializes nothing (vk_util.c:89-90).
+    pub fn of(info: ?*const sdk.facet.SpecializationInfo) Specialization {
+        const asked = info orelse return .{};
+        if (asked.map_entry_count == 0) return .{};
+        const entries = asked.map_entries orelse return .{};
+        const data: []const u8 = if (asked.data) |bytes| @as([*]const u8, @ptrCast(bytes))[0..asked.data_size] else &.{};
+        return .{ .entries = entries[0..asked.map_entry_count], .data = data };
+    }
+};
 
 /// A vertex program's words compiled through Mesa's back end for `key`:
 /// the vertex program the renderer runs, or the coordinate program the
 /// binner runs, as v3dv compiles both of one shader
 /// (pipeline_compile_vertex_shader, v3dv_pipeline.c:1990-2020). Its
 /// working memory is `compileThroughMesa`'s (since 1.163).
-pub fn compileVertexThroughMesa(work: *Work, words: []const u32, child: std.mem.Allocator, key: VertexKey) (Error || std.mem.Allocator.Error)!Code {
+pub fn compileVertexThroughMesa(work: *Work, words: []const u32, specialization: Specialization, child: std.mem.Allocator, key: VertexKey) (Error || std.mem.Allocator.Error)!Code {
     var arena = std.heap.ArenaAllocator.init(child);
     defer arena.deinit();
     const allocator = arena.allocator();
     const compiler = allocate.initRegSets(allocator) catch return error.OutOfMemory;
-    return compileVertexVir(work, words, allocator, &compiler, key);
+    return compileVertexVir(work, words, specialization, allocator, &compiler, key);
 }
 
 /// `compileVertexThroughMesa` with the register sets the caller's.
-pub fn compileVertexVir(work: *Work, words: []const u32, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: VertexKey) (Error || std.mem.Allocator.Error)!Code {
-    try readStage(work, words, .vertex, key, .{}, key.robust);
+pub fn compileVertexVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: VertexKey) (Error || std.mem.Allocator.Error)!Code {
+    try readStage(work, words, specialization, .vertex, key, .{}, key.robust);
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -2682,17 +2714,17 @@ pub fn compileVertexVir(work: *Work, words: []const u32, allocator: std.mem.Allo
 /// compiles a compute pipeline's shader (pipeline_compile_compute,
 /// v3dv_pipeline.c:3320), its working memory `compileThroughMesa`'s
 /// (since 1.194).
-pub fn compileComputeThroughMesa(work: *Work, words: []const u32, child: std.mem.Allocator, key: ComputeKey) (Error || std.mem.Allocator.Error)!Code {
+pub fn compileComputeThroughMesa(work: *Work, words: []const u32, specialization: Specialization, child: std.mem.Allocator, key: ComputeKey) (Error || std.mem.Allocator.Error)!Code {
     var arena = std.heap.ArenaAllocator.init(child);
     defer arena.deinit();
     const allocator = arena.allocator();
     const compiler = allocate.initRegSets(allocator) catch return error.OutOfMemory;
-    return compileComputeVir(work, words, allocator, &compiler, key);
+    return compileComputeVir(work, words, specialization, allocator, &compiler, key);
 }
 
 /// `compileComputeThroughMesa` with the register sets the caller's.
-pub fn compileComputeVir(work: *Work, words: []const u32, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: ComputeKey) (Error || std.mem.Allocator.Error)!Code {
-    try readStage(work, words, .gl_compute, .{}, .{}, key.robust);
+pub fn compileComputeVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: ComputeKey) (Error || std.mem.Allocator.Error)!Code {
+    try readStage(work, words, specialization, .gl_compute, .{}, .{}, key.robust);
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -2702,8 +2734,8 @@ pub fn compileComputeVir(work: *Work, words: []const u32, allocator: std.mem.All
 /// through `compileThroughMesa` (since 1.137).
 /// `compiler` is the register sets (`allocate.initRegSets`), made once
 /// for every compile.
-pub fn compileVir(work: *Work, words: []const u32, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: Key) (Error || std.mem.Allocator.Error)!Code {
-    try readModule(work, words, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb }, key.robust);
+pub fn compileVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: Key) (Error || std.mem.Allocator.Error)!Code {
+    try readStage(work, words, specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb }, key.robust);
     return compileRead(work, allocator, compiler, key);
 }
 
@@ -2960,20 +2992,21 @@ const Units = struct {
 /// The words looked at against the profile and read into `work`: what
 /// `compile` and `compileVir` share.
 fn readModule(work: *Work, words: []const u32, tiles: Tiles, robust: Robust) Error!void {
-    return readStage(work, words, .fragment, .{}, tiles, robust);
+    return readStage(work, words, .{}, .fragment, .{}, tiles, robust);
 }
 
 /// The words of a program of `stage`, read into `work`; a vertex program
 /// for `key` (since 1.163), a fragment program for a subpass whose input
 /// attachments `tiles` are among its render targets (since 1.237), of
 /// the samples `tiles` says (since 1.238); its buffers' accesses held to
-/// their ranges where `robust` says so (since 1.255).
-fn readStage(work: *Work, words: []const u32, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust) Error!void {
+/// their ranges where `robust` says so (since 1.255); its specialization
+/// constants of the values `specialization` gives them (since 1.274).
+fn readStage(work: *Work, words: []const u32, specialization: Specialization, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust) Error!void {
     // The variables found to live in scratch so far, each a walk of its
     // own (since 1.177).
     var scratch: Scratch = .{};
     while (true) {
-        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .scratch = scratch, .scratch_size = scratch.size() };
+        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .scratch = scratch, .scratch_size = scratch.size(), .specialization = specialization };
         // The VPM's layout, v3d_nir_setup_vpm_layout_vs (v3d_nir_lower_io.c:
         // 400-435): the coordinate program's position first, then the place
         // on screen; the vertex program's place, its Zs and 1/Wc. A point
@@ -3491,7 +3524,10 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 work.class[id] = @intCast(@intFromEnum(class));
                 work.points[id] = try idOf(operands[2]);
             },
-            .constant => {
+            // A specialization constant is the constant of the value the
+            // pipeline gives it, its own where it gives none
+            // (vtn_constants.c:535-561; since 1.274).
+            .constant, .spec_constant => {
                 // ResultType first, then Result: the emitter had this the
                 // other way round once, and the oracle caught it.
                 if (operands.len < 3) return Error.Body;
@@ -3499,6 +3535,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 const id = try idOf(operands[1]);
                 if (work.thing[type_id] != .float and work.thing[type_id] != .int) return Error.Type;
                 if (work.pool_count == work.pool.len) return Error.Uniforms;
+                const word = if (instruction.op == .spec_constant) try specializedWord(work, id, operands[2]) else operands[2];
                 if (work.thing[type_id] == .int) {
                     // An index into a block, read as one by an access
                     // chain (`indexOf`), or since 1.165 an integer, a
@@ -3506,17 +3543,19 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.thing[id] = .int_constant;
                     work.points[id] = @intCast(work.pool_count);
                     work.wide[id] = 1;
-                    work.pool[work.pool_count] = @bitCast(operands[2]);
+                    work.pool[work.pool_count] = @bitCast(word);
                     work.pool_count += 1;
                     continue;
                 }
                 work.thing[id] = .constant;
                 work.points[id] = @intCast(work.pool_count);
                 work.wide[id] = 1;
-                work.pool[work.pool_count] = @bitCast(operands[2]);
+                work.pool[work.pool_count] = @bitCast(word);
                 work.pool_count += 1;
             },
-            .constant_composite => {
+            // One of specialization constants is a constant of them: vtn
+            // reads both alike (vtn_constants.c:564-639; since 1.274).
+            .constant_composite, .spec_constant_composite => {
                 if (operands.len < 2) return Error.Body;
                 const type_id = try idOf(operands[0]);
                 const id = try idOf(operands[1]);
@@ -3576,24 +3615,26 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.pool[work.pool_count] = work.pool[work.points[member]];
                     work.pool_count += 1;
                 }
-                if (id == work.workgroup_size_id) {
-                    // The workgroup's size, which takes LocalSize's place
-                    // (spirv_to_nir.c:7424-7435), of three integers, as
-                    // vtn asserts (vtn_constants.c:155; since 1.194).
-                    if (!isIntegerType(work, type_id) or parts.len != 3) return Error.Type;
-                    const at = work.points[id];
-                    try localSize(work, .{ @bitCast(work.pool[at]), @bitCast(work.pool[at + 1]), @bitCast(work.pool[at + 2]) });
-                }
+                try workgroupSized(work, type_id, id);
             },
             // ResultType, Result: a bool constant, a step from the start
             // (`truthStep`; since 1.273).
-            .constant_true, .constant_false => {
+            .constant_true, .constant_false, .spec_constant_true, .spec_constant_false => {
                 if (operands.len != 2) return Error.Body;
                 // Its type a bool (vtn_handle_constants,
                 // vtn_constants.c:514-532).
                 if (work.thing[try idOf(operands[0])] != .boolean) return Error.Type;
-                work.step_of[try idOf(operands[1])] = try truthStep(work, instruction.op == .constant_true);
+                const id = try idOf(operands[1]);
+                const truth = instruction.op == .constant_true or instruction.op == .spec_constant_true;
+                // A specialization constant's is the word the pipeline
+                // gives it, true where it is not 0 (:525-531; since
+                // 1.274).
+                const specialized = instruction.op == .spec_constant_true or instruction.op == .spec_constant_false;
+                work.step_of[id] = try truthStep(work, if (specialized) try specializedWord(work, id, @intFromBool(truth)) != 0 else truth);
             },
+            // A constant computed of constants when the module is read
+            // (`specConstantOp`; since 1.274).
+            .spec_constant_op => try specConstantOp(work, operands),
             // ResultType, Result: zeros (`zeroOf`; since 1.272).
             .undef, .constant_null => {
                 if (operands.len != 2) return Error.Body;
@@ -4657,6 +4698,16 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
         // How far an array's elements are apart in a block
         // (since 1.161).
         .array_stride => {},
+        // A specialization constant's id at the pipeline, its one
+        // literal, which says where the value of the constant is
+        // there (spec_constant_decoration_cb, vtn_constants.c:80-101;
+        // since 1.274).
+        .spec_id => {
+            if (operands.len != 3) return Error.Body;
+            work.spec_id[id] = operands[2];
+            work.specialized.set(id);
+            return;
+        },
         // A block, which carries no literal: the push
         // constants', or a uniform buffer's (since 1.160).
         .block => {
@@ -4843,6 +4894,241 @@ fn zeroOf(work: *Work, type_id: u16, id: u16) Error!void {
     work.wide[id] = @intCast(parts);
     @memset(work.pool[work.pool_count .. work.pool_count + parts], 0);
     work.pool_count += parts;
+}
+
+/// The constant `id` of three integers where it is the one decorated
+/// WorkgroupSize: the workgroup's size, which takes LocalSize's place
+/// (spirv_to_nir.c:7424-7435), as vtn asserts (vtn_constants.c:155;
+/// since 1.194), and of a specialization constant, of the values the
+/// pipeline gives it (:721-724; since 1.274).
+fn workgroupSized(work: *Work, type_id: u16, id: u16) Error!void {
+    if (id != work.workgroup_size_id) return;
+    if (!isIntegerType(work, type_id) or work.wide[id] != 3 or work.thing[id] != .constant) return Error.Type;
+    const at = work.points[id];
+    try localSize(work, .{ @bitCast(work.pool[at]), @bitCast(work.pool[at + 1]), @bitCast(work.pool[at + 2]) });
+}
+
+/// The word of the specialization constant `id`, `default` where the
+/// pipeline gives its SpecId nothing, as spec_constant_decoration_cb
+/// copies the bytes of the first entry of that id over the value the
+/// module gave it (vtn_constants.c:80-101): an entry's bytes are the low
+/// ones of the value, and one of no bytes gives nothing. A value is 32
+/// bits here, the low four bytes of the eight of a nir_const_value, and
+/// Vulkan has an entry of four bytes, a VkBool32's for a bool
+/// (VUID-VkSpecializationMapEntry-constantID-00776). One of more than the
+/// eight, which Mesa's memcpy would write past, or past the data, which
+/// vk_spec_info_to_nir_spirv asserts against (vk_util.c:101-102), is
+/// refused (since 1.274).
+fn specializedWord(work: *const Work, id: u16, default: u32) Error!u32 {
+    if (!work.specialized.isSet(id)) return default;
+    const data = work.specialization.data;
+    for (work.specialization.entries) |entry| {
+        if (entry.constant_id != work.spec_id[id] or entry.size == 0) continue;
+        if (entry.size > 8 or entry.offset > data.len or entry.size > data.len - entry.offset) return Error.Type;
+        var bytes: [8]u8 = @splat(0);
+        std.mem.writeInt(u32, bytes[0..4], default, .little);
+        @memcpy(bytes[0..entry.size], data[entry.offset..][0..entry.size]);
+        return std.mem.readInt(u32, bytes[0..4], .little);
+    }
+    return default;
+}
+
+/// The words of the integer or float constant `id`, a vector's each,
+/// into `into`, and how many; null where `id` is no such constant.
+fn constantWords(work: *const Work, id: u16, into: *[4]u32) ?u32 {
+    switch (work.thing[id]) {
+        .constant, .int_constant => {},
+        else => return null,
+    }
+    const parts = work.wide[id];
+    if (parts == 0 or parts > 4) return null;
+    for (0..parts) |k| into[k] = @bitCast(work.pool[work.points[id] + k]);
+    return parts;
+}
+
+/// The bool constant `id`'s value (`truthStep`).
+fn truthOfConstant(work: *const Work, id: u16) Error!bool {
+    const at = work.step_of[id];
+    if (at == none) return Error.Type;
+    const each = work.steps[at];
+    if (each.tag != .constant or !each.truth) return Error.Type;
+    return @as(u32, @bitCast(work.pool[each.at])) != 0;
+}
+
+/// `id` the constant of `words`, of the integer, the float or the vector
+/// of them `type_id` is.
+fn putConstantWords(work: *Work, type_id: u16, id: u16, words: []const u32) Error!void {
+    const parts: u32 = switch (work.thing[type_id]) {
+        .float, .int => 1,
+        .vector => switch (work.thing[work.points[type_id]]) {
+            .float, .int => work.wide[type_id],
+            else => return Error.Type,
+        },
+        else => return Error.Type,
+    };
+    if (parts != words.len) return Error.Type;
+    if (work.pool_count + parts > work.pool.len) return Error.Uniforms;
+    work.thing[id] = if (work.thing[type_id] == .int) .int_constant else .constant;
+    work.points[id] = @intCast(work.pool_count);
+    work.wide[id] = @intCast(parts);
+    for (words) |word| {
+        work.pool[work.pool_count] = @bitCast(word);
+        work.pool_count += 1;
+    }
+}
+
+/// nir_eval_const_opcode of vtn's ALU op for the integer `op`
+/// (vtn_nir_alu_op_for_spirv_opcode, vtn_alu.c:294-323) on 32-bit words:
+/// wrapping as NIR's arithmetic does, a shift by the low five bits of its
+/// amount (`wordFolded`), and a division or a remainder by 0, or of the
+/// least integer by -1, 0 (nir_opcodes.py:869-870, :911, :921-924).
+fn integerFolded(op: spirv.Op, x: u32, y: u32) u32 {
+    const sx: i32 = @bitCast(x);
+    const sy: i32 = @bitCast(y);
+    const nothing = y == 0 or (sx == std.math.minInt(i32) and sy == -1);
+    return switch (op) {
+        .s_negate => wordFolded(.ineg, x, x),
+        .not => wordFolded(.inot, x, x),
+        .i_add => wordFolded(.iadd, x, y),
+        .i_sub => wordFolded(.isub, x, y),
+        .i_mul => wordFolded(.imul, x, y),
+        .shift_left_logical => wordFolded(.ishl, x, y),
+        .shift_right_arithmetic => wordFolded(.ishr, x, y),
+        .shift_right_logical => wordFolded(.ushr, x, y),
+        .bitwise_and => wordFolded(.iand, x, y),
+        .bitwise_or => wordFolded(.ior, x, y),
+        .bitwise_xor => wordFolded(.ixor, x, y),
+        .u_div => if (y == 0) 0 else x / y,
+        .u_mod => if (y == 0) 0 else x % y,
+        .s_div => if (nothing) 0 else @bitCast(@divTrunc(sx, sy)),
+        .s_rem => if (nothing) 0 else @bitCast(@rem(sx, sy)),
+        .s_mod => if (nothing) 0 else modulus: {
+            const remainder = @rem(sx, sy);
+            break :modulus @bitCast(if (remainder == 0 or (sx >= 0) == (sy >= 0)) remainder else remainder + sy);
+        },
+        else => unreachable,
+    };
+}
+
+/// OpSpecConstantOp's operands, ResultType, Result, the opcode and its
+/// operands: the constant it computes of constants, as
+/// vtn_handle_spec_constant_op evaluates it when the module is read
+/// (vtn_constants.c:158-504), its opcode the one the pipeline gives the
+/// result's SpecId, where it gives one (:162-164). What a Vulkan 1.0
+/// shader may compute so of 32-bit values, as spirv-val has it:
+/// - integer arithmetic and bits, of scalars and of vectors, each
+///   component as nir_eval_const_opcode evaluates vtn's ALU op
+///   (`integerFolded`; :369-503);
+/// - bools of bools, and comparisons of integers of one component, the
+///   ALU op's with its operands swapped where vtn swaps them
+///   (vtn_alu.c:316-325, :390-397), a bool constant (`truthStep`);
+/// - an object chosen on a bool (:343-350), a vector's shuffle (:215-264),
+///   and a vector's component taken out or put in (:266-341).
+///
+/// Refused: QuantizeToF16, as the body's is; a comparison of vectors or a
+/// choice on a vector of bools, which are vectors of bools, which the walk
+/// holds none of; and a component of a matrix, an array or a struct
+/// (since 1.274).
+fn specConstantOp(work: *Work, operands: []const u32) Error!void {
+    if (operands.len < 4) return Error.Body;
+    const type_id = try idOf(operands[0]);
+    const id = try idOf(operands[1]);
+    const opcode = try specializedWord(work, id, operands[2]);
+    const op: spirv.Op = @enumFromInt(std.math.cast(u16, opcode) orelse return Error.Refused);
+    const args = operands[3..];
+    var x: [4]u32 = undefined;
+    var y: [4]u32 = undefined;
+    switch (op) {
+        .s_negate, .not, .i_add, .i_sub, .i_mul, .u_div, .s_div, .u_mod, .s_rem, .s_mod, .shift_right_logical, .shift_right_arithmetic, .shift_left_logical, .bitwise_or, .bitwise_xor, .bitwise_and => {
+            const single = op == .s_negate or op == .not;
+            if (args.len != @as(usize, if (single) 1 else 2)) return Error.Body;
+            const parts = constantWords(work, try idOf(args[0]), &x) orelse return Error.Type;
+            if (!single and (constantWords(work, try idOf(args[1]), &y) orelse return Error.Type) != parts) return Error.Type;
+            if (!isIntegerType(work, type_id)) return Error.Type;
+            var out: [4]u32 = undefined;
+            for (0..parts) |k| out[k] = integerFolded(op, x[k], if (single) x[k] else y[k]);
+            try putConstantWords(work, type_id, id, out[0..parts]);
+        },
+        .logical_or, .logical_and, .logical_not, .logical_equal, .logical_not_equal => {
+            const single = op == .logical_not;
+            if (args.len != @as(usize, if (single) 1 else 2)) return Error.Body;
+            if (work.thing[type_id] != .boolean) return Error.Type;
+            const a = try truthOfConstant(work, try idOf(args[0]));
+            const b = if (single) a else try truthOfConstant(work, try idOf(args[1]));
+            work.step_of[id] = try truthStep(work, switch (op) {
+                .logical_or => a or b,
+                .logical_and => a and b,
+                .logical_not => !a,
+                .logical_equal => a == b,
+                .logical_not_equal => a != b,
+                else => unreachable,
+            });
+        },
+        .i_equal, .i_not_equal, .u_less_than, .s_less_than, .u_greater_than, .s_greater_than, .u_less_than_equal, .s_less_than_equal, .u_greater_than_equal, .s_greater_than_equal => {
+            if (args.len != 2) return Error.Body;
+            const parts = constantWords(work, try idOf(args[0]), &x) orelse return Error.Type;
+            if ((constantWords(work, try idOf(args[1]), &y) orelse return Error.Type) != parts) return Error.Type;
+            if (parts != 1 or work.thing[type_id] != .boolean) return Error.Type;
+            const which: Comparison, const swap = switch (op) {
+                .i_equal => .{ .int_equal, false },
+                .i_not_equal => .{ .int_not_equal, false },
+                .u_less_than => .{ .uint_less, false },
+                .s_less_than => .{ .int_less, false },
+                .u_greater_than => .{ .uint_less, true },
+                .s_greater_than => .{ .int_less, true },
+                .u_less_than_equal => .{ .uint_greater_equal, true },
+                .s_less_than_equal => .{ .int_greater_equal, true },
+                .u_greater_than_equal => .{ .uint_greater_equal, false },
+                .s_greater_than_equal => .{ .int_greater_equal, false },
+                else => unreachable,
+            };
+            work.step_of[id] = try truthStep(work, if (swap) comparisonHolds(which, y[0], x[0]) else comparisonHolds(which, x[0], y[0]));
+        },
+        .select => {
+            if (args.len != 3) return Error.Body;
+            const condition = try truthOfConstant(work, try idOf(args[0]));
+            try copyObject(work, &.{ operands[0], operands[1], if (condition) args[1] else args[2] });
+        },
+        .vector_shuffle => {
+            if (args.len < 3) return Error.Body;
+            var combined: [8]u32 = undefined;
+            const first = constantWords(work, try idOf(args[0]), combined[0..4]) orelse return Error.Type;
+            const second = constantWords(work, try idOf(args[1]), &y) orelse return Error.Type;
+            for (0..second) |k| combined[first + k] = y[k];
+            const components = args[2..];
+            if (components.len > 4) return Error.Type;
+            var out: [4]u32 = undefined;
+            for (components, 0..) |component, k| {
+                // A component not used, which vtn makes a value it would
+                // know again (:251-255).
+                if (component == 0xFFFF_FFFF) {
+                    out[k] = 0xDEAD_BEEF;
+                    continue;
+                }
+                if (component >= first + second) return Error.Body;
+                out[k] = combined[component];
+            }
+            try putConstantWords(work, type_id, id, out[0..components.len]);
+        },
+        .composite_extract => {
+            if (args.len < 2) return Error.Body;
+            const parts = constantWords(work, try idOf(args[0]), &x) orelse return Error.Type;
+            if (args.len != 2 or parts < 2) return Error.Type;
+            if (args[1] >= parts) return Error.Body;
+            try putConstantWords(work, type_id, id, x[args[1]..][0..1]);
+        },
+        .composite_insert => {
+            if (args.len < 3) return Error.Body;
+            if ((constantWords(work, try idOf(args[0]), &y) orelse return Error.Type) != 1) return Error.Type;
+            const parts = constantWords(work, try idOf(args[1]), &x) orelse return Error.Type;
+            if (args.len != 3 or parts < 2) return Error.Type;
+            if (args[2] >= parts) return Error.Body;
+            x[args[2]] = y[0];
+            try putConstantWords(work, type_id, id, x[0..parts]);
+        },
+        else => return Error.Refused,
+    }
+    try workgroupSized(work, type_id, id);
 }
 
 /// OpCopyObject: the value `operands[2]` names, under the id
@@ -9654,7 +9940,14 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                 return;
             }
             if (operands.len != 4) return Error.Body;
-            const of = work.step_of[composite];
+            // A part of a vector constant read for the first time, as
+            // glslc reads gl_WorkGroupSize.x: vtn extracts it out of the
+            // load_const it makes of the constant (vtn_ssa_value,
+            // spirv_to_nir.c:566-575; vtn_const_ssa_value, :540-543),
+            // which is the constant made a step here, as an operand's is
+            // (since 1.274; refused before).
+            const unread = work.step_of[composite] == none and work.thing[composite] == .constant and work.wide[composite] >= 1 and work.wide[composite] <= 4;
+            const of = if (unread) try operand(work, operands[2], @enumFromInt(work.wide[composite])) else work.step_of[composite];
             if (of == none) return Error.Body;
             if (isBool(work, of)) return Error.Type;
             if (operands[3] >= work.steps[of].kind.parts()) return Error.Body;
@@ -15957,9 +16250,13 @@ fn throughMesa(work: *Work, words: []const u32) !Code {
 }
 
 fn throughMesaKeyed(work: *Work, words: []const u32, key: Key) !Code {
+    return throughMesaSpecialized(work, words, .{}, key);
+}
+
+fn throughMesaSpecialized(work: *Work, words: []const u32, specialization: Specialization, key: Key) !Code {
     var compiler = try allocate.initRegSets(testing.allocator);
     defer compiler.deinit();
-    return compileVir(work, words, testing.allocator, &compiler, key);
+    return compileVir(work, words, specialization, testing.allocator, &compiler, key);
 }
 
 /// An instruction as Mesa's disassembler prints it: the add side, the mul
@@ -17435,6 +17732,300 @@ test "a pixel dropped in the arm taken of a selection on a known bool is dropped
     // out.
     var deep: Work = .{};
     try testing.expectEqualSlices(u64, kept_colour, try programOf(&deep, &reference.assembled_kill_deep_false));
+}
+
+/// `words` read as a fragment program, specialized as `specialization`
+/// says.
+fn readSpecialized(work: *Work, words: []const u32, specialization: Specialization) Error!void {
+    return readStage(work, words, specialization, .fragment, .{}, .{}, .{});
+}
+
+/// The specialization `reference.assembled_spec_ops` is read with: an
+/// entry of four bytes for each constant but SpecId 8 and 10, one of two
+/// bytes (11), one of none (12), one of eight (13), and one of a SpecId no
+/// constant has (77).
+const spec_ops_entries = [_]sdk.facet.SpecializationMapEntry{ .{ .constant_id = 0, .offset = 0, .size = 4 }, .{ .constant_id = 1, .offset = 4, .size = 4 }, .{ .constant_id = 2, .offset = 8, .size = 4 }, .{ .constant_id = 3, .offset = 12, .size = 4 }, .{ .constant_id = 4, .offset = 16, .size = 4 }, .{ .constant_id = 11, .offset = 20, .size = 2 }, .{ .constant_id = 12, .offset = 22, .size = 0 }, .{ .constant_id = 13, .offset = 22, .size = 8 }, .{ .constant_id = 5, .offset = 30, .size = 4 }, .{ .constant_id = 6, .offset = 34, .size = 4 }, .{ .constant_id = 7, .offset = 38, .size = 4 }, .{ .constant_id = 77, .offset = 0, .size = 4 } };
+const spec_ops_data = [_]u8{ 0x43, 0x42, 0x0F, 0x00, 0xF9, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x05, 0x00, 0x11, 0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x3F };
+
+test "OpSpecConstantOp: each operation a Vulkan 1.0 shader may compute so comes to what vtn evaluates, of the values the pipeline gives its constants" {
+    // Worked out apart from the walk, in C's arithmetic and NIR's rules
+    // for a division by 0 and of the least integer by -1
+    // (nir_opcodes.py:869-870, :911, :921-924): each id, what it is, and
+    // its words.
+    // Each bool is the integer 1 or 0 at the id 300 past its own, which
+    // an OpSpecConstantOp Select chose.
+    const expected_words = [_]struct { u16, Work.Thing, []const u32 }{
+        .{ 10, .int_constant, &.{0xF4243} },
+        .{ 11, .int_constant, &.{0xFFFFFFF9} },
+        .{ 12, .int_constant, &.{0x80000001} },
+        .{ 13, .int_constant, &.{0x0} },
+        .{ 14, .int_constant, &.{0x80000000} },
+        .{ 18, .constant, &.{0x3FC00000} },
+        .{ 19, .int_constant, &.{0x28} },
+        .{ 20, .int_constant, &.{0x21} },
+        .{ 21, .constant, &.{ 0xF4243, 0xFFFFFFF9 } },
+        .{ 22, .constant, &.{ 0x28, 0x0 } },
+        .{ 23, .constant, &.{ 0x3FC00000, 0x3FC00000, 0x3FC00000, 0x3FC00000 } },
+        .{ 24, .int_constant, &.{0x70005} },
+        .{ 25, .int_constant, &.{0x6} },
+        .{ 26, .int_constant, &.{0x11} },
+        .{ 100, .int_constant, &.{0x80000000} },
+        .{ 101, .int_constant, &.{0x7} },
+        .{ 102, .int_constant, &.{0xFFF0BDBC} },
+        .{ 103, .int_constant, &.{0xF423C} },
+        .{ 104, .int_constant, &.{0xFFF0BDB6} },
+        .{ 105, .int_constant, &.{0xD5009D89} },
+        .{ 106, .int_constant, &.{0x3E0F83E} },
+        .{ 107, .int_constant, &.{0x0} },
+        .{ 108, .int_constant, &.{0x0} },
+        .{ 109, .int_constant, &.{0x0} },
+        .{ 110, .int_constant, &.{0x0} },
+        .{ 111, .int_constant, &.{0x3} },
+        .{ 112, .int_constant, &.{0xFFFFFFFF} },
+        .{ 113, .int_constant, &.{0x2} },
+        .{ 114, .int_constant, &.{0xFFFFFFFD} },
+        .{ 115, .int_constant, &.{0x0} },
+        .{ 116, .int_constant, &.{0x1E8486} },
+        .{ 117, .int_constant, &.{0xFFFFFFFF} },
+        .{ 118, .int_constant, &.{0x10000000} },
+        .{ 119, .int_constant, &.{0xFFFFFFFB} },
+        .{ 120, .int_constant, &.{0xFFF0BDBA} },
+        .{ 121, .int_constant, &.{0xF4241} },
+        .{ 122, .constant, &.{ 0xF426B, 0xFFFFFFF9 } },
+        .{ 123, .constant, &.{ 0x61A8, 0x0 } },
+        .{ 139, .int_constant, &.{0xFFFFFFF9} },
+        .{ 140, .constant, &.{0x3FC00000} },
+        .{ 143, .constant, &.{ 0x0, 0xF4243, 0xDEADBEEF, 0x28 } },
+        .{ 144, .int_constant, &.{0xFFFFFFF9} },
+        .{ 145, .constant, &.{ 0x28, 0xFFFFFFF9 } },
+        .{ 146, .constant, &.{0x3FC00000} },
+        .{ 147, .int_constant, &.{0xF423C} },
+        .{ 148, .int_constant, &.{0xFFFFFFFE} },
+        .{ 149, .int_constant, &.{0x40000000} },
+        .{ 151, .constant, &.{ 0xF4243, 0x28 } },
+        .{ 316, .int_constant, &.{0x0} },
+        .{ 317, .int_constant, &.{0x1} },
+        .{ 424, .int_constant, &.{0x1} },
+        .{ 425, .int_constant, &.{0x0} },
+        .{ 426, .int_constant, &.{0x1} },
+        .{ 427, .int_constant, &.{0x0} },
+        .{ 428, .int_constant, &.{0x1} },
+        .{ 429, .int_constant, &.{0x1} },
+        .{ 430, .int_constant, &.{0x1} },
+        .{ 431, .int_constant, &.{0x0} },
+        .{ 432, .int_constant, &.{0x1} },
+        .{ 433, .int_constant, &.{0x1} },
+        .{ 434, .int_constant, &.{0x0} },
+        .{ 435, .int_constant, &.{0x1} },
+        .{ 436, .int_constant, &.{0x0} },
+        .{ 437, .int_constant, &.{0x0} },
+        .{ 438, .int_constant, &.{0x1} },
+        .{ 442, .int_constant, &.{0x0} },
+        .{ 450, .int_constant, &.{0x1} },
+    };
+    var work: Work = .{};
+    try readSpecialized(&work, &reference.assembled_spec_ops, .{ .entries = &spec_ops_entries, .data = &spec_ops_data });
+    for (expected_words) |each| {
+        const id, const thing, const words = each;
+        errdefer std.debug.print("id {d}\n", .{id});
+        try testing.expectEqual(thing, work.thing[id]);
+        try testing.expectEqual(words.len, work.wide[id]);
+        for (words, 0..) |word, k| try testing.expectEqual(word, @as(u32, @bitCast(work.pool[work.points[id] + k])));
+    }
+
+    // Given nothing, each constant is the module's own value, and what is
+    // computed of them is computed of those.
+    var unspecialized: Work = .{};
+    try readSpecialized(&unspecialized, &reference.assembled_spec_ops, .{});
+    const defaults = [_]struct { u16, u32 }{ .{ 10, 7 }, .{ 11, 0xFFFF_FFFD }, .{ 24, 0x0007_0002 }, .{ 26, 4 }, .{ 103, 4 }, .{ 113, 0 }, .{ 316, 1 }, .{ 317, 0 } };
+    for (defaults) |each| {
+        const id, const word = each;
+        try testing.expectEqual(word, @as(u32, @bitCast(unspecialized.pool[unspecialized.points[id]])));
+    }
+    try testing.expectEqual(@as(u32, @bitCast(@as(f32, 0.25))), @as(u32, @bitCast(unspecialized.pool[unspecialized.points[18]])));
+}
+
+/// A SpecId on an OpSpecConstantOp, which spirv-val refuses and vtn reads
+/// Not in glslc_reference.zig, whose every module spirv-val accepts
+/// (scripts/spirv-check.sh): this one it refuses, a SpecId on an
+/// OpSpecConstantOp, which Mesa reads all the same.
+/// as the opcode's (since 1.274).
+/// 103 words.
+///
+/// ```sh
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 spec_opcode.spvasm -o spec_opcode.spv
+/// ```
+///
+/// ```
+/// ; facet 1.274: a SpecId on an OpSpecConstantOp, which spirv-val refuses
+/// ; and vtn reads as the opcode's (vtn_constants.c:162-164): IAdd of 7
+/// ; and 5, unless the pipeline gives SpecId 9 another opcode.
+/// OpCapability Shader
+/// OpMemoryModel Logical GLSL450
+/// OpEntryPoint Fragment %1 "main" %32
+/// OpExecutionMode %1 OriginUpperLeft
+/// OpDecorate %32 Location 0
+/// OpDecorate %100 SpecId 9
+/// %2 = OpTypeVoid
+/// %3 = OpTypeFunction %2
+/// %4 = OpTypeInt 32 1
+/// %6 = OpTypeFloat 32
+/// %7 = OpTypeBool
+/// %8 = OpTypeVector %4 2
+/// %30 = OpTypeVector %6 4
+/// %31 = OpTypePointer Output %30
+/// %32 = OpVariable %31 Output
+/// %33 = OpConstant %6 0.5
+/// %34 = OpConstantComposite %30 %33 %33 %33 %33
+/// %10 = OpSpecConstant %4 7
+/// %12 = OpSpecConstant %4 5
+/// %18 = OpSpecConstant %6 0.25
+/// %21 = OpSpecConstantComposite %8 %10 %12
+/// %100 = OpSpecConstantOp %4 IAdd %10 %12
+/// %1 = OpFunction %2 None %3
+/// %35 = OpLabel
+/// OpStore %32 %34
+/// OpReturn
+/// OpFunctionEnd
+/// ```
+const spec_opcode_words = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x00000065, 0x00000000, 0x00020011,
+    0x00000001, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000004,
+    0x00000001, 0x6E69616D, 0x00000000, 0x00000020, 0x00030010, 0x00000001,
+    0x00000007, 0x00040047, 0x00000020, 0x0000001E, 0x00000000, 0x00040047,
+    0x00000064, 0x00000001, 0x00000009, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00040015, 0x00000004, 0x00000020, 0x00000001,
+    0x00030016, 0x00000006, 0x00000020, 0x00020014, 0x00000007, 0x00040017,
+    0x00000008, 0x00000004, 0x00000002, 0x00040017, 0x0000001E, 0x00000006,
+    0x00000004, 0x00040020, 0x0000001F, 0x00000003, 0x0000001E, 0x0004003B,
+    0x0000001F, 0x00000020, 0x00000003, 0x0004002B, 0x00000006, 0x00000021,
+    0x3F000000, 0x0007002C, 0x0000001E, 0x00000022, 0x00000021, 0x00000021,
+    0x00000021, 0x00000021, 0x00040032, 0x00000004, 0x0000000A, 0x00000007,
+    0x00040032, 0x00000004, 0x0000000C, 0x00000005, 0x00040032, 0x00000006,
+    0x00000012, 0x3E800000, 0x00050033, 0x00000008, 0x00000015, 0x0000000A,
+    0x0000000C, 0x00060034, 0x00000004, 0x00000064, 0x00000080, 0x0000000A,
+    0x0000000C, 0x00050036, 0x00000002, 0x00000001, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000023, 0x0003003E, 0x00000020, 0x00000022, 0x000100FD,
+    0x00010038,
+};
+
+test "specialization constants: refused where the walk holds no such constant, or the entry is more than a value or past the data; a SpecId on OpSpecConstantOp is its opcode's, as vtn reads it" {
+    var work: Work = .{};
+    // QuantizeToF16, as the body's is (facet-wide until it is ported).
+    try testing.expectError(Error.Refused, readSpecialized(&work, &reference.assembled_spec_quantize, .{}));
+    // A comparison of vectors, a vector of bools.
+    try testing.expectError(Error.Type, readSpecialized(&work, &reference.assembled_spec_vector_compare, .{}));
+    const value = [_]u8{ 9, 0, 0, 0, 0, 0, 0, 0, 0 };
+    // Nine bytes, past a nir_const_value's eight.
+    const nine = [_]sdk.facet.SpecializationMapEntry{.{ .constant_id = 0, .offset = 0, .size = 9 }};
+    try testing.expectError(Error.Type, readSpecialized(&work, &reference.assembled_spec_quantize, .{ .entries = &nine, .data = &value }));
+    // Four bytes from the seventh of nine.
+    const past = [_]sdk.facet.SpecializationMapEntry{.{ .constant_id = 0, .offset = 6, .size = 4 }};
+    try testing.expectError(Error.Type, readSpecialized(&work, &reference.assembled_spec_quantize, .{ .entries = &past, .data = &value }));
+    // Four bytes from the sixth, inside it: the walk goes on to the
+    // QuantizeToF16 and refuses that.
+    const inside = [_]sdk.facet.SpecializationMapEntry{.{ .constant_id = 0, .offset = 5, .size = 4 }};
+    try testing.expectError(Error.Refused, readSpecialized(&work, &reference.assembled_spec_quantize, .{ .entries = &inside, .data = &value }));
+
+    // IAdd of 7 and 5, and ISub (130) where SpecId 9 is given that.
+    var added: Work = .{};
+    try readSpecialized(&added, &spec_opcode_words, .{});
+    try testing.expectEqual(@as(u32, 12), @as(u32, @bitCast(added.pool[added.points[100]])));
+    const subtract = [_]u8{ 130, 0, 0, 0 };
+    const opcode = [_]sdk.facet.SpecializationMapEntry{.{ .constant_id = 9, .offset = 0, .size = 4 }};
+    var subtracted: Work = .{};
+    try readSpecialized(&subtracted, &spec_opcode_words, .{ .entries = &opcode, .data = &subtract });
+    try testing.expectEqual(@as(u32, 2), @as(u32, @bitCast(subtracted.pool[subtracted.points[100]])));
+
+    // Two entries of one SpecId, which the pipeline refuses
+    // (VUID-VkSpecializationInfo-constantID-04911): the first with any
+    // bytes, as spec_constant_decoration_cb takes it - ISub (130), not the
+    // empty entry before it nor IAdd (128) after.
+    const either = [_]u8{ 130, 0, 0, 0, 128, 0, 0, 0 };
+    const twice = [_]sdk.facet.SpecializationMapEntry{ .{ .constant_id = 9, .offset = 4, .size = 0 }, .{ .constant_id = 9, .offset = 0, .size = 4 }, .{ .constant_id = 9, .offset = 4, .size = 4 } };
+    var first: Work = .{};
+    try readSpecialized(&first, &spec_opcode_words, .{ .entries = &twice, .data = &either });
+    try testing.expectEqual(@as(u32, 2), @as(u32, @bitCast(first.pool[first.points[100]])));
+}
+
+/// Two programs the same: their instructions, and the uniform streams
+/// they read, a constant's value among them.
+fn expectSameCode(expected: Code, found: Code) !void {
+    try testing.expectEqualSlices(u64, expected.words, found.words);
+    try expectStream(expected.uniforms, found.uniforms);
+}
+
+/// The values `reference.glslc_spec_twin` holds as constants: scale 0.75,
+/// count 5, flip true and mask 3, by SpecId.
+const spec_entries = [_]sdk.facet.SpecializationMapEntry{ .{ .constant_id = 0, .offset = 0, .size = 4 }, .{ .constant_id = 1, .offset = 4, .size = 4 }, .{ .constant_id = 2, .offset = 8, .size = 4 }, .{ .constant_id = 3, .offset = 12, .size = 4 } };
+const spec_values = [_]u32{ @bitCast(@as(f32, 0.75)), 5, 1, 3 };
+
+test "a stage's specialization constants are the constants of the values the pipeline gives them, of their own where it gives none: glslc's fragment, vertex and compute shaders compile to what their twins of constants do" {
+    const specialization = Specialization{ .entries = &spec_entries, .data = std.mem.sliceAsBytes(&spec_values) };
+    var specialized: Work = .{};
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_spec_twin), try throughMesaSpecialized(&specialized, &reference.glslc_spec, specialization, .{}));
+    var own: Work = .{};
+    var own_twin: Work = .{};
+    try expectSameCode(try throughMesa(&own_twin, &reference.glslc_spec_default_twin), try throughMesa(&own, &reference.glslc_spec));
+    // Not the same as each other: the values reach the program.
+    try testing.expect(!std.mem.eql(u64, (try throughMesa(&own_twin, &reference.glslc_spec_default_twin)).words, (try throughMesa(&twin, &reference.glslc_spec_twin)).words));
+
+    // A vertex shader: grow 2.5 and shift -2.
+    const vertex_entries = [_]sdk.facet.SpecializationMapEntry{ .{ .constant_id = 0, .offset = 0, .size = 4 }, .{ .constant_id = 1, .offset = 4, .size = 4 } };
+    const vertex_values = [_]u32{ @bitCast(@as(f32, 2.5)), @bitCast(@as(i32, -2)) };
+    var vertex: Work = .{};
+    var vertex_twin: Work = .{};
+    try expectSameCode(try vertexThroughMesa(&vertex_twin, &reference.glslc_spec_vert_twin, .{}), try vertexThroughMesaSpecialized(&vertex, &reference.glslc_spec_vert, .{ .entries = &vertex_entries, .data = std.mem.sliceAsBytes(&vertex_values) }, .{}));
+
+    // A compute shader whose workgroup is 64 wide, and scale 7: the
+    // WorkgroupSize constant takes LocalSize's place, specialized.
+    const compute_entries = [_]sdk.facet.SpecializationMapEntry{ .{ .constant_id = 0, .offset = 0, .size = 4 }, .{ .constant_id = 1, .offset = 4, .size = 4 } };
+    const compute_values = [_]u32{ 64, 7 };
+    var compute: Work = .{};
+    var compute_twin: Work = .{};
+    const wide = try computeThroughMesaSpecialized(&compute, &reference.glslc_spec_comp, .{ .entries = &compute_entries, .data = std.mem.sliceAsBytes(&compute_values) }, .{});
+    try testing.expectEqualSlices(u16, &.{ 64, 1, 1 }, &wide.compute.local_size);
+    try expectSameCode(try computeThroughMesa(&compute_twin, &reference.glslc_spec_comp_twin), wide);
+    var narrow: Work = .{};
+    try testing.expectEqualSlices(u16, &.{ 1, 1, 1 }, &(try computeThroughMesa(&narrow, &reference.glslc_spec_comp)).compute.local_size);
+    // The same, its WorkgroupSize an OpSpecConstantOp of SpecId 0: vtn
+    // takes the size of whatever constant the builtin decorates
+    // (vtn_constants.c:721-724).
+    var inserted: Work = .{};
+    var inserted_twin: Work = .{};
+    const put_in = try computeThroughMesaSpecialized(&inserted, &reference.assembled_spec_comp_op, .{ .entries = &compute_entries, .data = std.mem.sliceAsBytes(&compute_values) }, .{});
+    try testing.expectEqualSlices(u16, &.{ 64, 1, 1 }, &put_in.compute.local_size);
+    try expectSameCode(try computeThroughMesa(&inserted_twin, &reference.glslc_spec_comp_twin), put_in);
+}
+
+test "FacetBoth's specialized shaders, as it gives the V3D their values, compile to what their twins of constants do (FacetBoth 1.120)" {
+    // "shipped specialized": scale 0.375, count 4, flip true, mask 7.
+    const fragment_entries = [_]sdk.facet.SpecializationMapEntry{ .{ .constant_id = 0, .offset = 0, .size = 4 }, .{ .constant_id = 1, .offset = 4, .size = 4 }, .{ .constant_id = 2, .offset = 8, .size = 4 }, .{ .constant_id = 3, .offset = 12, .size = 4 } };
+    const fragment_values = [_]u32{ @bitCast(@as(f32, 0.375)), 4, 1, 7 };
+    var fragment: Work = .{};
+    var fragment_twin: Work = .{};
+    try expectSameCode(try throughMesa(&fragment_twin, &reference.glslc_ship_specialized_twin), try throughMesaSpecialized(&fragment, &reference.glslc_ship_specialized, .{ .entries = &fragment_entries, .data = std.mem.sliceAsBytes(&fragment_values) }, .{}));
+    // "shipped specialized defaults": the same words given nothing.
+    var own: Work = .{};
+    var own_twin: Work = .{};
+    try expectSameCode(try throughMesa(&own_twin, &reference.glslc_ship_specialized_default_twin), try throughMesa(&own, &reference.glslc_ship_specialized));
+
+    // "shipped specialized vertex": grow 0.75, shift -2, turned true.
+    const vertex_entries = [_]sdk.facet.SpecializationMapEntry{ .{ .constant_id = 0, .offset = 0, .size = 4 }, .{ .constant_id = 1, .offset = 4, .size = 4 }, .{ .constant_id = 2, .offset = 8, .size = 4 } };
+    const vertex_values = [_]u32{ @bitCast(@as(f32, 0.75)), @bitCast(@as(i32, -2)), 1 };
+    var vertex: Work = .{};
+    var vertex_twin: Work = .{};
+    try expectSameCode(try vertexThroughMesa(&vertex_twin, &reference.glslc_ship_specialized_vertex_twin, .{}), try vertexThroughMesaSpecialized(&vertex, &reference.glslc_ship_specialized_vertex, .{ .entries = &vertex_entries, .data = std.mem.sliceAsBytes(&vertex_values) }, .{}));
+
+    // "shipped specialized vertices": a workgroup of 3, lift 0.125.
+    const compute_entries = [_]sdk.facet.SpecializationMapEntry{ .{ .constant_id = 0, .offset = 0, .size = 4 }, .{ .constant_id = 1, .offset = 4, .size = 4 } };
+    const compute_values = [_]u32{ 3, @bitCast(@as(f32, 0.125)) };
+    var compute: Work = .{};
+    var compute_twin: Work = .{};
+    const three = try computeThroughMesaSpecialized(&compute, &reference.glslc_ship_specialized_vertices, .{ .entries = &compute_entries, .data = std.mem.sliceAsBytes(&compute_values) }, .{});
+    try testing.expectEqualSlices(u16, &.{ 3, 1, 1 }, &three.compute.local_size);
+    try expectSameCode(try computeThroughMesa(&compute_twin, &reference.glslc_ship_specialized_vertices_twin), three);
 }
 
 test "a 1D image is no gather's, of no four samples, of no projected array, its size of one integer or an array's two; and a module that declares Matrix, which Shader implies, is taken as one that does not" {
@@ -20834,14 +21425,14 @@ test "compileThroughMesa makes what compileVir does, its memory given back" {
         const kept = try testing.allocator.dupe(u64, once.words);
         defer testing.allocator.free(kept);
         var second: Work = .{};
-        const code = try compileThroughMesa(&second, words, testing.allocator, .{});
+        const code = try compileThroughMesa(&second, words, .{}, testing.allocator, .{});
         try testing.expectEqualSlices(u64, kept, code.words);
         try testing.expectEqual(once.threads, code.threads);
         try testing.expectEqual(once.uniform_count, code.uniform_count);
     }
     // And a refusal gives back the register sets it was made after.
     var work: Work = .{};
-    try testing.expectError(Error.Operands, compileThroughMesa(&work, &offset_too_far, testing.allocator, .{}));
+    try testing.expectError(Error.Operands, compileThroughMesa(&work, &offset_too_far, .{}, testing.allocator, .{}));
 }
 
 /// glslc's float arithmetic (`reference.glslc_arith`) as facet's emitter
@@ -25339,9 +25930,13 @@ fn vpmIndex(row: u32) Word {
 }
 
 fn vertexThroughMesa(work: *Work, words: []const u32, key: VertexKey) !Code {
+    return vertexThroughMesaSpecialized(work, words, .{}, key);
+}
+
+fn vertexThroughMesaSpecialized(work: *Work, words: []const u32, specialization: Specialization, key: VertexKey) !Code {
     var compiler = try allocate.initRegSets(testing.allocator);
     defer compiler.deinit();
-    return compileVertexVir(work, words, testing.allocator, &compiler, key);
+    return compileVertexVir(work, words, specialization, testing.allocator, &compiler, key);
 }
 
 test "through Mesa's back end, a vertex shader is a vertex program: its attributes read from the VPM, its varyings and the fixed-function outputs written to it" {
@@ -26942,9 +27537,13 @@ fn computeThroughMesa(work: *Work, words: []const u32) !Code {
 }
 
 fn computeThroughMesaKeyed(work: *Work, words: []const u32, key: ComputeKey) !Code {
+    return computeThroughMesaSpecialized(work, words, .{}, key);
+}
+
+fn computeThroughMesaSpecialized(work: *Work, words: []const u32, specialization: Specialization, key: ComputeKey) !Code {
     var compiler = try allocate.initRegSets(testing.allocator);
     defer compiler.deinit();
-    return compileComputeVir(work, words, testing.allocator, &compiler, key);
+    return compileComputeVir(work, words, specialization, testing.allocator, &compiler, key);
 }
 
 test "through Mesa's back end, FacetBoth's kept branches compile robust: thirteen stores thirteen more branches, over the 256 steps of 1.254 on the way" {

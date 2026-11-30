@@ -239,7 +239,11 @@
 //! program's, a uniform buffer's row and a storage buffer's vec4 at
 //! indexes of the pixel's place, and the shipped robust vertex a vertex
 //! program's, a shift and a tint at its gl_VertexIndex, each through
-//! ranges that end short of them likewise.
+//! ranges that end short of them likewise. The specialized cases (since
+//! 1.120) give the V3D's pipelines the values of their words'
+//! specialization constants, which it compiles in as Mesa does (facet
+//! 1.274); the cores' functions hold the values, and the cores refuse a
+//! stage given any.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -254,7 +258,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.119 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.120 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -446,6 +450,18 @@ fn vertexIndexVertex(vertices: *const shader.Vertices) callconv(.c) void {
         const n: f32 = @floatFromInt(vertices.first_vertex + @as(u32, @intCast(k)));
         const quarter = i * 0.25;
         vertices.output(@intCast(k))[0..8].* = .{ p[0] + quarter - 0.25, p[1] + i * 0.125 - 0.125, p[2], p[3], n * 0.125 + 0.0625, c[1], quarter, 1 };
+    }
+}
+
+/// What `shipped_specialized_vertex` computes of `vertex_constants`, for
+/// the cores: the place three quarters of its own less an eighth, -2
+/// sixteenths, and the colour's green, blue and red, alpha 1, since
+/// turned is true (since 1.120).
+fn specializedVertex(vertices: *const shader.Vertices) callconv(.c) void {
+    for (0..vertices.count) |k| {
+        const p = vertices.input(@intCast(k), 0);
+        const c = vertices.input(@intCast(k), 1);
+        vertices.output(@intCast(k))[0..8].* = .{ p[0] * 0.75 - 0.125, p[1] * 0.75 - 0.125, p[2], p[3], c[1], c[2], c[0], 1 };
     }
 }
 
@@ -693,6 +709,26 @@ fn shippedVertices(groups: *const shader.Groups) callconv(.c) void {
         const third: f32 = if (corner == 2) 1 else 0;
         into.* = .{
             .p = .{ -0.75 + 0.25 * t + 0.75 * second + 0.375 * third + along[0], -0.625 + 0.25 * t + 1.25 * third + along[1], 0.75 - 0.25 * t, 1 },
+            .c = .{ 0.25 * (t + 1), 0.25 * @as(f32, @floatFromInt(corner + 1)), 0.5, 0.5 },
+            .uv = .{ 0, 0 },
+        };
+    }
+}
+
+/// `shipped_specialized_vertices`' function, which the cores run and the
+/// V3D does not: `shippedVertices`' triangles lifted by an eighth, the
+/// lift `compute_constants` gives the V3D's pipeline, in groups of the
+/// three it gives as the width (since 1.120).
+fn specializedVertices(groups: *const shader.Groups) callconv(.c) void {
+    const out = groups.resources.storage(Vertex, 0, 0) orelse return;
+    const along = groups.resources.constants([2]f32).*;
+    const triangle = groups.group[0];
+    const t: f32 = @floatFromInt(triangle);
+    for (out[triangle * 3 ..][0..3], 0..) |*into, corner| {
+        const second: f32 = if (corner == 1) 1 else 0;
+        const third: f32 = if (corner == 2) 1 else 0;
+        into.* = .{
+            .p = .{ -0.75 + 0.25 * t + 0.75 * second + 0.375 * third + along[0], -0.625 + 0.25 * t + 1.25 * third + along[1] + 0.125, 0.75 - 0.25 * t, 1 },
             .c = .{ 0.25 * (t + 1), 0.25 * @as(f32, @floatFromInt(corner + 1)), 0.5, 0.5 },
             .uv = .{ 0, 0 },
         };
@@ -1395,6 +1431,27 @@ const Shipped = struct {
             const half = b.scalar(0.5);
             b.discardIf(b.either(b.lessThan(x, half), b.greaterEqual(x, half)));
             b.color(b.vector(&.{ x, b.component(v, 1), b.scalar(0.125), b.scalar(1) }));
+        }
+    });
+    /// What `shipped_specialized` computes of `fragment_constants`, for
+    /// the cores: x 1 less 0.375 of it and 0.5625 (nine sixteenths),
+    /// since flip is true; y and a quarter, since count is over 2 and
+    /// flip true; blue 7 & 5 eighths, and alpha 1 (since 1.120).
+    const Specialized = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const v = b.input(0, .f32x2);
+            const x = b.add(b.mul(b.component(v, 0), b.scalar(0.375)), b.scalar(0.5625));
+            b.color(b.vector(&.{ b.sub(b.scalar(1), x), b.add(b.component(v, 1), b.scalar(0.25)), b.scalar(0.625), b.scalar(1) }));
+        }
+    });
+    /// What `shipped_specialized` computes of its own values, 0.5, 3,
+    /// false and 6, for the cores: x a half of it and 0.4375 (seven
+    /// sixteenths), y as it is, blue 6 & 5 eighths, and alpha 1 (since
+    /// 1.120).
+    const SpecializedDefaults = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const v = b.input(0, .f32x2);
+            b.color(b.vector(&.{ b.add(b.mul(b.component(v, 0), b.scalar(0.5)), b.scalar(0.4375)), b.component(v, 1), b.scalar(0.5), b.scalar(1) }));
         }
     });
     /// What `uniform_nested` computes, for the cores, and in its order:
@@ -4728,6 +4785,13 @@ const shipped_entries = [_]shader.Entry{
     Shipped.LoopFlag.entry("shipped bool loop"),
     Shipped.KnownDiscard.entry("shipped known discard"),
     Shipped.Terminate.entry("shipped terminate"),
+    // Specialization constants: the V3D's pipelines given their values,
+    // or none for the defaults, the cores' functions holding them (since
+    // 1.120).
+    Shipped.Specialized.entry("shipped specialized"),
+    Shipped.SpecializedDefaults.entry("shipped specialized defaults"),
+    shader.vertex("shipped specialized vertex", &specializedVertex, 4),
+    shader.computeGroup("shipped specialized vertices", &specializedVertices, .{ 3, 1, 1 }, 0),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -5095,7 +5159,8 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_texels_whole),         shader.Spirv.of(&shipped_texels_size),      shader.Spirv.of(&shipped_texels_stored),       shader.Spirv.of(&shipped_texels_stored_whole),
     shader.Spirv.of(&shipped_texels_stored_size),   shader.Spirv.of(&shipped_debug_lines),      shader.Spirv.of(&shipped_decoration_groups),   shader.Spirv.of(&shipped_zeros),
     shader.Spirv.of(&shipped_known_bools),          shader.Spirv.of(&shipped_bool_rules),       shader.Spirv.of(&shipped_bool_loop),           shader.Spirv.of(&shipped_known_discard),
-    shader.Spirv.of(&shipped_terminate),
+    shader.Spirv.of(&shipped_terminate),            shader.Spirv.of(&shipped_specialized),      shader.Spirv.of(&shipped_specialized),         shader.Spirv.of(&shipped_specialized_vertex),
+    shader.Spirv.of(&shipped_specialized_vertices),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -8364,6 +8429,379 @@ const shipped_terminate = [_]u32{
     0x00000014, 0x00000023, 0x00000025, 0x0003003E, 0x0000001B, 0x0000012F,
     0x000100FD, 0x00010038,
 };
+
+/// "shipped specialized" and "shipped specialized defaults", whose cores'
+/// halves are `Shipped.Specialized` and `Shipped.SpecializedDefaults`:
+/// glslc -O0's specialization constants of each kind, OpSpecConstantOps of
+/// them and selections on their bools, which the V3D's pipeline is given
+/// `fragment_constants` for in the one and nothing in the other (facet
+/// 1.274; since 1.120).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.274: specialization constants of each kind, constants computed
+/// // of them, and selections on bools of them, which FacetBoth gives the
+/// // V3D's pipeline 0.375, 4, true and 7: x becomes 0.4375 - 0.375 x, y is
+/// // y and a quarter, blue 0.625.
+/// layout(constant_id = 0) const float scale = 0.5;
+/// layout(constant_id = 1) const int count = 3;
+/// layout(constant_id = 2) const bool flip = false;
+/// layout(constant_id = 3) const uint mask = 6u;
+/// const int twice = count * 2 + 1;
+/// const uint masked = mask & 5u;
+/// const bool many = count > 2;
+/// const bool both = flip && many;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     float x = at.x * scale + float(twice) * 0.0625;
+///     if (flip) x = 1.0 - x;
+///     float y = many ? at.y : at.y * 0.5;
+///     if (both) y = y + 0.25;
+///     outColor = vec4(x, y, float(masked) * 0.125, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag ship_specialized.frag -o ship_specialized.spv   # 438 words
+/// spirv-val --target-env vulkan1.0 ship_specialized.spv   # no output, and 0
+/// ```
+const shipped_specialized = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000044, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x0000003A, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00030005, 0x00000008, 0x00000078,
+    0x00030005, 0x0000000B, 0x00007461, 0x00040005, 0x00000011, 0x6C616373,
+    0x00000065, 0x00040005, 0x00000014, 0x6E756F63, 0x00000074, 0x00040005,
+    0x00000018, 0x63697774, 0x00000065, 0x00040005, 0x0000001E, 0x70696C66,
+    0x00000000, 0x00030005, 0x00000024, 0x00000079, 0x00040005, 0x00000025,
+    0x796E616D, 0x00000000, 0x00040005, 0x00000032, 0x68746F62, 0x00000000,
+    0x00050005, 0x0000003A, 0x4374756F, 0x726F6C6F, 0x00000000, 0x00040005,
+    0x0000003D, 0x6B73616D, 0x00000000, 0x00040005, 0x0000003F, 0x6B73616D,
+    0x00006465, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000, 0x00040047,
+    0x00000011, 0x00000001, 0x00000000, 0x00040047, 0x00000014, 0x00000001,
+    0x00000001, 0x00040047, 0x0000001E, 0x00000001, 0x00000002, 0x00040047,
+    0x0000003A, 0x0000001E, 0x00000000, 0x00040047, 0x0000003D, 0x00000001,
+    0x00000003, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
+    0x00030016, 0x00000006, 0x00000020, 0x00040020, 0x00000007, 0x00000007,
+    0x00000006, 0x00040017, 0x00000009, 0x00000006, 0x00000002, 0x00040020,
+    0x0000000A, 0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B,
+    0x00000001, 0x00040015, 0x0000000C, 0x00000020, 0x00000000, 0x0004002B,
+    0x0000000C, 0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001,
+    0x00000006, 0x00040032, 0x00000006, 0x00000011, 0x3F000000, 0x00040015,
+    0x00000013, 0x00000020, 0x00000001, 0x00040032, 0x00000013, 0x00000014,
+    0x00000003, 0x0004002B, 0x00000013, 0x00000015, 0x00000002, 0x00060034,
+    0x00000013, 0x00000016, 0x00000084, 0x00000014, 0x00000015, 0x0004002B,
+    0x00000013, 0x00000017, 0x00000001, 0x00060034, 0x00000013, 0x00000018,
+    0x00000080, 0x00000016, 0x00000017, 0x0004002B, 0x00000006, 0x0000001A,
+    0x3D800000, 0x00020014, 0x0000001D, 0x00030031, 0x0000001D, 0x0000001E,
+    0x0004002B, 0x00000006, 0x00000021, 0x3F800000, 0x00060034, 0x0000001D,
+    0x00000025, 0x000000AD, 0x00000014, 0x00000015, 0x0004002B, 0x0000000C,
+    0x00000029, 0x00000001, 0x0004002B, 0x00000006, 0x0000002F, 0x3F000000,
+    0x00060034, 0x0000001D, 0x00000032, 0x000000A7, 0x0000001E, 0x00000025,
+    0x0004002B, 0x00000006, 0x00000036, 0x3E800000, 0x00040017, 0x00000038,
+    0x00000006, 0x00000004, 0x00040020, 0x00000039, 0x00000003, 0x00000038,
+    0x0004003B, 0x00000039, 0x0000003A, 0x00000003, 0x00040032, 0x0000000C,
+    0x0000003D, 0x00000006, 0x0004002B, 0x0000000C, 0x0000003E, 0x00000005,
+    0x00060034, 0x0000000C, 0x0000003F, 0x000000C7, 0x0000003D, 0x0000003E,
+    0x0004002B, 0x00000006, 0x00000041, 0x3E000000, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003B,
+    0x00000007, 0x00000008, 0x00000007, 0x0004003B, 0x00000007, 0x00000024,
+    0x00000007, 0x0004003B, 0x00000007, 0x00000026, 0x00000007, 0x00050041,
+    0x0000000E, 0x0000000F, 0x0000000B, 0x0000000D, 0x0004003D, 0x00000006,
+    0x00000010, 0x0000000F, 0x00050085, 0x00000006, 0x00000012, 0x00000010,
+    0x00000011, 0x0004006F, 0x00000006, 0x00000019, 0x00000018, 0x00050085,
+    0x00000006, 0x0000001B, 0x00000019, 0x0000001A, 0x00050081, 0x00000006,
+    0x0000001C, 0x00000012, 0x0000001B, 0x0003003E, 0x00000008, 0x0000001C,
+    0x000300F7, 0x00000020, 0x00000000, 0x000400FA, 0x0000001E, 0x0000001F,
+    0x00000020, 0x000200F8, 0x0000001F, 0x0004003D, 0x00000006, 0x00000022,
+    0x00000008, 0x00050083, 0x00000006, 0x00000023, 0x00000021, 0x00000022,
+    0x0003003E, 0x00000008, 0x00000023, 0x000200F9, 0x00000020, 0x000200F8,
+    0x00000020, 0x000300F7, 0x00000028, 0x00000000, 0x000400FA, 0x00000025,
+    0x00000027, 0x0000002C, 0x000200F8, 0x00000027, 0x00050041, 0x0000000E,
+    0x0000002A, 0x0000000B, 0x00000029, 0x0004003D, 0x00000006, 0x0000002B,
+    0x0000002A, 0x0003003E, 0x00000026, 0x0000002B, 0x000200F9, 0x00000028,
+    0x000200F8, 0x0000002C, 0x00050041, 0x0000000E, 0x0000002D, 0x0000000B,
+    0x00000029, 0x0004003D, 0x00000006, 0x0000002E, 0x0000002D, 0x00050085,
+    0x00000006, 0x00000030, 0x0000002E, 0x0000002F, 0x0003003E, 0x00000026,
+    0x00000030, 0x000200F9, 0x00000028, 0x000200F8, 0x00000028, 0x0004003D,
+    0x00000006, 0x00000031, 0x00000026, 0x0003003E, 0x00000024, 0x00000031,
+    0x000300F7, 0x00000034, 0x00000000, 0x000400FA, 0x00000032, 0x00000033,
+    0x00000034, 0x000200F8, 0x00000033, 0x0004003D, 0x00000006, 0x00000035,
+    0x00000024, 0x00050081, 0x00000006, 0x00000037, 0x00000035, 0x00000036,
+    0x0003003E, 0x00000024, 0x00000037, 0x000200F9, 0x00000034, 0x000200F8,
+    0x00000034, 0x0004003D, 0x00000006, 0x0000003B, 0x00000008, 0x0004003D,
+    0x00000006, 0x0000003C, 0x00000024, 0x00040070, 0x00000006, 0x00000040,
+    0x0000003F, 0x00050085, 0x00000006, 0x00000042, 0x00000040, 0x00000041,
+    0x00070050, 0x00000038, 0x00000043, 0x0000003B, 0x0000003C, 0x00000042,
+    0x00000021, 0x0003003E, 0x0000003A, 0x00000043, 0x000100FD, 0x00010038,
+};
+
+/// "shipped specialized vertex", whose cores' half is
+/// `specializedVertex`: a vertex shader's specialization constants, given
+/// `vertex_constants` on the V3D (facet 1.274; since 1.120).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.274: a vertex shader of specialization constants, which
+/// // FacetBoth gives the V3D's pipeline 0.75, -2 and true: the place three
+/// // quarters of its own less an eighth, the colour's channels turned.
+/// layout(constant_id = 0) const float grow = 1.0;
+/// layout(constant_id = 1) const int shift = 0;
+/// layout(constant_id = 2) const bool turned = false;
+/// layout(location = 0) in vec4 p;
+/// layout(location = 1) in vec4 c;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     gl_Position = vec4(p.xy * grow + float(shift) * 0.0625, p.zw);
+///     color = turned ? vec4(c.gbr, 1.0) : c;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=vert ship_specialized_vertex.vert -o ship_specialized_vertex.spv   # 416 words
+/// spirv-val --target-env vulkan1.0 ship_specialized_vertex.spv   # no output, and 0
+/// ```
+const shipped_specialized_vertex = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000039, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0009000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00000011, 0x00000026,
+    0x0000002D, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004, 0x475F4C47,
+    0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C, 0x7269645F,
+    0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F, 0x6E695F45,
+    0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005, 0x00000004,
+    0x6E69616D, 0x00000000, 0x00060005, 0x0000000B, 0x505F6C67, 0x65567265,
+    0x78657472, 0x00000000, 0x00060006, 0x0000000B, 0x00000000, 0x505F6C67,
+    0x7469736F, 0x006E6F69, 0x00070006, 0x0000000B, 0x00000001, 0x505F6C67,
+    0x746E696F, 0x657A6953, 0x00000000, 0x00070006, 0x0000000B, 0x00000002,
+    0x435F6C67, 0x4470696C, 0x61747369, 0x0065636E, 0x00070006, 0x0000000B,
+    0x00000003, 0x435F6C67, 0x446C6C75, 0x61747369, 0x0065636E, 0x00030005,
+    0x0000000D, 0x00000000, 0x00030005, 0x00000011, 0x00000070, 0x00040005,
+    0x00000015, 0x776F7267, 0x00000000, 0x00040005, 0x00000017, 0x66696873,
+    0x00000074, 0x00040005, 0x00000026, 0x6F6C6F63, 0x00000072, 0x00040005,
+    0x00000028, 0x6E727574, 0x00006465, 0x00030005, 0x0000002D, 0x00000063,
+    0x00030047, 0x0000000B, 0x00000002, 0x00050048, 0x0000000B, 0x00000000,
+    0x0000000B, 0x00000000, 0x00050048, 0x0000000B, 0x00000001, 0x0000000B,
+    0x00000001, 0x00050048, 0x0000000B, 0x00000002, 0x0000000B, 0x00000003,
+    0x00050048, 0x0000000B, 0x00000003, 0x0000000B, 0x00000004, 0x00040047,
+    0x00000011, 0x0000001E, 0x00000000, 0x00040047, 0x00000015, 0x00000001,
+    0x00000000, 0x00040047, 0x00000017, 0x00000001, 0x00000001, 0x00040047,
+    0x00000026, 0x0000001E, 0x00000000, 0x00040047, 0x00000028, 0x00000001,
+    0x00000002, 0x00040047, 0x0000002D, 0x0000001E, 0x00000001, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040015,
+    0x00000008, 0x00000020, 0x00000000, 0x0004002B, 0x00000008, 0x00000009,
+    0x00000001, 0x0004001C, 0x0000000A, 0x00000006, 0x00000009, 0x0006001E,
+    0x0000000B, 0x00000007, 0x00000006, 0x0000000A, 0x0000000A, 0x00040020,
+    0x0000000C, 0x00000003, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D,
+    0x00000003, 0x00040015, 0x0000000E, 0x00000020, 0x00000001, 0x0004002B,
+    0x0000000E, 0x0000000F, 0x00000000, 0x00040020, 0x00000010, 0x00000001,
+    0x00000007, 0x0004003B, 0x00000010, 0x00000011, 0x00000001, 0x00040017,
+    0x00000012, 0x00000006, 0x00000002, 0x00040032, 0x00000006, 0x00000015,
+    0x3F800000, 0x00040032, 0x0000000E, 0x00000017, 0x00000000, 0x0004002B,
+    0x00000006, 0x00000019, 0x3D800000, 0x00040020, 0x00000024, 0x00000003,
+    0x00000007, 0x0004003B, 0x00000024, 0x00000026, 0x00000003, 0x00020014,
+    0x00000027, 0x00030031, 0x00000027, 0x00000028, 0x00040020, 0x00000029,
+    0x00000007, 0x00000007, 0x0004003B, 0x00000010, 0x0000002D, 0x00000001,
+    0x00040017, 0x0000002E, 0x00000006, 0x00000003, 0x0004002B, 0x00000006,
+    0x00000031, 0x3F800000, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003B, 0x00000029, 0x0000002A,
+    0x00000007, 0x0004003D, 0x00000007, 0x00000013, 0x00000011, 0x0007004F,
+    0x00000012, 0x00000014, 0x00000013, 0x00000013, 0x00000000, 0x00000001,
+    0x0005008E, 0x00000012, 0x00000016, 0x00000014, 0x00000015, 0x0004006F,
+    0x00000006, 0x00000018, 0x00000017, 0x00050085, 0x00000006, 0x0000001A,
+    0x00000018, 0x00000019, 0x00050050, 0x00000012, 0x0000001B, 0x0000001A,
+    0x0000001A, 0x00050081, 0x00000012, 0x0000001C, 0x00000016, 0x0000001B,
+    0x0004003D, 0x00000007, 0x0000001D, 0x00000011, 0x0007004F, 0x00000012,
+    0x0000001E, 0x0000001D, 0x0000001D, 0x00000002, 0x00000003, 0x00050051,
+    0x00000006, 0x0000001F, 0x0000001C, 0x00000000, 0x00050051, 0x00000006,
+    0x00000020, 0x0000001C, 0x00000001, 0x00050051, 0x00000006, 0x00000021,
+    0x0000001E, 0x00000000, 0x00050051, 0x00000006, 0x00000022, 0x0000001E,
+    0x00000001, 0x00070050, 0x00000007, 0x00000023, 0x0000001F, 0x00000020,
+    0x00000021, 0x00000022, 0x00050041, 0x00000024, 0x00000025, 0x0000000D,
+    0x0000000F, 0x0003003E, 0x00000025, 0x00000023, 0x000300F7, 0x0000002C,
+    0x00000000, 0x000400FA, 0x00000028, 0x0000002B, 0x00000036, 0x000200F8,
+    0x0000002B, 0x0004003D, 0x00000007, 0x0000002F, 0x0000002D, 0x0008004F,
+    0x0000002E, 0x00000030, 0x0000002F, 0x0000002F, 0x00000001, 0x00000002,
+    0x00000000, 0x00050051, 0x00000006, 0x00000032, 0x00000030, 0x00000000,
+    0x00050051, 0x00000006, 0x00000033, 0x00000030, 0x00000001, 0x00050051,
+    0x00000006, 0x00000034, 0x00000030, 0x00000002, 0x00070050, 0x00000007,
+    0x00000035, 0x00000032, 0x00000033, 0x00000034, 0x00000031, 0x0003003E,
+    0x0000002A, 0x00000035, 0x000200F9, 0x0000002C, 0x000200F8, 0x00000036,
+    0x0004003D, 0x00000007, 0x00000037, 0x0000002D, 0x0003003E, 0x0000002A,
+    0x00000037, 0x000200F9, 0x0000002C, 0x000200F8, 0x0000002C, 0x0004003D,
+    0x00000007, 0x00000038, 0x0000002A, 0x0003003E, 0x00000026, 0x00000038,
+    0x000100FD, 0x00010038,
+};
+
+/// "shipped specialized vertices", whose cores' half is
+/// `specializedVertices`: "shipped vertices" with its workgroup as wide as
+/// specialization constant 0 says, gl_WorkGroupSize's SpecId, given
+/// `compute_constants` on the V3D (facet 1.274; since 1.120).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.274: "shipped vertices" with its workgroup as wide as
+/// // specialization constant 0 says, which FacetBoth gives the V3D's
+/// // pipeline as 3, one invocation a corner, and its triangles lifted by
+/// // constant 1, given 0.125.
+/// layout(local_size_x_id = 0) in;
+/// layout(constant_id = 1) const float lift = 0.0;
+/// layout(std430, set = 0, binding = 0) buffer Computed { float f[]; } computed;
+/// layout(push_constant) uniform Along { vec2 along; } pushed;
+/// void main() {
+///     uint triangle = gl_WorkGroupID.x;
+///     uint corner = gl_LocalInvocationID.x;
+///     uint at = gl_GlobalInvocationID.x * 10u;
+///     float t = float(triangle);
+///     float second = corner == 1u ? 1.0 : 0.0;
+///     float third = corner == 2u ? 1.0 : 0.0;
+///     computed.f[at + 0u] = -0.75 + 0.25 * t + 0.75 * second + 0.375 * third + pushed.along.x;
+///     computed.f[at + 1u] = -0.625 + 0.25 * t + 1.25 * third + pushed.along.y + lift;
+///     computed.f[at + 2u] = 0.75 - 0.25 * t;
+///     computed.f[at + 3u] = 1.0;
+///     computed.f[at + 4u] = 0.25 * (t + 1.0);
+///     computed.f[at + 5u] = 0.25 * float(corner + 1u);
+///     computed.f[at + 6u] = 0.5;
+///     computed.f[at + 7u] = 0.5;
+///     computed.f[at + 8u] = 0.0;
+///     computed.f[at + 9u] = 0.0;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp ship_specialized_vertices.comp -o ship_specialized_vertices.spv   # 561 words
+/// spirv-val --target-env vulkan1.0 ship_specialized_vertices.spv   # no output, and 0
+/// ```
+const shipped_specialized_vertices = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000087, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x00000011, 0x00000015,
+    0x00060010, 0x00000004, 0x00000011, 0x00000001, 0x00000001, 0x00000001,
+    0x00040047, 0x0000000B, 0x0000000B, 0x0000001A, 0x00040047, 0x00000011,
+    0x0000000B, 0x0000001B, 0x00040047, 0x00000015, 0x0000000B, 0x0000001C,
+    0x00040047, 0x0000002C, 0x00000006, 0x00000004, 0x00030047, 0x0000002D,
+    0x00000003, 0x00050048, 0x0000002D, 0x00000000, 0x00000023, 0x00000000,
+    0x00040047, 0x0000002F, 0x00000021, 0x00000000, 0x00040047, 0x0000002F,
+    0x00000022, 0x00000000, 0x00030047, 0x00000042, 0x00000002, 0x00050048,
+    0x00000042, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000058,
+    0x00000001, 0x00000001, 0x00040047, 0x00000085, 0x00000001, 0x00000000,
+    0x00040047, 0x00000086, 0x0000000B, 0x00000019, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000000, 0x00040017, 0x00000009, 0x00000006, 0x00000003, 0x00040020,
+    0x0000000A, 0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B,
+    0x00000001, 0x0004002B, 0x00000006, 0x0000000C, 0x00000000, 0x00040020,
+    0x0000000D, 0x00000001, 0x00000006, 0x0004003B, 0x0000000A, 0x00000011,
+    0x00000001, 0x0004003B, 0x0000000A, 0x00000015, 0x00000001, 0x0004002B,
+    0x00000006, 0x00000018, 0x0000000A, 0x00030016, 0x0000001A, 0x00000020,
+    0x0004002B, 0x00000006, 0x00000021, 0x00000001, 0x00020014, 0x00000022,
+    0x0004002B, 0x0000001A, 0x00000024, 0x3F800000, 0x0004002B, 0x0000001A,
+    0x00000025, 0x00000000, 0x0004002B, 0x00000006, 0x00000029, 0x00000002,
+    0x0003001D, 0x0000002C, 0x0000001A, 0x0003001E, 0x0000002D, 0x0000002C,
+    0x00040020, 0x0000002E, 0x00000002, 0x0000002D, 0x0004003B, 0x0000002E,
+    0x0000002F, 0x00000002, 0x00040015, 0x00000030, 0x00000020, 0x00000001,
+    0x0004002B, 0x00000030, 0x00000031, 0x00000000, 0x0004002B, 0x0000001A,
+    0x00000034, 0xBF400000, 0x0004002B, 0x0000001A, 0x00000035, 0x3E800000,
+    0x0004002B, 0x0000001A, 0x00000039, 0x3F400000, 0x0004002B, 0x0000001A,
+    0x0000003D, 0x3EC00000, 0x00040017, 0x00000041, 0x0000001A, 0x00000002,
+    0x0003001E, 0x00000042, 0x00000041, 0x00040020, 0x00000043, 0x00000009,
+    0x00000042, 0x0004003B, 0x00000043, 0x00000044, 0x00000009, 0x00040020,
+    0x00000045, 0x00000009, 0x0000001A, 0x00040020, 0x00000049, 0x00000002,
+    0x0000001A, 0x0004002B, 0x0000001A, 0x0000004D, 0xBF200000, 0x0004002B,
+    0x0000001A, 0x00000051, 0x3FA00000, 0x00040032, 0x0000001A, 0x00000058,
+    0x00000000, 0x0004002B, 0x00000006, 0x00000062, 0x00000003, 0x0004002B,
+    0x00000006, 0x00000066, 0x00000004, 0x0004002B, 0x00000006, 0x0000006D,
+    0x00000005, 0x0004002B, 0x00000006, 0x00000075, 0x00000006, 0x0004002B,
+    0x0000001A, 0x00000077, 0x3F000000, 0x0004002B, 0x00000006, 0x0000007A,
+    0x00000007, 0x0004002B, 0x00000006, 0x0000007E, 0x00000008, 0x0004002B,
+    0x00000006, 0x00000082, 0x00000009, 0x00040032, 0x00000006, 0x00000085,
+    0x00000001, 0x00060033, 0x00000009, 0x00000086, 0x00000085, 0x00000021,
+    0x00000021, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x00050041, 0x0000000D, 0x0000000E, 0x0000000B,
+    0x0000000C, 0x0004003D, 0x00000006, 0x0000000F, 0x0000000E, 0x00050041,
+    0x0000000D, 0x00000012, 0x00000011, 0x0000000C, 0x0004003D, 0x00000006,
+    0x00000013, 0x00000012, 0x00050041, 0x0000000D, 0x00000016, 0x00000015,
+    0x0000000C, 0x0004003D, 0x00000006, 0x00000017, 0x00000016, 0x00050084,
+    0x00000006, 0x00000019, 0x00000017, 0x00000018, 0x00040070, 0x0000001A,
+    0x0000001E, 0x0000000F, 0x000500AA, 0x00000022, 0x00000023, 0x00000013,
+    0x00000021, 0x000500AA, 0x00000022, 0x0000002A, 0x00000013, 0x00000029,
+    0x00050085, 0x0000001A, 0x00000037, 0x00000035, 0x0000001E, 0x00050081,
+    0x0000001A, 0x00000038, 0x00000034, 0x00000037, 0x000600A9, 0x0000001A,
+    0x0000003B, 0x00000023, 0x00000039, 0x00000025, 0x00050081, 0x0000001A,
+    0x0000003C, 0x00000038, 0x0000003B, 0x000600A9, 0x0000001A, 0x0000003F,
+    0x0000002A, 0x0000003D, 0x00000025, 0x00050081, 0x0000001A, 0x00000040,
+    0x0000003C, 0x0000003F, 0x00060041, 0x00000045, 0x00000046, 0x00000044,
+    0x00000031, 0x0000000C, 0x0004003D, 0x0000001A, 0x00000047, 0x00000046,
+    0x00050081, 0x0000001A, 0x00000048, 0x00000040, 0x00000047, 0x00060041,
+    0x00000049, 0x0000004A, 0x0000002F, 0x00000031, 0x00000019, 0x0003003E,
+    0x0000004A, 0x00000048, 0x00050080, 0x00000006, 0x0000004C, 0x00000019,
+    0x00000021, 0x00050081, 0x0000001A, 0x00000050, 0x0000004D, 0x00000037,
+    0x000600A9, 0x0000001A, 0x00000053, 0x0000002A, 0x00000051, 0x00000025,
+    0x00050081, 0x0000001A, 0x00000054, 0x00000050, 0x00000053, 0x00060041,
+    0x00000045, 0x00000055, 0x00000044, 0x00000031, 0x00000021, 0x0004003D,
+    0x0000001A, 0x00000056, 0x00000055, 0x00050081, 0x0000001A, 0x00000057,
+    0x00000054, 0x00000056, 0x00050081, 0x0000001A, 0x00000059, 0x00000057,
+    0x00000058, 0x00060041, 0x00000049, 0x0000005A, 0x0000002F, 0x00000031,
+    0x0000004C, 0x0003003E, 0x0000005A, 0x00000059, 0x00050080, 0x00000006,
+    0x0000005C, 0x00000019, 0x00000029, 0x00050083, 0x0000001A, 0x0000005F,
+    0x00000039, 0x00000037, 0x00060041, 0x00000049, 0x00000060, 0x0000002F,
+    0x00000031, 0x0000005C, 0x0003003E, 0x00000060, 0x0000005F, 0x00050080,
+    0x00000006, 0x00000063, 0x00000019, 0x00000062, 0x00060041, 0x00000049,
+    0x00000064, 0x0000002F, 0x00000031, 0x00000063, 0x0003003E, 0x00000064,
+    0x00000024, 0x00050080, 0x00000006, 0x00000067, 0x00000019, 0x00000066,
+    0x00050081, 0x0000001A, 0x00000069, 0x0000001E, 0x00000024, 0x00050085,
+    0x0000001A, 0x0000006A, 0x00000035, 0x00000069, 0x00060041, 0x00000049,
+    0x0000006B, 0x0000002F, 0x00000031, 0x00000067, 0x0003003E, 0x0000006B,
+    0x0000006A, 0x00050080, 0x00000006, 0x0000006E, 0x00000019, 0x0000006D,
+    0x00050080, 0x00000006, 0x00000070, 0x00000013, 0x00000021, 0x00040070,
+    0x0000001A, 0x00000071, 0x00000070, 0x00050085, 0x0000001A, 0x00000072,
+    0x00000035, 0x00000071, 0x00060041, 0x00000049, 0x00000073, 0x0000002F,
+    0x00000031, 0x0000006E, 0x0003003E, 0x00000073, 0x00000072, 0x00050080,
+    0x00000006, 0x00000076, 0x00000019, 0x00000075, 0x00060041, 0x00000049,
+    0x00000078, 0x0000002F, 0x00000031, 0x00000076, 0x0003003E, 0x00000078,
+    0x00000077, 0x00050080, 0x00000006, 0x0000007B, 0x00000019, 0x0000007A,
+    0x00060041, 0x00000049, 0x0000007C, 0x0000002F, 0x00000031, 0x0000007B,
+    0x0003003E, 0x0000007C, 0x00000077, 0x00050080, 0x00000006, 0x0000007F,
+    0x00000019, 0x0000007E, 0x00060041, 0x00000049, 0x00000080, 0x0000002F,
+    0x00000031, 0x0000007F, 0x0003003E, 0x00000080, 0x00000025, 0x00050080,
+    0x00000006, 0x00000083, 0x00000019, 0x00000082, 0x00060041, 0x00000049,
+    0x00000084, 0x0000002F, 0x00000031, 0x00000083, 0x0003003E, 0x00000084,
+    0x00000025, 0x000100FD, 0x00010038,
+};
+
+/// The values the V3D's pipelines of the specialized cases are given, by
+/// SpecId, and which the cores' functions hold: `shipped_specialized`'s
+/// scale 0.375, count 4, flip true and mask 7 (since 1.120).
+const fragment_constant_entries = [_]facet.SpecializationMapEntry{
+    .{ .constant_id = 0, .offset = 0, .size = 4 },
+    .{ .constant_id = 1, .offset = 4, .size = 4 },
+    .{ .constant_id = 2, .offset = 8, .size = 4 },
+    .{ .constant_id = 3, .offset = 12, .size = 4 },
+};
+const fragment_constant_values = [_]u32{ @bitCast(@as(f32, 0.375)), 4, 1, 7 };
+const fragment_constants = facet.SpecializationInfo{ .map_entry_count = fragment_constant_entries.len, .map_entries = &fragment_constant_entries, .data_size = @sizeOf(@TypeOf(fragment_constant_values)), .data = &fragment_constant_values };
+/// `shipped_specialized_vertex`'s grow 0.75, shift -2 and turned true.
+const vertex_constant_entries = [_]facet.SpecializationMapEntry{
+    .{ .constant_id = 0, .offset = 0, .size = 4 },
+    .{ .constant_id = 1, .offset = 4, .size = 4 },
+    .{ .constant_id = 2, .offset = 8, .size = 4 },
+};
+const vertex_constant_values = [_]u32{ @bitCast(@as(f32, 0.75)), @bitCast(@as(i32, -2)), 1 };
+const vertex_constants = facet.SpecializationInfo{ .map_entry_count = vertex_constant_entries.len, .map_entries = &vertex_constant_entries, .data_size = @sizeOf(@TypeOf(vertex_constant_values)), .data = &vertex_constant_values };
+/// `shipped_specialized_vertices`' workgroup of 3 and lift 0.125.
+const compute_constant_entries = [_]facet.SpecializationMapEntry{
+    .{ .constant_id = 0, .offset = 0, .size = 4 },
+    .{ .constant_id = 1, .offset = 4, .size = 4 },
+};
+const compute_constant_values = [_]u32{ 3, @bitCast(@as(f32, 0.125)) };
+const compute_constants = facet.SpecializationInfo{ .map_entry_count = compute_constant_entries.len, .map_entries = &compute_constant_entries, .data_size = @sizeOf(@TypeOf(compute_constant_values)), .data = &compute_constant_values };
 
 /// glslc's own output, at -O, for textureSize and textureSamples of a
 /// sampler2DMS: OpImageQuerySize and OpImageQuerySamples of an image of
@@ -17694,6 +18132,12 @@ const Options = struct {
     no_fragment: bool = false,
     /// The rasterizer discards every primitive (since 1.93).
     discard: bool = false,
+    /// The values of the fragment and the vertex stage's specialization
+    /// constants, given only to a device that compiles the words: the
+    /// cores' functions hold them, and the cores refuse a stage given
+    /// any (since 1.120).
+    fragment_specialization: ?*const facet.SpecializationInfo = null,
+    vertex_specialization: ?*const facet.SpecializationInfo = null,
 };
 
 /// What a pass of a case is.
@@ -18073,6 +18517,10 @@ const Side = struct {
     compute_set: ?*facet.DescriptorSet = null,
     /// The device made with robustBufferAccess: ROBUST (since 1.105).
     robust: bool = false,
+    /// The device compiles the shipped words, and is given the values of
+    /// their specialization constants, which the cores' functions hold
+    /// (since 1.120).
+    compiles: bool = false,
     /// The computed buffer's bytes, which "shipped robust" fills with
     /// `geometry` before its dispatch, and its set and pipeline (since
     /// 1.105).
@@ -18123,8 +18571,9 @@ const Side = struct {
     counters_bytes: [*]u8 = undefined,
     counters_set: ?*facet.DescriptorSet = null,
     compute_layout: ?*facet.PipelineLayout = null,
-    /// The cores' functions, then the shipped ones' (since 1.59).
-    compute_pipelines: [8]?*facet.Pipeline = @splat(null),
+    /// The cores' functions, then the shipped ones' (since 1.59), the last
+    /// "shipped specialized vertices" (since 1.120).
+    compute_pipelines: [9]?*facet.Pipeline = @splat(null),
     /// The pipelines of the case being drawn.
     made: [8]?*facet.Pipeline = @splat(null),
     made_count: u32 = 0,
@@ -18284,7 +18733,7 @@ const Side = struct {
         fb.UpdateDescriptorSets(device, 2, &buffer_writes, 0, null);
         const compute_push = facet.PushConstantRange{ .stage_flags = facet.SHADER_STAGE_COMPUTE, .size = 8 };
         try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.compute_set_layout), .push_constant_range_count = 1, .push_constant_ranges = @ptrCast(&compute_push) }, &side.compute_layout), error.Refused);
-        const compute_infos = [8]facet.ComputePipelineCreateInfo{
+        const compute_infos = [9]facet.ComputePipelineCreateInfo{
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "vertices" }, .layout = side.compute_layout.? },
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "numbers" }, .layout = side.compute_layout.? },
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped vertices" }, .layout = side.compute_layout.? },
@@ -18293,6 +18742,7 @@ const Side = struct {
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped readonly" }, .layout = side.compute_layout.? },
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped branches" }, .layout = side.compute_layout.? },
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped shared far" }, .layout = side.compute_layout.? },
+            .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped specialized vertices", .specialization_info = if (side.compiles) &compute_constants else null }, .layout = side.compute_layout.? },
         };
         try expect(fb.CreateComputePipelines(device, null, compute_infos.len, &compute_infos, &side.compute_pipelines), error.Refused);
         // "shipped robust"'s set: the same two buffers, each bound short
@@ -20136,8 +20586,8 @@ const Side = struct {
     fn make(side: *Side, options: Options, into: *?*facet.Pipeline) facet.Result {
         const fb = side.fb;
         const stages = [4]facet.PipelineShaderStageCreateInfo{
-            .{ .stage = facet.SHADER_STAGE_VERTEX, .module = side.module.?, .name = options.vertex },
-            .{ .stage = facet.SHADER_STAGE_FRAGMENT, .module = side.module.?, .name = options.fragment },
+            .{ .stage = facet.SHADER_STAGE_VERTEX, .module = side.module.?, .name = options.vertex, .specialization_info = if (side.compiles) options.vertex_specialization else null },
+            .{ .stage = facet.SHADER_STAGE_FRAGMENT, .module = side.module.?, .name = options.fragment, .specialization_info = if (side.compiles) options.fragment_specialization else null },
             .{ .stage = facet.SHADER_STAGE_TESSELLATION_CONTROL, .module = side.module.?, .name = options.control },
             .{ .stage = facet.SHADER_STAGE_TESSELLATION_EVALUATION, .module = side.module.?, .name = options.evaluation },
         };
@@ -20682,6 +21132,40 @@ const Cases = struct {
         side.begin(.{});
         try side.use(.{ .blend = true });
         side.drawComputed();
+        side.draw(0, 9);
+        side.end();
+    }
+    /// `shippedVertices`' triangles from words whose workgroup is as wide
+    /// as a specialization constant says, lifted by another: on the V3D
+    /// given `compute_constants`, the cores' function holding them (since
+    /// 1.120).
+    fn shippedSpecializedVertices(side: *Side) Failure!void {
+        side.compute(8, .{ 0.0625, -0.09375 });
+        side.fb.CmdDispatch(side.commands.?, 3, 1, 1);
+        side.begin(.{});
+        try side.use(.{ .blend = true });
+        side.drawComputed();
+        side.draw(0, 9);
+        side.end();
+    }
+    /// The quad through "shipped specialized", the V3D's pipeline given
+    /// `fragment_constants`, or through the same words given nothing as
+    /// "shipped specialized defaults" (since 1.120).
+    fn specializedFragment(comptime fragment: [*:0]const u8, comptime given: bool) *const fn (side: *Side) Failure!void {
+        return &struct {
+            fn run(side: *Side) Failure!void {
+                side.begin(.{});
+                try side.use(.{ .vertex = "texture", .fragment = fragment, .fragment_specialization = if (given) &fragment_constants else null });
+                side.draw(quad_at, 6);
+                side.end();
+            }
+        }.run;
+    }
+    /// The triangles through "shipped specialized vertex", the V3D's
+    /// pipeline given `vertex_constants` (since 1.120).
+    fn specializedVertexStage(side: *Side) Failure!void {
+        side.begin(.{});
+        try side.use(.{ .vertex = "shipped specialized vertex", .fragment = "shipped smooth", .vertex_specialization = &vertex_constants });
         side.draw(0, 9);
         side.end();
     }
@@ -22621,6 +23105,12 @@ const cases = [_]Case{
     .{ .name = "shipped compute: 32 KiB of shared memory", .run = &Cases.shippedSharedFar },
     .{ .name = "shipped compute: reads a buffer at each invocation's id", .run = &Cases.shippedReadonly },
     .{ .name = "shipped compute: kept branches, under the mask and uniform", .run = &Cases.shippedBranches },
+    // 1.120: specialization constants, given the V3D's pipelines (facet
+    // 1.274).
+    .{ .name = "shipped compute: a workgroup as wide as a specialization constant", .run = &Cases.shippedSpecializedVertices },
+    .{ .name = "shipped specialized, constants given", .run = Cases.specializedFragment("shipped specialized", true) },
+    .{ .name = "shipped specialized, constants of their own", .run = Cases.specializedFragment("shipped specialized defaults", false) },
+    .{ .name = "shipped specialized vertex", .run = &Cases.specializedVertexStage },
     .{ .name = "shipped vertex branches", .run = Cases.numbered("shipped vertex branch") },
     .{ .name = "shipped outputs in arms", .run = Cases.shipped("as it is", "shipped outputs", false, clockwise_at) },
     .{ .name = "shipped vertex outputs in arms", .run = Cases.numbered("shipped vertex outputs") },
@@ -23035,7 +23525,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const robust = argv[2] != 0;
     side_storage = .{
         .{ .fb = fb, .width = size[0], .height = size[1], .physical = physical[0], .robust = robust },
-        .{ .fb = fb, .width = size[0], .height = size[1], .physical = physical[1], .robust = robust },
+        .{ .fb = fb, .width = size[0], .height = size[1], .physical = physical[1], .robust = robust, .compiles = true },
     };
     const cores = &side_storage[0];
     const gpu = &side_storage[1];

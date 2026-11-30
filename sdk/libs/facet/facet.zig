@@ -2302,13 +2302,24 @@ pub const SpecializationMapEntry = extern struct {
 /// the entries and the bytes they point into. Vulkan's
 /// `VkSpecializationInfo`.
 ///
-/// facet.library does not specialise a shader yet, so a stage that
-/// carries one is **refused**, with `error_feature_not_present`, rather
-/// than made with the constants quietly dropped: a pipeline that ignored
-/// them would draw something the program did not ask for
-/// (CreateGraphicsPipelines, CreateComputePipelines). The type is here so
-/// a program may be written against Vulkan's shape now and work when the
-/// constants are honoured. (Since 1.80.)
+/// A device that compiles the stage's SPIR-V - the V3D - compiles the
+/// values in, as Mesa's vtn reads them: an entry's bytes over the
+/// constant's own value, the first entry of its id that has any, and
+/// what each OpSpecConstantOp computes of them, the workgroup's size
+/// among them where gl_WorkGroupSize is one (since 1.274). A stage it
+/// would run some other way, and every stage on the cores, which run
+/// the module's functions and not its words, is **refused** with
+/// `error_feature_not_present` rather than made with the constants
+/// quietly dropped: a pipeline that ignored them would draw something
+/// the program did not ask for. So are tessellation stages given any.
+///
+/// Entries Vulkan does not allow make the pipeline
+/// `error_validation_failed` on every device (since 1.274): one that
+/// starts at or past `data_size` (VUID-VkSpecializationInfo-offset-00773)
+/// or ends past it (-pMapEntries-00774), two of one `constant_id`
+/// (-constantID-04911), and `map_entries` or `data` null where they are
+/// counted. A constant's entry is as many bytes as its type, 4 for a bool
+/// (a VkBool32); one of more than 8 is refused. (Since 1.80.)
 pub const SpecializationInfo = extern struct {
     map_entry_count: u32 = 0,
     map_entries: ?[*]const SpecializationMapEntry = null,
@@ -2324,12 +2335,12 @@ pub const PipelineShaderStageCreateInfo = extern struct {
     module: *ShaderModule,
     /// The entry's name in the module.
     name: [*:0]const u8 = "main",
-    /// The constants this stage is specialised with, or null. Not
-    /// honoured: a stage that carries one has its pipeline refused with
-    /// `error_feature_not_present` (since 1.80, which also gave the
-    /// field Vulkan's own type - it was `?*const anyopaque`, and read by
+    /// The constants this stage is specialised with, or null: honoured
+    /// by a device that compiles the stage, refused elsewhere
+    /// (`SpecializationInfo`; since 1.274). Since 1.80 the field has
+    /// Vulkan's own type - it was `?*const anyopaque`, and read by
     /// nothing, before; a nullable pointer either way, so the shape of
-    /// this struct has not changed).
+    /// this struct has not changed.
     specialization_info: ?*const SpecializationInfo = null,
 };
 

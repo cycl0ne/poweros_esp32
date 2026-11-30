@@ -41,8 +41,11 @@ const _instance = @import("../instance/_instance.zig");
 /// 1.51 to 1.229 for a fragment function that wrote other than the
 /// subpass's part's colour attachments); `error_feature_not_present`
 /// for state Vulkan allows and facet.library does not draw (see BEHAVIOR),
-/// among it a stage whose `specialization_info` names a constant (since
-/// 1.80); `error_validation_failed` for state Vulkan does not allow on the
+/// among it a stage whose `specialization_info` names a constant on a
+/// device that does not compile that stage's SPIR-V (since 1.80, on every
+/// device until 1.274); `error_validation_failed` for state Vulkan does
+/// not allow (a `specialization_info` whose entries are not inside its
+/// data, or name one constant twice, since 1.274), or does not allow on the
 /// device (since 1.133, `error_feature_not_present` before): a feature it
 /// reports false - `depth_clamp`, `depth_bounds`, `independent_blend`,
 /// `logic_op`, `multi_viewport`, `dual_src_blend`, `sample_rate_shading`
@@ -158,14 +161,21 @@ const _instance = @import("../instance/_instance.zig");
 /// answers `error_feature_not_present` all the same: a shader may be well
 /// formed SPIR-V and still ask for more than the device has.
 ///
-/// Specialization constants are not honoured: a stage whose
-/// `specialization_info` names any (`map_entry_count` above 0) is refused
-/// with `error_feature_not_present` rather than made with the constants
-/// dropped, which would draw what the program did not ask for (since
-/// 1.80; before it the pointer was read by nothing and no one was told).
-/// A `SpecializationInfo` of no entries specializes nothing, as in Vulkan,
-/// and is made: a program that fills the struct for every stage and leaves
-/// it empty where it has no constants is not turned away.
+/// Specialization constants are honoured by a device that compiles the
+/// stage's SPIR-V: a CM5's V3D compiles a vertex or fragment shader with
+/// the values each `specialization_info` gives its constants, as
+/// spirv_to_nir specializes the module it reads (vk_nir.c:279-284,
+/// vtn_constants.c:80-101), and refuses the pipeline with
+/// `error_feature_not_present` where it cannot, rather than run the
+/// stage's function, which knows nothing of them (since 1.274). The
+/// cores, which run the functions, refuse every stage whose
+/// `specialization_info` names any (`map_entry_count` above 0), as every
+/// device did from 1.80 to 1.273, rather than draw with the constants
+/// dropped; so does a tessellation stage on any device. Before 1.80 the
+/// pointer was read by nothing and no one was told. A `SpecializationInfo`
+/// of no entries specializes nothing, as in Vulkan, and is made: a
+/// program that fills the struct for every stage and leaves it empty where
+/// it has no constants is not turned away.
 ///
 /// Attributes are read as floats - r32_sfloat to r32g32b32a32_sfloat - or
 /// as bytes 0 to 1, r8g8b8a8_unorm and b8g8r8a8_unorm, into four floats
@@ -269,6 +279,9 @@ pub fn CreateGraphicsPipelines(base: *FacetBase, device: *facet.Device, cache: ?
             continue;
         }
         const translated = owner.physical.ops.make_pipeline(made);
+        // The program's memory, read in `make_pipeline` alone.
+        made.vertex_specialization = null;
+        made.fragment_specialization = null;
         if (translated != .success) {
             _objects.destroy(base.sys_base, made);
             if (result == .success) result = translated;
@@ -299,15 +312,15 @@ fn settle(made: *Pipeline, device: *Device, info: *const facet.GraphicsPipelineC
     var fragment_words: []const u32 = &.{};
     // And beside the vertex function (since 1.163).
     var vertex_words: []const u32 = &.{};
+    // The specialization constants of each, which the driver compiles the
+    // words with or refuses the pipeline over (since 1.274; refused here
+    // on every device from 1.80). A `SpecializationInfo` of no entries
+    // specializes nothing, which is what a program that fills the struct
+    // unconditionally gives: that is null.
+    var fragment_specialization: ?*const facet.SpecializationInfo = null;
+    var vertex_specialization: ?*const facet.SpecializationInfo = null;
     for (info.stages[0..info.stage_count]) |stage| {
-        // Specialization constants are not honoured, and a pipeline that
-        // drew with them dropped would draw something the program did
-        // not ask for: refused instead (since 1.80). A `SpecializationInfo`
-        // of no entries specializes nothing, which is what a program that
-        // fills the struct unconditionally gives: that is not refused.
-        if (stage.specialization_info) |asked| {
-            if (asked.map_entry_count != 0) return .error_feature_not_present;
-        }
+        const specialization = _pipeline.specializationOf(stage.specialization_info) catch return .error_validation_failed;
         const module = _objects.of(_shader.ShaderModule, stage.module);
         const at = _shader.findAt(module, stage.stage, stage.name) orelse return .error_invalid_shader_nv;
         const entry = &module.entries()[at];
@@ -315,13 +328,19 @@ fn settle(made: *Pipeline, device: *Device, info: *const facet.GraphicsPipelineC
             facet.SHADER_STAGE_VERTEX => {
                 vertex = entry;
                 vertex_words = module.wordsAt(at);
+                vertex_specialization = specialization;
             },
             facet.SHADER_STAGE_FRAGMENT => {
                 fragment = entry;
                 fragment_words = module.wordsAt(at);
+                fragment_specialization = specialization;
             },
-            facet.SHADER_STAGE_TESSELLATION_CONTROL => control = entry,
-            facet.SHADER_STAGE_TESSELLATION_EVALUATION => evaluation = entry,
+            // No device compiles a tessellation stage: its function runs,
+            // which knows nothing of specialization constants (facet-wide).
+            facet.SHADER_STAGE_TESSELLATION_CONTROL, facet.SHADER_STAGE_TESSELLATION_EVALUATION => {
+                if (specialization != null) return .error_feature_not_present;
+                if (stage.stage == facet.SHADER_STAGE_TESSELLATION_CONTROL) control = entry else evaluation = entry;
+            },
             else => return .error_invalid_shader_nv,
         }
     }
@@ -377,6 +396,8 @@ fn settle(made: *Pipeline, device: *Device, info: *const facet.GraphicsPipelineC
         .fixed = fixed_form,
         .fragment_words = fragment_words,
         .vertex_words = vertex_words,
+        .fragment_specialization = fragment_specialization,
+        .vertex_specialization = vertex_specialization,
         .discards = discards,
         // What is drawn carries, which with tessellation is the
         // evaluation function's output and not the vertex function's: the

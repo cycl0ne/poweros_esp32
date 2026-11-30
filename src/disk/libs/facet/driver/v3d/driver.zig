@@ -738,6 +738,25 @@ fn makePipelineHere(arg: ?*anyopaque) callconv(.c) i32 {
 
 fn madePipeline(pipeline: *Pipeline) facet.Result {
     if (pipeline.compute != null) return computePipeline(pipeline);
+    // A fixed form's hand-written program is no compile of the words, so
+    // it knows nothing of specialization constants (since 1.274).
+    if (pipeline.fragment_specialization != null and pipeline.fixed.kind != .none and !pipeline.draws_nothing) return .error_feature_not_present;
+    const made = madeGraphics(pipeline);
+    if (made != .success or pipeline.vertex_specialization == null) return made;
+    // A vertex stage specialized runs the program of its words here or
+    // nowhere: its function, which runs where the V3D has no vertex
+    // program, knows nothing of the constants, so the pipeline is refused
+    // rather than drawn with them dropped (since 1.274).
+    if (pipeline.driver) |driver| {
+        const kept: *const Shader = @ptrCast(@alignCast(driver));
+        if (kept.vertex != null) return .success;
+    }
+    unmakePipeline(pipeline);
+    return .error_feature_not_present;
+}
+
+/// A graphics pipeline made, as `madePipeline` makes it.
+fn madeGraphics(pipeline: *Pipeline) facet.Result {
     // A pipeline that draws nothing - its rasterizer discarding, or every
     // face culled - is made whole, as v3dv makes every pipeline: its
     // vertex stage may store (`nothingDrawn`, since 1.245). Until then it
@@ -883,7 +902,9 @@ fn compiled(pipeline: *Pipeline) facet.Result {
     // robustBufferAccess, as every stage's v3d_key is
     // (pipeline_populate_v3d_key, v3dv_pipeline.c:1123-1126; since 1.255).
     const key = compile.Key{ .sample_alpha_to_coverage = coverageOf(pipeline), .sample_alpha_to_one = pipeline.alpha_to_one, .cbufs = if (pipeline.colorless) 0 else colors.cbufs, .f32_color_rb = colors.f32_color_rb, .tile_inputs = pipeline.tile_inputs, .msaa = pipeline.samples > 1, .robust = compile.Robust.of(device.robust_buffer_access) };
-    const code = compile.compileThroughMesa(work, pipeline.fragment_words, v3d.heap.of(sys), key) catch |err| return switch (err) {
+    // Its specialization constants of the values the pipeline gives them
+    // (since 1.274).
+    const code = compile.compileThroughMesa(work, pipeline.fragment_words, compile.Specialization.of(pipeline.fragment_specialization), v3d.heap.of(sys), key) catch |err| return switch (err) {
         error.OutOfMemory => .error_out_of_host_memory,
         else => .error_feature_not_present,
     };
@@ -1028,7 +1049,7 @@ fn vertexStage(pipeline: *const Pipeline, work: *compile.Work, hardware: *Hardwa
         // The vertex program's VPM values, which the coordinate program
         // reads rows for (`compile.VertexKey.system_values`; since 1.192).
         if (k == 1) key.system_values = made[0].program.system_values;
-        const code = compile.compileVertexThroughMesa(work, pipeline.vertex_words, v3d.heap.of(sys), key) catch null;
+        const code = compile.compileVertexThroughMesa(work, pipeline.vertex_words, compile.Specialization.of(pipeline.vertex_specialization), v3d.heap.of(sys), key) catch null;
         const usable = if (code) |each| readsDescribed(pipeline, &each.vertex) else false;
         const block: ?Block = if (usable) block: {
             const words = code.?.words;
@@ -1070,10 +1091,17 @@ fn vertexStage(pipeline: *const Pipeline, work: *compile.Work, hardware: *Hardwa
 /// it shipped none, or the back end refuses the words - a workgroup of
 /// more than 256 invocations, a texture it samples -
 /// the pipeline is made all the same, and its function runs on the cores
-/// as every compute function did before (since 1.195). Out of memory is
-/// said.
+/// as every compute function did before (since 1.195). A pipeline given
+/// the values of specialization constants is compiled with them, as
+/// vtn reads them (`compile.Specialization`), its workgroup the words'
+/// if they specialize it; where the function would run instead it is
+/// refused, for the function knows nothing of them (since 1.274). Out of
+/// memory is said.
 fn computePipeline(pipeline: *Pipeline) facet.Result {
-    if (pipeline.compute_words.len == 0) return .success;
+    // Where the function would run instead, a pipeline specialized is
+    // refused: the function knows nothing of the constants (since 1.274).
+    const instead: facet.Result = if (pipeline.compute_specialization != null) .error_feature_not_present else .success;
+    if (pipeline.compute_words.len == 0) return instead;
     const device = pipeline.device;
     const base = device.base;
     const sys = device.sys;
@@ -1081,18 +1109,23 @@ fn computePipeline(pipeline: *Pipeline) facet.Result {
     defer _objects.destroy(sys, work);
     // Its buffers held to their ranges where the device says so (since
     // 1.255).
-    const code = compile.compileComputeThroughMesa(work, pipeline.compute_words, v3d.heap.of(sys), .{ .robust = compile.Robust.of(device.robust_buffer_access) }) catch |err| return switch (err) {
+    const code = compile.compileComputeThroughMesa(work, pipeline.compute_words, compile.Specialization.of(pipeline.compute_specialization), v3d.heap.of(sys), .{ .robust = compile.Robust.of(device.robust_buffer_access) }) catch |err| return switch (err) {
         error.OutOfMemory => .error_out_of_host_memory,
-        else => .success,
+        else => instead,
     };
     // A dispatch points the TMU at its storage images (`_play.zig`'s
     // `storageBy`; since 1.218); a texture it samples is not yet one it
     // configures.
-    for (code.sampled()) |each| if (!each.storage) return .success;
+    for (code.sampled()) |each| if (!each.storage) return instead;
     // The library holds a group to what the entry declared; the words
     // say it again, and a program of another size would run other groups.
     const size = code.compute.local_size;
-    if (size[0] != pipeline.local[0] or size[1] != pipeline.local[1] or size[2] != pipeline.local[2]) return .success;
+    // Specialized, the size is the words' (`compile.workgroupSized`), as
+    // Vulkan has it: the program's, which a dispatch here goes by
+    // (`_play.zig`'s `local_size`), and the pipeline's too (since 1.274).
+    if (pipeline.compute_specialization != null) {
+        pipeline.local = .{ size[0], size[1], size[2] };
+    } else if (size[0] != pipeline.local[0] or size[1] != pipeline.local[1] or size[2] != pipeline.local[2]) return .success;
     const made = _objects.create(sys, ComputeShader) orelse return .error_out_of_host_memory;
     const hardware = holdAgain(base);
     sys.ObtainSemaphore(&base.v3d_lock);

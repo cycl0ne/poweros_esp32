@@ -310,6 +310,12 @@ fn freeMemory(device: *Device, memory: *DeviceMemory) callconv(.c) void {
 }
 
 fn makePipeline(pipeline: *Pipeline) callconv(.c) facet.Result {
+    // The cores run the program's functions, which know nothing of
+    // specialization constants: a pipeline whose stage names any is
+    // refused rather than run with them dropped, as every device refused
+    // one from 1.80 to 1.273 (facet-wide until the cores read SPIR-V,
+    // docs/facet-vulkan10.md item 71; since 1.274).
+    if (pipeline.fragment_specialization != null or pipeline.vertex_specialization != null or pipeline.compute_specialization != null) return .error_feature_not_present;
     // A compute pipeline's function is called as it is (`_compute.dispatch`).
     if (pipeline.compute != null) return .success;
     const made = _objects.create(pipeline.device.sys, _draw.RasterState) orelse return .error_out_of_host_memory;
