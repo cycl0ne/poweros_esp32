@@ -105,7 +105,7 @@ pub fn read(sys: *ExecBase, ab: *AcpiBase, words: *const Text, table: *Table, ro
         const path = spanOf(@ptrCast(&device.path));
         while (depth > 0 and !isBelow(path, spanOf(@ptrCast(&table.devices[ancestors[depth - 1]].path)))) depth -= 1;
         table.count += 1;
-        cellsOf(sys, ab, words, node, path, depth, cells);
+        cellsOf(ab, words, node, path, depth, cells);
         _ = rows.add(sys, cells, @intCast(depth), index, 0);
         if (depth < depth_most) {
             ancestors[depth] = index;
@@ -121,7 +121,7 @@ fn isBelow(path: []const u8, above: []const u8) bool {
     return same(path[0..above.len], above);
 }
 
-fn cellsOf(sys: *ExecBase, ab: *AcpiBase, words: *const Text, node: *acpi.AcpiNode, path: []const u8, depth: usize, cells: []Line) void {
+fn cellsOf(ab: *AcpiBase, words: *const Text, node: *acpi.AcpiNode, path: []const u8, depth: usize, cells: []Line) void {
     for (cells) |*cell| cell.clear();
     // The whole path at the top of the tree; below, the name alone.
     if (depth == 0) {
@@ -131,11 +131,11 @@ fn cellsOf(sys: *ExecBase, ab: *AcpiBase, words: *const Text, node: *acpi.AcpiNo
         while (last > 0 and path[last - 1] != '.') last -= 1;
         cells[0].put(path[last..]);
     }
-    idText(sys, ab, node, "_HID", &cells[2]);
-    idText(sys, ab, node, "_CID", &cells[3]);
+    valueText(ab, node, "_HID", acpi.ACPI_FORMATF_IDENTITY, &cells[2]);
+    valueText(ab, node, "_CID", acpi.ACPI_FORMATF_IDENTITY, &cells[3]);
     if (kindOf(cells[2].slice()) orelse kindOfAny(cells[3].slice())) |word| cells[1].word(words, word);
-    numberText(sys, ab, node, "_ADR", &cells[4]);
-    unitText(sys, ab, node, &cells[5]);
+    valueText(ab, node, "_ADR", acpi.ACPI_FORMATF_HEX, &cells[4]);
+    valueText(ab, node, "_UID", acpi.ACPI_FORMATF_DECIMAL, &cells[5]);
     stateText(ab, words, node, &cells[6]);
 }
 
@@ -159,47 +159,15 @@ fn kindOfAny(ids: []const u8) ?Id {
     return null;
 }
 
-/// What `name` of `node` answers as a number, in hexadecimal; nothing
-/// where it has none, a question mark where it is no number.
-fn numberText(sys: *ExecBase, ab: *AcpiBase, node: *acpi.AcpiNode, name: [*:0]const u8, into: *Line) void {
+/// What `name` of `node` holds or answers, as acpi.resource writes it
+/// (FormatAcpiValue) with `flags`: `_HID` and `_CID` as identities - a
+/// number as the seven characters it stands for, a package's each with a
+/// space between them -, `_ADR` in hexadecimal, `_UID` in decimal or as
+/// its text; nothing where it has none.
+fn valueText(ab: *AcpiBase, node: *acpi.AcpiNode, name: [*:0]const u8, flags: u32, into: *Line) void {
     const value = ab.EvaluateAcpi(node, name, null, 0, null) orelse return;
     defer ab.FreeAcpiValue(value);
-    if (value.kind != acpi.ACPI_VALUE_INTEGER) return into.put("?");
-    into.add(sys, "0x%lx", .{value.integer});
-}
-
-/// What `_UID` answers: a number in decimal, or its text.
-fn unitText(sys: *ExecBase, ab: *AcpiBase, node: *acpi.AcpiNode, into: *Line) void {
-    const value = ab.EvaluateAcpi(node, "_UID", null, 0, null) orelse return;
-    defer ab.FreeAcpiValue(value);
-    switch (value.kind) {
-        acpi.ACPI_VALUE_INTEGER => into.add(sys, "%lu", .{value.integer}),
-        acpi.ACPI_VALUE_STRING => putShown(into, value.to.text[0..value.count]),
-        else => into.put("?"),
-    }
-}
-
-/// What `name` of `node` answers as identities - a number as its EISA
-/// text, a string as it is, a package's each with a space between them.
-fn idText(sys: *ExecBase, ab: *AcpiBase, node: *acpi.AcpiNode, name: [*:0]const u8, into: *Line) void {
-    const value = ab.EvaluateAcpi(node, name, null, 0, null) orelse return;
-    defer ab.FreeAcpiValue(value);
-    if (value.kind != acpi.ACPI_VALUE_PACKAGE) return putId(sys, into, value);
-    for (value.to.elements[0..value.count], 0..) |*element, index| {
-        if (index > 0) into.put(" ");
-        putId(sys, into, element);
-    }
-}
-
-pub fn putId(sys: *ExecBase, into: *Line, value: *const acpi.AcpiValue) void {
-    switch (value.kind) {
-        acpi.ACPI_VALUE_STRING => putShown(into, value.to.text[0..value.count]),
-        acpi.ACPI_VALUE_INTEGER => {
-            var eisa: [7]u8 = undefined;
-            if (eisaText(value.integer, &eisa)) into.put(&eisa) else into.add(sys, "0x%lx", .{value.integer});
-        },
-        else => into.put("?"),
-    }
+    into.value(ab, value, flags);
 }
 
 /// The device's state by its `_STA`: on, off - there, but not decoding
@@ -213,41 +181,6 @@ fn stateText(ab: *AcpiBase, words: *const Text, node: *acpi.AcpiNode, into: *Lin
     if (status & acpi.ACPI_STA_ENABLED == 0) return into.word(words, .MSG_STATE_OFF);
     if (status & acpi.ACPI_STA_FUNCTIONING == 0) return into.word(words, .MSG_STATE_FAILING);
     into.word(words, .MSG_STATE_ON);
-}
-
-/// An EISA identity, as the number `_HID` and `_CID` give it, as its
-/// seven characters: three letters of five bits each in its first two
-/// bytes, the first byte highest, and the four hexadecimal digits of the
-/// next two. False where the number is not one.
-pub fn eisaText(value: u64, into: *[7]u8) bool {
-    if (value > 0xFFFF_FFFF) return false;
-    const maker: u16 = @as(u16, @as(u8, @truncate(value))) << 8 | @as(u8, @truncate(value >> 8));
-    if (maker & 0x8000 != 0) return false;
-    for (0..3) |index| {
-        const letter: u8 = @truncate((maker >> @intCast(10 - 5 * index)) & 0x1F);
-        if (letter < 1 or letter > 26) return false;
-        into[index] = '@' + letter;
-    }
-    const digits = "0123456789ABCDEF";
-    const product = [2]u8{ @truncate(value >> 16), @truncate(value >> 24) };
-    into[3] = digits[product[0] >> 4];
-    into[4] = digits[product[0] & 0x0F];
-    into[5] = digits[product[1] >> 4];
-    into[6] = digits[product[1] & 0x0F];
-    return true;
-}
-
-/// The firmware's text, a byte that is no printable character shown as
-/// "?".
-fn putShown(into: *Line, text: []const u8) void {
-    var chunk: [32]u8 = undefined;
-    var at: usize = 0;
-    while (at < text.len) {
-        const count = @min(chunk.len, text.len - at);
-        for (text[at..][0..count], 0..) |char, index| chunk[index] = if (char >= 0x20 and char < 0x7F) char else '?';
-        into.put(chunk[0..count]);
-        at += count;
-    }
 }
 
 // --- a device's resources ------------------------------------------------------------

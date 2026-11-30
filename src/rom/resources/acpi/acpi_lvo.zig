@@ -26,6 +26,8 @@ const EnterAcpiState = @import("sleep/enteracpistate.zig").EnterAcpiState;
 const SetAcpiWake = @import("sleep/setacpiwake.zig").SetAcpiWake;
 const NextAcpiZone = @import("namespace/nextacpizone.zig").NextAcpiZone;
 const IsAcpiStarted = @import("start/isacpistarted.zig").IsAcpiStarted;
+const GetAcpiTableRoot = @import("tables/getacpitableroot.zig").GetAcpiTableRoot;
+const FormatAcpiValue = @import("evaluate/formatacpivalue.zig").FormatAcpiValue;
 
 /// acpi.resource's interface, as the SDK generates it from
 /// sdk/fd/acpi_lib.fd.
@@ -66,6 +68,8 @@ const contract_files = [_][]const u8{
     @embedFile("sleep/setacpiwake.zig"),
     @embedFile("namespace/nextacpizone.zig"),
     @embedFile("start/isacpistarted.zig"),
+    @embedFile("tables/getacpitableroot.zig"),
+    @embedFile("evaluate/formatacpivalue.zig"),
 };
 
 fn lvoFindAcpiNode(ab: *AcpiBase, scope: ?*acpi.AcpiNode, path: [*:0]const u8) callconv(.c) ?*acpi.AcpiNode {
@@ -116,6 +120,12 @@ fn lvoNextAcpiZone(ab: *AcpiBase, old: ?*acpi.AcpiNode) callconv(.c) ?*acpi.Acpi
 fn lvoIsAcpiStarted(ab: *AcpiBase) callconv(.c) bool {
     return IsAcpiStarted(ab);
 }
+fn lvoGetAcpiTableRoot(ab: *AcpiBase) callconv(.c) usize {
+    return GetAcpiTableRoot(ab);
+}
+fn lvoFormatAcpiValue(ab: *AcpiBase, value: ?*const acpi.AcpiValue, flags: u32, buffer: [*]u8, size: u32) callconv(.c) u32 {
+    return FormatAcpiValue(ab, value, flags, buffer, size);
+}
 
 /// The jump table, in slot order: a resource has no standard vectors, so
 /// its first function is in the first slot.
@@ -136,6 +146,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoSetAcpiWake),
     vec(lvoNextAcpiZone),
     vec(lvoIsAcpiStarted),
+    vec(lvoGetAcpiTableRoot),
+    vec(lvoFormatAcpiValue),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

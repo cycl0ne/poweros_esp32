@@ -22,7 +22,7 @@ const namespace = @import("namespace/_namespace.zig");
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = acpi.ACPINAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 16;
+pub const RESOURCE_REVISION = 17;
 const BUILD_DATE = "30.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
@@ -62,13 +62,14 @@ fn boardFacts(sys: *ExecBase, ab: *AcpiBase) ?hardware_acpi.Root {
     return hardware_acpi.rootAt(ub.GetTagData(st.PART_Address, 0, part.tags));
 }
 
-/// ResInit: the namespace with the names it starts with, the firmware's
-/// root and PCI's configuration space as the board's parts name them,
-/// and the RAM exec hands out, which a region's access never reaches.
-/// Nothing of the machine is touched: the tables are loaded by
+/// ResInit: the firmware's root and PCI's configuration space as the
+/// board's parts name them, the RAM exec hands out, which a region's
+/// access never reaches, and the namespace with the names it starts
+/// with. Nothing of the machine is touched: the tables are loaded by
 /// StartAcpi. A board without the firmware's tables has the starting
 /// names alone; a machine without memory for even those has no
-/// namespace, and every call answers null.
+/// namespace, and every call that reads it answers null - the root is
+/// found first, so that GetAcpiTableRoot answers it all the same.
 ///
 /// CONTEXT:
 /// - Waits: for memory. - Interrupts: no; it runs on the exec task at
@@ -103,10 +104,9 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     sys_base.InitSemaphore(&ab.lock);
     sys_base.InitSemaphore(&ab.starting);
     takeRam(sys_base, ab);
+    if (boardFacts(sys_base, ab)) |root| ab.firmware = root.at;
     ab.pool = sys_base.CreatePool(exec.MEMF_ANY, PUDDLE_SIZE, THRESHOLD) orelse return lib;
-    if (!namespace.make(ab)) return lib;
-    const root = boardFacts(sys_base, ab) orelse return lib;
-    ab.firmware = root.at;
+    _ = namespace.make(ab);
     return lib;
 }
 

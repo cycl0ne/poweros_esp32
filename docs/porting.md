@@ -311,12 +311,14 @@ const part = eb.FindBoardPart(null, st.PARTKIND_CRYPTO, st.CHIP_JH7110_CRYPTO) o
   the fixed description names), its power management (`CHIP_ACPI_PM`), its
   PCI host (`CHIP_PCI_ECAM`), the table of its display devices' video BIOS
   images (`CHIP_ACPI_VFCT`), which `amdgpu.resource` finds its device's
-  image in, and the root of the tables themselves (`CHIP_ACPI`), from which
-  `C:Acpi` lists them, saves them and reads the fixed description whole,
-  and `SYS:System/ACPI` shows them in a window beside the devices the
-  firmware's code describes, their resources, its events and the
-  notifications it sends.
-  acpi.resource finds the same root at cold start and touches nothing;
+  image in, and the root of the tables themselves (`CHIP_ACPI`), which
+  acpi.resource finds at cold start, touching nothing, and hands to
+  programs (GetAcpiTableRoot): `C:Acpi` lists the tables from it, saves
+  them and reads the fixed description whole, and `SYS:System/ACPI` shows
+  them in a window beside the devices the firmware's code describes, their
+  resources, its events and the notifications it sends - each value they
+  show of the code's written by the resource (FormatAcpiValue), the same in
+  both.
   `C:Acpi START`, which the startup-sequence runs, has it load the
   firmware's code and start the machine as that code asks - ACPI mode, each
   device's `_STA` and `_INI`, `\_SB._OSC` - and hand each core the idle

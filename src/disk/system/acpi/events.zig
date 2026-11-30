@@ -166,21 +166,8 @@ fn ownMeaning(ab: *AcpiBase, notice: *const acpi.AcpiNotice) Id {
     }
     const identity = ab.EvaluateAcpi(node, "_HID", null, 0, null) orelse return .MSG_NOTIFY_OWN;
     defer ab.FreeAcpiValue(identity);
-    var id: [16]u8 = @splat(0);
-    var length: usize = 0;
-    switch (identity.kind) {
-        acpi.ACPI_VALUE_INTEGER => {
-            var eisa: [7]u8 = undefined;
-            if (!devices.eisaText(identity.integer, &eisa)) return .MSG_NOTIFY_OWN;
-            @memcpy(id[0..7], &eisa);
-            length = 7;
-        },
-        acpi.ACPI_VALUE_STRING => {
-            length = @min(identity.count, id.len);
-            @memcpy(id[0..length], identity.to.text[0..length]);
-        },
-        else => return .MSG_NOTIFY_OWN,
-    }
+    var id: [16]u8 = undefined;
+    const length = ab.FormatAcpiValue(identity, acpi.ACPI_FORMATF_IDENTITY, &id, id.len);
     for (owns) |own| {
         if (own.value == notice.value and same(own.id, id[0..length])) return own.word;
     }

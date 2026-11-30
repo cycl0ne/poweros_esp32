@@ -2,11 +2,12 @@
 //! acpi.resource's functions: the firmware's namespace - a name found by
 //! its path, the devices gone through, what a device uses, read from its
 //! resource template, the firmware's tables loaded and the machine
-//! started, a name's value read or its method run, and a name's path -
-//! and what the firmware's code tells the system: its notifications, and
-//! the machine's events it runs on. A resource: no Open or Close, its
-//! first function in the first slot. The base comes from
-//! OpenResource("acpi.resource").
+//! started, and whether it is, a name's value read or its method run and
+//! a value written as text, and a name's path -, where the firmware's
+//! tables are, and what the firmware's code tells the system: its
+//! notifications, and the machine's events it runs on. A resource: no
+//! Open or Close, its first function in the first slot. The base comes
+//! from OpenResource("acpi.resource").
 ##include libs/exec/exec as exec
 ##include resources/acpi as acpi
 ##basetype AcpiBase
@@ -67,4 +68,11 @@ u32 SetAcpiWake(u32 wakes)
 /// Whether StartAcpi has started the machine: true once a start came
 /// back with ACPIERR_OK, false before that and while one is under way.
 bool IsAcpiStarted()
+/// Where the firmware's tables are: the address of their root, which the
+/// board's firmware part names and whose checksums hold; 0 without one.
+usize GetAcpiTableRoot()
+/// `value` as text into `buffer` of `size` bytes, NUL-terminated and cut
+/// to fit, as `flags` (ACPI_FORMATF_*) asks: numbers, the firmware's
+/// strings and names, in no language's words. Its length without the NUL.
+u32 FormatAcpiValue(?*const acpi.AcpiValue value, u32 flags, [*]u8 buffer, u32 size)
 ##end

@@ -3,11 +3,12 @@
 acpi.resource's functions: the firmware's namespace - a name found by
 its path, the devices gone through, what a device uses, read from its
 resource template, the firmware's tables loaded and the machine
-started, a name's value read or its method run, and a name's path -
-and what the firmware's code tells the system: its notifications, and
-the machine's events it runs on. A resource: no Open or Close, its
-first function in the first slot. The base comes from
-OpenResource("acpi.resource").
+started, and whether it is, a name's value read or its method run and
+a value written as text, and a name's path -, where the firmware's
+tables are, and what the firmware's code tells the system: its
+notifications, and the machine's events it runs on. A resource: no
+Open or Close, its first function in the first slot. The base comes
+from OpenResource("acpi.resource").
 
 Generated from the source by `./zig build autodoc`.
 
@@ -17,11 +18,13 @@ Generated from the source by `./zig build autodoc`.
 - [EnterAcpiState](#enteracpistate) - The machine put into the sleep state `state`, as its firmware describes it.
 - [EvaluateAcpi](#evaluateacpi) - What a name holds, or what its method answers.
 - [FindAcpiNode](#findacpinode) - The name at `path` from `scope`.
+- [FormatAcpiValue](#formatacpivalue) - A value as text.
 - [FreeAcpiResources](#freeacpiresources) - The block GetAcpiResources answered given back.
 - [FreeAcpiValue](#freeacpivalue) - What EvaluateAcpi answered, given back.
 - [GetAcpiEvents](#getacpievents) - The machine's events the resource serves.
 - [GetAcpiPath](#getacpipath) - A name's path from the root, as text.
 - [GetAcpiResources](#getacpiresources) - The resources of `node`'s template, decoded.
+- [GetAcpiTableRoot](#getacpitableroot) - Where the firmware's tables are.
 - [IsAcpiStarted](#isacpistarted) - Whether StartAcpi has started the machine.
 - [NextAcpiDevice](#nextacpidevice) - The device after `old` whose identity or compatible identity is `id`.
 - [NextAcpiNotify](#nextacpinotify) - The oldest notification for a request that it has not taken.
@@ -358,6 +361,94 @@ None known.
 ```zig
 const pci = ab.FindAcpiNode(null, "\\_SB.PCI0") orelse return;
 const routing = ab.FindAcpiNode(pci, "_PRT");
+```
+
+## FormatAcpiValue
+
+A value as text.
+
+**SYNOPSIS**
+
+```zig
+fn FormatAcpiValue(ab: *AcpiBase, value: ?*const acpi.AcpiValue, flags: u32, buffer: [*]u8, size: u32) u32
+```
+
+**SINCE**
+
+1.17. LVO -72.
+
+**INPUTS**
+
+- `value` - what EvaluateAcpi answered, a value inside it, or one the
+  caller made; null writes no text.
+- `flags` - ACPI_FORMATF_*: an integer in hexadecimal, in decimal or
+  in both, a string in quotes, an integer read as an identity.
+- `buffer` - where the text goes.
+- `size` - how many bytes `buffer` has, the NUL among them; 0 writes
+  nothing.
+
+**RESULT**
+
+The length of the text written, without its NUL.
+
+**BEHAVIOR**
+
+- An integer in hexadecimal, "0x1F"; in decimal, "31", where `flags`
+  has ACPI_FORMATF_DECIMAL and not ACPI_FORMATF_HEX; in both, "0x1F
+  (31)", where it has both. With ACPI_FORMATF_IDENTITY an integer
+  that is a compressed EISA identity, as `_HID` and `_CID` give one,
+  is the seven characters it stands for instead: "PNP0A08".
+- A string as it is, in double quotes where `flags` has
+  ACPI_FORMATF_QUOTED.
+- A buffer's bytes in hexadecimal, two digits each, a space between
+  them: "8A 2B 00".
+- A package's values, each written as above, a space between them -
+  the identities a `_CID` lists, "PNP0A08 PNP0A03"; a package inside
+  it in braces, "{0x1 0x2}", one eight deep as "{...}"; a value nothing
+  was put in as "-", so that each keeps its place.
+- A name a value refers to, or one that holds no data - a device, a
+  method -, by its path: "\_SB.LNKA".
+- A value that is none, given on its own: no text.
+
+A byte of a string that is no printable character is written as "?",
+so that the text is plain ASCII whatever the firmware put in it. A
+text longer than `buffer` is cut, and still ends with its NUL.
+
+**CONTEXT**
+
+- Waits: for the namespace, for the path of a name, while a method
+  changes it.
+- Interrupts: no.
+- Locks: takes the namespace, shared with other readers, for each
+  path.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`value` and `buffer` are the caller's; nothing is kept.
+
+**NOTES**
+
+The text is the same in every language: numbers, the firmware's own
+strings and names. What a value is - "a package of 3", "a device" -
+is the caller's to say, in its own words.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`EvaluateAcpi`, `GetAcpiPath`
+
+**EXAMPLES**
+
+```zig
+var text: [64]u8 = undefined;
+if (ab.EvaluateAcpi(device, "_HID", null, 0, null)) |identity| {
+    defer ab.FreeAcpiValue(identity);
+    _ = ab.FormatAcpiValue(identity, acpi.ACPI_FORMATF_IDENTITY, &text, text.len);
+}
 ```
 
 ## FreeAcpiResources
@@ -708,6 +799,76 @@ defer ab.FreeAcpiResources(resources);
 var base: u64 = 0;
 for (resources.items[0..resources.count]) |resource| {
     if (resource.kind == acpi.ACPI_RES_MEMORY) base = resource.data.range.minimum;
+}
+```
+
+## GetAcpiTableRoot
+
+Where the firmware's tables are.
+
+**SYNOPSIS**
+
+```zig
+fn GetAcpiTableRoot(ab: *AcpiBase) usize
+```
+
+**SINCE**
+
+1.17. LVO -68.
+
+**INPUTS**
+
+None.
+
+**RESULT**
+
+The address of the tables' root - the structure that begins "RSD PTR
+" and points at the list of them -, or 0 where the machine has none.
+
+**BEHAVIOR**
+
+The resource finds the root at cold start, where the board's firmware
+part (expansion.library: PARTKIND_FIRMWARE, CHIP_ACPI) names it, and
+keeps it only where its checksums and its list's hold. It is there
+before StartAcpi, and the call answers the same before and after: the
+tables are what the firmware left, and the start reads them without
+changing them.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes; it reads one address.
+- Locks: none.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The tables are the firmware's, in memory the system keeps and maps
+where it is: a program reads them in place and never writes them.
+
+**NOTES**
+
+sdk.hardware.acpi reads them: `rootAt` the root and its list,
+`headerOf` each table's header, `dsdtOf` and `facsOf` what the fixed
+description points at. The root is the tables', not the namespace's -
+that is `\`, which FindAcpiNode starts from where its scope is null.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`StartAcpi`, `FindAcpiNode`
+
+**EXAMPLES**
+
+```zig
+const root = hw.rootAt(ab.GetAcpiTableRoot()) orelse return;
+var index: u32 = 0;
+while (index < root.count) : (index += 1) {
+    const header = hw.headerOf(root.table(index));
+    // header.signature, header.length, header.sound
 }
 ```
 

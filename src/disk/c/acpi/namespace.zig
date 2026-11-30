@@ -38,6 +38,9 @@ const PATH_ROOM = 160;
 /// The most arguments a method takes.
 const MOST_ARGS = 7;
 
+/// Room for a value's text on a line: a longer string is cut.
+const TEXT_ROOM = 1024;
+
 // --- DEVICES ---------------------------------------------------------------------------
 
 /// Every device that is there, a line each.
@@ -67,11 +70,11 @@ fn showDevice(dl: *DosBase, ab: *AcpiBase, device: *acpi.AcpiNode) void {
     var address: [20]u8 = undefined;
     var unit: [24]u8 = undefined;
     var compatible: [96]u8 = undefined;
-    numberText(ab, device, "_STA", &status);
-    idText(ab, device, "_HID", &identity);
-    numberText(ab, device, "_ADR", &address);
-    idText(ab, device, "_CID", &compatible);
-    unitText(ab, device, &unit);
+    valueText(ab, device, "_STA", acpi.ACPI_FORMATF_HEX, &status);
+    valueText(ab, device, "_HID", acpi.ACPI_FORMATF_IDENTITY, &identity);
+    valueText(ab, device, "_ADR", acpi.ACPI_FORMATF_HEX, &address);
+    valueText(ab, device, "_CID", acpi.ACPI_FORMATF_IDENTITY, &compatible);
+    valueText(ab, device, "_UID", acpi.ACPI_FORMATF_DECIMAL, &unit);
     _ = Printf(dl, "%-31s %-7s %-11s %-11s %-17s %s\n", .{
         @as([*:0]const u8, @ptrCast(&path)),       @as([*:0]const u8, @ptrCast(&status)),
         @as([*:0]const u8, @ptrCast(&identity)),   @as([*:0]const u8, @ptrCast(&address)),
@@ -79,122 +82,21 @@ fn showDevice(dl: *DosBase, ab: *AcpiBase, device: *acpi.AcpiNode) void {
     });
 }
 
-/// What `name` of `device` answers as a number, in hexadecimal; a dash
-/// where it has none, a question mark where it is no number.
-fn numberText(ab: *AcpiBase, device: *acpi.AcpiNode, name: [*:0]const u8, into: []u8) void {
-    var text: Text = .{ .into = into };
-    defer text.finish();
-    const value = ab.EvaluateAcpi(device, name, null, 0, null) orelse return text.put("-");
+/// What `name` of `device` holds or answers, as acpi.resource writes it
+/// (FormatAcpiValue) with `flags`: `_STA` and `_ADR` in hexadecimal,
+/// `_HID` and `_CID` as identities - a number as the seven characters it
+/// stands for, a package's each with a space between them -, `_UID` in
+/// decimal or as its text; a dash where it has none.
+fn valueText(ab: *AcpiBase, device: *acpi.AcpiNode, name: [*:0]const u8, flags: u32, into: []u8) void {
+    const value = ab.EvaluateAcpi(device, name, null, 0, null) orelse return dash(into);
     defer ab.FreeAcpiValue(value);
-    if (value.kind != acpi.ACPI_VALUE_INTEGER) return text.put("?");
-    text.hex(value.integer);
+    if (ab.FormatAcpiValue(value, flags, into.ptr, @intCast(into.len)) == 0) dash(into);
 }
 
-/// What `_UID` answers: a number in decimal, or its text.
-fn unitText(ab: *AcpiBase, device: *acpi.AcpiNode, into: []u8) void {
-    var text: Text = .{ .into = into };
-    defer text.finish();
-    const value = ab.EvaluateAcpi(device, "_UID", null, 0, null) orelse return text.put("-");
-    defer ab.FreeAcpiValue(value);
-    switch (value.kind) {
-        acpi.ACPI_VALUE_INTEGER => text.decimal(value.integer),
-        acpi.ACPI_VALUE_STRING => text.put(value.to.text[0..value.count]),
-        else => text.put("?"),
-    }
+fn dash(into: []u8) void {
+    into[0] = '-';
+    into[1] = 0;
 }
-
-/// What `name` of `device` answers as identities - a number as its EISA
-/// text, a string as it is, a package's each, a space between them; a
-/// dash where it has none.
-fn idText(ab: *AcpiBase, device: *acpi.AcpiNode, name: [*:0]const u8, into: []u8) void {
-    var text: Text = .{ .into = into };
-    defer text.finish();
-    const value = ab.EvaluateAcpi(device, name, null, 0, null) orelse return text.put("-");
-    defer ab.FreeAcpiValue(value);
-    if (value.kind != acpi.ACPI_VALUE_PACKAGE) return putId(&text, value);
-    for (value.to.elements[0..value.count], 0..) |*element, index| {
-        if (index > 0) text.put(" ");
-        putId(&text, element);
-    }
-}
-
-fn putId(text: *Text, value: *const acpi.AcpiValue) void {
-    switch (value.kind) {
-        acpi.ACPI_VALUE_STRING => text.put(value.to.text[0..value.count]),
-        acpi.ACPI_VALUE_INTEGER => {
-            var eisa: [7]u8 = undefined;
-            if (eisaText(value.integer, &eisa)) text.put(&eisa) else text.hex(value.integer);
-        },
-        else => text.put("?"),
-    }
-}
-
-/// An EISA identity, as the number `_HID` and `_CID` give it, as its
-/// seven characters: three letters of five bits each in its first two
-/// bytes, the first byte highest, and the four hexadecimal digits of the
-/// next two. False where the number is not one.
-pub fn eisaText(value: u64, into: *[7]u8) bool {
-    if (value > 0xFFFF_FFFF) return false;
-    const maker: u16 = @as(u16, @as(u8, @truncate(value))) << 8 | @as(u8, @truncate(value >> 8));
-    if (maker & 0x8000 != 0) return false;
-    for (0..3) |index| {
-        const letter: u8 = @truncate((maker >> @intCast(10 - 5 * index)) & 0x1F);
-        if (letter < 1 or letter > 26) return false;
-        into[index] = '@' + letter;
-    }
-    const digits = "0123456789ABCDEF";
-    const product = [2]u8{ @truncate(value >> 16), @truncate(value >> 24) };
-    into[3] = digits[product[0] >> 4];
-    into[4] = digits[product[0] & 0x0F];
-    into[5] = digits[product[1] >> 4];
-    into[6] = digits[product[1] & 0x0F];
-    return true;
-}
-
-/// Text put together into a buffer, cut where it is full, a NUL after.
-const Text = struct {
-    into: []u8,
-    used: usize = 0,
-
-    fn put(text: *Text, chars: []const u8) void {
-        for (chars) |char| {
-            if (text.used + 1 >= text.into.len) return;
-            text.into[text.used] = if (char >= 0x20 and char < 0x7F) char else '?';
-            text.used += 1;
-        }
-    }
-
-    fn hex(text: *Text, value: u64) void {
-        var digits: [18]u8 = undefined;
-        var at: usize = digits.len;
-        var rest = value;
-        while (true) {
-            at -= 1;
-            digits[at] = "0123456789ABCDEF"[@intCast(rest & 0x0F)];
-            rest >>= 4;
-            if (rest == 0) break;
-        }
-        text.put("0x");
-        text.put(digits[at..]);
-    }
-
-    fn decimal(text: *Text, value: u64) void {
-        var digits: [20]u8 = undefined;
-        var at: usize = digits.len;
-        var rest = value;
-        while (true) {
-            at -= 1;
-            digits[at] = '0' + @as(u8, @intCast(rest % 10));
-            rest /= 10;
-            if (rest == 0) break;
-        }
-        text.put(digits[at..]);
-    }
-
-    fn finish(text: *Text) void {
-        if (text.into.len != 0) text.into[@min(text.used, text.into.len - 1)] = 0;
-    }
-};
 
 // --- EVAL ------------------------------------------------------------------------------
 
@@ -292,18 +194,11 @@ fn numberOf(text: [*:0]const u8) ?u64 {
 fn show(dl: *DosBase, ab: *AcpiBase, value: *const acpi.AcpiValue, depth: u32, identity: bool) void {
     indent(dl, depth);
     switch (value.kind) {
-        acpi.ACPI_VALUE_INTEGER => {
-            var eisa: [8]u8 = @splat(0);
-            if (identity and eisaText(value.integer, eisa[0..7])) {
-                _ = Printf(dl, "%s (0x%lx)\n", .{ @as([*:0]const u8, @ptrCast(&eisa)), value.integer });
-            } else {
-                _ = Printf(dl, "0x%lx (%lu)\n", .{ value.integer, value.integer });
-            }
-        },
-        acpi.ACPI_VALUE_STRING => _ = Printf(dl, "\"%s\"\n", .{value.to.text}),
+        acpi.ACPI_VALUE_INTEGER => showText(dl, ab, value, if (identity) acpi.ACPI_FORMATF_IDENTITY else acpi.ACPI_FORMATF_HEX | acpi.ACPI_FORMATF_DECIMAL),
+        acpi.ACPI_VALUE_STRING => showText(dl, ab, value, acpi.ACPI_FORMATF_QUOTED),
         acpi.ACPI_VALUE_BUFFER => {
             _ = Printf(dl, "a buffer of %u bytes\n", .{value.count});
-            showBytes(dl, value.to.bytes[0..value.count], depth + 1);
+            showBytes(dl, ab, value, depth + 1);
         },
         acpi.ACPI_VALUE_PACKAGE => {
             _ = Printf(dl, "a package of %u\n", .{value.count});
@@ -326,23 +221,25 @@ fn show(dl: *DosBase, ab: *AcpiBase, value: *const acpi.AcpiValue, depth: u32, i
     }
 }
 
+/// `value` on a line, as acpi.resource writes it (FormatAcpiValue) with
+/// `flags`. A function of its own and never inlined, so that its room is
+/// not on the stack once for each package `show` goes into.
+noinline fn showText(dl: *DosBase, ab: *AcpiBase, value: *const acpi.AcpiValue, flags: u32) void {
+    var text: [TEXT_ROOM]u8 = undefined;
+    _ = ab.FormatAcpiValue(value, flags, &text, text.len);
+    _ = Printf(dl, "%s\n", .{@as([*:0]const u8, @ptrCast(&text))});
+}
+
 /// A buffer's bytes in hexadecimal, sixteen a line, each line set in by
 /// `depth` and starting with its offset.
-fn showBytes(dl: *DosBase, bytes: []const u8, depth: u32) void {
-    const digits = "0123456789ABCDEF";
-    var offset: usize = 0;
-    while (offset < bytes.len) : (offset += 16) {
+fn showBytes(dl: *DosBase, ab: *AcpiBase, buffer: *const acpi.AcpiValue, depth: u32) void {
+    var offset: u32 = 0;
+    while (offset < buffer.count) : (offset += 16) {
         if (dl.CheckSignal(exec.SIGBREAKF_CTRL_C) != 0) return;
         indent(dl, depth);
-        var line: [16 * 3 + 1]u8 = undefined;
-        var used: usize = 0;
-        for (bytes[offset..@min(offset + 16, bytes.len)]) |byte| {
-            line[used] = digits[byte >> 4];
-            line[used + 1] = digits[byte & 0x0F];
-            line[used + 2] = ' ';
-            used += 3;
-        }
-        line[used - 1] = 0;
+        const part: acpi.AcpiValue = .{ .kind = acpi.ACPI_VALUE_BUFFER, .count = @min(16, buffer.count - offset), .to = .{ .bytes = buffer.to.bytes + offset } };
+        var line: [16 * 3]u8 = undefined;
+        _ = ab.FormatAcpiValue(&part, 0, &line, line.len);
         _ = Printf(dl, "%04lx  %s\n", .{ @as(u64, offset), @as([*:0]const u8, @ptrCast(&line)) });
     }
 }

@@ -104,6 +104,24 @@ test "IsAcpiStarted: not before a start, nor after one that found no tables; tru
     try tearDown(ab);
 }
 
+test "GetAcpiTableRoot: none on a machine without the firmware's tables, the root kept where there is one; FormatAcpiValue through the jump table" {
+    const ab = try setUp();
+    defer kexec.deinit();
+    try testing.expectEqual(@as(usize, 0), call(ab).GetAcpiTableRoot());
+    // What init keeps where the board's part names a root that holds: the
+    // host has no such part.
+    ab.firmware = 0x7FB7_E014;
+    try testing.expectEqual(@as(usize, 0x7FB7_E014), call(ab).GetAcpiTableRoot());
+    ab.firmware = 0;
+    var text: [16]u8 = undefined;
+    const identity: acpi.AcpiValue = .{ .kind = acpi.ACPI_VALUE_INTEGER, .integer = 0x080AD041 };
+    try testing.expectEqual(@as(u32, 7), call(ab).FormatAcpiValue(&identity, acpi.ACPI_FORMATF_IDENTITY, &text, text.len));
+    try testing.expectEqualStrings("PNP0A08", std.mem.sliceTo(&text, 0));
+    try testing.expectEqual(@as(u32, 9), call(ab).FormatAcpiValue(&identity, acpi.ACPI_FORMATF_DECIMAL, &text, text.len));
+    try testing.expectEqualStrings("134926401", std.mem.sliceTo(&text, 0));
+    try tearDown(ab);
+}
+
 test "a table loaded into exec's pool, its devices found through the jump table, all of it given back" {
     const ab = try setUp();
     defer kexec.deinit();

@@ -168,30 +168,22 @@ const Shown = struct {
     }
 
     fn showValue(shown: *Shown, answer: *const acpi.AcpiValue, depth: u32) void {
-        const sys = shown.sys;
         const words = shown.words;
         const cell = &shown.cells[0];
         cell.clear();
         switch (answer.kind) {
             acpi.ACPI_VALUE_INTEGER => {
-                var eisa: [7]u8 = undefined;
-                if (shown.identity and devices.eisaText(answer.integer, &eisa)) {
-                    cell.put(&eisa);
-                } else {
-                    cell.add(sys, "0x%lx (%lu)", .{ answer.integer, answer.integer });
-                }
+                cell.value(shown.ab, answer, if (shown.identity) acpi.ACPI_FORMATF_IDENTITY else acpi.ACPI_FORMATF_HEX | acpi.ACPI_FORMATF_DECIMAL);
                 shown.row(depth);
             },
             acpi.ACPI_VALUE_STRING => {
-                cell.put("\"");
-                cell.put(answer.to.text[0..answer.count]);
-                cell.put("\"");
+                cell.value(shown.ab, answer, acpi.ACPI_FORMATF_QUOTED);
                 shown.row(depth);
             },
             acpi.ACPI_VALUE_BUFFER => {
                 cell.say(words, .MSG_EVAL_BUFFER, .{answer.count});
                 shown.row(depth);
-                shown.showBytes(answer.to.bytes[0..answer.count], depth + 1);
+                shown.showBytes(answer, depth + 1);
             },
             acpi.ACPI_VALUE_PACKAGE => {
                 cell.say(words, .MSG_EVAL_PACKAGE, .{answer.count});
@@ -219,17 +211,18 @@ const Shown = struct {
 
     /// A buffer's bytes, sixteen a row, each row with the place of its
     /// first; the rows past those the answer may take counted.
-    fn showBytes(shown: *Shown, all: []const u8, depth: u32) void {
+    fn showBytes(shown: *Shown, buffer: *const acpi.AcpiValue, depth: u32) void {
         const cell = &shown.cells[0];
-        var at: usize = 0;
-        while (at < all.len) : (at += bytes_a_row) {
+        var at: u32 = 0;
+        while (at < buffer.count) : (at += bytes_a_row) {
             if (shown.count == rows_most) {
-                shown.left_out += @intCast((all.len - at + bytes_a_row - 1) / bytes_a_row);
+                shown.left_out += (buffer.count - at + bytes_a_row - 1) / bytes_a_row;
                 return;
             }
             cell.clear();
-            cell.add(shown.sys, "%04x:", .{@as(u32, @intCast(at))});
-            for (all[at..@min(at + bytes_a_row, all.len)]) |byte| cell.add(shown.sys, " %02x", .{@as(u32, byte)});
+            cell.add(shown.sys, "%04x: ", .{at});
+            const part: acpi.AcpiValue = .{ .kind = acpi.ACPI_VALUE_BUFFER, .count = @min(bytes_a_row, buffer.count - at), .to = .{ .bytes = buffer.to.bytes + at } };
+            cell.value(shown.ab, &part, 0);
             shown.row(depth);
         }
     }

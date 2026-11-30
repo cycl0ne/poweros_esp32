@@ -400,4 +400,6 @@ test "an EISA identity is read back as its text" {
     try testing.expectEqualStrings("PNP0A03", text[0..7]);
     try testing.expect(!eisaText(0x1_0000_0000, &text));
     try testing.expect(!eisaText(0, &text));
+    // The high bit set: no letters.
+    try testing.expect(!eisaText(0x080A_D0C1, &text));
 }

@@ -3,8 +3,9 @@
 //!
 //! **A line** is text a gadget points at, put together piece by piece -
 //! plain text, a number, a format RawDoFmt writes, a string of the
-//! catalog's - written over where it is and never moved, so that a gadget
-//! may keep it; what does not fit is cut before a whole character.
+//! catalog's, a value as acpi.resource writes it - written over where it
+//! is and never moved, so that a gadget may keep it; what does not fit is
+//! cut before a whole character.
 //!
 //! **Rows** are a list's rows as its gadget shows them, and the rows made
 //! next: made anew each time the window reads again, and handed to the
@@ -17,8 +18,10 @@ const sdk = @import("sdk");
 const exec = sdk.exec;
 const locale = sdk.locale;
 const lb = sdk.gadgets.listbrowser;
+const acpi = sdk.resources.acpi;
 const strings = @import("strings");
 const ExecBase = sdk.interface.exec.ExecBase;
+const AcpiBase = sdk.interface.acpi.AcpiBase;
 
 pub const Text = locale.Strings(strings);
 pub const Id = strings.Id;
@@ -80,6 +83,14 @@ pub const Line = struct {
     /// what the line holds.
     pub fn word(line: *Line, words: *const Text, id: Id) void {
         line.putZ(words.get(id));
+    }
+
+    /// `given` after what the line holds, as acpi.resource writes a value
+    /// (FormatAcpiValue) with `flags`: plain ASCII, so cut wherever the
+    /// line is full.
+    pub fn value(line: *Line, ab: *AcpiBase, given: *const acpi.AcpiValue, flags: u32) void {
+        const room: u32 = @intCast(line_most - line.length + 1);
+        line.length += ab.FormatAcpiValue(given, flags, line.bytes[line.length..].ptr, room);
     }
 
     /// ", " where the line holds something already: between the words of

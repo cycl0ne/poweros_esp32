@@ -81,7 +81,7 @@ const ct = sdk.gadgets.clicktab;
 const pgc = sdk.gadgets.page;
 
 pub const COMMAND_NAME = "ACPI";
-const VERSION = "1.1";
+const VERSION = "1.2";
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -923,7 +923,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     fillColumns(&words, &app.answer_columns, &evaluate.column_titles, &evaluate.column_weights, &evaluate.column_flags);
     for (tab_titles, 0..) |title, index| app.tab_labels[index] = words.get(title);
 
-    if (tables.rootOfBoard(sys)) |address| app.root = hw.rootAt(address);
+    if (app.ab) |ab| app.root = hw.rootAt(ab.GetAcpiTableRoot());
     app.sayFirmware();
     app.shown_status = app.status;
     app.resources_line.word(&words, .MSG_PICK_DEVICE);

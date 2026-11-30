@@ -12,7 +12,9 @@
 //! finds a name by its path and GetAcpiPath says a name's path;
 //! NextAcpiDevice goes through the devices there are, all of them or
 //! those of one identity. EvaluateAcpi reads what a name holds or runs
-//! its method, into an AcpiValue. GetAcpiResources reads what a device
+//! its method, into an AcpiValue, which FormatAcpiValue writes as text.
+//! GetAcpiTableRoot says where the firmware's tables are, for a program
+//! to read them by (sdk.hardware.acpi). GetAcpiResources reads what a device
 //! uses - its `_CRS`, a template of descriptors - into AcpiResource
 //! entries: ranges of memory, ports and bus numbers, interrupts, DMA
 //! channels, registers, GPIO and serial bus connections, pins and clocks.
@@ -569,6 +571,21 @@ pub const ACPI_STA_ENABLED: u32 = 1 << 1;
 pub const ACPI_STA_SHOWN: u32 = 1 << 2;
 pub const ACPI_STA_FUNCTIONING: u32 = 1 << 3;
 pub const ACPI_STA_BATTERY: u32 = 1 << 4;
+
+// --- a value as text (FormatAcpiValue) ----------------------------------------------
+
+/// How FormatAcpiValue writes a value, a bit each. An integer is written
+/// in hexadecimal, in capitals as RawDoFmt writes it ("0x1F"), unless
+/// DECIMAL alone is given ("31"); with HEX and DECIMAL both, in
+/// hexadecimal and then in decimal ("0x1F (31)").
+pub const ACPI_FORMATF_HEX: u32 = 1 << 0;
+pub const ACPI_FORMATF_DECIMAL: u32 = 1 << 1;
+/// A string in double quotes.
+pub const ACPI_FORMATF_QUOTED: u32 = 1 << 2;
+/// An integer read as `_HID` and `_CID` give an identity: one that is a
+/// compressed EISA identity as the seven characters it stands for
+/// ("PNP0A08"), whatever else is asked.
+pub const ACPI_FORMATF_IDENTITY: u32 = 1 << 3;
 
 // --- the firmware's notifications (AddAcpiNotify) ----------------------------------
 

@@ -2,8 +2,9 @@
 //! The start's tests: the order a namespace is started in, each method
 //! recording its turn in a name; the machine asked into ACPI mode and
 //! left as it is where it would not change; the lock the firmware
-//! shares, by its protocol and through `\_GL`; and what EvaluateAcpi and
-//! GetAcpiPath answer, every block given back to the test allocator.
+//! shares, by its protocol and through `\_GL`; and what EvaluateAcpi,
+//! GetAcpiPath and FormatAcpiValue answer, every block given back to the
+//! test allocator.
 
 const std = @import("std");
 const testing = std.testing;
@@ -21,6 +22,7 @@ const _start = @import("../start/_start.zig");
 const EvaluateAcpi = @import("../evaluate/evaluateacpi.zig").EvaluateAcpi;
 const FreeAcpiValue = @import("../evaluate/freeacpivalue.zig").FreeAcpiValue;
 const GetAcpiPath = @import("../namespace/getacpipath.zig").GetAcpiPath;
+const FormatAcpiValue = @import("../evaluate/formatacpivalue.zig").FormatAcpiValue;
 const TestMachine = @import("machine.zig").TestMachine;
 const run = @import("run.zig");
 const aml = @import("aml.zig");
@@ -444,5 +446,114 @@ test "GetAcpiPath: a name's path from the root, cut to the room it is given" {
     try testing.expectEqualStrings("\\", std.mem.sliceTo(&path, 0));
     try testing.expectEqual(@as(u32, 0), GetAcpiPath(ab, null, &path, path.len));
     try testing.expectEqual(@as(u32, 0), GetAcpiPath(ab, bus, &path, 0));
+    try testing.expectEqual(@as(i32, 0), test_machine.held);
+}
+
+/// What FormatAcpiValue writes of `value` with `flags`: `expected`, and
+/// its NUL after it.
+fn expectText(ab: *AcpiBase, value: ?*const acpi.AcpiValue, flags: u32, expected: []const u8) !void {
+    var text_room: [80]u8 = @splat(0xAA);
+    const length = FormatAcpiValue(ab, value, flags, &text_room, text_room.len);
+    try testing.expectEqualStrings(expected, text_room[0..length]);
+    try testing.expectEqual(@as(u8, 0), text_room[length]);
+}
+
+test "FormatAcpiValue: integers, identities, strings, buffers, packages and names as text, cut to the room it is given" {
+    var test_machine: TestMachine = .{};
+    defer test_machine.deinit();
+    const ab = try run.loaded(&test_machine, values);
+    defer namespace.discard(ab);
+    var err: u32 = 99;
+    const HEX = acpi.ACPI_FORMATF_HEX;
+    const DECIMAL = acpi.ACPI_FORMATF_DECIMAL;
+    const QUOTED = acpi.ACPI_FORMATF_QUOTED;
+    const IDENTITY = acpi.ACPI_FORMATF_IDENTITY;
+
+    // An integer: in hexadecimal unless decimal alone is asked for.
+    const integer = evaluate(ab, "\\INT1", &.{}, &err) orelse return error.NoValue;
+    try expectText(ab, integer, 0, "0x12345678");
+    try expectText(ab, integer, HEX, "0x12345678");
+    try expectText(ab, integer, DECIMAL, "305419896");
+    try expectText(ab, integer, HEX | DECIMAL, "0x12345678 (305419896)");
+    // No identity: its letters would be past Z.
+    try expectText(ab, integer, IDENTITY, "0x12345678");
+    FreeAcpiValue(ab, integer);
+    const zero: acpi.AcpiValue = .{ .kind = acpi.ACPI_VALUE_INTEGER, .integer = 0 };
+    try expectText(ab, &zero, HEX | DECIMAL, "0x0 (0)");
+    try expectText(ab, &zero, IDENTITY, "0x0");
+    const most: acpi.AcpiValue = .{ .kind = acpi.ACPI_VALUE_INTEGER, .integer = 0xFFFF_FFFF_FFFF_FFFF };
+    try expectText(ab, &most, HEX | DECIMAL, "0xFFFFFFFFFFFFFFFF (18446744073709551615)");
+
+    // Identities: EisaId ("PNP0C0C") is 0x0C0CD041; the high bit set or
+    // more than 32 bits is none.
+    const button: acpi.AcpiValue = .{ .kind = acpi.ACPI_VALUE_INTEGER, .integer = 0x0C0CD041 };
+    try expectText(ab, &button, IDENTITY, "PNP0C0C");
+    try expectText(ab, &button, IDENTITY | HEX | DECIMAL, "PNP0C0C");
+    try expectText(ab, &button, HEX, "0xC0CD041");
+    const high: acpi.AcpiValue = .{ .kind = acpi.ACPI_VALUE_INTEGER, .integer = 0x080AD0C1 };
+    try expectText(ab, &high, IDENTITY, "0x80AD0C1");
+    const wide: acpi.AcpiValue = .{ .kind = acpi.ACPI_VALUE_INTEGER, .integer = 0x1_080A_D041 };
+    try expectText(ab, &wide, IDENTITY | DECIMAL, "4429893697");
+    // A _CID's list: a number and a string, a space between them.
+    const ids = [_]acpi.AcpiValue{
+        .{ .kind = acpi.ACPI_VALUE_INTEGER, .integer = 0x030AD041 },
+        .{ .kind = acpi.ACPI_VALUE_STRING, .count = 8, .to = .{ .text = "ACPI0003" } },
+    };
+    const compatible: acpi.AcpiValue = .{ .kind = acpi.ACPI_VALUE_PACKAGE, .count = 2, .to = .{ .elements = &ids } };
+    try expectText(ab, &compatible, IDENTITY, "PNP0A03 ACPI0003");
+
+    // A string as it is, or in quotes; a byte that is no printable
+    // character as "?".
+    const string = evaluate(ab, "\\STR1", &.{}, &err) orelse return error.NoValue;
+    try expectText(ab, string, 0, "hello");
+    try expectText(ab, string, QUOTED, "\"hello\"");
+    FreeAcpiValue(ab, string);
+    const odd: acpi.AcpiValue = .{ .kind = acpi.ACPI_VALUE_STRING, .count = 5, .to = .{ .text = "a\x01b\xffc" } };
+    try expectText(ab, &odd, QUOTED, "\"a?b?c\"");
+
+    // A buffer's bytes; none.
+    const bytes = evaluate(ab, "\\BUF1", &.{}, &err) orelse return error.NoValue;
+    try expectText(ab, bytes, 0, "01 02 03");
+    FreeAcpiValue(ab, bytes);
+    const nothing_held: acpi.AcpiValue = .{ .kind = acpi.ACPI_VALUE_BUFFER, .count = 0, .to = .{ .bytes = "" } };
+    try expectText(ab, &nothing_held, 0, "");
+
+    // A package: its values, one inside it in braces, an element nothing
+    // was put in as a dash, a name by its path.
+    const list = evaluate(ab, "\\PKG1", &.{}, &err) orelse return error.NoValue;
+    try expectText(ab, list, 0, "0x1 ab {0x12345678 - \\_SB.DEV1}");
+    try expectText(ab, list, QUOTED | DECIMAL, "1 \"ab\" {305419896 - \\_SB.DEV1}");
+    FreeAcpiValue(ab, list);
+    // Packages nine deep: the ninth not written.
+    var chain: [10]acpi.AcpiValue = undefined;
+    chain[9] = .{ .kind = acpi.ACPI_VALUE_INTEGER, .integer = 1 };
+    var level: usize = 9;
+    while (level > 0) {
+        level -= 1;
+        chain[level] = .{ .kind = acpi.ACPI_VALUE_PACKAGE, .count = 1, .to = .{ .elements = chain[level + 1 ..].ptr } };
+    }
+    try expectText(ab, &chain[0], 0, "{{{{{{{{...}}}}}}}}");
+
+    // A name that holds no data, by its path; none, and null: no text.
+    const bus: *acpi.AcpiNode = @ptrCast(run.nodeAt(ab, "\\_SB.DEV1").?);
+    const other = EvaluateAcpi(ab, bus, null, null, 0, &err) orelse return error.NoValue;
+    try expectText(ab, other, 0, "\\_SB.DEV1");
+    const none: acpi.AcpiValue = .{};
+    try expectText(ab, &none, QUOTED, "");
+    try expectText(ab, null, 0, "");
+
+    // Cut to the room: still with its NUL; no room, nothing written.
+    var room: [8]u8 = @splat(0xAA);
+    try testing.expectEqual(@as(u32, 5), FormatAcpiValue(ab, other, 0, &room, 6));
+    try testing.expectEqualStrings("\\_SB.", room[0..5]);
+    try testing.expectEqual(@as(u8, 0), room[5]);
+    try testing.expectEqual(@as(u32, 3), FormatAcpiValue(ab, &button, HEX, &room, 4));
+    try testing.expectEqualStrings("0xC", room[0..3]);
+    try testing.expectEqual(@as(u32, 0), FormatAcpiValue(ab, &button, HEX, &room, 1));
+    try testing.expectEqual(@as(u8, 0), room[0]);
+    room = @splat(0xAA);
+    try testing.expectEqual(@as(u32, 0), FormatAcpiValue(ab, &button, HEX, &room, 0));
+    try testing.expectEqual(@as(u8, 0xAA), room[0]);
+    FreeAcpiValue(ab, other);
     try testing.expectEqual(@as(i32, 0), test_machine.held);
 }

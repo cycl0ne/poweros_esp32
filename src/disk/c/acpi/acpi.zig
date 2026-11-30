@@ -21,11 +21,13 @@
 //!                          SSDT2.aml); the root as RSDP.aml, its list as
 //!                          XSDT.aml (RSDT.aml on a root that has only the
 //!                          old list), the control structure as FACS.aml
-//!   Acpi ROOT 0x7FB7E014   the root at that address rather than where the
-//!                          board's firmware part says: the address the
-//!                          boot's lines give ("firmware tables at 0x...",
-//!                          `C:Log`), for a kernel that writes no such part.
-//!                          An address outside the machine's memory faults
+//!   Acpi ROOT 0x7FB7E014   the root at that address rather than where
+//!                          acpi.resource found it, as the board's firmware
+//!                          part names it (GetAcpiTableRoot): the address
+//!                          the boot's lines give ("firmware tables at
+//!                          0x...", `C:Log`), for a kernel that writes no
+//!                          such part. An address outside the machine's
+//!                          memory faults
 //!   Acpi FIXED             the fixed description read whole rather than
 //!                          the list: each register block with its space,
 //!                          address and width, the line the hardware raises
@@ -71,8 +73,9 @@
 //!
 //! The tables are in the firmware's own memory, which the system keeps
 //! and maps where it is, so they are read in place; each is copied out
-//! before it goes to its file. A machine without the firmware part has
-//! no such tables, and Acpi says so and returns WARN. START, RETRY,
+//! before it goes to its file. A machine whose acpi.resource found no
+//! tables - without the board's firmware part, or without the resource -
+//! has none to list, and Acpi says so and returns WARN. START, RETRY,
 //! DEVICES, EVENTS, EVAL and WATCH ask acpi.resource, and do nothing
 //! else: given with one another, they are done in that order.
 
@@ -82,10 +85,6 @@ const dos = sdk.dos;
 const acpi = sdk.hardware.acpi;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
-const UtilityBase = sdk.interface.utility.UtilityBase;
-const ExpansionBase = sdk.interface.expansion.ExpansionBase;
-const st_expansion = sdk.expansion;
-const st = st_expansion.systemtags;
 const Printf = dos.stdio.Printf;
 const names = @import("names.zig");
 const fixed = @import("fixed.zig");
@@ -95,7 +94,7 @@ const events = @import("events.zig");
 const rdargs = dos.rdargs;
 
 pub const COMMAND_NAME = "Acpi";
-const VERSION_STRING = "\x00$VER: Acpi 1.6 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Acpi 1.7 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TO/K,ROOT/K,FIXED/S,START/S,RETRY/S,DEVICES/S,EVAL/K,ARGS/M,EVENTS/S,WATCH/S";
@@ -139,8 +138,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
             return dos.RETURN_FAIL;
         };
     } else {
-        address = rootOfBoard(sys) orelse {
-            _ = dl.PutStr("no firmware tables: the board has no firmware part for them (ROOT names a root by its address)\n");
+        address = tableRoot(sys) orelse {
+            _ = dl.PutStr("no firmware tables: acpi.resource found none on this machine (ROOT names a root by its address)\n");
             return dos.RETURN_WARN;
         };
     }
@@ -183,17 +182,11 @@ fn askResource(sys: *ExecBase, dl: *DosBase, argv: *const [10]usize) i32 {
     return result;
 }
 
-/// The root's address, as the board's firmware part names it; null on a
-/// board without one.
-fn rootOfBoard(sys: *ExecBase) ?usize {
-    const utility_lib = sys.OpenLibrary(sdk.interface.utility.NAME, 1) orelse return null;
-    defer sys.CloseLibrary(utility_lib);
-    const utility: *UtilityBase = @ptrCast(utility_lib);
-    const expansion_lib = sys.OpenLibrary(st_expansion.EXPANSIONNAME, 1) orelse return null;
-    defer sys.CloseLibrary(expansion_lib);
-    const eb: *ExpansionBase = @ptrCast(expansion_lib);
-    const part = eb.FindBoardPart(null, st.PARTKIND_FIRMWARE, st.CHIP_ACPI) orelse return null;
-    const address = utility.GetTagData(st.PART_Address, 0, part.tags);
+/// The root's address, as acpi.resource found it (GetAcpiTableRoot);
+/// null on a machine without the tables or without the resource.
+fn tableRoot(sys: *ExecBase) ?usize {
+    const ab = start.resourceOf(sys) orelse return null;
+    const address = ab.GetAcpiTableRoot();
     return if (address != 0) address else null;
 }
 

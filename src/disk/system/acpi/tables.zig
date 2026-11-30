@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The Tables page: the firmware's description tables, read where the
-//! firmware left them, which the system keeps and maps where they are -
+//! firmware left them - acpi.resource says where (GetAcpiTableRoot) -,
+//! which the system keeps and maps where they are -
 //! the root, its list, each table the list names in its order, and below
 //! the fixed description the code and the control structure it points
 //! at - each with its four letters, what it is, its revision, its maker
@@ -10,11 +11,7 @@
 
 const sdk = @import("sdk");
 const hw = sdk.hardware.acpi;
-const st_expansion = sdk.expansion;
-const st = st_expansion.systemtags;
 const ExecBase = sdk.interface.exec.ExecBase;
-const UtilityBase = sdk.interface.utility.UtilityBase;
-const ExpansionBase = sdk.interface.expansion.ExpansionBase;
 const lb = sdk.gadgets.listbrowser;
 const line_file = @import("line.zig");
 const Line = line_file.Line;
@@ -54,20 +51,6 @@ const kinds = [_]Kind{
     .{ .letters = "FIDT", .word = .MSG_TABLE_IDENTITY },  .{ .letters = "WAET", .word = .MSG_TABLE_EMULATED },
     .{ .letters = "PPTT", .word = .MSG_TABLE_TOPOLOGY },
 };
-
-/// The root's address, as the board's firmware part names it; null on a
-/// board without one.
-pub fn rootOfBoard(sys: *ExecBase) ?usize {
-    const utility_lib = sys.OpenLibrary(sdk.interface.utility.NAME, 1) orelse return null;
-    defer sys.CloseLibrary(utility_lib);
-    const utility: *UtilityBase = @ptrCast(utility_lib);
-    const expansion_lib = sys.OpenLibrary(st_expansion.EXPANSIONNAME, 1) orelse return null;
-    defer sys.CloseLibrary(expansion_lib);
-    const eb: *ExpansionBase = @ptrCast(expansion_lib);
-    const part = eb.FindBoardPart(null, st.PARTKIND_FIRMWARE, st.CHIP_ACPI) orelse return null;
-    const address = utility.GetTagData(st.PART_Address, 0, part.tags);
-    return if (address != 0) address else null;
-}
 
 /// The firmware's maker, as the root's list names it, into `into`: its
 /// six letters, the spaces at their end left off.
