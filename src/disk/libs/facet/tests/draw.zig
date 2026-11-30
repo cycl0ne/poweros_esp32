@@ -5549,12 +5549,11 @@ test "four samples a pixel in a render pass, a framebuffer and a pipeline, with 
         defer fb.DestroyPipeline(device, pipeline);
         try testing.expectEqual(facet.Result.error_validation_failed, result);
     }
-    // Sample shading and alpha to one stay refused. Alpha to coverage,
-    // which Vulkan has no feature for, is taken since 1.108 and kept with
-    // the pipeline.
+    // Sample shading stays refused. Alpha to coverage, which Vulkan has
+    // no feature for, is taken since 1.108 and kept with the pipeline,
+    // and alpha to one since 1.265 (refused until then).
     for ([_]facet.PipelineMultisampleStateCreateInfo{
         .{ .rasterization_samples = 4, .sample_shading_enable = true },
-        .{ .rasterization_samples = 4, .alpha_to_one_enable = true },
     }) |multisample| {
         const result, const pipeline = makePipeline(&bench, .{ .module = flat, .layout = layout, .pass = made.?, .multisample = &multisample });
         defer fb.DestroyPipeline(device, pipeline);
@@ -5565,6 +5564,17 @@ test "four samples a pixel in a render pass, a framebuffer and a pipeline, with 
     defer fb.DestroyPipeline(device, covered);
     try testing.expectEqual(facet.Result.success, covered_result);
     try testing.expect(_objects.of(_pipeline.Pipeline, covered.?).alpha_to_coverage);
+    const to_one = facet.PipelineMultisampleStateCreateInfo{ .rasterization_samples = 4, .alpha_to_one_enable = true };
+    const one_result, const made_one = makePipeline(&bench, .{ .module = flat, .layout = layout, .pass = made.?, .multisample = &to_one });
+    defer fb.DestroyPipeline(device, made_one);
+    try testing.expectEqual(facet.Result.success, one_result);
+    try testing.expect(_objects.of(_pipeline.Pipeline, made_one.?).alpha_to_one);
+    try testing.expect(!_objects.of(_pipeline.Pipeline, made_one.?).alpha_to_coverage);
+    // Of no fragment stage, made, with no colour to make one.
+    const bare_result, const bare = makePipeline(&bench, .{ .module = flat, .fragment = false, .layout = layout, .pass = made.?, .multisample = &to_one });
+    defer fb.DestroyPipeline(device, bare);
+    try testing.expectEqual(facet.Result.success, bare_result);
+    try testing.expect(!_objects.of(_pipeline.Pipeline, bare.?).alpha_to_one);
 }
 
 /// Four 8-bit channels averaged one at a time: the formula
@@ -8981,6 +8991,135 @@ test "alpha to coverage on a pipeline of no fragment stage changes no sample, as
         try bench.submit();
         try testing.expectEqual(expected, try queryValue(&bench, occlusion, 0));
     }
+}
+
+// --- 1.265: alpha to one -------------------------------------------------------
+
+test "alpha to one: each colour the fragment function writes has an alpha of one, 0xFF of 0xAARRGGBB and 1.0 of floats, blended as that, after alpha to coverage has read the function's own" {
+    var bench = try Bench.up();
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const device = bench.device;
+    const picture = try Picture.of(&bench, 64, 64);
+    const pass = try renderPass(&bench, .clear, false);
+    defer fb.DestroyRenderPass(device, pass);
+    const frame = try framebuffer(&bench, pass, &.{picture.view}, 64, 64);
+    defer fb.DestroyFramebuffer(device, frame);
+    const layout = try pipelineLayout(&bench, &.{}, 16);
+    defer fb.DestroyPipelineLayout(device, layout);
+    const flat = try module(&bench, &Flat.code);
+    defer fb.DestroyShaderModule(device, flat);
+    const exact = try module(&bench, &Exact.code);
+    defer fb.DestroyShaderModule(device, exact);
+    const vertices = [_][3]f32{ .{ -1, -1, 0.5 }, .{ 3, -1, 0.5 }, .{ -1, 3, 0.5 } };
+    const vertex_buffer, const vertex_bytes = try bench.buffer(@sizeOf(@TypeOf(vertices)), facet.BUFFER_USAGE_VERTEX_BUFFER);
+    @memcpy(vertex_bytes[0..@sizeOf(@TypeOf(vertices))], std.mem.asBytes(&vertices));
+    const offset: u64 = 0;
+    const blue = clears(0xFF00_00FF);
+
+    // Orange at a quarter's alpha over the blue, as 0xAARRGGBB (Flat) and
+    // as four floats (Exact): written as it is, or its alpha one; laid
+    // over the blue by its alpha, or not blended.
+    const plain = facet.PipelineMultisampleStateCreateInfo{};
+    const to_one = facet.PipelineMultisampleStateCreateInfo{ .alpha_to_one_enable = true };
+    const over = facet.PipelineColorBlendAttachmentState{ .blend_enable = true, .src_color_blend_factor = .src_alpha, .dst_color_blend_factor = .one_minus_src_alpha };
+    const quarter: [4]u32 = .{ 0x40FF_8000, 0, 0, 0 };
+    const floats: [4]u32 = @bitCast([4]f32{ 1, 0.5, 0, 0.25 });
+    const Case = struct { module: *facet.ShaderModule, push: [4]u32, multisample: *const facet.PipelineMultisampleStateCreateInfo, blend: facet.PipelineColorBlendAttachmentState, wanted: u32 };
+    const cases = [_]Case{
+        .{ .module = flat, .push = quarter, .multisample = &plain, .blend = .{}, .wanted = 0x40FF_8000 },
+        .{ .module = flat, .push = quarter, .multisample = &to_one, .blend = .{}, .wanted = 0xFFFF_8000 },
+        // A quarter of the orange and three of the blue, and the alpha a
+        // quarter's, where the alpha is the function's.
+        .{ .module = flat, .push = quarter, .multisample = &plain, .blend = over, .wanted = 0x4040_20BF },
+        .{ .module = flat, .push = quarter, .multisample = &to_one, .blend = over, .wanted = 0xFFFF_8000 },
+        .{ .module = exact, .push = floats, .multisample = &plain, .blend = .{}, .wanted = 0x40FF_8000 },
+        .{ .module = exact, .push = floats, .multisample = &to_one, .blend = .{}, .wanted = 0xFFFF_8000 },
+        .{ .module = exact, .push = floats, .multisample = &to_one, .blend = over, .wanted = 0xFFFF_8000 },
+    };
+    for (cases) |case| {
+        const made_result, const pipeline = makePipeline(&bench, .{ .module = case.module, .layout = layout, .pass = pass, .multisample = case.multisample, .blend = case.blend });
+        defer fb.DestroyPipeline(device, pipeline);
+        try testing.expectEqual(facet.Result.success, made_result);
+        const commands = try bench.record();
+        fb.CmdBeginRenderPass(commands, &.{ .render_pass = pass, .framebuffer = frame, .render_area = .{ .extent = .{ .width = 64, .height = 64 } }, .clear_value_count = 1, .clear_values = &blue }, .@"inline");
+        fb.CmdBindPipeline(commands, .graphics, pipeline.?);
+        fb.CmdBindVertexBuffers(commands, 0, 1, @ptrCast(&vertex_buffer), @ptrCast(&offset));
+        fb.CmdPushConstants(commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 16, &case.push);
+        fb.CmdDraw(commands, 3, 1, 0, 0);
+        fb.CmdEndRenderPass(commands);
+        try bench.submit();
+        try nearColor(case.wanted, picture.at(2, 2), 1);
+        try nearColor(case.wanted, picture.at(61, 30), 1);
+    }
+
+    // At the second location too, where Flat's `both` writes the colour
+    // again: the picture past an unused attachment (as since 1.230).
+    const two = [2]facet.AttachmentReference{ .{ .attachment = facet.ATTACHMENT_UNUSED, .layout = .general }, .{ .attachment = 0, .layout = .general } };
+    const second_subpass = facet.SubpassDescription{ .color_attachment_count = 2, .color_attachments = &two };
+    const second_attachment = [1]facet.AttachmentDescription{.{ .format = .b8g8r8a8_unorm, .load_op = .clear, .store_op = .store, .final_layout = .general }};
+    var second_pass: ?*facet.RenderPass = null;
+    try testing.expectEqual(facet.Result.success, fb.CreateRenderPass(device, &.{ .attachment_count = 1, .attachments = &second_attachment, .subpass_count = 1, .subpasses = @ptrCast(&second_subpass) }, &second_pass));
+    defer fb.DestroyRenderPass(device, second_pass);
+    const second_frame = try framebuffer(&bench, second_pass.?, &.{picture.view}, 64, 64);
+    defer fb.DestroyFramebuffer(device, second_frame);
+    const second_result, const second = makePipeline(&bench, .{ .module = flat, .name = "both", .layout = layout, .pass = second_pass.?, .multisample = &to_one, .blend_count = 2 });
+    defer fb.DestroyPipeline(device, second);
+    try testing.expectEqual(facet.Result.success, second_result);
+    const second_commands = try bench.record();
+    fb.CmdBeginRenderPass(second_commands, &.{ .render_pass = second_pass.?, .framebuffer = second_frame, .render_area = .{ .extent = .{ .width = 64, .height = 64 } }, .clear_value_count = 1, .clear_values = &blue }, .@"inline");
+    fb.CmdBindPipeline(second_commands, .graphics, second.?);
+    fb.CmdBindVertexBuffers(second_commands, 0, 1, @ptrCast(&vertex_buffer), @ptrCast(&offset));
+    fb.CmdPushConstants(second_commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 16, &quarter);
+    fb.CmdDraw(second_commands, 3, 1, 0, 0);
+    fb.CmdEndRenderPass(second_commands);
+    try bench.submit();
+    try nearColor(0xFFFF_8000, picture.at(2, 2), 1);
+    try nearColor(0xFFFF_8000, picture.at(61, 30), 1);
+
+    // At four samples in a pass of no attachment, counted: alpha to
+    // coverage cuts the samples by the function's alpha of a half whether
+    // or not the alpha is then made one, and alpha to one alone cuts
+    // none.
+    const nothing = facet.SubpassDescription{};
+    var bare_pass: ?*facet.RenderPass = null;
+    defer fb.DestroyRenderPass(device, bare_pass);
+    try testing.expectEqual(facet.Result.success, fb.CreateRenderPass(device, &.{ .subpass_count = 1, .subpasses = @ptrCast(&nothing) }, &bare_pass));
+    var bare_frame: ?*facet.Framebuffer = null;
+    defer fb.DestroyFramebuffer(device, bare_frame);
+    try testing.expectEqual(facet.Result.success, fb.CreateFramebuffer(device, &.{ .render_pass = bare_pass.?, .attachment_count = 0, .width = 64, .height = 64 }, &bare_frame));
+    const eighths = Eighths.vertices(@splat(0.5));
+    const eighths_buffer, const eighths_bytes = try bench.buffer(@sizeOf(@TypeOf(eighths)), facet.BUFFER_USAGE_VERTEX_BUFFER);
+    @memcpy(eighths_bytes[0..@sizeOf(@TypeOf(eighths))], std.mem.asBytes(&eighths));
+    const occlusion = try queryPool(&bench, .occlusion, 1, 0);
+    defer fb.DestroyQueryPool(device, occlusion);
+    const states = [3]facet.PipelineMultisampleStateCreateInfo{
+        .{ .rasterization_samples = 4, .alpha_to_coverage_enable = true },
+        .{ .rasterization_samples = 4, .alpha_to_coverage_enable = true, .alpha_to_one_enable = true },
+        .{ .rasterization_samples = 4, .alpha_to_one_enable = true },
+    };
+    const half: [4]u32 = .{ 0x8000_FF00, 0, 0, 0 };
+    var counts: [3]u64 = undefined;
+    for (&states, &counts) |*state, *count| {
+        const made_result, const pipeline = makePipeline(&bench, .{ .module = flat, .layout = layout, .pass = bare_pass.?, .multisample = state, .blend_count = 0 });
+        defer fb.DestroyPipeline(device, pipeline);
+        try testing.expectEqual(facet.Result.success, made_result);
+        const commands = try bench.record();
+        fb.CmdResetQueryPool(commands, occlusion, 0, 1);
+        fb.CmdBeginQuery(commands, occlusion, 0, facet.QUERY_CONTROL_PRECISE);
+        fb.CmdBeginRenderPass(commands, &.{ .render_pass = bare_pass.?, .framebuffer = bare_frame.?, .render_area = .{ .extent = .{ .width = 64, .height = 64 } } }, .@"inline");
+        fb.CmdBindPipeline(commands, .graphics, pipeline.?);
+        fb.CmdBindVertexBuffers(commands, 0, 1, @ptrCast(&eighths_buffer), @ptrCast(&offset));
+        fb.CmdPushConstants(commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 16, &half);
+        fb.CmdDraw(commands, 3, 1, 0, 0);
+        fb.CmdEndRenderPass(commands);
+        fb.CmdEndQuery(commands, occlusion, 0);
+        try bench.submit();
+        count.* = try queryValue(&bench, occlusion, 0);
+    }
+    try testing.expectEqual(counts[0], counts[1]);
+    try testing.expect(counts[0] > Eighths.covered(4) / 4 and counts[0] < 3 * Eighths.covered(4) / 4);
+    try testing.expectEqual(Eighths.covered(4), counts[2]);
 }
 
 // --- 1.40: the depth clamp and the depth bounds test ------------------------

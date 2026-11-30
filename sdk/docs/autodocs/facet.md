@@ -4537,8 +4537,9 @@ among it a stage whose `specialization_info` names a constant (since
 1.80); `error_validation_failed` for state Vulkan does not allow on the
 device (since 1.133, `error_feature_not_present` before): a feature it
 reports false - `depth_clamp`, `depth_bounds`, `independent_blend`,
-`logic_op`, `multi_viewport`, `dual_src_blend`, `sample_rate_shading`,
-`alpha_to_one`, and `geometry_shader` for the topologies of adjacency -
+`logic_op`, `multi_viewport`, `dual_src_blend`, `sample_rate_shading`
+(and `alpha_to_one` until 1.265), and `geometry_shader` for the
+topologies of adjacency -
 a sample count it does not draw, a vertex binding, stride, attribute or
 location past its limits, or a topology, polygon mode, blend factor or
 blend operation that is none of Vulkan 1.0's;

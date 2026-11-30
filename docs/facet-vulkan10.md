@@ -4440,7 +4440,7 @@ tests/vulkan_limits.zig is 10 now, of which seven are this item.
 
 facet reports 1|4 on both devices, with the standard locations on both since 1.148 (V5 settles it against v3dv's false). These stay off or refused:
 
-- sampleRateShading, alphaToOne and variableMultisampleRate, which are optional;
+- sampleRateShading and variableMultisampleRate, which are optional (and alphaToOne until 1.265);
 - 4x storage images. 4x input attachments, which this listed too until 1.111, are no option: Vulkan 1.0 reads one through `subpassInputMS` with no feature to refuse it under (SPIR-V's InputAttachment capability; StorageImageMultisample exempts SubpassData), and vkCreateRenderPass has no error to give, so K6b reads them;
 - 2, 8 and 16 samples.
 
@@ -4506,6 +4506,20 @@ The parts:
 - **Ten mutants, nine killed by the host tests.** The one that lives keeps an arm's size of four as a storage image's size is kept, not as a tex instruction. Both leave the arm a branch. They differ only where the arm repeats a size query made before the selection, which nir_opt_cse takes out first (1.185), and glslc -O merges such a repeat itself.
 - **FacetBoth 1.109** draws `glslc_size_four` as "shipped size of four samples", over the image of four that "four samples drawn into and fetched" draws. Its blue is the width over 1000 and its alpha the height times the samples over 2000, so that no channel sits at a half of a byte, where a conversion to UNORM may give either neighbour.
 - **On the CM5 (f293):** FacetProbe passes 1119 checks. FacetBoth's 358 old cases and ROBUST's 361 are each what 1.262 gave. The new case is 4 pixels apart, 122 at worst. They are the 4 pixels at which "four samples drawn into and fetched" is apart, where the two devices' images of four differ, each texel read at 0.8: the first, at 331,100, is (0x26, 0x33) made (0x1E, 0x29) on the cores and (0x4D, 0x1F) made (0x3E, 0x19) on the V3D. Its blue, 0xA3, the width over 1000, and its alpha, 0xB8, the height times the samples over 2000, are the same on both.
+
+**Done in 1.265: alpha to one** (until then off on both devices, *facet-wide*: a pipeline that asked for it was refused).
+- **The feature** is on for both devices, whatever the samples, as v3dv (v3dv_device.c:347) and lavapipe (lvp_device.c:461) have it. CreateGraphicsPipelines keeps `alpha_to_one_enable` with the pipeline (`Pipeline.alpha_to_one`), not where there is no fragment stage, which writes no colour.
+- **The cores** store an alpha of one into each colour the fragment function wrote, after `coverByAlpha` has cut the samples by the function's own, as llvmpipe stores 1.0 after its alpha to coverage (lp_state_fs.c:1216-1230, after :1180-1214). It is 0xFF of 0xAARRGGBB, and 1.0's word as the fourth of four words a pixel, at each location the function writes (`Batch.alphaToOne`).
+- **The V3D** keys the compiler with it, whatever the samples, as v3dv does (`sample_alpha_to_one`, v3dv_pipeline.c:1326). `emitTlbColorWrite` writes the constant 1.0 as the alpha, of half-floats beside the blue and of floats as the fourth word, as vir_emit_tlb_color_write does (nir_to_vir.c:2004-2005, :2023, :2035). It is a uniform that vir_opt_small_immediates makes the small immediate of 1.0's word (vir_opt_small_immediates.c:42), so the program reads no uniform more. The FTOC of alpha to coverage reads the program's own alpha before it (`emitFragEnd`), as Mesa's does. nir_lower_alpha_to_one is not ported: it is for a key that blends in the program (vir.c:1301-1302), and the TLB blends here.
+- **The host tests:**
+  - the cores draw Flat's 0xAARRGGBB and Exact's floats at a quarter's alpha over blue, written and laid over by their alpha, with and without alpha to one;
+  - at four samples, alpha to coverage cuts the same samples with alpha to one as without, and alpha to one alone cuts none;
+  - the V3D's program of half-floats packs 1.0's immediate beside the blue, and one of floats moves it to the TLB as the fourth word, reading no uniform more; with alpha to coverage the FTOC is still of the program's alpha.
+- **FacetProbe 1.68** checks the feature on each device, and makes its SPIR-V program's pipeline with alpha to one. A pipeline of a fixed form with it is made on the cores and refused on the V3D (below).
+- **Thirteen mutants, eleven killed by the host tests.** The two that live are the V3D driver's, which no host test runs: its key left without alpha to one, which FacetBoth's two cases show on the board, and a fixed form of it made, which FacetProbe 1.68 shows.
+- **FacetBoth 1.111** draws "four samples, covered by alpha, each alpha made one", `covered` with alpha to one, and "the glass laid over by an alpha made one": the glass blended over the far triangle, which with alpha to one it covers as if opaque.
+- **On the CM5 (f295):** FacetProbe passes 1131 checks, the 1125 of 1.264 and three more on each device. FacetBoth's 360 old cases and ROBUST's 363 are each what 1.264 gave. "Each alpha made one" is 44 pixels apart, 101 at worst, as "four samples, covered by alpha" is, at the same first pixel: the samples the alpha covers are dithered on the cores. The glass laid over is 9 apart, 179 at worst, as "blend", the same glass over the same far triangle, is at the same pixels: where the two devices disagree on the glass's edge. Had the V3D left the glass's alpha at 0.4, its glass would be mixed with the far triangle where the cores' is opaque, every pixel of it apart.
+- **Left out:** a pipeline of a fixed form that asks for alpha to one the V3D refuses with `error_feature_not_present`, as it refuses one of four that covers by alpha (V6). *V3D-only*: the form's hand-written program has no key, and only facet's own Zig functions name a form, never a program of SPIR-V.
 
 Still left out. Each is marked *facet-wide* or *V3D-only*, as above:
 - **A ConstOffset on a fetch of four**, refused (Error.Operands). GLSL has no texelFetchOffset of a sampler2DMS, so glslc writes none. *Facet-wide*.
@@ -6179,7 +6193,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 **Features v3dv has and facet reports off.** These are facet-wide: the V3D port may still do them from v3dv, and until it does, a Radeon port meets them too.
 - geometryShader, and shaderTessellationAndGeometryPointSize.
 - sampleRateShading, and with it the InterpolationFunction capability (Vulkan's SPIR-V capability table), so the interpolation functions (1.201). Mesa answers them with the plain varying where the draw is not multisampled (nir_to_vir.c:4075-4081).
-- dualSrcBlend, alphaToOne.
+- dualSrcBlend. (alphaToOne until 1.265, which both devices have since.)
 - shaderImageGatherExtended, shaderStorageImageReadWithoutFormat. (shaderStorageImageExtendedFormats until 1.254, which the V3D has since.)
 - shaderClipDistance; shaderInt16 on V3D 7.1.
 - textureCompressionETC2, textureCompressionASTC_LDR.

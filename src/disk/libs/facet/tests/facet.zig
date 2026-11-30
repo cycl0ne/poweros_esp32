@@ -1691,7 +1691,8 @@ test "a device's sample counts follow what it draws, and the three optional mult
         var features: facet.PhysicalDeviceFeatures = undefined;
         rig.fb.GetPhysicalDeviceFeatures(physical, &features);
         try testing.expectEqual(facet.FALSE, features.sample_rate_shading);
-        try testing.expectEqual(facet.FALSE, features.alpha_to_one);
+        // Alpha to one on both, whatever the samples (since 1.265).
+        try testing.expectEqual(facet.TRUE, features.alpha_to_one);
         try testing.expectEqual(facet.FALSE, features.variable_multisample_rate);
     }
 }

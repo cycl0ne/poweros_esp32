@@ -218,6 +218,15 @@ pub const Pipeline = struct {
     /// for it it refuses (docs/facet-vulkan10.md item 61, V6). (Since
     /// 1.108.)
     alpha_to_coverage: bool = false,
+    /// `alpha_to_one_enable`: each colour the fragment stage writes has
+    /// an alpha of one, after `alpha_to_coverage` has read its own. The
+    /// cores store it into the function's colours, as llvmpipe does
+    /// (lp_state_fs.c:1216-1230); the V3D's compiled program writes the
+    /// constant into the TLB, as v3dv's does (nir_to_vir.c:2004-2005),
+    /// and a fixed form of it, which has no key, it refuses, as it
+    /// refuses one of four samples that covers by alpha. Never where
+    /// there is no fragment stage. (Since 1.265.)
+    alpha_to_one: bool = false,
     /// Its subpass draws no colour: the one part of a subpass of no colour
     /// attachment, or of none but unused ones. A driver that compiles
     /// keys its program on it, as v3dv keys cbufs on the subpass's colour

@@ -8687,4 +8687,12 @@ pub const LIBRARY_VERSION = 1;
 /// (V3D_MAX_COMPUTE_SHARED_MEMORY_SIZE, v3d_limits.h:79) and llvmpipe's
 /// (lp_screen.c:177) are; it was 16 KiB, the least Vulkan allows.
 /// Facet-wide.
-pub const LIBRARY_REVISION = 264;
+///
+/// 265: **alpha to one** (docs/facet-vulkan10.md item 61), the feature
+/// on both devices as v3dv (v3dv_device.c:347) and lavapipe
+/// (lvp_device.c:461) have it. The cores store 1.0 into each colour's
+/// alpha after alpha to coverage, as llvmpipe does
+/// (lp_state_fs.c:1216-1230); the V3D's compiled program writes the
+/// constant into the TLB, as v3dv keys it (v3dv_pipeline.c:1326,
+/// nir_to_vir.c:2004-2005). Facet-wide.
+pub const LIBRARY_REVISION = 265;

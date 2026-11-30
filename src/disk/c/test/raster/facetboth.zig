@@ -254,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.110 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.111 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -14253,6 +14253,9 @@ const Options = struct {
     sample_mask: ?u32 = null,
     /// Colour 0's alpha cuts the samples a pixel covers (since 1.17).
     alpha_to_coverage: bool = false,
+    /// Each colour's alpha is written as one, after the coverage has
+    /// read it (since 1.111).
+    alpha_to_one: bool = false,
     /// No fragment stage at all: the vertex stage alone (since 1.18).
     no_fragment: bool = false,
     /// The rasterizer discards every primitive (since 1.93).
@@ -16598,7 +16601,7 @@ const Side = struct {
         const blend_attachments: [4]facet.PipelineColorBlendAttachmentState = @splat(blend_attachment);
         const blend = facet.PipelineColorBlendStateCreateInfo{ .attachment_count = options.colors, .attachments = &blend_attachments, .blend_constants = options.constants };
         const mask = [1]u32{options.sample_mask orelse 0xFFFF_FFFF};
-        const multisample = facet.PipelineMultisampleStateCreateInfo{ .rasterization_samples = options.samples, .sample_mask = if (options.sample_mask != null) &mask else null, .alpha_to_coverage_enable = options.alpha_to_coverage };
+        const multisample = facet.PipelineMultisampleStateCreateInfo{ .rasterization_samples = options.samples, .sample_mask = if (options.sample_mask != null) &mask else null, .alpha_to_coverage_enable = options.alpha_to_coverage, .alpha_to_one_enable = options.alpha_to_one };
         const info = facet.GraphicsPipelineCreateInfo{
             .stage_count = if (options.patch_points != 0) 4 else if (options.no_fragment) 1 else 2,
             .stages = &stages,
@@ -18004,6 +18007,34 @@ const Cases = struct {
         side.draw(glass_at, 3);
         side.end();
     }
+    /// `covered` with alpha to one as well: the samples of the glass cut
+    /// by its alpha of 0.4, which the coverage reads before the alpha is
+    /// made one, and each written with an alpha of one, so a pixel of the
+    /// glass resolves to an alpha of one where the far triangle is behind
+    /// it. The V3D's program writes the constant into the TLB after its
+    /// FTOC of the program's own alpha (facet 1.265; since 1.111).
+    fn coveredToOne(side: *Side) Failure!void {
+        side.begin(.{ .depth = false });
+        side.end();
+        side.beginFour(true, null);
+        try side.use(.{ .vertex = "as it is", .fragment = "shipped smooth", .pass = side.resolving.?, .samples = 4, .test_depth = true, .write_depth = true, .alpha_to_coverage = true, .alpha_to_one = true });
+        side.draw(far_at, 3);
+        side.draw(glass_at, 3);
+        side.end();
+    }
+    /// The far triangle, and the glass in front of it laid over it by its
+    /// alpha, with alpha to one, through the shipped shader that hands
+    /// the colour on: the glass's 0.4 is one before the blend, so the
+    /// glass covers the far triangle as if it were opaque. Without it
+    /// the far one shows through (facet 1.265; since 1.111).
+    fn blendedToOne(side: *Side) Failure!void {
+        side.begin(.{});
+        try side.use(.{ .vertex = "as it is", .fragment = "shipped smooth", .test_depth = true, .write_depth = true });
+        side.draw(far_at, 3);
+        try side.use(.{ .vertex = "as it is", .fragment = "shipped smooth", .test_depth = true, .blend = true, .alpha_to_one = true });
+        side.draw(glass_at, 3);
+        side.end();
+    }
     /// The same over all of the picture in a pass that keeps its four
     /// samples, resolved into the first picture by CmdResolveImage after a
     /// barrier that says the colour was written (since 1.16).
@@ -19083,6 +19114,9 @@ const cases = [_]Case{
     .{ .name = "four samples resolved into an image sampled", .run = Cases.resolvedThenSampled(null) },
     .{ .name = "four samples resolved over a part into an image sampled", .run = Cases.resolvedThenSampled(.{ 0.1, 0.15, 0.7, 0.8 }) },
     .{ .name = "four samples, covered by alpha", .run = &Cases.covered, .slack = 52 },
+    // 1.111: alpha to one (facet 1.265).
+    .{ .name = "four samples, covered by alpha, each alpha made one", .run = &Cases.coveredToOne, .slack = 52 },
+    .{ .name = "the glass laid over by an alpha made one", .run = &Cases.blendedToOne },
     // 1.75: an image a subpass drew into, read by a later one as an input
     // attachment, which the V3D does since facet 1.216 (item 56).
     .{ .name = "shipped input attachment", .run = &Cases.inputRead },
