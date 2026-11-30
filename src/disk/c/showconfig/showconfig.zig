@@ -7,7 +7,8 @@
 //! First the board's own facts - its name, the machine as its firmware
 //! names it where it does (its maker and model, its kind, its board, the
 //! firmware's version and day, the memory modules fitted: a PC's SMBIOS
-//! tables), its flash and PSRAM, where its console is, and where the
+//! tables; a maker named once where the name after it starts with it),
+//! its flash and PSRAM, where its console is, and where the
 //! firmware says it started the system from on a board whose firmware
 //! says - then a line per part: which one of its kind, the kind, the
 //! chip, the bus it is reached over with the bus's unit and the address on
@@ -41,7 +42,7 @@ const ExpansionBase = sdk.interface.expansion.ExpansionBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "ShowConfig";
-const VERSION_STRING = "\x00$VER: ShowConfig 1.16 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: ShowConfig 1.17 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "DEVICES/S,SPEAKS/K";
@@ -85,7 +86,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const name: [*:0]const u8 = @ptrFromInt(ub.GetTagData(st.SYSTAG_Name, @intFromPtr("(no name)"), root));
     _ = Printf(dl, "board    %s\n", .{name});
     const machine: ?*const st.Machine = @ptrFromInt(ub.GetTagData(st.SYSTAG_Machine, 0, root));
-    if (machine) |named| printMachine(dl, named);
+    if (machine) |named| printMachine(dl, ub, named);
     _ = Printf(dl, "flash    %d MiB, the disk from %d KiB\n", .{
         @as(u32, @truncate(ub.GetTagData(st.SYSTAG_FlashSize, 0, root) >> 20)),
         @as(u32, @truncate(ub.GetTagData(st.SYSTAG_DiskOffset, 0, root) >> 10)),
@@ -135,16 +136,26 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
 
 /// The machine as its firmware names it: who made it and what it is, its
 /// board, its firmware and its memory modules, each line where there is
-/// something to say.
-fn printMachine(dl: *DosBase, machine: *const st.Machine) void {
+/// something to say. The version has no "version" of ours before it where
+/// the firmware's text starts with the word ("Version 1.0").
+fn printMachine(dl: *DosBase, ub: *UtilityBase, machine: *const st.Machine) void {
     if (machine.maker[0] != 0 or machine.model[0] != 0) {
-        _ = Printf(dl, "machine  %s%s%s", .{ textOf(&machine.maker), spaceBetween(&machine.maker, &machine.model), textOf(&machine.model) });
-        if (machine.version[0] != 0) _ = Printf(dl, ", version %s", .{textOf(&machine.version)});
+        _ = dl.PutStr("machine  ");
+        printNames(dl, ub, &machine.maker, &machine.model);
+        if (machine.version[0] != 0) {
+            if (startsWithWord(ub, textOf(&machine.version), "version")) {
+                _ = Printf(dl, ", %s", .{textOf(&machine.version)});
+            } else {
+                _ = Printf(dl, ", version %s", .{textOf(&machine.version)});
+            }
+        }
         if (machineKind(machine.kind)) |kind| _ = Printf(dl, ", %s", .{kind});
         _ = dl.PutStr("\n");
     }
     if (machine.board_maker[0] != 0 or machine.board_model[0] != 0) {
-        _ = Printf(dl, "         on a board %s%s%s\n", .{ textOf(&machine.board_maker), spaceBetween(&machine.board_maker, &machine.board_model), textOf(&machine.board_model) });
+        _ = dl.PutStr("         on a board ");
+        printNames(dl, ub, &machine.board_maker, &machine.board_model);
+        _ = dl.PutStr("\n");
     }
     if (machine.firmware_vendor[0] != 0 or machine.firmware_version[0] != 0) {
         _ = Printf(dl, "firmware %s%s%s", .{ textOf(&machine.firmware_vendor), spaceBetween(&machine.firmware_vendor, &machine.firmware_version), textOf(&machine.firmware_version) });
@@ -174,6 +185,27 @@ fn printMachine(dl: *DosBase, machine: *const st.Machine) void {
 
 fn textOf(field: *const [st.MACHINE_TEXT]u8) [*:0]const u8 {
     return @ptrCast(field);
+}
+
+/// A maker and a name, a space between them where both say something -
+/// or the name alone where it names the maker again, as all of it or as
+/// its first word ("GMKtec" and "GMKtec", "HP" and "HP ProDesk 400").
+fn printNames(dl: *DosBase, ub: *UtilityBase, maker: *const [st.MACHINE_TEXT]u8, name: *const [st.MACHINE_TEXT]u8) void {
+    if (startsWithWord(ub, textOf(name), textOf(maker))) {
+        _ = dl.PutStr(textOf(name));
+    } else {
+        _ = Printf(dl, "%s%s%s", .{ textOf(maker), spaceBetween(maker, name), textOf(name) });
+    }
+}
+
+/// Whether `text` starts with `word` as a word of its own - all of it,
+/// or it and a space after it - letters' case aside; never for an empty
+/// word.
+fn startsWithWord(ub: *UtilityBase, text: [*:0]const u8, word: [*:0]const u8) bool {
+    var length: usize = 0;
+    while (word[length] != 0) length += 1;
+    if (length == 0 or ub.Strnicmp(text, word, @intCast(length)) != 0) return false;
+    return text[length] == 0 or text[length] == ' ';
 }
 
 /// A space between two texts where both have something to say.

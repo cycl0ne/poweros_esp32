@@ -1182,7 +1182,14 @@ const Writer = struct {
         if (named) {
             const found = looks.machine.?;
             var board = Line{};
-            board.addField(&found.board_maker);
+            // The maker once: not before a name that names it again, as
+            // all of it or as its first word ("GMKtec" and "GMKtec").
+            const board_maker: [*:0]const u8 = @ptrCast(&found.board_maker);
+            const board_model: [*:0]const u8 = @ptrCast(&found.board_model);
+            const maker_length = lengthOf(board_maker);
+            const named_again = maker_length != 0 and looks.ub.Strnicmp(board_model, board_maker, @intCast(maker_length)) == 0 and
+                (board_model[maker_length] == 0 or board_model[maker_length] == ' ');
+            if (!named_again) board.addField(&found.board_maker);
             if (found.board_model[0] != 0) {
                 if (board.length > 0) board.add(" ");
                 board.addField(&found.board_model);

@@ -63,7 +63,7 @@ const Walker = drives_file.Walker;
 const View = view_file.View;
 
 pub const COMMAND_NAME = "Dashboard";
-const VERSION = "1.1";
+const VERSION = "1.2";
 const DATE = "30.11.2026";
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (" ++ DATE ++ ")\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;

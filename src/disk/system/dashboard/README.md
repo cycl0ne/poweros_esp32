@@ -27,7 +27,8 @@ Dashboard INTERVAL/K/N
 - **System**: a picture of the machine by the kind its firmware names - a
   mini PC, a tower, a laptop, a screen with the computer in it, a tablet,
   a server, or a board for one that names none -, its maker and model,
-  and in rows its board, its firmware and the memory put in it, as its
+  and in rows its board - its maker named once where the board's name
+  starts with it -, its firmware and the memory put in it, as its
   firmware names them (on a PC, from its SMBIOS tables); the system's
   release, the host name and how long the machine has been up. A machine
   whose firmware names nothing shows its board's name and its chip, and
