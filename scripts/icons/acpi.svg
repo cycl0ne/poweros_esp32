@@ -1,0 +1,52 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- SYS:System/ACPI's picture, drawn in the style of the Tango icons the
+     disk's other pictures come from: the firmware as a chip, dark, with
+     aluminium pins on its four sides and the power sign lit green on it,
+     lit from above, over a soft shadow. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <defs>
+    <radialGradient id="shadow" cx="24" cy="43" r="19" gradientTransform="matrix(1 0 0 0.1842 0 35.08)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#000000" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pin" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#eeeeec"/>
+      <stop offset="1" stop-color="#babdb6"/>
+    </linearGradient>
+    <linearGradient id="body" x1="0" y1="6" x2="0" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#555753"/>
+      <stop offset="1" stop-color="#2e3436"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="8" x2="0" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="24" cy="43" rx="19" ry="3.5" fill="url(#shadow)"/>
+  <g fill="url(#pin)" stroke="#888a85" stroke-width="1">
+    <rect x="13.5" y="2.5" width="3" height="5" rx="0.75"/>
+    <rect x="19.5" y="2.5" width="3" height="5" rx="0.75"/>
+    <rect x="25.5" y="2.5" width="3" height="5" rx="0.75"/>
+    <rect x="31.5" y="2.5" width="3" height="5" rx="0.75"/>
+    <rect x="13.5" y="36.5" width="3" height="5" rx="0.75"/>
+    <rect x="19.5" y="36.5" width="3" height="5" rx="0.75"/>
+    <rect x="25.5" y="36.5" width="3" height="5" rx="0.75"/>
+    <rect x="31.5" y="36.5" width="3" height="5" rx="0.75"/>
+    <rect x="3.5" y="11.5" width="5" height="3" rx="0.75"/>
+    <rect x="3.5" y="17.5" width="5" height="3" rx="0.75"/>
+    <rect x="3.5" y="23.5" width="5" height="3" rx="0.75"/>
+    <rect x="3.5" y="29.5" width="5" height="3" rx="0.75"/>
+    <rect x="39.5" y="11.5" width="5" height="3" rx="0.75"/>
+    <rect x="39.5" y="17.5" width="5" height="3" rx="0.75"/>
+    <rect x="39.5" y="23.5" width="5" height="3" rx="0.75"/>
+    <rect x="39.5" y="29.5" width="5" height="3" rx="0.75"/>
+  </g>
+  <rect x="8.5" y="6.5" width="31" height="31" rx="3" ry="3" fill="url(#body)" stroke="#2e3436" stroke-width="1"/>
+  <rect x="9.5" y="7.5" width="29" height="29" rx="2" ry="2" fill="none" stroke="#ffffff" stroke-opacity="0.15" stroke-width="1"/>
+  <path d="M 10 9.5 Q 10 8 11.5 8 L 36.5 8 Q 38 8 38 9.5 L 38 18 C 31 21 17 21 10 18 Z" fill="url(#gloss)"/>
+  <circle cx="12.75" cy="10.75" r="1.25" fill="#888a85"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M 29.46 15.49 A 8.5 8.5 0 1 1 18.54 15.49 M 24 11.5 L 24 21.5" stroke="#8ae234" stroke-opacity="0.3" stroke-width="6"/>
+    <path d="M 29.46 15.49 A 8.5 8.5 0 1 1 18.54 15.49 M 24 11.5 L 24 21.5" stroke="#8ae234" stroke-width="3.25"/>
+  </g>
+</svg>
