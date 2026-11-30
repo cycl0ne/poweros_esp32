@@ -214,6 +214,12 @@ pub const Op = enum(u16) {
     matrix_times_matrix = 146,
     outer_product = 147,
     dot = 148,
+    // Whether any or all of a vector of bools are true, and whether a
+    // float is a NaN or an infinity (since facet 1.275).
+    any = 154,
+    all = 155,
+    is_nan = 156,
+    is_inf = 157,
     logical_equal = 164,
     logical_not_equal = 165,
     logical_or = 166,
@@ -231,6 +237,10 @@ pub const Op = enum(u16) {
     u_less_than_equal = 178,
     s_less_than_equal = 179,
     f_ord_equal = 180,
+    // Equal or either a NaN, and neither a NaN and not equal (since facet
+    // 1.275).
+    f_unord_equal = 181,
+    f_ord_not_equal = 182,
     f_unord_not_equal = 183,
     f_ord_less_than = 184,
     f_unord_less_than = 185,

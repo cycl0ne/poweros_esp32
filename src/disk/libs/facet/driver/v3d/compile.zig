@@ -182,6 +182,9 @@ pub const most_blocks = 8;
 /// The matrices a body may hold as values: each its columns' steps
 /// (since 1.161).
 pub const most_matrices = 32;
+/// The vectors of bools a body may hold: each the bool step of each of
+/// its components (`Truths`; since 1.275).
+pub const most_truth_vectors = 256;
 /// The uniform buffers a module may declare: v3dv's MAX_UNIFORM_BUFFERS
 /// (v3dv_limits.h), the descriptor map's slots for them (since 1.160).
 pub const most_ubos = 16;
@@ -911,6 +914,10 @@ pub const profile: spirv.Profile = .{
         // gives its SpecId (`specializedWord`; since 1.274).
                         .spec_constant_true,
         .spec_constant_false,                 .spec_constant,                       .spec_constant_composite,        .spec_constant_op,
+        // Whether any or all of a vector of bools are true, vtn's bany and
+        // ball, which v3dv has made a bool of each component gathered
+        // (since 1.275).
+        .any,                                 .all,
     },
     // Workgroup: a compute program's shared memory (since 1.203).
     .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
@@ -2147,6 +2154,18 @@ pub const Matrix = struct {
     transposed: u16 = none,
 };
 
+/// A vector of bools, the value of a `bool_vector` type: the bool step of
+/// each of its components (since 1.275). v3dv has
+/// nir_lower_alu_to_scalar make each operation of a vector one of each
+/// component before anything else reads the body (preprocess_nir,
+/// v3dv_pipeline.c:404), and nir_lower_phis_to_scalar each phi
+/// (nir_to_vir.c:2259-2260), so the back end reads bools one at a time,
+/// and a vector of them is only which bool each component is.
+pub const Truths = struct {
+    count: u8 = 0,
+    parts: [4]u16 = @splat(none),
+};
+
 // --- the work ----------------------------------------------------------------
 
 /// Everything the compiler needs while it works. It is some kilobytes, so
@@ -2368,6 +2387,10 @@ pub const Work = struct {
     /// (since 1.162).
     matrices: [most_matrices]Matrix = undefined,
     matrix_count: u32 = 0,
+    /// The vectors of bools the body holds: a `truth_vector`'s `points` is
+    /// its place here (since 1.275).
+    truths: [most_truth_vectors]Truths = undefined,
+    truth_count: u32 = 0,
 
     /// The structs decorated `Block`, the push constants' and the uniform
     /// buffers' (since 1.160), each found by its type.
@@ -2578,7 +2601,7 @@ pub const Work = struct {
     kept: [most_kept]Kept = undefined,
     kept_count: u8 = 0,
 
-    pub const Thing = enum(u8) { none, other, float, vector, image, sampled_image, pointer, constant, variable, function, value, int, int_constant, structure, member_pointer, boolean, input_part, local_part, array, matrix, matrix_value, constant_matrix, system_part, plain_struct, local_aggregate, aggregate_value, constant_aggregate, scratch_pointer, local_tree };
+    pub const Thing = enum(u8) { none, other, float, vector, image, sampled_image, pointer, constant, variable, function, value, int, int_constant, structure, member_pointer, boolean, input_part, local_part, array, matrix, matrix_value, constant_matrix, system_part, plain_struct, local_aggregate, aggregate_value, constant_aggregate, scratch_pointer, local_tree, bool_vector, truth_vector };
 
     /// `chain_part` of a pointer to a whole member.
     pub const whole: u8 = 0xFF;
@@ -3331,9 +3354,17 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 if (operands.len < 3) return Error.Body;
                 const id = try idOf(operands[0]);
                 const component = try idOf(operands[1]);
+                if (operands[2] < 2 or operands[2] > 4) return Error.Type;
+                if (work.thing[component] == .boolean) {
+                    // Of bools (since 1.275): a type of its own, which no
+                    // reading of floats or integers takes (`Truths`).
+                    work.thing[id] = .bool_vector;
+                    work.wide[id] = @intCast(operands[2]);
+                    work.points[id] = component;
+                    continue;
+                }
                 // Of floats, or of 32-bit integers (since 1.165).
                 if (work.thing[component] != .float and work.thing[component] != .int) return Error.Type;
-                if (operands[2] < 2 or operands[2] > 4) return Error.Type;
                 work.thing[id] = .vector;
                 work.wide[id] = @intCast(operands[2]);
                 // Its float, which an access chain into it names.
@@ -3602,6 +3633,22 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.aggregate[id] = type_id;
                     continue;
                 }
+                if (work.thing[type_id] == .bool_vector) {
+                    // A vector of bool constants, or of specialization
+                    // constants' (vtn_handle_constants,
+                    // vtn_constants.c:564-639): each the step of its own
+                    // (`truthStep`; since 1.275).
+                    const parts = operands[2..];
+                    if (parts.len != work.wide[type_id]) return Error.Body;
+                    var made: Truths = .{ .count = @intCast(parts.len) };
+                    for (parts, 0..) |part, k| {
+                        made.parts[k] = work.step_of[try idOf(part)];
+                        if (made.parts[k] == none) return Error.Type;
+                        _ = try truthOfStep(work, made.parts[k]);
+                    }
+                    try holdTruths(work, id, made);
+                    continue;
+                }
                 if (work.thing[type_id] != .vector) return Error.Type;
                 const parts = operands[2..];
                 if (parts.len != work.wide[type_id]) return Error.Body;
@@ -3819,8 +3866,10 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         },
                         else => {},
                     }
-                    const is_bool = work.thing[pointee] == .boolean;
-                    const kind = if (is_bool) .f32x1 else kindOf(work, pointee) catch return Error.Storage;
+                    // A bool, or since 1.275 a vector of them: the step of
+                    // each.
+                    const is_bool = work.thing[pointee] == .boolean or work.thing[pointee] == .bool_vector;
+                    const kind: Kind = if (is_bool) std.enums.fromInt(Kind, try truthCount(work, pointee)) orelse return Error.Type else kindOf(work, pointee) catch return Error.Storage;
                     if (work.local_count == most_locals) return Error.Storage;
                     const local = work.local_count;
                     work.thing[id] = .variable;
@@ -4880,6 +4929,13 @@ fn zeroOf(work: *Work, type_id: u16, id: u16) Error!void {
         work.step_of[id] = try truthStep(work, false);
         return;
     }
+    if (work.thing[type_id] == .bool_vector) {
+        // Each component false: one constant, as nir_opt_cse leaves the
+        // load_consts nir_lower_load_const_to_scalar splits a vector's
+        // into (since 1.275).
+        const zero = try truthStep(work, false);
+        return holdTruths(work, id, .{ .count = work.wide[type_id], .parts = @splat(zero) });
+    }
     const parts: u32 = switch (work.thing[type_id]) {
         .float, .int => 1,
         .vector => switch (work.thing[work.points[type_id]]) {
@@ -4950,9 +5006,29 @@ fn constantWords(work: *const Work, id: u16, into: *[4]u32) ?u32 {
 fn truthOfConstant(work: *const Work, id: u16) Error!bool {
     const at = work.step_of[id];
     if (at == none) return Error.Type;
+    return truthOfStep(work, at);
+}
+
+/// The bool constant step `at`'s value (`truthStep`; since 1.275).
+fn truthOfStep(work: *const Work, at: u16) Error!bool {
     const each = work.steps[at];
     if (each.tag != .constant or !each.truth) return Error.Type;
     return @as(u32, @bitCast(work.pool[each.at])) != 0;
+}
+
+/// The values of the bool constants `word` names, `count` of them: a
+/// bool's, or each of a vector of them (since 1.275).
+fn constantTruths(work: *const Work, word: u32, count: u8) Error![4]bool {
+    var out: [4]bool = @splat(false);
+    const id = try idOf(word);
+    if (count == 1) {
+        out[0] = try truthOfConstant(work, id);
+        return out;
+    }
+    const made = try truthVectorOf(work, word);
+    if (made.count != count) return Error.Type;
+    for (made.parts[0..count], 0..) |part, k| out[k] = try truthOfStep(work, part);
+    return out;
 }
 
 /// `id` the constant of `words`, of the integer, the float or the vector
@@ -5019,16 +5095,17 @@ fn integerFolded(op: spirv.Op, x: u32, y: u32) u32 {
 /// - integer arithmetic and bits, of scalars and of vectors, each
 ///   component as nir_eval_const_opcode evaluates vtn's ALU op
 ///   (`integerFolded`; :369-503);
-/// - bools of bools, and comparisons of integers of one component, the
-///   ALU op's with its operands swapped where vtn swaps them
-///   (vtn_alu.c:316-325, :390-397), a bool constant (`truthStep`);
-/// - an object chosen on a bool (:343-350), a vector's shuffle (:215-264),
-///   and a vector's component taken out or put in (:266-341).
+/// - bools of bools, and comparisons of integers, the ALU op's with its
+///   operands swapped where vtn swaps them (vtn_alu.c:316-325, :390-397),
+///   a bool constant (`truthStep`), and since 1.275 of vectors a vector
+///   of them (`Truths`), each component the op of the operands' own;
+/// - an object chosen on a bool (:343-350), and since 1.275 each
+///   component of one on a vector of bools; a vector's shuffle
+///   (:215-264), and a vector's component taken out or put in (:266-341),
+///   and since 1.275 a vector of bools'.
 ///
-/// Refused: QuantizeToF16, as the body's is; a comparison of vectors or a
-/// choice on a vector of bools, which are vectors of bools, which the walk
-/// holds none of; and a component of a matrix, an array or a struct
-/// (since 1.274).
+/// Refused: QuantizeToF16, as the body's is; and a component of a matrix,
+/// an array or a struct (since 1.274).
 fn specConstantOp(work: *Work, operands: []const u32) Error!void {
     if (operands.len < 4) return Error.Body;
     const type_id = try idOf(operands[0]);
@@ -5052,23 +5129,25 @@ fn specConstantOp(work: *Work, operands: []const u32) Error!void {
         .logical_or, .logical_and, .logical_not, .logical_equal, .logical_not_equal => {
             const single = op == .logical_not;
             if (args.len != @as(usize, if (single) 1 else 2)) return Error.Body;
-            if (work.thing[type_id] != .boolean) return Error.Type;
-            const a = try truthOfConstant(work, try idOf(args[0]));
-            const b = if (single) a else try truthOfConstant(work, try idOf(args[1]));
-            work.step_of[id] = try truthStep(work, switch (op) {
-                .logical_or => a or b,
-                .logical_and => a and b,
-                .logical_not => !a,
-                .logical_equal => a == b,
-                .logical_not_equal => a != b,
+            const count = try truthCount(work, type_id);
+            const a = try constantTruths(work, args[0], count);
+            const b = if (single) a else try constantTruths(work, args[1], count);
+            var made: Truths = .{ .count = count };
+            for (0..count) |k| made.parts[k] = try truthStep(work, switch (op) {
+                .logical_or => a[k] or b[k],
+                .logical_and => a[k] and b[k],
+                .logical_not => !a[k],
+                .logical_equal => a[k] == b[k],
+                .logical_not_equal => a[k] != b[k],
                 else => unreachable,
             });
+            try holdTruths(work, id, made);
         },
         .i_equal, .i_not_equal, .u_less_than, .s_less_than, .u_greater_than, .s_greater_than, .u_less_than_equal, .s_less_than_equal, .u_greater_than_equal, .s_greater_than_equal => {
             if (args.len != 2) return Error.Body;
             const parts = constantWords(work, try idOf(args[0]), &x) orelse return Error.Type;
             if ((constantWords(work, try idOf(args[1]), &y) orelse return Error.Type) != parts) return Error.Type;
-            if (parts != 1 or work.thing[type_id] != .boolean) return Error.Type;
+            if (parts != try truthCount(work, type_id)) return Error.Type;
             const which: Comparison, const swap = switch (op) {
                 .i_equal => .{ .int_equal, false },
                 .i_not_equal => .{ .int_not_equal, false },
@@ -5082,15 +5161,41 @@ fn specConstantOp(work: *Work, operands: []const u32) Error!void {
                 .s_greater_than_equal => .{ .int_greater_equal, false },
                 else => unreachable,
             };
-            work.step_of[id] = try truthStep(work, if (swap) comparisonHolds(which, y[0], x[0]) else comparisonHolds(which, x[0], y[0]));
+            var made: Truths = .{ .count = @intCast(parts) };
+            for (0..parts) |k| made.parts[k] = try truthStep(work, if (swap) comparisonHolds(which, y[k], x[k]) else comparisonHolds(which, x[k], y[k]));
+            try holdTruths(work, id, made);
         },
         .select => {
             if (args.len != 3) return Error.Body;
-            const condition = try truthOfConstant(work, try idOf(args[0]));
-            try copyObject(work, &.{ operands[0], operands[1], if (condition) args[1] else args[2] });
+            if (work.thing[try idOf(args[0])] != .truth_vector) {
+                const condition = try truthOfConstant(work, try idOf(args[0]));
+                try copyObject(work, &.{ operands[0], operands[1], if (condition) args[1] else args[2] });
+            } else {
+                // On a vector of bools, each component the one its bool
+                // picks (since 1.275).
+                const count = work.wide[try idOf(args[0])];
+                const picks = try constantTruths(work, args[0], count);
+                if (work.thing[type_id] == .bool_vector) {
+                    const yes = try truthVectorOf(work, args[1]);
+                    const no = try truthVectorOf(work, args[2]);
+                    if (yes.count != count or no.count != count) return Error.Type;
+                    var made: Truths = .{ .count = count };
+                    for (0..count) |k| made.parts[k] = if (picks[k]) yes.parts[k] else no.parts[k];
+                    try holdTruths(work, id, made);
+                } else {
+                    if ((constantWords(work, try idOf(args[1]), &x) orelse return Error.Type) != count) return Error.Type;
+                    if ((constantWords(work, try idOf(args[2]), &y) orelse return Error.Type) != count) return Error.Type;
+                    for (0..count) |k| {
+                        if (!picks[k]) x[k] = y[k];
+                    }
+                    try putConstantWords(work, type_id, id, x[0..count]);
+                }
+            }
         },
         .vector_shuffle => {
             if (args.len < 3) return Error.Body;
+            // Of vectors of bools, their bools (since 1.275).
+            if (work.thing[type_id] == .bool_vector) return shuffleTruths(work, operands[0..2], args);
             var combined: [8]u32 = undefined;
             const first = constantWords(work, try idOf(args[0]), combined[0..4]) orelse return Error.Type;
             const second = constantWords(work, try idOf(args[1]), &y) orelse return Error.Type;
@@ -5112,6 +5217,8 @@ fn specConstantOp(work: *Work, operands: []const u32) Error!void {
         },
         .composite_extract => {
             if (args.len < 2) return Error.Body;
+            // A bool of a vector of them (since 1.275).
+            if (work.thing[try idOf(args[0])] == .truth_vector) return extractTruth(work, operands[0..2], args);
             const parts = constantWords(work, try idOf(args[0]), &x) orelse return Error.Type;
             if (args.len != 2 or parts < 2) return Error.Type;
             if (args[1] >= parts) return Error.Body;
@@ -5119,6 +5226,8 @@ fn specConstantOp(work: *Work, operands: []const u32) Error!void {
         },
         .composite_insert => {
             if (args.len < 3) return Error.Body;
+            // A bool put into a vector of them (since 1.275).
+            if (work.thing[try idOf(args[1])] == .truth_vector) return insertTruth(work, operands[0..2], args);
             if ((constantWords(work, try idOf(args[0]), &y) orelse return Error.Type) != 1) return Error.Type;
             const parts = constantWords(work, try idOf(args[1]), &x) orelse return Error.Type;
             if (args.len != 3 or parts < 2) return Error.Type;
@@ -5129,6 +5238,157 @@ fn specConstantOp(work: *Work, operands: []const u32) Error!void {
         else => return Error.Refused,
     }
     try workgroupSized(work, type_id, id);
+}
+
+/// How many bools a value of `type_id` is: one of a bool, and each
+/// component of a vector of them (since 1.275).
+fn truthCount(work: *const Work, type_id: u16) Error!u8 {
+    return switch (work.thing[type_id]) {
+        .boolean => 1,
+        .bool_vector => work.wide[type_id],
+        else => Error.Type,
+    };
+}
+
+/// The vector of bools `word` names (since 1.275).
+fn truthVectorOf(work: *const Work, word: u32) Error!Truths {
+    const id = try idOf(word);
+    if (work.thing[id] != .truth_vector) return Error.Type;
+    return work.truths[work.points[id]];
+}
+
+/// The bools `word` names, `count` of them: a bool's step, or each of a
+/// vector of them (since 1.275).
+fn truthsOf(work: *const Work, word: u32, count: u8) Error!Truths {
+    if (count == 1) return .{ .count = 1, .parts = .{ try boolOf(work, word), none, none, none } };
+    const made = try truthVectorOf(work, word);
+    if (made.count != count) return Error.Type;
+    return made;
+}
+
+/// `id` the bools of `made`: a bool's step, or a vector of them
+/// (since 1.275).
+fn holdTruths(work: *Work, id: u16, made: Truths) Error!void {
+    if (made.count == 1) {
+        work.step_of[id] = made.parts[0];
+        return;
+    }
+    if (work.truth_count == most_truth_vectors) return Error.Steps;
+    work.truths[work.truth_count] = made;
+    work.thing[id] = .truth_vector;
+    work.points[id] = @intCast(work.truth_count);
+    work.wide[id] = made.count;
+    work.truth_count += 1;
+}
+
+/// Float `k` of the step `at` as a step of one: `at` itself where it is
+/// one float, else the component nir_lower_alu_to_scalar has the
+/// operation of that component read, as `channelsOf` reads it
+/// (since 1.275).
+fn floatPart(work: *Work, at: u16, k: usize) Error!u16 {
+    if (work.steps[at].kind == .f32x1) return at;
+    return floatOf(work, partOf(work, at, @intCast(k)));
+}
+
+/// The comparison `which` of each float of `a` and `b`, `count` of them,
+/// and where `invert`, the inot of each: vtn's operation of a vector, one
+/// of each component as nir_lower_alu_to_scalar makes it
+/// (v3dv_pipeline.c:404), the comparisons first and then the inots, as
+/// each of vtn's two vector operations is split in turn (since 1.275).
+fn comparedParts(work: *Work, count: u8, which: Comparison, a: u16, b: u16, invert: bool) Error!Truths {
+    var made: Truths = .{ .count = count };
+    for (0..count) |k| {
+        const x = try floatPart(work, a, k);
+        const y = try floatPart(work, b, k);
+        made.parts[k] = try put(work, .{ .tag = .compare, .kind = .f32x1, .a = x, .b = y, .at = @intFromEnum(which) });
+    }
+    if (invert) for (0..count) |k| {
+        made.parts[k] = try put(work, .{ .tag = .logic, .kind = .f32x1, .a = made.parts[k], .at = @intFromEnum(Logic.inot) });
+    };
+    return made;
+}
+
+/// OpSelect on a vector of bools, `operands` its ResultType, Result,
+/// Condition and two objects: vtn's bcsel of the vectors (vtn_alu.c:324),
+/// which nir_lower_alu_to_scalar makes a bcsel of each component
+/// (v3dv_pipeline.c:404), and the vector of them. Of vectors of bools,
+/// each a bool chosen; else of floats or integers (since 1.275).
+fn selectEach(work: *Work, operands: []const u32) Error!void {
+    const type_id = try idOf(operands[0]);
+    const id = try idOf(operands[1]);
+    const condition = try truthVectorOf(work, operands[2]);
+    const count = condition.count;
+    if (work.thing[type_id] == .bool_vector) {
+        if (work.wide[type_id] != count) return Error.Type;
+        const yes = try truthsOf(work, operands[3], count);
+        const no = try truthsOf(work, operands[4], count);
+        var made: Truths = .{ .count = count };
+        for (0..count) |k| {
+            var chosen = Step{ .tag = .select, .kind = .f32x1, .a = condition.parts[k], .b = yes.parts[k] };
+            chosen.from[0] = no.parts[k];
+            made.parts[k] = try put(work, chosen);
+        }
+        return holdTruths(work, id, made);
+    }
+    const kind = try kindOf(work, type_id);
+    if (kind.parts() != count) return Error.Type;
+    const yes = try operand(work, operands[3], kind);
+    const no = try operand(work, operands[4], kind);
+    var parts: [4]u16 = undefined;
+    for (0..count) |k| {
+        const x = try floatPart(work, yes, k);
+        const y = try floatPart(work, no, k);
+        var chosen = Step{ .tag = .select, .kind = .f32x1, .a = condition.parts[k], .b = x };
+        chosen.from[0] = y;
+        parts[k] = try put(work, chosen);
+    }
+    work.step_of[id] = try vectorOf(work, parts[0..count]);
+}
+
+/// OpVectorShuffle of vectors of bools, `head` its ResultType and Result
+/// and `args` the two vectors and the components: the bool each names
+/// (since 1.275). 0xFFFFFFFF, a component left undefined, is refused, as
+/// a vector of floats' is.
+fn shuffleTruths(work: *Work, head: []const u32, args: []const u32) Error!void {
+    if (args.len < 3) return Error.Body;
+    const count = try truthCount(work, try idOf(head[0]));
+    const first = try truthVectorOf(work, args[0]);
+    const second = try truthVectorOf(work, args[1]);
+    const picks = args[2..];
+    if (count < 2 or picks.len != count) return Error.Body;
+    var made: Truths = .{ .count = count };
+    for (picks, 0..) |pick, k| {
+        made.parts[k] = if (pick < first.count)
+            first.parts[pick]
+        else if (pick - first.count < second.count)
+            second.parts[pick - first.count]
+        else
+            return Error.Body;
+    }
+    return holdTruths(work, try idOf(head[1]), made);
+}
+
+/// OpCompositeExtract of a vector of bools, `head` its ResultType and
+/// Result and `args` the vector and one index: the step of that bool
+/// (since 1.275).
+fn extractTruth(work: *Work, head: []const u32, args: []const u32) Error!void {
+    if (args.len != 2) return Error.Body;
+    if (work.thing[try idOf(head[0])] != .boolean) return Error.Type;
+    const made = try truthVectorOf(work, args[0]);
+    if (args[1] >= made.count) return Error.Body;
+    work.step_of[try idOf(head[1])] = made.parts[args[1]];
+}
+
+/// OpCompositeInsert into a vector of bools, `head` its ResultType and
+/// Result and `args` the bool, the vector and one index: the vector with
+/// that bool replaced (since 1.275).
+fn insertTruth(work: *Work, head: []const u32, args: []const u32) Error!void {
+    if (args.len != 3) return Error.Body;
+    const count = try truthCount(work, try idOf(head[0]));
+    var made = try truthsOf(work, args[1], count);
+    if (count < 2 or args[2] >= count) return Error.Body;
+    made.parts[args[2]] = try boolOf(work, args[0]);
+    return holdTruths(work, try idOf(head[1]), made);
 }
 
 /// OpCopyObject: the value `operands[2]` names, under the id
@@ -5142,7 +5402,7 @@ fn copyObject(work: *Work, operands: []const u32) Error!void {
     const id = try idOf(operands[1]);
     const from = try idOf(operands[2]);
     switch (work.thing[from]) {
-        .constant, .int_constant, .constant_matrix, .constant_aggregate, .matrix_value, .aggregate_value => {
+        .constant, .int_constant, .constant_matrix, .constant_aggregate, .matrix_value, .aggregate_value, .truth_vector => {
             work.thing[id] = work.thing[from];
             work.points[id] = work.points[from];
             work.wide[id] = work.wide[from];
@@ -6008,6 +6268,8 @@ fn loopPhiOf(work: *Work, operands: []const u32, from: u32, back: bool) Error!Se
     if (operands.len < 4 or operands.len % 2 != 0 or operands.len > 6) return Error.Branches;
     const type_id = try idOf(operands[0]);
     const boolean = work.thing[type_id] == .boolean;
+    // A loop's phi of vectors of bools is not yet (since 1.275).
+    if (work.thing[type_id] == .bool_vector) return Error.Branches;
     const id = try idOf(operands[1]);
     var chosen: ?u32 = null;
     var at: usize = 2;
@@ -6366,6 +6628,8 @@ fn phiOf(work: *Work, selection: *const Selection, operands: []const u32) Error!
     // A phi of bools, as glslc writes && and ||: one bcsel of the two
     // (since 1.157).
     const type_id = try idOf(operands[0]);
+    // Of vectors of bools, a phi of each (since 1.275).
+    if (work.thing[type_id] == .bool_vector) return truthPhiOf(work, selection, operands);
     const boolean = work.thing[type_id] == .boolean;
     const kind: Kind = if (boolean) .f32x1 else try kindOf(work, type_id);
     const id = try idOf(operands[1]);
@@ -6434,6 +6698,57 @@ fn phiOf(work: *Work, selection: *const Selection, operands: []const u32) Error!
         (if (work.steps[made.from[0]].kind == .f32x1 and made.part[0] == 0) made.from[0] else try floatOf(work, .{ .step = made.from[0], .part = made.part[0] }))
     else
         try put(work, made);
+}
+
+/// A phi of vectors of bools at a selection's merge: nir_lower_phis_to_scalar
+/// makes a phi of each component (nir_to_vir.c:2260), and each is a phi
+/// of bools (`phiOf`): on a known bool the way taken's, else a bcsel, and
+/// a kept selection's refused (since 1.275).
+fn truthPhiOf(work: *Work, selection: *const Selection, operands: []const u32) Error!void {
+    const count = try truthCount(work, try idOf(operands[0]));
+    const id = try idOf(operands[1]);
+    if (selection.known) |value| {
+        const taken: usize = if (value) 0 else 1;
+        const arm = if (value) selection.yes else selection.no;
+        for ([2]usize{ 2, 4 }) |at| {
+            const parent = operands[at + 1];
+            const came = if (arm == selection.merge) parent == selection.header else parent == selection.ends_in[taken];
+            if (!came) continue;
+            return holdTruths(work, id, try truthsOf(work, operands[at], count));
+        }
+        return Error.Branches;
+    }
+    var by: [2]?Truths = .{ null, null };
+    for ([2]usize{ 2, 4 }) |at| {
+        const parent = operands[at + 1];
+        const side: usize = if (parent == selection.ends_in[0] and selection.yes != selection.merge)
+            0
+        else if (parent == selection.ends_in[1] and selection.no != selection.merge)
+            1
+        else if (parent == selection.header and selection.yes == selection.merge)
+            0
+        else if (parent == selection.header and selection.no == selection.merge)
+            1
+        else
+            return Error.Branches;
+        if (by[side] != null) return Error.Branches;
+        by[side] = try truthsOf(work, operands[at], count);
+    }
+    if (selection.kept) return Error.Branches;
+    const yes = by[0].?;
+    const no = by[1].?;
+    var made: Truths = .{ .count = count };
+    for (0..count) |k| {
+        const kept = yes.parts[k] == no.parts[k] or dropped(work, selection, .{ .step = yes.parts[k], .part = 0 }, .{ .step = no.parts[k], .part = 0 });
+        if (kept) {
+            made.parts[k] = yes.parts[k];
+            continue;
+        }
+        var chosen = Step{ .tag = .select, .kind = .f32x1, .a = selection.condition, .b = yes.parts[k] };
+        chosen.from[0] = no.parts[k];
+        made.parts[k] = try put(work, chosen);
+    }
+    return holdTruths(work, id, made);
 }
 
 /// A float of a step, named through the components and constructs that
@@ -9257,6 +9572,12 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                 // One float of a variable of the function's own:
                 // nir_lower_vars_to_ssa's nir_vector_insert into what it
                 // held (rename_variables, nir_lower_vars_to_ssa.c:716-722).
+                if (work.local_bool[work.points[into]]) {
+                    // One bool of a vector of them (since 1.275).
+                    work.values[work.points[into]][work.chain_part[into]] = .{ .step = try boolOf(work, operands[1]), .part = 0 };
+                    touch(work, work.points[into]);
+                    return;
+                }
                 const value = try operand(work, operands[1], .f32x1);
                 work.values[work.points[into]][work.chain_part[into]] = partOf(work, value, 0);
                 touch(work, work.points[into]);
@@ -9281,7 +9602,14 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                 // (nir_lower_vars_to_ssa.c:723-733).
                 const local = work.points[into];
                 const kind = work.local_kind[local];
-                const value = if (work.local_bool[local]) try boolOf(work, operands[1]) else try operand(work, operands[1], kind);
+                if (work.local_bool[local]) {
+                    // A bool, or since 1.275 each of a vector of them.
+                    const made = try truthsOf(work, operands[1], @intCast(kind.parts()));
+                    for (made.parts[0..made.count], 0..) |part, k| work.values[local][k] = .{ .step = part, .part = 0 };
+                    touch(work, local);
+                    return;
+                }
+                const value = try operand(work, operands[1], kind);
                 for (0..kind.parts()) |k| work.values[local][k] = partOf(work, value, @intCast(k));
                 if (work.class[into] == @intFromEnum(spirv.StorageClass.output)) work.output_whole[local] = value;
                 touch(work, local);
@@ -9429,6 +9757,16 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                 // One float of a variable of the function's own: what it
                 // holds, nir_vector_extract of the value
                 // (nir_lower_vars_to_ssa.c:676-687; since 1.155).
+                if (work.local_bool[work.points[from]]) {
+                    // One bool of a vector of them, the step it holds; one
+                    // stored nowhere would be an undef (since 1.275).
+                    if (work.thing[try idOf(operands[0])] != .boolean) return Error.Type;
+                    const value = work.values[work.points[from]][work.chain_part[from]];
+                    if (value.step == none) return Error.Body;
+                    work.step_of[id] = value.step;
+                    touch(work, work.points[from]);
+                    return;
+                }
                 if (try kindOf(work, try idOf(operands[0])) != .f32x1) return Error.Type;
                 const holds = try heldOf(work, work.values[work.points[from]][work.chain_part[from]]);
                 work.step_of[id] = try floatOf(work, holds);
@@ -9463,11 +9801,17 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                 if (work.local_bool[local]) {
                     // A bool's value is the step that made it, or a
                     // select of such at a merge; one stored nowhere would
-                    // be an undef, which nothing here is made of.
-                    if (work.thing[try idOf(operands[0])] != .boolean) return Error.Type;
-                    const value = work.values[local][0];
-                    if (value.step == none) return Error.Body;
-                    work.step_of[id] = value.step;
+                    // be an undef, which nothing here is made of. Since
+                    // 1.275 each of a vector of them.
+                    const count = try truthCount(work, try idOf(operands[0]));
+                    if (count != work.local_kind[local].parts()) return Error.Type;
+                    var made: Truths = .{ .count = count };
+                    for (made.parts[0..count], 0..) |*part, k| {
+                        const value = work.values[local][k];
+                        if (value.step == none) return Error.Body;
+                        part.* = value.step;
+                    }
+                    try holdTruths(work, id, made);
                     touch(work, local);
                     return;
                 }
@@ -9730,7 +10074,10 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                 if (work.wide[base] == 1 or which >= work.wide[base]) return Error.Body;
                 if (work.thing[type_id] != .pointer) return Error.Type;
                 if (work.class[type_id] != work.class[base]) return Error.Body;
-                if (try kindOf(work, work.points[type_id]) != .f32x1) return Error.Type;
+                if (work.local_bool[work.points[base]]) {
+                    // One bool of a vector of them (since 1.275).
+                    if (work.thing[work.points[type_id]] != .boolean) return Error.Type;
+                } else if (try kindOf(work, work.points[type_id]) != .f32x1) return Error.Type;
                 work.thing[id] = .local_part;
                 work.points[id] = work.points[base];
                 work.chain_part[id] = @intCast(which);
@@ -9876,6 +10223,9 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             if (operands.len < 4) return Error.Body;
             const id = try idOf(operands[1]);
             const composite = try idOf(operands[2]);
+            // A bool of a vector of them: the step of that component, the
+            // swizzle nir_copy_prop sees through (since 1.275).
+            if (work.thing[composite] == .truth_vector) return extractTruth(work, operands[0..2], operands[2..]);
             if (work.thing[composite] == .aggregate_value or work.thing[composite] == .constant_aggregate) {
                 // An element or a member of an array or a struct, through
                 // as many as the indexes say, as vtn_composite_extract
@@ -9965,6 +10315,8 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                     // with an element, a member, a column or a float
                     // replaced (since 1.176).
                     .aggregate_value, .constant_aggregate, .matrix_value, .constant_matrix => return insertAggregate(work, operands),
+                    // Into a vector of bools (since 1.275).
+                    .truth_vector => return insertTruth(work, operands[0..2], operands[2..]),
                     else => {},
                 }
             }
@@ -9997,6 +10349,25 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                 for (parts, 0..) |each, k| count += try leafSteps(work, each, memberType(work, type_id, k), made[count..]);
                 if (count != try leafCount(work, type_id)) return Error.Type;
                 return holdAggregate(work, id, type_id, made[0..count]);
+            }
+            if (work.thing[type_id] == .bool_vector) {
+                // A vector of bools of bools and of vectors of them, each
+                // in order, the vec vtn makes of their components
+                // (vtn_vector_construct, spirv_to_nir.c), which
+                // nir_copy_prop sees through (since 1.275).
+                var made: Truths = .{ .count = work.wide[type_id] };
+                var at: usize = 0;
+                for (operands[2..]) |each| {
+                    const member = try idOf(each);
+                    const from = if (work.thing[member] == .truth_vector) work.truths[work.points[member]] else try truthsOf(work, each, 1);
+                    if (at + from.count > made.count) return Error.Body;
+                    for (from.parts[0..from.count]) |part| {
+                        made.parts[at] = part;
+                        at += 1;
+                    }
+                }
+                if (at != made.count) return Error.Body;
+                return holdTruths(work, id, made);
             }
             if (work.thing[type_id] == .matrix) {
                 // A matrix of its columns, each a vector of its rows: the
@@ -10042,16 +10413,17 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             work.step_of[id] = try put(work, made);
         },
         .f_ord_less_than, .f_ord_greater_than, .f_ord_equal, .f_unord_not_equal, .f_ord_greater_than_equal, .f_ord_less_than_equal => {
-            // Two floats, and a bool: a vector compared would be a vector
-            // of bools, which nothing here reads. FOrdNotEqual and the
-            // other unordered ones are bools of several comparisons in NIR
-            // (vtn_alu.c:930-1010), and are not here.
+            // Two floats, and a bool; or since 1.275 two vectors of them,
+            // and a vector of bools, a comparison of each component
+            // (`comparedParts`). FOrdNotEqual and FUnordEqual are bools of
+            // several comparisons in NIR (vtn_alu.c:930-1010), and are not
+            // here.
             if (operands.len != 4) return Error.Body;
-            const type_id = try idOf(operands[0]);
+            const count = try truthCount(work, try idOf(operands[0]));
             const id = try idOf(operands[1]);
-            if (work.thing[type_id] != .boolean) return Error.Type;
-            const a = try operand(work, operands[2], .f32x1);
-            const b = try operand(work, operands[3], .f32x1);
+            const kind = std.enums.fromInt(Kind, count) orelse return Error.Type;
+            const a = try operand(work, operands[2], kind);
+            const b = try operand(work, operands[3], kind);
             const which: Comparison = switch (instruction.op) {
                 .f_ord_less_than => .less,
                 .f_ord_greater_than => .greater,
@@ -10060,42 +10432,72 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                 .f_ord_greater_than_equal => .greater_equal,
                 else => .less_equal,
             };
-            work.step_of[id] = try put(work, .{ .tag = .compare, .kind = .f32x1, .a = a, .b = b, .at = @intFromEnum(which) });
+            try holdTruths(work, id, try comparedParts(work, count, which, a, b, false));
         },
         .f_unord_less_than, .f_unord_greater_than, .f_unord_less_than_equal, .f_unord_greater_than_equal => {
             // FUnordLessThan(a, b) is !FOrdGreaterThanEqual(a, b), and so
             // on: the inot of the ordered comparison that is its opposite
             // (vtn_alu.c:953-985), NaN or not (since 1.157).
             if (operands.len != 4) return Error.Body;
-            const type_id = try idOf(operands[0]);
+            const count = try truthCount(work, try idOf(operands[0]));
             const id = try idOf(operands[1]);
-            if (work.thing[type_id] != .boolean) return Error.Type;
-            const a = try operand(work, operands[2], .f32x1);
-            const b = try operand(work, operands[3], .f32x1);
+            const kind = std.enums.fromInt(Kind, count) orelse return Error.Type;
+            const a = try operand(work, operands[2], kind);
+            const b = try operand(work, operands[3], kind);
             const opposite: Comparison = switch (instruction.op) {
                 .f_unord_less_than => .greater_equal,
                 .f_unord_greater_than => .less_equal,
                 .f_unord_less_than_equal => .greater,
                 else => .less,
             };
-            const compared = try put(work, .{ .tag = .compare, .kind = .f32x1, .a = a, .b = b, .at = @intFromEnum(opposite) });
-            work.step_of[id] = try put(work, .{ .tag = .logic, .kind = .f32x1, .a = compared, .at = @intFromEnum(Logic.inot) });
+            // Of vectors, each component's (since 1.275).
+            try holdTruths(work, id, try comparedParts(work, count, opposite, a, b, true));
         },
         .logical_and, .logical_or, .logical_not => {
             // ResultType, Result, one bool or two: NIR's iand, ior and
-            // inot (vtn_alu.c:316-320; since 1.157).
+            // inot (vtn_alu.c:316-320; since 1.157); of vectors of them,
+            // one of each component (since 1.275).
             const not = instruction.op == .logical_not;
             if (operands.len != @as(usize, if (not) 3 else 4)) return Error.Body;
-            if (work.thing[try idOf(operands[0])] != .boolean) return Error.Type;
+            const count = try truthCount(work, try idOf(operands[0]));
             const id = try idOf(operands[1]);
-            const a = try boolOf(work, operands[2]);
-            const b = if (not) 0 else try boolOf(work, operands[3]);
+            const a = try truthsOf(work, operands[2], count);
+            const b = if (not) a else try truthsOf(work, operands[3], count);
             const which: Logic = switch (instruction.op) {
                 .logical_and => .iand,
                 .logical_or => .ior,
                 else => .inot,
             };
-            work.step_of[id] = try put(work, .{ .tag = .logic, .kind = .f32x1, .a = a, .b = b, .at = @intFromEnum(which) });
+            var made: Truths = .{ .count = count };
+            for (0..count) |k| made.parts[k] = try put(work, .{ .tag = .logic, .kind = .f32x1, .a = a.parts[k], .b = if (not) 0 else b.parts[k], .at = @intFromEnum(which) });
+            try holdTruths(work, id, made);
+        },
+        .any, .all => {
+            // ResultType, Result, Vector: vtn's nir_bany and nir_ball
+            // (vtn_alu.c:809-815), bany_inequal of the vector and false and
+            // ball_iequal of it and true (nir_builder.h:895-928), which
+            // nir_lower_alu_to_scalar makes an ine or an ieq of each
+            // component, from the last, each after the first gathered by
+            // an ior or an iand (lower_reduction, nir_lower_alu_width.c:
+            // 95-126, :222-228, :379-384). nir_opt_algebraic then takes
+            // each ine of false and ieq of true for its bool
+            // (nir_opt_algebraic.py:1927, :1929; `Order.truthCompareRule`;
+            // since 1.275).
+            if (operands.len != 3) return Error.Body;
+            if (work.thing[try idOf(operands[0])] != .boolean) return Error.Type;
+            const id = try idOf(operands[1]);
+            const vector = try truthVectorOf(work, operands[2]);
+            const any = instruction.op == .any;
+            const against = try truthStep(work, !any);
+            const compare: Comparison = if (any) .int_not_equal else .int_equal;
+            const gather: Logic = if (any) .ior else .iand;
+            var last: u16 = none;
+            for (0..vector.count) |i| {
+                const channel = vector.count - 1 - i;
+                const each = try put(work, .{ .tag = .compare, .kind = .f32x1, .a = vector.parts[channel], .b = against, .at = @intFromEnum(compare) });
+                last = if (i == 0) each else try put(work, .{ .tag = .logic, .kind = .f32x1, .a = last, .b = each, .at = @intFromEnum(gather) });
+            }
+            work.step_of[id] = last;
         },
         .select => {
             // ResultType, Result, Condition, Object 1, Object 2: NIR's
@@ -10103,6 +10505,8 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             // chosen wants a vector of bools in SPIR-V 1.0, which nothing
             // here makes (since 1.153).
             if (operands.len != 5) return Error.Body;
+            // On a vector of bools, each component (since 1.275).
+            if (work.thing[try idOf(operands[2])] == .truth_vector) return selectEach(work, operands);
             const type_id = try idOf(operands[0]);
             const id = try idOf(operands[1]);
             const condition = work.step_of[try idOf(operands[2])];
@@ -10298,10 +10702,12 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             // the two swapped for the four NIR has no comparison of
             // (vtn_alu.c:388-396; since 1.165).
             if (operands.len != 4) return Error.Body;
-            if (work.thing[try idOf(operands[0])] != .boolean) return Error.Type;
+            // Of vectors, each component's (since 1.275).
+            const count = try truthCount(work, try idOf(operands[0]));
             const id = try idOf(operands[1]);
-            const x = try operand(work, operands[2], .f32x1);
-            const y = try operand(work, operands[3], .f32x1);
+            const kind = std.enums.fromInt(Kind, count) orelse return Error.Type;
+            const x = try operand(work, operands[2], kind);
+            const y = try operand(work, operands[3], kind);
             const swap = switch (instruction.op) {
                 .s_greater_than, .s_less_than_equal, .u_greater_than, .u_less_than_equal => true,
                 else => false,
@@ -10314,19 +10720,22 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                 .u_less_than, .u_greater_than => .uint_less,
                 else => .uint_greater_equal,
             };
-            work.step_of[id] = try put(work, .{ .tag = .compare, .kind = .f32x1, .a = if (swap) y else x, .b = if (swap) x else y, .at = @intFromEnum(which) });
+            try holdTruths(work, id, try comparedParts(work, count, which, if (swap) y else x, if (swap) x else y, false));
         },
         .logical_equal, .logical_not_equal => {
             // Two bools compared, ieq and ine of them (vtn_alu.c:317-318),
             // which nir_lower_bool_to_int32 makes of their 0 and ~0
             // (since 1.165).
             if (operands.len != 4) return Error.Body;
-            if (work.thing[try idOf(operands[0])] != .boolean) return Error.Type;
+            // Of vectors of bools, one of each component (since 1.275).
+            const count = try truthCount(work, try idOf(operands[0]));
             const id = try idOf(operands[1]);
-            const a = try boolOf(work, operands[2]);
-            const b = try boolOf(work, operands[3]);
+            const a = try truthsOf(work, operands[2], count);
+            const b = try truthsOf(work, operands[3], count);
             const which: Comparison = if (instruction.op == .logical_equal) .int_equal else .int_not_equal;
-            work.step_of[id] = try put(work, .{ .tag = .compare, .kind = .f32x1, .a = a, .b = b, .at = @intFromEnum(which) });
+            var made: Truths = .{ .count = count };
+            for (0..count) |k| made.parts[k] = try put(work, .{ .tag = .compare, .kind = .f32x1, .a = a.parts[k], .b = b.parts[k], .at = @intFromEnum(which) });
+            try holdTruths(work, id, made);
         },
         .dot => {
             if (operands.len != 4) return Error.Body;
@@ -10344,6 +10753,8 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             // construct of them is. 0xFFFFFFFF, a float left undefined,
             // is refused rather than made up (since 1.152).
             if (operands.len < 6) return Error.Body;
+            // Of vectors of bools, their bools (since 1.275).
+            if (work.thing[try idOf(operands[0])] == .bool_vector) return shuffleTruths(work, operands[0..2], operands[2..]);
             const kind = try kindOf(work, try idOf(operands[0]));
             const id = try idOf(operands[1]);
             const first_kind = try kindOfValue(work, operands[2]);
@@ -17913,8 +18324,12 @@ test "specialization constants: refused where the walk holds no such constant, o
     var work: Work = .{};
     // QuantizeToF16, as the body's is (facet-wide until it is ported).
     try testing.expectError(Error.Refused, readSpecialized(&work, &reference.assembled_spec_quantize, .{}));
-    // A comparison of vectors, a vector of bools.
-    try testing.expectError(Error.Type, readSpecialized(&work, &reference.assembled_spec_vector_compare, .{}));
+    // A comparison of vectors, a vector of bools, refused until 1.275
+    // (its values are `assembled_spec_bvec`'s test's).
+    var compared: Work = .{};
+    try readSpecialized(&compared, &reference.assembled_spec_vector_compare, .{});
+    try testing.expectEqual(Work.Thing.truth_vector, compared.thing[100]);
+    try testing.expectEqual(@as(u8, 2), compared.wide[100]);
     const value = [_]u8{ 9, 0, 0, 0, 0, 0, 0, 0, 0 };
     // Nine bytes, past a nir_const_value's eight.
     const nine = [_]sdk.facet.SpecializationMapEntry{.{ .constant_id = 0, .offset = 0, .size = 9 }};
@@ -18026,6 +18441,69 @@ test "FacetBoth's specialized shaders, as it gives the V3D their values, compile
     const three = try computeThroughMesaSpecialized(&compute, &reference.glslc_ship_specialized_vertices, .{ .entries = &compute_entries, .data = std.mem.sliceAsBytes(&compute_values) }, .{});
     try testing.expectEqualSlices(u16, &.{ 3, 1, 1 }, &three.compute.local_size);
     try expectSameCode(try computeThroughMesa(&compute_twin, &reference.glslc_ship_specialized_vertices_twin), three);
+}
+
+test "vectors of bools: glslc's comparisons of vectors, Any, All, a Select on a vector of bools and its logical operations compile to what the same shader of bools alone does, through variables or not" {
+    // glslc -O0's variables and -O's values are one program, and that
+    // program is the one of each component's bools nir_lower_alu_to_scalar
+    // leaves (since 1.275).
+    var twin: Work = .{};
+    const expected = try throughMesa(&twin, &reference.assembled_bvec_twin);
+    var optimized: Work = .{};
+    try expectSameCode(expected, try throughMesa(&optimized, &reference.glslc_bvec_o));
+    var through_variables: Work = .{};
+    try expectSameCode(expected, try throughMesa(&through_variables, &reference.glslc_bvec));
+}
+
+test "vectors of bools: the integer and unordered comparisons of vectors, the logical operations, a Select of bools and of integers, a vector constructed, shuffled, put into, copied, constant, null and undefined, a variable's bools, phis, Any of three and All of four compile to what the same shader of bools alone does" {
+    var twin: Work = .{};
+    var vectors: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.assembled_bvec_ops_twin), try throughMesa(&vectors, &reference.assembled_bvec_ops));
+}
+
+test "vectors of bools refused: a phi of them at a kept selection's merge or a loop's header, an array of them, and a shuffle's bool left undefined" {
+    var work: Work = .{};
+    // DontFlatten keeps assembled_bvec_ops's first selection, whose arm's
+    // inots count (nir_opt_peephole_select.c:339-342): a kept selection's
+    // phi of bools is not yet (since 1.171), nor of vectors of them.
+    try expectRefusal(Error.Branches, throughMesa(&work, &comptime patched(&reference.assembled_bvec_ops, .selection_merge, 0, 1, dont_flatten)));
+    // There the selection is kept only at its merge, and `keepSelection`
+    // refuses the bcsels of bools made for it. glslc_bvec_kept's arm
+    // samples with implicit derivatives, which keeps it as the arm is read
+    // (nir_opt_peephole_select.c:339-342), and its phi is refused itself.
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_bvec_kept));
+    // A loop's phi of them.
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_bvec_loop));
+    // An array of them, a type the walk declares none of.
+    try expectRefusal(Error.Type, throughMesa(&work, &reference.glslc_bvec_array));
+    // 0xFFFFFFFF, a bool left undefined, refused rather than made up, as a
+    // float's is.
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.assembled_bvec_ops, .vector_shuffle, 4, 4, 0xFFFF_FFFF)));
+}
+
+test "FacetBoth's bool vector shaders compile, the phi of one at a selection's merge a bcsel of each bool (FacetBoth 1.121)" {
+    // "shipped bool vectors" is glslc_bvec's words, which compile to its
+    // twin's code. "shipped bool vector branch"'s selection holds an inot
+    // of each bool, which nir_opt_peephole_select flattens, and its phi of
+    // a vector of bools is then a bcsel of each (`truthPhiOf`).
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_ship_bool_vector_branch);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_if));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .phi));
+}
+
+test "specialization constants: OpSpecConstantOps of vectors of bools, each component the operation's of the operands' own, compile to what their twins of constants do" {
+    var own: Work = .{};
+    var own_twin: Work = .{};
+    try expectSameCode(try throughMesa(&own_twin, &reference.assembled_spec_bvec_twin), try throughMesa(&own, &reference.assembled_spec_bvec));
+    // SpecId 0 given 7 and SpecId 3 true.
+    const entries = [_]sdk.facet.SpecializationMapEntry{ .{ .constant_id = 0, .offset = 0, .size = 4 }, .{ .constant_id = 3, .offset = 4, .size = 4 } };
+    const data = [_]u32{ 7, 1 };
+    var given: Work = .{};
+    var given_twin: Work = .{};
+    try expectSameCode(try throughMesa(&given_twin, &reference.assembled_spec_bvec_given_twin), try throughMesaSpecialized(&given, &reference.assembled_spec_bvec, .{ .entries = &entries, .data = std.mem.sliceAsBytes(&data) }, .{}));
+    // Not the same as each other: the values reach the program.
+    try testing.expect(!std.mem.eql(u64, (try throughMesa(&own_twin, &reference.assembled_spec_bvec_twin)).words, (try throughMesa(&given_twin, &reference.assembled_spec_bvec_given_twin)).words));
 }
 
 test "a 1D image is no gather's, of no four samples, of no projected array, its size of one integer or an array's two; and a module that declares Matrix, which Shader implies, is taken as one that does not" {
