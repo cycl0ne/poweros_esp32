@@ -358,6 +358,30 @@ test "a module that is not one is refused, and says why" {
     try std.testing.expectEqual(spirv.Fault.too_short, faultOf(&header));
 }
 
+test "a reader steps over OpNop, OpLine and OpNoLine wherever they stand, each held to its word count" {
+    // vtn_foreach_instruction takes the three before any instruction's
+    // handler sees one (spirv_to_nir.c:800-813; since facet 1.272).
+    const nop = (@as(u32, 1) << 16) | @intFromEnum(spirv.Op.nop);
+    const line = (@as(u32, 4) << 16) | @intFromEnum(spirv.Op.line);
+    const no_line = (@as(u32, 1) << 16) | @intFromEnum(spirv.Op.no_line);
+    const name = (@as(u32, 3) << 16) | @intFromEnum(spirv.Op.name);
+    const header = [_]u32{ spirv.MAGIC, spirv.VERSION, 0, 8, 0 };
+    const words = header ++ [_]u32{ nop, line, 7, 1, 2, name, 5, 0, no_line, nop, line, 7, 3, 4 };
+    var reader = spirv.Reader.of(&words);
+    const first = (try reader.next()).?;
+    try std.testing.expectEqual(spirv.Op.name, first.op);
+    try std.testing.expectEqualSlices(u32, &.{ 5, 0 }, first.operands());
+    try std.testing.expectEqual(@as(?spirv.Instruction, null), try reader.next());
+    // Each of another count is a malformed module, the words it says it
+    // has being there: an OpNop and an OpNoLine of two, an OpLine of three
+    // and of five, each the module's last.
+    inline for (.{ .{ spirv.Op.nop, 2 }, .{ spirv.Op.no_line, 2 }, .{ spirv.Op.line, 3 }, .{ spirv.Op.line, 5 } }) |wrong| {
+        const bad = header ++ [_]u32{(@as(u32, wrong[1]) << 16) | @intFromEnum(wrong[0])} ++ [_]u32{7} ** (wrong[1] - 1);
+        var walk = spirv.Reader.of(&bad);
+        try std.testing.expectError(error.Malformed, walk.next());
+    }
+}
+
 test "a module richer than the format is refused by the format, not by its words" {
     // OpDPdx is a plain Shader opcode - no capability says it is there -
     // so only an opcode allowlist catches it. It is the one a validator
