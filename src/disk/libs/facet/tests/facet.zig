@@ -2146,7 +2146,9 @@ test "a pipeline cache: Vulkan's header of the device's own numbers and nothing 
 }
 
 /// A vertex, a fragment and a compute function, each as plain as the
-/// pipelines that specialization constants are refused on need.
+/// pipelines that specialization constants are refused on need: the
+/// cores', which run the functions (since 1.274 the device that compiles
+/// a stage's SPIR-V honours them).
 const Specialized = struct {
     fn vertex(vertices: *const facet.shader.Vertices) callconv(.c) void {
         for (0..vertices.count) |k| vertices.output(@intCast(k))[0..4].* = .{ 0, 0, 0, 1 };
@@ -2168,7 +2170,7 @@ const Specialized = struct {
     const code = facet.shader.Code{ .entry_count = entries.len, .entries = &entries };
 };
 
-test "a stage that names specialization constants is refused, not made with them dropped, and an empty SpecializationInfo is made" {
+test "on the cores a stage that names specialization constants is refused, not made with them dropped, one that breaks Vulkan's valid usage is invalid, and an empty SpecializationInfo is made" {
     var rig = try Rig.up();
     defer rig.down() catch |err| std.debug.panic("{}", .{err});
     const instance, const physical = try rig.instance();
@@ -2183,8 +2185,8 @@ test "a stage that names specialization constants is refused, not made with them
     try testing.expectEqual(facet.Result.success, rig.fb.CreatePipelineLayout(device, &.{}, &layout));
     defer rig.fb.DestroyPipelineLayout(device, layout);
 
-    // Nothing reads them, so a pipeline made with them would run what the
-    // program did not ask for.
+    // The functions know nothing of them, so a pipeline made with them
+    // would run what the program did not ask for.
     const value: u32 = 7;
     const entry = facet.SpecializationMapEntry{ .constant_id = 0, .offset = 0, .size = @sizeOf(u32) };
     const constants = facet.SpecializationInfo{
@@ -2207,6 +2209,31 @@ test "a stage that names specialization constants is refused, not made with them
         };
         try testing.expectEqual(facet.Result.error_feature_not_present, rig.fb.CreateComputePipelines(device, null, 1, @ptrCast(&asked), &pipeline));
         try testing.expect(pipeline[0] == null);
+
+        // Entries Vulkan does not allow, on any device (since 1.274): one
+        // that starts at the end of the data
+        // (VUID-VkSpecializationInfo-offset-00773), one that ends past it
+        // (-pMapEntries-00774), two of one constant (-constantID-04911),
+        // and entries or data missing where they are counted
+        // (-pMapEntries-parameter, -pData-parameter).
+        const at_end = facet.SpecializationMapEntry{ .constant_id = 0, .offset = @sizeOf(u32), .size = 0 };
+        const past = facet.SpecializationMapEntry{ .constant_id = 0, .offset = 1, .size = @sizeOf(u32) };
+        const twice = [2]facet.SpecializationMapEntry{ entry, .{ .constant_id = 0, .offset = 0, .size = 2 } };
+        const invalid = [_]facet.SpecializationInfo{
+            .{ .map_entry_count = 1, .map_entries = @ptrCast(&at_end), .data_size = @sizeOf(u32), .data = &value },
+            .{ .map_entry_count = 1, .map_entries = @ptrCast(&past), .data_size = @sizeOf(u32), .data = &value },
+            .{ .map_entry_count = 2, .map_entries = &twice, .data_size = @sizeOf(u32), .data = &value },
+            .{ .map_entry_count = 1, .map_entries = null, .data_size = @sizeOf(u32), .data = &value },
+            .{ .map_entry_count = 1, .map_entries = @ptrCast(&entry), .data_size = @sizeOf(u32), .data = null },
+        };
+        for (&invalid) |*each| {
+            const broken = facet.ComputePipelineCreateInfo{
+                .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = module.?, .specialization_info = each },
+                .layout = layout.?,
+            };
+            try testing.expectEqual(facet.Result.error_validation_failed, rig.fb.CreateComputePipelines(device, null, 1, @ptrCast(&broken), &pipeline));
+            try testing.expect(pipeline[0] == null);
+        }
 
         // The same one without them is made, so the refusal is the
         // constants' and not the stage's or the module's.
@@ -2257,6 +2284,20 @@ test "a stage that names specialization constants is refused, not made with them
         var pipeline: ?*facet.Pipeline = null;
         try testing.expectEqual(facet.Result.error_feature_not_present, rig.fb.CreateGraphicsPipelines(device, null, 1, @ptrCast(&info), @ptrCast(&pipeline)));
         try testing.expect(pipeline == null);
+
+        // The vertex stage alone carrying them, the same (since 1.274).
+        stages[1].specialization_info = null;
+        stages[0].specialization_info = &constants;
+        try testing.expectEqual(facet.Result.error_feature_not_present, rig.fb.CreateGraphicsPipelines(device, null, 1, @ptrCast(&info), @ptrCast(&pipeline)));
+        try testing.expect(pipeline == null);
+
+        // Two entries of one constant, invalid on any device.
+        const twice = [2]facet.SpecializationMapEntry{ entry, entry };
+        const doubled = facet.SpecializationInfo{ .map_entry_count = 2, .map_entries = &twice, .data_size = @sizeOf(u32), .data = &value };
+        stages[0].specialization_info = &doubled;
+        try testing.expectEqual(facet.Result.error_validation_failed, rig.fb.CreateGraphicsPipelines(device, null, 1, @ptrCast(&info), @ptrCast(&pipeline)));
+        try testing.expect(pipeline == null);
+        stages[0].specialization_info = null;
 
         stages[1].specialization_info = null;
         try testing.expectEqual(facet.Result.success, rig.fb.CreateGraphicsPipelines(device, null, 1, @ptrCast(&info), @ptrCast(&pipeline)));

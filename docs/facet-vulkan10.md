@@ -316,6 +316,13 @@ CreateComputePipelines. The real step - specialising the SPIR-V before
 compiling it - is still open and still has the large
 `dEQP-VK.pipeline.*.spec_constant` family behind it.
 
+**The real step was done in 1.274** for the V3D, which compiles a stage's
+SPIR-V with the values given, as Mesa's vtn reads them; see "Done in
+1.274" under item 59. The cores, which run a module's functions and no
+SPIR-V (item 71), still refuse a stage given any, with
+`error_feature_not_present`. Entries Vulkan does not allow are
+`error_validation_failed` on every device.
+
 ### 6. Say somewhere that the V3D compiles SPIR-V, because the feature contract is now broken
 
 *feature query* &mdash; conformance-blocking, medium
@@ -4155,6 +4162,51 @@ With the cores' function made wrong on purpose it is 46,565 apart. The other 294
   - A bool known only past 8 bools, or only once `Order` folds floats (0.25 + 0.25 < 0.5), is read as any other (*V3D-only*): flattened, and its selects then folded to the arm taken, the same program; an arm too costly to flatten is kept, a branch on a constant, where Mesa takes it out.
   - nir_opt_algebraic.py's iand and ior of a bool and its inot (:1727, :1731) are not ported, as before (*V3D-only*).
 
+**Done in 1.274: specialization constants** (item 5). A stage's SpecializationInfo is honoured where its SPIR-V is compiled, the V3D, and refused where it is not; it was refused everywhere since 1.80.
+- **Valid usage, every device.** The pipeline layer (`_pipeline.specializationOf`) makes a pipeline `error_validation_failed` for an entry that starts at or past the data (VUID-VkSpecializationInfo-offset-00773) or ends past it (-pMapEntries-00774), two entries of one id (-constantID-04911), and entries or data null where they are counted. An info of no entries is none, as vk_spec_info_to_nir_spirv has it (vk_util.c:89-90). The pointers reach the device's make_pipeline alone and are nulled after it.
+- **How the V3D reads them.** As vk_spec_info_to_nir_spirv hands them to vtn (vk_util.c:86-115):
+  - A SpecId's value is the first entry of that id with any bytes, copied over the low bytes of the constant's own value (spec_constant_decoration_cb, vtn_constants.c:80-101). An entry of more than 8 bytes, which Mesa's memcpy would write past a nir_const_value, is refused.
+  - OpSpecConstant is the constant of that value, OpSpecConstantTrue and OpSpecConstantFalse a bool true where its word is not 0 (:514-561), and OpSpecConstantComposite the composite of them (:564-639).
+  - OpSpecConstantOp is the constant its operation comes to, evaluated as the module is read (vtn_handle_spec_constant_op, :158-504), its opcode itself a SpecId's where one names it (:162-164), which spirv-val calls invalid and Mesa reads.
+  - The operations are those spirv-val allows a Vulkan 1.0 shader of 32-bit values: the integer arithmetic, of scalars and vectors, with NIR's rules of a division by 0 and of the least integer by -1 (nir_opcodes.py:869-870, :911, :921-924); the shifts and bitwise operations; the logical operations; the integer comparisons with vtn_alu.c's swaps (:390-397); Select on a bool; VectorShuffle, a part not used 0xdeadbeef (vtn_constants.c:215-264); CompositeExtract and CompositeInsert of vectors.
+  - A WorkgroupSize constant, specialized, is the compute program's size (vtn_constants.c:142-157; spirv_to_nir.c:7424-7435), and the pipeline's on the V3D. CompositeExtract of a vector constant not yet read, as glslc reads gl_WorkGroupSize.x, is now a part of it (vtn_ssa_value, spirv_to_nir.c:566-575).
+- **Where it is refused.** With `error_feature_not_present`:
+  - every stage on the cores, which run the module's functions and no SPIR-V (*facet-wide*, item 71);
+  - a stage the V3D would run some other way: a fixed fragment form, or a compute pipeline whose words the back end refuses and whose function would run (*V3D-only*);
+  - a tessellation stage given any (*facet-wide*: those stages run as functions).
+- **The references:**
+  - from glslc: glslc_spec (-O0: constants of each kind, OpSpecConstantOps of them, selections on their bools) with glslc_spec_twin and glslc_spec_default_twin, the constants of the values given and of their own; glslc_spec_vert and glslc_spec_comp, a workgroup as wide as a constant says, each with its twin; glslc_ship_specialized, glslc_ship_specialized_vertex and glslc_ship_specialized_vertices, FacetBoth 1.120's, with theirs. A twin is the module with each specialization constant made the constant of its value by hand, and each OpSpecConstantOp the constant it comes to.
+  - assembled by spirv-as with their ids kept: assembled_spec_comp_op, glslc_spec_comp's module with its WorkgroupSize an OpSpecConstantOp; assembled_spec_ops, every OpSpecConstantOp of 32-bit values, its expected values worked out apart from the walk in C's arithmetic and NIR's rules; assembled_spec_quantize and assembled_spec_vector_compare, refused.
+  - in compile.zig's test, not in glslc_reference.zig, whose every module spirv-val accepts: a SpecId on an OpSpecConstantOp, which spirv-val refuses and Mesa reads.
+- **The host tests,** four new in the V3D's module:
+  - The operations: each of assembled_spec_ops's 67 results, its words and whether it is an integer or a float constant, given entries of 4, 2, 0 and 8 bytes and one of an id no constant has; and the module's own values, given nothing.
+  - The refusals and quirks: QuantizeToF16, a comparison of vectors, an entry of 9 bytes and one past the data refused; the opcode a SpecId gives; of two entries of one id, the first with bytes.
+  - The twins: glslc's fragment, vertex and compute shaders, specialized, compile to their twins' words and uniforms, and the compute program's workgroup is 64 wide; given nothing, to the twin of their own values. assembled_spec_comp_op, whose WorkgroupSize is an OpSpecConstantOp, compiles to the compute twin too (vtn_constants.c:721-724).
+  - FacetBoth's three, the same way.
+
+  The library's test now has the cores refuse a vertex stage given constants too, and every device refuse each of the five invalid infos with `error_validation_failed`.
+- **The V3D's tests** are 539, four new (535 at 1.273); `zig build test` counts 4717 (4713 at 1.273), and the gate's SPIR-V step 455 modules, none refused (437). 26 mutations:
+  - 22 of the compiler: 18 failed a test at once (the entries not read, an empty entry taken, the default's bytes lost, the last entry taken, each integer rule, a comparison unswapped, the logical equality, Select, the unused part, the shuffle's second vector, the extract's index, the opcode's SpecId, a SpecId not recorded, a bool or an integer of its own value, an integer result a float, a vector constant unread refused).
+  - One failed only to compile, and was rewritten so that it compiled; it then failed a test.
+  - Three needed a test made stronger, and then failed one: ULessThanEqual unswapped, whose only case compared a value with itself; CompositeInsert at index 0, whose only case inserted there; and no workgroup taken from an OpSpecConstantOp, which no module had (assembled_spec_comp_op).
+  - 4 of the pipeline layer and the cores, against the library's test: an entry at the end of the data taken, two of one id taken, and data missing taken each failed it; the cores made a pipeline of a vertex stage given constants, and the test crashed on it.
+- **FacetBoth 1.120:** four cases, the V3D's pipelines given the values and the cores' functions holding them:
+  - "shipped specialized, constants given": glslc -O0's float, int, bool and uint constants, OpSpecConstantOps of them and selections on their bools, given 0.375, 4, true and 7 (`Shipped.Specialized`);
+  - "shipped specialized, constants of their own": the same words given nothing (`Shipped.SpecializedDefaults`);
+  - "shipped specialized vertex": a vertex shader given 0.75, -2 and true (`specializedVertex`);
+  - "shipped compute: a workgroup as wide as a specialization constant": "shipped vertices" with local_size_x_id, given 3, and a lift given 0.125 (`specializedVertices`).
+- **On the CM5** (f305), FacetProbe 1.70 is 1131 of 1131 on both devices. FacetBoth 1.120's four new cases, plain and ROBUST alike:
+  - the two fragment cases and the compute case are 0 of 230400 apart, 2 at worst;
+  - the vertex case is 4 apart, 195 at worst: pixels on a triangle's edge that the cores draw and the V3D leaves the clear colour, as in 1.273's vertex cases ("shipped vertex branches" 12, "shipped outputs in arms" 8). Values not given would move the triangles a sixteenth and more.
+
+  Plain went from 421 cases to 425, ROBUST from 424 to 428, and no other case changed from 1.273's runs. So the V3D compiles a fragment, a vertex and a compute stage with the values the pipeline gives, a fragment stage given none with its own, and a compute program's workgroup as wide as its constant says.
+- **Left out.**
+  - The cores refuse every stage given constants (*facet-wide*): they run the module's functions, not its SPIR-V (item 71).
+  - A fixed fragment form, or a compute pipeline whose words the back end refuses, given constants is refused rather than run as the function (*V3D-only*).
+  - A tessellation stage given constants is refused (*facet-wide*).
+  - An OpSpecConstantOp of a bool vector or QuantizeToF16 (1.275), or a CompositeExtract or CompositeInsert of a matrix, an array or a struct, is refused (*facet-wide*).
+  - The pipeline layer's look at a fragment module's words (`spirv.facet_profile`, creategraphicspipelines.zig) stops at the specialization instructions, as it has at OpConstantTrue and OpConstantFalse since 1.273, and takes the module as one that may drop a pixel. On the cores, which run the function given no constants, its depth is then written after the function rather than before (`batched.zig`'s `discards`): slower, not wrong (*facet-wide*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6399,8 +6451,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 - A colour attachment that is sampled and written through as a storage image at once (1.210, item 48). Each device samples an image it draws into where it lies, but neither writes one through as well.
 
 **SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** Corrected at 1.272. From 1.266 to 1.271 this named OpImageTexelPointer and OpSpecConstant alone, measured against the image and specialization instructions and not against the whole grammar. Measured at 1.272 against SPIR-V 1.0's grammar (spirv.core.grammar.json, in Mesa's tree): each instruction, decoration, built-in, execution mode and storage class of the Shader capability, or of one Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl). The V3D's profile still refuses:
-- **34 instructions:**
-  - OpSpecConstantTrue, OpSpecConstantFalse, OpSpecConstant, OpSpecConstantComposite and OpSpecConstantOp, so a pipeline that specializes a constant is refused (item 5; 1.274).
+- **29 instructions:**
   - OpFunctionParameter, OpFunctionCall and OpReturnValue: a module of one function alone, the entry point (1.276).
   - OpSwitch and OpUnreachable; OpCopyMemory, OpInBoundsAccessChain and OpArrayLength (1.277).
   - OpVectorExtractDynamic, OpVectorInsertDynamic, OpQuantizeToF16, OpFRem, OpFMod, OpIAddCarry, OpISubBorrow, OpUMulExtended, OpSMulExtended, OpAny, OpAll, OpIsNan, OpIsInf, OpFUnordEqual and OpFOrdNotEqual (1.275).
@@ -6408,7 +6459,6 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
   - OpImageTexelPointer, so the atomics on an R32 storage image that STORAGE_IMAGE_ATOMIC owes.
   - OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
 - **Decorations:**
-  - SpecId (1.274).
   - Centroid, Invariant, Restrict, Aliased, Volatile, Coherent, Uniform, Component and NoContraction.
   - Index, which only dualSrcBlend's second colour has, and FPRoundingMode, which Vulkan allows only on a conversion to 16-bit floats.
   - GLSLShared and GLSLPacked, which Vulkan's environment forbids in any case.
@@ -6422,6 +6472,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - Dim 1D, of Sampled1D and Image1D, and a module that declares Matrix at 1.270; Dim Buffer, of SampledBuffer and ImageBuffer, at 1.271.
 - At 1.272: OpNop, OpLine, OpNoLine, OpString, OpSourceContinued, OpExtension, the decoration groups (OpDecorationGroup, OpGroupDecorate, OpGroupMemberDecorate), OpUndef, OpConstantNull and OpCopyObject.
 - At 1.273: OpConstantTrue and OpConstantFalse. The walk still refuses a loop whose test is one, whatever the device.
+- At 1.274: OpSpecConstantTrue, OpSpecConstantFalse, OpSpecConstant, OpSpecConstantComposite and OpSpecConstantOp, and the SpecId decoration. An OpSpecConstantOp of a bool vector or QuantizeToF16 (1.275), or of a matrix, an array or a struct, is still refused, whatever the device.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 

@@ -160,6 +160,15 @@ pub const Pipeline = struct {
     /// processor of its own may run there instead of calling `vertex`,
     /// and calls `vertex` where it does not (since 1.163).
     vertex_words: []const u32 = &.{},
+    /// The specialization constants each stage is made with, where its
+    /// `specialization_info` names any; null where it names none. The
+    /// program's memory, read in `make_pipeline` alone and null after it:
+    /// a driver compiles the stage's SPIR-V with them or refuses the
+    /// pipeline (`error_feature_not_present`), and one that would run the
+    /// stage's function instead refuses it, as the function knows nothing
+    /// of them (since 1.274).
+    fragment_specialization: ?*const facet.SpecializationInfo = null,
+    vertex_specialization: ?*const facet.SpecializationInfo = null,
     /// Whether the fragment shader may drop a pixel, which makes the depth
     /// wait for it: its fixed form says so, or the SPIR-V shipped beside
     /// it holds an `OpKill`, as llvmpipe goes by the shader's
@@ -312,7 +321,33 @@ pub const Pipeline = struct {
     /// Its compute shader's SPIR-V, shipped beside the function, as
     /// `fragment_words` is (since 1.195).
     compute_words: []const u32 = &.{},
+    /// Its specialization constants, as `fragment_specialization` (since
+    /// 1.274).
+    compute_specialization: ?*const facet.SpecializationInfo = null,
 };
+
+/// `asked` where it names a specialization constant; null where it is
+/// null or names none, which specializes nothing, as
+/// vk_spec_info_to_nir_spirv makes nothing of it (vk_util.c:89-90).
+/// `error_validation_failed` where it breaks Vulkan's valid usage: an
+/// entry that starts at `data_size` or past it, or ends past it
+/// (VUID-VkSpecializationInfo-offset-00773, -pMapEntries-00774), which
+/// vk_spec_info_to_nir_spirv asserts against (vk_util.c:101-102); two
+/// entries of one constant (VUID-VkSpecializationInfo-constantID-04911);
+/// or entries or data missing where it counts them
+/// (VUID-VkSpecializationInfo-pMapEntries-parameter, -pData-parameter).
+/// Since 1.274.
+pub fn specializationOf(asked: ?*const facet.SpecializationInfo) error{Invalid}!?*const facet.SpecializationInfo {
+    const info = asked orelse return null;
+    if (info.map_entry_count == 0) return null;
+    const entries = info.map_entries orelse return error.Invalid;
+    if (info.data_size != 0 and info.data == null) return error.Invalid;
+    for (entries[0..info.map_entry_count], 0..) |entry, k| {
+        if (entry.offset >= info.data_size or entry.size > info.data_size - entry.offset) return error.Invalid;
+        for (entries[0..k]) |before| if (before.constant_id == entry.constant_id) return error.Invalid;
+    }
+    return info;
+}
 
 /// How the colour attachment a part draws is mixed with what is there:
 /// `output` is which of the subpass's colour attachments that is

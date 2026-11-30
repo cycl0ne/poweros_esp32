@@ -3120,7 +3120,10 @@ facet.library/WaitForFences
 	device's limits (VUID-RuntimeSpirv-x-06429, -y-06430, -z-06431,
 	-x-06432, -Workgroup-06530; `error_feature_not_present` until 1.133);
 	`error_feature_not_present` for a stage whose `specialization_info`
-	names a constant (since 1.80); `error_out_of_host_memory`, and
+	names a constant on a device that does not compile the stage's SPIR-V
+	(since 1.80, on every device until 1.274); `error_validation_failed`
+	for a `specialization_info` whose entries are not inside its data, or
+	name one constant twice (since 1.274); `error_out_of_host_memory`, and
 	`error_out_of_device_memory` where the device found no memory for its
 	program (since 1.195). Those made are made either way.
 
@@ -3142,14 +3145,20 @@ facet.library/WaitForFences
 	`max_compute_shared_memory_size` bytes, is refused here rather than cut
 	to what fits.
 
-	Specialization constants are not honoured: a stage whose
-	`specialization_info` names any (`map_entry_count` above 0) is refused
-	with `error_feature_not_present` rather than made with the constants
-	dropped, which would run what the program did not ask for (since 1.80;
-	before it the pointer was read by nothing and no one was told). A
-	`SpecializationInfo` of no entries specializes nothing, as in Vulkan,
-	and is made: a program that fills the struct for every stage and leaves
-	it empty where it has no constants is not turned away.
+	Specialization constants are honoured by a device that compiles the
+	stage's SPIR-V: a CM5's V3D compiles a compute shader with the values
+	`specialization_info` gives its constants, as spirv_to_nir specializes
+	the module it reads (vk_nir.c:279-284, vtn_constants.c:80-101), a
+	workgroup size among them, and refuses the pipeline with
+	`error_feature_not_present` where it cannot, rather than run the
+	function, which knows nothing of them (since 1.274). The cores refuse
+	every stage whose `specialization_info` names any (`map_entry_count`
+	above 0), as every device did from 1.80 to 1.273, rather than run it
+	with the constants dropped; before 1.80 the pointer was read by nothing
+	and no one was told. A `SpecializationInfo` of no entries specializes
+	nothing, as in Vulkan, and is made: a program that fills the struct for
+	every stage and leaves it empty where it has no constants is not
+	turned away.
 
    CONTEXT
 	- Waits: yes, for memory.
@@ -3588,8 +3597,11 @@ facet.library/WaitForFences
 	1.51 to 1.229 for a fragment function that wrote other than the
 	subpass's part's colour attachments); `error_feature_not_present`
 	for state Vulkan allows and facet.library does not draw (see BEHAVIOR),
-	among it a stage whose `specialization_info` names a constant (since
-	1.80); `error_validation_failed` for state Vulkan does not allow on the
+	among it a stage whose `specialization_info` names a constant on a
+	device that does not compile that stage's SPIR-V (since 1.80, on every
+	device until 1.274); `error_validation_failed` for state Vulkan does
+	not allow (a `specialization_info` whose entries are not inside its
+	data, or name one constant twice, since 1.274), or does not allow on the
 	device (since 1.133, `error_feature_not_present` before): a feature it
 	reports false - `depth_clamp`, `depth_bounds`, `independent_blend`,
 	`logic_op`, `multi_viewport`, `dual_src_blend`, `sample_rate_shading`
@@ -3705,14 +3717,21 @@ facet.library/WaitForFences
 	answers `error_feature_not_present` all the same: a shader may be well
 	formed SPIR-V and still ask for more than the device has.
 
-	Specialization constants are not honoured: a stage whose
-	`specialization_info` names any (`map_entry_count` above 0) is refused
-	with `error_feature_not_present` rather than made with the constants
-	dropped, which would draw what the program did not ask for (since
-	1.80; before it the pointer was read by nothing and no one was told).
-	A `SpecializationInfo` of no entries specializes nothing, as in Vulkan,
-	and is made: a program that fills the struct for every stage and leaves
-	it empty where it has no constants is not turned away.
+	Specialization constants are honoured by a device that compiles the
+	stage's SPIR-V: a CM5's V3D compiles a vertex or fragment shader with
+	the values each `specialization_info` gives its constants, as
+	spirv_to_nir specializes the module it reads (vk_nir.c:279-284,
+	vtn_constants.c:80-101), and refuses the pipeline with
+	`error_feature_not_present` where it cannot, rather than run the
+	stage's function, which knows nothing of them (since 1.274). The
+	cores, which run the functions, refuse every stage whose
+	`specialization_info` names any (`map_entry_count` above 0), as every
+	device did from 1.80 to 1.273, rather than draw with the constants
+	dropped; so does a tessellation stage on any device. Before 1.80 the
+	pointer was read by nothing and no one was told. A `SpecializationInfo`
+	of no entries specializes nothing, as in Vulkan, and is made: a
+	program that fills the struct for every stage and leaves it empty where
+	it has no constants is not turned away.
 
 	Attributes are read as floats - r32_sfloat to r32g32b32a32_sfloat - or
 	as bytes 0 to 1, r8g8b8a8_unorm and b8g8r8a8_unorm, into four floats

@@ -8804,4 +8804,32 @@ pub const LIBRARY_VERSION = 1;
 /// :1725-1730, :1927-1934) and nir_opt_constant_folding's bools of
 /// constants and terminate_if of one (:268-289) are `Order`'s. A loop
 /// whose test is a bool constant is still refused (facet-wide).
-pub const LIBRARY_REVISION = 273;
+///
+/// 274: **specialization constants** (docs/facet-vulkan10.md item 5),
+/// honoured where a stage's SPIR-V is compiled, refused since 1.80. The
+/// pipeline layer holds each stage's SpecializationInfo to Vulkan's valid
+/// usage, `error_validation_failed` on every device: an entry past the
+/// data (VUID-VkSpecializationInfo-offset-00773, -pMapEntries-00774), two
+/// of one id (-constantID-04911), entries or data missing where counted.
+/// The V3D reads them as vk_spec_info_to_nir_spirv hands them to vtn
+/// (vk_util.c:86-115): the first entry of a SpecId with any bytes, copied
+/// over the constant's own value (spec_constant_decoration_cb,
+/// vtn_constants.c:80-101), a bool true where its word is not 0
+/// (:514-532). OpSpecConstant, OpSpecConstantTrue, OpSpecConstantFalse
+/// and OpSpecConstantComposite are then the constants of those values
+/// (:535-639), and an OpSpecConstantOp the constant its operation comes
+/// to (vtn_handle_spec_constant_op, :158-504), its opcode itself a SpecId's
+/// where one names it (:162-164): the integer arithmetic, NIR's rules of
+/// a division by 0 and of the least integer by -1 (nir_opcodes.py:869-870,
+/// :911, :921-924), shifts, bitwise and logical operations, comparisons
+/// with vtn_alu.c's swaps (:390-397), Select, VectorShuffle with an unused
+/// part 0xdeadbeef (vtn_constants.c:215-264), and CompositeExtract and CompositeInsert of
+/// vectors. A WorkgroupSize constant specialized is the compute program's
+/// size (vtn_constants.c:142-157; spirv_to_nir.c:7424-7435), and the pipeline's. A
+/// stage the V3D would run as its function - a fixed fragment form, a
+/// compute pipeline whose words the back end refuses - is refused, as is
+/// every stage on the cores, which run functions and no SPIR-V
+/// (facet-wide, item 71), and a tessellation stage given any. An
+/// OpSpecConstantOp of a bool vector or QuantizeToF16 (1.275), or of a
+/// matrix, array or struct, is refused (facet-wide).
+pub const LIBRARY_REVISION = 274;
