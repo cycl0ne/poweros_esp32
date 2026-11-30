@@ -23,10 +23,18 @@ pub const Buffer = struct {
 pub const alignment = 16;
 
 /// What a buffer needs of its memory: any type with something behind it.
+/// One of texel usage is aligned to the device's
+/// `min_texel_buffer_offset_alignment` as well, so that a view at an
+/// offset of that limit's starts on it in memory: 64 bytes on the V3D,
+/// as v3dv aligns every buffer to 256 (V3D_NON_COHERENT_ATOM_SIZE,
+/// v3dv_device.c:3129; since 1.271).
 pub fn requirements(buffer: *const Buffer) facet.MemoryRequirements {
+    const texel_usage = facet.BUFFER_USAGE_UNIFORM_TEXEL_BUFFER | facet.BUFFER_USAGE_STORAGE_TEXEL_BUFFER;
+    const texel_alignment = buffer.device.physical.properties.limits.min_texel_buffer_offset_alignment;
+    const aligned: u64 = if (buffer.usage & texel_usage != 0) @max(alignment, texel_alignment) else alignment;
     return .{
-        .size = std.mem.alignForward(u64, buffer.size, alignment),
-        .alignment = alignment,
+        .size = std.mem.alignForward(u64, buffer.size, aligned),
+        .alignment = aligned,
         .memory_type_bits = _memory.backedTypes(&buffer.device.physical.memory),
     };
 }

@@ -258,7 +258,7 @@ pub const Op = enum(u16) {
     _,
 };
 
-pub const Capability = enum(u32) { matrix = 0, shader = 1, geometry = 2, tessellation = 3, float16 = 9, float64 = 10, int64 = 11, int16 = 22, image_cube_array = 34, int8 = 39, input_attachment = 40, sampled_1d = 43, image_1d = 44, sampled_cube_array = 45, storage_image_extended_formats = 49, image_query = 50, derivative_control = 51, variable_pointers = 4442, _ };
+pub const Capability = enum(u32) { matrix = 0, shader = 1, geometry = 2, tessellation = 3, float16 = 9, float64 = 10, int64 = 11, int16 = 22, image_cube_array = 34, int8 = 39, input_attachment = 40, sampled_1d = 43, image_1d = 44, sampled_cube_array = 45, sampled_buffer = 46, image_buffer = 47, storage_image_extended_formats = 49, image_query = 50, derivative_control = 51, variable_pointers = 4442, _ };
 pub const AddressingModel = enum(u32) { logical = 0, _ };
 pub const MemoryModel = enum(u32) { simple = 0, glsl450 = 1, _ };
 pub const ExecutionModel = enum(u32) { vertex = 0, tessellation_control = 1, tessellation_evaluation = 2, geometry = 3, fragment = 4, gl_compute = 5, _ };
@@ -358,7 +358,7 @@ pub const Glsl = enum(u32) {
 /// The name a module imports GLSL.std.450 by.
 pub const glsl_set = "GLSL.std.450";
 
-pub const Dim = enum(u32) { dim_1d = 0, dim_2d = 1, dim_3d = 2, cube = 3, subpass_data = 6, _ };
+pub const Dim = enum(u32) { dim_1d = 0, dim_2d = 1, dim_3d = 2, cube = 3, buffer = 5, subpass_data = 6, _ };
 /// An image's format, as OpTypeImage names it: Unknown for a sampled
 /// image, and for a storage image the one its texels are written in
 /// (since facet 1.218). Rgba32f, Rgba16f and R32f since facet 1.241: like

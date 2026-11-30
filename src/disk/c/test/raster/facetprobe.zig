@@ -29,7 +29,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetProbe";
-const VERSION_STRING = "\x00$VER: FacetProbe 1.69 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetProbe 1.70 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "CORES/S,V3D/S,QUIET/S";
@@ -71,6 +71,10 @@ const Can = struct {
     sampled_depth: bool,
     storage_images: bool,
     texel_buffers: bool,
+    /// A texel buffer of three channels of 32 bits: the cores. The V3D's
+    /// TMU, which reads its texel buffers since facet 1.271, has no type
+    /// of 12 bytes a texel, as v3dv has none (v3dvx_formats.c:147-149).
+    three_channel_texels: bool,
     input_attachments: bool,
     dynamic_descriptors: bool,
     depth_bias: bool,
@@ -167,6 +171,7 @@ const Can = struct {
             // A device that takes no storage image a stage has none.
             .storage_images = limits.max_per_stage_descriptor_storage_images != 0,
             .texel_buffers = texels & facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER != 0,
+            .three_channel_texels = properties.device_type == .cpu,
             .input_attachments = limits.max_per_stage_descriptor_input_attachments != 0,
             .dynamic_descriptors = limits.max_descriptor_set_uniform_buffers_dynamic != 0,
             // Vulkan's `depthBiasClamp` comes with the bias here: the depth
@@ -1515,14 +1520,18 @@ fn texelBufferChecks(probe: *Probe) void {
     for (grid) |grain| {
         var properties: facet.FormatProperties = undefined;
         fb.GetPhysicalDeviceFormatProperties(probe.physical, grain.format, &properties);
-        const told: u32 = if (grain.format == .e5b9g9r9_ufloat_pack32) facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER else texel_features;
+        // Three channels of 32 bits where the device reads them (facet
+        // 1.271), and a view of them refused where it does not.
+        const unread = grain.size == 12 and !probe.can.three_channel_texels;
+        const told: u32 = if (unread) 0 else if (grain.format == .e5b9g9r9_ufloat_pack32) facet.FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER else texel_features;
         if (properties.buffer_features & texel_features != told) all_told = false;
         if (properties.buffer_features & facet.FORMAT_FEATURE_VERTEX_BUFFER != 0) all_bare = false;
         var view: ?*facet.BufferView = null;
         if (fb.CreateBufferView(device, &.{ .buffer = floats, .format = grain.format }, &view) != .success) {
-            all_made = false;
+            if (!unread) all_made = false;
             continue;
         }
+        if (unread) all_made = false;
         const one = facet.WriteDescriptorSet{ .dst_set = sets[0].?, .dst_binding = 0, .descriptor_type = .uniform_texel_buffer, .descriptor_count = 1, .texel_buffer_view = @ptrCast(&view) };
         fb.UpdateDescriptorSets(device, 1, @ptrCast(&one), 0, null);
         @memset(told_bytes[0..64], 0);
@@ -1534,9 +1543,9 @@ fn texelBufferChecks(probe: *Probe) void {
         if (out[0] != 64 / grain.size) all_counted = false;
         fb.DestroyBufferView(device, view);
     }
-    probe.check(all_made, "a view of every format a texel buffer takes, 1.68's among them");
+    probe.check(all_made, "a view of every format a texel buffer takes, 1.68's among them, three channels of 32 bits where the device reads them");
     probe.check(all_counted, "each counting its texels by its own size");
-    probe.check(all_told, "and each saying UNIFORM_TEXEL_BUFFER and STORAGE_TEXEL_BUFFER, E5B9G9R9 the first alone");
+    probe.check(all_told, "and each saying UNIFORM_TEXEL_BUFFER and STORAGE_TEXEL_BUFFER, E5B9G9R9 the first alone, three channels of 32 bits neither where the device reads none");
     // A view of E5B9G9R9 over a storage texel buffer refused
     // (VUID-VkBufferViewCreateInfo-format-08779; since facet 1.260).
     {
@@ -1723,6 +1732,12 @@ fn texelBufferChecks(probe: *Probe) void {
     @memset(color_bytes[0..16], 0);
     var from_three: ?*facet.BufferView = null;
     var into_three: ?*facet.BufferView = null;
+    // A device that reads none refuses both views (facet 1.271).
+    if (!probe.can.three_channel_texels) {
+        probe.check(fb.CreateBufferView(device, &.{ .buffer = floats, .format = .r32g32b32_uint }, &from_three) == .error_validation_failed and from_three == null, "a view of three whole words refused where the device reads none");
+        probe.check(fb.CreateBufferView(device, &.{ .buffer = colors, .format = .r32g32b32_uint }, &into_three) == .error_validation_failed and into_three == null, "and one written through");
+        return;
+    }
     if (fb.CreateBufferView(device, &.{ .buffer = floats, .format = .r32g32b32_uint }, &from_three) != .success) return probe.check(false, "a view of three whole words");
     defer fb.DestroyBufferView(device, from_three);
     if (fb.CreateBufferView(device, &.{ .buffer = colors, .format = .r32g32b32_uint }, &into_three) != .success) return probe.check(false, "and one written through");

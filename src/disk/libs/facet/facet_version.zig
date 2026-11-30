@@ -8755,4 +8755,21 @@ pub const LIBRARY_VERSION = 1;
 /// as one (v3d_tex.c:107-120, :449-452), of the raster layout v3dv gives
 /// it (v3dv_image.c:476-479), which facet's V3D does not keep
 /// (*V3D-only*). Facet-wide: the profile refused it whatever the device.
-pub const LIBRARY_REVISION = 270;
+///
+/// 271: **texel buffers on the V3D** (docs/facet-vulkan10.md item 59),
+/// Dim Buffer of the SampledBuffer and ImageBuffer capabilities, which
+/// Vulkan 1.0 asks of every device and the V3D's profile refused. A
+/// texel buffer is read by the TMU's 1D lookup, S alone, a fetch's level
+/// of 0 to TMUB (nir_lower_tex.c:1849-1858; v3d_tex.c:100-113,
+/// :137-141, :211-213), and written at x alone, the arm of
+/// GLSL_SAMPLER_DIM_BUF writing no T (:453-454); its size is the view's
+/// count. The draw
+/// gives the TMU v3dv's state of a buffer view (v3dvx_image.c:178-233):
+/// raster, its count a width of 28 bits, sRGB through the transfer
+/// function. The V3D's minTexelBufferOffsetAlignment is 64, v3dv's
+/// (v3dv_device.c:1166), and a buffer of texel usage is aligned to the
+/// device's. The three formats of three channels of 32 bits are no texel
+/// buffer's on the V3D, its TMU having no type of them, as v3dv makes
+/// none (v3dvx_formats.c:147-149); sRGB, 565 and E5B9G9R9 ones, which
+/// v3dv makes none of either, the TMU reads as textures of them are.
+pub const LIBRARY_REVISION = 271;

@@ -573,6 +573,112 @@ pub const Pick = enum { red, green, blue, alpha, zero, one };
 /// Each channel from itself: a view that swizzles nothing.
 pub const own_picks = [4]Pick{ .red, .green, .blue, .alpha };
 
+/// Where a texel buffer's texels start on the V3D, its view's offset and
+/// its memory's, a multiple of: the low 6 bits of the state's base
+/// pointer are flags (`Transfer func`, the flips and `Reverse`, Mesa's
+/// v3d_packet.xml), V3D_TMU_TEXEL_ALIGN (v3d_limits.h:60), which v3dv
+/// says is minTexelBufferOffsetAlignment (v3dv_device.c:1166; since
+/// 1.271).
+pub const texel_buffer_alignment: u32 = 64;
+
+/// How the TMU reads a texel buffer of a format: its texture type, the
+/// view's swizzle over it, and sRGB's transfer function (since 1.271).
+pub const BufferTexels = struct {
+    texels: Texels,
+    picks: [4]Pick = own_picks,
+    srgb: bool = false,
+};
+
+/// How the TMU reads a texel buffer of `format`, the type a texture of it
+/// is read with (`texelsOf`), or null for one it reads none of: three
+/// channels of 32 bits, which no texture type holds (v3dv's R32G32B32
+/// are NO, v3dvx_formats.c:147-149). A2R10G10B10's red and blue are
+/// A2B10G10R10's the other way round, read as RGB10_A2 with v3dv's
+/// SWIZ_ZYXW (v3dvx_formats.c:198-199); an sRGB format through the
+/// transfer function, as v3dv's state of a buffer view has it
+/// (v3dvx_image.c:207-213).
+///
+/// v3dv makes texel buffers of the formats of one array of channels and
+/// of four words of packed ones alone (buffer_format_features,
+/// v3dv_formats.c:291-335): no sRGB, 565 or E5B9G9R9 one. Those are of
+/// texture types the TMU reads all the same, of the bytes as they lie,
+/// as a texture of them is read, and facet reads them so (since 1.271).
+pub fn bufferTexelsOf(format: facet.shader.TexelFormat) ?BufferTexels {
+    const swapped = [4]Pick{ .blue, .green, .red, .alpha };
+    return switch (format) {
+        .none, .rgb32f, .rgb32u, .rgb32i, .d24, .a1rgb5 => null,
+        .rgba8888 => .{ .texels = .rgba },
+        .bgra8888 => .{ .texels = .bgra },
+        .rgb565 => .{ .texels = .rgb565 },
+        .r32f => .{ .texels = .r32f },
+        .rg32f => .{ .texels = .rg32f },
+        .rgba32f => .{ .texels = .rgba32f },
+        .r8 => .{ .texels = .r8 },
+        .rg8 => .{ .texels = .rg8 },
+        .r8u => .{ .texels = .r8ui },
+        .rg8u => .{ .texels = .rg8ui },
+        .rgba8u => .{ .texels = .rgba8ui },
+        .r8i => .{ .texels = .r8i },
+        .rg8i => .{ .texels = .rg8i },
+        .rgba8i => .{ .texels = .rgba8i },
+        .r16 => .{ .texels = .r16 },
+        .rg16 => .{ .texels = .rg16 },
+        .rgba16 => .{ .texels = .rgba16 },
+        .r16u => .{ .texels = .r16ui },
+        .rg16u => .{ .texels = .rg16ui },
+        .rgba16u => .{ .texels = .rgba16ui },
+        .r16i => .{ .texels = .r16i },
+        .rg16i => .{ .texels = .rg16i },
+        .rgba16i => .{ .texels = .rgba16i },
+        .r16f => .{ .texels = .r16f },
+        .rg16f => .{ .texels = .rg16f },
+        .rgba16f => .{ .texels = .rgba16f },
+        .r32u => .{ .texels = .r32ui },
+        .rg32u => .{ .texels = .rg32ui },
+        .rgba32u => .{ .texels = .rgba32ui },
+        .r32i => .{ .texels = .r32i },
+        .rg32i => .{ .texels = .rg32i },
+        .rgba32i => .{ .texels = .rgba32i },
+        .r8n => .{ .texels = .r8sn },
+        .rg8n => .{ .texels = .rg8sn },
+        .rgba8n => .{ .texels = .rgba8sn },
+        .r16n => .{ .texels = .r16sn },
+        .rg16n => .{ .texels = .rg16sn },
+        .rgba16n => .{ .texels = .rgba16sn },
+        .r8srgb => .{ .texels = .r8, .srgb = true },
+        .rg8srgb => .{ .texels = .rg8, .srgb = true },
+        .rgba8srgb => .{ .texels = .rgba, .srgb = true },
+        .bgra8srgb => .{ .texels = .bgra, .srgb = true },
+        .rgb10a2 => .{ .texels = .rgb10a2 },
+        .bgr10a2 => .{ .texels = .rgb10a2, .picks = swapped },
+        .rgb10a2u => .{ .texels = .rgb10a2ui },
+        .bgr10a2u => .{ .texels = .rgb10a2ui, .picks = swapped },
+        .rg11b10f => .{ .texels = .rg11b10f },
+        .rgb9e5 => .{ .texels = .rgb9e5 },
+    };
+}
+
+/// A texel buffer's state, into `into`: `count` texels of `read` from
+/// `address` on, as v3dv packs a buffer view's
+/// (pack_texture_shader_state_from_buffer_view, v3dvx_image.c:178-233):
+/// one level of one slice, raster, its width the count's low 14 bits and
+/// its height the 14 above them, which the TMU's 1D lookup reads as one
+/// width of 28 bits ("only usable with txf", :195-204), and its sRGB
+/// through the transfer function (:207-213). The rest is a texture's
+/// (`writeTextureState`): no UIF, chroma offsets of 1, the Cb and Cr
+/// pointers the base's (since 1.271).
+pub fn writeBufferState(into: []u8, read: BufferTexels, address: u32, count: u32) void {
+    var layout: Layout = .{ .pixel = 0, .depth = 1, .count = 1, .levels = undefined, .bytes = 0 };
+    // A level of no UIF, which is all the state reads of its kind.
+    layout.levels[0] = .{ .kind = .lineartile, .offset = 0, .width = count & 0x3FFF, .height = (count >> 14) & 0x3FFF, .padded_height = 0, .block_pad = 0, .slices = 1, .slice_bytes = 0 };
+    writeTextureState(into, &layout, read.texels, read.picks, address, 0, 0, 1, 0);
+    if (read.srgb) {
+        // `Transfer func` sRGB, bits 2 to 4 (Mesa's v3d_packet.xml).
+        const first = std.mem.readInt(u64, into[0..8], .little) | 1 << 2;
+        std.mem.writeInt(u64, into[0..8], first, .little);
+    }
+}
+
 /// A texture's state, into `into`: levels `base` to `last` of it, at
 /// `address` on the V3D, and `depth` layers or slices `stride` bytes apart,
 /// each channel from where the view's `picks` say.
@@ -1327,6 +1433,65 @@ test "an image of four is a texture of twice the width and the height to the TMU
     writeTextureState(&state, &layoutOf(4, 20, 9, 1, 1, false), .bgra, own_picks, 0x10_0000, 0, 0, 1, 0);
     try std.testing.expectEqual(@as(u64, 20), (std.mem.readInt(u64, state[0..8], .little) >> 58 | std.mem.readInt(u64, state[8..16], .little) << 6) & 0x3FFF);
     try std.testing.expectEqual(@as(u64, 9), std.mem.readInt(u64, state[8..16], .little) >> (72 - 64) & 0x3FFF);
+}
+
+test "a texel buffer's state is v3dv's of a buffer view: its count a width of 14 bits and a height of the 14 above, one slice, one level, no UIF, its type and swizzle a texture's, sRGB through the transfer function (since 1.271)" {
+    // pack_texture_shader_state_from_buffer_view (v3dvx_image.c:178-233).
+    var state: [texture_state_bytes]u8 = undefined;
+    const count: u32 = 5 << 14 | 1234;
+    writeBufferState(&state, .{ .texels = .rgb10a2, .picks = .{ .blue, .green, .red, .alpha } }, 0x20_0040, count);
+    const first = std.mem.readInt(u64, state[0..8], .little);
+    const second = std.mem.readInt(u64, state[8..16], .little);
+    const third = std.mem.readInt(u64, state[16..24], .little);
+    try std.testing.expectEqual(@as(u64, 0x20_0040), first & 0xFFFF_FFFF);
+    // No array stride, no flag in the address's low bits.
+    try std.testing.expectEqual(@as(u64, 0), first >> 32 & 0x1FF_FFFF);
+    try std.testing.expectEqual(@as(u64, 1234), (first >> 58 | second << 6) & 0x3FFF);
+    try std.testing.expectEqual(@as(u64, 5), second >> (72 - 64) & 0x3FFF);
+    try std.testing.expectEqual(@as(u64, 1), second >> (86 - 64) & 0x3FFF);
+    try std.testing.expectEqual(TEXTURE_RGB10_A2, second >> (100 - 64) & 0x7F);
+    try std.testing.expectEqual(@as(u64, 0), second >> (107 - 64) & 1);
+    // A2R10G10B10's SWIZ_ZYXW (v3dvx_formats.c:198).
+    try std.testing.expectEqual(SWIZZLE_BLUE, second >> (108 - 64) & 7);
+    try std.testing.expectEqual(SWIZZLE_GREEN, second >> (111 - 64) & 7);
+    try std.testing.expectEqual(SWIZZLE_RED, second >> (114 - 64) & 7);
+    try std.testing.expectEqual(SWIZZLE_ALPHA, second >> (117 - 64) & 7);
+    // Levels 0 to 0.
+    try std.testing.expectEqual(@as(u64, 0), second >> (120 - 64));
+    // No UIF, chroma offsets of 1, Cb and Cr the base's.
+    try std.testing.expectEqual(@as(u64, 0), third & 0xFF);
+    try std.testing.expectEqual(@as(u64, 3), third >> (136 - 128) & 3);
+    try std.testing.expectEqual(@as(u64, 0x20_0040 >> 6), third >> (138 - 128) & 0x3FF_FFFF);
+    try std.testing.expectEqual(@as(u64, 0x20_0040 >> 6), third >> (164 - 128) & 0x3FF_FFFF);
+    // An sRGB one's transfer function, bits 2 to 4, and nothing else
+    // different.
+    var plain: [texture_state_bytes]u8 = undefined;
+    var srgb: [texture_state_bytes]u8 = undefined;
+    writeBufferState(&plain, .{ .texels = .rgba }, 0x20_0040, 7);
+    writeBufferState(&srgb, bufferTexelsOf(.rgba8srgb).?, 0x20_0040, 7);
+    try std.testing.expectEqual(std.mem.readInt(u64, plain[0..8], .little) | 1 << 2, std.mem.readInt(u64, srgb[0..8], .little));
+    try std.testing.expectEqualSlices(u8, plain[8..], srgb[8..]);
+}
+
+test "the TMU reads a texel buffer of every format a buffer view is made of but the three of three channels of 32 bits, each of a texture's type, A2R10G10B10's red and blue swapped (since 1.271)" {
+    for (std.enums.values(facet.shader.TexelFormat)) |format| {
+        const read = bufferTexelsOf(format);
+        switch (format) {
+            .none, .d24, .a1rgb5 => {},
+            // v3dvx_formats.c:147-149.
+            .rgb32f, .rgb32u, .rgb32i => try std.testing.expect(read == null),
+            else => {
+                const made = read orelse return error.TestUnexpectedResult;
+                // As many channels as the format has, but a packed word's,
+                // which the type has as its own.
+                if (format.parts() != 3 and format.parts() != made.texels.channels()) return error.TestUnexpectedResult;
+            },
+        }
+    }
+    try std.testing.expectEqual([4]Pick{ .blue, .green, .red, .alpha }, bufferTexelsOf(.bgr10a2u).?.picks);
+    try std.testing.expectEqual(own_picks, bufferTexelsOf(.rgb10a2u).?.picks);
+    try std.testing.expect(bufferTexelsOf(.bgra8srgb).?.srgb and bufferTexelsOf(.bgra8srgb).?.texels == .bgra);
+    try std.testing.expect(!bufferTexelsOf(.bgra8888).?.srgb);
 }
 
 test "the states have their fields where the packet file has them" {

@@ -39,12 +39,15 @@ const Device = @import("../device/_device.zig").Device;
 ///   `_sint`), the four 2-10-10-10 words, `b10g11r11_ufloat_pack32` and
 ///   `e5b9g9r9_ufloat_pack32`, and `r32g32b32_uint` and `_sint`. Those
 ///   are the formats whose `buffer_features` say `UNIFORM_TEXEL_BUFFER`,
-///   which `GetPhysicalDeviceFormatProperties` tells and is the same on
-///   every device.
+///   which `GetPhysicalDeviceFormatProperties` tells: the same on every
+///   device but the three of three channels of 32 bits, which the V3D,
+///   whose TMU reads its texel buffers, takes none of (since 1.271).
 /// - `info.offset` - the first byte of the texels, a multiple of
-///   `PhysicalDeviceLimits.min_texel_buffer_offset_alignment`, 16, whatever
+///   `PhysicalDeviceLimits.min_texel_buffer_offset_alignment`, whatever
 ///   the format's size (since 1.125; a multiple of the format's size
-///   before).
+///   before): 16 on the cores, and 64 on the V3D (since 1.271; 16
+///   before), where a buffer of texel usage is aligned to it in its
+///   memory (`GetBufferMemoryRequirements`).
 /// - `info.range` - how many bytes of them, a multiple of the format's
 ///   size; `facet.WHOLE_SIZE` reaches the end of the buffer.
 /// - `view` - where the view goes.

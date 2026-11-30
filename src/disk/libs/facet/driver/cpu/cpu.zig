@@ -190,6 +190,7 @@ fn describe(sys: *ExecBase, physical: *PhysicalDevice) callconv(.c) bool {
         // reads it is a function of the program's, which on a device
         // without them is its compute functions, run on the cores.
         .texel_buffers = true,
+        .three_channel_texels = true,
         // An input attachment is read by a fragment function of the
         // program's, out of the image's rows (`shader.Attachment`), and
         // one the subpass draws into out of the tile.
