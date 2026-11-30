@@ -54,6 +54,12 @@ const name = "QEMU q35";
 /// anything runs, and the system is started from that partition's disk.
 pub var boot_start: st.BootStart = .{};
 
+/// The machine as its firmware names it in its SMBIOS tables - its maker,
+/// its model, its firmware, its memory modules - which the kernel reads
+/// in before anything runs: the same image runs on every PC, so the
+/// board's name above is the image's and this is the machine's.
+pub var machine: st.Machine = .{};
+
 /// The root list: the board's own facts, which the kernel reads at compile
 /// time (`boards.fact`). The parts come from the firmware, through
 /// `addPart` into `list`.
@@ -86,6 +92,7 @@ pub const root = [_]Tag{
     // start the others.
     .value(st.SYSTAG_Cores, 0),
     .pointer(st.SYSTAG_BootStart, &boot_start),
+    .pointer(st.SYSTAG_Machine, &machine),
     // No screen size: a PC's display is a monitor that says what it
     // takes, or the picture its firmware lit, whose figures the handover
     // carries - the first screen is the board's default mode.
