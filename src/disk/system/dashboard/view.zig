@@ -18,7 +18,11 @@
 //!   - the temperatures and fans, each a bar in the colour of its heat;
 //!   - the network: the interface shown, its address and speed, what it
 //!     receives and sends now and over the last looks;
-//!   - the drives, each a bar of how full it is.
+//!   - the drives, each a bar of how full it is, in the order they
+//!     came, the machine's own before the shares; in three lines
+//!     each while all of them have room so, else in two, and when not
+//!     all have room even then, a page of them at a time, with a line
+//!     under them that a click on shows the next page with (`clicked`).
 //!
 //! **How it is made.** Everything but the words is drawn with
 //! vector.library onto pens of the program's own, the canvas's size
@@ -69,6 +73,7 @@ const rgb = draw.rgb;
 const Line = figures.Line;
 const Looks = looks_file.Looks;
 const Drives = drives_file.Drives;
+const Drive = drives_file.Drive;
 
 /// The size the layout is made for.
 const design_width: f32 = 1000;
@@ -126,6 +131,9 @@ pub const View = struct {
     still: ?*rtg.Surface = null,
     still_width: i32 = 0,
     still_height: i32 = 0,
+    /// The page of drives shown while not all of them have room
+    /// (`Layout.driveRows`).
+    drive_page: u32 = 0,
 
     pub fn free(view: *View) void {
         view.dropStill();
@@ -278,12 +286,10 @@ pub const View = struct {
         if (view.still != null and !view.fit()) return;
         const canvas = view.canvas orelse return;
         const pens = view.pens orelse return;
-        const width: f32 = @floatFromInt(view.width);
-        const height: f32 = @floatFromInt(view.height);
-        const scale = @min(@max(@min(width / design_width, height / design_height), 0.5), 3);
+        const layout = view.layoutNow();
+        const scale = layout.scale;
         view.fontsFor(scale);
         const brush = Brush{ .vb = view.vb, .canvas = canvas, .path = view.path };
-        const layout = Layout.of(width, height, scale);
         const count = @as(usize, @intCast(view.width)) * @as(usize, @intCast(view.height));
         if (view.backdrop) |kept| {
             if (view.backdrop_drawn) {
@@ -301,7 +307,7 @@ pub const View = struct {
         memoryRing(&brush, layout, looks);
         heatBars(&brush, layout, looks);
         networkCurves(&brush, layout, looks);
-        driveBars(&brush, layout, drives);
+        driveBars(&brush, layout, drives, view.drive_page);
         view.putDown(pens);
         var writer = Writer{ .view = view, .scale = scale };
         writer.processor(layout, looks);
@@ -312,6 +318,35 @@ pub const View = struct {
         writer.network(layout, looks);
         writer.drives(layout, drives);
         view.ib.QueueGadgetRefresh(view.gadget);
+    }
+
+    /// The cards laid out for the canvas's size.
+    fn layoutNow(view: *const View) Layout {
+        const width: f32 = @floatFromInt(view.width);
+        const height: f32 = @floatFromInt(view.height);
+        const scale = @min(@max(@min(width / design_width, height / design_height), 0.5), 3);
+        return Layout.of(width, height, scale);
+    }
+
+    /// A press of the picture let go of: on the line under the drives,
+    /// while not all of them have room, the next page of them - after the
+    /// last the first. True when the picture is to be drawn anew.
+    pub fn clicked(view: *View, drives: *const Drives) bool {
+        // While the window is sized, the picture shown is a stretched one.
+        if (view.still != null) return false;
+        var value: usize = 0;
+        _ = view.ib.GetAttr(cv.CANVAS_X, view.gadget, &value);
+        const x: f32 = @floatFromInt(@as(isize, @bitCast(value)));
+        _ = view.ib.GetAttr(cv.CANVAS_Y, view.gadget, &value);
+        const y: f32 = @floatFromInt(@as(isize, @bitCast(value)));
+        const layout = view.layoutNow();
+        const rows = layout.driveRows(drives.shown().len, view.drive_page);
+        if (rows.pages == 1) return false;
+        const area = layout.drives;
+        const top = layout.driveRow(rows, rows.count);
+        if (x < area.x or x >= area.right() or y < top or y >= top + rows.pitch) return false;
+        view.drive_page = @intCast((rows.page + 1) % rows.pages);
+        return true;
     }
 
     /// `tenths` of a percent as the locale writes a whole percent.
@@ -643,16 +678,20 @@ fn networkTop(looks: *const Looks) u64 {
 }
 
 /// Each drive's bar: blue, orange from three quarters full, red from
-/// nine tenths.
-fn driveBars(brush: *const Brush, layout: Layout, drives: *const Drives) void {
+/// nine tenths. While not all of them have room, the mark at the right of
+/// the line under them that pages on: pointing down while more follow, up
+/// on the last page.
+fn driveBars(brush: *const Brush, layout: Layout, drives: *const Drives, page: u32) void {
     const scale = layout.scale;
     const area = layout.drives;
     const left = area.x + layout.pad;
     const across = area.width - 2 * layout.pad;
-    const thick = 7 * scale;
     const shown = drives.shown();
-    for (shown[0..@min(shown.len, layout.driveRows(shown.len))], 0..) |*drive, index| {
-        const y = layout.driveRow(@intCast(index)) + 21 * scale;
+    const rows = layout.driveRows(shown.len, page);
+    const below: f32 = (if (rows.compact) @as(f32, 18) else 21) * scale;
+    const thick: f32 = (if (rows.compact) @as(f32, 5) else 7) * scale;
+    for (shown[rows.first..][0..rows.count], 0..) |*drive, index| {
+        const y = layout.driveRow(rows, index) + below;
         brush.roundRect(left, y, across, thick, thick / 2);
         brush.fill(&draw.solid(rgb(white, 0.08)));
         const share = @as(f32, @floatFromInt(figures.share(drive.used, drive.bytes))) / 1000;
@@ -662,6 +701,17 @@ fn driveBars(brush: *const Brush, layout: Layout, drives: *const Drives) void {
         brush.roundRect(left, y, filled, thick, thick / 2);
         brush.fill(&draw.linear(&stops, left, 0, left + filled, 0));
     }
+    if (rows.pages == 1) return;
+    const x = area.right() - layout.pad - 5 * scale;
+    const y = layout.driveRow(rows, rows.count) + rows.pitch / 2;
+    const reach = 4 * scale;
+    // The tip below the arms while more follow, above them on the last page.
+    const tip: f32 = if (rows.page + 1 < rows.pages) reach / 2 else -reach / 2;
+    const path = brush.begin();
+    brush.vb.MoveTo(path, x - reach, y - tip);
+    brush.vb.LineTo(path, x, y + tip);
+    brush.vb.LineTo(path, x + reach, y - tip);
+    brush.stroke(&draw.solid(rgb(draw.blue.light, 0.9)), 1.6 * scale);
 }
 
 /// A smooth curve through the points: a Catmull-Rom spline, as cubic
@@ -707,6 +757,31 @@ const Area = struct {
 };
 
 const Circle = struct { x: f32, y: f32, radius: f32, thick: f32 };
+
+/// From one drive's row to the next, in the design's pixels: a drive in
+/// three lines, or in two.
+const roomy_pitch = 46;
+const compact_pitch = 30;
+
+/// Which drives the card shows, and how.
+const DriveRows = struct {
+    /// From one row's top to the next's.
+    pitch: f32,
+    /// Two lines a drive: its name and figures, and its bar.
+    compact: bool = false,
+    /// The first drive shown, and how many are.
+    first: usize = 0,
+    count: usize = 0,
+    /// The pages of drives, 1 while all of them are shown, and the one
+    /// shown.
+    pages: usize = 1,
+    page: usize = 0,
+};
+
+/// How many rows `pitch` apart have room in `room`.
+fn rowsIn(room: f32, pitch: f32) usize {
+    return @intFromFloat(@max(@floor(room / pitch), 0));
+}
 
 /// One core's bar among `count` across `bars`.
 const Bar = struct { x: f32, width: f32, radius: f32 };
@@ -877,18 +952,27 @@ const Layout = struct {
 
     // --- the drives ------------------------------------------------------------------------
 
-    fn driveRow(layout: Layout, row: u32) f32 {
-        return layout.below(layout.drives) + @as(f32, @floatFromInt(row)) * 46 * layout.scale;
+    /// The top of the drives' row `row`.
+    fn driveRow(layout: Layout, rows: DriveRows, row: usize) f32 {
+        return layout.below(layout.drives) + @as(f32, @floatFromInt(row)) * rows.pitch;
     }
 
-    /// How many of `count` drives have room, with a line under them that
-    /// says how many more there are when not all have.
-    fn driveRows(layout: Layout, count: usize) usize {
+    /// How `count` drives are shown: in three lines each while all of
+    /// them have room so, else in two; and when not all have room even
+    /// then, as many as have but one at a time - page `page` of them, after
+    /// the last the first again - with a line under them that pages on.
+    fn driveRows(layout: Layout, count: usize, page: u32) DriveRows {
         const room = layout.drives.bottom() - layout.pad * 0.5 - layout.below(layout.drives);
-        const fits: usize = @intFromFloat(@max(@floor(room / (46 * layout.scale)), 0));
-        if (count <= fits) return count;
-        // The last row's room says how many more.
-        return @max(fits, 1) - 1;
+        const roomy = roomy_pitch * layout.scale;
+        if (count <= rowsIn(room, roomy)) return .{ .pitch = roomy, .count = count };
+        const pitch = compact_pitch * layout.scale;
+        const fits = rowsIn(room, pitch);
+        if (count <= fits) return .{ .pitch = pitch, .compact = true, .count = count };
+        const per_page = @max(fits, 2) - 1;
+        const pages = (count + per_page - 1) / per_page;
+        const shown = @as(usize, page) % pages;
+        const first = shown * per_page;
+        return .{ .pitch = pitch, .compact = true, .first = first, .count = @min(per_page, count - first), .pages = pages, .page = shown };
     }
 };
 
@@ -928,6 +1012,18 @@ const Writer = struct {
     fn heightOf(writer: *Writer, font: ?*graphics.TextFont) f32 {
         writer.wear(font);
         return @floatFromInt(writer.attr(graphics.RPTAG_FontHeight));
+    }
+
+    /// How far under a line's top `font` writes on its baseline.
+    fn baselineOf(writer: *Writer, font: ?*graphics.TextFont) f32 {
+        writer.wear(font);
+        return @floatFromInt(writer.attr(graphics.RPTAG_FontBaseline));
+    }
+
+    /// How wide `words` come out in `font`.
+    fn widthOf(writer: *Writer, font: ?*graphics.TextFont, words: [*:0]const u8) f32 {
+        writer.wear(font);
+        return @floatFromInt(writer.view.gb.TextLength(writer.view.rp, words, lengthOf(words)));
     }
 
     /// `words` in white; see `sayIn`.
@@ -1259,37 +1355,95 @@ const Writer = struct {
         if (found.walks == 0) return writer.middle(area, view.text.get(.MSG_DRIVES_ASKED));
         const shown = found.shown();
         if (shown.len == 0) return writer.middle(area, view.text.get(.MSG_NO_DRIVES));
-        const rows = layout.driveRows(shown.len);
+        const rows = layout.driveRows(shown.len, view.drive_page);
         const left = area.x + layout.pad;
         const right = area.right() - layout.pad;
-        for (shown[0..rows], 0..) |*drive, index| {
-            const y = layout.driveRow(@intCast(index));
-            var buffer: [48]u8 = undefined;
-            const full = view.percent(&buffer, figures.share(drive.used, drive.bytes));
-            const full_width = writer.say(fonts.body, full.ptr, right, y + 1 * scale, .right, 0.85, 0);
-            var name = Line{};
-            name.addField(&drive.name);
-            if (!sameField(&drive.name, &drive.device)) {
-                name.add("  (");
-                name.addField(&drive.device);
-                name.add(":)");
-            }
-            _ = writer.say(fonts.figure, name.text(), left, y, .left, 1, @max(right - left - full_width - 8 * scale, 1));
-            var free_amount = Line{};
-            figures.amount(&free_amount, drive.bytes - drive.used, view.point);
-            var total_amount = Line{};
-            figures.amount(&total_amount, drive.bytes, view.point);
-            var words: [96]u8 = undefined;
-            const said = view.text.format(&words, .MSG_DRIVE_FREE, .{ free_amount.text(), total_amount.text() });
-            _ = writer.say(fonts.small, said.ptr, left, y + 31 * scale, .left, 0.6, right - left);
+        for (shown[rows.first..][0..rows.count], 0..) |*drive, index| {
+            const y = layout.driveRow(rows, index);
+            if (rows.compact) writer.driveLine(drive, left, right, y) else writer.driveLines(drive, left, right, y);
         }
-        if (rows < shown.len) {
-            var words: [48]u8 = undefined;
-            const more = view.text.format(&words, .MSG_DRIVES_MORE, .{@as(u32, @intCast(shown.len - rows))});
-            _ = writer.say(fonts.small, more.ptr, left, layout.driveRow(@intCast(rows)) + 4 * scale, .left, 0.55, right - left);
+        if (rows.pages == 1) return;
+        // The line that pages on, in the colour of what is clicked.
+        const after = shown.len - rows.first - rows.count;
+        var words: [64]u8 = undefined;
+        const said: [*:0]const u8 = if (after > 0)
+            view.text.format(&words, .MSG_DRIVES_MORE, .{@as(u32, @intCast(after))}).ptr
+        else
+            view.text.get(.MSG_DRIVES_BACK);
+        const y = layout.driveRow(rows, rows.count) + (rows.pitch - writer.heightOf(fonts.body)) / 2;
+        _ = writer.sayIn(fonts.body, said, left, y, .left, draw.blue.light, 0.95, @max(right - left - 18 * scale, 1));
+    }
+
+    /// A drive in three lines: its name and how full it is, its bar
+    /// (`driveBars`), and what is free of all it holds.
+    fn driveLines(writer: *Writer, drive: *const Drive, left: f32, right: f32, y: f32) void {
+        const view = writer.view;
+        const fonts = &view.fonts;
+        const scale = writer.scale;
+        var buffer: [48]u8 = undefined;
+        const full = view.percent(&buffer, figures.share(drive.used, drive.bytes));
+        const full_width = writer.say(fonts.body, full.ptr, right, y + 1 * scale, .right, 0.85, 0);
+        const name = driveName(drive);
+        _ = writer.say(fonts.figure, name.text(), left, y, .left, 1, @max(right - left - full_width - 8 * scale, 1));
+        var free_amount = Line{};
+        figures.amount(&free_amount, drive.bytes - drive.used, view.point);
+        var total_amount = Line{};
+        figures.amount(&total_amount, drive.bytes, view.point);
+        var words: [96]u8 = undefined;
+        const said = view.text.format(&words, .MSG_DRIVE_FREE, .{ free_amount.text(), total_amount.text() });
+        _ = writer.say(fonts.small, said.ptr, left, y + 31 * scale, .left, 0.6, right - left);
+    }
+
+    /// A drive in two lines: its name, what is free and how full it is,
+    /// over its bar (`driveBars`). The name keeps two fifths of the line;
+    /// what is free is said with the drive's size where there is room for
+    /// that, without it where there is room for that alone, else not.
+    fn driveLine(writer: *Writer, drive: *const Drive, left: f32, right: f32, y: f32) void {
+        const view = writer.view;
+        const fonts = &view.fonts;
+        const gap = 10 * writer.scale;
+        var buffer: [48]u8 = undefined;
+        const full = view.percent(&buffer, figures.share(drive.used, drive.bytes));
+        const full_width = writer.say(fonts.body, full.ptr, right, y, .right, 0.85, 0);
+        const name = driveName(drive);
+        const line = right - left;
+        var name_room = line - full_width - gap;
+        const free_room = name_room - @min(writer.widthOf(fonts.heading, name.text()), line * 0.4) - gap;
+        var free_amount = Line{};
+        figures.amount(&free_amount, drive.bytes - drive.used, view.point);
+        var total_amount = Line{};
+        figures.amount(&total_amount, drive.bytes, view.point);
+        var long_words: [96]u8 = undefined;
+        var short_words: [96]u8 = undefined;
+        const choices = [2][*:0]const u8{
+            view.text.format(&long_words, .MSG_DRIVE_FREE, .{ free_amount.text(), total_amount.text() }).ptr,
+            view.text.format(&short_words, .MSG_DRIVE_FREE_SHORT, .{free_amount.text()}).ptr,
+        };
+        // On the percent's baseline.
+        const lower = writer.baselineOf(fonts.body) - writer.baselineOf(fonts.small);
+        for (choices) |words| {
+            const width = writer.widthOf(fonts.small, words);
+            if (width > free_room) continue;
+            _ = writer.say(fonts.small, words, right - full_width - gap, y + lower, .right, 0.6, 0);
+            name_room -= width + gap;
+            break;
         }
+        _ = writer.say(fonts.heading, name.text(), left, y, .left, 1, @max(name_room, 1));
     }
 };
+
+/// A drive's name: its volume's, and its device's after it where that is
+/// another.
+fn driveName(drive: *const Drive) Line {
+    var name = Line{};
+    name.addField(&drive.name);
+    if (!sameField(&drive.name, &drive.device)) {
+        name.add("  (");
+        name.addField(&drive.device);
+        name.add(":)");
+    }
+    return name;
+}
 
 /// The system card's rows: a label and its words, one under another while
 /// there is room.

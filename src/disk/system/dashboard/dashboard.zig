@@ -16,7 +16,8 @@
 //!
 //! **The picture** (`view.zig`) is drawn anew at every look, and when a
 //! sizing of the window ends; while the size gadget is held, the last
-//! picture is shown stretched.
+//! picture is shown stretched. A click on the line under the drives,
+//! while not all of them have room, shows the next of them at once.
 //!
 //! The close gadget, Project/Quit or Ctrl-C end it.
 
@@ -62,7 +63,7 @@ const Walker = drives_file.Walker;
 const View = view_file.View;
 
 pub const COMMAND_NAME = "Dashboard";
-const VERSION = "1.0";
+const VERSION = "1.1";
 const DATE = "30.11.2026";
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (" ++ DATE ++ ")\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
@@ -239,6 +240,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     // --- the window -------------------------------------------------------
     const canvas = ib.NewObjectTagList(null, cv.CANVAS_CLASS, &[_]TagItem{
         .{ .tag = gc.GA_ID, .data = ID_CANVAS },
+        .{ .tag = gc.GA_RelVerify, .data = 1 },
         .{ .tag = cv.CANVAS_Width, .data = picture_width },
         .{ .tag = cv.CANVAS_Height, .data = picture_height },
         .{},
@@ -391,6 +393,9 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
                 wc.WMHI_MENUPICK => {
                     const number: u32 = @truncate(word & wc.WMHI_MENUMASK);
                     if (number != mn.MENUNULL and !app.chosen(number)) return dos.RETURN_OK;
+                },
+                wc.WMHI_GADGETUP => {
+                    if (word & wc.WMHI_GADGETMASK == ID_CANVAS and view.clicked(&app.drives)) changed = true;
                 },
                 else => {},
             }

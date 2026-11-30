@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! Host tests of Dashboard's arithmetic: amounts, rates, link speeds and
 //! clock speeds as text, shares of a whole, the time up split, the rings
-//! that keep the last looks, a chart's round top, and temperatures in
-//! either unit.
+//! that keep the last looks, a chart's round top, temperatures in
+//! either unit, and the drives' order.
 
 const std = @import("std");
 const figures = @import("../figures.zig");
+const drives = @import("../drives.zig");
 const testing = std.testing;
 const Line = figures.Line;
 
@@ -127,4 +128,32 @@ test "a line is cut where it is full, its NUL always there" {
     line.clear();
     line.hundredths(1205, 2, ",");
     try testing.expectEqualStrings("12,05", line.slice());
+}
+
+fn driveNamed(name: []const u8, share: bool) drives.Drive {
+    var drive = drives.Drive{ .share = share };
+    @memcpy(drive.name[0..name.len], name);
+    return drive;
+}
+
+test "drives: in the order they came, the machine's own before the shares" {
+    // As the dos list holds them: the newest first.
+    var list = [_]drives.Drive{
+        driveNamed("Films", true),
+        driveNamed("Work", false),
+        driveNamed("Media", true),
+        driveNamed("System", false),
+        driveNamed("Update", true),
+        driveNamed("RAM Disk", false),
+    };
+    drives.order(&list);
+    const expected = [_][]const u8{ "RAM Disk", "System", "Work", "Update", "Media", "Films" };
+    for (list, expected) |drive, name| try testing.expectEqualStrings(name, std.mem.sliceTo(&drive.name, 0));
+    // Nothing to move, and one to turn round.
+    drives.order(list[0..0]);
+    drives.order(list[0..1]);
+    try testing.expectEqualStrings("RAM Disk", std.mem.sliceTo(&list[0].name, 0));
+    drives.order(list[0..2]);
+    try testing.expectEqualStrings("System", std.mem.sliceTo(&list[0].name, 0));
+    try testing.expectEqualStrings("RAM Disk", std.mem.sliceTo(&list[1].name, 0));
 }

@@ -11,7 +11,10 @@
 //! device's name, the name of the volume on the same handler, its size
 //! and what of it is used. A device whose handler has not started is
 //! left as it is: asking it would start it. Requesters are off for the
-//! process, so a drive with nothing in it says so to nobody.
+//! process, so a drive with nothing in it says so to nobody. The drives
+//! are shown in the order they came, as the desktop shows them - the dos
+//! list holds the newest first -, the machine's own before the shares on
+//! other machines (`order`).
 //!
 //! **The window and the walker** share `lock`: the window asks for a walk
 //! (`ask`), the walker walks and signals it, and the window takes the
@@ -46,6 +49,9 @@ pub const Drive = struct {
     bytes: u64 = 0,
     used: u64 = 0,
     write_protected: bool = false,
+    /// A share: a file system on another machine, reached over the
+    /// network.
+    share: bool = false,
 };
 
 /// The drives of one walk.
@@ -182,6 +188,7 @@ pub const Walker = struct {
             const got = sys.Wait(asked_signal | exec.SIGBREAKF_CTRL_C);
             if (got & exec.SIGBREAKF_CTRL_C != 0 or walker.isHalted()) break;
             walker.walk(dl);
+            order(walker.walking.list[0..walker.walking.count]);
             walks +%= 1;
             if (walks == 0) walks = 1;
             walker.walking.walks = walks;
@@ -215,6 +222,7 @@ pub const Walker = struct {
                 .bytes = info.num_blocks * info.bytes_per_block,
                 .used = @min(info.num_blocks_used, info.num_blocks) * info.bytes_per_block,
                 .write_protected = info.disk_state == dos.ID_WRITE_PROTECTED,
+                .share = info.disk_type == dos.smb.ID_SMB_DISK,
             };
             copyName(&drive.device, entry.name);
             copyName(&drive.name, entry.name);
@@ -257,6 +265,29 @@ fn isFileSystem(disk_type: u32) bool {
         => true,
         else => false,
     };
+}
+
+/// A walk's drives, found newest first as the dos list holds them, put
+/// in the order they came, the machine's own before the shares.
+pub fn order(list: []Drive) void {
+    var low: usize = 0;
+    var high = list.len;
+    while (high > low + 1) {
+        high -= 1;
+        const kept = list[low];
+        list[low] = list[high];
+        list[high] = kept;
+        low += 1;
+    }
+    // The shares moved behind, each group keeping its order.
+    var index: usize = 1;
+    while (index < list.len) : (index += 1) {
+        if (list[index].share) continue;
+        const own = list[index];
+        var place = index;
+        while (place > 0 and list[place - 1].share) : (place -= 1) list[place] = list[place - 1];
+        list[place] = own;
+    }
 }
 
 fn copyName(into: *[name_max:0]u8, name: [*:0]const u8) void {

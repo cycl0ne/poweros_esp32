@@ -47,9 +47,14 @@ Dashboard INTERVAL/K/N
   last looks as curves.
 - **Drives**: each file system that is running, by its volume's name, as
   a bar of how full it is - blue, orange from three quarters, red from
-  nine tenths - with what is free of how much. Drives are asked every
-  ten looks, on a process of their own, so a share whose server is slow
-  to answer never holds the window.
+  nine tenths - with what is free of how much. They come in the order
+  they were mounted, as the desktop shows them, the machine's own before
+  the shares on other machines. Where they do not all fit, each takes
+  two lines instead of three, and where even then they do not, the card
+  shows them a page at a time: click "and 3 more" under them for the
+  next page, and "back to the start" on the last for the first again.
+  Drives are asked every ten looks, on a process of their own, so a
+  share whose server is slow to answer never holds the window.
 
 While the window is sized, the picture is shown stretched; it is drawn
 anew once the sizing ends.

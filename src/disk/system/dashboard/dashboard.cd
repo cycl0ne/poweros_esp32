@@ -137,15 +137,21 @@ In
 MSG_SENT (//)
 Out
 ;
-; The drives.
+; The drives: what is free of a drive's size, or what is free alone where
+; its row has no room for more; and the line under them, while not all have
+; room, that a click on shows the next of them with, and the first again.
 MSG_DRIVES_ASKED (//)
 Asking the drives...
 MSG_NO_DRIVES (//)
 No drives
 MSG_DRIVE_FREE (//)
 %s free of %s
+MSG_DRIVE_FREE_SHORT (//)
+%s free
 MSG_DRIVES_MORE (//)
 and %u more
+MSG_DRIVES_BACK (//)
+back to the start
 ;
 ; A share, as a whole percent.
 MSG_PERCENT (//)

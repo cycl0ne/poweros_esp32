@@ -144,7 +144,9 @@ The screen's own pens are set on Prefs' Palette page and kept in
   temperature's bar from teal through green, yellow and orange to red as
   it heats; what the network receives in teal and what it sends in
   orange; a drive's bar blue, orange from three quarters full, red from
-  nine tenths.
+  nine tenths, and the line under the drives that shows the next of
+  them in blue's light tone, with a chevron at its end pointing down,
+  or up where it shows the first again.
 
 **Docklets** draw on the same shapes in the screen's pens: the clock's
 face in the shine pen ringed in the text pen, the CPU's bars in the fill
