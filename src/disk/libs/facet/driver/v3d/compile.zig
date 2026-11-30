@@ -832,13 +832,14 @@ pub const profile: spirv.Profile = .{
         .image_sample_explicit_lod,    .image_sample_dref_explicit_lod,
         // An input attachment read where the pixel is, a subpassLoad
         // (since 1.215), or a storage image's texel; and one written
-        // (since 1.218); and a storage image's size (since 1.219).
+        // (since 1.218); and a storage image's size (since 1.219), and
+        // an image of four's, and its samples (since 1.263).
         .image_read,                     .image_write,
-        .image_query_size,
+        .image_query_size,             .image_query_samples,
         // The bit operations, as nir_lower_alu and nir_opt_algebraic lower
         // them for a device of no BFE, BFM or BFI (since 1.202).
-                    .bit_field_insert,               .bit_field_s_extract,            .bit_field_u_extract,
-        .bit_reverse,                  .bit_count,
+                   .bit_field_insert,               .bit_field_s_extract,
+        .bit_field_u_extract,          .bit_reverse,                    .bit_count,
         // A compute program's workgroup waiting for all its invocations
         // (since 1.203).
                              .control_barrier,
@@ -1095,6 +1096,10 @@ pub const Tag = enum {
     /// uniform the draw writes (ntq_emit_tex, nir_to_vir.c:972-975; since
     /// 1.181).
     texture_levels,
+    /// How many samples a texel of the image of four `at` names has,
+    /// NIR's texture_samples: a uniform the draw writes (ntq_emit_tex,
+    /// nir_to_vir.c:976-978; since 1.263).
+    texture_samples,
     /// A texel of a storage image, NIR's image_load: of the image `at`
     /// names, at the integer coordinate `a`, the layer or the slice its
     /// third word where the image has one. An image of 8 bits a channel
@@ -1730,7 +1735,7 @@ pub const TextureSize = struct {
     unit: u8 = 0,
     field: Field = .width,
 
-    pub const Field = enum(u8) { width, height, depth, array_size, levels };
+    pub const Field = enum(u8) { width, height, depth, array_size, levels, samples };
 };
 
 /// A `.sampler` word: the unit, and the bits the program sets of the
@@ -2507,8 +2512,9 @@ pub fn compile(work: *Work, words: []const u32) Error!Code {
         } else if (each.lookup != .implicit or !std.mem.eql(i8, &each.offsets, &.{ 0, 0, 0 })) {
             return Error.Operands;
         },
-        // Nor does one ask for an image's size (since 1.181).
-        .texture_size, .texture_levels => return Error.Samplers,
+        // Nor does one ask for an image's size (since 1.181), or its
+        // samples (since 1.263).
+        .texture_size, .texture_levels, .texture_samples => return Error.Samplers,
         // Nor does any compute beyond a sum and a product.
         .sub, .min, .max, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2 => return Error.Body,
         .select, .set_less, .sat, .sin, .cos, .sign, .logic, .integer => return Error.Body,
@@ -2719,6 +2725,8 @@ fn compileRead(work: *Work, allocator: std.mem.Allocator, compiler: *const vir.C
             .texture_depth => .{ .texture_size = .{ .unit = try units.at(data), .field = .depth } },
             .texture_array_size => .{ .texture_size = .{ .unit = try units.at(data), .field = .array_size } },
             .texture_levels => .{ .texture_size = .{ .unit = try units.at(data), .field = .levels } },
+            // An image of four's samples (since 1.263).
+            .texture_samples => .{ .texture_size = .{ .unit = try units.at(data), .field = .samples } },
             // A storage image's, which v3dv answers as a texture's
             // (get_texture_size_from_image_view, v3dv_uniforms.c:378-416;
             // since 1.219).
@@ -2826,7 +2834,7 @@ const Units = struct {
         for (work.program()) |each| {
             const fetches = each.tag == .sample and each.lookup.fetches();
             const storage = each.tag == .image_load or each.tag == .image_store or each.tag == .image_size;
-            if (each.tag != .texture_size and each.tag != .texture_levels and !fetches and !storage) continue;
+            if (each.tag != .texture_size and each.tag != .texture_levels and each.tag != .texture_samples and !fetches and !storage) continue;
             if (units.of_declared[each.at] != no_unit) continue;
             const declared = work.samplers[each.at];
             const unit: u8 = units.find(declared) orelse made: {
@@ -4223,7 +4231,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         // nir_opt_cse before nir_opt_peephole_select
                         // (nir_to_vir.c:2265, :2269-2279), which finds
                         // the arm without it (since 1.185).
-                        .image_sample_implicit_lod, .image_sample_dref_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_explicit_lod, .image_fetch, .image_query_size_lod, .image_query_levels => texture = true,
+                        .image_sample_implicit_lod, .image_sample_dref_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_explicit_lod, .image_fetch, .image_query_size_lod, .image_query_levels, .image_query_samples => texture = true,
                         // A subpassLoad is a txf; a storage image's texel
                         // read or written an image_load or an
                         // image_store, intrinsics
@@ -4234,8 +4242,11 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                             texture = true;
                         },
                         .image_write => selection.keep(),
-                        // And an image_size (since 1.219).
-                        .image_query_size => selection.keep(),
+                        // And an image_size (since 1.219); an image of
+                        // four's size is a txs (since 1.263).
+                        .image_query_size => if (storageOf(work, operands, 2) != null) selection.keep() else {
+                            texture = true;
+                        },
                         // An atomic or a barrier is neither either: it
                         // would run where the arm is not taken (since
                         // 1.169).
@@ -6695,7 +6706,7 @@ fn armCost(work: *const Work, from: u16, to: u16) u32 {
             // A tex in an arm that is flattened is one nir_opt_cse took
             // for one before the selection (`takenBefore`), which is not
             // in the arm when it is counted (since 1.185).
-            .sample, .sample_compared, .texture_size, .texture_levels => continue,
+            .sample, .sample_compared, .texture_size, .texture_levels, .texture_samples => continue,
             // A load_ubo is let through only where it may be speculated
             // (nir_opt_peephole_select.c:132-141), which none from vtn
             // may: no limit flattens its arm (since 1.160). A load_ssbo
@@ -8133,7 +8144,7 @@ fn readsOf(each: Step) [4]?u16 {
         .sample_compared => .{ each.a, each.b, if (each.lookup.leveled()) each.from[0] else null, null },
         // A size's level (since 1.181).
         .texture_size => .{ each.from[0], null, null, null },
-        .texture_levels => .{ null, null, null, null },
+        .texture_levels, .texture_samples => .{ null, null, null, null },
         .ssbo_store, .scratch_store, .shared_store => .{ each.a, if (each.from[0] != none) each.from[0] else null, null, null },
         .ssbo_atomic, .shared_atomic => .{ each.a, if (each.from[0] != none) each.from[0] else null, if (each.from[1] != none) each.from[1] else null, null },
         // A load_shared's offset, where it is computed (since 1.203).
@@ -8199,7 +8210,7 @@ fn renameReads(each: *Step, renamed: *const [most_steps]u16) void {
             if (each.lookup.leveled()) each.from[0] = renamed[each.from[0]];
         },
         .texture_size => each.from[0] = renamed[each.from[0]],
-        .texture_levels => {},
+        .texture_levels, .texture_samples => {},
         else => {
             if (reads[0] != null) each.a = renamed[each.a];
             if (reads[1] != null) each.b = renamed[each.b];
@@ -8236,7 +8247,7 @@ fn replaceUses(work: *Work, from: u16, to: u16) void {
             .texture_size => if (user.from[0] == from) {
                 user.from[0] = to;
             },
-            .texture_levels => {},
+            .texture_levels, .texture_samples => {},
             else => {
                 const reads = readsOf(user.*);
                 if (reads[0] != null and user.a == from) user.a = to;
@@ -9427,7 +9438,9 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
         // An input attachment's subpassLoad, or a storage image's texel
         // (since 1.218).
         .image_read => if (storageOf(work, operands, 2) != null) try readStorage(work, operands) else try readSubpass(work, operands),
-        .image_query_size => try sizeOfStorage(work, operands),
+        // A storage image's size (since 1.219), or an image of four's
+        // (since 1.263).
+        .image_query_size => if (storageOf(work, operands, 2) != null) try sizeOfStorage(work, operands) else try sizeOfFour(work, operands),
         .image_write => try writeStorage(work, operands),
         .image => {
             // ResultType, Result, SampledImage: the image of a sampled
@@ -9472,6 +9485,20 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             const which = work.sampler_of[try idOf(operands[2])];
             if (which == none) return Error.Body;
             work.step_of[id] = try put(work, .{ .tag = .texture_levels, .kind = .f32x1, .at = which });
+        },
+        .image_query_samples => {
+            // ResultType, Result, Image: vtn's texture_samples, one
+            // integer, of an image of four alone (spirv_to_nir.c:
+            // 3137-3141), which v3d answers with a uniform the draw writes
+            // of the image's samples (ntq_emit_tex, nir_to_vir.c:976-978;
+            // v3dv_uniforms.c:410-412; since 1.263).
+            if (operands.len != 3) return Error.Body;
+            const type_id = try idOf(operands[0]);
+            if (!isIntegerType(work, type_id) or try kindOf(work, type_id) != .f32x1) return Error.Type;
+            const id = try idOf(operands[1]);
+            const which = work.sampler_of[try idOf(operands[2])];
+            if (which == none or !work.samplers[which].multisampled) return Error.Body;
+            work.step_of[id] = try put(work, .{ .tag = .texture_samples, .kind = .f32x1, .at = which });
         },
         .vector_times_scalar => {
             if (operands.len != 4) return Error.Body;
@@ -12719,6 +12746,27 @@ fn sizeOfStorage(work: *Work, operands: []const u32) Error!void {
     work.step_of[id] = try put(work, .{ .tag = .image_size, .kind = kind, .at = which });
 }
 
+/// OpImageQuerySize of a sampled image of four, textureSize of a
+/// sampler2DMS: vtn's txs, of no level (spirv_to_nir.c:3098-3108), which
+/// ntq_emit_txs answers from the uniforms the draw writes of the view's
+/// sides (nir_to_vir.c:915-960), each minified to level 0 here, the one
+/// level an image of four has. Two integers, or three for an array, its
+/// layers last and not minified (:944-947; since 1.263). Of a sampled
+/// image of one sample it is no Vulkan program's, and refused.
+fn sizeOfFour(work: *Work, operands: []const u32) Error!void {
+    // ResultType, Result, Image.
+    if (operands.len != 3) return Error.Body;
+    const type_id = try idOf(operands[0]);
+    if (!isIntegerType(work, type_id)) return Error.Type;
+    const id = try idOf(operands[1]);
+    const which = work.sampler_of[try idOf(operands[2])];
+    if (which == none or !work.samplers[which].multisampled) return Error.Body;
+    const kind = try kindOf(work, type_id);
+    const sizes: Kind = if (work.samplers[which].dim == .layers) .f32x3 else .f32x2;
+    if (kind != sizes) return Error.Type;
+    work.step_of[id] = try put(work, .{ .tag = .texture_size, .kind = kind, .at = which, .from = .{ try immediate(work, 0.0), 0, 0, 0 } });
+}
+
 /// lower_gradient (nir_lower_tex.c:855-912): the level a gradient's
 /// sample is taken at, which replace_gradient_with_lod makes the txl's
 /// lod (:690-704). The size of level 0, a txs at the integer 0
@@ -13035,7 +13083,7 @@ fn settle(work: *Work) Error!void {
             // Refused by `compile` before the plan is laid out.
             .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return Error.Storage,
             .compare, .discard => return Error.Discards,
-            .sample_compared, .texture_size, .texture_levels => return Error.Samplers,
+            .sample_compared, .texture_size, .texture_levels, .texture_samples => return Error.Samplers,
             .begin_if, .begin_else, .end_if, .phi => return Error.Branches,
             .sub, .min, .max, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2 => return Error.Body,
             .select, .set_less, .sat, .sin, .cos, .sign, .logic, .integer => return Error.Body,
@@ -16486,6 +16534,80 @@ test "a texture's levels are the draw's word of them, as ntq_emit_tex reads quer
     try testing.expectEqual(@as(usize, 1), countOf(code, "itof "));
 }
 
+/// `words` with every instruction of `from` made one of `to`, of the same
+/// word count: a query of one image asked of another.
+fn withOpcode(comptime words: []const u32, comptime from: spirv.Op, comptime to: spirv.Op) [words.len]u32 {
+    comptime {
+        var copy: [words.len]u32 = words[0..words.len].*;
+        var k: usize = 5;
+        while (k < copy.len) : (k += copy[k] >> 16) {
+            if (copy[k] & 0xFFFF == @intFromEnum(from)) copy[k] = (copy[k] & 0xFFFF0000) | @intFromEnum(to);
+        }
+        return copy;
+    }
+}
+
+test "textureSize and textureSamples of a sampler2DMS are the draw's words of the view's sides and the image's samples, as ntq_emit_txs and ntq_emit_tex read them" {
+    // OpImageQuerySize of an image of four is vtn's txs of no level
+    // (spirv_to_nir.c:3098-3108), its sides at level 0, the one level it
+    // has (ntq_emit_txs, nir_to_vir.c:915-960). OpImageQuerySamples is
+    // its texture_samples (:3137-3141), QUNIFORM_TEXTURE_SAMPLES
+    // (nir_to_vir.c:976-978), which v3dv answers with the image's samples
+    // (v3dv_uniforms.c:410-412). The size places the fetch and the count
+    // picks its sample, so the three words come first, and the fetch
+    // after (since 1.263).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_size_four);
+    try testing.expect(work.samplers[0].multisampled);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .texture_size));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .texture_samples));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sample));
+    // At level 0, the integer.
+    for (work.program()) |each| if (each.tag == .texture_size) {
+        try testing.expectEqual(Kind.f32x2, each.kind);
+        try testing.expectEqual(@as(?u32, 0), floatBits(&work, partOf(&work, each.from[0], 0)));
+    };
+    try testing.expectEqualSlices(Word, &sizesOf(&.{ .width, .height, .samples }), code.stream()[0..3]);
+    var units: usize = 0;
+    for (code.stream()) |word| switch (word) {
+        .texture_size => |size| {
+            try testing.expectEqual(@as(u8, 0), size.unit);
+            units += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 3), units);
+    // Of an array of them, the size's third integer is the array's layers,
+    // which is not minified (:944-947).
+    var layers: Work = .{};
+    const layers_code = try throughMesa(&layers, &reference.glslc_size_four_layers);
+    try testing.expect(layers.samplers[0].multisampled);
+    try testing.expectEqual(SamplerDim.layers, layers.samplers[0].dim);
+    for (layers.program()) |each| if (each.tag == .texture_size) try testing.expectEqual(Kind.f32x3, each.kind);
+    try testing.expectEqualSlices(Word, &sizesOf(&.{ .width, .height, .array_size, .samples }), layers_code.stream());
+    try testing.expectEqual(@as(usize, 2), countOf(layers_code, "shr "));
+    // The samples asked alone: the query gives the image its unit, as
+    // one of its levels does.
+    var alone: Work = .{};
+    const alone_code = try throughMesa(&alone, &reference.glslc_samples_four);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&alone, .texture_samples));
+    try testing.expectEqualSlices(Word, &sizesOf(&.{.samples}), alone_code.stream());
+    try testing.expectEqual(@as(usize, 1), countOf(alone_code, "itof "));
+    // Neither is asked of an image of one sample, which vtn asserts
+    // (:3098-3108, :3139): glslc_levels' OpImageQueryLevels of a
+    // sampler2D made either.
+    var single: Work = .{};
+    try expectRefusal(Error.Body, throughMesa(&single, &comptime withOpcode(&reference.glslc_levels, .image_query_levels, .image_query_samples)));
+    single = .{};
+    try expectRefusal(Error.Body, throughMesa(&single, &comptime withOpcode(&reference.glslc_levels, .image_query_levels, .image_query_size)));
+    // A size of one integer, %6, is not an image of four's.
+    var short: Work = .{};
+    try expectRefusal(Error.Type, throughMesa(&short, &comptime patched(&reference.glslc_size_four, .image_query_size, 0, 0, 6)));
+    // Nor is a count of two, %7.
+    short = .{};
+    try expectRefusal(Error.Type, throughMesa(&short, &comptime patched(&reference.glslc_size_four, .image_query_samples, 0, 0, 7)));
+}
+
 test "a query and a sample of one texture are one unit, a comparison in it or not, and a size nothing reads is no word" {
     // The query's unit is the sample's; the sample's P0 and P1 and the
     // sizes are the stream's in the order the program reads them.
@@ -16519,6 +16641,14 @@ test "a query in a selection's arm keeps the arm, as any tex instruction does" {
     try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_if));
     try testing.expectEqual(@as(usize, 0), stepsOf(&work, .select));
     try testing.expectEqual(@as(usize, 2), countOf(code, "shr "));
+    // An image of four's size and its samples, each in an arm of its own,
+    // are txs and texture_samples, tex instructions too (since 1.263).
+    var four: Work = .{};
+    _ = try throughMesa(&four, &reference.glslc_four_arms);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&four, .begin_if));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&four, .select));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&four, .texture_size));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&four, .texture_samples));
 }
 
 test "a query's level that nir_opt_cse makes an earlier step's is read from that step" {

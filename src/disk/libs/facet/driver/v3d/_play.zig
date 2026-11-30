@@ -1713,11 +1713,12 @@ fn idsOf(values: compile.SystemValues) cl.Ids {
 const Configuration = struct {
     texture: u32,
     sampler: u32,
-    /// The view's width, height and depth at its first level, its layers
-    /// and its levels, in `compile.TextureSize.Field`'s order: what
-    /// get_texture_size_from_image_view answers (v3dv_uniforms.c:378-416),
-    /// a 3D image's slices its depth (since 1.181).
-    sizes: [5]u32 = @splat(0),
+    /// The view's width, height and depth at its first level, its layers,
+    /// its levels and its image's samples, in `compile.TextureSize.Field`'s
+    /// order: what get_texture_size_from_image_view answers
+    /// (v3dv_uniforms.c:378-416), a 3D image's slices its depth (since
+    /// 1.181), and the samples since 1.263.
+    sizes: [6]u32 = @splat(0),
 };
 
 /// Where a channel of a view's swizzle comes from, as the TMU's state names
@@ -1768,12 +1769,13 @@ fn tmuConfiguration(queue: *Queue, set: u32, binding: u32, how: tiling.Sampled, 
     // vk_image_view's extent is its first level's (vk_image.c), which v3dv
     // does not minify again (v3dv_uniforms.c:388-393).
     const level = @min(view.base_level, 31);
-    const sizes = [5]u32{
+    const sizes = [6]u32{
         @max(image.width >> @intCast(level), 1),
         @max(image.height >> @intCast(level), 1),
         if (image.volume) @max(image.layers >> @intCast(level), 1) else 1,
         cubes,
         view.level_count,
+        image.samples,
     };
     return .{ .texture = tiling.parameter0(state.address), .sampler = tiling.parameter1(sampler.address, how.unnormalized), .sizes = sizes };
 }

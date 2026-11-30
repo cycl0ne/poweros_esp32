@@ -836,6 +836,8 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         },
         // ntq_emit_tex's query_levels (nir_to_vir.c:972-975; since 1.181).
         .texture_levels => try storeDef(e, at, 0, try c.uniform(.texture_levels, each.at)),
+        // And its texture_samples (:976-978; since 1.263).
+        .texture_samples => try storeDef(e, at, 0, try c.uniform(.texture_samples, each.at)),
         // ntq_emit_alu's comparisons (nir_to_vir.c:1727): the comparison
         // into the flags, and the bool made of them.
         .compare => {

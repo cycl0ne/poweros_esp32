@@ -49,6 +49,7 @@ pub fn uniform(w: *Writer, contents: vir.Uniform, data: u32) Writer.Error!void {
         .texture_depth => try w.print("tex[{d}].depth", .{signed}),
         .texture_array_size => try w.print("tex[{d}].array_size", .{signed}),
         .texture_levels => try w.print("tex[{d}].levels", .{signed}),
+        .texture_samples => try w.print("tex[{d}].samples", .{signed}),
         .image_width => try w.print("img[{d}].width", .{signed}),
         .image_height => try w.print("img[{d}].height", .{signed}),
         .image_depth => try w.print("img[{d}].depth", .{signed}),

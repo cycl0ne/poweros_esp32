@@ -254,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.108 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.109 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -2002,6 +2002,44 @@ fn fourFetchedFragment(fragments: *const shader.Fragments) callconv(.c) void {
             color.* = given.sampleOf(band).colorAt(0, 0, x, y);
         }
         out.* = colors;
+    }
+}
+
+/// What `shipped_size_four` computes, for the cores: the sides and the
+/// samples of the image of four bound at set 0, binding 0, as
+/// textureSize and textureSamples give them (`Texture.width`, `height`
+/// and `samples`); of the texel at the place the two floats of varying 0
+/// times the sides make integers towards zero, the sample the first
+/// float times 8, its two lowest bits, modulo the samples, says, its red
+/// and green 0.8 of themselves; the blue the width over 1000 and the
+/// alpha the height times the samples over 2000 (since 1.109).
+fn fourSizedFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const given = fragments.resources.sampled(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    const across: f32 = @floatFromInt(given.width(0));
+    const down: f32 = @floatFromInt(given.height(0));
+    const samples = @max(given.samples, 1);
+    const blues: shader.Pixels = @splat(across / 1000.0);
+    const alpha: shader.Pixels = @splat(@as(f32, @floatFromInt(given.height(0) * samples)) / 2000.0);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const row = rows.at(quad);
+        const w = @as(shader.Pixels, @splat(1)) / row[0];
+        const us: [4]f32 = row[1] * w;
+        const vs: [4]f32 = row[2] * w;
+        // A loop, not an inline one, so that one sample's copy of the
+        // texture is on the stack, not four.
+        var reds: [4]f32 = undefined;
+        var greens: [4]f32 = undefined;
+        for (us, vs, &reds, &greens) |u, v, *r, *g| {
+            const x: u32 = @bitCast(towardZero(u * across));
+            const y: u32 = @bitCast(towardZero(v * down));
+            const band: u32 = (@as(u32, @bitCast(towardZero(u * 8.0))) & 3) % samples;
+            const texel = given.sampleOf(band).colorAt(0, 0, x, y);
+            r.* = @as(f32, @floatFromInt(texel >> 16 & 0xFF)) / 255.0 * 0.8;
+            g.* = @as(f32, @floatFromInt(texel >> 8 & 0xFF)) / 255.0 * 0.8;
+        }
+        out.* = channelOf(alpha) << @splat(24) | channelOf(reds) << @splat(16) | channelOf(greens) << @splat(8) | channelOf(blues);
     }
 }
 
@@ -4045,6 +4083,8 @@ const shipped_entries = [_]shader.Entry{
     // A vector made partly constant in the V3D's loop of passes (since
     // 1.108).
     shader.fragment("shipped partly in loop", curveFragment(partlyInLoopOf), 4),
+    // textureSize and textureSamples of an image of four (since 1.109).
+    shader.fragment("shipped size four", &fourSizedFragment, 2),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -4403,6 +4443,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_wide_stored),          shader.Spirv.of(&shipped_wide_numbers),     shader.Spirv.of(&shipped_narrow_stored),       shader.Spirv.of(&shipped_narrow_numbers),
     shader.Spirv.of(&shipped_snorm_stored),         shader.Spirv.of(&shipped_snorm_numbers),    shader.Spirv.of(&shipped_ten_stored),          shader.Spirv.of(&shipped_ten_numbers),
     shader.Spirv.of(&shipped_robust),               shader.Spirv.of(&shipped_robust_read),      shader.Spirv.of(&shipped_robust_vertex),       shader.Spirv.of(&shipped_partly_in_loop),
+    shader.Spirv.of(&shipped_size_four),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -5278,6 +5319,89 @@ const shipped_whole_shown = [_]u32{
     0x0000002C, 0x00070050, 0x00000016, 0x0000002B, 0x0000001E, 0x00000024,
     0x00000029, 0x0000002A, 0x0003003E, 0x00000018, 0x0000002B, 0x000100FD,
     0x00010038,
+};
+
+/// glslc's own output, at -O, for textureSize and textureSamples of a
+/// sampler2DMS: OpImageQuerySize and OpImageQuerySamples of an image of
+/// four, which the V3D answers with the words the draw writes of the
+/// view's sides and of the image's samples (facet 1.263); the V3D's half
+/// of "shipped size of four samples", whose cores' half is
+/// `fourSizedFragment` (since 1.109). The V3D's host tests'
+/// glslc_size_four.
+///
+/// ```glsl
+/// #version 450
+/// #extension GL_ARB_shader_texture_image_samples : require
+/// // facet 1.263: textureSize and textureSamples of a sampler2DMS, SPIR-V's
+/// // OpImageQuerySize and OpImageQuerySamples of an image of four. The size
+/// // places the fetch, and the samples pick the sample, so that a wrong one
+/// // shows; the blue and the alpha are each the size and the count, none
+/// // a channel at a half of a byte.
+/// layout(set = 0, binding = 0) uniform sampler2DMS picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     ivec2 size = textureSize(picture);
+///     int samples = textureSamples(picture);
+///     vec4 texel = texelFetch(picture, ivec2(at * vec2(size)), (int(at.x * 8.0) & 3) % samples);
+///     outColor = vec4(texel.rg * 0.8, float(size.x) / 1000.0, float(size.y * samples) / 2000.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag size_four.frag -o size_four.spv   # 294 words
+/// spirv-val --target-env vulkan1.0 size_four.spv   # no output, and 0
+/// ```
+const shipped_size_four = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000004B, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000032, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x0000001D,
+    0x00000032, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x0000000E,
+    0x00000021, 0x00000000, 0x00040047, 0x0000000E, 0x00000022, 0x00000000,
+    0x00040047, 0x0000001D, 0x0000001E, 0x00000000, 0x00040047, 0x00000032,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000001, 0x00040017,
+    0x00000007, 0x00000006, 0x00000002, 0x00030016, 0x0000000A, 0x00000020,
+    0x00090019, 0x0000000B, 0x0000000A, 0x00000001, 0x00000000, 0x00000000,
+    0x00000001, 0x00000001, 0x00000000, 0x0003001B, 0x0000000C, 0x0000000B,
+    0x00040020, 0x0000000D, 0x00000000, 0x0000000C, 0x0004003B, 0x0000000D,
+    0x0000000E, 0x00000000, 0x00040017, 0x00000017, 0x0000000A, 0x00000004,
+    0x00040017, 0x0000001B, 0x0000000A, 0x00000002, 0x00040020, 0x0000001C,
+    0x00000001, 0x0000001B, 0x0004003B, 0x0000001C, 0x0000001D, 0x00000001,
+    0x00040015, 0x00000023, 0x00000020, 0x00000000, 0x0004002B, 0x00000023,
+    0x00000024, 0x00000000, 0x00040020, 0x00000025, 0x00000001, 0x0000000A,
+    0x0004002B, 0x0000000A, 0x00000028, 0x41000000, 0x0004002B, 0x00000006,
+    0x0000002B, 0x00000003, 0x00040020, 0x00000031, 0x00000003, 0x00000017,
+    0x0004003B, 0x00000031, 0x00000032, 0x00000003, 0x0004002B, 0x0000000A,
+    0x00000035, 0x3F4CCCCD, 0x0004002B, 0x0000000A, 0x00000049, 0x3A83126F,
+    0x0004002B, 0x0000000A, 0x0000004A, 0x3A03126F, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000C, 0x0000000F, 0x0000000E, 0x00040064, 0x0000000B, 0x00000010,
+    0x0000000F, 0x00040068, 0x00000007, 0x00000011, 0x00000010, 0x0004003D,
+    0x0000000C, 0x00000014, 0x0000000E, 0x00040064, 0x0000000B, 0x00000015,
+    0x00000014, 0x0004006B, 0x00000006, 0x00000016, 0x00000015, 0x0004003D,
+    0x0000000C, 0x0000001A, 0x0000000E, 0x0004003D, 0x0000001B, 0x0000001E,
+    0x0000001D, 0x0004006F, 0x0000001B, 0x00000020, 0x00000011, 0x00050085,
+    0x0000001B, 0x00000021, 0x0000001E, 0x00000020, 0x0004006E, 0x00000007,
+    0x00000022, 0x00000021, 0x00050041, 0x00000025, 0x00000026, 0x0000001D,
+    0x00000024, 0x0004003D, 0x0000000A, 0x00000027, 0x00000026, 0x00050085,
+    0x0000000A, 0x00000029, 0x00000027, 0x00000028, 0x0004006E, 0x00000006,
+    0x0000002A, 0x00000029, 0x000500C7, 0x00000006, 0x0000002C, 0x0000002A,
+    0x0000002B, 0x0005008B, 0x00000006, 0x0000002E, 0x0000002C, 0x00000016,
+    0x00040064, 0x0000000B, 0x0000002F, 0x0000001A, 0x0007005F, 0x00000017,
+    0x00000030, 0x0000002F, 0x00000022, 0x00000040, 0x0000002E, 0x0007004F,
+    0x0000001B, 0x00000034, 0x00000030, 0x00000030, 0x00000000, 0x00000001,
+    0x0005008E, 0x0000001B, 0x00000036, 0x00000034, 0x00000035, 0x00050051,
+    0x00000006, 0x00000038, 0x00000011, 0x00000000, 0x0004006F, 0x0000000A,
+    0x00000039, 0x00000038, 0x00050085, 0x0000000A, 0x0000003B, 0x00000039,
+    0x00000049, 0x00050051, 0x00000006, 0x0000003E, 0x00000011, 0x00000001,
+    0x00050084, 0x00000006, 0x00000040, 0x0000003E, 0x00000016, 0x0004006F,
+    0x0000000A, 0x00000041, 0x00000040, 0x00050085, 0x0000000A, 0x00000043,
+    0x00000041, 0x0000004A, 0x00050051, 0x0000000A, 0x00000044, 0x00000036,
+    0x00000000, 0x00050051, 0x0000000A, 0x00000045, 0x00000036, 0x00000001,
+    0x00070050, 0x00000017, 0x00000046, 0x00000044, 0x00000045, 0x0000003B,
+    0x00000043, 0x0003003E, 0x00000032, 0x00000046, 0x000100FD, 0x00010038,
 };
 
 /// glslc's own output, at -O, for a sample of an image of four at the
@@ -17754,6 +17878,20 @@ const Cases = struct {
     /// with no copy, the V3D's frame storing the four where its TMU fetches
     /// them (since 1.74).
     fn drawnFourFetched(side: *Side) Failure!void {
+        try drawnFourThrough(side, "shipped fetch four");
+    }
+    /// The image of four drawn as `drawnFourFetched` draws it, and glslc's
+    /// `shipped_size_four` over the quad: textureSize and textureSamples
+    /// of it place a fetch and pick its sample, and make the blue and the
+    /// alpha, which the V3D reads as words the draw writes of the view and
+    /// the image (facet 1.263; since 1.109).
+    fn drawnFourSized(side: *Side) Failure!void {
+        try drawnFourThrough(side, "shipped size four");
+    }
+    /// The far and the near triangle and the glass at four samples, as
+    /// `drawnFourFetched` draws them, then the quad over all of the
+    /// picture through `fragment`, which reads the image of four.
+    fn drawnFourThrough(side: *Side, comptime fragment: [:0]const u8) Failure!void {
         const fb = side.fb;
         const clears = [2]facet.ClearValue{ .{ .color = .{ .float32 = .{ 0.3, 0.12, 0.05, 1 } } }, .{ .depth_stencil = .{ .depth = 1 } } };
         fb.CmdBeginRenderPass(side.commands.?, &.{ .render_pass = side.four_drawn_pass.?, .framebuffer = side.four_drawn_frame.?, .render_area = side.areaOf(null), .clear_value_count = 2, .clear_values = &clears }, .@"inline");
@@ -17765,7 +17903,7 @@ const Cases = struct {
         side.draw(glass_at, 3);
         side.end();
         side.lookAtDrawn(side.four_drawn.?, side.four_drawn_set.?);
-        try side.use(.{ .vertex = "texture", .fragment = "shipped fetch four", .layout = side.sampler_layout.? });
+        try side.use(.{ .vertex = "texture", .fragment = fragment, .layout = side.sampler_layout.? });
         side.draw(quad_at, 6);
         side.end();
     }
@@ -18715,6 +18853,9 @@ const cases = [_]Case{
     .{ .name = "drawn into and sampled, r5g6b5", .run = Cases.drawnThenSampled(2, 0), .slack = 9 },
     .{ .name = "drawn into level 1 and sampled", .run = Cases.drawnThenSampled(0, 1) },
     .{ .name = "four samples drawn into and fetched", .run = &Cases.drawnFourFetched },
+    // 1.109: their sides and samples asked, textureSize and
+    // textureSamples (facet 1.263).
+    .{ .name = "shipped size of four samples", .run = &Cases.drawnFourSized },
     // 1.106: the same samples fetched by a function the cores run.
     .{ .name = "four samples fetched by a function", .run = &Cases.fetchedByFunction },
     .{ .name = "four samples resolved into an image sampled", .run = Cases.resolvedThenSampled(null) },

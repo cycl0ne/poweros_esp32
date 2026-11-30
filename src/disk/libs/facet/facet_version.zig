@@ -8672,4 +8672,13 @@ pub const LIBRARY_VERSION = 1;
 /// folded floats alone. glslc_partly_in_loop's first two pairs are an
 /// operation of one float each, and its third a constant: 24 instructions
 /// where there were 32. V3D-only.
-pub const LIBRARY_REVISION = 262;
+///
+/// 263: **textureSize and textureSamples of an image of four**
+/// (docs/facet-vulkan10.md item 61). OpImageQuerySize of a sampled image
+/// of four is a `texture_size` at level 0, vtn's txs of no level
+/// (spirv_to_nir.c:3098-3108), and OpImageQuerySamples a
+/// `texture_samples`, QUNIFORM_TEXTURE_SAMPLES (nir_to_vir.c:976-978),
+/// which the V3D's draw answers with the image's samples
+/// (v3dv_uniforms.c:410-412). The front end refused both until then.
+/// Facet-wide.
+pub const LIBRARY_REVISION = 263;
