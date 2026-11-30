@@ -49,8 +49,9 @@ fn AddPCIIntServer(base: *PCIBase, device: *pci.PCIDevice, server: *exec.Interru
 **RESULT**
 
 True when the server is on the line; false for a function that has
-no INTx line (`interrupt_pin` 0), or signals messages instead
-(AllocPCIVectors), which switched it off.
+no INTx line (`interrupt_pin` 0) or none routed (`interrupt` 0),
+signals messages instead (AllocPCIVectors), which switched it off, or
+has two servers on its line already.
 
 **BEHAVIOR**
 
@@ -67,11 +68,18 @@ interrupt number the line ends up on, and answers non-zero when the
 interrupt was its function's: the line may be shared with other
 functions, whose servers come after.
 
+Where the host bridge's description arrives after the walk and routes
+the function's line elsewhere (PART_PciRoutes) - a machine whose
+firmware's tables are read once the system runs -, the library moves
+the server to the new line, and `interrupt` says that one from then
+on.
+
 **CONTEXT**
 
 - Waits: no. The server itself must not wait.
 - Interrupts: safe. It takes Disable.
-- Locks: takes Disable, which guards the chains.
+- Locks: takes Disable, which guards the chains and the function's
+  servers.
 - Process: a Task will do.
 
 **OWNERSHIP**
@@ -789,15 +797,20 @@ Nothing.
 
 **BEHAVIOR**
 
-The server is off its chain when this returns and is not run again.
-Where the bridge gathers the lines, a line with no server left is
-masked, and the bridge's interrupt let go once no line has one.
+The server is off its chain when this returns and is not run again:
+off the line the function's INTx is on now, which is another than the
+one it was put on where the host bridge's description routed the line
+elsewhere since (see AddPCIIntServer). Where the bridge gathers the
+lines, a line with no server left is masked, and the bridge's
+interrupt let go once no line has one. A server that is not on the
+function's line is left alone.
 
 **CONTEXT**
 
 - Waits: no.
 - Interrupts: safe. It takes Disable.
-- Locks: takes Disable.
+- Locks: takes Disable, which guards the chains and the function's
+  servers.
 - Process: a Task will do.
 
 **OWNERSHIP**

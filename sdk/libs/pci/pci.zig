@@ -97,7 +97,8 @@ pub const PCIDevice = extern struct {
     /// The exec interrupt number its INTx line ends up on (an
     /// `sdk.hardware.intbits` source), for a listing: a driver hooks it
     /// with AddPCIIntServer, which may share it with the bridge's other
-    /// lines. 0 for none.
+    /// lines. 0 for none. Where the host bridge's description routes the
+    /// line elsewhere after the walk, it says the new line from then on.
     interrupt: u32 = 0,
     /// The driver that has claimed it (ClaimPCIDevice), or null.
     owner: ?[*:0]const u8 = null,

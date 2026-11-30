@@ -3,7 +3,8 @@
 //! soldered on it. The board's ROM carries a description of it - the system
 //! tag list (sdk/libs/expansion/systemtags.zig) - and this library hands
 //! each part out as a BoardPart, so a module asks for its part rather than
-//! knowing any board. A disk's driver hands it the device nodes of the
+//! knowing any board; a reader adds the parts the firmware describes while
+//! the system runs, and a driver hears of them coming. A disk's driver hands it the device nodes of the
 //! disk's partitions, which dos.library takes in once it is up. A program
 //! finds the devices of a kind - every serial line, every block device -
 //! by the command sets they say they speak, with their units on this
@@ -17,8 +18,9 @@
 ##bias 4
 ##public
 /// The next part after `old` (null: the first) whose kind is `kind` and
-/// whose chip is `chip`, in the order the board lists them. PARTKIND_ANY
-/// and CHIP_ANY match every kind and every chip. Null when there is none.
+/// whose chip is `chip`, in the order the board lists them, then those
+/// AddBoardPart added. PARTKIND_ANY and CHIP_ANY match every kind and
+/// every chip. Null when there is none.
 ?*const expansion.BoardPart FindBoardPart(?*const expansion.BoardPart old, u32 kind, u32 chip)
 /// The system tag list's root: the board's name, its memory and its
 /// console, and a SYSTAG_Part per part. Never null on a machine that
@@ -71,4 +73,18 @@ void ReleaseBoardPin(usize pin)
 /// itself, which its driver drives its own way, and where the line could
 /// not be driven. Not from interrupts.
 bool SetBoardPin(usize pin, bool asserted)
+/// A part a reader found while the system runs, from its tag list - kept
+/// by the caller for as long as the machine runs -, found after the
+/// board's from now on; every AddPartNotify of its kind told. Null
+/// without memory or PART_Kind.
+?*const expansion.BoardPart AddBoardPart([*]const utility.TagItem tags)
+/// A part AddBoardPart added, taken away: FindBoardPart answers it no
+/// more, the part and its tags stay readable. False for the board's own
+/// and one taken away already.
+bool RemBoardPart(?*const expansion.BoardPart part)
+/// `signals` sent to `task` each time a part of `kind` (PARTKIND_ANY:
+/// any) is added or taken away. Null without memory.
+?*expansion.PartNotify AddPartNotify(u32 kind, *exec.Task task, u32 signals)
+/// A request AddPartNotify made, ended and freed.
+void RemPartNotify(?*expansion.PartNotify notify)
 ##end

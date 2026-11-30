@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! What the three calls share: the date read from, and set on, whichever
-//! clock the resource keeps it in, in seconds since 1 January 1978.
+//! What the calls share: the date read from, and set on, whichever clock
+//! the resource keeps it in, in seconds since 1 January 1978, and the
+//! clock's alarm.
 
 const sdk = @import("sdk");
 const utility = sdk.utility;
+const battclock = sdk.resources.battclock;
 const _base = @import("../battclock_base.zig");
 const BattClockBase = _base.BattClockBase;
 const rtctimer = @import("../source/rtctimer.zig");
@@ -105,6 +107,73 @@ pub fn setSeconds(cb: *BattClockBase, seconds: u32) void {
         },
         else => {},
     }
+}
+
+/// The clock's alarm set to `seconds` since 1 January 1978, or taken away
+/// for 0: BATTALARM_*. Only an x86-64 machine's clock has one here; it
+/// is set only where it comes first at that date - an alarm matches the
+/// time of day, the day of the month where it has a register for it, and
+/// the month where it has that too, so it is set less than a day ahead,
+/// before the same day and time of the next month, or before those of
+/// the next year.
+pub fn setAlarm(cb: *BattClockBase, seconds: u32) u32 {
+    if (comptime has_cmos) {
+        if (cb.clock == _base.CLOCK_CMOS) return setCmosAlarm(cb, seconds);
+    }
+    return battclock.BATTALARM_NONE;
+}
+
+/// The x86-64 machine's clock's alarm set, or taken away.
+fn setCmosAlarm(cb: *BattClockBase, seconds: u32) u32 {
+    if (seconds == 0) {
+        cmos.clearAlarm();
+        return battclock.BATTALARM_SET;
+    }
+    const ub = cb.utility_base orelse return battclock.BATTALARM_NONE;
+    const now = secondsNow(cb) orelse return battclock.BATTALARM_NONE;
+    if (seconds <= now) return battclock.BATTALARM_PAST;
+    if (cb.rtc_day_alarm == 0) {
+        if (seconds - now >= seconds_a_day) return battclock.BATTALARM_FAR;
+    } else {
+        var today: utility.ClockData = .{};
+        ub.Amiga2Date(now, &today);
+        const again = nextSameDay(today, cb.rtc_month_alarm != 0);
+        if (seconds >= ub.Date2Amiga(&again)) return battclock.BATTALARM_FAR;
+    }
+    var date: utility.ClockData = .{};
+    ub.Amiga2Date(seconds, &date);
+    const alarm = cmos.alarmOf(date, @intCast(cb.rtc_settings));
+    if (!cmos.setAlarm(alarm, @intCast(cb.rtc_day_alarm), @intCast(cb.rtc_month_alarm))) return battclock.BATTALARM_NONE;
+    return battclock.BATTALARM_SET;
+}
+
+const seconds_a_day: u32 = 24 * 60 * 60;
+
+/// The same day and time as `today` in the next month - or the next
+/// year, for `a_year` -, on that month's last day where it is shorter:
+/// when an alarm that matches the day, or the day and the month, and the
+/// time would come round again.
+pub fn nextSameDay(today: utility.ClockData, a_year: bool) utility.ClockData {
+    var again = today;
+    if (a_year) {
+        again.year += 1;
+    } else if (again.month == 12) {
+        again.month = 1;
+        again.year += 1;
+    } else {
+        again.month += 1;
+    }
+    const last = daysIn(again.month, again.year);
+    if (again.mday > last) again.mday = last;
+    return again;
+}
+
+/// The days in `month` (1 to 12) of `year`.
+fn daysIn(month: u16, year: u16) u16 {
+    const days = [12]u16{ 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    const leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0);
+    if (month == 2 and leap) return 29;
+    return days[month - 1];
 }
 
 /// The clock put in working order: a PCF8563's control registers

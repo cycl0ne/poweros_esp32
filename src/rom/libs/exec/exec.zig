@@ -83,6 +83,7 @@ pub const failure = @import("failure/_failure.zig");
 const _rawio = @import("rawio/_rawio.zig");
 pub const RawDoFmt = @import("rawio/rawdofmt.zig").RawDoFmt;
 pub const RawPutChar = @import("rawio/rawputchar.zig").RawPutChar;
+pub const RawPutFmt = @import("rawio/rawputfmt.zig").RawPutFmt;
 pub const RawMayGetChar = @import("rawio/rawmaygetchar.zig").RawMayGetChar;
 pub const RawIOInit = @import("rawio/rawioinit.zig").RawIOInit;
 
@@ -3497,6 +3498,97 @@ test "PostWork: run at once and replied with one core; with workers queued by th
     try expectNoLeaks();
 }
 
+/// A job in three parts that counts each part, notes its order and
+/// whether a worker did it, and can play a worker that begins its part
+/// while part 0 runs.
+const Parts = struct {
+    var done: [3]u32 = @splat(0);
+    var by_worker: [3]bool = @splat(false);
+    var order: [3]u32 = @splat(9);
+    var count: usize = 0;
+    var during: ?*_workers.Worker = null;
+    var in_worker = false;
+
+    fn reset() void {
+        done = @splat(0);
+        by_worker = @splat(false);
+        order = @splat(9);
+        count = 0;
+        during = null;
+    }
+
+    fn work(_: ?*anyopaque, part: u32, _: u32) callconv(.c) void {
+        done[part] += 1;
+        by_worker[part] = in_worker;
+        order[count] = part;
+        count += 1;
+        if (part != 0) return;
+        const worker = during orelse return;
+        in_worker = true;
+        _workers.serve(SysBase.iface(), &SysBase.workers, worker);
+        in_worker = false;
+    }
+};
+
+test "ShareWork: a part no worker has begun by the end of part 0 is the caller's; one begun is its worker's" {
+    try setUp();
+    defer deinit();
+    const pool = &SysBase.workers;
+    _workers.initQueue(SysBase);
+    InitSemaphore(SysBase, &pool.lock);
+    // Two workers of other cores whose tasks never run here - as workers
+    // whose cores a task of a higher priority keeps - and the caller's
+    // core's, never handed a part.
+    const me = FindTask(SysBase, null).?;
+    const go: u32 = 1 << 16;
+    const first = CreateTask(SysBase, "worker 1", me.node.pri - 1, &idleCode, 2048).?;
+    const second = CreateTask(SysBase, "worker 2", me.node.pri - 1, &idleCode, 2048).?;
+    var three_workers = [_]_workers.Worker{
+        .{ .core = 0 },
+        .{ .task = first, .core = 1, .go = go },
+        .{ .task = second, .core = 2, .go = go },
+    };
+    pool.workers_at = &three_workers;
+    pool.count = 3;
+    defer pool.count = 0;
+
+    // Neither begins: the caller does both parts after its own, in order,
+    // and each worker is let go, its signal waiting for it.
+    Parts.reset();
+    try testing.expectEqual(@as(u32, 3), ShareWork(SysBase, &Parts.work, null, 3));
+    try testing.expectEqual([3]u32{ 1, 1, 1 }, Parts.done);
+    try testing.expectEqual([3]u32{ 0, 1, 2 }, Parts.order);
+    try testing.expectEqual([3]bool{ false, false, false }, Parts.by_worker);
+    for (three_workers[1..]) |*worker| {
+        try testing.expectEqual(_workers.State.idle, worker.state);
+        try testing.expectEqual(@as(u32, 0), worker.handed);
+        try testing.expect(worker.task.?.sig_recvd & go != 0);
+    }
+    try testing.expectEqual(@as(u32, 0), pool.remaining);
+    try testing.expect(SetSignal(SysBase, 0, 0) & SIGF_SINGLE == 0);
+    // Woken at last, a worker finds nothing handed and does nothing.
+    _workers.serve(SysBase.iface(), pool, &three_workers[1]);
+    try testing.expectEqual([3]u32{ 1, 1, 1 }, Parts.done);
+    try testing.expectEqual(_workers.State.idle, three_workers[1].state);
+
+    // Worker 1 begins its part while part 0 runs: it is its own, counted
+    // out by it, and the caller does only worker 2's.
+    Parts.reset();
+    Parts.during = &three_workers[1];
+    try testing.expectEqual(@as(u32, 3), ShareWork(SysBase, &Parts.work, null, 3));
+    try testing.expectEqual([3]u32{ 1, 1, 1 }, Parts.done);
+    try testing.expectEqual([3]u32{ 0, 1, 2 }, Parts.order);
+    try testing.expectEqual([3]bool{ false, true, false }, Parts.by_worker);
+    try testing.expectEqual(@as(u32, 0), pool.remaining);
+    for (three_workers[1..]) |*worker| try testing.expectEqual(_workers.State.idle, worker.state);
+    try testing.expect(SetSignal(SysBase, 0, 0) & SIGF_SINGLE == 0);
+    try testing.expectEqual(@as(u32, 0), pool.job_lock.state);
+
+    RemTask(SysBase, first);
+    RemTask(SysBase, second);
+    try expectNoLeaks();
+}
+
 test "waitables: SignalWaitable, ResetWaitable, WaitForAny's answers, a waiter woken, timed out and withdrawn" {
     try setUp();
     defer deinit();
@@ -5168,6 +5260,111 @@ test "RawPutChar, RawMayGetChar and kprintf go to the kernel's raw I/O" {
     try testing.expectEqualStrings("[   0.000000 kernel] Ak7\r\n", TestRawIO.sent[0..TestRawIO.sent_len]);
     kprintf("\n[%s]", .{"kernel"}); // the kernel's own, without SysBase; a blank line has no prefix
     try testing.expectEqualStrings("[   0.000000 kernel] Ak7\r\n\r\n[   0.000000 kernel] [kernel]", TestRawIO.sent[0..TestRawIO.sent_len]);
+    try expectNoLeaks();
+}
+
+test "RawPutFmt: each line whole in the log, a line another writer cut closed and taken up again with its own front, a long line in parts with one front, a level's letter once, a mark alone nowhere" {
+    try setUp();
+    defer deinit();
+    const sys = SysBase.iface();
+    var buffer: [1024]u8 = undefined;
+    kprintf("\n", .{});
+    var position = _log.end();
+
+    // A task's line left open, an interrupt's line, the task's rest.
+    kprintf("abc", .{});
+    SysBase.cpu().int_depth = 1;
+    kprintf("from %s\n", .{"int"});
+    SysBase.cpu().int_depth = 0;
+    const stream = sdk.exec.fmtStream(.{@as(u32, 7)});
+    sys.RawPutFmt("def %u\n", &stream);
+    var text = buffer[0..sys.ReadLog(&position, &buffer, buffer.len)];
+    try testing.expectEqualStrings("[   0.000000 kernel] abc\n[   0.000000 int] from int\n[   0.000000 kernel] def 7\n", text);
+
+    // A line cut by another writer whose rest is its newline alone: done
+    // with nothing more.
+    kprintf("ghi", .{});
+    SysBase.cpu().int_depth = 1;
+    kprintf("cut\n", .{});
+    SysBase.cpu().int_depth = 0;
+    kprintf("\n", .{});
+    text = buffer[0..sys.ReadLog(&position, &buffer, buffer.len)];
+    try testing.expectEqualStrings("[   0.000000 kernel] ghi\n[   0.000000 int] cut\n", text);
+
+    // Longer than a call holds at once: parts, one front, one letter.
+    const long = "x" ** 250;
+    klog(sdk.exec.LOG_WARNING, "%s|\n", .{long});
+    text = buffer[0..sys.ReadLog(&position, &buffer, buffer.len)];
+    try testing.expectEqualStrings("[   0.000000 kernel] W: " ++ long ++ "|\n", text);
+
+    // A mark put alone goes nowhere; the digit after it is a character.
+    sys.RawPutChar(sdk.exec.log.LOG_MARK);
+    sys.RawPutChar('2');
+    sys.RawPutChar('\n');
+    text = buffer[0..sys.ReadLog(&position, &buffer, buffer.len)];
+    try testing.expectEqualStrings("[   0.000000 kernel] 2\n", text);
+    try expectNoLeaks();
+}
+
+/// Clocks for the test below: one that runs a millisecond each time it is
+/// read, and one that stands still and counts its reads.
+const StallClock = struct {
+    var now: u64 = 0;
+    var reads: u32 = 0;
+    fn running() u64 {
+        now += 1000;
+        return now;
+    }
+    fn still() u64 {
+        reads += 1;
+        return 0;
+    }
+};
+
+test "RawPutFmt: the port's turn taken over from a holder that is not running - after a stall, or at once where it sent last from this core -, given back, and not waited for by a task that holds a spinlock or is in Disable" {
+    try setUp();
+    defer deinit();
+    const sys = SysBase.iface();
+    var buffer: [512]u8 = undefined;
+    kprintf("\n", .{});
+    var position = _log.end();
+    const clock_before = _log.clock;
+    defer _log.clock = clock_before;
+
+    // A holder on another core that sends nothing: taken over once the
+    // port has stood still long enough.
+    _log.clock = &StallClock.running;
+    _rawio.setStalledHolder(0x5000, 1);
+    kprintf("after a stall\n", .{});
+    try testing.expectEqual(@as(usize, 0), _rawio.portHolder());
+    try testing.expect(StallClock.now > 20_000);
+    var text = buffer[0..sys.ReadLog(&position, &buffer, buffer.len)];
+    try testing.expect(std.mem.endsWith(u8, text, " kernel] after a stall\n"));
+
+    // One that sent last from this core: taken over at once, the clock
+    // that stands still read only to begin with and for the line's front.
+    _log.clock = &StallClock.still;
+    StallClock.reads = 0;
+    _rawio.setStalledHolder(0x5000, 0);
+    kprintf("at once\n", .{});
+    try testing.expectEqual(@as(usize, 0), _rawio.portHolder());
+    try testing.expect(StallClock.reads < 4);
+
+    // A task that holds a spinlock, or is in Disable, waits for nobody:
+    // its line goes out at once, and the holder keeps the turn.
+    _rawio.setStalledHolder(0x5000, 1);
+    SysBase.cpu().hold_count = 1;
+    kprintf("holding a lock\n", .{});
+    SysBase.cpu().hold_count = 0;
+    SysBase.cpu().id_nest_cnt = 0;
+    kprintf("in Disable\n", .{});
+    SysBase.cpu().id_nest_cnt = -1;
+    try testing.expectEqual(@as(usize, 0x5000), _rawio.portHolder());
+    try testing.expect(StallClock.reads < 8);
+    _rawio.setStalledHolder(0, 0);
+
+    text = buffer[0..sys.ReadLog(&position, &buffer, buffer.len)];
+    try testing.expectEqualStrings("[   0.000000 kernel] at once\n[   0.000000 kernel] holding a lock\n[   0.000000 kernel] in Disable\n", text);
     try expectNoLeaks();
 }
 

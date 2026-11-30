@@ -12,7 +12,7 @@ const _machine = @import("_machine.zig");
 /// fn PowerOff(pb: *PowerBase) void
 /// ```
 ///
-/// SINCE: 1.0. LVO -8.
+/// SINCE: 1.0; the firmware's off state since 1.1. LVO -8.
 ///
 /// INPUTS:
 /// None.
@@ -22,10 +22,18 @@ const _machine = @import("_machine.zig");
 ///
 /// BEHAVIOR:
 /// The machine is turned off, through its firmware, which is what knows
-/// how this machine is to be put into that state. Nothing is written out
-/// first and nothing is asked: the caller has already done whatever is to
-/// be done - stopping the drives, so that what a file system holds is
-/// written - because once this is called there is no afterwards.
+/// how this machine is to be put into that state: where acpi.resource has
+/// started the firmware's code, into the off state its tables describe
+/// (`\_S5`), the firmware told first, so that what it looks after - an
+/// embedded controller among it - learns that the machine goes off;
+/// where it has not, or the machine went on running, by the firmware's
+/// own call. Where a wake is set (SetPowerWake), the clock's alarm turns
+/// it back on at that time - taken away first, and said, where its time
+/// has come or would come before the machine is off. Nothing is written
+/// out first and nothing is asked: the
+/// caller has already done whatever is to be done - stopping the drives,
+/// so that what a file system holds is written - because once this is
+/// called there is no afterwards.
 ///
 /// It returns where the machine did not go off: one that cannot do it at
 /// all (PowerAbilities answers without POWERF_OFF), and one that was
@@ -33,7 +41,9 @@ const _machine = @import("_machine.zig");
 /// machine, and says so rather than leaving it looking hung.
 ///
 /// CONTEXT:
-/// - Waits: no, but the firmware's call may take as long as it takes.
+/// - Waits: for the firmware's namespace and as long as its methods take,
+///   and up to eleven seconds where the machine does not go off into its
+///   state; the firmware's own call may take as long as it takes.
 /// - Interrupts: no - it is called with interrupts on, from a task.
 /// - Locks: none.
 /// - Process: a Task will do.
@@ -50,7 +60,8 @@ const _machine = @import("_machine.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `PowerAbilities`, exec's `ColdReboot`
+/// `PowerAbilities`, `SetPowerWake`, exec's `ColdReboot`,
+/// acpi.resource's `EnterAcpiState`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -58,6 +69,5 @@ const _machine = @import("_machine.zig");
 /// _ = Printf(dl, "this machine does not turn itself off\n", .{});
 /// ```
 pub fn PowerOff(pb: *PowerBase) void {
-    _ = pb;
-    _machine.off();
+    _machine.off(pb);
 }

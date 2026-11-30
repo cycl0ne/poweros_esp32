@@ -71,6 +71,7 @@ const timer = sdk.devices.timer;
 const ie = sdk.devices.inputevent;
 const automount = sdk.devices.automount;
 const d = usb.descriptors;
+const BoardPart = sdk.expansion.BoardPart;
 const ExecBase = sdk.interface.exec.ExecBase;
 const UsbBase = @import("../usb_base.zig").UsbBase;
 const _bind = @import("../bind/_bind.zig");
@@ -176,6 +177,14 @@ pub const Bus = struct {
     hc_name: [*:0]const u8,
     hc_unit: u32,
     hc_io: usbhc.IOUsbHC = .{},
+    /// What describes the sockets its root ports are brought out to
+    /// (GetUSBSocket): the board's part for its controller, or the PCI
+    /// function the controller says it is; and its own number for each
+    /// of its root hub's ports - none where they are the root hub's.
+    part: ?*const BoardPart = null,
+    function: u32 = usbhc.USBHC_NO_FUNCTION,
+    port_numbers: ?[*]const u8 = null,
+    ports: u32 = 0,
     process: ?*exec.Task = null,
     /// The process's port: control transfers' replies, and the hubs'.
     port: ?*exec.MsgPort = null,
@@ -231,6 +240,7 @@ pub fn busProcess(sys: *ExecBase) callconv(.c) void {
         return finishStart(bus, stop_bit);
     }
     bus.result = 0;
+    askController(bus);
     told(bus);
 
     // The root hub, at address 0 until it has one, like any device.
@@ -252,6 +262,22 @@ pub fn busProcess(sys: *ExecBase) callconv(.c) void {
     bus.root = null;
     sys.CloseDevice(&bus.hc_io.std.req);
     finishStart(bus, stop_bit);
+}
+
+/// What the controller says it is (UHCMD_QUERYDEVICE): the PCI function,
+/// and its own numbers for its root hub's ports, by which the board or
+/// the machine's firmware names the ports' sockets. A controller that
+/// answers neither leaves the bus without them.
+pub fn askController(bus: *Bus) void {
+    const sys = bus.usb_base.sys_base;
+    var info: usbhc.USBHCInfo = .{};
+    bus.hc_io.std.req.command = usbhc.UHCMD_QUERYDEVICE;
+    bus.hc_io.std.data = &info;
+    bus.hc_io.std.length = @sizeOf(usbhc.USBHCInfo);
+    if (sys.DoIO(&bus.hc_io.std.req) != 0) return;
+    bus.function = info.function;
+    bus.port_numbers = info.port_numbers;
+    bus.ports = info.ports;
 }
 
 /// The most times a bus has its controller reset.

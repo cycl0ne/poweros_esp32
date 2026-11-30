@@ -262,8 +262,14 @@ its description was read (`RTGMON_EDID`) the maker's letters, the
 product and serial numbers, its name, the picture's size in
 millimetres, when it was made, and what it takes - HDMI's packets
 (`RTGMON_HDMI`), sound (`RTGMON_AUDIO`), a choice of its RGB range,
-scrambling, its fastest clock. `ReadBoardEDID` copies out the EDID's
-bytes.
+scrambling, its fastest clock. The sound is described as its audio and
+speaker allocation blocks name it: the most channels of uncompressed
+sound (`audio_channels`), the rates and sample sizes at that many
+(`audio_rates`, `RTGAUDIO_RATE_*`; `audio_sizes`, `RTGAUDIO_BITS_*`),
+the rates two channels take (`audio_stereo_rates`) and the speakers
+(`speakers`, `RTGSPEAKER_*`); a monitor that plays sound and names none
+of it plays two channels at 32, 44.1 and 48 kHz in 16 bits to the front
+pair. `ReadBoardEDID` copies out the EDID's bytes.
 
 ```zig
 var monitor: rtg.RtgMonitorInfo = .{};
@@ -568,8 +574,8 @@ a sample (`RtgAudio`) - and `SetBoardAudio(board, null)` none.
 `RTGERR_NO_MODE` says the link is not up, `RTGERR_NOT_SUPPORTED` that
 it does not carry that format, or that the monitor is sent no packets.
 The driver keeps the format and sets its side up again when the mode
-changes while the sound plays. Whether the monitor plays sound is in
-`GetBoardMonitor` (`RTGMON_AUDIO`).
+changes while the sound plays. Whether the monitor plays sound, and
+what of it, is in `GetBoardMonitor` (`RTGMON_AUDIO`, `audio_channels`).
 
 ## The engine
 
@@ -619,16 +625,19 @@ do nothing.
 
 graphics.library hands the engine what it can: a plain fill, a blit
 without a mask (`BltBitMapRastPort` and every window move, refresh and
-backing store behind it), `BlendPixelArray`, a translucent pen filled
-under `DRMD_BLEND`, and a smooth scale (`RPTAG_Smooth`) whose destination
-is one whole piece of a board's buffer. What the board refuses it does
+backing store behind it), a shape or a tile in pens that cover fully,
+neither complemented nor blended (`BltTemplate`, `BltPattern`),
+`BlendPixelArray`, a translucent pen filled under `DRMD_BLEND`, and a
+smooth scale (`RPTAG_Smooth`) whose destination is one whole piece of a
+board's buffer. What the board refuses it does
 itself, with the same result. For a buffer with no drawing state it has
 three calls that go the same way, the engine's where it takes the job
 and the cores' otherwise - `BltBitMapRects`, `BlendBitMapPixels` and
 `BlendBitMapRect` - which is how layers.library copies a window's
 pieces on to the display, lays a window seen through, and darkens what
-a shadow falls on. Where no board has an engine - the ESP32-S3's, the
-64-bit machines' - graphics.library draws with the CPU, and on the
+a shadow falls on. Where no board has an engine - the ESP32-S3's, and
+the 64-bit machines' but an AMD display's - graphics.library draws with
+the CPU, and on the
 64-bit machines on every core: a fill, a shape, a pattern, a move, a
 picture laid over or scaled smooth that covers much of a buffer is cut
 into bands of rows, which exec's workers draw at once (`ShareWork`); a
@@ -793,8 +802,85 @@ ones dropped because they were for a buffer not shown, rows refreshed,
 failed sends and underruns on a bus. `BoardControl(board,
 RTGCTRL_RESET_STATS, 0)` starts them again, on every board - one whose
 driver has no control of its own included, where it clears the library's
-count of buffers shown; numbers from `RTGCTRL_DRIVER` up are a driver's
-own.
+count of buffers shown. `RTGCTRL_SETTLED` answers once what a board
+began in the background as it was made has ended - `RTGERR_NOT_SUPPORTED`
+from one that began nothing of the kind. Numbers from `RTGCTRL_DRIVER`
+up are a driver's own, listed with the driver in `sdk/libs/rtg/tags.zig`. The AMD board's
+(`amd.0`) ask the device's power manager about the display's clocks:
+`RTGCTRL_AMD_FIRMWARE` answers the manager's firmware version, and
+`RTGCTRL_AMD_CLOCKS` fills an `RtgAmdClocks` with the levels the manager
+offers for the display controller's, the display's, the pipes' and the
+SoC's clocks, the SoC's voltage at each, and for the data fabric; the
+display clock running now, as the engine reads its divider back - the
+pipes' clock is not read back - and each pipe's divider of the pipes'
+clock; what the board asked of the manager for what it shows (see the
+board below) and what the manager answered to each - at least what was
+asked, though not the clock that runs; the fabric's clock now; the
+hub's watermarks the board last wrote and each of the hub's four sets as
+it holds them, whether the hub lets the memory into self-refresh, and
+which pipes' fetchers read with their time to urgency. Both send messages to the device, which
+`C:test/Gpu CLOCKS` does with the watchdog armed. `RTGCTRL_AMD_CONTROLLER` fills an `RtgAmdController`
+with the display controller's registers - the engine's own processor:
+whether it runs its firmware, its boot options, its rings, the windows it
+reaches memory through, its faults - and only reads (`C:test/Gpu DMCUB`).
+The board starts it as it is made, and `RTGCTRL_AMD_START_CONTROLLER`
+starts it again with its firmware from
+`DEVS:firmware/amdgpu/` (`dcn_3_1_4_dmcub.bin`, loaded by the device's
+security processor): the running controller stopped and held in reset,
+the memory it runs with given - a copy of the video BIOS, its command
+rings, its trace buffer and its state - its boot options set, and the
+controller let out of reset and asked what it can do; `stage` says how
+far that got. The memory stays the board's. `RTGCTRL_AMD_CRC` fills an
+`RtgAmdCrc` with the checksum the timing generator sums over each frame
+it sends, each colour's CRC over the whole picture or over the window
+it is asked for (`x`, `y`, `width`, `height`, its left on four pixels) -
+a test tool, the same before and after a step that should leave the
+picture alone, and the same for a window of one colour wherever it
+lies; the first ask switches the sum on, and one for another window
+moves it, three frames waited for after. `C:test/Gpu DMCUB START` and `CRC` do
+these with the watchdog armed, the start with the checksum before and
+after. `RTGCTRL_AMD_EVENTS` fills an `RtgAmdEvents` with what the
+engine's five hot-plug lines and the controller's notifications have
+done. The lines are listened to from the board's start - each switched
+on, its interrupt waiting for the opposite of what it senses and turned
+at each change; the controller's outbox from the first ask once the
+controller runs - its interrupt hooked and the controller told to
+notify - and it stays listened to. `poke`
+makes one line raise its interrupt at once, a test of the path without
+a hand at the cable. `RTGCTRL_AMD_AUX` sends one AUX transaction
+(`RtgAmdAux`) by the socket's channel's own AUX engine - its pad in AUX
+mode, the engine taken at its arbitration register, the reply waited for
+2.4 ms at the most; a socket with nothing on it answers
+`RTG_AMD_AUX_UNPLUGGED` - or, `through` `RTG_AMD_AUX_BY_CONTROLLER`,
+through the controller, waiting for its reply notification; the
+controller serves the USB4 tunnels' channels, and answers a socket's own
+channel with `RTG_AMD_AUX_REFUSED`. `C:test/Gpu EVENTS [LINE n]` and
+`AUX n [CONTROLLER]` do these.
+`RTGCTRL_AMD_EDID` reads a connector's monitor as the board's `detect`
+does (`RtgAmdEdid`): whether its hot-plug line senses one, and its EDID
+- over its DDC line by the engine's I2C engine on HDMI and DVI, by I2C
+over its AUX channel on DisplayPort - with the engine's registers before
+and after; `C:test/Gpu EDID [CONNECTOR n]`. `RTGCTRL_AMD_PIPE` takes the
+board's pipe down and brings it up again in the mode it is in
+(`RtgAmdPipe`): an HDMI monitor muted, the timing generator stopped, the
+link's front end let go, then the PHY switched off and its PLL powered
+down by the video BIOS's command tables - the transmitter's and the
+pixel clock's, which on this engine the display controller runs - and
+all of it the other way, the front end's
+stream set up by the encoder's table. Nothing new is chosen: the
+timing generator keeps its timing, the pixel clock is the mode's, and
+the stream's kind, deep colour and packets are put back as they were
+read; HDMI and DVI on a single link up to 340 MHz, RGB or 4:4:4. A flip
+waits while the pipe is down. `C:test/Gpu CYCLE` does it with the
+watchdog armed, the picture's checksum before and after; on the NucBox
+the pipe is down and up again in a quarter of a second.
+`RTGCTRL_AMD_MODE` fills an `RtgAmdPipe` with what the last mode set did
+(see the board below): the picture's size, the link's kind, the clocks,
+how far it got, how long the pipe was down, and whether the fetcher or
+the output ran short of pixels in the three frames after it.
+`C:test/Gpu MODES [HOLD n]` shows every mode the board offers in turn,
+each with a test picture of its size, and prints that and the picture's
+checksum for each, then puts the board back in the mode it was in.
 
 The numbers say a lot about a picture that misbehaves. A part of the glass
 that is out of date while `refreshes` stands still was never handed on; one
@@ -1031,11 +1117,16 @@ loads nothing.
 
 A driver that hangs the machine as it is bound would hang every start.
 Before a file is loaded the driver's name is written to
-`ENVARC:Sys/display.trying`; `C:Rtg TRIED`, which the startup-sequence
-runs once the desktop is up, takes the names of the drivers that are on
-the list out of it again. A name left there is a driver that did not
-come back: it is passed over, the system's log says so, and
-`C:Rtg RETRY` tries it again.
+`ENVARC:Sys/display.trying`, and the file's handler is asked to put it
+on the medium at once (ACTION_FLUSH), so a driver that stops the
+machine the moment it is loaded still leaves its name. `C:Rtg TRIED`,
+which the startup-sequence runs once the desktop is up, waits until
+every board has settled (`RTGCTRL_SETTLED`) - a board that starts
+part of its hardware in a process of its own, beside the desktop, is
+back once that process has ended - and then takes the names of the
+drivers that are on the list out of it again. A name left there is a
+driver that did not come back: it is passed over, the system's log says
+so, and `C:Rtg RETRY` tries it again.
 
 ## What a driver keeps
 
@@ -1221,7 +1312,15 @@ range said (`RTGAVI_RANGE_LIMITED`, `RTGAVI_RANGE_FULL`) and the number
 left out (`RTGAVI_NO_VIC`) - as `RTG_AVI_BYTES` bytes the driver puts
 where its link takes them; and `HdmiAudioClock(pixel_clock_hz,
 sample_rate, &n, &cts)` answers the two numbers a monitor rebuilds the
-sample clock from. A board whose `show` sends the colour range its info
+sample clock from. A monitor's own controls - its brightness above all
+(`RTGVCP_BRIGHTNESS`), by MCCS's codes - are asked for and set over its
+DDC with DDC/CI: `GetMonitorControl(code, &hook, &value, &most)` and
+`SetMonitorControl(code, value, &hook)` write the messages, wait the
+40 ms the monitor takes to answer and the 50 ms it wants after a
+setting, and check its answer; the driver's hook moves the bytes, each
+`RtgDdcTransfer` a transaction of its own to the monitor at 0x37 on
+the bus, so a driver's `set_brightness` and `brightness` are the two
+calls and a hook on its I2C master. A board whose `show` sends the colour range its info
 asks for (`RtgBoardInfo.color_range`) says `RTGBC_COLOR_RANGE` in its
 description, and is shown again when the range changes.
 
@@ -1286,9 +1385,24 @@ the same, and the display then reads the frame the pictures are made
 in. A board that says `RTGBF_DIRECT_FLIP` reads a whole buffer in place
 of a frame: where a program shows one buffer after another and draws in
 none while it is shown, with nothing of the library's over the picture,
-`flip` is handed the buffer itself and nothing is copied. A board whose
+`flip` is handed the buffer itself and nothing is copied. An AMD display
+reads it through a page table of the display engine's own in the
+device's memory: the buffer's pages mapped as it is first flipped to,
+each entry snooped, so the engine sees what the CPU's caches hold and
+nothing is written back before; rows of another length than the
+frames' are told to the fetcher with the buffer's address at the same
+update. `C:test/Gpu DIRECT` shows two pictures in turn in the board's
+mode and in another of another row length, each against the same
+picture made in a frame; on the NucBox at 2560x1440 and 1920x1080 all
+eight are the same, the fetcher reading the buffers themselves in all
+the shows it should, and again after the monitor slept through two
+mode sets. A board whose
 planes scale says `RTGBF_SCALES`, and is handed bands whose buffers are
-not the mode's size.
+not the mode's size. A flipped board whose display reads bands too
+(`direct_bands` 2 or more) is handed them with `RTGSHOW_DIRECT` once the
+program draws in none of them while they are shown and nothing of the
+library's lies over the picture; a show it refuses is asked again
+without the flag, and the bands are made in a frame.
 
 `CopyRect` and `CopyRects` into a buffer a flipped board shows wait
 while a picture is made of it, and a picture waits for them: a window's
@@ -1409,7 +1523,7 @@ hardware.
 | VisionFive 2 on HDMI, the monitor's mode | `jh7110` | the JH7110's display controller reads RAM every frame and sends it through the chip's HDMI transmitter; the driver switches on the display's power domain, its clocks and resets, reads the monitor's EDID over the transmitter's DDC, and sets the transmitter's PHY and the controller for the mode | composed by rtg.library into one of two frames, which the controller is flipped between |
 | Compute Module 5 on its first HDMI port, the monitor's mode | `bcm2712` | the BCM2712's video scaler reads RAM every frame wherever its display list says the picture is, and sends it out through the pixel valve and the HDMI controller | composed by rtg.library into one of two frames, which the scaler is flipped between |
 | Compute Module 4 on its first HDMI port, the firmware's mode | `bcm2711` | the BCM2711's video scaler reads RAM every frame through a display list of the driver's own on the channel the firmware feeds the port from; the pixel valve and the HDMI controller stay as the firmware set them | as the Compute Module 5's |
-| a PC with an AMD display, the firmware's mode | `amd` | the display engine that reads the framebuffer the firmware lit, flipped between that buffer and a frame of the device's own memory, both written through write-combining | composed by rtg.library into those two frames |
+| a PC with an AMD display, the firmware's mode, and every mode the monitor names once its display controller runs | `amd` | the display engine that reads the framebuffer the firmware lit, flipped between that buffer and a frame of the device's own memory, both written through write-combining, or to a buffer of the machine's RAM through the engine's own page table | one whole buffer shown after another, or up to four bands - each on a pipe of its own, scaled up by a whole number - read by the engine itself; else composed by rtg.library into those two frames |
 | a PC's firmware framebuffer, QEMU's q35 | `fw` | the framebuffer the UEFI firmware lit, which reads the one buffer it was given | composed by rtg.library straight into it, at the firmware's row length |
 | QEMU's virt machines with `-device ramfb` | `fw` | the emulator reads the shown buffer out of RAM at every refresh of its window; the buffer's address, size, pitch and format are written to the file `etc/ramfb` of the machine's firmware configuration device | one whole buffer read by the emulator; else composed by rtg.library into a frame of the driver's |
 | QEMU's virtio GPU, on a memory-mapped transport or on PCI | `virtio` | each picture is copied into the emulator's copy of a frame, and the window is told which frame to show | composed by rtg.library into one of two frames |
@@ -1578,10 +1692,12 @@ plane's buffer, place and configuration together while the controller's
 shadow registers are held - a new place is taken only with the
 configuration written after it. The two buffers take turns, so the one
 the plane reads is never the one written. The overlay goes into the
-pictures the library makes, and on the Compute Module 5 is a plane of
-its own under the cursor's. The virtio GPU's pointer is the emulator's
-cursor; everywhere else the library lays it in the pictures it makes.
-The Compute Module 5's display mirrors in its planes.
+pictures the library makes, and on the Compute Module 5 and an AMD
+display is a plane of its own under the cursor's. The virtio GPU's
+pointer is the emulator's cursor; everywhere else the library lays it
+in the pictures it makes.
+The Compute Module 5's display mirrors in its planes, an AMD display in
+the fetcher that reads its picture.
 
 **The Compute Module 4's firmware keeps the mode.** It reads the
 monitor's EDID and lights a mode on the first HDMI port before the
@@ -1609,6 +1725,382 @@ with `fw`. Once it has its board, `fw.0` is gone, the framebuffer is
 `amd.0`'s first frame, intuition moves the screens over, and
 audio.device moves the sound to the display's link.
 
+**What `amd` drives, and what it needs.** `amd` drives a display engine
+of version 3.1.4 - the NucBox's Radeon 780M has one - as one board,
+`amd.0`, on the connector the firmware lit. On an HDMI connector it
+takes every mode the monitor names up to 340 MHz, plays the monitor's
+speakers, sends the mode's infoframe, puts the monitor to sleep and
+sets its brightness over DDC/CI; on a DVI connector the same up to 165
+MHz, without sound or infoframe. On a DisplayPort connector the monitor
+is named from its EDID, read over the line's AUX channel, and the link
+stays the firmware's, in its mode: no other mode is set on it, the
+monitor is not put to sleep and its brightness is not set. A USB-C
+socket's DisplayPort, tunnelled through the machine's USB4 controller,
+is not driven. What it does past the firmware's mode stands on the
+device's own processors, each running firmware from
+`DEVS:firmware/amdgpu/`, which `scripts/fetch-amdgpu.sh` puts on the
+x86-64 disk: every other mode and the monitor's sleep need the display
+controller's (`dcn_3_1_4_dmcub.bin`); the drawing on the device's
+engines needs the security processor's table of contents
+(`psp_13_0_4_toc.bin`) and the graphics block's eight files - its
+command processor's three (`gc_11_0_1_pfp.bin`, `gc_11_0_1_me.bin`,
+`gc_11_0_1_mec.bin`), its RLC's (`gc_11_0_1_rlc.bin`), its scheduler's
+two pipes' (`gc_11_0_1_mes_2.bin`, `gc_11_0_1_mes1.bin`), its power
+controller's (`gc_11_0_1_imu.bin`) and its DMA engine's
+(`sdma_6_0_1.bin`); and the video decoder that films are decoded on
+(videodec.resource) needs `vcn_4_0_2.bin`. A file that is missing costs
+only what stands on it, and the log says so: without the controller's
+the board keeps the firmware's mode and is blank instead of asleep, and
+without the graphics block's every drawing is the cores'.
+
+`amd.0` has a connector: the one the video BIOS lists whose PHY drives
+the link the firmware lit, its DDC and hot-plug lines found through the
+BIOS's table of GPIO pins. Its `detect` reads whether the hot-plug line
+senses a monitor and its EDID - on HDMI and DVI over the DDC line by
+the display engine's I2C engine, on DisplayPort by I2C over the line's
+AUX channel, 16 bytes at a time - so `C:Rtg` and
+`GetBoardMonitor` name the monitor; a monitor plugged in or pulled out
+raises the line's interrupt, which has the library look again.
+
+The board starts the display controller as it is made, before the
+library first looks at the monitor: its firmware
+(`DEVS:firmware/amdgpu/dcn_3_1_4_dmcub.bin`, `scripts/fetch-amdgpu.sh`)
+loaded by the device's security processor. Where it does not start -
+the board made in a task, which reads no files, the firmware's files
+missing, a controller that does not come up - the log says why and the
+board makes one timing, the firmware's: of the timings the monitor
+names, `check_mode` takes the one with the picture, line and frame the
+pipe scans, and the board stays in it.
+
+While the controller runs, `check_mode` takes every progressive timing
+the monitor names whose picture fits the frames the board reads from,
+up to 340 MHz on HDMI and 165 MHz on DVI, and a show in another mode
+sets the pipe to it - where one of the power manager's states serves its
+picture (below). The display's clocks are raised first where the new
+mode's picture needs them faster, then the pipe is taken down as
+`RTGCTRL_AMD_PIPE` takes it, its fetcher blanked, and brought up in the
+new mode, and the clocks are lowered to what its picture needs once it
+runs: the timing
+generator's totals, blanking, syncs and global sync, the fetcher's
+viewport and schedule, the scaler passing the picture through at its
+own size, the output's size, and the pixel clock and the stream by the
+video BIOS's tables. The link is HDMI where the monitor's EDID says it
+takes HDMI - so its sound goes on in any mode - with the mode's AVI
+infoframe sent each frame, DVI otherwise. The fetcher's schedule is
+worked out for one plane of 32-bit pixels, unscaled, read at the
+device's physical addresses at the clocks set: when in the blank it
+starts, how many lines ahead it fetches, and how its requests are paced
+in the hub's 24 MHz reference, with its time to urgency, which the
+firmware leaves off, used from then on. A mode set is said on the log, with how long the pipe was down; the
+frames keep their size and rows, so a mode larger than the firmware's
+is not offered. The firmware's picture stays until the board is first
+shown in another mode: the mode its settings' line names
+(`Rtg amd.0 SET MODE=1920x1080@60 SAVE`), else the one the monitor
+prefers.
+
+The display's clocks are set for what the board's pipes read: the
+picture's fetcher, counted in the frames' rows whatever buffer it reads,
+and each plane lit beside it - the overlay counted at its largest, so it
+moves with the clocks as they are, a film by its scaling and taps. For
+them the board works out, as the vendor's model of the engine's
+bandwidth does, the display clock, the pipes' clock and each pipe's
+share of it, the display controller's clock in deep sleep, and the
+lowest of the power manager's states whose controller and fabric clocks
+and memory return what the pipes read, the memory's kind and channels as
+the video BIOS names them. The manager is asked for them before a change
+where one goes up, and once the pipes have taken it where one goes down;
+each pipe's divider of the pipes' clock is set in the engine, and the
+display controller is told them. Each lit pipe's schedule is worked out
+at them, the other pipes' anew where they change, with the timing
+generator's global sync, at one update. The hub's watermarks are worked
+out by the same model - urgency, a trip to the memory, self-refresh's
+entry and exit, the memory clock's change, the share of the return the
+planes read - and written into all four of the hub's sets, which the
+manager picks between by the controller's clock: before a change those
+that go up, once the pipes have taken it every one, and then the memory
+is let into self-refresh between the fetchers' bursts, which the
+firmware forbids. Every fetcher the board gives a schedule reads with
+its time to urgency, which in the blank starts from the longest of
+those watermarks the blank allows. A mode, or a plane, no state serves
+is refused. The board's first show sets the clocks and the watermarks
+for its picture, and the manager is told the display is in use, so the
+engine's idle optimizations and its deeper power states stay off while
+a monitor is driven. `C:test/Gpu CLOCKS` prints what was asked beside
+what the manager answered and what runs, and the hub's sets; `C:test/Gpu
+MODES` the clocks and the hub's first set in each mode.
+
+The link's sound is set each time the board is put in a mode: the
+sample clock and the numbers the monitor rebuilds it from at the mode's
+pixel clock, the channels the monitor's speakers take, and the codec's
+endpoint told what the monitor plays as its EDID says - its channels,
+rates and sample sizes of uncompressed sound, less the rates the mode's
+blanking has no room for, its speakers, maker, product and name - which
+the audio driver reads from the codec when a stream starts. A monitor
+that plays no sound, and a link driven as DVI, carry none: the endpoint
+says nothing is there, and the machine plays elsewhere.
+
+The pointer is the pipe's own cursor on a board in `bgra32`: the
+library's image copied into one of two images of the device's memory
+and the cursor told to read it, its place and whether it is shown -
+written with the output's cursor locked, so the pipe's next update takes
+all of it or none. The pictures never hold it, and a move rewrites
+nothing but the cursor's place. Partly off the picture's top left, the
+cursor stays at its edge with its hot spot moved in by as much.
+`C:test/Gpu POINTER` shows a still picture and prints its checksum with
+the pointer hidden, at three places and hidden again, and what the
+cursor is told at each.
+
+The overlay is a plane of its own where the pointer is the cursor: a
+free pipe of the engine lit on the picture's timing generator, reading
+one of two images of the device's memory that take turns, and laid over
+the picture by the blender with its pixels' alpha. Only the part of it
+on the glass is fetched; with the picture mirrored the plane is
+mirrored with it. The pointer is that pipe's cursor too, so it stays
+above the overlay. The plane goes down for a mode set and while the
+monitor sleeps, and is lit again after. The picture itself goes through
+its scaler's bypass, a pixel where the fetcher read it, so a plane's
+pixels and the picture's meet where they belong. `C:test/Gpu OVERLAY`
+checks it: for each way of mirroring, an overlay at a place on the
+picture, partly off its top left and partly off its bottom right, with
+the pointer hidden, over it and across its edge - the program drawing
+picture, overlay and pointer itself, against the board laying them; all
+thirty-six are the same. Where a pointer's pixel is partly clear over a
+clear pixel of the overlay, both pipes' cursors lay it, so it is
+blended twice there.
+
+Bands are read by the display too, up to four, one a pipe
+(`direct_bands`): the first that shows anything by the picture's
+fetcher, each after it by a plane of its own on a free pipe, laid whole by the blender
+under the overlay's plane, each reading only its band's lines of its
+buffer from the row its origin says - the buffer's pages mapped in the
+engine's page table as a flipped buffer's are. A buffer narrower than
+the mode by a whole number is scaled up by its plane's scaler, one tap
+each way, every pixel shown as many times across and down, as the
+library composes it; a buffer of a width that is no whole number of
+the mode's, a repeating band, or more bands than pipes free are made in
+a frame. Lines no band shows are the blender's background, black. The
+pointer is laid by the pipe of each band it is over, in that band's
+buffer - over a scaled band at the band's scale. Where the hub gives a
+new plane no buffer, the bands are made in frames until the next mode
+set, and the log says so. `C:test/Gpu BANDS` checks it: a picture pulled
+down over another, one shown from part way down, three at once with
+one at twice its size, one at four times from part way into its first
+row, one whose rows end above its band's last line - for each way of
+mirroring, the first with the pointer in each band and across their
+edge, and the first and the third with the overlay across their edge as
+well, the third then on all four pipes - each read as it is, against the
+same bands made in a frame; on the NucBox all forty are the same, read
+by as many fetchers as there are bands and planes, and again after the
+monitor slept through two mode sets.
+
+The picture is mirrored about either axis by the fetcher
+(`RTGBC_MIRROR_X`, `RTGBC_MIRROR_Y`, `Rtg amd.0 SET MIRROR=X`): its
+horizontal mirror for left to right, half a turn and the mirror for top
+to bottom, half a turn for both - the frames and the firmware's
+framebuffer alike, nothing composed again. The pointer turns with it:
+the cursor's place goes with the fetcher's turn as a pixel of the
+picture does, while its image is laid on the glass as it is, so on each
+axis mirrored the image is copied reversed and the place is its far
+edge. `C:test/Gpu MIRROR` checks it: for each way of mirroring, the
+checksum of a picture the program mirrors itself with the pointer's
+image drawn in, against the board mirroring the picture and laying its
+cursor - with the pointer hidden, in the middle, and partly off each
+corner; all sixteen are the same.
+
+The colours go out in full or limited range (`RTGBC_COLOR_RANGE`,
+`Rtg amd.0 SET RANGE=LIMITED`): the range the settings ask for, else
+limited for a CEA mode to an HDMI monitor that does not let its range
+be chosen, else full. The range is the blender's output matrix for the
+pipe's output - the identity, or 0x1B67 of each colour with 0x201
+added - set at each show, and said in the AVI infoframe, which is
+written into the running link where it changed: in the firmware's mode
+too, which sends no infoframe, so the monitor is told from the first
+picture on. A change of range is said on the log; `C:test/Gpu RANGE`
+shows a still picture and prints its checksum in full, limited and full
+range. The link carries RGB at 8 bits a colour, the frames' own.
+
+The monitor's brightness (`RTGBC_BRIGHTNESS`, `C:Backlight`) is its
+own, asked for and set over DDC/CI on an HDMI or DVI connector by the
+display engine's I2C engine, in per cent of its largest; the log says
+the first time whether the monitor answers, and again when that
+changes. A monitor without DDC/CI, or with it switched off in its menu,
+answers nothing, and the library keeps what was last heard or set.
+
+Asleep (`RTGBC_POWER`, the Blanker's sleep), the monitor is sent
+nothing, which it sleeps at: the pipe goes down in its mode as
+`RTGCTRL_AMD_PIPE` takes it - an HDMI monitor muted, the timing
+generator stopped, the link let go of, the PHY off and its PLL powered
+down - and on waking comes up in that mode again, the pixel clock set
+anew, the link's sound with it. The timing generator takes its pixel
+clock from the PHY's PLL, so no frames are counted while asleep: the
+library waits by the clock, and the frame last flipped to is read once
+the pipe runs. A mode set while asleep wakes the pipe for the set and
+puts it to sleep after. Each sleep and wake is said on the log, with how
+long it took; `C:test/Gpu SLEEP n` puts the monitor to sleep for n
+seconds and prints the picture's checksum and the pipe's frames before,
+while asleep and after. Without the display controller the board is
+blank instead of asleep.
+
+**The engine on `amd`.** `amd.0` fills and copies on the graphics
+block's DMA engine (`FillRect`, `CopyRect`, `CopyRects`), and lays,
+scales and draws shapes and tiles with kernels of its own on the block's
+compute engine (`BlendPixels`, `BlendRect`, `ScalePixels`,
+`BlitTemplate`, `BlitPattern`), each pixel the one graphics.library
+makes - the board carries the kernels, built with it by the build's
+compiler. The board starts the block itself, beside the desktop, in a
+process of its own begun as it is made: the block's firmware read from
+`DEVS:firmware/amdgpu/`, the block started, its two engines' queues
+running and the kernels loaded, in about 600 ms, more beside the
+desktop's own start at boot; `RTGCTRL_SETTLED` answers once that has
+ended, which `C:Rtg TRIED` waits for, and the log says how it went.
+Until then, and where it failed, every job is the cores'. A job of the
+kernels not done within a second has the compute engine's queue reset
+(`ResetGPUCompute`): where the reset writes the job to the queue again
+it runs again, and where the reset gives it up the board sends it again
+at once - the library draws it only where that is given up too. A job
+may have been drawn in part or whole by then, and a picture, a colour
+or a scale laid twice would be wrong, so the kernels mark each wave of
+32 threads that has laid its pixels, a byte each, and a wave whose mark
+is set leaves its pixels as they are. The marks are in plain memory
+mapped cached in the graphics block (`GPUMAP_CACHED`), where they take
+the large jobs 1 to 5 per cent longer on the NucBox, against two to
+three times as long uncached; a job too large for the board's pieces
+of them, or one that finds them all taken, is the library's.
+The reset lets the waves on the engine finish before it gives a job
+up, so that each wave has laid its pixels and set its mark, or not
+begun; with the waves reset at once instead, nine resets in the middle
+of a job left 1009 pixels laid twice, a wave's at a time.
+`C:test/Gpu KERNELS RESET` holds
+the queue with spinning waves on one compute unit and on every one,
+and has the board lay a picture, a colour and a scale behind them,
+then resets the queue in the middle of each, 200 to 1000 us into it:
+on the NucBox the reset gives up the job behind one unit's waves,
+which had run beside them, and the board sends it again; the job
+behind every unit's waves the reset writes again; a job reset in its
+middle is given up with 6 to 61 per cent of its waves done, and the
+board sends it again for the rest; every pixel is the library's single
+job. Only waves still running after 100 ms - a kernel's that spins -
+are reset then, by when the board's, of some microseconds each, have
+finished; a job the library draws after its second give-up is laid
+over what the kernels had laid. Where the queue cannot be reset, the
+whole graphics block is (`GPURESET_BLOCK`): the board's job given up
+with it is sent again once the block runs, and a copy or a fill of
+the DMA engine's that it gives up is the library's.
+`C:test/Gpu KERNELS RESET WHOLE` resets the block in the middle of
+each job instead of the queue: on the NucBox the block runs again 65
+to 74 ms on, each job is given up with 3 to 65 per cent of its waves
+done and sent again for the rest, and every pixel is the library's
+single job, on the device's memory, the machine's and through the
+window. Where the block does not come back either, the kernels are not
+used again. A fill or a
+copy is the engine's where what it reads and writes is more than the
+CPU's caches below the memory hold together, as the cores' cache leaves
+give them - 24 MiB on the NucBox, where on its 2560x1440 desktop that is
+a copy of a whole picture between two buffers; a picture or a colour
+laid, a scale, and a shape or a tile in both colours are the kernels'
+where they land on 65536 pixels or more, 256 x 256, below which a job of
+theirs, some 90 us however small, takes longer than the cores need; a
+shape or a tile in ink alone is never theirs, which the kernels draw no
+sooner than the cores. The rest the cores do sooner, often many times
+sooner, and it is refused. A job that reads a buffer of the device's
+own memory - a copy from it, a picture, a colour or a scale laid over
+it - is the engines' from fewer pixels, as the cores read that memory
+uncached: where the machine has it a copy of more than 8 KiB of its
+two rectangles, a picture over 64 x 64 pixels, a colour over 384 and a
+scale onto 8192; through the memory window a copy of more than 512
+bytes, a picture over 64 x 64, a colour over 64 pixels and a scale onto
+4096. A fill there, which the cores write gathered, stays by the caches.
+On the
+NucBox a picture laid over 64 x 64 pixels of a frame takes the kernels
+93 us and the cores 410, a copy of 64 x 64 from one the engine 100 and
+the cores 241. `RTGCTRL_AMD_ENGINE` hands the engines every
+job they can do, or none, for a program that times them against the
+cores. The rows a job touches are mapped for it (`MapGPUMemory`), the
+hub snooping the CPU's caches, so nothing is written back first; a
+buffer of the device's own memory - the frames, the firmware's
+framebuffer, a piece of `AllocGPUMemory`'s - is reached through the
+hub's aperture with nothing mapped, the device's host data path flushed
+first where the CPU writes it through the memory window. A fill
+of whole rows is one constant fill, any other a copy from a row of the
+colour; a copy is one sub-window copy each, and a scroll within one
+buffer is cut into bands of rows, each clear of itself. A move along its
+rows alone, which the engine would cut into columns that take it nearly
+three times as long as rows, and a move of more than 256 bands are
+refused; pixels are of one, two or four bytes, a buffer's start and its rows' length whole four bytes. A
+kernel's job is one dispatch over the rectangle, a thread a pixel in
+groups of 64, each group on a span of 64 pixels of the buffer's memory,
+so that two groups of a row never write parts of one cache line.
+Pictures are `bgra32` or `rgba32`, laid and scaled over `bgra32`; shapes
+and tiles are drawn on two bytes a pixel or four; a picture or a shape
+that shares memory with the rectangle, a scale in which one pixel would
+be the mean of more than 4096 of the picture's, and sides of more than
+65536 pixels are refused.
+`C:test/Gpu BLITS` does 30 jobs on two buffers of 28 MiB handed to
+the board, each against graphics.library's on plain memory: on the
+NucBox every pixel is the same, a copy of 14 MiB between two buffers
+takes the engine 890 us and the cores 1227, a fill of 28 MiB 1234 and
+1289, a scroll by 16 rows 1689 and 1643. `C:test/Gpu KERNELS` draws 49
+blends, colours, scales - laid by their coverage as `ScalePixelArray`
+lays them, and stored as a smooth `BitMapScale` stores them
+(`RTGPIXF_STORE`) - shapes and tiles through graphics.library into a
+buffer of 28 MiB handed to the board and into one of plain memory, every
+job given to the kernels and then by the board's own rule, each drawing
+begun with nothing it touches in the CPU's caches: on the NucBox every
+pixel is the same, a picture laid over 2560 x 2880 pixels takes the
+kernels 2283 to 2331 us and the cores 2763 to 2906, over 1024 x 1024 450
+to 463 and 559 to 561, a colour over 1024 x 1024 333 and 553 to 558, a
+picture scaled up twice to the whole buffer 3408 to 3414 and 6951 to
+7056, stored 3144 to 3145 and 6087 to 6119, from 128 to 256 pixels a
+side 145 and 198, a shape in both colours over the whole buffer 1480 to
+1487 and 1793 to 2047, a tile 1150 to 1168 and 1678 to 1915; over 64 x
+64 a picture takes the kernels 88 to 100 us and the cores 14 to 19.
+`DEVICE` and `WINDOW` hand the board pieces of `AllocGPUMemory`'s
+instead, through the machine's place for them and through the memory
+window: every pixel is the same there too, and the engines take as long
+as on the machine's memory - a picture laid over 2560 x 2880 2288 and
+2327 us, a copy of 14 MiB 860 - where the cores, which read the
+device's memory uncached, take 72862 and 203781 us for the picture and
+10551 and 41766 for the copy, and a fill, which they write gathered, 864
+and 3036 against the engine's 1243 and 2388. There the board's rule
+hands the engines the small jobs that read that memory as well, each
+the quicker side's at every size tried and the cores' where the two take
+as long, the colours and the copies tried on either side of where they
+cross: a picture over 64 x 64
+the kernels', 93 us against the cores' 410 through the machine's place,
+over 32 x 32 the cores', 5; a colour over 16 x 24 the kernels' through
+the machine's place, 70 to 91 us against 95, over 16 x 16 the cores', 63
+to 65 against 77 to 91, and through the window over 8 x 8 the kernels',
+64 to 91 against 82 to 104, over 8 x 4 the cores', 41 to 60 against 66
+to 90; a copy of 40 x 32 the engine's through the machine's place, 84
+to 91 us against the cores' 97 to 98, of 32 x 32 the cores', 89 against
+88 to 89, and through the window of 8 x 12 the engine's, 93 to 102
+against 134 to 141, of 8 x 8 the cores', 85 against 84 to 101.
+Two things a program does not see move these timings. The data
+fabric's clock (`GetGPUClock`), which the power manager moves between
+500 and 1960 MHz, carries the cores' reads and writes of memory and the
+engines' alike: through the memory window it stays at 500 MHz nearly
+throughout, and the cores' fills and copies of plain memory and the
+engines' of the device's memory then take two to three times as long
+as at 1960 - a fill of 28 MiB of plain memory 2244 us against 764, the
+engine's of the device's 2391 against 1234 - while the cores' own clock
+holds at about 4.9 GHz. A job graphics.library shares between the cores
+is done by its asker alone while another shared job is under way
+(`ShareWork`), and a part whose worker's core a task of a higher
+priority keeps busy - as `C:test/Gpu` keeps one without waiting - is
+done by the job's asker once its own part is, so a job the desktop
+shares beside Gpu holds the workers no longer than its asker takes for
+those parts: in a pass of BLITS on the device's memory no job found
+the workers taken, and each job's runs swung by 1.2 times at most.
+`C:test/Gpu` runs each job three times and says the least and the most,
+both clocks as each run started, and how many parts exec's workers took
+just before the board's side.
+The
+block stays powered while the board runs, its clocks stopped while it is
+idle - it is never let switch off, as on the NucBox it does not come
+back - which costs the video decoder about a fifth of its speed after
+its first run in a boot: a film of 502 frames the first run decodes in
+248 ms takes every later one 300 to 303.
+
 **Video layers.** On the VisionFive 2 the layer is the DC8200's first
 overlay: NV12 and I420, BT.601 and BT.709, video's range and the whole
 byte - by matrices worked out in the driver - pictures up to
@@ -1619,6 +2111,39 @@ decoder's frames and videocodec's Motion JPEG frames are laid out for
 it. The controller keys the shades of the key a window's shadow darkens
 it to as well (layers' compose darkens by multiplying), so a shadow on
 a film shows the film, undarkened, not a dark band.
+
+On an AMD display (`amd`, the NucBox) the layer is a plane of the
+display engine on a free pipe, lit on the picture's timing generator:
+NV12 of eight bits, BT.601 and BT.709, video's range and the whole
+byte, by the vendor's matrices; pictures up to 4096 x 4096, sixteen
+times up and a sixth down, each way on its own, filtered with as many
+of the vendor's taps as the scale takes, two to eight. Each plane's
+rows are a whole number of 256 bytes and its start on two bytes - part
+way into 256 is read as a viewport that starts there - and are read
+through the engine's page table, as a flipped buffer is. The decoder's
+frames start on 256 bytes; the frames decoded by the processor are
+I420, which the engine does not read, and go through graphics. Under
+the picture, the picture's own keyer makes the key and the shades a
+shadow leaves of it clear - each channel's eight bits within their
+bounds - and the picture is laid over the film by each pixel's alpha;
+the pointer is laid over the film as over the picture. Over the
+picture, the film covers it whole, the pointer too: a cursor is laid by
+the picture's pipe, under the film. While a layer is open the bands
+are made in frames. The film goes down with the pipe for a mode set
+and the monitor's sleep and is lit again after. `C:test/Gpu VIDEO`
+checks it with a frame whose planes start part way into 256 bytes:
+the frame's black, white, red, green and blue, each against the same
+colour drawn; then the frame as it is - whole, off the glass's top left
+and bottom right, a part of it, for each way of mirroring - moved while
+shown, keyed over part of its place, under the key's shades and next
+to colours near the key, with the pointer over it and across its edge,
+after the monitor slept through two mode sets, made larger, smaller
+and by 500 to 320, and over the picture with the pointer, each against
+the same picture the program draws, and nothing shown, an empty place
+and one off the glass against the picture with no layer; on the NucBox
+all fifty-one are the same. The engine's arithmetic leaves the blue of
+video's black, 16, a part of a step above nothing at the precision the
+checksum reads; 15 and below are black in every channel.
 
 On the VisionFive 2 `jh7110` says on the raw port when the power domain
 or the transmitter's PLL does not come up, and when no monitor is

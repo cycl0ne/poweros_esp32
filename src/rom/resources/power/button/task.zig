@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The task behind the power button: it waits for the server's signal,
-//! tells whoever asked to be told, and where nobody did, turns the
-//! machine off itself.
+//! or for what the firmware's code notifies (`../source/acpi.zig`),
+//! tells whoever asked to be told of a press, and where nobody did, turns
+//! the machine off itself - as it does, whoever asked, on ShutDown's word
+//! (`../machine/shutdown.zig`).
 //!
 //! **What turning it off means here**: every drive a device feeds is
 //! stopped first, so that a file system writes out what it is holding and
@@ -23,6 +25,7 @@ const DosBase = sdk.interface.dos.DosBase;
 const PowerBase = @import("../power_base.zig").PowerBase;
 const _notify = @import("../notify/_notify.zig");
 const _machine = @import("../machine/_machine.zig");
+const firmware = @import("../source/acpi.zig");
 
 /// Enough for dos's packets and the list of drives it gathers.
 const stack_size = 8192;
@@ -32,12 +35,15 @@ const task_pri = 5;
 const task_name = "power.resource";
 
 /// The task started and waited for, on a machine whose button says when
-/// it is pressed: it answers with the signal the server is to wake it
-/// with, which is the task's own to allocate. False without memory for
-/// its stack or a signal for it, and the button is then not taken at
-/// all.
+/// it is pressed or whose firmware's code may describe one: it answers
+/// with the signals the server and the notifications are to wake it with,
+/// which are the task's own to allocate, and asks to be told of the
+/// notifications itself. False without memory for its stack or a signal
+/// for it, and the button is then not taken at all. Asked again, it
+/// answers what it answered the first time.
 pub fn start(pb: *PowerBase) bool {
     const sys = pb.sys_base;
+    if (pb.stack != null) return pb.press_signal != 0;
     const bit = sys.AllocSignal(-1);
     if (bit < 0) return false;
     defer sys.FreeSignal(bit);
@@ -57,8 +63,12 @@ pub fn start(pb: *PowerBase) bool {
 
 fn powerTask(sys: *ExecBase) callconv(.c) void {
     const pb: *PowerBase = @alignCast(@fieldParentPtr("task", sys.FindTask(null).?));
-    const bit = sys.AllocSignal(-1);
-    pb.press_signal = if (bit < 0) 0 else @as(u32, 1) << @intCast(bit);
+    pb.press_signal = signalOf(sys.AllocSignal(-1));
+    if (pb.press_signal != 0) pb.off_signal = signalOf(sys.AllocSignal(-1));
+    if (pb.press_signal != 0 and pb.acpi != null) {
+        pb.notice_signal = signalOf(sys.AllocSignal(-1));
+        if (pb.notice_signal != 0) firmware.listen(pb);
+    }
     if (pb.starter) |starter| {
         const answer = pb.start_signal;
         pb.starter = null;
@@ -68,7 +78,14 @@ fn powerTask(sys: *ExecBase) callconv(.c) void {
     // stack stays with the resource, as a running task's would.
     if (pb.press_signal == 0) return;
     while (true) {
-        _ = sys.Wait(pb.press_signal);
+        const woken = sys.Wait(pb.press_signal | pb.notice_signal | pb.off_signal);
+        if (woken & pb.off_signal != 0) {
+            turnOff(pb);
+            continue;
+        }
+        var pressed = woken & pb.press_signal != 0;
+        if (woken & pb.notice_signal != 0 and firmware.heard(pb)) pressed = true;
+        if (!pressed) continue;
         sys.ObtainSemaphore(&pb.lock);
         const told = _notify.pressed(pb);
         sys.ReleaseSemaphore(&pb.lock);
@@ -76,10 +93,15 @@ fn powerTask(sys: *ExecBase) callconv(.c) void {
     }
 }
 
+/// The signal mask of a bit AllocSignal answered; 0 where it had none.
+fn signalOf(bit: i32) u32 {
+    return if (bit < 0) 0 else @as(u32, 1) << @intCast(bit);
+}
+
 /// The drives stopped and the machine turned off. Where it does not go
 /// off, the drives are let go again: the machine is still running and is
-/// to go on being usable.
-fn turnOff(pb: *PowerBase) void {
+/// to go on being usable. ShutDown's too, where there is no task.
+pub fn turnOff(pb: *PowerBase) void {
     const sys = pb.sys_base;
     const dos_lib = sys.OpenLibrary(dos.DOSNAME, 0);
     var mounted: drives.List = .{};
@@ -88,7 +110,7 @@ fn turnOff(pb: *PowerBase) void {
         mounted.gather(dl);
         _ = drives.holdAll(dl, &mounted, null);
     }
-    _machine.off();
+    _machine.off(pb);
     // Still here: the machine would not go off.
     if (dos_lib) |lib| {
         const dl: *DosBase = @ptrCast(lib);

@@ -15,6 +15,7 @@ Generated from the source by `./zig build autodoc`.
 - [DoUSBControl](#dousbcontrol) - Makes a control transfer on a device's endpoint 0, and waits for it.
 - [FindUSBEndpoint](#findusbendpoint) - Finds an interface's first endpoint of a direction and transfer type.
 - [FindUSBInterface](#findusbinterface) - Finds a device's next interface of a class, subclass and protocol.
+- [GetUSBSocket](#getusbsocket) - The socket of the machine's that a device is plugged into, as the board or the machine's firmware describes it.
 - [GetUSBString](#getusbstring) - Reads one of a device's strings, in UTF-8.
 - [NextUSBDescriptor](#nextusbdescriptor) - Finds the next descriptor of a kind in a device's configuration.
 - [ObtainUSBDeviceList](#obtainusbdevicelist) - Takes the list of every device on every bus, for reading.
@@ -427,6 +428,87 @@ None known.
 
 ```zig
 const hid = ub.FindUSBInterface(device, null, d.USB_CLASS_HID, -1, -1) orelse return;
+```
+
+## GetUSBSocket
+
+The socket of the machine's that a device is plugged into, as the board or the machine's firmware describes it.
+
+**SYNOPSIS**
+
+```zig
+fn GetUSBSocket(base: *UsbBase, device: *usb.USBDevice, socket: *st.UsbSocket) bool
+```
+
+**SINCE**
+
+1.21. LVO -88.
+
+**INPUTS**
+
+- `device` - a device on the list (ObtainUSBDeviceList), plugged into
+  a root port or behind hubs.
+- `socket` - what is answered: the socket's kind, whether it is on the
+  case and something can be plugged into it, the side of the case and
+  the number the machine gives it (`st.UsbSocket`).
+
+**RESULT**
+
+True when `socket` is filled; false for a root hub, and where nothing
+describes the socket of the root port the device is behind.
+
+**BEHAVIOR**
+
+The socket is that of the root port the device is plugged into, or
+the first hub on its way to it is: what a person plugged in, and a
+device behind a hub is in that socket as much as the hub is. The
+root port is named as its controller numbers its ports - the bus asks
+the controller once it has opened it (UHCMD_QUERYDEVICE) - and found
+among the sockets the bus's own part describes (PART_UsbSockets), or,
+where it describes none, for a controller on PCI, those of the part
+of its PCI function (PARTKIND_PCI_FUNCTION, PART_PciAddress) - a
+board that describes its first xHCI function on PCI as its own USB
+part leaves its sockets to the firmware. Such a part may be added
+while the system runs (a machine's firmware is read once it does),
+and is looked for on each call: a device plugged in before it came is
+answered all the same.
+
+**CONTEXT**
+
+- Waits: no. expansion.library is opened, which the ROM has.
+- Interrupts: no.
+- Locks: the caller holds the device list (ObtainUSBDeviceList), and
+  `device` is not taken away while it does; none of the library's
+  are taken.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`socket` is the caller's; nothing is kept.
+
+**NOTES**
+
+A socket is described by the board's tag list for its own
+controllers, and by the firmware's tables for those on PCI:
+acpi.resource writes a part for each xHCI function whose ports they
+describe. A machine that describes neither has no sockets to answer.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ObtainUSBDeviceList`, `sdk/libs/expansion/systemtags.zig`
+(`UsbSocket`)
+
+**EXAMPLES**
+
+```zig
+var socket: st.UsbSocket = .{};
+if (ub.GetUSBSocket(device, &socket) and socket.kind == st.USBSOCKET_C) {
+    // plugged into a USB-C socket
+}
 ```
 
 ## GetUSBString

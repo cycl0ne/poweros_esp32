@@ -31,8 +31,8 @@ const has_cmos = sdk.hardware.chip == .x64uefi;
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = sdk.resources.battclock.BATTCLOCKNAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 2;
-const BUILD_DATE = "04.11.2026";
+pub const RESOURCE_REVISION = 3;
+const BUILD_DATE = "29.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ RESOURCE_VERSION, RESOURCE_REVISION }) ++
@@ -68,6 +68,10 @@ fn findChip(cb: *BattClockBase) u32 {
             if (ub.GetTagData(st.PART_Bus, st.BUS_PORT, part.tags) != st.BUS_PORT) return st.CHIP_NONE;
             cb.rtc_address = @intCast(ub.GetTagData(st.PART_Address, cmos.INDEX_PORT, part.tags));
             cb.rtc_century = @truncate(ub.GetTagData(st.PART_Century, 0, part.tags));
+            cb.rtc_day_alarm = @truncate(ub.GetTagData(st.PART_DayAlarm, 0, part.tags));
+            // A month is matched only with its day: tables that name the
+            // month's register alone name no alarm that can use it.
+            if (cb.rtc_day_alarm != 0) cb.rtc_month_alarm = @truncate(ub.GetTagData(st.PART_MonthAlarm, 0, part.tags));
         },
         else => return st.CHIP_NONE,
     }
@@ -117,6 +121,8 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     cb.rtc_buffer = 0;
     cb.rtc_century = 0;
     cb.rtc_settings = 0;
+    cb.rtc_day_alarm = 0;
+    cb.rtc_month_alarm = 0;
     cb.period = 0;
     cb.start_count = 0;
     cb.start_ticks = 0;

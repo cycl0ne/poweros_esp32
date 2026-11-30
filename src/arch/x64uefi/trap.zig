@@ -35,6 +35,7 @@ const exec_base = @import("../../rom/libs/exec/exec_base.zig");
 const exec_cache = @import("../../rom/libs/exec/cache/_cache.zig");
 
 const coretables = @import("coretables.zig");
+const rest = @import("rest.zig");
 
 /// Layout shared with start.S: the SSE state lowest, then the general
 /// registers in the order they are pushed, the vector and its error code,
@@ -223,6 +224,7 @@ export fn x64_exception(frame: *Frame) callconv(.c) *Frame {
         return frame;
     }
     const began = cpu.ccount();
+    rest.woke();
     exec.interruptEnter(exec.SysBase);
     handle(frame);
     const core = cpu.coreId();

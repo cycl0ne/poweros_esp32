@@ -52,7 +52,7 @@ and writing a controller.
 | `usb/aic8800.device` | `DEVS:usb/` | AIC8800 Wi-Fi sticks as a wireless network device, their firmware loaded from `DEVS:usb/firmware/aic8800/` |
 | `usb/uac.device` | `DEVS:usb/` | speakers, headsets and sound adapters of the audio class as sound outputs, a sink of rta.library each, on a controller with isochronous transfers |
 | `C:USB` | | starts and stops a bus |
-| `C:USBInfo` | | lists what is on the buses, the current each device draws, and who holds the ports |
+| `C:USBInfo` | | lists what is on the buses, the current each device draws, who holds the ports, and the socket of the machine's each device is plugged into where the machine describes its sockets |
 
 ## A bus
 
@@ -239,6 +239,33 @@ one of a hub that powers itself, 100 mA and 150 mA on one of a hub that
 runs on the bus. A device that draws more than its port gives says so
 in the list. How much a board's sockets can really give, the stack does
 not know.
+
+Where the machine describes its sockets - a board in the part of each
+controller of its own, a PC's firmware in its tables for each xHCI
+controller - `USBInfo` says under a device which socket of the machine's
+it is plugged into: the kind, the number the machine gives it among
+those beside it, and the side of the case where the machine says; or
+the port inside the machine, for one wired to something within it. A
+device behind a hub is in the socket its hub is in. On the NucBox K6:
+
+```
+  0    2   1    1 high   3151:5007  -       496  AM INFINITY 8K MOUSE,
+                                    in the USB-A socket 1 on the case
+                                    interface 0: usb/hid.device
+                                    interface 1: usb/hid.device
+  0    3   1    5 high   0E8D:C616  ?       100  Wireless_Device, MediaTek Inc.
+                                    on port 5, inside the machine
+                                    interface 0: usb/bluetooth.device
+```
+
+A program asks the same of the library: `GetUSBSocket(device, &socket)`
+fills a `UsbSocket` (`sdk/libs/expansion/systemtags.zig`) - `kind`
+(`USBSOCKET_A`, `USBSOCKET_A3`, `USBSOCKET_C`, `USBSOCKET_B`,
+`USBSOCKET_MICRO`, `USBSOCKET_INTERNAL`), `flags` (`USBSOCKETF_CONNECTABLE`,
+`USBSOCKETF_VISIBLE`), `side` (`USBSIDE_*`) and `position` - and answers
+false where nothing describes the socket. A PC's tables are read once
+the firmware's code is started (`C:Acpi START`); a device plugged in
+before that is answered from then on.
 
 A program reads the same from the library's list, a `USBDevice` per
 device, between `ObtainUSBDeviceList` and `ReleaseUSBDeviceList`. The
@@ -769,14 +796,25 @@ and xhci.device for `CHIP_XHCI` - which of the chip's controllers
 (`PART_BusUnit`), and how the socket is wired -
 its roles (`PART_UsbRoles`), its speed (`PART_UsbSpeed`), where its
 5 V comes from (`PART_UsbVbus`), a hub's reset line (`PART_PinReset`),
-a switch that gives it its pads (`PART_PinSwitch`).
+a switch that gives it its pads (`PART_PinSwitch`), and the sockets its
+ports are brought out to (`PART_UsbSockets`, `PART_UsbSocketCount`: a
+`UsbSocket` per port, by the controller's own number for it), which
+`GetUSBSocket` answers.
 
 A controller on PCI is described by nothing at all. For a bus number past
 the board's parts `StartUSB` opens xhci.device with that number less the
 parts' count as its unit, and the device's own scan of PCI says how many
 functions there are: the unit past the last one is `USBERR_CONTROLLER`,
 which `StartUSB` gives back as `USBERR_NOBUS`. So the one place that
-knows how many buses a machine has is the machine.
+knows how many buses a machine has is the machine. Its sockets may be
+described all the same, by the machine's firmware: acpi.resource writes
+the ports' sockets of each xHCI function its tables describe into a part
+of that function (`PARTKIND_PCI_FUNCTION`, `PART_PciAddress`), in the
+same tags. A bus asks its controller once it has opened it
+(`UHCMD_QUERYDEVICE`): `USBHCInfo.function` is the PCI function it is,
+and `port_numbers` its own number for each root hub port - an xHCI's
+root hub has its USB 2 ports first and its USB 3 ports after them, each
+numbered by its port register - by which the sockets are found.
 
 A controller that shares a port starts by bidding for it with `OwnUSBPort`
 (`sdk/resources/usbport.zig`): a `USBPortHandle` with its priority

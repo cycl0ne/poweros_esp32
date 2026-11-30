@@ -780,10 +780,13 @@ has the line.
 ## The system log
 
 Everything written to the serial console - `sdk.exec.kprintf`, which is
-`RawDoFmt` to `RawPutChar`, and the kernel's own lines - is kept by exec
+`RawPutFmt` with the values, and the kernel's own lines - is kept by exec
 in a ring from the first byte of the boot: 16 KiB, unless the board says
 otherwise (`SYSTAG_LogSize`). Each line gets the time since the boot and
-its writer in front, the running task's name, or `int` in an interrupt:
+its writer in front, the running task's name, or `int` in an interrupt,
+and goes into the ring whole, so that lines written on several cores at
+once never mix there; a task's lines go out on the port in turn, in the
+ring's order:
 
 ```
 [   1.595693 Background CLI [2]] openeth.device: the Ethernet MAC does not answer
@@ -837,6 +840,15 @@ and `OFF` switch it on any board.
 log holds and then every line as it comes, a UDP datagram each, to port
 514 (or `host:port`). S:Network-Startup starts it when
 `ENVARC:Sys/net/syslog` names a server.
+
+**Into a file, through a power cut.** `Run >NIL: Log FOLLOW TO
+Work:system.log` writes what the log holds and then each piece as it
+comes, and after each asks the file's handler to put everything written
+on the medium (`ACTION_FLUSH`, sent with `DoPkt`): a file system keeps an
+open file's writes until it is closed, and a cut would lose them all. So
+the file holds the log up to the last piece before a power cut, or before
+a machine that stopped - read it after the next start. The file is
+written anew each time; on flash, each piece is a write of the medium.
 
 **The last words.** On the ESP32s a dead end that nobody answers - no
 debugger asked for within a few seconds - restarts the machine rather
@@ -1062,3 +1074,194 @@ which `FindTask` has to find.
 A program with more to do than one core gets through hands some of it to
 the others - a task of its own, a job in parts, a job beside it: [Work on
 more cores](cores.md).
+
+## A kernel on an AMD graphics device
+
+On a machine with an AMD graphics device - the x86-64 NucBox - a program
+can run code of its own on the device's graphics block: a kernel, run by
+the block's compute engine on many threads at once. `amdgpu.resource`
+runs one queue of jobs on that engine for every program, mapped by the
+block's own scheduler: `StartGPUCompute` starts it once the block runs
+(`StartGPUGraphics`, which the `amd` board does as the machine comes
+up), and answers at once where it already runs.
+
+A kernel is written in Zig, as an exported function of the kernel
+calling convention, and built by the build's own compiler for the
+block's processor (gfx1103) with `addGPUCode`, which links it into a code
+object the program embeds:
+
+```zig
+// kernels/fill.zig: word i of `out` set to `value + i`, a thread a word,
+// in groups of 64 threads.
+export fn fill(out: [*]addrspace(.global) u32, value: u32, count: u32) callconv(.kernel) void {
+    const index = @workGroupId(0) *% 64 +% @workItemId(0);
+    if (index < count) out[index] = value +% index;
+}
+```
+
+```zig
+// build.zig
+const code = poweros_sdk.addGPUCode(b, b.path("kernels/fill.zig"), "fill");
+const seg = poweros_sdk.addProgram(b, sdk, .{
+    .name = "fill",
+    .root = b.path("fill.zig"),
+    .chip = .x64uefi,
+    .imports = &.{.{ .name = "gpu_code", .module = b.createModule(.{ .root_source_file = code }) }},
+});
+```
+
+The program loads the code object into the device's memory
+(`LoadGPUCode`), finds the kernel by its name (`FindGPUKernel`) and runs
+it (`SendGPUKernel`): how many groups in each of three dimensions, how
+many threads in each group, and its arguments, which are copied, so they
+need not stay. Each run is a job on the queue, whose number
+`WaitGPUCompute` waits for; what the kernel wrote is in the memory once
+the job is done. Its addresses are the device's: a piece of the device's
+own memory by its `device` address (`AllocGPUMemory`), a buffer of the
+machine's by where it is mapped for the engines (`MapGPUMemory`), whose
+writes the CPU reads at once, without a cache written back or dropped.
+Mapped that way a buffer is uncached in the graphics block, so that
+each read and each write of a kernel's is one of the memory's; with
+`GPUMAP_CACHED` it goes through the block's second-level cache, which a
+compute job's end writes back and the next one's start drops - for what
+a kernel reads and writes in small pieces, many to a line. What the
+kernel wrote is the CPU's once its job is done, and what the CPU wrote
+the kernels' from the next job on; the DMA engine's reads may be
+answered from the cache, so a buffer it reads is mapped without the
+flag. A buffer of that kind a job given up by a reset wrote to is
+neither written by the CPU nor freed until a job sent after the reset
+is done, as the cache may still write it back.
+`MapGPUMemory` answers a buffer of the device's own memory as well -
+where the machine has it, as `AllocGPUMemory` gives it, or in the
+device's memory window - with its `device` address, mapping nothing;
+in the window it first flushes the device's host data path, which the
+CPU's writes there pass, so what the CPU wrote is the kernel's.
+
+```zig
+const ab: *AMDGPUBase = @ptrCast(sys.OpenResource(amdgpu.AMDGPUNAME) orelse return error.NoDevice);
+const image = @embedFile("gpu_code");
+var code: amdgpu.GPUCode = .{};
+if (!ab.StartGPUCompute() or !ab.LoadGPUCode(image.ptr, image.len, &code)) return error.NoCompute;
+defer ab.FreeGPUCode(&code);
+var kernel: amdgpu.GPUKernel = .{};
+if (!ab.FindGPUKernel(&code, "fill", &kernel)) return error.NoKernel;
+
+const count = 4096;
+const buffer = sys.AllocVec(count * 4, exec.MEMF_ANY) orelse return error.NoMemory;
+defer sys.FreeVec(buffer);
+var mapped: amdgpu.GPUMemory = .{};
+if (!ab.MapGPUMemory(buffer, count * 4, 0, &mapped)) return error.NotMapped;
+defer ab.UnmapGPUMemory(&mapped);
+
+const Arguments = extern struct { out: u64, value: u32, count: u32 };
+const arguments: Arguments = .{ .out = mapped.device, .value = 7, .count = count };
+const dispatch: amdgpu.GPUDispatch = .{
+    .groups = .{ count / 64, 1, 1 },
+    .threads = .{ 64, 1, 1 },
+    .arguments = &arguments,
+    .argument_bytes = @sizeOf(Arguments),
+};
+const job = ab.SendGPUKernel(&kernel, &dispatch);
+if (job == 0 or !ab.WaitGPUCompute(job, 1000)) return error.NotDone;
+```
+
+A kernel gets the address of its arguments and its group's number, and
+private memory for what it keeps in arrays it indexes as it runs: the
+queue's scratch, a piece of the device's memory made the first time a
+kernel needs it - 32 waves for each of the graphics block's compute
+units, each with the private bytes the kernel's descriptor gives its
+lanes - and made again larger, once every job sent before is done, for
+a kernel that needs more; it is kept from then on, up to a 32nd of the
+device's memory. A kernel that needs more than that is given a scratch
+of its own instead, for the waves of its dispatch that can run at once,
+made once every job before it is done and given back once its own is:
+it runs alone, and the next kernel with private memory waits for it. A
+kernel whose stack grows as it runs - recursion, a call it cannot see
+the end of, an array of a size it works out, which its properties say
+(`GPUKERNEL_DYNAMIC_STACK`) - is given the dispatch's `stack_bytes` a
+lane for it, 1 KiB (`GPUDISPATCH_STACK_BYTES`) where it names none, or
+its own private bytes where those are more; a stack that grows past
+that is not stopped. A kernel that needs a trap handler, its dispatch's
+packet or its arguments in its registers is refused, as are more than
+256 bytes of arguments, more than 64 KiB of group memory and more than
+1024 threads in a group - the system's log says why. `SendGPUCompute`
+puts the engine's own packets on the queue instead,
+`GetGPUComputeState` says how far it is and where its scratch is, and a
+scratch made for one job while it is in use. `C:test/Gpu COMPUTE`
+starts the queue and tries it with the kernel above, with one that
+keeps a table of 128 words a thread in private memory and with one that
+recurses, a frame of 32 bytes a call; on the NucBox a job is 12 us from
+sent to done, the kernel fills 16 MiB of the device's memory in 1 to
+1.2 ms and of the machine's, mapped, in 1 to 2 ms, the one with the
+table runs over 64 KiB in 1812 us, the scratch it is given 6389760
+bytes - 384 waves of 16640 - and the one that recurses 24 calls deep
+with 1 KiB of stack a lane in 2.4 ms, the queue's scratch made 384 waves
+of 33024 bytes for it. 48 calls deep with 2 KiB, which would need 25
+MiB, past the 16 MiB the queue keeps at most, it runs over 64 KiB in
+2.7 ms with a scratch of its own of 384 waves of 65792 bytes, and over 8
+KiB in 2.0 ms with one of 64 waves; each is given back once its job is
+done, the queue's own kept as it was.
+
+A job that is not done in time - a kernel that runs on, a wait on memory
+nothing writes - holds every job after it until the program resets the
+queue (`ResetGPUCompute`), which answers the last job it gave up. The
+reset first lets the waves on the engine finish, starting no group
+more, so that each group of the job it gives up ran whole or not at
+all, and resets the waves only where they do not finish within 100 ms.
+The engine goes on to the next jobs while a job's kernels run, and a
+job's end waits for the kernels of every job before it: so where the
+reset ends waves still running, the end of every job the engine had
+got to comes as the queue stops, and all of those are given up, done
+or not; the jobs after them are written to the queue again and run.
+Where the waves finish, or the engine itself is held in a job's
+packets, by a wait (`GPUPACKET_WAIT_REG_MEM`), that job alone is given
+up. `WaitGPUCompute`
+answers false at once for a job given up; what its kernels wrote stays
+written, and a job written again runs from its start. `GPURESET_PIPE`
+resets the engine's pipe as well, which the reset also does by itself
+where the queue does not stop. `C:test/Gpu COMPUTE RESET` holds the
+engine twice by a wait, resetting the queue alone and then with its
+pipe, and spins a kernel's waves on a word: on the NucBox the resets
+take 3.3, 5.1 and 103 ms, the spin's waves given 100 ms to finish
+first; the held job is given up alone, the fill and
+the empty jobs after it are done right; the spin gives up all five jobs
+the engine had got to - the fill after it, which had run, with them -
+and the kernels after the resets are right.
+
+Where the queue cannot be reset - the scheduler does not take it off
+or map it again, or it does not answer once mapped - or where the
+program asks for it (`GPURESET_BLOCK`), the whole graphics block is
+reset. Every job not done on the compute engine is given up; the DMA
+engine is given 100 ms to finish its jobs and then rinses the block's
+caches, so that what the kernels wrote is in memory, and where it does
+not finish its jobs not done are given up too; the power manager
+resets the block alone, and the block and both queues start again
+where they were, their jobs' numbers going on. `WaitGPUCompute` and
+`WaitGPUDMA` answer false for a job given up, and `GetGPUComputeState`
+and `GetGPUDMAState` count the block's resets. The reset shuts the
+memory window, which is let through again once the power manager
+answers. `C:test/Gpu COMPUTE RESET WHOLE` holds the DMA engine on the
+same word as the spinning waves and resets the block: on the NucBox it
+runs again 174 ms on - 110 of them the DMA engine's time to finish, 40
+the power manager's reset and 24 the start - the three compute jobs and
+both DMA jobs are given up, the display counts its frames through it,
+the DMA engine's fill after it is right and the window holds; with the
+DMA engine idle the block runs again 65 to 74 ms on.
+
+```zig
+const job = ab.SendGPUKernel(&kernel, &dispatch);
+if (job == 0) return error.NoCompute;
+while (!ab.WaitGPUCompute(job, 1000)) {
+    if (ab.ResetGPUCompute(job, 0) == 0) break;
+}
+if (!ab.WaitGPUCompute(job, 0)) return error.NotDone;
+```
+
+A kernel may take its arguments as one `extern struct` by value, which
+the program fills in as the same type, so that the two cannot disagree
+on where each lies; every function a kernel calls is `inline`, as a
+call would want a stack. The `amd` board's own kernels are written that
+way (`src/rom/libs/rtg_driver/amdboard/kernels/`): what each thread does
+to its pixel is a function over an address space, which the kernel runs
+over the device's memory and a host test runs over the host's, held
+there to graphics.library's own result for the same pixels.

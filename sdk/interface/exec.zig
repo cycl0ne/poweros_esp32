@@ -164,6 +164,7 @@ pub const LVO = struct {
     pub const GetTaskSpot = libraries.lvo(152);
     pub const KillTask = libraries.lvo(153);
     pub const FindTaskById = libraries.lvo(154);
+    pub const RawPutFmt = libraries.lvo(155);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -318,6 +319,7 @@ pub const Fn = struct {
     pub const GetTaskSpot = *const fn (*ExecBase, *exec.Task, *exec.TaskSpot) callconv(.c) bool;
     pub const KillTask = *const fn (*ExecBase, *exec.Task) callconv(.c) bool;
     pub const FindTaskById = *const fn (*ExecBase, u32) callconv(.c) ?*exec.Task;
+    pub const RawPutFmt = *const fn (*ExecBase, [*:0]const u8, ?*const anyopaque) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -1075,5 +1077,14 @@ pub const ExecBase = opaque {
     /// as the call returns.
     pub fn FindTaskById(self: *ExecBase, id: u32) ?*exec.Task {
         return libraries.call(self, LVO.FindTaskById, Fn.FindTaskById, .{id});
+    }
+
+    /// Formatted text out on the raw port and into the system log (SINCE
+    /// 1.48), as RawDoFmt formats it, each line whole: held until it is
+    /// complete, kept in the log in one piece with the time and the writer
+    /// in front, and sent in the writer's turn, so that two writers' lines
+    /// never mix. What kprintf and klog call.
+    pub fn RawPutFmt(self: *ExecBase, format_string: [*:0]const u8, data_stream: ?*const anyopaque) void {
+        return libraries.call(self, LVO.RawPutFmt, Fn.RawPutFmt, .{ format_string, data_stream });
     }
 };

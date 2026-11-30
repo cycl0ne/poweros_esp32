@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language russkij
+## codeset 106
+; ACPI's strings in Russian.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Запустить...
+MSG_TAB_TABLES
+Таблицы
+MSG_TAB_DEVICES
+Устройства
+MSG_TAB_EVENTS
+События
+MSG_TAB_EVALUATE
+Вычисление
+MSG_NOTICES
+Уведомления
+MSG_PATH
+_Имя
+MSG_ARGS
+_Аргументы
+MSG_RUN
+_Выполнить
+MSG_EVAL_WARNING
+Метод - это собственный код прошивки: запущенный здесь, он может изменить состояние компьютера.
+MSG_PICK_DEVICE
+Выберите устройство, чтобы увидеть его ресурсы.
+MSG_RESOURCES_OF
+Ресурсы %s
+;
+; The status line.
+MSG_NO_RESOURCE
+На этом компьютере нет acpi.resource: кода прошивки для запуска нет.
+MSG_NO_TABLES
+У платы нет таблиц прошивки.
+MSG_HELD
+Последний запуск кода прошивки не завершился: «Запустить» попробует снова.
+MSG_FIRMWARE_STARTED
+Таблицы прошивки от %s, в списке %u: их код запущен.
+MSG_FIRMWARE_NOT_STARTED
+Таблицы прошивки от %s, в списке %u: их код не запущен.
+MSG_STARTING
+Запуск кода прошивки ...
+MSG_STARTED
+Код прошивки запущен: C:Log показывает, что он сделал.
+MSG_NO_CODE
+В прошивке нет таблиц кода: запускать нечего.
+MSG_NO_MODE
+Компьютер не перешёл в режим ACPI, и ничего из прошивки не запускалось: причину показывает C:Log.
+MSG_START_FAILED
+Не удалось запустить код прошивки: причину показывает C:Log.
+MSG_NO_COMMAND
+Не удалось запустить C:Acpi.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Запуск кода прошивки выполняет его методы,\nа метод может остановить компьютер.\n\nЗапустить его?
+MSG_RETRY_ASK
+Последний запуск кода прошивки не завершился:\nвозможно, метод остановил компьютер.\n\nЗапустить его снова?
+MSG_START_BUTTONS
+Запустить|Отмена
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Таблица
+MSG_COLUMN_TABLE_KIND
+Что это
+MSG_COLUMN_REVISION
+Ревизия
+MSG_COLUMN_MAKER
+Произв.
+MSG_COLUMN_MAKERS_NAME
+Имя у произв.
+MSG_COLUMN_LENGTH
+Длина
+MSG_COLUMN_ADDRESS
+Адрес
+MSG_COLUMN_CHECKSUM
+Сумма
+;
+; What a table is.
+MSG_TABLE_ROOT
+Корень
+MSG_TABLE_LIST
+Список таблиц
+MSG_TABLE_FIXED
+Фиксированное оборудование
+MSG_TABLE_CODE
+Код
+MSG_TABLE_MORE_CODE
+Дополнительный код
+MSG_TABLE_CONTROL
+Управляющая структура прошивки
+MSG_TABLE_INTERRUPTS
+Контроллеры прерываний
+MSG_TABLE_PCI
+Пространство конфигурации PCI
+MSG_TABLE_TIMER
+Таймер событий
+MSG_TABLE_EC
+Встроенный контроллер
+MSG_TABLE_PICTURE
+Изображение при запуске
+MSG_TABLE_TIMES
+Временные показатели прошивки
+MSG_TABLE_TPM
+Микросхема безопасности
+MSG_TABLE_PROTECTIONS
+Средства защиты прошивки
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Процессоры и память
+MSG_TABLE_DISTANCES
+Расстояния между узлами
+MSG_TABLE_VIDEO
+Прошивка видеоадаптера
+MSG_TABLE_ERRORS
+Аппаратные ошибки
+MSG_TABLE_CONSOLE
+Последовательная консоль
+MSG_TABLE_DEBUG
+Отладочный порт
+MSG_TABLE_WATCHDOG
+Сторожевой таймер
+MSG_TABLE_IDLE
+Состояния простоя
+MSG_TABLE_UEFI
+Собственная таблица UEFI
+MSG_TABLE_IDENTITY
+Идентификатор прошивки
+MSG_TABLE_EMULATED
+Эмулируемые устройства
+MSG_TABLE_EMPTY
+запись %u списка пуста
+MSG_TABLE_FACS_MISSING
+управляющей структуры по адресу 0x%lx нет
+MSG_SUM_HOLDS
+верна
+MSG_SUM_BROKEN
+неверна
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Устройство
+MSG_COLUMN_DEVICE_KIND
+Что это
+MSG_COLUMN_IDENTITY
+ИД
+MSG_COLUMN_COMPATIBLE
+Совместимо с
+MSG_COLUMN_BUS_ADDRESS
+Адрес
+MSG_COLUMN_UNIT
+Модуль
+MSG_COLUMN_STATE
+Статус
+MSG_NO_DEVICES
+Нет устройств: код прошивки не описывает ни одного.
+MSG_DEVICES_NOT_STARTED
+Нет устройств: код прошивки не запущен.
+;
+; A device's state.
+MSG_STATE_ON
+вкл.
+MSG_STATE_OFF
+выкл.
+MSG_STATE_FAILING
+сбой
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+Хост-мост PCI
+MSG_KIND_PCIE_HOST
+Хост-мост PCI Express
+MSG_KIND_ISA_BUS
+Шина ISA
+MSG_KIND_CONTAINER
+Контейнер
+MSG_KIND_EC
+Встроенный контроллер
+MSG_KIND_POWER_BUTTON
+Кнопка питания
+MSG_KIND_SLEEP_BUTTON
+Кнопка сна
+MSG_KIND_LID
+Крышка
+MSG_KIND_BATTERY
+Батарея
+MSG_KIND_MAINS
+Адаптер питания
+MSG_KIND_FAN
+Вентилятор
+MSG_KIND_WMI
+Управляющие вызовы прошивки
+MSG_KIND_CLOCK
+Часы реального времени
+MSG_KIND_EVENT_TIMER
+Таймер событий
+MSG_KIND_TIMER
+Интервальный таймер
+MSG_KIND_DMA
+Контроллер DMA
+MSG_KIND_PIC
+Контроллер прерываний
+MSG_KIND_SYSTEM_BOARD
+Системная плата
+MSG_KIND_BOARD_RESOURCES
+Ресурсы платы
+MSG_KIND_KEYBOARD
+Клавиатура
+MSG_KIND_MOUSE
+Мышь
+MSG_KIND_SERIAL
+Последовательный порт
+MSG_KIND_PRINTER_PORT
+Порт принтера
+MSG_KIND_FLOPPY
+Контроллер гибких дисков
+MSG_KIND_SPEAKER
+Динамик
+MSG_KIND_FPU
+Математический сопроцессор
+MSG_KIND_LINK
+Канал прерывания
+MSG_KIND_PROCESSOR
+Процессор
+MSG_KIND_PROCESSORS
+Контейнер процессоров
+MSG_KIND_GPE_BLOCK
+Блок событий
+MSG_KIND_TIME_ALARM
+Время и будильник
+MSG_KIND_POWER_METER
+Измеритель мощности
+MSG_KIND_MODULE
+Модульное устройство
+MSG_KIND_EVENT_DEVICE
+Общие события
+MSG_KIND_HID_I2C
+Устройство ввода на I2C
+MSG_KIND_BUTTONS
+Кнопки
+MSG_KIND_TPM
+Микросхема безопасности
+MSG_KIND_GPIO
+Контроллер GPIO
+MSG_KIND_I2C
+Контроллер I2C
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+Контроллер карт SD
+MSG_KIND_POWER_ENGINE
+Контроллер питания
+MSG_KIND_FIRMWARE_CONFIG
+Конфигурация прошивки
+MSG_KIND_MEMORY
+Память
+MSG_KIND_S0_IDLE
+Простой с низким потреблением
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Ресурс
+MSG_COLUMN_WHERE
+Где
+MSG_COLUMN_DETAILS
+Подробности
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Устройство не указывает никаких ресурсов.
+MSG_RES_BROKEN
+Ресурсы устройства не удаётся прочитать: где именно, показывает C:Log.
+MSG_RES_FAILED
+Метод устройства для его ресурсов завершился с ошибкой: какой именно, показывает C:Log.
+MSG_RES_NO_MEMORY
+Недостаточно памяти для ресурсов устройства.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Память
+MSG_RES_IO
+Порты I/O
+MSG_RES_BUS
+Номера шин
+MSG_RES_SPACE
+Пространство %u
+MSG_RES_INTERRUPT
+Прерывание
+MSG_RES_DMA
+Канал DMA
+MSG_RES_REGISTER
+Регистр
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+Прерывание GPIO
+MSG_RES_I2C
+Устройство I2C
+MSG_RES_SPI
+Устройство SPI
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Подключение камеры
+MSG_RES_PINS
+Выводы
+MSG_RES_CLOCK
+Тактовый сигнал
+MSG_RES_CHOICE
+Вариант ресурсов
+MSG_RES_CHOICES_END
+Конец вариантов
+MSG_RES_VENDOR
+От производителя
+MSG_RES_UNKNOWN
+Неизвестный
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+через %s
+MSG_RES_OF
+на %s
+MSG_RES_CHIP_SELECT
+выбор кристалла %u
+MSG_RES_PORT
+порт %u
+MSG_RES_NO_LENGTH
+пусто
+MSG_RES_MOVES
+подвижен, длина 0x%lx
+MSG_RES_TRANSLATED
+0x%lx добавлено выше
+MSG_RES_PRODUCER
+передаётся ниже
+MSG_RES_WRITABLE
+на запись
+MSG_RES_READ_ONLY
+только чтение
+MSG_RES_CACHEABLE
+с кэшированием
+MSG_RES_WRITE_COMBINING
+объединение записи
+MSG_RES_PREFETCHABLE
+с предвыборкой
+MSG_RES_DECODE16
+16-битное декодирование
+MSG_RES_EDGE
+по фронту
+MSG_RES_LEVEL
+по уровню
+MSG_RES_ACTIVE_HIGH
+активный высокий
+MSG_RES_ACTIVE_LOW
+активный низкий
+MSG_RES_ACTIVE_BOTH
+оба фронта
+MSG_RES_SHARED
+общее
+MSG_RES_WAKES
+будит компьютер
+MSG_RES_BUS_MASTER
+мастер шины
+MSG_RES_BITS
+бит: %u, начиная с бита %u
+MSG_RES_TEN_BIT
+10-битный адрес
+MSG_RES_WORD_BITS
+%u-битные слова
+MSG_RES_DEBOUNCE
+подавление дребезга %u.%02u мс
+MSG_RES_INPUT
+вход
+MSG_RES_OUTPUT
+выход
+MSG_RES_PRESERVE
+сохраняется как есть
+MSG_RES_IN_OUT
+вход и выход
+MSG_RES_PULL_UP
+подтяжка вверх
+MSG_RES_PULL_DOWN
+подтяжка вниз
+MSG_RES_FUNCTION
+функция %u
+MSG_RES_CONFIG
+конфигурация %u: %u
+MSG_RES_RATED
+совместимость %s, производительность %s
+MSG_RES_BYTES
+байт: %u
+MSG_RATING_GOOD
+хорошая
+MSG_RATING_ACCEPTABLE
+приемлемая
+MSG_RATING_SUBOPTIMAL
+низкая
+;
+; A register's space.
+MSG_SPACE_MEMORY
+в памяти
+MSG_SPACE_IO
+среди портов I/O
+MSG_SPACE_PCI
+в конфигурационном пространстве PCI
+MSG_SPACE_EC
+во встроенном контроллере
+MSG_SPACE_FIXED
+в процессоре
+MSG_SPACE_OTHER
+в другом пространстве
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Событие
+MSG_COLUMN_METHOD
+Метод
+MSG_COLUMN_WAKES
+Пробуждает
+MSG_COLUMN_ON
+Включено
+MSG_COLUMN_RAISED
+Срабатывания
+MSG_NO_EVENTS
+Нет событий: компьютер не сообщает ни об одном.
+MSG_EVENTS_NOT_STARTED
+Нет событий: код прошивки не запущен.
+;
+; An event.
+MSG_EVENT_LOCK
+Блокировка прошивки освобождена
+MSG_EVENT_SLEEP_BUTTON
+Кнопка сна
+MSG_EVENT_ALARM
+Будильник часов
+MSG_EVENT_FIXED
+Фиксированное событие %u
+MSG_EVENT_GENERAL
+Общее событие %u
+MSG_EVENT_CONTROLLER
+Общее событие %u: встроенного контроллера
+MSG_EVENT_WAKES
+компьютер
+MSG_EVENT_ON
+да
+MSG_EVENT_OFF
+нет
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Время
+MSG_COLUMN_NODE
+Объект
+MSG_COLUMN_VALUE
+Значение
+MSG_COLUMN_MEANING
+Что означает
+MSG_NOTICES_MISSED
+пропущено уведомлений перед этим: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Заново искать устройства на шине
+MSG_NOTIFY_DEVICE_CHECK
+Заново искать устройство
+MSG_NOTIFY_WAKE
+Устройство разбудило компьютер
+MSG_NOTIFY_EJECT
+Запрошено извлечение устройства
+MSG_NOTIFY_CHECK_LIGHT
+Заново искать устройство, без его дочерних
+MSG_NOTIFY_FREQUENCY
+Устройство не может работать на скорости шины
+MSG_NOTIFY_BUS_MODE
+Устройство не может работать в режиме шины
+MSG_NOTIFY_POWER_FAULT
+Сбой питания устройства
+MSG_NOTIFY_CAPABILITIES
+Возможности устройства изменились
+MSG_NOTIFY_LOCATION
+Расположение устройства изменилось
+MSG_NOTIFY_LOCALITY
+Близость устройства к процессорам и памяти изменилась
+MSG_NOTIFY_SHUTDOWN
+Запрошено выключение компьютера
+MSG_NOTIFY_AFFINITY
+Процессоры устройства изменились
+MSG_NOTIFY_MEMORY
+Пропускная способность памяти изменилась
+MSG_NOTIFY_RECOVER
+Устройство отключилось, и его нужно восстановить
+MSG_NOTIFY_STARTED
+Код прошивки запущен
+MSG_NOTIFY_RESERVED
+Значение пока ничего не означает
+MSG_NOTIFY_OWN
+Собственное значение устройства
+MSG_NOTIFY_PRESSED
+Кнопка нажата
+MSG_NOTIFY_LID
+Крышку открыли или закрыли
+MSG_NOTIFY_BATTERY_STATE
+Состояние батареи изменилось
+MSG_NOTIFY_BATTERY_INFO
+Батарею вставили, извлекли или заменили
+MSG_NOTIFY_MAINS
+Адаптер питания подключили или отключили
+MSG_NOTIFY_SPEEDS
+Частоты процессора изменились
+MSG_NOTIFY_IDLE
+Состояния простоя процессора изменились
+MSG_NOTIFY_TEMPERATURE
+Температура изменилась
+MSG_NOTIFY_TRIP_POINTS
+Температуры срабатывания изменились
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Ответ
+MSG_EVAL_NOT_FOUND
+Такого имени нет.
+MSG_EVAL_FAILED
+Метод завершился с ошибкой: какой именно, показывает C:Log.
+MSG_EVAL_BAD_ARGS
+Аргументы отклонены.
+MSG_EVAL_NO_MEMORY
+Недостаточно памяти для ответа.
+MSG_EVAL_NOT_STARTED
+Код прошивки не запущен.
+MSG_EVAL_TOO_MANY
+Наибольшее число аргументов метода: %u.
+MSG_EVAL_BUFFER
+буфер, байт: %u
+MSG_EVAL_PACKAGE
+пакет из %u
+MSG_EVAL_NAME
+имя %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+ничего
+MSG_EVAL_MORE_ROWS
+не показано ещё строк: %u
+;
+; What is no data.
+MSG_TYPE_FIELD
+поле
+MSG_TYPE_DEVICE
+устройство
+MSG_TYPE_EVENT
+событие
+MSG_TYPE_METHOD
+метод
+MSG_TYPE_MUTEX
+мьютекс
+MSG_TYPE_REGION
+область
+MSG_TYPE_POWER
+ресурс питания
+MSG_TYPE_PROCESSOR
+процессор
+MSG_TYPE_THERMAL
+тепловая зона
+MSG_TYPE_BUFFER_FIELD
+поле буфера
+MSG_TYPE_TABLE
+таблица
+MSG_TYPE_DEBUG
+отладочный объект
+MSG_TYPE_OTHER
+объект
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE может быть TABLES, DEVICES, EVENTS или EVALUATE\n
+MSG_NO_LIBRARY
+%s: не удаётся открыть %s\n
+MSG_NO_MEMORY
+%s: недостаточно памяти\n
+MSG_NO_WINDOW
+%s: не удаётся открыть окно\n

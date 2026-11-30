@@ -127,7 +127,7 @@ pub fn programTargetQuery(chip: Chip) std.Target.Query {
 }
 
 /// The libraries with an `.fd` file, each made into `interface/<name>.zig`.
-const interfaces = [_][]const u8{ "exec", "utility", "timer", "watchdog", "dma", "platform", "expander", "expansion", "gpio", "jpeg", "videodec", "vchiq", "dos", "rtg", "rtgdriver", "rta", "graphics", "layers", "intuition", "input", "keymap", "console", "colorwheel", "bsdsocket", "crypto", "diskfont", "truetype", "truetypeshaping", "asl", "iffparse", "commodities", "datatypes", "motion", "rdb", "tls", "modbus", "filter", "icon", "anvil", "usb", "usbclass", "battery", "usbport", "battclock", "battmem", "thermal", "power", "amdgpu", "audiocodec", "media", "videoparse", "videocodec", "vcodec", "acodec", "mcontainer", "ramlib", "wpa", "pci", "facet", "compression", "http", "locale", "update", "vector", "paintio", "paintfx", "json", "bluetooth", "hid", "btprofile" };
+const interfaces = [_][]const u8{ "exec", "utility", "timer", "watchdog", "dma", "platform", "expander", "expansion", "gpio", "jpeg", "videodec", "vchiq", "dos", "rtg", "rtgdriver", "rta", "graphics", "layers", "intuition", "input", "keymap", "console", "colorwheel", "bsdsocket", "crypto", "diskfont", "truetype", "truetypeshaping", "asl", "iffparse", "commodities", "datatypes", "motion", "rdb", "tls", "modbus", "filter", "icon", "anvil", "usb", "usbclass", "battery", "usbport", "battclock", "battmem", "thermal", "power", "amdgpu", "audiocodec", "media", "videoparse", "videocodec", "vcodec", "acodec", "mcontainer", "ramlib", "wpa", "pci", "facet", "compression", "http", "locale", "update", "vector", "paintio", "paintfx", "json", "bluetooth", "hid", "btprofile", "acpi" };
 
 pub fn build(b: *std.Build) void {
     const sdk = b.addModule("sdk", .{ .root_source_file = b.path("sdk.zig") });
@@ -286,6 +286,30 @@ pub fn addCatalog(b: *std.Build, dep: *std.Build.Dependency, descriptor: std.Bui
     run.addFileArg(translation);
     run.addArg(catalog_name);
     return run.addOutputFileArg(std.fs.path.basename(catalog_name));
+}
+
+/// A kernel for the AMD graphics block's compute engine, built from
+/// `root` by the build's own compiler for the block on the NucBox - gfx1103,
+/// the graphics block 11.0.1 that amdgpu.resource knows - and linked into
+/// a code object (`<name>.co`): an ELF shared object of the vendor's kind,
+/// which amdgpu.resource's LoadGPUCode loads and FindGPUKernel finds the
+/// kernels of. A program takes it in with `@embedFile` of the import it
+/// is handed as. Built optimized for speed: a kernel has no panic handler
+/// to go to, so its checks would have nowhere to fail to.
+pub fn addGPUCode(b: *std.Build, root: std.Build.LazyPath, name: []const u8) std.Build.LazyPath {
+    const target = b.resolveTargetQuery(.{
+        .cpu_arch = .amdgcn,
+        .os_tag = .amdhsa,
+        .cpu_model = .{ .explicit = &std.Target.amdgcn.cpu.gfx1103 },
+    });
+    const object = b.addObject(.{
+        .name = b.fmt("{s}_gpu", .{name}),
+        .root_module = b.createModule(.{ .root_source_file = root, .target = target, .optimize = .ReleaseFast }),
+    });
+    const link = b.addSystemCommand(&.{ b.graph.zig_exe, "ld.lld", "-shared", "-o" });
+    const code = link.addOutputFileArg(b.fmt("{s}.co", .{name}));
+    link.addFileArg(object.getEmittedBin());
+    return code;
 }
 
 /// What `addProgram` builds.

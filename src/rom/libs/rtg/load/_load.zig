@@ -15,10 +15,13 @@
 //!
 //! **A driver that hangs** would hang every start. Before a file is
 //! loaded its name is put in `ENVARC:Sys/display.trying` (`noteTrying`),
-//! a name a line; `C:Rtg TRIED` takes the names of the drivers that came
-//! back out of it once the desktop is up. A name found there when
-//! drivers are loaded is a driver that did not come back from its last
-//! try: it is passed over (`tried`).
+//! a name a line, and the file's handler is asked to put it on the
+//! medium (ACTION_FLUSH): a file system may keep a change back for a
+//! moment, and a driver that stopped the machine within it would leave
+//! no name and be tried again at the next start. `C:Rtg TRIED` takes the
+//! names of the drivers that came back out of it once the desktop is up.
+//! A name found there when drivers are loaded is a driver that did not
+//! come back from its last try: it is passed over (`tried`).
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -162,7 +165,8 @@ pub fn readTrying(dl: *DosBase, into: []u8) []const u8 {
 }
 
 /// A driver's name put at the end of the file of drivers being tried,
-/// before its file is loaded.
+/// before its file is loaded, and the file's handler asked to put it on
+/// the medium once it is closed (see the file's header).
 ///
 /// INPUTS:
 /// - `dl` - dos.library.
@@ -174,12 +178,15 @@ pub fn readTrying(dl: *DosBase, into: []u8) []const u8 {
 /// without the note, as on a disk that takes no writes.
 pub fn noteTrying(dl: *DosBase, before: []const u8, name: []const u8) bool {
     const file = dl.Open(trying_file, dos.MODE_NEWFILE) orelse return false;
+    const handler = file.task;
     var good = true;
     if (before.len != 0) good = dl.Write(file, before.ptr, @intCast(before.len)) == @as(isize, @intCast(before.len));
     if (before.len != 0 and before[before.len - 1] != '\n') good = dl.Write(file, "\n", 1) == 1 and good;
     good = dl.Write(file, name.ptr, @intCast(name.len)) == @as(isize, @intCast(name.len)) and good;
     good = dl.Write(file, "\n", 1) == 1 and good;
-    return dl.Close(file) and good;
+    const closed = dl.Close(file);
+    if (handler) |port| _ = dl.DoPkt(port, @intFromEnum(dos.ActionCode.flush), 0, 0, 0, 0, 0);
+    return closed and good;
 }
 
 /// A file read through dos, by offset: what `describe` reads a driver's

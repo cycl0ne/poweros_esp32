@@ -111,6 +111,51 @@ if (pr.GetCoreInfo(0, &info, @sizeOf(platform.CoreInfo)) != 0) {
 `platform.CoreKinds.of(pr, sys.CoreCount())` counts the cores by name,
 for a line that reads "4 ARM Cortex-A76 + 4 ARM Cortex-A55".
 
+What a core sleeps in while it has nothing to run is platform.resource's
+too. On x86-64 each core is handed the idle states its processor's
+`_CST` describes once acpi.resource has started the machine (`C:Acpi
+START`), and every sleep then takes the deepest of them the core is
+expected to stay in for twice its latency - the shorter of the time to
+its next tick and its recent sleeps; a core that was handed none halts.
+The cores' ticks come at the same moments, so that between them every
+core rests at once, which is when the processor can rest beyond its
+cores, in states of its own. GetIdleStates says which states a core has, how often it entered each
+and how long it rested there; SetIdleStates hands it others - the first
+of them alone, say, to measure what the deeper ones are worth, which is
+what `C:test/Idle COMPARE` does:
+
+```zig
+var states: [platform.IDLE_STATES_MAX]platform.IdleState = undefined;
+const has = pr.GetIdleStates(0, &states, states.len);
+for (states[0..@min(has, states.len)]) |state| {
+    // state.depth, state.latency_us, state.entered, state.time_us
+}
+```
+
+How fast a core runs is platform.resource's as well. A core's speed is
+a level of its own scale, 0 to 255: its highest, its nominal, the
+lowest that still saves energy in proportion, and its lowest. On
+x86-64, where a core has AMD's performance control in its registers,
+the start hands each core the frequencies its processor's `_CPC` gives
+those levels (SetSpeedScale), and from then on the system sets the
+core's speed: the core runs anywhere from the lowest level that saves
+energy in proportion to its highest, choosing between them by its load,
+preferring speed - which costs nothing at rest, where a core rests in
+its idle states whatever it prefers, and does the short work that wakes
+a core sooner. GetCoreSpeed says a core's scale, what it is asked and
+its counters - two readings make how fast it ran
+while it was awake and the share of the time it was -, SetCoreSpeed
+asks it for another range or preference, and ReadEnergy is the
+package's energy counter. `C:CpuClock` shows all of it, and
+`C:CpuClock PREFER=QUIET` asks every core to be the most sparing:
+
+```zig
+var speed: platform.CoreSpeed = .{};
+if (pr.GetCoreSpeed(0, &speed, @sizeOf(platform.CoreSpeed)) != 0 and speed.flags & platform.SPEEDF_SET != 0) {
+    _ = pr.SetCoreSpeed(0, speed.minimum, speed.maximum, platform.PREFER_QUIET);
+}
+```
+
 ## Memory
 
 An ESP32 has two kinds of memory, and exec keeps each as a region with
@@ -752,7 +797,7 @@ the rules exec checks and the lock order are in
 | `ShareWork`, `PostWork` | a job in parts on every core, a job beside its poster: [Work on more cores](cores.md) |
 | `SetTaskEndMsg`, `AddTaskEndHook`, `RemTaskEndHook` | told when a task has ended; a library letting go of what it holds for a task - run before the task's private memory is freed, after its semaphores are let go |
 | `NewStackRun` | a function run on a bigger stack of its own, and back |
-| `RawDoFmt`, `RawPutChar` | formatting, and the raw serial port; `sdk.exec.kprintf` is the two together |
+| `RawDoFmt`, `RawPutFmt`, `RawPutChar` | formatting, and the raw serial port and the system log - formatted text there a whole line at a time, or one character; `sdk.exec.kprintf` is `RawPutFmt` with its values |
 | `CachePreDMA`, `CachePostDMA`, `CacheClearE`, `CacheClearU`, `CodeAddress` | caches around DMA, and code written as data made runnable |
 | `CreateMemHeader`, `AddMemList`, `Allocate`, `Deallocate` | a region of memory: a module's own to allocate from, or one handed to the system |
 | `FindResident`, `InitResident`, `ResModules` | the ROM's modules |

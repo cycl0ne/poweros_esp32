@@ -4,9 +4,15 @@ platform.resource/CpuClock
 platform.resource/CpuFeature
 platform.resource/CpuName
 platform.resource/GetCoreInfo
+platform.resource/GetCoreSpeed
+platform.resource/GetIdleStates
 platform.resource/GetPlatformInfo
 platform.resource/PlatformName
+platform.resource/ReadEnergy
+platform.resource/SetCoreSpeed
+platform.resource/SetIdleStates
 platform.resource/SetMemoryType
+platform.resource/SetSpeedScale
 platform.resource/TickRate
 platform.resource/CpuClock                          platform.resource/CpuClock
 
@@ -204,6 +210,127 @@ platform.resource/TickRate
 	        if (pr.GetCoreInfo(core, &info, @sizeOf(platform.CoreInfo)) == 0) break;
 	        _ = Printf(dl, "%d: %s\n", .{ core, @as([*:0]const u8, @ptrCast(&info.name)) });
 	    }
+platform.resource/GetCoreSpeed                  platform.resource/GetCoreSpeed
+
+   NAME
+	GetCoreSpeed -- A core's speed: its levels, what it is asked, and its counters, read on the core.
+
+   SYNOPSIS
+	    fn GetCoreSpeed(pb: *PlatformBase, core: u32, speed: *CoreSpeed,
+	        size: u32) u32
+
+   SINCE
+	1.7. LVO -48.
+
+   INPUTS
+	- `core` - 0 to one less than exec's CoreCount.
+	- `speed` - where the answer goes.
+	- `size` - how many bytes are there: @sizeOf(CoreSpeed).
+
+   RESULT
+	How many bytes were written: the lesser of `size` and the structure
+	as the resource knows it. 0, and nothing written, for a core the
+	system does not run on, one that did not answer, and a `size` of 0.
+
+   BEHAVIOR
+	`flags` says what is there. SPEEDF_COUNTERS: `actual` and `reference`,
+	the cycles the core ran while it was not resting, at its own speed and
+	at the reference rate, and `counter`, the machine's counter as they
+	were read. SPEEDF_LEVELS: the core's levels and rank, and what it is
+	asked - the least, the most, the desired level and the preference - as
+	its registers hold it; the levels in MHz once it was handed its scale.
+	SPEEDF_SET: the system sets the core's speed (SetSpeedScale), which
+	SetCoreSpeed changes. A core that has none of it - on every chip but
+	x86-64 - is answered with `flags` 0.
+
+   CONTEXT
+	- Waits: yes - for another task's call on a core's speed; then it
+	  spins for the core's answer, 100 ms at the most.
+	- Interrupts: no.
+	- Locks: the resource's lock for the cores' speeds.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	`speed` is the caller's.
+
+   NOTES
+	Two readings make the core's speed between them: the machine's
+	counter's rate (CpuClock), which is the reference rate, times the
+	difference of `actual` over that of `reference` is how fast it ran
+	while it was awake, and the difference of `reference` over that of
+	`counter` the share of the time it was. A program built
+	against another SDK than the resource checks the count before trusting
+	a field near the end.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`SetSpeedScale`, `SetCoreSpeed`, `ReadEnergy`, `GetPlatformInfo`
+
+   EXAMPLES
+	    var before: platform.CoreSpeed = .{};
+	    var after: platform.CoreSpeed = .{};
+	    _ = pr.GetCoreSpeed(0, &before, @sizeOf(platform.CoreSpeed));
+	    dl.Delay(50); // dos.library's: a second
+	    if (pr.GetCoreSpeed(0, &after, @sizeOf(platform.CoreSpeed)) == 0) return;
+	    if (after.flags & platform.SPEEDF_COUNTERS == 0) return;
+	    const hz: u64 = pr.CpuClock();
+	    const mhz = hz * (after.actual - before.actual) / @max(after.reference - before.reference, 1) / 1_000_000;
+platform.resource/GetIdleStates                platform.resource/GetIdleStates
+
+   NAME
+	GetIdleStates -- A core's idle states, with how often and how long the core rested in each.
+
+   SYNOPSIS
+	    fn GetIdleStates(pb: *PlatformBase, core: u32, states: [*]IdleState,
+	        count: u32) u32
+
+   SINCE
+	1.6. LVO -40.
+
+   INPUTS
+	- `core` - 0 to one less than exec's CoreCount.
+	- `states` - room for `count` states.
+	- `count` - how many fit; 0 to learn how many there are.
+
+   RESULT
+	How many states the core has - one, the halt, where it was handed
+	none -, which may be more than `count`: the first `count` are written,
+	the lightest first, each as the core keeps it, with `entered` the
+	times it was entered and `time_us` how long the core rested in it
+	since the states were handed over. 0 for a core the system does not
+	run on, or a chip that keeps no such states.
+
+   BEHAVIOR
+	The counts go on while they are read, so one state's may be a sleep
+	ahead of another's.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	`states` is the caller's.
+
+   NOTES
+	A rest is counted from the moment the core was put to rest until the
+	interrupt that ended it; the time a sleep's latency takes is in it.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`SetIdleStates`, `GetCoreInfo`
+
+   EXAMPLES
+	    var states: [platform.IDLE_STATES_MAX]platform.IdleState = undefined;
+	    const has = pb.GetIdleStates(0, &states, states.len);
+	    for (states[0..@min(has, states.len)]) |state| {
+	        // state.depth, state.entered, state.time_us
+	    }
 platform.resource/GetPlatformInfo            platform.resource/GetPlatformInfo
 
    NAME
@@ -228,6 +355,181 @@ platform.resource/TickRate
 
    BEHAVIOR
 	Never null.
+platform.resource/ReadEnergy                      platform.resource/ReadEnergy
+
+   NAME
+	ReadEnergy -- The machine's energy counter.
+
+   SYNOPSIS
+	    fn ReadEnergy(pb: *PlatformBase, energy: *Energy) bool
+
+   SINCE
+	1.7. LVO -56.
+
+   INPUTS
+	- `energy` - where the counter goes.
+
+   RESULT
+	True where the machine has an energy counter the chip knows; false,
+	and nothing written, where it has none - and on every chip but x86-64
+	with AMD's or Hygon's cores.
+
+   BEHAVIOR
+	`count` is the energy the processor's package has used, in units of
+	which `per_joule` make a joule, since a moment the machine chose. It
+	wraps at 2^32 units, which on AMD's chips is 65536 joules - some 18
+	minutes at 60 W.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: yes.
+	- Locks: none.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	`energy` is the caller's.
+
+   NOTES
+	Two readings make the joules used between them, the difference of the
+	counts taken with wrapping over `per_joule`, and over the time between
+	the package's power.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`GetCoreSpeed`, `GetIdleStates`
+
+   EXAMPLES
+	    var before: platform.Energy = .{};
+	    var after: platform.Energy = .{};
+	    if (!pr.ReadEnergy(&before)) return;
+	    dl.Delay(50); // dos.library's: a second
+	    _ = pr.ReadEnergy(&after);
+	    const millijoules = @as(u64, after.count -% before.count) * 1000 / after.per_joule;
+platform.resource/SetCoreSpeed                  platform.resource/SetCoreSpeed
+
+   NAME
+	SetCoreSpeed -- A core asked to run between two of its levels, choosing between them by a preference.
+
+   SYNOPSIS
+	    fn SetCoreSpeed(pb: *PlatformBase, core: u32, minimum: u32,
+	        maximum: u32, preference: u32) bool
+
+   SINCE
+	1.7. LVO -52.
+
+   INPUTS
+	- `core` - 0 to one less than exec's CoreCount.
+	- `minimum`, `maximum` - levels of the core's own scale
+	  (GetCoreSpeed), held to its lowest and its highest, and the least to
+	  no more than the most.
+	- `preference` - 0 to 255: PREFER_PERFORMANCE its fastest,
+	  PREFER_BALANCED, PREFER_QUIET its most sparing; more than 255 is
+	  taken as 255.
+
+   RESULT
+	True where the core was asked; false, and nothing changed, where the
+	system does not set its speed - it was not handed its scale, or has no
+	such control - or it did not answer.
+
+   BEHAVIOR
+	The core chooses its speed between the two itself, by its load and the
+	preference: the nearer 0, the sooner and the higher it runs fast; the
+	nearer 255, the more it keeps to low speeds. It is asked for no level
+	of its own to keep.
+
+   CONTEXT
+	- Waits: yes - for another task's call on a core's speed; then it
+	  spins for the core's answer, 100 ms at the most.
+	- Interrupts: no.
+	- Locks: the resource's lock for the cores' speeds.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	Nothing is allocated.
+
+   NOTES
+	`C:CpuClock PREFER` asks every core the same.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`GetCoreSpeed`, `SetSpeedScale`
+
+   EXAMPLES
+	    var speed: platform.CoreSpeed = .{};
+	    if (pr.GetCoreSpeed(core, &speed, @sizeOf(platform.CoreSpeed)) == 0) return;
+	    _ = pr.SetCoreSpeed(core, speed.minimum, speed.maximum, platform.PREFER_QUIET);
+platform.resource/SetIdleStates                platform.resource/SetIdleStates
+
+   NAME
+	SetIdleStates -- A core's idle states handed to the chip: what its idle task chooses from when the core has nothing to run.
+
+   SYNOPSIS
+	    fn SetIdleStates(pb: *PlatformBase, core: u32,
+	        states: [*]const IdleState, count: u32) bool
+
+   SINCE
+	1.6. LVO -36.
+
+   INPUTS
+	- `core` - 0 to one less than exec's CoreCount.
+	- `states` - `count` states, the lightest first, as the machine's
+	  firmware describes them: how each is entered (IDLE_HALT, IDLE_MWAIT
+	  with its hint, IDLE_PORT with its port), its depth as the firmware
+	  numbers it, its latency and its power. `time_us` and `entered` are
+	  not read.
+	- `count` - how many.
+
+   RESULT
+	True where the core keeps at least one of them; false, and the core's
+	states as they were, where it keeps none, `core` is not one the system
+	runs on, or the chip takes no such states, which every chip but x86-64
+	is.
+
+   BEHAVIOR
+	The core keeps the states it can enter, in the order of their
+	latencies, `IDLE_STATES_MAX` at most. A wait with a hint wants the
+	core's `mwait`, sub-states of the state the hint names, and interrupts
+	that end the wait while they are masked; a state of the first depth is
+	the halt where those are missing. A state deeper than the first wants
+	the core's timer and its counter to run on in it, and one of the third
+	depth a core whose caches stay coherent in it. A list whose lightest
+	state is deeper than the first depth gets the halt in front of it.
+
+	From then on each sleep of the core's idle task takes the deepest state
+	the core is expected to stay in for twice its latency or more: the
+	shorter of the time to the core's next tick or alarm and the average of
+	its recent sleeps. The core's counts of each state start again from 0.
+	Until it is handed any, a core halts.
+
+   CONTEXT
+	- Waits: no; the other cores are held for a few microseconds.
+	- Interrupts: no - this core's are masked meanwhile.
+	- Locks: none.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	`states` is the caller's and is copied.
+
+   NOTES
+	acpi.resource hands each core the states of its processor's `_CST`
+	once the machine is started (StartAcpi). A program that hands a core
+	fewer of the states it has (GetIdleStates) limits how deep it rests,
+	which is how a state's worth is measured.
+
+   BUGS
+	The tick wakes every core 100 times a second, so no sleep lasts longer
+	than a tick.
+
+   SEE ALSO
+	`GetIdleStates`, `GetCoreInfo`
+
+   EXAMPLES
+	    const lightest = [_]platform.IdleState{.{ .entry = platform.IDLE_HALT, .depth = 1 }};
+	    _ = pb.SetIdleStates(core, &lightest, lightest.len); // the halt alone
 platform.resource/SetMemoryType                platform.resource/SetMemoryType
 
    NAME
@@ -292,6 +594,83 @@ platform.resource/TickRate
 	    if (!pb.SetMemoryType(piece, 2 * 1024 * 1024, platform.MEMTYPE_GATHERED)) {
 	        // stays uncached
 	    }
+platform.resource/SetSpeedScale                platform.resource/SetSpeedScale
+
+   NAME
+	SetSpeedScale -- A core's scale handed to the chip, and its speed taken into the system's hands.
+
+   SYNOPSIS
+	    fn SetSpeedScale(pb: *PlatformBase, core: u32, lowest_mhz: u32,
+	        nominal_mhz: u32) bool
+
+   SINCE
+	1.7. LVO -44.
+
+   INPUTS
+	- `core` - 0 to one less than exec's CoreCount.
+	- `lowest_mhz` - the least the core runs at, as the machine's firmware
+	  says.
+	- `nominal_mhz` - what the core's nominal level stands for, as the
+	  firmware says.
+
+   RESULT
+	True where the system sets the core's speed from now on; false, and
+	the core as it was, where the core has no control of its speed the
+	chip knows, the two frequencies do not fit its levels, the core did not
+	answer, or `core` is not one the system runs on - and on every chip
+	but x86-64.
+
+   BEHAVIOR
+	The core's levels are its own, 0 to 255 (GetCoreSpeed): a level stands
+	for `nominal_mhz` times the level over the nominal level, rounded up.
+	A scale is refused whose highest level would stand for less than
+	`lowest_mhz`, or whose lowest level that saves energy in proportion
+	would stand for less than `lowest_mhz` or more than `nominal_mhz`.
+
+	Handed its scale, the core has its control switched on - which only
+	the machine's reset switches off again - and is asked to run anywhere
+	from the least its firmware asked for, or where it asked for none the
+	lowest level that saves energy in proportion, to its highest, choosing
+	for itself between them, preferring speed (PREFER_PERFORMANCE): a core
+	at rest rests in its idle states whatever it prefers, so the
+	preference costs nothing there, and the short work that wakes a core -
+	a signal, a task's end - is done sooner. Handed it again, it is asked
+	the same again.
+
+	On x86-64 this is AMD's collaborative performance control in the
+	core's model registers, where CPUID says the core has it. The
+	registers are the core's own, so the core is asked by its cross-core
+	interrupt.
+
+   CONTEXT
+	- Waits: yes - for another task's call on a core's speed; then it
+	  spins for the core's answer, 100 ms at the most.
+	- Interrupts: no.
+	- Locks: the resource's lock for the cores' speeds.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	Nothing is allocated.
+
+   NOTES
+	acpi.resource hands each core the frequencies of its processor's
+	`_CPC` once the machine is started (StartAcpi). Where the cores' highest
+	levels differ from core to core, the chip ranks its cores by them and
+	the highest level of every core is the chip's own (GetCoreSpeed's
+	`highest`; the rank is `rank`).
+
+   BUGS
+	On a chip of two kinds of cores each core's highest level is its own,
+	also on the faster kind.
+
+   SEE ALSO
+	`GetCoreSpeed`, `SetCoreSpeed`, `SetIdleStates`, acpi.resource's
+	`StartAcpi`
+
+   EXAMPLES
+	    // Core 0, as its firmware describes it: 400 MHz at the least, its
+	    // nominal level 3801.
+	    if (!pr.SetSpeedScale(0, 400, 3801)) return;
 platform.resource/TickRate                          platform.resource/TickRate
 
    NAME

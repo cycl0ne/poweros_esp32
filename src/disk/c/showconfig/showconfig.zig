@@ -8,8 +8,8 @@
 //! console is, and where the firmware says it started the system from on
 //! a board whose firmware says - then a line per part: which one of its kind, the kind, the
 //! chip, the bus it is reached over with the bus's unit and the address on
-//! it, and every line the part has, each as the pad or expander pin it is
-//! wired to. What is printed is the board's description, read the way any
+//! it - a PCI function's as its bus, device and function -, and every
+//! line the part has, each as the pad or expander pin it is wired to. What is printed is the board's description, read the way any
 //! module reads it, so what a driver will find is what is shown here.
 //!
 //! Last, a table of every pad the chip has and who holds it, as
@@ -38,7 +38,7 @@ const ExpansionBase = sdk.interface.expansion.ExpansionBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "ShowConfig";
-const VERSION_STRING = "\x00$VER: ShowConfig 1.13 (22.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: ShowConfig 1.15 (29.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "DEVICES/S,SPEAKS/K";
@@ -114,6 +114,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         }
         if (ub.FindTagItem(st.PART_Address, tags)) |address| {
             _ = Printf(dl, "0x%-8zx  ", .{address.data});
+        } else if (ub.FindTagItem(st.PART_PciAddress, tags)) |function| {
+            printFunction(dl, @truncate(function.data));
         } else {
             _ = dl.PutStr("-           ");
         }
@@ -124,6 +126,18 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     }
     printHolders(sys, dl);
     return dos.RETURN_OK;
+}
+
+/// A PCI function's address in the address column: its bus, device and
+/// function, after its segment where that is not the first, padded to the
+/// column's width.
+fn printFunction(dl: *DosBase, function: u32) void {
+    const segment = function >> 16;
+    var written: i32 = 0;
+    if (segment != 0) written = Printf(dl, "%u:", .{segment});
+    written += Printf(dl, "%u.%u.%u", .{ function >> 8 & 0xFF, function >> 3 & 0x1F, function & 7 });
+    while (written < 10) : (written += 1) _ = dl.PutStr(" ");
+    _ = dl.PutStr("  ");
 }
 
 /// Every unit of every device that speaks `speaks` - a command set's
@@ -282,6 +296,8 @@ fn kindName(kind: u32) [*:0]const u8 {
         st.PARTKIND_POWER => "power",
         st.PARTKIND_FIRMWARE => "firmware",
         st.PARTKIND_BLUETOOTH => "bluetooth",
+        st.PARTKIND_VIDEO_BIOS => "video bios",
+        st.PARTKIND_PCI_FUNCTION => "function",
         else => "?",
     };
 }

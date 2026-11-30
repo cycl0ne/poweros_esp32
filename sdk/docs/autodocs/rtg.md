@@ -56,7 +56,7 @@ Generated from the source by `./zig build autodoc`.
 - [RtgFormatBits](#rtgformatbits) - Says how many bits a pixel of a format takes.
 - [RtgRowBytes](#rtgrowbytes) - Says how many bytes a row of pixels of a format needs.
 - [SaveBoardSettings](#saveboardsettings) - Writes the settings file.
-- [ScalePixels](#scalepixels) - Scales a part of a picture of the caller's own to a rectangle's size with the board's engine, and lays it over the rectangle by its coverage.
+- [ScalePixels](#scalepixels) - Scales a part of a picture of the caller's own to a rectangle's size with the board's engine, and lays it over the rectangle by its coverage, or stores it there.
 - [SetBoardAudio](#setboardaudio) - Has a board's link carry a sound from now on, or none.
 - [SetBoardBrightness](#setboardbrightness) - Sets the brightness of a board's backlight.
 - [SetBoardOverlay](#setboardoverlay) - Gives a board a second image to lay over its picture, under the pointer, which from then on follows the pointer.
@@ -431,9 +431,10 @@ fn BlendPixels(_: *RtgBase, dest: *rtg.RtgBitMap, area: *const rtg.RtgRect, pixe
 **RESULT**
 
 `RTGERR_OK` - also when none of the rectangle is inside the buffer -
-`RTGERR_BAD_ARG` for a buffer with no pixels or no board, or a
-picture with none, `RTGERR_NOT_SUPPORTED` unless the engine takes the
-job, or what the driver answered.
+`RTGERR_BAD_ARG` for a buffer with no pixels or no board, a picture
+with none, or one with `RTGPIXF_STORE` in its flags, which ScalePixels
+alone reads, `RTGERR_NOT_SUPPORTED` unless the engine takes the job,
+or what the driver answered.
 
 **BEHAVIOR**
 
@@ -665,14 +666,16 @@ fn BoardControl(_: *RtgBase, board: *rtg.RtgBoard, what: u32, value: isize) isiz
 
 - `board` - the board.
 - `what` - an `RTGCTRL_` code: `RTGCTRL_RESET_STATS`, which every board
-  takes, or one of the driver's own.
+  takes; `RTGCTRL_SETTLED`, which answers once what the board began in
+  the background as it was made has ended; or one of the driver's own.
 - `value` - the code's argument.
 
 **RESULT**
 
-`RTGERR_OK` for `RTGCTRL_RESET_STATS`. For a driver's own code what
-the driver answered, or `RTGERR_NOT_SUPPORTED` for a code it does not
-know or a board with no control at all.
+`RTGERR_OK` for `RTGCTRL_RESET_STATS`. For any other code what the
+driver answered, or `RTGERR_NOT_SUPPORTED` for a code it does not know
+or a board with no control at all - for `RTGCTRL_SETTLED`, a board
+that began nothing in the background.
 
 **BEHAVIOR**
 
@@ -1346,7 +1349,12 @@ monitor is there; with `RTGMON_EDID` its description was read, and the
 maker's letters, the product and serial numbers, the name, the
 picture's size in millimetres and when it was made are from it, as is
 what it takes: HDMI's packets (`RTGMON_HDMI`), sound (`RTGMON_AUDIO`),
-a choice of its RGB range, scrambling, and its fastest clock. A panel
+a choice of its RGB range, scrambling, and its fastest clock. Since
+1.43 the sound is described: the most channels, the rates and sample
+sizes of uncompressed sound its audio data block names, the rates two
+channels take, and its speakers - basic audio's two channels at 32,
+44.1 and 48 kHz in 16 bits to the front pair where it plays sound and
+names none of it. A panel
 is a monitor that is always there (`RTGMON_PANEL`), called what its
 part is called. A board whose device has gone says what it last had.
 
@@ -2895,7 +2903,7 @@ _ = rb.SaveBoardSettings(rtg.RTG_SETTINGS_ENVARC);
 
 ## ScalePixels
 
-Scales a part of a picture of the caller's own to a rectangle's size with the board's engine, and lays it over the rectangle by its coverage.
+Scales a part of a picture of the caller's own to a rectangle's size with the board's engine, and lays it over the rectangle by its coverage, or stores it there.
 
 **SYNOPSIS**
 
@@ -2911,8 +2919,9 @@ fn ScalePixels(_: *RtgBase, dest: *rtg.RtgBitMap, area: *const rtg.RtgRect, pixe
 
 - `dest` - the buffer, of a board.
 - `area` - where the picture lands and how big it becomes.
-- `pixels` - the picture: its first byte, pitch and format, and the
-  top left corner of the part taken.
+- `pixels` - the picture: its first byte, pitch and format, the top
+  left corner of the part taken, and in its flags `RTGPIXF_STORE` to
+  have it stored.
 - `width` - the part's width, in the picture's pixels.
 - `height` - its height.
 
@@ -2929,8 +2938,12 @@ Every pixel of the rectangle is the picture's colour at that place, as
 graphics.library's smooth scale takes it - where the picture is made
 larger, mixed from the pixels round it; where it is made smaller, the
 mean of all the pixels it covers, each by how much of it it covers -
-and is laid over the buffer by its coverage as `BlendPixels` lays it. The rectangle is not cut to the
-buffer: a cut would move the picture under it. Which formats and
+and is laid over the buffer by its coverage as `BlendPixels` lays it;
+with `RTGPIXF_STORE` (since 1.46) it replaces the buffer's pixel
+instead, its alpha with it, as a smooth `BitMapScale` draws, and a
+driver whose engine does not store answers `RTGERR_NOT_SUPPORTED`.
+The rectangle is not cut to the buffer: a cut would move the picture
+under it. Which formats and
 which ratios the engine takes is the driver's to say - an engine that
 scales in fixed steps takes only the sizes those steps reach exactly -
 and the library draws nothing itself.
@@ -3854,7 +3867,9 @@ fn ShowVideoFrame(_: *RtgBase, layer: *rtg.RtgVideoLayer, picture: ?*const rtg.R
 `RTGERR_OK`; `RTGERR_BAD_ARG` for a picture without a part, an empty
 part, or one the layer cannot read - its planes where the controller
 does not reach, rows it cannot step, more than `max_width` by
-`max_height` - or scale into its place (`max_up`, `max_down`).
+`max_height` - or scale into its place (`max_up`, `max_down`), or not
+as well as what the display reads already: with no plane of its free,
+or no clock to spare for it.
 
 **BEHAVIOR**
 

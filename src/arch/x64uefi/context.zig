@@ -24,6 +24,7 @@ const exec = @import("../../rom/libs/exec/exec.zig");
 const exec_base = @import("../../rom/libs/exec/exec_base.zig");
 const trap = @import("trap.zig");
 const coretables = @import("coretables.zig");
+const rest = @import("rest.zig");
 
 pub var hardware: exec.TaskHardware = .{
     .init_context = initContext,
@@ -109,14 +110,15 @@ fn switchNow() void {
     _ = trap.syscall(@intFromEnum(trap.Syscall.reschedule), 0);
 }
 
-/// The idle task's sleep. The core's counter runs through `hlt` on every
-/// machine this system runs on - it counts at a fixed rate whatever the
-/// core is doing, which is what makes it this machine's clock as well - so
-/// the time asleep is counted to the idle task, which is where it belongs,
-/// and nothing has to be credited back the way it is on a chip whose
-/// counter stops.
+/// The idle task's sleep, in the deepest of the core's idle states it is
+/// expected to stay in long enough (`rest.zig`), or the halt. The core's
+/// counter runs through every state the core keeps - it counts at a fixed
+/// rate whatever the core is doing, which is what makes it this machine's
+/// clock as well - so the time asleep is counted to the idle task, which is
+/// where it belongs, and nothing has to be credited back the way it is on a
+/// chip whose counter stops.
 fn idle() void {
-    cpu.waitForInterrupt();
+    rest.rest();
 }
 
 /// A task exception: a first context as for a new task, whose stack starts

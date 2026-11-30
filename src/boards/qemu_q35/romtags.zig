@@ -13,6 +13,16 @@
 //! every machine of this architecture has, and power.resource for turning
 //! the machine off and for its power button.
 //!
+//! acpi.resource for the firmware's own code: cold start finds its
+//! tables and touches nothing, and `C:Acpi START`, which the
+//! startup-sequence runs, loads them and starts the machine as they ask.
+//!
+//! thermal.resource for the machine's temperatures: the processor's own,
+//! where the kernel found a processor that reports it of itself, and the
+//! thermal zones and fans the firmware's code describes, once that code
+//! is started. A machine with neither has the resource all the same, and
+//! it says there is no sensor.
+//!
 //! ps2.resource for the keyboard and the pointing device on the machine's
 //! keyboard controller - a laptop's own keyboard and TrackPoint - which
 //! hands their keys and moves to keyboard.device and mouse.device. A
@@ -71,6 +81,8 @@ pub const modules = rom.core ++ rom.screen ++ rom.pipe ++ rom.motion ++ .{
     @import("../../rom/libs/rtg_driver/fwboard/fwboard.zig"),
     @import("../../rom/resources/battclock/battclock.zig"),
     @import("../../rom/resources/power/power.zig"),
+    @import("../../rom/resources/acpi/acpi.zig"),
+    @import("../../rom/resources/thermal/thermal.zig"),
     @import("../../rom/resources/ps2/ps2.zig"),
     @import("../../disk/libs/pci/pci.zig"),
     @import("../../rom/resources/amdgpu/amdgpu.zig"),

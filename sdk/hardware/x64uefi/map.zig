@@ -28,6 +28,15 @@ pub const RESET_CONTROL: u16 = 0x0CF9;
 /// firmware's tables.
 pub const RTC_INDEX: u16 = 0x0070;
 
+/// PCI's configuration space through two ports, where it has been since
+/// PCI: the address of a word written to the first - bit 31 set, the
+/// bus, device and function from bit 16, 11 and 8, the word's offset in
+/// the rest -, the word read or written at the second. What is
+/// configured before the kernel's map is made goes this way; everything
+/// after it through the memory the firmware's tables name.
+pub const PCI_CONFIG_ADDRESS: u16 = 0x0CF8;
+pub const PCI_CONFIG_DATA: u16 = 0x0CFC;
+
 /// Where a core's own interrupt controller is mapped unless a model
 /// register says otherwise, and where the machine's is unless the
 /// firmware's tables say otherwise.

@@ -25,17 +25,20 @@ const ExecBase = sdk.interface.exec.ExecBase;
 const amdgpu_lvo = @import("amdgpu_lvo.zig");
 const AMDGPUBase = @import("amdgpu_base.zig").AMDGPUBase;
 const _device = @import("device/_device.zig");
+const _bios = @import("device/_bios.zig");
+const _connectors = @import("device/_connectors.zig");
 const _table = @import("table/_table.zig");
 const _memory = @import("memory/_memory.zig");
 const _security = @import("security/_security.zig");
 const _power = @import("power/_power.zig");
 const _interrupt = @import("interrupt/_interrupt.zig");
+const _graphics = @import("graphics/_graphics.zig");
 
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = amdgpu.AMDGPUNAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 4;
-const BUILD_DATE = "08.11.2026";
+pub const RESOURCE_REVISION = 24;
+const BUILD_DATE = "28.11.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ RESOURCE_VERSION, RESOURCE_REVISION }) ++
@@ -61,6 +64,11 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ab.pci_lib = null;
     ab.pci = null;
     ab.info = .{};
+    ab.doorbells = 0;
+    ab.doorbells_bytes = 0;
+    ab.bios = .{};
+    ab.connectors = @splat(.{});
+    ab.connector_count = 0;
     ab.table = 0;
     ab.table_room = null;
     ab.power = .{};
@@ -70,6 +78,8 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ab.memory_machine = 0;
     ab.memory_bytes = 0;
     ab.memory_gathered = false;
+    ab.host_flush = 0;
+    ab.host_posted = 0;
     ab.arena = .{};
     sys_base.InitSemaphore(&ab.arena_lock);
     ab.security = .{};
@@ -79,6 +89,9 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ab.security_made = false;
     ab.security_ready = false;
     ab.security_dead = false;
+    ab.graphics_started = false;
+    ab.resetting_block = false;
+    ab.block_resets = 0;
     ab.protected = .{};
     sys_base.InitSemaphore(&ab.security_lock);
     ab.interrupts = .{};
@@ -92,14 +105,70 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ab.ih_entries = 0;
     ab.ih_overflows = 0;
     sys_base.InitSemaphore(&ab.interrupt_lock);
+    ab.graphics = .{};
+    ab.graphics_known = false;
+    ab.graphics_failed = false;
+    ab.gart = .{};
+    ab.graphics_scratch = .{};
+    ab.gart_start = 0;
+    ab.gart_bytes = 0;
+    ab.gart_arena = .{};
+    sys_base.InitSemaphore(&ab.gart_lock);
+    ab.clear_state = .{};
+    ab.dma_ring = .{};
+    ab.dma_running = false;
+    ab.dma_failed = false;
+    ab.dma_written = 0;
+    ab.dma_sent = 0;
+    ab.dma_lost_after = 0;
+    ab.dma_given_up = 0;
+    ab.dma_traps = 0;
+    ab.dma_trap = .{};
+    ab.dma_trap_int = .{};
+    sys_base.InitSemaphore(&ab.dma_lock);
+    sys_base.InitSemaphore(&ab.dma_wait_lock);
+    ab.scheduler_start = .{ 0, 0 };
+    ab.compute = .{};
+    ab.compute_running = false;
+    ab.compute_failed = false;
+    ab.scheduler_written = 0;
+    ab.mapper_written = 0;
+    ab.compute_written = 0;
+    ab.scheduler_calls = 0;
+    ab.scheduler_version = 0;
+    ab.mapper_version = 0;
+    ab.compute_sent = 0;
+    ab.compute_ends = 0;
+    ab.compute_end = .{};
+    ab.compute_end_int = .{};
+    ab.compute_slot = 0;
+    ab.compute_slot_jobs = @splat(0);
+    ab.compute_jobs = @splat(.{});
+    ab.compute_resets = 0;
+    ab.compute_given_up = 0;
+    ab.shader_engines = 0;
+    ab.compute_units = 0;
+    ab.scratch = .{};
+    ab.scratch_wave_bytes = 0;
+    ab.scratch_waves = 0;
+    sys_base.InitSemaphore(&ab.compute_lock);
+    sys_base.InitSemaphore(&ab.compute_wait_lock);
     if (_device.take(ab)) {
         const gpu: *sdk.interface.amdgpu.AMDGPUBase = @ptrCast(&ab.lib);
         var block: amdgpu.GPUBlock = .{};
         if (gpu.FindGPUBlock(amdgpu.GPUBLOCK_MEMORY_HUB, 0, &block)) _memory.take(ab, block);
+        if (gpu.FindGPUBlock(amdgpu.GPUBLOCK_BUS, 0, &block)) _memory.takeBus(ab, block);
         if (gpu.FindGPUBlock(amdgpu.GPUBLOCK_POWER, 0, &block)) _power.take(ab, block);
         if (gpu.FindGPUBlock(amdgpu.GPUBLOCK_SECURITY, 0, &block)) _security.take(ab, block);
         if (gpu.FindGPUBlock(amdgpu.GPUBLOCK_INTERRUPTS, 0, &block)) _interrupt.take(ab, block);
+        if (gpu.FindGPUBlock(amdgpu.GPUBLOCK_GRAPHICS, 0, &block)) _graphics.take(ab, block);
+        if (_table.sizes(ab.table)) |sizes| {
+            ab.shader_engines = sizes.engines;
+            ab.compute_units = sizes.units;
+        }
         tell(ab);
+        _bios.take(ab);
+        _connectors.take(ab);
     }
     return lib;
 }
@@ -111,6 +180,7 @@ const named = [_]struct { id: u32, name: [*:0]const u8 }{
     .{ .id = amdgpu.GPUBLOCK_VIDEO, .name = "video" },
     .{ .id = amdgpu.GPUBLOCK_SECURITY, .name = "security processor" },
     .{ .id = amdgpu.GPUBLOCK_POWER, .name = "power manager" },
+    .{ .id = amdgpu.GPUBLOCK_CLOCKS, .name = "clock generator" },
     .{ .id = amdgpu.GPUBLOCK_MEMORY_HUB, .name = "memory hub" },
     .{ .id = amdgpu.GPUBLOCK_BUS, .name = "bus" },
     .{ .id = amdgpu.GPUBLOCK_INTERRUPTS, .name = "interrupts" },
@@ -169,6 +239,10 @@ fn tell(ab: *AMDGPUBase) void {
             block.addresses[1],
             block.addresses[2],
         });
+    }
+
+    if (ab.compute_units != 0) {
+        exec.kprintf(sys, "%s:   graphics block: %u shader engines, %u compute units\n", .{ RESOURCE_NAME, ab.shader_engines, ab.compute_units });
     }
 
     var block: amdgpu.GPUBlock = .{};

@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language malti
+## codeset 106
+; ACPI's strings in Maltese.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Ibda...
+MSG_TAB_TABLES
+Tabelli
+MSG_TAB_DEVICES
+Apparati
+MSG_TAB_EVENTS
+Avvenimenti
+MSG_TAB_EVALUATE
+Evalwa
+MSG_NOTICES
+Notifiki
+MSG_PATH
+I_sem
+MSG_ARGS
+_Argumenti
+MSG_RUN
+Ħa_ddem
+MSG_EVAL_WARNING
+Metodu huwa l-kodiċi proprju tal-firmware: tħaddim wieħed hawn jista' jbiddel il-magna.
+MSG_PICK_DEVICE
+Agħżel apparat biex tara r-riżorsi tiegħu.
+MSG_RESOURCES_OF
+Riżorsi ta' %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Din il-magna m'għandhiex acpi.resource: m'hemm l-ebda kodiċi tal-firmware x'jinbeda.
+MSG_NO_TABLES
+Il-bord m'għandu l-ebda tabella tal-firmware.
+MSG_HELD
+L-aħħar bidu tal-kodiċi tal-firmware ma reġax lura: Ibda jerġa' jipprova.
+MSG_FIRMWARE_STARTED
+Tabelli tal-firmware minn %s, %u elenkati: il-kodiċi tagħhom inbeda.
+MSG_FIRMWARE_NOT_STARTED
+Tabelli tal-firmware minn %s, %u elenkati: il-kodiċi tagħhom ma nbediex.
+MSG_STARTING
+Qed jinbeda l-kodiċi tal-firmware ...
+MSG_STARTED
+Il-kodiċi tal-firmware inbeda: C:Log jgħid x'għamel.
+MSG_NO_CODE
+Il-firmware m'għandu l-ebda tabella tal-kodiċi: m'hemm xejn x'jinbeda.
+MSG_NO_MODE
+Il-magna ma riditx tidħol fil-modalità ACPI, u xejn mill-firmware ma tħaddem: C:Log jgħid għaliex.
+MSG_START_FAILED
+Il-kodiċi tal-firmware ma setax jinbeda: C:Log jgħid għaliex.
+MSG_NO_COMMAND
+C:Acpi ma setax jitħaddem.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Il-bidu tal-kodiċi tal-firmware iħaddem il-metodi tiegħu,\nu metodu jista' jwaqqaf il-magna.\n\nTibdih?
+MSG_RETRY_ASK
+L-aħħar bidu tal-kodiċi tal-firmware ma reġax lura:\nmetodu forsi waqqaf il-magna.\n\nTerġa' tibdih?
+MSG_START_BUTTONS
+Ibda|Ikkanċella
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tabella
+MSG_COLUMN_TABLE_KIND
+X'inhi
+MSG_COLUMN_REVISION
+Reviżjoni
+MSG_COLUMN_MAKER
+Manifattur
+MSG_COLUMN_MAKERS_NAME
+Isem
+MSG_COLUMN_LENGTH
+Tul
+MSG_COLUMN_ADDRESS
+Indirizz
+MSG_COLUMN_CHECKSUM
+Verifika
+;
+; What a table is.
+MSG_TABLE_ROOT
+L-għerq
+MSG_TABLE_LIST
+Il-lista tat-tabelli
+MSG_TABLE_FIXED
+Il-hardware fiss
+MSG_TABLE_CODE
+Il-kodiċi
+MSG_TABLE_MORE_CODE
+Aktar kodiċi
+MSG_TABLE_CONTROL
+L-istruttura ta' kontroll tal-firmware
+MSG_TABLE_INTERRUPTS
+Il-kontrolluri tal-interruzzjonijiet
+MSG_TABLE_PCI
+Spazju tal-konfigurazzjoni PCI
+MSG_TABLE_TIMER
+It-timer tal-avvenimenti
+MSG_TABLE_EC
+Il-kontrollur integrat
+MSG_TABLE_PICTURE
+L-istampa tal-bidu
+MSG_TABLE_TIMES
+Il-ħinijiet tal-firmware
+MSG_TABLE_TPM
+Iċ-ċippa tas-sigurtà
+MSG_TABLE_PROTECTIONS
+Il-protezzjonijiet tal-firmware
+MSG_TABLE_IOMMU
+L-IOMMU
+MSG_TABLE_TOPOLOGY
+Proċessuri u memorja
+MSG_TABLE_DISTANCES
+Distanzi bejn in-nodi
+MSG_TABLE_VIDEO
+Il-firmware tal-vidjo
+MSG_TABLE_ERRORS
+Żbalji tal-hardware
+MSG_TABLE_CONSOLE
+Il-konsola serjali
+MSG_TABLE_DEBUG
+Il-port tad-debug
+MSG_TABLE_WATCHDOG
+Il-watchdog
+MSG_TABLE_IDLE
+Stati ta' inattività
+MSG_TABLE_UEFI
+Tal-UEFI stess
+MSG_TABLE_IDENTITY
+L-identità tal-firmware
+MSG_TABLE_EMULATED
+Apparati emulati
+MSG_TABLE_EMPTY
+id-daħla %u tal-lista hija vojta
+MSG_TABLE_FACS_MISSING
+l-istruttura ta' kontroll f'0x%lx mhix hemm
+MSG_SUM_HOLDS
+tajba
+MSG_SUM_BROKEN
+ħażina
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Apparat
+MSG_COLUMN_DEVICE_KIND
+X'inhu
+MSG_COLUMN_IDENTITY
+Identità
+MSG_COLUMN_COMPATIBLE
+Kompatibbli ma'
+MSG_COLUMN_BUS_ADDRESS
+Indirizz
+MSG_COLUMN_UNIT
+Unità
+MSG_COLUMN_STATE
+Stat
+MSG_NO_DEVICES
+L-ebda apparat: il-kodiċi tal-firmware ma jiddeskrivi l-ebda wieħed.
+MSG_DEVICES_NOT_STARTED
+L-ebda apparat: il-kodiċi tal-firmware ma nbediex.
+;
+; A device's state.
+MSG_STATE_ON
+mixgħul
+MSG_STATE_OFF
+mitfi
+MSG_STATE_FAILING
+qed ifalli
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+Pont tal-host PCI
+MSG_KIND_PCIE_HOST
+Pont tal-host PCI Express
+MSG_KIND_ISA_BUS
+Bus ISA
+MSG_KIND_CONTAINER
+Kontenitur
+MSG_KIND_EC
+Kontrollur integrat
+MSG_KIND_POWER_BUTTON
+Buttuna tal-enerġija
+MSG_KIND_SLEEP_BUTTON
+Buttuna tal-irqad
+MSG_KIND_LID
+Għatu
+MSG_KIND_BATTERY
+Batterija
+MSG_KIND_MAINS
+Adapter tal-elettriku
+MSG_KIND_FAN
+Fann
+MSG_KIND_WMI
+Sejħiet ta' ġestjoni tal-firmware
+MSG_KIND_CLOCK
+Arloġġ f'ħin reali
+MSG_KIND_EVENT_TIMER
+Timer tal-avvenimenti
+MSG_KIND_TIMER
+Timer tal-intervalli
+MSG_KIND_DMA
+Kontrollur DMA
+MSG_KIND_PIC
+Kontrollur tal-interruzzjonijiet
+MSG_KIND_SYSTEM_BOARD
+Bord tas-sistema
+MSG_KIND_BOARD_RESOURCES
+Ir-riżorsi tal-bord
+MSG_KIND_KEYBOARD
+Tastiera
+MSG_KIND_MOUSE
+Maws
+MSG_KIND_SERIAL
+Port serjali
+MSG_KIND_PRINTER_PORT
+Port tal-printer
+MSG_KIND_FLOPPY
+Kontrollur tal-floppy disk
+MSG_KIND_SPEAKER
+Lawdspiker
+MSG_KIND_FPU
+Koproċessur matematiku
+MSG_KIND_LINK
+Link tal-interruzzjonijiet
+MSG_KIND_PROCESSOR
+Proċessur
+MSG_KIND_PROCESSORS
+Kontenitur tal-proċessuri
+MSG_KIND_GPE_BLOCK
+Blokk tal-avvenimenti
+MSG_KIND_TIME_ALARM
+Ħin u allarm
+MSG_KIND_POWER_METER
+Miter tal-qawwa
+MSG_KIND_MODULE
+Modulu
+MSG_KIND_EVENT_DEVICE
+Avvenimenti ġenerali
+MSG_KIND_HID_I2C
+Apparat tal-input fuq I2C
+MSG_KIND_BUTTONS
+Buttuni
+MSG_KIND_TPM
+Ċippa tas-sigurtà
+MSG_KIND_GPIO
+Kontrollur GPIO
+MSG_KIND_I2C
+Kontrollur I2C
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+Kontrollur tal-karti SD
+MSG_KIND_POWER_ENGINE
+Kontrollur tal-ġestjoni tal-enerġija
+MSG_KIND_FIRMWARE_CONFIG
+Konfigurazzjoni tal-firmware
+MSG_KIND_MEMORY
+Memorja
+MSG_KIND_S0_IDLE
+Inattività b'enerġija baxxa
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Riżorsa
+MSG_COLUMN_WHERE
+Fejn
+MSG_COLUMN_DETAILS
+Dettalji
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+L-apparat ma jsemmi l-ebda riżorsa.
+MSG_RES_BROKEN
+Ir-riżorsi tal-apparat ma jistgħux jinqraw: C:Log jgħid fejn.
+MSG_RES_FAILED
+Il-metodu tal-apparat għar-riżorsi tiegħu spiċċa bi żball: C:Log jgħid liema.
+MSG_RES_NO_MEMORY
+M'hemmx biżżejjed memorja għar-riżorsi tal-apparat.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Memorja
+MSG_RES_IO
+Portijiet I/O
+MSG_RES_BUS
+Numri tal-bus
+MSG_RES_SPACE
+Spazju tal-indirizzi %u
+MSG_RES_INTERRUPT
+Interruzzjoni
+MSG_RES_DMA
+Kanal DMA
+MSG_RES_REGISTER
+Reġistru
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+Interruzzjoni GPIO
+MSG_RES_I2C
+Apparat I2C
+MSG_RES_SPI
+Apparat SPI
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Link tal-kamera
+MSG_RES_PINS
+Pinnijiet
+MSG_RES_CLOCK
+Arloġġ
+MSG_RES_CHOICE
+Għażla ta' riżorsi
+MSG_RES_CHOICES_END
+Tmiem l-għażliet
+MSG_RES_VENDOR
+Proprju tal-manifattur
+MSG_RES_UNKNOWN
+Mhux magħruf
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+permezz ta' %s
+MSG_RES_OF
+ta' %s
+MSG_RES_CHIP_SELECT
+chip select %u
+MSG_RES_PORT
+port %u
+MSG_RES_NO_LENGTH
+vojt
+MSG_RES_MOVES
+mobbli, twil 0x%lx
+MSG_RES_TRANSLATED
+0x%lx miżjud 'il fuq
+MSG_RES_PRODUCER
+mgħoddi 'l isfel
+MSG_RES_WRITABLE
+jinkiteb
+MSG_RES_READ_ONLY
+qari biss
+MSG_RES_CACHEABLE
+jista' jinżamm fil-cache
+MSG_RES_WRITE_COMBINING
+write-combining
+MSG_RES_PREFETCHABLE
+jista' jinġab minn qabel
+MSG_RES_DECODE16
+dekodifika ta' 16-il bit
+MSG_RES_EDGE
+xifer
+MSG_RES_LEVEL
+livell
+MSG_RES_ACTIVE_HIGH
+attiv għoli
+MSG_RES_ACTIVE_LOW
+attiv baxx
+MSG_RES_ACTIVE_BOTH
+iż-żewġ xfar
+MSG_RES_SHARED
+maqsum
+MSG_RES_WAKES
+iqajjem il-magna
+MSG_RES_BUS_MASTER
+bus master
+MSG_RES_BITS
+%u bits mill-bit %u
+MSG_RES_TEN_BIT
+indirizz ta' 10 bits
+MSG_RES_WORD_BITS
+kliem ta' %u bits
+MSG_RES_DEBOUNCE
+anti-rimbalz %u.%02u ms
+MSG_RES_INPUT
+input
+MSG_RES_OUTPUT
+output
+MSG_RES_PRESERVE
+miżmum kif inhu
+MSG_RES_IN_OUT
+input u output
+MSG_RES_PULL_UP
+miġbud 'il fuq
+MSG_RES_PULL_DOWN
+miġbud 'l isfel
+MSG_RES_FUNCTION
+funzjoni %u
+MSG_RES_CONFIG
+konfigurazzjoni %u: %u
+MSG_RES_RATED
+kompatibbiltà %s, prestazzjoni %s
+MSG_RES_BYTES
+%u bytes
+MSG_RATING_GOOD
+tajba
+MSG_RATING_ACCEPTABLE
+aċċettabbli
+MSG_RATING_SUBOPTIMAL
+dgħajfa
+;
+; A register's space.
+MSG_SPACE_MEMORY
+fil-memorja
+MSG_SPACE_IO
+fost il-portijiet I/O
+MSG_SPACE_PCI
+fl-ispazju tal-konfigurazzjoni PCI
+MSG_SPACE_EC
+fil-kontrollur integrat
+MSG_SPACE_FIXED
+fil-proċessur
+MSG_SPACE_OTHER
+fi spazju ieħor
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Avveniment
+MSG_COLUMN_METHOD
+Metodu
+MSG_COLUMN_WAKES
+Iqajjem
+MSG_COLUMN_ON
+Mixgħul
+MSG_COLUMN_RAISED
+Seħħ
+MSG_NO_EVENTS
+L-ebda avveniment: il-magna ma tirrapporta l-ebda wieħed.
+MSG_EVENTS_NOT_STARTED
+L-ebda avveniment: il-kodiċi tal-firmware ma nbediex.
+;
+; An event.
+MSG_EVENT_LOCK
+Is-serratura tal-firmware ingħatat lura
+MSG_EVENT_SLEEP_BUTTON
+Il-buttuna tal-irqad
+MSG_EVENT_ALARM
+L-allarm tal-arloġġ
+MSG_EVENT_FIXED
+Avveniment fiss %u
+MSG_EVENT_GENERAL
+Avveniment ġenerali %u
+MSG_EVENT_CONTROLLER
+Avveniment ġenerali %u: dak tal-kontrollur integrat
+MSG_EVENT_WAKES
+il-magna
+MSG_EVENT_ON
+iva
+MSG_EVENT_OFF
+le
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Ħin
+MSG_COLUMN_NODE
+Dwar
+MSG_COLUMN_VALUE
+Valur
+MSG_COLUMN_MEANING
+Tifsira
+MSG_NOTICES_MISSED
+Notifiki qabel din li ntilfu: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Erġa' fittex apparati fuq il-bus
+MSG_NOTIFY_DEVICE_CHECK
+Erġa' fittex l-apparat
+MSG_NOTIFY_WAKE
+L-apparat qajjem il-magna
+MSG_NOTIFY_EJECT
+L-apparat hu mitlub li jitneħħa
+MSG_NOTIFY_CHECK_LIGHT
+Erġa' fittex l-apparat, mingħajr it-tfal tiegħu
+MSG_NOTIFY_FREQUENCY
+L-apparat ma jistax jaħdem bil-veloċità tal-bus
+MSG_NOTIFY_BUS_MODE
+L-apparat ma jistax jaħdem fil-modalità tal-bus
+MSG_NOTIFY_POWER_FAULT
+Il-qawwa tal-apparat falliet
+MSG_NOTIFY_CAPABILITIES
+Il-kapaċitajiet tal-apparat inbidlu
+MSG_NOTIFY_LOCATION
+Il-post tal-apparat inbidel
+MSG_NOTIFY_LOCALITY
+Il-qrubija tal-apparat lejn il-proċessuri u l-memorja nbidlet
+MSG_NOTIFY_SHUTDOWN
+Il-magna hi mitluba li tintefa
+MSG_NOTIFY_AFFINITY
+Il-proċessuri tal-apparat inbidlu
+MSG_NOTIFY_MEMORY
+Il-wisa' tal-banda tal-memorja nbidel
+MSG_NOTIFY_RECOVER
+L-apparat ġie skonnettjat u għandu jiġi rkuprat
+MSG_NOTIFY_STARTED
+Il-kodiċi tal-firmware inbeda
+MSG_NOTIFY_RESERVED
+Valur li għad m'għandux tifsira
+MSG_NOTIFY_OWN
+Proprju tal-apparat
+MSG_NOTIFY_PRESSED
+Il-buttuna ġiet magħfusa
+MSG_NOTIFY_LID
+L-għatu nfetaħ jew ingħalaq
+MSG_NOTIFY_BATTERY_STATE
+L-istat tal-batterija nbidel
+MSG_NOTIFY_BATTERY_INFO
+Il-batterija ddaħħlet, tneħħiet jew inbidlet
+MSG_NOTIFY_MAINS
+L-adapter tal-elettriku ġie mqabbad jew skonnettjat
+MSG_NOTIFY_SPEEDS
+Il-veloċitajiet tal-proċessur inbidlu
+MSG_NOTIFY_IDLE
+L-istati ta' inattività tal-proċessur inbidlu
+MSG_NOTIFY_TEMPERATURE
+It-temperatura nbidlet
+MSG_NOTIFY_TRIP_POINTS
+It-temperaturi li fihom issir azzjoni nbidlu
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Tweġiba
+MSG_EVAL_NOT_FOUND
+M'hemmx isem bħal dan.
+MSG_EVAL_FAILED
+Il-metodu spiċċa bi żball: C:Log jgħid liema.
+MSG_EVAL_BAD_ARGS
+L-argumenti ġew irrifjutati.
+MSG_EVAL_NO_MEMORY
+M'hemmx biżżejjed memorja għat-tweġiba.
+MSG_EVAL_NOT_STARTED
+Il-kodiċi tal-firmware ma nbediex.
+MSG_EVAL_TOO_MANY
+Metodu jieħu l-aktar %u argumenti.
+MSG_EVAL_BUFFER
+buffer ta' %u bytes
+MSG_EVAL_PACKAGE
+pakkett ta' %u
+MSG_EVAL_NAME
+l-isem %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+xejn
+MSG_EVAL_MORE_ROWS
+Ringieli oħra mhux murija: %u
+;
+; What is no data.
+MSG_TYPE_FIELD
+il-qasam
+MSG_TYPE_DEVICE
+l-apparat
+MSG_TYPE_EVENT
+l-avveniment
+MSG_TYPE_METHOD
+il-metodu
+MSG_TYPE_MUTEX
+il-mutex
+MSG_TYPE_REGION
+ir-reġjun
+MSG_TYPE_POWER
+ir-riżorsa tal-enerġija
+MSG_TYPE_PROCESSOR
+il-proċessur
+MSG_TYPE_THERMAL
+iż-żona termali
+MSG_TYPE_BUFFER_FIELD
+il-qasam tal-buffer
+MSG_TYPE_TABLE
+it-tabella
+MSG_TYPE_DEBUG
+l-oġġett tad-debug
+MSG_TYPE_OTHER
+l-oġġett
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE hu TABLES, DEVICES, EVENTS jew EVALUATE\n
+MSG_NO_LIBRARY
+%s: ma jistax jiftaħ %s\n
+MSG_NO_MEMORY
+%s: m'hemmx biżżejjed memorja\n
+MSG_NO_WINDOW
+%s: it-tieqa ma tistax tinfetaħ\n

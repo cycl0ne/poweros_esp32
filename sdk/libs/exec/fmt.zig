@@ -153,13 +153,13 @@ fn streamSize(comptime Args: type) usize {
 }
 
 /// debug.lib's kprintf: `format` with `args` (a tuple, checked against the
-/// format at compile time) through RawDoFmt to RawPutChar, the raw serial
-/// output. For debugging; it works in interrupts and with task switching
-/// off.
+/// format at compile time) through RawPutFmt to the raw serial output and
+/// the system log, each line whole. For debugging; it works in interrupts
+/// and with task switching off.
 pub fn kprintf(sys: *ExecBase, comptime format: [:0]const u8, args: anytype) void {
     comptime checkFormat(format, @TypeOf(args));
     const stream = fmtStream(args);
-    _ = sys.RawDoFmt(format, &stream, &rawPut, sys);
+    sys.RawPutFmt(format, &stream);
 }
 
 /// kprintf at a level of the system log (`LOG_ERROR`, `LOG_WARNING`,
@@ -168,10 +168,4 @@ pub fn kprintf(sys: *ExecBase, comptime format: [:0]const u8, args: anytype) voi
 /// "\n" - so that the mark is at its start.
 pub fn klog(sys: *ExecBase, comptime level: u32, comptime format: [:0]const u8, args: anytype) void {
     kprintf(sys, log.levelMark(level) ++ format, args);
-}
-
-fn rawPut(c: u8, put_ch_data: ?*anyopaque) callconv(.c) void {
-    if (c == 0) return; // the final NUL
-    const sys: *ExecBase = @ptrCast(put_ch_data.?);
-    sys.RawPutChar(c);
 }

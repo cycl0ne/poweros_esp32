@@ -148,8 +148,19 @@ pub const LIBRARY_VERSION = 1;
 /// system's memory: the board keeps it, and it was counted as the memory
 /// of whichever task last changed the pointer - left behind when that
 /// task ended.
-pub const LIBRARY_REVISION = 42;
-const BUILD_DATE = "21.11.2026";
+/// 43: GetBoardMonitor describes the monitor's sound - its channels,
+/// rates, sample sizes and speakers, from its audio and speaker
+/// allocation blocks.
+/// 44: GetMonitorControl and SetMonitorControl: a monitor's own controls
+/// - its brightness - asked for and set over its DDC by DDC/CI, the bus
+/// reached through the driver's hook, for every driver.
+/// 46: ScalePixels hands the driver a picture to store (RTGPIXF_STORE),
+/// each pixel replacing the buffer's, its alpha with it; BlendPixels
+/// refuses one.
+/// 47: a driver's name, noted as being tried before its file is loaded,
+/// is put on the medium before the load.
+pub const LIBRARY_REVISION = 47;
+const BUILD_DATE = "29.11.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

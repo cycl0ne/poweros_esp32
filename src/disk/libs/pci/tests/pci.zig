@@ -285,7 +285,7 @@ const Run = struct {
     fn of(space: *Space, windows: place.Windows, limits: scan.Limits) Run {
         var run = Run{ .windows = windows };
         run.walk = scan.walk(space, &run.clock, &run.nodes, limits, 0);
-        place.place(space, run.found(), &run.windows);
+        place.place(space, run.found(), &run.windows, true);
         return run;
     }
 

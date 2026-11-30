@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language islenska
+## codeset 106
+; ACPI's strings in Icelandic.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Ræsa...
+MSG_TAB_TABLES
+Töflur
+MSG_TAB_DEVICES
+Tæki
+MSG_TAB_EVENTS
+Atburðir
+MSG_TAB_EVALUATE
+Meta
+MSG_NOTICES
+Tilkynningar
+MSG_PATH
+_Heiti
+MSG_ARGS
+_Viðföng
+MSG_RUN
+_Keyra
+MSG_EVAL_WARNING
+Aðferð er eigin kóði fastbúnaðarins: ein keyrsla hér getur breytt vélinni.
+MSG_PICK_DEVICE
+Veldu tæki til að sjá tilföng þess.
+MSG_RESOURCES_OF
+Tilföng fyrir %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Þessi vél hefur ekki acpi.resource: enginn fastbúnaðarkóði er til að ræsa.
+MSG_NO_TABLES
+Borðið hefur engar fastbúnaðartöflur.
+MSG_HELD
+Síðasta ræsing fastbúnaðarkóðans kom ekki til baka: Ræsa reynir aftur.
+MSG_FIRMWARE_STARTED
+Fastbúnaðartöflur frá %s, %u skráðar: kóði þeirra er ræstur.
+MSG_FIRMWARE_NOT_STARTED
+Fastbúnaðartöflur frá %s, %u skráðar: kóði þeirra er ekki ræstur.
+MSG_STARTING
+Ræsir fastbúnaðarkóðann ...
+MSG_STARTED
+Fastbúnaðarkóðinn er ræstur: C:Log segir hvað hann gerði.
+MSG_NO_CODE
+Fastbúnaðurinn hefur engar kóðatöflur: það er ekkert að ræsa.
+MSG_NO_MODE
+Vélin vildi ekki fara í ACPI-ham, og ekkert úr fastbúnaðinum var keyrt: C:Log segir hvers vegna.
+MSG_START_FAILED
+Ekki tókst að ræsa fastbúnaðarkóðann: C:Log segir hvers vegna.
+MSG_NO_COMMAND
+Ekki tókst að keyra C:Acpi.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Þegar fastbúnaðarkóðinn er ræstur keyra aðferðir hans,\nog aðferð getur stöðvað vélina.\n\nRæsa hann?
+MSG_RETRY_ASK
+Síðasta ræsing fastbúnaðarkóðans kom ekki til baka:\naðferð kann að hafa stöðvað vélina.\n\nRæsa hann aftur?
+MSG_START_BUTTONS
+Ræsa|Hætta við
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tafla
+MSG_COLUMN_TABLE_KIND
+Hvað það er
+MSG_COLUMN_REVISION
+Útgáfa
+MSG_COLUMN_MAKER
+Höfundur
+MSG_COLUMN_MAKERS_NAME
+Heiti
+MSG_COLUMN_LENGTH
+Lengd
+MSG_COLUMN_ADDRESS
+Vistfang
+MSG_COLUMN_CHECKSUM
+Gátsumma
+;
+; What a table is.
+MSG_TABLE_ROOT
+Rótin
+MSG_TABLE_LIST
+Listinn yfir töflur
+MSG_TABLE_FIXED
+Fasti vélbúnaðurinn
+MSG_TABLE_CODE
+Kóðinn
+MSG_TABLE_MORE_CODE
+Meiri kóði
+MSG_TABLE_CONTROL
+Stýrigrind fastbúnaðarins
+MSG_TABLE_INTERRUPTS
+Truflanastýringarnar
+MSG_TABLE_PCI
+PCI-stillingasvæði
+MSG_TABLE_TIMER
+Atburðatímarinn
+MSG_TABLE_EC
+Innbyggða stýringin
+MSG_TABLE_PICTURE
+Ræsimyndin
+MSG_TABLE_TIMES
+Tímar fastbúnaðarins
+MSG_TABLE_TPM
+Öryggiskubburinn
+MSG_TABLE_PROTECTIONS
+Varnir fastbúnaðarins
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Örgjörvar og minni
+MSG_TABLE_DISTANCES
+Fjarlægðir milli hnúta
+MSG_TABLE_VIDEO
+Myndfastbúnaðurinn
+MSG_TABLE_ERRORS
+Vélbúnaðarvillur
+MSG_TABLE_CONSOLE
+Raðtengda útstöðin
+MSG_TABLE_DEBUG
+Villuleitargáttin
+MSG_TABLE_WATCHDOG
+Varðhundurinn
+MSG_TABLE_IDLE
+Hvíldarstöður
+MSG_TABLE_UEFI
+Í eigu UEFI
+MSG_TABLE_IDENTITY
+Auðkenni fastbúnaðarins
+MSG_TABLE_EMULATED
+Hermd tæki
+MSG_TABLE_EMPTY
+færsla %u í listanum er tóm
+MSG_TABLE_FACS_MISSING
+stýrigrindin á 0x%lx er ekki til staðar
+MSG_SUM_HOLDS
+stenst
+MSG_SUM_BROKEN
+stenst ekki
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Tæki
+MSG_COLUMN_DEVICE_KIND
+Hvað það er
+MSG_COLUMN_IDENTITY
+Auðkenni
+MSG_COLUMN_COMPATIBLE
+Samhæft við
+MSG_COLUMN_BUS_ADDRESS
+Vistfang
+MSG_COLUMN_UNIT
+Eining
+MSG_COLUMN_STATE
+Staða
+MSG_NO_DEVICES
+Engin tæki: fastbúnaðarkóðinn lýsir engum.
+MSG_DEVICES_NOT_STARTED
+Engin tæki: fastbúnaðarkóðinn er ekki ræstur.
+;
+; A device's state.
+MSG_STATE_ON
+kveikt
+MSG_STATE_OFF
+slökkt
+MSG_STATE_FAILING
+bilað
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI-hýsilbrú
+MSG_KIND_PCIE_HOST
+PCI Express-hýsilbrú
+MSG_KIND_ISA_BUS
+ISA-braut
+MSG_KIND_CONTAINER
+Ílát
+MSG_KIND_EC
+Innbyggð stýring
+MSG_KIND_POWER_BUTTON
+Aflhnappur
+MSG_KIND_SLEEP_BUTTON
+Svefnhnappur
+MSG_KIND_LID
+Lok
+MSG_KIND_BATTERY
+Rafhlaða
+MSG_KIND_MAINS
+Straumbreytir
+MSG_KIND_FAN
+Vifta
+MSG_KIND_WMI
+Stjórnunarköll fastbúnaðarins
+MSG_KIND_CLOCK
+Rauntímaklukka
+MSG_KIND_EVENT_TIMER
+Atburðatímari
+MSG_KIND_TIMER
+Bilatímari
+MSG_KIND_DMA
+DMA-stýring
+MSG_KIND_PIC
+Truflanastýring
+MSG_KIND_SYSTEM_BOARD
+Kerfisborð
+MSG_KIND_BOARD_RESOURCES
+Tilföng borðsins
+MSG_KIND_KEYBOARD
+Lyklaborð
+MSG_KIND_MOUSE
+Mús
+MSG_KIND_SERIAL
+Raðtengi
+MSG_KIND_PRINTER_PORT
+Prentaratengi
+MSG_KIND_FLOPPY
+Disklingastýring
+MSG_KIND_SPEAKER
+Hátalari
+MSG_KIND_FPU
+Reiknihjálpargjörvi
+MSG_KIND_LINK
+Truflanatenging
+MSG_KIND_PROCESSOR
+Örgjörvi
+MSG_KIND_PROCESSORS
+Örgjörvaílát
+MSG_KIND_GPE_BLOCK
+Atburðablokk
+MSG_KIND_TIME_ALARM
+Tími og vekjari
+MSG_KIND_POWER_METER
+Aflmælir
+MSG_KIND_MODULE
+Mát
+MSG_KIND_EVENT_DEVICE
+Almennir atburðir
+MSG_KIND_HID_I2C
+Inntakstæki á I2C
+MSG_KIND_BUTTONS
+Hnappar
+MSG_KIND_TPM
+Öryggiskubbur
+MSG_KIND_GPIO
+GPIO-stýring
+MSG_KIND_I2C
+I2C-stýring
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD-kortastýring
+MSG_KIND_POWER_ENGINE
+Orkustjórnunarstýring
+MSG_KIND_FIRMWARE_CONFIG
+Stillingar fastbúnaðar
+MSG_KIND_MEMORY
+Minni
+MSG_KIND_S0_IDLE
+Orkusparandi hvíld
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Tilfang
+MSG_COLUMN_WHERE
+Hvar
+MSG_COLUMN_DETAILS
+Nánar
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Tækið nefnir engin tilföng.
+MSG_RES_BROKEN
+Ekki er hægt að lesa tilföng tækisins: C:Log segir hvar.
+MSG_RES_FAILED
+Aðferð tækisins fyrir tilföng þess endaði með villu: C:Log segir hver.
+MSG_RES_NO_MEMORY
+Ekki er nóg minni fyrir tilföng tækisins.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Minni
+MSG_RES_IO
+I/O-gáttir
+MSG_RES_BUS
+Brautanúmer
+MSG_RES_SPACE
+Vistfangasvæði %u
+MSG_RES_INTERRUPT
+Truflun
+MSG_RES_DMA
+DMA-rás
+MSG_RES_REGISTER
+Gisti
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO-truflun
+MSG_RES_I2C
+I2C-tæki
+MSG_RES_SPI
+SPI-tæki
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Myndavélatenging
+MSG_RES_PINS
+Pinnar
+MSG_RES_CLOCK
+Klukka
+MSG_RES_CHOICE
+Val um tilföng
+MSG_RES_CHOICES_END
+Endir valkostanna
+MSG_RES_VENDOR
+Í eigu framleiðanda
+MSG_RES_UNKNOWN
+Óþekkt
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+í gegnum %s
+MSG_RES_OF
+á %s
+MSG_RES_CHIP_SELECT
+kubbaval %u
+MSG_RES_PORT
+gátt %u
+MSG_RES_NO_LENGTH
+tómt
+MSG_RES_MOVES
+færanlegt, lengd 0x%lx
+MSG_RES_TRANSLATED
+0x%lx bætt við ofar
+MSG_RES_PRODUCER
+sent áfram niður
+MSG_RES_WRITABLE
+skrifanlegt
+MSG_RES_READ_ONLY
+skrifvarið
+MSG_RES_CACHEABLE
+skyndiminnishæft
+MSG_RES_WRITE_COMBINING
+skrifsameinandi
+MSG_RES_PREFETCHABLE
+forsækjanlegt
+MSG_RES_DECODE16
+16 bita afkóðun
+MSG_RES_EDGE
+jaðar
+MSG_RES_LEVEL
+stig
+MSG_RES_ACTIVE_HIGH
+virkt hátt
+MSG_RES_ACTIVE_LOW
+virkt lágt
+MSG_RES_ACTIVE_BOTH
+báðir jaðrar
+MSG_RES_SHARED
+samnýtt
+MSG_RES_WAKES
+vekur vélina
+MSG_RES_BUS_MASTER
+brautarstjóri
+MSG_RES_BITS
+%u bitar frá bita %u
+MSG_RES_TEN_BIT
+10 bita vistfang
+MSG_RES_WORD_BITS
+%u bita orð
+MSG_RES_DEBOUNCE
+hoppsíun %u,%02u ms
+MSG_RES_INPUT
+inntak
+MSG_RES_OUTPUT
+úttak
+MSG_RES_PRESERVE
+haldið óbreyttu
+MSG_RES_IN_OUT
+inntak og úttak
+MSG_RES_PULL_UP
+dregið upp
+MSG_RES_PULL_DOWN
+dregið niður
+MSG_RES_FUNCTION
+virkni %u
+MSG_RES_CONFIG
+stilling %u: %u
+MSG_RES_RATED
+samhæfni %s, afköst %s
+MSG_RES_BYTES
+%u bæti
+MSG_RATING_GOOD
+gott
+MSG_RATING_ACCEPTABLE
+ásættanlegt
+MSG_RATING_SUBOPTIMAL
+lélegt
+;
+; A register's space.
+MSG_SPACE_MEMORY
+í minni
+MSG_SPACE_IO
+meðal I/O-gáttanna
+MSG_SPACE_PCI
+í PCI-stillingasvæðinu
+MSG_SPACE_EC
+í innbyggðu stýringunni
+MSG_SPACE_FIXED
+í örgjörvanum
+MSG_SPACE_OTHER
+í öðru vistfangasvæði
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Atburður
+MSG_COLUMN_METHOD
+Aðferð
+MSG_COLUMN_WAKES
+Vekur
+MSG_COLUMN_ON
+Kveikt
+MSG_COLUMN_RAISED
+Kom upp
+MSG_NO_EVENTS
+Engir atburðir: vélin tilkynnir enga.
+MSG_EVENTS_NOT_STARTED
+Engir atburðir: fastbúnaðarkóðinn er ekki ræstur.
+;
+; An event.
+MSG_EVENT_LOCK
+Lás fastbúnaðarins gefinn til baka
+MSG_EVENT_SLEEP_BUTTON
+Svefnhnappurinn
+MSG_EVENT_ALARM
+Vekjari klukkunnar
+MSG_EVENT_FIXED
+Fastur atburður %u
+MSG_EVENT_GENERAL
+Almennur atburður %u
+MSG_EVENT_CONTROLLER
+Almennur atburður %u: innbyggðu stýringarinnar
+MSG_EVENT_WAKES
+vélina
+MSG_EVENT_ON
+já
+MSG_EVENT_OFF
+nei
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Tími
+MSG_COLUMN_NODE
+Varðar
+MSG_COLUMN_VALUE
+Gildi
+MSG_COLUMN_MEANING
+Merking
+MSG_NOTICES_MISSED
+Tilkynningar á undan þessari sem misstust: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Leita aftur að tækjum á brautinni
+MSG_NOTIFY_DEVICE_CHECK
+Leita aftur að tækinu
+MSG_NOTIFY_WAKE
+Tækið vakti vélina
+MSG_NOTIFY_EJECT
+Beðið er um að tækið sé tekið úr
+MSG_NOTIFY_CHECK_LIGHT
+Leita aftur að tækinu, án undirtækja þess
+MSG_NOTIFY_FREQUENCY
+Tækið getur ekki keyrt á hraða brautarinnar
+MSG_NOTIFY_BUS_MODE
+Tækið getur ekki unnið í ham brautarinnar
+MSG_NOTIFY_POWER_FAULT
+Afl tækisins brást
+MSG_NOTIFY_CAPABILITIES
+Eiginleikar tækisins breyttust
+MSG_NOTIFY_LOCATION
+Staðsetning tækisins breyttist
+MSG_NOTIFY_LOCALITY
+Nálægð tækisins við örgjörva og minni breyttist
+MSG_NOTIFY_SHUTDOWN
+Beðið er um að slökkva á vélinni
+MSG_NOTIFY_AFFINITY
+Örgjörvar tækisins breyttust
+MSG_NOTIFY_MEMORY
+Bandbreidd minnisins breyttist
+MSG_NOTIFY_RECOVER
+Tækið var aftengt og ætti að endurheimta það
+MSG_NOTIFY_STARTED
+Fastbúnaðarkóðinn er ræstur
+MSG_NOTIFY_RESERVED
+Gildi sem hefur enga merkingu enn
+MSG_NOTIFY_OWN
+Sérstakt fyrir tækið
+MSG_NOTIFY_PRESSED
+Ýtt var á hnappinn
+MSG_NOTIFY_LID
+Lokið var opnað eða því lokað
+MSG_NOTIFY_BATTERY_STATE
+Staða rafhlöðunnar breyttist
+MSG_NOTIFY_BATTERY_INFO
+Rafhlaða var sett í, tekin úr eða skipt um
+MSG_NOTIFY_MAINS
+Straumbreytirinn var tengdur eða aftengdur
+MSG_NOTIFY_SPEEDS
+Hraðastig örgjörvans breyttust
+MSG_NOTIFY_IDLE
+Hvíldarstöður örgjörvans breyttust
+MSG_NOTIFY_TEMPERATURE
+Hitastigið breyttist
+MSG_NOTIFY_TRIP_POINTS
+Viðbragðshitastigin breyttust
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Svar
+MSG_EVAL_NOT_FOUND
+Ekkert slíkt heiti er til.
+MSG_EVAL_FAILED
+Aðferðin endaði með villu: C:Log segir hver.
+MSG_EVAL_BAD_ARGS
+Viðföngunum var hafnað.
+MSG_EVAL_NO_MEMORY
+Ekki er nóg minni fyrir svarið.
+MSG_EVAL_NOT_STARTED
+Fastbúnaðarkóðinn er ekki ræstur.
+MSG_EVAL_TOO_MANY
+Aðferð tekur að hámarki %u viðföng.
+MSG_EVAL_BUFFER
+biðminni upp á %u bæti
+MSG_EVAL_PACKAGE
+pakki með %u
+MSG_EVAL_NAME
+heitið %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+ekkert
+MSG_EVAL_MORE_ROWS
+Fleiri línur, ekki sýndar: %u
+;
+; What is no data.
+MSG_TYPE_FIELD
+sviðið
+MSG_TYPE_DEVICE
+tækið
+MSG_TYPE_EVENT
+atburðurinn
+MSG_TYPE_METHOD
+aðferðin
+MSG_TYPE_MUTEX
+mutex-lásinn
+MSG_TYPE_REGION
+svæðið
+MSG_TYPE_POWER
+afltilfangið
+MSG_TYPE_PROCESSOR
+örgjörvinn
+MSG_TYPE_THERMAL
+hitasvæðið
+MSG_TYPE_BUFFER_FIELD
+biðminnissviðið
+MSG_TYPE_TABLE
+taflan
+MSG_TYPE_DEBUG
+villuleitarhluturinn
+MSG_TYPE_OTHER
+hluturinn
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE er TABLES, DEVICES, EVENTS eða EVALUATE\n
+MSG_NO_LIBRARY
+%s: get ekki opnað %s\n
+MSG_NO_MEMORY
+%s: ekki nóg minni\n
+MSG_NO_WINDOW
+%s: ekki er hægt að opna gluggann\n

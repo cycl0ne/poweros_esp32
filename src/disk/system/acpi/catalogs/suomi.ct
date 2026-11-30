@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language suomi
+## codeset 106
+; ACPI's strings in Finnish.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Käynnistä...
+MSG_TAB_TABLES
+Taulut
+MSG_TAB_DEVICES
+Laitteet
+MSG_TAB_EVENTS
+Tapahtumat
+MSG_TAB_EVALUATE
+Evaluointi
+MSG_NOTICES
+Ilmoitukset
+MSG_PATH
+_Nimi
+MSG_ARGS
+_Argumentit
+MSG_RUN
+_Suorita
+MSG_EVAL_WARNING
+Metodi on laiteohjelmiston omaa koodia: täällä suoritettu metodi voi muuttaa konetta.
+MSG_PICK_DEVICE
+Valitse laite nähdäksesi sen resurssit.
+MSG_RESOURCES_OF
+Laitteen %s resurssit
+;
+; The status line.
+MSG_NO_RESOURCE
+Tässä koneessa ei ole resurssia acpi.resource: käynnistettävää laiteohjelmiston koodia ei ole.
+MSG_NO_TABLES
+Kortilla ei ole laiteohjelmiston tauluja.
+MSG_HELD
+Laiteohjelmiston koodin edellinen käynnistys ei palannut: Käynnistä yrittää uudelleen.
+MSG_FIRMWARE_STARTED
+Laiteohjelmiston taulut tekijältä %s, luettelossa %u: niiden koodi on käynnistetty.
+MSG_FIRMWARE_NOT_STARTED
+Laiteohjelmiston taulut tekijältä %s, luettelossa %u: niiden koodia ei ole käynnistetty.
+MSG_STARTING
+Käynnistetään laiteohjelmiston koodia ...
+MSG_STARTED
+Laiteohjelmiston koodi on käynnistetty: C:Log kertoo, mitä se teki.
+MSG_NO_CODE
+Laiteohjelmistolla ei ole kooditauluja: mitään käynnistettävää ei ole.
+MSG_NO_MODE
+Kone ei suostunut siirtymään ACPI-tilaan, eikä laiteohjelmistosta suoritettu mitään: C:Log kertoo, miksi.
+MSG_START_FAILED
+Laiteohjelmiston koodia ei voitu käynnistää: C:Log kertoo, miksi.
+MSG_NO_COMMAND
+Komentoa C:Acpi ei voitu suorittaa.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Laiteohjelmiston koodin käynnistys suorittaa sen metodit\nja metodi voi pysäyttää koneen.\n\nKäynnistetäänkö se?
+MSG_RETRY_ASK
+Laiteohjelmiston koodin edellinen käynnistys ei palannut:\nmetodi on ehkä pysäyttänyt koneen.\n\nKäynnistetäänkö se uudelleen?
+MSG_START_BUTTONS
+Käynnistä|Peruuta
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Taulu
+MSG_COLUMN_TABLE_KIND
+Mikä se on
+MSG_COLUMN_REVISION
+Revisio
+MSG_COLUMN_MAKER
+Valmistaja
+MSG_COLUMN_MAKERS_NAME
+Nimitys
+MSG_COLUMN_LENGTH
+Pituus
+MSG_COLUMN_ADDRESS
+Osoite
+MSG_COLUMN_CHECKSUM
+Tarkiste
+;
+; What a table is.
+MSG_TABLE_ROOT
+Juuri
+MSG_TABLE_LIST
+Taulujen luettelo
+MSG_TABLE_FIXED
+Kiinteä laitteisto
+MSG_TABLE_CODE
+Koodi
+MSG_TABLE_MORE_CODE
+Lisää koodia
+MSG_TABLE_CONTROL
+Laiteohjelmiston ohjausrakenne
+MSG_TABLE_INTERRUPTS
+Keskeytysohjaimet
+MSG_TABLE_PCI
+PCI-määritysavaruus
+MSG_TABLE_TIMER
+Tapahtuma-ajastin
+MSG_TABLE_EC
+Sulautettu ohjain
+MSG_TABLE_PICTURE
+Käynnistyskuva
+MSG_TABLE_TIMES
+Laiteohjelmiston ajat
+MSG_TABLE_TPM
+Suojaussiru
+MSG_TABLE_PROTECTIONS
+Laiteohjelmiston suojaukset
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Suorittimet ja muisti
+MSG_TABLE_DISTANCES
+Solmujen väliset etäisyydet
+MSG_TABLE_VIDEO
+Videolaiteohjelmisto
+MSG_TABLE_ERRORS
+Laitteistovirheet
+MSG_TABLE_CONSOLE
+Sarjakonsoli
+MSG_TABLE_DEBUG
+Virheenkorjausportti
+MSG_TABLE_WATCHDOG
+Vahtikoira-ajastin
+MSG_TABLE_IDLE
+Joutotilat
+MSG_TABLE_UEFI
+UEFI:n oma
+MSG_TABLE_IDENTITY
+Laiteohjelmiston tunniste
+MSG_TABLE_EMULATED
+Emuloidut laitteet
+MSG_TABLE_EMPTY
+luettelon kohta %u on tyhjä
+MSG_TABLE_FACS_MISSING
+ohjausrakennetta osoitteessa 0x%lx ei ole
+MSG_SUM_HOLDS
+täsmää
+MSG_SUM_BROKEN
+ei täsmää
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Laite
+MSG_COLUMN_DEVICE_KIND
+Mikä se on
+MSG_COLUMN_IDENTITY
+Tunniste
+MSG_COLUMN_COMPATIBLE
+Yhteensopiva
+MSG_COLUMN_BUS_ADDRESS
+Osoite
+MSG_COLUMN_UNIT
+Yksikkö
+MSG_COLUMN_STATE
+Tila
+MSG_NO_DEVICES
+Ei laitteita: laiteohjelmiston koodi ei kuvaa yhtään.
+MSG_DEVICES_NOT_STARTED
+Ei laitteita: laiteohjelmiston koodia ei ole käynnistetty.
+;
+; A device's state.
+MSG_STATE_ON
+päällä
+MSG_STATE_OFF
+pois
+MSG_STATE_FAILING
+viallinen
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI-isäntäsilta
+MSG_KIND_PCIE_HOST
+PCI Express -isäntäsilta
+MSG_KIND_ISA_BUS
+ISA-väylä
+MSG_KIND_CONTAINER
+Säiliö
+MSG_KIND_EC
+Sulautettu ohjain
+MSG_KIND_POWER_BUTTON
+Virtapainike
+MSG_KIND_SLEEP_BUTTON
+Lepotilapainike
+MSG_KIND_LID
+Kansi
+MSG_KIND_BATTERY
+Akku
+MSG_KIND_MAINS
+Verkkolaite
+MSG_KIND_FAN
+Tuuletin
+MSG_KIND_WMI
+Laiteohjelmiston hallintakutsut
+MSG_KIND_CLOCK
+Reaaliaikakello
+MSG_KIND_EVENT_TIMER
+Tapahtuma-ajastin
+MSG_KIND_TIMER
+Intervalliajastin
+MSG_KIND_DMA
+DMA-ohjain
+MSG_KIND_PIC
+Keskeytysohjain
+MSG_KIND_SYSTEM_BOARD
+Järjestelmäkortti
+MSG_KIND_BOARD_RESOURCES
+Kortin resurssit
+MSG_KIND_KEYBOARD
+Näppäimistö
+MSG_KIND_MOUSE
+Hiiri
+MSG_KIND_SERIAL
+Sarjaportti
+MSG_KIND_PRINTER_PORT
+Kirjoitinportti
+MSG_KIND_FLOPPY
+Levykeohjain
+MSG_KIND_SPEAKER
+Kaiutin
+MSG_KIND_FPU
+Matematiikkasuoritin
+MSG_KIND_LINK
+Keskeytyslinkki
+MSG_KIND_PROCESSOR
+Suoritin
+MSG_KIND_PROCESSORS
+Suoritinsäiliö
+MSG_KIND_GPE_BLOCK
+Tapahtumalohko
+MSG_KIND_TIME_ALARM
+Aika ja herätys
+MSG_KIND_POWER_METER
+Tehomittari
+MSG_KIND_MODULE
+Moduuli
+MSG_KIND_EVENT_DEVICE
+Yleiset tapahtumat
+MSG_KIND_HID_I2C
+Syöttölaite I2C-väylällä
+MSG_KIND_BUTTONS
+Painikkeet
+MSG_KIND_TPM
+Suojaussiru
+MSG_KIND_GPIO
+GPIO-ohjain
+MSG_KIND_I2C
+I2C-ohjain
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD-korttiohjain
+MSG_KIND_POWER_ENGINE
+Virranhallintaohjain
+MSG_KIND_FIRMWARE_CONFIG
+Laiteohjelmiston määritykset
+MSG_KIND_MEMORY
+Muisti
+MSG_KIND_S0_IDLE
+Vähävirtainen joutotila
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Resurssi
+MSG_COLUMN_WHERE
+Sijainti
+MSG_COLUMN_DETAILS
+Tiedot
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Laite ei nimeä resursseja.
+MSG_RES_BROKEN
+Laitteen resursseja ei voi lukea: C:Log kertoo, missä.
+MSG_RES_FAILED
+Laitteen resurssien metodi päättyi virheeseen: C:Log kertoo, mikä se oli.
+MSG_RES_NO_MEMORY
+Muisti ei riitä laitteen resursseille.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Muisti
+MSG_RES_IO
+I/O-portit
+MSG_RES_BUS
+Väylänumerot
+MSG_RES_SPACE
+Osoiteavaruus %u
+MSG_RES_INTERRUPT
+Keskeytys
+MSG_RES_DMA
+DMA-kanava
+MSG_RES_REGISTER
+Rekisteri
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO-keskeytys
+MSG_RES_I2C
+I2C-laite
+MSG_RES_SPI
+SPI-laite
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Kameralinkki
+MSG_RES_PINS
+Nastat
+MSG_RES_CLOCK
+Kello
+MSG_RES_CHOICE
+Resurssivaihtoehto
+MSG_RES_CHOICES_END
+Vaihtoehtojen loppu
+MSG_RES_VENDOR
+Valmistajan oma
+MSG_RES_UNKNOWN
+Tuntematon
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+laitteen %s kautta
+MSG_RES_OF
+laitteessa %s
+MSG_RES_CHIP_SELECT
+piirivalinta %u
+MSG_RES_PORT
+portti %u
+MSG_RES_NO_LENGTH
+tyhjä
+MSG_RES_MOVES
+siirrettävä, 0x%lx pitkä
+MSG_RES_TRANSLATED
+0x%lx lisätty ylempänä
+MSG_RES_PRODUCER
+välitetään alemmas
+MSG_RES_WRITABLE
+kirjoitettava
+MSG_RES_READ_ONLY
+vain luku
+MSG_RES_CACHEABLE
+välimuistikelpoinen
+MSG_RES_WRITE_COMBINING
+yhdistetyt kirjoitukset
+MSG_RES_PREFETCHABLE
+esihaettava
+MSG_RES_DECODE16
+16-bittinen dekoodaus
+MSG_RES_EDGE
+reuna
+MSG_RES_LEVEL
+taso
+MSG_RES_ACTIVE_HIGH
+aktiivinen ylhäällä
+MSG_RES_ACTIVE_LOW
+aktiivinen alhaalla
+MSG_RES_ACTIVE_BOTH
+molemmat reunat
+MSG_RES_SHARED
+jaettu
+MSG_RES_WAKES
+herättää koneen
+MSG_RES_BUS_MASTER
+väylän isäntä
+MSG_RES_BITS
+%u bittiä bitistä %u alkaen
+MSG_RES_TEN_BIT
+10-bittinen osoite
+MSG_RES_WORD_BITS
+%u-bittiset sanat
+MSG_RES_DEBOUNCE
+värähtelynpoisto %u,%02u ms
+MSG_RES_INPUT
+tulo
+MSG_RES_OUTPUT
+lähtö
+MSG_RES_PRESERVE
+säilytetään sellaisenaan
+MSG_RES_IN_OUT
+tulo ja lähtö
+MSG_RES_PULL_UP
+ylösvedetty
+MSG_RES_PULL_DOWN
+alasvedetty
+MSG_RES_FUNCTION
+toiminto %u
+MSG_RES_CONFIG
+määritys %u: %u
+MSG_RES_RATED
+yhteensopivuus %s, suorituskyky %s
+MSG_RES_BYTES
+%u tavua
+MSG_RATING_GOOD
+hyvä
+MSG_RATING_ACCEPTABLE
+hyväksyttävä
+MSG_RATING_SUBOPTIMAL
+heikko
+;
+; A register's space.
+MSG_SPACE_MEMORY
+muistissa
+MSG_SPACE_IO
+I/O-porttien joukossa
+MSG_SPACE_PCI
+PCI-määritysavaruudessa
+MSG_SPACE_EC
+sulautetussa ohjaimessa
+MSG_SPACE_FIXED
+suorittimessa
+MSG_SPACE_OTHER
+muussa osoiteavaruudessa
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Tapahtuma
+MSG_COLUMN_METHOD
+Metodi
+MSG_COLUMN_WAKES
+Herättää
+MSG_COLUMN_ON
+Päällä
+MSG_COLUMN_RAISED
+Laukaisut
+MSG_NO_EVENTS
+Ei tapahtumia: kone ei ilmoita yhtään.
+MSG_EVENTS_NOT_STARTED
+Ei tapahtumia: laiteohjelmiston koodia ei ole käynnistetty.
+;
+; An event.
+MSG_EVENT_LOCK
+Laiteohjelmiston lukko palautettu
+MSG_EVENT_SLEEP_BUTTON
+Lepotilapainike
+MSG_EVENT_ALARM
+Kellon herätys
+MSG_EVENT_FIXED
+Kiinteä tapahtuma %u
+MSG_EVENT_GENERAL
+Yleinen tapahtuma %u
+MSG_EVENT_CONTROLLER
+Yleinen tapahtuma %u: sulautetun ohjaimen
+MSG_EVENT_WAKES
+koneen
+MSG_EVENT_ON
+kyllä
+MSG_EVENT_OFF
+ei
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Aika
+MSG_COLUMN_NODE
+Kohde
+MSG_COLUMN_VALUE
+Arvo
+MSG_COLUMN_MEANING
+Merkitys
+MSG_NOTICES_MISSED
+%u tätä edeltävää ilmoitusta jäi saamatta
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Etsi väylän laitteet uudelleen
+MSG_NOTIFY_DEVICE_CHECK
+Etsi laite uudelleen
+MSG_NOTIFY_WAKE
+Laite herätti koneen
+MSG_NOTIFY_EJECT
+Laitteen poistamista pyydetään
+MSG_NOTIFY_CHECK_LIGHT
+Etsi laite uudelleen ilman sen lapsia
+MSG_NOTIFY_FREQUENCY
+Laite ei voi toimia väylän nopeudella
+MSG_NOTIFY_BUS_MODE
+Laite ei voi toimia väylän tilassa
+MSG_NOTIFY_POWER_FAULT
+Laitteen virransyöttö petti
+MSG_NOTIFY_CAPABILITIES
+Laitteen ominaisuudet muuttuivat
+MSG_NOTIFY_LOCATION
+Laitteen paikka muuttui
+MSG_NOTIFY_LOCALITY
+Laitteen läheisyys suorittimiin ja muistiin muuttui
+MSG_NOTIFY_SHUTDOWN
+Koneen sammuttamista pyydetään
+MSG_NOTIFY_AFFINITY
+Laitteen suorittimet muuttuivat
+MSG_NOTIFY_MEMORY
+Muistin kaistanleveys muuttui
+MSG_NOTIFY_RECOVER
+Laitteen yhteys katkesi ja laite pitäisi palauttaa
+MSG_NOTIFY_STARTED
+Laiteohjelmiston koodi on käynnistetty
+MSG_NOTIFY_RESERVED
+Arvo, jolla ei vielä ole merkitystä
+MSG_NOTIFY_OWN
+Laitteen oma
+MSG_NOTIFY_PRESSED
+Painiketta painettiin
+MSG_NOTIFY_LID
+Kansi avattiin tai suljettiin
+MSG_NOTIFY_BATTERY_STATE
+Akun tila muuttui
+MSG_NOTIFY_BATTERY_INFO
+Akku asetettiin, poistettiin tai vaihdettiin
+MSG_NOTIFY_MAINS
+Verkkolaite kytkettiin tai irrotettiin
+MSG_NOTIFY_SPEEDS
+Suorittimen nopeudet muuttuivat
+MSG_NOTIFY_IDLE
+Suorittimen joutotilat muuttuivat
+MSG_NOTIFY_TEMPERATURE
+Lämpötila muuttui
+MSG_NOTIFY_TRIP_POINTS
+Lämpötilarajat muuttuivat
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Vastaus
+MSG_EVAL_NOT_FOUND
+Tällaista nimeä ei ole.
+MSG_EVAL_FAILED
+Metodi päättyi virheeseen: C:Log kertoo, mikä se oli.
+MSG_EVAL_BAD_ARGS
+Argumentit hylättiin.
+MSG_EVAL_NO_MEMORY
+Muisti ei riitä vastaukselle.
+MSG_EVAL_NOT_STARTED
+Laiteohjelmiston koodia ei ole käynnistetty.
+MSG_EVAL_TOO_MANY
+Metodi ottaa enintään %u argumenttia.
+MSG_EVAL_BUFFER
+%u tavun puskuri
+MSG_EVAL_PACKAGE
+%u alkion paketti
+MSG_EVAL_NAME
+nimi %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+ei mitään
+MSG_EVAL_MORE_ROWS
+%u riviä lisää näyttämättä
+;
+; What is no data.
+MSG_TYPE_FIELD
+kenttä
+MSG_TYPE_DEVICE
+laite
+MSG_TYPE_EVENT
+tapahtuma
+MSG_TYPE_METHOD
+metodi
+MSG_TYPE_MUTEX
+mutex
+MSG_TYPE_REGION
+alue
+MSG_TYPE_POWER
+virtaresurssi
+MSG_TYPE_PROCESSOR
+suoritin
+MSG_TYPE_THERMAL
+lämpövyöhyke
+MSG_TYPE_BUFFER_FIELD
+puskurikenttä
+MSG_TYPE_TABLE
+taulu
+MSG_TYPE_DEBUG
+virheenkorjausobjekti
+MSG_TYPE_OTHER
+objekti
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE on TABLES, DEVICES, EVENTS tai EVALUATE\n
+MSG_NO_LIBRARY
+%s: kirjastoa %s ei voi avata\n
+MSG_NO_MEMORY
+%s: muisti ei riitä\n
+MSG_NO_WINDOW
+%s: ikkunaa ei voi avata\n

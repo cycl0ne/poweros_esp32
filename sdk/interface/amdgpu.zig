@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! amdgpu.resource's functions: the machine's AMD graphics device, where
 //! its register window is and where each of its blocks' registers are,
-//! its blocks powered up and down, its own memory handed out, the
-//! firmware its blocks run loaded through its security processor, and
-//! its interrupts handed to the drivers of the blocks that raise them.
+//! its blocks powered up and down and its clocks read, its own memory
+//! handed out and the machine's mapped for its engines, the firmware its
+//! blocks run loaded through its security processor, its interrupts
+//! handed to the drivers of the blocks that raise them, its graphics
+//! block's DMA and compute engines given jobs, and code objects loaded
+//! for the compute engine and their kernels run.
 //! A resource: no Open or Close, its first function in the first slot.
 //! The base comes from OpenResource("amdgpu.resource").
 //!
@@ -28,6 +31,25 @@ pub const LVO = struct {
     pub const LoadGPUFirmware = libraries.lvo(6);
     pub const AddGPUIntServer = libraries.lvo(7);
     pub const RemGPUIntServer = libraries.lvo(8);
+    pub const GetGPUBios = libraries.lvo(9);
+    pub const GetGPUConnector = libraries.lvo(10);
+    pub const StartGPUGraphics = libraries.lvo(11);
+    pub const StartGPUDMA = libraries.lvo(12);
+    pub const SendGPUDMA = libraries.lvo(13);
+    pub const WaitGPUDMA = libraries.lvo(14);
+    pub const GetGPUDMAState = libraries.lvo(15);
+    pub const MapGPUMemory = libraries.lvo(16);
+    pub const UnmapGPUMemory = libraries.lvo(17);
+    pub const StartGPUCompute = libraries.lvo(18);
+    pub const SendGPUCompute = libraries.lvo(19);
+    pub const SendGPUKernel = libraries.lvo(20);
+    pub const WaitGPUCompute = libraries.lvo(21);
+    pub const GetGPUComputeState = libraries.lvo(22);
+    pub const LoadGPUCode = libraries.lvo(23);
+    pub const FindGPUKernel = libraries.lvo(24);
+    pub const FreeGPUCode = libraries.lvo(25);
+    pub const GetGPUClock = libraries.lvo(26);
+    pub const ResetGPUCompute = libraries.lvo(27);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -42,6 +64,25 @@ pub const Fn = struct {
     pub const LoadGPUFirmware = *const fn (*AMDGPUBase, u32, [*]const u8, u32, *u64) callconv(.c) bool;
     pub const AddGPUIntServer = *const fn (*AMDGPUBase, u32, u32, *exec.Interrupt) callconv(.c) bool;
     pub const RemGPUIntServer = *const fn (*AMDGPUBase, *exec.Interrupt) callconv(.c) void;
+    pub const GetGPUBios = *const fn (*AMDGPUBase, *amdgpu.GPUBios) callconv(.c) bool;
+    pub const GetGPUConnector = *const fn (*AMDGPUBase, u32, *amdgpu.GPUConnector) callconv(.c) bool;
+    pub const StartGPUGraphics = *const fn (*AMDGPUBase, *const amdgpu.GPUGraphicsFiles) callconv(.c) bool;
+    pub const StartGPUDMA = *const fn (*AMDGPUBase) callconv(.c) bool;
+    pub const SendGPUDMA = *const fn (*AMDGPUBase, [*]const u32, u32) callconv(.c) u32;
+    pub const WaitGPUDMA = *const fn (*AMDGPUBase, u32, u32) callconv(.c) bool;
+    pub const GetGPUDMAState = *const fn (*AMDGPUBase, *amdgpu.GPUDMAState) callconv(.c) bool;
+    pub const MapGPUMemory = *const fn (*AMDGPUBase, *anyopaque, u32, u32, *amdgpu.GPUMemory) callconv(.c) bool;
+    pub const UnmapGPUMemory = *const fn (*AMDGPUBase, *amdgpu.GPUMemory) callconv(.c) void;
+    pub const StartGPUCompute = *const fn (*AMDGPUBase) callconv(.c) bool;
+    pub const SendGPUCompute = *const fn (*AMDGPUBase, [*]const u32, u32) callconv(.c) u32;
+    pub const SendGPUKernel = *const fn (*AMDGPUBase, *const amdgpu.GPUKernel, *const amdgpu.GPUDispatch) callconv(.c) u32;
+    pub const WaitGPUCompute = *const fn (*AMDGPUBase, u32, u32) callconv(.c) bool;
+    pub const GetGPUComputeState = *const fn (*AMDGPUBase, *amdgpu.GPUComputeState) callconv(.c) bool;
+    pub const LoadGPUCode = *const fn (*AMDGPUBase, [*]const u8, u32, *amdgpu.GPUCode) callconv(.c) bool;
+    pub const FindGPUKernel = *const fn (*AMDGPUBase, *const amdgpu.GPUCode, [*:0]const u8, *amdgpu.GPUKernel) callconv(.c) bool;
+    pub const FreeGPUCode = *const fn (*AMDGPUBase, *amdgpu.GPUCode) callconv(.c) void;
+    pub const GetGPUClock = *const fn (*AMDGPUBase, u32) callconv(.c) u32;
+    pub const ResetGPUCompute = *const fn (*AMDGPUBase, u32, u32) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -111,5 +152,144 @@ pub const AMDGPUBase = opaque {
     /// A server AddGPUIntServer added taken off again.
     pub fn RemGPUIntServer(self: *AMDGPUBase, server: *exec.Interrupt) void {
         return libraries.call(self, LVO.RemGPUIntServer, Fn.RemGPUIntServer, .{server});
+    }
+
+    /// The device's video BIOS image, as the machine's firmware kept it, into
+    /// `bios`; false where there is no device, or no image is the device's.
+    pub fn GetGPUBios(self: *AMDGPUBase, bios: *amdgpu.GPUBios) bool {
+        return libraries.call(self, LVO.GetGPUBios, Fn.GetGPUBios, .{bios});
+    }
+
+    /// The device's connector `index` (from 0), as its video BIOS lists it,
+    /// into `connector`; false past the last one, or where there is no list.
+    pub fn GetGPUConnector(self: *AMDGPUBase, index: u32, connector: *amdgpu.GPUConnector) bool {
+        return libraries.call(self, LVO.GetGPUConnector, Fn.GetGPUConnector, .{ index, connector });
+    }
+
+    /// The graphics block's firmware - the files `files` names, each as it is
+    /// on the disk - loaded by the security processor in the order the
+    /// block's RLC takes it, the RLC told to hand each engine its code, the
+    /// block's power controller started by the power manager, and its memory
+    /// hub turned on once every engine has its code; true once all of it is
+    /// done.
+    pub fn StartGPUGraphics(self: *AMDGPUBase, files: *const amdgpu.GPUGraphicsFiles) bool {
+        return libraries.call(self, LVO.StartGPUGraphics, Fn.StartGPUGraphics, .{files});
+    }
+
+    /// The graphics block's DMA engine started with one queue of jobs, once
+    /// StartGPUGraphics has started the block; true once it runs.
+    pub fn StartGPUDMA(self: *AMDGPUBase) bool {
+        return libraries.call(self, LVO.StartGPUDMA, Fn.StartGPUDMA, .{});
+    }
+
+    /// The DMA engine's packets `packets`, `words` words of them, put on its
+    /// queue as one job; the job's number, for WaitGPUDMA, or 0 where the
+    /// queue does not run, the job does not fit in it, or the engine does not
+    /// make room for it in time.
+    pub fn SendGPUDMA(self: *AMDGPUBase, packets: [*]const u32, words: u32) u32 {
+        return libraries.call(self, LVO.SendGPUDMA, Fn.SendGPUDMA, .{ packets, words });
+    }
+
+    /// Waits until the DMA engine has done job `job`, `most_ms` milliseconds
+    /// at most; true once it has, false where it has not by then or a reset
+    /// of the whole graphics block gave it up.
+    pub fn WaitGPUDMA(self: *AMDGPUBase, job: u32, most_ms: u32) bool {
+        return libraries.call(self, LVO.WaitGPUDMA, Fn.WaitGPUDMA, .{ job, most_ms });
+    }
+
+    /// The DMA engine's queue as it is, into `state`; false where it does not
+    /// run.
+    pub fn GetGPUDMAState(self: *AMDGPUBase, state: *amdgpu.GPUDMAState) bool {
+        return libraries.call(self, LVO.GetGPUDMAState, Fn.GetGPUDMAState, .{state});
+    }
+
+    /// The machine's memory at `address`, `bytes` of it, mapped into the
+    /// graphics block's memory hub for its engines - uncached in the block,
+    /// or cached with `flags` GPUMAP_CACHED - into `memory`: its `device`
+    /// address is where they reach it; false where the hub is not on, its
+    /// page table has no room for it, or `bytes` is 0.
+    pub fn MapGPUMemory(self: *AMDGPUBase, address: *anyopaque, bytes: u32, flags: u32, memory: *amdgpu.GPUMemory) bool {
+        return libraries.call(self, LVO.MapGPUMemory, Fn.MapGPUMemory, .{ address, bytes, flags, memory });
+    }
+
+    /// A mapping from MapGPUMemory taken out of the hub's page table;
+    /// `memory` is cleared.
+    pub fn UnmapGPUMemory(self: *AMDGPUBase, memory: *amdgpu.GPUMemory) void {
+        return libraries.call(self, LVO.UnmapGPUMemory, Fn.UnmapGPUMemory, .{memory});
+    }
+
+    /// The graphics block's compute engine started with one queue of jobs,
+    /// mapped by the block's scheduler, once StartGPUGraphics has started the
+    /// block; true once it runs.
+    pub fn StartGPUCompute(self: *AMDGPUBase) bool {
+        return libraries.call(self, LVO.StartGPUCompute, Fn.StartGPUCompute, .{});
+    }
+
+    /// The compute engine's packets `packets`, `words` words of them, put on
+    /// its queue as one job; the job's number, for WaitGPUCompute, or 0 where
+    /// the queue does not run, the job does not fit in it, or the engine does
+    /// not make room for it in time.
+    pub fn SendGPUCompute(self: *AMDGPUBase, packets: [*]const u32, words: u32) u32 {
+        return libraries.call(self, LVO.SendGPUCompute, Fn.SendGPUCompute, .{ packets, words });
+    }
+
+    /// The kernel `kernel` run on the compute engine as `dispatch` says, as
+    /// one job on its queue; the job's number, for WaitGPUCompute, or 0 where
+    /// the queue does not run, the dispatch is not one the kernel can be run
+    /// with, or there is no room for it in time.
+    pub fn SendGPUKernel(self: *AMDGPUBase, kernel: *const amdgpu.GPUKernel, dispatch: *const amdgpu.GPUDispatch) u32 {
+        return libraries.call(self, LVO.SendGPUKernel, Fn.SendGPUKernel, .{ kernel, dispatch });
+    }
+
+    /// Waits until the compute engine has done job `job`, `most_ms`
+    /// milliseconds at most; true once it has, false where it has not by
+    /// then.
+    pub fn WaitGPUCompute(self: *AMDGPUBase, job: u32, most_ms: u32) bool {
+        return libraries.call(self, LVO.WaitGPUCompute, Fn.WaitGPUCompute, .{ job, most_ms });
+    }
+
+    /// The compute engine's queue as it is, into `state`; false where it
+    /// does not run.
+    pub fn GetGPUComputeState(self: *AMDGPUBase, state: *amdgpu.GPUComputeState) bool {
+        return libraries.call(self, LVO.GetGPUComputeState, Fn.GetGPUComputeState, .{state});
+    }
+
+    /// The code object `image`, `bytes` long, loaded into the device's
+    /// memory, into `code`; false where it is not one for this device's
+    /// graphics block, needs what the loader does not do, or there is no
+    /// room.
+    pub fn LoadGPUCode(self: *AMDGPUBase, image: [*]const u8, bytes: u32, code: *amdgpu.GPUCode) bool {
+        return libraries.call(self, LVO.LoadGPUCode, Fn.LoadGPUCode, .{ image, bytes, code });
+    }
+
+    /// The kernel `name` of the loaded code object `code`, into `kernel`;
+    /// false where the code object has no kernel of that name.
+    pub fn FindGPUKernel(self: *AMDGPUBase, code: *const amdgpu.GPUCode, name: [*:0]const u8, kernel: *amdgpu.GPUKernel) bool {
+        return libraries.call(self, LVO.FindGPUKernel, Fn.FindGPUKernel, .{ code, name, kernel });
+    }
+
+    /// A code object from LoadGPUCode taken out of the device's memory;
+    /// `code` is cleared.
+    pub fn FreeGPUCode(self: *AMDGPUBase, code: *amdgpu.GPUCode) void {
+        return libraries.call(self, LVO.FreeGPUCode, Fn.FreeGPUCode, .{code});
+    }
+
+    /// The device's clock `clock` (GPUCLOCK_*) as its power manager reads
+    /// it, in MHz; 0 where the manager does not answer or does not know the
+    /// clock, or there is no device.
+    pub fn GetGPUClock(self: *AMDGPUBase, clock: u32) u32 {
+        return libraries.call(self, LVO.GetGPUClock, Fn.GetGPUClock, .{clock});
+    }
+
+    /// The compute engine's queue reset where job `job` is not done: the
+    /// first job not done given up, the queue reset - its pipe with it where
+    /// `flags` has GPURESET_PIPE - and mapped again, and the jobs not done
+    /// written to it again; where that does not bring it back, or `flags` has
+    /// GPURESET_BLOCK, the whole graphics block reset and its queues started
+    /// again, every job not done on either given up. The number of the last
+    /// job given up; 0 where none was: `job` done, the queue not running, or
+    /// not reset - then it stays stopped.
+    pub fn ResetGPUCompute(self: *AMDGPUBase, job: u32, flags: u32) u32 {
+        return libraries.call(self, LVO.ResetGPUCompute, Fn.ResetGPUCompute, .{ job, flags });
     }
 };

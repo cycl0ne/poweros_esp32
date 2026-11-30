@@ -44,6 +44,11 @@ pub const BattClockBase = extern struct {
     /// figures, which the firmware set up and nothing here changes.
     rtc_century: u32,
     rtc_settings: u32,
+    /// An x86-64 machine's clock: the indexes of its alarm's registers
+    /// for the day of the month and the month, 0 where it has none - the
+    /// month only with the day.
+    rtc_day_alarm: u32,
+    rtc_month_alarm: u32,
     /// The RTC timer's slow clock: microseconds per cycle, 19 bits of them
     /// fraction - measured at this start, then over the time since.
     period: u32,

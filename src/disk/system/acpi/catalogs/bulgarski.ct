@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language bulgarski
+## codeset 106
+; ACPI's strings in Bulgarian.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Стартирай...
+MSG_TAB_TABLES
+Таблици
+MSG_TAB_DEVICES
+Устройства
+MSG_TAB_EVENTS
+Събития
+MSG_TAB_EVALUATE
+Изчисляване
+MSG_NOTICES
+Известия
+MSG_PATH
+_Име
+MSG_ARGS
+_Аргументи
+MSG_RUN
+Из_пълни
+MSG_EVAL_WARNING
+Методът е собствен код на фърмуера: изпълнен оттук, той може да промени състоянието на компютъра.
+MSG_PICK_DEVICE
+Изберете устройство, за да видите ресурсите му.
+MSG_RESOURCES_OF
+Ресурси на %s
+;
+; The status line.
+MSG_NO_RESOURCE
+Този компютър няма acpi.resource: няма код на фърмуера за стартиране.
+MSG_NO_TABLES
+Платката няма таблици на фърмуера.
+MSG_HELD
+Последното стартиране на кода на фърмуера не завърши: „Стартирай“ ще опита отново.
+MSG_FIRMWARE_STARTED
+Таблици на фърмуера от %s, в списъка %u: кодът им е стартиран.
+MSG_FIRMWARE_NOT_STARTED
+Таблици на фърмуера от %s, в списъка %u: кодът им не е стартиран.
+MSG_STARTING
+Стартиране на кода на фърмуера ...
+MSG_STARTED
+Кодът на фърмуера е стартиран: C:Log показва какво е направил.
+MSG_NO_CODE
+Фърмуерът няма таблици с код: няма какво да се стартира.
+MSG_NO_MODE
+Компютърът не премина в режим ACPI и нищо от фърмуера не беше изпълнено: C:Log показва защо.
+MSG_START_FAILED
+Кодът на фърмуера не можа да бъде стартиран: C:Log показва защо.
+MSG_NO_COMMAND
+Не можа да се стартира C:Acpi.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Стартирането на кода на фърмуера изпълнява методите му,\nа един метод може да спре компютъра.\n\nДа се стартира ли?
+MSG_RETRY_ASK
+Последното стартиране на кода на фърмуера не завърши:\nвъзможно е метод да е спрял компютъра.\n\nДа се стартира ли отново?
+MSG_START_BUTTONS
+Стартирай|Отказ
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Таблица
+MSG_COLUMN_TABLE_KIND
+Какво е
+MSG_COLUMN_REVISION
+Ревизия
+MSG_COLUMN_MAKER
+Произв.
+MSG_COLUMN_MAKERS_NAME
+Име от произв.
+MSG_COLUMN_LENGTH
+Дължина
+MSG_COLUMN_ADDRESS
+Адрес
+MSG_COLUMN_CHECKSUM
+Сума
+;
+; What a table is.
+MSG_TABLE_ROOT
+Корен
+MSG_TABLE_LIST
+Списък на таблиците
+MSG_TABLE_FIXED
+Фиксиран хардуер
+MSG_TABLE_CODE
+Код
+MSG_TABLE_MORE_CODE
+Допълнителен код
+MSG_TABLE_CONTROL
+Контролна структура на фърмуера
+MSG_TABLE_INTERRUPTS
+Контролери на прекъсвания
+MSG_TABLE_PCI
+PCI конфигурационно пространство
+MSG_TABLE_TIMER
+Таймер за събития
+MSG_TABLE_EC
+Вграден контролер
+MSG_TABLE_PICTURE
+Изображение при стартиране
+MSG_TABLE_TIMES
+Времеви показатели на фърмуера
+MSG_TABLE_TPM
+Чип за сигурност
+MSG_TABLE_PROTECTIONS
+Защити на фърмуера
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Процесори и памет
+MSG_TABLE_DISTANCES
+Разстояния между възлите
+MSG_TABLE_VIDEO
+Видео фърмуер
+MSG_TABLE_ERRORS
+Хардуерни грешки
+MSG_TABLE_CONSOLE
+Серийна конзола
+MSG_TABLE_DEBUG
+Порт за дебъгване
+MSG_TABLE_WATCHDOG
+Следящ таймер
+MSG_TABLE_IDLE
+Състояния на бездействие
+MSG_TABLE_UEFI
+Собствена таблица на UEFI
+MSG_TABLE_IDENTITY
+Идентификатор на фърмуера
+MSG_TABLE_EMULATED
+Емулирани устройства
+MSG_TABLE_EMPTY
+запис %u от списъка е празен
+MSG_TABLE_FACS_MISSING
+управляващата структура на адрес 0x%lx липсва
+MSG_SUM_HOLDS
+вярна
+MSG_SUM_BROKEN
+грешна
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Устройство
+MSG_COLUMN_DEVICE_KIND
+Какво е
+MSG_COLUMN_IDENTITY
+ИД
+MSG_COLUMN_COMPATIBLE
+Съвместимо с
+MSG_COLUMN_BUS_ADDRESS
+Адрес
+MSG_COLUMN_UNIT
+Единица
+MSG_COLUMN_STATE
+Статус
+MSG_NO_DEVICES
+Няма устройства: кодът на фърмуера не описва нито едно.
+MSG_DEVICES_NOT_STARTED
+Няма устройства: кодът на фърмуера не е стартиран.
+;
+; A device's state.
+MSG_STATE_ON
+вкл.
+MSG_STATE_OFF
+изкл.
+MSG_STATE_FAILING
+дефектно
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI хост мост
+MSG_KIND_PCIE_HOST
+PCI Express хост мост
+MSG_KIND_ISA_BUS
+Шина ISA
+MSG_KIND_CONTAINER
+Контейнер
+MSG_KIND_EC
+Вграден контролер
+MSG_KIND_POWER_BUTTON
+Бутон за захранване
+MSG_KIND_SLEEP_BUTTON
+Бутон за заспиване
+MSG_KIND_LID
+Капак
+MSG_KIND_BATTERY
+Батерия
+MSG_KIND_MAINS
+Захранващ адаптер
+MSG_KIND_FAN
+Вентилатор
+MSG_KIND_WMI
+Управл. извиквания на фърмуера
+MSG_KIND_CLOCK
+Часовник за реално време
+MSG_KIND_EVENT_TIMER
+Таймер за събития
+MSG_KIND_TIMER
+Интервален таймер
+MSG_KIND_DMA
+DMA контролер
+MSG_KIND_PIC
+Контролер на прекъсвания
+MSG_KIND_SYSTEM_BOARD
+Системна платка
+MSG_KIND_BOARD_RESOURCES
+Ресурси на платката
+MSG_KIND_KEYBOARD
+Клавиатура
+MSG_KIND_MOUSE
+Мишка
+MSG_KIND_SERIAL
+Сериен порт
+MSG_KIND_PRINTER_PORT
+Порт за принтер
+MSG_KIND_FLOPPY
+Контролер на дискети
+MSG_KIND_SPEAKER
+Високоговорител
+MSG_KIND_FPU
+Математически копроцесор
+MSG_KIND_LINK
+Канал за прекъсване
+MSG_KIND_PROCESSOR
+Процесор
+MSG_KIND_PROCESSORS
+Контейнер на процесори
+MSG_KIND_GPE_BLOCK
+Блок от събития
+MSG_KIND_TIME_ALARM
+Час и аларма
+MSG_KIND_POWER_METER
+Измервател на мощност
+MSG_KIND_MODULE
+Модул
+MSG_KIND_EVENT_DEVICE
+Общи събития
+MSG_KIND_HID_I2C
+Входно устройство на I2C
+MSG_KIND_BUTTONS
+Бутони
+MSG_KIND_TPM
+Чип за сигурност
+MSG_KIND_GPIO
+GPIO контролер
+MSG_KIND_I2C
+I2C контролер
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+Контролер за SD карти
+MSG_KIND_POWER_ENGINE
+Контролер на захранването
+MSG_KIND_FIRMWARE_CONFIG
+Конфигурация на фърмуера
+MSG_KIND_MEMORY
+Памет
+MSG_KIND_S0_IDLE
+Бездействие с ниска консумация
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Ресурс
+MSG_COLUMN_WHERE
+Къде
+MSG_COLUMN_DETAILS
+Подробности
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Устройството не посочва ресурси.
+MSG_RES_BROKEN
+Ресурсите на устройството не могат да бъдат прочетени: C:Log показва къде.
+MSG_RES_FAILED
+Методът на устройството за ресурсите му завърши с грешка: C:Log показва каква.
+MSG_RES_NO_MEMORY
+Няма достатъчно памет за ресурсите на устройството.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Памет
+MSG_RES_IO
+I/O портове
+MSG_RES_BUS
+Номера на шини
+MSG_RES_SPACE
+Пространство %u
+MSG_RES_INTERRUPT
+Прекъсване
+MSG_RES_DMA
+DMA канал
+MSG_RES_REGISTER
+Регистър
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO прекъсване
+MSG_RES_I2C
+I2C устройство
+MSG_RES_SPI
+SPI устройство
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Връзка с камера
+MSG_RES_PINS
+Изводи
+MSG_RES_CLOCK
+Тактов сигнал
+MSG_RES_CHOICE
+Избор на ресурси
+MSG_RES_CHOICES_END
+Край на изборите
+MSG_RES_VENDOR
+От производителя
+MSG_RES_UNKNOWN
+Неизвестен
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+чрез %s
+MSG_RES_OF
+на %s
+MSG_RES_CHIP_SELECT
+избор на чип %u
+MSG_RES_PORT
+порт %u
+MSG_RES_NO_LENGTH
+празно
+MSG_RES_MOVES
+подвижен, дълъг 0x%lx
+MSG_RES_TRANSLATED
+0x%lx добавено по-горе
+MSG_RES_PRODUCER
+предава се надолу
+MSG_RES_WRITABLE
+за запис
+MSG_RES_READ_ONLY
+само четене
+MSG_RES_CACHEABLE
+с кеширане
+MSG_RES_WRITE_COMBINING
+с обединен запис
+MSG_RES_PREFETCHABLE
+с предизвличане
+MSG_RES_DECODE16
+16-битово декодиране
+MSG_RES_EDGE
+по фронт
+MSG_RES_LEVEL
+по ниво
+MSG_RES_ACTIVE_HIGH
+активно високо
+MSG_RES_ACTIVE_LOW
+активно ниско
+MSG_RES_ACTIVE_BOTH
+двата фронта
+MSG_RES_SHARED
+споделено
+MSG_RES_WAKES
+събужда компютъра
+MSG_RES_BUS_MASTER
+управлява шината
+MSG_RES_BITS
+битове: %u, от бит %u
+MSG_RES_TEN_BIT
+10-битов адрес
+MSG_RES_WORD_BITS
+%u-битови думи
+MSG_RES_DEBOUNCE
+потискане на трептенето %u.%02u мс
+MSG_RES_INPUT
+вход
+MSG_RES_OUTPUT
+изход
+MSG_RES_PRESERVE
+запазва се както е
+MSG_RES_IN_OUT
+вход и изход
+MSG_RES_PULL_UP
+издърпване нагоре
+MSG_RES_PULL_DOWN
+издърпване надолу
+MSG_RES_FUNCTION
+функция %u
+MSG_RES_CONFIG
+конфигурация %u: %u
+MSG_RES_RATED
+съвместимост %s, производителност %s
+MSG_RES_BYTES
+байтове: %u
+MSG_RATING_GOOD
+добра
+MSG_RATING_ACCEPTABLE
+приемлива
+MSG_RATING_SUBOPTIMAL
+ниска
+;
+; A register's space.
+MSG_SPACE_MEMORY
+в паметта
+MSG_SPACE_IO
+сред I/O портовете
+MSG_SPACE_PCI
+в конфигурационното пространство на PCI
+MSG_SPACE_EC
+във вградения контролер
+MSG_SPACE_FIXED
+в процесора
+MSG_SPACE_OTHER
+в друго пространство
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Събитие
+MSG_COLUMN_METHOD
+Метод
+MSG_COLUMN_WAKES
+Събужда
+MSG_COLUMN_ON
+Включено
+MSG_COLUMN_RAISED
+Задействания
+MSG_NO_EVENTS
+Няма събития: компютърът не съобщава за нито едно.
+MSG_EVENTS_NOT_STARTED
+Няма събития: кодът на фърмуера не е стартиран.
+;
+; An event.
+MSG_EVENT_LOCK
+Заключването на фърмуера е освободено
+MSG_EVENT_SLEEP_BUTTON
+Бутонът за заспиване
+MSG_EVENT_ALARM
+Алармата на часовника
+MSG_EVENT_FIXED
+Фиксирано събитие %u
+MSG_EVENT_GENERAL
+Общо събитие %u
+MSG_EVENT_CONTROLLER
+Общо събитие %u: на вградения контролер
+MSG_EVENT_WAKES
+компютъра
+MSG_EVENT_ON
+да
+MSG_EVENT_OFF
+не
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Час
+MSG_COLUMN_NODE
+Обект
+MSG_COLUMN_VALUE
+Стойност
+MSG_COLUMN_MEANING
+Какво означава
+MSG_NOTICES_MISSED
+пропуснати известия преди това: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Повторно търсене на устройства на шината
+MSG_NOTIFY_DEVICE_CHECK
+Повторно търсене на устройството
+MSG_NOTIFY_WAKE
+Устройството събуди компютъра
+MSG_NOTIFY_EJECT
+Поискано е изваждане на устройството
+MSG_NOTIFY_CHECK_LIGHT
+Повторно търсене на устройството, без дъщерните му
+MSG_NOTIFY_FREQUENCY
+Устройството не може да работи със скоростта на шината
+MSG_NOTIFY_BUS_MODE
+Устройството не може да работи в режима на шината
+MSG_NOTIFY_POWER_FAULT
+Захранването на устройството отказа
+MSG_NOTIFY_CAPABILITIES
+Възможностите на устройството се промениха
+MSG_NOTIFY_LOCATION
+Мястото на устройството се промени
+MSG_NOTIFY_LOCALITY
+Близостта до процесорите и паметта се промени
+MSG_NOTIFY_SHUTDOWN
+Поискано е изключване на компютъра
+MSG_NOTIFY_AFFINITY
+Процесорите на устройството се промениха
+MSG_NOTIFY_MEMORY
+Пропускателната способност на паметта се промени
+MSG_NOTIFY_RECOVER
+Устройството беше откачено и трябва да се възстанови
+MSG_NOTIFY_STARTED
+Кодът на фърмуера е стартиран
+MSG_NOTIFY_RESERVED
+Стойност, която още няма значение
+MSG_NOTIFY_OWN
+Собствена стойност на устройството
+MSG_NOTIFY_PRESSED
+Бутонът беше натиснат
+MSG_NOTIFY_LID
+Капакът беше отворен или затворен
+MSG_NOTIFY_BATTERY_STATE
+Състоянието на батерията се промени
+MSG_NOTIFY_BATTERY_INFO
+Батерията беше поставена, извадена или сменена
+MSG_NOTIFY_MAINS
+Захранващият адаптер беше включен или изключен
+MSG_NOTIFY_SPEEDS
+Честотите на процесора се промениха
+MSG_NOTIFY_IDLE
+Състоянията на бездействие на процесора се промениха
+MSG_NOTIFY_TEMPERATURE
+Температурата се промени
+MSG_NOTIFY_TRIP_POINTS
+Праговите температури се промениха
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Отговор
+MSG_EVAL_NOT_FOUND
+Няма такова име.
+MSG_EVAL_FAILED
+Методът завърши с грешка: C:Log показва каква.
+MSG_EVAL_BAD_ARGS
+Аргументите бяха отхвърлени.
+MSG_EVAL_NO_MEMORY
+Няма достатъчно памет за отговора.
+MSG_EVAL_NOT_STARTED
+Кодът на фърмуера не е стартиран.
+MSG_EVAL_TOO_MANY
+Най-много аргументи на метод: %u.
+MSG_EVAL_BUFFER
+буфер, байтове: %u
+MSG_EVAL_PACKAGE
+пакет от %u
+MSG_EVAL_NAME
+името %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+нищо
+MSG_EVAL_MORE_ROWS
+още непоказани редове: %u
+;
+; What is no data.
+MSG_TYPE_FIELD
+полето
+MSG_TYPE_DEVICE
+устройството
+MSG_TYPE_EVENT
+събитието
+MSG_TYPE_METHOD
+методът
+MSG_TYPE_MUTEX
+мютексът
+MSG_TYPE_REGION
+областта
+MSG_TYPE_POWER
+ресурсът за захранване
+MSG_TYPE_PROCESSOR
+процесорът
+MSG_TYPE_THERMAL
+топлинната зона
+MSG_TYPE_BUFFER_FIELD
+буферното поле
+MSG_TYPE_TABLE
+таблицата
+MSG_TYPE_DEBUG
+обектът за дебъгване
+MSG_TYPE_OTHER
+обектът
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE е TABLES, DEVICES, EVENTS или EVALUATE\n
+MSG_NO_LIBRARY
+%s: %s не може да бъде отворена\n
+MSG_NO_MEMORY
+%s: няма достатъчно памет\n
+MSG_NO_WINDOW
+%s: прозорецът не може да бъде отворен\n

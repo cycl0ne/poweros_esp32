@@ -1,0 +1,588 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language zhongwen
+## codeset 106
+; ACPI's strings in Chinese, simplified. A draft: it waits for a
+; reader of Chinese to go through it.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+启动(_S)...
+MSG_TAB_TABLES
+表
+MSG_TAB_DEVICES
+设备
+MSG_TAB_EVENTS
+事件
+MSG_TAB_EVALUATE
+求值
+MSG_NOTICES
+通知
+MSG_PATH
+名称(_N)
+MSG_ARGS
+参数(_A)
+MSG_RUN
+运行(_R)
+MSG_EVAL_WARNING
+方法是固件自己的代码：在这里运行一个方法可能会改变本机的状态。
+MSG_PICK_DEVICE
+选择一个设备以查看其资源。
+MSG_RESOURCES_OF
+%s 的资源
+;
+; The status line.
+MSG_NO_RESOURCE
+本机没有 acpi.resource：没有可以启动的固件代码。
+MSG_NO_TABLES
+主板没有固件表。
+MSG_HELD
+上次启动固件代码未能完成：“启动”将再次尝试。
+MSG_FIRMWARE_STARTED
+固件表来自 %s，列出 %u 个：其代码已启动。
+MSG_FIRMWARE_NOT_STARTED
+固件表来自 %s，列出 %u 个：其代码尚未启动。
+MSG_STARTING
+正在启动固件代码 ...
+MSG_STARTED
+固件代码已启动：C:Log 会说明它做了什么。
+MSG_NO_CODE
+固件没有代码表：没有可以启动的内容。
+MSG_NO_MODE
+本机未能进入 ACPI 模式，固件的任何内容都未运行：原因请看 C:Log。
+MSG_START_FAILED
+无法启动固件代码：原因请看 C:Log。
+MSG_NO_COMMAND
+无法运行 C:Acpi。
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+启动固件代码会运行其方法，\n而方法可能会使本机停止运行。\n\n要启动吗？
+MSG_RETRY_ASK
+上次启动固件代码未能完成：\n可能是某个方法使本机停止了运行。\n\n要再次启动吗？
+MSG_START_BUTTONS
+启动|取消
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+表
+MSG_COLUMN_TABLE_KIND
+类型
+MSG_COLUMN_REVISION
+修订号
+MSG_COLUMN_MAKER
+制造商
+MSG_COLUMN_MAKERS_NAME
+制造商所定名称
+MSG_COLUMN_LENGTH
+长度
+MSG_COLUMN_ADDRESS
+地址
+MSG_COLUMN_CHECKSUM
+校验和
+;
+; What a table is.
+MSG_TABLE_ROOT
+根
+MSG_TABLE_LIST
+表列表
+MSG_TABLE_FIXED
+固定硬件
+MSG_TABLE_CODE
+代码
+MSG_TABLE_MORE_CODE
+附加代码
+MSG_TABLE_CONTROL
+固件控制结构
+MSG_TABLE_INTERRUPTS
+中断控制器
+MSG_TABLE_PCI
+PCI 配置空间
+MSG_TABLE_TIMER
+事件定时器
+MSG_TABLE_EC
+嵌入式控制器
+MSG_TABLE_PICTURE
+启动画面
+MSG_TABLE_TIMES
+固件耗时
+MSG_TABLE_TPM
+安全芯片
+MSG_TABLE_PROTECTIONS
+固件保护
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+处理器和内存
+MSG_TABLE_DISTANCES
+节点间距离
+MSG_TABLE_VIDEO
+视频固件
+MSG_TABLE_ERRORS
+硬件错误
+MSG_TABLE_CONSOLE
+串行控制台
+MSG_TABLE_DEBUG
+调试端口
+MSG_TABLE_WATCHDOG
+看门狗
+MSG_TABLE_IDLE
+空闲状态
+MSG_TABLE_UEFI
+UEFI 专用表
+MSG_TABLE_IDENTITY
+固件标识
+MSG_TABLE_EMULATED
+模拟设备
+MSG_TABLE_EMPTY
+列表第 %u 项为空
+MSG_TABLE_FACS_MISSING
+位于 0x%lx 的控制结构不存在
+MSG_SUM_HOLDS
+正确
+MSG_SUM_BROKEN
+错误
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+设备
+MSG_COLUMN_DEVICE_KIND
+类型
+MSG_COLUMN_IDENTITY
+标识
+MSG_COLUMN_COMPATIBLE
+兼容
+MSG_COLUMN_BUS_ADDRESS
+地址
+MSG_COLUMN_UNIT
+单元
+MSG_COLUMN_STATE
+状态
+MSG_NO_DEVICES
+没有设备：固件代码未描述任何设备。
+MSG_DEVICES_NOT_STARTED
+没有设备：固件代码尚未启动。
+;
+; A device's state.
+MSG_STATE_ON
+开启
+MSG_STATE_OFF
+关闭
+MSG_STATE_FAILING
+故障
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI 主桥
+MSG_KIND_PCIE_HOST
+PCI Express 主桥
+MSG_KIND_ISA_BUS
+ISA 总线
+MSG_KIND_CONTAINER
+容器
+MSG_KIND_EC
+嵌入式控制器
+MSG_KIND_POWER_BUTTON
+电源按钮
+MSG_KIND_SLEEP_BUTTON
+睡眠按钮
+MSG_KIND_LID
+盖子
+MSG_KIND_BATTERY
+电池
+MSG_KIND_MAINS
+电源适配器
+MSG_KIND_FAN
+风扇
+MSG_KIND_WMI
+固件管理调用
+MSG_KIND_CLOCK
+实时时钟
+MSG_KIND_EVENT_TIMER
+事件定时器
+MSG_KIND_TIMER
+间隔定时器
+MSG_KIND_DMA
+DMA 控制器
+MSG_KIND_PIC
+中断控制器
+MSG_KIND_SYSTEM_BOARD
+系统主板
+MSG_KIND_BOARD_RESOURCES
+主板资源
+MSG_KIND_KEYBOARD
+键盘
+MSG_KIND_MOUSE
+鼠标
+MSG_KIND_SERIAL
+串行端口
+MSG_KIND_PRINTER_PORT
+打印机端口
+MSG_KIND_FLOPPY
+软盘控制器
+MSG_KIND_SPEAKER
+扬声器
+MSG_KIND_FPU
+数学协处理器
+MSG_KIND_LINK
+中断链路
+MSG_KIND_PROCESSOR
+处理器
+MSG_KIND_PROCESSORS
+处理器容器
+MSG_KIND_GPE_BLOCK
+事件块
+MSG_KIND_TIME_ALARM
+时间和闹钟
+MSG_KIND_POWER_METER
+功率计
+MSG_KIND_MODULE
+模块
+MSG_KIND_EVENT_DEVICE
+通用事件
+MSG_KIND_HID_I2C
+I2C 输入设备
+MSG_KIND_BUTTONS
+按钮
+MSG_KIND_TPM
+安全芯片
+MSG_KIND_GPIO
+GPIO 控制器
+MSG_KIND_I2C
+I2C 控制器
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD 卡控制器
+MSG_KIND_POWER_ENGINE
+电源管理控制器
+MSG_KIND_FIRMWARE_CONFIG
+固件配置
+MSG_KIND_MEMORY
+内存
+MSG_KIND_S0_IDLE
+低功耗空闲
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+资源
+MSG_COLUMN_WHERE
+位置
+MSG_COLUMN_DETAILS
+详细信息
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+该设备未列出任何资源。
+MSG_RES_BROKEN
+无法读取设备的资源：具体位置请看 C:Log。
+MSG_RES_FAILED
+设备获取资源的方法以错误结束：具体错误请看 C:Log。
+MSG_RES_NO_MEMORY
+内存不足，无法容纳设备的资源。
+;
+; What a resource is.
+MSG_RES_MEMORY
+内存
+MSG_RES_IO
+I/O 端口
+MSG_RES_BUS
+总线编号
+MSG_RES_SPACE
+空间 %u
+MSG_RES_INTERRUPT
+中断
+MSG_RES_DMA
+DMA 通道
+MSG_RES_REGISTER
+寄存器
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO 中断
+MSG_RES_I2C
+I2C 设备
+MSG_RES_SPI
+SPI 设备
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+摄像头连接
+MSG_RES_PINS
+引脚
+MSG_RES_CLOCK
+时钟
+MSG_RES_CHOICE
+资源选项
+MSG_RES_CHOICES_END
+选项结束
+MSG_RES_VENDOR
+制造商专用
+MSG_RES_UNKNOWN
+未知
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+经由 %s
+MSG_RES_OF
+位于 %s
+MSG_RES_CHIP_SELECT
+片选 %u
+MSG_RES_PORT
+端口 %u
+MSG_RES_NO_LENGTH
+空
+MSG_RES_MOVES
+在此范围内放置，长度 0x%lx
+MSG_RES_TRANSLATED
+在父级一侧加上 0x%lx
+MSG_RES_PRODUCER
+向下传递
+MSG_RES_WRITABLE
+可写
+MSG_RES_READ_ONLY
+只读
+MSG_RES_CACHEABLE
+可缓存
+MSG_RES_WRITE_COMBINING
+写合并
+MSG_RES_PREFETCHABLE
+可预取
+MSG_RES_DECODE16
+16 位解码
+MSG_RES_EDGE
+边沿
+MSG_RES_LEVEL
+电平
+MSG_RES_ACTIVE_HIGH
+高电平有效
+MSG_RES_ACTIVE_LOW
+低电平有效
+MSG_RES_ACTIVE_BOTH
+双边沿
+MSG_RES_SHARED
+共享
+MSG_RES_WAKES
+唤醒本机
+MSG_RES_BUS_MASTER
+总线主控
+MSG_RES_BITS
+%u 位，从第 %u 位起
+MSG_RES_TEN_BIT
+10 位地址
+MSG_RES_WORD_BITS
+%u 位字
+MSG_RES_DEBOUNCE
+去抖 %u.%02u ms
+MSG_RES_INPUT
+输入
+MSG_RES_OUTPUT
+输出
+MSG_RES_PRESERVE
+保持原样
+MSG_RES_IN_OUT
+输入和输出
+MSG_RES_PULL_UP
+上拉
+MSG_RES_PULL_DOWN
+下拉
+MSG_RES_FUNCTION
+功能 %u
+MSG_RES_CONFIG
+配置 %u：%u
+MSG_RES_RATED
+兼容性%s，性能%s
+MSG_RES_BYTES
+%u 字节
+MSG_RATING_GOOD
+良好
+MSG_RATING_ACCEPTABLE
+可接受
+MSG_RATING_SUBOPTIMAL
+较差
+;
+; A register's space.
+MSG_SPACE_MEMORY
+位于内存中
+MSG_SPACE_IO
+位于 I/O 端口中
+MSG_SPACE_PCI
+位于 PCI 配置空间中
+MSG_SPACE_EC
+位于嵌入式控制器中
+MSG_SPACE_FIXED
+位于处理器中
+MSG_SPACE_OTHER
+位于其他空间中
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+事件
+MSG_COLUMN_METHOD
+方法
+MSG_COLUMN_WAKES
+唤醒
+MSG_COLUMN_ON
+启用
+MSG_COLUMN_RAISED
+触发次数
+MSG_NO_EVENTS
+没有事件：本机未报告任何事件。
+MSG_EVENTS_NOT_STARTED
+没有事件：固件代码尚未启动。
+;
+; An event.
+MSG_EVENT_LOCK
+固件锁已释放
+MSG_EVENT_SLEEP_BUTTON
+睡眠按钮
+MSG_EVENT_ALARM
+时钟闹钟
+MSG_EVENT_FIXED
+固定事件 %u
+MSG_EVENT_GENERAL
+通用事件 %u
+MSG_EVENT_CONTROLLER
+通用事件 %u：嵌入式控制器的事件
+MSG_EVENT_WAKES
+本机
+MSG_EVENT_ON
+是
+MSG_EVENT_OFF
+否
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+时间
+MSG_COLUMN_NODE
+对象
+MSG_COLUMN_VALUE
+值
+MSG_COLUMN_MEANING
+含义
+MSG_NOTICES_MISSED
+此前有 %u 条通知丢失
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+重新查找总线上的设备
+MSG_NOTIFY_DEVICE_CHECK
+重新查找该设备
+MSG_NOTIFY_WAKE
+设备唤醒了本机
+MSG_NOTIFY_EJECT
+请求取出设备
+MSG_NOTIFY_CHECK_LIGHT
+重新查找该设备，不含其子设备
+MSG_NOTIFY_FREQUENCY
+设备无法以总线的速度运行
+MSG_NOTIFY_BUS_MODE
+设备无法在总线的模式下工作
+MSG_NOTIFY_POWER_FAULT
+设备电源故障
+MSG_NOTIFY_CAPABILITIES
+设备的功能已改变
+MSG_NOTIFY_LOCATION
+设备的位置已改变
+MSG_NOTIFY_LOCALITY
+设备与处理器和内存的远近已改变
+MSG_NOTIFY_SHUTDOWN
+请求关闭本机
+MSG_NOTIFY_AFFINITY
+设备的处理器已改变
+MSG_NOTIFY_MEMORY
+内存带宽已改变
+MSG_NOTIFY_RECOVER
+设备已断开，需要恢复
+MSG_NOTIFY_STARTED
+固件代码已启动
+MSG_NOTIFY_RESERVED
+尚无含义的值
+MSG_NOTIFY_OWN
+设备专用的值
+MSG_NOTIFY_PRESSED
+按钮被按下
+MSG_NOTIFY_LID
+盖子被打开或合上
+MSG_NOTIFY_BATTERY_STATE
+电池状态已改变
+MSG_NOTIFY_BATTERY_INFO
+电池被装入、取出或更换
+MSG_NOTIFY_MAINS
+电源适配器被接通或断开
+MSG_NOTIFY_SPEEDS
+处理器的速度已改变
+MSG_NOTIFY_IDLE
+处理器的空闲状态已改变
+MSG_NOTIFY_TEMPERATURE
+温度已改变
+MSG_NOTIFY_TRIP_POINTS
+触发动作的温度已改变
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+应答
+MSG_EVAL_NOT_FOUND
+没有这个名称。
+MSG_EVAL_FAILED
+方法以错误结束：具体错误请看 C:Log。
+MSG_EVAL_BAD_ARGS
+参数被拒绝。
+MSG_EVAL_NO_MEMORY
+内存不足，无法容纳应答。
+MSG_EVAL_NOT_STARTED
+固件代码尚未启动。
+MSG_EVAL_TOO_MANY
+方法最多接受 %u 个参数。
+MSG_EVAL_BUFFER
+%u 字节的缓冲区
+MSG_EVAL_PACKAGE
+含 %u 个元素的包
+MSG_EVAL_NAME
+名称 %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+无
+MSG_EVAL_MORE_ROWS
+还有 %u 行未显示
+;
+; What is no data.
+MSG_TYPE_FIELD
+字段
+MSG_TYPE_DEVICE
+设备
+MSG_TYPE_EVENT
+事件
+MSG_TYPE_METHOD
+方法
+MSG_TYPE_MUTEX
+互斥体
+MSG_TYPE_REGION
+区域
+MSG_TYPE_POWER
+电源资源
+MSG_TYPE_PROCESSOR
+处理器
+MSG_TYPE_THERMAL
+热区
+MSG_TYPE_BUFFER_FIELD
+缓冲区字段
+MSG_TYPE_TABLE
+表
+MSG_TYPE_DEBUG
+调试对象
+MSG_TYPE_OTHER
+对象
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE 应为 TABLES、DEVICES、EVENTS 或 EVALUATE\n
+MSG_NO_LIBRARY
+%s: 无法打开 %s\n
+MSG_NO_MEMORY
+%s: 内存不足\n
+MSG_NO_WINDOW
+%s: 无法打开窗口\n

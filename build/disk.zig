@@ -27,6 +27,7 @@ const FontPlace = build_fetched.FontPlace;
 const aic8800Dir = build_fetched.aic8800Dir;
 const aic8800_files = build_fetched.aic8800_files;
 const amdgpuDir = build_fetched.amdgpuDir;
+const amdgpu_firmware = build_fetched.amdgpu_firmware;
 const certsFile = build_fetched.certsFile;
 const cjk_file = build_fetched.cjk_file;
 const cyw43455Dir = build_fetched.cyw43455Dir;
@@ -84,8 +85,11 @@ const rom_on_disk = [_]RomOnDisk{
 };
 
 /// A display driver as a file of `DEVS:gfxdrv/`: its root, the name it
-/// is a driver by, and the chips it is built for.
-const GfxOnDisk = struct { root: []const u8, name: []const u8, chips: []const Chip };
+/// is a driver by, and the chips it is built for. A driver that runs
+/// kernels of its own on its device names their source in `gpu_code`,
+/// built into a code object it embeds as `gpu_code`
+/// (`poweros_sdk.addGPUCode`).
+const GfxOnDisk = struct { root: []const u8, name: []const u8, chips: []const Chip, gpu_code: ?[]const u8 = null };
 
 /// The display drivers a disk carries. rtg.library reads each file for
 /// what it takes and loads the ones for a device of the machine that no
@@ -95,7 +99,7 @@ const GfxOnDisk = struct { root: []const u8, name: []const u8, chips: []const Ch
 const gfx_on_disk = [_]GfxOnDisk{
     .{ .root = "src/rom/libs/rtg_driver/virtioboard/virtioboard.zig", .name = "virtio", .chips = &.{ .rv64sbi, .a64psci, .x64uefi } },
     .{ .root = "src/rom/libs/rtg_driver/fwboard/fwboard.zig", .name = "fw", .chips = &.{ .rv64sbi, .a64psci, .a64v80, .x64uefi } },
-    .{ .root = "src/rom/libs/rtg_driver/amdboard/amdboard.zig", .name = "amd", .chips = &.{.x64uefi} },
+    .{ .root = "src/rom/libs/rtg_driver/amdboard/amdboard.zig", .name = "amd", .chips = &.{.x64uefi}, .gpu_code = "src/rom/libs/rtg_driver/amdboard/kernels/engine.zig" },
     .{ .root = "src/rom/libs/rtg_driver/jh7110board/jh7110board.zig", .name = "jh7110", .chips = &.{.rv64sbi} },
     .{ .root = "src/rom/libs/rtg_driver/bcm2712board/bcm2712board.zig", .name = "bcm2712", .chips = &.{.a64psci} },
     .{ .root = "src/rom/libs/rtg_driver/bcm2711board/bcm2711board.zig", .name = "bcm2711", .chips = &.{.a64v80} },
@@ -217,7 +221,10 @@ const image_dirs = [_][]const u8{
 /// LOCALE:Catalogs' drawers: one for each language, and in it the
 /// drawers its catalogs are in, parents first.
 const catalog_dirs = dirs: {
-    @setEvalBranchQuota(1_000_000);
+    // Each language's drawers are looked for among all the catalogs, so
+    // the work grows with the languages times the catalogs: every program
+    // translated brings a catalog in each language.
+    @setEvalBranchQuota(10_000_000);
     const places = [_][]const u8{ "sys", "c", "c/test", "programs", "System", "Commodities" };
     var made: []const []const u8 = &.{};
     for (poweros_userland.languages) |language| {
@@ -359,6 +366,7 @@ const disk_icons = [_]DiskIcon{
     .{ .path = "System/Network.info", .picture = "network-wired", .fields = &.{ "KIND=TOOL", icon_stack } },
     .{ .path = "System/Update.info", .picture = "system-software-update", .fields = &.{ "KIND=TOOL", icon_stack }, .pointer_bytes = 8 },
     .{ .path = "System/Bluetooth.info", .picture = "bluetooth", .fields = &.{ "KIND=TOOL", icon_stack } },
+    .{ .path = "System/ACPI.info", .picture = "acpi", .fields = &.{ "KIND=TOOL", icon_stack }, .pointer_bytes = 8 },
     .{ .path = "System/Docs.info", .picture = "folder", .fields = &.{"KIND=DRAWER"} },
     .{ .path = "System/Docs/CPULoad.md.info", .picture = "x-office-document", .fields = &.{ "KIND=PROJECT", "TOOL=SYS:Programs/MultiView", icon_stack } },
     .{ .path = "System/Docs/NetLoad.md.info", .picture = "x-office-document", .fields = &.{ "KIND=PROJECT", "TOOL=SYS:Programs/MultiView", icon_stack } },
@@ -370,6 +378,7 @@ const disk_icons = [_]DiskIcon{
     .{ .path = "System/Docs/Network.md.info", .picture = "x-office-document", .fields = &.{ "KIND=PROJECT", "TOOL=SYS:Programs/MultiView", icon_stack } },
     .{ .path = "System/Docs/Update.md.info", .picture = "x-office-document", .fields = &.{ "KIND=PROJECT", "TOOL=SYS:Programs/MultiView", icon_stack }, .pointer_bytes = 8 },
     .{ .path = "System/Docs/Bluetooth.md.info", .picture = "x-office-document", .fields = &.{ "KIND=PROJECT", "TOOL=SYS:Programs/MultiView", icon_stack } },
+    .{ .path = "System/Docs/ACPI.md.info", .picture = "x-office-document", .fields = &.{ "KIND=PROJECT", "TOOL=SYS:Programs/MultiView", icon_stack }, .pointer_bytes = 8 },
     // The commodities, each icon with the tool types it reads, and what
     // each is in SYS:Commodities/Docs. The pictures are the ones the
     // fetch drew, so the ones that work on the same thing share a
@@ -1068,12 +1077,17 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
     // The display drivers, each a file on the disks of the chips it is
     // built for.
     for (gfx_on_disk) |driver| {
+        const imports: []const std.Build.Module.Import = if (driver.gpu_code) |source| &.{.{
+            .name = "gpu_code",
+            .module = b.createModule(.{ .root_source_file = poweros_sdk.addGPUCode(b, b.path(source), b.fmt("gfxdrv_{s}", .{driver.name})) }),
+        }} else &.{};
         for (driver.chips) |chip| {
             const seg = poweros_sdk.addProgram(b, sdk_dep, .{
                 .name = b.fmt("gfxdrv-{s}", .{driver.name}),
                 .root = b.path(driver.root),
                 .optimize = optimize,
                 .chip = chip,
+                .imports = imports,
             });
             disks.addChipFile(chip, b.fmt("devs/gfxdrv/{s}", .{driver.name}), seg);
             if (chipOf(board) == chip) b.getInstallStep().dependOn(&b.addInstallBinFile(seg, b.fmt("gfxdrv-{s}.seg", .{driver.name})).step);
@@ -1254,14 +1268,14 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
         make_rv64_disk.addPrefixedFileArg("devs/firmware/wave511_dec_fw.bin=", .{ .cwd_relative = b.pathJoin(&.{ dir, "wave511_dec_fw.bin" }) });
         make_rv64_disk.addPrefixedFileArg("devs/firmware/wave511.licence=", .{ .cwd_relative = b.pathJoin(&.{ dir, "LICENSE.txt" }) });
     }
-    // DEVS:firmware/amdgpu/ - what an AMD graphics device's video decoder
-    // runs and the table of contents its security processor is given
-    // first, which amdgpu.resource loads, as scripts/fetch-amdgpu.sh
+    // DEVS:firmware/amdgpu/ - what an AMD graphics device's video decoder,
+    // display controller and graphics block run and the table of contents
+    // its security processor is given first, which amdgpu.resource loads, as scripts/fetch-amdgpu.sh
     // fetched them - and AMD's licence for them beside them. On the x86-64
     // disk alone.
     if (amdgpuDir(b)) |dir| {
         make_x64_disk.addArgs(&.{ "devs/firmware", "devs/firmware/amdgpu" });
-        for ([_][]const u8{ "vcn_4_0_2.bin", "psp_13_0_4_toc.bin" }) |name| {
+        for (amdgpu_firmware) |name| {
             make_x64_disk.addPrefixedFileArg(b.fmt("devs/firmware/amdgpu/{s}=", .{name}), .{ .cwd_relative = b.pathJoin(&.{ dir, name }) });
         }
         make_x64_disk.addPrefixedFileArg("devs/firmware/amdgpu.licence=", .{ .cwd_relative = b.pathJoin(&.{ dir, "LICENSE.amdgpu" }) });

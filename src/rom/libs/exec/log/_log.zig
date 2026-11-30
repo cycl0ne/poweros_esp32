@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The system log: everything written to the raw port, kept in a ring.
 //!
-//! Every character that goes out through `putChar` (rawio/) - kprintf from
-//! the kernel, RawPutChar from a module - is also kept here, from the first
-//! byte of the boot. The ring is internal memory the kernel hands over
+//! Every line that goes out on the raw port (rawio/) - kprintf from the
+//! kernel, RawPutFmt and RawPutChar from a module - is also kept here,
+//! from the first byte of the boot: a part of a line, with what goes in
+//! front of it, in one hold of the ring, so that two writers' lines never
+//! mix here. The ring is internal memory the kernel hands over
 //! before it prints anything, as large as its board says
 //! (`SYSTAG_LogSize`): it exists before SysBase does, so it is the
 //! kernel's state rather than a part of the base, like `raw_ready` beside
@@ -107,6 +109,21 @@ pub fn keep(character: u8) void {
     ring[@intCast(written % ring.len)] = character;
     written += 1;
     unlock(state);
+}
+
+/// Keeps `bytes`; the caller holds the ring (`lock`).
+///
+/// INPUTS:
+/// - `bytes` - the bytes, no NUL among them.
+pub fn keepHeld(bytes: []const u8) void {
+    if (ring.len == 0 or bytes.len == 0) return;
+    var at: usize = @intCast(written % ring.len);
+    for (bytes) |character| {
+        ring[at] = character;
+        at += 1;
+        if (at == ring.len) at = 0;
+    }
+    written += bytes.len;
 }
 
 /// How many bytes were ever kept: the number the next one gets.

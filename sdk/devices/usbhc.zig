@@ -288,4 +288,17 @@ pub const USBHCInfo = extern struct {
     /// frame of its own (UHF_ISO_FRAME); 0 from a controller without
     /// isochronous transfers.
     frame: u32 = 0,
+    /// The PCI function it is, as PART_PciAddress has it (`segment << 16
+    /// | bus << 8 | device << 3 | function`); USBHC_NO_FUNCTION for a
+    /// controller that is none.
+    function: u32 = USBHC_NO_FUNCTION,
+    /// Its own number for each of its root hub's ports, the first port's
+    /// first: the number its registers give the port, by which the board
+    /// or the machine's firmware describes the port's socket
+    /// (PART_UsbSockets). Null where they are the root hub's own. The
+    /// device keeps them while it is open.
+    port_numbers: ?[*]const u8 = null,
 };
+
+/// USBHCInfo.function of a controller that is no PCI function.
+pub const USBHC_NO_FUNCTION: u32 = 0xFFFF_FFFF;

@@ -87,6 +87,7 @@ test {
     _ = @import("libs/rdb/tests/rdb.zig");
     _ = @import("libs/rdb/tests/gpt.zig");
     _ = @import("libs/pci/tests/pci.zig");
+    _ = @import("libs/pci/tests/routes.zig");
     _ = @import("libs/facet/tests/spirv.zig");
     _ = @import("libs/facet/tests/ir.zig");
     _ = @import("libs/facet/tests/facet.zig");
@@ -191,6 +192,7 @@ test {
     _ = @import("libs/datatypes/tests/datatypes.zig");
     _ = @import("c/adddatatypes/tests/descriptor.zig");
     _ = @import("c/pciinfo/tests/pciinfo.zig");
+    _ = @import("c/acpi/tests/acpi.zig");
     _ = @import("c/test/raster/reference.zig");
     _ = @import("c/net/addnetinterface/config.zig");
     _ = @import("c/net/git/tests/formats.zig");

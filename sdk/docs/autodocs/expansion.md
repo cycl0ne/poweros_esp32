@@ -4,7 +4,8 @@ expansion.library's functions: the board this machine is, and the parts
 soldered on it. The board's ROM carries a description of it - the system
 tag list (sdk/libs/expansion/systemtags.zig) - and this library hands
 each part out as a BoardPart, so a module asks for its part rather than
-knowing any board. A disk's driver hands it the device nodes of the
+knowing any board; a reader adds the parts the firmware describes while
+the system runs, and a driver hears of them coming. A disk's driver hands it the device nodes of the
 disk's partitions, which dos.library takes in once it is up. A program
 finds the devices of a kind - every serial line, every block device -
 by the command sets they say they speak, with their units on this
@@ -14,7 +15,9 @@ Generated from the source by `./zig build autodoc`.
 
 ## Index
 
+- [AddBoardPart](#addboardpart) - A part a reader found while the system runs, added to the board's.
 - [AddBootNode](#addbootnode) - Puts a disk's device node into the system.
+- [AddPartNotify](#addpartnotify) - A task told each time a part of a kind arrives or goes.
 - [BootDrive](#bootdrive) - Says which drive holds the system on the disk the firmware started from.
 - [ClaimBoardPin](#claimboardpin) - Takes a part's line for its driver.
 - [EnterBootNodes](#enterbootnodes) - Hands dos.library the disks' device nodes kept for it, and says which one to boot from.
@@ -25,8 +28,89 @@ Generated from the source by `./zig build autodoc`.
 - [ObtainDeviceUnits](#obtaindeviceunits) - Every unit of every device that speaks `speaks`, on this board.
 - [ReleaseBoardPin](#releaseboardpin) - Gives back a line ClaimBoardPin took.
 - [ReleaseDeviceUnits](#releasedeviceunits) - The list ObtainDeviceUnits answered, and every node on it, freed.
+- [RemBoardPart](#remboardpart) - A part AddBoardPart added, taken away.
+- [RemPartNotify](#rempartnotify) - A request AddPartNotify made, ended and freed.
 - [SetBoardPin](#setboardpin) - Drives a part's line.
 - [SystemTags](#systemtags) - The root of the system tag list.
+
+## AddBoardPart
+
+A part a reader found while the system runs, added to the board's.
+
+**SYNOPSIS**
+
+```zig
+fn AddBoardPart(eb: *ExpansionBase, tags: [*]const utility.TagItem) ?*const BoardPart
+```
+
+**SINCE**
+
+1.7. LVO -72.
+
+**INPUTS**
+
+- `tags` - the part's tag list, as a board writes one for a
+  SYSTAG_Part: PART_Kind and every other fact about the part.
+
+**RESULT**
+
+The part, as FindBoardPart answers it from now on; null without
+memory, or for a list without PART_Kind.
+
+**BEHAVIOR**
+
+The part is made as the library makes each of the board's at its
+start: named by its PART_ChipName, or by its kind where it has none,
+with its kind and its chip. Its unit is the lowest no part of its
+kind has - after the board's own, which are numbered in the board's
+order, and a unit a part taken away had is free again. FindBoardPart
+answers it after the board's parts, in the order the parts were
+added, at once and from every task. Every request AddPartNotify made
+for its kind, or for every kind, is signalled.
+
+**CONTEXT**
+
+- Waits: for memory, and for the library's lock on the parts added,
+  which is held only while one is added or taken away.
+- Interrupts: no.
+- Locks: none held on return.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`tags`, and whatever its items point at, stay the caller's, and are
+kept for as long as the machine runs: a driver that holds the part
+reads them, after RemBoardPart as well. The part is the library's,
+for as long as the machine runs.
+
+**NOTES**
+
+A reader's call, not a driver's: the board describes the machine, a
+reader adds what the firmware describes only while it runs - the
+devices its code names after its start -, and a driver asks
+(FindBoardPart), and hears of a part of its kind arriving
+(AddPartNotify).
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`RemBoardPart`, `FindBoardPart`, `AddPartNotify`
+
+**EXAMPLES**
+
+```zig
+// The reader's own, for as long as the machine runs.
+bridge.tags = .{
+    .{ .tag = st.PART_Kind, .data = st.PARTKIND_PCI },
+    .{ .tag = st.PART_Chip, .data = st.CHIP_PCI_ECAM },
+    .{ .tag = st.PART_Label, .data = @intFromPtr(path) },
+    .{ .tag = utility.TAG_DONE, .data = 0 },
+};
+bridge.part = eb.AddBoardPart(&bridge.tags) orelse return;
+```
 
 ## AddBootNode
 
@@ -100,6 +184,74 @@ None known.
 ```zig
 const pri = if (pb.flags & hardblocks.PBFF_BOOTABLE != 0) pb.environment.boot_pri else -128;
 if (!eb.AddBootNode(pri, node)) sys.FreeVec(node);
+```
+
+## AddPartNotify
+
+A task told each time a part of a kind arrives or goes.
+
+**SYNOPSIS**
+
+```zig
+fn AddPartNotify(eb: *ExpansionBase, kind: u32, task: *exec.Task, signals: u32) ?*expansion.PartNotify
+```
+
+**SINCE**
+
+1.7. LVO -80.
+
+**INPUTS**
+
+- `kind` - PARTKIND_*, or PARTKIND_ANY for every kind.
+- `task` - the task told.
+- `signals` - the signals it is sent.
+
+**RESULT**
+
+The request, for RemPartNotify; null without memory.
+
+**BEHAVIOR**
+
+From now on, each part of `kind` AddBoardPart adds and each
+RemBoardPart takes away sends `signals` to `task`. A signal says that
+a part came or went, not which: the task looks with FindBoardPart, as
+it looked at its start. The parts there already are not told of.
+
+**CONTEXT**
+
+- Waits: for memory, and for the library's lock on the parts added,
+  which is held only while one is added or taken away.
+- Interrupts: no.
+- Locks: none held on return.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The request is the library's, freed by RemPartNotify, which `task`'s
+owner calls before the task goes - a signal is never sent to a task
+that is gone.
+
+**NOTES**
+
+A driver that starts before its part arrives finds nothing with
+FindBoardPart: it asks here first, then looks, so that a part that
+arrives between the two is not missed.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`RemPartNotify`, `AddBoardPart`, `RemBoardPart`, `FindBoardPart`
+
+**EXAMPLES**
+
+```zig
+const notify = eb.AddPartNotify(st.PARTKIND_PCI, sys.FindTask(null).?, arrived) orelse return;
+defer eb.RemPartNotify(notify);
+lookForBridges(eb);
+while (sys.Wait(arrived | exec.SIGBREAKF_CTRL_C) & arrived != 0) lookForBridges(eb);
 ```
 
 ## BootDrive
@@ -316,8 +468,8 @@ fn FindBoardPart(eb: *ExpansionBase, old: ?*const BoardPart, kind: u32, chip: u3
 
 **INPUTS**
 
-- `old` - the part to go on from, as this call gave it; null starts at
-  the board's first part.
+- `old` - the part to go on from, as this call gave it - one taken away
+  since as well; null starts at the board's first part.
 - `kind` - PARTKIND_*, or PARTKIND_ANY for every kind.
 - `chip` - CHIP_*, or CHIP_ANY for every chip.
 
@@ -327,25 +479,31 @@ The part, or null when there is no further one.
 
 **BEHAVIOR**
 
-The parts come in the order the board lists them, so the first I2C bus
-found is unit 0. Passing each answer back as `old` walks every match.
+The board's parts come first, in the order the board lists them, so
+the first I2C bus found is unit 0; then the parts AddBoardPart added,
+in the order they came, without those RemBoardPart took away. Passing
+each answer back as `old` walks every match; a walk that goes on from
+a part taken away meanwhile goes on from where that part was.
 
 **CONTEXT**
 
 - Waits: no. - Interrupts: yes; nothing is locked.
-- Locks: none needed: the parts are made once, at the library's init, and
-  never change.
+- Locks: none needed: the board's parts are made once, at the library's
+  init, and never change; a part added is whole before it can be found,
+  and one taken away stays where it was.
 - Process: a Task will do.
 
 **OWNERSHIP**
 
-The library's, for as long as the machine runs. The caller reads it and
-never changes it.
+The library's, for as long as the machine runs - one taken away as
+well. The caller reads it and never changes it.
 
 **NOTES**
 
 A part's facts are in its tags: `ub.GetTagData(PART_Address, 0,
-part.tags)`.
+part.tags)`. A part that is added after the caller looked is not among
+what it found: a driver whose part can come later asks to be told
+(AddPartNotify).
 
 **BUGS**
 
@@ -353,7 +511,8 @@ An `old` that is not one of the library's parts starts at the first.
 
 **SEE ALSO**
 
-`SystemTags`, sdk/libs/expansion/systemtags.zig
+`SystemTags`, `AddBoardPart`, `AddPartNotify`,
+sdk/libs/expansion/systemtags.zig
 
 **EXAMPLES**
 
@@ -771,6 +930,129 @@ None known.
 ```zig
 const list = eb.ObtainDeviceUnits(devices.DEVIF_BLOCK, null) orelse return;
 defer eb.ReleaseDeviceUnits(list);
+```
+
+## RemBoardPart
+
+A part AddBoardPart added, taken away.
+
+**SYNOPSIS**
+
+```zig
+fn RemBoardPart(eb: *ExpansionBase, part: ?*const BoardPart) bool
+```
+
+**SINCE**
+
+1.7. LVO -76.
+
+**INPUTS**
+
+- `part` - the part, as AddBoardPart answered it; null does nothing.
+
+**RESULT**
+
+True where it was taken away; false for a part the board has, one
+taken away already, and anything AddBoardPart did not answer.
+
+**BEHAVIOR**
+
+FindBoardPart answers the part no more, and a search that goes on
+from it goes on from where it was. The part itself stays as it was,
+its tags with it: a driver still holding it reads the facts it read
+before. Its unit is free for the next part of its kind. Every request
+AddPartNotify made for its kind, or for every kind, is signalled.
+
+**CONTEXT**
+
+- Waits: for the library's lock on the parts added, which is held
+  only while one is added or taken away.
+- Interrupts: no.
+- Locks: none held on return.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The part stays the library's and its tag list the caller's, both for
+as long as the machine runs (AddBoardPart): a caller whose part comes
+back hands the same list to AddBoardPart again.
+
+**NOTES**
+
+The board's own parts are there for as long as the machine runs. A
+driver of a part that can go away asks to be told (AddPartNotify) and
+looks for its part again when it is: one that is gone is not found.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`AddBoardPart`, `AddPartNotify`
+
+**EXAMPLES**
+
+```zig
+if (eb.RemBoardPart(bridge.part)) bridge.part = null;
+```
+
+## RemPartNotify
+
+A request AddPartNotify made, ended and freed.
+
+**SYNOPSIS**
+
+```zig
+fn RemPartNotify(eb: *ExpansionBase, notify: ?*expansion.PartNotify) void
+```
+
+**SINCE**
+
+1.7. LVO -84.
+
+**INPUTS**
+
+- `notify` - the request, as AddPartNotify answered it; null does
+  nothing.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+The request's task is sent nothing from now on, and the request is
+freed. A signal sent before the call may still be pending.
+
+**CONTEXT**
+
+- Waits: for the library's lock on the parts added, which is held
+  only while one is added or taken away.
+- Interrupts: no.
+- Locks: none held on return.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`notify` is gone on return.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`AddPartNotify`
+
+**EXAMPLES**
+
+```zig
+eb.RemPartNotify(notify);
 ```
 
 ## SetBoardPin

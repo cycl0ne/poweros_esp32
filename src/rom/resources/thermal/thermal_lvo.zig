@@ -13,6 +13,7 @@ const ThermalBase = @import("thermal_base.zig").ThermalBase;
 const ReadTemperature = @import("state/readtemperature.zig").ReadTemperature;
 const AddThermalNotify = @import("notify/addthermalnotify.zig").AddThermalNotify;
 const RemThermalNotify = @import("notify/remthermalnotify.zig").RemThermalNotify;
+const ReadFan = @import("state/readfan.zig").ReadFan;
 
 /// thermal.resource's interface, as the SDK generates it from
 /// sdk/fd/thermal_lib.fd.
@@ -40,6 +41,7 @@ const contract_files = [_][]const u8{
     @embedFile("state/readtemperature.zig"),
     @embedFile("notify/addthermalnotify.zig"),
     @embedFile("notify/remthermalnotify.zig"),
+    @embedFile("state/readfan.zig"),
 };
 
 fn lvoReadTemperature(tb: *ThermalBase, unit: u32, state: *thermal.ThermalState) callconv(.c) bool {
@@ -51,6 +53,9 @@ fn lvoAddThermalNotify(tb: *ThermalBase, task: *exec.Task, signals: u32) callcon
 fn lvoRemThermalNotify(tb: *ThermalBase, notify: ?*thermal.ThermalNotify) callconv(.c) void {
     RemThermalNotify(tb, notify);
 }
+fn lvoReadFan(tb: *ThermalBase, unit: u32, state: *thermal.FanState) callconv(.c) bool {
+    return ReadFan(tb, unit, state);
+}
 
 /// The jump table, in slot order: a resource has no standard vectors, so
 /// its first function is in the first slot.
@@ -58,6 +63,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoReadTemperature),
     vec(lvoAddThermalNotify),
     vec(lvoRemThermalNotify),
+    vec(lvoReadFan),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language eesti
+## codeset 106
+; ACPI's strings in Estonian.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Käivita...
+MSG_TAB_TABLES
+Tabelid
+MSG_TAB_DEVICES
+Seadmed
+MSG_TAB_EVENTS
+Sündmused
+MSG_TAB_EVALUATE
+Väärtustamine
+MSG_NOTICES
+Teavitused
+MSG_PATH
+_Nimi
+MSG_ARGS
+_Argumendid
+MSG_RUN
+_Täida
+MSG_EVAL_WARNING
+Meetod on püsivara enda kood: siin täidetud meetod võib masinat muuta.
+MSG_PICK_DEVICE
+Vali seade, et näha selle ressursse.
+MSG_RESOURCES_OF
+Seadme %s ressursid
+;
+; The status line.
+MSG_NO_RESOURCE
+Selles masinas pole ressurssi acpi.resource: pole püsivara koodi, mida käivitada.
+MSG_NO_TABLES
+Plaadil pole püsivara tabeleid.
+MSG_HELD
+Püsivara koodi viimane käivitus ei tulnud tagasi: Käivita proovib uuesti.
+MSG_FIRMWARE_STARTED
+Püsivara tabelid tegijalt %s, loendis %u: nende kood on käivitatud.
+MSG_FIRMWARE_NOT_STARTED
+Püsivara tabelid tegijalt %s, loendis %u: nende kood pole käivitatud.
+MSG_STARTING
+Püsivara koodi käivitamine ...
+MSG_STARTED
+Püsivara kood on käivitatud: C:Log ütleb, mida see tegi.
+MSG_NO_CODE
+Püsivaral pole kooditabeleid: pole midagi käivitada.
+MSG_NO_MODE
+Masin ei läinud ACPI-režiimi ja püsivarast ei täidetud midagi: C:Log ütleb, miks.
+MSG_START_FAILED
+Püsivara koodi ei saanud käivitada: C:Log ütleb, miks.
+MSG_NO_COMMAND
+C:Acpi käivitamine ebaõnnestus.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Püsivara koodi käivitamine täidab selle meetodeid\nja meetod võib masina peatada.\n\nKas käivitada?
+MSG_RETRY_ASK
+Püsivara koodi viimane käivitus ei tulnud tagasi:\nmeetod võis masina peatada.\n\nKas käivitada uuesti?
+MSG_START_BUTTONS
+Käivita|Loobu
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tabel
+MSG_COLUMN_TABLE_KIND
+Mis see on
+MSG_COLUMN_REVISION
+Versioon
+MSG_COLUMN_MAKER
+Tootja
+MSG_COLUMN_MAKERS_NAME
+Nimetus
+MSG_COLUMN_LENGTH
+Pikkus
+MSG_COLUMN_ADDRESS
+Aadress
+MSG_COLUMN_CHECKSUM
+Summa
+;
+; What a table is.
+MSG_TABLE_ROOT
+Juur
+MSG_TABLE_LIST
+Tabelite loend
+MSG_TABLE_FIXED
+Fikseeritud riistvara
+MSG_TABLE_CODE
+Kood
+MSG_TABLE_MORE_CODE
+Lisakood
+MSG_TABLE_CONTROL
+Püsivara juhtstruktuur
+MSG_TABLE_INTERRUPTS
+Katkestuskontrollerid
+MSG_TABLE_PCI
+PCI-konfiguratsiooniruum
+MSG_TABLE_TIMER
+Sündmustaimer
+MSG_TABLE_EC
+Sisseehitatud kontroller
+MSG_TABLE_PICTURE
+Käivituspilt
+MSG_TABLE_TIMES
+Püsivara ajad
+MSG_TABLE_TPM
+Turvakiip
+MSG_TABLE_PROTECTIONS
+Püsivara kaitsed
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Protsessorid ja mälu
+MSG_TABLE_DISTANCES
+Sõlmedevahelised kaugused
+MSG_TABLE_VIDEO
+Videopüsivara
+MSG_TABLE_ERRORS
+Riistvaravead
+MSG_TABLE_CONSOLE
+Jadakonsool
+MSG_TABLE_DEBUG
+Silumisport
+MSG_TABLE_WATCHDOG
+Valvetaimer
+MSG_TABLE_IDLE
+Jõudeolekud
+MSG_TABLE_UEFI
+UEFI oma
+MSG_TABLE_IDENTITY
+Püsivara tunnus
+MSG_TABLE_EMULATED
+Emuleeritud seadmed
+MSG_TABLE_EMPTY
+loendi kirje %u on tühi
+MSG_TABLE_FACS_MISSING
+juhtstruktuuri aadressil 0x%lx pole
+MSG_SUM_HOLDS
+õige
+MSG_SUM_BROKEN
+vigane
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Seade
+MSG_COLUMN_DEVICE_KIND
+Mis see on
+MSG_COLUMN_IDENTITY
+Tunnus
+MSG_COLUMN_COMPATIBLE
+Ühildub
+MSG_COLUMN_BUS_ADDRESS
+Aadress
+MSG_COLUMN_UNIT
+Üksus
+MSG_COLUMN_STATE
+Olek
+MSG_NO_DEVICES
+Seadmeid pole: püsivara kood ei kirjelda ühtki.
+MSG_DEVICES_NOT_STARTED
+Seadmeid pole: püsivara kood pole käivitatud.
+;
+; A device's state.
+MSG_STATE_ON
+sees
+MSG_STATE_OFF
+väljas
+MSG_STATE_FAILING
+rikkis
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI-hostisild
+MSG_KIND_PCIE_HOST
+PCI Expressi hostisild
+MSG_KIND_ISA_BUS
+ISA-siin
+MSG_KIND_CONTAINER
+Konteiner
+MSG_KIND_EC
+Sisseehitatud kontroller
+MSG_KIND_POWER_BUTTON
+Toitenupp
+MSG_KIND_SLEEP_BUTTON
+Unerežiimi nupp
+MSG_KIND_LID
+Kaas
+MSG_KIND_BATTERY
+Aku
+MSG_KIND_MAINS
+Toiteadapter
+MSG_KIND_FAN
+Ventilaator
+MSG_KIND_WMI
+Püsivara halduskutsed
+MSG_KIND_CLOCK
+Reaalajakell
+MSG_KIND_EVENT_TIMER
+Sündmustaimer
+MSG_KIND_TIMER
+Intervalltaimer
+MSG_KIND_DMA
+DMA-kontroller
+MSG_KIND_PIC
+Katkestuskontroller
+MSG_KIND_SYSTEM_BOARD
+Süsteemiplaat
+MSG_KIND_BOARD_RESOURCES
+Plaadi ressursid
+MSG_KIND_KEYBOARD
+Klaviatuur
+MSG_KIND_MOUSE
+Hiir
+MSG_KIND_SERIAL
+Jadaport
+MSG_KIND_PRINTER_PORT
+Printeriport
+MSG_KIND_FLOPPY
+Disketikontroller
+MSG_KIND_SPEAKER
+Kõlar
+MSG_KIND_FPU
+Matemaatiline kaasprotsessor
+MSG_KIND_LINK
+Katkestuslink
+MSG_KIND_PROCESSOR
+Protsessor
+MSG_KIND_PROCESSORS
+Protsessorikonteiner
+MSG_KIND_GPE_BLOCK
+Sündmuseplokk
+MSG_KIND_TIME_ALARM
+Aeg ja äratus
+MSG_KIND_POWER_METER
+Võimsusmõõtur
+MSG_KIND_MODULE
+Moodul
+MSG_KIND_EVENT_DEVICE
+Üldised sündmused
+MSG_KIND_HID_I2C
+Sisendseade I2C-siinil
+MSG_KIND_BUTTONS
+Nupud
+MSG_KIND_TPM
+Turvakiip
+MSG_KIND_GPIO
+GPIO-kontroller
+MSG_KIND_I2C
+I2C-kontroller
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD-kaardi kontroller
+MSG_KIND_POWER_ENGINE
+Toitehalduse kontroller
+MSG_KIND_FIRMWARE_CONFIG
+Püsivara konfiguratsioon
+MSG_KIND_MEMORY
+Mälu
+MSG_KIND_S0_IDLE
+Madala energiatarbega jõudeolek
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Ressurss
+MSG_COLUMN_WHERE
+Asukoht
+MSG_COLUMN_DETAILS
+Üksikasjad
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Seade ei nimeta ühtki ressurssi.
+MSG_RES_BROKEN
+Seadme ressursse ei saa lugeda: C:Log ütleb, kus.
+MSG_RES_FAILED
+Seadme ressursside meetod lõppes veaga: C:Log ütleb, millisega.
+MSG_RES_NO_MEMORY
+Seadme ressursside jaoks ei jätku mälu.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Mälu
+MSG_RES_IO
+I/O-pordid
+MSG_RES_BUS
+Siininumbrid
+MSG_RES_SPACE
+Aadressiruum %u
+MSG_RES_INTERRUPT
+Katkestus
+MSG_RES_DMA
+DMA-kanal
+MSG_RES_REGISTER
+Register
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO-katkestus
+MSG_RES_I2C
+I2C-seade
+MSG_RES_SPI
+SPI-seade
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Kameraühendus
+MSG_RES_PINS
+Viigud
+MSG_RES_CLOCK
+Kell
+MSG_RES_CHOICE
+Ressursivalik
+MSG_RES_CHOICES_END
+Valikute lõpp
+MSG_RES_VENDOR
+Tootja oma
+MSG_RES_UNKNOWN
+Tundmatu
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+seadme %s kaudu
+MSG_RES_OF
+seadmel %s
+MSG_RES_CHIP_SELECT
+kiibivalik %u
+MSG_RES_PORT
+port %u
+MSG_RES_NO_LENGTH
+tühi
+MSG_RES_MOVES
+nihutatav, 0x%lx pikk
+MSG_RES_TRANSLATED
+0x%lx lisatud ülalpool
+MSG_RES_PRODUCER
+antakse edasi allapoole
+MSG_RES_WRITABLE
+kirjutatav
+MSG_RES_READ_ONLY
+ainult loetav
+MSG_RES_CACHEABLE
+vahemällu salvestatav
+MSG_RES_WRITE_COMBINING
+kirjutuste ühendamine
+MSG_RES_PREFETCHABLE
+eellaaditav
+MSG_RES_DECODE16
+16-bitine dekodeerimine
+MSG_RES_EDGE
+front
+MSG_RES_LEVEL
+tase
+MSG_RES_ACTIVE_HIGH
+aktiivne kõrgel
+MSG_RES_ACTIVE_LOW
+aktiivne madalal
+MSG_RES_ACTIVE_BOTH
+mõlemad frondid
+MSG_RES_SHARED
+jagatud
+MSG_RES_WAKES
+äratab masina
+MSG_RES_BUS_MASTER
+siiniülem
+MSG_RES_BITS
+%u bitti alates bitist %u
+MSG_RES_TEN_BIT
+10-bitine aadress
+MSG_RES_WORD_BITS
+%u-bitised sõnad
+MSG_RES_DEBOUNCE
+põrketõrje %u,%02u ms
+MSG_RES_INPUT
+sisend
+MSG_RES_OUTPUT
+väljund
+MSG_RES_PRESERVE
+jäetakse samaks
+MSG_RES_IN_OUT
+sisend ja väljund
+MSG_RES_PULL_UP
+üles tõmmatud
+MSG_RES_PULL_DOWN
+alla tõmmatud
+MSG_RES_FUNCTION
+funktsioon %u
+MSG_RES_CONFIG
+konfiguratsioon %u: %u
+MSG_RES_RATED
+ühilduvus %s, jõudlus %s
+MSG_RES_BYTES
+%u baiti
+MSG_RATING_GOOD
+hea
+MSG_RATING_ACCEPTABLE
+vastuvõetav
+MSG_RATING_SUBOPTIMAL
+kehv
+;
+; A register's space.
+MSG_SPACE_MEMORY
+mälus
+MSG_SPACE_IO
+I/O-portide hulgas
+MSG_SPACE_PCI
+PCI-konfiguratsiooniruumis
+MSG_SPACE_EC
+sisseehitatud kontrolleris
+MSG_SPACE_FIXED
+protsessoris
+MSG_SPACE_OTHER
+muus aadressiruumis
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Sündmus
+MSG_COLUMN_METHOD
+Meetod
+MSG_COLUMN_WAKES
+Äratab
+MSG_COLUMN_ON
+Sees
+MSG_COLUMN_RAISED
+Esinemisi
+MSG_NO_EVENTS
+Sündmusi pole: masin ei teata ühestki.
+MSG_EVENTS_NOT_STARTED
+Sündmusi pole: püsivara kood pole käivitatud.
+;
+; An event.
+MSG_EVENT_LOCK
+Püsivara lukk tagastatud
+MSG_EVENT_SLEEP_BUTTON
+Unerežiimi nupp
+MSG_EVENT_ALARM
+Kella äratus
+MSG_EVENT_FIXED
+Fikseeritud sündmus %u
+MSG_EVENT_GENERAL
+Üldsündmus %u
+MSG_EVENT_CONTROLLER
+Üldsündmus %u: sisseehitatud kontrolleri oma
+MSG_EVENT_WAKES
+masina
+MSG_EVENT_ON
+jah
+MSG_EVENT_OFF
+ei
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Aeg
+MSG_COLUMN_NODE
+Mille kohta
+MSG_COLUMN_VALUE
+Väärtus
+MSG_COLUMN_MEANING
+Tähendus
+MSG_NOTICES_MISSED
+%u sellele eelnenud teavitust jäi vahele
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Otsi siinilt seadmeid uuesti
+MSG_NOTIFY_DEVICE_CHECK
+Otsi seadet uuesti
+MSG_NOTIFY_WAKE
+Seade äratas masina
+MSG_NOTIFY_EJECT
+Seadme eemaldamist palutakse
+MSG_NOTIFY_CHECK_LIGHT
+Otsi seadet uuesti, ilma selle lasteta
+MSG_NOTIFY_FREQUENCY
+Seade ei saa töötada siini kiirusel
+MSG_NOTIFY_BUS_MODE
+Seade ei saa töötada siini režiimis
+MSG_NOTIFY_POWER_FAULT
+Seadme toide ütles üles
+MSG_NOTIFY_CAPABILITIES
+Seadme võimalused muutusid
+MSG_NOTIFY_LOCATION
+Seadme asukoht muutus
+MSG_NOTIFY_LOCALITY
+Seadme lähedus protsessoritele ja mälule muutus
+MSG_NOTIFY_SHUTDOWN
+Masina väljalülitamist palutakse
+MSG_NOTIFY_AFFINITY
+Seadme protsessorid muutusid
+MSG_NOTIFY_MEMORY
+Mälu ribalaius muutus
+MSG_NOTIFY_RECOVER
+Seade ühendati lahti ja see tuleks taastada
+MSG_NOTIFY_STARTED
+Püsivara kood on käivitatud
+MSG_NOTIFY_RESERVED
+Väärtus, millel pole veel tähendust
+MSG_NOTIFY_OWN
+Seadme oma
+MSG_NOTIFY_PRESSED
+Nuppu vajutati
+MSG_NOTIFY_LID
+Kaas avati või suleti
+MSG_NOTIFY_BATTERY_STATE
+Aku olek muutus
+MSG_NOTIFY_BATTERY_INFO
+Aku pandi sisse, võeti välja või vahetati
+MSG_NOTIFY_MAINS
+Toiteadapter ühendati või lahutati
+MSG_NOTIFY_SPEEDS
+Protsessori kiirused muutusid
+MSG_NOTIFY_IDLE
+Protsessori jõudeolekud muutusid
+MSG_NOTIFY_TEMPERATURE
+Temperatuur muutus
+MSG_NOTIFY_TRIP_POINTS
+Temperatuuripiirid muutusid
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Vastus
+MSG_EVAL_NOT_FOUND
+Sellist nime pole.
+MSG_EVAL_FAILED
+Meetod lõppes veaga: C:Log ütleb, millisega.
+MSG_EVAL_BAD_ARGS
+Argumendid lükati tagasi.
+MSG_EVAL_NO_MEMORY
+Vastuse jaoks ei jätku mälu.
+MSG_EVAL_NOT_STARTED
+Püsivara kood pole käivitatud.
+MSG_EVAL_TOO_MANY
+Meetod võtab kõige rohkem %u argumenti.
+MSG_EVAL_BUFFER
+%u-baidine puhver
+MSG_EVAL_PACKAGE
+%u elemendiga pakett
+MSG_EVAL_NAME
+nimi %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+mitte midagi
+MSG_EVAL_MORE_ROWS
+veel %u rida näitamata
+;
+; What is no data.
+MSG_TYPE_FIELD
+väli
+MSG_TYPE_DEVICE
+seade
+MSG_TYPE_EVENT
+sündmus
+MSG_TYPE_METHOD
+meetod
+MSG_TYPE_MUTEX
+mutex
+MSG_TYPE_REGION
+piirkond
+MSG_TYPE_POWER
+toiteressurss
+MSG_TYPE_PROCESSOR
+protsessor
+MSG_TYPE_THERMAL
+termotsoon
+MSG_TYPE_BUFFER_FIELD
+puhvriväli
+MSG_TYPE_TABLE
+tabel
+MSG_TYPE_DEBUG
+silumisobjekt
+MSG_TYPE_OTHER
+objekt
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE on TABLES, DEVICES, EVENTS või EVALUATE\n
+MSG_NO_LIBRARY
+%s: ei saa avada teeki %s\n
+MSG_NO_MEMORY
+%s: mälu ei jätku\n
+MSG_NO_WINDOW
+%s: akent ei saa avada\n

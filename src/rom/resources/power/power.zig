@@ -1,21 +1,33 @@
 // SPDX-License-Identifier: MPL-2.0
 //! power.resource: the machine's own power - what can be done about it,
-//! turning it off, and who is told when its power button is pressed.
+//! turning it off and having it come back on at a time, and who is told
+//! when its power button is pressed.
 //!
-//! What the machine can do is worked out once as the resource starts and
-//! answered by PowerAbilities, so that nothing offers what this machine
-//! cannot do. Turning it off is the firmware's to do, and the resource
-//! asks it (`machine/_machine.zig`): what a machine is written to in
-//! order to be off is described in the firmware's own tables, in a
-//! language nothing here reads, and the firmware wrote that description.
+//! What the machine can do is worked out as the resource starts, added to
+//! once the firmware's code is started, and answered by PowerAbilities,
+//! so that nothing offers what this machine cannot do. Turning it off is
+//! the firmware's to do (`machine/_machine.zig`): what a machine is
+//! written to in order to be off is described in the firmware's own
+//! tables, in their own language. Where acpi.resource has started their
+//! code the machine is put into the off state they describe, the
+//! firmware told first (`source/acpi.zig`); where it has not, the
+//! resource asks the firmware's own call. Coming back on at a time is
+//! the clock's alarm, which that off state wakes the machine on where the
+//! firmware's code is told to (SetPowerWake).
 //!
 //! The button is the board's PARTKIND_POWER part: where the hardware that
 //! reports a press is, and which line it raises (`source/acpipm.zig`). A
 //! server on that line clears the press and wakes the resource's task
-//! (`button/_button.zig`), which tells whoever asked with AddPowerNotify
-//! - and where nobody did, stops the drives so that what they hold is
-//! written out and turns the machine off (`button/task.zig`), which is
-//! what a press means on a machine nobody is watching.
+//! (`button/_button.zig`). Where the button is not that hardware's, the
+//! firmware's code describes it as a device and says a press by
+//! notifying it, and the task, told of every notification, hears it
+//! there (`source/acpi.zig`). Either way the task tells whoever asked
+//! with AddPowerNotify - and where nobody did, stops the drives so that
+//! what they hold is written out and turns the machine off
+//! (`button/task.zig`), which is what a press means on a machine nobody
+//! is watching. A service that finds the machine must stop - a thermal
+//! zone at its critical temperature - has the task do the same with
+//! ShutDown, whoever is watching.
 //!
 //! Each call is a file of its own under `machine/` and `notify/`. The
 //! jump table is power_lvo.zig, the ROM tag and init power_init.zig, the
@@ -95,6 +107,28 @@ test "a request is told of a press, and given back" {
     // Null is nothing to give back.
     call(pb).RemPowerNotify(null);
     pb.abilities = 0;
+    try tearDown(pb);
+}
+
+test "a machine that cannot be woken at a time says so, and has no wake to take away" {
+    const pb = try setUp();
+    defer kexec.deinit();
+    try testing.expectEqual(power.POWERERR_NO_WAKE, call(pb).SetPowerWake(60));
+    try testing.expectEqual(@as(u32, 0), pb.wake_at);
+    try testing.expectEqual(power.POWERERR_OK, call(pb).SetPowerWake(0));
+    try testing.expectEqual(@as(u32, 0), pb.wake_at);
+    try tearDown(pb);
+}
+
+test "a shutdown on a machine that cannot go off leaves it running" {
+    const pb = try setUp();
+    defer kexec.deinit();
+    // No task on the host's machine: the work is the caller's, and the
+    // machine, which cannot go off, goes on running - with a reason and
+    // without one.
+    try testing.expectEqual(@as(u32, 0), pb.off_signal);
+    call(pb).ShutDown("a test");
+    call(pb).ShutDown(null);
     try tearDown(pb);
 }
 

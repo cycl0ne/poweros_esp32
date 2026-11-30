@@ -1,0 +1,587 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language latviesu
+## codeset 106
+; ACPI's strings in Latvian.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+_Palaist...
+MSG_TAB_TABLES
+Tabulas
+MSG_TAB_DEVICES
+Ierīces
+MSG_TAB_EVENTS
+Notikumi
+MSG_TAB_EVALUATE
+Novērtēšana
+MSG_NOTICES
+Paziņojumi
+MSG_PATH
+_Nosaukums
+MSG_ARGS
+_Argumenti
+MSG_RUN
+_Izpildīt
+MSG_EVAL_WARNING
+Metode ir pašas aparātprogrammatūras kods: viena tās izpilde šeit var kaut ko mainīt datorā.
+MSG_PICK_DEVICE
+Izvēlieties ierīci, lai redzētu tās resursus.
+MSG_RESOURCES_OF
+Ierīces %s resursi
+;
+; The status line.
+MSG_NO_RESOURCE
+Šim datoram nav acpi.resource: nav aparātprogrammatūras koda, ko palaist.
+MSG_NO_TABLES
+Platei nav aparātprogrammatūras tabulu.
+MSG_HELD
+Pēdējā aparātprogrammatūras koda palaišana nepabeidzās: „Palaist“ mēģinās vēlreiz.
+MSG_FIRMWARE_STARTED
+Aparātprogrammatūras tabulas (ražotājs: %s, sarakstā: %u): to kods ir palaists.
+MSG_FIRMWARE_NOT_STARTED
+Aparātprogrammatūras tabulas (ražotājs: %s, sarakstā: %u): to kods nav palaists.
+MSG_STARTING
+Palaiž aparātprogrammatūras kodu ...
+MSG_STARTED
+Aparātprogrammatūras kods ir palaists: C:Log parāda, ko tas izdarīja.
+MSG_NO_CODE
+Aparātprogrammatūrai nav koda tabulu: nav ko palaist.
+MSG_NO_MODE
+Dators nepārgāja ACPI režīmā, un nekas no aparātprogrammatūras netika izpildīts: C:Log parāda, kāpēc.
+MSG_START_FAILED
+Aparātprogrammatūras kodu nevarēja palaist: C:Log parāda, kāpēc.
+MSG_NO_COMMAND
+C:Acpi nevarēja palaist.
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+Aparātprogrammatūras koda palaišana izpilda tās metodes,\nun metode var apturēt datoru.\n\nPalaist to?
+MSG_RETRY_ASK
+Pēdējā aparātprogrammatūras koda palaišana nepabeidzās:\nmetode, iespējams, apturēja datoru.\n\nPalaist to vēlreiz?
+MSG_START_BUTTONS
+Palaist|Atcelt
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+Tabula
+MSG_COLUMN_TABLE_KIND
+Kas tā ir
+MSG_COLUMN_REVISION
+Revīzija
+MSG_COLUMN_MAKER
+Ražotājs
+MSG_COLUMN_MAKERS_NAME
+Apzīmējums
+MSG_COLUMN_LENGTH
+Garums
+MSG_COLUMN_ADDRESS
+Adrese
+MSG_COLUMN_CHECKSUM
+Summa
+;
+; What a table is.
+MSG_TABLE_ROOT
+Sakne
+MSG_TABLE_LIST
+Tabulu saraksts
+MSG_TABLE_FIXED
+Fiksētā aparatūra
+MSG_TABLE_CODE
+Kods
+MSG_TABLE_MORE_CODE
+Papildu kods
+MSG_TABLE_CONTROL
+Vadības struktūra
+MSG_TABLE_INTERRUPTS
+Pārtraukumu kontrolleri
+MSG_TABLE_PCI
+PCI konfigurācijas telpa
+MSG_TABLE_TIMER
+Notikumu taimeris
+MSG_TABLE_EC
+Iegultais kontrolleris
+MSG_TABLE_PICTURE
+Palaišanas attēls
+MSG_TABLE_TIMES
+Aparātprogrammatūras laiki
+MSG_TABLE_TPM
+Drošības mikroshēma
+MSG_TABLE_PROTECTIONS
+Aparātprogrammatūras aizsardzības
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+Procesori un atmiņa
+MSG_TABLE_DISTANCES
+Attālumi starp mezgliem
+MSG_TABLE_VIDEO
+Videokartes aparātprogrammatūra
+MSG_TABLE_ERRORS
+Aparatūras kļūdas
+MSG_TABLE_CONSOLE
+Seriālā konsole
+MSG_TABLE_DEBUG
+Atkļūdošanas ports
+MSG_TABLE_WATCHDOG
+Sargtaimeris
+MSG_TABLE_IDLE
+Dīkstāves stāvokļi
+MSG_TABLE_UEFI
+Pieder UEFI
+MSG_TABLE_IDENTITY
+Aparātprogrammatūras identitāte
+MSG_TABLE_EMULATED
+Emulētas ierīces
+MSG_TABLE_EMPTY
+saraksta ieraksts %u ir tukšs
+MSG_TABLE_FACS_MISSING
+vadības struktūras adresē 0x%lx nav
+MSG_SUM_HOLDS
+pareiza
+MSG_SUM_BROKEN
+bojāta
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+Ierīce
+MSG_COLUMN_DEVICE_KIND
+Kas tā ir
+MSG_COLUMN_IDENTITY
+Identitāte
+MSG_COLUMN_COMPATIBLE
+Saderīga ar
+MSG_COLUMN_BUS_ADDRESS
+Adrese
+MSG_COLUMN_UNIT
+Vienība
+MSG_COLUMN_STATE
+Stāvoklis
+MSG_NO_DEVICES
+Nav ierīču: aparātprogrammatūras kods neapraksta nevienu.
+MSG_DEVICES_NOT_STARTED
+Nav ierīču: aparātprogrammatūras kods nav palaists.
+;
+; A device's state.
+MSG_STATE_ON
+ieslēgta
+MSG_STATE_OFF
+izslēgta
+MSG_STATE_FAILING
+bojāta
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI resursdatora tilts
+MSG_KIND_PCIE_HOST
+PCI Express resursdatora tilts
+MSG_KIND_ISA_BUS
+ISA kopne
+MSG_KIND_CONTAINER
+Konteiners
+MSG_KIND_EC
+Iegultais kontrolleris
+MSG_KIND_POWER_BUTTON
+Barošanas poga
+MSG_KIND_SLEEP_BUTTON
+Miega režīma poga
+MSG_KIND_LID
+Vāks
+MSG_KIND_BATTERY
+Akumulators
+MSG_KIND_MAINS
+Maiņstrāvas adapteris
+MSG_KIND_FAN
+Ventilators
+MSG_KIND_WMI
+Pārvaldības izsaukumi
+MSG_KIND_CLOCK
+Reāllaika pulkstenis
+MSG_KIND_EVENT_TIMER
+Notikumu taimeris
+MSG_KIND_TIMER
+Intervālu taimeris
+MSG_KIND_DMA
+DMA kontrolleris
+MSG_KIND_PIC
+Pārtraukumu kontrolleris
+MSG_KIND_SYSTEM_BOARD
+Sistēmas plate
+MSG_KIND_BOARD_RESOURCES
+Plates resursi
+MSG_KIND_KEYBOARD
+Tastatūra
+MSG_KIND_MOUSE
+Pele
+MSG_KIND_SERIAL
+Seriālais ports
+MSG_KIND_PRINTER_PORT
+Printera ports
+MSG_KIND_FLOPPY
+Disketes diskdziņa kontrolleris
+MSG_KIND_SPEAKER
+Skaļrunis
+MSG_KIND_FPU
+Matemātiskais koprocesors
+MSG_KIND_LINK
+Pārtraukumu saite
+MSG_KIND_PROCESSOR
+Procesors
+MSG_KIND_PROCESSORS
+Procesoru konteiners
+MSG_KIND_GPE_BLOCK
+Notikumu bloks
+MSG_KIND_TIME_ALARM
+Laiks un modinātājs
+MSG_KIND_POWER_METER
+Jaudas mērītājs
+MSG_KIND_MODULE
+Modulis
+MSG_KIND_EVENT_DEVICE
+Vispārīgi notikumi
+MSG_KIND_HID_I2C
+I2C ievadierīce
+MSG_KIND_BUTTONS
+Pogas
+MSG_KIND_TPM
+Drošības mikroshēma
+MSG_KIND_GPIO
+GPIO kontrolleris
+MSG_KIND_I2C
+I2C kontrolleris
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD karšu kontrolleris
+MSG_KIND_POWER_ENGINE
+Enerģijas pārvaldības kontrolleris
+MSG_KIND_FIRMWARE_CONFIG
+Aparātprogrammatūras iestatījumi
+MSG_KIND_MEMORY
+Atmiņa
+MSG_KIND_S0_IDLE
+Mazjaudas dīkstāve
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+Resurss
+MSG_COLUMN_WHERE
+Kur
+MSG_COLUMN_DETAILS
+Detaļas
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+Ierīce nenosauc nevienu resursu.
+MSG_RES_BROKEN
+Ierīces resursus nevar nolasīt: C:Log parāda, kur.
+MSG_RES_FAILED
+Ierīces resursu metode beidzās ar kļūdu: C:Log parāda, ar kādu.
+MSG_RES_NO_MEMORY
+Ierīces resursiem nepietiek atmiņas.
+;
+; What a resource is.
+MSG_RES_MEMORY
+Atmiņa
+MSG_RES_IO
+I/O porti
+MSG_RES_BUS
+Kopņu numuri
+MSG_RES_SPACE
+Telpa %u
+MSG_RES_INTERRUPT
+Pārtraukums
+MSG_RES_DMA
+DMA kanāls
+MSG_RES_REGISTER
+Reģistrs
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO pārtraukums
+MSG_RES_I2C
+I2C ierīce
+MSG_RES_SPI
+SPI ierīce
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+Kameras saite
+MSG_RES_PINS
+Kontakti
+MSG_RES_CLOCK
+Takts signāls
+MSG_RES_CHOICE
+Resursu izvēle
+MSG_RES_CHOICES_END
+Izvēļu beigas
+MSG_RES_VENDOR
+Ražotājam specifisks
+MSG_RES_UNKNOWN
+Nezināms
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+caur %s
+MSG_RES_OF
+uz %s
+MSG_RES_CHIP_SELECT
+mikroshēmas izvēle %u
+MSG_RES_PORT
+ports %u
+MSG_RES_NO_LENGTH
+tukšs
+MSG_RES_MOVES
+pārvietojams, 0x%lx garš
+MSG_RES_TRANSLATED
+0x%lx pieskaitīts augstāk
+MSG_RES_PRODUCER
+tiek nodots uz leju
+MSG_RES_WRITABLE
+rakstāma
+MSG_RES_READ_ONLY
+tikai lasāma
+MSG_RES_CACHEABLE
+kešojama
+MSG_RES_WRITE_COMBINING
+rakstu apvienošana
+MSG_RES_PREFETCHABLE
+iepriekš ielasāma
+MSG_RES_DECODE16
+16 bitu dekodēšana
+MSG_RES_EDGE
+fronte
+MSG_RES_LEVEL
+līmenis
+MSG_RES_ACTIVE_HIGH
+aktīvs augstā līmenī
+MSG_RES_ACTIVE_LOW
+aktīvs zemā līmenī
+MSG_RES_ACTIVE_BOTH
+abas frontes
+MSG_RES_SHARED
+koplietots
+MSG_RES_WAKES
+pamodina datoru
+MSG_RES_BUS_MASTER
+kopnes vadītājs
+MSG_RES_BITS
+bitu skaits: %u, no bita %u
+MSG_RES_TEN_BIT
+10 bitu adrese
+MSG_RES_WORD_BITS
+%u bitu vārdi
+MSG_RES_DEBOUNCE
+atlēcienu novēršana %u,%02u ms
+MSG_RES_INPUT
+ievade
+MSG_RES_OUTPUT
+izvade
+MSG_RES_PRESERVE
+atstāts nemainīts
+MSG_RES_IN_OUT
+ievade un izvade
+MSG_RES_PULL_UP
+pievilkts augšup
+MSG_RES_PULL_DOWN
+pievilkts lejup
+MSG_RES_FUNCTION
+funkcija %u
+MSG_RES_CONFIG
+konfigurācija %u: %u
+MSG_RES_RATED
+saderība: %s, veiktspēja: %s
+MSG_RES_BYTES
+%u B
+MSG_RATING_GOOD
+laba
+MSG_RATING_ACCEPTABLE
+pieņemama
+MSG_RATING_SUBOPTIMAL
+vāja
+;
+; A register's space.
+MSG_SPACE_MEMORY
+atmiņā
+MSG_SPACE_IO
+starp I/O portiem
+MSG_SPACE_PCI
+PCI konfigurācijas telpā
+MSG_SPACE_EC
+iegultajā kontrollerī
+MSG_SPACE_FIXED
+procesorā
+MSG_SPACE_OTHER
+citā telpā
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+Notikums
+MSG_COLUMN_METHOD
+Metode
+MSG_COLUMN_WAKES
+Pamodina
+MSG_COLUMN_ON
+Ieslēgts
+MSG_COLUMN_RAISED
+Izraisīts
+MSG_NO_EVENTS
+Nav notikumu: dators neziņo nevienu.
+MSG_EVENTS_NOT_STARTED
+Nav notikumu: aparātprogrammatūras kods nav palaists.
+;
+; An event.
+MSG_EVENT_LOCK
+Aparātprogrammatūras bloķējums atbrīvots
+MSG_EVENT_SLEEP_BUTTON
+Miega režīma poga
+MSG_EVENT_ALARM
+Pulksteņa modinātājs
+MSG_EVENT_FIXED
+Fiksētais notikums %u
+MSG_EVENT_GENERAL
+Vispārīgais notikums %u
+MSG_EVENT_CONTROLLER
+Vispārīgais notikums %u: iegultā kontrollera
+MSG_EVENT_WAKES
+datoru
+MSG_EVENT_ON
+jā
+MSG_EVENT_OFF
+nē
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+Laiks
+MSG_COLUMN_NODE
+Attiecas uz
+MSG_COLUMN_VALUE
+Vērtība
+MSG_COLUMN_MEANING
+Nozīme
+MSG_NOTICES_MISSED
+Zaudētie paziņojumi pirms šī: %u
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+Vēlreiz meklēt ierīces kopnē
+MSG_NOTIFY_DEVICE_CHECK
+Vēlreiz meklēt ierīci
+MSG_NOTIFY_WAKE
+Ierīce pamodināja datoru
+MSG_NOTIFY_EJECT
+Ierīci lūdz izņemt
+MSG_NOTIFY_CHECK_LIGHT
+Vēlreiz meklēt ierīci, bez tās pakārtotajām ierīcēm
+MSG_NOTIFY_FREQUENCY
+Ierīce nevar darboties ar kopnes ātrumu
+MSG_NOTIFY_BUS_MODE
+Ierīce nevar darboties kopnes režīmā
+MSG_NOTIFY_POWER_FAULT
+Ierīces barošana atteica
+MSG_NOTIFY_CAPABILITIES
+Ierīces iespējas mainījās
+MSG_NOTIFY_LOCATION
+Ierīces vieta mainījās
+MSG_NOTIFY_LOCALITY
+Ierīces tuvums procesoriem un atmiņai mainījās
+MSG_NOTIFY_SHUTDOWN
+Datoru lūdz izslēgt
+MSG_NOTIFY_AFFINITY
+Ierīces procesori mainījās
+MSG_NOTIFY_MEMORY
+Atmiņas joslas platums mainījās
+MSG_NOTIFY_RECOVER
+Ierīce tika atvienota, un tā būtu jāatjauno
+MSG_NOTIFY_STARTED
+Aparātprogrammatūras kods ir palaists
+MSG_NOTIFY_RESERVED
+Vērtība, kurai vēl nav nozīmes
+MSG_NOTIFY_OWN
+Ierīcei specifiska
+MSG_NOTIFY_PRESSED
+Poga tika nospiesta
+MSG_NOTIFY_LID
+Vāks tika atvērts vai aizvērts
+MSG_NOTIFY_BATTERY_STATE
+Akumulatora stāvoklis mainījās
+MSG_NOTIFY_BATTERY_INFO
+Akumulators tika ievietots, izņemts vai nomainīts
+MSG_NOTIFY_MAINS
+Maiņstrāvas adapteris tika pievienots vai atvienots
+MSG_NOTIFY_SPEEDS
+Procesora ātrumi mainījās
+MSG_NOTIFY_IDLE
+Procesora dīkstāves stāvokļi mainījās
+MSG_NOTIFY_TEMPERATURE
+Temperatūra mainījās
+MSG_NOTIFY_TRIP_POINTS
+Temperatūru sliekšņi mainījās
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+Atbilde
+MSG_EVAL_NOT_FOUND
+Šāda nosaukuma nav.
+MSG_EVAL_FAILED
+Metode beidzās ar kļūdu: C:Log parāda, ar kādu.
+MSG_EVAL_BAD_ARGS
+Argumenti tika noraidīti.
+MSG_EVAL_NO_MEMORY
+Atbildei nepietiek atmiņas.
+MSG_EVAL_NOT_STARTED
+Aparātprogrammatūras kods nav palaists.
+MSG_EVAL_TOO_MANY
+Lielākais metodes argumentu skaits: %u.
+MSG_EVAL_BUFFER
+buferis, izmērs %u B
+MSG_EVAL_PACKAGE
+pakete, elementu skaits: %u
+MSG_EVAL_NAME
+nosaukums %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+nekas
+MSG_EVAL_MORE_ROWS
+Neparādītās papildu rindas: %u
+;
+; What is no data.
+MSG_TYPE_FIELD
+lauks
+MSG_TYPE_DEVICE
+ierīce
+MSG_TYPE_EVENT
+notikums
+MSG_TYPE_METHOD
+metode
+MSG_TYPE_MUTEX
+mutekss
+MSG_TYPE_REGION
+apgabals
+MSG_TYPE_POWER
+barošanas resurss
+MSG_TYPE_PROCESSOR
+procesors
+MSG_TYPE_THERMAL
+termiskā zona
+MSG_TYPE_BUFFER_FIELD
+bufera lauks
+MSG_TYPE_TABLE
+tabula
+MSG_TYPE_DEBUG
+atkļūdošanas objekts
+MSG_TYPE_OTHER
+objekts
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE ir TABLES, DEVICES, EVENTS vai EVALUATE\n
+MSG_NO_LIBRARY
+%s: nevar atvērt %s\n
+MSG_NO_MEMORY
+%s: nepietiek atmiņas\n
+MSG_NO_WINDOW
+%s: nevar atvērt logu\n

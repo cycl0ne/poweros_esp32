@@ -8,7 +8,8 @@
 //!
 //! Each core has one comparator - its local interrupt controller's timer -
 //! which serves two: the kernel's tick, one period on each time, on every
-//! core, and on the boot core the drivers' alarms
+//! core at the same moments (`tickAfter`), and on the boot core the
+//! drivers' alarms
 //! (sdk.hardware.systimer: timer.device's micro timer and VBLANK). It is
 //! always set to the soonest of them; when it fires, every alarm that is
 //! due raises its interrupt number through exec, and the tick, if it is
@@ -189,8 +190,18 @@ fn start() void {
         lapic.write(lapic.LAPIC_LVT_TIMER, lapic.TIMER_ONE_SHOT | apic.VECTOR_TICK);
         if (lapic_hz == 0) lapic_hz = measureLapicHz();
     }
-    next_tick[core] = now() + period;
+    next_tick[core] = tickAfter(now());
     program(core);
+}
+
+/// The first tick after `at` on the grid every core's ticks keep, the
+/// multiples of the period: the cores' ticks come at the same moments, so
+/// that between them every core is asleep at once - which is when the
+/// processor can rest beyond its cores, its core complex and its package
+/// in states of their own - instead of one core or another waking every
+/// fraction of a period.
+fn tickAfter(at: u64) u64 {
+    return at - at % period + period;
 }
 
 /// The controller timer's rate, measured against the counter over ten
@@ -210,13 +221,28 @@ fn measureLapicHz() u32 {
     return @intCast(@min((hz + 500) / 1000 * 1000, 0xFFFF_FFFF));
 }
 
-/// This core's comparator at the soonest of its tick and, on core 0, the
-/// alarms. Interrupts masked.
-fn program(core: u32) void {
+/// When this core's comparator fires next: the soonest of its tick and,
+/// on core 0, the alarms.
+fn soonestOf(core: u32) u64 {
     var soonest = next_tick[core];
     if (core == 0) {
         for (&systimer.alarms) |*alarm| soonest = @min(soonest, alarm.target);
     }
+    return soonest;
+}
+
+/// The counter's units from `at` until this core's comparator fires next,
+/// which is the longest an idle core can sleep: 0 where that is due
+/// already. From the core itself, its interrupts masked.
+pub fn untilComparator(core: u32, at: u64) u64 {
+    const soonest = soonestOf(core);
+    return if (soonest > at) soonest - at else 0;
+}
+
+/// This core's comparator at the soonest of its tick and, on core 0, the
+/// alarms. Interrupts masked.
+fn program(core: u32) void {
+    const soonest = soonestOf(core);
     if (deadline_mode) {
         cpu.writeMsr(lapic.MSR_TSC_DEADLINE, soonest);
         return;
@@ -246,8 +272,9 @@ pub fn rethinkIfAsked() void {
 
 /// The comparator fired: on core 0 every alarm that is due marked, set one
 /// period on or parked, and its interrupt raised; the tick if it is due -
-/// one period on from where it was, so it keeps its rate, or from now if
-/// the core fell more than a period behind - with the time slice and on
+/// one period on from where it was, so it keeps its rate, or the next on
+/// the grid (`tickAfter`) if the core fell more than a period behind -
+/// with the time slice and on
 /// core 0 the log and the waiters' time limits (WaitForAny); then the
 /// comparator set again.
 fn onTick(_: u6) void {
@@ -263,7 +290,7 @@ fn onTick(_: u6) void {
     }
     if (at >= next_tick[core]) {
         next_tick[core] += period;
-        if (next_tick[core] <= at) next_tick[core] = at + period;
+        if (next_tick[core] <= at) next_tick[core] = tickAfter(at);
         ticks[core] +%= 1;
         exec.tickQuantum(exec.SysBase);
         if (core == 0) {

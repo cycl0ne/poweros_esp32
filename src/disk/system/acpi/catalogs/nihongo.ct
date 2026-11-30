@@ -1,0 +1,588 @@
+## version $VER: System/ACPI.catalog 1.0 (30.11.2026)
+## language nihongo
+## codeset 106
+; ACPI's strings in Japanese. A draft: it waits for a reader of
+; Japanese to go through it.
+;
+; The window.
+MSG_WINDOW_TITLE
+ACPI
+MSG_START
+起動(_S)...
+MSG_TAB_TABLES
+テーブル
+MSG_TAB_DEVICES
+デバイス
+MSG_TAB_EVENTS
+イベント
+MSG_TAB_EVALUATE
+評価
+MSG_NOTICES
+通知
+MSG_PATH
+名前(_N)
+MSG_ARGS
+引数(_A)
+MSG_RUN
+実行(_R)
+MSG_EVAL_WARNING
+メソッドはファームウェア自身のコードです。ここで実行すると、マシンの状態が変わることがあります。
+MSG_PICK_DEVICE
+デバイスを選ぶと、そのリソースが表示されます。
+MSG_RESOURCES_OF
+%s のリソース
+;
+; The status line.
+MSG_NO_RESOURCE
+このマシンには acpi.resource がありません。起動するファームウェアのコードはありません。
+MSG_NO_TABLES
+このボードにはファームウェアのテーブルがありません。
+MSG_HELD
+前回のファームウェアのコードの起動は完了しませんでした。[起動] でもう一度試みます。
+MSG_FIRMWARE_STARTED
+%s 製のファームウェアのテーブル、一覧に %u 個: コードは起動済みです。
+MSG_FIRMWARE_NOT_STARTED
+%s 製のファームウェアのテーブル、一覧に %u 個: コードは起動していません。
+MSG_STARTING
+ファームウェアのコードを起動しています ...
+MSG_STARTED
+ファームウェアのコードを起動しました。行った処理は C:Log で確認できます。
+MSG_NO_CODE
+ファームウェアにはコードのテーブルがありません。起動するものはありません。
+MSG_NO_MODE
+マシンが ACPI モードに移行せず、ファームウェアのものは何も実行されませんでした。理由は C:Log で確認できます。
+MSG_START_FAILED
+ファームウェアのコードを起動できませんでした。理由は C:Log で確認できます。
+MSG_NO_COMMAND
+C:Acpi を実行できませんでした。
+;
+; The requester before a start. The buttons: the first starts, the
+; second does not.
+MSG_START_ASK
+ファームウェアのコードを起動するとそのメソッドが実行され、\nメソッドはマシンを停止させることがあります。\n\n起動しますか？
+MSG_RETRY_ASK
+前回のファームウェアのコードの起動は完了しませんでした。\nメソッドがマシンを停止させた可能性があります。\n\nもう一度起動しますか？
+MSG_START_BUTTONS
+起動|キャンセル
+;
+; The tables' columns.
+MSG_COLUMN_TABLE
+テーブル
+MSG_COLUMN_TABLE_KIND
+種類
+MSG_COLUMN_REVISION
+改訂
+MSG_COLUMN_MAKER
+メーカー
+MSG_COLUMN_MAKERS_NAME
+メーカー指定名
+MSG_COLUMN_LENGTH
+長さ
+MSG_COLUMN_ADDRESS
+アドレス
+MSG_COLUMN_CHECKSUM
+チェック
+;
+; What a table is.
+MSG_TABLE_ROOT
+ルート
+MSG_TABLE_LIST
+テーブルの一覧
+MSG_TABLE_FIXED
+固定ハードウェア
+MSG_TABLE_CODE
+コード
+MSG_TABLE_MORE_CODE
+追加のコード
+MSG_TABLE_CONTROL
+ファームウェアの制御構造
+MSG_TABLE_INTERRUPTS
+割り込みコントローラー
+MSG_TABLE_PCI
+PCI コンフィギュレーション空間
+MSG_TABLE_TIMER
+イベントタイマー
+MSG_TABLE_EC
+エンベデッドコントローラー
+MSG_TABLE_PICTURE
+起動時の画像
+MSG_TABLE_TIMES
+ファームウェアの所要時間
+MSG_TABLE_TPM
+セキュリティチップ
+MSG_TABLE_PROTECTIONS
+ファームウェアの保護機能
+MSG_TABLE_IOMMU
+IOMMU
+MSG_TABLE_TOPOLOGY
+プロセッサとメモリ
+MSG_TABLE_DISTANCES
+ノード間の距離
+MSG_TABLE_VIDEO
+ビデオのファームウェア
+MSG_TABLE_ERRORS
+ハードウェアのエラー
+MSG_TABLE_CONSOLE
+シリアルコンソール
+MSG_TABLE_DEBUG
+デバッグポート
+MSG_TABLE_WATCHDOG
+ウォッチドッグ
+MSG_TABLE_IDLE
+アイドル状態
+MSG_TABLE_UEFI
+UEFI 独自のテーブル
+MSG_TABLE_IDENTITY
+ファームウェアの識別情報
+MSG_TABLE_EMULATED
+エミュレートされたデバイス
+MSG_TABLE_EMPTY
+一覧のエントリ %u は空です
+MSG_TABLE_FACS_MISSING
+0x%lx の制御構造がありません
+MSG_SUM_HOLDS
+正常
+MSG_SUM_BROKEN
+不正
+;
+; The devices' columns.
+MSG_COLUMN_DEVICE
+デバイス
+MSG_COLUMN_DEVICE_KIND
+種類
+MSG_COLUMN_IDENTITY
+識別子
+MSG_COLUMN_COMPATIBLE
+互換
+MSG_COLUMN_BUS_ADDRESS
+アドレス
+MSG_COLUMN_UNIT
+ユニット
+MSG_COLUMN_STATE
+状態
+MSG_NO_DEVICES
+デバイスがありません。ファームウェアのコードはデバイスを記述していません。
+MSG_DEVICES_NOT_STARTED
+デバイスがありません。ファームウェアのコードは起動していません。
+;
+; A device's state.
+MSG_STATE_ON
+オン
+MSG_STATE_OFF
+オフ
+MSG_STATE_FAILING
+故障
+;
+; What a device is.
+MSG_KIND_PCI_HOST
+PCI ホストブリッジ
+MSG_KIND_PCIE_HOST
+PCI Express ホストブリッジ
+MSG_KIND_ISA_BUS
+ISA バス
+MSG_KIND_CONTAINER
+コンテナー
+MSG_KIND_EC
+エンベデッドコントローラー
+MSG_KIND_POWER_BUTTON
+電源ボタン
+MSG_KIND_SLEEP_BUTTON
+スリープボタン
+MSG_KIND_LID
+カバー
+MSG_KIND_BATTERY
+バッテリー
+MSG_KIND_MAINS
+電源アダプター
+MSG_KIND_FAN
+ファン
+MSG_KIND_WMI
+ファームウェアの管理呼び出し
+MSG_KIND_CLOCK
+リアルタイムクロック
+MSG_KIND_EVENT_TIMER
+イベントタイマー
+MSG_KIND_TIMER
+インターバルタイマー
+MSG_KIND_DMA
+DMA コントローラー
+MSG_KIND_PIC
+割り込みコントローラー
+MSG_KIND_SYSTEM_BOARD
+システムボード
+MSG_KIND_BOARD_RESOURCES
+ボードのリソース
+MSG_KIND_KEYBOARD
+キーボード
+MSG_KIND_MOUSE
+マウス
+MSG_KIND_SERIAL
+シリアルポート
+MSG_KIND_PRINTER_PORT
+プリンターポート
+MSG_KIND_FLOPPY
+フロッピーコントローラー
+MSG_KIND_SPEAKER
+スピーカー
+MSG_KIND_FPU
+数値演算コプロセッサ
+MSG_KIND_LINK
+割り込みリンク
+MSG_KIND_PROCESSOR
+プロセッサ
+MSG_KIND_PROCESSORS
+プロセッサコンテナー
+MSG_KIND_GPE_BLOCK
+イベントブロック
+MSG_KIND_TIME_ALARM
+時刻とアラーム
+MSG_KIND_POWER_METER
+電力計
+MSG_KIND_MODULE
+モジュール
+MSG_KIND_EVENT_DEVICE
+汎用イベント
+MSG_KIND_HID_I2C
+I2C 上の入力デバイス
+MSG_KIND_BUTTONS
+ボタン
+MSG_KIND_TPM
+セキュリティチップ
+MSG_KIND_GPIO
+GPIO コントローラー
+MSG_KIND_I2C
+I2C コントローラー
+MSG_KIND_UART
+UART
+MSG_KIND_SD
+SD カードコントローラー
+MSG_KIND_POWER_ENGINE
+電源管理コントローラー
+MSG_KIND_FIRMWARE_CONFIG
+ファームウェアの構成
+MSG_KIND_MEMORY
+メモリ
+MSG_KIND_S0_IDLE
+低電力アイドル
+;
+; The resources' columns.
+MSG_COLUMN_RESOURCE
+リソース
+MSG_COLUMN_WHERE
+場所
+MSG_COLUMN_DETAILS
+詳細
+;
+; Why a device's resources are not shown.
+MSG_RES_NONE
+このデバイスはリソースを示していません。
+MSG_RES_BROKEN
+デバイスのリソースを読み取れません。該当箇所は C:Log で確認できます。
+MSG_RES_FAILED
+デバイスのリソースのメソッドがエラーで終了しました。どのエラーかは C:Log で確認できます。
+MSG_RES_NO_MEMORY
+デバイスのリソースに必要なメモリが足りません。
+;
+; What a resource is.
+MSG_RES_MEMORY
+メモリ
+MSG_RES_IO
+I/O ポート
+MSG_RES_BUS
+バス番号
+MSG_RES_SPACE
+空間 %u
+MSG_RES_INTERRUPT
+割り込み
+MSG_RES_DMA
+DMA チャネル
+MSG_RES_REGISTER
+レジスタ
+MSG_RES_GPIO
+GPIO
+MSG_RES_GPIO_INTERRUPT
+GPIO 割り込み
+MSG_RES_I2C
+I2C デバイス
+MSG_RES_SPI
+SPI デバイス
+MSG_RES_UART
+UART
+MSG_RES_CSI2
+カメラ接続
+MSG_RES_PINS
+ピン
+MSG_RES_CLOCK
+クロック
+MSG_RES_CHOICE
+リソースの選択肢
+MSG_RES_CHOICES_END
+選択肢の終わり
+MSG_RES_VENDOR
+メーカー独自
+MSG_RES_UNKNOWN
+不明
+;
+; Where a resource is, and what holds for it.
+MSG_RES_THROUGH
+(%s 経由)
+MSG_RES_OF
+(%s 上)
+MSG_RES_CHIP_SELECT
+チップセレクト %u
+MSG_RES_PORT
+ポート %u
+MSG_RES_NO_LENGTH
+空
+MSG_RES_MOVES
+移動可、長さ 0x%lx
+MSG_RES_TRANSLATED
+上位で 0x%lx 加算
+MSG_RES_PRODUCER
+下位に渡す
+MSG_RES_WRITABLE
+書き込み可
+MSG_RES_READ_ONLY
+読み取り専用
+MSG_RES_CACHEABLE
+キャッシュ可
+MSG_RES_WRITE_COMBINING
+ライトコンバイン
+MSG_RES_PREFETCHABLE
+プリフェッチ可
+MSG_RES_DECODE16
+16 ビットデコード
+MSG_RES_EDGE
+エッジ
+MSG_RES_LEVEL
+レベル
+MSG_RES_ACTIVE_HIGH
+アクティブハイ
+MSG_RES_ACTIVE_LOW
+アクティブロー
+MSG_RES_ACTIVE_BOTH
+両エッジ
+MSG_RES_SHARED
+共有
+MSG_RES_WAKES
+マシンのスリープを解除
+MSG_RES_BUS_MASTER
+バスマスター
+MSG_RES_BITS
+%u ビット、ビット %u から
+MSG_RES_TEN_BIT
+10 ビットアドレス
+MSG_RES_WORD_BITS
+%u ビットのワード
+MSG_RES_DEBOUNCE
+デバウンス %u.%02u ms
+MSG_RES_INPUT
+入力
+MSG_RES_OUTPUT
+出力
+MSG_RES_PRESERVE
+現状のまま保持
+MSG_RES_IN_OUT
+入出力
+MSG_RES_PULL_UP
+プルアップ
+MSG_RES_PULL_DOWN
+プルダウン
+MSG_RES_FUNCTION
+機能 %u
+MSG_RES_CONFIG
+構成 %u: %u
+MSG_RES_RATED
+互換性 %s、性能 %s
+MSG_RES_BYTES
+%u バイト
+MSG_RATING_GOOD
+良好
+MSG_RATING_ACCEPTABLE
+許容
+MSG_RATING_SUBOPTIMAL
+低い
+;
+; A register's space.
+MSG_SPACE_MEMORY
+(メモリ内)
+MSG_SPACE_IO
+(I/O ポート内)
+MSG_SPACE_PCI
+(PCI コンフィギュレーション空間内)
+MSG_SPACE_EC
+(エンベデッドコントローラー内)
+MSG_SPACE_FIXED
+(プロセッサ内)
+MSG_SPACE_OTHER
+(その他の空間内)
+;
+; The events' columns.
+MSG_COLUMN_EVENT
+イベント
+MSG_COLUMN_METHOD
+メソッド
+MSG_COLUMN_WAKES
+スリープ解除
+MSG_COLUMN_ON
+有効
+MSG_COLUMN_RAISED
+発生回数
+MSG_NO_EVENTS
+イベントがありません。マシンはイベントを報告していません。
+MSG_EVENTS_NOT_STARTED
+イベントがありません。ファームウェアのコードは起動していません。
+;
+; An event.
+MSG_EVENT_LOCK
+ファームウェアのロックの解放
+MSG_EVENT_SLEEP_BUTTON
+スリープボタン
+MSG_EVENT_ALARM
+時計のアラーム
+MSG_EVENT_FIXED
+固定イベント %u
+MSG_EVENT_GENERAL
+汎用イベント %u
+MSG_EVENT_CONTROLLER
+汎用イベント %u: エンベデッドコントローラーのもの
+MSG_EVENT_WAKES
+マシン
+MSG_EVENT_ON
+はい
+MSG_EVENT_OFF
+いいえ
+;
+; The notifications' columns.
+MSG_COLUMN_TIME
+時刻
+MSG_COLUMN_NODE
+対象
+MSG_COLUMN_VALUE
+値
+MSG_COLUMN_MEANING
+意味
+MSG_NOTICES_MISSED
+この前の %u 件の通知は失われました
+;
+; What a notification means.
+MSG_NOTIFY_BUS_CHECK
+バス上のデバイスを再検索
+MSG_NOTIFY_DEVICE_CHECK
+デバイスを再検索
+MSG_NOTIFY_WAKE
+デバイスがマシンのスリープを解除しました
+MSG_NOTIFY_EJECT
+デバイスの取り外しが求められています
+MSG_NOTIFY_CHECK_LIGHT
+デバイスを再検索 (子は除く)
+MSG_NOTIFY_FREQUENCY
+デバイスがバスの速度で動作できません
+MSG_NOTIFY_BUS_MODE
+デバイスがバスのモードで動作できません
+MSG_NOTIFY_POWER_FAULT
+デバイスの電源に障害が発生しました
+MSG_NOTIFY_CAPABILITIES
+デバイスの機能が変わりました
+MSG_NOTIFY_LOCATION
+デバイスの位置が変わりました
+MSG_NOTIFY_LOCALITY
+プロセッサとメモリに対するデバイスの近さが変わりました
+MSG_NOTIFY_SHUTDOWN
+マシンのシャットダウンが求められています
+MSG_NOTIFY_AFFINITY
+デバイスのプロセッサが変わりました
+MSG_NOTIFY_MEMORY
+メモリの帯域幅が変わりました
+MSG_NOTIFY_RECOVER
+デバイスが切断されたため、復旧が必要です
+MSG_NOTIFY_STARTED
+ファームウェアのコードが起動しました
+MSG_NOTIFY_RESERVED
+まだ意味のない値
+MSG_NOTIFY_OWN
+デバイス独自の値
+MSG_NOTIFY_PRESSED
+ボタンが押されました
+MSG_NOTIFY_LID
+カバーが開閉されました
+MSG_NOTIFY_BATTERY_STATE
+バッテリーの状態が変わりました
+MSG_NOTIFY_BATTERY_INFO
+バッテリーが取り付け、取り外し、または交換されました
+MSG_NOTIFY_MAINS
+電源アダプターが接続または切断されました
+MSG_NOTIFY_SPEEDS
+プロセッサの速度が変わりました
+MSG_NOTIFY_IDLE
+プロセッサのアイドル状態が変わりました
+MSG_NOTIFY_TEMPERATURE
+温度が変わりました
+MSG_NOTIFY_TRIP_POINTS
+動作の基準となる温度が変わりました
+;
+; What a name answered.
+MSG_COLUMN_ANSWER
+応答
+MSG_EVAL_NOT_FOUND
+その名前はありません。
+MSG_EVAL_FAILED
+メソッドがエラーで終了しました。どのエラーかは C:Log で確認できます。
+MSG_EVAL_BAD_ARGS
+引数が拒否されました。
+MSG_EVAL_NO_MEMORY
+応答に必要なメモリが足りません。
+MSG_EVAL_NOT_STARTED
+ファームウェアのコードは起動していません。
+MSG_EVAL_TOO_MANY
+メソッドの引数は %u 個までです。
+MSG_EVAL_BUFFER
+%u バイトのバッファ
+MSG_EVAL_PACKAGE
+要素数 %u のパッケージ
+MSG_EVAL_NAME
+名前 %s
+MSG_EVAL_OTHER
+%s %s
+MSG_EVAL_NOTHING
+なし
+MSG_EVAL_MORE_ROWS
+表示されていない行があと %u 行あります
+;
+; What is no data.
+MSG_TYPE_FIELD
+フィールド
+MSG_TYPE_DEVICE
+デバイス
+MSG_TYPE_EVENT
+イベント
+MSG_TYPE_METHOD
+メソッド
+MSG_TYPE_MUTEX
+ミューテックス
+MSG_TYPE_REGION
+リージョン
+MSG_TYPE_POWER
+電源リソース
+MSG_TYPE_PROCESSOR
+プロセッサ
+MSG_TYPE_THERMAL
+サーマルゾーン
+MSG_TYPE_BUFFER_FIELD
+バッファフィールド
+MSG_TYPE_TABLE
+テーブル
+MSG_TYPE_DEBUG
+デバッグオブジェクト
+MSG_TYPE_OTHER
+オブジェクト
+;
+; Said on the console.
+MSG_BAD_PAGE
+%s: PAGE は TABLES、DEVICES、EVENTS または EVALUATE です\n
+MSG_NO_LIBRARY
+%s: %s を開けません\n
+MSG_NO_MEMORY
+%s: メモリが足りません\n
+MSG_NO_WINDOW
+%s: ウィンドウを開けません\n

@@ -1050,9 +1050,11 @@ instead where the picture is made larger, and the mean of all the
 source it covers where it is made smaller, every pixel by how much of
 it is covered - each way by itself. A smooth scale whose destination
 is one whole piece of a board's buffer goes to the board's engine
-(`rtg.ScalePixels`) where it takes the job. Between two surfaces of
-32 bits a pixel (`bgra32`) a smooth scale is drawn by every core at
-once, on the machines whose displays read their picture out of RAM.
+(`rtg.ScalePixels`, each pixel stored - `RTGPIXF_STORE`) where it
+takes the job. Between two surfaces of
+32 bits a pixel (`bgra32` or `rgba32`) a smooth scale is drawn by
+every core at once, on the machines whose displays read their picture
+out of RAM.
 
 Which source pixel a destination pixel comes from is worked out from the
 destination rectangle's own corner and not from the clipped one, so a
@@ -4714,9 +4716,9 @@ Coverage is honoured where the format carries it, exactly as
 `BlendPixelArray` does, so a picture with soft edges scales without
 losing them.
 
-A smooth scale of a `bgra32` picture on to a surface of the same
-format is drawn by every core at once, on the machines whose displays
-read their picture out of RAM.
+A smooth scale of a `bgra32` or `rgba32` picture on to a surface of
+either format is drawn by every core at once, on the machines whose
+displays read their picture out of RAM.
 
 The clip cuts the destination, and each piece of it still takes the
 pixels that belong at that place, so a picture drawn in pieces is the

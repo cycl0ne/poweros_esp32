@@ -338,9 +338,10 @@ pub const PART_Century = PART_Dummy + 0x48;
 /// A PCI host bridge whose functions the firmware has already placed and
 /// whose windows are therefore nobody's to name: every BAR stays where
 /// the firmware put it. This is what a machine started by UEFI firmware
-/// is - its windows are in the tables' own language and not in anything
-/// read here, and its screen is already being read from the address the
-/// firmware gave it.
+/// is - its screen is already being read from the address the firmware
+/// gave it, and its windows, its lines and what it hands over are in its
+/// tables, which a description of the same bridge brings once they are
+/// read (PART_PciRoutes, PART_PciGrant).
 pub const PART_PciPlaced = PART_Dummy + 0x49;
 /// Where a PCI function's messages go on the bus, what the first of this
 /// bridge's vectors must carry to be told from the others, which
@@ -402,6 +403,125 @@ pub const PART_SharedMemory = PART_Dummy + 0x58;
 /// can take more, and CTS, which tells it it may send.
 pub const PART_PinRts = PART_Dummy + 0x59;
 pub const PART_PinCts = PART_Dummy + 0x5A;
+/// Where a clock's alarm keeps the day of the month it comes on, and the
+/// month: the index of each register among the clock's own. Absent where
+/// the clock has no such register, and its alarm then matches the time
+/// of day alone - or the time and the day.
+pub const PART_DayAlarm = PART_Dummy + 0x5B;
+pub const PART_MonthAlarm = PART_Dummy + 0x5C;
+/// How far a temperature sensor reads above what it measures, in
+/// thousandths of a degree: taken off each of its readings. Absent where
+/// it reads what it measures.
+pub const PART_TempOffset = PART_Dummy + 0x5D;
+/// A PCI host bridge's first bus: the one its own functions are on,
+/// which its walk starts from. Its configuration space (PART_PciConfig)
+/// is where bus 0's is all the same, as ECAM numbers the buses. Absent,
+/// bus 0.
+pub const PART_PciFirstBus = PART_Dummy + 0x5E;
+/// What of PCI Express the system may set up itself behind a host bridge
+/// whose firmware keeps the rest (PCIGRANT_* or'd): where a bit is not
+/// set, the registers it names are the firmware's and stay as it left
+/// them. Absent, all of it - a board whose firmware keeps nothing. 0 is
+/// also where the firmware has not said yet: a description of the same
+/// bridge that arrives later (AddBoardPart) may grant more.
+pub const PART_PciGrant = PART_Dummy + 0x5F;
+/// Where the INTx lines of a host bridge's functions go, where that is
+/// written down rather than wired as the bridge's chip wires it:
+/// PART_PciRoutes points at PART_PciRouteCount `PciRoute`s. A function's
+/// line is the one the entry for its bus, its device and its line names;
+/// a function without one has its line where the bridge above it has
+/// it, moved on by the bridge's rotation - and so on up to the host
+/// bridge's bus. A line no entry names goes where it went before.
+pub const PART_PciRoutes = PART_Dummy + 0x60;
+pub const PART_PciRouteCount = PART_Dummy + 0x61;
+/// The PCI function a part is (PARTKIND_PCI_FUNCTION): `segment << 16 |
+/// bus << 8 | device << 3 | function`, as a function's driver has it from
+/// its PCIDevice.
+pub const PART_PciAddress = PART_Dummy + 0x62;
+/// The sockets a USB controller's root ports are brought out to:
+/// PART_UsbSockets points at PART_UsbSocketCount `UsbSocket`s, one for
+/// each port the board or the machine's firmware describes, which the
+/// writer keeps for as long as the machine runs. In a board's own USB
+/// part for its controller (PARTKIND_USB), or in a PCI function's part
+/// for a controller on PCI (PARTKIND_PCI_FUNCTION). usb.library's
+/// GetUSBSocket answers them for a device plugged in.
+pub const PART_UsbSockets = PART_Dummy + 0x63;
+pub const PART_UsbSocketCount = PART_Dummy + 0x64;
+
+/// PART_PciGrant's bits. The capability structure: each PCI Express
+/// function's own registers there that no other bit names, the largest
+/// payload among them. The others: a slot's native hot plug, the power
+/// management events a function sends, the errors it reports (AER),
+/// the latencies it is told it may take (LTR), and the ports that stop
+/// a link that failed (DPC).
+pub const PCIGRANT_CAPABILITY: u32 = 1 << 0;
+pub const PCIGRANT_HOTPLUG: u32 = 1 << 1;
+pub const PCIGRANT_PME: u32 = 1 << 2;
+pub const PCIGRANT_AER: u32 = 1 << 3;
+pub const PCIGRANT_LTR: u32 = 1 << 4;
+pub const PCIGRANT_DPC: u32 = 1 << 5;
+pub const PCIGRANT_ALL: u32 = 0x3F;
+
+/// One entry of PART_PciRoutes: where one INTx line of a device on a bus
+/// goes, for each of its functions.
+pub const PciRoute = extern struct {
+    /// The bus, the device on it, and its line: 1 to 4, INTA to INTD.
+    bus: u8,
+    device: u8,
+    pin: u8,
+    /// The interrupt it goes to, as exec numbers its sources, and taken
+    /// as the machine takes that source: on a PC, from 16 up, as a line
+    /// a PCI function shares is - level-triggered, active low.
+    interrupt: u32,
+};
+
+/// One entry of PART_UsbSockets: the socket one root port of a USB
+/// controller is brought out to.
+pub const UsbSocket = extern struct {
+    /// The controller's own number for the port, from 1: the one its
+    /// registers have it by - an xHCI's port register (PORTSC) number.
+    port: u8 = 0,
+    /// What plugs into it: USBSOCKET_*.
+    kind: u8 = USBSOCKET_UNKNOWN,
+    /// USBSOCKETF_*.
+    flags: u8 = 0,
+    /// The side of the machine's case it is on: USBSIDE_*.
+    side: u8 = USBSIDE_UNKNOWN,
+    /// The number the machine gives it among the sockets beside it, from
+    /// 1; 0 for none.
+    position: u8 = 0,
+    pad: [3]u8 = .{ 0, 0, 0 },
+};
+
+// What plugs into a USB socket (UsbSocket.kind).
+pub const USBSOCKET_UNKNOWN: u8 = 0;
+/// USB-A, of USB 2.
+pub const USBSOCKET_A: u8 = 1;
+/// USB-A with USB 3's contacts.
+pub const USBSOCKET_A3: u8 = 2;
+pub const USBSOCKET_C: u8 = 3;
+/// USB-B, of USB 2 or of USB 3.
+pub const USBSOCKET_B: u8 = 4;
+/// A mini or a micro socket.
+pub const USBSOCKET_MICRO: u8 = 5;
+/// No socket a person plugs into: the port is wired to something inside
+/// the machine.
+pub const USBSOCKET_INTERNAL: u8 = 6;
+
+// UsbSocket.flags.
+/// Something can be plugged into the port.
+pub const USBSOCKETF_CONNECTABLE: u8 = 1 << 0;
+/// It is on the case, where a person sees it.
+pub const USBSOCKETF_VISIBLE: u8 = 1 << 1;
+
+// The side of the case a socket is on (UsbSocket.side).
+pub const USBSIDE_UNKNOWN: u8 = 0;
+pub const USBSIDE_FRONT: u8 = 1;
+pub const USBSIDE_BACK: u8 = 2;
+pub const USBSIDE_LEFT: u8 = 3;
+pub const USBSIDE_RIGHT: u8 = 4;
+pub const USBSIDE_TOP: u8 = 5;
+pub const USBSIDE_BOTTOM: u8 = 6;
 
 /// What PART_SharedMemory points at.
 pub const SharedMemory = extern struct {
@@ -550,9 +670,12 @@ pub const PARTKIND_GPU: u32 = 28;
 /// PART_Address and the PART_Power* tags where its registers are, and
 /// PART_Irq the line it raises. power.resource's.
 pub const PARTKIND_POWER: u32 = 29;
-/// The firmware that runs beside the CPUs and is asked things through a
-/// mailbox - the next start's flags, the cores' clocks, power to a
-/// block: PART_Chip which firmware, PART_Address its mailbox.
+/// The machine's firmware, where the system asks it things or reads what
+/// it wrote down: one that runs beside the CPUs and answers through a
+/// mailbox - the next start's flags, the cores' clocks, power to a block -
+/// or one that left a description of the machine in memory (CHIP_ACPI).
+/// PART_Chip which firmware, PART_Address its mailbox or its
+/// description's root.
 pub const PARTKIND_FIRMWARE: u32 = 30;
 /// A Bluetooth controller on the board, spoken to in HCI over one of the
 /// chip's UARTs: PART_Chip which controller, PART_Bus BUS_UART with
@@ -562,6 +685,18 @@ pub const PARTKIND_FIRMWARE: u32 = 30;
 /// PART_StationAddress its address where the board's firmware gives it
 /// one (six bytes, the least significant first, all 0 for none).
 pub const PARTKIND_BLUETOOTH: u32 = 31;
+/// The video BIOS images the machine's firmware keeps for its display
+/// devices, which a device's driver reads its tables out of: PART_Chip
+/// the form they are kept in, PART_Address where (BUS_MEMORY). The
+/// memory they are in is the firmware's and stays as long as the
+/// machine runs.
+pub const PARTKIND_VIDEO_BIOS: u32 = 32;
+/// A function on PCI that the machine's description says more of than
+/// its configuration space does (BUS_PCI): PART_PciAddress which
+/// function, PART_Chip what it is, and what is said of it in its other
+/// tags - a USB controller's sockets (PART_UsbSockets). It is found by
+/// that address.
+pub const PARTKIND_PCI_FUNCTION: u32 = 33;
 
 // Which chip. CHIP_NONE is a part that is no chip of its own: a bus, a
 // slot, a pad.
@@ -769,8 +904,9 @@ pub const CHIP_UEFI_FB: u32 = 50;
 /// The battery-backed clock an x86-64 machine has always had
 /// (PARTKIND_RTC on BUS_PORT): PART_Address the first of its two ports,
 /// PART_Century the index of the register that holds the century where
-/// the firmware's tables name one. A cell keeps it while the machine is
-/// off.
+/// the firmware's tables name one, PART_DayAlarm and PART_MonthAlarm
+/// those of its alarm's day and month where they name them. A cell keeps
+/// it while the machine is off.
 pub const CHIP_MC146818: u32 = 51;
 /// The power management an x86-64 machine's chipset has (PARTKIND_POWER
 /// on BUS_PORT): PART_Address its event block and PART_PowerControl its
@@ -781,6 +917,18 @@ pub const CHIP_MC146818: u32 = 51;
 /// block, and PART_Irq the line it all comes in on. The firmware's tables
 /// are where these are written down, and the kernel puts them here.
 pub const CHIP_ACPI_PM: u32 = 52;
+/// The firmware's table of video BIOS images (PARTKIND_VIDEO_BIOS),
+/// signature VFCT: after the table's header, a header of its own whose
+/// first image is at the offset it names, and each image behind a header
+/// that says which PCI function it is for and how long it is.
+pub const CHIP_ACPI_VFCT: u32 = 61;
+/// The firmware's description tables (PARTKIND_FIRMWARE on BUS_MEMORY):
+/// PART_Address the root the firmware pointed at (signature "RSD PTR "),
+/// from which every table is found - the ones it lists, and the two the
+/// fixed description points at. They are in the firmware's own memory,
+/// which the system keeps and maps where it is, for as long as the
+/// machine runs; `sdk.hardware.acpi` walks them.
+pub const CHIP_ACPI: u32 = 62;
 /// Broadcom's BCM54213PE, a 10/100/1000 Mbit/s Ethernet PHY (PARTKIND_NET
 /// on BUS_RGMII), the Compute Module 4's, on the BCM2711's GENET:
 /// PART_Address its address on the MAC's management bus, PART_RxDelay and
@@ -840,6 +988,14 @@ pub const CHIP_BCM2711_RNG200: u32 = 59;
 /// INTD the three interrupts after it. On the Raspberry Pi 4 Model B the
 /// VL805 behind it is the USB-A sockets.
 pub const CHIP_BCM2711_PCIE: u32 = 60;
+/// The temperature AMD's processors since the family 17h - and Hygon's of
+/// the family 18h - report of themselves (PARTKIND_THERMAL on
+/// BUS_MEMORY): PART_Address the configuration space of the processor's
+/// root complex (bus 0, device 0, function 0), through which the
+/// register is reached on the processor's own network; PART_TempOffset
+/// where the processor reads above its die. The processor names its
+/// family, and the kernel puts it here.
+pub const CHIP_AMD_TCTL: u32 = 63;
 
 // How a part is reached.
 pub const BUS_NONE: u32 = 0;

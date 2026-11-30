@@ -24,6 +24,7 @@ const addReport = build_release.addReport;
 /// What `addCheckSteps` takes from the build so far.
 pub const CheckStepsWith = struct {
     a64_target: std.Build.ResolvedTarget,
+    acpicheck: *std.Build.Step.Compile,
     a64v80_target: std.Build.ResolvedTarget,
     board: Board,
     built: Image,
@@ -51,6 +52,7 @@ pub const CheckStepsWith = struct {
 /// what `test` checks: `autodoc`, `modchart` and `fd`.
 pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const a64_target = with.a64_target;
+    const acpicheck = with.acpicheck;
     const a64v80_target = with.a64v80_target;
     const board = with.board;
     const built = with.built;
@@ -99,12 +101,24 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // And the fetched files of the Unicode Character Database; empty
     // when scripts/fetch-unicode.sh has not run.
     test_options.addOption([]const u8, "unicode_dir", unicodeDir(b) orelse "");
+    // The kernel C:test/Gpu runs, as the build makes it, for the tests of
+    // the code objects amdgpu.resource loads.
+    const gpu_test_code = b.createModule(.{
+        .root_source_file = poweros_sdk.addGPUCode(b, disk_dep.path("c/test/gpu/kernels/fill.zig"), "gpu_test"),
+    });
+    // And the amd board's kernels, as the build makes them for the board,
+    // for the tests of what the board hands them.
+    const amd_engine_code = b.createModule(.{
+        .root_source_file = poweros_sdk.addGPUCode(b, b.path("src/rom/libs/rtg_driver/amdboard/kernels/engine.zig"), "amd_engine_test"),
+    });
     for ([_][]const u8{ "src/tests.zig", "src/rom/devs/timer/timeval.zig" }) |path| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(path),
             .target = b.graph.host,
         });
         test_mod.addImport("sdk", sdk);
+        test_mod.addImport("gpu_test_code", gpu_test_code);
+        test_mod.addImport("amd_engine_code", amd_engine_code);
         test_mod.addOptions("test_options", test_options);
         const unit_tests = b.addTest(.{ .root_module = test_mod });
         test_step.dependOn(&b.addRunArtifact(unit_tests).step);
@@ -206,6 +220,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     disk_test_mod.addOptions("test_options", test_options);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = disk_test_mod })).step);
     test_step.dependOn(&posfsck.step);
+    test_step.dependOn(&acpicheck.step);
     // esp32s3wifi.device's own code compiles for the chip even where the vendor
     // libraries it links are missing: as an object, which needs no link.
     const wifi_check = b.addObject(.{

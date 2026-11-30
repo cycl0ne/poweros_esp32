@@ -30,6 +30,8 @@ const CloseUSBPipe = @import("../pipe/closeusbpipe.zig").CloseUSBPipe;
 const usbhc = sdk.devices.usbhc;
 const host_rom = @import("host_rom");
 const kexec = host_rom.exec;
+const kutility = host_rom.utility;
+const kexpansion = host_rom.expansion;
 const standin = @import("hc.zig");
 const standin_driver = @import("driver.zig");
 const standin_input = @import("input.zig");
@@ -539,10 +541,16 @@ const BusRig = struct {
     driver: *standin_driver.Driver,
     input: *standin_input.Input,
     bus: _bus.Bus,
+    /// utility.library and expansion.library, where the test put them up
+    /// (`withParts`).
+    utility: ?*kutility.UtilityBase,
+    expansion: ?*kexpansion.ExpansionBase,
 
     fn init(rig: *BusRig) !void {
         try kexec.setUp();
         rig.sys = kexec.SysBase.iface();
+        rig.utility = null;
+        rig.expansion = null;
         const made = kexec.InitResident(kexec.SysBase, &usb_init.usb_library_tag, null) orelse return error.NoLibrary;
         rig.library = @ptrCast(@alignCast(made));
         rig.base = usbBase(rig.library);
@@ -581,6 +589,18 @@ const BusRig = struct {
         return rig.bus.root.?;
     }
 
+    /// utility.library and expansion.library put up, utility opened for
+    /// the library as StartUSB opens it, and the board's list of parts
+    /// that AddBoardPart adds to.
+    fn withParts(rig: *BusRig) !*sdk.interface.expansion.ExpansionBase {
+        const utility_made = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
+        rig.utility = @fieldParentPtr("lib", @as(*sdk.exec.Library, @ptrCast(@alignCast(utility_made))));
+        const expansion_made = kexec.InitResident(kexec.SysBase, &kexpansion.expansion_library_tag, null) orelse return error.NoExpansion;
+        rig.expansion = @fieldParentPtr("lib", @as(*sdk.exec.Library, @ptrCast(@alignCast(expansion_made))));
+        rig.base.utility = @ptrCast(rig.sys.OpenLibrary(sdk.interface.utility.NAME, 1) orelse return error.NoUtility);
+        return @ptrCast(expansion_made);
+    }
+
     /// The devices on the library's list.
     fn count(rig: *BusRig) u32 {
         const library: *UsbLibrary = @ptrCast(rig.library);
@@ -609,6 +629,8 @@ const BusRig = struct {
         _ = rig.sys.RemDevice(&rig.driver.dev);
         _ = rig.sys.RemDevice(&rig.input.dev);
         _ = rig.sys.RemLibrary(rig.library);
+        if (rig.expansion) |expansion| kexpansion.testTakeDown(expansion);
+        if (rig.utility) |utility| kutility.freeForTests(utility);
         try kexec.expectNoLeaks();
         kexec.deinit();
     }
@@ -1160,4 +1182,139 @@ test "a bus past the board's parts is a controller on PCI that no part names" {
     try testing.expect(controllerOn(&unknown, 0) == null);
     try expectController(controllerOn(&unknown, 1), "xhci.device", 0, false);
     try expectController(controllerOn(&unknown, 2), "xhci.device", 1, true);
+}
+
+test "the socket a device is plugged into: by its root port as the controller numbers it, behind a hub as its hub, from a part that comes later" {
+    const st = sdk.expansion.systemtags;
+    var rig: BusRig = undefined;
+    try rig.init();
+    const eb = try rig.withParts();
+    const hc = rig.hc;
+    // PCI function 0x65.0.3, whose root hub's ports are its own 5 and 2.
+    const numbers = [_]u8{ 5, 2 };
+    hc.root_ports = 2;
+    hc.function = 0x65 << 8 | 0 << 3 | 3;
+    hc.port_numbers = &numbers;
+    _bus.askController(&rig.bus);
+    try testing.expectEqual(hc.function, rig.bus.function);
+    try testing.expectEqual(@as(u32, 2), rig.bus.ports);
+
+    _ = standin.addRoot(hc, 2);
+    const keyboard = standin.addDevice(hc, standin.root, 1, usbhc.USB_SPEED_LOW, 0x046D, 0xC31C, d.USB_CLASS_HID, .{ "", "Keyboard", "" });
+    const hub = standin.addHub(hc, standin.root, 2, usbhc.USB_SPEED_HIGH, 4);
+    const mouse = standin.addDevice(hc, hub, 3, usbhc.USB_SPEED_FULL, 0x1234, 0x0001, d.USB_CLASS_HID, .{ "", "Mouse", "" });
+    standin.plug(hc, keyboard);
+    standin.plug(hc, hub);
+    standin.plug(hc, mouse);
+    const root = rig.start();
+    const keyboard_device = childOf(root, 1).?;
+    const hub_device = childOf(root, 2).?;
+    const mouse_device = childOf(hub_device, 3).?;
+
+    const library: *UsbLibrary = @ptrCast(rig.library);
+    var socket: st.UsbSocket = .{};
+    // Nothing describes the sockets yet; a root hub is in none.
+    try testing.expect(!library.GetUSBSocket(&keyboard_device.public, &socket));
+    try testing.expect(!library.GetUSBSocket(&root.public, &socket));
+
+    // The function's part, as the firmware's reader adds it once it has
+    // run: the controller's port 2 a USB-C socket on the front, its port 5
+    // a USB-A one; one of another function's beside it.
+    const sockets = [_]st.UsbSocket{
+        .{ .port = 2, .kind = st.USBSOCKET_C, .flags = st.USBSOCKETF_CONNECTABLE | st.USBSOCKETF_VISIBLE, .side = st.USBSIDE_FRONT, .position = 3 },
+        .{ .port = 5, .kind = st.USBSOCKET_A, .flags = st.USBSOCKETF_CONNECTABLE | st.USBSOCKETF_VISIBLE, .position = 1 },
+    };
+    const others = [_]st.UsbSocket{.{ .port = 5, .kind = st.USBSOCKET_INTERNAL }};
+    const other_tags = [_]sdk.utility.TagItem{
+        .{ .tag = st.PART_Kind, .data = st.PARTKIND_PCI_FUNCTION },
+        .{ .tag = st.PART_Chip, .data = st.CHIP_XHCI },
+        .{ .tag = st.PART_PciAddress, .data = 0x65 << 8 | 0 << 3 | 4 },
+        .{ .tag = st.PART_UsbSockets, .data = @intFromPtr(&others) },
+        .{ .tag = st.PART_UsbSocketCount, .data = others.len },
+        .{ .tag = sdk.utility.TAG_DONE, .data = 0 },
+    };
+    const tags = [_]sdk.utility.TagItem{
+        .{ .tag = st.PART_Kind, .data = st.PARTKIND_PCI_FUNCTION },
+        .{ .tag = st.PART_Chip, .data = st.CHIP_XHCI },
+        .{ .tag = st.PART_PciAddress, .data = hc.function },
+        .{ .tag = st.PART_UsbSockets, .data = @intFromPtr(&sockets) },
+        .{ .tag = st.PART_UsbSocketCount, .data = sockets.len },
+        .{ .tag = sdk.utility.TAG_DONE, .data = 0 },
+    };
+    _ = eb.AddBoardPart(&other_tags) orelse return error.NoPart;
+    _ = eb.AddBoardPart(&tags) orelse return error.NoPart;
+
+    // Root port 1 is the controller's 5.
+    try testing.expect(library.GetUSBSocket(&keyboard_device.public, &socket));
+    try testing.expectEqual(@as(u8, 5), socket.port);
+    try testing.expectEqual(st.USBSOCKET_A, socket.kind);
+    // The hub is in root port 2, the controller's 2, and the mouse behind
+    // it in the same socket.
+    try testing.expect(library.GetUSBSocket(&hub_device.public, &socket));
+    try testing.expectEqual(st.USBSOCKET_C, socket.kind);
+    try testing.expectEqual(st.USBSIDE_FRONT, socket.side);
+    socket = .{};
+    try testing.expect(library.GetUSBSocket(&mouse_device.public, &socket));
+    try testing.expectEqual(@as(u8, 2), socket.port);
+    try testing.expectEqual(@as(u8, 3), socket.position);
+
+    // A controller that is no PCI function and has no part of the
+    // board's has none to look for.
+    rig.bus.function = usbhc.USBHC_NO_FUNCTION;
+    try testing.expect(!library.GetUSBSocket(&keyboard_device.public, &socket));
+    try rig.deinit();
+}
+
+test "the socket by the board's own part for the controller, its ports the root hub's own; one without sockets leaves them to its function's" {
+    const st = sdk.expansion.systemtags;
+    var rig: BusRig = undefined;
+    try rig.init();
+    const eb = try rig.withParts();
+    const hc = rig.hc;
+    _bus.askController(&rig.bus);
+    try testing.expect(rig.bus.port_numbers == null);
+    _ = standin.addRoot(hc, 1);
+    const keyboard = standin.addDevice(hc, standin.root, 1, usbhc.USB_SPEED_LOW, 0x046D, 0xC31C, d.USB_CLASS_HID, .{ "", "Keyboard", "" });
+    standin.plug(hc, keyboard);
+    const root = rig.start();
+    const keyboard_device = childOf(root, 1).?;
+
+    const sockets = [_]st.UsbSocket{.{ .port = 1, .kind = st.USBSOCKET_MICRO, .flags = st.USBSOCKETF_CONNECTABLE | st.USBSOCKETF_VISIBLE, .side = st.USBSIDE_LEFT }};
+    const tags = [_]sdk.utility.TagItem{
+        .{ .tag = st.PART_Kind, .data = st.PARTKIND_USB },
+        .{ .tag = st.PART_UsbSockets, .data = @intFromPtr(&sockets) },
+        .{ .tag = st.PART_UsbSocketCount, .data = sockets.len },
+        .{ .tag = sdk.utility.TAG_DONE, .data = 0 },
+    };
+    var part: sdk.expansion.BoardPart = .{ .tags = &tags };
+    rig.bus.part = &part;
+    const library: *UsbLibrary = @ptrCast(rig.library);
+    var socket: st.UsbSocket = .{};
+    try testing.expect(library.GetUSBSocket(&keyboard_device.public, &socket));
+    try testing.expectEqual(st.USBSOCKET_MICRO, socket.kind);
+    try testing.expectEqual(st.USBSIDE_LEFT, socket.side);
+
+    // A board's part that describes the controller but not its sockets
+    // leaves them to its PCI function's part.
+    const bare = [_]sdk.utility.TagItem{
+        .{ .tag = st.PART_Kind, .data = st.PARTKIND_USB },
+        .{ .tag = st.PART_Chip, .data = st.CHIP_XHCI },
+        .{ .tag = sdk.utility.TAG_DONE, .data = 0 },
+    };
+    var bare_part: sdk.expansion.BoardPart = .{ .tags = &bare };
+    rig.bus.part = &bare_part;
+    try testing.expect(!library.GetUSBSocket(&keyboard_device.public, &socket));
+    rig.bus.function = 0x01 << 8;
+    const described = [_]st.UsbSocket{.{ .port = 1, .kind = st.USBSOCKET_A3 }};
+    const function_tags = [_]sdk.utility.TagItem{
+        .{ .tag = st.PART_Kind, .data = st.PARTKIND_PCI_FUNCTION },
+        .{ .tag = st.PART_PciAddress, .data = 0x01 << 8 },
+        .{ .tag = st.PART_UsbSockets, .data = @intFromPtr(&described) },
+        .{ .tag = st.PART_UsbSocketCount, .data = described.len },
+        .{ .tag = sdk.utility.TAG_DONE, .data = 0 },
+    };
+    _ = eb.AddBoardPart(&function_tags) orelse return error.NoPart;
+    try testing.expect(library.GetUSBSocket(&keyboard_device.public, &socket));
+    try testing.expectEqual(st.USBSOCKET_A3, socket.kind);
+    try rig.deinit();
 }

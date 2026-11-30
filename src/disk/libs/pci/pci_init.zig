@@ -7,7 +7,10 @@
 //! all of them side by side; then the buses behind each are walked
 //! (scan/scan.zig), what was found placed (scan/place.zig), and every
 //! function put on the base's chain. A board without one gets no
-//! library: the init answers null before anything is kept. Bringing a
+//! library: the init answers null before anything is kept. A part that
+//! describes a host bridge already made - its chip, its configuration
+//! space and its first bus the same - is that bridge's: what it grants,
+//! its windows and its routes are taken into it (`_host.take`). Bringing a
 //! PCI Express port up takes its time - PERST# held for 100 ms, as long
 //! again before the link is asked, up to a second for the link - which
 //! the opener waits out on timer.device, once for all the ports.
@@ -15,6 +18,10 @@
 //! **The library stays** once it is loaded: the buses are numbered and
 //! the BARs placed as it found them, and a library loaded again would
 //! walk them afresh under drivers that know where their registers are.
+//!
+//! **Where the firmware placed a host bridge**, its description may
+//! arrive after the walk - a machine's tables are read once the system
+//! runs -, and the library's task takes it then (host/describe.zig).
 //!
 //! **In a ROM it comes up with the cold start**, as soon as everything
 //! its init asks for is there: utility.library and expansion.library,
@@ -39,11 +46,13 @@ const scan = @import("scan/scan.zig");
 const place = @import("scan/place.zig");
 const Delay = @import("delay.zig").Delay;
 const _state = @import("host/_state.zig");
+const routes = @import("host/routes.zig");
+const describe = @import("host/describe.zig");
 
 pub const LIBRARY_NAME = pci.PCINAME;
 pub const LIBRARY_VERSION = 2;
-pub const LIBRARY_REVISION = 8;
-const BUILD_DATE = "18.11.2026";
+pub const LIBRARY_REVISION = 9;
+const BUILD_DATE = "29.11.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -96,6 +105,11 @@ fn findHosts(base: *PCIBase) bool {
     var segment: u8 = 0;
     var part = eb.FindBoardPart(null, st.PARTKIND_PCI, st.CHIP_ANY);
     while (part) |it| : (part = eb.FindBoardPart(it, st.PARTKIND_PCI, st.CHIP_ANY)) {
+        _ = describe.remember(base, it);
+        if (describe.hostOf(base, ub, it)) |described| {
+            _ = _host.take(ub, described, it.tags);
+            continue;
+        }
         if (segment == _host.max_hosts) break;
         defer segment += 1;
         const chip = _host.chipOf(@truncate(ub.GetTagData(st.PART_Chip, st.CHIP_NONE, it.tags))) orelse continue;
@@ -103,8 +117,6 @@ fn findHosts(base: *PCIBase) bool {
         if (config == 0) continue;
         const memory = sys.AllocMem(@sizeOf(Host), exec.MEMF_CLEAR | exec.MEMF_SYSTEM) orelse break;
         const host: *Host = @ptrCast(@alignCast(memory));
-        const mem = ub.GetTagData(st.PART_PciMem, 0, it.tags);
-        const pref = ub.GetTagData(st.PART_PciPref, 0, it.tags);
         host.* = .{
             .sys = sys,
             .chip = chip,
@@ -112,15 +124,8 @@ fn findHosts(base: *PCIBase) bool {
             .unit = @truncate(ub.GetTagData(st.PART_BusUnit, 0, it.tags)),
             .registers = ub.GetTagData(st.PART_Address, 0, it.tags),
             .config = config,
-            .windows = .{
-                .io = .ofIo(
-                    ub.GetTagData(st.PART_PciIo, 0, it.tags),
-                    ub.GetTagData(st.PART_PciIoBus, 0, it.tags),
-                    ub.GetTagData(st.PART_PciIoSize, 0, it.tags),
-                ),
-                .mem = .of(mem, ub.GetTagData(st.PART_PciMemBus, mem, it.tags), ub.GetTagData(st.PART_PciMemSize, 0, it.tags)),
-                .pref = .of(pref, ub.GetTagData(st.PART_PciPrefBus, pref, it.tags), ub.GetTagData(st.PART_PciPrefSize, 0, it.tags)),
-            },
+            .first_bus = @truncate(ub.GetTagData(st.PART_PciFirstBus, 0, it.tags)),
+            .part = it,
             .placed = ub.GetTagData(st.PART_PciPlaced, 0, it.tags) != 0,
             .irq = @truncate(ub.GetTagData(st.PART_Irq, 0, it.tags)),
             .perst = ub.GetTagData(st.PART_PinReset, 0, it.tags),
@@ -129,12 +134,14 @@ fn findHosts(base: *PCIBase) bool {
             .msi_data = @truncate(ub.GetTagData(st.PART_PciMsiData, 0, it.tags)),
             .msi_source = @truncate(ub.GetTagData(st.PART_PciMsiSource, 0, it.tags)),
         };
+        _ = _host.take(ub, host, it.tags);
         if (!_host.start(host)) {
             sys.FreeMem(memory, @sizeOf(Host));
             continue;
         }
         sdk.exec.klog(sys, exec.LOG_DEBUG, "%s: host bridge %d: its configuration space at 0x%lx\n", .{ LIBRARY_NAME, @as(u32, host.segment), config });
         hosts[count] = host;
+        base.hosts[count] = host;
         count += 1;
     }
     if (count == 0) return false;
@@ -143,6 +150,13 @@ fn findHosts(base: *PCIBase) bool {
     var tail: *?*pci.PCIDevice = &base.first;
     for (hosts[0..count]) |host| walkHost(host, nodes, &tail, &delay);
     sdk.exec.klog(sys, exec.LOG_DEBUG, "%s: every bus walked\n", .{LIBRARY_NAME});
+    // A host bridge the firmware placed is described by the firmware's
+    // tables, which may be read only now.
+    for (hosts[0..count]) |host| {
+        if (!host.placed) continue;
+        if (!describe.start(base)) sdk.exec.klog(sys, exec.LOG_WARNING, "%s: no task to take the host bridges' descriptions\n", .{LIBRARY_NAME});
+        break;
+    }
     return true;
 }
 
@@ -173,7 +187,7 @@ fn walkHost(host: *Host, nodes: []scan.Node, tail: **?*pci.PCIDevice, delay: *De
     const sys = host.sys;
     const space = _host.Space{ .host = host };
     sdk.exec.klog(sys, exec.LOG_DEBUG, "%s: host bridge %d: walking its buses\n", .{ LIBRARY_NAME, @as(u32, host.segment) });
-    const result = scan.walk(space, delay, nodes, .{ .root_devices = _host.rootDevices(host), .sys = sys, .placed = host.placed }, 0);
+    const result = scan.walk(space, delay, nodes, .{ .root_devices = _host.rootDevices(host), .sys = sys, .placed = host.placed }, host.first_bus);
     if (result.full) {
         sdk.exec.kprintf(sys, "%s: more than %ld functions behind host bridge %ld, the rest left out\n", .{ LIBRARY_NAME, @as(i64, max_nodes), @as(i64, host.segment) });
     }
@@ -187,11 +201,16 @@ fn walkHost(host: *Host, nodes: []scan.Node, tail: **?*pci.PCIDevice, delay: *De
         @as(i64, @intCast(found.len)),
         @as([*:0]const u8, if (host.placed) "the firmware's places kept" else "placing them"),
     });
-    if (host.placed) place.keep(space, found) else place.place(space, found, &host.windows);
+    // The payload is set where the firmware lets the system set the
+    // capability structure up.
+    const payload = host.grant & st.PCIGRANT_CAPABILITY != 0;
+    if (!payload) sdk.exec.klog(sys, exec.LOG_DEBUG, "%s: host bridge %d: the payload left as the firmware set it\n", .{ LIBRARY_NAME, @as(u32, host.segment) });
+    if (host.placed) place.keep(space, found, payload) else place.place(space, found, &host.windows, payload);
 
     const bytes = found.len * @sizeOf(Entry);
     const memory = sys.AllocMem(bytes, exec.MEMF_CLEAR | exec.MEMF_SYSTEM) orelse return;
     const entries = @as([*]Entry, @ptrCast(@alignCast(memory)))[0..found.len];
+    host.entries = entries;
     for (found, entries) |*node, *entry| {
         const info = &node.info;
         const at = node.at;
@@ -236,10 +255,12 @@ fn walkHost(host: *Host, nodes: []scan.Node, tail: **?*pci.PCIDevice, delay: *De
             .cap_msix = info.cap_msix,
             .cap_express = info.cap_express,
         };
+        // Where the lines are written down, the line is where they say.
+        if (routes.routedLine(host, &entry.device)) |line| entry.device.interrupt = line;
         // The line register says where the line went, as far as a byte
         // does; nothing here reads it back - except where the firmware
         // routed the lines itself, and it is the firmware's answer.
-        if (info.interrupt_pin != 0 and !host.placed) _host.write(host, at, pci.PCI_INTERRUPT_LINE, 1, interrupt & 0xFF);
+        if (info.interrupt_pin != 0 and !host.placed) _host.write(host, at, pci.PCI_INTERRUPT_LINE, 1, entry.device.interrupt & 0xFF);
         if (info.header_type == pci.PCI_HEADER_NORMAL) entry.kept = _state.save(entry);
         tail.*.* = &entry.device;
         tail.* = &entry.device.next;

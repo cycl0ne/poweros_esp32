@@ -20,7 +20,9 @@
 //!                      fundamental reset between (pci.library 2.5)
 //!   UHCMD_USBSUSPEND,
 //!   UHCMD_USBRESUME    IOERR_NOCMD
-//!   UHCMD_QUERYDEVICE  what the controller is (`USBHCInfo`)
+//!   UHCMD_QUERYDEVICE  what the controller is (`USBHCInfo`): with
+//!                      the PCI function it is and its own number for
+//!                      each root hub port (its PORTSC's, `port_map`)
 //!
 //! A transfer to the root hub's address is the root hub's (roothub.zig);
 //! everything else goes to a device slot's endpoint (slots.zig,
@@ -59,8 +61,8 @@ const vl805 = @import("vl805.zig");
 
 pub const DEVICE_NAME = _xhci.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 18;
-const BUILD_DATE = "18.11.2026";
+const DEVICE_REVISION = 19;
+const BUILD_DATE = "29.11.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -265,6 +267,8 @@ fn beginIO(dev: *exec.Device, io: *exec.IORequest) callconv(.c) void {
                 .channels = host.max_slots,
                 .ports = host.ports,
                 .frame = if (host.ready != 0) (_xhci.rt(host, regs.MFINDEX).* & 0x3FFF) >> 3 else 0,
+                .function = if (host.function) |function| addressOf(function) else usbhc.USBHC_NO_FUNCTION,
+                .port_numbers = &host.port_map,
             };
             if (req.std.data) |data| {
                 const count = @min(@as(usize, @intCast(req.std.length)), @sizeOf(usbhc.USBHCInfo));
@@ -390,6 +394,11 @@ fn close(dev: *exec.Device, io: *exec.IORequest) callconv(.c) ?*anyopaque {
 /// The device stays: its units' tasks and blocks stay once made.
 fn expunge(_: *exec.Device) callconv(.c) ?*anyopaque {
     return null;
+}
+
+/// A PCI function's address as PART_PciAddress has it.
+fn addressOf(function: *const pci.PCIDevice) u32 {
+    return @as(u32, function.segment) << 16 | @as(u32, function.bus) << 8 | @as(u32, function.device) << 3 | function.function;
 }
 
 /// The nth xHCI function, in pci.library's order.

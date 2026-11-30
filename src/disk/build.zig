@@ -74,10 +74,12 @@ pub fn parseSets(text: []const u8) ?Sets {
 /// named after its place unless `catalog` names it (`sys/` for the
 /// system's own modules). A module the disk's host tests take in beside
 /// anvil.library, whose strings they import as `strings`, imports its
-/// own under a name of its own. And the set it is in (`Set`), which a
-/// board's disk has or has not. No two programs have one name: the load
-/// file is installed under it.
-pub const Program = struct { disk: []const u8, source: []const u8, name: []const u8, set: Set = .base, imports: []const []const u8 = &.{}, strings: ?[]const u8 = null, strings_as: []const u8 = "strings", catalog: ?[]const u8 = null };
+/// own under a name of its own. The kernels it runs on the AMD graphics
+/// block's compute engine, from the source `gpu_code` names, built into a
+/// code object it embeds as `gpu_code` (`poweros_sdk.addGPUCode`). And the
+/// set it is in (`Set`), which a board's disk has or has not. No two
+/// programs have one name: the load file is installed under it.
+pub const Program = struct { disk: []const u8, source: []const u8, name: []const u8, set: Set = .base, imports: []const []const u8 = &.{}, strings: ?[]const u8 = null, strings_as: []const u8 = "strings", catalog: ?[]const u8 = null, gpu_code: ?[]const u8 = null };
 
 /// A translation of a program's strings: its place on the disk, in
 /// LOCALE:Catalogs/<language>/, the descriptor and the translation it is
@@ -157,6 +159,7 @@ pub const translated_strings = [_]Translated{
     .{ .descriptor = "programs/weather/weather.cd", .translations = "programs/weather/catalogs", .name = "programs/Weather.catalog" },
     .{ .descriptor = "system/clock/clock.cd", .translations = "system/clock/catalogs", .name = "System/Clock.catalog" },
     .{ .descriptor = "system/bluetooth/bluetooth.cd", .translations = "system/bluetooth/catalogs", .name = "System/Bluetooth.catalog" },
+    .{ .descriptor = "system/acpi/acpi.cd", .translations = "system/acpi/catalogs", .name = "System/ACPI.catalog", .wide = true },
     .{ .descriptor = "commodities/emoji/emoji.cd", .translations = "commodities/emoji/catalogs", .name = "Commodities/Emoji.catalog", .except = &not_emoji },
     .{ .descriptor = "libs/anvil/anvil.cd", .translations = "libs/anvil/catalogs", .name = "sys/anvil.catalog" },
     .{ .descriptor = "libs/http/http.cd", .translations = "libs/http/catalogs", .name = "sys/http.catalog" },
@@ -254,25 +257,26 @@ const commands = [_][]const u8{
     "makelink",      "posfs",       "binddrivers", "pciinfo",       "record",
     "audio",         "temperature", "hash",        "break",         "status",
     "cpuclock",      "install",     "update",      "reboot",        "shutdown",
-    "bluetooth",
+    "bluetooth",     "acpi",
 };
 const tests = [_][]const u8{
-    "hello",       "echoargs",    "gfx",       "anim",         "intuition",
-    "console",     "keyboard",    "touch",     "input",        "lines",
-    "nyan",        "plasma",      "audiotest", "fonts",        "screens",
-    "layout",      "classes",     "gadgets",   "listview",     "diskfont",
-    "colorwheel",  "tapedeck",    "pointer",   "crypto",       "bsdsocktest",
-    "asl",         "settings",    "iff",       "datatypes",    "shapes",
-    "styles",      "motion",      "widgets",   "modbusserver", "cores",
-    "scroll",      "listbrowser", "notify",    "icon",         "launch",
-    "drag",        "tap",         "app",       "open",         "engine",
-    "jpeg",        "keysource",   "usbdevice", "scsi",         "sound",
-    "memowner",    "records",     "exall",     "disktest",     "filetest",
-    "speed2d",     "windraw",     "semtest",   "membench",     "glyphs",
-    "ribbon",      "taskbench",   "videodec",  "audiodec",     "film",
-    "commodities", "filmdt",      "watchdog",  "gpu",          "dttime",
-    "names",       "axes",        "bands",     "vchiq",        "expunge",
-    "dtwrite",     "btecho",      "btgatt",    "bthiddevice",
+    "hello",       "echoargs",    "gfx",         "anim",         "intuition",
+    "console",     "keyboard",    "touch",       "input",        "lines",
+    "nyan",        "plasma",      "audiotest",   "fonts",        "screens",
+    "layout",      "classes",     "gadgets",     "listview",     "diskfont",
+    "colorwheel",  "tapedeck",    "pointer",     "crypto",       "bsdsocktest",
+    "asl",         "settings",    "iff",         "datatypes",    "shapes",
+    "styles",      "motion",      "widgets",     "modbusserver", "cores",
+    "scroll",      "listbrowser", "notify",      "icon",         "launch",
+    "drag",        "tap",         "app",         "open",         "engine",
+    "jpeg",        "keysource",   "usbdevice",   "scsi",         "sound",
+    "memowner",    "records",     "exall",       "disktest",     "filetest",
+    "speed2d",     "windraw",     "semtest",     "membench",     "glyphs",
+    "ribbon",      "taskbench",   "videodec",    "audiodec",     "film",
+    "commodities", "filmdt",      "watchdog",    "dttime",       "names",
+    "axes",        "bands",       "vchiq",       "expunge",      "dtwrite",
+    "btecho",      "btgatt",      "bthiddevice", "idle",         "powerbutton",
+    "alarm",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.
@@ -317,6 +321,7 @@ const window_programs = [_]Program{
     .{ .disk = "System/Update", .source = "system/update/update.zig", .name = "sysupdate", .set = .storage },
     .{ .disk = "Installer", .source = "installer/installer.zig", .name = "installer", .set = .storage, .imports = &.{"install"}, .strings = "installer/installer.cd" },
     .{ .disk = "System/SystemScan", .source = "system/systemscan/systemscan.zig", .name = "systemscan", .set = .gui },
+    .{ .disk = "System/ACPI", .source = "system/acpi/acpi.zig", .name = "sysacpi", .set = .gui, .strings = "system/acpi/acpi.cd" },
     .{ .disk = "Commodities/Exchange", .source = "commodities/exchange/exchange.zig", .name = "exchange", .set = .commodities },
     .{ .disk = "Commodities/NoCapsLock", .source = "commodities/nocapslock/nocapslock.zig", .name = "nocapslock", .set = .commodities, .imports = &.{"commodity"} },
     .{ .disk = "Commodities/NumericPad", .source = "commodities/numericpad/numericpad.zig", .name = "numericpad", .set = .commodities, .imports = &.{"commodity"} },
@@ -334,8 +339,10 @@ const inner_commands = [_]Program{
     .{ .disk = "c/net/mountshare", .source = "c/net/mountshare/mountshare.zig", .name = "mountshare", .set = .net, .imports = &.{"smbclient"} },
 };
 
-/// Test programs built with an inner module.
+/// Test programs built with an inner module or code of their own for the
+/// graphics block's compute engine.
 const inner_tests = [_]Program{
+    .{ .disk = "c/test/gpu", .source = "c/test/gpu/gpu.zig", .name = "gpu", .set = .tests, .gpu_code = "c/test/gpu/kernels/fill.zig" },
     .{ .disk = "c/test/raster", .source = "c/test/raster/raster.zig", .name = "raster", .set = .@"3d", .imports = &.{"raster"} },
     .{ .disk = "c/test/cube", .source = "c/test/raster/cube.zig", .name = "cube", .set = .@"3d", .imports = &.{"raster"} },
     .{ .disk = "c/test/facetcube", .source = "c/test/raster/facetcube.zig", .name = "facetcube", .set = .@"3d", .imports = &.{"raster"} },
@@ -554,19 +561,22 @@ const mac_only = [_][]const u8{"emac.device"};
 const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock" };
 /// What the 64-bit machines - RISC-V 64 under SBI, AArch64 under PSCI,
 /// x86-64 under UEFI - have and the ESP32s do not: PCI, the command that
-/// lists it, and the USB controllers and SSDs on it. The install, which
+/// lists it, and the USB controllers and SSDs on it; the command that lists
+/// and saves a firmware's description tables, and the window that shows
+/// them and what the firmware's code describes. The install, which
 /// puts a system onto a card or an SSD for a machine whose firmware loads
 /// a kernel from a partition - an ESP32's kernel is in its flash - and
 /// update.library, C:Update and SYS:System/Update, which bring such a
 /// system up to date from a package. And the
 /// dock in SYS:WBStartup, started with the desktop, the tests of a chip's
-/// video decoder and of the VideoCore firmware's queue, DTS's module with its large tables, and the video codecs
+/// video decoder, of the VideoCore firmware's queue and of the cores' idle
+/// states, DTS's module with its large tables, and the video codecs
 /// in software: the ESP32s have neither the room for them on their flash
 /// disks nor the speed, and the 64-bit machines' disks are RAM.
 /// chip.vcodec goes with them: it drives videodec.resource, which no
 /// ESP32 has, and carries the parameter-set readers it reads a stream's
 /// colours with - 60 KB for a chip that is not there.
-const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "WBStartup/Dock", "videodec", "vchiq", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime" };
+const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime" };
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.
@@ -593,6 +603,7 @@ const no_3d = [_][]const u8{ "facet.library", "raster", "cube", "facetcube", "fa
 const rv64_only_files = [_][]const u8{
     "System/Docs/Update.md",
     "System/Docs/SystemScan.md",
+    "System/Docs/ACPI.md",
     "tests/datatypes/Paints.json",
 };
 
@@ -1095,6 +1106,7 @@ pub const files = [_]File{
     .{ .disk = "System/Docs/Network.md", .source = "system/network/README.md" },
     .{ .disk = "System/Docs/Update.md", .source = "system/update/README.md" },
     .{ .disk = "System/Docs/SystemScan.md", .source = "system/systemscan/README.md" },
+    .{ .disk = "System/Docs/ACPI.md", .source = "system/acpi/README.md" },
     // SYS:Commodities/Docs - the same for the commodities.
     .{ .disk = "Commodities/Docs/Exchange.md", .source = "commodities/exchange/README.md" },
     .{ .disk = "Commodities/Docs/NoCapsLock.md", .source = "commodities/nocapslock/README.md" },
@@ -1138,7 +1150,7 @@ pub fn build(b: *std.Build) void {
     }
     for (programs) |program| {
         if (!builtFor(program, chip)) continue;
-        var imports: [inner_modules.len + 1]std.Build.Module.Import = undefined;
+        var imports: [inner_modules.len + 2]std.Build.Module.Import = undefined;
         var count: usize = 0;
         for (program.imports) |name| {
             for (inner) |import| {
@@ -1150,6 +1162,11 @@ pub fn build(b: *std.Build) void {
         if (program.strings) |descriptor| {
             const catalog_name = program.catalog orelse b.fmt("{s}.catalog", .{program.disk});
             imports[count] = .{ .name = program.strings_as, .module = poweros_sdk.addStrings(b, sdk, b.path(descriptor), catalog_name) };
+            count += 1;
+        }
+        if (program.gpu_code) |kernels| {
+            const code = poweros_sdk.addGPUCode(b, b.path(kernels), program.name);
+            imports[count] = .{ .name = "gpu_code", .module = b.createModule(.{ .root_source_file = code }) };
             count += 1;
         }
         const seg = poweros_sdk.addProgram(b, sdk, .{

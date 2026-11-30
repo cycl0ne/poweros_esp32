@@ -7,6 +7,7 @@ usb.library/CloseUSBPipe
 usb.library/DoUSBControl
 usb.library/FindUSBEndpoint
 usb.library/FindUSBInterface
+usb.library/GetUSBSocket
 usb.library/GetUSBString
 usb.library/NextUSBDescriptor
 usb.library/ObtainUSBDeviceList
@@ -322,6 +323,72 @@ usb.library/StopUSB
 
    EXAMPLES
 	    const hid = ub.FindUSBInterface(device, null, d.USB_CLASS_HID, -1, -1) orelse return;
+usb.library/GetUSBSocket                              usb.library/GetUSBSocket
+
+   NAME
+	GetUSBSocket -- The socket of the machine's that a device is plugged into, as the board or the machine's firmware describes it.
+
+   SYNOPSIS
+	    fn GetUSBSocket(base: *UsbBase, device: *usb.USBDevice, socket: *st.UsbSocket) bool
+
+   SINCE
+	1.21. LVO -88.
+
+   INPUTS
+	- `device` - a device on the list (ObtainUSBDeviceList), plugged into
+	  a root port or behind hubs.
+	- `socket` - what is answered: the socket's kind, whether it is on the
+	  case and something can be plugged into it, the side of the case and
+	  the number the machine gives it (`st.UsbSocket`).
+
+   RESULT
+	True when `socket` is filled; false for a root hub, and where nothing
+	describes the socket of the root port the device is behind.
+
+   BEHAVIOR
+	The socket is that of the root port the device is plugged into, or
+	the first hub on its way to it is: what a person plugged in, and a
+	device behind a hub is in that socket as much as the hub is. The
+	root port is named as its controller numbers its ports - the bus asks
+	the controller once it has opened it (UHCMD_QUERYDEVICE) - and found
+	among the sockets the bus's own part describes (PART_UsbSockets), or,
+	where it describes none, for a controller on PCI, those of the part
+	of its PCI function (PARTKIND_PCI_FUNCTION, PART_PciAddress) - a
+	board that describes its first xHCI function on PCI as its own USB
+	part leaves its sockets to the firmware. Such a part may be added
+	while the system runs (a machine's firmware is read once it does),
+	and is looked for on each call: a device plugged in before it came is
+	answered all the same.
+
+   CONTEXT
+	- Waits: no. expansion.library is opened, which the ROM has.
+	- Interrupts: no.
+	- Locks: the caller holds the device list (ObtainUSBDeviceList), and
+	  `device` is not taken away while it does; none of the library's
+	  are taken.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	`socket` is the caller's; nothing is kept.
+
+   NOTES
+	A socket is described by the board's tag list for its own
+	controllers, and by the firmware's tables for those on PCI:
+	acpi.resource writes a part for each xHCI function whose ports they
+	describe. A machine that describes neither has no sockets to answer.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`ObtainUSBDeviceList`, `sdk/libs/expansion/systemtags.zig`
+	(`UsbSocket`)
+
+   EXAMPLES
+	    var socket: st.UsbSocket = .{};
+	    if (ub.GetUSBSocket(device, &socket) and socket.kind == st.USBSOCKET_C) {
+	        // plugged into a USB-C socket
+	    }
 usb.library/GetUSBString                              usb.library/GetUSBString
 
    NAME

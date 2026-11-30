@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! power.resource's functions: what the machine can do about its own
-//! power, turning it off, and who is told when its power button is
-//! pressed. A resource: no Open or Close, its first function in the first
-//! slot. The base comes from OpenResource("power.resource").
+//! power, turning it off and having it come back on at a time, and who
+//! is told when its power button is pressed. A resource: no Open or
+//! Close, its first function in the first slot. The base comes from
+//! OpenResource("power.resource").
 ##include libs/exec/exec as exec
 ##include resources/power as power
 ##basetype PowerBase
@@ -15,8 +16,15 @@ u32 PowerAbilities()
 /// The machine turned off. It returns only where that could not be done.
 void PowerOff()
 /// `signals` sent to `task` when the machine's power button is pressed;
-/// null on a machine with no such button, or without memory.
+/// null on a machine with no such button nor firmware code that may
+/// describe one, or without memory.
 ?*power.PowerNotify AddPowerNotify(*exec.Task task, u32 signals)
 /// No more of that.
 void RemPowerNotify(?*power.PowerNotify notify)
+/// The machine woken `seconds` from now once it is off (PowerOff); 0
+/// takes the wake away. POWERERR_*.
+u32 SetPowerWake(u32 seconds)
+/// The machine shut down as an unheard press of its button shuts it
+/// down - its drives stopped, then off -, `why` said in the log.
+void ShutDown(?[*:0]const u8 why)
 ##end

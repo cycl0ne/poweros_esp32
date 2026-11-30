@@ -212,6 +212,8 @@ pub const RTGBF_DIRECT_FLIP: u32 = 1 << 11;
 /// Its display's planes scale: a band whose buffer is not the mode's
 /// size is read by the display as it is, and scaled by it, by the ratio
 /// of the buffer's width to the mode's (`RtgBand`). Said by the driver.
+/// On a board that is flipped between frames, bands its planes do not
+/// scale are refused by its `show` and made in a frame.
 pub const RTGBF_SCALES: u32 = 1 << 12;
 
 /// RtgBoardInfo.caps: which ops the driver filled in, and what the
@@ -433,6 +435,10 @@ pub const RtgBoardSpec = extern struct {
     /// buffers shown (`RTGSHOW_DIRECT`). 0: none - it has a picture of
     /// its own, which the library composes. 1: one whole buffer. More:
     /// bands as they are shown (`RtgBand`), a repeating one among them.
+    /// On a board with `flip`, more than one is planes that read two
+    /// bands or more themselves while none of them is written in, handed
+    /// over with its `show` (`RTGSHOW_DIRECT`); the pictures are made in
+    /// frames otherwise.
     /// A driver that knows it only once the hardware has answered writes
     /// `RtgBoard.direct_bands`, and `RtgBoard.ops` where the ops hang on
     /// it too, before its `attach` answers.
@@ -543,7 +549,12 @@ pub const RtgBoardOps = extern struct {
     /// `RTGSHOW_MODE_CHANGED` it is handed the frame the display is to
     /// read from the start (`RtgShow.frame`), the whole picture in it;
     /// without it, it changes nothing, and the pictures reach the display
-    /// through `flip`.
+    /// through `flip` - but on a board whose display reads several bands
+    /// itself (`RtgBoardSpec.direct_bands`): in the mode it is in, a show
+    /// with `RTGSHOW_DIRECT` and two bands or more hands them over, to be
+    /// read until the next `flip`. Bands it refuses are made in a frame:
+    /// the show is asked again without the flag, and the picture flipped
+    /// to.
     ///
     /// Without `RTGSHOW_MODE_CHANGED` the board is in `mode` already and
     /// only what it shows changes: on any answer but RTGERR_OK the board
@@ -758,8 +769,10 @@ pub const RtgEngineOps = extern struct {
     blend_rect: ?*const fn (*RtgBoard, *RtgBitMap, *const bitmaps.RtgRect, u32) callconv(.c) i32 = null,
     /// Scale the pixels' part of the given width and height to the
     /// rectangle's size, mixing neighbouring pixels, and lay the result
-    /// over it by its coverage. The rectangle lies wholly inside the
-    /// buffer.
+    /// over it by its coverage - or, where the pixels' flags hold
+    /// `RTGPIXF_STORE`, put each pixel down as it is, its alpha with it,
+    /// or answer RTGERR_NOT_SUPPORTED. The rectangle lies wholly inside
+    /// the buffer.
     scale_pixels: ?*const fn (*RtgBoard, *RtgBitMap, *const bitmaps.RtgRect, *const bitmaps.RtgPixels, u32, u32) callconv(.c) i32 = null,
 };
 
@@ -854,7 +867,14 @@ pub const RTG_MAX_BANDS = 8;
 /// BoardControl's `what`. Everything below RTGCTRL_DRIVER means the same
 /// on every board; a driver's own start at RTGCTRL_DRIVER and are listed
 /// with the driver.
+///
+/// RTGCTRL_SETTLED answers once what the board began in the background
+/// as it was made has ended - RTGERR_OK - so that a hang in it is the
+/// driver's as much as one in its binding; RTGERR_NOT_SUPPORTED from a
+/// board that began nothing of the kind. `C:Rtg TRIED` asks every board
+/// before it takes the drivers' names out of ENVARC:Sys/display.trying.
 pub const RTGCTRL_RESET_STATS: u32 = 1;
+pub const RTGCTRL_SETTLED: u32 = 2;
 pub const RTGCTRL_DRIVER: u32 = 0x1000;
 
 /// What `AddRtgNotify` answers, for `RemRtgNotify` to give back. The

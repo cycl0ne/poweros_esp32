@@ -333,4 +333,10 @@ bool KillTask(*exec.Task task)
 /// waiting, on whichever core; null when none has it. It may end as soon
 /// as the call returns.
 ?*exec.Task FindTaskById(u32 id)
+/// Formatted text out on the raw port and into the system log (SINCE
+/// 1.48), as RawDoFmt formats it, each line whole: held until it is
+/// complete, kept in the log in one piece with the time and the writer
+/// in front, and sent in the writer's turn, so that two writers' lines
+/// never mix. What kprintf and klog call.
+void RawPutFmt([*:0]const u8 format_string, ?*const anyopaque data_stream)
 ##end
