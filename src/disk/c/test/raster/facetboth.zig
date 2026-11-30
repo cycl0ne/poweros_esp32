@@ -254,7 +254,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.109 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.110 (30.11.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -726,6 +726,40 @@ fn shippedShared(groups: *const shader.Groups) callconv(.c) void {
         into.* = .{
             .p = .{ p[0] + along[0], p[1] + along[1], 0.75 - 0.25 * t, 1 },
             .c = .{ 0.25 * (t + 1), 0.25 * @as(f32, @floatFromInt(next + 1)), @as(f32, @floatFromInt(count)) / 16, 0.5 },
+            .uv = .{ 0, 0 },
+        };
+    }
+}
+
+/// `shipped_shared_far`'s function, which the cores run and the V3D does
+/// not: `shippedShared`'s triangles, each corner's green handed through the
+/// far end of the 32748 bytes the group shares, `far` first and the corners
+/// and the count after it, as the V3D lays the program's out (since 1.110).
+fn shippedSharedFar(groups: *const shader.Groups) callconv(.c) void {
+    const Shared = extern struct { far: [8180]u32, corners: [3][2]f32, count: u32 };
+    const out = groups.resources.storage(Vertex, 0, 0) orelse return;
+    const along = groups.resources.constants([2]f32).*;
+    const held = groups.sharedAs(Shared, 1) orelse return;
+    const shared = &held[0];
+    const triangle = groups.group[0];
+    const t: f32 = @floatFromInt(triangle);
+    // Each invocation's corner and its number at the far end, up to the
+    // first barrier.
+    for (&shared.corners, 0..) |*into, corner| {
+        const second: f32 = if (corner == 1) 1 else 0;
+        const third: f32 = if (corner == 2) 1 else 0;
+        into.* = .{ -0.75 + 0.25 * t + 0.75 * second + 0.375 * third, -0.625 + 0.25 * t + 1.25 * third };
+        shared.far[8179 - corner] = @intCast(corner + 1);
+    }
+    shared.count = 0;
+    for (0..3) |corner| shared.count += @intCast(corner + 1);
+    for (out[triangle * 3 ..][0..3], 0..) |*into, corner| {
+        const next: usize = if (corner == 2) 0 else corner + 1;
+        const p = shared.corners[next];
+        const handed = shared.far[8179 - next];
+        into.* = .{
+            .p = .{ p[0] + along[0], p[1] + along[1], 0.75 - 0.25 * t, 1 },
+            .c = .{ 0.25 * (t + 1), 0.25 * @as(f32, @floatFromInt(handed)), @as(f32, @floatFromInt(shared.count)) / 16, 0.5 },
             .uv = .{ 0, 0 },
         };
     }
@@ -4085,6 +4119,8 @@ const shipped_entries = [_]shader.Entry{
     shader.fragment("shipped partly in loop", curveFragment(partlyInLoopOf), 4),
     // textureSize and textureSamples of an image of four (since 1.109).
     shader.fragment("shipped size four", &fourSizedFragment, 2),
+    // "shipped shared" through 32 KiB of shared memory (since 1.110).
+    shader.computeGroup("shipped shared far", &shippedSharedFar, .{ 3, 1, 1 }, 32748),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -4443,7 +4479,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_wide_stored),          shader.Spirv.of(&shipped_wide_numbers),     shader.Spirv.of(&shipped_narrow_stored),       shader.Spirv.of(&shipped_narrow_numbers),
     shader.Spirv.of(&shipped_snorm_stored),         shader.Spirv.of(&shipped_snorm_numbers),    shader.Spirv.of(&shipped_ten_stored),          shader.Spirv.of(&shipped_ten_numbers),
     shader.Spirv.of(&shipped_robust),               shader.Spirv.of(&shipped_robust_read),      shader.Spirv.of(&shipped_robust_vertex),       shader.Spirv.of(&shipped_partly_in_loop),
-    shader.Spirv.of(&shipped_size_four),
+    shader.Spirv.of(&shipped_size_four),            shader.Spirv.of(&shipped_shared_far),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -12307,6 +12343,175 @@ const shipped_shared = [_]u32{
     0x000000A6, 0x0000001F, 0x000100FD, 0x00010038,
 };
 
+/// glslc's own output, at -O, for "shipped shared" through 32 KiB of shared
+/// memory: the V3D's half of "shipped compute: 32 KiB of shared memory",
+/// whose cores' half is `shippedSharedFar` (facet 1.264; since 1.110). The
+/// V3D's host tests' glslc_shared_far.
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped shared far" (facet 1.264): "shipped shared"'s
+/// // triangles, each corner's green handed through the far end of 32 KiB
+/// // of shared memory across the barrier: far[] first, 32720 bytes, the
+/// // corners and the count after it, 32748 bytes in all, of the 32 KiB
+/// // v3dv and llvmpipe let a workgroup have.
+/// layout(local_size_x = 3) in;
+/// layout(std430, set = 0, binding = 0) buffer Computed { float f[]; } computed;
+/// layout(push_constant) uniform Along { vec2 along; } pushed;
+/// shared uint far[8180];
+/// shared vec2 corners[3];
+/// shared uint count;
+/// void main() {
+///     uint triangle = gl_WorkGroupID.x;
+///     uint corner = gl_LocalInvocationID.x;
+///     float t = float(triangle);
+///     float second = corner == 1u ? 1.0 : 0.0;
+///     float third = corner == 2u ? 1.0 : 0.0;
+///     corners[corner] = vec2(-0.75 + 0.25 * t + 0.75 * second + 0.375 * third, -0.625 + 0.25 * t + 1.25 * third);
+///     far[8179u - corner] = corner + 1u;
+///     count = 0u;
+///     barrier();
+///     atomicAdd(count, corner + 1u);
+///     uint next = corner == 2u ? 0u : corner + 1u;
+///     vec2 p = corners[next];
+///     uint green = far[8179u - next];
+///     barrier();
+///     uint at = gl_GlobalInvocationID.x * 10u;
+///     computed.f[at + 0u] = p.x + pushed.along.x;
+///     computed.f[at + 1u] = p.y + pushed.along.y;
+///     computed.f[at + 2u] = 0.75 - 0.25 * t;
+///     computed.f[at + 3u] = 1.0;
+///     computed.f[at + 4u] = 0.25 * (t + 1.0);
+///     computed.f[at + 5u] = 0.25 * float(green);
+///     computed.f[at + 6u] = float(count) / 16.0;
+///     computed.f[at + 7u] = 0.5;
+///     computed.f[at + 8u] = 0.0;
+///     computed.f[at + 9u] = 0.0;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp shipped_shared_far.comp -o shipped_shared_far.spv   # 688 words
+/// spirv-val --target-env vulkan1.0 shipped_shared_far.spv   # no output, and 0
+/// ```
+const shipped_shared_far = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x000000C1, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x00000011, 0x00000069,
+    0x00060010, 0x00000004, 0x00000011, 0x00000003, 0x00000001, 0x00000001,
+    0x00040047, 0x0000000B, 0x0000000B, 0x0000001A, 0x00040047, 0x00000011,
+    0x0000000B, 0x0000001B, 0x00040047, 0x00000069, 0x0000000B, 0x0000001C,
+    0x00040047, 0x0000006E, 0x00000006, 0x00000004, 0x00030047, 0x0000006F,
+    0x00000003, 0x00050048, 0x0000006F, 0x00000000, 0x00000023, 0x00000000,
+    0x00040047, 0x00000071, 0x00000021, 0x00000000, 0x00040047, 0x00000071,
+    0x00000022, 0x00000000, 0x00030047, 0x00000078, 0x00000002, 0x00050048,
+    0x00000078, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x000000B5,
+    0x0000000B, 0x00000019, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000000, 0x00040017,
+    0x00000009, 0x00000006, 0x00000003, 0x00040020, 0x0000000A, 0x00000001,
+    0x00000009, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001, 0x0004002B,
+    0x00000006, 0x0000000C, 0x00000000, 0x00040020, 0x0000000D, 0x00000001,
+    0x00000006, 0x0004003B, 0x0000000A, 0x00000011, 0x00000001, 0x00030016,
+    0x00000014, 0x00000020, 0x0004002B, 0x00000006, 0x0000001B, 0x00000001,
+    0x00020014, 0x0000001C, 0x0004002B, 0x00000014, 0x0000001E, 0x3F800000,
+    0x0004002B, 0x00000014, 0x0000001F, 0x00000000, 0x0004002B, 0x00000006,
+    0x00000023, 0x00000002, 0x00040017, 0x00000026, 0x00000014, 0x00000002,
+    0x0004002B, 0x00000006, 0x00000027, 0x00000003, 0x0004001C, 0x00000028,
+    0x00000026, 0x00000027, 0x00040020, 0x00000029, 0x00000004, 0x00000028,
+    0x0004003B, 0x00000029, 0x0000002A, 0x00000004, 0x0004002B, 0x00000014,
+    0x0000002C, 0xBF400000, 0x0004002B, 0x00000014, 0x0000002D, 0x3E800000,
+    0x0004002B, 0x00000014, 0x00000031, 0x3F400000, 0x0004002B, 0x00000014,
+    0x00000035, 0x3EC00000, 0x0004002B, 0x00000014, 0x00000039, 0xBF200000,
+    0x0004002B, 0x00000014, 0x0000003D, 0x3FA00000, 0x00040020, 0x00000042,
+    0x00000004, 0x00000026, 0x0004002B, 0x00000006, 0x00000044, 0x00001FF4,
+    0x0004001C, 0x00000045, 0x00000006, 0x00000044, 0x00040020, 0x00000046,
+    0x00000004, 0x00000045, 0x0004003B, 0x00000046, 0x00000047, 0x00000004,
+    0x0004002B, 0x00000006, 0x00000048, 0x00001FF3, 0x00040020, 0x0000004D,
+    0x00000004, 0x00000006, 0x0004003B, 0x0000004D, 0x0000004F, 0x00000004,
+    0x0004002B, 0x00000006, 0x00000050, 0x00000108, 0x0004003B, 0x0000000A,
+    0x00000069, 0x00000001, 0x0004002B, 0x00000006, 0x0000006C, 0x0000000A,
+    0x0003001D, 0x0000006E, 0x00000014, 0x0003001E, 0x0000006F, 0x0000006E,
+    0x00040020, 0x00000070, 0x00000002, 0x0000006F, 0x0004003B, 0x00000070,
+    0x00000071, 0x00000002, 0x00040015, 0x00000072, 0x00000020, 0x00000001,
+    0x0004002B, 0x00000072, 0x00000073, 0x00000000, 0x0003001E, 0x00000078,
+    0x00000026, 0x00040020, 0x00000079, 0x00000009, 0x00000078, 0x0004003B,
+    0x00000079, 0x0000007A, 0x00000009, 0x00040020, 0x0000007B, 0x00000009,
+    0x00000014, 0x00040020, 0x0000007F, 0x00000002, 0x00000014, 0x0004002B,
+    0x00000006, 0x00000093, 0x00000004, 0x0004002B, 0x00000006, 0x0000009A,
+    0x00000005, 0x0004002B, 0x00000006, 0x000000A1, 0x00000006, 0x0004002B,
+    0x00000006, 0x000000A9, 0x00000007, 0x0004002B, 0x00000014, 0x000000AB,
+    0x3F000000, 0x0004002B, 0x00000006, 0x000000AE, 0x00000008, 0x0004002B,
+    0x00000006, 0x000000B2, 0x00000009, 0x0006002C, 0x00000009, 0x000000B5,
+    0x00000027, 0x0000001B, 0x0000001B, 0x0004002B, 0x00000014, 0x000000BF,
+    0x3D800000, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x00050041, 0x0000000D, 0x0000000E, 0x0000000B,
+    0x0000000C, 0x0004003D, 0x00000006, 0x0000000F, 0x0000000E, 0x00050041,
+    0x0000000D, 0x00000012, 0x00000011, 0x0000000C, 0x0004003D, 0x00000006,
+    0x00000013, 0x00000012, 0x00040070, 0x00000014, 0x00000018, 0x0000000F,
+    0x000500AA, 0x0000001C, 0x0000001D, 0x00000013, 0x0000001B, 0x000500AA,
+    0x0000001C, 0x00000024, 0x00000013, 0x00000023, 0x00050085, 0x00000014,
+    0x0000002F, 0x0000002D, 0x00000018, 0x00050081, 0x00000014, 0x00000030,
+    0x0000002C, 0x0000002F, 0x000600A9, 0x00000014, 0x00000033, 0x0000001D,
+    0x00000031, 0x0000001F, 0x00050081, 0x00000014, 0x00000034, 0x00000030,
+    0x00000033, 0x000600A9, 0x00000014, 0x00000037, 0x00000024, 0x00000035,
+    0x0000001F, 0x00050081, 0x00000014, 0x00000038, 0x00000034, 0x00000037,
+    0x00050081, 0x00000014, 0x0000003C, 0x00000039, 0x0000002F, 0x000600A9,
+    0x00000014, 0x0000003F, 0x00000024, 0x0000003D, 0x0000001F, 0x00050081,
+    0x00000014, 0x00000040, 0x0000003C, 0x0000003F, 0x00050050, 0x00000026,
+    0x00000041, 0x00000038, 0x00000040, 0x00050041, 0x00000042, 0x00000043,
+    0x0000002A, 0x00000013, 0x0003003E, 0x00000043, 0x00000041, 0x00050082,
+    0x00000006, 0x0000004A, 0x00000048, 0x00000013, 0x00050080, 0x00000006,
+    0x0000004C, 0x00000013, 0x0000001B, 0x00050041, 0x0000004D, 0x0000004E,
+    0x00000047, 0x0000004A, 0x0003003E, 0x0000004E, 0x0000004C, 0x0003003E,
+    0x0000004F, 0x0000000C, 0x000400E0, 0x00000023, 0x00000023, 0x00000050,
+    0x000700EA, 0x00000006, 0x00000053, 0x0000004F, 0x0000001B, 0x0000000C,
+    0x0000004C, 0x000600A9, 0x00000006, 0x000000C0, 0x00000024, 0x0000000C,
+    0x0000004C, 0x00050041, 0x00000042, 0x00000061, 0x0000002A, 0x000000C0,
+    0x0004003D, 0x00000026, 0x00000062, 0x00000061, 0x00050082, 0x00000006,
+    0x00000065, 0x00000048, 0x000000C0, 0x00050041, 0x0000004D, 0x00000066,
+    0x00000047, 0x00000065, 0x0004003D, 0x00000006, 0x00000067, 0x00000066,
+    0x000400E0, 0x00000023, 0x00000023, 0x00000050, 0x00050041, 0x0000000D,
+    0x0000006A, 0x00000069, 0x0000000C, 0x0004003D, 0x00000006, 0x0000006B,
+    0x0000006A, 0x00050084, 0x00000006, 0x0000006D, 0x0000006B, 0x0000006C,
+    0x00050051, 0x00000014, 0x00000077, 0x00000062, 0x00000000, 0x00060041,
+    0x0000007B, 0x0000007C, 0x0000007A, 0x00000073, 0x0000000C, 0x0004003D,
+    0x00000014, 0x0000007D, 0x0000007C, 0x00050081, 0x00000014, 0x0000007E,
+    0x00000077, 0x0000007D, 0x00060041, 0x0000007F, 0x00000080, 0x00000071,
+    0x00000073, 0x0000006D, 0x0003003E, 0x00000080, 0x0000007E, 0x00050080,
+    0x00000006, 0x00000082, 0x0000006D, 0x0000001B, 0x00050051, 0x00000014,
+    0x00000084, 0x00000062, 0x00000001, 0x00060041, 0x0000007B, 0x00000085,
+    0x0000007A, 0x00000073, 0x0000001B, 0x0004003D, 0x00000014, 0x00000086,
+    0x00000085, 0x00050081, 0x00000014, 0x00000087, 0x00000084, 0x00000086,
+    0x00060041, 0x0000007F, 0x00000088, 0x00000071, 0x00000073, 0x00000082,
+    0x0003003E, 0x00000088, 0x00000087, 0x00050080, 0x00000006, 0x0000008A,
+    0x0000006D, 0x00000023, 0x00050083, 0x00000014, 0x0000008D, 0x00000031,
+    0x0000002F, 0x00060041, 0x0000007F, 0x0000008E, 0x00000071, 0x00000073,
+    0x0000008A, 0x0003003E, 0x0000008E, 0x0000008D, 0x00050080, 0x00000006,
+    0x00000090, 0x0000006D, 0x00000027, 0x00060041, 0x0000007F, 0x00000091,
+    0x00000071, 0x00000073, 0x00000090, 0x0003003E, 0x00000091, 0x0000001E,
+    0x00050080, 0x00000006, 0x00000094, 0x0000006D, 0x00000093, 0x00050081,
+    0x00000014, 0x00000096, 0x00000018, 0x0000001E, 0x00050085, 0x00000014,
+    0x00000097, 0x0000002D, 0x00000096, 0x00060041, 0x0000007F, 0x00000098,
+    0x00000071, 0x00000073, 0x00000094, 0x0003003E, 0x00000098, 0x00000097,
+    0x00050080, 0x00000006, 0x0000009B, 0x0000006D, 0x0000009A, 0x00040070,
+    0x00000014, 0x0000009D, 0x00000067, 0x00050085, 0x00000014, 0x0000009E,
+    0x0000002D, 0x0000009D, 0x00060041, 0x0000007F, 0x0000009F, 0x00000071,
+    0x00000073, 0x0000009B, 0x0003003E, 0x0000009F, 0x0000009E, 0x00050080,
+    0x00000006, 0x000000A2, 0x0000006D, 0x000000A1, 0x0004003D, 0x00000006,
+    0x000000A3, 0x0000004F, 0x00040070, 0x00000014, 0x000000A4, 0x000000A3,
+    0x00050085, 0x00000014, 0x000000A6, 0x000000A4, 0x000000BF, 0x00060041,
+    0x0000007F, 0x000000A7, 0x00000071, 0x00000073, 0x000000A2, 0x0003003E,
+    0x000000A7, 0x000000A6, 0x00050080, 0x00000006, 0x000000AA, 0x0000006D,
+    0x000000A9, 0x00060041, 0x0000007F, 0x000000AC, 0x00000071, 0x00000073,
+    0x000000AA, 0x0003003E, 0x000000AC, 0x000000AB, 0x00050080, 0x00000006,
+    0x000000AF, 0x0000006D, 0x000000AE, 0x00060041, 0x0000007F, 0x000000B0,
+    0x00000071, 0x00000073, 0x000000AF, 0x0003003E, 0x000000B0, 0x0000001F,
+    0x00050080, 0x00000006, 0x000000B3, 0x0000006D, 0x000000B2, 0x00060041,
+    0x0000007F, 0x000000B4, 0x00000071, 0x00000073, 0x000000B3, 0x0003003E,
+    0x000000B4, 0x0000001F, 0x000100FD, 0x00010038,
+};
+
 /// glslc's own output, at -O: `shippedReadonly`, each corner's place read
 /// from a readonly buffer at the invocation's global id, which the V3D reads
 /// through the TMU because it differs from lane to lane (since 1.68).
@@ -14462,7 +14667,7 @@ const Side = struct {
     counters_set: ?*facet.DescriptorSet = null,
     compute_layout: ?*facet.PipelineLayout = null,
     /// The cores' functions, then the shipped ones' (since 1.59).
-    compute_pipelines: [7]?*facet.Pipeline = @splat(null),
+    compute_pipelines: [8]?*facet.Pipeline = @splat(null),
     /// The pipelines of the case being drawn.
     made: [8]?*facet.Pipeline = @splat(null),
     made_count: u32 = 0,
@@ -14619,7 +14824,7 @@ const Side = struct {
         fb.UpdateDescriptorSets(device, 2, &buffer_writes, 0, null);
         const compute_push = facet.PushConstantRange{ .stage_flags = facet.SHADER_STAGE_COMPUTE, .size = 8 };
         try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.compute_set_layout), .push_constant_range_count = 1, .push_constant_ranges = @ptrCast(&compute_push) }, &side.compute_layout), error.Refused);
-        const compute_infos = [7]facet.ComputePipelineCreateInfo{
+        const compute_infos = [8]facet.ComputePipelineCreateInfo{
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "vertices" }, .layout = side.compute_layout.? },
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "numbers" }, .layout = side.compute_layout.? },
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped vertices" }, .layout = side.compute_layout.? },
@@ -14627,6 +14832,7 @@ const Side = struct {
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped shared" }, .layout = side.compute_layout.? },
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped readonly" }, .layout = side.compute_layout.? },
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped branches" }, .layout = side.compute_layout.? },
+            .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped shared far" }, .layout = side.compute_layout.? },
         };
         try expect(fb.CreateComputePipelines(device, null, compute_infos.len, &compute_infos, &side.compute_pipelines), error.Refused);
         // "shipped robust"'s set: the same two buffers, each bound short
@@ -16894,6 +17100,20 @@ const Cases = struct {
         side.draw(0, 9);
         side.end();
     }
+    /// `shippedShared`'s triangles again, moved the same way, each corner's
+    /// green handed through the far end of 32 KiB of shared memory: as
+    /// much as a workgroup may have, v3dv's and llvmpipe's (facet 1.264;
+    /// since 1.110). Three groups of it, which the V3D's dispatch has
+    /// next to each other: a group given less would reach into the next.
+    fn shippedSharedFar(side: *Side) Failure!void {
+        side.compute(7, .{ -0.03125, 0.0625 });
+        side.fb.CmdDispatch(side.commands.?, 3, 1, 1);
+        side.begin(.{});
+        try side.use(.{ .blend = true });
+        side.drawComputed();
+        side.draw(0, 9);
+        side.end();
+    }
     /// Triangles whose corners a compute shader reads from a readonly
     /// buffer at each invocation's global id, written here first: on the
     /// V3D through the TMU, because the id differs from lane to lane; until
@@ -18762,6 +18982,8 @@ const cases = [_]Case{
     .{ .name = "shipped compute: writes vertices", .run = &Cases.shippedVertices },
     .{ .name = "shipped compute: writes a draw's numbers", .run = &Cases.shippedNumbers },
     .{ .name = "shipped compute: shared memory and barriers", .run = &Cases.shippedShared },
+    // 1.110: the same through 32 KiB of it (facet 1.264).
+    .{ .name = "shipped compute: 32 KiB of shared memory", .run = &Cases.shippedSharedFar },
     .{ .name = "shipped compute: reads a buffer at each invocation's id", .run = &Cases.shippedReadonly },
     .{ .name = "shipped compute: kept branches, under the mask and uniform", .run = &Cases.shippedBranches },
     .{ .name = "shipped vertex branches", .run = Cases.numbered("shipped vertex branch") },

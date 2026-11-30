@@ -580,10 +580,13 @@ pub const max_point_size = 256;
 /// for: the invocations it may declare along each axis, the invocations of a
 /// group in all - a group runs on one core, one call of the function, so this
 /// is how long a loop it is - and the bytes a group's invocations share,
-/// which the library finds for each worker of a dispatch.
+/// which the library finds for each worker of a dispatch. Those bytes are
+/// 32 KiB, as v3dv's (V3D_MAX_COMPUTE_SHARED_MEMORY_SIZE,
+/// v3d_limits.h:79) and llvmpipe's (max_local_size, lp_screen.c:177) are;
+/// until 1.264 they were 16 KiB, the least Vulkan allows.
 pub const max_compute_work_group_size = [3]u32{ 1024, 1024, 64 };
 pub const max_compute_work_group_invocations = 1024;
-pub const max_compute_shared_memory_size = 16 * 1024;
+pub const max_compute_shared_memory_size = 32 * 1024;
 
 /// What a timestamp's unit is in nanoseconds: the E-clock as the library
 /// reads it is microseconds (facet_base.now).

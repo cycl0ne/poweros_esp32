@@ -4127,7 +4127,18 @@ On the CM5 FacetBoth 1.59 has two new cases, "shipped compute: writes vertices" 
 
 Where it is not v3dv's:
 - The shared memory is carved from the frame's chunks, not a buffer object of its own. A dispatch that cannot have it, or whose bytes are past 32 bits, runs on the cores.
-- A workgroup has 16 KiB of shared memory, facet's maxComputeSharedMemorySize (instance/_instance.zig), where v3dv's is 32 KiB (V3D_MAX_COMPUTE_SHARED_MEMORY_SIZE, v3d_limits.h:79). A pipeline past it is refused when it is made (createcomputepipelines.zig), and the compiler refuses it too.
+
+**Done in 1.264: 32 KiB of shared memory a workgroup** (until then a left-out, *facet-wide*: facet's limit was 16 KiB, the least Vulkan allows).
+- **The limit.** maxComputeSharedMemorySize is 32 KiB on both devices: v3dv's (V3D_MAX_COMPUTE_SHARED_MEMORY_SIZE, v3d_limits.h:79) and llvmpipe's (max_local_size, lp_screen.c:177). It is `_instance.max_compute_shared_memory_size`, which CreateComputePipelines holds a pipeline's entry to, and the V3D compiler's `most_shared`, which it holds a module to.
+- **Nothing else had to change.** The cores find a group's memory on the heap, a block for each worker of a dispatch (`_compute.dispatch`). The V3D carves the program's size times the workgroups from the frame's chunks, which grow to fit, and runs the dispatch on the cores where it cannot (v3dv_cmd_buffer.c:4434-4445). The SDK's entry holds up to 63 KiB.
+- **The host tests:**
+  - the cores' group test makes a pipeline of 32 KiB and refuses one of 33 KiB, where it refused 32;
+  - the V3D's shared layout's largest float array is now 8192, and a module's 8175 floats with its other variables, 32764 bytes; 8193 and 8176 are refused;
+  - `glslc_shared_far` compiles to a program of 32748 bytes of shared memory and two barriers, where until then it was refused;
+  - `glslc_shared_whole`, `a[8191]` and `b` after it, is made at 32768 bytes exactly, and refused with `a[8192]`.
+- **FacetProbe 1.67** checks the limit is 32 KiB, that a group sharing 32 KiB is made and one sharing 33 KiB refused, on each device.
+- **FacetBoth 1.110** draws "shipped compute: 32 KiB of shared memory": "shipped shared"'s triangles, each corner's green handed through the far end of `far[8180]` across the barrier, three groups of 32748 bytes. Its picture is meant to be that of "shipped compute: shared memory and barriers": a group given less than it asks for would reach into the next group's corners.
+- **On the CM5 (f294):** FacetProbe passes 1125 checks, the 1119 of 1.263 and three more on each device. FacetBoth's 359 old cases and ROBUST's 362 are each what 1.263 gave. The new case is 0 of 230400 pixels apart on both runs, 2 at worst, as "shipped compute: shared memory and barriers" is. The V3D ran the dispatch itself: where it cannot carve the shared memory it says "v3d: no memory for a dispatch's shared memory" on the console and the cores run it, and neither run said so.
 
 Still left out. Each is marked *facet-wide*, missing whatever the device, or *V3D-only*, left out because of the V3D, which a Radeon port has to do (see "What the V3D port leaves for the Radeon's" below):
 - **Kept selections in vertex and compute programs.** `keepSelection` keeps a branch in a fragment program alone (`Error.Branches`), so a conditional store, to shared memory or anywhere, refuses the program. *Facet-wide*: the rule is this port's, not Mesa's, and no feature gates it. It is the next step.
@@ -4136,7 +4147,6 @@ Still left out. Each is marked *facet-wide*, missing whatever the device, or *V3
 - **Workgroups of more than 256 invocations.** v3dv runs one as a loop of 256 (nir_lower_workgroup_size, v3dv_pipeline.c:3300-3311); here it runs on the cores. *V3D-only*: 256 is the V3D's limit (V3D_MAX_CSD_WG_SIZE, v3d_limits.h:82), and facet's maxComputeWorkGroupInvocations is 1024.
 - **A barrier in another stage**, emit_barrier's TSY op (nir_to_vir.c:3580-3613). Vulkan 1.0 has OpControlBarrier in compute and tessellation control shaders alone. *V3D-only*: tessellationShader is off in v3dv (v3dv_device.c:334), and in facet (getphysicaldevicefeatures.zig:161).
 - **wa_glslang_cs_barrier** (spirv_to_nir.c:4828-4842), for a glslang older than glslc's, which wrote barrier() with no memory semantics. *Facet-wide*, of old modules alone.
-- **Shared memory past 16 KiB.** *Facet-wide*: facet's limit, where v3dv's is 32 KiB.
 
 Results:
 - **The references:**
@@ -4494,8 +4504,8 @@ The parts:
   - `glslc_four_arms` asks each in an arm of its own, and both arms stay branches.
 - **The host tests** check the steps, the size's level, and the words each program asks of the draw. They also check four refusals: either query of a sampler2D, a size of one integer, and a count of two.
 - **Ten mutants, nine killed by the host tests.** The one that lives keeps an arm's size of four as a storage image's size is kept, not as a tex instruction. Both leave the arm a branch. They differ only where the arm repeats a size query made before the selection, which nir_opt_cse takes out first (1.185), and glslc -O merges such a repeat itself.
-- **On the CM5 (f293):** FacetProbe passes 1119 checks. FacetBoth's 358 old cases and ROBUST's 361 are each what 1.262 gave. The new case is 4 pixels apart, 122 at worst. They are the 4 pixels at which "four samples drawn into and fetched" is apart, where the two devices' images of four differ, each texel read at 0.8: the first, at 331,100, is (0x26, 0x33) made (0x1E, 0x29) on the cores and (0x4D, 0x1F) made (0x3E, 0x19) on the V3D. Its blue, 0xA3, the width over 1000, and its alpha, 0xB8, the height times the samples over 2000, are the same on both.
 - **FacetBoth 1.109** draws `glslc_size_four` as "shipped size of four samples", over the image of four that "four samples drawn into and fetched" draws. Its blue is the width over 1000 and its alpha the height times the samples over 2000, so that no channel sits at a half of a byte, where a conversion to UNORM may give either neighbour.
+- **On the CM5 (f293):** FacetProbe passes 1119 checks. FacetBoth's 358 old cases and ROBUST's 361 are each what 1.262 gave. The new case is 4 pixels apart, 122 at worst. They are the 4 pixels at which "four samples drawn into and fetched" is apart, where the two devices' images of four differ, each texel read at 0.8: the first, at 331,100, is (0x26, 0x33) made (0x1E, 0x29) on the cores and (0x4D, 0x1F) made (0x3E, 0x19) on the V3D. Its blue, 0xA3, the width over 1000, and its alpha, 0xB8, the height times the samples over 2000, are the same on both.
 
 Still left out. Each is marked *facet-wide* or *V3D-only*, as above:
 - **A ConstOffset on a fetch of four**, refused (Error.Operands). GLSL has no texelFetchOffset of a sampler2DMS, so glslc writes none. *Facet-wide*.
@@ -6174,7 +6184,6 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 - shaderClipDistance; shaderInt16 on V3D 7.1.
 - textureCompressionETC2, textureCompressionASTC_LDR.
 - inheritedQueries.
-- maxComputeSharedMemorySize: facet's 16 KiB, v3dv's 32 KiB (1.203).
 
 **What the compiler takes from v3dv's options, which a Radeon's takes from radv's:**
 - The divergence analysis's options: v3dv's are nir_divergence_multiple_workgroup_per_compute_subgroup alone (v3dv_pipeline.c:217-218), so the workgroup id differs from lane to lane, and with no nir_divergence_vertex the instance id does too. They are built into `lanes()` in compile.zig (1.204).

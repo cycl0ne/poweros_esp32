@@ -9864,9 +9864,10 @@ fn uintOf(work: *const Work, word: u32) Error!u32 {
 /// may not go past (since 1.203).
 /// The shared memory a workgroup may have: facet's
 /// maxComputeSharedMemorySize (instance/_instance.zig), which
-/// vkCreateComputePipelines refuses a pipeline past, where v3dv's is 32
-/// KiB (V3D_MAX_COMPUTE_SHARED_MEMORY_SIZE, v3d_limits.h:79; since 1.203).
-const most_shared: u32 = 16 * 1024;
+/// vkCreateComputePipelines refuses a pipeline past: 32 KiB, v3dv's
+/// (V3D_MAX_COMPUTE_SHARED_MEMORY_SIZE, v3d_limits.h:79; since 1.264,
+/// and 16 KiB since 1.203).
+const most_shared: u32 = 32 * 1024;
 
 /// A type's bytes and alignment in shared memory.
 const Laid = struct {
@@ -25457,7 +25458,7 @@ test "through Mesa's back end, shared memory laid out as v3dv lays it out: a str
     try testing.expectEqualSlices(usize, &.{ 1, 1, 1, 2 }, &seen);
 }
 
-test "shared memory's layout: a vec3's 12 bytes at 16, an array's last element unpadded, and a bool, an array of no length and more than 16 KiB refused" {
+test "shared memory's layout: a vec3's 12 bytes at 16, an array's last element unpadded, and a bool, an array of no length and more than 32 KiB refused" {
     var work: Work = .{};
     work.thing[1] = .float;
     work.thing[2] = .vector;
@@ -25481,14 +25482,15 @@ test "shared memory's layout: a vec3's 12 bytes at 16, an array's last element u
     // A bool, which vtn would load as a comparison of its word.
     work.thing[6] = .boolean;
     try testing.expectError(Error.Storage, sharedLayout(&work, 6));
-    // A float array: of no length, of 16 KiB, and of a float more.
+    // A float array: of no length, of 32 KiB, and of a float more (16
+    // KiB until 1.264).
     work.thing[7] = .array;
     work.points[7] = 1;
     work.length[7] = 0;
     try testing.expectError(Error.Storage, sharedLayout(&work, 7));
-    work.length[7] = 4096;
-    try testing.expectEqual(Laid{ .size = 16 * 1024, .alignment = 4 }, try sharedLayout(&work, 7));
-    work.length[7] = 4097;
+    work.length[7] = 8192;
+    try testing.expectEqual(Laid{ .size = 32 * 1024, .alignment = 4 }, try sharedLayout(&work, 7));
+    work.length[7] = 8193;
     try testing.expectError(Error.Storage, sharedLayout(&work, 7));
     // A struct of a float, a vec3 and a vec2: at 0, 16 and 32, and its 40
     // bytes rounded up to its alignment, a vec3's (glsl_types.c:2838-2858).
@@ -25498,6 +25500,26 @@ test "shared memory's layout: a vec3's 12 bytes at 16, an array's last element u
     work.struct_members[0..3].* = .{ 1, 2, 4 };
     try testing.expectEqual(Laid{ .size = 48, .alignment = 16 }, try sharedLayout(&work, 8));
     for ([_]u32{ 0, 16, 32 }, 0..) |offset, index| try testing.expectEqual(offset, try sharedMemberOffset(&work, 8, @intCast(index)));
+}
+
+test "through Mesa's back end, 32 KiB of shared memory is a workgroup's, as v3dv's V3D_MAX_COMPUTE_SHARED_MEMORY_SIZE is" {
+    // FacetBoth's "shipped shared far": far[8180] first, 32720 bytes, then
+    // the corners and the count, 32748 bytes in all, each workgroup's
+    // shared_size times the workgroups for a dispatch
+    // (v3dv_cmd_buffer.c:4434-4445). Until 1.264 the program was
+    // refused, past 16 KiB.
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_shared_far);
+    try testing.expectEqual(@as(u32, 32748), code.compute.shared_size);
+    try testing.expectEqual(@as(usize, 2), opsOf(code, "barrierid"));
+    // Variables that end at the limit itself, glslc_shared_whole's
+    // a[8191] and b after it: 32768 bytes, made; of a[8192], b would end
+    // past it, and the program is refused.
+    var whole: Work = .{};
+    const all = try computeThroughMesa(&whole, &reference.glslc_shared_whole);
+    try testing.expectEqual(@as(u32, 32 * 1024), all.compute.shared_size);
+    var past: Work = .{};
+    try testing.expectError(Error.Storage, computeThroughMesa(&past, &comptime patched(&reference.glslc_shared_whole, .constant, 0, 2, 8192)));
 }
 
 test "shared memory and OpControlBarrier where they are not ported are refused, a barrier of the invocation alone is nothing, and a Workgroup variable nothing names takes no memory" {
@@ -25538,14 +25560,15 @@ test "shared memory and OpControlBarrier where they are not ported are refused, 
     work = .{};
     code = try computeThroughMesa(&work, &comptime patched(&patched(shared, .control_barrier, 0, 0, 36), .control_barrier, 0, 2, 14));
     try testing.expectEqual(@as(usize, 1), opsOf(code, "barrierid"));
-    // values made float[4079]: places at 16336, and the whole 16380
-    // bytes; of 4080, places would end past the 16 KiB facet gives a
-    // workgroup (`most_shared`).
+    // values made float[8175]: places at 32720, and the whole 32764
+    // bytes; of 8176, places would end past the 32 KiB facet gives a
+    // workgroup (`most_shared`; 16 KiB until 1.264, float[4079] and
+    // float[4080]).
     work = .{};
-    code = try computeThroughMesa(&work, &comptime patched(shared, .constant, 1, 2, 4079));
-    try testing.expectEqual(@as(u32, 16380), code.compute.shared_size);
+    code = try computeThroughMesa(&work, &comptime patched(shared, .constant, 1, 2, 8175));
+    try testing.expectEqual(@as(u32, 32764), code.compute.shared_size);
     work = .{};
-    try testing.expectError(Error.Storage, computeThroughMesa(&work, &comptime patched(shared, .constant, 1, 2, 4080)));
+    try testing.expectError(Error.Storage, computeThroughMesa(&work, &comptime patched(shared, .constant, 1, 2, 8176)));
     // A second float[16] in Workgroup memory, which nothing names:
     // nir_remove_dead_variables' (nir_to_vir.c:2253-2257), of no place.
     work = .{};
