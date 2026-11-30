@@ -43621,6 +43621,834 @@ pub const glslc_proj_arm = [_]u32{
     0x0003003E, 0x00000032, 0x00000034, 0x000100FD, 0x00010038,
 };
 
+/// dFdx, dFdy and fwidth: OpDPdx of a float, OpDPdy of a vec2 and OpFwidth,
+/// vtn's ddx and ddy, of each float one, and fwidth the fadd of their
+/// fabs (vtn_alu.c:627-655), which v3d makes FDX and FDY (since 1.267).
+/// FacetBoth's "shipped derivatives" (FacetBoth 1.113),
+/// `shipped_derivatives` there.
+/// 253 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag derivatives.frag -o derivatives.spv
+/// spirv-val --target-env vulkan1.0 derivatives.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.267: dFdx, dFdy and fwidth, SPIR-V's OpDPdx, OpDPdy and
+/// // OpFwidth: the steps of curves of the varying across the quad, each
+/// // scaled into a channel, so that a wrong axis or sign shows.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     float curve = at.x * at.x * 40.0 + at.y * 25.0;
+///     vec2 bent = vec2(at.x * at.y * 60.0, at.y * at.y * 30.0);
+///     outColor = vec4(dFdx(curve) * 3.0 + 0.4, dFdy(bent) * 2.0 + 0.3, fwidth(curve + bent.x) * 2.0);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 72
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %11 %47
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %11 Location 0
+///                OpDecorate %47 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %9 = OpTypeVector %6 2
+///          %10 = OpTypePointer Input %9
+///          %11 = OpVariable %10 Input
+///          %12 = OpTypeInt 32 0
+///          %13 = OpConstant %12 0
+///          %14 = OpTypePointer Input %6
+///          %20 = OpConstant %6 40
+///          %22 = OpConstant %12 1
+///          %25 = OpConstant %6 25
+///          %35 = OpConstant %6 60
+///          %42 = OpConstant %6 30
+///          %45 = OpTypeVector %6 4
+///          %46 = OpTypePointer Output %45
+///          %47 = OpVariable %46 Output
+///          %50 = OpConstant %6 3
+///          %52 = OpConstant %6 0.400000006
+///          %56 = OpConstant %6 2
+///          %58 = OpConstant %6 0.300000012
+///          %71 = OpConstantComposite %9 %58 %58
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpAccessChain %14 %11 %13
+///          %16 = OpLoad %6 %15
+///          %19 = OpFMul %6 %16 %16
+///          %21 = OpFMul %6 %19 %20
+///          %23 = OpAccessChain %14 %11 %22
+///          %24 = OpLoad %6 %23
+///          %26 = OpFMul %6 %24 %25
+///          %27 = OpFAdd %6 %21 %26
+///          %34 = OpFMul %6 %16 %24
+///          %36 = OpFMul %6 %34 %35
+///          %41 = OpFMul %6 %24 %24
+///          %43 = OpFMul %6 %41 %42
+///          %44 = OpCompositeConstruct %9 %36 %43
+///          %49 = OpDPdx %6 %27
+///          %51 = OpFMul %6 %49 %50
+///          %53 = OpFAdd %6 %51 %52
+///          %55 = OpDPdy %9 %44
+///          %57 = OpVectorTimesScalar %9 %55 %56
+///          %60 = OpFAdd %9 %57 %71
+///          %64 = OpFAdd %6 %27 %36
+///          %65 = OpFwidth %6 %64
+///          %66 = OpFMul %6 %65 %56
+///          %67 = OpCompositeExtract %6 %60 0
+///          %68 = OpCompositeExtract %6 %60 1
+///          %69 = OpCompositeConstruct %45 %53 %67 %68 %66
+///                OpStore %47 %69
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_derivatives = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000048, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x0000002F, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000002F, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000009, 0x00000006, 0x00000002, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x00040015, 0x0000000C, 0x00000020, 0x00000000, 0x0004002B, 0x0000000C,
+    0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x00000014, 0x42200000, 0x0004002B, 0x0000000C,
+    0x00000016, 0x00000001, 0x0004002B, 0x00000006, 0x00000019, 0x41C80000,
+    0x0004002B, 0x00000006, 0x00000023, 0x42700000, 0x0004002B, 0x00000006,
+    0x0000002A, 0x41F00000, 0x00040017, 0x0000002D, 0x00000006, 0x00000004,
+    0x00040020, 0x0000002E, 0x00000003, 0x0000002D, 0x0004003B, 0x0000002E,
+    0x0000002F, 0x00000003, 0x0004002B, 0x00000006, 0x00000032, 0x40400000,
+    0x0004002B, 0x00000006, 0x00000034, 0x3ECCCCCD, 0x0004002B, 0x00000006,
+    0x00000038, 0x40000000, 0x0004002B, 0x00000006, 0x0000003A, 0x3E99999A,
+    0x0005002C, 0x00000009, 0x00000047, 0x0000003A, 0x0000003A, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x00050041, 0x0000000E, 0x0000000F, 0x0000000B, 0x0000000D, 0x0004003D,
+    0x00000006, 0x00000010, 0x0000000F, 0x00050085, 0x00000006, 0x00000013,
+    0x00000010, 0x00000010, 0x00050085, 0x00000006, 0x00000015, 0x00000013,
+    0x00000014, 0x00050041, 0x0000000E, 0x00000017, 0x0000000B, 0x00000016,
+    0x0004003D, 0x00000006, 0x00000018, 0x00000017, 0x00050085, 0x00000006,
+    0x0000001A, 0x00000018, 0x00000019, 0x00050081, 0x00000006, 0x0000001B,
+    0x00000015, 0x0000001A, 0x00050085, 0x00000006, 0x00000022, 0x00000010,
+    0x00000018, 0x00050085, 0x00000006, 0x00000024, 0x00000022, 0x00000023,
+    0x00050085, 0x00000006, 0x00000029, 0x00000018, 0x00000018, 0x00050085,
+    0x00000006, 0x0000002B, 0x00000029, 0x0000002A, 0x00050050, 0x00000009,
+    0x0000002C, 0x00000024, 0x0000002B, 0x000400CF, 0x00000006, 0x00000031,
+    0x0000001B, 0x00050085, 0x00000006, 0x00000033, 0x00000031, 0x00000032,
+    0x00050081, 0x00000006, 0x00000035, 0x00000033, 0x00000034, 0x000400D0,
+    0x00000009, 0x00000037, 0x0000002C, 0x0005008E, 0x00000009, 0x00000039,
+    0x00000037, 0x00000038, 0x00050081, 0x00000009, 0x0000003C, 0x00000039,
+    0x00000047, 0x00050081, 0x00000006, 0x00000040, 0x0000001B, 0x00000024,
+    0x000400D1, 0x00000006, 0x00000041, 0x00000040, 0x00050085, 0x00000006,
+    0x00000042, 0x00000041, 0x00000038, 0x00050051, 0x00000006, 0x00000043,
+    0x0000003C, 0x00000000, 0x00050051, 0x00000006, 0x00000044, 0x0000003C,
+    0x00000001, 0x00070050, 0x0000002D, 0x00000045, 0x00000035, 0x00000043,
+    0x00000044, 0x00000042, 0x0003003E, 0x0000002F, 0x00000045, 0x000100FD,
+    0x00010038,
+};
+
+/// The Fine and Coarse forms of DerivativeControl: each its own
+/// intrinsic, which nir_opt_cse takes for one of its own form alone, so a
+/// fine and a coarse of one float are two FDX (since 1.267). FacetBoth's
+/// "shipped derivatives fine and coarse", `shipped_derivatives_fine` there.
+/// 214 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag derivatives_fine.frag -o derivatives_fine.spv
+/// spirv-val --target-env vulkan1.0 derivatives_fine.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.267: the Fine and Coarse forms of DerivativeControl, which
+/// // v3d answers with the one FDX and FDY, each its own intrinsic until
+/// // then, so a fine and a coarse of one value are two.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     float curve = at.x * at.y * 50.0;
+///     outColor = vec4(dFdxFine(curve) * 8.0, dFdyCoarse(curve) * 4.0, fwidthFine(at.x * 30.0) * 10.0,
+///                     (dFdxCoarse(at.y) + dFdyFine(at.x) + fwidthCoarse(curve)) * 3.0);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 54
+/// ; Schema: 0
+///                OpCapability Shader
+///                OpCapability DerivativeControl
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %11 %25
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %11 Location 0
+///                OpDecorate %25 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %9 = OpTypeVector %6 2
+///          %10 = OpTypePointer Input %9
+///          %11 = OpVariable %10 Input
+///          %12 = OpTypeInt 32 0
+///          %13 = OpConstant %12 0
+///          %14 = OpTypePointer Input %6
+///          %17 = OpConstant %12 1
+///          %21 = OpConstant %6 50
+///          %23 = OpTypeVector %6 4
+///          %24 = OpTypePointer Output %23
+///          %25 = OpVariable %24 Output
+///          %28 = OpConstant %6 8
+///          %32 = OpConstant %6 4
+///          %36 = OpConstant %6 30
+///          %39 = OpConstant %6 10
+///          %51 = OpConstant %6 3
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpAccessChain %14 %11 %13
+///          %16 = OpLoad %6 %15
+///          %18 = OpAccessChain %14 %11 %17
+///          %19 = OpLoad %6 %18
+///          %20 = OpFMul %6 %16 %19
+///          %22 = OpFMul %6 %20 %21
+///          %27 = OpDPdxFine %6 %22
+///          %29 = OpFMul %6 %27 %28
+///          %31 = OpDPdyCoarse %6 %22
+///          %33 = OpFMul %6 %31 %32
+///          %37 = OpFMul %6 %16 %36
+///          %38 = OpFwidthFine %6 %37
+///          %40 = OpFMul %6 %38 %39
+///          %43 = OpDPdxCoarse %6 %19
+///          %46 = OpDPdyFine %6 %16
+///          %47 = OpFAdd %6 %43 %46
+///          %49 = OpFwidthCoarse %6 %22
+///          %50 = OpFAdd %6 %47 %49
+///          %52 = OpFMul %6 %50 %51
+///          %53 = OpCompositeConstruct %23 %29 %33 %40 %52
+///                OpStore %25 %53
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_derivatives_fine = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000036, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000033, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x0000000B,
+    0x00000019, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x0000000B,
+    0x0000001E, 0x00000000, 0x00040047, 0x00000019, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000009, 0x00000006, 0x00000002,
+    0x00040020, 0x0000000A, 0x00000001, 0x00000009, 0x0004003B, 0x0000000A,
+    0x0000000B, 0x00000001, 0x00040015, 0x0000000C, 0x00000020, 0x00000000,
+    0x0004002B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040020, 0x0000000E,
+    0x00000001, 0x00000006, 0x0004002B, 0x0000000C, 0x00000011, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000015, 0x42480000, 0x00040017, 0x00000017,
+    0x00000006, 0x00000004, 0x00040020, 0x00000018, 0x00000003, 0x00000017,
+    0x0004003B, 0x00000018, 0x00000019, 0x00000003, 0x0004002B, 0x00000006,
+    0x0000001C, 0x41000000, 0x0004002B, 0x00000006, 0x00000020, 0x40800000,
+    0x0004002B, 0x00000006, 0x00000024, 0x41F00000, 0x0004002B, 0x00000006,
+    0x00000027, 0x41200000, 0x0004002B, 0x00000006, 0x00000033, 0x40400000,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x00050041, 0x0000000E, 0x0000000F, 0x0000000B, 0x0000000D,
+    0x0004003D, 0x00000006, 0x00000010, 0x0000000F, 0x00050041, 0x0000000E,
+    0x00000012, 0x0000000B, 0x00000011, 0x0004003D, 0x00000006, 0x00000013,
+    0x00000012, 0x00050085, 0x00000006, 0x00000014, 0x00000010, 0x00000013,
+    0x00050085, 0x00000006, 0x00000016, 0x00000014, 0x00000015, 0x000400D2,
+    0x00000006, 0x0000001B, 0x00000016, 0x00050085, 0x00000006, 0x0000001D,
+    0x0000001B, 0x0000001C, 0x000400D6, 0x00000006, 0x0000001F, 0x00000016,
+    0x00050085, 0x00000006, 0x00000021, 0x0000001F, 0x00000020, 0x00050085,
+    0x00000006, 0x00000025, 0x00000010, 0x00000024, 0x000400D4, 0x00000006,
+    0x00000026, 0x00000025, 0x00050085, 0x00000006, 0x00000028, 0x00000026,
+    0x00000027, 0x000400D5, 0x00000006, 0x0000002B, 0x00000013, 0x000400D3,
+    0x00000006, 0x0000002E, 0x00000010, 0x00050081, 0x00000006, 0x0000002F,
+    0x0000002B, 0x0000002E, 0x000400D7, 0x00000006, 0x00000031, 0x00000016,
+    0x00050081, 0x00000006, 0x00000032, 0x0000002F, 0x00000031, 0x00050085,
+    0x00000006, 0x00000034, 0x00000032, 0x00000033, 0x00070050, 0x00000017,
+    0x00000035, 0x0000001D, 0x00000021, 0x00000028, 0x00000034, 0x0003003E,
+    0x00000019, 0x00000035, 0x000100FD, 0x00010038,
+};
+
+/// One dFdx asked twice, which nir_opt_cse makes one; glslc has folded
+/// the dFdy of a constant itself (since 1.267).
+/// 149 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag derivatives_twice.frag -o derivatives_twice.spv
+/// spirv-val --target-env vulkan1.0 derivatives_twice.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.267: one dFdx asked twice, which nir_opt_cse makes one, and a
+/// // derivative of a constant, which is no fold.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     float a = dFdx(at.x * 9.0);
+///     float b = dFdx(at.x * 9.0) * at.y;
+///     outColor = vec4(a, b, dFdy(3.0), 1.0);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 37
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %11 %31
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %11 Location 0
+///                OpDecorate %31 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %9 = OpTypeVector %6 2
+///          %10 = OpTypePointer Input %9
+///          %11 = OpVariable %10 Input
+///          %12 = OpTypeInt 32 0
+///          %13 = OpConstant %12 0
+///          %14 = OpTypePointer Input %6
+///          %17 = OpConstant %6 9
+///          %25 = OpConstant %12 1
+///          %29 = OpTypeVector %6 4
+///          %30 = OpTypePointer Output %29
+///          %31 = OpVariable %30 Output
+///          %34 = OpConstant %6 0
+///          %35 = OpConstant %6 1
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpAccessChain %14 %11 %13
+///          %16 = OpLoad %6 %15
+///          %18 = OpFMul %6 %16 %17
+///          %19 = OpDPdx %6 %18
+///          %24 = OpDPdx %6 %18
+///          %26 = OpAccessChain %14 %11 %25
+///          %27 = OpLoad %6 %26
+///          %28 = OpFMul %6 %24 %27
+///          %36 = OpCompositeConstruct %29 %19 %28 %34 %35
+///                OpStore %31 %36
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_derivatives_twice = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000025, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x0000001F, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000001F, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000009, 0x00000006, 0x00000002, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x00040015, 0x0000000C, 0x00000020, 0x00000000, 0x0004002B, 0x0000000C,
+    0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x00000011, 0x41100000, 0x0004002B, 0x0000000C,
+    0x00000019, 0x00000001, 0x00040017, 0x0000001D, 0x00000006, 0x00000004,
+    0x00040020, 0x0000001E, 0x00000003, 0x0000001D, 0x0004003B, 0x0000001E,
+    0x0000001F, 0x00000003, 0x0004002B, 0x00000006, 0x00000022, 0x00000000,
+    0x0004002B, 0x00000006, 0x00000023, 0x3F800000, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x00050041,
+    0x0000000E, 0x0000000F, 0x0000000B, 0x0000000D, 0x0004003D, 0x00000006,
+    0x00000010, 0x0000000F, 0x00050085, 0x00000006, 0x00000012, 0x00000010,
+    0x00000011, 0x000400CF, 0x00000006, 0x00000013, 0x00000012, 0x000400CF,
+    0x00000006, 0x00000018, 0x00000012, 0x00050041, 0x0000000E, 0x0000001A,
+    0x0000000B, 0x00000019, 0x0004003D, 0x00000006, 0x0000001B, 0x0000001A,
+    0x00050085, 0x00000006, 0x0000001C, 0x00000018, 0x0000001B, 0x00070050,
+    0x0000001D, 0x00000024, 0x00000013, 0x0000001C, 0x00000022, 0x00000023,
+    0x0003003E, 0x0000001F, 0x00000024, 0x000100FD, 0x00010038,
+};
+
+/// A dFdx alone in a selection's arm: an intrinsic
+/// nir_opt_peephole_select lets through where its limit is not 0, and does
+/// not count, so the selection is flattened by v3d's pass of limit 24, and
+/// one asking not to be, of a limit of 0, is a branch (since 1.267).
+/// 169 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag derivative_arm.frag -o derivative_arm.spv
+/// spirv-val --target-env vulkan1.0 derivative_arm.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.267: a derivative in a selection's arm, an intrinsic
+/// // nir_opt_peephole_select lets through where its limit is not 0, and
+/// // does not count, so v3d's pass of limit 24 flattens the selection.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec4 color = vec4(at, 0.0, 1.0);
+///     if (at.x > 0.5) {
+///         color.b = dFdx(at.x);
+///     }
+///     outColor = color;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 41
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %12 %36
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %12 Location 0
+///                OpDecorate %36 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %10 = OpTypeVector %6 2
+///          %11 = OpTypePointer Input %10
+///          %12 = OpVariable %11 Input
+///          %14 = OpConstant %6 0
+///          %15 = OpConstant %6 1
+///          %19 = OpTypeInt 32 0
+///          %20 = OpConstant %19 0
+///          %21 = OpTypePointer Input %6
+///          %24 = OpConstant %6 0.5
+///          %25 = OpTypeBool
+///          %35 = OpTypePointer Output %7
+///          %36 = OpVariable %35 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %13 = OpLoad %10 %12
+///          %16 = OpCompositeExtract %6 %13 0
+///          %17 = OpCompositeExtract %6 %13 1
+///          %18 = OpCompositeConstruct %7 %16 %17 %14 %15
+///          %22 = OpAccessChain %21 %12 %20
+///          %23 = OpLoad %6 %22
+///          %26 = OpFOrdGreaterThan %25 %23 %24
+///                OpSelectionMerge %28 None
+///                OpBranchConditional %26 %27 %28
+///          %27 = OpLabel
+///          %31 = OpDPdx %6 %23
+///          %39 = OpCompositeInsert %7 %31 %18 2
+///                OpBranch %28
+///          %28 = OpLabel
+///          %40 = OpPhi %7 %18 %5 %39 %27
+///                OpStore %36 %40
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_derivative_arm = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000029, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000C, 0x00000024, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000C, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000024, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040017, 0x0000000A,
+    0x00000006, 0x00000002, 0x00040020, 0x0000000B, 0x00000001, 0x0000000A,
+    0x0004003B, 0x0000000B, 0x0000000C, 0x00000001, 0x0004002B, 0x00000006,
+    0x0000000E, 0x00000000, 0x0004002B, 0x00000006, 0x0000000F, 0x3F800000,
+    0x00040015, 0x00000013, 0x00000020, 0x00000000, 0x0004002B, 0x00000013,
+    0x00000014, 0x00000000, 0x00040020, 0x00000015, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x00000018, 0x3F000000, 0x00020014, 0x00000019,
+    0x00040020, 0x00000023, 0x00000003, 0x00000007, 0x0004003B, 0x00000023,
+    0x00000024, 0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000A, 0x0000000D,
+    0x0000000C, 0x00050051, 0x00000006, 0x00000010, 0x0000000D, 0x00000000,
+    0x00050051, 0x00000006, 0x00000011, 0x0000000D, 0x00000001, 0x00070050,
+    0x00000007, 0x00000012, 0x00000010, 0x00000011, 0x0000000E, 0x0000000F,
+    0x00050041, 0x00000015, 0x00000016, 0x0000000C, 0x00000014, 0x0004003D,
+    0x00000006, 0x00000017, 0x00000016, 0x000500BA, 0x00000019, 0x0000001A,
+    0x00000017, 0x00000018, 0x000300F7, 0x0000001C, 0x00000000, 0x000400FA,
+    0x0000001A, 0x0000001B, 0x0000001C, 0x000200F8, 0x0000001B, 0x000400CF,
+    0x00000006, 0x0000001F, 0x00000017, 0x00060052, 0x00000007, 0x00000027,
+    0x0000001F, 0x00000012, 0x00000002, 0x000200F9, 0x0000001C, 0x000200F8,
+    0x0000001C, 0x000700F5, 0x00000007, 0x00000028, 0x00000012, 0x00000005,
+    0x00000027, 0x0000001B, 0x0003003E, 0x00000024, 0x00000028, 0x000100FD,
+    0x00010038,
+};
+
+/// A dFdx of a texel at a level the program gives: the derivative reads
+/// the quad's helper lanes, so the sample does not skip them
+/// (nir_opt_load_skip_helpers.c:28-32; since 1.267).
+/// 169 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag derivative_texture.frag -o derivative_texture.spv
+/// spirv-val --target-env vulkan1.0 derivative_texture.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.267: a derivative of a texel, which needs the quad's helper
+/// // lanes sampled too (nir_opt_load_skip_helpers), so the sample does not
+/// // skip them.
+/// layout(set = 0, binding = 0) uniform sampler2D picture;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec4 texel = textureLod(picture, at, 0.0);
+///     outColor = vec4(texel.rgb, dFdx(texel.g) * 8.0 + 0.5);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 40
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %17 %22
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %13 Binding 0
+///                OpDecorate %13 DescriptorSet 0
+///                OpDecorate %17 Location 0
+///                OpDecorate %22 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %10 = OpTypeImage %6 2D 0 0 0 1 Unknown
+///          %11 = OpTypeSampledImage %10
+///          %12 = OpTypePointer UniformConstant %11
+///          %13 = OpVariable %12 UniformConstant
+///          %15 = OpTypeVector %6 2
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %19 = OpConstant %6 0
+///          %21 = OpTypePointer Output %7
+///          %22 = OpVariable %21 Output
+///          %32 = OpConstant %6 8
+///          %34 = OpConstant %6 0.5
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %11 %13
+///          %18 = OpLoad %15 %17
+///          %20 = OpImageSampleExplicitLod %7 %14 %18 Lod %19
+///          %30 = OpCompositeExtract %6 %20 1
+///          %31 = OpDPdx %6 %30
+///          %33 = OpFMul %6 %31 %32
+///          %35 = OpFAdd %6 %33 %34
+///          %36 = OpCompositeExtract %6 %20 0
+///          %38 = OpCompositeExtract %6 %20 2
+///          %39 = OpCompositeConstruct %7 %36 %30 %38 %35
+///                OpStore %22 %39
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_derivative_texture = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000028, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000011, 0x00000016, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000011,
+    0x0000001E, 0x00000000, 0x00040047, 0x00000016, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00090019, 0x0000000A, 0x00000006, 0x00000001, 0x00000000, 0x00000000,
+    0x00000000, 0x00000001, 0x00000000, 0x0003001B, 0x0000000B, 0x0000000A,
+    0x00040020, 0x0000000C, 0x00000000, 0x0000000B, 0x0004003B, 0x0000000C,
+    0x0000000D, 0x00000000, 0x00040017, 0x0000000F, 0x00000006, 0x00000002,
+    0x00040020, 0x00000010, 0x00000001, 0x0000000F, 0x0004003B, 0x00000010,
+    0x00000011, 0x00000001, 0x0004002B, 0x00000006, 0x00000013, 0x00000000,
+    0x00040020, 0x00000015, 0x00000003, 0x00000007, 0x0004003B, 0x00000015,
+    0x00000016, 0x00000003, 0x0004002B, 0x00000006, 0x00000020, 0x41000000,
+    0x0004002B, 0x00000006, 0x00000022, 0x3F000000, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000B, 0x0000000E, 0x0000000D, 0x0004003D, 0x0000000F, 0x00000012,
+    0x00000011, 0x00070058, 0x00000007, 0x00000014, 0x0000000E, 0x00000012,
+    0x00000002, 0x00000013, 0x00050051, 0x00000006, 0x0000001E, 0x00000014,
+    0x00000001, 0x000400CF, 0x00000006, 0x0000001F, 0x0000001E, 0x00050085,
+    0x00000006, 0x00000021, 0x0000001F, 0x00000020, 0x00050081, 0x00000006,
+    0x00000023, 0x00000021, 0x00000022, 0x00050051, 0x00000006, 0x00000024,
+    0x00000014, 0x00000000, 0x00050051, 0x00000006, 0x00000026, 0x00000014,
+    0x00000002, 0x00070050, 0x00000007, 0x00000027, 0x00000024, 0x0000001E,
+    0x00000026, 0x00000023, 0x0003003E, 0x00000016, 0x00000027, 0x000100FD,
+    0x00010038,
+};
+
+/// A dFdx alone in a nested selection's arm, under an outer arm with
+/// work before it: v3d's pass of limit 0 neither collapses the two nor
+/// flattens the inner one, which holds the derivative, and the pass of
+/// limit 24 collapses them, the iand of the two conditions choosing
+/// (since 1.267).
+/// 209 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag derivative_nested.frag -o derivative_nested.spv
+/// spirv-val --target-env vulkan1.0 derivative_nested.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.267: a derivative alone in a nested selection's arm, under an
+/// // outer arm with work before it. The pass of limit 0 neither collapses
+/// // the two, the outer arm's work being over it, nor flattens the inner
+/// // one, which holds the derivative; the pass of limit 24 collapses them.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec4 color = vec4(0.25);
+///     if (at.x > 0.5) {
+///         color.x = at.y * 3.0 + 0.5;
+///         if (at.y > 0.25) {
+///             color.y = dFdx(at.x);
+///         }
+///     }
+///     outColor = color;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 51
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %14 %43
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %14 Location 0
+///                OpDecorate %43 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %10 = OpConstant %6 0.25
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeVector %6 2
+///          %13 = OpTypePointer Input %12
+///          %14 = OpVariable %13 Input
+///          %15 = OpTypeInt 32 0
+///          %16 = OpConstant %15 0
+///          %17 = OpTypePointer Input %6
+///          %20 = OpConstant %6 0.5
+///          %21 = OpTypeBool
+///          %25 = OpConstant %15 1
+///          %28 = OpConstant %6 3
+///          %42 = OpTypePointer Output %7
+///          %43 = OpVariable %42 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %18 = OpAccessChain %17 %14 %16
+///          %19 = OpLoad %6 %18
+///          %22 = OpFOrdGreaterThan %21 %19 %20
+///                OpSelectionMerge %24 None
+///                OpBranchConditional %22 %23 %24
+///          %23 = OpLabel
+///          %26 = OpAccessChain %17 %14 %25
+///          %27 = OpLoad %6 %26
+///          %29 = OpFMul %6 %27 %28
+///          %30 = OpFAdd %6 %29 %20
+///          %46 = OpCompositeInsert %7 %30 %11 0
+///          %35 = OpFOrdGreaterThan %21 %27 %10
+///                OpSelectionMerge %37 None
+///                OpBranchConditional %35 %36 %37
+///          %36 = OpLabel
+///          %40 = OpDPdx %6 %19
+///          %48 = OpCompositeInsert %7 %40 %46 1
+///                OpBranch %37
+///          %37 = OpLabel
+///          %50 = OpPhi %7 %46 %23 %48 %36
+///                OpBranch %24
+///          %24 = OpLabel
+///          %49 = OpPhi %7 %11 %5 %50 %37
+///                OpStore %43 %49
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_derivative_nested = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000033, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000E, 0x0000002B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000E, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000002B, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x0004002B, 0x00000006,
+    0x0000000A, 0x3E800000, 0x0007002C, 0x00000007, 0x0000000B, 0x0000000A,
+    0x0000000A, 0x0000000A, 0x0000000A, 0x00040017, 0x0000000C, 0x00000006,
+    0x00000002, 0x00040020, 0x0000000D, 0x00000001, 0x0000000C, 0x0004003B,
+    0x0000000D, 0x0000000E, 0x00000001, 0x00040015, 0x0000000F, 0x00000020,
+    0x00000000, 0x0004002B, 0x0000000F, 0x00000010, 0x00000000, 0x00040020,
+    0x00000011, 0x00000001, 0x00000006, 0x0004002B, 0x00000006, 0x00000014,
+    0x3F000000, 0x00020014, 0x00000015, 0x0004002B, 0x0000000F, 0x00000019,
+    0x00000001, 0x0004002B, 0x00000006, 0x0000001C, 0x40400000, 0x00040020,
+    0x0000002A, 0x00000003, 0x00000007, 0x0004003B, 0x0000002A, 0x0000002B,
+    0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x00050041, 0x00000011, 0x00000012, 0x0000000E,
+    0x00000010, 0x0004003D, 0x00000006, 0x00000013, 0x00000012, 0x000500BA,
+    0x00000015, 0x00000016, 0x00000013, 0x00000014, 0x000300F7, 0x00000018,
+    0x00000000, 0x000400FA, 0x00000016, 0x00000017, 0x00000018, 0x000200F8,
+    0x00000017, 0x00050041, 0x00000011, 0x0000001A, 0x0000000E, 0x00000019,
+    0x0004003D, 0x00000006, 0x0000001B, 0x0000001A, 0x00050085, 0x00000006,
+    0x0000001D, 0x0000001B, 0x0000001C, 0x00050081, 0x00000006, 0x0000001E,
+    0x0000001D, 0x00000014, 0x00060052, 0x00000007, 0x0000002E, 0x0000001E,
+    0x0000000B, 0x00000000, 0x000500BA, 0x00000015, 0x00000023, 0x0000001B,
+    0x0000000A, 0x000300F7, 0x00000025, 0x00000000, 0x000400FA, 0x00000023,
+    0x00000024, 0x00000025, 0x000200F8, 0x00000024, 0x000400CF, 0x00000006,
+    0x00000028, 0x00000013, 0x00060052, 0x00000007, 0x00000030, 0x00000028,
+    0x0000002E, 0x00000001, 0x000200F9, 0x00000025, 0x000200F8, 0x00000025,
+    0x000700F5, 0x00000007, 0x00000032, 0x0000002E, 0x00000017, 0x00000030,
+    0x00000024, 0x000200F9, 0x00000018, 0x000200F8, 0x00000018, 0x000700F5,
+    0x00000007, 0x00000031, 0x0000000B, 0x00000005, 0x00000032, 0x00000025,
+    0x0003003E, 0x0000002B, 0x00000031, 0x000100FD, 0x00010038,
+};
+
+/// A dFdx alone in an outer arm, before a nested selection whose arm is a
+/// negation alone, its condition taken before both: v3d's pass of limit 0
+/// does not collapse the two, the derivative being let through only where
+/// the limit is not 0, and flattens the inner one, so the select of a
+/// select is one on the iand of the outer condition and the inner (since
+/// 1.267).
+/// 199 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag derivative_outer.frag -o derivative_outer.spv
+/// spirv-val --target-env vulkan1.0 derivative_outer.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.267: a derivative alone in an outer arm, before a nested
+/// // selection whose arm is a negation alone, its condition taken before
+/// // both. The pass of limit 0 does not collapse the two, the derivative
+/// // being no instruction it lets through, and flattens the inner one; the
+/// // select of a select is then one on the iand of the outer condition and
+/// // the inner.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec4 color = vec4(0.25);
+///     bool low = at.y > 0.25;
+///     if (at.x > 0.5) {
+///         color.x = dFdx(at.y);
+///         if (low) {
+///             color.y = -at.x;
+///         }
+///     }
+///     outColor = color;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 52
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %17 %44
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %17 Location 0
+///                OpDecorate %44 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %10 = OpConstant %6 0.25
+///          %11 = OpConstantComposite %7 %10 %10 %10 %10
+///          %12 = OpTypeBool
+///          %15 = OpTypeVector %6 2
+///          %16 = OpTypePointer Input %15
+///          %17 = OpVariable %16 Input
+///          %18 = OpTypeInt 32 0
+///          %19 = OpConstant %18 1
+///          %20 = OpTypePointer Input %6
+///          %24 = OpConstant %18 0
+///          %27 = OpConstant %6 0.5
+///          %43 = OpTypePointer Output %7
+///          %44 = OpVariable %43 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %21 = OpAccessChain %20 %17 %19
+///          %22 = OpLoad %6 %21
+///          %23 = OpFOrdGreaterThan %12 %22 %10
+///          %25 = OpAccessChain %20 %17 %24
+///          %26 = OpLoad %6 %25
+///          %28 = OpFOrdGreaterThan %12 %26 %27
+///                OpSelectionMerge %30 None
+///                OpBranchConditional %28 %29 %30
+///          %29 = OpLabel
+///          %33 = OpDPdx %6 %22
+///          %47 = OpCompositeInsert %7 %33 %11 0
+///                OpSelectionMerge %38 None
+///                OpBranchConditional %23 %37 %38
+///          %37 = OpLabel
+///          %41 = OpFNegate %6 %26
+///          %49 = OpCompositeInsert %7 %41 %47 1
+///                OpBranch %38
+///          %38 = OpLabel
+///          %51 = OpPhi %7 %47 %29 %49 %37
+///                OpBranch %30
+///          %30 = OpLabel
+///          %50 = OpPhi %7 %11 %5 %51 %38
+///                OpStore %44 %50
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_derivative_outer = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000034, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000011, 0x0000002C, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000011, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000002C, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x0004002B, 0x00000006,
+    0x0000000A, 0x3E800000, 0x0007002C, 0x00000007, 0x0000000B, 0x0000000A,
+    0x0000000A, 0x0000000A, 0x0000000A, 0x00020014, 0x0000000C, 0x00040017,
+    0x0000000F, 0x00000006, 0x00000002, 0x00040020, 0x00000010, 0x00000001,
+    0x0000000F, 0x0004003B, 0x00000010, 0x00000011, 0x00000001, 0x00040015,
+    0x00000012, 0x00000020, 0x00000000, 0x0004002B, 0x00000012, 0x00000013,
+    0x00000001, 0x00040020, 0x00000014, 0x00000001, 0x00000006, 0x0004002B,
+    0x00000012, 0x00000018, 0x00000000, 0x0004002B, 0x00000006, 0x0000001B,
+    0x3F000000, 0x00040020, 0x0000002B, 0x00000003, 0x00000007, 0x0004003B,
+    0x0000002B, 0x0000002C, 0x00000003, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x00000014,
+    0x00000015, 0x00000011, 0x00000013, 0x0004003D, 0x00000006, 0x00000016,
+    0x00000015, 0x000500BA, 0x0000000C, 0x00000017, 0x00000016, 0x0000000A,
+    0x00050041, 0x00000014, 0x00000019, 0x00000011, 0x00000018, 0x0004003D,
+    0x00000006, 0x0000001A, 0x00000019, 0x000500BA, 0x0000000C, 0x0000001C,
+    0x0000001A, 0x0000001B, 0x000300F7, 0x0000001E, 0x00000000, 0x000400FA,
+    0x0000001C, 0x0000001D, 0x0000001E, 0x000200F8, 0x0000001D, 0x000400CF,
+    0x00000006, 0x00000021, 0x00000016, 0x00060052, 0x00000007, 0x0000002F,
+    0x00000021, 0x0000000B, 0x00000000, 0x000300F7, 0x00000026, 0x00000000,
+    0x000400FA, 0x00000017, 0x00000025, 0x00000026, 0x000200F8, 0x00000025,
+    0x0004007F, 0x00000006, 0x00000029, 0x0000001A, 0x00060052, 0x00000007,
+    0x00000031, 0x00000029, 0x0000002F, 0x00000001, 0x000200F9, 0x00000026,
+    0x000200F8, 0x00000026, 0x000700F5, 0x00000007, 0x00000033, 0x0000002F,
+    0x0000001D, 0x00000031, 0x00000025, 0x000200F9, 0x0000001E, 0x000200F8,
+    0x0000001E, 0x000700F5, 0x00000007, 0x00000032, 0x0000000B, 0x00000005,
+    0x00000033, 0x00000026, 0x0003003E, 0x0000002C, 0x00000032, 0x000100FD,
+    0x00010038,
+};
+
 /// textureSize and textureSamples of a sampler2DMSArray: the size's third
 /// integer the array's layers, which ntq_emit_txs does not minify
 /// (nir_to_vir.c:944-947; since 1.263).

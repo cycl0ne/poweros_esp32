@@ -738,7 +738,9 @@ pub const profile: spirv.Profile = .{
     // imageCubeArray (v3dv_device.c:331; since 1.235).
     // StorageImageExtendedFormats: the formats of it this device keeps
     // as they lie (`storage_formats`; since 1.248).
-    .capabilities = &.{ .shader, .image_query, .input_attachment, .sampled_cube_array, .image_cube_array, .storage_image_extended_formats },
+    // DerivativeControl, a derivative's Fine and Coarse forms (since
+    // 1.267).
+    .capabilities = &.{ .shader, .image_query, .input_attachment, .sampled_cube_array, .image_cube_array, .storage_image_extended_formats, .derivative_control },
     .opcodes = &.{
         .capability,                          .memory_model,                        .entry_point,                    .execution_mode,
         .decorate,                            .type_void,                           .type_float,                     .type_vector,
@@ -836,19 +838,26 @@ pub const profile: spirv.Profile = .{
         // nir_lower_tex.c:53-109; since 1.266).
              .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod,
         .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod,
+        // A fragment program's derivatives, dFdx, dFdy and fwidth, and
+        // their Fine and Coarse forms: vtn's ddx and ddy intrinsics
+        // (vtn_alu.c:627-655), which v3d makes FDX and FDY
+        // (nir_to_vir.c:4114-4127; since 1.267).
+        .dpdx,                           .dpdy,
+        .fwidth,                              .dpdx_fine,                           .dpdy_fine,                      .fwidth_fine,
+        .dpdx_coarse,                         .dpdy_coarse,                         .fwidth_coarse,
         // An input attachment read where the pixel is, a subpassLoad
         // (since 1.215), or a storage image's texel; and one written
         // (since 1.218); and a storage image's size (since 1.219), and
         // an image of four's, and its samples (since 1.263).
-        .image_read,                     .image_write,
-        .image_query_size,                    .image_query_samples,
+                         .image_read,
+        .image_write,                         .image_query_size,                    .image_query_samples,
         // The bit operations, as nir_lower_alu and nir_opt_algebraic lower
         // them for a device of no BFE, BFM or BFI (since 1.202).
-                        .bit_field_insert,               .bit_field_s_extract,
-        .bit_field_u_extract,                 .bit_reverse,                         .bit_count,
+                   .bit_field_insert,
+        .bit_field_s_extract,                 .bit_field_u_extract,                 .bit_reverse,                    .bit_count,
         // A compute program's workgroup waiting for all its invocations
         // (since 1.203).
-                             .control_barrier,
+        .control_barrier,
     },
     // Workgroup: a compute program's shared memory (since 1.203).
     .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
@@ -1085,6 +1094,15 @@ pub const Tag = enum {
     rsqrt,
     exp2,
     log2,
+    /// How `a`, one float, changes across the quad, to the right and
+    /// down: nir_intrinsic_ddx and ddy, which v3d makes FDX and FDY, add
+    /// operations of one operand (nir_to_vir.c:4114-4127). `at` is the
+    /// intrinsic's form, `Derivative`, which nir_opt_cse holds two to as
+    /// it holds their intrinsics (nir_instr_set.c:59-73). A vector's are
+    /// one of each float (`scalarize_ddx`, v3dv_pipeline.c:220; since
+    /// 1.267).
+    ddx,
+    ddy,
     /// A texel, read through the TMU. Its four floats are not four
     /// registers: the TMU hands back two words of two half-floats each,
     /// and `Work.slot_half` says which half of which word a float is.
@@ -2521,8 +2539,9 @@ pub fn compile(work: *Work, words: []const u32) Error!Code {
         // Nor does one ask for an image's size (since 1.181), or its
         // samples (since 1.263).
         .texture_size, .texture_levels, .texture_samples => return Error.Samplers,
-        // Nor does any compute beyond a sum and a product.
-        .sub, .min, .max, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2 => return Error.Body,
+        // Nor does any compute beyond a sum and a product, nor a
+        // derivative (since 1.267).
+        .sub, .min, .max, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .ddx, .ddy => return Error.Body,
         .select, .set_less, .sat, .sin, .cos, .sign, .logic, .integer => return Error.Body,
         // Nor branches.
         .begin_if, .begin_else, .end_if, .phi => return Error.Branches,
@@ -2983,7 +3002,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
             // One over the limit is kept a branch, as one whose arm holds
             // what is not flattened (since 1.171); the arms of one
             // flattened are in the block it is in.
-            const kept = inner.kept or (!inner.collapsed and armCost(work, inner.arms_from, inner.arms_to) > limitOf(inner.control, peephole_limit));
+            const kept = inner.kept or (!inner.collapsed and !underLimit(armCost(work, inner.arms_from, inner.arms_to), needsAlu(work, inner.arms_from, inner.arms_to), limitOf(inner.control, peephole_limit)));
             if (kept) {
                 try keepSelection(work, &inner);
             } else {
@@ -3026,6 +3045,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     .selects_from = inner.arms_to,
                     .selects_to = @intCast(work.step_count),
                     .cost = armCost(work, inner.arms_from, inner.arms_to),
+                    .alu = needsAlu(work, inner.arms_from, inner.arms_to),
                     .control = inner.control,
                     .emptiness = if (inner.killed or !inner.quiet_yes) .kept else if (inner.constant_yes) .unsure else .empty,
                     .killed = inner.killed,
@@ -5403,6 +5423,8 @@ const Held = struct {
     selects_from: u16 = 0,
     selects_to: u16 = 0,
     cost: u32 = 0,
+    /// `needsAlu` of its arms (since 1.267).
+    alu: bool = false,
     control: u32 = 0,
     emptiness: Emptiness = .kept,
     killed: bool = false,
@@ -5447,9 +5469,10 @@ fn limitOf(control: u32, limit: u32) u32 {
 fn collapseOf(work: *Work, outer: *const Selection, level: u32, reader: spirv.Reader) Error!bool {
     const inner = outer.held;
     const first = armCost(work, outer.arms_from, inner.iand);
+    const first_alu = needsAlu(work, outer.arms_from, inner.iand);
     const trivial = outer.control & flatten != 0 or try droppable(work, outer, level, reader);
     for ([2]u32{ 0, peephole_limit }) |limit| {
-        if (trivial and first <= limitOf(outer.control, limit)) {
+        if (trivial and underLimit(first, first_alu, limitOf(outer.control, limit))) {
             if (inner.constant_after) return Error.Branches;
             return switch (inner.emptiness) {
                 .kept => true,
@@ -5457,7 +5480,7 @@ fn collapseOf(work: *Work, outer: *const Selection, level: u32, reader: spirv.Re
                 .unsure => Error.Branches,
             };
         }
-        if (!inner.killed and !inner.kept and inner.cost <= limitOf(inner.control, limit)) return false;
+        if (!inner.killed and !inner.kept and underLimit(inner.cost, inner.alu, limitOf(inner.control, limit))) return false;
     }
     return false;
 }
@@ -6715,6 +6738,10 @@ fn armCost(work: *const Work, from: u16, to: u16) u32 {
             // for one before the selection (`takenBefore`), which is not
             // in the arm when it is counted (since 1.185).
             .sample, .sample_compared, .texture_size, .texture_levels, .texture_samples => continue,
+            // A derivative is let through, and not counted, where the
+            // limit is not 0 (nir_opt_peephole_select.c:197-211, `alu_ok`
+            // at :63); `needsAlu` says where it is not (since 1.267).
+            .ddx, .ddy => continue,
             // A load_ubo is let through only where it may be speculated
             // (nir_opt_peephole_select.c:132-141), which none from vtn
             // may: no limit flattens its arm (since 1.160). A load_ssbo
@@ -6757,6 +6784,36 @@ fn armCost(work: *const Work, from: u16, to: u16) u32 {
         count += each.kind.parts();
     }
     return count;
+}
+
+/// Whether a selection's arms hold what block_check_for_allowed_instrs
+/// lets through only where `alu_ok`, its limit not 0, and counts none
+/// of: a derivative read later (nir_opt_peephole_select.c:63, :197-211).
+/// v3d's first pass, of limit 0 (nir_to_vir.c:2269-2272), a DontFlatten
+/// selection's limit of 0 (get_options_for_if, :339-342), and a
+/// collapse's count of the outer arm in that pass (:465-472) keep it
+/// (since 1.267).
+fn needsAlu(work: *const Work, from: u16, to: u16) bool {
+    for (from..to) |at| switch (work.steps[at].tag) {
+        .ddx, .ddy => if (readAfter(work, @intCast(at))) return true,
+        else => {},
+    };
+    return false;
+}
+
+/// Whether an arm of `cost` that `alu` says of is under `limit`, as
+/// block_check_for_allowed_instrs and the count after it have it
+/// (nir_opt_peephole_select.c:548-552; since 1.267).
+fn underLimit(cost: u32, alu: bool, limit: u32) bool {
+    return cost <= limit and (limit != 0 or !alu);
+}
+
+/// Whether a step after `at` reads it, or a variable holds it after the
+/// merge, as `armCost` has it.
+fn readAfter(work: *const Work, at: u16) bool {
+    for (work.steps[at + 1 .. work.step_count]) |user| if (readsStep(user, at)) return true;
+    for (work.values[0..work.local_count]) |holds| for (holds) |each_float| if (each_float.step == at) return true;
+    return false;
 }
 
 /// Whether `user` reads the step `target`.
@@ -7024,7 +7081,7 @@ const Order = struct {
             }
             const b: ?u16 = switch (each.tag) {
                 .add, .sub, .mul, .min, .max, .set_less => each.b,
-                .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .sat, .sign => null,
+                .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .sat, .sign, .ddx, .ddy => null,
                 else => continue,
             };
             if (work.steps[each.a].kind != each.kind) continue;
@@ -8145,7 +8202,7 @@ fn readsOf(each: Step) [4]?u16 {
         .select => .{ each.a, each.b, each.from[0], null },
         .logic => .{ each.a, if (each.at != @intFromEnum(Logic.inot)) each.b else null, null, null },
         .integer => .{ each.a, if (!@as(Integer, @enumFromInt(each.at)).unary()) each.b else null, null, null },
-        .component, .discard, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .output, .round_to_int, .ubo_indirect, .ssbo_indirect, .scratch_indirect => .{ each.a, null, null, null },
+        .component, .discard, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .output, .round_to_int, .ubo_indirect, .ssbo_indirect, .scratch_indirect, .ddx, .ddy => .{ each.a, null, null, null },
         .compare, .set_less, .add, .mul, .sub, .min, .max => .{ each.a, each.b, null, null },
         // A sample's bias or level too (since 1.180).
         .sample => .{ each.a, null, if (each.lookup.leveled()) each.from[0] else null, null },
@@ -9444,6 +9501,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
         },
         .image_sample_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_implicit_lod, .image_sample_dref_explicit_lod, .image_fetch => try readSample(work, instruction.op, operands),
         .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => try readSample(work, instruction.op, operands),
+        .dpdx, .dpdy, .fwidth, .dpdx_fine, .dpdy_fine, .fwidth_fine, .dpdx_coarse, .dpdy_coarse, .fwidth_coarse => try derivative(work, instruction.op, operands),
         // An input attachment's subpassLoad, or a storage image's texel
         // (since 1.218).
         .image_read => if (storageOf(work, operands, 2) != null) try readStorage(work, operands) else try readSubpass(work, operands),
@@ -10064,6 +10122,12 @@ fn lanes(work: *Work) void {
             .ubo_indirect, .ssbo_indirect, .scratch_indirect => if (!work.divergent[at]) {
                 needs[each.a] = true;
             },
+            // A derivative reads the quad's other lanes, helpers among
+            // them: a QUADGROUP intrinsic, which has SUBGROUP's
+            // semantics (nir_intrinsics.py:107, :518-521), so
+            // intr_always_needs_helpers says it of its source
+            // (nir_opt_load_skip_helpers.c:28-32, :181-184; since 1.267).
+            .ddx, .ddy => needs[each.a] = true,
             else => {},
         }
         if (!needs[at]) continue;
@@ -11036,7 +11100,7 @@ fn foldedOf(work: *Work, tag: Tag, a: u16, b: ?u16) Error!?u16 {
 /// Whether `foldedOf` folds `tag`.
 fn foldsFloats(tag: Tag) bool {
     return switch (tag) {
-        .add, .sub, .mul, .min, .max, .set_less, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .sat, .sign => true,
+        .add, .sub, .mul, .min, .max, .set_less, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .sat, .sign, .ddx, .ddy => true,
         else => false,
     };
 }
@@ -11062,6 +11126,9 @@ fn floatFolded(tag: Tag, x: f32, y: f32) f32 {
         .rsqrt => 1.0 / @sqrt(x),
         .sat => if (std.math.isNan(x)) 0.0 else @min(@max(x, 0.0), 1.0),
         .sign => if (std.math.isNan(x)) 0.0 else if (x == 0.0) x else if (x > 0.0) 1.0 else -1.0,
+        // A derivative of a constant is 0, and NaN of one not finite
+        // (nir_opt_constant_folding.c:336-352; since 1.267).
+        .ddx, .ddy => if (std.math.isFinite(x)) 0.0 else std.math.nan(f32),
         else => unreachable,
     };
 }
@@ -12430,6 +12497,58 @@ fn readSubpass(work: *Work, operands: []const u32) Error!void {
     work.sample_count += 1;
 }
 
+/// The forms of a derivative, which `Tag.ddx` and `Tag.ddy` keep in
+/// `at`: nir_intrinsic_ddx, ddx_fine and ddx_coarse, and ddy's, which
+/// v3d makes the one FDX and FDY (nir_to_vir.c:4114-4127), but
+/// nir_opt_cse takes for one another only of one form (since 1.267).
+pub const Derivative = enum(u8) { plain, fine, coarse };
+
+/// An OpDPdx, OpDPdy or OpFwidth, or a Fine or a Coarse one:
+/// ResultType, Result, P. vtn_handle_derivative makes it nir_ddx or
+/// nir_ddy of P's form, and fwidth the fadd of their fabs
+/// (vtn_alu.c:627-655). It is a fragment program's: SPIR-V has the
+/// derivatives of the Fragment execution model alone, and vtn's zero of
+/// a compute program is for one of a derivative group (:620-625), which
+/// facet takes none of (since 1.267).
+fn derivative(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
+    if (operands.len != 3) return Error.Body;
+    if (work.stage != .fragment) return Error.Body;
+    const kind = try kindOf(work, try idOf(operands[0]));
+    const id = try idOf(operands[1]);
+    const p = try operand(work, operands[2], kind);
+    const form: Derivative = switch (op) {
+        .dpdx_fine, .dpdy_fine, .fwidth_fine => .fine,
+        .dpdx_coarse, .dpdy_coarse, .fwidth_coarse => .coarse,
+        else => .plain,
+    };
+    work.step_of[id] = switch (op) {
+        .dpdx, .dpdx_fine, .dpdx_coarse => try derivativeOf(work, .ddx, form, p),
+        .dpdy, .dpdy_fine, .dpdy_coarse => try derivativeOf(work, .ddy, form, p),
+        else => try binary(work, .add, try unary(work, .abs, try derivativeOf(work, .ddx, form, p)), try unary(work, .abs, try derivativeOf(work, .ddy, form, p))),
+    };
+}
+
+/// nir_build_deriv of v3dv's `scalarize_ddx` (nir_builder.h:2265-2283,
+/// v3dv_pipeline.c:220): a `tag` of the form `form` of each of `p`'s
+/// floats, and of more than one the vector of them (since 1.267).
+fn derivativeOf(work: *Work, tag: Tag, form: Derivative, p: u16) Error!u16 {
+    const parts = work.steps[p].kind.parts();
+    if (parts == 1) return derivativeStep(work, tag, form, p);
+    var made: Step = .{ .tag = .construct, .kind = work.steps[p].kind };
+    for (0..parts) |k| {
+        made.from[k] = try derivativeStep(work, tag, form, try floatOf(work, partOf(work, p, @intCast(k))));
+        made.part[k] = 0;
+    }
+    return put(work, made);
+}
+
+/// A `tag` of the form `form` of the one float `x`, or the constant
+/// nir_opt_constant_folding makes of a constant's (since 1.267).
+fn derivativeStep(work: *Work, tag: Tag, form: Derivative, x: u16) Error!u16 {
+    if (try foldedOf(work, tag, x, null)) |constant| return constant;
+    return put(work, .{ .tag = tag, .kind = .f32x1, .a = x, .at = @intFromEnum(form) });
+}
+
 /// project_src (nir_lower_tex.c:53-109), which v3d runs on every
 /// projected sample (`lower_txp = ~0`, vir.c:807): the frcp of the
 /// projector, the coordinate's float past those `dim` names, which vtn
@@ -13140,7 +13259,7 @@ fn settle(work: *Work) Error!void {
             .compare, .discard => return Error.Discards,
             .sample_compared, .texture_size, .texture_levels, .texture_samples => return Error.Samplers,
             .begin_if, .begin_else, .end_if, .phi => return Error.Branches,
-            .sub, .min, .max, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2 => return Error.Body,
+            .sub, .min, .max, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .ddx, .ddy => return Error.Body,
             .select, .set_less, .sat, .sin, .cos, .sign, .logic, .integer => return Error.Body,
             // A vertex program's: `compile` reads a fragment program alone.
             .output, .viewport, .system, .round_to_int => return Error.Stage,
@@ -15472,6 +15591,168 @@ test "a projected comparison divides its reference by q as it divides the place,
     // A 3D texture's place of three floats has none left for q.
     var short: Work = .{};
     try expectRefusal(Error.Type, throughMesa(&short, &comptime withOpcode(&reference.glslc_volume, .image_sample_implicit_lod, .image_sample_proj_implicit_lod)));
+}
+
+/// How many steps of `tag` the program has of the derivative form `form`.
+fn formsOf(work: *const Work, tag: Tag, form: Derivative) usize {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (each.tag == tag and each.at == @intFromEnum(form)) count += 1;
+    }
+    return count;
+}
+
+test "dFdx, dFdy and fwidth are FDX and FDY of each float, and fwidth the sum of their magnitudes, as vtn builds them and v3d emits them" {
+    // vtn_handle_derivative: nir_ddx, nir_ddy, and fwidth the fadd of
+    // their fabs (vtn_alu.c:627-655), each float its own intrinsic of
+    // v3dv's scalarize_ddx (nir_builder.h:2265-2283, v3dv_pipeline.c:
+    // 220), which ntq makes FDX and FDY (nir_to_vir.c:4114-4127):
+    // glslc_derivatives' dFdx of a float, dFdy of a vec2 and fwidth of a
+    // float are two of one and three of the other (since 1.267).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_derivatives);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .ddx));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .ddy));
+    for (work.program()) |each| if (each.tag == .ddx or each.tag == .ddy) {
+        try testing.expectEqual(Kind.f32x1, each.kind);
+        try testing.expectEqual(@as(u32, @intFromEnum(Derivative.plain)), each.at);
+    };
+    try testing.expectEqual(@as(usize, 2), countOf(code, "fdx "));
+    try testing.expectEqual(@as(usize, 3), countOf(code, "fdy "));
+    // fwidth's sum is of the two magnitudes, an FADD whose two fabs are
+    // its operands' unpacks (vir_opt_copy_propagate).
+    var sums: usize = 0;
+    for (work.program()) |each| if (each.tag == .add and work.steps[each.a].tag == .abs and work.steps[each.b].tag == .abs) {
+        const x = work.steps[work.steps[each.a].a];
+        const y = work.steps[work.steps[each.b].a];
+        try testing.expect(x.tag == .ddx and y.tag == .ddy or x.tag == .ddy and y.tag == .ddx);
+        try testing.expectEqual(x.a, y.a);
+        sums += 1;
+    };
+    try testing.expectEqual(@as(usize, 1), sums);
+    var buffer: [disasm.most_text]u8 = undefined;
+    var unpacked: usize = 0;
+    for (code.words) |word| {
+        const line = disasm.disasm(word, &buffer).?;
+        if (std.mem.indexOf(u8, line, "fadd") != null) unpacked += std.mem.count(u8, line, ".abs");
+    }
+    try testing.expectEqual(@as(usize, 2), unpacked);
+    // The plan computes none.
+    var plan: Work = .{};
+    try testing.expectError(Error.Body, compile(&plan, &reference.glslc_derivatives));
+}
+
+test "a derivative's Fine and Coarse forms are each FDX or FDY, one of a float of each form, and a derivative is a fragment program's alone" {
+    // The forms are intrinsics of their own (nir_intrinsics.py:518-521),
+    // which nir_instrs_equal holds apart, so glslc_derivatives_fine's
+    // dFdxFine and fwidthCoarse of one float are two FDX; its dFdyCoarse
+    // and fwidthCoarse's ddy_coarse of it are one (nir_instr_set.c:
+    // 59-73). ntq makes each form FDX or FDY (nir_to_vir.c:4114-4127;
+    // since 1.267).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_derivatives_fine);
+    try testing.expectEqual(@as(usize, 2), formsOf(&work, .ddx, .fine));
+    try testing.expectEqual(@as(usize, 2), formsOf(&work, .ddx, .coarse));
+    try testing.expectEqual(@as(usize, 0), formsOf(&work, .ddx, .plain));
+    try testing.expectEqual(@as(usize, 2), formsOf(&work, .ddy, .fine));
+    try testing.expectEqual(@as(usize, 1), formsOf(&work, .ddy, .coarse));
+    try testing.expectEqual(@as(usize, 4), countOf(code, "fdx "));
+    try testing.expectEqual(@as(usize, 3), countOf(code, "fdy "));
+    // One dFdx asked twice of one float is one (nir_opt_cse).
+    var twice: Work = .{};
+    const twice_code = try throughMesa(&twice, &reference.glslc_derivatives_twice);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&twice, .ddx));
+    try testing.expectEqual(@as(usize, 1), countOf(twice_code, "fdx "));
+    try testing.expectEqual(@as(usize, 0), countOf(twice_code, "fdy "));
+    // Of a constant it is 0 (nir_opt_constant_folding.c:336-352):
+    // glslc_derivatives_twice's two OpDPdx made of its 9.0, %17, leave no
+    // FDX; and NaN of a constant not finite.
+    var folded: Work = .{};
+    const folded_code = try throughMesa(&folded, &comptime patched(&patched(&reference.glslc_derivatives_twice, .dpdx, 0, 2, 17), .dpdx, 1, 2, 17));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&folded, .ddx));
+    try testing.expectEqual(@as(usize, 0), countOf(folded_code, "fdx "));
+    try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(floatFolded(.ddy, 9.0, 9.0))));
+    try testing.expect(std.math.isNan(floatFolded(.ddx, std.math.inf(f32), std.math.inf(f32))));
+}
+
+test "a derivative in a selection's arm is let through uncounted where the limit is not 0, and kept out where it is" {
+    // block_check_for_allowed_instrs lets a derivative through where
+    // `alu_ok`, its limit not 0, and counts none (nir_opt_peephole_select.c:
+    // 63, :197-211): glslc_derivative_arm's dFdx alone is flattened by
+    // v3d's pass of limit 24 (since 1.267).
+    var arm: Work = .{};
+    _ = try throughMesa(&arm, &reference.glslc_derivative_arm);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&arm, .begin_if));
+    try testing.expectEqual(@as(usize, 1), liveOf(&arm, .select));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&arm, .ddx));
+    // DontFlatten's limit is 0 (get_options_for_if, :339-342), which an
+    // arm of nothing counted passes, but not one of a derivative.
+    var asked: Work = .{};
+    _ = try throughMesa(&asked, &comptime patched(&reference.glslc_derivative_arm, .selection_merge, 0, 1, dont_flatten));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&asked, .begin_if));
+    try testing.expectEqual(@as(usize, 0), liveOf(&asked, .select));
+    // glslc_derivative_nested: the pass of limit 0 neither collapses the
+    // two, the outer arm's sum over it, nor flattens the inner one, of
+    // the derivative; the pass of limit 24 collapses them first
+    // (nir_opt_peephole_select_block, :531-533), so the select is on the
+    // iand of the inner condition and the outer, built after the inner
+    // comparison, where the inner flattened first would leave a select of
+    // a select, which nir_opt_algebraic makes one on the iand the other
+    // way about (nir_opt_algebraic.py:2512).
+    var nested: Work = .{};
+    _ = try throughMesa(&nested, &reference.glslc_derivative_nested);
+    try testing.expectEqual(@as(usize, 1), liveLogicOf(&nested, .iand));
+    const both = liveStepOf(&nested, .logic);
+    try testing.expect(nested.steps[both].a > nested.steps[both].b);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&nested, .begin_if));
+    // A derivative read later counts none (:197-211): the arm's dFdx in
+    // glslc_derivative_arm is a cost of 0, where the limit lets it in.
+    for (arm.program(), 0..) |each, k| if (each.tag == .ddx) {
+        try testing.expectEqual(@as(u32, 0), armCost(&arm, @intCast(k), @intCast(k + 1)));
+        try testing.expect(needsAlu(&arm, @intCast(k), @intCast(k + 1)));
+    };
+    // glslc_derivative_outer: the outer arm before the inner selection a
+    // derivative alone, of a cost of 0, which the pass of limit 0 does
+    // not let through for the collapse (:465-472), and the inner arm a
+    // negation alone, which that pass flattens. The select of a select
+    // is then one on the iand of the outer condition and the inner
+    // (nir_opt_algebraic.py:2512); the collapse's would be of the inner
+    // and the outer, which this program computes the other way about,
+    // the inner condition first.
+    var outer: Work = .{};
+    _ = try throughMesa(&outer, &reference.glslc_derivative_outer);
+    try testing.expectEqual(@as(usize, 1), liveLogicOf(&outer, .iand));
+    const other = liveStepOf(&outer, .logic);
+    try testing.expect(outer.steps[other].a > outer.steps[other].b);
+    // SPIR-V has them of the Fragment execution model alone: a vertex
+    // program's OpFNegate made an OpDPdx is refused.
+    var vertex: Work = .{};
+    try expectRefusal(Error.Body, vertexThroughMesa(&vertex, &comptime withOpcode(&reference.glslc_outputs_arms_vert, .f_negate, .dpdx), .{}));
+}
+
+test "a texel a derivative reads is sampled in the quad's helper lanes too, where without the derivative it would skip them" {
+    // A derivative is a QUADGROUP intrinsic, of SUBGROUP's semantics
+    // (nir_intrinsics.py:107, :518-521), so intr_always_needs_helpers
+    // has its source need them (nir_opt_load_skip_helpers.c:28-32,
+    // :181-184): the txl the dFdx reads, of no implicit derivative,
+    // which would skip them as its coordinate differs from lane to lane,
+    // does not (since 1.267).
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_derivative_texture);
+    var sampled: ?usize = null;
+    for (work.program(), 0..) |each, k| if (each.tag == .sample) {
+        sampled = k;
+    };
+    try testing.expect(!work.skip_helpers[sampled.?]);
+    // The same with the OpDPdx made an OpFNegate: the sample skips them.
+    var negated: Work = .{};
+    _ = try throughMesa(&negated, &comptime withOpcode(&reference.glslc_derivative_texture, .dpdx, .f_negate));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&negated, .ddx));
+    var skipped: ?usize = null;
+    for (negated.program(), 0..) |each, k| if (each.tag == .sample) {
+        skipped = k;
+    };
+    try testing.expect(negated.skip_helpers[skipped.?]);
 }
 
 test "a cube of an array, of SampledCubeArray, is sampled at its direction normalized as a cube's and its cube as it is: the third float to TMUR, the fourth to TMUI, the lookup at TMUSCM (since 1.235)" {
