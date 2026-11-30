@@ -6836,12 +6836,13 @@ fn algebraic(work: *Work) Error!void {
     }
     try list.rematerialize(work);
     while (true) {
+        const scalarized = try list.scalarize(work);
         list.dce(work);
         const flattened = try list.flattenEmptied(work);
         const merged = list.cse(work);
         const rewrote = try list.run(work);
         const folded = try list.fold(work);
-        if (!merged and !rewrote and !folded and !flattened) break;
+        if (!scalarized and !merged and !rewrote and !folded and !flattened) break;
     }
     list.layOut(work);
 }
@@ -6980,12 +6981,28 @@ const Order = struct {
     /// and what read it reads that (since 1.176). The sum of two
     /// constant factors the fadd rule of :246 builds is one, which the
     /// next round's fmul of a one (:292) may take out.
+    ///
+    /// And since 1.262 an integer operation the same way
+    /// (`foldedIntegerParts`): until then the loop folded floats alone,
+    /// and an integer operation of constants a rule had made, as
+    /// (('imul', a, 0), 0) makes one (nir_opt_algebraic.py:287), was
+    /// worked out at run time.
     fn fold(list: *Order, work: *Work) Error!bool {
         var progress = false;
         var at = list.first;
         while (at != none) : (at = list.next[at]) {
             if (!list.present(at)) continue;
             const each = work.steps[at];
+            if (each.tag == .integer) {
+                const op: Integer = @enumFromInt(each.at);
+                const b: ?u16 = if (op.unary()) null else each.b;
+                if (work.steps[each.a].kind != each.kind) continue;
+                if (b) |of| if (work.steps[of].kind != each.kind and work.steps[of].kind != .f32x1) continue;
+                const constant = try foldedIntegerParts(work, op, each.a, b) orelse continue;
+                _ = list.replaced(work, at, list.link(work, at, constant));
+                progress = true;
+                continue;
+            }
             const b: ?u16 = switch (each.tag) {
                 .add, .sub, .mul, .min, .max, .set_less => each.b,
                 .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .sat, .sign => null,
@@ -6994,6 +7011,48 @@ const Order = struct {
             if (work.steps[each.a].kind != each.kind) continue;
             const constant = try foldedOf(work, each.tag, each.a, b) orelse continue;
             _ = list.replaced(work, at, list.link(work, at, constant));
+            progress = true;
+        }
+        return progress;
+    }
+
+    /// nir_lower_alu_to_scalar at the start of each round of v3d's loop
+    /// (nir_to_vir.c:2259), for what a round before has made partly
+    /// constant: an operation of a vector, of floats or of integers, one
+    /// of whose floats has come to have constant operands and another
+    /// not - a rule's constant, as (('imul', a, 0), 0) makes one
+    /// (nir_opt_algebraic.py:287), or a fold's. Each float an operation of
+    /// its own, those of constants folded, and the vec of them, as
+    /// `channelsOf` makes them where the walk reads the module, put before
+    /// the operation, and what read it reads the vec (since 1.262). Until
+    /// then only the walk split a vector, so one that a rule made partly
+    /// constant stayed whole and worked its constants out at run time. A
+    /// vector none of whose floats is constant stays whole, where Mesa's
+    /// is an instruction a float (docs/facet-vulkan10.md item 57's
+    /// left-outs).
+    fn scalarize(list: *Order, work: *Work) Error!bool {
+        var progress = false;
+        var at = list.first;
+        while (at != none) : (at = list.next[at]) {
+            if (!list.present(at)) continue;
+            const each = work.steps[at];
+            const operands: struct { a: u16, b: ?u16 } = switch (each.tag) {
+                .add, .sub, .mul, .min, .max, .set_less => .{ .a = each.a, .b = each.b },
+                .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .sat, .sign => .{ .a = each.a, .b = null },
+                .integer => .{ .a = each.a, .b = if (@as(Integer, @enumFromInt(each.at)).unary()) null else each.b },
+                else => continue,
+            };
+            if (each.kind.parts() == 1 or work.steps[operands.a].kind != each.kind) continue;
+            if (operands.b) |of| if (work.steps[of].kind != each.kind and work.steps[of].kind != .f32x1) continue;
+            const first_new = work.step_count;
+            const vector = (if (each.tag == .integer)
+                try channelsOf(work, Integer, @enumFromInt(each.at), operands.a, operands.b)
+            else
+                try channelsOf(work, Tag, each.tag, operands.a, operands.b)) orelse continue;
+            // Each step `channelsOf` made, in the order it made them, which
+            // is each before what reads it.
+            for (first_new..work.step_count) |new| _ = list.link(work, at, @intCast(new));
+            _ = list.replaced(work, at, vector);
             progress = true;
         }
         return progress;
@@ -11584,6 +11643,27 @@ fn foldedInteger(work: *Work, op: Integer, a: u16, b: ?u16) Error!?u16 {
     for (0..parts) |k| work.pool[out + k] = @bitCast(wordFolded(op, @bitCast(work.pool[of_a.at + k]), @bitCast(work.pool[of_b.at + k])));
     work.pool_count += parts;
     return try put(work, .{ .tag = .constant, .kind = of_a.kind, .at = out });
+}
+
+/// nir_opt_constant_folding of an integer operation in v3d's loop
+/// (nir_to_vir.c:2281): the constant `op` of `a` and `b` makes where each
+/// float of both is a constant, through the vecs and the components that
+/// name them, as `foldedOf` reads floats; `b` of `a`'s kind or one
+/// float, read in each (since 1.262). `foldedInteger` folds what the walk
+/// and a rule build, whose operands are constants themselves.
+fn foldedIntegerParts(work: *Work, op: Integer, a: u16, b: ?u16) Error!?u16 {
+    const parts = work.steps[a].kind.parts();
+    var words: [4]u32 = undefined;
+    for (0..parts) |k| {
+        const x = floatBits(work, partOf(work, a, @intCast(k))) orelse return null;
+        const y = if (b) |of| floatBits(work, partOf(work, of, channelIn(work, of, k))) orelse return null else x;
+        words[k] = wordFolded(op, x, y);
+    }
+    if (work.pool_count + parts > work.pool.len) return Error.Uniforms;
+    const out = work.pool_count;
+    for (0..parts) |k| work.pool[out + k] = @bitCast(words[k]);
+    work.pool_count += parts;
+    return try put(work, .{ .tag = .constant, .kind = work.steps[a].kind, .at = out });
 }
 
 /// `op` of the words `x` and `y`, as `foldedInteger` folds it; `y` is
@@ -24697,6 +24777,77 @@ test "through Mesa's back end, a vector some of whose floats are constant is an 
     _ = try throughMesa(work, &reference.glslc_partly_gradient);
     try testing.expectEqual([2]usize{ 0, 1 }, countedSteps(work, .exp2, null));
     try testing.expectEqual([2]usize{ 0, 0 }, countedSteps(work, .abs, null));
+}
+
+test "through Mesa's back end, a vector made partly constant in the loop of passes is an operation of each float, and an integer of constants is folded there" {
+    // nir_lower_alu_to_scalar at the start of each round of
+    // v3d_optimize_nir (nir_to_vir.c:2259), and nir_opt_constant_folding
+    // of integers at its end (:2281), since 1.262. i * 0u is 0 by
+    // (('imul', a, 0), 0) (nir_opt_algebraic.py:287) in the first round,
+    // so uvec2(0, i) * uvec2(5u, 7u) + uvec2(1u, 2u) is (1, i * 7 + 2);
+    // and 0 + 4u is 4, so vec2(uvec2(4u, i)) is a conversion of i alone,
+    // and its product with vec2(2.0, 3.0) of float(i) alone, 4.0 * 2.0
+    // folded - which no rule rewrites, so `Order.split` does not split it
+    // - and the sum (8.5, float(i) * 3 + 0.25). The third, uvec2(0, 0 +
+    // 3u) * uvec2(5u, 7u) + uvec2(1u, 2u), is all constant then, through
+    // its vec, and folded whole: (1, 23). Until then each operation was of
+    // two floats, the conversion of two, and the third pair worked out at
+    // run time: 32 instructions, 24 since.
+    const work = try testing.allocator.create(Work);
+    defer testing.allocator.destroy(work);
+    work.* = .{};
+    const code = try computeThroughMesa(work, &reference.glslc_partly_in_loop);
+    try testing.expectEqual([2]usize{ 1, 0 }, countedSteps(work, .integer, .imul));
+    try testing.expectEqual([2]usize{ 1, 0 }, countedSteps(work, .mul, null));
+    try testing.expectEqual([2]usize{ 1, 0 }, countedSteps(work, .add, null));
+    try testing.expectEqual([2]usize{ 1, 0 }, countedSteps(work, .integer, .u2f32));
+    var stored: [3]u16 = undefined;
+    var stores: usize = 0;
+    for (work.program()) |each| if (each.tag == .ssbo_store) {
+        try testing.expect(stores < 3);
+        stored[stores] = each.a;
+        stores += 1;
+    };
+    try testing.expectEqual(@as(usize, 3), stores);
+    const pairs = [2]Step{ work.steps[stored[0]], work.steps[stored[1]] };
+    for (pairs) |pair| try testing.expectEqual(Tag.construct, pair.tag);
+    // The words: 1, and i * 7 + 2.
+    const words = pairs[0];
+    try testing.expectEqual(@as(?u32, 1), floatBits(work, partOf(work, words.from[0], words.part[0])));
+    const sum = work.steps[words.from[1]];
+    try testing.expect(isIntegerOp(sum, .iadd));
+    try testing.expectEqual(@as(?u32, 2), floatBits(work, partOf(work, sum.b, 0)));
+    const product = work.steps[sum.a];
+    try testing.expect(isIntegerOp(product, .imul));
+    try testing.expectEqual(@as(?u32, 7), floatBits(work, partOf(work, product.b, 0)));
+    // The floats: 8.5, and float(i) * 3 + 0.25.
+    const floats = pairs[1];
+    try testing.expectEqual(@as(?u32, @bitCast(@as(f32, 8.5))), floatBits(work, partOf(work, floats.from[0], floats.part[0])));
+    const float_sum = work.steps[floats.from[1]];
+    try testing.expectEqual(Tag.add, float_sum.tag);
+    try testing.expectEqual(@as(?u32, @bitCast(@as(f32, 0.25))), floatBits(work, partOf(work, float_sum.b, 0)));
+    const float_product = work.steps[float_sum.a];
+    try testing.expectEqual(Tag.mul, float_product.tag);
+    try testing.expectEqual(@as(?u32, @bitCast(@as(f32, 3.0))), floatBits(work, partOf(work, float_product.b, 0)));
+    try testing.expect(isIntegerOp(work.steps[float_product.a], .u2f32));
+    // The third: a constant of two words, 0 * 5 + 1 and 3 * 7 + 2.
+    try testing.expectEqual(Tag.constant, work.steps[stored[2]].tag);
+    try testing.expectEqual(@as(?u32, 1), floatBits(work, partOf(work, stored[2], 0)));
+    try testing.expectEqual(@as(?u32, 23), floatBits(work, partOf(work, stored[2], 1)));
+    try testing.expectEqual(@as(usize, 24), code.words.len);
+    work.* = .{};
+    _ = try throughMesa(work, &reference.glslc_partly_drawn);
+    // FacetBoth's "shipped partly constant in the loop", the same pairs
+    // drawn: one product and one sum of one integer, one conversion of
+    // q.y's word and one of the blue's, one sum of one float; the red
+    // 1 * 0.125 a constant, and the blue (4 * 2 + 0.5) / 16. The one
+    // product of two floats left is color.xy * 255.0, none of whose floats
+    // is constant (docs/facet-vulkan10.md item 57's left-outs).
+    try testing.expectEqual([2]usize{ 1, 0 }, countedSteps(work, .integer, .imul));
+    try testing.expectEqual([2]usize{ 1, 0 }, countedSteps(work, .integer, .iadd));
+    try testing.expectEqual([2]usize{ 1, 0 }, countedSteps(work, .add, null));
+    try testing.expectEqual([2]usize{ 2, 0 }, countedSteps(work, .integer, .u2f32));
+    try testing.expectEqual([2]usize{ 4, 1 }, countedSteps(work, .mul, null));
 }
 
 test "through Mesa's back end, a robust store at a constant offset is held by its own last byte" {

@@ -8661,4 +8661,15 @@ pub const LIBRARY_VERSION = 1;
 /// `rowLevels`, `depthPlane` and `readAs` returned a texture by value.
 /// On the CM5's build CreateImageView takes 896 bytes of the caller's
 /// stack, where it took 9648. Facet-wide.
-pub const LIBRARY_REVISION = 261;
+///
+/// 262: **A vector made partly constant in the V3D's loop of passes is
+/// split there, and an integer operation of constants folded there**
+/// (docs/facet-vulkan10.md item 57). `Order.scalarize` is
+/// nir_lower_alu_to_scalar at the start of each round (nir_to_vir.c:2259)
+/// for a vector a rule has made partly constant, as
+/// (('imul', a, 0), 0) does (nir_opt_algebraic.py:287), and `Order.fold`
+/// folds integers as nir_opt_constant_folding does (:2281), where it
+/// folded floats alone. glslc_partly_in_loop's first two pairs are an
+/// operation of one float each, and its third a constant: 24 instructions
+/// where there were 32. V3D-only.
+pub const LIBRARY_REVISION = 262;
