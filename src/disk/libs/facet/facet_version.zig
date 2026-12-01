@@ -8858,4 +8858,22 @@ pub const LIBRARY_VERSION = 1;
 /// NIR nir_opt_algebraic_late reshapes (:3718-3724), and FMod, FRem,
 /// QuantizeToF16, the dynamic extract and insert and the carry and
 /// extended multiplies (1.277), are refused (facet-wide).
-pub const LIBRARY_REVISION = 275;
+///
+/// 276: **OpIsNan, OpIsInf, OpFOrdNotEqual and OpFUnordEqual** (docs/
+/// facet-vulkan10.md item 59), which the V3D's profile refused. vtn makes
+/// them fneu(x, x), feq(|x|, inf), and the iand of fneu(a, b) with the
+/// feqs of each and itself, the ior of feq(a, b) with the fneus
+/// (vtn_alu.c:890-928, :930-951, :988-1013); of vectors, each component's.
+/// After the algebraic loop the walk runs v3d's late one (vir.c:2087-2100):
+/// nir_opt_algebraic_late's rules (`Order.lateRule`) then constant
+/// folding, dce and cse, until the rules change nothing. Four of them are
+/// ported: the ordered not-equal the ior of an flt each way, of 0.0 the
+/// flt of 0.0 and the fabs, and the unordered equal the inot of either
+/// (nir_opt_algebraic.py:3718, :3719, :3723, :3724). nir_opt_cse takes
+/// an OpFOrdGreaterThan for the flt of its two swapped, which the walk's
+/// cse did not (`nirComparison`). Not ported (facet-wide): the rules'
+/// fneg and fabs variants and :770-771, :802-803, which give the same
+/// result here; the other late rules (:3693-3714, :3726-3731), slower,
+/// not wrong; nir_analyze_fp_class, so a feq of a float Mesa proves a
+/// number is kept (:1721).
+pub const LIBRARY_REVISION = 276;

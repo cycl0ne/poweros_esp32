@@ -245,7 +245,10 @@
 //! 1.274); the cores' functions hold the values, and the cores refuse a
 //! stage given any. The bool vector cases (since 1.121) are glslc's
 //! vectors of bools, which the V3D compiles a bool of each component as
-//! Mesa does (facet 1.275).
+//! Mesa does (facet 1.275). The NaN cases (since 1.122) are glslc's isnan
+//! and isinf of floats finite, infinite or a NaN, and its != and == of
+//! them made the ordered not-equal and the unordered equal, which the V3D
+//! compiles as Mesa's late rules leave them (facet 1.276).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -260,7 +263,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.121 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.122 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -1496,6 +1499,92 @@ const Shipped = struct {
             const three = b.scalar(0.75);
             const blue_part = b.select(flipped, b.select(odd_x, eighth, three), b.select(odd_x, three, eighth));
             const alpha_part = b.select(flipped, b.select(odd_y, half, one), b.select(odd_y, one, half));
+            b.color(b.vector(&.{ red_part, green_part, blue_part, alpha_part }));
+        }
+    });
+    /// The two floats `shipped_nan` and `shipped_nan_compared` look at,
+    /// for the cores: x of the cell's column and y of its row, each by
+    /// that number four over - of 0 the other float twice over down to a
+    /// whole number, halved; of 1 an infinity, of 2 its negation and of 3
+    /// a NaN, the two made of a zero at run time; and the infinity, a half
+    /// and 1 for the colours (since 1.122).
+    const NanFloats = struct {
+        x: u16,
+        y: u16,
+        infinity: u16,
+        half: u16,
+        unit: u16,
+
+        fn of(b: *ir.Build) NanFloats {
+            const v = b.input(0, .f32x2);
+            const s = b.component(v, 0);
+            const t = b.component(v, 1);
+            const zero = b.sub(s, s);
+            const unit = b.scalar(1);
+            const infinity = b.div(unit, zero);
+            const not_a_number = b.div(zero, zero);
+            const below = b.neg(infinity);
+            const two = b.scalar(2);
+            const half = b.scalar(0.5);
+            const four = b.scalar(4);
+            const one_and_half = b.scalar(1.5);
+            const two_and_half = b.scalar(2.5);
+            const doubled_s = b.mul(s, two);
+            const doubled_t = b.mul(t, two);
+            // GLSL's cell & 3 is fract(2 along) four times, down to a
+            // whole number; its finite float the other twice over down
+            // to a whole number, halved.
+            const picks = [2][2]u16{ .{ doubled_s, doubled_t }, .{ doubled_t, doubled_s } };
+            var picked: [2]u16 = undefined;
+            for (picks, 0..) |pick, k| {
+                const kind = b.floor(b.mul(b.fract(pick[0]), four));
+                const finite = b.mul(b.floor(pick[1]), half);
+                picked[k] = b.select(b.lessThan(kind, half), finite, b.select(b.lessThan(kind, one_and_half), infinity, b.select(b.lessThan(kind, two_and_half), below, not_a_number)));
+            }
+            return .{ .x = picked[0], .y = picked[1], .infinity = infinity, .half = half, .unit = unit };
+        }
+    };
+    /// What `shipped_nan` computes, for the cores, of `NanFloats`: red a
+    /// half where x is a NaN and a quarter where y is infinite; green a
+    /// half where x is infinite and a quarter where y is a NaN; blue three
+    /// quarters where either is infinite, else a quarter; alpha a half
+    /// where either is a NaN, else 1 (since 1.122).
+    const Nan = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const floats = NanFloats.of(b);
+            const nought = b.scalar(0);
+            const quarter = b.scalar(0.25);
+            const nan_x = b.notEqual(floats.x, floats.x);
+            const nan_y = b.notEqual(floats.y, floats.y);
+            const inf_x = b.equal(b.abs(floats.x), floats.infinity);
+            const inf_y = b.equal(b.abs(floats.y), floats.infinity);
+            const red_part = b.add(b.select(nan_x, floats.half, nought), b.select(inf_y, quarter, nought));
+            const green_part = b.add(b.select(inf_x, floats.half, nought), b.select(nan_y, quarter, nought));
+            const blue_part = b.select(b.either(inf_x, inf_y), b.scalar(0.75), quarter);
+            const alpha_part = b.select(b.either(nan_x, nan_y), floats.half, floats.unit);
+            b.color(b.vector(&.{ red_part, green_part, blue_part, alpha_part }));
+        }
+    });
+    /// What `shipped_nan_compared` computes, for the cores, of
+    /// `NanFloats`: three quarters, else a quarter, in red where x is not
+    /// 0 and no NaN (the ordered not-equal), in green where y is 0 or a
+    /// NaN (the unordered equal), in blue where x and y differ, neither a
+    /// NaN; alpha 1 where they are equal or either a NaN, else a half.
+    /// `ir`'s notEqual is IEEE's, true of a NaN, and its equal false of
+    /// one (since 1.122).
+    const NanCompared = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const floats = NanFloats.of(b);
+            const nought = b.scalar(0);
+            const quarter = b.scalar(0.25);
+            const three = b.scalar(0.75);
+            const number_x = b.equal(floats.x, floats.x);
+            const number_y = b.equal(floats.y, floats.y);
+            const nan_y = b.notEqual(floats.y, floats.y);
+            const red_part = b.select(b.both(b.notEqual(floats.x, nought), number_x), three, quarter);
+            const green_part = b.select(b.either(b.equal(floats.y, nought), nan_y), three, quarter);
+            const blue_part = b.select(b.both(b.notEqual(floats.x, floats.y), b.both(number_x, number_y)), three, quarter);
+            const alpha_part = b.select(b.either(b.equal(floats.x, floats.y), b.either(b.notEqual(floats.x, floats.x), nan_y)), floats.unit, floats.half);
             b.color(b.vector(&.{ red_part, green_part, blue_part, alpha_part }));
         }
     });
@@ -4862,6 +4951,10 @@ const shipped_entries = [_]shader.Entry{
     // (since 1.121).
     Shipped.BoolVectors.entry("shipped bool vectors"),
     Shipped.BoolVectorBranch.entry("shipped bool vector branch"),
+    // isnan and isinf, and the ordered not-equal and unordered equal, of
+    // floats finite, infinite or a NaN (since 1.122).
+    Shipped.Nan.entry("shipped nan"),
+    Shipped.NanCompared.entry("shipped nan compared"),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -5230,7 +5323,8 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_texels_stored_size),   shader.Spirv.of(&shipped_debug_lines),      shader.Spirv.of(&shipped_decoration_groups),   shader.Spirv.of(&shipped_zeros),
     shader.Spirv.of(&shipped_known_bools),          shader.Spirv.of(&shipped_bool_rules),       shader.Spirv.of(&shipped_bool_loop),           shader.Spirv.of(&shipped_known_discard),
     shader.Spirv.of(&shipped_terminate),            shader.Spirv.of(&shipped_specialized),      shader.Spirv.of(&shipped_specialized),         shader.Spirv.of(&shipped_specialized_vertex),
-    shader.Spirv.of(&shipped_specialized_vertices), shader.Spirv.of(&shipped_bool_vectors),     shader.Spirv.of(&shipped_bool_vector_branch),
+    shader.Spirv.of(&shipped_specialized_vertices), shader.Spirv.of(&shipped_bool_vectors),     shader.Spirv.of(&shipped_bool_vector_branch),  shader.Spirv.of(&shipped_nan),
+    shader.Spirv.of(&shipped_nan_compared),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -9047,6 +9141,233 @@ const shipped_bool_vector_branch = [_]u32{
     0x0000000A, 0x00000078, 0x00000076, 0x00000077, 0x0000002D, 0x00070050,
     0x0000005F, 0x00000079, 0x00000069, 0x0000006F, 0x00000074, 0x00000078,
     0x0003003E, 0x00000061, 0x00000079, 0x000100FD, 0x00010038,
+};
+
+/// "shipped nan", whose cores' half is `Shipped.Nan`: glslc -O's isnan
+/// and isinf of floats finite, infinite or a NaN by the cell, the infinity
+/// and the NaN constants, and of the vector of two of them (facet 1.276;
+/// since 1.122).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.276: isnan and isinf of floats that are finite, infinite or a
+/// // NaN by the cell, and of the vector of two of them.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// float pick(int kind, float finite) {
+///     const float inf = uintBitsToFloat(0x7F800000u);
+///     const float nan = uintBitsToFloat(0x7FC00000u);
+///     return kind == 0 ? finite : (kind == 1 ? inf : (kind == 2 ? -inf : nan));
+/// }
+/// void main() {
+///     ivec2 cell = ivec2(at * 8.0);
+///     float x = pick(cell.x & 3, floor(at.y * 2.0) * 0.5);
+///     float y = pick(cell.y & 3, floor(at.x * 2.0) * 0.5);
+///     float r = (isnan(x) ? 0.5 : 0.0) + (isinf(y) ? 0.25 : 0.0);
+///     float g = (isinf(x) ? 0.5 : 0.0) + (isnan(y) ? 0.25 : 0.0);
+///     float b = any(isinf(vec2(x, y))) ? 0.75 : 0.25;
+///     float a = any(isnan(vec2(x, y))) ? 0.5 : 1.0;
+///     outColor = vec4(r, g, b, a);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_nan.frag -o ship_nan.spv   # 475 words
+/// spirv-val --target-env vulkan1.0 ship_nan.spv   # no output, and 0
+/// ```
+const shipped_nan = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x000000AC, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000002F, 0x00000078, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000002F, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000078, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00030016, 0x00000008, 0x00000020, 0x0004002B, 0x00000006,
+    0x00000010, 0x00000000, 0x00020014, 0x00000011, 0x0004002B, 0x00000006,
+    0x00000019, 0x00000001, 0x0004002B, 0x00000008, 0x0000001E, 0x7F800000,
+    0x0004002B, 0x00000006, 0x00000021, 0x00000002, 0x0004002B, 0x00000008,
+    0x00000023, 0xFF800000, 0x0004002B, 0x00000008, 0x00000024, 0x7FC00000,
+    0x00040017, 0x0000002A, 0x00000006, 0x00000002, 0x00040017, 0x0000002D,
+    0x00000008, 0x00000002, 0x00040020, 0x0000002E, 0x00000001, 0x0000002D,
+    0x0004003B, 0x0000002E, 0x0000002F, 0x00000001, 0x0004002B, 0x00000008,
+    0x00000031, 0x41000000, 0x00040015, 0x00000035, 0x00000020, 0x00000000,
+    0x0004002B, 0x00000035, 0x00000036, 0x00000000, 0x0004002B, 0x00000006,
+    0x00000039, 0x00000003, 0x0004002B, 0x00000035, 0x0000003B, 0x00000001,
+    0x00040020, 0x0000003C, 0x00000001, 0x00000008, 0x0004002B, 0x00000008,
+    0x0000003F, 0x40000000, 0x0004002B, 0x00000008, 0x00000042, 0x3F000000,
+    0x0004002B, 0x00000008, 0x00000056, 0x00000000, 0x0004002B, 0x00000008,
+    0x0000005A, 0x3E800000, 0x00040017, 0x00000069, 0x00000011, 0x00000002,
+    0x0004002B, 0x00000008, 0x0000006C, 0x3F400000, 0x0004002B, 0x00000008,
+    0x00000074, 0x3F800000, 0x00040017, 0x00000076, 0x00000008, 0x00000004,
+    0x00040020, 0x00000077, 0x00000003, 0x00000076, 0x0004003B, 0x00000077,
+    0x00000078, 0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000002D, 0x00000030,
+    0x0000002F, 0x0005008E, 0x0000002D, 0x00000032, 0x00000030, 0x00000031,
+    0x0004006E, 0x0000002A, 0x00000033, 0x00000032, 0x00050051, 0x00000006,
+    0x00000038, 0x00000033, 0x00000000, 0x000500C7, 0x00000006, 0x0000003A,
+    0x00000038, 0x00000039, 0x00050041, 0x0000003C, 0x0000003D, 0x0000002F,
+    0x0000003B, 0x0004003D, 0x00000008, 0x0000003E, 0x0000003D, 0x00050085,
+    0x00000008, 0x00000040, 0x0000003E, 0x0000003F, 0x0006000C, 0x00000008,
+    0x00000041, 0x00000001, 0x00000008, 0x00000040, 0x00050085, 0x00000008,
+    0x00000043, 0x00000041, 0x00000042, 0x000500AA, 0x00000011, 0x00000083,
+    0x0000003A, 0x00000010, 0x000300F7, 0x00000090, 0x00000000, 0x000400FA,
+    0x00000083, 0x00000084, 0x00000086, 0x000200F8, 0x00000084, 0x000200F9,
+    0x00000090, 0x000200F8, 0x00000086, 0x000500AA, 0x00000011, 0x00000088,
+    0x0000003A, 0x00000019, 0x000300F7, 0x0000008E, 0x00000000, 0x000400FA,
+    0x00000088, 0x00000089, 0x0000008A, 0x000200F8, 0x00000089, 0x000200F9,
+    0x0000008E, 0x000200F8, 0x0000008A, 0x000500AA, 0x00000011, 0x0000008C,
+    0x0000003A, 0x00000021, 0x000600A9, 0x00000008, 0x0000008D, 0x0000008C,
+    0x00000023, 0x00000024, 0x000200F9, 0x0000008E, 0x000200F8, 0x0000008E,
+    0x000700F5, 0x00000008, 0x000000A8, 0x0000001E, 0x00000089, 0x0000008D,
+    0x0000008A, 0x000200F9, 0x00000090, 0x000200F8, 0x00000090, 0x000700F5,
+    0x00000008, 0x000000A9, 0x00000043, 0x00000084, 0x000000A8, 0x0000008E,
+    0x00050051, 0x00000006, 0x00000049, 0x00000033, 0x00000001, 0x000500C7,
+    0x00000006, 0x0000004A, 0x00000049, 0x00000039, 0x00050041, 0x0000003C,
+    0x0000004B, 0x0000002F, 0x00000036, 0x0004003D, 0x00000008, 0x0000004C,
+    0x0000004B, 0x00050085, 0x00000008, 0x0000004D, 0x0000004C, 0x0000003F,
+    0x0006000C, 0x00000008, 0x0000004E, 0x00000001, 0x00000008, 0x0000004D,
+    0x00050085, 0x00000008, 0x0000004F, 0x0000004E, 0x00000042, 0x000500AA,
+    0x00000011, 0x00000097, 0x0000004A, 0x00000010, 0x000300F7, 0x000000A4,
+    0x00000000, 0x000400FA, 0x00000097, 0x00000098, 0x0000009A, 0x000200F8,
+    0x00000098, 0x000200F9, 0x000000A4, 0x000200F8, 0x0000009A, 0x000500AA,
+    0x00000011, 0x0000009C, 0x0000004A, 0x00000019, 0x000300F7, 0x000000A2,
+    0x00000000, 0x000400FA, 0x0000009C, 0x0000009D, 0x0000009E, 0x000200F8,
+    0x0000009D, 0x000200F9, 0x000000A2, 0x000200F8, 0x0000009E, 0x000500AA,
+    0x00000011, 0x000000A0, 0x0000004A, 0x00000021, 0x000600A9, 0x00000008,
+    0x000000A1, 0x000000A0, 0x00000023, 0x00000024, 0x000200F9, 0x000000A2,
+    0x000200F8, 0x000000A2, 0x000700F5, 0x00000008, 0x000000AA, 0x0000001E,
+    0x0000009D, 0x000000A1, 0x0000009E, 0x000200F9, 0x000000A4, 0x000200F8,
+    0x000000A4, 0x000700F5, 0x00000008, 0x000000AB, 0x0000004F, 0x00000098,
+    0x000000AA, 0x000000A2, 0x0004009C, 0x00000011, 0x00000055, 0x000000A9,
+    0x000600A9, 0x00000008, 0x00000057, 0x00000055, 0x00000042, 0x00000056,
+    0x0004009D, 0x00000011, 0x00000059, 0x000000AB, 0x000600A9, 0x00000008,
+    0x0000005B, 0x00000059, 0x0000005A, 0x00000056, 0x00050081, 0x00000008,
+    0x0000005C, 0x00000057, 0x0000005B, 0x0004009D, 0x00000011, 0x0000005F,
+    0x000000A9, 0x000600A9, 0x00000008, 0x00000060, 0x0000005F, 0x00000042,
+    0x00000056, 0x0004009C, 0x00000011, 0x00000062, 0x000000AB, 0x000600A9,
+    0x00000008, 0x00000063, 0x00000062, 0x0000005A, 0x00000056, 0x00050081,
+    0x00000008, 0x00000064, 0x00000060, 0x00000063, 0x00050050, 0x0000002D,
+    0x00000068, 0x000000A9, 0x000000AB, 0x0004009D, 0x00000069, 0x0000006A,
+    0x00000068, 0x0004009A, 0x00000011, 0x0000006B, 0x0000006A, 0x000600A9,
+    0x00000008, 0x0000006D, 0x0000006B, 0x0000006C, 0x0000005A, 0x0004009C,
+    0x00000069, 0x00000072, 0x00000068, 0x0004009A, 0x00000011, 0x00000073,
+    0x00000072, 0x000600A9, 0x00000008, 0x00000075, 0x00000073, 0x00000042,
+    0x00000074, 0x00070050, 0x00000076, 0x0000007D, 0x0000005C, 0x00000064,
+    0x0000006D, 0x00000075, 0x0003003E, 0x00000078, 0x0000007D, 0x000100FD,
+    0x00010038,
+};
+
+/// "shipped nan compared", whose cores' half is `Shipped.NanCompared`:
+/// glslc -O's != and == of floats finite, infinite or a NaN by the cell, and
+/// of one and 0.0, made OpFOrdNotEqual and OpFUnordEqual, which glslc never
+/// writes (facet 1.276; since 1.122).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.276: != and == of floats that are finite, infinite or a NaN by
+/// // the cell, and of one and 0.0, which the words are then patched to have
+/// // ordered and unordered: OpFOrdNotEqual and OpFUnordEqual.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// float pick(int kind, float finite) {
+///     const float inf = uintBitsToFloat(0x7F800000u);
+///     const float nan = uintBitsToFloat(0x7FC00000u);
+///     return kind == 0 ? finite : (kind == 1 ? inf : (kind == 2 ? -inf : nan));
+/// }
+/// void main() {
+///     ivec2 cell = ivec2(at * 8.0);
+///     float x = pick(cell.x & 3, floor(at.y * 2.0) * 0.5);
+///     float y = pick(cell.y & 3, floor(at.x * 2.0) * 0.5);
+///     float r = x != 0.0 ? 0.75 : 0.25;
+///     float g = y == 0.0 ? 0.75 : 0.25;
+///     float b = x != y ? 0.75 : 0.25;
+///     float a = x == y ? 1.0 : 0.5;
+///     outColor = vec4(r, g, b, a);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_nan_compared.frag -o ship_nan_compared_glslc.spv
+/// spirv-dis --raw-id ship_nan_compared_glslc.spv > ship_nan_compared.spvasm
+/// # each OpFUnordNotEqual made OpFOrdNotEqual, each OpFOrdEqual
+/// # OpFUnordEqual (by hand: two of each)
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 ship_nan_compared.spvasm -o ship_nan_compared.spv   # 432 words
+/// spirv-val --target-env vulkan1.0 ship_nan_compared.spv   # no output, and 0
+/// ```
+const shipped_nan_compared = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x0000009F, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000002F, 0x0000006B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000002F, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000006B, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00030016, 0x00000008, 0x00000020, 0x0004002B, 0x00000006,
+    0x00000010, 0x00000000, 0x00020014, 0x00000011, 0x0004002B, 0x00000006,
+    0x00000019, 0x00000001, 0x0004002B, 0x00000008, 0x0000001E, 0x7F800000,
+    0x0004002B, 0x00000006, 0x00000021, 0x00000002, 0x0004002B, 0x00000008,
+    0x00000023, 0xFF800000, 0x0004002B, 0x00000008, 0x00000024, 0x7FC00000,
+    0x00040017, 0x0000002A, 0x00000006, 0x00000002, 0x00040017, 0x0000002D,
+    0x00000008, 0x00000002, 0x00040020, 0x0000002E, 0x00000001, 0x0000002D,
+    0x0004003B, 0x0000002E, 0x0000002F, 0x00000001, 0x0004002B, 0x00000008,
+    0x00000031, 0x41000000, 0x00040015, 0x00000035, 0x00000020, 0x00000000,
+    0x0004002B, 0x00000035, 0x00000036, 0x00000000, 0x0004002B, 0x00000006,
+    0x00000039, 0x00000003, 0x0004002B, 0x00000035, 0x0000003B, 0x00000001,
+    0x00040020, 0x0000003C, 0x00000001, 0x00000008, 0x0004002B, 0x00000008,
+    0x0000003F, 0x40000000, 0x0004002B, 0x00000008, 0x00000042, 0x3F000000,
+    0x0004002B, 0x00000008, 0x00000055, 0x00000000, 0x0004002B, 0x00000008,
+    0x00000057, 0x3F400000, 0x0004002B, 0x00000008, 0x00000058, 0x3E800000,
+    0x0004002B, 0x00000008, 0x00000067, 0x3F800000, 0x00040017, 0x00000069,
+    0x00000008, 0x00000004, 0x00040020, 0x0000006A, 0x00000003, 0x00000069,
+    0x0004003B, 0x0000006A, 0x0000006B, 0x00000003, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000002D, 0x00000030, 0x0000002F, 0x0005008E, 0x0000002D, 0x00000032,
+    0x00000030, 0x00000031, 0x0004006E, 0x0000002A, 0x00000033, 0x00000032,
+    0x00050051, 0x00000006, 0x00000038, 0x00000033, 0x00000000, 0x000500C7,
+    0x00000006, 0x0000003A, 0x00000038, 0x00000039, 0x00050041, 0x0000003C,
+    0x0000003D, 0x0000002F, 0x0000003B, 0x0004003D, 0x00000008, 0x0000003E,
+    0x0000003D, 0x00050085, 0x00000008, 0x00000040, 0x0000003E, 0x0000003F,
+    0x0006000C, 0x00000008, 0x00000041, 0x00000001, 0x00000008, 0x00000040,
+    0x00050085, 0x00000008, 0x00000043, 0x00000041, 0x00000042, 0x000500AA,
+    0x00000011, 0x00000076, 0x0000003A, 0x00000010, 0x000300F7, 0x00000083,
+    0x00000000, 0x000400FA, 0x00000076, 0x00000077, 0x00000079, 0x000200F8,
+    0x00000077, 0x000200F9, 0x00000083, 0x000200F8, 0x00000079, 0x000500AA,
+    0x00000011, 0x0000007B, 0x0000003A, 0x00000019, 0x000300F7, 0x00000081,
+    0x00000000, 0x000400FA, 0x0000007B, 0x0000007C, 0x0000007D, 0x000200F8,
+    0x0000007C, 0x000200F9, 0x00000081, 0x000200F8, 0x0000007D, 0x000500AA,
+    0x00000011, 0x0000007F, 0x0000003A, 0x00000021, 0x000600A9, 0x00000008,
+    0x00000080, 0x0000007F, 0x00000023, 0x00000024, 0x000200F9, 0x00000081,
+    0x000200F8, 0x00000081, 0x000700F5, 0x00000008, 0x0000009B, 0x0000001E,
+    0x0000007C, 0x00000080, 0x0000007D, 0x000200F9, 0x00000083, 0x000200F8,
+    0x00000083, 0x000700F5, 0x00000008, 0x0000009C, 0x00000043, 0x00000077,
+    0x0000009B, 0x00000081, 0x00050051, 0x00000006, 0x00000049, 0x00000033,
+    0x00000001, 0x000500C7, 0x00000006, 0x0000004A, 0x00000049, 0x00000039,
+    0x00050041, 0x0000003C, 0x0000004B, 0x0000002F, 0x00000036, 0x0004003D,
+    0x00000008, 0x0000004C, 0x0000004B, 0x00050085, 0x00000008, 0x0000004D,
+    0x0000004C, 0x0000003F, 0x0006000C, 0x00000008, 0x0000004E, 0x00000001,
+    0x00000008, 0x0000004D, 0x00050085, 0x00000008, 0x0000004F, 0x0000004E,
+    0x00000042, 0x000500AA, 0x00000011, 0x0000008A, 0x0000004A, 0x00000010,
+    0x000300F7, 0x00000097, 0x00000000, 0x000400FA, 0x0000008A, 0x0000008B,
+    0x0000008D, 0x000200F8, 0x0000008B, 0x000200F9, 0x00000097, 0x000200F8,
+    0x0000008D, 0x000500AA, 0x00000011, 0x0000008F, 0x0000004A, 0x00000019,
+    0x000300F7, 0x00000095, 0x00000000, 0x000400FA, 0x0000008F, 0x00000090,
+    0x00000091, 0x000200F8, 0x00000090, 0x000200F9, 0x00000095, 0x000200F8,
+    0x00000091, 0x000500AA, 0x00000011, 0x00000093, 0x0000004A, 0x00000021,
+    0x000600A9, 0x00000008, 0x00000094, 0x00000093, 0x00000023, 0x00000024,
+    0x000200F9, 0x00000095, 0x000200F8, 0x00000095, 0x000700F5, 0x00000008,
+    0x0000009D, 0x0000001E, 0x00000090, 0x00000094, 0x00000091, 0x000200F9,
+    0x00000097, 0x000200F8, 0x00000097, 0x000700F5, 0x00000008, 0x0000009E,
+    0x0000004F, 0x0000008B, 0x0000009D, 0x00000095, 0x000500B6, 0x00000011,
+    0x00000056, 0x0000009C, 0x00000055, 0x000600A9, 0x00000008, 0x00000059,
+    0x00000056, 0x00000057, 0x00000058, 0x000500B5, 0x00000011, 0x0000005C,
+    0x0000009E, 0x00000055, 0x000600A9, 0x00000008, 0x0000005D, 0x0000005C,
+    0x00000057, 0x00000058, 0x000500B6, 0x00000011, 0x00000061, 0x0000009C,
+    0x0000009E, 0x000600A9, 0x00000008, 0x00000062, 0x00000061, 0x00000057,
+    0x00000058, 0x000500B5, 0x00000011, 0x00000066, 0x0000009C, 0x0000009E,
+    0x000600A9, 0x00000008, 0x00000068, 0x00000066, 0x00000067, 0x00000042,
+    0x00070050, 0x00000069, 0x00000070, 0x00000059, 0x0000005D, 0x00000062,
+    0x00000068, 0x0003003E, 0x0000006B, 0x00000070, 0x000100FD, 0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -18194,7 +18515,27 @@ const bool_vector_throughs = [_]Through{
     },
 };
 
-const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs ++ line_throughs ++ debug_throughs ++ truth_throughs ++ bool_vector_throughs;
+/// NaNs and infinities drawn through the V3D's `shipped_nan` and
+/// `shipped_nan_compared` beside their `Shipped` twins on the cores: the
+/// texture bound is not read (facet 1.276; since 1.122).
+const nan_throughs = [_]Through{
+    .{
+        .label = "shipped nan",
+        .what = "isnan and isinf of NaNs and infinities, and of a vector of them",
+        .fragment = "shipped nan",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped nan compared",
+        .what = "the ordered != and unordered == of NaNs and infinities, and of 0.0",
+        .fragment = "shipped nan compared",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+};
+
+const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs ++ line_throughs ++ debug_throughs ++ truth_throughs ++ bool_vector_throughs ++ nan_throughs;
 
 /// What the shadow-map cases compare with (`Cases.shadowed`): the
 /// reference less than the depth, and greater (since 1.14).
