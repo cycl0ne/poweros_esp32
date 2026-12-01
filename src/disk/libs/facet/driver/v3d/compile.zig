@@ -146,6 +146,11 @@ pub const Tiles = struct {
     /// 1240-1256), and which vir_emit_tlb_color_read reads as words
     /// rather than halves (nir_to_vir.c:2762-2771; since 1.243).
     words: u8 = 0,
+    /// The pipeline draws points: the key's is_points (v3dv_pipeline.c:
+    /// 1292), where PointCoord is the implicit varyings, y flipped
+    /// (since 1.280). Not the tile buffer's, but the fragment key's as
+    /// the rest is.
+    points: bool = false,
 };
 /// A `tile_load`'s `at`: the render target, and which sample of it the
 /// step is, past it (since 1.238). Both are the step's, so two of one
@@ -1462,6 +1467,9 @@ pub fn isBool(work: *const Work, at: u16) bool {
     return switch (each.tag) {
         .compare, .logic => true,
         .constant => each.truth,
+        // FrontFacing and HelperInvocation, NIR's 1-bit bools, ~0 or 0
+        // once nir_lower_bool_to_int32 has run (since 1.280).
+        .system => each.at == @intFromEnum(SystemValue.front_face) or each.at == @intFromEnum(SystemValue.helper_invocation),
         .select => isBool(work, each.b),
         .phi => isBool(work, each.a),
         else => false,
@@ -1753,6 +1761,11 @@ pub const Code = struct {
     /// them (v3dvx_pipeline.c:454-459). Since 1.139.
     writes_z: bool = false,
     disable_ez: bool = false,
+    /// It reads the implicit varyings of a draw of points: prog_data's
+    /// uses_implicit_point_line_varyings, which v3dv packs as the shader
+    /// record's disable_implicit_point_line_varyings, not set
+    /// (v3dvx_pipeline.c:413-414; since 1.280).
+    uses_implicit_point_line_varyings: bool = false,
     /// The program writes through the TMU - a storage buffer, or a spill
     /// - so the job's caches are to be cleaned after it: prog_data's
     /// tmu_dirty_rcl (vir.c:1048), which v3dv gathers into the job's
@@ -1977,6 +1990,15 @@ pub const SystemValue = enum(u8) {
     frag_coord_y,
     frag_coord_z,
     frag_coord_w,
+    /// A fragment program's FrontFacing, ADD of -1 and REVF, and its
+    /// HelperInvocation, of MSF, each where it is loaded
+    /// (nir_to_vir.c:3744-3757); and PointCoord's two floats, the
+    /// implicit varyings of a draw of points, which its start reads
+    /// (:4931-4935; since 1.280).
+    front_face,
+    helper_invocation,
+    point_x,
+    point_y,
     /// The layer an input attachment is read at: the input of
     /// VARYING_SLOT_LAYER, flat, which v3dv reads for it
     /// (try_lower_intrinsic, v3dv_pipeline.c:276-280) and the vertex
@@ -1989,8 +2011,9 @@ const system_value_count = @typeInfo(SystemValue).@"enum".fields.len;
 
 /// The built-in variables a program may read, where `Work.system_ids`
 /// holds each: a vertex program's two (since 1.192), a compute program's
-/// five (since 1.194) and a fragment program's FragCoord (since 1.214).
-const Builtin = enum(u8) { vertex_index, instance_index, num_workgroups, workgroup_id, local_invocation_id, global_invocation_id, local_invocation_index, frag_coord };
+/// five (since 1.194) and a fragment program's FragCoord (since 1.214),
+/// FrontFacing, HelperInvocation and PointCoord (since 1.280).
+const Builtin = enum(u8) { vertex_index, instance_index, num_workgroups, workgroup_id, local_invocation_id, global_invocation_id, local_invocation_index, frag_coord, front_facing, helper_invocation, point_coord };
 const builtin_count = @typeInfo(Builtin).@"enum".fields.len;
 
 /// What v3d_cs_set_prog_data says of a compute program (vir.c:1024-1034;
@@ -2253,6 +2276,9 @@ pub const Work = struct {
     /// And which it hands over a word a channel (`Tiles.words`, since
     /// 1.243).
     tile_words: u8 = 0,
+    /// And whether the pipeline draws points (`Tiles.points`, since
+    /// 1.280).
+    draws_points: bool = false,
     /// Which sampler an id names: the variable, and the value an OpLoad
     /// of it answers. A sampler is not a value a step can hold, so it is
     /// carried beside the steps rather than among them.
@@ -2489,6 +2515,11 @@ pub const Work = struct {
     /// A vertex program's gl_PerVertex variable, and the position stored
     /// into it.
     per_vertex: u16 = none,
+    /// A vertex program's Position and PointSize of variables of their
+    /// own, outside gl_PerVertex, as HLSL's front ends write them: the
+    /// variables the BuiltIn decorations name (since 1.280).
+    position_variable: u16 = none,
+    point_size_variable: u16 = none,
     position: u16 = none,
     /// A vertex program's VertexIndex and InstanceIndex variables (since
     /// 1.192), or a compute program's NumWorkgroups, WorkgroupId,
@@ -2813,7 +2844,7 @@ pub fn compileVir(work: *Work, words: []const u32, specialization: Specializatio
     // (`functions`; since 1.278).
     var calls = std.heap.ArenaAllocator.init(allocator);
     defer calls.deinit();
-    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb }, key.robust);
+    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb, .points = key.is_points }, key.robust);
     return compileRead(work, allocator, compiler, key);
 }
 
@@ -2967,6 +2998,7 @@ fn compileRead(work: *Work, allocator: std.mem.Allocator, compiler: *const vir.C
         .lock_scoreboard_on_first_thrsw = c.lock_scoreboard_on_first_thrsw,
         .writes_z = program.writes_z,
         .disable_ez = program.disable_ez,
+        .uses_implicit_point_line_varyings = program.uses_implicit_point_line_varyings,
         .tmu_dirty_rcl = c.tmu_dirty_rcl,
         .spill_size = c.spill_size,
         .flat_shade_flags = program.flat_shade_flags,
@@ -3084,7 +3116,7 @@ fn readStage(work: *Work, words: []const u32, specialization: Specialization, st
     // own (since 1.177).
     var scratch: Scratch = .{};
     while (true) {
-        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .scratch = scratch, .scratch_size = scratch.size(), .specialization = specialization };
+        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .draws_points = tiles.points, .scratch = scratch, .scratch_size = scratch.size(), .specialization = specialization };
         // The VPM's layout, v3d_nir_setup_vpm_layout_vs (v3d_nir_lower_io.c:
         // 400-435): the coordinate program's position first, then the place
         // on screen; the vertex program's place, its Zs and 1/Wc. A point
@@ -3947,6 +3979,24 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     } else if (operands.len != 3) return Error.Body;
                     continue;
                 }
+                if (class == .output and work.stage == .vertex and (id == work.position_variable or id == work.point_size_variable)) {
+                    // A Position or PointSize of a variable of its own:
+                    // the variable of the function's own that
+                    // nir_lower_io_vars_to_temporaries makes of it, as of
+                    // gl_PerVertex's member (since 1.280).
+                    const is_position = id == work.position_variable;
+                    const wanted: Kind = if (is_position) .f32x4 else .f32x1;
+                    if (isIntegerType(work, pointee) or try kindOf(work, pointee) != wanted) return Error.Type;
+                    if (operands.len != 3) return Error.Body;
+                    const own = if (is_position) &work.position_local else &work.point_size_local;
+                    if (own.* != none) return Error.Outputs;
+                    own.* = try outputLocal(work, wanted);
+                    work.thing[id] = .variable;
+                    work.class[id] = @intCast(@intFromEnum(class));
+                    work.points[id] = own.*;
+                    work.wide[id] = @intCast(wanted.parts());
+                    continue;
+                }
                 if (class == .output and work.stage == .vertex and work.thing[pointee] == .structure) {
                     // gl_PerVertex, once (since 1.163).
                     const block = findBlock(work, pointee) orelse return Error.Storage;
@@ -3960,8 +4010,15 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     // nir_lower_io_vars_to_temporaries each of those a
                     // variable of the function's own (since 1.206).
                     for (block.member_builtin[0..block.member_count]) |builtin| {
-                        if (builtin == @intFromEnum(spirv.BuiltIn.position)) work.position_local = try outputLocal(work, .f32x4);
-                        if (builtin == @intFromEnum(spirv.BuiltIn.point_size)) work.point_size_local = try outputLocal(work, .f32x1);
+                        // Not beside a variable of its own (since 1.280).
+                        if (builtin == @intFromEnum(spirv.BuiltIn.position)) {
+                            if (work.position_local != none) return Error.Outputs;
+                            work.position_local = try outputLocal(work, .f32x4);
+                        }
+                        if (builtin == @intFromEnum(spirv.BuiltIn.point_size)) {
+                            if (work.point_size_local != none) return Error.Outputs;
+                            work.point_size_local = try outputLocal(work, .f32x1);
+                        }
                     }
                     continue;
                 }
@@ -3973,11 +4030,16 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     // floats (since 1.214).
                     const which: Builtin = @enumFromInt(systemOf(work, id).?);
                     const wanted: Kind = switch (which) {
-                        .vertex_index, .instance_index, .local_invocation_index => .f32x1,
+                        .vertex_index, .instance_index, .local_invocation_index, .front_facing, .helper_invocation => .f32x1,
+                        .point_coord => .f32x2,
                         .frag_coord => .f32x4,
                         else => .f32x3,
                     };
-                    if (isIntegerType(work, pointee) == (which == .frag_coord) or try kindOf(work, pointee) != wanted) return Error.Type;
+                    // FrontFacing and HelperInvocation a bool each, and
+                    // PointCoord two floats (since 1.280).
+                    if (which == .front_facing or which == .helper_invocation) {
+                        if (work.thing[pointee] != .boolean) return Error.Type;
+                    } else if (isIntegerType(work, pointee) == (which == .frag_coord or which == .point_coord) or try kindOf(work, pointee) != wanted) return Error.Type;
                     if (operands.len != 3) return Error.Body;
                     work.thing[id] = .variable;
                     work.class[id] = @intCast(@intFromEnum(class));
@@ -4752,6 +4814,17 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
                 .vertex => switch (operands[2]) {
                     @intFromEnum(spirv.BuiltIn.vertex_index) => .vertex_index,
                     @intFromEnum(spirv.BuiltIn.instance_index) => .instance_index,
+                    // A Position or PointSize of a variable of its own,
+                    // which vtn reads as it reads gl_PerVertex's member,
+                    // VARYING_SLOT_POS and _PSIZ (vtn_variables.c:
+                    // 892-898; since 1.280): taken as the variable is
+                    // declared.
+                    @intFromEnum(spirv.BuiltIn.position), @intFromEnum(spirv.BuiltIn.point_size) => {
+                        const own = if (operands[2] == @intFromEnum(spirv.BuiltIn.position)) &work.position_variable else &work.point_size_variable;
+                        if (own.* != none) return Error.Refused;
+                        own.* = id;
+                        return;
+                    },
                     else => return Error.Refused,
                 },
                 .gl_compute => switch (operands[2]) {
@@ -4773,8 +4846,18 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
                 // VARYING_SLOT_POS (nir_lower_sysvals_to_varyings's
                 // frag_coord, v3dv_pipeline.c:367-368; since
                 // 1.214).
+                // FrontFacing, SYSTEM_VALUE_FRONT_FACE, and
+                // HelperInvocation, SYSTEM_VALUE_HELPER_INVOCATION
+                // (vtn_variables.c:1007-1010, :1035-1038); PointCoord,
+                // SYSTEM_VALUE_POINT_COORD (:1002-1006), which v3dv makes
+                // the input of VARYING_SLOT_PNTC (nir_lower_sysvals_to_
+                // varyings's point_coord, v3dv_pipeline.c:369; since
+                // 1.280).
                 .fragment => switch (operands[2]) {
                     @intFromEnum(spirv.BuiltIn.frag_coord) => .frag_coord,
+                    @intFromEnum(spirv.BuiltIn.front_facing) => .front_facing,
+                    @intFromEnum(spirv.BuiltIn.helper_invocation) => .helper_invocation,
+                    @intFromEnum(spirv.BuiltIn.point_coord) => .point_coord,
                     else => return Error.Refused,
                 },
                 else => return Error.Refused,
@@ -10181,7 +10264,12 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             }
             if (work.class[from] != @intFromEnum(spirv.StorageClass.input)) return Error.Body;
             if (systemOf(work, from)) |which| {
-                if (try kindOf(work, try idOf(operands[0])) != std.enums.fromInt(Kind, work.wide[from]).?) return Error.Type;
+                // A bool, FrontFacing's or HelperInvocation's (since
+                // 1.280).
+                const loaded_type = try idOf(operands[0]);
+                if (work.thing[loaded_type] == .boolean) {
+                    if (which != @intFromEnum(Builtin.front_facing) and which != @intFromEnum(Builtin.helper_invocation)) return Error.Type;
+                } else if (try kindOf(work, loaded_type) != std.enums.fromInt(Kind, work.wide[from]).?) return Error.Type;
                 work.step_of[id] = try systemValueOf(work, which);
                 return;
             }
@@ -12024,7 +12112,7 @@ fn lanes(work: *Work) void {
         // FragCoord's floats are a fragment program's load_input, which
         // differs from lane to lane (:472-480; since 1.214).
         if (each.tag == .system) switch (@as(SystemValue, @enumFromInt(each.at))) {
-            .vertex_id, .instance_id, .cs_payload0, .cs_payload1, .frag_coord_x, .frag_coord_y, .frag_coord_z, .frag_coord_w, .layer => work.divergent[at] = true,
+            .vertex_id, .instance_id, .cs_payload0, .cs_payload1, .frag_coord_x, .frag_coord_y, .frag_coord_z, .frag_coord_w, .layer, .front_face, .helper_invocation, .point_x, .point_y => work.divergent[at] = true,
             .base_instance, .first_vertex, .work_group_base_x, .work_group_base_y, .work_group_base_z, .num_work_groups_x, .num_work_groups_y, .num_work_groups_z => {},
         };
         for (readsOf(each)) |field| if (field) |of| {
@@ -14046,6 +14134,30 @@ fn computeValueOf(work: *Work, which: Builtin) Error!u16 {
         // load_input of VARYING_SLOT_POS, which nir_lower_io_to_scalar
         // makes a load of each float (vir.c:1339): a float each, which
         // the program's start reads (since 1.214).
+        // load_front_face and load_helper_invocation, a bool each
+        // (since 1.280).
+        .front_facing => systemStep(work, .front_face),
+        .helper_invocation => systemStep(work, .helper_invocation),
+        // The input of VARYING_SLOT_PNTC, the implicit varyings of a draw
+        // of points (nir_to_vir.c:2529-2546), y flipped, Vulkan's origin
+        // being the upper left: 1.0 less it, as v3d_nir_lower_point_coord
+        // makes it (v3dv_pipeline.c:1002-1027, :2072-2075). A draw of no
+        // points has no implicit varyings, Mesa's point_x and point_y
+        // being registers nothing wrote, and Vulkan leaves PointCoord
+        // undefined there: two zeros (since 1.280).
+        .point_coord => point: {
+            var made = Step{ .tag = .construct, .kind = .f32x2 };
+            if (work.draws_points) {
+                made.from[0] = try systemStep(work, .point_x);
+                made.from[1] = try binary(work, .sub, try immediate(work, 1.0), try systemStep(work, .point_y));
+            } else {
+                made.from[0] = try immediate(work, 0);
+                made.from[1] = made.from[0];
+            }
+            made.part[0] = 0;
+            made.part[1] = 0;
+            break :point put(work, made);
+        },
         .frag_coord => frag: {
             var made = Step{ .tag = .construct, .kind = .f32x4 };
             for ([_]SystemValue{ .frag_coord_x, .frag_coord_y, .frag_coord_z, .frag_coord_w }, 0..) |each, k| {
@@ -30834,7 +30946,160 @@ test "through Mesa's back end, gl_FragCoord's w is the reciprocal of the payload
     try testing.expectEqual(@as(usize, 0), countOf(code, "fxcd"));
 }
 
-test "FragCoord is the one built-in a fragment program reads: FragDepth and VertexIndex on its input are refused" {
+test "through Mesa's back end, FrontFacing is ADD of -1 and REVF, a bool, and HelperInvocation MSF pushed as zero, its condition made one" {
+    // load_front_face (nir_to_vir.c:3750-3757): REVF is 0 on the front
+    // face and 1 on the back, and -1 added makes it NIR's bool, true on
+    // the front. The select of the colour and its inverse is a bcsel
+    // each, the bool pushed as zero and each float moved where it is not
+    // (since 1.280).
+    var work: Work = .{};
+    const front = try throughMesa(&work, &reference.glslc_front_facing);
+    try expectText(front, &.{
+        text("revf rf16", "nop", "ldvary.rf4"),
+        text("add rf17, -1, rf16", "fmul rf5, rf4, rf3", ""),
+        text("fadd rf6, rf0, rf5", "nop", "ldvary.rf7"),
+        text("fsub rf18, 0x3f800000, rf6", "fmul rf8, rf7, rf3", ""),
+        text("fadd rf9, rf0, rf8", "mov rf21, rf18", "ldvary.rf10"),
+        text("fsub rf19, 0x3f800000, rf9", "fmul rf11, rf10, rf3", ""),
+        text("fadd rf12, rf0, rf11", "mov rf22, rf19", "ldvary.rf13"),
+        text("fsub rf20, 0x3f800000, rf12", "fmul rf14, rf13, rf3", ""),
+        text("mov.pushz -, rf17", "mov rf24, 0x3f800000", ""),
+        text("fadd rf15, rf0, rf14", "mov rf23, rf20", "thrsw"),
+        text("mov.ifna rf22, rf9", "mov.ifna rf21, rf6", "thrsw"),
+        text("mov.ifna rf24, rf15", "mov.ifna rf23, rf12", ""),
+        text("vfpack tlb, rf21, rf22", "nop", "thrsw"),
+        text("vfpack tlb, rf23, rf24", "nop", ""),
+        text("nop", "nop", ""),
+    });
+    try testing.expectEqual(@as(u32, 4), front.varyings);
+    // load_helper_invocation (:3744-3748): MSF, 0 in a lane none of
+    // whose samples is covered, pushed as zero, and the condition made a
+    // bool, ntq_emit_cond_to_bool's SEL of ~0 and 0 (:1285-1293), a MOV
+    // of 0 and a MOV.ifa of ~0. Its derivatives FDX and FDY of it made a
+    // float.
+    work = .{};
+    const helper = try throughMesa(&work, &reference.glslc_helper_invocation);
+    try expectText(helper, &.{
+        text("msf.pushz -", "mov rf10, 0", ""),
+        text("nop", "nop", "ldvary.rf4"),
+        text("mov.ifa rf10, -1", "fmul rf5, rf4, rf3", ""),
+        text("and rf11, rf10, 0x3f800000", "nop", ""),
+        text("fadd rf6, rf0, rf5", "nop", "ldvary.rf7"),
+        text("fdx rf14, rf11", "fmul rf12, rf6, 0x3f000000", ""),
+        text("nop", "nop", "thrsw"),
+        text("nop", "nop", "thrsw"),
+        text("fdy rf16, rf11", "fmov rf15, rf14.abs", ""),
+        text("fadd rf13, rf11, rf12", "fmov rf17, rf16.abs", ""),
+        text("vfpack tlb, rf13, rf15", "nop", "ldvary.rf8"),
+        text("nop", "nop", "ldvary.rf9"),
+        text("vfpack tlb, rf17, 0x3f800000", "nop", ""),
+        text("nop", "nop", "thrsw"),
+        text("nop", "nop", ""),
+        text("nop", "nop", ""),
+    });
+    // Both differ from lane to lane (nir_divergence_analysis.c:551-556,
+    // :987-1155).
+    for (work.program(), 0..) |each, at| if (each.tag == .system) try testing.expect(work.divergent[at]);
+}
+
+test "through Mesa's back end, PointCoord of a draw of points is the two implicit varyings, read before the program's own, t 1.0 less the second; of a draw of no points, zeros" {
+    // emit_fragment_varying with no variable, twice, smooth
+    // (nir_to_vir.c:4931-4935): an LDVARY each, W's FMUL and the C
+    // coefficient's FADD, and no varying of the program's counted. t is
+    // v3d_nir_lower_point_coord's fsub of it from 1.0 (v3dv_pipeline.c:
+    // 1002-1027). The shader record is told they are read
+    // (v3dvx_pipeline.c:413-414; since 1.280).
+    var work: Work = .{};
+    const points = try throughMesaKeyed(&work, &reference.glslc_point_coord, .{ .is_points = true });
+    try expectText(points, &.{
+        text("nop", "nop", "ldvary.rf4"),
+        text("nop", "fmul rf5, rf4, rf3", "ldvary.rf7"),
+        text("fadd rf6, rf0, rf5", "fmul rf8, rf7, rf3", "ldvary.rf10"),
+        text("fadd rf9, rf0, rf8", "nop", "thrsw; ldvary.rf11"),
+        text("nop", "nop", "thrsw; ldvary.rf12"),
+        text("fsub rf16, 0x3f800000, rf9", "fmul rf13, rf12, rf3", ""),
+        text("fadd rf14, rf0, rf13", "nop", ""),
+        text("vfpack tlb, rf6, rf16", "nop", "ldvary.rf15"),
+        text("vfpack tlb, rf14, 0x3f800000", "nop", ""),
+        text("nop", "nop", "thrsw"),
+        text("nop", "nop", ""),
+        text("nop", "nop", ""),
+    });
+    // The two implicit ones first, then the colour's four, of which the
+    // program counts its own.
+    try testing.expectEqual(@as(u32, 4), points.varyings);
+    try testing.expect(points.uses_implicit_point_line_varyings);
+    try testing.expect(points.center_w);
+    // A draw of no points has none, Mesa's point_x and point_y left
+    // unwritten (:4931), which Vulkan leaves undefined: zeros here.
+    work = .{};
+    const none_drawn = try throughMesa(&work, &reference.glslc_point_coord);
+    try expectText(none_drawn, &.{
+        text("nop", "nop", "ldvary.rf4"),
+        text("nop", "nop", "thrsw; ldvary.rf5"),
+        text("nop", "nop", "thrsw; ldvary.rf6"),
+        text("nop", "fmul rf7, rf6, rf3", ""),
+        text("fadd rf8, rf0, rf7", "mov tlb, 0", ""),
+        text("nop", "nop", "ldvary.rf9"),
+        text("vfpack tlb, rf8, 0x3f800000", "nop", ""),
+        text("nop", "nop", "thrsw"),
+        text("nop", "nop", ""),
+        text("nop", "nop", ""),
+    });
+    try testing.expect(!none_drawn.uses_implicit_point_line_varyings);
+    try testing.expectEqual(@as(usize, 4), countOf(none_drawn, "ldvary"));
+}
+
+test "a vertex program's Position and PointSize of variables of their own are gl_PerVertex's members: the same code in both programs, a float of Position through a chain too" {
+    // vtn reads either as it reads the block's member, VARYING_SLOT_POS
+    // and _PSIZ (vtn_variables.c:892-898; since 1.280).
+    var key = VertexKey{};
+    key.reads[0] = 4;
+    var block: Work = .{};
+    var own: Work = .{};
+    const of_block = try vertexThroughMesa(&block, &reference.glslc_position_parts, key);
+    try testing.expect(of_block.vertex.point_size);
+    const of_own = try vertexThroughMesa(&own, &reference.glslc_position_own, key);
+    try testing.expect(of_own.vertex.point_size);
+    try expectSameCode(of_block, of_own);
+    key.coordinate = true;
+    block = .{};
+    own = .{};
+    try expectSameCode(try vertexThroughMesa(&block, &reference.glslc_position_parts, key), try vertexThroughMesa(&own, &reference.glslc_position_own, key));
+    // FacetBoth's "shipped point own" and its gl_PerVertex twin, which
+    // read the place and the colour.
+    var both = VertexKey{};
+    both.reads[0] = 4;
+    both.reads[1] = 4;
+    block = .{};
+    own = .{};
+    const point_block = try vertexThroughMesa(&block, &reference.glslc_point_block, both);
+    try testing.expect(point_block.vertex.point_size);
+    try expectSameCode(point_block, try vertexThroughMesa(&own, &reference.glslc_point_own, both));
+    both.coordinate = true;
+    block = .{};
+    own = .{};
+    try expectSameCode(try vertexThroughMesa(&block, &reference.glslc_point_block, both), try vertexThroughMesa(&own, &reference.glslc_point_own, both));
+}
+
+test "a vertex program's Position or PointSize on two variables is refused, and either of the other's type" {
+    var work: Work = .{};
+    // PointSize's variable (%41) decorated Position too.
+    try testing.expectError(Error.Refused, vertexThroughMesa(&work, &comptime patched(&reference.glslc_position_own, .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.position)), .{}));
+    // The two decorations swapped: a float Position and a vec4 PointSize.
+    try testing.expectError(Error.Type, vertexThroughMesa(&work, &comptime patched(&patched(&reference.glslc_position_own, .decorate, 0, 2, @intFromEnum(spirv.BuiltIn.point_size)), .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.position)), .{}));
+    // HelperInvocation on a vertex program's output is refused.
+    try testing.expectError(Error.Refused, vertexThroughMesa(&work, &comptime patched(&reference.glslc_position_own, .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.helper_invocation)), .{}));
+}
+
+test "FrontFacing and HelperInvocation are a bool each and PointCoord two floats: of FragCoord's vec4 each is refused" {
+    var work: Work = .{};
+    try testing.expectError(Error.Type, compile(&work, &comptime patched(&reference.glslc_frag_coord, .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.front_facing))));
+    try testing.expectError(Error.Type, compile(&work, &comptime patched(&reference.glslc_frag_coord, .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.helper_invocation))));
+    try testing.expectError(Error.Type, compile(&work, &comptime patched(&reference.glslc_frag_coord, .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.point_coord))));
+}
+
+test "FragDepth and VertexIndex on a fragment program's input are refused" {
     var work: Work = .{};
     // FragDepth and VertexIndex where FragCoord was, on the input.
     try testing.expectError(Error.Refused, compile(&work, &comptime patched(&reference.glslc_frag_coord, .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.frag_depth))));

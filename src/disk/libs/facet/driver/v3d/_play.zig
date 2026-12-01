@@ -1034,7 +1034,7 @@ fn clearRectangle(queue: *Queue, clip: frames.Area, rt: u32, color: [4]u32, chan
     const half_height = @as(f32, @floatFromInt(player.frame.height)) / 2;
     const viewport = ViewportScale{ .half_width = half_width, .half_height = half_height, .scale = 1, .offset = 0 };
     for ([4][2]f32{ .{ -1, -1 }, .{ 1, -1 }, .{ -1, 1 }, .{ 1, 1 } }, 0..) |corner, k| {
-        writeRecord(vertices.cpu + k * stride, &[4]f32{ corner[0], corner[1], depth orelse 0, 1 }, &viewport, varyings, .{ .constant = @bitCast(color) });
+        writeRecord(vertices.cpu + k * stride, &[4]f32{ corner[0], corner[1], depth orelse 0, 1 }, &viewport, varyings, .{ .constant = @bitCast(color) }, null);
     }
     const stencil_face = cl.StencilFace{ .fail = 1, .pass = 2, .depth_fail = 1, .compare = cl.COMPARE_ALWAYS, .compare_mask = 0, .write_mask = 0xFF, .reference = stencil orelse 0 };
     const state = frames.DrawState{
@@ -1395,7 +1395,10 @@ fn screenPlace(value: f32) i32 {
     return @intFromFloat(held);
 }
 
-fn writeRecord(into: [*]u8, output: [*]const f32, viewport: *const ViewportScale, varyings: u32, carried: Carried) void {
+/// `implicit` is the corner of its point's rectangle a vertex is, where
+/// the fragment program reads a point's implicit varyings: they come
+/// first, then what the vertex carries (since 1.280).
+fn writeRecord(into: [*]u8, output: [*]const f32, viewport: *const ViewportScale, varyings: u32, carried: Carried, implicit: ?usize) void {
     const words: [*]align(1) u32 = @ptrCast(into);
     const w = output[3];
     const inverse_w = 1 / w;
@@ -1407,13 +1410,24 @@ fn writeRecord(into: [*]u8, output: [*]const f32, viewport: *const ViewportScale
     const z: f32 = output[2] * inverse_w * viewport.scale + viewport.offset;
     words[6] = @bitCast(z);
     words[7] = @bitCast(inverse_w);
+    // The hardware's x and y of a point, which it gives a program only of
+    // a point primitive, and every draw here is of triangles: 0 at the
+    // rectangle's left and its lower edge, 1 at its right and its upper,
+    // of its lower left, lower right, upper left and upper right corners
+    // (`_vertices.widen`). The program reads them smooth, its t 1.0 less
+    // y (v3d_nir_lower_point_coord, v3dv_pipeline.c:1002-1027).
+    const first: usize = if (implicit) |corner| first: {
+        words[8] = @bitCast(@as(f32, @floatFromInt(corner & 1)));
+        words[9] = @bitCast(@as(f32, @floatFromInt(corner >> 1 & 1)));
+        break :first 2;
+    } else 0;
     for (0..varyings) |k| {
         const value: f32 = switch (carried) {
             .as_they_are => output[4 + k],
-            .colors_from => |first| if (k >= first and k < first + 4) (output[4 + k] - 0.5) / 255 else output[4 + k],
+            .colors_from => |from| if (k >= from and k < from + 4) (output[4 + k] - 0.5) / 255 else output[4 + k],
             .constant => |color| color[k],
         };
-        words[8 + k] = @bitCast(value);
+        words[8 + first + k] = @bitCast(value);
     }
 }
 
@@ -1615,6 +1629,10 @@ fn sendVertices(queue: *Queue, vertices: u32, varyings: u32, fragment: u32, unif
         .lock_scoreboard_on_first_thrsw = if (own) |made| made.lock_scoreboard_on_first_thrsw else false,
         .writes_z = if (own) |made| made.writes_z else false,
         .disable_ez = if (own) |made| made.disable_ez else false,
+        // A point's two, where the program reads them, are the first of
+        // `varyings`, which the triangles it is drawn as carry: the
+        // hardware gives a point primitive's alone (since 1.280).
+        .uses_implicit_point_line_varyings = false,
     });
     const stride = recordStride(varyings);
     cl.attribute(&list, vertices, 4, 4, 0, stride);
@@ -1661,6 +1679,7 @@ fn sendCompiledVertices(queue: *Queue, inputs: u32, locations: u32, stage: *cons
         .lock_scoreboard_on_first_thrsw = own.lock_scoreboard_on_first_thrsw,
         .writes_z = own.writes_z,
         .disable_ez = own.disable_ez,
+        .uses_implicit_point_line_varyings = own.uses_implicit_point_line_varyings,
         .compiled_vertex = .{
             .vertex_sectors = vs.vpm_output_sectors,
             .coordinate_sectors = cs.vpm_output_sectors,
@@ -2167,7 +2186,13 @@ fn drawStateOf(player: *const Player, pipeline: *const Pipeline, viewport: *cons
             .forward = !nothing and (pipeline.cull != .front or _vertices.widens(pipeline)),
             .reverse = !nothing and (pipeline.cull != .back or _vertices.widens(pipeline)),
             // As Mesa has it: the hardware calls the other way round so.
-            .clockwise = pipeline.front == .counter_clockwise,
+            // A point or a line, which Vulkan has front facing, is drawn
+            // as a rectangle of two triangles counter-clockwise on the
+            // picture (`_vertices.widen`), so where the draw widens,
+            // counter-clockwise is the front: REVF is 0 of them, and
+            // FrontFacing true, as v3dv's hardware points and lines have
+            // it (since 1.280).
+            .clockwise = _vertices.widens(pipeline) or pipeline.front == .counter_clockwise,
             .compare = if (has_depth) (if (pipeline.depth_test) |compare| @intFromEnum(compare) else cl.COMPARE_ALWAYS) else cl.COMPARE_ALWAYS,
             .depth_write = has_depth and pipeline.depth_test != null and pipeline.depth_write,
             .stencil = stencil != null,
@@ -2501,13 +2526,20 @@ fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_instan
         .scale = viewport.max_depth - viewport.min_depth,
         .offset = viewport.min_depth,
     };
-    const record_bytes = recordStride(varyings);
+    // The two varyings of a point the hardware would give the program
+    // before its own, where it reads them: each vertex's record carries
+    // them first, the draw being of triangles (`writeRecord`; since
+    // 1.280). Only a draw of points is compiled so (`compile.Key.is_points`),
+    // and only by the CPU's vertex function (`driver.vertexStage`).
+    const implicit: u32 = if (own) |made| (if (made.uses_implicit_point_line_varyings and wide) 2 else 0) else 0;
+    const record_bytes = recordStride(varyings + implicit);
     // How the program's varyings are interpolated, which a fixed form's
     // and the colour that says what has gone wrong are with perspective
-    // (since 1.190).
+    // (since 1.190). Of the program's own varyings, after a point's two,
+    // which are smooth.
     if (own) |made| {
-        state.flat_shade_flags = made.flat_shade_flags;
-        state.noperspective_flags = made.noperspective_flags;
+        state.flat_shade_flags = made.flat_shade_flags << @intCast(implicit);
+        state.noperspective_flags = made.noperspective_flags << @intCast(implicit);
     }
     if (!roomOnList(queue)) return noRoom(queue, "a draw with no memory for the binner's list");
     countSamples(queue);
@@ -2591,10 +2623,10 @@ fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_instan
         const records_bytes = std.math.cast(u32, drawn_vertices * record_bytes) orelse return noRoom(queue, "a draw with more vertex records than a frame holds");
         const records = carve(queue, records_bytes, 4) orelse return noRoom(queue, "a draw with no memory for its vertex records");
         for (0..drawn_vertices) |vertex| {
-            writeRecord(records.cpu + vertex * record_bytes, drawn + vertex * stride, &scale, varyings, carried);
+            writeRecord(records.cpu + vertex * record_bytes, drawn + vertex * stride, &scale, varyings, carried, if (implicit != 0) vertex % 4 else null);
         }
         if (!roomOnList(queue)) return noRoom(queue, "a draw with no memory for the binner's list");
-        if (!sendVertices(queue, records.address, varyings, fragment, uniforms, own)) return noRoom(queue, "a draw with no memory for its shader record");
+        if (!sendVertices(queue, records.address, varyings + implicit, fragment, uniforms, own)) return noRoom(queue, "a draw with no memory for its shader record");
         cl.indexBufferSetup(&player.bin, index_place.address, kept * 4);
         cl.indexedPrimList(&player.bin, cl.PRIM_TRIANGLES, kept);
         player.binned = true;

@@ -459,7 +459,14 @@ const Widening = struct {
     made: Wide = .{},
 
     /// A rectangle whose corners are these two ends, each moved `by` pixels
-    /// either way along x and y.
+    /// either way along x and y: `a` less `by`, `a` and `by`, then the same
+    /// of `b`, and of them the triangles 0, 1, 2 and 2, 1, 3. Both are
+    /// counter-clockwise on the picture, y down, of a line's ends and of a
+    /// point's, `by` being a line's direction turned the one way and a
+    /// point's ends below and then above it (since 1.280): a device that
+    /// faces a triangle by its winding, the V3D, then has every point and
+    /// line front facing by calling that winding the front, as Vulkan
+    /// has FrontFacing true of them.
     fn rectangle(widening: *Widening, a: []const f32, b: []const f32, by: [2]f32) void {
         const stride = widening.stride;
         const first = widening.made.vertices;
@@ -488,7 +495,10 @@ const Widening = struct {
         // says no size at all.
         const half = widening.halfPointOf(k);
         // Two ends the same, moved apart along x, then the whole along y:
-        // the rectangle's corners have it moved both ways.
+        // the rectangle's corners have it moved both ways. The end below
+        // first, so that its triangles turn as a line's do (`rectangle`),
+        // and its corners are its lower left, lower right, upper left and
+        // upper right (since 1.280).
         var low: [most_stride]f32 = undefined;
         var high: [most_stride]f32 = undefined;
         const stride = widening.stride;
@@ -496,7 +506,7 @@ const Widening = struct {
         @memcpy(high[0..stride], at);
         low[1] -= half / widening.half_height * at[3];
         high[1] += half / widening.half_height * at[3];
-        widening.rectangle(low[0..stride], high[0..stride], .{ half, 0 });
+        widening.rectangle(high[0..stride], low[0..stride], .{ half, 0 });
     }
 
     /// Half vertex `k`'s point, in pixels: its size held inside
@@ -629,3 +639,43 @@ pub const StencilSet = struct {
         return faces;
     }
 };
+
+test "a widened point's and each line's two triangles are counter-clockwise on the picture, whichever way the line runs, and a point's corners are its lower left, lower right, upper left and upper right (since 1.280)" {
+    const testing = std.testing;
+    // A point of 6 pixels and the ends of lines every way, of w 2 so that
+    // the corners are moved by w as well.
+    const ends = [_]f32{
+        0.2,  -0.4, 0.5, 2,
+        -1.0, -1.0, 0.5, 2,
+        1.0,  0.6,  0.5, 2,
+        1.0,  -1.0, 0.5, 2,
+        -1.0, 1.0,  0.5, 2,
+        -0.5, 0.8,  0.5, 2,
+    };
+    const sizes = [_]f32{ 6, 1, 1, 1, 1, 1 };
+    var corners: [4 * 4 * 12]f32 = undefined;
+    var triangles: [6 * 12]u32 = undefined;
+    var widening = Widening{ .half_width = 40, .half_height = 30, .half_line = 1.5, .stride = 4, .outputs = &ends, .into = &corners, .indices = &triangles, .sizes = &sizes };
+    widening.point(0);
+    for ([_][2]u32{ .{ 1, 2 }, .{ 2, 1 }, .{ 1, 3 }, .{ 3, 1 }, .{ 1, 4 }, .{ 4, 1 }, .{ 3, 4 }, .{ 4, 3 }, .{ 5, 3 }, .{ 2, 5 } }) |pair| widening.line(pair[0], pair[1]);
+    try testing.expectEqual(@as(u32, 11 * 4), widening.made.vertices);
+    try testing.expectEqual(@as(u32, 11 * 6), widening.made.indices);
+    // Where each corner is on the picture, in pixels, y down.
+    var pixels: [11 * 4][2]f32 = undefined;
+    for (&pixels, 0..) |*pixel, k| pixel.* = .{ corners[k * 4] / corners[k * 4 + 3] * 40, corners[k * 4 + 1] / corners[k * 4 + 3] * 30 };
+    for (0..11 * 2) |triangle| {
+        const a = pixels[triangles[triangle * 3]];
+        const b = pixels[triangles[triangle * 3 + 1]];
+        const c = pixels[triangles[triangle * 3 + 2]];
+        // Positive is clockwise, as `faced` has it.
+        try testing.expect((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0);
+    }
+    // The point: left then right, below then above, 6 pixels apart.
+    const tolerance = 1e-4;
+    try testing.expectApproxEqAbs(pixels[1][0] - pixels[0][0], 6, tolerance);
+    try testing.expectApproxEqAbs(pixels[3][0] - pixels[2][0], 6, tolerance);
+    try testing.expectApproxEqAbs(pixels[0][1] - pixels[2][1], 6, tolerance);
+    try testing.expectApproxEqAbs(pixels[1][1] - pixels[3][1], 6, tolerance);
+    try testing.expectApproxEqAbs(pixels[0][0], pixels[2][0], tolerance);
+    try testing.expectApproxEqAbs(pixels[0][1], pixels[1][1], tolerance);
+}

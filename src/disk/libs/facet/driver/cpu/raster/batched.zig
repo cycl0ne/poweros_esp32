@@ -203,6 +203,10 @@ pub const State = struct {
     /// `stats.clipped`, as llvmpipe counts a line or a point once and not
     /// as the triangles facet draws it with. (Since 1.92.)
     rectangles: bool = false,
+    /// And those rectangles are points, whose fragments are given their
+    /// coordinate across the point (`shader.Fragments.point`, since
+    /// 1.280).
+    points: bool = false,
     front: setup.Winding = .counter_clockwise,
     /// The depth test, on a target with depth; null, and the depth is
     /// neither tested nor written.
@@ -363,6 +367,9 @@ const Shading = struct {
     drawn: ?[*]const u8,
     /// `State.written`. (Since 1.226.)
     written: shader.Written,
+    /// `State.points`: a triangle's planes are followed by the point's
+    /// two (since 1.280).
+    points: bool = false,
 };
 
 /// A triangle set up for the tiles: its planes follow it.
@@ -543,6 +550,7 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
         // given the tile for it instead (since 1.65).
         .drawn = if (state.reads_target and target.surface_count > 0) target.surfaceAt(0).pixels else null,
         .written = state.written,
+        .points = state.points,
     };
     const test_kind: Test = if (by_pixel) .stencil else if (!depth) .off else switch (compare) {
         .less => .less,
@@ -605,6 +613,10 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
         }
         const which = [3]usize{ indices[at], indices[at + 1], indices[at + 2] };
         if (which[0] >= count or which[1] >= count or which[2] >= count) continue;
+        // A point's square on the surface, of its corners as they were
+        // made, before any cut: either of its two triangles has three of
+        // the four, and so the whole square between them (since 1.280).
+        const square: ?[4]f32 = if (state.points) squareOf(vertices, stride, which, state.viewport) else null;
         const code = [3]u8{ codes[which[0]], codes[which[1]], codes[which[2]] };
         // Wholly outside one side of the view: for a draw that clamps,
         // the depth planes do not count among the sides.
@@ -619,12 +631,12 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
                 p.* = position(vertices, stride, k);
                 c.* = vertices[k * stride + 4 ..].ptr;
             }
-            try set.one(positions, carried);
+            try set.one(positions, carried, square);
             continue;
         }
         target.stats.cut += 1;
         switch (width) {
-            inline else => |bucket| try cutUp(bucket.width(), &set, vertices, stride, which, guard),
+            inline else => |bucket| try cutUp(bucket.width(), &set, vertices, stride, which, guard, square),
         }
     }
 }
@@ -632,7 +644,7 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
 /// One triangle cut by the near plane and the guard band, and each piece
 /// of what is left set up. `width` is the clip vertex's bucket
 /// (`clipWidth`), so a draw carrying few varyings copies little.
-fn cutUp(comptime width: u32, set: *const SetUp, vertices: []const f32, stride: u32, which: [3]usize, guard: setup.Guard) error{OutOfMemory}!void {
+fn cutUp(comptime width: u32, set: *const SetUp, vertices: []const f32, stride: u32, which: [3]usize, guard: setup.Guard, square: ?[4]f32) error{OutOfMemory}!void {
     const Vertex = setup.ClipVertex(width);
     const varyings = set.state.varyings;
     var corners: [3]Vertex = undefined;
@@ -646,8 +658,37 @@ fn cutUp(comptime width: u32, set: *const SetUp, vertices: []const f32, stride: 
     if (made < 3) return;
     for (1..made - 1) |k| {
         const three = [3]*const Vertex{ &polygon[0], &polygon[k], &polygon[k + 1] };
-        try set.one(.{ &three[0].position, &three[1].position, &three[2].position }, .{ &three[0].values, &three[1].values, &three[2].values });
+        try set.one(.{ &three[0].position, &three[1].position, &three[2].position }, .{ &three[0].values, &three[1].values, &three[2].values }, square);
     }
+}
+
+/// The square of the point a rectangle's triangle `which` is half of,
+/// on the surface: its left, top, right and bottom, in pixels, whichever
+/// way up the viewport has it (since 1.280).
+fn squareOf(vertices: []const f32, stride: u32, which: [3]usize, viewport: setup.Viewport) [4]f32 {
+    var square = [4]f32{ std.math.inf(f32), std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) };
+    for (which) |k| {
+        const p = position(vertices, stride, k);
+        const inverse_w = 1 / @max(p[3], setup.least_w);
+        const x = viewport.x + (p[0] * inverse_w + 1) * viewport.width / 2;
+        const y = viewport.y + (p[1] * inverse_w + 1) * viewport.height / 2;
+        square = .{ @min(square[0], x), @min(square[1], y), @max(square[2], x), @max(square[3], y) };
+    }
+    return square;
+}
+
+/// PointCoord's s and t over a triangle of the point `square`, from the
+/// centre of the pixel at its box's top left as the other planes are: 1
+/// over the point's size a pixel, and half a pixel in at the square's
+/// corner, llvmpipe's texcoord_coef with the origin at the upper left
+/// (lp_setup_point.c:107-160; since 1.280).
+fn pointPlanes(made: *const setup.Triangle, square: [4]f32) [2]shader.Plane {
+    const across = 1 / @max(square[2] - square[0], std.math.floatMin(f32));
+    const down = 1 / @max(square[3] - square[1], std.math.floatMin(f32));
+    return .{
+        .{ .origin = (@as(f32, @floatFromInt(made.left)) + 0.5 - square[0]) * across, .dx = across, .dy = 0 },
+        .{ .origin = (@as(f32, @floatFromInt(made.top)) + 0.5 - square[1]) * down, .dx = 0, .dy = down },
+    };
 }
 
 /// Vertex `k`'s position.
@@ -679,7 +720,7 @@ const SetUp = struct {
 
     /// One triangle in clip space projected, culled and set up: its
     /// vertices' positions, and what each carries.
-    fn one(set: SetUp, positions: [3]*const [4]f32, carried: [3][*]const f32) error{OutOfMemory}!void {
+    fn one(set: SetUp, positions: [3]*const [4]f32, carried: [3][*]const f32, square: ?[4]f32) error{OutOfMemory}!void {
         const target = set.target;
         const state = set.state;
         // Out of clipping, and counted so before anything below drops it.
@@ -719,7 +760,8 @@ const SetUp = struct {
         const frame_samples: u32 = if (set.samples == 1) 1 else 0xF;
         if (state.sample_mask & frame_samples == 0) return;
         const plane_count = set.shading.plane_count;
-        const bytes = @sizeOf(Triangle) + plane_count * @sizeOf(shader.Plane);
+        // A point's two after them (since 1.280).
+        const bytes = @sizeOf(Triangle) + (plane_count + @as(u32, if (square != null) 2 else 0)) * @sizeOf(shader.Plane);
         const memory = target.arena.allocate(bytes, @alignOf(Triangle)) orelse return error.OutOfMemory;
         const triangle: *Triangle = @ptrCast(@alignCast(memory));
         triangle.* = .{
@@ -735,10 +777,15 @@ const SetUp = struct {
             .shading = set.shading,
             .depth = if (set.depth) depthOf(&made, projected, state, setup.Depth.unitsOf(target.attachments.depth.bits)) else undefined,
             .least_inverse_w = @min(projected[0].inverse_w, projected[1].inverse_w, projected[2].inverse_w),
-            .face = faceOf(&projected, state.front),
+            // A rectangle's winding is not a face: a point or a line is
+            // front facing, to its stencil test and to FrontFacing, as
+            // llvmpipe's are (lp_setup_point.c:486-491, lp_setup_line.c:
+            // 648-653; since 1.280).
+            .face = if (state.rectangles) 0 else faceOf(&projected, state.front),
         };
         const planes: [*]shader.Plane = @ptrFromInt(@intFromPtr(triangle) + @sizeOf(Triangle));
         planesOf(&made, &projected, carried, planes[0..plane_count]);
+        if (square) |of| planes[plane_count..][0..2].* = pointPlanes(&made, of);
         bins.sortForWalk(&triangle.header.edges);
         try target.addPending(&triangle.header);
     }
@@ -1174,6 +1221,13 @@ const Batch = struct {
             // 1.113); and so does one past the frame's planes (since
             // 1.230).
             .output_count = shading.output_count,
+            .front_facing = triangle.face == 0,
+        };
+        // A point's coordinate, moved to the tile's corner as the planes
+        // are (since 1.280).
+        if (shading.points) for (&batch.fragments.point, given[shading.plane_count..][0..2]) |*plane, from| {
+            plane.* = from;
+            plane.origin += from.dx * across + from.dy * down;
         };
         // A function that writes several colours at once writes them one
         // after another, so they go in the one run the tile keeps for its

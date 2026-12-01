@@ -4444,6 +4444,56 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - A selector of 64 bits, of Int64, which no device of facet's offers (*facet-wide*).
   - An OpCopyMemory with Aligned, or with the two masks of SPIR-V 1.4 (*facet-wide*).
 
+**Done in 1.280: FrontFacing, HelperInvocation and PointCoord, and a vertex program's Position and PointSize of variables of their own,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes the three for gl_FrontFacing, gl_HelperInvocation and gl_PointCoord; HLSL's front ends write SV_Position and a PointSize as variables of their own, outside gl_PerVertex.
+- **FrontFacing** is vtn's load_front_face (vtn_variables.c:1007-1010), which v3d makes ADD of -1 and REVF: the register is 0 on the front face and 1 on the back, and -1 added makes it NIR's bool, true on the front (nir_to_vir.c:3750-3757).
+- **HelperInvocation** is load_helper_invocation (vtn_variables.c:1035-1038): MSF, 0 in a lane none of whose samples is covered, pushed as zero, and ntq_emit_cond_to_bool's SEL of ~0 and 0 on that (nir_to_vir.c:3744-3748, :1285-1293).
+- Both are bools to the walk, as NIR's 1-bit loads are, and differ from lane to lane (nir_divergence_analysis.c:551-556, :987-1155).
+- **PointCoord** is SYSTEM_VALUE_POINT_COORD (vtn_variables.c:1002-1006), which v3dv's nir_lower_sysvals_to_varyings makes the input of VARYING_SLOT_PNTC (v3dv_pipeline.c:369).
+  - A draw of points (is_points, v3dv_pipeline.c:1292) has the program read two implicit varyings at its start, before its own, smooth, counted in none of its inputs (nir_to_vir.c:4931-4935, :2529-2546).
+  - Its t is 1.0 less the second, v3d_nir_lower_point_coord's flip to Vulkan's upper left (v3dv_pipeline.c:1002-1027, :2072-2075).
+  - The shader record then leaves the implicit varyings on: disable_implicit_point_line_varyings is !uses_implicit_point_line_varyings (v3dvx_pipeline.c:413-414).
+- **Position and PointSize of their own** are read as gl_PerVertex's members are, VARYING_SLOT_POS and _PSIZ (vtn_variables.c:892-898): each the variable of the function's own nir_lower_io_vars_to_temporaries makes, stored whole, and a float of Position through a chain, which the walk's output chains (1.206) already take. Either on two variables, or beside gl_PerVertex's, is refused.
+- **The cores** tell a fragment function the face and a point's coordinate (*facet-wide*: the cores run every device's twins):
+  - `shader.Fragments.front_facing`, llvmpipe's frontfacing of the triangle's winding (lp_setup_tri.c:463), true for a point or a line (lp_setup_point.c:486-491, lp_setup_line.c:648-653);
+  - `shader.Fragments.point`, s and t as planes, llvmpipe's texcoord_coef with the origin at the upper left (lp_setup_point.c:107-160): 1 over the point's size a pixel, half a pixel in at its corner, of the point's square as it was widened, before any cut.
+  - A point or a line is now front facing to its stencil test too. Until 1.280 the cores took its face of the winding of the rectangle it is drawn as, which made a point back facing under Vulkan's default front face.
+- **The references,** 7:
+  - glslc_front_facing, glslc_helper_invocation and glslc_point_coord, FacetBoth's, which read the colour its vertex hands on;
+  - glslc_point_block, and glslc_point_own, FacetBoth's, its gl_PerVertex made a Position and a PointSize variable of their own;
+  - glslc_position_parts, gl_Position stored whole and then a float of it, and glslc_position_own, the same of variables of their own.
+- **The host tests,** five new in the V3D's module and one in the library's:
+  - FrontFacing's REVF and ADD and the bcsel of the colour on it, and HelperInvocation's MSF, its SEL and its derivatives, each differing from lane to lane;
+  - PointCoord of a draw of points: two LDVARYs before the colour's, t's FSUB from 1.0 and the record told; of a draw of none, zeros;
+  - the vertex programs of variables of their own compile to their gl_PerVertex twins' code, the vertex program and the coordinate program both;
+  - refused: Position on two variables, the two swapped, and HelperInvocation on a vertex program; FrontFacing, HelperInvocation and PointCoord of a vec4;
+  - the shader record's bit 21 clear for a program that reads the implicit varyings;
+  - on the cores, the two windings under both front faces, a point and a line front facing under both, and each pixel's s and t across a point of 8 pixels.
+- **The V3D draws a point or a line as a rectangle of two triangles** (`driver/_vertices.zig`, as the cores draw it), not as v3dv's point or line primitive. The first run on the CM5 (f312) showed what that costs: under the clockwise front a line came out back facing, and PointCoord read off the colour, s the red and t 1 less the green. So, *V3D-only*:
+  - Each rectangle's triangles are now counter-clockwise on the picture, a point's as a line's (a point's ends swapped, below first), and a draw that widens calls counter-clockwise the front: REVF is 0 of every point and line, as of v3dv's hardware ones (v3dvx_cmd_buffer.c:2132-2141).
+  - The hardware gives the implicit varyings to a point primitive alone, and every draw here is of triangles. So each vertex's record carries them before the program's own, as the hardware would hand them: x 0 at the rectangle's left and 1 at its right, y 0 at its lower edge and 1 at its upper, which the program reads smooth and flips as Mesa's does. The flat and noperspective flags are moved up two, and the record leaves the hardware's own disabled.
+  - A pipeline of points whose program reads PointCoord and has more than 6 varyings of its own goes to the cores: the pass-through vertex programs are made for 8.
+- **The tests.** The V3D's are 573, five new (568 at 1.279). `zig build test` counts 5031 (5024), with the cores' draw test and the rectangles' winding test (`driver/_vertices.zig`: a point and lines every way, each triangle counter-clockwise, a point's corners in order). The gate's SPIR-V step has 538 modules, none refused (531).
+- **Mutations,** 21:
+  - 13 of the V3D's 14 failed a test at once: FrontFacing's -1 or the helper's condition; t not flipped, s and t swapped, the record not told, the draw of points never seen, the record's bit always set; a Position or PointSize of its own not taken, two taken, or a PointSize taken as a Position; the three not divergent, or not bools; PointCoord taken as four floats.
+  - The 14th, a float of a Position of its own taken through a chain of its own, passed every test because the walk's output chains already take it. That branch is gone.
+  - The cores' five failed the draw test: the rectangles faced by their winding, the face the other way, a point's planes not moved to the tile, no half pixel, and no points told.
+  - The rectangles' two: a point's ends not swapped, and one triangle of each turned the other way, which fail the winding test.
+- **FacetBoth 1.126:**
+  - "shipped front facing", under each front face. Of the triangles, one is front facing and one back, then five points and two lines.
+  - "shipped helper": the triangles through glslc's helper, its derivatives at the edges.
+  - "shipped point coord": the triangles through "shipped point own" and then four points of 16 and 8 pixels, which the V3D draws of glslc's words.
+- **On the CM5** the kernel, the device tree and config.txt were f311's byte for byte, so each package went on without BOOT and the board was restarted plainly from partition 2, with no Guru.
+  - f312: the lines were back facing and PointCoord was the colour, 440 and 837 pixels apart.
+  - f313:
+    - FacetProbe passed its 1131 checks, as at 1.279.
+    - The four new cases were 10, 10, 19 and 5 of 230400 apart. Each case's first was a pixel on a triangle's edge that the cores cover and the V3D does not, the 8 of "triangles", plain and ROBUST.
+    - Every other line was as at 1.279: 444 and 447 cases, against 440 and 443.
+- **Left out.**
+  - PointCoord of a draw of no points is zeros, where Mesa's registers hold whatever nothing wrote and Vulkan leaves it undefined. So too of triangles drawn as their corners, since v3dv keys is_points by the topology alone (v3dv_pipeline.c:1292) (*V3D-only*).
+  - A pipeline of points whose program reads PointCoord and has more than 6 varyings of its own, which the cores draw (*V3D-only*, while the V3D draws points as rectangles).
+  - A triangle drawn as its edges or corners is front facing whatever its winding, on both devices: llvmpipe's draw_will_inject_frontface is not there (*facet-wide*).
+  - The line coordinate, the implicit varying of a line (nir_to_vir.c:4935-4940), which no SPIR-V built-in of Vulkan 1.0 reads (*facet-wide*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6696,7 +6746,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
   - Centroid, Invariant, Restrict, Aliased, Volatile, Coherent, Uniform, Component and NoContraction.
   - Index, which only dualSrcBlend's second colour has, and FPRoundingMode, which Vulkan allows only on a conversion to 16-bit floats.
   - GLSLShared and GLSLPacked, which Vulkan's environment forbids in any case.
-- **Built-ins:** a fragment program's FrontFacing, PointCoord, SampleMask, FragDepth and HelperInvocation; a vertex program's PointSize on a variable of its own rather than a member of gl_PerVertex.
+- **Built-ins:** a fragment program's SampleMask and FragDepth.
 - **Execution modes:** EarlyFragmentTests, DepthReplacing, DepthGreater, DepthLess and DepthUnchanged.
 - **Storage classes:** Image, which only OpImageTexelPointer points into.
 
@@ -6711,6 +6761,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.277: OpVectorExtractDynamic, OpVectorInsertDynamic, OpQuantizeToF16, OpFRem, OpFMod, OpIAddCarry, OpISubBorrow, OpUMulExtended and OpSMulExtended.
 - At 1.278: OpFunctionParameter, OpFunctionCall, OpReturnValue and OpUnreachable. Still refused, whatever the device: a return in a loop, a function ending in a discard.
 - At 1.279: OpSwitch, OpCopyMemory, OpInBoundsAccessChain and OpArrayLength, and the Private storage class. Still refused, whatever the device: a break before a case's end, and a switch in a loop.
+- At 1.280: the built-ins FrontFacing, HelperInvocation and PointCoord, and a vertex program's Position and PointSize on variables of their own rather than members of gl_PerVertex.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 
