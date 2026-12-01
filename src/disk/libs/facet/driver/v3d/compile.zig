@@ -93,6 +93,9 @@ const qpu = @import("qpu.zig");
 const vir = @import("compiler/vir.zig");
 const to_vir = @import("compiler/to_vir.zig");
 const allocate = @import("compiler/allocate.zig");
+/// The calls inlined and the returns lowered, ahead of the walk (since
+/// 1.278).
+pub const functions = @import("functions.zig");
 
 /// The most ids a module may use. A back end carries its own bound
 /// because its tables are one word an id and it holds them on the heap,
@@ -931,6 +934,12 @@ pub const profile: spirv.Profile = .{
                             .f_mod,                          .f_rem,
         .quantize_to_f16,                     .vector_extract_dynamic,              .vector_insert_dynamic,          .i_add_carry,
         .i_sub_borrow,                        .u_mul_extended,                      .s_mul_extended,
+        // A function's parameters, a call to it, a return of a value, and
+        // a block never reached, which vtn reads as a return: the calls
+        // inlined and the returns lowered ahead of the walk (`functions`;
+        // since 1.278).
+                        .function_parameter,
+        .function_call,                       .return_value,                        .@"unreachable",
     },
     // Workgroup: a compute program's shared memory (since 1.203).
     .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
@@ -2760,7 +2769,9 @@ pub fn compileVertexThroughMesa(work: *Work, words: []const u32, specialization:
 
 /// `compileVertexThroughMesa` with the register sets the caller's.
 pub fn compileVertexVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: VertexKey) (Error || std.mem.Allocator.Error)!Code {
-    try readStage(work, words, specialization, .vertex, key, .{}, key.robust);
+    var calls = std.heap.ArenaAllocator.init(allocator);
+    defer calls.deinit();
+    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .vertex, key, .{}, key.robust);
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -2778,7 +2789,9 @@ pub fn compileComputeThroughMesa(work: *Work, words: []const u32, specialization
 
 /// `compileComputeThroughMesa` with the register sets the caller's.
 pub fn compileComputeVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: ComputeKey) (Error || std.mem.Allocator.Error)!Code {
-    try readStage(work, words, specialization, .gl_compute, .{}, .{}, key.robust);
+    var calls = std.heap.ArenaAllocator.init(allocator);
+    defer calls.deinit();
+    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .gl_compute, .{}, .{}, key.robust);
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -2789,7 +2802,12 @@ pub fn compileComputeVir(work: *Work, words: []const u32, specialization: Specia
 /// `compiler` is the register sets (`allocate.initRegSets`), made once
 /// for every compile.
 pub fn compileVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: Key) (Error || std.mem.Allocator.Error)!Code {
-    try readStage(work, words, specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb }, key.robust);
+    // vk_spirv_to_nir's nir_lower_returns and nir_inline_functions
+    // (vk_nir.c:302-303), on the words, in an arena of their own
+    // (`functions`; since 1.278).
+    var calls = std.heap.ArenaAllocator.init(allocator);
+    defer calls.deinit();
+    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb }, key.robust);
     return compileRead(work, allocator, compiler, key);
 }
 
@@ -4103,7 +4121,9 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         }
                         selection.arms_to = @intCast(work.step_count);
                         mergeCopies(work, selection, depth);
-                        try merge(work, selection, level);
+                        // In a loop read again, a load before the merge
+                        // block is after it on the next trip.
+                        try merge(work, selection, level, if (loop.active) .initFull() else liveAfter(work, words, reader.at));
                         flow = .merging;
                     } else if (id == selection.yes and !selection.seen_yes) {
                         selection.armed(work, id, depth);
@@ -4329,6 +4349,9 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 returned = true;
             },
             .function_end => {},
+            // What `functions` takes out of the words before the walk,
+            // which `compile` reads without it (since 1.278).
+            .function_call, .function_parameter, .return_value, .@"unreachable" => return Error.Branches,
             else => {
                 if (!in_body or blocks == 0) return Error.Body;
                 // A load or a store through an if-else tree in an arm or a
@@ -7740,7 +7763,14 @@ fn insertAggregate(work: *Work, operands: []const u32) Error!void {
 /// 1.171), and one way that brings nothing brings nir_lower_undef_to_zero's
 /// 0: the other's float is not there where the phi is
 /// (nir_opt_remove_phis.c:133-140).
-fn merge(work: *Work, selection: *Selection, level: u32) Error!void {
+///
+/// A variable no instruction after the merge may read has no phi: the
+/// phi builder makes one only where a load asks for the variable's value
+/// in a block the merge leads to (nir_phi_builder_value_get_block_def,
+/// nir_phi_builder.c:187-269, from rename_variables' loads,
+/// nir_lower_vars_to_ssa.c:633-649). `read_after` says which may be read
+/// (`liveAfter`; since 1.278).
+fn merge(work: *Work, selection: *Selection, level: u32, read_after: std.StaticBitSet(most_locals)) Error!void {
     const condition = selection.condition;
     // Those of the variables an if-else tree reaches first: the loop of
     // passes after the trees gives them their phis, each put before the
@@ -7751,7 +7781,7 @@ fn merge(work: *Work, selection: *Selection, level: u32) Error!void {
         while (at > 0) {
             at -= 1;
             const local = work.first_used[at];
-            if (work.local_late[local] != late) continue;
+            if (work.local_late[local] != late or !read_after.isSet(local)) continue;
             for (0..work.local_kind[local].parts()) |k| {
                 const yes = work.ends[level][0][local][k];
                 const no = work.ends[level][1][local][k];
@@ -7780,6 +7810,38 @@ fn merge(work: *Work, selection: *Selection, level: u32) Error!void {
             }
         }
     }
+}
+
+/// The function's own variables an instruction from the word `from` to
+/// the function's end names other than as the pointer it stores
+/// through: those a load after a selection's merge may read, a load, an
+/// access chain or a copy of one each naming the variable or a pointer
+/// into it made before. The outputs are read at the end, by the copies
+/// nir_lower_io_vars_to_temporaries makes (since 1.278). A word that
+/// only looks like a variable's id keeps the variable, as before 1.278.
+fn liveAfter(work: *const Work, words: []const u32, from: u32) std.StaticBitSet(most_locals) {
+    var named = std.StaticBitSet(most_locals).initEmpty();
+    for (0..work.output_local_count) |local| named.set(local);
+    var reader = spirv.Reader{ .words = words, .at = from };
+    while (reader.next() catch return .initFull()) |instruction| {
+        if (instruction.op == .function_end) break;
+        for (instruction.operands(), 0..) |word, k| {
+            if (instruction.op == .store and k == 0) continue;
+            if (word >= most_ids) continue;
+            const id: u16 = @intCast(word);
+            switch (work.thing[id]) {
+                .variable => if (isLocal(work, id)) named.set(work.points[id]),
+                .local_part => named.set(work.points[id]),
+                .local_aggregate => {
+                    const count = leafCount(work, work.aggregate[id]) catch return .initFull();
+                    for (work.points[id]..@min(most_locals, work.points[id] + @max(count, 1))) |local| named.set(local);
+                },
+                .local_tree => return .initFull(),
+                else => {},
+            }
+        }
+    }
+    return named;
 }
 
 /// A kept selection's phi of the float `yes` brings and the float `no`
@@ -19329,6 +19391,277 @@ test "FacetBoth's remainder, quantize, dynamic index and carry shaders compile, 
     }
 }
 
+/// How many of a module's instructions are `op`.
+fn instructionsOf(words: []const u32, op: spirv.Op) !usize {
+    var reader = spirv.Reader.of(words);
+    var count: usize = 0;
+    while (try reader.next()) |each| {
+        if (each.op == op) count += 1;
+    }
+    return count;
+}
+
+test "a helper's calls are inlined where they are, its parameters the call's arguments, as vk_spirv_to_nir has nir_inline_functions inline them: glslc -O0's calls compile to the code of glslc -O's, which spirv-opt inlined" {
+    // vk_nir.c:301-303; nir_functions.c:106-170. The words `functions`
+    // leaves are of one function, and no call, parameter or return of a
+    // value is left in them; a module of one function and no early
+    // return is read as it is (since 1.278).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = try functions.inlined(&reference.glslc_calls, arena.allocator(), most_ids);
+    try testing.expectEqual(@as(usize, 1), try instructionsOf(words, .function));
+    try testing.expectEqual(@as(usize, 4), try instructionsOf(&reference.glslc_calls, .function_call));
+    try testing.expectEqual(@as(usize, 0), try instructionsOf(words, .function_call));
+    try testing.expectEqual(@as(usize, 0), try instructionsOf(words, .function_parameter));
+    try testing.expectEqual(@as(usize, 0), try instructionsOf(words, .return_value));
+    const same = try functions.inlined(&reference.glslc_calls_inlined, arena.allocator(), most_ids);
+    try testing.expectEqual(@intFromPtr(&reference.glslc_calls_inlined), @intFromPtr(same.ptr));
+    var inlined: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&inlined, &reference.glslc_calls_inlined), try throughMesa(&work, &reference.glslc_calls));
+    // With glslc -g's OpLines, whose lines and columns are literals that
+    // stay as they are where they are numbers of the helpers' ids.
+    var debug: Work = .{};
+    try expectSameCode(try throughMesa(&inlined, &reference.glslc_calls_inlined), try throughMesa(&debug, &reference.glslc_calls_debug));
+    // Of a struct returned, an array and a matrix passed by value, a
+    // struct written through an out parameter and a sampler passed on.
+    var aggregates_inlined: Work = .{};
+    var aggregates: Work = .{};
+    try expectSameCode(try throughMesa(&aggregates_inlined, &reference.glslc_aggregate_calls_inlined), try throughMesa(&aggregates, &reference.glslc_aggregate_calls));
+    // A helper called in a loop the walk unrolls, and one that calls
+    // another.
+    var loop_twin: Work = .{};
+    var loop: Work = .{};
+    try expectSameCode(try throughMesa(&loop_twin, &reference.glslc_loop_call_twin), try throughMesa(&loop, &reference.glslc_loop_call));
+}
+
+test "a vertex program's and a compute program's helpers are inlined as a fragment program's are" {
+    var vertex_inlined: Work = .{};
+    var vertex: Work = .{};
+    try expectSameCode(try vertexThroughMesa(&vertex_inlined, &reference.glslc_vertex_calls_inlined, .{}), try vertexThroughMesa(&vertex, &reference.glslc_vertex_calls, .{}));
+    var compute_inlined: Work = .{};
+    var compute: Work = .{};
+    try expectSameCode(try computeThroughMesa(&compute_inlined, &reference.glslc_compute_calls_inlined), try computeThroughMesa(&compute, &reference.glslc_compute_calls));
+}
+
+test "an early return is lowered as nir_lower_returns lowers it, an OpUnreachable being a return: what follows moves into the arm that did not return, or is predicated on the return flag" {
+    // nir_lower_returns.c:105-161, :48-80; an OpUnreachable is vtn's
+    // return (vtn_structured_cfg.c:974-977), which the merge of `h`'s
+    // two returning arms ends in (since 1.278).
+    try testing.expectEqual(@as(usize, 1), try instructionsOf(&reference.glslc_early_returns, .@"unreachable"));
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_early_returns_twin), try throughMesa(&work, &reference.glslc_early_returns));
+    // A helper that drops the pixel in an arm, as its body written out.
+    var clip_twin: Work = .{};
+    var clip: Work = .{};
+    try expectSameCode(try throughMesa(&clip_twin, &reference.glslc_clip_call_twin), try throughMesa(&clip, &reference.glslc_clip_call));
+    // One that drops it in one arm and returns in the other: the merge
+    // block, which no way reaches, is not read, as vtn emits none, and
+    // the caller's code follows the arm that returned.
+    var kill_twin: Work = .{};
+    var kill: Work = .{};
+    try expectSameCode(try throughMesa(&kill_twin, &reference.assembled_kill_rest_twin), try throughMesa(&kill, &reference.assembled_kill_rest));
+}
+
+test "a selection kept in a loop the walk unrolls has a phi of a variable its arm stores that the next trip reads ahead of it" {
+    // The words after the merge block hold no load of `carry`, the
+    // loop's next trip does: in a loop every variable may be read after
+    // the merge (`liveAfter`; since 1.278). Each trip's sample keeps its
+    // selection; the last trip's phi is read by nothing.
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loop_kept);
+    try testing.expectEqual(@as(usize, 3), work.kept_count);
+    try testing.expectEqual(@as(usize, 2), liveOf(&work, .phi));
+}
+
+test "returns nested in arms, and a kept selection whose arm stores a helper's variables no instruction after the merge reads, come to what GLSL says" {
+    // A variable no load after the merge reads has no phi there
+    // (nir_phi_builder.c:187-269; `liveAfter`): the walk refused the
+    // predicated rest of main as a one-way selection before (since
+    // 1.278).
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_nested_returns);
+    for ([_][4]f32{ .{ 0.3, 0.2, 0.6, 0.9 }, .{ 0.8, 0.9, 0.9, 0.1 }, .{ 0.6, 0.3, 0.2, 0.5 }, .{ 0.9, 0.6, 0.7, 0.8 }, .{ 0.1, 0.9, 0.4, 0.3 }, .{ 0.8, 0.1, 0.55, 0.7 }, .{ 0.9, 0.03, 0.3, 0.4 } }) |at| {
+        const e: f32 = if (at[0] < 0.5) at[0] * 2.0 + 0.25 else at[0] - 0.5;
+        const n: f32 = if (at[0] > 0.5) (if (at[1] > 0.5) at[1] else at[1] * 0.5) else 0.25;
+        const sv: f32 = blk: {
+            var r: f32 = 0.0;
+            if (at[0] > 0.25) {
+                if (at[1] > 0.25) break :blk 0.125;
+                r += 0.25;
+            }
+            if (at[0] > 0.75) {
+                if (at[1] < 0.0625) break :blk 0.375;
+                r += 0.5;
+            }
+            break :blk r;
+        };
+        var c: f32 = if (at[3] > 0.75) 0.75 else at[3] * 0.5;
+        const expected: [4]f32 = if (at[2] > 0.875) .{ 0, 0, 0, 0 } else expected: {
+            if (at[2] > 0.5) c += 0.125;
+            break :expected .{ e, n, sv, c };
+        };
+        const found = evaluatedOf(&work, work.stored[0], at, 0);
+        for (0..4) |k| try testing.expectApproxEqAbs(expected[k], found[k], 1e-6);
+    }
+}
+
+test "a helper whose return sets its return flag, called in a loop the walk unrolls, starts each call with the flag cleared" {
+    // nir_lower_returns stores false into the flag at the top of the
+    // helper (nir_lower_returns.c:206-213), which each inlined copy has at
+    // its call: a return taken on one trip skips none of the next's code
+    // (since 1.278).
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loop_returns);
+    for ([_][4]f32{ .{ 0.5, 0.9, 0.25, 1 }, .{ 0.5, 0.6, 0.25, 1 }, .{ 0.5, 0.2, 0.25, 1 }, .{ 0.5, 1.0, 0.25, 1 } }) |at| {
+        var acc: f32 = 0.0;
+        for (0..3) |i| {
+            const x = at[1] - @as(f32, @floatFromInt(i)) * 0.3;
+            const g: f32 = if (x > 0.25) (if (x > 0.75) 1.0 else x * 2.0) else x;
+            acc += g * 0.125;
+        }
+        const found = evaluatedOf(&work, work.stored[0], at, 0);
+        for ([4]f32{ acc, at[0], at[2], 1 }, found) |expected, each| try testing.expectApproxEqAbs(expected, each, 1e-6);
+    }
+}
+
+test "FacetBoth's helper and early return shaders compile, and come on the host to what its cores' functions compute of each cell (FacetBoth 1.124)" {
+    // glslc's words without -O, which keep the calls (since 1.278).
+    var calls: Work = .{};
+    _ = try throughMesa(&calls, &reference.glslc_ship_calls);
+    var early: Work = .{};
+    _ = try throughMesa(&early, &reference.glslc_ship_early);
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const cx: f32 = @floatFromInt(column);
+            const cy: f32 = @floatFromInt(row);
+            const color = [4]f32{ (cx + 0.37) / 8.0, (cy + 0.61) / 8.0, 0, 0 };
+            {
+                const k = cx * 0.0625 + 0.375;
+                const expected = [4]f32{ cx * 0.0625 * k + cy * 0.03125, cy * 0.0625 * k + cx * 0.03125, k * 0.25 + 0.125, 1 };
+                const found = evaluatedOf(&calls, calls.stored[0], color, 0);
+                for (0..4) |part| try testing.expectApproxEqAbs(expected[part], found[part], 1e-6);
+            }
+            {
+                const u = cx * 0.125 + 0.0625;
+                const t = cy * 0.125 + 0.0625;
+                const e: f32 = if (u < 0.5) u * 1.5 + 0.125 else u - 0.25;
+                const first = u > 0.25 and t > 0.5;
+                const second = u > 0.625 and t < 0.125;
+                const r: f32 = (if (u > 0.25) @as(f32, 0.25) else 0) + (if (u > 0.625) @as(f32, 0.5) else 0);
+                const sv: f32 = if (first) 0.875 else if (second) 0.625 else r;
+                const c: f32 = if (t > 0.75) 0.75 else t * 0.5;
+                const h: f32 = if (t > 0.5) 0.75 else 0.25;
+                const expected: [4]f32 = if (u > 0.875) .{ 0.25, 0.5, 0.75, 1 } else .{ e, sv, c, h };
+                const found = evaluatedOf(&early, early.stored[0], color, 0);
+                for (0..4) |part| try testing.expectApproxEqAbs(expected[part], found[part], 1e-6);
+            }
+        }
+    }
+}
+
+test "a helper's copy keeps its instructions' literals as they are, takes its variables' initializers at each call, and is decorated as the helper's ids are, through a group too; a function no call reaches is not read" {
+    // Literals the numbers of the helper's ids: a MemoryAccess, a
+    // shuffle's, an extract's and an insert's indexes, FAbs's number, an
+    // ImageOperands mask, a SelectionControl and a branch's weights.
+    var literals_twin: Work = .{};
+    var literals: Work = .{};
+    try expectSameCode(try throughMesa(&literals_twin, &reference.assembled_call_literals_twin), try throughMesa(&literals, &reference.assembled_call_literals));
+    // nir_lower_variable_initializers runs before the calls are inlined
+    // (vk_nir.c:301), so each call starts from the initializer; the
+    // function no call reaches holds an OpSwitch.
+    var initializer_twin: Work = .{};
+    var initializer: Work = .{};
+    try expectSameCode(try throughMesa(&initializer_twin, &reference.assembled_call_initializer_twin), try throughMesa(&initializer, &reference.assembled_call_initializer));
+    // The helper's three RelaxedPrecision ids, for each of two calls: six
+    // more OpDecorates, or OpGroupDecorates of the group, each of one, as
+    // nir_function_impl_clone copies the instructions' and the
+    // variables' precisions with them. The helper's own stay, of ids no
+    // longer there, which the walk reads nothing of.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const relaxed = try functions.inlined(&reference.glslc_relaxed_call, arena.allocator(), most_ids);
+    try testing.expectEqual(@as(usize, 2 + 3), try instructionsOf(&reference.glslc_relaxed_call, .decorate));
+    try testing.expectEqual(@as(usize, 2 + 3 + 6), try instructionsOf(relaxed, .decorate));
+    const grouped = try functions.inlined(&reference.assembled_grouped_call, arena.allocator(), most_ids);
+    try testing.expectEqual(@as(usize, 1 + 6), try instructionsOf(grouped, .group_decorate));
+    var relaxed_work: Work = .{};
+    var grouped_work: Work = .{};
+    try expectSameCode(try throughMesa(&relaxed_work, &reference.glslc_relaxed_call), try throughMesa(&grouped_work, &reference.assembled_grouped_call));
+}
+
+/// A helper that calls itself, which a Vulkan module may not hold
+/// (VUID-StandaloneSpirv-None-04634) and spirv-val refuses; not in
+/// glslc_reference.zig, whose every module spirv-val accepts
+/// (scripts/spirv-check.sh). 93 words (since 1.278).
+///
+/// ```sh
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 recursion.spvasm -o recursion.spv
+/// ```
+///
+/// ```
+/// ; facet 1.278: a helper that calls itself, which Vulkan does not allow
+/// ; and spirv-val refuses: refused.
+/// OpCapability Shader
+/// OpMemoryModel Logical GLSL450
+/// OpEntryPoint Fragment %1 "main" %2
+/// OpExecutionMode %1 OriginUpperLeft
+/// OpDecorate %2 Location 0
+/// %3 = OpTypeVoid
+/// %4 = OpTypeFunction %3
+/// %5 = OpTypeFloat 32
+/// %6 = OpTypeVector %5 4
+/// %7 = OpTypePointer Output %6
+/// %2 = OpVariable %7 Output
+/// %8 = OpTypeFunction %5 %5
+/// %9 = OpConstant %5 0.5
+/// %1 = OpFunction %3 None %4
+/// %10 = OpLabel
+/// %11 = OpFunctionCall %5 %12 %9
+/// %13 = OpCompositeConstruct %6 %11 %11 %11 %11
+/// OpStore %2 %13
+/// OpReturn
+/// OpFunctionEnd
+/// %12 = OpFunction %5 None %8
+/// %14 = OpFunctionParameter %5
+/// %15 = OpLabel
+/// %16 = OpFunctionCall %5 %12 %14
+/// OpReturnValue %16
+/// OpFunctionEnd
+/// ```
+const recursive_call = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x00000011, 0x00000000, 0x00020011,
+    0x00000001, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000004,
+    0x00000001, 0x6E69616D, 0x00000000, 0x00000002, 0x00030010, 0x00000001,
+    0x00000007, 0x00040047, 0x00000002, 0x0000001E, 0x00000000, 0x00020013,
+    0x00000003, 0x00030021, 0x00000004, 0x00000003, 0x00030016, 0x00000005,
+    0x00000020, 0x00040017, 0x00000006, 0x00000005, 0x00000004, 0x00040020,
+    0x00000007, 0x00000003, 0x00000006, 0x0004003B, 0x00000007, 0x00000002,
+    0x00000003, 0x00040021, 0x00000008, 0x00000005, 0x00000005, 0x0004002B,
+    0x00000005, 0x00000009, 0x3F000000, 0x00050036, 0x00000003, 0x00000001,
+    0x00000000, 0x00000004, 0x000200F8, 0x0000000A, 0x00050039, 0x00000005,
+    0x0000000B, 0x0000000C, 0x00000009, 0x00070050, 0x00000006, 0x0000000D,
+    0x0000000B, 0x0000000B, 0x0000000B, 0x0000000B, 0x0003003E, 0x00000002,
+    0x0000000D, 0x000100FD, 0x00010038, 0x00050036, 0x00000005, 0x0000000C,
+    0x00000000, 0x00000008, 0x00030037, 0x00000005, 0x0000000E, 0x000200F8,
+    0x0000000F, 0x00050039, 0x00000005, 0x00000010, 0x0000000C, 0x0000000E,
+    0x000200FE, 0x00000010, 0x00010038,
+};
+
+test "a return in a loop, a helper ending in a discard, a call in a loop's header to a helper with a selection, and a helper that calls itself are refused" {
+    var work: Work = .{};
+    // nir_lower_returns makes the return a break (nir_lower_returns.c:
+    // 216-222), which the walk refuses as every break.
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_return_in_loop));
+    work = .{};
+    try expectRefusal(Error.Discards, throughMesa(&work, &reference.glslc_discarding_calls));
+    work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.assembled_header_call));
+    work = .{};
+    try expectRefusal(Error.Refused, throughMesa(&work, &recursive_call));
+}
+
 test "a 1D image is no gather's, of no four samples, of no projected array, its size of one integer or an array's two; and a module that declares Matrix, which Shader implies, is taken as one that does not" {
     var work: Work = .{};
     // OpImageGather of a 2D image, a cube or Rect alone (vtn_assert,
@@ -21789,6 +22122,12 @@ fn evaluatedStep(work: *const Work, values: *const [most_steps]?[4]f32, at: u16,
         .select => {
             const chosen = if (of(values, each.a)[0] != 0) each.b else each.from[0];
             out[0] = of(values, chosen)[0];
+        },
+        // A kept selection's phi: the float of the arm its condition takes
+        // (`phiStep`; since 1.278).
+        .phi => {
+            const taken = of(values, each.from[0])[0] != 0;
+            out[0] = of(values, if (taken) each.a else each.b)[if (taken) each.part[0] else each.part[1]];
         },
         else => return null,
     }

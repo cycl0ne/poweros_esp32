@@ -122,6 +122,10 @@ pub const Op = enum(u16) {
     spec_constant_composite = 51,
     spec_constant_op = 52,
     function = 54,
+    // A function's parameter, and a block that is never reached, which
+    // vtn reads as a return (branch_type_for_terminator,
+    // vtn_structured_cfg.c:974-977; since 1.278).
+    function_parameter = 55,
     function_end = 56,
     function_call = 57,
     variable = 59,
@@ -319,6 +323,7 @@ pub const Op = enum(u16) {
     kill = 252,
     returns = 253,
     return_value = 254,
+    @"unreachable" = 255,
     no_line = 317,
     _,
 };

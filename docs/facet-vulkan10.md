@@ -4314,6 +4314,87 @@ With the cores' function made wrong on purpose it is 46,565 apart. The other 294
   - An index past the vector computed at run time is undefined in SPIR-V; the walk gives the bcsels' last component, as Mesa's do.
   - 64-bit integers, which UMulExtended and SMulExtended have their own lowering for (vtn_alu.c:853-856), need Int64, which the V3D's profile does not declare (*V3D-only*).
 
+**Done in 1.278: helper functions:** OpFunctionParameter, OpFunctionCall, OpReturnValue, a return before a function's end, and OpUnreachable. A Vulkan 1.0 module may hold all of them, and the V3D's profile refused them (*facet-wide*: whatever the device). glslc writes a function for every GLSL function main calls, and keeps it without -O; spirv-opt's inlining (glslc -O) leaves none, but HLSL's front ends and glslc -O0 keep them.
+
+vk_spirv_to_nir lowers the functions' variables' initializers, lowers the returns and inlines every call before any driver sees the shader (vk_nir.c:301-303). facet does the same in a new module, `driver/v3d/functions.zig`. It works on the words before the walk reads them, because the walk reads one function in one pass. The words it leaves are what NIR's passes leave, written as SPIR-V. It is the Vulkan runtime's step, so it is *facet-wide*.
+- **The tree.** Each called function is read into the tree NIR's control flow is:
+  - each block's code;
+  - its selections, with their two arms;
+  - its loops, whole;
+  - its returns.
+
+  A return is vtn's: the value stored through the return parameter, then the jump (vtn_structured_cfg.c:1250-1254, vtn_cfg.c:603-617). An OpUnreachable is a return too (:974-977); glslc -O0 ends a selection whose two arms return with one. A merge block that no arm reaches is not read, as vtn emits none of it.
+- **nir_lower_returns** runs on that tree (nir_lower_returns.c:31-271):
+  - a return in the function's last block goes;
+  - any other return stores true into the return flag;
+  - what follows the selection it is in moves into the arm that did not return (lower_returns_in_if, :105-161);
+  - where a selection nested in an arm returned, what follows is predicated on the flag (predicate_following, :48-80);
+  - the flag is cleared at the top of the function (:206-213).
+- **nir_inline_functions** (nir_functions.c:101-205):
+  - a call is replaced by its function's tree, every id of it new for each call;
+  - its parameters are the call's arguments, as inlining replaces vtn's parameter loads (:166-170);
+  - its variables become the entry point's, declared at the top of the entry point's first block (:108), and their initializers are stored at the call (nir_lower_variable_initializers runs first, vk_nir.c:301);
+  - it returns its value through a variable of the caller's (return_tmp, vtn_cfg.c:195-218). Where its one return is in its last block, the call's result is the value itself;
+  - its ids' decorations are copied for each call, through a decoration group too;
+  - a literal is left as it is: a MemoryAccess, an index, an extended instruction's number, an ImageOperands mask, a SelectionControl, a branch's weights, and an OpLine's line and column.
+
+  The words of a module with one function and no early return are read as they are.
+- **The walk's kept selections** (since 1.171) made a phi of every variable an arm stored. Inlined helpers' variables are first stored in the arm that the rest of main moved into. That made the selection one-way, and the walk refused it. NIR's phi builder makes a phi only where a load after the merge asks for the variable's value (nir_phi_builder_value_get_block_def, nir_phi_builder.c:187-269, from rename_variables' loads, nir_lower_vars_to_ssa.c:633-649). The walk now does the same: `liveAfter` names the variables that an instruction after the merge may read. Every variable counts as read in a loop the walk unrolls, where the next trip reads it before the merge, and so does every output, which the copies at the end read.
+- **The references,** from glslc without -O, with their -O twins that spirv-opt inlined, or twins written by hand:
+  - glslc_calls: value, vector and inout parameters. Its twin glslc_calls_inlined, and glslc_calls_debug, the same with -g;
+  - glslc_aggregate_calls: a struct returned, an array and a matrix passed by value, an out struct and a sampler passed on;
+  - glslc_vertex_calls and glslc_compute_calls;
+  - glslc_early_returns, with the twin glslc_early_returns_twin;
+  - glslc_loop_call: a call in an unrolled loop, and one helper calling another;
+  - glslc_nested_returns;
+  - glslc_loop_returns: a helper that sets its flag, called in a loop;
+  - glslc_loop_kept: a kept selection in a loop;
+  - glslc_clip_call: a discard in a helper's arm;
+  - glslc_relaxed_call, glslc_return_in_loop and glslc_discarding_calls;
+  - glslc_ship_calls and glslc_ship_early, FacetBoth's;
+  - assembled by spirv-as: assembled_call_literals, assembled_grouped_call, assembled_call_initializer (with a function no call reaches, holding an OpSwitch), assembled_kill_rest, and assembled_header_call;
+  - recursive_call, which spirv-val refuses (VUID-StandaloneSpirv-None-04634), as a private constant in compile.zig.
+- **The host tests,** nine new in the V3D's module:
+  - glslc's calls compile to spirv-opt's inlined code. The words `functions` leaves hold one function and no call, parameter or OpReturnValue. A module of one function is read as it is. The same holds for -g's OpLines, for aggregates, for a loop's calls, and in a vertex and a compute program;
+  - early returns, an OpUnreachable among them, compile to their twin's code, and so do a discard in a helper's arm and one beside a return;
+  - nested returns, and a predicated rest of main whose arm stores helpers' variables, come to what GLSL says for seven colours;
+  - a helper's return flag in an unrolled loop is cleared at each call, for four colours;
+  - a kept selection in a loop has a phi on each trip a next one reads;
+  - literals keep their values; initializers are taken at each call; decorations are copied, six of each kind;
+  - FacetBoth's two shaders compile and come, cell by cell, to what its cores' functions compute;
+  - refused: a return in a loop, a helper ending in a discard, a call in a loop's header to a helper with a selection, and recursion.
+- **The V3D's tests** are 561, nine new (552 at 1.277). `zig build test` counts 5017 (5008 at 1.277), and the gate's SPIR-V step 517 modules, none refused (486). Mutations of the inliner and of `liveAfter`, 30 in all:
+  - 24 failed a test at once:
+    - the rest moved into the arm that returned, or not predicated;
+    - every parameter given the first argument;
+    - a shuffle's, an extract's, an extended instruction's, an image operand's or an OpLine's literals renamed;
+    - the initializers not stored;
+    - the flag not cleared, or stored false;
+    - decorations, or group decorations, not copied;
+    - recursion taken, or a helper ending in a discard;
+    - a merge block no arm reaches read;
+    - an arm of nothing given a block;
+    - a branch to the merge taken as reaching nothing;
+    - the value taken directly with no last store;
+    - every variable taken as read after the merge, outputs not, a store taken as a read, a loop's next trip not, a phi made of the variables no one reads.
+  - Four passed every test, and each is equivalent:
+    - the inlined variables declared in another order, which nothing the walk makes depends on;
+    - the refusal of a call in a loop's header taken out, where the walk refuses the same words for the selection before the OpLoopMerge;
+    - the last block's return kept as a store into the flag, which nothing loads;
+    - what follows a selection whose two arms returned kept, which is nothing, since no merge block no arm reaches is read.
+  - Two were made moot by changes to the code they mutated:
+    - a value returned directly where more than one return stored it: no such function's list ends in a store, and the check was taken out;
+    - the rest after a discard arm taken: that refusal was dead once unreached merge blocks were not read.
+- **FacetBoth 1.124:** "shipped calls" and "shipped early return". The V3D draws glslc's words without -O, and the cores draw `Shipped.Calls` and `EarlyReturn`. Each reads the cell of 8 by 8 it is in. The early returns compare the cell's middle, which no comparison has on its edge.
+- **On the CM5** (f310) the kernel was f309's byte for byte, `boot/kernel.bin` compared, so the package went on without BOOT and the board was restarted plainly, from partition 2, with no Guru: 3 files written, SYS:c/test/v3dtest kept as the user's. FacetProbe passed its 1131 checks, as at 1.277. FacetBoth's two new cases were 0 of 230400 apart, plain and ROBUST; every other line was as at 1.277, 436 and 439 cases now against 434 and 437.
+- **Left out.**
+  - A return in a loop, which nir_lower_returns makes a break (nir_lower_returns.c:216-222). The walk refuses every break (*facet-wide*, the walk's).
+  - A function ending in a discard (*facet-wide*). NIR's discard is an intrinsic that the block goes on past (vtn_structured_cfg.c:1262-1275). SPIR-V's OpKill ends the block, so the caller's code after the call has nowhere to go.
+  - An OpPhi in code that a call splits into blocks, and a call in a loop's header to a function with a selection (*facet-wide*). Both need the words' blocks renumbered, which no test module asks for.
+  - OpSwitch, in any function a call reaches (1.279).
+  - nir_opt_collapse_if's shape for a selection nested in an arm whose else only stores constants, with an outer selection that has no else. The walk takes it only at depth 2 and with no inner else (since 1.159), whether the code was written by hand or inlined (*V3D-only*, the pass being v3d's loop's).
+  - CreateGraphicsPipelines reads a fragment module against facet's own profile to see whether it discards (`words_discard`). That profile is the cores' small format: it lists no call, nor the integer, loop and other opcodes the V3D's profile takes beyond it. So a module with a helper, like any module holding one of those, is taken as discarding, and its depth waits for the program (*facet-wide*). It is late depth, not a wrong pixel.
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim

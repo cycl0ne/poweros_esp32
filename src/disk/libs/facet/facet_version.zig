@@ -8905,4 +8905,34 @@ pub const LIBRARY_VERSION = 1;
 /// Not ported: nir_opt_uadd_carry of an iadd or isub of vectors the walk
 /// keeps whole, which Mesa has split and so matches (V3D-only, the pass
 /// being v3d's alone).
-pub const LIBRARY_REVISION = 277;
+///
+/// 278: **Helper functions** (docs/facet-vulkan10.md item 59):
+/// OpFunctionParameter, OpFunctionCall, OpReturnValue, a return before a
+/// function's end and OpUnreachable, which the V3D's profile refused.
+/// vk_spirv_to_nir lowers the functions' variables' initializers, lowers
+/// the returns and inlines every call (vk_nir.c:301-303), and
+/// `driver/v3d/functions.zig` does the same on the words before the walk
+/// reads them (facet-wide, the Vulkan runtime's):
+/// - each called function read into the tree NIR's control flow is, a
+///   return vtn's store of the value and jump (vtn_structured_cfg.c:
+///   1250-1254, vtn_cfg.c:603-617), an OpUnreachable a return
+///   (:974-977), and a merge block no arm reaches not read;
+/// - nir_lower_returns on the tree: what follows a selection that returned
+///   into the arm that did not, or predicated on the return flag where a
+///   selection nested in an arm returned (nir_lower_returns.c:31-271);
+/// - nir_inline_functions: each call the function's tree, every id new,
+///   its parameters the call's arguments (nir_functions.c:101-205), its
+///   variables the entry point's, their initializers stored at the call,
+///   the value through a return variable, or the value itself where its
+///   one return is the last block's; its ids' decorations copied, through
+///   a group too.
+/// A kept selection's merge (since 1.171) now has no phi of a variable no
+/// instruction after it reads, as the phi builder makes none
+/// (nir_phi_builder.c:187-269, nir_lower_vars_to_ssa.c:633-649;
+/// `liveAfter`); in a loop the walk unrolls every variable may be read.
+/// Refused (facet-wide): a return in a loop, a break
+/// (nir_lower_returns.c:216-222); a function ending in a discard, whose
+/// OpKill the caller's code cannot follow; an OpPhi in code a call
+/// splits; a call in a loop's header to a function with a selection;
+/// OpSwitch.
+pub const LIBRARY_REVISION = 278;
