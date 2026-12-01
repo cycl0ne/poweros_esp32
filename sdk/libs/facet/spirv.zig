@@ -131,7 +131,17 @@ pub const Op = enum(u16) {
     variable = 59,
     load = 61,
     store = 62,
+    // A copy of what one pointer points at into what another does, and an
+    // access chain whose indexes are in its bounds: vtn's
+    // vtn_variable_copy, and the same deref chain as OpAccessChain's
+    // (vtn_variables.c:2876-2883, :2962-2995; since 1.279).
+    copy_memory = 63,
     access_chain = 65,
+    in_bounds_access_chain = 66,
+    // The length of a storage buffer's runtime array, from its range:
+    // vtn's nir_deref_buffer_array_length (vtn_variables.c:3158-3195;
+    // since 1.279).
+    array_length = 68,
     decorate = 71,
     member_decorate = 72,
     // A group of decorations, and the ids and members they are given to:

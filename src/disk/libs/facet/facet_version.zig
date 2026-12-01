@@ -8935,4 +8935,37 @@ pub const LIBRARY_VERSION = 1;
 /// OpKill the caller's code cannot follow; an OpPhi in code a call
 /// splits; a call in a loop's header to a function with a selection;
 /// OpSwitch.
-pub const LIBRARY_REVISION = 278;
+///
+/// 279: **OpSwitch, Private variables, OpCopyMemory,
+/// OpInBoundsAccessChain and OpArrayLength** (docs/facet-vulkan10.md
+/// item 59), which the V3D's profile refused. `driver/v3d/functions.zig`
+/// now makes the words anew where the entry point alone holds one of
+/// them, as vtn reads them (facet-wide, the Vulkan runtime's):
+/// - a switch is an if of each case construct, in the order of vtn's
+///   structured walk (vtn_structured_cfg.c:322-357), the default moved
+///   after the case it falls into (:338-350), on whether the selector is
+///   one of the case's values, the default's on none of the others'
+///   (:1427-1455), a case fallen into ORing in a bool variable the switch
+///   clears and the fall sets (:1698-1735, :1202-1218);
+/// - an OpPhi, where the words are made anew, a load of a variable every
+///   block it names stores to at its end (vtn_cfg.c:529-598);
+/// - a Private variable the entry point's own, its initializer stored at
+///   its top (nir_lower_variable_initializers, vk_nir.c:319;
+///   nir_lower_global_vars_to_local, v3dv_pipeline.c:408);
+/// - an OpCopyMemory a load and a store of each scalar, vector and matrix,
+///   through access chains (_vtn_variable_copy, vtn_variables.c:803-862);
+/// - an OpInBoundsAccessChain an OpAccessChain (vtn_variables.c:
+///   2873-2883).
+/// The walk takes OpArrayLength of a storage buffer's last member as
+/// lower_explicit_io_array_length does (nir_lower_explicit_io.c:
+/// 1740-1782): the range bound (`buffer_size`, QUNIFORM_GET_SSBO_SIZE,
+/// nir_to_vir.c:3685-3689) less the array's offset, held at 0 as
+/// lower_usub_sat has nir_opt_algebraic make usub_sat (v3dv_pipeline.c:
+/// 166, nir_opt_algebraic.py:2540), and divided by the stride, a shift
+/// or nir_opt_idiv_const's multiply.
+/// Refused: a break before a case's end, which vtn wraps in a loop
+/// (needs_nloop, vtn_structured_cfg.c:868-876), and so the merged returns
+/// spirv-opt makes a switch of a default alone; a fall from inside a
+/// case's arm; a switch in a loop; a selector of 64 bits; an OpCopyMemory
+/// with Aligned or a scope; a Private variable an OpEntryPoint names.
+pub const LIBRARY_REVISION = 279;

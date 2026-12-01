@@ -4395,6 +4395,55 @@ vk_spirv_to_nir lowers the functions' variables' initializers, lowers the return
   - nir_opt_collapse_if's shape for a selection nested in an arm whose else only stores constants, with an outer selection that has no else. The walk takes it only at depth 2 and with no inner else (since 1.159), whether the code was written by hand or inlined (*V3D-only*, the pass being v3d's loop's).
   - CreateGraphicsPipelines reads a fragment module against facet's own profile to see whether it discards (`words_discard`). That profile is the cores' small format: it lists no call, nor the integer, loop and other opcodes the V3D's profile takes beyond it. So a module with a helper, like any module holding one of those, is taken as discarding, and its depth waits for the program (*facet-wide*). It is late depth, not a wrong pixel.
 
+**Done in 1.279: OpSwitch, Private variables, OpCopyMemory, OpInBoundsAccessChain and OpArrayLength,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes an OpSwitch for every `switch`, keeps a global variable Private without -O, and writes an OpArrayLength for every `.length()` of a runtime array; OpCopyMemory and OpInBoundsAccessChain come from HLSL's front ends, spirv-opt and hand-written SPIR-V.
+
+vtn reads the first four into NIR otherwise than the words say, before any driver sees the shader. `driver/v3d/functions.zig` (1.278) now makes the words anew where the entry point alone holds one of them, as it does for calls, so the walk reads what NIR's passes leave. It is the Vulkan runtime's step, so it is *facet-wide*.
+- **OpSwitch.** vtn emits no switch: each case construct is an if of its own.
+  - The cases are parsed as vtn_parse_switch does (vtn_cfg.c:454-510): the default first, then each block the others name, with its values.
+  - The ifs come in the order of vtn's structured walk (structured_post_order_traversal, vtn_structured_cfg.c:322-357), from the last case, reversed, so a case comes right before the one it falls into. The default, where it falls into a case, is moved after that case first (list_move_to, :338-350; list.h:205-209).
+  - Each if is on whether the selector is one of the case's values, ORed; the default's on none of the others' (vtn_switch_case_condition, :1427-1455). The OR of a false is taken away as `('ior', a, 0)` does (nir_opt_algebraic.py:1729).
+  - A case that another falls into has a bool variable of the function's own, cleared at the switch, set by the fall and ORed into its condition (needs_fallthrough, :880-889; :1698-1735, :1202-1218).
+  - An if both of whose arms are empty goes, as nir_opt_dead_cf takes it away; the default's alone, of no other case, is its code (nir_opt_dead_cf.c:72-112, :172-300).
+- **Phis,** where the words are made anew: vtn reads each OpPhi as a load of a variable of the function's own, which every block it names stores its value to at its end (vtn_handle_phis_first_pass and vtn_handle_phi_second_pass, vtn_cfg.c:529-598). nir_lower_vars_to_ssa makes values of them again. glslc -O's switches have them in the case fallen into and at the merge.
+- **Private variables.** nir_lower_variable_initializers stores their initializers at the top of the entry point once the calls are inlined (vk_nir.c:319). v3dv's nir_lower_global_vars_to_local makes each a variable of the one function that uses it (v3dv_pipeline.c:408). So each is declared at the top of the entry point, of StorageClass Function, its initializer kept, and each pointer of that class is made one of Function.
+- **OpCopyMemory** is vtn_variable_copy's load and store of each scalar, vector and matrix the pointers point at, through access chains into the arrays and structs (_vtn_variable_copy, vtn_variables.c:803-862). A Volatile or Nontemporal mask goes onto each load and store.
+- **OpInBoundsAccessChain** is an OpAccessChain, as vtn reads it (vtn_variables.c:2873-2883). NIR's in_bounds flag goes into nothing v3d's back end reads.
+- **OpArrayLength,** in the walk: nir_lower_explicit_io makes it the buffer's range less the array's offset, held at 0, over its stride (lower_explicit_io_array_length, nir_lower_explicit_io.c:1740-1782).
+  - The range is nir_get_ssbo_size, v3d's QUNIFORM_GET_SSBO_SIZE (nir_to_vir.c:3685-3689): the range of the descriptor bound, which the draw has written since 1.255 (`buffer_size`).
+  - usub_sat of an offset of 0 is the range (nir_opt_algebraic.py:243); of another, lower_usub_sat (v3dv_pipeline.c:166) makes it `bcsel(ult(a, b), 0, isub(a, b))` (:2540).
+  - nir_udiv_imm by the stride is the range by 1, a shift by a power of two, and nir_opt_idiv_const's multiply by any other (`constantDividedOf`).
+- **The references,** 14:
+  - glslc_switch, with the twin glslc_switch_twin written as vtn reads it, and glslc_switch_phis, its -O;
+  - glslc_switch_falls: a default falling into a case, a case into the default, and two switches of no default, one in a case and one in a helper whose cases return;
+  - glslc_switch_merged_returns (its -O, whose inlined helper's returns spirv-opt made breaks out of a switch of a default alone), glslc_switch_mid_break and glslc_switch_in_loop, refused;
+  - glslc_private and glslc_private_inlined (-O, which made them Function variables), and assembled_private_initializer, glslc_private with an initializer in place of the store;
+  - glslc_copied_twin, and assembled_copied, its load and store made an OpCopyMemory and two chains OpInBoundsAccessChains;
+  - glslc_array_length, FacetBoth's, and glslc_array_lengths, of strides of 16, 4 and 12.
+- **The host tests,** seven new in the V3D's module:
+  - glslc's switch compiles to its twin's code, and its -O's phis to the same colours, for 64 cells;
+  - falls into and out of the default, a nested switch and a helper's come to what GLSL says, for 64 cells, and the case ifs come in vtn's order, told by the values they compare with;
+  - glslc's Private variables compile to the code of an initializer, and both come to what glslc -O's Function variables do; no Private pointer is left;
+  - the OpCopyMemory compiles to the code of glslc's load and store of the whole, four leaves copied, no OpCopyMemory or OpInBoundsAccessChain left;
+  - the lengths of three runtime arrays, for twelve ranges, among them ranges shorter than the offset;
+  - refused: a break before a case's end, the merged returns, and a switch in a loop; and an entry point whose interface names a Private variable, which SPIR-V 1.4 allows and 1.0 does not.
+- **The V3D's tests** are 568, seven new (561 at 1.278). `zig build test` counts 5024 (5017 at 1.278), and the gate's SPIR-V step 531 modules, none refused (517). Mutations of the switch, the phis, the Private variables, the copy and the length, 25 in all:
+  - 21 failed a test at once:
+    - a value off by one; the default's condition not negated; a fall's variable not ORed in, stored false, or cleared to true; an empty case's if kept; falls not seen; the order, or a fall's chain, not reversed;
+    - every phi read from the first one's variable; a block of no code that feeds a phi no node; the phi stores not at a block's end;
+    - Private pointers kept Private; an initializer dropped; a Private variable in the interface taken;
+    - an OpInBoundsAccessChain kept; an array copied one element short; a copy made the wrong way;
+    - the length's offset not taken off, held at 0 the wrong way, or divided by twice the stride.
+  - Two passed every test and fail one now: the default not moved after the case it falls into, which changes only the order of the ifs, now told by their values; and the merge block taken as reached by a break alone, now that the helper's switch has no default and its cases all return.
+  - Two are equivalent: the default put before the case it falls into rather than after it, which the walk from the last case reaches first either way; and an array's elements copied last first, the walk keeping each one's value whatever the order of the stores.
+- **FacetBoth 1.125:** "shipped switch", "shipped private" and "shipped copied", which the V3D draws of glslc's words (-O, without -O, and with the OpCopyMemory patched in) and the cores of `Shipped.Switch`, `Private` and `Copied`, each by the cell of 8 by 8 it is in; and "shipped array length", through "shipped robust read"'s set, whose 48-byte range holds two members after the vec4, with and without ROBUST.
+- **On the CM5** (f311) the kernel, the device tree and config.txt were f310's byte for byte, so the package went on without BOOT and the board was restarted plainly, from partition 2, with no Guru: 3 files written, SYS:c/test/v3dtest kept as the user's. FacetProbe passed its 1131 checks, as at 1.278. FacetBoth's four new cases were 0 of 230400 apart, plain and ROBUST; every other line was as at 1.278, 440 and 443 cases now against 436 and 439.
+- **Left out.**
+  - A break before a case's end, which vtn wraps in a loop (needs_nloop, vtn_structured_cfg.c:868-876), and so the returns spirv-opt merges into a switch of a default alone. The walk refuses every break (*facet-wide*, the walk's).
+  - A switch in a loop, whose words the walk's loops copy whole (*facet-wide*).
+  - The rules that make `i == 0 || i == 1 || ...` a `uge` (nir_opt_algebraic.py:1435-1444). Their code differs and their value does not (*facet-wide*, the walk's algebraic rules).
+  - A selector of 64 bits, of Int64, which no device of facet's offers (*facet-wide*).
+  - An OpCopyMemory with Aligned, or with the two masks of SPIR-V 1.4 (*facet-wide*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6639,11 +6688,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 - A colour attachment that is sampled and written through as a storage image at once (1.210, item 48). Each device samples an image it draws into where it lies, but neither writes one through as well.
 
 **SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** Corrected at 1.272. From 1.266 to 1.271 this named OpImageTexelPointer and OpSpecConstant alone, measured against the image and specialization instructions and not against the whole grammar. Measured at 1.272 against SPIR-V 1.0's grammar (spirv.core.grammar.json, in Mesa's tree): each instruction, decoration, built-in, execution mode and storage class of the Shader capability, or of one Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl). The V3D's profile still refuses:
-- **27 instructions:**
-  - OpFunctionParameter, OpFunctionCall and OpReturnValue: a module of one function alone, the entry point (1.278).
-  - OpSwitch and OpUnreachable; OpCopyMemory, OpInBoundsAccessChain and OpArrayLength (1.279).
-  - OpIsNan, OpIsInf, OpFUnordEqual and OpFOrdNotEqual, whose NIR nir_opt_algebraic_late reshapes (nir_opt_algebraic.py:3718-3724), a pass the walk has not ported (1.276).
-  - OpVectorExtractDynamic, OpVectorInsertDynamic, OpQuantizeToF16, OpFRem, OpFMod, OpIAddCarry, OpISubBorrow, OpUMulExtended and OpSMulExtended (1.277).
+- **6 instructions** (27 until 1.275):
   - OpTypeSampler and OpSampledImage: a sampler apart from its image.
   - OpImageTexelPointer, so the atomics on an R32 storage image that STORAGE_IMAGE_ATOMIC owes.
   - OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
@@ -6653,7 +6698,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
   - GLSLShared and GLSLPacked, which Vulkan's environment forbids in any case.
 - **Built-ins:** a fragment program's FrontFacing, PointCoord, SampleMask, FragDepth and HelperInvocation; a vertex program's PointSize on a variable of its own rather than a member of gl_PerVertex.
 - **Execution modes:** EarlyFragmentTests, DepthReplacing, DepthGreater, DepthLess and DepthUnchanged.
-- **Storage classes:** Private; and Image, which only OpImageTexelPointer points into.
+- **Storage classes:** Image, which only OpImageTexelPointer points into.
 
 Each is facet-wide: the profile refuses it whatever the device. Taken since 1.266:
 - OpImageSampleProj* at 1.266, the derivatives at 1.267, OpImageGather and OpImageDrefGather at 1.268, and OpImageQueryLod at 1.269.
@@ -6662,6 +6707,10 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.273: OpConstantTrue and OpConstantFalse. The walk still refuses a loop whose test is one, whatever the device.
 - At 1.274: OpSpecConstantTrue, OpSpecConstantFalse, OpSpecConstant, OpSpecConstantComposite and OpSpecConstantOp, and the SpecId decoration. An OpSpecConstantOp of QuantizeToF16 (1.277), or of a matrix, an array or a struct, is still refused, whatever the device.
 - At 1.275: vectors of bools, and OpAny and OpAll, and OpSpecConstantOps of vectors of bools. The walk still refuses a phi of them at a kept selection's merge or at a loop's header, and an array or a struct of them, whatever the device.
+- At 1.276: OpIsNan, OpIsInf, OpFUnordEqual and OpFOrdNotEqual.
+- At 1.277: OpVectorExtractDynamic, OpVectorInsertDynamic, OpQuantizeToF16, OpFRem, OpFMod, OpIAddCarry, OpISubBorrow, OpUMulExtended and OpSMulExtended.
+- At 1.278: OpFunctionParameter, OpFunctionCall, OpReturnValue and OpUnreachable. Still refused, whatever the device: a return in a loop, a function ending in a discard.
+- At 1.279: OpSwitch, OpCopyMemory, OpInBoundsAccessChain and OpArrayLength, and the Private storage class. Still refused, whatever the device: a break before a case's end, and a switch in a loop.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 

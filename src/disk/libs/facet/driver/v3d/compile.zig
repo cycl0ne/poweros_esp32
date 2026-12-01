@@ -940,9 +940,15 @@ pub const profile: spirv.Profile = .{
         // since 1.278).
                         .function_parameter,
         .function_call,                       .return_value,                        .@"unreachable",
+        // A switch, a copy of memory and an access chain in bounds, which
+        // `functions` makes vtn's ifs, loads and stores and an access
+        // chain of; and a runtime array's length (since 1.279).
+                        .switch_on,
+        .copy_memory,                         .in_bounds_access_chain,              .array_length,
     },
-    // Workgroup: a compute program's shared memory (since 1.203).
-    .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
+    // Workgroup: a compute program's shared memory (since 1.203). Private
+    // since 1.279, which `functions` makes the entry point's own.
+    .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup, .private },
     // SubpassData: an input attachment (since 1.215). 1D, a 2D image
     // one row high to the TMU (`Sampler.line`; since 1.270). Buffer, a
     // texel buffer, the TMU's 1D lookup (`Sampler.buffer`; since 1.271).
@@ -4350,8 +4356,9 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
             },
             .function_end => {},
             // What `functions` takes out of the words before the walk,
-            // which `compile` reads without it (since 1.278).
-            .function_call, .function_parameter, .return_value, .@"unreachable" => return Error.Branches,
+            // which `compile` reads without it (since 1.278, and the
+            // switches, copies and in-bounds chains since 1.279).
+            .function_call, .function_parameter, .return_value, .@"unreachable", .switch_on, .copy_memory, .in_bounds_access_chain => return Error.Branches,
             else => {
                 if (!in_body or blocks == 0) return Error.Body;
                 // A load or a store through an if-else tree in an arm or a
@@ -10179,6 +10186,48 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                 return;
             }
             work.step_of[id] = try inputStep(work, work.points[from]);
+        },
+        .array_length => {
+            // ResultType, Result, Structure, the member: the length of a
+            // storage buffer's runtime array, its block's last member,
+            // vtn's nir_deref_buffer_array_length (vtn_variables.c:
+            // 3158-3195). nir_lower_explicit_io makes it the buffer's
+            // range less the member's offset, held at 0, over the
+            // array's stride (lower_explicit_io_array_length,
+            // nir_lower_explicit_io.c:1740-1782): nir_get_ssbo_size,
+            // v3d's QUNIFORM_GET_SSBO_SIZE (nir_to_vir.c:3685-3689), the
+            // range of the descriptor bound (`buffer_size`). The usub_sat
+            // of an offset of 0 is the range (('usub_sat', a, 0), a;
+            // nir_opt_algebraic.py:243), and of another lower_usub_sat's
+            // bcsel(ult(a, b), 0, isub(a, b)) (:2540); nir_udiv_imm by
+            // the stride is the range by 1 and a shift by a power of two
+            // (nir_builder.h:1332-1344), and nir_opt_idiv_const's of
+            // another (`constantDividedOf`). Since 1.279.
+            if (operands.len != 4) return Error.Body;
+            const type_id = try idOf(operands[0]);
+            if (!isIntegerType(work, type_id) or try kindOf(work, type_id) != .f32x1) return Error.Type;
+            const id = try idOf(operands[1]);
+            const base = try idOf(operands[2]);
+            if (base == work.push_variable or work.thing[base] != .variable or work.class[base] != @intFromEnum(spirv.StorageClass.uniform)) return Error.Storage;
+            const block = blockOfVariable(work, base);
+            const member = operands[3];
+            if (block.member_count == 0 or member != block.member_count - 1) return Error.Body;
+            const array = block.member_type[member];
+            if (!isRuntime(work, array)) return Error.Body;
+            const slot = work.points[base];
+            if (!work.ubos[slot].storage) return Error.Storage;
+            const stride = work.array_stride[array];
+            const offset = block.member_offset[member];
+            if (stride == none or stride == 0 or offset == none) return Error.Storage;
+            const size = try put(work, .{ .tag = .buffer_size, .kind = .f32x1, .b = slot });
+            const remaining = if (offset == 0) size else held: {
+                const at = try integerSplat(work, .f32x1, offset);
+                const short = try put(work, compareOf(.uint_less, size, at));
+                var made = Step{ .tag = .select, .kind = .f32x1, .a = short, .b = try integerSplat(work, .f32x1, 0) };
+                made.from[0] = try integerOf(work, .isub, size, at);
+                break :held try put(work, made);
+            };
+            work.step_of[id] = try constantDividedOf(work, .udiv, remaining, stride);
         },
         .access_chain => {
             // ResultType, Result, Base, then the indexes, each a
@@ -19662,6 +19711,230 @@ test "a return in a loop, a helper ending in a discard, a call in a loop's heade
     try expectRefusal(Error.Refused, throughMesa(&work, &recursive_call));
 }
 
+/// The values a module's OpIEquals compare with, in their order, each an
+/// OpConstant's (since 1.279).
+fn comparedValues(allocator: std.mem.Allocator, words: []const u32) ![]u32 {
+    const values = try allocator.alloc(u32, words[3]);
+    @memset(values, 0xFFFF_FFFF);
+    var found: std.ArrayList(u32) = .empty;
+    var reader = spirv.Reader.of(words);
+    while (try reader.next()) |each| {
+        switch (each.op) {
+            .constant => if (each.words.len == 4) {
+                values[each.words[2]] = each.words[3];
+            },
+            .i_equal => try found.append(allocator, values[each.words[4]]),
+            else => {},
+        }
+    }
+    return found.items;
+}
+
+/// The colour glslc_switch and glslc_switch_phis make of the cell's column
+/// and row (since 1.279).
+fn switchColour(column: u32, row: u32) [4]f32 {
+    const cy: f32 = @floatFromInt(row);
+    return switch (column) {
+        1, 2 => .{ 0.5, 0.125, cy * 0.0625, 1 },
+        3 => .{ 0.25, 0.625, 0.75, 1 },
+        4 => .{ 0.25, 0.25, 0.75, 1 },
+        5 => .{ 0.25, 0.25, 0.25, 1 },
+        else => .{ 0.875, 0.25, 0.25, 1 },
+    };
+}
+
+test "a switch is vtn's if of each case construct, in the order its walk puts them, the default's on none of the other values and a case fallen into on a variable the fall sets: glslc's switch compiles to the code of the same written as those ifs" {
+    // vtn_structured_cfg.c:1427-1455, :1698-1735, :1202-1218. Case 5's if
+    // is empty, which nir_opt_dead_cf takes away (since 1.279).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = try functions.inlined(&reference.glslc_switch, arena.allocator(), most_ids);
+    try testing.expectEqual(@as(usize, 1), try instructionsOf(&reference.glslc_switch, .switch_on));
+    try testing.expectEqual(@as(usize, 0), try instructionsOf(words, .switch_on));
+    try testing.expectEqual(@as(usize, 4), try instructionsOf(words, .selection_merge));
+    // The default's of the five values, case 1 and 2's, 3's and 4's.
+    try testing.expectEqual(@as(usize, 5 + 2 + 1 + 1), try instructionsOf(words, .i_equal));
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_twin), try throughMesa(&work, &reference.glslc_switch));
+    // glslc -O's, whose phis vtn reads as variables (vtn_cfg.c:529-598).
+    var phis: Work = .{};
+    _ = try throughMesa(&phis, &reference.glslc_switch_phis);
+    try testing.expectEqual(@as(usize, 2), try instructionsOf(&reference.glslc_switch_phis, .phi));
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
+            const expected = switchColour(@intCast(column), @intCast(row));
+            try testing.expectEqual(expected, evaluatedOf(&work, work.stored[0], color, 0));
+            try testing.expectEqual(expected, evaluatedOf(&phis, phis.stored[0], color, 0));
+        }
+    }
+}
+
+test "a default that falls into a case is emitted right before it, a case that falls into the default ahead of the default, and a switch in a case and one in a helper whose cases return and whose merge block the default alone reaches come to what GLSL says" {
+    // list_move_to of the default (vtn_structured_cfg.c:338-350), the
+    // walk from the last case (:352-361); the helper's returns are
+    // nir_lower_returns' (since 1.279).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = try functions.inlined(&reference.glslc_switch_falls, arena.allocator(), most_ids);
+    // The case ifs in vtn's order, by their values: the first switch's
+    // case 1, its default on 1 and 2, which falls into case 2; the
+    // second's case 3, which falls into its default on 3 and 0, case 0
+    // and the switch in it; the helper's 0 and 2 or 5. The default's
+    // values in the order the cases are emitted in (cmp_succ_block_pos,
+    // :617-618).
+    try testing.expectEqualSlices(u32, &.{ 1, 1, 2, 2, 3, 3, 0, 0, 7, 0, 2, 5 }, try comparedValues(arena.allocator(), words));
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_falls);
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
+            var c = [4]f32{ 0, 0, 0, 1 };
+            switch (column & 3) {
+                1 => c[0] = 0.5,
+                2 => c[2] = 0.5,
+                else => {
+                    c[1] = 0.25;
+                    c[2] = 0.5;
+                },
+            }
+            switch (row & 3) {
+                0 => if (column == 7) {
+                    c[1] += 0.5;
+                },
+                3 => {
+                    c[3] = 0.75;
+                    c[0] += 0.125;
+                },
+                else => c[0] += 0.125,
+            }
+            const picked: f32 = switch (column + row) {
+                0 => 0.125,
+                2, 5 => 0.375,
+                else => 0.625,
+            };
+            c[1] += picked * 0.25;
+            try testing.expectEqual(c, evaluatedOf(&work, work.stored[0], color, 0));
+        }
+    }
+}
+
+test "a break out of a case before its end, which vtn wraps in a loop, as spirv-opt's returns merged into a switch of a default alone are, and a switch in a loop are refused" {
+    // needs_nloop (vtn_structured_cfg.c:868-876): a loop with a break,
+    // which the walk refuses as every break (since 1.279).
+    var work: Work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_merged_returns));
+    work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_mid_break));
+    work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_in_loop));
+}
+
+test "a Private variable is the entry point's own, as nir_lower_global_vars_to_local makes it, its initializer stored at its top: glslc's store at main's top compiles to the code of an initializer, and both come to what glslc -O's Function variables do" {
+    // vk_nir.c:319; v3dv_pipeline.c:408 (since 1.279).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = try functions.inlined(&reference.assembled_private_initializer, arena.allocator(), most_ids);
+    var private_count: usize = 0;
+    var reader = spirv.Reader.of(words);
+    while (try reader.next()) |each| {
+        if ((each.op == .variable and each.words[3] == @intFromEnum(spirv.StorageClass.private)) or (each.op == .type_pointer and each.words[2] == @intFromEnum(spirv.StorageClass.private))) private_count += 1;
+    }
+    try testing.expectEqual(@as(usize, 0), private_count);
+    var work: Work = .{};
+    var with_initializer: Work = .{};
+    try expectSameCode(try throughMesa(&work, &reference.glslc_private), try throughMesa(&with_initializer, &reference.assembled_private_initializer));
+    // spirv-opt folded 0.5 x 1.5 into 0.75, so its code is not the same.
+    var inlined: Work = .{};
+    _ = try throughMesa(&inlined, &reference.glslc_private_inlined);
+    for (0..8) |column| {
+        const cx: f32 = @floatFromInt(column);
+        const color = [4]f32{ (cx + 0.37) / 8.0, 0.61 / 8.0, 0, 0 };
+        const scale = 0.5 * (cx * 0.125 + 0.5) * 1.5;
+        const expected = [4]f32{ scale * 0.5, 0.1875, scale * 0.25, 0.25 };
+        for ([2]*const Work{ &work, &inlined }) |each| {
+            const found = evaluatedOf(each, each.stored[0], color, 0);
+            for (0..4) |part| try testing.expectApproxEqAbs(expected[part], found[part], 1e-6);
+        }
+    }
+}
+
+test "an entry point whose interface names a Private variable, which SPIR-V 1.4 allows and 1.0 does not, is refused" {
+    // assembled_private_initializer with its Private %13 added to the
+    // OpEntryPoint's interface, which spirv-val refuses in a module of
+    // SPIR-V 1.0 (since 1.279).
+    const given = &reference.assembled_private_initializer;
+    var words: [given.len + 1]u32 = undefined;
+    var at: usize = spirv.header_words;
+    while (given[at] & 0xFFFF != @intFromEnum(spirv.Op.entry_point)) at += given[at] >> 16;
+    const end = at + (given[at] >> 16);
+    @memcpy(words[0..end], given[0..end]);
+    words[at] += 1 << 16;
+    words[end] = 13;
+    @memcpy(words[end + 1 ..], given[end..]);
+    var work: Work = .{};
+    try expectRefusal(Error.Refused, throughMesa(&work, &words));
+}
+
+test "an OpCopyMemory is vtn's load and store of each vector, float and matrix of the struct, and an OpInBoundsAccessChain an OpAccessChain: the copy compiles to the code of glslc's load and store of the whole" {
+    // _vtn_variable_copy (vtn_variables.c:803-862); vtn_variables.c:
+    // 2873-2883 (since 1.279).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = try functions.inlined(&reference.assembled_copied, arena.allocator(), most_ids);
+    try testing.expectEqual(@as(usize, 1), try instructionsOf(&reference.assembled_copied, .copy_memory));
+    try testing.expectEqual(@as(usize, 2), try instructionsOf(&reference.assembled_copied, .in_bounds_access_chain));
+    try testing.expectEqual(@as(usize, 0), try instructionsOf(words, .copy_memory));
+    try testing.expectEqual(@as(usize, 0), try instructionsOf(words, .in_bounds_access_chain));
+    // a, b[0], b[1], m: four loads and four stores of the copy.
+    try testing.expectEqual(try instructionsOf(&reference.assembled_copied, .load) + 4, try instructionsOf(words, .load));
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_copied_twin), try throughMesa(&work, &reference.assembled_copied));
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const cx: f32 = @floatFromInt(column);
+            const cy: f32 = @floatFromInt(row);
+            const color = [4]f32{ (cx + 0.37) / 8.0, (cy + 0.61) / 8.0, 0, 0 };
+            const expected = [4]f32{ cx * 0.0625 + cy * 0.0625, cy * 0.0625, cx * 0.125 + 0.125, 0.5 };
+            const found = evaluatedOf(&work, work.stored[0], color, 0);
+            for (0..4) |part| try testing.expectApproxEqAbs(expected[part], found[part], 1e-6);
+        }
+    }
+}
+
+test "a runtime array's length is the range bound less its offset, held at 0, over its stride: a shift by a power of two, the range itself at offset 0, nir_opt_idiv_const's division by 12" {
+    // lower_explicit_io_array_length (nir_lower_explicit_io.c:1740-1782);
+    // QUNIFORM_GET_SSBO_SIZE (nir_to_vir.c:3685-3689; since 1.279).
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_array_lengths);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .buffer_size));
+    var sizes: usize = 0;
+    for (code.stream()) |word| {
+        if (word == .buffer_size) sizes += 1;
+    }
+    try testing.expectEqual(@as(usize, 3), sizes);
+    const stored = for (work.steps[0..work.step_count]) |each| {
+        if (each.tag == .ssbo_store) break each.a;
+    } else return error.TestUnexpectedResult;
+    // The same range for each buffer: rows of 16 after 16, words of 4
+    // from 0, triples of 12 after 8.
+    for ([_]u32{ 0, 4, 8, 15, 16, 17, 31, 32, 64, 100, 200, 1 << 20 }) |range| {
+        const expected = [4]f32{
+            @floatFromInt((range -| 16) / 16),
+            @floatFromInt(range / 4),
+            @floatFromInt((range -| 8) / 12),
+            1,
+        };
+        try testing.expectEqual(expected, evaluatedOf(&work, stored, .{ 0, 0, 0, 0 }, @bitCast(range)));
+    }
+    // FacetBoth's "shipped array length", a fragment program's.
+    var fragment: Work = .{};
+    _ = try throughMesa(&fragment, &reference.glslc_array_length);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&fragment, .buffer_size));
+}
+
 test "a 1D image is no gather's, of no four samples, of no projected array, its size of one integer or an array's two; and a module that declares Matrix, which Shader implies, is taken as one that does not" {
     var work: Work = .{};
     // OpImageGather of a 2D image, a cube or Rect alone (vtn_assert,
@@ -21991,6 +22264,9 @@ fn evaluatedStep(work: *const Work, values: *const [most_steps]?[4]f32, at: u16,
         .texture_size => for (0..parts) |k| {
             out[k] = @bitCast(width);
         },
+        // The range bound, which `width` gives as it gives a texture's
+        // size (since 1.279).
+        .buffer_size => out[0] = @bitCast(width),
         .integer => {
             const x = of(values, each.a);
             const op: Integer = @enumFromInt(each.at);
