@@ -39,9 +39,11 @@
 //! where it names nothing). Another mode takes the pipe down and lights
 //! one again; so does the board as it goes, the pipe left free. A flip
 //! not taken leaves it flipping, the library making its next picture
-//! whole. Its monitor is not put to sleep - the library darkens the
-//! picture instead - and its brightness, sound, pointer, overlay, film
-//! and mirror are the library's or none.
+//! whole. Its monitor is put to sleep and woken as the lit board's is
+//! (`powerOp`), its pipe asleep through a mode change, its brightness
+//! asked and set over DDC/CI and its colours sent in the range asked
+//! for; its sound, pointer, overlay, film and mirror are the library's
+//! or none.
 //!
 //! **The device and its boards.** What every board of the device shares
 //! is the device's part (`Device`): the engine's registers, the display
@@ -290,7 +292,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 39;
+const REVISION = 40;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -1481,7 +1483,10 @@ fn makeDark(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, shared: *Device, on:
 /// as it is first shown (`cold_ops`, `lightPipe`): its frames the
 /// library's own, of the machine's memory, read through the engine's page
 /// table; as many buffers as the lit board `lit` has, aligned as its,
-/// with room for as many pictures as large as a TMDS link carries.
+/// with room for as many pictures as large as a TMDS link carries; its
+/// monitor's brightness in per cent and its colours' range as the lit
+/// board's. Before the library lists the board, which takes what it can
+/// do from these and its ops.
 fn makeCold(screen: *Screen, lit: *const Screen) void {
     screen.own_pipe = true;
     screen.buffers = lit.buffers;
@@ -1499,6 +1504,8 @@ fn makeCold(screen: *Screen, lit: *const Screen) void {
     };
     board.info.buffers = lit.buffers;
     board.info.flags |= rtg.boards.RTGBF_DIRECT_FLIP;
+    board.info.brightness_steps = 101;
+    if (colours.reached(lit.dcn)) board.info.caps |= rtg.boards.RTGBC_COLOR_RANGE;
 }
 
 /// The engine as a board lit from cold has it while its pipe is not lit:
@@ -1633,9 +1640,8 @@ fn showOp(board: *rtg.RtgBoard, what: *const rtg.RtgShow) callconv(.c) i32 {
     screen.timings = what.timings.*;
     // The link's sound for the mode - its clock and the numbers the
     // monitor rebuilds it from at the mode's pixel clock, and what the
-    // monitor plays - or on waking where the monitor sleeps. The codec's
-    // endpoint is the lit link's alone.
-    if (!screen.asleep and !screen.own_pipe) soundFor(screen);
+    // monitor plays - or on waking where the monitor sleeps.
+    if (!screen.asleep) soundFor(screen);
     // Its colours in the range the settings or the monitor ask for, and
     // the AVI infoframe that says so - in the firmware's mode as well,
     // which sends none.
@@ -2880,8 +2886,10 @@ fn sameFrame(a: *const [rtg.RTG_AVI_BYTES]u8, b: *const [rtg.RTG_AVI_BYTES]u8) b
 }
 
 /// The link's sound set for the mode the board shows and the monitor on
-/// it (`sound.soundUp`).
+/// it (`sound.soundUp`). Not on a board lit from cold: the codec's
+/// endpoint is the lit link's.
 fn soundFor(screen: *Screen) void {
+    if (screen.own_pipe) return;
     var said: rtg.RtgMonitorInfo = .{};
     _ = screen.rtg_base.GetBoardMonitor(screen.board, &said, @sizeOf(rtg.RtgMonitorInfo));
     _ = sound.soundUp(screen.dcn, &screen.timings, &said);
@@ -2892,9 +2900,10 @@ fn soundFor(screen: *Screen) void {
 /// sound off before and set again after. The library darkens the picture
 /// before it asks for sleep and lights it once the board is awake, each
 /// composed by its flips. RTGPWR_BLANK where the display controller does
-/// not run, which the tables the PHY is switched by need; an error, and
-/// the pipe brought up again, where a step fails. One asker at a time at
-/// the controller, and no flip meanwhile.
+/// not run, which the tables the PHY is switched by need, and on a board
+/// lit from cold whose pipe is not lit, which sends its monitor nothing
+/// to sleep at; an error, and the pipe brought up again, where a step
+/// fails. One asker at a time at the controller, and no flip meanwhile.
 fn powerOp(board: *rtg.RtgBoard, state: u32) callconv(.c) i32 {
     const screen = screenOf(board);
     const sys = screen.sys;
@@ -2904,6 +2913,7 @@ fn powerOp(board: *rtg.RtgBoard, state: u32) callconv(.c) i32 {
     if (!screen.device.controller.running) return @intCast(rtg.boards.RTGPWR_BLANK);
     sys.ObtainSemaphore(&screen.device.pipe_lock);
     defer sys.ReleaseSemaphore(&screen.device.pipe_lock);
+    if (screen.own_pipe and !screen.pipe_lit) return @intCast(if (asleep) rtg.boards.RTGPWR_BLANK else rtg.boards.RTGPWR_ON);
     const code = if (asleep) sleepLink(screen, screen.pixel_clock_hz) else wakeLink(screen);
     if (code != err.RTGERR_OK) return code;
     if (!asleep) {
@@ -2989,7 +2999,8 @@ fn sleepLink(screen: *Screen, pixel_hz: u32) i32 {
     dropOverlay(screen);
     dropBands(screen);
     dropFilm(screen);
-    sound.soundDown(screen.dcn);
+    // The codec's endpoint is the lit link's.
+    if (!screen.own_pipe) sound.soundDown(screen.dcn);
     var stage: u32 = 0;
     const started = screen.sys.UptimeUs();
     const code = pipe.sleep(screen.dcn, &screen.device.controller, screen.connector, pixel_hz, &screen.sleeping, &stage);
@@ -3136,8 +3147,10 @@ fn setMode(screen: *Screen, timings: *const rtg.RtgTimings) i32 {
 /// schedules worked out anew, and the clocks lowered to what is read.
 /// Where a step fails, what was lit goes down again, the clocks held
 /// where they were raised to. What the light did is kept
-/// (RTGCTRL_AMD_MODE) and said on the log. One asker at a time at the
-/// controller and the mailbox, and no flip meanwhile.
+/// (RTGCTRL_AMD_MODE) and said on the log. A monitor asleep is not woken
+/// for it: the pipe it slept on goes down as it is, and the new one is
+/// put to sleep once lit, at the new mode's pixel clock. One asker at a
+/// time at the controller and the mailbox, and no flip meanwhile.
 fn lightPipe(screen: *Screen, timings: *const rtg.RtgTimings, first: *const rtg.RtgBitMap) i32 {
     const sys = screen.sys;
     const device = screen.device;
@@ -3157,6 +3170,7 @@ fn lightPipe(screen: *Screen, timings: *const rtg.RtgTimings, first: *const rtg.
     if (!device.controller.running) return err.RTGERR_NOT_SUPPORTED;
     sys.ObtainSemaphore(&device.pipe_lock);
     defer sys.ReleaseSemaphore(&device.pipe_lock);
+    const was_asleep = screen.asleep;
     darkenOwn(screen);
     const index = coldPipe(device) orelse {
         exec.kprintf(sys, "%s: no pipe is free for %s\n", .{ MODULE_NAME, screen.board.info.label orelse @as([*:0]const u8, "a board") });
@@ -3233,15 +3247,17 @@ fn lightPipe(screen: *Screen, timings: *const rtg.RtgTimings, first: *const rtg.
         done.down_us,
         if (done.underflow != 0) @as([*:0]const u8, ", and it ran short of pixels") else "",
     });
+    if (was_asleep) _ = sleepLink(screen, timings.pixel_clock_hz);
     return err.RTGERR_OK;
 }
 
 /// A board lit from cold's pipe taken down, where it is lit: its plane
 /// out of the output's tree and its fetcher shut, what it read no longer
 /// counted - the clocks lowered for what is left - the frame's server
-/// off, the pipe down (`pipe.darken`), and the board's engine the
-/// device's again, sized for no mode. Holding the controller's lock and
-/// `pipe_lock`.
+/// off, the pipe down (`pipe.darken`; asleep, it is down already:
+/// `pipe.darkenAsleep`, and the board awake, with nothing to wake), and
+/// the board's engine the device's again, sized for no mode. Holding the
+/// controller's lock and `pipe_lock`.
 fn darkenOwn(screen: *Screen) void {
     if (!screen.pipe_lit) return;
     const device = screen.device;
@@ -3250,7 +3266,10 @@ fn darkenOwn(screen: *Screen) void {
     plane.darken(engine, index, index, index);
     fitWithout(screen, index, true);
     unhookFrames(screen);
-    if (device.controller.running) {
+    if (screen.asleep) {
+        pipe.darkenAsleep(engine, &screen.sleeping);
+        screen.asleep = false;
+    } else if (device.controller.running) {
         var stage: u32 = 0;
         const code = pipe.darken(engine, &device.controller, screen.connector, screen.pixel_clock_hz, &stage);
         if (code != err.RTGERR_OK) exec.kprintf(screen.sys, "%s: pipe %d not taken down (%ld), stopped at stage %d\n", .{ MODULE_NAME, index, @as(i64, code), stage });
@@ -3500,8 +3519,10 @@ fn darkModeOp(_: *rtg.RtgBoard, _: *const rtg.RtgTimings) callconv(.c) i32 {
 /// A board lit from cold's: shown a mode, a pipe of its own lit for its
 /// connector (`lightPipe`), flipped between the library's own frames and
 /// its buffers, read through the page table - no `frames` op - and taken
-/// down as the board goes. The monitor's sleep and brightness, the
-/// pointer, the overlay, a film and the mirror are the library's or none.
+/// down as the board goes; its monitor put to sleep and woken, its
+/// brightness asked and set and its colours' range, as the lit board's.
+/// The pointer, the overlay, a film and the mirror are the library's or
+/// none.
 const cold_ops = rtg.boards.RtgBoardOps{
     .destroy = &destroy,
     .show = &showOp,
@@ -3510,6 +3531,9 @@ const cold_ops = rtg.boards.RtgBoardOps{
     .control = &control,
     .detect = &detectOp,
     .check_mode = &checkModeOp,
+    .power = &powerOp,
+    .set_brightness = &setBrightnessOp,
+    .brightness = &brightnessOp,
     .engine = &engine_ops,
 };
 

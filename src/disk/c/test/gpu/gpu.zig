@@ -142,25 +142,31 @@
 //! Ctrl-C stops after the mode shown. The watchdog is armed for it and
 //! fed after each mode.
 //!
-//! SLEEP puts the display's board's monitor to sleep for SLEEP seconds
-//! (SetBoardPower, RTGPWR_ASLEEP) and wakes it (RTGPWR_ON). Printed are
-//! the picture's checksum before, while asleep - the last frame's, the
-//! timing generator stopped - and after, which should be the one before;
-//! pipe 0's count of frames and how many it counts in 100 ms, before,
-//! twice while asleep (none) and after; each answer and the power state
-//! the board then says it is in. With MODES, the board is shown in the
-//! first other mode it offers while asleep, and back in its own, each set
-//! printed: the monitor is woken for each set and put to sleep after.
-//! How long the PHY took to go off and come on is on the system's lines.
+//! SLEEP puts the display's board's monitor - or that of the board BOARD
+//! names, in a mode - to sleep for SLEEP seconds (SetBoardPower,
+//! RTGPWR_ASLEEP) and wakes it (RTGPWR_ON). Printed are the picture's
+//! checksum before, while asleep - the last frame's, the timing generator
+//! stopped - and after, which should be the one before; the board's
+//! pipe's count of frames (RTGCTRL_AMD_MODE's pipe) and how many it
+//! counts in 100 ms, before, twice while asleep (none) and after; each
+//! answer and the power state the board then says it is in. A board
+//! that shows nothing is shown a still picture - eight bars of colour, a
+//! white frame - for it, and nothing again after. With MODES,
+//! the board is shown in the first other mode it offers while asleep,
+//! and back in its own, each set printed: the monitor is woken for each
+//! set and put to sleep after - on a board lit from cold, the pipe it
+//! slept on goes down and the new one is lit and put to sleep. How long
+//! the PHY took to go off and come on is on the system's lines.
 //! The watchdog is armed for it and fed while the monitor sleeps.
 //!
-//! RANGE shows the board's mode with a still picture - eight bars of
-//! colour, a white frame - and reads the picture's checksum with the
-//! colours in full range, in limited range and in full again, each
-//! twice: the first and the last should be the same, the second
-//! another, and each steady. The range is the board's settings line's
-//! (SetBoardSettings), which is put back as it was, and so is the
-//! picture. The watchdog is armed for it.
+//! RANGE shows the board's mode - the display's board's, or that of the
+//! board BOARD names - with a still picture - eight bars of colour, a
+//! white frame - and reads the picture's checksum with the colours in
+//! full range, in limited range and in full again, each twice: the first
+//! and the last should be the same, the second another, and each steady.
+//! The range is the board's settings line's (SetBoardSettings), which is
+//! put back as it was, and so is the picture - or nothing, where it
+//! showed nothing. The watchdog is armed for it.
 //!
 //! POINTER shows the same still picture and reads its checksum with the
 //! board's pointer hidden, shown at three places - the last partly off
@@ -569,7 +575,7 @@ const graphics_library = sdk.graphics;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 
 pub const COMMAND_NAME = "Gpu";
-const VERSION_STRING = "\x00$VER: Gpu 1.43 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Gpu 1.44 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K";
@@ -4800,7 +4806,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     }
     if (argv[arg_cycle] != 0) return pipeCycle(sys, dl, millis);
     if (argv[arg_modes] != 0 and argv[arg_sleep] == 0) return everyMode(sys, dl, ab, info, millis, if (argv[arg_hold] != 0) number(argv[arg_hold]) else 2, board_name);
-    if (argv[arg_range] != 0) return rangeCheck(sys, dl, millis);
+    if (argv[arg_range] != 0) return rangeCheck(sys, dl, millis, board_name);
     if (argv[arg_pointer] != 0) return pointerCheck(sys, dl, ab, info, millis);
     if (argv[arg_mirror] != 0) return mirrorCheck(sys, dl, millis);
     if (argv[arg_overlay] != 0) return overlayCheck(sys, dl, ab, info, millis);
@@ -4812,7 +4818,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     if (argv[arg_blits] != 0) return blitsCheck(sys, dl, ab, info, millis, place);
     if (argv[arg_kernels] != 0) return kernelsCheck(sys, dl, ab, info, millis, place, argv[arg_reset] != 0, argv[arg_whole] != 0);
     if (argv[arg_window] != 0) return windowCheck(sys, dl, ab, info, millis, number(argv[arg_length]));
-    if (argv[arg_sleep] != 0) return asleepFor(sys, dl, ab, info, millis, number(argv[arg_sleep]), argv[arg_modes] != 0);
+    if (argv[arg_sleep] != 0) return asleepFor(sys, dl, ab, info, millis, number(argv[arg_sleep]), argv[arg_modes] != 0, board_name);
     if (argv[arg_gfx] != 0 or argv[arg_dma] != 0 or argv[arg_gart] != 0 or argv[arg_engine] != 0 or argv[arg_compute] != 0) {
         const compute_then: GraphicsThen = if (argv[arg_reset] != 0) (if (argv[arg_whole] != 0) .whole else .reset) else .compute;
         const then: GraphicsThen = if (argv[arg_compute] != 0) compute_then else if (argv[arg_engine] != 0) .engine else if (argv[arg_gart] != 0) .gart else if (argv[arg_dma] != 0) .dma else .nothing;
@@ -4971,26 +4977,35 @@ fn micros(tb: *TimerBase) u64 {
 }
 
 /// Half-seconds waited, the watchdog fed after each.
-/// SLEEP: the board's monitor asleep for `seconds`, then woken, the
-/// picture's checksum and pipe 0's count of frames read before, while
-/// asleep and after; with `moving`, shown in another mode and back while
-/// asleep.
-fn asleepFor(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo, millis: u32, seconds: u32, moving: bool) i32 {
+/// SLEEP: the monitor of the board named `board_name` asleep for
+/// `seconds`, then woken, the picture's checksum and the board's pipe's
+/// count of frames read before, while asleep and after; with `moving`,
+/// shown in another mode and back while asleep.
+fn asleepFor(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo, millis: u32, seconds: u32, moving: bool, board_name: [*:0]const u8) i32 {
     var block: amdgpu.GPUBlock = .{};
     if (!ab.FindGPUBlock(amdgpu.GPUBLOCK_DISPLAY, 0, &block) or block.count < 3) {
         _ = Printf(dl, "The device %04x:%04x names no display engine\n", .{ info.vendor, info.device });
         return dos.RETURN_FAIL;
     }
-    const engine = Display{ .registers = @intCast(info.registers), .segment = block.addresses[2], .pipe = 0, .fetcher = 0 };
     const base = sys.OpenLibrary(rtg.RTGNAME, rtg.RTG_VERSION) orelse {
         _ = Printf(dl, "No %s\n", .{rtg.RTGNAME});
         return dos.RETURN_FAIL;
     };
     defer sys.CloseLibrary(base);
     const rb: *RtgBase = @ptrCast(base);
-    const board = amdBoard(dl, rb) orelse return dos.RETURN_WARN;
+    const board = namedBoard(dl, rb, board_name) orelse return dos.RETURN_WARN;
+    // The pipe the board's picture is on, as its last set or light says.
+    var account: rtg.tags.RtgAmdPipe = .{};
+    _ = rb.BoardControl(board, rtg.tags.RTGCTRL_AMD_MODE, @bitCast(@intFromPtr(&account)));
+    const engine = Display{ .registers = @intCast(info.registers), .segment = block.addresses[2], .pipe = account.pipe, .fetcher = account.pipe };
     const wb = arm(sys, dl, millis) orelse return dos.RETURN_FAIL;
     defer wb.DisarmWatchdog();
+    // A board that shows nothing is shown bars for it, and nothing again
+    // after.
+    const still: ?Still = if (rb.BoardDisplayBitMap(board) == null) (Still.begin(dl, rb, board) orelse return dos.RETURN_FAIL) else null;
+    defer if (still) |shown| shown.end();
+    // The bars on the glass before the first checksum.
+    if (still != null) dl.Delay(8);
 
     printChecksum(dl, rb, board, "before");
     printFrames(dl, engine, "before");
@@ -5071,12 +5086,13 @@ fn printChecksum(dl: *DosBase, rb: *RtgBase, board: *rtg.RtgBoard, when: [*:0]co
 }
 
 /// A still picture of bars shown on the board in the mode it is in, and
-/// the picture shown before, which `end` shows again.
+/// the picture shown before, which `end` shows again - or nothing, where
+/// the board showed nothing.
 const Still = struct {
     rb: *RtgBase,
     board: *rtg.RtgBoard,
     mode_id: u32,
-    before: *rtg.RtgBitMap,
+    before: ?*rtg.RtgBitMap,
     picture: *rtg.RtgBitMap,
 
     fn begin(dl: *DosBase, rb: *RtgBase, board: *rtg.RtgBoard) ?Still {
@@ -5090,10 +5106,7 @@ const Still = struct {
             _ = Printf(dl, "The board is in no mode\n", .{});
             return null;
         };
-        const before = rb.BoardDisplayBitMap(board) orelse {
-            _ = Printf(dl, "The board shows no picture\n", .{});
-            return null;
-        };
+        const before = rb.BoardDisplayBitMap(board);
         const picture = rb.AllocBitMap(board, shown.width, shown.height, @intFromEnum(shown.format), rtg.bitmaps.RTGBMF_DISPLAYABLE) orelse {
             _ = Printf(dl, "No room for a picture of %ux%u\n", .{ shown.width, shown.height });
             return null;
@@ -5109,24 +5122,27 @@ const Still = struct {
         return .{ .rb = rb, .board = board, .mode_id = shown.id, .before = before, .picture = picture };
     }
 
-    /// The picture before shown again, and the bars freed once they are
-    /// no longer shown.
+    /// The picture before shown again - or nothing, in the mode the board
+    /// is in - and the bars freed once they are no longer shown.
     fn end(still: Still) void {
-        const band = [_]rtg.RtgBand{.{ .bitmap = still.before }};
-        if (still.rb.ShowBoard(still.board, still.mode_id, &band, band.len) == rtg.errors.RTGERR_OK) still.rb.FreeBitMap(still.picture);
+        const back = if (still.before) |before| shown: {
+            const band = [_]rtg.RtgBand{.{ .bitmap = before }};
+            break :shown still.rb.ShowBoard(still.board, still.mode_id, &band, band.len);
+        } else still.rb.ShowBoard(still.board, 0, null, 0);
+        if (back == rtg.errors.RTGERR_OK) still.rb.FreeBitMap(still.picture);
     }
 };
 
-/// RANGE: a still picture's checksum in full range, limited and full
-/// again.
-fn rangeCheck(sys: *ExecBase, dl: *DosBase, millis: u32) i32 {
+/// RANGE: a still picture's checksum on the board named `board_name` in
+/// full range, limited and full again.
+fn rangeCheck(sys: *ExecBase, dl: *DosBase, millis: u32, board_name: [*:0]const u8) i32 {
     const base = sys.OpenLibrary(rtg.RTGNAME, rtg.RTG_VERSION) orelse {
         _ = Printf(dl, "No %s\n", .{rtg.RTGNAME});
         return dos.RETURN_FAIL;
     };
     defer sys.CloseLibrary(base);
     const rb: *RtgBase = @ptrCast(base);
-    const board = amdBoard(dl, rb) orelse return dos.RETURN_WARN;
+    const board = namedBoard(dl, rb, board_name) orelse return dos.RETURN_WARN;
     var info: rtg.RtgBoardInfo = .{};
     _ = rb.GetBoardInfo(board, &info, @sizeOf(rtg.RtgBoardInfo));
     if (info.caps & rtg.boards.RTGBC_COLOR_RANGE == 0) {

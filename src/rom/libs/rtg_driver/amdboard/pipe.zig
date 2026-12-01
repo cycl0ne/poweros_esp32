@@ -1008,6 +1008,15 @@ pub fn darken(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Conn
     return err.RTGERR_OK;
 }
 
+/// A pipe lit from cold whose monitor sleeps taken down for good: the
+/// pipe is down already, the stream `sleep` took kept in `stream`, so
+/// only the output's clock goes off and its source to none
+/// (`disconnect`). The fetcher and its blender stage are the caller's,
+/// taken down before.
+pub fn darkenAsleep(engine: dcn.Engine, stream: *const Stream) void {
+    disconnect(engine, stream);
+}
+
 test "an infoframe's words: its header, then its checksum and body" {
     const testing = @import("std").testing;
     // 1920x1080 at 60 (VIC 16), RGB, full range.
