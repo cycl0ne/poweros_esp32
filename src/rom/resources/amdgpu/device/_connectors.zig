@@ -10,8 +10,12 @@
 //! and the pin its hot-plug line comes in on. Those two are ids, which
 //! the table of GPIO pins - another data table - turns into where the
 //! pins are: the register of the DDC's pin pair, and the hot-plug pin's
-//! register and bit. Read once, as the resource starts, into the base;
-//! GetGPUConnector answers from there. Nothing is written to the device.
+//! register and bit. On a 1.4 table each path also points at its
+//! encoder's own records, whose capabilities record says whether the
+//! connector is a USB-C socket, its DisplayPort carried in USB-C's
+//! alternate mode; a 1.5 table has no such records. Read once, as the
+//! resource starts, into the base; GetGPUConnector answers from there.
+//! Nothing is written to the device.
 //!
 //! Every offset is checked against the image's length before it is read,
 //! and a table of a version this does not know is passed over: the
@@ -60,7 +64,8 @@ const pin_id_at = 6;
 
 /// The display object table: its version, how many paths, the paths, and
 /// each path's size in either version this reads (1.4 and 1.5), which
-/// lay the parts read here at the same places.
+/// lay the parts read here at the same places - but for the encoder's
+/// own records, which only 1.4 has.
 const objects_format_at = 2;
 const objects_content_at = 3;
 const objects_paths_at = 6;
@@ -69,6 +74,9 @@ const path_bytes = 16;
 const path_object_at = 0;
 const path_records_at = 2;
 const path_encoder_at = 4;
+const path_encoder_records_at = 8;
+const objects_older = 4;
+const objects_newer = 5;
 
 /// An object id: its number, its enumeration (which of several alike),
 /// and its type.
@@ -92,10 +100,16 @@ const encoder_uniphy1 = 0x20;
 const encoder_uniphy2 = 0x21;
 const encoder_uniphy3 = 0x25;
 
-/// A record's kind, the two kinds read, and the end of a list.
+/// A record's kind, the kinds read, and the end of a list; where an
+/// encoder's capabilities record holds them and its size, and their bit
+/// for a USB-C socket.
 const record_i2c = 1;
 const record_hpd = 2;
+const record_encoder_caps = 20;
 const record_end = 0xFF;
+const caps_at = 2;
+const caps_record_bytes = 6;
+const caps_usb_c: u32 = 0x100;
 
 /// The connectors of the device's image into the base, and on the boot's
 /// lines; nothing where there is no image.
@@ -122,7 +136,7 @@ pub fn read(image: []const u8) Read {
     const content = byte(image, table + objects_content_at) orelse return found;
     found.major = format;
     found.minor = content;
-    if (format != 1 or (content != 4 and content != 5)) return found;
+    if (format != 1 or (content != objects_older and content != objects_newer)) return found;
     const paths = byte(image, table + objects_paths_at) orelse return found;
     var index: usize = 0;
     while (index < paths and found.count < amdgpu.GPUCONNECTORS_MAX) : (index += 1) {
@@ -140,6 +154,10 @@ pub fn read(image: []const u8) Read {
             .encoder = encoder,
         };
         if (records != 0) readRecords(image, table + records, &connector);
+        if (content == objects_older) {
+            const encoder_records = half(image, path + path_encoder_records_at) orelse 0;
+            if (encoder_records != 0) readEncoderRecords(image, table + encoder_records, &connector);
+        }
         found.list[found.count] = connector;
         found.count += 1;
     }
@@ -196,6 +214,25 @@ fn readRecords(image: []const u8, at: usize, connector: *amdgpu.GPUConnector) vo
     }
 }
 
+/// What the encoder's records from `at` say, on a 1.4 table: whether the
+/// connector is a USB-C socket, in its capabilities record. A list read
+/// as `readRecords` reads one.
+fn readEncoderRecords(image: []const u8, at: usize, connector: *amdgpu.GPUConnector) void {
+    var place = at;
+    var guard: u32 = 0;
+    while (guard < 64) : (guard += 1) {
+        const kind = byte(image, place) orelse return;
+        if (kind == record_end) return;
+        const size = byte(image, place + 1) orelse return;
+        if (size < 2 or place + size > image.len) return;
+        if (kind == record_encoder_caps and size >= caps_record_bytes) {
+            const caps = word(image, place + caps_at).?;
+            connector.usb_c = @intFromBool(caps & caps_usb_c != 0);
+        }
+        place += size;
+    }
+}
+
 fn kindOf(number: u16) u32 {
     return switch (number) {
         connector_dvi_single, connector_dvi_dual => amdgpu.GPUCONNECTOR_DVI,
@@ -246,7 +283,7 @@ fn tell(sys: *sdk.interface.exec.ExecBase, found: *const Read) void {
         owner, @as(u32, found.major), @as(u32, found.minor), found.count,
     });
     for (found.list[0..found.count]) |connector| {
-        exec.kprintf(sys, "%s:   %s %d on PHY %c, DDC line %x (pins at %x), hot plug %x (pin %x bit %d) (object %x, encoder %x)\n", .{
+        exec.kprintf(sys, "%s:   %s %d on PHY %c, DDC line %x (pins at %x), hot plug %x (pin %x bit %d) (object %x, encoder %x)%s\n", .{
             owner,
             kindName(connector.kind),
             connector.number,
@@ -258,6 +295,7 @@ fn tell(sys: *sdk.interface.exec.ExecBase, found: *const Read) void {
             connector.hpd_pin_bit,
             connector.object,
             connector.encoder,
+            @as([*:0]const u8, if (connector.usb_c != 0) ", a USB-C socket" else ""),
         });
     }
 }
@@ -270,6 +308,11 @@ fn byte(image: []const u8, at: usize) ?u8 {
 fn half(image: []const u8, at: usize) ?u16 {
     if (at + 2 > image.len) return null;
     return @as(u16, image[at]) | @as(u16, image[at + 1]) << 8;
+}
+
+fn word(image: []const u8, at: usize) ?u32 {
+    if (at + 4 > image.len) return null;
+    return @as(u32, half(image, at).?) | @as(u32, half(image, at + 2).?) << 16;
 }
 
 // --- tests ------------------------------------------------------------------------
@@ -357,6 +400,33 @@ test "a connector's lines are found in the table of GPIO pins" {
     // A table of another version names none.
     room[0x380 + pins_content_at] = 2;
     try testing.expectEqual(@as(u32, 0), read(&room).list[0].ddc_pin);
+}
+
+test "a 1.4 table's encoder records say which connector is a USB-C socket" {
+    var room: [1024]u8 = undefined;
+    makeImage(&room);
+    // A 1.5 table has no encoder records: nothing is a USB-C socket.
+    try testing.expectEqual(@as(u32, 0), read(&room).list[1].usb_c);
+    // On 1.4 the DP connector's encoder records hold its capabilities:
+    // HBR3 and a USB-C socket (0x108), as the NucBox K6's DP 2 has.
+    room[0x300 + objects_content_at] = objects_older;
+    const second = 0x300 + objects_first_path + path_bytes;
+    put16(&room, second + path_encoder_records_at, 0x60);
+    const records = 0x300 + 0x60;
+    room[records] = record_encoder_caps;
+    room[records + 1] = caps_record_bytes;
+    put16(&room, records + caps_at, 0x0108);
+    room[records + caps_record_bytes] = record_end;
+    const found = read(&room);
+    try testing.expectEqual(@as(u32, 1), found.list[1].usb_c);
+    try testing.expectEqual(@as(u32, 0), found.list[0].usb_c);
+    // Capabilities without the bit: a DisplayPort socket of its own.
+    put16(&room, records + caps_at, 0x0008);
+    try testing.expectEqual(@as(u32, 0), read(&room).list[1].usb_c);
+    // A record that claims to run past the image's end is not read.
+    put16(&room, records + caps_at, 0x0108);
+    room[records + 1] = 0xF0;
+    try testing.expectEqual(@as(u32, 0), read(room[0 .. records + 0x10]).list[1].usb_c);
 }
 
 test "an image without the tables' mark, or a table of another version, names no connectors" {

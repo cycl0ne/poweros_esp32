@@ -275,6 +275,32 @@ pub const RTGCTRL_AMD_ENGINE: u32 = RTGCTRL_DRIVER + 42;
 pub const RTG_AMD_ENGINE_SIZE: isize = 0;
 pub const RTG_AMD_ENGINE_ALL: isize = 1;
 pub const RTG_AMD_ENGINE_NONE: isize = 2;
+/// `value` an `*RtgAmdUsbC`: the display controller asked what a PHY's
+/// USB-C socket carries - whether DisplayPort, in USB-C's alternate
+/// mode, and on how many of its lanes - as the board asks before it
+/// looks at a USB-C connector. The controller runs
+/// (RTGCTRL_AMD_START_CONTROLLER). RTGERR_OK once it answered;
+/// RTGERR_BAD_ARG for a PHY past the seventh (G), RTGERR_NOT_SUPPORTED
+/// where the controller does not run, RTGERR_TIMEOUT where it did not
+/// take the question.
+pub const RTGCTRL_AMD_USB_C: u32 = RTGCTRL_DRIVER + 43;
+
+/// What RTGCTRL_AMD_USB_C asks about and fills in: the PHY (0 for the
+/// first, A, as GetGPUConnector's `phy`), and the display controller's
+/// answer - whether the PHY serves USB beside the display, whether
+/// DisplayPort's alternate mode is off on its socket (on, the socket
+/// carries DisplayPort), whether DisplayPort has all four of its lanes
+/// rather than two beside USB - the answer's word as it came (the PHY in
+/// its low byte, then those three a byte each), and how long the
+/// question took in microseconds.
+pub const RtgAmdUsbC = extern struct {
+    phy: u32 = 0,
+    usb: u32 = 0,
+    dp_off: u32 = 0,
+    four_lanes: u32 = 0,
+    answer: u32 = 0,
+    us: u32 = 0,
+};
 
 /// How many hot-plug lines RtgAmdEvents holds.
 pub const RTG_AMD_HOT_PLUG_LINES = 5;

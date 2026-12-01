@@ -863,8 +863,16 @@ mode, the engine taken at its arbitration register, the reply waited for
 `RTG_AMD_AUX_UNPLUGGED` - or, `through` `RTG_AMD_AUX_BY_CONTROLLER`,
 through the controller, waiting for its reply notification; the
 controller serves the USB4 tunnels' channels, and answers a socket's own
-channel with `RTG_AMD_AUX_REFUSED`. `C:test/Gpu EVENTS [LINE n]` and
-`AUX n [CONTROLLER]` do these.
+channel with `RTG_AMD_AUX_REFUSED`. `RTGCTRL_AMD_USB_C` asks the
+controller what a PHY's USB-C socket carries (`RtgAmdUsbC`): whether the
+PHY serves USB beside the display, whether DisplayPort's alternate mode
+is on on its socket, and then whether DisplayPort has all four lanes or
+two beside USB. A USB-C cable without the side-band wires still brings
+the socket into DisplayPort's mode and its hot-plug line up - both go
+over the configuration wire - but the sink's AUX channel, which runs on
+the side-band wires, never answers: no monitor is named and nothing is
+shown on it. `C:test/Gpu EVENTS [LINE n]`, `AUX n [CONTROLLER]` and
+`USBC [PHY n]` do these.
 `RTGCTRL_AMD_EDID` reads a connector's monitor as the board's `detect`
 does (`RtgAmdEdid`): whether its hot-plug line senses one, and its EDID
 - over its DDC line by the engine's I2C engine on HDMI and DVI, by I2C
@@ -901,10 +909,10 @@ in a quarter of a second on HDMI, and a DELL U2715H's link on DisplayPort
 1 - HBR2 on four lanes - in 0.63 s, trained in one attempt of three
 rounds of clock recovery and two of equalization, the drive the
 firmware's (swing 3, no pre-emphasis), the picture the same and the
-sink's lanes locked after. 0.48 s of that is the training's 47 short
-waits - for the controller to take a table, for the sink's reply, for
-the sink's read interval - each of which lasts to the system's next
-tick.
+sink's lanes locked after. The training's short waits - for the
+controller to take a table, for the sink's reply, for the sink's read
+interval - are spun on the machine's clock, as every wait of the
+driver's under the system's tick is, rather than kept by the tick.
 `RTGCTRL_AMD_MODE` fills an `RtgAmdPipe` with what the last mode set did
 (see the board below): the picture's size, the link's kind, the clocks,
 how far it got, how long the pipe was down, and whether the fetcher or

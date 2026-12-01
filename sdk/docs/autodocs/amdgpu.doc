@@ -541,7 +541,9 @@ amdgpu.resource/WaitGPUDMA
 	the PHY that drives it, the I2C line of its monitor's DDC and the pin
 	of its hot-plug line, its and its encoder's object ids, and where the
 	two lines' pins are: the register of the DDC's pin pair, and the
-	hot-plug pin's register and bit (since 1.8). False for an `index`
+	hot-plug pin's register and bit (since 1.8); and whether it is a
+	USB-C socket, its DisplayPort carried in USB-C's alternate mode
+	(since 1.25). False for an `index`
 	past the last connector, or where the device's video BIOS lists none,
 	with `connector` left alone.
 
@@ -552,7 +554,8 @@ amdgpu.resource/WaitGPUDMA
 	without an encoder left out. The pins are those of the BIOS's table
 	of GPIO pins whose ids the connector's records name; a register is
 	counted in 32-bit words from the start of the device's registers. A
-	table of a version the resource does
+	USB-C socket is one whose encoder's capabilities record says so,
+	which only a 1.4 table has. A table of a version the resource does
 	not read lists nothing. At most GPUCONNECTORS_MAX are kept.
 
    CONTEXT

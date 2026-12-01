@@ -19,15 +19,15 @@
 //!
 //!   Gpu TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,
 //!       SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,
-//!       DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K
+//!       DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K,USBC/S,PHY/K/N,SET/K/N,BITS/K/N
 //!
 //! BIOS prints the device's video BIOS image (GetGPUBios): where it is
 //! and how long, its tables' header's version, the version of each of
 //! the command tables the display's pipe is switched with and of each
 //! data table it lists, and the display's connectors as amdgpu.resource read
 //! them from it (GetGPUConnector) - each one's kind, the PHY that drives
-//! it, its DDC line and its hot-plug pin. Nothing is written to the
-//! device, and no watchdog is wanted.
+//! it, its DDC line and its hot-plug pin, and whether it is a USB-C
+//! socket. Nothing is written to the device, and no watchdog is wanted.
 //!
 //! CLOCKS has the display's board ("amd.0") ask the device's power
 //! manager, through the display's own mailbox, for its firmware's
@@ -87,6 +87,14 @@
 //! are the result, the sink's reply, how long the read took, the bytes
 //! and the channel's registers before and after. The watchdog is armed
 //! for it.
+//!
+//! USBC asks the display controller what each USB-C socket carries
+//! (RTGCTRL_AMD_USB_C), for the PHYs A to E or the one PHY names (0 for
+//! A): whether the PHY serves USB beside the display, whether
+//! DisplayPort's alternate mode is on on its socket - and then with all
+//! four lanes or two beside USB - the answer as it came and how long the
+//! question took. It changes nothing, but it is written to the
+//! controller: the watchdog is armed for it.
 //!
 //! EDID reads the EDID of the monitor on the board's connector, or on
 //! connector CONNECTOR as BIOS numbers them, as the board's own look at
@@ -269,7 +277,10 @@
 //! registers of the block the device's table numbers so (11 the graphics
 //! block), from its address SEGMENT (0 unless given). Read only, but a
 //! register of a block switched off can stop the machine: the watchdog
-//! is armed for it.
+//! is armed for it. With SET, the first of them is written before they
+//! are printed - the bits BITS names (every bit unless given) from SET,
+//! the others kept - and what it held and what it holds after are
+//! printed: a test's write the driver knows nothing of.
 //!
 //! POWER has the power manager power the video decoder and the JPEG
 //! decoder down before anything has powered them up since the machine
@@ -584,10 +595,10 @@ const graphics_library = sdk.graphics;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 
 pub const COMMAND_NAME = "Gpu";
-const VERSION_STRING = "\x00$VER: Gpu 1.46 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Gpu 1.47 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K";
+const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K,USBC/S,PHY/K/N,SET/K/N,BITS/K/N";
 const arg_toc = 0;
 const arg_firmware = 1;
 const arg_frames = 2;
@@ -636,7 +647,11 @@ const arg_reset = 44;
 const arg_power = 45;
 const arg_whole = 46;
 const arg_board = 47;
-const arg_count = 48;
+const arg_usbc = 48;
+const arg_phy = 49;
+const arg_set = 50;
+const arg_bits = 51;
+const arg_count = 52;
 
 /// Where the files are.
 const directory = "DEVS:firmware/amdgpu/";
@@ -798,9 +813,11 @@ fn bios(dl: *DosBase, ab: *AMDGPUBase) i32 {
     var index: u32 = 0;
     while (ab.GetGPUConnector(index, &connector)) : (index += 1) {
         const phy: u32 = if (connector.phy == amdgpu.GPULINE_NONE) '?' else 'A' + connector.phy;
-        _ = Printf(dl, "Connector %u: %s %u on PHY %c, DDC line 0x%02x, hot plug 0x%02x (object 0x%04x, encoder 0x%04x)\n", .{
+        const usb_c: [*:0]const u8 = if (connector.usb_c != 0) ", a USB-C socket" else "";
+        _ = Printf(dl, "Connector %u: %s %u on PHY %c, DDC line 0x%02x, hot plug 0x%02x (object 0x%04x, encoder 0x%04x)%s\n", .{
             index,         kindName(connector.kind), connector.number, phy,
             connector.ddc, connector.hpd,            connector.object, connector.encoder,
+            usb_c,
         });
     }
     if (index == 0) _ = Printf(dl, "The video BIOS lists no connectors this reads\n", .{});
@@ -1116,6 +1133,50 @@ fn auxRead(sys: *ExecBase, dl: *DosBase, millis: u32, request: *rtg.tags.RtgAmdA
         @as(u64, request.after[0]), @as(u64, request.after[1]), @as(u64, request.after[2]), @as(u64, request.after[3]),
     });
     return if (request.result == rtg.tags.RTG_AMD_AUX_OK) dos.RETURN_OK else dos.RETURN_WARN;
+}
+
+/// The PHYs USBC asks about unless PHY names one: A to E.
+const usbc_phys = 5;
+
+/// What the display controller says of each PHY's USB-C socket, or of
+/// the one `only` names, asked with the watchdog armed, and printed.
+fn usbcAsk(sys: *ExecBase, dl: *DosBase, millis: u32, only: ?u32) i32 {
+    const base = sys.OpenLibrary(rtg.RTGNAME, rtg.RTG_VERSION) orelse {
+        _ = Printf(dl, "No %s\n", .{rtg.RTGNAME});
+        return dos.RETURN_FAIL;
+    };
+    defer sys.CloseLibrary(base);
+    const rb: *RtgBase = @ptrCast(base);
+    const board = amdBoard(dl, rb) orelse return dos.RETURN_WARN;
+    const wb = arm(sys, dl, millis) orelse return dos.RETURN_FAIL;
+    var phy: u32 = only orelse 0;
+    const last: u32 = only orelse usbc_phys - 1;
+    var code: i32 = dos.RETURN_OK;
+    while (phy <= last) : (phy += 1) {
+        var request: rtg.tags.RtgAmdUsbC = .{ .phy = phy };
+        const result = rb.BoardControl(board, rtg.tags.RTGCTRL_AMD_USB_C, @bitCast(@intFromPtr(&request)));
+        if (result != rtg.errors.RTGERR_OK) {
+            _ = Printf(dl, "PHY %c: no answer: error %ld%s\n", .{
+                'A' + phy,
+                @as(i64, result),
+                @as([*:0]const u8, if (result == rtg.errors.RTGERR_NOT_SUPPORTED) " - the controller does not run (DMCUB START starts it)" else ""),
+            });
+            code = dos.RETURN_ERROR;
+            if (result != rtg.errors.RTGERR_TIMEOUT) break;
+            continue;
+        }
+        const lanes: [*:0]const u8 = if (request.dp_off != 0) "" else if (request.four_lanes != 0) ", all four lanes" else ", two lanes beside USB";
+        _ = Printf(dl, "PHY %c: %s, DisplayPort's mode %s%s (answer %08lx, in %lu us)\n", .{
+            'A' + phy,
+            @as([*:0]const u8, if (request.usb != 0) "serves USB" else "no USB"),
+            @as([*:0]const u8, if (request.dp_off != 0) "off" else "on"),
+            lanes,
+            @as(u64, request.answer),
+            @as(u64, request.us),
+        });
+    }
+    wb.DisarmWatchdog();
+    return code;
 }
 
 /// A monitor's EDID read with the watchdog armed, and printed.
@@ -1487,7 +1548,11 @@ fn bars(picture: *rtg.RtgBitMap) void {
 
 /// `length` of the display engine's registers from `first` on, counted
 /// from its address `segment`, the watchdog armed; printed eight a line.
-fn dump(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo, millis: u32, id: u32, segment: u32, first: u32, length: u32) i32 {
+/// What DUMP's SET writes to its first register: `value` in the bits
+/// `bits` names.
+const Write = struct { value: u32, bits: u32 };
+
+fn dump(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo, millis: u32, id: u32, segment: u32, first: u32, length: u32, write: ?Write) i32 {
     var block: amdgpu.GPUBlock = .{};
     if (!ab.FindGPUBlock(id, 0, &block) or segment >= block.count) {
         _ = Printf(dl, "The device has no block %u with an address %u\n", .{ id, segment });
@@ -1501,6 +1566,12 @@ fn dump(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo, mil
     }
     const wb = arm(sys, dl, millis) orelse return dos.RETURN_FAIL;
     defer wb.DisarmWatchdog();
+    if (write) |poke| {
+        const register = reg(@intCast(info.registers + (@as(u64, block.addresses[segment]) + first) * 4));
+        const held = register.*;
+        register.* = (held & ~poke.bits) | (poke.value & poke.bits);
+        _ = Printf(dl, "0x%04x: %08lx -> %08lx\n", .{ first, @as(u64, held), @as(u64, register.*) });
+    }
     var index: u32 = 0;
     while (index < words) : (index += 1) {
         if (index % 8 == 0) _ = Printf(dl, "%s0x%04x:", .{ @as([*:0]const u8, if (index == 0) "" else "\n"), first + index });
@@ -4848,6 +4919,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         };
         return auxRead(sys, dl, millis, &request);
     }
+    if (argv[arg_usbc] != 0) return usbcAsk(sys, dl, millis, if (argv[arg_phy] != 0) number(argv[arg_phy]) else null);
     if (argv[arg_edid] != 0) {
         var request: rtg.tags.RtgAmdEdid = .{};
         if (argv[arg_connector] != 0) request.connector = number(argv[arg_connector]);
@@ -4877,7 +4949,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         const length = if (argv[arg_length] != 0) number(argv[arg_length]) else 16;
         const id = if (argv[arg_block] != 0) number(argv[arg_block]) else amdgpu.GPUBLOCK_DISPLAY;
         const segment: u32 = if (argv[arg_segment] != 0) number(argv[arg_segment]) else if (argv[arg_block] != 0) 0 else 2;
-        return dump(sys, dl, ab, info, millis, id, segment, number(argv[arg_dump]), length);
+        const write: ?Write = if (argv[arg_set] != 0) .{ .value = number(argv[arg_set]), .bits = if (argv[arg_bits] != 0) number(argv[arg_bits]) else 0xffff_ffff } else null;
+        return dump(sys, dl, ab, info, millis, id, segment, number(argv[arg_dump]), length, write);
     }
     if (argv[arg_frames] != 0 or argv[arg_flip] != 0) {
         const pipe = number(argv[arg_pipe]);

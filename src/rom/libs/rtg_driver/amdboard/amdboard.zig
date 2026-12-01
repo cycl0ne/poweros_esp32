@@ -315,7 +315,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 46;
+const REVISION = 47;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -1332,6 +1332,10 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
     // The display controller started before the library first looks at
     // the monitor, so the board offers every mode it can set.
     startController(shared);
+    // Then each connector's AUX engine set up as the vendor sets up a
+    // link's: after the controller, which sets every engine's receiver
+    // and transmitter up from the video BIOS as it starts.
+    initializeAux(shared);
     // The board's buffers start, and their rows are rounded, as its tags
     // say; whole cache lines where they say nothing.
     const asked_alignment: u32 = @truncate(rb.GetRtgTagData(tags.RTGA_Alignment, 0, tag_list));
@@ -1421,6 +1425,19 @@ fn startController(device: *Device) void {
     const result = dmub.start(device.dcn, &device.controller, &started);
     if (result == err.RTGERR_OK) return;
     exec.kprintf(sys, "%s: the display controller did not start (%ld, at stage %d): the display stays in the firmware's mode\n", .{ MODULE_NAME, @as(i64, result), started.stage });
+}
+
+/// Each connector's AUX engine set up for its hot-plug line, under the
+/// DDC lock: a look a hot-plug event starts meanwhile waits for it.
+fn initializeAux(device: *Device) void {
+    device.sys.ObtainSemaphore(&device.ddc_lock);
+    defer device.sys.ReleaseSemaphore(&device.ddc_lock);
+    var listed: u32 = 0;
+    while (listed < sdk.resources.amdgpu.GPUCONNECTORS_MAX) : (listed += 1) {
+        const each = monitor.connector(device.dcn, listed);
+        if (!each.found) break;
+        if (each.ddc_line != monitor.no_line) aux.initialize(device.dcn, each.ddc_line, each.hpd_line);
+    }
 }
 
 /// A board's connector on the boot's lines: its place in the BIOS's
@@ -3467,12 +3484,12 @@ fn stats(board: *rtg.RtgBoard, into: *rtg.RtgBoardStats) callconv(.c) void {
 }
 
 /// The board's own controls (RTGCTRL_AMD_*): the display's mailbox to the
-/// power manager asked, the display controller read, started or sent an
-/// AUX transaction, the hot-plug lines and the controller's
-/// notifications listened to and counted - one asker at a time at the
-/// mailbox and at the controller - the picture's checksum read, the
-/// pipe taken down and up, and what the last mode set did read. Nothing
-/// else is taken.
+/// power manager asked, the display controller read, started, sent an
+/// AUX transaction or asked about a USB-C socket, the hot-plug lines and
+/// the controller's notifications listened to and counted - one asker at
+/// a time at the mailbox and at the controller - the picture's checksum
+/// read, the pipe taken down and up, and what the last mode set did
+/// read. Nothing else is taken.
 fn control(board: *rtg.RtgBoard, what: u32, value: isize) callconv(.c) isize {
     const screen = screenOf(board);
     switch (what) {
@@ -3574,6 +3591,22 @@ fn control(board: *rtg.RtgBoard, what: u32, value: isize) callconv(.c) isize {
             aux.read(screen.dcn, request.instance, &request.after);
             return result;
         },
+        rtg.tags.RTGCTRL_AMD_USB_C => {
+            if (value == 0) return err.RTGERR_BAD_ARG;
+            const into: *rtg.tags.RtgAmdUsbC = @ptrFromInt(@as(usize, @bitCast(value)));
+            if (into.phy >= usb_c_phys) return err.RTGERR_BAD_ARG;
+            screen.sys.ObtainSemaphore(&screen.device.controller_lock);
+            defer screen.sys.ReleaseSemaphore(&screen.device.controller_lock);
+            if (!screen.device.controller.running) return err.RTGERR_NOT_SUPPORTED;
+            const began = screen.sys.UptimeUs();
+            const answer = dmub.askUsbC(screen.dcn, &screen.device.controller, into.phy) orelse return err.RTGERR_TIMEOUT;
+            into.us = @intCast(@min(screen.sys.UptimeUs() - began, 0xffff_ffff));
+            into.usb = @intFromBool(answer.usb);
+            into.dp_off = @intFromBool(answer.dp_off);
+            into.four_lanes = @intFromBool(answer.four_lanes);
+            into.answer = answer.word;
+            return err.RTGERR_OK;
+        },
         rtg.tags.RTGCTRL_AMD_EDID => {
             if (value == 0) return err.RTGERR_BAD_ARG;
             const into: *rtg.tags.RtgAmdEdid = @ptrFromInt(@as(usize, @bitCast(value)));
@@ -3609,6 +3642,10 @@ fn control(board: *rtg.RtgBoard, what: u32, value: isize) callconv(.c) isize {
         else => return err.RTGERR_NOT_SUPPORTED,
     }
 }
+
+/// The PHYs the controller is asked about (RTGCTRL_AMD_USB_C): A to G, as
+/// the vendor numbers them for the question.
+const usb_c_phys = 7;
 
 /// One AUX transaction by the channel's own engine, as RTGCTRL_AMD_AUX
 /// asks, one at a time with the board's looks at its connector.

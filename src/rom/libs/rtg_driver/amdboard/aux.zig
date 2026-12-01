@@ -51,6 +51,13 @@
 //! transaction), its bytes go 16 at a time, and a bare packet without it
 //! ends the whole. The blocks are those the I2C engine reads (`i2c.zig`).
 //!
+//! **Set up once**, as the board starts (`initialize`), as the vendor
+//! sets up each link's engine as it makes the link: the engine watches
+//! its connector's hot-plug line, does not read the link's status of its
+//! own accord at a sink's interrupt - firmware that looked at the socket
+//! before the start may have left that on - and its receiver's window
+//! is the widest allowed.
+//!
 //! **For the controller** (`ready`): the pad and the engine made ready
 //! as above, then the engine asked for and given back once, which settles
 //! who may use its registers; the controller does the transaction itself.
@@ -90,6 +97,11 @@ const pad_i2c_mode_first: u32 = 1 << 12;
 const aux_enable: u32 = 1 << 0;
 const aux_reset: u32 = 1 << 4;
 const aux_reset_done: u32 = 1 << 5;
+const aux_status_read: u32 = 1 << 8;
+const aux_hot_plug_shift = 20;
+const aux_hot_plug_mask: u32 = 0x7 << aux_hot_plug_shift;
+/// AUX_DPHY_RX_CONTROL0's receive window: 0 the widest allowed, a quarter.
+const receive_window_mask: u32 = 0x7 << 8;
 const arbitration_owner_mask: u32 = 0x3 << 2;
 const arbitration_controller_owns: u32 = 2 << 2;
 const arbitration_software_owns: u32 = 1 << 2;
@@ -206,6 +218,21 @@ pub fn padMask(line: u32) u32 {
 
 pub fn auxControl(line: u32) u32 {
     return aux_control_at + line * aux_stride;
+}
+
+/// Line `line`'s engine set up for a connector whose hot-plug line is
+/// `hot_plug` (0 for the first, none past the last), as the vendor sets
+/// up each link's: watching that line, its own reads of the link's
+/// status off, its receiver's window the widest allowed. Whether it is
+/// on is left as it is.
+pub fn initialize(engine: dcn.Engine, line: u32, hot_plug: u32) void {
+    if (line >= lines) return;
+    const control = at(engine, auxControl(line));
+    var value = control.* & ~aux_status_read;
+    if (hot_plug <= aux_hot_plug_mask >> aux_hot_plug_shift) value = (value & ~aux_hot_plug_mask) | (hot_plug << aux_hot_plug_shift);
+    control.* = value;
+    const receive = at(engine, aux_receive_at + line * aux_stride);
+    receive.* &= ~receive_window_mask;
 }
 
 /// Line `line`'s engine's control, arbitration, status and receive
