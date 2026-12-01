@@ -440,6 +440,65 @@ test "both ends closing at once go through CLOSING to TIME_WAIT" {
     try rig.deinit();
 }
 
+test "SO_REUSEADDR lets a server listen again past its connections' TIME_WAIT, never beside a listener" {
+    var rig = try Rig.init();
+    const a = rig.a.sb;
+    const b = rig.b.sb;
+    const on: i32 = 1;
+    var here = at(address_b, 96);
+    const length: u32 = @sizeOf(bsd.sockaddr_in);
+    const listener = try stream(b);
+    try testing.expectEqual(@as(i32, 0), b.SetSockOpt(listener, bsd.SOL_SOCKET, bsd.SO_REUSEADDR, &on, @sizeOf(i32)));
+    try testing.expectEqual(@as(i32, 0), b.Bind(listener, here.anyConst(), length));
+    try testing.expectEqual(@as(i32, 0), b.Listen(listener, 4));
+    // A second listener, the option or not, is refused the port.
+    const rival = try stream(b);
+    try testing.expectEqual(@as(i32, 0), b.SetSockOpt(rival, bsd.SOL_SOCKET, bsd.SO_REUSEADDR, &on, @sizeOf(i32)));
+    try testing.expectEqual(@as(i32, -1), b.Bind(rival, here.anyConst(), length));
+    try testing.expectEqual(bsd.EADDRINUSE, b.Errno());
+    _ = b.CloseSocket(rival);
+    // A connection, which B closes first: its end waits out TIME_WAIT on
+    // the port, once the listener is gone too.
+    const client = try stream(a);
+    _ = a.Connect(client, here.anyConst(), length);
+    rig.pump();
+    const server = b.Accept(listener, null, null);
+    try testing.expect(server >= 0);
+    try testing.expect(socketOf(&rig.b, server).flags & @import("../socket/_socket.zig").reuse_address != 0);
+    _ = b.CloseSocket(server);
+    rig.pump();
+    _ = a.CloseSocket(client);
+    rig.pump();
+    _ = b.CloseSocket(listener);
+    // Without the option the port is taken; with it, the server listens
+    // there again.
+    const plain = try stream(b);
+    try testing.expectEqual(@as(i32, -1), b.Bind(plain, here.anyConst(), length));
+    try testing.expectEqual(bsd.EADDRINUSE, b.Errno());
+    _ = b.CloseSocket(plain);
+    const again = try stream(b);
+    try testing.expectEqual(@as(i32, 0), b.SetSockOpt(again, bsd.SOL_SOCKET, bsd.SO_REUSEADDR, &on, @sizeOf(i32)));
+    try testing.expectEqual(@as(i32, 0), b.Bind(again, here.anyConst(), length));
+    try testing.expectEqual(@as(i32, 0), b.Listen(again, 4));
+    _ = b.CloseSocket(again);
+    // Two bound with the option before either listens: the second's
+    // Listen is refused.
+    var there = at(address_b, 97);
+    const one = try stream(b);
+    const two = try stream(b);
+    _ = b.SetSockOpt(one, bsd.SOL_SOCKET, bsd.SO_REUSEADDR, &on, @sizeOf(i32));
+    _ = b.SetSockOpt(two, bsd.SOL_SOCKET, bsd.SO_REUSEADDR, &on, @sizeOf(i32));
+    try testing.expectEqual(@as(i32, 0), b.Bind(one, there.anyConst(), length));
+    try testing.expectEqual(@as(i32, 0), b.Bind(two, there.anyConst(), length));
+    try testing.expectEqual(@as(i32, 0), b.Listen(one, 4));
+    try testing.expectEqual(@as(i32, -1), b.Listen(two, 4));
+    try testing.expectEqual(bsd.EADDRINUSE, b.Errno());
+    _ = b.CloseSocket(one);
+    _ = b.CloseSocket(two);
+    rig.advance(rig.b.stack.fixed_time + 2 * _tcp.msl_us + 1_000_000);
+    try rig.deinit();
+}
+
 test "a listener's queue holds what it was told, and a reset reaches the program" {
     var rig = try Rig.init();
     const b = rig.b.sb;
