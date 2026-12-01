@@ -918,6 +918,12 @@ pub const profile: spirv.Profile = .{
         // ball, which v3dv has made a bool of each component gathered
         // (since 1.275).
         .any,                                 .all,
+        // Whether a float is a NaN or an infinity, and the ordered
+        // not-equal and unordered equal, which vtn makes of several
+        // comparisons and nir_opt_algebraic_late reshapes (`Order.lateRule`;
+        // since 1.276).
+                                        .is_nan,                         .is_inf,
+        .f_unord_equal,                       .f_ord_not_equal,
     },
     // Workgroup: a compute program's shared memory (since 1.203).
     .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
@@ -8008,9 +8014,20 @@ fn algebraic(work: *Work) Error!void {
         list.dce(work);
         const flattened = try list.flattenEmptied(work);
         const merged = list.cse(work);
-        const rewrote = try list.run(work);
+        const rewrote = try list.run(work, false);
         const folded = try list.fold(work);
         if (!scalarized and !merged and !rewrote and !folded and !flattened) break;
+    }
+    // v3d's late loop (vir.c:2087-2100): nir_opt_algebraic_late, then
+    // nir_opt_constant_folding, nir_opt_dce and nir_opt_cse, until a round
+    // of the late rules changes nothing (since 1.276). nir_opt_copy_prop
+    // is what `replaced` does as a rule rewrites.
+    while (true) {
+        const rewrote = try list.run(work, true);
+        _ = try list.fold(work);
+        list.dce(work);
+        _ = list.cse(work);
+        if (!rewrote) break;
     }
     list.layOut(work);
 }
@@ -8414,8 +8431,9 @@ const Order = struct {
     /// by the first rule that matches it. What reads the step a rule leaves
     /// in its place is looked at again after the rest
     /// (nir_algebraic_update_automaton, :617-638); the new step itself is
-    /// not, until the next round.
-    fn run(list: *Order, work: *Work) Error!bool {
+    /// not, until the next round. `late`, nir_opt_algebraic_late's rules
+    /// in place of nir_opt_algebraic's, the same way (since 1.276).
+    fn run(list: *Order, work: *Work, late: bool) Error!bool {
         var queue: [4 * most_steps]u16 = undefined;
         var head: usize = 0;
         var tail: usize = 0;
@@ -8430,7 +8448,7 @@ const Order = struct {
             const each = queue[head];
             head += 1;
             if (!list.present(each)) continue;
-            const left = try list.rule(work, each) orelse continue;
+            const left = (if (late) try list.lateRule(work, each) else try list.rule(work, each)) orelse continue;
             progress = true;
             for (work.steps[0..work.step_count], 0..) |user, k| {
                 if (!list.present(@intCast(k)) or !computes(user.tag) or !readsStep(user, left)) continue;
@@ -8584,6 +8602,91 @@ const Order = struct {
                 if (rule_of.kept) return list.replaced(work, at, pair[0]);
                 return try list.rebuilt(work, at, logicOf(.inot, pair[0], 0));
             }
+        }
+        return null;
+    }
+
+    /// `at` rewritten by the first of nir_opt_algebraic_late's rules the
+    /// walk has that matches it (since 1.276), and the step it leaves in
+    /// its place, or null: what vtn makes of OpFOrdNotEqual and
+    /// OpFUnordEqual (vtn_alu.c:930-951, :988-1013), as the late rules
+    /// make it LessOrGreater and its inot (nir_opt_algebraic.py:3716-3724):
+    /// - (('iand', ('fneu', a, b), ('iand', ('feq', a, a), ('feq', b,
+    ///   b))), ('ior', ('flt', a, b), ('flt', b, a))) (:3718);
+    /// - (('iand', ('fneu', a, 0.0), ('feq', a, a)), ('flt', 0.0, ('fabs',
+    ///   a))) (:3719), what the first is of 0.0 once
+    ///   nir_opt_constant_folding has made feq(0.0, 0.0) true and :1726
+    ///   taken it;
+    /// - the same of the ior of feq(a, b) and the ior of fneu(a, a) and
+    ///   fneu(b, b), the inot of the ior of the two flts (:3723), and of
+    ///   feq(a, 0.0) and fneu(a, a), the inot of the flt of |a| (:3724).
+    ///
+    /// The iands, iors, feqs and fneus are matched either way about, as
+    /// nir_search matches what commutes (nir_search.c:358-381). 0.0 is a
+    /// constant of exactly its bits: -0.0 is not it (:284-288). The new
+    /// steps are put before `at` in the order nir_algebraic builds them,
+    /// each operation's operands first (construct_value,
+    /// nir_search.c:399-525).
+    ///
+    /// Not ported: the variants add_fabs_fneg makes of :3718 and :3723
+    /// (:115-152), of `a` and `b` under an fneg or an fabs in the fneu or
+    /// feq of the two and bare in the others. nir_opt_algebraic has made
+    /// them bare there, the feq of two fnegs or two fabses that of what
+    /// they turn (:770-771, :802-803), which the walk has not ported
+    /// either: so its feq of an fneg and itself is the plain rule's `a`,
+    /// and the result is the one Mesa's variant makes. The rest of the
+    /// late rules: an flt, fge or feq of an fadd and 0.0, the comparison
+    /// of what it adds (:3693-3714); the iors of an unordered comparison
+    /// written out (:3726-3731), which glslc does not write; fneo, fequ,
+    /// ford, funord, imad and iadd3, which the V3D has none of
+    /// (`has_fneo_fcmpu`, `has_ford_funord`, `has_imad32`, `has_iadd3`);
+    /// and an inot of an feq or fneu read once (:3751-3752), which
+    /// nir_opt_algebraic has already taken (:747-748, `rule`) and none of
+    /// the four makes. The fsub of :3868 is made in the main loop, as it
+    /// was before 1.276 (`floatRule`).
+    fn lateRule(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        if (each.tag != .logic) return null;
+        const which: Logic = @enumFromInt(each.at);
+        if (which == .inot) return null;
+        // An iand of an fneu and feqs, or an ior of an feq and fneus.
+        const ordered = which == .iand;
+        const outer: Comparison = if (ordered) .not_equal else .equal;
+        const self: Comparison = if (ordered) .equal else .not_equal;
+        const pairs = [2][2]u16{ .{ each.a, each.b }, .{ each.b, each.a } };
+        // :3718 and :3723. The fneu's or feq's own two are `a` and `b`
+        // either way about, as the iand or ior of the two others is
+        // matched either way: a match the one way is one the other, and
+        // the first, unswapped, is the one taken.
+        for (pairs) |pair| {
+            const x = work.steps[pair[0]];
+            const y = work.steps[pair[1]];
+            if (!isComparison(x, outer) or y.tag != .logic or y.at != each.at) continue;
+            const p = work.steps[y.a];
+            const q = work.steps[y.b];
+            if (!selfCompared(work, p, self) or !selfCompared(work, q, self)) continue;
+            const straight = sameFloat(work, x.a, p.a) and sameFloat(work, x.b, q.a);
+            const crossed = sameFloat(work, x.a, q.a) and sameFloat(work, x.b, p.a);
+            if (!straight and !crossed) continue;
+            const less = try list.before(work, at, compareOf(.less, x.a, x.b));
+            const more = try list.before(work, at, compareOf(.less, x.b, x.a));
+            if (ordered) return try list.rebuilt(work, at, logicOf(.ior, less, more));
+            const either = try list.before(work, at, logicOf(.ior, less, more));
+            return try list.rebuilt(work, at, logicOf(.inot, either, 0));
+        }
+        // :3719 and :3724.
+        for (pairs) |pair| {
+            const x = work.steps[pair[0]];
+            const y = work.steps[pair[1]];
+            if (!isComparison(x, outer) or !selfCompared(work, y, self)) continue;
+            const value = for ([2][2]u16{ .{ x.a, x.b }, .{ x.b, x.a } }) |operands| {
+                if (floatBits(work, partOf(work, operands[1], 0)) == 0 and sameFloat(work, operands[0], y.a)) break operands[0];
+            } else continue;
+            const zero = try list.splatBefore(work, at, .f32x1, 0);
+            const abs = try list.before(work, at, .{ .tag = .abs, .kind = .f32x1, .a = value });
+            if (ordered) return try list.rebuilt(work, at, compareOf(.less, zero, abs));
+            const above = try list.before(work, at, compareOf(.less, zero, abs));
+            return try list.rebuilt(work, at, logicOf(.inot, above, 0));
         }
         return null;
     }
@@ -9158,6 +9261,31 @@ fn logicOf(which: Logic, a: u16, b: u16) Step {
     return .{ .tag = .logic, .kind = .f32x1, .a = a, .b = b, .at = @intFromEnum(which) };
 }
 
+/// Whether `each` is the comparison `which`.
+fn isComparison(each: Step, which: Comparison) bool {
+    return each.tag == .compare and each.at == @intFromEnum(which);
+}
+
+/// Whether `each` is the comparison `which` of a float and itself: an
+/// feq or fneu of `a` and `a`, one variable matched twice (since 1.276).
+fn selfCompared(work: *const Work, each: Step, which: Comparison) bool {
+    return isComparison(each, which) and sameFloat(work, each.a, each.b);
+}
+
+/// A float comparison as NIR has it (since 1.276): vtn makes
+/// OpFOrdGreaterThan an flt and OpFOrdLessThanEqual an fge, each of its
+/// operands swapped (vtn_alu.c:376-379), which the walk holds as
+/// `greater` and `less_equal` of them unswapped.
+fn nirComparison(each: Step) Step {
+    var turned = each;
+    const which: Comparison = @enumFromInt(each.at);
+    if (which != .greater and which != .less_equal) return each;
+    turned.at = @intFromEnum(@as(Comparison, if (which == .greater) .less else .greater_equal));
+    turned.a = each.b;
+    turned.b = each.a;
+    return turned;
+}
+
 /// Whether two steps name the same float, through the components and
 /// constructs that only name it: one SSA value in NIR, which a rule's
 /// variable matches twice.
@@ -9301,6 +9429,15 @@ fn equalSteps(work: *const Work, a: Step, b: Step) bool {
         }
         return true;
     }
+    // A `greater` is the `less` of its two the other way about, and a
+    // `less_equal` the `greater_equal`, which nir_opt_cse finds one flt
+    // or fge (since 1.276): the late rules make flts of both ways, and an
+    // OpFOrdGreaterThan may be one of them.
+    if (a.tag == .compare and b.tag == .compare) {
+        const x = nirComparison(a);
+        const y = nirComparison(b);
+        return x.at == y.at and equalOperands(work, x, y);
+    }
     if (a.tag != b.tag or a.kind != b.kind or a.at != b.at) return false;
     if (!sameLookup(a, b)) return false;
     // A load_ssbo of memory the program may write is no CAN_REORDER,
@@ -9320,6 +9457,12 @@ fn equalSteps(work: *const Work, a: Step, b: Step) bool {
     if (a.tag == .buffer_size) return a.b == b.b;
     // Its offset too, which is a step (since 1.166).
     if (a.tag == .ubo_indirect or a.tag == .ssbo_indirect) return a.b == b.b and sameFloat(work, a.a, b.a);
+    return equalOperands(work, a, b);
+}
+
+/// Whether two steps of one operation read the same: each operand the
+/// same value, or the two the other way about where it commutes.
+fn equalOperands(work: *const Work, a: Step, b: Step) bool {
     const left = readsOf(a);
     const right = readsOf(b);
     var straight = true;
@@ -10416,8 +10559,8 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             // Two floats, and a bool; or since 1.275 two vectors of them,
             // and a vector of bools, a comparison of each component
             // (`comparedParts`). FOrdNotEqual and FUnordEqual are bools of
-            // several comparisons in NIR (vtn_alu.c:930-1010), and are not
-            // here.
+            // several comparisons in NIR (vtn_alu.c:930-1010), and are
+            // below.
             if (operands.len != 4) return Error.Body;
             const count = try truthCount(work, try idOf(operands[0]));
             const id = try idOf(operands[1]);
@@ -10452,6 +10595,63 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             };
             // Of vectors, each component's (since 1.275).
             try holdTruths(work, id, try comparedParts(work, count, opposite, a, b, true));
+        },
+        .is_nan, .is_inf => {
+            // ResultType, Result, x: vtn's fneu of x and x, and feq of |x|
+            // and an infinity, the load_const of it made before the fabs
+            // (vtn_alu.c:890-897, :919-928); of a vector, each component's
+            // (since 1.276). Neither is folded where x is no constant:
+            // vtn keeps NaNs and infinities in both (`preserve_nan`,
+            // `preserve_inf`), so nir_opt_algebraic's fneu of a float and
+            // itself (:1722) wants the float proven a number, which
+            // nir_analyze_fp_class does and the walk does not.
+            if (operands.len != 3) return Error.Body;
+            const count = try truthCount(work, try idOf(operands[0]));
+            const id = try idOf(operands[1]);
+            const kind = std.enums.fromInt(Kind, count) orelse return Error.Type;
+            const x = try operand(work, operands[2], kind);
+            if (instruction.op == .is_nan) {
+                try holdTruths(work, id, try comparedParts(work, count, .not_equal, x, x, false));
+            } else {
+                // Of a vector, the fabs of each component and then the feq
+                // of each, as nir_lower_alu_to_scalar splits the two
+                // (v3dv_pipeline.c:404): nir_opt_cse then makes one of an
+                // fabs of a float and another isinf's of it, which a vector
+                // fabs held whole would keep apart.
+                const infinity = try immediate(work, std.math.inf(f32));
+                var abs: [4]u16 = undefined;
+                for (0..count) |k| abs[k] = try unary(work, .abs, try floatPart(work, x, k));
+                var made: Truths = .{ .count = count };
+                for (0..count) |k| made.parts[k] = try put(work, compareOf(.equal, abs[k], infinity));
+                try holdTruths(work, id, made);
+            }
+        },
+        .f_ord_not_equal, .f_unord_equal => {
+            // ResultType, Result, a, b: vtn's iand of fneu(a, b) and of
+            // the iand of feq(a, a) and feq(b, b), and its ior of feq(a,
+            // b) and of the ior of fneu(a, a) and fneu(b, b)
+            // (vtn_alu.c:930-951, :988-1013), built in the order the
+            // source reads them; of vectors, each component's (since
+            // 1.276). nir_opt_algebraic_late makes the first an ior of two
+            // flts and the second the inot of that, or of 0.0 an flt of
+            // |a| (`Order.lateRule`).
+            if (operands.len != 4) return Error.Body;
+            const count = try truthCount(work, try idOf(operands[0]));
+            const id = try idOf(operands[1]);
+            const kind = std.enums.fromInt(Kind, count) orelse return Error.Type;
+            const a = try operand(work, operands[2], kind);
+            const b = try operand(work, operands[3], kind);
+            const ordered = instruction.op == .f_ord_not_equal;
+            const gather: Logic = if (ordered) .iand else .ior;
+            const both = try comparedParts(work, count, if (ordered) .not_equal else .equal, a, b, false);
+            const self: Comparison = if (ordered) .equal else .not_equal;
+            const of_a = try comparedParts(work, count, self, a, a, false);
+            const of_b = try comparedParts(work, count, self, b, b, false);
+            var inner: Truths = .{ .count = count };
+            for (0..count) |k| inner.parts[k] = try put(work, logicOf(gather, of_a.parts[k], of_b.parts[k]));
+            var made: Truths = .{ .count = count };
+            for (0..count) |k| made.parts[k] = try put(work, logicOf(gather, both.parts[k], inner.parts[k]));
+            try holdTruths(work, id, made);
         },
         .logical_and, .logical_or, .logical_not => {
             // ResultType, Result, one bool or two: NIR's iand, ior and
@@ -18506,6 +18706,65 @@ test "specialization constants: OpSpecConstantOps of vectors of bools, each comp
     try testing.expect(!std.mem.eql(u64, (try throughMesa(&own_twin, &reference.assembled_spec_bvec_twin)).words, (try throughMesa(&given_twin, &reference.assembled_spec_bvec_given_twin)).words));
 }
 
+test "OpIsNan and OpIsInf, of floats and of vectors, compile to what the fneu of a float and itself and the feq of its fabs and an infinity do" {
+    // vtn_alu.c:890-897, :919-928 (since 1.276).
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_isnan_inf_twin), try throughMesa(&work, &reference.glslc_isnan_inf));
+}
+
+test "OpFOrdNotEqual and OpFUnordEqual compile to what nir_opt_algebraic_late makes of them: the ior of an flt each way and its inot, or of 0.0 the flt of 0.0 and the fabs and its inot, an OpFOrdGreaterThan of the two one of the flts" {
+    // :3718, :3719, :3723 and :3724, vtn's two either side of 0.0, of
+    // vectors, and the ordered not-equal written out the other way about
+    // (since 1.276).
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.assembled_ordered_twin), try throughMesa(&work, &reference.assembled_ordered));
+    // No fneu or feq is left but the five and four of what only looks
+    // like the rules, the second varying's; and the flt the
+    // OpFOrdGreaterThan is was nir_opt_cse's one of the two the late
+    // rules made.
+    try testing.expectEqual(@as(usize, 5), comparisonsOf(&work, .not_equal));
+    try testing.expectEqual(@as(usize, 4), comparisonsOf(&work, .equal));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&work, .greater));
+    // -0.0 is not the rules' 0.0 (nir_search.c:284-288): the iand of
+    // fneu(z, -0.0) and feq(z, z) is left, and the ior of feq(-0.0, w)
+    // and fneu(w, w).
+    var signed: Work = .{};
+    _ = try throughMesa(&signed, &comptime patched(&reference.assembled_ordered, .constant, 0, 2, 0x8000_0000));
+    try testing.expectEqual(@as(usize, 7), comparisonsOf(&signed, .not_equal));
+    try testing.expectEqual(@as(usize, 6), comparisonsOf(&signed, .equal));
+}
+
+test "FacetBoth's NaN shaders compile, their isnans and isinfs the fneus and feqs of fabses vtn makes, their ordered not-equals and unordered equals the flts and inots Mesa's late rules leave (FacetBoth 1.122)" {
+    // x and y each chosen of a float, an infinity either way and a NaN
+    // by two selections, which nir_opt_peephole_select flattens. Of each,
+    // the fneu of isnan and the feq of isinf's fabs; the vectors' the
+    // same, each made one with them by nir_opt_cse.
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_ship_nan);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_if));
+    try testing.expectEqual(@as(usize, 2), comparisonsOf(&work, .not_equal));
+    try testing.expectEqual(@as(usize, 2), comparisonsOf(&work, .equal));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&work, .less));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .abs));
+    // x != 0.0 and y == 0.0 the flt of 0.0 and the fabs (:3719, :3724),
+    // the second's inot; x != y and x == y the flt of each way (:3718,
+    // :3723), the second the inot of their ior; no fneu or feq left.
+    var compared: Work = .{};
+    _ = try throughMesa(&compared, &reference.assembled_ship_nan_compared);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&compared, .begin_if));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&compared, .not_equal));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&compared, .equal));
+    try testing.expectEqual(@as(usize, 4), comparisonsOf(&compared, .less));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&compared, .abs));
+    var inots: usize = 0;
+    for (compared.program()) |each| {
+        if (each.tag == .logic and each.at == @intFromEnum(Logic.inot)) inots += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), inots);
+}
+
 test "a 1D image is no gather's, of no four samples, of no projected array, its size of one integer or an array's two; and a module that declares Matrix, which Shader implies, is taken as one that does not" {
     var work: Work = .{};
     // OpImageGather of a 2D image, a cube or Rect alone (vtn_assert,
@@ -21942,6 +22201,15 @@ fn stepsOf(work: *const Work, tag: Tag) usize {
     return count;
 }
 
+/// How many comparisons `which` the program has (since 1.276).
+fn comparisonsOf(work: *const Work, which: Comparison) usize {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (isComparison(each, which)) count += 1;
+    }
+    return count;
+}
+
 /// How many of a program's instructions have `op` on their add side, or
 /// on their mul side.
 fn sideOps(code: Code, comptime op: []const u8, mul_side: bool) usize {
@@ -22132,7 +22400,7 @@ test "through Mesa's back end, glslc's chosen floats are facet's, to the word" {
     for (glslc.stream(), facet_made.stream()) |a, b| try testing.expectEqual(a, b);
 }
 
-test "a constant operation folds, as NIR folds it, and a vector OpSelect or FOrdNotEqual is refused" {
+test "a constant operation folds, as NIR folds it, and an FOrdNotEqual, refused until 1.276, is the ior of two flts" {
     // Each fold as nir_opcodes.py has it in floats.
     var work: Work = .{};
     const a = try immediateOf(&work, 0.8, .f32x1);
@@ -22153,8 +22421,10 @@ test "a constant operation folds, as NIR folds it, and a vector OpSelect or FOrd
     // The SFU's functions are the device's, folded or not.
     const sine = try unary(&work, .sin, a);
     try testing.expectEqual(Tag.sin, work.steps[sine].tag);
-    // The <= made a != of no order, FOrdNotEqual (182), which NIR makes of
-    // two comparisons: refused, as every opcode the profile leaves out is.
+    // The <= made a != of no order, FOrdNotEqual (182), which vtn makes
+    // of three comparisons, refused until 1.276 as every opcode the
+    // profile leaves out is, and nir_opt_algebraic_late an ior of the flt
+    // of each way (:3718).
     var unordered = reference.glslc_chosen;
     var at: usize = spirv.header_words;
     var changed: usize = 0;
@@ -22165,8 +22435,13 @@ test "a constant operation folds, as NIR folds it, and a vector OpSelect or FOrd
         }
     }
     try testing.expectEqual(@as(usize, 1), changed);
-    var refused: Work = .{};
-    try testing.expectError(Error.Refused, throughMesa(&refused, &unordered));
+    var ordered: Work = .{};
+    _ = try throughMesa(&ordered, &unordered);
+    // The < and its two, the != of no order, the ==, and no <=.
+    try testing.expectEqual(@as(usize, 3), comparisonsOf(&ordered, .less));
+    try testing.expectEqual(@as(usize, 1), comparisonsOf(&ordered, .not_equal));
+    try testing.expectEqual(@as(usize, 1), comparisonsOf(&ordered, .equal));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&ordered, .less_equal));
 }
 
 /// glslc_branch's shader through the IR: the selections and their arms in
