@@ -297,8 +297,12 @@ pub const LIBRARY_VERSION = 1;
 /// 108: a gadget drawn for a change is drawn aside into a picture of its
 /// box alone, whatever the box's size or place; a large one was drawn in
 /// place, cleared and drawn over where it shows.
-pub const LIBRARY_REVISION = 108;
-const BUILD_DATE = "25.11.2026";
+/// 109: the pointer is counted on the display and placed on a screen at
+/// the ratio the display shows it: a screen shown scaled - its board put
+/// in another mode under it - takes a click where the pointer is, and
+/// the pointer reaches the whole display and no further.
+pub const LIBRARY_REVISION = 109;
+const BUILD_DATE = "01.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

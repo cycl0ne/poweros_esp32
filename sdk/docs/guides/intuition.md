@@ -56,6 +56,15 @@ screens' and never reach a window: left-Amiga-M sends the front screen
 of the display the pointer is on to the back, and left-Amiga-N brings
 the Workbench screen to the front.
 
+A display put in a mode of another size under its screens - a monitor
+that came without their mode, a screen moved to another display - shows
+each screen scaled to its width, the same both ways, on a display that
+scales, until the screen's program opens it again. The pointer moves
+over the whole display and lands on such a screen where the display
+shows it: `SA_MouseX` and `SA_MouseY`, a window's `MouseX` and
+`MouseY`, and every click are in the screen's own pixels, wherever the
+display shows them.
+
 A program opens its windows on the default public screen - the
 Workbench screen, unless `SetDefaultPubScreen` named another.
 `LockPubScreen(null)` finds it, opening it the first time, and keeps it

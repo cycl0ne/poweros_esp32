@@ -89,10 +89,10 @@ pub fn GetScreenAttrs(ib: *IntuitionBase, screen: *Screen, tags: ?[*]const TagIt
             sc.SA_BarHeight => out.* = @intCast(screen.bar_height),
             sc.SA_Type => out.* = screen.screen_type,
             sc.SA_DefaultTitle => out.* = @intFromPtr(screen.default_title),
-            // The pointer is on the display, and a screen is the display's
-            // size: its coordinates are the screen's.
-            sc.SA_MouseX => out.* = @bitCast(@as(isize, ib.input.disp_x)),
-            sc.SA_MouseY => out.* = @bitCast(@as(isize, ib.input.disp_y - screen.top)),
+            // The pointer is on the display, which shows the screen as wide
+            // as itself: its place is as far across and down the screen.
+            sc.SA_MouseX => out.* = @bitCast(@as(isize, _screen.placeOn(screen, ib.input.disp_x, ib.input.disp_y).x)),
+            sc.SA_MouseY => out.* = @bitCast(@as(isize, _screen.placeOn(screen, ib.input.disp_x, ib.input.disp_y).y)),
             // A drag on another screen's window is not across this one.
             sc.SA_Dragging => out.* = @intFromBool(if (ib.drag.window) |w| w.screen == screen else false),
             sc.SA_Top => out.* = @bitCast(@as(isize, screen.top)),

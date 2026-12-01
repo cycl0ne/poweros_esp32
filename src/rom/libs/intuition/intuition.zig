@@ -12817,3 +12817,56 @@ test "a drag: the picture on the board following the pointer, the screen saying 
     display.down(ib);
     try tearDown(ib);
 }
+
+test "a screen shown scaled: the pointer counted on the display and placed on the screen as far across and down it" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const sc = intuition.screens;
+    const ie = sdk.devices.inputevent;
+    const gb: *kgraphics.GraphicsBase = @ptrCast(@alignCast(ib.graphics_base));
+    const rb: *sdk.interface.rtg.RtgBase = @ptrCast(@alignCast(gb.rtg_base));
+    const drivers: *sdk.interface.rtgdriver.RtgDriverBase = @ptrCast(rb);
+    const format = sdk.rtg.PixelFormat.rgb565;
+    // A display whose planes scale, with a mode of half its size as well.
+    const state = fake.add(ib.sys_base, rb) orelse return error.NoDriver;
+    state.scales = true;
+    const board = fake.makeDisplay(state, 64, 40, format) orelse return error.NoBoard;
+    const home = rb.AllocBitMap(board, 64, 40, @intFromEnum(format), sdk.rtg.bitmaps.RTGBMF_DISPLAYABLE) orelse return error.NoBitMap;
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.ShowBitMap(board, home));
+    const half_size: sdk.rtg.RtgTimings = .{ .h_active = 32, .v_active = 20 };
+    const half = drivers.AddBoardMode(board, &half_size, @intFromEnum(format), 0);
+    try testing.expect(half != 0);
+    const tags = [_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("Scaled") }, .{} };
+    const s = ib.iface().OpenScreenTagList(&tags).?;
+    try testing.expectEqual(@as(usize, 64), screenAttr(ib, s, sc.SA_Width));
+
+    // The board put in the mode of half the size under the screen: the
+    // library shows the screen in it at half its size.
+    const scaled: *_kscreen.Screen = @ptrCast(@alignCast(s));
+    const band = [_]sdk.rtg.RtgBand{.{ .bitmap = scaled.shown }};
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.ShowBoard(board, half, &band, 1));
+    try testing.expectEqual(@as(u32, 32), board.info.width);
+
+    // A place on the display is twice as far across and down the screen:
+    // display column 10 shows the screen's 20 and 21, and the pointer is
+    // on the one under its middle - line 5 likewise on 11.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 10, 5);
+    try testing.expectEqual(@as(i32, 10), ib.input.disp_x);
+    try testing.expectEqual(@as(i32, 21), ib.input.x);
+    try testing.expectEqual(@as(i32, 11), ib.input.y);
+    try testing.expectEqual(@as(usize, 21), screenAttr(ib, s, sc.SA_MouseX));
+    try testing.expectEqual(@as(usize, 11), screenAttr(ib, s, sc.SA_MouseY));
+    const on = _input.pointerOn(ib, scaled);
+    try testing.expectEqual(@as(i32, 21), on.x);
+    try testing.expectEqual(@as(i32, 11), on.y);
+    // The display's last pixel is on the screen's last.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 31, 19);
+    try testing.expectEqual(@as(i32, 63), ib.input.x);
+    try testing.expectEqual(@as(i32, 39), ib.input.y);
+    // Pulled down, its bar stays on the glass in the lines it is shown in.
+    try testing.expectEqual(20 - @divFloor(scaled.bar_height + 1, 2), _kscreen.lowestTop(scaled));
+
+    try testing.expect(ib.iface().CloseScreen(s));
+    rb.FreeBitMap(home);
+    _ = fake.remove(state);
+}

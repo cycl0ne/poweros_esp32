@@ -142,7 +142,9 @@ pub const SA_LayerInfo = SA_Dummy + 0x0101;
 /// Read only: how tall the title bar is, trim line included; 0 when it
 /// has none.
 pub const SA_BarHeight = SA_Dummy + 0x0102;
-/// Read only: where the pointer is, in the screen's coordinates.
+/// Read only: where the pointer is, in the screen's coordinates - on a
+/// screen shown scaled, the pixel of it the display shows under the
+/// pointer.
 pub const SA_MouseX = SA_Dummy + 0x0103;
 pub const SA_MouseY = SA_Dummy + 0x0104;
 /// Read only: the borders a window opened on it gets - the top one with a

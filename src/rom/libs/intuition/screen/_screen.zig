@@ -400,13 +400,57 @@ pub fn screenAtLine(ib: *IntuitionBase, board: *rtg.RtgBoard, y: i32) ?*Screen {
     return null;
 }
 
+/// The ratio a screen is shown at on its board's display. rtg.library
+/// scales a band's buffer of another width than the mode to the mode's
+/// width, both ways the same - a screen left in a mode its board was
+/// moved out of, or moved to a board in another - so a place on the
+/// display lies as much further across and down the screen as the
+/// buffer is wider than the display.
+pub const Shown = struct {
+    /// The display's width and the buffer's: one to one on a board in no
+    /// mode.
+    glass: i64,
+    buffer: i64,
+
+    /// The screen's column or row under the middle of display column or
+    /// line `at`, counted from the screen's edge: the one the library
+    /// shows there where it mixes no pixels, and the one it gives the
+    /// most of where it mixes two - so the pointer reaches the screen's
+    /// first and last column at any ratio but a whole one smaller.
+    pub fn toScreen(shown: Shown, at: i32) i32 {
+        return @intCast(@divFloor((@as(i64, at) * 2 + 1) * shown.buffer, shown.glass * 2));
+    }
+
+    /// How many display columns or lines `length` of the screen's take:
+    /// rounded up, so the last shows something of the screen.
+    pub fn toGlass(shown: Shown, length: i32) i32 {
+        return @intCast(@divFloor(@as(i64, length) * shown.glass + shown.buffer - 1, shown.buffer));
+    }
+};
+
+/// The ratio screen `s` is shown at (`Shown`): its board's width over its
+/// buffer's.
+pub fn shownAt(s: *const Screen) Shown {
+    const glass: i64 = s.board.info.width;
+    const buffer: i64 = s.shown.width;
+    if (glass == 0 or buffer == 0) return .{ .glass = 1, .buffer = 1 };
+    return .{ .glass = glass, .buffer = buffer };
+}
+
+/// Where on screen `s` the display's place `x`, `y` is: as far across and
+/// down the screen, from its top line, as the display shows it.
+pub fn placeOn(s: *const Screen, x: i32, y: i32) struct { x: i32, y: i32 } {
+    const shown = shownAt(s);
+    return .{ .x = shown.toScreen(x), .y = shown.toScreen(y - s.top) };
+}
+
 /// How far down its display a screen may go: its bar stays on the glass,
-/// so it can be pulled back up - a line of it without one. An exclusive
-/// screen stays at the top.
+/// so it can be pulled back up - a line of it without one, as many lines
+/// as the display shows it in. An exclusive screen stays at the top.
 pub fn lowestTop(s: *const Screen) i32 {
     if (s.exclusive) return 0;
     const height: i32 = @intCast(s.board.info.height);
-    return @max(height - @max(s.bar_height, 1), 0);
+    return @max(height - shownAt(s).toGlass(@max(s.bar_height, 1)), 0);
 }
 
 /// The screen's top edge at `top`, held to where it may be, and its
@@ -569,4 +613,35 @@ pub fn fillGround(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque
 pub fn settleGround(ib: *IntuitionBase, s: *Screen) void {
     const ground = s.ground orelse return;
     if (ib.layers_base.BeginUpdate(ground)) ib.layers_base.EndUpdate(ground, true);
+}
+
+test "a screen shown at another width: a display place as far across and down it, its lengths on the display rounded up" {
+    const testing = @import("std").testing;
+    // Twice the display's width: display column 10 shows the screen's 20
+    // and 21, its middle between them - on 21.
+    const half: Shown = .{ .glass = 32, .buffer = 64 };
+    try testing.expectEqual(@as(i32, 21), half.toScreen(10));
+    try testing.expectEqual(@as(i32, 63), half.toScreen(31));
+    try testing.expectEqual(@as(i32, -1), half.toScreen(-1));
+    try testing.expectEqual(@as(i32, 32), half.toGlass(64));
+    try testing.expectEqual(@as(i32, 1), half.toGlass(1));
+    // 1920 by 1080 on a display 1280 wide: the whole screen on the glass,
+    // its first column and its last in reach.
+    const smaller: Shown = .{ .glass = 1280, .buffer = 1920 };
+    try testing.expectEqual(@as(i32, 0), smaller.toScreen(0));
+    try testing.expectEqual(@as(i32, 900), smaller.toScreen(600));
+    try testing.expectEqual(@as(i32, 1919), smaller.toScreen(1279));
+    // A third of the display's width: each screen pixel three display
+    // pixels wide, as the library shows it.
+    const larger: Shown = .{ .glass = 1920, .buffer = 640 };
+    try testing.expectEqual(@as(i32, 0), larger.toScreen(2));
+    try testing.expectEqual(@as(i32, 1), larger.toScreen(3));
+    try testing.expectEqual(@as(i32, 639), larger.toScreen(1919));
+    try testing.expectEqual(@as(i32, 1920), larger.toGlass(640));
+    try testing.expectEqual(@as(i32, 1280), smaller.toGlass(1920));
+    try testing.expectEqual(@as(i32, 720), smaller.toGlass(1080));
+    // One to one: every place where it is.
+    const same: Shown = .{ .glass = 1, .buffer = 1 };
+    try testing.expectEqual(@as(i32, 777), same.toScreen(777));
+    try testing.expectEqual(@as(i32, 777), same.toGlass(777));
 }

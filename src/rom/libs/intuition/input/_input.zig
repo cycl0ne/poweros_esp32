@@ -225,7 +225,7 @@ fn stateOf(ib: *IntuitionBase) *State {
 /// the task told, and the list passed on - as it came but for the
 /// pointer's moves that were no place on a screen: a mouse's distance and
 /// a tablet's place go on as the IECLASS_NEWPOINTERPOS they made, in the
-/// front screen's pixels, so whoever is behind intuition in the chain
+/// display's pixels, so whoever is behind intuition in the chain
 /// reads every pointer the same way.
 fn handler(events: ?*InputEvent, data: ?*anyopaque) callconv(.c) ?*InputEvent {
     const ib: *IntuitionBase = @ptrCast(@alignCast(data.?));
@@ -299,13 +299,16 @@ fn placed(ev: *InputEvent, at: InputEvent) void {
     ev.next = next;
 }
 
-/// The rightmost and lowest pixel the pointer reaches: the front
-/// screen's, down to its bottom edge where it is pulled down.
+/// The rightmost and lowest pixel of the display the pointer reaches:
+/// the front screen's as the display shows it - scaled, where its buffer
+/// is not the display's width - down to its bottom edge where it is
+/// pulled down.
 fn pointerLimits(ib: *IntuitionBase) Reach {
     const first = ib.screen_list.head;
     if (first == null or first.?.succ == null) return .{ .right = 0, .bottom = 0 };
     const front: *Screen = @ptrCast(@alignCast(first.?));
-    return reachOf(front.top, front.width, front.height, @intCast(front.board.info.height));
+    const shown = _kscreen.shownAt(front);
+    return reachOf(front.top, shown.toGlass(front.width), shown.toGlass(front.height), @intCast(front.board.info.height));
 }
 
 const Reach = struct { right: i32, bottom: i32 };
@@ -699,8 +702,16 @@ fn locate(ib: *IntuitionBase) void {
             st.on = _kscreen.screenAtLine(ib, front.board, st.disp_y) orelse front;
         }
     }
-    st.x = st.disp_x;
-    st.y = if (st.on) |s| st.disp_y - s.top else st.disp_y;
+    // The display shows a screen as wide as itself: the place on the
+    // glass is as far across and down the screen.
+    if (st.on) |s| {
+        const at = _kscreen.placeOn(s, st.disp_x, st.disp_y);
+        st.x = at.x;
+        st.y = at.y;
+    } else {
+        st.x = st.disp_x;
+        st.y = st.disp_y;
+    }
 }
 
 /// The screen the pointer stands on: the one at its line of the display
@@ -712,10 +723,12 @@ pub fn screenUnder(ib: *IntuitionBase) ?*Screen {
     return _kscreen.screenAtLine(ib, front.board, st.disp_y) orelse front;
 }
 
-/// The pointer's place on `s`, wherever on the display `s` is.
+/// The pointer's place on `s`, wherever on the display `s` is and at the
+/// ratio the display shows it.
 pub fn pointerOn(ib: *IntuitionBase, s: *const Screen) struct { x: i32, y: i32 } {
     const st = stateOf(ib);
-    return .{ .x = st.disp_x, .y = st.disp_y - s.top };
+    const at = _kscreen.placeOn(s, st.disp_x, st.disp_y);
+    return .{ .x = at.x, .y = at.y };
 }
 
 /// A screen gone: nothing is left pointing at it.
@@ -2150,8 +2163,15 @@ fn releaseScreenDepth(ib: *IntuitionBase) void {
 
 const testing = @import("std").testing;
 
-test "the pointer's reach: the front screen's, and no further down than the display" {
+test "the pointer's reach: the front screen's as the display shows it, and no further down than the display" {
     try testing.expectEqual(Reach{ .right = 1919, .bottom = 1079 }, reachOf(0, 1920, 1080, 1080));
+    // 1920 by 1080 shown on a display 1280 by 720: every pixel of the
+    // display, none past it.
+    const smaller: _kscreen.Shown = .{ .glass = 1280, .buffer = 1920 };
+    try testing.expectEqual(Reach{ .right = 1279, .bottom = 719 }, reachOf(0, smaller.toGlass(1920), smaller.toGlass(1080), 720));
+    // 640 by 480 shown three times its size: as far as it goes.
+    const larger: _kscreen.Shown = .{ .glass = 1920, .buffer = 640 };
+    try testing.expectEqual(Reach{ .right = 1919, .bottom = 1079 }, reachOf(0, larger.toGlass(640), larger.toGlass(480), 1080));
     try testing.expectEqual(Reach{ .right = 1919, .bottom = 1079 }, reachOf(500, 1920, 1080, 1080));
     try testing.expectEqual(Reach{ .right = 639, .bottom = 679 }, reachOf(200, 640, 480, 1080));
     try testing.expectEqual(Reach{ .right = 639, .bottom = 479 }, reachOf(0, 640, 480, 0));
