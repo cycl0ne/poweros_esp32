@@ -878,8 +878,12 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         // of an fround_even is one FTOIN of the fround_even's source
         // (:1466-1472), the FROUND left for vir_opt_dead_code where
         // nothing else reads it.
-        .integer => {
+        .integer => integer: {
             const op: Integer = @enumFromInt(each.at);
+            if (op == .add_carry or op == .sub_borrow) {
+                try emitCarry(e, at, each, op);
+                break :integer;
+            }
             const b_scalar = !op.unary() and e.work.steps[each.b].kind == .f32x1;
             const rounded = op == .f2i32 and e.work.steps[each.a].tag == .round;
             for (0..parts) |k| {
@@ -953,6 +957,15 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
                         vir.setUnpack(c.defs[float.index].?, 0, .l);
                         break :half float;
                     },
+                    // f2f16_rtne, an FMOV packed to the low half
+                    // (:1563-1567; since 1.277).
+                    .half => half: {
+                        const word = try c.mul(.fmov, .{a});
+                        vir.setPack(c.defs[word.index].?, .l);
+                        break :half word;
+                    },
+                    // `emitCarry`'s, above.
+                    .add_carry, .sub_borrow => unreachable,
                 });
             }
         },
@@ -1930,6 +1943,29 @@ fn sign(c: *Compile, src: Reg) Error!Reg {
     c.setPf(try c.mulDest(.fmov, vir.nopReg(), .{src}), .pushn);
     _ = try c.movCond(.ifa, t, try c.uniformF(-1.0));
     return c.mul(.mov, .{t});
+}
+
+/// uadd_with_carry_out and usub_with_borrow_out (nir_to_vir.c:1393-1404):
+/// ADD or SUB of the two pushing C, the first word, then the second
+/// ntq_emit_cond_to_int's of IFA (since 1.277).
+fn emitCarry(e: *Emit, at: u16, each: Step, op: Integer) Error!void {
+    const c = e.c;
+    const a = try getSrc(e, each.a, 0);
+    const b = try getSrc(e, each.b, 0);
+    const result = try c.add(if (op == .add_carry) .add else .sub, .{ a, b });
+    c.setPf(c.defs[result.index].?, .pushc);
+    try storeDef(e, at, 0, result);
+    try storeDef(e, at, 1, try condToInt(c, .ifa));
+}
+
+/// ntq_emit_cond_to_int (nir_to_vir.c:1297-1306): 1 where the condition
+/// holds, 0 where not, and the flags remembered as holding it (since
+/// 1.277).
+fn condToInt(c: *Compile, cond: instr.Cond) Error!Reg {
+    const result = try c.mul(.mov, .{try c.sel(cond, try c.uniformUi(1), try c.uniformUi(0))});
+    c.flags_temp = @intCast(result.index);
+    c.flags_cond = cond;
+    return result;
 }
 
 /// ntq_emit_cond_to_bool (nir_to_vir.c:1284): ~0 where the condition

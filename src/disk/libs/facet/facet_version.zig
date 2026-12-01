@@ -8876,4 +8876,33 @@ pub const LIBRARY_VERSION = 1;
 /// result here; the other late rules (:3693-3714, :3726-3731), slower,
 /// not wrong; nir_analyze_fp_class, so a feq of a float Mesa proves a
 /// number is kept (:1721).
-pub const LIBRARY_REVISION = 276;
+///
+/// 277: **OpFMod, OpFRem, OpQuantizeToF16, OpVectorExtractDynamic,
+/// OpVectorInsertDynamic, OpIAddCarry, OpISubBorrow, OpUMulExtended and
+/// OpSMulExtended** (docs/facet-vulkan10.md item 59), which the V3D's
+/// profile refused. Each is lowered as v3dv has NIR do it, a float at a
+/// time, nir_lower_alu_to_scalar running before nir_opt_algebraic
+/// (v3dv_pipeline.c:404, :413):
+/// - fmod and frem a - b * ffloor(a / b), of frem ftrunc, the fdiv a times
+///   frcp(b) (nir_opt_algebraic.py:2518-2519, :1918);
+/// - fquantize2f16 the bcsel of |a| < 2^-14, the iand of a and its sign
+///   bit, and f2f32 of f2f16_rtne(a) (:3530-3536), a new integer operation
+///   `half` the V3D's FMOV packed to its low half (nir_to_vir.c:1563-1567);
+/// - an extract at an index computed at run time the bcsels of
+///   nir_select_from_ssa_def_array, an insert the bcsel of each component
+///   of the ieq of the index and its place, of a constant index the
+///   component or the vec, 0 or the vector past it (nir_builder.h:
+///   965-1060), of floats, integers and bools;
+/// - IAddCarry and ISubBorrow the iadd or isub and the b2i32 of an ult
+///   (vtn_alu.c:831-850), which v3d's nir_opt_uadd_carry (vir.c:2102) makes
+///   uadd_with_carry_out and usub_with_borrow_out (`Order.uaddCarry`, new
+///   integer operations `add_carry` and `sub_borrow`): ADD or SUB pushing
+///   C and the 1 or 0 of the flag (nir_to_vir.c:1393-1404, :1297-1306);
+/// - UMulExtended and SMulExtended the imul and the umul_high or imul_high
+///   nir_opt_algebraic makes of the 64-bit product's halves (:198-199,
+///   :2094-2095), the high word of four 16-bit products (`mulHigh`,
+///   nir_lower_alu.c:119-158).
+/// Not ported: nir_opt_uadd_carry of an iadd or isub of vectors the walk
+/// keeps whole, which Mesa has split and so matches (V3D-only, the pass
+/// being v3d's alone).
+pub const LIBRARY_REVISION = 277;

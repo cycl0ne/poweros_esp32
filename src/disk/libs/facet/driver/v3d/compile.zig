@@ -924,6 +924,13 @@ pub const profile: spirv.Profile = .{
         // since 1.276).
                                         .is_nan,                         .is_inf,
         .f_unord_equal,                       .f_ord_not_equal,
+        // A float's remainders and its half's precision, one float,
+        // integer or bool of a vector at an index computed at run time
+        // read or replaced, and the sums, differences and products of two
+        // words that answer two (since 1.277).
+                            .f_mod,                          .f_rem,
+        .quantize_to_f16,                     .vector_extract_dynamic,              .vector_insert_dynamic,          .i_add_carry,
+        .i_sub_borrow,                        .u_mul_extended,                      .s_mul_extended,
     },
     // Workgroup: a compute program's shared memory (since 1.203).
     .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
@@ -1397,11 +1404,29 @@ pub const Integer = enum(u32) {
     /// 1821-1823), which pack_r10g10b10a2_uint and _unorm make the word
     /// with (v3d_nir_lower_image_load_store.c:121-144; since 1.254).
     pack_10_10_10_2,
+    /// A float made a half, rounded to the nearest, ties to even, in the
+    /// low 16 bits of a word: f2f16_rtne, the V3D's FMOV packed to its
+    /// low half (nir_to_vir.c:1563-1567), of which `half_float` is
+    /// f2f32's FMOV of the low half back (:1575-1578). What
+    /// lower_fquantize2f16 makes of a float (nir_opt_algebraic.py:
+    /// 3530-3536; since 1.277).
+    half,
+    /// The word sum of `a` and `b` and its carry, 1 or 0, the two words
+    /// of one step of two: uadd_with_carry_out (nir_opcodes.py:872-876),
+    /// which `Order.uaddCarry` makes of an iadd and the ult of it and one
+    /// of its operands, the V3D's ADD pushing C, then the 1 or 0 of the
+    /// flag (nir_to_vir.c:1393-1404; since 1.277).
+    add_carry,
+    /// The word difference of `a` and `b` and its borrow, 1 or 0:
+    /// usub_with_borrow_out (nir_opcodes.py:878-882), which
+    /// `Order.uaddCarry` makes of an isub and the ult of its two, SUB
+    /// pushing C (since 1.277).
+    sub_borrow,
 
     /// Whether it reads one value, not two.
     pub fn unary(op: Integer) bool {
         return switch (op) {
-            .ineg, .iabs, .inot, .f2i32, .f2u32, .i2f32, .u2f32, .b2f32, .b2i32, .uclz, .half_float, .pack_unorm_8, .unorm_16, .pack_snorm_8, .snorm_16, .pack_unorm_10, .pack_unorm_10_2 => true,
+            .ineg, .iabs, .inot, .f2i32, .f2u32, .i2f32, .u2f32, .b2f32, .b2i32, .uclz, .half_float, .pack_unorm_8, .unorm_16, .pack_snorm_8, .snorm_16, .pack_unorm_10, .pack_unorm_10_2, .half => true,
             else => false,
         };
     }
@@ -1409,7 +1434,7 @@ pub const Integer = enum(u32) {
     /// Whether its two may be either way round (NIR_OP_IS_2SRC_COMMUTATIVE).
     pub fn commutes(op: Integer) bool {
         return switch (op) {
-            .iadd, .imul, .imin, .imax, .umin, .umax, .iand, .ior, .ixor => true,
+            .iadd, .imul, .imin, .imax, .umin, .umax, .iand, .ior, .ixor, .add_carry => true,
             else => false,
         };
     }
@@ -8029,6 +8054,8 @@ fn algebraic(work: *Work) Error!void {
         _ = list.cse(work);
         if (!rewrote) break;
     }
+    // nir_opt_uadd_carry, once (vir.c:2102; since 1.277).
+    try list.uaddCarry(work);
     list.layOut(work);
 }
 
@@ -8411,6 +8438,116 @@ const Order = struct {
             }
         }
         return progress;
+    }
+
+    /// nir_opt_uadd_carry, which v3d runs once after its late loop
+    /// (vir.c:2102; nir_opt_uadd_carry.c): the steps in order, of words
+    /// alone (since 1.277).
+    /// - An ult or uge of an iadd and one of its operands
+    ///   (opt_uadd_carry_cmp): before the iadd, uadd_with_carry_out of
+    ///   the iadd's two (`add_carry`), its two words, and the ine of the
+    ///   carry and 0, nir_i2b's, which the comparison is, of the uge its
+    ///   inot; the iadd is the first word.
+    /// - Else an ult or uge, or an isub, kept by its two operands, the
+    ///   last of each two seen (borrow_set_add_or_opt; hash_borrow_instr
+    ///   and cmp_borrow_func): an isub and a comparison of the same two,
+    ///   the first of them where the second is, is before the first
+    ///   usub_with_borrow_out of the isub's two (`sub_borrow`), the isub
+    ///   its first word and the comparison the ine of its borrow and 0,
+    ///   or of a uge the inot of that.
+    /// - A b2i32 of the ine of 0 and either's second word, either way
+    ///   about, is that word.
+    /// What these leave unread stays, as v3d runs no nir_opt_dce after:
+    /// nir_to_vir emits it and vir_opt_dead_code takes it out, as the
+    /// back end does here.
+    fn uaddCarry(list: *Order, work: *Work) Error!void {
+        var kept: [most_steps]u16 = undefined;
+        var kept_count: usize = 0;
+        var at = list.first;
+        while (at != none) : (at = list.next[at]) {
+            if (!list.present(at)) continue;
+            const each = work.steps[at];
+            if (each.kind != .f32x1) continue;
+            if (each.tag == .compare and (each.at == @intFromEnum(Comparison.uint_less) or each.at == @intFromEnum(Comparison.uint_greater_equal))) {
+                if (try list.carried(work, at)) continue;
+                try list.borrowed(work, at, &kept, &kept_count);
+            } else if (isIntegerOp(each, .isub)) {
+                try list.borrowed(work, at, &kept, &kept_count);
+            } else if (isIntegerOp(each, .b2i32)) {
+                list.carryRead(work, at);
+            }
+        }
+    }
+
+    /// opt_uadd_carry_cmp: `at`, an ult or uge, of an iadd and one of
+    /// its operands, made the carry of uadd_with_carry_out of the two.
+    fn carried(list: *Order, work: *Work, at: u16) Error!bool {
+        const compare = work.steps[at];
+        const sum = compare.a;
+        const add = work.steps[sum];
+        if (!isIntegerOp(add, .iadd) or add.kind != .f32x1) return false;
+        if (add.a != compare.b and add.b != compare.b) return false;
+        try list.withFlag(work, sum, .add_carry, sum, at);
+        return true;
+    }
+
+    /// borrow_set_add_or_opt: `at`, an isub, ult or uge, against the one
+    /// of the same two operands `kept` has.
+    fn borrowed(list: *Order, work: *Work, at: u16, kept: *[most_steps]u16, kept_count: *usize) Error!void {
+        const each = work.steps[at];
+        for (kept[0..kept_count.*], 0..) |*entry, k| {
+            const match = work.steps[entry.*];
+            if (match.a != each.a or match.b != each.b) continue;
+            const match_isub = isIntegerOp(match, .isub);
+            if (match_isub != isIntegerOp(each, .isub) and dominates(work, entry.*, at)) {
+                const isub = if (match_isub) entry.* else at;
+                const compare = if (match_isub) at else entry.*;
+                try list.withFlag(work, entry.*, .sub_borrow, isub, compare);
+                // _mesa_set_remove
+                kept[k] = kept[kept_count.* - 1];
+                kept_count.* -= 1;
+                return;
+            }
+            // e->key = alu
+            entry.* = at;
+            return;
+        }
+        kept[kept_count.*] = at;
+        kept_count.* += 1;
+    }
+
+    /// Before `cursor`, `op` of the two `word` reads and its two words,
+    /// and the ine of the second and 0, of a uge the inot of that: what
+    /// `word` and the comparison `compare` read is that.
+    fn withFlag(list: *Order, work: *Work, cursor: u16, op: Integer, word: u16, compare: u16) Error!void {
+        const operation = work.steps[word];
+        const pair = try list.before(work, cursor, integerStep(op, .f32x2, operation.a, operation.b));
+        const value = try list.before(work, cursor, .{ .tag = .component, .kind = .f32x1, .a = pair, .at = 0 });
+        const flag = try list.before(work, cursor, .{ .tag = .component, .kind = .f32x1, .a = pair, .at = 1 });
+        const zero = try list.splatBefore(work, cursor, .f32x1, 0);
+        var truth = try list.before(work, cursor, compareOf(.int_not_equal, flag, zero));
+        if (work.steps[compare].at == @intFromEnum(Comparison.uint_greater_equal)) truth = try list.before(work, cursor, logicOf(.inot, truth, 0));
+        replaceUses(work, word, value);
+        list.removed[word] = true;
+        replaceUses(work, compare, truth);
+        list.removed[compare] = true;
+    }
+
+    /// The b2i32 `at` of the ine of 0 and the second word of an
+    /// add_carry or sub_borrow, either way about: that word.
+    fn carryRead(list: *Order, work: *Work, at: u16) void {
+        const truth = work.steps[work.steps[at].a];
+        if (truth.tag != .compare or truth.at != @intFromEnum(Comparison.int_not_equal)) return;
+        for ([2][2]u16{ .{ truth.a, truth.b }, .{ truth.b, truth.a } }) |sides| {
+            if ((constantWordOf(work, sides[1]) orelse continue) != 0) continue;
+            const word = work.steps[sides[0]];
+            if (word.tag != .component or word.at != 1) continue;
+            const pair = work.steps[word.a];
+            if (!isIntegerOp(pair, .add_carry) and !isIntegerOp(pair, .sub_borrow)) continue;
+            replaceUses(work, at, sides[0]);
+            list.removed[at] = true;
+            return;
+        }
     }
 
     /// How many times the steps still in the program, and the colours
@@ -10653,6 +10790,161 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             for (0..count) |k| made.parts[k] = try put(work, logicOf(gather, both.parts[k], inner.parts[k]));
             try holdTruths(work, id, made);
         },
+        .quantize_to_f16 => {
+            // ResultType, Result, a float or a vector of them: vtn's
+            // fquantize2f16 (vtn_alu.c:400), which v3dv has
+            // nir_opt_algebraic lower (`lower_fquantize2f16`,
+            // v3dv_pipeline.c:205; nir_opt_algebraic.py:3530-3536): where
+            // |a| is under the least normal half, 2^-14, the iand of a and
+            // its sign bit, a zero of its sign; else f2f32 of f2f16_rtne
+            // of a (`half`, `half_float`), each built as construct_value
+            // builds an operation's operands first (nir_search.c:399-525).
+            // Each float's in turn, as of fmod (since 1.277).
+            if (operands.len != 3) return Error.Body;
+            const kind = try kindOf(work, try idOf(operands[0]));
+            const id = try idOf(operands[1]);
+            const a = try operand(work, operands[2], kind);
+            var made: [4]u16 = undefined;
+            for (made[0..kind.parts()], 0..) |*each, k| {
+                const x = try floatPart(work, a, k);
+                const abs = try unary(work, .abs, x);
+                const small = try put(work, compareOf(.less, abs, try immediate(work, std.math.ldexp(@as(f32, 1.0), -14))));
+                const signed = try integerOf(work, .iand, x, try wordConstant(work, 1 << 31));
+                const rounded = try integerOf(work, .half_float, try integerOf(work, .half, x, null), null);
+                each.* = try put(work, selectOf(small, signed, rounded));
+            }
+            work.step_of[id] = try gatheredOf(work, made[0..kind.parts()]);
+        },
+        .vector_extract_dynamic => {
+            // ResultType, Result, Vector, Index: vtn's nir_vector_extract
+            // (spirv_to_nir.c:4696-4699; nir_builder.h:987-1002): of a
+            // constant index the component, past the vector the undef v3d
+            // makes 0 (nir_lower_undef_to_zero); else the bcsels of
+            // nir_select_from_ssa_def_array of each component
+            // (`selectedFrom`). Of floats, integers or bools (since
+            // 1.277).
+            if (operands.len != 4) return Error.Body;
+            const type_id = try idOf(operands[0]);
+            const id = try idOf(operands[1]);
+            const index = try operand(work, operands[3], .f32x1);
+            const known = constantWordOf(work, index);
+            var parts: [4]u16 = undefined;
+            var count: usize = undefined;
+            if (work.thing[type_id] == .boolean) {
+                const made = try truthVectorOf(work, operands[2]);
+                count = made.count;
+                @memcpy(parts[0..count], made.parts[0..count]);
+                if (known) |word| {
+                    work.step_of[id] = if (word < count) parts[word] else try truthStep(work, false);
+                    return;
+                }
+            } else {
+                if (try kindOf(work, type_id) != .f32x1) return Error.Type;
+                const kind = try kindOfValue(work, operands[2]);
+                const vector = try operand(work, operands[2], kind);
+                count = kind.parts();
+                if (known) |word| {
+                    work.step_of[id] = if (word < count) try floatPart(work, vector, word) else try wordConstant(work, 0);
+                    return;
+                }
+                for (parts[0..count], 0..) |*each, k| each.* = try floatPart(work, vector, k);
+            }
+            if (count < 2) return Error.Type;
+            work.step_of[id] = try selectedFrom(work, parts[0..count], index, 0, count);
+        },
+        .vector_insert_dynamic => {
+            // ResultType, Result, Vector, Component, Index: vtn's
+            // nir_vector_insert (spirv_to_nir.c:4701-4705; nir_builder.h:
+            // 1030-1060): of a constant index the vector with that
+            // component replaced, nir_vector_insert_imm's vec, past the
+            // vector the vector; else the bcsel of each component of the
+            // ieq of the index and its place (`insertedEach`). Of floats,
+            // integers or bools (since 1.277).
+            if (operands.len != 5) return Error.Body;
+            const type_id = try idOf(operands[0]);
+            const id = try idOf(operands[1]);
+            const index = try operand(work, operands[4], .f32x1);
+            const known = constantWordOf(work, index);
+            if (work.thing[type_id] == .bool_vector) {
+                const count = try truthCount(work, type_id);
+                var made = try truthsOf(work, operands[2], count);
+                const part = try boolOf(work, operands[3]);
+                if (known) |word| {
+                    if (word < count) made.parts[word] = part;
+                } else try insertedEach(work, made.parts[0..count], part, index);
+                return holdTruths(work, id, made);
+            }
+            const kind = try kindOf(work, type_id);
+            if (kind == .f32x1) return Error.Type;
+            const vector = try operand(work, operands[2], kind);
+            const part = try operand(work, operands[3], .f32x1);
+            if (known) |word| if (word >= kind.parts()) {
+                work.step_of[id] = vector;
+                return;
+            };
+            var parts: [4]u16 = undefined;
+            for (parts[0..kind.parts()], 0..) |*each, k| each.* = try floatPart(work, vector, k);
+            if (known) |word| parts[word] = part else try insertedEach(work, parts[0..kind.parts()], part, index);
+            work.step_of[id] = try vectorOf(work, parts[0..kind.parts()]);
+        },
+        .i_add_carry, .i_sub_borrow, .u_mul_extended, .s_mul_extended => {
+            // ResultType, Result, two integers or vectors of them: a
+            // struct of two of their type (vtn_alu.c:831-871), held as a
+            // struct value is (`holdAggregate`) for OpCompositeExtract.
+            // - IAddCarry the iadd and the b2i32 of the ult of it and the
+            //   first; ISubBorrow the isub and the b2i32 of the ult of the
+            //   two. nir_lower_alu_to_scalar splits each vector operation
+            //   in place (v3dv_pipeline.c:404): each float's iadd, then
+            //   each ult, then each b2i32. `Order.uaddCarry` makes them
+            //   uadd_with_carry_out and usub_with_borrow_out, as v3d's
+            //   nir_opt_uadd_carry does (vir.c:2102).
+            // - UMulExtended and SMulExtended of 32 bits umul_2x32_64 and
+            //   imul_2x32_64, split, which nir_opt_algebraic lowers
+            //   (`lower_mul_2x32_64`, v3dv_pipeline.c:192;
+            //   nir_opt_algebraic.py:198-199) to the imul and the
+            //   umul_high or imul_high that unpack_64_2x32_split_x and _y
+            //   take (:2094-2095), and nir_lower_alu the high word to four
+            //   16-bit products (`mulHigh`; `lower_mul_high`,
+            //   v3dv_pipeline.c:201): each float's in turn.
+            // (since 1.277)
+            if (operands.len != 4) return Error.Body;
+            const type_id = try idOf(operands[0]);
+            const id = try idOf(operands[1]);
+            if (work.thing[type_id] != .plain_struct or work.wide[type_id] != 2) return Error.Type;
+            const members = work.struct_members[work.points[type_id]..][0..2];
+            if (members[0] != members[1] or !isIntegerType(work, members[0])) return Error.Type;
+            const kind = try kindOf(work, members[0]);
+            const a = try operand(work, operands[2], kind);
+            const b = try operand(work, operands[3], kind);
+            const count = kind.parts();
+            var xs: [4]u16 = undefined;
+            var ys: [4]u16 = undefined;
+            for (0..count) |k| {
+                xs[k] = try floatPart(work, a, k);
+                ys[k] = try floatPart(work, b, k);
+            }
+            var low: [4]u16 = undefined;
+            var high: [4]u16 = undefined;
+            switch (instruction.op) {
+                .i_add_carry => {
+                    for (0..count) |k| low[k] = try integerOf(work, .iadd, xs[k], ys[k]);
+                    for (0..count) |k| high[k] = try put(work, compareOf(.uint_less, low[k], xs[k]));
+                },
+                .i_sub_borrow => {
+                    for (0..count) |k| low[k] = try integerOf(work, .isub, xs[k], ys[k]);
+                    for (0..count) |k| high[k] = try put(work, compareOf(.uint_less, xs[k], ys[k]));
+                },
+                else => for (0..count) |k| {
+                    low[k] = try integerOf(work, .imul, xs[k], ys[k]);
+                    high[k] = try mulHigh(work, xs[k], ys[k], instruction.op == .s_mul_extended, try wordConstant(work, 16), try wordConstant(work, 0xFFFF));
+                },
+            }
+            if (instruction.op == .i_add_carry or instruction.op == .i_sub_borrow) {
+                for (0..count) |k| high[k] = try integerOf(work, .b2i32, high[k], null);
+            }
+            const made = [2]u16{ try gatheredOf(work, low[0..count]), try gatheredOf(work, high[0..count]) };
+            try holdAggregate(work, id, type_id, &made);
+        },
         .logical_and, .logical_or, .logical_not => {
             // ResultType, Result, one bool or two: NIR's iand, ior and
             // inot (vtn_alu.c:316-320; since 1.157); of vectors of them,
@@ -10759,6 +11051,30 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             const a = try operand(work, operands[2], kind);
             const b = try operand(work, operands[3], kind);
             work.step_of[id] = try binary(work, .mul, a, try unary(work, .recip, b));
+        },
+        .f_mod, .f_rem => {
+            // ResultType, Result, two floats or vectors of them: vtn's fmod
+            // and frem (vtn_alu.c:309, :311), which v3dv has
+            // nir_opt_algebraic lower (`lower_fmod`, v3dv_pipeline.c:178;
+            // nir_opt_algebraic.py:2518-2519): a - b * ffloor(a / b), of
+            // frem ftrunc, the fdiv a times frcp(b) (`lower_fdiv`, :1918).
+            // nir_lower_alu_to_scalar has split a vector's before
+            // (v3dv_pipeline.c:404, :413), so each float's is built in
+            // turn (since 1.277).
+            if (operands.len != 4) return Error.Body;
+            const kind = try kindOf(work, try idOf(operands[0]));
+            const id = try idOf(operands[1]);
+            const a = try operand(work, operands[2], kind);
+            const b = try operand(work, operands[3], kind);
+            const whole: Tag = if (instruction.op == .f_mod) .floor else .trunc;
+            var made: [4]u16 = undefined;
+            for (made[0..kind.parts()], 0..) |*each, k| {
+                const x = try floatPart(work, a, k);
+                const y = try floatPart(work, b, k);
+                const quotient = try binary(work, .mul, x, try unary(work, .recip, y));
+                each.* = try binary(work, .sub, x, try binary(work, .mul, y, try unary(work, whole, quotient)));
+            }
+            work.step_of[id] = try gatheredOf(work, made[0..kind.parts()]);
         },
         .i_add, .i_sub, .i_mul, .shift_left_logical, .shift_right_logical, .shift_right_arithmetic, .bitwise_and, .bitwise_or, .bitwise_xor => {
             // ResultType, Result, two integers or vectors of them, NIR's
@@ -11787,6 +12103,37 @@ fn channelOf(work: *Work, of: u16, k: u8) Error!u16 {
     if (each.kind == .f32x1) return of;
     if (each.tag == .constant) return immediate(work, work.pool[each.at + k]);
     return put(work, .{ .tag = .component, .kind = .f32x1, .a = of, .at = k });
+}
+
+/// The one step of `parts` or the vector of them (since 1.277).
+fn gatheredOf(work: *Work, parts: []const u16) Error!u16 {
+    return if (parts.len == 1) parts[0] else vectorOf(work, parts);
+}
+
+/// nir_select_from_ssa_def_array (nir_builder.h:965-985): of `parts`
+/// from `start` to `end`, the one there is, or the bcsel of the ilt of
+/// `index` and the middle and of each half. C leaves the order of a
+/// call's arguments to its compiler: the ilt is put first and then each
+/// half, as nir_bcsel's arguments are written (since 1.277).
+fn selectedFrom(work: *Work, parts: []const u16, index: u16, start: usize, end: usize) Error!u16 {
+    if (start == end - 1) return parts[start];
+    const mid = start + (end - start) / 2;
+    const below = try put(work, compareOf(.int_less, index, try wordConstant(work, @intCast(mid))));
+    const low = try selectedFrom(work, parts, index, start, mid);
+    const high = try selectedFrom(work, parts, index, mid, end);
+    return put(work, selectOf(below, low, high));
+}
+
+/// nir_vector_insert of an index that is no constant (nir_builder.h:
+/// 1046-1059), split by nir_lower_alu_to_scalar: the places 0 to n - 1,
+/// nir_build_imm's, the ieq of the index and each, then each of `parts`
+/// the bcsel of its ieq, of `part` where it holds (since 1.277).
+fn insertedEach(work: *Work, parts: []u16, part: u16, index: u16) Error!void {
+    var places: [4]u16 = undefined;
+    for (places[0..parts.len], 0..) |*each, k| each.* = try wordConstant(work, @intCast(k));
+    var equal: [4]u16 = undefined;
+    for (equal[0..parts.len], 0..) |*each, k| each.* = try put(work, compareOf(.int_equal, index, places[k]));
+    for (parts, 0..) |*each, k| each.* = try put(work, selectOf(equal[k], part, each.*));
 }
 
 /// The vector of the floats `parts`, each a step of one: nir_vec, and of
@@ -13315,6 +13662,12 @@ fn wordFolded(op: Integer, x: u32, y: u32) u32 {
         .pack_unorm_10 => unorm10sOfHalves(x, 1023),
         .pack_unorm_10_2 => unorm10sOfHalves(x, 3),
         .pack_10_10_10_2 => wordOf1010102(x, y),
+        .half => @as(u16, @bitCast(@as(f16, @floatCast(f)))),
+        // The first of the two words: `Order.uaddCarry` makes them after
+        // the last fold, of no constants, as nir_opt_uadd_carry runs after
+        // v3d's last nir_opt_constant_folding (vir.c:2096, :2102).
+        .add_carry => x +% y,
+        .sub_borrow => x -% y,
     };
 }
 
@@ -18765,6 +19118,217 @@ test "FacetBoth's NaN shaders compile, their isnans and isinfs the fneus and feq
     try testing.expectEqual(@as(usize, 2), inots);
 }
 
+test "OpFMod and OpFRem, of floats, of vectors and of a vector and a float, compile to what a - b * floor(a / b) and a - b * trunc(a / b) do a float at a time" {
+    // vtn_alu.c:309, :311, lowered by nir_opt_algebraic.py:2518-2519 and
+    // the fdiv by :1918 after nir_lower_alu_to_scalar (v3dv_pipeline.c:
+    // 404, :413; since 1.277).
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_fmod_twin), try throughMesa(&work, &reference.glslc_fmod));
+    var rem_twin: Work = .{};
+    var rem: Work = .{};
+    try expectSameCode(try throughMesa(&rem_twin, &reference.glslc_frem_twin), try throughMesa(&rem, &reference.assembled_frem));
+    // Six floats' remainders, four divisors: by.w's frcp is one for the
+    // vector's three, nir_opt_cse's.
+    try testing.expectEqual(@as(usize, 6), stepsOf(&work, .floor));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .recip));
+    try testing.expectEqual(@as(usize, 6), stepsOf(&rem, .trunc));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&rem, .floor));
+}
+
+/// OpQuantizeToF16 of `f` as lower_fquantize2f16 makes it
+/// (nir_opt_algebraic.py:3530-3536): a zero of its sign under the least
+/// normal half, else the half nearest, ties to even.
+fn quantizedOf(f: f32) f32 {
+    if (@abs(f) < std.math.ldexp(@as(f32, 1.0), -14)) return @bitCast(@as(u32, @bitCast(f)) & 0x8000_0000);
+    return @as(f16, @floatCast(f));
+}
+
+test "OpQuantizeToF16 compiles to the bcsel lower_fquantize2f16 makes, a float at a time: of a float under 2^-14 a zero of its sign, else f2f32 of f2f16_rtne, which overflows to an infinity" {
+    // nir_opt_algebraic.py:3530-3536, vtn_alu.c:400 (since 1.277).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.assembled_quantize);
+    try testing.expectEqual(@as(usize, 4), integerOpsOf(&work, .half));
+    try testing.expectEqual(@as(usize, 4), integerOpsOf(&work, .half_float));
+    try testing.expectEqual(@as(usize, 4), integerOpsOf(&work, .iand));
+    try testing.expectEqual(@as(usize, 4), comparisonsOf(&work, .less));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .select));
+    // Each half the FMOV packed to the low 16 bits, and back (nir_to_vir.c:
+    // 1563-1567, :1575-1578). The constant's is folded.
+    try testing.expectEqual(@as(usize, 8), opsOf(code, "fmov"));
+    try testing.expectEqual(@as(usize, 4), countOf(code, ".l, "));
+    for ([_][4]f32{ .{ 0.3, 0.95, 0.5, 0.123 }, .{ 0.7, 0.2, 0.7, 0.000001 }, .{ 0.1, 0.5, 0.0, 0.9 } }) |color| {
+        const s = [4]f32{ color[0] * 3.0, color[1] * 70000.0, color[2] * 0.0001, color[3] * -1.0 };
+        const expected = [4]f32{ quantizedOf(s[0]) + quantizedOf(s[3]) + quantizedOf(1.0 / 3.0), quantizedOf(s[1]), quantizedOf(s[2]), quantizedOf(s[3]) };
+        const found = evaluatedOf(&work, work.stored[0], color, 0);
+        for (0..4) |k| try testing.expectEqual(@as(u32, @bitCast(expected[k])), @as(u32, @bitCast(found[k])));
+    }
+    // 0.95 * 70000 overflows a half; 0.5 * 0.0001 is under 2^-14, and
+    // -0.000001 its negative zero.
+    try testing.expect(std.math.isInf(quantizedOf(0.95 * 70000.0)));
+    try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(quantizedOf(-0.000001))));
+}
+
+test "OpVectorExtractDynamic and OpVectorInsertDynamic compile to the bcsels nir_vector_extract and nir_vector_insert build, of floats, integers and bools; of a constant index the component, 0 or the vector" {
+    // spirv_to_nir.c:4696-4705, nir_builder.h:965-1060 (since 1.277).
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.assembled_dynamic_twin), try throughMesa(&work, &reference.assembled_dynamic));
+    // The index computed at run time: the float's three ilts, the
+    // integer's two and the bool's one, nir_opt_cse making them three;
+    // the ieqs of the floats' places but the third, whose bcsel the
+    // constant index's insert after leaves unread, and of the bools'
+    // second, the one read, one with the floats'.
+    try testing.expectEqual(@as(usize, 3), comparisonsOf(&work, .int_less));
+    try testing.expectEqual(@as(usize, 3), comparisonsOf(&work, .int_equal));
+    for ([_]f32{ 0.1, 0.3, 0.6, 0.9 }) |w| {
+        for ([_][3]f32{ .{ 0.7, 0.2, 0.8 }, .{ 0.2, 0.9, 0.3 }, .{ 0.6, 0.6, 0.1 } }) |xyz| {
+            const color = [4]f32{ xyz[0], xyz[1], xyz[2], w };
+            const i: usize = @intFromFloat(w * 4.0);
+            const v = [4]f32{ color[0] * 2.0, color[1] * 2.0, color[2] * 2.0, color[3] * 2.0 };
+            var inserted = v;
+            inserted[i] = color[0];
+            inserted[2] = v[1];
+            // The bcsels' last component where the index is past it.
+            const n: f32 = @trunc(color[@min(i, 2)] * 8.0);
+            const c = color[@min(i, 1)] > 0.5;
+            const e = if (i == 1) color[2] > 0.5 else color[1] > 0.5;
+            const expected = [4]f32{ v[i] + inserted[0], inserted[1] + n, if (e) inserted[2] else 0.75, if (c) inserted[3] else 0.25 };
+            try testing.expectEqual(expected, evaluatedOf(&work, work.stored[0], color, 0));
+        }
+    }
+}
+
+test "OpIAddCarry, OpISubBorrow, OpUMulExtended and OpSMulExtended compile to an ADD and SUBs pushing C, whose flag is the carry, and the products' high words of nir_lower_alu's 16-bit halves" {
+    // vtn_alu.c:831-871, nir_opt_uadd_carry (vir.c:2102), nir_to_vir.c:
+    // 1393-1404, nir_opt_algebraic.py:198-199, nir_lower_alu.c:119-158
+    // (since 1.277).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_carry);
+    // uaddCarry of two words, usubBorrow of two vectors of two, and two
+    // sums compared as their carry is, an ult by the iadd's second operand
+    // and a uge by its first.
+    try testing.expectEqual(@as(usize, 3), integerOpsOf(&work, .add_carry));
+    try testing.expectEqual(@as(usize, 2), integerOpsOf(&work, .sub_borrow));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&work, .uint_less));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&work, .uint_greater_equal));
+    try testing.expectEqual(@as(usize, 0), integerOpsOf(&work, .b2i32));
+    try testing.expectEqual(@as(usize, 3), countOf(code, "add.pushc"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "sub.pushc"));
+    for ([_][4]f32{ .{ 1.0, 1.0, 0.5, 0.25 }, .{ 0.3, 0.6, 0.9, 0.1 }, .{ 0.75, 0.125, 0.0, 1.0 }, .{ 0.0, 0.0, 0.0, 0.0 }, .{ 0.25, 0.5, 0.75, 0.5 } }) |color| {
+        var u: [4]u32 = undefined;
+        for (&u, color) |*each, f| each.* = @intFromFloat(f * 4294967040.0);
+        const sum = @addWithOverflow(u[0], u[1]);
+        const d = [2]u32{ u[0] -% u[2], u[1] -% u[3] };
+        const borrow = [2]u32{ @intFromBool(u[0] < u[2]), @intFromBool(u[1] < u[3]) };
+        const unsigned = [2]u64{ @as(u64, u[0]) * u[1], @as(u64, u[2]) * u[3] };
+        const signed = [2]i64{
+            @as(i64, @as(i32, @bitCast(u[0]))) * @as(i32, @bitCast(u[2])),
+            @as(i64, @as(i32, @bitCast(u[1]))) * @as(i32, @bitCast(u[3])),
+        };
+        var folded: [2]u32 = .{ 0, 0 };
+        for (unsigned) |product| folded[0] ^= @as(u32, @truncate(product)) ^ @as(u32, @truncate(product >> 32));
+        for (signed) |product| {
+            const bits: u64 = @bitCast(product);
+            folded[1] ^= @as(u32, @truncate(bits)) ^ @as(u32, @truncate(bits >> 32));
+        }
+        const s2 = u[2] +% u[3];
+        const s3 = u[0] +% u[3];
+        const flags = @as(u32, if (s2 < u[3]) 4 else 0) + @as(u32, if (s3 >= u[0]) 8 else 0);
+        const expected = [4]u32{ sum[0] ^ sum[1] ^ d[0], borrow[0] +% borrow[1] *% 2 +% d[1] +% flags, folded[0] ^ s2 ^ s3, folded[1] };
+        const found = evaluatedOf(&work, work.stored[0], color, 0);
+        for (0..4) |k| try testing.expectEqual(expected[k], @as(u32, @bitCast(found[k])));
+    }
+}
+
+test "FacetBoth's remainder, quantize, dynamic index and carry shaders compile, and come on the host to what its cores' functions compute of each cell (FacetBoth 1.123)" {
+    // Each cell of the 8 by 8 at a place inside it, as the cores' twins
+    // work it out: the remainders of floats whose quotients are 0.034 or
+    // more from a whole number, which a frcp's error leaves floored as a
+    // division's (since 1.277).
+    var mod: Work = .{};
+    _ = try throughMesa(&mod, &reference.assembled_ship_mod);
+    var quantize: Work = .{};
+    _ = try throughMesa(&quantize, &reference.assembled_ship_quantize);
+    var dynamic: Work = .{};
+    _ = try throughMesa(&dynamic, &reference.assembled_ship_dynamic);
+    var dynamic_bools: Work = .{};
+    _ = try throughMesa(&dynamic_bools, &reference.assembled_ship_dynamic_bools);
+    var carry: Work = .{};
+    const carry_code = try throughMesa(&carry, &reference.glslc_ship_carry);
+    try testing.expectEqual(@as(usize, 1), integerOpsOf(&carry, .add_carry));
+    try testing.expectEqual(@as(usize, 2), integerOpsOf(&carry, .sub_borrow));
+    try testing.expectEqual(@as(usize, 2), countOf(carry_code, "sub.pushc"));
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const cx: f32 = @floatFromInt(column);
+            const cy: f32 = @floatFromInt(row);
+            const s = (cx + 0.37) / 8.0;
+            const t = (cy + 0.61) / 8.0;
+            const color = [4]f32{ s, t, 0, 0 };
+            {
+                const a = cx * 1.25 - 4.671875;
+                const b = cy * 0.375 + 0.375;
+                const c = b - 1.25;
+                const m = a - b * @floor(a / b);
+                const r = a - c * @trunc(a / c);
+                const vx = a - c * @floor(a / c);
+                const vy = b - 0.53125 * @floor(b / 0.53125);
+                const expected = [4]f32{ m * 0.25, r * 0.25 + 0.5, vx * 0.25 + 0.5, vy };
+                const found = evaluatedOf(&mod, mod.stored[0], color, 0);
+                for (0..4) |k| try testing.expectApproxEqAbs(expected[k], found[k], 1e-5);
+            }
+            {
+                const n = cx * 8.0 + cy;
+                const x = n * (1.0 / 8192.0) + 0.5;
+                const qy = quantizedOf(n * (1.0 / 524288.0));
+                const qz = quantizedOf(n * 8.0 + 65024.0);
+                const over = qz > 65504.0;
+                const expected = [4]f32{ (x - quantizedOf(x)) * 2048.0 + 0.5, qy * 8192.0, if (over) 1.0 else (qz - 65024.0) * (1.0 / 512.0), if (over) 0.25 else 0.75 };
+                try testing.expectEqual(expected, evaluatedOf(&quantize, quantize.stored[0], color, 0));
+            }
+            {
+                const i = column & 3;
+                const j = row & 3;
+                const v = [4]f32{ t, 0.25, 0.5, 0.75 };
+                var w = v;
+                w[j] = s;
+                const n = [3]f32{ cx, cy, cx + cy };
+                const expected = [4]f32{ v[i], w[1], n[@min(j, 2)] * 0.0625, w[3] };
+                try testing.expectEqual(expected, evaluatedOf(&dynamic, dynamic.stored[0], color, 0));
+            }
+            {
+                const i = column & 1;
+                const j = row & 1;
+                const b = [2]bool{ s > 0.5, t > 0.5 };
+                var c = b;
+                c[j] = s > 0.25;
+                const expected = [4]f32{ if (b[i]) 0.75 else 0.25, if (c[0]) 0.75 else 0.25, if (c[1]) 0.75 else 0.25, if (c[i]) 0.75 else 0.25 };
+                try testing.expectEqual(expected, evaluatedOf(&dynamic_bools, dynamic_bools.stored[0], color, 0));
+            }
+            {
+                // The cores' twin of each word: the sum 8 short of 2^32
+                // and the row, the column less the row either way, ~high
+                // 1 + column + row and low (1 + column)(1 + row), and of
+                // k = 1 + column, -high ceil(k / 2), low k(1 + row) and its
+                // top bit k odd.
+                const sum = cx + cy;
+                const carried = sum >= 8.0;
+                const d = cx - cy;
+                const k = cx + 1.0;
+                const expected = [4]f32{
+                    ((if (carried) sum - 8.0 else sum + 8.0) + (if (carried) @as(f32, 16.0) else 0.0)) * (1.0 / 32.0),
+                    ((if (d < 0.0) d + 16.0 else d) + (if (d < 0.0) @as(f32, 16.0) else 0.0) + (if (d > 0.0) @as(f32, 32.0) else 0.0)) * (1.0 / 64.0),
+                    (k + cy + k * (cy + 1.0)) * (1.0 / 80.0),
+                    (@ceil(k * 0.5) + k * (cy + 1.0) + (k - 2.0 * @floor(k * 0.5)) * 8.0) * (1.0 / 80.0),
+                };
+                const found = evaluatedOf(&carry, carry.stored[0], color, 0);
+                for (0..4) |part| try testing.expectApproxEqAbs(expected[part], found[part], 1e-6);
+            }
+        }
+    }
+}
+
 test "a 1D image is no gather's, of no four samples, of no projected array, its size of one integer or an array's two; and a module that declares Matrix, which Shader implies, is taken as one that does not" {
     var work: Work = .{};
     // OpImageGather of a 2D image, a cube or Rect alone (vtn_assert,
@@ -21098,6 +21662,15 @@ fn evaluatedStep(work: *const Work, values: *const [most_steps]?[4]f32, at: u16,
             const x = of(values, each.a);
             const op: Integer = @enumFromInt(each.at);
             const y = if (op.unary()) x else of(values, each.b);
+            if (op == .add_carry or op == .sub_borrow) {
+                // The word and its carry or borrow (since 1.277).
+                const u: u32 = @bitCast(x[0]);
+                const v: u32 = @bitCast(y[0]);
+                const sum = if (op == .add_carry) @addWithOverflow(u, v) else @subWithOverflow(u, v);
+                out[0] = @bitCast(sum[0]);
+                out[1] = @bitCast(@as(u32, sum[1]));
+                return out;
+            }
             const single = !op.unary() and work.steps[each.b].kind == .f32x1;
             for (0..parts) |k| {
                 const u: u32 = @bitCast(x[k]);
@@ -21126,6 +21699,7 @@ fn evaluatedStep(work: *const Work, values: *const [most_steps]?[4]f32, at: u16,
                     .pack_unorm_10 => @bitCast(unorm10sOfHalves(u, 1023)),
                     .pack_unorm_10_2 => @bitCast(unorm10sOfHalves(u, 3)),
                     .pack_10_10_10_2 => @bitCast(wordOf1010102(u, v)),
+                    .half => @bitCast(@as(u32, @as(u16, @bitCast(@as(f16, @floatCast(x[k])))))),
                     else => @bitCast(switch (op) {
                         .iadd => u +% v,
                         .isub => u -% v,
@@ -21148,13 +21722,14 @@ fn evaluatedStep(work: *const Work, values: *const [most_steps]?[4]f32, at: u16,
                 };
             }
         },
-        .abs, .negate, .recip, .log2, .floor, .rsqrt, .exp2, .sign, .sat, .round => {
+        .abs, .negate, .recip, .log2, .floor, .trunc, .rsqrt, .exp2, .sign, .sat, .round => {
             const x = of(values, each.a);
             for (0..parts) |k| out[k] = switch (each.tag) {
                 .abs => @abs(x[k]),
                 .negate => -x[k],
                 .recip => 1.0 / x[k],
                 .floor => @floor(x[k]),
+                .trunc => @trunc(x[k]),
                 // fsat's util_min_num(util_max_num(src0, 0.0), 1.0)
                 // (nir_opcodes.py:265) and fround_even (since 1.199).
                 .sat => @min(@max(x[k], 0.0), 1.0),
