@@ -15,6 +15,22 @@
 //! rtg.library retires that driver's: the framebuffer is this board's
 //! first frame from then on.
 //!
+//! **The device and its boards.** What every board of the device shares
+//! is the device's part (`Device`): the engine's registers, the display
+//! controller, the power manager's mailbox, the display's clocks with
+//! what each pipe reads and the hub's watermarks they were set for, the
+//! hot-plug lines' and the controller's servers (a hot-plug line's
+//! change has the library look again at each board whose connector it
+//! is), the page table, the lock of the I2C engine and the AUX channels,
+//! and the graphics block's engines. It is made once, as the device is
+//! attached, and is the device's data to the library. A board's own part
+//! (`Screen`) is its connector, its pipe and what it reads, its frames,
+//! its mode, whether its monitor sleeps, the infoframe it was last sent,
+//! and its pointer, overlay, bands and film, which the library allocates
+//! beside the board's handle; one lock (`Device.pipe_lock`)
+//! keeps one flip, mode set or change of the clocks at a time, whichever
+//! board asks. The board is made on the connector the firmware lit.
+//!
 //! **Flipped**, for a reason of its own: a picture copied into the one
 //! buffer the display reads, while it reads it, shows the top of one
 //! picture and the bottom of the other. Its frames are the driver's own,
@@ -239,7 +255,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 34;
+const REVISION = 35;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -253,12 +269,87 @@ const row_alignment = 256;
 /// which every size here is kept in.
 const largest_side = 0x3FFF;
 
-/// Everything the board of this driver has. The library allocates it
-/// beside the handle.
+/// What the boards of one device share - the device's part: made once,
+/// as the device is attached, and handed to the library as the device's
+/// data (`detach`). Each board reaches it (`Screen.device`); it is freed
+/// with the last board destroyed once the device is detached.
+const Device = struct {
+    sys: *ExecBase,
+    /// rtg.library, as the driver calls it.
+    rtg_base: *RtgBase,
+    /// The engine as attach found it: its registers, its memory and the
+    /// pipe the firmware lit. A board's own (`Screen.dcn`) is this with
+    /// that board's pipe and fetcher.
+    dcn: dcn.Engine,
+    /// Its boards by unit, how many of them are not yet destroyed, and
+    /// whether the device is detached.
+    boards: [pipe_count]?*Screen = @splat(null),
+    made: u32 = 0,
+    detached: bool = false,
+    /// The engine's page table onto the machine's memory, through which a
+    /// buffer of the library's is read in place of a frame, by any
+    /// board's fetcher; null where there is none and the displays read
+    /// the frames alone. Under `pipe_lock`.
+    gart: ?gart.Table = null,
+    /// The display's mailbox to the power manager and the clock
+    /// generator, and the lock that keeps one message at a time in it.
+    smu: smu.Mailbox = .{},
+    smu_lock: exec.SignalSemaphore = .{},
+    /// The display controller once started - the memory it runs with -
+    /// and the lock that keeps one asker at a time at it.
+    controller: dmub.Controller = .{},
+    controller_lock: exec.SignalSemaphore = .{},
+    /// The hot-plug lines and what they did, and the servers for them
+    /// and for the controller's outbox.
+    lines: hpd.Lines = .{},
+    hot_plug_int: exec.Interrupt = .{},
+    outbox_int: exec.Interrupt = .{},
+    /// The lock that keeps one reader at a time at the I2C engine and
+    /// the AUX channels.
+    ddc_lock: exec.SignalSemaphore = .{},
+    /// The lock a flip, a pipe taken down and up, and the clocks take, one
+    /// at a time, whichever board asks.
+    pipe_lock: exec.SignalSemaphore = .{},
+    /// The display's clocks as what its pipes read asks (`raiseTo`,
+    /// `lowerDue`): what they are worked out from, read once, under
+    /// `smu_lock`; and under `pipe_lock` what each pipe reads, by its
+    /// number - null for one that reads nothing - the demand they were
+    /// last set for, what the power manager and the pipes' dividers were
+    /// told and the hub's watermark sets last written (`hub.program`),
+    /// whether the other pipes' schedules are to be worked out anew
+    /// and the clocks lowered once the pipes have taken a change, whether
+    /// a mode set makes the change - its drops only counted - whether the
+    /// display controller still waits to be told them, and what the log
+    /// has said.
+    facts: ?bandwidth.Facts = null,
+    reading: [pipe_count]?Reading = @splat(null),
+    fitted: ?Fitted = null,
+    told: clocks.Told = .{},
+    marks: hub.Marks = @splat(0),
+    rewrite_due: bool = false,
+    lower_due: bool = false,
+    setting_mode: bool = false,
+    notify_due: bool = false,
+    fit_refused: bool = false,
+    refusal_said: u32 = 0,
+    /// The graphics block's DMA engine, as FillRect, CopyRect and
+    /// CopyRects reach it (dma.zig).
+    dma: dma.Dma = .{},
+    /// The driver's kernels on its compute engine, as BlendPixels,
+    /// BlendRect, ScalePixels, BlitTemplate and BlitPattern reach them
+    /// (kernels.zig).
+    kernels: kernels.Kernels = .{},
+};
+
+/// A board's own part: its connector, its pipe and what it reads, its
+/// mode, and its pointer, overlay, bands and film. The library allocates
+/// it beside the handle; what the boards share is the device's.
 const Screen = struct {
     sys: *ExecBase,
     /// rtg.library, as the driver calls it.
     rtg_base: *RtgBase,
+    /// The device the board is an output of.
+    device: *Device,
     /// The firmware's framebuffer, and the engine reading it: what it
     /// says of itself, read when the board is made.
     fb: uefi.Framebuffer,
@@ -271,11 +362,6 @@ const Screen = struct {
     amd_frame: ?sdk.resources.amdgpu.GPUMemory = null,
     amd_flipping: bool = false,
     flip_wanted: u64 = 0,
-    /// The engine's page table onto the machine's memory, through which a
-    /// buffer of the library's is read in place of a frame; null where
-    /// there is none and the display reads the frames alone. Under
-    /// `pipe_lock`.
-    gart: ?gart.Table = null,
     /// How far apart the rows the fetcher is told to read are, in bytes:
     /// the frames', or a buffer's read in place of one.
     scan_pitch: u32 = 0,
@@ -315,54 +401,14 @@ const Screen = struct {
     /// and whether that is on.
     frame_int: exec.Interrupt = .{},
     frame_hooked: bool = false,
-    /// The display's mailbox to the power manager and the clock
-    /// generator, and the lock that keeps one message at a time in it.
-    smu: smu.Mailbox = .{},
-    smu_lock: exec.SignalSemaphore = .{},
-    /// The display controller once started - the memory it runs with -
-    /// and the lock that keeps one asker at a time at it.
-    controller: dmub.Controller = .{},
-    controller_lock: exec.SignalSemaphore = .{},
-    /// The hot-plug lines and what they did, and the servers for them
-    /// and for the controller's outbox.
-    lines: hpd.Lines = .{},
-    hot_plug_int: exec.Interrupt = .{},
-    outbox_int: exec.Interrupt = .{},
-    /// The board's connector, and the lock that keeps one reader at a
-    /// time at the I2C engine.
+    /// The board's connector, how many times the library has looked at
+    /// it, and whether its monitor answered its brightness when last
+    /// asked - null before it was.
     connector: monitor.Connector = .{},
-    ddc_lock: exec.SignalSemaphore = .{},
-    /// How many times the library has looked at it, and whether the
-    /// monitor answered its brightness when last asked - null before it
-    /// was.
     looks: u32 = 0,
     ddcci_heard: ?bool = null,
-    /// The lock a flip and the pipe taken down and up take, one at a time.
-    pipe_lock: exec.SignalSemaphore = .{},
     /// What the last mode set did.
     last_set: rtg.tags.RtgAmdPipe = .{},
-    /// The display's clocks as what its pipes read asks (`raiseTo`,
-    /// `lowerDue`): what they are worked out from, read once, under
-    /// `smu_lock`; and under `pipe_lock` what each pipe reads, by its
-    /// number - null for one that reads nothing - the demand they were
-    /// last set for, what the power manager and the pipes' dividers were
-    /// told and the hub's watermark sets last written (`hub.program`),
-    /// whether the other pipes' schedules are to be worked out anew
-    /// and the clocks lowered once the pipes have taken a change, whether
-    /// a mode set makes the change - its drops only counted - whether the
-    /// display controller still waits to be told them, and what the log
-    /// has said.
-    facts: ?bandwidth.Facts = null,
-    reading: [pipe_count]?Reading = @splat(null),
-    fitted: ?Fitted = null,
-    told: clocks.Told = .{},
-    marks: hub.Marks = @splat(0),
-    rewrite_due: bool = false,
-    lower_due: bool = false,
-    setting_mode: bool = false,
-    notify_due: bool = false,
-    fit_refused: bool = false,
-    refusal_said: u32 = 0,
     /// The pointer as the pipe's cursor: the device's memory of its two
     /// images, null on a board whose library lays the pointer; which of
     /// them the cursor was last told to read; what it was told; and the
@@ -437,13 +483,6 @@ const Screen = struct {
     /// Whether the log has said a film's plane could not be lit, since
     /// one last was.
     film_refused: bool = false,
-    /// The graphics block's DMA engine, as FillRect, CopyRect and
-    /// CopyRects reach it (dma.zig).
-    dma: dma.Dma = .{},
-    /// The board's kernels on its compute engine, as BlendPixels,
-    /// BlendRect, ScalePixels, BlitTemplate and BlitPattern reach them
-    /// (kernels.zig).
-    kernels: kernels.Kernels = .{},
 };
 
 /// A plane the cursor is laid over too (`Screen.cursor_plane`,
@@ -488,15 +527,18 @@ fn frameServer(data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
     return 1;
 }
 
-/// A hot-plug line's change, counted.
+/// A hot-plug line's change, counted: the library looks again at each
+/// board whose connector's line it was.
 fn hotPlugServer(data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
     _ = int_number;
-    const screen: *Screen = @ptrCast(@alignCast(data.?));
-    const raised = hpd.take(screen.dcn, &screen.lines);
-    // The board's own connector's line: the library looks at it again.
-    const line = screen.connector.hpd_line;
-    if (line != monitor.no_line and raised & @as(u32, 1) << @intCast(line) != 0) {
-        drivers(screen).MonitorChanged(screen.board);
+    const device: *Device = @ptrCast(@alignCast(data.?));
+    const raised = hpd.take(device.dcn, &device.lines);
+    for (device.boards) |maybe| {
+        const screen = maybe orelse continue;
+        const line = screen.connector.hpd_line;
+        if (line != monitor.no_line and raised & @as(u32, 1) << @intCast(line) != 0) {
+            drivers(screen).MonitorChanged(screen.board);
+        }
     }
     return 1;
 }
@@ -504,29 +546,29 @@ fn hotPlugServer(data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
 /// The controller's notifications, read.
 fn outboxServer(data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
     _ = int_number;
-    const screen: *Screen = @ptrCast(@alignCast(data.?));
-    dmub.take(screen.dcn, &screen.controller);
+    const device: *Device = @ptrCast(@alignCast(data.?));
+    dmub.take(device.dcn, &device.controller);
     return 1;
 }
 
 /// The hot-plug lines listened to, and the controller where it runs;
 /// under the controller's lock.
-fn listen(screen: *Screen) void {
-    if (!screen.lines.listening) {
-        screen.hot_plug_int = .{
+fn listen(device: *Device) void {
+    if (!device.lines.listening) {
+        device.hot_plug_int = .{
             .node = .{ .type = .interrupt, .pri = 0, .name = MODULE_NAME },
-            .data = screen,
+            .data = device,
             .code = &hotPlugServer,
         };
-        _ = hpd.listen(screen.dcn, &screen.lines, &screen.hot_plug_int);
+        _ = hpd.listen(device.dcn, &device.lines, &device.hot_plug_int);
     }
-    if (screen.controller.running and !screen.controller.listening) {
-        screen.outbox_int = .{
+    if (device.controller.running and !device.controller.listening) {
+        device.outbox_int = .{
             .node = .{ .type = .interrupt, .pri = 0, .name = MODULE_NAME },
-            .data = screen,
+            .data = device,
             .code = &outboxServer,
         };
-        _ = dmub.listen(screen.dcn, &screen.controller, &screen.outbox_int);
+        _ = dmub.listen(device.dcn, &device.controller, &device.outbox_int);
     }
 }
 
@@ -603,7 +645,7 @@ fn scanFrom(screen: *Screen, picture: *const rtg.RtgBitMap) bool {
 /// the mode, or with rows or a start off the 256 bytes a fetcher reads
 /// them by - and where the table cannot map it.
 fn bufferAddress(screen: *Screen, picture: *const rtg.RtgBitMap) ?u64 {
-    const table = if (screen.gart) |*one| one else return null;
+    const table = if (screen.device.gart) |*one| one else return null;
     if (picture.width < screen.width or picture.height < screen.height) return null;
     // The buffer read until now keeps its pages, and so does the film's
     // frame.
@@ -673,7 +715,7 @@ fn showBands(screen: *Screen, bands: []const rtg.RtgBand) i32 {
     const refused = err.RTGERR_NOT_SUPPORTED;
     if (screen.asleep or !screen.amd_flipping or screen.bands_refused or screen.film != null) return refused;
     if (bands.len < 2 or bands.len > pipe_count) return refused;
-    const table = if (screen.gart) |*one| one else return refused;
+    const table = if (screen.device.gart) |*one| one else return refused;
     const engine = screen.dcn;
     // What the fetchers read now keeps its pages, and so does each band's
     // buffer once mapped.
@@ -709,7 +751,7 @@ fn showBands(screen: *Screen, bands: []const rtg.RtgBand) i32 {
     var taken: [pipe_count]u32 = undefined;
     var schedules: [pipe_count]mode.Schedule = undefined;
     const vstartup = mode.vstartupOf(engine, engine.pipe);
-    var next = screen.reading;
+    var next = screen.device.reading;
     for (screen.band_planes[1..@max(screen.band_count, 1)]) |old| next[old.index] = null;
     for (1..count) |i| {
         if (i < screen.band_count) {
@@ -871,14 +913,14 @@ fn leaveBands(screen: *Screen, address: u64, pitch: u32, now: bool) void {
     // What is left counted, the clocks raised for it where they go up,
     // and the other pipes' schedules worked out anew at the same update;
     // lowered once it is taken.
-    var next = screen.reading;
+    var next = screen.device.reading;
     for (planes) |one| next[one.index] = null;
-    if (screen.setting_mode) {
-        screen.reading = next;
+    if (screen.device.setting_mode) {
+        screen.device.reading = next;
     } else if (demandFor(screen, screen.timings, mode.vstartupOf(engine, engine.pipe), &next)) |fitted| {
         raiseTo(screen, fitted, next);
     } else {
-        screen.reading = next;
+        screen.device.reading = next;
     }
     plane.lock(engine, engine.pipe);
     plane.writePlace(engine, engine.fetcher, &whole);
@@ -902,7 +944,7 @@ fn dropBands(screen: *Screen) void {
     leaveBands(screen, screen.dcn.surface, screen.fb.pitch, false);
     screen.flip_wanted = screen.dcn.surface;
     screen.scanning = screen.fb.pixels;
-    if (!screen.setting_mode) lowerDue(screen, false);
+    if (!screen.device.setting_mode) lowerDue(screen, false);
 }
 
 /// The display told to read `frame` from its next frame on: one of the
@@ -912,8 +954,8 @@ fn flipOp(board: *rtg.RtgBoard, frame: *rtg.RtgBitMap) callconv(.c) i32 {
     if (frame.pixels == null) return err.RTGERR_BAD_ARG;
     const screen = screenOf(board);
     // Not while the pipe is down: no update would take it.
-    screen.sys.ObtainSemaphore(&screen.pipe_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+    screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
     // Asleep, the pipe is down and takes no update: the frame is where
     // the fetcher reads once it runs again, and taken a frame on, by the
     // library's clock.
@@ -1104,6 +1146,19 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
     // picture would be under the plane.
     const overlay_memory = if (cursor_memory != null) overlayMemory(found, format) else null;
 
+    // The device's part, which every board of it shares.
+    const shared: *Device = @ptrCast(@alignCast(sys.AllocVec(@sizeOf(Device), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse return err.RTGERR_NO_MEMORY));
+    shared.* = .{
+        .sys = sys,
+        .rtg_base = programs(rb),
+        .dcn = found,
+        .smu = smu.find(found),
+    };
+    sys.InitSemaphore(&shared.smu_lock);
+    sys.InitSemaphore(&shared.controller_lock);
+    sys.InitSemaphore(&shared.ddc_lock);
+    sys.InitSemaphore(&shared.pipe_lock);
+
     const board = rb.CreateBoard(driver, device, &.{
         .ops = opsFor(cursor_memory != null, overlay_memory != null, false),
         .instance_size = @sizeOf(Screen),
@@ -1115,11 +1170,15 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
         .brightness_steps = 101,
         .caps = rtg.boards.RTGBC_MIRROR_X | rtg.boards.RTGBC_MIRROR_Y | if (colours.reached(found)) rtg.boards.RTGBC_COLOR_RANGE else 0,
         .format = format,
-    }) orelse return err.RTGERR_NO_MEMORY;
+    }) orelse {
+        sys.FreeVec(shared);
+        return err.RTGERR_NO_MEMORY;
+    };
     const screen = screenOf(board);
     screen.* = .{
         .sys = sys,
         .rtg_base = programs(rb),
+        .device = shared,
         .fb = fb,
         .dcn = found,
         .width = width,
@@ -1128,23 +1187,20 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
         .bytes = bytes,
         .board = board,
         .scan_pitch = fb.pitch,
-        .smu = smu.find(found),
         .cursor_memory = cursor_memory,
         .overlay_memory = overlay_memory,
     };
-    sys.InitSemaphore(&screen.smu_lock);
+    shared.boards[board.unit] = screen;
+    shared.made += 1;
     sys.InitSemaphore(&screen.cursor_lock);
-    sys.InitSemaphore(&screen.controller_lock);
-    sys.InitSemaphore(&screen.ddc_lock);
-    sys.InitSemaphore(&screen.pipe_lock);
     screen.connector = monitor.boards(found);
     tellConnector(screen);
     // Its hot-plug lines listened to from the start, so a monitor that
     // comes or goes has the library look at the connector again.
-    listen(screen);
+    listen(shared);
     // The display controller started before the library first looks at
     // the monitor, so the board offers every mode it can set.
-    startController(screen);
+    startController(shared);
     // The board's buffers start, and their rows are rounded, as its tags
     // say; whole cache lines where they say nothing.
     const asked_alignment: u32 = @truncate(rb.GetRtgTagData(tags.RTGA_Alignment, 0, tag_list));
@@ -1152,7 +1208,14 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
     // One mode of its own: the picture the firmware lit.
     const own: rtg.RtgTimings = .{ .h_active = width, .v_active = height };
     if (rb.AddBoardMode(board, &own, @intFromEnum(format), rtg.modes.RTGMF_DEFAULT) == 0) {
+        // The device's servers off while the board they read is still
+        // there, then the board - which the library frees with its
+        // handle - and the device's part.
+        haltDevice(shared);
+        shared.boards[board.unit] = null;
+        shared.made -= 1;
         rb.DeleteBoard(board);
+        sys.FreeVec(shared);
         return err.RTGERR_NO_MEMORY;
     }
     screen.pitch = rowBytes(screen, width);
@@ -1168,7 +1231,7 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
     // page table, where the display is flipped; and a film's frames read
     // through it by a plane of their own, where planes can be lit.
     if (screen.amd_flipping) readBuffers(screen);
-    board.ops = opsFor(cursor_memory != null, overlay_memory != null, screen.gart != null and plane.reached(found));
+    board.ops = opsFor(cursor_memory != null, overlay_memory != null, screen.device.gart != null and plane.reached(found));
 
     // At most as many pictures of the mode as the board asks for, each
     // taken by the library as it is allocated. Not cleared: each is
@@ -1178,7 +1241,7 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
     // As many as the settings say of the device, else as the part does.
     const part_buffers = rb.GetRtgTagData(tags.RTGA_Buffers, 1, tag_list);
     screen.buffers = @max(@as(u32, @truncate(rb.GetRtgTagData(tags.RTGA_Buffers, part_buffers, device_tags))), 1);
-    board.direct_bands = if (screen.gart != null) pipe_count else 0;
+    board.direct_bands = if (screen.device.gart != null) pipe_count else 0;
     board.region = .{
         .size = screen.buffers * frame,
         .alignment = screen.alignment,
@@ -1186,11 +1249,11 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
             rtg.boards.RTGRF_SYSTEM_MEMORY | rtg.boards.RTGRF_DMA_MEMORY,
     };
     board.info.buffers = screen.buffers;
-    device.driver_data = screen;
+    device.driver_data = shared;
     // The graphics block, its DMA engine's queue and the board's kernels
     // started beside the board, which does not wait for them.
-    screen.kernels = .{ .image = engine_code };
-    dma.start(&screen.dma, sys, screen.dcn.gpu, &screen.kernels);
+    screen.device.kernels = .{ .image = engine_code };
+    dma.start(&screen.device.dma, sys, screen.dcn.gpu, &screen.device.kernels);
     return err.RTGERR_OK;
 }
 
@@ -1201,30 +1264,30 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
 /// says so.
 fn readBuffers(screen: *Screen) void {
     const found = screen.dcn;
-    screen.gart = gart.open(found) orelse {
+    screen.device.gart = gart.open(found) orelse {
         exec.kprintf(screen.sys, "%s: no room in the device's memory for a page table, so every picture is made in a frame\n", .{MODULE_NAME});
         return;
     };
     gart.reach(found, found.fetcher);
     screen.board.info.flags |= rtg.boards.RTGBF_DIRECT_FLIP | rtg.boards.RTGBF_SCALES;
-    exec.kprintf(screen.sys, "%s: the display reads a program's buffers through a page table at 0x%lx in the machine\n", .{ MODULE_NAME, screen.gart.?.machine });
+    exec.kprintf(screen.sys, "%s: the display reads a program's buffers through a page table at 0x%lx in the machine\n", .{ MODULE_NAME, screen.device.gart.?.machine });
 }
 
-/// The display controller started with its firmware as the board is
-/// made, so the board can set modes (`dmub.start`). Where it cannot be -
-/// in a task, which reads no files, without the firmware's files, or with
-/// a controller that does not come up - the board stays in the pipe the
-/// firmware lit, and the log says why.
-fn startController(screen: *Screen) void {
-    const sys = screen.sys;
+/// The display controller started with its firmware as the device is
+/// attached, so its boards can set modes (`dmub.start`). Where it cannot
+/// be - in a task, which reads no files, without the firmware's files, or
+/// with a controller that does not come up - the board stays in the pipe
+/// the firmware lit, and the log says why.
+fn startController(device: *Device) void {
+    const sys = device.sys;
     if (sys.FindTask(null).?.node.type != .process) {
         exec.kprintf(sys, "%s: the board is made in a task, which reads no files: the display controller is not started, and the display stays in the firmware's mode\n", .{MODULE_NAME});
         return;
     }
-    sys.ObtainSemaphore(&screen.controller_lock);
-    defer sys.ReleaseSemaphore(&screen.controller_lock);
+    sys.ObtainSemaphore(&device.controller_lock);
+    defer sys.ReleaseSemaphore(&device.controller_lock);
     var started: rtg.tags.RtgAmdController = .{};
-    const result = dmub.start(screen.dcn, &screen.controller, &started);
+    const result = dmub.start(device.dcn, &device.controller, &started);
     if (result == err.RTGERR_OK) return;
     exec.kprintf(sys, "%s: the display controller did not start (%ld, at stage %d): the display stays in the firmware's mode\n", .{ MODULE_NAME, @as(i64, result), started.stage });
 }
@@ -1245,23 +1308,22 @@ fn tellConnector(screen: *const Screen) void {
     });
 }
 
-/// The display put back on the firmware's framebuffer, where it reads
-/// the device's frame, and the frame's server off: the frame goes before
-/// the server, which giving it back waits by. The device is
-/// amdgpu.resource's, which is never given back.
+/// The board's display put back on the firmware's framebuffer, where it
+/// reads the device's frame, and the frame's server off: the frame goes
+/// before the server, which giving it back waits by. Called again, it
+/// finds nothing left to do.
 fn halt(screen: *Screen) void {
-    dma.stop(&screen.dma, screen.sys);
-    screen.sys.ObtainSemaphore(&screen.pipe_lock);
+    screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
     dropBands(screen);
     dropFilm(screen);
     screen.film = null;
     screen.film_frame = null;
-    screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+    screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
     if (screen.overlay_memory) |*memory| {
-        screen.sys.ObtainSemaphore(&screen.pipe_lock);
+        screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
         dropOverlay(screen);
         screen.overlay_memory = null;
-        screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+        screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
         dcn.freeFrame(screen.dcn, memory);
     }
     if (screen.cursor_memory) |*memory| {
@@ -1275,30 +1337,66 @@ fn halt(screen: *Screen) void {
         dcn.freeFrame(screen.dcn, memory);
     }
     giveAmdFrame(screen);
-    // The page table given back once the fetcher reads the firmware's
-    // framebuffer: kept where it might still read through it.
-    if (screen.amd_frame == null) {
-        if (screen.gart) |*table| {
-            gart.close(screen.dcn, table);
-            screen.gart = null;
-        }
-    }
     unhookFrames(screen);
-    hpd.unlisten(screen.dcn, &screen.lines, &screen.hot_plug_int);
-    dmub.unlisten(screen.dcn, &screen.controller, &screen.outbox_int);
     screen.scanning = 0;
 }
 
-/// The device is taken from the driver: the display reads the firmware's
-/// framebuffer again, as the firmware left it.
-fn detach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice) callconv(.c) void {
-    _ = driver;
-    const screen: *Screen = @ptrCast(@alignCast(device.driver_data orelse return));
-    halt(screen);
+/// The device's own parts stopped once its boards are: the page table
+/// given back where every board's fetcher reads the firmware's
+/// framebuffer - kept where one might still read through it - and the
+/// hot-plug lines' and the controller's servers taken off. The device is
+/// amdgpu.resource's, which is never given back.
+fn haltDevice(shared: *Device) void {
+    var through_table = false;
+    for (shared.boards) |maybe| {
+        const screen = maybe orelse continue;
+        if (screen.amd_frame != null) through_table = true;
+    }
+    if (!through_table) {
+        if (shared.gart) |*table| {
+            gart.close(shared.dcn, table);
+            shared.gart = null;
+        }
+    }
+    hpd.unlisten(shared.dcn, &shared.lines, &shared.hot_plug_int);
+    dmub.unlisten(shared.dcn, &shared.controller, &shared.outbox_int);
 }
 
+/// The device is taken from the driver: the graphics block's engines
+/// stopped, since they write into the boards' frames; each board's
+/// display reading the firmware's framebuffer again, as the firmware
+/// left it; the device's own parts stopped. Its boards stay the
+/// library's handles, and the device's part with them until the last of
+/// them is destroyed.
+fn detach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice) callconv(.c) void {
+    _ = driver;
+    const shared: *Device = @ptrCast(@alignCast(device.driver_data orelse return));
+    dma.stop(&shared.dma, shared.sys);
+    for (shared.boards) |maybe| {
+        if (maybe) |screen| halt(screen);
+    }
+    haltDevice(shared);
+    shared.detached = true;
+    device.driver_data = null;
+    if (shared.made == 0) shared.sys.FreeVec(shared);
+}
+
+/// A board deleted: its display halted and the board off the device's
+/// list; the device's part freed with the last board of a detached
+/// device.
 fn destroy(board: *rtg.RtgBoard) callconv(.c) void {
-    halt(screenOf(board));
+    const screen = screenOf(board);
+    const shared = screen.device;
+    halt(screen);
+    // Off the list the hot-plug server walks with every core's
+    // interrupts held off: the library frees the board after this.
+    shared.sys.Disable();
+    for (&shared.boards) |*slot| {
+        if (slot.* == screen) slot.* = null;
+    }
+    shared.sys.Enable();
+    shared.made -= 1;
+    if (shared.made == 0 and shared.detached) shared.sys.FreeVec(shared);
 }
 
 /// Bytes a row of a buffer `width` pixels wide has: the pixels, rounded
@@ -1322,8 +1420,8 @@ fn showOp(board: *rtg.RtgBoard, what: *const rtg.RtgShow) callconv(.c) i32 {
         // display itself, or nothing to do.
         if (what.flags & rtg.boards.RTGSHOW_DIRECT == 0 or what.count < 2) return err.RTGERR_OK;
         const bands = what.bands orelse return err.RTGERR_BAD_ARG;
-        screen.sys.ObtainSemaphore(&screen.pipe_lock);
-        defer screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+        screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
+        defer screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
         return showBands(screen, bands[0..what.count]);
     }
     const shown = what.mode;
@@ -1364,11 +1462,11 @@ fn showOp(board: *rtg.RtgBoard, what: *const rtg.RtgShow) callconv(.c) i32 {
     // The display's clocks set for the mode's picture and what else the
     // pipes read; the overlay's plane and the film's worked out for the
     // mode, and lit again where a set took them down.
-    screen.sys.ObtainSemaphore(&screen.pipe_lock);
+    screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
     fitPicture(screen);
     if (screen.overlay_memory != null) showOverlay(screen);
     _ = showFilm(screen, false);
-    screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+    screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
     return err.RTGERR_OK;
 }
 
@@ -1458,7 +1556,7 @@ fn cursorImage(screen: *Screen) void {
 fn mirrorOp(board: *rtg.RtgBoard, x: bool, y: bool) callconv(.c) i32 {
     const screen = screenOf(board);
     const sys = screen.sys;
-    sys.ObtainSemaphore(&screen.pipe_lock);
+    sys.ObtainSemaphore(&screen.device.pipe_lock);
     const was_x = screen.turn_x;
     const was_y = screen.turn_y;
     screen.turn_x = x;
@@ -1471,7 +1569,7 @@ fn mirrorOp(board: *rtg.RtgBoard, x: bool, y: bool) callconv(.c) i32 {
         if (code != err.RTGERR_OK) {
             screen.turn_x = was_x;
             screen.turn_y = was_y;
-            sys.ReleaseSemaphore(&screen.pipe_lock);
+            sys.ReleaseSemaphore(&screen.device.pipe_lock);
             return code;
         }
     } else {
@@ -1479,7 +1577,7 @@ fn mirrorOp(board: *rtg.RtgBoard, x: bool, y: bool) callconv(.c) i32 {
     }
     showOverlay(screen);
     _ = showFilm(screen, false);
-    sys.ReleaseSemaphore(&screen.pipe_lock);
+    sys.ReleaseSemaphore(&screen.device.pipe_lock);
     sys.ObtainSemaphore(&screen.cursor_lock);
     defer sys.ReleaseSemaphore(&screen.cursor_lock);
     screen.cursor_told.mirror_x = x;
@@ -1527,8 +1625,8 @@ fn setOverlay(board: *rtg.RtgBoard, image: ?*const rtg.RtgPointerImage) callconv
         if (one.width > rtg.boards.RTG_OVERLAY_MAX or one.height > rtg.boards.RTG_OVERLAY_MAX) return err.RTGERR_BAD_ARG;
     }
     const memory = screen.overlay_memory orelse return err.RTGERR_NOT_SUPPORTED;
-    screen.sys.ObtainSemaphore(&screen.pipe_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+    screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
     screen.overlay_image = image;
     if (image) |one| {
         // The image the plane read before: it may still read it until
@@ -1550,8 +1648,8 @@ fn setOverlay(board: *rtg.RtgBoard, image: ?*const rtg.RtgPointerImage) callconv
 /// picture.
 fn moveOverlay(board: *rtg.RtgBoard, left: i32, top: i32) callconv(.c) void {
     const screen = screenOf(board);
-    screen.sys.ObtainSemaphore(&screen.pipe_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+    screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
     screen.overlay_left = left;
     screen.overlay_top = top;
     if (screen.overlay_image != null) showOverlay(screen);
@@ -1591,7 +1689,7 @@ fn showOverlay(screen: *Screen) void {
     const left = screen.overlay_left + @as(i32, @intCast(where.view_x));
     const top = screen.overlay_top + @as(i32, @intCast(where.view_y));
     if (screen.overlay_pipe) |index| {
-        screen.reading[index] = shown;
+        screen.device.reading[index] = shown;
         const held = heldFor(screen, index) orelse return dropOverlay(screen);
         const schedule = mode.fetchSchedule(screen.timings, shown.fetch, held, vstartup) orelse return dropOverlay(screen);
         plane.move(engine, index, engine.pipe, &schedule, &where);
@@ -1605,7 +1703,7 @@ fn showOverlay(screen: *Screen) void {
     };
     // The clocks raised for the overlay as well before it is lit, the
     // other pipes worked out anew after, the clocks lowered once taken.
-    var next = screen.reading;
+    var next = screen.device.reading;
     next[index] = shown;
     const fitted = demandFor(screen, screen.timings, vstartup, &next) orelse {
         if (!screen.overlay_refused) exec.kprintf(screen.sys, "%s: the display's clocks cannot serve the overlay as well, which is not shown\n", .{MODULE_NAME});
@@ -1738,11 +1836,11 @@ fn framesPitch(screen: *const Screen) u32 {
 /// and the memory the video BIOS names. Null where the manager's table or
 /// the PLL cannot be read, read again the next time.
 fn factsOf(screen: *Screen) ?bandwidth.Facts {
-    screen.sys.ObtainSemaphore(&screen.smu_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.smu_lock);
-    if (screen.facts) |known| return known;
+    screen.sys.ObtainSemaphore(&screen.device.smu_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.smu_lock);
+    if (screen.device.facts) |known| return known;
     var table: rtg.tags.RtgAmdClocks = .{};
-    if (smu.clocks(screen.dcn, screen.smu, &table) != err.RTGERR_OK) return null;
+    if (smu.clocks(screen.dcn, screen.device.smu, &table) != err.RTGERR_OK) return null;
     if (table.disp_count == 0 or table.fabric_count == 0 or table.pll_khz == 0) return null;
     var facts: bandwidth.Facts = .{
         .display_most_khz = smu.top(table.disp_mhz[0..table.disp_count]) * 1000,
@@ -1760,7 +1858,7 @@ fn factsOf(screen: *Screen) ?bandwidth.Facts {
     };
     bandwidth.levelsOf(&facts, &table.dcf_mhz, table.dcf_count, &table.soc_voltage, fabric[0..states]);
     if (facts.count == 0) return null;
-    screen.facts = facts;
+    screen.device.facts = facts;
     const top = facts.levels[facts.count - 1];
     exec.kprintf(screen.sys, "%s: the display's clocks worked out for %d of the power manager's states, up to %d MHz in the controller, %d MHz in the fabric and %d MT/s of %d channels of %d bytes\n", .{
         MODULE_NAME,
@@ -1847,26 +1945,26 @@ fn firstLevels(facts: *const bandwidth.Facts) [4]u32 {
 /// where it changed the other pipes' schedules and the lowering left due.
 /// Holding `pipe_lock`.
 fn raiseTo(screen: *Screen, fitted: Fitted, next: [pipe_count]?Reading) void {
-    screen.reading = next;
-    const changed = if (screen.fitted) |*was| !sameFit(was, &fitted) else true;
-    screen.fitted = fitted;
+    screen.device.reading = next;
+    const changed = if (screen.device.fitted) |*was| !sameFit(was, &fitted) else true;
+    screen.device.fitted = fitted;
     if (!changed) {
-        if (screen.notify_due) notifyClocks(screen);
+        if (screen.device.notify_due) notifyClocks(screen);
         return;
     }
-    screen.rewrite_due = true;
-    screen.lower_due = true;
+    screen.device.rewrite_due = true;
+    screen.device.lower_due = true;
     const engine = screen.dcn;
-    const kept = &screen.fitted.?;
+    const kept = &screen.device.fitted.?;
     const asked = clocks.askedOf(&kept.demand, kept.pipes[0..kept.count]);
-    screen.sys.ObtainSemaphore(&screen.smu_lock);
-    clocks.startFrom(engine, screen.smu, &screen.told);
-    const levels = firstLevels(&screen.facts.?);
-    clocks.raise(engine, screen.smu, &screen.told, asked, levels);
-    screen.sys.ReleaseSemaphore(&screen.smu_lock);
+    screen.sys.ObtainSemaphore(&screen.device.smu_lock);
+    clocks.startFrom(engine, screen.device.smu, &screen.device.told);
+    const levels = firstLevels(&screen.device.facts.?);
+    clocks.raise(engine, screen.device.smu, &screen.device.told, asked, levels);
+    screen.sys.ReleaseSemaphore(&screen.device.smu_lock);
     sayRefused(screen);
     notifyClocks(screen);
-    hub.program(engine, &screen.marks, hub.marksOf(kept.demand.watermarks), false);
+    hub.program(engine, &screen.device.marks, hub.marksOf(kept.demand.watermarks), false);
 }
 
 /// The display's clocks lowered to the demand they were raised for, once
@@ -1876,15 +1974,15 @@ fn raiseTo(screen: *Screen, fitted: Fitted, next: [pipe_count]?Reading) void {
 /// hub's watermarks, the memory let into self-refresh after
 /// (`hub.program`). Holding `pipe_lock`.
 fn lowerDue(screen: *Screen, waited: bool) void {
-    if (!screen.lower_due) return;
-    screen.lower_due = false;
-    const fitted = if (screen.fitted) |*one| one else return;
+    if (!screen.device.lower_due) return;
+    screen.device.lower_due = false;
+    const fitted = if (screen.device.fitted) |*one| one else return;
     if (!waited) pace(screen, 1);
-    hub.program(screen.dcn, &screen.marks, hub.marksOf(fitted.demand.watermarks), true);
+    hub.program(screen.dcn, &screen.device.marks, hub.marksOf(fitted.demand.watermarks), true);
     const asked = clocks.askedOf(&fitted.demand, fitted.pipes[0..fitted.count]);
-    screen.sys.ObtainSemaphore(&screen.smu_lock);
-    clocks.lower(screen.dcn, screen.smu, &screen.told, asked);
-    screen.sys.ReleaseSemaphore(&screen.smu_lock);
+    screen.sys.ObtainSemaphore(&screen.device.smu_lock);
+    clocks.lower(screen.dcn, screen.device.smu, &screen.device.told, asked);
+    screen.sys.ReleaseSemaphore(&screen.device.smu_lock);
     sayRefused(screen);
     notifyClocks(screen);
 }
@@ -1895,25 +1993,25 @@ fn lowerDue(screen: *Screen, waited: bool) void {
 /// a mode set and a sleep hold it already - else at the next change.
 /// Holding `pipe_lock`.
 fn notifyClocks(screen: *Screen) void {
-    if (!screen.controller.running) {
-        screen.notify_due = false;
+    if (!screen.device.controller.running) {
+        screen.device.notify_due = false;
         return;
     }
-    if (!screen.sys.AttemptSemaphore(&screen.controller_lock)) {
-        screen.notify_due = true;
+    if (!screen.sys.AttemptSemaphore(&screen.device.controller_lock)) {
+        screen.device.notify_due = true;
         return;
     }
-    defer screen.sys.ReleaseSemaphore(&screen.controller_lock);
-    const told = &screen.told;
-    screen.notify_due = !dmub.notifyClocks(screen.dcn, &screen.controller, told.display_khz, told.pipes_khz, told.controller_khz, told.deep_sleep_khz);
+    defer screen.sys.ReleaseSemaphore(&screen.device.controller_lock);
+    const told = &screen.device.told;
+    screen.device.notify_due = !dmub.notifyClocks(screen.dcn, &screen.device.controller, told.display_khz, told.pipes_khz, told.controller_khz, told.deep_sleep_khz);
 }
 
 /// A message the power manager refused or did not answer, said on the log
 /// once.
 fn sayRefused(screen: *Screen) void {
-    const refused = screen.told.refused;
-    if (refused == 0 or refused == screen.refusal_said) return;
-    screen.refusal_said = refused;
+    const refused = screen.device.told.refused;
+    if (refused == 0 or refused == screen.device.refusal_said) return;
+    screen.device.refusal_said = refused;
     exec.kprintf(screen.sys, "%s: the power manager did not take message 0x%x for the display's clocks\n", .{ MODULE_NAME, refused });
 }
 
@@ -1923,16 +2021,16 @@ fn sayRefused(screen: *Screen) void {
 /// (`mode.syncOf`). Holding `pipe_lock` and the timing generator's
 /// update lock, so the pipe takes it with the change.
 fn writeOthers(screen: *Screen, made: []const u32) void {
-    if (!screen.rewrite_due or screen.setting_mode) return;
-    screen.rewrite_due = false;
-    const fitted = if (screen.fitted) |*one| one else return;
+    if (!screen.device.rewrite_due or screen.device.setting_mode) return;
+    screen.device.rewrite_due = false;
+    const fitted = if (screen.device.fitted) |*one| one else return;
     const engine = screen.dcn;
     const vstartup = mode.vstartupOf(engine, engine.pipe);
     var schedules: [pipe_count]mode.Schedule = undefined;
     var lit: [pipe_count]u32 = undefined;
     var count: usize = 0;
     var picture: ?usize = null;
-    for (screen.reading, 0..) |maybe, index| {
+    for (screen.device.reading, 0..) |maybe, index| {
         const one = maybe orelse continue;
         const pipe_index: u32 = @intCast(index);
         const held = fitted.heldOf(pipe_index) orelse continue;
@@ -1955,7 +2053,7 @@ fn writeOthers(screen: *Screen, made: []const u32) void {
 /// update lock of its own: after a change whose lock is its plane's.
 /// Holding `pipe_lock`.
 fn rewriteOthers(screen: *Screen, made: []const u32) void {
-    if (!screen.rewrite_due or screen.setting_mode) return;
+    if (!screen.device.rewrite_due or screen.device.setting_mode) return;
     const engine = screen.dcn;
     plane.lock(engine, engine.pipe);
     writeOthers(screen, made);
@@ -1965,7 +2063,7 @@ fn rewriteOthers(screen: *Screen, made: []const u32) void {
 /// What pipe `index` is worked out at for the demand the clocks are set
 /// for: null where they are set for none it is in.
 fn heldFor(screen: *const Screen, index: u32) ?mode.Held {
-    const fitted = if (screen.fitted) |*one| one else return null;
+    const fitted = if (screen.device.fitted) |*one| one else return null;
     return fitted.heldOf(index);
 }
 
@@ -1975,16 +2073,16 @@ fn heldFor(screen: *const Screen, index: u32) ?mode.Held {
 /// the pipes have taken it, a frame waited for; a mode set only counts
 /// it, and makes its own change. Holding `pipe_lock`.
 fn fitWithout(screen: *Screen, index: u32, lower_now: bool) void {
-    var next = screen.reading;
+    var next = screen.device.reading;
     next[index] = null;
-    if (screen.setting_mode) {
-        screen.reading = next;
+    if (screen.device.setting_mode) {
+        screen.device.reading = next;
         return;
     }
     const engine = screen.dcn;
     const fitted = demandFor(screen, screen.timings, mode.vstartupOf(engine, engine.pipe), &next) orelse {
         // What is left runs at the clocks as they are.
-        screen.reading = next;
+        screen.device.reading = next;
         return;
     };
     raiseTo(screen, fitted, next);
@@ -1999,15 +2097,15 @@ fn fitWithout(screen: *Screen, index: u32, lower_now: bool) void {
 fn fitPicture(screen: *Screen) void {
     if (screen.asleep) return;
     const engine = screen.dcn;
-    var next = screen.reading;
+    var next = screen.device.reading;
     next[engine.fetcher] = readingOf(mode.pictureFetch(screen.timings.h_active, framesPitch(screen)));
     const fitted = demandFor(screen, screen.timings, mode.vstartupOf(engine, engine.pipe), &next) orelse {
-        if (!screen.fit_refused) exec.kprintf(screen.sys, "%s: the display's clocks could not be worked out for %dx%d, so they stay as they run\n", .{ MODULE_NAME, screen.timings.h_active, screen.timings.v_active });
-        screen.fit_refused = true;
+        if (!screen.device.fit_refused) exec.kprintf(screen.sys, "%s: the display's clocks could not be worked out for %dx%d, so they stay as they run\n", .{ MODULE_NAME, screen.timings.h_active, screen.timings.v_active });
+        screen.device.fit_refused = true;
         return;
     };
-    screen.fit_refused = false;
-    const first = !screen.told.started;
+    screen.device.fit_refused = false;
+    const first = !screen.device.told.started;
     raiseTo(screen, fitted, next);
     rewriteOthers(screen, &.{});
     lowerDue(screen, false);
@@ -2016,8 +2114,8 @@ fn fitPicture(screen: *Screen) void {
 
 /// The clocks the manager was last asked for, said on the log.
 fn sayClocks(screen: *const Screen, what: [*:0]const u8) void {
-    const told = &screen.told;
-    const level = if (screen.fitted) |one| one.demand.level else 0;
+    const told = &screen.device.told;
+    const level = if (screen.device.fitted) |one| one.demand.level else 0;
     exec.kprintf(screen.sys, "%s: the display's clocks %s: display %d kHz, pipes %d kHz, the controller at least %d kHz and %d kHz in deep sleep, state %d\n", .{
         MODULE_NAME,
         what,
@@ -2095,15 +2193,15 @@ fn videoColours(matrix: u8, transfer: u8, primaries: u8, depth: u8) bool {
 fn videoOpen(board: *rtg.RtgBoard, layer: *rtg.RtgVideoLayer) callconv(.c) i32 {
     if (!videoColours(layer.matrix, layer.transfer, layer.primaries, layer.depth)) return err.RTGERR_NOT_SUPPORTED;
     const screen = screenOf(board);
-    if (screen.gart == null or !plane.reached(screen.dcn)) return err.RTGERR_NOT_SUPPORTED;
+    if (screen.device.gart == null or !plane.reached(screen.dcn)) return err.RTGERR_NOT_SUPPORTED;
     const under = layer.flags & rtg.RTGVLF_UNDER != 0;
     layer.key = if (under) video_key else 0;
     layer.max_width = video_max_side;
     layer.max_height = video_max_side;
     layer.max_up = video_max_up;
     layer.max_down = video_max_down;
-    screen.sys.ObtainSemaphore(&screen.pipe_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+    screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
     if (screen.film != null) return err.RTGERR_IN_USE;
     dropBands(screen);
     screen.film = layer;
@@ -2118,13 +2216,13 @@ fn videoOpen(board: *rtg.RtgBoard, layer: *rtg.RtgVideoLayer) callconv(.c) i32 {
 /// and a frame waited for, so that the last frame is no longer read.
 fn videoClose(board: *rtg.RtgBoard, layer: *rtg.RtgVideoLayer) callconv(.c) void {
     const screen = screenOf(board);
-    screen.sys.ObtainSemaphore(&screen.pipe_lock);
+    screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
     if (screen.film == layer) {
         dropFilm(screen);
         screen.film = null;
         screen.film_frame = null;
     }
-    screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+    screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
     pace(screen, 1);
 }
 
@@ -2133,8 +2231,8 @@ fn videoClose(board: *rtg.RtgBoard, layer: *rtg.RtgVideoLayer) callconv(.c) void
 /// scale into its place, is not kept: nothing is shown.
 fn videoShow(board: *rtg.RtgBoard, layer: *rtg.RtgVideoLayer, picture: ?*const rtg.RtgYuv, src: ?*const rtg.RtgRect) callconv(.c) i32 {
     const screen = screenOf(board);
-    screen.sys.ObtainSemaphore(&screen.pipe_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+    screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
     if (screen.film != layer) return err.RTGERR_BAD_ARG;
     const one = picture orelse {
         screen.film_frame = null;
@@ -2160,8 +2258,8 @@ fn videoShow(board: *rtg.RtgBoard, layer: *rtg.RtgVideoLayer, picture: ?*const r
 /// into it.
 fn videoMove(board: *rtg.RtgBoard, layer: *rtg.RtgVideoLayer, place: *const rtg.RtgRect) callconv(.c) i32 {
     const screen = screenOf(board);
-    screen.sys.ObtainSemaphore(&screen.pipe_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+    screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
     if (screen.film != layer) return err.RTGERR_BAD_ARG;
     screen.film_place = place.*;
     return showFilm(screen, false);
@@ -2248,7 +2346,7 @@ fn showFilm(screen: *Screen, wait: bool) i32 {
         dropFilm(screen);
         return refused;
     };
-    const table = if (screen.gart) |*held| held else return refused;
+    const table = if (screen.device.gart) |*held| held else return refused;
     const rows: u32 = @intCast(part.y + part.height);
     const addresses = filmAddresses(screen, table, &one, rows) orelse {
         dropFilm(screen);
@@ -2276,7 +2374,7 @@ fn showFilm(screen: *Screen, wait: bool) i32 {
     // The clocks raised for what it reads before it is lit or moved, the
     // other pipes worked out anew after, the clocks lowered once taken.
     const vstartup = mode.vstartupOf(engine, engine.pipe);
-    var next = screen.reading;
+    var next = screen.device.reading;
     next[index] = readingOf(fetch);
     const fitted = demandFor(screen, screen.timings, vstartup, &next) orelse {
         if (!screen.film_refused) exec.kprintf(screen.sys, "%s: the display's clocks cannot serve the film as well, which is not shown\n", .{MODULE_NAME});
@@ -2398,8 +2496,8 @@ fn dropFilm(screen: *Screen) void {
 /// the I2C engine.
 fn detectOp(board: *rtg.RtgBoard, into: *rtg.modes.RtgDetect) callconv(.c) i32 {
     const screen = screenOf(board);
-    screen.sys.ObtainSemaphore(&screen.ddc_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.ddc_lock);
+    screen.sys.ObtainSemaphore(&screen.device.ddc_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.ddc_lock);
     screen.looks +%= 1;
     return monitor.detect(screen.dcn, screen.connector, into);
 }
@@ -2413,7 +2511,7 @@ fn detectOp(board: *rtg.RtgBoard, into: *rtg.modes.RtgDetect) callconv(.c) i32 {
 fn checkModeOp(board: *rtg.RtgBoard, timings: *const rtg.RtgTimings) callconv(.c) i32 {
     const screen = screenOf(board);
     if (monitor.isLit(screen.dcn, timings.*)) return err.RTGERR_OK;
-    if (!screen.controller.running) return err.RTGERR_BAD_MODE;
+    if (!screen.device.controller.running) return err.RTGERR_BAD_MODE;
     if (screen.connector.kind != sdk.resources.amdgpu.GPUCONNECTOR_HDMI and screen.connector.kind != sdk.resources.amdgpu.GPUCONNECTOR_DVI) return err.RTGERR_BAD_MODE;
     var alone: [pipe_count]?Reading = undefined;
     _ = modeFit(screen, timings, &alone) orelse return err.RTGERR_BAD_MODE;
@@ -2483,8 +2581,8 @@ fn coloursFor(screen: *Screen) void {
     var said: rtg.RtgMonitorInfo = .{};
     _ = screen.rtg_base.GetBoardMonitor(screen.board, &said, @sizeOf(rtg.RtgMonitorInfo));
     const output = colours.outputFor(&said, &screen.timings, screen.board.info.color_range);
-    screen.sys.ObtainSemaphore(&screen.pipe_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+    screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
     const out = mode.outputOf(engine, engine.pipe);
     const was = colours.rangeOf(engine, out);
     colours.setRange(engine, out, output.limited);
@@ -2533,11 +2631,11 @@ fn powerOp(board: *rtg.RtgBoard, state: u32) callconv(.c) i32 {
     const screen = screenOf(board);
     const sys = screen.sys;
     const asleep = state == rtg.boards.RTGPWR_ASLEEP;
-    sys.ObtainSemaphore(&screen.controller_lock);
-    defer sys.ReleaseSemaphore(&screen.controller_lock);
-    if (!screen.controller.running) return @intCast(rtg.boards.RTGPWR_BLANK);
-    sys.ObtainSemaphore(&screen.pipe_lock);
-    defer sys.ReleaseSemaphore(&screen.pipe_lock);
+    sys.ObtainSemaphore(&screen.device.controller_lock);
+    defer sys.ReleaseSemaphore(&screen.device.controller_lock);
+    if (!screen.device.controller.running) return @intCast(rtg.boards.RTGPWR_BLANK);
+    sys.ObtainSemaphore(&screen.device.pipe_lock);
+    defer sys.ReleaseSemaphore(&screen.device.pipe_lock);
     const code = if (asleep) sleepLink(screen, screen.pixel_clock_hz) else wakeLink(screen);
     if (code != err.RTGERR_OK) return code;
     if (!asleep) {
@@ -2560,8 +2658,8 @@ fn powerOp(board: *rtg.RtgBoard, state: u32) callconv(.c) i32 {
 fn setBrightnessOp(board: *rtg.RtgBoard, percent: u32) callconv(.c) i32 {
     const screen = screenOf(board);
     if (!monitor.readsOverI2c(screen.connector)) return err.RTGERR_NOT_SUPPORTED;
-    screen.sys.ObtainSemaphore(&screen.ddc_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.ddc_lock);
+    screen.sys.ObtainSemaphore(&screen.device.ddc_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.ddc_lock);
     var hook: utility.Hook = .{ .entry = &ddcTransfer, .data = screen };
     var value: u32 = 0;
     var most: u32 = 0;
@@ -2578,8 +2676,8 @@ fn setBrightnessOp(board: *rtg.RtgBoard, percent: u32) callconv(.c) i32 {
 fn brightnessOp(board: *rtg.RtgBoard) callconv(.c) i32 {
     const screen = screenOf(board);
     if (!monitor.readsOverI2c(screen.connector)) return err.RTGERR_NOT_SUPPORTED;
-    screen.sys.ObtainSemaphore(&screen.ddc_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.ddc_lock);
+    screen.sys.ObtainSemaphore(&screen.device.ddc_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.ddc_lock);
     var hook: utility.Hook = .{ .entry = &ddcTransfer, .data = screen };
     var value: u32 = 0;
     var most: u32 = 0;
@@ -2626,12 +2724,12 @@ fn sleepLink(screen: *Screen, pixel_hz: u32) i32 {
     sound.soundDown(screen.dcn);
     var stage: u32 = 0;
     const started = screen.sys.UptimeUs();
-    const code = pipe.sleep(screen.dcn, &screen.controller, screen.connector, pixel_hz, &screen.sleeping, &stage);
+    const code = pipe.sleep(screen.dcn, &screen.device.controller, screen.connector, pixel_hz, &screen.sleeping, &stage);
     if (code != err.RTGERR_OK) {
         exec.kprintf(screen.sys, "%s: the monitor not put to sleep (%ld), stopped at stage %d\n", .{ MODULE_NAME, @as(i64, code), stage });
         if (stage >= rtg.tags.RTG_AMD_PIPE_MUTED) {
             var back: u32 = 0;
-            _ = pipe.wake(screen.dcn, &screen.controller, &screen.sleeping, &back);
+            _ = pipe.wake(screen.dcn, &screen.device.controller, &screen.sleeping, &back);
         }
         soundFor(screen);
         showOverlay(screen);
@@ -2653,7 +2751,7 @@ fn wakeLink(screen: *Screen) i32 {
     if (!screen.asleep) return err.RTGERR_OK;
     var stage: u32 = 0;
     const started = screen.sys.UptimeUs();
-    const code = pipe.wake(screen.dcn, &screen.controller, &screen.sleeping, &stage);
+    const code = pipe.wake(screen.dcn, &screen.device.controller, &screen.sleeping, &stage);
     if (code != err.RTGERR_OK) {
         exec.kprintf(screen.sys, "%s: the monitor not woken (%ld), stopped at stage %d\n", .{ MODULE_NAME, @as(i64, code), stage });
         return code;
@@ -2692,12 +2790,12 @@ fn setMode(screen: *Screen, timings: *const rtg.RtgTimings) i32 {
         sends_avi = drivers(screen).BuildAviInfoFrame(timings, aviFlags(&said, timings, output), &avi) == rtg.RTG_AVI_BYTES;
     }
 
-    sys.ObtainSemaphore(&screen.controller_lock);
-    defer sys.ReleaseSemaphore(&screen.controller_lock);
-    if (!screen.controller.running) return err.RTGERR_NOT_SUPPORTED;
+    sys.ObtainSemaphore(&screen.device.controller_lock);
+    defer sys.ReleaseSemaphore(&screen.device.controller_lock);
+    if (!screen.device.controller.running) return err.RTGERR_NOT_SUPPORTED;
 
-    sys.ObtainSemaphore(&screen.pipe_lock);
-    defer sys.ReleaseSemaphore(&screen.pipe_lock);
+    sys.ObtainSemaphore(&screen.device.pipe_lock);
+    defer sys.ReleaseSemaphore(&screen.device.pipe_lock);
     // A monitor asleep is woken for the set and put to sleep again after.
     const was_asleep = screen.asleep;
     if (was_asleep) {
@@ -2712,21 +2810,21 @@ fn setMode(screen: *Screen, timings: *const rtg.RtgTimings) i32 {
     // A plane goes down with the pipe; the show lights it again. The
     // clocks raised for the mode first - for its picture alone, and what
     // runs now still served - and lowered once it runs.
-    screen.setting_mode = true;
+    screen.device.setting_mode = true;
     dropOverlay(screen);
     dropBands(screen);
     dropFilm(screen);
-    screen.setting_mode = false;
+    screen.device.setting_mode = false;
     raiseTo(screen, made.fitted, alone);
-    const code = pipe.set(screen.dcn, &screen.controller, screen.connector, &new, hdmi, if (sends_avi) &avi else null, screen.pixel_clock_hz, &screen.last_set);
+    const code = pipe.set(screen.dcn, &screen.device.controller, screen.connector, &new, hdmi, if (sends_avi) &avi else null, screen.pixel_clock_hz, &screen.last_set);
     const done = &screen.last_set;
     if (code != err.RTGERR_OK) {
         // Held where they were raised to, for whatever runs.
-        screen.lower_due = false;
+        screen.device.lower_due = false;
         exec.kprintf(sys, "%s: %dx%d at %d kHz not set (%ld), stopped at stage %d\n", .{ MODULE_NAME, new.width, new.height, timings.pixel_clock_hz / 1000, @as(i64, code), done.stage });
         return code;
     }
-    screen.rewrite_due = false;
+    screen.device.rewrite_due = false;
     lowerDue(screen, false);
     screen.dcn.width = new.width;
     screen.dcn.height = new.height;
@@ -2735,7 +2833,7 @@ fn setMode(screen: *Screen, timings: *const rtg.RtgTimings) i32 {
     screen.avi_sent = if (sends_avi) avi else null;
     sleep_at = timings.pixel_clock_hz;
     crc.fit(screen.dcn);
-    if (screen.gart != null) gart.reach(screen.dcn, screen.dcn.fetcher);
+    if (screen.device.gart != null) gart.reach(screen.dcn, screen.dcn.fetcher);
     screen.bands_refused = false;
     exec.kprintf(sys, "%s: the display set to %dx%d at %d kHz on %s, display clock %d kHz, pipes %d kHz, down for %d us%s\n", .{
         MODULE_NAME,
@@ -2743,8 +2841,8 @@ fn setMode(screen: *Screen, timings: *const rtg.RtgTimings) i32 {
         new.height,
         timings.pixel_clock_hz / 1000,
         if (hdmi) @as([*:0]const u8, "HDMI") else "DVI",
-        screen.told.display_khz,
-        screen.told.pipes_khz,
+        screen.device.told.display_khz,
+        screen.device.told.pipes_khz,
         done.down_us,
         if (done.underflow != 0) @as([*:0]const u8, ", and it ran short of pixels") else "",
     });
@@ -2767,26 +2865,26 @@ fn control(board: *rtg.RtgBoard, what: u32, value: isize) callconv(.c) isize {
     switch (what) {
         // Back once the process starting the graphics block has ended.
         rtg.boards.RTGCTRL_SETTLED => {
-            dma.settle(&screen.dma, screen.sys);
+            dma.settle(&screen.device.dma, screen.sys);
             return err.RTGERR_OK;
         },
-        rtg.tags.RTGCTRL_AMD_ENGINE => return dma.setRule(&screen.dma, value) orelse err.RTGERR_BAD_ARG,
+        rtg.tags.RTGCTRL_AMD_ENGINE => return dma.setRule(&screen.device.dma, value) orelse err.RTGERR_BAD_ARG,
         rtg.tags.RTGCTRL_AMD_FIRMWARE => {
-            screen.sys.ObtainSemaphore(&screen.smu_lock);
-            defer screen.sys.ReleaseSemaphore(&screen.smu_lock);
-            return smu.version(screen.sys, screen.smu);
+            screen.sys.ObtainSemaphore(&screen.device.smu_lock);
+            defer screen.sys.ReleaseSemaphore(&screen.device.smu_lock);
+            return smu.version(screen.sys, screen.device.smu);
         },
         rtg.tags.RTGCTRL_AMD_CLOCKS => {
             if (value == 0) return err.RTGERR_BAD_ARG;
             const into: *rtg.tags.RtgAmdClocks = @ptrFromInt(@as(usize, @bitCast(value)));
-            screen.sys.ObtainSemaphore(&screen.pipe_lock);
-            const told = screen.told;
-            const fitted = screen.fitted;
-            const marks = screen.marks;
-            screen.sys.ReleaseSemaphore(&screen.pipe_lock);
-            screen.sys.ObtainSemaphore(&screen.smu_lock);
-            defer screen.sys.ReleaseSemaphore(&screen.smu_lock);
-            const code = smu.clocks(screen.dcn, screen.smu, into);
+            screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
+            const told = screen.device.told;
+            const fitted = screen.device.fitted;
+            const marks = screen.device.marks;
+            screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
+            screen.sys.ObtainSemaphore(&screen.device.smu_lock);
+            defer screen.sys.ReleaseSemaphore(&screen.device.smu_lock);
+            const code = smu.clocks(screen.dcn, screen.device.smu, into);
             clocks.readDividers(screen.dcn, into);
             if (told.started) {
                 into.asked_dcf_khz = told.controller_khz;
@@ -2810,30 +2908,30 @@ fn control(board: *rtg.RtgBoard, what: u32, value: isize) callconv(.c) isize {
                 const timed = mode.fetcherControl(screen.dcn, @intCast(index)) & mode.hubp_ttu_off == 0;
                 if (timed) into.timed_pipes |= @as(u32, 1) << @intCast(index);
             }
-            into.fabric_now_mhz = smu.fabricNow(screen.sys, screen.smu);
+            into.fabric_now_mhz = smu.fabricNow(screen.sys, screen.device.smu);
             return code;
         },
         rtg.tags.RTGCTRL_AMD_CONTROLLER, rtg.tags.RTGCTRL_AMD_START_CONTROLLER => {
             if (value == 0) return err.RTGERR_BAD_ARG;
             const into: *rtg.tags.RtgAmdController = @ptrFromInt(@as(usize, @bitCast(value)));
-            screen.sys.ObtainSemaphore(&screen.controller_lock);
-            defer screen.sys.ReleaseSemaphore(&screen.controller_lock);
+            screen.sys.ObtainSemaphore(&screen.device.controller_lock);
+            defer screen.sys.ReleaseSemaphore(&screen.device.controller_lock);
             if (what == rtg.tags.RTGCTRL_AMD_CONTROLLER) {
                 into.* = .{};
                 dmub.read(screen.dcn, into);
-                into.firmware = screen.controller.version;
+                into.firmware = screen.device.controller.version;
                 return err.RTGERR_OK;
             }
-            return dmub.start(screen.dcn, &screen.controller, into);
+            return dmub.start(screen.dcn, &screen.device.controller, into);
         },
         rtg.tags.RTGCTRL_AMD_EVENTS => {
             if (value == 0) return err.RTGERR_BAD_ARG;
             const into: *rtg.tags.RtgAmdEvents = @ptrFromInt(@as(usize, @bitCast(value)));
-            screen.sys.ObtainSemaphore(&screen.controller_lock);
-            defer screen.sys.ReleaseSemaphore(&screen.controller_lock);
-            listen(screen);
+            screen.sys.ObtainSemaphore(&screen.device.controller_lock);
+            defer screen.sys.ReleaseSemaphore(&screen.device.controller_lock);
+            listen(screen.device);
             if (into.poke != 0) {
-                if (!hpd.poke(screen.dcn, &screen.lines, into.poke -% 1)) return err.RTGERR_BAD_ARG;
+                if (!hpd.poke(screen.dcn, &screen.device.lines, into.poke -% 1)) return err.RTGERR_BAD_ARG;
                 // The line's filter and the ring's way take a few
                 // milliseconds; the count is read past them.
                 var never: exec.Waitable = .{};
@@ -2841,11 +2939,11 @@ fn control(board: *rtg.RtgBoard, what: u32, value: isize) callconv(.c) isize {
                 _ = screen.sys.WaitForAny(&list, 1, 50_000);
             }
             into.* = .{};
-            into.lines_heard = @intFromBool(screen.lines.listening);
-            into.hot_plug_interrupts = screen.lines.interrupts;
-            into.line_changes = screen.lines.changes;
+            into.lines_heard = @intFromBool(screen.device.lines.listening);
+            into.hot_plug_interrupts = screen.device.lines.interrupts;
+            into.line_changes = screen.device.lines.changes;
             hpd.read(screen.dcn, into);
-            dmub.counts(&screen.controller, into);
+            dmub.counts(&screen.device.controller, into);
             into.connector_looks = screen.looks;
             return err.RTGERR_OK;
         },
@@ -2853,21 +2951,21 @@ fn control(board: *rtg.RtgBoard, what: u32, value: isize) callconv(.c) isize {
             if (value == 0) return err.RTGERR_BAD_ARG;
             const request: *rtg.tags.RtgAmdAux = @ptrFromInt(@as(usize, @bitCast(value)));
             if (request.through == rtg.tags.RTG_AMD_AUX_BY_ENGINE) return auxByEngine(screen, request);
-            screen.sys.ObtainSemaphore(&screen.controller_lock);
-            defer screen.sys.ReleaseSemaphore(&screen.controller_lock);
-            listen(screen);
-            if (!screen.controller.listening) return err.RTGERR_NOT_SUPPORTED;
+            screen.sys.ObtainSemaphore(&screen.device.controller_lock);
+            defer screen.sys.ReleaseSemaphore(&screen.device.controller_lock);
+            listen(screen.device);
+            if (!screen.device.controller.listening) return err.RTGERR_NOT_SUPPORTED;
             aux.read(screen.dcn, request.instance, &request.found);
             if (!aux.ready(screen.dcn, request.instance)) return err.RTGERR_IN_USE;
-            const result = dmub.aux(screen.dcn, &screen.controller, request);
+            const result = dmub.aux(screen.dcn, &screen.device.controller, request);
             aux.read(screen.dcn, request.instance, &request.after);
             return result;
         },
         rtg.tags.RTGCTRL_AMD_EDID => {
             if (value == 0) return err.RTGERR_BAD_ARG;
             const into: *rtg.tags.RtgAmdEdid = @ptrFromInt(@as(usize, @bitCast(value)));
-            screen.sys.ObtainSemaphore(&screen.ddc_lock);
-            defer screen.sys.ReleaseSemaphore(&screen.ddc_lock);
+            screen.sys.ObtainSemaphore(&screen.device.ddc_lock);
+            defer screen.sys.ReleaseSemaphore(&screen.device.ddc_lock);
             return monitor.edid(screen.dcn, screen.connector, into);
         },
         rtg.tags.RTGCTRL_AMD_CRC => {
@@ -2878,18 +2976,18 @@ fn control(board: *rtg.RtgBoard, what: u32, value: isize) callconv(.c) isize {
         rtg.tags.RTGCTRL_AMD_PIPE => {
             if (value == 0) return err.RTGERR_BAD_ARG;
             const into: *rtg.tags.RtgAmdPipe = @ptrFromInt(@as(usize, @bitCast(value)));
-            screen.sys.ObtainSemaphore(&screen.controller_lock);
-            defer screen.sys.ReleaseSemaphore(&screen.controller_lock);
-            screen.sys.ObtainSemaphore(&screen.pipe_lock);
-            defer screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+            screen.sys.ObtainSemaphore(&screen.device.controller_lock);
+            defer screen.sys.ReleaseSemaphore(&screen.device.controller_lock);
+            screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
+            defer screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
             if (screen.asleep) return err.RTGERR_NO_DISPLAY;
-            return pipe.cycle(screen.dcn, &screen.controller, screen.connector, screen.pixel_clock_hz, into);
+            return pipe.cycle(screen.dcn, &screen.device.controller, screen.connector, screen.pixel_clock_hz, into);
         },
         rtg.tags.RTGCTRL_AMD_MODE => {
             if (value == 0) return err.RTGERR_BAD_ARG;
             const into: *rtg.tags.RtgAmdPipe = @ptrFromInt(@as(usize, @bitCast(value)));
-            screen.sys.ObtainSemaphore(&screen.pipe_lock);
-            defer screen.sys.ReleaseSemaphore(&screen.pipe_lock);
+            screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
+            defer screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
             into.* = screen.last_set;
             return err.RTGERR_OK;
         },
@@ -2902,8 +3000,8 @@ fn control(board: *rtg.RtgBoard, what: u32, value: isize) callconv(.c) isize {
 fn auxByEngine(screen: *Screen, request: *rtg.tags.RtgAmdAux) isize {
     if (request.length > request.data.len) return err.RTGERR_BAD_ARG;
     if (request.instance >= aux.lines) return err.RTGERR_BAD_ARG;
-    screen.sys.ObtainSemaphore(&screen.ddc_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.ddc_lock);
+    screen.sys.ObtainSemaphore(&screen.device.ddc_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.ddc_lock);
     aux.read(screen.dcn, request.instance, &request.found);
     const reply = aux.transfer(screen.dcn, request.instance, dmub.auxAction(request), request.address, request.data[0..request.length]);
     aux.read(screen.dcn, request.instance, &request.after);
@@ -2950,42 +3048,42 @@ const engine_ops = rtg.boards.RtgEngineOps{
 
 fn blitTemplateOp(board: *rtg.RtgBoard, bitmap: *rtg.RtgBitMap, area: *const rtg.RtgRect, shape: *const rtg.RtgTemplate) callconv(.c) i32 {
     const screen = screenOf(board);
-    return kernels.blitTemplate(&screen.kernels, &screen.dma, screen.sys, screen.rtg_base, bitmap, area, shape);
+    return kernels.blitTemplate(&screen.device.kernels, &screen.device.dma, screen.sys, screen.rtg_base, bitmap, area, shape);
 }
 
 fn blitPatternOp(board: *rtg.RtgBoard, bitmap: *rtg.RtgBitMap, area: *const rtg.RtgRect, tile: *const rtg.RtgPattern) callconv(.c) i32 {
     const screen = screenOf(board);
-    return kernels.blitPattern(&screen.kernels, &screen.dma, screen.sys, screen.rtg_base, bitmap, area, tile);
+    return kernels.blitPattern(&screen.device.kernels, &screen.device.dma, screen.sys, screen.rtg_base, bitmap, area, tile);
 }
 
 fn blendPixelsOp(board: *rtg.RtgBoard, bitmap: *rtg.RtgBitMap, area: *const rtg.RtgRect, picture: *const rtg.RtgPixels, alpha: u32) callconv(.c) i32 {
     const screen = screenOf(board);
-    return kernels.blendPixels(&screen.kernels, &screen.dma, screen.sys, bitmap, area, picture, alpha);
+    return kernels.blendPixels(&screen.device.kernels, &screen.device.dma, screen.sys, bitmap, area, picture, alpha);
 }
 
 fn blendRectOp(board: *rtg.RtgBoard, bitmap: *rtg.RtgBitMap, area: *const rtg.RtgRect, pen: u32) callconv(.c) i32 {
     const screen = screenOf(board);
-    return kernels.blendRect(&screen.kernels, &screen.dma, screen.sys, bitmap, area, pen);
+    return kernels.blendRect(&screen.device.kernels, &screen.device.dma, screen.sys, bitmap, area, pen);
 }
 
 fn scalePixelsOp(board: *rtg.RtgBoard, bitmap: *rtg.RtgBitMap, area: *const rtg.RtgRect, picture: *const rtg.RtgPixels, width: u32, height: u32) callconv(.c) i32 {
     const screen = screenOf(board);
-    return kernels.scalePixels(&screen.kernels, &screen.dma, screen.sys, bitmap, area, picture, width, height);
+    return kernels.scalePixels(&screen.device.kernels, &screen.device.dma, screen.sys, bitmap, area, picture, width, height);
 }
 
 fn fillRectOp(board: *rtg.RtgBoard, bitmap: *rtg.RtgBitMap, area: *const rtg.RtgRect, colour: u32) callconv(.c) i32 {
     const screen = screenOf(board);
-    return dma.fill(&screen.dma, screen.sys, screen.rtg_base, bitmap, area, colour);
+    return dma.fill(&screen.device.dma, screen.sys, screen.rtg_base, bitmap, area, colour);
 }
 
 fn copyRectOp(board: *rtg.RtgBoard, src: *rtg.RtgBitMap, dest: *rtg.RtgBitMap, one: *const rtg.RtgCopy) callconv(.c) i32 {
     const screen = screenOf(board);
-    return dma.copy(&screen.dma, screen.sys, screen.rtg_base, src, dest, @as(*const [1]rtg.RtgCopy, one));
+    return dma.copy(&screen.device.dma, screen.sys, screen.rtg_base, src, dest, @as(*const [1]rtg.RtgCopy, one));
 }
 
 fn copyRectsOp(board: *rtg.RtgBoard, src: *rtg.RtgBitMap, dest: *rtg.RtgBitMap, copies: [*]const rtg.RtgCopy, count: u32) callconv(.c) i32 {
     const screen = screenOf(board);
-    return dma.copy(&screen.dma, screen.sys, screen.rtg_base, src, dest, copies[0..count]);
+    return dma.copy(&screen.device.dma, screen.sys, screen.rtg_base, src, dest, copies[0..count]);
 }
 
 /// The same with the pointer the pipe's cursor, the overlay a plane, a
