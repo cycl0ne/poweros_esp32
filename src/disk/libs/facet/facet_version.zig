@@ -8858,4 +8858,384 @@ pub const LIBRARY_VERSION = 1;
 /// NIR nir_opt_algebraic_late reshapes (:3718-3724), and FMod, FRem,
 /// QuantizeToF16, the dynamic extract and insert and the carry and
 /// extended multiplies (1.277), are refused (facet-wide).
-pub const LIBRARY_REVISION = 275;
+///
+/// 276: **OpIsNan, OpIsInf, OpFOrdNotEqual and OpFUnordEqual** (docs/
+/// facet-vulkan10.md item 59), which the V3D's profile refused. vtn makes
+/// them fneu(x, x), feq(|x|, inf), and the iand of fneu(a, b) with the
+/// feqs of each and itself, the ior of feq(a, b) with the fneus
+/// (vtn_alu.c:890-928, :930-951, :988-1013); of vectors, each component's.
+/// After the algebraic loop the walk runs v3d's late one (vir.c:2087-2100):
+/// nir_opt_algebraic_late's rules (`Order.lateRule`) then constant
+/// folding, dce and cse, until the rules change nothing. Four of them are
+/// ported: the ordered not-equal the ior of an flt each way, of 0.0 the
+/// flt of 0.0 and the fabs, and the unordered equal the inot of either
+/// (nir_opt_algebraic.py:3718, :3719, :3723, :3724). nir_opt_cse takes
+/// an OpFOrdGreaterThan for the flt of its two swapped, which the walk's
+/// cse did not (`nirComparison`). Not ported (facet-wide): the rules'
+/// fneg and fabs variants and :770-771, :802-803, which give the same
+/// result here; the other late rules (:3693-3714, :3726-3731), slower,
+/// not wrong; nir_analyze_fp_class, so a feq of a float Mesa proves a
+/// number is kept (:1721).
+///
+/// 277: **OpFMod, OpFRem, OpQuantizeToF16, OpVectorExtractDynamic,
+/// OpVectorInsertDynamic, OpIAddCarry, OpISubBorrow, OpUMulExtended and
+/// OpSMulExtended** (docs/facet-vulkan10.md item 59), which the V3D's
+/// profile refused. Each is lowered as v3dv has NIR do it, a float at a
+/// time, nir_lower_alu_to_scalar running before nir_opt_algebraic
+/// (v3dv_pipeline.c:404, :413):
+/// - fmod and frem a - b * ffloor(a / b), of frem ftrunc, the fdiv a times
+///   frcp(b) (nir_opt_algebraic.py:2518-2519, :1918);
+/// - fquantize2f16 the bcsel of |a| < 2^-14, the iand of a and its sign
+///   bit, and f2f32 of f2f16_rtne(a) (:3530-3536), a new integer operation
+///   `half` the V3D's FMOV packed to its low half (nir_to_vir.c:1563-1567);
+/// - an extract at an index computed at run time the bcsels of
+///   nir_select_from_ssa_def_array, an insert the bcsel of each component
+///   of the ieq of the index and its place, of a constant index the
+///   component or the vec, 0 or the vector past it (nir_builder.h:
+///   965-1060), of floats, integers and bools;
+/// - IAddCarry and ISubBorrow the iadd or isub and the b2i32 of an ult
+///   (vtn_alu.c:831-850), which v3d's nir_opt_uadd_carry (vir.c:2102) makes
+///   uadd_with_carry_out and usub_with_borrow_out (`Order.uaddCarry`, new
+///   integer operations `add_carry` and `sub_borrow`): ADD or SUB pushing
+///   C and the 1 or 0 of the flag (nir_to_vir.c:1393-1404, :1297-1306);
+/// - UMulExtended and SMulExtended the imul and the umul_high or imul_high
+///   nir_opt_algebraic makes of the 64-bit product's halves (:198-199,
+///   :2094-2095), the high word of four 16-bit products (`mulHigh`,
+///   nir_lower_alu.c:119-158).
+/// Not ported: nir_opt_uadd_carry of an iadd or isub of vectors the walk
+/// keeps whole, which Mesa has split and so matches (V3D-only, the pass
+/// being v3d's alone).
+///
+/// 278: **Helper functions** (docs/facet-vulkan10.md item 59):
+/// OpFunctionParameter, OpFunctionCall, OpReturnValue, a return before a
+/// function's end and OpUnreachable, which the V3D's profile refused.
+/// vk_spirv_to_nir lowers the functions' variables' initializers, lowers
+/// the returns and inlines every call (vk_nir.c:301-303), and
+/// `driver/v3d/functions.zig` does the same on the words before the walk
+/// reads them (facet-wide, the Vulkan runtime's):
+/// - each called function read into the tree NIR's control flow is, a
+///   return vtn's store of the value and jump (vtn_structured_cfg.c:
+///   1250-1254, vtn_cfg.c:603-617), an OpUnreachable a return
+///   (:974-977), and a merge block no arm reaches not read;
+/// - nir_lower_returns on the tree: what follows a selection that returned
+///   into the arm that did not, or predicated on the return flag where a
+///   selection nested in an arm returned (nir_lower_returns.c:31-271);
+/// - nir_inline_functions: each call the function's tree, every id new,
+///   its parameters the call's arguments (nir_functions.c:101-205), its
+///   variables the entry point's, their initializers stored at the call,
+///   the value through a return variable, or the value itself where its
+///   one return is the last block's; its ids' decorations copied, through
+///   a group too.
+/// A kept selection's merge (since 1.171) now has no phi of a variable no
+/// instruction after it reads, as the phi builder makes none
+/// (nir_phi_builder.c:187-269, nir_lower_vars_to_ssa.c:633-649;
+/// `liveAfter`); in a loop the walk unrolls every variable may be read.
+/// Refused (facet-wide): a return in a loop, a break
+/// (nir_lower_returns.c:216-222); a function ending in a discard, whose
+/// OpKill the caller's code cannot follow; an OpPhi in code a call
+/// splits; a call in a loop's header to a function with a selection;
+/// OpSwitch.
+///
+/// 279: **OpSwitch, Private variables, OpCopyMemory,
+/// OpInBoundsAccessChain and OpArrayLength** (docs/facet-vulkan10.md
+/// item 59), which the V3D's profile refused. `driver/v3d/functions.zig`
+/// now makes the words anew where the entry point alone holds one of
+/// them, as vtn reads them (facet-wide, the Vulkan runtime's):
+/// - a switch is an if of each case construct, in the order of vtn's
+///   structured walk (vtn_structured_cfg.c:322-357), the default moved
+///   after the case it falls into (:338-350), on whether the selector is
+///   one of the case's values, the default's on none of the others'
+///   (:1427-1455), a case fallen into ORing in a bool variable the switch
+///   clears and the fall sets (:1698-1735, :1202-1218);
+/// - an OpPhi, where the words are made anew, a load of a variable every
+///   block it names stores to at its end (vtn_cfg.c:529-598);
+/// - a Private variable the entry point's own, its initializer stored at
+///   its top (nir_lower_variable_initializers, vk_nir.c:319;
+///   nir_lower_global_vars_to_local, v3dv_pipeline.c:408);
+/// - an OpCopyMemory a load and a store of each scalar, vector and matrix,
+///   through access chains (_vtn_variable_copy, vtn_variables.c:803-862);
+/// - an OpInBoundsAccessChain an OpAccessChain (vtn_variables.c:
+///   2873-2883).
+/// The walk takes OpArrayLength of a storage buffer's last member as
+/// lower_explicit_io_array_length does (nir_lower_explicit_io.c:
+/// 1740-1782): the range bound (`buffer_size`, QUNIFORM_GET_SSBO_SIZE,
+/// nir_to_vir.c:3685-3689) less the array's offset, held at 0 as
+/// lower_usub_sat has nir_opt_algebraic make usub_sat (v3dv_pipeline.c:
+/// 166, nir_opt_algebraic.py:2540), and divided by the stride, a shift
+/// or nir_opt_idiv_const's multiply.
+/// Refused: a break before a case's end, which vtn wraps in a loop
+/// (needs_nloop, vtn_structured_cfg.c:868-876), and so the merged returns
+/// spirv-opt makes a switch of a default alone; a fall from inside a
+/// case's arm; a switch in a loop; a selector of 64 bits; an OpCopyMemory
+/// with Aligned or a scope; a Private variable an OpEntryPoint names.
+///
+/// 280: **FrontFacing, HelperInvocation, PointCoord, and Position and
+/// PointSize of variables of their own** (docs/facet-vulkan10.md item 59),
+/// which the V3D's profile refused:
+/// - FrontFacing, load_front_face (vtn_variables.c:1007-1010), ADD of -1
+///   and REVF, the register's 0 on the front made NIR's bool
+///   (nir_to_vir.c:3750-3757);
+/// - HelperInvocation, load_helper_invocation (vtn_variables.c:
+///   1035-1038), MSF pushed as zero and ntq_emit_cond_to_bool's SEL of it
+///   (nir_to_vir.c:3744-3748, :1285-1293);
+/// - PointCoord, which nir_lower_sysvals_to_varyings makes the input of
+///   VARYING_SLOT_PNTC (v3dv_pipeline.c:369): a draw of points
+///   (v3dv_pipeline.c:1292) reads the two implicit varyings at the
+///   program's start, before its own (nir_to_vir.c:4931-4935, :2529-2546),
+///   t 1.0 less the second (v3d_nir_lower_point_coord, v3dv_pipeline.c:
+///   1002-1027, :2072-2075), and the shader record does not disable them
+///   (v3dvx_pipeline.c:413-414);
+/// - a vertex program's Position and PointSize of variables of their own,
+///   as HLSL's front ends write them, which vtn reads as gl_PerVertex's
+///   members (vtn_variables.c:892-898), a float of Position through a
+///   chain too.
+/// The cores' fragment functions are told the face (`shader.Fragments.
+/// front_facing`) and a point's coordinate (`shader.Fragments.point`),
+/// llvmpipe's frontfacing and texcoord_coef (lp_setup_tri.c:463,
+/// lp_setup_point.c:107-160), and a point or a line is front facing to its
+/// stencil test too (lp_setup_point.c:486-491, lp_setup_line.c:648-653),
+/// which the winding of the rectangle it is drawn as decided until now.
+/// The V3D draws a point or a line as such a rectangle of two triangles
+/// (`driver/_vertices.zig`), not as v3dv's point or line primitive, so:
+/// - each rectangle's triangles are counter-clockwise on the picture, a
+///   point's as a line's, and a draw that widens calls that the front, as
+///   v3dv's hardware has a point and a line forward facing (REVF 0,
+///   v3dvx_cmd_buffer.c:2132-2141);
+/// - the hardware gives the implicit varyings to a point primitive alone,
+///   so each vertex's record carries them before the program's own, 0 at
+///   the rectangle's left and lower edge and 1 at its right and upper,
+///   the flat and noperspective flags moved up two (V3D-only).
+/// On the CM5's first run (f312) a line came out back facing under the
+/// clockwise front, and PointCoord read off the colour.
+/// Left out: PointCoord of a draw of no points is zeros, Mesa's being
+/// registers nothing wrote and Vulkan's undefined, and so of triangles
+/// drawn as their corners, v3dv keying is_points by the topology alone
+/// (v3dv_pipeline.c:1292) (V3D-only); a pipeline of points whose
+/// program reads PointCoord and has more than 6 varyings of its own,
+/// which the cores draw, the pass-through vertex programs being made for
+/// 8 (V3D-only); a triangle drawn as its edges or corners is front facing
+/// whatever its winding, on both devices, llvmpipe's
+/// draw_will_inject_frontface not being there (facet-wide).
+///
+/// 281: **FragDepth, the depth layouts and EarlyFragmentTests**
+/// (docs/facet-vulkan10.md item 59), which the V3D's profile refused:
+/// - FragDepth, vtn's FRAG_RESULT_DEPTH (vtn_variables.c:1031-1034), a
+///   float out copied out where the program ends as a colour is,
+///   ntq_emit_color_write's MOV (nir_to_vir.c:3020-3029); emit_frag_end
+///   promotes no program that writes it (:2072-2080) and writes it to TLBU
+///   as a Z of each pixel's own, TLB_V42_DEPTH_TYPE_PER_PIXEL
+///   (:2098-2110), the shader record told it writes Z and early Z off; a
+///   program of FragDepth and no colour, a depth-only pass's, its Z the
+///   one TLB write;
+/// - EarlyFragmentTests (spirv_to_nir.c:5241-5244), which emit_frag_end
+///   starts from and its promotion sets either way, late again in a
+///   program that discards, v3dv having no can_earlyz_with_discard
+///   (nir_to_vir.c:2072-2080);
+/// - DepthReplacing, DepthGreater, DepthLess and DepthUnchanged, which vtn
+///   reads into info.fs.depth_layout (spirv_to_nir.c:5269-5285) and no
+///   broadcom code reads.
+/// The cores take both from the words shipped beside the function
+/// (`spirv.Seen.writes_depth`, `.early_fragment_tests`), as llvmpipe goes
+/// by outputs_written and info.fs.early_fragment_tests (lp_state_fs.c:
+/// 767-791): a function whose words write FragDepth writes each pixel's
+/// depth into `shader.Fragments.depths`, and the draw goes by the pixel,
+/// tested after the function at those depths, held to 0 to 1 (a NaN to
+/// 0) and to the viewport's range where it clamps (lp_build_depth_clamp,
+/// :350-404, :1361-1380), each sample of a pixel given the pixel's
+/// (:1259-1268); under EarlyFragmentTests the tests and the depth write
+/// come before the function, whatever it drops or writes (:767-768).
+/// Refused (V3D-only): EarlyFragmentTests in a program that writes no
+/// colour the subpass takes and no Z, which would leave no TLB write
+/// (nir_to_vir.c:2123-2128); the cores draw it.
+/// Left out: EarlyFragmentTests in a program that discards is tested late
+/// on the V3D, by v3d's promotion, and early on the cores, by llvmpipe's
+/// depth modes, so a pixel it drops leaves its depth behind on the cores
+/// alone (V3D-only); FragDepth of a NaN, undefined in Vulkan, is 0 on the
+/// cores and what the TLB makes of it on the V3D (facet-wide); a function
+/// shipped without words writes no depth, no entry word saying it does
+/// (facet-wide).
+///
+/// 282: **SampleMask, in and out** (docs/facet-vulkan10.md item 59), the
+/// built-in the V3D's profile refused, an array of one 32-bit integer
+/// either way:
+/// - out, vtn's FRAG_RESULT_SAMPLE_MASK (vtn_variables.c:1019-1023), the
+///   variable of the function's own copied out where the program ends as
+///   FragDepth is; emit_frag_end ANDs it with MSF and sets the samples
+///   with SETMSF before anything else (nir_to_vir.c:2043-2048), v3dv
+///   never setting ignore_sample_mask (:2607-2610), and promotes no
+///   program that writes it to early tests (:2076), so Z is written
+///   through and early Z is off unless EarlyFragmentTests is declared;
+/// - in, SYSTEM_VALUE_SAMPLE_MASK_IN (vtn_variables.c:1024-1029),
+///   load_sample_mask_in's MSF where it is loaded (nir_to_vir.c:
+///   3740-3742).
+/// The cores take the output from the words shipped beside the function
+/// (`spirv.Seen.writes_sample_mask`): a function whose words write it
+/// writes each pixel's mask into `shader.Fragments.sample_masks`, and
+/// the samples it clears are dropped after it, its depth waiting as for a
+/// discard, llvmpipe's depth modes for FRAG_RESULT_SAMPLE_MASK
+/// (lp_state_fs.c:772-776); at one sample a pixel bit 0 keeps the pixel,
+/// lavapipe's no_ms_sample_mask_out (lvp_execute.c:6365,
+/// lp_state_fs.c:1242-1246), at four bit s sample s (:1339-1350); under
+/// EarlyFragmentTests the depth is written before and only the colours
+/// are cut (:1452-1466). A pipeline whose words write it has no depth
+/// pre-pass. `shader.Fragments.sampleMaskIn` gives each pixel's
+/// SampleMaskIn: the samples its triangle covers under the pipeline's
+/// sample mask, before the tests (lp_state_fs.c:861-876), and 1 at one
+/// sample a pixel (:877-885).
+/// The pipeline reads its fragment words' FragDepth, EarlyFragmentTests
+/// and SampleMask against `spirv.reading_profile`, which refuses nothing
+/// a well-formed module holds: against the library's own profile, which
+/// it read at 1.281, a module of integer arithmetic faulted and was taken
+/// to write no depth.
+/// Left out: a program that reads SampleMaskIn and writes no mask is
+/// still promoted to early tests on the V3D, v3d's promotion not looking
+/// at the read (nir_to_vir.c:2072-2080), so its MSF is the coverage after
+/// early Z, where Vulkan without PostDepthCoverage and llvmpipe take it
+/// before the depth test: a pixel another triangle's edge crosses in
+/// front counts the hidden samples on the cores alone (V3D-only: v3d's
+/// own rule); a SampleMask declared and never stored into, undefined in
+/// Vulkan, sets no SETMSF, where Mesa's temporary may write a 0
+/// (facet-wide).
+///
+/// 283: **A sampler apart from its image** (docs/facet-vulkan10.md item
+/// 59): OpTypeSampler and OpSampledImage, which the V3D's profile refused,
+/// so a texture2D and a sampler of its own, bound as SAMPLED_IMAGE and
+/// SAMPLER, and a texture2D fetched and sized with none
+/// (GL_EXT_samplerless_texture_functions).
+/// - vtn makes OpSampledImage's image and sampler one tex instruction's
+///   texture deref and sampler deref (vtn_handle_texture, spirv_to_nir.c:
+///   2979-2995, :3176-3199). lower_tex_src puts each in v3dv's texture map
+///   or its sampler map (v3dv_pipeline.c:711-808), and P0 of the one and
+///   P1 of the other are the stream's words (v3d_tex.c).
+/// - Here a unit is both, so each image and sampler put together is a
+///   unit (`compile.Sampler.sampler_from`): the image's set and binding,
+///   the sampler's, and the image's precision, which lower_sampler takes
+///   of the texture (:811-821). Its program is the combined image
+///   sampler's, to the word. One image through two samplers is two units.
+/// - An image of no sampler, fetched and sized, is a unit whose sampler
+///   state is the default an input attachment is given, as v3dv binds one
+///   for a txf (lower_sampler, :833-841, :1877-1891). A fetch of an image
+///   a sample also reads takes the sample's unit, a fetch reading no
+///   sampler state (v3d_tex.c:345-354).
+/// - The draw takes a unit's sampler from the binding the module named
+///   (`_play.sampledBy`).
+/// The cores need nothing new: a function takes a texture and a sampler
+/// from any bindings (`Resources.sampled`, `Resources.samplerOf`).
+/// Refused: a sample of an image no OpSampledImage gave a sampler, which
+/// vtn fails (spirv_to_nir.c:3183-3196), and an OpSampledImage of
+/// anything but a sampled image and a sampler of their own (facet-wide).
+///
+/// 284: **Image atomics**: OpImageTexelPointer and the Image storage
+/// class, which the V3D's profile refused, so the atomics on a texel of an
+/// R32ui or R32i storage image or storage texel buffer that Vulkan 1.0's
+/// STORAGE_IMAGE_ATOMIC and STORAGE_TEXEL_BUFFER_ATOMIC owe; R32_UINT and
+/// R32_SINT now say both, as lavapipe does (lvp_formats.c:192-198).
+/// - vtn makes an OpImageTexelPointer the image's deref with the
+///   coordinate and the sample beside it (spirv_to_nir.c:3796-3808), and
+///   an atomic through it an image_deref_atomic (vtn_handle_image,
+///   :3836-3862, :4001-4019, :4118-4136), which nir_lower_image makes an
+///   image_atomic of the image's unit (`compile.Tag.image_atomic`). An
+///   atomic load is an image_load of one word and an atomic store an
+///   image_store, each between the barriers of its semantics with
+///   ImageMemory added (:4142-4161, :4219).
+/// - v3d gives it to the TMU (v3d_tex.c): one word back (:537-543), P1
+///   the per-pixel mask and the 32-bit output (:576-580), P2 the operation
+///   (v3d_image_atomic_tmu_op, :390-406), an add of 1 or -1 the TMU's
+///   increment or decrement with no data word, a cmpxchg's value after its
+///   comparator (:482-498), and the job's caches left to be cleaned
+///   (:625-626). x goes to TMUSF under the execute mask where the lanes
+///   may part, as a store's.
+/// - An atomic is divergent (nir_divergence_analysis.c:1000-1001), and a
+///   write of its image, or, of a texel buffer, of the storage buffers'
+///   group, as gather_intrinsic groups a buffer image
+///   (nir_opt_access.c:100-110).
+/// - v3dv runs nir_opt_access with is_vulkan (v3dv_pipeline.c:394-397),
+///   which makes a write of a buffer a write of the images too, and the
+///   other way about (nir_opt_access.c:380-384). One predicate,
+///   `compile.memoryWritten`, now answers for the loads of each. They
+///   were apart since 1.168 and 1.250, as without is_vulkan: an image
+///   written alone left a buffer's loads to unifa, and a buffer written
+///   alone made two loads of an image one.
+/// - The cores take one with `texture.Texture.atomicAt` and
+///   `shader.Texels.atomicAt`, a word's atomic as lp_build_do_atomic_soa
+///   does it (lp_bld_sample_soa.c:4633-4760), nothing done to a texel
+///   outside the image, which hands back 0 (:4710-4757).
+/// Refused: an OpImageTexelPointer into an image of any other format, or
+/// at a sample but 0 (facet-wide).
+/// Left out: atomics on R8 and R16 whole numbers, which v3dv gives every
+/// whole-number format of one channel (v3dv_formats.c:193-194, :336-341;
+/// V3D-only); R32_SFLOAT's and R64's, which lavapipe gives for
+/// VK_EXT_shader_atomic_float and VK_EXT_shader_image_atomic_int64
+/// (facet-wide: extensions).
+///
+/// 285: **Centroid and Invariant**, the decorations of where a varying is
+/// interpolated and of a position made alike, which the V3D's profile
+/// refused.
+/// - vtn sets a variable's var->data.centroid and var->data.invariant
+///   (vtn_variables.c:1379-1386), and ignores a member's Invariant, which
+///   glslang gives gl_PerVertex's Position for `invariant gl_Position`
+///   (spirv_to_nir.c:1720-1722).
+/// - v3d reads Centroid of a fragment program's smooth input alone: it
+///   sets the input's bit of centroid_flags and multiplies it by the
+///   centroid's W, rf1's, not the centre's (emit_fragment_varying,
+///   nir_to_vir.c:1091-1111), and the shader record's centre-W bit is set
+///   only where the centre's W is still read (vir_check_payload_w,
+///   :5117-5131). The draw writes CENTROID_FLAGS, or
+///   ZERO_ALL_CENTROID_FLAGS, with the flat and the non-perspective flags
+///   (v3dvx_cmd_buffer.c:1737-1830; v3d_packet.xml:811-818).
+/// - Nothing in Mesa's tree calls nir_propagate_invariant, so nothing on
+///   v3dv's or lavapipe's path reads data.invariant. Invariant is taken
+///   and changes no program.
+/// - The cores: `shader.Fragments.centroidOffsets` places a varying as
+///   llvmpipe's calc_centroid_offsets does (lp_bld_interp.c:190-257,
+///   :870-920), by the samples left when the function is called
+///   (`Fragments.tested`; lp_state_fs.c:1042, :1100-1101) and the
+///   pipeline's sample mask, and `shader.Rows.atOffsets` takes the planes
+///   there (lp_bld_interp.c:697-706).
+/// Refused: Centroid on a member of an interface block, as its Flat is,
+/// and Sample, which only sampleRateShading has (facet-wide).
+/// Left out: Centroid on a varying without perspective, which v3d
+/// interpolates at the centre, setting no centroid flag there
+/// (nir_to_vir.c:1103-1106; V3D-only, as v3dv).
+/// 286: **Restrict, Aliased, Volatile, Coherent and Uniform, and the
+/// memory operands of OpLoad and OpStore**, which the V3D's profile
+/// refused.
+/// - vtn keeps a variable's Restrict, Volatile and Coherent in
+///   var->data.access, Aliased taking Restrict away
+///   (vtn_variables.c:1398-1409), and ignores its Uniform (:1456-1460).
+///   Of a member it keeps Volatile and Coherent (spirv_to_nir.c:1633-1637),
+///   ignores Uniform (:1624-1626) and warns of Aliased and Restrict, which
+///   glslang gives a restrict block's members (:1699-1716). A load's or a
+///   store's memory operands are Volatile, made ACCESS_VOLATILE, and
+///   Nontemporal, after Aligned's literal (vtn_variables.c:2621-2663).
+/// - nir_opt_access makes a restrict buffer or image the program writes
+///   nothing of ACCESS_NON_WRITEABLE (nir_opt_access.c:224-230), which each
+///   load of it then is (:262-265). Its loads CAN_REORDER, so nir_opt_cse
+///   makes two of one place one, and v3d reads a buffer's through unifa
+///   where the place is every lane's (nir_to_vir.c:3338-3343):
+///   `compile.readOnly`.
+/// - A volatile load is never CAN_REORDER (nir_opt_access.c:291), so two
+///   of one place stay two: `compile.loadsMerge`. Each is still read
+///   through unifa where the buffer is NON_WRITEABLE, which is all unifa
+///   asks.
+/// - An image load takes the access of its image type and its operands
+///   alone (vtn_get_image, spirv_to_nir.c:677-684). Two loads of one
+///   texel of a readonly volatile image are CAN_REORDER, and nir_opt_cse
+///   makes them one (v3dv_pipeline.c:397, :413) before lower_image_deref
+///   ORs the variable's Volatile into the one left (:917; nir.c:2914).
+///   facet makes them one too.
+/// - Nothing of v3d or v3dv reads ACCESS_COHERENT or ACCESS_RESTRICT
+///   itself: Coherent changes no program.
+/// - Fixed: two loads of two uniform buffers at one offset were one value
+///   to the copy propagation of scratch (`compile.oneValue`), which then
+///   forwarded a store at one of them to a load at the other. They are
+///   two SSA values to nir_opt_copy_prop_vars, so it forwards nothing.
+/// Refused: a memory operand of the Vulkan memory model,
+/// MakePointerAvailable, MakePointerVisible or NonPrivatePointer, whose
+/// capability facet does not have (facet-wide).
+/// Left out: Volatile on scratch, whose store facet still forwards to a
+/// load of it: no other invocation reaches that memory, so the value is
+/// the same. And Restrict telling two buffers' places apart for
+/// nir_opt_copy_prop_vars (nir_deref.c:679-684), facet forwarding no store
+/// to a buffer (both V3D-only).
+pub const LIBRARY_REVISION = 286;

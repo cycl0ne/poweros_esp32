@@ -1127,6 +1127,17 @@ pub const Texels = struct {
         }
     }
 
+    /// Texel `index` of an R32_UINT or R32_SINT buffer changed by an
+    /// atomic, and the word it held before (`texture.atomicWord`), as
+    /// `texture.Texture.atomicAt` changes an image's. Nothing, and 0,
+    /// where the slot is only read, the format is another, or past the
+    /// last texel. (Since 1.284.)
+    pub fn atomicAt(texels: *Texels, index: u32, op: texture.Atomic, value: u32, comparator: u32) u32 {
+        if (!texels.writable or index >= texels.count) return 0;
+        if (texels.format != .r32u and texels.format != .r32i) return 0;
+        return texture.atomicWord(@ptrCast(@alignCast(texels.bytes + @as(usize, index) * texels.apart())), op, value, comparator);
+    }
+
     /// Texel `index` set from four whole numbers, as `intAt` reads them:
     /// each held inside what its channel carries, and a value past that
     /// cut to the largest or the smallest it holds. Nothing where the slot
@@ -1863,6 +1874,92 @@ pub const Fragments = extern struct {
     /// them. Not to be read or written by a function that writes
     /// 0xAARRGGBB.
     values: [*][4][4]u32 = undefined,
+    /// The quads are of the triangle's front face: SPIR-V's FrontFacing,
+    /// which llvmpipe takes of the triangle's winding (lp_setup_tri.c:
+    /// 463), and which a point or a line always has (lp_setup_point.c:
+    /// 486-491, lp_setup_line.c:648-653). Since 1.280.
+    front_facing: bool = true,
+    /// A point's coordinate, SPIR-V's PointCoord, s and t, each 0 to 1
+    /// across the point from its upper left corner, as planes over the
+    /// tile as `planes` are: llvmpipe's texcoord_coef, 1 over the point's
+    /// size a pixel and half a pixel in at the corner (lp_setup_point.c:
+    /// 107-160). Zero where the draw makes no points. Since 1.280.
+    point: [2]Plane = @splat(.{ .origin = 0, .dx = 0, .dy = 0 }),
+    /// Where a function whose SPIR-V writes FragDepth writes each quad's
+    /// pixels' depth, 0 to 1 as Vulkan's, in the order of `covered`'s bits:
+    /// what the depth test is made at once it has run, as llvmpipe tests
+    /// the shader's own z (lp_state_fs.c:1361-1380). Each pixel's is
+    /// undefined until the function writes it, as a Vulkan shader's
+    /// FragDepth is that writes it on one path and not another. Where the
+    /// SPIR-V declares EarlyFragmentTests too, the depth is the
+    /// rasterizer's and what the function writes here is not read; one
+    /// whose SPIR-V does not write FragDepth must not write here at all.
+    /// Since 1.281.
+    depths: [*][4]f32 = undefined,
+    /// Where a function whose SPIR-V writes SampleMask writes each quad's
+    /// pixels' mask, in the order of `covered`'s bits: bit s keeps sample
+    /// s, and at one sample a pixel bit 0 the pixel, as lavapipe has
+    /// llvmpipe take it (lvp_execute.c:6365, lp_state_fs.c:1242-1246).
+    /// The samples it clears are dropped as a discard drops a pixel. Each
+    /// pixel's is undefined until the function writes it; one whose
+    /// SPIR-V does not write SampleMask must not write here at all. Since
+    /// 1.282.
+    sample_masks: [*][4]u32 = undefined,
+    /// Each quad's samples covered at four samples a pixel, before the
+    /// depth and stencil tests, bit 4s + i sample s of pixel i: what
+    /// `sampleMaskIn` reads. Null at one sample a pixel. Since 1.282.
+    coverage: ?[*]const u16 = null,
+    /// Each quad's samples as they stand when the function is called, at
+    /// four samples a pixel, bit 4s + i sample s of pixel i: those the
+    /// depth and stencil tests left where the tests are made first, the
+    /// coverage where they are made after. llvmpipe's mask_store, into
+    /// which it writes what its early tests leave (lp_state_fs.c:1042)
+    /// before it interpolates (:1100-1101): what `centroidOffsets`
+    /// places a varying decorated Centroid by. Null at one sample a
+    /// pixel. Since 1.285.
+    tested: ?[*]const u16 = null,
+    /// The pipeline's sample mask, a bit a sample: where a pixel has no
+    /// sample left, what `centroidOffsets` places it by (since 1.285).
+    pipeline_sample_mask: u32 = 0xF,
+
+    /// Where each of quad `k`'s pixels takes a varying decorated
+    /// Centroid, x and y in pixels from its centre, in the order of
+    /// `covered`'s bits: llvmpipe's calc_centroid_offsets, of the D3D11
+    /// rule (lp_bld_interp.c:190-257). A pixel with every sample left
+    /// (`tested`) takes its centre; one with some the lowest numbered of
+    /// them; one with none, a helper of its quad, its centre where the
+    /// pipeline's sample mask has every sample or none, and otherwise
+    /// that mask's lowest numbered (:870-920). At one sample a pixel the
+    /// centre (:697-706). `Rows.atOffsets` takes the planes there.
+    /// Since 1.285.
+    pub inline fn centroidOffsets(fragments: *const Fragments, k: usize) [4][2]f32 {
+        const masks = fragments.tested orelse return @splat(.{ 0, 0 });
+        const bits: u32 = masks[k];
+        const state = fragments.pipeline_sample_mask & 0xF;
+        const none_left: [2]f32 = if (state == 0xF or state == 0) .{ 0, 0 } else sample_offsets[@ctz(state)];
+        var made: [4][2]f32 = undefined;
+        inline for (&made, 0..) |*each, i| {
+            const left = (bits >> i & 1) | (bits >> (4 + i) & 1) << 1 | (bits >> (8 + i) & 1) << 2 | (bits >> (12 + i) & 1) << 3;
+            each.* = if (left == 0xF) .{ 0, 0 } else if (left == 0) none_left else sample_offsets[@ctz(left)];
+        }
+        return made;
+    }
+
+    /// SPIR-V's SampleMaskIn of quad `k`'s pixels, in the order of
+    /// `covered`'s bits: the samples of each the triangle covers, bit s
+    /// sample s, cut to the pipeline's sample mask, as llvmpipe ORs each
+    /// sample's coverage into it before its tests (lp_state_fs.c:861-876);
+    /// and 1 at one sample a pixel, its constant there (:877-885). Since
+    /// 1.282.
+    pub inline fn sampleMaskIn(fragments: *const Fragments, k: usize) [4]u32 {
+        const coverage = fragments.coverage orelse return @splat(1);
+        const bits: u32 = coverage[k];
+        var made: [4]u32 = undefined;
+        inline for (&made, 0..) |*each, i| {
+            each.* = (bits >> i & 1) | (bits >> (4 + i) & 1) << 1 | (bits >> (8 + i) & 1) << 2 | (bits >> (12 + i) & 1) << 3;
+        }
+        return made;
+    }
 
     /// Where colour attachment `output`'s `count` quads of four words a
     /// pixel go, for a function that writes them (`values`). An `output`
@@ -1912,6 +2009,12 @@ pub const Fragments = extern struct {
 
 pub const FragmentFn = *const fn (fragments: *const Fragments) callconv(.c) void;
 
+/// Where a pixel's four samples are at four samples a pixel, x and y in
+/// pixels from its centre: Vulkan's standard positions, llvmpipe's
+/// lp_sample_pos_4x (lp_rast.c:63-66) less the half pixel of the centre
+/// (since 1.285).
+pub const sample_offsets = [4][2]f32{ .{ -0.125, -0.375 }, .{ 0.375, -0.125 }, .{ -0.375, 0.125 }, .{ 0.125, 0.375 } };
+
 /// Four floats, one a pixel of a quad.
 pub const Pixels = @Vector(4, f32);
 
@@ -1944,6 +2047,23 @@ pub fn Rows(comptime count: usize) type {
             inline for (&made, rows.left, rows.planes) |*value, left, plane| {
                 const first = left + plane.dx * across;
                 value.* = .{ first, first + plane.dx, first + plane.dy, first + plane.dx + plane.dy };
+            }
+            return made;
+        }
+
+        /// Each plane at the quad's four pixels, each moved by its own
+        /// offset in pixels, x and y: where `Fragments.centroidOffsets`
+        /// puts a varying decorated Centroid, as llvmpipe adds the offset
+        /// to each pixel's place before it interpolates (lp_bld_interp.c:
+        /// 697-706; since 1.285).
+        pub inline fn atOffsets(rows: *Self, quad: Quad, offsets: [4][2]f32) [count]Pixels {
+            @setRuntimeSafety(false);
+            const centres = rows.at(quad);
+            const across: Pixels = .{ offsets[0][0], offsets[1][0], offsets[2][0], offsets[3][0] };
+            const down: Pixels = .{ offsets[0][1], offsets[1][1], offsets[2][1], offsets[3][1] };
+            var made: [count]Pixels = undefined;
+            inline for (&made, centres, rows.planes) |*value, at_centre, plane| {
+                value.* = at_centre + across * @as(Pixels, @splat(plane.dx)) + down * @as(Pixels, @splat(plane.dy));
             }
             return made;
         }

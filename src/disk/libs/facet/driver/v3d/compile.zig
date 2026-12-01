@@ -93,6 +93,9 @@ const qpu = @import("qpu.zig");
 const vir = @import("compiler/vir.zig");
 const to_vir = @import("compiler/to_vir.zig");
 const allocate = @import("compiler/allocate.zig");
+/// The calls inlined and the returns lowered, ahead of the walk (since
+/// 1.278).
+pub const functions = @import("functions.zig");
 
 /// The most ids a module may use. A back end carries its own bound
 /// because its tables are one word an id and it holds them on the heap,
@@ -143,6 +146,11 @@ pub const Tiles = struct {
     /// 1240-1256), and which vir_emit_tlb_color_read reads as words
     /// rather than halves (nir_to_vir.c:2762-2771; since 1.243).
     words: u8 = 0,
+    /// The pipeline draws points: the key's is_points (v3dv_pipeline.c:
+    /// 1292), where PointCoord is the implicit varyings, y flipped
+    /// (since 1.280). Not the tile buffer's, but the fragment key's as
+    /// the rest is.
+    points: bool = false,
 };
 /// A `tile_load`'s `at`: the render target, and which sample of it the
 /// step is, past it (since 1.238). Both are the step's, so two of one
@@ -545,11 +553,33 @@ pub const Sampler = struct {
     /// words of them as they come; its 16-bit one two words of two halves,
     /// each taken out by shifts (`to_vir.unpackTexel`).
     whole: Whole = .none,
+    /// Where the sampler state comes from (since 1.283): the combined
+    /// image sampler bound at `set` and `binding`; a sampler of its own
+    /// bound at `sampler_set` and `sampler_binding`; or none.
+    sampler_from: SamplerFrom = .beside,
+    sampler_set: u32 = 0,
+    sampler_binding: u32 = 0,
 };
 
 /// What an image's texels are: floats, or whole numbers of one sign or
 /// the other (`Sampler.whole`; since 1.240).
 pub const Whole = enum(u2) { none, unsigned, signed };
+
+/// Where a unit's sampler state comes from (`Sampler.sampler_from`; since
+/// 1.283).
+///
+/// - `beside`: a combined image sampler's, at the image's own set and
+///   binding.
+/// - `apart`: a sampler of its own, which an OpSampledImage put together
+///   with an image. v3dv's texture map holds the image and its sampler
+///   map the sampler, each from its own deref (lower_tex_src,
+///   v3dv_pipeline.c:711-808; lower_sampler, :811-845). Here one unit is
+///   both, so each pair is a unit.
+/// - `none`: an image of no sampler, a sampled image's alone, which only
+///   a fetch and the queries read. The TMU is pointed at it with the
+///   default sampler state v3dv binds for a txf (lower_sampler, :833-841;
+///   :1877-1891).
+pub const SamplerFrom = enum(u2) { beside, apart, none };
 
 /// A storage image's format, of the profile's (`profile.storage_formats`):
 /// four bytes of 0 to 1 (since 1.218), and since 1.241 four halves, four
@@ -918,9 +948,42 @@ pub const profile: spirv.Profile = .{
         // ball, which v3dv has made a bool of each component gathered
         // (since 1.275).
         .any,                                 .all,
+        // Whether a float is a NaN or an infinity, and the ordered
+        // not-equal and unordered equal, which vtn makes of several
+        // comparisons and nir_opt_algebraic_late reshapes (`Order.lateRule`;
+        // since 1.276).
+                                        .is_nan,                         .is_inf,
+        .f_unord_equal,                       .f_ord_not_equal,
+        // A float's remainders and its half's precision, one float,
+        // integer or bool of a vector at an index computed at run time
+        // read or replaced, and the sums, differences and products of two
+        // words that answer two (since 1.277).
+                            .f_mod,                          .f_rem,
+        .quantize_to_f16,                     .vector_extract_dynamic,              .vector_insert_dynamic,          .i_add_carry,
+        .i_sub_borrow,                        .u_mul_extended,                      .s_mul_extended,
+        // A function's parameters, a call to it, a return of a value, and
+        // a block never reached, which vtn reads as a return: the calls
+        // inlined and the returns lowered ahead of the walk (`functions`;
+        // since 1.278).
+                        .function_parameter,
+        .function_call,                       .return_value,                        .@"unreachable",
+        // A switch, a copy of memory and an access chain in bounds, which
+        // `functions` makes vtn's ifs, loads and stores and an access
+        // chain of; and a runtime array's length (since 1.279).
+                        .switch_on,
+        .copy_memory,                         .in_bounds_access_chain,              .array_length,
+        // A sampler apart from its image, and the two put together
+        // (`sampledImage`; since 1.283).
+                          .type_sampler,
+        .sampled_image,
+        // A pointer to a storage image's texel, which an atomic reads and
+        // writes through (`texelPointer`; since 1.284).
+                              .image_texel_pointer,
     },
-    // Workgroup: a compute program's shared memory (since 1.203).
-    .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup },
+    // Workgroup: a compute program's shared memory (since 1.203). Private
+    // since 1.279, which `functions` makes the entry point's own. Image,
+    // the class of a texel pointer (since 1.284).
+    .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup, .private, .image },
     // SubpassData: an input attachment (since 1.215). 1D, a 2D image
     // one row high to the TMU (`Sampler.line`; since 1.270). Buffer, a
     // texel buffer, the TMU's 1D lookup (`Sampler.buffer`; since 1.271).
@@ -1200,6 +1263,12 @@ pub const Tag = enum {
     /// (v3d_nir_lower_image_load_store.c:354-394), `b`'s kind as many
     /// words as it is. It makes no value (since 1.218).
     image_store,
+    /// NIR's image_atomic and image_atomic_swap: `atomic` done to the word
+    /// of the storage image `at` names at the integer coordinate `a`, with
+    /// `b`, and a cmpxchg's value `from[0]` after `b`, its comparator; the
+    /// word it held before. The image is one of 32-bit whole numbers,
+    /// R32ui or R32i (since 1.284).
+    image_atomic,
     /// NIR's image_size: the sizes of the storage image `at` names, as
     /// many integers as `kind` is, each a uniform of the view's: its
     /// width, its height, and a 3D image's depth or an array's layers
@@ -1391,11 +1460,29 @@ pub const Integer = enum(u32) {
     /// 1821-1823), which pack_r10g10b10a2_uint and _unorm make the word
     /// with (v3d_nir_lower_image_load_store.c:121-144; since 1.254).
     pack_10_10_10_2,
+    /// A float made a half, rounded to the nearest, ties to even, in the
+    /// low 16 bits of a word: f2f16_rtne, the V3D's FMOV packed to its
+    /// low half (nir_to_vir.c:1563-1567), of which `half_float` is
+    /// f2f32's FMOV of the low half back (:1575-1578). What
+    /// lower_fquantize2f16 makes of a float (nir_opt_algebraic.py:
+    /// 3530-3536; since 1.277).
+    half,
+    /// The word sum of `a` and `b` and its carry, 1 or 0, the two words
+    /// of one step of two: uadd_with_carry_out (nir_opcodes.py:872-876),
+    /// which `Order.uaddCarry` makes of an iadd and the ult of it and one
+    /// of its operands, the V3D's ADD pushing C, then the 1 or 0 of the
+    /// flag (nir_to_vir.c:1393-1404; since 1.277).
+    add_carry,
+    /// The word difference of `a` and `b` and its borrow, 1 or 0:
+    /// usub_with_borrow_out (nir_opcodes.py:878-882), which
+    /// `Order.uaddCarry` makes of an isub and the ult of its two, SUB
+    /// pushing C (since 1.277).
+    sub_borrow,
 
     /// Whether it reads one value, not two.
     pub fn unary(op: Integer) bool {
         return switch (op) {
-            .ineg, .iabs, .inot, .f2i32, .f2u32, .i2f32, .u2f32, .b2f32, .b2i32, .uclz, .half_float, .pack_unorm_8, .unorm_16, .pack_snorm_8, .snorm_16, .pack_unorm_10, .pack_unorm_10_2 => true,
+            .ineg, .iabs, .inot, .f2i32, .f2u32, .i2f32, .u2f32, .b2f32, .b2i32, .uclz, .half_float, .pack_unorm_8, .unorm_16, .pack_snorm_8, .snorm_16, .pack_unorm_10, .pack_unorm_10_2, .half => true,
             else => false,
         };
     }
@@ -1403,7 +1490,7 @@ pub const Integer = enum(u32) {
     /// Whether its two may be either way round (NIR_OP_IS_2SRC_COMMUTATIVE).
     pub fn commutes(op: Integer) bool {
         return switch (op) {
-            .iadd, .imul, .imin, .imax, .umin, .umax, .iand, .ior, .ixor => true,
+            .iadd, .imul, .imin, .imax, .umin, .umax, .iand, .ior, .ixor, .add_carry => true,
             else => false,
         };
     }
@@ -1416,6 +1503,9 @@ pub fn isBool(work: *const Work, at: u16) bool {
     return switch (each.tag) {
         .compare, .logic => true,
         .constant => each.truth,
+        // FrontFacing and HelperInvocation, NIR's 1-bit bools, ~0 or 0
+        // once nir_lower_bool_to_int32 has run (since 1.280).
+        .system => each.at == @intFromEnum(SystemValue.front_face) or each.at == @intFromEnum(SystemValue.helper_invocation),
         .select => isBool(work, each.b),
         .phi => isBool(work, each.a),
         else => false,
@@ -1453,7 +1543,12 @@ pub const Step = struct {
     /// An `image_load`'s too, of an image whose variable is decorated
     /// NonWritable (since 1.250).
     non_writeable: bool = false,
-    /// An `ssbo_atomic`'s operation (since 1.169).
+    /// A `ubo`, `ubo_indirect`, `ssbo` or `ssbo_indirect` that is
+    /// ACCESS_VOLATILE: through a variable or a member decorated Volatile,
+    /// or by OpLoad's Volatile memory operand (since 1.286).
+    volatile_load: bool = false,
+    /// An `ssbo_atomic`'s operation (since 1.169), a `shared_atomic`'s
+    /// (since 1.203) and an `image_atomic`'s (since 1.284).
     atomic: Atomic = .iadd,
     /// A `sample`'s or a `sample_compared`'s level of detail, its bias or
     /// its level `from[0]` (since 1.180).
@@ -1572,6 +1667,10 @@ pub const Input = struct {
     kind: Kind,
     /// Its `Flat` or `NoPerspective`, a fragment program's (since 1.190).
     interpolation: Interpolation = .smooth,
+    /// It is decorated Centroid: vtn's var->data.centroid
+    /// (vtn_variables.c:1379-1381), whatever its interpolation, which
+    /// emit_fragment_varying reads only where it is smooth (since 1.285).
+    centroid: bool = false,
     /// Which varying its first float is: the floats of every lower
     /// location, summed. The vertex function writes them in that order,
     /// and `ldvary` reads them in it (`_play.zig`'s `writeRecord`). A
@@ -1707,6 +1806,11 @@ pub const Code = struct {
     /// them (v3dvx_pipeline.c:454-459). Since 1.139.
     writes_z: bool = false,
     disable_ez: bool = false,
+    /// It reads the implicit varyings of a draw of points: prog_data's
+    /// uses_implicit_point_line_varyings, which v3dv packs as the shader
+    /// record's disable_implicit_point_line_varyings, not set
+    /// (v3dvx_pipeline.c:413-414; since 1.280).
+    uses_implicit_point_line_varyings: bool = false,
     /// The program writes through the TMU - a storage buffer, or a spill
     /// - so the job's caches are to be cleaned after it: prog_data's
     /// tmu_dirty_rcl (vir.c:1048), which v3dv gathers into the job's
@@ -1725,6 +1829,11 @@ pub const Code = struct {
     /// since 1.190).
     flat_shade_flags: u32 = 0,
     noperspective_flags: u32 = 0,
+    /// The varyings interpolated at the centroid, a bit each: prog_data's
+    /// centroid_flags of the first 24 (vir.c:1001-1002), which the draw
+    /// writes as it writes the two above (v3dvx_cmd_buffer.c:1823-1830;
+    /// since 1.285).
+    centroid_flags: u32 = 0,
     /// The fragment program's first varying is the layer an input
     /// attachment is read at, a flat one of VARYING_SLOT_LAYER, which is
     /// first among them and is counted in `varyings`: the vertex program
@@ -1931,11 +2040,23 @@ pub const SystemValue = enum(u8) {
     frag_coord_y,
     frag_coord_z,
     frag_coord_w,
+    /// A fragment program's FrontFacing, ADD of -1 and REVF, and its
+    /// HelperInvocation, of MSF, each where it is loaded
+    /// (nir_to_vir.c:3744-3757); and PointCoord's two floats, the
+    /// implicit varyings of a draw of points, which its start reads
+    /// (:4931-4935; since 1.280).
+    front_face,
+    helper_invocation,
+    point_x,
+    point_y,
     /// The layer an input attachment is read at: the input of
     /// VARYING_SLOT_LAYER, flat, which v3dv reads for it
     /// (try_lower_intrinsic, v3dv_pipeline.c:276-280) and the vertex
     /// program writes 0 to, writing no gl_Layer (since 1.215).
     layer,
+    /// A fragment program's SampleMaskIn, MSF where it is loaded
+    /// (load_sample_mask_in, nir_to_vir.c:3740-3742; since 1.282).
+    sample_mask_in,
 };
 
 /// How many there are.
@@ -1943,8 +2064,10 @@ const system_value_count = @typeInfo(SystemValue).@"enum".fields.len;
 
 /// The built-in variables a program may read, where `Work.system_ids`
 /// holds each: a vertex program's two (since 1.192), a compute program's
-/// five (since 1.194) and a fragment program's FragCoord (since 1.214).
-const Builtin = enum(u8) { vertex_index, instance_index, num_workgroups, workgroup_id, local_invocation_id, global_invocation_id, local_invocation_index, frag_coord };
+/// five (since 1.194) and a fragment program's FragCoord (since 1.214),
+/// FrontFacing, HelperInvocation and PointCoord (since 1.280), and its
+/// SampleMaskIn (since 1.282).
+const Builtin = enum(u8) { vertex_index, instance_index, num_workgroups, workgroup_id, local_invocation_id, global_invocation_id, local_invocation_index, frag_coord, front_facing, helper_invocation, point_coord, sample_mask_in };
 const builtin_count = @typeInfo(Builtin).@"enum".fields.len;
 
 /// What v3d_cs_set_prog_data says of a compute program (vir.c:1024-1034;
@@ -2041,6 +2164,10 @@ pub const Block = struct {
     storage: bool = false,
     /// Each member's NonWritable (since 1.168).
     member_non_writable: [most_members]bool = @splat(false),
+    /// Each member's Volatile, which vtn gives the member's type as
+    /// NonWritable (vtn_handle_access_qualifier, spirv_to_nir.c:1568-1575,
+    /// :1633-1634; since 1.286).
+    member_volatile: [most_members]bool = @splat(false),
     /// Its last member is a runtime array, which only a storage buffer's
     /// block may have, and nothing may hold.
     runtime: bool = false,
@@ -2139,6 +2266,14 @@ pub const Ubo = struct {
     /// A storage buffer, whose block is BufferBlock: its loads are
     /// `.ssbo` steps and its address QUNIFORM_SSBO_OFFSET (since 1.164).
     storage: bool = false,
+    /// Its variable is decorated Restrict: vtn's ACCESS_RESTRICT
+    /// (vtn_variables.c:1398-1399), which nir_opt_access reads of the
+    /// variable (since 1.286).
+    restrict: bool = false,
+    /// The program stores into it or does an atomic on it:
+    /// nir_opt_access's vars_written (gather_buffer_access,
+    /// nir_opt_access.c:65-71; since 1.286).
+    written: bool = false,
 };
 
 /// A matrix the body holds as a value: the steps of its columns, each a
@@ -2207,10 +2342,17 @@ pub const Work = struct {
     /// And which it hands over a word a channel (`Tiles.words`, since
     /// 1.243).
     tile_words: u8 = 0,
+    /// And whether the pipeline draws points (`Tiles.points`, since
+    /// 1.280).
+    draws_points: bool = false,
     /// Which sampler an id names: the variable, and the value an OpLoad
     /// of it answers. A sampler is not a value a step can hold, so it is
     /// carried beside the steps rather than among them.
     sampler_of: [most_ids]u16 = @splat(none),
+    /// A variable of an OpTypeSampler, and an OpLoad of one, whose
+    /// `points` is the variable (since 1.283). It has no unit of its own:
+    /// an OpSampledImage makes one of it and an image (`sampledImage`).
+    sampler_alone: std.StaticBitSet(most_ids) = .initEmpty(),
     /// An image type's, and a sampled image type's, `SamplerDim` (since
     /// 1.179).
     sampler_dim: [most_ids]SamplerDim = @splat(.flat),
@@ -2240,6 +2382,10 @@ pub const Work = struct {
     /// keeps every other value at its own width (vtn_value_needs_mediump_16bit,
     /// vtn_private.h:1167-1171).
     relaxed: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// An id decorated Centroid (since 1.285).
+    centroid: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// A variable decorated Restrict (since 1.286).
+    restrict: std.StaticBitSet(most_ids) = .initEmpty(),
     /// An image type whose Sampled Type is an integer, and a sampled
     /// image type of one (since 1.240).
     whole_image: std.StaticBitSet(most_ids) = .initEmpty(),
@@ -2274,6 +2420,11 @@ pub const Work = struct {
     /// such a variable or a member decorated so: vtn's access, gathered
     /// down the chain (vtn_variables.c:397, :512; since 1.168).
     non_writable: [most_ids]bool = @splat(false),
+    /// A variable decorated Volatile, and a `member_pointer` through such
+    /// a variable or a member decorated so: vtn's access, which the
+    /// variable's pointer takes (vtn_variables.c:1672-1673, :2466-2467)
+    /// and the chain gathers as NonWritable's (since 1.286).
+    volatile_pointer: [most_ids]bool = @splat(false),
     /// The program writes a storage buffer: nir_opt_access's
     /// buffers_written, without which every load of one is
     /// ACCESS_NON_WRITEABLE (nir_opt_access.c:266-272; since 1.168).
@@ -2288,6 +2439,12 @@ pub const Work = struct {
     /// (vtn_variables.c:1666-1667), which update_access reads of the
     /// image's variable (nir_opt_access.c:262-265; since 1.250).
     image_non_writable: [most_samplers]bool = @splat(false),
+    /// Each sampler's variable decorated Restrict, and the program writes
+    /// the image, by a store or an atomic: nir_opt_access's vars_written
+    /// of an image (gather_intrinsic, nir_opt_access.c:113-115; since
+    /// 1.286).
+    image_restrict: [most_samplers]bool = @splat(false),
+    image_written: [most_samplers]bool = @splat(false),
     /// An access chain names a storage buffer's variable: info.num_ssbos
     /// is not 0, the variables vtn keeps being those the body names
     /// (spirv_to_nir.c:7533-7551; since 1.168).
@@ -2443,7 +2600,30 @@ pub const Work = struct {
     /// A vertex program's gl_PerVertex variable, and the position stored
     /// into it.
     per_vertex: u16 = none,
+    /// A vertex program's Position and PointSize of variables of their
+    /// own, outside gl_PerVertex, as HLSL's front ends write them: the
+    /// variables the BuiltIn decorations name (since 1.280).
+    position_variable: u16 = none,
+    point_size_variable: u16 = none,
     position: u16 = none,
+    /// A fragment program's FragDepth, vtn's FRAG_RESULT_DEPTH
+    /// (vtn_variables.c:1031-1034): the variable the decoration names,
+    /// and the variable of the function's own it is copied out of where
+    /// the program ends (`copyOutputs`; since 1.281).
+    frag_depth_variable: u16 = none,
+    frag_depth_local: u16 = none,
+    /// The variables decorated SampleMask, an input's and an output's,
+    /// which of the two each is said where it is declared; the output,
+    /// vtn's FRAG_RESULT_SAMPLE_MASK (vtn_variables.c:1019-1023), and the
+    /// variable of the function's own it is copied out of where the
+    /// program ends (`copyOutputs`; since 1.282).
+    sample_mask_ids: [2]u16 = @splat(none),
+    sample_mask_variable: u16 = none,
+    sample_mask_local: u16 = none,
+    /// The program declares EarlyFragmentTests, vtn's
+    /// info.fs.early_fragment_tests (spirv_to_nir.c:5241-5244), which
+    /// `to_vir.emitFragEnd` starts from (since 1.281).
+    early_fragment_tests: bool = false,
     /// A vertex program's VertexIndex and InstanceIndex variables (since
     /// 1.192), or a compute program's NumWorkgroups, WorkgroupId,
     /// LocalInvocationId, GlobalInvocationId and LocalInvocationIndex
@@ -2538,6 +2718,9 @@ pub const Work = struct {
     /// without perspective, as `order` numbers them (since 1.190).
     flat_floats: u8 = 0,
     noperspective_floats: u8 = 0,
+    /// The varyings, a bit each, decorated Centroid, as `order` numbers
+    /// them (since 1.285).
+    centroid_floats: u8 = 0,
 
     // The plan.
     /// Which float of which step each slot is, and what reads it last.
@@ -2601,7 +2784,7 @@ pub const Work = struct {
     kept: [most_kept]Kept = undefined,
     kept_count: u8 = 0,
 
-    pub const Thing = enum(u8) { none, other, float, vector, image, sampled_image, pointer, constant, variable, function, value, int, int_constant, structure, member_pointer, boolean, input_part, local_part, array, matrix, matrix_value, constant_matrix, system_part, plain_struct, local_aggregate, aggregate_value, constant_aggregate, scratch_pointer, local_tree, bool_vector, truth_vector };
+    pub const Thing = enum(u8) { none, other, float, vector, image, sampled_image, pointer, constant, variable, function, value, int, int_constant, structure, member_pointer, boolean, input_part, local_part, array, matrix, matrix_value, constant_matrix, system_part, plain_struct, local_aggregate, aggregate_value, constant_aggregate, scratch_pointer, local_tree, bool_vector, truth_vector, sampler, texel_pointer };
 
     /// `chain_part` of a pointer to a whole member.
     pub const whole: u8 = 0xFF;
@@ -2628,8 +2811,9 @@ pub fn compile(work: *Work, words: []const u32) Error!Code {
     if (work.output_count > 1) return Error.Outputs;
     if (work.output[0] == none) return Error.Location;
     // Every hand-written program's varyings are `qpu.varying`'s, with
-    // perspective (since 1.190, where the reading takes the others).
-    if (work.flat_floats != 0 or work.noperspective_floats != 0) return Error.Refused;
+    // perspective (since 1.190, where the reading takes the others), at
+    // the pixel's centre (since 1.285, where it takes Centroid).
+    if (work.flat_floats != 0 or work.noperspective_floats != 0 or work.centroid_floats != 0) return Error.Refused;
     // No hand-written program reads a push constant or a uniform buffer,
     // drops a pixel or compares, so the plan has nothing to hold any of
     // them to: only Mesa's back end compiles them.
@@ -2637,7 +2821,7 @@ pub fn compile(work: *Work, words: []const u32) Error!Code {
     // reads it once.
     if (work.sample_count > 1) return Error.Samplers;
     for (work.program()) |each| switch (each.tag) {
-        .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return Error.Storage,
+        .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_atomic, .image_size, .tile_load => return Error.Storage,
         .discard => return Error.Discards,
         .sample_compared => return Error.Samplers,
         // Every one reads a 2D texture at s and t (since 1.179), at the
@@ -2729,7 +2913,9 @@ pub fn compileVertexThroughMesa(work: *Work, words: []const u32, specialization:
 
 /// `compileVertexThroughMesa` with the register sets the caller's.
 pub fn compileVertexVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: VertexKey) (Error || std.mem.Allocator.Error)!Code {
-    try readStage(work, words, specialization, .vertex, key, .{}, key.robust);
+    var calls = std.heap.ArenaAllocator.init(allocator);
+    defer calls.deinit();
+    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .vertex, key, .{}, key.robust);
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -2747,7 +2933,9 @@ pub fn compileComputeThroughMesa(work: *Work, words: []const u32, specialization
 
 /// `compileComputeThroughMesa` with the register sets the caller's.
 pub fn compileComputeVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: ComputeKey) (Error || std.mem.Allocator.Error)!Code {
-    try readStage(work, words, specialization, .gl_compute, .{}, .{}, key.robust);
+    var calls = std.heap.ArenaAllocator.init(allocator);
+    defer calls.deinit();
+    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .gl_compute, .{}, .{}, key.robust);
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -2758,7 +2946,12 @@ pub fn compileComputeVir(work: *Work, words: []const u32, specialization: Specia
 /// `compiler` is the register sets (`allocate.initRegSets`), made once
 /// for every compile.
 pub fn compileVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: Key) (Error || std.mem.Allocator.Error)!Code {
-    try readStage(work, words, specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb }, key.robust);
+    // vk_spirv_to_nir's nir_lower_returns and nir_inline_functions
+    // (vk_nir.c:302-303), on the words, in an arena of their own
+    // (`functions`; since 1.278).
+    var calls = std.heap.ArenaAllocator.init(allocator);
+    defer calls.deinit();
+    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb, .points = key.is_points }, key.robust);
     return compileRead(work, allocator, compiler, key);
 }
 
@@ -2792,6 +2985,7 @@ fn compileRead(work: *Work, allocator: std.mem.Allocator, compiler: *const vir.C
         error.OutOfMemory => error.OutOfMemory,
         error.Registers => Error.Registers,
         error.Invalid => Error.Invalid,
+        error.Outputs => Error.Outputs,
     };
     defer program.destroy();
     const c = program.c;
@@ -2912,10 +3106,12 @@ fn compileRead(work: *Work, allocator: std.mem.Allocator, compiler: *const vir.C
         .lock_scoreboard_on_first_thrsw = c.lock_scoreboard_on_first_thrsw,
         .writes_z = program.writes_z,
         .disable_ez = program.disable_ez,
+        .uses_implicit_point_line_varyings = program.uses_implicit_point_line_varyings,
         .tmu_dirty_rcl = c.tmu_dirty_rcl,
         .spill_size = c.spill_size,
         .flat_shade_flags = program.flat_shade_flags,
         .noperspective_flags = program.noperspective_flags,
+        .centroid_flags = program.centroid_flags,
         .reads_layer = program.reads_layer,
         .vertex = if (work.stage == .vertex) vertexProgram(work, program.single_seg) else .{},
         .compute = if (work.stage == .gl_compute) .{
@@ -2958,10 +3154,15 @@ const Units = struct {
 
     const no_unit: u8 = 0xFF;
 
-    /// The unit of a set and binding, if an earlier step gave it one.
-    fn find(units: *const Units, declared: Sampler) ?u8 {
+    /// The unit of a set and binding, if an earlier step gave it one. A
+    /// sample reads the unit's sampler state as well, so it takes a unit
+    /// of the same sampler too: one image may be sampled through two
+    /// samplers of their own (since 1.283).
+    fn find(units: *const Units, declared: Sampler, sampled: bool) ?u8 {
         for (units.samplers[0..units.count], 0..) |known, k| {
-            if (known.set == declared.set and known.binding == declared.binding) return @intCast(k);
+            if (known.set != declared.set or known.binding != declared.binding) continue;
+            if (sampled and (known.sampler_from != declared.sampler_from or known.sampler_set != declared.sampler_set or known.sampler_binding != declared.sampler_binding)) continue;
+            return @intCast(k);
         }
         return null;
     }
@@ -2973,7 +3174,10 @@ const Units = struct {
             if (each.lookup.fetches()) continue;
             const compared = each.tag == .sample_compared;
             const declared = work.samplers[each.at];
-            const unit: u8 = units.find(declared) orelse made: {
+            // A sample of an image that no OpSampledImage gave a sampler,
+            // which vtn fails (spirv_to_nir.c:3183-3196; since 1.283).
+            if (declared.sampler_from == .none) return Error.Body;
+            const unit: u8 = units.find(declared, true) orelse made: {
                 units.samplers[units.count] = declared;
                 units.samplers[units.count].compared = compared;
                 units.count += 1;
@@ -2992,11 +3196,11 @@ const Units = struct {
         // (since 1.218), nor its size (since 1.219).
         for (work.program()) |each| {
             const fetches = each.tag == .sample and each.lookup.fetches();
-            const storage = each.tag == .image_load or each.tag == .image_store or each.tag == .image_size;
+            const storage = each.tag == .image_load or each.tag == .image_store or each.tag == .image_atomic or each.tag == .image_size;
             if (each.tag != .texture_size and each.tag != .texture_levels and each.tag != .texture_samples and !fetches and !storage) continue;
             if (units.of_declared[each.at] != no_unit) continue;
             const declared = work.samplers[each.at];
-            const unit: u8 = units.find(declared) orelse made: {
+            const unit: u8 = units.find(declared, false) orelse made: {
                 units.samplers[units.count] = declared;
                 units.count += 1;
                 break :made @intCast(units.count - 1);
@@ -3029,7 +3233,7 @@ fn readStage(work: *Work, words: []const u32, specialization: Specialization, st
     // own (since 1.177).
     var scratch: Scratch = .{};
     while (true) {
-        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .scratch = scratch, .scratch_size = scratch.size(), .specialization = specialization };
+        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .draws_points = tiles.points, .scratch = scratch, .scratch_size = scratch.size(), .specialization = specialization };
         // The VPM's layout, v3d_nir_setup_vpm_layout_vs (v3d_nir_lower_io.c:
         // 400-435): the coordinate program's position first, then the place
         // on screen; the vertex program's place, its Zs and 1/Wc. A point
@@ -3247,6 +3451,18 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     try localSize(work, operands[2..5].*);
                     continue;
                 }
+                if (work.stage == .fragment) switch (mode) {
+                    // EarlyFragmentTests (spirv_to_nir.c:5241-5244), and
+                    // the depth layouts, which vtn reads into
+                    // info.fs.depth_layout (:5269-5285) and v3d does not
+                    // read (since 1.281).
+                    .early_fragment_tests => {
+                        work.early_fragment_tests = true;
+                        continue;
+                    },
+                    .depth_replacing, .depth_greater, .depth_less, .depth_unchanged => continue,
+                    else => {},
+                };
                 if (mode != .origin_upper_left or work.stage == .gl_compute) return Error.Refused;
             },
             .decorate => {
@@ -3533,6 +3749,11 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 work.buffer.setValue(id, dim == .buffer);
                 work.thing[id] = .image;
             },
+            // A sampler apart from any image (since 1.283).
+            .type_sampler => {
+                if (operands.len != 1) return Error.Body;
+                work.thing[try idOf(operands[0])] = .sampler;
+            },
             .type_sampled_image => {
                 if (operands.len < 2) return Error.Body;
                 const id = try idOf(operands[0]);
@@ -3725,7 +3946,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.thing[id] = .variable;
                     work.class[id] = @intCast(@intFromEnum(class));
                     work.points[id] = @intCast(work.ubo_count);
-                    work.ubos[work.ubo_count] = .{ .block = @intCast(block - &work.blocks[0]), .set = work.set[id], .binding = work.binding[id], .storage = block.storage };
+                    work.ubos[work.ubo_count] = .{ .block = @intCast(block - &work.blocks[0]), .set = work.set[id], .binding = work.binding[id], .storage = block.storage, .restrict = work.restrict.isSet(id) };
                     work.ubo_count += 1;
                     continue;
                 }
@@ -3741,7 +3962,21 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     const subpass = work.thing[pointee] == .image and work.subpass.isSet(pointee);
                     const storage = work.thing[pointee] == .image and work.storage_image.isSet(pointee);
                     const texels = work.thing[pointee] == .image and work.buffer.isSet(pointee);
-                    if (work.thing[pointee] != .sampled_image and !subpass and !storage and !texels) return Error.Storage;
+                    // A sampler of its own, and a sampled image of no
+                    // sampler, which an OpSampledImage puts together
+                    // (since 1.283): vtn's sampler deref and texture
+                    // deref, each of its own variable (OpTypeSampler,
+                    // spirv_to_nir.c:2484-2494; vtn_handle_texture,
+                    // :2979-2995, :3010-3019).
+                    if (work.thing[pointee] == .sampler) {
+                        if (work.set[id] == none or work.binding[id] == none) return Error.Location;
+                        work.thing[id] = .variable;
+                        work.class[id] = @intCast(@intFromEnum(class));
+                        work.sampler_alone.set(id);
+                        continue;
+                    }
+                    const alone = work.thing[pointee] == .image and !subpass and !storage and !texels;
+                    if (work.thing[pointee] != .sampled_image and !subpass and !storage and !texels and !alone) return Error.Storage;
                     // This is the table's bound, not the device's: what
                     // the device can run is one *sample*, and a module
                     // may declare many samplers and sample one of them.
@@ -3754,7 +3989,8 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.class[id] = @intCast(@intFromEnum(class));
                     work.sampler_of[id] = @intCast(work.sampler_count);
                     work.image_non_writable[work.sampler_count] = work.non_writable[id];
-                    work.samplers[work.sampler_count] = .{ .set = work.set[id], .binding = work.binding[id], .dim = work.sampler_dim[pointee], .multisampled = work.multisampled.isSet(pointee), .line = work.line.isSet(pointee), .buffer = work.buffer.isSet(pointee), .input_attachment = subpass, .input_index = if (subpass) work.attachment_index[id] else no_tile, .storage = storage, .storage_cube = work.storage_cube.isSet(pointee), .format = work.storage_format[pointee], .relaxed = work.relaxed.isSet(id), .whole = wholeOf(work, pointee) };
+                    work.image_restrict[work.sampler_count] = work.restrict.isSet(id);
+                    work.samplers[work.sampler_count] = .{ .set = work.set[id], .binding = work.binding[id], .dim = work.sampler_dim[pointee], .multisampled = work.multisampled.isSet(pointee), .line = work.line.isSet(pointee), .buffer = work.buffer.isSet(pointee), .input_attachment = subpass, .input_index = if (subpass) work.attachment_index[id] else no_tile, .storage = storage, .storage_cube = work.storage_cube.isSet(pointee), .format = work.storage_format[pointee], .relaxed = work.relaxed.isSet(id), .whole = wholeOf(work, pointee), .sampler_from = if (alone) .none else .beside };
                     work.sampler_count += 1;
                     continue;
                 }
@@ -3892,6 +4128,66 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     } else if (operands.len != 3) return Error.Body;
                     continue;
                 }
+                if (id == work.sample_mask_ids[0] or id == work.sample_mask_ids[1]) {
+                    // SampleMask, an array of one 32-bit integer either
+                    // way. An output is vtn's FRAG_RESULT_SAMPLE_MASK, the
+                    // variable of the function's own that
+                    // nir_lower_io_vars_to_temporaries makes of it, as of
+                    // FragDepth; an input SYSTEM_VALUE_SAMPLE_MASK_IN
+                    // (vtn_variables.c:1019-1029), each read through a
+                    // chain to its one element (since 1.282).
+                    if (work.thing[pointee] != .array or work.length[pointee] != 1 or work.thing[work.points[pointee]] != .int) return Error.Type;
+                    if (operands.len != 3) return Error.Body;
+                    switch (class) {
+                        .output => {
+                            if (work.sample_mask_variable != none) return Error.Refused;
+                            work.sample_mask_variable = id;
+                            work.sample_mask_local = try outputLocal(work, .f32x1);
+                        },
+                        .input => {
+                            const at = &work.system_ids[@intFromEnum(Builtin.sample_mask_in)];
+                            if (at.* != none) return Error.Refused;
+                            at.* = id;
+                        },
+                        else => return Error.Refused,
+                    }
+                    work.thing[id] = .variable;
+                    work.class[id] = @intCast(@intFromEnum(class));
+                    work.wide[id] = 1;
+                    continue;
+                }
+                if (id == work.frag_depth_variable) {
+                    // FragDepth: a float out, the variable of the
+                    // function's own nir_lower_io_vars_to_temporaries
+                    // makes of it, as of a colour (since 1.281).
+                    if (class != .output) return Error.Refused;
+                    if (isIntegerType(work, pointee) or try kindOf(work, pointee) != .f32x1) return Error.Type;
+                    if (operands.len != 3) return Error.Body;
+                    work.frag_depth_local = try outputLocal(work, .f32x1);
+                    work.thing[id] = .variable;
+                    work.class[id] = @intCast(@intFromEnum(class));
+                    work.points[id] = work.frag_depth_local;
+                    work.wide[id] = 1;
+                    continue;
+                }
+                if (class == .output and work.stage == .vertex and (id == work.position_variable or id == work.point_size_variable)) {
+                    // A Position or PointSize of a variable of its own:
+                    // the variable of the function's own that
+                    // nir_lower_io_vars_to_temporaries makes of it, as of
+                    // gl_PerVertex's member (since 1.280).
+                    const is_position = id == work.position_variable;
+                    const wanted: Kind = if (is_position) .f32x4 else .f32x1;
+                    if (isIntegerType(work, pointee) or try kindOf(work, pointee) != wanted) return Error.Type;
+                    if (operands.len != 3) return Error.Body;
+                    const own = if (is_position) &work.position_local else &work.point_size_local;
+                    if (own.* != none) return Error.Outputs;
+                    own.* = try outputLocal(work, wanted);
+                    work.thing[id] = .variable;
+                    work.class[id] = @intCast(@intFromEnum(class));
+                    work.points[id] = own.*;
+                    work.wide[id] = @intCast(wanted.parts());
+                    continue;
+                }
                 if (class == .output and work.stage == .vertex and work.thing[pointee] == .structure) {
                     // gl_PerVertex, once (since 1.163).
                     const block = findBlock(work, pointee) orelse return Error.Storage;
@@ -3905,8 +4201,15 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     // nir_lower_io_vars_to_temporaries each of those a
                     // variable of the function's own (since 1.206).
                     for (block.member_builtin[0..block.member_count]) |builtin| {
-                        if (builtin == @intFromEnum(spirv.BuiltIn.position)) work.position_local = try outputLocal(work, .f32x4);
-                        if (builtin == @intFromEnum(spirv.BuiltIn.point_size)) work.point_size_local = try outputLocal(work, .f32x1);
+                        // Not beside a variable of its own (since 1.280).
+                        if (builtin == @intFromEnum(spirv.BuiltIn.position)) {
+                            if (work.position_local != none) return Error.Outputs;
+                            work.position_local = try outputLocal(work, .f32x4);
+                        }
+                        if (builtin == @intFromEnum(spirv.BuiltIn.point_size)) {
+                            if (work.point_size_local != none) return Error.Outputs;
+                            work.point_size_local = try outputLocal(work, .f32x1);
+                        }
                     }
                     continue;
                 }
@@ -3918,11 +4221,16 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     // floats (since 1.214).
                     const which: Builtin = @enumFromInt(systemOf(work, id).?);
                     const wanted: Kind = switch (which) {
-                        .vertex_index, .instance_index, .local_invocation_index => .f32x1,
+                        .vertex_index, .instance_index, .local_invocation_index, .front_facing, .helper_invocation => .f32x1,
+                        .point_coord => .f32x2,
                         .frag_coord => .f32x4,
                         else => .f32x3,
                     };
-                    if (isIntegerType(work, pointee) == (which == .frag_coord) or try kindOf(work, pointee) != wanted) return Error.Type;
+                    // FrontFacing and HelperInvocation a bool each, and
+                    // PointCoord two floats (since 1.280).
+                    if (which == .front_facing or which == .helper_invocation) {
+                        if (work.thing[pointee] != .boolean) return Error.Type;
+                    } else if (isIntegerType(work, pointee) == (which == .frag_coord or which == .point_coord) or try kindOf(work, pointee) != wanted) return Error.Type;
                     if (operands.len != 3) return Error.Body;
                     work.thing[id] = .variable;
                     work.class[id] = @intCast(@intFromEnum(class));
@@ -3951,7 +4259,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         if (at == none) return Error.Location;
                         if (work.stage == .vertex and at >= most_attributes) return Error.Location;
                         work.points[id] = @intCast(work.input_count);
-                        work.inputs[work.input_count] = .{ .location = at, .kind = floats, .first = 0, .interpolation = work.interpolation[id] };
+                        work.inputs[work.input_count] = .{ .location = at, .kind = floats, .first = 0, .interpolation = work.interpolation[id], .centroid = work.centroid.isSet(id) };
                         work.input_count += 1;
                     },
                     // A vertex program's varying: at a location, which
@@ -4072,7 +4380,9 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         }
                         selection.arms_to = @intCast(work.step_count);
                         mergeCopies(work, selection, depth);
-                        try merge(work, selection, level);
+                        // In a loop read again, a load before the merge
+                        // block is after it on the next trip.
+                        try merge(work, selection, level, if (loop.active) .initFull() else liveAfter(work, words, reader.at));
                         flow = .merging;
                     } else if (id == selection.yes and !selection.seen_yes) {
                         selection.armed(work, id, depth);
@@ -4298,6 +4608,10 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 returned = true;
             },
             .function_end => {},
+            // What `functions` takes out of the words before the walk,
+            // which `compile` reads without it (since 1.278, and the
+            // switches, copies and in-bounds chains since 1.279).
+            .function_call, .function_parameter, .return_value, .@"unreachable", .switch_on, .copy_memory, .in_bounds_access_chain => return Error.Branches,
             else => {
                 if (!in_body or blocks == 0) return Error.Body;
                 // A load or a store through an if-else tree in an arm or a
@@ -4393,8 +4707,11 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
     try interpolatedVaryings(work);
     if (work.stage == .vertex) return finishVertex(work);
     if (work.stage == .gl_compute) return finishCompute(work);
-    if (work.output_count == 0) return Error.Outputs;
-    if (std.mem.allEqual(u16, &work.stored, none)) return Error.NoColor;
+    // A program that writes FragDepth and no colour, a depth-only pass's,
+    // is compiled as Mesa's is, its Z the one TLB write (since 1.281).
+    const depth_only = writesFragDepth(work);
+    if (work.output_count == 0 and !depth_only) return Error.Outputs;
+    if (std.mem.allEqual(u16, &work.stored, none) and !depth_only) return Error.NoColor;
     try builtinVariables(work);
     try algebraic(work);
     try order(work);
@@ -4489,6 +4806,21 @@ fn storeVarying(work: *Work, value: u16, location: u32, floats: u32, mask: u8) E
     }
 }
 
+/// A fragment program's output step's `at`: its FragDepth, which is no
+/// row of the VPM's (since 1.281).
+pub const frag_depth_at: u32 = 0xFFFF;
+
+/// A fragment program's output step's `at` for its SampleMask (since
+/// 1.282).
+pub const sample_mask_at: u32 = 0xFFFE;
+
+/// Whether a fragment program writes FragDepth: Mesa's
+/// output_position_index is not -1 (since 1.281).
+pub fn writesFragDepth(work: *const Work) bool {
+    for (work.program()) |each| if (each.tag == .output and each.at == frag_depth_at) return true;
+    return false;
+}
+
 fn output(work: *Work, value: u16, at: u32) Error!void {
     _ = try put(work, .{ .tag = .output, .kind = .f32x1, .a = value, .at = at });
 }
@@ -4555,7 +4887,7 @@ pub fn liveFloats(work: *const Work) [most_steps]u8 {
         const each = work.steps[at];
         switch (each.tag) {
             .output, .discard, .begin_if => reads[at] = 1,
-            .ssbo_store, .ssbo_atomic, .image_store, .shared_store, .shared_atomic, .scratch_store, .barrier, .control_barrier => reads[at] |= 1,
+            .ssbo_store, .ssbo_atomic, .image_store, .image_atomic, .shared_store, .shared_atomic, .scratch_store, .barrier, .control_barrier => reads[at] |= 1,
             else => {},
         }
         const floats = reads[at];
@@ -4669,6 +5001,68 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
             work.interpolation[id] = if (what == .flat) .flat else .noperspective;
             return;
         },
+        // Where a varying is interpolated, its own and no literal:
+        // vtn's var->data.centroid (vtn_variables.c:1379-1381), which
+        // v3d reads of a fragment program's smooth input alone
+        // (emit_fragment_varying, nir_to_vir.c:1094-1097; since 1.285).
+        .centroid => {
+            if (operands.len != 2) return Error.Refused;
+            work.centroid.set(id);
+            return;
+        },
+        // A variable whose value is to come out the same of the same
+        // expressions in another program: vtn's var->data.invariant
+        // (vtn_variables.c:1385-1386), which nothing on v3dv's or
+        // lavapipe's path reads, nir_propagate_invariant having no
+        // caller. A program here is compiled the same way from the same
+        // module each time (since 1.285).
+        .invariant => {
+            if (operands.len != 2) return Error.Refused;
+            return;
+        },
+        // A storage buffer or a storage image no other variable reaches:
+        // vtn's ACCESS_RESTRICT (vtn_variables.c:1398-1399), which
+        // nir_opt_access makes ACCESS_NON_WRITEABLE where the program
+        // writes no part of the variable (process_variable,
+        // nir_opt_access.c:224-230; since 1.286).
+        .restrict => {
+            if (operands.len != 2) return Error.Refused;
+            work.restrict.set(id);
+            return;
+        },
+        // Aliased, which takes Restrict off (vtn_variables.c:1401-1402)
+        // and may not be beside it (spirv-val), and makes a Workgroup
+        // block's aliased_shared_memory, which only
+        // WorkgroupMemoryExplicitLayoutKHR has (:1658-1661; since 1.286).
+        .aliased => {
+            if (operands.len != 2) return Error.Refused;
+            return;
+        },
+        // A buffer's loads ACCESS_VOLATILE, which the variable's pointer
+        // takes (vtn_variables.c:1672-1673, :2466-2467): neither
+        // nir_opt_access nor nir_opt_cse takes one for another
+        // (nir_opt_access.c:291, nir.c:2950-2953). An image's variable
+        // keeps no two of its loads apart: vtn takes an image load's
+        // access of its type and its operands alone (vtn_get_image,
+        // spirv_to_nir.c:677-684, :3929-3930), so nir_opt_cse makes two of
+        // one texel one (v3dv_pipeline.c:397, :413) before
+        // lower_image_deref ORs the variable's in (:917; nir.c:2914; since
+        // 1.286).
+        .@"volatile" => {
+            if (operands.len != 2) return Error.Refused;
+            work.volatile_pointer[id] = true;
+            return;
+        },
+        // ACCESS_COHERENT (vtn_variables.c:1407-1408, :1675-1676), which
+        // nir_opt_access reads only in a program that traces rays or is
+        // called by one (maybe_written_outside_module,
+        // nir_opt_access.c:178-181, :195-206, :365) and nothing of v3d or
+        // v3dv reads; and Uniform, which vtn leaves be
+        // (:1458-1460, :2785-2788; since 1.286).
+        .coherent, .uniform => {
+            if (operands.len != 2) return Error.Refused;
+            return;
+        },
         // A vertex program's VertexIndex or InstanceIndex,
         // which vtn reads as SYSTEM_VALUE_VERTEX_ID and
         // _INSTANCE_INDEX (vtn_variables.c:908-921; since
@@ -4691,6 +5085,17 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
                 .vertex => switch (operands[2]) {
                     @intFromEnum(spirv.BuiltIn.vertex_index) => .vertex_index,
                     @intFromEnum(spirv.BuiltIn.instance_index) => .instance_index,
+                    // A Position or PointSize of a variable of its own,
+                    // which vtn reads as it reads gl_PerVertex's member,
+                    // VARYING_SLOT_POS and _PSIZ (vtn_variables.c:
+                    // 892-898; since 1.280): taken as the variable is
+                    // declared.
+                    @intFromEnum(spirv.BuiltIn.position), @intFromEnum(spirv.BuiltIn.point_size) => {
+                        const own = if (operands[2] == @intFromEnum(spirv.BuiltIn.position)) &work.position_variable else &work.point_size_variable;
+                        if (own.* != none) return Error.Refused;
+                        own.* = id;
+                        return;
+                    },
                     else => return Error.Refused,
                 },
                 .gl_compute => switch (operands[2]) {
@@ -4712,8 +5117,38 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
                 // VARYING_SLOT_POS (nir_lower_sysvals_to_varyings's
                 // frag_coord, v3dv_pipeline.c:367-368; since
                 // 1.214).
+                // FrontFacing, SYSTEM_VALUE_FRONT_FACE, and
+                // HelperInvocation, SYSTEM_VALUE_HELPER_INVOCATION
+                // (vtn_variables.c:1007-1010, :1035-1038); PointCoord,
+                // SYSTEM_VALUE_POINT_COORD (:1002-1006), which v3dv makes
+                // the input of VARYING_SLOT_PNTC (nir_lower_sysvals_to_
+                // varyings's point_coord, v3dv_pipeline.c:369; since
+                // 1.280).
                 .fragment => switch (operands[2]) {
                     @intFromEnum(spirv.BuiltIn.frag_coord) => .frag_coord,
+                    @intFromEnum(spirv.BuiltIn.front_facing) => .front_facing,
+                    @intFromEnum(spirv.BuiltIn.helper_invocation) => .helper_invocation,
+                    @intFromEnum(spirv.BuiltIn.point_coord) => .point_coord,
+                    // FragDepth, vtn's FRAG_RESULT_DEPTH (vtn_variables.c:
+                    // 1031-1034), an output's: taken as the variable is
+                    // declared (since 1.281).
+                    @intFromEnum(spirv.BuiltIn.frag_depth) => {
+                        if (work.frag_depth_variable != none) return Error.Refused;
+                        work.frag_depth_variable = id;
+                        return;
+                    },
+                    // SampleMask, an input's or an output's, which the
+                    // declaration says (vtn_variables.c:1019-1029; since
+                    // 1.282).
+                    @intFromEnum(spirv.BuiltIn.sample_mask) => {
+                        for (&work.sample_mask_ids) |*own| {
+                            if (own.* == none) {
+                                own.* = id;
+                                return;
+                            }
+                        }
+                        return Error.Refused;
+                    },
                     else => return Error.Refused,
                 },
                 else => return Error.Refused,
@@ -4836,10 +5271,33 @@ fn memberDecorate(work: *Work, operands: []const u32) Error!void {
         if (operands.len != 3) return Error.Refused;
         return;
     }
-    if (what != .offset and what != .matrix_stride and what != .col_major and what != .non_writable) return Error.Refused;
+    // A member's Invariant, which vtn ignores as glslang's mistake
+    // (struct_member_decoration_cb, spirv_to_nir.c:1720-1722): glslang
+    // decorates gl_PerVertex's Position so for `invariant gl_Position`
+    // (since 1.285).
+    if (what == .invariant) {
+        if (operands.len != 3) return Error.Refused;
+        return;
+    }
+    // A member's Coherent and Uniform, which change nothing, as the
+    // variable's do (struct_member_decoration_cb, spirv_to_nir.c:1624-1626,
+    // :1636-1637), and its Restrict and Aliased, which vtn ignores, glslang
+    // giving a block's members the variable's Restrict (:1699-1716; since
+    // 1.286).
+    if (what == .coherent or what == .uniform or what == .restrict or what == .aliased) {
+        if (operands.len != 3) return Error.Refused;
+        return;
+    }
+    if (what != .offset and what != .matrix_stride and what != .col_major and what != .non_writable and what != .@"volatile") return Error.Refused;
     const block = try blockOf(work, id);
     const member = operands[1];
     if (member >= most_members) return Error.Storage;
+    // Its Volatile, which a load through it is (since 1.286).
+    if (what == .@"volatile") {
+        if (operands.len != 3) return Error.Refused;
+        block.member_volatile[member] = true;
+        return;
+    }
     // A storage buffer's member NonWritable, which a load
     // through it is (vtn_handle_access_qualifier,
     // spirv_to_nir.c:1568-1575, :1627-1628; since 1.168).
@@ -6229,7 +6687,7 @@ fn loopCost(work: *const Work, from: u16, to: u16) u32 {
                 cost += each.kind.parts();
                 continue;
             },
-            .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .discard, .sample, .sample_compared, .output, .viewport, .system, .image_load, .image_store, .image_size, .tile_load => {
+            .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .discard, .sample, .sample_compared, .output, .viewport, .system, .image_load, .image_store, .image_atomic, .image_size, .tile_load => {
                 cost += 1;
                 continue;
             },
@@ -6849,8 +7307,26 @@ fn copyOutputs(work: *Work) Error!void {
         // has no TLB write, where Mesa's writes the 0 its temporary holds
         // (nir_lower_undef_to_zero): what is written there is undefined
         // either way.
-        .fragment => for (work.output, &work.stored) |id, *stored| {
-            if (id != none and storedMask(work, work.points[id]) != 0) stored.* = try outputValue(work, work.points[id]);
+        .fragment => {
+            // FragDepth first, FRAG_RESULT_DEPTH being before the
+            // colours' FRAG_RESULT_DATA0 upwards: an output step, which
+            // `to_vir` moves out of what made it, as ntq_emit_color_write
+            // does a fragment program's every store_output (nir_to_vir.c:
+            // 3020-3029), and the TLB's Z write takes
+            // (`to_vir.emitFragEnd`; since 1.281).
+            if (work.frag_depth_local != none and storedMask(work, work.frag_depth_local) != 0) {
+                try output(work, try floatOf(work, work.values[work.frag_depth_local][0]), frag_depth_at);
+            }
+            // SampleMask, FRAG_RESULT_SAMPLE_MASK, after it, which
+            // `to_vir.emitFragEnd` takes into its SETMSF (since 1.282).
+            // One declared and never stored into is undefined, as
+            // Vulkan has it: no SETMSF.
+            if (work.sample_mask_local != none and storedMask(work, work.sample_mask_local) != 0) {
+                try output(work, try floatOf(work, work.values[work.sample_mask_local][0]), sample_mask_at);
+            }
+            for (work.output, &work.stored) |id, *stored| {
+                if (id != none and storedMask(work, work.points[id]) != 0) stored.* = try outputValue(work, work.points[id]);
+            }
         },
         .vertex => {
             if (work.position_local != none and storedMask(work, work.position_local) != 0) work.position = try outputValue(work, work.position_local);
@@ -7631,6 +8107,7 @@ fn oneValue(work: *const Work, x: Float, y: Float, depth: u32) bool {
     if (p.tag != q.tag or p.kind != q.kind) return false;
     if (p.tag == .constant or p.tag == .push) return equalSteps(work, p, q);
     if (!(computes(p.tag) or reorders(work, p)) or p.at != q.at or !sameLookup(p, q)) return false;
+    if (!loadsMerge(work, p, q)) return false;
     if (sameOperands(work, readsOf(p), readsOf(q), depth)) return true;
     if (!commutes(p)) return false;
     return sameOperands(work, .{ readsOf(p)[1], readsOf(p)[0], null, null }, readsOf(q), depth);
@@ -7709,7 +8186,14 @@ fn insertAggregate(work: *Work, operands: []const u32) Error!void {
 /// 1.171), and one way that brings nothing brings nir_lower_undef_to_zero's
 /// 0: the other's float is not there where the phi is
 /// (nir_opt_remove_phis.c:133-140).
-fn merge(work: *Work, selection: *Selection, level: u32) Error!void {
+///
+/// A variable no instruction after the merge may read has no phi: the
+/// phi builder makes one only where a load asks for the variable's value
+/// in a block the merge leads to (nir_phi_builder_value_get_block_def,
+/// nir_phi_builder.c:187-269, from rename_variables' loads,
+/// nir_lower_vars_to_ssa.c:633-649). `read_after` says which may be read
+/// (`liveAfter`; since 1.278).
+fn merge(work: *Work, selection: *Selection, level: u32, read_after: std.StaticBitSet(most_locals)) Error!void {
     const condition = selection.condition;
     // Those of the variables an if-else tree reaches first: the loop of
     // passes after the trees gives them their phis, each put before the
@@ -7720,7 +8204,7 @@ fn merge(work: *Work, selection: *Selection, level: u32) Error!void {
         while (at > 0) {
             at -= 1;
             const local = work.first_used[at];
-            if (work.local_late[local] != late) continue;
+            if (work.local_late[local] != late or !read_after.isSet(local)) continue;
             for (0..work.local_kind[local].parts()) |k| {
                 const yes = work.ends[level][0][local][k];
                 const no = work.ends[level][1][local][k];
@@ -7749,6 +8233,38 @@ fn merge(work: *Work, selection: *Selection, level: u32) Error!void {
             }
         }
     }
+}
+
+/// The function's own variables an instruction from the word `from` to
+/// the function's end names other than as the pointer it stores
+/// through: those a load after a selection's merge may read, a load, an
+/// access chain or a copy of one each naming the variable or a pointer
+/// into it made before. The outputs are read at the end, by the copies
+/// nir_lower_io_vars_to_temporaries makes (since 1.278). A word that
+/// only looks like a variable's id keeps the variable, as before 1.278.
+fn liveAfter(work: *const Work, words: []const u32, from: u32) std.StaticBitSet(most_locals) {
+    var named = std.StaticBitSet(most_locals).initEmpty();
+    for (0..work.output_local_count) |local| named.set(local);
+    var reader = spirv.Reader{ .words = words, .at = from };
+    while (reader.next() catch return .initFull()) |instruction| {
+        if (instruction.op == .function_end) break;
+        for (instruction.operands(), 0..) |word, k| {
+            if (instruction.op == .store and k == 0) continue;
+            if (word >= most_ids) continue;
+            const id: u16 = @intCast(word);
+            switch (work.thing[id]) {
+                .variable => if (isLocal(work, id)) named.set(work.points[id]),
+                .local_part => named.set(work.points[id]),
+                .local_aggregate => {
+                    const count = leafCount(work, work.aggregate[id]) catch return .initFull();
+                    for (work.points[id]..@min(most_locals, work.points[id] + @max(count, 1))) |local| named.set(local);
+                },
+                .local_tree => return .initFull(),
+                else => {},
+            }
+        }
+    }
+    return named;
 }
 
 /// A kept selection's phi of the float `yes` brings and the float `no`
@@ -7838,7 +8354,7 @@ fn armCost(work: *const Work, from: u16, to: u16) u32 {
             // which is not speculated (since 1.237). Nor a get_ssbo_size
             // or get_ubo_size, which no case lets through (:235-236;
             // since 1.255).
-            .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return std.math.maxInt(u32),
+            .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_atomic, .image_size, .tile_load => return std.math.maxInt(u32),
             // ineg and iabs are move-like, as fneg and fabs are
             // (nir_opt_peephole_select.c:251-264; since 1.165).
             .integer => switch (@as(Integer, @enumFromInt(each.at))) {
@@ -8008,10 +8524,23 @@ fn algebraic(work: *Work) Error!void {
         list.dce(work);
         const flattened = try list.flattenEmptied(work);
         const merged = list.cse(work);
-        const rewrote = try list.run(work);
+        const rewrote = try list.run(work, false);
         const folded = try list.fold(work);
         if (!scalarized and !merged and !rewrote and !folded and !flattened) break;
     }
+    // v3d's late loop (vir.c:2087-2100): nir_opt_algebraic_late, then
+    // nir_opt_constant_folding, nir_opt_dce and nir_opt_cse, until a round
+    // of the late rules changes nothing (since 1.276). nir_opt_copy_prop
+    // is what `replaced` does as a rule rewrites.
+    while (true) {
+        const rewrote = try list.run(work, true);
+        _ = try list.fold(work);
+        list.dce(work);
+        _ = list.cse(work);
+        if (!rewrote) break;
+    }
+    // nir_opt_uadd_carry, once (vir.c:2102; since 1.277).
+    try list.uaddCarry(work);
     list.layOut(work);
 }
 
@@ -8303,8 +8832,8 @@ const Order = struct {
             // (nir_instr_can_remove, nir_opt_dce.c; since 1.168 and 1.169).
             if (each.tag == .discard or each.tag == .output or each.tag == .ssbo_store or each.tag == .ssbo_atomic or each.tag == .barrier or each.tag == .scratch_store) reached[at] = true;
             // Shared memory's too (since 1.203), and a storage image's
-            // (since 1.218).
-            if (each.tag == .shared_store or each.tag == .shared_atomic or each.tag == .control_barrier or each.tag == .image_store) reached[at] = true;
+            // (since 1.218), an atomic's as well (since 1.284).
+            if (each.tag == .shared_store or each.tag == .shared_atomic or each.tag == .control_barrier or each.tag == .image_store or each.tag == .image_atomic) reached[at] = true;
             // A kept selection's marks are its nir_if, which nir_opt_dce
             // does not take out (since 1.171): `flattenEmptied` does, once
             // its arms are empty.
@@ -8396,6 +8925,116 @@ const Order = struct {
         return progress;
     }
 
+    /// nir_opt_uadd_carry, which v3d runs once after its late loop
+    /// (vir.c:2102; nir_opt_uadd_carry.c): the steps in order, of words
+    /// alone (since 1.277).
+    /// - An ult or uge of an iadd and one of its operands
+    ///   (opt_uadd_carry_cmp): before the iadd, uadd_with_carry_out of
+    ///   the iadd's two (`add_carry`), its two words, and the ine of the
+    ///   carry and 0, nir_i2b's, which the comparison is, of the uge its
+    ///   inot; the iadd is the first word.
+    /// - Else an ult or uge, or an isub, kept by its two operands, the
+    ///   last of each two seen (borrow_set_add_or_opt; hash_borrow_instr
+    ///   and cmp_borrow_func): an isub and a comparison of the same two,
+    ///   the first of them where the second is, is before the first
+    ///   usub_with_borrow_out of the isub's two (`sub_borrow`), the isub
+    ///   its first word and the comparison the ine of its borrow and 0,
+    ///   or of a uge the inot of that.
+    /// - A b2i32 of the ine of 0 and either's second word, either way
+    ///   about, is that word.
+    /// What these leave unread stays, as v3d runs no nir_opt_dce after:
+    /// nir_to_vir emits it and vir_opt_dead_code takes it out, as the
+    /// back end does here.
+    fn uaddCarry(list: *Order, work: *Work) Error!void {
+        var kept: [most_steps]u16 = undefined;
+        var kept_count: usize = 0;
+        var at = list.first;
+        while (at != none) : (at = list.next[at]) {
+            if (!list.present(at)) continue;
+            const each = work.steps[at];
+            if (each.kind != .f32x1) continue;
+            if (each.tag == .compare and (each.at == @intFromEnum(Comparison.uint_less) or each.at == @intFromEnum(Comparison.uint_greater_equal))) {
+                if (try list.carried(work, at)) continue;
+                try list.borrowed(work, at, &kept, &kept_count);
+            } else if (isIntegerOp(each, .isub)) {
+                try list.borrowed(work, at, &kept, &kept_count);
+            } else if (isIntegerOp(each, .b2i32)) {
+                list.carryRead(work, at);
+            }
+        }
+    }
+
+    /// opt_uadd_carry_cmp: `at`, an ult or uge, of an iadd and one of
+    /// its operands, made the carry of uadd_with_carry_out of the two.
+    fn carried(list: *Order, work: *Work, at: u16) Error!bool {
+        const compare = work.steps[at];
+        const sum = compare.a;
+        const add = work.steps[sum];
+        if (!isIntegerOp(add, .iadd) or add.kind != .f32x1) return false;
+        if (add.a != compare.b and add.b != compare.b) return false;
+        try list.withFlag(work, sum, .add_carry, sum, at);
+        return true;
+    }
+
+    /// borrow_set_add_or_opt: `at`, an isub, ult or uge, against the one
+    /// of the same two operands `kept` has.
+    fn borrowed(list: *Order, work: *Work, at: u16, kept: *[most_steps]u16, kept_count: *usize) Error!void {
+        const each = work.steps[at];
+        for (kept[0..kept_count.*], 0..) |*entry, k| {
+            const match = work.steps[entry.*];
+            if (match.a != each.a or match.b != each.b) continue;
+            const match_isub = isIntegerOp(match, .isub);
+            if (match_isub != isIntegerOp(each, .isub) and dominates(work, entry.*, at)) {
+                const isub = if (match_isub) entry.* else at;
+                const compare = if (match_isub) at else entry.*;
+                try list.withFlag(work, entry.*, .sub_borrow, isub, compare);
+                // _mesa_set_remove
+                kept[k] = kept[kept_count.* - 1];
+                kept_count.* -= 1;
+                return;
+            }
+            // e->key = alu
+            entry.* = at;
+            return;
+        }
+        kept[kept_count.*] = at;
+        kept_count.* += 1;
+    }
+
+    /// Before `cursor`, `op` of the two `word` reads and its two words,
+    /// and the ine of the second and 0, of a uge the inot of that: what
+    /// `word` and the comparison `compare` read is that.
+    fn withFlag(list: *Order, work: *Work, cursor: u16, op: Integer, word: u16, compare: u16) Error!void {
+        const operation = work.steps[word];
+        const pair = try list.before(work, cursor, integerStep(op, .f32x2, operation.a, operation.b));
+        const value = try list.before(work, cursor, .{ .tag = .component, .kind = .f32x1, .a = pair, .at = 0 });
+        const flag = try list.before(work, cursor, .{ .tag = .component, .kind = .f32x1, .a = pair, .at = 1 });
+        const zero = try list.splatBefore(work, cursor, .f32x1, 0);
+        var truth = try list.before(work, cursor, compareOf(.int_not_equal, flag, zero));
+        if (work.steps[compare].at == @intFromEnum(Comparison.uint_greater_equal)) truth = try list.before(work, cursor, logicOf(.inot, truth, 0));
+        replaceUses(work, word, value);
+        list.removed[word] = true;
+        replaceUses(work, compare, truth);
+        list.removed[compare] = true;
+    }
+
+    /// The b2i32 `at` of the ine of 0 and the second word of an
+    /// add_carry or sub_borrow, either way about: that word.
+    fn carryRead(list: *Order, work: *Work, at: u16) void {
+        const truth = work.steps[work.steps[at].a];
+        if (truth.tag != .compare or truth.at != @intFromEnum(Comparison.int_not_equal)) return;
+        for ([2][2]u16{ .{ truth.a, truth.b }, .{ truth.b, truth.a } }) |sides| {
+            if ((constantWordOf(work, sides[1]) orelse continue) != 0) continue;
+            const word = work.steps[sides[0]];
+            if (word.tag != .component or word.at != 1) continue;
+            const pair = work.steps[word.a];
+            if (!isIntegerOp(pair, .add_carry) and !isIntegerOp(pair, .sub_borrow)) continue;
+            replaceUses(work, at, sides[0]);
+            list.removed[at] = true;
+            return;
+        }
+    }
+
     /// How many times the steps still in the program, and the colours
     /// stored, read `at`: what is_used_once counts.
     fn usesOf(list: *const Order, work: *const Work, at: u16) u32 {
@@ -8414,8 +9053,9 @@ const Order = struct {
     /// by the first rule that matches it. What reads the step a rule leaves
     /// in its place is looked at again after the rest
     /// (nir_algebraic_update_automaton, :617-638); the new step itself is
-    /// not, until the next round.
-    fn run(list: *Order, work: *Work) Error!bool {
+    /// not, until the next round. `late`, nir_opt_algebraic_late's rules
+    /// in place of nir_opt_algebraic's, the same way (since 1.276).
+    fn run(list: *Order, work: *Work, late: bool) Error!bool {
         var queue: [4 * most_steps]u16 = undefined;
         var head: usize = 0;
         var tail: usize = 0;
@@ -8430,7 +9070,7 @@ const Order = struct {
             const each = queue[head];
             head += 1;
             if (!list.present(each)) continue;
-            const left = try list.rule(work, each) orelse continue;
+            const left = (if (late) try list.lateRule(work, each) else try list.rule(work, each)) orelse continue;
             progress = true;
             for (work.steps[0..work.step_count], 0..) |user, k| {
                 if (!list.present(@intCast(k)) or !computes(user.tag) or !readsStep(user, left)) continue;
@@ -8584,6 +9224,91 @@ const Order = struct {
                 if (rule_of.kept) return list.replaced(work, at, pair[0]);
                 return try list.rebuilt(work, at, logicOf(.inot, pair[0], 0));
             }
+        }
+        return null;
+    }
+
+    /// `at` rewritten by the first of nir_opt_algebraic_late's rules the
+    /// walk has that matches it (since 1.276), and the step it leaves in
+    /// its place, or null: what vtn makes of OpFOrdNotEqual and
+    /// OpFUnordEqual (vtn_alu.c:930-951, :988-1013), as the late rules
+    /// make it LessOrGreater and its inot (nir_opt_algebraic.py:3716-3724):
+    /// - (('iand', ('fneu', a, b), ('iand', ('feq', a, a), ('feq', b,
+    ///   b))), ('ior', ('flt', a, b), ('flt', b, a))) (:3718);
+    /// - (('iand', ('fneu', a, 0.0), ('feq', a, a)), ('flt', 0.0, ('fabs',
+    ///   a))) (:3719), what the first is of 0.0 once
+    ///   nir_opt_constant_folding has made feq(0.0, 0.0) true and :1726
+    ///   taken it;
+    /// - the same of the ior of feq(a, b) and the ior of fneu(a, a) and
+    ///   fneu(b, b), the inot of the ior of the two flts (:3723), and of
+    ///   feq(a, 0.0) and fneu(a, a), the inot of the flt of |a| (:3724).
+    ///
+    /// The iands, iors, feqs and fneus are matched either way about, as
+    /// nir_search matches what commutes (nir_search.c:358-381). 0.0 is a
+    /// constant of exactly its bits: -0.0 is not it (:284-288). The new
+    /// steps are put before `at` in the order nir_algebraic builds them,
+    /// each operation's operands first (construct_value,
+    /// nir_search.c:399-525).
+    ///
+    /// Not ported: the variants add_fabs_fneg makes of :3718 and :3723
+    /// (:115-152), of `a` and `b` under an fneg or an fabs in the fneu or
+    /// feq of the two and bare in the others. nir_opt_algebraic has made
+    /// them bare there, the feq of two fnegs or two fabses that of what
+    /// they turn (:770-771, :802-803), which the walk has not ported
+    /// either: so its feq of an fneg and itself is the plain rule's `a`,
+    /// and the result is the one Mesa's variant makes. The rest of the
+    /// late rules: an flt, fge or feq of an fadd and 0.0, the comparison
+    /// of what it adds (:3693-3714); the iors of an unordered comparison
+    /// written out (:3726-3731), which glslc does not write; fneo, fequ,
+    /// ford, funord, imad and iadd3, which the V3D has none of
+    /// (`has_fneo_fcmpu`, `has_ford_funord`, `has_imad32`, `has_iadd3`);
+    /// and an inot of an feq or fneu read once (:3751-3752), which
+    /// nir_opt_algebraic has already taken (:747-748, `rule`) and none of
+    /// the four makes. The fsub of :3868 is made in the main loop, as it
+    /// was before 1.276 (`floatRule`).
+    fn lateRule(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        if (each.tag != .logic) return null;
+        const which: Logic = @enumFromInt(each.at);
+        if (which == .inot) return null;
+        // An iand of an fneu and feqs, or an ior of an feq and fneus.
+        const ordered = which == .iand;
+        const outer: Comparison = if (ordered) .not_equal else .equal;
+        const self: Comparison = if (ordered) .equal else .not_equal;
+        const pairs = [2][2]u16{ .{ each.a, each.b }, .{ each.b, each.a } };
+        // :3718 and :3723. The fneu's or feq's own two are `a` and `b`
+        // either way about, as the iand or ior of the two others is
+        // matched either way: a match the one way is one the other, and
+        // the first, unswapped, is the one taken.
+        for (pairs) |pair| {
+            const x = work.steps[pair[0]];
+            const y = work.steps[pair[1]];
+            if (!isComparison(x, outer) or y.tag != .logic or y.at != each.at) continue;
+            const p = work.steps[y.a];
+            const q = work.steps[y.b];
+            if (!selfCompared(work, p, self) or !selfCompared(work, q, self)) continue;
+            const straight = sameFloat(work, x.a, p.a) and sameFloat(work, x.b, q.a);
+            const crossed = sameFloat(work, x.a, q.a) and sameFloat(work, x.b, p.a);
+            if (!straight and !crossed) continue;
+            const less = try list.before(work, at, compareOf(.less, x.a, x.b));
+            const more = try list.before(work, at, compareOf(.less, x.b, x.a));
+            if (ordered) return try list.rebuilt(work, at, logicOf(.ior, less, more));
+            const either = try list.before(work, at, logicOf(.ior, less, more));
+            return try list.rebuilt(work, at, logicOf(.inot, either, 0));
+        }
+        // :3719 and :3724.
+        for (pairs) |pair| {
+            const x = work.steps[pair[0]];
+            const y = work.steps[pair[1]];
+            if (!isComparison(x, outer) or !selfCompared(work, y, self)) continue;
+            const value = for ([2][2]u16{ .{ x.a, x.b }, .{ x.b, x.a } }) |operands| {
+                if (floatBits(work, partOf(work, operands[1], 0)) == 0 and sameFloat(work, operands[0], y.a)) break operands[0];
+            } else continue;
+            const zero = try list.splatBefore(work, at, .f32x1, 0);
+            const abs = try list.before(work, at, .{ .tag = .abs, .kind = .f32x1, .a = value });
+            if (ordered) return try list.rebuilt(work, at, compareOf(.less, zero, abs));
+            const above = try list.before(work, at, compareOf(.less, zero, abs));
+            return try list.rebuilt(work, at, logicOf(.inot, above, 0));
         }
         return null;
     }
@@ -9158,6 +9883,31 @@ fn logicOf(which: Logic, a: u16, b: u16) Step {
     return .{ .tag = .logic, .kind = .f32x1, .a = a, .b = b, .at = @intFromEnum(which) };
 }
 
+/// Whether `each` is the comparison `which`.
+fn isComparison(each: Step, which: Comparison) bool {
+    return each.tag == .compare and each.at == @intFromEnum(which);
+}
+
+/// Whether `each` is the comparison `which` of a float and itself: an
+/// feq or fneu of `a` and `a`, one variable matched twice (since 1.276).
+fn selfCompared(work: *const Work, each: Step, which: Comparison) bool {
+    return isComparison(each, which) and sameFloat(work, each.a, each.b);
+}
+
+/// A float comparison as NIR has it (since 1.276): vtn makes
+/// OpFOrdGreaterThan an flt and OpFOrdLessThanEqual an fge, each of its
+/// operands swapped (vtn_alu.c:376-379), which the walk holds as
+/// `greater` and `less_equal` of them unswapped.
+fn nirComparison(each: Step) Step {
+    var turned = each;
+    const which: Comparison = @enumFromInt(each.at);
+    if (which != .greater and which != .less_equal) return each;
+    turned.at = @intFromEnum(@as(Comparison, if (which == .greater) .less else .greater_equal));
+    turned.a = each.b;
+    turned.b = each.a;
+    return turned;
+}
+
 /// Whether two steps name the same float, through the components and
 /// constructs that only name it: one SSA value in NIR, which a rule's
 /// variable matches twice.
@@ -9265,7 +10015,7 @@ fn computes(tag: Tag) bool {
         // has made it CAN_REORDER (`reorders`; since 1.250). A tile_load
         // is, as the txf it is made of is before it is one
         // (v3dv_pipeline.c:386, :413; since 1.237).
-        .input, .constant, .push, .component, .construct, .discard, .output, .viewport, .system, .ssbo_store, .ssbo_atomic, .barrier, .begin_if, .begin_else, .end_if, .phi, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store => false,
+        .input, .constant, .push, .component, .construct, .discard, .output, .viewport, .system, .ssbo_store, .ssbo_atomic, .barrier, .begin_if, .begin_else, .end_if, .phi, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_atomic => false,
         else => true,
     };
 }
@@ -9281,8 +10031,80 @@ fn computes(tag: Tag) bool {
 /// move such a load as well, is not ported (`to_vir`'s header), and
 /// v3d's nir_opt_sink and nir_opt_move are not asked to move image loads
 /// (nir_to_vir.c:2364-2367, vir.c:2147-2149).
+///
+/// Any write of a buffer or an image counts, v3dv's nir_opt_access
+/// making the two one (`memoryWritten`; since 1.284, the images' alone
+/// until then).
 fn reorders(work: *const Work, each: Step) bool {
-    return each.tag == .image_load and (!work.images_written or each.non_writeable);
+    if (each.tag != .image_load) return false;
+    return !memoryWritten(work) or readOnly(work, each);
+}
+
+/// Whether a load of a storage buffer or a storage image is
+/// ACCESS_NON_WRITEABLE however the program writes memory: its variable
+/// or a member on the way is decorated NonWritable, or its variable is
+/// decorated Restrict and the program writes no part of it, which
+/// process_variable makes so where other memory is written
+/// (nir_opt_access.c:224-230) and update_access reads of the variable
+/// (:262-265; since 1.286).
+pub fn readOnly(work: *const Work, each: Step) bool {
+    if (each.non_writeable) return true;
+    return switch (each.tag) {
+        .ssbo, .ssbo_indirect => work.ubos[each.b].restrict and !work.ubos[each.b].written,
+        .image_load => work.image_restrict[each.at] and !work.image_written[each.at],
+        else => false,
+    };
+}
+
+/// Whether nir_opt_cse may take one load for the other, as far as their
+/// memory goes: neither ACCESS_VOLATILE, which nir_intrinsic_can_reorder
+/// refuses (nir.c:2950-2953) and nir_opt_access makes no CAN_REORDER
+/// (nir_opt_access.c:291; since 1.286); a load_ssbo and an image_load
+/// CAN_REORDER, of memory the program may not write (`readOnly`,
+/// `memoryWritten`; since 1.168 and 1.250); and one buffer's, which is
+/// `b` and no step (nir_instr_set.c; since 1.164). `equalSteps` asks it,
+/// and so does `oneValue`: until 1.286 that took two loads of one tag at
+/// one offset for one value, of two buffers or of a buffer the program
+/// writes, so a variable in scratch indexed by each was one element to
+/// nir_opt_copy_prop_vars, which Mesa's two SSA values are not.
+fn loadsMerge(work: *const Work, a: Step, b: Step) bool {
+    if (a.volatile_load or b.volatile_load) return false;
+    switch (a.tag) {
+        .ssbo, .ssbo_indirect => if (memoryWritten(work) and !(readOnly(work, a) and readOnly(work, b))) return false,
+        .image_load => if (!(reorders(work, a) and reorders(work, b))) return false,
+        else => {},
+    }
+    return switch (a.tag) {
+        .ubo, .ubo_indirect, .ssbo, .ssbo_indirect, .buffer_size => a.b == b.b,
+        else => true,
+    };
+}
+
+/// An OpLoad's or OpStore's MemoryAccess, the operands from `at` on:
+/// whether it is Volatile, which vtn makes ACCESS_VOLATILE
+/// (spv_access_to_gl_access, vtn_variables.c:2654-2663). Aligned's
+/// literal follows the mask (vtn_get_mem_operands, :2632-2635), and it
+/// and Nontemporal change nothing v3d or v3dv reads. The others are the
+/// Vulkan memory model's, which the profile declares none of, and are
+/// refused (since 1.286).
+fn memoryVolatile(operands: []const u32, at: usize) Error!bool {
+    if (operands.len == at) return false;
+    const mask = operands[at];
+    if (mask & ~@as(u32, 0x7) != 0) return Error.Refused;
+    if (operands.len != at + 1 + @intFromBool(mask & 0x2 != 0)) return Error.Body;
+    return mask & 0x1 != 0;
+}
+
+/// Whether the program writes memory a load of a storage buffer or a
+/// storage image may read: nir_opt_access's buffers_written and
+/// images_written as v3dv has them, one, its is_vulkan making a write of
+/// either a write of both, a buffer and an image being able to alias in
+/// Vulkan (nir_opt_access.c:380-384, v3dv_pipeline.c:394-397). Until
+/// 1.284 the two were apart, as without is_vulkan: a program that wrote
+/// an image alone read its buffers through unifa, and one that wrote a
+/// buffer alone took two loads of an image for one.
+pub fn memoryWritten(work: *const Work) bool {
+    return work.buffers_written or work.images_written;
 }
 
 /// Whether two steps compute the same: one operation, its own operand,
@@ -9301,16 +10123,24 @@ fn equalSteps(work: *const Work, a: Step, b: Step) bool {
         }
         return true;
     }
+    // A `greater` is the `less` of its two the other way about, and a
+    // `less_equal` the `greater_equal`, which nir_opt_cse finds one flt
+    // or fge (since 1.276): the late rules make flts of both ways, and an
+    // OpFOrdGreaterThan may be one of them.
+    if (a.tag == .compare and b.tag == .compare) {
+        const x = nirComparison(a);
+        const y = nirComparison(b);
+        return x.at == y.at and equalOperands(work, x, y);
+    }
     if (a.tag != b.tag or a.kind != b.kind or a.at != b.at) return false;
     if (!sameLookup(a, b)) return false;
     // A load_ssbo of memory the program may write is no CAN_REORDER,
     // which nir_opt_access gives only memory it may not
     // (nir_opt_access.c:289-290), so nir_opt_cse leaves it be (since
-    // 1.168).
-    if ((a.tag == .ssbo or a.tag == .ssbo_indirect) and work.buffers_written and !(a.non_writeable and b.non_writeable)) return false;
-    // An image_load of memory the program may write is no CAN_REORDER
-    // (`reorders`; since 1.250).
-    if (a.tag == .image_load and !(reorders(work, a) and reorders(work, b))) return false;
+    // 1.168): any write of a buffer or an image (`memoryWritten`; since
+    // 1.284). Nor is an image_load of such memory (`reorders`; since
+    // 1.250), nor a volatile load (since 1.286): `loadsMerge`.
+    if (!loadsMerge(work, a, b)) return false;
     // A load_ubo's buffer is its `b`, which is no step, and a
     // load_ssbo's, which CAN_REORDER lets nir_opt_cse take as well
     // (nir_instr_set.c; since 1.164).
@@ -9320,6 +10150,12 @@ fn equalSteps(work: *const Work, a: Step, b: Step) bool {
     if (a.tag == .buffer_size) return a.b == b.b;
     // Its offset too, which is a step (since 1.166).
     if (a.tag == .ubo_indirect or a.tag == .ssbo_indirect) return a.b == b.b and sameFloat(work, a.a, b.a);
+    return equalOperands(work, a, b);
+}
+
+/// Whether two steps of one operation read the same: each operand the
+/// same value, or the two the other way about where it commutes.
+fn equalOperands(work: *const Work, a: Step, b: Step) bool {
     const left = readsOf(a);
     const right = readsOf(b);
     var straight = true;
@@ -9397,6 +10233,9 @@ fn readsOf(each: Step) [4]?u16 {
         // A storage image's coordinate, and a store's texel (since 1.218).
         .image_load => .{ each.a, null, null, null },
         .image_store => .{ each.a, each.b, null, null },
+        // An image atomic's coordinate, its operand and a cmpxchg's value
+        // (since 1.284).
+        .image_atomic => .{ each.a, each.b, if (each.from[0] != none) each.from[0] else null, null },
         .image_size, .tile_load => .{ null, null, null, null },
     };
 }
@@ -9448,6 +10287,11 @@ fn renameReads(each: *Step, renamed: *const [most_steps]u16) void {
             if (each.from[0] != none) each.from[0] = renamed[each.from[0]];
             if ((each.tag == .ssbo_atomic or each.tag == .shared_atomic) and each.from[1] != none) each.from[1] = renamed[each.from[1]];
         },
+        .image_atomic => {
+            each.a = renamed[each.a];
+            each.b = renamed[each.b];
+            if (each.from[0] != none) each.from[0] = renamed[each.from[0]];
+        },
         .sample, .sample_compared => {
             each.a = renamed[each.a];
             if (each.tag == .sample_compared) each.b = renamed[each.b];
@@ -9491,6 +10335,11 @@ fn replaceUses(work: *Work, from: u16, to: u16) void {
                 if (user.a == from) user.a = to;
                 if (user.from[0] == from) user.from[0] = to;
                 if ((user.tag == .ssbo_atomic or user.tag == .shared_atomic) and user.from[1] == from) user.from[1] = to;
+            },
+            .image_atomic => {
+                if (user.a == from) user.a = to;
+                if (user.b == from) user.b = to;
+                if (user.from[0] == from) user.from[0] = to;
             },
             .sample, .sample_compared => {
                 if (user.a == from) user.a = to;
@@ -9551,6 +10400,7 @@ fn order(work: *Work) Error!void {
     // (nir_to_vir.c:1103-1110; since 1.190).
     work.flat_floats = 0;
     work.noperspective_floats = 0;
+    work.centroid_floats = 0;
     for (inputs) |each| {
         const floats: u8 = @intCast(((@as(u32, 1) << @intCast(each.kind.parts())) - 1) << @intCast(each.first));
         switch (each.interpolation) {
@@ -9558,6 +10408,9 @@ fn order(work: *Work) Error!void {
             .flat => work.flat_floats |= floats,
             .noperspective => work.noperspective_floats |= floats,
         }
+        // Centroid, whatever the interpolation, as vtn keeps it
+        // (since 1.285).
+        if (each.centroid) work.centroid_floats |= floats;
     }
 }
 
@@ -9568,6 +10421,11 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
         .store => {
             if (operands.len < 2) return Error.Body;
             const into = try idOf(operands[0]);
+            // A store's Volatile changes nothing a load of it reads: the
+            // passes that would leave one be, nir_opt_copy_prop_vars's and
+            // nir_opt_dead_write_vars's, are ported for scratch alone, which
+            // no other invocation reaches (since 1.286).
+            _ = try memoryVolatile(operands, 2);
             if (work.thing[into] == .local_part) {
                 // One float of a variable of the function's own:
                 // nir_lower_vars_to_ssa's nir_vector_insert into what it
@@ -9653,16 +10511,19 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             if (operands.len != 5) return Error.Body;
             const id = try idOf(operands[1]);
             const from = try idOf(operands[2]);
+            // Through a texel pointer (since 1.284).
+            if (work.thing[from] == .texel_pointer) return texelLoad(work, operands);
             const pointee = try atomicPointee(work, from);
             if (try idOf(operands[0]) != pointee) return Error.Type;
             const barriers = try atomicBarriers(try uintOf(work, operands[4]), ownSemantics(work, from));
             if (barriers.before) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
-            work.step_of[id] = try blockLoad(work, work.chain_base[from], work.chain_dynamic[from], work.chain_offset[from], .f32x1, work.non_writable[from]);
+            work.step_of[id] = try blockLoad(work, work.chain_base[from], work.chain_dynamic[from], work.chain_offset[from], .f32x1, work.non_writable[from], work.volatile_pointer[from]);
             if (barriers.after) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
         },
         .atomic_store => {
             if (operands.len != 4) return Error.Body;
             const into = try idOf(operands[0]);
+            if (work.thing[into] == .texel_pointer) return texelStore(work, operands);
             _ = try atomicPointee(work, into);
             const barriers = try atomicBarriers(try uintOf(work, operands[2]), ownSemantics(work, into));
             const value = try operand(work, operands[3], .f32x1);
@@ -9701,6 +10562,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             if (operands.len < 3) return Error.Body;
             const id = try idOf(operands[1]);
             const from = try idOf(operands[2]);
+            const volatile_load = try memoryVolatile(operands, 3) or work.volatile_pointer[from];
             if (work.thing[from] == .member_pointer) {
                 // Floats of a block, at the offset the chain came to. A
                 // whole matrix is its columns, each loaded on its own,
@@ -9718,12 +10580,12 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                     const column = try kindOf(work, work.points[pointee]);
                     var made = Matrix{ .count = work.wide[pointee] };
                     for (0..made.count) |c| {
-                        made.columns[c] = try blockLoad(work, base, dynamic, offset + @as(u32, @intCast(c)) * work.chain_stride[from], column, work.non_writable[from]);
+                        made.columns[c] = try blockLoad(work, base, dynamic, offset + @as(u32, @intCast(c)) * work.chain_stride[from], column, work.non_writable[from], volatile_load);
                     }
                     try holdMatrix(work, id, made);
                     return;
                 }
-                work.step_of[id] = try blockLoad(work, base, dynamic, offset, try kindOf(work, pointee), work.non_writable[from]);
+                work.step_of[id] = try blockLoad(work, base, dynamic, offset, try kindOf(work, pointee), work.non_writable[from], volatile_load);
                 return;
             }
             if (work.thing[from] == .scratch_pointer) {
@@ -9822,6 +10684,13 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             }
             if (work.thing[from] != .variable) return Error.Body;
             if (work.class[from] == @intFromEnum(spirv.StorageClass.uniform_constant)) {
+                // A sampler of its own, which only an OpSampledImage reads
+                // (since 1.283).
+                if (work.sampler_alone.isSet(from)) {
+                    work.sampler_alone.set(id);
+                    work.points[id] = from;
+                    return;
+                }
                 // The sampler itself, which is no value: it says which
                 // texture the TMU is to be pointed at, and the only
                 // instruction that may read it is a sample.
@@ -9832,11 +10701,58 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             }
             if (work.class[from] != @intFromEnum(spirv.StorageClass.input)) return Error.Body;
             if (systemOf(work, from)) |which| {
-                if (try kindOf(work, try idOf(operands[0])) != std.enums.fromInt(Kind, work.wide[from]).?) return Error.Type;
+                // A bool, FrontFacing's or HelperInvocation's (since
+                // 1.280).
+                const loaded_type = try idOf(operands[0]);
+                if (work.thing[loaded_type] == .boolean) {
+                    if (which != @intFromEnum(Builtin.front_facing) and which != @intFromEnum(Builtin.helper_invocation)) return Error.Type;
+                } else if (try kindOf(work, loaded_type) != std.enums.fromInt(Kind, work.wide[from]).?) return Error.Type;
                 work.step_of[id] = try systemValueOf(work, which);
                 return;
             }
             work.step_of[id] = try inputStep(work, work.points[from]);
+        },
+        .array_length => {
+            // ResultType, Result, Structure, the member: the length of a
+            // storage buffer's runtime array, its block's last member,
+            // vtn's nir_deref_buffer_array_length (vtn_variables.c:
+            // 3158-3195). nir_lower_explicit_io makes it the buffer's
+            // range less the member's offset, held at 0, over the
+            // array's stride (lower_explicit_io_array_length,
+            // nir_lower_explicit_io.c:1740-1782): nir_get_ssbo_size,
+            // v3d's QUNIFORM_GET_SSBO_SIZE (nir_to_vir.c:3685-3689), the
+            // range of the descriptor bound (`buffer_size`). The usub_sat
+            // of an offset of 0 is the range (('usub_sat', a, 0), a;
+            // nir_opt_algebraic.py:243), and of another lower_usub_sat's
+            // bcsel(ult(a, b), 0, isub(a, b)) (:2540); nir_udiv_imm by
+            // the stride is the range by 1 and a shift by a power of two
+            // (nir_builder.h:1332-1344), and nir_opt_idiv_const's of
+            // another (`constantDividedOf`). Since 1.279.
+            if (operands.len != 4) return Error.Body;
+            const type_id = try idOf(operands[0]);
+            if (!isIntegerType(work, type_id) or try kindOf(work, type_id) != .f32x1) return Error.Type;
+            const id = try idOf(operands[1]);
+            const base = try idOf(operands[2]);
+            if (base == work.push_variable or work.thing[base] != .variable or work.class[base] != @intFromEnum(spirv.StorageClass.uniform)) return Error.Storage;
+            const block = blockOfVariable(work, base);
+            const member = operands[3];
+            if (block.member_count == 0 or member != block.member_count - 1) return Error.Body;
+            const array = block.member_type[member];
+            if (!isRuntime(work, array)) return Error.Body;
+            const slot = work.points[base];
+            if (!work.ubos[slot].storage) return Error.Storage;
+            const stride = work.array_stride[array];
+            const offset = block.member_offset[member];
+            if (stride == none or stride == 0 or offset == none) return Error.Storage;
+            const size = try put(work, .{ .tag = .buffer_size, .kind = .f32x1, .b = slot });
+            const remaining = if (offset == 0) size else held: {
+                const at = try integerSplat(work, .f32x1, offset);
+                const short = try put(work, compareOf(.uint_less, size, at));
+                var made = Step{ .tag = .select, .kind = .f32x1, .a = short, .b = try integerSplat(work, .f32x1, 0) };
+                made.from[0] = try integerOf(work, .isub, size, at);
+                break :held try put(work, made);
+            };
+            work.step_of[id] = try constantDividedOf(work, .udiv, remaining, stride);
         },
         .access_chain => {
             // ResultType, Result, Base, then the indexes, each a
@@ -9849,6 +10765,25 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             const type_id = try idOf(operands[0]);
             const id = try idOf(operands[1]);
             const base = try idOf(operands[2]);
+            if (base == work.sample_mask_variable or (base != none and base == work.system_ids[@intFromEnum(Builtin.sample_mask_in)])) {
+                // SampleMask's one element (since 1.282): the output's
+                // variable of the function's own, or the input's word.
+                if (operands.len != 4) return Error.Body;
+                if (try indexOf(work, operands[3]) != 0) return Error.Body;
+                if (work.thing[type_id] != .pointer or work.class[type_id] != work.class[base]) return Error.Type;
+                if (work.thing[work.points[type_id]] != .int) return Error.Type;
+                if (base == work.sample_mask_variable) {
+                    work.thing[id] = .variable;
+                    work.class[id] = work.class[base];
+                    work.points[id] = work.sample_mask_local;
+                    work.wide[id] = 1;
+                } else {
+                    work.thing[id] = .system_part;
+                    work.points[id] = base;
+                    work.chain_part[id] = 0;
+                }
+                return;
+            }
             if (base == work.per_vertex) {
                 // gl_PerVertex's gl_Position (since 1.163) and gl_PointSize
                 // (since 1.193), the members a program here may store. The
@@ -10112,6 +11047,8 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             // The variable's NonWritable, or the chain's it goes on from,
             // and every member's it goes through (since 1.168).
             var non_writable = work.non_writable[base];
+            // And its Volatile, gathered alike (since 1.286).
+            var volatile_pointer = work.volatile_pointer[base];
             if (work.thing[base] == .member_pointer) {
                 // A block's member, or a Workgroup variable, which is
                 // its own base (since 1.203).
@@ -10144,6 +11081,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                         const block = findBlock(work, pointee) orelse return Error.Body;
                         if (index >= block.member_count) return Error.Body;
                         if (block.member_non_writable[index]) non_writable = true;
+                        if (block.member_volatile[index]) volatile_pointer = true;
                         adds = block.member_offset[index];
                         stride = block.member_stride[index];
                         pointee = block.member_type[index];
@@ -10217,6 +11155,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             work.chain_stride[id] = stride;
             work.chain_dynamic[id] = dynamic;
             work.non_writable[id] = non_writable;
+            work.volatile_pointer[id] = volatile_pointer;
             if (!shared and variable != work.push_variable and work.ubos[work.points[variable]].storage) work.uses_ssbo = true;
         },
         .composite_extract => {
@@ -10416,8 +11355,8 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             // Two floats, and a bool; or since 1.275 two vectors of them,
             // and a vector of bools, a comparison of each component
             // (`comparedParts`). FOrdNotEqual and FUnordEqual are bools of
-            // several comparisons in NIR (vtn_alu.c:930-1010), and are not
-            // here.
+            // several comparisons in NIR (vtn_alu.c:930-1010), and are
+            // below.
             if (operands.len != 4) return Error.Body;
             const count = try truthCount(work, try idOf(operands[0]));
             const id = try idOf(operands[1]);
@@ -10452,6 +11391,218 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             };
             // Of vectors, each component's (since 1.275).
             try holdTruths(work, id, try comparedParts(work, count, opposite, a, b, true));
+        },
+        .is_nan, .is_inf => {
+            // ResultType, Result, x: vtn's fneu of x and x, and feq of |x|
+            // and an infinity, the load_const of it made before the fabs
+            // (vtn_alu.c:890-897, :919-928); of a vector, each component's
+            // (since 1.276). Neither is folded where x is no constant:
+            // vtn keeps NaNs and infinities in both (`preserve_nan`,
+            // `preserve_inf`), so nir_opt_algebraic's fneu of a float and
+            // itself (:1722) wants the float proven a number, which
+            // nir_analyze_fp_class does and the walk does not.
+            if (operands.len != 3) return Error.Body;
+            const count = try truthCount(work, try idOf(operands[0]));
+            const id = try idOf(operands[1]);
+            const kind = std.enums.fromInt(Kind, count) orelse return Error.Type;
+            const x = try operand(work, operands[2], kind);
+            if (instruction.op == .is_nan) {
+                try holdTruths(work, id, try comparedParts(work, count, .not_equal, x, x, false));
+            } else {
+                // Of a vector, the fabs of each component and then the feq
+                // of each, as nir_lower_alu_to_scalar splits the two
+                // (v3dv_pipeline.c:404): nir_opt_cse then makes one of an
+                // fabs of a float and another isinf's of it, which a vector
+                // fabs held whole would keep apart.
+                const infinity = try immediate(work, std.math.inf(f32));
+                var abs: [4]u16 = undefined;
+                for (0..count) |k| abs[k] = try unary(work, .abs, try floatPart(work, x, k));
+                var made: Truths = .{ .count = count };
+                for (0..count) |k| made.parts[k] = try put(work, compareOf(.equal, abs[k], infinity));
+                try holdTruths(work, id, made);
+            }
+        },
+        .f_ord_not_equal, .f_unord_equal => {
+            // ResultType, Result, a, b: vtn's iand of fneu(a, b) and of
+            // the iand of feq(a, a) and feq(b, b), and its ior of feq(a,
+            // b) and of the ior of fneu(a, a) and fneu(b, b)
+            // (vtn_alu.c:930-951, :988-1013), built in the order the
+            // source reads them; of vectors, each component's (since
+            // 1.276). nir_opt_algebraic_late makes the first an ior of two
+            // flts and the second the inot of that, or of 0.0 an flt of
+            // |a| (`Order.lateRule`).
+            if (operands.len != 4) return Error.Body;
+            const count = try truthCount(work, try idOf(operands[0]));
+            const id = try idOf(operands[1]);
+            const kind = std.enums.fromInt(Kind, count) orelse return Error.Type;
+            const a = try operand(work, operands[2], kind);
+            const b = try operand(work, operands[3], kind);
+            const ordered = instruction.op == .f_ord_not_equal;
+            const gather: Logic = if (ordered) .iand else .ior;
+            const both = try comparedParts(work, count, if (ordered) .not_equal else .equal, a, b, false);
+            const self: Comparison = if (ordered) .equal else .not_equal;
+            const of_a = try comparedParts(work, count, self, a, a, false);
+            const of_b = try comparedParts(work, count, self, b, b, false);
+            var inner: Truths = .{ .count = count };
+            for (0..count) |k| inner.parts[k] = try put(work, logicOf(gather, of_a.parts[k], of_b.parts[k]));
+            var made: Truths = .{ .count = count };
+            for (0..count) |k| made.parts[k] = try put(work, logicOf(gather, both.parts[k], inner.parts[k]));
+            try holdTruths(work, id, made);
+        },
+        .quantize_to_f16 => {
+            // ResultType, Result, a float or a vector of them: vtn's
+            // fquantize2f16 (vtn_alu.c:400), which v3dv has
+            // nir_opt_algebraic lower (`lower_fquantize2f16`,
+            // v3dv_pipeline.c:205; nir_opt_algebraic.py:3530-3536): where
+            // |a| is under the least normal half, 2^-14, the iand of a and
+            // its sign bit, a zero of its sign; else f2f32 of f2f16_rtne
+            // of a (`half`, `half_float`), each built as construct_value
+            // builds an operation's operands first (nir_search.c:399-525).
+            // Each float's in turn, as of fmod (since 1.277).
+            if (operands.len != 3) return Error.Body;
+            const kind = try kindOf(work, try idOf(operands[0]));
+            const id = try idOf(operands[1]);
+            const a = try operand(work, operands[2], kind);
+            var made: [4]u16 = undefined;
+            for (made[0..kind.parts()], 0..) |*each, k| {
+                const x = try floatPart(work, a, k);
+                const abs = try unary(work, .abs, x);
+                const small = try put(work, compareOf(.less, abs, try immediate(work, std.math.ldexp(@as(f32, 1.0), -14))));
+                const signed = try integerOf(work, .iand, x, try wordConstant(work, 1 << 31));
+                const rounded = try integerOf(work, .half_float, try integerOf(work, .half, x, null), null);
+                each.* = try put(work, selectOf(small, signed, rounded));
+            }
+            work.step_of[id] = try gatheredOf(work, made[0..kind.parts()]);
+        },
+        .vector_extract_dynamic => {
+            // ResultType, Result, Vector, Index: vtn's nir_vector_extract
+            // (spirv_to_nir.c:4696-4699; nir_builder.h:987-1002): of a
+            // constant index the component, past the vector the undef v3d
+            // makes 0 (nir_lower_undef_to_zero); else the bcsels of
+            // nir_select_from_ssa_def_array of each component
+            // (`selectedFrom`). Of floats, integers or bools (since
+            // 1.277).
+            if (operands.len != 4) return Error.Body;
+            const type_id = try idOf(operands[0]);
+            const id = try idOf(operands[1]);
+            const index = try operand(work, operands[3], .f32x1);
+            const known = constantWordOf(work, index);
+            var parts: [4]u16 = undefined;
+            var count: usize = undefined;
+            if (work.thing[type_id] == .boolean) {
+                const made = try truthVectorOf(work, operands[2]);
+                count = made.count;
+                @memcpy(parts[0..count], made.parts[0..count]);
+                if (known) |word| {
+                    work.step_of[id] = if (word < count) parts[word] else try truthStep(work, false);
+                    return;
+                }
+            } else {
+                if (try kindOf(work, type_id) != .f32x1) return Error.Type;
+                const kind = try kindOfValue(work, operands[2]);
+                const vector = try operand(work, operands[2], kind);
+                count = kind.parts();
+                if (known) |word| {
+                    work.step_of[id] = if (word < count) try floatPart(work, vector, word) else try wordConstant(work, 0);
+                    return;
+                }
+                for (parts[0..count], 0..) |*each, k| each.* = try floatPart(work, vector, k);
+            }
+            if (count < 2) return Error.Type;
+            work.step_of[id] = try selectedFrom(work, parts[0..count], index, 0, count);
+        },
+        .vector_insert_dynamic => {
+            // ResultType, Result, Vector, Component, Index: vtn's
+            // nir_vector_insert (spirv_to_nir.c:4701-4705; nir_builder.h:
+            // 1030-1060): of a constant index the vector with that
+            // component replaced, nir_vector_insert_imm's vec, past the
+            // vector the vector; else the bcsel of each component of the
+            // ieq of the index and its place (`insertedEach`). Of floats,
+            // integers or bools (since 1.277).
+            if (operands.len != 5) return Error.Body;
+            const type_id = try idOf(operands[0]);
+            const id = try idOf(operands[1]);
+            const index = try operand(work, operands[4], .f32x1);
+            const known = constantWordOf(work, index);
+            if (work.thing[type_id] == .bool_vector) {
+                const count = try truthCount(work, type_id);
+                var made = try truthsOf(work, operands[2], count);
+                const part = try boolOf(work, operands[3]);
+                if (known) |word| {
+                    if (word < count) made.parts[word] = part;
+                } else try insertedEach(work, made.parts[0..count], part, index);
+                return holdTruths(work, id, made);
+            }
+            const kind = try kindOf(work, type_id);
+            if (kind == .f32x1) return Error.Type;
+            const vector = try operand(work, operands[2], kind);
+            const part = try operand(work, operands[3], .f32x1);
+            if (known) |word| if (word >= kind.parts()) {
+                work.step_of[id] = vector;
+                return;
+            };
+            var parts: [4]u16 = undefined;
+            for (parts[0..kind.parts()], 0..) |*each, k| each.* = try floatPart(work, vector, k);
+            if (known) |word| parts[word] = part else try insertedEach(work, parts[0..kind.parts()], part, index);
+            work.step_of[id] = try vectorOf(work, parts[0..kind.parts()]);
+        },
+        .i_add_carry, .i_sub_borrow, .u_mul_extended, .s_mul_extended => {
+            // ResultType, Result, two integers or vectors of them: a
+            // struct of two of their type (vtn_alu.c:831-871), held as a
+            // struct value is (`holdAggregate`) for OpCompositeExtract.
+            // - IAddCarry the iadd and the b2i32 of the ult of it and the
+            //   first; ISubBorrow the isub and the b2i32 of the ult of the
+            //   two. nir_lower_alu_to_scalar splits each vector operation
+            //   in place (v3dv_pipeline.c:404): each float's iadd, then
+            //   each ult, then each b2i32. `Order.uaddCarry` makes them
+            //   uadd_with_carry_out and usub_with_borrow_out, as v3d's
+            //   nir_opt_uadd_carry does (vir.c:2102).
+            // - UMulExtended and SMulExtended of 32 bits umul_2x32_64 and
+            //   imul_2x32_64, split, which nir_opt_algebraic lowers
+            //   (`lower_mul_2x32_64`, v3dv_pipeline.c:192;
+            //   nir_opt_algebraic.py:198-199) to the imul and the
+            //   umul_high or imul_high that unpack_64_2x32_split_x and _y
+            //   take (:2094-2095), and nir_lower_alu the high word to four
+            //   16-bit products (`mulHigh`; `lower_mul_high`,
+            //   v3dv_pipeline.c:201): each float's in turn.
+            // (since 1.277)
+            if (operands.len != 4) return Error.Body;
+            const type_id = try idOf(operands[0]);
+            const id = try idOf(operands[1]);
+            if (work.thing[type_id] != .plain_struct or work.wide[type_id] != 2) return Error.Type;
+            const members = work.struct_members[work.points[type_id]..][0..2];
+            if (members[0] != members[1] or !isIntegerType(work, members[0])) return Error.Type;
+            const kind = try kindOf(work, members[0]);
+            const a = try operand(work, operands[2], kind);
+            const b = try operand(work, operands[3], kind);
+            const count = kind.parts();
+            var xs: [4]u16 = undefined;
+            var ys: [4]u16 = undefined;
+            for (0..count) |k| {
+                xs[k] = try floatPart(work, a, k);
+                ys[k] = try floatPart(work, b, k);
+            }
+            var low: [4]u16 = undefined;
+            var high: [4]u16 = undefined;
+            switch (instruction.op) {
+                .i_add_carry => {
+                    for (0..count) |k| low[k] = try integerOf(work, .iadd, xs[k], ys[k]);
+                    for (0..count) |k| high[k] = try put(work, compareOf(.uint_less, low[k], xs[k]));
+                },
+                .i_sub_borrow => {
+                    for (0..count) |k| low[k] = try integerOf(work, .isub, xs[k], ys[k]);
+                    for (0..count) |k| high[k] = try put(work, compareOf(.uint_less, xs[k], ys[k]));
+                },
+                else => for (0..count) |k| {
+                    low[k] = try integerOf(work, .imul, xs[k], ys[k]);
+                    high[k] = try mulHigh(work, xs[k], ys[k], instruction.op == .s_mul_extended, try wordConstant(work, 16), try wordConstant(work, 0xFFFF));
+                },
+            }
+            if (instruction.op == .i_add_carry or instruction.op == .i_sub_borrow) {
+                for (0..count) |k| high[k] = try integerOf(work, .b2i32, high[k], null);
+            }
+            const made = [2]u16{ try gatheredOf(work, low[0..count]), try gatheredOf(work, high[0..count]) };
+            try holdAggregate(work, id, type_id, &made);
         },
         .logical_and, .logical_or, .logical_not => {
             // ResultType, Result, one bool or two: NIR's iand, ior and
@@ -10559,6 +11710,30 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             const a = try operand(work, operands[2], kind);
             const b = try operand(work, operands[3], kind);
             work.step_of[id] = try binary(work, .mul, a, try unary(work, .recip, b));
+        },
+        .f_mod, .f_rem => {
+            // ResultType, Result, two floats or vectors of them: vtn's fmod
+            // and frem (vtn_alu.c:309, :311), which v3dv has
+            // nir_opt_algebraic lower (`lower_fmod`, v3dv_pipeline.c:178;
+            // nir_opt_algebraic.py:2518-2519): a - b * ffloor(a / b), of
+            // frem ftrunc, the fdiv a times frcp(b) (`lower_fdiv`, :1918).
+            // nir_lower_alu_to_scalar has split a vector's before
+            // (v3dv_pipeline.c:404, :413), so each float's is built in
+            // turn (since 1.277).
+            if (operands.len != 4) return Error.Body;
+            const kind = try kindOf(work, try idOf(operands[0]));
+            const id = try idOf(operands[1]);
+            const a = try operand(work, operands[2], kind);
+            const b = try operand(work, operands[3], kind);
+            const whole: Tag = if (instruction.op == .f_mod) .floor else .trunc;
+            var made: [4]u16 = undefined;
+            for (made[0..kind.parts()], 0..) |*each, k| {
+                const x = try floatPart(work, a, k);
+                const y = try floatPart(work, b, k);
+                const quotient = try binary(work, .mul, x, try unary(work, .recip, y));
+                each.* = try binary(work, .sub, x, try binary(work, .mul, y, try unary(work, whole, quotient)));
+            }
+            work.step_of[id] = try gatheredOf(work, made[0..kind.parts()]);
         },
         .i_add, .i_sub, .i_mul, .shift_left_logical, .shift_right_logical, .shift_right_arithmetic, .bitwise_and, .bitwise_or, .bitwise_xor => {
             // ResultType, Result, two integers or vectors of them, NIR's
@@ -10803,6 +11978,8 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
         // A uniform texel buffer's (since 1.271).
         .image_query_size => if (storageOf(work, operands, 2) != null) try sizeOfStorage(work, operands) else if (texelsOf(work, operands, 2) != null) try sizeOfTexels(work, operands) else try sizeOfFour(work, operands),
         .image_write => try writeStorage(work, operands),
+        .sampled_image => try sampledImage(work, operands),
+        .image_texel_pointer => try texelPointer(work, operands),
         .image => {
             // ResultType, Result, SampledImage: the image of a sampled
             // image, which vtn reads as the same texture deref
@@ -10950,7 +12127,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
 /// vir_uniform finds it there already (vir_get_uniform_index,
 /// vir.c:2771). A storage buffer's is a load_ssbo, which the same pass
 /// makes in the same format (v3dv_pipeline.c:418-420; since 1.164).
-fn blockLoad(work: *Work, variable: u16, dynamic: u16, offset: u32, kind: Kind, non_writable: bool) Error!u16 {
+fn blockLoad(work: *Work, variable: u16, dynamic: u16, offset: u32, kind: Kind, non_writable: bool, volatile_load: bool) Error!u16 {
     if (offset >= none) return Error.Storage;
     // A load_shared, at the offset nir_lower_explicit_io computes in the
     // 32bit_offset format (v3dv_pipeline.c:3290-3291; since 1.203).
@@ -10967,9 +12144,9 @@ fn blockLoad(work: *Work, variable: u16, dynamic: u16, offset: u32, kind: Kind, 
             // its own to it, as the deref of it does (since 1.166).
             var at = if (dynamic == none) try integerSplat(work, .f32x1, @intCast(offset)) else if (offset == 0) dynamic else try integerOf(work, .iadd, dynamic, try integerSplat(work, .f32x1, @intCast(offset)));
             if (robust) at = try robustOffset(work, slot, at, kind);
-            return put(work, .{ .tag = if (storage) .ssbo_indirect else .ubo_indirect, .kind = kind, .a = at, .b = slot, .non_writeable = storage and non_writable });
+            return put(work, .{ .tag = if (storage) .ssbo_indirect else .ubo_indirect, .kind = kind, .a = at, .b = slot, .non_writeable = storage and non_writable, .volatile_load = volatile_load });
         }
-        return put(work, .{ .tag = if (storage) .ssbo else .ubo, .kind = kind, .b = slot, .at = offset, .non_writeable = storage and non_writable });
+        return put(work, .{ .tag = if (storage) .ssbo else .ubo, .kind = kind, .b = slot, .at = offset, .non_writeable = storage and non_writable, .volatile_load = volatile_load });
     }
     if (dynamic != none) return Error.Storage;
     return put(work, .{ .tag = .push, .kind = kind, .at = offset / 4 });
@@ -10996,6 +12173,7 @@ fn blockStore(work: *Work, variable: u16, dynamic: u16, offset: u32, non_writabl
     if (!work.ubos[slot].storage or non_writable) return Error.Storage;
     const at = if (dynamic == none or offset == 0) dynamic else try integerOf(work, .iadd, dynamic, try integerSplat(work, .f32x1, @intCast(offset)));
     work.buffers_written = true;
+    work.ubos[slot].written = true;
     const made = Step{ .tag = .ssbo_store, .kind = kind, .a = value, .b = slot, .at = if (dynamic == none) offset else 0, .from = .{ at, 0, 0, 0 } };
     // Held to the buffer's range: stored only where it is in it
     // (lower_buffer_store, nir_lower_robust_access.c:128-133; since 1.255).
@@ -11085,11 +12263,15 @@ fn atomicOf(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
     if (operands.len != takes) return Error.Body;
     const id = try idOf(operands[1]);
     const into = try idOf(operands[2]);
-    const pointee = try atomicPointee(work, into);
+    // Through a texel pointer, an image's atomic (`imageAtomic`; since
+    // 1.284), of the semantics given with ImageMemory added
+    // (spirv_to_nir.c:4142-4143).
+    const texel = work.thing[into] == .texel_pointer;
+    const pointee = if (texel) work.points[into] else try atomicPointee(work, into);
     if (try idOf(operands[0]) != pointee) return Error.Type;
     _ = try uintOf(work, operands[3]);
     // CompareExchange's Unequal semantics are not read (:4318-4321).
-    const barriers = try atomicBarriers(try uintOf(work, operands[4]), ownSemantics(work, into));
+    const barriers = try atomicBarriers(try uintOf(work, operands[4]), if (texel) Semantics.image_memory else ownSemantics(work, into));
     const atomic: Atomic = switch (op) {
         .atomic_i_increment, .atomic_i_decrement, .atomic_i_add, .atomic_i_sub => .iadd,
         .atomic_s_min => .imin,
@@ -11111,7 +12293,58 @@ fn atomicOf(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
     };
     const second: u16 = if (swap) try operand(work, operands[6], .f32x1) else none;
     if (barriers.before) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
-    work.step_of[id] = try blockAtomic(work, work.chain_base[into], work.chain_dynamic[into], work.chain_offset[into], work.non_writable[into], atomic, first, second);
+    work.step_of[id] = if (texel) try imageAtomic(work, into, atomic, first, second) else try blockAtomic(work, work.chain_base[into], work.chain_dynamic[into], work.chain_offset[into], work.non_writable[into], atomic, first, second);
+    if (barriers.after) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
+}
+
+/// The image_atomic, or image_atomic_swap, nir_lower_image makes of the
+/// image_deref_atomic vtn makes of an atomic through a texel pointer
+/// (vtn_handle_image, spirv_to_nir.c:3836-3862, :4001-4019, :4118-4136):
+/// of the image's unit, at the pointer's coordinate, its operands as
+/// fill_common_atomic_sources gives them, a buffer's (`atomicOf`). A
+/// write of the image, or of a texel buffer (`imageWritten`; since
+/// 1.284).
+fn imageAtomic(work: *Work, pointer: u16, atomic: Atomic, first: u16, second: u16) Error!u16 {
+    const which = work.sampler_of[work.chain_base[pointer]];
+    imageWritten(work, which);
+    return put(work, .{ .tag = .image_atomic, .kind = .f32x1, .a = work.chain_dynamic[pointer], .b = first, .at = which, .from = .{ second, 0, 0, 0 }, .atomic = atomic });
+}
+
+/// OpAtomicLoad through a texel pointer: vtn's image_deref_load of one
+/// component, ACCESS_ATOMIC and COHERENT (spirv_to_nir.c:3836-3862,
+/// :4086-4094, :4163-4190), between the barriers of the semantics given
+/// with ImageMemory added (:4142-4161, :4219), which nir_lower_image
+/// makes an image_load of the image's unit: one word, the 32-bit word of
+/// an R32ui or R32i image as it is (v3d_nir_lower_image_load_store.c:
+/// 402-403;
+/// since 1.284).
+fn texelLoad(work: *Work, operands: []const u32) Error!void {
+    // ResultType, Result, Pointer, Memory, Semantics.
+    const id = try idOf(operands[1]);
+    const from = try idOf(operands[2]);
+    if (try idOf(operands[0]) != work.points[from]) return Error.Type;
+    _ = try uintOf(work, operands[3]);
+    const barriers = try atomicBarriers(try uintOf(work, operands[4]), Semantics.image_memory);
+    const which = work.sampler_of[work.chain_base[from]];
+    if (barriers.before) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
+    work.step_of[id] = try put(work, .{ .tag = .image_load, .kind = .f32x1, .a = work.chain_dynamic[from], .at = which, .non_writeable = work.image_non_writable[which] });
+    if (barriers.after) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
+}
+
+/// OpAtomicStore through a texel pointer: vtn's image_deref_store of the
+/// value padded to four (spirv_to_nir.c:3863-3869, :4096-4113), which
+/// v3d71_nir_lower_image_store packs as an OpImageWrite's texel, R32ui's
+/// and R32i's first channel as it is (`writeStorage`; since 1.284).
+fn texelStore(work: *Work, operands: []const u32) Error!void {
+    // Pointer, Memory, Semantics, Value.
+    const into = try idOf(operands[0]);
+    _ = try uintOf(work, operands[1]);
+    const barriers = try atomicBarriers(try uintOf(work, operands[2]), Semantics.image_memory);
+    const value = try operand(work, operands[3], .f32x1);
+    const which = work.sampler_of[work.chain_base[into]];
+    if (barriers.before) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
+    _ = try put(work, .{ .tag = .image_store, .kind = .f32x1, .a = work.chain_dynamic[into], .b = value, .at = which });
+    imageWritten(work, which);
     if (barriers.after) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
 }
 
@@ -11126,6 +12359,7 @@ fn blockAtomic(work: *Work, variable: u16, dynamic: u16, offset: u32, non_writab
     if (!work.ubos[slot].storage or non_writable) return Error.Storage;
     const at = if (dynamic == none or offset == 0) dynamic else try integerOf(work, .iadd, dynamic, try integerSplat(work, .f32x1, @intCast(offset)));
     work.buffers_written = true;
+    work.ubos[slot].written = true;
     const made = Step{ .tag = .ssbo_atomic, .kind = .f32x1, .a = first, .b = slot, .at = if (dynamic == none) offset else 0, .from = .{ at, second, 0, 0 }, .atomic = atomic };
     // Held to the buffer's range: done only where its word is in it, and
     // 0 where it is not (lower_buffer_atomic,
@@ -11382,8 +12616,9 @@ fn lanes(work: *Work) void {
         // As does a load_scratch, whatever its offset (:989; since 1.177).
         if (each.tag == .input or each.tag == .ssbo_atomic or each.tag == .scratch or each.tag == .scratch_indirect) work.divergent[at] = true;
         // A shared atomic's word too (:1006-1009); a load_shared differs
-        // where its offset does (:674-679; since 1.203).
-        if (each.tag == .shared_atomic) work.divergent[at] = true;
+        // where its offset does (:674-679; since 1.203). And an image
+        // atomic's (:1000-1001; since 1.284).
+        if (each.tag == .shared_atomic or each.tag == .image_atomic) work.divergent[at] = true;
         // The system values that differ from lane to lane (since 1.204):
         // a vertex's id and its instance's (:975, :572-573: v3dv's
         // options have no nir_divergence_vertex, v3dv_pipeline.c:
@@ -11397,7 +12632,7 @@ fn lanes(work: *Work) void {
         // FragCoord's floats are a fragment program's load_input, which
         // differs from lane to lane (:472-480; since 1.214).
         if (each.tag == .system) switch (@as(SystemValue, @enumFromInt(each.at))) {
-            .vertex_id, .instance_id, .cs_payload0, .cs_payload1, .frag_coord_x, .frag_coord_y, .frag_coord_z, .frag_coord_w, .layer => work.divergent[at] = true,
+            .vertex_id, .instance_id, .cs_payload0, .cs_payload1, .frag_coord_x, .frag_coord_y, .frag_coord_z, .frag_coord_w, .layer, .front_face, .helper_invocation, .point_x, .point_y, .sample_mask_in => work.divergent[at] = true,
             .base_instance, .first_vertex, .work_group_base_x, .work_group_base_y, .work_group_base_z, .num_work_groups_x, .num_work_groups_y, .num_work_groups_z => {},
         };
         for (readsOf(each)) |field| if (field) |of| {
@@ -11587,6 +12822,37 @@ fn channelOf(work: *Work, of: u16, k: u8) Error!u16 {
     if (each.kind == .f32x1) return of;
     if (each.tag == .constant) return immediate(work, work.pool[each.at + k]);
     return put(work, .{ .tag = .component, .kind = .f32x1, .a = of, .at = k });
+}
+
+/// The one step of `parts` or the vector of them (since 1.277).
+fn gatheredOf(work: *Work, parts: []const u16) Error!u16 {
+    return if (parts.len == 1) parts[0] else vectorOf(work, parts);
+}
+
+/// nir_select_from_ssa_def_array (nir_builder.h:965-985): of `parts`
+/// from `start` to `end`, the one there is, or the bcsel of the ilt of
+/// `index` and the middle and of each half. C leaves the order of a
+/// call's arguments to its compiler: the ilt is put first and then each
+/// half, as nir_bcsel's arguments are written (since 1.277).
+fn selectedFrom(work: *Work, parts: []const u16, index: u16, start: usize, end: usize) Error!u16 {
+    if (start == end - 1) return parts[start];
+    const mid = start + (end - start) / 2;
+    const below = try put(work, compareOf(.int_less, index, try wordConstant(work, @intCast(mid))));
+    const low = try selectedFrom(work, parts, index, start, mid);
+    const high = try selectedFrom(work, parts, index, mid, end);
+    return put(work, selectOf(below, low, high));
+}
+
+/// nir_vector_insert of an index that is no constant (nir_builder.h:
+/// 1046-1059), split by nir_lower_alu_to_scalar: the places 0 to n - 1,
+/// nir_build_imm's, the ieq of the index and each, then each of `parts`
+/// the bcsel of its ieq, of `part` where it holds (since 1.277).
+fn insertedEach(work: *Work, parts: []u16, part: u16, index: u16) Error!void {
+    var places: [4]u16 = undefined;
+    for (places[0..parts.len], 0..) |*each, k| each.* = try wordConstant(work, @intCast(k));
+    var equal: [4]u16 = undefined;
+    for (equal[0..parts.len], 0..) |*each, k| each.* = try put(work, compareOf(.int_equal, index, places[k]));
+    for (parts, 0..) |*each, k| each.* = try put(work, selectOf(equal[k], part, each.*));
 }
 
 /// The vector of the floats `parts`, each a step of one: nir_vec, and of
@@ -13115,6 +14381,12 @@ fn wordFolded(op: Integer, x: u32, y: u32) u32 {
         .pack_unorm_10 => unorm10sOfHalves(x, 1023),
         .pack_unorm_10_2 => unorm10sOfHalves(x, 3),
         .pack_10_10_10_2 => wordOf1010102(x, y),
+        .half => @as(u16, @bitCast(@as(f16, @floatCast(f)))),
+        // The first of the two words: `Order.uaddCarry` makes them after
+        // the last fold, of no constants, as nir_opt_uadd_carry runs after
+        // v3d's last nir_opt_constant_folding (vir.c:2096, :2102).
+        .add_carry => x +% y,
+        .sub_borrow => x -% y,
     };
 }
 
@@ -13382,6 +14654,32 @@ fn computeValueOf(work: *Work, which: Builtin) Error!u16 {
         // load_input of VARYING_SLOT_POS, which nir_lower_io_to_scalar
         // makes a load of each float (vir.c:1339): a float each, which
         // the program's start reads (since 1.214).
+        // load_front_face and load_helper_invocation, a bool each
+        // (since 1.280).
+        .front_facing => systemStep(work, .front_face),
+        .helper_invocation => systemStep(work, .helper_invocation),
+        // load_sample_mask_in, an integer (since 1.282).
+        .sample_mask_in => systemStep(work, .sample_mask_in),
+        // The input of VARYING_SLOT_PNTC, the implicit varyings of a draw
+        // of points (nir_to_vir.c:2529-2546), y flipped, Vulkan's origin
+        // being the upper left: 1.0 less it, as v3d_nir_lower_point_coord
+        // makes it (v3dv_pipeline.c:1002-1027, :2072-2075). A draw of no
+        // points has no implicit varyings, Mesa's point_x and point_y
+        // being registers nothing wrote, and Vulkan leaves PointCoord
+        // undefined there: two zeros (since 1.280).
+        .point_coord => point: {
+            var made = Step{ .tag = .construct, .kind = .f32x2 };
+            if (work.draws_points) {
+                made.from[0] = try systemStep(work, .point_x);
+                made.from[1] = try binary(work, .sub, try immediate(work, 1.0), try systemStep(work, .point_y));
+            } else {
+                made.from[0] = try immediate(work, 0);
+                made.from[1] = made.from[0];
+            }
+            made.part[0] = 0;
+            made.part[1] = 0;
+            break :point put(work, made);
+        },
         .frag_coord => frag: {
             var made = Step{ .tag = .construct, .kind = .f32x4 };
             for ([_]SystemValue{ .frag_coord_x, .frag_coord_y, .frag_coord_z, .frag_coord_w }, 0..) |each, k| {
@@ -14045,6 +15343,43 @@ fn tileLoadOf(work: *Work, rt: u8, ms_index: ?u16) Error!u16 {
     return vectorOf(work, &out);
 }
 
+/// OpSampledImage: ResultType, Result, Image, Sampler. An image and a
+/// sampler of its own put together, which vtn makes one tex instruction's
+/// texture and sampler derefs (vtn_handle_texture, spirv_to_nir.c:
+/// 2979-2995, :3176-3199), and v3dv a unit of its texture map and one of its sampler
+/// map (lower_tex_src, v3dv_pipeline.c:711-808). Here a unit is both, so
+/// the pair is a sampler of the table: the image's, its precision too, as
+/// lower_sampler takes the texture's (:811-821), with the sampler's set
+/// and binding. A pair already put together is the same one (since
+/// 1.283).
+fn sampledImage(work: *Work, operands: []const u32) Error!void {
+    if (operands.len != 4) return Error.Body;
+    if (work.thing[try idOf(operands[0])] != .sampled_image) return Error.Type;
+    const id = try idOf(operands[1]);
+    const image = work.sampler_of[try idOf(operands[2])];
+    const sampler = try idOf(operands[3]);
+    if (image == none or !work.sampler_alone.isSet(sampler)) return Error.Body;
+    // An image of no sampler: a storage image's, an input attachment's
+    // and a texel buffer's take none.
+    if (work.samplers[image].sampler_from != .none) return Error.Body;
+    const variable = work.points[sampler];
+    var made = work.samplers[image];
+    made.sampler_from = .apart;
+    made.sampler_set = work.set[variable];
+    made.sampler_binding = work.binding[variable];
+    for (work.samplers[0..work.sampler_count], 0..) |known, k| {
+        if (std.meta.eql(known, made)) {
+            work.sampler_of[id] = @intCast(k);
+            return;
+        }
+    }
+    if (work.sampler_count == most_samplers) return Error.Declared;
+    work.sampler_of[id] = @intCast(work.sampler_count);
+    work.image_non_writable[work.sampler_count] = work.image_non_writable[image];
+    work.samplers[work.sampler_count] = made;
+    work.sampler_count += 1;
+}
+
 /// The storage image the OpLoad of `operands[at]` reads, as the
 /// sampler the module declares it: null where it reads another kind.
 fn storageOf(work: *const Work, operands: []const u32, at: usize) ?u16 {
@@ -14397,7 +15732,53 @@ fn writeStorage(work: *Work, operands: []const u32) Error!void {
         .rgb10a2ui => try integerOf(work, .pack_10_10_10_2, try integerOf(work, .pack_2x16, channels[0], channels[1]), try integerOf(work, .pack_2x16, channels[2], channels[3])),
     };
     _ = try put(work, .{ .tag = .image_store, .kind = .f32x1, .a = coordinate, .b = words, .at = which });
-    work.images_written = true;
+    imageWritten(work, which);
+}
+
+/// A write of the storage image `which`: nir_opt_access's images_written,
+/// or where it is a texel buffer its buffers_written, which groups a
+/// buffer image with the storage buffers (nir_opt_access.c:100-110; since
+/// 1.284, the images' before). v3dv's makes the two one
+/// (`memoryWritten`).
+fn imageWritten(work: *Work, which: u16) void {
+    if (work.samplers[which].buffer) work.buffers_written = true else work.images_written = true;
+    work.image_written[which] = true;
+}
+
+/// OpImageTexelPointer, vtn's image pointer (vtn_handle_image,
+/// spirv_to_nir.c:3795-3808): a storage image's variable, an integer
+/// coordinate read as an OpImageRead's (`storageCoordinate`), and its
+/// Sample, which an image of one sample reads none of and must be 0
+/// (an image of four's is refused). It is no instruction: each atomic
+/// through it is one of the image's (`imageAtomic`, `texelLoad`,
+/// `texelStore`), as many as there are. The image is one of a 32-bit
+/// whole number a texel, R32ui or R32i, those Vulkan 1.0 asks an atomic
+/// of (`FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC`). Its variable is an image's
+/// vtn keeps, which nir_shader_gather_info counts (`uses_images`; since
+/// 1.284).
+fn texelPointer(work: *Work, operands: []const u32) Error!void {
+    // ResultType, Result, Image, Coordinate, Sample.
+    if (operands.len != 5) return Error.Body;
+    if (!takesStorage(work)) return Error.Refused;
+    const type_id = try idOf(operands[0]);
+    const id = try idOf(operands[1]);
+    const variable = try idOf(operands[2]);
+    if (work.thing[type_id] != .pointer or work.class[type_id] != @intFromEnum(spirv.StorageClass.image)) return Error.Type;
+    const pointee = work.points[type_id];
+    if (work.thing[pointee] != .int) return Error.Type;
+    if (work.thing[variable] != .variable or work.class[variable] != @intFromEnum(spirv.StorageClass.uniform_constant)) return Error.Body;
+    const which = work.sampler_of[variable];
+    if (which == none or !work.samplers[which].storage) return Error.Body;
+    switch (work.samplers[which].format) {
+        .r32ui, .r32i => {},
+        else => return Error.Type,
+    }
+    if (try uintOf(work, operands[4]) != 0) return Error.Body;
+    work.thing[id] = .texel_pointer;
+    work.points[id] = pointee;
+    work.chain_base[id] = variable;
+    work.chain_dynamic[id] = try storageCoordinate(work, operands[3], which);
+    work.uses_images = true;
 }
 
 /// Whether the program's stage reads and writes storage images: a
@@ -14810,7 +16191,7 @@ fn settle(work: *Work) Error!void {
             // are already in registers, so neither costs an instruction.
             .input, .component, .construct => {},
             // Refused by `compile` before the plan is laid out.
-            .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return Error.Storage,
+            .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_atomic, .image_size, .tile_load => return Error.Storage,
             .compare, .discard => return Error.Discards,
             .sample_compared, .texture_size, .texture_levels, .texture_samples => return Error.Samplers,
             .begin_if, .begin_else, .end_if, .phi => return Error.Branches,
@@ -18506,6 +19887,771 @@ test "specialization constants: OpSpecConstantOps of vectors of bools, each comp
     try testing.expect(!std.mem.eql(u64, (try throughMesa(&own_twin, &reference.assembled_spec_bvec_twin)).words, (try throughMesa(&given_twin, &reference.assembled_spec_bvec_given_twin)).words));
 }
 
+test "OpIsNan and OpIsInf, of floats and of vectors, compile to what the fneu of a float and itself and the feq of its fabs and an infinity do" {
+    // vtn_alu.c:890-897, :919-928 (since 1.276).
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_isnan_inf_twin), try throughMesa(&work, &reference.glslc_isnan_inf));
+}
+
+test "OpFOrdNotEqual and OpFUnordEqual compile to what nir_opt_algebraic_late makes of them: the ior of an flt each way and its inot, or of 0.0 the flt of 0.0 and the fabs and its inot, an OpFOrdGreaterThan of the two one of the flts" {
+    // :3718, :3719, :3723 and :3724, vtn's two either side of 0.0, of
+    // vectors, and the ordered not-equal written out the other way about
+    // (since 1.276).
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.assembled_ordered_twin), try throughMesa(&work, &reference.assembled_ordered));
+    // No fneu or feq is left but the five and four of what only looks
+    // like the rules, the second varying's; and the flt the
+    // OpFOrdGreaterThan is was nir_opt_cse's one of the two the late
+    // rules made.
+    try testing.expectEqual(@as(usize, 5), comparisonsOf(&work, .not_equal));
+    try testing.expectEqual(@as(usize, 4), comparisonsOf(&work, .equal));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&work, .greater));
+    // -0.0 is not the rules' 0.0 (nir_search.c:284-288): the iand of
+    // fneu(z, -0.0) and feq(z, z) is left, and the ior of feq(-0.0, w)
+    // and fneu(w, w).
+    var signed: Work = .{};
+    _ = try throughMesa(&signed, &comptime patched(&reference.assembled_ordered, .constant, 0, 2, 0x8000_0000));
+    try testing.expectEqual(@as(usize, 7), comparisonsOf(&signed, .not_equal));
+    try testing.expectEqual(@as(usize, 6), comparisonsOf(&signed, .equal));
+}
+
+test "FacetBoth's NaN shaders compile, their isnans and isinfs the fneus and feqs of fabses vtn makes, their ordered not-equals and unordered equals the flts and inots Mesa's late rules leave (FacetBoth 1.122)" {
+    // x and y each chosen of a float, an infinity either way and a NaN
+    // by two selections, which nir_opt_peephole_select flattens. Of each,
+    // the fneu of isnan and the feq of isinf's fabs; the vectors' the
+    // same, each made one with them by nir_opt_cse.
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_ship_nan);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_if));
+    try testing.expectEqual(@as(usize, 2), comparisonsOf(&work, .not_equal));
+    try testing.expectEqual(@as(usize, 2), comparisonsOf(&work, .equal));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&work, .less));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .abs));
+    // x != 0.0 and y == 0.0 the flt of 0.0 and the fabs (:3719, :3724),
+    // the second's inot; x != y and x == y the flt of each way (:3718,
+    // :3723), the second the inot of their ior; no fneu or feq left.
+    var compared: Work = .{};
+    _ = try throughMesa(&compared, &reference.assembled_ship_nan_compared);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&compared, .begin_if));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&compared, .not_equal));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&compared, .equal));
+    try testing.expectEqual(@as(usize, 4), comparisonsOf(&compared, .less));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&compared, .abs));
+    var inots: usize = 0;
+    for (compared.program()) |each| {
+        if (each.tag == .logic and each.at == @intFromEnum(Logic.inot)) inots += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), inots);
+}
+
+test "OpFMod and OpFRem, of floats, of vectors and of a vector and a float, compile to what a - b * floor(a / b) and a - b * trunc(a / b) do a float at a time" {
+    // vtn_alu.c:309, :311, lowered by nir_opt_algebraic.py:2518-2519 and
+    // the fdiv by :1918 after nir_lower_alu_to_scalar (v3dv_pipeline.c:
+    // 404, :413; since 1.277).
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_fmod_twin), try throughMesa(&work, &reference.glslc_fmod));
+    var rem_twin: Work = .{};
+    var rem: Work = .{};
+    try expectSameCode(try throughMesa(&rem_twin, &reference.glslc_frem_twin), try throughMesa(&rem, &reference.assembled_frem));
+    // Six floats' remainders, four divisors: by.w's frcp is one for the
+    // vector's three, nir_opt_cse's.
+    try testing.expectEqual(@as(usize, 6), stepsOf(&work, .floor));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .recip));
+    try testing.expectEqual(@as(usize, 6), stepsOf(&rem, .trunc));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&rem, .floor));
+}
+
+/// OpQuantizeToF16 of `f` as lower_fquantize2f16 makes it
+/// (nir_opt_algebraic.py:3530-3536): a zero of its sign under the least
+/// normal half, else the half nearest, ties to even.
+fn quantizedOf(f: f32) f32 {
+    if (@abs(f) < std.math.ldexp(@as(f32, 1.0), -14)) return @bitCast(@as(u32, @bitCast(f)) & 0x8000_0000);
+    return @as(f16, @floatCast(f));
+}
+
+test "OpQuantizeToF16 compiles to the bcsel lower_fquantize2f16 makes, a float at a time: of a float under 2^-14 a zero of its sign, else f2f32 of f2f16_rtne, which overflows to an infinity" {
+    // nir_opt_algebraic.py:3530-3536, vtn_alu.c:400 (since 1.277).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.assembled_quantize);
+    try testing.expectEqual(@as(usize, 4), integerOpsOf(&work, .half));
+    try testing.expectEqual(@as(usize, 4), integerOpsOf(&work, .half_float));
+    try testing.expectEqual(@as(usize, 4), integerOpsOf(&work, .iand));
+    try testing.expectEqual(@as(usize, 4), comparisonsOf(&work, .less));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .select));
+    // Each half the FMOV packed to the low 16 bits, and back (nir_to_vir.c:
+    // 1563-1567, :1575-1578). The constant's is folded.
+    try testing.expectEqual(@as(usize, 8), opsOf(code, "fmov"));
+    try testing.expectEqual(@as(usize, 4), countOf(code, ".l, "));
+    for ([_][4]f32{ .{ 0.3, 0.95, 0.5, 0.123 }, .{ 0.7, 0.2, 0.7, 0.000001 }, .{ 0.1, 0.5, 0.0, 0.9 } }) |color| {
+        const s = [4]f32{ color[0] * 3.0, color[1] * 70000.0, color[2] * 0.0001, color[3] * -1.0 };
+        const expected = [4]f32{ quantizedOf(s[0]) + quantizedOf(s[3]) + quantizedOf(1.0 / 3.0), quantizedOf(s[1]), quantizedOf(s[2]), quantizedOf(s[3]) };
+        const found = evaluatedOf(&work, work.stored[0], color, 0);
+        for (0..4) |k| try testing.expectEqual(@as(u32, @bitCast(expected[k])), @as(u32, @bitCast(found[k])));
+    }
+    // 0.95 * 70000 overflows a half; 0.5 * 0.0001 is under 2^-14, and
+    // -0.000001 its negative zero.
+    try testing.expect(std.math.isInf(quantizedOf(0.95 * 70000.0)));
+    try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(quantizedOf(-0.000001))));
+}
+
+test "OpVectorExtractDynamic and OpVectorInsertDynamic compile to the bcsels nir_vector_extract and nir_vector_insert build, of floats, integers and bools; of a constant index the component, 0 or the vector" {
+    // spirv_to_nir.c:4696-4705, nir_builder.h:965-1060 (since 1.277).
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.assembled_dynamic_twin), try throughMesa(&work, &reference.assembled_dynamic));
+    // The index computed at run time: the float's three ilts, the
+    // integer's two and the bool's one, nir_opt_cse making them three;
+    // the ieqs of the floats' places but the third, whose bcsel the
+    // constant index's insert after leaves unread, and of the bools'
+    // second, the one read, one with the floats'.
+    try testing.expectEqual(@as(usize, 3), comparisonsOf(&work, .int_less));
+    try testing.expectEqual(@as(usize, 3), comparisonsOf(&work, .int_equal));
+    for ([_]f32{ 0.1, 0.3, 0.6, 0.9 }) |w| {
+        for ([_][3]f32{ .{ 0.7, 0.2, 0.8 }, .{ 0.2, 0.9, 0.3 }, .{ 0.6, 0.6, 0.1 } }) |xyz| {
+            const color = [4]f32{ xyz[0], xyz[1], xyz[2], w };
+            const i: usize = @intFromFloat(w * 4.0);
+            const v = [4]f32{ color[0] * 2.0, color[1] * 2.0, color[2] * 2.0, color[3] * 2.0 };
+            var inserted = v;
+            inserted[i] = color[0];
+            inserted[2] = v[1];
+            // The bcsels' last component where the index is past it.
+            const n: f32 = @trunc(color[@min(i, 2)] * 8.0);
+            const c = color[@min(i, 1)] > 0.5;
+            const e = if (i == 1) color[2] > 0.5 else color[1] > 0.5;
+            const expected = [4]f32{ v[i] + inserted[0], inserted[1] + n, if (e) inserted[2] else 0.75, if (c) inserted[3] else 0.25 };
+            try testing.expectEqual(expected, evaluatedOf(&work, work.stored[0], color, 0));
+        }
+    }
+}
+
+test "OpIAddCarry, OpISubBorrow, OpUMulExtended and OpSMulExtended compile to an ADD and SUBs pushing C, whose flag is the carry, and the products' high words of nir_lower_alu's 16-bit halves" {
+    // vtn_alu.c:831-871, nir_opt_uadd_carry (vir.c:2102), nir_to_vir.c:
+    // 1393-1404, nir_opt_algebraic.py:198-199, nir_lower_alu.c:119-158
+    // (since 1.277).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_carry);
+    // uaddCarry of two words, usubBorrow of two vectors of two, and two
+    // sums compared as their carry is, an ult by the iadd's second operand
+    // and a uge by its first.
+    try testing.expectEqual(@as(usize, 3), integerOpsOf(&work, .add_carry));
+    try testing.expectEqual(@as(usize, 2), integerOpsOf(&work, .sub_borrow));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&work, .uint_less));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&work, .uint_greater_equal));
+    try testing.expectEqual(@as(usize, 0), integerOpsOf(&work, .b2i32));
+    try testing.expectEqual(@as(usize, 3), countOf(code, "add.pushc"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "sub.pushc"));
+    for ([_][4]f32{ .{ 1.0, 1.0, 0.5, 0.25 }, .{ 0.3, 0.6, 0.9, 0.1 }, .{ 0.75, 0.125, 0.0, 1.0 }, .{ 0.0, 0.0, 0.0, 0.0 }, .{ 0.25, 0.5, 0.75, 0.5 } }) |color| {
+        var u: [4]u32 = undefined;
+        for (&u, color) |*each, f| each.* = @intFromFloat(f * 4294967040.0);
+        const sum = @addWithOverflow(u[0], u[1]);
+        const d = [2]u32{ u[0] -% u[2], u[1] -% u[3] };
+        const borrow = [2]u32{ @intFromBool(u[0] < u[2]), @intFromBool(u[1] < u[3]) };
+        const unsigned = [2]u64{ @as(u64, u[0]) * u[1], @as(u64, u[2]) * u[3] };
+        const signed = [2]i64{
+            @as(i64, @as(i32, @bitCast(u[0]))) * @as(i32, @bitCast(u[2])),
+            @as(i64, @as(i32, @bitCast(u[1]))) * @as(i32, @bitCast(u[3])),
+        };
+        var folded: [2]u32 = .{ 0, 0 };
+        for (unsigned) |product| folded[0] ^= @as(u32, @truncate(product)) ^ @as(u32, @truncate(product >> 32));
+        for (signed) |product| {
+            const bits: u64 = @bitCast(product);
+            folded[1] ^= @as(u32, @truncate(bits)) ^ @as(u32, @truncate(bits >> 32));
+        }
+        const s2 = u[2] +% u[3];
+        const s3 = u[0] +% u[3];
+        const flags = @as(u32, if (s2 < u[3]) 4 else 0) + @as(u32, if (s3 >= u[0]) 8 else 0);
+        const expected = [4]u32{ sum[0] ^ sum[1] ^ d[0], borrow[0] +% borrow[1] *% 2 +% d[1] +% flags, folded[0] ^ s2 ^ s3, folded[1] };
+        const found = evaluatedOf(&work, work.stored[0], color, 0);
+        for (0..4) |k| try testing.expectEqual(expected[k], @as(u32, @bitCast(found[k])));
+    }
+}
+
+test "FacetBoth's remainder, quantize, dynamic index and carry shaders compile, and come on the host to what its cores' functions compute of each cell (FacetBoth 1.123)" {
+    // Each cell of the 8 by 8 at a place inside it, as the cores' twins
+    // work it out: the remainders of floats whose quotients are 0.034 or
+    // more from a whole number, which a frcp's error leaves floored as a
+    // division's (since 1.277).
+    var mod: Work = .{};
+    _ = try throughMesa(&mod, &reference.assembled_ship_mod);
+    var quantize: Work = .{};
+    _ = try throughMesa(&quantize, &reference.assembled_ship_quantize);
+    var dynamic: Work = .{};
+    _ = try throughMesa(&dynamic, &reference.assembled_ship_dynamic);
+    var dynamic_bools: Work = .{};
+    _ = try throughMesa(&dynamic_bools, &reference.assembled_ship_dynamic_bools);
+    var carry: Work = .{};
+    const carry_code = try throughMesa(&carry, &reference.glslc_ship_carry);
+    try testing.expectEqual(@as(usize, 1), integerOpsOf(&carry, .add_carry));
+    try testing.expectEqual(@as(usize, 2), integerOpsOf(&carry, .sub_borrow));
+    try testing.expectEqual(@as(usize, 2), countOf(carry_code, "sub.pushc"));
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const cx: f32 = @floatFromInt(column);
+            const cy: f32 = @floatFromInt(row);
+            const s = (cx + 0.37) / 8.0;
+            const t = (cy + 0.61) / 8.0;
+            const color = [4]f32{ s, t, 0, 0 };
+            {
+                const a = cx * 1.25 - 4.671875;
+                const b = cy * 0.375 + 0.375;
+                const c = b - 1.25;
+                const m = a - b * @floor(a / b);
+                const r = a - c * @trunc(a / c);
+                const vx = a - c * @floor(a / c);
+                const vy = b - 0.53125 * @floor(b / 0.53125);
+                const expected = [4]f32{ m * 0.25, r * 0.25 + 0.5, vx * 0.25 + 0.5, vy };
+                const found = evaluatedOf(&mod, mod.stored[0], color, 0);
+                for (0..4) |k| try testing.expectApproxEqAbs(expected[k], found[k], 1e-5);
+            }
+            {
+                const n = cx * 8.0 + cy;
+                const x = n * (1.0 / 8192.0) + 0.5;
+                const qy = quantizedOf(n * (1.0 / 524288.0));
+                const qz = quantizedOf(n * 8.0 + 65024.0);
+                const over = qz > 65504.0;
+                const expected = [4]f32{ (x - quantizedOf(x)) * 2048.0 + 0.5, qy * 8192.0, if (over) 1.0 else (qz - 65024.0) * (1.0 / 512.0), if (over) 0.25 else 0.75 };
+                try testing.expectEqual(expected, evaluatedOf(&quantize, quantize.stored[0], color, 0));
+            }
+            {
+                const i = column & 3;
+                const j = row & 3;
+                const v = [4]f32{ t, 0.25, 0.5, 0.75 };
+                var w = v;
+                w[j] = s;
+                const n = [3]f32{ cx, cy, cx + cy };
+                const expected = [4]f32{ v[i], w[1], n[@min(j, 2)] * 0.0625, w[3] };
+                try testing.expectEqual(expected, evaluatedOf(&dynamic, dynamic.stored[0], color, 0));
+            }
+            {
+                const i = column & 1;
+                const j = row & 1;
+                const b = [2]bool{ s > 0.5, t > 0.5 };
+                var c = b;
+                c[j] = s > 0.25;
+                const expected = [4]f32{ if (b[i]) 0.75 else 0.25, if (c[0]) 0.75 else 0.25, if (c[1]) 0.75 else 0.25, if (c[i]) 0.75 else 0.25 };
+                try testing.expectEqual(expected, evaluatedOf(&dynamic_bools, dynamic_bools.stored[0], color, 0));
+            }
+            {
+                // The cores' twin of each word: the sum 8 short of 2^32
+                // and the row, the column less the row either way, ~high
+                // 1 + column + row and low (1 + column)(1 + row), and of
+                // k = 1 + column, -high ceil(k / 2), low k(1 + row) and its
+                // top bit k odd.
+                const sum = cx + cy;
+                const carried = sum >= 8.0;
+                const d = cx - cy;
+                const k = cx + 1.0;
+                const expected = [4]f32{
+                    ((if (carried) sum - 8.0 else sum + 8.0) + (if (carried) @as(f32, 16.0) else 0.0)) * (1.0 / 32.0),
+                    ((if (d < 0.0) d + 16.0 else d) + (if (d < 0.0) @as(f32, 16.0) else 0.0) + (if (d > 0.0) @as(f32, 32.0) else 0.0)) * (1.0 / 64.0),
+                    (k + cy + k * (cy + 1.0)) * (1.0 / 80.0),
+                    (@ceil(k * 0.5) + k * (cy + 1.0) + (k - 2.0 * @floor(k * 0.5)) * 8.0) * (1.0 / 80.0),
+                };
+                const found = evaluatedOf(&carry, carry.stored[0], color, 0);
+                for (0..4) |part| try testing.expectApproxEqAbs(expected[part], found[part], 1e-6);
+            }
+        }
+    }
+}
+
+/// How many of a module's instructions are `op`.
+fn instructionsOf(words: []const u32, op: spirv.Op) !usize {
+    var reader = spirv.Reader.of(words);
+    var count: usize = 0;
+    while (try reader.next()) |each| {
+        if (each.op == op) count += 1;
+    }
+    return count;
+}
+
+test "a helper's calls are inlined where they are, its parameters the call's arguments, as vk_spirv_to_nir has nir_inline_functions inline them: glslc -O0's calls compile to the code of glslc -O's, which spirv-opt inlined" {
+    // vk_nir.c:301-303; nir_functions.c:106-170. The words `functions`
+    // leaves are of one function, and no call, parameter or return of a
+    // value is left in them; a module of one function and no early
+    // return is read as it is (since 1.278).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = try functions.inlined(&reference.glslc_calls, arena.allocator(), most_ids);
+    try testing.expectEqual(@as(usize, 1), try instructionsOf(words, .function));
+    try testing.expectEqual(@as(usize, 4), try instructionsOf(&reference.glslc_calls, .function_call));
+    try testing.expectEqual(@as(usize, 0), try instructionsOf(words, .function_call));
+    try testing.expectEqual(@as(usize, 0), try instructionsOf(words, .function_parameter));
+    try testing.expectEqual(@as(usize, 0), try instructionsOf(words, .return_value));
+    const same = try functions.inlined(&reference.glslc_calls_inlined, arena.allocator(), most_ids);
+    try testing.expectEqual(@intFromPtr(&reference.glslc_calls_inlined), @intFromPtr(same.ptr));
+    var inlined: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&inlined, &reference.glslc_calls_inlined), try throughMesa(&work, &reference.glslc_calls));
+    // With glslc -g's OpLines, whose lines and columns are literals that
+    // stay as they are where they are numbers of the helpers' ids.
+    var debug: Work = .{};
+    try expectSameCode(try throughMesa(&inlined, &reference.glslc_calls_inlined), try throughMesa(&debug, &reference.glslc_calls_debug));
+    // Of a struct returned, an array and a matrix passed by value, a
+    // struct written through an out parameter and a sampler passed on.
+    var aggregates_inlined: Work = .{};
+    var aggregates: Work = .{};
+    try expectSameCode(try throughMesa(&aggregates_inlined, &reference.glslc_aggregate_calls_inlined), try throughMesa(&aggregates, &reference.glslc_aggregate_calls));
+    // A helper called in a loop the walk unrolls, and one that calls
+    // another.
+    var loop_twin: Work = .{};
+    var loop: Work = .{};
+    try expectSameCode(try throughMesa(&loop_twin, &reference.glslc_loop_call_twin), try throughMesa(&loop, &reference.glslc_loop_call));
+}
+
+test "a vertex program's and a compute program's helpers are inlined as a fragment program's are" {
+    var vertex_inlined: Work = .{};
+    var vertex: Work = .{};
+    try expectSameCode(try vertexThroughMesa(&vertex_inlined, &reference.glslc_vertex_calls_inlined, .{}), try vertexThroughMesa(&vertex, &reference.glslc_vertex_calls, .{}));
+    var compute_inlined: Work = .{};
+    var compute: Work = .{};
+    try expectSameCode(try computeThroughMesa(&compute_inlined, &reference.glslc_compute_calls_inlined), try computeThroughMesa(&compute, &reference.glslc_compute_calls));
+}
+
+test "an early return is lowered as nir_lower_returns lowers it, an OpUnreachable being a return: what follows moves into the arm that did not return, or is predicated on the return flag" {
+    // nir_lower_returns.c:105-161, :48-80; an OpUnreachable is vtn's
+    // return (vtn_structured_cfg.c:974-977), which the merge of `h`'s
+    // two returning arms ends in (since 1.278).
+    try testing.expectEqual(@as(usize, 1), try instructionsOf(&reference.glslc_early_returns, .@"unreachable"));
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_early_returns_twin), try throughMesa(&work, &reference.glslc_early_returns));
+    // A helper that drops the pixel in an arm, as its body written out.
+    var clip_twin: Work = .{};
+    var clip: Work = .{};
+    try expectSameCode(try throughMesa(&clip_twin, &reference.glslc_clip_call_twin), try throughMesa(&clip, &reference.glslc_clip_call));
+    // One that drops it in one arm and returns in the other: the merge
+    // block, which no way reaches, is not read, as vtn emits none, and
+    // the caller's code follows the arm that returned.
+    var kill_twin: Work = .{};
+    var kill: Work = .{};
+    try expectSameCode(try throughMesa(&kill_twin, &reference.assembled_kill_rest_twin), try throughMesa(&kill, &reference.assembled_kill_rest));
+}
+
+test "a selection kept in a loop the walk unrolls has a phi of a variable its arm stores that the next trip reads ahead of it" {
+    // The words after the merge block hold no load of `carry`, the
+    // loop's next trip does: in a loop every variable may be read after
+    // the merge (`liveAfter`; since 1.278). Each trip's sample keeps its
+    // selection; the last trip's phi is read by nothing.
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loop_kept);
+    try testing.expectEqual(@as(usize, 3), work.kept_count);
+    try testing.expectEqual(@as(usize, 2), liveOf(&work, .phi));
+}
+
+test "returns nested in arms, and a kept selection whose arm stores a helper's variables no instruction after the merge reads, come to what GLSL says" {
+    // A variable no load after the merge reads has no phi there
+    // (nir_phi_builder.c:187-269; `liveAfter`): the walk refused the
+    // predicated rest of main as a one-way selection before (since
+    // 1.278).
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_nested_returns);
+    for ([_][4]f32{ .{ 0.3, 0.2, 0.6, 0.9 }, .{ 0.8, 0.9, 0.9, 0.1 }, .{ 0.6, 0.3, 0.2, 0.5 }, .{ 0.9, 0.6, 0.7, 0.8 }, .{ 0.1, 0.9, 0.4, 0.3 }, .{ 0.8, 0.1, 0.55, 0.7 }, .{ 0.9, 0.03, 0.3, 0.4 } }) |at| {
+        const e: f32 = if (at[0] < 0.5) at[0] * 2.0 + 0.25 else at[0] - 0.5;
+        const n: f32 = if (at[0] > 0.5) (if (at[1] > 0.5) at[1] else at[1] * 0.5) else 0.25;
+        const sv: f32 = blk: {
+            var r: f32 = 0.0;
+            if (at[0] > 0.25) {
+                if (at[1] > 0.25) break :blk 0.125;
+                r += 0.25;
+            }
+            if (at[0] > 0.75) {
+                if (at[1] < 0.0625) break :blk 0.375;
+                r += 0.5;
+            }
+            break :blk r;
+        };
+        var c: f32 = if (at[3] > 0.75) 0.75 else at[3] * 0.5;
+        const expected: [4]f32 = if (at[2] > 0.875) .{ 0, 0, 0, 0 } else expected: {
+            if (at[2] > 0.5) c += 0.125;
+            break :expected .{ e, n, sv, c };
+        };
+        const found = evaluatedOf(&work, work.stored[0], at, 0);
+        for (0..4) |k| try testing.expectApproxEqAbs(expected[k], found[k], 1e-6);
+    }
+}
+
+test "a helper whose return sets its return flag, called in a loop the walk unrolls, starts each call with the flag cleared" {
+    // nir_lower_returns stores false into the flag at the top of the
+    // helper (nir_lower_returns.c:206-213), which each inlined copy has at
+    // its call: a return taken on one trip skips none of the next's code
+    // (since 1.278).
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loop_returns);
+    for ([_][4]f32{ .{ 0.5, 0.9, 0.25, 1 }, .{ 0.5, 0.6, 0.25, 1 }, .{ 0.5, 0.2, 0.25, 1 }, .{ 0.5, 1.0, 0.25, 1 } }) |at| {
+        var acc: f32 = 0.0;
+        for (0..3) |i| {
+            const x = at[1] - @as(f32, @floatFromInt(i)) * 0.3;
+            const g: f32 = if (x > 0.25) (if (x > 0.75) 1.0 else x * 2.0) else x;
+            acc += g * 0.125;
+        }
+        const found = evaluatedOf(&work, work.stored[0], at, 0);
+        for ([4]f32{ acc, at[0], at[2], 1 }, found) |expected, each| try testing.expectApproxEqAbs(expected, each, 1e-6);
+    }
+}
+
+test "FacetBoth's helper and early return shaders compile, and come on the host to what its cores' functions compute of each cell (FacetBoth 1.124)" {
+    // glslc's words without -O, which keep the calls (since 1.278).
+    var calls: Work = .{};
+    _ = try throughMesa(&calls, &reference.glslc_ship_calls);
+    var early: Work = .{};
+    _ = try throughMesa(&early, &reference.glslc_ship_early);
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const cx: f32 = @floatFromInt(column);
+            const cy: f32 = @floatFromInt(row);
+            const color = [4]f32{ (cx + 0.37) / 8.0, (cy + 0.61) / 8.0, 0, 0 };
+            {
+                const k = cx * 0.0625 + 0.375;
+                const expected = [4]f32{ cx * 0.0625 * k + cy * 0.03125, cy * 0.0625 * k + cx * 0.03125, k * 0.25 + 0.125, 1 };
+                const found = evaluatedOf(&calls, calls.stored[0], color, 0);
+                for (0..4) |part| try testing.expectApproxEqAbs(expected[part], found[part], 1e-6);
+            }
+            {
+                const u = cx * 0.125 + 0.0625;
+                const t = cy * 0.125 + 0.0625;
+                const e: f32 = if (u < 0.5) u * 1.5 + 0.125 else u - 0.25;
+                const first = u > 0.25 and t > 0.5;
+                const second = u > 0.625 and t < 0.125;
+                const r: f32 = (if (u > 0.25) @as(f32, 0.25) else 0) + (if (u > 0.625) @as(f32, 0.5) else 0);
+                const sv: f32 = if (first) 0.875 else if (second) 0.625 else r;
+                const c: f32 = if (t > 0.75) 0.75 else t * 0.5;
+                const h: f32 = if (t > 0.5) 0.75 else 0.25;
+                const expected: [4]f32 = if (u > 0.875) .{ 0.25, 0.5, 0.75, 1 } else .{ e, sv, c, h };
+                const found = evaluatedOf(&early, early.stored[0], color, 0);
+                for (0..4) |part| try testing.expectApproxEqAbs(expected[part], found[part], 1e-6);
+            }
+        }
+    }
+}
+
+test "a helper's copy keeps its instructions' literals as they are, takes its variables' initializers at each call, and is decorated as the helper's ids are, through a group too; a function no call reaches is not read" {
+    // Literals the numbers of the helper's ids: a MemoryAccess, a
+    // shuffle's, an extract's and an insert's indexes, FAbs's number, an
+    // ImageOperands mask, a SelectionControl and a branch's weights.
+    var literals_twin: Work = .{};
+    var literals: Work = .{};
+    try expectSameCode(try throughMesa(&literals_twin, &reference.assembled_call_literals_twin), try throughMesa(&literals, &reference.assembled_call_literals));
+    // nir_lower_variable_initializers runs before the calls are inlined
+    // (vk_nir.c:301), so each call starts from the initializer; the
+    // function no call reaches holds an OpSwitch.
+    var initializer_twin: Work = .{};
+    var initializer: Work = .{};
+    try expectSameCode(try throughMesa(&initializer_twin, &reference.assembled_call_initializer_twin), try throughMesa(&initializer, &reference.assembled_call_initializer));
+    // The helper's three RelaxedPrecision ids, for each of two calls: six
+    // more OpDecorates, or OpGroupDecorates of the group, each of one, as
+    // nir_function_impl_clone copies the instructions' and the
+    // variables' precisions with them. The helper's own stay, of ids no
+    // longer there, which the walk reads nothing of.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const relaxed = try functions.inlined(&reference.glslc_relaxed_call, arena.allocator(), most_ids);
+    try testing.expectEqual(@as(usize, 2 + 3), try instructionsOf(&reference.glslc_relaxed_call, .decorate));
+    try testing.expectEqual(@as(usize, 2 + 3 + 6), try instructionsOf(relaxed, .decorate));
+    const grouped = try functions.inlined(&reference.assembled_grouped_call, arena.allocator(), most_ids);
+    try testing.expectEqual(@as(usize, 1 + 6), try instructionsOf(grouped, .group_decorate));
+    var relaxed_work: Work = .{};
+    var grouped_work: Work = .{};
+    try expectSameCode(try throughMesa(&relaxed_work, &reference.glslc_relaxed_call), try throughMesa(&grouped_work, &reference.assembled_grouped_call));
+}
+
+/// A helper that calls itself, which a Vulkan module may not hold
+/// (VUID-StandaloneSpirv-None-04634) and spirv-val refuses; not in
+/// glslc_reference.zig, whose every module spirv-val accepts
+/// (scripts/spirv-check.sh). 93 words (since 1.278).
+///
+/// ```sh
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 recursion.spvasm -o recursion.spv
+/// ```
+///
+/// ```
+/// ; facet 1.278: a helper that calls itself, which Vulkan does not allow
+/// ; and spirv-val refuses: refused.
+/// OpCapability Shader
+/// OpMemoryModel Logical GLSL450
+/// OpEntryPoint Fragment %1 "main" %2
+/// OpExecutionMode %1 OriginUpperLeft
+/// OpDecorate %2 Location 0
+/// %3 = OpTypeVoid
+/// %4 = OpTypeFunction %3
+/// %5 = OpTypeFloat 32
+/// %6 = OpTypeVector %5 4
+/// %7 = OpTypePointer Output %6
+/// %2 = OpVariable %7 Output
+/// %8 = OpTypeFunction %5 %5
+/// %9 = OpConstant %5 0.5
+/// %1 = OpFunction %3 None %4
+/// %10 = OpLabel
+/// %11 = OpFunctionCall %5 %12 %9
+/// %13 = OpCompositeConstruct %6 %11 %11 %11 %11
+/// OpStore %2 %13
+/// OpReturn
+/// OpFunctionEnd
+/// %12 = OpFunction %5 None %8
+/// %14 = OpFunctionParameter %5
+/// %15 = OpLabel
+/// %16 = OpFunctionCall %5 %12 %14
+/// OpReturnValue %16
+/// OpFunctionEnd
+/// ```
+const recursive_call = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x00000011, 0x00000000, 0x00020011,
+    0x00000001, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000004,
+    0x00000001, 0x6E69616D, 0x00000000, 0x00000002, 0x00030010, 0x00000001,
+    0x00000007, 0x00040047, 0x00000002, 0x0000001E, 0x00000000, 0x00020013,
+    0x00000003, 0x00030021, 0x00000004, 0x00000003, 0x00030016, 0x00000005,
+    0x00000020, 0x00040017, 0x00000006, 0x00000005, 0x00000004, 0x00040020,
+    0x00000007, 0x00000003, 0x00000006, 0x0004003B, 0x00000007, 0x00000002,
+    0x00000003, 0x00040021, 0x00000008, 0x00000005, 0x00000005, 0x0004002B,
+    0x00000005, 0x00000009, 0x3F000000, 0x00050036, 0x00000003, 0x00000001,
+    0x00000000, 0x00000004, 0x000200F8, 0x0000000A, 0x00050039, 0x00000005,
+    0x0000000B, 0x0000000C, 0x00000009, 0x00070050, 0x00000006, 0x0000000D,
+    0x0000000B, 0x0000000B, 0x0000000B, 0x0000000B, 0x0003003E, 0x00000002,
+    0x0000000D, 0x000100FD, 0x00010038, 0x00050036, 0x00000005, 0x0000000C,
+    0x00000000, 0x00000008, 0x00030037, 0x00000005, 0x0000000E, 0x000200F8,
+    0x0000000F, 0x00050039, 0x00000005, 0x00000010, 0x0000000C, 0x0000000E,
+    0x000200FE, 0x00000010, 0x00010038,
+};
+
+test "a return in a loop, a helper ending in a discard, a call in a loop's header to a helper with a selection, and a helper that calls itself are refused" {
+    var work: Work = .{};
+    // nir_lower_returns makes the return a break (nir_lower_returns.c:
+    // 216-222), which the walk refuses as every break.
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_return_in_loop));
+    work = .{};
+    try expectRefusal(Error.Discards, throughMesa(&work, &reference.glslc_discarding_calls));
+    work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.assembled_header_call));
+    work = .{};
+    try expectRefusal(Error.Refused, throughMesa(&work, &recursive_call));
+}
+
+/// The values a module's OpIEquals compare with, in their order, each an
+/// OpConstant's (since 1.279).
+fn comparedValues(allocator: std.mem.Allocator, words: []const u32) ![]u32 {
+    const values = try allocator.alloc(u32, words[3]);
+    @memset(values, 0xFFFF_FFFF);
+    var found: std.ArrayList(u32) = .empty;
+    var reader = spirv.Reader.of(words);
+    while (try reader.next()) |each| {
+        switch (each.op) {
+            .constant => if (each.words.len == 4) {
+                values[each.words[2]] = each.words[3];
+            },
+            .i_equal => try found.append(allocator, values[each.words[4]]),
+            else => {},
+        }
+    }
+    return found.items;
+}
+
+/// The colour glslc_switch and glslc_switch_phis make of the cell's column
+/// and row (since 1.279).
+fn switchColour(column: u32, row: u32) [4]f32 {
+    const cy: f32 = @floatFromInt(row);
+    return switch (column) {
+        1, 2 => .{ 0.5, 0.125, cy * 0.0625, 1 },
+        3 => .{ 0.25, 0.625, 0.75, 1 },
+        4 => .{ 0.25, 0.25, 0.75, 1 },
+        5 => .{ 0.25, 0.25, 0.25, 1 },
+        else => .{ 0.875, 0.25, 0.25, 1 },
+    };
+}
+
+test "a switch is vtn's if of each case construct, in the order its walk puts them, the default's on none of the other values and a case fallen into on a variable the fall sets: glslc's switch compiles to the code of the same written as those ifs" {
+    // vtn_structured_cfg.c:1427-1455, :1698-1735, :1202-1218. Case 5's if
+    // is empty, which nir_opt_dead_cf takes away (since 1.279).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = try functions.inlined(&reference.glslc_switch, arena.allocator(), most_ids);
+    try testing.expectEqual(@as(usize, 1), try instructionsOf(&reference.glslc_switch, .switch_on));
+    try testing.expectEqual(@as(usize, 0), try instructionsOf(words, .switch_on));
+    try testing.expectEqual(@as(usize, 4), try instructionsOf(words, .selection_merge));
+    // The default's of the five values, case 1 and 2's, 3's and 4's.
+    try testing.expectEqual(@as(usize, 5 + 2 + 1 + 1), try instructionsOf(words, .i_equal));
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_twin), try throughMesa(&work, &reference.glslc_switch));
+    // glslc -O's, whose phis vtn reads as variables (vtn_cfg.c:529-598).
+    var phis: Work = .{};
+    _ = try throughMesa(&phis, &reference.glslc_switch_phis);
+    try testing.expectEqual(@as(usize, 2), try instructionsOf(&reference.glslc_switch_phis, .phi));
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
+            const expected = switchColour(@intCast(column), @intCast(row));
+            try testing.expectEqual(expected, evaluatedOf(&work, work.stored[0], color, 0));
+            try testing.expectEqual(expected, evaluatedOf(&phis, phis.stored[0], color, 0));
+        }
+    }
+}
+
+test "a default that falls into a case is emitted right before it, a case that falls into the default ahead of the default, and a switch in a case and one in a helper whose cases return and whose merge block the default alone reaches come to what GLSL says" {
+    // list_move_to of the default (vtn_structured_cfg.c:338-350), the
+    // walk from the last case (:352-361); the helper's returns are
+    // nir_lower_returns' (since 1.279).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = try functions.inlined(&reference.glslc_switch_falls, arena.allocator(), most_ids);
+    // The case ifs in vtn's order, by their values: the first switch's
+    // case 1, its default on 1 and 2, which falls into case 2; the
+    // second's case 3, which falls into its default on 3 and 0, case 0
+    // and the switch in it; the helper's 0 and 2 or 5. The default's
+    // values in the order the cases are emitted in (cmp_succ_block_pos,
+    // :617-618).
+    try testing.expectEqualSlices(u32, &.{ 1, 1, 2, 2, 3, 3, 0, 0, 7, 0, 2, 5 }, try comparedValues(arena.allocator(), words));
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_falls);
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
+            var c = [4]f32{ 0, 0, 0, 1 };
+            switch (column & 3) {
+                1 => c[0] = 0.5,
+                2 => c[2] = 0.5,
+                else => {
+                    c[1] = 0.25;
+                    c[2] = 0.5;
+                },
+            }
+            switch (row & 3) {
+                0 => if (column == 7) {
+                    c[1] += 0.5;
+                },
+                3 => {
+                    c[3] = 0.75;
+                    c[0] += 0.125;
+                },
+                else => c[0] += 0.125,
+            }
+            const picked: f32 = switch (column + row) {
+                0 => 0.125,
+                2, 5 => 0.375,
+                else => 0.625,
+            };
+            c[1] += picked * 0.25;
+            try testing.expectEqual(c, evaluatedOf(&work, work.stored[0], color, 0));
+        }
+    }
+}
+
+test "a break out of a case before its end, which vtn wraps in a loop, as spirv-opt's returns merged into a switch of a default alone are, and a switch in a loop are refused" {
+    // needs_nloop (vtn_structured_cfg.c:868-876): a loop with a break,
+    // which the walk refuses as every break (since 1.279).
+    var work: Work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_merged_returns));
+    work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_mid_break));
+    work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_in_loop));
+}
+
+test "a Private variable is the entry point's own, as nir_lower_global_vars_to_local makes it, its initializer stored at its top: glslc's store at main's top compiles to the code of an initializer, and both come to what glslc -O's Function variables do" {
+    // vk_nir.c:319; v3dv_pipeline.c:408 (since 1.279).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = try functions.inlined(&reference.assembled_private_initializer, arena.allocator(), most_ids);
+    var private_count: usize = 0;
+    var reader = spirv.Reader.of(words);
+    while (try reader.next()) |each| {
+        if ((each.op == .variable and each.words[3] == @intFromEnum(spirv.StorageClass.private)) or (each.op == .type_pointer and each.words[2] == @intFromEnum(spirv.StorageClass.private))) private_count += 1;
+    }
+    try testing.expectEqual(@as(usize, 0), private_count);
+    var work: Work = .{};
+    var with_initializer: Work = .{};
+    try expectSameCode(try throughMesa(&work, &reference.glslc_private), try throughMesa(&with_initializer, &reference.assembled_private_initializer));
+    // spirv-opt folded 0.5 x 1.5 into 0.75, so its code is not the same.
+    var inlined: Work = .{};
+    _ = try throughMesa(&inlined, &reference.glslc_private_inlined);
+    for (0..8) |column| {
+        const cx: f32 = @floatFromInt(column);
+        const color = [4]f32{ (cx + 0.37) / 8.0, 0.61 / 8.0, 0, 0 };
+        const scale = 0.5 * (cx * 0.125 + 0.5) * 1.5;
+        const expected = [4]f32{ scale * 0.5, 0.1875, scale * 0.25, 0.25 };
+        for ([2]*const Work{ &work, &inlined }) |each| {
+            const found = evaluatedOf(each, each.stored[0], color, 0);
+            for (0..4) |part| try testing.expectApproxEqAbs(expected[part], found[part], 1e-6);
+        }
+    }
+}
+
+test "an entry point whose interface names a Private variable, which SPIR-V 1.4 allows and 1.0 does not, is refused" {
+    // assembled_private_initializer with its Private %13 added to the
+    // OpEntryPoint's interface, which spirv-val refuses in a module of
+    // SPIR-V 1.0 (since 1.279).
+    const given = &reference.assembled_private_initializer;
+    var words: [given.len + 1]u32 = undefined;
+    var at: usize = spirv.header_words;
+    while (given[at] & 0xFFFF != @intFromEnum(spirv.Op.entry_point)) at += given[at] >> 16;
+    const end = at + (given[at] >> 16);
+    @memcpy(words[0..end], given[0..end]);
+    words[at] += 1 << 16;
+    words[end] = 13;
+    @memcpy(words[end + 1 ..], given[end..]);
+    var work: Work = .{};
+    try expectRefusal(Error.Refused, throughMesa(&work, &words));
+}
+
+test "an OpCopyMemory is vtn's load and store of each vector, float and matrix of the struct, and an OpInBoundsAccessChain an OpAccessChain: the copy compiles to the code of glslc's load and store of the whole" {
+    // _vtn_variable_copy (vtn_variables.c:803-862); vtn_variables.c:
+    // 2873-2883 (since 1.279).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = try functions.inlined(&reference.assembled_copied, arena.allocator(), most_ids);
+    try testing.expectEqual(@as(usize, 1), try instructionsOf(&reference.assembled_copied, .copy_memory));
+    try testing.expectEqual(@as(usize, 2), try instructionsOf(&reference.assembled_copied, .in_bounds_access_chain));
+    try testing.expectEqual(@as(usize, 0), try instructionsOf(words, .copy_memory));
+    try testing.expectEqual(@as(usize, 0), try instructionsOf(words, .in_bounds_access_chain));
+    // a, b[0], b[1], m: four loads and four stores of the copy.
+    try testing.expectEqual(try instructionsOf(&reference.assembled_copied, .load) + 4, try instructionsOf(words, .load));
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_copied_twin), try throughMesa(&work, &reference.assembled_copied));
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const cx: f32 = @floatFromInt(column);
+            const cy: f32 = @floatFromInt(row);
+            const color = [4]f32{ (cx + 0.37) / 8.0, (cy + 0.61) / 8.0, 0, 0 };
+            const expected = [4]f32{ cx * 0.0625 + cy * 0.0625, cy * 0.0625, cx * 0.125 + 0.125, 0.5 };
+            const found = evaluatedOf(&work, work.stored[0], color, 0);
+            for (0..4) |part| try testing.expectApproxEqAbs(expected[part], found[part], 1e-6);
+        }
+    }
+}
+
+test "a runtime array's length is the range bound less its offset, held at 0, over its stride: a shift by a power of two, the range itself at offset 0, nir_opt_idiv_const's division by 12" {
+    // lower_explicit_io_array_length (nir_lower_explicit_io.c:1740-1782);
+    // QUNIFORM_GET_SSBO_SIZE (nir_to_vir.c:3685-3689; since 1.279).
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_array_lengths);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .buffer_size));
+    var sizes: usize = 0;
+    for (code.stream()) |word| {
+        if (word == .buffer_size) sizes += 1;
+    }
+    try testing.expectEqual(@as(usize, 3), sizes);
+    const stored = for (work.steps[0..work.step_count]) |each| {
+        if (each.tag == .ssbo_store) break each.a;
+    } else return error.TestUnexpectedResult;
+    // The same range for each buffer: rows of 16 after 16, words of 4
+    // from 0, triples of 12 after 8.
+    for ([_]u32{ 0, 4, 8, 15, 16, 17, 31, 32, 64, 100, 200, 1 << 20 }) |range| {
+        const expected = [4]f32{
+            @floatFromInt((range -| 16) / 16),
+            @floatFromInt(range / 4),
+            @floatFromInt((range -| 8) / 12),
+            1,
+        };
+        try testing.expectEqual(expected, evaluatedOf(&work, stored, .{ 0, 0, 0, 0 }, @bitCast(range)));
+    }
+    // FacetBoth's "shipped array length", a fragment program's.
+    var fragment: Work = .{};
+    _ = try throughMesa(&fragment, &reference.glslc_array_length);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&fragment, .buffer_size));
+}
+
 test "a 1D image is no gather's, of no four samples, of no projected array, its size of one integer or an array's two; and a module that declares Matrix, which Shader implies, is taken as one that does not" {
     var work: Work = .{};
     // OpImageGather of a 2D image, a cube or Rect alone (vtn_assert,
@@ -20835,10 +22981,22 @@ fn evaluatedStep(work: *const Work, values: *const [most_steps]?[4]f32, at: u16,
         .texture_size => for (0..parts) |k| {
             out[k] = @bitCast(width);
         },
+        // The range bound, which `width` gives as it gives a texture's
+        // size (since 1.279).
+        .buffer_size => out[0] = @bitCast(width),
         .integer => {
             const x = of(values, each.a);
             const op: Integer = @enumFromInt(each.at);
             const y = if (op.unary()) x else of(values, each.b);
+            if (op == .add_carry or op == .sub_borrow) {
+                // The word and its carry or borrow (since 1.277).
+                const u: u32 = @bitCast(x[0]);
+                const v: u32 = @bitCast(y[0]);
+                const sum = if (op == .add_carry) @addWithOverflow(u, v) else @subWithOverflow(u, v);
+                out[0] = @bitCast(sum[0]);
+                out[1] = @bitCast(@as(u32, sum[1]));
+                return out;
+            }
             const single = !op.unary() and work.steps[each.b].kind == .f32x1;
             for (0..parts) |k| {
                 const u: u32 = @bitCast(x[k]);
@@ -20867,6 +23025,7 @@ fn evaluatedStep(work: *const Work, values: *const [most_steps]?[4]f32, at: u16,
                     .pack_unorm_10 => @bitCast(unorm10sOfHalves(u, 1023)),
                     .pack_unorm_10_2 => @bitCast(unorm10sOfHalves(u, 3)),
                     .pack_10_10_10_2 => @bitCast(wordOf1010102(u, v)),
+                    .half => @bitCast(@as(u32, @as(u16, @bitCast(@as(f16, @floatCast(x[k])))))),
                     else => @bitCast(switch (op) {
                         .iadd => u +% v,
                         .isub => u -% v,
@@ -20889,13 +23048,14 @@ fn evaluatedStep(work: *const Work, values: *const [most_steps]?[4]f32, at: u16,
                 };
             }
         },
-        .abs, .negate, .recip, .log2, .floor, .rsqrt, .exp2, .sign, .sat, .round => {
+        .abs, .negate, .recip, .log2, .floor, .trunc, .rsqrt, .exp2, .sign, .sat, .round => {
             const x = of(values, each.a);
             for (0..parts) |k| out[k] = switch (each.tag) {
                 .abs => @abs(x[k]),
                 .negate => -x[k],
                 .recip => 1.0 / x[k],
                 .floor => @floor(x[k]),
+                .trunc => @trunc(x[k]),
                 // fsat's util_min_num(util_max_num(src0, 0.0), 1.0)
                 // (nir_opcodes.py:265) and fround_even (since 1.199).
                 .sat => @min(@max(x[k], 0.0), 1.0),
@@ -20955,6 +23115,12 @@ fn evaluatedStep(work: *const Work, values: *const [most_steps]?[4]f32, at: u16,
         .select => {
             const chosen = if (of(values, each.a)[0] != 0) each.b else each.from[0];
             out[0] = of(values, chosen)[0];
+        },
+        // A kept selection's phi: the float of the arm its condition takes
+        // (`phiStep`; since 1.278).
+        .phi => {
+            const taken = of(values, each.from[0])[0] != 0;
+            out[0] = of(values, if (taken) each.a else each.b)[if (taken) each.part[0] else each.part[1]];
         },
         else => return null,
     }
@@ -21942,6 +24108,15 @@ fn stepsOf(work: *const Work, tag: Tag) usize {
     return count;
 }
 
+/// How many comparisons `which` the program has (since 1.276).
+fn comparisonsOf(work: *const Work, which: Comparison) usize {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (isComparison(each, which)) count += 1;
+    }
+    return count;
+}
+
 /// How many of a program's instructions have `op` on their add side, or
 /// on their mul side.
 fn sideOps(code: Code, comptime op: []const u8, mul_side: bool) usize {
@@ -22132,7 +24307,7 @@ test "through Mesa's back end, glslc's chosen floats are facet's, to the word" {
     for (glslc.stream(), facet_made.stream()) |a, b| try testing.expectEqual(a, b);
 }
 
-test "a constant operation folds, as NIR folds it, and a vector OpSelect or FOrdNotEqual is refused" {
+test "a constant operation folds, as NIR folds it, and an FOrdNotEqual, refused until 1.276, is the ior of two flts" {
     // Each fold as nir_opcodes.py has it in floats.
     var work: Work = .{};
     const a = try immediateOf(&work, 0.8, .f32x1);
@@ -22153,8 +24328,10 @@ test "a constant operation folds, as NIR folds it, and a vector OpSelect or FOrd
     // The SFU's functions are the device's, folded or not.
     const sine = try unary(&work, .sin, a);
     try testing.expectEqual(Tag.sin, work.steps[sine].tag);
-    // The <= made a != of no order, FOrdNotEqual (182), which NIR makes of
-    // two comparisons: refused, as every opcode the profile leaves out is.
+    // The <= made a != of no order, FOrdNotEqual (182), which vtn makes
+    // of three comparisons, refused until 1.276 as every opcode the
+    // profile leaves out is, and nir_opt_algebraic_late an ior of the flt
+    // of each way (:3718).
     var unordered = reference.glslc_chosen;
     var at: usize = spirv.header_words;
     var changed: usize = 0;
@@ -22165,8 +24342,13 @@ test "a constant operation folds, as NIR folds it, and a vector OpSelect or FOrd
         }
     }
     try testing.expectEqual(@as(usize, 1), changed);
-    var refused: Work = .{};
-    try testing.expectError(Error.Refused, throughMesa(&refused, &unordered));
+    var ordered: Work = .{};
+    _ = try throughMesa(&ordered, &unordered);
+    // The < and its two, the != of no order, the ==, and no <=.
+    try testing.expectEqual(@as(usize, 3), comparisonsOf(&ordered, .less));
+    try testing.expectEqual(@as(usize, 1), comparisonsOf(&ordered, .not_equal));
+    try testing.expectEqual(@as(usize, 1), comparisonsOf(&ordered, .equal));
+    try testing.expectEqual(@as(usize, 0), comparisonsOf(&ordered, .less_equal));
 }
 
 /// glslc_branch's shader through the IR: the selections and their arms in
@@ -29369,7 +31551,397 @@ test "through Mesa's back end, gl_FragCoord's w is the reciprocal of the payload
     try testing.expectEqual(@as(usize, 0), countOf(code, "fxcd"));
 }
 
-test "FragCoord is the one built-in a fragment program reads: FragDepth and VertexIndex on its input are refused" {
+/// The specifier of a Z of each pixel's own: TLB_TYPE_DEPTH,
+/// TLB_V42_DEPTH_TYPE_PER_PIXEL and TLB_SAMPLE_MODE_PER_PIXEL
+/// (nir_to_vir.c:1936-1949, :2104-2110), as a constant uniform.
+const per_pixel_z_specifier: u32 = 0xffff_ff8c;
+
+/// Whether `code`'s uniforms hold the constant `word`.
+fn streamHolds(code: Code, word: u32) bool {
+    for (code.stream()) |each| if (@as(u32, @bitCast(each.float)) == word) return true;
+    return false;
+}
+
+test "through Mesa's back end, FragDepth is written to TLBU under the specifier of a Z of each pixel's own, early Z off; under EarlyFragmentTests no Z is written, early Z left on, and the depth is dead code (since 1.281)" {
+    // ntq_emit_color_write MOVs a fragment program's store_output out
+    // (nir_to_vir.c:3020-3029), and emit_frag_end, which promotes no
+    // program that writes FRAG_RESULT_DEPTH (:2072-2080), writes it to
+    // TLBU as a Z of each pixel's own (:2098-2110): 1.0 less the colour's
+    // blue.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_frag_depth);
+    try testing.expect(code.writes_z and code.disable_ez);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "tlbu"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "fsub"));
+    try testing.expect(streamHolds(code, per_pixel_z_specifier));
+    try testing.expect(!streamHolds(code, qpu.no_color_specifier));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "vfpack tlb"));
+    // The same under EarlyFragmentTests (spirv_to_nir.c:5241-5244), which
+    // nothing promotes and so stays as declared: the tests early, no Z,
+    // and the depth nothing reads.
+    work = .{};
+    const early = try throughMesa(&work, &reference.glslc_frag_depth_early);
+    try testing.expect(!early.writes_z and !early.disable_ez);
+    try testing.expectEqual(@as(usize, 0), countOf(early, "tlbu"));
+    try testing.expectEqual(@as(usize, 0), countOf(early, "fsub"));
+    try testing.expectEqual(@as(usize, 2), countOf(early, "vfpack tlb"));
+    // DepthGreater, a layout v3d does not read (:5274-5277), and FragDepth
+    // the larger of FragCoord's z and the colour's blue: the Z the
+    // program wrote, not the payload's it read.
+    work = .{};
+    const greater = try throughMesa(&work, &reference.glslc_frag_depth_greater);
+    try testing.expect(greater.writes_z and greater.disable_ez);
+    try testing.expectEqual(@as(usize, 1), countOf(greater, "tlbu"));
+    try testing.expectEqual(@as(usize, 1), countOf(greater, "fmax"));
+    try testing.expect(streamHolds(greater, per_pixel_z_specifier));
+    try testing.expect(!streamHolds(greater, qpu.no_color_specifier));
+}
+
+test "through Mesa's back end, a program that writes FragDepth and no colour writes its Z alone; early tests declared where the key takes no colour would leave no TLB write and are refused; declared in a program that discards they are taken late, as v3d's promotion has them (since 1.281)" {
+    // A depth-only pass's program, compiled as Mesa's is: its Z the one
+    // TLB write (nir_to_vir.c:2098-2110), keyed of a render target or of
+    // none.
+    var work: Work = .{};
+    const only = try throughMesa(&work, &reference.glslc_frag_depth_only);
+    try testing.expect(only.writes_z and only.disable_ez);
+    try testing.expectEqual(@as(usize, 1), countOf(only, "tlbu"));
+    try testing.expectEqual(@as(usize, 0), countOf(only, "tlb,"));
+    try testing.expect(streamHolds(only, per_pixel_z_specifier));
+    work = .{};
+    const none_kept = try throughMesaKeyed(&work, &reference.glslc_frag_depth_only, .{ .cbufs = 0 });
+    try testing.expectEqual(@as(usize, 1), countOf(none_kept, "tlbu"));
+    // Early tests and no render target: no Z and no colour, nothing for
+    // the TLB, which Mesa says a fragment program always needs
+    // (:2123-2128).
+    // Compiled, it would be a program with no TLB write at all; its code
+    // is not printed, its samplers being undefined.
+    work = .{};
+    if (throughMesaKeyed(&work, &reference.glslc_frag_depth_early, .{ .cbufs = 0 })) |_| return error.TestUnexpectedResult else |err| try testing.expectEqual(Error.Outputs, err);
+    // Declared early in a program that discards: the promotion takes them
+    // back (:2072-2080; v3dv has no can_earlyz_with_discard), and Z is
+    // written through.
+    work = .{};
+    const discarding = try throughMesa(&work, &reference.glslc_early_discard);
+    try testing.expect(discarding.writes_z and discarding.disable_ez);
+    try testing.expect(streamHolds(discarding, qpu.no_color_specifier));
+}
+
+test "FragDepth on two variables is refused, and on a vec4 (since 1.281)" {
+    var work: Work = .{};
+    const built_in = @intFromEnum(spirv.Decoration.built_in);
+    const frag_depth = @intFromEnum(spirv.BuiltIn.frag_depth);
+    // The colour (%9) FragDepth as well.
+    try testing.expectError(Error.Refused, compile(&work, &comptime patched(&patched(&reference.glslc_frag_depth, .decorate, 0, 1, built_in), .decorate, 0, 2, frag_depth)));
+    // The colour FragDepth instead, the float a colour at location 22.
+    work = .{};
+    try testing.expectError(Error.Type, compile(&work, &comptime patched(&patched(&patched(&reference.glslc_frag_depth, .decorate, 0, 1, built_in), .decorate, 0, 2, frag_depth), .decorate, 2, 1, @intFromEnum(spirv.Decoration.location))));
+}
+
+test "through Mesa's back end, SampleMask is ANDed with MSF and set with SETMSF before the TLB is written, and the program is not promoted to early tests; SampleMaskIn is MSF; both ways in one program; under EarlyFragmentTests the SETMSF and no Z (since 1.282)" {
+    // emit_frag_end's SETMSF of the output ANDed with MSF, before
+    // anything else (nir_to_vir.c:2043-2048); output_sample_mask_index
+    // keeps the promotion off (:2076), so Z is written through and early
+    // Z is off.
+    var work: Work = .{};
+    const mask = try throughMesa(&work, &reference.glslc_sample_mask);
+    try testing.expectEqual(@as(usize, 1), countOf(mask, "setmsf"));
+    try testing.expectEqual(@as(usize, 2), countOf(mask, "msf"));
+    try testing.expect(firstOf(mask, "setmsf") < firstOf(mask, "tlb"));
+    try testing.expect(mask.writes_z and mask.disable_ez);
+    try testing.expect(streamHolds(mask, qpu.no_color_specifier));
+    try testing.expectEqual(@as(usize, 2), countOf(mask, "vfpack tlb"));
+    // load_sample_mask_in, MSF (:3740-3742): no SETMSF, and a program
+    // promoted as any other.
+    work = .{};
+    const in = try throughMesa(&work, &reference.glslc_sample_mask_in);
+    try testing.expectEqual(@as(usize, 1), countOf(in, "msf"));
+    try testing.expectEqual(@as(usize, 0), countOf(in, "setmsf"));
+    try testing.expect(!in.writes_z and !in.disable_ez);
+    // Both, two variables of the one decoration: MSF read twice, once
+    // for the input and once to AND the output with.
+    work = .{};
+    const both = try throughMesa(&work, &reference.glslc_sample_mask_both);
+    try testing.expectEqual(@as(usize, 1), countOf(both, "setmsf"));
+    try testing.expectEqual(@as(usize, 3), countOf(both, "msf"));
+    try testing.expect(both.writes_z and both.disable_ez);
+    // EarlyFragmentTests as declared, nothing promoting it either way: no
+    // Z, early Z left on, the SETMSF cutting the colours alone.
+    work = .{};
+    const early = try throughMesa(&work, &reference.glslc_sample_mask_early);
+    try testing.expectEqual(@as(usize, 1), countOf(early, "setmsf"));
+    try testing.expect(!early.writes_z and !early.disable_ez);
+    try testing.expectEqual(@as(usize, 0), countOf(early, "tlbu"));
+    try testing.expectEqual(@as(usize, 2), countOf(early, "vfpack tlb"));
+    try testing.expect(firstOf(early, "setmsf") < firstOf(early, "tlb"));
+}
+
+test "SampleMask on a vec4 is refused, on a third variable, and on two outputs (since 1.282)" {
+    var work: Work = .{};
+    const built_in = @intFromEnum(spirv.Decoration.built_in);
+    const sample_mask = @intFromEnum(spirv.BuiltIn.sample_mask);
+    // The colour (%9) SampleMask as well: a vec4, not an array of one.
+    try testing.expectError(Error.Type, compile(&work, &comptime patched(&patched(&reference.glslc_sample_mask, .decorate, 0, 1, built_in), .decorate, 0, 2, sample_mask)));
+    // In the program that has both, a third.
+    work = .{};
+    try testing.expectError(Error.Refused, compile(&work, &comptime patched(&patched(&reference.glslc_sample_mask_both, .decorate, 0, 1, built_in), .decorate, 0, 2, sample_mask)));
+    // In it, the input (%21) made an output, its pointer type's class and
+    // its own: two outputs.
+    work = .{};
+    const out_class = @intFromEnum(spirv.StorageClass.output);
+    try testing.expectError(Error.Refused, compile(&work, &comptime patched(&patched(&reference.glslc_sample_mask_both, .type_pointer, 3, 1, out_class), .variable, 3, 2, out_class)));
+}
+
+test "through Mesa's back end, a sampled image and a sampler of its own put together by OpSampledImage are the combined image sampler's program, to the word, its unit the image's set and binding and the sampler's (since 1.283)" {
+    // OpSampledImage gives the sample a texture deref and a sampler deref
+    // (vtn_handle_texture, spirv_to_nir.c:2979-2995, :3176-3199), which
+    // lower_tex_src puts in v3dv's texture map and its sampler map
+    // (v3dv_pipeline.c:711-808): P0 of the image's view, P1 of the
+    // sampler's state, the same two words a combined image sampler gives.
+    var apart: Work = .{};
+    const apart_code = try throughMesa(&apart, &reference.glslc_sampler_apart);
+    const words = try testing.allocator.dupe(u64, apart_code.words);
+    defer testing.allocator.free(words);
+    const stream = try testing.allocator.dupe(Word, apart_code.stream());
+    defer testing.allocator.free(stream);
+    try testing.expectEqual(@as(u32, 1), apart_code.sampler_count);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .sampler_from = .apart, .sampler_set = 0, .sampler_binding = 1 }, apart_code.sampled()[0]);
+    var combined: Work = .{};
+    const combined_code = try throughMesa(&combined, &reference.glslc_sampler_combined);
+    try testing.expectEqualSlices(u64, words, combined_code.words);
+    try expectStream(stream, combined_code.stream());
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0 }, combined_code.sampled()[0]);
+    // Compared through a samplerShadow of its own, as through a
+    // sampler2DShadow.
+    var shadow: Work = .{};
+    const shadow_code = try throughMesa(&shadow, &reference.glslc_sampler_apart_shadow);
+    const shadow_words = try testing.allocator.dupe(u64, shadow_code.words);
+    defer testing.allocator.free(shadow_words);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .compared = true, .sampler_from = .apart, .sampler_set = 0, .sampler_binding = 1 }, shadow_code.sampled()[0]);
+    var combined_shadow: Work = .{};
+    const combined_shadow_code = try throughMesa(&combined_shadow, &reference.glslc_sampler_combined_shadow);
+    try testing.expectEqualSlices(u64, shadow_words, combined_shadow_code.words);
+}
+
+test "one image through two samplers of their own is two units, through one sampler twice one, its fetch with none takes the unit a sample made, and an image fetched and sized with no sampler at all is a unit of none (since 1.283)" {
+    // Each pair a unit: P0 the image's twice, P1 each sampler's, as
+    // descriptor_map_add gives the sampler map an entry for each sampler
+    // (v3dv_pipeline.c:516-561).
+    var two: Work = .{};
+    const two_code = try throughMesa(&two, &reference.glslc_sampler_apart_two);
+    try testing.expectEqual(@as(u32, 2), two_code.sampler_count);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .sampler_from = .apart, .sampler_set = 0, .sampler_binding = 1 }, two_code.sampled()[0]);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .sampler_from = .apart, .sampler_set = 0, .sampler_binding = 2 }, two_code.sampled()[1]);
+    var units: [2]u32 = @splat(0);
+    for (two_code.stream()) |word| switch (word) {
+        .texture => |each| units[each.unit] += 1,
+        .sampler => |each| units[each.unit] += 0x100,
+        else => {},
+    };
+    try testing.expectEqualSlices(u32, &.{ 0x101, 0x101 }, &units);
+    // One image and one sampler put together twice: the table's one entry
+    // of the pair, beside the image's own, and not one for each
+    // OpSampledImage, which would fill the table's 16 with a pair sampled
+    // in many places; vtn makes both the same derefs (vtn_handle_texture,
+    // spirv_to_nir.c:2979-2995), one unit.
+    var twice: Work = .{};
+    const twice_code = try throughMesa(&twice, &reference.glslc_sampler_apart_twice);
+    try testing.expectEqual(@as(u32, 2), twice.sampler_count);
+    try testing.expectEqual(@as(u32, 1), twice_code.sampler_count);
+    try testing.expectEqual(@as(usize, 2), countOf(twice_code, "mov tmusf, ") + countOf(twice_code, "mov tmus, "));
+    // A fetch reads no sampler state, its P1 a constant (v3d_tex.c:
+    // 345-354): the image's fetch takes the unit its sample made.
+    var mixed: Work = .{};
+    const mixed_code = try throughMesa(&mixed, &reference.glslc_sampler_apart_mixed);
+    try testing.expectEqual(@as(u32, 1), mixed_code.sampler_count);
+    try testing.expectEqual(SamplerFrom.apart, mixed_code.sampled()[0].sampler_from);
+    try testing.expectEqual(@as(usize, 2), countOf(mixed_code, "mov tmusf, ") + countOf(mixed_code, "mov tmus, "));
+    // With no sampler at all, OpImageFetch and OpImageQuerySizeLod of the
+    // image loaded: a txf and a txs, which v3dv points at the view with
+    // its default sampler state (lower_sampler, v3dv_pipeline.c:833-841,
+    // :1877-1891).
+    var fetch: Work = .{};
+    const fetch_code = try throughMesa(&fetch, &reference.glslc_sampler_apart_fetch);
+    try testing.expectEqual(@as(u32, 1), fetch_code.sampler_count);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .sampler_from = .none }, fetch_code.sampled()[0]);
+    try testing.expectEqual(@as(usize, 1), countOf(fetch_code, "mov tmusf, "));
+    var sized: usize = 0;
+    for (fetch_code.stream()) |word| switch (word) {
+        .texture_size => |each| {
+            try testing.expectEqual(@as(u8, 0), each.unit);
+            sized += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 2), sized);
+}
+
+test "a sampler of no set, an OpSampledImage of a sampler where its image goes, and a sample of an image of no sampler are refused (since 1.283)" {
+    // The sampler's DescriptorSet (the fifth decoration) made a Binding.
+    var work: Work = .{};
+    try expectRefusal(Error.Location, throughMesa(&work, &comptime patched(&reference.glslc_sampler_apart, .decorate, 4, 1, @intFromEnum(spirv.Decoration.binding))));
+    // %19 = OpSampledImage %18 %17 %13: the sampler and the image swapped.
+    work = .{};
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&patched(&reference.glslc_sampler_apart, .sampled_image, 0, 2, 17), .sampled_image, 0, 3, 13)));
+    // OpImageSampleImplicitLod of %13, the image loaded, which vtn fails
+    // (spirv_to_nir.c:3183-3196).
+    work = .{};
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.glslc_sampler_apart, .image_sample_implicit_lod, 0, 2, 13)));
+}
+
+test "through Mesa's back end, FrontFacing is ADD of -1 and REVF, a bool, and HelperInvocation MSF pushed as zero, its condition made one" {
+    // load_front_face (nir_to_vir.c:3750-3757): REVF is 0 on the front
+    // face and 1 on the back, and -1 added makes it NIR's bool, true on
+    // the front. The select of the colour and its inverse is a bcsel
+    // each, the bool pushed as zero and each float moved where it is not
+    // (since 1.280).
+    var work: Work = .{};
+    const front = try throughMesa(&work, &reference.glslc_front_facing);
+    try expectText(front, &.{
+        text("revf rf16", "nop", "ldvary.rf4"),
+        text("add rf17, -1, rf16", "fmul rf5, rf4, rf3", ""),
+        text("fadd rf6, rf0, rf5", "nop", "ldvary.rf7"),
+        text("fsub rf18, 0x3f800000, rf6", "fmul rf8, rf7, rf3", ""),
+        text("fadd rf9, rf0, rf8", "mov rf21, rf18", "ldvary.rf10"),
+        text("fsub rf19, 0x3f800000, rf9", "fmul rf11, rf10, rf3", ""),
+        text("fadd rf12, rf0, rf11", "mov rf22, rf19", "ldvary.rf13"),
+        text("fsub rf20, 0x3f800000, rf12", "fmul rf14, rf13, rf3", ""),
+        text("mov.pushz -, rf17", "mov rf24, 0x3f800000", ""),
+        text("fadd rf15, rf0, rf14", "mov rf23, rf20", "thrsw"),
+        text("mov.ifna rf22, rf9", "mov.ifna rf21, rf6", "thrsw"),
+        text("mov.ifna rf24, rf15", "mov.ifna rf23, rf12", ""),
+        text("vfpack tlb, rf21, rf22", "nop", "thrsw"),
+        text("vfpack tlb, rf23, rf24", "nop", ""),
+        text("nop", "nop", ""),
+    });
+    try testing.expectEqual(@as(u32, 4), front.varyings);
+    // load_helper_invocation (:3744-3748): MSF, 0 in a lane none of
+    // whose samples is covered, pushed as zero, and the condition made a
+    // bool, ntq_emit_cond_to_bool's SEL of ~0 and 0 (:1285-1293), a MOV
+    // of 0 and a MOV.ifa of ~0. Its derivatives FDX and FDY of it made a
+    // float.
+    work = .{};
+    const helper = try throughMesa(&work, &reference.glslc_helper_invocation);
+    try expectText(helper, &.{
+        text("msf.pushz -", "mov rf10, 0", ""),
+        text("nop", "nop", "ldvary.rf4"),
+        text("mov.ifa rf10, -1", "fmul rf5, rf4, rf3", ""),
+        text("and rf11, rf10, 0x3f800000", "nop", ""),
+        text("fadd rf6, rf0, rf5", "nop", "ldvary.rf7"),
+        text("fdx rf14, rf11", "fmul rf12, rf6, 0x3f000000", ""),
+        text("nop", "nop", "thrsw"),
+        text("nop", "nop", "thrsw"),
+        text("fdy rf16, rf11", "fmov rf15, rf14.abs", ""),
+        text("fadd rf13, rf11, rf12", "fmov rf17, rf16.abs", ""),
+        text("vfpack tlb, rf13, rf15", "nop", "ldvary.rf8"),
+        text("nop", "nop", "ldvary.rf9"),
+        text("vfpack tlb, rf17, 0x3f800000", "nop", ""),
+        text("nop", "nop", "thrsw"),
+        text("nop", "nop", ""),
+        text("nop", "nop", ""),
+    });
+    // Both differ from lane to lane (nir_divergence_analysis.c:551-556,
+    // :987-1155).
+    for (work.program(), 0..) |each, at| if (each.tag == .system) try testing.expect(work.divergent[at]);
+}
+
+test "through Mesa's back end, PointCoord of a draw of points is the two implicit varyings, read before the program's own, t 1.0 less the second; of a draw of no points, zeros" {
+    // emit_fragment_varying with no variable, twice, smooth
+    // (nir_to_vir.c:4931-4935): an LDVARY each, W's FMUL and the C
+    // coefficient's FADD, and no varying of the program's counted. t is
+    // v3d_nir_lower_point_coord's fsub of it from 1.0 (v3dv_pipeline.c:
+    // 1002-1027). The shader record is told they are read
+    // (v3dvx_pipeline.c:413-414; since 1.280).
+    var work: Work = .{};
+    const points = try throughMesaKeyed(&work, &reference.glslc_point_coord, .{ .is_points = true });
+    try expectText(points, &.{
+        text("nop", "nop", "ldvary.rf4"),
+        text("nop", "fmul rf5, rf4, rf3", "ldvary.rf7"),
+        text("fadd rf6, rf0, rf5", "fmul rf8, rf7, rf3", "ldvary.rf10"),
+        text("fadd rf9, rf0, rf8", "nop", "thrsw; ldvary.rf11"),
+        text("nop", "nop", "thrsw; ldvary.rf12"),
+        text("fsub rf16, 0x3f800000, rf9", "fmul rf13, rf12, rf3", ""),
+        text("fadd rf14, rf0, rf13", "nop", ""),
+        text("vfpack tlb, rf6, rf16", "nop", "ldvary.rf15"),
+        text("vfpack tlb, rf14, 0x3f800000", "nop", ""),
+        text("nop", "nop", "thrsw"),
+        text("nop", "nop", ""),
+        text("nop", "nop", ""),
+    });
+    // The two implicit ones first, then the colour's four, of which the
+    // program counts its own.
+    try testing.expectEqual(@as(u32, 4), points.varyings);
+    try testing.expect(points.uses_implicit_point_line_varyings);
+    try testing.expect(points.center_w);
+    // A draw of no points has none, Mesa's point_x and point_y left
+    // unwritten (:4931), which Vulkan leaves undefined: zeros here.
+    work = .{};
+    const none_drawn = try throughMesa(&work, &reference.glslc_point_coord);
+    try expectText(none_drawn, &.{
+        text("nop", "nop", "ldvary.rf4"),
+        text("nop", "nop", "thrsw; ldvary.rf5"),
+        text("nop", "nop", "thrsw; ldvary.rf6"),
+        text("nop", "fmul rf7, rf6, rf3", ""),
+        text("fadd rf8, rf0, rf7", "mov tlb, 0", ""),
+        text("nop", "nop", "ldvary.rf9"),
+        text("vfpack tlb, rf8, 0x3f800000", "nop", ""),
+        text("nop", "nop", "thrsw"),
+        text("nop", "nop", ""),
+        text("nop", "nop", ""),
+    });
+    try testing.expect(!none_drawn.uses_implicit_point_line_varyings);
+    try testing.expectEqual(@as(usize, 4), countOf(none_drawn, "ldvary"));
+}
+
+test "a vertex program's Position and PointSize of variables of their own are gl_PerVertex's members: the same code in both programs, a float of Position through a chain too" {
+    // vtn reads either as it reads the block's member, VARYING_SLOT_POS
+    // and _PSIZ (vtn_variables.c:892-898; since 1.280).
+    var key = VertexKey{};
+    key.reads[0] = 4;
+    var block: Work = .{};
+    var own: Work = .{};
+    const of_block = try vertexThroughMesa(&block, &reference.glslc_position_parts, key);
+    try testing.expect(of_block.vertex.point_size);
+    const of_own = try vertexThroughMesa(&own, &reference.glslc_position_own, key);
+    try testing.expect(of_own.vertex.point_size);
+    try expectSameCode(of_block, of_own);
+    key.coordinate = true;
+    block = .{};
+    own = .{};
+    try expectSameCode(try vertexThroughMesa(&block, &reference.glslc_position_parts, key), try vertexThroughMesa(&own, &reference.glslc_position_own, key));
+    // FacetBoth's "shipped point own" and its gl_PerVertex twin, which
+    // read the place and the colour.
+    var both = VertexKey{};
+    both.reads[0] = 4;
+    both.reads[1] = 4;
+    block = .{};
+    own = .{};
+    const point_block = try vertexThroughMesa(&block, &reference.glslc_point_block, both);
+    try testing.expect(point_block.vertex.point_size);
+    try expectSameCode(point_block, try vertexThroughMesa(&own, &reference.glslc_point_own, both));
+    both.coordinate = true;
+    block = .{};
+    own = .{};
+    try expectSameCode(try vertexThroughMesa(&block, &reference.glslc_point_block, both), try vertexThroughMesa(&own, &reference.glslc_point_own, both));
+}
+
+test "a vertex program's Position or PointSize on two variables is refused, and either of the other's type" {
+    var work: Work = .{};
+    // PointSize's variable (%41) decorated Position too.
+    try testing.expectError(Error.Refused, vertexThroughMesa(&work, &comptime patched(&reference.glslc_position_own, .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.position)), .{}));
+    // The two decorations swapped: a float Position and a vec4 PointSize.
+    try testing.expectError(Error.Type, vertexThroughMesa(&work, &comptime patched(&patched(&reference.glslc_position_own, .decorate, 0, 2, @intFromEnum(spirv.BuiltIn.point_size)), .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.position)), .{}));
+    // HelperInvocation on a vertex program's output is refused.
+    try testing.expectError(Error.Refused, vertexThroughMesa(&work, &comptime patched(&reference.glslc_position_own, .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.helper_invocation)), .{}));
+}
+
+test "FrontFacing and HelperInvocation are a bool each and PointCoord two floats: of FragCoord's vec4 each is refused" {
+    var work: Work = .{};
+    try testing.expectError(Error.Type, compile(&work, &comptime patched(&reference.glslc_frag_coord, .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.front_facing))));
+    try testing.expectError(Error.Type, compile(&work, &comptime patched(&reference.glslc_frag_coord, .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.helper_invocation))));
+    try testing.expectError(Error.Type, compile(&work, &comptime patched(&reference.glslc_frag_coord, .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.point_coord))));
+}
+
+test "FragDepth and VertexIndex on a fragment program's input are refused" {
     var work: Work = .{};
     // FragDepth and VertexIndex where FragCoord was, on the input.
     try testing.expectError(Error.Refused, compile(&work, &comptime patched(&reference.glslc_frag_coord, .decorate, 1, 2, @intFromEnum(spirv.BuiltIn.frag_depth))));
@@ -30488,7 +33060,7 @@ test "through Mesa's back end, a read of a texel asks for the words of the float
     try testing.expectEqual(@as(usize, 7), countOf(code, "ldtmu"));
 }
 
-test "through Mesa's back end, two loads of one image at one coordinate are one where nir_opt_access makes them CAN_REORDER: of an image decorated NonWritable, or where the program writes no image (since 1.250)" {
+test "through Mesa's back end, two loads of one image at one coordinate are one where nir_opt_access makes them CAN_REORDER: of an image decorated NonWritable, or where the program writes no image and no buffer (since 1.250, a buffer since 1.284)" {
     // update_access (nir_opt_access.c:247-297): a load of memory the
     // program does not write is ACCESS_CAN_REORDER, which nir_opt_cse
     // takes for an earlier load of the same sources (nir_instr_set.c:74).
@@ -30510,19 +33082,21 @@ test "through Mesa's back end, two loads of one image at one coordinate are one 
     try expectStream(&.{ wordOf(0xFFFF), wordOf(16), .{ .work_group_base = 0 }, .{ .work_group_base = 1 }, wordOf(26), .{ .image = .{ .unit = 0, .bits = to_vir.texel_words } }, store, .{ .image = .{ .unit = 0, .bits = to_vir.texel_words } }, store }, written.stream());
     try testing.expectEqual(@as(usize, 4), countOf(written, "ldtmu"));
     // Not readonly, the program writing a storage buffer alone, which
-    // nir_opt_access counts apart from images (:104-109): both loads are
-    // CAN_REORDER, and one.
+    // nir_opt_access gathers apart from images (:104-109) and v3dv's, of
+    // is_vulkan, counts as a write of them too (:380-384; since 1.284):
+    // neither load is CAN_REORDER, and they are two. Until 1.284 they
+    // were one.
     work = .{};
     const buffer = try computeThroughMesa(&work, &reference.glslc_loads_buffer);
-    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .image_load));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .image_load));
     try testing.expect(!work.images_written and work.buffers_written);
-    try testing.expectEqual(@as(usize, 2), countOf(buffer, "ldtmu"));
+    try testing.expectEqual(@as(usize, 4), countOf(buffer, "ldtmu"));
     var loads: usize = 0;
     for (buffer.stream()) |word| switch (word) {
         .image => |each| loads += @intFromBool(each.bits != 0),
         else => {},
     };
-    try testing.expectEqual(@as(usize, 1), loads);
+    try testing.expectEqual(@as(usize, 2), loads);
 }
 
 test "an index loaded twice from a readonly image is one value to nir_opt_copy_prop_vars, and the array in no scratch; from one the program may write, two, and the array in scratch (since 1.250)" {
@@ -30691,4 +33265,522 @@ test "through Mesa's back end, a subpass's own attachment of whole numbers is re
     try testing.expectEqual(@as(usize, 3), countOf(shown, "utof"));
     try testing.expectEqual(@as(usize, 2), countOf(shown, "shr"));
     try testing.expectEqual(textureOf(0, 0b0001), shown.stream()[0]);
+}
+
+/// The steps of `tag` of the program, in order, at most `out.len`.
+fn stepsTagged(work: *const Work, tag: Tag, out: []Step) []Step {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (each.tag != tag or count == out.len) continue;
+        out[count] = each;
+        count += 1;
+    }
+    return out[0..count];
+}
+
+test "through Mesa's back end, an atomic through an OpImageTexelPointer is the TMU's operation in P2: an add of 1 its increment writing no operand, an add its operand, a compare-exchange its comparator and then its value, an exchange its value; each hands back one word under P1's 32-bit output (since 1.284)" {
+    // v3d_vir_emit_image_load_store (v3d_tex.c:564-655): P0 one word
+    // whatever reads it (return_channels_required, :537-543), P1 the
+    // per-pixel mask and the 32-bit output of an R32ui image (:576-580),
+    // P2 the operation v3d_image_atomic_tmu_op names (:390-406), the
+    // increment 8, the add 0, the compare-exchange 3 and the exchange 2,
+    // and TMUD what vir_image_emit_register_writes writes (:482-498).
+    const int = wordOf;
+    const head = [_]Word{ int(0xFFFF), int(16), .{ .work_group_base = 0 }, .{ .work_group_base = 1 }, int(26) };
+    const p1 = int(per_pixel_mask | output_type_32_bit);
+    const word = Word{ .image = .{ .unit = 0, .bits = 1 } };
+    const stored = Word{ .image = .{ .unit = 1, .bits = 0 } };
+
+    var inc: Work = .{};
+    const counted = try computeThroughMesa(&inc, &reference.glslc_image_atomic_inc);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .storage = true, .format = .r32ui, .whole = .unsigned }, counted.sampled()[0]);
+    const increment = try onlyStep(&inc, .image_atomic, 0);
+    try testing.expectEqual(Atomic.iadd, increment.atomic);
+    try testing.expectEqual(@as(u16, none), increment.from[0]);
+    try testing.expect(inc.images_written and !inc.buffers_written and inc.uses_images);
+    try expectStream(&(head ++ [_]Word{ word, p1, int(8 << 20) }), counted.stream());
+    try testing.expectEqual(@as(usize, 0), countOf(counted, "tmud"));
+    try testing.expectEqual(@as(usize, 1), countOf(counted, "tmusf"));
+    try testing.expectEqual(@as(usize, 1), countOf(counted, "ldtmu"));
+    try testing.expectEqual(@as(usize, 0), countOf(counted, "tmuwt"));
+    try testing.expect(counted.tmu_dirty_rcl);
+
+    // The add's result, the word before, stored into the second image.
+    var add: Work = .{};
+    const added = try computeThroughMesa(&add, &reference.glslc_image_atomic_add);
+    var atomics: [2]Step = undefined;
+    const adds = stepsTagged(&add, .image_atomic, &atomics);
+    try testing.expectEqual(@as(usize, 1), adds.len);
+    const store = try onlyStep(&add, .image_store, 1);
+    try testing.expectEqual(adds[0].a, store.a);
+    try testing.expectEqual(Tag.image_atomic, add.steps[store.b].tag);
+    try expectStream(&(head ++ [_]Word{ word, p1, int(0), stored, p1 }), added.stream());
+    try testing.expectEqual(@as(usize, 2), countOf(added, "tmud"));
+    try testing.expectEqual(@as(usize, 1), countOf(added, "ldtmu"));
+    try testing.expectEqual(@as(usize, 1), countOf(added, "tmuwt"));
+
+    // The compare-exchange's comparator 7, then its value; the exchange
+    // at the coordinate swapped, of the first's result.
+    var swap: Work = .{};
+    const swapped = try computeThroughMesa(&swap, &reference.glslc_image_atomic_swap);
+    const two = stepsTagged(&swap, .image_atomic, &atomics);
+    try testing.expectEqual(@as(usize, 2), two.len);
+    try testing.expectEqual(Atomic.cmpxchg, two[0].atomic);
+    try testing.expectEqual(@as(?u32, 7), constantWordOf(&swap, two[0].b));
+    try testing.expect(two[0].from[0] != none);
+    try testing.expectEqual(Atomic.xchg, two[1].atomic);
+    try testing.expectEqual(@as(u16, none), two[1].from[0]);
+    try testing.expect(two[0].a != two[1].a);
+    try expectStream(&(head ++ [_]Word{ word, p1, int(3 << 20), word, p1, int(2 << 20), stored, p1 }), swapped.stream());
+    try testing.expectEqual(@as(usize, 4), countOf(swapped, "mov tmud"));
+    try testing.expectEqual(@as(usize, 1), countOf(swapped, "mov tmud, 7"));
+    try testing.expectEqual(@as(usize, 2), countOf(swapped, "ldtmu"));
+    // The comparator the first of its words, fill_common_atomic_sources'
+    // src[0] (spirv_to_nir.c:3698-3702).
+    for (swapped.words) |instruction| {
+        var buffer: [disasm.most_text]u8 = undefined;
+        const data_line = disasm.disasm(instruction, &buffer).?;
+        if (std.mem.indexOf(u8, data_line, "mov tmud") == null) continue;
+        try testing.expect(std.mem.indexOf(u8, data_line, "mov tmud, 7") != null);
+        break;
+    }
+}
+
+test "through Mesa's back end, an image atomic's signed minimum and maximum are SMIN and SMAX of an R32i image, an array's layer goes to TMUI, AND writes its operand where an increment of the same number does not, and a texel buffer's x alone, its decrement of no operand, and its writes counted with the buffers' (since 1.284)" {
+    const int = wordOf;
+    const p1 = int(per_pixel_mask | output_type_32_bit);
+    // v3d_image_atomic_tmu_op (v3d_tex.c:390-406): imin WRITE_SMIN 6,
+    // imax WRITE_SMAX 7, each its own image's.
+    var signed: Work = .{};
+    const ordered = try computeThroughMesa(&signed, &reference.glslc_image_atomic_signed);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .storage = true, .format = .r32i, .whole = .signed }, ordered.sampled()[0]);
+    try testing.expectEqual(Atomic.imin, (try onlyStep(&signed, .image_atomic, 0)).atomic);
+    try testing.expectEqual(Atomic.imax, (try onlyStep(&signed, .image_atomic, 1)).atomic);
+    try testing.expectEqual(@as(usize, 2), wordsOf(ordered, int(6 << 20)) + wordsOf(ordered, int(7 << 20)));
+    try testing.expectEqual(@as(usize, 2), countOf(ordered, "ldtmu"));
+    try testing.expectEqual(@as(usize, 2), countOf(ordered, "mov tmud"));
+
+    // An R32ui 2D array: each atomic's layer at TMUI (v3d_tex.c:449-480),
+    // XOR 10 and AND 8 each with its operand at TMUD.
+    var layers: Work = .{};
+    const layered = try computeThroughMesa(&layers, &reference.glslc_image_atomic_array);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .dim = .layers, .storage = true, .format = .r32ui, .whole = .unsigned }, layered.sampled()[0]);
+    var atomics: [2]Step = undefined;
+    const both = stepsTagged(&layers, .image_atomic, &atomics);
+    try testing.expectEqual(@as(usize, 2), both.len);
+    try testing.expectEqual(Atomic.ixor, both[0].atomic);
+    try testing.expectEqual(Atomic.iand, both[1].atomic);
+    // One texel pointer, one coordinate for both.
+    try testing.expectEqual(both[0].a, both[1].a);
+    try testing.expectEqual(@as(usize, 2), countOf(layered, "mov tmui"));
+    try testing.expectEqual(@as(usize, 2), countOf(layered, "mov tmud"));
+    try testing.expectEqual(@as(usize, 1), wordsOf(layered, int(10 << 20)));
+    try testing.expectEqual(@as(usize, 1), wordsOf(layered, int(8 << 20)));
+
+    // A texel buffer: no TMUT; the OR 9 with its operand, then the add of
+    // 0xffffffff the decrement 9 with none (v3d_get_op_for_atomic_add,
+    // nir_to_vir.c:175-187). nir_opt_access counts its writes as a
+    // buffer's (nir_opt_access.c:100-110).
+    var buffer: Work = .{};
+    const counts = try computeThroughMesa(&buffer, &reference.glslc_image_atomic_buffer);
+    try testing.expect(counts.sampled()[0].buffer and counts.sampled()[0].storage);
+    const pair = stepsTagged(&buffer, .image_atomic, &atomics);
+    try testing.expectEqual(@as(usize, 2), pair.len);
+    try testing.expectEqual(Atomic.ior, pair[0].atomic);
+    try testing.expectEqual(Atomic.iadd, pair[1].atomic);
+    try testing.expectEqual(@as(?u32, 0xFFFF_FFFF), constantWordOf(&buffer, pair[1].b));
+    try testing.expect(buffer.buffers_written and !buffer.images_written);
+    try testing.expectEqual(@as(usize, 0), countOf(counts, "tmut"));
+    try testing.expectEqual(@as(usize, 1), countOf(counts, "mov tmud"));
+    try testing.expectEqual(@as(usize, 2), countOf(counts, "tmusf"));
+    try testing.expectEqual(@as(usize, 2), wordsOf(counts, int(9 << 20)));
+    try testing.expectEqual(@as(usize, 2), wordsOf(counts, p1));
+}
+
+/// How many of a program's uniforms are `word`.
+fn wordsOf(code: Code, word: Word) usize {
+    var count: usize = 0;
+    for (code.stream()) |each| {
+        if (std.meta.eql(each, word)) count += 1;
+    }
+    return count;
+}
+
+test "through Mesa's back end, an atomic load through a texel pointer is an image_load of one word and an atomic store an image_store of its value, with no barrier where relaxed; an atomic of AcquireRelease has one each side, which flushes the TMU, and one in a selection is written under the execute mask (since 1.284)" {
+    const int = wordOf;
+    const p1 = int(per_pixel_mask | output_type_32_bit);
+    // vtn's image_deref_load of one component and image_deref_store
+    // (spirv_to_nir.c:3836-3869, :4086-4113): the TMU's regular lookup,
+    // P2 the default and not written.
+    var relaxed: Work = .{};
+    const moved = try computeThroughMesa(&relaxed, &reference.glslc_image_atomic_load_store);
+    const load = try onlyStep(&relaxed, .image_load, 0);
+    try testing.expectEqual(Kind.f32x1, load.kind);
+    const store = try onlyStep(&relaxed, .image_store, 0);
+    try testing.expectEqual(load.a, store.a);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&relaxed, .barrier));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&relaxed, .image_atomic));
+    try testing.expect(relaxed.images_written);
+    try testing.expectEqual(@as(usize, 1), wordsOf(moved, .{ .image = .{ .unit = 0, .bits = 1 } }));
+    try testing.expectEqual(@as(usize, 1), wordsOf(moved, .{ .image = .{ .unit = 0, .bits = 0 } }));
+    try testing.expectEqual(@as(usize, 2), wordsOf(moved, p1));
+    try testing.expectEqual(@as(usize, 1), countOf(moved, "mov tmud"));
+    try testing.expectEqual(@as(usize, 1), countOf(moved, "ldtmu"));
+
+    // AcquireRelease and ImageMemory: a barrier before the add and one
+    // after (vtn_split_barrier_semantics, spirv_to_nir.c:4142-4161,
+    // :4219); the max in the selection the add's word chooses kept a
+    // branch (`selection.keep`), its TMUSF under the execute mask
+    // (v3d_tex.c:500-515).
+    var ordered: Work = .{};
+    const code = try computeThroughMesa(&ordered, &reference.glslc_image_atomic_ordered);
+    var tags: [8]Tag = undefined;
+    var count: usize = 0;
+    for (ordered.program(), 0..) |each, at| switch (each.tag) {
+        .barrier, .image_atomic, .begin_if, .end_if => {
+            try testing.expect(count < tags.len);
+            tags[count] = each.tag;
+            count += 1;
+            if (each.tag == .image_atomic) try testing.expect(ordered.divergent[at]);
+        },
+        else => {},
+    };
+    try testing.expectEqualSlices(Tag, &.{ .barrier, .image_atomic, .barrier, .begin_if, .image_atomic, .end_if }, tags[0..count]);
+    var atomics: [2]Step = undefined;
+    const both = stepsTagged(&ordered, .image_atomic, &atomics);
+    try testing.expectEqual(Atomic.iadd, both[0].atomic);
+    try testing.expectEqual(Atomic.umax, both[1].atomic);
+    // The max's operand the add's word.
+    try testing.expect(ordered.steps[both[1].b].tag == .image_atomic);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "mov.ifa tmusf"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "tmusf"));
+    try testing.expectEqual(@as(usize, 1), wordsOf(code, int(0)));
+    try testing.expectEqual(@as(usize, 1), wordsOf(code, int(5 << 20)));
+}
+
+test "through Mesa's back end, a fragment program's image atomic is under the per-pixel mask, its helper pixels counting nothing, and the program keeps no early depth test, an image being named (since 1.284)" {
+    // p1_unpacked's per_pixel_mask_enable for any but a load
+    // (v3d_tex.c:576-579); info.num_images not 0, so no early_fragment_tests
+    // (nir_to_vir.c:2073-2137; `Work.uses_images`), the program writing
+    // the rasterizer's Z.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_image_atomic_drawn);
+    try testing.expect(work.uses_images and work.images_written);
+    const counted = try onlyStep(&work, .image_atomic, 0);
+    try testing.expectEqual(Atomic.iadd, counted.atomic);
+    try testing.expectEqual(Word{ .image = .{ .unit = 0, .bits = 1 } }, code.stream()[0]);
+    try testing.expectEqual(wordOf(per_pixel_mask | output_type_32_bit), code.stream()[1]);
+    try testing.expectEqual(wordOf(8 << 20), code.stream()[2]);
+    try testing.expectEqual(@as(usize, 0), countOf(code, "tmud"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "mov tlbu"));
+    try testing.expect(code.writes_z and code.disable_ez and code.tmu_dirty_rcl);
+}
+
+test "an OpImageTexelPointer is refused into an image of any format but R32ui and R32i, and of a Sample not 0 (since 1.284)" {
+    // OpTypeImage's Format, operand 7: Rgba32ui (30) and R8ui (39), the
+    // latter v3dv's atomic and not Vulkan's (`_format.zig`).
+    var work: Work = .{};
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_image_atomic_inc, .type_image, 0, 7, 30)));
+    work = .{};
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_image_atomic_inc, .type_image, 0, 7, 39)));
+    // The Sample, operand 4, %22, the constant 1.
+    work = .{};
+    try expectRefusal(Error.Body, computeThroughMesa(&work, &comptime patched(&reference.glslc_image_atomic_inc, .image_texel_pointer, 0, 4, 22)));
+    // And the module as it is compiles.
+    work = .{};
+    _ = try computeThroughMesa(&work, &reference.glslc_image_atomic_inc);
+}
+
+test "through Mesa's back end, a varying decorated Centroid is multiplied by the centroid's W, rf1's, and its flags are set; the centre's W, rf3, is not read (since 1.285)" {
+    // emit_fragment_varying (nir_to_vir.c:1094-1097), and
+    // vir_check_payload_w (:5117-5131) finding no read of the centre's W.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_centroid_color);
+    try testing.expectEqual(@as(u32, 4), code.varyings);
+    try testing.expectEqual(@as(u32, 0xF), code.centroid_flags);
+    try testing.expectEqual(@as(u32, 0), code.flat_shade_flags);
+    try testing.expectEqual(@as(u32, 0), code.noperspective_flags);
+    try testing.expect(!code.center_w);
+    // The interpolated colour's nine instructions, as Smooth's, but for
+    // the W each ldvary's value is multiplied by.
+    try expectText(code, &.{
+        text("nop", "nop", "ldvary.rf4"),
+        text("nop", "fmul rf5, rf4, rf1", "ldvary.rf7"),
+        text("fadd rf6, rf0, rf5", "fmul rf8, rf7, rf1", "thrsw; ldvary.rf10"),
+        text("fadd rf9, rf0, rf8", "fmul rf11, rf10, rf1", "thrsw; ldvary.rf13"),
+        text("fadd rf12, rf0, rf11", "fmul rf14, rf13, rf1", ""),
+        text("fadd rf15, rf0, rf14", "nop", ""),
+        text("vfpack tlb, rf6, rf9", "nop", "thrsw"),
+        text("vfpack tlb, rf12, rf15", "nop", ""),
+        text("nop", "nop", ""),
+    });
+
+    // Without Centroid, the same module is the centre's W and no flag.
+    var at_centre: Work = .{};
+    const centre = try throughMesa(&at_centre, &comptime patched(&reference.glslc_centroid_color, .decorate, 1, 1, @intFromEnum(spirv.Decoration.relaxed_precision)));
+    try testing.expectEqual(@as(u32, 0), centre.centroid_flags);
+    try testing.expect(centre.center_w);
+    try testing.expectEqual(@as(usize, 4), readsOfRf(centre, 3));
+    try testing.expectEqual(@as(usize, 0), readsOfRf(centre, 1));
+}
+
+test "Centroid is read of a smooth varying alone: a flat one and one without perspective set no centroid flag, and a smooth one without it is multiplied by the centre's W (since 1.285)" {
+    // nir_to_vir.c:1091-1111: the centroid flag is set in the smooth
+    // case alone.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_centroid_kinds);
+    try testing.expectEqual(@as(u32, 8), code.varyings);
+    try testing.expectEqual(@as(u32, 0x03), code.centroid_flags);
+    try testing.expectEqual(@as(u32, 0x0C), code.flat_shade_flags);
+    try testing.expectEqual(@as(u32, 0x30), code.noperspective_flags);
+    try testing.expect(code.center_w);
+    try testing.expectEqual(@as(usize, 2), readsOfRf(code, 1));
+    try testing.expectEqual(@as(usize, 2), readsOfRf(code, 3));
+}
+
+/// How many of a program's instructions read register rf`index` as an
+/// operand after the first (since 1.285).
+fn readsOfRf(code: Code, comptime index: u8) usize {
+    const name = std.fmt.comptimePrint(", rf{d}", .{index});
+    var count: usize = 0;
+    for (code.words) |word| {
+        var buffer: [disasm.most_text]u8 = undefined;
+        const line = disasm.disasm(word, &buffer).?;
+        var from: usize = 0;
+        while (std.mem.indexOfPos(u8, line, from, name)) |found| {
+            const after = found + name.len;
+            if (after == line.len or !std.ascii.isDigit(line[after])) count += 1;
+            from = after;
+        }
+    }
+    return count;
+}
+
+test "the hand-written programs refuse a varying decorated Centroid, which they would read at the centre (since 1.285)" {
+    var work: Work = .{};
+    // Not expectError, which prints the code it was given, unused
+    // sampler slots and all.
+    if (compile(&work, &reference.glslc_centroid_color)) |_| return error.TestUnexpectedResult else |err| try testing.expectEqual(Error.Refused, err);
+    var at_centre: Work = .{};
+    _ = try compile(&at_centre, &comptime patched(&reference.glslc_centroid_color, .decorate, 1, 1, @intFromEnum(spirv.Decoration.relaxed_precision)));
+}
+
+test "Invariant, of a variable and of gl_PerVertex's Position, changes nothing of the program: the same code and uniforms as without it (since 1.285)" {
+    // vtn_variables.c:1385-1386, spirv_to_nir.c:1720-1722; nothing on
+    // v3dv's path reads var->data.invariant.
+    for ([_]bool{ false, true }) |coordinate| {
+        var key: VertexKey = .{ .coordinate = coordinate };
+        key.reads[0] = 4;
+        var invariant: Work = .{};
+        const kept = try vertexThroughMesa(&invariant, &reference.glslc_invariant_position, key);
+        var variant: Work = .{};
+        const loose = try vertexThroughMesa(&variant, &reference.glslc_variant_position, key);
+        try testing.expectEqualSlices(u64, loose.words, kept.words);
+        try testing.expectEqualSlices(Word, loose.stream(), kept.stream());
+        try testing.expect(kept.words.len > 0);
+    }
+}
+
+test "Centroid and Invariant take no literal, Centroid is not taken of a member, and Sample is still refused (since 1.285)" {
+    var work: Work = .{};
+    try decorate(&work, &.{ 5, @intFromEnum(spirv.Decoration.centroid) });
+    try testing.expect(work.centroid.isSet(5));
+    try testing.expect(!work.centroid.isSet(6));
+    try decorate(&work, &.{ 6, @intFromEnum(spirv.Decoration.invariant) });
+    try testing.expect(!work.centroid.isSet(6));
+    try testing.expectError(Error.Refused, decorate(&work, &.{ 7, @intFromEnum(spirv.Decoration.centroid), 0 }));
+    try testing.expectError(Error.Refused, decorate(&work, &.{ 7, @intFromEnum(spirv.Decoration.invariant), 0 }));
+    // Sample, which only sampleRateShading's per-sample interpolation
+    // has (spirv.Decoration has no 17).
+    try testing.expectError(Error.Refused, decorate(&work, &.{ 7, 17 }));
+    // A member's Invariant is taken, as vtn ignores it; a member's
+    // Centroid, of an interface block, is refused as its Flat is.
+    try memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.invariant) });
+    try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.invariant), 0 }));
+    try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.centroid) }));
+    try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.flat) }));
+}
+
+test "an image atomic's result is divergent, so a uniform buffer read at an index it makes goes through the TMU, not unifa (since 1.284)" {
+    // nir_divergence_analysis.c:1000-1001; unifa takes only an offset
+    // the same in every lane (nir_to_vir.c:3315-3318).
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_image_atomic_index);
+    try testing.expectEqual(@as(usize, 0), countOf(code, "ldunifa"));
+    // The atomic's word and the buffer's.
+    try testing.expectEqual(@as(usize, 2), countOf(code, "ldtmu"));
+}
+
+test "a storage buffer the program never writes is read through the TMU, not unifa, where the program writes an image, v3dv's nir_opt_access making the writes one (since 1.284)" {
+    // is_vulkan (nir_opt_access.c:380-384, v3dv_pipeline.c:394-397): the
+    // image's write is the buffers' too, so numbers[3] is no
+    // ACCESS_NON_WRITEABLE, which unifa asks of a load_ssbo
+    // (nir_to_vir.c:3338-3343). Until 1.284 it was read through unifa.
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_buffer_read_image_written);
+    try testing.expect(work.images_written and !work.buffers_written and memoryWritten(&work));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "ldunifa"));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "unifa"));
+    // One TMU read, the buffer's word, and one TMU write, the image's.
+    try testing.expectEqual(@as(usize, 1), countOf(code, "ldtmu"));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .image_store));
+}
+
+test "a load of a texel buffer or of an image is reordered where the program writes no buffer and no image, v3dv's nir_opt_access making their writes one, and a texel buffer's write is gathered with the buffers' (since 1.284)" {
+    // gather_intrinsic groups a buffer image with the storage buffers
+    // (nir_opt_access.c:100-110); is_vulkan then makes the two one
+    // (:380-384, v3dv_pipeline.c:394-397).
+    var work: Work = .{};
+    work.samplers[0] = .{ .set = 0, .binding = 0, .storage = true, .buffer = true, .format = .r32ui, .whole = .unsigned };
+    work.samplers[1] = .{ .set = 0, .binding = 1, .storage = true, .format = .r32ui, .whole = .unsigned };
+    work.sampler_count = 2;
+    const texels = Step{ .tag = .image_load, .kind = .f32x1, .at = 0 };
+    const image = Step{ .tag = .image_load, .kind = .f32x1, .at = 1 };
+    try testing.expect(reorders(&work, texels) and reorders(&work, image));
+    imageWritten(&work, 0);
+    try testing.expect(work.buffers_written and !work.images_written);
+    try testing.expect(!reorders(&work, texels) and !reorders(&work, image));
+    work.buffers_written = false;
+    imageWritten(&work, 1);
+    try testing.expect(work.images_written and !work.buffers_written);
+    try testing.expect(!reorders(&work, texels) and !reorders(&work, image));
+    // NonWritable whatever is written; and no other step.
+    var kept = texels;
+    kept.non_writeable = true;
+    try testing.expect(reorders(&work, kept));
+    try testing.expect(!reorders(&work, .{ .tag = .ssbo, .kind = .f32x1 }));
+}
+
+test "a buffer decorated Restrict that the program writes no part of is read once, through unifa, where the program writes another buffer; written by a store or an atomic, without Restrict, or Aliased or Uniform in its place, twice through the TMU (since 1.286)" {
+    // process_variable makes it ACCESS_NON_WRITEABLE (nir_opt_access.c:
+    // 224-230), which update_access reads of the variable (:262-265): its
+    // loads CAN_REORDER, nir_opt_cse makes them one, and v3d reads it
+    // through unifa (nir_to_vir.c:3338-3343).
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_restrict_buffer);
+    try testing.expect(memoryWritten(&work));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .ssbo));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "ldunifa"));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "ldtmu"));
+    // The member's Restrict, which vtn ignores (spirv_to_nir.c:1712-1716),
+    // is kept in each: the variable's Aliased or Uniform in its place.
+    const aliased_words = comptime patched(&reference.glslc_restrict_buffer, .decorate, 7, 1, @intFromEnum(spirv.Decoration.aliased));
+    const uniform_words = comptime patched(&reference.glslc_restrict_buffer, .decorate, 7, 1, @intFromEnum(spirv.Decoration.uniform));
+    inline for (.{ &reference.glslc_unrestricted_buffer, &reference.glslc_restrict_written, &aliased_words, &uniform_words }) |words| {
+        var other: Work = .{};
+        const made = try computeThroughMesa(&other, words);
+        try testing.expectEqual(@as(usize, 2), stepsOf(&other, .ssbo));
+        try testing.expectEqual(@as(usize, 0), countOf(made, "ldunifa"));
+        try testing.expectEqual(@as(usize, 2), countOf(made, "ldtmu"));
+    }
+    // Written by an atomic, whose result the TMU returns as well.
+    var atomic_work: Work = .{};
+    const atomic_code = try computeThroughMesa(&atomic_work, &reference.glslc_restrict_atomic);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&atomic_work, .ssbo));
+    try testing.expectEqual(@as(usize, 0), countOf(atomic_code, "ldunifa"));
+}
+
+test "a storage image decorated Restrict that the program writes nothing of is loaded once where the program writes another image, and twice written, without Restrict or with Aliased in its place; a volatile one the program may not write once, its variable's Volatile reaching the load only after they are one (since 1.286)" {
+    var work: Work = .{};
+    _ = try computeThroughMesa(&work, &reference.glslc_restrict_image);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .image_load));
+    const aliased_words = comptime patched(&reference.glslc_restrict_image, .decorate, 3, 1, @intFromEnum(spirv.Decoration.aliased));
+    inline for (.{ &reference.glslc_unrestricted_image, &reference.glslc_restrict_image_written, &aliased_words }) |words| {
+        var other: Work = .{};
+        _ = try computeThroughMesa(&other, words);
+        try testing.expectEqual(@as(usize, 2), stepsOf(&other, .image_load));
+    }
+    // vtn takes an image load's access of its type and operands alone
+    // (vtn_get_image, spirv_to_nir.c:677-684), so nir_opt_cse makes the
+    // two one (v3dv_pipeline.c:397, :413) before lower_image_deref ORs the
+    // variable's Volatile in (:917; nir.c:2914).
+    var volatile_work: Work = .{};
+    _ = try computeThroughMesa(&volatile_work, &reference.glslc_volatile_image);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&volatile_work, .image_load));
+}
+
+test "Coherent changes no program: buffers decorated so, as variables and as members, make what the same buffers without it make (since 1.286)" {
+    var coherent_work: Work = .{};
+    var unrestricted_work: Work = .{};
+    try expectSameCode(try computeThroughMesa(&unrestricted_work, &reference.glslc_unrestricted_buffer), try computeThroughMesa(&coherent_work, &reference.glslc_coherent_buffer));
+}
+
+test "a buffer's loads decorated Volatile, as its variable or its member, or by the first or the second load's memory operand, are not one, each read through unifa where the program may not write the buffer; Aligned changes nothing (since 1.286)" {
+    // nir_opt_access makes a volatile load no CAN_REORDER
+    // (nir_opt_access.c:291), and nir_intrinsic_can_reorder refuses it
+    // (nir.c:2950-2953); unifa asks NON_WRITEABLE alone.
+    var readonly_work: Work = .{};
+    const readonly_code = try computeThroughMesa(&readonly_work, &reference.glslc_readonly_buffer);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&readonly_work, .ssbo));
+    try testing.expectEqual(@as(usize, 1), countOf(readonly_code, "ldunifa"));
+    // glslang decorates the variable (OpDecorate 7) and the member
+    // (OpMemberDecorate 1) Volatile: each alone, the other made Coherent.
+    const member_alone = comptime patched(&reference.glslc_volatile_buffer, .decorate, 7, 1, @intFromEnum(spirv.Decoration.coherent));
+    const variable_alone = comptime patched(&reference.glslc_volatile_buffer, .member_decorate, 1, 2, @intFromEnum(spirv.Decoration.coherent));
+    inline for (.{ &reference.glslc_volatile_buffer, &member_alone, &variable_alone, &reference.assembled_volatile_load, &reference.assembled_volatile_first }) |words| {
+        var work: Work = .{};
+        const code = try computeThroughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 2), stepsOf(&work, .ssbo));
+        try testing.expectEqual(@as(usize, 2), countOf(code, "ldunifa"));
+        try testing.expectEqual(@as(usize, 0), countOf(code, "ldtmu"));
+    }
+    // Neither: one, as glslc_readonly_buffer.
+    const neither = comptime patched(&member_alone, .member_decorate, 1, 2, @intFromEnum(spirv.Decoration.coherent));
+    var neither_work: Work = .{};
+    _ = try computeThroughMesa(&neither_work, &neither);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&neither_work, .ssbo));
+    var aligned_work: Work = .{};
+    var aligned_readonly: Work = .{};
+    try expectSameCode(try computeThroughMesa(&aligned_readonly, &reference.glslc_readonly_buffer), try computeThroughMesa(&aligned_work, &reference.assembled_aligned_load));
+    // A store's Volatile changes nothing a load reads.
+    var store_work: Work = .{};
+    var store_readonly: Work = .{};
+    try expectSameCode(try computeThroughMesa(&store_readonly, &reference.glslc_readonly_buffer), try computeThroughMesa(&store_work, &reference.assembled_volatile_store));
+}
+
+test "a load's or a store's memory operands: Volatile, Aligned and its literal taken, a Vulkan memory model bit refused, the literal missing or one too many an error (since 1.286)" {
+    try testing.expect(!try memoryVolatile(&.{ 1, 2, 3 }, 3));
+    try testing.expect(try memoryVolatile(&.{ 1, 2, 3, 1 }, 3));
+    try testing.expect(!try memoryVolatile(&.{ 1, 2, 3, 2, 4 }, 3));
+    try testing.expect(try memoryVolatile(&.{ 1, 2, 3, 3, 4 }, 3));
+    try testing.expect(!try memoryVolatile(&.{ 1, 2, 4 }, 3));
+    try testing.expectError(Error.Body, memoryVolatile(&.{ 1, 2, 3, 2 }, 3));
+    try testing.expectError(Error.Body, memoryVolatile(&.{ 1, 2, 3, 1, 4 }, 3));
+    try testing.expectError(Error.Refused, memoryVolatile(&.{ 1, 2, 3, 8 }, 3));
+    try testing.expectError(Error.Refused, memoryVolatile(&.{ 1, 2, 0x20 }, 2));
+    // Through a module: MakePointerAvailable's bit on the fifth OpLoad's
+    // mask, and on the third OpStore's (the words that follow it are
+    // left as they are).
+    inline for (.{
+        comptime patched(&reference.assembled_aligned_load, .load, 4, 3, 0x8 | 0x2),
+        comptime patched(&reference.assembled_volatile_store, .store, 2, 2, 0x8),
+    }) |words| {
+        var work: Work = .{};
+        if (computeThroughMesa(&work, &words)) |_| return error.TestUnexpectedResult else |err| try testing.expectEqual(Error.Refused, err);
+    }
+}
+
+test "an array in scratch stored at one uniform buffer's word and read at another's, each at offset 0, is loaded again: two loads of two buffers are two values to nir_opt_copy_prop_vars; of one buffer, one, and the store is forwarded (since 1.286)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_buffer_indexes);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .scratch) + stepsOf(&work, .scratch_indirect));
+    // The second index read of the first buffer (the third OpAccessChain's
+    // base made %20).
+    var same_buffer: Work = .{};
+    _ = try throughMesa(&same_buffer, &comptime patched(&reference.glslc_buffer_indexes, .access_chain, 2, 2, 20));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&same_buffer, .scratch) + stepsOf(&same_buffer, .scratch_indirect));
+}
+
+test "Restrict, Aliased, Volatile, Coherent and Uniform take no literal, on a variable and on a member; a variable's Restrict and a member's Volatile are kept (since 1.286)" {
+    var work: Work = .{};
+    inline for (.{ spirv.Decoration.restrict, spirv.Decoration.aliased, spirv.Decoration.@"volatile", spirv.Decoration.coherent, spirv.Decoration.uniform }) |which| {
+        try decorate(&work, &.{ 5, @intFromEnum(which) });
+        try testing.expectError(Error.Refused, decorate(&work, &.{ 6, @intFromEnum(which), 0 }));
+        try memberDecorate(&work, &.{ 8, 0, @intFromEnum(which) });
+        try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 1, @intFromEnum(which), 0 }));
+    }
+    try testing.expect(work.restrict.isSet(5) and !work.restrict.isSet(6));
+    try testing.expect(work.volatile_pointer[5] and !work.volatile_pointer[6]);
+    const block = findBlock(&work, 8).?;
+    try testing.expect(block.member_volatile[0] and !block.member_volatile[1]);
 }

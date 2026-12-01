@@ -599,6 +599,8 @@ pub const Shader = struct {
     /// pixels (since 1.139).
     writes_z: bool,
     disable_ez: bool,
+    /// It reads PointCoord of the implicit varyings (since 1.280).
+    uses_implicit_point_line_varyings: bool = false,
     /// It writes through the TMU, so the job's caches are cleaned after
     /// (`compile.Code.tmu_dirty_rcl`; since 1.168).
     tmu_dirty_rcl: bool = false,
@@ -607,6 +609,9 @@ pub const Shader = struct {
     /// `frame.DrawState`; since 1.190).
     flat_shade_flags: u32 = 0,
     noperspective_flags: u32 = 0,
+    /// Those interpolated at the centroid (`compile.Code.centroid_flags`;
+    /// since 1.285).
+    centroid_flags: u32 = 0,
     /// The pipeline's vertex shader compiled for the QPU, where it shipped
     /// one that Mesa's back end compiles and the draw can run it: the
     /// vertex function is not called then (since 1.163).
@@ -901,7 +906,7 @@ fn compiled(pipeline: *Pipeline) facet.Result {
     // Its buffers held to their ranges where the device was made with
     // robustBufferAccess, as every stage's v3d_key is
     // (pipeline_populate_v3d_key, v3dv_pipeline.c:1123-1126; since 1.255).
-    const key = compile.Key{ .sample_alpha_to_coverage = coverageOf(pipeline), .sample_alpha_to_one = pipeline.alpha_to_one, .cbufs = if (pipeline.colorless) 0 else colors.cbufs, .f32_color_rb = colors.f32_color_rb, .tile_inputs = pipeline.tile_inputs, .msaa = pipeline.samples > 1, .robust = compile.Robust.of(device.robust_buffer_access) };
+    const key = compile.Key{ .sample_alpha_to_coverage = coverageOf(pipeline), .sample_alpha_to_one = pipeline.alpha_to_one, .cbufs = if (pipeline.colorless) 0 else colors.cbufs, .f32_color_rb = colors.f32_color_rb, .tile_inputs = pipeline.tile_inputs, .msaa = pipeline.samples > 1, .robust = compile.Robust.of(device.robust_buffer_access), .is_points = pipeline.topology == .point_list };
     // Its specialization constants of the values the pipeline gives them
     // (since 1.274).
     const code = compile.compileThroughMesa(work, pipeline.fragment_words, compile.Specialization.of(pipeline.fragment_specialization), v3d.heap.of(sys), key) catch |err| return switch (err) {
@@ -916,6 +921,11 @@ fn compiled(pipeline: *Pipeline) facet.Result {
     // writes and no entry counts (`compile.Code.reads_layer`; since
     // 1.215).
     if (code.varyings - @intFromBool(code.reads_layer) != pipeline.varyings) return .error_feature_not_present;
+    // A point's two implicit varyings, which its triangles carry before
+    // the program's own (`_play.writeRecord`), are held to the varyings
+    // the pass-through vertex programs are made for, as the program's own
+    // are; past them the cores draw it (since 1.280).
+    if (code.uses_implicit_point_line_varyings and pipeline.varyings + 2 > compile.most_varyings) return .error_feature_not_present;
     // A program that writes memory in a subpass drawn a part for each
     // colour attachment would write once for each part: its stores again,
     // its atomics counted again (docs/facet-vulkan10.md item 87), and the
@@ -962,9 +972,11 @@ fn compiled(pipeline: *Pipeline) facet.Result {
         .lock_scoreboard_on_first_thrsw = code.lock_scoreboard_on_first_thrsw,
         .writes_z = code.writes_z,
         .disable_ez = code.disable_ez,
+        .uses_implicit_point_line_varyings = code.uses_implicit_point_line_varyings,
         .tmu_dirty_rcl = code.tmu_dirty_rcl,
         .flat_shade_flags = code.flat_shade_flags,
         .noperspective_flags = code.noperspective_flags,
+        .centroid_flags = code.centroid_flags,
     };
     // The stream out of `work` before it is compiled through again
     // (`compile.Code.uniforms`; since 1.191).

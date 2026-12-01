@@ -4245,6 +4245,519 @@ With the cores' function made wrong on purpose it is 46,565 apart. The other 294
   - nir_opt_algebraic's iors and iands of comparisons sharing a float (:1157-1190), which the walk has not ported since it first met them (`algebraic`'s doc), now meet vectors too: where Mesa makes `any(lessThan(v, vec2(c)))` one flt of an fmin, the walk compiles the two comparisons and their ior (*facet-wide*): slower, not wrong.
   - OpIsNan, OpIsInf, OpFUnordEqual and OpFOrdNotEqual, whose NIR nir_opt_algebraic_late reshapes (nir_opt_algebraic.py:3718-3724), are 1.276; FMod, FRem, QuantizeToF16, the dynamic extract and insert, and the carry and extended multiplies 1.277 (*facet-wide*).
 
+**Done in 1.276: OpIsNan, OpIsInf, OpFOrdNotEqual and OpFUnordEqual,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes the first two for every `isnan` and `isinf`; it never writes the other two (GLSL's `!=` is OpFUnordNotEqual and `==` OpFOrdEqual), but HLSL's front ends and hand-written SPIR-V do.
+- **What vtn makes of them.** OpIsNan is the fneu of the float and itself, OpIsInf the feq of its fabs and an infinity (vtn_alu.c:890-897, :919-928); OpFOrdNotEqual the iand of fneu(a, b) with the iand of feq(a, a) and feq(b, b), and OpFUnordEqual the ior of feq(a, b) with the ior of fneu(a, a) and fneu(b, b) (:930-951, :988-1013). Of vectors, each component's: for OpIsInf the fabs of each component and then the feq of each, as nir_lower_alu_to_scalar splits the two, so that nir_opt_cse makes one fabs of a float that two isinfs read. vtn keeps NaNs and infinities in all of them, so nir_opt_algebraic's fneu of a float and itself (:1722) wants the float proven a number, which nir_analyze_fp_class does and the walk does not: an isnan of a float that is no constant is always computed.
+- **v3d's late loop.** After its algebraic loop v3d runs nir_opt_algebraic_late, nir_opt_constant_folding, nir_opt_copy_prop, nir_opt_dce and nir_opt_cse until the late rules change nothing (vir.c:2087-2100), and the walk now does the same after its own (`Order.lateRule`). Four of the late rules are ported, the ones that reshape what vtn makes of the two comparisons (nir_opt_algebraic.py:3716-3724):
+  - (('iand', ('fneu', a, b), ('iand', ('feq', a, a), ('feq', b, b))), ('ior', ('flt', a, b), ('flt', b, a))) (:3718), the ordered not-equal as LessOrGreater;
+  - (('iand', ('fneu', a, 0.0), ('feq', a, a)), ('flt', 0.0, ('fabs', a))) (:3719), what the first is of 0.0 once feq(0.0, 0.0) is folded true and the iand of true taken (:1726);
+  - the unordered equal the inot of either (:3723, :3724).
+
+  Each is matched with what commutes either way about (nir_search.c:358-381), 0.0 only of its own bits, not -0.0 (:284-288), and its new steps put before the one it replaces, operands first, as nir_algebraic builds them (construct_value, nir_search.c:399-525). The inot the unordered equal leaves stays: the late rules have no bcsel of an inot, so the back end computes it (ntq_emit_bool_to_cond, nir_to_vir.c:1262-1281), as v3d does.
+- **nir_opt_cse's flt.** vtn makes OpFOrdGreaterThan an flt of its operands swapped and OpFOrdLessThanEqual an fge (vtn_alu.c:376-379); the walk holds them as `greater` and `less_equal` unswapped, and its cse did not take a `greater` for the `less` the other way about. It does now (`nirComparison`), so the flt the late rules make of an ordered not-equal and an OpFOrdGreaterThan of the same two are one. No program the earlier tests compile changed.
+- **The references:**
+  - from glslc: glslc_isnan_inf, isnan and isinf of floats and of vectors, and glslc_isnan_inf_twin, the same of `x != x` and `abs(x) == inf`; glslc_ship_nan, FacetBoth's "shipped nan";
+  - assembled by spirv-as with their ids kept: assembled_ordered, the two comparisons of two floats, of a float and 0.0 either side, of vectors, and an OpFOrdGreaterThan of the same two; the ordered not-equal written out with its operands the other way about; and of a second varying five shapes that look like the rules and are not (an ior where the iand is, a float of its own in the self-comparison). Its twin assembled_ordered_twin is what the late rules leave, written by hand; assembled_ship_nan_compared is FacetBoth's "shipped nan compared", glslc -O's words with their != and == patched.
+- **The host tests,** three new in the V3D's module:
+  - OpIsNan and OpIsInf compile to their twin's code;
+  - OpFOrdNotEqual and OpFUnordEqual compile to their twin's code; no fneu or feq is left but the near misses' own, and no `greater`; with 0.0 made -0.0 the 0.0 rules do not match;
+  - FacetBoth's two NaN shaders compile with no branch left: "shipped nan" to two fneus, two feqs and two fabses, the vector's made one with the floats' by nir_opt_cse; "shipped nan compared" to four flts, two fabses and two inots, no fneu or feq left.
+
+  The test that held an FOrdNotEqual refused (1.153's, in "a constant operation folds") now has it the ior of two flts.
+- **The V3D's tests** are 547, three new (544 at 1.275); `zig build test` counts 4987 (4984 at 1.275), and the gate's SPIR-V step 473 modules, none refused (467). 24 mutations, all of the compiler, since the pipeline layer did not change:
+  - 22 failed a test at once: OpIsNan an feq; OpIsInf without the fabs, with the fabs of part 0 for each component, of -inf, or an fneu; the ordered and unordered gathers swapped; b's self-comparison of a; the unordered outer comparison an fneu; the late rules never taken; the late loop without nir_opt_cse or nir_opt_dce; both flts one way; :3723 or :3724 without the inot; -0.0 taken for 0.0; 0.0 looked for on one side alone; the 0.0 rule of any float; the self-comparisons the wrong way; :3719 without the fabs, its flt swapped; the ior of the flts swapped; the inner gather any logic operation.
+  - Two failed only to compile (the crossed match not taken, nir_opt_cse's `greater` not taken for `less`: an unused constant each), and were rewritten so that they compiled; both then failed a test at once.
+  - FacetBoth's NaN shader was split in two after that run (below), and its test with it; all 24 ran again against the final tests, and each failed one.
+- **FacetBoth 1.122:** "shipped nan" and "shipped nan compared", glslc -O's words on the V3D and `Shipped.Nan` and `Shipped.NanCompared` on the cores. Each pixel's x is of its column's cell four over, y of its row's: a finite float, an infinity either way or a NaN, the infinity and NaN glslc's constants. The first's colour is made of isnan and isinf of each and of the vector of the two; the second's of x != 0.0, y == 0.0, x != y and x == y, made the ordered not-equal and the unordered equal in the words. The cores make their infinity and NaN of a zero computed at run time (`NanFloats`), and compare as IEEE says (`ir`'s comparisons). It is two cases because one was more than the 64 operations an `ir` shader holds (`ir.most_ops`).
+- **On the CM5** (f308) the kernel is exec 1.48, written with BOOT into partition 2, tried and confirmed; the package carried besides the files of other sessions' work that came into main with 1.275's merge (fonts, the MT7922's firmware, icons). FacetProbe 1.70 is 1131 of 1131 on both devices. FacetBoth 1.122's two new cases, plain and ROBUST alike: "shipped nan" 0 of 230400 apart, 0 at worst, and "shipped nan compared" 0, 0 at worst. Plain went from 427 cases to 429, ROBUST from 430 to 432, and no other case changed from 1.275's runs. So the V3D compiles isnan, isinf, the ordered not-equal and the unordered equal, of NaNs and infinities and of 0.0, to what the cores compute as IEEE says.
+- **Left out.**
+  - The fneg and fabs variants add_fabs_fneg makes of :3718 and :3723 (:115-152), and :770-771 and :802-803, which make an feq of two fnegs or fabses that of what they turn and so call for the variants (*facet-wide*). Without either, the walk's feq of an fneg and itself is the plain rule's `a`, and the result is the one Mesa's variant makes.
+  - The other late rules (*facet-wide*): an flt, fge or feq of an fadd and 0.0 made a comparison of what it adds (:3693-3714), and the iors of an unordered comparison written out (:3726-3731). Slower, not wrong. fneo, fequ, ford, funord, imad and iadd3 are rules for devices with those instructions, which the V3D is not (no `has_fneo_fcmpu`, `has_ford_funord`, `has_imad32`, `has_iadd3`). The fsub of :3868 is still made in the main loop (`floatRule`), as since 1.174.
+  - nir_analyze_fp_class (*facet-wide*): where Mesa proves a float a number (an i2f, a b2f, an fsat) it folds the feq of it and itself (:1721), and the walk keeps it. Slower, not wrong.
+  - FMod, FRem, QuantizeToF16, the dynamic extract and insert, and the carry and extended multiplies are 1.277 (*facet-wide*).
+
+**Done in 1.277: OpFMod, OpFRem, OpQuantizeToF16, OpVectorExtractDynamic, OpVectorInsertDynamic, OpIAddCarry, OpISubBorrow, OpUMulExtended and OpSMulExtended,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes OpFMod for every `mod` and the four carry and extended ones for `uaddCarry`, `usubBorrow`, `umulExtended` and `imulExtended`; OpFRem, OpQuantizeToF16 and the two dynamic ones come from HLSL's front ends and hand-written SPIR-V (glslc makes a variable and an OpAccessChain of `v[i]`). Each is lowered as v3dv has NIR lower it. nir_lower_alu_to_scalar runs before nir_opt_algebraic (v3dv_pipeline.c:404, :413), so a vector's operation is one per component, each lowered in its place.
+- **fmod and frem.** vtn's fmod and frem (vtn_alu.c:309, :311) are a - b * ffloor(a / b), of frem ftrunc (`lower_fmod`, v3dv_pipeline.c:178; nir_opt_algebraic.py:2518-2519), the fdiv a times frcp(b) (`lower_fdiv`, :1918).
+- **fquantize2f16** (vtn_alu.c:400; `lower_fquantize2f16`, v3dv_pipeline.c:205) is the bcsel of |a| < 2^-14, the iand of a and its sign bit, and f2f32 of f2f16_rtne(a) (nir_opt_algebraic.py:3530-3536). f2f16_rtne is a new integer operation, `half`: the V3D's FMOV packed to its low half (nir_to_vir.c:1563-1567). f2f32 is `half_float`'s FMOV of the low half (:1575-1578). A half under 2^-14 is a zero of its sign, which SPIR-V allows; one over 65504 rounds to an infinity.
+- **The dynamic extract and insert** are vtn's nir_vector_extract and nir_vector_insert (spirv_to_nir.c:4696-4705; nir_builder.h:965-1060), of floats, integers and bools:
+  - an extract at an index computed at run time: the bcsels of nir_select_from_ssa_def_array, the ilt of the index and each half's middle;
+  - an insert: the bcsel of each component of the ieq of the index and its place;
+  - of a constant index: the component, or the vec with one replaced; past the vector, the undef v3d makes 0 (nir_lower_undef_to_zero), or the vector as it is.
+- **IAddCarry and ISubBorrow** are vtn's iadd or isub and the b2i32 of an ult (vtn_alu.c:831-845). v3d alone runs nir_opt_uadd_carry after its late loop (vir.c:2102), and the walk now does too (`Order.uaddCarry`, *V3D-only*):
+  - an ult or uge of an iadd and either of its operands becomes the carry of uadd_with_carry_out of the two: the ine of the carry and 0, of a uge its inot, the iadd the sum;
+  - an isub and an ult or uge of the same two operands, the first where the second is, become usub_with_borrow_out the same way, kept by their operands as the pass's set keeps them (borrow_set_add_or_opt);
+  - a b2i32 of such an ine is the carry or borrow itself.
+
+  `add_carry` and `sub_borrow` are new integer operations of two words. The back end emits them as v3d does (nir_to_vir.c:1393-1404): ADD or SUB pushing C, then ntq_emit_cond_to_int's MOV of the SEL of IFA, 1 and 0 (:1297-1306). The ine left unread stays, as v3d runs no nir_opt_dce after the pass, and the back end's dead code elimination takes it out.
+- **UMulExtended and SMulExtended** of 32 bits are vtn's umul_2x32_64 and imul_2x32_64, split (vtn_alu.c:847-871). nir_opt_algebraic makes each the imul and the umul_high or imul_high (`lower_mul_2x32_64`, v3dv_pipeline.c:192; nir_opt_algebraic.py:198-199, :2094-2095), and nir_lower_alu makes the high word of four 16-bit products (`mulHigh`, nir_lower_alu.c:119-158), each component in turn. The struct each answers is held as a struct value is (`holdAggregate`).
+- **The references:**
+  - from glslc: glslc_fmod, mod of a float, of vectors and of a vector and a float, and glslc_fmod_twin, each written out a float at a time; glslc_frem_twin, the same with trunc; glslc_carry, the four of words and of vectors, with two sums compared as a carry is, by the iadd's second operand and by a uge; glslc_ship_carry, FacetBoth's "shipped carry";
+  - assembled by spirv-as: assembled_frem, glslc_fmod's words with each OpFMod an OpFRem; assembled_quantize, OpQuantizeToF16 of a float, of a vector of three and of a constant; assembled_dynamic, the two dynamic ones of floats, integers and bools, of an index computed and of constant ones, two past the vector; its twin assembled_dynamic_twin, each written out as Mesa's builder makes it; and FacetBoth's assembled_ship_mod, assembled_ship_quantize, assembled_ship_dynamic and assembled_ship_dynamic_bools.
+- **The host tests,** five new in the V3D's module:
+  - OpFMod and OpFRem compile to their twins' code: six floors or truncs, four frcps;
+  - OpQuantizeToF16: four halves and four FMOVs back, the constant's folded, and the floats of three colours, an overflow and a negative zero among them;
+  - the dynamic extract and insert compile to their twin's code, and come to what an index of each of four values gives;
+  - the carries and extended multiplies: three uadd_with_carry_out and two usub_with_borrow_out, no ult, uge or b2i32 left, three ADDs and two SUBs pushing C, and the words of five colours;
+  - FacetBoth's five shaders compile and come, cell by cell, to what its cores' functions compute.
+- **The V3D's tests** are 552, five new (547 at 1.276); `zig build test` counts 5008 (4987 at 1.276), and the gate's SPIR-V step 486 modules, none refused (473). 34 mutations, of the walk, the carry pass, the back end, the SDK's opcodes and the profile:
+  - 31 failed a test at once: fmod's floor and frem's trunc swapped, each float divided by the first divisor, a times the floor, the frcp left out; the half's bound 2^-13, its mask the magnitude's, its arms swapped, no f2f16 made, packed to the high half, folded of twice the float; the bcsels' middle one over, their halves swapped, the float past the vector the last, a bool's constant index the first; the insert's places one over, its arms swapped, a bool's insert at a computed index or a float's at a constant one left out; the carry pass not run, a carry by the iadd's second operand missed, an isub never paired with its comparison, a borrow of the operands swapped, a b2i32 of the first word taken, the flag the first word; the carry's SUB pushing nothing; the borrow's ult swapped, SMulExtended unsigned, the struct's members swapped, the carry left a bool; OpFRem's opcode moved; QuantizeToF16 out of the profile.
+  - Two failed only to compile (the uge's inot taken out, an ADD for the borrow too: a `var` never mutated, a parameter unused), and were rewritten so that they compiled; both then failed a test at once.
+  - One passed every host test: ntq_emit_cond_to_int's 1 and 0 swapped, which none can see, as none runs the QPU's code. FacetBoth's "shipped carry" is its check on the CM5, where every carry and borrow would come out the other way, and it came out 0 apart (below).
+- **FacetBoth 1.123:** "shipped mod", "shipped quantize", "shipped dynamic", "shipped dynamic bools" and "shipped carry". The V3D draws glslc -O's words, patched for an OpFRem and for OpQuantizeToF16s, and the dynamic ones written by hand; the cores draw `Shipped.Mod`, `Quantize`, `Dynamic`, `DynamicBools` and `Carry`. Each reads the cell of 8 by 8 it is in:
+  - the remainders' quotients are 0.034 or more from a whole number, which a frcp's error leaves floored as a division's;
+  - the halves round floats just over a half on 2^-13 steps, so that ties to even show, and floats either side of 2^-14 and of 65504;
+  - the carries are of words that make every colour a whole number under 80 over 32, 64 or 80, which the cores compute of floats (`ir` has no integers).
+- **On the CM5** (f309) the kernel was f308's byte for byte, `boot/kernel.bin` compared, so the package went on without BOOT and the board was restarted plainly, from partition 2, with no Guru. It carried besides the work that came into main with 1.276's merge (Dashboard 1.2, ShowConfig 1.17, Prefs 1.31): 122 files written, SYS:c/test/v3dtest kept as the user's. FacetProbe passed its 1131 checks, as at 1.276. FacetBoth's five new cases were 0 of 230400 apart, plain and ROBUST, at worst a step; every other line was as at 1.276, 434 and 437 cases now against 429 and 432.
+- **Left out.**
+  - nir_opt_uadd_carry of an iadd or isub of a vector the walk keeps whole (*V3D-only*, the pass being v3d's). Mesa has split it and matches each component; the walk's IAddCarry and ISubBorrow are split, a program's own `a + b < a` of vectors is not.
+  - No test has an isub and its comparison in different arms of a kept selection, where the pass's dominance check (nir_block_dominates; the walk's `dominates`) keeps them apart.
+  - _nir_select_from_array_helper builds the bcsel of the ilt and two recursive calls as one C call, whose order of arguments C leaves to the compiler; the walk builds the ilt, then the lower half, then the upper. That orders the code, not what it computes (*facet-wide*).
+  - An index past the vector computed at run time is undefined in SPIR-V; the walk gives the bcsels' last component, as Mesa's do.
+  - 64-bit integers, which UMulExtended and SMulExtended have their own lowering for (vtn_alu.c:853-856), need Int64, which the V3D's profile does not declare (*V3D-only*).
+
+**Done in 1.278: helper functions:** OpFunctionParameter, OpFunctionCall, OpReturnValue, a return before a function's end, and OpUnreachable. A Vulkan 1.0 module may hold all of them, and the V3D's profile refused them (*facet-wide*: whatever the device). glslc writes a function for every GLSL function main calls, and keeps it without -O; spirv-opt's inlining (glslc -O) leaves none, but HLSL's front ends and glslc -O0 keep them.
+
+vk_spirv_to_nir lowers the functions' variables' initializers, lowers the returns and inlines every call before any driver sees the shader (vk_nir.c:301-303). facet does the same in a new module, `driver/v3d/functions.zig`. It works on the words before the walk reads them, because the walk reads one function in one pass. The words it leaves are what NIR's passes leave, written as SPIR-V. It is the Vulkan runtime's step, so it is *facet-wide*.
+- **The tree.** Each called function is read into the tree NIR's control flow is:
+  - each block's code;
+  - its selections, with their two arms;
+  - its loops, whole;
+  - its returns.
+
+  A return is vtn's: the value stored through the return parameter, then the jump (vtn_structured_cfg.c:1250-1254, vtn_cfg.c:603-617). An OpUnreachable is a return too (:974-977); glslc -O0 ends a selection whose two arms return with one. A merge block that no arm reaches is not read, as vtn emits none of it.
+- **nir_lower_returns** runs on that tree (nir_lower_returns.c:31-271):
+  - a return in the function's last block goes;
+  - any other return stores true into the return flag;
+  - what follows the selection it is in moves into the arm that did not return (lower_returns_in_if, :105-161);
+  - where a selection nested in an arm returned, what follows is predicated on the flag (predicate_following, :48-80);
+  - the flag is cleared at the top of the function (:206-213).
+- **nir_inline_functions** (nir_functions.c:101-205):
+  - a call is replaced by its function's tree, every id of it new for each call;
+  - its parameters are the call's arguments, as inlining replaces vtn's parameter loads (:166-170);
+  - its variables become the entry point's, declared at the top of the entry point's first block (:108), and their initializers are stored at the call (nir_lower_variable_initializers runs first, vk_nir.c:301);
+  - it returns its value through a variable of the caller's (return_tmp, vtn_cfg.c:195-218). Where its one return is in its last block, the call's result is the value itself;
+  - its ids' decorations are copied for each call, through a decoration group too;
+  - a literal is left as it is: a MemoryAccess, an index, an extended instruction's number, an ImageOperands mask, a SelectionControl, a branch's weights, and an OpLine's line and column.
+
+  The words of a module with one function and no early return are read as they are.
+- **The walk's kept selections** (since 1.171) made a phi of every variable an arm stored. Inlined helpers' variables are first stored in the arm that the rest of main moved into. That made the selection one-way, and the walk refused it. NIR's phi builder makes a phi only where a load after the merge asks for the variable's value (nir_phi_builder_value_get_block_def, nir_phi_builder.c:187-269, from rename_variables' loads, nir_lower_vars_to_ssa.c:633-649). The walk now does the same: `liveAfter` names the variables that an instruction after the merge may read. Every variable counts as read in a loop the walk unrolls, where the next trip reads it before the merge, and so does every output, which the copies at the end read.
+- **The references,** from glslc without -O, with their -O twins that spirv-opt inlined, or twins written by hand:
+  - glslc_calls: value, vector and inout parameters. Its twin glslc_calls_inlined, and glslc_calls_debug, the same with -g;
+  - glslc_aggregate_calls: a struct returned, an array and a matrix passed by value, an out struct and a sampler passed on;
+  - glslc_vertex_calls and glslc_compute_calls;
+  - glslc_early_returns, with the twin glslc_early_returns_twin;
+  - glslc_loop_call: a call in an unrolled loop, and one helper calling another;
+  - glslc_nested_returns;
+  - glslc_loop_returns: a helper that sets its flag, called in a loop;
+  - glslc_loop_kept: a kept selection in a loop;
+  - glslc_clip_call: a discard in a helper's arm;
+  - glslc_relaxed_call, glslc_return_in_loop and glslc_discarding_calls;
+  - glslc_ship_calls and glslc_ship_early, FacetBoth's;
+  - assembled by spirv-as: assembled_call_literals, assembled_grouped_call, assembled_call_initializer (with a function no call reaches, holding an OpSwitch), assembled_kill_rest, and assembled_header_call;
+  - recursive_call, which spirv-val refuses (VUID-StandaloneSpirv-None-04634), as a private constant in compile.zig.
+- **The host tests,** nine new in the V3D's module:
+  - glslc's calls compile to spirv-opt's inlined code. The words `functions` leaves hold one function and no call, parameter or OpReturnValue. A module of one function is read as it is. The same holds for -g's OpLines, for aggregates, for a loop's calls, and in a vertex and a compute program;
+  - early returns, an OpUnreachable among them, compile to their twin's code, and so do a discard in a helper's arm and one beside a return;
+  - nested returns, and a predicated rest of main whose arm stores helpers' variables, come to what GLSL says for seven colours;
+  - a helper's return flag in an unrolled loop is cleared at each call, for four colours;
+  - a kept selection in a loop has a phi on each trip a next one reads;
+  - literals keep their values; initializers are taken at each call; decorations are copied, six of each kind;
+  - FacetBoth's two shaders compile and come, cell by cell, to what its cores' functions compute;
+  - refused: a return in a loop, a helper ending in a discard, a call in a loop's header to a helper with a selection, and recursion.
+- **The V3D's tests** are 561, nine new (552 at 1.277). `zig build test` counts 5017 (5008 at 1.277), and the gate's SPIR-V step 517 modules, none refused (486). Mutations of the inliner and of `liveAfter`, 30 in all:
+  - 24 failed a test at once:
+    - the rest moved into the arm that returned, or not predicated;
+    - every parameter given the first argument;
+    - a shuffle's, an extract's, an extended instruction's, an image operand's or an OpLine's literals renamed;
+    - the initializers not stored;
+    - the flag not cleared, or stored false;
+    - decorations, or group decorations, not copied;
+    - recursion taken, or a helper ending in a discard;
+    - a merge block no arm reaches read;
+    - an arm of nothing given a block;
+    - a branch to the merge taken as reaching nothing;
+    - the value taken directly with no last store;
+    - every variable taken as read after the merge, outputs not, a store taken as a read, a loop's next trip not, a phi made of the variables no one reads.
+  - Four passed every test, and each is equivalent:
+    - the inlined variables declared in another order, which nothing the walk makes depends on;
+    - the refusal of a call in a loop's header taken out, where the walk refuses the same words for the selection before the OpLoopMerge;
+    - the last block's return kept as a store into the flag, which nothing loads;
+    - what follows a selection whose two arms returned kept, which is nothing, since no merge block no arm reaches is read.
+  - Two were made moot by changes to the code they mutated:
+    - a value returned directly where more than one return stored it: no such function's list ends in a store, and the check was taken out;
+    - the rest after a discard arm taken: that refusal was dead once unreached merge blocks were not read.
+- **FacetBoth 1.124:** "shipped calls" and "shipped early return". The V3D draws glslc's words without -O, and the cores draw `Shipped.Calls` and `EarlyReturn`. Each reads the cell of 8 by 8 it is in. The early returns compare the cell's middle, which no comparison has on its edge.
+- **On the CM5** (f310) the kernel was f309's byte for byte, `boot/kernel.bin` compared, so the package went on without BOOT and the board was restarted plainly, from partition 2, with no Guru: 3 files written, SYS:c/test/v3dtest kept as the user's. FacetProbe passed its 1131 checks, as at 1.277. FacetBoth's two new cases were 0 of 230400 apart, plain and ROBUST; every other line was as at 1.277, 436 and 439 cases now against 434 and 437.
+- **Left out.**
+  - A return in a loop, which nir_lower_returns makes a break (nir_lower_returns.c:216-222). The walk refuses every break (*facet-wide*, the walk's).
+  - A function ending in a discard (*facet-wide*). NIR's discard is an intrinsic that the block goes on past (vtn_structured_cfg.c:1262-1275). SPIR-V's OpKill ends the block, so the caller's code after the call has nowhere to go.
+  - An OpPhi in code that a call splits into blocks, and a call in a loop's header to a function with a selection (*facet-wide*). Both need the words' blocks renumbered, which no test module asks for.
+  - OpSwitch, in any function a call reaches (1.279).
+  - nir_opt_collapse_if's shape for a selection nested in an arm whose else only stores constants, with an outer selection that has no else. The walk takes it only at depth 2 and with no inner else (since 1.159), whether the code was written by hand or inlined (*V3D-only*, the pass being v3d's loop's).
+  - CreateGraphicsPipelines reads a fragment module against facet's own profile to see whether it discards (`words_discard`). That profile is the cores' small format: it lists no call, nor the integer, loop and other opcodes the V3D's profile takes beyond it. So a module with a helper, like any module holding one of those, is taken as discarding, and its depth waits for the program (*facet-wide*). It is late depth, not a wrong pixel.
+
+**Done in 1.279: OpSwitch, Private variables, OpCopyMemory, OpInBoundsAccessChain and OpArrayLength,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes an OpSwitch for every `switch`, keeps a global variable Private without -O, and writes an OpArrayLength for every `.length()` of a runtime array; OpCopyMemory and OpInBoundsAccessChain come from HLSL's front ends, spirv-opt and hand-written SPIR-V.
+
+vtn reads the first four into NIR otherwise than the words say, before any driver sees the shader. `driver/v3d/functions.zig` (1.278) now makes the words anew where the entry point alone holds one of them, as it does for calls, so the walk reads what NIR's passes leave. It is the Vulkan runtime's step, so it is *facet-wide*.
+- **OpSwitch.** vtn emits no switch: each case construct is an if of its own.
+  - The cases are parsed as vtn_parse_switch does (vtn_cfg.c:454-510): the default first, then each block the others name, with its values.
+  - The ifs come in the order of vtn's structured walk (structured_post_order_traversal, vtn_structured_cfg.c:322-357), from the last case, reversed, so a case comes right before the one it falls into. The default, where it falls into a case, is moved after that case first (list_move_to, :338-350; list.h:205-209).
+  - Each if is on whether the selector is one of the case's values, ORed; the default's on none of the others' (vtn_switch_case_condition, :1427-1455). The OR of a false is taken away as `('ior', a, 0)` does (nir_opt_algebraic.py:1729).
+  - A case that another falls into has a bool variable of the function's own, cleared at the switch, set by the fall and ORed into its condition (needs_fallthrough, :880-889; :1698-1735, :1202-1218).
+  - An if both of whose arms are empty goes, as nir_opt_dead_cf takes it away; the default's alone, of no other case, is its code (nir_opt_dead_cf.c:72-112, :172-300).
+- **Phis,** where the words are made anew: vtn reads each OpPhi as a load of a variable of the function's own, which every block it names stores its value to at its end (vtn_handle_phis_first_pass and vtn_handle_phi_second_pass, vtn_cfg.c:529-598). nir_lower_vars_to_ssa makes values of them again. glslc -O's switches have them in the case fallen into and at the merge.
+- **Private variables.** nir_lower_variable_initializers stores their initializers at the top of the entry point once the calls are inlined (vk_nir.c:319). v3dv's nir_lower_global_vars_to_local makes each a variable of the one function that uses it (v3dv_pipeline.c:408). So each is declared at the top of the entry point, of StorageClass Function, its initializer kept, and each pointer of that class is made one of Function.
+- **OpCopyMemory** is vtn_variable_copy's load and store of each scalar, vector and matrix the pointers point at, through access chains into the arrays and structs (_vtn_variable_copy, vtn_variables.c:803-862). A Volatile or Nontemporal mask goes onto each load and store.
+- **OpInBoundsAccessChain** is an OpAccessChain, as vtn reads it (vtn_variables.c:2873-2883). NIR's in_bounds flag goes into nothing v3d's back end reads.
+- **OpArrayLength,** in the walk: nir_lower_explicit_io makes it the buffer's range less the array's offset, held at 0, over its stride (lower_explicit_io_array_length, nir_lower_explicit_io.c:1740-1782).
+  - The range is nir_get_ssbo_size, v3d's QUNIFORM_GET_SSBO_SIZE (nir_to_vir.c:3685-3689): the range of the descriptor bound, which the draw has written since 1.255 (`buffer_size`).
+  - usub_sat of an offset of 0 is the range (nir_opt_algebraic.py:243); of another, lower_usub_sat (v3dv_pipeline.c:166) makes it `bcsel(ult(a, b), 0, isub(a, b))` (:2540).
+  - nir_udiv_imm by the stride is the range by 1, a shift by a power of two, and nir_opt_idiv_const's multiply by any other (`constantDividedOf`).
+- **The references,** 14:
+  - glslc_switch, with the twin glslc_switch_twin written as vtn reads it, and glslc_switch_phis, its -O;
+  - glslc_switch_falls: a default falling into a case, a case into the default, and two switches of no default, one in a case and one in a helper whose cases return;
+  - glslc_switch_merged_returns (its -O, whose inlined helper's returns spirv-opt made breaks out of a switch of a default alone), glslc_switch_mid_break and glslc_switch_in_loop, refused;
+  - glslc_private and glslc_private_inlined (-O, which made them Function variables), and assembled_private_initializer, glslc_private with an initializer in place of the store;
+  - glslc_copied_twin, and assembled_copied, its load and store made an OpCopyMemory and two chains OpInBoundsAccessChains;
+  - glslc_array_length, FacetBoth's, and glslc_array_lengths, of strides of 16, 4 and 12.
+- **The host tests,** seven new in the V3D's module:
+  - glslc's switch compiles to its twin's code, and its -O's phis to the same colours, for 64 cells;
+  - falls into and out of the default, a nested switch and a helper's come to what GLSL says, for 64 cells, and the case ifs come in vtn's order, told by the values they compare with;
+  - glslc's Private variables compile to the code of an initializer, and both come to what glslc -O's Function variables do; no Private pointer is left;
+  - the OpCopyMemory compiles to the code of glslc's load and store of the whole, four leaves copied, no OpCopyMemory or OpInBoundsAccessChain left;
+  - the lengths of three runtime arrays, for twelve ranges, among them ranges shorter than the offset;
+  - refused: a break before a case's end, the merged returns, and a switch in a loop; and an entry point whose interface names a Private variable, which SPIR-V 1.4 allows and 1.0 does not.
+- **The V3D's tests** are 568, seven new (561 at 1.278). `zig build test` counts 5024 (5017 at 1.278), and the gate's SPIR-V step 531 modules, none refused (517). Mutations of the switch, the phis, the Private variables, the copy and the length, 25 in all:
+  - 21 failed a test at once:
+    - a value off by one; the default's condition not negated; a fall's variable not ORed in, stored false, or cleared to true; an empty case's if kept; falls not seen; the order, or a fall's chain, not reversed;
+    - every phi read from the first one's variable; a block of no code that feeds a phi no node; the phi stores not at a block's end;
+    - Private pointers kept Private; an initializer dropped; a Private variable in the interface taken;
+    - an OpInBoundsAccessChain kept; an array copied one element short; a copy made the wrong way;
+    - the length's offset not taken off, held at 0 the wrong way, or divided by twice the stride.
+  - Two passed every test and fail one now: the default not moved after the case it falls into, which changes only the order of the ifs, now told by their values; and the merge block taken as reached by a break alone, now that the helper's switch has no default and its cases all return.
+  - Two are equivalent: the default put before the case it falls into rather than after it, which the walk from the last case reaches first either way; and an array's elements copied last first, the walk keeping each one's value whatever the order of the stores.
+- **FacetBoth 1.125:** "shipped switch", "shipped private" and "shipped copied", which the V3D draws of glslc's words (-O, without -O, and with the OpCopyMemory patched in) and the cores of `Shipped.Switch`, `Private` and `Copied`, each by the cell of 8 by 8 it is in; and "shipped array length", through "shipped robust read"'s set, whose 48-byte range holds two members after the vec4, with and without ROBUST.
+- **On the CM5** (f311) the kernel, the device tree and config.txt were f310's byte for byte, so the package went on without BOOT and the board was restarted plainly, from partition 2, with no Guru: 3 files written, SYS:c/test/v3dtest kept as the user's. FacetProbe passed its 1131 checks, as at 1.278. FacetBoth's four new cases were 0 of 230400 apart, plain and ROBUST; every other line was as at 1.278, 440 and 443 cases now against 436 and 439.
+- **Left out.**
+  - A break before a case's end, which vtn wraps in a loop (needs_nloop, vtn_structured_cfg.c:868-876), and so the returns spirv-opt merges into a switch of a default alone. The walk refuses every break (*facet-wide*, the walk's).
+  - A switch in a loop, whose words the walk's loops copy whole (*facet-wide*).
+  - The rules that make `i == 0 || i == 1 || ...` a `uge` (nir_opt_algebraic.py:1435-1444). Their code differs and their value does not (*facet-wide*, the walk's algebraic rules).
+  - A selector of 64 bits, of Int64, which no device of facet's offers (*facet-wide*).
+  - An OpCopyMemory with Aligned, or with the two masks of SPIR-V 1.4 (*facet-wide*).
+
+**Done in 1.280: FrontFacing, HelperInvocation and PointCoord, and a vertex program's Position and PointSize of variables of their own,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes the three for gl_FrontFacing, gl_HelperInvocation and gl_PointCoord; HLSL's front ends write SV_Position and a PointSize as variables of their own, outside gl_PerVertex.
+- **FrontFacing** is vtn's load_front_face (vtn_variables.c:1007-1010), which v3d makes ADD of -1 and REVF: the register is 0 on the front face and 1 on the back, and -1 added makes it NIR's bool, true on the front (nir_to_vir.c:3750-3757).
+- **HelperInvocation** is load_helper_invocation (vtn_variables.c:1035-1038): MSF, 0 in a lane none of whose samples is covered, pushed as zero, and ntq_emit_cond_to_bool's SEL of ~0 and 0 on that (nir_to_vir.c:3744-3748, :1285-1293).
+- Both are bools to the walk, as NIR's 1-bit loads are, and differ from lane to lane (nir_divergence_analysis.c:551-556, :987-1155).
+- **PointCoord** is SYSTEM_VALUE_POINT_COORD (vtn_variables.c:1002-1006), which v3dv's nir_lower_sysvals_to_varyings makes the input of VARYING_SLOT_PNTC (v3dv_pipeline.c:369).
+  - A draw of points (is_points, v3dv_pipeline.c:1292) has the program read two implicit varyings at its start, before its own, smooth, counted in none of its inputs (nir_to_vir.c:4931-4935, :2529-2546).
+  - Its t is 1.0 less the second, v3d_nir_lower_point_coord's flip to Vulkan's upper left (v3dv_pipeline.c:1002-1027, :2072-2075).
+  - The shader record then leaves the implicit varyings on: disable_implicit_point_line_varyings is !uses_implicit_point_line_varyings (v3dvx_pipeline.c:413-414).
+- **Position and PointSize of their own** are read as gl_PerVertex's members are, VARYING_SLOT_POS and _PSIZ (vtn_variables.c:892-898): each the variable of the function's own nir_lower_io_vars_to_temporaries makes, stored whole, and a float of Position through a chain, which the walk's output chains (1.206) already take. Either on two variables, or beside gl_PerVertex's, is refused.
+- **The cores** tell a fragment function the face and a point's coordinate (*facet-wide*: the cores run every device's twins):
+  - `shader.Fragments.front_facing`, llvmpipe's frontfacing of the triangle's winding (lp_setup_tri.c:463), true for a point or a line (lp_setup_point.c:486-491, lp_setup_line.c:648-653);
+  - `shader.Fragments.point`, s and t as planes, llvmpipe's texcoord_coef with the origin at the upper left (lp_setup_point.c:107-160): 1 over the point's size a pixel, half a pixel in at its corner, of the point's square as it was widened, before any cut.
+  - A point or a line is now front facing to its stencil test too. Until 1.280 the cores took its face of the winding of the rectangle it is drawn as, which made a point back facing under Vulkan's default front face.
+- **The references,** 7:
+  - glslc_front_facing, glslc_helper_invocation and glslc_point_coord, FacetBoth's, which read the colour its vertex hands on;
+  - glslc_point_block, and glslc_point_own, FacetBoth's, its gl_PerVertex made a Position and a PointSize variable of their own;
+  - glslc_position_parts, gl_Position stored whole and then a float of it, and glslc_position_own, the same of variables of their own.
+- **The host tests,** five new in the V3D's module and one in the library's:
+  - FrontFacing's REVF and ADD and the bcsel of the colour on it, and HelperInvocation's MSF, its SEL and its derivatives, each differing from lane to lane;
+  - PointCoord of a draw of points: two LDVARYs before the colour's, t's FSUB from 1.0 and the record told; of a draw of none, zeros;
+  - the vertex programs of variables of their own compile to their gl_PerVertex twins' code, the vertex program and the coordinate program both;
+  - refused: Position on two variables, the two swapped, and HelperInvocation on a vertex program; FrontFacing, HelperInvocation and PointCoord of a vec4;
+  - the shader record's bit 21 clear for a program that reads the implicit varyings;
+  - on the cores, the two windings under both front faces, a point and a line front facing under both, and each pixel's s and t across a point of 8 pixels.
+- **The V3D draws a point or a line as a rectangle of two triangles** (`driver/_vertices.zig`, as the cores draw it), not as v3dv's point or line primitive. The first run on the CM5 (f312) showed what that costs: under the clockwise front a line came out back facing, and PointCoord read off the colour, s the red and t 1 less the green. So, *V3D-only*:
+  - Each rectangle's triangles are now counter-clockwise on the picture, a point's as a line's (a point's ends swapped, below first), and a draw that widens calls counter-clockwise the front: REVF is 0 of every point and line, as of v3dv's hardware ones (v3dvx_cmd_buffer.c:2132-2141).
+  - The hardware gives the implicit varyings to a point primitive alone, and every draw here is of triangles. So each vertex's record carries them before the program's own, as the hardware would hand them: x 0 at the rectangle's left and 1 at its right, y 0 at its lower edge and 1 at its upper, which the program reads smooth and flips as Mesa's does. The flat and noperspective flags are moved up two, and the record leaves the hardware's own disabled.
+  - A pipeline of points whose program reads PointCoord and has more than 6 varyings of its own goes to the cores: the pass-through vertex programs are made for 8.
+- **The tests.** The V3D's are 573, five new (568 at 1.279). `zig build test` counts 5031 (5024), with the cores' draw test and the rectangles' winding test (`driver/_vertices.zig`: a point and lines every way, each triangle counter-clockwise, a point's corners in order). The gate's SPIR-V step has 538 modules, none refused (531).
+- **Mutations,** 21:
+  - 13 of the V3D's 14 failed a test at once: FrontFacing's -1 or the helper's condition; t not flipped, s and t swapped, the record not told, the draw of points never seen, the record's bit always set; a Position or PointSize of its own not taken, two taken, or a PointSize taken as a Position; the three not divergent, or not bools; PointCoord taken as four floats.
+  - The 14th, a float of a Position of its own taken through a chain of its own, passed every test because the walk's output chains already take it. That branch is gone.
+  - The cores' five failed the draw test: the rectangles faced by their winding, the face the other way, a point's planes not moved to the tile, no half pixel, and no points told.
+  - The rectangles' two: a point's ends not swapped, and one triangle of each turned the other way, which fail the winding test.
+- **FacetBoth 1.126:**
+  - "shipped front facing", under each front face. Of the triangles, one is front facing and one back, then five points and two lines.
+  - "shipped helper": the triangles through glslc's helper, its derivatives at the edges.
+  - "shipped point coord": the triangles through "shipped point own" and then four points of 16 and 8 pixels, which the V3D draws of glslc's words.
+- **On the CM5** the kernel, the device tree and config.txt were f311's byte for byte, so each package went on without BOOT and the board was restarted plainly from partition 2, with no Guru.
+  - f312: the lines were back facing and PointCoord was the colour, 440 and 837 pixels apart.
+  - f313:
+    - FacetProbe passed its 1131 checks, as at 1.279.
+    - The four new cases were 10, 10, 19 and 5 of 230400 apart. Each case's first was a pixel on a triangle's edge that the cores cover and the V3D does not, the 8 of "triangles", plain and ROBUST.
+    - Every other line was as at 1.279: 444 and 447 cases, against 440 and 443.
+- **Left out.**
+  - PointCoord of a draw of no points is zeros, where Mesa's registers hold whatever nothing wrote and Vulkan leaves it undefined. So too of triangles drawn as their corners, since v3dv keys is_points by the topology alone (v3dv_pipeline.c:1292) (*V3D-only*).
+  - A pipeline of points whose program reads PointCoord and has more than 6 varyings of its own, which the cores draw (*V3D-only*, while the V3D draws points as rectangles).
+  - A triangle drawn as its edges or corners is front facing whatever its winding, on both devices: llvmpipe's draw_will_inject_frontface is not there (*facet-wide*).
+  - The line coordinate, the implicit varying of a line (nir_to_vir.c:4935-4940), which no SPIR-V built-in of Vulkan 1.0 reads (*facet-wide*).
+
+**Done in 1.281: FragDepth, the depth layouts and EarlyFragmentTests,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes FragDepth for gl_FragDepth, with DepthReplacing, and the layouts for `layout(depth_greater)` and the like; `layout(early_fragment_tests)` is EarlyFragmentTests.
+- **FragDepth** is vtn's FRAG_RESULT_DEPTH (vtn_variables.c:1031-1034): a float out, the variable of the function's own that nir_lower_io_vars_to_temporaries makes of it, copied out where the program ends, as a colour is.
+  - ntq_emit_color_write MOVs it out (nir_to_vir.c:3020-3029).
+  - emit_frag_end promotes no program that writes it to early tests (:2072-2080), and writes it to TLBU as a Z of each pixel's own: TLB_TYPE_DEPTH, TLB_V42_DEPTH_TYPE_PER_PIXEL and TLB_SAMPLE_MODE_PER_PIXEL (:2098-2110).
+  - The shader record is told the program writes Z, and early Z is off.
+  - A program that writes FragDepth and no colour, a depth-only pass's, is compiled as Mesa's is: its Z is the one TLB write. Until 1.281 the walk refused a fragment program of no colour.
+- **EarlyFragmentTests** is info.fs.early_fragment_tests (spirv_to_nir.c:5241-5244), which emit_frag_end starts from.
+  - Its promotion sets it either way (nir_to_vir.c:2072-2080): a program that discards is taken back to late tests, v3dv having no can_earlyz_with_discard.
+  - Declared and kept, no Z is written and early Z stays on; a FragDepth the program writes is dead code.
+- **DepthReplacing, DepthGreater, DepthLess and DepthUnchanged** go into info.fs.depth_layout (spirv_to_nir.c:5269-5285), which nothing in Mesa's broadcom tree reads. The walk takes them and does nothing with them.
+- **The cores** take both from the words shipped beside the function, as llvmpipe goes by the shader's outputs_written and info.fs.early_fragment_tests (lp_state_fs.c:767-791). `spirv.look` says each (`Seen.writes_depth`, `Seen.early_fragment_tests`), and the pipeline keeps them (`writes_depth`, `early_tests`).
+  - A function whose words write FragDepth writes each pixel's depth into `shader.Fragments.depths`. The draw goes by the pixel, and its tests are made after the function at those depths: LATE_DEPTH_TEST | LATE_DEPTH_WRITE.
+  - Each is held to 0 to 1 and, where the draw clamps, to the viewport's range, as lp_build_depth_clamp does (:350-404, :1361-1380; 0 to 1 because Vulkan without VK_EXT_depth_range_unrestricted has restrict_depth_values, :4573-4575). A NaN is held to 0.
+  - At four samples a pixel each sample is given the pixel's depth, llvmpipe's z_out being the pixel's where it is not shaded a sample at a time (:1259-1268).
+  - Under EarlyFragmentTests the tests and the depth write come before the function, whatever it drops or writes: EARLY_DEPTH_TEST | EARLY_DEPTH_WRITE (:767-768). Until 1.281 a function that dropped pixels held its depth back whatever its words declared.
+- **Refused** (*V3D-only*): EarlyFragmentTests in a program that writes no colour the subpass takes and no Z, which would leave no TLB write at all, which Mesa says a fragment program always needs (nir_to_vir.c:2123-2128). The cores draw it. Without the refusal it compiles to a program of no TLB write at all.
+- **The references,** 5: glslc_frag_depth and glslc_frag_depth_early, FacetBoth's, which write 1 less the colour's blue; glslc_frag_depth_greater, DepthGreater and FragCoord's z; glslc_frag_depth_only, a depth-only pass's; glslc_early_discard, EarlyFragmentTests in a program that discards.
+- **The host tests,** three new in the V3D's module, one in the library's, and `spirv.look`'s own grown:
+  - FragDepth moved to TLBU under the per-pixel specifier, early Z off; under EarlyFragmentTests no Z and no FSUB; under DepthGreater the program's Z, not the payload's it read;
+  - a depth-only program's Z alone, keyed of a render target or none; EarlyFragmentTests of no render target refused; declared in a program that discards, taken late;
+  - FragDepth on two variables, and on a vec4, refused;
+  - on the cores, at one sample a pixel and at four: a quad tested at the depths its function wrote (0.1, -0.5 and a NaN held to 0, 0.9), and a later quad seeing them; the same where the draw clamps, the 0s at the viewport's 0.05; under EarlyFragmentTests at its own; and dropping pixels under EarlyFragmentTests, whose depth is written all the same.
+- **The tests.** The V3D's are 576, three new (573 at 1.280). `zig build test` counts 5035 (5031), with the cores' draw test. The gate's SPIR-V step has 543 modules, none refused (538).
+- **Mutations,** 27, each failing a test:
+  - The V3D's 12: the Z of the invariant type, FragDepth not moved to TLBU, a program that writes it promoted, the declared mode not read or not kept, no refusal, the output step a VPM write, the depth not copied out, no depth-only program, FragDepth on two variables or of any type, and on an input.
+  - Three of them first aborted the test run instead of failing it: an unexpected program made `expectError` print a code whose samplers are undefined. That test now fails cleanly.
+  - `spirv.look`'s two: FragDepth or EarlyFragmentTests not seen.
+  - The cores' 13: early tests ignored, the draw not by the pixel, the tests not late, a dropping function's depth held back under early tests, a NaN held to 1, no clamp, one sample of four given the depth, the depths not taken, the units of 24 bits at 16, and the pipeline or the draw not told.
+  - Two of the cores' passed at first. Not by the pixel passed because the function's quad was drawn in front of the blue one, so a test at its own depth passed as well. The 24-bit units passed because the green quad passed band 0 whether or not the function's quad had. The quad is now drawn behind and band 0 is 0.02, and both fail.
+- **FacetBoth 1.127:** "shipped frag depth", the far triangle through glslc's FragDepth of 1 less its blue, in front of the near one, which a second near one does not pass; and "shipped frag depth, early tests", the same under EarlyFragmentTests, where the near one stays in front.
+- **On the CM5** the kernel, the device tree and config.txt were f313's byte for byte, so f314 went on without BOOT and the board was restarted plainly from partition 2, with no Guru.
+  - FacetProbe passed its 1131 checks, as at 1.280.
+  - The two new cases were 9 and 8 of 230400 apart, the first at 206,60, the far triangle's edge pixel that "depth, far first" and "depth, near first" have.
+  - Every other line was as at 1.280: 446 and 449 cases, against 444 and 447.
+- **Left out.**
+  - EarlyFragmentTests in a program that discards is tested late on the V3D, by v3d's promotion, and early on the cores, by llvmpipe's depth modes. A pixel it drops leaves its depth behind on the cores alone (*V3D-only*: v3d's own rule). FacetBoth does not draw it.
+  - FragDepth of a NaN, which Vulkan leaves undefined, is 0 on the cores and whatever the TLB makes of it on the V3D (*facet-wide*).
+  - A fragment function shipped without words writes no depth: nothing in its entry says it does (*facet-wide*).
+
+**Done in 1.282: the built-in SampleMask, an output's and an input's,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes it for `gl_SampleMask` and `gl_SampleMaskIn`, an array of one 32-bit integer either way.
+- **The output** is vtn's FRAG_RESULT_SAMPLE_MASK (vtn_variables.c:1019-1023): the variable of the function's own copied out where the program ends, as FragDepth is.
+  - emit_frag_end ANDs it with MSF and sets the samples with SETMSF before the TLB is written (nir_to_vir.c:2043-2048). v3dv never sets ignore_sample_mask (:2607-2610).
+  - It promotes no program that writes it to early tests (:2076): Z is written through and early Z is off, unless EarlyFragmentTests is declared.
+- **The input** is SYSTEM_VALUE_SAMPLE_MASK_IN (vtn_variables.c:1024-1029), load_sample_mask_in's MSF where it is loaded (nir_to_vir.c:3740-3742).
+- **The cores** take the output from the words shipped beside the function (`spirv.Seen.writes_sample_mask`), as llvmpipe goes by FRAG_RESULT_SAMPLE_MASK (lp_state_fs.c:772-776).
+  - A function whose words write it writes each pixel's mask into `shader.Fragments.sample_masks`. The samples it clears are dropped after it, its depth waiting as for a discard.
+  - At one sample a pixel, bit 0 keeps the pixel: lavapipe's no_ms_sample_mask_out (lvp_execute.c:6365, lp_state_fs.c:1242-1246). At four, bit s keeps sample s (:1339-1350).
+  - Under EarlyFragmentTests the depth is written before the function and only the colours are cut (:1452-1466).
+  - A pipeline whose words write it has no depth pre-pass.
+  - `shader.Fragments.sampleMaskIn` gives each pixel's SampleMaskIn: the samples its triangle covers under the pipeline's sample mask, before the tests (lp_state_fs.c:861-876), and 1 at one sample a pixel (:877-885).
+- **The pipeline reads its fragment words against `spirv.reading_profile`**, which refuses nothing a well-formed module holds, for FragDepth, EarlyFragmentTests and SampleMask. At 1.281 it read them against the library's own profile, so a module of integer arithmetic (glslc's SampleMaskIn, converted to a float) faulted there and was taken to write no depth and no mask.
+- **Refused** (*V3D-only*): a second SampleMask output or input. SampleMask on anything but an array of one integer is a type fault, and an index past its one element a fault of the body, neither of which a valid module holds.
+- **The references,** 4: glslc_sample_mask, FacetBoth's, which writes 5 or 2 by the colour's red; glslc_sample_mask_in, SampleMaskIn over 15 as the red; glslc_sample_mask_both, SampleMaskIn & 6 written; glslc_sample_mask_early, the first under EarlyFragmentTests.
+- **The host tests,** two new in the V3D's module, two in the library's, and `spirv.look`'s own grown:
+  - through Mesa's back end: SETMSF of the mask ANDed with MSF before the TLB write, Z written and early Z off; MSF read for SampleMaskIn, with no SETMSF and no Z; both; and under EarlyFragmentTests no Z, early Z on;
+  - SampleMask on a vec4, on a third variable, and on two outputs, refused;
+  - on the cores, at one sample a pixel and at four: a quad whose function writes masks in bands, between a blue quad behind and a green one in front, keeping the samples its mask keeps and its depth only there; under EarlyFragmentTests its depth in all; and SampleMaskIn, each pixel's samples covered, a blue triangle in front not taken from it;
+  - the reading profile takes a module the library's own refuses, and a module that is not one is still a fault.
+- **The tests.** The V3D's are 578, two new (576 at 1.281). `zig build test` counts 5039 (5035). The gate's SPIR-V step has 547 modules, none refused (543).
+- **Mutations,** 23, each failing a test:
+  - The V3D's 10: no SETMSF, the mask not ANDed with MSF, a program that writes it promoted, the mask taken as the depth, SampleMaskIn not MSF, the mask not copied out, two outputs taken, any type taken, the input not registered, and a third variable taken.
+  - `spirv.look`'s two: the output not seen, and an input seen as one.
+  - The cores' 11: the samples not cut, the depth not held back, EarlyFragmentTests ignored, any bit keeping a pixel, no coverage, the coverage taken after the tests, SampleMaskIn's bits out of order, a constant at one sample, the pipeline or the draw not told, and the pre-pass kept.
+  - Two passed or proved nothing at first. Two outputs passed because no test had two; the refusal test now patches the input of glslc_sample_mask_both into a second output. The coverage taken after the tests failed by compiling, leaving a name unused; restated as the tests' mask ANDed in, it fails the cores' test.
+- **FacetBoth 1.128:** "shipped sample mask", glslc's, at four samples a pixel and at one; "shipped sample mask in", at four and at one; and "shipped sample mask in, behind the near", at four, the near triangle drawn first.
+- **On the CM5** the kernel, the device tree and config.txt were f314's byte for byte, so f315 and f316 went on without BOOT and the board was restarted plainly from partition 2, with no Guru.
+  - FacetProbe passed its 1131 checks, as at 1.281.
+  - The new cases were 12, 3, 26 and 6 of 230400 apart. The four-sample ones' first pixels, 117,54 and 110,53, are those of "four samples, resolved in the pass" and the like. At one sample the V3D's MSF is 1, as llvmpipe's.
+  - "Behind the near" is 274 apart, along the near triangle's edges: see Left out.
+  - Every other line was as at 1.281: 451 and 454 cases, against 446 and 449.
+  - The raster's frame grew by 1152 bytes, the batch's masks and coverage, to 9872 at four samples a pixel (tools/stackdepth.py). Through the function pointers from the queue task down it is 12672 bytes deep before the shader function, below the draw's setup at 18016, which did not change: both within the task's 32 KiB.
+- **Left out.**
+  - A program that reads SampleMaskIn and writes no mask is promoted to early tests on the V3D, v3d's promotion not looking at the read (nir_to_vir.c:2072-2080). Its MSF is the coverage after early Z. Vulkan without PostDepthCoverage, and llvmpipe, take it before the depth test. A pixel a nearer triangle's edge crosses counts the hidden samples on the cores alone (*V3D-only*: v3d's own rule).
+  - A SampleMask declared and never stored into, which Vulkan leaves undefined, sets no SETMSF, where Mesa's temporary may write a 0 (*facet-wide*).
+
+**Done in 1.283: a sampler apart from its image, OpTypeSampler and OpSampledImage,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes them for a `texture2D` and a `sampler` put together as `sampler2D(image, sampler)`, bound as SAMPLED_IMAGE and SAMPLER, and GL_EXT_samplerless_texture_functions' texelFetch and textureSize of a `texture2D` with no sampler at all.
+- **vtn** makes OpSampledImage's image and sampler one tex instruction's texture deref and sampler deref (vtn_handle_texture, spirv_to_nir.c:2979-2995, :3176-3199).
+  - lower_tex_src puts each in v3dv's texture map or its sampler map (v3dv_pipeline.c:711-808). P0 of the one and P1 of the other are the stream's words (v3d_tex.c).
+  - Here a unit is both, so each image and sampler put together is a unit (`compile.Sampler.sampler_from`): the image's set and binding, the sampler's, and the image's precision, which lower_sampler takes of the texture (:811-821).
+  - Its program is the combined image sampler's, to the word. One image through two samplers is two units; through one sampler twice, one.
+- **An image of no sampler,** fetched and sized, is a unit whose sampler state is the default an input attachment is given, as v3dv binds one for a txf (lower_sampler, :833-841, :1877-1891). A fetch of an image that a sample also reads takes the sample's unit, a fetch reading no sampler state (v3d_tex.c:345-354).
+- **The draw** takes a unit's sampler from the binding the module named (`_play.sampledBy`), and the static default for a unit of none.
+- **The cores** need nothing new: a function takes a texture and a sampler from any bindings (`Resources.sampled`, `Resources.samplerOf`).
+- **Refused** (*facet-wide*): a sample of an image no OpSampledImage gave a sampler, which vtn fails too (spirv_to_nir.c:3183-3196), and an OpSampledImage of anything but a sampled image and a sampler of their own. A valid module holds neither.
+- **The references,** 8, each through spirv-val:
+  - glslc_sampler_apart, FacetBoth's: the texture through a mirroring sampler of its own;
+  - glslc_sampler_apart_two, FacetBoth's: one texture through two samplers, red and green of the one, blue and alpha of the other;
+  - glslc_sampler_apart_fetch, FacetBoth's: texelFetch at textureSize, with no sampler;
+  - glslc_sampler_apart_mixed: a sample and a texelFetch of one image;
+  - glslc_sampler_apart_shadow: a `samplerShadow` apart from its depth image;
+  - glslc_sampler_apart_twice: one image through one sampler, two OpSampledImage;
+  - glslc_sampler_combined and glslc_sampler_combined_shadow: the same shaders through a combined image sampler, which the apart ones are compared with.
+- **The host tests,** three new in the V3D's module:
+  - through Mesa's back end, a sampled image and a sampler of its own are the combined image sampler's program, to the word, its unit the image's set and binding and the sampler's;
+  - one image through two samplers is two units, through one sampler twice one; its fetch takes the unit the sample made; an image fetched and sized with no sampler at all is a unit of none;
+  - a sampler of no set, an OpSampledImage of a sampler where its image goes, and a sample of an image of no sampler are refused.
+- **The tests.** The V3D's are 581, three new (578 at 1.282). `zig build test` counts 5042 (5039). The gate's SPIR-V step has 555 modules, none refused (547).
+- **Mutations,** 10, each failing a test:
+  - The V3D's 9: a sample's unit found whatever its sampler, an image of no sampler sampled, no unit shared, the sampler's binding taken from the image, the sampler's load not marked, an image alone refused, an image alone given the sampler beside it, a fetch matching the sampler, and a sampler of no set taken.
+  - The draw's one, the sampler taken from the image's binding, fails on the board: binding 0 holds no sampler, and "shipped sampler apart" draws the missing colour.
+  - Two proved nothing at first. The sampler ignored failed by compiling, leaving a name unused; restated with the test kept but never true, it fails a test. No unit shared passed, because no test put one image and one sampler together twice: glslc_sampler_apart_twice and its check, one unit and two TMU writes, were added.
+- **FacetBoth 1.129:**
+  - "shipped sampler apart", "shipped sampler apart, two" and "shipped fetch of no sampler": the wide quad through the texture with the repeating sampler at binding 1 and the mirroring one at binding 2, a set of their own (`Side.apart_set`).
+  - They run before "blit: into a texture, then drawn", which overwrites the first texture with a linear blit that differs between the sides. After it they were 54, 90 and 48 apart, alone 0.
+  - **An overflow of its own, since 1.117:** `fillTexels` wrote all five regions of the uniform texel buffer into the stored texel buffer, which has three: 2 KiB past its end. On the cores that is exec's memory; on the V3D, whatever came after it in the GPU's memory. `fillTexels` now takes a slice and fills only the regions it holds.
+- **On the CM5** the kernel, the device tree and config.txt were f316's byte for byte, so f317 to f320 went on without BOOT, each with a plain restart from partition 2.
+  - f317: at the end of the plain run, a halt in exec's own check, `Deallocate`: "memory freed twice" (deallocate.zig:100), in the shell's task. The block's MemBlock still said it was in use, so this was a free chunk overlapping it, a write into freed memory, and not a second FreeMem. The board needed a power cycle.
+  - f318, the cores' half of "two" fixed (its masks ORed without brackets): two plain runs and a ROBUST one passed.
+  - f319, the cases moved: the plain run passed. The ROBUST run after it stopped in anvil.library's icon painting, in "intuition input": an `@intCast` of an icon's width over 2^31 (icons/_icons.zig:134). Anvil's memory had been written over.
+  - The same f319 under `C:MemDebug ON` named it on the first run: "free memory … written after it was freed" while the cores' side was set up, and at the end FreeMem's "written past its end at +3120", from facet.library's FreeMemory. The cores ask AllocMem for 48 bytes more than the Vulkan size, so this was a VkDeviceMemory of 3072 bytes: the stored texel buffer.
+  - f320, `fillTexels` fixed, under `MemDebug ON`: FacetProbe passed its 1131 checks, as at 1.282. FacetBoth's 454 cases and ROBUST's 457 were as at 1.282 line for line (451 and 454), and the three new ones 0 apart in both. `MemDebug CHECK` found nothing wrong after either.
+- **Left out.** An array of separate samplers or images (a `texture2D[4]` or a `sampler[2]` binding) is refused, as an array of combined image samplers was before. v3dv maps each element through descriptor_map_add's array_index (v3dv_pipeline.c:516-555, :789-797). (*V3D-only*: the V3D's units are its own.)
+
+**Done in 1.284: image atomics, OpImageTexelPointer and the Image storage class,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). They are the atomics on a texel of an R32ui or R32i storage image or storage texel buffer that STORAGE_IMAGE_ATOMIC and STORAGE_TEXEL_BUFFER_ATOMIC owe, which Vulkan 1.0 makes mandatory for R32_UINT and R32_SINT. Both formats now say both bits, as lavapipe does (lvp_formats.c:192-198).
+- **vtn** makes an OpImageTexelPointer the image's deref, with the coordinate and the sample beside it (spirv_to_nir.c:3795-3808).
+  - An atomic through it is an image_deref_atomic (vtn_handle_image, :3836-3862, :4001-4019, :4118-4136), which nir_lower_image makes an image_atomic of the image's unit (`compile.Tag.image_atomic`).
+  - An atomic load is an image_load of one word, and an atomic store an image_store. Each lies between the barriers of its semantics, with ImageMemory added (:4142-4161, :4219).
+- **v3d** gives it to the TMU (v3d_tex.c):
+  - one word back (:537-543), and P1's per-pixel mask and 32-bit output (:576-580);
+  - P2 the operation (v3d_image_atomic_tmu_op, :390-406); an add of 1 or -1 is the TMU's increment or decrement, with no data word (:592-602, :482-485);
+  - a cmpxchg's value after its comparator (:482-498);
+  - x to TMUSF under the execute mask where the lanes may part, as a store's, and the job's caches left to be cleaned (:625-626).
+- **An atomic is divergent** (nir_divergence_analysis.c:1000-1001). It is a write of its image, or, of a texel buffer, of the storage buffers' group, as gather_intrinsic groups a buffer image (nir_opt_access.c:100-110).
+- **nir_opt_access as v3dv runs it.** v3dv passes is_vulkan (v3dv_pipeline.c:394-397), which makes a write of a buffer a write of the images too, and the other way about, a buffer and an image being able to alias (nir_opt_access.c:380-384). facet had them apart since 1.168 (buffers) and 1.250 (images), as without is_vulkan, and still at the start of 1.284: an image written alone left a buffer's loads ACCESS_NON_WRITEABLE, read through unifa, and a buffer written alone left two loads of an image CAN_REORDER, one. One predicate now answers for both (`compile.memoryWritten`), for the loads of each (`reorders`, the buffer loads' CSE, `to_vir.writable`). The 1.250 test of glslc_loads_buffer said one load; it says two.
+- **The cores** take an atomic with `texture.Texture.atomicAt` and `shader.Texels.atomicAt`: a word's atomic, as lp_build_do_atomic_soa does it (lp_bld_sample_soa.c:4633-4760). A texel outside the image is left alone and hands back 0 (:4710-4757).
+- **Refused** (*facet-wide*): an OpImageTexelPointer into an image of any format but R32ui and R32i, or at a sample but 0. Vulkan 1.0 asks no other.
+- **The references,** 11, each through spirv-val:
+  - glslc_image_atomic_inc, _add, _signed, _swap, _array, _buffer, _load_store, _ordered and _drawn: an increment, an add, signed minimum and maximum, compare-exchange and exchange, a layered image, a texel buffer, an atomic load and store, an atomic between barriers, and one in a fragment program;
+  - glslc_buffer_read_image_written: a buffer read in a program that writes an image alone, read through the TMU;
+  - glslc_image_atomic_index: an atomic's result as an index into a uniform buffer, which is divergent, read through the TMU.
+- **The host tests,** eight new in the V3D's module, two in the raster's and one in _format.zig:
+  - P2's operation of each atomic, INC and DEC with no TMUD, a cmpxchg's comparator first, SMIN and SMAX of a texel buffer's, an atomic load as one word's image_load, the per-pixel mask in a fragment program;
+  - an OpImageTexelPointer into another format or at another sample refused;
+  - the two groups made one, and a buffer read through the TMU where an image is written;
+  - an atomic's result divergent, a buffer read at it through the TMU;
+  - the cores' atomics on R32_UINT and R32_SINT, of an image and of a texel buffer, none on another format, past the edge or on a buffer only read; the format bits of R32_UINT and R32_SINT alone.
+  - **Tests that never ran.** sdk/libs/facet/texture.zig is the sdk module's, whose tests no root runs: the `sdk` import of another root brings its code and not its tests. Its tests of 1.268's gather and 1.269's level query had run only by hand, and 1.284's first did too. The three moved to the raster's tests/texture.zig, which `zig build test` runs (build/tests.zig:147-150); one older test, of a cube's faces, is still there.
+- **The tests.** The V3D's are 589, eight new (581 at 1.283). `zig build test` counts 5058 (5045): the eight, the four of the raster's, and the format's. The gate's SPIR-V step has 566 modules, none refused (555).
+- **Mutations,** 23, of which 21 fail a test:
+  - The V3D's 15: one word back taken for none, P2 not written, INC and DEC sending TMUD, a cmpxchg's value before its comparator, a fragment program's atomic per quad, TMUSF unmasked where the lanes part, the atomic not divergent, the atomic marking no image written, the buffers' writes alone counted, a buffer read through unifa as before, ImageMemory not added to an atomic's and to an atomic load's semantics, a texel pointer into any format and at any sample, and a signed minimum the TMU's unsigned one.
+  - The cores' 7: a signed minimum taken unsigned, a taken compare-exchange handing back its value, an image of another format changed, a texel past the edge changed, a buffer only read changed, a texel past the buffer's last changed, and a texel buffer of another format changed.
+  - The format's one: STORAGE_IMAGE_ATOMIC not said.
+  - **Two cannot fail:** ImageMemory added to an image atomic's semantics, and to an atomic load's, as vtn adds it (spirv_to_nir.c:4142-4143). A barrier comes only of an order and a storage class together, and Vulkan's validation forbids an order with no storage class (VUID-StandaloneSpirv-MemorySemantics-10870) and SequentiallyConsistent (-10866): an atomic of a valid module that is ordered already names one. The addition is kept, as vtn's, and changes no valid module.
+  - **One proved nothing at first:** the atomic not divergent passed, as no reference used an atomic's result where divergence shows. glslc_image_atomic_index and its test were added: the uniform buffer's read at the atomic's index goes through unifa under the mutant.
+- **FacetProbe 1.71:** R32_UINT and R32_SINT say STORAGE_IMAGE_ATOMIC where the device keeps whole numbers and STORAGE_TEXEL_BUFFER_ATOMIC either way, and R32_SFLOAT and R8G8B8A8_UINT neither.
+- **FacetBoth 1.130:**
+  - "shipped image atomics": glslc's compute program over the R32_UINT and the R8G8B8A8_UINT of "shipped whole stored". Each invocation of rows 0 to 7 changes its own texel by eleven atomics, two compare-exchanges among them, one that takes and one that does not, and stores what they hand back into the bytes. Those of rows 8 to 15 share sixteen texels of rows 8 and 9, 32 invocations to a texel, by operations whose order changes nothing. "shipped atomic words" draws each of the word's four bytes XORed with the bytes'.
+  - "shipped image atomics, drawn": each pixel of the rectangle (160, 80) to (480, 280), inside the quad, adds 1 to the word at its 8x8 block modulo 16. Every block adds 64; a helper pixel along the quad's diagonal adds nothing on the V3D, under the per-pixel mask.
+  - "shipped texel buffer, atomics on R32i, read as four bytes": the stored texel buffer's second region, after "stored, R32i", changed by signed minimum and maximum, add, two compare-exchanges, exchange and XOR, and shared by signed minimum and maximum, AND and OR, then read as R8G8B8A8_UINT.
+- **On the CM5** the kernel, the device tree and config.txt were f320's byte for byte, so f321 went on without BOOT, with a plain restart from partition 2 and no Guru.
+  - FacetProbe passed its 1137 checks, the three new ones on each device; the 1131 others as at 1.283.
+  - The three new cases were 0 apart, 0 at worst, plain and ROBUST. Every other line was as at 1.283: 457 and 460 cases, against 454 and 457.
+- **Left out.**
+  - Atomics on R8 and R16 whole numbers, which v3dv gives every whole-number format of one channel (v3dv_formats.c:193-194, :336-341). (*V3D-only*: Vulkan asks R32 alone, and lavapipe gives no other.)
+  - R32_SFLOAT's and R64's, which lavapipe gives for VK_EXT_shader_atomic_float and VK_EXT_shader_image_atomic_int64 (lvp_formats.c:192-198). (*facet-wide*: extensions.)
+
+**Done in 1.285: Centroid and Invariant,** the decorations of where a varying is interpolated and of a position made alike, which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device).
+- **vtn** sets a variable's var->data.centroid and var->data.invariant (vtn_variables.c:1379-1386). It ignores a member's Invariant, which glslang gives gl_PerVertex's Position for `invariant gl_Position` (struct_member_decoration_cb, spirv_to_nir.c:1720-1722).
+- **v3d** reads Centroid of a fragment program's smooth input alone (emit_fragment_varying, nir_to_vir.c:1091-1111):
+  - the input's bit of centroid_flags is set, and its value multiplied by the centroid's W, rf1's, not the centre's, rf3's;
+  - a flat input and one without perspective set no centroid bit;
+  - the shader record's centre-W bit is set only where the centre's W is still read (vir_check_payload_w, :5117-5131), so not for a program whose every smooth varying is centroid.
+- **The draw** writes CENTROID_FLAGS, or ZERO_ALL_CENTROID_FLAGS, with the flat and the non-perspective flags, as v3dv does for each (v3dvx_cmd_buffer.c:1737-1830). The packet is code 89, laid out as the other two (v3d_packet.xml:811-818).
+- **Invariant changes nothing.** Nothing in Mesa's tree calls nir_propagate_invariant, so nothing on v3dv's or lavapipe's path reads data.invariant. A program here is compiled the same way from the same module every time.
+- **The cores** have no SPIR-V back end, so a function places its own varyings. The SDK gives it llvmpipe's place:
+  - `shader.Fragments.centroidOffsets` is calc_centroid_offsets (lp_bld_interp.c:190-257). A pixel with every sample left takes its centre; one with some, the lowest numbered of them; one with none, the centre where the pipeline's sample mask has every sample or none, and otherwise that mask's lowest numbered (:870-920).
+  - The samples left are `Fragments.tested`: those the depth and stencil tests left where they come first, the coverage where they come after, as llvmpipe writes its early tests' mask into mask_store (lp_state_fs.c:1042) before it interpolates (:1100-1101). `Fragments.pipeline_sample_mask` is the pipeline's mask.
+  - `shader.Rows.atOffsets` takes the planes at each pixel's offset (lp_bld_interp.c:697-706).
+- **Refused** (*facet-wide*): Centroid on a member of an interface block, as its Flat is; Sample, which only sampleRateShading has.
+- **The references,** 4, each through spirv-val:
+  - glslc_centroid_color: a colour of a centroid varying;
+  - glslc_centroid_kinds: Centroid on a smooth, a flat and a noperspective varying, beside a smooth one without it;
+  - glslc_invariant_position and glslc_variant_position: `invariant gl_Position` and an invariant output, and the same module without them.
+- **The host tests,** five new in the V3D's module, one in the raster's and two in draw.zig, and the frame's test of the varying flags widened:
+  - through Mesa's back end, a centroid varying multiplied by rf1 with its flag set, rf3 not read and the centre-W bit clear; the same module with RelaxedPrecision in Centroid's place reads rf3;
+  - Centroid on a smooth, a flat and a noperspective varying: the smooth one's flag alone, the centre's W for the smooth one without it;
+  - the hand-written programs refuse Centroid, which they would read at the centre, and take the module without it;
+  - an invariant and a variant position: the same words and the same output, for the vertex program and for its coordinate shader;
+  - Centroid's and Invariant's operands, a member's Invariant, a member's Centroid and Sample, each refused or taken as vtn takes it;
+  - the frame's CENTROID_FLAGS beside the flat and the non-perspective flags, and ZERO_ALL where none is set;
+  - the cores' `centroidOffsets` for each pixel's samples and the pipeline's mask, and `atOffsets` against a plane;
+  - a draw at four samples behind a nearer triangle: one place a pixel, the lowest sample the depth test left, never outside the triangle; at one sample, and without Centroid, at the centre, which can lie outside;
+  - a pixel with no sample left placed at the lowest sample of the pipeline's mask, as its neighbour reads it.
+- **The tests.** The V3D's are 594, five new (589 at 1.284). `zig build test` counts 5066 (5058). The gate's SPIR-V step has 570 modules, none refused (566).
+- **Mutations,** 25, each failing a test:
+  - The V3D's 15:
+    - the centre's W for a centroid varying, its flag not set, and the flag set of a flat and a noperspective one too;
+    - the hand-written programs taking Centroid, Centroid not kept, and no centroid floats;
+    - Invariant refused on a variable and on a member;
+    - the checks of Centroid's, Invariant's and a member's Invariant's operands dropped;
+    - the centre-W bit always set, and the flags not handed to the code;
+    - no CENTROID_FLAGS, and the packet's code wrong.
+  - The cores' 10:
+    - a pixel with every sample left taking sample 0, the highest sample for the lowest, a pixel with none left at the centre whatever the mask, and every pixel at the centre;
+    - the offset across negated, across and down swapped, and samples 1 and 2's places swapped;
+    - the coverage handed on for the samples left, none handed on, and the pipeline's mask not handed on.
+  - **One proved nothing at first:** the pipeline's mask not handed on passed. A pixel with no sample left writes nothing, so its place shows only to a neighbour, as a derivative takes it. The draw test of a neighbour's place was added.
+  - **Three failed by a crash at first:** the hand-written programs taking Centroid, Centroid not kept, and no centroid floats. The refusal test's expectError printed the code it was handed, whose unused sampler slots are undefined, and the printing panicked. The test now compares the error without printing, and all three fail it.
+- **FacetBoth 1.131:**
+  - "shipped centroid": the clockwise triangles at four samples a pixel, resolved, of three W's. Each pixel's barycentrics times 256 are taken at the centroid: red where one is below -1/8, green where none is, and the provoking vertex's blue, flat. A pixel an edge crosses takes them inside the triangle, at the V3D's centroid or the cores' lowest numbered sample drawn, so no red shows on either. At the centre some would be outside.
+  - "shipped centroid, one sample": the same at one sample a pixel, at the centre, which is inside.
+  - "shipped invariant, at an equal depth": the clockwise triangles through a program of `invariant gl_Position`, and again through a second whose colour is inverted, at an equal depth. Every pixel of the first passes the second's test.
+- **On the CM5** the kernel, the device tree and config.txt were f321's byte for byte, so f322 went on without BOOT, with a plain restart from partition 2 and no Guru.
+  - FacetProbe passed its 1137 checks, each line as at 1.284.
+  - The three new cases, plain and ROBUST alike:
+    - "shipped centroid": 22 apart, 56 at worst. Each is one sample's coverage at an edge, as in the other cases at four samples a pixel ("four samples, resolved in the pass": 54 apart, 55 at worst). The first is three samples of the clear and one green on the cores, and four of the clear on the V3D. A red sample on the V3D against the cores' green would put a pixel 64 apart. None is, so no varying was taken outside the triangle: at the centre, without the centroid flags, many edge pixels would show it.
+    - "shipped centroid, one sample" and "shipped invariant, at an equal depth": 5 apart each, the first at (134,134), as "shipped vertex shader", "shipped flat varying" and the other cases of these triangles at one sample (5 apart, the first at (134,134)). A pixel where the V3D's equal test failed would show the first draw's colour against the cores' inverted one; no other pixel is apart.
+  - Every other line was as at 1.284: 460 and 463 cases, against 457 and 460.
+- **Left out.**
+  - Centroid on a varying without perspective, which v3d interpolates at the centre: it sets no centroid flag there (nir_to_vir.c:1103-1106). Vulkan asks for the centroid; the cores' functions take it where they ask for it. (*V3D-only*, as v3dv.)
+
+**Done in 1.286: Restrict, Aliased, Volatile, Coherent and Uniform, and the memory operands of OpLoad and OpStore,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device).
+- **vtn** keeps a variable's Restrict, Volatile and Coherent in var->data.access, Aliased taking Restrict away (vtn_variables.c:1398-1409), and ignores its Uniform (:1456-1460).
+  - Of a member it keeps Volatile and Coherent (spirv_to_nir.c:1633-1637) and ignores Uniform (:1624-1626).
+  - It warns of a member's Aliased and Restrict (:1699-1716). glslang gives a restrict block's member Restrict, and a volatile one's Volatile and Coherent, beside the variable's.
+  - A load's or a store's memory operands are Volatile, made ACCESS_VOLATILE, and Nontemporal, after Aligned's literal (vtn_get_mem_operands and spv_access_to_gl_access, vtn_variables.c:2621-2663).
+- **Restrict.** nir_opt_access makes a restrict buffer or image the program writes nothing of ACCESS_NON_WRITEABLE (nir_opt_access.c:224-230), and each load of it then is (:262-265). v3dv runs it before v3d's optimizations (v3dv_pipeline.c:394-397).
+  - Its loads CAN_REORDER (:291), so nir_opt_cse makes two of one place one.
+  - v3d reads a buffer's through unifa where the place is every lane's, as it reads only a NON_WRITEABLE buffer (nir_to_vir.c:3338-3343).
+  - In compile.zig this is `readOnly`: a restrict buffer or image no store or atomic reaches. `to_vir.writable` and the merging of loads ask it.
+- **Volatile.** A volatile load is never CAN_REORDER (nir_opt_access.c:291), and nir_intrinsic_can_reorder refuses it (nir.c:2950-2953), so two of one place stay two (`loadsMerge`). Each is still read through unifa where the buffer is NON_WRITEABLE, which is all unifa asks. It comes from the variable, from a member the access chain goes through, or from the load's memory operand.
+- **An image variable's Volatile comes too late to keep two loads apart.** An image load takes the access of its image type and its operands alone (vtn_get_image, spirv_to_nir.c:677-684). So two loads of one texel of a readonly volatile image are CAN_REORDER, and nir_opt_cse in preprocess_nir makes them one (v3dv_pipeline.c:397, :413). Only later does lower_image_deref OR the variable's Volatile into the one left (:917; nir_rewrite_image_intrinsic, nir.c:2914). facet makes them one too.
+- **Coherent and Uniform change no program.** Nothing of v3d or v3dv reads ACCESS_COHERENT. nir_opt_access reads it only in a program that traces rays or is called by one (nir_opt_access.c:178-181, :195-206, :365), which Vulkan 1.0 has none of. Nor does anything there read ACCESS_RESTRICT itself.
+- **Fixed on the way.** Two loads of two uniform buffers at one offset were one value to the copy propagation of scratch (`oneValue`), which then forwarded a store at one of them to a load at the other. They are two SSA values to nir_opt_copy_prop_vars, so it forwards nothing, and neither does facet now.
+- **Refused** (*facet-wide*): a memory operand of the Vulkan memory model (MakePointerAvailable, MakePointerVisible, NonPrivatePointer), whose capability facet does not have; Aligned without its literal, or a literal too many.
+- **The references,** 16, each through spirv-val. The compute ones read a buffer or an image twice at one word or texel, between stores to another:
+  - glslc_restrict_buffer, glslc_unrestricted_buffer, glslc_restrict_written and glslc_restrict_atomic: a restrict buffer, the same without Restrict, and the restrict one written by a store and by an atomic;
+  - glslc_coherent_buffer: both buffers coherent;
+  - glslc_restrict_image, glslc_unrestricted_image and glslc_restrict_image_written: the same for a storage image;
+  - glslc_volatile_image: a readonly volatile image;
+  - glslc_readonly_buffer and glslc_volatile_buffer: a readonly buffer and a readonly volatile one, at -O0, as glslc -O makes the two reads one already, even the volatile ones;
+  - assembled_volatile_load, assembled_volatile_first, assembled_aligned_load and assembled_volatile_store: glslc_readonly_buffer with the second load's memory operand Volatile, the first's, the second's Aligned 4, and a store's Volatile;
+  - glslc_buffer_indexes: an array in scratch stored at one uniform buffer's word and read at another's, each at offset 0.
+- **The host tests,** seven new in the V3D's module:
+  - a restrict buffer the program does not write: one load, through unifa; written by a store or an atomic, without Restrict, or with Aliased or Uniform in its place, two through the TMU;
+  - a restrict image the program does not write: one image load; written, without Restrict, or with Aliased in its place, two; a readonly volatile one, one;
+  - Coherent: the same program as without it;
+  - Volatile on the variable, on the member, on both, and as the first or the second load's memory operand: two loads, each through unifa; on neither, one; Aligned, and a store's Volatile, change nothing. nir_opt_cse puts no volatile load in its set (nir_instr_set.c:74, :846), so a volatile first load keeps the second apart as well;
+  - the memory operands: Volatile, Aligned and its literal taken; a bit of the Vulkan memory model refused, through a module as well; the literal missing or one too many an error;
+  - the array in scratch read again at the second buffer's index, and forwarded where both indexes are one buffer's;
+  - each decoration's operands, on a variable and on a member.
+- **FacetBoth 1.132:**
+  - "shipped compute: a restrict buffer read twice at one place": "shipped readonly"'s triangles, through a program whose places buffer is restrict and not readonly. The second place's x is read twice between stores to the computed buffer and makes the green and the alpha. The V3D reads it once, through unifa, and each corner's place through the TMU, as it differs from lane to lane.
+  - "shipped compute: a volatile buffer read twice at one place": the same with the places buffer readonly and volatile, at -O0. The V3D reads the place twice, each through unifa.
+  - A restrict image has no case: the loads made one read one texel, so a picture cannot tell one from two, and an image has no unifa to go wrong.
+- **The tests.** The V3D's are 601, seven new (594 at 1.285). `zig build test` counts 5073 (5066). The gate's SPIR-V step has 586 modules, none refused (570).
+- **Mutations,** 34, all the V3D's, each failing a test:
+  - Restrict not kept, not carried to a buffer or to an image, and `readOnly` ignoring a buffer's or an image's Restrict, or its being written;
+  - a store, an atomic and an image write not marking what they write;
+  - `loadsMerge` ignoring Volatile, or asking the first load alone or the second alone;
+  - a variable's and a member's Volatile not kept, and the access chain not taking the base's or the member's, or not handing it on;
+  - the memory operand's Volatile ignored, a bit of the memory model taken, the operands' count not checked, Nontemporal's bit counted for Aligned's literal, OpLoad's operands not read and OpStore's not checked;
+  - `oneValue` and `equalSteps` not asking `loadsMerge`, and `reorders` and `to_vir.writable` not asking `readOnly`;
+  - Coherent, Uniform, Aliased and a member's Restrict refused, and the operand checks of Restrict and of a member dropped.
+  - **One survived at first:** `loadsMerge` asking the second load alone. Each test had the volatile load second, or both volatile. assembled_volatile_first was added, whose first load alone is volatile: two loads in Mesa as well, nir_opt_cse putting no volatile load in its set.
+  - **One failed to compile at first:** the access chain not taking the member's Volatile, written as the line taken out, left a variable that never changes, which Zig refuses. Written as a condition never true, it fails the test.
+- **On the CM5** the kernel, the device tree and config.txt were f322's byte for byte, so f323 went on without BOOT, with a plain restart from partition 2 and no Guru.
+  - FacetProbe passed its 1137 checks, each line as at 1.285.
+  - The two new cases, plain and ROBUST alike: 0 of 230400 apart, 2 at worst, as "shipped compute: reads a buffer at each invocation's id". The place's x read as 0 through unifa would put the green 1/16 and the alpha 1/8 off at every pixel of the triangles, and another word read for it would put them off as well.
+  - Every other line was as at 1.285: 462 and 465 cases, against 460 and 463.
+- **Left out.**
+  - Volatile on scratch: facet's copy propagation still forwards a volatile store to a load of it, which Mesa's leaves be (nir_opt_copy_prop_vars.c:1128, :1263). No other invocation reaches that memory, so the value is the same. (*V3D-only*.)
+  - Restrict telling two buffers' places apart for nir_opt_copy_prop_vars (nir_deref.c:679-684): facet forwards no store to a buffer. (*V3D-only*.)
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6489,21 +7002,11 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 - A colour attachment that is sampled and written through as a storage image at once (1.210, item 48). Each device samples an image it draws into where it lies, but neither writes one through as well.
 
 **SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** Corrected at 1.272. From 1.266 to 1.271 this named OpImageTexelPointer and OpSpecConstant alone, measured against the image and specialization instructions and not against the whole grammar. Measured at 1.272 against SPIR-V 1.0's grammar (spirv.core.grammar.json, in Mesa's tree): each instruction, decoration, built-in, execution mode and storage class of the Shader capability, or of one Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl). The V3D's profile still refuses:
-- **27 instructions:**
-  - OpFunctionParameter, OpFunctionCall and OpReturnValue: a module of one function alone, the entry point (1.278).
-  - OpSwitch and OpUnreachable; OpCopyMemory, OpInBoundsAccessChain and OpArrayLength (1.279).
-  - OpIsNan, OpIsInf, OpFUnordEqual and OpFOrdNotEqual, whose NIR nir_opt_algebraic_late reshapes (nir_opt_algebraic.py:3718-3724), a pass the walk has not ported (1.276).
-  - OpVectorExtractDynamic, OpVectorInsertDynamic, OpQuantizeToF16, OpFRem, OpFMod, OpIAddCarry, OpISubBorrow, OpUMulExtended and OpSMulExtended (1.277).
-  - OpTypeSampler and OpSampledImage: a sampler apart from its image.
-  - OpImageTexelPointer, so the atomics on an R32 storage image that STORAGE_IMAGE_ATOMIC owes.
-  - OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
+- **3 instructions** (27 until 1.275, 6 until 1.283, 4 until 1.284): OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
 - **Decorations:**
-  - Centroid, Invariant, Restrict, Aliased, Volatile, Coherent, Uniform, Component and NoContraction.
+  - Component and NoContraction (and Centroid and Invariant until 1.285; Restrict, Aliased, Volatile, Coherent and Uniform until 1.286).
   - Index, which only dualSrcBlend's second colour has, and FPRoundingMode, which Vulkan allows only on a conversion to 16-bit floats.
   - GLSLShared and GLSLPacked, which Vulkan's environment forbids in any case.
-- **Built-ins:** a fragment program's FrontFacing, PointCoord, SampleMask, FragDepth and HelperInvocation; a vertex program's PointSize on a variable of its own rather than a member of gl_PerVertex.
-- **Execution modes:** EarlyFragmentTests, DepthReplacing, DepthGreater, DepthLess and DepthUnchanged.
-- **Storage classes:** Private; and Image, which only OpImageTexelPointer points into.
 
 Each is facet-wide: the profile refuses it whatever the device. Taken since 1.266:
 - OpImageSampleProj* at 1.266, the derivatives at 1.267, OpImageGather and OpImageDrefGather at 1.268, and OpImageQueryLod at 1.269.
@@ -6512,6 +7015,17 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.273: OpConstantTrue and OpConstantFalse. The walk still refuses a loop whose test is one, whatever the device.
 - At 1.274: OpSpecConstantTrue, OpSpecConstantFalse, OpSpecConstant, OpSpecConstantComposite and OpSpecConstantOp, and the SpecId decoration. An OpSpecConstantOp of QuantizeToF16 (1.277), or of a matrix, an array or a struct, is still refused, whatever the device.
 - At 1.275: vectors of bools, and OpAny and OpAll, and OpSpecConstantOps of vectors of bools. The walk still refuses a phi of them at a kept selection's merge or at a loop's header, and an array or a struct of them, whatever the device.
+- At 1.276: OpIsNan, OpIsInf, OpFUnordEqual and OpFOrdNotEqual.
+- At 1.277: OpVectorExtractDynamic, OpVectorInsertDynamic, OpQuantizeToF16, OpFRem, OpFMod, OpIAddCarry, OpISubBorrow, OpUMulExtended and OpSMulExtended.
+- At 1.278: OpFunctionParameter, OpFunctionCall, OpReturnValue and OpUnreachable. Still refused, whatever the device: a return in a loop, a function ending in a discard.
+- At 1.279: OpSwitch, OpCopyMemory, OpInBoundsAccessChain and OpArrayLength, and the Private storage class. Still refused, whatever the device: a break before a case's end, and a switch in a loop.
+- At 1.280: the built-ins FrontFacing, HelperInvocation and PointCoord, and a vertex program's Position and PointSize on variables of their own rather than members of gl_PerVertex.
+- At 1.281: the built-in FragDepth, and the execution modes EarlyFragmentTests, DepthReplacing, DepthGreater, DepthLess and DepthUnchanged.
+- At 1.282: the built-in SampleMask, an output's and an input's.
+- At 1.283: OpTypeSampler and OpSampledImage, a sampler apart from its image, and an image of no sampler fetched and sized.
+- At 1.284: OpImageTexelPointer, and the Image storage class it points into.
+- At 1.285: the Centroid and Invariant decorations.
+- At 1.286: the Restrict, Aliased, Volatile, Coherent and Uniform decorations, and OpLoad's and OpStore's memory operands Volatile, Aligned and Nontemporal.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 

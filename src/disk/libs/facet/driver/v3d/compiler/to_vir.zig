@@ -87,6 +87,10 @@ pub const Error = vir.Error || error{
     /// What the strategies made does not pack, or breaks a rule of
     /// qpu_validate: the port's fault, never the module's.
     Invalid,
+    /// The program would make no write to the tile buffer at all, which a
+    /// fragment program always needs: early tests it declares, and no
+    /// colour the subpass takes (`emitFragEnd`; since 1.281).
+    Outputs,
 };
 
 /// MAX_TMU_QUEUE_SIZE (v3d_compiler.h:62).
@@ -104,6 +108,7 @@ const tlb_vec_size_4_f16: u32 = 1 << 0;
 const tlb_vec_size_2_f16: u32 = 0 << 0;
 const tlb_type_depth: u32 = (2 << 6) | (0 << 4);
 const tlb_v42_depth_type_invariant: u32 = 0 << 3;
+const tlb_v42_depth_type_per_pixel: u32 = 1 << 3;
 
 /// What the TMU is to hand back: both words of a texel, each two
 /// half-floats, which is what `tiling.parameter0` writes beside the
@@ -152,6 +157,10 @@ pub const Key = struct {
     /// nir_lower_alpha_to_coverage, which is for a key that blends in the
     /// program (vir.c:1293-1299).
     sample_alpha_to_coverage: bool = false,
+    /// The pipeline draws points: v3dv's is_points of its topology
+    /// (v3dv_pipeline.c:1292), which has PointCoord read of the implicit
+    /// varyings (since 1.280).
+    is_points: bool = false,
     /// Each colour's alpha written as one: alpha to one, which v3dv keys
     /// whatever the samples (v3dv_pipeline.c:1326), and which the program
     /// writes into the TLB as a constant (`emitTlbColorWrite`,
@@ -219,10 +228,15 @@ pub const Program = struct {
     /// 985-1003; since 1.190).
     flat_shade_flags: u32 = 0,
     noperspective_flags: u32 = 0,
+    /// Its varyings interpolated at the centroid, a bit each, the first
+    /// 24 of c->centroid_flags (vir.c:1001-1002; since 1.285).
+    centroid_flags: u32 = 0,
     /// A fragment program's first varying is the layer an input
     /// attachment is read at, the input of VARYING_SLOT_LAYER, which the
     /// vertex program writes (since 1.215).
     reads_layer: bool = false,
+    /// It reads PointCoord of the implicit varyings (since 1.280).
+    uses_implicit_point_line_varyings: bool = false,
 
     pub fn destroy(program: Program) void {
         program.c.destroy();
@@ -284,10 +298,19 @@ const Emit = struct {
     /// The program reads the payload's Z, FragCoord's z (c->reads_z,
     /// nir_to_vir.c:2991-2995), so it writes Z (:2099; since 1.214).
     reads_z: bool = false,
+    /// The program's start read the implicit varyings of a point
+    /// (since 1.280).
+    uses_implicit_point_line_varyings: bool = false,
     /// The program reads the layer, a varying of its own (since 1.215).
     reads_layer: bool = false,
     /// info.fs.early_fragment_tests, as emit_frag_end leaves it.
     early_fragment_tests: bool = true,
+    /// FragDepth as the program's end moved it out, Mesa's
+    /// outputs[output_position_index] (since 1.281).
+    frag_depth: ?Reg = null,
+    /// SampleMask as it moved it out, outputs[output_sample_mask_index]
+    /// (since 1.282).
+    sample_mask: ?Reg = null,
     /// Where the last load_ubo of a constant offset left unifa: its
     /// block, its buffer and the offset the next ldunifa reads
     /// (c->current_unifa_block, _index and _offset, nir_to_vir.c:
@@ -335,6 +358,9 @@ const Emit = struct {
     /// number it gave each (nir_to_vir.c:1085-1110; since 1.190).
     flat_shade_flags: u32 = 0,
     noperspective_flags: u32 = 0,
+    /// c->centroid_flags: the smooth inputs decorated Centroid
+    /// (nir_to_vir.c:1094-1097; since 1.285).
+    centroid_flags: u32 = 0,
 };
 
 /// A bit for each step (since 1.189; a u128 of the 128 steps before).
@@ -415,7 +441,9 @@ pub fn compileSteps(allocator: std.mem.Allocator, compiler: *const vir.Compiler,
             .single_seg = c.last_thrsw == null,
             .flat_shade_flags = e.flat_shade_flags,
             .noperspective_flags = e.noperspective_flags,
+            .centroid_flags = e.centroid_flags,
             .reads_layer = e.reads_layer,
+            .uses_implicit_point_line_varyings = e.uses_implicit_point_line_varyings,
         };
     }
     return if (failed_register_allocation) Error.Registers else Error.Invalid;
@@ -465,7 +493,14 @@ fn nirToVir(e: *Emit) Error!void {
     e.payload_w = try c.mul(.mov, .{vir.reg(.reg, 3)});
     e.payload_w_centroid = try c.mul(.mov, .{vir.reg(.reg, 1)});
     e.payload_z = try c.mul(.mov, .{vir.reg(.reg, 2)});
-    // No primitive id, point or line coordinate is in the profile.
+    // PointCoord's two floats, the implicit varyings of a draw of points,
+    // which come before the program's own (nir_to_vir.c:4931-4935; since
+    // 1.280). No primitive id or line coordinate is in the profile.
+    if (e.key.is_points and (readsSystem(e.work, .point_x) or readsSystem(e.work, .point_y))) {
+        e.system[@intFromEnum(compile.SystemValue.point_x)] = try emitImplicitVarying(e);
+        e.system[@intFromEnum(compile.SystemValue.point_y)] = try emitImplicitVarying(e);
+        e.uses_implicit_point_line_varyings = true;
+    }
     try setupScratch(e);
     try setupFsInputs(e);
     // ntq_setup_outputs: each colour is its location's, which needs
@@ -590,8 +625,10 @@ fn emitFragcoordInput(e: *Emit) Error!void {
 /// coefficient it leaves in rf0, of the varying's interpolation: with
 /// perspective the value times W plus it, without the value plus it, and
 /// flat it alone, the input's flag set for the draw (since 1.190; with
-/// perspective alone before). A centroid one is no decoration the reading
-/// takes.
+/// perspective alone before). A smooth one decorated Centroid has its flag
+/// set as well, and is multiplied by the centroid's W, rf1's (nir_to_vir.c:
+/// 1094-1097); a flat one and one without perspective ignore Centroid, as
+/// v3d sets no flag of it there (:1103-1111; since 1.285).
 fn emitFragmentVarying(e: *Emit, varying: u32) Error!Reg {
     const c = e.c;
     const c_reg = vir.reg(.reg, 0);
@@ -609,7 +646,21 @@ fn emitFragmentVarying(e: *Emit, varying: u32) Error!Reg {
         e.noperspective_flags |= @as(u32, 1) << @intCast(i);
         return emitNoperspectiveVarying(c, vary, c_reg);
     }
+    if (e.work.centroid_floats & bit != 0) {
+        e.centroid_flags |= @as(u32, 1) << @intCast(i);
+        return emitSmoothVarying(c, vary, e.payload_w_centroid, c_reg);
+    }
     return emitSmoothVarying(c, vary, e.payload_w, c_reg);
+}
+
+/// emit_fragment_varying with no variable (nir_to_vir.c:1049-1083): an
+/// implicit varying, which counts toward no input, smooth (since 1.280).
+fn emitImplicitVarying(e: *Emit) Error!Reg {
+    const c = e.c;
+    const ldvary = try c.addInst(.nop, c.undef, c.undef, c.undef);
+    ldvary.qpu.sig.ldvary = true;
+    const vary = try c.emitDef(ldvary);
+    return emitSmoothVarying(c, vary, e.payload_w, vir.reg(.reg, 0));
 }
 
 /// emit_smooth_varying (nir_to_vir.c:1027).
@@ -682,7 +733,15 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         // (vir_VPM_WRITE, :2160-2163; since 1.163).
         .output => {
             const value = try getSrc(e, each.a, 0);
-            _ = try c.addNodst(.stvpmv, .{ try c.uniformUi(each.at), value });
+            // A fragment program's FragDepth: ntq_emit_color_write's MOV
+            // (nir_to_vir.c:3020-3029, :3097-3104; since 1.281). Its
+            // SampleMask the same (since 1.282).
+            if (e.work.stage == .fragment) {
+                const moved = try c.mul(.mov, .{value});
+                if (each.at == compile.sample_mask_at) e.sample_mask = moved else e.frag_depth = moved;
+            } else {
+                _ = try c.addNodst(.stvpmv, .{ try c.uniformUi(each.at), value });
+            }
         },
         // load_instance_id, load_base_instance and load_vertex_id, a MOV of
         // what the program's start loaded (nir_to_vir.c:3760-3770), which
@@ -699,6 +758,19 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
             .num_work_groups_x => try storeDef(e, at, 0, try c.uniform(.num_work_groups, 0)),
             .num_work_groups_y => try storeDef(e, at, 0, try c.uniform(.num_work_groups, 1)),
             .num_work_groups_z => try storeDef(e, at, 0, try c.uniform(.num_work_groups, 2)),
+            // load_front_face: the register holds 0 for the front and 1
+            // for the back, which -1 added makes NIR's bool
+            // (nir_to_vir.c:3750-3757; since 1.280).
+            .front_face => try storeDef(e, at, 0, try c.add(.add, .{ try c.uniformUi(~@as(u32, 0)), try c.add(.revf, .{}) })),
+            // load_helper_invocation: MSF, 0 in a lane no sample of which
+            // is covered, pushed as zero, and ~0 where it is not
+            // (:3744-3748; since 1.280).
+            .helper_invocation => {
+                c.setPf(try c.addDest(.msf, vir.nopReg(), .{}), .pushz);
+                try storeDef(e, at, 0, try condToBool(c, .ifa));
+            },
+            // load_sample_mask_in: MSF (:3740-3742; since 1.282).
+            .sample_mask_in => try storeDef(e, at, 0, try c.add(.msf, .{})),
             else => |which| {
                 const loaded = e.system[@intFromEnum(which)];
                 // A load_input of the payload's Z (nir_to_vir.c:2991-2995;
@@ -798,8 +870,9 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         .sample => try unpackTexel(e, at, try emitTex(e, each, at)),
         // A storage image's texel read, its two words the steps after it
         // make floats, which the flush defines, and one written (since
-        // 1.218).
-        .image_load, .image_store => return emitImageLoadStore(e, each, at),
+        // 1.218); and an atomic of one, whose word the flush defines
+        // (since 1.284).
+        .image_load, .image_store, .image_atomic => return emitImageLoadStore(e, each, at),
         .tile_load => try emitTlbColorRead(e, compile.tileTarget(each.at), compile.tileSample(each.at), at),
         // ntq_emit_image_size (nir_to_vir.c:2653-2679): each size a
         // uniform of the view's, a 3D image's depth third or an array's
@@ -878,8 +951,12 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         // of an fround_even is one FTOIN of the fround_even's source
         // (:1466-1472), the FROUND left for vir_opt_dead_code where
         // nothing else reads it.
-        .integer => {
+        .integer => integer: {
             const op: Integer = @enumFromInt(each.at);
+            if (op == .add_carry or op == .sub_borrow) {
+                try emitCarry(e, at, each, op);
+                break :integer;
+            }
             const b_scalar = !op.unary() and e.work.steps[each.b].kind == .f32x1;
             const rounded = op == .f2i32 and e.work.steps[each.a].tag == .round;
             for (0..parts) |k| {
@@ -953,6 +1030,15 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
                         vir.setUnpack(c.defs[float.index].?, 0, .l);
                         break :half float;
                     },
+                    // f2f16_rtne, an FMOV packed to the low half
+                    // (:1563-1567; since 1.277).
+                    .half => half: {
+                        const word = try c.mul(.fmov, .{a});
+                        vir.setPack(c.defs[word.index].?, .l);
+                        break :half word;
+                    },
+                    // `emitCarry`'s, above.
+                    .add_carry, .sub_borrow => unreachable,
                 });
             }
         },
@@ -1768,6 +1854,9 @@ fn coalescable(e: *const Emit, marks: Marks, of: compile.Float, side: usize) boo
         .add, .mul, .sub, .min, .max, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .ddx, .ddy, .set_less, .integer, .round_to_int, .input => true,
         .select => !compile.isBool(e.work, of.step),
         .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_atomic, .scratch, .scratch_indirect, .shared, .shared_atomic => scalar,
+        // A storage image's word, an atomic's or an atomic load's, which
+        // the flush defines as it defines an ssbo_atomic's (since 1.284).
+        .image_load, .image_atomic => scalar,
         else => false,
     };
     if (!made) return false;
@@ -1930,6 +2019,29 @@ fn sign(c: *Compile, src: Reg) Error!Reg {
     c.setPf(try c.mulDest(.fmov, vir.nopReg(), .{src}), .pushn);
     _ = try c.movCond(.ifa, t, try c.uniformF(-1.0));
     return c.mul(.mov, .{t});
+}
+
+/// uadd_with_carry_out and usub_with_borrow_out (nir_to_vir.c:1393-1404):
+/// ADD or SUB of the two pushing C, the first word, then the second
+/// ntq_emit_cond_to_int's of IFA (since 1.277).
+fn emitCarry(e: *Emit, at: u16, each: Step, op: Integer) Error!void {
+    const c = e.c;
+    const a = try getSrc(e, each.a, 0);
+    const b = try getSrc(e, each.b, 0);
+    const result = try c.add(if (op == .add_carry) .add else .sub, .{ a, b });
+    c.setPf(c.defs[result.index].?, .pushc);
+    try storeDef(e, at, 0, result);
+    try storeDef(e, at, 1, try condToInt(c, .ifa));
+}
+
+/// ntq_emit_cond_to_int (nir_to_vir.c:1297-1306): 1 where the condition
+/// holds, 0 where not, and the flags remembered as holding it (since
+/// 1.277).
+fn condToInt(c: *Compile, cond: instr.Cond) Error!Reg {
+    const result = try c.mul(.mov, .{try c.sel(cond, try c.uniformUi(1), try c.uniformUi(0))});
+    c.flags_temp = @intCast(result.index);
+    c.flags_cond = cond;
+    return result;
 }
 
 /// ntq_emit_cond_to_bool (nir_to_vir.c:1284): ~0 where the condition
@@ -2315,16 +2427,42 @@ fn emitTex(e: *Emit, each: Step, at: u16) Error!bool {
 /// overflow (:629-642). A store leaves the job's caches to be cleaned
 /// (tmu_dirty_rcl, :625-626), and the LDTMUs are owed, or a store's TMUWT
 /// (ntq_add_pending_tmu_flush, :650-654).
+///
+/// Since 1.284 an image_atomic and an image_atomic_swap as well, of an
+/// R32ui or R32i image: one word handed back whatever reads it
+/// (return_channels_required, :537-543), P1 the per-pixel mask and the
+/// 32-bit output, and P2 the atomic's operation (v3d_image_atomic_tmu_op,
+/// :390-406), which is not the default, so it is written; to TMUD the
+/// operand, unless an add of 1 or -1 is the TMU's own increment or
+/// decrement, and a cmpxchg's value after its comparator (:482-498); x to
+/// TMUSF under the execute mask as a store's; and the job's caches left to
+/// be cleaned (:625-626).
 fn emitImageLoadStore(e: *Emit, each: Step, at: u16) Error!void {
     const c = e.c;
     const is_store = each.tag == .image_store;
+    const is_atomic = each.tag == .image_atomic;
     const dim = e.work.samplers[each.at].dim;
     // Of 32-bit words where the format's are (`compile.StorageFormat.wide`;
     // since 1.241): four of them, a float each.
     const wide = e.work.samplers[each.at].format.wide();
-    const return_words: u32 = if (is_store) 0 else loadWords(e, at, wide);
-    const data: u32 = if (is_store) @intCast(e.work.steps[each.b].kind.parts()) else 0;
-    if (is_store) c.tmu_dirty_rcl = true;
+    const return_words: u32 = if (is_store) 0 else if (is_atomic) 1 else loadWords(e, at, wide);
+    const tmu_op = if (is_atomic) atomicTmuOp(e, each.atomic, each.b) else tmu_op_regular;
+    const atomic_add_replaced = is_atomic and each.atomic == .iadd and
+        (tmu_op == TmuOp.write_and_read_inc or tmu_op == TmuOp.write_or_read_dec);
+    // The words written to TMUD: a store's texel, or an atomic's operand
+    // and a cmpxchg's value.
+    var operands: [2]u16 = undefined;
+    const data_steps: []const u16 = if (is_atomic and atomic_add_replaced)
+        &.{}
+    else if (is_atomic and each.atomic == .cmpxchg) data: {
+        operands = .{ each.b, each.from[0] };
+        break :data &operands;
+    } else if (is_atomic) data: {
+        operands[0] = each.b;
+        break :data operands[0..1];
+    } else &.{};
+    const data: u32 = if (is_store) @intCast(e.work.steps[each.b].kind.parts()) else @intCast(data_steps.len);
+    if (each.tag != .image_load) c.tmu_dirty_rcl = true;
 
     // The count, each source read as the writes read it. A texel
     // buffer's texel is x alone, the TMU's 1D lookup, which
@@ -2337,7 +2475,11 @@ fn emitImageLoadStore(e: *Emit, each: Step, at: u16) Error!void {
         _ = try getSrc(e, each.a, 2);
         tmu_writes += 1;
     }
-    for (0..data) |k| _ = try getSrc(e, each.b, k);
+    if (is_store) {
+        for (0..data) |k| _ = try getSrc(e, each.b, k);
+    } else for (data_steps) |step| {
+        _ = try getSrc(e, step, 0);
+    }
     tmu_writes += data;
     _ = try getSrc(e, each.a, 0);
     tmu_writes += 1;
@@ -2345,9 +2487,10 @@ fn emitImageLoadStore(e: *Emit, each: Step, at: u16) Error!void {
     if (tmuFifoOverflow(e, @popCount(return_words))) try flushTmu(e);
 
     try wrtmuc(c, .image_tmu_config_p0, return_words | @as(u32, each.at) << 24);
-    const per_pixel = c.stage != .fragment or is_store or e.work.skip_helpers[at];
+    const per_pixel = c.stage != .fragment or each.tag != .image_load or e.work.skip_helpers[at];
     const p1_packed: u32 = (if (per_pixel) compile.per_pixel_mask else 0) | if (wide) compile.output_type_32_bit else 0;
     if (p1_packed != compile.per_pixel_mask) try wrtmuc(c, .constant, p1_packed);
+    if (tmu_op != tmu_op_regular) try wrtmuc(c, .constant, tmu_op << 20);
     if (!buffer) _ = try tmuWrite(c, .tmut, try getSrc(e, each.a, 1));
     switch (dim) {
         .flat => {},
@@ -2357,9 +2500,13 @@ fn emitImageLoadStore(e: *Emit, each: Step, at: u16) Error!void {
         // array (`compile.Sampler.storage`).
         .cube, .cubes => unreachable,
     }
-    for (0..data) |k| _ = try tmuWrite(c, .tmud, try getSrc(e, each.b, k));
+    if (is_store) {
+        for (0..data) |k| _ = try tmuWrite(c, .tmud, try getSrc(e, each.b, k));
+    } else for (data_steps) |step| {
+        _ = try tmuWrite(c, .tmud, try getSrc(e, step, 0));
+    }
     const x = try getSrc(e, each.a, 0);
-    const masked = is_store and c.inNonuniformControlFlow();
+    const masked = each.tag != .image_load and c.inNonuniformControlFlow();
     if (masked) c.setPf(try c.mulDest(.mov, vir.nopReg(), .{c.execute}), .pushz);
     const retiring = try tmuWrite(c, .tmusf, x);
     if (masked) vir.setCond(retiring, .ifa);
@@ -2422,10 +2569,12 @@ const TmuOp = struct {
 
 /// v3d_general_tmu_op_for_atomic (nir_to_vir.c:189-208): an atomic's TMU
 /// operation, an iadd of a constant 1 or -1 the TMU's own increment or
-/// decrement (v3d_get_op_for_atomic_add, :175-187).
-fn atomicTmuOp(e: *const Emit, each: Step) u32 {
-    return switch (each.atomic) {
-        .iadd => if (constantWord(e, each.a)) |word| switch (word) {
+/// decrement (v3d_get_op_for_atomic_add, :175-187), `operand` the step
+/// it adds. An image's the same (v3d_image_atomic_tmu_op, v3d_tex.c:
+/// 390-406; since 1.284).
+fn atomicTmuOp(e: *const Emit, atomic: compile.Atomic, operand: u16) u32 {
+    return switch (atomic) {
+        .iadd => if (constantWord(e, operand)) |word| switch (word) {
             1 => TmuOp.write_and_read_inc,
             0xffffffff => TmuOp.write_or_read_dec,
             else => TmuOp.write_add_read_prefetch,
@@ -2452,9 +2601,13 @@ fn constantWord(e: *const Emit, step: u16) ?u32 {
 
 /// A load_ssbo of memory the program may write: one that is not
 /// ACCESS_NON_WRITEABLE, which nir_opt_access makes every load of a
-/// program that writes no buffer (nir_opt_access.c:266-272; since 1.168).
+/// program that writes no buffer (nir_opt_access.c:266-272; since 1.168),
+/// and, v3dv's being of is_vulkan, no image (`compile.memoryWritten`;
+/// since 1.284), and every load of a buffer decorated Restrict that the
+/// program writes no part of (`compile.readOnly`; since 1.286). v3d reads
+/// no other through unifa (nir_to_vir.c:3338-3343).
 fn writable(e: *const Emit, each: Step) bool {
-    return (each.tag == .ssbo or each.tag == .ssbo_indirect) and !each.non_writeable and e.work.buffers_written;
+    return (each.tag == .ssbo or each.tag == .ssbo_indirect) and !compile.readOnly(e.work, each) and compile.memoryWritten(e.work);
 }
 
 /// ntq_emit_tmu_general (nir_to_vir.c:502-725), for a load_ubo or a
@@ -2480,7 +2633,7 @@ fn emitTmuGeneral(e: *Emit, each: Step, at: u16) Error!void {
     const c = e.c;
     const is_store = each.tag == .ssbo_store or each.tag == .scratch_store or each.tag == .shared_store;
     const is_atomic = each.tag == .ssbo_atomic or each.tag == .shared_atomic;
-    const tmu_op = if (is_atomic) atomicTmuOp(e, each) else tmu_op_regular;
+    const tmu_op = if (is_atomic) atomicTmuOp(e, each.atomic, each.a) else tmu_op_regular;
     // An iadd made an increment or a decrement writes no operand
     // (:507-519).
     const atomic_add_replaced = is_atomic and each.atomic == .iadd and
@@ -2592,7 +2745,7 @@ fn flushTmu(e: *Emit) Error!void {
             const general = switch (tag) {
                 // A storage image's two words too, which are its own
                 // (since 1.218).
-                .ubo, .ubo_indirect, .ssbo, .ssbo_indirect, .ssbo_atomic, .scratch, .scratch_indirect, .shared, .shared_atomic, .image_load => true,
+                .ubo, .ubo_indirect, .ssbo, .ssbo_indirect, .ssbo_atomic, .scratch, .scratch_indirect, .shared, .shared_atomic, .image_load, .image_atomic => true,
                 else => false,
             };
             for (0..4) |j| {
@@ -2669,12 +2822,19 @@ fn restoreLastThrsw(c: *Compile, restore: Restore) void {
     c.lock_scoreboard_on_first_thrsw = restore.scoreboard_lock;
 }
 
-/// emit_frag_end (nir_to_vir.c:2041), for a program that writes no depth,
-/// no sample mask and no image or buffer, and writes a colour: its early
-/// fragment tests are promoted unless it discards or covers by alpha,
-/// nothing reads Z, and Z is written through where they are not.
+/// emit_frag_end (nir_to_vir.c:2041), for a program that writes no sample
+/// mask: its early fragment tests are those it declares, or promoted
+/// where it writes no depth, no image or buffer, and a colour, unless it
+/// discards or covers by alpha; and where they are not early, or it reads
+/// Z, Z is written, its FragDepth or the rasterizer's.
 fn emitFragEnd(e: *Emit) Error!void {
     const c = e.c;
+    // The program's SampleMask, ANDed with the samples the pixel has and
+    // set as them, before anything else (nir_to_vir.c:2043-2048; since
+    // 1.282): v3dv never sets ignore_sample_mask (:2607-2610).
+    if (e.sample_mask) |mask| {
+        _ = try c.addDest(.setmsf, vir.nopReg(), .{try c.add(.@"and", .{ try c.add(.msf, .{}), mask })});
+    }
     // Alpha to coverage where the TLB blends (nir_to_vir.c:2056-2065):
     // the samples FTOC makes of location 0's alpha, kept of those the
     // pixel has (since 1.149); none where the program writes nothing
@@ -2689,29 +2849,50 @@ fn emitFragEnd(e: *Emit) Error!void {
     for (0..compile.most_colors) |rt| {
         if (e.key.cbufs & (@as(u8, 1) << @intCast(rt)) != 0 and hasColorAt(e, @intCast(rt))) has_any_tlb_color_write = true;
     }
-    // There is no sample mask, so early_fragment_tests is promoted where
-    // a colour is written, no storage buffer is named (info.num_ssbos,
+    // early_fragment_tests is promoted where a colour is written, no
+    // SampleMask is (output_sample_mask_index, :2076; since 1.282), no
+    // storage buffer is named (info.num_ssbos,
     // :2074; since 1.168) nor an image, a storage image's or an input
     // attachment's (info.num_images; since 1.219), nothing discards and nothing
     // covers by alpha (nir_to_vir.c:2073-2081; v3dv has no
     // can_earlyz_with_discard), and where it is not the program writes Z
     // (nir_to_vir.c:2098): a program of no colour always does, its one
     // TLB write, where Mesa also says it discards (:2125-2126), which
-    // nothing after reads here. It has no gl_FragDepth, so that Z is the
-    // one the rasterizer made, written through as it is.
-    e.early_fragment_tests = has_any_tlb_color_write and !e.work.uses_ssbo and !e.work.uses_images and !e.uses_discard and !e.key.sample_alpha_to_coverage;
+    // nothing after reads here. That Z is the program's FragDepth where it
+    // writes one, and the one the rasterizer made, written through as it
+    // is, where it does not.
+    //
+    // It starts as the program declares it (EarlyFragmentTests,
+    // spirv_to_nir.c:5241-5244), and the promotion sets it either way,
+    // over a declared one too where the program discards; a program that
+    // writes FragDepth, output_position_index, is not promoted (since
+    // 1.281).
+    const writes_depth = e.frag_depth != null;
+    e.early_fragment_tests = e.work.early_fragment_tests;
+    if (!writes_depth and !e.work.uses_ssbo and !e.work.uses_images and !e.key.sample_alpha_to_coverage and e.sample_mask == null and has_any_tlb_color_write) {
+        e.early_fragment_tests = !e.uses_discard;
+    }
     // A program that reads Z writes it, the V3D 4.2 spec's "If a shader
     // performs a Z read the 'Fragment shader does Z writes' bit in the
     // shader record must be enabled" (nir_to_vir.c:2091-2099; since
     // 1.214).
     if (!e.early_fragment_tests or e.reads_z) {
         e.writes_z = true;
-        const inst = try c.mulDest(.mov, vir.magicReg(.tlbu), .{vir.nopReg()});
-        // The spec says PER_PIXEL is ignored for invariant writes, but
-        // the simulator demands it (nir_to_vir.c:2120).
-        const tlb_specifier = tlb_type_depth | tlb_v42_depth_type_invariant | tlb_sample_mode_per_pixel;
+        // The program's FragDepth, a Z of each pixel's own
+        // (nir_to_vir.c:2104-2110; since 1.281); or the one the
+        // rasterizer made, where the spec says PER_PIXEL is ignored for
+        // invariant writes, but the simulator demands it (:2111-2122).
+        const depth_type = if (writes_depth) tlb_v42_depth_type_per_pixel else tlb_v42_depth_type_invariant;
+        const inst = try c.mulDest(.mov, vir.magicReg(.tlbu), .{e.frag_depth orelse vir.nopReg()});
+        const tlb_specifier = tlb_type_depth | depth_type | tlb_sample_mode_per_pixel;
         inst.uniform = try c.getUniformIndex(.constant, tlb_specifier | 0xffffff00);
         inst.is_tlb_z_write = true;
+    } else if (!has_any_tlb_color_write) {
+        // Early tests it declared, and no colour the subpass takes: no TLB
+        // write at all, which Mesa's own comment says a fragment program
+        // always needs (nir_to_vir.c:2123-2128) and which it would emit.
+        // Refused rather than risk the QPU never ending (since 1.281).
+        return Error.Outputs;
     }
     // Each render target in turn (nir_to_vir.c:2142-2143), up to this
     // device's (`compile.most_colors`) where Mesa goes to

@@ -203,6 +203,10 @@ pub const State = struct {
     /// `stats.clipped`, as llvmpipe counts a line or a point once and not
     /// as the triangles facet draws it with. (Since 1.92.)
     rectangles: bool = false,
+    /// And those rectangles are points, whose fragments are given their
+    /// coordinate across the point (`shader.Fragments.point`, since
+    /// 1.280).
+    points: bool = false,
     front: setup.Winding = .counter_clockwise,
     /// The depth test, on a target with depth; null, and the depth is
     /// neither tested nor written.
@@ -258,6 +262,20 @@ pub const State = struct {
     /// (`alpha_to_coverage_enable`, `Batch.coverByAlpha`). It drops what
     /// it cuts as `discards` drops a pixel. (Since 1.108.)
     alpha_to_coverage: bool = false,
+    /// The fragment function writes each pixel's depth
+    /// (`shader.Fragments.depths`), FragDepth: the tests wait for it and
+    /// are made at what it wrote (`Shading.writes_depth`, since 1.281).
+    writes_depth: bool = false,
+    /// The tests are made before the fragment function, and the depth
+    /// written there, whatever it drops or writes: SPIR-V's
+    /// EarlyFragmentTests, llvmpipe's EARLY_DEPTH_TEST | EARLY_DEPTH_WRITE
+    /// (lp_state_fs.c:767-768; since 1.281).
+    early_tests: bool = false,
+    /// The fragment function writes each pixel's sample mask
+    /// (`shader.Fragments.sample_masks`), SampleMask: the samples it
+    /// clears are dropped after it, and it drops them as `discards` drops
+    /// a pixel (`Batch.coverBySampleMask`, since 1.282).
+    writes_sample_mask: bool = false,
     /// Each colour the function wrote is given an alpha of one, after
     /// `alpha_to_coverage` has read its own (`alpha_to_one_enable`,
     /// `Batch.alphaToOne`; since 1.265).
@@ -346,12 +364,24 @@ const Shading = struct {
     alpha_to_coverage: bool,
     /// `State.alpha_to_one`. (Since 1.265.)
     alpha_to_one: bool,
+    /// The tests are made at the depths the fragment function wrote
+    /// (`Batch.takeDepths`), and `late` (since 1.281).
+    writes_depth: bool,
+    /// The buffer's whole units, which a depth the function wrote is
+    /// taken into (`setup.Depth.unitsOf`; since 1.281).
+    units: f64,
+    /// `State.writes_sample_mask`. (Since 1.282.)
+    writes_sample_mask: bool,
     /// What a quad's samples are cut to at four samples a pixel, bit
     /// 4s + i sample s of its pixel i (`walk.sampleMask`): each of
     /// `State.sample_mask`'s four bits spread over its sample's four, as
     /// llvmpipe ANDs each sample's coverage with that sample's bit
     /// (lp_state_fs.c:3505-3513). (Since 1.103.)
     sample_bits: u16,
+    /// `State.sample_mask`'s four bits, which a pixel with no sample left
+    /// is placed by for a varying decorated Centroid
+    /// (`shader.Fragments.pipeline_sample_mask`; since 1.285).
+    sample_mask: u32,
     /// What a query counts of the pixels (`State.samples`).
     samples: ?[*]u64,
     fragments: ?[*]u64,
@@ -363,6 +393,9 @@ const Shading = struct {
     drawn: ?[*]const u8,
     /// `State.written`. (Since 1.226.)
     written: shader.Written,
+    /// `State.points`: a triangle's planes are followed by the point's
+    /// two (since 1.280).
+    points: bool = false,
 };
 
 /// A triangle set up for the tiles: its planes follow it.
@@ -501,14 +534,24 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
     // depth attachment has whether this draw tests it or not, as in
     // Vulkan.
     const has_plane = target.attachments.depth.used;
-    const by_pixel = stencil != null or clamp != null or (bounds != null and has_plane);
+    // A depth the function writes is tested once it has run, which the
+    // pixel at a time way does (`Shading.late`): llvmpipe's LATE_DEPTH_TEST
+    // | LATE_DEPTH_WRITE for a shader that writes FRAG_RESULT_DEPTH, unless
+    // it declares its tests early (lp_state_fs.c:767-791). With no depth
+    // test there is nothing to test it in (since 1.281).
+    const writes_depth = depth and state.writes_depth and !state.early_tests;
+    const by_pixel = stencil != null or clamp != null or (bounds != null and has_plane) or writes_depth;
     // The stencil is written where either face's write mask is not 0
     // (lp_state_fs.c:780-785), the masks as the pipeline gives them
     // (lvp_execute.c:1028-1029).
     const writes_stencil = if (stencil) |faces| faces[0].write_mask != 0 or faces[1].write_mask != 0 else false;
     // Alpha to coverage drops samples after the function as a form that
-    // drops pixels does (lp_state_fs.c:772-776).
-    const drops = state.discards or state.alpha_to_coverage;
+    // drops pixels does (lp_state_fs.c:772-776). Under early tests
+    // neither holds the depth back: it is tested and written before the
+    // function, a pixel it drops leaving it behind (:767-768; since
+    // 1.281). A function that writes SampleMask drops what it clears as
+    // well (:774-775; since 1.282).
+    const drops = (state.discards or state.alpha_to_coverage or state.writes_sample_mask) and !state.early_tests;
     const shading = target.arena.create(Shading) orelse return error.OutOfMemory;
     shading.* = .{
         .fragment = state.fragment,
@@ -532,10 +575,14 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
         .clamp = clamp,
         .bounds = if (has_plane) bounds else null,
         .discards = drops,
-        .late = drops and writes_stencil,
+        .late = drops and writes_stencil or writes_depth,
         .alpha_to_coverage = state.alpha_to_coverage,
         .alpha_to_one = state.alpha_to_one,
+        .writes_depth = writes_depth,
+        .units = whole,
+        .writes_sample_mask = state.writes_sample_mask,
         .sample_bits = sampleBits(state.sample_mask),
+        .sample_mask = state.sample_mask & 0xF,
         .samples = state.samples,
         .fragments = state.fragments,
         // What the part draws into, as the image holds it: a descriptor
@@ -543,6 +590,7 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
         // given the tile for it instead (since 1.65).
         .drawn = if (state.reads_target and target.surface_count > 0) target.surfaceAt(0).pixels else null,
         .written = state.written,
+        .points = state.points,
     };
     const test_kind: Test = if (by_pixel) .stencil else if (!depth) .off else switch (compare) {
         .less => .less,
@@ -605,6 +653,10 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
         }
         const which = [3]usize{ indices[at], indices[at + 1], indices[at + 2] };
         if (which[0] >= count or which[1] >= count or which[2] >= count) continue;
+        // A point's square on the surface, of its corners as they were
+        // made, before any cut: either of its two triangles has three of
+        // the four, and so the whole square between them (since 1.280).
+        const square: ?[4]f32 = if (state.points) squareOf(vertices, stride, which, state.viewport) else null;
         const code = [3]u8{ codes[which[0]], codes[which[1]], codes[which[2]] };
         // Wholly outside one side of the view: for a draw that clamps,
         // the depth planes do not count among the sides.
@@ -619,12 +671,12 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
                 p.* = position(vertices, stride, k);
                 c.* = vertices[k * stride + 4 ..].ptr;
             }
-            try set.one(positions, carried);
+            try set.one(positions, carried, square);
             continue;
         }
         target.stats.cut += 1;
         switch (width) {
-            inline else => |bucket| try cutUp(bucket.width(), &set, vertices, stride, which, guard),
+            inline else => |bucket| try cutUp(bucket.width(), &set, vertices, stride, which, guard, square),
         }
     }
 }
@@ -632,7 +684,7 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
 /// One triangle cut by the near plane and the guard band, and each piece
 /// of what is left set up. `width` is the clip vertex's bucket
 /// (`clipWidth`), so a draw carrying few varyings copies little.
-fn cutUp(comptime width: u32, set: *const SetUp, vertices: []const f32, stride: u32, which: [3]usize, guard: setup.Guard) error{OutOfMemory}!void {
+fn cutUp(comptime width: u32, set: *const SetUp, vertices: []const f32, stride: u32, which: [3]usize, guard: setup.Guard, square: ?[4]f32) error{OutOfMemory}!void {
     const Vertex = setup.ClipVertex(width);
     const varyings = set.state.varyings;
     var corners: [3]Vertex = undefined;
@@ -646,8 +698,37 @@ fn cutUp(comptime width: u32, set: *const SetUp, vertices: []const f32, stride: 
     if (made < 3) return;
     for (1..made - 1) |k| {
         const three = [3]*const Vertex{ &polygon[0], &polygon[k], &polygon[k + 1] };
-        try set.one(.{ &three[0].position, &three[1].position, &three[2].position }, .{ &three[0].values, &three[1].values, &three[2].values });
+        try set.one(.{ &three[0].position, &three[1].position, &three[2].position }, .{ &three[0].values, &three[1].values, &three[2].values }, square);
     }
+}
+
+/// The square of the point a rectangle's triangle `which` is half of,
+/// on the surface: its left, top, right and bottom, in pixels, whichever
+/// way up the viewport has it (since 1.280).
+fn squareOf(vertices: []const f32, stride: u32, which: [3]usize, viewport: setup.Viewport) [4]f32 {
+    var square = [4]f32{ std.math.inf(f32), std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) };
+    for (which) |k| {
+        const p = position(vertices, stride, k);
+        const inverse_w = 1 / @max(p[3], setup.least_w);
+        const x = viewport.x + (p[0] * inverse_w + 1) * viewport.width / 2;
+        const y = viewport.y + (p[1] * inverse_w + 1) * viewport.height / 2;
+        square = .{ @min(square[0], x), @min(square[1], y), @max(square[2], x), @max(square[3], y) };
+    }
+    return square;
+}
+
+/// PointCoord's s and t over a triangle of the point `square`, from the
+/// centre of the pixel at its box's top left as the other planes are: 1
+/// over the point's size a pixel, and half a pixel in at the square's
+/// corner, llvmpipe's texcoord_coef with the origin at the upper left
+/// (lp_setup_point.c:107-160; since 1.280).
+fn pointPlanes(made: *const setup.Triangle, square: [4]f32) [2]shader.Plane {
+    const across = 1 / @max(square[2] - square[0], std.math.floatMin(f32));
+    const down = 1 / @max(square[3] - square[1], std.math.floatMin(f32));
+    return .{
+        .{ .origin = (@as(f32, @floatFromInt(made.left)) + 0.5 - square[0]) * across, .dx = across, .dy = 0 },
+        .{ .origin = (@as(f32, @floatFromInt(made.top)) + 0.5 - square[1]) * down, .dx = 0, .dy = down },
+    };
 }
 
 /// Vertex `k`'s position.
@@ -679,7 +760,7 @@ const SetUp = struct {
 
     /// One triangle in clip space projected, culled and set up: its
     /// vertices' positions, and what each carries.
-    fn one(set: SetUp, positions: [3]*const [4]f32, carried: [3][*]const f32) error{OutOfMemory}!void {
+    fn one(set: SetUp, positions: [3]*const [4]f32, carried: [3][*]const f32, square: ?[4]f32) error{OutOfMemory}!void {
         const target = set.target;
         const state = set.state;
         // Out of clipping, and counted so before anything below drops it.
@@ -719,7 +800,8 @@ const SetUp = struct {
         const frame_samples: u32 = if (set.samples == 1) 1 else 0xF;
         if (state.sample_mask & frame_samples == 0) return;
         const plane_count = set.shading.plane_count;
-        const bytes = @sizeOf(Triangle) + plane_count * @sizeOf(shader.Plane);
+        // A point's two after them (since 1.280).
+        const bytes = @sizeOf(Triangle) + (plane_count + @as(u32, if (square != null) 2 else 0)) * @sizeOf(shader.Plane);
         const memory = target.arena.allocate(bytes, @alignOf(Triangle)) orelse return error.OutOfMemory;
         const triangle: *Triangle = @ptrCast(@alignCast(memory));
         triangle.* = .{
@@ -735,10 +817,15 @@ const SetUp = struct {
             .shading = set.shading,
             .depth = if (set.depth) depthOf(&made, projected, state, setup.Depth.unitsOf(target.attachments.depth.bits)) else undefined,
             .least_inverse_w = @min(projected[0].inverse_w, projected[1].inverse_w, projected[2].inverse_w),
-            .face = faceOf(&projected, state.front),
+            // A rectangle's winding is not a face: a point or a line is
+            // front facing, to its stencil test and to FrontFacing, as
+            // llvmpipe's are (lp_setup_point.c:486-491, lp_setup_line.c:
+            // 648-653; since 1.280).
+            .face = if (state.rectangles) 0 else faceOf(&projected, state.front),
         };
         const planes: [*]shader.Plane = @ptrFromInt(@intFromPtr(triangle) + @sizeOf(Triangle));
         planesOf(&made, &projected, carried, planes[0..plane_count]);
+        if (square) |of| planes[plane_count..][0..2].* = pointPlanes(&made, of);
         bins.sortForWalk(&triangle.header.edges);
         try target.addPending(&triangle.header);
     }
@@ -881,6 +968,7 @@ fn Rasterize(comptime kind: Test, comptime samples: u32, comptime Kept: type) ty
                     z_lower +%= two_steps;
                 }) {
                     var mask: u16 = if (samples == 1) 0 else walk.sampleMask(upper_runs, lower_runs, x) & sample_bits;
+                    const sampled = mask;
                     const covered = if (samples > 1) walk.pixelsOf(mask) else @as(u4, @intFromBool(upper.holds(x))) | @as(u4, @intFromBool(upper.holds(x + 1))) << 1 |
                         @as(u4, @intFromBool(lower.holds(x))) << 2 | @as(u4, @intFromBool(lower.holds(x + 1))) << 3;
                     var kept = covered;
@@ -929,7 +1017,10 @@ fn Rasterize(comptime kind: Test, comptime samples: u32, comptime Kept: type) ty
                     }
                     if (kept == 0) continue;
                     batch.quads[count] = .{ .x = @intCast(x), .y = @intCast(y), .covered = covered, .kept = kept };
-                    if (samples > 1) batch.masks[count] = mask;
+                    if (samples > 1) {
+                        batch.masks[count] = mask;
+                        batch.coverage[count] = sampled;
+                    }
                     count += 1;
                     if (count == batch_quads) {
                         batch.count = count;
@@ -1122,6 +1213,13 @@ const Batch = struct {
     /// quad (since 1.105). In the depth's units, 32 bits each (since
     /// 1.223).
     depths: [batch_quads][4]u32,
+    /// What a function that writes SampleMask writes,
+    /// `shader.Fragments.sample_masks` (since 1.282).
+    sample_masks: [batch_quads][4]u32,
+    /// Each quad's samples covered at four samples a pixel, as `masks`
+    /// starts before the tests cut it: `shader.Fragments.coverage`, which
+    /// SampleMaskIn reads. Not written at one. (Since 1.282.)
+    coverage: [batch_quads]u16,
     /// Whether that is what happens, worked out once a triangle.
     deferred_depth: bool,
     /// The face of the triangle seen, for the tests made after the
@@ -1174,6 +1272,27 @@ const Batch = struct {
             // 1.113); and so does one past the frame's planes (since
             // 1.230).
             .output_count = shading.output_count,
+            .front_facing = triangle.face == 0,
+            // The batch's own depths, which hold the walk's until the
+            // function writes its own over them (`takeDepths`): at four
+            // samples a pixel the walk holds its in the tile's
+            // `batch_depths` and these are free (since 1.281).
+            .depths = @ptrCast(&batch.depths),
+            .sample_masks = &batch.sample_masks,
+            // The samples each covers, at four samples a pixel (since
+            // 1.282).
+            .coverage = if (tile.samples > 1) &batch.coverage else null,
+            // The samples left when the function is called, and the
+            // pipeline's mask: where a varying decorated Centroid is
+            // taken (since 1.285).
+            .tested = if (tile.samples > 1) &batch.masks else null,
+            .pipeline_sample_mask = shading.sample_mask,
+        };
+        // A point's coordinate, moved to the tile's corner as the planes
+        // are (since 1.280).
+        if (shading.points) for (&batch.fragments.point, given[shading.plane_count..][0..2]) |*plane, from| {
+            plane.* = from;
+            plane.origin += from.dx * across + from.dy * down;
         };
         // A function that writes several colours at once writes them one
         // after another, so they go in the one run the tile keeps for its
@@ -1241,6 +1360,11 @@ const Batch = struct {
         // After the coverage, which reads the alpha the function wrote
         // (lp_state_fs.c:1216-1230, after :1180-1214).
         if (batch.shading.alpha_to_one) batch.alphaToOne();
+        // The samples it kept of its SampleMask (lp_state_fs.c:1232-1256,
+        // after the alpha; since 1.282).
+        if (batch.shading.writes_sample_mask) batch.coverBySampleMask(samples);
+        // The depths it wrote, which the tests are made at (since 1.281).
+        if (batch.shading.writes_depth) batch.takeDepths(samples);
         // After it, not before: the quads' `kept` is what the function left.
         if (batch.shading.late) {
             batch.testLate(samples, Kept);
@@ -1496,6 +1620,30 @@ const Batch = struct {
         }
     }
 
+    /// Each quad's pixels cut to those the sample mask the function wrote
+    /// keeps (`shader.Fragments.sample_masks`), SampleMask. At one sample
+    /// a pixel a pixel is kept where bit 0 is set, as lavapipe's
+    /// no_ms_sample_mask_out has llvmpipe kill it where it is not
+    /// (lvp_execute.c:6365, lp_state_fs.c:1242-1246); at four sample s of
+    /// pixel i is kept where bit s is, as llvmpipe ANDs each sample's mask
+    /// with that bit (:1339-1350). Under early tests the depth was written
+    /// in the walk, and only the colours are cut, as llvmpipe ANDs it in
+    /// after the depth there (:1452-1466). (Since 1.282.)
+    fn coverBySampleMask(batch: *Batch, comptime samples: u32) void {
+        @setRuntimeSafety(false);
+        for (batch.quads[0..batch.count], batch.sample_masks[0..batch.count], 0..) |*quad, written, k| {
+            var keep: u16 = 0;
+            inline for (0..4) |i| {
+                inline for (0..samples) |sample| {
+                    if (written[i] >> sample & 1 != 0) keep |= @as(u16, 1) << (4 * sample + i);
+                }
+            }
+            if (samples == 1) {
+                quad.kept &= @truncate(keep);
+            } else batch.masks[k] &= keep;
+        }
+    }
+
     /// Each colour the function wrote given an alpha of one
     /// (`alpha_to_one_enable`, since 1.265): at each location it writes,
     /// 0xFF as the byte of 0xAARRGGBB, and 1.0's word as the fourth of
@@ -1514,6 +1662,38 @@ const Batch = struct {
         const one: u32 = @bitCast(@as(f32, 1));
         for (batch.fragments.values[0..quads]) |*quad| {
             for (quad) |*words| words[3] = one;
+        }
+    }
+
+    /// The depths the fragment function wrote, its FragDepth
+    /// (`shader.Fragments.depths`), made what `testLate` tests: held to 0
+    /// to 1, and to the viewport's range where the draw clamps, as
+    /// llvmpipe's late test takes the shader's z (lp_state_fs.c:1361-1380,
+    /// `lp_build_depth_clamp` :350-404, which clamps to 0 to 1 where the
+    /// format is not of floats or the device has no
+    /// VK_EXT_depth_range_unrestricted, :4573-4575), in the buffer's units
+    /// as the walk rounds its own (`setup.Depth.of`). At four samples a
+    /// pixel each of its samples is given the pixel's, llvmpipe's z_out
+    /// being the pixel's where it is not shaded a sample at a time
+    /// (:1259-1268). A NaN is held to 0. (Since 1.281.)
+    fn takeDepths(batch: *Batch, comptime samples: u32) void {
+        @setRuntimeSafety(false);
+        const written: *const [batch_quads][4]f32 = @ptrCast(&batch.depths);
+        const whole = batch.shading.units;
+        for (0..batch.count) |k| {
+            var made: [4]u32 = undefined;
+            inline for (&made, written[k]) |*into, given| {
+                // @max takes 0 over a NaN.
+                const held_in = @min(@max(given, 0), 1);
+                var unit: u64 = @intFromFloat(@as(f64, held_in) * whole + 0.5);
+                if (batch.shading.clamp) |range| unit = @min(@max(unit, range[0]), range[1]);
+                into.* = @intCast(unit);
+            }
+            if (samples == 1) {
+                batch.depths[k] = made;
+            } else inline for (0..samples) |sample| {
+                batch.tile.batch_depths.?[k][4 * sample ..][0..4].* = made;
+            }
         }
     }
 

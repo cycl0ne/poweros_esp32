@@ -122,12 +122,30 @@ pub const Op = enum(u16) {
     spec_constant_composite = 51,
     spec_constant_op = 52,
     function = 54,
+    // A function's parameter, and a block that is never reached, which
+    // vtn reads as a return (branch_type_for_terminator,
+    // vtn_structured_cfg.c:974-977; since 1.278).
+    function_parameter = 55,
     function_end = 56,
     function_call = 57,
     variable = 59,
+    // A pointer to one texel of a storage image, which only an atomic
+    // reads or writes through: vtn's image pointer (spirv_to_nir.c:
+    // 3796-3808; since facet 1.284).
+    image_texel_pointer = 60,
     load = 61,
     store = 62,
+    // A copy of what one pointer points at into what another does, and an
+    // access chain whose indexes are in its bounds: vtn's
+    // vtn_variable_copy, and the same deref chain as OpAccessChain's
+    // (vtn_variables.c:2876-2883, :2962-2995; since 1.279).
+    copy_memory = 63,
     access_chain = 65,
+    in_bounds_access_chain = 66,
+    // The length of a storage buffer's runtime array, from its range:
+    // vtn's nir_deref_buffer_array_length (vtn_variables.c:3158-3195;
+    // since 1.279).
+    array_length = 68,
     decorate = 71,
     member_decorate = 72,
     // A group of decorations, and the ids and members they are given to:
@@ -136,6 +154,11 @@ pub const Op = enum(u16) {
     decoration_group = 73,
     group_decorate = 74,
     group_member_decorate = 75,
+    // One float or integer of a vector at an index computed at run time,
+    // read or replaced: vtn's nir_vector_extract and nir_vector_insert
+    // (spirv_to_nir.c:4696-4705; since facet 1.277).
+    vector_extract_dynamic = 77,
+    vector_insert_dynamic = 78,
     vector_shuffle = 79,
     composite_construct = 80,
     composite_extract = 81,
@@ -192,6 +215,8 @@ pub const Op = enum(u16) {
     convert_f_to_s = 110,
     convert_s_to_f = 111,
     convert_u_to_f = 112,
+    // A float rounded to a half's precision and range (since facet 1.277).
+    quantize_to_f16 = 116,
     bitcast = 124,
     s_negate = 126,
     f_negate = 127,
@@ -207,6 +232,10 @@ pub const Op = enum(u16) {
     u_mod = 137,
     s_rem = 138,
     s_mod = 139,
+    // The remainders of a float divided by another, the quotient
+    // truncated and floored (since facet 1.277).
+    f_rem = 140,
+    f_mod = 141,
     vector_times_scalar = 142,
     matrix_times_scalar = 143,
     vector_times_matrix = 144,
@@ -214,6 +243,12 @@ pub const Op = enum(u16) {
     matrix_times_matrix = 146,
     outer_product = 147,
     dot = 148,
+    // A sum and its carry, a difference and its borrow, and a product's
+    // two words, unsigned and signed: structs of two (since facet 1.277).
+    i_add_carry = 149,
+    i_sub_borrow = 150,
+    u_mul_extended = 151,
+    s_mul_extended = 152,
     // Whether any or all of a vector of bools are true, and whether a
     // float is a NaN or an infinity (since facet 1.275).
     any = 154,
@@ -302,6 +337,7 @@ pub const Op = enum(u16) {
     kill = 252,
     returns = 253,
     return_value = 254,
+    @"unreachable" = 255,
     no_line = 317,
     _,
 };
@@ -310,10 +346,11 @@ pub const Capability = enum(u32) { matrix = 0, shader = 1, geometry = 2, tessell
 pub const AddressingModel = enum(u32) { logical = 0, _ };
 pub const MemoryModel = enum(u32) { simple = 0, glsl450 = 1, _ };
 pub const ExecutionModel = enum(u32) { vertex = 0, tessellation_control = 1, tessellation_evaluation = 2, geometry = 3, fragment = 4, gl_compute = 5, _ };
-pub const ExecutionMode = enum(u32) { origin_upper_left = 7, origin_lower_left = 8, early_fragment_tests = 9, depth_replacing = 12, local_size = 17, _ };
-pub const StorageClass = enum(u32) { uniform_constant = 0, input = 1, uniform = 2, output = 3, workgroup = 4, cross_workgroup = 5, private = 6, function = 7, push_constant = 9, _ };
-pub const Decoration = enum(u32) { relaxed_precision = 0, spec_id = 1, block = 2, buffer_block = 3, row_major = 4, col_major = 5, array_stride = 6, matrix_stride = 7, built_in = 11, no_perspective = 13, flat = 14, non_writable = 24, non_readable = 25, location = 30, input_attachment_index = 43, binding = 33, descriptor_set = 34, offset = 35, _ };
-pub const BuiltIn = enum(u32) { position = 0, point_size = 1, clip_distance = 3, cull_distance = 4, frag_coord = 15, frag_depth = 22, num_workgroups = 24, workgroup_size = 25, workgroup_id = 26, local_invocation_id = 27, global_invocation_id = 28, local_invocation_index = 29, vertex_index = 42, instance_index = 43, _ };
+pub const ExecutionMode = enum(u32) { origin_upper_left = 7, origin_lower_left = 8, early_fragment_tests = 9, depth_replacing = 12, depth_greater = 14, depth_less = 15, depth_unchanged = 16, local_size = 17, _ };
+/// Image (11) is what an OpImageTexelPointer points into (since 1.284).
+pub const StorageClass = enum(u32) { uniform_constant = 0, input = 1, uniform = 2, output = 3, workgroup = 4, cross_workgroup = 5, private = 6, function = 7, push_constant = 9, image = 11, _ };
+pub const Decoration = enum(u32) { relaxed_precision = 0, spec_id = 1, block = 2, buffer_block = 3, row_major = 4, col_major = 5, array_stride = 6, matrix_stride = 7, built_in = 11, no_perspective = 13, flat = 14, centroid = 16, invariant = 18, restrict = 19, aliased = 20, @"volatile" = 21, coherent = 23, non_writable = 24, non_readable = 25, uniform = 26, location = 30, input_attachment_index = 43, binding = 33, descriptor_set = 34, offset = 35, _ };
+pub const BuiltIn = enum(u32) { position = 0, point_size = 1, clip_distance = 3, cull_distance = 4, frag_coord = 15, point_coord = 16, front_facing = 17, sample_mask = 20, frag_depth = 22, helper_invocation = 23, num_workgroups = 24, workgroup_size = 25, workgroup_id = 26, local_invocation_id = 27, global_invocation_id = 28, local_invocation_index = 29, vertex_index = 42, instance_index = 43, _ };
 /// The instructions of the extended set GLSL.std.450, by the numbers its
 /// specification gives them (GLSL.std.450.h), which an OpExtInst names.
 /// Read out of glslc's modules as well: Normalize 69, FClamp 43, FMix 46,
@@ -872,6 +909,20 @@ pub const Seen = struct {
     /// Whether the body can drop a pixel (`OpKill`), which decides where
     /// a pipeline's depth is written.
     discards: bool = false,
+    /// Whether a variable is decorated FragDepth, vtn's
+    /// FRAG_RESULT_DEPTH (vtn_variables.c:1031-1034): the pixel's depth
+    /// is what the program writes, and its tests wait for it (since
+    /// 1.281).
+    writes_depth: bool = false,
+    /// Whether the entry point declares EarlyFragmentTests
+    /// (spirv_to_nir.c:5241-5244): the tests are made before the program
+    /// runs, whatever it drops or writes (since 1.281).
+    early_fragment_tests: bool = false,
+    /// Whether an output is decorated SampleMask, vtn's
+    /// FRAG_RESULT_SAMPLE_MASK (vtn_variables.c:1019-1023): the program
+    /// cuts the samples it is called for, and its depth waits for it as
+    /// for a discard (since 1.282).
+    writes_sample_mask: bool = false,
     /// How many instructions the body holds, the terminators among them.
     instructions: u32 = 0,
 };
@@ -903,32 +954,42 @@ pub const Profile = struct {
     image_operands: []const ImageOperands = &.{},
     /// How many ids it will make room for.
     most_ids: u32 = 1024,
+    /// Takes whatever a well-formed module holds, each `takes` answering
+    /// yes: `reading_profile`'s (since 1.282).
+    everything: bool = false,
 
     pub fn takes(profile: Profile, op: Op) bool {
+        if (profile.everything) return true;
         for (profile.opcodes) |each| if (each == op) return true;
         return false;
     }
     pub fn takesCapability(profile: Profile, capability: Capability) bool {
+        if (profile.everything) return true;
         for (profile.capabilities) |each| if (each == capability) return true;
         return false;
     }
     pub fn takesStorage(profile: Profile, class: StorageClass) bool {
+        if (profile.everything) return true;
         for (profile.storage_classes) |each| if (each == class) return true;
         return false;
     }
     pub fn takesDim(profile: Profile, dim: Dim) bool {
+        if (profile.everything) return true;
         for (profile.image_dims) |each| if (each == dim) return true;
         return false;
     }
     pub fn takesStorageFormat(profile: Profile, format: ImageFormat) bool {
+        if (profile.everything) return true;
         for (profile.storage_formats) |each| if (each == format) return true;
         return false;
     }
     pub fn takesStage(profile: Profile, stage: ExecutionModel) bool {
+        if (profile.everything) return true;
         for (profile.stages) |each| if (each == stage) return true;
         return false;
     }
     pub fn takesImageOperand(profile: Profile, operand: ImageOperands) bool {
+        if (profile.everything) return true;
         for (profile.image_operands) |each| if (each == operand) return true;
         return false;
     }
@@ -1000,6 +1061,14 @@ pub const facet_profile: Profile = .{
     .image_operands = &.{.const_offset},
     .most_ids = 1024,
 };
+
+/// A profile that refuses nothing a well-formed module may hold, for
+/// reading what a module says of itself (`Seen`) whatever a device takes:
+/// the cores' pipeline reads its fragment words' FragDepth,
+/// EarlyFragmentTests and SampleMask with it, which a module of opcodes
+/// outside facet's own format declares as well, integer arithmetic say
+/// (since 1.282). A module that is not one is still a fault.
+pub const reading_profile: Profile = .{ .opcodes = &.{}, .most_ids = most_ids, .everything = true };
 
 /// One instruction of a module.
 pub const Instruction = struct {
@@ -1076,6 +1145,9 @@ pub fn look(words: []const u32, profile: Profile) Outcome {
     var entry_points: u32 = 0;
     var modes: u32 = 0;
     var functions: u32 = 0;
+    // The variables decorated SampleMask, which of an input and an
+    // output each is said where it is declared (since 1.282).
+    var sample_masks: [2]u32 = @splat(0);
     // The ids of the pointer types declared, with the storage class each
     // points into, so that a variable's class is known from its type as
     // well as from its own operand.
@@ -1105,6 +1177,7 @@ pub fn look(words: []const u32, profile: Profile) Outcome {
             .execution_mode => {
                 if (operands.len < 2) return .{ .fault = .truncated_instruction };
                 modes += 1;
+                if (operands[1] == @intFromEnum(ExecutionMode.early_fragment_tests)) seen.early_fragment_tests = true;
             },
             .decorate => {
                 if (operands.len < 2) return .{ .fault = .truncated_instruction };
@@ -1113,6 +1186,10 @@ pub fn look(words: []const u32, profile: Profile) Outcome {
                 // A location is a literal after the two, and a decoration
                 // without it is cut short.
                 if (which == .location and operands.len < 3) return .{ .fault = .truncated_instruction };
+                if (which == .built_in and operands.len >= 3 and operands[2] == @intFromEnum(BuiltIn.frag_depth)) seen.writes_depth = true;
+                if (which == .built_in and operands.len >= 3 and operands[2] == @intFromEnum(BuiltIn.sample_mask)) {
+                    if (sample_masks[0] == 0) sample_masks[0] = operands[0] else sample_masks[1] = operands[0];
+                }
             },
             .type_image => {
                 if (operands.len < 8) return .{ .fault = .truncated_instruction };
@@ -1154,6 +1231,7 @@ pub fn look(words: []const u32, profile: Profile) Outcome {
                 if (operands.len < 3) return .{ .fault = .truncated_instruction };
                 const class: StorageClass = @enumFromInt(operands[2]);
                 if (!profile.takesStorage(class)) return .{ .fault = .storage_class_refused };
+                if (class == .output and operands[1] != 0 and (operands[1] == sample_masks[0] or operands[1] == sample_masks[1])) seen.writes_sample_mask = true;
                 switch (class) {
                     .input => seen.inputs += 1,
                     .output => seen.outputs += 1,

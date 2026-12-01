@@ -1292,10 +1292,17 @@ pub const FORMAT_FEATURE_SAMPLED_IMAGE: u32 = 1 << 0;
 /// A `storage_image` descriptor of this format may be written through by a
 /// shader function (`shader.Resources.written`).
 pub const FORMAT_FEATURE_STORAGE_IMAGE: u32 = 1 << 1;
+/// Its texels may be changed by an atomic: a SPIR-V program's through an
+/// OpImageTexelPointer, a shader function's by `texture.Texture.atomicAt`
+/// (since 1.284).
+pub const FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC: u32 = 1 << 2;
 /// A BufferView of this format may be read by a shader function, and with
 /// `STORAGE_TEXEL_BUFFER` written through as well.
 pub const FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER: u32 = 1 << 3;
 pub const FORMAT_FEATURE_STORAGE_TEXEL_BUFFER: u32 = 1 << 4;
+/// A storage BufferView of it the same, by `shader.Texels.atomicAt` (since
+/// 1.284).
+pub const FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC: u32 = 1 << 5;
 pub const FORMAT_FEATURE_VERTEX_BUFFER: u32 = 1 << 6;
 pub const FORMAT_FEATURE_COLOR_ATTACHMENT: u32 = 1 << 7;
 pub const FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND: u32 = 1 << 8;

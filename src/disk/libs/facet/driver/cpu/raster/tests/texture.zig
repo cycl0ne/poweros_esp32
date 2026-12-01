@@ -919,3 +919,173 @@ test "a depth of 24 bits: kept in the top of its word, the byte below left alone
     made.putLayer(0, 0, 0, 0, 0xFF_FFFF);
     try testing.expectEqual(white, made.colorAt(0, 0, 0, 0));
 }
+
+test "a gather reads the four texels a bilinear sample would mix, red (i0, j1), green (i1, j1), blue (i1, j0) and alpha (i0, j0), one channel of each, at the offset and wrapped, or each compared (since facet 1.268)" {
+    // Red 0x10 x + y, green 0x10 y + x, blue 0x80 | x, alpha 0xF0 | y:
+    // each texel its own red and green.
+    var texels: [64 * 8]u8 align(8) = @splat(0);
+    var made = try Texture.init(.argb8888, 8, 8, 1, &texels);
+    for (0..8) |y| for (0..8) |x| {
+        const u: u32 = @intCast(x);
+        const v: u32 = @intCast(y);
+        made.setColor(0, 0, u, v, (0xF0 | v) << 24 | (0x10 * u + v) << 16 | (0x10 * v + u) << 8 | (0x80 | u));
+    };
+    const sampler = Sampler{};
+    // At (2.8, 5.1) in texels: i0 2, i1 3, j0 4, j1 5.
+    const point = Point{ .u = 2.8 / 8.0, .v = 5.1 / 8.0 };
+    try testing.expectEqual(@as(u32, 0x2425_3534), texture.gatherBy(&made, &sampler, 0, point, 0));
+    try testing.expectEqual(@as(u32, 0x4252_5343), texture.gatherBy(&made, &sampler, 0, point, 1));
+    try testing.expectEqual(@as(u32, 0x8282_8383), texture.gatherBy(&made, &sampler, 0, point, 2));
+    try testing.expectEqual(@as(u32, 0xF4F5_F5F4), texture.gatherBy(&made, &sampler, 0, point, 3));
+    // (1, -2) texels away: i0 3, j0 2.
+    var moved = point;
+    moved.offset = .{ 1, -2 };
+    try testing.expectEqual(@as(u32, 0x3233_4342), texture.gatherBy(&made, &sampler, 0, moved, 0));
+    // Past the left edge, repeated: i0 7, i1 0.
+    try testing.expectEqual(@as(u32, 0x7475_0504), texture.gatherBy(&made, &sampler, 0, .{ .u = 0.2 / 8.0, .v = 5.1 / 8.0 }, 0));
+    // Compared, less: the reference below a texel's red passes.
+    const compared = Sampler{ .compare = .less };
+    var referred = point;
+    referred.reference = @as(f32, 0x30) / 255.0;
+    try testing.expectEqual(@as(u32, 0x0000_FFFF), texture.gatherBy(&made, &compared, 0, referred, 0));
+}
+
+test "a level of detail query gives the level a sample would read and the level of detail, the sampler's bias in both, the level held to its clamp and the texture's levels, the nearest of two the even one (since facet 1.269)" {
+    var texels: [32768]u8 align(8) = undefined;
+    try testing.expect(try Texture.bytes(.argb8888, 64, 64, 7) <= texels.len);
+    const made = try Texture.init(.argb8888, 64, 64, 7, &texels);
+    const mixed = Sampler{ .mipmap = .linear };
+    // Four texels a pixel along u: level 2; a quarter of one: -2, which
+    // reads the first level.
+    try testing.expectEqual([2]f32{ 2, 2 }, texture.lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5, .du_dx = 4.0 / 64.0 }));
+    try testing.expectEqual([2]f32{ 0, -2 }, texture.lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5, .dv_dy = 0.25 / 64.0 }));
+    // The longer of the two axes; past the last level, the last.
+    try testing.expectEqual([2]f32{ 3, 3 }, texture.lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5, .du_dx = 2.0 / 64.0, .du_dy = 8.0 / 64.0 }));
+    try testing.expectEqual([2]f32{ 6, 10 }, texture.lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5, .du_dx = 1024.0 / 64.0 }));
+    // A point that does not move: -inf.
+    const still = texture.lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5 });
+    try testing.expectEqual(@as(f32, 0), still[0]);
+    try testing.expect(std.math.isNegativeInf(still[1]));
+    // The bias in both, the level held to 1 and 2.5.
+    const shifted = Sampler{ .mipmap = .linear, .lod_bias = 1.5, .min_lod = 1, .max_lod = 2.5 };
+    try testing.expectEqual([2]f32{ 2.5, 3.5 }, texture.lodBy(&made, &shifted, .{ .u = 0.5, .v = 0.5, .du_dx = 4.0 / 64.0 }));
+    try testing.expectEqual([2]f32{ 1, -1.5 }, texture.lodBy(&made, &shifted, .{ .u = 0.5, .v = 0.5, .du_dx = 0.125 / 64.0 }));
+    // The nearest level: 1.5 is 2 and 2.5 is 2 as well.
+    const nearest = Sampler{ .lod_bias = 0.5 };
+    try testing.expectEqual([2]f32{ 2, 1.5 }, texture.lodBy(&made, &nearest, .{ .u = 0.5, .v = 0.5, .du_dx = 2.0 / 64.0 }));
+    try testing.expectEqual([2]f32{ 2, 2.5 }, texture.lodBy(&made, &nearest, .{ .u = 0.5, .v = 0.5, .du_dx = 4.0 / 64.0 }));
+    try testing.expectEqual([2]f32{ 3, 3.25 }, texture.lodBy(&made, &Sampler{ .lod_bias = -0.75 }, .{ .u = 0.5, .v = 0.5, .du_dx = 16.0 / 64.0 }));
+    // Anisotropic: four samples along 8 texels, at the level of 2.
+    const spreading = Sampler{ .mipmap = .linear, .anisotropy = 4 };
+    try testing.expectEqual([2]f32{ 1, 1 }, texture.lodBy(&made, &spreading, .{ .u = 0.5, .v = 0.5, .du_dx = 8.0 / 64.0, .dv_dy = 2.0 / 64.0 }));
+}
+
+test "an atomic on a texel of R32_UINT or R32_SINT gives the word it held and leaves what each operation makes, a compare-exchange only where the word was the comparator; a texel past the texture, or one of another format, is left alone and reads 0 (since facet 1.284)" {
+    var words: [4 * 4]u32 align(8) = @splat(0);
+    var made = try Texture.init(.r32u, 4, 4, 1, @ptrCast(&words));
+    made.setWholes(0, 0, 1, 2, .{ 0x0000_00F0, 0, 0, 0 });
+    const cases = [_]struct { op: texture.Atomic, value: u32, after: u32 }{
+        .{ .op = .add, .value = 0x10, .after = 0x100 },
+        .{ .op = .add, .value = 0xFFFF_FFFF, .after = 0xFF },
+        .{ .op = .umin, .value = 0x80, .after = 0x80 },
+        .{ .op = .umax, .value = 0xFFFF_FF00, .after = 0xFFFF_FF00 },
+        // Signed, 0xFFFF_FF00 is -256: the smaller and the larger.
+        .{ .op = .smin, .value = 5, .after = 0xFFFF_FF00 },
+        .{ .op = .smax, .value = 5, .after = 5 },
+        .{ .op = .@"or", .value = 0xA0, .after = 0xA5 },
+        .{ .op = .@"and", .value = 0x0F, .after = 0x05 },
+        .{ .op = .xor, .value = 0xFF, .after = 0xFA },
+        .{ .op = .exchange, .value = 0x1234, .after = 0x1234 },
+    };
+    var before: u32 = 0xF0;
+    for (cases) |each| {
+        try testing.expectEqual(before, made.atomicAt(0, 0, 1, 2, each.op, each.value, 0));
+        try testing.expectEqual(@as(i64, each.after), made.wholesAt(0, 0, 1, 2)[0]);
+        before = each.after;
+    }
+    // Not the comparator: the word stays.
+    try testing.expectEqual(@as(u32, 0x1234), made.atomicAt(0, 0, 1, 2, .compare_exchange, 7, 0x99));
+    try testing.expectEqual(@as(i64, 0x1234), made.wholesAt(0, 0, 1, 2)[0]);
+    try testing.expectEqual(@as(u32, 0x1234), made.atomicAt(0, 0, 1, 2, .compare_exchange, 7, 0x1234));
+    try testing.expectEqual(@as(i64, 7), made.wholesAt(0, 0, 1, 2)[0]);
+    // No other texel touched, and one past the edge left alone.
+    try testing.expectEqual(@as(u32, 0), made.atomicAt(0, 0, 4, 0, .add, 1, 0));
+    for (0..4) |y| for (0..4) |x| {
+        if (x == 1 and y == 2) continue;
+        try testing.expectEqual(@as(i64, 0), made.wholesAt(0, 0, @intCast(x), @intCast(y))[0]);
+    };
+    // R32_SINT's word the same; Rg32ui's two words none.
+    made.format = .r32i;
+    try testing.expectEqual(@as(u32, 7), made.atomicAt(0, 0, 1, 2, .smin, @bitCast(@as(i32, -3)), 0));
+    try testing.expectEqual(@as(i64, -3), made.wholesAt(0, 0, 1, 2)[0]);
+    made.format = .rg32u;
+    try testing.expectEqual(@as(u32, 0), made.atomicAt(0, 0, 0, 0, .add, 1, 0));
+    try testing.expectEqual(@as(u32, 0), words[0]);
+}
+
+test "an atomic on a texel of a storage texel buffer of R32_UINT or R32_SINT gives the word it held and changes it; nothing on another format, a buffer only read, or a texel past the last (since facet 1.284)" {
+    const Texels = @import("sdk").facet.shader.Texels;
+    var four: [4]u32 = .{ 5, 0xFFFF_FFF0, 7, 9 };
+    var held = Texels{ .bytes = @ptrCast(&four), .count = 3, .format = .r32u, .writable = true };
+    try testing.expectEqual(@as(u32, 5), held.atomicAt(0, .add, 3, 0));
+    try testing.expectEqual(@as(u32, 8), four[0]);
+    try testing.expectEqual(@as(u32, 0xFFFF_FFF0), held.atomicAt(1, .umin, 4, 0));
+    try testing.expectEqual(@as(u32, 4), four[1]);
+    // Signed: -16 is the smaller of the two.
+    held.format = .r32i;
+    four[1] = @bitCast(@as(i32, -16));
+    try testing.expectEqual(@as(u32, @bitCast(@as(i32, -16))), held.atomicAt(1, .smax, 4, 0));
+    try testing.expectEqual(@as(u32, 4), four[1]);
+    try testing.expectEqual(@as(u32, 7), held.atomicAt(2, .compare_exchange, 1, 7));
+    try testing.expectEqual(@as(u32, 1), four[2]);
+    // Past the last texel: the fourth word is not the buffer's.
+    try testing.expectEqual(@as(u32, 0), held.atomicAt(3, .add, 1, 0));
+    try testing.expectEqual(@as(u32, 9), four[3]);
+    // Of another format, or only read: left alone.
+    held.format = .rgba8888;
+    try testing.expectEqual(@as(u32, 0), held.atomicAt(0, .add, 1, 0));
+    held.format = .r32u;
+    held.writable = false;
+    try testing.expectEqual(@as(u32, 0), held.atomicAt(0, .add, 1, 0));
+    try testing.expectEqual(@as(u32, 8), four[0]);
+}
+
+test "a varying decorated Centroid is placed at the pixel's centre where every sample is left, else at its lowest numbered sample left; with none, at the centre where the pipeline's sample mask has every sample or none, else at its lowest numbered; at one sample a pixel at the centre (since facet 1.285)" {
+    // llvmpipe's calc_centroid_offsets and its nonecovered_pos
+    // (lp_bld_interp.c:190-257, :870-920).
+    const sdk_shader = @import("sdk").facet.shader;
+    const at = sdk_shader.sample_offsets;
+    // Bit 4s + i sample s of pixel i. Pixel 0 every sample, 1 samples 1
+    // and 3, 2 sample 2, 3 none; then pixel 0 sample 3 alone.
+    const tested = [2]u16{ 0x1111 | (1 << 5 | 1 << 13) | 1 << 10, 1 << 12 };
+    var fragments = sdk_shader.Fragments{ .quads = undefined, .count = 2, .colors = undefined, .planes = undefined, .plane_count = 0, .x = 0, .y = 0, .exact = true, .resources = undefined, .tested = &tested };
+    const first = fragments.centroidOffsets(0);
+    try testing.expectEqual([2]f32{ 0, 0 }, first[0]);
+    try testing.expectEqual(at[1], first[1]);
+    try testing.expectEqual(at[2], first[2]);
+    try testing.expectEqual([2]f32{ 0, 0 }, first[3]);
+    try testing.expectEqual(at[3], fragments.centroidOffsets(1)[0]);
+    // A pixel with none: the pipeline's mask of samples 1 and 2 says
+    // sample 1; of all four, or of none, the centre.
+    fragments.pipeline_sample_mask = 0b0110;
+    try testing.expectEqual(at[1], fragments.centroidOffsets(0)[3]);
+    try testing.expectEqual(at[1], fragments.centroidOffsets(1)[1]);
+    fragments.pipeline_sample_mask = 0;
+    try testing.expectEqual([2]f32{ 0, 0 }, fragments.centroidOffsets(0)[3]);
+    // At one sample a pixel there is nothing tested.
+    fragments.tested = null;
+    for (fragments.centroidOffsets(0)) |each| try testing.expectEqual([2]f32{ 0, 0 }, each);
+
+    // A plane taken at each pixel's offset, as llvmpipe adds it to the
+    // pixel's place: 1 + 2x + 3y at the quad at (2, 4).
+    const planes = [1]sdk_shader.Plane{.{ .origin = 1, .dx = 2, .dy = 3 }};
+    fragments.planes = &planes;
+    fragments.plane_count = 1;
+    var rows = sdk_shader.Rows(1).of(&fragments);
+    const offsets = [4][2]f32{ .{ 0, 0 }, at[1], at[2], at[3] };
+    const values: [4]f32 = rows.atOffsets(.{ .x = 2, .y = 4, .covered = 0xF, .kept = 0xF }, offsets)[0];
+    const places = [4][2]f32{ .{ 2, 4 }, .{ 3, 4 }, .{ 2, 5 }, .{ 3, 5 } };
+    for (places, offsets, 0..) |place, offset, i| {
+        try testing.expectApproxEqAbs(1 + 2 * (place[0] + offset[0]) + 3 * (place[1] + offset[1]), values[i], 1e-5);
+    }
+}

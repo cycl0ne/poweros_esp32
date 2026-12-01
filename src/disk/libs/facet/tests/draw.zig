@@ -2211,6 +2211,122 @@ test "a point is as wide as its vertex says: PointSize, and held inside the rang
     try testing.expectEqual(clear, picture.at(32, 19));
 }
 
+/// What a fragment function is told of the face and of the point it
+/// shades (since 1.280).
+const Faced = struct {
+    /// Red where the face shaded is the front, green where it is the back:
+    /// FrontFacing.
+    fn fragment(fragments: *const shader.Fragments) callconv(.c) void {
+        shader.fill(fragments, if (fragments.front_facing) 0xFFFF_0000 else 0xFF00_FF00);
+    }
+
+    /// Each pixel's PointCoord, s in red and t in green, 256 a whole.
+    fn pointed(fragments: *const shader.Fragments) callconv(.c) void {
+        const s = fragments.point[0];
+        const t = fragments.point[1];
+        for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *colors| {
+            for (colors, 0..) |*color, i| {
+                const x: f32 = @floatFromInt(quad.x + (i & 1));
+                const y: f32 = @floatFromInt(quad.y + (i >> 1));
+                color.* = 0xFF00_0000 | @as(u32, byteOf(s.origin + s.dx * x + s.dy * y)) << 16 | @as(u32, byteOf(t.origin + t.dx * x + t.dy * y)) << 8;
+            }
+        }
+    }
+
+    fn byteOf(value: f32) u8 {
+        return @intFromFloat(@min(@max(value * 256, 0), 255));
+    }
+
+    const entries = [_]shader.Entry{
+        shader.vertex("faced", &Flat.vertex, 0),
+        shader.fragment("faced", &fragment, 0),
+        shader.vertex("pointed", &Flat.sized, 0),
+        shader.fragment("pointed", &pointed, 0),
+    };
+    const code = shader.Code{ .entry_count = entries.len, .entries = &entries };
+};
+
+test "a fragment function is told the face it shades, a point and a line being front facing, and where in a point it is: FrontFacing and PointCoord (since 1.280)" {
+    var bench = try Bench.up();
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const device = bench.device;
+    const picture = try Picture.of(&bench, 64, 64);
+    const cleared = try renderPass(&bench, .clear, false);
+    defer fb.DestroyRenderPass(device, cleared);
+    const frame = try framebuffer(&bench, cleared, &.{picture.view}, 64, 64);
+    defer fb.DestroyFramebuffer(device, frame);
+    const faced = try module(&bench, &Faced.code);
+    defer fb.DestroyShaderModule(device, faced);
+    const layout = try pipelineLayout(&bench, &.{}, 4);
+    defer fb.DestroyPipelineLayout(device, layout);
+
+    // Two triangles, the left clockwise on the picture and the right
+    // counterclockwise; a point at pixel (16, 48); a line along row 56;
+    // and a point of eight pixels whose middle is the corner (48, 16).
+    const vertices = [9][3]f32{
+        .{ -0.9, -0.9, 0 },                          .{ -0.1, -0.9, 0 },              .{ -0.9, -0.1, 0 },
+        .{ 0.1, -0.9, 0 },                           .{ 0.1, -0.1, 0 },               .{ 0.9, -0.9, 0 },
+        .{ -0.5 + 0.5 / 32.0, 0.5 + 0.5 / 32.0, 0 }, .{ -0.9, 0.75 + 0.5 / 32.0, 0 }, .{ 0.9, 0.75 + 0.5 / 32.0, 0 },
+    };
+    const sized = [1][3]f32{.{ 0.5, -0.5, 8 }};
+    const vertex_buffer, const vertex_bytes = try bench.buffer(@sizeOf(@TypeOf(vertices)) + @sizeOf(@TypeOf(sized)), facet.BUFFER_USAGE_VERTEX_BUFFER);
+    @memcpy(vertex_bytes[0..@sizeOf(@TypeOf(vertices))], std.mem.asBytes(&vertices));
+    @memcpy(vertex_bytes[@sizeOf(@TypeOf(vertices))..][0..@sizeOf(@TypeOf(sized))], std.mem.asBytes(&sized));
+    const offset: u64 = 0;
+    const red: u32 = 0xFFFF_0000;
+    const green: u32 = 0xFF00_FF00;
+
+    const drawn = struct {
+        fn drawn(on: *Bench, pass: *facet.RenderPass, into: *facet.Framebuffer, shaders: *facet.ShaderModule, by: *facet.PipelineLayout, buffer: *facet.Buffer, name: [*:0]const u8, draws: []const struct { facet.PrimitiveTopology, u32, u32 }, front: facet.FrontFace) !void {
+            const facets = on.rig.fb;
+            const commands = try on.record();
+            var pipelines: [3]?*facet.Pipeline = @splat(null);
+            defer for (pipelines) |made| if (made) |pipeline| facets.DestroyPipeline(on.device, pipeline);
+            facets.CmdBeginRenderPass(commands, &.{ .render_pass = pass, .framebuffer = into, .render_area = .{ .extent = .{ .width = 64, .height = 64 } }, .clear_value_count = 1, .clear_values = @ptrCast(&clears(0xFF00_00FF)) }, .@"inline");
+            for (draws, 0..) |each, k| {
+                const topology, const first, const count = each;
+                const result, pipelines[k] = makePipeline(on, .{ .module = shaders, .name = name, .layout = by, .pass = pass, .topology = topology, .raster = .{ .front_face = front } });
+                try testing.expectEqual(facet.Result.success, result);
+                facets.CmdBindPipeline(commands, .graphics, pipelines[k].?);
+                facets.CmdBindVertexBuffers(commands, 0, 1, @ptrCast(&buffer), @ptrCast(&offset));
+                facets.CmdDraw(commands, count, 1, first, 0);
+            }
+            facets.CmdEndRenderPass(commands);
+            try on.submit();
+        }
+    }.drawn;
+
+    // Counterclockwise the front, Vulkan's default: the right triangle is
+    // red and the left green; the point and the line are red, which the
+    // winding of the rectangles they are drawn as had made green until
+    // 1.280.
+    const faces = [_]struct { facet.PrimitiveTopology, u32, u32 }{ .{ .triangle_list, 0, 6 }, .{ .point_list, 6, 1 }, .{ .line_list, 7, 2 } };
+    try drawn(&bench, cleared, frame, faced, layout, vertex_buffer, "faced", &faces, .counter_clockwise);
+    try testing.expectEqual(green, picture.at(8, 8));
+    try testing.expectEqual(red, picture.at(41, 9));
+    try testing.expectEqual(red, picture.at(16, 48));
+    try testing.expectEqual(red, picture.at(32, 56));
+    // Clockwise the front: the triangles change colour, and the point and
+    // the line do not.
+    try drawn(&bench, cleared, frame, faced, layout, vertex_buffer, "faced", &faces, .clockwise);
+    try testing.expectEqual(red, picture.at(8, 8));
+    try testing.expectEqual(green, picture.at(41, 9));
+    try testing.expectEqual(red, picture.at(16, 48));
+    try testing.expectEqual(red, picture.at(32, 56));
+
+    // The point from (44, 12) to (52, 20): pixel (44 + i, 12 + j) is at
+    // s = (i + 0.5) / 8 and t = (j + 0.5) / 8, from its upper left.
+    try drawn(&bench, cleared, frame, faced, layout, vertex_buffer, "pointed", &.{.{ .point_list, 9, 1 }}, .counter_clockwise);
+    for (0..8) |j| for (0..8) |i| {
+        const s: u32 = @intCast(16 + 32 * i);
+        const t: u32 = @intCast(16 + 32 * j);
+        try testing.expectEqual(0xFF00_0000 | s << 16 | t << 8, picture.at(@intCast(44 + i), @intCast(12 + j)));
+    };
+    try testing.expectEqual(@as(u32, 0xFF00_00FF), picture.at(43, 16));
+    try testing.expectEqual(@as(u32, 0xFF00_00FF), picture.at(52, 16));
+}
+
 test "the stencil: marked, then drawn only where marked; a face's own test; its own attachment and with depth" {
     var bench = try Bench.up();
     defer bench.down();
@@ -10520,6 +10636,610 @@ test "a cut-out texture drops its pixels and leaves no depth behind them" {
         try testing.expectEqual(blue, picture.at(16, 20));
         try testing.expectEqual(blue, picture.at(4, 50));
     }
+}
+
+/// A fragment function that writes FragDepth (`shader.Fragments.depths`,
+/// since 1.281): opaque red, at a depth by the band of 16 columns its pixel
+/// is in, 0.02, -0.5, a NaN and 0.9. Its words are glslc's, which write
+/// FragDepth ("depth"), and the same under EarlyFragmentTests ("early"):
+/// the pipeline reads both of them, as llvmpipe reads the shader's
+/// outputs_written and info.fs.early_fragment_tests (lp_state_fs.c:
+/// 767-791). And "dropping", which drops the pixels of the two middle
+/// bands and writes no depth, its words glslc's that discard under
+/// EarlyFragmentTests.
+const WrittenDepth = struct {
+    const glslc = @import("../driver/v3d/glslc_reference.zig");
+    const bands = [4]f32{ 0.02, -0.5, std.math.nan(f32), 0.9 };
+
+    fn fragment(fragments: *const shader.Fragments) callconv(.c) void {
+        for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count], fragments.depths[0..fragments.count]) |quad, *quad_colors, *quad_depths| {
+            quad_colors.* = @splat(0xFFFF_0000);
+            inline for (0..4) |i| quad_depths[i] = bands[(fragments.x + quad.x + (i & 1)) / 16];
+        }
+    }
+
+    fn dropping(fragments: *const shader.Fragments) callconv(.c) void {
+        for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |*quad, *quad_colors| {
+            quad_colors.* = @splat(0xFFFF_0000);
+            inline for (0..4) |i| {
+                const band = (fragments.x + quad.x + (i & 1)) / 16;
+                if (band == 1 or band == 2) quad.kept &= ~@as(u8, 1 << i);
+            }
+        }
+    }
+
+    const entries = [_]shader.Entry{
+        shader.vertex("depth", &Flat.vertex, 0),
+        shader.fragment("depth", &fragment, 0),
+        shader.vertex("early", &Flat.vertex, 0),
+        shader.fragment("early", &fragment, 0),
+        shader.vertex("dropping", &Flat.vertex, 0),
+        shader.fragment("dropping", &dropping, 0),
+    };
+    const table = [_]shader.Spirv{ .{}, shader.Spirv.of(&glslc.glslc_frag_depth), .{}, shader.Spirv.of(&glslc.glslc_frag_depth_early), .{}, shader.Spirv.of(&glslc.glslc_early_discard) };
+    const code = shader.Module{ .entry_count = entries.len, .entries = &entries, .spirv = &table, .spirv_count = table.len };
+};
+
+/// Over a near quad at z = 0.25 in blue, a quad behind it at z = 0.75
+/// drawn by `WrittenDepth`, then one at z = 0.03 in green, at `samples` a
+/// pixel into a depth of 16 bits; each band of 16 columns as it comes out,
+/// every sample of every pixel of it. As its words say, the quad of the
+/// function is tested at the depths it wrote, not at its own, which fails
+/// all across: 0.02, and 0 for -0.5 and for the NaN, pass, and 0.9 fails,
+/// so the green quad passes only where the blue one stands. Where the draw
+/// clamps, to the viewport's 0.05 to 1, every depth it wrote is 0.05 or
+/// more, and the green passes all across. Under EarlyFragmentTests the
+/// quad is drawn at z = 0.15 and tested at that, which passes all across,
+/// and there is no green quad to hide it. The quad at 0.15 that drops the
+/// middle bands under EarlyFragmentTests writes its depth there all the
+/// same, as llvmpipe tests and writes early whatever the shader drops
+/// (lp_state_fs.c:767-768), so that a green quad at 0.2 fails where it
+/// dropped too, and the blue shows.
+fn writtenDepth(samples: u32, variant: enum { plain, clamped, early, early_dropping }) !void {
+    var bench = try Bench.up();
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const device = bench.device;
+    const physical = _objects.of(_instance.PhysicalDevice, bench.physical);
+    try testing.expect(physical.can.multisampling and physical.can.depth_clamp);
+    const image_zig = @import("../image/_image.zig");
+
+    const side = 64;
+    const color_made, const color_view = try bench.image(.{ .format = .b8g8r8a8_unorm, .extent = .{ .width = side, .height = side, .depth = 1 }, .samples = samples, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT }, false);
+    const colors = _objects.of(image_zig.Image, color_made);
+    _, const depth_view = try bench.image(.{ .format = .d16_unorm, .extent = .{ .width = side, .height = side, .depth = 1 }, .samples = samples, .usage = facet.IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT }, false);
+    var color = fourSamples(.clear);
+    color.samples = samples;
+    const depth = facet.AttachmentDescription{ .format = .d16_unorm, .samples = samples, .load_op = .clear, .store_op = .store, .final_layout = .depth_stencil_attachment_optimal };
+    const pass_result, const pass = samplesPass(&bench, &.{ color, depth }, null, 1);
+    defer fb.DestroyRenderPass(device, pass);
+    try testing.expectEqual(facet.Result.success, pass_result);
+    const frame = try framebuffer(&bench, pass.?, &.{ color_view, depth_view }, side, side);
+    defer fb.DestroyFramebuffer(device, frame);
+
+    const flat = try module(&bench, &Flat.code);
+    defer fb.DestroyShaderModule(device, flat);
+    var written: ?*facet.ShaderModule = null;
+    try testing.expectEqual(facet.Result.success, fb.CreateShaderModule(device, &.{ .flags = facet.SHADER_MODULE_CREATE_SPIRV, .code_size = @sizeOf(shader.Module), .code = &WrittenDepth.code }, &written));
+    defer fb.DestroyShaderModule(device, written);
+    const layout = try pipelineLayout(&bench, &.{}, 4);
+    defer fb.DestroyPipelineLayout(device, layout);
+    const multisample = facet.PipelineMultisampleStateCreateInfo{ .rasterization_samples = samples };
+    const tested = facet.PipelineDepthStencilStateCreateInfo{ .depth_test_enable = true, .depth_write_enable = true, .depth_compare_op = .less };
+    const flat_result, const flat_pipeline = makePipeline(&bench, .{ .module = flat, .layout = layout, .pass = pass.?, .multisample = &multisample, .depth = tested, .width = side, .height = side });
+    defer fb.DestroyPipeline(device, flat_pipeline);
+    try testing.expectEqual(facet.Result.success, flat_result);
+    const written_result, const written_pipeline = makePipeline(&bench, .{
+        .module = written.?,
+        .name = switch (variant) {
+            .plain, .clamped => "depth",
+            .early => "early",
+            .early_dropping => "dropping",
+        },
+        .layout = layout,
+        .pass = pass.?,
+        .multisample = &multisample,
+        .depth = tested,
+        .raster = .{ .depth_clamp_enable = variant == .clamped },
+        .min_depth = if (variant == .clamped) 0.05 else 0,
+        .width = side,
+        .height = side,
+    });
+    defer fb.DestroyPipeline(device, written_pipeline);
+    try testing.expectEqual(facet.Result.success, written_result);
+    // Two sets of words write FragDepth, the one declaring its tests
+    // early; the third declares them early and drops pixels.
+    const kept = _objects.of(_pipeline.Pipeline, written_pipeline.?);
+    try testing.expectEqual(variant != .early_dropping, kept.writes_depth);
+    try testing.expectEqual(variant == .early or variant == .early_dropping, kept.early_tests);
+    try testing.expectEqual(variant == .early_dropping, kept.discards);
+    try testing.expect(!_objects.of(_pipeline.Pipeline, flat_pipeline.?).writes_depth);
+
+    var vertices: [30][3]f32 = undefined;
+    for ([5]f32{ 0.25, 0.15, 0.03, 0.2, 0.75 }, 0..) |z, q| {
+        vertices[q * 6 ..][0..6].* = .{ .{ -1, -1, z }, .{ 1, -1, z }, .{ 1, 1, z }, .{ -1, -1, z }, .{ 1, 1, z }, .{ -1, 1, z } };
+    }
+    const vertex_buffer, const vertex_bytes = try bench.buffer(@sizeOf(@TypeOf(vertices)), facet.BUFFER_USAGE_VERTEX_BUFFER);
+    @memcpy(vertex_bytes[0..@sizeOf(@TypeOf(vertices))], std.mem.asBytes(&vertices));
+    const offset: u64 = 0;
+    const blue: u32 = 0xFF00_00FF;
+    const green: u32 = 0xFF00_FF00;
+    const red: u32 = 0xFFFF_0000;
+    const values = clears(0xFF00_0000);
+
+    const commands = try bench.record();
+    fb.CmdBeginRenderPass(commands, &.{ .render_pass = pass.?, .framebuffer = frame, .render_area = .{ .extent = .{ .width = side, .height = side } }, .clear_value_count = 2, .clear_values = &values }, .@"inline");
+    fb.CmdBindVertexBuffers(commands, 0, 1, @ptrCast(&vertex_buffer), @ptrCast(&offset));
+    fb.CmdBindPipeline(commands, .graphics, flat_pipeline.?);
+    fb.CmdPushConstants(commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 4, &blue);
+    fb.CmdDraw(commands, 6, 1, 0, 0);
+    fb.CmdBindPipeline(commands, .graphics, written_pipeline.?);
+    fb.CmdDraw(commands, 6, 1, if (variant == .plain or variant == .clamped) 24 else 6, 0);
+    if (variant != .early) {
+        fb.CmdBindPipeline(commands, .graphics, flat_pipeline.?);
+        fb.CmdPushConstants(commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 4, &green);
+        fb.CmdDraw(commands, 6, 1, if (variant == .early_dropping) 18 else 12, 0);
+    }
+    fb.CmdEndRenderPass(commands);
+    try bench.submit();
+
+    const expected: [4]u32 = switch (variant) {
+        .plain => .{ red, red, red, green },
+        .clamped => @splat(green),
+        .early => @splat(red),
+        .early_dropping => .{ red, blue, blue, red },
+    };
+    for (0..side) |row| for (0..side) |column| {
+        for (0..samples) |s| {
+            try testing.expectEqual(expected[column / 16], sampleTexel(colors, @intCast(s), 0, @intCast(column), @intCast(row)).*);
+        }
+    };
+}
+
+test "a fragment function that writes FragDepth is tested at the depth it wrote, held to 0 to 1, a NaN at 0, and to the viewport's range where the draw clamps, at one sample a pixel and at four; under EarlyFragmentTests at its own, written where it drops pixels too (since 1.281)" {
+    for ([2]u32{ 1, 4 }) |samples| {
+        try writtenDepth(samples, .plain);
+        try writtenDepth(samples, .clamped);
+        try writtenDepth(samples, .early);
+        try writtenDepth(samples, .early_dropping);
+    }
+}
+
+const WrittenSampleMask = struct {
+    const glslc = @import("../driver/v3d/glslc_reference.zig");
+    /// Each band of 16 columns' mask: every sample, none, samples 0 and
+    /// 2, samples 1 and 3.
+    const bands = [4]u32{ 0xF, 0, 0b0101, 0b1010 };
+
+    fn fragment(fragments: *const shader.Fragments) callconv(.c) void {
+        for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count], fragments.sample_masks[0..fragments.count]) |quad, *quad_colors, *quad_masks| {
+            quad_colors.* = @splat(0xFFFF_0000);
+            inline for (0..4) |i| quad_masks[i] = bands[(fragments.x + quad.x + (i & 1)) / 16];
+        }
+    }
+
+    /// Each pixel's SampleMaskIn as its blue.
+    fn maskIn(fragments: *const shader.Fragments) callconv(.c) void {
+        for (fragments.colors[0..fragments.count], 0..) |*quad_colors, k| {
+            const masks = fragments.sampleMaskIn(k);
+            inline for (0..4) |i| quad_colors[i] = 0xFF00_0000 | masks[i];
+        }
+    }
+
+    const entries = [_]shader.Entry{
+        shader.vertex("mask", &Flat.vertex, 0),
+        shader.fragment("mask", &fragment, 0),
+        shader.vertex("early", &Flat.vertex, 0),
+        shader.fragment("early", &fragment, 0),
+        shader.vertex("in", &Flat.vertex, 0),
+        shader.fragment("in", &maskIn, 0),
+        shader.vertex("both", &Flat.vertex, 0),
+        shader.fragment("both", &fragment, 0),
+    };
+    const table = [_]shader.Spirv{ .{}, shader.Spirv.of(&glslc.glslc_sample_mask), .{}, shader.Spirv.of(&glslc.glslc_sample_mask_early), .{}, shader.Spirv.of(&glslc.glslc_sample_mask_in), .{}, shader.Spirv.of(&glslc.glslc_sample_mask_both) };
+    const code = shader.Module{ .entry_count = entries.len, .entries = &entries, .spirv = &table, .spirv_count = table.len };
+};
+
+/// Over a near quad at z = 0.25 in blue, a red one at z = 0.15 drawn by
+/// `WrittenSampleMask`, and then a green one at z = 0.2, at `samples` a
+/// pixel into a depth of 16 bits: each sample of each pixel of each band
+/// of 16 columns as it comes out. The red keeps the samples its mask
+/// keeps - at one sample a pixel the pixel where bit 0 is set - and
+/// leaves no depth in the others, so the green passes there. Under
+/// EarlyFragmentTests its depth is written in all of them before the
+/// function, and the green passes nowhere: the blue shows where the mask
+/// cleared a sample. Of the third, a quad at z = 0.15 over the whole
+/// picture under the pipeline's sample mask of samples 0 to 2, behind a
+/// blue triangle at z = 0.1 over its upper left half, each sample drawn
+/// is SampleMaskIn as its blue: 1 at one sample a pixel; at four, the
+/// samples of its pixel the quad's triangle covers, sample 3 left out and
+/// left clear, and those behind the blue counted in, the mask being the
+/// coverage before the depth test. Each of the samples it names holds it,
+/// or the blue.
+fn writtenSampleMask(samples: u32, variant: enum { plain, early, in }) !void {
+    var bench = try Bench.up();
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const device = bench.device;
+    const image_zig = @import("../image/_image.zig");
+
+    const side = 64;
+    const color_made, const color_view = try bench.image(.{ .format = .b8g8r8a8_unorm, .extent = .{ .width = side, .height = side, .depth = 1 }, .samples = samples, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT }, false);
+    const colors = _objects.of(image_zig.Image, color_made);
+    _, const depth_view = try bench.image(.{ .format = .d16_unorm, .extent = .{ .width = side, .height = side, .depth = 1 }, .samples = samples, .usage = facet.IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT }, false);
+    var color = fourSamples(.clear);
+    color.samples = samples;
+    const depth = facet.AttachmentDescription{ .format = .d16_unorm, .samples = samples, .load_op = .clear, .store_op = .store, .final_layout = .depth_stencil_attachment_optimal };
+    const pass_result, const pass = samplesPass(&bench, &.{ color, depth }, null, 1);
+    defer fb.DestroyRenderPass(device, pass);
+    try testing.expectEqual(facet.Result.success, pass_result);
+    const frame = try framebuffer(&bench, pass.?, &.{ color_view, depth_view }, side, side);
+    defer fb.DestroyFramebuffer(device, frame);
+
+    const flat = try module(&bench, &Flat.code);
+    defer fb.DestroyShaderModule(device, flat);
+    var written: ?*facet.ShaderModule = null;
+    try testing.expectEqual(facet.Result.success, fb.CreateShaderModule(device, &.{ .flags = facet.SHADER_MODULE_CREATE_SPIRV, .code_size = @sizeOf(shader.Module), .code = &WrittenSampleMask.code }, &written));
+    defer fb.DestroyShaderModule(device, written);
+    const layout = try pipelineLayout(&bench, &.{}, 4);
+    defer fb.DestroyPipelineLayout(device, layout);
+    const multisample = facet.PipelineMultisampleStateCreateInfo{ .rasterization_samples = samples };
+    const first_three = [1]u32{0b0111};
+    const cut = facet.PipelineMultisampleStateCreateInfo{ .rasterization_samples = samples, .sample_mask = &first_three };
+    const tested = facet.PipelineDepthStencilStateCreateInfo{ .depth_test_enable = true, .depth_write_enable = true, .depth_compare_op = .less };
+    const flat_result, const flat_pipeline = makePipeline(&bench, .{ .module = flat, .layout = layout, .pass = pass.?, .multisample = &multisample, .depth = tested, .width = side, .height = side });
+    defer fb.DestroyPipeline(device, flat_pipeline);
+    try testing.expectEqual(facet.Result.success, flat_result);
+    const written_result, const written_pipeline = makePipeline(&bench, .{
+        .module = written.?,
+        .name = switch (variant) {
+            .plain => "mask",
+            .early => "early",
+            .in => "in",
+        },
+        .layout = layout,
+        .pass = pass.?,
+        .multisample = if (variant == .in) &cut else &multisample,
+        .depth = tested,
+        .flags = if (variant == .in) 0 else facet.PIPELINE_CREATE_DEPTH_PREPASS,
+        .width = side,
+        .height = side,
+    });
+    defer fb.DestroyPipeline(device, written_pipeline);
+    try testing.expectEqual(facet.Result.success, written_result);
+    // Two sets of words write SampleMask, the one declaring its tests
+    // early; the third reads it.
+    const kept = _objects.of(_pipeline.Pipeline, written_pipeline.?);
+    try testing.expectEqual(variant != .in, kept.writes_sample_mask);
+    try testing.expectEqual(variant == .early, kept.early_tests);
+    try testing.expect(!_objects.of(_pipeline.Pipeline, flat_pipeline.?).writes_sample_mask);
+    // Asked for a depth pre-pass, the one that writes its mask has none:
+    // the pass would write the depth of the samples it clears.
+    try testing.expect(!kept.prepass);
+    // The words that read the input and AND it, which the library's
+    // profile does not take, are read for what they declare all the same.
+    const both_result, const both_pipeline = makePipeline(&bench, .{ .module = written.?, .name = "both", .layout = layout, .pass = pass.?, .multisample = &multisample, .depth = tested, .width = side, .height = side });
+    defer fb.DestroyPipeline(device, both_pipeline);
+    try testing.expectEqual(facet.Result.success, both_result);
+    try testing.expect(_objects.of(_pipeline.Pipeline, both_pipeline.?).writes_sample_mask);
+
+    var vertices: [21][3]f32 = undefined;
+    for ([3]f32{ 0.25, 0.15, 0.2 }, 0..) |z, q| {
+        vertices[q * 6 ..][0..6].* = .{ .{ -1, -1, z }, .{ 1, -1, z }, .{ 1, 1, z }, .{ -1, -1, z }, .{ 1, 1, z }, .{ -1, 1, z } };
+    }
+    // The blue triangle over the upper left half, its long edge across
+    // the quad's own.
+    vertices[18..21].* = .{ .{ -1, -1, 0.1 }, .{ 1, -1, 0.1 }, .{ -1, 1, 0.1 } };
+    const vertex_buffer, const vertex_bytes = try bench.buffer(@sizeOf(@TypeOf(vertices)), facet.BUFFER_USAGE_VERTEX_BUFFER);
+    @memcpy(vertex_bytes[0..@sizeOf(@TypeOf(vertices))], std.mem.asBytes(&vertices));
+    const offset: u64 = 0;
+    const blue: u32 = 0xFF00_00FF;
+    const green: u32 = 0xFF00_FF00;
+    const red: u32 = 0xFFFF_0000;
+    const black: u32 = 0xFF00_0000;
+    const values = clears(black);
+
+    const commands = try bench.record();
+    fb.CmdBeginRenderPass(commands, &.{ .render_pass = pass.?, .framebuffer = frame, .render_area = .{ .extent = .{ .width = side, .height = side } }, .clear_value_count = 2, .clear_values = &values }, .@"inline");
+    fb.CmdBindVertexBuffers(commands, 0, 1, @ptrCast(&vertex_buffer), @ptrCast(&offset));
+    fb.CmdBindPipeline(commands, .graphics, flat_pipeline.?);
+    fb.CmdPushConstants(commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 4, &blue);
+    if (variant == .in) fb.CmdDraw(commands, 3, 1, 18, 0) else fb.CmdDraw(commands, 6, 1, 0, 0);
+    fb.CmdBindPipeline(commands, .graphics, written_pipeline.?);
+    fb.CmdDraw(commands, 6, 1, 6, 0);
+    if (variant != .in) {
+        fb.CmdBindPipeline(commands, .graphics, flat_pipeline.?);
+        fb.CmdPushConstants(commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 4, &green);
+        fb.CmdDraw(commands, 6, 1, 12, 0);
+    }
+    fb.CmdEndRenderPass(commands);
+    try bench.submit();
+
+    if (variant == .in) {
+        // Samples of a quad's pixel the blue covers, counted in by a mask
+        // of a sample the quad drew; and the blue's, which there must be.
+        var behind: u32 = 0;
+        var blues: u32 = 0;
+        for (0..side) |row| for (0..side) |column| {
+            for (0..samples) |s| {
+                const texel = sampleTexel(colors, @intCast(s), 0, @intCast(column), @intCast(row)).*;
+                if (texel == blue) {
+                    blues += 1;
+                    continue;
+                }
+                if (samples == 1) {
+                    try testing.expectEqual(black | 1, texel);
+                    continue;
+                }
+                if (s == 3) {
+                    try testing.expectEqual(black, texel);
+                    continue;
+                }
+                const named = texel & 0xFF;
+                try testing.expectEqual(black, texel & ~@as(u32, 0xFF));
+                try testing.expect(named >> @intCast(s) & 1 != 0 and named & ~@as(u32, 7) == 0);
+                for (0..samples) |t| {
+                    if (named >> @intCast(t) & 1 == 0) continue;
+                    const other = sampleTexel(colors, @intCast(t), 0, @intCast(column), @intCast(row)).*;
+                    try testing.expect(other == texel or other == blue);
+                    if (other == blue) behind += 1;
+                }
+            }
+        };
+        try testing.expect(blues > 0);
+        try testing.expect(samples == 1 or behind > 0);
+        return;
+    }
+    for (0..side) |row| for (0..side) |column| {
+        const band = column / 16;
+        for (0..samples) |s| {
+            // At one sample a pixel, bit 0 says for the pixel.
+            const masked = WrittenSampleMask.bands[band] >> @intCast(s) & 1 != 0;
+            const expected = if (masked) red else if (variant == .plain) green else blue;
+            try testing.expectEqual(expected, sampleTexel(colors, @intCast(s), 0, @intCast(column), @intCast(row)).*);
+        }
+    };
+}
+
+test "a fragment function that writes SampleMask keeps the samples its mask keeps and leaves no depth in the others, at one sample a pixel the pixel where bit 0 is set; under EarlyFragmentTests its depth is written in all; SampleMaskIn is each pixel's samples covered, under the pipeline's sample mask, and 1 at one sample (since 1.282)" {
+    for ([2]u32{ 1, 4 }) |samples| {
+        try writtenSampleMask(samples, .plain);
+        try writtenSampleMask(samples, .early);
+        try writtenSampleMask(samples, .in);
+    }
+}
+
+const CentroidDraw = struct {
+    /// The place and the triangle's three barycentrics times 64, the
+    /// place's x and y as they are and its third float a W the whole
+    /// vertex is multiplied by, so that the varyings are interpolated
+    /// with perspective and the triangle lies where x and y say.
+    fn vertex(vertices: *const shader.Vertices) callconv(.c) void {
+        for (0..vertices.count) |k| {
+            const p = vertices.input(@intCast(k), 0);
+            const corner = (vertices.first_vertex + @as(u32, @intCast(k))) % 3;
+            var made: [7]f32 = .{ p[0] * p[2], p[1] * p[2], 0.5 * p[2], p[2], 0, 0, 0 };
+            made[4 + corner] = 64;
+            vertices.output(@intCast(k))[0..7].* = made;
+        }
+    }
+
+    /// Each pixel's barycentrics where `centroidOffsets` puts them: green
+    /// where each is at least -1/64 of a pixel's worth, inside the
+    /// triangle, red where one is less, and as the blue which of the
+    /// samples' places it was given, 0 to 3, or 4 for the centre.
+    fn centroid(fragments: *const shader.Fragments) callconv(.c) void {
+        var rows = shader.Rows(4).of(fragments);
+        for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count], 0..) |quad, *out, k| {
+            const offsets = fragments.centroidOffsets(k);
+            const planes = rows.atOffsets(quad, offsets);
+            inline for (0..4) |i| {
+                const which: u32 = for (shader.sample_offsets, 0..) |o, s| {
+                    if (o[0] == offsets[i][0] and o[1] == offsets[i][1]) break @intCast(s);
+                } else 4;
+                out[i] = colorOf(planes, i, which);
+            }
+        }
+    }
+
+    /// The same at each pixel's centre, as a varying without Centroid is:
+    /// 5 as the blue.
+    fn centre(fragments: *const shader.Fragments) callconv(.c) void {
+        var rows = shader.Rows(4).of(fragments);
+        for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+            const planes = rows.at(quad);
+            inline for (0..4) |i| out[i] = colorOf(planes, i, 5);
+        }
+    }
+
+    /// Where each pixel's neighbour across the quad, pixel i ^ 1, is
+    /// placed when none of its samples is left: 16 + the sample's number,
+    /// or 16 + 4 for the centre; 0x80 where it has some left. A pixel with
+    /// none left runs for its neighbours' derivatives alone, which is
+    /// where its place shows.
+    fn neighbour(fragments: *const shader.Fragments) callconv(.c) void {
+        for (fragments.colors[0..fragments.count], 0..) |*out, k| {
+            const offsets = fragments.centroidOffsets(k);
+            const bits: u32 = fragments.tested.?[k];
+            inline for (0..4) |i| {
+                const j = i ^ 1;
+                const left = (bits >> j & 1) | (bits >> (4 + j) & 1) << 1 | (bits >> (8 + j) & 1) << 2 | (bits >> (12 + j) & 1) << 3;
+                const which: u32 = for (shader.sample_offsets, 0..) |o, s| {
+                    if (o[0] == offsets[j][0] and o[1] == offsets[j][1]) break @intCast(s);
+                } else 4;
+                out[i] = 0xFF00_FF00 | if (left == 0) 16 + which else 0x80;
+            }
+        }
+    }
+
+    inline fn colorOf(planes: [4]shader.Pixels, comptime i: usize, which: u32) u32 {
+        var least: f32 = std.math.inf(f32);
+        inline for (1..4) |c| least = @min(least, planes[c][i] / planes[0][i]);
+        const inside: u32 = if (least >= -1.0 / 64.0) 0x0000_FF00 else 0x00FF_0000;
+        return 0xFF00_0000 | inside | which;
+    }
+
+    const entries = [_]shader.Entry{
+        shader.vertex("centroid", &vertex, 3),
+        shader.fragment("centroid", &centroid, 3),
+        shader.vertex("centre", &vertex, 3),
+        shader.fragment("centre", &centre, 3),
+        shader.vertex("neighbour", &vertex, 3),
+        shader.fragment("neighbour", &neighbour, 3),
+    };
+    const code = shader.Code{ .entry_count = entries.len, .entries = &entries };
+};
+
+/// A blue triangle at z = 0.25 over the lower left, and then a triangle
+/// at z = 0.5 of three W's through `CentroidDraw`, at `samples` a pixel:
+/// each pixel's samples as they come out. At four, where `centre` is
+/// false, a pixel the second triangle drew takes its varyings at its
+/// centre where it drew all four samples, and at the lowest numbered it
+/// drew where it drew some - the samples the depth test left, which the
+/// blue's edge across the triangle cuts as its own edges do, as
+/// llvmpipe's mask_store holds them - and each is inside the triangle.
+/// At one, at the centre. At the centre at four, some pixel of the
+/// triangle's edges takes them outside it. As `neighbour`, at four under
+/// a pipeline sample mask of samples 1 and 2, a pixel none of whose
+/// samples is left is placed at sample 1, the mask's lowest, as llvmpipe
+/// places one (lp_bld_interp.c:870-920).
+fn centroidDraw(samples: u32, way: enum { centroid, centre, neighbour }) !void {
+    var bench = try Bench.up();
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const device = bench.device;
+    const image_zig = @import("../image/_image.zig");
+
+    const side = 64;
+    const color_made, const color_view = try bench.image(.{ .format = .b8g8r8a8_unorm, .extent = .{ .width = side, .height = side, .depth = 1 }, .samples = samples, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT }, false);
+    const colors = _objects.of(image_zig.Image, color_made);
+    _, const depth_view = try bench.image(.{ .format = .d16_unorm, .extent = .{ .width = side, .height = side, .depth = 1 }, .samples = samples, .usage = facet.IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT }, false);
+    var color = fourSamples(.clear);
+    color.samples = samples;
+    const depth = facet.AttachmentDescription{ .format = .d16_unorm, .samples = samples, .load_op = .clear, .store_op = .store, .final_layout = .depth_stencil_attachment_optimal };
+    const pass_result, const pass = samplesPass(&bench, &.{ color, depth }, null, 1);
+    defer fb.DestroyRenderPass(device, pass);
+    try testing.expectEqual(facet.Result.success, pass_result);
+    const frame = try framebuffer(&bench, pass.?, &.{ color_view, depth_view }, side, side);
+    defer fb.DestroyFramebuffer(device, frame);
+
+    const flat = try module(&bench, &Flat.code);
+    defer fb.DestroyShaderModule(device, flat);
+    const drawn = try module(&bench, &CentroidDraw.code);
+    defer fb.DestroyShaderModule(device, drawn);
+    const layout = try pipelineLayout(&bench, &.{}, 4);
+    defer fb.DestroyPipelineLayout(device, layout);
+    const middle_two = [1]u32{0b0110};
+    const multisample = facet.PipelineMultisampleStateCreateInfo{ .rasterization_samples = samples, .sample_mask = if (way == .neighbour) &middle_two else null };
+    const tested = facet.PipelineDepthStencilStateCreateInfo{ .depth_test_enable = true, .depth_write_enable = true, .depth_compare_op = .less };
+    const flat_result, const flat_pipeline = makePipeline(&bench, .{ .module = flat, .layout = layout, .pass = pass.?, .multisample = &multisample, .depth = tested, .width = side, .height = side });
+    defer fb.DestroyPipeline(device, flat_pipeline);
+    try testing.expectEqual(facet.Result.success, flat_result);
+    const drawn_result, const drawn_pipeline = makePipeline(&bench, .{ .module = drawn, .name = @tagName(way), .layout = layout, .pass = pass.?, .multisample = &multisample, .depth = tested, .width = side, .height = side });
+    defer fb.DestroyPipeline(device, drawn_pipeline);
+    try testing.expectEqual(facet.Result.success, drawn_result);
+
+    // The blue's place and z, then the triangle's place and W, its edges
+    // of three slopes.
+    const vertices = [6][3]f32{
+        .{ -1, -1, 0.25 },    .{ 0.4, -1, 0.25 },    .{ -1, 0.7, 0.25 },
+        .{ -0.83, -0.91, 1 }, .{ 0.95, -0.37, 2.5 }, .{ -0.41, 0.88, 4 },
+    };
+    const vertex_buffer, const vertex_bytes = try bench.buffer(@sizeOf(@TypeOf(vertices)), facet.BUFFER_USAGE_VERTEX_BUFFER);
+    @memcpy(vertex_bytes[0..@sizeOf(@TypeOf(vertices))], std.mem.asBytes(&vertices));
+    const offset: u64 = 0;
+    const blue: u32 = 0xFF00_00FF;
+    const black: u32 = 0xFF00_0000;
+    const values = clears(black);
+
+    const commands = try bench.record();
+    fb.CmdBeginRenderPass(commands, &.{ .render_pass = pass.?, .framebuffer = frame, .render_area = .{ .extent = .{ .width = side, .height = side } }, .clear_value_count = 2, .clear_values = &values }, .@"inline");
+    fb.CmdBindVertexBuffers(commands, 0, 1, @ptrCast(&vertex_buffer), @ptrCast(&offset));
+    fb.CmdBindPipeline(commands, .graphics, flat_pipeline.?);
+    fb.CmdPushConstants(commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 4, &blue);
+    fb.CmdDraw(commands, 3, 1, 0, 0);
+    fb.CmdBindPipeline(commands, .graphics, drawn_pipeline.?);
+    fb.CmdDraw(commands, 3, 1, 3, 0);
+    fb.CmdEndRenderPass(commands);
+    try bench.submit();
+
+    var outside: u32 = 0;
+    var some: u32 = 0;
+    var cut: u32 = 0;
+    var helpers: u32 = 0;
+    for (0..side) |row| for (0..side) |column| {
+        var left: u32 = 0;
+        var made: ?u32 = null;
+        for (0..samples) |s| {
+            const texel = sampleTexel(colors, @intCast(s), 0, @intCast(column), @intCast(row)).*;
+            if (texel == blue or texel == black) continue;
+            left |= @as(u32, 1) << @intCast(s);
+            // One invocation a pixel: every sample it drew the same.
+            if (made) |first| try testing.expectEqual(first, texel) else made = texel;
+        }
+        const texel = made orelse continue;
+        if (texel & 0x00FF_0000 != 0) outside += 1;
+        const which = texel & 0xFF;
+        if (way == .centre) {
+            try testing.expectEqual(@as(u32, 5), which);
+            continue;
+        }
+        if (way == .neighbour) {
+            if (which != 0x80) {
+                try testing.expectEqual(@as(u32, 16 + 1), which);
+                helpers += 1;
+            }
+            continue;
+        }
+        if (samples == 1 or left == 0xF) {
+            try testing.expectEqual(@as(u32, 4), which);
+        } else {
+            try testing.expectEqual(@as(u32, @ctz(left)), which);
+            some += 1;
+            // A pixel well inside the triangle, which covers all four
+            // of its samples, that the blue's edge cuts: the tests, not
+            // the coverage, say where it is taken.
+            if (wellInside(vertices[3..6], column, row)) cut += 1;
+        }
+    };
+    switch (way) {
+        .centre => try testing.expect(samples == 1 or outside > 0),
+        .neighbour => try testing.expect(helpers > 0),
+        .centroid => {
+            try testing.expectEqual(@as(u32, 0), outside);
+            try testing.expect(samples == 1 or some > 0);
+            try testing.expect(samples == 1 or cut > 0);
+        },
+    }
+}
+
+/// Whether pixel (column, row)'s centre is more than a pixel and a half
+/// inside triangle `corners`, of x and y from -1 to 1 over 64 pixels.
+fn wellInside(corners: *const [3][3]f32, column: usize, row: usize) bool {
+    const x = @as(f32, @floatFromInt(column)) + 0.5;
+    const y = @as(f32, @floatFromInt(row)) + 0.5;
+    var on: [3][2]f32 = undefined;
+    for (&on, corners) |*each, corner| each.* = .{ (corner[0] + 1) * 32, (corner[1] + 1) * 32 };
+    const area = (on[1][0] - on[0][0]) * (on[2][1] - on[0][1]) - (on[1][1] - on[0][1]) * (on[2][0] - on[0][0]);
+    for (0..3) |e| {
+        const a = on[e];
+        const b = on[(e + 1) % 3];
+        const length = @sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
+        const across = ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / length;
+        if (std.math.sign(area) * across <= 1.5) return false;
+    }
+    return true;
+}
+
+test "a varying decorated Centroid is taken at four samples a pixel at its centre where every sample is drawn, else at the lowest numbered drawn, of the samples the depth test left, always inside the triangle; at one sample, and without it, at the centre, which can lie outside (since 1.285)" {
+    for ([2]u32{ 1, 4 }) |samples| {
+        try centroidDraw(samples, .centroid);
+        try centroidDraw(samples, .centre);
+    }
+}
+
+test "a pixel of a quad none of whose samples is left, which runs for its neighbours' derivatives, takes a varying decorated Centroid at the lowest sample of the pipeline's sample mask, as llvmpipe does (since 1.285)" {
+    try centroidDraw(4, .neighbour);
 }
 
 /// What the sampler tests draw: one quad over the whole picture, with the
