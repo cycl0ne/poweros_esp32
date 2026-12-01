@@ -301,7 +301,11 @@ pub const LIBRARY_VERSION = 1;
 /// the ratio the display shows it: a screen shown scaled - its board put
 /// in another mode under it - takes a click where the pointer is, and
 /// the pointer reaches the whole display and no further.
-pub const LIBRARY_REVISION = 109;
+/// 110: a screen pulled down when its display is put in a mode of another
+/// width is moved with the band rtg.library moved, by the ratio of the
+/// widths: the pointer finds it where it shows, and a drag of it starts
+/// where it is. One moved to another display does the same.
+pub const LIBRARY_REVISION = 110;
 const BUILD_DATE = "01.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

@@ -133,6 +133,12 @@ pub const Screen = extern struct {
     hide_host: ?*Window = null,
     /// How far down its display its top edge is.
     top: i32 = 0,
+    /// The width of the display `top` is counted on: the display's when
+    /// the top was set. Where the display is now another width - put in
+    /// another mode under it, or another display - `top` is moved by the
+    /// ratio of the two (`_follow.zig`). 0 until it is on a display in a
+    /// mode.
+    laid_width: u32 = 0,
     /// Whether its bar drags it and MoveScreen moves it (`SA_Draggable`).
     draggable: bool = true,
     /// Whether it never shares its display (`SA_Exclusive`).
@@ -459,6 +465,7 @@ pub fn moveTo(ib: *IntuitionBase, s: *Screen, top: i32) void {
     const held = @min(@max(top, 0), lowestTop(s));
     if (held == s.top) return;
     s.top = held;
+    s.laid_width = s.board.info.width;
     showFront(ib, s.board, s.home);
 }
 

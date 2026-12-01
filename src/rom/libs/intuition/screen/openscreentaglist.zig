@@ -288,6 +288,7 @@ pub fn OpenScreenTagList(ib: *IntuitionBase, tags: ?[*]const TagItem) ?*Screen {
     s.exclusive = ub.GetTagData(sc.SA_Exclusive, 0, tags) != 0;
     const asked_top: i32 = @truncate(@as(isize, @bitCast(ub.GetTagData(sc.SA_Top, 0, tags))));
     s.top = @min(@max(asked_top, 0), _screen.lowestTop(s));
+    s.laid_width = s.board.info.width;
 
     s.windows.init();
     // In front of the display's other screens, and shown, unless it was

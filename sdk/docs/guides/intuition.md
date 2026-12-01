@@ -59,7 +59,8 @@ the Workbench screen to the front.
 A display put in a mode of another size under its screens - a monitor
 that came without their mode, a screen moved to another display - shows
 each screen scaled to its width, the same both ways, on a display that
-scales, until the screen's program opens it again. The pointer moves
+scales, until the screen's program opens it again; one pulled down
+stays as far down the display as it was. The pointer moves
 over the whole display and lands on such a screen where the display
 shows it: `SA_MouseX` and `SA_MouseY`, a window's `MouseX` and
 `MouseY`, and every click are in the screen's own pixels, wherever the

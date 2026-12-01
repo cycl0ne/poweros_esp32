@@ -60,6 +60,7 @@ const _window = @import("window/_window.zig");
 const _kscreen = @import("screen/_screen.zig");
 const _gadget = @import("gadget/_gadget.zig");
 const _input = @import("input/_input.zig");
+const _follow = @import("screen/_follow.zig");
 const _menus = @import("input/menus.zig");
 const _menu_area = @import("menu/_menu.zig");
 const gadgetclass = @import("classes/gadgetclass.zig");
@@ -12867,6 +12868,81 @@ test "a screen shown scaled: the pointer counted on the display and placed on th
     try testing.expectEqual(20 - @divFloor(scaled.bar_height + 1, 2), _kscreen.lowestTop(scaled));
 
     try testing.expect(ib.iface().CloseScreen(s));
+    rb.FreeBitMap(home);
+    _ = fake.remove(state);
+}
+
+test "a display put in a mode of another width under its screens: one pulled down moves with its band, by the ratio of the widths" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const sc = intuition.screens;
+    const ie = sdk.devices.inputevent;
+    const gb: *kgraphics.GraphicsBase = @ptrCast(@alignCast(ib.graphics_base));
+    const rb: *sdk.interface.rtg.RtgBase = @ptrCast(@alignCast(gb.rtg_base));
+    const drivers: *sdk.interface.rtgdriver.RtgDriverBase = @ptrCast(rb);
+    const format = sdk.rtg.PixelFormat.rgb565;
+    // A display whose planes scale, with a mode of half its width as well.
+    const state = fake.add(ib.sys_base, rb) orelse return error.NoDriver;
+    state.scales = true;
+    const board = fake.makeDisplay(state, 64, 40, format) orelse return error.NoBoard;
+    const home = rb.AllocBitMap(board, 64, 40, @intFromEnum(format), sdk.rtg.bitmaps.RTGBMF_DISPLAYABLE) orelse return error.NoBitMap;
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.ShowBitMap(board, home));
+    const whole = board.info.mode_id;
+    const half_size: sdk.rtg.RtgTimings = .{ .h_active = 32, .v_active = 20 };
+    const half = drivers.AddBoardMode(board, &half_size, @intFromEnum(format), 0);
+    try testing.expect(half != 0);
+
+    // A screen behind, and one in front of it pulled down to the
+    // display's middle.
+    const behind_tags = [_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("Behind") }, .{} };
+    const behind = ib.iface().OpenScreenTagList(&behind_tags).?;
+    const front_tags = [_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("Front") }, .{} };
+    const front = ib.iface().OpenScreenTagList(&front_tags).?;
+    const back: *_kscreen.Screen = @ptrCast(@alignCast(behind));
+    const pulled: *_kscreen.Screen = @ptrCast(@alignCast(front));
+    _kscreen.moveTo(ib, pulled, 20);
+    try testing.expectEqual(@as(i32, 20), pulled.top);
+
+    // The board put in the mode of half the width as rtg.library puts it
+    // there for a monitor without its mode: each band from the line it
+    // started at as the widths are.
+    const narrower = [_]sdk.rtg.RtgBand{
+        .{ .bitmap = back.shown, .line = 0, .origin = 0 },
+        .{ .bitmap = pulled.shown, .line = 10, .origin = 10 },
+    };
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.ShowBoard(board, half, &narrower, narrower.len));
+    // Told the boards changed, intuition moves the top with its band, and
+    // lays the display out again as the library moved it.
+    const shows = state.log.shown;
+    _follow.follow(ib);
+    try testing.expectEqual(@as(i32, 10), pulled.top);
+    try testing.expectEqual(@as(i32, 0), back.top);
+    try testing.expectEqual(shows + 1, state.log.shown);
+    try testing.expectEqual(@as(u32, 2), state.log.band_count);
+    try testing.expectEqual(@as(u32, 10), state.log.bands[1].line);
+    try testing.expectEqual(@as(?*_kscreen.Screen, back), _kscreen.screenAtLine(ib, board, 9));
+    try testing.expectEqual(@as(?*_kscreen.Screen, pulled), _kscreen.screenAtLine(ib, board, 10));
+    // The pointer two lines below its top edge is on it: display line 2
+    // of it shows its rows 4 and 5, column 5 its 10 and 11.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 5, 12);
+    try testing.expectEqual(@as(i32, 11), ib.input.x);
+    try testing.expectEqual(@as(i32, 5), ib.input.y);
+    // Told again with nothing changed, it moves nothing and shows nothing.
+    _follow.follow(ib);
+    try testing.expectEqual(@as(i32, 10), pulled.top);
+    try testing.expectEqual(shows + 1, state.log.shown);
+
+    // Back in the whole width: back where it was.
+    const wider = [_]sdk.rtg.RtgBand{
+        .{ .bitmap = back.shown, .line = 0, .origin = 0 },
+        .{ .bitmap = pulled.shown, .line = 20, .origin = 20 },
+    };
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.ShowBoard(board, whole, &wider, wider.len));
+    _follow.follow(ib);
+    try testing.expectEqual(@as(i32, 20), pulled.top);
+
+    try testing.expect(ib.iface().CloseScreen(front));
+    try testing.expect(ib.iface().CloseScreen(behind));
     rb.FreeBitMap(home);
     _ = fake.remove(state);
 }
