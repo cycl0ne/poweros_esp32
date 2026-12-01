@@ -84,7 +84,7 @@ pub fn GetScreenAttrs(ib: *IntuitionBase, screen: *Screen, tags: ?[*]const TagIt
             sc.SA_ShowTitle => out.* = @intFromBool(screen.bar != null),
             sc.SA_RastPort => out.* = @intFromPtr(screen.rp),
             sc.SA_PixelFormat => out.* = @intFromEnum(screen.bitmap.format),
-            sc.SA_Board => out.* = @intFromPtr(screen.board),
+            sc.SA_Board => out.* = @intFromPtr(screen.display.board),
             sc.SA_LayerInfo => out.* = @intFromPtr(screen.layer_info),
             sc.SA_BarHeight => out.* = @intCast(screen.bar_height),
             sc.SA_Type => out.* = screen.screen_type,

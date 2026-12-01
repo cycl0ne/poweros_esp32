@@ -101,12 +101,12 @@ fn turned(pen: graphics.Pen) graphics.Pen {
 
 /// One screen flashed, if it is the one shown.
 fn flash(ib: *IntuitionBase, s: *Screen) void {
-    if (_screen.frontOn(ib, s.board) != s) return;
+    if (_screen.frontOn(ib, s.display) != s) return;
     const gb = ib.graphics_base;
     const rb = ib.rtg_base orelse return;
     const colour = turned(s.pens[sc.BACKGROUNDPEN]);
     const shown = s.shown;
-    const picture = rb.AllocBitMap(s.board, shown.width, shown.height, @intFromEnum(shown.format), rtg.bitmaps.RTGBMF_DISPLAYABLE) orelse
+    const picture = rb.AllocBitMap(s.display.board, shown.width, shown.height, @intFromEnum(shown.format), rtg.bitmaps.RTGBMF_DISPLAYABLE) orelse
         return flashBar(ib, s, colour);
     defer rb.FreeBitMap(picture);
     const on = [_]TagItem{
@@ -117,9 +117,9 @@ fn flash(ib: *IntuitionBase, s: *Screen) void {
     const rp = gb.CreateRastPortTagList(&on) orelse return flashBar(ib, s, colour);
     defer gb.FreeRastPort(rp);
     gb.RectFill(rp, &.{ .max_x = @intCast(shown.width), .max_y = @intCast(shown.height) });
-    _ = rb.ShowBitMap(s.board, picture);
+    _ = rb.ShowBitMap(s.display.board, picture);
     _misc.wait(ib, flash_us);
-    _ = rb.ShowBitMap(s.board, shown);
+    _ = rb.ShowBitMap(s.display.board, shown);
 }
 
 /// Only the title bar flashed, and drawn again: all that can be when there

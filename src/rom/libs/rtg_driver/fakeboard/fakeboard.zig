@@ -63,7 +63,7 @@ pub const max_boards = 8;
 const labels = [max_boards][*:0]const u8{ "Fake 0", "Fake 1", "Fake 2", "Fake 3", "Fake 4", "Fake 5", "Fake 6", "Fake 7" };
 
 /// The display memory it reports. Small on purpose: the host tests run
-/// exec on 80 KiB of test RAM and everything else has to fit beside it.
+/// exec on 96 KiB of test RAM and everything else has to fit beside it.
 pub const region_bytes: usize = 16 * 1024;
 /// How much of it a display that was already running is using, when the
 /// board is made to come up that way.

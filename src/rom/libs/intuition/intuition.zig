@@ -793,6 +793,13 @@ test "DrawImage, EraseImage and PointInImage send the image methods" {
     try tearDown(ib);
 }
 
+/// Whether intuition shows the display of `board` in bands: false while
+/// no screen is on it.
+fn bandedOn(ib: *IntuitionBase, board: *sdk.rtg.RtgBoard) bool {
+    const display = _kscreen.displayOf(ib, board) orelse return false;
+    return display.banded;
+}
+
 /// A display for the screen tests: the fake board, showing a 64 by 40
 /// buffer of its display memory.
 const Display = struct {
@@ -1116,7 +1123,7 @@ test "screens: pulled down to show the one behind, by MoveScreen, by tags and by
     it.MoveScreen(front, 0, -100);
     try testing.expectEqual(@as(usize, 0), screenAttr(ib, front, sc.SA_Top));
     try testing.expectEqual(ahead.bitmap, display.board.showing.?);
-    try testing.expect(!ib.banded);
+    try testing.expect(!bandedOn(ib, display.board));
 
     // By tags: where it goes, or how far.
     it.ScreenPositionTagList(front, &[_]TagItem{ .{ .tag = sc.SPOS_Top, .data = 5 }, .{} });
@@ -1174,7 +1181,7 @@ test "screens: a show the board refuses leaves the display in its bands, and the
     const front = it.OpenScreenTagList(&[_]TagItem{.{}}).?;
     const ahead: *_kscreen.Screen = @ptrCast(@alignCast(front));
     it.MoveScreen(front, 0, 20);
-    try testing.expect(ib.banded);
+    try testing.expect(bandedOn(ib, display.board));
     try testing.expectEqual(@as(u32, 2), glass.showing_count);
 
     // Back to the top, and the board refuses the one buffer: the bands
@@ -1183,11 +1190,11 @@ test "screens: a show the board refuses leaves the display in its bands, and the
     it.MoveScreen(front, 0, -20);
     try testing.expectEqual(@as(usize, 0), screenAttr(ib, front, sc.SA_Top));
     try testing.expectEqual(@as(u32, 2), glass.showing_count);
-    try testing.expect(ib.banded);
+    try testing.expect(bandedOn(ib, display.board));
 
     // The screens shown again: the front one alone, on both sides.
-    _kscreen.showFront(ib, display.board, display.bitmap);
-    try testing.expect(!ib.banded);
+    _kscreen.showFront(ib, _kscreen.displayOf(ib, display.board).?);
+    try testing.expect(!bandedOn(ib, display.board));
     try testing.expectEqual(@as(u32, 1), glass.showing_count);
     try testing.expectEqual(ahead.shown, glass.showing[0].bitmap);
     try testing.expectEqual(ahead.shown, display.board.showing.?);
@@ -1197,7 +1204,7 @@ test "screens: a show the board refuses leaves the display in its bands, and the
     const shows = display.state.log.shown;
     display.state.show_answer = sdk.rtg.errors.RTGERR_NO_MEMORY;
     it.MoveScreen(front, 0, 20);
-    try testing.expect(!ib.banded);
+    try testing.expect(!bandedOn(ib, display.board));
     try testing.expectEqual(@as(u32, 1), glass.showing_count);
     // The bands were asked for, once, and nothing after them.
     try testing.expectEqual(shows + 1, display.state.log.shown);
@@ -1208,7 +1215,7 @@ test "screens: a show the board refuses leaves the display in its bands, and the
     try testing.expect(display.board.showing.? != ahead.shown);
     display.state.show_answer = sdk.rtg.errors.RTGERR_NO_MEMORY;
     it.ScreenToFront(front);
-    try testing.expect(!ib.banded);
+    try testing.expect(!bandedOn(ib, display.board));
     try testing.expectEqual(@as(u32, 1), glass.showing_count);
     try testing.expectEqual(ahead.shown, glass.showing[0].bitmap);
     try testing.expectEqual(ahead.shown, display.board.showing.?);
@@ -1216,26 +1223,26 @@ test "screens: a show the board refuses leaves the display in its bands, and the
     // Bands the board refuses while other bands are up: the front screen
     // alone is shown in their place.
     it.MoveScreen(front, 0, -5);
-    try testing.expect(ib.banded);
+    try testing.expect(bandedOn(ib, display.board));
     display.state.show_answer = sdk.rtg.errors.RTGERR_NO_MEMORY;
     it.MoveScreen(front, 0, 5);
-    try testing.expect(!ib.banded);
+    try testing.expect(!bandedOn(ib, display.board));
     try testing.expectEqual(@as(u32, 1), glass.showing_count);
     try testing.expectEqual(ahead.shown, glass.showing[0].bitmap);
 
     // And where the board refuses the front screen alone as well, the
     // bands that were up stay, and are still held to be.
     it.MoveScreen(front, 0, -5);
-    try testing.expect(ib.banded);
+    try testing.expect(bandedOn(ib, display.board));
     display.state.show_answer = sdk.rtg.errors.RTGERR_IO;
     display.state.show_refusals = 2;
     it.MoveScreen(front, 0, 5);
-    try testing.expect(ib.banded);
+    try testing.expect(bandedOn(ib, display.board));
     try testing.expectEqual(@as(u32, 2), glass.showing_count);
 
     // The next showing that works puts it right.
     it.MoveScreen(front, 0, -20);
-    try testing.expect(!ib.banded);
+    try testing.expect(!bandedOn(ib, display.board));
     try testing.expectEqual(@as(u32, 1), glass.showing_count);
     try testing.expectEqual(ahead.shown, glass.showing[0].bitmap);
     try testing.expect(it.CloseScreen(front));
@@ -1296,7 +1303,7 @@ test "DisplayBeep, CurrentTime, TimedDisplayAlert" {
     press(ib, ie.IECODE_LBUTTON, 40);
     try testing.expectEqual(@import("misc/_misc.zig").Answer.no, ib.alert.answer);
     ib.alert = .{};
-    ib.banded = false;
+    if (_kscreen.displayOf(ib, display.board)) |shown| shown.banded = false;
 
     try testing.expect(it.CloseScreen(screen));
     display.down(ib);
@@ -12920,8 +12927,8 @@ test "a display put in a mode of another width under its screens: one pulled dow
     try testing.expectEqual(shows + 1, state.log.shown);
     try testing.expectEqual(@as(u32, 2), state.log.band_count);
     try testing.expectEqual(@as(u32, 10), state.log.bands[1].line);
-    try testing.expectEqual(@as(?*_kscreen.Screen, back), _kscreen.screenAtLine(ib, board, 9));
-    try testing.expectEqual(@as(?*_kscreen.Screen, pulled), _kscreen.screenAtLine(ib, board, 10));
+    try testing.expectEqual(@as(?*_kscreen.Screen, back), _kscreen.screenAtLine(ib, _kscreen.displayOf(ib, board).?, 9));
+    try testing.expectEqual(@as(?*_kscreen.Screen, pulled), _kscreen.screenAtLine(ib, _kscreen.displayOf(ib, board).?, 10));
     // The pointer two lines below its top edge is on it: display line 2
     // of it shows its rows 4 and 5, column 5 its 10 and 11.
     pointerEvent(ib, ie.IECODE_NOBUTTON, 5, 12);
@@ -12945,4 +12952,99 @@ test "a display put in a mode of another width under its screens: one pulled dow
     try testing.expect(ib.iface().CloseScreen(behind));
     rb.FreeBitMap(home);
     _ = fake.remove(state);
+}
+
+test "two displays: a screen the first board has no room for stays on its own, each display with its own front, bands and alert" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const sc = intuition.screens;
+    const it = ib.iface();
+    const gb: *kgraphics.GraphicsBase = @ptrCast(@alignCast(ib.graphics_base));
+    const rb: *sdk.interface.rtg.RtgBase = @ptrCast(@alignCast(gb.rtg_base));
+    const format = sdk.rtg.PixelFormat.rgb565;
+
+    // A screen on the only display, drawing in the buffer it shows.
+    const here = try Display.up(ib);
+    const old = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("Old") }, .{} }).?;
+    const kept: *_kscreen.Screen = @ptrCast(@alignCast(old));
+
+    // A board whose display memory is the system's, with room for the
+    // picture it shows and a band's row and not for another screen, made
+    // the first: the screen's buffer cannot go there, so the screen stays
+    // on its display, shown again, and the first board keeps its picture.
+    const state = here.state;
+    state.system_memory = true;
+    state.region_size = 8 * 1024;
+    const board = fake.makeDisplay(state, 64, 40, format) orelse return error.NoBoard;
+    state.system_memory = false;
+    state.region_size = state.region_bytes;
+    const home = rb.AllocBitMap(board, 64, 40, @intFromEnum(format), sdk.rtg.bitmaps.RTGBMF_DISPLAYABLE) orelse return error.NoBitMap;
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.ShowBitMap(board, home));
+    const line: sdk.rtg.RtgSettings = .{ .flags = sdk.rtg.settings.RTGSET_FIRST };
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(board, &line));
+    try testing.expectEqual(board, rb.NextBoard(null).?);
+    _follow.follow(ib);
+    try testing.expectEqual(here.board, kept.display.board);
+    try testing.expectEqual(kept.bitmap, here.board.showing.?);
+    try testing.expect(_kscreen.displayOf(ib, board) == null);
+    try testing.expectEqual(home, board.showing.?);
+
+    // A screen opened now goes on the first board: a display of its own,
+    // drawing in the picture the board showed.
+    const new = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("New") }, .{} }).?;
+    const opened: *_kscreen.Screen = @ptrCast(@alignCast(new));
+    const there = _kscreen.displayOf(ib, board).?;
+    const own = _kscreen.displayOf(ib, here.board).?;
+    try testing.expectEqual(there, opened.display);
+    try testing.expectEqual(home, there.home);
+    try testing.expectEqual(own, kept.display);
+    // Each display shows its own front screen.
+    try testing.expectEqual(opened, _kscreen.frontOn(ib, there).?);
+    try testing.expectEqual(kept, _kscreen.frontOn(ib, own).?);
+    try testing.expectEqual(opened.bitmap, board.showing.?);
+    try testing.expectEqual(kept.bitmap, here.board.showing.?);
+
+    // Pulled down, a screen puts its own display in bands, not the other.
+    try testing.expect(!bandedOn(ib, here.board));
+    _kscreen.moveTo(ib, opened, 20);
+    try testing.expect(bandedOn(ib, board));
+    try testing.expect(!bandedOn(ib, here.board));
+    try testing.expectEqual(kept.bitmap, here.board.showing.?);
+
+    // An alert holds its own display alone: what changes there waits for
+    // it to come down, the other display shows its changes at once.
+    ib.alert = .{ .active = true, .half = 32, .board = board };
+    _kscreen.moveTo(ib, opened, 0);
+    try testing.expect(bandedOn(ib, board));
+    _kscreen.moveTo(ib, kept, 10);
+    try testing.expect(bandedOn(ib, here.board));
+    ib.alert = .{};
+    _kscreen.showFront(ib, there);
+    try testing.expect(!bandedOn(ib, board));
+    try testing.expectEqual(opened.bitmap, board.showing.?);
+    _kscreen.moveTo(ib, kept, 0);
+    try testing.expectEqual(kept.bitmap, here.board.showing.?);
+
+    // A screen brought to the front of one display leaves the other as it
+    // is, and so does an alert shown on the front screen's display.
+    it.ScreenToFront(old);
+    try testing.expectEqual(opened.bitmap, board.showing.?);
+    try testing.expect(!it.TimedDisplayAlert(exec.AT_Recovery, "Out of time", 20, 3));
+    try testing.expect(!ib.alert.active);
+    try testing.expectEqual(kept.bitmap, here.board.showing.?);
+    try testing.expectEqual(opened.bitmap, board.showing.?);
+
+    // Each display goes with its last screen, its board left showing the
+    // picture it was brought up with.
+    try testing.expect(it.CloseScreen(new));
+    try testing.expect(_kscreen.displayOf(ib, board) == null);
+    try testing.expectEqual(home, board.showing.?);
+    try testing.expect(it.CloseScreen(old));
+    try testing.expect(_kscreen.displayOf(ib, here.board) == null);
+    // The settings line taken away: rtg.library keeps it past its board.
+    const none: sdk.rtg.RtgSettings = .{};
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(board, &none));
+    rb.FreeBitMap(home);
+    here.down(ib);
+    try tearDown(ib);
 }

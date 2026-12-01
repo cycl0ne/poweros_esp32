@@ -80,7 +80,7 @@ pub fn CloseScreen(ib: *IntuitionBase, screen: ?*Screen) bool {
     @import("../window/_fade.zig").forgetScreen(ib, s);
     ib.layers_base.DisposeLayerInfo(s.layer_info);
     s.shown = s.bitmap;
-    showFront(ib, s.board, s.home);
+    showFront(ib, s.display);
     _screen.dropBlank(ib, s);
     if (s.own_bitmap) {
         gb.FreeRastPort(s.rp);
@@ -90,6 +90,8 @@ pub fn CloseScreen(ib: *IntuitionBase, screen: ?*Screen) bool {
         gb.RectFill(s.rp, &.{ .max_x = s.width, .max_y = s.height });
         gb.FreeRastPort(s.rp);
     }
+    // Its display goes with the last screen on it.
+    _screen.dropDisplay(ib, s.display);
     if (s.own_font) gb.CloseFont(s.font);
     ib.sys_base.FreeMem(s, @sizeOf(Screen));
     return true;

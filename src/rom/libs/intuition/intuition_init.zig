@@ -305,7 +305,9 @@ pub const LIBRARY_VERSION = 1;
 /// width is moved with the band rtg.library moved, by the ratio of the
 /// widths: the pointer finds it where it shows, and a drag of it starts
 /// where it is. One moved to another display does the same.
-pub const LIBRARY_REVISION = 110;
+/// 111: each board a screen is on is a display of its own - its home,
+/// its bands - and an alert holds only the display it is shown on.
+pub const LIBRARY_REVISION = 111;
 const BUILD_DATE = "01.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
@@ -365,6 +367,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     // No screen is opened here: a machine with no display boots, and the
     // default screen opens the first time something asks for it.
     ib.screen_list.init();
+    ib.displays.init();
     ib.pub_screens.init(.unknown);
     ib.default_pub = null;
     ib.pub_modes = 0;
@@ -380,7 +383,6 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ib.beep_flash = 1;
     sys_base.InitSemaphore(&ib.beep_lock);
     ib.alert = .{};
-    ib.banded = false;
     sys_base.InitSemaphore(&ib.alert_lock);
     ib.default_edit_hook = .{ .entry = &strgclass.defaultEdit };
     ib.edit_hook = &ib.default_edit_hook;

@@ -308,7 +308,7 @@ fn pointerLimits(ib: *IntuitionBase) Reach {
     if (first == null or first.?.succ == null) return .{ .right = 0, .bottom = 0 };
     const front: *Screen = @ptrCast(@alignCast(first.?));
     const shown = _kscreen.shownAt(front);
-    return reachOf(front.top, shown.toGlass(front.width), shown.toGlass(front.height), @intCast(front.board.info.height));
+    return reachOf(front.top, shown.toGlass(front.width), shown.toGlass(front.height), @intCast(front.display.board.info.height));
 }
 
 const Reach = struct { right: i32, bottom: i32 };
@@ -699,7 +699,7 @@ fn locate(ib: *IntuitionBase) void {
         const first = ib.screen_list.head;
         if (first != null and first.?.succ != null) {
             const front: *Screen = @ptrCast(@alignCast(first.?));
-            st.on = _kscreen.screenAtLine(ib, front.board, st.disp_y) orelse front;
+            st.on = _kscreen.screenAtLine(ib, front.display, st.disp_y) orelse front;
         }
     }
     // The display shows a screen as wide as itself: the place on the
@@ -720,7 +720,7 @@ fn locate(ib: *IntuitionBase) void {
 pub fn screenUnder(ib: *IntuitionBase) ?*Screen {
     const st = stateOf(ib);
     const front = _kscreen.frontmost(ib) orelse return null;
-    return _kscreen.screenAtLine(ib, front.board, st.disp_y) orelse front;
+    return _kscreen.screenAtLine(ib, front.display, st.disp_y) orelse front;
 }
 
 /// The pointer's place on `s`, wherever on the display `s` is and at the
@@ -1170,7 +1170,7 @@ fn screenKey(ib: *IntuitionBase, e: *const InputEvent) bool {
     const screens = sdk.intuition.screens;
     if (character == front_to_back) {
         const on = screenAt(ib) orelse return true;
-        const front = _kscreen.frontOn(ib, on.board) orelse return true;
+        const front = _kscreen.frontOn(ib, on.display) orelse return true;
         ib.iface().ScreenDepth(@ptrCast(front), screens.SDEPTH_TOBACK);
     } else {
         const workbench = _kscreen.findPublic(ib, screens.WBENCHNAME) orelse return true;
@@ -2156,7 +2156,7 @@ fn releaseScreenDepth(ib: *IntuitionBase) void {
     if (st.over != 0) _kscreen.drawDepth(ib, s, false);
     if (!_kscreen.onDepthGadget(ib, s, st.x, st.y)) return;
     const shifted = st.qualifier & (ie.IEQUALIFIER_LSHIFT | ie.IEQUALIFIER_RSHIFT) != 0;
-    const in_front = _kscreen.frontOn(ib, s.board) == s;
+    const in_front = _kscreen.frontOn(ib, s.display) == s;
     const flags = if (in_front or shifted) sdk.intuition.screens.SDEPTH_TOBACK else sdk.intuition.screens.SDEPTH_TOFRONT;
     ib.iface().ScreenDepth(@ptrCast(s), flags);
 }

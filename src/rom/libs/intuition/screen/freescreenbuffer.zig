@@ -61,7 +61,7 @@ pub fn FreeScreenBuffer(ib: *IntuitionBase, screen: *Screen, buffer: ?*sc.Screen
     if (sb.bitmap != screen.bitmap) {
         if (screen.shown == sb.bitmap) {
             screen.shown = screen.bitmap;
-            showFront(ib, screen.board, screen.home);
+            showFront(ib, screen.display);
         }
         ib.graphics_base.FreeRastPort(sb.rast_port);
         if (ib.rtg_base) |rb| rb.FreeBitMap(sb.bitmap);

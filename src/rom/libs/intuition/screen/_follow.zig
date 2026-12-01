@@ -21,7 +21,8 @@
 //! - the pointer goes to the board the front screen is on.
 //!
 //! A screen whose buffers the first board has no room for stays where it
-//! is: on a board that is gone it is not seen until it is closed.
+//! is, and its display shows it again; on a board that is gone it is not
+//! seen until it is closed.
 //!
 //! A display put in a mode of another width under its screens - a
 //! monitor that came without their mode, or one that went - has its
@@ -38,6 +39,7 @@ const rtg = sdk.rtg;
 const IntuitionBase = @import("../intuition.zig").IntuitionBase;
 const _screen = @import("_screen.zig");
 const Screen = _screen.Screen;
+const Display = _screen.Display;
 
 /// Every screen that is not on the first board moved to it.
 ///
@@ -53,47 +55,52 @@ pub fn follow(ib: *IntuitionBase) void {
     const first = rb.NextBoard(null) orelse return;
     _screen.lock(ib);
     defer _screen.unlock(ib);
-
-    // The first board's home, before anything moves: its screens' where
-    // it has screens, else the picture it shows, else the first moved
-    // screen's.
-    const had_screens = _screen.frontOn(ib, first) != null;
-    var home: ?*rtg.RtgBitMap = if (_screen.frontOn(ib, first)) |on_first| on_first.home else rb.BoardDisplayBitMap(first);
+    // The first board's display where it has screens. Else one is made
+    // with the first screen moved there, its home the picture the board
+    // shows, else what that screen brings along.
+    var to = _screen.displayOf(ib, first);
+    const had_screens = to != null;
+    const showing = if (to == null) rb.BoardDisplayBitMap(first) else null;
     var front_moved: ?*Screen = null;
-
     var node = ib.screen_list.head;
     while (node) |n| : (node = n.succ) {
         if (n.succ == null) break;
         const s: *Screen = @ptrCast(@alignCast(n));
-        if (s.board == first) continue;
+        const from = s.display;
+        if (from.board == first) continue;
+        // Made before anything of the screen moves, so none moves without
+        // a display to go on.
+        const display = to orelse (_screen.addDisplay(ib, first, showing orelse s.bitmap) orelse break);
         // Nothing of the old board's is shown while its buffers go.
-        _ = rb.ShowBitMap(s.board, null);
+        _ = rb.ShowBitMap(from.board, null);
         ib.layers_base.LockLayerInfo(s.layer_info);
         defer ib.layers_base.UnlockLayerInfo(s.layer_info);
-
-        const old_home = s.home;
-        if (rb.RehomeBitMap(s.bitmap, first) != rtg.errors.RTGERR_OK) continue;
+        if (rb.RehomeBitMap(s.bitmap, first) != rtg.errors.RTGERR_OK) {
+            // A display made for it, and no screen there: gone again.
+            if (to == null) _screen.dropDisplay(ib, display);
+            continue;
+        }
         if (s.shown != s.bitmap and rb.RehomeBitMap(s.shown, first) != rtg.errors.RTGERR_OK) s.shown = s.bitmap;
         // The row shown above it is as wide as its display: made again
         // when it is needed.
         _screen.dropBlank(ib, s);
-        s.board = first;
-        if (home == null) {
-            // The display's home goes with its first screen.
-            if (old_home != s.bitmap and rb.RehomeBitMap(old_home, first) == rtg.errors.RTGERR_OK) {
-                home = old_home;
-            } else {
-                home = s.bitmap;
-            }
+        // The display's home goes with its first screen, where the board
+        // showed nothing.
+        if (to == null and showing == null and from.home != s.bitmap and rb.RehomeBitMap(from.home, first) == rtg.errors.RTGERR_OK) {
+            display.home = from.home;
         }
+        to = display;
         // A screen that drew in its old display's home has a buffer of
         // its own from now on, where the home is another.
-        if (!s.own_bitmap and s.bitmap != home.?) s.own_bitmap = true;
-        if (s.own_bitmap and s.bitmap == home.?) s.own_bitmap = false;
-        s.home = home.?;
+        if (!s.own_bitmap and s.bitmap != display.home) s.own_bitmap = true;
+        if (s.own_bitmap and s.bitmap == display.home) s.own_bitmap = false;
+        s.display = display;
+        // The old display goes with the last screen that leaves it.
+        _screen.dropDisplay(ib, from);
         if (front_moved == null) front_moved = s;
     }
     if (front_moved) |moved| {
+        const display = to.?;
         // A display no screen was on is put in the mode nearest the screen
         // that now is: its own size where the board has it.
         if (!had_screens) {
@@ -109,44 +116,47 @@ pub fn follow(ib: *IntuitionBase) void {
         }
         // Its tops counted on its width, and shown whatever was up before:
         // the display's bands are other now.
-        _ = followWidth(ib, first);
-        ib.banded = true;
-        _screen.showFront(ib, first, home.?);
+        _ = followWidth(ib, display);
+        display.banded = true;
+        _screen.showFront(ib, display);
         @import("../input/pointer.zig").update(ib);
     }
-
     // A display put in a mode of another width: its screens' tops where
     // rtg.library moved their bands, and the display laid out again where
-    // one moved.
-    var board = rb.NextBoard(null);
-    while (board) |each| : (board = rb.NextBoard(each)) {
-        if (!followWidth(ib, each)) continue;
-        const front = _screen.frontOn(ib, each) orelse continue;
-        ib.banded = true;
-        _screen.showFront(ib, front.board, front.home);
+    // one moved. One that kept a screen the first board had no room for
+    // shows it again: its picture was taken down for the move. A board
+    // that is gone is in no mode and shows nothing.
+    var each = ib.displays.head;
+    while (each) |n| : (each = n.succ) {
+        if (n.succ == null) break;
+        const display: *Display = @ptrCast(@alignCast(n));
+        if (display.board.info.flags & rtg.boards.RTGBF_GONE != 0) continue;
+        const moved = followWidth(ib, display);
+        if (moved) display.banded = true;
+        if (moved or display.board != first) _screen.showFront(ib, display);
     }
 }
 
-/// The tops of `board`'s screens counted on the width it is in: a screen
-/// whose top was set on another width - its display put in another mode
-/// under it, or the screen moved from another display - has the top
-/// moved as rtg.library moves a band's first line, by the ratio of the
-/// widths rounded down, and held where its bar stays on the glass.
+/// The tops of a display's screens counted on the width its board is in:
+/// a screen whose top was set on another width - its display put in
+/// another mode under it, or the screen moved from another display - has
+/// the top moved as rtg.library moves a band's first line, by the ratio
+/// of the widths rounded down, and held where its bar stays on the glass.
 /// Answers whether a top moved. A board in no mode moves none: its
 /// screens' tops wait for its next mode.
 ///
 /// INPUTS:
 /// - `ib` - the library, its screens' lock held.
-/// - `board` - the board.
-fn followWidth(ib: *IntuitionBase, board: *rtg.RtgBoard) bool {
-    const width = board.info.width;
+/// - `display` - the display.
+fn followWidth(ib: *IntuitionBase, display: *const Display) bool {
+    const width = display.board.info.width;
     if (width == 0) return false;
     var moved = false;
     var node = ib.screen_list.head;
     while (node) |n| : (node = n.succ) {
         if (n.succ == null) break;
         const s: *Screen = @ptrCast(@alignCast(n));
-        if (s.board != board or s.laid_width == width) continue;
+        if (s.display != display or s.laid_width == width) continue;
         const from = s.laid_width;
         s.laid_width = width;
         if (from == 0) continue;

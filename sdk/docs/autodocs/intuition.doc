@@ -6776,8 +6776,9 @@ intuition.library/ZipWindow
    BEHAVIOR
 	The alert is shown alone, on a black picture of the display's own: a
 	box across its top, amber - red for a dead end - with the text in it,
-	its border flashing. Everything else is kept as it is and shown again
-	when the alert comes down. While it is up, the input is its own:
+	its border flashing. That is the display of the front screen; the
+	machine's other displays go on showing their screens. Everything else
+	is kept as it is and shown again when the alert comes down. While it is up, the input is its own:
 	nothing reaches a window, and presses made before it came up are not
 	taken for an answer. A dead-end alert stays up: this returns at once
 	and nothing takes it down. One alert at a time; a second waits for the

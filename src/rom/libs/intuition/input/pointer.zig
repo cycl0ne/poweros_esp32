@@ -283,7 +283,7 @@ fn frontScreen(ib: *IntuitionBase) ?*Screen {
 pub fn update(ib: *IntuitionBase) void {
     const rb = ib.rtg_base orelse return;
     const st = &ib.pointer;
-    const board = if (frontScreen(ib)) |s| s.board else null;
+    const board = if (frontScreen(ib)) |s| s.display.board else null;
     if (board != st.board) {
         if (st.board) |old| {
             if (st.shown != 0) _ = rb.ShowBoardPointer(old, false);
@@ -397,7 +397,7 @@ fn turn(ib: *IntuitionBase) void {
 /// Under the screen semaphore.
 pub fn followed(ib: *IntuitionBase) void {
     const st = &ib.pointer;
-    const board = if (frontScreen(ib)) |s| s.board else null;
+    const board = if (frontScreen(ib)) |s| s.display.board else null;
     if (board != st.board or (st.mouse != 0 and st.shown == 0)) return update(ib);
     if (board) |now| {
         if (ib.rtg_base) |rb| rb.MoveBoardPointer(now, ib.input.disp_x, ib.input.disp_y);

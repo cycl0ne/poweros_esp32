@@ -43,8 +43,9 @@ const border_y = 3;
 /// BEHAVIOR:
 /// The alert is shown alone, on a black picture of the display's own: a
 /// box across its top, amber - red for a dead end - with the text in it,
-/// its border flashing. Everything else is kept as it is and shown again
-/// when the alert comes down. While it is up, the input is its own:
+/// its border flashing. That is the display of the front screen; the
+/// machine's other displays go on showing their screens. Everything else
+/// is kept as it is and shown again when the alert comes down. While it is up, the input is its own:
 /// nothing reaches a window, and presses made before it came up are not
 /// taken for an answer. A dead-end alert stays up: this returns at once
 /// and nothing takes it down. One alert at a time; a second waits for the
@@ -106,7 +107,7 @@ pub fn TimedDisplayAlert(ib: *IntuitionBase, alert_number: u32, text: [*:0]const
 
     // Up: the input is the alert's from now on.
     _screen.lock(ib);
-    ib.alert = .{ .active = true, .half = @divTrunc(width, 2) };
+    ib.alert = .{ .active = true, .half = @divTrunc(width, 2), .board = board };
     _ = rb.ShowBitMap(board, picture);
     _screen.unlock(ib);
     if (dead_end) return false;
@@ -125,7 +126,7 @@ pub fn TimedDisplayAlert(ib: *IntuitionBase, alert_number: u32, text: [*:0]const
     // Down: the display shows what it would have, and the input goes back.
     _screen.lock(ib);
     ib.alert = .{};
-    _screen.showFront(ib, board, homeOf(ib, board, shown));
+    if (_screen.displayOf(ib, board)) |display| _screen.showFront(ib, display);
     if (board.showing == picture) _ = rb.ShowBitMap(board, shown);
     _screen.unlock(ib);
     gb.FreeRastPort(rp);
@@ -147,7 +148,7 @@ fn pen(gb: anytype, rp: *graphics.RastPort, value: graphics.Pen) void {
 /// one graphics.library draws on by default.
 fn displayBoard(ib: *IntuitionBase) ?*rtg.RtgBoard {
     if (ib.screen_list.head) |n| {
-        if (n.succ != null) return @as(*_screen.Screen, @ptrCast(@alignCast(n))).board;
+        if (n.succ != null) return @as(*_screen.Screen, @ptrCast(@alignCast(n))).display.board;
     }
     const gb = ib.graphics_base;
     const probe = gb.CreateRastPortTagList(null) orelse return null;
@@ -158,12 +159,6 @@ fn displayBoard(ib: *IntuitionBase) ?*rtg.RtgBoard {
     if (at == 0) return null;
     const bitmap: *rtg.RtgBitMap = @ptrFromInt(at);
     return @ptrCast(@alignCast(bitmap.board orelse return null));
-}
-
-/// What the display shows when no screen is up: its screens' home, or the
-/// buffer it showed before the alert.
-fn homeOf(ib: *IntuitionBase, board: *rtg.RtgBoard, before: *rtg.RtgBitMap) *rtg.RtgBitMap {
-    return _screen.homeOf(ib, board, before);
 }
 
 fn fontHeight(gb: anytype, rp: *graphics.RastPort) i32 {

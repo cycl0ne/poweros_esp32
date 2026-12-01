@@ -41,8 +41,10 @@ pub const IntuitionBase = extern struct {
     /// The open screens, front to back: the first of a display's is the
     /// one it shows.
     screen_list: exec.MinList,
-    /// Guards `screen_list`, `pub_screens`, the default public screen, and
-    /// every public screen's lock count.
+    /// The displays screens are on (`Display`, screen/_screen.zig).
+    displays: exec.MinList,
+    /// Guards `screen_list`, `displays`, `pub_screens`, the default public
+    /// screen, and every public screen's lock count.
     screen_lock: exec.SignalSemaphore,
     /// The public screens, as `PubScreenNode`s, oldest first.
     pub_screens: exec.List,
@@ -73,9 +75,6 @@ pub const IntuitionBase = extern struct {
     /// The alert up, if one is; one at a time, under `alert_lock`.
     alert: @import("misc/_misc.zig").AlertState,
     alert_lock: exec.SignalSemaphore,
-    /// Whether a display shows its screens in bands - one pulled down -
-    /// so showing the front one alone again is a change.
-    banded: bool,
     /// The system's fonts by `SYSFONT_*`, each held open here, or null for
     /// pospaz; set by `SetSystemFonts` and read under `system_font_lock`.
     system_fonts: [3]?*graphics.TextFont,

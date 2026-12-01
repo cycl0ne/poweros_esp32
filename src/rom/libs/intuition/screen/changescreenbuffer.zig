@@ -76,9 +76,9 @@ pub fn ChangeScreenBuffer(ib: *IntuitionBase, screen: *Screen, buffer: *sc.Scree
     // A buffer made before the screen followed its display to another
     // board goes after it now.
     if (ib.rtg_base) |rb| {
-        if (rb.RehomeBitMap(buffer.bitmap, screen.board) != sdk.rtg.errors.RTGERR_OK) return false;
+        if (rb.RehomeBitMap(buffer.bitmap, screen.display.board) != sdk.rtg.errors.RTGERR_OK) return false;
     }
     screen.shown = buffer.bitmap;
-    showFront(ib, screen.board, screen.home);
+    showFront(ib, screen.display);
     return true;
 }

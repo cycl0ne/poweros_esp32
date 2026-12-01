@@ -17,8 +17,10 @@ const _screen = @import("_screen.zig");
 const Screen = _screen.Screen;
 const bar_border = _screen.bar_border;
 const default_pens = _screen.default_pens;
-const homeOf = _screen.homeOf;
-const frontOn = _screen.frontOn;
+const Display = _screen.Display;
+const displayOf = _screen.displayOf;
+const addDisplay = _screen.addDisplay;
+const dropDisplay = _screen.dropDisplay;
 const RtgBase = sdk.interface.rtg.RtgBase;
 const inUse = _screen.inUse;
 const showFront = _screen.showFront;
@@ -165,7 +167,7 @@ pub fn OpenScreenTagList(ib: *IntuitionBase, tags: ?[*]const TagItem) ?*Screen {
     // A board that says so has its screens' windows composed, each in a
     // buffer of its own (RTGA_Compose).
     const composed = [_]TagItem{
-        .{ .tag = layers.LATAG_Compose, .data = @intFromBool(place.board.info.flags & rtg.boards.RTGBF_COMPOSE != 0) },
+        .{ .tag = layers.LATAG_Compose, .data = @intFromBool(place.display.board.info.flags & rtg.boards.RTGBF_COMPOSE != 0) },
         .{},
     };
     const info = lb.NewLayerInfoTagList(rp, &composed) orelse {
@@ -179,10 +181,9 @@ pub fn OpenScreenTagList(ib: *IntuitionBase, tags: ?[*]const TagItem) ?*Screen {
         .base = ib,
         .rp = rp,
         .surface = surface,
-        .board = place.board,
+        .display = place.display,
         .bitmap = place.bitmap,
         .shown = place.bitmap,
-        .home = place.home,
         .own_bitmap = place.own,
         .layer_info = info,
         .font = font,
@@ -288,7 +289,7 @@ pub fn OpenScreenTagList(ib: *IntuitionBase, tags: ?[*]const TagItem) ?*Screen {
     s.exclusive = ub.GetTagData(sc.SA_Exclusive, 0, tags) != 0;
     const asked_top: i32 = @truncate(@as(isize, @bitCast(ub.GetTagData(sc.SA_Top, 0, tags))));
     s.top = @min(@max(asked_top, 0), _screen.lowestTop(s));
-    s.laid_width = s.board.info.width;
+    s.laid_width = s.display.board.info.width;
 
     s.windows.init();
     // In front of the display's other screens, and shown, unless it was
@@ -298,7 +299,7 @@ pub fn OpenScreenTagList(ib: *IntuitionBase, tags: ?[*]const TagItem) ?*Screen {
     } else {
         ib.sys_base.AddHead(@ptrCast(&ib.screen_list), @ptrCast(&s.node));
     }
-    showFront(ib, s.board, s.home);
+    showFront(ib, s.display);
     // On the public list, private until its owner says otherwise.
     if (s.public) ib.sys_base.AddTail(&ib.pub_screens, &s.pub_node.node);
     // The first screen puts intuition on input.device's chain.
@@ -346,15 +347,17 @@ fn menuImage(ib: *IntuitionBase, s: *Screen, which: u32, width: i32, height: i32
 /// RastPort over that buffer.
 const Place = struct {
     rp: *graphics.RastPort,
-    board: *rtg.RtgBoard,
+    display: *Display,
     bitmap: *rtg.RtgBitMap,
-    home: *rtg.RtgBitMap,
     own: bool,
+    /// The display was made for this screen, and goes if it cannot open.
+    made: bool = false,
 };
 
 /// The machine's display - the first board rtg.library lists - and a
-/// buffer of it for one more screen: its home when no screen draws
-/// there, else a new one.
+/// buffer of it for one more screen: the display's home when no screen
+/// draws there, else a new one. A board no screen is on is made a
+/// display.
 ///
 /// The first screen of a display opens on the picture the display shows,
 /// which is its home from then on. Where the display shows none - its
@@ -369,7 +372,7 @@ fn findPlace(ib: *IntuitionBase) error{ NoMonitor, NotAvailable, NoMem }!Place {
     // tell the difference.
     const board = rb.NextBoard(null) orelse return error.NoMonitor;
 
-    const front = frontOn(ib, board) orelse {
+    const display = displayOf(ib, board) orelse {
         // A display that shows nothing has its first picture from
         // graphics.library, the first time the display is asked for.
         const showing = rb.BoardDisplayBitMap(board) orelse lit: {
@@ -378,16 +381,20 @@ fn findPlace(ib: *IntuitionBase) error{ NoMonitor, NotAvailable, NoMem }!Place {
             break :lit rb.BoardDisplayBitMap(board) orelse return error.NoMonitor;
         };
         const picture = inSettingsMode(ib, board, showing);
+        const made = addDisplay(ib, board, picture) orelse return error.NoMem;
         const on = [_]TagItem{ .{ .tag = graphics.RPTAG_BitMap, .data = @intFromPtr(picture) }, .{} };
-        const rp = gb.CreateRastPortTagList(&on) orelse return error.NoMem;
-        return .{ .rp = rp, .board = board, .bitmap = picture, .home = picture, .own = false };
+        const rp = gb.CreateRastPortTagList(&on) orelse {
+            dropDisplay(ib, made);
+            return error.NoMem;
+        };
+        return .{ .rp = rp, .display = made, .bitmap = picture, .own = false, .made = true };
     };
-    const home = front.home;
+    const home = display.home;
 
     if (!inUse(ib, home)) {
         const on = [_]TagItem{ .{ .tag = graphics.RPTAG_BitMap, .data = @intFromPtr(home) }, .{} };
         const rp = gb.CreateRastPortTagList(&on) orelse return error.NoMem;
-        return .{ .rp = rp, .board = board, .bitmap = home, .home = home, .own = false };
+        return .{ .rp = rp, .display = display, .bitmap = home, .own = false };
     }
     const bitmap = rb.AllocBitMap(board, home.width, home.height, @intFromEnum(home.format), rtg.bitmaps.RTGBMF_DISPLAYABLE | rtg.bitmaps.PIXMAPF_SCREEN) orelse
         return error.NotAvailable;
@@ -396,7 +403,7 @@ fn findPlace(ib: *IntuitionBase) error{ NoMonitor, NotAvailable, NoMem }!Place {
         rb.FreeBitMap(bitmap);
         return error.NoMem;
     };
-    return .{ .rp = rp, .board = board, .bitmap = bitmap, .home = home, .own = true };
+    return .{ .rp = rp, .display = display, .bitmap = bitmap, .own = true };
 }
 
 /// A buffer of a mode's size, black, shown in that mode. Null without
@@ -462,6 +469,7 @@ fn inSettingsMode(ib: *IntuitionBase, board: *rtg.RtgBoard, showing: *rtg.RtgBit
 fn dropPlace(ib: *IntuitionBase, place: Place) void {
     ib.graphics_base.FreeRastPort(place.rp);
     if (place.own) ib.rtg_base.?.FreeBitMap(place.bitmap);
+    if (place.made) dropDisplay(ib, place.display);
 }
 
 fn fail(code_ptr: ?*u32, code: u32) ?*Screen {
