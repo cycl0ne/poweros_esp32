@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Memory for the `css` module: two functions the caller gives -
-//! css.library exec's AllocVec and FreeVec, a host test its allocator -
-//! and a list that grows in them.
+//! Memory for the `css` module: what the caller gives - css.library
+//! exec's AllocVec and FreeVec and utility.library's SortArray, a host
+//! test its allocator and a sort of its own - and a list that grows in
+//! that memory.
+
+const Hook = @import("sdk").utility.Hook;
 
 /// Where the module's memory comes from. Every block is aligned to 8
 /// bytes, which every type here needs at most.
@@ -9,6 +12,31 @@ pub const Memory = struct {
     context: ?*anyopaque = null,
     allocFn: *const fn (context: ?*anyopaque, bytes: usize) ?[*]align(8) u8,
     freeFn: *const fn (context: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void,
+    /// The sort `sort` goes through. A Memory made on another one hands
+    /// its sorter on.
+    sorter: Sorter,
+
+    /// `items` put in order in place, `before(context, a, b)` saying
+    /// whether `a` goes before `b`: through the caller's sort, a heap
+    /// sort that takes no memory and little stack. Not stable: items
+    /// that compare alike end in either order, so a key that must keep
+    /// the order items came in ends with that order.
+    pub fn sort(memory: Memory, comptime T: type, items: []T, context: anytype, comptime before: fn (@TypeOf(context), T, T) bool) void {
+        if (items.len < 2 or @sizeOf(T) == 0) return;
+        const Context = @TypeOf(context);
+        const Compare = struct {
+            fn compare(hook: *Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
+                const held: Context = if (@sizeOf(Context) == 0) undefined else @as(*const Context, @ptrCast(@alignCast(hook.data.?))).*;
+                const a: *const T = @ptrCast(@alignCast(object.?));
+                const b: *const T = @ptrCast(@alignCast(message.?));
+                const answer: isize = if (before(held, a.*, b.*)) -1 else 0;
+                return @bitCast(answer);
+            }
+        };
+        var held = context;
+        var hook: Hook = .{ .entry = Compare.compare, .data = if (@sizeOf(Context) == 0) null else @ptrCast(&held) };
+        memory.sorter.sortFn(memory.sorter.context, @ptrCast(items.ptr), items.len, @sizeOf(T), &hook);
+    }
 
     /// Room for `n` of `T`, not cleared; null without it.
     pub fn alloc(memory: Memory, comptime T: type, n: usize) ?[]T {
@@ -35,6 +63,16 @@ pub const Memory = struct {
     pub fn destroy(memory: Memory, comptime T: type, item: *T) void {
         memory.free(T, @as([*]T, @ptrCast(item))[0..1]);
     }
+};
+
+/// A sort the caller gives: the `count` elements of `size` bytes at
+/// `array` put in order in place, `hook` called with one element as its
+/// object and another as its message and answering - read as an
+/// `isize` - below 0 when the object goes before the message. As
+/// utility.library's SortArray takes them.
+pub const Sorter = struct {
+    context: ?*anyopaque = null,
+    sortFn: *const fn (context: ?*anyopaque, array: [*]u8, count: usize, size: usize, hook: *Hook) void,
 };
 
 /// Items kept in a row, the room doubled each time it runs out, and kept
@@ -103,8 +141,54 @@ pub fn List(comptime T: type) type {
 const std = @import("std");
 const testing = std.testing;
 
-/// Memory from the test allocator, which finds what is not given back.
-pub const test_memory = Memory{ .allocFn = testAlloc, .freeFn = testFree };
+/// Memory from the test allocator, which finds what is not given back,
+/// and SortArray's heap sort written again.
+pub const test_memory = Memory{ .allocFn = testAlloc, .freeFn = testFree, .sorter = .{ .sortFn = testSort } };
+
+/// SortArray for a host test: the elements made a heap with the one that
+/// goes last on top, the top swapped to the end and the rest made a heap
+/// again.
+fn testSort(context: ?*anyopaque, array: [*]u8, count: usize, size: usize, hook: *Hook) void {
+    _ = context;
+    const Heap = struct {
+        array: [*]u8,
+        size: usize,
+        hook: *Hook,
+
+        fn before(h: @This(), a: usize, b: usize) bool {
+            const answer: isize = @bitCast(h.hook.entry.?(h.hook, h.array + a * h.size, h.array + b * h.size));
+            return answer < 0;
+        }
+
+        fn swap(h: @This(), a: usize, b: usize) void {
+            for (h.array[a * h.size ..][0..h.size], h.array[b * h.size ..][0..h.size]) |*x, *y| std.mem.swap(u8, x, y);
+        }
+
+        fn siftDown(h: @This(), root: usize, end: usize) void {
+            var parent = root;
+            while (true) {
+                var child = parent * 2 + 1;
+                if (child >= end) return;
+                if (child + 1 < end and h.before(child, child + 1)) child += 1;
+                if (!h.before(parent, child)) return;
+                h.swap(parent, child);
+                parent = child;
+            }
+        }
+    };
+    const h: Heap = .{ .array = array, .size = size, .hook = hook };
+    var first = count / 2;
+    while (first > 0) {
+        first -= 1;
+        h.siftDown(first, count);
+    }
+    var end = count;
+    while (end > 1) {
+        end -= 1;
+        h.swap(0, end);
+        h.siftDown(0, end);
+    }
+}
 
 fn testAlloc(context: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
     _ = context;
@@ -115,6 +199,24 @@ fn testAlloc(context: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
 fn testFree(context: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
     _ = context;
     testing.allocator.free(block[0..bytes]);
+}
+
+test "a sort through the caller's sorter, with a context" {
+    var items = [_]u32{ 5, 3, 9, 1, 7, 3, 8, 2, 6, 4, 0 };
+    const keys = [_]u8{ 'e', 'd', 'c', 'b', 'a', 'f', 'g', 'h', 'i', 'j', 'k' };
+    // By the key each item indexes, which runs the other way.
+    test_memory.sort(u32, &items, @as([]const u8, &keys), struct {
+        fn before(table: []const u8, a: u32, b: u32) bool {
+            return table[a] < table[b];
+        }
+    }.before);
+    try testing.expectEqualSlices(u32, &.{ 4, 3, 3, 2, 1, 0, 5, 6, 7, 8, 9 }, &items);
+    var none: [0]u64 = .{};
+    test_memory.sort(u64, &none, {}, struct {
+        fn before(_: void, a: u64, b: u64) bool {
+            return a < b;
+        }
+    }.before);
 }
 
 test "a list grows, keeps its items, and keeps its room when emptied" {

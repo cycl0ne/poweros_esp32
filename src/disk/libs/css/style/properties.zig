@@ -1,0 +1,1029 @@
+// SPDX-License-Identifier: MIT
+//! The properties css.library knows, each with its grammar as its
+//! specification writes it, whether it is inherited, its initial value,
+//! and - for a shorthand - the longhands it sets and how; for a logical
+//! property, the physical one it stands for in each writing mode.
+//!
+//! The table holds what rows 1, 2 and 4 of the plan need: the colours,
+//! the font and its units, the logical properties and their physical
+//! ones, what svg.datatype styles, and the normal flow's - display, the
+//! box, text, decorations, lists, counters and generated content. Later
+//! rows add their properties at its end.
+//!
+//! A declaration is read here (`parse`): a CSS-wide keyword alone; a
+//! value with `var()` or `env()` in it, kept as its component values
+//! until the element it applies to is styled; or a value matched against
+//! the grammar, a shorthand's split among its longhands.
+
+const std = @import("std");
+const memory_module = @import("memory.zig");
+const Memory = memory_module.Memory;
+const List = memory_module.List;
+const syntax = @import("syntax.zig");
+const grammar = @import("grammar.zig");
+const compile = grammar.compile;
+const Node = grammar.Node;
+
+pub const Error = error{OutOfMemory};
+
+/// A property's index in the table.
+pub const Id = u16;
+
+/// How a shorthand's value is shared among its longhands.
+pub const Expand = enum(u8) {
+    /// Each longhand named in the grammar (`<'x'>`) takes what matched
+    /// it, the others their initial values; `map` may send one to
+    /// several.
+    parts,
+    /// One to four values: top, right, bottom, left.
+    sides,
+    /// One or two values: the first longhand, the second.
+    pair,
+    /// Read by the shorthand's own code (`font`, `border-radius` ...).
+    special,
+};
+
+/// A logical property's physical counterparts: which of a set of four
+/// sides (or two axes) it is.
+pub const Logical = struct {
+    /// The physical properties, top, right, bottom, left (or width and
+    /// height for an axis).
+    physical: []const []const u8,
+    which: Flow,
+};
+
+/// A side or axis named by the flow: block or inline, start or end; or
+/// a corner, block side first.
+pub const Flow = enum(u8) {
+    block_start,
+    block_end,
+    inline_start,
+    inline_end,
+    block_axis,
+    inline_axis,
+    start_start,
+    start_end,
+    end_start,
+    end_end,
+};
+
+pub const Map = struct { from: []const u8, to: []const []const u8 };
+
+pub const Property = struct {
+    name: []const u8,
+    grammar: Node,
+    inherited: bool = false,
+    /// The initial value as CSS writes it.
+    initial: []const u8 = "",
+    /// A shorthand's longhands: all it sets, in order.
+    longhands: []const []const u8 = &.{},
+    expand: Expand = .parts,
+    map: []const Map = &.{},
+    logical: ?Logical = null,
+    /// Another name for a property: the value is read as that one's.
+    alias_of: ?[]const u8 = null,
+
+    pub fn isShorthand(property: *const Property) bool {
+        return property.longhands.len != 0;
+    }
+};
+
+fn long(comptime name: []const u8, comptime inherited: bool, comptime initial: []const u8, comptime text: []const u8) Property {
+    return .{ .name = name, .grammar = compile(text), .inherited = inherited, .initial = initial };
+}
+
+fn short(comptime name: []const u8, comptime text: []const u8, comptime longhands: []const []const u8, comptime expand: Expand) Property {
+    return .{ .name = name, .grammar = compile(text), .longhands = longhands, .expand = expand };
+}
+
+fn mapped(comptime name: []const u8, comptime text: []const u8, comptime longhands: []const []const u8, comptime map: []const Map) Property {
+    return .{ .name = name, .grammar = compile(text), .longhands = longhands, .map = map };
+}
+
+fn alias(comptime name: []const u8, comptime of: []const u8) Property {
+    return .{ .name = name, .grammar = compile("<'" ++ of ++ "'>"), .alias_of = of };
+}
+
+fn logicalOf(comptime name: []const u8, comptime of: []const u8, comptime physical: []const []const u8, comptime which: Flow) Property {
+    return .{ .name = name, .grammar = compile("<'" ++ of ++ "'>"), .logical = .{ .physical = physical, .which = which } };
+}
+
+fn sideNames(comptime prefix: []const u8, comptime suffix: []const u8) []const []const u8 {
+    return &.{ prefix ++ "top" ++ suffix, prefix ++ "right" ++ suffix, prefix ++ "bottom" ++ suffix, prefix ++ "left" ++ suffix };
+}
+
+const margins = sideNames("margin-", "");
+const paddings = sideNames("padding-", "");
+const insets: []const []const u8 = &.{ "top", "right", "bottom", "left" };
+const border_widths = sideNames("border-", "-width");
+const border_styles = sideNames("border-", "-style");
+const border_colours = sideNames("border-", "-color");
+const radii: []const []const u8 = &.{ "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius" };
+const sizes: []const []const u8 = &.{ "width", "height" };
+const min_sizes: []const []const u8 = &.{ "min-width", "min-height" };
+const max_sizes: []const []const u8 = &.{ "max-width", "max-height" };
+
+/// Each logical property of a set of four sides: block-start, block-end,
+/// inline-start and inline-end.
+fn logicalSides(comptime prefix: []const u8, comptime suffix: []const u8, comptime of: []const u8, comptime physical: []const []const u8) [4]Property {
+    return .{
+        logicalOf(prefix ++ "block-start" ++ suffix, of, physical, .block_start),
+        logicalOf(prefix ++ "block-end" ++ suffix, of, physical, .block_end),
+        logicalOf(prefix ++ "inline-start" ++ suffix, of, physical, .inline_start),
+        logicalOf(prefix ++ "inline-end" ++ suffix, of, physical, .inline_end),
+    };
+}
+
+const size_grammar = "auto | <length-percentage [0,∞]> | min-content | max-content | fit-content | fit-content( <length-percentage [0,∞]> ) | stretch | -webkit-fill-available";
+const max_size_grammar = "none | <length-percentage [0,∞]> | min-content | max-content | fit-content | fit-content( <length-percentage [0,∞]> ) | stretch | -webkit-fill-available";
+const opacity_grammar = "<number> | <percentage>";
+const border_style_grammar = "<line-style>";
+const border_width_grammar = "<line-width>";
+
+/// The properties: longhands, their logical forms, shorthands, aliases.
+pub const table = [_]Property{
+    // Colour (CSS Color 4 and 5, CSS Color Adjustment).
+    long("color", true, "canvastext", "<color>"),
+    long("color-scheme", true, "normal", "normal | [ light | dark | <custom-ident !normal !light !dark !only> ]+ && only?"),
+    long("opacity", false, "1", opacity_grammar),
+
+    // Fonts (CSS Fonts 4).
+    long("font-family", true, "serif", "[ <generic-family> | <family-name> ]#"),
+    long("font-size", true, "medium", "<absolute-size> | <relative-size> | <length-percentage [0,∞]> | math"),
+    long("font-weight", true, "normal", "<font-weight-absolute> | bolder | lighter"),
+    long("font-style", true, "normal", "normal | italic | oblique <angle [-90deg,90deg]>?"),
+    long("font-width", true, "normal", "normal | <percentage [0,∞]> | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded"),
+    long("line-height", true, "normal", "normal | <number [0,∞]> | <length-percentage [0,∞]>"),
+    long("font-size-adjust", true, "none", "none | [ ex-height | cap-height | ch-width | ic-width | ic-height ]? [ from-font | <number [0,∞]> ]"),
+    long("font-optical-sizing", true, "auto", "auto | none"),
+    long("font-variation-settings", true, "normal", "normal | [ <opentype-tag> <number> ]#"),
+    long("font-kerning", true, "auto", "auto | normal | none"),
+    long("font-synthesis-weight", true, "auto", "auto | none"),
+    long("font-synthesis-style", true, "auto", "auto | none"),
+    long("font-synthesis-small-caps", true, "auto", "auto | none"),
+    long("font-synthesis-position", true, "auto", "auto | none"),
+    long("font-variant-caps", true, "normal", "normal | small-caps | all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps"),
+    long("font-variant-ligatures", true, "normal", "normal | none | [ <common-lig-values> || <discretionary-lig-values> || <historical-lig-values> || <contextual-alt-values> ]"),
+    long("font-variant-numeric", true, "normal", "normal | [ <numeric-figure-values> || <numeric-spacing-values> || <numeric-fraction-values> || ordinal || slashed-zero ]"),
+    long("font-variant-east-asian", true, "normal", "normal | [ <east-asian-variant-values> || <east-asian-width-values> || ruby ]"),
+    long("font-variant-position", true, "normal", "normal | sub | super"),
+    long("font-variant-alternates", true, "normal", "normal | [ stylistic( <custom-ident> ) || historical-forms || styleset( <custom-ident># ) || character-variant( <custom-ident># ) || swash( <custom-ident> ) || ornaments( <custom-ident> ) || annotation( <custom-ident> ) ]"),
+
+    // Writing modes, bidi (CSS Writing Modes 4).
+    long("direction", true, "ltr", "ltr | rtl"),
+    long("unicode-bidi", false, "normal", "normal | embed | isolate | bidi-override | isolate-override | plaintext"),
+    long("writing-mode", true, "horizontal-tb", "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr"),
+    long("text-orientation", true, "mixed", "mixed | upright | sideways"),
+
+    // Display, the box, sizes (CSS Display 3, Box 4, Sizing 4).
+    long("display", false, "inline", "[ <display-outside> || <display-inside> ] | <display-listitem> | <display-internal> | <display-box> | <display-legacy>"),
+    long("visibility", true, "visible", "visible | hidden | collapse"),
+    long("box-sizing", false, "content-box", "content-box | border-box"),
+    long("width", false, "auto", size_grammar),
+    long("height", false, "auto", size_grammar),
+    long("min-width", false, "auto", size_grammar),
+    long("min-height", false, "auto", size_grammar),
+    long("max-width", false, "none", max_size_grammar),
+    long("max-height", false, "none", max_size_grammar),
+    long("aspect-ratio", false, "auto", "auto || <ratio>"),
+    long("zoom", false, "1", "normal | <number [0,∞]> | <percentage [0,∞]>"),
+    long("align-content", false, "normal", "normal | <baseline-position> | <content-distribution> | <overflow-position>? <content-position>"),
+    long("vertical-align", false, "baseline", "baseline | sub | super | text-top | text-bottom | middle | top | bottom | <length-percentage>"),
+    long("overflow-x", false, "visible", "visible | hidden | clip | scroll | auto"),
+    long("overflow-y", false, "visible", "visible | hidden | clip | scroll | auto"),
+
+    // The sides: margins, padding, borders, corners, insets.
+    long("margin-top", false, "0", "<length-percentage> | auto"),
+    long("margin-right", false, "0", "<length-percentage> | auto"),
+    long("margin-bottom", false, "0", "<length-percentage> | auto"),
+    long("margin-left", false, "0", "<length-percentage> | auto"),
+    long("padding-top", false, "0", "<length-percentage [0,∞]>"),
+    long("padding-right", false, "0", "<length-percentage [0,∞]>"),
+    long("padding-bottom", false, "0", "<length-percentage [0,∞]>"),
+    long("padding-left", false, "0", "<length-percentage [0,∞]>"),
+    long("border-top-width", false, "medium", border_width_grammar),
+    long("border-right-width", false, "medium", border_width_grammar),
+    long("border-bottom-width", false, "medium", border_width_grammar),
+    long("border-left-width", false, "medium", border_width_grammar),
+    long("border-top-style", false, "none", border_style_grammar),
+    long("border-right-style", false, "none", border_style_grammar),
+    long("border-bottom-style", false, "none", border_style_grammar),
+    long("border-left-style", false, "none", border_style_grammar),
+    long("border-top-color", false, "currentcolor", "<color>"),
+    long("border-right-color", false, "currentcolor", "<color>"),
+    long("border-bottom-color", false, "currentcolor", "<color>"),
+    long("border-left-color", false, "currentcolor", "<color>"),
+    long("border-top-left-radius", false, "0", "<length-percentage [0,∞]>{1,2}"),
+    long("border-top-right-radius", false, "0", "<length-percentage [0,∞]>{1,2}"),
+    long("border-bottom-right-radius", false, "0", "<length-percentage [0,∞]>{1,2}"),
+    long("border-bottom-left-radius", false, "0", "<length-percentage [0,∞]>{1,2}"),
+    long("top", false, "auto", "auto | <length-percentage>"),
+    long("right", false, "auto", "auto | <length-percentage>"),
+    long("bottom", false, "auto", "auto | <length-percentage>"),
+    long("left", false, "auto", "auto | <length-percentage>"),
+    long("background-color", false, "transparent", "<color>"),
+
+    // Text (CSS Text 4) and its decorations (CSS Text Decoration 4).
+    long("text-align", true, "start", "start | end | left | right | center | justify | match-parent | justify-all | -webkit-left | -webkit-right | -webkit-center"),
+    long("text-align-last", true, "auto", "auto | start | end | left | right | center | justify | match-parent"),
+    long("text-indent", true, "0", "<length-percentage> && hanging? && each-line?"),
+    long("text-transform", true, "none", "none | math-auto | [ capitalize | uppercase | lowercase ] || full-width || full-size-kana"),
+    long("letter-spacing", true, "normal", "normal | <length-percentage>"),
+    long("word-spacing", true, "normal", "normal | <length-percentage>"),
+    long("white-space-collapse", true, "collapse", "collapse | discard | preserve | preserve-breaks | preserve-spaces | break-spaces"),
+    long("text-wrap-mode", true, "wrap", "wrap | nowrap"),
+    long("text-wrap-style", true, "auto", "auto | balance | stable | pretty"),
+    long("tab-size", true, "8", "<number [0,∞]> | <length [0,∞]>"),
+    long("word-break", true, "normal", "normal | break-all | keep-all | manual | auto-phrase | break-word"),
+    long("overflow-wrap", true, "normal", "normal | break-word | anywhere"),
+    long("line-break", true, "auto", "auto | loose | normal | strict | anywhere"),
+    long("hyphens", true, "manual", "none | manual | auto"),
+    long("hyphenate-character", true, "auto", "auto | <string>"),
+    long("text-decoration-line", false, "none", "none | [ underline || overline || line-through || blink ] | spelling-error | grammar-error"),
+    long("text-decoration-style", false, "solid", "solid | double | dotted | dashed | wavy"),
+    long("text-decoration-color", false, "currentcolor", "<color>"),
+    long("text-decoration-thickness", false, "auto", "auto | from-font | <length-percentage>"),
+    long("text-decoration-skip-ink", true, "auto", "auto | none | all"),
+    long("text-underline-offset", true, "auto", "auto | <length-percentage>"),
+    long("text-underline-position", true, "auto", "auto | [ from-font | under ] || [ left | right ]"),
+    long("text-rendering", true, "auto", "auto | optimizeSpeed | optimizeLegibility | geometricPrecision"),
+
+    // Lists, counters, generated content (CSS Lists 3, Content 3).
+    long("list-style-type", true, "disc", "none | <string> | <counter-style>"),
+    long("list-style-position", true, "outside", "inside | outside"),
+    long("list-style-image", true, "none", "none | <image>"),
+    long("counter-reset", false, "none", "none | [ <counter-name> <integer>? | <reversed-counter-name> <integer>? ]+"),
+    long("counter-increment", false, "none", "none | [ <counter-name> <integer>? ]+"),
+    long("counter-set", false, "none", "none | [ <counter-name> <integer>? ]+"),
+    long("quotes", true, "auto", "auto | none | match-parent | [ <string> <string> ]+"),
+    long("content", false, "normal", "normal | none | [ <content-replacement> | <content-list> ] [ / [ <string> | <counter()> | <counters()> | <attr()> ]+ ]?"),
+
+    // SVG's painting (SVG 2, Fill and Stroke 3), inherited.
+    long("fill", true, "black", "<paint>"),
+    long("fill-opacity", true, "1", opacity_grammar),
+    long("fill-rule", true, "nonzero", "nonzero | evenodd"),
+    long("stroke", true, "none", "<paint>"),
+    long("stroke-width", true, "1px", "<number [0,∞]> | <length-percentage [0,∞]>"),
+    long("stroke-opacity", true, "1", opacity_grammar),
+    long("stroke-linecap", true, "butt", "butt | round | square"),
+    long("stroke-linejoin", true, "miter", "miter | miter-clip | round | bevel | arcs"),
+    long("stroke-miterlimit", true, "4", "<number [0,∞]>"),
+    long("stroke-dasharray", true, "none", "none | [ <number [0,∞]> | <length-percentage [0,∞]> ]+#"),
+    long("stroke-dashoffset", true, "0", "<number> | <length-percentage>"),
+    long("marker-start", true, "none", "none | <url>"),
+    long("marker-mid", true, "none", "none | <url>"),
+    long("marker-end", true, "none", "none | <url>"),
+    long("paint-order", true, "normal", "normal | [ fill || stroke || markers ]"),
+    long("text-anchor", true, "start", "start | middle | end"),
+    long("dominant-baseline", true, "auto", "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top"),
+    long("color-interpolation", true, "srgb", "auto | sRGB | linearRGB"),
+    long("color-interpolation-filters", true, "linearrgb", "auto | sRGB | linearRGB"),
+    long("shape-rendering", true, "auto", "auto | optimizeSpeed | crispEdges | geometricPrecision"),
+    long("image-rendering", true, "auto", "auto | smooth | high-quality | pixelated | crisp-edges | optimizeSpeed | optimizeQuality | -webkit-optimize-contrast"),
+    long("clip-rule", true, "nonzero", "nonzero | evenodd"),
+
+    // SVG's and the effects', not inherited.
+    long("stop-color", false, "black", "<color>"),
+    long("stop-opacity", false, "1", opacity_grammar),
+    long("flood-color", false, "black", "<color>"),
+    long("flood-opacity", false, "1", opacity_grammar),
+    long("lighting-color", false, "white", "<color>"),
+    long("alignment-baseline", false, "baseline", "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | text-top"),
+    long("baseline-shift", false, "0", "<length-percentage> | sub | super | top | center | bottom"),
+    long("vector-effect", false, "none", "none | non-scaling-stroke"),
+    long("clip-path", false, "none", "none | <url>"),
+    long("mask-image", false, "none", "none | <url>"),
+    long("mask-type", false, "luminance", "luminance | alpha"),
+    long("filter", false, "none", "none | [ <filter-function> | <url> ]+"),
+    long("mix-blend-mode", false, "normal", "<blend-mode> | plus-darker | plus-lighter"),
+    long("isolation", false, "auto", "auto | isolate"),
+    long("transform-origin", false, "50% 50% 0", "[ [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] <length>? ] | [ [ center | left | right ] && [ center | top | bottom ] ] <length>? | [ left | center | right | top | bottom | <length-percentage> ]"),
+
+    // The properties only a script's view transitions use: read, and
+    // nothing done with them (§3.9).
+    long("view-transition-name", false, "none", "none | auto | match-element | <custom-ident>"),
+    long("view-transition-class", false, "none", "none | <custom-ident>+"),
+
+    // Logical properties (CSS Logical 1): each one of a physical set.
+    logicalSides("margin-", "", "margin-top", margins)[0],
+    logicalSides("margin-", "", "margin-top", margins)[1],
+    logicalSides("margin-", "", "margin-top", margins)[2],
+    logicalSides("margin-", "", "margin-top", margins)[3],
+    logicalSides("padding-", "", "padding-top", paddings)[0],
+    logicalSides("padding-", "", "padding-top", paddings)[1],
+    logicalSides("padding-", "", "padding-top", paddings)[2],
+    logicalSides("padding-", "", "padding-top", paddings)[3],
+    logicalSides("inset-", "", "top", insets)[0],
+    logicalSides("inset-", "", "top", insets)[1],
+    logicalSides("inset-", "", "top", insets)[2],
+    logicalSides("inset-", "", "top", insets)[3],
+    logicalSides("border-", "-width", "border-top-width", border_widths)[0],
+    logicalSides("border-", "-width", "border-top-width", border_widths)[1],
+    logicalSides("border-", "-width", "border-top-width", border_widths)[2],
+    logicalSides("border-", "-width", "border-top-width", border_widths)[3],
+    logicalSides("border-", "-style", "border-top-style", border_styles)[0],
+    logicalSides("border-", "-style", "border-top-style", border_styles)[1],
+    logicalSides("border-", "-style", "border-top-style", border_styles)[2],
+    logicalSides("border-", "-style", "border-top-style", border_styles)[3],
+    logicalSides("border-", "-color", "border-top-color", border_colours)[0],
+    logicalSides("border-", "-color", "border-top-color", border_colours)[1],
+    logicalSides("border-", "-color", "border-top-color", border_colours)[2],
+    logicalSides("border-", "-color", "border-top-color", border_colours)[3],
+    logicalOf("border-start-start-radius", "border-top-left-radius", radii, .start_start),
+    logicalOf("border-start-end-radius", "border-top-left-radius", radii, .start_end),
+    logicalOf("border-end-start-radius", "border-top-left-radius", radii, .end_start),
+    logicalOf("border-end-end-radius", "border-top-left-radius", radii, .end_end),
+    logicalOf("inline-size", "width", sizes, .inline_axis),
+    logicalOf("block-size", "width", sizes, .block_axis),
+    logicalOf("min-inline-size", "min-width", min_sizes, .inline_axis),
+    logicalOf("min-block-size", "min-width", min_sizes, .block_axis),
+    logicalOf("max-inline-size", "max-width", max_sizes, .inline_axis),
+    logicalOf("max-block-size", "max-width", max_sizes, .block_axis),
+
+    // Shorthands.
+    short("margin", "<'margin-top'>{1,4}", margins, .sides),
+    short("padding", "<'padding-top'>{1,4}", paddings, .sides),
+    short("inset", "<'top'>{1,4}", insets, .sides),
+    short("border-width", "<'border-top-width'>{1,4}", border_widths, .sides),
+    short("border-style", "<'border-top-style'>{1,4}", border_styles, .sides),
+    short("border-color", "<'border-top-color'>{1,4}", border_colours, .sides),
+    short("margin-block", "<'margin-top'>{1,2}", &.{ "margin-block-start", "margin-block-end" }, .pair),
+    short("margin-inline", "<'margin-top'>{1,2}", &.{ "margin-inline-start", "margin-inline-end" }, .pair),
+    short("padding-block", "<'padding-top'>{1,2}", &.{ "padding-block-start", "padding-block-end" }, .pair),
+    short("padding-inline", "<'padding-top'>{1,2}", &.{ "padding-inline-start", "padding-inline-end" }, .pair),
+    short("inset-block", "<'top'>{1,2}", &.{ "inset-block-start", "inset-block-end" }, .pair),
+    short("inset-inline", "<'top'>{1,2}", &.{ "inset-inline-start", "inset-inline-end" }, .pair),
+    short("border-block-width", "<'border-top-width'>{1,2}", &.{ "border-block-start-width", "border-block-end-width" }, .pair),
+    short("border-block-style", "<'border-top-style'>{1,2}", &.{ "border-block-start-style", "border-block-end-style" }, .pair),
+    short("border-block-color", "<'border-top-color'>{1,2}", &.{ "border-block-start-color", "border-block-end-color" }, .pair),
+    short("border-inline-width", "<'border-top-width'>{1,2}", &.{ "border-inline-start-width", "border-inline-end-width" }, .pair),
+    short("border-inline-style", "<'border-top-style'>{1,2}", &.{ "border-inline-start-style", "border-inline-end-style" }, .pair),
+    short("border-inline-color", "<'border-top-color'>{1,2}", &.{ "border-inline-start-color", "border-inline-end-color" }, .pair),
+    short("overflow", "<'overflow-x'>{1,2}", &.{ "overflow-x", "overflow-y" }, .pair),
+    borderSide("border-top", "border-top"),
+    borderSide("border-right", "border-right"),
+    borderSide("border-bottom", "border-bottom"),
+    borderSide("border-left", "border-left"),
+    borderSide("border-block-start", "border-block-start"),
+    borderSide("border-block-end", "border-block-end"),
+    borderSide("border-inline-start", "border-inline-start"),
+    borderSide("border-inline-end", "border-inline-end"),
+    mapped("border", "<'border-top-width'> || <'border-top-style'> || <'border-top-color'>", border_widths ++ border_styles ++ border_colours, &.{
+        .{ .from = "border-top-width", .to = border_widths },
+        .{ .from = "border-top-style", .to = border_styles },
+        .{ .from = "border-top-color", .to = border_colours },
+    }),
+    mapped("border-block", "<'border-top-width'> || <'border-top-style'> || <'border-top-color'>", &.{
+        "border-block-start-width", "border-block-end-width",   "border-block-start-style",
+        "border-block-end-style",   "border-block-start-color", "border-block-end-color",
+    }, &.{
+        .{ .from = "border-top-width", .to = &.{ "border-block-start-width", "border-block-end-width" } },
+        .{ .from = "border-top-style", .to = &.{ "border-block-start-style", "border-block-end-style" } },
+        .{ .from = "border-top-color", .to = &.{ "border-block-start-color", "border-block-end-color" } },
+    }),
+    mapped("border-inline", "<'border-top-width'> || <'border-top-style'> || <'border-top-color'>", &.{
+        "border-inline-start-width", "border-inline-end-width",   "border-inline-start-style",
+        "border-inline-end-style",   "border-inline-start-color", "border-inline-end-color",
+    }, &.{
+        .{ .from = "border-top-width", .to = &.{ "border-inline-start-width", "border-inline-end-width" } },
+        .{ .from = "border-top-style", .to = &.{ "border-inline-start-style", "border-inline-end-style" } },
+        .{ .from = "border-top-color", .to = &.{ "border-inline-start-color", "border-inline-end-color" } },
+    }),
+    short("border-radius", "<length-percentage [0,∞]>{1,4} [ / <length-percentage [0,∞]>{1,4} ]?", radii, .special),
+    short("text-decoration", "<'text-decoration-line'> || <'text-decoration-thickness'> || <'text-decoration-style'> || <'text-decoration-color'>", &.{
+        "text-decoration-line", "text-decoration-thickness", "text-decoration-style", "text-decoration-color",
+    }, .parts),
+    short("text-wrap", "<'text-wrap-mode'> || <'text-wrap-style'>", &.{ "text-wrap-mode", "text-wrap-style" }, .parts),
+    short("white-space", "normal | pre | pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'>", &.{ "white-space-collapse", "text-wrap-mode" }, .special),
+    short("list-style", "<'list-style-position'> || <'list-style-image'> || <'list-style-type'>", &.{
+        "list-style-position", "list-style-image", "list-style-type",
+    }, .special),
+    short("font-synthesis", "none | [ weight || style || small-caps || position ]", &.{
+        "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "font-synthesis-position",
+    }, .special),
+    short("font", "[ [ <'font-style'> || <font-variant-css2> || <'font-weight'> || <font-width-css3> ]? <'font-size'> [ / <'line-height'> ]? <'font-family'> ] | caption | icon | menu | message-box | small-caption | status-bar", &.{
+        "font-style",              "font-variant-caps",       "font-weight",            "font-width",
+        "font-size",               "line-height",             "font-family",            "font-size-adjust",
+        "font-kerning",            "font-optical-sizing",     "font-variant-ligatures", "font-variant-numeric",
+        "font-variant-east-asian", "font-variant-alternates", "font-variant-position",  "font-variation-settings",
+    }, .special),
+    short("font-variant", "normal | none | [ <common-lig-values> || <discretionary-lig-values> || <historical-lig-values> || <contextual-alt-values> || [ small-caps | all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps ] || [ stylistic( <custom-ident> ) || historical-forms || styleset( <custom-ident># ) || character-variant( <custom-ident># ) || swash( <custom-ident> ) || ornaments( <custom-ident> ) || annotation( <custom-ident> ) ] || <numeric-figure-values> || <numeric-spacing-values> || <numeric-fraction-values> || ordinal || slashed-zero || <east-asian-variant-values> || <east-asian-width-values> || ruby || [ sub | super ] ]", &.{
+        "font-variant-ligatures",  "font-variant-caps",     "font-variant-alternates", "font-variant-numeric",
+        "font-variant-east-asian", "font-variant-position",
+    }, .special),
+    mapped("marker", "<'marker-start'>", &.{ "marker-start", "marker-mid", "marker-end" }, &.{
+        .{ .from = "marker-start", .to = &.{ "marker-start", "marker-mid", "marker-end" } },
+    }),
+    short("mask", "<'mask-image'>", &.{"mask-image"}, .parts),
+    // `all`: every property but direction and unicode-bidi, and only a
+    // CSS-wide keyword (its longhands are filled in below).
+    .{ .name = "all", .grammar = compile("<custom-ident !all>"), .longhands = &.{"all"}, .expand = .special },
+
+    // Old names.
+    alias("word-wrap", "overflow-wrap"),
+    alias("font-stretch", "font-width"),
+    alias("-webkit-text-decoration-line", "text-decoration-line"),
+    alias("-webkit-text-decoration-color", "text-decoration-color"),
+    alias("-webkit-text-decoration-style", "text-decoration-style"),
+};
+
+fn borderSide(comptime name: []const u8, comptime prefix: []const u8) Property {
+    return mapped(name, "<'border-top-width'> || <'border-top-style'> || <'border-top-color'>", &.{
+        prefix ++ "-width", prefix ++ "-style", prefix ++ "-color",
+    }, &.{
+        .{ .from = "border-top-width", .to = &.{prefix ++ "-width"} },
+        .{ .from = "border-top-style", .to = &.{prefix ++ "-style"} },
+        .{ .from = "border-top-color", .to = &.{prefix ++ "-color"} },
+    });
+}
+
+/// The grammars the properties' grammars name.
+const named_table = [_]struct { []const u8, Node }{
+    .{ "line-style", compile("none | hidden | dotted | dashed | solid | double | groove | ridge | inset | outset") },
+    .{ "line-width", compile("<length [0,∞]> | thin | medium | thick") },
+    .{ "absolute-size", compile("xx-small | x-small | small | medium | large | x-large | xx-large | xxx-large") },
+    .{ "relative-size", compile("larger | smaller") },
+    .{ "generic-family", compile("serif | sans-serif | monospace | cursive | fantasy | system-ui | math | emoji | fangsong | ui-serif | ui-sans-serif | ui-monospace | ui-rounded") },
+    .{ "font-weight-absolute", compile("normal | bold | <number [1,1000]>") },
+    .{ "font-width-css3", compile("normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded") },
+    .{ "font-variant-css2", compile("normal | small-caps") },
+    .{ "common-lig-values", compile("common-ligatures | no-common-ligatures") },
+    .{ "discretionary-lig-values", compile("discretionary-ligatures | no-discretionary-ligatures") },
+    .{ "historical-lig-values", compile("historical-ligatures | no-historical-ligatures") },
+    .{ "contextual-alt-values", compile("contextual | no-contextual") },
+    .{ "numeric-figure-values", compile("lining-nums | oldstyle-nums") },
+    .{ "numeric-spacing-values", compile("proportional-nums | tabular-nums") },
+    .{ "numeric-fraction-values", compile("diagonal-fractions | stacked-fractions") },
+    .{ "east-asian-variant-values", compile("jis78 | jis83 | jis90 | jis04 | simplified | traditional") },
+    .{ "east-asian-width-values", compile("full-width | proportional-width") },
+    .{ "display-outside", compile("block | inline | run-in") },
+    .{ "display-inside", compile("flow | flow-root | table | flex | grid | ruby | math") },
+    .{ "display-listitem", compile("<display-outside>? && [ flow | flow-root ]? && list-item") },
+    .{ "display-internal", compile("table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container") },
+    .{ "display-box", compile("contents | none") },
+    .{ "display-legacy", compile("inline-block | inline-table | inline-flex | inline-grid | -webkit-box | -webkit-inline-box") },
+    .{ "ratio", compile("<number [0,∞]> [ / <number [0,∞]> ]?") },
+    .{ "baseline-position", compile("[ first | last ]? baseline") },
+    .{ "content-distribution", compile("space-between | space-around | space-evenly | stretch") },
+    .{ "overflow-position", compile("unsafe | safe") },
+    .{ "content-position", compile("center | start | end | flex-start | flex-end") },
+    .{ "counter-name", compile("<custom-ident !none>") },
+    .{ "reversed-counter-name", compile("reversed( <custom-ident !none> )") },
+    .{ "counter-style", compile("<custom-ident !none>") },
+    .{ "counter()", compile("counter( <counter-name> [ , <counter-style> ]? )") },
+    .{ "counters()", compile("counters( <counter-name> , <string> [ , <counter-style> ]? )") },
+    .{ "attr()", compile("attr( <ident> )") },
+    .{ "quote", compile("open-quote | close-quote | no-open-quote | no-close-quote") },
+    .{ "content-replacement", compile("<image>") },
+    .{ "content-list", compile("[ <string> | <image> | <counter()> | <counters()> | <attr()> | <quote> ]+") },
+    .{ "paint", compile("none | <color> | <url> [ none | <color> ]? | context-fill | context-stroke") },
+    // CSS Transforms 1 and 2's functions, which a registered custom
+    // property's syntax names; `transform` itself comes with rows 8 (2D)
+    // and 16 (3D).
+    .{ "transform-function", compile("matrix( <number>#{6} ) | translate( <length-percentage> [ , <length-percentage> ]? ) | translateX( <length-percentage> ) | translateY( <length-percentage> ) | scale( [ <number> | <percentage> ]#{1,2} ) | scaleX( [ <number> | <percentage> ] ) | scaleY( [ <number> | <percentage> ] ) | rotate( [ <angle> | <number [0,0]> ] ) | skew( [ <angle> | <number [0,0]> ] [ , [ <angle> | <number [0,0]> ] ]? ) | skewX( [ <angle> | <number [0,0]> ] ) | skewY( [ <angle> | <number [0,0]> ] ) | matrix3d( <number>#{16} ) | translate3d( <length-percentage> , <length-percentage> , <length> ) | translateZ( <length> ) | scale3d( [ <number> | <percentage> ]#{3} ) | scaleZ( [ <number> | <percentage> ] ) | rotate3d( <number> , <number> , <number> , [ <angle> | <number [0,0]> ] ) | rotateX( [ <angle> | <number [0,0]> ] ) | rotateY( [ <angle> | <number [0,0]> ] ) | rotateZ( [ <angle> | <number [0,0]> ] ) | perspective( [ <length [0,∞]> | none ] )") },
+    .{ "transform-list", compile("<transform-function>+") },
+    .{ "blend-mode", compile("normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn | hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity") },
+    .{ "filter-function", compile("blur( <length [0,∞]>? ) | brightness( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | contrast( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | drop-shadow( [ <color>? && [ <length>{2} <length [0,∞]>? ] ] ) | grayscale( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | hue-rotate( [ <angle> | <number [0,0]> ]? ) | invert( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | opacity( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | saturate( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | sepia( [ <number [0,∞]> | <percentage [0,∞]> ]? )") },
+};
+
+const named_map = std.StaticStringMap(u16).initComptime(blk: {
+    var kvs: [named_table.len]struct { []const u8, u16 } = undefined;
+    for (named_table, 0..) |entry, i| kvs[i] = .{ entry[0], i };
+    break :blk kvs;
+});
+
+const property_map = std.StaticStringMapWithEql(Id, std.static_string_map.eqlAsciiIgnoreCase).initComptime(blk: {
+    @setEvalBranchQuota(100_000);
+    var kvs: [table.len]struct { []const u8, Id } = undefined;
+    for (table, 0..) |p, i| kvs[i] = .{ p.name, i };
+    break :blk kvs;
+});
+
+/// A property by its name, in any case; null for one css.library does
+/// not know.
+pub fn lookup(name: []const u8) ?Id {
+    return property_map.get(name);
+}
+
+/// A property's index, known at compile time.
+pub fn id(comptime name: []const u8) Id {
+    return comptime property_map.get(name) orelse @compileError("no property " ++ name);
+}
+
+pub fn get(property: Id) *const Property {
+    return &table[property];
+}
+
+fn propertyGrammar(name: []const u8) ?*const Node {
+    const p = lookup(name) orelse return null;
+    return &table[p].grammar;
+}
+
+fn namedGrammar(name: []const u8) ?*const Node {
+    const i = named_map.get(name) orelse return null;
+    return &named_table[i][1];
+}
+
+pub const grammars = grammar.Lookup{ .property = propertyGrammar, .named = namedGrammar };
+
+/// The longhands `all` sets: every longhand but direction and
+/// unicode-bidi, logical ones not counted (they share their physical
+/// ones' values).
+pub const all_longhands = blk: {
+    var list: []const Id = &.{};
+    for (table, 0..) |p, i| {
+        if (p.isShorthand() or p.alias_of != null or p.logical != null) continue;
+        if (std.mem.eql(u8, p.name, "direction") or std.mem.eql(u8, p.name, "unicode-bidi")) continue;
+        list = list ++ &[_]Id{i};
+    }
+    break :blk list;
+};
+
+// --- declarations ---------------------------------------------------------------
+
+/// The CSS-wide keywords.
+pub const Wide = enum(u8) { initial, inherit, unset, revert, revert_layer, revert_rule };
+
+/// A longhand's specified value.
+pub const Specified = union(enum) {
+    /// The matches `start` to `start + count` in the store.
+    matches: struct { start: u32, count: u32 },
+    wide: Wide,
+    /// A shorthand's longhand it gave no value: its initial value.
+    initial,
+    /// A value with var() or env() in it: these component values, to be
+    /// read once they are substituted - as the property `from` (the
+    /// shorthand it was written in, or the longhand itself).
+    pending: struct { start: u32, end: u32, from: Id },
+};
+
+pub const Declaration = struct {
+    property: Id,
+    important: bool = false,
+    value: Specified,
+};
+
+/// Whether a range of component values has a var() or env() in it, at
+/// any depth.
+pub fn hasSubstitution(values: *const syntax.Values, range: syntax.Range) bool {
+    const items = values.items();
+    var i = range.start;
+    while (i < range.end) : (i += 1) {
+        const v = items[i];
+        if (v.kind != .function) continue;
+        const name = values.string(v.value);
+        if (std.ascii.eqlIgnoreCase(name, "var") or std.ascii.eqlIgnoreCase(name, "env")) return true;
+    }
+    return false;
+}
+
+/// Whether each var() and env() in a range is written as it may be: a
+/// name, then a comma and a fallback or not. An argument may be a `{}`
+/// block alone (CSS Values 5's commas in an argument), but a block
+/// beside other values is not one; nor is a name of nothing.
+pub fn substitutionsValid(values: *const syntax.Values, range: syntax.Range) bool {
+    const items = values.items();
+    var i = range.start;
+    while (i < range.end) : (i += 1) {
+        const v = items[i];
+        if (v.kind != .function) continue;
+        const name = values.string(v.value);
+        if (!std.ascii.eqlIgnoreCase(name, "var") and !std.ascii.eqlIgnoreCase(name, "env")) continue;
+        const inner = syntax.inside(values, i);
+        // The name: up to the first comma on the function's level.
+        var cursor = syntax.Cursor.of(values, inner);
+        while (!cursor.done() and cursor.kind() != .comma) cursor.skip();
+        if (!argumentValid(values, .{ .start = inner.start, .end = cursor.at }, false)) return false;
+        if (cursor.done()) continue;
+        cursor.skip();
+        if (!argumentValid(values, .{ .start = cursor.at, .end = inner.end }, true)) return false;
+    }
+    return true;
+}
+
+/// An argument of var() or env(): a `{}` block alone with something in
+/// it, or values with no block among them; empty only when `may_be_empty`.
+fn argumentValid(values: *const syntax.Values, range: syntax.Range, may_be_empty: bool) bool {
+    var cursor = syntax.Cursor.of(values, range);
+    cursor.skipWhitespace();
+    if (cursor.done()) return may_be_empty;
+    if (cursor.kind() == .open_curly) {
+        const block = cursor.at;
+        cursor.skip();
+        cursor.skipWhitespace();
+        if (!cursor.done()) return false;
+        var contents = syntax.Cursor.of(values, syntax.inside(values, block));
+        contents.skipWhitespace();
+        return !contents.done();
+    }
+    while (!cursor.done()) : (cursor.skip()) {
+        if (cursor.kind() == .open_curly) return false;
+    }
+    return true;
+}
+
+/// The CSS-wide keyword a range is alone, if it is one.
+pub fn wideKeyword(values: *const syntax.Values, range: syntax.Range) ?Wide {
+    var cursor = syntax.Cursor.of(values, range);
+    cursor.skipWhitespace();
+    if (cursor.kind() != .ident) return null;
+    const name = values.string(cursor.value().value);
+    cursor.skip();
+    cursor.skipWhitespace();
+    if (!cursor.done()) return null;
+    for (grammar.wide_keywords, 0..) |word, i| {
+        if (std.ascii.eqlIgnoreCase(name, word)) return @enumFromInt(i);
+    }
+    return null;
+}
+
+/// A declaration of the property `property` with the value `range` read
+/// into longhand declarations, added to `out`; false (and nothing added)
+/// when the value is not one the property takes.
+pub fn parse(memory: Memory, values: *const syntax.Values, store: *grammar.Store, property: Id, range: syntax.Range, important: bool, out: *List(Declaration)) Error!bool {
+    var p = get(property);
+    var target = property;
+    if (p.alias_of) |of| {
+        target = lookup(of).?;
+        p = get(target);
+    }
+    const out_mark = out.len;
+    errdefer out.len = out_mark;
+    if (wideKeyword(values, range)) |wide| {
+        try eachLonghand(memory, target, out, .{ .wide = wide }, important);
+        return true;
+    }
+    if (hasSubstitution(values, range)) {
+        if (p.alias_of == null and std.mem.eql(u8, p.name, "all")) return false;
+        if (!substitutionsValid(values, range)) return false;
+        try eachLonghand(memory, target, out, .{ .pending = .{ .start = range.start, .end = range.end, .from = target } }, important);
+        return true;
+    }
+    if (std.mem.eql(u8, p.name, "all")) return false;
+    var matcher = grammar.Matcher{ .values = values, .store = store, .memory = memory, .lookup = grammars };
+    const start: u32 = @intCast(store.matches.len);
+    if (!try matcher.matchAll(&p.grammar, range)) return false;
+    const count: u32 = @intCast(store.matches.len - start);
+    if (!p.isShorthand()) {
+        try add(memory, out, .{ .property = target, .important = important, .value = .{ .matches = .{ .start = start, .count = count } } });
+        return true;
+    }
+    if (!try expandShorthand(memory, values, store, target, start, count, important, out)) {
+        out.len = out_mark;
+        return false;
+    }
+    return true;
+}
+
+fn add(memory: Memory, out: *List(Declaration), declaration: Declaration) Error!void {
+    if (!out.append(memory, declaration)) return error.OutOfMemory;
+}
+
+/// The same value for every longhand of a property (itself, for a
+/// longhand).
+fn eachLonghand(memory: Memory, property: Id, out: *List(Declaration), value: Specified, important: bool) Error!void {
+    const p = get(property);
+    if (!p.isShorthand()) return add(memory, out, .{ .property = property, .important = important, .value = value });
+    if (std.mem.eql(u8, p.name, "all")) {
+        for (all_longhands) |longhand| try add(memory, out, .{ .property = longhand, .important = important, .value = value });
+        return;
+    }
+    for (p.longhands) |name| try add(memory, out, .{ .property = lookup(name).?, .important = important, .value = value });
+}
+
+/// The matches of a list from `start`, `count` of them, at its top level:
+/// each with how many follow inside it.
+const Top = struct {
+    items: []const grammar.Match,
+    at: usize = 0,
+
+    fn next(t: *Top) ?struct { index: usize, match: grammar.Match } {
+        if (t.at >= t.items.len) return null;
+        const index = t.at;
+        const match = t.items[index];
+        t.at += 1 + switch (match.role) {
+            .function, .property, .group, .part => match.inner,
+            else => 0,
+        };
+        return .{ .index = index, .match = match };
+    }
+};
+
+/// A shorthand's value shared among its longhands.
+fn expandShorthand(memory: Memory, values: *const syntax.Values, store: *grammar.Store, property: Id, start: u32, count: u32, important: bool, out: *List(Declaration)) Error!bool {
+    const p = get(property);
+    const matches = store.matches.items()[start..][0..count];
+    // The value each longhand takes: what matched a reference to it, or
+    // its initial value.
+    var given: [24]?Specified = @splat(null);
+    if (p.longhands.len > given.len) return false;
+    const Slot = struct {
+        fn of(shorthand: *const Property, name: []const u8) ?usize {
+            for (shorthand.longhands, 0..) |longhand, i| if (std.mem.eql(u8, longhand, name)) return i;
+            return null;
+        }
+    };
+    switch (p.expand) {
+        .sides, .pair => {
+            var parts: [4]Specified = undefined;
+            var n: usize = 0;
+            var top = Top{ .items = matches };
+            while (top.next()) |entry| {
+                if (entry.match.role != .property) continue;
+                parts[n] = .{ .matches = .{ .start = start + @as(u32, @intCast(entry.index)) + 1, .count = entry.match.inner } };
+                n += 1;
+            }
+            if (p.expand == .pair) {
+                given[0] = parts[0];
+                given[1] = if (n > 1) parts[1] else parts[0];
+            } else {
+                given[0] = parts[0];
+                given[1] = if (n > 1) parts[1] else parts[0];
+                given[2] = if (n > 2) parts[2] else parts[0];
+                given[3] = if (n > 3) parts[3] else given[1];
+            }
+        },
+        .parts => {
+            // Every reference, at any depth, to the longhands it is for.
+            for (matches, 0..) |match, i| {
+                if (match.role != .property) continue;
+                const value = Specified{ .matches = .{ .start = start + @as(u32, @intCast(i)) + 1, .count = match.inner } };
+                var sent = false;
+                for (p.map) |route| {
+                    if (!std.mem.eql(u8, route.from, match.node.text)) continue;
+                    for (route.to) |name| given[Slot.of(p, name).?] = value;
+                    sent = true;
+                }
+                if (!sent) given[Slot.of(p, match.node.text) orelse continue] = value;
+            }
+        },
+        .special => return expandSpecial(memory, values, store, property, start, count, important, out),
+    }
+    for (p.longhands, 0..) |name, i| {
+        try add(memory, out, .{ .property = lookup(name).?, .important = important, .value = given[i] orelse .initial });
+    }
+    return true;
+}
+
+/// The shorthands whose values are not shared by reference alone.
+fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.Store, property: Id, start: u32, count: u32, important: bool, out: *List(Declaration)) Error!bool {
+    _ = values;
+    const p = get(property);
+    // A copy: the matches made below move the store's list.
+    const matches = memory.alloc(grammar.Match, count) orelse return error.OutOfMemory;
+    defer memory.free(grammar.Match, matches);
+    @memcpy(matches, store.matches.items()[start..][0..count]);
+    var given: [24]?Specified = @splat(null);
+    const name = p.name;
+    const Slot = struct {
+        fn of(shorthand: *const Property, longhand: []const u8) usize {
+            for (shorthand.longhands, 0..) |l, i| if (std.mem.eql(u8, l, longhand)) return i;
+            unreachable;
+        }
+    };
+    if (std.mem.eql(u8, name, "border-radius")) {
+        // Horizontal radii, then after a slash the vertical ones; each
+        // corner's pair kept as two matches of the store.
+        var horizontal: [4]u32 = undefined;
+        var vertical: [4]u32 = undefined;
+        var h: usize = 0;
+        var v: usize = 0;
+        var after_slash = false;
+        for (matches, 0..) |match, i| {
+            const at: u32 = start + @as(u32, @intCast(i));
+            if (match.role == .separator) {
+                after_slash = true;
+                continue;
+            }
+            if (match.role != .leaf) continue;
+            if (after_slash) {
+                vertical[v] = at;
+                v += 1;
+            } else {
+                horizontal[h] = at;
+                h += 1;
+            }
+        }
+        const corners = [4][4]usize{ .{ 0, 0, 0, 0 }, .{ 0, 1, 0, 1 }, .{ 0, 1, 2, 1 }, .{ 0, 1, 2, 3 } };
+        for (0..4) |corner| {
+            const hi = horizontal[corners[h - 1][corner]];
+            const vi = if (v == 0) hi else vertical[corners[v - 1][corner]];
+            // A corner's two radii: two matches made for it, the pair.
+            const pair_start: u32 = @intCast(store.matches.len);
+            if (!store.matches.append(memory, store.matches.items()[hi])) return error.OutOfMemory;
+            if (!store.matches.append(memory, store.matches.items()[vi])) return error.OutOfMemory;
+            given[corner] = .{ .matches = .{ .start = pair_start, .count = 2 } };
+        }
+    } else if (std.mem.eql(u8, name, "white-space")) {
+        const first = matches[0];
+        if (first.role == .leaf) {
+            // One of the four words: a collapse and a wrap each.
+            const word = first.node.text;
+            const collapse: []const u8, const wrap: []const u8 = if (std.ascii.eqlIgnoreCase(word, "normal"))
+                .{ "collapse", "wrap" }
+            else if (std.ascii.eqlIgnoreCase(word, "pre"))
+                .{ "preserve", "nowrap" }
+            else if (std.ascii.eqlIgnoreCase(word, "pre-wrap"))
+                .{ "preserve", "wrap" }
+            else
+                .{ "preserve-breaks", "wrap" };
+            given[0] = try keywordValue(memory, store, first, "white-space-collapse", collapse);
+            given[1] = try keywordValue(memory, store, first, "text-wrap-mode", wrap);
+        } else {
+            for (matches, 0..) |match, i| {
+                if (match.role != .property) continue;
+                given[Slot.of(p, match.node.text)] = .{ .matches = .{ .start = start + @as(u32, @intCast(i)) + 1, .count = match.inner } };
+            }
+        }
+    } else if (std.mem.eql(u8, name, "list-style")) {
+        // A `none` goes to the image or the type, whichever has no other
+        // value; two of them to both.
+        var nones: u32 = 0;
+        for (matches, 0..) |match, i| {
+            if (match.role != .property) continue;
+            const value = Specified{ .matches = .{ .start = start + @as(u32, @intCast(i)) + 1, .count = match.inner } };
+            const inner = matches[i + 1];
+            if (inner.role == .leaf and inner.node.kind == .keyword and std.ascii.eqlIgnoreCase(inner.node.text, "none")) {
+                nones += 1;
+                continue;
+            }
+            given[Slot.of(p, match.node.text)] = value;
+        }
+        if (nones > 0) {
+            const none_match = for (matches) |match| {
+                if (match.role == .leaf and match.node.kind == .keyword and std.ascii.eqlIgnoreCase(match.node.text, "none")) break match;
+            } else unreachable;
+            const image = Slot.of(p, "list-style-image");
+            const kind = Slot.of(p, "list-style-type");
+            if (nones == 2) {
+                if (given[image] != null or given[kind] != null) return false;
+                given[image] = try keywordValue(memory, store, none_match, "list-style-image", "none");
+                given[kind] = try keywordValue(memory, store, none_match, "list-style-type", "none");
+            } else if (given[image] == null and given[kind] == null) {
+                // One `none` and neither given: both are none.
+                given[image] = try keywordValue(memory, store, none_match, "list-style-image", "none");
+                given[kind] = try keywordValue(memory, store, none_match, "list-style-type", "none");
+            } else if (given[image] == null) {
+                given[image] = try keywordValue(memory, store, none_match, "list-style-image", "none");
+            } else if (given[kind] == null) {
+                given[kind] = try keywordValue(memory, store, none_match, "list-style-type", "none");
+            } else return false;
+        }
+    } else if (std.mem.eql(u8, name, "font-synthesis")) {
+        // Each word names a longhand that is `auto`; the rest are `none`.
+        var on: [4]bool = @splat(false);
+        for (matches) |match| {
+            if (match.role != .leaf) continue;
+            for ([_][]const u8{ "weight", "style", "small-caps", "position" }, 0..) |word, i| {
+                if (std.ascii.eqlIgnoreCase(match.node.text, word)) on[i] = true;
+            }
+        }
+        for (0..4) |i| given[i] = try keywordValue(memory, store, matches[0], p.longhands[i], if (on[i]) "auto" else "none");
+    } else if (std.mem.eql(u8, name, "font")) {
+        for (matches, 0..) |match, i| {
+            const at: u32 = start + @as(u32, @intCast(i));
+            if (match.role == .property) {
+                given[Slot.of(p, match.node.text)] = .{ .matches = .{ .start = at + 1, .count = match.inner } };
+            } else if (match.role == .leaf and match.node.kind == .keyword and i == 0 and matches.len == 1) {
+                // A system font: the system's own; until there is a
+                // call for it, the initial values.
+                break;
+            }
+        }
+        // <font-variant-css2> and <font-width-css3>, matched as keywords
+        // in the group's parts 1 and 3.
+        for (matches, 0..) |match, i| {
+            if (match.role != .part) continue;
+            const inner = matches[i + 1];
+            if (inner.role != .leaf or inner.node.kind != .keyword) continue;
+            if (match.payload == 1) given[Slot.of(p, "font-variant-caps")] = try keywordValue(memory, store, inner, "font-variant-caps", inner.node.text);
+            if (match.payload == 3) given[Slot.of(p, "font-width")] = try keywordValue(memory, store, inner, "font-width", inner.node.text);
+        }
+    } else if (std.mem.eql(u8, name, "font-variant")) {
+        // Each word to the longhand whose grammar has it; normal and
+        // none to them all (none only resets the ligatures).
+        const first = matches[0];
+        if (first.role == .leaf and first.node.kind == .keyword) {
+            const none = std.ascii.eqlIgnoreCase(first.node.text, "none");
+            for (p.longhands, 0..) |longhand, i| {
+                given[i] = try keywordValue(memory, store, first, longhand, if (none and i == 0) "none" else "normal");
+            }
+        } else {
+            // The group's own parts only: the alternates are a group of
+            // parts of their own inside one.
+            const group = for (matches, 0..) |match, i| {
+                if (match.role == .group) break i;
+            } else return false;
+            // In the grammar's order, which is each longhand's own: a
+            // longhand made of several parts lists them as it would.
+            var parts: [24]usize = undefined;
+            var n: usize = 0;
+            var at = group + 1;
+            const end = group + 1 + matches[group].inner;
+            while (at < end) : (at += 1 + matches[at].inner) {
+                if (matches[at].role != .part or n == parts.len) continue;
+                parts[n] = at;
+                n += 1;
+            }
+            // Parts alike keep the order they were written in.
+            memory.sort(usize, parts[0..n], matches, struct {
+                fn less(list: []const grammar.Match, a: usize, b: usize) bool {
+                    return list[a].payload < list[b].payload or (list[a].payload == list[b].payload and a < b);
+                }
+            }.less);
+            for (parts[0..n]) |i| {
+                const match = matches[i];
+                const longhand = fontVariantPart(match.payload);
+                const slot = Slot.of(p, longhand);
+                if (given[slot] != null) {
+                    // Another part of the same longhand: the list grows.
+                    const previous = given[slot].?.matches;
+                    const extra = Specified{ .matches = .{ .start = start + @as(u32, @intCast(i)) + 1, .count = match.inner } };
+                    given[slot] = try joined(memory, store, previous, extra.matches);
+                } else given[slot] = .{ .matches = .{ .start = start + @as(u32, @intCast(i)) + 1, .count = match.inner } };
+            }
+        }
+    }
+    for (p.longhands, 0..) |longhand, i| {
+        try add(memory, out, .{ .property = lookup(longhand).?, .important = important, .value = given[i] orelse .initial });
+    }
+    return true;
+}
+
+/// The longhand a part of font-variant's group belongs to.
+fn fontVariantPart(part: u32) []const u8 {
+    return switch (part) {
+        0, 1, 2, 3 => "font-variant-ligatures",
+        4 => "font-variant-caps",
+        5 => "font-variant-alternates",
+        6, 7, 8, 9, 10 => "font-variant-numeric",
+        11, 12, 13 => "font-variant-east-asian",
+        else => "font-variant-position",
+    };
+}
+
+/// Two runs of matches made one, copied to the store's end.
+fn joined(memory: Memory, store: *grammar.Store, a: anytype, b: anytype) Error!Specified {
+    const at: u32 = @intCast(store.matches.len);
+    var i: u32 = 0;
+    while (i < a.count) : (i += 1) if (!store.matches.append(memory, store.matches.items()[a.start + i])) return error.OutOfMemory;
+    i = 0;
+    while (i < b.count) : (i += 1) if (!store.matches.append(memory, store.matches.items()[b.start + i])) return error.OutOfMemory;
+    return .{ .matches = .{ .start = at, .count = a.count + b.count } };
+}
+
+/// A keyword of a longhand's grammar as its value, made where the
+/// shorthand wrote another word: a match of that keyword's node, read
+/// from the shorthand's component values.
+fn keywordValue(memory: Memory, store: *grammar.Store, from: grammar.Match, longhand: []const u8, word: []const u8) Error!Specified {
+    const node = findKeyword(&get(lookup(longhand).?).grammar, word) orelse unreachable;
+    const at: u32 = @intCast(store.matches.len);
+    if (!store.matches.append(memory, .{ .node = node, .role = .leaf, .start = from.start, .end = from.end })) return error.OutOfMemory;
+    return .{ .matches = .{ .start = at, .count = 1 } };
+}
+
+/// A keyword node in a grammar, by its word.
+pub fn findKeyword(node: *const Node, word: []const u8) ?*const Node {
+    if (node.kind == .keyword and std.ascii.eqlIgnoreCase(node.text, word)) return node;
+    if (node.kind == .named) return findKeyword(namedGrammar(node.text) orelse return null, word);
+    for (node.kids) |*kid| if (findKeyword(kid, word)) |found| return found;
+    return null;
+}
+
+// --- tests ---------------------------------------------------------------------
+
+const testing = std.testing;
+const test_memory = memory_module.test_memory;
+
+fn expectDeclarations(name: []const u8, text: []const u8, expected: ?usize) !void {
+    var values = try syntax.read(test_memory, text, .{});
+    defer values.deinit(test_memory);
+    var store: grammar.Store = .{};
+    defer store.deinit(test_memory);
+    var out: List(Declaration) = .{};
+    defer out.deinit(test_memory);
+    const ok = try parse(test_memory, &values, &store, lookup(name).?, values.all(), false, &out);
+    if (expected) |n| {
+        try testing.expect(ok);
+        try testing.expectEqual(n, out.len);
+    } else try testing.expect(!ok);
+}
+
+test "declarations read into longhands" {
+    try expectDeclarations("margin", "1px 2px", 4);
+    try expectDeclarations("margin", "1px 2px 3px 4px 5px", null);
+    try expectDeclarations("border", "solid 1px red", 12);
+    try expectDeclarations("border-radius", "1px 2px / 3px", 4);
+    try expectDeclarations("font", "italic bold 12px/1.5 serif", 16);
+    try expectDeclarations("font", "12px", null);
+    try expectDeclarations("white-space", "pre-wrap", 2);
+    try expectDeclarations("list-style", "none", 3);
+    try expectDeclarations("list-style", "none disc none", null);
+    try expectDeclarations("all", "inherit", all_longhands.len);
+    try expectDeclarations("all", "red", null);
+    try expectDeclarations("color", "var(--x)", 1);
+    try expectDeclarations("word-wrap", "break-word", 1);
+    try expectDeclarations("display", "inline list-item", 1);
+    try expectDeclarations("display", "block block", null);
+    try expectDeclarations("margin-inline", "auto", 2);
+}

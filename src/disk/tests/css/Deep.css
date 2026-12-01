@@ -1,0 +1,60 @@
+/* The Inspector's deepest sheet: every nesting css.library takes, at
+   its deepest - one level more of any of them is dropped. What the
+   stacks of the library's calls are sized for (css_base.zig), and with
+   Deep.outline what C:test/Inspector shows on its 32 KiB stack:
+     Inspector SHEET SYS:Tests/css/Deep.css DOCUMENT SYS:Tests/css/Deep.outline
+   Each paragraph that comes out green had its rule read and matched. */
+
+@property --link-32 { syntax: "<color>"; inherits: true; initial-value: red; }
+@property --deep-colour { syntax: "<color>"; inherits: true; initial-value: red; }
+
+p { color: red; }
+
+/* A rule in 32 group rules, the innermost an @supports 32 parentheses
+   deep that asks about the deepest colour. */
+@media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @media all { @supports ((((((((((((((((((((((((((((((((color: color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(srgb 0 min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, calc(0.5)))))))))))))))))))))))))))))))) 0) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b))))))))))))))))))))))))))))))))) { p.a { color: green; } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } }
+
+/* A chain of 32 custom properties, the last a registered colour: the
+   deepest colour read where the chain is deepest. */
+p.b {
+  --deep-colour: color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(srgb 0 min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, calc(0.5)))))))))))))))))))))))))))))))) 0) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b);
+  --link-1: var(--deep-colour);
+  --link-2: var(--link-1);
+  --link-3: var(--link-2);
+  --link-4: var(--link-3);
+  --link-5: var(--link-4);
+  --link-6: var(--link-5);
+  --link-7: var(--link-6);
+  --link-8: var(--link-7);
+  --link-9: var(--link-8);
+  --link-10: var(--link-9);
+  --link-11: var(--link-10);
+  --link-12: var(--link-11);
+  --link-13: var(--link-12);
+  --link-14: var(--link-13);
+  --link-15: var(--link-14);
+  --link-16: var(--link-15);
+  --link-17: var(--link-16);
+  --link-18: var(--link-17);
+  --link-19: var(--link-18);
+  --link-20: var(--link-19);
+  --link-21: var(--link-20);
+  --link-22: var(--link-21);
+  --link-23: var(--link-22);
+  --link-24: var(--link-23);
+  --link-25: var(--link-24);
+  --link-26: var(--link-25);
+  --link-27: var(--link-26);
+  --link-28: var(--link-27);
+  --link-29: var(--link-28);
+  --link-30: var(--link-29);
+  --link-31: var(--link-30);
+  --link-32: var(--link-31);
+  color: var(--link-32);
+}
+
+/* A selector of 33 lists in each other. */
+:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(p.c)))))))))))))))))))))))))))))))) { color: green; }
+
+/* Style rules 33 deep, each `&`, and the deepest calculation. */
+p.d { color: red; & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { & { color: green; width: min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, min(100px, calc(50px)))))))))))))))))))))))))))))))); } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } }

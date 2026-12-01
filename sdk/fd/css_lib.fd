@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: MIT
+//! css.library's functions: style sheets read, matched against the
+//! elements a program walks it through, and cascaded into each one's
+//! computed style (sdk.css). Open it with OpenLibrary("css.library", 1).
+##include libs/css/css as css
+##include libs/utility/utility as utility
+##basetype CSSBase
+##name css.library
+##bias 4
+##public
+// Sheets
+/// `length` bytes of CSS read into a sheet (CSSA_Origin, CSSA_Address, CSSA_Media, CSSA_Charset, CSSA_DocumentCharset); null without the memory. What is no CSS is passed over.
+?*css.Sheet ParseSheetTagList([*]const u8 text, usize length, ?[*]const utility.TagItem tags)
+/// A sheet given back with the sheets imported into it, once the cascades it was added to are. Null does nothing.
+void DisposeSheet(?*css.Sheet sheet)
+/// The address of a sheet's `index`-th @import, from 0, as the sheet writes it, for the caller to fetch; null past the last.
+?[*:0]const u8 SheetImport(*const css.Sheet sheet, u32 index)
+/// The sheet the caller fetched for a sheet's `index`-th @import, which it then holds; false past the last, for a sheet in itself, or more than 16 imports deep.
+bool ImportSheet(*css.Sheet sheet, u32 index, *css.Sheet imported)
+/// A declaration block on its own - a `style` attribute, an element's hints - read; null without the memory.
+?*css.Declarations ParseDeclarations([*]const u8 text, usize length)
+/// A declaration block given back. Null does nothing.
+void DisposeDeclarations(?*css.Declarations declarations)
+// Cascades
+/// A cascade for a screen (CSSA_Width, CSSA_Height, CSSA_Scheme, CSSA_Dpi, CSSA_FontSize, CSSA_Palette, CSSA_FontHook, CSSA_Quirks, CSSA_Language); null without the memory.
+?*css.Cascade CreateCascadeTagList(?[*]const utility.TagItem tags)
+/// A cascade and every style it made given back; its sheets stay the caller's. Null does nothing.
+void DisposeCascade(?*css.Cascade cascade)
+/// A sheet added after those added before it; false without the memory.
+bool AddSheet(*css.Cascade cascade, *css.Sheet sheet)
+/// Whether the sheets added ask what only a look ahead tells (:has() ...), so that a tree is walked twice.
+bool CascadeUsesHas(*const css.Cascade cascade)
+/// The element reached: matched, cascaded and computed against the one it is in; null without the memory.
+?*const css.Style StyleElement(*css.Cascade cascade, *const css.Element element)
+/// A pseudo-element of the element entered last (CSSPE_BEFORE ...); null when it makes none.
+?*const css.Style StylePseudo(*css.Cascade cascade, u32 pseudo)
+/// The element entered last left, once its children are done.
+void LeaveElement(*css.Cascade cascade)
+/// The styles given back and the walk begun again, the sheets kept, the settings changed by the tags given.
+void ResetCascade(*css.Cascade cascade, ?[*]const utility.TagItem tags)
+// Selectors
+/// A selector list read on its own; null when it is none or without the memory.
+?*css.Selector ParseSelector([*]const u8 text, usize length)
+/// A selector list given back. Null does nothing.
+void DisposeSelector(?*css.Selector selector)
+/// Whether the element entered last is one the selector list names.
+bool MatchSelector(*css.Cascade cascade, *const css.Selector selector)
+// Values
+/// A CSS colour into `colour` as 0xAARRGGBB in sRGB; false when the text is none.
+bool ParseColour([*]const u8 text, usize length, *u32 colour)
+// The walk that looks ahead; calculations
+/// The element reached in the walk that looks ahead: its answers to the sheets' questions about what comes after it set in its marks; false without the memory.
+bool MarkElement(*css.Cascade cascade, *const css.Element element)
+/// The words of marks each element keeps for the walk that looks ahead; 0 when the sheets ask nothing ahead.
+u32 CascadeMarkWords(*const css.Cascade cascade)
+/// A calculation of a style (`min(10%, 3em)` ...) worked out, its percentages of `basis`, in pixels.
+f32 CalcValue(*const css.Calc calc, f32 basis)

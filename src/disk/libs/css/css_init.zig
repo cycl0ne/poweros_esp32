@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: MIT
+//! css.library's ROM tag, its init, Open, Close and Expunge. Every
+//! opener shares the one base; the first opener opens utility.library,
+//! which the library sorts with, and the last closes it.
+
+const std = @import("std");
+const sdk = @import("sdk");
+const exec = sdk.exec;
+const ExecBase = sdk.interface.exec.ExecBase;
+const _base = @import("css_base.zig");
+const CSSBase = _base.CSSBase;
+const css_lvo = @import("css_lvo.zig");
+
+pub const LIBRARY_NAME = sdk.css.CSSNAME;
+pub const LIBRARY_VERSION = 1;
+pub const LIBRARY_REVISION = 0;
+const BUILD_DATE = "01.12.2026";
+pub const LIBRARY_VERSION_STRING =
+    "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
+    std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
+    " (" ++ BUILD_DATE ++ ")\r\n";
+
+fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(.c) ?*exec.Library {
+    const cb = _base.cssBase(lib);
+    const header = lib.*;
+    cb.* = .{ .lib = header, .sys_base = sys_base, .seg_list = seg_list };
+    lib.revision = LIBRARY_REVISION;
+    return lib;
+}
+
+/// The first opener opens utility.library as well.
+fn open(lib: *exec.Library) callconv(.c) ?*exec.Library {
+    const cb = _base.cssBase(lib);
+    if (lib.open_cnt == 0) {
+        const util_lib = cb.sys_base.OpenLibrary(sdk.utility.UTILITYNAME, 1) orelse return null;
+        cb.utility_base = @ptrCast(util_lib);
+    }
+    lib.open_cnt += 1;
+    lib.flags &= ~exec.LIBF_DELEXP;
+    return lib;
+}
+
+/// The last closer closes utility.library again.
+fn close(lib: *exec.Library) callconv(.c) ?*anyopaque {
+    const cb = _base.cssBase(lib);
+    if (lib.open_cnt != 0) lib.open_cnt -= 1;
+    if (lib.open_cnt != 0) return null;
+    if (cb.utility_base) |ub| cb.sys_base.CloseLibrary(@ptrCast(@alignCast(ub)));
+    cb.utility_base = null;
+    // A delayed expunge is CloseLibrary's, once this has answered.
+    return null;
+}
+
+fn expunge(lib: *exec.Library) callconv(.c) ?*anyopaque {
+    if (lib.open_cnt != 0) {
+        lib.flags |= exec.LIBF_DELEXP;
+        return null;
+    }
+    const cb = _base.cssBase(lib);
+    const sys = cb.sys_base;
+    const seg_list = cb.seg_list;
+    sys.DetachLibrary(lib);
+    const start: *anyopaque = @ptrFromInt(@intFromPtr(lib) - lib.neg_size);
+    sys.FreeMem(start, @as(usize, lib.neg_size) + lib.pos_size);
+    return seg_list;
+}
+
+pub const openCSS = open;
+pub const closeCSS = close;
+pub const expungeCSS = expunge;
+
+const init_table = exec.InitTable{
+    .data_size = @sizeOf(CSSBase),
+    .vectors = &css_lvo.vectors,
+    .vector_count = css_lvo.vectors.len,
+    .init = &init,
+};
+
+pub export const css_library_tag: exec.Resident linksection(".resident") = .{
+    .match_tag = &css_library_tag,
+    .flags = exec.RTF_AUTOINIT,
+    .version = LIBRARY_VERSION,
+    .type = .library,
+    .pri = 0,
+    .name = LIBRARY_NAME,
+    .id_string = LIBRARY_VERSION_STRING[1..], // past the NUL: a C string
+    .init = &init_table,
+};

@@ -1,0 +1,9 @@
+// The Inspector's deepest document, for Deep.css: a paragraph for each
+// of its deepest rules, and a style attribute with the deepest colour.
+html[lang=en]
+  body
+    p.a "a rule in 32 group rules"
+    p.b "a colour through 32 custom properties"
+    p.c "a selector of 33 lists"
+    p.d "style rules 33 deep"
+    p[style="color: color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(from color(srgb 0 min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, min(1, calc(0.5)))))))))))))))))))))))))))))))) 0) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b) srgb r g b)"] "a style attribute with the deepest colour"

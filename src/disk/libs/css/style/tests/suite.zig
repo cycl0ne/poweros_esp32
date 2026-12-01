@@ -33,6 +33,9 @@
 //!   below 0; CSS Color 4 clamps both when it reads a colour, and WPT's
 //!   parsing tests expect that. The suite's answer is clamped likewise
 //!   before comparing.
+//! - `hsl()` and `hwb()` with a `none` in them are sRGB in the suite;
+//!   CSS Color 4 keeps them as they are now, and WPT expects that. The
+//!   module's colour is made sRGB before it is written.
 //! - In `light-dark(white, black)` the suite writes the two keywords as
 //!   `color(srgb ...)`, where CSS writes them `rgb()` as it does
 //!   everywhere else: that case is left out (`colour_skips`).
@@ -366,7 +369,7 @@ fn colourCase(out: *Writer, case: Json, expected: Json) !bool {
             return true;
         },
     };
-    const parsed = colour_module.parse(&read.values, index, null) orelse {
+    const parsed = try colour_module.parse(memory, &read.values, index, null) orelse {
         const first = read.values.items()[index];
         const pair = first.kind == .function and std.ascii.eqlIgnoreCase(read.values.string(first.value), "light-dark");
         try out.raw(if (pair) "[null,null]" else "null");
@@ -375,8 +378,8 @@ fn colourCase(out: *Writer, case: Json, expected: Json) !bool {
     switch (parsed) {
         .colour => |one| try out.colour(&read.values, one),
         .later => {
-            const light = colour_module.parse(&read.values, index, &.{}).?.colour;
-            const dark = colour_module.parse(&read.values, index, &.{ .dark = true }).?.colour;
+            const light = (try colour_module.parse(memory, &read.values, index, &.{})).?.colour;
+            const dark = (try colour_module.parse(memory, &read.values, index, &.{ .dark = true })).?.colour;
             try out.raw("[");
             try out.colour(&read.values, light);
             try out.raw(",");
@@ -473,9 +476,22 @@ const Writer = struct {
     }
 
     /// A colour as the suite writes it.
-    fn colour(writer: *Writer, values: *const syntax.Values, one: colour_module.Colour) !void {
+    fn colour(writer: *Writer, values: *const syntax.Values, given: colour_module.Colour) !void {
         var text: std.ArrayList(u8) = .empty;
         defer text.deinit(gpa);
+        // `hsl()` and `hwb()` with a `none`, which CSS Color 4 now keeps
+        // as they are, the suite makes sRGB, the `none`s 0.
+        var one = given;
+        if (one.space == .hsl or one.space == .hwb) {
+            for (0..3) |i| if (one.none & (@as(u8, 1) << @intCast(i)) != 0) {
+                one.c[i] = 0;
+            };
+            const rgb = if (one.space == .hsl) colour_module.hslToRgb(one.c[0], one.c[1], one.c[2]) else colour_module.hwbToRgb(one.c[0], one.c[1], one.c[2]);
+            one.c = .{ rgb[0], rgb[1], rgb[2], 0 };
+            one.space = .srgb;
+            one.none &= colour_module.Colour.alpha_none;
+            one.legacy = true;
+        }
         const has_alpha = one.alpha != 1 or one.none & colour_module.Colour.alpha_none != 0;
         if (one.legacy) {
             try text.appendSlice(gpa, if (has_alpha) "rgba(" else "rgb(");

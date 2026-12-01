@@ -194,7 +194,8 @@ pub const catalogs = catalogsOf(&translated_strings);
 /// The rasterizer core is facet.library's, and is called per triangle and
 /// per tile - too often to go through a jump table. vector.library's
 /// drawing is the library itself, kept apart so that it is tested on the
-/// host and used by host tools as it is. The SMB client is
+/// host and used by host tools as it is; css.library's reading and
+/// styling likewise. The SMB client is
 /// the protocol and the share files, which smb-handler, C:net/MountShare
 /// and SYS:System/Shares each need all or part of. The interface files
 /// are changed in place by SYS:System/Network and SYS:System/WiFi. The
@@ -219,6 +220,7 @@ const inner_modules = [_]struct { name: []const u8, source: []const u8 }{
     .{ .name = "install", .source = "c/install/parts.zig" },
     .{ .name = "raster", .source = "libs/facet/driver/cpu/raster/raster.zig" },
     .{ .name = "vector", .source = "libs/vector/draw/draw.zig" },
+    .{ .name = "css", .source = "libs/css/style/style.zig" },
     .{ .name = "v3d", .source = "libs/facet/driver/v3d/v3d.zig" },
     .{ .name = "jpegdecode", .source = "classes/datatypes/jpeg/decode.zig" },
     .{ .name = "filmsound", .source = "libs/videocodec/filmsound.zig" },
@@ -277,7 +279,7 @@ const tests = [_][]const u8{
     "commodities", "filmdt",      "watchdog",    "dttime",       "names",
     "axes",        "bands",       "vchiq",       "expunge",      "dtwrite",
     "btecho",      "btgatt",      "bthiddevice", "idle",         "powerbutton",
-    "alarm",
+    "alarm",       "inspector",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.
@@ -408,6 +410,7 @@ const modules = [_]Program{
     .{ .disk = "libs/truetype.library", .source = "libs/truetype/truetype.zig", .name = "truetype.library", .set = .gui },
     .{ .disk = "libs/truetypeshaping.library", .source = "libs/truetypeshaping/truetypeshaping.zig", .name = "truetypeshaping.library", .set = .gui },
     .{ .disk = "libs/vector.library", .source = "libs/vector/vector.zig", .name = "vector.library", .set = .gui, .imports = &.{"vector"} },
+    .{ .disk = "libs/css.library", .source = "libs/css/css.zig", .name = "css.library", .set = .gui, .imports = &.{"css"} },
     .{ .disk = "libs/asl.library", .source = "libs/asl/asl.zig", .name = "asl.library", .set = .gui },
     .{ .disk = "libs/iffparse.library", .source = "libs/iffparse/iffparse.zig", .name = "iffparse.library", .set = .gui },
     .{ .disk = "libs/commodities.library", .source = "libs/commodities/commodities.zig", .name = "commodities.library", .set = .commodities },
@@ -577,8 +580,10 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// disks nor the speed, and the 64-bit machines' disks are RAM.
 /// chip.vcodec goes with them: it drives videodec.resource, which no
 /// ESP32 has, and carries the parameter-set readers it reads a stream's
-/// colours with - 60 KB for a chip that is not there.
-const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime" };
+/// colours with - 60 KB for a chip that is not there. So does
+/// css.library: the ESP32s keep html.datatype 1.4, which reads no style
+/// sheet.
+const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "css.library", "inspector" };
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.
@@ -607,6 +612,9 @@ const rv64_only_files = [_][]const u8{
     "System/Docs/SystemScan.md",
     "System/Docs/ACPI.md",
     "tests/datatypes/Paints.json",
+    "tests/css/Sample.css",
+    "tests/css/Colours.css",
+    "tests/css/Sample.outline",
 };
 
 /// What is written in Devanagari, kana, Hangul or Han characters, which
@@ -1057,6 +1065,15 @@ pub const files = [_]File{
     .{ .disk = "tests/datatypes/Bounce.webp", .source = "tests/datatypes/Bounce.webp" },
     .{ .disk = "tests/datatypes/Spinner.json", .source = "tests/datatypes/Spinner.json" },
     .{ .disk = "tests/datatypes/Paints.json", .source = "tests/datatypes/Paints.json" },
+    // SYS:Tests/css - the sheets and the document C:test/Inspector opens
+    // first.
+    .{ .disk = "tests/css/Sample.css", .source = "tests/css/Sample.css" },
+    .{ .disk = "tests/css/Colours.css", .source = "tests/css/Colours.css" },
+    .{ .disk = "tests/css/Sample.outline", .source = "tests/css/Sample.outline" },
+    // Every nesting the library takes at its deepest: what the stacks of
+    // its calls are sized for.
+    .{ .disk = "tests/css/Deep.css", .source = "tests/css/Deep.css" },
+    .{ .disk = "tests/css/Deep.outline", .source = "tests/css/Deep.outline" },
     .{ .disk = "tests/datatypes/Drawing.svg", .source = "tests/datatypes/Drawing.svg" },
     .{ .disk = "tests/datatypes/Drawing.svgz", .source = "tests/datatypes/Drawing.svgz" },
     .{ .disk = "tests/datatypes/Text.svg", .source = "tests/datatypes/Text.svg" },

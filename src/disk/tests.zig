@@ -186,6 +186,7 @@ test {
     _ = @import("libs/truetypeshaping/tests/joining.zig");
     _ = @import("libs/truetypeshaping/tests/bidi.zig");
     _ = @import("libs/vector/tests/vector.zig");
+    _ = @import("libs/css/tests/css.zig");
     _ = @import("libs/asl/tests/asl.zig");
     _ = @import("libs/iffparse/tests/iffparse.zig");
     _ = @import("libs/locale/tests/locale.zig");
@@ -194,6 +195,9 @@ test {
     _ = @import("c/adddatatypes/tests/descriptor.zig");
     _ = @import("c/pciinfo/tests/pciinfo.zig");
     _ = @import("c/acpi/tests/acpi.zig");
+    _ = @import("c/test/inspector/outline.zig");
+    _ = @import("c/test/inspector/describe.zig");
+    _ = @import("c/test/inspector/highlight.zig");
     _ = @import("c/test/raster/reference.zig");
     _ = @import("c/net/addnetinterface/config.zig");
     _ = @import("c/net/git/tests/formats.zig");

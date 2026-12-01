@@ -18,6 +18,7 @@ const isModule = build_disk.isModule;
 const fontsDir = build_fetched.fontsDir;
 const unicodeDir = build_fetched.unicodeDir;
 const cssTestsDir = build_fetched.cssTestsDir;
+const wptDir = build_fetched.wptDir;
 const Image = build_kernel.Image;
 const addKernel = build_kernel.addKernel;
 const addReport = build_release.addReport;
@@ -105,6 +106,10 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // And css-parsing-tests; empty when scripts/fetch-css-tests.sh has
     // not run.
     test_options.addOption([]const u8, "css_tests_dir", cssTestsDir(b) orelse "");
+    // And web-platform-tests; empty when scripts/fetch-wpt.sh has not
+    // run. No report of what failed is written (`wpt_report`).
+    test_options.addOption([]const u8, "wpt_dir", wptDir(b) orelse "");
+    test_options.addOption([]const u8, "wpt_report", "");
     // The kernel C:test/Gpu runs, as the build makes it, for the tests of
     // the code objects amdgpu.resource loads.
     const gpu_test_code = b.createModule(.{
@@ -162,7 +167,10 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // fetched css-parsing-tests its tests check it against.
     const css_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/css/style/style.zig"), .target = b.graph.host });
     css_mod.addImport("sdk", sdk);
-    css_mod.addOptions("test_options", test_options);
+    // The options are one module for css's tests and the disk's, which
+    // compile css with them.
+    const test_options_mod = test_options.createModule();
+    css_mod.addImport("test_options", test_options_mod);
     disk_test_mod.addImport("css", css_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = css_mod })).step);
     // The V3D's control list packets and QPU instructions, on their own: the
@@ -231,7 +239,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     netinterface_mod.addImport("sdk", sdk);
     disk_test_mod.addImport("netinterface", netinterface_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = netinterface_mod })).step);
-    disk_test_mod.addOptions("test_options", test_options);
+    disk_test_mod.addImport("test_options", test_options_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = disk_test_mod })).step);
     test_step.dependOn(&posfsck.step);
     test_step.dependOn(&acpicheck.step);

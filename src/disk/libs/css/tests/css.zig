@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: MIT
+//! Host tests of css.library: the library made from its ROM tag on the
+//! ROM's exec, every call made through its jump table, and nothing left
+//! behind. The reading and the cascade themselves are tested in their
+//! module (style/).
+
+const std = @import("std");
+const sdk = @import("sdk");
+const css = sdk.css;
+const utility = sdk.utility;
+const host = @import("host_rom");
+const kexec = host.exec;
+const css_init = @import("../css_init.zig");
+
+const testing = std.testing;
+const CSSBase = sdk.interface.css.CSSBase;
+
+test {
+    _ = @import("../css_lvo.zig");
+}
+
+/// Memory lent to exec, for the sheets, the cascade and its styles.
+var lent: [1024 * 1024]u8 align(16) = undefined;
+
+/// The library made and opened, with utility.library it sorts with;
+/// given back by `close`.
+const Rig = struct {
+    region: *sdk.exec.MemHeader,
+    library: *sdk.exec.Library,
+    utility_library: *sdk.exec.Library,
+    cb: *CSSBase,
+
+    fn open() !Rig {
+        try kexec.setUp();
+        const sys = kexec.SysBase.iface();
+        const region = sys.AddMemList(lent.len, sdk.exec.MEMF_ANY, 0, &lent, "lent").?;
+        const utility_made = kexec.InitResident(kexec.SysBase, &host.utility.utility_library_tag, null) orelse return error.NoUtility;
+        const made = kexec.InitResident(kexec.SysBase, &css_init.css_library_tag, null) orelse return error.NoLibrary;
+        const cb: *CSSBase = @ptrCast(sys.OpenLibrary(css.CSSNAME, css.CSS_VERSION) orelse return error.NoBase);
+        return .{ .region = region, .library = @ptrCast(@alignCast(made)), .utility_library = @ptrCast(@alignCast(utility_made)), .cb = cb };
+    }
+
+    fn close(rig: Rig) !void {
+        const sys = kexec.SysBase.iface();
+        sys.CloseLibrary(rig.cb.lib());
+        _ = sys.RemLibrary(rig.library);
+        // The last closer closed utility.library: nothing has it open.
+        try testing.expectEqual(@as(u16, 0), rig.utility_library.open_cnt);
+        host.utility.freeForTests(@ptrCast(@alignCast(rig.utility_library)));
+        try kexec.expectNoLeaks();
+        // Every sheet, cascade and selector given back.
+        try testing.expectEqual(@intFromPtr(rig.region.upper) - @intFromPtr(rig.region.lower), rig.region.free);
+        sys.Remove(&rig.region.node);
+        kexec.deinit();
+    }
+};
+
+test "a page styled through the jump table: sheets, an import, a style attribute, a pseudo-element" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const system = "p { display: block; margin: 1em 0 } a { color: blue }";
+    const page = "@import 'base.css' layer(base); @media (min-width: 1200px) { p { color: green } } .intro::before { content: 'x'; color: red }";
+    const base = "p { color: purple !important } p.intro { font-size: 2em }";
+    const system_tags = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Origin, .data = @intFromEnum(css.Origin.user_agent) },
+        .{},
+    };
+    const system_sheet = cb.ParseSheetTagList(system, system.len, &system_tags).?;
+    const page_sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    try testing.expectEqualStrings("base.css", std.mem.span(cb.SheetImport(page_sheet, 0).?));
+    try testing.expect(cb.SheetImport(page_sheet, 1) == null);
+    const base_sheet = cb.ParseSheetTagList(base, base.len, null).?;
+    try testing.expect(cb.ImportSheet(page_sheet, 0, base_sheet));
+    try testing.expect(!cb.ImportSheet(page_sheet, 1, base_sheet));
+
+    const tags = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Width, .data = 800 },
+        .{ .tag = css.CSSA_Height, .data = 600 },
+        .{},
+    };
+    const cascade = cb.CreateCascadeTagList(&tags).?;
+    try testing.expect(cb.AddSheet(cascade, system_sheet));
+    try testing.expect(cb.AddSheet(cascade, page_sheet));
+    try testing.expect(!cb.CascadeUsesHas(cascade));
+    try testing.expectEqual(@as(u32, 0), cb.CascadeMarkWords(cascade));
+
+    const attribute = "margin-left: 3px";
+    const block = cb.ParseDeclarations(attribute, attribute.len).?;
+    const classes = [_][*:0]const u8{"intro"};
+    const body = css.Element{ .name = "body", .flags = .{ .root = true } };
+    const p = css.Element{ .name = "p", .classes = &classes, .class_count = 1, .style = block, .flags = .{ .empty = true } };
+
+    const body_style = cb.StyleElement(cascade, &body).?;
+    const p_style = cb.StyleElement(cascade, &p).?;
+    // The import's important declaration over the system's and the
+    // page's; the size from the import's layer; the attribute's margin.
+    try testing.expectEqual(@as(u32, 0xFF800080), p_style.text.color.argb);
+    try testing.expectEqual(@as(f32, 32), p_style.font.size);
+    try testing.expectEqual(@as(f32, 3), p_style.edges.margin[3].value.px);
+    try testing.expectEqual(@as(f32, 32), p_style.edges.margin[0].value.px);
+    try testing.expectEqual(css.DisplayOutside.block, p_style.box.display.outside);
+    try testing.expectEqual(@as(f32, 16), body_style.font.size);
+    const before = cb.StylePseudo(cascade, css.CSSPE_BEFORE).?;
+    try testing.expectEqual(@as(u32, 0xFFFF0000), before.text.color.argb);
+    try testing.expect(cb.StylePseudo(cascade, css.CSSPE_AFTER) == null);
+    try testing.expect(cb.StylePseudo(cascade, 999) == null);
+
+    const selector_text = "body > p.intro:first-child";
+    const selector = cb.ParseSelector(selector_text, selector_text.len).?;
+    try testing.expect(cb.MatchSelector(cascade, selector));
+    const wrong = "body > p.other";
+    const other = cb.ParseSelector(wrong, wrong.len).?;
+    try testing.expect(!cb.MatchSelector(cascade, other));
+    try testing.expect(cb.ParseSelector("p >", 3) == null);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    // Nothing open: nothing matches, and leaving again does nothing.
+    try testing.expect(!cb.MatchSelector(cascade, selector));
+    cb.LeaveElement(cascade);
+
+    // A wider window: the media rule holds now, below the import's
+    // important colour still.
+    const wider = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Width, .data = 1600 },
+        .{},
+    };
+    cb.ResetCascade(cascade, &wider);
+    _ = cb.StyleElement(cascade, &body).?;
+    const plain = css.Element{ .name = "p" };
+    const wide = cb.StyleElement(cascade, &plain).?;
+    try testing.expectEqual(@as(u32, 0xFF800080), wide.text.color.argb);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeSelector(selector);
+    cb.DisposeSelector(other);
+    cb.DisposeSelector(null);
+    cb.DisposeDeclarations(block);
+    cb.DisposeDeclarations(null);
+    cb.DisposeCascade(cascade);
+    cb.DisposeCascade(null);
+    cb.DisposeSheet(system_sheet);
+    cb.DisposeSheet(page_sheet);
+    cb.DisposeSheet(null);
+    try rig.close();
+}
+
+test "the walk that looks ahead: MarkElement, CascadeMarkWords, and the marks read by the walk that styles" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text = "ul { font-size: 20px } ul:has(.y) { color: red } li:has(> b) { color: green } li:nth-last-child(1 of .x) { color: blue }";
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    try testing.expect(cb.CascadeUsesHas(cascade));
+    const words = cb.CascadeMarkWords(cascade);
+    try testing.expect(words > 0 and words <= 8);
+
+    // ul > (li.x > b), li.x, li.y; each with its marks.
+    var marks: [5][8]u32 = @splat(@splat(0));
+    const x = [_][*:0]const u8{"x"};
+    const y = [_][*:0]const u8{"y"};
+    const ul = css.Element{ .name = "ul", .flags = .{ .root = true }, .marks = &marks[0] };
+    const li1 = css.Element{ .name = "li", .classes = &x, .class_count = 1, .index = 1, .count = 3, .type_index = 1, .type_count = 3, .marks = &marks[1] };
+    const b = css.Element{ .name = "b", .flags = .{ .empty = true }, .marks = &marks[2] };
+    const li2 = css.Element{ .name = "li", .classes = &x, .class_count = 1, .index = 2, .count = 3, .type_index = 2, .type_count = 3, .flags = .{ .empty = true }, .marks = &marks[3] };
+    const li3 = css.Element{ .name = "li", .classes = &y, .class_count = 1, .index = 3, .count = 3, .type_index = 3, .type_count = 3, .flags = .{ .empty = true }, .marks = &marks[4] };
+
+    const Walk = struct {
+        /// The tree walked, each element handed to `enter`; what each
+        /// call answered.
+        fn tree(lib: *CSSBase, c: *css.Cascade, comptime enter: anytype, e: [5]*const css.Element) [5]Answer(@TypeOf(enter)) {
+            var got: [5]Answer(@TypeOf(enter)) = undefined;
+            got[0] = enter(lib, c, e[0]);
+            got[1] = enter(lib, c, e[1]);
+            got[2] = enter(lib, c, e[2]);
+            lib.LeaveElement(c);
+            lib.LeaveElement(c);
+            got[3] = enter(lib, c, e[3]);
+            lib.LeaveElement(c);
+            got[4] = enter(lib, c, e[4]);
+            lib.LeaveElement(c);
+            lib.LeaveElement(c);
+            return got;
+        }
+        fn Answer(comptime F: type) type {
+            return @typeInfo(F).@"fn".return_type.?;
+        }
+        /// Entered, and no style made in this walk.
+        fn mark(lib: *CSSBase, c: *css.Cascade, e: *const css.Element) bool {
+            if (!lib.MarkElement(c, e)) return false;
+            return lib.StylePseudo(c, css.CSSPE_BEFORE) == null;
+        }
+        fn style(lib: *CSSBase, c: *css.Cascade, e: *const css.Element) ?*const css.Style {
+            return lib.StyleElement(c, e);
+        }
+    };
+    const elements = [5]*const css.Element{ &ul, &li1, &b, &li2, &li3 };
+    for (Walk.tree(cb, cascade, Walk.mark, elements)) |entered| try testing.expect(entered);
+    cb.ResetCascade(cascade, null);
+
+    var styled = Walk.tree(cb, cascade, Walk.style, elements);
+    const red: u32 = 0xFFFF0000;
+    try testing.expectEqual(red, styled[0].?.text.color.argb);
+    try testing.expectEqual(@as(u32, 0xFF008000), styled[1].?.text.color.argb);
+    try testing.expectEqual(@as(u32, 0xFF008000), styled[2].?.text.color.argb);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), styled[3].?.text.color.argb);
+    try testing.expectEqual(red, styled[4].?.text.color.argb);
+
+    // Walked once, with no marks set, no such selector matches.
+    marks = @splat(@splat(0));
+    cb.ResetCascade(cascade, null);
+    styled = Walk.tree(cb, cascade, Walk.style, elements);
+    const black: u32 = 0xFF000000;
+    for (styled) |one| try testing.expectEqual(black, one.?.text.color.argb);
+
+    // A walk that styles is not turned into one that marks: the element
+    // is refused, and its LeaveElement passes over it, the ul still open.
+    cb.ResetCascade(cascade, null);
+    _ = cb.StyleElement(cascade, &ul).?;
+    try testing.expect(!cb.MarkElement(cascade, &li1));
+    cb.LeaveElement(cascade);
+    const child = cb.StyleElement(cascade, &li3).?;
+    try testing.expectEqual(@as(f32, 20), child.font.size);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "quirks and the document's language, from the cascade's tags" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text = ".Foo { color: green } :lang(de) { font-size: 20px }";
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const classes = [_][*:0]const u8{"foo"};
+    const p = css.Element{ .name = "p", .classes = &classes, .class_count = 1, .flags = .{ .root = true } };
+
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const plain = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqual(@as(u32, 0xFF000000), plain.text.color.argb);
+    try testing.expectEqual(@as(f32, 16), plain.font.size);
+    cb.LeaveElement(cascade);
+
+    const quirky = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Quirks, .data = 1 },
+        .{ .tag = css.CSSA_Language, .data = @intFromPtr("de-AT") },
+        .{},
+    };
+    cb.ResetCascade(cascade, &quirky);
+    const both = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqual(@as(u32, 0xFF008000), both.text.color.argb);
+    try testing.expectEqual(@as(f32, 20), both.font.size);
+    cb.LeaveElement(cascade);
+
+    // The quirks off again; the language kept.
+    const standard = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Quirks, .data = 0 },
+        .{},
+    };
+    cb.ResetCascade(cascade, &standard);
+    const strict = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqual(@as(u32, 0xFF000000), strict.text.color.argb);
+    try testing.expectEqual(@as(f32, 20), strict.font.size);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "the deepest sheet, Deep.css: every nesting at its deepest read and matched" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text = @embedFile("../../../tests/css/Deep.css");
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    // The style attribute of Deep.outline's last paragraph.
+    const outline = @embedFile("../../../tests/css/Deep.outline");
+    const start = std.mem.indexOf(u8, outline, "[style=\"").? + "[style=\"".len;
+    const end = std.mem.indexOfPos(u8, outline, start, "\"]").?;
+    const block = cb.ParseDeclarations(outline[start..].ptr, end - start).?;
+    const html = css.Element{ .name = "html", .flags = .{ .root = true } };
+    const body = css.Element{ .name = "body" };
+    _ = cb.StyleElement(cascade, &html).?;
+    _ = cb.StyleElement(cascade, &body).?;
+    // Each paragraph green: its rule read and matched.
+    const green: u32 = 0xFF008000;
+    const names = [_][*:0]const u8{ "a", "b", "c", "d" };
+    for (&names, 0..) |*class, i| {
+        const p = css.Element{ .name = "p", .classes = class[0..1], .class_count = 1, .index = @intCast(i + 1), .count = 5 };
+        const style = cb.StyleElement(cascade, &p).?;
+        testing.expectEqual(green, style.text.color.argb) catch |err| {
+            std.debug.print("p.{s}\n", .{class.*});
+            return err;
+        };
+        if (i == 3) try testing.expectEqual(@as(f32, 50), style.box.width.value.px);
+        cb.LeaveElement(cascade);
+    }
+    const p = css.Element{ .name = "p", .style = block, .index = 5, .count = 5 };
+    try testing.expectEqual(green, cb.StyleElement(cascade, &p).?.text.color.argb);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.DisposeDeclarations(block);
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "a calculation of a style worked out with CalcValue" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text = "p { font-size: 20px; width: min(10%, 3em); padding-left: calc(50% + 4px) }";
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const p = css.Element{ .name = "p", .flags = .{ .root = true } };
+    const got = cb.StyleElement(cascade, &p).?;
+    // 3em is 60 pixels: the smaller of it and a tenth of the basis.
+    const width = got.box.width.value;
+    try testing.expectEqual(css.LengthKind.expression, width.kind);
+    try testing.expectEqual(@as(f32, 60), cb.CalcValue(width.expression.?, 1000));
+    try testing.expectEqual(@as(f32, 5), cb.CalcValue(width.expression.?, 50));
+    // A sum of the two is no calculation: its two numbers hold it.
+    const padding = got.edges.padding[3];
+    try testing.expectEqual(css.LengthKind.both, padding.kind);
+    try testing.expectEqual(@as(f32, 54), padding.of(100));
+    cb.LeaveElement(cascade);
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+
+    // One six nodes deep, deeper than is worked out where CalcValue is
+    // called: on a stack of its own, to the same answer.
+    const deep_text = "div { width: min(10%, max(1px, min(20%, max(2px, min(30%, 40px))))) }";
+    const deep_sheet = cb.ParseSheetTagList(deep_text, deep_text.len, null).?;
+    const deep_cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(deep_cascade, deep_sheet));
+    const div = css.Element{ .name = "div", .flags = .{ .root = true } };
+    const deep = cb.StyleElement(deep_cascade, &div).?.box.width.value;
+    try testing.expectEqual(css.LengthKind.expression, deep.kind);
+    try testing.expect(@import("css").computed.calcDepth(deep.expression.?) > @import("../css_base.zig").calc_direct_depth);
+    try testing.expectEqual(@as(f32, 10), cb.CalcValue(deep.expression.?, 100));
+    try testing.expectEqual(@as(f32, 40), cb.CalcValue(deep.expression.?, 1000));
+    cb.LeaveElement(deep_cascade);
+    cb.DisposeCascade(deep_cascade);
+    cb.DisposeSheet(deep_sheet);
+    try rig.close();
+}
+
+/// A custom property of a style, by name; null when it has none.
+fn customOf(style: *const css.Style, name: []const u8) ?[]const u8 {
+    const group = style.custom;
+    const list = group.properties orelse return null;
+    for (list[0..group.count]) |p| {
+        if (std.mem.eql(u8, std.mem.span(p.name), name)) return std.mem.span(p.value);
+    }
+    return null;
+}
+
+test "custom properties in the style: as written, a registered one computed, shared, in a pseudo-element" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text =
+        \\@property --size { syntax: "<length>"; inherits: true; initial-value: 0px }
+        \\@property --tint { syntax: "<color>"; inherits: false; initial-value: red }
+        \\html { --x: a  b ; --size: 2em; font-size: 10px; color: blue }
+        \\p { --tint: currentcolor; width: var(--size) }
+        \\p::before { content: 'x'; --y: var(--x) }
+    ;
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const html = css.Element{ .name = "html", .flags = .{ .root = true } };
+    const p = css.Element{ .name = "p", .count = 2, .flags = .{ .empty = true } };
+    const q = css.Element{ .name = "q", .index = 2, .count = 2, .flags = .{ .empty = true } };
+
+    const root = cb.StyleElement(cascade, &html).?;
+    // Sorted by name; --x as written, its ends trimmed; --size in
+    // pixels; --tint's initial value, which it does not inherit.
+    try testing.expectEqual(@as(u32, 3), root.custom.count);
+    const names = root.custom.properties.?;
+    try testing.expectEqualStrings("--size", std.mem.span(names[0].name));
+    try testing.expectEqualStrings("--tint", std.mem.span(names[1].name));
+    try testing.expectEqualStrings("--x", std.mem.span(names[2].name));
+    try testing.expectEqualStrings("a  b", customOf(root, "--x").?);
+    try testing.expectEqualStrings("20px", customOf(root, "--size").?);
+    try testing.expectEqualStrings("rgb(255, 0, 0)", customOf(root, "--tint").?);
+
+    const p_style = cb.StyleElement(cascade, &p).?;
+    // --size inherited as it computed: 20px, not 2em of the p's font.
+    try testing.expectEqualStrings("20px", customOf(p_style, "--size").?);
+    try testing.expectEqualStrings("rgb(0, 0, 255)", customOf(p_style, "--tint").?);
+    try testing.expectEqual(@as(f32, 20), p_style.box.width.value.px);
+    // The pseudo-element's: the p's, and its own.
+    const before = cb.StylePseudo(cascade, css.CSSPE_BEFORE).?;
+    try testing.expectEqualStrings("a  b", customOf(before, "--y").?);
+    try testing.expectEqualStrings("20px", customOf(before, "--size").?);
+    cb.LeaveElement(cascade);
+
+    // A sibling that declares none: the root's values, --tint's initial
+    // again - the root's group, shared.
+    const q_style = cb.StyleElement(cascade, &q).?;
+    try testing.expect(q_style.custom == root.custom);
+    try testing.expect(customOf(q_style, "--y") == null);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+/// The colour `cascade` gives an element with the class `class`.
+fn colourOfClass(cb: *CSSBase, cascade: *css.Cascade, class: [*:0]const u8) !u32 {
+    const classes = [_][*:0]const u8{class};
+    const e = css.Element{ .name = "p", .classes = &classes, .class_count = 1, .flags = .{ .root = true } };
+    const got = cb.StyleElement(cascade, &e) orelse return error.NoStyle;
+    defer cb.LeaveElement(cascade);
+    return got.text.color.argb;
+}
+
+test "a sheet's media and its encoding, from its tags" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const green: u32 = 0xFF008000;
+    const black: u32 = 0xFF000000;
+    // `.é { color: green }` in ISO 8859-1, and the same after an
+    // `@charset` that names it.
+    const latin = ".\xE9 { color: green }";
+    const declared = "@charset \"iso-8859-1\"; .\xE9 { color: green }";
+    const Case = struct { text: []const u8, tags: []const utility.TagItem, matches: bool };
+    const cases = [_]Case{
+        // Read as UTF-8, the byte is no character: no class matches.
+        .{ .text = latin, .tags = &.{.{}}, .matches = false },
+        .{ .text = latin, .tags = &.{ .{ .tag = css.CSSA_Charset, .data = @intFromPtr("ISO-8859-1") }, .{} }, .matches = true },
+        .{ .text = latin, .tags = &.{ .{ .tag = css.CSSA_DocumentCharset, .data = @intFromPtr("windows-1252") }, .{} }, .matches = true },
+        // The protocol's name over the sheet's and the document's.
+        .{ .text = declared, .tags = &.{ .{ .tag = css.CSSA_Charset, .data = @intFromPtr("utf-8") }, .{} }, .matches = false },
+        // The sheet's own over the document's.
+        .{ .text = declared, .tags = &.{ .{ .tag = css.CSSA_DocumentCharset, .data = @intFromPtr("utf-8") }, .{} }, .matches = true },
+    };
+    for (cases) |case| {
+        const sheet = cb.ParseSheetTagList(case.text.ptr, case.text.len, case.tags.ptr).?;
+        const cascade = cb.CreateCascadeTagList(null).?;
+        try testing.expect(cb.AddSheet(cascade, sheet));
+        try testing.expectEqual(if (case.matches) green else black, try colourOfClass(cb, cascade, "\xC3\xA9"));
+        cb.DisposeCascade(cascade);
+        cb.DisposeSheet(sheet);
+    }
+
+    // A sheet for wide windows only, as `<link media>` names one.
+    const wide = ".w { color: green }";
+    const media = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Media, .data = @intFromPtr("screen and (min-width: 1200px)") },
+        .{},
+    };
+    const sheet = cb.ParseSheetTagList(wide, wide.len, &media).?;
+    const narrow = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Width, .data = 800 },
+        .{},
+    };
+    const cascade = cb.CreateCascadeTagList(&narrow).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    try testing.expectEqual(black, try colourOfClass(cb, cascade, "w"));
+    const wider = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Width, .data = 1600 },
+        .{},
+    };
+    cb.ResetCascade(cascade, &wider);
+    try testing.expectEqual(green, try colourOfClass(cb, cascade, "w"));
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+/// The measures a font hook gives: of a size, a quarter of it for the
+/// x-height, three quarters for a capital, five eighths for `0` and
+/// seven eighths for `水`; the calls counted.
+const Measures = struct {
+    calls: u32 = 0,
+
+    fn measure(hook: *const css.FontHook, font: *const css.Font, size: f32, metrics: *css.FontMetrics) callconv(.c) bool {
+        const measures: *Measures = @ptrCast(@alignCast(hook.data.?));
+        measures.calls += 1;
+        if (font.size != size) return false;
+        metrics.* = .{ .x_height = size / 4, .cap_height = size * 3 / 4, .zero_advance = size * 5 / 8, .ideograph_advance = size * 7 / 8 };
+        return true;
+    }
+};
+
+test "the font hook: ex, cap, ch and ic from the font, CSS's fallbacks without it" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text = "p { font-size: 32px; padding: 1cap 4ch 2ic 2ex } span { font-size: 16px; padding-left: 1rex; padding-right: 1ex }";
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    var measures = Measures{};
+    const hook = css.FontHook{ .function = Measures.measure, .data = &measures };
+    const with_hook = [_]utility.TagItem{
+        .{ .tag = css.CSSA_FontHook, .data = @intFromPtr(&hook) },
+        .{},
+    };
+    const p = css.Element{ .name = "p", .flags = .{ .root = true } };
+    const span = css.Element{ .name = "span" };
+
+    const cascade = cb.CreateCascadeTagList(&with_hook).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const p_style = cb.StyleElement(cascade, &p).?;
+    // At 32 pixels: a capital 24, `0` 20, `水` 28, an x 8.
+    try testing.expectEqual(@as(f32, 24), p_style.edges.padding[0].px);
+    try testing.expectEqual(@as(f32, 80), p_style.edges.padding[1].px);
+    try testing.expectEqual(@as(f32, 56), p_style.edges.padding[2].px);
+    try testing.expectEqual(@as(f32, 16), p_style.edges.padding[3].px);
+    try testing.expect(measures.calls > 0);
+    // `rex` the root's x-height, `ex` the span's own at 16 pixels.
+    const span_style = cb.StyleElement(cascade, &span).?;
+    try testing.expectEqual(@as(f32, 8), span_style.edges.padding[3].px);
+    try testing.expectEqual(@as(f32, 4), span_style.edges.padding[1].px);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.DisposeCascade(cascade);
+
+    // No hook: an x and `0` half an em, a capital seven tenths, `水` one.
+    const plain = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(plain, sheet));
+    const fallback = cb.StyleElement(plain, &p).?;
+    try testing.expectApproxEqAbs(@as(f32, 22.4), fallback.edges.padding[0].px, 0.001);
+    try testing.expectEqual(@as(f32, 64), fallback.edges.padding[1].px);
+    try testing.expectEqual(@as(f32, 64), fallback.edges.padding[2].px);
+    try testing.expectEqual(@as(f32, 32), fallback.edges.padding[3].px);
+    cb.LeaveElement(plain);
+    cb.DisposeCascade(plain);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "colours read on their own" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    var argb: u32 = 0x12345678;
+    const Case = struct { []const u8, ?u32 };
+    const cases = [_]Case{
+        .{ "rebeccapurple", 0xFF663399 },
+        .{ "#0f08", 0x8800FF00 },
+        .{ " rgb(255 128 0 / 50%) ", 0x80FF8000 },
+        .{ "oklch(62.796% 0.25768 29.2339)", 0xFFFF0000 },
+        .{ "color-mix(in srgb, red, blue)", 0xFF800080 },
+        .{ "transparent", 0x00000000 },
+        .{ "red blue", null },
+        .{ "", null },
+    };
+    for (cases) |case| {
+        const ok = cb.ParseColour(case[0].ptr, case[0].len, &argb);
+        if (case[1]) |expected| {
+            try testing.expect(ok);
+            try testing.expectEqual(expected, argb);
+        } else try testing.expect(!ok);
+    }
+    try rig.close();
+}

@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: MIT
+//! An element as the cascade is told of it - what `css.Element` holds,
+//! read by the selectors (`selectors.zig`) and the cascade.
+//!
+//! A caller walks its tree and hands each element over as it enters it:
+//! its name, namespace, id, classes and attributes; its place among its
+//! siblings; its state. The cascade keeps the open elements above it and
+//! the siblings before it, so a selector is matched without calling back
+//! into the caller's tree. What only a look ahead could tell - `:has()`,
+//! `:nth-last-child(... of S)` - a first walk works out and leaves in
+//! `marks`, which the caller keeps on its node and hands back in the
+//! second walk (the plan's §3.3).
+
+const std = @import("std");
+
+pub const Attribute = struct {
+    /// The attribute's local name; in lower case for an HTML element.
+    name: []const u8,
+    /// Its namespace's address; empty for none (most attributes).
+    namespace: []const u8 = "",
+    value: []const u8,
+};
+
+pub const Direction = enum(u8) { ltr, rtl };
+
+/// The states selectors ask about, as the caller knows them. `:visited`
+/// is never matched, whatever the caller says (a page cannot learn what
+/// was visited).
+pub const State = packed struct(u64) {
+    /// An `<a>`, `<area>` or `<link>` with an address (`:link`, `:any-link`).
+    link: bool = false,
+    hover: bool = false,
+    active: bool = false,
+    focus: bool = false,
+    focus_visible: bool = false,
+    focus_within: bool = false,
+    target: bool = false,
+    target_within: bool = false,
+    checked: bool = false,
+    indeterminate: bool = false,
+    default: bool = false,
+    disabled: bool = false,
+    /// A form control that can be disabled and is not.
+    enabled: bool = false,
+    required: bool = false,
+    optional: bool = false,
+    valid: bool = false,
+    invalid: bool = false,
+    user_valid: bool = false,
+    user_invalid: bool = false,
+    in_range: bool = false,
+    out_of_range: bool = false,
+    read_write: bool = false,
+    placeholder_shown: bool = false,
+    autofill: bool = false,
+    open: bool = false,
+    modal: bool = false,
+    popover_open: bool = false,
+    fullscreen: bool = false,
+    picture_in_picture: bool = false,
+    playing: bool = false,
+    paused: bool = false,
+    seeking: bool = false,
+    buffering: bool = false,
+    stalled: bool = false,
+    muted: bool = false,
+    volume_locked: bool = false,
+    /// A custom element that is defined, or any element that is not a
+    /// custom one (`:defined`).
+    defined: bool = true,
+    /// A shadow root's host (`:host`, row 19).
+    host: bool = false,
+    _: u26 = 0,
+};
+
+pub const Element = struct {
+    /// The local name; in lower case for an HTML element in an HTML
+    /// document, whose name selectors match in any case.
+    name: []const u8,
+    /// The namespace's address: HTML's, SVG's, MathML's, or empty.
+    namespace: []const u8 = html_namespace,
+    /// An HTML element in an HTML document: its name and its attributes'
+    /// names are matched in any case, and the values of some attributes
+    /// too (Selectors 4's list for `[type=...]` and the like).
+    html: bool = true,
+    id: []const u8 = "",
+    classes: []const []const u8 = &.{},
+    attributes: []const Attribute = &.{},
+    /// The language its `lang` (or `xml:lang`) gives it; null when it
+    /// has none of its own, and the one it is in is its parent's.
+    lang: ?[]const u8 = null,
+    /// Its directionality, as HTML works it out (`:dir()`).
+    direction: Direction = .ltr,
+    state: State = .{},
+    /// `:state()`'s names (a custom element's custom states).
+    custom_states: []const []const u8 = &.{},
+    /// The document's element (`:root`).
+    root: bool = false,
+    /// No children but comments and processing instructions (`:empty`).
+    empty: bool = false,
+    /// Its place among its parent's elements, from 1, and how many there
+    /// are; and among those of its name and namespace.
+    index: u32 = 1,
+    count: u32 = 1,
+    type_index: u32 = 1,
+    type_count: u32 = 1,
+    /// What the first walk left for the second: a bit for each of the
+    /// sheets' look-ahead questions (`:has()`'s arguments,
+    /// `:nth-last-child(... of S)`), as the cascade numbers them. The
+    /// caller keeps `CascadeMarkWords` words on each node, zeroed before
+    /// the first walk; the cascade sets bits in them during the first
+    /// walk and reads them in the second. Null on a walk that needs
+    /// none.
+    marks: ?[*]u32 = null,
+
+    pub fn attribute(element: *const Element, name: []const u8, namespace: ?[]const u8) ?*const Attribute {
+        for (element.attributes) |*a| {
+            if (namespace) |ns| if (!std.mem.eql(u8, a.namespace, ns)) continue;
+            const same = if (element.html) std.ascii.eqlIgnoreCase(a.name, name) else std.mem.eql(u8, a.name, name);
+            if (same) return a;
+        }
+        return null;
+    }
+
+    pub fn hasClass(element: *const Element, name: []const u8, quirks: bool) bool {
+        for (element.classes) |class| {
+            if (if (quirks) std.ascii.eqlIgnoreCase(class, name) else std.mem.eql(u8, class, name)) return true;
+        }
+        return false;
+    }
+
+    pub fn mark(element: *const Element, bit: u32) bool {
+        const words = element.marks orelse return false;
+        return words[bit / 32] & (@as(u32, 1) << @intCast(bit % 32)) != 0;
+    }
+
+    pub fn setMark(element: *const Element, bit: u32) void {
+        const words = element.marks orelse return;
+        words[bit / 32] |= @as(u32, 1) << @intCast(bit % 32);
+    }
+};
+
+pub const html_namespace = "http://www.w3.org/1999/xhtml";
+pub const svg_namespace = "http://www.w3.org/2000/svg";
+pub const mathml_namespace = "http://www.w3.org/1998/Math/MathML";
+
+/// Where an element stands in the walk: the open elements from the root
+/// down, and before each the siblings already walked. The cascade keeps
+/// it; selectors read it.
+pub const Tree = struct {
+    /// The open elements, the root first; the last is the one entered
+    /// last (the one being styled).
+    open: []const *const Element,
+    /// For each open element, its siblings before it, the first first.
+    before: []const []const *const Element,
+    /// The document is in quirks mode: classes and ids in any case.
+    quirks: bool = false,
+    /// The language of a document whose root says none (a `Content-
+    /// Language` the caller was told of); empty when unknown.
+    document_lang: []const u8 = "",
+};
+
+/// A place in the tree: an open element (`sibling` null) or one of the
+/// siblings before it.
+pub const Place = struct {
+    depth: u32,
+    sibling: ?u32 = null,
+
+    pub fn element(place: Place, tree: *const Tree) *const Element {
+        if (place.sibling) |i| return tree.before[place.depth][i];
+        return tree.open[place.depth];
+    }
+
+    /// The element's parent: the open element above (a sibling's parent
+    /// is the same as the element's).
+    pub fn parent(place: Place) ?Place {
+        if (place.depth == 0) return null;
+        return .{ .depth = place.depth - 1 };
+    }
+
+    /// The sibling just before.
+    pub fn previous(place: Place, tree: *const Tree) ?Place {
+        const at = place.sibling orelse tree.before[place.depth].len;
+        if (at == 0) return null;
+        return .{ .depth = place.depth, .sibling = @intCast(at - 1) };
+    }
+};
+
+test "a place's parent and siblings" {
+    const a = Element{ .name = "a" };
+    const b = Element{ .name = "b" };
+    const c = Element{ .name = "c" };
+    const d = Element{ .name = "d" };
+    const open = [_]*const Element{ &a, &d };
+    const none = [_]*const Element{};
+    const siblings = [_]*const Element{ &b, &c };
+    const before = [_][]const *const Element{ &none, &siblings };
+    const tree = Tree{ .open = &open, .before = &before };
+    const here = Place{ .depth = 1 };
+    try std.testing.expectEqualStrings("d", here.element(&tree).name);
+    const prev = here.previous(&tree).?;
+    try std.testing.expectEqualStrings("c", prev.element(&tree).name);
+    try std.testing.expectEqualStrings("b", prev.previous(&tree).?.element(&tree).name);
+    try std.testing.expectEqual(null, prev.previous(&tree).?.previous(&tree));
+    try std.testing.expectEqualStrings("a", prev.parent().?.element(&tree).name);
+}

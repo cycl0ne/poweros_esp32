@@ -1,0 +1,26 @@
+// The Inspector's sample document: one element a line, indented under
+// its parent, written as a compound selector - #id, .class, [attribute],
+// :state - and "text" after it.
+html[lang=en]
+  head
+    title "Inspector"
+  body.page
+    h1#top:hover "The cascade at work"
+    p.intro "A sheet, a document, and the computed style of each element."
+    ul
+      li.item "one"
+      li.item.done "two"
+      li "not an item"
+      li.item "three"
+    div.card
+      h2 "A card, its border from the scope"
+      div.content
+        h2 "Below the scope's end"
+    p[lang=de]
+      q "Ein Zitat"
+    a[href="https://example.com/"] "a link"
+    div.grid[data-state=OPEN]
+    div[dir=rtl] "right to left"
+    p[style="color: crimson; padding: 4px 8px"] "a style attribute"
+    svg|svg[viewBox="0 0 10 10"]
+      svg|circle[r=4]

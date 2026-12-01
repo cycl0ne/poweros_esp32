@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: MIT
+#
+# The web-platform-tests the css module does not pass yet, and why: each
+# line a file of the tests, a piece of a failing call's report line that
+# picks the calls out (`*` for all of the file's), and the reason. A
+# failure not on this list fails the test `web-platform-tests: values
+# read and written back`; an entry that picks out nothing is reported as
+# done, to be taken off.
+#
+# The reasons are of these kinds. "row N": what the plan's row N brings
+# (docs/html-css-plan.md §4); css.library 1.0 is row 1, which reads the
+# properties rows 2 and 4 lay out. "needs layout (row 4)": a resolved
+# value getComputedStyle answers with the used one - a percentage of the
+# containing block, auto, a content size - which only the layout knows.
+# "not every browser": what not every browser has (web-features'
+# Baseline, the plan's §7), which css.library leaves until they do. And
+# one the tests ask of no browser: the round trip of a value its own
+# function clamps.
+
+# Row 8, pictures and paint: clip-path's shapes and boxes, the mask
+# properties and their shorthand, and gradients as pictures. Row 1
+# reads `clip-path` and `mask` as svg.datatype takes them, none or a url.
+css/css-masking/parsing/clip-path-valid.html	*	row 8: clip-path's shapes and boxes
+css/css-masking/parsing/clip-path-shape-parsing.html	*	row 8: clip-path's shape()
+css/css-masking/parsing/clip-path-half-border-box-valid.html	*	row 8: clip-path's boxes
+css/css-masking/parsing/mask-valid.sub.html	*	row 8: the mask shorthand in full
+css/css-lists/parsing/list-style-valid.html	gradient(	row 8: gradients as pictures
+css/css-lists/parsing/list-style-image-valid.html	gradient(	row 8: gradients as pictures
+
+# Not every browser.
+css/css-values/random-serialize.tentative.html	*	not every browser: random()
+css/css-values/random-item-valid.html	*	not every browser: random-item()
+css/css-values/random-item-serialize.html	*	not every browser: random-item()
+css/css-values/calc-size/calc-size-parsing.html	*	not every browser: calc-size()
+css/css-values/inherit-function-parsing.html	*	not every browser: inherit()
+css/css-lists/parsing/list-style-valid.html	symbols(	not every browser: symbols() (Firefox's alone)
+css/css-lists/parsing/list-style-type-valid.html	symbols(	not every browser: symbols() (Firefox's alone)
+css/css-inline/parsing/vertical-align-valid.html	*	not every browser: vertical-align as a shorthand of baseline-source, alignment-baseline and baseline-shift
+css/css-inline/parsing/alignment-baseline-valid.html	hanging	not every browser: alignment-baseline: hanging
+css/css-fonts/parsing/font-synthesis-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
+css/css-fonts/parsing/font-synthesis-style-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
+css/css-display/parsing/tentative/display-valid.html	grid-lanes	not every browser: display: grid-lanes (masonry)
+css/css-color/parsing/opacity-auto-valid.tentative.html	auto	not every browser: opacity: auto
+
+# Selectors not every browser has.
+css/selectors/parsing/parse-heading.html	*	not every browser: :heading and :heading()
+css/selectors/parsing/parse-class-prefix.tentative.html	*	not every browser: class prefix selectors (.foo-*), a proposal
+css/selectors/parsing/parse-has-class-prefix.tentative.html	*	not every browser: class prefix selectors (.foo-*), a proposal
+css/selectors/parsing/parse-has-slotted.tentative.html	*	not every browser: :has-slotted()
+
+# Row 8, pictures and paint, in the computed values: gradients as pictures,
+# clip-path's shapes and boxes, the mask properties.
+css/css-content/parsing/content-computed.html	gradient(	row 8: gradients as pictures
+css/css-lists/parsing/list-style-image-computed.sub.html	gradient(	row 8: gradients as pictures
+css/css-masking/parsing/clip-path-computed.html	*	row 8: clip-path's shapes and boxes
+css/css-masking/parsing/mask-computed.html	*	row 8: the mask shorthand in full
+css/css-masking/parsing/mask-image-computed.html	*	row 8: mask-image's pictures and gradients
+
+# Row 11, fonts in full: from-font is the first available font's own
+# metric, and the test's font comes by @font-face.
+css/css-fonts/parsing/font-size-adjust-computed.html	from-font	row 11: from-font, the font's own metric (@font-face)
+
+# Row 13, container queries: cqw and the other container units are of a
+# size container's laid-out size.
+css/css-color/parsing/color-computed-color-function.html	cqw	row 13: container units
+css/css-color/parsing/color-computed-hsl.html	cqw	row 13: container units
+css/css-color/parsing/color-computed-hwb.html	cqw	row 13: container units
+css/css-color/parsing/color-computed-lab.html	cqw	row 13: container units
+css/css-color/parsing/color-computed-rgb.html	cqw	row 13: container units
+css/css-fonts/parsing/font-size-adjust-computed.html	cqw	row 13: container units
+css/css-fonts/parsing/font-style-computed.html	cqw	row 13: container units
+css/css-fonts/parsing/font-weight-computed.html	cqw	row 13: container units
+css/css-inline/parsing/line-height-computed.html	cqw	row 13: container units
+css/css-lists/parsing/counter-increment-computed.html	cqw	row 13: container units
+css/css-lists/parsing/counter-reset-computed.html	cqw	row 13: container units
+css/css-lists/parsing/counter-set-computed.html	cqw	row 13: container units
+css/css-text/parsing/tab-size-computed.html	cqw	row 13: container units
+css/filter-effects/parsing/filter-computed.html	cqw	row 13: container units
+
+# Row 6, overflow and scroll bars: the root's `overflow: scroll` gives the
+# viewport scroll bars, and the viewport units are of what they leave -
+# 15px less in the expected values, their fractions Blink's layout units
+# of 1/64 px. The cascade has the viewport the host gives it.
+css/css-values/viewport-units-scrollbars-compute.html	written_differently	row 6: the root's scroll bars taken off the viewport units
+
+# Needs layout (row 4): resolved values that are used values.
+css/css-box/parsing/margin-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
+css/css-box/parsing/padding-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
+css/css-logical/parsing/block-size-computed.html	needs_layout	needs layout (row 4): a percentage, auto or a content size
+css/css-logical/parsing/inline-size-computed.html	needs_layout	needs layout (row 4): a percentage, auto or a content size
+css/css-logical/parsing/margin-block-inline-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
+css/css-logical/parsing/padding-block-inline-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
+css/css-transforms/parsing/transform-origin-computed.html	needs_layout	needs layout (row 4): a percentage of the box
+css/css-values/calc-infinity-nan-computed.html	needs_layout	needs layout (row 4): width's used value
+css/css-values/calc-percentage-in-number-functions.html	needs_layout	needs layout (row 4): a percentage of the containing block
+css/css-values/hypot-pow-sqrt-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
+css/css-values/minmax-length-percent-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
+css/css-values/minmax-percentage-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
+css/css-values/round-mod-rem-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
+css/css-values/typed_arithmetic.html	needs_layout	needs layout (row 4): a percentage of the containing block
+css/css-values/viewport-units-compute.html	needs_layout	needs layout (row 4): height's percentage of the containing block
+css/css-values/viewport-units-scrollbars-compute.html	needs_layout	needs layout (row 4): height's percentage of the containing block
+
+# Not every browser, in the computed values.
+css/css-color/parsing/opacity-auto-computed.tentative.html	auto	not every browser: opacity: auto
+css/css-display/parsing/tentative/display-computed.html	grid-lanes	not every browser: display: grid-lanes (masonry)
+css/css-fonts/parsing/font-synthesis-computed.html	oblique-only	not every browser: font-synthesis' oblique-only
+css/css-inline/parsing/alignment-baseline-computed.html	hanging	not every browser: alignment-baseline: hanging
+css/css-inline/parsing/vertical-align-computed.html	*	not every browser: vertical-align as a shorthand of baseline-source, alignment-baseline and baseline-shift
+css/css-lists/parsing/list-style-type-computed.html	symbols(	not every browser: symbols() (Firefox's alone)
+css/css-values/random-item-computed.html	*	not every browser: random-item()
+css/css-values/attr-fallback-braces.html	*	not every browser: attr() in any property (CSS Values 5)
+css/css-values/using-font-relative-units-in-font-properties.html	ident(	not every browser: ident()
+
+# The round trip test_computed_value makes: lch() and oklch() clamp a
+# negative lightness at parse (CSS Color 4), so the one color-mix()
+# gives cannot read back as itself.
+css/css-color/parsing/color-computed-powerless.html	computed again	a round trip CSS Color 4 does not allow: lch()'s and oklch()'s L clamped at parse

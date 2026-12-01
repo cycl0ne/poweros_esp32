@@ -1,0 +1,942 @@
+// SPDX-License-Identifier: MIT
+//! A `css.Style`'s values written back as getComputedStyle answers them
+//! (CSSOM's resolved values), for the host tests that hold the cascade
+//! against web-platform-tests. css.library writes no CSS: this is the
+//! tests' alone, as `serialize.zig` is for specified values.
+//!
+//! A value is written from the fields of its group: lengths in pixels,
+//! numbers as CSSOM writes them, colours as CSS Color 4 serializes them,
+//! keywords from the enums' names. Where CSSOM's resolved value is the
+//! used value - a box's width, its margins and paddings, which a
+//! percentage or `auto` leaves to the layout - the answer is that the
+//! layout is needed (row 4), unless the box is not rendered.
+
+const std = @import("std");
+const css = @import("sdk").css;
+const Writer = std.Io.Writer;
+const properties = @import("../properties.zig");
+const computed = @import("../computed.zig");
+const cascade = @import("../cascade.zig");
+const serialize = @import("../serialize.zig");
+const values = @import("../values.zig");
+const calc = @import("../calc.zig");
+const memory_module = @import("../memory.zig");
+
+pub const Error = Writer.Error || error{OutOfMemory};
+
+pub const Written = enum {
+    written,
+    /// The resolved value is the used one, which only the layout knows.
+    needs_layout,
+    /// A property the cascade keeps no value of.
+    not_kept,
+};
+
+/// The resolved value of a longhand: a logical one as the physical one
+/// it stands for in the element's writing mode and direction. `parent`
+/// is the parent's style, null at the root: whether the element is a
+/// flex or grid item decides what `min-width: auto` resolves to.
+pub fn write(out: *Writer, style: *const css.Style, parent: ?*const css.Style, property: properties.Id) Error!Written {
+    const physical = cascade.physicalOf(property, style.text.writing_mode, style.text.direction);
+    const name = properties.get(physical).name;
+    if (std.mem.eql(u8, name, "min-width") or std.mem.eql(u8, name, "min-height")) {
+        const size = if (name[4] == 'w') style.box.min_width else style.box.min_height;
+        if (size.kind == .auto) return minimumAuto(out, style, parent);
+    }
+    const writer = writers.get(name) orelse return .not_kept;
+    return writer(out, style);
+}
+
+/// `min-width: auto` and `min-height: auto`: CSS Sizing 3 resolves the
+/// keyword to zero for CSS 2's boxes - blocks, inlines, inline blocks,
+/// tables - and where no box is made; a flex or grid item answers
+/// `auto`, its automatic minimum size.
+fn minimumAuto(out: *Writer, style: *const css.Style, parent: ?*const css.Style) Error!Written {
+    const item = if (parent) |p|
+        style.box.display.box == .normal and p.box.display.box == .normal and (p.box.display.inside == .flex or p.box.display.inside == .grid)
+    else
+        false;
+    try out.writeAll(if (item) "auto" else "0px");
+    return .written;
+}
+
+/// Whether the cascade keeps a value of a longhand.
+pub fn kept(property: properties.Id) bool {
+    const p = properties.get(property);
+    if (p.logical) |l| return writers.get(l.physical[0]) != null;
+    return writers.get(p.name) != null;
+}
+
+const Fn = *const fn (out: *Writer, style: *const css.Style) Error!Written;
+
+// --- pieces -------------------------------------------------------------------------
+
+fn number(out: *Writer, n: f64) Error!void {
+    try values.writeNumber(out, n);
+}
+
+fn px(out: *Writer, n: f64) Error!void {
+    try values.writeNumber(out, n);
+    try out.writeAll("px");
+}
+
+/// An enum's value as its keyword: `_` written `-`.
+fn keyword(out: *Writer, value: anytype) Error!void {
+    for (@tagName(value)) |c| try out.writeByte(if (c == '_') '-' else c);
+}
+
+fn colourText(out: *Writer, c: css.Colour) Error!void {
+    const plain = computed.toColour(c);
+    try serialize.colourValue(out, null, &plain);
+}
+
+/// A length-percentage as its computed value: a length in pixels, a
+/// percentage, their sum as `calc()` (the percentage first), or what the
+/// layout is left to work out.
+fn lengthPercentage(out: *Writer, lp: css.LengthPercentage) Error!void {
+    try computed.writeLengthPercentage(out, lp);
+}
+
+/// A length-percentage whose resolved value is the used one: a length
+/// alone is that, anything else the layout's.
+fn usedLength(out: *Writer, style: *const css.Style, lp: css.LengthPercentage) Error!Written {
+    if (lp.kind != .length and rendered(style)) return .needs_layout;
+    try lengthPercentage(out, lp);
+    return .written;
+}
+
+fn rendered(style: *const css.Style) bool {
+    return style.box.display.box == .normal;
+}
+
+fn usedSize(out: *Writer, style: *const css.Style, size: css.Size) Error!Written {
+    if (size.kind == .length_percentage) return usedLength(out, style, size.value);
+    if (rendered(style)) return .needs_layout;
+    return sizeText(out, size);
+}
+
+fn sizeText(out: *Writer, size: css.Size) Error!Written {
+    switch (size.kind) {
+        .length_percentage => try lengthPercentage(out, size.value),
+        .fit_content_of => {
+            try out.writeAll("fit-content(");
+            try lengthPercentage(out, size.value);
+            try out.writeByte(')');
+        },
+        else => try keyword(out, size.kind),
+    }
+    return .written;
+}
+
+fn string(out: *Writer, text: [*:0]const u8) Error!void {
+    try serialize.string(out, std.mem.span(text));
+}
+
+fn urlOrNone(out: *Writer, address: ?[*:0]const u8) Error!Written {
+    if (address) |a| try serialize.url(out, std.mem.span(a)) else try out.writeAll("none");
+    return .written;
+}
+
+// --- writers by property --------------------------------------------------------------
+
+/// An enum field written as its keyword.
+fn keywordOf(comptime group: []const u8, comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            try keyword(out, @field(@field(style, group).*, field));
+            return .written;
+        }
+    }.f;
+}
+
+fn numberOf(comptime group: []const u8, comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            try number(out, @field(@field(style, group).*, field));
+            return .written;
+        }
+    }.f;
+}
+
+fn colourOf(comptime group: []const u8, comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            try colourText(out, @field(@field(style, group).*, field));
+            return .written;
+        }
+    }.f;
+}
+
+fn lpOf(comptime group: []const u8, comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            try lengthPercentage(out, @field(@field(style, group).*, field));
+            return .written;
+        }
+    }.f;
+}
+
+fn urlOf(comptime group: []const u8, comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            return urlOrNone(out, @field(@field(style, group).*, field));
+        }
+    }.f;
+}
+
+fn sideOf(comptime field: []const u8, comptime i: usize) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const value = @field(style.edges.*, field)[i];
+            const T = @TypeOf(value);
+            if (T == css.Size) return usedSize(out, style, value);
+            if (T == css.LengthPercentage) return usedLength(out, style, value);
+            if (T == f32) {
+                try px(out, value);
+            } else if (T == css.BorderStyle) {
+                try keyword(out, value);
+            } else if (T == css.Colour) {
+                try colourText(out, value);
+            } else if (T == css.Radius) {
+                try lengthPercentage(out, value.horizontal);
+                if (!std.meta.eql(value.horizontal, value.vertical)) {
+                    try out.writeByte(' ');
+                    try lengthPercentage(out, value.vertical);
+                }
+            }
+            return .written;
+        }
+    }.f;
+}
+
+/// `top` and the others: an element that is not positioned (`position`
+/// comes with row 6) answers the computed value.
+fn insetOf(comptime i: usize) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const size = style.position.inset[i];
+            if (size.kind == .auto) {
+                try out.writeAll("auto");
+                return .written;
+            }
+            return sizeText(out, size);
+        }
+    }.f;
+}
+
+fn sizeOf(comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const size = @field(style.box.*, field);
+            // width and height answer the used size; the minimums and
+            // maximums their computed ones.
+            if (comptime std.mem.eql(u8, field, "width") or std.mem.eql(u8, field, "height")) return usedSize(out, style, size);
+            return sizeText(out, size);
+        }
+    }.f;
+}
+
+fn fontFamily(out: *Writer, style: *const css.Style) Error!Written {
+    const font = style.font;
+    for (font.families[0..font.family_count], 0..) |family, i| {
+        if (i > 0) try out.writeAll(", ");
+        const name = std.mem.span(family.name);
+        if (family.generic != .none) try out.writeAll(name) else try serialize.familyName(out, name);
+    }
+    return .written;
+}
+
+fn fontSize(out: *Writer, style: *const css.Style) Error!Written {
+    try px(out, style.font.size);
+    return .written;
+}
+
+fn fontStyle(out: *Writer, style: *const css.Style) Error!Written {
+    const s = style.font.style;
+    switch (s.kind) {
+        .normal, .italic => try keyword(out, s.kind),
+        .oblique => {
+            try out.writeAll("oblique");
+            if (s.angle_given) {
+                try out.writeByte(' ');
+                try number(out, s.angle);
+                try out.writeAll("deg");
+            }
+        },
+    }
+    return .written;
+}
+
+fn fontWidth(out: *Writer, style: *const css.Style) Error!Written {
+    try number(out, style.font.width);
+    try out.writeByte('%');
+    return .written;
+}
+
+/// `normal`, or the used height of a line in pixels.
+fn lineHeight(out: *Writer, style: *const css.Style) Error!Written {
+    const lh = style.font.line_height;
+    switch (lh.kind) {
+        .normal => try out.writeAll("normal"),
+        .number => try px(out, lh.value * style.font.size),
+        .length => try px(out, lh.value),
+    }
+    return .written;
+}
+
+fn fontSizeAdjust(out: *Writer, style: *const css.Style) Error!Written {
+    const a = style.font.size_adjust;
+    if (a.kind == .none) {
+        try out.writeAll("none");
+        return .written;
+    }
+    if (a.metric != .ex_height) {
+        try keyword(out, a.metric);
+        try out.writeByte(' ');
+    }
+    if (a.kind == .from_font) try out.writeAll("from-font") else try number(out, a.value);
+    return .written;
+}
+
+/// A set of flags written as its keywords in the grammar's order;
+/// `normal` for none.
+fn flagWords(out: *Writer, flags: anytype, words: []const struct { []const u8, []const u8 }) Error!Written {
+    var any = false;
+    for (words) |pair| {
+        inline for (@typeInfo(@TypeOf(flags)).@"struct".fields) |f| {
+            if (f.type == bool and std.mem.eql(u8, f.name, pair[0]) and @field(flags, f.name)) {
+                if (any) try out.writeByte(' ');
+                try out.writeAll(pair[1]);
+                any = true;
+            }
+        }
+    }
+    if (!any) try out.writeAll("normal");
+    return .written;
+}
+
+fn variantLigatures(out: *Writer, style: *const css.Style) Error!Written {
+    return flagWords(out, style.font.variant_ligatures, &.{
+        .{ "none", "none" },
+        .{ "common", "common-ligatures" },
+        .{ "no_common", "no-common-ligatures" },
+        .{ "discretionary", "discretionary-ligatures" },
+        .{ "no_discretionary", "no-discretionary-ligatures" },
+        .{ "historical", "historical-ligatures" },
+        .{ "no_historical", "no-historical-ligatures" },
+        .{ "contextual", "contextual" },
+        .{ "no_contextual", "no-contextual" },
+    });
+}
+
+fn variantNumeric(out: *Writer, style: *const css.Style) Error!Written {
+    return flagWords(out, style.font.variant_numeric, &.{
+        .{ "lining_nums", "lining-nums" },
+        .{ "oldstyle_nums", "oldstyle-nums" },
+        .{ "proportional_nums", "proportional-nums" },
+        .{ "tabular_nums", "tabular-nums" },
+        .{ "diagonal_fractions", "diagonal-fractions" },
+        .{ "stacked_fractions", "stacked-fractions" },
+        .{ "ordinal", "ordinal" },
+        .{ "slashed_zero", "slashed-zero" },
+    });
+}
+
+fn variantEastAsian(out: *Writer, style: *const css.Style) Error!Written {
+    return flagWords(out, style.font.variant_east_asian, &.{
+        .{ "jis78", "jis78" },
+        .{ "jis83", "jis83" },
+        .{ "jis90", "jis90" },
+        .{ "jis04", "jis04" },
+        .{ "simplified", "simplified" },
+        .{ "traditional", "traditional" },
+        .{ "full_width", "full-width" },
+        .{ "proportional_width", "proportional-width" },
+        .{ "ruby", "ruby" },
+    });
+}
+
+fn variantAlternates(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.font.variant_alternates) |text| try out.writeAll(std.mem.span(text)) else try out.writeAll("normal");
+    return .written;
+}
+
+fn variationSettings(out: *Writer, style: *const css.Style) Error!Written {
+    const font = style.font;
+    if (font.variation_count == 0) {
+        try out.writeAll("normal");
+        return .written;
+    }
+    for (font.variations.?[0..font.variation_count], 0..) |axis, i| {
+        if (i > 0) try out.writeAll(", ");
+        try serialize.string(out, &axis.tag);
+        try out.writeByte(' ');
+        try number(out, axis.value);
+    }
+    return .written;
+}
+
+fn textTransform(out: *Writer, style: *const css.Style) Error!Written {
+    const t = style.text.text_transform;
+    var any = false;
+    if (t.kind != .none) {
+        try keyword(out, t.kind);
+        any = true;
+    }
+    if (t.full_width) {
+        if (any) try out.writeByte(' ');
+        try out.writeAll("full-width");
+        any = true;
+    }
+    if (t.full_size_kana) {
+        if (any) try out.writeByte(' ');
+        try out.writeAll("full-size-kana");
+        any = true;
+    }
+    if (!any) try out.writeAll("none");
+    return .written;
+}
+
+fn textIndent(out: *Writer, style: *const css.Style) Error!Written {
+    const indent = style.text.text_indent;
+    try lengthPercentage(out, indent.value);
+    if (indent.hanging) try out.writeAll(" hanging");
+    if (indent.each_line) try out.writeAll(" each-line");
+    return .written;
+}
+
+/// `normal` for no spacing at all, as the browsers answer it.
+fn letterSpacing(out: *Writer, style: *const css.Style) Error!Written {
+    const s = style.text.letter_spacing;
+    if (s.normal or (s.value.kind == .length and s.value.px == 0)) {
+        try out.writeAll("normal");
+        return .written;
+    }
+    try lengthPercentage(out, s.value);
+    return .written;
+}
+
+fn tabSize(out: *Writer, style: *const css.Style) Error!Written {
+    const t = style.text.tab_size;
+    if (t.is_length) try px(out, t.value) else try number(out, t.value);
+    return .written;
+}
+
+fn hyphenateCharacter(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.text.hyphenate_character) |text| try string(out, text) else try out.writeAll("auto");
+    return .written;
+}
+
+fn underlinePosition(out: *Writer, style: *const css.Style) Error!Written {
+    const p = style.text.text_underline_position;
+    var any = false;
+    inline for (.{ .{ "from_font", "from-font" }, .{ "under", "under" }, .{ "left", "left" }, .{ "right", "right" } }) |pair| {
+        if (@field(p, pair[0])) {
+            if (any) try out.writeByte(' ');
+            try out.writeAll(pair[1]);
+            any = true;
+        }
+    }
+    if (!any) try out.writeAll("auto");
+    return .written;
+}
+
+fn underlineOffset(out: *Writer, style: *const css.Style) Error!Written {
+    const o = style.text.text_underline_offset;
+    if (o.auto) try out.writeAll("auto") else try lengthPercentage(out, o.value);
+    return .written;
+}
+
+/// The schemes as they compute, `only` after them (CSS Color Adjust 1).
+fn colorScheme(out: *Writer, style: *const css.Style) Error!Written {
+    const s = style.text.color_scheme;
+    const names = s.names orelse {
+        try out.writeAll("normal");
+        return .written;
+    };
+    try out.writeAll(std.mem.span(names));
+    if (s.only) try out.writeAll(" only");
+    return .written;
+}
+
+fn quotes(out: *Writer, style: *const css.Style) Error!Written {
+    const q = style.text.quotes;
+    switch (q.kind) {
+        .auto, .none, .match_parent => try keyword(out, q.kind),
+        .list => for (q.strings.?[0..q.count], 0..) |text, i| {
+            if (i > 0) try out.writeByte(' ');
+            try string(out, text);
+        },
+    }
+    return .written;
+}
+
+fn listStyleType(out: *Writer, style: *const css.Style) Error!Written {
+    const t = style.list.list_style_type;
+    switch (t.kind) {
+        .none => try out.writeAll("none"),
+        .string => try string(out, t.name),
+        .counter_style => try serialize.identifier(out, std.mem.span(t.name)),
+    }
+    return .written;
+}
+
+fn paintOf(comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const paint = @field(style.painting.*, field);
+            switch (paint.kind) {
+                .none => try out.writeAll("none"),
+                .colour => try colourText(out, paint.colour),
+                .url => {
+                    try serialize.url(out, std.mem.span(paint.url.?));
+                    switch (paint.fallback) {
+                        .not_given => {},
+                        .none => try out.writeAll(" none"),
+                        .colour => {
+                            try out.writeByte(' ');
+                            try colourText(out, paint.colour);
+                        },
+                    }
+                },
+                .context_fill => try out.writeAll("context-fill"),
+                .context_stroke => try out.writeAll("context-stroke"),
+            }
+            return .written;
+        }
+    }.f;
+}
+
+fn dashArray(out: *Writer, style: *const css.Style) Error!Written {
+    const p = style.painting;
+    if (p.dash_count == 0) {
+        try out.writeAll("none");
+        return .written;
+    }
+    for (p.stroke_dasharray.?[0..p.dash_count], 0..) |lp, i| {
+        if (i > 0) try out.writeAll(", ");
+        try lengthPercentage(out, lp);
+    }
+    return .written;
+}
+
+/// `normal`, or the parts as far as they differ from the order the rest
+/// would take by themselves.
+fn paintOrder(out: *Writer, style: *const css.Style) Error!Written {
+    const order = style.painting.paint_order;
+    if (style.painting.paint_order_normal) {
+        try out.writeAll("normal");
+        return .written;
+    }
+    // The first part, and the second unless the last two are in their
+    // own order.
+    try keyword(out, order[0]);
+    if (@intFromEnum(order[1]) > @intFromEnum(order[2])) {
+        try out.writeByte(' ');
+        try keyword(out, order[1]);
+    }
+    return .written;
+}
+
+fn display(out: *Writer, style: *const css.Style) Error!Written {
+    const d = style.box.display;
+    switch (d.box) {
+        .none, .contents => {
+            try keyword(out, d.box);
+            return .written;
+        },
+        .normal => {},
+    }
+    if (d.internal != .none) {
+        try keyword(out, d.internal);
+        return .written;
+    }
+    if (d.list_item) {
+        if (d.outside != .block) {
+            try keyword(out, d.outside);
+            try out.writeByte(' ');
+        }
+        if (d.inside != .flow) {
+            try keyword(out, d.inside);
+            try out.writeByte(' ');
+        }
+        try out.writeAll("list-item");
+        return .written;
+    }
+    if (d.outside == .run_in and d.inside != .flow) {
+        try out.writeAll("run-in ");
+        try keyword(out, d.inside);
+        return .written;
+    }
+    const text: []const u8 = switch (d.inside) {
+        .flow => switch (d.outside) {
+            .block => "block",
+            .@"inline" => "inline",
+            .run_in => "run-in",
+        },
+        .flow_root => switch (d.outside) {
+            .block => "flow-root",
+            .@"inline" => "inline-block",
+            .run_in => "run-in flow-root",
+        },
+        .table => if (d.outside == .@"inline") "inline-table" else "table",
+        .flex => if (d.outside == .@"inline") "inline-flex" else "flex",
+        .grid => if (d.outside == .@"inline") "inline-grid" else "grid",
+        .ruby => if (d.outside == .@"inline") "ruby" else "block ruby",
+        .math => if (d.outside == .@"inline") "math" else "block math",
+    };
+    try out.writeAll(text);
+    return .written;
+}
+
+fn aspectRatio(out: *Writer, style: *const css.Style) Error!Written {
+    const r = style.box.aspect_ratio;
+    if (r.auto) try out.writeAll("auto");
+    if (r.width != 0 or r.height != 0 or !r.auto) {
+        if (r.auto) try out.writeByte(' ');
+        try number(out, r.width);
+        try out.writeAll(" / ");
+        try number(out, r.height);
+    }
+    return .written;
+}
+
+fn alignContent(out: *Writer, style: *const css.Style) Error!Written {
+    switch (style.box.align_content) {
+        .first_baseline => try out.writeAll("baseline"),
+        .last_baseline => try out.writeAll("last baseline"),
+        else => |v| try keyword(out, v),
+    }
+    return .written;
+}
+
+fn verticalAlign(out: *Writer, style: *const css.Style) Error!Written {
+    const v = style.box.vertical_align;
+    if (v.kind == .length) try lengthPercentage(out, v.value) else try keyword(out, v.kind);
+    return .written;
+}
+
+fn decorationLine(out: *Writer, style: *const css.Style) Error!Written {
+    const line = style.box.text_decoration_line;
+    var any = false;
+    inline for (.{ .{ "underline", "underline" }, .{ "overline", "overline" }, .{ "line_through", "line-through" }, .{ "blink", "blink" }, .{ "spelling_error", "spelling-error" }, .{ "grammar_error", "grammar-error" } }) |pair| {
+        if (@field(line, pair[0])) {
+            if (any) try out.writeByte(' ');
+            try out.writeAll(pair[1]);
+            any = true;
+        }
+    }
+    if (!any) try out.writeAll("none");
+    return .written;
+}
+
+fn decorationThickness(out: *Writer, style: *const css.Style) Error!Written {
+    const t = style.box.text_decoration_thickness;
+    switch (t.kind) {
+        .auto, .from_font => try keyword(out, t.kind),
+        .length => try lengthPercentage(out, t.value),
+    }
+    return .written;
+}
+
+/// The used origin in pixels: a percentage is of the box, which the
+/// layout knows.
+fn transformOrigin(out: *Writer, style: *const css.Style) Error!Written {
+    const o = style.box.transform_origin;
+    if (o.x.kind != .length or o.y.kind != .length) return .needs_layout;
+    try px(out, o.x.px);
+    try out.writeByte(' ');
+    try px(out, o.y.px);
+    if (o.z != 0) {
+        try out.writeByte(' ');
+        try px(out, o.z);
+    }
+    return .written;
+}
+
+fn filter(out: *Writer, style: *const css.Style) Error!Written {
+    const box = style.box;
+    if (box.filter_count == 0) {
+        try out.writeAll("none");
+        return .written;
+    }
+    for (box.filters.?[0..box.filter_count], 0..) |f, i| {
+        if (i > 0) try out.writeByte(' ');
+        switch (f.kind) {
+            .url => try serialize.url(out, std.mem.span(f.url.?)),
+            .blur => {
+                try out.writeAll("blur(");
+                try px(out, f.amount);
+                try out.writeByte(')');
+            },
+            .hue_rotate => {
+                try out.writeAll("hue-rotate(");
+                try number(out, f.amount);
+                try out.writeAll("deg)");
+            },
+            .drop_shadow => {
+                try out.writeAll("drop-shadow(");
+                try colourText(out, f.colour);
+                try out.writeByte(' ');
+                try px(out, f.x);
+                try out.writeByte(' ');
+                try px(out, f.y);
+                try out.writeByte(' ');
+                try px(out, f.blur);
+                try out.writeByte(')');
+            },
+            else => {
+                try keyword(out, f.kind);
+                try out.writeByte('(');
+                try number(out, f.amount);
+                try out.writeByte(')');
+            },
+        }
+    }
+    return .written;
+}
+
+fn identsOf(comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            if (@field(style.box.*, field)) |text| try out.writeAll(std.mem.span(text)) else try out.writeAll("none");
+            return .written;
+        }
+    }.f;
+}
+
+fn baselineShift(out: *Writer, style: *const css.Style) Error!Written {
+    const s = style.shape;
+    if (s.baseline_shift == .length) try lengthPercentage(out, s.baseline_shift_value) else try keyword(out, s.baseline_shift);
+    return .written;
+}
+
+fn content(out: *Writer, style: *const css.Style) Error!Written {
+    const g = style.generated;
+    switch (g.content) {
+        .normal, .none => {
+            try keyword(out, g.content);
+            return .written;
+        },
+        .list => {},
+    }
+    for (g.content_items.?[0..g.content_count], 0..) |item, i| {
+        if (i > 0) try out.writeByte(' ');
+        switch (item.kind) {
+            .string => try string(out, item.text),
+            .url => try serialize.url(out, std.mem.span(item.text)),
+            .counter, .counters => {
+                try out.writeAll(if (item.kind == .counter) "counter(" else "counters(");
+                try serialize.identifier(out, std.mem.span(item.text));
+                if (item.kind == .counters) {
+                    try out.writeAll(", ");
+                    try string(out, item.separator);
+                }
+                const counter_style = std.mem.span(item.style);
+                if (!std.mem.eql(u8, counter_style, "decimal")) {
+                    try out.writeAll(", ");
+                    try serialize.identifier(out, counter_style);
+                }
+                try out.writeByte(')');
+            },
+            .attr => {
+                try out.writeAll("attr(");
+                try serialize.identifier(out, std.mem.span(item.text));
+                try out.writeByte(')');
+            },
+            else => try keyword(out, item.kind),
+        }
+    }
+    if (g.content_alt) |alt| {
+        try out.writeAll(" / ");
+        try string(out, alt);
+    }
+    return .written;
+}
+
+fn countersOf(comptime count: []const u8, comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const g = style.generated;
+            const n = @field(g.*, count);
+            if (n == 0) {
+                try out.writeAll("none");
+                return .written;
+            }
+            for (@field(g.*, field).?[0..n], 0..) |counter, i| {
+                if (i > 0) try out.writeByte(' ');
+                if (counter.reversed) {
+                    try out.writeAll("reversed(");
+                    try serialize.identifier(out, std.mem.span(counter.name));
+                    try out.writeByte(')');
+                    if (!counter.value_given) continue;
+                } else try serialize.identifier(out, std.mem.span(counter.name));
+                try out.print(" {d}", .{counter.value});
+            }
+            return .written;
+        }
+    }.f;
+}
+
+const writers = std.StaticStringMap(Fn).initComptime(.{
+    // The font.
+    .{ "font-family", &fontFamily },
+    .{ "font-size", &fontSize },
+    .{ "font-weight", numberOf("font", "weight") },
+    .{ "font-style", &fontStyle },
+    .{ "font-width", &fontWidth },
+    .{ "line-height", &lineHeight },
+    .{ "font-size-adjust", &fontSizeAdjust },
+    .{ "font-optical-sizing", keywordOf("font", "optical_sizing") },
+    .{ "font-kerning", keywordOf("font", "kerning") },
+    .{ "font-synthesis-weight", keywordOf("font", "synthesis_weight") },
+    .{ "font-synthesis-style", keywordOf("font", "synthesis_style") },
+    .{ "font-synthesis-small-caps", keywordOf("font", "synthesis_small_caps") },
+    .{ "font-synthesis-position", keywordOf("font", "synthesis_position") },
+    .{ "font-variant-caps", keywordOf("font", "variant_caps") },
+    .{ "font-variant-position", keywordOf("font", "variant_position") },
+    .{ "font-variant-ligatures", &variantLigatures },
+    .{ "font-variant-numeric", &variantNumeric },
+    .{ "font-variant-east-asian", &variantEastAsian },
+    .{ "font-variant-alternates", &variantAlternates },
+    .{ "font-variation-settings", &variationSettings },
+    // The text.
+    .{ "color", colourOf("text", "color") },
+    .{ "direction", keywordOf("text", "direction") },
+    .{ "writing-mode", keywordOf("text", "writing_mode") },
+    .{ "text-orientation", keywordOf("text", "text_orientation") },
+    .{ "text-align", keywordOf("text", "text_align") },
+    .{ "text-align-last", keywordOf("text", "text_align_last") },
+    .{ "text-transform", &textTransform },
+    .{ "text-indent", &textIndent },
+    .{ "letter-spacing", &letterSpacing },
+    .{ "word-spacing", lpOf("text", "word_spacing") },
+    .{ "white-space-collapse", keywordOf("text", "white_space_collapse") },
+    .{ "text-wrap-mode", keywordOf("text", "text_wrap_mode") },
+    .{ "text-wrap-style", keywordOf("text", "text_wrap_style") },
+    .{ "tab-size", &tabSize },
+    .{ "word-break", keywordOf("text", "word_break") },
+    .{ "overflow-wrap", keywordOf("text", "overflow_wrap") },
+    .{ "line-break", keywordOf("text", "line_break") },
+    .{ "hyphens", keywordOf("text", "hyphens") },
+    .{ "hyphenate-character", &hyphenateCharacter },
+    .{ "text-rendering", keywordOf("text", "text_rendering") },
+    .{ "text-underline-position", &underlinePosition },
+    .{ "text-underline-offset", &underlineOffset },
+    .{ "text-decoration-skip-ink", keywordOf("text", "text_decoration_skip_ink") },
+    .{ "visibility", keywordOf("text", "visibility") },
+    .{ "color-scheme", &colorScheme },
+    .{ "quotes", &quotes },
+    // Lists.
+    .{ "list-style-type", &listStyleType },
+    .{ "list-style-position", keywordOf("list", "list_style_position") },
+    .{ "list-style-image", urlOf("list", "list_style_image") },
+    // SVG's painting.
+    .{ "fill", paintOf("fill") },
+    .{ "fill-opacity", numberOf("painting", "fill_opacity") },
+    .{ "fill-rule", keywordOf("painting", "fill_rule") },
+    .{ "stroke", paintOf("stroke") },
+    .{ "stroke-width", lpOf("painting", "stroke_width") },
+    .{ "stroke-opacity", numberOf("painting", "stroke_opacity") },
+    .{ "stroke-linecap", keywordOf("painting", "stroke_linecap") },
+    .{ "stroke-linejoin", keywordOf("painting", "stroke_linejoin") },
+    .{ "stroke-miterlimit", numberOf("painting", "stroke_miterlimit") },
+    .{ "stroke-dasharray", &dashArray },
+    .{ "stroke-dashoffset", lpOf("painting", "stroke_dashoffset") },
+    .{ "marker-start", urlOf("painting", "marker_start") },
+    .{ "marker-mid", urlOf("painting", "marker_mid") },
+    .{ "marker-end", urlOf("painting", "marker_end") },
+    .{ "paint-order", &paintOrder },
+    .{ "text-anchor", keywordOf("painting", "text_anchor") },
+    .{ "dominant-baseline", keywordOf("painting", "dominant_baseline") },
+    .{ "color-interpolation", keywordOf("painting", "color_interpolation") },
+    .{ "color-interpolation-filters", keywordOf("painting", "color_interpolation_filters") },
+    .{ "shape-rendering", keywordOf("painting", "shape_rendering") },
+    .{ "image-rendering", keywordOf("painting", "image_rendering") },
+    .{ "clip-rule", keywordOf("painting", "clip_rule") },
+    // The box.
+    .{ "display", &display },
+    .{ "box-sizing", keywordOf("box", "box_sizing") },
+    .{ "width", sizeOf("width") },
+    .{ "height", sizeOf("height") },
+    .{ "min-width", sizeOf("min_width") },
+    .{ "min-height", sizeOf("min_height") },
+    .{ "max-width", sizeOf("max_width") },
+    .{ "max-height", sizeOf("max_height") },
+    .{ "aspect-ratio", &aspectRatio },
+    .{ "zoom", numberOf("box", "zoom") },
+    .{ "align-content", &alignContent },
+    .{ "vertical-align", &verticalAlign },
+    .{ "overflow-x", keywordOf("box", "overflow_x") },
+    .{ "overflow-y", keywordOf("box", "overflow_y") },
+    .{ "opacity", numberOf("box", "opacity") },
+    .{ "unicode-bidi", keywordOf("box", "unicode_bidi") },
+    .{ "isolation", keywordOf("box", "isolation") },
+    .{ "mix-blend-mode", keywordOf("box", "mix_blend_mode") },
+    .{ "text-decoration-line", &decorationLine },
+    .{ "text-decoration-style", keywordOf("box", "text_decoration_style") },
+    .{ "text-decoration-color", colourOf("box", "text_decoration_color") },
+    .{ "text-decoration-thickness", &decorationThickness },
+    .{ "transform-origin", &transformOrigin },
+    .{ "filter", &filter },
+    .{ "clip-path", urlOf("box", "clip_path") },
+    .{ "mask-image", urlOf("box", "mask_image") },
+    .{ "mask-type", keywordOf("box", "mask_type") },
+    .{ "view-transition-name", identsOf("view_transition_name") },
+    .{ "view-transition-class", identsOf("view_transition_class") },
+    // The edges.
+    .{ "margin-top", sideOf("margin", 0) },
+    .{ "margin-right", sideOf("margin", 1) },
+    .{ "margin-bottom", sideOf("margin", 2) },
+    .{ "margin-left", sideOf("margin", 3) },
+    .{ "padding-top", sideOf("padding", 0) },
+    .{ "padding-right", sideOf("padding", 1) },
+    .{ "padding-bottom", sideOf("padding", 2) },
+    .{ "padding-left", sideOf("padding", 3) },
+    .{ "border-top-width", sideOf("border_width", 0) },
+    .{ "border-right-width", sideOf("border_width", 1) },
+    .{ "border-bottom-width", sideOf("border_width", 2) },
+    .{ "border-left-width", sideOf("border_width", 3) },
+    .{ "border-top-style", sideOf("border_style", 0) },
+    .{ "border-right-style", sideOf("border_style", 1) },
+    .{ "border-bottom-style", sideOf("border_style", 2) },
+    .{ "border-left-style", sideOf("border_style", 3) },
+    .{ "border-top-color", sideOf("border_color", 0) },
+    .{ "border-right-color", sideOf("border_color", 1) },
+    .{ "border-bottom-color", sideOf("border_color", 2) },
+    .{ "border-left-color", sideOf("border_color", 3) },
+    .{ "border-top-left-radius", sideOf("radius", 0) },
+    .{ "border-top-right-radius", sideOf("radius", 1) },
+    .{ "border-bottom-right-radius", sideOf("radius", 2) },
+    .{ "border-bottom-left-radius", sideOf("radius", 3) },
+    // The position.
+    .{ "top", insetOf(0) },
+    .{ "right", insetOf(1) },
+    .{ "bottom", insetOf(2) },
+    .{ "left", insetOf(3) },
+    // The background.
+    .{ "background-color", colourOf("background", "color") },
+    // SVG's shapes.
+    .{ "stop-color", colourOf("shape", "stop_color") },
+    .{ "stop-opacity", numberOf("shape", "stop_opacity") },
+    .{ "flood-color", colourOf("shape", "flood_color") },
+    .{ "flood-opacity", numberOf("shape", "flood_opacity") },
+    .{ "lighting-color", colourOf("shape", "lighting_color") },
+    .{ "alignment-baseline", keywordOf("shape", "alignment_baseline") },
+    .{ "baseline-shift", &baselineShift },
+    .{ "vector-effect", keywordOf("shape", "vector_effect") },
+    // What is generated.
+    .{ "content", &content },
+    .{ "counter-reset", countersOf("reset_count", "counter_reset") },
+    .{ "counter-increment", countersOf("increment_count", "counter_increment") },
+    .{ "counter-set", countersOf("set_count", "counter_set") },
+});
+
+comptime {
+    // Every longhand the cascade keeps a value of has a writer.
+    @setEvalBranchQuota(100_000);
+    for (properties.table, 0..) |p, i| {
+        if (p.isShorthand() or p.logical != null or p.alias_of != null) continue;
+        if (computed.slotOf(@intCast(i)) != null and writers.get(p.name) == null) @compileError("computed_text: no writer for " ++ p.name);
+    }
+}

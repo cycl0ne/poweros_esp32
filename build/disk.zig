@@ -193,6 +193,7 @@ const image_dirs = [_][]const u8{
     // SYS:Tests - files to try the system on, a directory per subject.
     "tests",
     "tests/datatypes",
+    "tests/css",
     // FONTS: - a contents file and a directory of sizes per family;
     // empty without scripts/fetch-fonts.sh, and on a disk without the
     // `fonts` set, where FONTS: is still a place to install them.

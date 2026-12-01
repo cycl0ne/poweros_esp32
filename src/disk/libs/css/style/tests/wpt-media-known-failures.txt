@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+#
+# The media queries of web-platform-tests the css module does not pass,
+# and why: each line a file of the tests, a piece of a failing call's
+# report line that picks the calls out (`*` for all of the file's), and
+# the reason. A failure not on this list fails the test `web-platform-
+# tests: media queries`; an entry that picks out nothing is reported as
+# done, to be taken off.
+#
+# All are features not every browser has (web-features' Baseline, the
+# plan's §7), which css.library leaves until they do. A query of one is
+# read as unknown, as such a browser reads it: the calls that want it
+# unknown pass, those that want it known fail.
+
+css/mediaqueries/inverted-colors.html	query_should_be_known(	not every browser: inverted-colors (Safari's alone)
+css/mediaqueries/prefers-reduced-transparency.html	query_should_be_known(	not every browser: prefers-reduced-transparency (Chrome's alone)
+css/mediaqueries/prefers-reduced-data.html	query_should_be_known(	not every browser: prefers-reduced-data (no browser has it)
+css/mediaqueries/dynamic-range.html	query_should_be_known("(video-dynamic-range	not every browser: video-dynamic-range
+css/mediaqueries/display-mode.html	query_should_be_known("(display-mode: picture-in-picture)")	not every browser: display-mode: picture-in-picture (Chrome's alone)
+css/mediaqueries/display-mode.tentative.html	query_should_be_known(	not every browser: display-mode's unframed and window-controls-overlay (tentative)
+css/mediaqueries/display-state.tentative.html	query_should_be_known(	not every browser: display-state (tentative)
+css/mediaqueries/resizable.tentative.html	query_should_be_known(	not every browser: resizable (tentative)
+css/mediaqueries/navigation-controls.tentative.html	query_should_be_known(	not every browser: navigation-controls (tentative)
+css/mediaqueries/at-custom-media-parsing.html	test_valid(	not every browser: @custom-media (no browser has it)

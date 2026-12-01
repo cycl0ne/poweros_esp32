@@ -1,0 +1,1028 @@
+// SPDX-License-Identifier: MIT
+//! Values written back as CSSOM writes them: what `getPropertyValue`
+//! answers for a declaration's specified value. css.library has no call
+//! that writes CSS; the host tests check with this what the module has
+//! read against what web-platform-tests expect a browser to answer.
+//!
+//! A value is written as its grammar matched it: each keyword in lower
+//! case, numbers as CSSOM writes them, a math function simplified as
+//! far as it goes without the element, a colour as CSS Color 4
+//! serializes one, strings quoted and names escaped. A `||` or `&&`
+//! group's parts are written in the grammar's order, whichever order
+//! they were written in. Some properties are written shorter than read
+//! - `display: block flow` is `block` - as their specifications say.
+
+const std = @import("std");
+const Writer = std.Io.Writer;
+const syntax = @import("syntax.zig");
+const grammar = @import("grammar.zig");
+const calc = @import("calc.zig");
+const colour = @import("colour.zig");
+const values_module = @import("values.zig");
+const properties = @import("properties.zig");
+const Match = grammar.Match;
+const memory_module = @import("memory.zig");
+const Memory = memory_module.Memory;
+
+pub const Error = Writer.Error || error{OutOfMemory};
+
+// --- names and strings ------------------------------------------------------------
+
+/// A name as CSSOM's "serialize an identifier" writes it.
+pub fn identifier(out: *Writer, name: []const u8) Error!void {
+    if (name.len == 1 and name[0] == '-') return out.writeAll("\\-");
+    var i: usize = 0;
+    while (i < name.len) : (i += 1) {
+        const c = name[i];
+        if (c == 0) {
+            try out.writeAll("\u{FFFD}");
+        } else if ((c >= 0x01 and c <= 0x1F) or c == 0x7F or
+            (i == 0 and std.ascii.isDigit(c)) or
+            (i == 1 and std.ascii.isDigit(c) and name[0] == '-'))
+        {
+            try out.print("\\{x} ", .{c});
+        } else if (c >= 0x80 or c == '-' or c == '_' or std.ascii.isAlphanumeric(c)) {
+            try out.writeByte(c);
+        } else {
+            try out.writeByte('\\');
+            try out.writeByte(c);
+        }
+    }
+}
+
+/// Text as CSSOM's "serialize a string" writes it: in double quotes.
+pub fn string(out: *Writer, text: []const u8) Error!void {
+    try out.writeByte('"');
+    for (text) |c| {
+        if (c == 0) {
+            try out.writeAll("\u{FFFD}");
+        } else if ((c >= 0x01 and c <= 0x1F) or c == 0x7F) {
+            try out.print("\\{x} ", .{c});
+        } else if (c == '"' or c == '\\') {
+            try out.writeByte('\\');
+            try out.writeByte(c);
+        } else try out.writeByte(c);
+    }
+    try out.writeByte('"');
+}
+
+pub fn url(out: *Writer, text: []const u8) Error!void {
+    try out.writeAll("url(");
+    try string(out, text);
+    try out.writeByte(')');
+}
+
+/// Whether a name writes back as it is, without an escape.
+fn isPlainIdentifier(name: []const u8) bool {
+    if (name.len == 0) return false;
+    if (name.len == 1 and name[0] == '-') return false;
+    if (std.ascii.isDigit(name[0])) return false;
+    if (name.len > 1 and name[0] == '-' and std.ascii.isDigit(name[1])) return false;
+    for (name) |c| {
+        if (!(c >= 0x80 or c == '-' or c == '_' or std.ascii.isAlphanumeric(c))) return false;
+    }
+    return true;
+}
+
+/// A font family's name: as words where it reads back as the same
+/// name, quoted where it would not.
+pub fn familyName(out: *Writer, name: []const u8) Error!void {
+    var words = std.mem.splitScalar(u8, name, ' ');
+    var count: usize = 0;
+    var plain = name.len > 0;
+    while (words.next()) |word| {
+        count += 1;
+        if (!isPlainIdentifier(word) or !grammar.isCustomIdent(word, &.{})) plain = false;
+    }
+    if (plain and count == 1 and !grammar.isCustomIdent(name, &grammar.generic_families)) plain = false;
+    if (plain) return out.writeAll(name) else return string(out, name);
+}
+
+// --- colours ----------------------------------------------------------------------
+
+fn lowerCase(out: *Writer, word: []const u8) Error!void {
+    for (word) |c| try out.writeByte(std.ascii.toLower(c));
+}
+
+/// A colour as CSS Color 4 serializes one: sRGB written the legacy way
+/// as `rgb()` or `rgba()` from 0 to 255; `hsl()` and `hwb()` with a
+/// `none` as themselves; the others as their function or `color()`;
+/// `none` kept.
+pub fn colourValue(out: *Writer, values: ?*const syntax.Values, c: *const colour.Colour) Error!void {
+    const has_alpha = c.alpha != 1 or c.none & colour.Colour.alpha_none != 0;
+    if (c.legacy and c.none == 0) {
+        // `hsl()` and `hwb()` are kept in their own components.
+        const rgb = colour.componentsIn(c, .srgb);
+        try out.writeAll(if (has_alpha) "rgba(" else "rgb(");
+        for (0..3) |i| {
+            if (i > 0) try out.writeAll(", ");
+            try values_module.writeNumber(out, @round(std.math.clamp(rgb[i], 0, 1) * 255));
+        }
+        if (has_alpha) {
+            try out.writeAll(", ");
+            try values_module.writeNumber(out, c.alpha);
+        }
+        return out.writeByte(')');
+    }
+    switch (c.space) {
+        .lab, .lch, .oklab, .oklch, .hsl, .hwb => {
+            try out.writeAll(c.space.name());
+            try out.writeByte('(');
+        },
+        .custom => {
+            try out.writeAll("color(");
+            if (values) |v| try out.writeAll(v.string(c.profile));
+            try out.writeByte(' ');
+        },
+        else => {
+            try out.writeAll("color(");
+            try out.writeAll(c.space.name());
+            try out.writeByte(' ');
+        },
+    }
+    for (0..c.components()) |i| {
+        if (i > 0) try out.writeByte(' ');
+        if (c.none & (@as(u8, 1) << @intCast(i)) != 0) {
+            try out.writeAll("none");
+        } else {
+            try values_module.writeNumber(out, c.c[i]);
+            if ((c.space == .hsl or c.space == .hwb) and i > 0) try out.writeByte('%');
+        }
+    }
+    if (has_alpha) {
+        try out.writeAll(" / ");
+        if (c.none & colour.Colour.alpha_none != 0) try out.writeAll("none") else try values_module.writeNumber(out, c.alpha);
+    }
+    try out.writeByte(')');
+}
+
+fn eql(a: []const u8, b: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(a, b);
+}
+
+/// A colour's specified value written back as CSSOM has it: what the
+/// sheet can work out worked out, and what is made of other colours -
+/// a relative colour, `color-mix()`, `light-dark()` - written as made,
+/// its colours each written so.
+/// The space of a colour function whose specified value keeps its math
+/// functions: `.custom` for `color()`, whose space comes first.
+fn modernSpace(name: []const u8) ?colour.Space {
+    if (eql(name, "lab")) return .lab;
+    if (eql(name, "lch")) return .lch;
+    if (eql(name, "oklab")) return .oklab;
+    if (eql(name, "oklch")) return .oklch;
+    if (eql(name, "color")) return .custom;
+    return null;
+}
+
+const ColourWriter = struct {
+    out: *Writer,
+    memory: Memory,
+    values: *const syntax.Values,
+
+    fn colourAt(w: *ColourWriter, at: u32) Error!void {
+        const values = w.values;
+        const token = values.items()[at];
+        if (token.kind == .ident) return lowerCase(w.out, values.string(token.value));
+        if (token.kind == .function) {
+            const name = values.string(token.value);
+            if (eql(name, "light-dark")) return w.list(at, "light-dark");
+            if (eql(name, "contrast-color")) return w.list(at, "contrast-color");
+            if (eql(name, "alpha")) return w.relative(at);
+            if (eql(name, "color-mix")) return w.mix(at);
+            var cursor = syntax.Cursor.of(values, syntax.inside(values, at));
+            cursor.skipWhitespace();
+            if (cursor.kind() == .ident and eql(values.string(cursor.value().value), "from")) return w.relative(at);
+            if (modernSpace(name) != null and w.hasMath(at)) {
+                // Checked first, written as given after.
+                _ = try colour.parse(w.memory, values, at, null) orelse return sourceText(w.out, values, .{ .start = at, .end = token.end });
+                return w.modern(at);
+            }
+        }
+        const parsed = try colour.parse(w.memory, values, at, null) orelse return sourceText(w.out, values, .{ .start = at, .end = token.end });
+        switch (parsed) {
+            .colour => |c| return colourValue(w.out, values, &c),
+            .later => return w.partial(at),
+        }
+    }
+
+    /// Whether a function's arguments hold a math function.
+    fn hasMath(w: *ColourWriter, at: u32) bool {
+        var cursor = syntax.Cursor.of(w.values, syntax.inside(w.values, at));
+        while (true) {
+            cursor.skipWhitespace();
+            if (cursor.done()) return false;
+            const token = cursor.value();
+            if (token.kind == .function and calc.isMathFunction(w.values.string(token.value))) return true;
+            cursor.skip();
+        }
+    }
+
+    /// `lab()`, `lch()`, `oklab()`, `oklch()` or `color()` with a math
+    /// function in it, as CSS Color 4 writes its specified value: the
+    /// math functions simplified but kept, whatever they come to; the
+    /// other components as numbers, clamped as they are when read.
+    fn modern(w: *ColourWriter, at: u32) Error!void {
+        const values = w.values;
+        const name = values.string(values.items()[at].value);
+        var space = modernSpace(name).?;
+        var cursor = syntax.Cursor.of(values, syntax.inside(values, at));
+        if (space == .custom) {
+            // `color()`: the space named first.
+            cursor.skipWhitespace();
+            const space_name = values.string(cursor.value().value);
+            space = colour.predefined.get(space_name) orelse .custom;
+            try w.out.writeAll("color(");
+            if (space == .custom) try w.out.writeAll(space_name) else try w.out.writeAll(space.name());
+            cursor.skip();
+        } else {
+            try lowerCase(w.out, name);
+            try w.out.writeByte('(');
+        }
+        const ok = space == .oklab or space == .oklch;
+        const polar = space == .lch or space == .oklch;
+        const lab_like = space == .lab or space == .oklab or polar;
+        var index: usize = 0;
+        var first = space != .custom and lab_like;
+        var after_slash = false;
+        while (true) {
+            cursor.skipWhitespace();
+            if (cursor.done()) break;
+            const token = cursor.value();
+            if (token.kind == .delim and values.text[token.from] == '/') {
+                after_slash = true;
+                cursor.skip();
+                continue;
+            }
+            const math = token.kind == .function and calc.isMathFunction(values.string(token.value));
+            if (after_slash) {
+                const plain_one = !math and switch (token.kind) {
+                    .number => token.number >= 1,
+                    .percentage => token.number >= 100,
+                    else => false,
+                };
+                if (!plain_one) {
+                    try w.out.writeAll(" / ");
+                    if (math) try w.component(cursor.at, &.{}) else switch (token.kind) {
+                        .number => try values_module.writeNumber(w.out, std.math.clamp(token.number, 0, 1)),
+                        .percentage => try values_module.writeNumber(w.out, std.math.clamp(token.number / 100, 0, 1)),
+                        else => try lowerCase(w.out, values.string(token.value)),
+                    }
+                }
+                cursor.skip();
+                continue;
+            }
+            if (!first) try w.out.writeByte(' ');
+            first = false;
+            if (math) {
+                try w.component(cursor.at, &.{});
+            } else if (token.kind == .ident) {
+                try lowerCase(w.out, values.string(token.value));
+            } else {
+                const percent = token.kind == .percentage;
+                var number = token.number;
+                if (token.kind == .dimension) number = colour.degrees(token.number, values.string(token.value)) orelse token.number;
+                if (!lab_like) {
+                    if (percent) number /= 100;
+                } else switch (index) {
+                    0 => {
+                        const most: f64 = if (ok) 1 else 100;
+                        number = std.math.clamp(if (percent) number / 100 * most else number, 0, most);
+                    },
+                    1 => {
+                        if (percent) number *= if (polar) @as(f64, if (ok) 0.004 else 1.5) else @as(f64, if (ok) 0.004 else 1.25);
+                        if (polar) number = @max(number, 0);
+                    },
+                    else => {
+                        if (polar) number = colour.normalizeHue(number) else if (percent) number *= if (ok) 0.004 else 1.25;
+                    },
+                }
+                try values_module.writeNumber(w.out, number);
+            }
+            index += 1;
+            cursor.skip();
+        }
+        try w.out.writeByte(')');
+    }
+
+    /// A function of colours separated by commas.
+    fn list(w: *ColourWriter, at: u32, name: []const u8) Error!void {
+        try w.out.writeAll(name);
+        try w.out.writeByte('(');
+        var cursor = syntax.Cursor.of(w.values, syntax.inside(w.values, at));
+        var first = true;
+        while (true) {
+            cursor.skipWhitespace();
+            if (cursor.done()) break;
+            if (cursor.kind() == .comma) {
+                cursor.skip();
+                continue;
+            }
+            if (!first) try w.out.writeAll(", ");
+            first = false;
+            try w.colourAt(cursor.at);
+            cursor.skip();
+        }
+        try w.out.writeByte(')');
+    }
+
+    /// The name a colour function is written back with.
+    fn functionName(w: *ColourWriter, name: []const u8) Error!void {
+        if (eql(name, "rgba")) return w.out.writeAll("rgb");
+        if (eql(name, "hsla")) return w.out.writeAll("hsl");
+        return lowerCase(w.out, name);
+    }
+
+    /// One component as written: a channel's name, a number, a
+    /// percentage, an angle, `none`, or a math function simplified.
+    fn component(w: *ColourWriter, at: u32, names: []const []const u8) Error!void {
+        const values = w.values;
+        const token = values.items()[at];
+        switch (token.kind) {
+            .ident => return lowerCase(w.out, values.string(token.value)),
+            .number => return values_module.writeNumber(w.out, token.number),
+            .percentage => {
+                try values_module.writeNumber(w.out, token.number);
+                return w.out.writeByte('%');
+            },
+            .dimension => {
+                try values_module.writeNumber(w.out, token.number);
+                return lowerCase(w.out, values.string(token.value));
+            },
+            .function => {
+                var tree: calc.Tree = .{};
+                defer tree.deinit(w.memory);
+                for ([_]values_module.Want{ .{ .percent = true }, .{ .base = .angle } }) |want| {
+                    const parsed = try calc.parse(&tree, w.memory, values, at, .{ .want = want, .channels = names }) orelse continue;
+                    return calc.write(w.out, &tree, parsed.root);
+                }
+                return sourceText(w.out, values, .{ .start = at, .end = token.end });
+            },
+            else => return sourceText(w.out, values, .{ .start = at, .end = token.end }),
+        }
+    }
+
+    /// A relative colour, or `alpha()`: `from` its colour, then its
+    /// components as written.
+    fn relative(w: *ColourWriter, at: u32) Error!void {
+        const values = w.values;
+        const name = values.string(values.items()[at].value);
+        try w.functionName(name);
+        try w.out.writeAll("(from ");
+        var cursor = syntax.Cursor.of(values, syntax.inside(values, at));
+        cursor.skipWhitespace();
+        cursor.skip(); // from
+        cursor.skipWhitespace();
+        if (cursor.done()) return w.out.writeByte(')');
+        try w.colourAt(cursor.at);
+        cursor.skip();
+        const names: []const []const u8 = &.{ "r", "g", "b", "h", "s", "l", "w", "c", "a", "x", "y", "z", "alpha" };
+        while (true) {
+            cursor.skipWhitespace();
+            if (cursor.done()) break;
+            const token = cursor.value();
+            if (token.kind == .delim and values.text[token.from] == '/') {
+                try w.out.writeAll(" /");
+            } else {
+                try w.out.writeByte(' ');
+                try w.component(cursor.at, names);
+            }
+            cursor.skip();
+        }
+        try w.out.writeByte(')');
+    }
+
+    /// A colour function with math functions the sheet cannot work out:
+    /// the modern syntax, each component worked out where it can be.
+    fn partial(w: *ColourWriter, at: u32) Error!void {
+        const values = w.values;
+        const name = values.string(values.items()[at].value);
+        const rgb = eql(name, "rgb") or eql(name, "rgba");
+        const hsl_like = eql(name, "hsl") or eql(name, "hsla") or eql(name, "hwb");
+        try w.functionName(name);
+        try w.out.writeByte('(');
+        var cursor = syntax.Cursor.of(values, syntax.inside(values, at));
+        var index: usize = 0;
+        var after_slash = false;
+        var alpha_at: ?u32 = null;
+        var first = true;
+        // The components, then the alpha.
+        var items: [5]u32 = undefined;
+        var count: usize = 0;
+        while (true) {
+            cursor.skipWhitespace();
+            if (cursor.done()) break;
+            const token = cursor.value();
+            if (token.kind == .comma) {
+                cursor.skip();
+                continue;
+            }
+            if (token.kind == .delim and values.text[token.from] == '/') {
+                after_slash = true;
+                cursor.skip();
+                continue;
+            }
+            if (after_slash) {
+                alpha_at = cursor.at;
+            } else if (count < items.len) {
+                items[count] = cursor.at;
+                count += 1;
+            }
+            cursor.skip();
+        }
+        // The legacy syntax's alpha: a fourth component.
+        if (alpha_at == null and count == 4 and !eql(name, "color")) {
+            alpha_at = items[3];
+            count = 3;
+        }
+        for (items[0..count]) |item| {
+            if (!first) try w.out.writeByte(' ');
+            first = false;
+            const token = values.items()[item];
+            if (token.kind == .ident) {
+                try lowerCase(w.out, values.string(token.value));
+                index += 1;
+                continue;
+            }
+            const known = try w.knownValue(item);
+            if (known) |value| {
+                var number = value.number;
+                if (rgb) {
+                    if (value.percent) number *= 2.55;
+                    number = std.math.clamp(number, 0, 255);
+                }
+                if (hsl_like and index == 0 and value.angle) number = colour.normalizeHue(number);
+                // hsl()'s saturation is never below 0.
+                if (hsl_like and index == 1 and !eql(name, "hwb")) number = @max(number, 0);
+                try values_module.writeNumber(w.out, number);
+            } else try w.component(item, &.{});
+            index += 1;
+        }
+        if (alpha_at) |item| {
+            const known = try w.knownValue(item);
+            const write_it = if (known) |value| (if (value.percent) value.number / 100 else value.number) != 1 else true;
+            if (write_it) {
+                try w.out.writeAll(" / ");
+                if (known) |value| {
+                    try values_module.writeNumber(w.out, std.math.clamp(if (value.percent) value.number / 100 else value.number, 0, 1));
+                } else try w.component(item, &.{});
+            }
+        }
+        try w.out.writeByte(')');
+    }
+
+    const Known = struct { number: f64, percent: bool = false, angle: bool = false };
+
+    /// A component's value if the sheet knows it.
+    fn knownValue(w: *ColourWriter, at: u32) Error!?Known {
+        const token = w.values.items()[at];
+        switch (token.kind) {
+            .number => return .{ .number = token.number },
+            .percentage => return .{ .number = token.number, .percent = true },
+            .dimension => return .{ .number = colour.degrees(token.number, w.values.string(token.value)) orelse token.number, .angle = true },
+            .function => {
+                var tree: calc.Tree = .{};
+                defer tree.deinit(w.memory);
+                for ([_]values_module.Want{ .{ .percent = true }, .{ .base = .angle } }) |want| {
+                    const parsed = try calc.parse(&tree, w.memory, w.values, at, .{ .want = want }) orelse continue;
+                    const value = calc.numeric(&tree, parsed.root) orelse return null;
+                    return .{ .number = if (std.math.isNan(value.number)) 0 else value.number, .percent = value.unit == .percent, .angle = value.unit == .deg };
+                }
+                return null;
+            },
+            else => return null,
+        }
+    }
+
+    /// `color-mix()`: its method, then its colours, the shares made
+    /// whole as CSS Color 5 serializes them.
+    fn mix(w: *ColourWriter, at: u32) Error!void {
+        const values = w.values;
+        try w.out.writeAll("color-mix(");
+        var cursor = syntax.Cursor.of(values, syntax.inside(values, at));
+        cursor.skipWhitespace();
+        if (cursor.kind() == .ident and eql(values.string(cursor.value().value), "in")) {
+            var probe = cursor;
+            const method = colour.readMethod(values, &probe) orelse return sourceText(w.out, values, .{ .start = at, .end = values.items()[at].end });
+            cursor.skip();
+            cursor.skipWhitespace();
+            // oklab, which is mixed in when none is named, is not named.
+            if (method.space != .oklab) {
+                try w.out.writeAll("in ");
+                try lowerCase(w.out, values.string(cursor.value().value));
+                if (method.hue_given and method.hue != .shorter) {
+                    try w.out.writeByte(' ');
+                    try w.out.writeAll(@tagName(method.hue));
+                    try w.out.writeAll(" hue");
+                }
+                try w.out.writeAll(", ");
+            }
+            cursor = probe;
+        }
+        // The colours and their shares.
+        var colours: [16]u32 = undefined;
+        var shares: [16]?u32 = undefined;
+        var n: usize = 0;
+        while (n < colours.len) {
+            cursor.skipWhitespace();
+            if (cursor.done()) break;
+            shares[n] = null;
+            colours[n] = 0;
+            while (!cursor.done() and cursor.kind() != .comma) {
+                const token = cursor.value();
+                const is_share = token.kind == .percentage or (token.kind == .function and calc.isMathFunction(values.string(token.value)));
+                if (is_share) shares[n] = cursor.at else colours[n] = cursor.at;
+                cursor.skip();
+                cursor.skipWhitespace();
+            }
+            n += 1;
+            if (!cursor.done()) cursor.skip();
+        }
+        var plain = true;
+        var given: f64 = 0;
+        var missing: usize = 0;
+        var known_shares: [16]f64 = undefined;
+        for (shares[0..n], 0..) |share, i| {
+            if (share) |s| {
+                const token = values.items()[s];
+                if (token.kind != .percentage) plain = false;
+                known_shares[i] = token.number;
+                given += token.number;
+            } else missing += 1;
+        }
+        const any_given = missing < n;
+        var write_shares = any_given;
+        if (plain and any_given) {
+            const rest = if (missing > 0) @max(100 - given, 0) / @as(f64, @floatFromInt(missing)) else 0;
+            for (shares[0..n], 0..) |share, i| {
+                if (share == null) known_shares[i] = rest;
+            }
+            const even = 100 / @as(f64, @floatFromInt(n));
+            var all_even = true;
+            for (known_shares[0..n]) |p| if (@abs(p - even) > 1e-9) {
+                all_even = false;
+            };
+            write_shares = !all_even;
+        }
+        for (0..n) |i| {
+            if (i > 0) try w.out.writeAll(", ");
+            try w.colourAt(colours[i]);
+            if (!write_shares) continue;
+            if (plain) {
+                try w.out.writeByte(' ');
+                try values_module.writeNumber(w.out, known_shares[i]);
+                try w.out.writeByte('%');
+            } else if (shares[i]) |s| {
+                try w.out.writeByte(' ');
+                try w.component(s, &.{});
+            }
+        }
+        try w.out.writeByte(')');
+    }
+};
+
+/// Component values written as the sheet wrote them, white space at
+/// the ends left off.
+pub fn sourceText(out: *Writer, values: *const syntax.Values, range: syntax.Range) Error!void {
+    var start = range.start;
+    var end = range.end;
+    const items = values.items();
+    while (start < end and items[start].kind == .whitespace) start = items[start].end;
+    if (start >= end) return;
+    // The last value on the range's level.
+    var last = start;
+    var i = start;
+    while (i < end) {
+        if (items[i].kind != .whitespace) last = i;
+        i = items[i].end;
+    }
+    end = last;
+    return out.writeAll(values.text[items[start].from..items[end].to]);
+}
+
+// --- specified values -------------------------------------------------------------
+
+const Context = struct {
+    out: *Writer,
+    memory: Memory,
+    values: *const syntax.Values,
+    store: *const grammar.Store,
+    property: []const u8,
+    /// A `||` group's parts written as they were written, not in the
+    /// grammar's order (`paint-order`).
+    keep_order: bool = false,
+    /// Every leaf separated by a comma (`stroke-dasharray`).
+    commas: bool = false,
+    /// A percentage written as the number it is (`opacity: 50%` is 0.5).
+    percent_as_number: bool = false,
+    /// The function the values are in, if they are in one.
+    function: []const u8 = "",
+    /// What was last written: nothing, a separator, or a value.
+    last: enum { nothing, separator, value } = .nothing,
+
+    fn space(context: *Context) Error!void {
+        if (context.last == .value) try context.out.writeByte(' ');
+        context.last = .value;
+    }
+
+    /// The matches from `from` to `to`, each at their level.
+    fn range(context: *Context, matches: []const Match, from: usize, to: usize) Error!void {
+        var i = from;
+        while (i < to) {
+            const match = matches[i];
+            const inner: usize = switch (match.role) {
+                .function, .property, .group, .part => match.inner,
+                else => 0,
+            };
+            try context.one(matches, i);
+            i += 1 + inner;
+        }
+    }
+
+    fn one(context: *Context, matches: []const Match, i: usize) Error!void {
+        const match = matches[i];
+        switch (match.role) {
+            .leaf => {
+                if (context.commas and context.last == .value) {
+                    try context.out.writeAll(", ");
+                    context.last = .separator;
+                }
+                try context.space();
+                try context.leaf(match);
+            },
+            .separator => {
+                if (context.commas) return;
+                const is_comma = match.node.kind == .repeat or match.node.text[0] == ',';
+                try context.out.writeAll(if (is_comma) ", " else " / ");
+                context.last = .separator;
+            },
+            .function => {
+                try context.space();
+                try lowerCase(context.out, match.node.text);
+                try context.out.writeByte('(');
+                context.last = .nothing;
+                const outer = context.function;
+                context.function = match.node.text;
+                try context.range(matches, i + 1, i + 1 + match.inner);
+                context.function = outer;
+                try context.out.writeByte(')');
+                context.last = .value;
+            },
+            .property, .part => try context.range(matches, i + 1, i + 1 + match.inner),
+            .group => {
+                // The parts, in the grammar's order unless kept as written.
+                var parts: [32]usize = undefined;
+                var n: usize = 0;
+                var j = i + 1;
+                const end = i + 1 + match.inner;
+                while (j < end) {
+                    if (n < parts.len) {
+                        parts[n] = j;
+                        n += 1;
+                    }
+                    j += 1 + matches[j].inner;
+                }
+                if (!context.keep_order) {
+                    // Parts alike keep the order they were written in.
+                    context.memory.sort(usize, parts[0..n], matches, struct {
+                        fn less(list: []const Match, a: usize, b: usize) bool {
+                            return list[a].payload < list[b].payload or (list[a].payload == list[b].payload and a < b);
+                        }
+                    }.less);
+                }
+                for (parts[0..n]) |part| try context.one(matches, part);
+            },
+        }
+    }
+
+    fn leaf(context: *Context, match: Match) Error!void {
+        const out = context.out;
+        const values = context.values;
+        const node = match.node;
+        if (node.kind == .keyword) return lowerCase(out, node.text);
+        if (match.is_calc) return calc.write(out, &context.store.tree, match.payload);
+        const token = values.items()[match.start];
+        // Filter Effects' amounts above 100% are 100%; a hue turned by 0
+        // is turned by 0deg.
+        const amount = context.function.len > 0 and (eql(context.function, "grayscale") or eql(context.function, "invert") or
+            eql(context.function, "opacity") or eql(context.function, "sepia"));
+        switch (node.basic) {
+            .number, .integer => {
+                if (amount) return values_module.writeNumber(out, @min(token.number, 1));
+                if (eql(context.function, "hue-rotate")) {
+                    try values_module.writeNumber(out, token.number);
+                    return out.writeAll("deg");
+                }
+                return values_module.writeNumber(out, token.number);
+            },
+            .percentage => {
+                if (context.percent_as_number) return values_module.writeNumber(out, token.number / 100);
+                try values_module.writeNumber(out, if (amount) @min(token.number, 100) else token.number);
+                return out.writeByte('%');
+            },
+            .length, .length_percentage, .angle, .time, .frequency, .resolution, .flex => {
+                if (token.kind == .percentage) {
+                    try values_module.writeNumber(out, token.number);
+                    return out.writeByte('%');
+                }
+                if (token.kind == .number) {
+                    try values_module.writeNumber(out, token.number);
+                    return out.writeAll("px");
+                }
+                const unit = values_module.unitOf(values.string(token.value)) orelse return sourceText(out, values, .{ .start = match.start, .end = match.end });
+                return values_module.writeDimension(out, token.number, unit);
+            },
+            .colour => {
+                var writer = ColourWriter{ .out = out, .memory = context.memory, .values = values };
+                return writer.colourAt(match.start);
+            },
+            .string, .opentype_tag => return string(out, values.string(token.value)),
+            .url, .image => return url(out, grammar.urlText(values, match.start)),
+            .custom_ident, .dashed_ident, .ident => return identifier(out, values.string(token.value)),
+            .family_name => {
+                if (token.kind == .string) return familyName(out, values.string(token.value));
+                // Words: each as a name, one space between.
+                var cursor = syntax.Cursor.of(values, .{ .start = match.start, .end = match.end });
+                var first = true;
+                while (true) {
+                    cursor.skipWhitespace();
+                    if (cursor.done()) break;
+                    if (!first) try out.writeByte(' ');
+                    first = false;
+                    try identifier(out, values.string(cursor.value().value));
+                    cursor.skip();
+                }
+            },
+        }
+    }
+};
+
+/// The keywords of a value, in order (for the properties whose values
+/// are written in a form of their own).
+fn keywords(matches: []const Match, list: *[8][]const u8) usize {
+    var n: usize = 0;
+    for (matches) |match| {
+        if (match.role != .leaf or match.node.kind != .keyword) continue;
+        if (n < list.len) {
+            list[n] = match.node.text;
+            n += 1;
+        }
+    }
+    return n;
+}
+
+fn has(list: []const []const u8, word: []const u8) bool {
+    for (list) |item| if (std.ascii.eqlIgnoreCase(item, word)) return true;
+    return false;
+}
+
+/// `display` as CSS Display 3 writes it: the shortest form that means
+/// the same.
+fn display(out: *Writer, matches: []const Match) Error!bool {
+    var list: [8][]const u8 = undefined;
+    const words = list[0..keywords(matches, &list)];
+    if (words.len == 0) return false;
+    const outsides = [_][]const u8{ "block", "inline", "run-in" };
+    const insides = [_][]const u8{ "flow", "flow-root", "table", "flex", "grid", "ruby", "math" };
+    var outside: ?[]const u8 = null;
+    var inside: ?[]const u8 = null;
+    var list_item = false;
+    for (words) |word| {
+        if (has(&outsides, word)) {
+            outside = word;
+        } else if (has(&insides, word)) {
+            inside = word;
+        } else if (std.ascii.eqlIgnoreCase(word, "list-item")) {
+            list_item = true;
+        } else return false;
+    }
+    const in = inside orelse "flow";
+    const is_ruby_or_math = std.ascii.eqlIgnoreCase(in, "ruby") or std.ascii.eqlIgnoreCase(in, "math");
+    const outer = outside orelse if (is_ruby_or_math) "inline" else "block";
+    const block = std.ascii.eqlIgnoreCase(outer, "block");
+    const inline_ = std.ascii.eqlIgnoreCase(outer, "inline");
+    const flow = std.ascii.eqlIgnoreCase(in, "flow");
+    if (list_item) {
+        if (!block) {
+            try lowerCase(out, outer);
+            try out.writeByte(' ');
+        }
+        if (!flow) {
+            try lowerCase(out, in);
+            try out.writeByte(' ');
+        }
+        try out.writeAll("list-item");
+        return true;
+    }
+    if (flow) {
+        try lowerCase(out, outer);
+        return true;
+    }
+    if (inline_) {
+        if (std.ascii.eqlIgnoreCase(in, "flow-root")) {
+            try out.writeAll("inline-block");
+        } else if (is_ruby_or_math) {
+            try lowerCase(out, in);
+        } else {
+            try out.writeAll("inline-");
+            try lowerCase(out, in);
+        }
+        return true;
+    }
+    if (block and !is_ruby_or_math) {
+        try lowerCase(out, in);
+        return true;
+    }
+    try lowerCase(out, outer);
+    try out.writeByte(' ');
+    try lowerCase(out, in);
+    return true;
+}
+
+/// `paint-order`: the fewest of its words that say the order, the rest
+/// following in their usual order.
+fn paintOrder(out: *Writer, matches: []const Match) Error!bool {
+    var list: [8][]const u8 = undefined;
+    const words = list[0..keywords(matches, &list)];
+    if (words.len == 0 or std.ascii.eqlIgnoreCase(words[0], "normal")) return false;
+    const usual = [_][]const u8{ "fill", "stroke", "markers" };
+    var order: [3][]const u8 = undefined;
+    var n: usize = 0;
+    for (words) |word| {
+        order[n] = word;
+        n += 1;
+    }
+    for (usual) |word| {
+        if (!has(order[0..n], word)) {
+            order[n] = word;
+            n += 1;
+        }
+    }
+    // The shortest start after which the rest is in the usual order.
+    var keep: usize = 1;
+    while (keep < 3) : (keep += 1) {
+        var in_order = true;
+        var last: usize = 0;
+        for (order[keep..3]) |word| {
+            const at = for (usual, 0..) |u, i| {
+                if (std.ascii.eqlIgnoreCase(u, word)) break i;
+            } else 0;
+            if (at < last) in_order = false;
+            last = at;
+        }
+        if (in_order) break;
+    }
+    for (order[0..keep], 0..) |word, i| {
+        if (i > 0) try out.writeByte(' ');
+        try lowerCase(out, word);
+    }
+    return true;
+}
+
+/// The properties that take an opacity: a number, or a percentage that
+/// is written as one.
+fn isOpacity(name: []const u8) bool {
+    for ([_][]const u8{ "opacity", "fill-opacity", "stroke-opacity", "flood-opacity", "stop-opacity" }) |known| {
+        if (std.mem.eql(u8, name, known)) return true;
+    }
+    return false;
+}
+
+/// `counter-reset`, `counter-set` and `counter-increment`: each counter
+/// with its integer, `default` where none is given (a `reversed()`
+/// counter is left without one, to count down from its items).
+fn counterList(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, name: []const u8, matches: []const Match, default: i32) Error!void {
+    var context = Context{ .out = out, .memory = memory, .values = values, .store = store, .property = name };
+    var i: usize = 0;
+    var pending_default = false;
+    while (i < matches.len) {
+        const match = matches[i];
+        switch (match.role) {
+            .function => {
+                if (pending_default) try writeDefault(&context, default);
+                pending_default = false;
+                try context.one(matches, i);
+                i += 1 + match.inner;
+                continue;
+            },
+            .leaf => {
+                const is_integer = match.node.kind == .basic and match.node.basic == .integer;
+                if (!is_integer and pending_default) try writeDefault(&context, default);
+                pending_default = match.node.kind == .basic and match.node.basic == .custom_ident;
+                try context.one(matches, i);
+            },
+            else => {},
+        }
+        i += 1;
+    }
+    if (pending_default) try writeDefault(&context, default);
+}
+
+fn writeDefault(context: *Context, default: i32) Error!void {
+    try context.space();
+    try context.out.print("{d}", .{default});
+}
+
+/// `transform-origin` of one value: the other written as `center`.
+fn transformOrigin(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, name: []const u8, matches: []const Match) Error!bool {
+    var leaves: usize = 0;
+    var only: usize = 0;
+    for (matches, 0..) |match, i| {
+        if (match.role == .leaf) {
+            leaves += 1;
+            only = i;
+        }
+    }
+    if (leaves != 1) return false;
+    const match = matches[only];
+    const vertical = match.node.kind == .keyword and (eql(match.node.text, "top") or eql(match.node.text, "bottom"));
+    var context = Context{ .out = out, .memory = memory, .values = values, .store = store, .property = name };
+    if (vertical) try out.writeAll("center ");
+    try context.leaf(match);
+    if (!vertical) try out.writeAll(" center");
+    return true;
+}
+
+/// A longhand's specified value written back.
+pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, property: properties.Id, value: properties.Specified) Error!void {
+    const p = properties.get(property);
+    switch (value) {
+        .wide => |wide| return out.writeAll(grammar.wide_keywords[@intFromEnum(wide)]),
+        .initial => return out.writeAll(p.initial),
+        .pending => |pending| return sourceText(out, values, .{ .start = pending.start, .end = pending.end }),
+        .matches => |run| {
+            const matches = store.matches.items()[run.start..][0..run.count];
+            const name = p.name;
+            if (std.mem.eql(u8, name, "display")) {
+                if (try display(out, matches)) return;
+            } else if (std.mem.eql(u8, name, "paint-order")) {
+                if (try paintOrder(out, matches)) return;
+            } else if (std.mem.eql(u8, name, "font-style")) {
+                // `oblique 0deg` is `normal`.
+                if (matches.len == 2 and matches[1].node.kind == .basic and !matches[1].is_calc and values.items()[matches[1].start].number == 0)
+                    return out.writeAll("normal");
+            } else if (std.mem.eql(u8, name, "font-size-adjust")) {
+                // `ex-height` is the metric a value alone is of.
+                if (matches.len >= 2 and matches[0].node.kind == .keyword and std.ascii.eqlIgnoreCase(matches[0].node.text, "ex-height")) {
+                    var context = Context{ .out = out, .memory = memory, .values = values, .store = store, .property = name };
+                    return context.range(matches, 1, matches.len);
+                }
+            } else if (std.mem.eql(u8, name, "counter-reset") or std.mem.eql(u8, name, "counter-set")) {
+                return counterList(out, memory, values, store, name, matches, 0);
+            } else if (std.mem.eql(u8, name, "counter-increment")) {
+                return counterList(out, memory, values, store, name, matches, 1);
+            } else if (std.mem.eql(u8, name, "transform-origin")) {
+                if (try transformOrigin(out, memory, values, store, name, matches)) return;
+            }
+            var context = Context{
+                .out = out,
+                .memory = memory,
+                .values = values,
+                .store = store,
+                .property = name,
+                .keep_order = std.mem.eql(u8, name, "paint-order"),
+                .commas = std.mem.eql(u8, name, "stroke-dasharray"),
+                .percent_as_number = isOpacity(name),
+            };
+            try context.range(matches, 0, matches.len);
+        },
+    }
+}
+
+// --- tests ---------------------------------------------------------------------
+
+const testing = std.testing;
+const test_memory = memory_module.test_memory;
+
+fn expectSpecified(name: []const u8, text: []const u8, expected: []const u8) !void {
+    var values = try syntax.read(test_memory, text, .{});
+    defer values.deinit(test_memory);
+    var store: grammar.Store = .{};
+    defer store.deinit(test_memory);
+    var out: memory_module.List(properties.Declaration) = .{};
+    defer out.deinit(test_memory);
+    const property = properties.lookup(name).?;
+    try testing.expect(try properties.parse(test_memory, &values, &store, property, values.all(), false, &out));
+    var buffer: [512]u8 = undefined;
+    var writer = Writer.fixed(&buffer);
+    const declaration = out.items()[0];
+    try specified(&writer, test_memory, &values, &store, declaration.property, declaration.value);
+    try testing.expectEqualStrings(expected, writer.buffered());
+}
+
+test "specified values written back" {
+    try expectSpecified("margin-top", "0", "0px");
+    try expectSpecified("margin-top", "1E1PX", "10px");
+    try expectSpecified("display", "inline flow-root", "inline-block");
+    try expectSpecified("display", "list-item block flow-root", "flow-root list-item");
+    try expectSpecified("paint-order", "fill markers stroke", "fill markers");
+    try expectSpecified("text-decoration-line", "overline underline", "underline overline");
+    try expectSpecified("font-family", "\"New Century Schoolbook\", serif", "New Century Schoolbook, serif");
+    try expectSpecified("font-family", "'21st Century', \"Serif\"", "\"21st Century\", \"Serif\"");
+    try expectSpecified("stroke-dasharray", "10pt 20% 30pc 40in", "10pt, 20%, 30pc, 40in");
+    try expectSpecified("color", "#FEDCBA", "rgb(254, 220, 186)");
+    try expectSpecified("color", "RED", "red");
+    try expectSpecified("font-style", "oblique 0deg", "normal");
+    try expectSpecified("quotes", "'a' \"b\"", "\"a\" \"b\"");
+    try expectSpecified("clip-path", "url(#a)", "url(\"#a\")");
+}

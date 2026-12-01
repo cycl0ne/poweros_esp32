@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: MIT
+//! StyleElement: an element entered and styled.
+
+const sdk = @import("sdk");
+const css = sdk.css;
+const style = @import("css");
+const _base = @import("../css_base.zig");
+const CSSBase = _base.CSSBase;
+
+/// The element reached: matched, cascaded and computed against the one
+/// it is in; null without the memory.
+///
+/// SYNOPSIS:
+/// ```zig
+/// fn StyleElement(cb: *CSSBase, cascade: *css.Cascade, element: *const css.Element) ?*const css.Style
+/// ```
+///
+/// SINCE: 1.0. LVO -60.
+///
+/// INPUTS:
+/// - `cascade` - the cascade, its sheets added.
+/// - `element` - the element, as the caller's tree has it: its name and
+///   namespace, id, classes and attributes; its `style` attribute and its
+///   presentational hints, each a `css.Declarations`; its state (hover,
+///   focus, checked ...); its place among its siblings and among those of
+///   its name, and how many there are; its language; and the marks of the
+///   walk that looked ahead.
+///
+/// RESULT:
+/// The element's computed style; null when there was not the memory for
+/// it, and in a walk that looks ahead (`MarkElement`), which makes no
+/// style.
+///
+/// BEHAVIOR:
+/// The element is a child of the one entered last and not yet left, or
+/// a root when none is open; it comes after the siblings left before it.
+/// It is matched against every rule of the sheets, the rules that apply
+/// are put in order as CSS Cascade 5 and 6 order them - origin and
+/// importance, the `style` attribute, layer, nearness of scope,
+/// specificity, order -, and for each property the value on top wins,
+/// `revert`, `revert-layer` and `revert-rule` looking further down.
+/// Logical properties go to the sides the element's writing mode and
+/// direction make them. Custom properties are worked out and `var()`
+/// put in, a cycle invalid; one registered by `@property` is computed as
+/// its syntax says once the element's font and colour are - `2em` the
+/// pixels of the element's font -, and that computed value is what its
+/// children inherit and `var()` puts in. The style's `custom` group holds
+/// them all, sorted by name. The values are computed against the
+/// parent's style, inherited where nothing is declared and the property
+/// inherits, initial where it does not.
+///
+/// CONTEXT:
+/// - Waits: only if the font hook waits.
+/// - Interrupts: no.
+/// - Locks: none needed.
+/// - Process: a Task will do.
+///
+/// OWNERSHIP:
+/// The style is the cascade's, its custom properties' names and values
+/// too: it lasts until `ResetCascade` or `DisposeCascade`, and must not
+/// be changed. Each group of it is shared with every element whose
+/// values in that group are the same, so two styles may be compared
+/// group by group by their pointers. The element
+/// and its strings are read here; those the selectors of later elements
+/// look at are kept by the cascade until the element's parent is left.
+///
+/// NOTES:
+/// Every StyleElement is followed by its LeaveElement, also when it
+/// answered null.
+///
+/// It runs on the cascade's own stack, through exec's `StackRun`: of
+/// the caller's it takes no more than the call. The font hook is called
+/// there too.
+///
+/// BUGS:
+/// None known.
+///
+/// SEE ALSO:
+/// `LeaveElement`, `StylePseudo`, `MarkElement`, `CascadeUsesHas`,
+/// `ParseDeclarations`
+///
+/// EXAMPLES:
+/// ```zig
+/// fn walk(cb: *CSSBase, cascade: *css.Cascade, node: *Node) void {
+///     node.style = cb.StyleElement(cascade, &node.element);
+///     for (node.children) |child| walk(cb, cascade, child);
+///     cb.LeaveElement(cascade);
+/// }
+/// ```
+pub fn StyleElement(cb: *CSSBase, cascade: *css.Cascade, element: *const css.Element) ?*const css.Style {
+    return _base.onCascadeStack(cb, cascade, styleElement, .{ _base.cascadeOf(cascade), element });
+}
+
+fn styleElement(c: *style.cascade.Cascade, element: *const css.Element) ?*const css.Style {
+    return c.enter(element) catch null;
+}

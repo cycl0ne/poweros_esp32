@@ -1,0 +1,70 @@
+/* The Inspector's sample sheet: a little of most of what css.library
+   reads. Colours.css, beside it, is imported into the base layer. */
+
+@layer base, page;
+@import url("Colours.css") layer(base);
+@namespace svg url("http://www.w3.org/2000/svg");
+
+@property --turn {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@layer base {
+  :root {
+    --gap: 0.75rem;
+    font-family: "Liberation Sans", sans-serif;
+  }
+  ul { padding-inline-start: 2em; }
+}
+
+@layer page {
+  body {
+    margin: var(--gap);
+    color: light-dark(#222, #eee);
+    background-color: light-dark(white, #111);
+    color-scheme: light dark;
+  }
+  h1 {
+    color: var(--accent);
+    font-size: clamp(1.5rem, 2vw + 1rem, 3rem);
+    &:hover { text-decoration: underline wavy var(--accent); }
+  }
+  .intro { width: min(60ch, 100% - 2 * var(--gap)); }
+  li:nth-child(odd of .item) {
+    background-color: color-mix(in oklab, var(--accent) 15%, transparent);
+  }
+  li::marker { color: var(--accent); }
+  ul:has(> li.done) { border-inline-start: 3px solid green; }
+  p::before { content: "\BB  " counter(paragraph); }
+  p { counter-increment: paragraph; }
+  a:link { color: rgb(0 102 204); }
+  :lang(de) q { quotes: "\201E" "\201C"; }
+  :dir(rtl) { text-align: start; }
+  .grid { display: none; }
+}
+
+@media (max-width: 600px) {
+  body { font-size: 14px; }
+}
+
+@media (prefers-color-scheme: dark) {
+  h1 { filter: brightness(1.2); }
+}
+
+@scope (.card) to (.content) {
+  :scope {
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    padding: 1em;
+    --turn: 45deg;
+  }
+  h2 { margin-block-start: 0; color: var(--muted); }
+}
+
+@supports (display: grid) {
+  .grid[data-state="open" i] { display: grid; }
+}
+
+svg|circle, circle { fill: var(--accent); stroke: currentcolor; stroke-width: 0.5; }

@@ -1,0 +1,849 @@
+// SPDX-License-Identifier: MIT
+//! Host tests of the cascade: trees walked through sheets of every
+//! origin, and the values that win checked - origins and `!important`,
+//! the style attribute and the hints, layers, scopes, specificity and
+//! order, the `revert` keywords, inheritance, custom properties and
+//! registrations, logical properties, nesting, media, imports,
+//! pseudo-elements, and `:has()` over both walks.
+
+const std = @import("std");
+const css = @import("sdk").css;
+const memory_module = @import("../memory.zig");
+const test_memory = memory_module.test_memory;
+const sheet_module = @import("../sheet.zig");
+const cascade_module = @import("../cascade.zig");
+const Cascade = cascade_module.Cascade;
+const Settings = cascade_module.Settings;
+
+const testing = std.testing;
+
+/// An element of a test's tree.
+const Node = struct {
+    name: [:0]const u8 = "div",
+    id: ?[*:0]const u8 = null,
+    classes: []const [*:0]const u8 = &.{},
+    attributes: []const css.Attribute = &.{},
+    /// Its `style` attribute.
+    style: ?[]const u8 = null,
+    /// Its presentational hints.
+    hints: ?[]const u8 = null,
+    state: css.ElementState = .{},
+    rtl: bool = false,
+    /// What the test calls it, to find its style by.
+    label: []const u8 = "",
+    children: []const Node = &.{},
+};
+
+const Sheet = struct {
+    text: []const u8,
+    origin: sheet_module.Origin = .author,
+    media: ?[]const u8 = null,
+    /// Sheets for its imports, in order.
+    imports: []const Sheet = &.{},
+};
+
+const Found = struct {
+    label: []const u8,
+    style: ?*const css.Style,
+    before: ?*const css.Style = null,
+    after: ?*const css.Style = null,
+    marker: ?*const css.Style = null,
+};
+
+/// A page: its sheets, a cascade, and what a walk found.
+const Page = struct {
+    cascade: *Cascade,
+    sheets: std.ArrayList(*sheet_module.Sheet) = .empty,
+    blocks: std.ArrayList(*sheet_module.Declarations) = .empty,
+    found: std.ArrayList(Found) = .empty,
+    marks: []u32 = &.{},
+    words: u32 = 0,
+    count: usize = 0,
+
+    fn init(sheets: []const Sheet, settings: Settings) !Page {
+        var page = Page{ .cascade = try Cascade.init(test_memory, settings) };
+        errdefer page.deinit();
+        for (sheets) |s| {
+            const made = try page.read(s);
+            try page.cascade.addSheet(made);
+        }
+        return page;
+    }
+
+    fn read(page: *Page, s: Sheet) !*sheet_module.Sheet {
+        const made = try sheet_module.parse(test_memory, s.text, .{ .origin = s.origin, .media = s.media });
+        try page.sheets.append(testing.allocator, made);
+        for (s.imports, 0..) |imported, i| {
+            const sub = try sheet_module.parse(test_memory, imported.text, .{ .origin = s.origin });
+            if (!made.attach(@intCast(i), sub)) sheet_module.dispose(sub);
+        }
+        return made;
+    }
+
+    fn deinit(page: *Page) void {
+        page.cascade.deinit();
+        for (page.sheets.items) |s| sheet_module.dispose(s);
+        page.sheets.deinit(testing.allocator);
+        for (page.blocks.items) |b| sheet_module.disposeDeclarations(b);
+        page.blocks.deinit(testing.allocator);
+        page.found.deinit(testing.allocator);
+        testing.allocator.free(page.marks);
+    }
+
+    /// The tree walked: twice when the sheets look ahead, once marking.
+    fn walk(page: *Page, roots: []const Node) !void {
+        page.found.clearRetainingCapacity();
+        if (try page.cascade.usesLookAhead()) {
+            page.words = try page.cascade.markWords();
+            const nodes = countNodes(roots);
+            testing.allocator.free(page.marks);
+            page.marks = try testing.allocator.alloc(u32, nodes * page.words);
+            @memset(page.marks, 0);
+            var settings = page.cascade.settings;
+            settings.mark_walk = true;
+            page.cascade.reset(settings);
+            page.count = 0;
+            try page.walkList(roots, true);
+            settings.mark_walk = false;
+            page.cascade.reset(settings);
+        }
+        page.count = 0;
+        try page.walkList(roots, false);
+    }
+
+    fn walkList(page: *Page, nodes: []const Node, root: bool) !void {
+        for (nodes, 0..) |*node, i| {
+            var type_index: u32 = 1;
+            var type_count: u32 = 0;
+            for (nodes, 0..) |*other, k| {
+                if (!std.mem.eql(u8, other.name, node.name)) continue;
+                type_count += 1;
+                if (k < i) type_index += 1;
+            }
+            var e = css.Element{
+                .name = node.name,
+                .id = node.id,
+                .classes = node.classes.ptr,
+                .class_count = @intCast(node.classes.len),
+                .attributes = node.attributes.ptr,
+                .attribute_count = @intCast(node.attributes.len),
+                .state = node.state,
+                .index = @intCast(i + 1),
+                .count = @intCast(nodes.len),
+                .type_index = type_index,
+                .type_count = type_count,
+                .flags = .{ .root = root, .empty = node.children.len == 0, .rtl = node.rtl },
+            };
+            if (page.words > 0) e.marks = page.marks[page.count * page.words ..].ptr;
+            page.count += 1;
+            if (node.style) |text| {
+                const block = try sheet_module.parseDeclarations(test_memory, text);
+                try page.blocks.append(testing.allocator, block);
+                e.style = @ptrCast(block);
+            }
+            if (node.hints) |text| {
+                const block = try sheet_module.parseDeclarations(test_memory, text);
+                try page.blocks.append(testing.allocator, block);
+                e.hints = @ptrCast(block);
+            }
+            const got = try page.cascade.enter(&e);
+            if (got != null) {
+                try page.found.append(testing.allocator, .{
+                    .label = node.label,
+                    .style = got,
+                    .before = try page.cascade.stylePseudo(.before),
+                    .after = try page.cascade.stylePseudo(.after),
+                    .marker = try page.cascade.stylePseudo(.marker),
+                });
+            }
+            try page.walkList(node.children, false);
+            page.cascade.leave();
+        }
+    }
+
+    fn of(page: *const Page, label: []const u8) *const Found {
+        for (page.found.items) |*f| if (std.mem.eql(u8, f.label, label)) return f;
+        std.debug.panic("no element labelled {s}", .{label});
+    }
+
+    fn style(page: *const Page, label: []const u8) *const css.Style {
+        return page.of(label).style.?;
+    }
+};
+
+fn countNodes(nodes: []const Node) usize {
+    var n: usize = nodes.len;
+    for (nodes) |node| n += countNodes(node.children);
+    return n;
+}
+
+/// The colour `color` came to, as 0xAARRGGBB.
+fn colourOf(page: *const Page, label: []const u8) u32 {
+    return page.style(label).text.color.argb;
+}
+
+const red: u32 = 0xFFFF0000;
+const green: u32 = 0xFF008000;
+const blue: u32 = 0xFF0000FF;
+const black: u32 = 0xFF000000;
+const purple: u32 = 0xFF800080;
+
+fn expectColour(page: *const Page, label: []const u8, expected: u32) !void {
+    const got = colourOf(page, label);
+    if (got != expected) {
+        std.debug.print("{s}: colour 0x{X:0>8}, not 0x{X:0>8}\n", .{ label, got, expected });
+        return error.TestExpectedEqual;
+    }
+}
+
+/// One `<p>` in a `<div>`, the p labelled `p`, the div `div`.
+fn onePage(sheets: []const Sheet, p: Node) !Page {
+    var page = try Page.init(sheets, .{});
+    errdefer page.deinit();
+    var child = p;
+    child.label = "p";
+    if (child.name.len == 3 and std.mem.eql(u8, child.name, "div")) child.name = "p";
+    const tree = [_]Node{.{ .label = "div", .children = &.{child} }};
+    try page.walk(&tree);
+    return page;
+}
+
+fn colourIn(sheets: []const Sheet, p: Node) !u32 {
+    var page = try onePage(sheets, p);
+    defer page.deinit();
+    return colourOf(&page, "p");
+}
+
+fn expectColourIn(sheets: []const Sheet, p: Node, expected: u32) !void {
+    const got = try colourIn(sheets, p);
+    if (got != expected) {
+        std.debug.print("colour 0x{X:0>8}, not 0x{X:0>8}, with:\n", .{ got, expected });
+        for (sheets) |s| std.debug.print("  {s}: {s}\n", .{ @tagName(s.origin), s.text });
+        return error.TestExpectedEqual;
+    }
+}
+
+const p_node = Node{ .name = "p" };
+
+test "origins and importance" {
+    // The system's important declarations above all; the user's above
+    // the page's when both are important.
+    try expectColourIn(&.{
+        .{ .origin = .user_agent, .text = "p { color: red !important }" },
+        .{ .origin = .user, .text = "p { color: blue }" },
+        .{ .text = "p { color: green !important }" },
+    }, p_node, red);
+    try expectColourIn(&.{
+        .{ .origin = .user, .text = "p { color: blue !important }" },
+        .{ .text = "p { color: green !important }" },
+    }, p_node, blue);
+    // Normal: the page's above the user's above the system's, whatever
+    // the order they were added in.
+    try expectColourIn(&.{
+        .{ .text = "p { color: green }" },
+        .{ .origin = .user, .text = "p { color: blue }" },
+        .{ .origin = .user_agent, .text = "p { color: red }" },
+    }, p_node, green);
+    try expectColourIn(&.{
+        .{ .origin = .user, .text = "p { color: blue }" },
+        .{ .origin = .user_agent, .text = "p { color: red }" },
+    }, p_node, blue);
+    // Important over normal in one origin, whatever the specificity.
+    try expectColourIn(&.{.{ .text = "p { color: green !important } #a { color: red }" }}, .{ .name = "p", .id = "a" }, green);
+}
+
+test "specificity, then order" {
+    const p = Node{ .name = "p", .id = "a", .classes = &.{"x"} };
+    try expectColourIn(&.{.{ .text = "#a { color: red } p.x { color: blue } p { color: green }" }}, p, red);
+    try expectColourIn(&.{.{ .text = ".x { color: red } .x { color: blue }" }}, p, blue);
+    try expectColourIn(&.{.{ .text = ".x { color: red } p { color: blue }" }}, p, red);
+    // :where() counts nothing, :is() its most specific argument.
+    try expectColourIn(&.{.{ .text = ":where(#a) { color: red } p { color: blue }" }}, p, blue);
+    try expectColourIn(&.{.{ .text = ":is(#a, p) { color: red } p.x { color: blue }" }}, p, red);
+    // A rule that matches by two of its selectors counts by the more
+    // specific.
+    try expectColourIn(&.{.{ .text = "p, #a { color: red } p.x { color: blue }" }}, p, red);
+    // Later sheets after earlier ones.
+    try expectColourIn(&.{ .{ .text = "p { color: red }" }, .{ .text = "p { color: blue }" } }, p, blue);
+}
+
+test "the style attribute and the hints" {
+    const sheet = [_]Sheet{.{ .text = "#a { color: red; background-color: red !important }" }};
+    var page = try onePage(&sheet, .{ .name = "p", .id = "a", .style = "color: blue; background-color: blue" });
+    defer page.deinit();
+    try expectColour(&page, "p", blue);
+    try testing.expectEqual(red, page.style("p").background.color.argb);
+    // The attribute's important declarations over the sheet's.
+    try expectColourIn(&.{.{ .text = "#a { color: red !important }" }}, .{ .name = "p", .id = "a", .style = "color: green !important" }, green);
+    // The hints below every rule of the page's, layered or not...
+    try expectColourIn(&.{.{ .text = "@layer a { p { color: red } }" }}, .{ .name = "p", .hints = "color: blue" }, red);
+    try expectColourIn(&.{.{ .text = "* { color: red }" }}, .{ .name = "p", .hints = "color: blue" }, red);
+    // ... and over the user's and the system's.
+    try expectColourIn(&.{.{ .origin = .user_agent, .text = "p { color: red }" }}, .{ .name = "p", .hints = "color: blue" }, blue);
+}
+
+test "layers" {
+    // The later layer over the earlier, as first named.
+    try expectColourIn(&.{.{ .text = "@layer a, b; @layer b { p { color: blue } } @layer a { p { color: red } }" }}, p_node, blue);
+    // What is in no layer over every layer.
+    try expectColourIn(&.{.{ .text = "p { color: green } @layer b { p { color: blue } }" }}, p_node, green);
+    // Important: the earlier layer over the later, and both over what
+    // is in none.
+    try expectColourIn(&.{.{ .text = "@layer a { p { color: red !important } } @layer b { p { color: blue !important } } p { color: green !important }" }}, p_node, red);
+    // A layer's own rules over its sublayers'.
+    try expectColourIn(&.{.{ .text = "@layer a { @layer x { p { color: red } } p { color: blue } }" }}, p_node, blue);
+    try expectColourIn(&.{.{ .text = "@layer a { p { color: blue } } @layer a.x { p { color: red } }" }}, p_node, blue);
+    // Two anonymous layers are two, in order.
+    try expectColourIn(&.{.{ .text = "@layer { p { color: red } } @layer { p { color: blue } }" }}, p_node, blue);
+    // Layers of one name in two sheets are one, where first named.
+    try expectColourIn(&.{
+        .{ .text = "@layer a, b;" },
+        .{ .text = "@layer b { p { color: blue } } @layer a { p { color: red } }" },
+    }, p_node, blue);
+    // Specificity counts only within a layer.
+    try expectColourIn(&.{.{ .text = "@layer a, b; @layer a { #a { color: red } } @layer b { p { color: blue } }" }}, .{ .name = "p", .id = "a" }, blue);
+}
+
+test "scopes" {
+    const tree = [_]Node{.{
+        .classes = &.{"card"},
+        .label = "card",
+        .children = &.{.{
+            .classes = &.{"inner"},
+            .label = "inner",
+            .children = &.{.{ .name = "p", .classes = &.{"x"}, .label = "p" }},
+        }},
+    }};
+    const Case = struct { text: []const u8, label: []const u8, colour: u32 };
+    const cases = [_]Case{
+        // The nearer root wins at equal specificity, whatever the order.
+        .{ .text = "@scope (.inner) { p { color: blue } } @scope (.card) { p { color: red } }", .label = "p", .colour = blue },
+        // Specificity before nearness.
+        .{ .text = "@scope (.card) { .x { color: red } } @scope (.inner) { p { color: blue } }", .label = "p", .colour = red },
+        // A scoped rule over one in no scope at equal specificity.
+        .{ .text = "@scope (.card) { p { color: red } } p { color: blue }", .label = "p", .colour = red },
+        // The limit is out of the scope, and so is what is in it.
+        .{ .text = "p { color: blue } @scope (.card) to (.inner) { p { color: red } }", .label = "p", .colour = blue },
+        .{ .text = "div { color: blue } @scope (.card) to (.inner) { div { color: red } }", .label = "inner", .colour = blue },
+        // :scope is the root.
+        .{ .text = "@scope (.card) { :scope { color: red } }", .label = "card", .colour = red },
+        // Declarations right in @scope are the root's.
+        .{ .text = "@scope (.inner) { color: green }", .label = "inner", .colour = green },
+        // A scope with no prelude in no rule is the document's.
+        .{ .text = "@scope { p { color: green } }", .label = "p", .colour = green },
+        // A scope's selector is not given the root's specificity.
+        .{ .text = "@scope (#nothing, .card) { p { color: red } } .x { color: blue }", .label = "p", .colour = blue },
+    };
+    for (cases) |case| {
+        var page = try Page.init(&.{.{ .text = case.text }}, .{});
+        defer page.deinit();
+        try page.walk(&tree);
+        expectColour(&page, case.label, case.colour) catch |err| {
+            std.debug.print("  with {s}\n", .{case.text});
+            return err;
+        };
+    }
+}
+
+test "revert, revert-layer and revert-rule" {
+    // revert: to the origin below.
+    try expectColourIn(&.{
+        .{ .origin = .user_agent, .text = "p { color: red }" },
+        .{ .text = "p { color: blue } p { color: revert }" },
+    }, p_node, red);
+    try expectColourIn(&.{
+        .{ .origin = .user_agent, .text = "p { color: red }" },
+        .{ .origin = .user, .text = "p { color: green }" },
+        .{ .text = "p { color: revert }" },
+    }, p_node, green);
+    // With nothing below, as unset: color inherits the div's.
+    try expectColourIn(&.{.{ .text = "div { color: purple } p { color: revert }" }}, p_node, purple);
+    // revert-layer: to the layer below.
+    try expectColourIn(&.{.{ .text = "@layer a { p { color: red } } @layer b { p { color: blue } p { color: revert-layer } }" }}, p_node, red);
+    // revert-rule: to the rule before, the declarations of its own rule
+    // passed over too.
+    try expectColourIn(&.{.{ .text = "p { color: red } p { color: blue; color: revert-rule }" }}, p_node, red);
+    try expectColourIn(&.{.{ .text = "div { color: purple } p { color: revert-rule }" }}, p_node, purple);
+}
+
+test "inheritance and the explicit defaults" {
+    const tree = [_]Node{.{
+        .label = "div",
+        .style = "color: red; border-left: 2px solid; margin-left: 7px",
+        .children = &.{
+            .{ .name = "p", .label = "p" },
+            .{ .name = "p", .label = "inherit", .style = "margin-left: inherit; border-left-style: inherit" },
+            .{ .name = "p", .label = "initial", .style = "color: initial" },
+            .{ .name = "p", .label = "unset", .style = "color: unset; margin-left: unset" },
+        },
+    }};
+    var page = try Page.init(&.{}, .{});
+    defer page.deinit();
+    try page.walk(&tree);
+    try expectColour(&page, "p", red);
+    const p = page.style("p");
+    try testing.expectEqual(@as(f32, 0), p.edges.border_width[3]);
+    try testing.expectEqual(css.BorderStyle.none, p.edges.border_style[3]);
+    try testing.expectEqual(@as(f32, 0), p.edges.margin[3].value.px);
+    const inherit = page.style("inherit");
+    try testing.expectEqual(@as(f32, 7), inherit.edges.margin[3].value.px);
+    try testing.expectEqual(css.BorderStyle.solid, inherit.edges.border_style[3]);
+    // medium: 3px, now that the style is solid.
+    try testing.expectEqual(@as(f32, 3), inherit.edges.border_width[3]);
+    try expectColour(&page, "initial", black);
+    try expectColour(&page, "unset", red);
+    try testing.expectEqual(@as(f32, 0), page.style("unset").edges.margin[3].value.px);
+    // The div's border is 2px.
+    try testing.expectEqual(@as(f32, 2), page.style("div").edges.border_width[3]);
+}
+
+test "custom properties" {
+    try expectColourIn(&.{.{ .text = "div { --c: red } p { color: var(--c) }" }}, p_node, red);
+    try expectColourIn(&.{.{ .text = "p { color: var(--missing, blue) }" }}, p_node, blue);
+    try expectColourIn(&.{.{ .text = "p { color: var(--missing, var(--also, green)) }" }}, p_node, green);
+    // A cycle makes each property in it invalid.
+    try expectColourIn(&.{.{ .text = "p { --a: var(--b); --b: var(--a); color: var(--a, green) }" }}, p_node, green);
+    // Invalid at computed-value time: as unset, so color inherits.
+    try expectColourIn(&.{.{ .text = "div { color: purple } p { --n: 10px; color: blue; color: var(--n) }" }}, p_node, purple);
+    // Substituted into a shorthand.
+    {
+        var page = try onePage(&.{.{ .text = "p { --m: 1px 2px; margin: var(--m) }" }}, p_node);
+        defer page.deinit();
+        const edges = page.style("p").edges;
+        try testing.expectEqual(@as(f32, 1), edges.margin[0].value.px);
+        try testing.expectEqual(@as(f32, 2), edges.margin[1].value.px);
+        try testing.expectEqual(@as(f32, 1), edges.margin[2].value.px);
+        try testing.expectEqual(@as(f32, 2), edges.margin[3].value.px);
+    }
+    // Registered: a property that does not inherit starts again at its
+    // initial value in each child.
+    {
+        const sheet =
+            \\@property --len { syntax: "<length>"; inherits: false; initial-value: 5px }
+            \\div { --len: 20px; margin-left: var(--len) }
+            \\p { margin-left: var(--len) }
+        ;
+        var page = try onePage(&.{.{ .text = sheet }}, p_node);
+        defer page.deinit();
+        try testing.expectEqual(@as(f32, 20), page.style("div").edges.margin[3].value.px);
+        try testing.expectEqual(@as(f32, 5), page.style("p").edges.margin[3].value.px);
+    }
+    // A value that does not fit the syntax: as unset - here inherited,
+    // and the div has only the initial value.
+    try expectColourIn(&.{.{ .text = "@property --col { syntax: '<color>'; inherits: true; initial-value: red } p { --col: 10px; color: var(--col) }" }}, p_node, red);
+    // Registered colours are computed, so a child sees the colour.
+    try expectColourIn(&.{.{ .text = "@property --col { syntax: '<color>'; inherits: true; initial-value: red } div { --col: blue } p { color: var(--col) }" }}, p_node, blue);
+}
+
+/// `p { --p<count>: green; --p<count-1>: <link to count>; ... --p0:
+/// <link to 1>; color: var(--p0, red) }`: a chain of custom properties
+/// `count` links long, each `link` with the next one's number in it. The
+/// cascade works out a block's custom properties from the last declared
+/// on, so this way round it starts at --p0 and goes down the whole chain
+/// at once.
+fn chainText(buffer: []u8, comptime link: []const u8, count: usize) []const u8 {
+    var at: usize = 0;
+    at += (std.fmt.bufPrint(buffer[at..], "p {{ --p{d}: green; ", .{count}) catch unreachable).len;
+    var k = count;
+    while (k > 0) {
+        k -= 1;
+        at += (std.fmt.bufPrint(buffer[at..], "--p{d}: " ++ link ++ "; ", .{ k, k + 1 }) catch unreachable).len;
+    }
+    at += (std.fmt.bufPrint(buffer[at..], "color: var(--p0, red) }}", .{}) catch unreachable).len;
+    return buffer[0..at];
+}
+
+test "custom properties no deeper than 32 substitutions, references and fallbacks counted together" {
+    var buffer: [48 * 40]u8 = undefined;
+    // The value --p0 leads to stands as deep as the chain is long.
+    try expectColourIn(&.{.{ .text = chainText(&buffer, "var(--p{d})", 32) }}, p_node, green);
+    try expectColourIn(&.{.{ .text = chainText(&buffer, "var(--p{d})", 33) }}, p_node, red);
+    // Each link in a fallback: two deeper for each.
+    try expectColourIn(&.{.{ .text = chainText(&buffer, "var(--q, var(--p{d}))", 16) }}, p_node, green);
+    try expectColourIn(&.{.{ .text = chainText(&buffer, "var(--q, var(--p{d}))", 17) }}, p_node, red);
+}
+
+test "custom properties that each name the one before twice: no longer than 1 MiB" {
+    // --a0 is 10 bytes, --a<k> 11 * 2^k - 1: --a16 is 720895 bytes,
+    // --a17 would be 1441791 and is invalid, so color takes the
+    // fallback.
+    var buffer: [64 * 20]u8 = undefined;
+    var at: usize = 0;
+    at += (std.fmt.bufPrint(buffer[at..], "p {{ --a0: xxxxxxxxxx; ", .{}) catch unreachable).len;
+    for (1..18) |k| {
+        at += (std.fmt.bufPrint(buffer[at..], "--a{d}: var(--a{d}) var(--a{d}); ", .{ k, k - 1, k - 1 }) catch unreachable).len;
+    }
+    const text = buffer[0..at];
+    var full: [64 * 20 + 64]u8 = undefined;
+    const invalid = std.fmt.bufPrint(&full, "{s}color: var(--a17, green) }}", .{text}) catch unreachable;
+    try expectColourIn(&.{.{ .text = invalid }}, p_node, green);
+    // --a16 fits: it is substituted, and is no colour - color is then
+    // unset and inherits the initial one.
+    const valid = std.fmt.bufPrint(&full, "{s}color: var(--a16, green) }}", .{text}) catch unreachable;
+    try testing.expect(try colourIn(&.{.{ .text = valid }}, p_node) != green);
+}
+
+test "logical properties" {
+    const Case = struct { text: []const u8, side: usize, rtl: bool = false };
+    const cases = [_]Case{
+        .{ .text = "margin-inline-start: 10px", .side = 3 },
+        // The caller's rtl is for :dir(); the sides follow `direction`.
+        .{ .text = "margin-inline-start: 10px", .side = 3, .rtl = true },
+        .{ .text = "direction: rtl; margin-inline-start: 10px", .side = 1 },
+        .{ .text = "direction: rtl; margin-inline-end: 10px", .side = 3 },
+        .{ .text = "writing-mode: vertical-rl; margin-block-start: 10px", .side = 1 },
+        .{ .text = "writing-mode: vertical-lr; margin-block-end: 10px", .side = 1 },
+        .{ .text = "writing-mode: vertical-rl; margin-inline-start: 10px", .side = 0 },
+        .{ .text = "writing-mode: vertical-rl; direction: rtl; margin-inline-start: 10px", .side = 2 },
+        .{ .text = "margin-block: 10px 0", .side = 0 },
+        // The later of a logical and a physical declaration wins.
+        .{ .text = "margin-left: 1px; margin-inline-start: 10px", .side = 3 },
+        .{ .text = "margin-inline-start: 1px; margin-left: 10px", .side = 3 },
+    };
+    for (cases) |case| {
+        var page = try onePage(&.{}, .{ .name = "p", .style = case.text, .rtl = case.rtl });
+        defer page.deinit();
+        const margin = page.style("p").edges.margin;
+        for (margin, 0..) |m, side| {
+            const expected: f32 = if (side == case.side) 10 else 0;
+            testing.expectEqual(expected, m.value.px) catch |err| {
+                std.debug.print("side {d} with {s}\n", .{ side, case.text });
+                return err;
+            };
+        }
+    }
+    // A direction inherited counts as the element's own.
+    {
+        var page = try onePage(&.{.{ .text = "div { direction: rtl } p { padding-inline-start: 4px }" }}, p_node);
+        defer page.deinit();
+        try testing.expectEqual(@as(f32, 4), page.style("p").edges.padding[1].px);
+        try testing.expectEqual(@as(f32, 0), page.style("p").edges.padding[3].px);
+    }
+}
+
+test "nesting" {
+    const tree = [_]Node{.{
+        .classes = &.{"a"},
+        .label = "a",
+        .children = &.{.{ .classes = &.{"b"}, .label = "b" }},
+    }};
+    const Case = struct { text: []const u8, a: u32, b: u32 };
+    const cases = [_]Case{
+        .{ .text = ".a { color: red; & .b { color: blue } }", .a = red, .b = blue },
+        // Declarations after a nested rule are the parent's, after it.
+        .{ .text = ".a { & .b { color: blue } color: red }", .a = red, .b = blue },
+        .{ .text = ".a { .b { color: blue } }", .a = black, .b = blue },
+        .{ .text = ".b { .a & { color: green } }", .a = black, .b = green },
+        .{ .text = ".a { @media (min-width: 1px) { color: green } }", .a = green, .b = green },
+        .{ .text = ".a { @media (min-width: 100000px) { color: green } }", .a = black, .b = black },
+        // & has the specificity of its parent's list, as :is() does.
+        .{ .text = ".a .b { color: red } #x, .a { & .b { color: blue } }", .a = black, .b = blue },
+    };
+    for (cases) |case| {
+        var page = try Page.init(&.{.{ .text = case.text }}, .{});
+        defer page.deinit();
+        try page.walk(&tree);
+        expectColour(&page, "a", case.a) catch |err| {
+            std.debug.print("  with {s}\n", .{case.text});
+            return err;
+        };
+        expectColour(&page, "b", case.b) catch |err| {
+            std.debug.print("  with {s}\n", .{case.text});
+            return err;
+        };
+    }
+}
+
+/// `before`, `open` `depth` times, `inner`, ` }` as often and `after`.
+fn nestedText(buffer: []u8, before: []const u8, open: []const u8, depth: usize, inner: []const u8, after: []const u8) []const u8 {
+    var w = std.Io.Writer.fixed(buffer);
+    w.writeAll(before) catch unreachable;
+    for (0..depth) |_| w.writeAll(open) catch unreachable;
+    w.writeAll(inner) catch unreachable;
+    for (0..depth) |_| w.writeAll(" }") catch unreachable;
+    w.writeAll(after) catch unreachable;
+    return w.buffered();
+}
+
+test "rules no deeper than 32 blocks in each other, deeper ones passed over" {
+    const Case = struct {
+        before: []const u8 = "",
+        open: []const u8,
+        inner: []const u8,
+        after: []const u8 = "",
+        /// The blocks the innermost rule is in besides those the opens
+        /// make: `before`'s, less the open that is the rule itself.
+        besides: i32 = 0,
+        deepest: u32,
+        deeper: u32,
+    };
+    const cases = [_]Case{
+        // A rule in group rules.
+        .{ .open = "@media all { ", .inner = "p { color: green }", .deepest = green, .deeper = black },
+        .{ .open = "@supports (color: red) { ", .inner = "p { color: green }", .deepest = green, .deeper = black },
+        .{ .open = "@layer { ", .inner = "p { color: green }", .deepest = green, .deeper = black },
+        .{ .before = "@layer { ", .open = "@media all { ", .inner = "p { color: green }", .after = " }", .besides = 1, .deepest = green, .deeper = black },
+        // A rule in style rules - the last `&` is the rule - the rules
+        // that hold it read.
+        .{ .before = "p { color: green; ", .open = "& { ", .inner = "color: red", .after = " }", .deepest = red, .deeper = green },
+        // Declarations in group rules in a style rule: a rule of `&` in
+        // the innermost.
+        .{ .before = "p { color: green; ", .open = "@media all { ", .inner = "color: red", .after = " }", .besides = 1, .deepest = red, .deeper = green },
+    };
+    var buffer: [64 * 40]u8 = undefined;
+    for (cases) |case| {
+        const deepest_opens: usize = @intCast(32 - case.besides);
+        const deepest = nestedText(&buffer, case.before, case.open, deepest_opens, case.inner, case.after);
+        try expectColourIn(&.{.{ .text = deepest }}, p_node, case.deepest);
+        const deeper = nestedText(&buffer, case.before, case.open, deepest_opens + 1, case.inner, case.after);
+        try expectColourIn(&.{.{ .text = deeper }}, p_node, case.deeper);
+    }
+}
+
+test "media, asked again when the cascade is reset" {
+    const tree = [_]Node{.{ .name = "p", .label = "p" }};
+    var page = try Page.init(&.{
+        .{ .text = "p { color: blue } @media (min-width: 2000px) { p { color: red } }" },
+        .{ .text = "p { background-color: green }", .media = "print" },
+    }, .{});
+    defer page.deinit();
+    try page.walk(&tree);
+    try expectColour(&page, "p", blue);
+    try testing.expectEqual(@as(u32, 0), page.style("p").background.color.argb);
+    var settings = page.cascade.settings;
+    settings.width = 2500;
+    page.cascade.reset(settings);
+    try page.walk(&tree);
+    try expectColour(&page, "p", red);
+    settings.print = true;
+    page.cascade.reset(settings);
+    try page.walk(&tree);
+    try testing.expectEqual(green, page.style("p").background.color.argb);
+    // The dark scheme.
+    var dark = try Page.init(&.{.{ .text = "@media (prefers-color-scheme: dark) { p { color: green } }" }}, .{ .dark = true });
+    defer dark.deinit();
+    try dark.walk(&tree);
+    try expectColour(&dark, "p", green);
+}
+
+test "imports, where they stand" {
+    // The imported sheet's rules before the sheet's own, in the layer
+    // the import names.
+    try expectColourIn(&.{.{ .text = "@import 'b.css' layer(x); p { color: blue }", .imports = &.{.{ .text = "p { color: red !important } div { color: green }" }} }}, p_node, red);
+    try expectColourIn(&.{.{ .text = "@import 'b.css' layer(x); p { color: blue }", .imports = &.{.{ .text = "#nothing, p { color: red }" }} }}, p_node, blue);
+    try expectColourIn(&.{.{ .text = "@import 'b.css'; p { color: blue }", .imports = &.{.{ .text = "p { color: red }" }} }}, p_node, blue);
+    // An import's layer stands where the import does among the sheet's
+    // layers.
+    try expectColourIn(&.{.{ .text = "@layer first; @import 'b.css' layer(second); @layer first { p { color: blue } }", .imports = &.{.{ .text = "p { color: red }" }} }}, p_node, red);
+    // Media of the import's.
+    try expectColourIn(&.{.{ .text = "@import 'b.css' (min-width: 100000px); p { color: blue }", .imports = &.{.{ .text = "p { color: red !important }" }} }}, p_node, blue);
+    // A sheet is never in itself.
+    const sheet = try sheet_module.parse(test_memory, "@import 'a.css';", .{});
+    defer sheet_module.dispose(sheet);
+    try testing.expect(!sheet.attach(0, sheet));
+    try testing.expect(!sheet.attach(1, sheet));
+}
+
+test "imports no deeper than 16, attached from the top down or from the bottom up" {
+    const max = sheet_module.max_import_depth;
+    try testing.expectEqual(16, max);
+    var chain: [max + 2]*sheet_module.Sheet = undefined;
+    for (&chain) |*one| one.* = try sheet_module.parse(test_memory, "@import 'next.css';", .{});
+    // From the top down: the 16th import taken, the 17th not.
+    for (1..max + 1) |i| try testing.expect(chain[i - 1].attach(0, chain[i]));
+    try testing.expect(!chain[max].attach(0, chain[max + 1]));
+    // A sheet that imports one of those is in itself.
+    try testing.expect(!chain[max].attach(0, chain[0]));
+    sheet_module.dispose(chain[0]);
+    sheet_module.dispose(chain[max + 1]);
+    // From the bottom up: 15 below the second, the first takes it, and
+    // nothing takes the first.
+    for (&chain) |*one| one.* = try sheet_module.parse(test_memory, "@import 'next.css';", .{});
+    var i: usize = max;
+    while (i > 1) : (i -= 1) try testing.expect(chain[i - 1].attach(0, chain[i]));
+    try testing.expect(chain[0].attach(0, chain[1]));
+    try testing.expect(!chain[max + 1].attach(0, chain[0]));
+    sheet_module.dispose(chain[0]);
+    sheet_module.dispose(chain[max + 1]);
+}
+
+test "scopes in scopes" {
+    const tree = [_]Node{.{
+        .name = "html",
+        .children = &.{
+            .{
+                .classes = &.{"card"},
+                .children = &.{
+                    .{ .classes = &.{"inner"}, .children = &.{.{ .name = "p", .label = "p1" }} },
+                    .{ .classes = &.{"limit"}, .children = &.{.{ .classes = &.{"inner"}, .children = &.{.{ .name = "p", .label = "p2" }} }} },
+                    .{ .children = &.{.{ .classes = &.{"inner"}, .children = &.{.{ .name = "p", .label = "p3" }} }} },
+                },
+            },
+            .{ .classes = &.{"inner"}, .children = &.{.{ .name = "p", .label = "p4" }} },
+        },
+    }};
+    const Case = struct { text: []const u8, colours: [4]u32 };
+    const cases = [_]Case{
+        // The inner start is looked for in the outer scope.
+        .{ .text = "@scope (.card) { @scope (.inner) { p { color: green } } }", .colours = .{ green, green, green, black } },
+        // Not past the outer scope's limit.
+        .{ .text = "@scope (.card) to (.limit) { @scope (.inner) { p { color: green } } }", .colours = .{ green, black, green, black } },
+        // :scope in the inner start is the outer root.
+        .{ .text = "@scope (.card) { @scope (:scope > .inner) { p { color: green } } }", .colours = .{ green, black, black, black } },
+        // An inner scope with no start is the outer root's.
+        .{ .text = "@scope (.card) { @scope { p { color: green } } }", .colours = .{ green, green, green, black } },
+        // Three deep.
+        .{ .text = "@scope (html) { @scope (.card) { @scope (.inner) { p { color: green } } } }", .colours = .{ green, green, green, black } },
+        // The nearer root wins: the inner scope's, one generation up,
+        // over html's, three or two up, though that rule comes later.
+        .{ .text = "@scope (.card) { @scope (.inner) { p { color: green } } } @scope (html) { p { color: red } }", .colours = .{ green, green, green, red } },
+    };
+    const labels = [_][]const u8{ "p1", "p2", "p3", "p4" };
+    for (cases) |case| {
+        var page = try Page.init(&.{.{ .text = case.text }}, .{});
+        defer page.deinit();
+        try page.walk(&tree);
+        for (labels, case.colours) |label, colour| {
+            expectColour(&page, label, colour) catch |err| {
+                std.debug.print("  {s} with {s}\n", .{ label, case.text });
+                return err;
+            };
+        }
+    }
+}
+
+/// `depth` divs in each other, labelled d0 down, the last with a p in it.
+fn divChain(nodes: []Node, labels: [][4]u8, depth: usize) []const Node {
+    nodes[depth] = .{ .name = "p", .label = "p" };
+    var i = depth;
+    while (i > 0) {
+        i -= 1;
+        const label = std.fmt.bufPrint(&labels[i], "d{d}", .{i}) catch unreachable;
+        nodes[i] = .{ .label = label, .children = nodes[i + 1 .. i + 2] };
+    }
+    return nodes[0..1];
+}
+
+test "the time a sheet takes grows with the elements, not with every way through them" {
+    const depth = 48;
+    var nodes: [depth + 1]Node = undefined;
+    var labels: [depth][4]u8 = undefined;
+    const tree = divChain(&nodes, &labels, depth);
+    var text_buffer: [512]u8 = undefined;
+    // :has() of twelve compounds over 48 elements in each other: every
+    // way through walked, 322 seconds. A div has it with eleven divs and
+    // the p below it: those 36 deep or less (the others black, not the
+    // colour they would inherit).
+    {
+        var page = try Page.init(&.{.{ .text = repeatedText(&text_buffer, "div { color: black } div:has(", "div ", 11, "p) { color: green }") }}, .{});
+        defer page.deinit();
+        try page.walk(tree);
+        for (0..depth) |i| try expectColour(&page, nodes[i].label, if (i <= 36) green else black);
+    }
+    // Ten @scope (span) in each other over 32 elements, no span in
+    // them: every way out tried, 17 seconds; here the 48.
+    {
+        var page = try Page.init(&.{.{ .text = nestedText(&text_buffer, "", "@scope (span) { ", 10, "p { color: green }", "") }}, .{});
+        defer page.deinit();
+        try page.walk(tree);
+        try expectColour(&page, "p", black);
+    }
+    // And ten @scope (div), every div a root.
+    {
+        var page = try Page.init(&.{.{ .text = nestedText(&text_buffer, "", "@scope (div) { ", 10, "p { color: green }", "") }}, .{});
+        defer page.deinit();
+        try page.walk(tree);
+        try expectColour(&page, "p", green);
+    }
+}
+
+/// `before`, `part` `count` times, and `after`.
+fn repeatedText(buffer: []u8, before: []const u8, part: []const u8, count: usize, after: []const u8) []const u8 {
+    var w = std.Io.Writer.fixed(buffer);
+    w.writeAll(before) catch unreachable;
+    for (0..count) |_| w.writeAll(part) catch unreachable;
+    w.writeAll(after) catch unreachable;
+    return w.buffered();
+}
+
+test "layers no deeper than 32, whether nested or named a.b.c" {
+    var buffer: [64 * 40]u8 = undefined;
+    // `@layer l.l.l...` with 32 names, and with 33.
+    try expectColourIn(&.{.{ .text = repeatedText(&buffer, "@layer l", ".l", 31, " { p { color: green } }") }}, p_node, green);
+    try expectColourIn(&.{.{ .text = repeatedText(&buffer, "@layer l", ".l", 32, " { p { color: green } }") }}, p_node, black);
+    // Names in nested layers count with them: 31 deep, then `a.b`.
+    try expectColourIn(&.{.{ .text = nestedText(&buffer, "", "@layer { ", 30, "@layer a.b { p { color: green } }", "") }}, p_node, green);
+    try expectColourIn(&.{.{ .text = nestedText(&buffer, "", "@layer { ", 31, "@layer a.b { p { color: green } }", "") }}, p_node, black);
+    // A statement with a name too deep names none: `y` then comes after
+    // `x`, and wins.
+    const fits = repeatedText(&buffer, "@layer l", ".l", 31, ", y; @layer x { p { color: red } } @layer y { p { color: green } }");
+    try expectColourIn(&.{.{ .text = fits }}, p_node, red);
+    const too_deep = repeatedText(&buffer, "@layer l", ".l", 32, ", y; @layer x { p { color: red } } @layer y { p { color: green } }");
+    try expectColourIn(&.{.{ .text = too_deep }}, p_node, green);
+}
+
+test "pseudo-elements" {
+    const sheet = [_]Sheet{.{ .text =
+        \\p::before { content: "x"; color: red }
+        \\p::after { color: red }
+        \\p { color: blue }
+        \\li::marker { color: green }
+    }};
+    var page = try Page.init(&sheet, .{});
+    defer page.deinit();
+    const tree = [_]Node{ .{ .name = "p", .label = "p" }, .{ .name = "li", .label = "li", .style = "color: purple" } };
+    try page.walk(&tree);
+    const p = page.of("p");
+    try testing.expectEqual(blue, p.style.?.text.color.argb);
+    try testing.expectEqual(red, p.before.?.text.color.argb);
+    // ::after with no content makes no box.
+    try testing.expect(p.after == null);
+    const li = page.of("li");
+    try testing.expectEqual(green, li.marker.?.text.color.argb);
+    try testing.expect(li.before == null);
+    // A pseudo-element no rule names inherits from its element.
+    try testing.expectEqual(blue, p.marker.?.text.color.argb);
+}
+
+test ":has() and the walk that looks ahead" {
+    const sheet = [_]Sheet{.{ .text =
+        \\div:has(> p.x) { color: red }
+        \\div:has(.deep) { background-color: green }
+        \\p:has(+ span) { color: blue }
+        \\p:nth-last-child(1 of .x) { color: purple }
+    }};
+    const tree = [_]Node{
+        .{ .label = "with", .children = &.{
+            .{ .name = "p", .label = "first" },
+            .{ .name = "span" },
+            .{ .name = "p", .classes = &.{"x"}, .label = "x" },
+            .{ .name = "p", .label = "last" },
+        } },
+        .{ .label = "without", .children = &.{.{ .children = &.{.{ .classes = &.{"deep"} }} }} },
+    };
+    var page = try Page.init(&sheet, .{});
+    defer page.deinit();
+    try testing.expect(try page.cascade.usesLookAhead());
+    try page.walk(&tree);
+    try expectColour(&page, "with", red);
+    try expectColour(&page, "without", black);
+    try testing.expectEqual(green, page.style("without").background.color.argb);
+    try testing.expectEqual(@as(u32, 0), page.style("with").background.color.argb);
+    try expectColour(&page, "first", blue);
+    try expectColour(&page, "x", purple);
+    try expectColour(&page, "last", red);
+}
+
+test "styles shared by elements whose values are the same" {
+    var nodes: [200]Node = undefined;
+    for (&nodes, 0..) |*n, i| n.* = .{ .name = "p", .classes = if (i % 2 == 0) &.{"even"} else &.{} };
+    const tree = [_]Node{.{ .children = &nodes }};
+    var page = try Page.init(&.{.{ .text = ".even { color: red } p { margin: 1em }" }}, .{});
+    defer page.deinit();
+    try page.walk(&tree);
+    const counts = page.cascade.counts();
+    // The div, an even p, an odd one, and the even ones' ::marker - red,
+    // the rest initial. The odd ones' ::marker is the div's style.
+    try testing.expectEqual(@as(usize, 4), counts.styles);
+    try testing.expect(page.of("").marker != null);
+}

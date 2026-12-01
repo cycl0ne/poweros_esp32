@@ -14,6 +14,20 @@ pub const tokens = @import("tokens.zig");
 pub const syntax = @import("syntax.zig");
 pub const anb = @import("anb.zig");
 pub const colour = @import("colour.zig");
+pub const values = @import("values.zig");
+pub const calc = @import("calc.zig");
+pub const grammar = @import("grammar.zig");
+pub const properties = @import("properties.zig");
+pub const serialize = @import("serialize.zig");
+pub const element = @import("element.zig");
+pub const computed = @import("computed.zig");
+pub const media = @import("media.zig");
+pub const custom = @import("custom.zig");
+pub const supports = @import("supports.zig");
+pub const intern = @import("intern.zig");
+pub const selectors = @import("selectors.zig");
+pub const sheet = @import("sheet.zig");
+pub const cascade = @import("cascade.zig");
 
 test {
     _ = memory;
@@ -22,5 +36,20 @@ test {
     _ = syntax;
     _ = anb;
     _ = colour;
+    _ = values;
+    _ = calc;
+    _ = grammar;
+    _ = properties;
+    _ = serialize;
+    _ = element;
+    _ = computed;
+    _ = media;
+    _ = custom;
+    _ = supports;
+    _ = intern;
+    _ = selectors;
+    _ = sheet;
+    _ = cascade;
     _ = @import("tests/suite.zig");
+    _ = @import("tests/wpt.zig");
 }

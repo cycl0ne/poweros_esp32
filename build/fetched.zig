@@ -187,6 +187,15 @@ pub fn cssTestsDir(b: *std.Build) ?[]const u8 {
     return path;
 }
 
+/// Where scripts/fetch-wpt.sh put web-platform-tests, if it has: the
+/// `css` module's host tests read their parsing tests as data.
+pub fn wptDir(b: *std.Build) ?[]const u8 {
+    const io = b.graph.io;
+    const path = b.pathFromRoot("toolchain/wpt");
+    std.Io.Dir.cwd().access(io, b.pathJoin(&.{ path, "commit" }), .{}) catch return null;
+    return path;
+}
+
 /// Where scripts/fetch-emoji.sh put the emoji list and the annotation
 /// files, if it has.
 pub fn emojiDir(b: *std.Build) ?[]const u8 {
