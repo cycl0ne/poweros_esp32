@@ -364,6 +364,11 @@ instead, and nothing has to be set for it:
   the port, in the system's font, each line clearing the width before it
   is written. It stops when the cold-start modules have run and the
   display driver has the screen, so the picture comes up clean.
+- A Guru that stops the machine after that is drawn on the same screen
+  again, from its top row over whatever is there: the machine's last
+  words, where nothing else can read them. A display that flips between
+  the firmware's buffer and a frame of its own shows them only while
+  the firmware's is the one shown.
 - Everything from before that is in the log, which `Log` shows once there
   is a shell to run it in, and `Log TO <file>` saves. `Run >NIL: Log
   FOLLOW TO <file>` keeps writing it to a disk as it comes, each piece put
