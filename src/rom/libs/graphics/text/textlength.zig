@@ -20,7 +20,8 @@ const softStyles = _text.softStyles;
 /// ```
 ///
 /// SINCE: 0.11, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-/// when wanted since 0.41, text a font shapes since 0.42. LVO -136.
+/// when wanted since 0.41, text a font shapes since 0.42, letter and
+/// word spacing since 0.58 (counted as `Text` puts it). LVO -136.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort. Its font and text style decide the answer.
@@ -83,5 +84,5 @@ pub fn TextLength(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: 
         rp.last_error = graphics.GERR_NO_FONT;
         return 0;
     };
-    return _text.measure(gb, font, rp.text_style, string, count).width;
+    return _text.measure(gb, font, rp.text_style, string, count, _text.spacingOf(rp)).width;
 }

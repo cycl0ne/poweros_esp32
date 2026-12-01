@@ -21,7 +21,9 @@ const utf8 = sdk.utility.utf8;
 /// ```
 ///
 /// SINCE: 0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-/// when wanted since 0.41, text a font shapes since 0.42. LVO -172.
+/// when wanted since 0.41, text a font shapes since 0.42, letter and
+/// word spacing since 0.58 (a piece's own, from its start, as `Text`
+/// would put it). LVO -172.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort. Its font and text style decide the answer.
@@ -135,11 +137,12 @@ pub fn TextFit(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32
     // Backward, the string points at the last byte and the walk goes down
     // from the end.
     const bytes = if (backward) (string - (count - 1))[0..count] else string[0..count];
-    // A font that shapes its text: the piece that fits is one that fits
-    // shaped by itself, as it will be drawn.
-    if (shaped.wanted(font)) {
+    // A font that shapes its text, or a text with spacing: the piece
+    // that fits is one that fits laid out by itself, as it will be drawn.
+    const spacing = _text.spacingOf(rp);
+    if (shaped.wanted(font) or spacing.any()) {
         var taken = _text.Measure{};
-        if (shaped.fit(gb, font, rp.text_style, bytes, backward, room_w, &taken)) |fits| {
+        if (shaped.fit(gb, font, rp.text_style, bytes, backward, room_w, &taken, spacing)) |fits| {
             const line_height: i32 = font.image.height;
             const base: i32 = font.image.baseline;
             out.* = .{

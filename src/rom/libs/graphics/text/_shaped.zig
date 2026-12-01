@@ -67,6 +67,17 @@
 //! what came after it, so it may be a little wider by itself than it
 //! was in the text: the piece that fits is found in the whole, then
 //! measured by itself and shortened a cluster at a time until it does.
+//!
+//! **Letter and word spacing** (`spaceOut`, since 0.58). What a RastPort
+//! puts after each cluster, and after each word separator as well, is
+//! given to the last glyph of the cluster, as whole pixels: the spacing
+//! in 64ths of a pixel is added up from the text's start, and each glyph
+//! moves the point on by what the sum comes to, rounded, less what it
+//! came to before. Every way through a text - drawn, measured, fitted,
+//! a place found - steps by the same glyphs (`stepOf`), so they agree.
+//! A text with spacing is laid out this way in every font, one that
+//! does not shape its text too: there a glyph is placed for each
+//! character, as the other way draws it.
 
 const sdk = @import("sdk");
 const graphics = sdk.graphics;
@@ -99,7 +110,53 @@ pub const Placed = struct {
     x: i32,
     /// and rows up.
     y: i32,
+    /// What the letter and word spacing move the point on past it, in
+    /// whole pixels: none but on the last glyph of a cluster.
+    spacing: i32 = 0,
 };
+
+/// What a RastPort puts after each cluster, and after each word
+/// separator as well, in 64ths of a pixel.
+pub const Spacing = struct {
+    letter: i32 = 0,
+    word: i32 = 0,
+
+    /// Whether there is any.
+    pub fn any(spacing: Spacing) bool {
+        return spacing.letter != 0 or spacing.word != 0;
+    }
+};
+
+/// The spacing put into a laid-out text: on the last glyph of each
+/// cluster, the whole pixels by which the spacing added up to the end of
+/// the cluster, rounded, is more than it was before - `word` too where
+/// the cluster is a word separator. `bytes` is the text that was laid
+/// out.
+pub fn spaceOut(placed: []Placed, bytes: []const u8, spacing: Spacing) void {
+    if (!spacing.any()) return;
+    var total: i64 = 0;
+    for (placed, 0..) |*entry, at| {
+        if (at + 1 < placed.len and placed[at + 1].cluster == entry.cluster) continue;
+        const before = wholePixels(total);
+        total += spacing.letter;
+        if (entry.cluster < bytes.len and isWordSeparator(utf8.read(bytes[entry.cluster..]).char)) total += spacing.word;
+        entry.spacing = wholePixels(total) - before;
+    }
+}
+
+/// 64ths of a pixel as whole pixels, the half rounded up.
+fn wholePixels(sixty_fourths: i64) i32 {
+    return @intCast(@divFloor(sixty_fourths + 32, 64));
+}
+
+/// The word separators of CSS Text: the space, the no-break space, and
+/// the word separators of Ethiopic, Aegean, Ugaritic and Phoenician.
+fn isWordSeparator(char: u32) bool {
+    return switch (char) {
+        0x20, 0xA0, 0x1361, 0x10100, 0x10101, 0x1039F, 0x1091F => true,
+        else => false,
+    };
+}
 
 /// A laid-out text.
 pub const Line = struct {
@@ -458,10 +515,10 @@ fn shapesAlone(gb: *GraphicsBase, font: *const TextFont, cluster: []const u8, sc
 }
 
 /// How far the point moves past a glyph: its advance and what the style
-/// adds to one. A glyph with no advance - a mark on its letter - gets
-/// none from the style either.
+/// adds to one, and the spacing after it. A glyph with no advance - a
+/// mark on its letter - gets none from the style.
 pub fn stepOf(entry: *const Placed, look: Look) i32 {
-    return if (entry.advance != 0) entry.advance + look.extra else 0;
+    return (if (entry.advance != 0) entry.advance + look.extra else 0) + entry.spacing;
 }
 
 /// The room one more glyph takes after `m`: `m` grown by it, as
@@ -617,13 +674,16 @@ pub fn offsetAt(line: *const TextFont, style: graphics.FontStyle, placed: []cons
 /// - `backward` - the piece is taken from the end.
 /// - `room_w` - the columns there are; below 0 for any number.
 /// - `room` - where the piece's measure goes.
-pub fn fit(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, bytes: []const u8, backward: bool, room_w: i32, room: *Measure) ?u32 {
+/// - `spacing` - the RastPort's letter and word spacing, put into each
+///   piece from its start.
+pub fn fit(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, bytes: []const u8, backward: bool, room_w: i32, room: *Measure, spacing: Spacing) ?u32 {
     var take: usize = if (room_w < 0) bytes.len else @min(bytes.len, first_take);
     while (true) {
         // A piece of the text that is more than fits, or all of it.
         take = if (backward) bytes.len - boundaryUpTo(bytes, bytes.len - take) else boundaryFrom(bytes, take);
         const piece = if (backward) bytes[bytes.len - take ..] else bytes[0..take];
         const laid = layOut(gb, line, piece.ptr, @intCast(piece.len)) orelse return null;
+        spaceOut(laid.placed, piece, spacing);
         const whole = measure(line, style, laid.placed);
         if (room_w < 0 or whole.max_x - whole.min_x <= room_w) {
             free(gb, laid);
@@ -640,6 +700,7 @@ pub fn fit(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, 
         while (fits != 0) {
             const part = if (backward) piece[piece.len - fits ..] else piece[0..fits];
             const alone = layOut(gb, line, part.ptr, @intCast(part.len)) orelse return null;
+            spaceOut(alone.placed, part, spacing);
             const taken = measure(line, style, alone.placed);
             free(gb, alone);
             if (taken.max_x - taken.min_x <= room_w) {

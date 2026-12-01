@@ -18,7 +18,8 @@ const _text = @import("_text.zig");
 /// ```
 ///
 /// SINCE: 0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-/// when wanted since 0.41, text a font shapes since 0.42. LVO -168.
+/// when wanted since 0.41, text a font shapes since 0.42, letter and
+/// word spacing since 0.58 (counted as `Text` puts it). LVO -168.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort. Its font and text style decide the answer.
@@ -94,7 +95,7 @@ pub fn TextExtent(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: 
         rp.last_error = graphics.GERR_NO_FONT;
         return;
     };
-    const room = _text.measure(gb, font, rp.text_style, string, count);
+    const room = _text.measure(gb, font, rp.text_style, string, count, _text.spacingOf(rp));
     const height: i32 = font.image.height;
     const base: i32 = font.image.baseline;
     out.* = .{

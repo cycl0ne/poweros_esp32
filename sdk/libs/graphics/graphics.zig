@@ -751,6 +751,22 @@ pub const TEXTDIR_LEFT_TO_RIGHT: u32 = 0;
 /// A text that reads from right to left.
 pub const TEXTDIR_RIGHT_TO_LEFT: u32 = 1;
 
+/// `i32` to set, `*i32` to get: what is put after each cluster of the
+/// text drawn through the RastPort - what a reader takes for one
+/// character, a letter with its marks - in 64ths of a pixel: CSS's
+/// `letter-spacing`, the Amiga's `TxSpacing`. Less than 0 draws the
+/// letters closer. A RastPort is made with 0. Along a text the spacing
+/// is added up and each cluster moved by the whole pixels its share
+/// comes to, so `Text`, `TextLength`, `TextExtent`, `TextFit`,
+/// `TextOffsetToX` and `TextXToOffset` agree on every place in it.
+pub const RPTAG_LetterSpacing = RPTAG_Dummy + 28;
+/// `i32` to set, `*i32` to get: what is put after each word separator
+/// as well, in 64ths of a pixel - after the space, the no-break space,
+/// and the word separators of Ethiopic, Aegean, Ugaritic and
+/// Phoenician: CSS's `word-spacing`, and the room a justified line
+/// shares out between its words. A RastPort is made with 0.
+pub const RPTAG_WordSpacing = RPTAG_Dummy + 29;
+
 /// What a hook that paints an empty area is told.
 ///
 /// The hook draws **through the RastPort it is handed**, with the ordinary

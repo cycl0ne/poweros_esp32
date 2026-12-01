@@ -486,10 +486,12 @@ pub fn growBack(m: Measure, glyph: *const Glyph, extra: i32, smear: i32, lean: i
 /// - `style` - the RastPort's style; what a font already is is left out.
 /// - `string` - the text, UTF-8.
 /// - `count` - its length in bytes.
-pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontStyle, string: [*]const u8, count: u32) Measure {
-    if (shaped.wanted(font)) {
+/// - `spacing` - the RastPort's letter and word spacing (`spacingOf`).
+pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontStyle, string: [*]const u8, count: u32, spacing: shaped.Spacing) Measure {
+    if (shaped.wanted(font) or spacing.any()) {
         if (shaped.layOut(gb, font, string, count)) |line| {
             defer shaped.free(gb, line);
+            shaped.spaceOut(line.placed, string[0..count], spacing);
             return shaped.measure(font, style, line.placed);
         }
     }
@@ -503,6 +505,11 @@ pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontSty
         m = grow(m, found.glyph, look.extra, look.smear, look.lean);
     }
     return m;
+}
+
+/// The letter and word spacing a RastPort puts into its text.
+pub fn spacingOf(rp: *const RastPort) shaped.Spacing {
+    return .{ .letter = rp.letter_spacing, .word = rp.word_spacing };
 }
 
 /// Which styles can still be asked for: the ones the font was not already

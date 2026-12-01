@@ -3441,6 +3441,99 @@ test "measuring text: the room it takes, and how much of it fits" {
     try tearDown(gb);
 }
 
+test "revision 58: letter and word spacing in 64ths of a pixel, after each cluster and each word separator" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    var pixels: [128 * 8 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{
+        .pixels = &pixels,
+        .width = 128,
+        .height = 8,
+        .pitch = 256,
+        .size_bytes = pixels.len,
+        .format = .rgb565,
+    };
+    var apart: [128 * 8 * 2]u8 = @splat(0);
+    var apart_surface = surface;
+    apart_surface.pixels = &apart;
+    const font = base(gb).OpenFont(&.{ .name = graphics.POSPAZNAME, .y_size = 8 }) orelse return error.NoFont;
+    // Two pixels after each letter, from birth.
+    const tags = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(font) },
+        .{ .tag = graphics.RPTAG_LetterSpacing, .data = 2 * 64 },
+        .{},
+    };
+    const rp = base(gb).CreateRastPortTagList(&tags) orelse return error.NoRastPort;
+    const plain_tags = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&apart_surface) },
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(font) },
+        .{},
+    };
+    const plain = base(gb).CreateRastPortTagList(&plain_tags) orelse return error.NoRastPort;
+
+    var letter: i32 = 0;
+    var word: i32 = 99;
+    const ask = [_]TagItem{
+        .{ .tag = graphics.RPTAG_LetterSpacing, .data = @intFromPtr(&letter) },
+        .{ .tag = graphics.RPTAG_WordSpacing, .data = @intFromPtr(&word) },
+        .{},
+    };
+    base(gb).GetRPAttrs(rp, &ask);
+    try testing.expectEqual(@as(i32, 128), letter);
+    try testing.expectEqual(@as(i32, 0), word);
+
+    // After the last letter too; measured as it is drawn.
+    try testing.expectEqual(@as(i32, 30), base(gb).TextLength(rp, "abc", 3));
+    var room: graphics.TextExtent = .{};
+    base(gb).TextExtent(rp, "abc", 3, &room);
+    try testing.expectEqual(@as(i32, 30), room.width);
+    // A place is past the spacing of the letters before it, and a
+    // column is the place nearest it.
+    try testing.expectEqual(@as(i32, 20), base(gb).TextOffsetToX(rp, "abc", 3, 2));
+    try testing.expectEqual(@as(u32, 2), base(gb).TextXToOffset(rp, "abc", 3, 19));
+    try testing.expectEqual(@as(u32, 1), base(gb).TextXToOffset(rp, "abc", 3, 14));
+    // What fits counts it.
+    try testing.expectEqual(@as(u32, 2), base(gb).TextFit(rp, "abcd", 4, &room, null, graphics.TEXT_FORWARD, 29, 0));
+    try testing.expectEqual(@as(i32, 20), room.width);
+    // Drawn: each letter where it would stand drawn by itself, and the
+    // point past the last one's spacing.
+    base(gb).Move(rp, 0, 6);
+    base(gb).Text(rp, "ab", 2);
+    var point: graphics.Point = .{};
+    base(gb).GetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Cursor, .data = @intFromPtr(&point) }, .{} });
+    try testing.expectEqual(@as(i32, 20), point.x);
+    base(gb).Move(plain, 0, 6);
+    base(gb).Text(plain, "a", 1);
+    base(gb).Move(plain, 10, 6);
+    base(gb).Text(plain, "b", 1);
+    try testing.expectEqualSlices(u8, &apart, &pixels);
+
+    // Word spacing: after a space as well, and only there.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 0 }, .{ .tag = graphics.RPTAG_WordSpacing, .data = 4 * 64 }, .{} });
+    try testing.expectEqual(@as(i32, 3 * 8 + 4), base(gb).TextLength(rp, "a b", 3));
+    try testing.expectEqual(@as(i32, 3 * 8), base(gb).TextLength(rp, "a-b", 3));
+    try testing.expectEqual(@as(i32, 8 + 8 + 4), base(gb).TextOffsetToX(rp, "a b", 3, 2));
+    // Half a pixel after each letter: a whole one after every second.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 32 }, .{ .tag = graphics.RPTAG_WordSpacing, .data = 0 }, .{} });
+    try testing.expectEqual(@as(i32, 32 + 2), base(gb).TextLength(rp, "aaaa", 4));
+    try testing.expectEqual(@as(i32, 8 + 1), base(gb).TextOffsetToX(rp, "aaaa", 4, 1));
+    try testing.expectEqual(@as(i32, 16 + 1), base(gb).TextOffsetToX(rp, "aaaa", 4, 2));
+    try testing.expectEqual(@as(i32, 24 + 2), base(gb).TextOffsetToX(rp, "aaaa", 4, 3));
+    // Less than 0 draws them closer.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = @as(u32, @bitCast(@as(i32, -64))) }, .{} });
+    try testing.expectEqual(@as(i32, 3 * 7), base(gb).TextLength(rp, "abc", 3));
+    // A letter with its mark is one cluster, spaced once.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 2 * 64 }, .{} });
+    try testing.expectEqual(@as(i32, 8 + 2), base(gb).TextLength(rp, "e\u{301}", 3));
+
+    base(gb).FreeRastPort(plain);
+    base(gb).FreeRastPort(rp);
+    base(gb).CloseFont(font);
+    try tearDown(gb);
+}
+
 /// How many pixels of a surface are exactly this colour.
 fn countOf(surface: *const rtg.Surface, colour: u16) u32 {
     var n: u32 = 0;

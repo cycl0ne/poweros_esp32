@@ -116,13 +116,16 @@ pub const LIBRARY_VERSION = 0;
 /// smooth scale of an `rgba32` picture, or on to an `rgba32` surface, is
 /// drawn by every core as one of `bgra32` is. 57: a smooth `BitMapScale`
 /// a board's engine takes is stored by it (`RTGPIXF_STORE`), each pixel
-/// replaced, as the library draws it. The version stays 0 until there is
-/// something to demand of it.
-pub const LIBRARY_REVISION = 57;
+/// replaced, as the library draws it. 58: letter and word spacing
+/// (`RPTAG_LetterSpacing`, `RPTAG_WordSpacing`, in 64ths of a pixel), put
+/// after each cluster and each word separator by `Text` and the calls
+/// that measure, fit and find places in a text alike. The version stays
+/// 0 until there is something to demand of it.
+pub const LIBRARY_REVISION = 58;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.
-const BUILD_DATE = "27.11.2026";
+const BUILD_DATE = "01.12.2026";
 
 /// The `$VER:` string, NUL first so that a scan of the image finds it and
 /// `id_string` can start one byte in as a plain C string.

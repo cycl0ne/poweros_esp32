@@ -2272,7 +2272,8 @@ fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastPort
 
 **SINCE**
 
-0.2, `RPTAG_TextDirection` since 0.42. LVO -20.
+0.2, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
+and `RPTAG_WordSpacing` since 0.58. LVO -20.
 
 **INPUTS**
 
@@ -2289,6 +2290,9 @@ fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastPort
   - `RPTAG_DrMd` (`DrawMode`) - default `.copy`.
   - `RPTAG_TextDirection` - how its text reads, default
     `TEXTDIR_LEFT_TO_RIGHT`.
+  - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
+    pixel) - what its text calls put after each cluster and after
+    each word separator; default 0.
 
   The first of Surface, BitMap and Board that is present wins; with
   none of them the View is used.
@@ -3643,7 +3647,8 @@ fn GetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 
 **SINCE**
 
-0.4, `RPTAG_TextDirection` since 0.42. LVO -36.
+0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
+and `RPTAG_WordSpacing` since 0.58. LVO -36.
 
 **INPUTS**
 
@@ -3652,6 +3657,8 @@ fn GetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
   value goes**, not the value:
   - `RPTAG_APen`, `RPTAG_BPen`, `RPTAG_DrMd`, `RPTAG_Format`,
     `RPTAG_TextDirection` - `*u32`
+  - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` - `*i32`, 64ths of a
+    pixel
   - `RPTAG_ClipRect`, `RPTAG_Bounds` - `*Rect`
   - `RPTAG_Surface`, `RPTAG_BitMap` - `*usize`, and `BitMap` is 0 for a
     surface that is plain memory
@@ -4937,7 +4944,8 @@ fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 
 **SINCE**
 
-0.4, `RPTAG_TextDirection` since 0.42. LVO -32.
+0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
+and `RPTAG_WordSpacing` since 0.58. LVO -32.
 
 **INPUTS**
 
@@ -4951,6 +4959,9 @@ fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
     the text drawn through the RastPort reads, which a font that
     shapes its text is told. Text is drawn from the point to the
     right either way.
+  - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
+    pixel) - what the text calls put after each cluster, and after
+    each word separator as well.
 
   These are the same tags that make a RastPort, so what can be set at
   birth can be changed afterwards and is spelled the same way.
@@ -5142,7 +5153,8 @@ fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) void
 
 0.11, UTF-8 since 0.38, fonts of 32-bit colour since 0.39,
 fallback fonts since 0.40, glyphs made when wanted since 0.41, text
-a font shapes since 0.42. LVO -132.
+a font shapes since 0.42, letter and word spacing since 0.58.
+LVO -132.
 
 **INPUTS**
 
@@ -5240,6 +5252,18 @@ widen each glyph that moves the point, and no other. Without memory
 for the glyphs, or when the hook cannot shape this time, this one
 text is drawn a glyph a character.
 
+**Letter and word spacing** (`RPTAG_LetterSpacing`,
+`RPTAG_WordSpacing`): what the RastPort puts after each cluster, and
+after each word separator as well, in 64ths of a pixel, is added up
+along the text, and each cluster moves the point on by the whole
+pixels its share comes to - so half a pixel is a pixel after every
+second letter, and the measuring calls count the same pixels. The
+underline runs under the spacing too. A text with spacing is laid
+out as a font that shapes lays one out, in any font: a glyph for each
+character where the font has no hook. Without the memory to lay it
+out, and for a text of more than a megabyte, the text is drawn
+without its spacing, a glyph a character.
+
 **A text laid out is kept.** A font on the list keeps the texts last
 laid out in it, the ones used again the longest: a text drawn or
 measured again is taken from there, and the hooks are not asked
@@ -5306,7 +5330,8 @@ fn TextExtent(_: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32, 
 **SINCE**
 
 0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-when wanted since 0.41, text a font shapes since 0.42. LVO -168.
+when wanted since 0.41, text a font shapes since 0.42, letter and
+word spacing since 0.58 (counted as `Text` puts it). LVO -168.
 
 **INPUTS**
 
@@ -5397,7 +5422,9 @@ fn TextFit(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32, ou
 **SINCE**
 
 0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-when wanted since 0.41, text a font shapes since 0.42. LVO -172.
+when wanted since 0.41, text a font shapes since 0.42, letter and
+word spacing since 0.58 (a piece's own, from its start, as `Text`
+would put it). LVO -172.
 
 **INPUTS**
 
@@ -5572,7 +5599,8 @@ fn TextLength(_: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) 
 **SINCE**
 
 0.11, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-when wanted since 0.41, text a font shapes since 0.42. LVO -136.
+when wanted since 0.41, text a font shapes since 0.42, letter and
+word spacing since 0.58 (counted as `Text` puts it). LVO -136.
 
 **INPUTS**
 
@@ -5651,7 +5679,8 @@ fn TextOffsetToX(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8,
 
 **SINCE**
 
-0.42. LVO -352.
+0.42, letter and word spacing since 0.58: a place lies past
+the spacing of the clusters before it. LVO -352.
 
 **INPUTS**
 
@@ -5744,7 +5773,8 @@ fn TextXToOffset(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8,
 
 **SINCE**
 
-0.42. LVO -356.
+0.42, letter and word spacing since 0.58: a cluster's room
+takes in the spacing after it. LVO -356.
 
 **INPUTS**
 

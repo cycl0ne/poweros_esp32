@@ -128,6 +128,11 @@ pub const RastPort = extern struct {
     /// How the text drawn through it reads: `TEXTDIR_LEFT_TO_RIGHT` or
     /// `TEXTDIR_RIGHT_TO_LEFT`.
     text_direction: u32,
+    /// What is put after each cluster, and after each word separator as
+    /// well, in 64ths of a pixel (`RPTAG_LetterSpacing`,
+    /// `RPTAG_WordSpacing`).
+    letter_spacing: i32,
+    word_spacing: i32,
     /// The batch this RastPort has open (`BeginDraw`), and how deep it
     /// is nested. While one is open the rows written are gathered in the
     /// bitmap rather than handed to the display, and `EndDraw` hands on

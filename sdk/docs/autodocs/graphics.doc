@@ -1815,7 +1815,8 @@ graphics.library/XorRegionRegion
 	    fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastPort
 
    SINCE
-	0.2, `RPTAG_TextDirection` since 0.42. LVO -20.
+	0.2, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
+	and `RPTAG_WordSpacing` since 0.58. LVO -20.
 
    INPUTS
 	- `tag_list` - what to make it on and what state to give it, or null
@@ -1831,6 +1832,9 @@ graphics.library/XorRegionRegion
 	  - `RPTAG_DrMd` (`DrawMode`) - default `.copy`.
 	  - `RPTAG_TextDirection` - how its text reads, default
 	    `TEXTDIR_LEFT_TO_RIGHT`.
+	  - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
+	    pixel) - what its text calls put after each cluster and after
+	    each word separator; default 0.
 
 	  The first of Surface, BitMap and Board that is present wins; with
 	  none of them the View is used.
@@ -2897,7 +2901,8 @@ graphics.library/XorRegionRegion
 	    fn GetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 
    SINCE
-	0.4, `RPTAG_TextDirection` since 0.42. LVO -36.
+	0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
+	and `RPTAG_WordSpacing` since 0.58. LVO -36.
 
    INPUTS
 	- `rp` - the RastPort to read.
@@ -2905,6 +2910,8 @@ graphics.library/XorRegionRegion
 	  value goes**, not the value:
 	  - `RPTAG_APen`, `RPTAG_BPen`, `RPTAG_DrMd`, `RPTAG_Format`,
 	    `RPTAG_TextDirection` - `*u32`
+	  - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` - `*i32`, 64ths of a
+	    pixel
 	  - `RPTAG_ClipRect`, `RPTAG_Bounds` - `*Rect`
 	  - `RPTAG_Surface`, `RPTAG_BitMap` - `*usize`, and `BitMap` is 0 for a
 	    surface that is plain memory
@@ -3918,7 +3925,8 @@ graphics.library/XorRegionRegion
 	    fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 
    SINCE
-	0.4, `RPTAG_TextDirection` since 0.42. LVO -32.
+	0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
+	and `RPTAG_WordSpacing` since 0.58. LVO -32.
 
    INPUTS
 	- `rp` - the RastPort to change.
@@ -3931,6 +3939,9 @@ graphics.library/XorRegionRegion
 	    the text drawn through the RastPort reads, which a font that
 	    shapes its text is told. Text is drawn from the point to the
 	    right either way.
+	  - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
+	    pixel) - what the text calls put after each cluster, and after
+	    each word separator as well.
 
 	  These are the same tags that make a RastPort, so what can be set at
 	  birth can be changed afterwards and is spelled the same way.
@@ -4079,7 +4090,8 @@ graphics.library/XorRegionRegion
    SINCE
 	0.11, UTF-8 since 0.38, fonts of 32-bit colour since 0.39,
 	fallback fonts since 0.40, glyphs made when wanted since 0.41, text
-	a font shapes since 0.42. LVO -132.
+	a font shapes since 0.42, letter and word spacing since 0.58.
+	LVO -132.
 
    INPUTS
 	- `rp` - the RastPort. Its font, pens, draw mode, style and clip decide
@@ -4174,6 +4186,18 @@ graphics.library/XorRegionRegion
 	for the glyphs, or when the hook cannot shape this time, this one
 	text is drawn a glyph a character.
 
+	**Letter and word spacing** (`RPTAG_LetterSpacing`,
+	`RPTAG_WordSpacing`): what the RastPort puts after each cluster, and
+	after each word separator as well, in 64ths of a pixel, is added up
+	along the text, and each cluster moves the point on by the whole
+	pixels its share comes to - so half a pixel is a pixel after every
+	second letter, and the measuring calls count the same pixels. The
+	underline runs under the spacing too. A text with spacing is laid
+	out as a font that shapes lays one out, in any font: a glyph for each
+	character where the font has no hook. Without the memory to lay it
+	out, and for a text of more than a megabyte, the text is drawn
+	without its spacing, a glyph a character.
+
 	**A text laid out is kept.** A font on the list keeps the texts last
 	laid out in it, the ones used again the longest: a text drawn or
 	measured again is taken from there, and the hooks are not asked
@@ -4228,7 +4252,8 @@ graphics.library/XorRegionRegion
 
    SINCE
 	0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-	when wanted since 0.41, text a font shapes since 0.42. LVO -168.
+	when wanted since 0.41, text a font shapes since 0.42, letter and
+	word spacing since 0.58 (counted as `Text` puts it). LVO -168.
 
    INPUTS
 	- `rp` - the RastPort. Its font and text style decide the answer.
@@ -4305,7 +4330,9 @@ graphics.library/XorRegionRegion
 
    SINCE
 	0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-	when wanted since 0.41, text a font shapes since 0.42. LVO -172.
+	when wanted since 0.41, text a font shapes since 0.42, letter and
+	word spacing since 0.58 (a piece's own, from its start, as `Text`
+	would put it). LVO -172.
 
    INPUTS
 	- `rp` - the RastPort. Its font and text style decide the answer.
@@ -4450,7 +4477,8 @@ graphics.library/XorRegionRegion
 
    SINCE
 	0.11, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-	when wanted since 0.41, text a font shapes since 0.42. LVO -136.
+	when wanted since 0.41, text a font shapes since 0.42, letter and
+	word spacing since 0.58 (counted as `Text` puts it). LVO -136.
 
    INPUTS
 	- `rp` - the RastPort. Its font and text style decide the answer.
@@ -4515,7 +4543,8 @@ graphics.library/XorRegionRegion
 	        count: u32, offset: u32) i32
 
    SINCE
-	0.42. LVO -352.
+	0.42, letter and word spacing since 0.58: a place lies past
+	the spacing of the clusters before it. LVO -352.
 
    INPUTS
 	- `rp` - the RastPort. Its font and text style decide the answer.
@@ -4593,7 +4622,8 @@ graphics.library/XorRegionRegion
 	        count: u32, x: i32) u32
 
    SINCE
-	0.42. LVO -356.
+	0.42, letter and word spacing since 0.58: a cluster's room
+	takes in the spacing after it. LVO -356.
 
    INPUTS
 	- `rp` - the RastPort. Its font and text style decide the answer.

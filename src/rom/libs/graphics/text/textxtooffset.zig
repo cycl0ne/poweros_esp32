@@ -18,7 +18,8 @@ const utf8 = sdk.utility.utf8;
 ///     count: u32, x: i32) u32
 /// ```
 ///
-/// SINCE: 0.42. LVO -356.
+/// SINCE: 0.42, letter and word spacing since 0.58: a cluster's room
+/// takes in the spacing after it. LVO -356.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort. Its font and text style decide the answer.
@@ -86,9 +87,11 @@ pub fn TextXToOffset(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
         return 0;
     };
     const bytes = string[0..count];
-    if (shaped.wanted(font)) {
+    const spacing = _text.spacingOf(rp);
+    if (shaped.wanted(font) or spacing.any()) {
         if (shaped.layOut(gb, font, string, count)) |line| {
             defer shaped.free(gb, line);
+            shaped.spaceOut(line.placed, bytes, spacing);
             return shaped.offsetAt(font, rp.text_style, line.placed, bytes, x);
         }
     }

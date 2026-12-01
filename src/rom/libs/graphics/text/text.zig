@@ -35,7 +35,8 @@ const Piece = drawing.Piece;
 ///
 /// SINCE: 0.11, UTF-8 since 0.38, fonts of 32-bit colour since 0.39,
 /// fallback fonts since 0.40, glyphs made when wanted since 0.41, text
-/// a font shapes since 0.42. LVO -132.
+/// a font shapes since 0.42, letter and word spacing since 0.58.
+/// LVO -132.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort. Its font, pens, draw mode, style and clip decide
@@ -130,6 +131,18 @@ const Piece = drawing.Piece;
 /// for the glyphs, or when the hook cannot shape this time, this one
 /// text is drawn a glyph a character.
 ///
+/// **Letter and word spacing** (`RPTAG_LetterSpacing`,
+/// `RPTAG_WordSpacing`): what the RastPort puts after each cluster, and
+/// after each word separator as well, in 64ths of a pixel, is added up
+/// along the text, and each cluster moves the point on by the whole
+/// pixels its share comes to - so half a pixel is a pixel after every
+/// second letter, and the measuring calls count the same pixels. The
+/// underline runs under the spacing too. A text with spacing is laid
+/// out as a font that shapes lays one out, in any font: a glyph for each
+/// character where the font has no hook. Without the memory to lay it
+/// out, and for a text of more than a megabyte, the text is drawn
+/// without its spacing, a glyph a character.
+///
 /// **A text laid out is kept.** A font on the list keeps the texts last
 /// laid out in it, the ones used again the longest: a text drawn or
 /// measured again is taken from there, and the hooks are not asked
@@ -201,11 +214,13 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
     var pen_x = start_x;
 
     var done: u32 = 0;
-    // A font that shapes its text: the glyphs its hook places, in runs
-    // of one font as the characters below.
-    if (shaped.wanted(font)) {
+    // A font that shapes its text, or a text with spacing: the glyphs
+    // its hook places, in runs of one font as the characters below.
+    const spacing = _text.spacingOf(rp);
+    if (shaped.wanted(font) or spacing.any()) {
         if (shaped.layOut(gb, font, string, count)) |line| {
             defer shaped.free(gb, line);
+            shaped.spaceOut(line.placed, string[0..count], spacing);
             var at: usize = 0;
             while (at < line.placed.len) {
                 const run = takePlaced(font, rp.text_style, line.placed[at..]);
