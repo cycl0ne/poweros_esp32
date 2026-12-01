@@ -363,3 +363,102 @@ test "unicode.clusterEnd, clusterStart: every line of Unicode's GraphemeBreakTes
     }
     try testing.expectEqual(@as(usize, 1093), checked);
 }
+
+/// The places `unicode.lineBreaks` answers in `text`, tailored, and
+/// which of them must be made, as "at" or "at!" one after another.
+fn expectBreaks(text: []const u8, tailoring: @import("sdk").utility.unicode.LineTailoring, expected: []const u8) !void {
+    const unicode = @import("sdk").utility.unicode;
+    var breaks = unicode.lineBreaks(text, tailoring);
+    var written: [256]u8 = undefined;
+    var length: usize = 0;
+    while (breaks.next()) |found| {
+        const piece = try std.fmt.bufPrint(written[length..], "{s}{d}{s}", .{ if (length == 0) "" else " ", found.at, if (found.mandatory) "!" else "" });
+        length += piece.len;
+    }
+    testing.expectEqualStrings(expected, written[0..length]) catch |err| {
+        std.debug.print("lineBreaks(\"{s}\")\n", .{text});
+        return err;
+    };
+}
+
+test "unicode.lineBreaks: words, spaces, numbers, quotes, the breaks that must be made" {
+    try expectBreaks("A dog's day.", .{}, "2 8 12!");
+    try expectBreaks("", .{}, "");
+    // Behind a space, not before it; not between a number's parts, nor
+    // between the number and its sign; after a hyphen, not before a
+    // digit it is the sign of.
+    try expectBreaks("Pay $12.50 (or -3%) now", .{}, "4 11 15 20 23!");
+    // After a line feed it must; a carriage return and a line feed are
+    // one break.
+    try expectBreaks("a\nb\r\nc", .{}, "2! 5! 6!");
+    // No break round a no-break space or a word joiner; one after a
+    // zero width space.
+    try expectBreaks("a\u{A0}b\u{2060}c\u{200B}d", .{}, "11 12!");
+    // A soft hyphen is a place to break, unless hyphens are none.
+    try expectBreaks("hy\u{AD}phen", .{}, "4 8!");
+    try expectBreaks("hy\u{AD}phen", .{ .soft_hyphens = false }, "8!");
+    // A quotation mark stays with its word.
+    try expectBreaks("say \u{201C}hi\u{201D} now", .{}, "4 13 16!");
+}
+
+test "unicode.lineBreaks: ideographs, kana, Hangul, and the tailorings of CSS" {
+    // Between ideographs, not before the full stop.
+    try expectBreaks("日本語。", .{}, "3 6 12!");
+    // A small kana keeps off a line's start when breaking strictly.
+    try expectBreaks("キャ", .{}, "6!");
+    try expectBreaks("キャ", .{ .strictness = .normal }, "3 6!");
+    // Ideographs and Hangul kept together, letters broken apart.
+    try expectBreaks("日本語", .{ .word_break = .keep_all }, "9!");
+    try expectBreaks("한국어 문장", .{ .word_break = .keep_all }, "10 16!");
+    try expectBreaks("abc", .{ .word_break = .break_all }, "1 2 3!");
+    // Anywhere: between any two clusters, a letter with its mark one.
+    try expectBreaks("e\u{301}x y", .{ .strictness = .anywhere }, "3 4 5 6!");
+}
+
+test "unicode.lineBreaks: every line of Unicode's LineBreakTest.txt" {
+    const unicode = @import("sdk").utility.unicode;
+    const test_options = @import("test_options");
+    if (test_options.unicode_dir.len == 0) return error.SkipZigTest;
+    var path_buffer: [1024]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, "{s}/LineBreakTest.txt", .{test_options.unicode_dir});
+    const listing = std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(4 << 20)) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+    defer testing.allocator.free(listing);
+
+    var checked: usize = 0;
+    var lines = std.mem.splitScalar(u8, listing, '\n');
+    while (lines.next()) |raw| {
+        // "× 0041 × 0020 ÷ 0042 ÷": a line may break at each ÷.
+        const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+        if (line.len == 0) continue;
+        var text: [1024]u8 = undefined;
+        var length: usize = 0;
+        var expected: [256]usize = undefined;
+        var count: usize = 0;
+        var words = std.mem.tokenizeAny(u8, line, " \t");
+        while (words.next()) |word| {
+            if (std.mem.eql(u8, word, "×")) continue;
+            if (std.mem.eql(u8, word, "÷")) {
+                expected[count] = length;
+                count += 1;
+                continue;
+            }
+            length += utf8.encode(try std.fmt.parseInt(u21, word, 16), text[length..][0..4]);
+        }
+        var found: [256]usize = undefined;
+        var found_count: usize = 0;
+        var breaks = unicode.lineBreaks(text[0..length], .{});
+        while (breaks.next()) |at| {
+            found[found_count] = at.at;
+            found_count += 1;
+        }
+        testing.expectEqualSlices(usize, expected[0..count], found[0..found_count]) catch |err| {
+            std.debug.print("LineBreakTest.txt: {s}\n", .{raw});
+            return err;
+        };
+        checked += 1;
+    }
+    try testing.expectEqual(@as(usize, 16672), checked);
+}

@@ -40,6 +40,10 @@
 //! `pictured` what a cluster is drawn as - asked by whoever chooses the
 //! font a cluster is drawn in, and the cells it takes in a console.
 //!
+//! Where a line may break is Unicode's line breaking algorithm (UAX #14),
+//! tailored as CSS asks: `lineBreaks` (`linebreak.zig`, its classes in
+//! `unicode_linebreak.zig`, the same tool's).
+//!
 //! The compares and the clusters read their bytes as text is read (`utf8.read`), so a
 //! byte that is no UTF-8 compares as U+FFFD.
 
@@ -51,9 +55,23 @@ const unicode_width = @import("unicode_width.zig");
 const unicode_class = @import("unicode_class.zig");
 const unicode_cluster = @import("unicode_cluster.zig");
 const unicode_emoji = @import("unicode_emoji.zig");
+const linebreak = @import("linebreak.zig");
 
 /// The Unicode version the tables are from.
 pub const version = unicode_case.unicode_version;
+
+/// Where a line may break: `lineBreaks(text, tailoring)` answers the
+/// places one after another (UAX #14, `linebreak.zig`).
+pub const lineBreaks = linebreak.lineBreaks;
+pub const LineBreaks = linebreak.LineBreaks;
+pub const LineBreak = linebreak.Break;
+pub const LineTailoring = linebreak.Tailoring;
+pub const LineStrictness = linebreak.Strictness;
+pub const WordBreak = linebreak.WordBreak;
+/// What a character is to the breaking of lines: its class, and whether
+/// it is East Asian.
+pub const LineClass = linebreak.Class;
+pub const lineProperties = linebreak.properties;
 
 /// The character `runs` map `char` to: the run it falls in moves it by
 /// its `delta`, and a character in none stays as it is. `runs` is an

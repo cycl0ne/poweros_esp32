@@ -18,6 +18,7 @@
 //!   foldgen kana <allkeys.txt> <out.zig>
 //!   foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig>
 //!   foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <BidiMirroring.txt> <out.zig>
+//!   foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig>
 //!
 //! `posfs` writes posfs's case fold table (sdk/libs/dos/posfs/fold1.zig):
 //! simple case folding, the file's C and S lines, one code point to one,
@@ -189,6 +190,23 @@
 //! drawn as in a text read from right to left. The version is
 //! DerivedBidiClass.txt's, and the other two must be of it.
 //!
+//! `linebreak` writes what each character is to the breaking of lines
+//! (sdk/libs/utility/unicode_linebreak.zig), which `unicode.lineBreaks`
+//! finds the places a line may break at by (UAX #14): LineBreak.txt's
+//! Line_Break, each code point it lists no line for `XX`; and what the
+//! rules read besides. A character of a South East Asian script that
+//! UnicodeData.txt makes a mark (Mn, Mc) is a combining mark, as the
+//! rules' LB1 resolves it; a quotation mark is an initial or a final one
+//! where its general category is Pi or Pf, a class of its own each;
+//! EastAsianWidth.txt's wide, full width and half width (F, W, H) are a
+//! bit beside the class, and so is a pictograph of emoji-data.txt where
+//! UnicodeData.txt has no character yet. The table is where that value
+//! changes, as `class`'s is, the Hangul syllables - one `H2`, then 27
+//! `H3` - an entry of their own kind. It stops where the files are not
+//! what the rules are written for: a reserved pictograph that is
+//! neither an ideograph nor unlisted, a syllable out of its order. The version is
+//! LineBreak.txt's, and EastAsianWidth.txt must be of it.
+//!
 //! A case table is runs: code points one or two apart that all move by the same
 //! amount (A-Z by +32; Ā, Ă, Ą... by +1 every second one), each run packed
 //! into a u64 and found by a binary search - 210 runs for Unicode 16's 1484
@@ -206,7 +224,7 @@ fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     std.process.exit(1);
 }
 
-const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <BidiMirroring.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen case|base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen normal|compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig>";
+const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen case|base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen normal|compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig>";
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -721,6 +739,66 @@ pub fn main(init: std.process.Init) !void {
         try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
         return;
     }
+    if (mem.eql(u8, args[1], "linebreak")) {
+        if (args.len != 7) fatal(usage, .{});
+        const breaks = try cwd.readFileAlloc(io, args[2], arena, limit);
+        const data = try cwd.readFileAlloc(io, args[3], arena, limit);
+        const widths = try cwd.readFileAlloc(io, args[4], arena, limit);
+        const emoji = try cwd.readFileAlloc(io, args[5], arena, limit);
+        const version = try versionNamed(breaks, "# LineBreak-", args[2]);
+        const width_version = try versionNamed(widths, "# EastAsianWidth-", args[4]);
+        if (!mem.eql(u8, version, width_version)) fatal("LineBreak.txt is of Unicode {s}, EastAsianWidth.txt of {s}", .{ version, width_version });
+        const values = try lineValues(arena, breaks, data, widths, emoji);
+        const starts = try lineStarts(arena, values);
+        try out.print(arena,
+            \\// SPDX-License-Identifier: MIT
+            \\//! What each character is to the breaking of lines, from Unicode
+            \\//! {s}: its Line_Break (LineBreak.txt, UAX #14), and what the rules
+            \\//! read besides - a mark of a South East Asian script (general
+            \\//! category Mn or Mc) a combining mark, as the rules' LB1 resolves
+            \\//! it; a quotation mark an initial or a final one by its general
+            \\//! category (Pi, Pf); whether EastAsianWidth.txt makes it wide, full
+            \\//! width or half width; whether it is a pictograph emoji-data.txt
+            \\//! keeps a place for that UnicodeData.txt has no character at yet.
+            \\//! Written by tools/foldgen (`foldgen linebreak`) from the files
+            \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
+            \\//!
+            \\//! `starts` is where the value changes, sorted: each entry the code
+            \\//! point it starts at shifted up by 8, the value in the low byte -
+            \\//! the class in its low six bits, `east_asian` and
+            \\//! `reserved_pictograph` above them -, the value good up to the next
+            \\//! entry's code point. An entry of class `syllables` starts the
+            \\//! Hangul syllables: from its code point on, every 28th character
+            \\//! `h2`, the 27 behind each `h3`. {d} entries.
+            \\
+            \\/// The Unicode version the table is from.
+            \\pub const unicode_version = "{s}";
+            \\
+            \\/// A character's class for breaking lines: Line_Break's values by
+            \\/// their short names, a quotation mark split by its general category.
+            \\pub const Class = enum(u6) {{
+            \\
+        , .{ version, starts.len, version });
+        for (line_classes, 0..) |class, number| try out.print(arena, "    /// {s}\n    {s} = {d},\n", .{ class.doc, class.name, number });
+        try out.print(arena,
+            \\}};
+            \\
+            \\/// The bit of a value that says the character is wide, full width or
+            \\/// half width (East_Asian_Width F, W or H).
+            \\pub const east_asian: u8 = 0x{X:0>2};
+            \\/// The bit of a value that says the code point is a pictograph's
+            \\/// place with no character yet (Extended_Pictographic and Cn).
+            \\pub const reserved_pictograph: u8 = 0x{X:0>2};
+            \\/// The class of the entry that starts the Hangul syllables.
+            \\pub const syllables: u8 = {d};
+            \\
+            \\
+        , .{ line_east_asian, line_reserved_pictograph, line_syllables });
+        try writeStarts(arena, &out, "Where the value changes: `code << 8 | value`, sorted.", starts);
+        try cwd.writeFile(io, .{ .sub_path = args[6], .data = out.items });
+        return;
+    }
+
     if (mem.eql(u8, args[1], "bidi")) {
         if (args.len != 6) fatal(usage, .{});
         const derived = try cwd.readFileAlloc(io, args[2], arena, limit);
@@ -917,6 +995,182 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     fatal(usage, .{});
+}
+
+/// The classes `linebreak` writes, in their order: Line_Break's values
+/// by their short names, then the two quotation marks of a general
+/// category of their own.
+const line_classes = [_]struct { short: []const u8, name: []const u8, doc: []const u8 }{
+    .{ .short = "BK", .name = "bk", .doc = "A break after it whatever follows: the form feed, the vertical tab,\n    /// the line and paragraph separators." },
+    .{ .short = "CR", .name = "cr", .doc = "The carriage return." },
+    .{ .short = "LF", .name = "lf", .doc = "The line feed." },
+    .{ .short = "NL", .name = "nl", .doc = "The next line, U+0085." },
+    .{ .short = "CM", .name = "cm", .doc = "A mark, or a control, that goes with the character before it." },
+    .{ .short = "ZWJ", .name = "zwj", .doc = "The zero width joiner." },
+    .{ .short = "SP", .name = "sp", .doc = "The space." },
+    .{ .short = "ZW", .name = "zw", .doc = "The zero width space: a line may break after it." },
+    .{ .short = "WJ", .name = "wj", .doc = "The word joiner and the zero width no-break space: no break on\n    /// either side." },
+    .{ .short = "GL", .name = "gl", .doc = "Glue - the no-break spaces, the non-breaking hyphen: no break on\n    /// either side." },
+    .{ .short = "AI", .name = "ai", .doc = "Of a width that depends on the text: alphabetic unless it is East\n    /// Asian." },
+    .{ .short = "AK", .name = "ak", .doc = "A letter of a Brahmic script that is broken between syllables." },
+    .{ .short = "AL", .name = "al", .doc = "A letter, or a symbol of no other class." },
+    .{ .short = "AP", .name = "ap", .doc = "A sign written before the letter of a syllable." },
+    .{ .short = "AS", .name = "as", .doc = "A letter that starts a syllable on its own." },
+    .{ .short = "B2", .name = "b2", .doc = "The em dash: no break between two." },
+    .{ .short = "BA", .name = "ba", .doc = "A line may break after it: a space of a set width, the soft hyphen,\n    /// a hyphen of its own script." },
+    .{ .short = "BB", .name = "bb", .doc = "A line may break before it: an accent written apart, a dictionary's\n    /// mark." },
+    .{ .short = "CB", .name = "cb", .doc = "Breaks by what stands round it: the object replacement character." },
+    .{ .short = "CJ", .name = "cj", .doc = "A small kana, the prolonged sound mark: kept off the start of a line\n    /// when breaking strictly, an ideograph otherwise." },
+    .{ .short = "CL", .name = "cl", .doc = "A closing punctuation: `}`, `」`." },
+    .{ .short = "CP", .name = "cp", .doc = "A closing parenthesis: `)`, `]`." },
+    .{ .short = "EB", .name = "eb", .doc = "An emoji that takes a skin tone." },
+    .{ .short = "EM", .name = "em", .doc = "A skin tone." },
+    .{ .short = "EX", .name = "ex", .doc = "An exclamation or a question mark." },
+    .{ .short = "H2", .name = "h2", .doc = "A Hangul syllable of a lead and a vowel." },
+    .{ .short = "H3", .name = "h3", .doc = "A Hangul syllable of a lead, a vowel and a trail." },
+    .{ .short = "HL", .name = "hl", .doc = "A Hebrew letter." },
+    .{ .short = "HY", .name = "hy", .doc = "The hyphen-minus." },
+    .{ .short = "ID", .name = "id", .doc = "An ideograph, a kana, an emoji: a line may break before and after\n    /// each." },
+    .{ .short = "IN", .name = "in", .doc = "The leaders and the ellipsis: no break between them." },
+    .{ .short = "IS", .name = "is", .doc = "A separator between digits: `.`, `,`, `:`." },
+    .{ .short = "JL", .name = "jl", .doc = "A Hangul lead." },
+    .{ .short = "JT", .name = "jt", .doc = "A Hangul trail." },
+    .{ .short = "JV", .name = "jv", .doc = "A Hangul vowel." },
+    .{ .short = "NS", .name = "ns", .doc = "Kept off the start of a line: iteration marks, the small kana of\n    /// some scripts." },
+    .{ .short = "NU", .name = "nu", .doc = "A digit." },
+    .{ .short = "OP", .name = "op", .doc = "An opening punctuation: `(`, `[`, `{`." },
+    .{ .short = "PO", .name = "po", .doc = "Written after a number: `%`, `°`, `¢`." },
+    .{ .short = "PR", .name = "pr", .doc = "Written before a number: `$`, `£`, `+`." },
+    .{ .short = "QU", .name = "qu", .doc = "A quotation mark neither initial nor final: `\"`, `'`." },
+    .{ .short = "RI", .name = "ri", .doc = "A regional indicator: two of them are a flag." },
+    .{ .short = "SA", .name = "sa", .doc = "A letter of a South East Asian script - Thai, Lao, Khmer, Myanmar -,\n    /// broken between the words a dictionary finds." },
+    .{ .short = "SG", .name = "sg", .doc = "A surrogate." },
+    .{ .short = "SY", .name = "sy", .doc = "The solidus: a line may break after it, not before." },
+    .{ .short = "VF", .name = "vf", .doc = "A virama that ends a syllable." },
+    .{ .short = "VI", .name = "vi", .doc = "A virama that joins two letters." },
+    .{ .short = "XX", .name = "xx", .doc = "No character, or one for private use." },
+    .{ .short = "QU_Pi", .name = "qu_pi", .doc = "An initial quotation mark: `“`, `‘`, `«`." },
+    .{ .short = "QU_Pf", .name = "qu_pf", .doc = "A final quotation mark: `”`, `’`, `»`." },
+};
+
+/// The bits of a value beside its class, and the class of the entry that
+/// starts the Hangul syllables.
+const line_class_mask: u8 = 0x3F;
+const line_east_asian: u8 = 0x40;
+const line_reserved_pictograph: u8 = 0x80;
+const line_syllables: u8 = 63;
+
+fn lineClassNumber(short: []const u8) u8 {
+    for (line_classes, 0..) |class, number| {
+        if (mem.eql(u8, class.short, short)) return @intCast(number);
+    }
+    fatal("unknown Line_Break {s}", .{short});
+}
+
+/// What `lineValues` needs of a general category.
+const Category = enum(u8) { unassigned, mark, initial_quote, final_quote, other };
+
+/// Every code point's general category as `lineValues` needs it, a
+/// range's First and Last lines filling the code points between them;
+/// `unassigned` for those UnicodeData.txt leaves out.
+fn categoriesOf(arena: mem.Allocator, data: []const u8) ![]Category {
+    const categories = try arena.alloc(Category, 0x110000);
+    @memset(categories, .unassigned);
+    var first: ?u21 = null;
+    var lines = mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |raw| {
+        const line = mem.trim(u8, raw, " \t\r");
+        if (line.len == 0) continue;
+        var fields = mem.splitScalar(u8, line, ';');
+        const code = try std.fmt.parseInt(u21, fields.next() orelse continue, 16);
+        const name = fields.next() orelse continue;
+        const general = fields.next() orelse continue;
+        const category: Category = if (mem.eql(u8, general, "Mn") or mem.eql(u8, general, "Mc"))
+            .mark
+        else if (mem.eql(u8, general, "Pi"))
+            .initial_quote
+        else if (mem.eql(u8, general, "Pf"))
+            .final_quote
+        else
+            .other;
+        if (mem.endsWith(u8, name, ", First>")) {
+            first = code;
+            continue;
+        }
+        if (mem.endsWith(u8, name, ", Last>")) {
+            const from = first orelse fatal("a Last line without its First: {X}", .{code});
+            @memset(categories[from .. @as(usize, code) + 1], category);
+            first = null;
+            continue;
+        }
+        categories[code] = category;
+    }
+    return categories;
+}
+
+/// Every code point's value for breaking lines: its class, with the bits
+/// `line_east_asian` and `line_reserved_pictograph`.
+fn lineValues(arena: mem.Allocator, breaks: []const u8, data: []const u8, widths: []const u8, emoji: []const u8) ![]u8 {
+    const values = try arena.alloc(u8, 0x110000);
+    @memset(values, lineClassNumber("XX"));
+    var listing: Listing = .of(breaks);
+    while (try listing.next()) |line| {
+        @memset(values[line.first .. @as(usize, line.last) + 1], lineClassNumber(line.fields[0]));
+    }
+    const categories = try categoriesOf(arena, data);
+    const sa = lineClassNumber("SA");
+    const qu = lineClassNumber("QU");
+    for (values, categories) |*value, category| {
+        if (value.* == sa and category == .mark) value.* = lineClassNumber("CM");
+        if (value.* == qu and category == .initial_quote) value.* = lineClassNumber("QU_Pi");
+        if (value.* == qu and category == .final_quote) value.* = lineClassNumber("QU_Pf");
+    }
+    listing = .of(widths);
+    while (try listing.next()) |line| {
+        const width = line.fields[0];
+        if (!mem.eql(u8, width, "F") and !mem.eql(u8, width, "W") and !mem.eql(u8, width, "H")) continue;
+        for (values[line.first .. @as(usize, line.last) + 1]) |*value| value.* |= line_east_asian;
+    }
+    listing = .of(emoji);
+    const id = lineClassNumber("ID");
+    const xx = lineClassNumber("XX");
+    while (try listing.next()) |line| {
+        if (!mem.eql(u8, line.fields[0], "Extended_Pictographic")) continue;
+        for (values[line.first .. @as(usize, line.last) + 1], line.first..) |*value, code| {
+            if (categories[code] != .unassigned) continue;
+            const class = value.* & line_class_mask;
+            if (class != id and class != xx) fatal("the reserved pictograph {X} is of a class", .{code});
+            value.* |= line_reserved_pictograph;
+        }
+    }
+    return values;
+}
+
+/// Where the value changes, as `code << 8 | value`: the Hangul syllables,
+/// one `H2` and then 27 `H3`, over and over, one `line_syllables` entry.
+fn lineStarts(arena: mem.Allocator, values: []const u8) ![]u32 {
+    const lv = lineClassNumber("H2") | line_east_asian;
+    const lvt = lineClassNumber("H3") | line_east_asian;
+    var starts: std.ArrayList(u32) = .empty;
+    var code: usize = 0;
+    while (code < values.len) {
+        const here = values[code];
+        if (here == lv) {
+            try starts.append(arena, @as(u32, @intCast(code)) << 8 | line_syllables | line_east_asian);
+            while (code < values.len and values[code] == lv) {
+                for (values[code + 1 ..][0..27], code + 1..) |value, behind| {
+                    if (value != lvt) fatal("the Hangul syllable {X} is no H3", .{behind});
+                }
+                code += 28;
+            }
+            continue;
+        }
+        if (here & line_class_mask == lvt & line_class_mask) fatal("the H3 {X} follows no H2", .{code});
+        if (here & line_class_mask == lv & line_class_mask) fatal("the H2 {X} is not wide", .{code});
+        try starts.append(arena, @as(u32, @intCast(code)) << 8 | here);
+        while (code < values.len and values[code] == here) code += 1;
+    }
+    return starts.items;
 }
 
 /// What `normal` writes.
