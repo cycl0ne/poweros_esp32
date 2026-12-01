@@ -9197,4 +9197,45 @@ pub const LIBRARY_VERSION = 1;
 /// Left out: Centroid on a varying without perspective, which v3d
 /// interpolates at the centre, setting no centroid flag there
 /// (nir_to_vir.c:1103-1106; V3D-only, as v3dv).
-pub const LIBRARY_REVISION = 285;
+/// 286: **Restrict, Aliased, Volatile, Coherent and Uniform, and the
+/// memory operands of OpLoad and OpStore**, which the V3D's profile
+/// refused.
+/// - vtn keeps a variable's Restrict, Volatile and Coherent in
+///   var->data.access, Aliased taking Restrict away
+///   (vtn_variables.c:1398-1409), and ignores its Uniform (:1456-1460).
+///   Of a member it keeps Volatile and Coherent (spirv_to_nir.c:1633-1637),
+///   ignores Uniform (:1624-1626) and warns of Aliased and Restrict, which
+///   glslang gives a restrict block's members (:1699-1716). A load's or a
+///   store's memory operands are Volatile, made ACCESS_VOLATILE, and
+///   Nontemporal, after Aligned's literal (vtn_variables.c:2621-2663).
+/// - nir_opt_access makes a restrict buffer or image the program writes
+///   nothing of ACCESS_NON_WRITEABLE (nir_opt_access.c:224-230), which each
+///   load of it then is (:262-265). Its loads CAN_REORDER, so nir_opt_cse
+///   makes two of one place one, and v3d reads a buffer's through unifa
+///   where the place is every lane's (nir_to_vir.c:3338-3343):
+///   `compile.readOnly`.
+/// - A volatile load is never CAN_REORDER (nir_opt_access.c:291), so two
+///   of one place stay two: `compile.loadsMerge`. Each is still read
+///   through unifa where the buffer is NON_WRITEABLE, which is all unifa
+///   asks.
+/// - An image load takes the access of its image type and its operands
+///   alone (vtn_get_image, spirv_to_nir.c:677-684). Two loads of one
+///   texel of a readonly volatile image are CAN_REORDER, and nir_opt_cse
+///   makes them one (v3dv_pipeline.c:397, :413) before lower_image_deref
+///   ORs the variable's Volatile into the one left (:917; nir.c:2914).
+///   facet makes them one too.
+/// - Nothing of v3d or v3dv reads ACCESS_COHERENT or ACCESS_RESTRICT
+///   itself: Coherent changes no program.
+/// - Fixed: two loads of two uniform buffers at one offset were one value
+///   to the copy propagation of scratch (`compile.oneValue`), which then
+///   forwarded a store at one of them to a load at the other. They are
+///   two SSA values to nir_opt_copy_prop_vars, so it forwards nothing.
+/// Refused: a memory operand of the Vulkan memory model,
+/// MakePointerAvailable, MakePointerVisible or NonPrivatePointer, whose
+/// capability facet does not have (facet-wide).
+/// Left out: Volatile on scratch, whose store facet still forwards to a
+/// load of it: no other invocation reaches that memory, so the value is
+/// the same. And Restrict telling two buffers' places apart for
+/// nir_opt_copy_prop_vars (nir_deref.c:679-684), facet forwarding no store
+/// to a buffer (both V3D-only).
+pub const LIBRARY_REVISION = 286;

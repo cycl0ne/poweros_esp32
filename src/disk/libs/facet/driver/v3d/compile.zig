@@ -1543,6 +1543,10 @@ pub const Step = struct {
     /// An `image_load`'s too, of an image whose variable is decorated
     /// NonWritable (since 1.250).
     non_writeable: bool = false,
+    /// A `ubo`, `ubo_indirect`, `ssbo` or `ssbo_indirect` that is
+    /// ACCESS_VOLATILE: through a variable or a member decorated Volatile,
+    /// or by OpLoad's Volatile memory operand (since 1.286).
+    volatile_load: bool = false,
     /// An `ssbo_atomic`'s operation (since 1.169), a `shared_atomic`'s
     /// (since 1.203) and an `image_atomic`'s (since 1.284).
     atomic: Atomic = .iadd,
@@ -2160,6 +2164,10 @@ pub const Block = struct {
     storage: bool = false,
     /// Each member's NonWritable (since 1.168).
     member_non_writable: [most_members]bool = @splat(false),
+    /// Each member's Volatile, which vtn gives the member's type as
+    /// NonWritable (vtn_handle_access_qualifier, spirv_to_nir.c:1568-1575,
+    /// :1633-1634; since 1.286).
+    member_volatile: [most_members]bool = @splat(false),
     /// Its last member is a runtime array, which only a storage buffer's
     /// block may have, and nothing may hold.
     runtime: bool = false,
@@ -2258,6 +2266,14 @@ pub const Ubo = struct {
     /// A storage buffer, whose block is BufferBlock: its loads are
     /// `.ssbo` steps and its address QUNIFORM_SSBO_OFFSET (since 1.164).
     storage: bool = false,
+    /// Its variable is decorated Restrict: vtn's ACCESS_RESTRICT
+    /// (vtn_variables.c:1398-1399), which nir_opt_access reads of the
+    /// variable (since 1.286).
+    restrict: bool = false,
+    /// The program stores into it or does an atomic on it:
+    /// nir_opt_access's vars_written (gather_buffer_access,
+    /// nir_opt_access.c:65-71; since 1.286).
+    written: bool = false,
 };
 
 /// A matrix the body holds as a value: the steps of its columns, each a
@@ -2368,6 +2384,8 @@ pub const Work = struct {
     relaxed: std.StaticBitSet(most_ids) = .initEmpty(),
     /// An id decorated Centroid (since 1.285).
     centroid: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// A variable decorated Restrict (since 1.286).
+    restrict: std.StaticBitSet(most_ids) = .initEmpty(),
     /// An image type whose Sampled Type is an integer, and a sampled
     /// image type of one (since 1.240).
     whole_image: std.StaticBitSet(most_ids) = .initEmpty(),
@@ -2402,6 +2420,11 @@ pub const Work = struct {
     /// such a variable or a member decorated so: vtn's access, gathered
     /// down the chain (vtn_variables.c:397, :512; since 1.168).
     non_writable: [most_ids]bool = @splat(false),
+    /// A variable decorated Volatile, and a `member_pointer` through such
+    /// a variable or a member decorated so: vtn's access, which the
+    /// variable's pointer takes (vtn_variables.c:1672-1673, :2466-2467)
+    /// and the chain gathers as NonWritable's (since 1.286).
+    volatile_pointer: [most_ids]bool = @splat(false),
     /// The program writes a storage buffer: nir_opt_access's
     /// buffers_written, without which every load of one is
     /// ACCESS_NON_WRITEABLE (nir_opt_access.c:266-272; since 1.168).
@@ -2416,6 +2439,12 @@ pub const Work = struct {
     /// (vtn_variables.c:1666-1667), which update_access reads of the
     /// image's variable (nir_opt_access.c:262-265; since 1.250).
     image_non_writable: [most_samplers]bool = @splat(false),
+    /// Each sampler's variable decorated Restrict, and the program writes
+    /// the image, by a store or an atomic: nir_opt_access's vars_written
+    /// of an image (gather_intrinsic, nir_opt_access.c:113-115; since
+    /// 1.286).
+    image_restrict: [most_samplers]bool = @splat(false),
+    image_written: [most_samplers]bool = @splat(false),
     /// An access chain names a storage buffer's variable: info.num_ssbos
     /// is not 0, the variables vtn keeps being those the body names
     /// (spirv_to_nir.c:7533-7551; since 1.168).
@@ -3917,7 +3946,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.thing[id] = .variable;
                     work.class[id] = @intCast(@intFromEnum(class));
                     work.points[id] = @intCast(work.ubo_count);
-                    work.ubos[work.ubo_count] = .{ .block = @intCast(block - &work.blocks[0]), .set = work.set[id], .binding = work.binding[id], .storage = block.storage };
+                    work.ubos[work.ubo_count] = .{ .block = @intCast(block - &work.blocks[0]), .set = work.set[id], .binding = work.binding[id], .storage = block.storage, .restrict = work.restrict.isSet(id) };
                     work.ubo_count += 1;
                     continue;
                 }
@@ -3960,6 +3989,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.class[id] = @intCast(@intFromEnum(class));
                     work.sampler_of[id] = @intCast(work.sampler_count);
                     work.image_non_writable[work.sampler_count] = work.non_writable[id];
+                    work.image_restrict[work.sampler_count] = work.restrict.isSet(id);
                     work.samplers[work.sampler_count] = .{ .set = work.set[id], .binding = work.binding[id], .dim = work.sampler_dim[pointee], .multisampled = work.multisampled.isSet(pointee), .line = work.line.isSet(pointee), .buffer = work.buffer.isSet(pointee), .input_attachment = subpass, .input_index = if (subpass) work.attachment_index[id] else no_tile, .storage = storage, .storage_cube = work.storage_cube.isSet(pointee), .format = work.storage_format[pointee], .relaxed = work.relaxed.isSet(id), .whole = wholeOf(work, pointee), .sampler_from = if (alone) .none else .beside };
                     work.sampler_count += 1;
                     continue;
@@ -4990,6 +5020,49 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
             if (operands.len != 2) return Error.Refused;
             return;
         },
+        // A storage buffer or a storage image no other variable reaches:
+        // vtn's ACCESS_RESTRICT (vtn_variables.c:1398-1399), which
+        // nir_opt_access makes ACCESS_NON_WRITEABLE where the program
+        // writes no part of the variable (process_variable,
+        // nir_opt_access.c:224-230; since 1.286).
+        .restrict => {
+            if (operands.len != 2) return Error.Refused;
+            work.restrict.set(id);
+            return;
+        },
+        // Aliased, which takes Restrict off (vtn_variables.c:1401-1402)
+        // and may not be beside it (spirv-val), and makes a Workgroup
+        // block's aliased_shared_memory, which only
+        // WorkgroupMemoryExplicitLayoutKHR has (:1658-1661; since 1.286).
+        .aliased => {
+            if (operands.len != 2) return Error.Refused;
+            return;
+        },
+        // A buffer's loads ACCESS_VOLATILE, which the variable's pointer
+        // takes (vtn_variables.c:1672-1673, :2466-2467): neither
+        // nir_opt_access nor nir_opt_cse takes one for another
+        // (nir_opt_access.c:291, nir.c:2950-2953). An image's variable
+        // keeps no two of its loads apart: vtn takes an image load's
+        // access of its type and its operands alone (vtn_get_image,
+        // spirv_to_nir.c:677-684, :3929-3930), so nir_opt_cse makes two of
+        // one texel one (v3dv_pipeline.c:397, :413) before
+        // lower_image_deref ORs the variable's in (:917; nir.c:2914; since
+        // 1.286).
+        .@"volatile" => {
+            if (operands.len != 2) return Error.Refused;
+            work.volatile_pointer[id] = true;
+            return;
+        },
+        // ACCESS_COHERENT (vtn_variables.c:1407-1408, :1675-1676), which
+        // nir_opt_access reads only in a program that traces rays or is
+        // called by one (maybe_written_outside_module,
+        // nir_opt_access.c:178-181, :195-206, :365) and nothing of v3d or
+        // v3dv reads; and Uniform, which vtn leaves be
+        // (:1458-1460, :2785-2788; since 1.286).
+        .coherent, .uniform => {
+            if (operands.len != 2) return Error.Refused;
+            return;
+        },
         // A vertex program's VertexIndex or InstanceIndex,
         // which vtn reads as SYSTEM_VALUE_VERTEX_ID and
         // _INSTANCE_INDEX (vtn_variables.c:908-921; since
@@ -5206,10 +5279,25 @@ fn memberDecorate(work: *Work, operands: []const u32) Error!void {
         if (operands.len != 3) return Error.Refused;
         return;
     }
-    if (what != .offset and what != .matrix_stride and what != .col_major and what != .non_writable) return Error.Refused;
+    // A member's Coherent and Uniform, which change nothing, as the
+    // variable's do (struct_member_decoration_cb, spirv_to_nir.c:1624-1626,
+    // :1636-1637), and its Restrict and Aliased, which vtn ignores, glslang
+    // giving a block's members the variable's Restrict (:1699-1716; since
+    // 1.286).
+    if (what == .coherent or what == .uniform or what == .restrict or what == .aliased) {
+        if (operands.len != 3) return Error.Refused;
+        return;
+    }
+    if (what != .offset and what != .matrix_stride and what != .col_major and what != .non_writable and what != .@"volatile") return Error.Refused;
     const block = try blockOf(work, id);
     const member = operands[1];
     if (member >= most_members) return Error.Storage;
+    // Its Volatile, which a load through it is (since 1.286).
+    if (what == .@"volatile") {
+        if (operands.len != 3) return Error.Refused;
+        block.member_volatile[member] = true;
+        return;
+    }
     // A storage buffer's member NonWritable, which a load
     // through it is (vtn_handle_access_qualifier,
     // spirv_to_nir.c:1568-1575, :1627-1628; since 1.168).
@@ -8019,6 +8107,7 @@ fn oneValue(work: *const Work, x: Float, y: Float, depth: u32) bool {
     if (p.tag != q.tag or p.kind != q.kind) return false;
     if (p.tag == .constant or p.tag == .push) return equalSteps(work, p, q);
     if (!(computes(p.tag) or reorders(work, p)) or p.at != q.at or !sameLookup(p, q)) return false;
+    if (!loadsMerge(work, p, q)) return false;
     if (sameOperands(work, readsOf(p), readsOf(q), depth)) return true;
     if (!commutes(p)) return false;
     return sameOperands(work, .{ readsOf(p)[1], readsOf(p)[0], null, null }, readsOf(q), depth);
@@ -9948,7 +10037,62 @@ fn computes(tag: Tag) bool {
 /// until then).
 fn reorders(work: *const Work, each: Step) bool {
     if (each.tag != .image_load) return false;
-    return !memoryWritten(work) or each.non_writeable;
+    return !memoryWritten(work) or readOnly(work, each);
+}
+
+/// Whether a load of a storage buffer or a storage image is
+/// ACCESS_NON_WRITEABLE however the program writes memory: its variable
+/// or a member on the way is decorated NonWritable, or its variable is
+/// decorated Restrict and the program writes no part of it, which
+/// process_variable makes so where other memory is written
+/// (nir_opt_access.c:224-230) and update_access reads of the variable
+/// (:262-265; since 1.286).
+pub fn readOnly(work: *const Work, each: Step) bool {
+    if (each.non_writeable) return true;
+    return switch (each.tag) {
+        .ssbo, .ssbo_indirect => work.ubos[each.b].restrict and !work.ubos[each.b].written,
+        .image_load => work.image_restrict[each.at] and !work.image_written[each.at],
+        else => false,
+    };
+}
+
+/// Whether nir_opt_cse may take one load for the other, as far as their
+/// memory goes: neither ACCESS_VOLATILE, which nir_intrinsic_can_reorder
+/// refuses (nir.c:2950-2953) and nir_opt_access makes no CAN_REORDER
+/// (nir_opt_access.c:291; since 1.286); a load_ssbo and an image_load
+/// CAN_REORDER, of memory the program may not write (`readOnly`,
+/// `memoryWritten`; since 1.168 and 1.250); and one buffer's, which is
+/// `b` and no step (nir_instr_set.c; since 1.164). `equalSteps` asks it,
+/// and so does `oneValue`: until 1.286 that took two loads of one tag at
+/// one offset for one value, of two buffers or of a buffer the program
+/// writes, so a variable in scratch indexed by each was one element to
+/// nir_opt_copy_prop_vars, which Mesa's two SSA values are not.
+fn loadsMerge(work: *const Work, a: Step, b: Step) bool {
+    if (a.volatile_load or b.volatile_load) return false;
+    switch (a.tag) {
+        .ssbo, .ssbo_indirect => if (memoryWritten(work) and !(readOnly(work, a) and readOnly(work, b))) return false,
+        .image_load => if (!(reorders(work, a) and reorders(work, b))) return false,
+        else => {},
+    }
+    return switch (a.tag) {
+        .ubo, .ubo_indirect, .ssbo, .ssbo_indirect, .buffer_size => a.b == b.b,
+        else => true,
+    };
+}
+
+/// An OpLoad's or OpStore's MemoryAccess, the operands from `at` on:
+/// whether it is Volatile, which vtn makes ACCESS_VOLATILE
+/// (spv_access_to_gl_access, vtn_variables.c:2654-2663). Aligned's
+/// literal follows the mask (vtn_get_mem_operands, :2632-2635), and it
+/// and Nontemporal change nothing v3d or v3dv reads. The others are the
+/// Vulkan memory model's, which the profile declares none of, and are
+/// refused (since 1.286).
+fn memoryVolatile(operands: []const u32, at: usize) Error!bool {
+    if (operands.len == at) return false;
+    const mask = operands[at];
+    if (mask & ~@as(u32, 0x7) != 0) return Error.Refused;
+    if (operands.len != at + 1 + @intFromBool(mask & 0x2 != 0)) return Error.Body;
+    return mask & 0x1 != 0;
 }
 
 /// Whether the program writes memory a load of a storage buffer or a
@@ -9994,11 +10138,9 @@ fn equalSteps(work: *const Work, a: Step, b: Step) bool {
     // which nir_opt_access gives only memory it may not
     // (nir_opt_access.c:289-290), so nir_opt_cse leaves it be (since
     // 1.168): any write of a buffer or an image (`memoryWritten`; since
-    // 1.284).
-    if ((a.tag == .ssbo or a.tag == .ssbo_indirect) and memoryWritten(work) and !(a.non_writeable and b.non_writeable)) return false;
-    // An image_load of memory the program may write is no CAN_REORDER
-    // (`reorders`; since 1.250).
-    if (a.tag == .image_load and !(reorders(work, a) and reorders(work, b))) return false;
+    // 1.284). Nor is an image_load of such memory (`reorders`; since
+    // 1.250), nor a volatile load (since 1.286): `loadsMerge`.
+    if (!loadsMerge(work, a, b)) return false;
     // A load_ubo's buffer is its `b`, which is no step, and a
     // load_ssbo's, which CAN_REORDER lets nir_opt_cse take as well
     // (nir_instr_set.c; since 1.164).
@@ -10279,6 +10421,11 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
         .store => {
             if (operands.len < 2) return Error.Body;
             const into = try idOf(operands[0]);
+            // A store's Volatile changes nothing a load of it reads: the
+            // passes that would leave one be, nir_opt_copy_prop_vars's and
+            // nir_opt_dead_write_vars's, are ported for scratch alone, which
+            // no other invocation reaches (since 1.286).
+            _ = try memoryVolatile(operands, 2);
             if (work.thing[into] == .local_part) {
                 // One float of a variable of the function's own:
                 // nir_lower_vars_to_ssa's nir_vector_insert into what it
@@ -10370,7 +10517,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             if (try idOf(operands[0]) != pointee) return Error.Type;
             const barriers = try atomicBarriers(try uintOf(work, operands[4]), ownSemantics(work, from));
             if (barriers.before) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
-            work.step_of[id] = try blockLoad(work, work.chain_base[from], work.chain_dynamic[from], work.chain_offset[from], .f32x1, work.non_writable[from]);
+            work.step_of[id] = try blockLoad(work, work.chain_base[from], work.chain_dynamic[from], work.chain_offset[from], .f32x1, work.non_writable[from], work.volatile_pointer[from]);
             if (barriers.after) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
         },
         .atomic_store => {
@@ -10415,6 +10562,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             if (operands.len < 3) return Error.Body;
             const id = try idOf(operands[1]);
             const from = try idOf(operands[2]);
+            const volatile_load = try memoryVolatile(operands, 3) or work.volatile_pointer[from];
             if (work.thing[from] == .member_pointer) {
                 // Floats of a block, at the offset the chain came to. A
                 // whole matrix is its columns, each loaded on its own,
@@ -10432,12 +10580,12 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                     const column = try kindOf(work, work.points[pointee]);
                     var made = Matrix{ .count = work.wide[pointee] };
                     for (0..made.count) |c| {
-                        made.columns[c] = try blockLoad(work, base, dynamic, offset + @as(u32, @intCast(c)) * work.chain_stride[from], column, work.non_writable[from]);
+                        made.columns[c] = try blockLoad(work, base, dynamic, offset + @as(u32, @intCast(c)) * work.chain_stride[from], column, work.non_writable[from], volatile_load);
                     }
                     try holdMatrix(work, id, made);
                     return;
                 }
-                work.step_of[id] = try blockLoad(work, base, dynamic, offset, try kindOf(work, pointee), work.non_writable[from]);
+                work.step_of[id] = try blockLoad(work, base, dynamic, offset, try kindOf(work, pointee), work.non_writable[from], volatile_load);
                 return;
             }
             if (work.thing[from] == .scratch_pointer) {
@@ -10899,6 +11047,8 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             // The variable's NonWritable, or the chain's it goes on from,
             // and every member's it goes through (since 1.168).
             var non_writable = work.non_writable[base];
+            // And its Volatile, gathered alike (since 1.286).
+            var volatile_pointer = work.volatile_pointer[base];
             if (work.thing[base] == .member_pointer) {
                 // A block's member, or a Workgroup variable, which is
                 // its own base (since 1.203).
@@ -10931,6 +11081,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                         const block = findBlock(work, pointee) orelse return Error.Body;
                         if (index >= block.member_count) return Error.Body;
                         if (block.member_non_writable[index]) non_writable = true;
+                        if (block.member_volatile[index]) volatile_pointer = true;
                         adds = block.member_offset[index];
                         stride = block.member_stride[index];
                         pointee = block.member_type[index];
@@ -11004,6 +11155,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             work.chain_stride[id] = stride;
             work.chain_dynamic[id] = dynamic;
             work.non_writable[id] = non_writable;
+            work.volatile_pointer[id] = volatile_pointer;
             if (!shared and variable != work.push_variable and work.ubos[work.points[variable]].storage) work.uses_ssbo = true;
         },
         .composite_extract => {
@@ -11975,7 +12127,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
 /// vir_uniform finds it there already (vir_get_uniform_index,
 /// vir.c:2771). A storage buffer's is a load_ssbo, which the same pass
 /// makes in the same format (v3dv_pipeline.c:418-420; since 1.164).
-fn blockLoad(work: *Work, variable: u16, dynamic: u16, offset: u32, kind: Kind, non_writable: bool) Error!u16 {
+fn blockLoad(work: *Work, variable: u16, dynamic: u16, offset: u32, kind: Kind, non_writable: bool, volatile_load: bool) Error!u16 {
     if (offset >= none) return Error.Storage;
     // A load_shared, at the offset nir_lower_explicit_io computes in the
     // 32bit_offset format (v3dv_pipeline.c:3290-3291; since 1.203).
@@ -11992,9 +12144,9 @@ fn blockLoad(work: *Work, variable: u16, dynamic: u16, offset: u32, kind: Kind, 
             // its own to it, as the deref of it does (since 1.166).
             var at = if (dynamic == none) try integerSplat(work, .f32x1, @intCast(offset)) else if (offset == 0) dynamic else try integerOf(work, .iadd, dynamic, try integerSplat(work, .f32x1, @intCast(offset)));
             if (robust) at = try robustOffset(work, slot, at, kind);
-            return put(work, .{ .tag = if (storage) .ssbo_indirect else .ubo_indirect, .kind = kind, .a = at, .b = slot, .non_writeable = storage and non_writable });
+            return put(work, .{ .tag = if (storage) .ssbo_indirect else .ubo_indirect, .kind = kind, .a = at, .b = slot, .non_writeable = storage and non_writable, .volatile_load = volatile_load });
         }
-        return put(work, .{ .tag = if (storage) .ssbo else .ubo, .kind = kind, .b = slot, .at = offset, .non_writeable = storage and non_writable });
+        return put(work, .{ .tag = if (storage) .ssbo else .ubo, .kind = kind, .b = slot, .at = offset, .non_writeable = storage and non_writable, .volatile_load = volatile_load });
     }
     if (dynamic != none) return Error.Storage;
     return put(work, .{ .tag = .push, .kind = kind, .at = offset / 4 });
@@ -12021,6 +12173,7 @@ fn blockStore(work: *Work, variable: u16, dynamic: u16, offset: u32, non_writabl
     if (!work.ubos[slot].storage or non_writable) return Error.Storage;
     const at = if (dynamic == none or offset == 0) dynamic else try integerOf(work, .iadd, dynamic, try integerSplat(work, .f32x1, @intCast(offset)));
     work.buffers_written = true;
+    work.ubos[slot].written = true;
     const made = Step{ .tag = .ssbo_store, .kind = kind, .a = value, .b = slot, .at = if (dynamic == none) offset else 0, .from = .{ at, 0, 0, 0 } };
     // Held to the buffer's range: stored only where it is in it
     // (lower_buffer_store, nir_lower_robust_access.c:128-133; since 1.255).
@@ -12206,6 +12359,7 @@ fn blockAtomic(work: *Work, variable: u16, dynamic: u16, offset: u32, non_writab
     if (!work.ubos[slot].storage or non_writable) return Error.Storage;
     const at = if (dynamic == none or offset == 0) dynamic else try integerOf(work, .iadd, dynamic, try integerSplat(work, .f32x1, @intCast(offset)));
     work.buffers_written = true;
+    work.ubos[slot].written = true;
     const made = Step{ .tag = .ssbo_atomic, .kind = .f32x1, .a = first, .b = slot, .at = if (dynamic == none) offset else 0, .from = .{ at, second, 0, 0 }, .atomic = atomic };
     // Held to the buffer's range: done only where its word is in it, and
     // 0 where it is not (lower_buffer_atomic,
@@ -15588,6 +15742,7 @@ fn writeStorage(work: *Work, operands: []const u32) Error!void {
 /// (`memoryWritten`).
 fn imageWritten(work: *Work, which: u16) void {
     if (work.samplers[which].buffer) work.buffers_written = true else work.images_written = true;
+    work.image_written[which] = true;
 }
 
 /// OpImageTexelPointer, vtn's image pointer (vtn_handle_image,
@@ -33494,4 +33649,138 @@ test "a load of a texel buffer or of an image is reordered where the program wri
     kept.non_writeable = true;
     try testing.expect(reorders(&work, kept));
     try testing.expect(!reorders(&work, .{ .tag = .ssbo, .kind = .f32x1 }));
+}
+
+test "a buffer decorated Restrict that the program writes no part of is read once, through unifa, where the program writes another buffer; written by a store or an atomic, without Restrict, or Aliased or Uniform in its place, twice through the TMU (since 1.286)" {
+    // process_variable makes it ACCESS_NON_WRITEABLE (nir_opt_access.c:
+    // 224-230), which update_access reads of the variable (:262-265): its
+    // loads CAN_REORDER, nir_opt_cse makes them one, and v3d reads it
+    // through unifa (nir_to_vir.c:3338-3343).
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_restrict_buffer);
+    try testing.expect(memoryWritten(&work));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .ssbo));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "ldunifa"));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "ldtmu"));
+    // The member's Restrict, which vtn ignores (spirv_to_nir.c:1712-1716),
+    // is kept in each: the variable's Aliased or Uniform in its place.
+    const aliased_words = comptime patched(&reference.glslc_restrict_buffer, .decorate, 7, 1, @intFromEnum(spirv.Decoration.aliased));
+    const uniform_words = comptime patched(&reference.glslc_restrict_buffer, .decorate, 7, 1, @intFromEnum(spirv.Decoration.uniform));
+    inline for (.{ &reference.glslc_unrestricted_buffer, &reference.glslc_restrict_written, &aliased_words, &uniform_words }) |words| {
+        var other: Work = .{};
+        const made = try computeThroughMesa(&other, words);
+        try testing.expectEqual(@as(usize, 2), stepsOf(&other, .ssbo));
+        try testing.expectEqual(@as(usize, 0), countOf(made, "ldunifa"));
+        try testing.expectEqual(@as(usize, 2), countOf(made, "ldtmu"));
+    }
+    // Written by an atomic, whose result the TMU returns as well.
+    var atomic_work: Work = .{};
+    const atomic_code = try computeThroughMesa(&atomic_work, &reference.glslc_restrict_atomic);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&atomic_work, .ssbo));
+    try testing.expectEqual(@as(usize, 0), countOf(atomic_code, "ldunifa"));
+}
+
+test "a storage image decorated Restrict that the program writes nothing of is loaded once where the program writes another image, and twice written, without Restrict or with Aliased in its place; a volatile one the program may not write once, its variable's Volatile reaching the load only after they are one (since 1.286)" {
+    var work: Work = .{};
+    _ = try computeThroughMesa(&work, &reference.glslc_restrict_image);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .image_load));
+    const aliased_words = comptime patched(&reference.glslc_restrict_image, .decorate, 3, 1, @intFromEnum(spirv.Decoration.aliased));
+    inline for (.{ &reference.glslc_unrestricted_image, &reference.glslc_restrict_image_written, &aliased_words }) |words| {
+        var other: Work = .{};
+        _ = try computeThroughMesa(&other, words);
+        try testing.expectEqual(@as(usize, 2), stepsOf(&other, .image_load));
+    }
+    // vtn takes an image load's access of its type and operands alone
+    // (vtn_get_image, spirv_to_nir.c:677-684), so nir_opt_cse makes the
+    // two one (v3dv_pipeline.c:397, :413) before lower_image_deref ORs the
+    // variable's Volatile in (:917; nir.c:2914).
+    var volatile_work: Work = .{};
+    _ = try computeThroughMesa(&volatile_work, &reference.glslc_volatile_image);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&volatile_work, .image_load));
+}
+
+test "Coherent changes no program: buffers decorated so, as variables and as members, make what the same buffers without it make (since 1.286)" {
+    var coherent_work: Work = .{};
+    var unrestricted_work: Work = .{};
+    try expectSameCode(try computeThroughMesa(&unrestricted_work, &reference.glslc_unrestricted_buffer), try computeThroughMesa(&coherent_work, &reference.glslc_coherent_buffer));
+}
+
+test "a buffer's loads decorated Volatile, as its variable or its member, or by the first or the second load's memory operand, are not one, each read through unifa where the program may not write the buffer; Aligned changes nothing (since 1.286)" {
+    // nir_opt_access makes a volatile load no CAN_REORDER
+    // (nir_opt_access.c:291), and nir_intrinsic_can_reorder refuses it
+    // (nir.c:2950-2953); unifa asks NON_WRITEABLE alone.
+    var readonly_work: Work = .{};
+    const readonly_code = try computeThroughMesa(&readonly_work, &reference.glslc_readonly_buffer);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&readonly_work, .ssbo));
+    try testing.expectEqual(@as(usize, 1), countOf(readonly_code, "ldunifa"));
+    // glslang decorates the variable (OpDecorate 7) and the member
+    // (OpMemberDecorate 1) Volatile: each alone, the other made Coherent.
+    const member_alone = comptime patched(&reference.glslc_volatile_buffer, .decorate, 7, 1, @intFromEnum(spirv.Decoration.coherent));
+    const variable_alone = comptime patched(&reference.glslc_volatile_buffer, .member_decorate, 1, 2, @intFromEnum(spirv.Decoration.coherent));
+    inline for (.{ &reference.glslc_volatile_buffer, &member_alone, &variable_alone, &reference.assembled_volatile_load, &reference.assembled_volatile_first }) |words| {
+        var work: Work = .{};
+        const code = try computeThroughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 2), stepsOf(&work, .ssbo));
+        try testing.expectEqual(@as(usize, 2), countOf(code, "ldunifa"));
+        try testing.expectEqual(@as(usize, 0), countOf(code, "ldtmu"));
+    }
+    // Neither: one, as glslc_readonly_buffer.
+    const neither = comptime patched(&member_alone, .member_decorate, 1, 2, @intFromEnum(spirv.Decoration.coherent));
+    var neither_work: Work = .{};
+    _ = try computeThroughMesa(&neither_work, &neither);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&neither_work, .ssbo));
+    var aligned_work: Work = .{};
+    var aligned_readonly: Work = .{};
+    try expectSameCode(try computeThroughMesa(&aligned_readonly, &reference.glslc_readonly_buffer), try computeThroughMesa(&aligned_work, &reference.assembled_aligned_load));
+    // A store's Volatile changes nothing a load reads.
+    var store_work: Work = .{};
+    var store_readonly: Work = .{};
+    try expectSameCode(try computeThroughMesa(&store_readonly, &reference.glslc_readonly_buffer), try computeThroughMesa(&store_work, &reference.assembled_volatile_store));
+}
+
+test "a load's or a store's memory operands: Volatile, Aligned and its literal taken, a Vulkan memory model bit refused, the literal missing or one too many an error (since 1.286)" {
+    try testing.expect(!try memoryVolatile(&.{ 1, 2, 3 }, 3));
+    try testing.expect(try memoryVolatile(&.{ 1, 2, 3, 1 }, 3));
+    try testing.expect(!try memoryVolatile(&.{ 1, 2, 3, 2, 4 }, 3));
+    try testing.expect(try memoryVolatile(&.{ 1, 2, 3, 3, 4 }, 3));
+    try testing.expect(!try memoryVolatile(&.{ 1, 2, 4 }, 3));
+    try testing.expectError(Error.Body, memoryVolatile(&.{ 1, 2, 3, 2 }, 3));
+    try testing.expectError(Error.Body, memoryVolatile(&.{ 1, 2, 3, 1, 4 }, 3));
+    try testing.expectError(Error.Refused, memoryVolatile(&.{ 1, 2, 3, 8 }, 3));
+    try testing.expectError(Error.Refused, memoryVolatile(&.{ 1, 2, 0x20 }, 2));
+    // Through a module: MakePointerAvailable's bit on the fifth OpLoad's
+    // mask, and on the third OpStore's (the words that follow it are
+    // left as they are).
+    inline for (.{
+        comptime patched(&reference.assembled_aligned_load, .load, 4, 3, 0x8 | 0x2),
+        comptime patched(&reference.assembled_volatile_store, .store, 2, 2, 0x8),
+    }) |words| {
+        var work: Work = .{};
+        if (computeThroughMesa(&work, &words)) |_| return error.TestUnexpectedResult else |err| try testing.expectEqual(Error.Refused, err);
+    }
+}
+
+test "an array in scratch stored at one uniform buffer's word and read at another's, each at offset 0, is loaded again: two loads of two buffers are two values to nir_opt_copy_prop_vars; of one buffer, one, and the store is forwarded (since 1.286)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_buffer_indexes);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .scratch) + stepsOf(&work, .scratch_indirect));
+    // The second index read of the first buffer (the third OpAccessChain's
+    // base made %20).
+    var same_buffer: Work = .{};
+    _ = try throughMesa(&same_buffer, &comptime patched(&reference.glslc_buffer_indexes, .access_chain, 2, 2, 20));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&same_buffer, .scratch) + stepsOf(&same_buffer, .scratch_indirect));
+}
+
+test "Restrict, Aliased, Volatile, Coherent and Uniform take no literal, on a variable and on a member; a variable's Restrict and a member's Volatile are kept (since 1.286)" {
+    var work: Work = .{};
+    inline for (.{ spirv.Decoration.restrict, spirv.Decoration.aliased, spirv.Decoration.@"volatile", spirv.Decoration.coherent, spirv.Decoration.uniform }) |which| {
+        try decorate(&work, &.{ 5, @intFromEnum(which) });
+        try testing.expectError(Error.Refused, decorate(&work, &.{ 6, @intFromEnum(which), 0 }));
+        try memberDecorate(&work, &.{ 8, 0, @intFromEnum(which) });
+        try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 1, @intFromEnum(which), 0 }));
+    }
+    try testing.expect(work.restrict.isSet(5) and !work.restrict.isSet(6));
+    try testing.expect(work.volatile_pointer[5] and !work.volatile_pointer[6]);
+    const block = findBlock(&work, 8).?;
+    try testing.expect(block.member_volatile[0] and !block.member_volatile[1]);
 }

@@ -4705,6 +4705,59 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
 - **Left out.**
   - Centroid on a varying without perspective, which v3d interpolates at the centre: it sets no centroid flag there (nir_to_vir.c:1103-1106). Vulkan asks for the centroid; the cores' functions take it where they ask for it. (*V3D-only*, as v3dv.)
 
+**Done in 1.286: Restrict, Aliased, Volatile, Coherent and Uniform, and the memory operands of OpLoad and OpStore,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device).
+- **vtn** keeps a variable's Restrict, Volatile and Coherent in var->data.access, Aliased taking Restrict away (vtn_variables.c:1398-1409), and ignores its Uniform (:1456-1460).
+  - Of a member it keeps Volatile and Coherent (spirv_to_nir.c:1633-1637) and ignores Uniform (:1624-1626).
+  - It warns of a member's Aliased and Restrict (:1699-1716). glslang gives a restrict block's member Restrict, and a volatile one's Volatile and Coherent, beside the variable's.
+  - A load's or a store's memory operands are Volatile, made ACCESS_VOLATILE, and Nontemporal, after Aligned's literal (vtn_get_mem_operands and spv_access_to_gl_access, vtn_variables.c:2621-2663).
+- **Restrict.** nir_opt_access makes a restrict buffer or image the program writes nothing of ACCESS_NON_WRITEABLE (nir_opt_access.c:224-230), and each load of it then is (:262-265). v3dv runs it before v3d's optimizations (v3dv_pipeline.c:394-397).
+  - Its loads CAN_REORDER (:291), so nir_opt_cse makes two of one place one.
+  - v3d reads a buffer's through unifa where the place is every lane's, as it reads only a NON_WRITEABLE buffer (nir_to_vir.c:3338-3343).
+  - In compile.zig this is `readOnly`: a restrict buffer or image no store or atomic reaches. `to_vir.writable` and the merging of loads ask it.
+- **Volatile.** A volatile load is never CAN_REORDER (nir_opt_access.c:291), and nir_intrinsic_can_reorder refuses it (nir.c:2950-2953), so two of one place stay two (`loadsMerge`). Each is still read through unifa where the buffer is NON_WRITEABLE, which is all unifa asks. It comes from the variable, from a member the access chain goes through, or from the load's memory operand.
+- **An image variable's Volatile comes too late to keep two loads apart.** An image load takes the access of its image type and its operands alone (vtn_get_image, spirv_to_nir.c:677-684). So two loads of one texel of a readonly volatile image are CAN_REORDER, and nir_opt_cse in preprocess_nir makes them one (v3dv_pipeline.c:397, :413). Only later does lower_image_deref OR the variable's Volatile into the one left (:917; nir_rewrite_image_intrinsic, nir.c:2914). facet makes them one too.
+- **Coherent and Uniform change no program.** Nothing of v3d or v3dv reads ACCESS_COHERENT. nir_opt_access reads it only in a program that traces rays or is called by one (nir_opt_access.c:178-181, :195-206, :365), which Vulkan 1.0 has none of. Nor does anything there read ACCESS_RESTRICT itself.
+- **Fixed on the way.** Two loads of two uniform buffers at one offset were one value to the copy propagation of scratch (`oneValue`), which then forwarded a store at one of them to a load at the other. They are two SSA values to nir_opt_copy_prop_vars, so it forwards nothing, and neither does facet now.
+- **Refused** (*facet-wide*): a memory operand of the Vulkan memory model (MakePointerAvailable, MakePointerVisible, NonPrivatePointer), whose capability facet does not have; Aligned without its literal, or a literal too many.
+- **The references,** 16, each through spirv-val. The compute ones read a buffer or an image twice at one word or texel, between stores to another:
+  - glslc_restrict_buffer, glslc_unrestricted_buffer, glslc_restrict_written and glslc_restrict_atomic: a restrict buffer, the same without Restrict, and the restrict one written by a store and by an atomic;
+  - glslc_coherent_buffer: both buffers coherent;
+  - glslc_restrict_image, glslc_unrestricted_image and glslc_restrict_image_written: the same for a storage image;
+  - glslc_volatile_image: a readonly volatile image;
+  - glslc_readonly_buffer and glslc_volatile_buffer: a readonly buffer and a readonly volatile one, at -O0, as glslc -O makes the two reads one already, even the volatile ones;
+  - assembled_volatile_load, assembled_volatile_first, assembled_aligned_load and assembled_volatile_store: glslc_readonly_buffer with the second load's memory operand Volatile, the first's, the second's Aligned 4, and a store's Volatile;
+  - glslc_buffer_indexes: an array in scratch stored at one uniform buffer's word and read at another's, each at offset 0.
+- **The host tests,** seven new in the V3D's module:
+  - a restrict buffer the program does not write: one load, through unifa; written by a store or an atomic, without Restrict, or with Aliased or Uniform in its place, two through the TMU;
+  - a restrict image the program does not write: one image load; written, without Restrict, or with Aliased in its place, two; a readonly volatile one, one;
+  - Coherent: the same program as without it;
+  - Volatile on the variable, on the member, on both, and as the first or the second load's memory operand: two loads, each through unifa; on neither, one; Aligned, and a store's Volatile, change nothing. nir_opt_cse puts no volatile load in its set (nir_instr_set.c:74, :846), so a volatile first load keeps the second apart as well;
+  - the memory operands: Volatile, Aligned and its literal taken; a bit of the Vulkan memory model refused, through a module as well; the literal missing or one too many an error;
+  - the array in scratch read again at the second buffer's index, and forwarded where both indexes are one buffer's;
+  - each decoration's operands, on a variable and on a member.
+- **FacetBoth 1.132:**
+  - "shipped compute: a restrict buffer read twice at one place": "shipped readonly"'s triangles, through a program whose places buffer is restrict and not readonly. The second place's x is read twice between stores to the computed buffer and makes the green and the alpha. The V3D reads it once, through unifa, and each corner's place through the TMU, as it differs from lane to lane.
+  - "shipped compute: a volatile buffer read twice at one place": the same with the places buffer readonly and volatile, at -O0. The V3D reads the place twice, each through unifa.
+  - A restrict image has no case: the loads made one read one texel, so a picture cannot tell one from two, and an image has no unifa to go wrong.
+- **The tests.** The V3D's are 601, seven new (594 at 1.285). `zig build test` counts 5073 (5066). The gate's SPIR-V step has 586 modules, none refused (570).
+- **Mutations,** 34, all the V3D's, each failing a test:
+  - Restrict not kept, not carried to a buffer or to an image, and `readOnly` ignoring a buffer's or an image's Restrict, or its being written;
+  - a store, an atomic and an image write not marking what they write;
+  - `loadsMerge` ignoring Volatile, or asking the first load alone or the second alone;
+  - a variable's and a member's Volatile not kept, and the access chain not taking the base's or the member's, or not handing it on;
+  - the memory operand's Volatile ignored, a bit of the memory model taken, the operands' count not checked, Nontemporal's bit counted for Aligned's literal, OpLoad's operands not read and OpStore's not checked;
+  - `oneValue` and `equalSteps` not asking `loadsMerge`, and `reorders` and `to_vir.writable` not asking `readOnly`;
+  - Coherent, Uniform, Aliased and a member's Restrict refused, and the operand checks of Restrict and of a member dropped.
+  - **One survived at first:** `loadsMerge` asking the second load alone. Each test had the volatile load second, or both volatile. assembled_volatile_first was added, whose first load alone is volatile: two loads in Mesa as well, nir_opt_cse putting no volatile load in its set.
+  - **One failed to compile at first:** the access chain not taking the member's Volatile, written as the line taken out, left a variable that never changes, which Zig refuses. Written as a condition never true, it fails the test.
+- **On the CM5** the kernel, the device tree and config.txt were f322's byte for byte, so f323 went on without BOOT, with a plain restart from partition 2 and no Guru.
+  - FacetProbe passed its 1137 checks, each line as at 1.285.
+  - The two new cases, plain and ROBUST alike: 0 of 230400 apart, 2 at worst, as "shipped compute: reads a buffer at each invocation's id". The place's x read as 0 through unifa would put the green 1/16 and the alpha 1/8 off at every pixel of the triangles, and another word read for it would put them off as well.
+  - Every other line was as at 1.285: 462 and 465 cases, against 460 and 463.
+- **Left out.**
+  - Volatile on scratch: facet's copy propagation still forwards a volatile store to a load of it, which Mesa's leaves be (nir_opt_copy_prop_vars.c:1128, :1263). No other invocation reaches that memory, so the value is the same. (*V3D-only*.)
+  - Restrict telling two buffers' places apart for nir_opt_copy_prop_vars (nir_deref.c:679-684): facet forwards no store to a buffer. (*V3D-only*.)
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6951,7 +7004,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 **SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** Corrected at 1.272. From 1.266 to 1.271 this named OpImageTexelPointer and OpSpecConstant alone, measured against the image and specialization instructions and not against the whole grammar. Measured at 1.272 against SPIR-V 1.0's grammar (spirv.core.grammar.json, in Mesa's tree): each instruction, decoration, built-in, execution mode and storage class of the Shader capability, or of one Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl). The V3D's profile still refuses:
 - **3 instructions** (27 until 1.275, 6 until 1.283, 4 until 1.284): OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
 - **Decorations:**
-  - Restrict, Aliased, Volatile, Coherent, Uniform, Component and NoContraction (and Centroid and Invariant until 1.285).
+  - Component and NoContraction (and Centroid and Invariant until 1.285; Restrict, Aliased, Volatile, Coherent and Uniform until 1.286).
   - Index, which only dualSrcBlend's second colour has, and FPRoundingMode, which Vulkan allows only on a conversion to 16-bit floats.
   - GLSLShared and GLSLPacked, which Vulkan's environment forbids in any case.
 
@@ -6972,6 +7025,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.283: OpTypeSampler and OpSampledImage, a sampler apart from its image, and an image of no sampler fetched and sized.
 - At 1.284: OpImageTexelPointer, and the Image storage class it points into.
 - At 1.285: the Centroid and Invariant decorations.
+- At 1.286: the Restrict, Aliased, Volatile, Coherent and Uniform decorations, and OpLoad's and OpStore's memory operands Volatile, Aligned and Nontemporal.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 

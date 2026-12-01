@@ -2603,9 +2603,11 @@ fn constantWord(e: *const Emit, step: u16) ?u32 {
 /// ACCESS_NON_WRITEABLE, which nir_opt_access makes every load of a
 /// program that writes no buffer (nir_opt_access.c:266-272; since 1.168),
 /// and, v3dv's being of is_vulkan, no image (`compile.memoryWritten`;
-/// since 1.284).
+/// since 1.284), and every load of a buffer decorated Restrict that the
+/// program writes no part of (`compile.readOnly`; since 1.286). v3d reads
+/// no other through unifa (nir_to_vir.c:3338-3343).
 fn writable(e: *const Emit, each: Step) bool {
-    return (each.tag == .ssbo or each.tag == .ssbo_indirect) and !each.non_writeable and compile.memoryWritten(e.work);
+    return (each.tag == .ssbo or each.tag == .ssbo_indirect) and !compile.readOnly(e.work, each) and compile.memoryWritten(e.work);
 }
 
 /// ntq_emit_tmu_general (nir_to_vir.c:502-725), for a load_ubo or a
