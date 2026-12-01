@@ -29,7 +29,7 @@
 //! an address on the web, `http://` or `https://`. A page on the web is
 //! fetched whole through http.library and shown from memory, and the
 //! network is opened for the first one and not before (fetch.zig); where
-//! a link leads is links.zig's.
+//! a link leads is the SDK's `http.address`, as html.library reads it.
 //!
 //! **MultiView knows no formats.** Everything it shows it shows by
 //! opening the object and adding it to a window; a new kind of file is a
@@ -64,7 +64,7 @@ const datatypes = sdk.datatypes;
 const dtc = datatypes.datatypesclass;
 const pic = datatypes.pictureclass;
 const tdc = datatypes.textclass;
-const links = @import("links.zig");
+const links = sdk.http.address;
 const fetch = @import("fetch.zig");
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
@@ -77,10 +77,10 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.8";
+const VERSION = "1.9";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (11.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -717,7 +717,7 @@ const Shown = struct {
                     shown.tell(window, goto_name[0 .. name.len + 1], WHY_NO_PLACE);
                 }
             },
-            .page => |name| {
+            .there => |name| {
                 // The place's name is the old object's, which goes with
                 // the window: kept before the next page is opened.
                 session.arriveAt(name);
