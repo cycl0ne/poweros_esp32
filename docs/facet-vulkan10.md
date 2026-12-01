@@ -4569,6 +4569,44 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - A program that reads SampleMaskIn and writes no mask is promoted to early tests on the V3D, v3d's promotion not looking at the read (nir_to_vir.c:2072-2080). Its MSF is the coverage after early Z. Vulkan without PostDepthCoverage, and llvmpipe, take it before the depth test. A pixel a nearer triangle's edge crosses counts the hidden samples on the cores alone (*V3D-only*: v3d's own rule).
   - A SampleMask declared and never stored into, which Vulkan leaves undefined, sets no SETMSF, where Mesa's temporary may write a 0 (*facet-wide*).
 
+**Done in 1.283: a sampler apart from its image, OpTypeSampler and OpSampledImage,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes them for a `texture2D` and a `sampler` put together as `sampler2D(image, sampler)`, bound as SAMPLED_IMAGE and SAMPLER, and GL_EXT_samplerless_texture_functions' texelFetch and textureSize of a `texture2D` with no sampler at all.
+- **vtn** makes OpSampledImage's image and sampler one tex instruction's texture deref and sampler deref (vtn_handle_texture, spirv_to_nir.c:2979-2995, :3176-3199).
+  - lower_tex_src puts each in v3dv's texture map or its sampler map (v3dv_pipeline.c:711-808). P0 of the one and P1 of the other are the stream's words (v3d_tex.c).
+  - Here a unit is both, so each image and sampler put together is a unit (`compile.Sampler.sampler_from`): the image's set and binding, the sampler's, and the image's precision, which lower_sampler takes of the texture (:811-821).
+  - Its program is the combined image sampler's, to the word. One image through two samplers is two units; through one sampler twice, one.
+- **An image of no sampler,** fetched and sized, is a unit whose sampler state is the default an input attachment is given, as v3dv binds one for a txf (lower_sampler, :833-841, :1877-1891). A fetch of an image that a sample also reads takes the sample's unit, a fetch reading no sampler state (v3d_tex.c:345-354).
+- **The draw** takes a unit's sampler from the binding the module named (`_play.sampledBy`), and the static default for a unit of none.
+- **The cores** need nothing new: a function takes a texture and a sampler from any bindings (`Resources.sampled`, `Resources.samplerOf`).
+- **Refused** (*facet-wide*): a sample of an image no OpSampledImage gave a sampler, which vtn fails too (spirv_to_nir.c:3183-3196), and an OpSampledImage of anything but a sampled image and a sampler of their own. A valid module holds neither.
+- **The references,** 8, each through spirv-val:
+  - glslc_sampler_apart, FacetBoth's: the texture through a mirroring sampler of its own;
+  - glslc_sampler_apart_two, FacetBoth's: one texture through two samplers, red and green of the one, blue and alpha of the other;
+  - glslc_sampler_apart_fetch, FacetBoth's: texelFetch at textureSize, with no sampler;
+  - glslc_sampler_apart_mixed: a sample and a texelFetch of one image;
+  - glslc_sampler_apart_shadow: a `samplerShadow` apart from its depth image;
+  - glslc_sampler_apart_twice: one image through one sampler, two OpSampledImage;
+  - glslc_sampler_combined and glslc_sampler_combined_shadow: the same shaders through a combined image sampler, which the apart ones are compared with.
+- **The host tests,** three new in the V3D's module:
+  - through Mesa's back end, a sampled image and a sampler of its own are the combined image sampler's program, to the word, its unit the image's set and binding and the sampler's;
+  - one image through two samplers is two units, through one sampler twice one; its fetch takes the unit the sample made; an image fetched and sized with no sampler at all is a unit of none;
+  - a sampler of no set, an OpSampledImage of a sampler where its image goes, and a sample of an image of no sampler are refused.
+- **The tests.** The V3D's are 581, three new (578 at 1.282). `zig build test` counts 5042 (5039). The gate's SPIR-V step has 555 modules, none refused (547).
+- **Mutations,** 10, each failing a test:
+  - The V3D's 9: a sample's unit found whatever its sampler, an image of no sampler sampled, no unit shared, the sampler's binding taken from the image, the sampler's load not marked, an image alone refused, an image alone given the sampler beside it, a fetch matching the sampler, and a sampler of no set taken.
+  - The draw's one, the sampler taken from the image's binding, fails on the board: binding 0 holds no sampler, and "shipped sampler apart" draws the missing colour.
+  - Two proved nothing at first. The sampler ignored failed by compiling, leaving a name unused; restated with the test kept but never true, it fails a test. No unit shared passed, because no test put one image and one sampler together twice: glslc_sampler_apart_twice and its check, one unit and two TMU writes, were added.
+- **FacetBoth 1.129:**
+  - "shipped sampler apart", "shipped sampler apart, two" and "shipped fetch of no sampler": the wide quad through the texture with the repeating sampler at binding 1 and the mirroring one at binding 2, a set of their own (`Side.apart_set`).
+  - They run before "blit: into a texture, then drawn", which overwrites the first texture with a linear blit that differs between the sides. After it they were 54, 90 and 48 apart, alone 0.
+  - **An overflow of its own, since 1.117:** `fillTexels` wrote all five regions of the uniform texel buffer into the stored texel buffer, which has three: 2 KiB past its end. On the cores that is exec's memory; on the V3D, whatever came after it in the GPU's memory. `fillTexels` now takes a slice and fills only the regions it holds.
+- **On the CM5** the kernel, the device tree and config.txt were f316's byte for byte, so f317 to f320 went on without BOOT, each with a plain restart from partition 2.
+  - f317: at the end of the plain run, a halt in exec's own check, `Deallocate`: "memory freed twice" (deallocate.zig:100), in the shell's task. The block's MemBlock still said it was in use, so this was a free chunk overlapping it, a write into freed memory, and not a second FreeMem. The board needed a power cycle.
+  - f318, the cores' half of "two" fixed (its masks ORed without brackets): two plain runs and a ROBUST one passed.
+  - f319, the cases moved: the plain run passed. The ROBUST run after it stopped in anvil.library's icon painting, in "intuition input": an `@intCast` of an icon's width over 2^31 (icons/_icons.zig:134). Anvil's memory had been written over.
+  - The same f319 under `C:MemDebug ON` named it on the first run: "free memory … written after it was freed" while the cores' side was set up, and at the end FreeMem's "written past its end at +3120", from facet.library's FreeMemory. The cores ask AllocMem for 48 bytes more than the Vulkan size, so this was a VkDeviceMemory of 3072 bytes: the stored texel buffer.
+  - f320, `fillTexels` fixed, under `MemDebug ON`: FacetProbe passed its 1131 checks, as at 1.282. FacetBoth's 454 cases and ROBUST's 457 were as at 1.282 line for line (451 and 454), and the three new ones 0 apart in both. `MemDebug CHECK` found nothing wrong after either.
+- **Left out.** An array of separate samplers or images (a `texture2D[4]` or a `sampler[2]` binding) is refused, as an array of combined image samplers was before. v3dv maps each element through descriptor_map_add's array_index (v3dv_pipeline.c:516-555, :789-797). (*V3D-only*: the V3D's units are its own.)
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6813,8 +6851,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 - A colour attachment that is sampled and written through as a storage image at once (1.210, item 48). Each device samples an image it draws into where it lies, but neither writes one through as well.
 
 **SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** Corrected at 1.272. From 1.266 to 1.271 this named OpImageTexelPointer and OpSpecConstant alone, measured against the image and specialization instructions and not against the whole grammar. Measured at 1.272 against SPIR-V 1.0's grammar (spirv.core.grammar.json, in Mesa's tree): each instruction, decoration, built-in, execution mode and storage class of the Shader capability, or of one Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl). The V3D's profile still refuses:
-- **6 instructions** (27 until 1.275):
-  - OpTypeSampler and OpSampledImage: a sampler apart from its image.
+- **4 instructions** (27 until 1.275, 6 until 1.283):
   - OpImageTexelPointer, so the atomics on an R32 storage image that STORAGE_IMAGE_ATOMIC owes.
   - OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
 - **Decorations:**
@@ -6837,6 +6874,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.280: the built-ins FrontFacing, HelperInvocation and PointCoord, and a vertex program's Position and PointSize on variables of their own rather than members of gl_PerVertex.
 - At 1.281: the built-in FragDepth, and the execution modes EarlyFragmentTests, DepthReplacing, DepthGreater, DepthLess and DepthUnchanged.
 - At 1.282: the built-in SampleMask, an output's and an input's.
+- At 1.283: OpTypeSampler and OpSampledImage, a sampler apart from its image, and an image of no sampler fetched and sized.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 

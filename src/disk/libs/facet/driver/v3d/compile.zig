@@ -553,11 +553,33 @@ pub const Sampler = struct {
     /// words of them as they come; its 16-bit one two words of two halves,
     /// each taken out by shifts (`to_vir.unpackTexel`).
     whole: Whole = .none,
+    /// Where the sampler state comes from (since 1.283): the combined
+    /// image sampler bound at `set` and `binding`; a sampler of its own
+    /// bound at `sampler_set` and `sampler_binding`; or none.
+    sampler_from: SamplerFrom = .beside,
+    sampler_set: u32 = 0,
+    sampler_binding: u32 = 0,
 };
 
 /// What an image's texels are: floats, or whole numbers of one sign or
 /// the other (`Sampler.whole`; since 1.240).
 pub const Whole = enum(u2) { none, unsigned, signed };
+
+/// Where a unit's sampler state comes from (`Sampler.sampler_from`; since
+/// 1.283).
+///
+/// - `beside`: a combined image sampler's, at the image's own set and
+///   binding.
+/// - `apart`: a sampler of its own, which an OpSampledImage put together
+///   with an image. v3dv's texture map holds the image and its sampler
+///   map the sampler, each from its own deref (lower_tex_src,
+///   v3dv_pipeline.c:711-808; lower_sampler, :811-845). Here one unit is
+///   both, so each pair is a unit.
+/// - `none`: an image of no sampler, a sampled image's alone, which only
+///   a fetch and the queries read. The TMU is pointed at it with the
+///   default sampler state v3dv binds for a txf (lower_sampler, :833-841;
+///   :1877-1891).
+pub const SamplerFrom = enum(u2) { beside, apart, none };
 
 /// A storage image's format, of the profile's (`profile.storage_formats`):
 /// four bytes of 0 to 1 (since 1.218), and since 1.241 four halves, four
@@ -950,6 +972,10 @@ pub const profile: spirv.Profile = .{
         // chain of; and a runtime array's length (since 1.279).
                         .switch_on,
         .copy_memory,                         .in_bounds_access_chain,              .array_length,
+        // A sampler apart from its image, and the two put together
+        // (`sampledImage`; since 1.283).
+                          .type_sampler,
+        .sampled_image,
     },
     // Workgroup: a compute program's shared memory (since 1.203). Private
     // since 1.279, which `functions` makes the entry point's own.
@@ -2287,6 +2313,10 @@ pub const Work = struct {
     /// of it answers. A sampler is not a value a step can hold, so it is
     /// carried beside the steps rather than among them.
     sampler_of: [most_ids]u16 = @splat(none),
+    /// A variable of an OpTypeSampler, and an OpLoad of one, whose
+    /// `points` is the variable (since 1.283). It has no unit of its own:
+    /// an OpSampledImage makes one of it and an image (`sampledImage`).
+    sampler_alone: std.StaticBitSet(most_ids) = .initEmpty(),
     /// An image type's, and a sampled image type's, `SamplerDim` (since
     /// 1.179).
     sampler_dim: [most_ids]SamplerDim = @splat(.flat),
@@ -2700,7 +2730,7 @@ pub const Work = struct {
     kept: [most_kept]Kept = undefined,
     kept_count: u8 = 0,
 
-    pub const Thing = enum(u8) { none, other, float, vector, image, sampled_image, pointer, constant, variable, function, value, int, int_constant, structure, member_pointer, boolean, input_part, local_part, array, matrix, matrix_value, constant_matrix, system_part, plain_struct, local_aggregate, aggregate_value, constant_aggregate, scratch_pointer, local_tree, bool_vector, truth_vector };
+    pub const Thing = enum(u8) { none, other, float, vector, image, sampled_image, pointer, constant, variable, function, value, int, int_constant, structure, member_pointer, boolean, input_part, local_part, array, matrix, matrix_value, constant_matrix, system_part, plain_struct, local_aggregate, aggregate_value, constant_aggregate, scratch_pointer, local_tree, bool_vector, truth_vector, sampler };
 
     /// `chain_part` of a pointer to a whole member.
     pub const whole: u8 = 0xFF;
@@ -3068,10 +3098,15 @@ const Units = struct {
 
     const no_unit: u8 = 0xFF;
 
-    /// The unit of a set and binding, if an earlier step gave it one.
-    fn find(units: *const Units, declared: Sampler) ?u8 {
+    /// The unit of a set and binding, if an earlier step gave it one. A
+    /// sample reads the unit's sampler state as well, so it takes a unit
+    /// of the same sampler too: one image may be sampled through two
+    /// samplers of their own (since 1.283).
+    fn find(units: *const Units, declared: Sampler, sampled: bool) ?u8 {
         for (units.samplers[0..units.count], 0..) |known, k| {
-            if (known.set == declared.set and known.binding == declared.binding) return @intCast(k);
+            if (known.set != declared.set or known.binding != declared.binding) continue;
+            if (sampled and (known.sampler_from != declared.sampler_from or known.sampler_set != declared.sampler_set or known.sampler_binding != declared.sampler_binding)) continue;
+            return @intCast(k);
         }
         return null;
     }
@@ -3083,7 +3118,10 @@ const Units = struct {
             if (each.lookup.fetches()) continue;
             const compared = each.tag == .sample_compared;
             const declared = work.samplers[each.at];
-            const unit: u8 = units.find(declared) orelse made: {
+            // A sample of an image that no OpSampledImage gave a sampler,
+            // which vtn fails (spirv_to_nir.c:3183-3196; since 1.283).
+            if (declared.sampler_from == .none) return Error.Body;
+            const unit: u8 = units.find(declared, true) orelse made: {
                 units.samplers[units.count] = declared;
                 units.samplers[units.count].compared = compared;
                 units.count += 1;
@@ -3106,7 +3144,7 @@ const Units = struct {
             if (each.tag != .texture_size and each.tag != .texture_levels and each.tag != .texture_samples and !fetches and !storage) continue;
             if (units.of_declared[each.at] != no_unit) continue;
             const declared = work.samplers[each.at];
-            const unit: u8 = units.find(declared) orelse made: {
+            const unit: u8 = units.find(declared, false) orelse made: {
                 units.samplers[units.count] = declared;
                 units.count += 1;
                 break :made @intCast(units.count - 1);
@@ -3655,6 +3693,11 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 work.buffer.setValue(id, dim == .buffer);
                 work.thing[id] = .image;
             },
+            // A sampler apart from any image (since 1.283).
+            .type_sampler => {
+                if (operands.len != 1) return Error.Body;
+                work.thing[try idOf(operands[0])] = .sampler;
+            },
             .type_sampled_image => {
                 if (operands.len < 2) return Error.Body;
                 const id = try idOf(operands[0]);
@@ -3863,7 +3906,21 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     const subpass = work.thing[pointee] == .image and work.subpass.isSet(pointee);
                     const storage = work.thing[pointee] == .image and work.storage_image.isSet(pointee);
                     const texels = work.thing[pointee] == .image and work.buffer.isSet(pointee);
-                    if (work.thing[pointee] != .sampled_image and !subpass and !storage and !texels) return Error.Storage;
+                    // A sampler of its own, and a sampled image of no
+                    // sampler, which an OpSampledImage puts together
+                    // (since 1.283): vtn's sampler deref and texture
+                    // deref, each of its own variable (OpTypeSampler,
+                    // spirv_to_nir.c:2484-2494; vtn_handle_texture,
+                    // :2979-2995, :3010-3019).
+                    if (work.thing[pointee] == .sampler) {
+                        if (work.set[id] == none or work.binding[id] == none) return Error.Location;
+                        work.thing[id] = .variable;
+                        work.class[id] = @intCast(@intFromEnum(class));
+                        work.sampler_alone.set(id);
+                        continue;
+                    }
+                    const alone = work.thing[pointee] == .image and !subpass and !storage and !texels;
+                    if (work.thing[pointee] != .sampled_image and !subpass and !storage and !texels and !alone) return Error.Storage;
                     // This is the table's bound, not the device's: what
                     // the device can run is one *sample*, and a module
                     // may declare many samplers and sample one of them.
@@ -3876,7 +3933,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     work.class[id] = @intCast(@intFromEnum(class));
                     work.sampler_of[id] = @intCast(work.sampler_count);
                     work.image_non_writable[work.sampler_count] = work.non_writable[id];
-                    work.samplers[work.sampler_count] = .{ .set = work.set[id], .binding = work.binding[id], .dim = work.sampler_dim[pointee], .multisampled = work.multisampled.isSet(pointee), .line = work.line.isSet(pointee), .buffer = work.buffer.isSet(pointee), .input_attachment = subpass, .input_index = if (subpass) work.attachment_index[id] else no_tile, .storage = storage, .storage_cube = work.storage_cube.isSet(pointee), .format = work.storage_format[pointee], .relaxed = work.relaxed.isSet(id), .whole = wholeOf(work, pointee) };
+                    work.samplers[work.sampler_count] = .{ .set = work.set[id], .binding = work.binding[id], .dim = work.sampler_dim[pointee], .multisampled = work.multisampled.isSet(pointee), .line = work.line.isSet(pointee), .buffer = work.buffer.isSet(pointee), .input_attachment = subpass, .input_index = if (subpass) work.attachment_index[id] else no_tile, .storage = storage, .storage_cube = work.storage_cube.isSet(pointee), .format = work.storage_format[pointee], .relaxed = work.relaxed.isSet(id), .whole = wholeOf(work, pointee), .sampler_from = if (alone) .none else .beside };
                     work.sampler_count += 1;
                     continue;
                 }
@@ -10387,6 +10444,13 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             }
             if (work.thing[from] != .variable) return Error.Body;
             if (work.class[from] == @intFromEnum(spirv.StorageClass.uniform_constant)) {
+                // A sampler of its own, which only an OpSampledImage reads
+                // (since 1.283).
+                if (work.sampler_alone.isSet(from)) {
+                    work.sampler_alone.set(id);
+                    work.points[id] = from;
+                    return;
+                }
                 // The sampler itself, which is no value: it says which
                 // texture the TMU is to be pointed at, and the only
                 // instruction that may read it is a sample.
@@ -11670,6 +11734,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
         // A uniform texel buffer's (since 1.271).
         .image_query_size => if (storageOf(work, operands, 2) != null) try sizeOfStorage(work, operands) else if (texelsOf(work, operands, 2) != null) try sizeOfTexels(work, operands) else try sizeOfFour(work, operands),
         .image_write => try writeStorage(work, operands),
+        .sampled_image => try sampledImage(work, operands),
         .image => {
             // ResultType, Result, SampledImage: the image of a sampled
             // image, which vtn reads as the same texture deref
@@ -14973,6 +15038,43 @@ fn tileLoadOf(work: *Work, rt: u8, ms_index: ?u16) Error!u16 {
         for (&out, 0..) |*each, k| each.* = try put(work, selectOf(equal, try floatOf(work, partOf(work, value, @intCast(k))), each.*));
     }
     return vectorOf(work, &out);
+}
+
+/// OpSampledImage: ResultType, Result, Image, Sampler. An image and a
+/// sampler of its own put together, which vtn makes one tex instruction's
+/// texture and sampler derefs (vtn_handle_texture, spirv_to_nir.c:
+/// 2979-2995, :3176-3199), and v3dv a unit of its texture map and one of its sampler
+/// map (lower_tex_src, v3dv_pipeline.c:711-808). Here a unit is both, so
+/// the pair is a sampler of the table: the image's, its precision too, as
+/// lower_sampler takes the texture's (:811-821), with the sampler's set
+/// and binding. A pair already put together is the same one (since
+/// 1.283).
+fn sampledImage(work: *Work, operands: []const u32) Error!void {
+    if (operands.len != 4) return Error.Body;
+    if (work.thing[try idOf(operands[0])] != .sampled_image) return Error.Type;
+    const id = try idOf(operands[1]);
+    const image = work.sampler_of[try idOf(operands[2])];
+    const sampler = try idOf(operands[3]);
+    if (image == none or !work.sampler_alone.isSet(sampler)) return Error.Body;
+    // An image of no sampler: a storage image's, an input attachment's
+    // and a texel buffer's take none.
+    if (work.samplers[image].sampler_from != .none) return Error.Body;
+    const variable = work.points[sampler];
+    var made = work.samplers[image];
+    made.sampler_from = .apart;
+    made.sampler_set = work.set[variable];
+    made.sampler_binding = work.binding[variable];
+    for (work.samplers[0..work.sampler_count], 0..) |known, k| {
+        if (std.meta.eql(known, made)) {
+            work.sampler_of[id] = @intCast(k);
+            return;
+        }
+    }
+    if (work.sampler_count == most_samplers) return Error.Declared;
+    work.sampler_of[id] = @intCast(work.sampler_count);
+    work.image_non_writable[work.sampler_count] = work.image_non_writable[image];
+    work.samplers[work.sampler_count] = made;
+    work.sampler_count += 1;
 }
 
 /// The storage image the OpLoad of `operands[at]` reads, as the
@@ -31238,6 +31340,103 @@ test "SampleMask on a vec4 is refused, on a third variable, and on two outputs (
     work = .{};
     const out_class = @intFromEnum(spirv.StorageClass.output);
     try testing.expectError(Error.Refused, compile(&work, &comptime patched(&patched(&reference.glslc_sample_mask_both, .type_pointer, 3, 1, out_class), .variable, 3, 2, out_class)));
+}
+
+test "through Mesa's back end, a sampled image and a sampler of its own put together by OpSampledImage are the combined image sampler's program, to the word, its unit the image's set and binding and the sampler's (since 1.283)" {
+    // OpSampledImage gives the sample a texture deref and a sampler deref
+    // (vtn_handle_texture, spirv_to_nir.c:2979-2995, :3176-3199), which
+    // lower_tex_src puts in v3dv's texture map and its sampler map
+    // (v3dv_pipeline.c:711-808): P0 of the image's view, P1 of the
+    // sampler's state, the same two words a combined image sampler gives.
+    var apart: Work = .{};
+    const apart_code = try throughMesa(&apart, &reference.glslc_sampler_apart);
+    const words = try testing.allocator.dupe(u64, apart_code.words);
+    defer testing.allocator.free(words);
+    const stream = try testing.allocator.dupe(Word, apart_code.stream());
+    defer testing.allocator.free(stream);
+    try testing.expectEqual(@as(u32, 1), apart_code.sampler_count);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .sampler_from = .apart, .sampler_set = 0, .sampler_binding = 1 }, apart_code.sampled()[0]);
+    var combined: Work = .{};
+    const combined_code = try throughMesa(&combined, &reference.glslc_sampler_combined);
+    try testing.expectEqualSlices(u64, words, combined_code.words);
+    try expectStream(stream, combined_code.stream());
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0 }, combined_code.sampled()[0]);
+    // Compared through a samplerShadow of its own, as through a
+    // sampler2DShadow.
+    var shadow: Work = .{};
+    const shadow_code = try throughMesa(&shadow, &reference.glslc_sampler_apart_shadow);
+    const shadow_words = try testing.allocator.dupe(u64, shadow_code.words);
+    defer testing.allocator.free(shadow_words);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .compared = true, .sampler_from = .apart, .sampler_set = 0, .sampler_binding = 1 }, shadow_code.sampled()[0]);
+    var combined_shadow: Work = .{};
+    const combined_shadow_code = try throughMesa(&combined_shadow, &reference.glslc_sampler_combined_shadow);
+    try testing.expectEqualSlices(u64, shadow_words, combined_shadow_code.words);
+}
+
+test "one image through two samplers of their own is two units, through one sampler twice one, its fetch with none takes the unit a sample made, and an image fetched and sized with no sampler at all is a unit of none (since 1.283)" {
+    // Each pair a unit: P0 the image's twice, P1 each sampler's, as
+    // descriptor_map_add gives the sampler map an entry for each sampler
+    // (v3dv_pipeline.c:516-561).
+    var two: Work = .{};
+    const two_code = try throughMesa(&two, &reference.glslc_sampler_apart_two);
+    try testing.expectEqual(@as(u32, 2), two_code.sampler_count);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .sampler_from = .apart, .sampler_set = 0, .sampler_binding = 1 }, two_code.sampled()[0]);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .sampler_from = .apart, .sampler_set = 0, .sampler_binding = 2 }, two_code.sampled()[1]);
+    var units: [2]u32 = @splat(0);
+    for (two_code.stream()) |word| switch (word) {
+        .texture => |each| units[each.unit] += 1,
+        .sampler => |each| units[each.unit] += 0x100,
+        else => {},
+    };
+    try testing.expectEqualSlices(u32, &.{ 0x101, 0x101 }, &units);
+    // One image and one sampler put together twice: the table's one entry
+    // of the pair, beside the image's own, and not one for each
+    // OpSampledImage, which would fill the table's 16 with a pair sampled
+    // in many places; vtn makes both the same derefs (vtn_handle_texture,
+    // spirv_to_nir.c:2979-2995), one unit.
+    var twice: Work = .{};
+    const twice_code = try throughMesa(&twice, &reference.glslc_sampler_apart_twice);
+    try testing.expectEqual(@as(u32, 2), twice.sampler_count);
+    try testing.expectEqual(@as(u32, 1), twice_code.sampler_count);
+    try testing.expectEqual(@as(usize, 2), countOf(twice_code, "mov tmusf, ") + countOf(twice_code, "mov tmus, "));
+    // A fetch reads no sampler state, its P1 a constant (v3d_tex.c:
+    // 345-354): the image's fetch takes the unit its sample made.
+    var mixed: Work = .{};
+    const mixed_code = try throughMesa(&mixed, &reference.glslc_sampler_apart_mixed);
+    try testing.expectEqual(@as(u32, 1), mixed_code.sampler_count);
+    try testing.expectEqual(SamplerFrom.apart, mixed_code.sampled()[0].sampler_from);
+    try testing.expectEqual(@as(usize, 2), countOf(mixed_code, "mov tmusf, ") + countOf(mixed_code, "mov tmus, "));
+    // With no sampler at all, OpImageFetch and OpImageQuerySizeLod of the
+    // image loaded: a txf and a txs, which v3dv points at the view with
+    // its default sampler state (lower_sampler, v3dv_pipeline.c:833-841,
+    // :1877-1891).
+    var fetch: Work = .{};
+    const fetch_code = try throughMesa(&fetch, &reference.glslc_sampler_apart_fetch);
+    try testing.expectEqual(@as(u32, 1), fetch_code.sampler_count);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .sampler_from = .none }, fetch_code.sampled()[0]);
+    try testing.expectEqual(@as(usize, 1), countOf(fetch_code, "mov tmusf, "));
+    var sized: usize = 0;
+    for (fetch_code.stream()) |word| switch (word) {
+        .texture_size => |each| {
+            try testing.expectEqual(@as(u8, 0), each.unit);
+            sized += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 2), sized);
+}
+
+test "a sampler of no set, an OpSampledImage of a sampler where its image goes, and a sample of an image of no sampler are refused (since 1.283)" {
+    // The sampler's DescriptorSet (the fifth decoration) made a Binding.
+    var work: Work = .{};
+    try expectRefusal(Error.Location, throughMesa(&work, &comptime patched(&reference.glslc_sampler_apart, .decorate, 4, 1, @intFromEnum(spirv.Decoration.binding))));
+    // %19 = OpSampledImage %18 %17 %13: the sampler and the image swapped.
+    work = .{};
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&patched(&reference.glslc_sampler_apart, .sampled_image, 0, 2, 17), .sampled_image, 0, 3, 13)));
+    // OpImageSampleImplicitLod of %13, the image loaded, which vtn fails
+    // (spirv_to_nir.c:3183-3196).
+    work = .{};
+    try expectRefusal(Error.Body, throughMesa(&work, &comptime patched(&reference.glslc_sampler_apart, .image_sample_implicit_lod, 0, 2, 13)));
 }
 
 test "through Mesa's back end, FrontFacing is ADD of -1 and REVF, a bool, and HelperInvocation MSF pushed as zero, its condition made one" {
