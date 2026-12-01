@@ -1741,19 +1741,20 @@ NucBox K6 `amd.0` "DP 1", `amd.1` "HDMI" and `amd.2` "DP 2". The board
 of the connector the firmware lit takes over its picture
 (`RTGBF_ADOPTED`), so the library lists it first; the others are dark -
 each names the monitor on its connector, takes no mode and shows
-nothing. On the lit board's connector, if it is HDMI, it
-takes every mode the monitor names up to 340 MHz, plays the monitor's
-speakers, sends the mode's infoframe, puts the monitor to sleep and
-sets its brightness over DDC/CI; on a DVI connector the same up to 165
-MHz, without sound or infoframe. On a DisplayPort connector the monitor
-is named from its EDID - read over the line's AUX channel from a
-DisplayPort monitor, over the DDC line from one behind an adaptor for
-HDMI or DVI - and the link stays the firmware's, in its mode: no other
-mode is set on it, the monitor is not put to sleep and its brightness
-is not set. A USB-C
-socket's DisplayPort, tunnelled through the machine's USB4 controller,
-is not driven. What it does past the firmware's mode stands on the
-device's own processors, each running firmware from
+nothing. On the lit board's connector, if it is HDMI, it takes every
+mode the monitor names up to 340 MHz, plays the monitor's speakers,
+sends the mode's infoframe, puts the monitor to sleep and sets its
+brightness over DDC/CI; on a DVI connector the same up to 165 MHz,
+without sound or infoframe. On a DisplayPort socket an adaptor for HDMI
+or DVI is plugged into, the link through it is DVI, as on a DVI
+connector - no faster than the adaptor takes, where it says it takes
+less - and the monitor behind it is read over the DDC line. A
+DisplayPort monitor is named from its EDID, read over the line's AUX
+channel, and its link stays the firmware's, in its mode: no other mode
+is set on it, the monitor is not put to sleep and its brightness is not
+set. A USB-C socket's DisplayPort, tunnelled through the machine's USB4
+controller, is not driven. What it does past the firmware's mode stands
+on the device's own processors, each running firmware from
 `DEVS:firmware/amdgpu/`, which `scripts/fetch-amdgpu.sh` puts on the
 x86-64 disk: every other mode and the monitor's sleep need the display
 controller's (`dcn_3_1_4_dmcub.bin`); the drawing on the device's
@@ -1953,12 +1954,13 @@ picture on. A change of range is said on the log; `C:test/Gpu RANGE`
 shows a still picture and prints its checksum in full, limited and full
 range. The link carries RGB at 8 bits a colour, the frames' own.
 
-The monitor's brightness (`RTGBC_BRIGHTNESS`, `C:Backlight`) is its
-own, asked for and set over DDC/CI on an HDMI or DVI connector by the
-display engine's I2C engine, in per cent of its largest; the log says
-the first time whether the monitor answers, and again when that
-changes. A monitor without DDC/CI, or with it switched off in its menu,
-answers nothing, and the library keeps what was last heard or set.
+The monitor's brightness (`RTGBC_BRIGHTNESS`, `C:Backlight`) is its own,
+asked for and set over DDC/CI on an HDMI or DVI connector, or behind an
+adaptor on a DisplayPort socket, by the display engine's I2C engine, in
+per cent of its largest; the log says the first time whether the monitor
+answers, and again when that changes. A monitor without DDC/CI, or with
+it switched off in its menu, answers nothing, and the library keeps what
+was last heard or set.
 
 Asleep (`RTGBC_POWER`, the Blanker's sleep), the monitor is sent
 nothing, which it sleeps at: the pipe goes down in its mode as

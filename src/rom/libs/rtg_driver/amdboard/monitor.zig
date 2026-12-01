@@ -18,8 +18,11 @@
 //! are sensed first: where an adaptor for HDMI or DVI (dual mode) pulls
 //! its clock pin up, the monitor behind it is read over the DDC line by
 //! the I2C engine, as on an HDMI connector, and the adaptor's own bytes
-//! say what it is (`adaptorOf`). A connector without a hot-plug line is
-//! taken to have a monitor where an EDID reads. The board's `detect` and
+//! say what it is (`adaptorOf`). The board keeps the adaptor its last
+//! look found (`Connector.adaptor`): the link through it is TMDS
+//! (`carriesTmds`), and the monitor behind it speaks over the DDC line
+//! (`readsOverI2c`). A connector without a hot-plug line is taken to have
+//! a monitor where an EDID reads. The board's `detect` and
 //! RTGCTRL_AMD_EDID both ask here, one at a time.
 
 const std = @import("std");
@@ -37,13 +40,17 @@ const sound = @import("sound.zig");
 /// A line a connector does not have.
 pub const no_line: u32 = 0xFF;
 
-/// A connector, as the board keeps it.
+/// A connector, as the board keeps it: where the BIOS lists it, its kind
+/// and its lines; and on a DisplayPort socket the adaptor for HDMI or DVI
+/// the board's last look found on it (`detect`) - none for a sink, or
+/// where nothing is plugged in.
 pub const Connector = struct {
     found: bool = false,
     index: u32 = 0,
     kind: u32 = amdgpu.GPUCONNECTOR_OTHER,
     ddc_line: u32 = no_line,
     hpd_line: u32 = no_line,
+    adaptor: Adaptor = .{},
 };
 
 /// Connector `index` as the BIOS lists it, with its lines: not found
@@ -129,10 +136,23 @@ pub fn boards(engine: dcn.Engine) Connector {
 }
 
 /// Whether the connector's monitor speaks over I2C on its DDC line: an
-/// HDMI or DVI one, on a line with the engine.
+/// HDMI or DVI one, or one behind an adaptor on a DisplayPort socket, on
+/// a line with the engine.
 pub fn readsOverI2c(on: Connector) bool {
     if (on.ddc_line == no_line) return false;
+    if (on.kind == amdgpu.GPUCONNECTOR_DISPLAYPORT) return on.adaptor.kind != tags.RTG_AMD_ADAPTOR_NONE;
     return on.kind == amdgpu.GPUCONNECTOR_HDMI or on.kind == amdgpu.GPUCONNECTOR_DVI;
+}
+
+/// Whether the connector's link is TMDS - HDMI or DVI - as the pipe
+/// drives it: an HDMI or DVI connector, or a DisplayPort socket an
+/// adaptor is on.
+pub fn carriesTmds(on: Connector) bool {
+    return switch (on.kind) {
+        amdgpu.GPUCONNECTOR_HDMI, amdgpu.GPUCONNECTOR_DVI => true,
+        amdgpu.GPUCONNECTOR_DISPLAYPORT => on.adaptor.kind != tags.RTG_AMD_ADAPTOR_NONE,
+        else => false,
+    };
 }
 
 /// Whether the connector's monitor speaks over its AUX channel: a
@@ -143,15 +163,25 @@ pub fn readsOverAux(on: Connector) bool {
 }
 
 /// The EDID of the connector's monitor into `into`: the bytes read, by
-/// whichever way it speaks; 0 for a connector that speaks neither.
+/// whichever way it speaks - over the DDC line behind an adaptor the
+/// connector holds, over the AUX channel from a DisplayPort sink; 0 for a
+/// connector that speaks neither.
 fn readEdid(engine: dcn.Engine, on: Connector, into: []u8) u32 {
     if (readsOverI2c(on)) return i2c.readEdid(engine, on.ddc_line, into).bytes;
     if (readsOverAux(on)) {
-        if (!i2c.clockHeldLow(engine, on.ddc_line)) return i2c.readEdid(engine, on.ddc_line, into).bytes;
         var caps: aux.Capabilities = .{};
         return readOverAux(engine, on, &caps, into).bytes;
     }
     return 0;
+}
+
+/// The adaptor on the connector (`adaptorOf`), where it is a DisplayPort
+/// socket whose clock pin is pulled up; none on any other connector, and
+/// where the pin is held low - a DisplayPort sink, or nothing.
+pub fn adaptorOn(engine: dcn.Engine, on: Connector) Adaptor {
+    if (!readsOverAux(on) or i2c.clockHeldLow(engine, on.ddc_line)) return .{};
+    var own: [i2c.adaptor_bytes]u8 = @splat(0);
+    return adaptorOf(&own, i2c.readAdaptor(engine, on.ddc_line, &own));
 }
 
 /// What an adaptor on a DisplayPort socket is, and the fastest TMDS
@@ -215,15 +245,18 @@ pub fn present(engine: dcn.Engine, on: Connector) ?bool {
 }
 
 /// The board's `detect`: whether a monitor is on the connector, and its
-/// EDID into the library's buffer. RTGERR_NOT_SUPPORTED where the board
-/// has no connector the BIOS lists.
-pub fn detect(engine: dcn.Engine, on: Connector, into: *rtg.modes.RtgDetect) i32 {
+/// EDID into the library's buffer; the adaptor on a DisplayPort socket
+/// kept in `on`, none where nothing is sensed. RTGERR_NOT_SUPPORTED where
+/// the board has no connector the BIOS lists.
+pub fn detect(engine: dcn.Engine, on: *Connector, into: *rtg.modes.RtgDetect) i32 {
     if (!on.found) return err.RTGERR_NOT_SUPPORTED;
     into.edid_size = 0;
     into.present = 0;
-    const sensed = present(engine, on);
+    on.adaptor = .{};
+    const sensed = present(engine, on.*);
     if (sensed == false) return err.RTGERR_OK;
-    if (!readsOverI2c(on) and !readsOverAux(on)) {
+    on.adaptor = adaptorOn(engine, on.*);
+    if (!readsOverI2c(on.*) and !readsOverAux(on.*)) {
         into.present = @intFromBool(sensed == true);
         return err.RTGERR_OK;
     }
@@ -231,7 +264,7 @@ pub fn detect(engine: dcn.Engine, on: Connector, into: *rtg.modes.RtgDetect) i32
         into.present = @intFromBool(sensed == true);
         return err.RTGERR_OK;
     }
-    const bytes = readEdid(engine, on, into.edid[0..into.edid_max]);
+    const bytes = readEdid(engine, on.*, into.edid[0..into.edid_max]);
     into.edid_size = bytes;
     into.present = @intFromBool(sensed == true or bytes != 0);
     return err.RTGERR_OK;
@@ -248,9 +281,8 @@ pub fn edid(engine: dcn.Engine, boards_own: Connector, into: *tags.RtgAmdEdid) i
     into.present = @intFromBool(present(engine, on) == true);
     into.bytes = 0;
     into.adaptor = tags.RTG_AMD_ADAPTOR_NONE;
-    if (readsOverAux(on) and !i2c.clockHeldLow(engine, on.ddc_line)) {
-        var own: [i2c.adaptor_bytes]u8 = @splat(0);
-        const adaptor = adaptorOf(&own, i2c.readAdaptor(engine, on.ddc_line, &own));
+    const adaptor = adaptorOn(engine, on);
+    if (adaptor.kind != tags.RTG_AMD_ADAPTOR_NONE) {
         into.adaptor = adaptor.kind;
         into.adaptor_khz = adaptor.khz;
         return readOverI2c(engine, on, into);
@@ -298,6 +330,26 @@ test "a connector is called by its kind, numbered where the BIOS lists more than
     try testing.expectEqualStrings("USB-C 1", std.mem.span(label(&laptop, 1)));
     try testing.expectEqualStrings("USB-C 2", std.mem.span(label(&laptop, 2)));
     try testing.expectEqualStrings("Output", std.mem.span(label(&laptop, 3)));
+}
+
+test "a DisplayPort socket's link is TMDS, and its monitor read over the DDC line, through an adaptor" {
+    const testing = std.testing;
+    var socket: Connector = .{ .found = true, .kind = amdgpu.GPUCONNECTOR_DISPLAYPORT, .ddc_line = 1 };
+    try testing.expect(!carriesTmds(socket));
+    try testing.expect(!readsOverI2c(socket));
+    try testing.expect(readsOverAux(socket));
+    socket.adaptor = .{ .kind = tags.RTG_AMD_ADAPTOR_DVI, .khz = 165_000 };
+    try testing.expect(carriesTmds(socket));
+    try testing.expect(readsOverI2c(socket));
+    // HDMI and DVI connectors are TMDS whatever is on them; others never.
+    try testing.expect(carriesTmds(.{ .found = true, .kind = amdgpu.GPUCONNECTOR_HDMI, .ddc_line = 2 }));
+    try testing.expect(carriesTmds(.{ .found = true, .kind = amdgpu.GPUCONNECTOR_DVI }));
+    try testing.expect(!carriesTmds(.{ .found = true, .kind = amdgpu.GPUCONNECTOR_USBC, .adaptor = socket.adaptor }));
+    // An adaptor on a socket without a DDC line the engine reaches is
+    // still TMDS, but its monitor is not read over I2C.
+    socket.ddc_line = no_line;
+    try testing.expect(carriesTmds(socket));
+    try testing.expect(!readsOverI2c(socket));
 }
 
 test "an adaptor's bytes say what it is" {

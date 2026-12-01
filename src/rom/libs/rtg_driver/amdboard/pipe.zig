@@ -40,9 +40,11 @@
 //! the engine's registers say of the stream - its kind, its deep colour,
 //! which front end the back end takes - is read before the pipe goes
 //! down and put back as it was. Taken: HDMI and DVI on a single link, up
-//! to 340 MHz, one pipe without its picture split between several, RGB
-//! or 4:4:4. Not touched: the planes, the audio's own registers, the
-//! packets' contents, the power of the front end's memories.
+//! to 340 MHz - on an HDMI or DVI connector, or through an adaptor on a
+//! DisplayPort socket (`monitor.carriesTmds`) - one pipe without its
+//! picture split between several, RGB or 4:4:4. Not touched: the planes,
+//! the audio's own registers, the packets' contents, the power of the
+//! front end's memories.
 //!
 //! **Asleep** (`sleep`, `wake`), the pipe goes down and comes up the same
 //! way in its mode: on these chips the timing generator takes its pixel
@@ -329,8 +331,7 @@ fn until(engine: dcn.Engine, register: *volatile u32, mask: u32, wanted: u32, li
 /// why it is not one this takes.
 pub fn take(engine: dcn.Engine, on: monitor.Connector, pixel_clock_hz: u32, into: *Stream) i32 {
     into.* = .{};
-    if (!on.found) return err.RTGERR_NOT_SUPPORTED;
-    if (on.kind != amdgpu.GPUCONNECTOR_HDMI and on.kind != amdgpu.GPUCONNECTOR_DVI) return err.RTGERR_NOT_SUPPORTED;
+    if (!on.found or !monitor.carriesTmds(on)) return err.RTGERR_NOT_SUPPORTED;
     if (pixel_clock_hz == 0) return err.RTGERR_BAD_MODE;
     var listed: amdgpu.GPUConnector = .{};
     if (!engine.gpu.GetGPUConnector(on.index, &listed) or listed.phy >= phypll_resync.len) return err.RTGERR_NOT_SUPPORTED;

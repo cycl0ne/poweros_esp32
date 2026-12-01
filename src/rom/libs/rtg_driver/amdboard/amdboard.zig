@@ -81,13 +81,17 @@
 //! they are set with it counted at its largest, so it moves with the
 //! clocks as they are. Its connector - the one whose
 //! PHY drives the lit link - is looked at by the library (`detect`,
-//! `monitor.zig`): whether its hot-plug line senses a monitor, and that
-//! monitor's EDID over its DDC line (`i2c.zig`). Of the timings the
-//! monitor names, `check_mode` takes the one the pipe scans and, once the
-//! display controller runs, every other the pipe can make (`mode.zig`):
+//! `monitor.zig`): whether its hot-plug line senses a monitor, that
+//! monitor's EDID over its DDC line (`i2c.zig`), and on a DisplayPort
+//! socket the adaptor for HDMI or DVI on it, which the board keeps. Of
+//! the timings the monitor names, `check_mode` takes the one the pipe
+//! scans and, once the display controller runs, every other the pipe can
+//! make (`mode.zig`) on a link that is TMDS - an HDMI or DVI connector,
+//! or a DisplayPort socket through an adaptor, driven as DVI:
 //! progressive, no larger than the frames, up to 340 MHz on HDMI and 165
-//! MHz on DVI - and at the clocks one of the power manager's states
-//! serves for its picture. `show` with another mode sets it
+//! MHz on DVI, no faster than the adaptor takes - and at the clocks one
+//! of the power manager's states serves for its picture. `show` with
+//! another mode sets it
 //! (`pipe.set`): the display's clocks raised first where its picture
 //! needs them faster, the link HDMI where the monitor's EDID says it
 //! takes HDMI, with the mode's AVI infoframe, DVI otherwise, and the
@@ -109,9 +113,10 @@
 //! The monitor's brightness is its own, asked for and set over its DDC
 //! with DDC/CI - its control 0x10, in per cent of its largest - by
 //! rtg.library's GetMonitorControl and SetMonitorControl, each transfer
-//! a transaction of the I2C engine's on the connector's DDC line. A
-//! monitor without DDC/CI, or with it switched off in its menu, answers
-//! nothing; a DisplayPort connector has none of it yet.
+//! a transaction of the I2C engine's on the connector's DDC line - behind
+//! an adaptor on a DisplayPort socket too. A monitor without DDC/CI, or
+//! with it switched off in its menu, answers nothing; a DisplayPort sink
+//! has none of it yet.
 //!
 //! Asleep (`power`), the monitor is sent nothing, which it sleeps at:
 //! the pipe goes down in its mode - an HDMI monitor muted, the timing
@@ -265,7 +270,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 37;
+const REVISION = 38;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -2617,23 +2622,26 @@ fn detectOp(board: *rtg.RtgBoard, into: *rtg.modes.RtgDetect) callconv(.c) i32 {
     screen.sys.ObtainSemaphore(&screen.device.ddc_lock);
     defer screen.sys.ReleaseSemaphore(&screen.device.ddc_lock);
     screen.looks +%= 1;
-    return monitor.detect(screen.dcn, screen.connector, into);
+    return monitor.detect(screen.dcn, &screen.connector, into);
 }
 
 /// The timings the board makes: the one the pipe scans, whose picture
 /// and whose line and frame it has; once the display controller runs,
 /// every other a mode can be made of in the frames (`mode.of`, at the
 /// display's clocks a state of the power manager serves for its picture,
-/// `modeFit`) on an HDMI or DVI connector, at a pixel clock the link the
-/// monitor takes carries.
+/// `modeFit`) on a connector whose link is TMDS (`monitor.carriesTmds`),
+/// at a pixel clock the link the monitor takes carries - and the adaptor
+/// it goes through, where it is one on a DisplayPort socket.
 fn checkModeOp(board: *rtg.RtgBoard, timings: *const rtg.RtgTimings) callconv(.c) i32 {
     const screen = screenOf(board);
     if (monitor.isLit(screen.dcn, timings.*)) return err.RTGERR_OK;
     if (!screen.device.controller.running) return err.RTGERR_BAD_MODE;
-    if (screen.connector.kind != sdk.resources.amdgpu.GPUCONNECTOR_HDMI and screen.connector.kind != sdk.resources.amdgpu.GPUCONNECTOR_DVI) return err.RTGERR_BAD_MODE;
+    if (!monitor.carriesTmds(screen.connector)) return err.RTGERR_BAD_MODE;
     var alone: [pipe_count]?Reading = undefined;
     _ = modeFit(screen, timings, &alone) orelse return err.RTGERR_BAD_MODE;
-    const most_khz: u32 = if (takesHdmi(screen)) hdmi_most_khz else dvi_most_khz;
+    var most_khz: u32 = if (takesHdmi(screen)) hdmi_most_khz else dvi_most_khz;
+    const adaptor = screen.connector.adaptor;
+    if (adaptor.kind != rtg.tags.RTG_AMD_ADAPTOR_NONE) most_khz = @min(most_khz, adaptor.khz);
     if (timings.pixel_clock_hz / 1000 > most_khz) return err.RTGERR_BAD_MODE;
     return err.RTGERR_OK;
 }
@@ -2672,7 +2680,8 @@ fn scans(screen: *const Screen, timings: *const rtg.RtgTimings) bool {
 
 /// Whether the link is set up as HDMI: on an HDMI connector, where the
 /// monitor's EDID says it takes HDMI; without an EDID, as the firmware
-/// lit it.
+/// lit it. Through an adaptor on a DisplayPort socket it is DVI, as on a
+/// DVI connector.
 fn takesHdmi(screen: *Screen) bool {
     if (screen.connector.kind != sdk.resources.amdgpu.GPUCONNECTOR_HDMI) return false;
     var said: rtg.RtgMonitorInfo = .{};
