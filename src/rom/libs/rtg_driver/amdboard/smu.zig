@@ -231,9 +231,7 @@ fn answered(sys: *ExecBase, at: usize) bool {
     const until = sys.UptimeUs() + answer_most_us;
     while (reg(at + mailbox_answer * 4).* == ANSWER_BUSY) {
         if (sys.UptimeUs() > until) return false;
-        var never: exec.Waitable = .{};
-        const list = [_]*exec.Waitable{&never};
-        _ = sys.WaitForAny(&list, 1, answer_step_us);
+        dcn.pause(sys, answer_step_us);
     }
     return true;
 }

@@ -320,11 +320,10 @@ fn waitFor(engine: dcn.Engine, comptime done: fn (dcn.Engine) bool, limit_us: u6
     return true;
 }
 
-/// `us` microseconds let pass, the task waiting.
+/// `us` microseconds let pass, as `dcn.pause` lets them: spun under a
+/// tick.
 fn pause(sys: *ExecBase, us: u64) void {
-    var never: exec.Waitable = .{};
-    const list = [_]*exec.Waitable{&never};
-    _ = sys.WaitForAny(&list, 1, us);
+    dcn.pause(sys, us);
 }
 
 fn stopTaken(engine: dcn.Engine) bool {

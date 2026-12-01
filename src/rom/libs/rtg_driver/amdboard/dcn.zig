@@ -59,6 +59,17 @@
 //! address the machine knows and whose address the device holds - which
 //! is all that is needed to turn any address in that window into the one
 //! the device would be given.
+//!
+//! ## Waits
+//!
+//! The engine's parts are waited for by reading their registers a few to
+//! a few hundred microseconds apart, and a sink, the display controller
+//! and the power manager answer within as little. `pause` spins a wait
+//! shorter than the system's tick on the machine's clock - a task's wait
+//! is kept by the tick and lasts to the next one, however short it was
+//! asked to be - and has the task wait, giving the CPU away, for one of a
+//! tick or more. A loop of short pauses spins until what it reads for
+//! comes, or its limit does.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -331,8 +342,15 @@ pub fn find(sys: *ExecBase, fb: uefi.Framebuffer) ?Engine {
 
 // --- the frames the fetcher is flipped between -------------------------------------
 
-/// `us` microseconds let pass, the task waiting.
+/// The system's tick, 100 a second: a task's wait (WaitForAny) is kept by
+/// it and lasts to the next one.
+const tick_us: u64 = 10_000;
+
+/// `us` microseconds let pass: spun on the machine's clock where they are
+/// fewer than a tick (`tick_us`), waited for, the task giving the CPU
+/// away, where they are a tick or more.
 pub fn pause(sys: *ExecBase, us: u64) void {
+    if (us < tick_us) return sys.SpinUs(us);
     var never: exec.Waitable = .{};
     const list = [_]*exec.Waitable{&never};
     _ = sys.WaitForAny(&list, 1, us);

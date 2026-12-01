@@ -45,8 +45,9 @@
 //! fabric's clock now; the hub's watermarks the board last wrote, each of
 //! the hub's four sets as it holds them, whether the hub lets the memory
 //! into self-refresh, and which pipes' fetchers read with their time to
-//! urgency. The messages change nothing, but they are written to the
-//! device: the watchdog is armed for them.
+//! urgency; and how long the board took to ask and read all that. The
+//! messages change nothing, but they are written to the device: the
+//! watchdog is armed for them.
 //!
 //! DMCUB prints the display controller - the display engine's own
 //! processor - as its registers read (RTGCTRL_AMD_CONTROLLER): whether
@@ -83,8 +84,9 @@
 //! number - by the channel's own AUX engine (RTGCTRL_AMD_AUX), or with
 //! CONTROLLER by the display controller, which must run: the sink's own
 //! registers, or with I2C its I2C bus. Printed
-//! are the result, the sink's reply, the bytes and the channel's
-//! registers before and after. The watchdog is armed for it.
+//! are the result, the sink's reply, how long the read took, the bytes
+//! and the channel's registers before and after. The watchdog is armed
+//! for it.
 //!
 //! EDID reads the EDID of the monitor on the board's connector, or on
 //! connector CONNECTOR as BIOS numbers them, as the board's own look at
@@ -93,7 +95,8 @@
 //! channel on DisplayPort - there after the sink's capabilities, and only
 //! where they read - or, where the socket's pins say an adaptor for HDMI
 //! or DVI is plugged into it, over its DDC line as on HDMI. Printed are
-//! the connector's lines, whether its hot-plug line senses a monitor, on
+//! the connector's lines, whether its hot-plug line senses a monitor, how
+//! long the whole look took, on
 //! DisplayPort what is plugged in - a sink, or an adaptor and the fastest
 //! TMDS clock it takes - a sink's and its repeaters' capabilities with
 //! how their read went, how many transactions it took and how long, how
@@ -581,7 +584,7 @@ const graphics_library = sdk.graphics;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 
 pub const COMMAND_NAME = "Gpu";
-const VERSION_STRING = "\x00$VER: Gpu 1.45 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Gpu 1.46 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K";
@@ -830,8 +833,11 @@ fn clocks(sys: *ExecBase, dl: *DosBase, millis: u32) i32 {
     }
     _ = Printf(dl, "Watchdog armed: %u ms\n", .{millis});
     var found: rtg.tags.RtgAmdClocks = .{};
+    const began = sys.UptimeUs();
     const result = rb.BoardControl(board, rtg.tags.RTGCTRL_AMD_CLOCKS, @bitCast(@intFromPtr(&found)));
+    const took = sys.UptimeUs() - began;
     wb.DisarmWatchdog();
+    _ = Printf(dl, "Asked and read in %lu us\n", .{took});
     if (found.pll_khz != 0) {
         _ = Printf(dl, "Running: PLL %u kHz, display clock %u kHz (the pipes' clock is not read back)\n", .{ found.pll_khz, found.disp_khz });
     } else _ = Printf(dl, "Running: the clock generator is not known\n", .{});
@@ -1079,7 +1085,9 @@ fn auxRead(sys: *ExecBase, dl: *DosBase, millis: u32, request: *rtg.tags.RtgAmdA
     const rb: *RtgBase = @ptrCast(base);
     const board = amdBoard(dl, rb) orelse return dos.RETURN_WARN;
     const wb = arm(sys, dl, millis) orelse return dos.RETURN_FAIL;
+    const began = sys.UptimeUs();
     const result = rb.BoardControl(board, rtg.tags.RTGCTRL_AMD_AUX, @bitCast(@intFromPtr(request)));
+    const took = sys.UptimeUs() - began;
     wb.DisarmWatchdog();
     if (result != rtg.errors.RTGERR_OK) {
         _ = Printf(dl, "No reply: error %ld%s\n", .{
@@ -1089,12 +1097,13 @@ fn auxRead(sys: *ExecBase, dl: *DosBase, millis: u32, request: *rtg.tags.RtgAmdA
         return dos.RETURN_ERROR;
     }
     const results = [_][*:0]const u8{ "replied", "an unknown failure", "a reply that could not be read", "no reply in time", "nothing plugged in", "the channel busy", "refused", "a broken reply", "the engine stuck" };
-    _ = Printf(dl, "AUX %u at %lx: %s, reply %x, %u bytes\n", .{
+    _ = Printf(dl, "AUX %u at %lx: %s, reply %x, %u bytes, in %lu us\n", .{
         request.instance,
         @as(u64, request.address),
         results[@min(request.result, results.len - 1)],
         request.reply,
         request.replied,
+        took,
     });
     if (request.replied != 0) {
         for (request.data[0..request.replied]) |byte| _ = Printf(dl, " %02x", .{@as(u32, byte)});
@@ -1119,7 +1128,9 @@ fn edidRead(sys: *ExecBase, dl: *DosBase, millis: u32, request: *rtg.tags.RtgAmd
     const rb: *RtgBase = @ptrCast(base);
     const board = amdBoard(dl, rb) orelse return dos.RETURN_WARN;
     const wb = arm(sys, dl, millis) orelse return dos.RETURN_FAIL;
+    const began = sys.UptimeUs();
     const result = rb.BoardControl(board, rtg.tags.RTGCTRL_AMD_EDID, @bitCast(@intFromPtr(request)));
+    const took = sys.UptimeUs() - began;
     wb.DisarmWatchdog();
     if (result == rtg.errors.RTGERR_BAD_ARG) {
         _ = Printf(dl, "No connector %u\n", .{request.connector});
@@ -1131,6 +1142,7 @@ fn edidRead(sys: *ExecBase, dl: *DosBase, millis: u32, request: *rtg.tags.RtgAmd
         if (request.hpd_line == 0xFF) @as(u32, 0) else request.hpd_line + 1,
         @as([*:0]const u8, if (request.present != 0) "a monitor sensed" else "no monitor sensed"),
     });
+    _ = Printf(dl, "Looked at in %lu us\n", .{took});
     if (result == rtg.errors.RTGERR_NOT_SUPPORTED) {
         _ = Printf(dl, "Its monitor is not read here: a connector of another kind, or no engine for its DDC line\n", .{});
         return dos.RETURN_WARN;

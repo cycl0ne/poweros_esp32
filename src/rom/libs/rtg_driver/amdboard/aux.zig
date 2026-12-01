@@ -693,11 +693,7 @@ pub fn nacks(answer: u32) bool {
 /// microsecond's wait at the most, as long as the engine's reset takes.
 fn waitFor(sys: *ExecBase, register: *volatile u32, bits: u32, value: u32) void {
     var tries: u32 = 0;
-    while (tries < 11 and register.* & bits != value) : (tries += 1) {
-        var never: exec.Waitable = .{};
-        const list = [_]*exec.Waitable{&never};
-        _ = sys.WaitForAny(&list, 1, 1);
-    }
+    while (tries < 11 and register.* & bits != value) : (tries += 1) dcn.pause(sys, 1);
 }
 
 test "a transaction's header and how its end reads" {
