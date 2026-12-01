@@ -1828,36 +1828,40 @@ shown in another mode: the mode its settings' line names
 (`Rtg amd.1 SET MODE=1920x1080@60 SAVE` for the NucBox's HDMI socket),
 else the one the monitor prefers.
 
-The display's clocks are set for what the board's pipes read: the
-picture's fetcher, counted in the frames' rows whatever buffer it reads,
-and each plane lit beside it - the overlay counted at its largest, so it
-moves with the clocks as they are, a film by its scaling and taps. For
-them the board works out, as the vendor's model of the engine's
-bandwidth does, the display clock, the pipes' clock and each pipe's
-share of it, the display controller's clock in deep sleep, and the
-lowest of the power manager's states whose controller and fabric clocks
-and memory return what the pipes read, the memory's kind and channels as
-the video BIOS names them. The manager is asked for them before a change
-where one goes up, and once the pipes have taken it where one goes down;
-each pipe's divider of the pipes' clock is set in the engine, and the
-display controller is told them. Each lit pipe's schedule is worked out
-at them, the other pipes' anew where they change, with the timing
-generator's global sync, at one update. The hub's watermarks are worked
-out by the same model - urgency, a trip to the memory, self-refresh's
-entry and exit, the memory clock's change, the share of the return the
-planes read - and written into all four of the hub's sets, which the
-manager picks between by the controller's clock: before a change those
-that go up, once the pipes have taken it every one, and then the memory
-is let into self-refresh between the fetchers' bursts, which the
-firmware forbids. Every fetcher the board gives a schedule reads with
-its time to urgency, which in the blank starts from the longest of
-those watermarks the blank allows. A mode, or a plane, no state serves
-is refused. The board's first show sets the clocks and the watermarks
-for its picture, and the manager is told the display is in use, so the
-engine's idle optimizations and its deeper power states stay off while
-a monitor is driven. `C:test/Gpu CLOCKS` prints what was asked beside
-what the manager answered and what runs, and the hub's sets; `C:test/Gpu
-MODES` the clocks and the hub's first set in each mode.
+The display's clocks are the device's, set for what the pipes of every
+board on it read: each board's picture's fetcher, counted in the frames'
+rows whatever buffer it reads, and each plane lit beside it - the
+overlay counted at its largest, so it moves with the clocks as they are,
+a film by its scaling and taps - each at the timings of its board's
+timing generator. For them the driver works out, as the vendor's model
+of the engine's bandwidth does, the display clock - for the fastest
+pixel clock - the pipes' clock and each pipe's share of it, the display
+controller's clock in deep sleep, which moves every plane's bytes, and
+the lowest of the power manager's states whose controller and fabric
+clocks and memory return what the pipes read, the memory's kind and
+channels as the video BIOS names them. The manager is asked for them
+before a change where one goes up, and once the pipes have taken it
+where one goes down; each pipe's divider of the pipes' clock is set in
+the engine, and the display controller is told them. Each lit pipe's
+schedule is worked out at them, the other pipes' anew where they change,
+whichever board's they are, with each timing generator's global sync, at
+one update of that generator, and the clocks go down once a frame of
+each has passed. The hub's watermarks are worked out by the same model -
+urgency, a trip to the memory, self-refresh's entry and exit, the memory
+clock's change, the share of the return the planes read - and written
+into all four of the hub's sets, which the manager picks between by the
+controller's clock: before a change those that go up, once the pipes
+have taken it every one, and then the memory is let into self-refresh
+between the fetchers' bursts, which the firmware forbids. Every fetcher
+the board gives a schedule reads with its time to urgency, which in the
+blank starts from the longest of those watermarks the blank allows. A
+mode, or a plane, no state serves is refused. The board's first show
+sets the clocks and the watermarks for its picture, and the manager is
+told the display is in use, so the engine's idle optimizations and its
+deeper power states stay off while a monitor is driven. `C:test/Gpu
+CLOCKS` prints what was asked beside what the manager answered and what
+runs, and the hub's sets; `C:test/Gpu MODES` the clocks and the hub's
+first set in each mode.
 
 The link's sound is set each time the board is put in a mode: the
 sample clock and the numbers the monitor rebuilds it from at the mode's

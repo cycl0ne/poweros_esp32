@@ -134,27 +134,29 @@
 //!
 //! The display's clocks are set for what its pipes read (`bandwidth.zig`,
 //! `clocks.zig`): the vendor's model of the engine's bandwidth works out,
-//! for the picture and each plane lit beside it - the picture counted in
-//! the frames' rows, a buffer read in place of a frame as well, the
-//! overlay at its largest - the display clock, the pipes' clock and each
-//! pipe's share of it, the controller's clock in deep sleep, and the
-//! lowest of the power manager's states whose controller and fabric
-//! clocks and memory return what the pipes read, the memory as the video
-//! BIOS names it. They are asked of the power manager through the
-//! display's own mailbox (`smu.zig`) before a change, where one goes up,
-//! and once the pipes have taken it, where one goes down; each pipe's
-//! divider of the pipes' clock is set in the engine, and the display
-//! controller is told them. Each lit pipe's schedule is worked out at
-//! them, and the other pipes' anew where they change, with the timing
-//! generator's global sync, at one update. The hub's watermark sets are
-//! written from the same model in the same two passes (`hub.zig`), and
-//! the memory let into self-refresh, which the firmware forbids, once the
-//! pipes have taken the first change; each fetcher the board gives a
-//! schedule reads with its time to urgency, which in a blank starts from
-//! those watermarks. A mode or a plane no state serves is refused. The
-//! clocks, the states, what was asked, the manager's readings and the
-//! hub's sets are read through the board's controls (RTGCTRL_AMD_CLOCKS),
-//! which ask the manager nothing else.
+//! for every board's picture and each plane lit beside it, each at the
+//! timings of its board's timing generator - the picture counted in the
+//! frames' rows, a buffer read in place of a frame as well, the overlay at
+//! its largest - the display clock, the pipes' clock and each pipe's share
+//! of it, the controller's clock in deep sleep, and the lowest of the
+//! power manager's states whose controller and fabric clocks and memory
+//! return what the pipes read, the memory as the video BIOS names it. They
+//! are asked of the power manager through the display's own mailbox
+//! (`smu.zig`) before a change, where one goes up, and once the pipes have
+//! taken it, where one goes down; each pipe's divider of the pipes' clock
+//! is set in the engine, and the display controller is told them. Each lit
+//! pipe's schedule is worked out at them, and the other pipes' anew where
+//! they change - every board's - with each timing generator's global sync,
+//! at one update of that generator; the clocks are lowered once a frame of
+//! each has passed. The hub's watermark sets are written from the same
+//! model in the same two passes (`hub.zig`), and the memory let into
+//! self-refresh, which the firmware forbids, once the pipes have taken the
+//! first change; each fetcher the board gives a schedule reads with its
+//! time to urgency, which in a blank starts from those watermarks. A mode
+//! or a plane no state serves is refused. The clocks, the states, what was
+//! asked, the manager's readings and the hub's sets are read through the
+//! board's controls (RTGCTRL_AMD_CLOCKS), which ask the manager nothing
+//! else.
 //!
 //! The display controller - the engine's own processor - is started with
 //! its firmware as the board is made, before the library first looks at
@@ -263,7 +265,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 36;
+const REVISION = 37;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -321,15 +323,15 @@ const Device = struct {
     pipe_lock: exec.SignalSemaphore = .{},
     /// The display's clocks as what its pipes read asks (`raiseTo`,
     /// `lowerDue`): what they are worked out from, read once, under
-    /// `smu_lock`; and under `pipe_lock` what each pipe reads, by its
-    /// number - null for one that reads nothing - the demand they were
-    /// last set for, what the power manager and the pipes' dividers were
-    /// told and the hub's watermark sets last written (`hub.program`),
-    /// whether the other pipes' schedules are to be worked out anew
-    /// and the clocks lowered once the pipes have taken a change, whether
-    /// a mode set makes the change - its drops only counted - whether the
-    /// display controller still waits to be told them, and what the log
-    /// has said.
+    /// `smu_lock`; and under `pipe_lock` what each pipe reads and for
+    /// which board, by its number - null for one that reads nothing - the
+    /// demand they were last set for, what the power manager and the
+    /// pipes' dividers were told and the hub's watermark sets last written
+    /// (`hub.program`), whether the other pipes' schedules are to be
+    /// worked out anew and the clocks lowered once the pipes have taken a
+    /// change, whether a mode set makes the change - its drops only
+    /// counted - whether the display controller still waits to be told
+    /// them, and what the log has said.
     facts: ?bandwidth.Facts = null,
     reading: [pipe_count]?Reading = @splat(null),
     fitted: ?Fitted = null,
@@ -772,7 +774,7 @@ fn showBands(screen: *Screen, bands: []const rtg.RtgBand) i32 {
         }
         taken[i - 1] = wanted[i].index;
         const place = &wanted[i].band.place;
-        next[wanted[i].index] = readingOf(mode.pictureFetch(place.width, place.pitch));
+        next[wanted[i].index] = readingOf(screen, mode.pictureFetch(place.width, place.pitch));
     }
     const fitted = demandFor(screen, screen.timings, vstartup, &next) orelse return refused;
     for (1..count) |i| {
@@ -1750,6 +1752,7 @@ fn showOverlay(screen: *Screen) void {
     const shown: Reading = .{
         .fetch = mode.pictureFetch(where.width, overlay_pitch),
         .counted = mode.pictureFetch(rtg.boards.RTG_OVERLAY_MAX, overlay_pitch),
+        .board = screen,
     };
     const vstartup = mode.vstartupOf(engine, engine.pipe);
     const view: cursor.View = .{ .x = where.view_x, .y = where.view_y, .width = where.width, .height = where.height };
@@ -1847,30 +1850,31 @@ fn freePipeBut(engine: dcn.Engine, taken: []const u32) ?u32 {
 /// What a lit pipe reads, for the display's clocks: what its schedule is
 /// worked out for, and what the clocks are worked out for - the same but
 /// for the overlay, which is counted at its largest, so that it moves on
-/// the glass with the clocks as they are.
+/// the glass with the clocks as they are - and the board whose timing
+/// generator it lies on.
 const Reading = struct {
     fetch: mode.Fetch,
     counted: mode.Fetch,
+    board: *Screen,
 };
 
-fn readingOf(fetch: mode.Fetch) Reading {
-    return .{ .fetch = fetch, .counted = fetch };
+fn readingOf(screen: *Screen, fetch: mode.Fetch) Reading {
+    return .{ .fetch = fetch, .counted = fetch, .board = screen };
 }
 
 /// A demand of the model's (`bandwidth.Demand`) with what it was worked
-/// out from: the timings, the timing generator's start - null for a mode
-/// about to be set, whose start is worked out - and each plane with the
-/// pipe that reads it, in the pipes' order.
+/// out from: each plane - at the timings of the timing generator it lies
+/// on, from that generator's start, null for a mode about to be set whose
+/// start is worked out - with the pipe that reads it, in the pipes'
+/// order.
 const Fitted = struct {
     demand: bandwidth.Demand = .{},
-    timings: rtg.RtgTimings,
-    vstartup: ?u32,
     planes: [pipe_count]bandwidth.Plane = undefined,
     pipes: [pipe_count]u32 = undefined,
     count: u32 = 0,
 
     fn load(fitted: *const Fitted) bandwidth.Load {
-        return .{ .timings = fitted.timings, .vstartup = fitted.vstartup, .planes = fitted.planes[0..fitted.count] };
+        return .{ .planes = fitted.planes[0..fitted.count] };
     }
 
     /// What pipe `index`'s schedule is worked out at: its share of the
@@ -1948,18 +1952,27 @@ fn biosMemory(engine: dcn.Engine) bandwidth.Memory {
     return bandwidth.memoryOfBios(image[0..found.bytes]);
 }
 
-/// The demand of the pipes reading `reading` at `timings` from the timing
-/// generator's start `vstartup` (`bandwidth.demandOf`), each plane with
-/// the share of the hub's buffer the picture's fetcher has, which a plane
-/// is given as it is lit: null where the facts cannot be read or no state
-/// of the power manager serves it.
+/// The demand of the pipes reading `reading` (`bandwidth.demandOf`) -
+/// every board's: the planes of `screen`'s board at `timings` from its
+/// timing generator's start `vstartup`, null for a mode about to be set,
+/// whose start is worked out; every other board's at the timings it shows
+/// from its own generator's start. Each plane with the share of the hub's
+/// buffer its board's picture's fetcher has, which a plane is given as it
+/// is lit. Null where the facts cannot be read or no state of the power
+/// manager serves it.
 fn demandFor(screen: *Screen, timings: rtg.RtgTimings, vstartup: ?u32, reading: *const [pipe_count]?Reading) ?Fitted {
     const facts = factsOf(screen) orelse return null;
-    const buffer = @max(plane.bufferBytes(screen.dcn, screen.dcn.fetcher), smallest_buffer);
-    var fitted: Fitted = .{ .timings = timings, .vstartup = vstartup };
+    var fitted: Fitted = .{};
     for (reading, 0..) |maybe, index| {
         const one = maybe orelse continue;
-        fitted.planes[fitted.count] = .{ .fetch = one.counted, .buffer_bytes = buffer };
+        const board = one.board;
+        const own = board == screen;
+        fitted.planes[fitted.count] = .{
+            .fetch = one.counted,
+            .buffer_bytes = @max(plane.bufferBytes(board.dcn, board.dcn.fetcher), smallest_buffer),
+            .timings = if (own) timings else board.timings,
+            .vstartup = if (own) vstartup else mode.vstartupOf(board.dcn, board.dcn.pipe),
+        };
         fitted.pipes[fitted.count] = @intCast(index);
         fitted.count += 1;
     }
@@ -2035,16 +2048,21 @@ fn raiseTo(screen: *Screen, fitted: Fitted, next: [pipe_count]?Reading) void {
 }
 
 /// The display's clocks lowered to the demand they were raised for, once
-/// the pipes have taken the change - a frame waited for, unless `waited`
-/// says the caller has - where a change left them to be (`clocks.lower`):
-/// every pipe's divider written too, and before them every one of the
-/// hub's watermarks, the memory let into self-refresh after
-/// (`hub.program`). Holding `pipe_lock`.
+/// the pipes have taken the change - a frame of the board's timing
+/// generator waited for, unless `waited` says the caller has, and one of
+/// every other lit board's whose monitor is awake - where a change left
+/// them to be (`clocks.lower`): every pipe's divider written too, and
+/// before them every one of the hub's watermarks, the memory let into
+/// self-refresh after (`hub.program`). Holding `pipe_lock`.
 fn lowerDue(screen: *Screen, waited: bool) void {
     if (!screen.device.lower_due) return;
     screen.device.lower_due = false;
     const fitted = if (screen.device.fitted) |*one| one else return;
     if (!waited) pace(screen, 1);
+    for (screen.device.boards) |maybe| {
+        const other = maybe orelse continue;
+        if (other != screen and !other.asleep and readsAny(other)) pace(other, 1);
+    }
     hub.program(screen.dcn, &screen.device.marks, hub.marksOf(fitted.demand.watermarks), true);
     const asked = clocks.askedOf(&fitted.demand, fitted.pipes[0..fitted.count]);
     screen.sys.ObtainSemaphore(&screen.device.smu_lock);
@@ -2084,24 +2102,48 @@ fn sayRefused(screen: *Screen) void {
 
 /// Every lit pipe's schedule but those `made`, which the change wrote,
 /// worked out anew for the demand the clocks were raised for, where it
-/// changed, and the timing generator's global sync for all of them
-/// (`mode.syncOf`). Holding `pipe_lock` and the timing generator's
-/// update lock, so the pipe takes it with the change.
+/// changed, and each timing generator's global sync for its pipes
+/// (`mode.syncOf`): the board's own under its generator's update lock,
+/// which the caller holds, so the pipe takes it with the change; every
+/// other lit board's under its own (`writeBoards`). Holding `pipe_lock`.
 fn writeOthers(screen: *Screen, made: []const u32) void {
     if (!screen.device.rewrite_due or screen.device.setting_mode) return;
     screen.device.rewrite_due = false;
     const fitted = if (screen.device.fitted) |*one| one else return;
-    const engine = screen.dcn;
+    writeGenerator(screen, fitted, made);
+    writeBoards(screen, fitted);
+}
+
+/// Every lit board's but `screen`'s pipes' schedules worked out for
+/// `fitted`, and its timing generator's global sync, each under that
+/// generator's update lock - a sleeping board's too, whose pipe wakes
+/// with them. Holding `pipe_lock`.
+fn writeBoards(screen: *Screen, fitted: *const Fitted) void {
+    for (screen.device.boards) |maybe| {
+        const other = maybe orelse continue;
+        if (other == screen or !readsAny(other)) continue;
+        plane.lock(other.dcn, other.dcn.pipe);
+        writeGenerator(other, fitted, &.{});
+        plane.unlock(other.dcn, other.dcn.pipe);
+    }
+}
+
+/// The schedules of `board`'s pipes but those `made`, worked out for
+/// `fitted` at the timings the board shows, and its timing generator's
+/// global sync for all of them: nothing where its picture is not counted.
+fn writeGenerator(board: *Screen, fitted: *const Fitted, made: []const u32) void {
+    const engine = board.dcn;
     const vstartup = mode.vstartupOf(engine, engine.pipe);
     var schedules: [pipe_count]mode.Schedule = undefined;
     var lit: [pipe_count]u32 = undefined;
     var count: usize = 0;
     var picture: ?usize = null;
-    for (screen.device.reading, 0..) |maybe, index| {
+    for (board.device.reading, 0..) |maybe, index| {
         const one = maybe orelse continue;
+        if (one.board != board) continue;
         const pipe_index: u32 = @intCast(index);
         const held = fitted.heldOf(pipe_index) orelse continue;
-        schedules[count] = mode.fetchSchedule(fitted.timings, one.fetch, held, vstartup) orelse continue;
+        schedules[count] = mode.fetchSchedule(board.timings, one.fetch, held, vstartup) orelse continue;
         if (pipe_index == engine.fetcher) picture = count;
         lit[count] = pipe_index;
         count += 1;
@@ -2113,7 +2155,16 @@ fn writeOthers(screen: *Screen, made: []const u32) void {
         }
         mode.writeSchedule(engine, pipe_index, schedule);
     }
-    mode.writeSync(engine, engine.pipe, lit[0..count], mode.syncOf(fitted.timings, &schedules[whole], schedules[0..count]));
+    mode.writeSync(engine, engine.pipe, lit[0..count], mode.syncOf(board.timings, &schedules[whole], schedules[0..count]));
+}
+
+/// Whether a pipe reads for `board`.
+fn readsAny(board: *const Screen) bool {
+    for (board.device.reading) |maybe| {
+        const one = maybe orelse continue;
+        if (one.board == board) return true;
+    }
+    return false;
 }
 
 /// `writeOthers` at the pipe's next update, under the timing generator's
@@ -2165,7 +2216,7 @@ fn fitPicture(screen: *Screen) void {
     if (screen.asleep) return;
     const engine = screen.dcn;
     var next = screen.device.reading;
-    next[engine.fetcher] = readingOf(mode.pictureFetch(screen.timings.h_active, framesPitch(screen)));
+    next[engine.fetcher] = readingOf(screen, mode.pictureFetch(screen.timings.h_active, framesPitch(screen)));
     const fitted = demandFor(screen, screen.timings, mode.vstartupOf(engine, engine.pipe), &next) orelse {
         if (!screen.device.fit_refused) exec.kprintf(screen.sys, "%s: the display's clocks could not be worked out for %dx%d, so they stay as they run\n", .{ MODULE_NAME, screen.timings.h_active, screen.timings.v_active });
         screen.device.fit_refused = true;
@@ -2442,7 +2493,7 @@ fn showFilm(screen: *Screen, wait: bool) i32 {
     // other pipes worked out anew after, the clocks lowered once taken.
     const vstartup = mode.vstartupOf(engine, engine.pipe);
     var next = screen.device.reading;
-    next[index] = readingOf(fetch);
+    next[index] = readingOf(screen, fetch);
     const fitted = demandFor(screen, screen.timings, vstartup, &next) orelse {
         if (!screen.film_refused) exec.kprintf(screen.sys, "%s: the display's clocks cannot serve the film as well, which is not shown\n", .{MODULE_NAME});
         screen.film_refused = true;
@@ -2592,14 +2643,19 @@ fn checkModeOp(board: *rtg.RtgBoard, timings: *const rtg.RtgTimings) callconv(.c
 const hdmi_most_khz: u32 = 340_000;
 const dvi_most_khz: u32 = 165_000;
 
-/// The mode for `timings` and the demand its picture makes alone - as
-/// the planes go down with the pipe for a set - with what its fetcher
-/// reads into `alone`: null where no state of the power manager serves
-/// it, or the pipe cannot make it at the clocks that do.
+/// The mode for `timings` and the demand its picture makes - alone of
+/// the board's, as its planes go down with the pipe for a set, beside
+/// what every other board's pipes read - with what the pipes then read
+/// into `alone`: null where no state of the power manager serves it, or
+/// the pipe cannot make it at the clocks that do.
 fn modeFit(screen: *Screen, timings: *const rtg.RtgTimings, alone: *[pipe_count]?Reading) ?struct { set: mode.Mode, fitted: Fitted } {
     const engine = screen.dcn;
-    alone.* = @splat(null);
-    alone[engine.fetcher] = readingOf(mode.pictureFetch(timings.h_active, framesPitch(screen)));
+    alone.* = screen.device.reading;
+    for (alone) |*slot| {
+        const one = slot.* orelse continue;
+        if (one.board == screen) slot.* = null;
+    }
+    alone[engine.fetcher] = readingOf(screen, mode.pictureFetch(timings.h_active, framesPitch(screen)));
     const fitted = demandFor(screen, timings.*, null, alone) orelse return null;
     const held = fitted.heldOf(engine.fetcher) orelse return null;
     const set = mode.of(timings.*, screen.fb.width, screen.fb.height, held) orelse return null;
@@ -2891,7 +2947,12 @@ fn setMode(screen: *Screen, timings: *const rtg.RtgTimings) i32 {
         exec.kprintf(sys, "%s: %dx%d at %d kHz not set (%ld), stopped at stage %d\n", .{ MODULE_NAME, new.width, new.height, timings.pixel_clock_hz / 1000, @as(i64, code), done.stage });
         return code;
     }
-    screen.device.rewrite_due = false;
+    // The set wrote its own pipe's schedule; every other lit board's is
+    // worked out anew for the demand the clocks were raised for.
+    if (screen.device.rewrite_due) {
+        screen.device.rewrite_due = false;
+        if (screen.device.fitted) |*fitted| writeBoards(screen, fitted);
+    }
     lowerDue(screen, false);
     screen.dcn.width = new.width;
     screen.dcn.height = new.height;
