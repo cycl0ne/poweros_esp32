@@ -1754,27 +1754,33 @@ and read through the page table; another mode takes the pipe down and
 lights it again, and the board lets it go as it goes. Its monitor is put
 to sleep and woken as the lit board's is - a mode set meanwhile lights
 the new pipe and puts it to sleep, without waking the monitor first -
-its brightness is asked and set over DDC/CI, and its colours go out in
-the range asked for; its sound, pointer, overlay, film and mirror are
-the library's or none. Without the page table the others stay dark,
-taking no mode and showing nothing. On the lit board's connector, if it
-is HDMI, it takes every mode the monitor names up to 340 MHz, plays the
-monitor's speakers, sends the mode's infoframe, puts the monitor to
-sleep and sets its brightness over DDC/CI; on a DVI connector the same
-up to 165 MHz, without sound or infoframe. On a DisplayPort socket an
-adaptor for HDMI or DVI is plugged into, the link through it is DVI, as
-on a DVI connector - no faster than the adaptor takes, where it says it
-takes less - and the monitor behind it is read over the DDC line. A
-DisplayPort monitor is named from its EDID, read over the line's AUX
-channel, and its link stays the firmware's, in its mode: no other mode
-is set on it, the monitor is not put to sleep and its brightness is not
-set. A USB-C socket's DisplayPort, tunnelled through the machine's USB4
-controller, is not driven. What it does past the firmware's mode stands
-on the device's own processors, each running firmware from
-`DEVS:firmware/amdgpu/`, which `scripts/fetch-amdgpu.sh` puts on the
-x86-64 disk: every other mode and the monitor's sleep need the display
-controller's (`dcn_3_1_4_dmcub.bin`); the drawing on the device's
-engines needs the security processor's table of contents
+its brightness is asked and set over DDC/CI, its colours go out in the
+range asked for, and its monitor's speakers play as the lit board's do;
+its pointer, overlay, film and mirror are the library's or none. Without
+the page table the others stay dark, taking no mode and showing nothing.
+On the lit board's connector, if it is HDMI, it takes every mode the
+monitor names up to 340 MHz, plays the monitor's speakers, sends the
+mode's infoframe, puts the monitor to sleep and sets its brightness over
+DDC/CI; on a DVI connector the same up to 165 MHz, without sound or
+infoframe. Each board's sound comes from an audio endpoint of its link's
+own - the machine's audio driver lists one sink for each, `HDMI`, `HDMI
+2` and so on, in the links' order - where the machine brings that one
+out and no other board's link carries it, and else from the first that
+none carries; its samples are counted out by a clock the whole display
+has one of, which follows the first pipe whose link carries sound. On a
+DisplayPort socket an adaptor for HDMI or DVI is plugged into, the link
+through it is DVI, as on a DVI connector - no faster than the adaptor
+takes, where it says it takes less - and the monitor behind it is read
+over the DDC line. A DisplayPort monitor is named from its EDID, read
+over the line's AUX channel, and its link stays the firmware's, in its
+mode: no other mode is set on it, the monitor is not put to sleep and
+its brightness is not set. A USB-C socket's DisplayPort, tunnelled
+through the machine's USB4 controller, is not driven. What it does past
+the firmware's mode stands on the device's own processors, each running
+firmware from `DEVS:firmware/amdgpu/`, which `scripts/fetch-amdgpu.sh`
+puts on the x86-64 disk: every other mode and the monitor's sleep need
+the display controller's (`dcn_3_1_4_dmcub.bin`); the drawing on the
+device's engines needs the security processor's table of contents
 (`psp_13_0_4_toc.bin`) and the graphics block's eight files - its
 command processor's three (`gc_11_0_1_pfp.bin`, `gc_11_0_1_me.bin`,
 `gc_11_0_1_mec.bin`), its RLC's (`gc_11_0_1_rlc.bin`), its scheduler's

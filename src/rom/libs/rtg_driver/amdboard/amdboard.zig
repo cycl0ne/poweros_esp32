@@ -41,9 +41,9 @@
 //! not taken leaves it flipping, the library making its next picture
 //! whole. Its monitor is put to sleep and woken as the lit board's is
 //! (`powerOp`), its pipe asleep through a mode change, its brightness
-//! asked and set over DDC/CI and its colours sent in the range asked
-//! for; its sound, pointer, overlay, film and mirror are the library's
-//! or none.
+//! asked and set over DDC/CI, its colours sent in the range asked for
+//! and its speakers played, as the lit board's; its pointer, overlay,
+//! film and mirror are the library's or none.
 //!
 //! **The device and its boards.** What every board of the device shares
 //! is the device's part (`Device`): the engine's registers, the display
@@ -151,13 +151,19 @@
 //! controller, which runs the tables the PHY is switched by, the board
 //! does not sleep.
 //!
-//! The sound the link it lit can carry, which the firmware leaves
+//! The sound a board's link can carry, which the firmware leaves
 //! switched off and which no other driver can reach, is set each time
-//! the board is put in a mode (`sound.soundUp`): at the mode's pixel
-//! clock, the codec's endpoint told what the monitor plays as its EDID
-//! says - none where it plays none, or the link is DVI. The machine's
-//! audio driver has its sinks already and asks the codec what is at the
-//! far end of a link when a sink is started.
+//! the board is put in a mode or woken (`soundFor`, `sound.soundUp`): at
+//! the mode's pixel clock, from an audio endpoint of the link's own - the
+//! one of its number, where the machine brings that one out and no other
+//! board's link carries it, else the first none carries - told what the
+//! monitor plays as its EDID says; none where it plays none, or the link
+//! is DVI. The clock the samples are counted out by is one for the whole
+//! display: it follows the first pipe, in pipe order, whose link carries
+//! sound, and the next as that one's sound goes (`soundOff`). The
+//! machine's audio driver has its sinks already - one an endpoint - and
+//! asks the codec what is at the far end of a link when a sink is
+//! started.
 //!
 //! The display's clocks are set for what its pipes read (`bandwidth.zig`,
 //! `clocks.zig`): the vendor's model of the engine's bandwidth works out,
@@ -292,7 +298,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 40;
+const REVISION = 41;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -428,6 +434,12 @@ const Screen = struct {
     /// The mode's timings as the library showed it, what the sound is
     /// set for again on waking.
     timings: rtg.RtgTimings = .{},
+    /// The audio endpoint whose sound the board's link carries, null for
+    /// none, and the pixel clock its sound was set for. Under
+    /// `pipe_lock`: the endpoints and the clock the samples are counted
+    /// out by are the device's (`soundFor`, `soundOff`).
+    endpoint: ?u32 = null,
+    sound_hz: u32 = 0,
     /// Whether the monitor is sent nothing, and the stream it is sent
     /// again on waking.
     asleep: bool = false,
@@ -2886,13 +2898,69 @@ fn sameFrame(a: *const [rtg.RTG_AVI_BYTES]u8, b: *const [rtg.RTG_AVI_BYTES]u8) b
 }
 
 /// The link's sound set for the mode the board shows and the monitor on
-/// it (`sound.soundUp`). Not on a board lit from cold: the codec's
-/// endpoint is the lit link's.
+/// it (`sound.soundUp`): from the endpoint of its link's own number where
+/// no other board's link carries that one, else from the first none
+/// carries; the clock the samples are counted out by following its pipe
+/// where that is the first, in pipe order, whose link carries sound, and
+/// left to the first other's where its link carried sound and carries
+/// none now. Takes `pipe_lock`: the endpoints and the clock are the
+/// device's.
 fn soundFor(screen: *Screen) void {
-    if (screen.own_pipe) return;
     var said: rtg.RtgMonitorInfo = .{};
     _ = screen.rtg_base.GetBoardMonitor(screen.board, &said, @sizeOf(rtg.RtgMonitorInfo));
-    _ = sound.soundUp(screen.dcn, &screen.timings, &said);
+    const sys = screen.sys;
+    const device = screen.device;
+    sys.ObtainSemaphore(&device.pipe_lock);
+    defer sys.ReleaseSemaphore(&device.pipe_lock);
+    const other = soundFirst(device, screen);
+    const first = if (other) |board| screen.dcn.pipe < board.dcn.pipe else true;
+    const was = screen.endpoint;
+    screen.endpoint = sound.soundUp(screen.dcn, &screen.timings, &said, endpointsTaken(device, screen), was, first);
+    if (screen.endpoint != null) {
+        if (screen.timings.pixel_clock_hz != 0) screen.sound_hz = screen.timings.pixel_clock_hz;
+    } else if (was != null) {
+        if (other) |board| {
+            if (board.dcn.pipe > screen.dcn.pipe) sound.clockUp(board.dcn, board.sound_hz);
+        }
+    }
+}
+
+/// The link's sound taken down (`sound.soundDown`): its samples no
+/// longer sent and its endpoint no longer answering, and the clock the
+/// samples are counted out by left to the first other board whose link
+/// carries sound, where it followed this one's pipe. Nothing where the
+/// link carries none. Holding `pipe_lock`.
+fn soundOff(screen: *Screen) void {
+    const endpoint = screen.endpoint orelse return;
+    sound.soundDown(screen.dcn, endpoint);
+    screen.endpoint = null;
+    const other = soundFirst(screen.device, screen) orelse return;
+    if (other.dcn.pipe > screen.dcn.pipe) sound.clockUp(other.dcn, other.sound_hz);
+}
+
+/// The first board, in its pipe's order, whose link carries sound,
+/// `but` aside: the one the clock the samples are counted out by
+/// follows. Holding `pipe_lock`.
+fn soundFirst(device: *Device, but: *const Screen) ?*Screen {
+    var first: ?*Screen = null;
+    for (device.boards) |maybe| {
+        const board = maybe orelse continue;
+        if (board == but or board.endpoint == null) continue;
+        if (first == null or board.dcn.pipe < first.?.dcn.pipe) first = board;
+    }
+    return first;
+}
+
+/// The endpoints the links of every board but `but` carry the sound of,
+/// a bit each. Holding `pipe_lock`.
+fn endpointsTaken(device: *const Device, but: *const Screen) u32 {
+    var taken: u32 = 0;
+    for (device.boards) |maybe| {
+        const board = maybe orelse continue;
+        if (board == but) continue;
+        if (board.endpoint) |endpoint| taken |= @as(u32, 1) << @intCast(endpoint);
+    }
+    return taken;
 }
 
 /// The monitor sent nothing, which it sleeps at, or the stream again: the
@@ -2999,8 +3067,7 @@ fn sleepLink(screen: *Screen, pixel_hz: u32) i32 {
     dropOverlay(screen);
     dropBands(screen);
     dropFilm(screen);
-    // The codec's endpoint is the lit link's.
-    if (!screen.own_pipe) sound.soundDown(screen.dcn);
+    soundOff(screen);
     var stage: u32 = 0;
     const started = screen.sys.UptimeUs();
     const code = pipe.sleep(screen.dcn, &screen.device.controller, screen.connector, pixel_hz, &screen.sleeping, &stage);
@@ -3251,15 +3318,16 @@ fn lightPipe(screen: *Screen, timings: *const rtg.RtgTimings, first: *const rtg.
     return err.RTGERR_OK;
 }
 
-/// A board lit from cold's pipe taken down, where it is lit: its plane
-/// out of the output's tree and its fetcher shut, what it read no longer
-/// counted - the clocks lowered for what is left - the frame's server
-/// off, the pipe down (`pipe.darken`; asleep, it is down already:
-/// `pipe.darkenAsleep`, and the board awake, with nothing to wake), and
-/// the board's engine the device's again, sized for no mode. Holding the
-/// controller's lock and `pipe_lock`.
+/// A board lit from cold's pipe taken down, where it is lit: its link's
+/// sound off (`soundOff`), its plane out of the output's tree and its
+/// fetcher shut, what it read no longer counted - the clocks lowered for
+/// what is left - the frame's server off, the pipe down (`pipe.darken`;
+/// asleep, it is down already: `pipe.darkenAsleep`, and the board awake,
+/// with nothing to wake), and the board's engine the device's again,
+/// sized for no mode. Holding the controller's lock and `pipe_lock`.
 fn darkenOwn(screen: *Screen) void {
     if (!screen.pipe_lit) return;
+    soundOff(screen);
     const device = screen.device;
     const engine = screen.dcn;
     const index = engine.pipe;
@@ -3520,9 +3588,9 @@ fn darkModeOp(_: *rtg.RtgBoard, _: *const rtg.RtgTimings) callconv(.c) i32 {
 /// connector (`lightPipe`), flipped between the library's own frames and
 /// its buffers, read through the page table - no `frames` op - and taken
 /// down as the board goes; its monitor put to sleep and woken, its
-/// brightness asked and set and its colours' range, as the lit board's.
-/// The pointer, the overlay, a film and the mirror are the library's or
-/// none.
+/// brightness asked and set, its colours' range and its sound, as the
+/// lit board's. The pointer, the overlay, a film and the mirror are the
+/// library's or none.
 const cold_ops = rtg.boards.RtgBoardOps{
     .destroy = &destroy,
     .show = &showOp,
