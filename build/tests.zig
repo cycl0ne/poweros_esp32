@@ -17,6 +17,7 @@ const DiskImages = build_disk.DiskImages;
 const isModule = build_disk.isModule;
 const fontsDir = build_fetched.fontsDir;
 const unicodeDir = build_fetched.unicodeDir;
+const cssTestsDir = build_fetched.cssTestsDir;
 const Image = build_kernel.Image;
 const addKernel = build_kernel.addKernel;
 const addReport = build_release.addReport;
@@ -101,6 +102,9 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // And the fetched files of the Unicode Character Database; empty
     // when scripts/fetch-unicode.sh has not run.
     test_options.addOption([]const u8, "unicode_dir", unicodeDir(b) orelse "");
+    // And css-parsing-tests; empty when scripts/fetch-css-tests.sh has
+    // not run.
+    test_options.addOption([]const u8, "css_tests_dir", cssTestsDir(b) orelse "");
     // The kernel C:test/Gpu runs, as the build makes it, for the tests of
     // the code objects amdgpu.resource loads.
     const gpu_test_code = b.createModule(.{
@@ -154,6 +158,13 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     vector_mod.addImport("sdk", sdk);
     disk_test_mod.addImport("vector", vector_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = vector_mod })).step);
+    // css.library's reading and styling, likewise, with the path of the
+    // fetched css-parsing-tests its tests check it against.
+    const css_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/css/style/style.zig"), .target = b.graph.host });
+    css_mod.addImport("sdk", sdk);
+    css_mod.addOptions("test_options", test_options);
+    disk_test_mod.addImport("css", css_mod);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = css_mod })).step);
     // The V3D's control list packets and QPU instructions, on their own: the
     // rest of the driver is only of use on the board.
     const v3d_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/facet/driver/v3d/v3d.zig"), .target = b.graph.host });

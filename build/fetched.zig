@@ -178,6 +178,15 @@ pub fn unicodeDir(b: *std.Build) ?[]const u8 {
     return path;
 }
 
+/// Where scripts/fetch-css-tests.sh put css-parsing-tests, if it has:
+/// the `css` module's host tests read them.
+pub fn cssTestsDir(b: *std.Build) ?[]const u8 {
+    const io = b.graph.io;
+    const path = b.pathFromRoot("toolchain/css-parsing-tests");
+    std.Io.Dir.cwd().access(io, b.pathJoin(&.{ path, "component_value_list.json" }), .{}) catch return null;
+    return path;
+}
+
 /// Where scripts/fetch-emoji.sh put the emoji list and the annotation
 /// files, if it has.
 pub fn emojiDir(b: *std.Build) ?[]const u8 {
