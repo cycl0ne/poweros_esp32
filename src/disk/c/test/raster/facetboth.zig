@@ -281,6 +281,11 @@
 //! through samplers of their own, put together by OpSampledImage, and
 //! fetched with no sampler at all; the V3D makes a unit of each image and
 //! sampler, as Mesa's texture and sampler maps give them (facet 1.283).
+//! The image atomics cases (since 1.130) are glslc's imageAtomic* on an
+//! R32_UINT storage image, by a compute program and by a draw whose
+//! pixels count themselves, and on a storage texel buffer of R32i; the
+//! V3D gives each to its TMU as an atomic operation, as Mesa does (facet
+//! 1.284).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -295,7 +300,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.129 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.130 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -3288,6 +3293,41 @@ fn texelsStoredSize(groups: *const shader.Groups) callconv(.c) void {
     }
 }
 
+/// `shipped_texels_atomic`'s function, which the cores run: of each x of
+/// a group of 8, the storage texel buffer of R32i at set 0, binding 0
+/// changed by atomics, each x below 32 its own number by seven of them,
+/// what they hand back mixed into it, and the x from 32 on the numbers
+/// 32 to 63, four to a number, by a signed minimum, a signed maximum,
+/// AND and OR (`Texels.atomicAt`; since 1.130).
+fn texelsAtomic(groups: *const shader.Groups) callconv(.c) void {
+    var texels = groups.resources.texels(0, 0, 0) orelse return;
+    for (0..8) |i| {
+        const x = groups.group[0] * 8 + @as(u32, @intCast(i));
+        const v = x *% 0x9E37_79B9;
+        if (x < 32) {
+            const a = texels.atomicAt(x, .smin, v, 0);
+            const b = texels.atomicAt(x, .smax, shiftedDown(a, 1), 0);
+            const c = texels.atomicAt(x, .add, b ^ v, 0);
+            // The first compare-exchange takes, the second does not.
+            const d = texels.atomicAt(x, .compare_exchange, a, c +% (b ^ v));
+            const e = texels.atomicAt(x, .compare_exchange, v, ~d);
+            const f = texels.atomicAt(x, .exchange, a ^ (b << 1) ^ (c << 2) ^ (d << 3), 0);
+            _ = texels.atomicAt(x, .xor, e ^ shiftedDown(f, 4), 0);
+        } else {
+            const shared_at = 32 + (x & 7);
+            _ = texels.atomicAt(shared_at, .smin, v, 0);
+            _ = texels.atomicAt(shared_at + 8, .smax, v, 0);
+            _ = texels.atomicAt(shared_at + 16, .@"and", ~(@as(u32, 1) << @intCast(v & 31)), 0);
+            _ = texels.atomicAt(shared_at + 24, .@"or", @as(u32, 1) << @intCast(shiftedDown(v, 7) & 31), 0);
+        }
+    }
+}
+
+/// `value` shifted down `by` with its sign, as GLSL's >> of an int.
+fn shiftedDown(value: u32, by: u5) u32 {
+    return @bitCast(@as(i32, @bitCast(value)) >> by);
+}
+
 /// What `shipped_debug_lines`, `shipped_decoration_groups` and
 /// `shipped_zeros` compute, for the cores: of the two floats x and y of
 /// varying 0, x in red, y half plus a quarter in green, x y plus an
@@ -3911,6 +3951,106 @@ fn wholeLoaded(groups: *const shader.Groups) callconv(.c) void {
         const low: u32 = @truncate(@as(u64, @bitCast(w[0])));
         word.setWholes(0, 0, x, y, .{ @as(i64, of_green << 16 ^ low), w[1], w[2], w[3] });
     };
+}
+
+/// What `shipped_image_atomics` computes, for the cores: in rows 0 to 7
+/// of the R32_UINT at set 0, binding 2, each invocation's own texel
+/// changed by eleven atomics in turn, what they hand back mixed into the
+/// R8G8B8A8_UINT at binding 0; in rows 8 to 15, the invocations' atomics
+/// on sixteen texels of rows 8 and 9 they share, whose order changes
+/// nothing (`Texture.atomicAt`; since 1.130).
+fn imageAtomics(groups: *const shader.Groups) callconv(.c) void {
+    const bytes = groups.resources.written(0, 0, 0) orelse return;
+    const word = groups.resources.written(0, 2, 0) orelse return;
+    for (0..stored_group) |j| for (0..stored_group) |i| {
+        const x = groups.group[0] * stored_group + @as(u32, @intCast(i));
+        const y = groups.group[1] * stored_group + @as(u32, @intCast(j));
+        const v = (x *% 0x0101_0101) ^ (y << 13) ^ 0x5A5A_5A5A;
+        if (y < 8) {
+            const a = word.atomicAt(0, 0, x, y, .add, v, 0);
+            const b = word.atomicAt(0, 0, x, y, .add, 1, 0);
+            const c = word.atomicAt(0, 0, x, y, .xor, a << 3, 0);
+            const d = word.atomicAt(0, 0, x, y, .umin, c ^ 0x0F0F_0F0F, 0);
+            const e = word.atomicAt(0, 0, x, y, .umax, d >> 1, 0);
+            const f = word.atomicAt(0, 0, x, y, .@"and", ~(e & 0x00FF_00FF), 0);
+            const g = word.atomicAt(0, 0, x, y, .@"or", f >> 7, 0);
+            const h = word.atomicAt(0, 0, x, y, .add, 0xFFFF_FFFF, 0);
+            // The first compare-exchange takes, the second does not.
+            const taken = word.atomicAt(0, 0, x, y, .compare_exchange, h ^ 0x1357_9BDF, h -% 1);
+            const kept = word.atomicAt(0, 0, x, y, .compare_exchange, 7, ~taken);
+            const swapped = word.atomicAt(0, 0, x, y, .exchange, kept +% a, 0);
+            bytes.setWholes(0, 0, x, y, .{
+                (a ^ (b >> 8) ^ (c >> 16) ^ (d >> 24)) & 255,
+                (e ^ (f >> 8) ^ (g >> 16) ^ (h >> 24)) & 255,
+                (taken ^ (kept >> 8) ^ (swapped >> 16)) & 255,
+                (a ^ (swapped >> 24)) & 255,
+            });
+        } else {
+            const shared_x = x >> 2;
+            _ = word.atomicAt(0, 0, shared_x, 8, .add, 1, 0);
+            _ = word.atomicAt(0, 0, shared_x + 4, 8, .add, 0xFFFF_FFFF, 0);
+            _ = word.atomicAt(0, 0, shared_x + 8, 8, .umin, v, 0);
+            _ = word.atomicAt(0, 0, shared_x + 12, 8, .umax, v, 0);
+            _ = word.atomicAt(0, 0, shared_x, 9, .@"and", ~(@as(u32, 1) << @intCast(v & 31)), 0);
+            _ = word.atomicAt(0, 0, shared_x + 4, 9, .@"or", @as(u32, 1) << @intCast((v >> 3) & 31), 0);
+            _ = word.atomicAt(0, 0, shared_x + 8, 9, .xor, v, 0);
+            _ = word.atomicAt(0, 0, shared_x + 12, 9, .add, v, 0);
+        }
+    };
+}
+
+/// What `shipped_image_atomics_drawn` computes, for the cores: each pixel
+/// inside the triangle and the rectangle (160, 80) to (480, 280) adds 1
+/// to the R32_UINT at set 0, binding 0, at its 8x8 block modulo 16 - a
+/// helper pixel adds nothing, as the V3D's TMU takes an atomic under its
+/// per-pixel mask; and the colour as it is interpolated (since 1.130).
+fn imageAtomicsDrawnFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const counted = fragments.resources.written(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        inline for (0..4) |i| {
+            if (quad.covered & @as(u8, 1) << i != 0) {
+                const x = fragments.x + @as(u32, quad.x) + @as(u32, i & 1);
+                const y = fragments.y + @as(u32, quad.y) + @as(u32, i >> 1);
+                if (x -% 160 < 320 and y -% 80 < 200) _ = counted.atomicAt(0, 0, (x >> 3) & 15, (y >> 3) & 15, .add, 1, 0);
+            }
+        }
+        const planes = rows.at(quad);
+        const over = @as(shader.Pixels, @splat(1)) / planes[0];
+        var parts: [4]@Vector(4, u32) = undefined;
+        inline for (&parts, 0..) |*channel, c| channel.* = channelOf(planes[1 + c] * over);
+        out.* = parts[3] << @splat(24) | parts[0] << @splat(16) | parts[1] << @splat(8) | parts[2];
+    }
+}
+
+/// What `shipped_atomic_words` computes, for the cores: at the texel the
+/// two floats of varying 0 times `whole_side` make integers towards zero,
+/// held to the texture, the R32_UINT's word at set 0, binding 2, each of
+/// its four bytes XORed with the one of the R8G8B8A8_UINT's at binding 0
+/// in its place, as red, green, blue and alpha (since 1.130).
+fn atomicWordsFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const four_bytes = fragments.resources.sampled(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    const one_word = fragments.resources.sampled(0, 2, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const row = rows.at(quad);
+        const w = @as(shader.Pixels, @splat(1)) / row[0];
+        const us: [4]f32 = row[1] * w;
+        const vs: [4]f32 = row[2] * w;
+        var colors: [4]u32 = @splat(0);
+        for (&colors, 0..) |*pixel, i| {
+            const x: u32 = @intCast(std.math.clamp(towardZero(us[i] * whole_side), 0, whole_side - 1));
+            const y: u32 = @intCast(std.math.clamp(towardZero(vs[i] * whole_side), 0, whole_side - 1));
+            const b = four_bytes.wholesAt(0, 0, x, y);
+            const word: u32 = @truncate(@as(u64, @bitCast(one_word.wholesAt(0, 0, x, y)[0])));
+            var parts: [4]u32 = undefined;
+            for (&parts, b, 0..) |*part, byte, k| part.* = ((word >> @intCast(k * 8)) ^ @as(u32, @truncate(@as(u64, @bitCast(byte))))) & 255;
+            pixel.* = parts[3] << 24 | parts[0] << 16 | parts[1] << 8 | parts[2];
+        }
+        out.* = colors;
+    }
 }
 
 /// What `shipped_whole_numbers` computes, for the cores: the numbers of
@@ -5492,6 +5632,13 @@ const shipped_entries = [_]shader.Entry{
     shader.fragment("shipped sampler apart", &samplerApartFragment, 2),
     shader.fragment("shipped sampler apart two", &samplerApartTwoFragment, 2),
     shader.fragment("shipped fetch of no sampler", &samplerApartFetchFragment, 2),
+    // Image atomics, by a compute program over 2x2 groups of 8x8, by a
+    // draw, and on a texel buffer, and the words they leave shown
+    // (since 1.130).
+    shader.computeGroup("shipped image atomics", &imageAtomics, .{ stored_group, stored_group, 1 }, 0),
+    shader.fragment("shipped image atomics drawn", &imageAtomicsDrawnFragment, 4),
+    shader.fragment("shipped atomic words", &atomicWordsFragment, 2),
+    shader.computeGroup("shipped texels atomic", &texelsAtomic, .{ 8, 1, 1 }, 0),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -5866,7 +6013,8 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_switch),               shader.Spirv.of(&shipped_private),           shader.Spirv.of(&shipped_copied),              shader.Spirv.of(&shipped_array_length),
     shader.Spirv.of(&shipped_front_facing),         shader.Spirv.of(&shipped_helper),            shader.Spirv.of(&shipped_point_coord),         shader.Spirv.of(&shipped_point_own),
     shader.Spirv.of(&shipped_frag_depth),           shader.Spirv.of(&shipped_frag_depth_early),  shader.Spirv.of(&shipped_sample_mask),         shader.Spirv.of(&shipped_sample_mask_in),
-    shader.Spirv.of(&shipped_sampler_apart),        shader.Spirv.of(&shipped_sampler_apart_two), shader.Spirv.of(&shipped_sampler_apart_fetch),
+    shader.Spirv.of(&shipped_sampler_apart),        shader.Spirv.of(&shipped_sampler_apart_two), shader.Spirv.of(&shipped_sampler_apart_fetch), shader.Spirv.of(&shipped_image_atomics),
+    shader.Spirv.of(&shipped_image_atomics_drawn),  shader.Spirv.of(&shipped_atomic_words),      shader.Spirv.of(&shipped_texels_atomic),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -11815,6 +11963,466 @@ const shipped_sampler_apart_fetch = [_]u32{
     0x0000001B, 0x0004006E, 0x00000007, 0x0000001D, 0x0000001C, 0x0007005F,
     0x00000011, 0x0000001E, 0x00000014, 0x0000001D, 0x00000002, 0x0000000F,
     0x0003003E, 0x00000013, 0x0000001E, 0x000100FD, 0x00010038,
+};
+
+/// "shipped image atomics", whose cores' half is `imageAtomics`: glslc's
+/// imageAtomic* on the R32_UINT of "shipped whole stored", each
+/// invocation of rows 0 to 7 on its own texel and those of rows 8 to 15
+/// on sixteen they share, what the first hand back stored into the
+/// R8G8B8A8_UINT. The V3D gives each to its TMU as the operation in its
+/// third config word, an increment and a decrement with no data word, a
+/// compare-exchange with two, the comparator first (facet 1.284; since
+/// 1.130).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped image atomics" (facet 1.284): in rows 0 to 7 each
+/// // invocation changes its own texel of the R32_UINT by every atomic, and
+/// // stores what each handed back into the R8G8B8A8_UINT; in rows 8 to 15
+/// // the invocations share sixteen texels of rows 8 and 9.
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, rgba8ui) uniform uimage2D bytes;
+/// layout(set = 0, binding = 2, r32ui) uniform uimage2D word;
+/// void main() {
+///     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+///     uint v = gl_GlobalInvocationID.x * 0x01010101u ^ gl_GlobalInvocationID.y << 13 ^ 0x5A5A5A5Au;
+///     if (at.y < 8) {
+///         uint a = imageAtomicAdd(word, at, v);
+///         uint b = imageAtomicAdd(word, at, 1u);
+///         uint c = imageAtomicXor(word, at, a << 3);
+///         uint d = imageAtomicMin(word, at, c ^ 0x0F0F0F0Fu);
+///         uint e = imageAtomicMax(word, at, d >> 1);
+///         uint f = imageAtomicAnd(word, at, ~(e & 0x00FF00FFu));
+///         uint g = imageAtomicOr(word, at, f >> 7);
+///         uint h = imageAtomicAdd(word, at, 0xFFFFFFFFu);
+///         uint i = imageAtomicCompSwap(word, at, h - 1u, h ^ 0x13579BDFu);
+///         uint j = imageAtomicCompSwap(word, at, ~i, 7u);
+///         uint k = imageAtomicExchange(word, at, j + a);
+///         imageStore(bytes, at, uvec4(a ^ b >> 8 ^ c >> 16 ^ d >> 24, e ^ f >> 8 ^ g >> 16 ^ h >> 24, i ^ j >> 8 ^ k >> 16, a ^ k >> 24) & 255u);
+///     } else {
+///         ivec2 shared_at = ivec2(at.x >> 2, 8);
+///         imageAtomicAdd(word, shared_at, 1u);
+///         imageAtomicAdd(word, shared_at + ivec2(4, 0), 0xFFFFFFFFu);
+///         imageAtomicMin(word, shared_at + ivec2(8, 0), v);
+///         imageAtomicMax(word, shared_at + ivec2(12, 0), v);
+///         imageAtomicAnd(word, shared_at + ivec2(0, 1), ~(1u << (v & 31u)));
+///         imageAtomicOr(word, shared_at + ivec2(4, 1), 1u << (v >> 3 & 31u));
+///         imageAtomicXor(word, shared_at + ivec2(8, 1), v);
+///         imageAtomicAdd(word, shared_at + ivec2(12, 1), v);
+///     }
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp image_atomics.comp -o image_atomics.spv   # 790 words
+/// spirv-val --target-env vulkan1.0 image_atomics.spv   # no output, and 0
+/// ```
+const shipped_image_atomics = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x000000E4, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00060010, 0x00000004,
+    0x00000011, 0x00000008, 0x00000008, 0x00000001, 0x00040047, 0x0000000D,
+    0x0000000B, 0x0000001C, 0x00040047, 0x0000002D, 0x00000021, 0x00000002,
+    0x00040047, 0x0000002D, 0x00000022, 0x00000000, 0x00040047, 0x00000079,
+    0x00000021, 0x00000000, 0x00040047, 0x00000079, 0x00000022, 0x00000000,
+    0x00040047, 0x000000E0, 0x0000000B, 0x00000019, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00040015,
+    0x0000000A, 0x00000020, 0x00000000, 0x00040017, 0x0000000B, 0x0000000A,
+    0x00000003, 0x00040020, 0x0000000C, 0x00000001, 0x0000000B, 0x0004003B,
+    0x0000000C, 0x0000000D, 0x00000001, 0x00040017, 0x0000000E, 0x0000000A,
+    0x00000002, 0x0004002B, 0x0000000A, 0x00000014, 0x00000000, 0x00040020,
+    0x00000015, 0x00000001, 0x0000000A, 0x0004002B, 0x0000000A, 0x00000018,
+    0x01010101, 0x0004002B, 0x0000000A, 0x0000001A, 0x00000001, 0x0004002B,
+    0x00000006, 0x0000001D, 0x0000000D, 0x0004002B, 0x0000000A, 0x00000020,
+    0x5A5A5A5A, 0x0004002B, 0x00000006, 0x00000025, 0x00000008, 0x00020014,
+    0x00000026, 0x00090019, 0x0000002B, 0x0000000A, 0x00000001, 0x00000000,
+    0x00000000, 0x00000000, 0x00000002, 0x00000021, 0x00040020, 0x0000002C,
+    0x00000000, 0x0000002B, 0x0004003B, 0x0000002C, 0x0000002D, 0x00000000,
+    0x00040020, 0x00000030, 0x0000000B, 0x0000000A, 0x0004002B, 0x00000006,
+    0x0000003A, 0x00000003, 0x0004002B, 0x0000000A, 0x00000041, 0x0F0F0F0F,
+    0x0004002B, 0x00000006, 0x00000048, 0x00000001, 0x0004002B, 0x0000000A,
+    0x0000004F, 0x00FF00FF, 0x0004002B, 0x00000006, 0x00000057, 0x00000007,
+    0x0004002B, 0x0000000A, 0x0000005D, 0xFFFFFFFF, 0x0004002B, 0x0000000A,
+    0x00000065, 0x13579BDF, 0x0004002B, 0x0000000A, 0x0000006D, 0x00000007,
+    0x00090019, 0x00000077, 0x0000000A, 0x00000001, 0x00000000, 0x00000000,
+    0x00000000, 0x00000002, 0x00000020, 0x00040020, 0x00000078, 0x00000000,
+    0x00000077, 0x0004003B, 0x00000078, 0x00000079, 0x00000000, 0x0004002B,
+    0x00000006, 0x00000081, 0x00000010, 0x0004002B, 0x00000006, 0x00000085,
+    0x00000018, 0x00040017, 0x0000009D, 0x0000000A, 0x00000004, 0x0004002B,
+    0x0000000A, 0x0000009F, 0x000000FF, 0x0004002B, 0x00000006, 0x000000A6,
+    0x00000002, 0x0004002B, 0x00000006, 0x000000AD, 0x00000004, 0x0004002B,
+    0x00000006, 0x000000AE, 0x00000000, 0x0005002C, 0x00000007, 0x000000AF,
+    0x000000AD, 0x000000AE, 0x0005002C, 0x00000007, 0x000000B4, 0x00000025,
+    0x000000AE, 0x0004002B, 0x00000006, 0x000000BA, 0x0000000C, 0x0005002C,
+    0x00000007, 0x000000BB, 0x000000BA, 0x000000AE, 0x0005002C, 0x00000007,
+    0x000000C1, 0x000000AE, 0x00000048, 0x0004002B, 0x0000000A, 0x000000C4,
+    0x0000001F, 0x0005002C, 0x00000007, 0x000000CB, 0x000000AD, 0x00000048,
+    0x0005002C, 0x00000007, 0x000000D4, 0x00000025, 0x00000048, 0x0005002C,
+    0x00000007, 0x000000DA, 0x000000BA, 0x00000048, 0x0004002B, 0x0000000A,
+    0x000000DF, 0x00000008, 0x0006002C, 0x0000000B, 0x000000E0, 0x000000DF,
+    0x000000DF, 0x0000001A, 0x0007002C, 0x0000009D, 0x000000E3, 0x0000009F,
+    0x0000009F, 0x0000009F, 0x0000009F, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B,
+    0x0000000F, 0x0000000D, 0x0007004F, 0x0000000E, 0x00000010, 0x0000000F,
+    0x0000000F, 0x00000000, 0x00000001, 0x0004007C, 0x00000007, 0x00000011,
+    0x00000010, 0x00050041, 0x00000015, 0x00000016, 0x0000000D, 0x00000014,
+    0x0004003D, 0x0000000A, 0x00000017, 0x00000016, 0x00050084, 0x0000000A,
+    0x00000019, 0x00000017, 0x00000018, 0x00050041, 0x00000015, 0x0000001B,
+    0x0000000D, 0x0000001A, 0x0004003D, 0x0000000A, 0x0000001C, 0x0000001B,
+    0x000500C4, 0x0000000A, 0x0000001E, 0x0000001C, 0x0000001D, 0x000500C6,
+    0x0000000A, 0x0000001F, 0x00000019, 0x0000001E, 0x000500C6, 0x0000000A,
+    0x00000021, 0x0000001F, 0x00000020, 0x00050051, 0x00000006, 0x00000024,
+    0x00000011, 0x00000001, 0x000500B1, 0x00000026, 0x00000027, 0x00000024,
+    0x00000025, 0x000300F7, 0x00000029, 0x00000000, 0x000400FA, 0x00000027,
+    0x00000028, 0x000000A2, 0x000200F8, 0x00000028, 0x0006003C, 0x00000030,
+    0x00000031, 0x0000002D, 0x00000011, 0x00000014, 0x000700EA, 0x0000000A,
+    0x00000032, 0x00000031, 0x0000001A, 0x00000014, 0x00000021, 0x000700EA,
+    0x0000000A, 0x00000036, 0x00000031, 0x0000001A, 0x00000014, 0x0000001A,
+    0x000500C4, 0x0000000A, 0x0000003B, 0x00000032, 0x0000003A, 0x000700F2,
+    0x0000000A, 0x0000003D, 0x00000031, 0x0000001A, 0x00000014, 0x0000003B,
+    0x000500C6, 0x0000000A, 0x00000042, 0x0000003D, 0x00000041, 0x000700ED,
+    0x0000000A, 0x00000044, 0x00000031, 0x0000001A, 0x00000014, 0x00000042,
+    0x000500C2, 0x0000000A, 0x00000049, 0x00000044, 0x00000048, 0x000700EF,
+    0x0000000A, 0x0000004B, 0x00000031, 0x0000001A, 0x00000014, 0x00000049,
+    0x000500C7, 0x0000000A, 0x00000050, 0x0000004B, 0x0000004F, 0x000400C8,
+    0x0000000A, 0x00000051, 0x00000050, 0x000700F0, 0x0000000A, 0x00000053,
+    0x00000031, 0x0000001A, 0x00000014, 0x00000051, 0x000500C2, 0x0000000A,
+    0x00000058, 0x00000053, 0x00000057, 0x000700F1, 0x0000000A, 0x0000005A,
+    0x00000031, 0x0000001A, 0x00000014, 0x00000058, 0x000700EA, 0x0000000A,
+    0x0000005F, 0x00000031, 0x0000001A, 0x00000014, 0x0000005D, 0x00050082,
+    0x0000000A, 0x00000063, 0x0000005F, 0x0000001A, 0x000500C6, 0x0000000A,
+    0x00000066, 0x0000005F, 0x00000065, 0x000900E6, 0x0000000A, 0x00000068,
+    0x00000031, 0x0000001A, 0x00000014, 0x00000014, 0x00000066, 0x00000063,
+    0x000400C8, 0x0000000A, 0x0000006C, 0x00000068, 0x000900E6, 0x0000000A,
+    0x0000006F, 0x00000031, 0x0000001A, 0x00000014, 0x00000014, 0x0000006D,
+    0x0000006C, 0x00050080, 0x0000000A, 0x00000074, 0x0000006F, 0x00000032,
+    0x000700E5, 0x0000000A, 0x00000076, 0x00000031, 0x0000001A, 0x00000014,
+    0x00000074, 0x0004003D, 0x00000077, 0x0000007A, 0x00000079, 0x000500C2,
+    0x0000000A, 0x0000007E, 0x00000036, 0x00000025, 0x000500C6, 0x0000000A,
+    0x0000007F, 0x00000032, 0x0000007E, 0x000500C2, 0x0000000A, 0x00000082,
+    0x0000003D, 0x00000081, 0x000500C6, 0x0000000A, 0x00000083, 0x0000007F,
+    0x00000082, 0x000500C2, 0x0000000A, 0x00000086, 0x00000044, 0x00000085,
+    0x000500C6, 0x0000000A, 0x00000087, 0x00000083, 0x00000086, 0x000500C2,
+    0x0000000A, 0x0000008A, 0x00000053, 0x00000025, 0x000500C6, 0x0000000A,
+    0x0000008B, 0x0000004B, 0x0000008A, 0x000500C2, 0x0000000A, 0x0000008D,
+    0x0000005A, 0x00000081, 0x000500C6, 0x0000000A, 0x0000008E, 0x0000008B,
+    0x0000008D, 0x000500C2, 0x0000000A, 0x00000090, 0x0000005F, 0x00000085,
+    0x000500C6, 0x0000000A, 0x00000091, 0x0000008E, 0x00000090, 0x000500C2,
+    0x0000000A, 0x00000094, 0x0000006F, 0x00000025, 0x000500C6, 0x0000000A,
+    0x00000095, 0x00000068, 0x00000094, 0x000500C2, 0x0000000A, 0x00000097,
+    0x00000076, 0x00000081, 0x000500C6, 0x0000000A, 0x00000098, 0x00000095,
+    0x00000097, 0x000500C2, 0x0000000A, 0x0000009B, 0x00000076, 0x00000085,
+    0x000500C6, 0x0000000A, 0x0000009C, 0x00000032, 0x0000009B, 0x00070050,
+    0x0000009D, 0x0000009E, 0x00000087, 0x00000091, 0x00000098, 0x0000009C,
+    0x000500C7, 0x0000009D, 0x000000A1, 0x0000009E, 0x000000E3, 0x00040063,
+    0x0000007A, 0x00000011, 0x000000A1, 0x000200F9, 0x00000029, 0x000200F8,
+    0x000000A2, 0x00050051, 0x00000006, 0x000000A5, 0x00000011, 0x00000000,
+    0x000500C3, 0x00000006, 0x000000A7, 0x000000A5, 0x000000A6, 0x00050050,
+    0x00000007, 0x000000A8, 0x000000A7, 0x00000025, 0x0006003C, 0x00000030,
+    0x000000AA, 0x0000002D, 0x000000A8, 0x00000014, 0x000700EA, 0x0000000A,
+    0x000000AB, 0x000000AA, 0x0000001A, 0x00000014, 0x0000001A, 0x00050080,
+    0x00000007, 0x000000B0, 0x000000A8, 0x000000AF, 0x0006003C, 0x00000030,
+    0x000000B1, 0x0000002D, 0x000000B0, 0x00000014, 0x000700EA, 0x0000000A,
+    0x000000B2, 0x000000B1, 0x0000001A, 0x00000014, 0x0000005D, 0x00050080,
+    0x00000007, 0x000000B5, 0x000000A8, 0x000000B4, 0x0006003C, 0x00000030,
+    0x000000B7, 0x0000002D, 0x000000B5, 0x00000014, 0x000700ED, 0x0000000A,
+    0x000000B8, 0x000000B7, 0x0000001A, 0x00000014, 0x00000021, 0x00050080,
+    0x00000007, 0x000000BC, 0x000000A8, 0x000000BB, 0x0006003C, 0x00000030,
+    0x000000BE, 0x0000002D, 0x000000BC, 0x00000014, 0x000700EF, 0x0000000A,
+    0x000000BF, 0x000000BE, 0x0000001A, 0x00000014, 0x00000021, 0x00050080,
+    0x00000007, 0x000000C2, 0x000000A8, 0x000000C1, 0x000500C7, 0x0000000A,
+    0x000000C5, 0x00000021, 0x000000C4, 0x000500C4, 0x0000000A, 0x000000C6,
+    0x0000001A, 0x000000C5, 0x000400C8, 0x0000000A, 0x000000C7, 0x000000C6,
+    0x0006003C, 0x00000030, 0x000000C8, 0x0000002D, 0x000000C2, 0x00000014,
+    0x000700F0, 0x0000000A, 0x000000C9, 0x000000C8, 0x0000001A, 0x00000014,
+    0x000000C7, 0x00050080, 0x00000007, 0x000000CC, 0x000000A8, 0x000000CB,
+    0x000500C2, 0x0000000A, 0x000000CE, 0x00000021, 0x0000003A, 0x000500C7,
+    0x0000000A, 0x000000CF, 0x000000CE, 0x000000C4, 0x000500C4, 0x0000000A,
+    0x000000D0, 0x0000001A, 0x000000CF, 0x0006003C, 0x00000030, 0x000000D1,
+    0x0000002D, 0x000000CC, 0x00000014, 0x000700F1, 0x0000000A, 0x000000D2,
+    0x000000D1, 0x0000001A, 0x00000014, 0x000000D0, 0x00050080, 0x00000007,
+    0x000000D5, 0x000000A8, 0x000000D4, 0x0006003C, 0x00000030, 0x000000D7,
+    0x0000002D, 0x000000D5, 0x00000014, 0x000700F2, 0x0000000A, 0x000000D8,
+    0x000000D7, 0x0000001A, 0x00000014, 0x00000021, 0x00050080, 0x00000007,
+    0x000000DB, 0x000000A8, 0x000000DA, 0x0006003C, 0x00000030, 0x000000DD,
+    0x0000002D, 0x000000DB, 0x00000014, 0x000700EA, 0x0000000A, 0x000000DE,
+    0x000000DD, 0x0000001A, 0x00000014, 0x00000021, 0x000200F9, 0x00000029,
+    0x000200F8, 0x00000029, 0x000100FD, 0x00010038,
+};
+
+/// "shipped image atomics drawn", whose cores' half is
+/// `imageAtomicsDrawnFragment`: glslc's imageAtomicAdd in a fragment
+/// program, each pixel of a rectangle inside the quad counting itself
+/// into the R32_UINT; on the V3D under the TMU's per-pixel mask, so that
+/// no helper pixel counts, as v3d_tex.c:576-579 sets it (facet 1.284;
+/// since 1.130).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped image atomics drawn" (facet 1.284): each pixel of
+/// // the rectangle (160, 80) to (480, 280), inside the quad at 640x360, adds
+/// // 1 to the R32_UINT's texel of its 8x8 block modulo 16, under the TMU's
+/// // per-pixel mask, so that no helper pixel counts; the colour as it comes.
+/// layout(set = 0, binding = 0, r32ui) uniform uimage2D counts;
+/// layout(location = 0) in vec4 color;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     uvec2 at = uvec2(gl_FragCoord.xy);
+///     if (at.x - 160u < 320u && at.y - 80u < 200u)
+///         imageAtomicAdd(counts, ivec2(at >> 3u & 15u), 1u);
+///     outColor = color;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag image_atomics_drawn.frag -o image_atomics_drawn.spv   # 285 words
+/// spirv-val --target-env vulkan1.0 image_atomics_drawn.spv   # no output, and 0
+/// ```
+const shipped_image_atomics_drawn = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000003F, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00000038, 0x00000039,
+    0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x0000000D, 0x0000000B,
+    0x0000000F, 0x00040047, 0x00000029, 0x00000021, 0x00000000, 0x00040047,
+    0x00000029, 0x00000022, 0x00000000, 0x00040047, 0x00000038, 0x0000001E,
+    0x00000000, 0x00040047, 0x00000039, 0x0000001E, 0x00000000, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006,
+    0x00000020, 0x00000000, 0x00040017, 0x00000007, 0x00000006, 0x00000002,
+    0x00030016, 0x0000000A, 0x00000020, 0x00040017, 0x0000000B, 0x0000000A,
+    0x00000004, 0x00040020, 0x0000000C, 0x00000001, 0x0000000B, 0x0004003B,
+    0x0000000C, 0x0000000D, 0x00000001, 0x00040017, 0x0000000E, 0x0000000A,
+    0x00000002, 0x00020014, 0x00000012, 0x0004002B, 0x00000006, 0x00000013,
+    0x00000000, 0x0004002B, 0x00000006, 0x00000017, 0x000000A0, 0x0004002B,
+    0x00000006, 0x00000019, 0x00000140, 0x0004002B, 0x00000006, 0x0000001D,
+    0x00000001, 0x0004002B, 0x00000006, 0x00000020, 0x00000050, 0x0004002B,
+    0x00000006, 0x00000022, 0x000000C8, 0x00090019, 0x00000027, 0x00000006,
+    0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000021,
+    0x00040020, 0x00000028, 0x00000000, 0x00000027, 0x0004003B, 0x00000028,
+    0x00000029, 0x00000000, 0x0004002B, 0x00000006, 0x0000002B, 0x00000003,
+    0x0004002B, 0x00000006, 0x0000002E, 0x0000000F, 0x00040015, 0x00000031,
+    0x00000020, 0x00000001, 0x00040017, 0x00000032, 0x00000031, 0x00000002,
+    0x00040020, 0x00000034, 0x0000000B, 0x00000006, 0x00040020, 0x00000037,
+    0x00000003, 0x0000000B, 0x0004003B, 0x00000037, 0x00000038, 0x00000003,
+    0x0004003B, 0x0000000C, 0x00000039, 0x00000001, 0x0005002C, 0x00000007,
+    0x0000003D, 0x0000002B, 0x0000002B, 0x0005002C, 0x00000007, 0x0000003E,
+    0x0000002E, 0x0000002E, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000F,
+    0x0000000D, 0x0007004F, 0x0000000E, 0x00000010, 0x0000000F, 0x0000000F,
+    0x00000000, 0x00000001, 0x0004006D, 0x00000007, 0x00000011, 0x00000010,
+    0x00050051, 0x00000006, 0x00000016, 0x00000011, 0x00000000, 0x00050082,
+    0x00000006, 0x00000018, 0x00000016, 0x00000017, 0x000500B0, 0x00000012,
+    0x0000001A, 0x00000018, 0x00000019, 0x000300F7, 0x0000001C, 0x00000000,
+    0x000400FA, 0x0000001A, 0x0000001B, 0x0000001C, 0x000200F8, 0x0000001B,
+    0x00050051, 0x00000006, 0x0000001F, 0x00000011, 0x00000001, 0x00050082,
+    0x00000006, 0x00000021, 0x0000001F, 0x00000020, 0x000500B0, 0x00000012,
+    0x00000023, 0x00000021, 0x00000022, 0x000200F9, 0x0000001C, 0x000200F8,
+    0x0000001C, 0x000700F5, 0x00000012, 0x00000024, 0x0000001A, 0x00000005,
+    0x00000023, 0x0000001B, 0x000300F7, 0x00000026, 0x00000000, 0x000400FA,
+    0x00000024, 0x00000025, 0x00000026, 0x000200F8, 0x00000025, 0x000500C2,
+    0x00000007, 0x0000002D, 0x00000011, 0x0000003D, 0x000500C7, 0x00000007,
+    0x00000030, 0x0000002D, 0x0000003E, 0x0004007C, 0x00000032, 0x00000033,
+    0x00000030, 0x0006003C, 0x00000034, 0x00000035, 0x00000029, 0x00000033,
+    0x00000013, 0x000700EA, 0x00000006, 0x00000036, 0x00000035, 0x0000001D,
+    0x00000013, 0x0000001D, 0x000200F9, 0x00000026, 0x000200F8, 0x00000026,
+    0x0004003D, 0x0000000B, 0x0000003A, 0x00000039, 0x0003003E, 0x00000038,
+    0x0000003A, 0x000100FD, 0x00010038,
+};
+
+/// "shipped atomic words", whose cores' half is `atomicWordsFragment`:
+/// each of the R32_UINT's four bytes XORed with the R8G8B8A8_UINT's,
+/// fetched at the texel varying 0 times 16 falls in, so that every bit
+/// the atomics changed shows (since 1.130).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped atomic words" (facet 1.284): the R32_UINT's word
+/// // and the R8G8B8A8_UINT's four bytes at the texel varying 0 times 16
+/// // falls in, each byte of the word XORed with one of the bytes.
+/// layout(set = 0, binding = 0) uniform usampler2D bytes;
+/// layout(set = 0, binding = 2) uniform usampler2D words;
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     ivec2 texel = clamp(ivec2(at * 16.0), ivec2(0), ivec2(15));
+///     uint w = texelFetch(words, texel, 0).r;
+///     uvec4 b = texelFetch(bytes, texel, 0);
+///     outColor = vec4((uvec4(w, w >> 8, w >> 16, w >> 24) ^ b) & 255u) / 255.0;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag atomic_words.frag -o atomic_words.spv   # 287 words
+/// spirv-val --target-env vulkan1.0 atomic_words.spv   # no output, and 0
+/// ```
+const shipped_atomic_words = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000047, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x0000002E, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000D, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000001D, 0x00000021, 0x00000002, 0x00040047, 0x0000001D,
+    0x00000022, 0x00000000, 0x00040047, 0x00000027, 0x00000021, 0x00000000,
+    0x00040047, 0x00000027, 0x00000022, 0x00000000, 0x00040047, 0x0000002E,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000001, 0x00040017,
+    0x00000007, 0x00000006, 0x00000002, 0x00030016, 0x0000000A, 0x00000020,
+    0x00040017, 0x0000000B, 0x0000000A, 0x00000002, 0x00040020, 0x0000000C,
+    0x00000001, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000001,
+    0x0004002B, 0x0000000A, 0x0000000F, 0x41800000, 0x0004002B, 0x00000006,
+    0x00000012, 0x00000000, 0x0005002C, 0x00000007, 0x00000013, 0x00000012,
+    0x00000012, 0x0004002B, 0x00000006, 0x00000014, 0x0000000F, 0x0005002C,
+    0x00000007, 0x00000015, 0x00000014, 0x00000014, 0x00040015, 0x00000017,
+    0x00000020, 0x00000000, 0x00090019, 0x0000001A, 0x00000017, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001B,
+    0x0000001B, 0x0000001A, 0x00040020, 0x0000001C, 0x00000000, 0x0000001B,
+    0x0004003B, 0x0000001C, 0x0000001D, 0x00000000, 0x00040017, 0x00000021,
+    0x00000017, 0x00000004, 0x0004003B, 0x0000001C, 0x00000027, 0x00000000,
+    0x00040017, 0x0000002C, 0x0000000A, 0x00000004, 0x00040020, 0x0000002D,
+    0x00000003, 0x0000002C, 0x0004003B, 0x0000002D, 0x0000002E, 0x00000003,
+    0x0004002B, 0x00000006, 0x00000031, 0x00000008, 0x0004002B, 0x00000006,
+    0x00000034, 0x00000010, 0x0004002B, 0x00000006, 0x00000037, 0x00000018,
+    0x0004002B, 0x00000017, 0x0000003C, 0x000000FF, 0x0007002C, 0x00000021,
+    0x00000043, 0x0000003C, 0x0000003C, 0x0000003C, 0x0000003C, 0x0004002B,
+    0x0000000A, 0x00000045, 0x3B808081, 0x0007002C, 0x0000002C, 0x00000046,
+    0x00000045, 0x00000045, 0x00000045, 0x00000045, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000B, 0x0000000E, 0x0000000D, 0x0005008E, 0x0000000B, 0x00000010,
+    0x0000000E, 0x0000000F, 0x0004006E, 0x00000007, 0x00000011, 0x00000010,
+    0x0008000C, 0x00000007, 0x00000016, 0x00000001, 0x0000002D, 0x00000011,
+    0x00000013, 0x00000015, 0x0004003D, 0x0000001B, 0x0000001E, 0x0000001D,
+    0x00040064, 0x0000001A, 0x00000020, 0x0000001E, 0x0007005F, 0x00000021,
+    0x00000022, 0x00000020, 0x00000016, 0x00000002, 0x00000012, 0x00050051,
+    0x00000017, 0x00000024, 0x00000022, 0x00000000, 0x0004003D, 0x0000001B,
+    0x00000028, 0x00000027, 0x00040064, 0x0000001A, 0x0000002A, 0x00000028,
+    0x0007005F, 0x00000021, 0x0000002B, 0x0000002A, 0x00000016, 0x00000002,
+    0x00000012, 0x000500C2, 0x00000017, 0x00000032, 0x00000024, 0x00000031,
+    0x000500C2, 0x00000017, 0x00000035, 0x00000024, 0x00000034, 0x000500C2,
+    0x00000017, 0x00000038, 0x00000024, 0x00000037, 0x00070050, 0x00000021,
+    0x00000039, 0x00000024, 0x00000032, 0x00000035, 0x00000038, 0x000500C6,
+    0x00000021, 0x0000003B, 0x00000039, 0x0000002B, 0x000500C7, 0x00000021,
+    0x0000003E, 0x0000003B, 0x00000043, 0x00040070, 0x0000002C, 0x0000003F,
+    0x0000003E, 0x00050085, 0x0000002C, 0x00000042, 0x0000003F, 0x00000046,
+    0x0003003E, 0x0000002E, 0x00000042, 0x000100FD, 0x00010038,
+};
+
+/// "shipped texels atomic", whose cores' half is `texelsAtomic`: glslc's
+/// imageAtomic* on a storage texel buffer of R32i, a signed minimum and
+/// maximum among them, which the V3D gives its TMU as SMIN and SMAX at
+/// the index alone, a texel buffer's one coordinate (facet 1.284; since
+/// 1.130).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped texels atomic" (facet 1.284): a storage texel
+/// // buffer of R32i changed by atomics. Each x below 32 changes its own
+/// // number by a run of them, one compare-exchange that takes and one that
+/// // does not among them, and leaves what they handed back mixed into it;
+/// // the x from 32 on share the numbers 32 to 63, four to a number, by a
+/// // signed minimum, a signed maximum, AND and OR.
+/// layout(local_size_x = 8) in;
+/// layout(set = 0, binding = 0, r32i) uniform iimageBuffer numbers;
+/// void main() {
+///     int x = int(gl_GlobalInvocationID.x);
+///     int v = int(gl_GlobalInvocationID.x * 0x9E3779B9u);
+///     if (x < 32) {
+///         int a = imageAtomicMin(numbers, x, v);
+///         int b = imageAtomicMax(numbers, x, a >> 1);
+///         int c = imageAtomicAdd(numbers, x, b ^ v);
+///         int d = imageAtomicCompSwap(numbers, x, c + (b ^ v), a);
+///         int e = imageAtomicCompSwap(numbers, x, ~d, v);
+///         int f = imageAtomicExchange(numbers, x, a ^ b << 1 ^ c << 2 ^ d << 3);
+///         imageAtomicXor(numbers, x, e ^ f >> 4);
+///     } else {
+///         int shared_at = 32 + (x & 7);
+///         imageAtomicMin(numbers, shared_at, v);
+///         imageAtomicMax(numbers, shared_at + 8, v);
+///         imageAtomicAnd(numbers, shared_at + 16, ~(1 << (v & 31)));
+///         imageAtomicOr(numbers, shared_at + 24, 1 << (v >> 7 & 31));
+///     }
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp texels_atomic.comp -o texels_atomic.spv   # 437 words
+/// spirv-val --target-env vulkan1.0 texels_atomic.spv   # no output, and 0
+/// ```
+const shipped_texels_atomic = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000087, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002F, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0006000F, 0x00000005, 0x00000004, 0x6E69616D, 0x00000000, 0x0000000C,
+    0x00060010, 0x00000004, 0x00000011, 0x00000008, 0x00000001, 0x00000001,
+    0x00040047, 0x0000000C, 0x0000000B, 0x0000001C, 0x00040047, 0x00000021,
+    0x00000021, 0x00000000, 0x00040047, 0x00000021, 0x00000022, 0x00000000,
+    0x00040047, 0x00000083, 0x0000000B, 0x00000019, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00040015, 0x00000009, 0x00000020, 0x00000000, 0x00040017,
+    0x0000000A, 0x00000009, 0x00000003, 0x00040020, 0x0000000B, 0x00000001,
+    0x0000000A, 0x0004003B, 0x0000000B, 0x0000000C, 0x00000001, 0x0004002B,
+    0x00000009, 0x0000000D, 0x00000000, 0x00040020, 0x0000000E, 0x00000001,
+    0x00000009, 0x0004002B, 0x00000009, 0x00000015, 0x9E3779B9, 0x0004002B,
+    0x00000006, 0x00000019, 0x00000020, 0x00020014, 0x0000001A, 0x00090019,
+    0x0000001F, 0x00000006, 0x00000005, 0x00000000, 0x00000000, 0x00000000,
+    0x00000002, 0x00000018, 0x00040020, 0x00000020, 0x00000000, 0x0000001F,
+    0x0004003B, 0x00000020, 0x00000021, 0x00000000, 0x00040020, 0x00000024,
+    0x0000000B, 0x00000006, 0x0004002B, 0x00000009, 0x00000026, 0x00000001,
+    0x0004002B, 0x00000006, 0x0000002B, 0x00000001, 0x0004002B, 0x00000006,
+    0x0000004E, 0x00000002, 0x0004002B, 0x00000006, 0x00000052, 0x00000003,
+    0x0004002B, 0x00000006, 0x0000005A, 0x00000004, 0x0004002B, 0x00000006,
+    0x00000062, 0x00000007, 0x0004002B, 0x00000006, 0x00000073, 0x0000001F,
+    0x0004002B, 0x00000009, 0x00000082, 0x00000008, 0x0006002C, 0x0000000A,
+    0x00000083, 0x00000082, 0x00000026, 0x00000026, 0x0004002B, 0x00000006,
+    0x00000084, 0x00000028, 0x0004002B, 0x00000006, 0x00000085, 0x00000030,
+    0x0004002B, 0x00000006, 0x00000086, 0x00000038, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x00050041,
+    0x0000000E, 0x0000000F, 0x0000000C, 0x0000000D, 0x0004003D, 0x00000009,
+    0x00000010, 0x0000000F, 0x0004007C, 0x00000006, 0x00000011, 0x00000010,
+    0x00050084, 0x00000009, 0x00000016, 0x00000010, 0x00000015, 0x0004007C,
+    0x00000006, 0x00000017, 0x00000016, 0x000500B1, 0x0000001A, 0x0000001B,
+    0x00000011, 0x00000019, 0x000300F7, 0x0000001D, 0x00000000, 0x000400FA,
+    0x0000001B, 0x0000001C, 0x0000005F, 0x000200F8, 0x0000001C, 0x0006003C,
+    0x00000024, 0x00000025, 0x00000021, 0x00000011, 0x0000000D, 0x000700EC,
+    0x00000006, 0x00000027, 0x00000025, 0x00000026, 0x0000000D, 0x00000017,
+    0x000500C3, 0x00000006, 0x0000002C, 0x00000027, 0x0000002B, 0x000700EE,
+    0x00000006, 0x0000002E, 0x00000025, 0x00000026, 0x0000000D, 0x0000002C,
+    0x000500C6, 0x00000006, 0x00000033, 0x0000002E, 0x00000017, 0x000700EA,
+    0x00000006, 0x00000035, 0x00000025, 0x00000026, 0x0000000D, 0x00000033,
+    0x00050080, 0x00000006, 0x0000003C, 0x00000035, 0x00000033, 0x000900E6,
+    0x00000006, 0x0000003F, 0x00000025, 0x00000026, 0x0000000D, 0x0000000D,
+    0x00000027, 0x0000003C, 0x000400C8, 0x00000006, 0x00000043, 0x0000003F,
+    0x000900E6, 0x00000006, 0x00000046, 0x00000025, 0x00000026, 0x0000000D,
+    0x0000000D, 0x00000017, 0x00000043, 0x000500C4, 0x00000006, 0x0000004B,
+    0x0000002E, 0x0000002B, 0x000500C6, 0x00000006, 0x0000004C, 0x00000027,
+    0x0000004B, 0x000500C4, 0x00000006, 0x0000004F, 0x00000035, 0x0000004E,
+    0x000500C6, 0x00000006, 0x00000050, 0x0000004C, 0x0000004F, 0x000500C4,
+    0x00000006, 0x00000053, 0x0000003F, 0x00000052, 0x000500C6, 0x00000006,
+    0x00000054, 0x00000050, 0x00000053, 0x000700E5, 0x00000006, 0x00000056,
+    0x00000025, 0x00000026, 0x0000000D, 0x00000054, 0x000500C3, 0x00000006,
+    0x0000005B, 0x00000056, 0x0000005A, 0x000500C6, 0x00000006, 0x0000005C,
+    0x00000046, 0x0000005B, 0x000700F2, 0x00000006, 0x0000005E, 0x00000025,
+    0x00000026, 0x0000000D, 0x0000005C, 0x000200F9, 0x0000001D, 0x000200F8,
+    0x0000005F, 0x000500C7, 0x00000006, 0x00000063, 0x00000011, 0x00000062,
+    0x00050080, 0x00000006, 0x00000064, 0x00000019, 0x00000063, 0x0006003C,
+    0x00000024, 0x00000067, 0x00000021, 0x00000064, 0x0000000D, 0x000700EC,
+    0x00000006, 0x00000068, 0x00000067, 0x00000026, 0x0000000D, 0x00000017,
+    0x00050080, 0x00000006, 0x0000006B, 0x00000063, 0x00000084, 0x0006003C,
+    0x00000024, 0x0000006D, 0x00000021, 0x0000006B, 0x0000000D, 0x000700EE,
+    0x00000006, 0x0000006E, 0x0000006D, 0x00000026, 0x0000000D, 0x00000017,
+    0x00050080, 0x00000006, 0x00000071, 0x00000063, 0x00000085, 0x000500C7,
+    0x00000006, 0x00000074, 0x00000017, 0x00000073, 0x000500C4, 0x00000006,
+    0x00000075, 0x0000002B, 0x00000074, 0x000400C8, 0x00000006, 0x00000076,
+    0x00000075, 0x0006003C, 0x00000024, 0x00000077, 0x00000021, 0x00000071,
+    0x0000000D, 0x000700F0, 0x00000006, 0x00000078, 0x00000077, 0x00000026,
+    0x0000000D, 0x00000076, 0x00050080, 0x00000006, 0x0000007B, 0x00000063,
+    0x00000086, 0x000500C3, 0x00000006, 0x0000007D, 0x00000017, 0x00000062,
+    0x000500C7, 0x00000006, 0x0000007E, 0x0000007D, 0x00000073, 0x000500C4,
+    0x00000006, 0x0000007F, 0x0000002B, 0x0000007E, 0x0006003C, 0x00000024,
+    0x00000080, 0x00000021, 0x0000007B, 0x0000000D, 0x000700F1, 0x00000006,
+    0x00000081, 0x00000080, 0x00000026, 0x0000000D, 0x0000007F, 0x000200F9,
+    0x0000001D, 0x000200F8, 0x0000001D, 0x000100FD, 0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -20841,12 +21449,18 @@ const texel_throughs = [_]TexelThrough{
     .{ .what = "stored, Rgba8", .format = .r8g8b8a8_unorm, .stored = 0 },
     .{ .what = "stored, R32i, read as bytes", .format = .r8g8b8a8_unorm, .region = 1, .stored = 1 },
     .{ .what = "stored, R32f, with its size", .format = .r32_sfloat, .region = 2, .stored = 2 },
+    // Region 1 again, after "stored, R32i", changed by atomics and read
+    // as four bytes a number, each of which shows (since 1.130).
+    .{ .what = "atomics on R32i, read as four bytes", .fragment = "shipped texels whole", .format = .r8g8b8a8_uint, .region = 1, .stored = 3 },
 };
 
 /// The compute programs that write the stored buffer's regions 0 to 2,
-/// each through a storage view of its format (since 1.117).
-const texel_stored_names = [3][*:0]const u8{ "shipped texels stored", "shipped texels stored whole", "shipped texels stored size" };
-const texel_stored_formats = [3]facet.Format{ .r8g8b8a8_unorm, .r32_sint, .r32_sfloat };
+/// each through a storage view of its format (since 1.117); the fourth
+/// changes region 1 by atomics, after the second has written it, through
+/// a view of R32i as well (since 1.130).
+const texel_stored_names = [4][*:0]const u8{ "shipped texels stored", "shipped texels stored whole", "shipped texels stored size", "shipped texels atomic" };
+const texel_stored_formats = [4]facet.Format{ .r8g8b8a8_unorm, .r32_sint, .r32_sfloat, .r32_sint };
+const texel_stored_regions = [4]u32{ 0, 1, 2, 1 };
 
 /// The uniform texel buffer's regions, each as its formats read it well:
 /// bytes of no pattern a channel shows, floats and halves of 0 to about
@@ -21556,9 +22170,9 @@ const Side = struct {
     texel_layout: ?*facet.PipelineLayout = null,
     texel_stored_set_layout: ?*facet.DescriptorSetLayout = null,
     texel_stored_layout: ?*facet.PipelineLayout = null,
-    texel_stored_views: [3]?*facet.BufferView = @splat(null),
-    texel_stored_sets: [3]?*facet.DescriptorSet = @splat(null),
-    texel_stored_pipelines: [3]?*facet.Pipeline = @splat(null),
+    texel_stored_views: [texel_stored_names.len]?*facet.BufferView = @splat(null),
+    texel_stored_sets: [texel_stored_names.len]?*facet.DescriptorSet = @splat(null),
+    texel_stored_pipelines: [texel_stored_names.len]?*facet.Pipeline = @splat(null),
     /// "shipped float stored"'s images, of halves, of one float and of
     /// four, and their views, the layout of a set of `stored_set_layout`
     /// for each, the two programs, each image's set and the last's sampled
@@ -21617,6 +22231,11 @@ const Side = struct {
     whole_loaded_pipeline: ?*facet.Pipeline = null,
     whole_stored_set: ?*facet.DescriptorSet = null,
     whole_stored_sampled: ?*facet.DescriptorSet = null,
+    /// "shipped image atomics"' program, over the same three images, and
+    /// the set of `stored_set_layout` "shipped image atomics, drawn"
+    /// counts its pixels into the R32_UINT through (since 1.130).
+    image_atomics_pipeline: ?*facet.Pipeline = null,
+    atomic_counted_set: ?*facet.DescriptorSet = null,
     /// "shipped extended stored"'s five images, of `extended_formats`,
     /// their views, their staging buffer, the set layout of five storage
     /// images and its pipeline layout, the program and the set it writes
@@ -21851,8 +22470,10 @@ const Side = struct {
         // and the two the 1D storage images are written through (since
         // 1.116), and the texel buffer cases' sets and the three their
         // stored buffer is written through (since 1.117), and the set of
-        // a texture and samplers of their own (since 1.129).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = 1 + formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 + 2 + 1 + 2 + texel_throughs.len + 3 }, &side.descriptor_pool), error.Refused);
+        // a texture and samplers of their own (since 1.129), and the set
+        // a draw counts its pixels into an R32_UINT through and a fourth
+        // stored texel buffer program's (since 1.130).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = 1 + formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 + 2 + 1 + 2 + texel_throughs.len + texel_stored_names.len + 1 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -22446,28 +23067,35 @@ const Side = struct {
         for (&bindings, 0..) |*binding, k| binding.* = .{ .binding = @intCast(k), .descriptor_type = .storage_image, .stage_flags = facet.SHADER_STAGE_COMPUTE };
         try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 3, .bindings = &bindings }, &side.whole_stored_set_layout), error.Refused);
         try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.whole_stored_set_layout) }, &side.whole_stored_layout), error.Refused);
-        const info = [2]facet.ComputePipelineCreateInfo{
+        const info = [3]facet.ComputePipelineCreateInfo{
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped whole stored" }, .layout = side.whole_stored_layout.? },
             .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped whole loaded" }, .layout = side.whole_stored_layout.? },
+            .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = "shipped image atomics" }, .layout = side.whole_stored_layout.? },
         };
-        var made: [2]?*facet.Pipeline = undefined;
-        try expect(fb.CreateComputePipelines(device, null, 2, &info, &made), error.Refused);
+        var made: [3]?*facet.Pipeline = undefined;
+        try expect(fb.CreateComputePipelines(device, null, 3, &info, &made), error.Refused);
         side.whole_stored_pipeline = made[0];
         side.whole_loaded_pipeline = made[1];
-        const layouts = [2]?*facet.DescriptorSetLayout{ side.whole_stored_set_layout, side.whole_set_layout };
-        var sets: [2]?*facet.DescriptorSet = undefined;
-        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 2, .set_layouts = @ptrCast(&layouts) }, &sets), error.Refused);
+        side.image_atomics_pipeline = made[2];
+        // The third, "shipped image atomics, drawn"'s, the R32_UINT alone
+        // as a fragment program's storage image (since 1.130).
+        const layouts = [3]?*facet.DescriptorSetLayout{ side.whole_stored_set_layout, side.whole_set_layout, side.stored_set_layout };
+        var sets: [3]?*facet.DescriptorSet = undefined;
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 3, .set_layouts = @ptrCast(&layouts) }, &sets), error.Refused);
         side.whole_stored_set = sets[0];
         side.whole_stored_sampled = sets[1];
-        var infos: [6]facet.DescriptorImageInfo = undefined;
-        var writes: [6]facet.WriteDescriptorSet = undefined;
+        side.atomic_counted_set = sets[2];
+        var infos: [7]facet.DescriptorImageInfo = undefined;
+        var writes: [7]facet.WriteDescriptorSet = undefined;
         for (0..3) |k| {
             infos[k] = .{ .image_view = side.whole_stored_views[k], .image_layout = .general };
             writes[k] = .{ .dst_set = side.whole_stored_set.?, .dst_binding = @intCast(k), .descriptor_type = .storage_image, .image_info = @ptrCast(&infos[k]) };
             infos[3 + k] = .{ .sampler = side.sampler, .image_view = side.whole_stored_views[k], .image_layout = .general };
             writes[3 + k] = .{ .dst_set = side.whole_stored_sampled.?, .dst_binding = @intCast(k), .descriptor_type = .combined_image_sampler, .image_info = @ptrCast(&infos[3 + k]) };
         }
-        fb.UpdateDescriptorSets(device, 6, &writes, 0, null);
+        infos[6] = .{ .image_view = side.whole_stored_views[2], .image_layout = .general };
+        writes[6] = .{ .dst_set = side.atomic_counted_set.?, .dst_binding = 0, .descriptor_type = .storage_image, .image_info = @ptrCast(&infos[6]) };
+        fb.UpdateDescriptorSets(device, 7, &writes, 0, null);
     }
 
     /// The image of four samples, its depth, and the two passes over them:
@@ -22630,13 +23258,13 @@ const Side = struct {
             const write = facet.WriteDescriptorSet{ .dst_set = set.?, .dst_binding = 0, .descriptor_type = .uniform_texel_buffer, .texel_buffer_view = @ptrCast(made) };
             fb.UpdateDescriptorSets(device, 1, @ptrCast(&write), 0, null);
         }
-        var infos: [3]facet.ComputePipelineCreateInfo = undefined;
+        var infos: [texel_stored_names.len]facet.ComputePipelineCreateInfo = undefined;
         for (&infos, texel_stored_names) |*info, name| info.* = .{ .stage = .{ .stage = facet.SHADER_STAGE_COMPUTE, .module = side.module.?, .name = name }, .layout = side.texel_stored_layout.? };
-        try expect(fb.CreateComputePipelines(device, null, 3, &infos, &side.texel_stored_pipelines), error.Refused);
-        const stored_layouts: [3]?*facet.DescriptorSetLayout = @splat(side.texel_stored_set_layout);
-        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 3, .set_layouts = @ptrCast(&stored_layouts) }, &side.texel_stored_sets), error.Refused);
-        for (texel_stored_formats, &side.texel_stored_views, side.texel_stored_sets, 0..) |format, *made, set, k| {
-            try expect(fb.CreateBufferView(device, &.{ .buffer = side.texel_stored_buffer.?, .format = format, .offset = k * texel_region, .range = texel_count * 4 }, made), error.Refused);
+        try expect(fb.CreateComputePipelines(device, null, texel_stored_names.len, &infos, &side.texel_stored_pipelines), error.Refused);
+        const stored_layouts: [texel_stored_names.len]?*facet.DescriptorSetLayout = @splat(side.texel_stored_set_layout);
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = texel_stored_names.len, .set_layouts = @ptrCast(&stored_layouts) }, &side.texel_stored_sets), error.Refused);
+        for (texel_stored_formats, texel_stored_regions, &side.texel_stored_views, side.texel_stored_sets) |format, region, *made, set| {
+            try expect(fb.CreateBufferView(device, &.{ .buffer = side.texel_stored_buffer.?, .format = format, .offset = region * texel_region, .range = texel_count * 4 }, made), error.Refused);
             const write = facet.WriteDescriptorSet{ .dst_set = set.?, .dst_binding = 0, .descriptor_type = .storage_texel_buffer, .texel_buffer_view = @ptrCast(made) };
             fb.UpdateDescriptorSets(device, 1, @ptrCast(&write), 0, null);
         }
@@ -23560,6 +24188,7 @@ const Side = struct {
         }
         fb.DestroyPipeline(device, side.whole_stored_pipeline);
         fb.DestroyPipeline(device, side.whole_loaded_pipeline);
+        fb.DestroyPipeline(device, side.image_atomics_pipeline);
         fb.DestroyPipelineLayout(device, side.whole_stored_layout);
         fb.DestroyDescriptorSetLayout(device, side.whole_stored_set_layout);
         for (side.whole_stored_views, side.whole_stored) |stored_view, stored_image| {
@@ -26008,7 +26637,7 @@ const Cases = struct {
     /// item 57, facet 1.247); the cores read and write their numbers
     /// (since 1.96).
     fn shippedWholeStored(side: *Side) Failure!void {
-        return wholeStoredBy(side, side.whole_stored_pipeline.?);
+        return wholeStoredBy(side, side.whole_stored_pipeline.?, "shipped whole numbers");
     }
     /// The same images through "shipped whole loaded", which reads the
     /// readonly R16G16B16A16_SINT twice at each place, a store between:
@@ -26016,11 +26645,43 @@ const Cases = struct {
     /// nir_opt_cse one (docs/facet-vulkan10.md item 57, facet 1.250;
     /// since 1.99).
     fn shippedWholeLoaded(side: *Side) Failure!void {
-        return wholeStoredBy(side, side.whole_loaded_pipeline.?);
+        return wholeStoredBy(side, side.whole_loaded_pipeline.?, "shipped whole numbers");
+    }
+    /// The same images through "shipped image atomics", glslc's
+    /// imageAtomic* on the R32_UINT, then drawn by "shipped atomic words",
+    /// which shows each of the word's bytes: on the V3D each atomic is the
+    /// TMU's operation in its third config word, an increment and a
+    /// decrement with no data word, a compare-exchange with two (facet
+    /// 1.284; since 1.130).
+    fn shippedImageAtomics(side: *Side) Failure!void {
+        return wholeStoredBy(side, side.image_atomics_pipeline.?, "shipped atomic words");
+    }
+    /// A draw over the quad whose pixels inside the rectangle (160, 80)
+    /// to (480, 280) each add 1 to the R32_UINT at their 8x8 block modulo
+    /// 16, by glslc's imageAtomicAdd in a fragment program, then the
+    /// images drawn by "shipped atomic words". Every block adds 64: on the
+    /// V3D a helper pixel along the quad's diagonal adds nothing, the
+    /// atomic being under the per-pixel mask (facet 1.284; since 1.130).
+    fn shippedImageAtomicsDrawn(side: *Side) Failure!void {
+        const fb = side.fb;
+        const commands = side.commands.?;
+        side.begin(.{});
+        fb.CmdBindDescriptorSets(commands, .graphics, side.stored_layout.?, 0, 1, @ptrCast(&side.atomic_counted_set), 0, null);
+        try side.use(.{ .vertex = "shipped as it is", .fragment = "shipped image atomics drawn", .layout = side.stored_layout.? });
+        side.draw(quad_at, 6);
+        side.end();
+        // The fetch after the draw's atomics, as Vulkan asks.
+        const written = facet.MemoryBarrier{ .src_access_mask = facet.ACCESS_SHADER_WRITE, .dst_access_mask = facet.ACCESS_SHADER_READ };
+        fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_FRAGMENT_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&written), 0, null, 0, null);
+        side.begin(.{});
+        fb.CmdBindDescriptorSets(commands, .graphics, side.whole_layout.?, 0, 1, @ptrCast(&side.whole_stored_sampled), 0, null);
+        try side.use(.{ .vertex = "texture", .fragment = "shipped atomic words", .layout = side.whole_layout.? });
+        side.draw(quad_at, 6);
+        side.end();
     }
     /// A compute program over the three whole-number images, then the
-    /// images drawn by "shipped whole numbers".
-    fn wholeStoredBy(side: *Side, pipeline: *facet.Pipeline) Failure!void {
+    /// images drawn by `shown`, "shipped whole numbers" until 1.130.
+    fn wholeStoredBy(side: *Side, pipeline: *facet.Pipeline, shown: [*:0]const u8) Failure!void {
         const fb = side.fb;
         const commands = side.commands.?;
         const groups = whole_side / stored_group;
@@ -26031,7 +26692,7 @@ const Cases = struct {
         fb.CmdPipelineBarrier(commands, facet.PIPELINE_STAGE_COMPUTE_SHADER, facet.PIPELINE_STAGE_FRAGMENT_SHADER, 0, 1, @ptrCast(&written), 0, null, 0, null);
         side.begin(.{});
         fb.CmdBindDescriptorSets(commands, .graphics, side.whole_layout.?, 0, 1, @ptrCast(&side.whole_stored_sampled), 0, null);
-        try side.use(.{ .vertex = "texture", .fragment = "shipped whole numbers", .layout = side.whole_layout.? });
+        try side.use(.{ .vertex = "texture", .fragment = shown, .layout = side.whole_layout.? });
         side.draw(quad_at, 6);
         side.end();
     }
@@ -26594,6 +27255,11 @@ const cases = [_]Case{
     // 1.99: a readonly storage image read twice, which the V3D reads once
     // since facet 1.250.
     .{ .name = "shipped whole loaded", .run = &Cases.shippedWholeLoaded },
+    // 1.130: image atomics, by a compute program and by a draw whose
+    // pixels count themselves, which the V3D does on its TMU since facet
+    // 1.284.
+    .{ .name = "shipped image atomics", .run = &Cases.shippedImageAtomics },
+    .{ .name = "shipped image atomics, drawn", .run = &Cases.shippedImageAtomicsDrawn },
     // 1.100: four storage images of a texture's own channels, which the
     // V3D keeps since facet 1.251.
     .{ .name = "shipped wide stored", .run = &Cases.shippedWideStored },

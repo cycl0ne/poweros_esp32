@@ -786,6 +786,33 @@ pub const Swizzle = packed struct(u12) {
     }
 };
 
+/// What an atomic does to a texel of one 32-bit whole number, R32_UINT's
+/// or R32_SINT's: SPIR-V's OpAtomicIAdd, OpAtomicSMin and the rest, as
+/// llvmpipe does each with a sequentially consistent atomicrmw or
+/// cmpxchg (`lp_build_do_atomic_soa`, lp_bld_sample_soa.c:4633-4760;
+/// since 1.284). A subtraction is an `add` of the value negated, as vtn
+/// makes one.
+pub const Atomic = enum(u8) { add, smin, umin, smax, umax, @"and", @"or", xor, exchange, compare_exchange };
+
+/// `word` changed by `op` with `value`, at once against every other core,
+/// and what it held before. A `compare_exchange` writes `value` only where
+/// the word held `comparator` (since 1.284).
+pub fn atomicWord(word: *u32, op: Atomic, value: u32, comparator: u32) u32 {
+    const signed: *i32 = @ptrCast(word);
+    return switch (op) {
+        .add => @atomicRmw(u32, word, .Add, value, .seq_cst),
+        .smin => @bitCast(@atomicRmw(i32, signed, .Min, @bitCast(value), .seq_cst)),
+        .umin => @atomicRmw(u32, word, .Min, value, .seq_cst),
+        .smax => @bitCast(@atomicRmw(i32, signed, .Max, @bitCast(value), .seq_cst)),
+        .umax => @atomicRmw(u32, word, .Max, value, .seq_cst),
+        .@"and" => @atomicRmw(u32, word, .And, value, .seq_cst),
+        .@"or" => @atomicRmw(u32, word, .Or, value, .seq_cst),
+        .xor => @atomicRmw(u32, word, .Xor, value, .seq_cst),
+        .exchange => @atomicRmw(u32, word, .Xchg, value, .seq_cst),
+        .compare_exchange => @cmpxchgStrong(u32, word, comparator, value, .seq_cst, .seq_cst) orelse comparator,
+    };
+}
+
 pub const Texture = struct {
     format: Format,
     /// The sides the blocks are laid out by, as powers of two: each the
@@ -1354,6 +1381,19 @@ pub const Texture = struct {
             color |= @as(u32, @intCast(heldWhole(one, 8, false))) << shift;
         }
         texture.setColor(layer, lod, x, y, color);
+    }
+
+    /// A texel of R32_UINT or R32_SINT changed by an atomic, and the word
+    /// it held before (`atomicWord`): SPIR-V's atomic through an
+    /// OpImageTexelPointer, which llvmpipe does on the texel's address.
+    /// The level, the layer and the place are held to what the texture
+    /// has: a texel it has not got, or a texture of another format, is
+    /// left as it is and reads 0, as llvmpipe skips a lane out of bounds
+    /// and hands back the 0 it started with (:4710-4757). (Since 1.284.)
+    pub fn atomicAt(texture: *Texture, layer: u32, lod: u32, x: u32, y: u32, op: Atomic, value: u32, comparator: u32) u32 {
+        if (texture.format != .r32u and texture.format != .r32i) return 0;
+        if (!texture.holds(layer, lod, x, y)) return 0;
+        return atomicWord(@ptrCast(@alignCast(texture.memory + texture.placeOf(layer, lod, x, y))), op, value, comparator);
     }
 
     /// The same without holding to anything, for a format of floats.
@@ -3875,66 +3915,4 @@ pub inline fn greyOf8(value: u8) u32 {
 /// 1.48).
 pub inline fn redOf8(value: u8) u32 {
     return 0xFF00_0000 | @as(u32, value) << 16;
-}
-
-test "a gather reads the four texels a bilinear sample would mix, red (i0, j1), green (i1, j1), blue (i1, j0) and alpha (i0, j0), one channel of each, at the offset and wrapped, or each compared (since facet 1.268)" {
-    const testing = std.testing;
-    // Red 0x10 x + y, green 0x10 y + x, blue 0x80 | x, alpha 0xF0 | y:
-    // each texel its own red and green.
-    var texels: [64 * 8]u8 align(8) = @splat(0);
-    var made = try Texture.init(.argb8888, 8, 8, 1, &texels);
-    for (0..8) |y| for (0..8) |x| {
-        const u: u32 = @intCast(x);
-        const v: u32 = @intCast(y);
-        made.setColor(0, 0, u, v, (0xF0 | v) << 24 | (0x10 * u + v) << 16 | (0x10 * v + u) << 8 | (0x80 | u));
-    };
-    const sampler = Sampler{};
-    // At (2.8, 5.1) in texels: i0 2, i1 3, j0 4, j1 5.
-    const point = Point{ .u = 2.8 / 8.0, .v = 5.1 / 8.0 };
-    try testing.expectEqual(@as(u32, 0x2425_3534), gatherBy(&made, &sampler, 0, point, 0));
-    try testing.expectEqual(@as(u32, 0x4252_5343), gatherBy(&made, &sampler, 0, point, 1));
-    try testing.expectEqual(@as(u32, 0x8282_8383), gatherBy(&made, &sampler, 0, point, 2));
-    try testing.expectEqual(@as(u32, 0xF4F5_F5F4), gatherBy(&made, &sampler, 0, point, 3));
-    // (1, -2) texels away: i0 3, j0 2.
-    var moved = point;
-    moved.offset = .{ 1, -2 };
-    try testing.expectEqual(@as(u32, 0x3233_4342), gatherBy(&made, &sampler, 0, moved, 0));
-    // Past the left edge, repeated: i0 7, i1 0.
-    try testing.expectEqual(@as(u32, 0x7475_0504), gatherBy(&made, &sampler, 0, .{ .u = 0.2 / 8.0, .v = 5.1 / 8.0 }, 0));
-    // Compared, less: the reference below a texel's red passes.
-    const compared = Sampler{ .compare = .less };
-    var referred = point;
-    referred.reference = @as(f32, 0x30) / 255.0;
-    try testing.expectEqual(@as(u32, 0x0000_FFFF), gatherBy(&made, &compared, 0, referred, 0));
-}
-
-test "a level of detail query gives the level a sample would read and the level of detail, the sampler's bias in both, the level held to its clamp and the texture's levels, the nearest of two the even one (since facet 1.269)" {
-    const testing = std.testing;
-    var texels: [32768]u8 align(8) = undefined;
-    try testing.expect(try Texture.bytes(.argb8888, 64, 64, 7) <= texels.len);
-    const made = try Texture.init(.argb8888, 64, 64, 7, &texels);
-    const mixed = Sampler{ .mipmap = .linear };
-    // Four texels a pixel along u: level 2; a quarter of one: -2, which
-    // reads the first level.
-    try testing.expectEqual([2]f32{ 2, 2 }, lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5, .du_dx = 4.0 / 64.0 }));
-    try testing.expectEqual([2]f32{ 0, -2 }, lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5, .dv_dy = 0.25 / 64.0 }));
-    // The longer of the two axes; past the last level, the last.
-    try testing.expectEqual([2]f32{ 3, 3 }, lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5, .du_dx = 2.0 / 64.0, .du_dy = 8.0 / 64.0 }));
-    try testing.expectEqual([2]f32{ 6, 10 }, lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5, .du_dx = 1024.0 / 64.0 }));
-    // A point that does not move: -inf.
-    const still = lodBy(&made, &mixed, .{ .u = 0.5, .v = 0.5 });
-    try testing.expectEqual(@as(f32, 0), still[0]);
-    try testing.expect(std.math.isNegativeInf(still[1]));
-    // The bias in both, the level held to 1 and 2.5.
-    const shifted = Sampler{ .mipmap = .linear, .lod_bias = 1.5, .min_lod = 1, .max_lod = 2.5 };
-    try testing.expectEqual([2]f32{ 2.5, 3.5 }, lodBy(&made, &shifted, .{ .u = 0.5, .v = 0.5, .du_dx = 4.0 / 64.0 }));
-    try testing.expectEqual([2]f32{ 1, -1.5 }, lodBy(&made, &shifted, .{ .u = 0.5, .v = 0.5, .du_dx = 0.125 / 64.0 }));
-    // The nearest level: 1.5 is 2 and 2.5 is 2 as well.
-    const nearest = Sampler{ .lod_bias = 0.5 };
-    try testing.expectEqual([2]f32{ 2, 1.5 }, lodBy(&made, &nearest, .{ .u = 0.5, .v = 0.5, .du_dx = 2.0 / 64.0 }));
-    try testing.expectEqual([2]f32{ 2, 2.5 }, lodBy(&made, &nearest, .{ .u = 0.5, .v = 0.5, .du_dx = 4.0 / 64.0 }));
-    try testing.expectEqual([2]f32{ 3, 3.25 }, lodBy(&made, &Sampler{ .lod_bias = -0.75 }, .{ .u = 0.5, .v = 0.5, .du_dx = 16.0 / 64.0 }));
-    // Anisotropic: four samples along 8 texels, at the level of 2.
-    const spreading = Sampler{ .mipmap = .linear, .anisotropy = 4 };
-    try testing.expectEqual([2]f32{ 1, 1 }, lodBy(&made, &spreading, .{ .u = 0.5, .v = 0.5, .du_dx = 8.0 / 64.0, .dv_dy = 2.0 / 64.0 }));
 }

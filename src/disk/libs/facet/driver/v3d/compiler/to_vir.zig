@@ -857,8 +857,9 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         .sample => try unpackTexel(e, at, try emitTex(e, each, at)),
         // A storage image's texel read, its two words the steps after it
         // make floats, which the flush defines, and one written (since
-        // 1.218).
-        .image_load, .image_store => return emitImageLoadStore(e, each, at),
+        // 1.218); and an atomic of one, whose word the flush defines
+        // (since 1.284).
+        .image_load, .image_store, .image_atomic => return emitImageLoadStore(e, each, at),
         .tile_load => try emitTlbColorRead(e, compile.tileTarget(each.at), compile.tileSample(each.at), at),
         // ntq_emit_image_size (nir_to_vir.c:2653-2679): each size a
         // uniform of the view's, a 3D image's depth third or an array's
@@ -1840,6 +1841,9 @@ fn coalescable(e: *const Emit, marks: Marks, of: compile.Float, side: usize) boo
         .add, .mul, .sub, .min, .max, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .ddx, .ddy, .set_less, .integer, .round_to_int, .input => true,
         .select => !compile.isBool(e.work, of.step),
         .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_atomic, .scratch, .scratch_indirect, .shared, .shared_atomic => scalar,
+        // A storage image's word, an atomic's or an atomic load's, which
+        // the flush defines as it defines an ssbo_atomic's (since 1.284).
+        .image_load, .image_atomic => scalar,
         else => false,
     };
     if (!made) return false;
@@ -2410,16 +2414,42 @@ fn emitTex(e: *Emit, each: Step, at: u16) Error!bool {
 /// overflow (:629-642). A store leaves the job's caches to be cleaned
 /// (tmu_dirty_rcl, :625-626), and the LDTMUs are owed, or a store's TMUWT
 /// (ntq_add_pending_tmu_flush, :650-654).
+///
+/// Since 1.284 an image_atomic and an image_atomic_swap as well, of an
+/// R32ui or R32i image: one word handed back whatever reads it
+/// (return_channels_required, :537-543), P1 the per-pixel mask and the
+/// 32-bit output, and P2 the atomic's operation (v3d_image_atomic_tmu_op,
+/// :390-406), which is not the default, so it is written; to TMUD the
+/// operand, unless an add of 1 or -1 is the TMU's own increment or
+/// decrement, and a cmpxchg's value after its comparator (:482-498); x to
+/// TMUSF under the execute mask as a store's; and the job's caches left to
+/// be cleaned (:625-626).
 fn emitImageLoadStore(e: *Emit, each: Step, at: u16) Error!void {
     const c = e.c;
     const is_store = each.tag == .image_store;
+    const is_atomic = each.tag == .image_atomic;
     const dim = e.work.samplers[each.at].dim;
     // Of 32-bit words where the format's are (`compile.StorageFormat.wide`;
     // since 1.241): four of them, a float each.
     const wide = e.work.samplers[each.at].format.wide();
-    const return_words: u32 = if (is_store) 0 else loadWords(e, at, wide);
-    const data: u32 = if (is_store) @intCast(e.work.steps[each.b].kind.parts()) else 0;
-    if (is_store) c.tmu_dirty_rcl = true;
+    const return_words: u32 = if (is_store) 0 else if (is_atomic) 1 else loadWords(e, at, wide);
+    const tmu_op = if (is_atomic) atomicTmuOp(e, each.atomic, each.b) else tmu_op_regular;
+    const atomic_add_replaced = is_atomic and each.atomic == .iadd and
+        (tmu_op == TmuOp.write_and_read_inc or tmu_op == TmuOp.write_or_read_dec);
+    // The words written to TMUD: a store's texel, or an atomic's operand
+    // and a cmpxchg's value.
+    var operands: [2]u16 = undefined;
+    const data_steps: []const u16 = if (is_atomic and atomic_add_replaced)
+        &.{}
+    else if (is_atomic and each.atomic == .cmpxchg) data: {
+        operands = .{ each.b, each.from[0] };
+        break :data &operands;
+    } else if (is_atomic) data: {
+        operands[0] = each.b;
+        break :data operands[0..1];
+    } else &.{};
+    const data: u32 = if (is_store) @intCast(e.work.steps[each.b].kind.parts()) else @intCast(data_steps.len);
+    if (each.tag != .image_load) c.tmu_dirty_rcl = true;
 
     // The count, each source read as the writes read it. A texel
     // buffer's texel is x alone, the TMU's 1D lookup, which
@@ -2432,7 +2462,11 @@ fn emitImageLoadStore(e: *Emit, each: Step, at: u16) Error!void {
         _ = try getSrc(e, each.a, 2);
         tmu_writes += 1;
     }
-    for (0..data) |k| _ = try getSrc(e, each.b, k);
+    if (is_store) {
+        for (0..data) |k| _ = try getSrc(e, each.b, k);
+    } else for (data_steps) |step| {
+        _ = try getSrc(e, step, 0);
+    }
     tmu_writes += data;
     _ = try getSrc(e, each.a, 0);
     tmu_writes += 1;
@@ -2440,9 +2474,10 @@ fn emitImageLoadStore(e: *Emit, each: Step, at: u16) Error!void {
     if (tmuFifoOverflow(e, @popCount(return_words))) try flushTmu(e);
 
     try wrtmuc(c, .image_tmu_config_p0, return_words | @as(u32, each.at) << 24);
-    const per_pixel = c.stage != .fragment or is_store or e.work.skip_helpers[at];
+    const per_pixel = c.stage != .fragment or each.tag != .image_load or e.work.skip_helpers[at];
     const p1_packed: u32 = (if (per_pixel) compile.per_pixel_mask else 0) | if (wide) compile.output_type_32_bit else 0;
     if (p1_packed != compile.per_pixel_mask) try wrtmuc(c, .constant, p1_packed);
+    if (tmu_op != tmu_op_regular) try wrtmuc(c, .constant, tmu_op << 20);
     if (!buffer) _ = try tmuWrite(c, .tmut, try getSrc(e, each.a, 1));
     switch (dim) {
         .flat => {},
@@ -2452,9 +2487,13 @@ fn emitImageLoadStore(e: *Emit, each: Step, at: u16) Error!void {
         // array (`compile.Sampler.storage`).
         .cube, .cubes => unreachable,
     }
-    for (0..data) |k| _ = try tmuWrite(c, .tmud, try getSrc(e, each.b, k));
+    if (is_store) {
+        for (0..data) |k| _ = try tmuWrite(c, .tmud, try getSrc(e, each.b, k));
+    } else for (data_steps) |step| {
+        _ = try tmuWrite(c, .tmud, try getSrc(e, step, 0));
+    }
     const x = try getSrc(e, each.a, 0);
-    const masked = is_store and c.inNonuniformControlFlow();
+    const masked = each.tag != .image_load and c.inNonuniformControlFlow();
     if (masked) c.setPf(try c.mulDest(.mov, vir.nopReg(), .{c.execute}), .pushz);
     const retiring = try tmuWrite(c, .tmusf, x);
     if (masked) vir.setCond(retiring, .ifa);
@@ -2517,10 +2556,12 @@ const TmuOp = struct {
 
 /// v3d_general_tmu_op_for_atomic (nir_to_vir.c:189-208): an atomic's TMU
 /// operation, an iadd of a constant 1 or -1 the TMU's own increment or
-/// decrement (v3d_get_op_for_atomic_add, :175-187).
-fn atomicTmuOp(e: *const Emit, each: Step) u32 {
-    return switch (each.atomic) {
-        .iadd => if (constantWord(e, each.a)) |word| switch (word) {
+/// decrement (v3d_get_op_for_atomic_add, :175-187), `operand` the step
+/// it adds. An image's the same (v3d_image_atomic_tmu_op, v3d_tex.c:
+/// 390-406; since 1.284).
+fn atomicTmuOp(e: *const Emit, atomic: compile.Atomic, operand: u16) u32 {
+    return switch (atomic) {
+        .iadd => if (constantWord(e, operand)) |word| switch (word) {
             1 => TmuOp.write_and_read_inc,
             0xffffffff => TmuOp.write_or_read_dec,
             else => TmuOp.write_add_read_prefetch,
@@ -2547,9 +2588,11 @@ fn constantWord(e: *const Emit, step: u16) ?u32 {
 
 /// A load_ssbo of memory the program may write: one that is not
 /// ACCESS_NON_WRITEABLE, which nir_opt_access makes every load of a
-/// program that writes no buffer (nir_opt_access.c:266-272; since 1.168).
+/// program that writes no buffer (nir_opt_access.c:266-272; since 1.168),
+/// and, v3dv's being of is_vulkan, no image (`compile.memoryWritten`;
+/// since 1.284).
 fn writable(e: *const Emit, each: Step) bool {
-    return (each.tag == .ssbo or each.tag == .ssbo_indirect) and !each.non_writeable and e.work.buffers_written;
+    return (each.tag == .ssbo or each.tag == .ssbo_indirect) and !each.non_writeable and compile.memoryWritten(e.work);
 }
 
 /// ntq_emit_tmu_general (nir_to_vir.c:502-725), for a load_ubo or a
@@ -2575,7 +2618,7 @@ fn emitTmuGeneral(e: *Emit, each: Step, at: u16) Error!void {
     const c = e.c;
     const is_store = each.tag == .ssbo_store or each.tag == .scratch_store or each.tag == .shared_store;
     const is_atomic = each.tag == .ssbo_atomic or each.tag == .shared_atomic;
-    const tmu_op = if (is_atomic) atomicTmuOp(e, each) else tmu_op_regular;
+    const tmu_op = if (is_atomic) atomicTmuOp(e, each.atomic, each.a) else tmu_op_regular;
     // An iadd made an increment or a decrement writes no operand
     // (:507-519).
     const atomic_add_replaced = is_atomic and each.atomic == .iadd and
@@ -2687,7 +2730,7 @@ fn flushTmu(e: *Emit) Error!void {
             const general = switch (tag) {
                 // A storage image's two words too, which are its own
                 // (since 1.218).
-                .ubo, .ubo_indirect, .ssbo, .ssbo_indirect, .ssbo_atomic, .scratch, .scratch_indirect, .shared, .shared_atomic, .image_load => true,
+                .ubo, .ubo_indirect, .ssbo, .ssbo_indirect, .ssbo_atomic, .scratch, .scratch_indirect, .shared, .shared_atomic, .image_load, .image_atomic => true,
                 else => false,
             };
             for (0..4) |j| {
