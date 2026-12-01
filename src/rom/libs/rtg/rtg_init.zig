@@ -173,8 +173,12 @@ pub const LIBRARY_VERSION = 1;
 /// for a band it cannot scale - stays in the mode it is in, showing what
 /// it showed, and so does one whose driver cannot bring the link up again
 /// for it; it is shown in that mode until a monitor moves it.
-pub const LIBRARY_REVISION = 51;
-const BUILD_DATE = "01.12.2026";
+/// 52: a settings line's PLACE=x,y - where the display stands on the desk
+/// the pointer goes across (`RTGSET_PLACE`, `place_x`, `place_y`) - read,
+/// written and kept; a line that moves the display raises the board's
+/// changes.
+pub const LIBRARY_REVISION = 52;
+const BUILD_DATE = "02.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

@@ -322,7 +322,10 @@ pub const LIBRARY_VERSION = 1;
 /// first now, go to the first board; every other display keeps its
 /// screens - through a mode set on its board, and while its monitor is
 /// away.
-pub const LIBRARY_REVISION = 114;
+/// 115: a display stands on the desk where its board's settings line
+/// puts it (PLACE=x,y), the others side by side from the desk's 0,0 in
+/// the boards' order; a line that moves one lays the desk again.
+pub const LIBRARY_REVISION = 115;
 const BUILD_DATE = "01.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

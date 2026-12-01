@@ -21,7 +21,9 @@
 //!   there. MODE: the mode the display runs in, WIDTHxHEIGHT or
 //!   WIDTHxHEIGHT@HZ. FIRST=YES: the board is the first. MIRROR: X, Y,
 //!   XY or NONE. BRIGHTNESS: 0 to 100. RANGE: FULL or LIMITED, the
-//!   colour range sent to a television. TIMINGS: for a monitor that says
+//!   colour range sent to a television. PLACE: X,Y, where the display's
+//!   top left stands on the desk the pointer goes across, in pixels,
+//!   either below 0 where need be. TIMINGS: for a monitor that says
 //!   nothing of itself - the pixel clock in Hertz, then across the
 //!   picture's width, the porch before the sync pulse, the pulse and the
 //!   porch after it, the same four in lines, and the two pulses' ways,
@@ -60,6 +62,11 @@ pub const RtgSettings = extern struct {
     /// With `RTGSET_TIMINGS`: the timings of a monitor that says nothing
     /// of itself.
     timings: modes.RtgTimings = .{},
+    /// With `RTGSET_PLACE`: where the display's top left stands on the
+    /// desk the pointer goes across, in pixels; either may be below 0.
+    /// intuition.library lays its desk by it (rtg 52).
+    place_x: i32 = 0,
+    place_y: i32 = 0,
 };
 
 /// RtgSettings.flags
@@ -82,6 +89,8 @@ pub const RTGSET_RANGE: u32 = 1 << 7;
 pub const RTGSET_LIMITED_RANGE: u32 = 1 << 8;
 /// `timings` are the monitor's.
 pub const RTGSET_TIMINGS: u32 = 1 << 9;
+/// `place_x` and `place_y` are where the display stands on the desk.
+pub const RTGSET_PLACE: u32 = 1 << 10;
 
 /// RtgBoardInfo.color_range: the range of the colours an output sends.
 /// What the monitor asks for; every value a colour; 16 to 235, as a

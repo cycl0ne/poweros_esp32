@@ -1424,7 +1424,8 @@ A flag that is clear says the line leaves that alone: without
 `RTGSET_MODE` the board comes up in the mode its driver or its
 monitor prefers, without `RTGSET_MIRROR` its picture stays as it is
 turned, without `RTGSET_RANGE` the colours go out in the range the
-monitor asks for.
+monitor asks for, without `RTGSET_PLACE` the display stands beside
+the others on the desk.
 
 What the line says is what was asked, not what the board does: a
 mode the monitor has not got, a brightness on a board with no
@@ -3447,6 +3448,11 @@ Applied at once:
 - `RTGSET_FIRST`: the board is the first of the library's list,
   `NextBoard(null)`, and no other output's line says so any more.
   Without the flag it stands where it was made.
+- `RTGSET_PLACE`: where the display stands on the desk the pointer
+  goes across. It is intuition.library's, which reads the line in
+  force (`GetBoardSettings`) to lay its desk: where the place moved,
+  the board's changes are raised so that it is told (since 1.52).
+  Without the flag the display stands beside the others.
 
 What a board cannot do - a mirror without the cap, a brightness with
 no backlight to set - stays in the line and does nothing. The tasks

@@ -2,11 +2,14 @@
 //! The desk: where the displays stand for the pointer.
 //!
 //! Every display with a screen on it and a monitor on its board is a
-//! place on one desk, side by side in the order rtg.library lists the
-//! boards, their tops in line: the first board's display at the left, the
-//! next one's left edge where that one's right edge is, and so on. Where
-//! no display has a monitor, every display with a screen is on the desk
-//! all the same, so the pointer is somewhere.
+//! place on one desk. Its top left stands where its board's settings
+//! line puts it (`PLACE=x,y`, `RTGSET_PLACE`), in pixels; the displays
+//! whose lines name no place stand side by side from the desk's 0,0 in
+//! the order rtg.library lists the boards, their tops at 0: the first of
+//! them at the left, the next one's left edge where that one's right
+//! edge is, and so on. Displays that overlap, or stand apart, meet
+//! nowhere there. Where no display has a monitor, every display with a
+//! screen is on the desk all the same, so the pointer is somewhere.
 //!
 //! The pointer is on one display, at a place on it. A move past an edge
 //! where another display's edge meets it goes on there, as far as it went;
@@ -19,7 +22,8 @@
 //! intuition's handler, which may not wait for the screens' lock. So the
 //! desk is a copy in the base: laid again under the screens' lock whenever
 //! a display comes or goes, shows another front screen or its board
-//! changes (`changed`), and read whole by the handler (`copy`). Each holds
+//! changes - rtg.library raises a change where a settings line moves a
+//! display - (`changed`), and read whole by the handler (`copy`). Each holds
 //! the desk's spinlock for the copy alone, as the pointer's own place is
 //! handed to its task: a few hundred bytes, while this core switches no
 //! task.
@@ -76,9 +80,11 @@ pub fn changed(ib: *IntuitionBase) void {
     sys.ReleaseLock(&ib.desk_lock);
 }
 
-/// The displays with a screen, side by side in the boards' order - those
-/// with a monitor alone, or all of them.
+/// The displays with a screen - those with a monitor alone, or all of
+/// them - each where its settings line puts it, else side by side in the
+/// boards' order.
 fn lay(ib: *IntuitionBase, rb: *sdk.interface.rtg.RtgBase, desk: *Desk, with_monitor: bool) void {
+    // Where the next display that names no place stands.
     var left: i32 = 0;
     var board = rb.NextBoard(null);
     while (board) |one| : (board = rb.NextBoard(one)) {
@@ -88,16 +94,20 @@ fn lay(ib: *IntuitionBase, rb: *sdk.interface.rtg.RtgBase, desk: *Desk, with_mon
         const front = _screen.frontOn(ib, display) orelse continue;
         const width: i32 = @intCast(one.info.width);
         const reach = _input.reachOn(front);
+        var line: rtg.RtgSettings = .{};
+        _ = rb.GetBoardSettings(one, &line, @sizeOf(rtg.RtgSettings));
+        const placed = line.flags & rtg.RTGSET_PLACE != 0;
         desk.places[desk.count] = .{
             .board = one,
-            .left = left,
+            .left = if (placed) line.place_x else left,
+            .top = if (placed) line.place_y else 0,
             .width = width,
             .height = @intCast(one.info.height),
             .right = reach.right,
             .bottom = reach.bottom,
         };
         desk.count += 1;
-        left += width;
+        if (!placed) left += width;
     }
 }
 

@@ -969,6 +969,7 @@ OUTPUT=jh7110.0 TIMINGS=148500000,1920,88,44,148,1080,4,5,36,+H,+V
 | `MIRROR` | output | `X`, `Y`, `XY` or `NONE` |
 | `BRIGHTNESS` | output | 0 to 100 |
 | `RANGE` | output | `FULL` or `LIMITED`: the colour range sent, for a television |
+| `PLACE` | output | `X,Y`: where the display's top left stands on the desk the pointer goes across, in pixels, either below 0 where need be |
 | `TIMINGS` | output | for a monitor that says nothing of itself: the pixel clock in Hz, the width, front porch, sync and back porch, the same four in lines, `+H` or `-H`, `+V` or `-V` |
 
 **A line is for the monitor it names.** With another monitor on that
@@ -994,6 +995,11 @@ that has no line of its own.
   `RTGBC_COLOR_RANGE`, and is shown again when it changes.
 - `FIRST` puts the board in front of every other on the library's
   list, so `NextBoard(null)` answers it. One board is the first.
+- `PLACE` is where intuition.library stands the display on its desk
+  (`place_x`, `place_y` with `RTGSET_PLACE`): it reads the line in
+  force, and a line that moves the display raises the board's changes,
+  so that it is told. A display whose line has none stands beside the
+  others, from the desk's 0,0, in the order of the boards.
 - A device's line is put in front of the device's tags for the driver
   the device is offered to next; a device a driver already has keeps
   the tags it was offered with. `DRIVER=OFF` leaves the device to the
@@ -2318,8 +2324,10 @@ serial console.
   doing. `DRIVERS`, `DEVICES` and `BOARDS` print one list, `MODES`,
   `MEMORY` and `STATS` one section, `FULL` everything. `SET` changes a
   board's settings line key by key
-  (`Rtg amd.0 SET MODE=1920x1080@60 FIRST=YES`; `CLEAR` takes the line
-  away first) or a device's driver
+  (`Rtg amd.0 SET MODE=1920x1080@60 FIRST=YES`, `Rtg amd.2 SET
+  PLACE=0,1440` for a monitor below a 2560x1440 one, `PLACE=NONE` to
+  have it beside the others again; `CLEAR` takes the line away first)
+  or a device's driver
   (`Rtg SET DEVICE=pci.01:00.0 DRIVER=OFF`), and `SAVE` writes
   `display.prefs` for the running system and for the next start.
   `RETRY` loads the drivers of `DEVS:gfxdrv/` again, those that did not

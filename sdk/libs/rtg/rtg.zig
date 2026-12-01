@@ -105,6 +105,7 @@ pub const RTGSET_BRIGHTNESS = settings.RTGSET_BRIGHTNESS;
 pub const RTGSET_RANGE = settings.RTGSET_RANGE;
 pub const RTGSET_LIMITED_RANGE = settings.RTGSET_LIMITED_RANGE;
 pub const RTGSET_TIMINGS = settings.RTGSET_TIMINGS;
+pub const RTGSET_PLACE = settings.RTGSET_PLACE;
 pub const RTGRANGE_AUTO = settings.RTGRANGE_AUTO;
 pub const RTGRANGE_FULL = settings.RTGRANGE_FULL;
 pub const RTGRANGE_LIMITED = settings.RTGRANGE_LIMITED;

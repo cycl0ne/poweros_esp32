@@ -13434,3 +13434,79 @@ test "a change of the boards: a second board keeps its screens, the desktop foll
     _ = fake.remove(state);
     try tearDown(ib);
 }
+
+test "the desk as the settings lines place the displays: one below, crossed at the bottom, one to the left, crossed at the left" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const sc = intuition.screens;
+    const it = ib.iface();
+    const gb: *kgraphics.GraphicsBase = @ptrCast(@alignCast(ib.graphics_base));
+    const rb: *sdk.interface.rtg.RtgBase = @ptrCast(@alignCast(gb.rtg_base));
+    const format = sdk.rtg.PixelFormat.rgb565;
+    const _desk = @import("screen/_desk.zig");
+
+    // A screen on the first board, 64 by 40, one on a second board, 48 by
+    // 32: without a place, side by side.
+    const here = try Display.up(ib);
+    const desk = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("Desk") }, .{} }).?;
+    const state = here.state;
+    state.system_memory = true;
+    state.region_size = 16 * 1024;
+    const board = fake.makeDisplay(state, 48, 32, format) orelse return error.NoBoard;
+    state.system_memory = false;
+    state.region_size = state.region_bytes;
+    const other = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Board, .data = @intFromPtr(board) }, .{} }).?;
+    try testing.expectEqual(@as(u32, 2), ib.desk.count);
+    try testing.expectEqual(@as(i32, 64), ib.desk.places[1].left);
+    try testing.expectEqual(@as(i32, 0), ib.desk.places[1].top);
+
+    // Its line puts it below the first, 8 in: once rtg.library has said
+    // so - the input task follows the boards - the desk is laid again. A
+    // move down past the first display's bottom edge goes on there where
+    // the second is under it, and stops at the edge where it is not.
+    const below: sdk.rtg.RtgSettings = .{ .flags = sdk.rtg.settings.RTGSET_PLACE, .place_x = 8, .place_y = 40 };
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(board, &below));
+    _follow.follow(ib);
+    try testing.expectEqual(board, ib.desk.places[1].board.?);
+    try testing.expectEqual(@as(i32, 8), ib.desk.places[1].left);
+    try testing.expectEqual(@as(i32, 40), ib.desk.places[1].top);
+    var spot = _desk.travel(&ib.desk, 0, 20, 44, true);
+    try testing.expectEqual(@as(u32, 1), spot.place);
+    try testing.expectEqual(@as(i32, 12), spot.x);
+    try testing.expectEqual(@as(i32, 4), spot.y);
+    spot = _desk.travel(&ib.desk, 0, 60, 44, true);
+    try testing.expectEqual(@as(u32, 0), spot.place);
+    try testing.expectEqual(@as(i32, 39), spot.y);
+    // And back up from the second.
+    spot = _desk.travel(&ib.desk, 1, 12, -3, true);
+    try testing.expectEqual(@as(u32, 0), spot.place);
+    try testing.expectEqual(@as(i32, 20), spot.x);
+    try testing.expectEqual(@as(i32, 37), spot.y);
+
+    // To the left of the first, its top 4 down: its right edge meets the
+    // first's left edge on the lines both have.
+    const left: sdk.rtg.RtgSettings = .{ .flags = sdk.rtg.settings.RTGSET_PLACE, .place_x = -48, .place_y = 4 };
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(board, &left));
+    _follow.follow(ib);
+    try testing.expectEqual(@as(i32, -48), ib.desk.places[1].left);
+    spot = _desk.travel(&ib.desk, 0, -5, 10, true);
+    try testing.expectEqual(@as(u32, 1), spot.place);
+    try testing.expectEqual(@as(i32, 43), spot.x);
+    try testing.expectEqual(@as(i32, 6), spot.y);
+    spot = _desk.travel(&ib.desk, 0, -5, 2, true);
+    try testing.expectEqual(@as(u32, 0), spot.place);
+    try testing.expectEqual(@as(i32, 0), spot.x);
+
+    // The line without a place: beside the first again.
+    const none: sdk.rtg.RtgSettings = .{};
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(board, &none));
+    _follow.follow(ib);
+    try testing.expectEqual(@as(i32, 64), ib.desk.places[1].left);
+    try testing.expectEqual(@as(i32, 0), ib.desk.places[1].top);
+
+    try testing.expect(it.CloseScreen(other));
+    try testing.expect(it.CloseScreen(desk));
+    rb.FreeBitMap(rb.BoardDisplayBitMap(board).?);
+    here.down(ib);
+    try tearDown(ib);
+}

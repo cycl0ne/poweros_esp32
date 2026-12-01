@@ -90,6 +90,12 @@ pub const Private = struct {
     frames: frames.State = .{},
     /// Video layers open on it (OpenVideoLayer).
     video_layers: u32 = 0,
+    /// Where its settings line put its display on the desk the last time
+    /// the line was applied (`settings/_settings.zig`): a line that moves
+    /// it raises the board's changes.
+    placed: bool = false,
+    place_x: i32 = 0,
+    place_y: i32 = 0,
 };
 
 /// The library's own record around a board's handle.

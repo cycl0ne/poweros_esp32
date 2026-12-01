@@ -57,6 +57,11 @@ const settings = @import("_settings.zig");
 /// - `RTGSET_FIRST`: the board is the first of the library's list,
 ///   `NextBoard(null)`, and no other output's line says so any more.
 ///   Without the flag it stands where it was made.
+/// - `RTGSET_PLACE`: where the display stands on the desk the pointer
+///   goes across. It is intuition.library's, which reads the line in
+///   force (`GetBoardSettings`) to lay its desk: where the place moved,
+///   the board's changes are raised so that it is told (since 1.52).
+///   Without the flag the display stands beside the others.
 ///
 /// What a board cannot do - a mirror without the cap, a brightness with
 /// no backlight to set - stays in the line and does nothing. The tasks
@@ -226,6 +231,46 @@ test "a board's line: its mode the default, mirror and brightness set, the range
 
     try testing.expectEqual(rtg.errors.RTGERR_OK, fixture.base(rb).ShowBitMap(board, null));
     fixture.base(rb).FreeBitMap(picture);
+    try fixture.tearDown(rb);
+}
+
+test "a board's place on the desk: kept in its line, and a change said only where the line moves it" {
+    const rb = try fixture.setUp();
+    defer fixture.kexec.deinit();
+    const board = try fixture.makeDisplay(rb, 16, 16);
+    const before = fixture.infoOf(rb, board).changes;
+
+    // A place: in the line, and the board's changes raised.
+    try testing.expectEqual(rtg.errors.RTGERR_OK, fixture.base(rb).SetBoardSettings(board, &.{ .flags = rtg.RTGSET_PLACE, .place_x = -16, .place_y = 4 }));
+    var line = fixture.lineOf(rb, board);
+    try testing.expectEqual(rtg.RTGSET_PLACE, line.flags);
+    try testing.expectEqual(@as(i32, -16), line.place_x);
+    try testing.expectEqual(@as(i32, 4), line.place_y);
+    try testing.expectEqual(before + 1, fixture.infoOf(rb, board).changes);
+
+    // The same place again moves nothing; another does, and so does a
+    // line without one.
+    try testing.expectEqual(rtg.errors.RTGERR_OK, fixture.base(rb).SetBoardSettings(board, &.{ .flags = rtg.RTGSET_PLACE, .place_x = -16, .place_y = 4 }));
+    try testing.expectEqual(before + 1, fixture.infoOf(rb, board).changes);
+    try testing.expectEqual(rtg.errors.RTGERR_OK, fixture.base(rb).SetBoardSettings(board, &.{ .flags = rtg.RTGSET_PLACE, .place_x = -16, .place_y = 5 }));
+    try testing.expectEqual(before + 2, fixture.infoOf(rb, board).changes);
+    try testing.expectEqual(rtg.errors.RTGERR_OK, fixture.base(rb).SetBoardSettings(board, &.{}));
+    try testing.expectEqual(before + 3, fixture.infoOf(rb, board).changes);
+    try testing.expectEqual(@as(u32, 0), fixture.lineOf(rb, board).flags);
+
+    // From the file the same: a place is a change, the same file again is
+    // none, and a file without it is one.
+    try testing.expectEqual(@as(u32, 0), fixture.readSettings(rb, "OUTPUT=fake.0 PLACE=0,16\n"));
+    fixture.settings.applyAll(rb);
+    try testing.expectEqual(before + 4, fixture.infoOf(rb, board).changes);
+    line = fixture.lineOf(rb, board);
+    try testing.expectEqual(@as(i32, 0), line.place_x);
+    try testing.expectEqual(@as(i32, 16), line.place_y);
+    fixture.settings.applyAll(rb);
+    try testing.expectEqual(before + 4, fixture.infoOf(rb, board).changes);
+    try testing.expectEqual(@as(u32, 0), fixture.readSettings(rb, ""));
+    fixture.settings.applyAll(rb);
+    try testing.expectEqual(before + 5, fixture.infoOf(rb, board).changes);
     try fixture.tearDown(rb);
 }
 

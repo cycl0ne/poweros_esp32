@@ -71,7 +71,10 @@ forward or covered by an alert on one display leaves the others as
 they are. `GetScreenAttrs` answers a screen's board, its name and its
 mode.
 
-The displays stand side by side on one desk, in the order `C:Rtg`
+The displays stand on one desk. Each stands where its board's settings
+line places it - `PLACE=x,y`, its top left in pixels: `Rtg amd.2 SET
+PLACE=0,1440` puts it below a 2560x1440 display at 0,0 - and those
+whose lines name no place side by side from 0,0, in the order `C:Rtg`
 lists their boards, their tops in line; a display with no screen on it,
 or no monitor, is not on the desk. The pointer is on one display at a
 time. Moved past an edge where another display's edge meets it, it goes

@@ -155,7 +155,8 @@ pub const RtgBoardInfo = extern struct {
     /// Raised whenever something of the board changed that a task told of
     /// it (`AddRtgNotify`) may want to read again: its monitor, its list
     /// of modes, the mode it is in, whether it is gone (rtg 20), its
-    /// power state and how its picture is mirrored (rtg 29).
+    /// power state and how its picture is mirrored (rtg 29), and where
+    /// its settings line puts its display on the desk (rtg 52).
     changes: u32 = 0,
     /// RTGPWR_*: whether the picture is shown, black, or the display
     /// asleep (`SetBoardPower`) (rtg 29).
