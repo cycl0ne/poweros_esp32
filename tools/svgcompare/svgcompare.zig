@@ -736,7 +736,7 @@ fn drawSvg(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width: u3
     const bytes = document.bytesFor(counts);
     const block = try gpa.alignedAlloc(u8, .@"8", @max(bytes, 8));
     defer gpa.free(block);
-    const doc = document.build(text, counts, block[0..bytes]);
+    const doc = document.build(text, counts, block[0..bytes], document.host_sorter);
     const pens = try gpa.alloc(sdk.graphics.Pen, @as(usize, width) * height);
     defer gpa.free(pens);
     @memset(pens, 0);

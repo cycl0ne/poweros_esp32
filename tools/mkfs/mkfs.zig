@@ -166,6 +166,11 @@ const ImageMedia = struct {
         m.allocator.free(aligned);
     }
 
+    /// A heap sort, as the handler's - utility.library's SortArray - is.
+    pub fn sort(_: *ImageMedia, comptime T: type, items: []T, context: anytype, comptime before: fn (@TypeOf(context), T, T) bool) void {
+        std.sort.heap(T, items, context, before);
+    }
+
     /// Every file gets the same date: an image has no clock, and a
     /// reproducible build wants none.
     pub fn now(_: *ImageMedia) dos.DateStamp {

@@ -35,10 +35,12 @@ const std = @import("std");
 const sdk = @import("sdk");
 const dos = sdk.dos;
 const exec = sdk.exec;
+const utility = sdk.utility;
 const trackdisk = sdk.devices.trackdisk;
 const flashfs = dos.flashfs;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
+const UtilityBase = sdk.interface.utility.UtilityBase;
 const DosPacket = dos.DosPacket;
 const Process = dos.Process;
 const MsgPort = exec.MsgPort;
@@ -46,8 +48,8 @@ const disk = @import("disk.zig");
 
 pub const HANDLER_NAME = "flashfs-handler";
 const HANDLER_VERSION = 1;
-const HANDLER_REVISION = 10;
-const BUILD_DATE = "11.11.2026";
+const HANDLER_REVISION = 11;
+const BUILD_DATE = "01.12.2026";
 const HANDLER_VERSION_STRING =
     "\x00$VER: " ++ HANDLER_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ HANDLER_VERSION, HANDLER_REVISION }) ++
@@ -63,6 +65,9 @@ pub const DEFAULT_LABEL = "Empty";
 pub const DeviceMedia = struct {
     sys: *ExecBase,
     dl: *DosBase,
+    /// Whose SortArray puts the segments in order when the volume is
+    /// mounted.
+    ub: *UtilityBase,
     /// The request every command goes out on, and its reply port.
     io: *exec.IOStdReq,
     port: *MsgPort,
@@ -79,6 +84,25 @@ pub const DeviceMedia = struct {
 
     pub fn free(m: *DeviceMedia, block: []u8) void {
         m.sys.FreeVec(block.ptr);
+    }
+
+    /// `items` put in order by `before`, through utility.library's
+    /// SortArray: a heap sort, which takes no memory and little stack,
+    /// and does not keep alike items in their order.
+    pub fn sort(m: *DeviceMedia, comptime T: type, items: []T, context: anytype, comptime before: fn (@TypeOf(context), T, T) bool) void {
+        const Context = @TypeOf(context);
+        const Compare = struct {
+            fn compare(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
+                const held: Context = if (@sizeOf(Context) == 0) undefined else @as(*const Context, @ptrCast(@alignCast(hook.data.?))).*;
+                const a: *const T = @ptrCast(@alignCast(object.?));
+                const b: *const T = @ptrCast(@alignCast(message.?));
+                const answer: isize = if (before(held, a.*, b.*)) -1 else 0;
+                return @bitCast(answer);
+            }
+        };
+        var held = context;
+        var hook: utility.Hook = .{ .entry = Compare.compare, .data = if (@sizeOf(Context) == 0) null else @ptrCast(&held) };
+        m.ub.SortArray(@ptrCast(items.ptr), items.len, @sizeOf(T), &hook);
     }
 
     pub fn now(m: *DeviceMedia) dos.DateStamp {
@@ -169,13 +193,18 @@ pub fn fsHandler(sb: *ExecBase) callconv(.c) void {
     const fssm: ?*const dos.FileSysStartupMsg = @ptrFromInt(@as(usize, @bitCast(startup.args.raw[1])));
     const node: ?*dos.DosList = @ptrFromInt(@as(usize, @bitCast(startup.args.raw[2])));
 
+    // Its SortArray orders the segments at a mount; it stays open, as dos
+    // does, while the handler runs.
+    const utility_lib = sb.OpenLibrary(utility.UTILITYNAME, 1) orelse
+        return dl.ReplyPkt(startup, dos.DOSFALSE, dos.ERROR_INVALID_RESIDENT_LIBRARY);
+    const ub: *UtilityBase = @ptrCast(utility_lib);
     const port = sb.CreateMsgPort() orelse return dl.ReplyPkt(startup, dos.DOSFALSE, dos.ERROR_NO_FREE_STORE);
     const block = sb.AllocVec(@sizeOf(State), exec.MEMF_CLEAR) orelse
         return dl.ReplyPkt(startup, dos.DOSFALSE, dos.ERROR_NO_FREE_STORE);
     const st: *State = @ptrCast(@alignCast(block));
     st.node = node;
     st.io = .{ .req = .{ .message = .{ .reply_port = port, .length = @sizeOf(exec.IOStdReq) } } };
-    st.media = .{ .sys = sb, .dl = dl, .io = &st.io, .port = port };
+    st.media = .{ .sys = sb, .dl = dl, .ub = ub, .io = &st.io, .port = port };
 
     const device = if (fssm) |f| f.device orelse "" else "";
     const unit = if (fssm) |f| f.unit else 0;

@@ -102,7 +102,7 @@ const Rig = struct {
         const bytes = document.bytesFor(counts);
         const block = try testing.allocator.alignedAlloc(u8, .@"8", @max(bytes, 8));
         defer testing.allocator.free(block);
-        const doc = document.build(copy, counts, block[0..bytes]);
+        const doc = document.build(copy, counts, block[0..bytes], document.host_sorter);
         const work = try testing.allocator.create(drawing.Work);
         defer testing.allocator.destroy(work);
         const tags = [_]utility.TagItem{
@@ -123,7 +123,7 @@ fn intrinsicOf(text: []const u8) !drawing.Intrinsic {
     defer testing.allocator.free(copy);
     const counts = document.count(copy) orelse return error.NotSvg;
     var block: [4096]u8 align(8) = undefined;
-    const doc = document.build(copy, counts, block[0..document.bytesFor(counts)]);
+    const doc = document.build(copy, counts, block[0..document.bytesFor(counts)], document.host_sorter);
     return drawing.intrinsic(&doc);
 }
 

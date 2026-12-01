@@ -462,7 +462,7 @@ test "which elements a rule is for: classes, ids, attributes, first children, th
     .*;
     var block: [4096]u8 align(8) = undefined;
     const counts = document.count(&source) orelse return error.NotSvg;
-    const doc = document.build(&source, counts, block[0..document.bytesFor(counts)]);
+    const doc = document.build(&source, counts, block[0..document.bytesFor(counts)], document.host_sorter);
     const group = doc.nodes[0].first_child;
     const rect = doc.nodes[group].first_child;
     const circle = doc.nodes[rect].next;

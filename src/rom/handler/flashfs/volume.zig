@@ -16,6 +16,9 @@
 //!     read(u32, []u8) bool     used when bytes() is null
 //!     write(u32, []const u8) bool
 //!     erase(u32, u32) bool
+//!     sort(T, []T, ctx, before) the items in order, `before(ctx, a, b)`
+//!                              saying whether a goes before b; it need
+//!                              not keep alike ones in their order
 //!
 //! **The head.** Records are appended into a buffer of one sector and
 //! programmed a whole page at a time, so no page is ever programmed twice.
@@ -264,7 +267,7 @@ pub fn Volume(comptime Media: type) type {
                 count += 1;
             }
             const used = list[0..count];
-            std.mem.sort(u32, used, v, lessBySeq);
+            v.media.sort(u32, used, v, lessBySeq);
 
             for (used) |sector| {
                 try v.replaySegment(sector, ctx, apply);
@@ -272,8 +275,13 @@ pub fn Volume(comptime Media: type) type {
             if (count != 0) try v.openHead(used[count - 1]);
         }
 
+        /// Oldest first. Two segments of the same turn - which a sound
+        /// log never has - go by their sectors, as they were listed: the
+        /// medium's sort need not keep alike ones in their order.
         fn lessBySeq(v: *V, a: u32, b: u32) bool {
-            return v.segs[a].seq < v.segs[b].seq;
+            const first = v.segs[a].seq;
+            const second = v.segs[b].seq;
+            return first < second or (first == second and a < b);
         }
 
         fn replaySegment(

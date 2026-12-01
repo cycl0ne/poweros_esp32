@@ -42,6 +42,12 @@ pub const MemMedia = struct {
         std.testing.allocator.free(aligned);
     }
 
+    /// A heap sort, as utility.library's SortArray is on the machine: it
+    /// does not keep alike items in their order either.
+    pub fn sort(_: *MemMedia, comptime T: type, items: []T, context: anytype, comptime before: fn (@TypeOf(context), T, T) bool) void {
+        std.sort.heap(T, items, context, before);
+    }
+
     /// The clock a new file is dated with: it ticks once per call, so a
     /// test can tell one date from another.
     pub fn now(m: *MemMedia) dos.DateStamp {

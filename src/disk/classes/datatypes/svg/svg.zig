@@ -78,6 +78,7 @@ const data = @import("data.zig");
 const address = @import("address.zig");
 const DosBase = sdk.interface.dos.DosBase;
 const ExecBase = sdk.interface.exec.ExecBase;
+const UtilityBase = sdk.interface.utility.UtilityBase;
 const VectorBase = sdk.interface.vector.VectorBase;
 const CompressionBase = sdk.interface.compression.CompressionBase;
 const TrueTypeBase = sdk.interface.truetype.TrueTypeBase;
@@ -97,8 +98,8 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 7,
-    .date = "21.11.2026",
+    .revision = 8,
+    .date = "01.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME },
     .Instance = Data,
@@ -152,6 +153,12 @@ const Wanted = struct {
     height: u32 = 0,
 };
 
+/// utility.library's SortArray, which puts a document's ids in order.
+fn sortArray(context: ?*anyopaque, array: [*]u8, length: usize, size: usize, hook: *utility.Hook) void {
+    const ub: *UtilityBase = @ptrCast(@alignCast(context.?));
+    ub.SortArray(array, length, size, hook);
+}
+
 /// The file read, drawn and handed over, the files its `image`s name
 /// read from `directory`, the directory of the file it was read from, if
 /// any. What went wrong, or 0.
@@ -188,7 +195,7 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     const block_memory = sys.AllocVec(@max(doc_bytes, 8), exec.MEMF_ANY) orelse return datatypes.DTERROR_NOT_ENOUGH_DATA;
     defer sys.FreeVec(block_memory);
     const block: [*]align(8) u8 = @ptrCast(@alignCast(block_memory));
-    const doc = document.build(bytes, counts, block[0..doc_bytes]);
+    const doc = document.build(bytes, counts, block[0..doc_bytes], .{ .context = base.utility_base, .sortFn = sortArray });
     const intrinsic = draw.intrinsic(&doc);
     const full = draw.wantedSize(intrinsic, wanted.width, wanted.height);
 

@@ -38,6 +38,7 @@
 //! closes them all. Its first element has to be `svg`.
 
 const std = @import("std");
+const Hook = @import("sdk").utility.Hook;
 const xml = @import("xml.zig");
 
 /// What an element is, as far as drawing goes.
@@ -330,6 +331,9 @@ pub const Document = struct {
     nodes: []Node,
     attributes: []Attribute,
     ids: []Id,
+    /// The sort it was built with, which the documents it draws are
+    /// built with too.
+    sorter: Sorter,
 
     pub fn attributesOf(doc: *const Document, node: u32) []const Attribute {
         const n = doc.nodes[node];
@@ -443,16 +447,76 @@ pub fn bytesFor(counts: Counts) usize {
         @as(usize, counts.ids) * @sizeOf(Id);
 }
 
+/// How `build` puts the ids in order, as utility.library's SortArray
+/// takes it: the `length` elements of `size` bytes at `array` in place,
+/// `hook` called with one element as its object and another as its
+/// message and answering - read as an `isize` - below 0 when the object
+/// goes before the message. The datatype's is SortArray, a heap sort that
+/// takes no memory and little stack.
+pub const Sorter = struct {
+    context: ?*anyopaque = null,
+    sortFn: *const fn (context: ?*anyopaque, array: [*]u8, length: usize, size: usize, hook: *Hook) void,
+};
+
+/// SortArray's heap sort written again, for the host, where there is no
+/// utility.library to call: svgcompare's, and the tests'.
+pub const host_sorter = Sorter{ .sortFn = hostSort };
+
+fn hostSort(context: ?*anyopaque, array: [*]u8, length: usize, size: usize, hook: *Hook) void {
+    _ = context;
+    const Heap = struct {
+        array: [*]u8,
+        size: usize,
+        hook: *Hook,
+
+        fn before(h: @This(), a: usize, b: usize) bool {
+            const answer: isize = @bitCast(h.hook.entry.?(h.hook, h.array + a * h.size, h.array + b * h.size));
+            return answer < 0;
+        }
+
+        fn swap(h: @This(), a: usize, b: usize) void {
+            for (h.array[a * h.size ..][0..h.size], h.array[b * h.size ..][0..h.size]) |*x, *y| std.mem.swap(u8, x, y);
+        }
+
+        /// The element at `root` moved down the heap below `end` until
+        /// neither of its children goes after it.
+        fn siftDown(h: @This(), root: usize, end: usize) void {
+            var parent = root;
+            while (true) {
+                var child = parent * 2 + 1;
+                if (child >= end) return;
+                if (child + 1 < end and h.before(child, child + 1)) child += 1;
+                if (!h.before(parent, child)) return;
+                h.swap(parent, child);
+                parent = child;
+            }
+        }
+    };
+    if (length < 2 or size == 0) return;
+    const heap = Heap{ .array = array, .size = size, .hook = hook };
+    var first = length / 2;
+    while (first > 0) {
+        first -= 1;
+        heap.siftDown(first, length);
+    }
+    var end = length;
+    while (end > 1) {
+        end -= 1;
+        heap.swap(0, end);
+        heap.siftDown(0, end);
+    }
+}
+
 /// The document built in `block`, `bytesFor(counts)` long, from the same
-/// text `count` counted. References in the values are undone in the
-/// text.
-pub fn build(text: []u8, counts: Counts, block: []align(8) u8) Document {
+/// text `count` counted, its ids put in order by `sorter`. References in
+/// the values are undone in the text.
+pub fn build(text: []u8, counts: Counts, block: []align(8) u8, sorter: Sorter) Document {
     const node_bytes = @as(usize, counts.nodes) * @sizeOf(Node);
     const attribute_bytes = @as(usize, counts.attributes) * @sizeOf(Attribute);
     const nodes: []Node = @as([*]Node, @ptrCast(@alignCast(block.ptr)))[0..counts.nodes];
     const attributes: []Attribute = @as([*]Attribute, @ptrCast(@alignCast(block.ptr + node_bytes)))[0..counts.attributes];
     const ids: []Id = @as([*]Id, @ptrCast(@alignCast(block.ptr + node_bytes + attribute_bytes)))[0..counts.ids];
-    var doc = Document{ .nodes = nodes, .attributes = attributes, .ids = ids };
+    var doc = Document{ .nodes = nodes, .attributes = attributes, .ids = ids, .sorter = sorter };
 
     var n: u32 = 0;
     var a: u32 = 0;
@@ -529,8 +593,25 @@ pub fn build(text: []u8, counts: Counts, block: []align(8) u8) Document {
     doc.nodes = nodes[0..n];
     doc.attributes = attributes[0..a];
     doc.ids = ids[0..i];
-    std.mem.sort(Id, doc.ids, {}, idBefore);
+    sortIds(doc.ids, sorter);
     return doc;
+}
+
+/// The ids by their values, and those of the same value by where their
+/// elements are: each has a place of its own, so the sort need not keep
+/// alike ones in their order.
+fn sortIds(ids: []Id, sorter: Sorter) void {
+    if (ids.len < 2) return;
+    const Compare = struct {
+        fn compare(_: *Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
+            const x: *const Id = @ptrCast(@alignCast(object.?));
+            const y: *const Id = @ptrCast(@alignCast(message.?));
+            const answer: isize = if (idBefore(x, y)) -1 else 0;
+            return @bitCast(answer);
+        }
+    };
+    var hook: Hook = .{ .entry = Compare.compare };
+    sorter.sortFn(sorter.context, @ptrCast(ids.ptr), ids.len, @sizeOf(Id), &hook);
 }
 
 /// A piece of text between tags: a CDATA section's as it is - it starts
@@ -542,7 +623,7 @@ fn textOf(text: []u8, piece: []u8) []const u8 {
     return if (cdata) piece else xml.decode(piece);
 }
 
-fn idBefore(_: void, x: Id, y: Id) bool {
+fn idBefore(x: *const Id, y: *const Id) bool {
     return switch (std.mem.order(u8, x.value, y.value)) {
         .lt => true,
         .gt => false,
@@ -711,7 +792,7 @@ const testing = std.testing;
 fn parse(text: []u8, block: []align(8) u8) !Document {
     const counts = count(text) orelse return error.NotSvg;
     if (bytesFor(counts) > block.len) return error.TooBig;
-    return build(text, counts, block[0..bytesFor(counts)]);
+    return build(text, counts, block[0..bytesFor(counts)], host_sorter);
 }
 
 test "a tree of elements, namespaced ones of no kind, ids looked up" {
@@ -748,6 +829,42 @@ test "a tree of elements, namespaced ones of no kind, ids looked up" {
     try testing.expectEqual(doc.byId("a").?, doc.byHref("#a").?);
     try testing.expect(doc.byId("nothing") == null);
     try testing.expect(doc.byHref("other.svg#a") == null);
+}
+
+test "ids in order, those of the same value by where they are, through a sort that does not keep alike ones in theirs" {
+    // Forty elements, their ids five values written round in another
+    // order than theirs.
+    var text: [2048]u8 = undefined;
+    var at: usize = 0;
+    const head = "<svg xmlns=\"http://www.w3.org/2000/svg\">";
+    @memcpy(text[at..][0..head.len], head);
+    at += head.len;
+    const values = [_][]const u8{ "d", "b", "e", "a", "c" };
+    for (0..40) |k| {
+        const element = std.fmt.bufPrint(text[at..], "<g id=\"{s}\"/>", .{values[(k * 3) % values.len]}) catch unreachable;
+        at += element.len;
+    }
+    const tail = "</svg>";
+    @memcpy(text[at..][0..tail.len], tail);
+    at += tail.len;
+    var block: [8192]u8 align(8) = undefined;
+    const doc = try parse(text[0..at], &block);
+    try testing.expectEqual(@as(usize, 40), doc.ids.len);
+    for (doc.ids[0 .. doc.ids.len - 1], doc.ids[1..]) |x, y| {
+        try testing.expect(std.mem.order(u8, x.value, y.value) != .gt);
+        if (std.mem.eql(u8, x.value, y.value)) try testing.expect(x.node < y.node);
+    }
+    // Each value's first element in the file is the one its id names.
+    for (values) |value| {
+        var first: u32 = none;
+        for (doc.nodes, 0..) |_, node| {
+            if (std.mem.eql(u8, doc.get(@intCast(node), .id) orelse continue, value)) {
+                first = @intCast(node);
+                break;
+            }
+        }
+        try testing.expectEqual(first, doc.byId(value).?);
+    }
 }
 
 test "namespaces by their bindings: a bound prefix, a default of another, XLink's href by any prefix, href first" {

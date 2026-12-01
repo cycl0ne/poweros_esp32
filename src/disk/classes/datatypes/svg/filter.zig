@@ -1108,7 +1108,7 @@ fn builtIn(comptime text: []const u8, box: ?Rect, built: *Built) !bool {
     var copy: [text.len]u8 = text[0..text.len].*;
     const counts = document.count(&copy) orelse return error.NotSvg;
     var block: [8192]u8 align(8) = undefined;
-    const doc = document.build(&copy, counts, block[0..document.bytesFor(counts)]);
+    const doc = document.build(&copy, counts, block[0..document.bytesFor(counts)], document.host_sorter);
     var bare = Bare{ .doc = &doc };
     const setup = Setup{ .space = .{ .a = 2, .d = 2 }, .box = box, .viewport = .{ 100, 100 }, .colour = .{}, .font_size = 16 };
     return build(&bare, doc.byId("f") orelse return error.NoFilter, &setup, built);

@@ -3582,7 +3582,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             };
             const tree_at = (@intFromPtr(room.ptr) + 7) & ~@as(usize, 7);
             const tree: [*]align(8) u8 = @ptrFromInt(tree_at);
-            const doc = document.build(text, counts, tree[0..doc_bytes]);
+            const doc = document.build(text, counts, tree[0..doc_bytes], p.doc.sorter);
             const work_at = (tree_at + doc_bytes + @alignOf(Work) - 1) & ~@as(usize, @alignOf(Work) - 1);
             return .{ .room = room, .grown = grown, .doc = doc, .work = @ptrFromInt(work_at), .size = intrinsic(&doc) };
         }
