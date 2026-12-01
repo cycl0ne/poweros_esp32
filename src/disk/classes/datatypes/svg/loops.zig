@@ -16,13 +16,12 @@
 //!
 //! An element's references are its `clip-path`, its `mask`, the filters
 //! of its `filter`, the patterns of its `fill` and `stroke`, and a
-//! shape's markers outside a `clipPath`; the last three as it inherits
-//! them. A resource's content is the elements inside it, past the
+//! shape's markers outside a `clipPath`, as its style has them (since
+//! 1.9: `addressAt`, `filtersAt`) - the last three as it inherits them. A resource's content is the elements inside it, past the
 //! resources, `defs` and `symbol`s among them, whose own content is
 //! drawn only where they are named. What a `use` names is not followed.
 
 const document = @import("document.zig");
-const values = @import("values.zig");
 const filter_ = @import("filter.zig");
 const Name = document.Name;
 const Tag = document.Tag;
@@ -182,12 +181,12 @@ fn referenceOf(p: anytype, node: u32, name: Name) ?u32 {
     const doc = p.doc;
     const tag = doc.nodes[node].tag;
     switch (name) {
-        .@"clip-path" => return named(p, p.propertyOf(node, name) orelse return null, .clipPath),
-        .mask => return named(p, p.propertyOf(node, name) orelse return null, .mask),
-        .fill, .stroke => return named(p, inherited(p, node, name) orelse return null, .pattern),
+        .@"clip-path" => return named(p, p.addressAt(node, name) orelse return null, .clipPath),
+        .mask => return named(p, p.addressAt(node, name) orelse return null, .mask),
+        .fill, .stroke => return named(p, p.addressAt(node, name) orelse return null, .pattern),
         .@"marker-start", .@"marker-mid", .@"marker-end" => {
             if (!isShape(tag) or insideClip(doc, node)) return null;
-            return named(p, inherited(p, node, name) orelse return null, .marker);
+            return named(p, p.addressAt(node, name) orelse return null, .marker);
         },
         .href => {
             if (tag != .feImage) return null;
@@ -202,8 +201,7 @@ fn referenceOf(p: anytype, node: u32, name: Name) ?u32 {
 /// The filter of the `filter` list's entry `from` on, and where the one
 /// after it is; null past the last.
 fn filterEntry(p: anytype, node: u32, from: u8) ?struct { target: u32, after: u8 } {
-    const text = p.propertyOf(node, .filter) orelse return null;
-    var entries = filter_.Entries.of(text, 16);
+    var entries = filter_.Entries.of(p.filtersAt(node));
     var index: u8 = 0;
     while (entries.next()) |entry| : (index += 1) {
         if (index < from) continue;
@@ -219,21 +217,11 @@ fn filterEntry(p: anytype, node: u32, from: u8) ?struct { target: u32, after: u8
     return null;
 }
 
-/// A property as `node` inherits it: its own, or the nearest of the
-/// elements round it that gives one.
-fn inherited(p: anytype, node: u32, name: Name) ?[]const u8 {
-    var at = node;
-    while (at != none) : (at = p.doc.nodes[at].parent) {
-        if (p.propertyOf(at, name)) |text| return text;
-    }
-    return null;
-}
-
-/// The element a `url(#id)` names, if it is a `tag`.
-fn named(p: anytype, text: []const u8, tag: Tag) ?u32 {
-    const paint = values.paint(text) orelse return null;
-    if (paint != .url) return null;
-    const node = p.doc.byId(paint.url.id) orelse return null;
+/// The element an address `#id` names, if it is a `tag`; null for
+/// none, and for an address of another file.
+fn named(p: anytype, address: []const u8, tag: Tag) ?u32 {
+    if (address.len < 2 or address[0] != '#') return null;
+    const node = p.doc.byId(address[1..]) orelse return null;
     return if (p.doc.nodes[node].tag == tag) node else null;
 }
 

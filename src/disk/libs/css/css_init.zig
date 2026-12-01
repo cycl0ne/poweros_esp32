@@ -16,7 +16,14 @@ pub const LIBRARY_NAME = sdk.css.CSSNAME;
 pub const LIBRARY_VERSION = 1;
 /// 1: the calls that read run on a stack the library keeps, through
 /// exec's StackRun, rather than on one allocated for each call.
-pub const LIBRARY_REVISION = 1;
+/// 2: ParseHints, EnterShadowTree and LeaveShadowTree; `transform`;
+/// SVG 1.1's `writing-mode` words, `glyph-orientation-vertical`,
+/// `kerning`, the words of `dominant-baseline`, `alignment-baseline`
+/// (`hanging` among them), `baseline-shift` and `font-stretch` that CSS
+/// dropped, and the ICC colour after a colour (E22 to E25). The strings
+/// of the elements a walk keeps are copied: 1.0 and 1.1 kept the
+/// caller's, which a caller that reuses its room had changed.
+pub const LIBRARY_REVISION = 2;
 const BUILD_DATE = "01.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

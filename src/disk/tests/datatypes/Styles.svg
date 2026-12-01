@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- svg.datatype's test picture of its styles (since 1.9, through
+     css.library): forty squares, each red until a rule of the sheet
+     makes it green - or green unless a rule that must not hold makes
+     it red. Every square green: the selectors and the rules work.
+     A row each: combinators, :is() and the rest; attributes; places
+     among siblings; the cascade's own rules; media, the use element's
+     shadow tree and the keywords. Two greens are lighter than the
+     rest where the screen asks: the first square of the last row on
+     a dark screen, the second one drawn narrower than 320 pixels. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="320" height="200" viewBox="0 0 160 100">
+  <title>Styles</title>
+  <style><![CDATA[
+    @namespace svg url(http://www.w3.org/2000/svg);
+    @namespace html url(http://www.w3.org/1999/xhtml);
+    @namespace xlink url(http://www.w3.org/1999/xlink);
+    @layer low, high;
+
+    /* Combinators, :is(), :not(), :where(), :has(). */
+    g#r1 > rect:first-child { fill: green }
+    rect.b + rect { fill: green }
+    rect.b ~ rect.d { fill: green }
+    #r1 > g > g rect.e { fill: green }
+    :is(#r1, .nothing) rect.f { fill: green }
+    g > rect.f.f2 { fill: red }
+    rect.g:not(.x, .y) { fill: green }
+    :where(#r1) rect.h { fill: red }
+    rect.h { fill: green }
+    g.hasg:has(> rect.later) > rect.target { fill: green }
+
+    /* Attributes. */
+    #r2 > rect[rx] { fill: green }
+    #r2 > [stroke-width="0.5"] { fill: green }
+    #r2 > [class~="two"] { fill: green }
+    #r2 > [id^="pre"] { fill: green }
+    #r2 > [id$="post"] { fill: green }
+    #r2 > [id*="mid"] { fill: green }
+    #r2 > [lang|="en"] { fill: green }
+    #r2 > [id="CASE" i] { fill: green }
+
+    /* Places among the siblings. */
+    #r3 > rect:first-child { fill: green }
+    :root > #r3 > :nth-child(2) { fill: green }
+    #r3 > circle:only-of-type { fill: green }
+    #r3 > rect:nth-of-type(3) { fill: green }
+    #r3 > rect:nth-last-child(4) { fill: green }
+    #r3 > rect:nth-child(2 of .k) { fill: green }
+    #r3 > .full { fill: green }
+    #r3 > rect.full:empty { fill: red }
+    #r3 > rect:last-child { fill: green }
+
+    /* The cascade's rules. */
+    .imp { fill: green !important }
+    :root { --good: green }
+    .var { fill: var(--good, red) }
+    @layer high { .lay { fill: green } }
+    @layer low { .lay { fill: red } }
+    @supports (fill: green) { .sup { fill: green } }
+    @supports not (fill: green) { .sup { fill: red } }
+    .nest { rect.in { fill: green } }
+    svg|rect.ns { fill: green }
+    html|rect.ns { fill: red }
+    .lg:lang(de) { fill: green }
+    @scope (.scope) to (.limit) { rect { fill: green } }
+
+    /* Media, the shadow tree of a use, the keywords. */
+    @media (prefers-color-scheme: light) { .scheme { fill: #008000 } }
+    @media (prefers-color-scheme: dark) { .scheme { fill: #00c000 } }
+    @media (width >= 320px) { .width { fill: #008000 } }
+    @media (width < 320px) { .width { fill: #00c000 } }
+    .print { fill: green }
+    .sh { fill: green }
+    use .sh, #r5 .sh { fill: red }
+    .host { fill: green }
+    use[xlink|href="#plain"] { fill: green }
+    .inh { fill: inherit }
+    .uns { fill: unset }
+  ]]></style>
+  <!-- Sheets not for this screen: for print, and of another type. -->
+  <style media="print">.print { fill: red }</style>
+  <style type="text/plain">.print { fill: red }</style>
+  <defs>
+    <symbol id="shadow"><rect class="sh" width="16" height="16"/></symbol>
+    <symbol id="plain"><rect width="16" height="16"/></symbol>
+  </defs>
+
+  <g id="r1">
+    <rect class="b" x="2" y="2" width="16" height="16" fill="red"/>
+    <rect x="22" y="2" width="16" height="16" fill="red"/>
+    <rect class="d" x="42" y="2" width="16" height="16" fill="red"/>
+    <g><g><rect class="e" x="62" y="2" width="16" height="16" fill="red"/></g></g>
+    <rect class="f f2" x="82" y="2" width="16" height="16" fill="red"/>
+    <rect class="g" x="102" y="2" width="16" height="16" fill="red"/>
+    <rect class="h" x="122" y="2" width="16" height="16" fill="red"/>
+    <g class="hasg">
+      <rect class="target" x="142" y="2" width="16" height="16" fill="red"/>
+      <rect class="later" width="0" height="0"/>
+    </g>
+  </g>
+
+  <g id="r2">
+    <rect rx="2" x="2" y="22" width="16" height="16" fill="red"/>
+    <rect stroke-width="0.5" x="22" y="22" width="16" height="16" fill="red"/>
+    <rect class="one two three" x="42" y="22" width="16" height="16" fill="red"/>
+    <rect id="prefixed" x="62" y="22" width="16" height="16" fill="red"/>
+    <rect id="the-post" x="82" y="22" width="16" height="16" fill="red"/>
+    <rect id="a-mid-b" x="102" y="22" width="16" height="16" fill="red"/>
+    <rect lang="en-GB" x="122" y="22" width="16" height="16" fill="red"/>
+    <rect id="case" x="142" y="22" width="16" height="16" fill="red"/>
+  </g>
+
+  <g id="r3">
+    <rect class="k" x="2" y="42" width="16" height="16" fill="red"/>
+    <rect x="22" y="42" width="16" height="16" fill="red"/>
+    <circle cx="50" cy="50" r="8" fill="red"/>
+    <rect x="62" y="42" width="16" height="16" fill="red"/>
+    <rect x="82" y="42" width="16" height="16" fill="red"/>
+    <rect class="k" x="102" y="42" width="16" height="16" fill="red"/>
+    <rect class="full" x="122" y="42" width="16" height="16" fill="red"><title>Not empty</title></rect>
+    <rect x="142" y="42" width="16" height="16" fill="red"/>
+  </g>
+
+  <g id="r4">
+    <rect class="imp" x="2" y="62" width="16" height="16" style="fill: red"/>
+    <rect class="var" x="22" y="62" width="16" height="16" fill="red"/>
+    <rect class="lay" x="42" y="62" width="16" height="16" fill="red"/>
+    <rect class="sup" x="62" y="62" width="16" height="16" fill="red"/>
+    <g class="nest"><rect class="in" x="82" y="62" width="16" height="16" fill="red"/></g>
+    <rect class="ns" x="102" y="62" width="16" height="16" fill="red"/>
+    <g lang="de-AT"><rect class="lg" x="122" y="62" width="16" height="16" fill="red"/></g>
+    <g class="scope"><rect x="142" y="62" width="16" height="16" fill="red"/></g>
+  </g>
+
+  <g id="r5">
+    <rect class="scheme" x="2" y="82" width="16" height="16" fill="red"/>
+    <rect class="width" x="22" y="82" width="16" height="16" fill="red"/>
+    <rect class="print" x="42" y="82" width="16" height="16" fill="red"/>
+    <use href="#shadow" x="62" y="82"/>
+    <use href="#plain" class="host" x="82" y="82" fill="red"/>
+    <use xlink:href="#plain" x="102" y="82" fill="red"/>
+    <g fill="green"><rect class="inh" x="122" y="82" width="16" height="16" fill="red"/></g>
+    <g fill="green"><rect class="uns" x="142" y="82" width="16" height="16" fill="red"/></g>
+  </g>
+</svg>

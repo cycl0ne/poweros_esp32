@@ -407,6 +407,9 @@ pub const Matcher = struct {
     store: *Store,
     memory: Memory,
     lookup: Lookup,
+    /// A number without a unit is a `<length>` too, in pixels: a
+    /// presentational hint's (`properties.Options`).
+    unitless: bool = false,
     steps: u32 = 0,
     /// Where the last stand-alone match of a repetition ended.
     stopped_at: u32 = 0,
@@ -666,10 +669,11 @@ pub const Matcher = struct {
         }
         const ok: bool = switch (node.basic) {
             .length => (token.kind == .dimension and isUnitOf(m.values, token, .length) and inRange(node, canonical(m.values, token))) or
-                (isZero(token) and inRange(node, 0)),
+                (isZero(token) and inRange(node, 0)) or (m.unitless and token.kind == .number and inRange(node, token.number)),
             .percentage => token.kind == .percentage and inRange(node, token.number),
             .length_percentage => (token.kind == .dimension and isUnitOf(m.values, token, .length) and inRange(node, canonical(m.values, token))) or
-                (token.kind == .percentage and inRange(node, token.number)) or (isZero(token) and inRange(node, 0)),
+                (token.kind == .percentage and inRange(node, token.number)) or (isZero(token) and inRange(node, 0)) or
+                (m.unitless and token.kind == .number and inRange(node, token.number)),
             .number => token.kind == .number and inRange(node, token.number),
             .integer => token.kind == .number and token.flags.integer and inRange(node, token.number),
             .angle => token.kind == .dimension and isUnitOf(m.values, token, .angle) and inRange(node, canonical(m.values, token)),

@@ -17,12 +17,15 @@ Generated from the source by `./zig build autodoc`.
 - [DisposeDeclarations](#disposedeclarations) - A declaration block given back. Null does nothing.
 - [DisposeSelector](#disposeselector) - A selector list given back. Null does nothing.
 - [DisposeSheet](#disposesheet) - A sheet given back with the sheets imported into it. Null does nothing.
+- [EnterShadowTree](#entershadowtree) - A shadow tree entered: the elements styled until it is left are its, the selectors see nothing outside it, and its top elements inherit from its host.
 - [ImportSheet](#importsheet) - The sheet the caller fetched for a sheet's `index`-th @import, which the sheet then holds; false past the last.
 - [LeaveElement](#leaveelement) - The element entered last and not yet left, left, once its children are done.
+- [LeaveShadowTree](#leaveshadowtree) - The shadow tree entered last and not yet left, left: the walk goes on where it was entered.
 - [MarkElement](#markelement) - The element reached in the walk that looks ahead: its answers to the sheets' questions about what comes after it set in its marks.
 - [MatchSelector](#matchselector) - Whether the element entered last is one the selector list names.
 - [ParseColour](#parsecolour) - A CSS colour into `colour` as 0xAARRGGBB in sRGB; false when the text is none.
 - [ParseDeclarations](#parsedeclarations) - A declaration block on its own - a `style` attribute, an element's presentational hints - read; null without the memory.
+- [ParseHints](#parsehints) - An element's presentational hints - SVG's presentation attributes, the values HTML's attributes map to - read into a declaration block, each value on its own as its property's.
 - [ParseSelector](#parseselector) - A selector list read on its own; null when it is none or without the memory.
 - [ParseSheetTagList](#parsesheettaglist) - `length` bytes of CSS read into a sheet; null without the memory.
 - [ResetCascade](#resetcascade) - The styles given back and the walk begun again, the sheets kept, the settings changed by the tags given.
@@ -618,6 +621,82 @@ cb.DisposeCascade(cascade);
 cb.DisposeSheet(sheet);
 ```
 
+## EnterShadowTree
+
+A shadow tree entered: the elements styled until it is left are its, the selectors see nothing outside it, and its top elements inherit from its host.
+
+**SYNOPSIS**
+
+```zig
+fn EnterShadowTree(cb: *CSSBase, cascade: *css.Cascade, host: ?*const css.Style) bool
+```
+
+**SINCE**
+
+1.2. LVO -108.
+
+**INPUTS**
+
+- `cascade` - the cascade.
+- `host` - the style of a host outside the walk, made by this cascade
+  or another; null for the element entered last, or for none when no
+  element is open.
+
+**RESULT**
+
+True; false without the memory, and the tree is not entered.
+
+**BEHAVIOR**
+
+The tree is walked as a document is, with `StyleElement` and
+`LeaveElement`, its top elements one after another. A selector is
+matched in it alone, as CSS Scoping 1 has it: its top elements have
+no parent nor siblings outside it, and an element outside it is no
+ancestor of one inside - a rule `g rect` does not style a `rect` at
+the top of it. The sheets are those of the cascade. Its top elements
+inherit from the host - its values and its custom properties - and
+`rem` stays of the document's root, the top element styled last
+outside a shadow tree. SVG 2 styles what a `use` draws so: a shadow
+tree of the `use`. A shadow tree may be entered in another. In a walk
+that looks ahead (`MarkElement`) it is entered the same way.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`host` is read here and must stay until the tree is left; its custom
+properties are copied.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`: of
+the caller's it takes no more than the call. `LeaveShadowTree` pairs
+with it however it answered: after false it does nothing.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`LeaveShadowTree`, `StyleElement`, `LeaveElement`
+
+**EXAMPLES**
+
+```zig
+const use_style = cb.StyleElement(cascade, &use_element);
+_ = cb.EnterShadowTree(cascade, null);
+const instance = cb.StyleElement(cascade, &referenced);
+cb.LeaveElement(cascade);
+cb.LeaveShadowTree(cascade);
+cb.LeaveElement(cascade);
+```
+
 ## ImportSheet
 
 The sheet the caller fetched for a sheet's `index`-th @import, which the sheet then holds; false past the last.
@@ -740,6 +819,68 @@ None known.
 
 ```zig
 cb.LeaveElement(cascade);
+```
+
+## LeaveShadowTree
+
+The shadow tree entered last and not yet left, left: the walk goes on where it was entered.
+
+**SYNOPSIS**
+
+```zig
+fn LeaveShadowTree(cb: *CSSBase, cascade: *css.Cascade) void
+```
+
+**SINCE**
+
+1.2. LVO -112.
+
+**INPUTS**
+
+- `cascade` - the cascade.
+
+**RESULT**
+
+Nothing.
+
+**BEHAVIOR**
+
+Elements of the tree still open are left with it. The next
+`StyleElement` is a child of the element that was open when the tree
+was entered, after the children styled before it, and what the
+cascade kept of the tree goes back. After an `EnterShadowTree` that
+answered false, it does nothing; with no tree entered, nothing. An
+element left with a shadow tree of it still entered leaves the tree
+first.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The styles made stay the cascade's.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`: of
+the caller's it takes no more than the call.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`EnterShadowTree`, `LeaveElement`
+
+**EXAMPLES**
+
+```zig
+cb.LeaveShadowTree(cascade);
 ```
 
 ## MarkElement
@@ -1040,6 +1181,81 @@ const attribute = "color: red; margin: 0 auto";
 const block = cb.ParseDeclarations(attribute.ptr, attribute.len) orelse return error.NoMemory;
 defer cb.DisposeDeclarations(block);
 element.style = block;
+```
+
+## ParseHints
+
+An element's presentational hints - SVG's presentation attributes, the values HTML's attributes map to - read into a declaration block, each value on its own as its property's.
+
+**SYNOPSIS**
+
+```zig
+fn ParseHints(cb: *CSSBase, hints: [*]const css.Hint, count: u32) ?*css.Declarations
+```
+
+**SINCE**
+
+1.2. LVO -104.
+
+**INPUTS**
+
+- `hints`, `count` - the hints: each a property's name, in lower case,
+  and its value as the attribute holds it, in UTF-8 (`css.Hint`).
+
+**RESULT**
+
+The declarations, or null when there was not the memory for them.
+
+**BEHAVIOR**
+
+Each value is read as the whole value of its property, as SVG 2 reads
+a presentation attribute: without `!important`, and with a number
+without a unit a length in pixels where the property takes a length
+(`font-size="48"`, `stroke-width="2"`). A `;` in a value is no end of
+it but a value the property does not take, where `ParseDeclarations`
+would begin another declaration. A hint whose property the library
+does not know, a custom property's, or one whose value its property
+does not take is passed over; a shorthand's sets its longhands. A
+program hands the block to `StyleElement` in `css.Element.hints`,
+where it counts as the page's but below every rule of its sheets.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The block is the caller's until `DisposeDeclarations`, and may be
+handed to cascades of several tasks: it is not changed. The hints are
+read here and not kept.
+
+**NOTES**
+
+It reads on the library's stack, as `ParseDeclarations` does: of the
+caller's it takes no more than the call. Without the memory for a
+stack it answers null too.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ParseDeclarations`, `DisposeDeclarations`, `StyleElement`
+
+**EXAMPLES**
+
+```zig
+const hints = [_]css.Hint{
+    .{ .name = "fill", .value = "red", .length = 3 },
+    .{ .name = "stroke-width", .value = "2", .length = 1 },
+};
+const block = cb.ParseHints(&hints, hints.len) orelse return error.NoMemory;
+defer cb.DisposeDeclarations(block);
+element.hints = block;
 ```
 
 ## ParseSelector

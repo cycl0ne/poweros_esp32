@@ -10,8 +10,10 @@
 //! Each SVG file is drawn N by N pixels (48 if not given), or W by H,
 //! stretched to that as `rsvg-convert -w N -h N` stretches it, with svg.datatype's
 //! own reading and drawing (`classes/datatypes/svg/`) and vector.library's
-//! module: the same code as on the machine, the library's jump table
-//! left out. The PNG beside it is the other renderer's picture.
+//! module, styled by css.library's (`css`): the same code as on the
+//! machine, the libraries' jump tables left out - its media queries see
+//! the size drawn, on a light screen. The PNG beside it is the other
+//! renderer's picture.
 //!
 //! Text is drawn in the fonts of --fonts, a directory of font files -
 //! resvg's tests' - each a family by the name it gives itself, and a
@@ -65,6 +67,9 @@ const sdk = @import("sdk");
 const vector = sdk.vector;
 const module = @import("vector");
 const svg = @import("svg");
+const style_ = @import("css");
+const css = sdk.css;
+const utility = sdk.utility;
 const tt = @import("truetype");
 const shaping = @import("shaping");
 const truetype = sdk.truetype;
@@ -83,6 +88,129 @@ fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     std.debug.print("svgcompare: " ++ fmt ++ "\n", args);
     std.process.exit(1);
 }
+
+/// css.library's calls by their names, straight onto its module, for
+/// `svg.draw` to call as it calls the library: on the caller's stack,
+/// in the host's memory, each call as the library's wrapper of it makes
+/// it.
+const DirectCss = struct {
+    const Cascade = style_.cascade.Cascade;
+
+    /// The module's memory on the host, and svg's host sort.
+    const css_memory = style_.memory.Memory{ .allocFn = alloc, .freeFn = free, .sorter = .{ .sortFn = document.host_sorter.sortFn } };
+
+    fn alloc(_: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
+        const block = std.heap.smp_allocator.alignedAlloc(u8, .@"8", bytes) catch return null;
+        return block.ptr;
+    }
+
+    fn free(_: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
+        std.heap.smp_allocator.free(block[0..bytes]);
+    }
+
+    fn cascadeOf(cascade: anytype) *Cascade {
+        return @ptrCast(@alignCast(@constCast(cascade)));
+    }
+
+    /// The tags svg.datatype gives a cascade, over `settings`.
+    fn settingsOf(tags: ?[*]const utility.TagItem, settings: style_.cascade.Settings) style_.cascade.Settings {
+        var s = settings;
+        const list = tags orelse return s;
+        var i: usize = 0;
+        while (list[i].tag != utility.TAG_DONE) : (i += 1) switch (list[i].tag) {
+            css.CSSA_Width => s.width = @floatFromInt(list[i].data),
+            css.CSSA_Height => s.height = @floatFromInt(list[i].data),
+            css.CSSA_Scheme => s.dark = list[i].data == @intFromEnum(css.Scheme.dark),
+            else => {},
+        };
+        return s;
+    }
+
+    fn textOf(data: usize) ?[]const u8 {
+        if (data == 0) return null;
+        const text: [*:0]const u8 = @ptrFromInt(data);
+        return std.mem.span(text);
+    }
+
+    pub fn CreateCascadeTagList(_: *DirectCss, tags: ?[*]const utility.TagItem) ?*css.Cascade {
+        return @ptrCast(Cascade.init(css_memory, settingsOf(tags, .{})) catch return null);
+    }
+    pub fn DisposeCascade(_: *DirectCss, cascade: ?*css.Cascade) void {
+        if (cascade) |c| cascadeOf(c).deinit();
+    }
+    pub fn AddSheet(_: *DirectCss, cascade: *css.Cascade, sheet: *css.Sheet) bool {
+        cascadeOf(cascade).addSheet(@ptrCast(@alignCast(sheet))) catch return false;
+        return true;
+    }
+    pub fn ResetCascade(_: *DirectCss, cascade: *css.Cascade, tags: ?[*]const utility.TagItem) void {
+        const c = cascadeOf(cascade);
+        var settings = settingsOf(tags, c.settings);
+        settings.mark_walk = false;
+        c.reset(settings);
+    }
+    pub fn CascadeUsesHas(_: *DirectCss, cascade: *const css.Cascade) bool {
+        return cascadeOf(cascade).usesLookAhead() catch false;
+    }
+    pub fn CascadeMarkWords(_: *DirectCss, cascade: *const css.Cascade) u32 {
+        return cascadeOf(cascade).markWords() catch 0;
+    }
+    pub fn StyleElement(_: *DirectCss, cascade: *css.Cascade, element: *const css.Element) ?*const css.Style {
+        return cascadeOf(cascade).enter(element) catch null;
+    }
+    pub fn MarkElement(_: *DirectCss, cascade: *css.Cascade, element: *const css.Element) bool {
+        const c = cascadeOf(cascade);
+        if (!c.settings.mark_walk) {
+            if (c.depth > 0 or c.roots.len > 0 or c.lost > 0) {
+                c.lost += 1;
+                return false;
+            }
+            c.settings.mark_walk = true;
+        }
+        _ = c.enter(element) catch return false;
+        return true;
+    }
+    pub fn LeaveElement(_: *DirectCss, cascade: *css.Cascade) void {
+        cascadeOf(cascade).leave();
+    }
+    pub fn EnterShadowTree(_: *DirectCss, cascade: *css.Cascade, host: ?*const css.Style) bool {
+        cascadeOf(cascade).enterShadow(host) catch return false;
+        return true;
+    }
+    pub fn LeaveShadowTree(_: *DirectCss, cascade: *css.Cascade) void {
+        cascadeOf(cascade).leaveShadow();
+    }
+    pub fn ParseSheetTagList(_: *DirectCss, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) ?*css.Sheet {
+        var options = style_.sheet.Options{};
+        if (tags) |list| {
+            var i: usize = 0;
+            while (list[i].tag != utility.TAG_DONE) : (i += 1) switch (list[i].tag) {
+                css.CSSA_Origin => options.origin = switch (list[i].data) {
+                    @intFromEnum(css.Origin.user_agent) => .user_agent,
+                    @intFromEnum(css.Origin.user) => .user,
+                    else => .author,
+                },
+                css.CSSA_Media => options.media = textOf(list[i].data),
+                else => {},
+            };
+        }
+        return @ptrCast(style_.sheet.parse(css_memory, text[0..length], options) catch return null);
+    }
+    pub fn DisposeSheet(_: *DirectCss, sheet: ?*css.Sheet) void {
+        if (sheet) |it| style_.sheet.dispose(@ptrCast(@alignCast(it)));
+    }
+    pub fn ParseDeclarations(_: *DirectCss, text: [*]const u8, length: usize) ?*css.Declarations {
+        return @ptrCast(style_.sheet.parseDeclarations(css_memory, text[0..length]) catch return null);
+    }
+    pub fn ParseHints(_: *DirectCss, hints: [*]const css.Hint, count: u32) ?*css.Declarations {
+        return @ptrCast(style_.sheet.parseHints(css_memory, count, hints, hintAt) catch return null);
+    }
+    fn hintAt(hints: [*]const css.Hint, i: usize) style_.sheet.Hint {
+        return .{ .name = std.mem.span(hints[i].name), .value = hints[i].value[0..hints[i].length] };
+    }
+    pub fn DisposeDeclarations(_: *DirectCss, declarations: ?*css.Declarations) void {
+        if (declarations) |it| style_.sheet.disposeDeclarations(@ptrCast(@alignCast(it)));
+    }
+};
 
 /// vector.library's calls by their names, straight onto its module, for
 /// `svg.draw` to call as it calls the library.
@@ -640,29 +768,6 @@ const Sources = struct {
         return imageOf(bytes);
     }
 
-    /// The bytes an address holds, as `OpenImage` reads them.
-    pub fn OpenFile(s: *Sources, href: []const u8) ?svg.Bytes {
-        const gpa = std.heap.page_allocator;
-        if (svg.data.payloadOf(href)) |payload| {
-            const room = gpa.alloc(u8, svg.data.payloadMost(payload)) catch return null;
-            const bytes = svg.data.decodePayload(payload, room) orelse {
-                gpa.free(room);
-                return null;
-            };
-            const kept = gpa.dupe(u8, bytes) catch null;
-            gpa.free(room);
-            return .{ .bytes = kept orelse return null };
-        }
-        const place = svg.address.placeOf(href) orelse return null;
-        var path_room: [4096]u8 = undefined;
-        const path = svg.address.hostPath(place, s.directory, &path_room) orelse return null;
-        const bytes = Io.Dir.cwd().readFileAlloc(s.io, path, gpa, .limited(64 << 20)) catch return null;
-        return .{ .bytes = bytes };
-    }
-    pub fn CloseFile(_: *Sources, file: svg.Bytes) void {
-        std.heap.page_allocator.free(file.bytes);
-    }
-
     /// The picture a file in memory is, as `OpenImage` gives one.
     pub fn OpenImageBytes(_: *Sources, bytes: []const u8) ?svg.Image {
         return imageOf(bytes);
@@ -749,7 +854,9 @@ fn drawSvg(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width: u3
     defer gpa.destroy(work);
     const intrinsic = svg.intrinsic(&doc);
     var direct = Direct{};
-    svg.draw(&direct, sources, &doc, @ptrCast(canvas), .{ width, height }, @ptrCast(path), work, svg.baseMatrix(intrinsic, width, height), intrinsic.viewport);
+    var direct_css = DirectCss{};
+    const media = svg.styles.Media{ .width = @floatFromInt(width), .height = @floatFromInt(height) };
+    svg.draw(&direct, sources, &direct_css, &doc, @ptrCast(canvas), .{ width, height }, @ptrCast(path), work, svg.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
     const rgba = try gpa.alloc(u8, pens.len * 4);
     for (pens, 0..) |pen, i| {
         rgba[i * 4 + 0] = @truncate(pen >> 16);

@@ -21,6 +21,7 @@ const Memory = memory_module.Memory;
 const List = memory_module.List;
 const syntax = @import("syntax.zig");
 const grammar = @import("grammar.zig");
+const values_module = @import("values.zig");
 const compile = grammar.compile;
 const Node = grammar.Node;
 
@@ -152,7 +153,9 @@ pub const table = [_]Property{
     long("font-size", true, "medium", "<absolute-size> | <relative-size> | <length-percentage [0,∞]> | math"),
     long("font-weight", true, "normal", "<font-weight-absolute> | bolder | lighter"),
     long("font-style", true, "normal", "normal | italic | oblique <angle [-90deg,90deg]>?"),
-    long("font-width", true, "normal", "normal | <percentage [0,∞]> | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded"),
+    // With SVG 1.1's `narrower` and `wider` (E25): the keyword's width
+    // next to the parent's.
+    long("font-width", true, "normal", "normal | <percentage [0,∞]> | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | narrower | wider"),
     long("line-height", true, "normal", "normal | <number [0,∞]> | <length-percentage [0,∞]>"),
     long("font-size-adjust", true, "none", "none | [ ex-height | cap-height | ch-width | ic-width | ic-height ]? [ from-font | <number [0,∞]> ]"),
     long("font-optical-sizing", true, "auto", "auto | none"),
@@ -172,7 +175,9 @@ pub const table = [_]Property{
     // Writing modes, bidi (CSS Writing Modes 4).
     long("direction", true, "ltr", "ltr | rtl"),
     long("unicode-bidi", false, "normal", "normal | embed | isolate | bidi-override | isolate-override | plaintext"),
-    long("writing-mode", true, "horizontal-tb", "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr"),
+    // With SVG 1.1's words (Writing Modes 3 §10.1): lr, lr-tb, rl and
+    // rl-tb compute to horizontal-tb, tb and tb-rl to vertical-rl.
+    long("writing-mode", true, "horizontal-tb", "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr | lr | lr-tb | rl | rl-tb | tb | tb-rl"),
     long("text-orientation", true, "mixed", "mixed | upright | sideways"),
 
     // Display, the box, sizes (CSS Display 3, Box 4, Sizing 4).
@@ -275,7 +280,10 @@ pub const table = [_]Property{
     long("marker-end", true, "none", "none | <url>"),
     long("paint-order", true, "normal", "normal | [ fill || stroke || markers ]"),
     long("text-anchor", true, "start", "start | middle | end"),
-    long("dominant-baseline", true, "auto", "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top"),
+    // With SVG 1.1's words (E25): `use-script` and `reset-size` compute
+    // to auto, `no-change` to the parent's, `text-before-edge` and
+    // `text-after-edge` to text-top and text-bottom.
+    long("dominant-baseline", true, "auto", "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top | use-script | no-change | reset-size | text-before-edge | text-after-edge"),
     long("color-interpolation", true, "srgb", "auto | sRGB | linearRGB"),
     long("color-interpolation-filters", true, "linearrgb", "auto | sRGB | linearRGB"),
     long("shape-rendering", true, "auto", "auto | optimizeSpeed | crispEdges | geometricPrecision"),
@@ -283,13 +291,17 @@ pub const table = [_]Property{
     long("clip-rule", true, "nonzero", "nonzero | evenodd"),
 
     // SVG's and the effects', not inherited.
-    long("stop-color", false, "black", "<color>"),
+    long("stop-color", false, "black", "<color> <icc-color()>?"),
     long("stop-opacity", false, "1", opacity_grammar),
-    long("flood-color", false, "black", "<color>"),
+    long("flood-color", false, "black", "<color> <icc-color()>?"),
     long("flood-opacity", false, "1", opacity_grammar),
-    long("lighting-color", false, "white", "<color>"),
-    long("alignment-baseline", false, "baseline", "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | text-top"),
-    long("baseline-shift", false, "0", "<length-percentage> | sub | super | top | center | bottom"),
+    long("lighting-color", false, "white", "<color> <icc-color()>?"),
+    // With SVG 1.1's words (E25): `hanging`, and `before-edge`,
+    // `text-before-edge`, `after-edge` and `text-after-edge` computing to
+    // text-top and text-bottom. SVG 1.1's `auto` is not one: CSS has it
+    // invalid. `baseline-shift`'s `baseline` is SVG 1.1's 0.
+    long("alignment-baseline", false, "baseline", "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | text-top | hanging | before-edge | text-before-edge | after-edge | text-after-edge"),
+    long("baseline-shift", false, "0", "<length-percentage> | sub | super | top | center | bottom | baseline"),
     long("vector-effect", false, "none", "none | non-scaling-stroke"),
     long("clip-path", false, "none", "none | <url>"),
     long("mask-image", false, "none", "none | <url>"),
@@ -297,6 +309,7 @@ pub const table = [_]Property{
     long("filter", false, "none", "none | [ <filter-function> | <url> ]+"),
     long("mix-blend-mode", false, "normal", "<blend-mode> | plus-darker | plus-lighter"),
     long("isolation", false, "auto", "auto | isolate"),
+    long("transform", false, "none", "none | <transform-function-2d>+"),
     long("transform-origin", false, "50% 50% 0", "[ [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] <length>? ] | [ [ center | left | right ] && [ center | top | bottom ] ] <length>? | [ left | center | right | top | bottom | <length-percentage> ]"),
 
     // The properties only a script's view transitions use: read, and
@@ -414,6 +427,12 @@ pub const table = [_]Property{
     mapped("marker", "<'marker-start'>", &.{ "marker-start", "marker-mid", "marker-end" }, &.{
         .{ .from = "marker-start", .to = &.{ "marker-start", "marker-mid", "marker-end" } },
     }),
+    // SVG 1.1's, which CSS replaced: `glyph-orientation-vertical` as
+    // `text-orientation` (Writing Modes 3 §10.2: auto mixed, 0 and 0deg
+    // upright, 90 and 90deg sideways, nothing else), `kerning` as
+    // `font-kerning` (auto auto, a length of 0 none, another normal).
+    short("glyph-orientation-vertical", "auto | <angle> | <number>", &.{"text-orientation"}, .special),
+    short("kerning", "auto | <length>", &.{"font-kerning"}, .special),
     short("mask", "<'mask-image'>", &.{"mask-image"}, .parts),
     // `all`: every property but direction and unicode-bidi, and only a
     // CSS-wide keyword (its longhands are filled in below).
@@ -476,10 +495,17 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "quote", compile("open-quote | close-quote | no-open-quote | no-close-quote") },
     .{ "content-replacement", compile("<image>") },
     .{ "content-list", compile("[ <string> | <image> | <counter()> | <counters()> | <attr()> | <quote> ]+") },
-    .{ "paint", compile("none | <color> | <url> [ none | <color> ]? | context-fill | context-stroke") },
+    // A colour may have SVG 1.1's ICC colour after it, which is read and
+    // passed over: the colour is the one drawn, in sRGB (E25).
+    .{ "paint", compile("none | <color> <icc-color()>? | <url> [ none | <color> <icc-color()>? ]? | context-fill | context-stroke") },
+    .{ "icc-color()", compile("icc-color( <ident> [ ,? <number> ]+ )") },
     // CSS Transforms 1 and 2's functions, which a registered custom
-    // property's syntax names; `transform` itself comes with rows 8 (2D)
-    // and 16 (3D).
+    // property's syntax names. `transform` takes the two-dimensional
+    // ones (E24, brought forward from row 8); the others come with row
+    // 16.
+    // Their names as CSSOM writes them back (web-platform-tests'
+    // transform-valid): translateX, but scalex and skewx.
+    .{ "transform-function-2d", compile("matrix( <number>#{6} ) | translate( <length-percentage> [ , <length-percentage> ]? ) | translateX( <length-percentage> ) | translateY( <length-percentage> ) | scale( [ <number> | <percentage> ]#{1,2} ) | scalex( [ <number> | <percentage> ] ) | scaley( [ <number> | <percentage> ] ) | rotate( [ <angle> | <number [0,0]> ] ) | skew( [ <angle> | <number [0,0]> ] [ , [ <angle> | <number [0,0]> ] ]? ) | skewx( [ <angle> | <number [0,0]> ] ) | skewy( [ <angle> | <number [0,0]> ] )") },
     .{ "transform-function", compile("matrix( <number>#{6} ) | translate( <length-percentage> [ , <length-percentage> ]? ) | translateX( <length-percentage> ) | translateY( <length-percentage> ) | scale( [ <number> | <percentage> ]#{1,2} ) | scaleX( [ <number> | <percentage> ] ) | scaleY( [ <number> | <percentage> ] ) | rotate( [ <angle> | <number [0,0]> ] ) | skew( [ <angle> | <number [0,0]> ] [ , [ <angle> | <number [0,0]> ] ]? ) | skewX( [ <angle> | <number [0,0]> ] ) | skewY( [ <angle> | <number [0,0]> ] ) | matrix3d( <number>#{16} ) | translate3d( <length-percentage> , <length-percentage> , <length> ) | translateZ( <length> ) | scale3d( [ <number> | <percentage> ]#{3} ) | scaleZ( [ <number> | <percentage> ] ) | rotate3d( <number> , <number> , <number> , [ <angle> | <number [0,0]> ] ) | rotateX( [ <angle> | <number [0,0]> ] ) | rotateY( [ <angle> | <number [0,0]> ] ) | rotateZ( [ <angle> | <number [0,0]> ] ) | perspective( [ <length [0,∞]> | none ] )") },
     .{ "transform-list", compile("<transform-function>+") },
     .{ "blend-mode", compile("normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn | hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity") },
@@ -553,8 +579,9 @@ pub const Specified = union(enum) {
     initial,
     /// A value with var() or env() in it: these component values, to be
     /// read once they are substituted - as the property `from` (the
-    /// shorthand it was written in, or the longhand itself).
-    pending: struct { start: u32, end: u32, from: Id },
+    /// shorthand it was written in, or the longhand itself), and as a
+    /// presentational hint when `unitless` (`Options`).
+    pending: struct { start: u32, end: u32, from: Id, unitless: bool = false },
 };
 
 pub const Declaration = struct {
@@ -637,10 +664,23 @@ pub fn wideKeyword(values: *const syntax.Values, range: syntax.Range) ?Wide {
     return null;
 }
 
+/// How a value is read.
+pub const Options = struct {
+    /// A number without a unit is a length in pixels where the property
+    /// takes a length, as SVG 2 reads a presentation attribute
+    /// (`font-size="48"`): for presentational hints.
+    unitless: bool = false,
+};
+
 /// A declaration of the property `property` with the value `range` read
 /// into longhand declarations, added to `out`; false (and nothing added)
 /// when the value is not one the property takes.
 pub fn parse(memory: Memory, values: *const syntax.Values, store: *grammar.Store, property: Id, range: syntax.Range, important: bool, out: *List(Declaration)) Error!bool {
+    return parseWith(memory, values, store, property, range, important, out, .{});
+}
+
+/// `parse`, read as `options` say.
+pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.Store, property: Id, range: syntax.Range, important: bool, out: *List(Declaration), options: Options) Error!bool {
     var p = get(property);
     var target = property;
     if (p.alias_of) |of| {
@@ -656,11 +696,11 @@ pub fn parse(memory: Memory, values: *const syntax.Values, store: *grammar.Store
     if (hasSubstitution(values, range)) {
         if (p.alias_of == null and std.mem.eql(u8, p.name, "all")) return false;
         if (!substitutionsValid(values, range)) return false;
-        try eachLonghand(memory, target, out, .{ .pending = .{ .start = range.start, .end = range.end, .from = target } }, important);
+        try eachLonghand(memory, target, out, .{ .pending = .{ .start = range.start, .end = range.end, .from = target, .unitless = options.unitless } }, important);
         return true;
     }
     if (std.mem.eql(u8, p.name, "all")) return false;
-    var matcher = grammar.Matcher{ .values = values, .store = store, .memory = memory, .lookup = grammars };
+    var matcher = grammar.Matcher{ .values = values, .store = store, .memory = memory, .lookup = grammars, .unitless = options.unitless };
     const start: u32 = @intCast(store.matches.len);
     if (!try matcher.matchAll(&p.grammar, range)) return false;
     const count: u32 = @intCast(store.matches.len - start);
@@ -767,7 +807,6 @@ fn expandShorthand(memory: Memory, values: *const syntax.Values, store: *grammar
 
 /// The shorthands whose values are not shared by reference alone.
 fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.Store, property: Id, start: u32, count: u32, important: bool, out: *List(Declaration)) Error!bool {
-    _ = values;
     const p = get(property);
     // A copy: the matches made below move the store's list.
     const matches = memory.alloc(grammar.Match, count) orelse return error.OutOfMemory;
@@ -869,6 +908,22 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
                 given[kind] = try keywordValue(memory, store, none_match, "list-style-type", "none");
             } else return false;
         }
+    } else if (std.mem.eql(u8, name, "glyph-orientation-vertical")) {
+        const first = matches[0];
+        const degrees = if (first.node.kind == .keyword) 0 else degreesOf(values, first);
+        const word: []const u8 = if (first.node.kind == .keyword)
+            "mixed"
+        else if (degrees == 0)
+            "upright"
+        else if (degrees == 90)
+            "sideways"
+        else
+            return false;
+        given[0] = try keywordValue(memory, store, first, "text-orientation", word);
+    } else if (std.mem.eql(u8, name, "kerning")) {
+        const first = matches[0];
+        const word: []const u8 = if (first.node.kind == .keyword) "auto" else if (!first.is_calc and values.items()[first.start].number == 0) "none" else "normal";
+        given[0] = try keywordValue(memory, store, first, "font-kerning", word);
     } else if (std.mem.eql(u8, name, "font-synthesis")) {
         // Each word names a longhand that is `auto`; the rest are `none`.
         var on: [4]bool = @splat(false);
@@ -948,6 +1003,15 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
         try add(memory, out, .{ .property = lookup(longhand).?, .important = important, .value = given[i] orelse .initial });
     }
     return true;
+}
+
+/// An angle's or a number's value in degrees, -1 for a math function's.
+fn degreesOf(values: *const syntax.Values, match: grammar.Match) f64 {
+    if (match.is_calc) return -1;
+    const token = values.items()[match.start];
+    if (token.kind == .number) return token.number;
+    const unit = values_module.unitOf(values.string(token.value)) orelse return -1;
+    return token.number * (unit.canonicalFactor() orelse return -1);
 }
 
 /// The longhand a part of font-variant's group belongs to.

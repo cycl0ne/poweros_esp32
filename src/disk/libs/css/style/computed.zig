@@ -90,6 +90,7 @@ pub const Kept = struct {
     counters: intern.Lists(css.Counter) = .{},
     items: intern.Lists(css.ContentItem) = .{},
     filters: intern.Lists(css.Filter) = .{},
+    transforms: intern.Lists(css.Transform) = .{},
     texts: intern.Lists([*:0]const u8) = .{},
     custom_properties: intern.Lists(css.CustomProperty) = .{},
 
@@ -104,7 +105,7 @@ pub const Kept = struct {
         inline for (list_fields) |name| @field(k, name).clear();
     }
 
-    const list_fields = .{ "families", "settings", "lengths", "counters", "items", "filters", "texts", "custom_properties" };
+    const list_fields = .{ "families", "settings", "lengths", "counters", "items", "filters", "transforms", "texts", "custom_properties" };
 
     pub fn listOf(k: *Kept, comptime T: type) *intern.Lists(T) {
         inline for (list_fields) |name| {
@@ -436,7 +437,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     // The text.
     .{ "color", field(.text, "color", colourProperty) },
     .{ "direction", keywordInto(.text, "direction") },
-    .{ "writing-mode", keywordInto(.text, "writing_mode") },
+    .{ "writing-mode", field(.text, "writing_mode", writingMode) },
     .{ "text-orientation", keywordInto(.text, "text_orientation") },
     .{ "text-align", alignInto("text_align") },
     .{ "text-align-last", keywordInto(.text, "text_align_last") },
@@ -481,7 +482,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "marker-end", field(.painting, "marker_end", urlInto(.painting, "marker_end")) },
     .{ "paint-order", fields(.painting, "paint_order", "paint_order_normal", paintOrder) },
     .{ "text-anchor", keywordInto(.painting, "text_anchor") },
-    .{ "dominant-baseline", keywordInto(.painting, "dominant_baseline") },
+    .{ "dominant-baseline", field(.painting, "dominant_baseline", dominantBaseline) },
     .{ "color-interpolation", keywordInto(.painting, "color_interpolation") },
     .{ "color-interpolation-filters", keywordInto(.painting, "color_interpolation_filters") },
     .{ "shape-rendering", keywordInto(.painting, "shape_rendering") },
@@ -510,6 +511,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "text-decoration-style", keywordInto(.box, "text_decoration_style") },
     .{ "text-decoration-color", field(.box, "text_decoration_color", colourInto(.box, "text_decoration_color")) },
     .{ "text-decoration-thickness", field(.box, "text_decoration_thickness", decorationThickness) },
+    .{ "transform", fields(.box, "transform_count", "transforms", transformList) },
     .{ "transform-origin", field(.box, "transform_origin", transformOrigin) },
     .{ "filter", fields(.box, "filter_count", "filters", filter) },
     .{ "clip-path", field(.box, "clip_path", urlInto(.box, "clip_path")) },
@@ -555,7 +557,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "flood-color", field(.shape, "flood_color", colourInto(.shape, "flood_color")) },
     .{ "flood-opacity", field(.shape, "flood_opacity", opacityInto(.shape, "flood_opacity")) },
     .{ "lighting-color", field(.shape, "lighting_color", colourInto(.shape, "lighting_color")) },
-    .{ "alignment-baseline", keywordInto(.shape, "alignment_baseline") },
+    .{ "alignment-baseline", field(.shape, "alignment_baseline", alignmentBaseline) },
     .{ "baseline-shift", fields(.shape, "baseline_shift", "baseline_shift_value", baselineShift) },
     .{ "vector-effect", keywordInto(.shape, "vector_effect") },
     // What is generated.
@@ -1213,6 +1215,130 @@ fn fontStyle(b: *Builder, s: Source) Error!void {
     b.metrics = null;
 }
 
+/// `dominant-baseline`, SVG 1.1's words too (E25): `use-script` and
+/// `reset-size` as auto, `no-change` the parent's - which the painting
+/// group starts as -, the edges as text-top and text-bottom.
+fn dominantBaseline(b: *Builder, s: Source) Error!void {
+    const word = firstKeyword(s) orelse return;
+    if (std.ascii.eqlIgnoreCase(word, "no-change")) return;
+    const legacy = [_]struct { []const u8, css.DominantBaseline }{
+        .{ "use-script", .auto },              .{ "reset-size", .auto },
+        .{ "text-before-edge", .text_top }, .{ "text-after-edge", .text_bottom },
+    };
+    for (legacy) |entry| if (std.ascii.eqlIgnoreCase(word, entry[0])) {
+        b.painting.dominant_baseline = entry[1];
+        return;
+    };
+    if (enumOf(css.DominantBaseline, word)) |v| b.painting.dominant_baseline = v;
+}
+
+/// `alignment-baseline`, SVG 1.1's edges too (E25), as text-top and
+/// text-bottom.
+fn alignmentBaseline(b: *Builder, s: Source) Error!void {
+    const word = firstKeyword(s) orelse return;
+    const legacy = [_]struct { []const u8, css.AlignmentBaseline }{
+        .{ "before-edge", .text_top },    .{ "text-before-edge", .text_top },
+        .{ "after-edge", .text_bottom }, .{ "text-after-edge", .text_bottom },
+    };
+    for (legacy) |entry| if (std.ascii.eqlIgnoreCase(word, entry[0])) {
+        b.shape.alignment_baseline = entry[1];
+        return;
+    };
+    if (enumOf(css.AlignmentBaseline, word)) |v| b.shape.alignment_baseline = v;
+}
+
+/// `writing-mode`, SVG 1.1's words as Writing Modes 3 §10.1 computes
+/// them.
+fn writingMode(b: *Builder, s: Source) Error!void {
+    const word = firstKeyword(s) orelse return;
+    const legacy = [_]struct { []const u8, css.WritingMode }{
+        .{ "lr", .horizontal_tb }, .{ "lr-tb", .horizontal_tb }, .{ "rl", .horizontal_tb },
+        .{ "rl-tb", .horizontal_tb }, .{ "tb", .vertical_rl }, .{ "tb-rl", .vertical_rl },
+    };
+    for (legacy) |entry| if (std.ascii.eqlIgnoreCase(word, entry[0])) {
+        b.text.writing_mode = entry[1];
+        return;
+    };
+    if (enumOf(css.WritingMode, word)) |v| b.text.writing_mode = v;
+}
+
+/// `transform`: its functions in their order, each `X` and `Y` form as
+/// the function of both (E24).
+fn transformList(b: *Builder, s: Source) Error!void {
+    var list: [64]css.Transform = undefined;
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.matches.len) : (i += 1) {
+        const f = s.matches[i];
+        if (f.role != .function) continue;
+        const inner = s.matches[i + 1 ..][0..f.inner];
+        i += f.inner;
+        if (n == list.len) continue;
+        // The function's leaves, in order.
+        var leaves: [6]Match = undefined;
+        var count: usize = 0;
+        for (inner) |m| if (m.role == .leaf and m.node.kind == .basic and count < leaves.len) {
+            leaves[count] = m;
+            count += 1;
+        };
+        if (count == 0) continue;
+        const name = f.node.text;
+        var t = css.Transform{ .kind = .matrix };
+        if (std.ascii.eqlIgnoreCase(name, "matrix")) {
+            if (count < 6) continue;
+            for (0..6) |k| t.values[k] = @floatCast(try numberOf(b, s, leaves[k]));
+        } else if (std.ascii.eqlIgnoreCase(name, "translate")) {
+            t.kind = .translate;
+            t.x = try lengthPercentage(b, s, leaves[0]);
+            if (count > 1) t.y = try lengthPercentage(b, s, leaves[1]);
+        } else if (std.ascii.eqlIgnoreCase(name, "translateX")) {
+            t.kind = .translate;
+            t.x = try lengthPercentage(b, s, leaves[0]);
+        } else if (std.ascii.eqlIgnoreCase(name, "translateY")) {
+            t.kind = .translate;
+            t.y = try lengthPercentage(b, s, leaves[0]);
+        } else if (std.ascii.eqlIgnoreCase(name, "scale")) {
+            t.kind = .scale;
+            t.values[0] = @floatCast(try factorOf(b, s, leaves[0]));
+            t.values[1] = if (count > 1) @floatCast(try factorOf(b, s, leaves[1])) else t.values[0];
+        } else if (std.ascii.eqlIgnoreCase(name, "scaleX")) {
+            t.kind = .scale;
+            t.values[0] = @floatCast(try factorOf(b, s, leaves[0]));
+            t.values[1] = 1;
+        } else if (std.ascii.eqlIgnoreCase(name, "scaleY")) {
+            t.kind = .scale;
+            t.values[0] = 1;
+            t.values[1] = @floatCast(try factorOf(b, s, leaves[0]));
+        } else if (std.ascii.eqlIgnoreCase(name, "rotate")) {
+            t.kind = .rotate;
+            t.values[0] = @floatCast(try angleOf(b, s, leaves[0]));
+        } else if (std.ascii.eqlIgnoreCase(name, "skew")) {
+            t.kind = .skew;
+            t.values[0] = @floatCast(try angleOf(b, s, leaves[0]));
+            if (count > 1) t.values[1] = @floatCast(try angleOf(b, s, leaves[1]));
+        } else if (std.ascii.eqlIgnoreCase(name, "skewX")) {
+            t.kind = .skew;
+            t.values[0] = @floatCast(try angleOf(b, s, leaves[0]));
+        } else if (std.ascii.eqlIgnoreCase(name, "skewY")) {
+            t.kind = .skew;
+            t.values[1] = @floatCast(try angleOf(b, s, leaves[0]));
+        } else continue;
+        list[n] = t;
+        n += 1;
+    }
+    b.box.transform_count = @intCast(n);
+    b.box.transforms = if (n == 0) null else try keepSlice(b, css.Transform, list[0..n]);
+}
+
+/// A scale's factor: a number, or a percentage as one.
+fn factorOf(b: *Builder, s: Source, m: Match) Error!f64 {
+    if (m.node.basic == .percentage) {
+        if (m.is_calc) return try percentOf(b, s, m) / 100;
+        return token(s, m).number / 100;
+    }
+    return numberOf(b, s, m);
+}
+
 /// An angle in degrees.
 fn angleOf(b: *Builder, s: Source, m: Match) Error!f64 {
     const env = b.environment();
@@ -1247,6 +1373,22 @@ fn fontWidth(b: *Builder, s: Source) Error!void {
         for (font_widths) |entry| if (std.ascii.eqlIgnoreCase(m.node.text, entry[0])) {
             b.font.width = entry[1];
         };
+        // SVG 1.1's (E25): the keyword's width next to the parent's -
+        // which the font group starts as -, the narrowest and the widest
+        // at the ends.
+        const parent = b.font.width;
+        if (std.ascii.eqlIgnoreCase(m.node.text, "narrower")) {
+            b.font.width = font_widths[0][1];
+            for (font_widths) |entry| if (entry[1] < parent) {
+                b.font.width = entry[1];
+            };
+        } else if (std.ascii.eqlIgnoreCase(m.node.text, "wider")) {
+            b.font.width = font_widths[font_widths.len - 1][1];
+            for (font_widths) |entry| if (entry[1] > parent) {
+                b.font.width = entry[1];
+                break;
+            };
+        }
         return;
     }
     const env = b.parentEnvironment();

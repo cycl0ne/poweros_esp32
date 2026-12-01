@@ -1090,6 +1090,56 @@ pub fn parseDeclarations(m: Memory, text: []const u8) Error!*Declarations {
     return d;
 }
 
+/// A presentational hint as `parseHints` reads it: a property's name and
+/// its value as an attribute holds it.
+pub const Hint = struct {
+    name: []const u8,
+    value: []const u8,
+};
+
+/// An element's presentational hints read into a block: each value read
+/// on its own as its property's, without `!important`, a number without
+/// a unit a length in pixels where the property takes a length (SVG 2's
+/// presentation attributes); one whose property is not known, or whose
+/// value the property does not take, passed over. `hint(context, i)`
+/// gives the `i`th of `count`.
+pub fn parseHints(m: Memory, count: usize, context: anytype, comptime hint: fn (@TypeOf(context), usize) Hint) Error!*Declarations {
+    const d = m.create(Declarations) orelse return error.OutOfMemory;
+    d.* = .{ .declared = .{ .memory = m } };
+    errdefer {
+        d.deinit();
+        m.destroy(Declarations, d);
+    }
+    // The values one after another in one text, each preprocessed on
+    // its own, and where each ends.
+    var text: List(u8) = .{};
+    defer text.deinit(m);
+    const ends = m.alloc(usize, count) orelse return error.OutOfMemory;
+    defer m.free(usize, ends);
+    for (0..count) |i| {
+        const decoded = try input.fromText(m, hint(context, i).value);
+        defer m.free(u8, decoded);
+        if (!text.appendSlice(m, decoded)) return error.OutOfMemory;
+        ends[i] = text.len;
+    }
+    d.declared.text = m.alloc(u8, text.len) orelse return error.OutOfMemory;
+    @memcpy(d.declared.text, text.items());
+    d.declared.values = .{ .text = d.declared.text };
+    var from: usize = 0;
+    for (0..count) |i| {
+        const start: u32 = @intCast(d.declared.values.list.len);
+        try syntax.readSpan(m, &d.declared.values, from, ends[i], .{});
+        from = ends[i];
+        const range = syntax.trim(&d.declared.values, .{ .start = start, .end = @intCast(d.declared.values.list.len) });
+        const name = hint(context, i).name;
+        if (range.isEmpty() or syntax.isCustomName(name)) continue;
+        const property = properties.lookup(name) orelse continue;
+        _ = try properties.parseWith(m, &d.declared.values, &d.declared.store, property, range, false, &d.declared.declarations, .{ .unitless = true });
+    }
+    d.block = .{ .count = @intCast(d.declared.declarations.len) };
+    return d;
+}
+
 pub fn disposeDeclarations(d: *Declarations) void {
     const m = d.declared.memory;
     d.deinit();

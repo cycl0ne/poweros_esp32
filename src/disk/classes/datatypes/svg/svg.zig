@@ -33,7 +33,7 @@
 //! text along a path, in columns, on its baselines and in both
 //! directions - Arabic's letters joined, through truetypeshaping.library
 //! 1.11 - and a picture of an SVG file inside another; the CSS of
-//! `style` elements takes the selectors `css.zig` reads, the entities of
+//! `style` elements takes the selectors 1.7 read, the entities of
 //! a DOCTYPE are put in (`entity.zig`), and references that close a
 //! loop are dropped (`loops.zig`). Without those libraries, or a font,
 //! the text or the picture is left out and the rest is drawn. Since 1.7
@@ -41,7 +41,13 @@
 //! from a relative address is found from the directory of the file the
 //! picture was made from - the source's lock; a picture made from memory
 //! reads only one of an address with a volume's name. No address on a
-//! network is followed.
+//! network is followed. Since 1.9
+//! the styles are css.library's (`styles.zig`): the `style` elements'
+//! sheets with all CSS's selectors, `@media` - the picture's size, and
+//! `prefers-color-scheme` the ground of the screen `PDTA_Screen` names,
+//! else of the default public screen -, `!important`, `var()`, and what
+//! a `use` draws styled as its shadow tree. Without css.library at
+//! revision 2 no picture is made.
 //!
 //! **.svgz** (since 1.2): a file packed with gzip is unpacked whole by
 //! compression.library first, into as much memory as gzip's trailer
@@ -65,6 +71,7 @@ const datatypes = sdk.datatypes;
 const subclass = datatypes.subclass;
 const pic = datatypes.pictureclass;
 const vector = sdk.vector;
+const css = sdk.css;
 const compression = sdk.compression;
 const truetype = sdk.truetype;
 const tts = sdk.truetypeshaping;
@@ -79,6 +86,8 @@ const address = @import("address.zig");
 const DosBase = sdk.interface.dos.DosBase;
 const ExecBase = sdk.interface.exec.ExecBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const IntuitionBase = sdk.interface.intuition.IntuitionBase;
+const CSSBase = sdk.interface.css.CSSBase;
 const VectorBase = sdk.interface.vector.VectorBase;
 const CompressionBase = sdk.interface.compression.CompressionBase;
 const TrueTypeBase = sdk.interface.truetype.TrueTypeBase;
@@ -98,7 +107,7 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 8,
+    .revision = 9,
     .date = "01.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME },
@@ -134,6 +143,9 @@ const diskfont_revision = 16;
 /// locale.library's `LanguageCode`: the user's languages, which
 /// `systemLanguage` is held to.
 const locale_revision = 7;
+/// css.library's presentational hints, shadow trees, `transform` and
+/// SVG 1.1's values (1.2: E22 to E25).
+const css_revision = 2;
 
 /// How much of a file recognise reads to find its first element.
 const recognise_most = 16 << 10;
@@ -147,11 +159,29 @@ pub const Data = extern struct {
 };
 
 /// The size a program wants the picture at, from `OM_NEW`'s tags; 0
-/// for a side not given.
+/// for a side not given. And whether the screen it is for has a dark
+/// ground, which `prefers-color-scheme` asks (since 1.9).
 const Wanted = struct {
     width: u32 = 0,
     height: u32 = 0,
+    dark: bool = false,
 };
+
+/// Whether a screen's ground is dark: its `BACKGROUNDPEN`'s brightness,
+/// red, green and blue weighed as the eye weighs them, below half - as
+/// text.datatype tells it. The screen `screen`, else the default public
+/// screen; none is light.
+fn darkGround(ib: *IntuitionBase, screen: ?*intuition.Screen) bool {
+    const on = screen orelse ib.LockPubScreen(null) orelse return false;
+    defer if (screen == null) ib.UnlockPubScreen(null, on);
+    const dri = ib.GetScreenDrawInfo(on);
+    defer ib.FreeScreenDrawInfo(on, dri);
+    const ground = dri.pens[intuition.screens.BACKGROUNDPEN];
+    const red = (ground >> 16) & 0xFF;
+    const green = (ground >> 8) & 0xFF;
+    const blue = ground & 0xFF;
+    return red * 299 + green * 587 + blue * 114 < 128 * 1000;
+}
 
 /// utility.library's SortArray, which puts a document's ids in order.
 fn sortArray(context: ?*anyopaque, array: [*]u8, length: usize, size: usize, hook: *utility.Hook) void {
@@ -167,6 +197,12 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     const vb = vectorBase(base);
     const vector_lib = vb.lib();
     if (vector_lib.version == 1 and vector_lib.revision < vector_revision) return dos.ERROR_INVALID_RESIDENT_LIBRARY;
+    // The styles are css.library's, opened for the picture: its stacks
+    // are given back once no one has it open.
+    const css_lib = sys.OpenLibrary(css.CSSNAME, css.CSS_VERSION) orelse return dos.ERROR_INVALID_RESIDENT_LIBRARY;
+    defer sys.CloseLibrary(css_lib);
+    if (css_lib.version == 1 and css_lib.revision < css_revision) return dos.ERROR_INVALID_RESIDENT_LIBRARY;
+    const cb: *CSSBase = @ptrCast(css_lib);
     var bytes = file_bytes;
     var unpacked: ?[]u8 = null;
     defer if (unpacked) |text| sys.FreeVec(text.ptr);
@@ -233,7 +269,10 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     const work: *draw.Work = @ptrCast(@alignCast(work_memory));
     var sources = Sources.open(base, dl, directory);
     defer sources.close();
-    draw.draw(vb, &sources, &doc, canvas, .{ width, height }, path, work, draw.baseMatrix(intrinsic, width, height), intrinsic.viewport);
+    // Its media queries see the size it is drawn at, before any shrink
+    // for memory.
+    const media = draw.styles.Media{ .width = @floatFromInt(full[0]), .height = @floatFromInt(full[1]), .dark = wanted.dark };
+    draw.draw(vb, &sources, cb, &doc, canvas, .{ width, height }, path, work, draw.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
 
     const header = pic.BitMapHeader{
         .width = @intCast(width),
@@ -411,16 +450,6 @@ const Sources = struct {
     pub fn OpenImage(s: *Sources, href: []const u8) ?draw.Image {
         const read = s.readAddress(href) orelse return null;
         return s.imageOf(read.memory, read.bytes);
-    }
-
-    /// The bytes an address holds as they are - an ICC profile - read as
-    /// `OpenImage` reads a picture's.
-    pub fn OpenFile(s: *Sources, href: []const u8) ?draw.Bytes {
-        const read = s.readAddress(href) orelse return null;
-        return .{ .bytes = read.bytes, .handle = read.memory };
-    }
-    pub fn CloseFile(s: *Sources, file: draw.Bytes) void {
-        if (file.handle) |memory| s.base.sys_base.FreeVec(memory);
     }
 
     /// The bytes of a `data:` address, or of the file it names, in
@@ -613,9 +642,11 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
         classusr.OM_NEW => {
             const new: *classusr.OpSet = @ptrCast(@alignCast(msg));
             const ub = base.utility_base;
+            const screen: ?*intuition.Screen = @ptrFromInt(ub.GetTagData(pic.PDTA_Screen, 0, new.attr_list));
             const wanted = Wanted{
                 .width = @truncate(ub.GetTagData(pic.PDTA_WantedWidth, 0, new.attr_list)),
                 .height = @truncate(ub.GetTagData(pic.PDTA_WantedHeight, 0, new.attr_list)),
+                .dark = darkGround(ib, screen),
             };
             const made = ib.SendSuperMessage(cl, o, msg);
             if (made == 0) return 0;

@@ -3,13 +3,14 @@
 //! (since 1.7), for `FilterLayer` to run on the layer the element is
 //! drawn on.
 //!
-//! **The list.** A `filter` is a list: `url(#id)`s of `filter` elements
-//! and the filter functions - `blur()`, `drop-shadow()`, `brightness()`,
-//! `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`,
-//! `saturate()` and `sepia()` - each run on what the one before it made.
-//! A list a part of which does not read - a value below 0, a percentage
-//! where a length goes, an angle without its unit - is no filter, and
-//! the element is drawn as it is. A `url` that names no filter, or one
+//! **The list.** A `filter` is a list, as css.library computed it (since
+//! 1.9): `url(#id)`s of `filter` elements and the filter functions -
+//! `blur()`, `drop-shadow()`, `brightness()`, `contrast()`, `grayscale()`,
+//! `hue-rotate()`, `invert()`, `opacity()`, `saturate()` and `sepia()` -
+//! each run on what the one before it made. A list a part of which does
+//! not read - a value below 0, a percentage where a length goes, an angle
+//! without its unit - is no declaration, and one with a `url` of another
+//! file's no filter: the element is drawn as it is. A `url` that names no filter, or one
 //! that comes to nothing - a region of no size, a region in the units of
 //! the box of an element of no box, no primitives - is left out, and
 //! when that leaves none the element is not drawn at all. A function on
@@ -33,7 +34,8 @@
 //!
 //! **Primitives**: SVG's seventeen, each made as vector.library makes it,
 //! in linear light unless `color-interpolation-filters` - inherited -
-//! says sRGB. A lighting with no light, a shine whose exponent is not 1
+//! says sRGB; their `flood-color`, `flood-opacity` and `lighting-color`
+//! as their styles have them. A lighting with no light, a shine whose exponent is not 1
 //! to 128, and a convolution whose kernel is not `order` by `order`
 //! numbers, whose divisor is 0 or whose target is outside it, make the
 //! region clear. `feImage` draws its picture, or the element it names,
@@ -46,6 +48,7 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const vector = sdk.vector;
+const css = sdk.css;
 const document = @import("document.zig");
 const values = @import("values.zig");
 const Name = document.Name;
@@ -129,185 +132,53 @@ pub const Entry = union(enum) {
     function: Function,
 };
 
-/// The entries of a `filter` value, one at a time. `failed` tells an end
-/// at one that does not read from the end of the list.
+/// The entries of a `filter` list as css.library computed it, one at a
+/// time (since 1.9). A `url` of another file's - not `#id` - makes the
+/// list one in error: it has no entries, and `failed` says so.
 pub const Entries = struct {
-    scanner: values.Scanner,
-    font_size: f32,
+    list: []const css.Filter,
+    at: usize = 0,
     failed: bool = false,
 
-    pub fn of(text: []const u8, font_size: f32) Entries {
-        return .{ .scanner = .{ .text = text }, .font_size = font_size };
+    pub fn of(list: []const css.Filter) Entries {
+        for (list) |f| {
+            if (f.kind == .url and idOf(f.url) == null) return .{ .list = &.{}, .failed = true };
+        }
+        return .{ .list = list };
     }
 
     pub fn next(entries: *Entries) ?Entry {
-        if (entries.failed) return null;
-        const scanner = &entries.scanner;
-        scanner.skipSpace();
-        if (scanner.at >= scanner.text.len) return null;
-        const entry = entries.read() orelse {
-            entries.failed = true;
-            return null;
+        if (entries.at == entries.list.len) return null;
+        const f = entries.list[entries.at];
+        entries.at += 1;
+        const kind: FunctionKind = switch (f.kind) {
+            .url => return .{ .url = idOf(f.url).? },
+            .blur => return .{ .function = .{ .kind = .blur, .deviation = f.amount } },
+            .drop_shadow => return .{ .function = .{
+                .kind = .drop_shadow,
+                .dx = f.x,
+                .dy = f.y,
+                .deviation = f.blur,
+                .colour = if (f.colour.current) null else values.fromComputed(f.colour, .{}),
+            } },
+            .brightness => .brightness,
+            .contrast => .contrast,
+            .grayscale => .grayscale,
+            .hue_rotate => .hue_rotate,
+            .invert => .invert,
+            .opacity => .opacity,
+            .saturate => .saturate,
+            .sepia => .sepia,
         };
-        return entry;
+        return .{ .function = .{ .kind = kind, .amount = f.amount } };
     }
 
-    fn read(entries: *Entries) ?Entry {
-        const scanner = &entries.scanner;
-        const word = scanner.word();
-        if (word.len == 0 or scanner.at >= scanner.text.len or scanner.text[scanner.at] != '(') return null;
-        scanner.at += 1;
-        // What is inside the brackets, as far as the one that closes them.
-        const start = scanner.at;
-        var depth: u32 = 1;
-        while (scanner.at < scanner.text.len) : (scanner.at += 1) {
-            if (scanner.text[scanner.at] == '(') depth += 1;
-            if (scanner.text[scanner.at] == ')') {
-                depth -= 1;
-                if (depth == 0) break;
-            }
-        }
-        if (depth != 0) return null;
-        const inside = scanner.text[start..scanner.at];
-        scanner.at += 1;
-        if (values.eqlLower(word, "url")) {
-            var id = values.trim(inside);
-            if (id.len >= 2 and (id[0] == '"' or id[0] == '\'') and id[id.len - 1] == id[0]) id = id[1 .. id.len - 1];
-            if (id.len < 2 or id[0] != '#') return null;
-            return .{ .url = id[1..] };
-        }
-        const kinds = [_]struct { name: []const u8, kind: FunctionKind }{
-            .{ .name = "blur", .kind = .blur },
-            .{ .name = "drop-shadow", .kind = .drop_shadow },
-            .{ .name = "brightness", .kind = .brightness },
-            .{ .name = "contrast", .kind = .contrast },
-            .{ .name = "grayscale", .kind = .grayscale },
-            .{ .name = "hue-rotate", .kind = .hue_rotate },
-            .{ .name = "invert", .kind = .invert },
-            .{ .name = "opacity", .kind = .opacity },
-            .{ .name = "saturate", .kind = .saturate },
-            .{ .name = "sepia", .kind = .sepia },
-        };
-        for (kinds) |known| {
-            if (!values.eqlLower(word, known.name)) continue;
-            var function = Function{ .kind = known.kind };
-            switch (known.kind) {
-                .blur => {
-                    if (values.trim(inside).len != 0) function.deviation = entries.positiveLength(inside) orelse return null;
-                },
-                .drop_shadow => if (!entries.shadow(inside, &function)) return null,
-                .hue_rotate => function.amount = if (values.trim(inside).len == 0) 0 else angleOf(inside) orelse return null,
-                else => {
-                    if (values.trim(inside).len != 0) {
-                        var amount = amountOf(inside) orelse return null;
-                        switch (known.kind) {
-                            .grayscale, .invert, .opacity, .sepia => amount = @min(amount, 1),
-                            else => {},
-                        }
-                        function.amount = amount;
-                    }
-                },
-            }
-            return .{ .function = function };
-        }
-        return null;
-    }
-
-    /// A length of no percentage, 0 or more, in user units.
-    fn positiveLength(entries: *const Entries, text: []const u8) ?f32 {
-        const value = lengthIn(text, entries.font_size) orelse return null;
-        return if (value >= 0) value else null;
-    }
-
-    /// `drop-shadow([colour] dx dy [deviation] [colour])`: the colour
-    /// first or last, two lengths or three, spaces between.
-    fn shadow(entries: *const Entries, text: []const u8, function: *Function) bool {
-        var parts: [5][]const u8 = undefined;
-        var count: usize = 0;
-        var i: usize = 0;
-        while (i < text.len) {
-            while (i < text.len and isSpace(text[i])) i += 1;
-            if (i >= text.len) break;
-            const start = i;
-            var depth: u32 = 0;
-            while (i < text.len and (depth > 0 or !isSpace(text[i]))) : (i += 1) {
-                if (text[i] == '(') depth += 1;
-                if (text[i] == ')' and depth > 0) depth -= 1;
-            }
-            if (count == parts.len) return false;
-            parts[count] = text[start..i];
-            count += 1;
-        }
-        var lengths: [3]f32 = undefined;
-        var length_count: usize = 0;
-        var coloured = false;
-        for (parts[0..count], 0..) |part, index| {
-            if (lengthIn(part, entries.font_size)) |value| {
-                if (length_count == 3) return false;
-                lengths[length_count] = value;
-                length_count += 1;
-                continue;
-            }
-            // A colour, only first or last, and only once; `currentColor`
-            // leaves it null, the element's.
-            if (coloured or (index != 0 and index != count - 1)) return false;
-            coloured = true;
-            if (values.eqlLower(values.trim(part), "currentcolor")) continue;
-            function.colour = values.colour(part) orelse return false;
-        }
-        if (length_count < 2) return false;
-        function.dx = lengths[0];
-        function.dy = lengths[1];
-        if (length_count == 3) {
-            if (lengths[2] < 0) return false;
-            function.deviation = lengths[2];
-        }
-        return true;
+    /// The id an address `#id` names; null for one of another file.
+    fn idOf(address: ?[*:0]const u8) ?[]const u8 {
+        const text = std.mem.span(address orelse return null);
+        return if (text.len >= 2 and text[0] == '#') text[1..] else null;
     }
 };
-
-/// A length in user units, `em` being `font_size`; null for none, or for
-/// a percentage.
-fn lengthIn(text: []const u8, font_size: f32) ?f32 {
-    var scanner = values.Scanner{ .text = text };
-    const number = scanner.number() orelse return null;
-    const unit = scanner.unit();
-    if (!scanner.done()) return null;
-    if (unit.len == 0 or values.eqlLower(unit, "px")) return number;
-    if (values.eqlLower(unit, "em")) return number * font_size;
-    if (values.eqlLower(unit, "ex")) return number * font_size / 2;
-    if (unit[0] == '%') return null;
-    const given = values.length(text) orelse return null;
-    return given.value;
-}
-
-/// A number or a percentage, 0 or more.
-fn amountOf(text: []const u8) ?f32 {
-    var scanner = values.Scanner{ .text = text };
-    var amount = scanner.number() orelse return null;
-    if (scanner.take('%')) amount /= 100;
-    if (!scanner.done() or amount < 0) return null;
-    return amount;
-}
-
-/// An angle in degrees, its unit given - `deg`, `grad`, `rad`, `turn` -
-/// unless it is 0.
-fn angleOf(text: []const u8) ?f32 {
-    var scanner = values.Scanner{ .text = text };
-    const number = scanner.number() orelse return null;
-    const unit = scanner.unit();
-    if (!scanner.done()) return null;
-    if (unit.len == 0) return if (number == 0) 0 else null;
-    if (values.eqlLower(unit, "deg")) return number;
-    if (values.eqlLower(unit, "grad")) return number * 0.9;
-    if (values.eqlLower(unit, "rad")) return number * 180 / std.math.pi;
-    if (values.eqlLower(unit, "turn")) return number * 360;
-    return null;
-}
-
-fn isSpace(char: u8) bool {
-    return char == ' ' or char == '\t' or char == '\n' or char == '\r';
-}
 
 // --- building ---------------------------------------------------------------------
 
@@ -453,9 +324,10 @@ const luminance_to_alpha = [20]f32{
 
 /// The filter element `filter` made for an element; false for one that
 /// comes to nothing - which leaves the element undrawn when no other
-/// filter of its list is made. `p` is the painter: it gives a property
-/// as the element's style has it (`propertyOf`), the `color` an element
-/// has (`colourAt`), and an `feImage`'s picture (`filterPicture`).
+/// filter of its list is made. `p` is the painter: it gives what a
+/// primitive's style says of it - its flood (`floodAt`), its
+/// `lighting-color` (`lightingAt`), whether it works in linear light
+/// (`linearAt`) - and an `feImage`'s picture (`filterPicture`).
 pub fn build(p: anytype, filter: u32, setup: *const Setup, built: *Built) bool {
     const doc = p.doc;
     built.* = .{};
@@ -494,7 +366,7 @@ pub fn build(p: anytype, filter: u32, setup: *const Setup, built: *Built) bool {
         if (!isPrimitive(tag)) continue;
         const rect = builder.subregionOf(child, tag) orelse break;
         var primitive = vector.FilterPrimitive{ .region = boxThrough(setup.space, rect) };
-        primitive.flags = if (linearIn(p, child)) vector.FILTERF_LINEARRGB else 0;
+        primitive.flags = if (p.linearAt(child)) vector.FILTERF_LINEARRGB else 0;
         if (!builder.make(p, child, tag, rect, &primitive)) primitive = clear(primitive);
         built.add(primitive, doc.get(child, .result), rect);
     }
@@ -549,19 +421,6 @@ fn primitivesOf(doc: anytype, filter: u32) ?u32 {
         node = next;
     }
     return null;
-}
-
-/// Whether a primitive works in linear light: its
-/// `color-interpolation-filters`, or the nearest of its ancestors' - all
-/// but `sRGB` being linear.
-fn linearIn(p: anytype, node: u32) bool {
-    var at = node;
-    while (at != none) : (at = p.doc.nodes[at].parent) {
-        const text = values.trim(p.propertyOf(at, .@"color-interpolation-filters") orelse continue);
-        if (std.mem.eql(u8, text, "inherit")) continue;
-        return !std.mem.eql(u8, text, "sRGB");
-    }
-    return true;
 }
 
 const Builder = struct {
@@ -752,12 +611,7 @@ const Builder = struct {
                     lighting.exponent = builder.numberOf(node, .specularExponent, 1);
                     if (!(lighting.exponent >= 1 and lighting.exponent <= 128)) return false;
                 }
-                lighting.colour = .{ .r = 1, .g = 1, .b = 1 };
-                if (p.propertyOf(node, .@"lighting-color")) |text| {
-                    if (values.eqlLower(values.trim(text), "currentcolor")) {
-                        lighting.colour = p.colourAt(node);
-                    } else if (p.colourOf(text)) |colour| lighting.colour = colour;
-                }
+                lighting.colour = p.lightingAt(node);
                 lighting.colour.a = 1;
                 lighting.light = builder.lightOf(node) orelse return false;
                 primitive.as = .{ .lighting = lighting };
@@ -781,12 +635,12 @@ const Builder = struct {
                     .dy = builder.numberOf(node, .dy, 2) * builder.scale[1] * stretch[1],
                     .deviation_x = deviation[0] * stretch[0],
                     .deviation_y = deviation[1] * stretch[1],
-                    .colour = floodOf(p, node),
+                    .colour = p.floodAt(node),
                 } };
             },
             .feFlood => {
                 primitive.kind = vector.FILTER_FLOOD;
-                primitive.as = .{ .flood = .{ .colour = floodOf(p, node) } };
+                primitive.as = .{ .flood = .{ .colour = p.floodAt(node) } };
             },
             .feGaussianBlur => {
                 primitive.kind = vector.FILTER_GAUSSIAN_BLUR;
@@ -1007,37 +861,6 @@ const Builder = struct {
     }
 };
 
-/// A flood's colour: its `flood-color`, `currentColor` the element's
-/// `color`, times its `flood-opacity`. Neither is inherited but by
-/// `inherit`, which takes the parent's.
-fn floodOf(p: anytype, node: u32) Colour {
-    var colour = floodColour(p, node, 0);
-    colour.a *= floodOpacity(p, node, 0);
-    return colour;
-}
-
-fn floodColour(p: anytype, node: u32, depth: u32) Colour {
-    const text = values.trim(p.propertyOf(node, .@"flood-color") orelse return .{});
-    if (std.mem.eql(u8, text, "inherit")) {
-        const parent = p.doc.nodes[node].parent;
-        return if (parent == document.none or depth == max_inherit) .{} else floodColour(p, parent, depth + 1);
-    }
-    if (values.eqlLower(text, "currentcolor")) return p.colourAt(node);
-    return p.colourOf(text) orelse .{};
-}
-
-fn floodOpacity(p: anytype, node: u32, depth: u32) f32 {
-    const text = values.trim(p.propertyOf(node, .@"flood-opacity") orelse return 1);
-    if (std.mem.eql(u8, text, "inherit")) {
-        const parent = p.doc.nodes[node].parent;
-        return if (parent == document.none or depth == max_inherit) 1 else floodOpacity(p, parent, depth + 1);
-    }
-    return values.fraction(text) orelse 1;
-}
-
-/// How many elements up an `inherit` is followed.
-const max_inherit = 16;
-
 fn channelOf(text: []const u8) u32 {
     if (std.mem.eql(u8, text, "R")) return vector.CHANNEL_R;
     if (std.mem.eql(u8, text, "G")) return vector.CHANNEL_G;
@@ -1086,18 +909,21 @@ fn unite(one: ?Rect, other: Rect) Rect {
 
 const testing = std.testing;
 
-/// A painter of nothing but the document, for the builder.
+/// A painter of nothing but the document, for the builder: a primitive's
+/// style its own attributes, a flood red.
 const Bare = struct {
     doc: *const document.Document,
 
-    pub fn propertyOf(bare: *Bare, node: u32, name: Name) ?[]const u8 {
-        return bare.doc.get(node, name);
+    pub fn floodAt(bare: *Bare, node: u32) Colour {
+        const opacity = values.fraction(bare.doc.get(node, .@"flood-opacity") orelse "1") orelse 1;
+        return .{ .r = 1, .a = opacity };
     }
-    pub fn colourAt(_: *Bare, _: u32) Colour {
-        return .{ .r = 1 };
+    pub fn lightingAt(_: *Bare, _: u32) Colour {
+        return .{ .r = 1, .g = 1, .b = 1 };
     }
-    pub fn colourOf(_: *Bare, text: []const u8) ?Colour {
-        return values.colour(text);
+    pub fn linearAt(bare: *Bare, node: u32) bool {
+        const given = bare.doc.get(node, .@"color-interpolation-filters") orelse return true;
+        return !std.mem.eql(u8, given, "sRGB");
     }
     pub fn filterPicture(_: *Bare, _: u32, _: Rect, _: *const Setup) ?vector.FilterImage {
         return null;
@@ -1159,22 +985,30 @@ test "a filter of nothing, of no box, in error; a kernel of the wrong size clear
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .width = 12, .height = 12 }, built.region);
 }
 
-test "the list: urls and functions, and one in error" {
-    var list = Entries.of("url(#a) blur(2px) drop-shadow(red 1 2 3) hue-rotate(0.5turn) grayscale(50%)", 16);
-    try testing.expectEqualStrings("a", list.next().?.url);
-    try testing.expectEqual(@as(f32, 2), list.next().?.function.deviation);
-    const shadow = list.next().?.function;
+test "the list: urls and functions as css.library computed them; one of another file's in error" {
+    const list = [_]css.Filter{
+        .{ .kind = .url, .url = "#a" },
+        .{ .kind = .blur, .amount = 2 },
+        .{ .kind = .drop_shadow, .x = 1, .y = 2, .blur = 3, .colour = .{ .argb = 0xFFFF0000, .c = .{ 1, 0, 0 } } },
+        .{ .kind = .drop_shadow, .x = 5 },
+        .{ .kind = .hue_rotate, .amount = 180 },
+        .{ .kind = .grayscale, .amount = 0.5 },
+    };
+    var entries = Entries.of(&list);
+    try testing.expectEqualStrings("a", entries.next().?.url);
+    try testing.expectEqual(@as(f32, 2), entries.next().?.function.deviation);
+    const shadow = entries.next().?.function;
     try testing.expectEqual(@as(f32, 3), shadow.deviation);
+    try testing.expectEqual(@as(f32, 2), shadow.dy);
     try testing.expectEqual(@as(f32, 1), shadow.colour.?.r);
-    try testing.expectEqual(@as(f32, 180), list.next().?.function.amount);
-    try testing.expectEqual(@as(f32, 0.5), list.next().?.function.amount);
-    try testing.expect(list.next() == null);
-    try testing.expect(!list.failed);
-    for ([_][]const u8{ "blur(-1)", "blur(5%)", "hue-rotate(45)", "drop-shadow(4)", "drop-shadow(red, 1, 2)", "drop-shadow(1 2 3 4)", "invert(-1)", "nothing(1)" }) |text| {
-        var bad = Entries.of(text, 16);
-        while (bad.next()) |_| {}
-        try testing.expect(bad.failed);
-    }
-    var em = Entries.of("drop-shadow(0.5em 1em)", 10);
-    try testing.expectEqual(@as(f32, 5), em.next().?.function.dx);
+    // `currentColor`, the element's.
+    try testing.expect(entries.next().?.function.colour == null);
+    try testing.expectEqual(@as(f32, 180), entries.next().?.function.amount);
+    try testing.expectEqual(@as(f32, 0.5), entries.next().?.function.amount);
+    try testing.expect(entries.next() == null);
+    try testing.expect(!entries.failed);
+    const elsewhere = [_]css.Filter{ .{ .kind = .blur, .amount = 1 }, .{ .kind = .url, .url = "other.svg#a" } };
+    var bad = Entries.of(&elsewhere);
+    try testing.expect(bad.next() == null);
+    try testing.expect(bad.failed);
 }

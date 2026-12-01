@@ -250,6 +250,9 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     svgcompare_vector.addImport("sdk", sdk);
     const svgcompare_svg = b.createModule(.{ .root_source_file = disk_dep.path("classes/datatypes/svg/draw.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     svgcompare_svg.addImport("sdk", sdk);
+    // css.library's module, which styles the files since svg.datatype 1.9.
+    const svgcompare_css = b.createModule(.{ .root_source_file = disk_dep.path("libs/css/style/style.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    svgcompare_css.addImport("sdk", sdk);
     const svgcompare_truetype = b.createModule(.{ .root_source_file = disk_dep.path("libs/truetype/outlines.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     svgcompare_truetype.addImport("sdk", sdk);
     const svgcompare_shaping = b.createModule(.{ .root_source_file = disk_dep.path("libs/truetypeshaping/shaping.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
@@ -272,6 +275,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     svgcompare.root_module.addImport("sdk", sdk);
     svgcompare.root_module.addImport("vector", svgcompare_vector);
     svgcompare.root_module.addImport("svg", svgcompare_svg);
+    svgcompare.root_module.addImport("css", svgcompare_css);
     svgcompare.root_module.addImport("truetype", svgcompare_truetype);
     svgcompare.root_module.addImport("shaping", svgcompare_shaping);
     svgcompare.root_module.addImport("gif", svgcompare_gif);

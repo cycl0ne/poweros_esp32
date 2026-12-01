@@ -160,6 +160,11 @@ fn eql(a: []const u8, b: []const u8) bool {
     return std.ascii.eqlIgnoreCase(a, b);
 }
 
+/// Whether a function's name begins with `prefix`, in any case.
+fn startsWith(name: []const u8, prefix: []const u8) bool {
+    return name.len >= prefix.len and std.ascii.eqlIgnoreCase(name[0..prefix.len], prefix);
+}
+
 /// A colour's specified value written back as CSSOM has it: what the
 /// sheet can work out worked out, and what is made of other colours -
 /// a relative colour, `color-mix()`, `light-dark()` - written as made,
@@ -657,8 +662,10 @@ const Context = struct {
                 context.last = .separator;
             },
             .function => {
+                // As the grammar writes it: `translateX` as CSS Transforms
+                // names it, the rest in lower case.
                 try context.space();
-                try lowerCase(context.out, match.node.text);
+                try context.out.writeAll(match.node.text);
                 try context.out.writeByte('(');
                 context.last = .nothing;
                 const outer = context.function;
@@ -706,17 +713,21 @@ const Context = struct {
         // is turned by 0deg.
         const amount = context.function.len > 0 and (eql(context.function, "grayscale") or eql(context.function, "invert") or
             eql(context.function, "opacity") or eql(context.function, "sepia"));
+        // A transform's angle of 0 is 0deg, and a scale's percentage a
+        // number (CSS Transforms 2).
+        const zero_angle = node.low == 0 and node.high == 0 and (startsWith(context.function, "rotate") or startsWith(context.function, "skew"));
+        const scale = startsWith(context.function, "scale");
         switch (node.basic) {
             .number, .integer => {
                 if (amount) return values_module.writeNumber(out, @min(token.number, 1));
-                if (eql(context.function, "hue-rotate")) {
+                if (eql(context.function, "hue-rotate") or zero_angle) {
                     try values_module.writeNumber(out, token.number);
                     return out.writeAll("deg");
                 }
                 return values_module.writeNumber(out, token.number);
             },
             .percentage => {
-                if (context.percent_as_number) return values_module.writeNumber(out, token.number / 100);
+                if (context.percent_as_number or scale) return values_module.writeNumber(out, token.number / 100);
                 try values_module.writeNumber(out, if (amount) @min(token.number, 100) else token.number);
                 return out.writeByte('%');
             },

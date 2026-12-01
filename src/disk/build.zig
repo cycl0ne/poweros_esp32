@@ -410,7 +410,8 @@ const modules = [_]Program{
     .{ .disk = "libs/truetype.library", .source = "libs/truetype/truetype.zig", .name = "truetype.library", .set = .gui },
     .{ .disk = "libs/truetypeshaping.library", .source = "libs/truetypeshaping/truetypeshaping.zig", .name = "truetypeshaping.library", .set = .gui },
     .{ .disk = "libs/vector.library", .source = "libs/vector/vector.zig", .name = "vector.library", .set = .gui, .imports = &.{"vector"} },
-    .{ .disk = "libs/css.library", .source = "libs/css/css.zig", .name = "css.library", .set = .gui, .imports = &.{"css"} },
+    // Beside svg.datatype, which styles through it (E26).
+    .{ .disk = "libs/css.library", .source = "libs/css/css.zig", .name = "css.library", .set = .svg, .imports = &.{"css"} },
     .{ .disk = "libs/asl.library", .source = "libs/asl/asl.zig", .name = "asl.library", .set = .gui },
     .{ .disk = "libs/iffparse.library", .source = "libs/iffparse/iffparse.zig", .name = "iffparse.library", .set = .gui },
     .{ .disk = "libs/commodities.library", .source = "libs/commodities/commodities.zig", .name = "commodities.library", .set = .commodities },
@@ -580,10 +581,10 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// disks nor the speed, and the 64-bit machines' disks are RAM.
 /// chip.vcodec goes with them: it drives videodec.resource, which no
 /// ESP32 has, and carries the parameter-set readers it reads a stream's
-/// colours with - 60 KB for a chip that is not there. So does
-/// css.library: the ESP32s keep html.datatype 1.4, which reads no style
-/// sheet.
-const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "css.library", "inspector" };
+/// colours with - 60 KB for a chip that is not there. css.library is
+/// built for every chip, as svg.datatype is, which styles through it
+/// since 1.9 (the html and css plan's E26), and in its set, `svg`.
+const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector" };
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.
@@ -690,11 +691,12 @@ const path_sets = [_]struct { []const u8, Set }{
     .{ "tests/datatypes/Torus.mtl", .@"3d" },
     .{ "tests/datatypes/Icosahedron.obj", .@"3d" },
     .{ "devs/datatypes/OBJ", .@"3d" },
-    // svg.datatype's descriptors and test pictures, plain, packed and of
-    // text: with it.
+    // svg.datatype's descriptors and test pictures, plain, packed, of
+    // text and of styles: with it.
     .{ "devs/datatypes/SVG", .svg },
     .{ "tests/datatypes/Drawing.svg", .svg },
     .{ "tests/datatypes/Text.svg", .svg },
+    .{ "tests/datatypes/Styles.svg", .svg },
     .{ "libs/facet", .@"3d" },
     .{ "tests", .tests },
     .{ "c/test", .tests },
@@ -1077,6 +1079,7 @@ pub const files = [_]File{
     .{ .disk = "tests/datatypes/Drawing.svg", .source = "tests/datatypes/Drawing.svg" },
     .{ .disk = "tests/datatypes/Drawing.svgz", .source = "tests/datatypes/Drawing.svgz" },
     .{ .disk = "tests/datatypes/Text.svg", .source = "tests/datatypes/Text.svg" },
+    .{ .disk = "tests/datatypes/Styles.svg", .source = "tests/datatypes/Styles.svg" },
     .{ .disk = "tests/datatypes/Crate.obj", .source = "tests/datatypes/Crate.obj" },
     .{ .disk = "tests/datatypes/Crate.mtl", .source = "tests/datatypes/Crate.mtl" },
     .{ .disk = "tests/datatypes/Crate.png", .source = "tests/datatypes/Crate.png" },

@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
 //! SVG's text, as far as it is read out of the file (since 1.3): what a
-//! `font-family` name is, a `font-size`, `font-weight`, `font-style`,
-//! `font-stretch` and `font-variation-settings`, CSS's `font` that says
-//! them at once, the white space of the characters, and the characters
-//! themselves out of UTF-8.
+//! family's name stands for, the white space of the characters, and the
+//! characters themselves out of UTF-8. The font's properties -
+//! `font-family`, `font-size`, `font-weight`, `font-style`,
+//! `font-stretch`, `font-variation-settings`, CSS's `font` - are
+//! css.library's (since 1.9).
 //!
 //! **Fonts** (since 1.7). A `font-family` is a list, and the first name
 //! in it the disk has a family for is the one (`draw.zig`): CSS's
 //! generic families - `serif`, `sans-serif`, `monospace`, `cursive`,
-//! `fantasy` - as font.prefs names them (diskfont.library's
+//! `fantasy`, and `system-ui` and the `ui-` ones as the nearest of them,
+//! unquoted - as font.prefs names them (diskfont.library's
 //! `GenericFamily`), and any family by the name its fonts give
 //! themselves or its contents file's (`FindFamily`). Arial, Helvetica,
 //! Times New Roman and Courier New, and their stand-ins' names, are the
@@ -37,19 +39,6 @@ pub const Generic = enum(u32) {
 
 const Alias = struct { name: []const u8, generic: Generic };
 
-/// CSS's names of the generic families, lower case.
-const generic_names = [_]Alias{
-    .{ .name = "serif", .generic = .serif },
-    .{ .name = "sans-serif", .generic = .sans },
-    .{ .name = "monospace", .generic = .mono },
-    .{ .name = "cursive", .generic = .cursive },
-    .{ .name = "fantasy", .generic = .fantasy },
-    .{ .name = "system-ui", .generic = .sans },
-    .{ .name = "ui-serif", .generic = .serif },
-    .{ .name = "ui-sans-serif", .generic = .sans },
-    .{ .name = "ui-monospace", .generic = .mono },
-};
-
 /// The fonts the disk's generic families are drawn to the widths of,
 /// and theirs, lower case: what a family of those names is drawn in
 /// where the disk has none of its own by the name.
@@ -68,13 +57,6 @@ const stand_ins = [_]Alias{
     .{ .name = "couriernewpsmt", .generic = .mono },
     .{ .name = "cousine", .generic = .mono },
 };
-
-/// The generic family a `font-family` name is - CSS's names of them -
-/// quotes and spaces round it taken off, its case not counting; null for
-/// a family's own name.
-pub fn genericOf(name: []const u8) ?Generic {
-    return aliasOf(&generic_names, name);
-}
 
 /// The generic family a name stands in for where the disk has no family
 /// of it: Arial a sans-serif, Times New Roman a serif, Courier New a
@@ -107,31 +89,6 @@ pub fn lookOf(name: []const u8) ?Generic {
     return null;
 }
 
-/// A `font-family` list's names, one at a time.
-pub const Names = struct {
-    list: []const u8,
-    at: usize = 0,
-
-    pub fn next(n: *Names) ?[]const u8 {
-        while (n.at < n.list.len) {
-            var end = n.at;
-            var quote: u8 = 0;
-            while (end < n.list.len) : (end += 1) {
-                const c = n.list[end];
-                if (quote != 0) {
-                    if (c == quote) quote = 0;
-                } else if (c == '"' or c == '\'') {
-                    quote = c;
-                } else if (c == ',') break;
-            }
-            const one = unquote(n.list[n.at..end]);
-            n.at = end + 1;
-            if (one.len != 0) return one;
-        }
-        return null;
-    }
-};
-
 fn unquote(text: []const u8) []const u8 {
     var t = values.trim(text);
     if (t.len >= 2 and (t[0] == '"' or t[0] == '\'') and t[t.len - 1] == t[0]) t = values.trim(t[1 .. t.len - 1]);
@@ -149,159 +106,11 @@ pub fn nameSaysItalic(name: []const u8) bool {
     return std.ascii.indexOfIgnoreCase(name, "italic") != null or std.ascii.indexOfIgnoreCase(name, "oblique") != null;
 }
 
-/// A `font-size` in units, of the parent's `parent`: a length, `em`,
-/// `ex` and a percentage of it, or a keyword; null for one in error.
-pub fn fontSize(text_in: []const u8, parent: f32) ?f32 {
-    const text = values.trim(text_in);
-    const keywords = [_]struct { []const u8, f32 }{
-        .{ "xx-small", 9 }, .{ "x-small", 10 }, .{ "small", 13 },    .{ "medium", 16 },
-        .{ "large", 18 },   .{ "x-large", 24 }, .{ "xx-large", 32 }, .{ "xxx-large", 48 },
-    };
-    for (keywords) |k| if (values.eqlLower(text, k[0])) return k[1];
-    if (values.eqlLower(text, "larger")) return parent * 1.2;
-    if (values.eqlLower(text, "smaller")) return parent / 1.2;
-    var s = values.Scanner{ .text = text };
-    const n = s.number() orelse return null;
-    const unit = s.unit();
-    if (!s.done()) return null;
-    const size = if (values.eqlLower(unit, "em"))
-        n * parent
-    else if (values.eqlLower(unit, "ex"))
-        n * parent / 2
-    else if (values.eqlLower(unit, "%"))
-        n * parent / 100
-    else
-        (values.length(text) orelse return null).value;
-    return if (size >= 0) size else null;
-}
-
-/// A `font-weight`, 1 to 1000: `normal` 400, `bold` 700, `bolder` and
-/// `lighter` a step from the parent's `parent` as CSS steps them; null
-/// for one in error. 600 and over is drawn bold.
-pub fn weightOf(text_in: []const u8, parent: u16) ?u16 {
-    const text = values.trim(text_in);
-    if (values.eqlLower(text, "normal")) return 400;
-    if (values.eqlLower(text, "bold")) return 700;
-    if (values.eqlLower(text, "bolder")) return if (parent < 350) 400 else if (parent < 550) 700 else @max(parent, 900);
-    if (values.eqlLower(text, "lighter")) return if (parent < 550) @min(parent, 100) else if (parent < 750) 400 else 700;
-    const n = values.number(text) orelse return null;
-    if (!(n >= 1 and n <= 1000)) return null;
-    return @intFromFloat(n);
-}
-
 /// The weight from which a font is drawn bold.
 pub const bold_weight = 600;
 
-/// How a `font-style` leans: `italic`, an italic face; `oblique`, an
-/// italic face too where there is one, else the font slanted - on its
-/// `slnt` axis, if it has one (since 1.7).
-pub const Lean = enum { normal, italic, oblique };
-
-/// A `font-style`; null for one in error. An angle after `oblique` is
-/// read as `oblique`.
-pub fn leanOf(text_in: []const u8) ?Lean {
-    const text = values.trim(text_in);
-    if (values.eqlLower(text, "normal")) return .normal;
-    if (values.eqlLower(text, "italic")) return .italic;
-    if (std.ascii.startsWithIgnoreCase(text, "oblique")) return .oblique;
-    return null;
-}
-
-/// The widths of `font-stretch`'s keywords, in tenths of a percent of
-/// a font's normal width, narrowest first.
-const widths = [_]struct { []const u8, u16 }{
-    .{ "ultra-condensed", 500 }, .{ "extra-condensed", 625 }, .{ "condensed", 750 },
-    .{ "semi-condensed", 875 },  .{ "normal", 1000 },         .{ "semi-expanded", 1125 },
-    .{ "expanded", 1250 },       .{ "extra-expanded", 1500 }, .{ "ultra-expanded", 2000 },
-};
-
-/// A `font-stretch`, in tenths of a percent (since 1.7): a keyword, a
-/// percentage, or `narrower` and `wider` - the keyword's width next to
-/// the parent's `parent`, as CSS steps them; null for one in error.
-pub fn stretchOf(text_in: []const u8, parent: u16) ?u16 {
-    const text = values.trim(text_in);
-    for (widths) |width| if (values.eqlLower(text, width[0])) return width[1];
-    if (values.eqlLower(text, "narrower")) {
-        var narrower: u16 = widths[0][1];
-        for (widths) |width| if (width[1] < parent) {
-            narrower = width[1];
-        };
-        return narrower;
-    }
-    if (values.eqlLower(text, "wider")) {
-        for (widths) |width| if (width[1] > parent) return width[1];
-        return widths[widths.len - 1][1];
-    }
-    var s = values.Scanner{ .text = text };
-    const n = s.number() orelse return null;
-    if (!values.eqlLower(s.unit(), "%") or !s.done() or !(n >= 0 and n <= 6553)) return null;
-    return @intFromFloat(@round(n * 10));
-}
-
-/// The most values `font-variation-settings` sets.
+/// The most values of `font-variation-settings` a span sets.
 pub const max_variations = 8;
-
-/// `font-variation-settings`' values into `into`, and how many there
-/// are (since 1.7): `normal` none, else four-letter tags in quotes, each
-/// with a number, commas between. A pair in error is passed over, and a
-/// tag named twice is set twice - the later wins where they are put.
-pub fn variationsOf(text_in: []const u8, into: *[max_variations]sdk.truetype.AxisValue) u8 {
-    const text = values.trim(text_in);
-    if (text.len == 0 or values.eqlLower(text, "normal")) return 0;
-    var count: u8 = 0;
-    var parts = std.mem.splitScalar(u8, text, ',');
-    while (parts.next()) |part_in| {
-        const part = values.trim(part_in);
-        if (part.len < 6 or (part[0] != '"' and part[0] != '\'') or part[5] != part[0]) continue;
-        const value = values.number(values.trim(part[6..])) orelse continue;
-        if (count == max_variations) break;
-        into[count] = .{ .tag = sdk.truetype.tableTag(part[1..5]), .value = value };
-        count += 1;
-    }
-    return count;
-}
-
-/// CSS's `font`: a style, a weight and other words, then a size - a
-/// line height after a `/` passed over - and the family list, the rest.
-pub const Shorthand = struct {
-    lean: Lean = .normal,
-    weight: u16 = 400,
-    stretch: u16 = 1000,
-    size: f32,
-    family: []const u8,
-};
-
-pub fn shorthand(text_in: []const u8, parent_size: f32, parent_weight: u16, parent_stretch: u16) ?Shorthand {
-    const text = values.trim(text_in);
-    var out = Shorthand{ .size = parent_size, .family = "" };
-    var i: usize = 0;
-    while (i < text.len) {
-        while (i < text.len and text[i] == ' ') i += 1;
-        var end = i;
-        while (end < text.len and text[end] != ' ') end += 1;
-        const word = text[i..end];
-        if (word.len == 0) break;
-        if (values.eqlLower(word, "normal")) {
-            // Each of them as it is by default.
-        } else if (leanOf(word)) |lean| {
-            out.lean = lean;
-        } else if (weightOf(word, parent_weight)) |weight| {
-            out.weight = weight;
-        } else if (word[word.len - 1] != '%' and stretchOf(word, parent_stretch) != null) {
-            out.stretch = stretchOf(word, parent_stretch).?;
-        } else if (values.eqlLower(word, "small-caps")) {
-            // Drawn as it is.
-        } else {
-            // The size, and the family after it.
-            const slash = std.mem.indexOfScalar(u8, word, '/') orelse word.len;
-            out.size = fontSize(word[0..slash], parent_size) orelse return null;
-            out.family = values.trim(text[end..]);
-            return if (out.family.len != 0) out else null;
-        }
-        i = end;
-    }
-    return null;
-}
 
 /// A character out of UTF-8 at `at`, `at` moved past it; U+FFFD for
 /// bytes that are no UTF-8. Kept in 32 bits, here and where it is kept:
@@ -459,15 +268,7 @@ pub fn separatesWords(code: u32) bool {
 
 const testing = std.testing;
 
-test "font-family lists: CSS's generic names, the stand-ins, what a name looks like, quotes and case" {
-    var names = Names{ .list = " 'Helvetica Neue' , Arial,sans-serif" };
-    try testing.expectEqualStrings("Helvetica Neue", names.next().?);
-    try testing.expectEqualStrings("Arial", names.next().?);
-    try testing.expectEqualStrings("sans-serif", names.next().?);
-    try testing.expect(names.next() == null);
-    try testing.expectEqual(@as(?Generic, .sans), genericOf("Sans-Serif"));
-    try testing.expectEqual(@as(?Generic, .cursive), genericOf("cursive"));
-    try testing.expectEqual(@as(?Generic, null), genericOf("Arial"));
+test "family names: the stand-ins, what a name looks like, quotes and case" {
     try testing.expectEqual(@as(?Generic, .sans), standInOf("'Helvetica Neue'"));
     try testing.expectEqual(@as(?Generic, .serif), standInOf("TIMES NEW ROMAN"));
     try testing.expectEqual(@as(?Generic, .mono), standInOf("\"Courier New\""));
@@ -480,47 +281,6 @@ test "font-family lists: CSS's generic names, the stand-ins, what a name looks l
     try testing.expectEqual(@as(?Generic, .sans), lookOf("Noto Sans Serif-ish"));
     try testing.expect(nameSaysBold("Arial-BoldMT"));
     try testing.expect(nameSaysItalic("Helvetica-Oblique"));
-}
-
-test "font sizes, weights, styles, and CSS's font" {
-    try testing.expectEqual(@as(?f32, 12), fontSize("12", 16));
-    try testing.expectEqual(@as(?f32, 16), fontSize("12pt", 10));
-    try testing.expectEqual(@as(?f32, 30), fontSize("1.5em", 20));
-    try testing.expectEqual(@as(?f32, 10), fontSize("50%", 20));
-    try testing.expectEqual(@as(?f32, 13), fontSize(" small ", 40));
-    try testing.expect(fontSize("-3", 16) == null);
-    try testing.expect(fontSize("huge", 16) == null);
-    try testing.expectEqual(@as(?u16, 700), weightOf("bold", 400));
-    try testing.expectEqual(@as(?u16, 650), weightOf("650", 400));
-    try testing.expectEqual(@as(?u16, 700), weightOf("bolder", 400));
-    try testing.expectEqual(@as(?u16, 900), weightOf("bolder", 700));
-    try testing.expectEqual(@as(?u16, 700), weightOf("lighter", 800));
-    try testing.expectEqual(@as(?u16, 100), weightOf("lighter", 400));
-    try testing.expect(weightOf("1001", 400) == null);
-    try testing.expect(weightOf("heavy", 400) == null);
-    try testing.expectEqual(@as(?Lean, .oblique), leanOf("oblique 10deg"));
-    try testing.expectEqual(@as(?Lean, .italic), leanOf(" italic"));
-    try testing.expect(leanOf("slanted") == null);
-    const font = shorthand("italic bold condensed 12px/30px Georgia, serif", 16, 400, 1000).?;
-    try testing.expect(font.lean == .italic and font.weight == 700 and font.stretch == 750);
-    try testing.expectEqual(@as(f32, 12), font.size);
-    try testing.expectEqualStrings("Georgia, serif", font.family);
-    try testing.expect(shorthand("bold", 16, 400, 1000) == null);
-    // Widths: keywords, percentages, and a step from the parent's.
-    try testing.expectEqual(@as(?u16, 625), stretchOf("extra-condensed", 1000));
-    try testing.expectEqual(@as(?u16, 1500), stretchOf("150%", 1000));
-    try testing.expectEqual(@as(?u16, 875), stretchOf("narrower", 1000));
-    try testing.expectEqual(@as(?u16, 500), stretchOf("narrower", 500));
-    try testing.expectEqual(@as(?u16, 1250), stretchOf("wider", 1125));
-    try testing.expectEqual(@as(?u16, 2000), stretchOf("wider", 2000));
-    try testing.expect(stretchOf("150", 1000) == null);
-    // Values on a variable font's axes; one in error passed over.
-    var axes: [max_variations]sdk.truetype.AxisValue = undefined;
-    try testing.expectEqual(@as(u8, 3), variationsOf("'wght' 700, \"wdth\" 50,'XTRA'468, 'opsz', \"bad\" 1", &axes));
-    try testing.expectEqual(sdk.truetype.tableTag("wght"), axes[0].tag);
-    try testing.expectEqual(@as(f32, 50), axes[1].value);
-    try testing.expectEqual(@as(f32, 468), axes[2].value);
-    try testing.expectEqual(@as(u8, 0), variationsOf("normal", &axes));
 }
 
 test "white space: one between words, none at the start or the end, kept when asked, across spans" {

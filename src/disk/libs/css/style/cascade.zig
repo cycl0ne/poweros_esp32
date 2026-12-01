@@ -14,7 +14,9 @@
 //! keeps the open elements and the siblings before each, which is all a
 //! selector looks at, and a Bloom filter of the open elements' names,
 //! ids and classes that passes over most rules a descendant selector
-//! cannot match.
+//! cannot match. A shadow tree is walked inside its host's walk
+//! (`enterShadow`): the selectors see nothing above it, and its top
+//! elements inherit from its host (CSS Scoping 1, SVG 2's `use`).
 //!
 //! **Each element** is cascaded as CSS Cascade 5 and 6 say: the
 //! declarations that apply sorted by origin and importance, the style
@@ -319,6 +321,25 @@ const Level = struct {
     in_bloom: bool = false,
 };
 
+/// A shadow tree the walk is in (`enterShadow`): the elements entered
+/// until it is left are its, and the selectors see nothing above them.
+const Shadow = struct {
+    /// The levels above it: the open elements outside it.
+    base: usize = 0,
+    /// Its top elements left so far: the siblings before the next.
+    roots: List(*const element.Element) = .{},
+    /// What its top elements inherit: the host's style and custom
+    /// properties.
+    host: ?*const css.Style = null,
+    customs: *const CustomMap = &empty_customs,
+    /// The walk's memory when it was entered: what its elements took is
+    /// given back when it is left.
+    mark: Stack.Mark = .{ .chunk = 0, .used = 0 },
+    /// Shadow trees entered in it that could not be opened, for
+    /// `leaveShadow` to pass over.
+    lost: usize = 0,
+};
+
 /// What stands for an element `enter` could not keep.
 var nobody = element.Element{ .name = "" };
 
@@ -440,6 +461,16 @@ pub const Cascade = struct {
     open: List(*const element.Element) = .{},
     before: List([]const *const element.Element) = .{},
     bloom: selectors.Bloom = .{},
+    /// The shadow trees entered and not yet left, the innermost last:
+    /// `shadow_depth` of them (those after are kept for their memory).
+    shadows: List(Shadow) = .{},
+    shadow_depth: usize = 0,
+    /// Shadow trees entered outside any that could not be opened.
+    lost_shadows: usize = 0,
+    /// The document's root's style, which `rem` is of (CSS Values 4):
+    /// the top element styled last outside a shadow tree; kept for a
+    /// shadow tree walked later on its own.
+    root_style: ?*const css.Style = null,
     // What the last element matched, for its pseudo-elements.
     matched: List(Matched) = .{},
     pseudo_matched: List(Matched) = .{},
@@ -489,6 +520,8 @@ pub const Cascade = struct {
         c.names.deinit();
         for (c.levels.items()) |*l| l.children.deinit(m);
         c.levels.deinit(m);
+        for (c.shadows.items()) |*s| s.roots.deinit(m);
+        c.shadows.deinit(m);
         c.roots.deinit(m);
         c.open.deinit(m);
         c.before.deinit(m);
@@ -527,6 +560,7 @@ pub const Cascade = struct {
         c.arena.reset();
         c.initials.clear();
         c.empty_group = null;
+        c.root_style = null;
         // What the media ask, and how the quirks file ids and classes,
         // are worked out again when they changed.
         if (!sameMedia(c.settings, settings) or settings.quirks != c.settings.quirks) c.index.built = false;
@@ -541,6 +575,9 @@ pub const Cascade = struct {
 
     fn resetWalk(c: *Cascade) void {
         while (c.depth > 0) c.leave();
+        while (c.shadow_depth > 0) c.closeShadow();
+        c.lost = 0;
+        c.lost_shadows = 0;
         c.roots.clear();
         c.stack.release(.{ .chunk = 0, .used = 0 });
         c.bloom.clear();
@@ -799,20 +836,43 @@ pub const Cascade = struct {
     /// The open elements and the siblings before each, as the selectors
     /// read them; with `children`, the siblings of the next child of the
     /// last open element too.
+    /// In a shadow tree, its own: the open elements from its top down.
     fn tree(c: *Cascade, children: bool) Error!element.Tree {
         const m = c.memory;
         c.before.clear();
-        if (!c.before.append(m, c.roots.items())) return error.OutOfMemory;
+        const shadow = if (c.depth > 0) c.shadowAt(c.depth - 1) else null;
+        const base = if (shadow) |s| s.base else 0;
+        const roots = if (shadow) |s| s.roots.items() else c.roots.items();
+        if (!c.before.append(m, roots)) return error.OutOfMemory;
         const levels = if (children) c.depth else c.depth -| 1;
-        for (c.levels.items()[0..levels]) |*l| {
+        for (c.levels.items()[base..levels]) |*l| {
             if (!c.before.append(m, l.children.items())) return error.OutOfMemory;
         }
         return .{
-            .open = c.open.items(),
-            .before = c.before.items()[0 .. c.depth + @intFromBool(children)],
+            .open = c.open.items()[base..],
+            .before = c.before.items()[0 .. c.depth - base + @intFromBool(children)],
             .quirks = c.settings.quirks,
             .document_lang = c.settings.language,
         };
+    }
+
+    /// The shadow tree the open element at `index` is in: the innermost
+    /// one that begins at or above it. Null for the document.
+    fn shadowAt(c: *Cascade, index: usize) ?*Shadow {
+        var i = c.shadow_depth;
+        while (i > 0) {
+            i -= 1;
+            const s = &c.shadows.items()[i];
+            if (s.base <= index) return s;
+        }
+        return null;
+    }
+
+    /// Where the element entered last stands in its tree: its depth
+    /// below the top of its shadow tree, or of the document.
+    fn placeOfLast(c: *Cascade) element.Place {
+        const base = if (c.shadowAt(c.depth - 1)) |s| s.base else 0;
+        return .{ .depth = @intCast(c.depth - 1 - base) };
     }
 
     /// What the matching of the element entered last is asked with.
@@ -855,7 +915,7 @@ pub const Cascade = struct {
         level.element = kept;
         level.mark = c.stack.mark();
         c.open.items()[c.depth - 1] = kept;
-        const place = element.Place{ .depth = @intCast(c.depth - 1) };
+        const place = c.placeOfLast();
         if (c.settings.mark_walk) {
             if (c.index.uses_look_ahead) {
                 const t = try c.tree(false);
@@ -867,9 +927,18 @@ pub const Cascade = struct {
         try c.match(&t, place);
         c.bloom.push(kept);
         level.in_bloom = true;
-        const parent: ?*const Level = if (c.depth >= 2) &c.levels.items()[c.depth - 2] else null;
+        // A shadow tree's top element is its host's child; the
+        // document's top element its root.
+        var host: Level = undefined;
+        const shadow = c.shadowAt(c.depth - 1);
+        const parent: ?*const Level = if (shadow != null and shadow.?.base == c.depth - 1) blk: {
+            host = .{ .element = &nobody, .style = shadow.?.host, .customs = shadow.?.customs, .mark = c.stack.mark() };
+            break :blk &host;
+        } else if (c.depth >= 2) &c.levels.items()[c.depth - 2] else null;
+        if (shadow == null and c.depth == 1) c.root_style = null;
         const style = try c.styleOf(given, kept, parent, 0);
         c.levels.items()[c.depth - 1].style = style;
+        if (shadow == null and c.depth == 1) c.root_style = style;
         return style;
     }
 
@@ -880,6 +949,8 @@ pub const Cascade = struct {
             return;
         }
         if (c.depth == 0) return;
+        // A shadow tree entered in it and not left is left first.
+        while (c.shadow_depth > 0 and c.shadows.items()[c.shadow_depth - 1].base >= c.depth) c.closeShadow();
         const level = &c.levels.items()[c.depth - 1];
         if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead) {
             // Its children are all known: those that are an
@@ -895,11 +966,114 @@ pub const Cascade = struct {
         c.depth -= 1;
         // One that could not be kept is no sibling the selectors see.
         if (level.element == &nobody) return;
-        const siblings = if (c.depth == 0) &c.roots else &c.levels.items()[c.depth - 1].children;
+        const shadow = c.shadowAt(c.depth);
+        const siblings = if (shadow != null and shadow.?.base == c.depth)
+            &shadow.?.roots
+        else if (c.depth == 0)
+            &c.roots
+        else
+            &c.levels.items()[c.depth - 1].children;
         _ = siblings.append(c.memory, level.element);
     }
 
-    /// `css.Element` as the selectors read it, kept in the walk's memory.
+    /// A shadow tree entered: the elements entered until it is left are
+    /// its, the selectors see nothing above them (CSS Scoping 1), and its
+    /// top elements inherit from `host`, a style made for a host outside
+    /// the walk, or - null - from the element entered last.
+    pub fn enterShadow(c: *Cascade, host: ?*const css.Style) Error!void {
+        const m = c.memory;
+        // What the top elements inherit worked out first: a tree that
+        // cannot be opened is passed over by `leaveShadow`.
+        var style: ?*const css.Style = null;
+        var customs: *const CustomMap = &empty_customs;
+        if (host) |given| {
+            style = given;
+            customs = c.customsOf(given) catch |err| {
+                c.lostShadow().* += 1;
+                return err;
+            };
+        } else if (c.depth > 0) {
+            const level = &c.levels.items()[c.depth - 1];
+            style = level.style;
+            customs = level.customs;
+        }
+        if (c.shadow_depth == c.shadows.len) {
+            if (!c.shadows.append(m, .{})) {
+                c.lostShadow().* += 1;
+                return error.OutOfMemory;
+            }
+        }
+        const s = &c.shadows.items()[c.shadow_depth];
+        s.base = c.depth;
+        s.roots.clear();
+        s.host = style;
+        s.customs = customs;
+        s.mark = c.stack.mark();
+        s.lost = 0;
+        c.shadow_depth += 1;
+    }
+
+    /// The shadow tree entered last left, and the elements still open in
+    /// it with it.
+    pub fn leaveShadow(c: *Cascade) void {
+        const lost = c.lostShadow();
+        if (lost.* > 0) {
+            lost.* -= 1;
+            return;
+        }
+        if (c.shadow_depth > 0) c.closeShadow();
+    }
+
+    /// Where a shadow tree that could not be opened is counted: in the
+    /// innermost one it was entered in.
+    fn lostShadow(c: *Cascade) *usize {
+        if (c.shadow_depth > 0) return &c.shadows.items()[c.shadow_depth - 1].lost;
+        return &c.lost_shadows;
+    }
+
+    fn closeShadow(c: *Cascade) void {
+        const s = &c.shadows.items()[c.shadow_depth - 1];
+        while (c.depth > s.base) c.leave();
+        if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead) {
+            // Its top level is closed, for `:nth-last-child(... of S)`
+            // among its top elements.
+            const roots = [_][]const *const element.Element{s.roots.items()};
+            const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = c.settings.quirks, .document_lang = c.settings.language };
+            c.index.registry.close(&t);
+        }
+        // What its elements took given back: the selectors see them no
+        // more.
+        c.stack.release(s.mark);
+        s.roots.clear();
+        c.shadow_depth -= 1;
+    }
+
+    /// A style's custom properties as a map, copied: what a shadow tree's
+    /// top elements inherit from a host outside the walk.
+    fn customsOf(c: *Cascade, style: *const css.Style) Error!*const CustomMap {
+        const group = style.custom;
+        if (group.count == 0) return &empty_customs;
+        const values = c.arena.memory();
+        const entries = values.alloc(CustomEntry, group.count) orelse return error.OutOfMemory;
+        for (entries, group.properties.?[0..group.count]) |*e, p| {
+            const text = std.mem.span(p.value);
+            const copy = values.alloc(u8, text.len) orelse return error.OutOfMemory;
+            @memcpy(copy, text);
+            e.* = .{ .number = try c.names.intern(std.mem.span(p.name)), .value = .{ .text = copy } };
+        }
+        c.memory.sort(CustomEntry, entries, {}, struct {
+            fn less(_: void, a: CustomEntry, b: CustomEntry) bool {
+                return a.number < b.number;
+            }
+        }.less);
+        const map = values.create(CustomMap) orelse return error.OutOfMemory;
+        map.* = .{ .entries = entries };
+        return map;
+    }
+
+    /// `css.Element` as the selectors read it, kept in the walk's memory:
+    /// its strings copied, one after another in one piece - the caller's
+    /// last only the call, and `MatchSelector` may ask of any attribute.
     fn keepElement(c: *Cascade, given: *const css.Element) Error!*element.Element {
         const e = &(try c.stack.alloc(element.Element, 1))[0];
         const classes = try c.stack.alloc([]const u8, given.class_count);
@@ -930,8 +1104,34 @@ pub const Cascade = struct {
             .type_count = given.type_count,
             .marks = given.marks,
         };
+        var size = e.name.len + e.namespace.len + e.id.len + (if (e.lang) |l| l.len else 0);
+        for (classes) |class| size += class.len;
+        for (attributes) |a| size += a.name.len + a.namespace.len + a.value.len;
+        for (states) |state| size += state.len;
+        var text = Text{ .room = try c.stack.alloc(u8, size) };
+        e.name = text.keep(e.name);
+        e.namespace = text.keep(e.namespace);
+        e.id = text.keep(e.id);
+        if (e.lang) |l| e.lang = text.keep(l);
+        for (classes) |*class| class.* = text.keep(class.*);
+        for (attributes) |*a| a.* = .{ .name = text.keep(a.name), .namespace = text.keep(a.namespace), .value = text.keep(a.value) };
+        for (states) |*state| state.* = text.keep(state.*);
         return e;
     }
+
+    /// Strings copied one after another into a piece of the walk's memory
+    /// of their size.
+    const Text = struct {
+        room: []u8,
+        used: usize = 0,
+
+        fn keep(t: *Text, given: []const u8) []const u8 {
+            const copy = t.room[t.used..][0..given.len];
+            @memcpy(copy, given);
+            t.used += given.len;
+            return copy;
+        }
+    };
 
     // --- matching -----------------------------------------------------------------------
 
@@ -1095,7 +1295,7 @@ pub const Cascade = struct {
         if (c.depth == 0 or c.settings.mark_walk) return false;
         const t = try c.tree(false);
         const plain = selectors.MatchContext{};
-        return selectors.matches(&standalone.list, &t, .{ .depth = @intCast(c.depth - 1) }, plain);
+        return selectors.matches(&standalone.list, &t, c.placeOfLast(), plain);
     }
 
     // --- cascading ----------------------------------------------------------------------
@@ -1296,7 +1496,9 @@ pub const Cascade = struct {
         const matched = if (pseudo == 0) c.matched.items() else c.pseudo_matched.items();
         try c.gatherParts(given, matched, pseudo);
         const parent_style: ?*const css.Style = if (parent) |p| p.style else null;
-        const root_style: ?*const css.Style = if (c.depth >= 2) c.levels.items()[0].style else null;
+        // The document's root's: in a shadow tree too, as `rem` is the
+        // document's (CSS Scoping 1).
+        const root_style: ?*const css.Style = if (c.depth >= 2 or c.shadowAt(c.depth - 1) != null) c.root_style else null;
         var context = computed.Context{
             .memory = c.arena.memory(),
             .parent = parent_style,
@@ -1387,7 +1589,7 @@ pub const Cascade = struct {
             defer store.deinit(m);
             var out: List(properties.Declaration) = .{};
             defer out.deinit(m);
-            if (try properties.parse(m, &values, &store, pending.from, values.all(), false, &out)) {
+            if (try properties.parseWith(m, &values, &store, pending.from, values.all(), false, &out, .{ .unitless = pending.unitless })) {
                 for (out.items()) |d| {
                     if (d.property != property and !(properties.get(d.property).logical != null and physicalOf(d.property, b.text.writing_mode, b.text.direction) == property)) continue;
                     switch (d.value) {

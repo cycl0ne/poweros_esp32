@@ -55,3 +55,10 @@ bool MarkElement(*css.Cascade cascade, *const css.Element element)
 u32 CascadeMarkWords(*const css.Cascade cascade)
 /// A calculation of a style (`min(10%, 3em)` ...) worked out, its percentages of `basis`, in pixels.
 f32 CalcValue(*const css.Calc calc, f32 basis)
+// Since 1.2: presentational hints, shadow trees
+/// An element's presentational hints (SVG's presentation attributes ...) read into a declaration block, each value alone as its property's; null without the memory.
+?*css.Declarations ParseHints([*]const css.Hint hints, u32 count)
+/// A shadow tree entered: the selectors see nothing outside it, its top elements inherit from `host` or the element entered last; false without the memory.
+bool EnterShadowTree(*css.Cascade cascade, ?*const css.Style host)
+/// The shadow tree entered last left.
+void LeaveShadowTree(*css.Cascade cascade)

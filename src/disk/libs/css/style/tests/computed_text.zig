@@ -654,6 +654,47 @@ fn transformOrigin(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+/// `none`, or the functions made one `matrix()` (CSS Transforms 1's
+/// resolved value); a translation by a percentage is of the box, which
+/// the layout knows.
+fn transform(out: *Writer, style: *const css.Style) Error!Written {
+    const box = style.box;
+    if (box.transform_count == 0) {
+        try out.writeAll("none");
+        return .written;
+    }
+    // a c e / b d f, each function multiplied in on the right.
+    var m = [6]f64{ 1, 0, 0, 1, 0, 0 };
+    for (box.transforms.?[0..box.transform_count]) |t| {
+        const radians = std.math.pi / 180.0;
+        const f: [6]f64 = switch (t.kind) {
+            .matrix => .{ t.values[0], t.values[1], t.values[2], t.values[3], t.values[4], t.values[5] },
+            .translate => blk: {
+                if (t.x.kind != .length or t.y.kind != .length) return .needs_layout;
+                break :blk .{ 1, 0, 0, 1, t.x.px, t.y.px };
+            },
+            .scale => .{ t.values[0], 0, 0, t.values[1], 0, 0 },
+            .rotate => .{ @cos(t.values[0] * radians), @sin(t.values[0] * radians), -@sin(t.values[0] * radians), @cos(t.values[0] * radians), 0, 0 },
+            .skew => .{ 1, @tan(t.values[1] * radians), @tan(t.values[0] * radians), 1, 0, 0 },
+        };
+        m = .{
+            m[0] * f[0] + m[2] * f[1],
+            m[1] * f[0] + m[3] * f[1],
+            m[0] * f[2] + m[2] * f[3],
+            m[1] * f[2] + m[3] * f[3],
+            m[0] * f[4] + m[2] * f[5] + m[4],
+            m[1] * f[4] + m[3] * f[5] + m[5],
+        };
+    }
+    try out.writeAll("matrix(");
+    for (m, 0..) |n, i| {
+        if (i > 0) try out.writeAll(", ");
+        try number(out, n);
+    }
+    try out.writeByte(')');
+    return .written;
+}
+
 fn filter(out: *Writer, style: *const css.Style) Error!Written {
     const box = style.box;
     if (box.filter_count == 0) {
@@ -877,6 +918,7 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "text-decoration-style", keywordOf("box", "text_decoration_style") },
     .{ "text-decoration-color", colourOf("box", "text_decoration_color") },
     .{ "text-decoration-thickness", &decorationThickness },
+    .{ "transform", &transform },
     .{ "transform-origin", &transformOrigin },
     .{ "filter", &filter },
     .{ "clip-path", urlOf("box", "clip_path") },

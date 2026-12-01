@@ -41,7 +41,7 @@ pub const CSS_VERSION = 1;
 /// it was added to is left.
 pub const Sheet = opaque {};
 /// A declaration block on its own: a `style` attribute, or an element's
-/// presentational hints. Made by `ParseDeclarations`.
+/// presentational hints. Made by `ParseDeclarations` and `ParseHints`.
 pub const Declarations = opaque {};
 /// Sheets put in order, and a walk through a tree with them.
 pub const Cascade = opaque {};
@@ -51,6 +51,18 @@ pub const Selector = opaque {};
 /// the library's: worked out against what its percentages are of with
 /// `CalcValue`.
 pub const Calc = opaque {};
+
+/// A presentational hint as `ParseHints` takes it (1.2): a property's name
+/// and its value as an attribute holds it - an SVG presentation attribute
+/// (`fill="red"`, `font-size="48"`), or a value an HTML attribute maps
+/// to.
+pub const Hint = extern struct {
+    /// The property's name, in lower case: `stroke-width`.
+    name: [*:0]const u8,
+    /// Its value, in UTF-8: `length` bytes, which need not end in a 0.
+    value: [*]const u8,
+    length: usize,
+};
 
 // --- tags -------------------------------------------------------------------------
 
@@ -649,6 +661,24 @@ pub const TransformOrigin = extern struct {
     z: f32 = 0,
 };
 
+/// A transform function as it computes (1.2), the one of each kind
+/// standing for its `X` and `Y` forms: `translateX(5px)` is a `translate`
+/// of 5 pixels and 0, `scaleY(2)` a `scale` of 1 and 2, `skewX(10deg)` a
+/// `skew` of 10 and 0 degrees.
+pub const TransformKind = enum(u8) { matrix, translate, scale, rotate, skew };
+pub const Transform = extern struct {
+    kind: TransformKind,
+    /// A translation's two lengths; a percentage is of the size of the
+    /// box it is the transform of, which the layout knows.
+    x: LengthPercentage = .{},
+    y: LengthPercentage = .{},
+    /// The numbers: a matrix's `a b c d e f`, a scale's two factors, a
+    /// rotation's angle, a skew's two angles; angles in degrees, and the
+    /// numbers a kind does not use 0. Sixteen, room for the three
+    /// dimensional functions to come (row 16 of the plan).
+    values: [16]f32 = @splat(0),
+};
+
 pub const FilterKind = enum(u8) { url, blur, brightness, contrast, drop_shadow, grayscale, hue_rotate, invert, opacity, saturate, sepia };
 pub const Filter = extern struct {
     kind: FilterKind,
@@ -699,6 +729,9 @@ pub const Box = extern struct {
     view_transition_name: ?[*:0]const u8 = null,
     /// `view-transition-class`, its names one space apart; null for none.
     view_transition_class: ?[*:0]const u8 = null,
+    /// `transform`, its functions in their order; none for `none` (1.2).
+    transform_count: u32 = 0,
+    transforms: ?[*]const Transform = null,
 };
 
 pub const BorderStyle = enum(u8) { none, hidden, dotted, dashed, solid, double, groove, ridge, inset, outset };
@@ -782,7 +815,8 @@ pub const Painting = extern struct {
     clip_rule: FillRule = .nonzero,
 };
 
-pub const AlignmentBaseline = enum(u8) { baseline, text_bottom, alphabetic, ideographic, middle, central, mathematical, text_top };
+/// `hanging` since 1.2: SVG 1.1's.
+pub const AlignmentBaseline = enum(u8) { baseline, text_bottom, alphabetic, ideographic, middle, central, mathematical, text_top, hanging };
 pub const BaselineShiftKind = enum(u8) { length, sub, super, top, center, bottom };
 
 /// SVG's properties of one element: not inherited.
