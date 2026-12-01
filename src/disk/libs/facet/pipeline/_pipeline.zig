@@ -186,6 +186,11 @@ pub const Pipeline = struct {
     /// before the function, and the depth written there, whatever it drops
     /// or writes (lp_state_fs.c:767-768; since 1.281).
     early_tests: bool = false,
+    /// Whether those words write SampleMask, which the function then
+    /// writes into `shader.Fragments.sample_masks`: the samples it clears
+    /// dropped after it, its depth waiting for it as for a discard
+    /// (lp_state_fs.c:772-776; since 1.282).
+    writes_sample_mask: bool = false,
     varyings: u32,
     /// The locations the vertex function's inputs take: the highest an
     /// attribute reads into, and one.

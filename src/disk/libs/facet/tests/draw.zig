@@ -10805,6 +10805,210 @@ test "a fragment function that writes FragDepth is tested at the depth it wrote,
     }
 }
 
+const WrittenSampleMask = struct {
+    const glslc = @import("../driver/v3d/glslc_reference.zig");
+    /// Each band of 16 columns' mask: every sample, none, samples 0 and
+    /// 2, samples 1 and 3.
+    const bands = [4]u32{ 0xF, 0, 0b0101, 0b1010 };
+
+    fn fragment(fragments: *const shader.Fragments) callconv(.c) void {
+        for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count], fragments.sample_masks[0..fragments.count]) |quad, *quad_colors, *quad_masks| {
+            quad_colors.* = @splat(0xFFFF_0000);
+            inline for (0..4) |i| quad_masks[i] = bands[(fragments.x + quad.x + (i & 1)) / 16];
+        }
+    }
+
+    /// Each pixel's SampleMaskIn as its blue.
+    fn maskIn(fragments: *const shader.Fragments) callconv(.c) void {
+        for (fragments.colors[0..fragments.count], 0..) |*quad_colors, k| {
+            const masks = fragments.sampleMaskIn(k);
+            inline for (0..4) |i| quad_colors[i] = 0xFF00_0000 | masks[i];
+        }
+    }
+
+    const entries = [_]shader.Entry{
+        shader.vertex("mask", &Flat.vertex, 0),
+        shader.fragment("mask", &fragment, 0),
+        shader.vertex("early", &Flat.vertex, 0),
+        shader.fragment("early", &fragment, 0),
+        shader.vertex("in", &Flat.vertex, 0),
+        shader.fragment("in", &maskIn, 0),
+        shader.vertex("both", &Flat.vertex, 0),
+        shader.fragment("both", &fragment, 0),
+    };
+    const table = [_]shader.Spirv{ .{}, shader.Spirv.of(&glslc.glslc_sample_mask), .{}, shader.Spirv.of(&glslc.glslc_sample_mask_early), .{}, shader.Spirv.of(&glslc.glslc_sample_mask_in), .{}, shader.Spirv.of(&glslc.glslc_sample_mask_both) };
+    const code = shader.Module{ .entry_count = entries.len, .entries = &entries, .spirv = &table, .spirv_count = table.len };
+};
+
+/// Over a near quad at z = 0.25 in blue, a red one at z = 0.15 drawn by
+/// `WrittenSampleMask`, and then a green one at z = 0.2, at `samples` a
+/// pixel into a depth of 16 bits: each sample of each pixel of each band
+/// of 16 columns as it comes out. The red keeps the samples its mask
+/// keeps - at one sample a pixel the pixel where bit 0 is set - and
+/// leaves no depth in the others, so the green passes there. Under
+/// EarlyFragmentTests its depth is written in all of them before the
+/// function, and the green passes nowhere: the blue shows where the mask
+/// cleared a sample. Of the third, a quad at z = 0.15 over the whole
+/// picture under the pipeline's sample mask of samples 0 to 2, behind a
+/// blue triangle at z = 0.1 over its upper left half, each sample drawn
+/// is SampleMaskIn as its blue: 1 at one sample a pixel; at four, the
+/// samples of its pixel the quad's triangle covers, sample 3 left out and
+/// left clear, and those behind the blue counted in, the mask being the
+/// coverage before the depth test. Each of the samples it names holds it,
+/// or the blue.
+fn writtenSampleMask(samples: u32, variant: enum { plain, early, in }) !void {
+    var bench = try Bench.up();
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const device = bench.device;
+    const image_zig = @import("../image/_image.zig");
+
+    const side = 64;
+    const color_made, const color_view = try bench.image(.{ .format = .b8g8r8a8_unorm, .extent = .{ .width = side, .height = side, .depth = 1 }, .samples = samples, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT }, false);
+    const colors = _objects.of(image_zig.Image, color_made);
+    _, const depth_view = try bench.image(.{ .format = .d16_unorm, .extent = .{ .width = side, .height = side, .depth = 1 }, .samples = samples, .usage = facet.IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT }, false);
+    var color = fourSamples(.clear);
+    color.samples = samples;
+    const depth = facet.AttachmentDescription{ .format = .d16_unorm, .samples = samples, .load_op = .clear, .store_op = .store, .final_layout = .depth_stencil_attachment_optimal };
+    const pass_result, const pass = samplesPass(&bench, &.{ color, depth }, null, 1);
+    defer fb.DestroyRenderPass(device, pass);
+    try testing.expectEqual(facet.Result.success, pass_result);
+    const frame = try framebuffer(&bench, pass.?, &.{ color_view, depth_view }, side, side);
+    defer fb.DestroyFramebuffer(device, frame);
+
+    const flat = try module(&bench, &Flat.code);
+    defer fb.DestroyShaderModule(device, flat);
+    var written: ?*facet.ShaderModule = null;
+    try testing.expectEqual(facet.Result.success, fb.CreateShaderModule(device, &.{ .flags = facet.SHADER_MODULE_CREATE_SPIRV, .code_size = @sizeOf(shader.Module), .code = &WrittenSampleMask.code }, &written));
+    defer fb.DestroyShaderModule(device, written);
+    const layout = try pipelineLayout(&bench, &.{}, 4);
+    defer fb.DestroyPipelineLayout(device, layout);
+    const multisample = facet.PipelineMultisampleStateCreateInfo{ .rasterization_samples = samples };
+    const first_three = [1]u32{0b0111};
+    const cut = facet.PipelineMultisampleStateCreateInfo{ .rasterization_samples = samples, .sample_mask = &first_three };
+    const tested = facet.PipelineDepthStencilStateCreateInfo{ .depth_test_enable = true, .depth_write_enable = true, .depth_compare_op = .less };
+    const flat_result, const flat_pipeline = makePipeline(&bench, .{ .module = flat, .layout = layout, .pass = pass.?, .multisample = &multisample, .depth = tested, .width = side, .height = side });
+    defer fb.DestroyPipeline(device, flat_pipeline);
+    try testing.expectEqual(facet.Result.success, flat_result);
+    const written_result, const written_pipeline = makePipeline(&bench, .{
+        .module = written.?,
+        .name = switch (variant) {
+            .plain => "mask",
+            .early => "early",
+            .in => "in",
+        },
+        .layout = layout,
+        .pass = pass.?,
+        .multisample = if (variant == .in) &cut else &multisample,
+        .depth = tested,
+        .flags = if (variant == .in) 0 else facet.PIPELINE_CREATE_DEPTH_PREPASS,
+        .width = side,
+        .height = side,
+    });
+    defer fb.DestroyPipeline(device, written_pipeline);
+    try testing.expectEqual(facet.Result.success, written_result);
+    // Two sets of words write SampleMask, the one declaring its tests
+    // early; the third reads it.
+    const kept = _objects.of(_pipeline.Pipeline, written_pipeline.?);
+    try testing.expectEqual(variant != .in, kept.writes_sample_mask);
+    try testing.expectEqual(variant == .early, kept.early_tests);
+    try testing.expect(!_objects.of(_pipeline.Pipeline, flat_pipeline.?).writes_sample_mask);
+    // Asked for a depth pre-pass, the one that writes its mask has none:
+    // the pass would write the depth of the samples it clears.
+    try testing.expect(!kept.prepass);
+    // The words that read the input and AND it, which the library's
+    // profile does not take, are read for what they declare all the same.
+    const both_result, const both_pipeline = makePipeline(&bench, .{ .module = written.?, .name = "both", .layout = layout, .pass = pass.?, .multisample = &multisample, .depth = tested, .width = side, .height = side });
+    defer fb.DestroyPipeline(device, both_pipeline);
+    try testing.expectEqual(facet.Result.success, both_result);
+    try testing.expect(_objects.of(_pipeline.Pipeline, both_pipeline.?).writes_sample_mask);
+
+    var vertices: [21][3]f32 = undefined;
+    for ([3]f32{ 0.25, 0.15, 0.2 }, 0..) |z, q| {
+        vertices[q * 6 ..][0..6].* = .{ .{ -1, -1, z }, .{ 1, -1, z }, .{ 1, 1, z }, .{ -1, -1, z }, .{ 1, 1, z }, .{ -1, 1, z } };
+    }
+    // The blue triangle over the upper left half, its long edge across
+    // the quad's own.
+    vertices[18..21].* = .{ .{ -1, -1, 0.1 }, .{ 1, -1, 0.1 }, .{ -1, 1, 0.1 } };
+    const vertex_buffer, const vertex_bytes = try bench.buffer(@sizeOf(@TypeOf(vertices)), facet.BUFFER_USAGE_VERTEX_BUFFER);
+    @memcpy(vertex_bytes[0..@sizeOf(@TypeOf(vertices))], std.mem.asBytes(&vertices));
+    const offset: u64 = 0;
+    const blue: u32 = 0xFF00_00FF;
+    const green: u32 = 0xFF00_FF00;
+    const red: u32 = 0xFFFF_0000;
+    const black: u32 = 0xFF00_0000;
+    const values = clears(black);
+
+    const commands = try bench.record();
+    fb.CmdBeginRenderPass(commands, &.{ .render_pass = pass.?, .framebuffer = frame, .render_area = .{ .extent = .{ .width = side, .height = side } }, .clear_value_count = 2, .clear_values = &values }, .@"inline");
+    fb.CmdBindVertexBuffers(commands, 0, 1, @ptrCast(&vertex_buffer), @ptrCast(&offset));
+    fb.CmdBindPipeline(commands, .graphics, flat_pipeline.?);
+    fb.CmdPushConstants(commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 4, &blue);
+    if (variant == .in) fb.CmdDraw(commands, 3, 1, 18, 0) else fb.CmdDraw(commands, 6, 1, 0, 0);
+    fb.CmdBindPipeline(commands, .graphics, written_pipeline.?);
+    fb.CmdDraw(commands, 6, 1, 6, 0);
+    if (variant != .in) {
+        fb.CmdBindPipeline(commands, .graphics, flat_pipeline.?);
+        fb.CmdPushConstants(commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 4, &green);
+        fb.CmdDraw(commands, 6, 1, 12, 0);
+    }
+    fb.CmdEndRenderPass(commands);
+    try bench.submit();
+
+    if (variant == .in) {
+        // Samples of a quad's pixel the blue covers, counted in by a mask
+        // of a sample the quad drew; and the blue's, which there must be.
+        var behind: u32 = 0;
+        var blues: u32 = 0;
+        for (0..side) |row| for (0..side) |column| {
+            for (0..samples) |s| {
+                const texel = sampleTexel(colors, @intCast(s), 0, @intCast(column), @intCast(row)).*;
+                if (texel == blue) {
+                    blues += 1;
+                    continue;
+                }
+                if (samples == 1) {
+                    try testing.expectEqual(black | 1, texel);
+                    continue;
+                }
+                if (s == 3) {
+                    try testing.expectEqual(black, texel);
+                    continue;
+                }
+                const named = texel & 0xFF;
+                try testing.expectEqual(black, texel & ~@as(u32, 0xFF));
+                try testing.expect(named >> @intCast(s) & 1 != 0 and named & ~@as(u32, 7) == 0);
+                for (0..samples) |t| {
+                    if (named >> @intCast(t) & 1 == 0) continue;
+                    const other = sampleTexel(colors, @intCast(t), 0, @intCast(column), @intCast(row)).*;
+                    try testing.expect(other == texel or other == blue);
+                    if (other == blue) behind += 1;
+                }
+            }
+        };
+        try testing.expect(blues > 0);
+        try testing.expect(samples == 1 or behind > 0);
+        return;
+    }
+    for (0..side) |row| for (0..side) |column| {
+        const band = column / 16;
+        for (0..samples) |s| {
+            // At one sample a pixel, bit 0 says for the pixel.
+            const masked = WrittenSampleMask.bands[band] >> @intCast(s) & 1 != 0;
+            const expected = if (masked) red else if (variant == .plain) green else blue;
+            try testing.expectEqual(expected, sampleTexel(colors, @intCast(s), 0, @intCast(column), @intCast(row)).*);
+        }
+    };
+}
+
+test "a fragment function that writes SampleMask keeps the samples its mask keeps and leaves no depth in the others, at one sample a pixel the pixel where bit 0 is set; under EarlyFragmentTests its depth is written in all; SampleMaskIn is each pixel's samples covered, under the pipeline's sample mask, and 1 at one sample (since 1.282)" {
+    for ([2]u32{ 1, 4 }) |samples| {
+        try writtenSampleMask(samples, .plain);
+        try writtenSampleMask(samples, .early);
+        try writtenSampleMask(samples, .in);
+    }
+}
+
 /// What the sampler tests draw: one quad over the whole picture, with the
 /// set written with the sampler of the moment first, so that one frame a
 /// sampler shows what that sampler does.

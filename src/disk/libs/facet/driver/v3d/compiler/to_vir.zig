@@ -305,6 +305,9 @@ const Emit = struct {
     /// FragDepth as the program's end moved it out, Mesa's
     /// outputs[output_position_index] (since 1.281).
     frag_depth: ?Reg = null,
+    /// SampleMask as it moved it out, outputs[output_sample_mask_index]
+    /// (since 1.282).
+    sample_mask: ?Reg = null,
     /// Where the last load_ubo of a constant offset left unifa: its
     /// block, its buffer and the offset the next ldunifa reads
     /// (c->current_unifa_block, _index and _offset, nir_to_vir.c:
@@ -718,9 +721,11 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         .output => {
             const value = try getSrc(e, each.a, 0);
             // A fragment program's FragDepth: ntq_emit_color_write's MOV
-            // (nir_to_vir.c:3020-3029, :3097-3104; since 1.281).
+            // (nir_to_vir.c:3020-3029, :3097-3104; since 1.281). Its
+            // SampleMask the same (since 1.282).
             if (e.work.stage == .fragment) {
-                e.frag_depth = try c.mul(.mov, .{value});
+                const moved = try c.mul(.mov, .{value});
+                if (each.at == compile.sample_mask_at) e.sample_mask = moved else e.frag_depth = moved;
             } else {
                 _ = try c.addNodst(.stvpmv, .{ try c.uniformUi(each.at), value });
             }
@@ -751,6 +756,8 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
                 c.setPf(try c.addDest(.msf, vir.nopReg(), .{}), .pushz);
                 try storeDef(e, at, 0, try condToBool(c, .ifa));
             },
+            // load_sample_mask_in: MSF (:3740-3742; since 1.282).
+            .sample_mask_in => try storeDef(e, at, 0, try c.add(.msf, .{})),
             else => |which| {
                 const loaded = e.system[@intFromEnum(which)];
                 // A load_input of the payload's Z (nir_to_vir.c:2991-2995;
@@ -2764,6 +2771,12 @@ fn restoreLastThrsw(c: *Compile, restore: Restore) void {
 /// Z, Z is written, its FragDepth or the rasterizer's.
 fn emitFragEnd(e: *Emit) Error!void {
     const c = e.c;
+    // The program's SampleMask, ANDed with the samples the pixel has and
+    // set as them, before anything else (nir_to_vir.c:2043-2048; since
+    // 1.282): v3dv never sets ignore_sample_mask (:2607-2610).
+    if (e.sample_mask) |mask| {
+        _ = try c.addDest(.setmsf, vir.nopReg(), .{try c.add(.@"and", .{ try c.add(.msf, .{}), mask })});
+    }
     // Alpha to coverage where the TLB blends (nir_to_vir.c:2056-2065):
     // the samples FTOC makes of location 0's alpha, kept of those the
     // pixel has (since 1.149); none where the program writes nothing
@@ -2778,8 +2791,9 @@ fn emitFragEnd(e: *Emit) Error!void {
     for (0..compile.most_colors) |rt| {
         if (e.key.cbufs & (@as(u8, 1) << @intCast(rt)) != 0 and hasColorAt(e, @intCast(rt))) has_any_tlb_color_write = true;
     }
-    // There is no sample mask, so early_fragment_tests is promoted where
-    // a colour is written, no storage buffer is named (info.num_ssbos,
+    // early_fragment_tests is promoted where a colour is written, no
+    // SampleMask is (output_sample_mask_index, :2076; since 1.282), no
+    // storage buffer is named (info.num_ssbos,
     // :2074; since 1.168) nor an image, a storage image's or an input
     // attachment's (info.num_images; since 1.219), nothing discards and nothing
     // covers by alpha (nir_to_vir.c:2073-2081; v3dv has no
@@ -2797,7 +2811,7 @@ fn emitFragEnd(e: *Emit) Error!void {
     // 1.281).
     const writes_depth = e.frag_depth != null;
     e.early_fragment_tests = e.work.early_fragment_tests;
-    if (!writes_depth and !e.work.uses_ssbo and !e.work.uses_images and !e.key.sample_alpha_to_coverage and has_any_tlb_color_write) {
+    if (!writes_depth and !e.work.uses_ssbo and !e.work.uses_images and !e.key.sample_alpha_to_coverage and e.sample_mask == null and has_any_tlb_color_write) {
         e.early_fragment_tests = !e.uses_discard;
     }
     // A program that reads Z writes it, the V3D 4.2 spec's "If a shader

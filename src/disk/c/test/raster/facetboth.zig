@@ -270,7 +270,14 @@
 //! gives a point primitive. The depth cases (since 1.127) are glslc's
 //! FragDepth, plain and under EarlyFragmentTests; the V3D writes the one
 //! to the tile buffer as a Z of each pixel's own and tests the other
-//! before the program, as Mesa does (facet 1.281).
+//! before the program, as Mesa does (facet 1.281). The sample mask cases
+//! (since 1.128) are glslc's SampleMask and SampleMaskIn, at four samples
+//! a pixel and at one; the V3D cuts the samples by SETMSF and reads them
+//! by MSF, as Mesa does (facet 1.282). Behind a nearer triangle, the
+//! V3D's MSF is the coverage after its early Z, which Mesa turns on for a
+//! program that reads the mask, and the cores' the coverage before the
+//! depth test, as llvmpipe's: the pixels along the nearer one's edges
+//! are apart.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -285,7 +292,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.127 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.128 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -1080,6 +1087,47 @@ fn fragDepthFragment(fragments: *const shader.Fragments) callconv(.c) void {
         var made: [4]shader.Pixels = undefined;
         inline for (&made, 0..) |*each, c| each.* = planes[1 + c] * over;
         quad_depths.* = unit - made[2];
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// `shipped_sample_mask`'s function, which the cores run and the V3D
+/// does not: the colour the vertices carry, and a sample mask of samples
+/// 0 and 2 where its red is over a half and of sample 1 where it is not
+/// (`shader.Fragments.sample_masks`; since 1.128).
+fn sampleMaskFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    const unit: shader.Pixels = @splat(1);
+    const half: shader.Pixels = @splat(0.5);
+    var planes_of = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count], fragments.sample_masks[0..fragments.count]) |quad, *out, *masks| {
+        const planes = planes_of.at(quad);
+        const over = unit / planes[0];
+        var made: [4]shader.Pixels = undefined;
+        inline for (&made, 0..) |*each, c| each.* = planes[1 + c] * over;
+        masks.* = @select(u32, made[0] > half, @as(@Vector(4, u32), @splat(5)), @as(@Vector(4, u32), @splat(2)));
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// `shipped_sample_mask_in`'s function, which the cores run and the V3D
+/// does not: each pixel's SampleMaskIn over 15 as its red
+/// (`shader.Fragments.sampleMaskIn`), the green and the blue the
+/// vertices carry, and an alpha of one (since 1.128).
+fn sampleMaskInFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    const unit: shader.Pixels = @splat(1);
+    const fifteen: shader.Pixels = @splat(15);
+    var planes_of = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count], 0..) |quad, *out, k| {
+        const planes = planes_of.at(quad);
+        const over = unit / planes[0];
+        const mask_in: @Vector(4, u32) = fragments.sampleMaskIn(k);
+        const made = [4]shader.Pixels{ @as(shader.Pixels, @floatFromInt(mask_in)) / fifteen, planes[2] * over, planes[3] * over, unit };
         var bytes: [4]@Vector(4, u32) = undefined;
         inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
         out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
@@ -5373,6 +5421,9 @@ const shipped_entries = [_]shader.Entry{
     // FragDepth, plain and under EarlyFragmentTests (since 1.127).
     shader.fragment("shipped frag depth", &fragDepthFragment, 4),
     shader.fragment("shipped frag depth early", &fragDepthFragment, 4),
+    // SampleMask, and SampleMaskIn (since 1.128).
+    shader.fragment("shipped sample mask", &sampleMaskFragment, 4),
+    shader.fragment("shipped sample mask in", &sampleMaskInFragment, 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -5746,7 +5797,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_dynamic_bools),        shader.Spirv.of(&shipped_carry),            shader.Spirv.of(&shipped_calls),               shader.Spirv.of(&shipped_early_return),
     shader.Spirv.of(&shipped_switch),               shader.Spirv.of(&shipped_private),          shader.Spirv.of(&shipped_copied),              shader.Spirv.of(&shipped_array_length),
     shader.Spirv.of(&shipped_front_facing),         shader.Spirv.of(&shipped_helper),           shader.Spirv.of(&shipped_point_coord),         shader.Spirv.of(&shipped_point_own),
-    shader.Spirv.of(&shipped_frag_depth),           shader.Spirv.of(&shipped_frag_depth_early),
+    shader.Spirv.of(&shipped_frag_depth),           shader.Spirv.of(&shipped_frag_depth_early), shader.Spirv.of(&shipped_sample_mask),         shader.Spirv.of(&shipped_sample_mask_in),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -11385,6 +11436,119 @@ const shipped_frag_depth_early = [_]u32{
     0x00000006, 0x00000014, 0x00000013, 0x00050083, 0x00000006, 0x00000015,
     0x0000000F, 0x00000014, 0x0003003E, 0x0000000E, 0x00000015, 0x000100FD,
     0x00010038,
+};
+
+/// "shipped sample mask", whose cores' half is `sampleMaskFragment`:
+/// glslc's SampleMask, samples 0 and 2 where the red is over a half and
+/// sample 1 where it is not, which the V3D ANDs with the pixel's MSF and
+/// sets by SETMSF (facet 1.282; since 1.128). The V3D's host tests'
+/// glslc_sample_mask.
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     color = vcolor;
+///     gl_SampleMask[0] = vcolor.r > 0.5 ? 5 : 2;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag sample_mask.frag -o sample_mask.spv   # 204 words
+/// spirv-val --target-env vulkan1.0 sample_mask.spv   # no output, and 0
+/// ```
+const shipped_sample_mask = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000020, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000B, 0x00000012,
+    0x00030010, 0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2,
+    0x000A0004, 0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79,
+    0x656E696C, 0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47,
+    0x4C474F4F, 0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669,
+    0x00040005, 0x00000004, 0x6E69616D, 0x00000000, 0x00040005, 0x00000009,
+    0x6F6C6F63, 0x00000072, 0x00040005, 0x0000000B, 0x6C6F6376, 0x0000726F,
+    0x00060005, 0x00000012, 0x535F6C67, 0x6C706D61, 0x73614D65, 0x0000006B,
+    0x00040047, 0x00000009, 0x0000001E, 0x00000000, 0x00040047, 0x0000000B,
+    0x0000001E, 0x00000000, 0x00040047, 0x00000012, 0x0000000B, 0x00000014,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000003, 0x00040020, 0x0000000A, 0x00000001, 0x00000007,
+    0x0004003B, 0x0000000A, 0x0000000B, 0x00000001, 0x00040015, 0x0000000D,
+    0x00000020, 0x00000001, 0x00040015, 0x0000000E, 0x00000020, 0x00000000,
+    0x0004002B, 0x0000000E, 0x0000000F, 0x00000001, 0x0004001C, 0x00000010,
+    0x0000000D, 0x0000000F, 0x00040020, 0x00000011, 0x00000003, 0x00000010,
+    0x0004003B, 0x00000011, 0x00000012, 0x00000003, 0x0004002B, 0x0000000D,
+    0x00000013, 0x00000000, 0x0004002B, 0x0000000E, 0x00000014, 0x00000000,
+    0x00040020, 0x00000015, 0x00000001, 0x00000006, 0x0004002B, 0x00000006,
+    0x00000018, 0x3F000000, 0x00020014, 0x00000019, 0x0004002B, 0x0000000D,
+    0x0000001B, 0x00000005, 0x0004002B, 0x0000000D, 0x0000001C, 0x00000002,
+    0x00040020, 0x0000001E, 0x00000003, 0x0000000D, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x00000007, 0x0000000C, 0x0000000B, 0x0003003E, 0x00000009, 0x0000000C,
+    0x00050041, 0x00000015, 0x00000016, 0x0000000B, 0x00000014, 0x0004003D,
+    0x00000006, 0x00000017, 0x00000016, 0x000500BA, 0x00000019, 0x0000001A,
+    0x00000017, 0x00000018, 0x000600A9, 0x0000000D, 0x0000001D, 0x0000001A,
+    0x0000001B, 0x0000001C, 0x00050041, 0x0000001E, 0x0000001F, 0x00000012,
+    0x00000013, 0x0003003E, 0x0000001F, 0x0000001D, 0x000100FD, 0x00010038,
+};
+
+/// "shipped sample mask in", whose cores' half is `sampleMaskInFragment`:
+/// glslc's SampleMaskIn over 15 as the red, which the V3D reads as MSF
+/// (facet 1.282; since 1.128). The V3D's host tests' glslc_sample_mask_in.
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     color = vec4(float(gl_SampleMaskIn[0]) / 15.0, vcolor.g, vcolor.b, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag sample_mask_in.frag -o sample_mask_in.spv   # 212 words
+/// spirv-val --target-env vulkan1.0 sample_mask_in.spv   # no output, and 0
+/// ```
+const shipped_sample_mask_in = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000021, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000F, 0x00000018,
+    0x00030010, 0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2,
+    0x000A0004, 0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79,
+    0x656E696C, 0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47,
+    0x4C474F4F, 0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669,
+    0x00040005, 0x00000004, 0x6E69616D, 0x00000000, 0x00040005, 0x00000009,
+    0x6F6C6F63, 0x00000072, 0x00060005, 0x0000000F, 0x535F6C67, 0x6C706D61,
+    0x73614D65, 0x006E496B, 0x00040005, 0x00000018, 0x6C6F6376, 0x0000726F,
+    0x00040047, 0x00000009, 0x0000001E, 0x00000000, 0x00040047, 0x0000000F,
+    0x0000000B, 0x00000014, 0x00030047, 0x0000000F, 0x0000000E, 0x00040047,
+    0x00000018, 0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017,
+    0x00000007, 0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003,
+    0x00000007, 0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00040015,
+    0x0000000A, 0x00000020, 0x00000001, 0x00040015, 0x0000000B, 0x00000020,
+    0x00000000, 0x0004002B, 0x0000000B, 0x0000000C, 0x00000001, 0x0004001C,
+    0x0000000D, 0x0000000A, 0x0000000C, 0x00040020, 0x0000000E, 0x00000001,
+    0x0000000D, 0x0004003B, 0x0000000E, 0x0000000F, 0x00000001, 0x0004002B,
+    0x0000000A, 0x00000010, 0x00000000, 0x00040020, 0x00000011, 0x00000001,
+    0x0000000A, 0x0004002B, 0x00000006, 0x00000015, 0x41700000, 0x00040020,
+    0x00000017, 0x00000001, 0x00000007, 0x0004003B, 0x00000017, 0x00000018,
+    0x00000001, 0x00040020, 0x00000019, 0x00000001, 0x00000006, 0x0004002B,
+    0x0000000B, 0x0000001C, 0x00000002, 0x0004002B, 0x00000006, 0x0000001F,
+    0x3F800000, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x00050041, 0x00000011, 0x00000012, 0x0000000F,
+    0x00000010, 0x0004003D, 0x0000000A, 0x00000013, 0x00000012, 0x0004006F,
+    0x00000006, 0x00000014, 0x00000013, 0x00050088, 0x00000006, 0x00000016,
+    0x00000014, 0x00000015, 0x00050041, 0x00000019, 0x0000001A, 0x00000018,
+    0x0000000C, 0x0004003D, 0x00000006, 0x0000001B, 0x0000001A, 0x00050041,
+    0x00000019, 0x0000001D, 0x00000018, 0x0000001C, 0x0004003D, 0x00000006,
+    0x0000001E, 0x0000001D, 0x00070050, 0x00000007, 0x00000020, 0x00000016,
+    0x0000001B, 0x0000001E, 0x0000001F, 0x0003003E, 0x00000009, 0x00000020,
+    0x000100FD, 0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -24036,6 +24200,59 @@ const Cases = struct {
             }
         }.run;
     }
+    /// The near triangle, red, and then the far one, blue, both through
+    /// "shipped sample mask": at four samples a pixel, `four`, resolved,
+    /// the red keeping samples 0 and 2 and the blue sample 1, so where
+    /// they overlap a pixel is half the red, a quarter the blue and a
+    /// quarter the clear, the blue passing where the red left no depth; at
+    /// one, the red kept and the blue, whose mask has no bit 0, dropped
+    /// (since 1.128).
+    fn shippedSampleMask(comptime four: bool) *const fn (side: *Side) Failure!void {
+        return &struct {
+            fn run(side: *Side) Failure!void {
+                if (four) {
+                    side.begin(.{ .depth = false });
+                    side.end();
+                    side.beginFour(true, null);
+                    try side.use(.{ .vertex = "as it is", .fragment = "shipped sample mask", .pass = side.resolving.?, .samples = 4, .test_depth = true, .write_depth = true });
+                } else {
+                    side.begin(.{});
+                    try side.use(.{ .vertex = "as it is", .fragment = "shipped sample mask", .test_depth = true, .write_depth = true });
+                }
+                side.draw(near_at, 3);
+                side.draw(far_at, 3);
+                side.end();
+            }
+        }.run;
+    }
+    /// The far triangle through "shipped sample mask in", each pixel's
+    /// SampleMaskIn over 15 its red: at four samples a pixel resolved, 1
+    /// inside and less at the edges; at one, 1 over 15, as llvmpipe has it
+    /// there; and at four behind the near triangle, drawn first, where a
+    /// pixel the near one's edge crosses counts the samples the near one
+    /// hides as well, the coverage before the depth test, as Vulkan has it
+    /// without PostDepthCoverage (since 1.128).
+    fn shippedSampleMaskIn(comptime way: enum { four, one, behind }) *const fn (side: *Side) Failure!void {
+        return &struct {
+            fn run(side: *Side) Failure!void {
+                if (way == .one) {
+                    side.begin(.{});
+                    try side.use(.{ .vertex = "as it is", .fragment = "shipped sample mask in", .test_depth = true, .write_depth = true });
+                } else {
+                    side.begin(.{ .depth = false });
+                    side.end();
+                    side.beginFour(true, null);
+                    if (way == .behind) {
+                        try side.use(.{ .pass = side.resolving.?, .samples = 4, .test_depth = true, .write_depth = true });
+                        side.draw(near_at, 3);
+                    }
+                    try side.use(.{ .vertex = "as it is", .fragment = "shipped sample mask in", .pass = side.resolving.?, .samples = 4, .test_depth = true, .write_depth = true });
+                }
+                side.draw(far_at, 3);
+                side.end();
+            }
+        }.run;
+    }
     /// The quad drawn as vertices 0 to 5 by "shipped robust vertex"
     /// through `robust_vertex_set`, "shipped smooth" mixing its colour:
     /// the first triangle's corners moved each by its own shift, the
@@ -26091,6 +26308,13 @@ const cases = [_]Case{
     // writes and keeps since facet 1.281.
     .{ .name = "shipped frag depth", .run = Cases.shippedFragDepth("shipped frag depth") },
     .{ .name = "shipped frag depth, early tests", .run = Cases.shippedFragDepth("shipped frag depth early") },
+    // 1.128: SampleMask and SampleMaskIn, at four samples a pixel and at
+    // one, which the V3D cuts and reads since facet 1.282.
+    .{ .name = "shipped sample mask", .run = Cases.shippedSampleMask(true) },
+    .{ .name = "shipped sample mask, one sample", .run = Cases.shippedSampleMask(false) },
+    .{ .name = "shipped sample mask in", .run = Cases.shippedSampleMaskIn(.four) },
+    .{ .name = "shipped sample mask in, one sample", .run = Cases.shippedSampleMaskIn(.one) },
+    .{ .name = "shipped sample mask in, behind the near", .run = Cases.shippedSampleMaskIn(.behind) },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles

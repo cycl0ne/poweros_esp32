@@ -2004,6 +2004,9 @@ pub const SystemValue = enum(u8) {
     /// (try_lower_intrinsic, v3dv_pipeline.c:276-280) and the vertex
     /// program writes 0 to, writing no gl_Layer (since 1.215).
     layer,
+    /// A fragment program's SampleMaskIn, MSF where it is loaded
+    /// (load_sample_mask_in, nir_to_vir.c:3740-3742; since 1.282).
+    sample_mask_in,
 };
 
 /// How many there are.
@@ -2012,8 +2015,9 @@ const system_value_count = @typeInfo(SystemValue).@"enum".fields.len;
 /// The built-in variables a program may read, where `Work.system_ids`
 /// holds each: a vertex program's two (since 1.192), a compute program's
 /// five (since 1.194) and a fragment program's FragCoord (since 1.214),
-/// FrontFacing, HelperInvocation and PointCoord (since 1.280).
-const Builtin = enum(u8) { vertex_index, instance_index, num_workgroups, workgroup_id, local_invocation_id, global_invocation_id, local_invocation_index, frag_coord, front_facing, helper_invocation, point_coord };
+/// FrontFacing, HelperInvocation and PointCoord (since 1.280), and its
+/// SampleMaskIn (since 1.282).
+const Builtin = enum(u8) { vertex_index, instance_index, num_workgroups, workgroup_id, local_invocation_id, global_invocation_id, local_invocation_index, frag_coord, front_facing, helper_invocation, point_coord, sample_mask_in };
 const builtin_count = @typeInfo(Builtin).@"enum".fields.len;
 
 /// What v3d_cs_set_prog_data says of a compute program (vir.c:1024-1034;
@@ -2527,6 +2531,14 @@ pub const Work = struct {
     /// the program ends (`copyOutputs`; since 1.281).
     frag_depth_variable: u16 = none,
     frag_depth_local: u16 = none,
+    /// The variables decorated SampleMask, an input's and an output's,
+    /// which of the two each is said where it is declared; the output,
+    /// vtn's FRAG_RESULT_SAMPLE_MASK (vtn_variables.c:1019-1023), and the
+    /// variable of the function's own it is copied out of where the
+    /// program ends (`copyOutputs`; since 1.282).
+    sample_mask_ids: [2]u16 = @splat(none),
+    sample_mask_variable: u16 = none,
+    sample_mask_local: u16 = none,
     /// The program declares EarlyFragmentTests, vtn's
     /// info.fs.early_fragment_tests (spirv_to_nir.c:5241-5244), which
     /// `to_vir.emitFragEnd` starts from (since 1.281).
@@ -4002,6 +4014,34 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     } else if (operands.len != 3) return Error.Body;
                     continue;
                 }
+                if (id == work.sample_mask_ids[0] or id == work.sample_mask_ids[1]) {
+                    // SampleMask, an array of one 32-bit integer either
+                    // way. An output is vtn's FRAG_RESULT_SAMPLE_MASK, the
+                    // variable of the function's own that
+                    // nir_lower_io_vars_to_temporaries makes of it, as of
+                    // FragDepth; an input SYSTEM_VALUE_SAMPLE_MASK_IN
+                    // (vtn_variables.c:1019-1029), each read through a
+                    // chain to its one element (since 1.282).
+                    if (work.thing[pointee] != .array or work.length[pointee] != 1 or work.thing[work.points[pointee]] != .int) return Error.Type;
+                    if (operands.len != 3) return Error.Body;
+                    switch (class) {
+                        .output => {
+                            if (work.sample_mask_variable != none) return Error.Refused;
+                            work.sample_mask_variable = id;
+                            work.sample_mask_local = try outputLocal(work, .f32x1);
+                        },
+                        .input => {
+                            const at = &work.system_ids[@intFromEnum(Builtin.sample_mask_in)];
+                            if (at.* != none) return Error.Refused;
+                            at.* = id;
+                        },
+                        else => return Error.Refused,
+                    }
+                    work.thing[id] = .variable;
+                    work.class[id] = @intCast(@intFromEnum(class));
+                    work.wide[id] = 1;
+                    continue;
+                }
                 if (id == work.frag_depth_variable) {
                     // FragDepth: a float out, the variable of the
                     // function's own nir_lower_io_vars_to_temporaries
@@ -4656,6 +4696,10 @@ fn storeVarying(work: *Work, value: u16, location: u32, floats: u32, mask: u8) E
 /// row of the VPM's (since 1.281).
 pub const frag_depth_at: u32 = 0xFFFF;
 
+/// A fragment program's output step's `at` for its SampleMask (since
+/// 1.282).
+pub const sample_mask_at: u32 = 0xFFFE;
+
 /// Whether a fragment program writes FragDepth: Mesa's
 /// output_position_index is not -1 (since 1.281).
 pub fn writesFragDepth(work: *const Work) bool {
@@ -4916,6 +4960,18 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
                         if (work.frag_depth_variable != none) return Error.Refused;
                         work.frag_depth_variable = id;
                         return;
+                    },
+                    // SampleMask, an input's or an output's, which the
+                    // declaration says (vtn_variables.c:1019-1029; since
+                    // 1.282).
+                    @intFromEnum(spirv.BuiltIn.sample_mask) => {
+                        for (&work.sample_mask_ids) |*own| {
+                            if (own.* == none) {
+                                own.* = id;
+                                return;
+                            }
+                        }
+                        return Error.Refused;
                     },
                     else => return Error.Refused,
                 },
@@ -7061,6 +7117,13 @@ fn copyOutputs(work: *Work) Error!void {
             // (`to_vir.emitFragEnd`; since 1.281).
             if (work.frag_depth_local != none and storedMask(work, work.frag_depth_local) != 0) {
                 try output(work, try floatOf(work, work.values[work.frag_depth_local][0]), frag_depth_at);
+            }
+            // SampleMask, FRAG_RESULT_SAMPLE_MASK, after it, which
+            // `to_vir.emitFragEnd` takes into its SETMSF (since 1.282).
+            // One declared and never stored into is undefined, as
+            // Vulkan has it: no SETMSF.
+            if (work.sample_mask_local != none and storedMask(work, work.sample_mask_local) != 0) {
+                try output(work, try floatOf(work, work.values[work.sample_mask_local][0]), sample_mask_at);
             }
             for (work.output, &work.stored) |id, *stored| {
                 if (id != none and storedMask(work, work.points[id]) != 0) stored.* = try outputValue(work, work.points[id]);
@@ -10398,6 +10461,25 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             const type_id = try idOf(operands[0]);
             const id = try idOf(operands[1]);
             const base = try idOf(operands[2]);
+            if (base == work.sample_mask_variable or (base != none and base == work.system_ids[@intFromEnum(Builtin.sample_mask_in)])) {
+                // SampleMask's one element (since 1.282): the output's
+                // variable of the function's own, or the input's word.
+                if (operands.len != 4) return Error.Body;
+                if (try indexOf(work, operands[3]) != 0) return Error.Body;
+                if (work.thing[type_id] != .pointer or work.class[type_id] != work.class[base]) return Error.Type;
+                if (work.thing[work.points[type_id]] != .int) return Error.Type;
+                if (base == work.sample_mask_variable) {
+                    work.thing[id] = .variable;
+                    work.class[id] = work.class[base];
+                    work.points[id] = work.sample_mask_local;
+                    work.wide[id] = 1;
+                } else {
+                    work.thing[id] = .system_part;
+                    work.points[id] = base;
+                    work.chain_part[id] = 0;
+                }
+                return;
+            }
             if (base == work.per_vertex) {
                 // gl_PerVertex's gl_Position (since 1.163) and gl_PointSize
                 // (since 1.193), the members a program here may store. The
@@ -12182,7 +12264,7 @@ fn lanes(work: *Work) void {
         // FragCoord's floats are a fragment program's load_input, which
         // differs from lane to lane (:472-480; since 1.214).
         if (each.tag == .system) switch (@as(SystemValue, @enumFromInt(each.at))) {
-            .vertex_id, .instance_id, .cs_payload0, .cs_payload1, .frag_coord_x, .frag_coord_y, .frag_coord_z, .frag_coord_w, .layer, .front_face, .helper_invocation, .point_x, .point_y => work.divergent[at] = true,
+            .vertex_id, .instance_id, .cs_payload0, .cs_payload1, .frag_coord_x, .frag_coord_y, .frag_coord_z, .frag_coord_w, .layer, .front_face, .helper_invocation, .point_x, .point_y, .sample_mask_in => work.divergent[at] = true,
             .base_instance, .first_vertex, .work_group_base_x, .work_group_base_y, .work_group_base_z, .num_work_groups_x, .num_work_groups_y, .num_work_groups_z => {},
         };
         for (readsOf(each)) |field| if (field) |of| {
@@ -14208,6 +14290,8 @@ fn computeValueOf(work: *Work, which: Builtin) Error!u16 {
         // (since 1.280).
         .front_facing => systemStep(work, .front_face),
         .helper_invocation => systemStep(work, .helper_invocation),
+        // load_sample_mask_in, an integer (since 1.282).
+        .sample_mask_in => systemStep(work, .sample_mask_in),
         // The input of VARYING_SLOT_PNTC, the implicit varyings of a draw
         // of points (nir_to_vir.c:2529-2546), y flipped, Vulkan's origin
         // being the upper left: 1.0 less it, as v3d_nir_lower_point_coord
@@ -31100,6 +31184,60 @@ test "FragDepth on two variables is refused, and on a vec4 (since 1.281)" {
     // The colour FragDepth instead, the float a colour at location 22.
     work = .{};
     try testing.expectError(Error.Type, compile(&work, &comptime patched(&patched(&patched(&reference.glslc_frag_depth, .decorate, 0, 1, built_in), .decorate, 0, 2, frag_depth), .decorate, 2, 1, @intFromEnum(spirv.Decoration.location))));
+}
+
+test "through Mesa's back end, SampleMask is ANDed with MSF and set with SETMSF before the TLB is written, and the program is not promoted to early tests; SampleMaskIn is MSF; both ways in one program; under EarlyFragmentTests the SETMSF and no Z (since 1.282)" {
+    // emit_frag_end's SETMSF of the output ANDed with MSF, before
+    // anything else (nir_to_vir.c:2043-2048); output_sample_mask_index
+    // keeps the promotion off (:2076), so Z is written through and early
+    // Z is off.
+    var work: Work = .{};
+    const mask = try throughMesa(&work, &reference.glslc_sample_mask);
+    try testing.expectEqual(@as(usize, 1), countOf(mask, "setmsf"));
+    try testing.expectEqual(@as(usize, 2), countOf(mask, "msf"));
+    try testing.expect(firstOf(mask, "setmsf") < firstOf(mask, "tlb"));
+    try testing.expect(mask.writes_z and mask.disable_ez);
+    try testing.expect(streamHolds(mask, qpu.no_color_specifier));
+    try testing.expectEqual(@as(usize, 2), countOf(mask, "vfpack tlb"));
+    // load_sample_mask_in, MSF (:3740-3742): no SETMSF, and a program
+    // promoted as any other.
+    work = .{};
+    const in = try throughMesa(&work, &reference.glslc_sample_mask_in);
+    try testing.expectEqual(@as(usize, 1), countOf(in, "msf"));
+    try testing.expectEqual(@as(usize, 0), countOf(in, "setmsf"));
+    try testing.expect(!in.writes_z and !in.disable_ez);
+    // Both, two variables of the one decoration: MSF read twice, once
+    // for the input and once to AND the output with.
+    work = .{};
+    const both = try throughMesa(&work, &reference.glslc_sample_mask_both);
+    try testing.expectEqual(@as(usize, 1), countOf(both, "setmsf"));
+    try testing.expectEqual(@as(usize, 3), countOf(both, "msf"));
+    try testing.expect(both.writes_z and both.disable_ez);
+    // EarlyFragmentTests as declared, nothing promoting it either way: no
+    // Z, early Z left on, the SETMSF cutting the colours alone.
+    work = .{};
+    const early = try throughMesa(&work, &reference.glslc_sample_mask_early);
+    try testing.expectEqual(@as(usize, 1), countOf(early, "setmsf"));
+    try testing.expect(!early.writes_z and !early.disable_ez);
+    try testing.expectEqual(@as(usize, 0), countOf(early, "tlbu"));
+    try testing.expectEqual(@as(usize, 2), countOf(early, "vfpack tlb"));
+    try testing.expect(firstOf(early, "setmsf") < firstOf(early, "tlb"));
+}
+
+test "SampleMask on a vec4 is refused, on a third variable, and on two outputs (since 1.282)" {
+    var work: Work = .{};
+    const built_in = @intFromEnum(spirv.Decoration.built_in);
+    const sample_mask = @intFromEnum(spirv.BuiltIn.sample_mask);
+    // The colour (%9) SampleMask as well: a vec4, not an array of one.
+    try testing.expectError(Error.Type, compile(&work, &comptime patched(&patched(&reference.glslc_sample_mask, .decorate, 0, 1, built_in), .decorate, 0, 2, sample_mask)));
+    // In the program that has both, a third.
+    work = .{};
+    try testing.expectError(Error.Refused, compile(&work, &comptime patched(&patched(&reference.glslc_sample_mask_both, .decorate, 0, 1, built_in), .decorate, 0, 2, sample_mask)));
+    // In it, the input (%21) made an output, its pointer type's class and
+    // its own: two outputs.
+    work = .{};
+    const out_class = @intFromEnum(spirv.StorageClass.output);
+    try testing.expectError(Error.Refused, compile(&work, &comptime patched(&patched(&reference.glslc_sample_mask_both, .type_pointer, 3, 1, out_class), .variable, 3, 2, out_class)));
 }
 
 test "through Mesa's back end, FrontFacing is ADD of -1 and REVF, a bool, and HelperInvocation MSF pushed as zero, its condition made one" {

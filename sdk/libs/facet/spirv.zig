@@ -345,7 +345,7 @@ pub const ExecutionModel = enum(u32) { vertex = 0, tessellation_control = 1, tes
 pub const ExecutionMode = enum(u32) { origin_upper_left = 7, origin_lower_left = 8, early_fragment_tests = 9, depth_replacing = 12, depth_greater = 14, depth_less = 15, depth_unchanged = 16, local_size = 17, _ };
 pub const StorageClass = enum(u32) { uniform_constant = 0, input = 1, uniform = 2, output = 3, workgroup = 4, cross_workgroup = 5, private = 6, function = 7, push_constant = 9, _ };
 pub const Decoration = enum(u32) { relaxed_precision = 0, spec_id = 1, block = 2, buffer_block = 3, row_major = 4, col_major = 5, array_stride = 6, matrix_stride = 7, built_in = 11, no_perspective = 13, flat = 14, non_writable = 24, non_readable = 25, location = 30, input_attachment_index = 43, binding = 33, descriptor_set = 34, offset = 35, _ };
-pub const BuiltIn = enum(u32) { position = 0, point_size = 1, clip_distance = 3, cull_distance = 4, frag_coord = 15, point_coord = 16, front_facing = 17, frag_depth = 22, helper_invocation = 23, num_workgroups = 24, workgroup_size = 25, workgroup_id = 26, local_invocation_id = 27, global_invocation_id = 28, local_invocation_index = 29, vertex_index = 42, instance_index = 43, _ };
+pub const BuiltIn = enum(u32) { position = 0, point_size = 1, clip_distance = 3, cull_distance = 4, frag_coord = 15, point_coord = 16, front_facing = 17, sample_mask = 20, frag_depth = 22, helper_invocation = 23, num_workgroups = 24, workgroup_size = 25, workgroup_id = 26, local_invocation_id = 27, global_invocation_id = 28, local_invocation_index = 29, vertex_index = 42, instance_index = 43, _ };
 /// The instructions of the extended set GLSL.std.450, by the numbers its
 /// specification gives them (GLSL.std.450.h), which an OpExtInst names.
 /// Read out of glslc's modules as well: Normalize 69, FClamp 43, FMix 46,
@@ -913,6 +913,11 @@ pub const Seen = struct {
     /// (spirv_to_nir.c:5241-5244): the tests are made before the program
     /// runs, whatever it drops or writes (since 1.281).
     early_fragment_tests: bool = false,
+    /// Whether an output is decorated SampleMask, vtn's
+    /// FRAG_RESULT_SAMPLE_MASK (vtn_variables.c:1019-1023): the program
+    /// cuts the samples it is called for, and its depth waits for it as
+    /// for a discard (since 1.282).
+    writes_sample_mask: bool = false,
     /// How many instructions the body holds, the terminators among them.
     instructions: u32 = 0,
 };
@@ -944,32 +949,42 @@ pub const Profile = struct {
     image_operands: []const ImageOperands = &.{},
     /// How many ids it will make room for.
     most_ids: u32 = 1024,
+    /// Takes whatever a well-formed module holds, each `takes` answering
+    /// yes: `reading_profile`'s (since 1.282).
+    everything: bool = false,
 
     pub fn takes(profile: Profile, op: Op) bool {
+        if (profile.everything) return true;
         for (profile.opcodes) |each| if (each == op) return true;
         return false;
     }
     pub fn takesCapability(profile: Profile, capability: Capability) bool {
+        if (profile.everything) return true;
         for (profile.capabilities) |each| if (each == capability) return true;
         return false;
     }
     pub fn takesStorage(profile: Profile, class: StorageClass) bool {
+        if (profile.everything) return true;
         for (profile.storage_classes) |each| if (each == class) return true;
         return false;
     }
     pub fn takesDim(profile: Profile, dim: Dim) bool {
+        if (profile.everything) return true;
         for (profile.image_dims) |each| if (each == dim) return true;
         return false;
     }
     pub fn takesStorageFormat(profile: Profile, format: ImageFormat) bool {
+        if (profile.everything) return true;
         for (profile.storage_formats) |each| if (each == format) return true;
         return false;
     }
     pub fn takesStage(profile: Profile, stage: ExecutionModel) bool {
+        if (profile.everything) return true;
         for (profile.stages) |each| if (each == stage) return true;
         return false;
     }
     pub fn takesImageOperand(profile: Profile, operand: ImageOperands) bool {
+        if (profile.everything) return true;
         for (profile.image_operands) |each| if (each == operand) return true;
         return false;
     }
@@ -1041,6 +1056,14 @@ pub const facet_profile: Profile = .{
     .image_operands = &.{.const_offset},
     .most_ids = 1024,
 };
+
+/// A profile that refuses nothing a well-formed module may hold, for
+/// reading what a module says of itself (`Seen`) whatever a device takes:
+/// the cores' pipeline reads its fragment words' FragDepth,
+/// EarlyFragmentTests and SampleMask with it, which a module of opcodes
+/// outside facet's own format declares as well, integer arithmetic say
+/// (since 1.282). A module that is not one is still a fault.
+pub const reading_profile: Profile = .{ .opcodes = &.{}, .most_ids = most_ids, .everything = true };
 
 /// One instruction of a module.
 pub const Instruction = struct {
@@ -1117,6 +1140,9 @@ pub fn look(words: []const u32, profile: Profile) Outcome {
     var entry_points: u32 = 0;
     var modes: u32 = 0;
     var functions: u32 = 0;
+    // The variables decorated SampleMask, which of an input and an
+    // output each is said where it is declared (since 1.282).
+    var sample_masks: [2]u32 = @splat(0);
     // The ids of the pointer types declared, with the storage class each
     // points into, so that a variable's class is known from its type as
     // well as from its own operand.
@@ -1156,6 +1182,9 @@ pub fn look(words: []const u32, profile: Profile) Outcome {
                 // without it is cut short.
                 if (which == .location and operands.len < 3) return .{ .fault = .truncated_instruction };
                 if (which == .built_in and operands.len >= 3 and operands[2] == @intFromEnum(BuiltIn.frag_depth)) seen.writes_depth = true;
+                if (which == .built_in and operands.len >= 3 and operands[2] == @intFromEnum(BuiltIn.sample_mask)) {
+                    if (sample_masks[0] == 0) sample_masks[0] = operands[0] else sample_masks[1] = operands[0];
+                }
             },
             .type_image => {
                 if (operands.len < 8) return .{ .fault = .truncated_instruction };
@@ -1197,6 +1226,7 @@ pub fn look(words: []const u32, profile: Profile) Outcome {
                 if (operands.len < 3) return .{ .fault = .truncated_instruction };
                 const class: StorageClass = @enumFromInt(operands[2]);
                 if (!profile.takesStorage(class)) return .{ .fault = .storage_class_refused };
+                if (class == .output and operands[1] != 0 and (operands[1] == sample_masks[0] or operands[1] == sample_masks[1])) seen.writes_sample_mask = true;
                 switch (class) {
                     .input => seen.inputs += 1,
                     .output => seen.outputs += 1,
