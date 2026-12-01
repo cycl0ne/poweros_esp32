@@ -256,7 +256,11 @@
 //! the V3D lowers them as Mesa's NIR does (facet 1.277). The helper cases
 //! (since 1.124) are glslc's functions main calls, without -O, which keeps
 //! the calls, and their early returns; the V3D inlines them and lowers the
-//! returns as Mesa's vk_spirv_to_nir does (facet 1.278).
+//! returns as Mesa's vk_spirv_to_nir does (facet 1.278). The switch,
+//! private, copied and array length cases (since 1.125) are glslc's
+//! switch, its variables of the module's own and a runtime array's
+//! length, and a struct copied by an OpCopyMemory patched in; the V3D
+//! lowers them as Mesa's vtn does (facet 1.279).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -271,7 +275,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.124 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.125 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -944,6 +948,33 @@ fn robustReadFragment(fragments: *const shader.Fragments) callconv(.c) void {
             const value = robustVec4(values, 16 * ((y >> 5) & 7));
             inline for (0..3) |c| made[c][i] = row[c] * 0.5 + value[c] * 0.5;
         }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// `shipped_array_length`'s function, which the cores run and the V3D does
+/// not: the runtime array of three floats after the vec4 in binding 1 of
+/// `robust_read_set` has the range bound less 16 over 12 members; red is a
+/// quarter of that length, green the last member's first float and the
+/// vec4's first half and half, blue the last member's third, and alpha
+/// the colour's (since 1.125).
+fn arrayLengthFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    const bound = fragments.resources.storage(u8, 0, 1) orelse return;
+    const members = (bound.len -| 16) / 12;
+    if (members == 0) return;
+    const last_at = 16 + 12 * (members - 1);
+    const first_x: f32 = @bitCast(bound[0..4].*);
+    const last_a: f32 = @bitCast(bound[last_at..][0..4].*);
+    const last_c: f32 = @bitCast(bound[last_at + 8 ..][0..4].*);
+    const fixed = [3]f32{ @as(f32, @floatFromInt(members)) * 0.25, last_a * 0.5 + first_x * 0.5, last_c };
+    var planes_of = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = planes_of.at(quad);
+        const over = @as(shader.Pixels, @splat(1)) / planes[0];
+        const made = [4]shader.Pixels{ @splat(fixed[0]), @splat(fixed[1]), @splat(fixed[2]), planes[4] * over };
         var bytes: [4]@Vector(4, u32) = undefined;
         inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
         out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
@@ -1786,6 +1817,52 @@ const Shipped = struct {
             const alpha_part = b.select(b.greaterThan(t, half), three, quarter);
             const last = b.greaterThan(u, b.scalar(0.875));
             b.color(b.vector(&.{ b.select(last, quarter, red_part), b.select(last, half, green_part), b.select(last, three, blue_part), b.select(last, b.scalar(1), alpha_part) }));
+        }
+    });
+    /// What `shipped_switch` computes, for the cores, of the cell's column
+    /// x and row y: (0.5, 0.125, y / 16, 1) in columns 1 and 2, the
+    /// default's red 0.875 in columns 0, 6 and 7, green 0.625 in column 3,
+    /// which falls into 4, whose blue is 0.75, and 0.25 everywhere else,
+    /// alpha 1 (since 1.125).
+    const Switch = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const cell = Cell.of(b);
+            const x = cell.column;
+            const quarter = b.scalar(0.25);
+            const one_two = b.both(b.greaterThan(x, b.scalar(0.5)), b.lessThan(x, b.scalar(2.5)));
+            const by_default = b.either(b.lessThan(x, b.scalar(0.5)), b.greaterThan(x, b.scalar(5.5)));
+            const third = b.equal(x, b.scalar(3));
+            const third_fourth = b.either(third, b.equal(x, b.scalar(4)));
+            const red_part = b.select(one_two, b.scalar(0.5), b.select(by_default, b.scalar(0.875), quarter));
+            const green_part = b.select(one_two, b.scalar(0.125), b.select(third, b.scalar(0.625), quarter));
+            const blue_part = b.select(one_two, b.mul(cell.row, b.scalar(0.0625)), b.select(third_fourth, b.scalar(0.75), quarter));
+            b.color(b.vector(&.{ red_part, green_part, blue_part, b.scalar(1) }));
+        }
+    });
+    /// What `shipped_private` computes, for the cores, of the cell's column
+    /// x and row y: scale is a half times x / 8 + 0.5 times 1.5, red half
+    /// of it, green 0.1875, blue a quarter of it and alpha y / 16 + 0.25
+    /// (since 1.125).
+    const Private = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const cell = Cell.of(b);
+            const k = b.add(b.mul(cell.column, b.scalar(0.125)), b.scalar(0.5));
+            const scaled = b.mul(b.mul(b.scalar(0.5), k), b.scalar(1.5));
+            const alpha_part = b.add(b.mul(cell.row, b.scalar(0.0625)), b.scalar(0.25));
+            b.color(b.vector(&.{ b.mul(scaled, b.scalar(0.5)), b.scalar(0.1875), b.mul(scaled, b.scalar(0.25)), alpha_part }));
+        }
+    });
+    /// What `shipped_copied` computes, for the cores, of the cell's column
+    /// x and row y: red (x + y) / 16, green y / 16, blue x / 8 + 0.125 and
+    /// alpha 0.5 (since 1.125).
+    const Copied = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const cell = Cell.of(b);
+            const sixteenth = b.scalar(0.0625);
+            const green_part = b.mul(cell.row, sixteenth);
+            const red_part = b.add(b.mul(cell.column, sixteenth), green_part);
+            const blue_part = b.add(b.mul(cell.column, b.scalar(0.125)), b.scalar(0.125));
+            b.color(b.vector(&.{ red_part, green_part, blue_part, b.scalar(0.5) }));
         }
     });
     /// What `shipped_specialized` computes of `fragment_constants`, for
@@ -5164,6 +5241,12 @@ const shipped_entries = [_]shader.Entry{
     // Helpers called, and their early returns (since 1.124).
     Shipped.Calls.entry("shipped calls"),
     Shipped.EarlyReturn.entry("shipped early return"),
+    // A switch, Private variables, a copy and a runtime array's length
+    // (since 1.125).
+    Shipped.Switch.entry("shipped switch"),
+    Shipped.Private.entry("shipped private"),
+    Shipped.Copied.entry("shipped copied"),
+    shader.fragment("shipped array length", &arrayLengthFragment, 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -5535,6 +5618,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_specialized_vertices), shader.Spirv.of(&shipped_bool_vectors),     shader.Spirv.of(&shipped_bool_vector_branch),  shader.Spirv.of(&shipped_nan),
     shader.Spirv.of(&shipped_nan_compared),         shader.Spirv.of(&shipped_mod),              shader.Spirv.of(&shipped_quantize),            shader.Spirv.of(&shipped_dynamic),
     shader.Spirv.of(&shipped_dynamic_bools),        shader.Spirv.of(&shipped_carry),            shader.Spirv.of(&shipped_calls),               shader.Spirv.of(&shipped_early_return),
+    shader.Spirv.of(&shipped_switch),               shader.Spirv.of(&shipped_private),          shader.Spirv.of(&shipped_copied),              shader.Spirv.of(&shipped_array_length),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -10442,6 +10526,390 @@ const shipped_early_return = [_]u32{
     0x00000055, 0x000200F8, 0x00000052, 0x000200FE, 0x00000049, 0x000200F8,
     0x00000055, 0x000200FE, 0x00000023, 0x000200F8, 0x00000053, 0x000100FF,
     0x00010038,
+};
+
+/// "shipped switch", whose cores' half is `Shipped.Switch`: glslc -O's
+/// switch on the cell's column, its default first, a case of two values,
+/// one that falls into the next and one that only breaks, with phis in
+/// the case fallen into and at the merge (facet 1.279; since 1.125).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.279, and FacetBoth's "shipped switch": a switch on the cell's
+/// // column, the default first, two values to one case, a case that falls
+/// // through into the next, and one that only breaks.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec2 cell = floor(at * 8.0);
+///     int which = int(cell.x);
+///     vec4 c = vec4(0.25, 0.25, 0.25, 1.0);
+///     switch (which) {
+///     default:
+///         c.r = 0.875;
+///         break;
+///     case 1:
+///     case 2:
+///         c = vec4(0.5, 0.125, cell.y * 0.0625, 1.0);
+///         break;
+///     case 3:
+///         c.g = 0.625;
+///     case 4:
+///         c.b = 0.75;
+///         break;
+///     case 5:
+///         break;
+///     }
+///     outColor = c;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag switch.frag -o switch_O.spv   # 242 words
+/// spirv-val --target-env vulkan1.0 switch_O.spv   # no output, and 0
+/// ```
+const shipped_switch = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000049, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x0000003B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000003B, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000007, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x0004002B, 0x00000006, 0x0000000D, 0x41000000, 0x00040015, 0x00000010,
+    0x00000020, 0x00000001, 0x00040017, 0x00000019, 0x00000006, 0x00000004,
+    0x0004002B, 0x00000006, 0x0000001C, 0x3E800000, 0x0004002B, 0x00000006,
+    0x0000001D, 0x3F800000, 0x0007002C, 0x00000019, 0x0000001E, 0x0000001C,
+    0x0000001C, 0x0000001C, 0x0000001D, 0x0004002B, 0x00000006, 0x00000026,
+    0x3F600000, 0x0004002B, 0x00000006, 0x00000029, 0x3F000000, 0x0004002B,
+    0x00000006, 0x0000002A, 0x3E000000, 0x0004002B, 0x00000006, 0x0000002E,
+    0x3D800000, 0x0004002B, 0x00000006, 0x00000032, 0x3F200000, 0x0004002B,
+    0x00000006, 0x00000034, 0x3F400000, 0x00040020, 0x0000003A, 0x00000003,
+    0x00000019, 0x0004003B, 0x0000003A, 0x0000003B, 0x00000003, 0x0007002C,
+    0x00000019, 0x00000047, 0x00000026, 0x0000001C, 0x0000001C, 0x0000001D,
+    0x0007002C, 0x00000019, 0x00000048, 0x0000001C, 0x00000032, 0x0000001C,
+    0x0000001D, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003D, 0x00000007, 0x0000000C, 0x0000000B,
+    0x0005008E, 0x00000007, 0x0000000E, 0x0000000C, 0x0000000D, 0x0006000C,
+    0x00000007, 0x0000000F, 0x00000001, 0x00000008, 0x0000000E, 0x00050051,
+    0x00000006, 0x00000017, 0x0000000F, 0x00000000, 0x0004006E, 0x00000010,
+    0x00000018, 0x00000017, 0x000300F7, 0x00000025, 0x00000000, 0x000D00FB,
+    0x00000018, 0x00000020, 0x00000001, 0x00000021, 0x00000002, 0x00000021,
+    0x00000003, 0x00000022, 0x00000004, 0x00000023, 0x00000005, 0x00000024,
+    0x000200F8, 0x00000020, 0x000200F9, 0x00000025, 0x000200F8, 0x00000021,
+    0x00050051, 0x00000006, 0x0000002D, 0x0000000F, 0x00000001, 0x00050085,
+    0x00000006, 0x0000002F, 0x0000002D, 0x0000002E, 0x00070050, 0x00000019,
+    0x00000030, 0x00000029, 0x0000002A, 0x0000002F, 0x0000001D, 0x000200F9,
+    0x00000025, 0x000200F8, 0x00000022, 0x000200F9, 0x00000023, 0x000200F8,
+    0x00000023, 0x000700F5, 0x00000019, 0x00000045, 0x0000001E, 0x00000005,
+    0x00000048, 0x00000022, 0x00060052, 0x00000019, 0x00000044, 0x00000034,
+    0x00000045, 0x00000002, 0x000200F9, 0x00000025, 0x000200F8, 0x00000024,
+    0x000200F9, 0x00000025, 0x000200F8, 0x00000025, 0x000B00F5, 0x00000019,
+    0x00000046, 0x00000047, 0x00000020, 0x00000030, 0x00000021, 0x00000044,
+    0x00000023, 0x0000001E, 0x00000024, 0x0003003E, 0x0000003B, 0x00000046,
+    0x000100FD, 0x00010038,
+};
+
+/// "shipped private", whose cores' half is `Shipped.Private`: glslc's
+/// variables of the module's own, without -O, which keeps them Private:
+/// one given a value where it is declared, one of none, and a helper that
+/// writes both, called twice (facet 1.279; since 1.125).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.279: variables of the module's own (Private), as glslc writes
+/// // them without -O: one given a value where it is declared, which glslc
+/// // stores at the top of main, one of none, and a helper that writes
+/// // both, called twice.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// float scale = 0.5;
+/// vec2 shift;
+/// void grow(float k) {
+///     scale = scale * k;
+///     shift = vec2(k * 0.125, scale * 0.25);
+/// }
+/// void main() {
+///     vec2 cell = floor(at * 8.0);
+///     grow(cell.x * 0.125 + 0.5);
+///     grow(1.5);
+///     outColor = vec4(scale * 0.5, shift, cell.y * 0.0625 + 0.25);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag private.frag -o private.spv   # 374 words
+/// spirv-val --target-env vulkan1.0 private.spv   # no output, and 0
+/// ```
+const shipped_private = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000003E, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000001F, 0x00000031, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00050005, 0x0000000A, 0x776F7267,
+    0x3B316628, 0x00000000, 0x00030005, 0x00000009, 0x0000006B, 0x00040005,
+    0x0000000D, 0x6C616373, 0x00000065, 0x00040005, 0x00000014, 0x66696873,
+    0x00000074, 0x00040005, 0x0000001D, 0x6C6C6563, 0x00000000, 0x00030005,
+    0x0000001F, 0x00007461, 0x00040005, 0x0000002A, 0x61726170, 0x0000006D,
+    0x00040005, 0x0000002D, 0x61726170, 0x0000006D, 0x00050005, 0x00000031,
+    0x4374756F, 0x726F6C6F, 0x00000000, 0x00040047, 0x0000001F, 0x0000001E,
+    0x00000000, 0x00040047, 0x00000031, 0x0000001E, 0x00000000, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040020, 0x00000007, 0x00000007, 0x00000006, 0x00040021,
+    0x00000008, 0x00000002, 0x00000007, 0x00040020, 0x0000000C, 0x00000006,
+    0x00000006, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000006, 0x0004002B,
+    0x00000006, 0x0000000E, 0x3F000000, 0x00040017, 0x00000012, 0x00000006,
+    0x00000002, 0x00040020, 0x00000013, 0x00000006, 0x00000012, 0x0004003B,
+    0x00000013, 0x00000014, 0x00000006, 0x0004002B, 0x00000006, 0x00000016,
+    0x3E000000, 0x0004002B, 0x00000006, 0x00000019, 0x3E800000, 0x00040020,
+    0x0000001C, 0x00000007, 0x00000012, 0x00040020, 0x0000001E, 0x00000001,
+    0x00000012, 0x0004003B, 0x0000001E, 0x0000001F, 0x00000001, 0x0004002B,
+    0x00000006, 0x00000021, 0x41000000, 0x00040015, 0x00000024, 0x00000020,
+    0x00000000, 0x0004002B, 0x00000024, 0x00000025, 0x00000000, 0x0004002B,
+    0x00000006, 0x0000002C, 0x3FC00000, 0x00040017, 0x0000002F, 0x00000006,
+    0x00000004, 0x00040020, 0x00000030, 0x00000003, 0x0000002F, 0x0004003B,
+    0x00000030, 0x00000031, 0x00000003, 0x0004002B, 0x00000024, 0x00000035,
+    0x00000001, 0x0004002B, 0x00000006, 0x00000038, 0x3D800000, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003B, 0x0000001C, 0x0000001D, 0x00000007, 0x0004003B, 0x00000007,
+    0x0000002A, 0x00000007, 0x0004003B, 0x00000007, 0x0000002D, 0x00000007,
+    0x0003003E, 0x0000000D, 0x0000000E, 0x0004003D, 0x00000012, 0x00000020,
+    0x0000001F, 0x0005008E, 0x00000012, 0x00000022, 0x00000020, 0x00000021,
+    0x0006000C, 0x00000012, 0x00000023, 0x00000001, 0x00000008, 0x00000022,
+    0x0003003E, 0x0000001D, 0x00000023, 0x00050041, 0x00000007, 0x00000026,
+    0x0000001D, 0x00000025, 0x0004003D, 0x00000006, 0x00000027, 0x00000026,
+    0x00050085, 0x00000006, 0x00000028, 0x00000027, 0x00000016, 0x00050081,
+    0x00000006, 0x00000029, 0x00000028, 0x0000000E, 0x0003003E, 0x0000002A,
+    0x00000029, 0x00050039, 0x00000002, 0x0000002B, 0x0000000A, 0x0000002A,
+    0x0003003E, 0x0000002D, 0x0000002C, 0x00050039, 0x00000002, 0x0000002E,
+    0x0000000A, 0x0000002D, 0x0004003D, 0x00000006, 0x00000032, 0x0000000D,
+    0x00050085, 0x00000006, 0x00000033, 0x00000032, 0x0000000E, 0x0004003D,
+    0x00000012, 0x00000034, 0x00000014, 0x00050041, 0x00000007, 0x00000036,
+    0x0000001D, 0x00000035, 0x0004003D, 0x00000006, 0x00000037, 0x00000036,
+    0x00050085, 0x00000006, 0x00000039, 0x00000037, 0x00000038, 0x00050081,
+    0x00000006, 0x0000003A, 0x00000039, 0x00000019, 0x00050051, 0x00000006,
+    0x0000003B, 0x00000034, 0x00000000, 0x00050051, 0x00000006, 0x0000003C,
+    0x00000034, 0x00000001, 0x00070050, 0x0000002F, 0x0000003D, 0x00000033,
+    0x0000003B, 0x0000003C, 0x0000003A, 0x0003003E, 0x00000031, 0x0000003D,
+    0x000100FD, 0x00010038, 0x00050036, 0x00000002, 0x0000000A, 0x00000000,
+    0x00000008, 0x00030037, 0x00000007, 0x00000009, 0x000200F8, 0x0000000B,
+    0x0004003D, 0x00000006, 0x0000000F, 0x0000000D, 0x0004003D, 0x00000006,
+    0x00000010, 0x00000009, 0x00050085, 0x00000006, 0x00000011, 0x0000000F,
+    0x00000010, 0x0003003E, 0x0000000D, 0x00000011, 0x0004003D, 0x00000006,
+    0x00000015, 0x00000009, 0x00050085, 0x00000006, 0x00000017, 0x00000015,
+    0x00000016, 0x0004003D, 0x00000006, 0x00000018, 0x0000000D, 0x00050085,
+    0x00000006, 0x0000001A, 0x00000018, 0x00000019, 0x00050050, 0x00000012,
+    0x0000001B, 0x00000017, 0x0000001A, 0x0003003E, 0x00000014, 0x0000001B,
+    0x000100FD, 0x00010038,
+};
+
+/// "shipped copied", whose cores' half is `Shipped.Copied`: glslc's
+/// words, without -O, with the struct's copy made an OpCopyMemory and
+/// the chains into its array OpInBoundsAccessChains, which glslc never
+/// writes (facet 1.279; since 1.125).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.279: a struct of a vector, an array and a matrix copied whole,
+/// // which glslc writes as a load and a store, and the copy of it whose
+/// // load and store are made an OpCopyMemory and whose chains into the
+/// // array OpInBoundsAccessChains (copied.spvasm).
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// struct S {
+///     vec2 a;
+///     float b[2];
+///     mat2 m;
+/// };
+/// void main() {
+///     vec2 cell = floor(at * 8.0);
+///     S s;
+///     s.a = cell * 0.0625;
+///     s.b[0] = 0.25;
+///     s.b[1] = cell.x * 0.125;
+///     s.m = mat2(0.5, cell.y * 0.0625, 0.25, 0.75);
+///     S t = s;
+///     t.b[1] = t.b[1] + 0.125;
+///     outColor = vec4(t.a.x + t.m[0][1], t.a.y, t.b[1], t.m[1][1] - t.b[0]);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag copied.frag -o copied_twin.spv
+/// spirv-dis --raw-id copied_twin.spv > copied.spvasm
+/// # %54's load and its store into %53 made an OpCopyMemory, and the chains
+/// # %55 and %58 OpInBoundsAccessChains (by hand)
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 copied.spvasm -o copied.spv   # 451 words
+/// spirv-val --target-env vulkan1.0 copied.spv   # no output, and 0
+/// ```
+const shipped_copied = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x0000004D, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x0000003D, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00040005, 0x00000009, 0x6C6C6563,
+    0x00000000, 0x00030005, 0x0000000B, 0x00007461, 0x00030005, 0x00000014,
+    0x00000053, 0x00040006, 0x00000014, 0x00000000, 0x00000061, 0x00040006,
+    0x00000014, 0x00000001, 0x00000062, 0x00040006, 0x00000014, 0x00000002,
+    0x0000006D, 0x00030005, 0x00000016, 0x00000073, 0x00030005, 0x00000035,
+    0x00000074, 0x00050005, 0x0000003D, 0x4374756F, 0x726F6C6F, 0x00000000,
+    0x00040047, 0x0000000B, 0x0000001E, 0x00000000, 0x00040047, 0x0000003D,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000002, 0x00040020, 0x00000008, 0x00000007, 0x00000007,
+    0x00040020, 0x0000000A, 0x00000001, 0x00000007, 0x0004003B, 0x0000000A,
+    0x0000000B, 0x00000001, 0x0004002B, 0x00000006, 0x0000000D, 0x41000000,
+    0x00040015, 0x00000010, 0x00000020, 0x00000000, 0x0004002B, 0x00000010,
+    0x00000011, 0x00000002, 0x0004001C, 0x00000012, 0x00000006, 0x00000011,
+    0x00040018, 0x00000013, 0x00000007, 0x00000002, 0x0005001E, 0x00000014,
+    0x00000007, 0x00000012, 0x00000013, 0x00040020, 0x00000015, 0x00000007,
+    0x00000014, 0x00040015, 0x00000017, 0x00000020, 0x00000001, 0x0004002B,
+    0x00000017, 0x00000018, 0x00000000, 0x0004002B, 0x00000006, 0x0000001A,
+    0x3D800000, 0x0004002B, 0x00000017, 0x0000001D, 0x00000001, 0x0004002B,
+    0x00000006, 0x0000001E, 0x3E800000, 0x00040020, 0x0000001F, 0x00000007,
+    0x00000006, 0x0004002B, 0x00000010, 0x00000021, 0x00000000, 0x0004002B,
+    0x00000006, 0x00000024, 0x3E000000, 0x0004002B, 0x00000017, 0x00000027,
+    0x00000002, 0x0004002B, 0x00000006, 0x00000028, 0x3F000000, 0x0004002B,
+    0x00000010, 0x00000029, 0x00000001, 0x0004002B, 0x00000006, 0x0000002D,
+    0x3F400000, 0x0004002B, 0x00000006, 0x0000002E, 0x3F800000, 0x0004002B,
+    0x00000006, 0x0000002F, 0x00000000, 0x00040020, 0x00000033, 0x00000007,
+    0x00000013, 0x00040017, 0x0000003B, 0x00000006, 0x00000004, 0x00040020,
+    0x0000003C, 0x00000003, 0x0000003B, 0x0004003B, 0x0000003C, 0x0000003D,
+    0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003B, 0x00000008, 0x00000009, 0x00000007,
+    0x0004003B, 0x00000015, 0x00000016, 0x00000007, 0x0004003B, 0x00000015,
+    0x00000035, 0x00000007, 0x0004003D, 0x00000007, 0x0000000C, 0x0000000B,
+    0x0005008E, 0x00000007, 0x0000000E, 0x0000000C, 0x0000000D, 0x0006000C,
+    0x00000007, 0x0000000F, 0x00000001, 0x00000008, 0x0000000E, 0x0003003E,
+    0x00000009, 0x0000000F, 0x0004003D, 0x00000007, 0x00000019, 0x00000009,
+    0x0005008E, 0x00000007, 0x0000001B, 0x00000019, 0x0000001A, 0x00050041,
+    0x00000008, 0x0000001C, 0x00000016, 0x00000018, 0x0003003E, 0x0000001C,
+    0x0000001B, 0x00060041, 0x0000001F, 0x00000020, 0x00000016, 0x0000001D,
+    0x00000018, 0x0003003E, 0x00000020, 0x0000001E, 0x00050041, 0x0000001F,
+    0x00000022, 0x00000009, 0x00000021, 0x0004003D, 0x00000006, 0x00000023,
+    0x00000022, 0x00050085, 0x00000006, 0x00000025, 0x00000023, 0x00000024,
+    0x00060041, 0x0000001F, 0x00000026, 0x00000016, 0x0000001D, 0x0000001D,
+    0x0003003E, 0x00000026, 0x00000025, 0x00050041, 0x0000001F, 0x0000002A,
+    0x00000009, 0x00000029, 0x0004003D, 0x00000006, 0x0000002B, 0x0000002A,
+    0x00050085, 0x00000006, 0x0000002C, 0x0000002B, 0x0000001A, 0x00050050,
+    0x00000007, 0x00000030, 0x00000028, 0x0000002C, 0x00050050, 0x00000007,
+    0x00000031, 0x0000001E, 0x0000002D, 0x00050050, 0x00000013, 0x00000032,
+    0x00000030, 0x00000031, 0x00050041, 0x00000033, 0x00000034, 0x00000016,
+    0x00000027, 0x0003003E, 0x00000034, 0x00000032, 0x0003003F, 0x00000035,
+    0x00000016, 0x00060042, 0x0000001F, 0x00000037, 0x00000035, 0x0000001D,
+    0x0000001D, 0x0004003D, 0x00000006, 0x00000038, 0x00000037, 0x00050081,
+    0x00000006, 0x00000039, 0x00000038, 0x00000024, 0x00060042, 0x0000001F,
+    0x0000003A, 0x00000035, 0x0000001D, 0x0000001D, 0x0003003E, 0x0000003A,
+    0x00000039, 0x00060041, 0x0000001F, 0x0000003E, 0x00000035, 0x00000018,
+    0x00000021, 0x0004003D, 0x00000006, 0x0000003F, 0x0000003E, 0x00070041,
+    0x0000001F, 0x00000040, 0x00000035, 0x00000027, 0x00000018, 0x00000029,
+    0x0004003D, 0x00000006, 0x00000041, 0x00000040, 0x00050081, 0x00000006,
+    0x00000042, 0x0000003F, 0x00000041, 0x00060041, 0x0000001F, 0x00000043,
+    0x00000035, 0x00000018, 0x00000029, 0x0004003D, 0x00000006, 0x00000044,
+    0x00000043, 0x00060041, 0x0000001F, 0x00000045, 0x00000035, 0x0000001D,
+    0x0000001D, 0x0004003D, 0x00000006, 0x00000046, 0x00000045, 0x00070041,
+    0x0000001F, 0x00000047, 0x00000035, 0x00000027, 0x0000001D, 0x00000029,
+    0x0004003D, 0x00000006, 0x00000048, 0x00000047, 0x00060041, 0x0000001F,
+    0x00000049, 0x00000035, 0x0000001D, 0x00000018, 0x0004003D, 0x00000006,
+    0x0000004A, 0x00000049, 0x00050083, 0x00000006, 0x0000004B, 0x00000048,
+    0x0000004A, 0x00070050, 0x0000003B, 0x0000004C, 0x00000042, 0x00000044,
+    0x00000046, 0x0000004B, 0x0003003E, 0x0000003D, 0x0000004C, 0x000100FD,
+    0x00010038,
+};
+
+/// "shipped array length", whose cores' half is `arrayLengthFragment`:
+/// glslc -O's length of a runtime array of three floats after a vec4,
+/// through binding 1 of `robust_read_set`, whose range is 48 bytes: the
+/// V3D computes it of the range bound, as Mesa's
+/// lower_explicit_io_array_length does (facet 1.279; since 1.125).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped array length" (facet 1.279): the length of a
+/// // storage buffer's runtime array of three floats a member, after a vec4,
+/// // which the V3D computes from the range bound as Mesa does: the range
+/// // less 16, over 12. Through "shipped robust read"'s set, whose range of
+/// // the values is 48 bytes: 2. The last member is read at that length less
+/// // one, and the length goes into red.
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 ocolor;
+/// struct Triple {
+///     float a;
+///     float b;
+///     float c;
+/// };
+/// layout(set = 0, binding = 1, std430) readonly buffer Storage {
+///     vec4 first;
+///     Triple v[];
+/// } storage;
+/// void main() {
+///     int n = storage.v.length();
+///     Triple last = storage.v[n - 1];
+///     ocolor = vec4(float(n) * 0.25, last.a * 0.5 + storage.first.x * 0.5, last.c, vcolor.a);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag length.frag -o length_O.spv   # 276 words
+/// spirv-val --target-env vulkan1.0 length_O.spv   # no output, and 0
+/// ```
+const shipped_array_length = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000047, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000026, 0x00000038, 0x00030010,
+    0x00000004, 0x00000007, 0x00050048, 0x0000000B, 0x00000000, 0x00000023,
+    0x00000000, 0x00050048, 0x0000000B, 0x00000001, 0x00000023, 0x00000004,
+    0x00050048, 0x0000000B, 0x00000002, 0x00000023, 0x00000008, 0x00040047,
+    0x0000000C, 0x00000006, 0x0000000C, 0x00030047, 0x0000000D, 0x00000003,
+    0x00040048, 0x0000000D, 0x00000000, 0x00000018, 0x00050048, 0x0000000D,
+    0x00000000, 0x00000023, 0x00000000, 0x00040048, 0x0000000D, 0x00000001,
+    0x00000018, 0x00050048, 0x0000000D, 0x00000001, 0x00000023, 0x00000010,
+    0x00030047, 0x0000000F, 0x00000018, 0x00040047, 0x0000000F, 0x00000021,
+    0x00000001, 0x00040047, 0x0000000F, 0x00000022, 0x00000000, 0x00040047,
+    0x00000026, 0x0000001E, 0x00000000, 0x00040047, 0x00000038, 0x0000001E,
+    0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
+    0x00040015, 0x00000006, 0x00000020, 0x00000001, 0x00030016, 0x00000009,
+    0x00000020, 0x00040017, 0x0000000A, 0x00000009, 0x00000004, 0x0005001E,
+    0x0000000B, 0x00000009, 0x00000009, 0x00000009, 0x0003001D, 0x0000000C,
+    0x0000000B, 0x0004001E, 0x0000000D, 0x0000000A, 0x0000000C, 0x00040020,
+    0x0000000E, 0x00000002, 0x0000000D, 0x0004003B, 0x0000000E, 0x0000000F,
+    0x00000002, 0x00040015, 0x00000010, 0x00000020, 0x00000000, 0x0004002B,
+    0x00000006, 0x00000016, 0x00000001, 0x00040020, 0x00000019, 0x00000002,
+    0x0000000B, 0x0004002B, 0x00000006, 0x0000001D, 0x00000000, 0x00040020,
+    0x00000025, 0x00000003, 0x0000000A, 0x0004003B, 0x00000025, 0x00000026,
+    0x00000003, 0x0004002B, 0x00000009, 0x00000029, 0x3E800000, 0x0004002B,
+    0x00000009, 0x0000002D, 0x3F000000, 0x0004002B, 0x00000010, 0x0000002F,
+    0x00000000, 0x00040020, 0x00000030, 0x00000002, 0x00000009, 0x00040020,
+    0x00000037, 0x00000001, 0x0000000A, 0x0004003B, 0x00000037, 0x00000038,
+    0x00000001, 0x0004002B, 0x00000010, 0x00000039, 0x00000003, 0x00040020,
+    0x0000003A, 0x00000001, 0x00000009, 0x0004002B, 0x00000010, 0x00000043,
+    0x00000002, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x00050044, 0x00000010, 0x00000011, 0x0000000F,
+    0x00000001, 0x0004007C, 0x00000006, 0x00000012, 0x00000011, 0x00050082,
+    0x00000006, 0x00000018, 0x00000012, 0x00000016, 0x00060041, 0x00000019,
+    0x0000001A, 0x0000000F, 0x00000016, 0x00000018, 0x00050041, 0x00000030,
+    0x00000041, 0x0000001A, 0x0000002F, 0x0004003D, 0x00000009, 0x00000042,
+    0x00000041, 0x00050041, 0x00000030, 0x00000044, 0x0000001A, 0x00000043,
+    0x0004003D, 0x00000009, 0x00000045, 0x00000044, 0x0004006F, 0x00000009,
+    0x00000028, 0x00000012, 0x00050085, 0x00000009, 0x0000002A, 0x00000028,
+    0x00000029, 0x00060041, 0x00000030, 0x00000031, 0x0000000F, 0x0000001D,
+    0x0000002F, 0x0004003D, 0x00000009, 0x00000032, 0x00000031, 0x00050081,
+    0x00000009, 0x00000046, 0x00000042, 0x00000032, 0x00050085, 0x00000009,
+    0x00000034, 0x0000002D, 0x00000046, 0x00050041, 0x0000003A, 0x0000003B,
+    0x00000038, 0x00000039, 0x0004003D, 0x00000009, 0x0000003C, 0x0000003B,
+    0x00070050, 0x0000000A, 0x0000003D, 0x0000002A, 0x00000034, 0x00000045,
+    0x0000003C, 0x0003003E, 0x00000026, 0x0000003D, 0x000100FD, 0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -19673,7 +20141,36 @@ const call_throughs = [_]Through{
     },
 };
 
-const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs ++ line_throughs ++ debug_throughs ++ truth_throughs ++ bool_vector_throughs ++ nan_throughs ++ remainder_throughs ++ call_throughs;
+/// A switch, variables of the module's own and a struct copied, drawn
+/// through the V3D's `shipped_switch`, `shipped_private` and
+/// `shipped_copied`, which it lowers as Mesa's vtn does, beside their
+/// `Shipped` twins on the cores: the texture bound is not read (facet
+/// 1.279; since 1.125).
+const switch_throughs = [_]Through{
+    .{
+        .label = "shipped switch",
+        .what = "a switch whose default is first, a case of two values, one that falls through and one that only breaks",
+        .fragment = "shipped switch",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped private",
+        .what = "Private variables, one initialized, written by a helper called twice",
+        .fragment = "shipped private",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped copied",
+        .what = "a struct of a vector, an array and a matrix copied by an OpCopyMemory",
+        .fragment = "shipped copied",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+};
+
+const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs ++ line_throughs ++ debug_throughs ++ truth_throughs ++ bool_vector_throughs ++ nan_throughs ++ remainder_throughs ++ call_throughs ++ switch_throughs;
 
 /// What the shadow-map cases compare with (`Cases.shadowed`): the
 /// reference less than the depth, and greater (since 1.14).
@@ -22997,6 +23494,20 @@ const Cases = struct {
         side.draw(quad_at, 6);
         side.end();
     }
+    /// The two triangles and the quad drawn by "shipped array length"
+    /// through `robust_read_set`, whose storage buffer's runtime array the
+    /// fragment program takes the length of: one colour, but for the
+    /// alpha. On the V3D of the range bound, as Mesa's
+    /// lower_explicit_io_array_length computes it (facet 1.279); run with
+    /// and without ROBUST (since 1.125).
+    fn shippedArrayLength(side: *Side) Failure!void {
+        side.begin(.{});
+        try side.use(.{ .vertex = "as it is", .fragment = "shipped array length", .layout = side.indexed_layout.? });
+        side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.indexed_layout.?, 0, 1, @ptrCast(&side.robust_read_set), 0, null);
+        side.draw(clockwise_at, 6);
+        side.draw(quad_at, 6);
+        side.end();
+    }
     /// The quad drawn as vertices 0 to 5 by "shipped robust vertex"
     /// through `robust_vertex_set`, "shipped smooth" mixing its colour:
     /// the first triangle's corners moved each by its own shift, the
@@ -25038,6 +25549,9 @@ const cases = [_]Case{
     // ranges bound, likewise.
     .{ .name = "shipped robust read", .run = &Cases.shippedRobustRead, .robust = true },
     .{ .name = "shipped robust vertex", .run = &Cases.shippedRobustVertex, .robust = true },
+    // 1.125: a runtime array's length of the range bound, which the V3D
+    // computes since facet 1.279.
+    .{ .name = "shipped array length", .run = &Cases.shippedArrayLength },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles
