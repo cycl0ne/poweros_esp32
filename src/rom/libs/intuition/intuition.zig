@@ -13176,3 +13176,71 @@ test "screens: opened on the board named, put in the mode asked for where first,
     here.down(ib);
     try tearDown(ib);
 }
+
+test "depth on each display: to front, to back and pulled down within its own, the other display as it is" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const sc = intuition.screens;
+    const it = ib.iface();
+    const gb: *kgraphics.GraphicsBase = @ptrCast(@alignCast(ib.graphics_base));
+    const rb: *sdk.interface.rtg.RtgBase = @ptrCast(@alignCast(gb.rtg_base));
+    const format = sdk.rtg.PixelFormat.rgb565;
+
+    // A screen on the first board, two on a second one.
+    const here = try Display.up(ib);
+    const desk = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("Desk") }, .{} }).?;
+    const desktop: *_kscreen.Screen = @ptrCast(@alignCast(desk));
+    const state = here.state;
+    state.system_memory = true;
+    state.region_size = 16 * 1024;
+    const board = fake.makeDisplay(state, 48, 32, format) orelse return error.NoBoard;
+    state.system_memory = false;
+    state.region_size = state.region_bytes;
+    const on_board = [_]TagItem{ .{ .tag = sc.SA_Board, .data = @intFromPtr(board) }, .{} };
+    const back = it.OpenScreenTagList(&on_board).?;
+    const front = it.OpenScreenTagList(&on_board).?;
+    const behind: *_kscreen.Screen = @ptrCast(@alignCast(back));
+    const ahead: *_kscreen.Screen = @ptrCast(@alignCast(front));
+    const there = _kscreen.displayOf(ib, board).?;
+    try testing.expectEqual(ahead.bitmap, board.showing.?);
+    try testing.expectEqual(desktop.bitmap, here.board.showing.?);
+
+    // To the back of its display: the one behind it is shown there; the
+    // desktop's display is left as it is.
+    it.ScreenToBack(front);
+    try testing.expectEqual(behind, _kscreen.frontOn(ib, there).?);
+    try testing.expectEqual(behind.bitmap, board.showing.?);
+    try testing.expectEqual(desktop.bitmap, here.board.showing.?);
+    // And to its front again, by ScreenDepth as the depth gadget does it.
+    it.ScreenDepth(front, sc.SDEPTH_TOFRONT);
+    try testing.expectEqual(ahead, _kscreen.frontOn(ib, there).?);
+    try testing.expectEqual(ahead.bitmap, board.showing.?);
+    try testing.expectEqual(desktop.bitmap, here.board.showing.?);
+
+    // The desktop to the front: it was its display's front already, and
+    // the other display keeps its own.
+    it.ScreenToFront(desk);
+    try testing.expectEqual(desktop, _kscreen.frontOn(ib, _kscreen.displayOf(ib, here.board).?).?);
+    try testing.expectEqual(ahead, _kscreen.frontOn(ib, there).?);
+    try testing.expectEqual(ahead.bitmap, board.showing.?);
+    try testing.expectEqual(desktop.bitmap, here.board.showing.?);
+
+    // Pulled down, the front screen shows the one behind it above it, on
+    // its display alone.
+    _kscreen.moveTo(ib, ahead, 16);
+    try testing.expect(bandedOn(ib, board));
+    try testing.expect(!bandedOn(ib, here.board));
+    try testing.expectEqual(behind, _kscreen.screenAtLine(ib, there, 15).?);
+    try testing.expectEqual(ahead, _kscreen.screenAtLine(ib, there, 16).?);
+    try testing.expectEqual(desktop.bitmap, here.board.showing.?);
+    _kscreen.moveTo(ib, ahead, 0);
+    try testing.expect(!bandedOn(ib, board));
+    try testing.expectEqual(ahead.bitmap, board.showing.?);
+
+    try testing.expect(it.CloseScreen(front));
+    try testing.expect(it.CloseScreen(back));
+    try testing.expect(it.CloseScreen(desk));
+    rb.FreeBitMap(rb.BoardDisplayBitMap(board).?);
+    here.down(ib);
+    try tearDown(ib);
+}

@@ -52,9 +52,9 @@ its own, with a title bar, a font, a set of pens and a
 open on one display, as many as its memory holds; the display shows the
 one in front (`ScreenToFront`, `ScreenToBack`), and that one can be
 pulled down by its bar to show the one behind. Two keys are the
-screens' and never reach a window: left-Amiga-M sends the front screen
-of the display the pointer is on to the back, and left-Amiga-N brings
-the Workbench screen to the front.
+screens' and never reach a window: the left command key with M sends
+the front screen of the display the pointer is on to the back, and with
+N brings the Workbench screen to the front.
 
 Each monitor is a display of its own, one of rtg.library's boards
 (`C:Rtg` lists them). A screen opens on the board `SA_Board` names, or
@@ -1089,7 +1089,7 @@ _ = ib.SetMenuStrip(window, strip);
 defer ib.ClearMenuStrip(window);
 ```
 
-`comm_key` is an item's shortcut: the right-Amiga key with that
+`comm_key` is an item's shortcut: the right command key with that
 character - its first, in UTF-8, matched whatever case it is typed in -
 picks it without the menus being shown, and the panel shows it
 at the item's right (`NM_COMMANDSTRING` shows `comm_key` as words
