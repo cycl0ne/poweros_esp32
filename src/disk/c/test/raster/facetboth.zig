@@ -267,7 +267,10 @@
 //! V3D reads them as Mesa does (facet 1.280). It draws a point or a line
 //! as a rectangle of two triangles, front facing by their winding under
 //! either front face, a point's carrying the two varyings the hardware
-//! gives a point primitive.
+//! gives a point primitive. The depth cases (since 1.127) are glslc's
+//! FragDepth, plain and under EarlyFragmentTests; the V3D writes the one
+//! to the tile buffer as a Z of each pixel's own and tests the other
+//! before the program, as Mesa does (facet 1.281).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -282,7 +285,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.126 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.127 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -1056,6 +1059,27 @@ fn pointCoordFragment(fragments: *const shader.Fragments) callconv(.c) void {
             made[0][i] = s.origin + s.dx * x + s.dy * y;
             made[1][i] = t.origin + t.dx * x + t.dy * y;
         }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// `shipped_frag_depth`'s function, and `shipped_frag_depth_early`'s,
+/// which the cores run and the V3D does not: the colour the vertices
+/// carry, and 1 less its blue as the pixel's depth
+/// (`shader.Fragments.depths`), which under the early one's words is not
+/// read (since 1.127).
+fn fragDepthFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    const unit: shader.Pixels = @splat(1);
+    var planes_of = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count], fragments.depths[0..fragments.count]) |quad, *out, *quad_depths| {
+        const planes = planes_of.at(quad);
+        const over = unit / planes[0];
+        var made: [4]shader.Pixels = undefined;
+        inline for (&made, 0..) |*each, c| each.* = planes[1 + c] * over;
+        quad_depths.* = unit - made[2];
         var bytes: [4]@Vector(4, u32) = undefined;
         inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
         out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
@@ -5346,6 +5370,9 @@ const shipped_entries = [_]shader.Entry{
     shader.fragment("shipped helper", &helperFragment, 4),
     shader.fragment("shipped point coord", &pointCoordFragment, 4),
     shader.vertex("shipped point own", &pointOwnVertex, 4),
+    // FragDepth, plain and under EarlyFragmentTests (since 1.127).
+    shader.fragment("shipped frag depth", &fragDepthFragment, 4),
+    shader.fragment("shipped frag depth early", &fragDepthFragment, 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -5719,6 +5746,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_dynamic_bools),        shader.Spirv.of(&shipped_carry),            shader.Spirv.of(&shipped_calls),               shader.Spirv.of(&shipped_early_return),
     shader.Spirv.of(&shipped_switch),               shader.Spirv.of(&shipped_private),          shader.Spirv.of(&shipped_copied),              shader.Spirv.of(&shipped_array_length),
     shader.Spirv.of(&shipped_front_facing),         shader.Spirv.of(&shipped_helper),           shader.Spirv.of(&shipped_point_coord),         shader.Spirv.of(&shipped_point_own),
+    shader.Spirv.of(&shipped_frag_depth),           shader.Spirv.of(&shipped_frag_depth_early),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -11255,6 +11283,108 @@ const shipped_point_own = [_]u32{
     0x00000019, 0x00050085, 0x00000006, 0x0000001C, 0x0000001A, 0x0000001B,
     0x0003003E, 0x00000029, 0x0000001C, 0x0004003D, 0x00000007, 0x00000020,
     0x00000016, 0x0003003E, 0x0000001F, 0x00000020, 0x000100FD, 0x00010038,
+};
+
+/// "shipped frag depth", whose cores' half is `fragDepthFragment`: glslc's
+/// FragDepth, 1 less the colour's blue, which the V3D writes to the tile
+/// buffer as a Z of each pixel's own (facet 1.281; since 1.127). The V3D's
+/// host tests' glslc_frag_depth.
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     color = vcolor;
+///     gl_FragDepth = 1.0 - vcolor.b;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag frag_depth.frag -o frag_depth.spv   # 166 words
+/// spirv-val --target-env vulkan1.0 frag_depth.spv   # no output, and 0
+/// ```
+const shipped_frag_depth = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000016, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000B, 0x0000000E,
+    0x00030010, 0x00000004, 0x00000007, 0x00030010, 0x00000004, 0x0000000C,
+    0x00030003, 0x00000002, 0x000001C2, 0x000A0004, 0x475F4C47, 0x4C474F4F,
+    0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C, 0x7269645F, 0x69746365,
+    0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F, 0x6E695F45, 0x64756C63,
+    0x69645F65, 0x74636572, 0x00657669, 0x00040005, 0x00000004, 0x6E69616D,
+    0x00000000, 0x00040005, 0x00000009, 0x6F6C6F63, 0x00000072, 0x00040005,
+    0x0000000B, 0x6C6F6376, 0x0000726F, 0x00060005, 0x0000000E, 0x465F6C67,
+    0x44676172, 0x68747065, 0x00000000, 0x00040047, 0x00000009, 0x0000001E,
+    0x00000000, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000, 0x00040047,
+    0x0000000E, 0x0000000B, 0x00000016, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017,
+    0x00000007, 0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003,
+    0x00000007, 0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00040020,
+    0x0000000A, 0x00000001, 0x00000007, 0x0004003B, 0x0000000A, 0x0000000B,
+    0x00000001, 0x00040020, 0x0000000D, 0x00000003, 0x00000006, 0x0004003B,
+    0x0000000D, 0x0000000E, 0x00000003, 0x0004002B, 0x00000006, 0x0000000F,
+    0x3F800000, 0x00040015, 0x00000010, 0x00000020, 0x00000000, 0x0004002B,
+    0x00000010, 0x00000011, 0x00000002, 0x00040020, 0x00000012, 0x00000001,
+    0x00000006, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003D, 0x00000007, 0x0000000C, 0x0000000B,
+    0x0003003E, 0x00000009, 0x0000000C, 0x00050041, 0x00000012, 0x00000013,
+    0x0000000B, 0x00000011, 0x0004003D, 0x00000006, 0x00000014, 0x00000013,
+    0x00050083, 0x00000006, 0x00000015, 0x0000000F, 0x00000014, 0x0003003E,
+    0x0000000E, 0x00000015, 0x000100FD, 0x00010038,
+};
+
+/// "shipped frag depth early", whose cores' half is `fragDepthFragment`:
+/// the same under EarlyFragmentTests, whose depth is the rasterizer's and
+/// tested before the program (facet 1.281; since 1.127). The V3D's host
+/// tests' glslc_frag_depth_early.
+///
+/// ```glsl
+/// #version 450
+/// layout(early_fragment_tests) in;
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     color = vcolor;
+///     gl_FragDepth = 1.0 - vcolor.b;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag frag_depth_early.frag -o frag_depth_early.spv   # 169 words
+/// spirv-val --target-env vulkan1.0 frag_depth_early.spv   # no output, and 0
+/// ```
+const shipped_frag_depth_early = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000016, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000B, 0x0000000E,
+    0x00030010, 0x00000004, 0x00000007, 0x00030010, 0x00000004, 0x00000009,
+    0x00030010, 0x00000004, 0x0000000C, 0x00030003, 0x00000002, 0x000001C2,
+    0x000A0004, 0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79,
+    0x656E696C, 0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47,
+    0x4C474F4F, 0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669,
+    0x00040005, 0x00000004, 0x6E69616D, 0x00000000, 0x00040005, 0x00000009,
+    0x6F6C6F63, 0x00000072, 0x00040005, 0x0000000B, 0x6C6F6376, 0x0000726F,
+    0x00060005, 0x0000000E, 0x465F6C67, 0x44676172, 0x68747065, 0x00000000,
+    0x00040047, 0x00000009, 0x0000001E, 0x00000000, 0x00040047, 0x0000000B,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000000E, 0x0000000B, 0x00000016,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000003, 0x00040020, 0x0000000A, 0x00000001, 0x00000007,
+    0x0004003B, 0x0000000A, 0x0000000B, 0x00000001, 0x00040020, 0x0000000D,
+    0x00000003, 0x00000006, 0x0004003B, 0x0000000D, 0x0000000E, 0x00000003,
+    0x0004002B, 0x00000006, 0x0000000F, 0x3F800000, 0x00040015, 0x00000010,
+    0x00000020, 0x00000000, 0x0004002B, 0x00000010, 0x00000011, 0x00000002,
+    0x00040020, 0x00000012, 0x00000001, 0x00000006, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x00000007, 0x0000000C, 0x0000000B, 0x0003003E, 0x00000009, 0x0000000C,
+    0x00050041, 0x00000012, 0x00000013, 0x0000000B, 0x00000011, 0x0004003D,
+    0x00000006, 0x00000014, 0x00000013, 0x00050083, 0x00000006, 0x00000015,
+    0x0000000F, 0x00000014, 0x0003003E, 0x0000000E, 0x00000015, 0x000100FD,
+    0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -23886,6 +24016,26 @@ const Cases = struct {
         side.draw(points_at, 4);
         side.end();
     }
+    /// The near triangle in red; the far one, blue, through `fragment`,
+    /// whose depth is 1 less its blue, 0; then the near one again. With
+    /// "shipped frag depth" the blue is tested and written at 0, in front
+    /// of the red, which the second red does not pass; with "shipped frag
+    /// depth early" it is tested at its own 0.75 before the program, and
+    /// the red stays in front (since 1.127).
+    fn shippedFragDepth(comptime fragment: [*:0]const u8) *const fn (side: *Side) Failure!void {
+        return &struct {
+            fn run(side: *Side) Failure!void {
+                side.begin(.{});
+                try side.use(.{ .test_depth = true, .write_depth = true });
+                side.draw(near_at, 3);
+                try side.use(.{ .vertex = "as it is", .fragment = fragment, .test_depth = true, .write_depth = true });
+                side.draw(far_at, 3);
+                try side.use(.{ .test_depth = true, .write_depth = true });
+                side.draw(near_at, 3);
+                side.end();
+            }
+        }.run;
+    }
     /// The quad drawn as vertices 0 to 5 by "shipped robust vertex"
     /// through `robust_vertex_set`, "shipped smooth" mixing its colour:
     /// the first triangle's corners moved each by its own shift, the
@@ -25937,6 +26087,10 @@ const cases = [_]Case{
     .{ .name = "shipped front facing, counter-clockwise the front", .run = Cases.shippedFrontFacing(.counter_clockwise) },
     .{ .name = "shipped helper", .run = Cases.shipped("as it is", "shipped helper", false, clockwise_at) },
     .{ .name = "shipped point coord", .run = &Cases.shippedPointCoord },
+    // 1.127: FragDepth, plain and under EarlyFragmentTests, which the V3D
+    // writes and keeps since facet 1.281.
+    .{ .name = "shipped frag depth", .run = Cases.shippedFragDepth("shipped frag depth") },
+    .{ .name = "shipped frag depth, early tests", .run = Cases.shippedFragDepth("shipped frag depth early") },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles

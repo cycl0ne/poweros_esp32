@@ -1874,6 +1874,17 @@ pub const Fragments = extern struct {
     /// size a pixel and half a pixel in at the corner (lp_setup_point.c:
     /// 107-160). Zero where the draw makes no points. Since 1.280.
     point: [2]Plane = @splat(.{ .origin = 0, .dx = 0, .dy = 0 }),
+    /// Where a function whose SPIR-V writes FragDepth writes each quad's
+    /// pixels' depth, 0 to 1 as Vulkan's, in the order of `covered`'s bits:
+    /// what the depth test is made at once it has run, as llvmpipe tests
+    /// the shader's own z (lp_state_fs.c:1361-1380). Each pixel's is
+    /// undefined until the function writes it, as a Vulkan shader's
+    /// FragDepth is that writes it on one path and not another. Where the
+    /// SPIR-V declares EarlyFragmentTests too, the depth is the
+    /// rasterizer's and what the function writes here is not read; one
+    /// whose SPIR-V does not write FragDepth must not write here at all.
+    /// Since 1.281.
+    depths: [*][4]f32 = undefined,
 
     /// Where colour attachment `output`'s `count` quads of four words a
     /// pixel go, for a function that writes them (`values`). An `output`

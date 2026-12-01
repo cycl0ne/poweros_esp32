@@ -9016,4 +9016,42 @@ pub const LIBRARY_VERSION = 1;
 /// 8 (V3D-only); a triangle drawn as its edges or corners is front facing
 /// whatever its winding, on both devices, llvmpipe's
 /// draw_will_inject_frontface not being there (facet-wide).
-pub const LIBRARY_REVISION = 280;
+///
+/// 281: **FragDepth, the depth layouts and EarlyFragmentTests**
+/// (docs/facet-vulkan10.md item 59), which the V3D's profile refused:
+/// - FragDepth, vtn's FRAG_RESULT_DEPTH (vtn_variables.c:1031-1034), a
+///   float out copied out where the program ends as a colour is,
+///   ntq_emit_color_write's MOV (nir_to_vir.c:3020-3029); emit_frag_end
+///   promotes no program that writes it (:2072-2080) and writes it to TLBU
+///   as a Z of each pixel's own, TLB_V42_DEPTH_TYPE_PER_PIXEL
+///   (:2098-2110), the shader record told it writes Z and early Z off; a
+///   program of FragDepth and no colour, a depth-only pass's, its Z the
+///   one TLB write;
+/// - EarlyFragmentTests (spirv_to_nir.c:5241-5244), which emit_frag_end
+///   starts from and its promotion sets either way, late again in a
+///   program that discards, v3dv having no can_earlyz_with_discard
+///   (nir_to_vir.c:2072-2080);
+/// - DepthReplacing, DepthGreater, DepthLess and DepthUnchanged, which vtn
+///   reads into info.fs.depth_layout (spirv_to_nir.c:5269-5285) and no
+///   broadcom code reads.
+/// The cores take both from the words shipped beside the function
+/// (`spirv.Seen.writes_depth`, `.early_fragment_tests`), as llvmpipe goes
+/// by outputs_written and info.fs.early_fragment_tests (lp_state_fs.c:
+/// 767-791): a function whose words write FragDepth writes each pixel's
+/// depth into `shader.Fragments.depths`, and the draw goes by the pixel,
+/// tested after the function at those depths, held to 0 to 1 (a NaN to
+/// 0) and to the viewport's range where it clamps (lp_build_depth_clamp,
+/// :350-404, :1361-1380), each sample of a pixel given the pixel's
+/// (:1259-1268); under EarlyFragmentTests the tests and the depth write
+/// come before the function, whatever it drops or writes (:767-768).
+/// Refused (V3D-only): EarlyFragmentTests in a program that writes no
+/// colour the subpass takes and no Z, which would leave no TLB write
+/// (nir_to_vir.c:2123-2128); the cores draw it.
+/// Left out: EarlyFragmentTests in a program that discards is tested late
+/// on the V3D, by v3d's promotion, and early on the cores, by llvmpipe's
+/// depth modes, so a pixel it drops leaves its depth behind on the cores
+/// alone (V3D-only); FragDepth of a NaN, undefined in Vulkan, is 0 on the
+/// cores and what the TLB makes of it on the V3D (facet-wide); a function
+/// shipped without words writes no depth, no entry word saying it does
+/// (facet-wide).
+pub const LIBRARY_REVISION = 281;

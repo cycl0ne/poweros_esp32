@@ -2521,6 +2521,16 @@ pub const Work = struct {
     position_variable: u16 = none,
     point_size_variable: u16 = none,
     position: u16 = none,
+    /// A fragment program's FragDepth, vtn's FRAG_RESULT_DEPTH
+    /// (vtn_variables.c:1031-1034): the variable the decoration names,
+    /// and the variable of the function's own it is copied out of where
+    /// the program ends (`copyOutputs`; since 1.281).
+    frag_depth_variable: u16 = none,
+    frag_depth_local: u16 = none,
+    /// The program declares EarlyFragmentTests, vtn's
+    /// info.fs.early_fragment_tests (spirv_to_nir.c:5241-5244), which
+    /// `to_vir.emitFragEnd` starts from (since 1.281).
+    early_fragment_tests: bool = false,
     /// A vertex program's VertexIndex and InstanceIndex variables (since
     /// 1.192), or a compute program's NumWorkgroups, WorkgroupId,
     /// LocalInvocationId, GlobalInvocationId and LocalInvocationIndex
@@ -2878,6 +2888,7 @@ fn compileRead(work: *Work, allocator: std.mem.Allocator, compiler: *const vir.C
         error.OutOfMemory => error.OutOfMemory,
         error.Registers => Error.Registers,
         error.Invalid => Error.Invalid,
+        error.Outputs => Error.Outputs,
     };
     defer program.destroy();
     const c = program.c;
@@ -3334,6 +3345,18 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     try localSize(work, operands[2..5].*);
                     continue;
                 }
+                if (work.stage == .fragment) switch (mode) {
+                    // EarlyFragmentTests (spirv_to_nir.c:5241-5244), and
+                    // the depth layouts, which vtn reads into
+                    // info.fs.depth_layout (:5269-5285) and v3d does not
+                    // read (since 1.281).
+                    .early_fragment_tests => {
+                        work.early_fragment_tests = true;
+                        continue;
+                    },
+                    .depth_replacing, .depth_greater, .depth_less, .depth_unchanged => continue,
+                    else => {},
+                };
                 if (mode != .origin_upper_left or work.stage == .gl_compute) return Error.Refused;
             },
             .decorate => {
@@ -3979,6 +4002,20 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                     } else if (operands.len != 3) return Error.Body;
                     continue;
                 }
+                if (id == work.frag_depth_variable) {
+                    // FragDepth: a float out, the variable of the
+                    // function's own nir_lower_io_vars_to_temporaries
+                    // makes of it, as of a colour (since 1.281).
+                    if (class != .output) return Error.Refused;
+                    if (isIntegerType(work, pointee) or try kindOf(work, pointee) != .f32x1) return Error.Type;
+                    if (operands.len != 3) return Error.Body;
+                    work.frag_depth_local = try outputLocal(work, .f32x1);
+                    work.thing[id] = .variable;
+                    work.class[id] = @intCast(@intFromEnum(class));
+                    work.points[id] = work.frag_depth_local;
+                    work.wide[id] = 1;
+                    continue;
+                }
                 if (class == .output and work.stage == .vertex and (id == work.position_variable or id == work.point_size_variable)) {
                     // A Position or PointSize of a variable of its own:
                     // the variable of the function's own that
@@ -4516,8 +4553,11 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
     try interpolatedVaryings(work);
     if (work.stage == .vertex) return finishVertex(work);
     if (work.stage == .gl_compute) return finishCompute(work);
-    if (work.output_count == 0) return Error.Outputs;
-    if (std.mem.allEqual(u16, &work.stored, none)) return Error.NoColor;
+    // A program that writes FragDepth and no colour, a depth-only pass's,
+    // is compiled as Mesa's is, its Z the one TLB write (since 1.281).
+    const depth_only = writesFragDepth(work);
+    if (work.output_count == 0 and !depth_only) return Error.Outputs;
+    if (std.mem.allEqual(u16, &work.stored, none) and !depth_only) return Error.NoColor;
     try builtinVariables(work);
     try algebraic(work);
     try order(work);
@@ -4610,6 +4650,17 @@ fn storeVarying(work: *Work, value: u16, location: u32, floats: u32, mask: u8) E
         work.varyings_stored |= bit;
         try output(work, try floatOf(work, partOf(work, value, @intCast(k))), work.varyings_vpm_offset + slot);
     }
+}
+
+/// A fragment program's output step's `at`: its FragDepth, which is no
+/// row of the VPM's (since 1.281).
+pub const frag_depth_at: u32 = 0xFFFF;
+
+/// Whether a fragment program writes FragDepth: Mesa's
+/// output_position_index is not -1 (since 1.281).
+pub fn writesFragDepth(work: *const Work) bool {
+    for (work.program()) |each| if (each.tag == .output and each.at == frag_depth_at) return true;
+    return false;
 }
 
 fn output(work: *Work, value: u16, at: u32) Error!void {
@@ -4858,6 +4909,14 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
                     @intFromEnum(spirv.BuiltIn.front_facing) => .front_facing,
                     @intFromEnum(spirv.BuiltIn.helper_invocation) => .helper_invocation,
                     @intFromEnum(spirv.BuiltIn.point_coord) => .point_coord,
+                    // FragDepth, vtn's FRAG_RESULT_DEPTH (vtn_variables.c:
+                    // 1031-1034), an output's: taken as the variable is
+                    // declared (since 1.281).
+                    @intFromEnum(spirv.BuiltIn.frag_depth) => {
+                        if (work.frag_depth_variable != none) return Error.Refused;
+                        work.frag_depth_variable = id;
+                        return;
+                    },
                     else => return Error.Refused,
                 },
                 else => return Error.Refused,
@@ -6993,8 +7052,19 @@ fn copyOutputs(work: *Work) Error!void {
         // has no TLB write, where Mesa's writes the 0 its temporary holds
         // (nir_lower_undef_to_zero): what is written there is undefined
         // either way.
-        .fragment => for (work.output, &work.stored) |id, *stored| {
-            if (id != none and storedMask(work, work.points[id]) != 0) stored.* = try outputValue(work, work.points[id]);
+        .fragment => {
+            // FragDepth first, FRAG_RESULT_DEPTH being before the
+            // colours' FRAG_RESULT_DATA0 upwards: an output step, which
+            // `to_vir` moves out of what made it, as ntq_emit_color_write
+            // does a fragment program's every store_output (nir_to_vir.c:
+            // 3020-3029), and the TLB's Z write takes
+            // (`to_vir.emitFragEnd`; since 1.281).
+            if (work.frag_depth_local != none and storedMask(work, work.frag_depth_local) != 0) {
+                try output(work, try floatOf(work, work.values[work.frag_depth_local][0]), frag_depth_at);
+            }
+            for (work.output, &work.stored) |id, *stored| {
+                if (id != none and storedMask(work, work.points[id]) != 0) stored.* = try outputValue(work, work.points[id]);
+            }
         },
         .vertex => {
             if (work.position_local != none and storedMask(work, work.position_local) != 0) work.position = try outputValue(work, work.position_local);
@@ -30944,6 +31014,92 @@ test "through Mesa's back end, gl_FragCoord's w is the reciprocal of the payload
     try testing.expect(code.center_w);
     try testing.expect(!code.writes_z);
     try testing.expectEqual(@as(usize, 0), countOf(code, "fxcd"));
+}
+
+/// The specifier of a Z of each pixel's own: TLB_TYPE_DEPTH,
+/// TLB_V42_DEPTH_TYPE_PER_PIXEL and TLB_SAMPLE_MODE_PER_PIXEL
+/// (nir_to_vir.c:1936-1949, :2104-2110), as a constant uniform.
+const per_pixel_z_specifier: u32 = 0xffff_ff8c;
+
+/// Whether `code`'s uniforms hold the constant `word`.
+fn streamHolds(code: Code, word: u32) bool {
+    for (code.stream()) |each| if (@as(u32, @bitCast(each.float)) == word) return true;
+    return false;
+}
+
+test "through Mesa's back end, FragDepth is written to TLBU under the specifier of a Z of each pixel's own, early Z off; under EarlyFragmentTests no Z is written, early Z left on, and the depth is dead code (since 1.281)" {
+    // ntq_emit_color_write MOVs a fragment program's store_output out
+    // (nir_to_vir.c:3020-3029), and emit_frag_end, which promotes no
+    // program that writes FRAG_RESULT_DEPTH (:2072-2080), writes it to
+    // TLBU as a Z of each pixel's own (:2098-2110): 1.0 less the colour's
+    // blue.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_frag_depth);
+    try testing.expect(code.writes_z and code.disable_ez);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "tlbu"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "fsub"));
+    try testing.expect(streamHolds(code, per_pixel_z_specifier));
+    try testing.expect(!streamHolds(code, qpu.no_color_specifier));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "vfpack tlb"));
+    // The same under EarlyFragmentTests (spirv_to_nir.c:5241-5244), which
+    // nothing promotes and so stays as declared: the tests early, no Z,
+    // and the depth nothing reads.
+    work = .{};
+    const early = try throughMesa(&work, &reference.glslc_frag_depth_early);
+    try testing.expect(!early.writes_z and !early.disable_ez);
+    try testing.expectEqual(@as(usize, 0), countOf(early, "tlbu"));
+    try testing.expectEqual(@as(usize, 0), countOf(early, "fsub"));
+    try testing.expectEqual(@as(usize, 2), countOf(early, "vfpack tlb"));
+    // DepthGreater, a layout v3d does not read (:5274-5277), and FragDepth
+    // the larger of FragCoord's z and the colour's blue: the Z the
+    // program wrote, not the payload's it read.
+    work = .{};
+    const greater = try throughMesa(&work, &reference.glslc_frag_depth_greater);
+    try testing.expect(greater.writes_z and greater.disable_ez);
+    try testing.expectEqual(@as(usize, 1), countOf(greater, "tlbu"));
+    try testing.expectEqual(@as(usize, 1), countOf(greater, "fmax"));
+    try testing.expect(streamHolds(greater, per_pixel_z_specifier));
+    try testing.expect(!streamHolds(greater, qpu.no_color_specifier));
+}
+
+test "through Mesa's back end, a program that writes FragDepth and no colour writes its Z alone; early tests declared where the key takes no colour would leave no TLB write and are refused; declared in a program that discards they are taken late, as v3d's promotion has them (since 1.281)" {
+    // A depth-only pass's program, compiled as Mesa's is: its Z the one
+    // TLB write (nir_to_vir.c:2098-2110), keyed of a render target or of
+    // none.
+    var work: Work = .{};
+    const only = try throughMesa(&work, &reference.glslc_frag_depth_only);
+    try testing.expect(only.writes_z and only.disable_ez);
+    try testing.expectEqual(@as(usize, 1), countOf(only, "tlbu"));
+    try testing.expectEqual(@as(usize, 0), countOf(only, "tlb,"));
+    try testing.expect(streamHolds(only, per_pixel_z_specifier));
+    work = .{};
+    const none_kept = try throughMesaKeyed(&work, &reference.glslc_frag_depth_only, .{ .cbufs = 0 });
+    try testing.expectEqual(@as(usize, 1), countOf(none_kept, "tlbu"));
+    // Early tests and no render target: no Z and no colour, nothing for
+    // the TLB, which Mesa says a fragment program always needs
+    // (:2123-2128).
+    // Compiled, it would be a program with no TLB write at all; its code
+    // is not printed, its samplers being undefined.
+    work = .{};
+    if (throughMesaKeyed(&work, &reference.glslc_frag_depth_early, .{ .cbufs = 0 })) |_| return error.TestUnexpectedResult else |err| try testing.expectEqual(Error.Outputs, err);
+    // Declared early in a program that discards: the promotion takes them
+    // back (:2072-2080; v3dv has no can_earlyz_with_discard), and Z is
+    // written through.
+    work = .{};
+    const discarding = try throughMesa(&work, &reference.glslc_early_discard);
+    try testing.expect(discarding.writes_z and discarding.disable_ez);
+    try testing.expect(streamHolds(discarding, qpu.no_color_specifier));
+}
+
+test "FragDepth on two variables is refused, and on a vec4 (since 1.281)" {
+    var work: Work = .{};
+    const built_in = @intFromEnum(spirv.Decoration.built_in);
+    const frag_depth = @intFromEnum(spirv.BuiltIn.frag_depth);
+    // The colour (%9) FragDepth as well.
+    try testing.expectError(Error.Refused, compile(&work, &comptime patched(&patched(&reference.glslc_frag_depth, .decorate, 0, 1, built_in), .decorate, 0, 2, frag_depth)));
+    // The colour FragDepth instead, the float a colour at location 22.
+    work = .{};
+    try testing.expectError(Error.Type, compile(&work, &comptime patched(&patched(&patched(&reference.glslc_frag_depth, .decorate, 0, 1, built_in), .decorate, 0, 2, frag_depth), .decorate, 2, 1, @intFromEnum(spirv.Decoration.location))));
 }
 
 test "through Mesa's back end, FrontFacing is ADD of -1 and REVF, a bool, and HelperInvocation MSF pushed as zero, its condition made one" {

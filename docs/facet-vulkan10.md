@@ -4494,6 +4494,45 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - A triangle drawn as its edges or corners is front facing whatever its winding, on both devices: llvmpipe's draw_will_inject_frontface is not there (*facet-wide*).
   - The line coordinate, the implicit varying of a line (nir_to_vir.c:4935-4940), which no SPIR-V built-in of Vulkan 1.0 reads (*facet-wide*).
 
+**Done in 1.281: FragDepth, the depth layouts and EarlyFragmentTests,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes FragDepth for gl_FragDepth, with DepthReplacing, and the layouts for `layout(depth_greater)` and the like; `layout(early_fragment_tests)` is EarlyFragmentTests.
+- **FragDepth** is vtn's FRAG_RESULT_DEPTH (vtn_variables.c:1031-1034): a float out, the variable of the function's own that nir_lower_io_vars_to_temporaries makes of it, copied out where the program ends, as a colour is.
+  - ntq_emit_color_write MOVs it out (nir_to_vir.c:3020-3029).
+  - emit_frag_end promotes no program that writes it to early tests (:2072-2080), and writes it to TLBU as a Z of each pixel's own: TLB_TYPE_DEPTH, TLB_V42_DEPTH_TYPE_PER_PIXEL and TLB_SAMPLE_MODE_PER_PIXEL (:2098-2110).
+  - The shader record is told the program writes Z, and early Z is off.
+  - A program that writes FragDepth and no colour, a depth-only pass's, is compiled as Mesa's is: its Z is the one TLB write. Until 1.281 the walk refused a fragment program of no colour.
+- **EarlyFragmentTests** is info.fs.early_fragment_tests (spirv_to_nir.c:5241-5244), which emit_frag_end starts from.
+  - Its promotion sets it either way (nir_to_vir.c:2072-2080): a program that discards is taken back to late tests, v3dv having no can_earlyz_with_discard.
+  - Declared and kept, no Z is written and early Z stays on; a FragDepth the program writes is dead code.
+- **DepthReplacing, DepthGreater, DepthLess and DepthUnchanged** go into info.fs.depth_layout (spirv_to_nir.c:5269-5285), which nothing in Mesa's broadcom tree reads. The walk takes them and does nothing with them.
+- **The cores** take both from the words shipped beside the function, as llvmpipe goes by the shader's outputs_written and info.fs.early_fragment_tests (lp_state_fs.c:767-791). `spirv.look` says each (`Seen.writes_depth`, `Seen.early_fragment_tests`), and the pipeline keeps them (`writes_depth`, `early_tests`).
+  - A function whose words write FragDepth writes each pixel's depth into `shader.Fragments.depths`. The draw goes by the pixel, and its tests are made after the function at those depths: LATE_DEPTH_TEST | LATE_DEPTH_WRITE.
+  - Each is held to 0 to 1 and, where the draw clamps, to the viewport's range, as lp_build_depth_clamp does (:350-404, :1361-1380; 0 to 1 because Vulkan without VK_EXT_depth_range_unrestricted has restrict_depth_values, :4573-4575). A NaN is held to 0.
+  - At four samples a pixel each sample is given the pixel's depth, llvmpipe's z_out being the pixel's where it is not shaded a sample at a time (:1259-1268).
+  - Under EarlyFragmentTests the tests and the depth write come before the function, whatever it drops or writes: EARLY_DEPTH_TEST | EARLY_DEPTH_WRITE (:767-768). Until 1.281 a function that dropped pixels held its depth back whatever its words declared.
+- **Refused** (*V3D-only*): EarlyFragmentTests in a program that writes no colour the subpass takes and no Z, which would leave no TLB write at all, which Mesa says a fragment program always needs (nir_to_vir.c:2123-2128). The cores draw it. Without the refusal it compiles to a program of no TLB write at all.
+- **The references,** 5: glslc_frag_depth and glslc_frag_depth_early, FacetBoth's, which write 1 less the colour's blue; glslc_frag_depth_greater, DepthGreater and FragCoord's z; glslc_frag_depth_only, a depth-only pass's; glslc_early_discard, EarlyFragmentTests in a program that discards.
+- **The host tests,** three new in the V3D's module, one in the library's, and `spirv.look`'s own grown:
+  - FragDepth moved to TLBU under the per-pixel specifier, early Z off; under EarlyFragmentTests no Z and no FSUB; under DepthGreater the program's Z, not the payload's it read;
+  - a depth-only program's Z alone, keyed of a render target or none; EarlyFragmentTests of no render target refused; declared in a program that discards, taken late;
+  - FragDepth on two variables, and on a vec4, refused;
+  - on the cores, at one sample a pixel and at four: a quad tested at the depths its function wrote (0.1, -0.5 and a NaN held to 0, 0.9), and a later quad seeing them; the same where the draw clamps, the 0s at the viewport's 0.05; under EarlyFragmentTests at its own; and dropping pixels under EarlyFragmentTests, whose depth is written all the same.
+- **The tests.** The V3D's are 576, three new (573 at 1.280). `zig build test` counts 5035 (5031), with the cores' draw test. The gate's SPIR-V step has 543 modules, none refused (538).
+- **Mutations,** 27, each failing a test:
+  - The V3D's 12: the Z of the invariant type, FragDepth not moved to TLBU, a program that writes it promoted, the declared mode not read or not kept, no refusal, the output step a VPM write, the depth not copied out, no depth-only program, FragDepth on two variables or of any type, and on an input.
+  - Three of them first aborted the test run instead of failing it: an unexpected program made `expectError` print a code whose samplers are undefined. That test now fails cleanly.
+  - `spirv.look`'s two: FragDepth or EarlyFragmentTests not seen.
+  - The cores' 13: early tests ignored, the draw not by the pixel, the tests not late, a dropping function's depth held back under early tests, a NaN held to 1, no clamp, one sample of four given the depth, the depths not taken, the units of 24 bits at 16, and the pipeline or the draw not told.
+  - Two of the cores' passed at first. Not by the pixel passed because the function's quad was drawn in front of the blue one, so a test at its own depth passed as well. The 24-bit units passed because the green quad passed band 0 whether or not the function's quad had. The quad is now drawn behind and band 0 is 0.02, and both fail.
+- **FacetBoth 1.127:** "shipped frag depth", the far triangle through glslc's FragDepth of 1 less its blue, in front of the near one, which a second near one does not pass; and "shipped frag depth, early tests", the same under EarlyFragmentTests, where the near one stays in front.
+- **On the CM5** the kernel, the device tree and config.txt were f313's byte for byte, so f314 went on without BOOT and the board was restarted plainly from partition 2, with no Guru.
+  - FacetProbe passed its 1131 checks, as at 1.280.
+  - The two new cases were 9 and 8 of 230400 apart, the first at 206,60, the far triangle's edge pixel that "depth, far first" and "depth, near first" have.
+  - Every other line was as at 1.280: 446 and 449 cases, against 444 and 447.
+- **Left out.**
+  - EarlyFragmentTests in a program that discards is tested late on the V3D, by v3d's promotion, and early on the cores, by llvmpipe's depth modes. A pixel it drops leaves its depth behind on the cores alone (*V3D-only*: v3d's own rule). FacetBoth does not draw it.
+  - FragDepth of a NaN, which Vulkan leaves undefined, is 0 on the cores and whatever the TLB makes of it on the V3D (*facet-wide*).
+  - A fragment function shipped without words writes no depth: nothing in its entry says it does (*facet-wide*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6746,8 +6785,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
   - Centroid, Invariant, Restrict, Aliased, Volatile, Coherent, Uniform, Component and NoContraction.
   - Index, which only dualSrcBlend's second colour has, and FPRoundingMode, which Vulkan allows only on a conversion to 16-bit floats.
   - GLSLShared and GLSLPacked, which Vulkan's environment forbids in any case.
-- **Built-ins:** a fragment program's SampleMask and FragDepth.
-- **Execution modes:** EarlyFragmentTests, DepthReplacing, DepthGreater, DepthLess and DepthUnchanged.
+- **Built-ins:** a fragment program's SampleMask.
 - **Storage classes:** Image, which only OpImageTexelPointer points into.
 
 Each is facet-wide: the profile refuses it whatever the device. Taken since 1.266:
@@ -6762,6 +6800,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.278: OpFunctionParameter, OpFunctionCall, OpReturnValue and OpUnreachable. Still refused, whatever the device: a return in a loop, a function ending in a discard.
 - At 1.279: OpSwitch, OpCopyMemory, OpInBoundsAccessChain and OpArrayLength, and the Private storage class. Still refused, whatever the device: a break before a case's end, and a switch in a loop.
 - At 1.280: the built-ins FrontFacing, HelperInvocation and PointCoord, and a vertex program's Position and PointSize on variables of their own rather than members of gl_PerVertex.
+- At 1.281: the built-in FragDepth, and the execution modes EarlyFragmentTests, DepthReplacing, DepthGreater, DepthLess and DepthUnchanged.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 

@@ -175,6 +175,17 @@ pub const Pipeline = struct {
     /// `info.fs.uses_discard` (since 1.139). A function shipped with no
     /// words and no form that drops is taken at its word that it does not.
     discards: bool = false,
+    /// Whether the SPIR-V shipped beside the fragment function writes
+    /// FragDepth, which the function then writes into
+    /// `shader.Fragments.depths`, and the depth is tested at that once it
+    /// has run: llvmpipe's LATE_DEPTH_TEST | LATE_DEPTH_WRITE for a shader
+    /// whose outputs_written has FRAG_RESULT_DEPTH (lp_state_fs.c:767-791).
+    /// Since 1.281.
+    writes_depth: bool = false,
+    /// Whether those words declare EarlyFragmentTests: the tests made
+    /// before the function, and the depth written there, whatever it drops
+    /// or writes (lp_state_fs.c:767-768; since 1.281).
+    early_tests: bool = false,
     varyings: u32,
     /// The locations the vertex function's inputs take: the highest an
     /// attribute reads into, and one.

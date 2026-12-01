@@ -87,6 +87,10 @@ pub const Error = vir.Error || error{
     /// What the strategies made does not pack, or breaks a rule of
     /// qpu_validate: the port's fault, never the module's.
     Invalid,
+    /// The program would make no write to the tile buffer at all, which a
+    /// fragment program always needs: early tests it declares, and no
+    /// colour the subpass takes (`emitFragEnd`; since 1.281).
+    Outputs,
 };
 
 /// MAX_TMU_QUEUE_SIZE (v3d_compiler.h:62).
@@ -104,6 +108,7 @@ const tlb_vec_size_4_f16: u32 = 1 << 0;
 const tlb_vec_size_2_f16: u32 = 0 << 0;
 const tlb_type_depth: u32 = (2 << 6) | (0 << 4);
 const tlb_v42_depth_type_invariant: u32 = 0 << 3;
+const tlb_v42_depth_type_per_pixel: u32 = 1 << 3;
 
 /// What the TMU is to hand back: both words of a texel, each two
 /// half-floats, which is what `tiling.parameter0` writes beside the
@@ -297,6 +302,9 @@ const Emit = struct {
     reads_layer: bool = false,
     /// info.fs.early_fragment_tests, as emit_frag_end leaves it.
     early_fragment_tests: bool = true,
+    /// FragDepth as the program's end moved it out, Mesa's
+    /// outputs[output_position_index] (since 1.281).
+    frag_depth: ?Reg = null,
     /// Where the last load_ubo of a constant offset left unifa: its
     /// block, its buffer and the offset the next ldunifa reads
     /// (c->current_unifa_block, _index and _offset, nir_to_vir.c:
@@ -709,7 +717,13 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
         // (vir_VPM_WRITE, :2160-2163; since 1.163).
         .output => {
             const value = try getSrc(e, each.a, 0);
-            _ = try c.addNodst(.stvpmv, .{ try c.uniformUi(each.at), value });
+            // A fragment program's FragDepth: ntq_emit_color_write's MOV
+            // (nir_to_vir.c:3020-3029, :3097-3104; since 1.281).
+            if (e.work.stage == .fragment) {
+                e.frag_depth = try c.mul(.mov, .{value});
+            } else {
+                _ = try c.addNodst(.stvpmv, .{ try c.uniformUi(each.at), value });
+            }
         },
         // load_instance_id, load_base_instance and load_vertex_id, a MOV of
         // what the program's start loaded (nir_to_vir.c:3760-3770), which
@@ -2743,10 +2757,11 @@ fn restoreLastThrsw(c: *Compile, restore: Restore) void {
     c.lock_scoreboard_on_first_thrsw = restore.scoreboard_lock;
 }
 
-/// emit_frag_end (nir_to_vir.c:2041), for a program that writes no depth,
-/// no sample mask and no image or buffer, and writes a colour: its early
-/// fragment tests are promoted unless it discards or covers by alpha,
-/// nothing reads Z, and Z is written through where they are not.
+/// emit_frag_end (nir_to_vir.c:2041), for a program that writes no sample
+/// mask: its early fragment tests are those it declares, or promoted
+/// where it writes no depth, no image or buffer, and a colour, unless it
+/// discards or covers by alpha; and where they are not early, or it reads
+/// Z, Z is written, its FragDepth or the rasterizer's.
 fn emitFragEnd(e: *Emit) Error!void {
     const c = e.c;
     // Alpha to coverage where the TLB blends (nir_to_vir.c:2056-2065):
@@ -2771,21 +2786,41 @@ fn emitFragEnd(e: *Emit) Error!void {
     // can_earlyz_with_discard), and where it is not the program writes Z
     // (nir_to_vir.c:2098): a program of no colour always does, its one
     // TLB write, where Mesa also says it discards (:2125-2126), which
-    // nothing after reads here. It has no gl_FragDepth, so that Z is the
-    // one the rasterizer made, written through as it is.
-    e.early_fragment_tests = has_any_tlb_color_write and !e.work.uses_ssbo and !e.work.uses_images and !e.uses_discard and !e.key.sample_alpha_to_coverage;
+    // nothing after reads here. That Z is the program's FragDepth where it
+    // writes one, and the one the rasterizer made, written through as it
+    // is, where it does not.
+    //
+    // It starts as the program declares it (EarlyFragmentTests,
+    // spirv_to_nir.c:5241-5244), and the promotion sets it either way,
+    // over a declared one too where the program discards; a program that
+    // writes FragDepth, output_position_index, is not promoted (since
+    // 1.281).
+    const writes_depth = e.frag_depth != null;
+    e.early_fragment_tests = e.work.early_fragment_tests;
+    if (!writes_depth and !e.work.uses_ssbo and !e.work.uses_images and !e.key.sample_alpha_to_coverage and has_any_tlb_color_write) {
+        e.early_fragment_tests = !e.uses_discard;
+    }
     // A program that reads Z writes it, the V3D 4.2 spec's "If a shader
     // performs a Z read the 'Fragment shader does Z writes' bit in the
     // shader record must be enabled" (nir_to_vir.c:2091-2099; since
     // 1.214).
     if (!e.early_fragment_tests or e.reads_z) {
         e.writes_z = true;
-        const inst = try c.mulDest(.mov, vir.magicReg(.tlbu), .{vir.nopReg()});
-        // The spec says PER_PIXEL is ignored for invariant writes, but
-        // the simulator demands it (nir_to_vir.c:2120).
-        const tlb_specifier = tlb_type_depth | tlb_v42_depth_type_invariant | tlb_sample_mode_per_pixel;
+        // The program's FragDepth, a Z of each pixel's own
+        // (nir_to_vir.c:2104-2110; since 1.281); or the one the
+        // rasterizer made, where the spec says PER_PIXEL is ignored for
+        // invariant writes, but the simulator demands it (:2111-2122).
+        const depth_type = if (writes_depth) tlb_v42_depth_type_per_pixel else tlb_v42_depth_type_invariant;
+        const inst = try c.mulDest(.mov, vir.magicReg(.tlbu), .{e.frag_depth orelse vir.nopReg()});
+        const tlb_specifier = tlb_type_depth | depth_type | tlb_sample_mode_per_pixel;
         inst.uniform = try c.getUniformIndex(.constant, tlb_specifier | 0xffffff00);
         inst.is_tlb_z_write = true;
+    } else if (!has_any_tlb_color_write) {
+        // Early tests it declared, and no colour the subpass takes: no TLB
+        // write at all, which Mesa's own comment says a fragment program
+        // always needs (nir_to_vir.c:2123-2128) and which it would emit.
+        // Refused rather than risk the QPU never ending (since 1.281).
+        return Error.Outputs;
     }
     // Each render target in turn (nir_to_vir.c:2142-2143), up to this
     // device's (`compile.most_colors`) where Mesa goes to

@@ -10638,6 +10638,173 @@ test "a cut-out texture drops its pixels and leaves no depth behind them" {
     }
 }
 
+/// A fragment function that writes FragDepth (`shader.Fragments.depths`,
+/// since 1.281): opaque red, at a depth by the band of 16 columns its pixel
+/// is in, 0.02, -0.5, a NaN and 0.9. Its words are glslc's, which write
+/// FragDepth ("depth"), and the same under EarlyFragmentTests ("early"):
+/// the pipeline reads both of them, as llvmpipe reads the shader's
+/// outputs_written and info.fs.early_fragment_tests (lp_state_fs.c:
+/// 767-791). And "dropping", which drops the pixels of the two middle
+/// bands and writes no depth, its words glslc's that discard under
+/// EarlyFragmentTests.
+const WrittenDepth = struct {
+    const glslc = @import("../driver/v3d/glslc_reference.zig");
+    const bands = [4]f32{ 0.02, -0.5, std.math.nan(f32), 0.9 };
+
+    fn fragment(fragments: *const shader.Fragments) callconv(.c) void {
+        for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count], fragments.depths[0..fragments.count]) |quad, *quad_colors, *quad_depths| {
+            quad_colors.* = @splat(0xFFFF_0000);
+            inline for (0..4) |i| quad_depths[i] = bands[(fragments.x + quad.x + (i & 1)) / 16];
+        }
+    }
+
+    fn dropping(fragments: *const shader.Fragments) callconv(.c) void {
+        for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |*quad, *quad_colors| {
+            quad_colors.* = @splat(0xFFFF_0000);
+            inline for (0..4) |i| {
+                const band = (fragments.x + quad.x + (i & 1)) / 16;
+                if (band == 1 or band == 2) quad.kept &= ~@as(u8, 1 << i);
+            }
+        }
+    }
+
+    const entries = [_]shader.Entry{
+        shader.vertex("depth", &Flat.vertex, 0),
+        shader.fragment("depth", &fragment, 0),
+        shader.vertex("early", &Flat.vertex, 0),
+        shader.fragment("early", &fragment, 0),
+        shader.vertex("dropping", &Flat.vertex, 0),
+        shader.fragment("dropping", &dropping, 0),
+    };
+    const table = [_]shader.Spirv{ .{}, shader.Spirv.of(&glslc.glslc_frag_depth), .{}, shader.Spirv.of(&glslc.glslc_frag_depth_early), .{}, shader.Spirv.of(&glslc.glslc_early_discard) };
+    const code = shader.Module{ .entry_count = entries.len, .entries = &entries, .spirv = &table, .spirv_count = table.len };
+};
+
+/// Over a near quad at z = 0.25 in blue, a quad behind it at z = 0.75
+/// drawn by `WrittenDepth`, then one at z = 0.03 in green, at `samples` a
+/// pixel into a depth of 16 bits; each band of 16 columns as it comes out,
+/// every sample of every pixel of it. As its words say, the quad of the
+/// function is tested at the depths it wrote, not at its own, which fails
+/// all across: 0.02, and 0 for -0.5 and for the NaN, pass, and 0.9 fails,
+/// so the green quad passes only where the blue one stands. Where the draw
+/// clamps, to the viewport's 0.05 to 1, every depth it wrote is 0.05 or
+/// more, and the green passes all across. Under EarlyFragmentTests the
+/// quad is drawn at z = 0.15 and tested at that, which passes all across,
+/// and there is no green quad to hide it. The quad at 0.15 that drops the
+/// middle bands under EarlyFragmentTests writes its depth there all the
+/// same, as llvmpipe tests and writes early whatever the shader drops
+/// (lp_state_fs.c:767-768), so that a green quad at 0.2 fails where it
+/// dropped too, and the blue shows.
+fn writtenDepth(samples: u32, variant: enum { plain, clamped, early, early_dropping }) !void {
+    var bench = try Bench.up();
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const device = bench.device;
+    const physical = _objects.of(_instance.PhysicalDevice, bench.physical);
+    try testing.expect(physical.can.multisampling and physical.can.depth_clamp);
+    const image_zig = @import("../image/_image.zig");
+
+    const side = 64;
+    const color_made, const color_view = try bench.image(.{ .format = .b8g8r8a8_unorm, .extent = .{ .width = side, .height = side, .depth = 1 }, .samples = samples, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT }, false);
+    const colors = _objects.of(image_zig.Image, color_made);
+    _, const depth_view = try bench.image(.{ .format = .d16_unorm, .extent = .{ .width = side, .height = side, .depth = 1 }, .samples = samples, .usage = facet.IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT }, false);
+    var color = fourSamples(.clear);
+    color.samples = samples;
+    const depth = facet.AttachmentDescription{ .format = .d16_unorm, .samples = samples, .load_op = .clear, .store_op = .store, .final_layout = .depth_stencil_attachment_optimal };
+    const pass_result, const pass = samplesPass(&bench, &.{ color, depth }, null, 1);
+    defer fb.DestroyRenderPass(device, pass);
+    try testing.expectEqual(facet.Result.success, pass_result);
+    const frame = try framebuffer(&bench, pass.?, &.{ color_view, depth_view }, side, side);
+    defer fb.DestroyFramebuffer(device, frame);
+
+    const flat = try module(&bench, &Flat.code);
+    defer fb.DestroyShaderModule(device, flat);
+    var written: ?*facet.ShaderModule = null;
+    try testing.expectEqual(facet.Result.success, fb.CreateShaderModule(device, &.{ .flags = facet.SHADER_MODULE_CREATE_SPIRV, .code_size = @sizeOf(shader.Module), .code = &WrittenDepth.code }, &written));
+    defer fb.DestroyShaderModule(device, written);
+    const layout = try pipelineLayout(&bench, &.{}, 4);
+    defer fb.DestroyPipelineLayout(device, layout);
+    const multisample = facet.PipelineMultisampleStateCreateInfo{ .rasterization_samples = samples };
+    const tested = facet.PipelineDepthStencilStateCreateInfo{ .depth_test_enable = true, .depth_write_enable = true, .depth_compare_op = .less };
+    const flat_result, const flat_pipeline = makePipeline(&bench, .{ .module = flat, .layout = layout, .pass = pass.?, .multisample = &multisample, .depth = tested, .width = side, .height = side });
+    defer fb.DestroyPipeline(device, flat_pipeline);
+    try testing.expectEqual(facet.Result.success, flat_result);
+    const written_result, const written_pipeline = makePipeline(&bench, .{
+        .module = written.?,
+        .name = switch (variant) {
+            .plain, .clamped => "depth",
+            .early => "early",
+            .early_dropping => "dropping",
+        },
+        .layout = layout,
+        .pass = pass.?,
+        .multisample = &multisample,
+        .depth = tested,
+        .raster = .{ .depth_clamp_enable = variant == .clamped },
+        .min_depth = if (variant == .clamped) 0.05 else 0,
+        .width = side,
+        .height = side,
+    });
+    defer fb.DestroyPipeline(device, written_pipeline);
+    try testing.expectEqual(facet.Result.success, written_result);
+    // Two sets of words write FragDepth, the one declaring its tests
+    // early; the third declares them early and drops pixels.
+    const kept = _objects.of(_pipeline.Pipeline, written_pipeline.?);
+    try testing.expectEqual(variant != .early_dropping, kept.writes_depth);
+    try testing.expectEqual(variant == .early or variant == .early_dropping, kept.early_tests);
+    try testing.expectEqual(variant == .early_dropping, kept.discards);
+    try testing.expect(!_objects.of(_pipeline.Pipeline, flat_pipeline.?).writes_depth);
+
+    var vertices: [30][3]f32 = undefined;
+    for ([5]f32{ 0.25, 0.15, 0.03, 0.2, 0.75 }, 0..) |z, q| {
+        vertices[q * 6 ..][0..6].* = .{ .{ -1, -1, z }, .{ 1, -1, z }, .{ 1, 1, z }, .{ -1, -1, z }, .{ 1, 1, z }, .{ -1, 1, z } };
+    }
+    const vertex_buffer, const vertex_bytes = try bench.buffer(@sizeOf(@TypeOf(vertices)), facet.BUFFER_USAGE_VERTEX_BUFFER);
+    @memcpy(vertex_bytes[0..@sizeOf(@TypeOf(vertices))], std.mem.asBytes(&vertices));
+    const offset: u64 = 0;
+    const blue: u32 = 0xFF00_00FF;
+    const green: u32 = 0xFF00_FF00;
+    const red: u32 = 0xFFFF_0000;
+    const values = clears(0xFF00_0000);
+
+    const commands = try bench.record();
+    fb.CmdBeginRenderPass(commands, &.{ .render_pass = pass.?, .framebuffer = frame, .render_area = .{ .extent = .{ .width = side, .height = side } }, .clear_value_count = 2, .clear_values = &values }, .@"inline");
+    fb.CmdBindVertexBuffers(commands, 0, 1, @ptrCast(&vertex_buffer), @ptrCast(&offset));
+    fb.CmdBindPipeline(commands, .graphics, flat_pipeline.?);
+    fb.CmdPushConstants(commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 4, &blue);
+    fb.CmdDraw(commands, 6, 1, 0, 0);
+    fb.CmdBindPipeline(commands, .graphics, written_pipeline.?);
+    fb.CmdDraw(commands, 6, 1, if (variant == .plain or variant == .clamped) 24 else 6, 0);
+    if (variant != .early) {
+        fb.CmdBindPipeline(commands, .graphics, flat_pipeline.?);
+        fb.CmdPushConstants(commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 4, &green);
+        fb.CmdDraw(commands, 6, 1, if (variant == .early_dropping) 18 else 12, 0);
+    }
+    fb.CmdEndRenderPass(commands);
+    try bench.submit();
+
+    const expected: [4]u32 = switch (variant) {
+        .plain => .{ red, red, red, green },
+        .clamped => @splat(green),
+        .early => @splat(red),
+        .early_dropping => .{ red, blue, blue, red },
+    };
+    for (0..side) |row| for (0..side) |column| {
+        for (0..samples) |s| {
+            try testing.expectEqual(expected[column / 16], sampleTexel(colors, @intCast(s), 0, @intCast(column), @intCast(row)).*);
+        }
+    };
+}
+
+test "a fragment function that writes FragDepth is tested at the depth it wrote, held to 0 to 1, a NaN at 0, and to the viewport's range where the draw clamps, at one sample a pixel and at four; under EarlyFragmentTests at its own, written where it drops pixels too (since 1.281)" {
+    for ([2]u32{ 1, 4 }) |samples| {
+        try writtenDepth(samples, .plain);
+        try writtenDepth(samples, .clamped);
+        try writtenDepth(samples, .early);
+        try writtenDepth(samples, .early_dropping);
+    }
+}
+
 /// What the sampler tests draw: one quad over the whole picture, with the
 /// set written with the sampler of the moment first, so that one frame a
 /// sampler shows what that sampler does.
