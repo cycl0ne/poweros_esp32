@@ -9124,4 +9124,47 @@ pub const LIBRARY_VERSION = 1;
 /// Refused: a sample of an image no OpSampledImage gave a sampler, which
 /// vtn fails (spirv_to_nir.c:3183-3196), and an OpSampledImage of
 /// anything but a sampled image and a sampler of their own (facet-wide).
-pub const LIBRARY_REVISION = 283;
+///
+/// 284: **Image atomics**: OpImageTexelPointer and the Image storage
+/// class, which the V3D's profile refused, so the atomics on a texel of an
+/// R32ui or R32i storage image or storage texel buffer that Vulkan 1.0's
+/// STORAGE_IMAGE_ATOMIC and STORAGE_TEXEL_BUFFER_ATOMIC owe; R32_UINT and
+/// R32_SINT now say both, as lavapipe does (lvp_formats.c:192-198).
+/// - vtn makes an OpImageTexelPointer the image's deref with the
+///   coordinate and the sample beside it (spirv_to_nir.c:3796-3808), and
+///   an atomic through it an image_deref_atomic (vtn_handle_image,
+///   :3836-3862, :4001-4019, :4118-4136), which nir_lower_image makes an
+///   image_atomic of the image's unit (`compile.Tag.image_atomic`). An
+///   atomic load is an image_load of one word and an atomic store an
+///   image_store, each between the barriers of its semantics with
+///   ImageMemory added (:4142-4161, :4219).
+/// - v3d gives it to the TMU (v3d_tex.c): one word back (:537-543), P1
+///   the per-pixel mask and the 32-bit output (:576-580), P2 the operation
+///   (v3d_image_atomic_tmu_op, :390-406), an add of 1 or -1 the TMU's
+///   increment or decrement with no data word, a cmpxchg's value after its
+///   comparator (:482-498), and the job's caches left to be cleaned
+///   (:625-626). x goes to TMUSF under the execute mask where the lanes
+///   may part, as a store's.
+/// - An atomic is divergent (nir_divergence_analysis.c:1000-1001), and a
+///   write of its image, or, of a texel buffer, of the storage buffers'
+///   group, as gather_intrinsic groups a buffer image
+///   (nir_opt_access.c:100-110).
+/// - v3dv runs nir_opt_access with is_vulkan (v3dv_pipeline.c:394-397),
+///   which makes a write of a buffer a write of the images too, and the
+///   other way about (nir_opt_access.c:380-384). One predicate,
+///   `compile.memoryWritten`, now answers for the loads of each. They
+///   were apart since 1.168 and 1.250, as without is_vulkan: an image
+///   written alone left a buffer's loads to unifa, and a buffer written
+///   alone made two loads of an image one.
+/// - The cores take one with `texture.Texture.atomicAt` and
+///   `shader.Texels.atomicAt`, a word's atomic as lp_build_do_atomic_soa
+///   does it (lp_bld_sample_soa.c:4633-4760), nothing done to a texel
+///   outside the image, which hands back 0 (:4710-4757).
+/// Refused: an OpImageTexelPointer into an image of any other format, or
+/// at a sample but 0 (facet-wide).
+/// Left out: atomics on R8 and R16 whole numbers, which v3dv gives every
+/// whole-number format of one channel (v3dv_formats.c:193-194, :336-341;
+/// V3D-only); R32_SFLOAT's and R64's, which lavapipe gives for
+/// VK_EXT_shader_atomic_float and VK_EXT_shader_image_atomic_int64
+/// (facet-wide: extensions).
+pub const LIBRARY_REVISION = 284;

@@ -73566,6 +73566,1259 @@ pub const glslc_sampler_combined_shadow = [_]u32{
     0x00010038,
 };
 
+/// facet 1.284: imageAtomicAdd of 1 on an R32ui image, a counter for each
+/// 4 x 4 block of a compute program's invocations: an OpImageTexelPointer of
+/// the image variable and an OpAtomicIAdd through it, which vtn makes an
+/// image_deref_atomic (spirv_to_nir.c:3795-3808, :3836-3862) and v3d the
+/// TMU's increment, writing no operand (v3d_tex.c:592-602,
+/// :482-485).
+/// 167 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp image_atomic_inc.comp -o image_atomic_inc.spv
+/// spirv-val --target-env vulkan1.0 image_atomic_inc.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, r32ui) uniform uimage2D counts;
+/// void main() {
+///     imageAtomicAdd(counts, ivec2(gl_GlobalInvocationID.xy) / 4, 1u);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 30
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint GLCompute %4 "main" %12
+///                OpExecutionMode %4 LocalSize 8 8 1
+///                OpDecorate %9 Binding 0
+///                OpDecorate %9 DescriptorSet 0
+///                OpDecorate %12 BuiltIn GlobalInvocationId
+///                OpDecorate %28 BuiltIn WorkgroupSize
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 0
+///           %7 = OpTypeImage %6 2D 0 0 0 2 R32ui
+///           %8 = OpTypePointer UniformConstant %7
+///           %9 = OpVariable %8 UniformConstant
+///          %10 = OpTypeVector %6 3
+///          %11 = OpTypePointer Input %10
+///          %12 = OpVariable %11 Input
+///          %13 = OpTypeVector %6 2
+///          %16 = OpTypeInt 32 1
+///          %17 = OpTypeVector %16 2
+///          %19 = OpConstant %16 4
+///          %22 = OpConstant %6 1
+///          %23 = OpConstant %6 0
+///          %24 = OpTypePointer Image %6
+///          %27 = OpConstant %6 8
+///          %28 = OpConstantComposite %10 %27 %27 %22
+///          %29 = OpConstantComposite %17 %19 %19
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpLoad %10 %12
+///          %15 = OpVectorShuffle %13 %14 %14 0 1
+///          %18 = OpBitcast %17 %15
+///          %21 = OpSDiv %17 %18 %29
+///          %25 = OpImageTexelPointer %24 %9 %21 %23
+///          %26 = OpAtomicIAdd %6 %25 %22 %23 %22
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_image_atomic_inc = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001E, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000C, 0x00060010, 0x00000004,
+    0x00000011, 0x00000008, 0x00000008, 0x00000001, 0x00040047, 0x00000009,
+    0x00000021, 0x00000000, 0x00040047, 0x00000009, 0x00000022, 0x00000000,
+    0x00040047, 0x0000000C, 0x0000000B, 0x0000001C, 0x00040047, 0x0000001C,
+    0x0000000B, 0x00000019, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000000, 0x00090019,
+    0x00000007, 0x00000006, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+    0x00000002, 0x00000021, 0x00040020, 0x00000008, 0x00000000, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000000, 0x00040017, 0x0000000A,
+    0x00000006, 0x00000003, 0x00040020, 0x0000000B, 0x00000001, 0x0000000A,
+    0x0004003B, 0x0000000B, 0x0000000C, 0x00000001, 0x00040017, 0x0000000D,
+    0x00000006, 0x00000002, 0x00040015, 0x00000010, 0x00000020, 0x00000001,
+    0x00040017, 0x00000011, 0x00000010, 0x00000002, 0x0004002B, 0x00000010,
+    0x00000013, 0x00000004, 0x0004002B, 0x00000006, 0x00000016, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000017, 0x00000000, 0x00040020, 0x00000018,
+    0x0000000B, 0x00000006, 0x0004002B, 0x00000006, 0x0000001B, 0x00000008,
+    0x0006002C, 0x0000000A, 0x0000001C, 0x0000001B, 0x0000001B, 0x00000016,
+    0x0005002C, 0x00000011, 0x0000001D, 0x00000013, 0x00000013, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003D, 0x0000000A, 0x0000000E, 0x0000000C, 0x0007004F, 0x0000000D,
+    0x0000000F, 0x0000000E, 0x0000000E, 0x00000000, 0x00000001, 0x0004007C,
+    0x00000011, 0x00000012, 0x0000000F, 0x00050087, 0x00000011, 0x00000015,
+    0x00000012, 0x0000001D, 0x0006003C, 0x00000018, 0x00000019, 0x00000009,
+    0x00000015, 0x00000017, 0x000700EA, 0x00000006, 0x0000001A, 0x00000019,
+    0x00000016, 0x00000017, 0x00000016, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.284: imageAtomicAdd of a value an invocation computes, its
+/// result the word before, stored into a second R32ui image: an add whose
+/// operand is written to TMUD, and the one word the TMU hands back
+/// (return_channels_required, v3d_tex.c:537-543).
+/// 202 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp image_atomic_add.comp -o image_atomic_add.spv
+/// spirv-val --target-env vulkan1.0 image_atomic_add.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, r32ui) uniform uimage2D word;
+/// layout(set = 0, binding = 1, r32ui) uniform uimage2D before;
+/// void main() {
+///     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+///     uint was = imageAtomicAdd(word, at, gl_GlobalInvocationID.x + 1u);
+///     imageStore(before, at, uvec4(was));
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 41
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint GLCompute %4 "main" %13
+///                OpExecutionMode %4 LocalSize 8 8 1
+///                OpDecorate %13 BuiltIn GlobalInvocationId
+///                OpDecorate %22 Binding 0
+///                OpDecorate %22 DescriptorSet 0
+///                OpDecorate %33 Binding 1
+///                OpDecorate %33 DescriptorSet 0
+///                OpDecorate %40 BuiltIn WorkgroupSize
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 1
+///           %7 = OpTypeVector %6 2
+///          %10 = OpTypeInt 32 0
+///          %11 = OpTypeVector %10 3
+///          %12 = OpTypePointer Input %11
+///          %13 = OpVariable %12 Input
+///          %14 = OpTypeVector %10 2
+///          %20 = OpTypeImage %10 2D 0 0 0 2 R32ui
+///          %21 = OpTypePointer UniformConstant %20
+///          %22 = OpVariable %21 UniformConstant
+///          %24 = OpConstant %10 0
+///          %25 = OpTypePointer Input %10
+///          %28 = OpConstant %10 1
+///          %30 = OpTypePointer Image %10
+///          %33 = OpVariable %21 UniformConstant
+///          %37 = OpTypeVector %10 4
+///          %39 = OpConstant %10 8
+///          %40 = OpConstantComposite %11 %39 %39 %28
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpLoad %11 %13
+///          %16 = OpVectorShuffle %14 %15 %15 0 1
+///          %17 = OpBitcast %7 %16
+///          %26 = OpAccessChain %25 %13 %24
+///          %27 = OpLoad %10 %26
+///          %29 = OpIAdd %10 %27 %28
+///          %31 = OpImageTexelPointer %30 %22 %17 %24
+///          %32 = OpAtomicIAdd %10 %31 %28 %24 %29
+///          %34 = OpLoad %20 %33
+///          %38 = OpCompositeConstruct %37 %32 %32 %32 %32
+///                OpImageWrite %34 %17 %38
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_image_atomic_add = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000029, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00060010, 0x00000004,
+    0x00000011, 0x00000008, 0x00000008, 0x00000001, 0x00040047, 0x0000000D,
+    0x0000000B, 0x0000001C, 0x00040047, 0x00000016, 0x00000021, 0x00000000,
+    0x00040047, 0x00000016, 0x00000022, 0x00000000, 0x00040047, 0x00000021,
+    0x00000021, 0x00000001, 0x00040047, 0x00000021, 0x00000022, 0x00000000,
+    0x00040047, 0x00000028, 0x0000000B, 0x00000019, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00040015,
+    0x0000000A, 0x00000020, 0x00000000, 0x00040017, 0x0000000B, 0x0000000A,
+    0x00000003, 0x00040020, 0x0000000C, 0x00000001, 0x0000000B, 0x0004003B,
+    0x0000000C, 0x0000000D, 0x00000001, 0x00040017, 0x0000000E, 0x0000000A,
+    0x00000002, 0x00090019, 0x00000014, 0x0000000A, 0x00000001, 0x00000000,
+    0x00000000, 0x00000000, 0x00000002, 0x00000021, 0x00040020, 0x00000015,
+    0x00000000, 0x00000014, 0x0004003B, 0x00000015, 0x00000016, 0x00000000,
+    0x0004002B, 0x0000000A, 0x00000018, 0x00000000, 0x00040020, 0x00000019,
+    0x00000001, 0x0000000A, 0x0004002B, 0x0000000A, 0x0000001C, 0x00000001,
+    0x00040020, 0x0000001E, 0x0000000B, 0x0000000A, 0x0004003B, 0x00000015,
+    0x00000021, 0x00000000, 0x00040017, 0x00000025, 0x0000000A, 0x00000004,
+    0x0004002B, 0x0000000A, 0x00000027, 0x00000008, 0x0006002C, 0x0000000B,
+    0x00000028, 0x00000027, 0x00000027, 0x0000001C, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000B, 0x0000000F, 0x0000000D, 0x0007004F, 0x0000000E, 0x00000010,
+    0x0000000F, 0x0000000F, 0x00000000, 0x00000001, 0x0004007C, 0x00000007,
+    0x00000011, 0x00000010, 0x00050041, 0x00000019, 0x0000001A, 0x0000000D,
+    0x00000018, 0x0004003D, 0x0000000A, 0x0000001B, 0x0000001A, 0x00050080,
+    0x0000000A, 0x0000001D, 0x0000001B, 0x0000001C, 0x0006003C, 0x0000001E,
+    0x0000001F, 0x00000016, 0x00000011, 0x00000018, 0x000700EA, 0x0000000A,
+    0x00000020, 0x0000001F, 0x0000001C, 0x00000018, 0x0000001D, 0x0004003D,
+    0x00000014, 0x00000022, 0x00000021, 0x00070050, 0x00000025, 0x00000026,
+    0x00000020, 0x00000020, 0x00000020, 0x00000020, 0x00040063, 0x00000022,
+    0x00000011, 0x00000026, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.284: imageAtomicMin and imageAtomicMax of R32i images, OpAtomicSMin
+/// and OpAtomicSMax, the TMU's WRITE_SMIN and WRITE_SMAX
+/// (v3d_image_atomic_tmu_op, v3d_tex.c:390-406). Their results are read by
+/// nothing; each still hands back its word.
+/// 193 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp image_atomic_signed.comp -o image_atomic_signed.spv
+/// spirv-val --target-env vulkan1.0 image_atomic_signed.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, r32i) uniform iimage2D low;
+/// layout(set = 0, binding = 1, r32i) uniform iimage2D high;
+/// void main() {
+///     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+///     int value = at.x - at.y;
+///     imageAtomicMin(low, at, value);
+///     imageAtomicMax(high, at, value);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 42
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint GLCompute %4 "main" %13
+///                OpExecutionMode %4 LocalSize 8 8 1
+///                OpDecorate %13 BuiltIn GlobalInvocationId
+///                OpDecorate %29 Binding 0
+///                OpDecorate %29 DescriptorSet 0
+///                OpDecorate %35 Binding 1
+///                OpDecorate %35 DescriptorSet 0
+///                OpDecorate %41 BuiltIn WorkgroupSize
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 1
+///           %7 = OpTypeVector %6 2
+///          %10 = OpTypeInt 32 0
+///          %11 = OpTypeVector %10 3
+///          %12 = OpTypePointer Input %11
+///          %13 = OpVariable %12 Input
+///          %14 = OpTypeVector %10 2
+///          %20 = OpConstant %10 0
+///          %23 = OpConstant %10 1
+///          %27 = OpTypeImage %6 2D 0 0 0 2 R32i
+///          %28 = OpTypePointer UniformConstant %27
+///          %29 = OpVariable %28 UniformConstant
+///          %32 = OpTypePointer Image %6
+///          %35 = OpVariable %28 UniformConstant
+///          %40 = OpConstant %10 8
+///          %41 = OpConstantComposite %11 %40 %40 %23
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpLoad %11 %13
+///          %16 = OpVectorShuffle %14 %15 %15 0 1
+///          %17 = OpBitcast %7 %16
+///          %22 = OpCompositeExtract %6 %17 0
+///          %25 = OpCompositeExtract %6 %17 1
+///          %26 = OpISub %6 %22 %25
+///          %33 = OpImageTexelPointer %32 %29 %17 %20
+///          %34 = OpAtomicSMin %6 %33 %23 %20 %26
+///          %38 = OpImageTexelPointer %32 %35 %17 %20
+///          %39 = OpAtomicSMax %6 %38 %23 %20 %26
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_image_atomic_signed = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002A, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00060010, 0x00000004,
+    0x00000011, 0x00000008, 0x00000008, 0x00000001, 0x00040047, 0x0000000D,
+    0x0000000B, 0x0000001C, 0x00040047, 0x0000001D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000001D, 0x00000022, 0x00000000, 0x00040047, 0x00000023,
+    0x00000021, 0x00000001, 0x00040047, 0x00000023, 0x00000022, 0x00000000,
+    0x00040047, 0x00000029, 0x0000000B, 0x00000019, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00040015,
+    0x0000000A, 0x00000020, 0x00000000, 0x00040017, 0x0000000B, 0x0000000A,
+    0x00000003, 0x00040020, 0x0000000C, 0x00000001, 0x0000000B, 0x0004003B,
+    0x0000000C, 0x0000000D, 0x00000001, 0x00040017, 0x0000000E, 0x0000000A,
+    0x00000002, 0x0004002B, 0x0000000A, 0x00000014, 0x00000000, 0x0004002B,
+    0x0000000A, 0x00000017, 0x00000001, 0x00090019, 0x0000001B, 0x00000006,
+    0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000018,
+    0x00040020, 0x0000001C, 0x00000000, 0x0000001B, 0x0004003B, 0x0000001C,
+    0x0000001D, 0x00000000, 0x00040020, 0x00000020, 0x0000000B, 0x00000006,
+    0x0004003B, 0x0000001C, 0x00000023, 0x00000000, 0x0004002B, 0x0000000A,
+    0x00000028, 0x00000008, 0x0006002C, 0x0000000B, 0x00000029, 0x00000028,
+    0x00000028, 0x00000017, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000F,
+    0x0000000D, 0x0007004F, 0x0000000E, 0x00000010, 0x0000000F, 0x0000000F,
+    0x00000000, 0x00000001, 0x0004007C, 0x00000007, 0x00000011, 0x00000010,
+    0x00050051, 0x00000006, 0x00000016, 0x00000011, 0x00000000, 0x00050051,
+    0x00000006, 0x00000019, 0x00000011, 0x00000001, 0x00050082, 0x00000006,
+    0x0000001A, 0x00000016, 0x00000019, 0x0006003C, 0x00000020, 0x00000021,
+    0x0000001D, 0x00000011, 0x00000014, 0x000700EC, 0x00000006, 0x00000022,
+    0x00000021, 0x00000017, 0x00000014, 0x0000001A, 0x0006003C, 0x00000020,
+    0x00000026, 0x00000023, 0x00000011, 0x00000014, 0x000700EE, 0x00000006,
+    0x00000027, 0x00000026, 0x00000017, 0x00000014, 0x0000001A, 0x000100FD,
+    0x00010038,
+};
+
+/// facet 1.284: imageAtomicCompSwap and imageAtomicExchange of an R32ui
+/// image, the swap's comparator written to TMUD before its value
+/// (fill_common_atomic_sources, spirv_to_nir.c:3698-3702;
+/// vir_image_emit_register_writes, v3d_tex.c:482-498), and the exchange at
+/// the coordinate swapped, of the swap's result.
+/// 223 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp image_atomic_swap.comp -o image_atomic_swap.spv
+/// spirv-val --target-env vulkan1.0 image_atomic_swap.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, r32ui) uniform uimage2D word;
+/// layout(set = 0, binding = 1, r32ui) uniform uimage2D before;
+/// void main() {
+///     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+///     uint was = imageAtomicCompSwap(word, at, 7u, gl_GlobalInvocationID.y);
+///     uint then = imageAtomicExchange(word, at.yx, was);
+///     imageStore(before, at, uvec4(then));
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 47
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint GLCompute %4 "main" %13
+///                OpExecutionMode %4 LocalSize 8 8 1
+///                OpDecorate %13 BuiltIn GlobalInvocationId
+///                OpDecorate %22 Binding 0
+///                OpDecorate %22 DescriptorSet 0
+///                OpDecorate %39 Binding 1
+///                OpDecorate %39 DescriptorSet 0
+///                OpDecorate %46 BuiltIn WorkgroupSize
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 1
+///           %7 = OpTypeVector %6 2
+///          %10 = OpTypeInt 32 0
+///          %11 = OpTypeVector %10 3
+///          %12 = OpTypePointer Input %11
+///          %13 = OpVariable %12 Input
+///          %14 = OpTypeVector %10 2
+///          %20 = OpTypeImage %10 2D 0 0 0 2 R32ui
+///          %21 = OpTypePointer UniformConstant %20
+///          %22 = OpVariable %21 UniformConstant
+///          %24 = OpConstant %10 7
+///          %25 = OpConstant %10 1
+///          %26 = OpTypePointer Input %10
+///          %29 = OpConstant %10 0
+///          %30 = OpTypePointer Image %10
+///          %39 = OpVariable %21 UniformConstant
+///          %43 = OpTypeVector %10 4
+///          %45 = OpConstant %10 8
+///          %46 = OpConstantComposite %11 %45 %45 %25
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpLoad %11 %13
+///          %16 = OpVectorShuffle %14 %15 %15 0 1
+///          %17 = OpBitcast %7 %16
+///          %27 = OpAccessChain %26 %13 %25
+///          %28 = OpLoad %10 %27
+///          %31 = OpImageTexelPointer %30 %22 %17 %29
+///          %32 = OpAtomicCompareExchange %10 %31 %25 %29 %29 %28 %24
+///          %35 = OpVectorShuffle %7 %17 %17 1 0
+///          %37 = OpImageTexelPointer %30 %22 %35 %29
+///          %38 = OpAtomicExchange %10 %37 %25 %29 %32
+///          %40 = OpLoad %20 %39
+///          %44 = OpCompositeConstruct %43 %38 %38 %38 %38
+///                OpImageWrite %40 %17 %44
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_image_atomic_swap = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002F, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00060010, 0x00000004,
+    0x00000011, 0x00000008, 0x00000008, 0x00000001, 0x00040047, 0x0000000D,
+    0x0000000B, 0x0000001C, 0x00040047, 0x00000016, 0x00000021, 0x00000000,
+    0x00040047, 0x00000016, 0x00000022, 0x00000000, 0x00040047, 0x00000027,
+    0x00000021, 0x00000001, 0x00040047, 0x00000027, 0x00000022, 0x00000000,
+    0x00040047, 0x0000002E, 0x0000000B, 0x00000019, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00040015,
+    0x0000000A, 0x00000020, 0x00000000, 0x00040017, 0x0000000B, 0x0000000A,
+    0x00000003, 0x00040020, 0x0000000C, 0x00000001, 0x0000000B, 0x0004003B,
+    0x0000000C, 0x0000000D, 0x00000001, 0x00040017, 0x0000000E, 0x0000000A,
+    0x00000002, 0x00090019, 0x00000014, 0x0000000A, 0x00000001, 0x00000000,
+    0x00000000, 0x00000000, 0x00000002, 0x00000021, 0x00040020, 0x00000015,
+    0x00000000, 0x00000014, 0x0004003B, 0x00000015, 0x00000016, 0x00000000,
+    0x0004002B, 0x0000000A, 0x00000018, 0x00000007, 0x0004002B, 0x0000000A,
+    0x00000019, 0x00000001, 0x00040020, 0x0000001A, 0x00000001, 0x0000000A,
+    0x0004002B, 0x0000000A, 0x0000001D, 0x00000000, 0x00040020, 0x0000001E,
+    0x0000000B, 0x0000000A, 0x0004003B, 0x00000015, 0x00000027, 0x00000000,
+    0x00040017, 0x0000002B, 0x0000000A, 0x00000004, 0x0004002B, 0x0000000A,
+    0x0000002D, 0x00000008, 0x0006002C, 0x0000000B, 0x0000002E, 0x0000002D,
+    0x0000002D, 0x00000019, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000F,
+    0x0000000D, 0x0007004F, 0x0000000E, 0x00000010, 0x0000000F, 0x0000000F,
+    0x00000000, 0x00000001, 0x0004007C, 0x00000007, 0x00000011, 0x00000010,
+    0x00050041, 0x0000001A, 0x0000001B, 0x0000000D, 0x00000019, 0x0004003D,
+    0x0000000A, 0x0000001C, 0x0000001B, 0x0006003C, 0x0000001E, 0x0000001F,
+    0x00000016, 0x00000011, 0x0000001D, 0x000900E6, 0x0000000A, 0x00000020,
+    0x0000001F, 0x00000019, 0x0000001D, 0x0000001D, 0x0000001C, 0x00000018,
+    0x0007004F, 0x00000007, 0x00000023, 0x00000011, 0x00000011, 0x00000001,
+    0x00000000, 0x0006003C, 0x0000001E, 0x00000025, 0x00000016, 0x00000023,
+    0x0000001D, 0x000700E5, 0x0000000A, 0x00000026, 0x00000025, 0x00000019,
+    0x0000001D, 0x00000020, 0x0004003D, 0x00000014, 0x00000028, 0x00000027,
+    0x00070050, 0x0000002B, 0x0000002C, 0x00000026, 0x00000026, 0x00000026,
+    0x00000026, 0x00040063, 0x00000028, 0x00000011, 0x0000002C, 0x000100FD,
+    0x00010038,
+};
+
+/// facet 1.284: imageAtomicXor and imageAtomicAnd of an R32ui 2D array, two
+/// atomics through one OpImageTexelPointer, its layer TMUI's.
+/// 210 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp image_atomic_array.comp -o image_atomic_array.spv
+/// spirv-val --target-env vulkan1.0 image_atomic_array.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, r32ui) uniform uimage2DArray layers;
+/// void main() {
+///     ivec3 at = ivec3(gl_GlobalInvocationID.xy, gl_GlobalInvocationID.x & 1u);
+///     imageAtomicXor(layers, at, 0x00FF00FFu);
+///     imageAtomicAnd(layers, at, 0xFFFF0000u);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 43
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint GLCompute %4 "main" %13
+///                OpExecutionMode %4 LocalSize 8 8 1
+///                OpDecorate %13 BuiltIn GlobalInvocationId
+///                OpDecorate %31 Binding 0
+///                OpDecorate %31 DescriptorSet 0
+///                OpDecorate %42 BuiltIn WorkgroupSize
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 1
+///           %7 = OpTypeVector %6 3
+///          %10 = OpTypeInt 32 0
+///          %11 = OpTypeVector %10 3
+///          %12 = OpTypePointer Input %11
+///          %13 = OpVariable %12 Input
+///          %14 = OpTypeVector %10 2
+///          %17 = OpTypeVector %6 2
+///          %19 = OpConstant %10 0
+///          %20 = OpTypePointer Input %10
+///          %23 = OpConstant %10 1
+///          %29 = OpTypeImage %10 2D 0 1 0 2 R32ui
+///          %30 = OpTypePointer UniformConstant %29
+///          %31 = OpVariable %30 UniformConstant
+///          %33 = OpConstant %10 16711935
+///          %34 = OpTypePointer Image %10
+///          %38 = OpConstant %10 4294901760
+///          %41 = OpConstant %10 8
+///          %42 = OpConstantComposite %11 %41 %41 %23
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpLoad %11 %13
+///          %16 = OpVectorShuffle %14 %15 %15 0 1
+///          %18 = OpBitcast %17 %16
+///          %21 = OpAccessChain %20 %13 %19
+///          %22 = OpLoad %10 %21
+///          %24 = OpBitwiseAnd %10 %22 %23
+///          %25 = OpBitcast %6 %24
+///          %26 = OpCompositeExtract %6 %18 0
+///          %27 = OpCompositeExtract %6 %18 1
+///          %28 = OpCompositeConstruct %7 %26 %27 %25
+///          %35 = OpImageTexelPointer %34 %31 %28 %19
+///          %36 = OpAtomicXor %10 %35 %23 %19 %33
+///          %40 = OpAtomicAnd %10 %35 %23 %19 %38
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_image_atomic_array = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002B, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00060010, 0x00000004,
+    0x00000011, 0x00000008, 0x00000008, 0x00000001, 0x00040047, 0x0000000D,
+    0x0000000B, 0x0000001C, 0x00040047, 0x0000001F, 0x00000021, 0x00000000,
+    0x00040047, 0x0000001F, 0x00000022, 0x00000000, 0x00040047, 0x0000002A,
+    0x0000000B, 0x00000019, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000001, 0x00040017,
+    0x00000007, 0x00000006, 0x00000003, 0x00040015, 0x0000000A, 0x00000020,
+    0x00000000, 0x00040017, 0x0000000B, 0x0000000A, 0x00000003, 0x00040020,
+    0x0000000C, 0x00000001, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D,
+    0x00000001, 0x00040017, 0x0000000E, 0x0000000A, 0x00000002, 0x00040017,
+    0x00000011, 0x00000006, 0x00000002, 0x0004002B, 0x0000000A, 0x00000013,
+    0x00000000, 0x00040020, 0x00000014, 0x00000001, 0x0000000A, 0x0004002B,
+    0x0000000A, 0x00000017, 0x00000001, 0x00090019, 0x0000001D, 0x0000000A,
+    0x00000001, 0x00000000, 0x00000001, 0x00000000, 0x00000002, 0x00000021,
+    0x00040020, 0x0000001E, 0x00000000, 0x0000001D, 0x0004003B, 0x0000001E,
+    0x0000001F, 0x00000000, 0x0004002B, 0x0000000A, 0x00000021, 0x00FF00FF,
+    0x00040020, 0x00000022, 0x0000000B, 0x0000000A, 0x0004002B, 0x0000000A,
+    0x00000026, 0xFFFF0000, 0x0004002B, 0x0000000A, 0x00000029, 0x00000008,
+    0x0006002C, 0x0000000B, 0x0000002A, 0x00000029, 0x00000029, 0x00000017,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000F, 0x0000000D, 0x0007004F,
+    0x0000000E, 0x00000010, 0x0000000F, 0x0000000F, 0x00000000, 0x00000001,
+    0x0004007C, 0x00000011, 0x00000012, 0x00000010, 0x00050041, 0x00000014,
+    0x00000015, 0x0000000D, 0x00000013, 0x0004003D, 0x0000000A, 0x00000016,
+    0x00000015, 0x000500C7, 0x0000000A, 0x00000018, 0x00000016, 0x00000017,
+    0x0004007C, 0x00000006, 0x00000019, 0x00000018, 0x00050051, 0x00000006,
+    0x0000001A, 0x00000012, 0x00000000, 0x00050051, 0x00000006, 0x0000001B,
+    0x00000012, 0x00000001, 0x00060050, 0x00000007, 0x0000001C, 0x0000001A,
+    0x0000001B, 0x00000019, 0x0006003C, 0x00000022, 0x00000023, 0x0000001F,
+    0x0000001C, 0x00000013, 0x000700F2, 0x0000000A, 0x00000024, 0x00000023,
+    0x00000017, 0x00000013, 0x00000021, 0x000700F0, 0x0000000A, 0x00000028,
+    0x00000023, 0x00000017, 0x00000013, 0x00000026, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.284: imageAtomicOr and imageAtomicAdd of an R32ui texel buffer, a
+/// bit for each invocation and a word made smaller by 1, the add of
+/// 0xFFFFFFFF the TMU's decrement (v3d_get_op_for_atomic_add,
+/// nir_to_vir.c:175-187). A texel buffer's write counts as a buffer's
+/// (nir_opt_access.c:100-110).
+/// 189 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp image_atomic_buffer.comp -o image_atomic_buffer.spv
+/// spirv-val --target-env vulkan1.0 image_atomic_buffer.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 64) in;
+/// layout(set = 0, binding = 0, r32ui) uniform uimageBuffer counts;
+/// void main() {
+///     uint at = gl_GlobalInvocationID.x;
+///     imageAtomicOr(counts, int(at / 32u), 1u << (at % 32u));
+///     imageAtomicAdd(counts, 2, 0xFFFFFFFFu);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 37
+/// ; Schema: 0
+///                OpCapability Shader
+///                OpCapability ImageBuffer
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint GLCompute %4 "main" %11
+///                OpExecutionMode %4 LocalSize 64 1 1
+///                OpDecorate %11 BuiltIn GlobalInvocationId
+///                OpDecorate %18 Binding 0
+///                OpDecorate %18 DescriptorSet 0
+///                OpDecorate %36 BuiltIn WorkgroupSize
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 0
+///           %9 = OpTypeVector %6 3
+///          %10 = OpTypePointer Input %9
+///          %11 = OpVariable %10 Input
+///          %12 = OpConstant %6 0
+///          %13 = OpTypePointer Input %6
+///          %16 = OpTypeImage %6 Buffer 0 0 0 2 R32ui
+///          %17 = OpTypePointer UniformConstant %16
+///          %18 = OpVariable %17 UniformConstant
+///          %20 = OpConstant %6 32
+///          %22 = OpTypeInt 32 1
+///          %24 = OpConstant %6 1
+///          %28 = OpTypePointer Image %6
+///          %31 = OpConstant %22 2
+///          %32 = OpConstant %6 4294967295
+///          %35 = OpConstant %6 64
+///          %36 = OpConstantComposite %9 %35 %24 %24
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %14 = OpAccessChain %13 %11 %12
+///          %15 = OpLoad %6 %14
+///          %21 = OpUDiv %6 %15 %20
+///          %23 = OpBitcast %22 %21
+///          %26 = OpUMod %6 %15 %20
+///          %27 = OpShiftLeftLogical %6 %24 %26
+///          %29 = OpImageTexelPointer %28 %18 %23 %12
+///          %30 = OpAtomicOr %6 %29 %24 %12 %27
+///          %33 = OpImageTexelPointer %28 %18 %31 %12
+///          %34 = OpAtomicIAdd %6 %33 %24 %12 %32
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_image_atomic_buffer = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000025, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x0000002F, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0006000F, 0x00000005, 0x00000004, 0x6E69616D, 0x00000000, 0x0000000B,
+    0x00060010, 0x00000004, 0x00000011, 0x00000040, 0x00000001, 0x00000001,
+    0x00040047, 0x0000000B, 0x0000000B, 0x0000001C, 0x00040047, 0x00000012,
+    0x00000021, 0x00000000, 0x00040047, 0x00000012, 0x00000022, 0x00000000,
+    0x00040047, 0x00000024, 0x0000000B, 0x00000019, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000000, 0x00040017, 0x00000009, 0x00000006, 0x00000003, 0x00040020,
+    0x0000000A, 0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B,
+    0x00000001, 0x0004002B, 0x00000006, 0x0000000C, 0x00000000, 0x00040020,
+    0x0000000D, 0x00000001, 0x00000006, 0x00090019, 0x00000010, 0x00000006,
+    0x00000005, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000021,
+    0x00040020, 0x00000011, 0x00000000, 0x00000010, 0x0004003B, 0x00000011,
+    0x00000012, 0x00000000, 0x0004002B, 0x00000006, 0x00000014, 0x00000020,
+    0x00040015, 0x00000016, 0x00000020, 0x00000001, 0x0004002B, 0x00000006,
+    0x00000018, 0x00000001, 0x00040020, 0x0000001C, 0x0000000B, 0x00000006,
+    0x0004002B, 0x00000016, 0x0000001F, 0x00000002, 0x0004002B, 0x00000006,
+    0x00000020, 0xFFFFFFFF, 0x0004002B, 0x00000006, 0x00000023, 0x00000040,
+    0x0006002C, 0x00000009, 0x00000024, 0x00000023, 0x00000018, 0x00000018,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x00050041, 0x0000000D, 0x0000000E, 0x0000000B, 0x0000000C,
+    0x0004003D, 0x00000006, 0x0000000F, 0x0000000E, 0x00050086, 0x00000006,
+    0x00000015, 0x0000000F, 0x00000014, 0x0004007C, 0x00000016, 0x00000017,
+    0x00000015, 0x00050089, 0x00000006, 0x0000001A, 0x0000000F, 0x00000014,
+    0x000500C4, 0x00000006, 0x0000001B, 0x00000018, 0x0000001A, 0x0006003C,
+    0x0000001C, 0x0000001D, 0x00000012, 0x00000017, 0x0000000C, 0x000700F1,
+    0x00000006, 0x0000001E, 0x0000001D, 0x00000018, 0x0000000C, 0x0000001B,
+    0x0006003C, 0x0000001C, 0x00000021, 0x00000012, 0x0000001F, 0x0000000C,
+    0x000700EA, 0x00000006, 0x00000022, 0x00000021, 0x00000018, 0x0000000C,
+    0x00000020, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.284: imageAtomicLoad and imageAtomicStore of an R32ui image,
+/// OpAtomicLoad and OpAtomicStore through a texel pointer: vtn's
+/// image_deref_load of one component and image_deref_store
+/// (spirv_to_nir.c:3836-3869, :4086-4113), relaxed, so no barrier.
+/// 170 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp image_atomic_load_store.comp -o image_atomic_load_store.spv
+/// spirv-val --target-env vulkan1.0 image_atomic_load_store.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// #extension GL_KHR_memory_scope_semantics : require
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, r32ui) uniform uimage2D word;
+/// void main() {
+///     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+///     uint was = imageAtomicLoad(word, at, gl_ScopeDevice, 0, gl_SemanticsRelaxed);
+///     imageAtomicStore(word, at, was * 3u, gl_ScopeDevice, 0, gl_SemanticsRelaxed);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 38
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint GLCompute %4 "main" %13
+///                OpExecutionMode %4 LocalSize 8 8 1
+///                OpDecorate %13 BuiltIn GlobalInvocationId
+///                OpDecorate %22 Binding 0
+///                OpDecorate %22 DescriptorSet 0
+///                OpDecorate %37 BuiltIn WorkgroupSize
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 1
+///           %7 = OpTypeVector %6 2
+///          %10 = OpTypeInt 32 0
+///          %11 = OpTypeVector %10 3
+///          %12 = OpTypePointer Input %11
+///          %13 = OpVariable %12 Input
+///          %14 = OpTypeVector %10 2
+///          %20 = OpTypeImage %10 2D 0 0 0 2 R32ui
+///          %21 = OpTypePointer UniformConstant %20
+///          %22 = OpVariable %21 UniformConstant
+///          %24 = OpConstant %6 1
+///          %26 = OpConstant %10 0
+///          %27 = OpTypePointer Image %10
+///          %29 = OpConstant %10 1
+///          %33 = OpConstant %10 3
+///          %36 = OpConstant %10 8
+///          %37 = OpConstantComposite %11 %36 %36 %29
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpLoad %11 %13
+///          %16 = OpVectorShuffle %14 %15 %15 0 1
+///          %17 = OpBitcast %7 %16
+///          %28 = OpImageTexelPointer %27 %22 %17 %26
+///          %30 = OpAtomicLoad %10 %28 %24 %26
+///          %34 = OpIMul %10 %30 %33
+///                OpAtomicStore %28 %24 %26 %34
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_image_atomic_load_store = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000026, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00060010, 0x00000004,
+    0x00000011, 0x00000008, 0x00000008, 0x00000001, 0x00040047, 0x0000000D,
+    0x0000000B, 0x0000001C, 0x00040047, 0x00000016, 0x00000021, 0x00000000,
+    0x00040047, 0x00000016, 0x00000022, 0x00000000, 0x00040047, 0x00000025,
+    0x0000000B, 0x00000019, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000001, 0x00040017,
+    0x00000007, 0x00000006, 0x00000002, 0x00040015, 0x0000000A, 0x00000020,
+    0x00000000, 0x00040017, 0x0000000B, 0x0000000A, 0x00000003, 0x00040020,
+    0x0000000C, 0x00000001, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D,
+    0x00000001, 0x00040017, 0x0000000E, 0x0000000A, 0x00000002, 0x00090019,
+    0x00000014, 0x0000000A, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+    0x00000002, 0x00000021, 0x00040020, 0x00000015, 0x00000000, 0x00000014,
+    0x0004003B, 0x00000015, 0x00000016, 0x00000000, 0x0004002B, 0x00000006,
+    0x00000018, 0x00000001, 0x0004002B, 0x0000000A, 0x0000001A, 0x00000000,
+    0x00040020, 0x0000001B, 0x0000000B, 0x0000000A, 0x0004002B, 0x0000000A,
+    0x0000001D, 0x00000001, 0x0004002B, 0x0000000A, 0x00000021, 0x00000003,
+    0x0004002B, 0x0000000A, 0x00000024, 0x00000008, 0x0006002C, 0x0000000B,
+    0x00000025, 0x00000024, 0x00000024, 0x0000001D, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000B, 0x0000000F, 0x0000000D, 0x0007004F, 0x0000000E, 0x00000010,
+    0x0000000F, 0x0000000F, 0x00000000, 0x00000001, 0x0004007C, 0x00000007,
+    0x00000011, 0x00000010, 0x0006003C, 0x0000001B, 0x0000001C, 0x00000016,
+    0x00000011, 0x0000001A, 0x000600E3, 0x0000000A, 0x0000001E, 0x0000001C,
+    0x00000018, 0x0000001A, 0x00050084, 0x0000000A, 0x00000022, 0x0000001E,
+    0x00000021, 0x000500E4, 0x0000001C, 0x00000018, 0x0000001A, 0x00000022,
+    0x000100FD, 0x00010038,
+};
+
+/// facet 1.284: an imageAtomicAdd of AcquireRelease semantics and
+/// ImageMemory, a barrier before it and one after
+/// (vtn_split_barrier_semantics, spirv_to_nir.c:4142-4161, :4219); then an
+/// imageAtomicMax in a selection the add's result chooses, whose TMUSF is
+/// written under the execute mask (v3d_tex.c:500-515).
+/// 209 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp image_atomic_ordered.comp -o image_atomic_ordered.spv
+/// spirv-val --target-env vulkan1.0 image_atomic_ordered.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// #extension GL_KHR_memory_scope_semantics : require
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0, r32ui) uniform uimage2D word;
+/// void main() {
+///     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+///     uint was = imageAtomicAdd(word, at, 5u, gl_ScopeDevice, gl_StorageSemanticsImage, gl_SemanticsAcquireRelease);
+///     if (was < 16u)
+///         imageAtomicMax(word, at.yx, was);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 47
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint GLCompute %4 "main" %13
+///                OpExecutionMode %4 LocalSize 8 8 1
+///                OpDecorate %13 BuiltIn GlobalInvocationId
+///                OpDecorate %22 Binding 0
+///                OpDecorate %22 DescriptorSet 0
+///                OpDecorate %46 BuiltIn WorkgroupSize
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 1
+///           %7 = OpTypeVector %6 2
+///          %10 = OpTypeInt 32 0
+///          %11 = OpTypeVector %10 3
+///          %12 = OpTypePointer Input %11
+///          %13 = OpVariable %12 Input
+///          %14 = OpTypeVector %10 2
+///          %20 = OpTypeImage %10 2D 0 0 0 2 R32ui
+///          %21 = OpTypePointer UniformConstant %20
+///          %22 = OpVariable %21 UniformConstant
+///          %24 = OpConstant %10 5
+///          %25 = OpConstant %6 1
+///          %28 = OpConstant %10 0
+///          %29 = OpTypePointer Image %10
+///          %31 = OpConstant %10 1
+///          %32 = OpConstant %10 2056
+///          %35 = OpConstant %10 16
+///          %36 = OpTypeBool
+///          %45 = OpConstant %10 8
+///          %46 = OpConstantComposite %11 %45 %45 %31
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpLoad %11 %13
+///          %16 = OpVectorShuffle %14 %15 %15 0 1
+///          %17 = OpBitcast %7 %16
+///          %30 = OpImageTexelPointer %29 %22 %17 %28
+///          %33 = OpAtomicIAdd %10 %30 %25 %32 %24
+///          %37 = OpULessThan %36 %33 %35
+///                OpSelectionMerge %39 None
+///                OpBranchConditional %37 %38 %39
+///          %38 = OpLabel
+///          %41 = OpVectorShuffle %7 %17 %17 1 0
+///          %43 = OpImageTexelPointer %29 %22 %41 %28
+///          %44 = OpAtomicUMax %10 %43 %31 %28 %33
+///                OpBranch %39
+///          %39 = OpLabel
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_image_atomic_ordered = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002F, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00060010, 0x00000004,
+    0x00000011, 0x00000008, 0x00000008, 0x00000001, 0x00040047, 0x0000000D,
+    0x0000000B, 0x0000001C, 0x00040047, 0x00000016, 0x00000021, 0x00000000,
+    0x00040047, 0x00000016, 0x00000022, 0x00000000, 0x00040047, 0x0000002E,
+    0x0000000B, 0x00000019, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000001, 0x00040017,
+    0x00000007, 0x00000006, 0x00000002, 0x00040015, 0x0000000A, 0x00000020,
+    0x00000000, 0x00040017, 0x0000000B, 0x0000000A, 0x00000003, 0x00040020,
+    0x0000000C, 0x00000001, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D,
+    0x00000001, 0x00040017, 0x0000000E, 0x0000000A, 0x00000002, 0x00090019,
+    0x00000014, 0x0000000A, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+    0x00000002, 0x00000021, 0x00040020, 0x00000015, 0x00000000, 0x00000014,
+    0x0004003B, 0x00000015, 0x00000016, 0x00000000, 0x0004002B, 0x0000000A,
+    0x00000018, 0x00000005, 0x0004002B, 0x00000006, 0x00000019, 0x00000001,
+    0x0004002B, 0x0000000A, 0x0000001C, 0x00000000, 0x00040020, 0x0000001D,
+    0x0000000B, 0x0000000A, 0x0004002B, 0x0000000A, 0x0000001F, 0x00000001,
+    0x0004002B, 0x0000000A, 0x00000020, 0x00000808, 0x0004002B, 0x0000000A,
+    0x00000023, 0x00000010, 0x00020014, 0x00000024, 0x0004002B, 0x0000000A,
+    0x0000002D, 0x00000008, 0x0006002C, 0x0000000B, 0x0000002E, 0x0000002D,
+    0x0000002D, 0x0000001F, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000F,
+    0x0000000D, 0x0007004F, 0x0000000E, 0x00000010, 0x0000000F, 0x0000000F,
+    0x00000000, 0x00000001, 0x0004007C, 0x00000007, 0x00000011, 0x00000010,
+    0x0006003C, 0x0000001D, 0x0000001E, 0x00000016, 0x00000011, 0x0000001C,
+    0x000700EA, 0x0000000A, 0x00000021, 0x0000001E, 0x00000019, 0x00000020,
+    0x00000018, 0x000500B0, 0x00000024, 0x00000025, 0x00000021, 0x00000023,
+    0x000300F7, 0x00000027, 0x00000000, 0x000400FA, 0x00000025, 0x00000026,
+    0x00000027, 0x000200F8, 0x00000026, 0x0007004F, 0x00000007, 0x00000029,
+    0x00000011, 0x00000011, 0x00000001, 0x00000000, 0x0006003C, 0x0000001D,
+    0x0000002B, 0x00000016, 0x00000029, 0x0000001C, 0x000700EF, 0x0000000A,
+    0x0000002C, 0x0000002B, 0x0000001F, 0x0000001C, 0x00000021, 0x000200F9,
+    0x00000027, 0x000200F8, 0x00000027, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.284: a fragment program counting its pixels into an R32ui image,
+/// one word for each 8 x 8 block, through the TMU's per-pixel mask, so a
+/// helper pixel counts nothing (v3d_tex.c:576-579), and its colour the
+/// tint.
+/// 182 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag image_atomic_drawn.frag -o image_atomic_drawn.spv
+/// spirv-val --target-env vulkan1.0 image_atomic_drawn.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(set = 0, binding = 0, r32ui) uniform uimage2D counts;
+/// layout(location = 0) in vec4 tint;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     imageAtomicAdd(counts, ivec2(gl_FragCoord.xy) / 8, 1u);
+///     color = tint;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 33
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %13 %29 %30
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Binding 0
+///                OpDecorate %9 DescriptorSet 0
+///                OpDecorate %13 BuiltIn FragCoord
+///                OpDecorate %29 Location 0
+///                OpDecorate %30 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 0
+///           %7 = OpTypeImage %6 2D 0 0 0 2 R32ui
+///           %8 = OpTypePointer UniformConstant %7
+///           %9 = OpVariable %8 UniformConstant
+///          %10 = OpTypeFloat 32
+///          %11 = OpTypeVector %10 4
+///          %12 = OpTypePointer Input %11
+///          %13 = OpVariable %12 Input
+///          %14 = OpTypeVector %10 2
+///          %17 = OpTypeInt 32 1
+///          %18 = OpTypeVector %17 2
+///          %20 = OpConstant %17 8
+///          %23 = OpConstant %6 1
+///          %24 = OpConstant %6 0
+///          %25 = OpTypePointer Image %6
+///          %28 = OpTypePointer Output %11
+///          %29 = OpVariable %28 Output
+///          %30 = OpVariable %12 Input
+///          %32 = OpConstantComposite %18 %20 %20
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpLoad %11 %13
+///          %16 = OpVectorShuffle %14 %15 %15 0 1
+///          %19 = OpConvertFToS %18 %16
+///          %22 = OpSDiv %18 %19 %32
+///          %26 = OpImageTexelPointer %25 %9 %22 %24
+///          %27 = OpAtomicIAdd %6 %26 %23 %24 %23
+///          %31 = OpLoad %11 %30
+///                OpStore %29 %31
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_image_atomic_drawn = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000021, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x0000001D, 0x0000001E,
+    0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x00000021,
+    0x00000000, 0x00040047, 0x00000009, 0x00000022, 0x00000000, 0x00040047,
+    0x0000000D, 0x0000000B, 0x0000000F, 0x00040047, 0x0000001D, 0x0000001E,
+    0x00000000, 0x00040047, 0x0000001E, 0x0000001E, 0x00000000, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006,
+    0x00000020, 0x00000000, 0x00090019, 0x00000007, 0x00000006, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000021, 0x00040020,
+    0x00000008, 0x00000000, 0x00000007, 0x0004003B, 0x00000008, 0x00000009,
+    0x00000000, 0x00030016, 0x0000000A, 0x00000020, 0x00040017, 0x0000000B,
+    0x0000000A, 0x00000004, 0x00040020, 0x0000000C, 0x00000001, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000001, 0x00040017, 0x0000000E,
+    0x0000000A, 0x00000002, 0x00040015, 0x00000011, 0x00000020, 0x00000001,
+    0x00040017, 0x00000012, 0x00000011, 0x00000002, 0x0004002B, 0x00000011,
+    0x00000014, 0x00000008, 0x0004002B, 0x00000006, 0x00000017, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000018, 0x00000000, 0x00040020, 0x00000019,
+    0x0000000B, 0x00000006, 0x00040020, 0x0000001C, 0x00000003, 0x0000000B,
+    0x0004003B, 0x0000001C, 0x0000001D, 0x00000003, 0x0004003B, 0x0000000C,
+    0x0000001E, 0x00000001, 0x0005002C, 0x00000012, 0x00000020, 0x00000014,
+    0x00000014, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003D, 0x0000000B, 0x0000000F, 0x0000000D,
+    0x0007004F, 0x0000000E, 0x00000010, 0x0000000F, 0x0000000F, 0x00000000,
+    0x00000001, 0x0004006E, 0x00000012, 0x00000013, 0x00000010, 0x00050087,
+    0x00000012, 0x00000016, 0x00000013, 0x00000020, 0x0006003C, 0x00000019,
+    0x0000001A, 0x00000009, 0x00000016, 0x00000018, 0x000700EA, 0x00000006,
+    0x0000001B, 0x0000001A, 0x00000017, 0x00000018, 0x00000017, 0x0004003D,
+    0x0000000B, 0x0000001F, 0x0000001E, 0x0003003E, 0x0000001D, 0x0000001F,
+    0x000100FD, 0x00010038,
+};
+
+/// facet 1.284: a storage buffer the program reads and never writes, in a
+/// program that writes a storage image. v3dv's nir_opt_access, is_vulkan,
+/// makes a write of an image a write of the buffers too
+/// (v3dv_pipeline.c:394-397, nir_opt_access.c:380-384), so the load is no
+/// ACCESS_NON_WRITEABLE and v3d reads it through the TMU, not unifa
+/// (nir_to_vir.c:3338-3343).
+/// 229 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp buffer_read_image_written.comp -o buffer_read_image_written.spv
+/// spirv-val --target-env vulkan1.0 buffer_read_image_written.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 8, local_size_y = 8) in;
+/// layout(set = 0, binding = 0) buffer Numbers { uint numbers[]; };
+/// layout(set = 0, binding = 1, r32ui) uniform uimage2D word;
+/// void main() {
+///     imageStore(word, ivec2(gl_GlobalInvocationID.xy), uvec4(numbers[3] + gl_GlobalInvocationID.x));
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 39
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint GLCompute %4 "main" %13
+///                OpExecutionMode %4 LocalSize 8 8 1
+///                OpDecorate %9 Binding 1
+///                OpDecorate %9 DescriptorSet 0
+///                OpDecorate %13 BuiltIn GlobalInvocationId
+///                OpDecorate %20 ArrayStride 4
+///                OpDecorate %21 BufferBlock
+///                OpMemberDecorate %21 0 Offset 0
+///                OpDecorate %23 Binding 0
+///                OpDecorate %23 DescriptorSet 0
+///                OpDecorate %38 BuiltIn WorkgroupSize
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 0
+///           %7 = OpTypeImage %6 2D 0 0 0 2 R32ui
+///           %8 = OpTypePointer UniformConstant %7
+///           %9 = OpVariable %8 UniformConstant
+///          %11 = OpTypeVector %6 3
+///          %12 = OpTypePointer Input %11
+///          %13 = OpVariable %12 Input
+///          %14 = OpTypeVector %6 2
+///          %17 = OpTypeInt 32 1
+///          %18 = OpTypeVector %17 2
+///          %20 = OpTypeRuntimeArray %6
+///          %21 = OpTypeStruct %20
+///          %22 = OpTypePointer Uniform %21
+///          %23 = OpVariable %22 Uniform
+///          %24 = OpConstant %17 0
+///          %25 = OpConstant %17 3
+///          %26 = OpTypePointer Uniform %6
+///          %29 = OpConstant %6 0
+///          %30 = OpTypePointer Input %6
+///          %34 = OpTypeVector %6 4
+///          %36 = OpConstant %6 8
+///          %37 = OpConstant %6 1
+///          %38 = OpConstantComposite %11 %36 %36 %37
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %10 = OpLoad %7 %9
+///          %15 = OpLoad %11 %13
+///          %16 = OpVectorShuffle %14 %15 %15 0 1
+///          %19 = OpBitcast %18 %16
+///          %27 = OpAccessChain %26 %23 %24 %25
+///          %28 = OpLoad %6 %27
+///          %31 = OpAccessChain %30 %13 %29
+///          %32 = OpLoad %6 %31
+///          %33 = OpIAdd %6 %28 %32
+///          %35 = OpCompositeConstruct %34 %33 %33 %33 %33
+///                OpImageWrite %10 %19 %35
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_buffer_read_image_written = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000027, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00060010, 0x00000004,
+    0x00000011, 0x00000008, 0x00000008, 0x00000001, 0x00040047, 0x00000009,
+    0x00000021, 0x00000001, 0x00040047, 0x00000009, 0x00000022, 0x00000000,
+    0x00040047, 0x0000000D, 0x0000000B, 0x0000001C, 0x00040047, 0x00000014,
+    0x00000006, 0x00000004, 0x00030047, 0x00000015, 0x00000003, 0x00050048,
+    0x00000015, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000017,
+    0x00000021, 0x00000000, 0x00040047, 0x00000017, 0x00000022, 0x00000000,
+    0x00040047, 0x00000026, 0x0000000B, 0x00000019, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000000, 0x00090019, 0x00000007, 0x00000006, 0x00000001, 0x00000000,
+    0x00000000, 0x00000000, 0x00000002, 0x00000021, 0x00040020, 0x00000008,
+    0x00000000, 0x00000007, 0x0004003B, 0x00000008, 0x00000009, 0x00000000,
+    0x00040017, 0x0000000B, 0x00000006, 0x00000003, 0x00040020, 0x0000000C,
+    0x00000001, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D, 0x00000001,
+    0x00040017, 0x0000000E, 0x00000006, 0x00000002, 0x00040015, 0x00000011,
+    0x00000020, 0x00000001, 0x00040017, 0x00000012, 0x00000011, 0x00000002,
+    0x0003001D, 0x00000014, 0x00000006, 0x0003001E, 0x00000015, 0x00000014,
+    0x00040020, 0x00000016, 0x00000002, 0x00000015, 0x0004003B, 0x00000016,
+    0x00000017, 0x00000002, 0x0004002B, 0x00000011, 0x00000018, 0x00000000,
+    0x0004002B, 0x00000011, 0x00000019, 0x00000003, 0x00040020, 0x0000001A,
+    0x00000002, 0x00000006, 0x0004002B, 0x00000006, 0x0000001D, 0x00000000,
+    0x00040020, 0x0000001E, 0x00000001, 0x00000006, 0x00040017, 0x00000022,
+    0x00000006, 0x00000004, 0x0004002B, 0x00000006, 0x00000024, 0x00000008,
+    0x0004002B, 0x00000006, 0x00000025, 0x00000001, 0x0006002C, 0x0000000B,
+    0x00000026, 0x00000024, 0x00000024, 0x00000025, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x00000007, 0x0000000A, 0x00000009, 0x0004003D, 0x0000000B, 0x0000000F,
+    0x0000000D, 0x0007004F, 0x0000000E, 0x00000010, 0x0000000F, 0x0000000F,
+    0x00000000, 0x00000001, 0x0004007C, 0x00000012, 0x00000013, 0x00000010,
+    0x00060041, 0x0000001A, 0x0000001B, 0x00000017, 0x00000018, 0x00000019,
+    0x0004003D, 0x00000006, 0x0000001C, 0x0000001B, 0x00050041, 0x0000001E,
+    0x0000001F, 0x0000000D, 0x0000001D, 0x0004003D, 0x00000006, 0x00000020,
+    0x0000001F, 0x00050080, 0x00000006, 0x00000021, 0x0000001C, 0x00000020,
+    0x00070050, 0x00000022, 0x00000023, 0x00000021, 0x00000021, 0x00000021,
+    0x00000021, 0x00040063, 0x0000000A, 0x00000013, 0x00000023, 0x000100FD,
+    0x00010038,
+};
+
+/// facet 1.284: an image atomic's result as an index into a uniform
+/// buffer. nir_divergence_analysis makes an image_atomic divergent
+/// (nir_divergence_analysis.c:1000-1001), so the offset is too, and v3d
+/// reads the buffer through the TMU, unifa taking only an offset the same
+/// in every lane (nir_to_vir.c:3315-3318).
+/// 259 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=comp image_atomic_index.comp -o image_atomic_index.spv
+/// spirv-val --target-env vulkan1.0 image_atomic_index.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(local_size_x = 8) in;
+/// layout(set = 0, binding = 0, r32ui) uniform uimage2D counter;
+/// layout(set = 0, binding = 1) uniform Numbers { uvec4 numbers[16]; };
+/// layout(set = 0, binding = 2, r32ui) uniform uimage2D result;
+/// void main() {
+///     uint slot = imageAtomicAdd(counter, ivec2(0), 1u);
+///     imageStore(result, ivec2(gl_LocalInvocationID.x, 0), uvec4(numbers[slot & 15u].x));
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 46
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint GLCompute %4 "main" %25
+///                OpExecutionMode %4 LocalSize 8 1 1
+///                OpDecorate %11 Binding 0
+///                OpDecorate %11 DescriptorSet 0
+///                OpDecorate %21 Binding 2
+///                OpDecorate %21 DescriptorSet 0
+///                OpDecorate %25 BuiltIn LocalInvocationId
+///                OpDecorate %33 ArrayStride 16
+///                OpDecorate %34 Block
+///                OpMemberDecorate %34 0 Offset 0
+///                OpDecorate %36 Binding 1
+///                OpDecorate %36 DescriptorSet 0
+///                OpDecorate %45 BuiltIn WorkgroupSize
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 0
+///           %9 = OpTypeImage %6 2D 0 0 0 2 R32ui
+///          %10 = OpTypePointer UniformConstant %9
+///          %11 = OpVariable %10 UniformConstant
+///          %12 = OpTypeInt 32 1
+///          %13 = OpTypeVector %12 2
+///          %14 = OpConstant %12 0
+///          %15 = OpConstantComposite %13 %14 %14
+///          %16 = OpConstant %6 1
+///          %17 = OpConstant %6 0
+///          %18 = OpTypePointer Image %6
+///          %21 = OpVariable %10 UniformConstant
+///          %23 = OpTypeVector %6 3
+///          %24 = OpTypePointer Input %23
+///          %25 = OpVariable %24 Input
+///          %26 = OpTypePointer Input %6
+///          %31 = OpTypeVector %6 4
+///          %32 = OpConstant %6 16
+///          %33 = OpTypeArray %31 %32
+///          %34 = OpTypeStruct %33
+///          %35 = OpTypePointer Uniform %34
+///          %36 = OpVariable %35 Uniform
+///          %38 = OpConstant %6 15
+///          %40 = OpTypePointer Uniform %6
+///          %44 = OpConstant %6 8
+///          %45 = OpConstantComposite %23 %44 %16 %16
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %19 = OpImageTexelPointer %18 %11 %15 %17
+///          %20 = OpAtomicIAdd %6 %19 %16 %17 %16
+///          %22 = OpLoad %9 %21
+///          %27 = OpAccessChain %26 %25 %17
+///          %28 = OpLoad %6 %27
+///          %29 = OpBitcast %12 %28
+///          %30 = OpCompositeConstruct %13 %29 %14
+///          %39 = OpBitwiseAnd %6 %20 %38
+///          %41 = OpAccessChain %40 %36 %14 %39 %17
+///          %42 = OpLoad %6 %41
+///          %43 = OpCompositeConstruct %31 %42 %42 %42 %42
+///                OpImageWrite %22 %30 %43
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_image_atomic_index = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002E, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0006000F, 0x00000005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000019, 0x00060010, 0x00000004,
+    0x00000011, 0x00000008, 0x00000001, 0x00000001, 0x00040047, 0x0000000B,
+    0x00000021, 0x00000000, 0x00040047, 0x0000000B, 0x00000022, 0x00000000,
+    0x00040047, 0x00000015, 0x00000021, 0x00000002, 0x00040047, 0x00000015,
+    0x00000022, 0x00000000, 0x00040047, 0x00000019, 0x0000000B, 0x0000001B,
+    0x00040047, 0x00000021, 0x00000006, 0x00000010, 0x00030047, 0x00000022,
+    0x00000002, 0x00050048, 0x00000022, 0x00000000, 0x00000023, 0x00000000,
+    0x00040047, 0x00000024, 0x00000021, 0x00000001, 0x00040047, 0x00000024,
+    0x00000022, 0x00000000, 0x00040047, 0x0000002D, 0x0000000B, 0x00000019,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015,
+    0x00000006, 0x00000020, 0x00000000, 0x00090019, 0x00000009, 0x00000006,
+    0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000021,
+    0x00040020, 0x0000000A, 0x00000000, 0x00000009, 0x0004003B, 0x0000000A,
+    0x0000000B, 0x00000000, 0x00040015, 0x0000000C, 0x00000020, 0x00000001,
+    0x00040017, 0x0000000D, 0x0000000C, 0x00000002, 0x0004002B, 0x0000000C,
+    0x0000000E, 0x00000000, 0x0005002C, 0x0000000D, 0x0000000F, 0x0000000E,
+    0x0000000E, 0x0004002B, 0x00000006, 0x00000010, 0x00000001, 0x0004002B,
+    0x00000006, 0x00000011, 0x00000000, 0x00040020, 0x00000012, 0x0000000B,
+    0x00000006, 0x0004003B, 0x0000000A, 0x00000015, 0x00000000, 0x00040017,
+    0x00000017, 0x00000006, 0x00000003, 0x00040020, 0x00000018, 0x00000001,
+    0x00000017, 0x0004003B, 0x00000018, 0x00000019, 0x00000001, 0x00040020,
+    0x0000001A, 0x00000001, 0x00000006, 0x00040017, 0x0000001F, 0x00000006,
+    0x00000004, 0x0004002B, 0x00000006, 0x00000020, 0x00000010, 0x0004001C,
+    0x00000021, 0x0000001F, 0x00000020, 0x0003001E, 0x00000022, 0x00000021,
+    0x00040020, 0x00000023, 0x00000002, 0x00000022, 0x0004003B, 0x00000023,
+    0x00000024, 0x00000002, 0x0004002B, 0x00000006, 0x00000026, 0x0000000F,
+    0x00040020, 0x00000028, 0x00000002, 0x00000006, 0x0004002B, 0x00000006,
+    0x0000002C, 0x00000008, 0x0006002C, 0x00000017, 0x0000002D, 0x0000002C,
+    0x00000010, 0x00000010, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0006003C, 0x00000012, 0x00000013,
+    0x0000000B, 0x0000000F, 0x00000011, 0x000700EA, 0x00000006, 0x00000014,
+    0x00000013, 0x00000010, 0x00000011, 0x00000010, 0x0004003D, 0x00000009,
+    0x00000016, 0x00000015, 0x00050041, 0x0000001A, 0x0000001B, 0x00000019,
+    0x00000011, 0x0004003D, 0x00000006, 0x0000001C, 0x0000001B, 0x0004007C,
+    0x0000000C, 0x0000001D, 0x0000001C, 0x00050050, 0x0000000D, 0x0000001E,
+    0x0000001D, 0x0000000E, 0x000500C7, 0x00000006, 0x00000027, 0x00000014,
+    0x00000026, 0x00070041, 0x00000028, 0x00000029, 0x00000024, 0x0000000E,
+    0x00000027, 0x00000011, 0x0004003D, 0x00000006, 0x0000002A, 0x00000029,
+    0x00070050, 0x0000001F, 0x0000002B, 0x0000002A, 0x0000002A, 0x0000002A,
+    0x0000002A, 0x00040063, 0x00000016, 0x0000001E, 0x0000002B, 0x000100FD,
+    0x00010038,
+};
+
 /// textureSize and textureSamples of a sampler2DMSArray: the size's third
 /// integer the array's layers, which ntq_emit_txs does not minify
 /// (nir_to_vir.c:944-947; since 1.263).

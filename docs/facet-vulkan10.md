@@ -4607,6 +4607,49 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - f320, `fillTexels` fixed, under `MemDebug ON`: FacetProbe passed its 1131 checks, as at 1.282. FacetBoth's 454 cases and ROBUST's 457 were as at 1.282 line for line (451 and 454), and the three new ones 0 apart in both. `MemDebug CHECK` found nothing wrong after either.
 - **Left out.** An array of separate samplers or images (a `texture2D[4]` or a `sampler[2]` binding) is refused, as an array of combined image samplers was before. v3dv maps each element through descriptor_map_add's array_index (v3dv_pipeline.c:516-555, :789-797). (*V3D-only*: the V3D's units are its own.)
 
+**Done in 1.284: image atomics, OpImageTexelPointer and the Image storage class,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). They are the atomics on a texel of an R32ui or R32i storage image or storage texel buffer that STORAGE_IMAGE_ATOMIC and STORAGE_TEXEL_BUFFER_ATOMIC owe, which Vulkan 1.0 makes mandatory for R32_UINT and R32_SINT. Both formats now say both bits, as lavapipe does (lvp_formats.c:192-198).
+- **vtn** makes an OpImageTexelPointer the image's deref, with the coordinate and the sample beside it (spirv_to_nir.c:3795-3808).
+  - An atomic through it is an image_deref_atomic (vtn_handle_image, :3836-3862, :4001-4019, :4118-4136), which nir_lower_image makes an image_atomic of the image's unit (`compile.Tag.image_atomic`).
+  - An atomic load is an image_load of one word, and an atomic store an image_store. Each lies between the barriers of its semantics, with ImageMemory added (:4142-4161, :4219).
+- **v3d** gives it to the TMU (v3d_tex.c):
+  - one word back (:537-543), and P1's per-pixel mask and 32-bit output (:576-580);
+  - P2 the operation (v3d_image_atomic_tmu_op, :390-406); an add of 1 or -1 is the TMU's increment or decrement, with no data word (:592-602, :482-485);
+  - a cmpxchg's value after its comparator (:482-498);
+  - x to TMUSF under the execute mask where the lanes may part, as a store's, and the job's caches left to be cleaned (:625-626).
+- **An atomic is divergent** (nir_divergence_analysis.c:1000-1001). It is a write of its image, or, of a texel buffer, of the storage buffers' group, as gather_intrinsic groups a buffer image (nir_opt_access.c:100-110).
+- **nir_opt_access as v3dv runs it.** v3dv passes is_vulkan (v3dv_pipeline.c:394-397), which makes a write of a buffer a write of the images too, and the other way about, a buffer and an image being able to alias (nir_opt_access.c:380-384). facet had them apart since 1.168 (buffers) and 1.250 (images), as without is_vulkan, and still at the start of 1.284: an image written alone left a buffer's loads ACCESS_NON_WRITEABLE, read through unifa, and a buffer written alone left two loads of an image CAN_REORDER, one. One predicate now answers for both (`compile.memoryWritten`), for the loads of each (`reorders`, the buffer loads' CSE, `to_vir.writable`). The 1.250 test of glslc_loads_buffer said one load; it says two.
+- **The cores** take an atomic with `texture.Texture.atomicAt` and `shader.Texels.atomicAt`: a word's atomic, as lp_build_do_atomic_soa does it (lp_bld_sample_soa.c:4633-4760). A texel outside the image is left alone and hands back 0 (:4710-4757).
+- **Refused** (*facet-wide*): an OpImageTexelPointer into an image of any format but R32ui and R32i, or at a sample but 0. Vulkan 1.0 asks no other.
+- **The references,** 11, each through spirv-val:
+  - glslc_image_atomic_inc, _add, _signed, _swap, _array, _buffer, _load_store, _ordered and _drawn: an increment, an add, signed minimum and maximum, compare-exchange and exchange, a layered image, a texel buffer, an atomic load and store, an atomic between barriers, and one in a fragment program;
+  - glslc_buffer_read_image_written: a buffer read in a program that writes an image alone, read through the TMU;
+  - glslc_image_atomic_index: an atomic's result as an index into a uniform buffer, which is divergent, read through the TMU.
+- **The host tests,** eight new in the V3D's module, two in the raster's and one in _format.zig:
+  - P2's operation of each atomic, INC and DEC with no TMUD, a cmpxchg's comparator first, SMIN and SMAX of a texel buffer's, an atomic load as one word's image_load, the per-pixel mask in a fragment program;
+  - an OpImageTexelPointer into another format or at another sample refused;
+  - the two groups made one, and a buffer read through the TMU where an image is written;
+  - an atomic's result divergent, a buffer read at it through the TMU;
+  - the cores' atomics on R32_UINT and R32_SINT, of an image and of a texel buffer, none on another format, past the edge or on a buffer only read; the format bits of R32_UINT and R32_SINT alone.
+  - **Tests that never ran.** sdk/libs/facet/texture.zig is the sdk module's, whose tests no root runs: the `sdk` import of another root brings its code and not its tests. Its tests of 1.268's gather and 1.269's level query had run only by hand, and 1.284's first did too. The three moved to the raster's tests/texture.zig, which `zig build test` runs (build/tests.zig:147-150); one older test, of a cube's faces, is still there.
+- **The tests.** The V3D's are 589, eight new (581 at 1.283). `zig build test` counts 5058 (5045): the eight, the four of the raster's, and the format's. The gate's SPIR-V step has 566 modules, none refused (555).
+- **Mutations,** 23, of which 21 fail a test:
+  - The V3D's 15: one word back taken for none, P2 not written, INC and DEC sending TMUD, a cmpxchg's value before its comparator, a fragment program's atomic per quad, TMUSF unmasked where the lanes part, the atomic not divergent, the atomic marking no image written, the buffers' writes alone counted, a buffer read through unifa as before, ImageMemory not added to an atomic's and to an atomic load's semantics, a texel pointer into any format and at any sample, and a signed minimum the TMU's unsigned one.
+  - The cores' 7: a signed minimum taken unsigned, a taken compare-exchange handing back its value, an image of another format changed, a texel past the edge changed, a buffer only read changed, a texel past the buffer's last changed, and a texel buffer of another format changed.
+  - The format's one: STORAGE_IMAGE_ATOMIC not said.
+  - **Two cannot fail:** ImageMemory added to an image atomic's semantics, and to an atomic load's, as vtn adds it (spirv_to_nir.c:4142-4143). A barrier comes only of an order and a storage class together, and Vulkan's validation forbids an order with no storage class (VUID-StandaloneSpirv-MemorySemantics-10870) and SequentiallyConsistent (-10866): an atomic of a valid module that is ordered already names one. The addition is kept, as vtn's, and changes no valid module.
+  - **One proved nothing at first:** the atomic not divergent passed, as no reference used an atomic's result where divergence shows. glslc_image_atomic_index and its test were added: the uniform buffer's read at the atomic's index goes through unifa under the mutant.
+- **FacetProbe 1.71:** R32_UINT and R32_SINT say STORAGE_IMAGE_ATOMIC where the device keeps whole numbers and STORAGE_TEXEL_BUFFER_ATOMIC either way, and R32_SFLOAT and R8G8B8A8_UINT neither.
+- **FacetBoth 1.130:**
+  - "shipped image atomics": glslc's compute program over the R32_UINT and the R8G8B8A8_UINT of "shipped whole stored". Each invocation of rows 0 to 7 changes its own texel by eleven atomics, two compare-exchanges among them, one that takes and one that does not, and stores what they hand back into the bytes. Those of rows 8 to 15 share sixteen texels of rows 8 and 9, 32 invocations to a texel, by operations whose order changes nothing. "shipped atomic words" draws each of the word's four bytes XORed with the bytes'.
+  - "shipped image atomics, drawn": each pixel of the rectangle (160, 80) to (480, 280), inside the quad, adds 1 to the word at its 8x8 block modulo 16. Every block adds 64; a helper pixel along the quad's diagonal adds nothing on the V3D, under the per-pixel mask.
+  - "shipped texel buffer, atomics on R32i, read as four bytes": the stored texel buffer's second region, after "stored, R32i", changed by signed minimum and maximum, add, two compare-exchanges, exchange and XOR, and shared by signed minimum and maximum, AND and OR, then read as R8G8B8A8_UINT.
+- **On the CM5** the kernel, the device tree and config.txt were f320's byte for byte, so f321 went on without BOOT, with a plain restart from partition 2 and no Guru.
+  - FacetProbe passed its 1137 checks, the three new ones on each device; the 1131 others as at 1.283.
+  - The three new cases were 0 apart, 0 at worst, plain and ROBUST. Every other line was as at 1.283: 457 and 460 cases, against 454 and 457.
+- **Left out.**
+  - Atomics on R8 and R16 whole numbers, which v3dv gives every whole-number format of one channel (v3dv_formats.c:193-194, :336-341). (*V3D-only*: Vulkan asks R32 alone, and lavapipe gives no other.)
+  - R32_SFLOAT's and R64's, which lavapipe gives for VK_EXT_shader_atomic_float and VK_EXT_shader_image_atomic_int64 (lvp_formats.c:192-198). (*facet-wide*: extensions.)
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6851,14 +6894,11 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 - A colour attachment that is sampled and written through as a storage image at once (1.210, item 48). Each device samples an image it draws into where it lies, but neither writes one through as well.
 
 **SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** Corrected at 1.272. From 1.266 to 1.271 this named OpImageTexelPointer and OpSpecConstant alone, measured against the image and specialization instructions and not against the whole grammar. Measured at 1.272 against SPIR-V 1.0's grammar (spirv.core.grammar.json, in Mesa's tree): each instruction, decoration, built-in, execution mode and storage class of the Shader capability, or of one Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl). The V3D's profile still refuses:
-- **4 instructions** (27 until 1.275, 6 until 1.283):
-  - OpImageTexelPointer, so the atomics on an R32 storage image that STORAGE_IMAGE_ATOMIC owes.
-  - OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
+- **3 instructions** (27 until 1.275, 6 until 1.283, 4 until 1.284): OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
 - **Decorations:**
   - Centroid, Invariant, Restrict, Aliased, Volatile, Coherent, Uniform, Component and NoContraction.
   - Index, which only dualSrcBlend's second colour has, and FPRoundingMode, which Vulkan allows only on a conversion to 16-bit floats.
   - GLSLShared and GLSLPacked, which Vulkan's environment forbids in any case.
-- **Storage classes:** Image, which only OpImageTexelPointer points into.
 
 Each is facet-wide: the profile refuses it whatever the device. Taken since 1.266:
 - OpImageSampleProj* at 1.266, the derivatives at 1.267, OpImageGather and OpImageDrefGather at 1.268, and OpImageQueryLod at 1.269.
@@ -6875,6 +6915,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.281: the built-in FragDepth, and the execution modes EarlyFragmentTests, DepthReplacing, DepthGreater, DepthLess and DepthUnchanged.
 - At 1.282: the built-in SampleMask, an output's and an input's.
 - At 1.283: OpTypeSampler and OpSampledImage, a sampler apart from its image, and an image of no sampler fetched and sized.
+- At 1.284: OpImageTexelPointer, and the Image storage class it points into.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 

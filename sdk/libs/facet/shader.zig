@@ -1127,6 +1127,17 @@ pub const Texels = struct {
         }
     }
 
+    /// Texel `index` of an R32_UINT or R32_SINT buffer changed by an
+    /// atomic, and the word it held before (`texture.atomicWord`), as
+    /// `texture.Texture.atomicAt` changes an image's. Nothing, and 0,
+    /// where the slot is only read, the format is another, or past the
+    /// last texel. (Since 1.284.)
+    pub fn atomicAt(texels: *Texels, index: u32, op: texture.Atomic, value: u32, comparator: u32) u32 {
+        if (!texels.writable or index >= texels.count) return 0;
+        if (texels.format != .r32u and texels.format != .r32i) return 0;
+        return texture.atomicWord(@ptrCast(@alignCast(texels.bytes + @as(usize, index) * texels.apart())), op, value, comparator);
+    }
+
     /// Texel `index` set from four whole numbers, as `intAt` reads them:
     /// each held inside what its channel carries, and a value past that
     /// cut to the largest or the smallest it holds. Nothing where the slot

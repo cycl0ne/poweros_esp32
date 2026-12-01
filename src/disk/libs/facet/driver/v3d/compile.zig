@@ -976,10 +976,14 @@ pub const profile: spirv.Profile = .{
         // (`sampledImage`; since 1.283).
                           .type_sampler,
         .sampled_image,
+        // A pointer to a storage image's texel, which an atomic reads and
+        // writes through (`texelPointer`; since 1.284).
+                              .image_texel_pointer,
     },
     // Workgroup: a compute program's shared memory (since 1.203). Private
-    // since 1.279, which `functions` makes the entry point's own.
-    .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup, .private },
+    // since 1.279, which `functions` makes the entry point's own. Image,
+    // the class of a texel pointer (since 1.284).
+    .storage_classes = &.{ .input, .output, .function, .uniform_constant, .push_constant, .uniform, .workgroup, .private, .image },
     // SubpassData: an input attachment (since 1.215). 1D, a 2D image
     // one row high to the TMU (`Sampler.line`; since 1.270). Buffer, a
     // texel buffer, the TMU's 1D lookup (`Sampler.buffer`; since 1.271).
@@ -1259,6 +1263,12 @@ pub const Tag = enum {
     /// (v3d_nir_lower_image_load_store.c:354-394), `b`'s kind as many
     /// words as it is. It makes no value (since 1.218).
     image_store,
+    /// NIR's image_atomic and image_atomic_swap: `atomic` done to the word
+    /// of the storage image `at` names at the integer coordinate `a`, with
+    /// `b`, and a cmpxchg's value `from[0]` after `b`, its comparator; the
+    /// word it held before. The image is one of 32-bit whole numbers,
+    /// R32ui or R32i (since 1.284).
+    image_atomic,
     /// NIR's image_size: the sizes of the storage image `at` names, as
     /// many integers as `kind` is, each a uniform of the view's: its
     /// width, its height, and a 3D image's depth or an array's layers
@@ -1533,7 +1543,8 @@ pub const Step = struct {
     /// An `image_load`'s too, of an image whose variable is decorated
     /// NonWritable (since 1.250).
     non_writeable: bool = false,
-    /// An `ssbo_atomic`'s operation (since 1.169).
+    /// An `ssbo_atomic`'s operation (since 1.169), a `shared_atomic`'s
+    /// (since 1.203) and an `image_atomic`'s (since 1.284).
     atomic: Atomic = .iadd,
     /// A `sample`'s or a `sample_compared`'s level of detail, its bias or
     /// its level `from[0]` (since 1.180).
@@ -2730,7 +2741,7 @@ pub const Work = struct {
     kept: [most_kept]Kept = undefined,
     kept_count: u8 = 0,
 
-    pub const Thing = enum(u8) { none, other, float, vector, image, sampled_image, pointer, constant, variable, function, value, int, int_constant, structure, member_pointer, boolean, input_part, local_part, array, matrix, matrix_value, constant_matrix, system_part, plain_struct, local_aggregate, aggregate_value, constant_aggregate, scratch_pointer, local_tree, bool_vector, truth_vector, sampler };
+    pub const Thing = enum(u8) { none, other, float, vector, image, sampled_image, pointer, constant, variable, function, value, int, int_constant, structure, member_pointer, boolean, input_part, local_part, array, matrix, matrix_value, constant_matrix, system_part, plain_struct, local_aggregate, aggregate_value, constant_aggregate, scratch_pointer, local_tree, bool_vector, truth_vector, sampler, texel_pointer };
 
     /// `chain_part` of a pointer to a whole member.
     pub const whole: u8 = 0xFF;
@@ -2766,7 +2777,7 @@ pub fn compile(work: *Work, words: []const u32) Error!Code {
     // reads it once.
     if (work.sample_count > 1) return Error.Samplers;
     for (work.program()) |each| switch (each.tag) {
-        .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return Error.Storage,
+        .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_atomic, .image_size, .tile_load => return Error.Storage,
         .discard => return Error.Discards,
         .sample_compared => return Error.Samplers,
         // Every one reads a 2D texture at s and t (since 1.179), at the
@@ -3140,7 +3151,7 @@ const Units = struct {
         // (since 1.218), nor its size (since 1.219).
         for (work.program()) |each| {
             const fetches = each.tag == .sample and each.lookup.fetches();
-            const storage = each.tag == .image_load or each.tag == .image_store or each.tag == .image_size;
+            const storage = each.tag == .image_load or each.tag == .image_store or each.tag == .image_atomic or each.tag == .image_size;
             if (each.tag != .texture_size and each.tag != .texture_levels and each.tag != .texture_samples and !fetches and !storage) continue;
             if (units.of_declared[each.at] != no_unit) continue;
             const declared = work.samplers[each.at];
@@ -4830,7 +4841,7 @@ pub fn liveFloats(work: *const Work) [most_steps]u8 {
         const each = work.steps[at];
         switch (each.tag) {
             .output, .discard, .begin_if => reads[at] = 1,
-            .ssbo_store, .ssbo_atomic, .image_store, .shared_store, .shared_atomic, .scratch_store, .barrier, .control_barrier => reads[at] |= 1,
+            .ssbo_store, .ssbo_atomic, .image_store, .image_atomic, .shared_store, .shared_atomic, .scratch_store, .barrier, .control_barrier => reads[at] |= 1,
             else => {},
         }
         const floats = reads[at];
@@ -6545,7 +6556,7 @@ fn loopCost(work: *const Work, from: u16, to: u16) u32 {
                 cost += each.kind.parts();
                 continue;
             },
-            .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .discard, .sample, .sample_compared, .output, .viewport, .system, .image_load, .image_store, .image_size, .tile_load => {
+            .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .discard, .sample, .sample_compared, .output, .viewport, .system, .image_load, .image_store, .image_atomic, .image_size, .tile_load => {
                 cost += 1;
                 continue;
             },
@@ -8211,7 +8222,7 @@ fn armCost(work: *const Work, from: u16, to: u16) u32 {
             // which is not speculated (since 1.237). Nor a get_ssbo_size
             // or get_ubo_size, which no case lets through (:235-236;
             // since 1.255).
-            .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return std.math.maxInt(u32),
+            .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_atomic, .image_size, .tile_load => return std.math.maxInt(u32),
             // ineg and iabs are move-like, as fneg and fabs are
             // (nir_opt_peephole_select.c:251-264; since 1.165).
             .integer => switch (@as(Integer, @enumFromInt(each.at))) {
@@ -8689,8 +8700,8 @@ const Order = struct {
             // (nir_instr_can_remove, nir_opt_dce.c; since 1.168 and 1.169).
             if (each.tag == .discard or each.tag == .output or each.tag == .ssbo_store or each.tag == .ssbo_atomic or each.tag == .barrier or each.tag == .scratch_store) reached[at] = true;
             // Shared memory's too (since 1.203), and a storage image's
-            // (since 1.218).
-            if (each.tag == .shared_store or each.tag == .shared_atomic or each.tag == .control_barrier or each.tag == .image_store) reached[at] = true;
+            // (since 1.218), an atomic's as well (since 1.284).
+            if (each.tag == .shared_store or each.tag == .shared_atomic or each.tag == .control_barrier or each.tag == .image_store or each.tag == .image_atomic) reached[at] = true;
             // A kept selection's marks are its nir_if, which nir_opt_dce
             // does not take out (since 1.171): `flattenEmptied` does, once
             // its arms are empty.
@@ -9872,7 +9883,7 @@ fn computes(tag: Tag) bool {
         // has made it CAN_REORDER (`reorders`; since 1.250). A tile_load
         // is, as the txf it is made of is before it is one
         // (v3dv_pipeline.c:386, :413; since 1.237).
-        .input, .constant, .push, .component, .construct, .discard, .output, .viewport, .system, .ssbo_store, .ssbo_atomic, .barrier, .begin_if, .begin_else, .end_if, .phi, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store => false,
+        .input, .constant, .push, .component, .construct, .discard, .output, .viewport, .system, .ssbo_store, .ssbo_atomic, .barrier, .begin_if, .begin_else, .end_if, .phi, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_atomic => false,
         else => true,
     };
 }
@@ -9888,8 +9899,25 @@ fn computes(tag: Tag) bool {
 /// move such a load as well, is not ported (`to_vir`'s header), and
 /// v3d's nir_opt_sink and nir_opt_move are not asked to move image loads
 /// (nir_to_vir.c:2364-2367, vir.c:2147-2149).
+///
+/// Any write of a buffer or an image counts, v3dv's nir_opt_access
+/// making the two one (`memoryWritten`; since 1.284, the images' alone
+/// until then).
 fn reorders(work: *const Work, each: Step) bool {
-    return each.tag == .image_load and (!work.images_written or each.non_writeable);
+    if (each.tag != .image_load) return false;
+    return !memoryWritten(work) or each.non_writeable;
+}
+
+/// Whether the program writes memory a load of a storage buffer or a
+/// storage image may read: nir_opt_access's buffers_written and
+/// images_written as v3dv has them, one, its is_vulkan making a write of
+/// either a write of both, a buffer and an image being able to alias in
+/// Vulkan (nir_opt_access.c:380-384, v3dv_pipeline.c:394-397). Until
+/// 1.284 the two were apart, as without is_vulkan: a program that wrote
+/// an image alone read its buffers through unifa, and one that wrote a
+/// buffer alone took two loads of an image for one.
+pub fn memoryWritten(work: *const Work) bool {
+    return work.buffers_written or work.images_written;
 }
 
 /// Whether two steps compute the same: one operation, its own operand,
@@ -9922,8 +9950,9 @@ fn equalSteps(work: *const Work, a: Step, b: Step) bool {
     // A load_ssbo of memory the program may write is no CAN_REORDER,
     // which nir_opt_access gives only memory it may not
     // (nir_opt_access.c:289-290), so nir_opt_cse leaves it be (since
-    // 1.168).
-    if ((a.tag == .ssbo or a.tag == .ssbo_indirect) and work.buffers_written and !(a.non_writeable and b.non_writeable)) return false;
+    // 1.168): any write of a buffer or an image (`memoryWritten`; since
+    // 1.284).
+    if ((a.tag == .ssbo or a.tag == .ssbo_indirect) and memoryWritten(work) and !(a.non_writeable and b.non_writeable)) return false;
     // An image_load of memory the program may write is no CAN_REORDER
     // (`reorders`; since 1.250).
     if (a.tag == .image_load and !(reorders(work, a) and reorders(work, b))) return false;
@@ -10019,6 +10048,9 @@ fn readsOf(each: Step) [4]?u16 {
         // A storage image's coordinate, and a store's texel (since 1.218).
         .image_load => .{ each.a, null, null, null },
         .image_store => .{ each.a, each.b, null, null },
+        // An image atomic's coordinate, its operand and a cmpxchg's value
+        // (since 1.284).
+        .image_atomic => .{ each.a, each.b, if (each.from[0] != none) each.from[0] else null, null },
         .image_size, .tile_load => .{ null, null, null, null },
     };
 }
@@ -10070,6 +10102,11 @@ fn renameReads(each: *Step, renamed: *const [most_steps]u16) void {
             if (each.from[0] != none) each.from[0] = renamed[each.from[0]];
             if ((each.tag == .ssbo_atomic or each.tag == .shared_atomic) and each.from[1] != none) each.from[1] = renamed[each.from[1]];
         },
+        .image_atomic => {
+            each.a = renamed[each.a];
+            each.b = renamed[each.b];
+            if (each.from[0] != none) each.from[0] = renamed[each.from[0]];
+        },
         .sample, .sample_compared => {
             each.a = renamed[each.a];
             if (each.tag == .sample_compared) each.b = renamed[each.b];
@@ -10113,6 +10150,11 @@ fn replaceUses(work: *Work, from: u16, to: u16) void {
                 if (user.a == from) user.a = to;
                 if (user.from[0] == from) user.from[0] = to;
                 if ((user.tag == .ssbo_atomic or user.tag == .shared_atomic) and user.from[1] == from) user.from[1] = to;
+            },
+            .image_atomic => {
+                if (user.a == from) user.a = to;
+                if (user.b == from) user.b = to;
+                if (user.from[0] == from) user.from[0] = to;
             },
             .sample, .sample_compared => {
                 if (user.a == from) user.a = to;
@@ -10275,6 +10317,8 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
             if (operands.len != 5) return Error.Body;
             const id = try idOf(operands[1]);
             const from = try idOf(operands[2]);
+            // Through a texel pointer (since 1.284).
+            if (work.thing[from] == .texel_pointer) return texelLoad(work, operands);
             const pointee = try atomicPointee(work, from);
             if (try idOf(operands[0]) != pointee) return Error.Type;
             const barriers = try atomicBarriers(try uintOf(work, operands[4]), ownSemantics(work, from));
@@ -10285,6 +10329,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
         .atomic_store => {
             if (operands.len != 4) return Error.Body;
             const into = try idOf(operands[0]);
+            if (work.thing[into] == .texel_pointer) return texelStore(work, operands);
             _ = try atomicPointee(work, into);
             const barriers = try atomicBarriers(try uintOf(work, operands[2]), ownSemantics(work, into));
             const value = try operand(work, operands[3], .f32x1);
@@ -11735,6 +11780,7 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
         .image_query_size => if (storageOf(work, operands, 2) != null) try sizeOfStorage(work, operands) else if (texelsOf(work, operands, 2) != null) try sizeOfTexels(work, operands) else try sizeOfFour(work, operands),
         .image_write => try writeStorage(work, operands),
         .sampled_image => try sampledImage(work, operands),
+        .image_texel_pointer => try texelPointer(work, operands),
         .image => {
             // ResultType, Result, SampledImage: the image of a sampled
             // image, which vtn reads as the same texture deref
@@ -12017,11 +12063,15 @@ fn atomicOf(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
     if (operands.len != takes) return Error.Body;
     const id = try idOf(operands[1]);
     const into = try idOf(operands[2]);
-    const pointee = try atomicPointee(work, into);
+    // Through a texel pointer, an image's atomic (`imageAtomic`; since
+    // 1.284), of the semantics given with ImageMemory added
+    // (spirv_to_nir.c:4142-4143).
+    const texel = work.thing[into] == .texel_pointer;
+    const pointee = if (texel) work.points[into] else try atomicPointee(work, into);
     if (try idOf(operands[0]) != pointee) return Error.Type;
     _ = try uintOf(work, operands[3]);
     // CompareExchange's Unequal semantics are not read (:4318-4321).
-    const barriers = try atomicBarriers(try uintOf(work, operands[4]), ownSemantics(work, into));
+    const barriers = try atomicBarriers(try uintOf(work, operands[4]), if (texel) Semantics.image_memory else ownSemantics(work, into));
     const atomic: Atomic = switch (op) {
         .atomic_i_increment, .atomic_i_decrement, .atomic_i_add, .atomic_i_sub => .iadd,
         .atomic_s_min => .imin,
@@ -12043,7 +12093,58 @@ fn atomicOf(work: *Work, op: spirv.Op, operands: []const u32) Error!void {
     };
     const second: u16 = if (swap) try operand(work, operands[6], .f32x1) else none;
     if (barriers.before) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
-    work.step_of[id] = try blockAtomic(work, work.chain_base[into], work.chain_dynamic[into], work.chain_offset[into], work.non_writable[into], atomic, first, second);
+    work.step_of[id] = if (texel) try imageAtomic(work, into, atomic, first, second) else try blockAtomic(work, work.chain_base[into], work.chain_dynamic[into], work.chain_offset[into], work.non_writable[into], atomic, first, second);
+    if (barriers.after) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
+}
+
+/// The image_atomic, or image_atomic_swap, nir_lower_image makes of the
+/// image_deref_atomic vtn makes of an atomic through a texel pointer
+/// (vtn_handle_image, spirv_to_nir.c:3836-3862, :4001-4019, :4118-4136):
+/// of the image's unit, at the pointer's coordinate, its operands as
+/// fill_common_atomic_sources gives them, a buffer's (`atomicOf`). A
+/// write of the image, or of a texel buffer (`imageWritten`; since
+/// 1.284).
+fn imageAtomic(work: *Work, pointer: u16, atomic: Atomic, first: u16, second: u16) Error!u16 {
+    const which = work.sampler_of[work.chain_base[pointer]];
+    imageWritten(work, which);
+    return put(work, .{ .tag = .image_atomic, .kind = .f32x1, .a = work.chain_dynamic[pointer], .b = first, .at = which, .from = .{ second, 0, 0, 0 }, .atomic = atomic });
+}
+
+/// OpAtomicLoad through a texel pointer: vtn's image_deref_load of one
+/// component, ACCESS_ATOMIC and COHERENT (spirv_to_nir.c:3836-3862,
+/// :4086-4094, :4163-4190), between the barriers of the semantics given
+/// with ImageMemory added (:4142-4161, :4219), which nir_lower_image
+/// makes an image_load of the image's unit: one word, the 32-bit word of
+/// an R32ui or R32i image as it is (v3d_nir_lower_image_load_store.c:
+/// 402-403;
+/// since 1.284).
+fn texelLoad(work: *Work, operands: []const u32) Error!void {
+    // ResultType, Result, Pointer, Memory, Semantics.
+    const id = try idOf(operands[1]);
+    const from = try idOf(operands[2]);
+    if (try idOf(operands[0]) != work.points[from]) return Error.Type;
+    _ = try uintOf(work, operands[3]);
+    const barriers = try atomicBarriers(try uintOf(work, operands[4]), Semantics.image_memory);
+    const which = work.sampler_of[work.chain_base[from]];
+    if (barriers.before) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
+    work.step_of[id] = try put(work, .{ .tag = .image_load, .kind = .f32x1, .a = work.chain_dynamic[from], .at = which, .non_writeable = work.image_non_writable[which] });
+    if (barriers.after) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
+}
+
+/// OpAtomicStore through a texel pointer: vtn's image_deref_store of the
+/// value padded to four (spirv_to_nir.c:3863-3869, :4096-4113), which
+/// v3d71_nir_lower_image_store packs as an OpImageWrite's texel, R32ui's
+/// and R32i's first channel as it is (`writeStorage`; since 1.284).
+fn texelStore(work: *Work, operands: []const u32) Error!void {
+    // Pointer, Memory, Semantics, Value.
+    const into = try idOf(operands[0]);
+    _ = try uintOf(work, operands[1]);
+    const barriers = try atomicBarriers(try uintOf(work, operands[2]), Semantics.image_memory);
+    const value = try operand(work, operands[3], .f32x1);
+    const which = work.sampler_of[work.chain_base[into]];
+    if (barriers.before) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
+    _ = try put(work, .{ .tag = .image_store, .kind = .f32x1, .a = work.chain_dynamic[into], .b = value, .at = which });
+    imageWritten(work, which);
     if (barriers.after) _ = try put(work, .{ .tag = .barrier, .kind = .f32x1 });
 }
 
@@ -12314,8 +12415,9 @@ fn lanes(work: *Work) void {
         // As does a load_scratch, whatever its offset (:989; since 1.177).
         if (each.tag == .input or each.tag == .ssbo_atomic or each.tag == .scratch or each.tag == .scratch_indirect) work.divergent[at] = true;
         // A shared atomic's word too (:1006-1009); a load_shared differs
-        // where its offset does (:674-679; since 1.203).
-        if (each.tag == .shared_atomic) work.divergent[at] = true;
+        // where its offset does (:674-679; since 1.203). And an image
+        // atomic's (:1000-1001; since 1.284).
+        if (each.tag == .shared_atomic or each.tag == .image_atomic) work.divergent[at] = true;
         // The system values that differ from lane to lane (since 1.204):
         // a vertex's id and its instance's (:975, :572-573: v3dv's
         // options have no nir_divergence_vertex, v3dv_pipeline.c:
@@ -15429,7 +15531,52 @@ fn writeStorage(work: *Work, operands: []const u32) Error!void {
         .rgb10a2ui => try integerOf(work, .pack_10_10_10_2, try integerOf(work, .pack_2x16, channels[0], channels[1]), try integerOf(work, .pack_2x16, channels[2], channels[3])),
     };
     _ = try put(work, .{ .tag = .image_store, .kind = .f32x1, .a = coordinate, .b = words, .at = which });
-    work.images_written = true;
+    imageWritten(work, which);
+}
+
+/// A write of the storage image `which`: nir_opt_access's images_written,
+/// or where it is a texel buffer its buffers_written, which groups a
+/// buffer image with the storage buffers (nir_opt_access.c:100-110; since
+/// 1.284, the images' before). v3dv's makes the two one
+/// (`memoryWritten`).
+fn imageWritten(work: *Work, which: u16) void {
+    if (work.samplers[which].buffer) work.buffers_written = true else work.images_written = true;
+}
+
+/// OpImageTexelPointer, vtn's image pointer (vtn_handle_image,
+/// spirv_to_nir.c:3795-3808): a storage image's variable, an integer
+/// coordinate read as an OpImageRead's (`storageCoordinate`), and its
+/// Sample, which an image of one sample reads none of and must be 0
+/// (an image of four's is refused). It is no instruction: each atomic
+/// through it is one of the image's (`imageAtomic`, `texelLoad`,
+/// `texelStore`), as many as there are. The image is one of a 32-bit
+/// whole number a texel, R32ui or R32i, those Vulkan 1.0 asks an atomic
+/// of (`FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC`). Its variable is an image's
+/// vtn keeps, which nir_shader_gather_info counts (`uses_images`; since
+/// 1.284).
+fn texelPointer(work: *Work, operands: []const u32) Error!void {
+    // ResultType, Result, Image, Coordinate, Sample.
+    if (operands.len != 5) return Error.Body;
+    if (!takesStorage(work)) return Error.Refused;
+    const type_id = try idOf(operands[0]);
+    const id = try idOf(operands[1]);
+    const variable = try idOf(operands[2]);
+    if (work.thing[type_id] != .pointer or work.class[type_id] != @intFromEnum(spirv.StorageClass.image)) return Error.Type;
+    const pointee = work.points[type_id];
+    if (work.thing[pointee] != .int) return Error.Type;
+    if (work.thing[variable] != .variable or work.class[variable] != @intFromEnum(spirv.StorageClass.uniform_constant)) return Error.Body;
+    const which = work.sampler_of[variable];
+    if (which == none or !work.samplers[which].storage) return Error.Body;
+    switch (work.samplers[which].format) {
+        .r32ui, .r32i => {},
+        else => return Error.Type,
+    }
+    if (try uintOf(work, operands[4]) != 0) return Error.Body;
+    work.thing[id] = .texel_pointer;
+    work.points[id] = pointee;
+    work.chain_base[id] = variable;
+    work.chain_dynamic[id] = try storageCoordinate(work, operands[3], which);
+    work.uses_images = true;
 }
 
 /// Whether the program's stage reads and writes storage images: a
@@ -15842,7 +15989,7 @@ fn settle(work: *Work) Error!void {
             // are already in registers, so neither costs an instruction.
             .input, .component, .construct => {},
             // Refused by `compile` before the plan is laid out.
-            .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_size, .tile_load => return Error.Storage,
+            .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_atomic, .image_size, .tile_load => return Error.Storage,
             .compare, .discard => return Error.Discards,
             .sample_compared, .texture_size, .texture_levels, .texture_samples => return Error.Samplers,
             .begin_if, .begin_else, .end_if, .phi => return Error.Branches,
@@ -32711,7 +32858,7 @@ test "through Mesa's back end, a read of a texel asks for the words of the float
     try testing.expectEqual(@as(usize, 7), countOf(code, "ldtmu"));
 }
 
-test "through Mesa's back end, two loads of one image at one coordinate are one where nir_opt_access makes them CAN_REORDER: of an image decorated NonWritable, or where the program writes no image (since 1.250)" {
+test "through Mesa's back end, two loads of one image at one coordinate are one where nir_opt_access makes them CAN_REORDER: of an image decorated NonWritable, or where the program writes no image and no buffer (since 1.250, a buffer since 1.284)" {
     // update_access (nir_opt_access.c:247-297): a load of memory the
     // program does not write is ACCESS_CAN_REORDER, which nir_opt_cse
     // takes for an earlier load of the same sources (nir_instr_set.c:74).
@@ -32733,19 +32880,21 @@ test "through Mesa's back end, two loads of one image at one coordinate are one 
     try expectStream(&.{ wordOf(0xFFFF), wordOf(16), .{ .work_group_base = 0 }, .{ .work_group_base = 1 }, wordOf(26), .{ .image = .{ .unit = 0, .bits = to_vir.texel_words } }, store, .{ .image = .{ .unit = 0, .bits = to_vir.texel_words } }, store }, written.stream());
     try testing.expectEqual(@as(usize, 4), countOf(written, "ldtmu"));
     // Not readonly, the program writing a storage buffer alone, which
-    // nir_opt_access counts apart from images (:104-109): both loads are
-    // CAN_REORDER, and one.
+    // nir_opt_access gathers apart from images (:104-109) and v3dv's, of
+    // is_vulkan, counts as a write of them too (:380-384; since 1.284):
+    // neither load is CAN_REORDER, and they are two. Until 1.284 they
+    // were one.
     work = .{};
     const buffer = try computeThroughMesa(&work, &reference.glslc_loads_buffer);
-    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .image_load));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .image_load));
     try testing.expect(!work.images_written and work.buffers_written);
-    try testing.expectEqual(@as(usize, 2), countOf(buffer, "ldtmu"));
+    try testing.expectEqual(@as(usize, 4), countOf(buffer, "ldtmu"));
     var loads: usize = 0;
     for (buffer.stream()) |word| switch (word) {
         .image => |each| loads += @intFromBool(each.bits != 0),
         else => {},
     };
-    try testing.expectEqual(@as(usize, 1), loads);
+    try testing.expectEqual(@as(usize, 2), loads);
 }
 
 test "an index loaded twice from a readonly image is one value to nir_opt_copy_prop_vars, and the array in no scratch; from one the program may write, two, and the array in scratch (since 1.250)" {
@@ -32914,4 +33063,278 @@ test "through Mesa's back end, a subpass's own attachment of whole numbers is re
     try testing.expectEqual(@as(usize, 3), countOf(shown, "utof"));
     try testing.expectEqual(@as(usize, 2), countOf(shown, "shr"));
     try testing.expectEqual(textureOf(0, 0b0001), shown.stream()[0]);
+}
+
+/// The steps of `tag` of the program, in order, at most `out.len`.
+fn stepsTagged(work: *const Work, tag: Tag, out: []Step) []Step {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (each.tag != tag or count == out.len) continue;
+        out[count] = each;
+        count += 1;
+    }
+    return out[0..count];
+}
+
+test "through Mesa's back end, an atomic through an OpImageTexelPointer is the TMU's operation in P2: an add of 1 its increment writing no operand, an add its operand, a compare-exchange its comparator and then its value, an exchange its value; each hands back one word under P1's 32-bit output (since 1.284)" {
+    // v3d_vir_emit_image_load_store (v3d_tex.c:564-655): P0 one word
+    // whatever reads it (return_channels_required, :537-543), P1 the
+    // per-pixel mask and the 32-bit output of an R32ui image (:576-580),
+    // P2 the operation v3d_image_atomic_tmu_op names (:390-406), the
+    // increment 8, the add 0, the compare-exchange 3 and the exchange 2,
+    // and TMUD what vir_image_emit_register_writes writes (:482-498).
+    const int = wordOf;
+    const head = [_]Word{ int(0xFFFF), int(16), .{ .work_group_base = 0 }, .{ .work_group_base = 1 }, int(26) };
+    const p1 = int(per_pixel_mask | output_type_32_bit);
+    const word = Word{ .image = .{ .unit = 0, .bits = 1 } };
+    const stored = Word{ .image = .{ .unit = 1, .bits = 0 } };
+
+    var inc: Work = .{};
+    const counted = try computeThroughMesa(&inc, &reference.glslc_image_atomic_inc);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .storage = true, .format = .r32ui, .whole = .unsigned }, counted.sampled()[0]);
+    const increment = try onlyStep(&inc, .image_atomic, 0);
+    try testing.expectEqual(Atomic.iadd, increment.atomic);
+    try testing.expectEqual(@as(u16, none), increment.from[0]);
+    try testing.expect(inc.images_written and !inc.buffers_written and inc.uses_images);
+    try expectStream(&(head ++ [_]Word{ word, p1, int(8 << 20) }), counted.stream());
+    try testing.expectEqual(@as(usize, 0), countOf(counted, "tmud"));
+    try testing.expectEqual(@as(usize, 1), countOf(counted, "tmusf"));
+    try testing.expectEqual(@as(usize, 1), countOf(counted, "ldtmu"));
+    try testing.expectEqual(@as(usize, 0), countOf(counted, "tmuwt"));
+    try testing.expect(counted.tmu_dirty_rcl);
+
+    // The add's result, the word before, stored into the second image.
+    var add: Work = .{};
+    const added = try computeThroughMesa(&add, &reference.glslc_image_atomic_add);
+    var atomics: [2]Step = undefined;
+    const adds = stepsTagged(&add, .image_atomic, &atomics);
+    try testing.expectEqual(@as(usize, 1), adds.len);
+    const store = try onlyStep(&add, .image_store, 1);
+    try testing.expectEqual(adds[0].a, store.a);
+    try testing.expectEqual(Tag.image_atomic, add.steps[store.b].tag);
+    try expectStream(&(head ++ [_]Word{ word, p1, int(0), stored, p1 }), added.stream());
+    try testing.expectEqual(@as(usize, 2), countOf(added, "tmud"));
+    try testing.expectEqual(@as(usize, 1), countOf(added, "ldtmu"));
+    try testing.expectEqual(@as(usize, 1), countOf(added, "tmuwt"));
+
+    // The compare-exchange's comparator 7, then its value; the exchange
+    // at the coordinate swapped, of the first's result.
+    var swap: Work = .{};
+    const swapped = try computeThroughMesa(&swap, &reference.glslc_image_atomic_swap);
+    const two = stepsTagged(&swap, .image_atomic, &atomics);
+    try testing.expectEqual(@as(usize, 2), two.len);
+    try testing.expectEqual(Atomic.cmpxchg, two[0].atomic);
+    try testing.expectEqual(@as(?u32, 7), constantWordOf(&swap, two[0].b));
+    try testing.expect(two[0].from[0] != none);
+    try testing.expectEqual(Atomic.xchg, two[1].atomic);
+    try testing.expectEqual(@as(u16, none), two[1].from[0]);
+    try testing.expect(two[0].a != two[1].a);
+    try expectStream(&(head ++ [_]Word{ word, p1, int(3 << 20), word, p1, int(2 << 20), stored, p1 }), swapped.stream());
+    try testing.expectEqual(@as(usize, 4), countOf(swapped, "mov tmud"));
+    try testing.expectEqual(@as(usize, 1), countOf(swapped, "mov tmud, 7"));
+    try testing.expectEqual(@as(usize, 2), countOf(swapped, "ldtmu"));
+    // The comparator the first of its words, fill_common_atomic_sources'
+    // src[0] (spirv_to_nir.c:3698-3702).
+    for (swapped.words) |instruction| {
+        var buffer: [disasm.most_text]u8 = undefined;
+        const data_line = disasm.disasm(instruction, &buffer).?;
+        if (std.mem.indexOf(u8, data_line, "mov tmud") == null) continue;
+        try testing.expect(std.mem.indexOf(u8, data_line, "mov tmud, 7") != null);
+        break;
+    }
+}
+
+test "through Mesa's back end, an image atomic's signed minimum and maximum are SMIN and SMAX of an R32i image, an array's layer goes to TMUI, AND writes its operand where an increment of the same number does not, and a texel buffer's x alone, its decrement of no operand, and its writes counted with the buffers' (since 1.284)" {
+    const int = wordOf;
+    const p1 = int(per_pixel_mask | output_type_32_bit);
+    // v3d_image_atomic_tmu_op (v3d_tex.c:390-406): imin WRITE_SMIN 6,
+    // imax WRITE_SMAX 7, each its own image's.
+    var signed: Work = .{};
+    const ordered = try computeThroughMesa(&signed, &reference.glslc_image_atomic_signed);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .storage = true, .format = .r32i, .whole = .signed }, ordered.sampled()[0]);
+    try testing.expectEqual(Atomic.imin, (try onlyStep(&signed, .image_atomic, 0)).atomic);
+    try testing.expectEqual(Atomic.imax, (try onlyStep(&signed, .image_atomic, 1)).atomic);
+    try testing.expectEqual(@as(usize, 2), wordsOf(ordered, int(6 << 20)) + wordsOf(ordered, int(7 << 20)));
+    try testing.expectEqual(@as(usize, 2), countOf(ordered, "ldtmu"));
+    try testing.expectEqual(@as(usize, 2), countOf(ordered, "mov tmud"));
+
+    // An R32ui 2D array: each atomic's layer at TMUI (v3d_tex.c:449-480),
+    // XOR 10 and AND 8 each with its operand at TMUD.
+    var layers: Work = .{};
+    const layered = try computeThroughMesa(&layers, &reference.glslc_image_atomic_array);
+    try testing.expectEqual(Sampler{ .set = 0, .binding = 0, .dim = .layers, .storage = true, .format = .r32ui, .whole = .unsigned }, layered.sampled()[0]);
+    var atomics: [2]Step = undefined;
+    const both = stepsTagged(&layers, .image_atomic, &atomics);
+    try testing.expectEqual(@as(usize, 2), both.len);
+    try testing.expectEqual(Atomic.ixor, both[0].atomic);
+    try testing.expectEqual(Atomic.iand, both[1].atomic);
+    // One texel pointer, one coordinate for both.
+    try testing.expectEqual(both[0].a, both[1].a);
+    try testing.expectEqual(@as(usize, 2), countOf(layered, "mov tmui"));
+    try testing.expectEqual(@as(usize, 2), countOf(layered, "mov tmud"));
+    try testing.expectEqual(@as(usize, 1), wordsOf(layered, int(10 << 20)));
+    try testing.expectEqual(@as(usize, 1), wordsOf(layered, int(8 << 20)));
+
+    // A texel buffer: no TMUT; the OR 9 with its operand, then the add of
+    // 0xffffffff the decrement 9 with none (v3d_get_op_for_atomic_add,
+    // nir_to_vir.c:175-187). nir_opt_access counts its writes as a
+    // buffer's (nir_opt_access.c:100-110).
+    var buffer: Work = .{};
+    const counts = try computeThroughMesa(&buffer, &reference.glslc_image_atomic_buffer);
+    try testing.expect(counts.sampled()[0].buffer and counts.sampled()[0].storage);
+    const pair = stepsTagged(&buffer, .image_atomic, &atomics);
+    try testing.expectEqual(@as(usize, 2), pair.len);
+    try testing.expectEqual(Atomic.ior, pair[0].atomic);
+    try testing.expectEqual(Atomic.iadd, pair[1].atomic);
+    try testing.expectEqual(@as(?u32, 0xFFFF_FFFF), constantWordOf(&buffer, pair[1].b));
+    try testing.expect(buffer.buffers_written and !buffer.images_written);
+    try testing.expectEqual(@as(usize, 0), countOf(counts, "tmut"));
+    try testing.expectEqual(@as(usize, 1), countOf(counts, "mov tmud"));
+    try testing.expectEqual(@as(usize, 2), countOf(counts, "tmusf"));
+    try testing.expectEqual(@as(usize, 2), wordsOf(counts, int(9 << 20)));
+    try testing.expectEqual(@as(usize, 2), wordsOf(counts, p1));
+}
+
+/// How many of a program's uniforms are `word`.
+fn wordsOf(code: Code, word: Word) usize {
+    var count: usize = 0;
+    for (code.stream()) |each| {
+        if (std.meta.eql(each, word)) count += 1;
+    }
+    return count;
+}
+
+test "through Mesa's back end, an atomic load through a texel pointer is an image_load of one word and an atomic store an image_store of its value, with no barrier where relaxed; an atomic of AcquireRelease has one each side, which flushes the TMU, and one in a selection is written under the execute mask (since 1.284)" {
+    const int = wordOf;
+    const p1 = int(per_pixel_mask | output_type_32_bit);
+    // vtn's image_deref_load of one component and image_deref_store
+    // (spirv_to_nir.c:3836-3869, :4086-4113): the TMU's regular lookup,
+    // P2 the default and not written.
+    var relaxed: Work = .{};
+    const moved = try computeThroughMesa(&relaxed, &reference.glslc_image_atomic_load_store);
+    const load = try onlyStep(&relaxed, .image_load, 0);
+    try testing.expectEqual(Kind.f32x1, load.kind);
+    const store = try onlyStep(&relaxed, .image_store, 0);
+    try testing.expectEqual(load.a, store.a);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&relaxed, .barrier));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&relaxed, .image_atomic));
+    try testing.expect(relaxed.images_written);
+    try testing.expectEqual(@as(usize, 1), wordsOf(moved, .{ .image = .{ .unit = 0, .bits = 1 } }));
+    try testing.expectEqual(@as(usize, 1), wordsOf(moved, .{ .image = .{ .unit = 0, .bits = 0 } }));
+    try testing.expectEqual(@as(usize, 2), wordsOf(moved, p1));
+    try testing.expectEqual(@as(usize, 1), countOf(moved, "mov tmud"));
+    try testing.expectEqual(@as(usize, 1), countOf(moved, "ldtmu"));
+
+    // AcquireRelease and ImageMemory: a barrier before the add and one
+    // after (vtn_split_barrier_semantics, spirv_to_nir.c:4142-4161,
+    // :4219); the max in the selection the add's word chooses kept a
+    // branch (`selection.keep`), its TMUSF under the execute mask
+    // (v3d_tex.c:500-515).
+    var ordered: Work = .{};
+    const code = try computeThroughMesa(&ordered, &reference.glslc_image_atomic_ordered);
+    var tags: [8]Tag = undefined;
+    var count: usize = 0;
+    for (ordered.program(), 0..) |each, at| switch (each.tag) {
+        .barrier, .image_atomic, .begin_if, .end_if => {
+            try testing.expect(count < tags.len);
+            tags[count] = each.tag;
+            count += 1;
+            if (each.tag == .image_atomic) try testing.expect(ordered.divergent[at]);
+        },
+        else => {},
+    };
+    try testing.expectEqualSlices(Tag, &.{ .barrier, .image_atomic, .barrier, .begin_if, .image_atomic, .end_if }, tags[0..count]);
+    var atomics: [2]Step = undefined;
+    const both = stepsTagged(&ordered, .image_atomic, &atomics);
+    try testing.expectEqual(Atomic.iadd, both[0].atomic);
+    try testing.expectEqual(Atomic.umax, both[1].atomic);
+    // The max's operand the add's word.
+    try testing.expect(ordered.steps[both[1].b].tag == .image_atomic);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "mov.ifa tmusf"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "tmusf"));
+    try testing.expectEqual(@as(usize, 1), wordsOf(code, int(0)));
+    try testing.expectEqual(@as(usize, 1), wordsOf(code, int(5 << 20)));
+}
+
+test "through Mesa's back end, a fragment program's image atomic is under the per-pixel mask, its helper pixels counting nothing, and the program keeps no early depth test, an image being named (since 1.284)" {
+    // p1_unpacked's per_pixel_mask_enable for any but a load
+    // (v3d_tex.c:576-579); info.num_images not 0, so no early_fragment_tests
+    // (nir_to_vir.c:2073-2137; `Work.uses_images`), the program writing
+    // the rasterizer's Z.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_image_atomic_drawn);
+    try testing.expect(work.uses_images and work.images_written);
+    const counted = try onlyStep(&work, .image_atomic, 0);
+    try testing.expectEqual(Atomic.iadd, counted.atomic);
+    try testing.expectEqual(Word{ .image = .{ .unit = 0, .bits = 1 } }, code.stream()[0]);
+    try testing.expectEqual(wordOf(per_pixel_mask | output_type_32_bit), code.stream()[1]);
+    try testing.expectEqual(wordOf(8 << 20), code.stream()[2]);
+    try testing.expectEqual(@as(usize, 0), countOf(code, "tmud"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "mov tlbu"));
+    try testing.expect(code.writes_z and code.disable_ez and code.tmu_dirty_rcl);
+}
+
+test "an OpImageTexelPointer is refused into an image of any format but R32ui and R32i, and of a Sample not 0 (since 1.284)" {
+    // OpTypeImage's Format, operand 7: Rgba32ui (30) and R8ui (39), the
+    // latter v3dv's atomic and not Vulkan's (`_format.zig`).
+    var work: Work = .{};
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_image_atomic_inc, .type_image, 0, 7, 30)));
+    work = .{};
+    try expectRefusal(Error.Type, computeThroughMesa(&work, &comptime patched(&reference.glslc_image_atomic_inc, .type_image, 0, 7, 39)));
+    // The Sample, operand 4, %22, the constant 1.
+    work = .{};
+    try expectRefusal(Error.Body, computeThroughMesa(&work, &comptime patched(&reference.glslc_image_atomic_inc, .image_texel_pointer, 0, 4, 22)));
+    // And the module as it is compiles.
+    work = .{};
+    _ = try computeThroughMesa(&work, &reference.glslc_image_atomic_inc);
+}
+
+test "an image atomic's result is divergent, so a uniform buffer read at an index it makes goes through the TMU, not unifa (since 1.284)" {
+    // nir_divergence_analysis.c:1000-1001; unifa takes only an offset
+    // the same in every lane (nir_to_vir.c:3315-3318).
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_image_atomic_index);
+    try testing.expectEqual(@as(usize, 0), countOf(code, "ldunifa"));
+    // The atomic's word and the buffer's.
+    try testing.expectEqual(@as(usize, 2), countOf(code, "ldtmu"));
+}
+
+test "a storage buffer the program never writes is read through the TMU, not unifa, where the program writes an image, v3dv's nir_opt_access making the writes one (since 1.284)" {
+    // is_vulkan (nir_opt_access.c:380-384, v3dv_pipeline.c:394-397): the
+    // image's write is the buffers' too, so numbers[3] is no
+    // ACCESS_NON_WRITEABLE, which unifa asks of a load_ssbo
+    // (nir_to_vir.c:3338-3343). Until 1.284 it was read through unifa.
+    var work: Work = .{};
+    const code = try computeThroughMesa(&work, &reference.glslc_buffer_read_image_written);
+    try testing.expect(work.images_written and !work.buffers_written and memoryWritten(&work));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "ldunifa"));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "unifa"));
+    // One TMU read, the buffer's word, and one TMU write, the image's.
+    try testing.expectEqual(@as(usize, 1), countOf(code, "ldtmu"));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .image_store));
+}
+
+test "a load of a texel buffer or of an image is reordered where the program writes no buffer and no image, v3dv's nir_opt_access making their writes one, and a texel buffer's write is gathered with the buffers' (since 1.284)" {
+    // gather_intrinsic groups a buffer image with the storage buffers
+    // (nir_opt_access.c:100-110); is_vulkan then makes the two one
+    // (:380-384, v3dv_pipeline.c:394-397).
+    var work: Work = .{};
+    work.samplers[0] = .{ .set = 0, .binding = 0, .storage = true, .buffer = true, .format = .r32ui, .whole = .unsigned };
+    work.samplers[1] = .{ .set = 0, .binding = 1, .storage = true, .format = .r32ui, .whole = .unsigned };
+    work.sampler_count = 2;
+    const texels = Step{ .tag = .image_load, .kind = .f32x1, .at = 0 };
+    const image = Step{ .tag = .image_load, .kind = .f32x1, .at = 1 };
+    try testing.expect(reorders(&work, texels) and reorders(&work, image));
+    imageWritten(&work, 0);
+    try testing.expect(work.buffers_written and !work.images_written);
+    try testing.expect(!reorders(&work, texels) and !reorders(&work, image));
+    work.buffers_written = false;
+    imageWritten(&work, 1);
+    try testing.expect(work.images_written and !work.buffers_written);
+    try testing.expect(!reorders(&work, texels) and !reorders(&work, image));
+    // NonWritable whatever is written; and no other step.
+    var kept = texels;
+    kept.non_writeable = true;
+    try testing.expect(reorders(&work, kept));
+    try testing.expect(!reorders(&work, .{ .tag = .ssbo, .kind = .f32x1 }));
 }

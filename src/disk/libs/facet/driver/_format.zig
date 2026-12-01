@@ -396,10 +396,8 @@ fn describe(can: *const _instance.Capabilities, format: facet.Format) facet.Form
         .r16_sint,
         .r16g16_sint,
         .r16g16b16a16_sint,
-        .r32_uint,
         .r32g32_uint,
         .r32g32b32a32_uint,
-        .r32_sint,
         .r32g32_sint,
         .r32g32b32a32_sint,
         // And the 2-10-10-10 word of them since 1.254, an attachment
@@ -410,6 +408,23 @@ fn describe(can: *const _instance.Capabilities, format: facet.Format) facet.Form
             .linear_tiling_features = 0,
             .optimal_tiling_features = (if (can.whole_textures) nearest | facet.FORMAT_FEATURE_BLIT_SRC | storage | transfer else 0) | whole_target,
             .buffer_features = texels,
+        },
+        // R32_UINT and R32_SINT the same, and changed by an atomic as a
+        // storage image and a storage texel buffer (since 1.284): Vulkan
+        // 1.0's mandatory STORAGE_IMAGE_ATOMIC and
+        // STORAGE_TEXEL_BUFFER_ATOMIC, as lavapipe gives them
+        // (lvp_formats.c:192-198), which gives R32_SFLOAT's and R64's
+        // too, for VK_EXT_shader_atomic_float and
+        // VK_EXT_shader_image_atomic_int64, extensions facet has not. v3dv
+        // gives both to every whole-number format of one channel
+        // (v3dv_formats.c:193-194, :336-341), which the cores, as
+        // lavapipe, do not.
+        .r32_uint,
+        .r32_sint,
+        => .{
+            .linear_tiling_features = 0,
+            .optimal_tiling_features = (if (can.whole_textures) nearest | facet.FORMAT_FEATURE_BLIT_SRC | storage | facet.FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC | transfer else 0) | whole_target,
+            .buffer_features = texels | facet.FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC,
         },
         // The sRGB words and A8B8G8R8_UNORM_PACK32: a texel buffer since
         // 1.68, and an attachment where the tiles keep them in their own
@@ -766,6 +781,26 @@ test "a texel buffer of three channels of 32 bits only where the device reads on
     }
     // A vertex attribute of three floats either way.
     try testing.expectEqual(facet.FORMAT_FEATURE_VERTEX_BUFFER, describe(&keeping, .r32g32b32_sfloat).buffer_features);
+}
+
+test "R32_UINT and R32_SINT are changed by an atomic as a storage image where the device keeps whole numbers, and as a storage texel buffer either way, and no other format is (since 1.284)" {
+    const image_atomic = facet.FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC;
+    const texel_atomic = facet.FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC;
+    for (std.enums.values(facet.Format)) |format| {
+        const kept = describe(&keeping, format);
+        const unpacked = describe(&unpacking, format);
+        const atomic = format == .r32_uint or format == .r32_sint;
+        try testing.expectEqual(atomic, kept.optimal_tiling_features & image_atomic != 0);
+        try testing.expectEqual(atomic, kept.buffer_features & texel_atomic != 0);
+        try testing.expectEqual(atomic, unpacked.buffer_features & texel_atomic != 0);
+        try testing.expectEqual(@as(u32, 0), (kept.linear_tiling_features | unpacked.linear_tiling_features | unpacked.optimal_tiling_features) & image_atomic);
+        // Each a storage image and a storage texel buffer as well, which
+        // Vulkan asks of an atomic's format.
+        if (atomic) {
+            try testing.expect(kept.optimal_tiling_features & facet.FORMAT_FEATURE_STORAGE_IMAGE != 0);
+            try testing.expect(kept.buffer_features & facet.FORMAT_FEATURE_STORAGE_TEXEL_BUFFER != 0);
+        }
+    }
 }
 
 test "one bool could not have answered for all of them" {

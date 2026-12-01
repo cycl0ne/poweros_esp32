@@ -29,7 +29,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetProbe";
-const VERSION_STRING = "\x00$VER: FacetProbe 1.70 (30.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetProbe 1.71 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "CORES/S,V3D/S,QUIET/S";
@@ -908,6 +908,23 @@ fn storageImageChecks(probe: *Probe) void {
     var properties: facet.FormatProperties = undefined;
     fb.GetPhysicalDeviceFormatProperties(probe.physical, .r8g8b8a8_unorm, &properties);
     probe.check(properties.optimal_tiling_features & facet.FORMAT_FEATURE_STORAGE_IMAGE != 0, "the format says it may be written through");
+    // 1.71: R32_UINT and R32_SINT, and no other format, an atomic may
+    // change: as storage images where the device keeps whole numbers, and
+    // as storage texel buffers either way, as lavapipe and v3dv have them
+    // (facet 1.284).
+    {
+        const atomic_formats = [4]facet.Format{ .r32_uint, .r32_sint, .r32_sfloat, .r8g8b8a8_uint };
+        var says: [atomic_formats.len]facet.FormatProperties = undefined;
+        for (atomic_formats, &says) |format, *said| fb.GetPhysicalDeviceFormatProperties(probe.physical, format, said);
+        const image_atomic = facet.FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC;
+        const texel_atomic = facet.FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC;
+        const both_images = says[0].optimal_tiling_features & says[1].optimal_tiling_features & image_atomic != 0;
+        const either_image = (says[0].optimal_tiling_features | says[1].optimal_tiling_features) & image_atomic != 0;
+        probe.check(both_images == probe.can.whole_textures and either_image == probe.can.whole_textures, "R32_UINT and R32_SINT say an atomic may change them where whole numbers are kept");
+        probe.check(says[0].buffer_features & says[1].buffer_features & texel_atomic != 0, "and as storage texel buffers");
+        const others = says[2].optimal_tiling_features | says[3].optimal_tiling_features | says[2].linear_tiling_features | says[3].linear_tiling_features;
+        probe.check(others & image_atomic == 0 and (says[2].buffer_features | says[3].buffer_features) & texel_atomic == 0, "and no other format says either");
+    }
 
     const image = probe.image(.{
         .format = .r8g8b8a8_unorm,
