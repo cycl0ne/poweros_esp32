@@ -285,7 +285,13 @@
 //! R32_UINT storage image, by a compute program and by a draw whose
 //! pixels count themselves, and on a storage texel buffer of R32i; the
 //! V3D gives each to its TMU as an atomic operation, as Mesa does (facet
-//! 1.284).
+//! 1.284). The centroid cases (since 1.131) are glslc's centroid
+//! varyings, a smooth one and a flat one, at four samples a pixel and at
+//! one: the V3D sets their flags and multiplies the smooth one by the
+//! centroid's W, as Mesa does, and the cores take llvmpipe's centroid,
+//! the lowest numbered sample drawn (facet 1.285). Either place is inside
+//! the triangle, which is all the picture shows. The invariant case is
+//! two programs of an invariant gl_Position at an equal depth.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -300,7 +306,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.130 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.131 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -3953,6 +3959,65 @@ fn wholeLoaded(groups: *const shader.Groups) callconv(.c) void {
     };
 }
 
+/// What `shipped_centroid_vertex` computes, for the cores: the place times
+/// a W of 1 + 2 * the blue, the triangle's barycentrics times 256, one at
+/// each corner of a list from vertex 0, and the provoking vertex's colour
+/// at all three, which the V3D hands on flat (since 1.131).
+fn centroidVertex(vertices: *const shader.Vertices) callconv(.c) void {
+    for (0..vertices.count) |k| {
+        const p = place(vertices, k);
+        const c = vertices.input(@intCast(k), 1);
+        const flat_color = provokingColor(vertices, k);
+        const w = 1.0 + 2.0 * c[2];
+        var bary: [3]f32 = @splat(0);
+        bary[(vertices.first_vertex + @as(u32, @intCast(k))) % 3] = 256;
+        vertices.output(@intCast(k))[0..11].* = .{ p[0] * w, p[1] * w, p[2] * w, p[3] * w, bary[0], bary[1], bary[2], flat_color[0], flat_color[1], flat_color[2], flat_color[3] };
+    }
+}
+
+/// What `shipped_centroid` computes, for the cores: each pixel's
+/// barycentrics where `Fragments.centroidOffsets` puts them, red where
+/// one is below -1/8 and green where none is, and the flat colour's blue.
+/// A pixel with all its samples drawn, or at one sample a pixel, takes
+/// its centre, and one with some the lowest numbered of them, inside the
+/// triangle, as llvmpipe places a centroid (since 1.131).
+fn centroidFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    var rows = shader.Rows(8).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count], 0..) |quad, *out, k| {
+        const planes = rows.atOffsets(quad, fragments.centroidOffsets(k));
+        const over = @as(shader.Pixels, @splat(1)) / planes[0];
+        const least = @min(@min(planes[1] * over, planes[2] * over), planes[3] * over);
+        const outside = least < @as(shader.Pixels, @splat(-0.125));
+        const reds = @select(u32, outside, @as(@Vector(4, u32), @splat(255)), @as(@Vector(4, u32), @splat(0)));
+        const greens = @as(@Vector(4, u32), @splat(255)) - reds;
+        out.* = @as(@Vector(4, u32), @splat(0xFF00_0000)) | reds << @splat(16) | greens << @splat(8) | channelOf(planes[6] * over);
+    }
+}
+
+/// What `shipped_invariant_vertex` computes, for the cores: the place
+/// times a W of 1 + 2 * the blue, and the colour as it is (since 1.131).
+fn invariantVertex(vertices: *const shader.Vertices) callconv(.c) void {
+    for (0..vertices.count) |k| {
+        const p = place(vertices, k);
+        const c = vertices.input(@intCast(k), 1);
+        const w = 1.0 + 2.0 * c[2];
+        vertices.output(@intCast(k))[0..8].* = .{ p[0] * w, p[1] * w, p[2] * w, p[3] * w, c[0], c[1], c[2], c[3] };
+    }
+}
+
+/// What `shipped_invariant_again` computes, for the cores: the place as
+/// `invariantVertex` makes it, and the colour inverted, its alpha 1
+/// (since 1.131).
+fn invariantAgainVertex(vertices: *const shader.Vertices) callconv(.c) void {
+    for (0..vertices.count) |k| {
+        const p = place(vertices, k);
+        const c = vertices.input(@intCast(k), 1);
+        const w = 1.0 + 2.0 * c[2];
+        vertices.output(@intCast(k))[0..8].* = .{ p[0] * w, p[1] * w, p[2] * w, p[3] * w, 1 - c[0], 1 - c[1], 1 - c[2], 1 };
+    }
+}
+
 /// What `shipped_image_atomics` computes, for the cores: in rows 0 to 7
 /// of the R32_UINT at set 0, binding 2, each invocation's own texel
 /// changed by eleven atomics in turn, what they hand back mixed into the
@@ -5639,6 +5704,12 @@ const shipped_entries = [_]shader.Entry{
     shader.fragment("shipped image atomics drawn", &imageAtomicsDrawnFragment, 4),
     shader.fragment("shipped atomic words", &atomicWordsFragment, 2),
     shader.computeGroup("shipped texels atomic", &texelsAtomic, .{ 8, 1, 1 }, 0),
+    // Varyings decorated Centroid, a smooth one and a flat one, and two
+    // programs of an invariant gl_Position (since 1.131).
+    shader.vertex("shipped centroid vertex", &centroidVertex, 7),
+    shader.fragment("shipped centroid", &centroidFragment, 7),
+    shader.vertex("shipped invariant vertex", &invariantVertex, 4),
+    shader.vertex("shipped invariant vertex, again", &invariantAgainVertex, 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -6014,7 +6085,8 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_front_facing),         shader.Spirv.of(&shipped_helper),            shader.Spirv.of(&shipped_point_coord),         shader.Spirv.of(&shipped_point_own),
     shader.Spirv.of(&shipped_frag_depth),           shader.Spirv.of(&shipped_frag_depth_early),  shader.Spirv.of(&shipped_sample_mask),         shader.Spirv.of(&shipped_sample_mask_in),
     shader.Spirv.of(&shipped_sampler_apart),        shader.Spirv.of(&shipped_sampler_apart_two), shader.Spirv.of(&shipped_sampler_apart_fetch), shader.Spirv.of(&shipped_image_atomics),
-    shader.Spirv.of(&shipped_image_atomics_drawn),  shader.Spirv.of(&shipped_atomic_words),      shader.Spirv.of(&shipped_texels_atomic),
+    shader.Spirv.of(&shipped_image_atomics_drawn),  shader.Spirv.of(&shipped_atomic_words),      shader.Spirv.of(&shipped_texels_atomic),       shader.Spirv.of(&shipped_centroid_vertex),
+    shader.Spirv.of(&shipped_centroid),             shader.Spirv.of(&shipped_invariant_vertex),  shader.Spirv.of(&shipped_invariant_again),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -12423,6 +12495,317 @@ const shipped_texels_atomic = [_]u32{
     0x00000080, 0x00000021, 0x0000007B, 0x0000000D, 0x000700F1, 0x00000006,
     0x00000081, 0x00000080, 0x00000026, 0x0000000D, 0x0000007F, 0x000200F9,
     0x0000001D, 0x000200F8, 0x0000001D, 0x000100FD, 0x00010038,
+};
+
+/// "shipped centroid vertex", whose cores' half is `centroidVertex`:
+/// glslc's place times a W of the blue, the barycentrics times 256 by
+/// gl_VertexIndex modulo 3, and the colour flat (facet 1.285; since
+/// 1.131).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped centroid vertex" (facet 1.285): the place times a W
+/// // of 1 + 2 * the blue, the triangle's barycentrics times 256, one at each
+/// // corner, and the colour handed on flat.
+/// layout(location = 0) in vec4 p;
+/// layout(location = 1) in vec4 c;
+/// layout(location = 3) in vec2 moved;
+/// layout(location = 0) out vec3 b;
+/// layout(location = 1) flat out vec4 held;
+/// void main() {
+///     float w = 1.0 + 2.0 * c.b;
+///     gl_Position = vec4(p.xy + moved * p.w, p.z, p.w) * w;
+///     int corner = gl_VertexIndex % 3;
+///     b = vec3(corner == 0 ? 256.0 : 0.0, corner == 1 ? 256.0 : 0.0, corner == 2 ? 256.0 : 0.0);
+///     held = c;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=vert centroid_vertex.vert -o centroid_vertex.spv   # 377 words
+/// spirv-val --target-env vulkan1.0 centroid_vertex.spv   # no output, and 0
+/// ```
+const shipped_centroid_vertex = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000004E, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x000C000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00000019, 0x0000001C,
+    0x00000021, 0x00000036, 0x0000003C, 0x0000004C, 0x00040047, 0x0000000D,
+    0x0000001E, 0x00000001, 0x00030047, 0x00000017, 0x00000002, 0x00050048,
+    0x00000017, 0x00000000, 0x0000000B, 0x00000000, 0x00050048, 0x00000017,
+    0x00000001, 0x0000000B, 0x00000001, 0x00050048, 0x00000017, 0x00000002,
+    0x0000000B, 0x00000003, 0x00050048, 0x00000017, 0x00000003, 0x0000000B,
+    0x00000004, 0x00040047, 0x0000001C, 0x0000001E, 0x00000000, 0x00040047,
+    0x00000021, 0x0000001E, 0x00000003, 0x00040047, 0x00000036, 0x0000000B,
+    0x0000002A, 0x00040047, 0x0000003C, 0x0000001E, 0x00000000, 0x00030047,
+    0x0000004C, 0x0000000E, 0x00040047, 0x0000004C, 0x0000001E, 0x00000001,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x0004002B, 0x00000006, 0x00000009, 0x3F800000,
+    0x0004002B, 0x00000006, 0x0000000A, 0x40000000, 0x00040017, 0x0000000B,
+    0x00000006, 0x00000004, 0x00040020, 0x0000000C, 0x00000001, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000001, 0x00040015, 0x0000000E,
+    0x00000020, 0x00000000, 0x0004002B, 0x0000000E, 0x0000000F, 0x00000002,
+    0x00040020, 0x00000010, 0x00000001, 0x00000006, 0x0004002B, 0x0000000E,
+    0x00000015, 0x00000001, 0x0004001C, 0x00000016, 0x00000006, 0x00000015,
+    0x0006001E, 0x00000017, 0x0000000B, 0x00000006, 0x00000016, 0x00000016,
+    0x00040020, 0x00000018, 0x00000003, 0x00000017, 0x0004003B, 0x00000018,
+    0x00000019, 0x00000003, 0x00040015, 0x0000001A, 0x00000020, 0x00000001,
+    0x0004002B, 0x0000001A, 0x0000001B, 0x00000000, 0x0004003B, 0x0000000C,
+    0x0000001C, 0x00000001, 0x00040017, 0x0000001D, 0x00000006, 0x00000002,
+    0x00040020, 0x00000020, 0x00000001, 0x0000001D, 0x0004003B, 0x00000020,
+    0x00000021, 0x00000001, 0x0004002B, 0x0000000E, 0x00000023, 0x00000003,
+    0x00040020, 0x00000031, 0x00000003, 0x0000000B, 0x00040020, 0x00000035,
+    0x00000001, 0x0000001A, 0x0004003B, 0x00000035, 0x00000036, 0x00000001,
+    0x0004002B, 0x0000001A, 0x00000038, 0x00000003, 0x00040017, 0x0000003A,
+    0x00000006, 0x00000003, 0x00040020, 0x0000003B, 0x00000003, 0x0000003A,
+    0x0004003B, 0x0000003B, 0x0000003C, 0x00000003, 0x00020014, 0x0000003E,
+    0x0004002B, 0x00000006, 0x00000040, 0x43800000, 0x0004002B, 0x00000006,
+    0x00000041, 0x00000000, 0x0004002B, 0x0000001A, 0x00000044, 0x00000001,
+    0x0004002B, 0x0000001A, 0x00000048, 0x00000002, 0x0004003B, 0x00000031,
+    0x0000004C, 0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x00000010, 0x00000011,
+    0x0000000D, 0x0000000F, 0x0004003D, 0x00000006, 0x00000012, 0x00000011,
+    0x00050085, 0x00000006, 0x00000013, 0x0000000A, 0x00000012, 0x00050081,
+    0x00000006, 0x00000014, 0x00000009, 0x00000013, 0x0004003D, 0x0000000B,
+    0x0000001E, 0x0000001C, 0x0007004F, 0x0000001D, 0x0000001F, 0x0000001E,
+    0x0000001E, 0x00000000, 0x00000001, 0x0004003D, 0x0000001D, 0x00000022,
+    0x00000021, 0x00050041, 0x00000010, 0x00000024, 0x0000001C, 0x00000023,
+    0x0004003D, 0x00000006, 0x00000025, 0x00000024, 0x0005008E, 0x0000001D,
+    0x00000026, 0x00000022, 0x00000025, 0x00050081, 0x0000001D, 0x00000027,
+    0x0000001F, 0x00000026, 0x00050041, 0x00000010, 0x00000028, 0x0000001C,
+    0x0000000F, 0x0004003D, 0x00000006, 0x00000029, 0x00000028, 0x00050051,
+    0x00000006, 0x0000002C, 0x00000027, 0x00000000, 0x00050051, 0x00000006,
+    0x0000002D, 0x00000027, 0x00000001, 0x00070050, 0x0000000B, 0x0000002E,
+    0x0000002C, 0x0000002D, 0x00000029, 0x00000025, 0x0005008E, 0x0000000B,
+    0x00000030, 0x0000002E, 0x00000014, 0x00050041, 0x00000031, 0x00000032,
+    0x00000019, 0x0000001B, 0x0003003E, 0x00000032, 0x00000030, 0x0004003D,
+    0x0000001A, 0x00000037, 0x00000036, 0x0005008B, 0x0000001A, 0x00000039,
+    0x00000037, 0x00000038, 0x000500AA, 0x0000003E, 0x0000003F, 0x00000039,
+    0x0000001B, 0x000600A9, 0x00000006, 0x00000042, 0x0000003F, 0x00000040,
+    0x00000041, 0x000500AA, 0x0000003E, 0x00000045, 0x00000039, 0x00000044,
+    0x000600A9, 0x00000006, 0x00000046, 0x00000045, 0x00000040, 0x00000041,
+    0x000500AA, 0x0000003E, 0x00000049, 0x00000039, 0x00000048, 0x000600A9,
+    0x00000006, 0x0000004A, 0x00000049, 0x00000040, 0x00000041, 0x00060050,
+    0x0000003A, 0x0000004B, 0x00000042, 0x00000046, 0x0000004A, 0x0003003E,
+    0x0000003C, 0x0000004B, 0x0004003D, 0x0000000B, 0x0000004D, 0x0000000D,
+    0x0003003E, 0x0000004C, 0x0000004D, 0x000100FD, 0x00010038,
+};
+
+/// "shipped centroid", whose cores' half is `centroidFragment`: glslc's
+/// centroid varyings, the smooth one's flags set and multiplied by the
+/// centroid's W on the V3D, the flat one's flat (nir_to_vir.c:1091-1111;
+/// facet 1.285; since 1.131).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped centroid" (facet 1.285): the barycentrics taken at
+/// // the centroid, red where one is below -1/8 and green where none is, and
+/// // the provoking vertex's blue, flat.
+/// layout(location = 0) centroid in vec3 b;
+/// layout(location = 1) centroid flat in vec4 held;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     float least = min(min(b.x, b.y), b.z);
+///     bool outside = least < -0.125;
+///     color = vec4(outside ? 1.0 : 0.0, outside ? 0.0 : 1.0, held.b, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag centroid.frag -o centroid.spv   # 208 words
+/// spirv-val --target-env vulkan1.0 centroid.spv   # no output, and 0
+/// ```
+const shipped_centroid = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002D, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x00000021, 0x00000029,
+    0x00030010, 0x00000004, 0x00000007, 0x00030047, 0x0000000B, 0x00000010,
+    0x00040047, 0x0000000B, 0x0000001E, 0x00000000, 0x00040047, 0x00000021,
+    0x0000001E, 0x00000000, 0x00030047, 0x00000029, 0x0000000E, 0x00030047,
+    0x00000029, 0x00000010, 0x00040047, 0x00000029, 0x0000001E, 0x00000001,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000009, 0x00000006, 0x00000003,
+    0x00040020, 0x0000000A, 0x00000001, 0x00000009, 0x0004003B, 0x0000000A,
+    0x0000000B, 0x00000001, 0x00040015, 0x0000000C, 0x00000020, 0x00000000,
+    0x0004002B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040020, 0x0000000E,
+    0x00000001, 0x00000006, 0x0004002B, 0x0000000C, 0x00000011, 0x00000001,
+    0x0004002B, 0x0000000C, 0x00000015, 0x00000002, 0x00020014, 0x00000019,
+    0x0004002B, 0x00000006, 0x0000001D, 0xBE000000, 0x00040017, 0x0000001F,
+    0x00000006, 0x00000004, 0x00040020, 0x00000020, 0x00000003, 0x0000001F,
+    0x0004003B, 0x00000020, 0x00000021, 0x00000003, 0x0004002B, 0x00000006,
+    0x00000023, 0x3F800000, 0x0004002B, 0x00000006, 0x00000024, 0x00000000,
+    0x00040020, 0x00000028, 0x00000001, 0x0000001F, 0x0004003B, 0x00000028,
+    0x00000029, 0x00000001, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x0000000E, 0x0000000F,
+    0x0000000B, 0x0000000D, 0x0004003D, 0x00000006, 0x00000010, 0x0000000F,
+    0x00050041, 0x0000000E, 0x00000012, 0x0000000B, 0x00000011, 0x0004003D,
+    0x00000006, 0x00000013, 0x00000012, 0x0007000C, 0x00000006, 0x00000014,
+    0x00000001, 0x00000025, 0x00000010, 0x00000013, 0x00050041, 0x0000000E,
+    0x00000016, 0x0000000B, 0x00000015, 0x0004003D, 0x00000006, 0x00000017,
+    0x00000016, 0x0007000C, 0x00000006, 0x00000018, 0x00000001, 0x00000025,
+    0x00000014, 0x00000017, 0x000500B8, 0x00000019, 0x0000001E, 0x00000018,
+    0x0000001D, 0x000600A9, 0x00000006, 0x00000025, 0x0000001E, 0x00000023,
+    0x00000024, 0x000600A9, 0x00000006, 0x00000027, 0x0000001E, 0x00000024,
+    0x00000023, 0x00050041, 0x0000000E, 0x0000002A, 0x00000029, 0x00000015,
+    0x0004003D, 0x00000006, 0x0000002B, 0x0000002A, 0x00070050, 0x0000001F,
+    0x0000002C, 0x00000025, 0x00000027, 0x0000002B, 0x00000023, 0x0003003E,
+    0x00000021, 0x0000002C, 0x000100FD, 0x00010038,
+};
+
+/// "shipped invariant vertex", whose cores' half is `invariantVertex`:
+/// glslc's `invariant gl_Position`, a member's Invariant that vtn ignores,
+/// and an invariant output (facet 1.285; since 1.131).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped invariant vertex" (facet 1.285): the place times a
+/// // W of 1 + 2 * the blue, invariant, and the colour as it is.
+/// layout(location = 0) in vec4 p;
+/// layout(location = 1) in vec4 c;
+/// layout(location = 3) in vec2 moved;
+/// layout(location = 0) invariant out vec4 vcolor;
+/// invariant gl_Position;
+/// void main() {
+///     float w = 1.0 + 2.0 * c.b;
+///     gl_Position = vec4(p.xy + moved * p.w, p.z, p.w) * w;
+///     vcolor = c;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=vert invariant_vertex.vert -o invariant_vertex.spv   # 278 words
+/// spirv-val --target-env vulkan1.0 invariant_vertex.spv   # no output, and 0
+/// ```
+const shipped_invariant_vertex = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000035, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x000A000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00000019, 0x0000001C,
+    0x00000021, 0x00000033, 0x00040047, 0x0000000D, 0x0000001E, 0x00000001,
+    0x00030047, 0x00000017, 0x00000002, 0x00050048, 0x00000017, 0x00000000,
+    0x0000000B, 0x00000000, 0x00040048, 0x00000017, 0x00000000, 0x00000012,
+    0x00050048, 0x00000017, 0x00000001, 0x0000000B, 0x00000001, 0x00050048,
+    0x00000017, 0x00000002, 0x0000000B, 0x00000003, 0x00050048, 0x00000017,
+    0x00000003, 0x0000000B, 0x00000004, 0x00040047, 0x0000001C, 0x0000001E,
+    0x00000000, 0x00040047, 0x00000021, 0x0000001E, 0x00000003, 0x00030047,
+    0x00000033, 0x00000012, 0x00040047, 0x00000033, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x0004002B, 0x00000006, 0x00000009, 0x3F800000,
+    0x0004002B, 0x00000006, 0x0000000A, 0x40000000, 0x00040017, 0x0000000B,
+    0x00000006, 0x00000004, 0x00040020, 0x0000000C, 0x00000001, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000001, 0x00040015, 0x0000000E,
+    0x00000020, 0x00000000, 0x0004002B, 0x0000000E, 0x0000000F, 0x00000002,
+    0x00040020, 0x00000010, 0x00000001, 0x00000006, 0x0004002B, 0x0000000E,
+    0x00000015, 0x00000001, 0x0004001C, 0x00000016, 0x00000006, 0x00000015,
+    0x0006001E, 0x00000017, 0x0000000B, 0x00000006, 0x00000016, 0x00000016,
+    0x00040020, 0x00000018, 0x00000003, 0x00000017, 0x0004003B, 0x00000018,
+    0x00000019, 0x00000003, 0x00040015, 0x0000001A, 0x00000020, 0x00000001,
+    0x0004002B, 0x0000001A, 0x0000001B, 0x00000000, 0x0004003B, 0x0000000C,
+    0x0000001C, 0x00000001, 0x00040017, 0x0000001D, 0x00000006, 0x00000002,
+    0x00040020, 0x00000020, 0x00000001, 0x0000001D, 0x0004003B, 0x00000020,
+    0x00000021, 0x00000001, 0x0004002B, 0x0000000E, 0x00000023, 0x00000003,
+    0x00040020, 0x00000031, 0x00000003, 0x0000000B, 0x0004003B, 0x00000031,
+    0x00000033, 0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x00000010, 0x00000011,
+    0x0000000D, 0x0000000F, 0x0004003D, 0x00000006, 0x00000012, 0x00000011,
+    0x00050085, 0x00000006, 0x00000013, 0x0000000A, 0x00000012, 0x00050081,
+    0x00000006, 0x00000014, 0x00000009, 0x00000013, 0x0004003D, 0x0000000B,
+    0x0000001E, 0x0000001C, 0x0007004F, 0x0000001D, 0x0000001F, 0x0000001E,
+    0x0000001E, 0x00000000, 0x00000001, 0x0004003D, 0x0000001D, 0x00000022,
+    0x00000021, 0x00050041, 0x00000010, 0x00000024, 0x0000001C, 0x00000023,
+    0x0004003D, 0x00000006, 0x00000025, 0x00000024, 0x0005008E, 0x0000001D,
+    0x00000026, 0x00000022, 0x00000025, 0x00050081, 0x0000001D, 0x00000027,
+    0x0000001F, 0x00000026, 0x00050041, 0x00000010, 0x00000028, 0x0000001C,
+    0x0000000F, 0x0004003D, 0x00000006, 0x00000029, 0x00000028, 0x00050051,
+    0x00000006, 0x0000002C, 0x00000027, 0x00000000, 0x00050051, 0x00000006,
+    0x0000002D, 0x00000027, 0x00000001, 0x00070050, 0x0000000B, 0x0000002E,
+    0x0000002C, 0x0000002D, 0x00000029, 0x00000025, 0x0005008E, 0x0000000B,
+    0x00000030, 0x0000002E, 0x00000014, 0x00050041, 0x00000031, 0x00000032,
+    0x00000019, 0x0000001B, 0x0003003E, 0x00000032, 0x00000030, 0x0004003D,
+    0x0000000B, 0x00000034, 0x0000000D, 0x0003003E, 0x00000033, 0x00000034,
+    0x000100FD, 0x00010038,
+};
+
+/// "shipped invariant vertex, again", whose cores' half is
+/// `invariantAgainVertex`: the place as `shipped_invariant_vertex` makes
+/// it, and the colour inverted (facet 1.285; since 1.131).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped invariant vertex, again" (facet 1.285): the place as
+/// // "shipped invariant vertex" makes it, invariant, and the colour inverted.
+/// layout(location = 0) in vec4 p;
+/// layout(location = 1) in vec4 c;
+/// layout(location = 3) in vec2 moved;
+/// layout(location = 0) invariant out vec4 vcolor;
+/// invariant gl_Position;
+/// void main() {
+///     float w = 1.0 + 2.0 * c.b;
+///     gl_Position = vec4(p.xy + moved * p.w, p.z, p.w) * w;
+///     vcolor = vec4(1.0 - c.rgb, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=vert invariant_again.vert -o invariant_again.spv   # 323 words
+/// spirv-val --target-env vulkan1.0 invariant_again.spv   # no output, and 0
+/// ```
+const shipped_invariant_again = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000003E, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x000A000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00000019, 0x0000001C,
+    0x00000021, 0x00000033, 0x00040047, 0x0000000D, 0x0000001E, 0x00000001,
+    0x00030047, 0x00000017, 0x00000002, 0x00050048, 0x00000017, 0x00000000,
+    0x0000000B, 0x00000000, 0x00040048, 0x00000017, 0x00000000, 0x00000012,
+    0x00050048, 0x00000017, 0x00000001, 0x0000000B, 0x00000001, 0x00050048,
+    0x00000017, 0x00000002, 0x0000000B, 0x00000003, 0x00050048, 0x00000017,
+    0x00000003, 0x0000000B, 0x00000004, 0x00040047, 0x0000001C, 0x0000001E,
+    0x00000000, 0x00040047, 0x00000021, 0x0000001E, 0x00000003, 0x00030047,
+    0x00000033, 0x00000012, 0x00040047, 0x00000033, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x0004002B, 0x00000006, 0x00000009, 0x3F800000,
+    0x0004002B, 0x00000006, 0x0000000A, 0x40000000, 0x00040017, 0x0000000B,
+    0x00000006, 0x00000004, 0x00040020, 0x0000000C, 0x00000001, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000001, 0x00040015, 0x0000000E,
+    0x00000020, 0x00000000, 0x0004002B, 0x0000000E, 0x0000000F, 0x00000002,
+    0x00040020, 0x00000010, 0x00000001, 0x00000006, 0x0004002B, 0x0000000E,
+    0x00000015, 0x00000001, 0x0004001C, 0x00000016, 0x00000006, 0x00000015,
+    0x0006001E, 0x00000017, 0x0000000B, 0x00000006, 0x00000016, 0x00000016,
+    0x00040020, 0x00000018, 0x00000003, 0x00000017, 0x0004003B, 0x00000018,
+    0x00000019, 0x00000003, 0x00040015, 0x0000001A, 0x00000020, 0x00000001,
+    0x0004002B, 0x0000001A, 0x0000001B, 0x00000000, 0x0004003B, 0x0000000C,
+    0x0000001C, 0x00000001, 0x00040017, 0x0000001D, 0x00000006, 0x00000002,
+    0x00040020, 0x00000020, 0x00000001, 0x0000001D, 0x0004003B, 0x00000020,
+    0x00000021, 0x00000001, 0x0004002B, 0x0000000E, 0x00000023, 0x00000003,
+    0x00040020, 0x00000031, 0x00000003, 0x0000000B, 0x0004003B, 0x00000031,
+    0x00000033, 0x00000003, 0x00040017, 0x00000034, 0x00000006, 0x00000003,
+    0x0006002C, 0x00000034, 0x0000003D, 0x00000009, 0x00000009, 0x00000009,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x00050041, 0x00000010, 0x00000011, 0x0000000D, 0x0000000F,
+    0x0004003D, 0x00000006, 0x00000012, 0x00000011, 0x00050085, 0x00000006,
+    0x00000013, 0x0000000A, 0x00000012, 0x00050081, 0x00000006, 0x00000014,
+    0x00000009, 0x00000013, 0x0004003D, 0x0000000B, 0x0000001E, 0x0000001C,
+    0x0007004F, 0x0000001D, 0x0000001F, 0x0000001E, 0x0000001E, 0x00000000,
+    0x00000001, 0x0004003D, 0x0000001D, 0x00000022, 0x00000021, 0x00050041,
+    0x00000010, 0x00000024, 0x0000001C, 0x00000023, 0x0004003D, 0x00000006,
+    0x00000025, 0x00000024, 0x0005008E, 0x0000001D, 0x00000026, 0x00000022,
+    0x00000025, 0x00050081, 0x0000001D, 0x00000027, 0x0000001F, 0x00000026,
+    0x00050041, 0x00000010, 0x00000028, 0x0000001C, 0x0000000F, 0x0004003D,
+    0x00000006, 0x00000029, 0x00000028, 0x00050051, 0x00000006, 0x0000002C,
+    0x00000027, 0x00000000, 0x00050051, 0x00000006, 0x0000002D, 0x00000027,
+    0x00000001, 0x00070050, 0x0000000B, 0x0000002E, 0x0000002C, 0x0000002D,
+    0x00000029, 0x00000025, 0x0005008E, 0x0000000B, 0x00000030, 0x0000002E,
+    0x00000014, 0x00050041, 0x00000031, 0x00000032, 0x00000019, 0x0000001B,
+    0x0003003E, 0x00000032, 0x00000030, 0x0004003D, 0x0000000B, 0x00000035,
+    0x0000000D, 0x0008004F, 0x00000034, 0x00000036, 0x00000035, 0x00000035,
+    0x00000000, 0x00000001, 0x00000002, 0x00050083, 0x00000034, 0x00000038,
+    0x0000003D, 0x00000036, 0x00050051, 0x00000006, 0x00000039, 0x00000038,
+    0x00000000, 0x00050051, 0x00000006, 0x0000003A, 0x00000038, 0x00000001,
+    0x00050051, 0x00000006, 0x0000003B, 0x00000038, 0x00000002, 0x00070050,
+    0x0000000B, 0x0000003C, 0x00000039, 0x0000003A, 0x0000003B, 0x00000009,
+    0x0003003E, 0x00000033, 0x0000003C, 0x000100FD, 0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -25152,6 +25535,43 @@ const Cases = struct {
             }
         }.run;
     }
+    /// The clockwise triangles of three W's through "shipped centroid",
+    /// their barycentrics taken at the centroid, red where one is below
+    /// -1/8 and green where none is, and the provoking vertex's blue flat:
+    /// at four samples a pixel, `four`, resolved, a pixel an edge crosses
+    /// takes them at a place inside the triangle - the V3D's centroid, the
+    /// cores' lowest numbered sample drawn - so no red shows; at one, at
+    /// the centre, which is inside (since 1.131).
+    fn shippedCentroid(comptime four: bool) *const fn (side: *Side) Failure!void {
+        return &struct {
+            fn run(side: *Side) Failure!void {
+                if (four) {
+                    side.begin(.{ .depth = false });
+                    side.end();
+                    side.beginFour(true, null);
+                    try side.use(.{ .vertex = "shipped centroid vertex", .fragment = "shipped centroid", .pass = side.resolving.?, .samples = 4 });
+                } else {
+                    side.begin(.{});
+                    try side.use(.{ .vertex = "shipped centroid vertex", .fragment = "shipped centroid" });
+                }
+                side.draw(clockwise_at, 6);
+                side.end();
+            }
+        }.run;
+    }
+    /// The clockwise triangles through "shipped invariant vertex", their
+    /// colour, and then through "shipped invariant vertex, again", the
+    /// colour inverted, at an equal depth: two programs whose invariant
+    /// gl_Position is made alike, so every pixel of the first passes the
+    /// second's test and shows the inverted colour (since 1.131).
+    fn shippedInvariant(side: *Side) Failure!void {
+        side.begin(.{});
+        try side.use(.{ .vertex = "shipped invariant vertex", .fragment = "shipped smooth", .test_depth = true, .write_depth = true });
+        side.draw(clockwise_at, 6);
+        try side.use(.{ .vertex = "shipped invariant vertex, again", .fragment = "shipped smooth", .test_depth = true, .compare = .equal });
+        side.draw(clockwise_at, 6);
+        side.end();
+    }
     /// The far triangle through "shipped sample mask in", each pixel's
     /// SampleMaskIn over 15 its red: at four samples a pixel resolved, 1
     /// inside and less at the edges; at one, 1 over 15, as llvmpipe has it
@@ -27301,6 +27721,12 @@ const cases = [_]Case{
     .{ .name = "shipped sample mask in", .run = Cases.shippedSampleMaskIn(.four) },
     .{ .name = "shipped sample mask in, one sample", .run = Cases.shippedSampleMaskIn(.one) },
     .{ .name = "shipped sample mask in, behind the near", .run = Cases.shippedSampleMaskIn(.behind) },
+    // 1.131: varyings decorated Centroid, at four samples a pixel and at
+    // one, which the V3D interpolates at the centroid since facet 1.285,
+    // and two programs of an invariant gl_Position at an equal depth.
+    .{ .name = "shipped centroid", .run = Cases.shippedCentroid(true) },
+    .{ .name = "shipped centroid, one sample", .run = Cases.shippedCentroid(false) },
+    .{ .name = "shipped invariant, at an equal depth", .run = &Cases.shippedInvariant },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles

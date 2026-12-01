@@ -687,6 +687,7 @@ pub fn sampleState(list: *List, mask: u4) void {
 }
 
 pub const ZERO_ALL_CENTROID_FLAGS: u8 = 88;
+pub const CENTROID_FLAGS: u8 = 89;
 pub const ZERO_ALL_FLAT_SHADE_FLAGS: u8 = 97;
 pub const FLAT_SHADE_FLAGS: u8 = 98;
 pub const ZERO_ALL_NON_PERSPECTIVE_FLAGS: u8 = 99;
@@ -702,7 +703,8 @@ const VARYING_FLAGS_ZEROED: u32 = 1;
 /// cmd_buffer_emit_varyings_state, :1791-1831). The packets are
 /// FLAT_SHADE_FLAGS and NON_PERSPECTIVE_FLAGS, both "Varying offset V0"
 /// at 0, the two actions at 4 and 6 and the flags at 8
-/// (v3d_packet.xml:873-887). A program
+/// (v3d_packet.xml:873-887), and CENTROID_FLAGS, laid out as they are
+/// (:813-818; since 1.285). A program
 /// here reads at most `compile.most_varyings`, so the one packet of the
 /// first 24 is all v3dv would write (since 1.190).
 pub fn varyingFlags(list: *List, packet: u8, zero_all: u8, flags: u32) void {

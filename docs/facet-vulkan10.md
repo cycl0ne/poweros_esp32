@@ -4650,6 +4650,61 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - Atomics on R8 and R16 whole numbers, which v3dv gives every whole-number format of one channel (v3dv_formats.c:193-194, :336-341). (*V3D-only*: Vulkan asks R32 alone, and lavapipe gives no other.)
   - R32_SFLOAT's and R64's, which lavapipe gives for VK_EXT_shader_atomic_float and VK_EXT_shader_image_atomic_int64 (lvp_formats.c:192-198). (*facet-wide*: extensions.)
 
+**Done in 1.285: Centroid and Invariant,** the decorations of where a varying is interpolated and of a position made alike, which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device).
+- **vtn** sets a variable's var->data.centroid and var->data.invariant (vtn_variables.c:1379-1386). It ignores a member's Invariant, which glslang gives gl_PerVertex's Position for `invariant gl_Position` (struct_member_decoration_cb, spirv_to_nir.c:1720-1722).
+- **v3d** reads Centroid of a fragment program's smooth input alone (emit_fragment_varying, nir_to_vir.c:1091-1111):
+  - the input's bit of centroid_flags is set, and its value multiplied by the centroid's W, rf1's, not the centre's, rf3's;
+  - a flat input and one without perspective set no centroid bit;
+  - the shader record's centre-W bit is set only where the centre's W is still read (vir_check_payload_w, :5117-5131), so not for a program whose every smooth varying is centroid.
+- **The draw** writes CENTROID_FLAGS, or ZERO_ALL_CENTROID_FLAGS, with the flat and the non-perspective flags, as v3dv does for each (v3dvx_cmd_buffer.c:1737-1830). The packet is code 89, laid out as the other two (v3d_packet.xml:811-818).
+- **Invariant changes nothing.** Nothing in Mesa's tree calls nir_propagate_invariant, so nothing on v3dv's or lavapipe's path reads data.invariant. A program here is compiled the same way from the same module every time.
+- **The cores** have no SPIR-V back end, so a function places its own varyings. The SDK gives it llvmpipe's place:
+  - `shader.Fragments.centroidOffsets` is calc_centroid_offsets (lp_bld_interp.c:190-257). A pixel with every sample left takes its centre; one with some, the lowest numbered of them; one with none, the centre where the pipeline's sample mask has every sample or none, and otherwise that mask's lowest numbered (:870-920).
+  - The samples left are `Fragments.tested`: those the depth and stencil tests left where they come first, the coverage where they come after, as llvmpipe writes its early tests' mask into mask_store (lp_state_fs.c:1042) before it interpolates (:1100-1101). `Fragments.pipeline_sample_mask` is the pipeline's mask.
+  - `shader.Rows.atOffsets` takes the planes at each pixel's offset (lp_bld_interp.c:697-706).
+- **Refused** (*facet-wide*): Centroid on a member of an interface block, as its Flat is; Sample, which only sampleRateShading has.
+- **The references,** 4, each through spirv-val:
+  - glslc_centroid_color: a colour of a centroid varying;
+  - glslc_centroid_kinds: Centroid on a smooth, a flat and a noperspective varying, beside a smooth one without it;
+  - glslc_invariant_position and glslc_variant_position: `invariant gl_Position` and an invariant output, and the same module without them.
+- **The host tests,** five new in the V3D's module, one in the raster's and two in draw.zig, and the frame's test of the varying flags widened:
+  - through Mesa's back end, a centroid varying multiplied by rf1 with its flag set, rf3 not read and the centre-W bit clear; the same module with RelaxedPrecision in Centroid's place reads rf3;
+  - Centroid on a smooth, a flat and a noperspective varying: the smooth one's flag alone, the centre's W for the smooth one without it;
+  - the hand-written programs refuse Centroid, which they would read at the centre, and take the module without it;
+  - an invariant and a variant position: the same words and the same output, for the vertex program and for its coordinate shader;
+  - Centroid's and Invariant's operands, a member's Invariant, a member's Centroid and Sample, each refused or taken as vtn takes it;
+  - the frame's CENTROID_FLAGS beside the flat and the non-perspective flags, and ZERO_ALL where none is set;
+  - the cores' `centroidOffsets` for each pixel's samples and the pipeline's mask, and `atOffsets` against a plane;
+  - a draw at four samples behind a nearer triangle: one place a pixel, the lowest sample the depth test left, never outside the triangle; at one sample, and without Centroid, at the centre, which can lie outside;
+  - a pixel with no sample left placed at the lowest sample of the pipeline's mask, as its neighbour reads it.
+- **The tests.** The V3D's are 594, five new (589 at 1.284). `zig build test` counts 5066 (5058). The gate's SPIR-V step has 570 modules, none refused (566).
+- **Mutations,** 25, each failing a test:
+  - The V3D's 15:
+    - the centre's W for a centroid varying, its flag not set, and the flag set of a flat and a noperspective one too;
+    - the hand-written programs taking Centroid, Centroid not kept, and no centroid floats;
+    - Invariant refused on a variable and on a member;
+    - the checks of Centroid's, Invariant's and a member's Invariant's operands dropped;
+    - the centre-W bit always set, and the flags not handed to the code;
+    - no CENTROID_FLAGS, and the packet's code wrong.
+  - The cores' 10:
+    - a pixel with every sample left taking sample 0, the highest sample for the lowest, a pixel with none left at the centre whatever the mask, and every pixel at the centre;
+    - the offset across negated, across and down swapped, and samples 1 and 2's places swapped;
+    - the coverage handed on for the samples left, none handed on, and the pipeline's mask not handed on.
+  - **One proved nothing at first:** the pipeline's mask not handed on passed. A pixel with no sample left writes nothing, so its place shows only to a neighbour, as a derivative takes it. The draw test of a neighbour's place was added.
+  - **Three failed by a crash at first:** the hand-written programs taking Centroid, Centroid not kept, and no centroid floats. The refusal test's expectError printed the code it was handed, whose unused sampler slots are undefined, and the printing panicked. The test now compares the error without printing, and all three fail it.
+- **FacetBoth 1.131:**
+  - "shipped centroid": the clockwise triangles at four samples a pixel, resolved, of three W's. Each pixel's barycentrics times 256 are taken at the centroid: red where one is below -1/8, green where none is, and the provoking vertex's blue, flat. A pixel an edge crosses takes them inside the triangle, at the V3D's centroid or the cores' lowest numbered sample drawn, so no red shows on either. At the centre some would be outside.
+  - "shipped centroid, one sample": the same at one sample a pixel, at the centre, which is inside.
+  - "shipped invariant, at an equal depth": the clockwise triangles through a program of `invariant gl_Position`, and again through a second whose colour is inverted, at an equal depth. Every pixel of the first passes the second's test.
+- **On the CM5** the kernel, the device tree and config.txt were f321's byte for byte, so f322 went on without BOOT, with a plain restart from partition 2 and no Guru.
+  - FacetProbe passed its 1137 checks, each line as at 1.284.
+  - The three new cases, plain and ROBUST alike:
+    - "shipped centroid": 22 apart, 56 at worst. Each is one sample's coverage at an edge, as in the other cases at four samples a pixel ("four samples, resolved in the pass": 54 apart, 55 at worst). The first is three samples of the clear and one green on the cores, and four of the clear on the V3D. A red sample on the V3D against the cores' green would put a pixel 64 apart. None is, so no varying was taken outside the triangle: at the centre, without the centroid flags, many edge pixels would show it.
+    - "shipped centroid, one sample" and "shipped invariant, at an equal depth": 5 apart each, the first at (134,134), as "shipped vertex shader", "shipped flat varying" and the other cases of these triangles at one sample (5 apart, the first at (134,134)). A pixel where the V3D's equal test failed would show the first draw's colour against the cores' inverted one; no other pixel is apart.
+  - Every other line was as at 1.284: 460 and 463 cases, against 457 and 460.
+- **Left out.**
+  - Centroid on a varying without perspective, which v3d interpolates at the centre: it sets no centroid flag there (nir_to_vir.c:1103-1106). Vulkan asks for the centroid; the cores' functions take it where they ask for it. (*V3D-only*, as v3dv.)
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6896,7 +6951,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 **SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** Corrected at 1.272. From 1.266 to 1.271 this named OpImageTexelPointer and OpSpecConstant alone, measured against the image and specialization instructions and not against the whole grammar. Measured at 1.272 against SPIR-V 1.0's grammar (spirv.core.grammar.json, in Mesa's tree): each instruction, decoration, built-in, execution mode and storage class of the Shader capability, or of one Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl). The V3D's profile still refuses:
 - **3 instructions** (27 until 1.275, 6 until 1.283, 4 until 1.284): OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
 - **Decorations:**
-  - Centroid, Invariant, Restrict, Aliased, Volatile, Coherent, Uniform, Component and NoContraction.
+  - Restrict, Aliased, Volatile, Coherent, Uniform, Component and NoContraction (and Centroid and Invariant until 1.285).
   - Index, which only dualSrcBlend's second colour has, and FPRoundingMode, which Vulkan allows only on a conversion to 16-bit floats.
   - GLSLShared and GLSLPacked, which Vulkan's environment forbids in any case.
 
@@ -6916,6 +6971,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.282: the built-in SampleMask, an output's and an input's.
 - At 1.283: OpTypeSampler and OpSampledImage, a sampler apart from its image, and an image of no sampler fetched and sized.
 - At 1.284: OpImageTexelPointer, and the Image storage class it points into.
+- At 1.285: the Centroid and Invariant decorations.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 

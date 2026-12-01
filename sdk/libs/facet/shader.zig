@@ -1909,6 +1909,41 @@ pub const Fragments = extern struct {
     /// depth and stencil tests, bit 4s + i sample s of pixel i: what
     /// `sampleMaskIn` reads. Null at one sample a pixel. Since 1.282.
     coverage: ?[*]const u16 = null,
+    /// Each quad's samples as they stand when the function is called, at
+    /// four samples a pixel, bit 4s + i sample s of pixel i: those the
+    /// depth and stencil tests left where the tests are made first, the
+    /// coverage where they are made after. llvmpipe's mask_store, into
+    /// which it writes what its early tests leave (lp_state_fs.c:1042)
+    /// before it interpolates (:1100-1101): what `centroidOffsets`
+    /// places a varying decorated Centroid by. Null at one sample a
+    /// pixel. Since 1.285.
+    tested: ?[*]const u16 = null,
+    /// The pipeline's sample mask, a bit a sample: where a pixel has no
+    /// sample left, what `centroidOffsets` places it by (since 1.285).
+    pipeline_sample_mask: u32 = 0xF,
+
+    /// Where each of quad `k`'s pixels takes a varying decorated
+    /// Centroid, x and y in pixels from its centre, in the order of
+    /// `covered`'s bits: llvmpipe's calc_centroid_offsets, of the D3D11
+    /// rule (lp_bld_interp.c:190-257). A pixel with every sample left
+    /// (`tested`) takes its centre; one with some the lowest numbered of
+    /// them; one with none, a helper of its quad, its centre where the
+    /// pipeline's sample mask has every sample or none, and otherwise
+    /// that mask's lowest numbered (:870-920). At one sample a pixel the
+    /// centre (:697-706). `Rows.atOffsets` takes the planes there.
+    /// Since 1.285.
+    pub inline fn centroidOffsets(fragments: *const Fragments, k: usize) [4][2]f32 {
+        const masks = fragments.tested orelse return @splat(.{ 0, 0 });
+        const bits: u32 = masks[k];
+        const state = fragments.pipeline_sample_mask & 0xF;
+        const none_left: [2]f32 = if (state == 0xF or state == 0) .{ 0, 0 } else sample_offsets[@ctz(state)];
+        var made: [4][2]f32 = undefined;
+        inline for (&made, 0..) |*each, i| {
+            const left = (bits >> i & 1) | (bits >> (4 + i) & 1) << 1 | (bits >> (8 + i) & 1) << 2 | (bits >> (12 + i) & 1) << 3;
+            each.* = if (left == 0xF) .{ 0, 0 } else if (left == 0) none_left else sample_offsets[@ctz(left)];
+        }
+        return made;
+    }
 
     /// SPIR-V's SampleMaskIn of quad `k`'s pixels, in the order of
     /// `covered`'s bits: the samples of each the triangle covers, bit s
@@ -1974,6 +2009,12 @@ pub const Fragments = extern struct {
 
 pub const FragmentFn = *const fn (fragments: *const Fragments) callconv(.c) void;
 
+/// Where a pixel's four samples are at four samples a pixel, x and y in
+/// pixels from its centre: Vulkan's standard positions, llvmpipe's
+/// lp_sample_pos_4x (lp_rast.c:63-66) less the half pixel of the centre
+/// (since 1.285).
+pub const sample_offsets = [4][2]f32{ .{ -0.125, -0.375 }, .{ 0.375, -0.125 }, .{ -0.375, 0.125 }, .{ 0.125, 0.375 } };
+
 /// Four floats, one a pixel of a quad.
 pub const Pixels = @Vector(4, f32);
 
@@ -2006,6 +2047,23 @@ pub fn Rows(comptime count: usize) type {
             inline for (&made, rows.left, rows.planes) |*value, left, plane| {
                 const first = left + plane.dx * across;
                 value.* = .{ first, first + plane.dx, first + plane.dy, first + plane.dx + plane.dy };
+            }
+            return made;
+        }
+
+        /// Each plane at the quad's four pixels, each moved by its own
+        /// offset in pixels, x and y: where `Fragments.centroidOffsets`
+        /// puts a varying decorated Centroid, as llvmpipe adds the offset
+        /// to each pixel's place before it interpolates (lp_bld_interp.c:
+        /// 697-706; since 1.285).
+        pub inline fn atOffsets(rows: *Self, quad: Quad, offsets: [4][2]f32) [count]Pixels {
+            @setRuntimeSafety(false);
+            const centres = rows.at(quad);
+            const across: Pixels = .{ offsets[0][0], offsets[1][0], offsets[2][0], offsets[3][0] };
+            const down: Pixels = .{ offsets[0][1], offsets[1][1], offsets[2][1], offsets[3][1] };
+            var made: [count]Pixels = undefined;
+            inline for (&made, centres, rows.planes) |*value, at_centre, plane| {
+                value.* = at_centre + across * @as(Pixels, @splat(plane.dx)) + down * @as(Pixels, @splat(plane.dy));
             }
             return made;
         }

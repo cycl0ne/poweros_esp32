@@ -378,6 +378,10 @@ const Shading = struct {
     /// llvmpipe ANDs each sample's coverage with that sample's bit
     /// (lp_state_fs.c:3505-3513). (Since 1.103.)
     sample_bits: u16,
+    /// `State.sample_mask`'s four bits, which a pixel with no sample left
+    /// is placed by for a varying decorated Centroid
+    /// (`shader.Fragments.pipeline_sample_mask`; since 1.285).
+    sample_mask: u32,
     /// What a query counts of the pixels (`State.samples`).
     samples: ?[*]u64,
     fragments: ?[*]u64,
@@ -578,6 +582,7 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
         .units = whole,
         .writes_sample_mask = state.writes_sample_mask,
         .sample_bits = sampleBits(state.sample_mask),
+        .sample_mask = state.sample_mask & 0xF,
         .samples = state.samples,
         .fragments = state.fragments,
         // What the part draws into, as the image holds it: a descriptor
@@ -1277,6 +1282,11 @@ const Batch = struct {
             // The samples each covers, at four samples a pixel (since
             // 1.282).
             .coverage = if (tile.samples > 1) &batch.coverage else null,
+            // The samples left when the function is called, and the
+            // pipeline's mask: where a varying decorated Centroid is
+            // taken (since 1.285).
+            .tested = if (tile.samples > 1) &batch.masks else null,
+            .pipeline_sample_mask = shading.sample_mask,
         };
         // A point's coordinate, moved to the tile's corner as the planes
         // are (since 1.280).

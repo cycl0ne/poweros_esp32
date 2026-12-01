@@ -2548,6 +2548,7 @@ fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_instan
     if (own) |made| {
         state.flat_shade_flags = made.flat_shade_flags << @intCast(implicit);
         state.noperspective_flags = made.noperspective_flags << @intCast(implicit);
+        state.centroid_flags = made.centroid_flags << @intCast(implicit);
     }
     if (!roomOnList(queue)) return noRoom(queue, "a draw with no memory for the binner's list");
     countSamples(queue);

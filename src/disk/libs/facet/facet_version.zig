@@ -9167,4 +9167,34 @@ pub const LIBRARY_VERSION = 1;
 /// V3D-only); R32_SFLOAT's and R64's, which lavapipe gives for
 /// VK_EXT_shader_atomic_float and VK_EXT_shader_image_atomic_int64
 /// (facet-wide: extensions).
-pub const LIBRARY_REVISION = 284;
+///
+/// 285: **Centroid and Invariant**, the decorations of where a varying is
+/// interpolated and of a position made alike, which the V3D's profile
+/// refused.
+/// - vtn sets a variable's var->data.centroid and var->data.invariant
+///   (vtn_variables.c:1379-1386), and ignores a member's Invariant, which
+///   glslang gives gl_PerVertex's Position for `invariant gl_Position`
+///   (spirv_to_nir.c:1720-1722).
+/// - v3d reads Centroid of a fragment program's smooth input alone: it
+///   sets the input's bit of centroid_flags and multiplies it by the
+///   centroid's W, rf1's, not the centre's (emit_fragment_varying,
+///   nir_to_vir.c:1091-1111), and the shader record's centre-W bit is set
+///   only where the centre's W is still read (vir_check_payload_w,
+///   :5117-5131). The draw writes CENTROID_FLAGS, or
+///   ZERO_ALL_CENTROID_FLAGS, with the flat and the non-perspective flags
+///   (v3dvx_cmd_buffer.c:1737-1830; v3d_packet.xml:811-818).
+/// - Nothing in Mesa's tree calls nir_propagate_invariant, so nothing on
+///   v3dv's or lavapipe's path reads data.invariant. Invariant is taken
+///   and changes no program.
+/// - The cores: `shader.Fragments.centroidOffsets` places a varying as
+///   llvmpipe's calc_centroid_offsets does (lp_bld_interp.c:190-257,
+///   :870-920), by the samples left when the function is called
+///   (`Fragments.tested`; lp_state_fs.c:1042, :1100-1101) and the
+///   pipeline's sample mask, and `shader.Rows.atOffsets` takes the planes
+///   there (lp_bld_interp.c:697-706).
+/// Refused: Centroid on a member of an interface block, as its Flat is,
+/// and Sample, which only sampleRateShading has (facet-wide).
+/// Left out: Centroid on a varying without perspective, which v3d
+/// interpolates at the centre, setting no centroid flag there
+/// (nir_to_vir.c:1103-1106; V3D-only, as v3dv).
+pub const LIBRARY_REVISION = 285;

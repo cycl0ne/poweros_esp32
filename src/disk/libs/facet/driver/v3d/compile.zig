@@ -1663,6 +1663,10 @@ pub const Input = struct {
     kind: Kind,
     /// Its `Flat` or `NoPerspective`, a fragment program's (since 1.190).
     interpolation: Interpolation = .smooth,
+    /// It is decorated Centroid: vtn's var->data.centroid
+    /// (vtn_variables.c:1379-1381), whatever its interpolation, which
+    /// emit_fragment_varying reads only where it is smooth (since 1.285).
+    centroid: bool = false,
     /// Which varying its first float is: the floats of every lower
     /// location, summed. The vertex function writes them in that order,
     /// and `ldvary` reads them in it (`_play.zig`'s `writeRecord`). A
@@ -1821,6 +1825,11 @@ pub const Code = struct {
     /// since 1.190).
     flat_shade_flags: u32 = 0,
     noperspective_flags: u32 = 0,
+    /// The varyings interpolated at the centroid, a bit each: prog_data's
+    /// centroid_flags of the first 24 (vir.c:1001-1002), which the draw
+    /// writes as it writes the two above (v3dvx_cmd_buffer.c:1823-1830;
+    /// since 1.285).
+    centroid_flags: u32 = 0,
     /// The fragment program's first varying is the layer an input
     /// attachment is read at, a flat one of VARYING_SLOT_LAYER, which is
     /// first among them and is counted in `varyings`: the vertex program
@@ -2357,6 +2366,8 @@ pub const Work = struct {
     /// keeps every other value at its own width (vtn_value_needs_mediump_16bit,
     /// vtn_private.h:1167-1171).
     relaxed: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// An id decorated Centroid (since 1.285).
+    centroid: std.StaticBitSet(most_ids) = .initEmpty(),
     /// An image type whose Sampled Type is an integer, and a sampled
     /// image type of one (since 1.240).
     whole_image: std.StaticBitSet(most_ids) = .initEmpty(),
@@ -2678,6 +2689,9 @@ pub const Work = struct {
     /// without perspective, as `order` numbers them (since 1.190).
     flat_floats: u8 = 0,
     noperspective_floats: u8 = 0,
+    /// The varyings, a bit each, decorated Centroid, as `order` numbers
+    /// them (since 1.285).
+    centroid_floats: u8 = 0,
 
     // The plan.
     /// Which float of which step each slot is, and what reads it last.
@@ -2768,8 +2782,9 @@ pub fn compile(work: *Work, words: []const u32) Error!Code {
     if (work.output_count > 1) return Error.Outputs;
     if (work.output[0] == none) return Error.Location;
     // Every hand-written program's varyings are `qpu.varying`'s, with
-    // perspective (since 1.190, where the reading takes the others).
-    if (work.flat_floats != 0 or work.noperspective_floats != 0) return Error.Refused;
+    // perspective (since 1.190, where the reading takes the others), at
+    // the pixel's centre (since 1.285, where it takes Centroid).
+    if (work.flat_floats != 0 or work.noperspective_floats != 0 or work.centroid_floats != 0) return Error.Refused;
     // No hand-written program reads a push constant or a uniform buffer,
     // drops a pixel or compares, so the plan has nothing to hold any of
     // them to: only Mesa's back end compiles them.
@@ -3067,6 +3082,7 @@ fn compileRead(work: *Work, allocator: std.mem.Allocator, compiler: *const vir.C
         .spill_size = c.spill_size,
         .flat_shade_flags = program.flat_shade_flags,
         .noperspective_flags = program.noperspective_flags,
+        .centroid_flags = program.centroid_flags,
         .reads_layer = program.reads_layer,
         .vertex = if (work.stage == .vertex) vertexProgram(work, program.single_seg) else .{},
         .compute = if (work.stage == .gl_compute) .{
@@ -4213,7 +4229,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         if (at == none) return Error.Location;
                         if (work.stage == .vertex and at >= most_attributes) return Error.Location;
                         work.points[id] = @intCast(work.input_count);
-                        work.inputs[work.input_count] = .{ .location = at, .kind = floats, .first = 0, .interpolation = work.interpolation[id] };
+                        work.inputs[work.input_count] = .{ .location = at, .kind = floats, .first = 0, .interpolation = work.interpolation[id], .centroid = work.centroid.isSet(id) };
                         work.input_count += 1;
                     },
                     // A vertex program's varying: at a location, which
@@ -4955,6 +4971,25 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
             work.interpolation[id] = if (what == .flat) .flat else .noperspective;
             return;
         },
+        // Where a varying is interpolated, its own and no literal:
+        // vtn's var->data.centroid (vtn_variables.c:1379-1381), which
+        // v3d reads of a fragment program's smooth input alone
+        // (emit_fragment_varying, nir_to_vir.c:1094-1097; since 1.285).
+        .centroid => {
+            if (operands.len != 2) return Error.Refused;
+            work.centroid.set(id);
+            return;
+        },
+        // A variable whose value is to come out the same of the same
+        // expressions in another program: vtn's var->data.invariant
+        // (vtn_variables.c:1385-1386), which nothing on v3dv's or
+        // lavapipe's path reads, nir_propagate_invariant having no
+        // caller. A program here is compiled the same way from the same
+        // module each time (since 1.285).
+        .invariant => {
+            if (operands.len != 2) return Error.Refused;
+            return;
+        },
         // A vertex program's VertexIndex or InstanceIndex,
         // which vtn reads as SYSTEM_VALUE_VERTEX_ID and
         // _INSTANCE_INDEX (vtn_variables.c:908-921; since
@@ -5160,6 +5195,14 @@ fn memberDecorate(work: *Work, operands: []const u32) Error!void {
     // (struct_member_decoration_cb, spirv_to_nir.c:1622-1626;
     // since 1.239).
     if (what == .relaxed_precision) {
+        if (operands.len != 3) return Error.Refused;
+        return;
+    }
+    // A member's Invariant, which vtn ignores as glslang's mistake
+    // (struct_member_decoration_cb, spirv_to_nir.c:1720-1722): glslang
+    // decorates gl_PerVertex's Position so for `invariant gl_Position`
+    // (since 1.285).
+    if (what == .invariant) {
         if (operands.len != 3) return Error.Refused;
         return;
     }
@@ -10215,6 +10258,7 @@ fn order(work: *Work) Error!void {
     // (nir_to_vir.c:1103-1110; since 1.190).
     work.flat_floats = 0;
     work.noperspective_floats = 0;
+    work.centroid_floats = 0;
     for (inputs) |each| {
         const floats: u8 = @intCast(((@as(u32, 1) << @intCast(each.kind.parts())) - 1) << @intCast(each.first));
         switch (each.interpolation) {
@@ -10222,6 +10266,9 @@ fn order(work: *Work) Error!void {
             .flat => work.flat_floats |= floats,
             .noperspective => work.noperspective_floats |= floats,
         }
+        // Centroid, whatever the interpolation, as vtn keeps it
+        // (since 1.285).
+        if (each.centroid) work.centroid_floats |= floats;
     }
 }
 
@@ -33287,6 +33334,116 @@ test "an OpImageTexelPointer is refused into an image of any format but R32ui an
     // And the module as it is compiles.
     work = .{};
     _ = try computeThroughMesa(&work, &reference.glslc_image_atomic_inc);
+}
+
+test "through Mesa's back end, a varying decorated Centroid is multiplied by the centroid's W, rf1's, and its flags are set; the centre's W, rf3, is not read (since 1.285)" {
+    // emit_fragment_varying (nir_to_vir.c:1094-1097), and
+    // vir_check_payload_w (:5117-5131) finding no read of the centre's W.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_centroid_color);
+    try testing.expectEqual(@as(u32, 4), code.varyings);
+    try testing.expectEqual(@as(u32, 0xF), code.centroid_flags);
+    try testing.expectEqual(@as(u32, 0), code.flat_shade_flags);
+    try testing.expectEqual(@as(u32, 0), code.noperspective_flags);
+    try testing.expect(!code.center_w);
+    // The interpolated colour's nine instructions, as Smooth's, but for
+    // the W each ldvary's value is multiplied by.
+    try expectText(code, &.{
+        text("nop", "nop", "ldvary.rf4"),
+        text("nop", "fmul rf5, rf4, rf1", "ldvary.rf7"),
+        text("fadd rf6, rf0, rf5", "fmul rf8, rf7, rf1", "thrsw; ldvary.rf10"),
+        text("fadd rf9, rf0, rf8", "fmul rf11, rf10, rf1", "thrsw; ldvary.rf13"),
+        text("fadd rf12, rf0, rf11", "fmul rf14, rf13, rf1", ""),
+        text("fadd rf15, rf0, rf14", "nop", ""),
+        text("vfpack tlb, rf6, rf9", "nop", "thrsw"),
+        text("vfpack tlb, rf12, rf15", "nop", ""),
+        text("nop", "nop", ""),
+    });
+
+    // Without Centroid, the same module is the centre's W and no flag.
+    var at_centre: Work = .{};
+    const centre = try throughMesa(&at_centre, &comptime patched(&reference.glslc_centroid_color, .decorate, 1, 1, @intFromEnum(spirv.Decoration.relaxed_precision)));
+    try testing.expectEqual(@as(u32, 0), centre.centroid_flags);
+    try testing.expect(centre.center_w);
+    try testing.expectEqual(@as(usize, 4), readsOfRf(centre, 3));
+    try testing.expectEqual(@as(usize, 0), readsOfRf(centre, 1));
+}
+
+test "Centroid is read of a smooth varying alone: a flat one and one without perspective set no centroid flag, and a smooth one without it is multiplied by the centre's W (since 1.285)" {
+    // nir_to_vir.c:1091-1111: the centroid flag is set in the smooth
+    // case alone.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_centroid_kinds);
+    try testing.expectEqual(@as(u32, 8), code.varyings);
+    try testing.expectEqual(@as(u32, 0x03), code.centroid_flags);
+    try testing.expectEqual(@as(u32, 0x0C), code.flat_shade_flags);
+    try testing.expectEqual(@as(u32, 0x30), code.noperspective_flags);
+    try testing.expect(code.center_w);
+    try testing.expectEqual(@as(usize, 2), readsOfRf(code, 1));
+    try testing.expectEqual(@as(usize, 2), readsOfRf(code, 3));
+}
+
+/// How many of a program's instructions read register rf`index` as an
+/// operand after the first (since 1.285).
+fn readsOfRf(code: Code, comptime index: u8) usize {
+    const name = std.fmt.comptimePrint(", rf{d}", .{index});
+    var count: usize = 0;
+    for (code.words) |word| {
+        var buffer: [disasm.most_text]u8 = undefined;
+        const line = disasm.disasm(word, &buffer).?;
+        var from: usize = 0;
+        while (std.mem.indexOfPos(u8, line, from, name)) |found| {
+            const after = found + name.len;
+            if (after == line.len or !std.ascii.isDigit(line[after])) count += 1;
+            from = after;
+        }
+    }
+    return count;
+}
+
+test "the hand-written programs refuse a varying decorated Centroid, which they would read at the centre (since 1.285)" {
+    var work: Work = .{};
+    // Not expectError, which prints the code it was given, unused
+    // sampler slots and all.
+    if (compile(&work, &reference.glslc_centroid_color)) |_| return error.TestUnexpectedResult else |err| try testing.expectEqual(Error.Refused, err);
+    var at_centre: Work = .{};
+    _ = try compile(&at_centre, &comptime patched(&reference.glslc_centroid_color, .decorate, 1, 1, @intFromEnum(spirv.Decoration.relaxed_precision)));
+}
+
+test "Invariant, of a variable and of gl_PerVertex's Position, changes nothing of the program: the same code and uniforms as without it (since 1.285)" {
+    // vtn_variables.c:1385-1386, spirv_to_nir.c:1720-1722; nothing on
+    // v3dv's path reads var->data.invariant.
+    for ([_]bool{ false, true }) |coordinate| {
+        var key: VertexKey = .{ .coordinate = coordinate };
+        key.reads[0] = 4;
+        var invariant: Work = .{};
+        const kept = try vertexThroughMesa(&invariant, &reference.glslc_invariant_position, key);
+        var variant: Work = .{};
+        const loose = try vertexThroughMesa(&variant, &reference.glslc_variant_position, key);
+        try testing.expectEqualSlices(u64, loose.words, kept.words);
+        try testing.expectEqualSlices(Word, loose.stream(), kept.stream());
+        try testing.expect(kept.words.len > 0);
+    }
+}
+
+test "Centroid and Invariant take no literal, Centroid is not taken of a member, and Sample is still refused (since 1.285)" {
+    var work: Work = .{};
+    try decorate(&work, &.{ 5, @intFromEnum(spirv.Decoration.centroid) });
+    try testing.expect(work.centroid.isSet(5));
+    try testing.expect(!work.centroid.isSet(6));
+    try decorate(&work, &.{ 6, @intFromEnum(spirv.Decoration.invariant) });
+    try testing.expect(!work.centroid.isSet(6));
+    try testing.expectError(Error.Refused, decorate(&work, &.{ 7, @intFromEnum(spirv.Decoration.centroid), 0 }));
+    try testing.expectError(Error.Refused, decorate(&work, &.{ 7, @intFromEnum(spirv.Decoration.invariant), 0 }));
+    // Sample, which only sampleRateShading's per-sample interpolation
+    // has (spirv.Decoration has no 17).
+    try testing.expectError(Error.Refused, decorate(&work, &.{ 7, 17 }));
+    // A member's Invariant is taken, as vtn ignores it; a member's
+    // Centroid, of an interface block, is refused as its Flat is.
+    try memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.invariant) });
+    try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.invariant), 0 }));
+    try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.centroid) }));
+    try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.flat) }));
 }
 
 test "an image atomic's result is divergent, so a uniform buffer read at an index it makes goes through the TMU, not unifa (since 1.284)" {
