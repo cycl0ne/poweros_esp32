@@ -51,14 +51,25 @@ pub const Connector = struct {
     ddc_line: u32 = no_line,
     hpd_line: u32 = no_line,
     adaptor: Adaptor = .{},
+    /// The PHY that drives it, and whether it is a USB-C socket, as the
+    /// BIOS says (GPUConnector).
+    phy: u32 = amdgpu.GPULINE_NONE,
+    usb_c: bool = false,
     /// The fastest its lanes are wired for, in Mbit/s, as the BIOS says
     /// (GPUConnector); 0 where it says nothing.
     most_mbps: u32 = 0,
-    /// A DisplayPort sink's capabilities (DPCD 000h-00Fh) as `detect`
-    /// last read them - all 0 where they did not read - and whether
-    /// repeaters are on its cable.
+    /// The lanes its socket leaves DisplayPort, as the board's last look
+    /// found: four, or two on a USB-C socket that USB shares; and on a
+    /// USB-C socket, whether that look found a monitor sensed with the
+    /// socket not in DisplayPort's alternate mode, in which `detect` reads
+    /// nothing from it. The board sets both before `detect`.
+    most_lanes: u8 = 4,
+    dp_off: bool = false,
+    /// A DisplayPort sink's capabilities (DPCD 000h-00Fh) and those of
+    /// the repeaters on its cable (F0000h-F0009h) as `detect` last read
+    /// them - all 0 where they did not read, or there are none.
     receiver: [aux.receiver_caps_bytes]u8 = @splat(0),
-    repeaters: bool = false,
+    repeaters: [aux.repeater_caps_bytes]u8 = @splat(0),
 };
 
 /// Connector `index` as the BIOS lists it, with its lines: not found
@@ -72,6 +83,8 @@ pub fn connector(engine: dcn.Engine, index: u32) Connector {
         .kind = listed.kind,
         .ddc_line = i2c.lineOf(engine, listed) orelse no_line,
         .hpd_line = hpd.lineOf(engine, listed) orelse no_line,
+        .phy = listed.phy,
+        .usb_c = listed.usb_c != 0,
         .most_mbps = listed.most_mbps,
     };
 }
@@ -182,7 +195,7 @@ fn readEdid(engine: dcn.Engine, on: *Connector, into: []u8) u32 {
         const read = readOverAux(engine, on.*, &caps, into);
         if (aux.went(caps.reply)) {
             on.receiver = caps.receiver;
-            on.repeaters = aux.repeaters(&caps.repeaters) != 0;
+            on.repeaters = caps.repeaters;
         }
         return read.bytes;
     }
@@ -261,17 +274,19 @@ pub fn present(engine: dcn.Engine, on: Connector) ?bool {
 /// The board's `detect`: whether a monitor is on the connector, and its
 /// EDID into the library's buffer; the adaptor on a DisplayPort socket
 /// kept in `on`, none where nothing is sensed, and a DisplayPort sink's
-/// capabilities, read before its EDID. RTGERR_NOT_SUPPORTED where the
-/// board has no connector the BIOS lists.
+/// capabilities and its repeaters', read before its EDID. Nothing is on
+/// a USB-C socket the board found out of DisplayPort's mode
+/// (`Connector.dp_off`). RTGERR_NOT_SUPPORTED where the board has no
+/// connector the BIOS lists.
 pub fn detect(engine: dcn.Engine, on: *Connector, into: *rtg.modes.RtgDetect) i32 {
     if (!on.found) return err.RTGERR_NOT_SUPPORTED;
     into.edid_size = 0;
     into.present = 0;
     on.adaptor = .{};
     on.receiver = @splat(0);
-    on.repeaters = false;
+    on.repeaters = @splat(0);
     const sensed = present(engine, on.*);
-    if (sensed == false) return err.RTGERR_OK;
+    if (sensed == false or on.dp_off) return err.RTGERR_OK;
     on.adaptor = adaptorOn(engine, on.*);
     if (!readsOverI2c(on.*) and !readsOverAux(on.*)) {
         into.present = @intFromBool(sensed == true);

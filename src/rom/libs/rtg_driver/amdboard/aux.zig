@@ -42,9 +42,15 @@
 //! the cable (LTTPR) may take; their capabilities read (from F0000h) -
 //! where that does not go through, the sink woken first: its power state
 //! (600h) read until a read goes through, ten times a millisecond apart -
-//! then the receiver's own (its first 16 bytes), each try 30 ms after
-//! the last, 20 at the most; the reply's wait back to 552 us where no
-//! repeater answered. A stuck engine ends the read where it is found.
+//! and where they name repeaters, those put in transparent mode (F0003h
+//! to 55h) and told how many there are in all (F000Ah, the count's byte
+//! as they gave it). Transparent is the mode every repeater has: it
+//! passes the link's training through to the sink, which then trains as
+//! it would without them; another system's training may have left them
+//! in the other, where each is trained on its own. Then the receiver's
+//! own capabilities (its first 16 bytes), each try 30 ms after the last,
+//! 20 at the most; the reply's wait back to 552 us where no repeater
+//! answered. A stuck engine ends the read where it is found.
 //!
 //! **The EDID over AUX** (`readEdid`) is I2C over AUX: each message
 //! starts with a bare address packet that keeps the bus (middle of
@@ -187,8 +193,11 @@ const i2c_defer_tries = 7;
 
 /// The sink's registers read here: its receiver's capabilities (16 bytes
 /// from 0), its power state (600h: 1 on, 2 asleep), and the capabilities
-/// of the repeaters on the cable (10 bytes from F0000h: their count at
-/// 2, one bit from the top for 1 to 8, their lanes at 4).
+/// of the repeaters on the cable (10 bytes from F0000h: the revision of
+/// their layout at 0, their fastest 8b/10b rate at 1 - LINK_BW_SET's
+/// values - their count at 2, one bit from the top for 1 to 8, their
+/// lanes at 4, and at 7 the 128b/132b rates they take, a bit each for
+/// UHBR10, UHBR20 and UHBR13.5).
 const dpcd_receiver_caps = 0x0;
 pub const receiver_caps_bytes = 16;
 const dpcd_set_power = 0x600;
@@ -196,8 +205,18 @@ const power_on: u8 = 1;
 const power_asleep: u8 = 2;
 const dpcd_repeater_caps = 0xF0000;
 pub const repeater_caps_bytes = 10;
+pub const repeater_revision_at = 0;
+pub const repeater_rate_at = 1;
 const repeater_count_at = 2;
-const repeater_lanes_at = 4;
+pub const repeater_lanes_at = 4;
+pub const repeater_uhbr_at = 7;
+pub const repeater_uhbr_mask: u8 = 0x7;
+
+/// The repeaters' mode (F0003h) and its value for transparent; where
+/// they are told how many repeaters there are in all (F000Ah).
+pub const dpcd_repeater_mode = 0xF0003;
+pub const repeater_transparent: u8 = 0x55;
+const dpcd_repeater_total = 0xF000A;
 
 /// The sink woken: its power state read ten times at the most, a
 /// millisecond apart. Its capabilities read 20 times at the most, 30 ms
@@ -647,6 +666,7 @@ pub fn readCapabilities(engine: dcn.Engine, line: u32, into: *Capabilities) void
         if (!wake(engine, line, into)) return;
         _ = readRepeaters(engine, line, into);
     }
+    if (repeaters(&into.repeaters) != 0) makeTransparent(engine, line, into);
     var tried: u32 = 0;
     while (tried < caps_tries) : (tried += 1) {
         dcn.pause(engine.sys, caps_wait_us);
@@ -665,6 +685,15 @@ fn readRepeaters(engine: dcn.Engine, line: u32, into: *Capabilities) Reply {
     into.tries += reply.tries;
     if (!went(reply)) into.repeaters = @splat(0);
     return reply;
+}
+
+/// The repeaters `into` names put in transparent mode, and told how many
+/// there are in all: see the file's head.
+fn makeTransparent(engine: dcn.Engine, line: u32, into: *Capabilities) void {
+    var mode = [1]u8{repeater_transparent};
+    into.tries += native(engine, line, dpcd_write, dpcd_repeater_mode, &mode).tries;
+    var total = [1]u8{into.repeaters[repeater_count_at]};
+    into.tries += native(engine, line, dpcd_write, dpcd_repeater_total, &total).tries;
 }
 
 /// How many repeaters the capabilities say are on the cable: their count

@@ -113,21 +113,23 @@
 //! the EDID says of the monitor and its bytes. The watchdog is armed for
 //! it.
 //!
-//! CYCLE has the board take the display's pipe down and bring it up
-//! again in the mode it is in (RTGCTRL_AMD_PIPE): the timing generator
-//! stopped, the link's front end let go, the PHY switched off and its PLL
-//! powered down by the video BIOS's command tables, which the display
-//! controller runs, then all of it the other way - on DisplayPort the
-//! link alone, the stream blanked and the sink asleep while it is down,
-//! and the link trained again as it comes up. Printed are what was taken
-//! (the pipe, the link's ends, the PHY, the link's kind, its deep colour
-//! and its clocks), how far it got and how long the pipe was down, the
-//! pipe's registers before, while down and after, a DisplayPort link's
-//! training - how it went, its rate, lanes and down-spread, the pattern
-//! equalization used, the lanes' drive at the end, the attempts, the last
-//! one's rounds, the AUX transactions that did not go through and the
-//! sink's status after it - and the picture's checksum before and after,
-//! which should be the same: a picture that changes by itself - a clock's
+//! CYCLE has the display's board - or the board BOARD names - take its
+//! pipe down and bring it up again in the mode it is in
+//! (RTGCTRL_AMD_PIPE): the timing generator stopped, the link's front
+//! end let go, the PHY switched off and its PLL powered down by the
+//! video BIOS's command tables, which the display controller runs, then
+//! all of it the other way - on DisplayPort the link alone, the stream
+//! blanked and the sink asleep while it is down, and the link trained
+//! again as it comes up. Printed are what was taken (the pipe, the
+//! link's ends, the PHY, the link's kind, its deep colour and its
+//! clocks), how far it got and how long the pipe was down, the pipe's
+//! registers before, while down and after, a DisplayPort link's
+//! training - how it went, its rate, lanes and down-spread, the
+//! repeaters it goes through, the pattern equalization used, the lanes'
+//! drive at the end, the attempts, the last one's rounds, the AUX
+//! transactions that did not go through and the sink's status after it
+//! - and the picture's checksum before and after, which should be the
+//! same: a picture that changes by itself - a clock's
 //! seconds - is first waited for to change and then to hold 100 ms (2 s
 //! at the most), and the pipe taken down right after. The watchdog is
 //! armed for it.
@@ -144,11 +146,11 @@
 //! colour, a white frame round the edge. Printed for each are the mode,
 //! how its set went (RTGCTRL_AMD_MODE: the link, the pixel clock, how far
 //! it got, how long the pipe was down, whether the fetcher or the output
-//! ran short of pixels - on DisplayPort the link's rate and lanes and
-//! whether it trained, a link that did not counted as a mode that
-//! failed)
-//! and the picture's checksum read twice, a few frames after the
-//! show and again more than a frame later, which should be the same; then
+//! ran short of pixels - on DisplayPort the link's rate and lanes, the
+//! repeaters it goes through and whether it trained, a link that did not
+//! counted as a mode that failed) and the picture's checksum read twice,
+//! a few frames after the show and again more than a frame later, which
+//! should be the same; then
 //! the display's clocks (RTGCTRL_AMD_CLOCKS): the display clock as it
 //! runs, what the board asked for it, the pipes' clock, each pipe's share
 //! and the display controller's, what the power manager answered to each,
@@ -604,7 +606,7 @@ const graphics_library = sdk.graphics;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 
 pub const COMMAND_NAME = "Gpu";
-const VERSION_STRING = "\x00$VER: Gpu 1.48 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Gpu 1.49 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K,USBC/S,PHY/K/N,SET/K/N,BITS/K/N";
@@ -1300,16 +1302,17 @@ fn checksum(sys: *ExecBase, dl: *DosBase, millis: u32, name: [*:0]const u8) i32 
     return if (result == rtg.errors.RTGERR_OK) dos.RETURN_OK else dos.RETURN_ERROR;
 }
 
-/// The display's pipe taken down and up again (RTGCTRL_AMD_PIPE), the
-/// watchdog armed, the picture's checksum read before and after; printed.
-fn pipeCycle(sys: *ExecBase, dl: *DosBase, millis: u32) i32 {
+/// The pipe of the board named `name` taken down and up again
+/// (RTGCTRL_AMD_PIPE), the watchdog armed, the picture's checksum read
+/// before and after; printed.
+fn pipeCycle(sys: *ExecBase, dl: *DosBase, millis: u32, name: [*:0]const u8) i32 {
     const base = sys.OpenLibrary(rtg.RTGNAME, rtg.RTG_VERSION) orelse {
         _ = Printf(dl, "No %s\n", .{rtg.RTGNAME});
         return dos.RETURN_FAIL;
     };
     defer sys.CloseLibrary(base);
     const rb: *RtgBase = @ptrCast(base);
-    const board = amdBoard(dl, rb) orelse return dos.RETURN_WARN;
+    const board = namedBoard(dl, rb, name) orelse return dos.RETURN_WARN;
     const wb = arm(sys, dl, millis) orelse return dos.RETURN_FAIL;
     var before: rtg.tags.RtgAmdCrc = .{};
     var crc_before = rb.BoardControl(board, rtg.tags.RTGCTRL_AMD_CRC, @bitCast(@intFromPtr(&before)));
@@ -1462,9 +1465,10 @@ fn everyMode(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo
             if (account.link == rtg.tags.RTG_AMD_LINK_DP) {
                 const training = &account.training;
                 const trained = training.result == rtg.tags.RTG_AMD_TRAINING_OK;
-                _ = Printf(dl, "link %u Mbit/s a lane on %u lanes, %s in %u attempts, %u us; ", .{
+                _ = Printf(dl, "link %u Mbit/s a lane on %u lanes, through %u repeater(s), %s in %u attempts, %u us; ", .{
                     training.rate * 270,
                     training.lanes,
+                    training.repeaters,
                     @as([*:0]const u8, if (trained) "trained" else "NOT trained"),
                     training.attempts,
                     training.us,
@@ -4904,12 +4908,12 @@ fn linkName(link: u32) [*:0]const u8 {
 /// status (200h-207h).
 fn printTraining(dl: *DosBase, training: *const rtg.tags.RtgAmdTraining) void {
     const results = [_][*:0]const u8{ "not trained", "trained", "clock recovery failed", "equalization failed", "lost after it" };
-    _ = Printf(dl, "Training: %s; %u Mbit/s a lane on %u lanes, down-spread %02x, pattern %u, drive %02x (swing %u, pre-emphasis %u); %u attempts, the last %u rounds of clock recovery and %u of equalization; %u AUX transactions failed; %u us\n", .{
-        results[@min(training.result, results.len - 1)], training.rate * 270,      training.lanes,
-        training.spread,                                 training.pattern,         training.drive,
-        training.drive & 3,                              training.drive >> 3 & 3,  training.attempts,
-        training.clock_rounds,                           training.equalize_rounds, training.aux_failures,
-        training.us,
+    _ = Printf(dl, "Training: %s; %u Mbit/s a lane on %u lanes, down-spread %02x, through %u repeater(s), pattern %u, drive %02x (swing %u, pre-emphasis %u); %u attempts, the last %u rounds of clock recovery and %u of equalization; %u AUX transactions failed; %u us\n", .{
+        results[@min(training.result, results.len - 1)], training.rate * 270,   training.lanes,
+        training.spread,                                 training.repeaters,    training.pattern,
+        training.drive,                                  training.drive & 3,    training.drive >> 3 & 3,
+        training.attempts,                               training.clock_rounds, training.equalize_rounds,
+        training.aux_failures,                           training.us,
     });
     _ = Printf(dl, "Sink status", .{});
     for (training.status) |byte| _ = Printf(dl, " %02x", .{@as(u32, byte)});
@@ -4993,7 +4997,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         if (argv[arg_connector] != 0) request.connector = number(argv[arg_connector]);
         return edidRead(sys, dl, millis, &request);
     }
-    if (argv[arg_cycle] != 0) return pipeCycle(sys, dl, millis);
+    if (argv[arg_cycle] != 0) return pipeCycle(sys, dl, millis, board_name);
     if (argv[arg_modes] != 0 and argv[arg_sleep] == 0) return everyMode(sys, dl, ab, info, millis, if (argv[arg_hold] != 0) number(argv[arg_hold]) else 2, board_name);
     if (argv[arg_range] != 0) return rangeCheck(sys, dl, millis, board_name);
     if (argv[arg_pointer] != 0) return pointerCheck(sys, dl, ab, info, millis);

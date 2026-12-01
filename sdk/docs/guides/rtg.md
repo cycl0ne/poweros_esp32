@@ -867,7 +867,11 @@ channel with `RTG_AMD_AUX_REFUSED`. `RTGCTRL_AMD_USB_C` asks the
 controller what a PHY's USB-C socket carries (`RtgAmdUsbC`): whether the
 PHY serves USB beside the display, whether DisplayPort's alternate mode
 is on on its socket, and then whether DisplayPort has all four lanes or
-two beside USB. A USB-C cable without the side-band wires still brings
+two beside USB. The board's look at a USB-C socket with a monitor
+sensed asks the same first - a tick apart, for 200 ms at the most - until
+the socket is in DisplayPort's mode; a socket still out of it has
+nothing on it, which the log says, and a link on a socket USB shares
+has two lanes at the most. A USB-C cable without the side-band wires still brings
 the socket into DisplayPort's mode and its hot-plug line up - both go
 over the configuration wire - but the sink's AUX channel, which runs on
 the side-band wires, never answers: no monitor is named and nothing is
@@ -899,17 +903,23 @@ off; then the PHY on, the sink woken and the link trained again at the
 rate and lanes it had - clock recovery and equalization, the lanes'
 drive set by the transmitter's table as the sink asks for it - and the
 stream sent again with its M and N. `training` says how that went: the
-rate, lanes, pattern and drive, the attempts and their rounds, how long
-it took and the sink's status after it. A link that does not train is
-sent the stream nonetheless, as some sinks show it (`RTGERR_IO`); 8b/10b
-links without repeaters on the cable. A flip waits while the pipe is
+rate, lanes, the repeaters it goes through, pattern and drive, the
+attempts and their rounds, how long it took and the sink's status after
+it. A link that does not train is sent the stream nonetheless, as some
+sinks show it (`RTGERR_IO`); 8b/10b links, through repeaters on the
+cable in transparent mode - the mode every repeater has, which passes
+the training through to the sink - into which each look and each
+training put them. A flip waits while the pipe is
 down. `C:test/Gpu CYCLE` does it with the watchdog armed, the picture's
 checksum before and after; on the NucBox the pipe is down and up again
 in a quarter of a second on HDMI, and a DELL U2715H's link on DisplayPort
 1 - HBR2 on four lanes - in 0.63 s, trained in one attempt of three
 rounds of clock recovery and two of equalization, the drive the
 firmware's (swing 3, no pre-emphasis), the picture the same and the
-sink's lanes locked after. The training's short waits - for the
+sink's lanes locked after; a screen on the USB-C socket's, through the
+repeater on the machine's side - RBR on four lanes - in 0.15 s, trained
+in one attempt of two rounds of clock recovery and one of equalization.
+The training's short waits - for the
 controller to take a table, for the sink's reply, for the sink's read
 interval - are spun on the machine's clock, as every wait of the
 driver's under the system's tick is, rather than kept by the tick.
@@ -1858,8 +1868,9 @@ mode) pulls it up, and behind an adaptor the monitor is read over the
 DDC line by the I2C engine, as on HDMI. A sink's capabilities are read
 first, and the EDID only where they read: the repeaters' on the cable with the reply waited for
 3.2 ms - where that does not go through, the sink woken by reading its
-power state up to ten times, a millisecond apart - then the receiver's
-own, each try 30 ms after the last, 20 at the most. Each read of the
+power state up to ten times, a millisecond apart - and repeaters found
+put in transparent mode and told how many there are; then the
+receiver's own, each try 30 ms after the last, 20 at the most. Each read of the
 sink's registers is asked again until it is ACKed, 32 times at the
 most, half a millisecond apart; each I2C packet seven times at the
 least, more for a long one, and again for the bus's DEFERs. An AUX
@@ -1895,7 +1906,11 @@ infoframe sent each frame, DVI otherwise. On a DisplayPort monitor a
 mode is taken where a link to it carries the mode's pixels at 24 bits
 each: the largest link is the fastest rate and the most lanes the sink
 names, at no faster a rate than the BIOS says the connector is wired
-for (HBR3 where it says nothing); within it the link is set at the
+for (HBR3 where it says nothing), on no more lanes than the socket
+leaves DisplayPort - two on a USB-C socket that USB shares - and
+through repeaters on the cable no faster and on no more lanes than
+they name, where their capabilities are of DPCD 1.4 or later (one that
+takes a 128b/132b rate holds no 8b/10b rate back); within it the link is set at the
 slowest rate that carries the mode, on the fewest lanes at that rate -
 from one lane at RBR, the lanes doubled before the rate is raised - as
 a slower link leaves the cable and the sink the most margin. The set

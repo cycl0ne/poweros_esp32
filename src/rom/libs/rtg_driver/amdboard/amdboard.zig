@@ -117,7 +117,10 @@
 //! PHY drives the lit link - is looked at by the library (`detect`,
 //! `monitor.zig`): whether its hot-plug line senses a monitor, that
 //! monitor's EDID over its DDC line (`i2c.zig`), and on a DisplayPort
-//! socket the adaptor for HDMI or DVI on it, which the board keeps. Of
+//! socket the adaptor for HDMI or DVI on it, which the board keeps. On a
+//! USB-C socket with a monitor sensed the display controller is asked
+//! first whether the socket is in DisplayPort's alternate mode, until it
+//! is, and with how many lanes (`usbSocket`). Of
 //! the timings the monitor names, `check_mode` takes the one the pipe
 //! scans and, once the display controller runs, every other the pipe can
 //! make (`mode.zig`) on a link that is TMDS - an HDMI or DVI connector,
@@ -320,7 +323,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 48;
+const REVISION = 49;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -2847,13 +2850,72 @@ fn dropFilm(screen: *Screen) void {
 }
 
 /// What is on the connector (`monitor.detect`), one reader at a time at
-/// the I2C engine.
+/// the I2C engine, on a USB-C socket once it is in DisplayPort's mode
+/// (`usbSocket`).
 fn detectOp(board: *rtg.RtgBoard, into: *rtg.modes.RtgDetect) callconv(.c) i32 {
     const screen = screenOf(board);
+    const socket = usbSocket(screen);
     screen.sys.ObtainSemaphore(&screen.device.ddc_lock);
     defer screen.sys.ReleaseSemaphore(&screen.device.ddc_lock);
     screen.looks +%= 1;
+    screen.connector.most_lanes = socket.lanes;
+    screen.connector.dp_off = socket.dp_off;
     return monitor.detect(screen.dcn, &screen.connector, into);
+}
+
+/// The board's connector as a look finds it (`usbSocket`): the lanes it
+/// leaves DisplayPort, and on a USB-C socket whether a monitor is sensed
+/// with the socket out of DisplayPort's mode.
+const Socket = struct {
+    lanes: u8 = 4,
+    dp_off: bool = false,
+};
+
+/// How long a look waits for a USB-C socket to come into DisplayPort's
+/// mode, and how long between two questions of the controller
+/// meanwhile: a tick.
+const dp_mode_wait_us: u64 = 200_000;
+const dp_mode_ask_us: u64 = 10_000;
+
+/// The board's connector, where it is a USB-C socket with a monitor
+/// sensed, as the display controller says it is (`dmub.askUsbC`): asked
+/// until the socket is in DisplayPort's alternate mode - a tick apart,
+/// the task giving the CPU up between two questions, 200 ms at the most,
+/// as a socket comes into the mode some time after its monitor's
+/// hot-plug line is up - then two lanes where USB shares the socket,
+/// four where DisplayPort has it all. Out of the mode after the 200 ms,
+/// nothing is on it, and that is said on the log, as is a wait. Four
+/// lanes on any other connector, where nothing is sensed, and where the
+/// controller does not run or does not answer. The controller's lock is
+/// held for each question alone.
+fn usbSocket(screen: *Screen) Socket {
+    const on = screen.connector;
+    if (!on.usb_c or on.phy >= usb_c_phys) return .{};
+    if (monitor.present(screen.dcn, on) != true) return .{};
+    const sys = screen.sys;
+    const label = screen.board.info.label orelse @as([*:0]const u8, "a USB-C socket");
+    const began = sys.UptimeUs();
+    while (true) {
+        const answer = askSocket(screen, on.phy) orelse return .{};
+        const waited_ms: u32 = @intCast(@min((sys.UptimeUs() - began) / 1000, 0xffff_ffff));
+        if (!answer.dp_off) {
+            if (waited_ms != 0) exec.kprintf(sys, "%s: %s came into DisplayPort's mode after %d ms\n", .{ MODULE_NAME, label, waited_ms });
+            return .{ .lanes = if (answer.usb and !answer.four_lanes) 2 else 4 };
+        }
+        if (sys.UptimeUs() - began >= dp_mode_wait_us) {
+            exec.kprintf(sys, "%s: %s senses a monitor but is not in DisplayPort's mode after %d ms\n", .{ MODULE_NAME, label, waited_ms });
+            return .{ .dp_off = true };
+        }
+        dcn.pause(sys, dp_mode_ask_us);
+    }
+}
+
+/// The display controller asked about PHY `phy`'s USB-C socket, under
+/// its lock: null where it does not run or does not answer.
+fn askSocket(screen: *Screen, phy: u32) ?dmub.UsbC {
+    screen.sys.ObtainSemaphore(&screen.device.controller_lock);
+    defer screen.sys.ReleaseSemaphore(&screen.device.controller_lock);
+    return dmub.askUsbC(screen.dcn, &screen.device.controller, phy);
 }
 
 /// The timings the board makes: the one the pipe scans, whose picture
@@ -2893,12 +2955,12 @@ fn checkModeOp(board: *rtg.RtgBoard, timings: *const rtg.RtgTimings) callconv(.c
 }
 
 /// The largest link to the DisplayPort sink on the board's connector, as
-/// `detect` last read its capabilities, through the connector as the
-/// BIOS has it wired (`dp.largest`): null where they did not read or
-/// repeaters are on its cable.
+/// `detect` last read its capabilities and its repeaters', through the
+/// connector as the BIOS has it wired and on the lanes its socket leaves
+/// DisplayPort (`dp.largest`): null where they did not read.
 fn displayPortMost(screen: *const Screen) ?dp.Size {
-    if (screen.connector.repeaters) return null;
-    return dp.largest(&screen.connector.receiver, screen.connector.most_mbps);
+    const on = &screen.connector;
+    return dp.largest(&on.receiver, &on.repeaters, on.most_mbps, on.most_lanes);
 }
 
 /// The fastest pixel clock HDMI is set at, unscrambled, and DVI on one
@@ -3263,6 +3325,10 @@ fn setMode(screen: *Screen, timings: *const rtg.RtgTimings) i32 {
 
     sys.ObtainSemaphore(&screen.device.pipe_lock);
     defer sys.ReleaseSemaphore(&screen.device.pipe_lock);
+    // On DisplayPort the set talks to the sink over its AUX channel: a
+    // look at the connector waits for it.
+    if (display_port != null) sys.ObtainSemaphore(&screen.device.ddc_lock);
+    defer if (display_port != null) sys.ReleaseSemaphore(&screen.device.ddc_lock);
     // A monitor asleep is woken for the set and put to sleep again after.
     const was_asleep = screen.asleep;
     if (was_asleep) {

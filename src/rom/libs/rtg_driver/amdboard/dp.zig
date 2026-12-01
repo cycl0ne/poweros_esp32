@@ -9,8 +9,9 @@
 //! rate, lanes and down-spread it was last trained at (DPCD 100h, 101h,
 //! 107h), which the back end's lanes must agree with, and what the source
 //! told it of itself (300h-30Bh), told it again before a training, as a
-//! sink may forget it asleep. A cable with repeaters (LTTPR) on it is not
-//! taken.
+//! sink may forget it asleep. Repeaters on its cable (LTTPR) are in
+//! transparent mode, as that read leaves them, and the link is trained
+//! with the sink through them.
 //!
 //! **The PHY on** (`phyOn`): the back end told its lanes and to advance
 //! its scrambler, the video BIOS's transmitter table run - by the display
@@ -24,8 +25,10 @@
 //! panel mode cleared.
 //!
 //! **A training** (`train`): the PHY on, the sink taken out of training
-//! (102h to 0), told 8b/10b (108h) and the link's down-spread, lanes -
-//! with enhanced framing - and rate. Then **clock recovery**: the back
+//! (102h to 0), repeaters on the cable put in transparent mode again
+//! (F0003h) - whatever trained the link last may have left them in the
+//! other - the sink told 8b/10b (108h) and the link's down-spread, lanes
+//! - with enhanced framing - and rate. Then **clock recovery**: the back
 //! end sends the first training pattern, and each round the lanes' drive
 //! is set by the transmitter table - once a lane, as the table is asked -
 //! and told the sink (the pattern with its scrambling off and each lane's
@@ -64,10 +67,15 @@
 //! sink names (DPCD 001h, 002h), each rounded down to one a link has, at
 //! no more than the connector is wired for as the BIOS says it
 //! (GPUConnector): HBR3 where it says nothing or 8100 Mbit/s a lane,
-//! HBR2 where it says 5400, HBR where it says less - and
-//! within it the smallest that carries the mode's pixels at 24 bits
-//! each, the link carrying 8 bits a symbol: from one lane at RBR, the
-//! lanes doubled before the rate is raised.
+//! HBR2 where it says 5400, HBR where it says less; on no more lanes
+//! than the socket leaves DisplayPort - two on a USB-C socket that USB
+//! shares; and where repeaters are on the cable, through them: on no
+//! more lanes than they name, at no faster a rate than their fastest of
+//! 8b/10b - unless they take one of 128b/132b's, all faster - each where
+//! their capabilities are of DPCD 1.4 or later, which say them. Within
+//! it, the smallest that carries the mode's pixels at 24 bits each, the
+//! link carrying 8 bits a symbol: from one lane at RBR, the lanes
+//! doubled before the rate is raised.
 //!
 //! **The stream's attributes** (MSA, `tellTiming`): the line's and the
 //! frame's lengths, where the picture starts from the syncs, the syncs'
@@ -78,7 +86,9 @@
 //! not split.
 //!
 //! Not done: a sink that asks to adjust the drive after its training
-//! (POST_LT_ADJ_REQ) is not granted it; FEC; 128b/132b links; repeaters.
+//! (POST_LT_ADJ_REQ) is not granted it; FEC; 128b/132b links; repeaters
+//! trained one by one (non-transparent mode), which a video BIOS may ask
+//! for.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -270,12 +280,14 @@ const idle_settle_us: u64 = 5_000;
 // --- the link ------------------------------------------------------------------------
 
 /// The link as the sink was last trained at, read before it goes down:
-/// the AUX line, the sink's capabilities, its rate (LINK_BW_SET: 0.27
+/// the AUX line, the sink's capabilities and those of the repeaters on
+/// its cable - all 0 where there are none - its rate (LINK_BW_SET: 0.27
 /// Gbit/s a lane), lanes and down-spread control, and what the source
 /// told it of itself.
 pub const Link = struct {
     line: u32 = 0,
     caps: [aux.receiver_caps_bytes]u8 = @splat(0),
+    repeaters: [aux.repeater_caps_bytes]u8 = @splat(0),
     rate: u8 = 0,
     lanes: u8 = 0,
     spread: u8 = 0,
@@ -338,18 +350,30 @@ const hbr3_mbps = 8100;
 /// The bits a pixel is sent in: 8 a colour, RGB.
 const pixel_bits = 24;
 
-/// The largest link to a sink with capabilities `caps`, through a
-/// connector whose lanes are wired for `most_mbps` (its GPUConnector, 0
-/// where the BIOS says nothing), as the file's header says: null where
-/// the sink names no rate or lane count a link has.
-pub fn largest(caps: *const [aux.receiver_caps_bytes]u8, most_mbps: u32) ?Size {
+/// The repeaters' capabilities from which they say their rate and lanes:
+/// DPCD 1.4's.
+const revision_14: u8 = 0x14;
+
+/// The largest link to a sink with capabilities `caps` through repeaters
+/// with capabilities `repeaters` (all 0 for none), on a connector whose
+/// lanes are wired for `most_mbps` (its GPUConnector, 0 where the BIOS
+/// says nothing) and whose socket leaves DisplayPort `most_lanes`, as
+/// the file's header says: null where no rate or lane count a link has
+/// is left.
+pub fn largest(caps: *const [aux.receiver_caps_bytes]u8, repeaters: *const [aux.repeater_caps_bytes]u8, most_mbps: u32, most_lanes: u8) ?Size {
     const wired: u8 = if (most_mbps == 0 or most_mbps >= hbr3_mbps) rates[3] else if (most_mbps >= hbr2_mbps) rates[2] else rates[1];
+    var rate_most = @min(caps[caps_rate], wired);
+    var lanes_most = @min(caps[caps_lanes] & lanes_mask, most_lanes);
+    if (aux.repeaters(repeaters) != 0 and repeaters[aux.repeater_revision_at] >= revision_14) {
+        if (repeaters[aux.repeater_uhbr_at] & aux.repeater_uhbr_mask == 0) rate_most = @min(rate_most, repeaters[aux.repeater_rate_at]);
+        lanes_most = @min(lanes_most, repeaters[aux.repeater_lanes_at]);
+    }
     var size: Size = .{};
     for (rates) |rate| {
-        if (rate <= caps[caps_rate] and rate <= wired) size.rate = rate;
+        if (rate <= rate_most) size.rate = rate;
     }
     for (lane_counts) |lanes| {
-        if (lanes <= caps[caps_lanes] & lanes_mask) size.lanes = lanes;
+        if (lanes <= lanes_most) size.lanes = lanes;
     }
     if (size.rate == 0 or size.lanes == 0) return null;
     return size;
@@ -378,14 +402,14 @@ pub fn pick(most: Size, pixel_hz: u32) ?Size {
 
 /// The sink on AUX line `line` read into `into`: RTGERR_OK;
 /// RTGERR_IO where the sink's capabilities, link settings or source's
-/// bytes did not read; RTGERR_NOT_SUPPORTED for repeaters on its cable.
+/// bytes did not read.
 pub fn readSink(engine: dcn.Engine, line: u32, into: *Link) i32 {
     into.* = .{ .line = line };
     var caps: aux.Capabilities = .{};
     aux.readCapabilities(engine, line, &caps);
     if (!aux.went(caps.reply)) return err.RTGERR_IO;
-    if (aux.repeaters(&caps.repeaters) != 0) return err.RTGERR_NOT_SUPPORTED;
     into.caps = caps.receiver;
+    into.repeaters = caps.repeaters;
     var settings: [2]u8 = @splat(0);
     if (!aux.went(aux.native(engine, line, aux.dpcd_read, dpcd_link_rate, &settings))) return err.RTGERR_IO;
     var spread: [1]u8 = @splat(0);
@@ -498,23 +522,34 @@ pub fn stillLocked(status: *const [status_bytes]u8, lanes: u8) bool {
     return everyLane(status[2..4], lanes, lane_clock | lane_equalized | lane_locked) and status[4] & lanes_aligned != 0;
 }
 
+/// The wait between a training round and the status read a sink with
+/// capabilities `caps` names (00Eh, from DPCD 1.2); behind repeaters
+/// (`repeated`), an older sink's is the 16 ms (4) repeaters must name
+/// there, as they may answer for it; 0 where neither names one.
+fn readInterval(caps: *const [aux.receiver_caps_bytes]u8, repeated: bool) u8 {
+    if (caps[caps_revision] >= revision_12) return caps[caps_interval];
+    return if (repeated) repeater_interval else 0;
+}
+
+/// The wait repeaters name for a sink of before DPCD 1.2: 16 ms.
+const repeater_interval: u8 = 4;
+
 /// How long the sink is given between a clock recovery round and its
-/// status read, in microseconds, from its capabilities: 100, or where it
-/// names a wait (from DPCD 1.2), 400 or 4 ms a step it names.
-pub fn clockWaitUs(caps: *const [aux.receiver_caps_bytes]u8) u64 {
-    if (caps[caps_revision] < revision_12) return 100;
-    const interval = caps[caps_interval];
+/// status read, in microseconds, from its capabilities - behind
+/// repeaters where `repeated` (`readInterval`): 100, or where a wait is
+/// named, 400 or 4 ms a step named.
+pub fn clockWaitUs(caps: *const [aux.receiver_caps_bytes]u8, repeated: bool) u64 {
+    const interval = readInterval(caps, repeated);
     if (interval == 0) return 100;
     if (interval & interval_mask != 0) return @as(u64, interval & interval_mask) * 4000;
     return 400;
 }
 
 /// How long the sink is given between an equalization round and its
-/// status read, in microseconds: 400, or the wait it names (from DPCD
-/// 1.2) - 4, 8, 12, 16, 32 or 64 ms.
-pub fn equalizeWaitUs(caps: *const [aux.receiver_caps_bytes]u8) u64 {
-    if (caps[caps_revision] < revision_12) return 400;
-    return switch (caps[caps_interval] & interval_mask) {
+/// status read, in microseconds, as `clockWaitUs`: 400, or the wait
+/// named - 4, 8, 12, 16, 32 or 64 ms.
+pub fn equalizeWaitUs(caps: *const [aux.receiver_caps_bytes]u8, repeated: bool) u64 {
+    return switch (readInterval(caps, repeated) & interval_mask) {
         1 => 4_000,
         2 => 8_000,
         3 => 12_000,
@@ -653,6 +688,11 @@ const Outcome = enum { trained, clock, equalize, lost, table };
 fn attempt(engine: dcn.Engine, controller: *dmub.Controller, transmitter: Transmitter, back: u32, link: *const Link, report: *tags.RtgAmdTraining) Outcome {
     var off = [1]u8{0};
     _ = write(engine, link, dpcd_pattern, &off, &report.aux_failures);
+    const repeated = aux.repeaters(&link.repeaters) != 0;
+    if (repeated) {
+        var transparent = [1]u8{aux.repeater_transparent};
+        _ = write(engine, link, aux.dpcd_repeater_mode, &transparent, &report.aux_failures);
+    }
     var coding = [1]u8{coding_8b10b};
     _ = write(engine, link, dpcd_coding, &coding, &report.aux_failures);
     var spread = [1]u8{link.spread};
@@ -672,7 +712,7 @@ fn attempt(engine: dcn.Engine, controller: *dmub.Controller, transmitter: Transm
         while (same < same_swing_most and report.clock_rounds < clock_rounds_most) {
             if (!setDrive(engine, controller, transmitter, link, drive)) return .table;
             tellDrive(engine, link, 1, drive, report.clock_rounds == 0, &report.aux_failures);
-            dcn.pause(engine.sys, clockWaitUs(&link.caps));
+            dcn.pause(engine.sys, clockWaitUs(&link.caps, repeated));
             _ = read(engine, link, dpcd_lane_status, &status, &report.aux_failures);
             report.clock_rounds += 1;
             if (clocksRecovered(&status, link.lanes)) break :recovered true;
@@ -693,7 +733,7 @@ fn attempt(engine: dcn.Engine, controller: *dmub.Controller, transmitter: Transm
         while (report.equalize_rounds < equalize_rounds_most) {
             if (!setDrive(engine, controller, transmitter, link, drive)) return .table;
             tellDrive(engine, link, pattern, drive, report.equalize_rounds == 0, &report.aux_failures);
-            dcn.pause(engine.sys, equalizeWaitUs(&link.caps));
+            dcn.pause(engine.sys, equalizeWaitUs(&link.caps, repeated));
             _ = read(engine, link, dpcd_lane_status, &status, &report.aux_failures);
             report.equalize_rounds += 1;
             report.drive = driveByte(drive);
@@ -722,7 +762,7 @@ fn attempt(engine: dcn.Engine, controller: *dmub.Controller, transmitter: Transm
 /// RTGERR_OK; RTGERR_IO where it did not train, the PHY left on;
 /// RTGERR_TIMEOUT where the controller did not take a table.
 pub fn train(engine: dcn.Engine, controller: *dmub.Controller, transmitter: Transmitter, back: u32, link: *const Link, report: *tags.RtgAmdTraining, stage: *u32) i32 {
-    report.* = .{ .rate = link.rate, .lanes = link.lanes, .spread = link.spread, .aux_failures = report.aux_failures };
+    report.* = .{ .rate = link.rate, .lanes = link.lanes, .spread = link.spread, .repeaters = aux.repeaters(&link.repeaters), .aux_failures = report.aux_failures };
     const start = engine.sys.UptimeUs();
     defer report.us = @intCast(@min(engine.sys.UptimeUs() - start, 0xffff_ffff));
     var wait = retry_wait_us;
@@ -917,20 +957,27 @@ test "the sink's waits, its equalization pattern, the pattern's value" {
     // The monitor's capabilities: DPCD 1.2, HBR2, four lanes with
     // enhanced framing and the third pattern, no wait named.
     const monitor = [aux.receiver_caps_bytes]u8{ 0x12, 0x14, 0xc4, 0x01, 0x01, 0x01, 0x01, 0x81, 0x02, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00 };
-    try testing.expectEqual(@as(u64, 100), clockWaitUs(&monitor));
-    try testing.expectEqual(@as(u64, 400), equalizeWaitUs(&monitor));
+    try testing.expectEqual(@as(u64, 100), clockWaitUs(&monitor, false));
+    try testing.expectEqual(@as(u64, 400), equalizeWaitUs(&monitor, false));
     try testing.expectEqual(@as(u8, 3), equalizePattern(&monitor));
+    // Repeaters change nothing for a sink that names its own wait.
+    try testing.expectEqual(@as(u64, 100), clockWaitUs(&monitor, true));
+    try testing.expectEqual(@as(u64, 400), equalizeWaitUs(&monitor, true));
     var named = monitor;
     named[caps_interval] = 0x02;
-    try testing.expectEqual(@as(u64, 8000), clockWaitUs(&named));
-    try testing.expectEqual(@as(u64, 8000), equalizeWaitUs(&named));
+    try testing.expectEqual(@as(u64, 8000), clockWaitUs(&named, false));
+    try testing.expectEqual(@as(u64, 8000), equalizeWaitUs(&named, false));
     named[caps_interval] = 0x80;
-    try testing.expectEqual(@as(u64, 400), clockWaitUs(&named));
-    try testing.expectEqual(@as(u64, 400), equalizeWaitUs(&named));
+    try testing.expectEqual(@as(u64, 400), clockWaitUs(&named, false));
+    try testing.expectEqual(@as(u64, 400), equalizeWaitUs(&named, false));
     var older = monitor;
     older[caps_revision] = 0x11;
     older[caps_interval] = 0x03;
-    try testing.expectEqual(@as(u64, 100), clockWaitUs(&older));
+    try testing.expectEqual(@as(u64, 100), clockWaitUs(&older, false));
+    try testing.expectEqual(@as(u64, 400), equalizeWaitUs(&older, false));
+    // An older sink behind repeaters: their 16 ms for both.
+    try testing.expectEqual(@as(u64, 16_000), clockWaitUs(&older, true));
+    try testing.expectEqual(@as(u64, 16_000), equalizeWaitUs(&older, true));
     var fourth = monitor;
     fourth[caps_spread] |= takes_tps4;
     try testing.expectEqual(@as(u8, 4), equalizePattern(&fourth));
@@ -954,21 +1001,57 @@ test "the stream's M, the rates and lanes taken" {
 test "the largest link: the sink's rate and lanes rounded down, no faster than the connector" {
     // The box's DELL U2715H: HBR2 on four lanes.
     const monitor = [aux.receiver_caps_bytes]u8{ 0x12, 0x14, 0xc4, 0x01, 0x01, 0x01, 0x01, 0x81, 0x02, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00 };
-    try testing.expectEqual(Size{ .rate = 0x14, .lanes = 4 }, largest(&monitor, 0).?);
-    try testing.expectEqual(Size{ .rate = 0x14, .lanes = 4 }, largest(&monitor, 8100).?);
-    try testing.expectEqual(Size{ .rate = 0x0a, .lanes = 4 }, largest(&monitor, 2700).?);
+    const none: [aux.repeater_caps_bytes]u8 = @splat(0);
+    try testing.expectEqual(Size{ .rate = 0x14, .lanes = 4 }, largest(&monitor, &none, 0, 4).?);
+    try testing.expectEqual(Size{ .rate = 0x14, .lanes = 4 }, largest(&monitor, &none, 8100, 4).?);
+    try testing.expectEqual(Size{ .rate = 0x0a, .lanes = 4 }, largest(&monitor, &none, 2700, 4).?);
     var faster = monitor;
     faster[caps_rate] = 0x1e;
-    try testing.expectEqual(Size{ .rate = 0x1e, .lanes = 4 }, largest(&faster, 0).?);
-    try testing.expectEqual(Size{ .rate = 0x14, .lanes = 4 }, largest(&faster, 5400).?);
+    try testing.expectEqual(Size{ .rate = 0x1e, .lanes = 4 }, largest(&faster, &none, 0, 4).?);
+    try testing.expectEqual(Size{ .rate = 0x14, .lanes = 4 }, largest(&faster, &none, 5400, 4).?);
     // A rate between the link's, and three lanes, rounded down.
     var odd = monitor;
     odd[caps_rate] = 0x0c;
     odd[caps_lanes] = 0xc3;
-    try testing.expectEqual(Size{ .rate = 0x0a, .lanes = 2 }, largest(&odd, 0).?);
+    try testing.expectEqual(Size{ .rate = 0x0a, .lanes = 2 }, largest(&odd, &none, 0, 4).?);
     var slow = monitor;
     slow[caps_rate] = 0x05;
-    try testing.expectEqual(@as(?Size, null), largest(&slow, 0));
+    try testing.expectEqual(@as(?Size, null), largest(&slow, &none, 0, 4));
+    // A USB-C socket that USB shares: two lanes.
+    try testing.expectEqual(Size{ .rate = 0x14, .lanes = 2 }, largest(&monitor, &none, 0, 2).?);
+}
+
+test "the largest link through repeaters: their rate and lanes, from DPCD 1.4" {
+    // The box's BOE screen on its USB-C socket, as read there: DPCD 1.2,
+    // HBR on four lanes, a 16 ms wait named; the repeater on the
+    // machine's side: 2.0, HBR3, one of them (80h), transparent, four
+    // lanes, 8b/10b, UHBR10, 20 and 13.5.
+    const screen = [aux.receiver_caps_bytes]u8{ 0x12, 0x0a, 0x84, 0x01, 0x01, 0x00, 0x01, 0x80, 0x02, 0x00, 0x06, 0x00, 0x00, 0x00, 0x04, 0x00 };
+    const repeater = [aux.repeater_caps_bytes]u8{ 0x20, 0x1e, 0x80, 0x55, 0x04, 0x00, 0x01, 0x07, 0x00, 0x00 };
+    try testing.expectEqual(Size{ .rate = 0x0a, .lanes = 4 }, largest(&screen, &repeater, 0, 4).?);
+    try testing.expectEqual(@as(u64, 16_000), clockWaitUs(&screen, true));
+    try testing.expectEqual(@as(u64, 16_000), equalizeWaitUs(&screen, true));
+    // A repeater of HBR2 on two lanes holds a faster sink to them...
+    var fast = screen;
+    fast[caps_rate] = 0x1e;
+    var narrow = repeater;
+    narrow[aux.repeater_rate_at] = 0x14;
+    narrow[aux.repeater_lanes_at] = 2;
+    narrow[aux.repeater_uhbr_at] = 0;
+    try testing.expectEqual(Size{ .rate = 0x14, .lanes = 2 }, largest(&fast, &narrow, 0, 4).?);
+    // ... its rate not where it takes a 128b/132b rate, all faster ...
+    narrow[aux.repeater_uhbr_at] = 0x01;
+    try testing.expectEqual(Size{ .rate = 0x1e, .lanes = 2 }, largest(&fast, &narrow, 0, 4).?);
+    // ... and neither where its capabilities are older than DPCD 1.4.
+    narrow[aux.repeater_revision_at] = 0x13;
+    narrow[aux.repeater_uhbr_at] = 0;
+    try testing.expectEqual(Size{ .rate = 0x1e, .lanes = 4 }, largest(&fast, &narrow, 0, 4).?);
+    // Capabilities that name no repeater limit nothing.
+    var counted = repeater;
+    counted[2] = 0;
+    counted[aux.repeater_rate_at] = 0x06;
+    counted[aux.repeater_uhbr_at] = 0;
+    try testing.expectEqual(Size{ .rate = 0x1e, .lanes = 4 }, largest(&fast, &counted, 0, 4).?);
 }
 
 test "the smallest link that carries a mode: lanes before rate" {

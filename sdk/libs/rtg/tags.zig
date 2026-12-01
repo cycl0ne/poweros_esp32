@@ -498,7 +498,9 @@ pub const RTG_AMD_TRAINING_LOST: u32 = 4;
 /// A DisplayPort link's training, as RtgAmdPipe reports it: how it went
 /// (RTG_AMD_TRAINING_*); the link's rate as the sink is told it - in
 /// 0.27 Gbit/s a lane: 6, 10, 20 or 30 - its lanes and its down-spread
-/// control (DPCD 107h); the training pattern equalization used (2 to 4);
+/// control (DPCD 107h); how many repeaters on the cable it goes through,
+/// each in transparent mode (0 for none); the training pattern
+/// equalization used (2 to 4);
 /// the lanes' drive at the end, as the sink was told it (DPCD 103h: the
 /// voltage swing in bits 1:0, the pre-emphasis in bits 4:3, the bit above
 /// each set where it is at its most); the attempts, and the last's rounds
@@ -512,6 +514,7 @@ pub const RtgAmdTraining = extern struct {
     rate: u32 = 0,
     lanes: u32 = 0,
     spread: u32 = 0,
+    repeaters: u32 = 0,
     pattern: u32 = 0,
     drive: u32 = 0,
     attempts: u32 = 0,
