@@ -73,7 +73,7 @@ const rtg = sdk.rtg;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Rtg";
-const VERSION_STRING = "\x00$VER: Rtg 1.15 (26.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Rtg 1.16 (01.12.2026)\r\n";
 
 const template = "BOARD,DRIVERS/S,DEVICES/S,BOARDS/S,MODES/S,MEMORY/S,STATS/S,FULL/S," ++
     "SET/S,CLEAR/S,MODE/K,MIRROR/K,BRIGHTNESS/K/N,RANGE/K,FIRST/K,DEVICE/K,DRIVER/K,SAVE/S,RETRY/S,TRIED/S";
@@ -345,7 +345,12 @@ fn printBoards(dl: *DosBase, rb: *RtgBase) i32 {
         var info: rtg.RtgBoardInfo = .{};
         const got = rb.GetBoardInfo(b, &info, @sizeOf(rtg.RtgBoardInfo));
         if (got == 0) continue;
-        const shown = rb.BoardDisplayBitMap(b);
+        const shown: [*:0]const u8 = if (rb.BoardDisplayBitMap(b) != null) "yes" else "no";
+        // A board in no mode - one whose output is dark - says so.
+        if (info.width == 0) {
+            _ = Printf(dl, "%-11s  %-8s  %-18s  %10zd  %s\n", .{ name(info.name), name(info.driver), "none", info.memory_free, shown });
+            continue;
+        }
         _ = Printf(dl, "%-11s  %-8s  %4dx%-4d %-8s  %10zd  %s\n", .{
             name(info.name),
             name(info.driver),
@@ -353,7 +358,7 @@ fn printBoards(dl: *DosBase, rb: *RtgBase) i32 {
             info.height,
             formatName(info.format),
             info.memory_free,
-            if (shown != null) "yes" else "no",
+            shown,
         });
     }
     return dos.RETURN_OK;
@@ -377,13 +382,17 @@ fn printBoard(dl: *DosBase, rb: *RtgBase, board: *rtg.RtgBoard) void {
         if (info.device) |device| _ = Printf(dl, "%-12s %s\n", .{ "Device", device });
         if (info.label) |label| _ = Printf(dl, "%-12s %s\n", .{ "Output", label });
     }
-    _ = Printf(dl, "%-12s %dx%d %s, %d bytes a row\n", .{
-        "Mode",
-        info.width,
-        info.height,
-        formatName(info.format),
-        info.pitch,
-    });
+    if (info.width == 0) {
+        _ = Printf(dl, "%-12s none\n", .{"Mode"});
+    } else {
+        _ = Printf(dl, "%-12s %dx%d %s, %d bytes a row\n", .{
+            "Mode",
+            info.width,
+            info.height,
+            formatName(info.format),
+            info.pitch,
+        });
+    }
     if (info.refresh_mhz != 0) {
         _ = Printf(dl, "%-12s %d.%03d Hz, pixel clock %d.%03d MHz\n", .{
             "Refresh",

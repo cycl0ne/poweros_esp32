@@ -188,7 +188,8 @@ pub const RTGBF_SHOWING: u32 = 1 << 3;
 /// without anybody pushing it.
 pub const RTGBF_STREAMING: u32 = 1 << 4;
 /// It took over a display that was already running, rather than bringing
-/// one up itself.
+/// one up itself. The library lists it ahead of the boards that did not
+/// (`NextBoard`): the machine started on its monitor.
 pub const RTGBF_ADOPTED: u32 = 1 << 5;
 /// Its pointer is shown (ShowBoardPointer). What is on the glass also
 /// needs an image set (SetBoardPointer).

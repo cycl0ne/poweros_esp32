@@ -189,6 +189,25 @@ fn setName(rb: *RtgBase, private: *Private, driver_name: [*:0]const u8, serial: 
 /// lit last, every other board as it was made.
 const firmware_priority = -100;
 
+/// Where a board that took over a running display stands: ahead of the
+/// boards that did not, since the machine started on its monitor.
+const adopted_priority = 50;
+
+/// Where a board stands on the library's list unless the settings make
+/// it the first: the firmware's picture last, a board that took over a
+/// running display (`RTGBF_ADOPTED`) ahead of the rest - a driver that
+/// makes a board of each output names them in their order and still has
+/// the start's picture first - and every other board as it was made.
+///
+/// INPUTS:
+/// - `board` - the board.
+fn ownPriority(board: *const rtg.RtgBoard) i8 {
+    const firmware = if (board.device) |of| of.flags & rtg.drivers.RTGDVF_FIRMWARE != 0 else board.info.flags & rtg.boards.RTGBF_FIRMWARE != 0;
+    if (firmware) return firmware_priority;
+    if (board.info.flags & rtg.boards.RTGBF_ADOPTED != 0) return adopted_priority;
+    return 0;
+}
+
 /// A board its driver made joins the library's list, once the driver's
 /// attach has answered RTGERR_OK: what its ops amount to, what its
 /// device's tags ask of it, its display memory cut up from here on, and
@@ -298,7 +317,7 @@ pub fn list(rb: *RtgBase, board: *rtg.RtgBoard) void {
     sys.ObtainSemaphore(&rb.board_lock);
     _ = rb.utility_base.Strlcpy(&private.device_name, private.device_name.len, device.node.name.?);
     board.info.device = @ptrCast(&private.device_name);
-    board.node.pri = if (device.flags & rtg.drivers.RTGDVF_FIRMWARE != 0) firmware_priority else 0;
+    board.node.pri = ownPriority(board);
     sys.Enqueue(&rb.boards, &board.node);
     private.listed = true;
     sys.ReleaseSemaphore(&rb.board_lock);
@@ -318,9 +337,9 @@ pub fn list(rb: *RtgBase, board: *rtg.RtgBoard) void {
 const first_priority = 100;
 
 /// A board put where it belongs on the library's list: in front of the
-/// others where the settings make it the first, else among them as they
-/// were made - behind those there already - and the firmware's picture
-/// last. The tasks that asked are told where it moved.
+/// others where the settings make it the first, else where its own
+/// priority puts it (`ownPriority`) - behind those of the same there
+/// already. The tasks that asked are told where it moved.
 ///
 /// INPUTS:
 /// - `rb` - the library.
@@ -332,9 +351,7 @@ const first_priority = 100;
 /// after it. The board's own lock is not held.
 pub fn setFirst(rb: *RtgBase, board: *rtg.RtgBoard, first: bool) void {
     const sys = rb.sys_base;
-    const device = board.device;
-    const firmware = if (device) |of| of.flags & rtg.drivers.RTGDVF_FIRMWARE != 0 else board.info.flags & rtg.boards.RTGBF_FIRMWARE != 0;
-    const wanted: i8 = if (first) first_priority else if (firmware) firmware_priority else 0;
+    const wanted: i8 = if (first) first_priority else ownPriority(board);
     sys.ObtainSemaphore(&rb.board_lock);
     const moved = privateOf(board).listed and board.node.pri != wanted;
     if (moved) {

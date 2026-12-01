@@ -159,8 +159,10 @@ pub const LIBRARY_VERSION = 1;
 /// refuses one.
 /// 47: a driver's name, noted as being tried before its file is loaded,
 /// is put on the medium before the load.
-pub const LIBRARY_REVISION = 47;
-const BUILD_DATE = "29.11.2026";
+/// 48: a board that took over a running display (RTGBF_ADOPTED) stands
+/// ahead of the boards that did not on the list.
+pub const LIBRARY_REVISION = 48;
+const BUILD_DATE = "01.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

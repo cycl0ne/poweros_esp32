@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The board's connector, and what is on it.
+//! A board's connector, and what is on it.
 //!
-//! The board's connector is the one the video BIOS lists whose PHY drives
-//! the link the firmware lit (`sound.litLink`: a link's back end and the
-//! PHY it drives are the same number). Its DDC line and hot-plug line
-//! are where the BIOS's table of GPIO pins puts its pins, held against
-//! the engine's own GPIO registers (`i2c.lineOf`, `hpd.lineOf`).
+//! Each board is on a connector the video BIOS lists; the lit board's is
+//! the one whose PHY drives the link the firmware lit (`sound.litLink`: a
+//! link's back end and the PHY it drives are the same number). A
+//! connector's DDC line and hot-plug line are where the BIOS's table of
+//! GPIO pins puts its pins, held against the engine's own GPIO registers
+//! (`i2c.lineOf`, `hpd.lineOf`). It is called by its kind, numbered where
+//! the BIOS lists more than one of that kind (`label`): "DP 1", "HDMI",
+//! "DP 2".
 //!
 //! What is on it: whether its hot-plug line senses a monitor, and that
 //! monitor's EDID, read over its DDC line by the engine's I2C engine for
@@ -19,6 +22,7 @@
 //! taken to have a monitor where an EDID reads. The board's `detect` and
 //! RTGCTRL_AMD_EDID both ask here, one at a time.
 
+const std = @import("std");
 const sdk = @import("sdk");
 const amdgpu = sdk.resources.amdgpu;
 const rtg = sdk.rtg;
@@ -56,7 +60,63 @@ pub fn connector(engine: dcn.Engine, index: u32) Connector {
     };
 }
 
-/// The board's connector: the one whose PHY drives the lit link.
+/// What connector `on` is called on the machine (`label`), from the kinds
+/// of every connector the BIOS lists; null for one it does not list.
+pub fn labelOf(engine: dcn.Engine, on: Connector) ?[*:0]const u8 {
+    if (!on.found) return null;
+    var kinds: [amdgpu.GPUCONNECTORS_MAX]u32 = undefined;
+    var count: u32 = 0;
+    while (count < amdgpu.GPUCONNECTORS_MAX) : (count += 1) {
+        var listed: amdgpu.GPUConnector = .{};
+        if (!engine.gpu.GetGPUConnector(count, &listed)) break;
+        kinds[count] = listed.kind;
+    }
+    if (on.index >= count) return null;
+    return label(kinds[0..count], on.index);
+}
+
+/// What the connector at `index` of `kinds` - the kind of each connector
+/// the BIOS lists, in its order - is called (`RtgBoardSpec.label`): its
+/// kind, numbered among the connectors of that kind where the BIOS lists
+/// more than one ("DP 2").
+pub fn label(kinds: []const u32, index: u32) [*:0]const u8 {
+    const kind = kinds[index];
+    var of_kind: u32 = 0;
+    var before: u32 = 0;
+    for (kinds, 0..) |each, at| {
+        if (each != kind) continue;
+        of_kind += 1;
+        if (at < index) before += 1;
+    }
+    const names = switch (kind) {
+        amdgpu.GPUCONNECTOR_DVI => &dvi_labels,
+        amdgpu.GPUCONNECTOR_HDMI => &hdmi_labels,
+        amdgpu.GPUCONNECTOR_DISPLAYPORT => &dp_labels,
+        amdgpu.GPUCONNECTOR_EDP => &edp_labels,
+        amdgpu.GPUCONNECTOR_USBC => &usbc_labels,
+        else => &other_labels,
+    };
+    if (of_kind < 2) return names[0];
+    return names[@min(before + 1, names.len - 1)];
+}
+
+/// A kind's labels: alone, then numbered from 1, for as many connectors
+/// as the BIOS lists.
+fn labelsOf(comptime kind: []const u8) [amdgpu.GPUCONNECTORS_MAX + 1][*:0]const u8 {
+    comptime var labels: [amdgpu.GPUCONNECTORS_MAX + 1][*:0]const u8 = undefined;
+    labels[0] = std.fmt.comptimePrint("{s}", .{kind});
+    inline for (1..labels.len) |number| labels[number] = std.fmt.comptimePrint("{s} {d}", .{ kind, number });
+    return labels;
+}
+
+const dvi_labels = labelsOf("DVI");
+const hdmi_labels = labelsOf("HDMI");
+const dp_labels = labelsOf("DP");
+const edp_labels = labelsOf("eDP");
+const usbc_labels = labelsOf("USB-C");
+const other_labels = labelsOf("Output");
+
+/// The lit board's connector: the one whose PHY drives the lit link.
 pub fn boards(engine: dcn.Engine) Connector {
     const link = sound.litLink(engine) orelse return .{};
     var index: u32 = 0;
@@ -224,6 +284,20 @@ fn readOverI2c(engine: dcn.Engine, on: Connector, into: *tags.RtgAmdEdid) i32 {
     into.bytes = read.bytes;
     into.result = @intFromEnum(read.result);
     return err.RTGERR_OK;
+}
+
+test "a connector is called by its kind, numbered where the BIOS lists more than one of it" {
+    const testing = std.testing;
+    // The NucBox K6's: two DisplayPort connectors and an HDMI one.
+    const box = [_]u32{ amdgpu.GPUCONNECTOR_DISPLAYPORT, amdgpu.GPUCONNECTOR_HDMI, amdgpu.GPUCONNECTOR_DISPLAYPORT };
+    try testing.expectEqualStrings("DP 1", std.mem.span(label(&box, 0)));
+    try testing.expectEqualStrings("HDMI", std.mem.span(label(&box, 1)));
+    try testing.expectEqualStrings("DP 2", std.mem.span(label(&box, 2)));
+    const laptop = [_]u32{ amdgpu.GPUCONNECTOR_EDP, amdgpu.GPUCONNECTOR_USBC, amdgpu.GPUCONNECTOR_USBC, amdgpu.GPUCONNECTOR_OTHER };
+    try testing.expectEqualStrings("eDP", std.mem.span(label(&laptop, 0)));
+    try testing.expectEqualStrings("USB-C 1", std.mem.span(label(&laptop, 1)));
+    try testing.expectEqualStrings("USB-C 2", std.mem.span(label(&laptop, 2)));
+    try testing.expectEqualStrings("Output", std.mem.span(label(&laptop, 3)));
 }
 
 test "an adaptor's bytes say what it is" {

@@ -339,6 +339,26 @@ test "two boards of one device: each an output, numbered as they were made, the 
     try tearDown(rb);
 }
 
+test "a board that took over a running display: ahead of its device's others, named as it was made" {
+    const rb = try setUp();
+    defer kexec.deinit();
+    const fk = fakeOf(rb);
+
+    fk.outputs = 3;
+    fk.adopted = 1;
+    _ = fake.addDevice(fk, null).?;
+    fk.adopted = null;
+    const first = base(rb).NextBoard(null).?;
+    const second = base(rb).NextBoard(first).?;
+    const third = base(rb).NextBoard(second).?;
+    try testing.expect(base(rb).NextBoard(third) == null);
+    try testing.expectEqualStrings("fake.1", std.mem.span(first.node.name.?));
+    try testing.expectEqual(@as(u32, 1), first.unit);
+    try testing.expectEqualStrings("fake.0", std.mem.span(second.node.name.?));
+    try testing.expectEqualStrings("fake.2", std.mem.span(third.node.name.?));
+    try tearDown(rb);
+}
+
 test "memory a display is already using is never handed out twice" {
     const rb = try setUp();
     defer kexec.deinit();

@@ -132,9 +132,12 @@ const board = rb.NextBoard(null) orelse return dos.RETURN_FAIL;
 ```
 
 `NextBoard` walks the boards in the order of their priority: as their
-drivers made them, the firmware's picture last, and the board the
-settings name first (`FIRST=YES`, below) in front of all. So a machine
-with a display of its own and the firmware's shows on its own. A board
+drivers made them, a board that took over the display the machine
+started with (`RTGBF_ADOPTED`) ahead of the rest, the firmware's picture
+last, and the board the settings name first (`FIRST=YES`, below) in
+front of all. So a machine with a display of its own and the firmware's
+shows on its own, and one whose driver makes a board of each output
+comes up on the monitor it started on. A board
 whose device has gone - a display that was unplugged, a firmware's
 picture a driver took over - says `RTGBF_GONE`: the walk passes over
 it, a show on it answers `RTGERR_NO_DISPLAY`, and whoever holds its
@@ -1725,13 +1728,20 @@ framebuffer is `fw.0` from the start. `amd`, loaded from the disk, is
 offered the display's function on PCI with `RTGA_Adopt`; it takes it
 where the framebuffer lies in that function's memory and the engine
 reading it is one it knows, and declines elsewhere, leaving the picture
-with `fw`. Once it has its board, `fw.0` is gone, the framebuffer is
-`amd.0`'s first frame, intuition moves the screens over, and
+with `fw`. Once it has its boards, `fw.0` is gone, the framebuffer is
+the lit board's first frame, intuition moves the screens over, and
 audio.device moves the sound to the display's link.
 
 **What `amd` drives, and what it needs.** `amd` drives a display engine
-of version 3.1.4 - the NucBox's Radeon 780M has one - as one board,
-`amd.0`, on the connector the firmware lit. On an HDMI connector it
+of version 3.1.4 - the NucBox's Radeon 780M has one - as a board of each
+connector the video BIOS lists, made in the BIOS's order so that a
+board's name stays with its socket whatever is plugged in, and labelled
+by its kind, numbered where the BIOS lists more than one of it: on the
+NucBox K6 `amd.0` "DP 1", `amd.1` "HDMI" and `amd.2` "DP 2". The board
+of the connector the firmware lit takes over its picture
+(`RTGBF_ADOPTED`), so the library lists it first; the others are dark -
+each names the monitor on its connector, takes no mode and shows
+nothing. On the lit board's connector, if it is HDMI, it
 takes every mode the monitor names up to 340 MHz, plays the monitor's
 speakers, sends the mode's infoframe, puts the monitor to sleep and
 sets its brightness over DDC/CI; on a DVI connector the same up to 165
@@ -1759,9 +1769,9 @@ only what stands on it, and the log says so: without the controller's
 the board keeps the firmware's mode and is blank instead of asleep, and
 without the graphics block's every drawing is the cores'.
 
-`amd.0` has a connector: the one the video BIOS lists whose PHY drives
-the link the firmware lit, its DDC and hot-plug lines found through the
-BIOS's table of GPIO pins. Its `detect` reads whether the hot-plug line
+Each board has its connector - the lit board's the one whose PHY
+drives the link the firmware lit - with its DDC and hot-plug lines
+found through the BIOS's table of GPIO pins. Its `detect` reads whether the hot-plug line
 senses a monitor and its EDID - on HDMI and DVI over the DDC line by
 the display engine's I2C engine, on DisplayPort by I2C over the line's
 AUX channel, 16 bytes at a time - so `C:Rtg` and
@@ -1815,8 +1825,8 @@ firmware leaves off, used from then on. A mode set is said on the log, with how 
 frames keep their size and rows, so a mode larger than the firmware's
 is not offered. The firmware's picture stays until the board is first
 shown in another mode: the mode its settings' line names
-(`Rtg amd.0 SET MODE=1920x1080@60 SAVE`), else the one the monitor
-prefers.
+(`Rtg amd.1 SET MODE=1920x1080@60 SAVE` for the NucBox's HDMI socket),
+else the one the monitor prefers.
 
 The display's clocks are set for what the board's pipes read: the
 picture's fetcher, counted in the frames' rows whatever buffer it reads,
@@ -1961,7 +1971,7 @@ seconds and prints the picture's checksum and the pipe's frames before,
 while asleep and after. Without the display controller the board is
 blank instead of asleep.
 
-**The engine on `amd`.** `amd.0` fills and copies on the graphics
+**The engine on `amd`.** The lit board fills and copies on the graphics
 block's DMA engine (`FillRect`, `CopyRect`, `CopyRects`), and lays,
 scales and draws shapes and tiles with kernels of its own on the block's
 compute engine (`BlendPixels`, `BlendRect`, `ScalePixels`,

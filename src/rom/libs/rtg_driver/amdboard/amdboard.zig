@@ -11,9 +11,17 @@
 //! framebuffer the firmware lit - a panel part of the board's list -
 //! lies in that function's memory and the engine reading it is one it
 //! knows; where not, it declines, and the picture stays with the driver
-//! that only copies into the framebuffer. Once it has made its board,
-//! rtg.library retires that driver's: the framebuffer is this board's
+//! that only copies into the framebuffer. Once it has made its boards,
+//! rtg.library retires that driver's: the framebuffer is the lit board's
 //! first frame from then on.
+//!
+//! **A board of each connector** the video BIOS lists, made in its order,
+//! so that a board's name stays with its socket whatever is plugged in
+//! (on the NucBox K6 `amd.0` "DP 1", `amd.1` "HDMI", `amd.2` "DP 2"). The
+//! board of the connector whose PHY drives the link the firmware lit
+//! takes over its picture (`RTGBF_ADOPTED`, which the library lists ahead
+//! of the others). The rest are dark: each names the monitor on its
+//! connector and takes no mode (`dark_ops`).
 //!
 //! **The device and its boards.** What every board of the device shares
 //! is the device's part (`Device`): the engine's registers, the display
@@ -29,7 +37,7 @@
 //! and its pointer, overlay, bands and film, which the library allocates
 //! beside the board's handle; one lock (`Device.pipe_lock`)
 //! keeps one flip, mode set or change of the clocks at a time, whichever
-//! board asks. The board is made on the connector the firmware lit.
+//! board asks.
 //!
 //! **Flipped**, for a reason of its own: a picture copied into the one
 //! buffer the display reads, while it reads it, shows the top of one
@@ -255,7 +263,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 35;
+const REVISION = 36;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -281,9 +289,10 @@ const Device = struct {
     /// pipe the firmware lit. A board's own (`Screen.dcn`) is this with
     /// that board's pipe and fetcher.
     dcn: dcn.Engine,
-    /// Its boards by unit, how many of them are not yet destroyed, and
-    /// whether the device is detached.
-    boards: [pipe_count]?*Screen = @splat(null),
+    /// Its boards by unit - their connector's place in the BIOS's list -
+    /// how many of them are not yet destroyed, and whether the device is
+    /// detached.
+    boards: [sdk.resources.amdgpu.GPUCONNECTORS_MAX]?*Screen = @splat(null),
     made: u32 = 0,
     detached: bool = false,
     /// The engine's page table onto the machine's memory, through which a
@@ -351,7 +360,8 @@ const Screen = struct {
     /// The device the board is an output of.
     device: *Device,
     /// The firmware's framebuffer, and the engine reading it: what it
-    /// says of itself, read when the board is made.
+    /// says of itself, read when the board is made. A dark board has the
+    /// device's and reads neither: none of its ops touches a pipe.
     fb: uefi.Framebuffer,
     dcn: dcn.Engine,
     /// The frame of the device's own memory the display is flipped to and
@@ -1159,44 +1169,63 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
     sys.InitSemaphore(&shared.ddc_lock);
     sys.InitSemaphore(&shared.pipe_lock);
 
-    const board = rb.CreateBoard(driver, device, &.{
-        .ops = opsFor(cursor_memory != null, overlay_memory != null, false),
-        .instance_size = @sizeOf(Screen),
-        // The display runs as the firmware lit it: its mode is kept.
-        .flags = rtg.boards.RTGBF_ADOPTED,
-        // The monitor on its connector takes a brightness in per cent,
-        // and its colours in full or limited range where the engine's
-        // blender is reached.
-        .brightness_steps = 101,
-        .caps = rtg.boards.RTGBC_MIRROR_X | rtg.boards.RTGBC_MIRROR_Y | if (colours.reached(found)) rtg.boards.RTGBC_COLOR_RANGE else 0,
-        .format = format,
-    }) orelse {
-        sys.FreeVec(shared);
-        return err.RTGERR_NO_MEMORY;
-    };
-    const screen = screenOf(board);
-    screen.* = .{
-        .sys = sys,
-        .rtg_base = programs(rb),
-        .device = shared,
-        .fb = fb,
-        .dcn = found,
-        .width = width,
-        .height = height,
-        .format = format,
-        .bytes = bytes,
-        .board = board,
-        .scan_pitch = fb.pitch,
-        .cursor_memory = cursor_memory,
-        .overlay_memory = overlay_memory,
-    };
-    shared.boards[board.unit] = screen;
-    shared.made += 1;
-    sys.InitSemaphore(&screen.cursor_lock);
-    screen.connector = monitor.boards(found);
-    tellConnector(screen);
-    // Its hot-plug lines listened to from the start, so a monitor that
-    // comes or goes has the library look at the connector again.
+    // A board of each connector the BIOS lists, made in its order, so
+    // that each is numbered for its socket: the lit connector's takes
+    // over the firmware's picture, the others are dark. Where no
+    // connector it lists drives the lit link, that board is the only one.
+    const lit = monitor.boards(found);
+    var lit_screen: ?*Screen = null;
+    var unit: u32 = 0;
+    while (unit < sdk.resources.amdgpu.GPUCONNECTORS_MAX) : (unit += 1) {
+        const on = if (lit.found) monitor.connector(found, unit) else lit;
+        if (lit.found and !on.found) break;
+        if (lit.found and unit != lit.index) {
+            const dark = makeDark(driver, device, shared, on, fb, format) orelse return unmake(driver, shared);
+            tellConnector(dark, false);
+            continue;
+        }
+        const adopted = rb.CreateBoard(driver, device, &.{
+            .ops = opsFor(cursor_memory != null, overlay_memory != null, false),
+            .instance_size = @sizeOf(Screen),
+            .unit = unit,
+            .label = monitor.labelOf(found, on),
+            // The display runs as the firmware lit it: its mode is kept.
+            .flags = rtg.boards.RTGBF_ADOPTED,
+            // The monitor on its connector takes a brightness in per
+            // cent, and its colours in full or limited range where the
+            // engine's blender is reached.
+            .brightness_steps = 101,
+            .caps = rtg.boards.RTGBC_MIRROR_X | rtg.boards.RTGBC_MIRROR_Y | if (colours.reached(found)) rtg.boards.RTGBC_COLOR_RANGE else 0,
+            .format = format,
+        }) orelse return unmake(driver, shared);
+        const part = screenOf(adopted);
+        part.* = .{
+            .sys = sys,
+            .rtg_base = programs(rb),
+            .device = shared,
+            .fb = fb,
+            .dcn = found,
+            .width = width,
+            .height = height,
+            .format = format,
+            .bytes = bytes,
+            .board = adopted,
+            .scan_pitch = fb.pitch,
+            .connector = on,
+            .cursor_memory = cursor_memory,
+            .overlay_memory = overlay_memory,
+        };
+        shared.boards[unit] = part;
+        shared.made += 1;
+        sys.InitSemaphore(&part.cursor_lock);
+        tellConnector(part, true);
+        lit_screen = part;
+        if (!lit.found) break;
+    }
+    const screen = lit_screen.?;
+    const board = screen.board;
+    // The hot-plug lines listened to from the start, so a monitor that
+    // comes or goes has the library look at its board's connector again.
     listen(shared);
     // The display controller started before the library first looks at
     // the monitor, so the board offers every mode it can set.
@@ -1207,17 +1236,7 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
     if (asked_alignment != 0) screen.alignment = asked_alignment;
     // One mode of its own: the picture the firmware lit.
     const own: rtg.RtgTimings = .{ .h_active = width, .v_active = height };
-    if (rb.AddBoardMode(board, &own, @intFromEnum(format), rtg.modes.RTGMF_DEFAULT) == 0) {
-        // The device's servers off while the board they read is still
-        // there, then the board - which the library frees with its
-        // handle - and the device's part.
-        haltDevice(shared);
-        shared.boards[board.unit] = null;
-        shared.made -= 1;
-        rb.DeleteBoard(board);
-        sys.FreeVec(shared);
-        return err.RTGERR_NO_MEMORY;
-    }
+    if (rb.AddBoardMode(board, &own, @intFromEnum(format), rtg.modes.RTGMF_DEFAULT) == 0) return unmake(driver, shared);
     screen.pitch = rowBytes(screen, width);
     // Its frames counted by the pipe's interrupt, and the second of them
     // the device's own memory.
@@ -1292,19 +1311,23 @@ fn startController(device: *Device) void {
     exec.kprintf(sys, "%s: the display controller did not start (%ld, at stage %d): the display stays in the firmware's mode\n", .{ MODULE_NAME, @as(i64, result), started.stage });
 }
 
-/// The board's connector on the boot's lines.
-fn tellConnector(screen: *const Screen) void {
+/// A board's connector on the boot's lines: its place in the BIOS's
+/// list, its name, kind and lines, and whether the board shows the
+/// firmware's picture (`lit`) or is dark.
+fn tellConnector(screen: *const Screen, lit: bool) void {
     const on = screen.connector;
     if (!on.found) {
         exec.kprintf(screen.sys, "%s: no connector the video BIOS lists drives the lit link\n", .{dcn.owner});
         return;
     }
-    exec.kprintf(screen.sys, "%s: the board's connector is the BIOS's %d (kind %d), DDC line %d, hot-plug line %d (0 for none)\n", .{
+    exec.kprintf(screen.sys, "%s: a board on the BIOS's connector %d, %s (kind %d), DDC line %d, hot-plug line %d (0 for none): %s\n", .{
         dcn.owner,
         on.index,
+        screen.board.info.label orelse @as([*:0]const u8, "unnamed"),
         on.kind,
         if (on.ddc_line == monitor.no_line) @as(u32, 0) else on.ddc_line + 1,
         if (on.hpd_line == monitor.no_line) @as(u32, 0) else on.hpd_line + 1,
+        @as([*:0]const u8, if (lit) "the firmware's picture" else "dark"),
     });
 }
 
@@ -1339,6 +1362,50 @@ fn halt(screen: *Screen) void {
     giveAmdFrame(screen);
     unhookFrames(screen);
     screen.scanning = 0;
+}
+
+/// A board of a connector the firmware did not light: it names the
+/// monitor on it and takes no mode (`dark_ops`), with the firmware's
+/// framebuffer and the device's engine, which it does not read.
+fn makeDark(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, shared: *Device, on: monitor.Connector, fb: uefi.Framebuffer, format: rtg.PixelFormat) ?*Screen {
+    const board = driver.rtg_base.CreateBoard(driver, device, &.{
+        .ops = &dark_ops,
+        .instance_size = @sizeOf(Screen),
+        .unit = on.index,
+        .label = monitor.labelOf(shared.dcn, on),
+        .format = format,
+    }) orelse return null;
+    const screen = screenOf(board);
+    screen.* = .{
+        .sys = shared.sys,
+        .rtg_base = shared.rtg_base,
+        .device = shared,
+        .fb = fb,
+        .dcn = shared.dcn,
+        .format = format,
+        .board = board,
+        .connector = on,
+    };
+    shared.sys.InitSemaphore(&screen.cursor_lock);
+    shared.boards[on.index] = screen;
+    shared.made += 1;
+    return screen;
+}
+
+/// An attach that fails once it has begun making boards: the device's
+/// servers off while the boards they read are still there, then each
+/// board made - which the library frees with its handle - and the
+/// device's part.
+fn unmake(driver: *rtg.RtgDriver, shared: *Device) i32 {
+    haltDevice(shared);
+    for (&shared.boards) |*slot| {
+        const screen = slot.* orelse continue;
+        slot.* = null;
+        shared.made -= 1;
+        driver.rtg_base.DeleteBoard(screen.board);
+    }
+    shared.sys.FreeVec(shared);
+    return err.RTGERR_NO_MEMORY;
 }
 
 /// The device's own parts stopped once its boards are: the page table
@@ -3030,6 +3097,19 @@ const ops = rtg.boards.RtgBoardOps{
     .mirror = &mirrorOp,
     .engine = &engine_ops,
 };
+
+/// A dark board's: the monitor on its connector read and named, and no
+/// mode taken - its pipe is not lit.
+const dark_ops = rtg.boards.RtgBoardOps{
+    .destroy = &destroy,
+    .detect = &detectOp,
+    .check_mode = &darkModeOp,
+};
+
+/// A dark board takes no mode.
+fn darkModeOp(_: *rtg.RtgBoard, _: *const rtg.RtgTimings) callconv(.c) i32 {
+    return err.RTGERR_BAD_MODE;
+}
 
 /// FillRect, CopyRect and CopyRects by the graphics block's DMA engine
 /// (dma.zig), and BlendPixels, BlendRect, ScalePixels, BlitTemplate and
