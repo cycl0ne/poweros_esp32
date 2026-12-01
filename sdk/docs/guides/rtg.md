@@ -859,8 +859,12 @@ channel with `RTG_AMD_AUX_REFUSED`. `C:test/Gpu EVENTS [LINE n]` and
 `RTGCTRL_AMD_EDID` reads a connector's monitor as the board's `detect`
 does (`RtgAmdEdid`): whether its hot-plug line senses one, and its EDID
 - over its DDC line by the engine's I2C engine on HDMI and DVI, by I2C
-over its AUX channel on DisplayPort - with the engine's registers before
-and after; `C:test/Gpu EDID [CONNECTOR n]`. `RTGCTRL_AMD_PIPE` takes the
+over its AUX channel on DisplayPort, there after the sink's and the
+repeaters' capabilities, with how many transactions they took and how
+long; on a DisplayPort socket with an adaptor for HDMI or DVI, what the
+adaptor is and the fastest TMDS clock it takes, and the EDID over the
+DDC line by the I2C engine - with the engine's registers before and
+after; `C:test/Gpu EDID [CONNECTOR n]`. `RTGCTRL_AMD_PIPE` takes the
 board's pipe down and brings it up again in the mode it is in
 (`RtgAmdPipe`): an HDMI monitor muted, the timing generator stopped, the
 link's front end let go, then the PHY switched off and its PLL powered
@@ -1732,9 +1736,11 @@ takes every mode the monitor names up to 340 MHz, plays the monitor's
 speakers, sends the mode's infoframe, puts the monitor to sleep and
 sets its brightness over DDC/CI; on a DVI connector the same up to 165
 MHz, without sound or infoframe. On a DisplayPort connector the monitor
-is named from its EDID, read over the line's AUX channel, and the link
-stays the firmware's, in its mode: no other mode is set on it, the
-monitor is not put to sleep and its brightness is not set. A USB-C
+is named from its EDID - read over the line's AUX channel from a
+DisplayPort monitor, over the DDC line from one behind an adaptor for
+HDMI or DVI - and the link stays the firmware's, in its mode: no other
+mode is set on it, the monitor is not put to sleep and its brightness
+is not set. A USB-C
 socket's DisplayPort, tunnelled through the machine's USB4 controller,
 is not driven. What it does past the firmware's mode stands on the
 device's own processors, each running firmware from
@@ -1760,7 +1766,21 @@ senses a monitor and its EDID - on HDMI and DVI over the DDC line by
 the display engine's I2C engine, on DisplayPort by I2C over the line's
 AUX channel, 16 bytes at a time - so `C:Rtg` and
 `GetBoardMonitor` name the monitor; a monitor plugged in or pulled out
-raises the line's interrupt, which has the library look again.
+raises the line's interrupt, which has the library look again. On
+DisplayPort the socket's pins are sensed first: a DisplayPort sink
+holds the DDC line's clock pin low, an adaptor for HDMI or DVI (dual
+mode) pulls it up, and behind an adaptor the monitor is read over the
+DDC line by the I2C engine, as on HDMI. A sink's capabilities are read
+first, and the EDID only where they read: the repeaters' on the cable with the reply waited for
+3.2 ms - where that does not go through, the sink woken by reading its
+power state up to ten times, a millisecond apart - then the receiver's
+own, each try 30 ms after the last, 20 at the most. Each read of the
+sink's registers is asked again until it is ACKed, 32 times at the
+most, half a millisecond apart; each I2C packet seven times at the
+least, more for a long one, and again for the bus's DEFERs. An AUX
+engine whose done flag stays set after it is acknowledged sends
+nothing: it is reset, and one still so ends the read at once
+(`RTG_AMD_AUX_STUCK`).
 
 The board starts the display controller as it is made, before the
 library first looks at the monitor: its firmware

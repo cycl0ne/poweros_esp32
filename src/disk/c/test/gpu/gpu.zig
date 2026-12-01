@@ -89,10 +89,16 @@
 //! connector CONNECTOR as BIOS numbers them, as the board's own look at
 //! its connector does (RTGCTRL_AMD_EDID): over its DDC line by the
 //! display engine's I2C engine on HDMI and DVI, by I2C over its AUX
-//! channel on DisplayPort. Printed are the connector's lines, whether its
-//! hot-plug line senses a monitor, how the read went, the engine's
-//! registers before and after, what the EDID says of the monitor and its
-//! bytes. The watchdog is armed for it.
+//! channel on DisplayPort - there after the sink's capabilities, and only
+//! where they read - or, where the socket's pins say an adaptor for HDMI
+//! or DVI is plugged into it, over its DDC line as on HDMI. Printed are
+//! the connector's lines, whether its hot-plug line senses a monitor, on
+//! DisplayPort what is plugged in - a sink, or an adaptor and the fastest
+//! TMDS clock it takes - a sink's and its repeaters' capabilities with
+//! how their read went, how many transactions it took and how long, how
+//! the EDID's read went, the engine's registers before and after, what
+//! the EDID says of the monitor and its bytes. The watchdog is armed for
+//! it.
 //!
 //! CYCLE has the board take the display's pipe down and bring it up
 //! again in the mode it is in (RTGCTRL_AMD_PIPE): the timing generator
@@ -554,7 +560,7 @@ const graphics_library = sdk.graphics;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 
 pub const COMMAND_NAME = "Gpu";
-const VERSION_STRING = "\x00$VER: Gpu 1.41 (28.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Gpu 1.42 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S";
@@ -1054,7 +1060,7 @@ fn auxRead(sys: *ExecBase, dl: *DosBase, millis: u32, request: *rtg.tags.RtgAmdA
         });
         return dos.RETURN_ERROR;
     }
-    const results = [_][*:0]const u8{ "replied", "an unknown failure", "a reply that could not be read", "no reply in time", "nothing plugged in", "the channel busy", "refused", "a broken reply" };
+    const results = [_][*:0]const u8{ "replied", "an unknown failure", "a reply that could not be read", "no reply in time", "nothing plugged in", "the channel busy", "refused", "a broken reply", "the engine stuck" };
     _ = Printf(dl, "AUX %u at %lx: %s, reply %x, %u bytes\n", .{
         request.instance,
         @as(u64, request.address),
@@ -1105,9 +1111,19 @@ fn edidRead(sys: *ExecBase, dl: *DosBase, millis: u32, request: *rtg.tags.RtgAmd
         _ = Printf(dl, "No read: error %ld\n", .{@as(i64, result)});
         return dos.RETURN_ERROR;
     }
-    const read_ok = if (request.kind == amdgpu.GPUCONNECTOR_DISPLAYPORT) request.result == rtg.tags.RTG_AMD_AUX_OK and request.answer == 0 else request.result == rtg.tags.RTG_AMD_DDC_OK;
+    const over_aux = request.kind == amdgpu.GPUCONNECTOR_DISPLAYPORT and request.adaptor == rtg.tags.RTG_AMD_ADAPTOR_NONE;
     if (request.kind == amdgpu.GPUCONNECTOR_DISPLAYPORT) {
-        const results = [_][*:0]const u8{ "read", "an unknown failure", "a reply that could not be read", "no reply in time", "nothing plugged in", "the channel busy", "refused", "a broken reply" };
+        const adaptors = [_][*:0]const u8{ "a DisplayPort sink", "an adaptor for DVI", "an adaptor for HDMI", "an adaptor for HDMI that does not give its name" };
+        _ = Printf(dl, "On it: %s", .{adaptors[@min(request.adaptor, adaptors.len - 1)]});
+        if (!over_aux) _ = Printf(dl, ", TMDS up to %u kHz", .{request.adaptor_khz});
+        _ = Printf(dl, "\n", .{});
+    }
+    const read_ok = if (over_aux) request.result == rtg.tags.RTG_AMD_AUX_OK and request.answer == 0 else request.result == rtg.tags.RTG_AMD_DDC_OK;
+    if (over_aux) {
+        const results = [_][*:0]const u8{ "read", "an unknown failure", "a reply that could not be read", "no reply in time", "nothing plugged in", "the channel busy", "refused", "a broken reply", "the engine stuck" };
+        _ = Printf(dl, "Capabilities: %s, answer %x, %u transactions over %u ms\n", .{ results[@min(request.caps_result, results.len - 1)], request.caps_answer, request.caps_tries, request.caps_ms });
+        printBytes(dl, "  receiver ", &request.receiver_caps);
+        printBytes(dl, "  repeaters", &request.repeater_caps);
         _ = Printf(dl, "EDID over AUX: %s, answer %x, %u bytes\n", .{ results[@min(request.result, results.len - 1)], request.answer, request.bytes });
         const names = [_][*:0]const u8{ "control", "arbitration", "status", "receive" };
         for (names, 0..) |name, index| {
@@ -1142,6 +1158,13 @@ fn edidRead(sys: *ExecBase, dl: *DosBase, millis: u32, request: *rtg.tags.RtgAmd
         _ = Printf(dl, "\n", .{});
     }
     return if (read_ok) dos.RETURN_OK else dos.RETURN_WARN;
+}
+
+/// `name` and `bytes` in hex on a line.
+fn printBytes(dl: *DosBase, name: [*:0]const u8, bytes: []const u8) void {
+    _ = Printf(dl, "%s", .{name});
+    for (bytes) |byte| _ = Printf(dl, " %02x", .{@as(u32, byte)});
+    _ = Printf(dl, "\n", .{});
 }
 
 /// The picture's checksum read with the watchdog armed, and printed.
@@ -2968,8 +2991,8 @@ fn wholeCheck(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInf
     const fill_after = ab.WaitGPUDMA(dma_filled, 0);
     const untouched = wordsHolding(fill_words, whole_fill_words, 0);
     _ = Printf(dl, "  the DMA engine's poll %s and fill %s (neither done meant), %u of the fill's %u words untouched; the last DMA job given up %u (%u meant); the block reset %u times here, by either queue's state %u (1 meant)\n", .{
-        doneOr(poll_after),                                    doneOr(fill_after),                              untouched,
-        whole_fill_words,                                      dma_after.given_up,                              dma_filled,
+        doneOr(poll_after),                                        doneOr(fill_after),                                untouched,
+        whole_fill_words,                                          dma_after.given_up,                                dma_filled,
         compute_after.block_resets -% compute_before.block_resets, dma_after.block_resets -% dma_before.block_resets,
     });
     if (poll_after or fill_after or untouched != whole_fill_words or dma_after.given_up != dma_filled) all_right.* = false;

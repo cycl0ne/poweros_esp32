@@ -306,7 +306,9 @@ pub const RTG_AMD_AUX_BY_CONTROLLER: u32 = 1;
 
 /// An RtgAmdAux's `result`: the sink replied; else why it did not - no
 /// reply that could be read, none in time, nothing plugged into the
-/// socket, the channel busy, the transaction refused, the reply broken.
+/// socket, the channel busy, the transaction refused, the reply broken,
+/// or the engine stuck: its done flag set after it was acknowledged and
+/// after the engine was reset, so that it sends nothing.
 pub const RTG_AMD_AUX_OK: u32 = 0;
 pub const RTG_AMD_AUX_UNKNOWN: u32 = 1;
 pub const RTG_AMD_AUX_BAD_REPLY: u32 = 2;
@@ -315,6 +317,7 @@ pub const RTG_AMD_AUX_UNPLUGGED: u32 = 4;
 pub const RTG_AMD_AUX_BUSY: u32 = 5;
 pub const RTG_AMD_AUX_REFUSED: u32 = 6;
 pub const RTG_AMD_AUX_PROTOCOL: u32 = 7;
+pub const RTG_AMD_AUX_STUCK: u32 = 8;
 
 /// One AUX transaction for RTGCTRL_AMD_AUX: the socket's AUX channel (its
 /// DDC line's number, GetGPUConnector's `ddc` & 0xF), the kind, a write
@@ -358,6 +361,14 @@ pub const RTG_AMD_DDC_TOO_LONG: u32 = 5;
 /// How many bytes of EDID an RtgAmdEdid holds: four blocks.
 pub const RTG_AMD_EDID_BYTES = 512;
 
+/// An RtgAmdEdid's `adaptor` on a DisplayPort connector: none - a
+/// DisplayPort sink of its own - or an adaptor for DVI, for HDMI, or for
+/// HDMI that does not give the name such an adaptor gives (dual mode).
+pub const RTG_AMD_ADAPTOR_NONE: u32 = 0;
+pub const RTG_AMD_ADAPTOR_DVI: u32 = 1;
+pub const RTG_AMD_ADAPTOR_HDMI: u32 = 2;
+pub const RTG_AMD_ADAPTOR_HDMI_UNNAMED: u32 = 3;
+
 /// One connector's monitor for RTGCTRL_AMD_EDID: the connector (its index
 /// as GetGPUConnector counts them, or RTG_AMD_BOARDS_CONNECTOR) and,
 /// filled in, its kind (GPUCONNECTOR_*), its DDC and hot-plug lines (0
@@ -368,6 +379,15 @@ pub const RTG_AMD_EDID_BYTES = 512;
 /// arbitration and status, the line's status, speed and setup, the
 /// reference's divider and the line's pads before and after - over AUX,
 /// the AUX engine's control, arbitration, status and receive registers.
+/// Over AUX also the sink's capabilities, read before the EDID, which is
+/// read only where they read: its receiver's (its first 16 DPCD bytes)
+/// and the repeaters' on its cable (10 bytes from F0000h), how their read
+/// went - an RTG_AMD_AUX_* with the sink's last answer - and how many
+/// transactions it took over how many milliseconds. On a DisplayPort
+/// connector whose pins say an adaptor for HDMI or DVI is plugged in, the
+/// `adaptor` (RTG_AMD_ADAPTOR_*) and the fastest TMDS clock it takes in
+/// kHz; the EDID is then read over the DDC line by the I2C engine, as on
+/// HDMI, and `result`, `found` and `after` are the I2C engine's.
 pub const RtgAmdEdid = extern struct {
     connector: u32 = RTG_AMD_BOARDS_CONNECTOR,
     kind: u32 = 0,
@@ -380,6 +400,14 @@ pub const RtgAmdEdid = extern struct {
     found: [8]u32 = @splat(0),
     after: [8]u32 = @splat(0),
     edid: [RTG_AMD_EDID_BYTES]u8 = @splat(0),
+    receiver_caps: [16]u8 = @splat(0),
+    repeater_caps: [10]u8 = @splat(0),
+    caps_result: u32 = 0,
+    caps_answer: u32 = 0,
+    caps_tries: u32 = 0,
+    caps_ms: u32 = 0,
+    adaptor: u32 = RTG_AMD_ADAPTOR_NONE,
+    adaptor_khz: u32 = 0,
 };
 
 /// How far RTGCTRL_AMD_PIPE got: nothing done, the stream taken, the

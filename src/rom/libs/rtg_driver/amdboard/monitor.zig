@@ -10,9 +10,14 @@
 //! What is on it: whether its hot-plug line senses a monitor, and that
 //! monitor's EDID, read over its DDC line by the engine's I2C engine for
 //! an HDMI or DVI connector (`i2c.zig`), by I2C over the line's AUX
-//! channel for a DisplayPort one (`aux.zig`). A connector without a
-//! hot-plug line is taken to have a monitor where an EDID reads. The
-//! board's `detect` and RTGCTRL_AMD_EDID both ask here, one at a time.
+//! channel for a DisplayPort one (`aux.zig`) - there after the sink's
+//! capabilities, and only where they read. A DisplayPort socket's pins
+//! are sensed first: where an adaptor for HDMI or DVI (dual mode) pulls
+//! its clock pin up, the monitor behind it is read over the DDC line by
+//! the I2C engine, as on an HDMI connector, and the adaptor's own bytes
+//! say what it is (`adaptorOf`). A connector without a hot-plug line is
+//! taken to have a monitor where an EDID reads. The board's `detect` and
+//! RTGCTRL_AMD_EDID both ask here, one at a time.
 
 const sdk = @import("sdk");
 const amdgpu = sdk.resources.amdgpu;
@@ -81,8 +86,65 @@ pub fn readsOverAux(on: Connector) bool {
 /// whichever way it speaks; 0 for a connector that speaks neither.
 fn readEdid(engine: dcn.Engine, on: Connector, into: []u8) u32 {
     if (readsOverI2c(on)) return i2c.readEdid(engine, on.ddc_line, into).bytes;
-    if (readsOverAux(on)) return aux.readEdid(engine, on.ddc_line, into).bytes;
+    if (readsOverAux(on)) {
+        if (!i2c.clockHeldLow(engine, on.ddc_line)) return i2c.readEdid(engine, on.ddc_line, into).bytes;
+        var caps: aux.Capabilities = .{};
+        return readOverAux(engine, on, &caps, into).bytes;
+    }
     return 0;
+}
+
+/// What an adaptor on a DisplayPort socket is, and the fastest TMDS
+/// clock it takes in kHz.
+pub const Adaptor = struct {
+    kind: u32 = tags.RTG_AMD_ADAPTOR_NONE,
+    khz: u32 = 0,
+};
+
+/// The name an adaptor for HDMI gives in its first 16 bytes, and its
+/// end; a type 2 adaptor's mark at 16 and its fastest TMDS clock at 29,
+/// in steps of 2.5 MHz, from 25 to 600 MHz; the clocks of one that names
+/// none and of one for HDMI that gives no clock of its own.
+const adaptor_name = "DP-HDMI ADAPTOR";
+const adaptor_name_end = 0x04;
+const adaptor_type2_at = 0x10;
+const adaptor_type2_mark = 0xA0;
+const adaptor_clock_at = 0x1D;
+const adaptor_least_mhz = 25;
+const adaptor_most_mhz = 600;
+const dvi_adaptor_khz = 165_000;
+const hdmi_adaptor_khz = 340_000;
+
+/// What an adaptor's 32 bytes say it is - `answered` false where nothing
+/// answered at its place, an adaptor for DVI. A type 2 adaptor gives its
+/// fastest clock, and is one for DVI where the clock is past the range;
+/// one for HDMI names itself, its fourth letter not held to it, and a
+/// type 1 adaptor is held only to the name's end. One for HDMI is good
+/// for 340 MHz where it gives no clock, one for DVI for 165.
+pub fn adaptorOf(bytes: *const [i2c.adaptor_bytes]u8, answered: bool) Adaptor {
+    if (!answered) return .{ .kind = tags.RTG_AMD_ADAPTOR_DVI, .khz = dvi_adaptor_khz };
+    const type2 = bytes[adaptor_type2_at] == adaptor_type2_mark;
+    var named = bytes[adaptor_name.len] == adaptor_name_end;
+    if (type2) {
+        for (adaptor_name, 0..) |letter, index| {
+            if (index != 3 and bytes[index] != letter) named = false;
+        }
+    }
+    const khz: u32 = if (named) hdmi_adaptor_khz else dvi_adaptor_khz;
+    const kind = if (named) tags.RTG_AMD_ADAPTOR_HDMI else tags.RTG_AMD_ADAPTOR_HDMI_UNNAMED;
+    if (!type2) return .{ .kind = kind, .khz = khz };
+    const steps: u32 = bytes[adaptor_clock_at];
+    const mhz = steps * 2 + steps / 2;
+    if (mhz < adaptor_least_mhz or mhz > adaptor_most_mhz) return .{ .kind = tags.RTG_AMD_ADAPTOR_DVI, .khz = khz };
+    return .{ .kind = kind, .khz = mhz * 1000 };
+}
+
+/// A DisplayPort sink's capabilities into `caps`, then its EDID into
+/// `into` where they read; else no bytes, and their read's last reply.
+fn readOverAux(engine: dcn.Engine, on: Connector, caps: *aux.Capabilities, into: []u8) aux.Edid {
+    aux.readCapabilities(engine, on.ddc_line, caps);
+    if (!aux.went(caps.reply)) return .{ .reply = caps.reply };
+    return aux.readEdid(engine, on.ddc_line, into);
 }
 
 /// Whether a monitor is on the connector, as its hot-plug line senses
@@ -125,22 +187,70 @@ pub fn edid(engine: dcn.Engine, boards_own: Connector, into: *tags.RtgAmdEdid) i
     into.hpd_line = on.hpd_line;
     into.present = @intFromBool(present(engine, on) == true);
     into.bytes = 0;
+    into.adaptor = tags.RTG_AMD_ADAPTOR_NONE;
+    if (readsOverAux(on) and !i2c.clockHeldLow(engine, on.ddc_line)) {
+        var own: [i2c.adaptor_bytes]u8 = @splat(0);
+        const adaptor = adaptorOf(&own, i2c.readAdaptor(engine, on.ddc_line, &own));
+        into.adaptor = adaptor.kind;
+        into.adaptor_khz = adaptor.khz;
+        return readOverI2c(engine, on, into);
+    }
     if (readsOverAux(on)) {
         aux.read(engine, on.ddc_line, into.found[0..4]);
-        const read = aux.readEdid(engine, on.ddc_line, &into.edid);
+        var caps: aux.Capabilities = .{};
+        const read = readOverAux(engine, on, &caps, &into.edid);
         aux.read(engine, on.ddc_line, into.after[0..4]);
         into.bytes = read.bytes;
         into.result = read.reply.result;
         into.answer = read.reply.answer;
+        into.receiver_caps = caps.receiver;
+        into.repeater_caps = caps.repeaters;
+        into.caps_result = caps.reply.result;
+        into.caps_answer = caps.reply.answer;
+        into.caps_tries = caps.tries;
+        into.caps_ms = @intCast(@min(caps.us / 1000, 0xffff_ffff));
         return err.RTGERR_OK;
     }
     if (!readsOverI2c(on)) return err.RTGERR_NOT_SUPPORTED;
+    return readOverI2c(engine, on, into);
+}
+
+/// The monitor on the connector's DDC line read by the I2C engine into
+/// `into`, with the engine's registers before and after.
+fn readOverI2c(engine: dcn.Engine, on: Connector, into: *tags.RtgAmdEdid) i32 {
     i2c.read(engine, on.ddc_line, &into.found);
     const read = i2c.readEdid(engine, on.ddc_line, &into.edid);
     i2c.read(engine, on.ddc_line, &into.after);
     into.bytes = read.bytes;
     into.result = @intFromEnum(read.result);
     return err.RTGERR_OK;
+}
+
+test "an adaptor's bytes say what it is" {
+    const testing = @import("std").testing;
+    var own: [i2c.adaptor_bytes]u8 = @splat(0);
+    // Nothing at its place: DVI, 165 MHz.
+    try testing.expectEqual(Adaptor{ .kind = tags.RTG_AMD_ADAPTOR_DVI, .khz = 165_000 }, adaptorOf(&own, false));
+    // A type 1 adaptor for HDMI, named: 340 MHz; without the name's end, unnamed at 165.
+    @memcpy(own[0..adaptor_name.len], adaptor_name);
+    own[adaptor_name.len] = adaptor_name_end;
+    try testing.expectEqual(Adaptor{ .kind = tags.RTG_AMD_ADAPTOR_HDMI, .khz = 340_000 }, adaptorOf(&own, true));
+    own[adaptor_name.len] = 0;
+    try testing.expectEqual(Adaptor{ .kind = tags.RTG_AMD_ADAPTOR_HDMI_UNNAMED, .khz = 165_000 }, adaptorOf(&own, true));
+    // A type 2 adaptor gives its clock: 120 steps are 300 MHz; its
+    // fourth letter is not held to the name, the others are.
+    own[adaptor_name.len] = adaptor_name_end;
+    own[adaptor_type2_at] = adaptor_type2_mark;
+    own[adaptor_clock_at] = 120;
+    own[3] = 'X';
+    try testing.expectEqual(Adaptor{ .kind = tags.RTG_AMD_ADAPTOR_HDMI, .khz = 300_000 }, adaptorOf(&own, true));
+    own[4] = 'X';
+    try testing.expectEqual(Adaptor{ .kind = tags.RTG_AMD_ADAPTOR_HDMI_UNNAMED, .khz = 300_000 }, adaptorOf(&own, true));
+    // A clock past 600 MHz or under 25: an adaptor for DVI.
+    own[adaptor_clock_at] = 250;
+    try testing.expectEqual(tags.RTG_AMD_ADAPTOR_DVI, adaptorOf(&own, true).kind);
+    own[adaptor_clock_at] = 9;
+    try testing.expectEqual(tags.RTG_AMD_ADAPTOR_DVI, adaptorOf(&own, true).kind);
 }
 
 /// Whether `timings` are those the pipe is scanning: its picture, and a
