@@ -1753,9 +1753,13 @@ by its kind, numbered where the BIOS lists more than one of it: on the
 NucBox K6 `amd.0` "DP 1", `amd.1` "HDMI" and `amd.2` "DP 2". The board
 of the connector the firmware lit takes over its picture
 (`RTGBF_ADOPTED`), so the library lists it first; its own mode, for
-while no monitor names one, is that picture, which its pipe goes on
-scanning, so what it shows stays as its monitor goes. The others start
-dark, each naming the monitor on its connector. Where the display reads a
+while no monitor names one, is that picture: its pipe goes on scanning
+it, or - where the board was put in a mode of another size - is set at
+the standard's timing for that size at 60 Hz, so the board stays in a
+mode as its monitor goes. A DisplayPort socket with nothing on it has no
+link to set: there the pipe goes on as it runs, and is set for the
+monitor that comes. The others start dark, each naming the
+monitor on its connector. Where the display reads a
 program's buffers through the engine's page table (`RTGBF_DIRECT_FLIP`),
 each of them takes the modes its monitor names on an HDMI or DVI link -
 as the lit board's connector does, below - and lights a pipe of its own

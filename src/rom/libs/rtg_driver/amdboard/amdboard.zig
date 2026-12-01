@@ -20,13 +20,17 @@
 //! (on the NucBox K6 `amd.0` "DP 1", `amd.1` "HDMI", `amd.2` "DP 2"). The
 //! board of the connector whose PHY drives the link the firmware lit
 //! takes over its picture (`RTGBF_ADOPTED`, which the library lists ahead
-//! of the others); its own mode is that picture, named by its size alone,
-//! which its pipe scans while it scans a picture of that size - so what
-//! it shows stays as it is while no monitor is on its connector. The
-//! rest are dark: each names the monitor on its
-//! connector and takes no mode (`dark_ops`) - but where the display reads
-//! the machine's memory through the engine's page table and planes can be
-//! lit, each lights a pipe of its own as it is first shown.
+//! of the others); its own mode is that picture, named by its size alone:
+//! its pipe goes on scanning it while it scans a picture of that size, so
+//! what it shows stays as it is while no monitor is on its connector;
+//! where the board was put in a mode of another size, the pipe is set at
+//! the standard's timing for that size at 60 Hz - but on a DisplayPort
+//! socket with nothing on it, which has no link to set, it goes on as it
+//! runs until a monitor comes, and is set for that. The rest are dark:
+//! each names the monitor on its connector and takes no mode
+//! (`dark_ops`) - but where the display reads the machine's memory
+//! through the engine's page table and planes can be lit, each lights a
+//! pipe of its own as it is first shown.
 //!
 //! **A board lit from cold** (`cold_ops`) takes the modes its monitor
 //! names on a TMDS link as the lit board does, worked out on the pipe it
@@ -306,7 +310,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 43;
+const REVISION = 44;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -1640,7 +1644,10 @@ fn rowBytes(screen: *const Screen, width: u32) u32 {
 
 /// The board's one op for what is on the glass (`RtgShow`): put in the
 /// mode where the library says it is to be - set where the pipe scans
-/// another, a pipe lit for it on a board lit from cold (`lightPipe`) -
+/// another, the firmware's picture, which names no timing, at the
+/// standard's for its size, and on a DisplayPort socket with nothing on
+/// it not at all; a pipe lit for it on a board lit from cold
+/// (`lightPipe`) -
 /// the display reading the first of its two frames, which rtg.library
 /// has made the whole picture in. Its pictures after that reach it
 /// through `flipOp`, but for bands the library hands over to be read by
@@ -1661,6 +1668,12 @@ fn showOp(board: *rtg.RtgBoard, what: *const rtg.RtgShow) callconv(.c) i32 {
     if (shown.format != screen.format or shown.pitch != rowBytes(screen, shown.width)) return err.RTGERR_BAD_MODE;
     const start = what.frame orelse return err.RTGERR_BAD_ARG;
     if (start.pixels == null) return err.RTGERR_BAD_ARG;
+    // The timing the pipe runs once shown, which the display's sums
+    // take: the mode's own. The firmware's picture names no clock: the
+    // pipe keeps the timing it runs where it scans that size, and is set
+    // at the standard's for the size where it scans another.
+    var standard: rtg.RtgTimings = .{};
+    var runs: ?*const rtg.RtgTimings = if (what.timings.pixel_clock_hz != 0) what.timings else null;
     if (screen.own_pipe) {
         // Lit again for another mode, and for a monitor that takes the
         // other kind of link: HDMI's packets - its sound, its infoframe -
@@ -1670,14 +1683,29 @@ fn showOp(board: *rtg.RtgBoard, what: *const rtg.RtgShow) callconv(.c) i32 {
             if (code != err.RTGERR_OK) return code;
         }
     } else if (!scans(screen, what.timings)) {
-        const code = setMode(screen, what.timings);
-        if (code != err.RTGERR_OK) return code;
+        if (runs == null and !monitor.carriesTmds(screen.connector)) {
+            // The firmware's picture on a DisplayPort socket with nothing
+            // on it: no link to set a timing on, and no monitor to see
+            // one. The pipe goes on as it runs, and the mode the monitor
+            // that comes is put in is set.
+            exec.kprintf(screen.sys, "%s: nothing on %s to set %dx%d for: its pipe goes on at %dx%d until a monitor comes\n", .{
+                MODULE_NAME,
+                screen.board.info.label orelse @as([*:0]const u8, "a board"),
+                what.timings.h_active,
+                what.timings.v_active,
+                screen.dcn.width,
+                screen.dcn.height,
+            });
+        } else {
+            if (runs == null) {
+                if (!drivers(screen).FindStandardTimings(what.timings.h_active, what.timings.v_active, 60, &standard)) return err.RTGERR_BAD_MODE;
+                runs = &standard;
+            }
+            const code = setMode(screen, runs.?);
+            if (code != err.RTGERR_OK) return code;
+        }
     }
-    // The timing the pipe runs, which the display's sums take: the
-    // firmware's picture, which names no clock, keeps the one the pipe
-    // was last shown with.
-    const timed = what.timings.pixel_clock_hz != 0;
-    if (timed) screen.timings = what.timings.*;
+    if (runs) |timings| screen.timings = timings.*;
     // The link's sound for the mode - its clock and the numbers the
     // monitor rebuilds it from at the mode's pixel clock, and what the
     // monitor plays - or on waking where the monitor sleeps.
@@ -1687,7 +1715,7 @@ fn showOp(board: *rtg.RtgBoard, what: *const rtg.RtgShow) callconv(.c) i32 {
     // which sends none.
     if (!screen.asleep) coloursFor(screen);
     screen.mode_id = shown.id;
-    if (timed) screen.pixel_clock_hz = shown.pixel_clock_hz;
+    if (runs) |timings| screen.pixel_clock_hz = timings.pixel_clock_hz;
     screen.width = shown.width;
     screen.height = shown.height;
     screen.pitch = shown.pitch;
