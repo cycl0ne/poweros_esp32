@@ -4533,6 +4533,42 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - FragDepth of a NaN, which Vulkan leaves undefined, is 0 on the cores and whatever the TLB makes of it on the V3D (*facet-wide*).
   - A fragment function shipped without words writes no depth: nothing in its entry says it does (*facet-wide*).
 
+**Done in 1.282: the built-in SampleMask, an output's and an input's,** which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslc writes it for `gl_SampleMask` and `gl_SampleMaskIn`, an array of one 32-bit integer either way.
+- **The output** is vtn's FRAG_RESULT_SAMPLE_MASK (vtn_variables.c:1019-1023): the variable of the function's own copied out where the program ends, as FragDepth is.
+  - emit_frag_end ANDs it with MSF and sets the samples with SETMSF before the TLB is written (nir_to_vir.c:2043-2048). v3dv never sets ignore_sample_mask (:2607-2610).
+  - It promotes no program that writes it to early tests (:2076): Z is written through and early Z is off, unless EarlyFragmentTests is declared.
+- **The input** is SYSTEM_VALUE_SAMPLE_MASK_IN (vtn_variables.c:1024-1029), load_sample_mask_in's MSF where it is loaded (nir_to_vir.c:3740-3742).
+- **The cores** take the output from the words shipped beside the function (`spirv.Seen.writes_sample_mask`), as llvmpipe goes by FRAG_RESULT_SAMPLE_MASK (lp_state_fs.c:772-776).
+  - A function whose words write it writes each pixel's mask into `shader.Fragments.sample_masks`. The samples it clears are dropped after it, its depth waiting as for a discard.
+  - At one sample a pixel, bit 0 keeps the pixel: lavapipe's no_ms_sample_mask_out (lvp_execute.c:6365, lp_state_fs.c:1242-1246). At four, bit s keeps sample s (:1339-1350).
+  - Under EarlyFragmentTests the depth is written before the function and only the colours are cut (:1452-1466).
+  - A pipeline whose words write it has no depth pre-pass.
+  - `shader.Fragments.sampleMaskIn` gives each pixel's SampleMaskIn: the samples its triangle covers under the pipeline's sample mask, before the tests (lp_state_fs.c:861-876), and 1 at one sample a pixel (:877-885).
+- **The pipeline reads its fragment words against `spirv.reading_profile`**, which refuses nothing a well-formed module holds, for FragDepth, EarlyFragmentTests and SampleMask. At 1.281 it read them against the library's own profile, so a module of integer arithmetic (glslc's SampleMaskIn, converted to a float) faulted there and was taken to write no depth and no mask.
+- **Refused** (*V3D-only*): a second SampleMask output or input. SampleMask on anything but an array of one integer is a type fault, and an index past its one element a fault of the body, neither of which a valid module holds.
+- **The references,** 4: glslc_sample_mask, FacetBoth's, which writes 5 or 2 by the colour's red; glslc_sample_mask_in, SampleMaskIn over 15 as the red; glslc_sample_mask_both, SampleMaskIn & 6 written; glslc_sample_mask_early, the first under EarlyFragmentTests.
+- **The host tests,** two new in the V3D's module, two in the library's, and `spirv.look`'s own grown:
+  - through Mesa's back end: SETMSF of the mask ANDed with MSF before the TLB write, Z written and early Z off; MSF read for SampleMaskIn, with no SETMSF and no Z; both; and under EarlyFragmentTests no Z, early Z on;
+  - SampleMask on a vec4, on a third variable, and on two outputs, refused;
+  - on the cores, at one sample a pixel and at four: a quad whose function writes masks in bands, between a blue quad behind and a green one in front, keeping the samples its mask keeps and its depth only there; under EarlyFragmentTests its depth in all; and SampleMaskIn, each pixel's samples covered, a blue triangle in front not taken from it;
+  - the reading profile takes a module the library's own refuses, and a module that is not one is still a fault.
+- **The tests.** The V3D's are 578, two new (576 at 1.281). `zig build test` counts 5039 (5035). The gate's SPIR-V step has 547 modules, none refused (543).
+- **Mutations,** 23, each failing a test:
+  - The V3D's 10: no SETMSF, the mask not ANDed with MSF, a program that writes it promoted, the mask taken as the depth, SampleMaskIn not MSF, the mask not copied out, two outputs taken, any type taken, the input not registered, and a third variable taken.
+  - `spirv.look`'s two: the output not seen, and an input seen as one.
+  - The cores' 11: the samples not cut, the depth not held back, EarlyFragmentTests ignored, any bit keeping a pixel, no coverage, the coverage taken after the tests, SampleMaskIn's bits out of order, a constant at one sample, the pipeline or the draw not told, and the pre-pass kept.
+  - Two passed or proved nothing at first. Two outputs passed because no test had two; the refusal test now patches the input of glslc_sample_mask_both into a second output. The coverage taken after the tests failed by compiling, leaving a name unused; restated as the tests' mask ANDed in, it fails the cores' test.
+- **FacetBoth 1.128:** "shipped sample mask", glslc's, at four samples a pixel and at one; "shipped sample mask in", at four and at one; and "shipped sample mask in, behind the near", at four, the near triangle drawn first.
+- **On the CM5** the kernel, the device tree and config.txt were f314's byte for byte, so f315 and f316 went on without BOOT and the board was restarted plainly from partition 2, with no Guru.
+  - FacetProbe passed its 1131 checks, as at 1.281.
+  - The new cases were 12, 3, 26 and 6 of 230400 apart. The four-sample ones' first pixels, 117,54 and 110,53, are those of "four samples, resolved in the pass" and the like. At one sample the V3D's MSF is 1, as llvmpipe's.
+  - "Behind the near" is 274 apart, along the near triangle's edges: see Left out.
+  - Every other line was as at 1.281: 451 and 454 cases, against 446 and 449.
+  - The raster's frame grew by 1152 bytes, the batch's masks and coverage, to 9872 at four samples a pixel (tools/stackdepth.py). Through the function pointers from the queue task down it is 12672 bytes deep before the shader function, below the draw's setup at 18016, which did not change: both within the task's 32 KiB.
+- **Left out.**
+  - A program that reads SampleMaskIn and writes no mask is promoted to early tests on the V3D, v3d's promotion not looking at the read (nir_to_vir.c:2072-2080). Its MSF is the coverage after early Z. Vulkan without PostDepthCoverage, and llvmpipe, take it before the depth test. A pixel a nearer triangle's edge crosses counts the hidden samples on the cores alone (*V3D-only*: v3d's own rule).
+  - A SampleMask declared and never stored into, which Vulkan leaves undefined, sets no SETMSF, where Mesa's temporary may write a 0 (*facet-wide*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -6785,7 +6821,6 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
   - Centroid, Invariant, Restrict, Aliased, Volatile, Coherent, Uniform, Component and NoContraction.
   - Index, which only dualSrcBlend's second colour has, and FPRoundingMode, which Vulkan allows only on a conversion to 16-bit floats.
   - GLSLShared and GLSLPacked, which Vulkan's environment forbids in any case.
-- **Built-ins:** a fragment program's SampleMask.
 - **Storage classes:** Image, which only OpImageTexelPointer points into.
 
 Each is facet-wide: the profile refuses it whatever the device. Taken since 1.266:
@@ -6801,6 +6836,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.279: OpSwitch, OpCopyMemory, OpInBoundsAccessChain and OpArrayLength, and the Private storage class. Still refused, whatever the device: a break before a case's end, and a switch in a loop.
 - At 1.280: the built-ins FrontFacing, HelperInvocation and PointCoord, and a vertex program's Position and PointSize on variables of their own rather than members of gl_PerVertex.
 - At 1.281: the built-in FragDepth, and the execution modes EarlyFragmentTests, DepthReplacing, DepthGreater, DepthLess and DepthUnchanged.
+- At 1.282: the built-in SampleMask, an output's and an input's.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 

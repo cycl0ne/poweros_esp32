@@ -9054,4 +9054,46 @@ pub const LIBRARY_VERSION = 1;
 /// cores and what the TLB makes of it on the V3D (facet-wide); a function
 /// shipped without words writes no depth, no entry word saying it does
 /// (facet-wide).
-pub const LIBRARY_REVISION = 281;
+///
+/// 282: **SampleMask, in and out** (docs/facet-vulkan10.md item 59), the
+/// built-in the V3D's profile refused, an array of one 32-bit integer
+/// either way:
+/// - out, vtn's FRAG_RESULT_SAMPLE_MASK (vtn_variables.c:1019-1023), the
+///   variable of the function's own copied out where the program ends as
+///   FragDepth is; emit_frag_end ANDs it with MSF and sets the samples
+///   with SETMSF before anything else (nir_to_vir.c:2043-2048), v3dv
+///   never setting ignore_sample_mask (:2607-2610), and promotes no
+///   program that writes it to early tests (:2076), so Z is written
+///   through and early Z is off unless EarlyFragmentTests is declared;
+/// - in, SYSTEM_VALUE_SAMPLE_MASK_IN (vtn_variables.c:1024-1029),
+///   load_sample_mask_in's MSF where it is loaded (nir_to_vir.c:
+///   3740-3742).
+/// The cores take the output from the words shipped beside the function
+/// (`spirv.Seen.writes_sample_mask`): a function whose words write it
+/// writes each pixel's mask into `shader.Fragments.sample_masks`, and
+/// the samples it clears are dropped after it, its depth waiting as for a
+/// discard, llvmpipe's depth modes for FRAG_RESULT_SAMPLE_MASK
+/// (lp_state_fs.c:772-776); at one sample a pixel bit 0 keeps the pixel,
+/// lavapipe's no_ms_sample_mask_out (lvp_execute.c:6365,
+/// lp_state_fs.c:1242-1246), at four bit s sample s (:1339-1350); under
+/// EarlyFragmentTests the depth is written before and only the colours
+/// are cut (:1452-1466). A pipeline whose words write it has no depth
+/// pre-pass. `shader.Fragments.sampleMaskIn` gives each pixel's
+/// SampleMaskIn: the samples its triangle covers under the pipeline's
+/// sample mask, before the tests (lp_state_fs.c:861-876), and 1 at one
+/// sample a pixel (:877-885).
+/// The pipeline reads its fragment words' FragDepth, EarlyFragmentTests
+/// and SampleMask against `spirv.reading_profile`, which refuses nothing
+/// a well-formed module holds: against the library's own profile, which
+/// it read at 1.281, a module of integer arithmetic faulted and was taken
+/// to write no depth.
+/// Left out: a program that reads SampleMaskIn and writes no mask is
+/// still promoted to early tests on the V3D, v3d's promotion not looking
+/// at the read (nir_to_vir.c:2072-2080), so its MSF is the coverage after
+/// early Z, where Vulkan without PostDepthCoverage and llvmpipe take it
+/// before the depth test: a pixel another triangle's edge crosses in
+/// front counts the hidden samples on the cores alone (V3D-only: v3d's
+/// own rule); a SampleMask declared and never stored into, undefined in
+/// Vulkan, sets no SETMSF, where Mesa's temporary may write a 0
+/// (facet-wide).
+pub const LIBRARY_REVISION = 282;

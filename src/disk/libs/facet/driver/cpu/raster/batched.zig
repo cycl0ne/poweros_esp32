@@ -271,6 +271,11 @@ pub const State = struct {
     /// EarlyFragmentTests, llvmpipe's EARLY_DEPTH_TEST | EARLY_DEPTH_WRITE
     /// (lp_state_fs.c:767-768; since 1.281).
     early_tests: bool = false,
+    /// The fragment function writes each pixel's sample mask
+    /// (`shader.Fragments.sample_masks`), SampleMask: the samples it
+    /// clears are dropped after it, and it drops them as `discards` drops
+    /// a pixel (`Batch.coverBySampleMask`, since 1.282).
+    writes_sample_mask: bool = false,
     /// Each colour the function wrote is given an alpha of one, after
     /// `alpha_to_coverage` has read its own (`alpha_to_one_enable`,
     /// `Batch.alphaToOne`; since 1.265).
@@ -365,6 +370,8 @@ const Shading = struct {
     /// The buffer's whole units, which a depth the function wrote is
     /// taken into (`setup.Depth.unitsOf`; since 1.281).
     units: f64,
+    /// `State.writes_sample_mask`. (Since 1.282.)
+    writes_sample_mask: bool,
     /// What a quad's samples are cut to at four samples a pixel, bit
     /// 4s + i sample s of its pixel i (`walk.sampleMask`): each of
     /// `State.sample_mask`'s four bits spread over its sample's four, as
@@ -538,8 +545,9 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
     // drops pixels does (lp_state_fs.c:772-776). Under early tests
     // neither holds the depth back: it is tested and written before the
     // function, a pixel it drops leaving it behind (:767-768; since
-    // 1.281).
-    const drops = (state.discards or state.alpha_to_coverage) and !state.early_tests;
+    // 1.281). A function that writes SampleMask drops what it clears as
+    // well (:774-775; since 1.282).
+    const drops = (state.discards or state.alpha_to_coverage or state.writes_sample_mask) and !state.early_tests;
     const shading = target.arena.create(Shading) orelse return error.OutOfMemory;
     shading.* = .{
         .fragment = state.fragment,
@@ -568,6 +576,7 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
         .alpha_to_one = state.alpha_to_one,
         .writes_depth = writes_depth,
         .units = whole,
+        .writes_sample_mask = state.writes_sample_mask,
         .sample_bits = sampleBits(state.sample_mask),
         .samples = state.samples,
         .fragments = state.fragments,
@@ -954,6 +963,7 @@ fn Rasterize(comptime kind: Test, comptime samples: u32, comptime Kept: type) ty
                     z_lower +%= two_steps;
                 }) {
                     var mask: u16 = if (samples == 1) 0 else walk.sampleMask(upper_runs, lower_runs, x) & sample_bits;
+                    const sampled = mask;
                     const covered = if (samples > 1) walk.pixelsOf(mask) else @as(u4, @intFromBool(upper.holds(x))) | @as(u4, @intFromBool(upper.holds(x + 1))) << 1 |
                         @as(u4, @intFromBool(lower.holds(x))) << 2 | @as(u4, @intFromBool(lower.holds(x + 1))) << 3;
                     var kept = covered;
@@ -1002,7 +1012,10 @@ fn Rasterize(comptime kind: Test, comptime samples: u32, comptime Kept: type) ty
                     }
                     if (kept == 0) continue;
                     batch.quads[count] = .{ .x = @intCast(x), .y = @intCast(y), .covered = covered, .kept = kept };
-                    if (samples > 1) batch.masks[count] = mask;
+                    if (samples > 1) {
+                        batch.masks[count] = mask;
+                        batch.coverage[count] = sampled;
+                    }
                     count += 1;
                     if (count == batch_quads) {
                         batch.count = count;
@@ -1195,6 +1208,13 @@ const Batch = struct {
     /// quad (since 1.105). In the depth's units, 32 bits each (since
     /// 1.223).
     depths: [batch_quads][4]u32,
+    /// What a function that writes SampleMask writes,
+    /// `shader.Fragments.sample_masks` (since 1.282).
+    sample_masks: [batch_quads][4]u32,
+    /// Each quad's samples covered at four samples a pixel, as `masks`
+    /// starts before the tests cut it: `shader.Fragments.coverage`, which
+    /// SampleMaskIn reads. Not written at one. (Since 1.282.)
+    coverage: [batch_quads]u16,
     /// Whether that is what happens, worked out once a triangle.
     deferred_depth: bool,
     /// The face of the triangle seen, for the tests made after the
@@ -1253,6 +1273,10 @@ const Batch = struct {
             // samples a pixel the walk holds its in the tile's
             // `batch_depths` and these are free (since 1.281).
             .depths = @ptrCast(&batch.depths),
+            .sample_masks = &batch.sample_masks,
+            // The samples each covers, at four samples a pixel (since
+            // 1.282).
+            .coverage = if (tile.samples > 1) &batch.coverage else null,
         };
         // A point's coordinate, moved to the tile's corner as the planes
         // are (since 1.280).
@@ -1326,6 +1350,9 @@ const Batch = struct {
         // After the coverage, which reads the alpha the function wrote
         // (lp_state_fs.c:1216-1230, after :1180-1214).
         if (batch.shading.alpha_to_one) batch.alphaToOne();
+        // The samples it kept of its SampleMask (lp_state_fs.c:1232-1256,
+        // after the alpha; since 1.282).
+        if (batch.shading.writes_sample_mask) batch.coverBySampleMask(samples);
         // The depths it wrote, which the tests are made at (since 1.281).
         if (batch.shading.writes_depth) batch.takeDepths(samples);
         // After it, not before: the quads' `kept` is what the function left.
@@ -1575,6 +1602,30 @@ const Batch = struct {
                 const parity = (i & 1) | ((row + (i >> 1)) & 1) << 1;
                 inline for (0..samples) |sample| {
                     if (8 * samples * alpha > 255 * dither[parity] + 2040 * sample) keep |= @as(u16, 1) << (4 * sample + i);
+                }
+            }
+            if (samples == 1) {
+                quad.kept &= @truncate(keep);
+            } else batch.masks[k] &= keep;
+        }
+    }
+
+    /// Each quad's pixels cut to those the sample mask the function wrote
+    /// keeps (`shader.Fragments.sample_masks`), SampleMask. At one sample
+    /// a pixel a pixel is kept where bit 0 is set, as lavapipe's
+    /// no_ms_sample_mask_out has llvmpipe kill it where it is not
+    /// (lvp_execute.c:6365, lp_state_fs.c:1242-1246); at four sample s of
+    /// pixel i is kept where bit s is, as llvmpipe ANDs each sample's mask
+    /// with that bit (:1339-1350). Under early tests the depth was written
+    /// in the walk, and only the colours are cut, as llvmpipe ANDs it in
+    /// after the depth there (:1452-1466). (Since 1.282.)
+    fn coverBySampleMask(batch: *Batch, comptime samples: u32) void {
+        @setRuntimeSafety(false);
+        for (batch.quads[0..batch.count], batch.sample_masks[0..batch.count], 0..) |*quad, written, k| {
+            var keep: u16 = 0;
+            inline for (0..4) |i| {
+                inline for (0..samples) |sample| {
+                    if (written[i] >> sample & 1 != 0) keep |= @as(u16, 1) << (4 * sample + i);
                 }
             }
             if (samples == 1) {

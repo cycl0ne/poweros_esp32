@@ -1885,6 +1885,35 @@ pub const Fragments = extern struct {
     /// whose SPIR-V does not write FragDepth must not write here at all.
     /// Since 1.281.
     depths: [*][4]f32 = undefined,
+    /// Where a function whose SPIR-V writes SampleMask writes each quad's
+    /// pixels' mask, in the order of `covered`'s bits: bit s keeps sample
+    /// s, and at one sample a pixel bit 0 the pixel, as lavapipe has
+    /// llvmpipe take it (lvp_execute.c:6365, lp_state_fs.c:1242-1246).
+    /// The samples it clears are dropped as a discard drops a pixel. Each
+    /// pixel's is undefined until the function writes it; one whose
+    /// SPIR-V does not write SampleMask must not write here at all. Since
+    /// 1.282.
+    sample_masks: [*][4]u32 = undefined,
+    /// Each quad's samples covered at four samples a pixel, before the
+    /// depth and stencil tests, bit 4s + i sample s of pixel i: what
+    /// `sampleMaskIn` reads. Null at one sample a pixel. Since 1.282.
+    coverage: ?[*]const u16 = null,
+
+    /// SPIR-V's SampleMaskIn of quad `k`'s pixels, in the order of
+    /// `covered`'s bits: the samples of each the triangle covers, bit s
+    /// sample s, cut to the pipeline's sample mask, as llvmpipe ORs each
+    /// sample's coverage into it before its tests (lp_state_fs.c:861-876);
+    /// and 1 at one sample a pixel, its constant there (:877-885). Since
+    /// 1.282.
+    pub inline fn sampleMaskIn(fragments: *const Fragments, k: usize) [4]u32 {
+        const coverage = fragments.coverage orelse return @splat(1);
+        const bits: u32 = coverage[k];
+        var made: [4]u32 = undefined;
+        inline for (&made, 0..) |*each, i| {
+            each.* = (bits >> i & 1) | (bits >> (4 + i) & 1) << 1 | (bits >> (8 + i) & 1) << 2 | (bits >> (12 + i) & 1) << 3;
+        }
+        return made;
+    }
 
     /// Where colour attachment `output`'s `count` quads of four words a
     /// pixel go, for a function that writes them (`values`). An `output`

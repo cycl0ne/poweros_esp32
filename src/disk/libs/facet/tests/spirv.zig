@@ -276,6 +276,14 @@ test "a type is declared once however often it is asked for" {
 
 // --- reading ---------------------------------------------------------------
 
+/// What `words` say of themselves, read against the reading profile.
+fn readOf(words: []const u32) spirv.Seen {
+    return switch (spirv.look(words, spirv.reading_profile)) {
+        .seen => |seen| seen,
+        .fault => |fault| std.debug.panic("refused: {s}", .{@tagName(fault)}),
+    };
+}
+
 fn seenOf(words: []const u32) spirv.Seen {
     return switch (spirv.look(words, spirv.facet_profile)) {
         .seen => |seen| seen,
@@ -317,6 +325,32 @@ test "what a module says about itself" {
     try std.testing.expect(early.writes_depth and early.early_fragment_tests);
     const early_dropping = seenOf(&glslc.glslc_early_discard);
     try std.testing.expect(!early_dropping.writes_depth and early_dropping.early_fragment_tests and early_dropping.discards);
+    try std.testing.expect(!depth.writes_sample_mask and !early_dropping.writes_sample_mask);
+
+    // SampleMask on an output, and on an input alone, which writes
+    // nothing; both ways in one module (since 1.282). The two that read
+    // the input convert and AND integers, which facet's own format does
+    // not hold: the library's profile refuses them, and the reading
+    // profile reads what they say.
+    const mask = seenOf(&glslc.glslc_sample_mask);
+    try std.testing.expect(mask.writes_sample_mask and !mask.writes_depth and !mask.discards);
+    const mask_early = seenOf(&glslc.glslc_sample_mask_early);
+    try std.testing.expect(mask_early.writes_sample_mask and mask_early.early_fragment_tests);
+    for ([_][]const u32{ &glslc.glslc_sample_mask_in, &glslc.glslc_sample_mask_both }, [_]bool{ false, true }) |words, writes| {
+        try std.testing.expectEqual(spirv.Fault.opcode_refused, spirv.look(words, spirv.facet_profile).fault);
+        try std.testing.expectEqual(writes, readOf(words).writes_sample_mask);
+    }
+    try std.testing.expect(readOf(&glslc.glslc_frag_depth).writes_depth);
+}
+
+test "the reading profile refuses nothing a module holds, and a module that is not one is still a fault (since 1.282)" {
+    const glslc = @import("../driver/v3d/glslc_reference.zig");
+    // An OpBitwiseAnd, which the library's profile refuses.
+    try std.testing.expect(spirv.look(&glslc.glslc_sample_mask_both, spirv.reading_profile) == .seen);
+    // Its first instruction of no words.
+    var cut = glslc.glslc_sample_mask_both;
+    cut[5] = 0x0000_0011;
+    try std.testing.expect(spirv.look(&cut, spirv.reading_profile).fault.malformed());
 }
 
 test "a module that is not one is refused, and says why" {
