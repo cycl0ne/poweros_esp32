@@ -1919,7 +1919,8 @@ blanked, the sink told to sleep and the PHY switched off, then the
 timing generator stopped - and brings it up after it: the timing
 generator's pixel clock the DP DTO's at the mode's clock, the sink told
 the stream's attributes (MSA: the mode's totals, start, syncs and size,
-8 bits a colour, RGB, the range), the link trained at its new size and
+8 bits a colour, RGB, the range) and the encoder set to pack the pixels
+so, whatever depth the firmware sent them at, the link trained at its new size and
 the stream sent. A link that does not train is sent the stream
 nonetheless, and the set is said on the log with how its training went. The fetcher's schedule is
 worked out for one plane of 32-bit pixels, unscaled, read at the

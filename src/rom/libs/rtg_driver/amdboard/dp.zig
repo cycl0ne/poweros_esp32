@@ -83,7 +83,10 @@
 //! picture's size; MISC0 8 bits a colour, RGB, its range - limited
 //! (CEA) or full - as it was, which `tellRange` sets; MISC1 neither
 //! colorimetry in a VSC packet nor Y-only; the secondary data packets
-//! not split.
+//! not split. The encoder packs the pixels as MISC0 says - RGB at 8 bits
+//! a colour, the frames' own - whatever it sent them at before: a
+//! firmware may light a monitor at 10 bits, and a sink told one depth
+//! and sent another shows nothing.
 //!
 //! Not done: a sink that asks to adjust the drive after its training
 //! (POST_LT_ADJ_REQ) is not granted it; FEC; 128b/132b links; repeaters
@@ -223,6 +226,11 @@ const back_enable: u32 = 1 << 0;
 /// half of a timing word; the secondary data packets split.
 const misc0_8_bits: u32 = 1 << 5 << 24;
 const misc0_limited: u32 = 1 << 3 << 24;
+/// The pixel format's encoding - RGB is 0 - and its component depth, in
+/// steps of 6, 8, 10, 12 and 16 bits a colour from 0: what MISC0 says.
+const pixel_encoding_mask: u32 = 0x7;
+const component_depth_mask: u32 = 0x7 << 24;
+const component_depth_8_bits: u32 = 1 << 24;
 const misc1_vsc: u32 = 1 << 6;
 const misc1_y_only: u32 = 1 << 7;
 const sync_goes_low: u32 = 1 << 15;
@@ -867,6 +875,8 @@ pub fn unblank(engine: dcn.Engine, front: u32, pixel_hz: u32, rate: u8) i32 {
 /// `attributes`, as the file's header says: the sink reads them each
 /// frame, once the stream is sent.
 pub fn tellTiming(engine: dcn.Engine, front: u32, attributes: mode.Attributes) void {
+    const format = at(engine, front, dp_pixel_format);
+    format.* = packedRgb8(format.*);
     const colorimetry = at(engine, front, dp_msa_colorimetry);
     colorimetry.* = (colorimetry.* & misc0_limited) | misc0_8_bits;
     at(engine, front, dp_msa_misc).* &= ~(misc1_vsc | misc1_y_only);
@@ -877,6 +887,12 @@ pub fn tellTiming(engine: dcn.Engine, front: u32, attributes: mode.Attributes) v
     at(engine, front, dp_msa_timing_syncs).* = (h_low | attributes.h_sync) << msa_high_shift | v_low | attributes.v_sync;
     at(engine, front, dp_msa_timing_size).* = attributes.width << msa_high_shift | attributes.height;
     at(engine, front, dp_sec_framing4).* &= ~sdp_splitting;
+}
+
+/// The encoder's pixel format `word` with the pixels packed as RGB at 8
+/// bits a colour, its other fields kept.
+fn packedRgb8(word: u32) u32 {
+    return (word & ~(pixel_encoding_mask | component_depth_mask)) | component_depth_8_bits;
 }
 
 /// The stream on front end `front` said to be in the limited (CEA) range,
@@ -987,6 +1003,15 @@ test "the sink's waits, its equalization pattern, the pattern's value" {
     try testing.expectEqual(@as(u8, 0x21), patternByte(1));
     try testing.expectEqual(@as(u8, 0x23), patternByte(3));
     try testing.expectEqual(@as(u8, 0x07), patternByte(4));
+}
+
+test "the pixels packed at the depth the stream's attributes say" {
+    // The firmware's stream on the box's USB-C screen: 10 bits a colour.
+    try testing.expectEqual(@as(u32, 0x0100_0000), packedRgb8(0x0200_0000));
+    // Two pixels a clock kept, YCbCr made RGB.
+    try testing.expectEqual(@as(u32, 0x4100_0000), packedRgb8(0x4300_0002));
+    // MISC0's depth (its bits 7:5) and the encoder's in the same steps.
+    try testing.expectEqual(component_depth_8_bits >> 24, misc0_8_bits >> 24 >> 5);
 }
 
 test "the stream's M, the rates and lanes taken" {
