@@ -142,6 +142,7 @@ exec.library/ShareWork
 exec.library/Signal
 exec.library/SignalWaitable
 exec.library/SpinUs
+exec.library/StackRun
 exec.library/UnlockCoreTasks
 exec.library/UnlockExecList
 exec.library/UptimeUs
@@ -4808,7 +4809,9 @@ exec.library/WaitPort
 
    NOTES
 	This is how a command gets a big stack without being a task of its own -
-	dos's `RunCommand` is the caller that matters.
+	dos's `RunCommand` is the caller that matters. It is StackRun on a
+	block made for the call; code that runs often on a big stack keeps a
+	block and calls StackRun, which allocates nothing.
 
 	A stack cannot simply be swapped under compiled code here, because the
 	register windows have to be spilled and the caller's save area moved
@@ -4820,7 +4823,7 @@ exec.library/WaitPort
 	None known.
 
    SEE ALSO
-	`CreateTask`, `AddTask`
+	`StackRun`, `CreateTask`, `AddTask`
 
    EXAMPLES
 	    const rc = sys.NewStackRun(&runIt, ctx, 16 * 1024);
@@ -7825,6 +7828,81 @@ exec.library/WaitPort
 	    setReset(part, true);
 	    sys.SpinUs(10);
 	    setReset(part, false);
+exec.library/StackRun                                    exec.library/StackRun
+
+   NAME
+	StackRun -- Runs a function on a stack the caller gives, and comes back.
+
+   SYNOPSIS
+	    fn StackRun(base: *ExecBase, code: sdk.exec.StackFn, arg: ?*anyopaque,
+	        stack: *anyopaque, stack_size: u32) i32
+
+   SINCE
+	1.49. LVO -628.
+
+   INPUTS
+	- `code` - what to run. It is handed `arg` and answers an `i32`.
+	- `arg` - passed through untouched.
+	- `stack` - the block that is the stack, by its lowest byte.
+	- `stack_size` - the block's bytes. The part from its first 16-byte
+	  boundary to its last is the stack, and must be at least a task's
+	  smallest (1 KiB).
+
+   RESULT
+	What `code` answered, or -1 if the block is too small for a stack -
+	and then `code` was not run.
+
+   BEHAVIOR
+	As NewStackRun, on the caller's block rather than on one made for the
+	call: the running task's `sp_lower` and `sp_upper` follow the block
+	while the code runs and are put back afterwards, so anything that
+	checks how much stack is left sees the right one. It is a call, not a
+	task: the same task runs `code`, on different memory, and control
+	comes back when it returns.
+
+	**The block is guarded** as NewStackRun's stack is: its bottom words
+	are written with the guard - a wide one while memory debugging is on
+	and the block is 4 KiB or more - the dispatcher checks them while
+	`code` runs, and this call checks them once more when it returns. A
+	block `code` ran past the end of is a dead-end alert, `AN_StackProbe`,
+	rather than memory quietly written over below it.
+
+	**On the block already** - the task's bounds are the block's, as they
+	are while `code` calls back in here with the same block - `code` runs
+	where it is, on the stack it is on: nothing moves, and the frames
+	below are not written over from the top of the block again.
+
+	Nothing is allocated: the call costs the switch and the guard's words,
+	little enough for each call of a path that runs often.
+
+   CONTEXT
+	- Waits: only if `code` does.
+	- Interrupts: no. It runs on a task's stack.
+	- Locks: none needed.
+	- Process: whatever `code` needs. It stays the same task, so a Process
+	  is still a Process inside it.
+
+   OWNERSHIP
+	The block stays the caller's, and holds nothing of worth once the call
+	has returned. It must not be freed while a call runs on it, nor be
+	handed to two tasks at once: each runs from its top.
+
+   NOTES
+	What a library keeps for its calls that go deep, so that a caller with
+	a small stack - a command, with 32 KiB on the 64-bit boards - can make
+	them: css.library's cascade has a stack of its own for its styling.
+	NewStackRun is this call on a block made for it and freed after it.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`NewStackRun`, `CreateTask`, `AddTask`
+
+   EXAMPLES
+	    const stack = sys.AllocMem(64 * 1024, exec.MEMF_ANY) orelse return error.OutOfMemory;
+	    defer sys.FreeMem(stack, 64 * 1024);
+	    const rc = sys.StackRun(&styleIt, ctx, stack, 64 * 1024);
 exec.library/UnlockCoreTasks                      exec.library/UnlockCoreTasks
 
    NAME

@@ -339,4 +339,9 @@ bool KillTask(*exec.Task task)
 /// in front, and sent in the writer's turn, so that two writers' lines
 /// never mix. What kprintf and klog call.
 void RawPutFmt([*:0]const u8 format_string, ?*const anyopaque data_stream)
+/// `code(arg)` on the stack the caller gives, `stack_size` bytes from
+/// `stack` (SINCE 1.49), as NewStackRun runs it on one of its own: its
+/// answer, or -1 when the block is too small for a stack. On that stack
+/// already, `code` runs where it is.
+i32 StackRun(exec.StackFn code, ?*anyopaque arg, *anyopaque stack, u32 stack_size)
 ##end

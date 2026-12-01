@@ -208,6 +208,7 @@ const contract_files = [_][]const u8{
     @embedFile("cache/cachepredma.zig"),
     @embedFile("cache/cachepostdma.zig"),
     @embedFile("task/newstackrun.zig"),
+    @embedFile("task/stackrun.zig"),
     @embedFile("cache/codeaddress.zig"),
     @embedFile("memory/createpool.zig"),
     @embedFile("memory/deletepool.zig"),
@@ -383,6 +384,7 @@ pub const exec_vectors = [_]*const anyopaque{
     vec(lvoKillTask),
     vec(lvoFindTaskById),
     vec(lvoRawPutFmt),
+    vec(lvoStackRun),
 };
 
 // --- libraries --------------------------------------------------------------
@@ -801,6 +803,9 @@ fn lvoCachePostDMA(base: *ExecBase, address: *anyopaque, length: *u32, flags: u3
 }
 fn lvoNewStackRun(base: *ExecBase, code: sdk.exec.StackFn, arg: ?*anyopaque, stack_size: u32) callconv(.c) i32 {
     return exec.NewStackRun(base, code, arg, stack_size);
+}
+fn lvoStackRun(base: *ExecBase, code: sdk.exec.StackFn, arg: ?*anyopaque, stack: *anyopaque, stack_size: u32) callconv(.c) i32 {
+    return exec.StackRun(base, code, arg, stack, stack_size);
 }
 fn lvoCodeAddress(base: *ExecBase, address: *anyopaque, length: u32) callconv(.c) ?*anyopaque {
     return exec.CodeAddress(base, address, length);

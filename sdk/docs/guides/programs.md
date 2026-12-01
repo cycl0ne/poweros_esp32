@@ -640,9 +640,13 @@ from, nothing can be held, and the machine stops:
 
 `8100000E` is `AN_StackProbe`. A command that needs more is run after
 `Stack 32000`; a task a program makes is given more with `CreateTask`'s or
-`NP_StackSize`'s size. The bottom 16 bytes of a stack are the guard's, not
-the task's. A task's own block holds its stack below and its Task above,
-so a stack that runs past its end does not take the Task with it.
+`NP_StackSize`'s size. Code that needs more for a while runs on a stack of
+its own: exec's `NewStackRun` makes one for the call, and `StackRun` runs
+on one the caller keeps, which suits a call made often - a library whose
+calls go deep has them run there, whatever stack its caller has. The
+bottom 16 bytes of a stack are the guard's, not the task's. A task's own
+block holds its stack below and its Task above, so a stack that runs past
+its end does not take the Task with it.
 
 ### Memory written where it should not be
 
