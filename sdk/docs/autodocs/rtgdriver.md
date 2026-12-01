@@ -72,13 +72,15 @@ its refresh is what the timings come to, 0 where they have no clock,
 and its number is the next the board has not used. The list is kept
 with the larger picture first. The first mode added is the board's
 default until one is added with `RTGMF_DEFAULT`. A mode added again -
-the same size, format, refresh and turn - is the one that is there: it
-takes the timings handed over and keeps its number.
+the same size, format, refresh and turn as one this call added - is
+that one: it takes the timings handed over and keeps its number.
 
 On a board with a connector (`detect`) the modes are what the monitor
 names, made by the library; the ones added with this call are the
 board's own, which stand while no monitor is there or the one there
-names none the board can make.
+names none the board can make. One of the same figures as a mode the
+monitor names is a mode of its own, with a number of its own, and
+while the monitor names modes its default stays the board's.
 
 A row of a buffer of the mode is as long as `AllocBitMap` makes one:
 the width in the format, rounded up to what the board's display memory

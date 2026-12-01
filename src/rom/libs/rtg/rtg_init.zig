@@ -164,7 +164,12 @@ pub const LIBRARY_VERSION = 1;
 /// 49: the monitor task and each board's frames task run on the standard
 /// stack: a driver's `check_mode`, `show` and `flip` ran past exec's
 /// default.
-pub const LIBRARY_REVISION = 49;
+/// 50: a board in a mode that shows nothing keeps one as its monitor goes
+/// or comes - its driver handed the mode the monitor prefers - and a
+/// board in none says no size; a driver's own mode and a monitor's of the
+/// same figures are two, so the own one is there when the monitor goes;
+/// a board left dark for its monitor says why on the log.
+pub const LIBRARY_REVISION = 50;
 const BUILD_DATE = "01.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

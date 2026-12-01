@@ -295,15 +295,18 @@ names at 60 Hz, or what its driver added - so the output is there for
 the monitor that comes; the board says `RTGBF_NO_DISPLAY` meanwhile, and
 is shown on all the same.
 
-When the monitor of a board that shows is changed for another, the
-board stays in its mode where the new monitor has it - the link is
-brought up again for it, and what was shown stays shown. Where the new
-monitor has not got the mode, what was shown is shown in the mode that
-monitor prefers, scaled by the ratio of the two widths
+When the monitor of a board in a mode is changed for another, or
+pulled, the board stays in its mode where the new monitor has it - the
+link is brought up again for it, and what was shown stays shown. Where
+the new monitor has not got the mode, what was shown is shown in the
+mode that monitor prefers - with none on the connector, the board's own
+- scaled by the ratio of the two widths
 ([bands](#several-buffers-at-once-bands)), so a monitor that is there
 is not left dark; whoever showed it is told and may show again in a
 mode of its choice. A board that scales no bands shows nothing then and
-is in no mode until one is set.
+is in no mode until one is set. A board in a mode that shows nothing is
+moved the same way, so its output - and the sound of a link that
+carries it - is there for the monitor that comes.
 
 ## Buffers
 
@@ -1758,7 +1761,11 @@ as it is first shown: one no other board's picture is on and no plane
 reads, with the display's clocks raised for it beside what the other
 pipes read. Its frames are the library's own, in the machine's memory
 and read through the page table; another mode takes the pipe down and
-lights it again, and the board lets it go as it goes. Its monitor is put
+lights it again, and the board lets it go as it goes. While no monitor
+names a mode it has one of its own, 1920 x 1080 at 60 Hz, so it stays
+in a mode as its monitor goes, its link lit as DVI; a monitor that
+comes is handed the mode again, and where it takes HDMI the pipe is lit
+again as HDMI, with its infoframe and its speakers. Its monitor is put
 to sleep and woken as the lit board's is - a mode set meanwhile lights
 the new pipe and puts it to sleep, without waking the monitor first -
 its brightness is asked and set over DDC/CI, its colours go out in the

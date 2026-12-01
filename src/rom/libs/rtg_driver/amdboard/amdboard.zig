@@ -37,7 +37,12 @@
 //! for the picture alone (`plane.lit`) and brings the pipe up for its
 //! connector (`pipe.light`), HDMI or DVI as the monitor takes it (DVI
 //! where it names nothing). Another mode takes the pipe down and lights
-//! one again; so does the board as it goes, the pipe left free. A flip
+//! one again; so does the board as it goes, the pipe left free, and a
+//! monitor that comes taking the other kind of link than the one lit.
+//! While no monitor names a mode the board has one of its own, 1920 x
+//! 1080 at 60 Hz in the standard's timing, so the library keeps it in a
+//! mode as its monitor goes and the output is there for the monitor
+//! that comes. A flip
 //! not taken leaves it flipping, the library making its next picture
 //! whole. Its monitor is put to sleep and woken as the lit board's is
 //! (`powerOp`), its pipe asleep through a mode change, its brightness
@@ -298,7 +303,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 41;
+const REVISION = 42;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -405,6 +410,9 @@ const Screen = struct {
     /// (`cold_ops`), and whether that pipe is lit now. Under `pipe_lock`.
     own_pipe: bool = false,
     pipe_lit: bool = false,
+    /// Whether that pipe's link was lit as HDMI, else as DVI, as the
+    /// monitor on it then took it (`takesHdmi`). Under `pipe_lock`.
+    link_hdmi: bool = false,
     /// The frame of the device's own memory the display is flipped to and
     /// from the firmware's framebuffer, whether it still is - it is given
     /// up on once a flip is not taken - the device's address of the frame
@@ -1497,8 +1505,9 @@ fn makeDark(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, shared: *Device, on:
 /// table; as many buffers as the lit board `lit` has, aligned as its,
 /// with room for as many pictures as large as a TMDS link carries; its
 /// monitor's brightness in per cent and its colours' range as the lit
-/// board's. Before the library lists the board, which takes what it can
-/// do from these and its ops.
+/// board's; and a mode of its own for while no monitor names one. Before
+/// the library lists the board, which takes what it can do from these
+/// and its ops.
 fn makeCold(screen: *Screen, lit: *const Screen) void {
     screen.own_pipe = true;
     screen.buffers = lit.buffers;
@@ -1518,6 +1527,15 @@ fn makeCold(screen: *Screen, lit: *const Screen) void {
     board.info.flags |= rtg.boards.RTGBF_DIRECT_FLIP;
     board.info.brightness_steps = 101;
     if (colours.reached(lit.dcn)) board.info.caps |= rtg.boards.RTGBC_COLOR_RANGE;
+    // Its own mode, which stands while no monitor names one: 1920 x 1080
+    // at 60 Hz in the standard's timing - the size the library takes
+    // where a monitor's own cannot be made, and one a TMDS link carries
+    // unscrambled. So a board in a mode stays in one as its monitor goes,
+    // and its output is there for the monitor that comes.
+    var own: rtg.RtgTimings = .{};
+    if (drivers(screen).FindStandardTimings(1920, 1080, 60, &own)) {
+        _ = drivers(screen).AddBoardMode(board, &own, @intFromEnum(screen.format), rtg.modes.RTGMF_DEFAULT);
+    }
 }
 
 /// The engine as a board lit from cold has it while its pipe is not lit:
@@ -1641,7 +1659,10 @@ fn showOp(board: *rtg.RtgBoard, what: *const rtg.RtgShow) callconv(.c) i32 {
     const start = what.frame orelse return err.RTGERR_BAD_ARG;
     if (start.pixels == null) return err.RTGERR_BAD_ARG;
     if (screen.own_pipe) {
-        if (!screen.pipe_lit or !scans(screen, what.timings)) {
+        // Lit again for another mode, and for a monitor that takes the
+        // other kind of link: HDMI's packets - its sound, its infoframe -
+        // go out only on a link lit as HDMI.
+        if (!screen.pipe_lit or !scans(screen, what.timings) or screen.link_hdmi != takesHdmi(screen)) {
             const code = lightPipe(screen, what.timings, start);
             if (code != err.RTGERR_OK) return code;
         }
@@ -3244,7 +3265,10 @@ fn lightPipe(screen: *Screen, timings: *const rtg.RtgTimings, first: *const rtg.
         return err.RTGERR_IN_USE;
     };
     var alone: [pipe_count]?Reading = undefined;
-    const made = modeFit(screen, timings, index, &alone) orelse return err.RTGERR_BAD_MODE;
+    const made = modeFit(screen, timings, index, &alone) orelse {
+        exec.kprintf(sys, "%s: %dx%d at %d kHz not lit on pipe %d: no clock state serves it beside the other pipes\n", .{ MODULE_NAME, timings.h_active, timings.v_active, timings.pixel_clock_hz / 1000, index });
+        return err.RTGERR_BAD_MODE;
+    };
     const new = made.set;
     var engine = device.dcn;
     engine.pipe = index;
@@ -3256,7 +3280,10 @@ fn lightPipe(screen: *Screen, timings: *const rtg.RtgTimings, first: *const rtg.
     // The first frame's rows, beside what every board's fetchers read.
     var busy: [busy_most]u64 = undefined;
     const busy_count = busyAddresses(device, &busy);
-    const address = mapRows(screen, &device.gart.?, first, new.height, busy[0..busy_count]) orelse return err.RTGERR_NOT_SUPPORTED;
+    const address = mapRows(screen, &device.gart.?, first, new.height, busy[0..busy_count]) orelse {
+        exec.kprintf(sys, "%s: %dx%d not lit on pipe %d: its frame is not mapped in the page table\n", .{ MODULE_NAME, new.width, new.height, index });
+        return err.RTGERR_NOT_SUPPORTED;
+    };
 
     raiseTo(screen, made.fitted, alone);
     const picture = device.dcn.fetcher;
@@ -3285,6 +3312,7 @@ fn lightPipe(screen: *Screen, timings: *const rtg.RtgTimings, first: *const rtg.
 
     screen.dcn = engine;
     screen.pipe_lit = true;
+    screen.link_hdmi = hdmi;
     screen.amd_flipping = true;
     screen.flip_wanted = address;
     screen.scan_pitch = first.pitch;

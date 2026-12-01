@@ -357,10 +357,12 @@ fn place(rb: *RtgBase, board: *rtg.RtgBoard, record: *Record) void {
     record.offered = true;
 }
 
-/// The mode of these figures in one of the board's two lists, or null.
-fn sameIn(list: *exec.List, timings: *const rtg.RtgTimings, format: u32, refresh_mhz: u32, kind: u32) ?*Record {
+/// The mode of these figures from `origin`'s side in one of the board's
+/// two lists, or null.
+fn sameIn(list: *exec.List, timings: *const rtg.RtgTimings, format: u32, refresh_mhz: u32, kind: u32, origin: Origin) ?*Record {
     var node = list.first();
     while (node) |n| : (node = n.next()) {
+        if (recordOf(n).origin != origin) continue;
         const mode = &recordOf(n).mode;
         if (mode.width != timings.h_active or mode.height != timings.v_active) continue;
         if (@intFromEnum(mode.format) != format or mode.refresh_mhz != refresh_mhz) continue;
@@ -396,10 +398,11 @@ pub fn setDefault(board: *rtg.RtgBoard, record: *Record) void {
 }
 
 /// A mode added to a board: its record made, numbered, put in its place
-/// in the list and named - or, for the figures of a mode that is there or
-/// was set aside, that mode given these timings and offered again. The
-/// first mode a board is given is its default until one is added that
-/// says it is.
+/// in the list and named - or, for the figures of a mode of the same side
+/// that is there or was set aside, that mode given these timings and
+/// offered again: a driver's own mode and a monitor's of the same figures
+/// are two. The first mode a board is given is its default until one is
+/// added that says it is.
 ///
 /// INPUTS:
 /// - `rb` - the library.
@@ -418,9 +421,9 @@ pub fn add(rb: *RtgBase, board: *rtg.RtgBoard, timings: *const rtg.RtgTimings, f
     var kind = flags & modes.RTGMF_TURNED;
     if (timings.flags & modes.RTGTM_INTERLACED != 0) kind |= modes.RTGMF_INTERLACED;
 
-    const made = sameIn(&private.modes, timings, format, refresh_mhz, kind) orelse made: {
+    const made = sameIn(&private.modes, timings, format, refresh_mhz, kind, origin) orelse made: {
         if (private.monitor) |state| {
-            if (sameIn(&state.modes_aside, timings, format, refresh_mhz, kind)) |aside| {
+            if (sameIn(&state.modes_aside, timings, format, refresh_mhz, kind, origin)) |aside| {
                 // Back as the mode it was: its number is still its own.
                 sys.Remove(&aside.node);
                 aside.mode.pitch = pitchOf(rb, board, format, timings.h_active);

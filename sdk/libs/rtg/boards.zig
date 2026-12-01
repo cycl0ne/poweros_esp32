@@ -110,7 +110,7 @@ pub const RtgBoardInfo = extern struct {
     /// How many modes it has (`GetBoardModes`).
     modes: u32 = 0,
     /// The mode it is in (RtgMode.id) and what that amounts to; 0 while it
-    /// is in none.
+    /// is in none, the format aside.
     mode_id: u32 = 0,
     width: u32 = 0,
     height: u32 = 0,

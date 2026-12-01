@@ -62,6 +62,7 @@
 //! it is at is read from it (`GetBoardInfo`, the driver's `brightness`).
 
 const sdk = @import("sdk");
+const exec = sdk.exec;
 const rtg = sdk.rtg;
 const err = rtg.errors;
 const RtgBase = @import("../rtg.zig").RtgBase;
@@ -121,7 +122,8 @@ fn enter(board: *rtg.RtgBoard, record: *modes.Record) void {
     board.info.flags |= rtg.boards.RTGBF_MODE_SET;
 }
 
-/// The board is in no mode, and shows nothing.
+/// The board is in no mode, and shows nothing: its info says no mode,
+/// and no size.
 fn leave(rb: *RtgBase, board: *rtg.RtgBoard) void {
     const private = boards.privateOf(board);
     composer.empty(rb, board);
@@ -129,6 +131,11 @@ fn leave(rb: *RtgBase, board: *rtg.RtgBoard) void {
     if (private.mode) |before| before.mode.flags &= ~rtg.modes.RTGMF_CURRENT;
     private.mode = null;
     board.info.mode_id = 0;
+    board.info.width = 0;
+    board.info.height = 0;
+    board.info.pitch = 0;
+    board.info.pixel_clock_hz = 0;
+    board.info.refresh_mhz = 0;
     board.info.flags &= ~@as(u32, rtg.boards.RTGBF_MODE_SET);
 }
 
@@ -316,7 +323,11 @@ pub fn again(rb: *RtgBase, board: *rtg.RtgBoard) void {
 /// place of a mode that monitor has not got: the same bands, each from
 /// the line it started at as the new picture's width is to the old
 /// one's, their buffers scaled by the library or by the board's planes.
-/// So a monitor that is there is not left dark.
+/// So a monitor that is there is not left dark. A board that shows
+/// nothing is put in that mode all the same, showing nothing: its driver
+/// is handed the mode, so the output - and the sound of a link that
+/// carries it - is there for the monitor, and the board stays in a mode
+/// as one that shows does.
 ///
 /// INPUTS:
 /// - `rb` - the library.
@@ -324,15 +335,17 @@ pub fn again(rb: *RtgBase, board: *rtg.RtgBoard) void {
 ///   held.
 ///
 /// RESULT:
-/// Whether it shows what it showed: false on a board that shows nothing,
-/// one with no mode to offer, one that cannot scale a band, and where
-/// its driver refused. The board is then as it was, or - where the
-/// driver was asked - in no mode and showing nothing.
+/// Whether it is in that mode, showing what it showed: false on a board
+/// in no mode, one with no mode to offer, one that cannot scale a band,
+/// and where its driver refused. The board is then as it was, or - where
+/// the driver was asked - in no mode and showing nothing.
 pub fn elsewhere(rb: *RtgBase, board: *rtg.RtgBoard) bool {
     const private = boards.privateOf(board);
     const before = private.mode orelse return false;
-    if (private.band_count == 0) return false;
-    const target = modes.defaultOf(board) orelse return false;
+    const target = modes.defaultOf(board) orelse {
+        exec.kprintf(rb.sys_base, "rtg.library: %s has no mode to be put in\n", .{board.node.name orelse "a board"});
+        return false;
+    };
     if (target == before or !target.offered) return false;
     // Where each band starts in a picture of the new width: both ways
     // by the widths, as its buffer is scaled. Two that come to start on
@@ -349,7 +362,16 @@ pub fn elsewhere(rb: *RtgBase, board: *rtg.RtgBoard) bool {
         bands[count] = moved;
         count += 1;
     }
-    return show(rb, board, target, bands[0..count]) == err.RTGERR_OK;
+    const code = show(rb, board, target, bands[0..count]);
+    // A board left dark where a monitor is, or comes, says why.
+    if (code != err.RTGERR_OK) {
+        exec.kprintf(rb.sys_base, "rtg.library: %s not put in %s: %s\n", .{
+            board.node.name orelse "a board",
+            @as([*:0]const u8, @ptrCast(&target.mode.name)),
+            rb.iface().RtgErrorText(code),
+        });
+    }
+    return code == err.RTGERR_OK;
 }
 
 /// What a board shows, shown the other way: its compose state says

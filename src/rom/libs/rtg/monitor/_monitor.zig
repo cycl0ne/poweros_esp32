@@ -331,8 +331,8 @@ fn remake(rb: *RtgBase, board: *rtg.RtgBoard) void {
 /// A board's modes made again of what its monitor named at the last look
 /// and what the settings say now - the default its line names, the
 /// timings it gives by hand - with nothing asked of the connector. A
-/// board left in a mode it no longer offers shows what it showed in its
-/// default mode, scaled, or nothing where it cannot.
+/// board left in a mode it no longer offers is put in its default mode,
+/// what it showed scaled, or in none where it cannot be.
 ///
 /// INPUTS:
 /// - `rb` - the library.
@@ -457,12 +457,11 @@ pub fn mark(rb: *RtgBase, board: *rtg.RtgBoard) void {
 }
 
 /// One board whose driver said its monitor changed, looked at: its
-/// connector asked, its modes made again, and where it shows, its driver
-/// handed the mode it is in again - or, where the monitor now there has
-/// not got that mode, what it showed shown in the mode that monitor
-/// prefers, scaled, and on a board that cannot scale the board put in
-/// none, showing nothing. Whether the look found anything other than
-/// the last.
+/// connector asked, its modes made again, and where it is in a mode, its
+/// driver handed that mode again - or, where the monitor now there has
+/// not got it, the board put in the mode that monitor prefers, what it
+/// showed scaled, and on a board that cannot scale put in none, showing
+/// nothing. Whether the look found anything other than the last.
 fn serve(rb: *RtgBase, board: *rtg.RtgBoard) bool {
     const private = boards.privateOf(board);
     boards.obtain(rb, board);
@@ -477,8 +476,8 @@ fn serve(rb: *RtgBase, board: *rtg.RtgBoard) bool {
         shows.again(rb, board);
         return true;
     }
-    // The monitor has not got the mode the board is in: what it showed
-    // in the mode this one prefers, scaled - or nothing.
+    // The monitor has not got the mode the board is in: the board in the
+    // mode this one prefers, what it showed scaled - or in none.
     if (!shows.elsewhere(rb, board)) _ = shows.clear(rb, board);
     return true;
 }
@@ -878,6 +877,10 @@ test "a board that shows when its monitor changes: the mode again where the new 
     info = fixture.infoOf(rb, board);
     try testing.expectEqual(@as(u32, 0), info.mode_id);
     try testing.expectEqual(@as(u32, 0), info.flags & rtg.boards.RTGBF_MODE_SET);
+    // Nor the size it had.
+    try testing.expectEqual(@as(u32, 0), info.width);
+    try testing.expectEqual(@as(u32, 0), info.height);
+    try testing.expectEqual(@as(u32, 0), info.refresh_mhz);
     try testing.expectEqual(@as(u32, 1), fixture.base(rb).GetBoardModes(board, &found, found.len));
     try testing.expectEqual(rtg.modes.RTGMF_DEFAULT, found[0].flags);
     // The mode it was in is not the board's to be put in until a monitor
@@ -901,6 +904,107 @@ test "a board that shows when its monitor changes: the mode again where the new 
 
     fixture.base(rb).FreeBitMap(square);
     fixture.base(rb).FreeBitMap(bm);
+    fixture.driverBase(rb).DeleteBoard(board);
+    try fixture.tearDown(rb);
+}
+
+test "the driver's own mode and the monitor's of the same figures are two: the own one stands by, and is there when the monitor goes" {
+    const rb = try fixture.setUp();
+    defer fixture.kexec.deinit();
+    const fk = fixture.fakeOf(rb);
+    const board = try fixture.makeConnector(rb, fixture.portable_bytes, 0);
+    const monitor_mode = fixture.base(rb).FindBoardMode(board, 1920, 1080, rtg.RTG_ANY, rtg.RTG_ANY);
+    try testing.expect(monitor_mode != 0);
+    var found: [16]rtg.RtgMode = undefined;
+    const mode_count = fixture.base(rb).GetBoardModes(board, &found, found.len);
+
+    // The driver's own 1080p at 60, added while the monitor names its
+    // own: a mode with a number of its own, standing by - the list and
+    // its default stay the monitor's.
+    var timings: rtg.RtgTimings = .{};
+    try testing.expect(fixture.driverBase(rb).FindStandardTimings(1920, 1080, 60, &timings));
+    const own = fixture.driverBase(rb).AddBoardMode(board, &timings, @intFromEnum(rtg.PixelFormat.rgb565), rtg.modes.RTGMF_DEFAULT);
+    try testing.expect(own != 0 and own != monitor_mode);
+    try testing.expectEqual(mode_count, fixture.base(rb).GetBoardModes(board, &found, found.len));
+    try testing.expectEqual(monitor_mode, found[0].id);
+    try testing.expectEqual(rtg.modes.RTGMF_DEFAULT, found[0].flags);
+
+    // The monitor pulled: the own mode is the board's, and its default.
+    fk.monitor_there = false;
+    fk.monitor_edid = null;
+    fixture.driverBase(rb).MonitorChanged(board);
+    fixture.monitors.service(rb);
+    try testing.expectEqual(@as(u32, 1), fixture.base(rb).GetBoardModes(board, &found, found.len));
+    try testing.expectEqual(own, found[0].id);
+    try testing.expectEqual(rtg.modes.RTGMF_DEFAULT, found[0].flags);
+
+    // Back: the monitor's modes with their numbers, the own one by.
+    fk.monitor_there = true;
+    fk.monitor_edid = fixture.portable_bytes;
+    fixture.driverBase(rb).MonitorChanged(board);
+    fixture.monitors.service(rb);
+    try testing.expectEqual(mode_count, fixture.base(rb).GetBoardModes(board, &found, found.len));
+    try testing.expectEqual(monitor_mode, found[0].id);
+
+    fixture.driverBase(rb).DeleteBoard(board);
+    try fixture.tearDown(rb);
+}
+
+test "a board in a mode that shows nothing keeps one as its monitor goes and comes, its driver handed each" {
+    const rb = try fixture.setUp();
+    defer fixture.kexec.deinit();
+    const fk = fixture.fakeOf(rb);
+    // A monitor of 64 by 32 alone; one that prefers 32 by 32 and has
+    // 64 by 32 too; with none on the connector, the driver's own modes,
+    // 320 by 200 the default.
+    const wide_only = fixture.smallMonitor(fixture.smallTiming(64, 32, 8), null);
+    const both = fixture.smallMonitor(fixture.smallTiming(32, 32, 8), fixture.smallTiming(64, 32, 12));
+    const board = try fixture.makeConnector(rb, std.mem.sliceAsBytes(&wide_only), fixture.fake.mode_table.len);
+    const wide = fixture.base(rb).FindBoardMode(board, 64, 32, rtg.RTG_ANY, rtg.RTG_ANY);
+    try testing.expect(wide != 0);
+    try testing.expectEqual(rtg.errors.RTGERR_OK, fixture.base(rb).ShowBoard(board, wide, null, 0));
+    try testing.expectEqual(@as(u32, 1), fk.log.set_mode);
+
+    // The monitor pulled: the board in the default of the driver's own
+    // modes, showing nothing - its driver handed that mode, so the output
+    // is there for the monitor that comes.
+    fk.monitor_there = false;
+    fk.monitor_edid = null;
+    fixture.driverBase(rb).MonitorChanged(board);
+    fixture.monitors.service(rb);
+    try testing.expectEqual(@as(u32, 2), fk.log.set_mode);
+    try testing.expectEqual(rtg.boards.RTGSHOW_MODE_CHANGED, fk.log.last_flags);
+    try testing.expectEqual(@as(u32, 320), fk.log.last_mode.width);
+    try testing.expectEqual(@as(u32, 0), fk.log.band_count);
+    var info = fixture.infoOf(rb, board);
+    try testing.expectEqual(@as(u32, 320), info.width);
+    try testing.expect(info.flags & rtg.boards.RTGBF_MODE_SET != 0);
+    try testing.expect(info.flags & rtg.boards.RTGBF_NO_DISPLAY != 0);
+    try testing.expect(fixture.base(rb).BoardDisplayBitMap(board) == null);
+
+    // A monitor comes that has not got that mode: the board in the one it
+    // prefers, its driver handed it, still showing nothing.
+    fk.monitor_there = true;
+    fk.monitor_edid = std.mem.sliceAsBytes(&both);
+    fixture.driverBase(rb).MonitorChanged(board);
+    fixture.monitors.service(rb);
+    try testing.expectEqual(@as(u32, 3), fk.log.set_mode);
+    try testing.expectEqual(@as(u32, 32), fk.log.last_mode.width);
+    try testing.expectEqual(@as(u32, 0), fk.log.band_count);
+    info = fixture.infoOf(rb, board);
+    try testing.expectEqual(@as(u32, 32), info.width);
+    try testing.expectEqual(@as(u32, 0), info.flags & rtg.boards.RTGBF_NO_DISPLAY);
+
+    // Another that has that mode, in a timing of its own: the board stays
+    // in it, its driver handed it again with the new timing.
+    const square_other = fixture.smallMonitor(fixture.smallTiming(32, 32, 4), null);
+    fk.monitor_edid = std.mem.sliceAsBytes(&square_other);
+    fixture.driverBase(rb).MonitorChanged(board);
+    fixture.monitors.service(rb);
+    try testing.expectEqual(@as(u32, 4), fk.log.set_mode);
+    try testing.expectEqual(@as(u32, 4), fk.log.last_timings.h_front);
+    try testing.expectEqual(info.mode_id, fixture.infoOf(rb, board).mode_id);
+
     fixture.driverBase(rb).DeleteBoard(board);
     try fixture.tearDown(rb);
 }

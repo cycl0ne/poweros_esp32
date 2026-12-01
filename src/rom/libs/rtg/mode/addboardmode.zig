@@ -6,6 +6,7 @@ const rtg = sdk.rtg;
 const RtgBase = @import("../rtg.zig").RtgBase;
 const boards = @import("../board/_board.zig");
 const _mode = @import("_mode.zig");
+const settings = @import("../settings/_settings.zig");
 
 /// Adds a mode to a board's list.
 ///
@@ -36,13 +37,15 @@ const _mode = @import("_mode.zig");
 /// and its number is the next the board has not used. The list is kept
 /// with the larger picture first. The first mode added is the board's
 /// default until one is added with `RTGMF_DEFAULT`. A mode added again -
-/// the same size, format, refresh and turn - is the one that is there: it
-/// takes the timings handed over and keeps its number.
+/// the same size, format, refresh and turn as one this call added - is
+/// that one: it takes the timings handed over and keeps its number.
 ///
 /// On a board with a connector (`detect`) the modes are what the monitor
 /// names, made by the library; the ones added with this call are the
 /// board's own, which stand while no monitor is there or the one there
-/// names none the board can make.
+/// names none the board can make. One of the same figures as a mode the
+/// monitor names is a mode of its own, with a number of its own, and
+/// while the monitor names modes its default stays the board's.
 ///
 /// A row of a buffer of the mode is as long as `AllocBitMap` makes one:
 /// the width in the format, rounded up to what the board's display memory
@@ -79,9 +82,13 @@ pub fn AddBoardMode(rb: *RtgBase, board: *rtg.RtgBoard, timings: *const rtg.RtgT
     defer boards.release(rb, board);
     const record = _mode.add(rb, board, timings, format, flags, .driver) orelse return 0;
     // On a board whose monitor names modes, the driver's own stand by:
-    // they are offered while it names none.
+    // they are offered while it names none, and the default is the
+    // monitor's again.
     if (boards.privateOf(board).monitor) |state| {
-        if (state.names_modes) _mode.withdraw(rb, board, .driver);
+        if (state.names_modes) {
+            _mode.withdraw(rb, board, .driver);
+            settings.chooseDefault(rb, board);
+        }
     }
     return record.mode.id;
 }
