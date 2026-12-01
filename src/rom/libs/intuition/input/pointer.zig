@@ -6,10 +6,11 @@
 //! one - which is also what it is with no window active - or none at all
 //! (`WA_HidePointer`), which leaves the board its picture and only stops
 //! showing it. `update`
-//! works out which, and hands the picture to the board of the front
-//! screen with rtg.library's `SetBoardPointer` - which converts it once -
-//! only when that changes. The board lays it over the picture on its way
-//! to the glass, so nothing that draws ever has to know about it.
+//! works out which, and hands the picture to the board of the display
+//! the pointer is on with rtg.library's `SetBoardPointer` - which
+//! converts it once - only when that changes; the board it leaves stops
+//! showing it. The board lays it over the picture on its way to the
+//! glass, so nothing that draws ever has to know about it.
 //!
 //! It moves on a task of its own, "intuition pointer", which the input
 //! handler hands each position to as the event arrives: the handler
@@ -18,7 +19,8 @@
 //! send - which an input handler may not; and a task of its own keeps the
 //! pointer moving while intuition's task is busy dragging a window.
 //! Intuition's task sees the same event after and moves it to the same
-//! place, which the board takes as no move.
+//! place, which the board takes as no move. A move onto another display
+//! is intuition's task's to make: the picture goes to that board first.
 //!
 //! It is seen only once a mouse has been: until the handler finds an event
 //! from mouse.device (IECLASS_RAWMOUSE) in front of a pointer position, the
@@ -82,14 +84,16 @@ pub const State = extern struct {
 };
 
 /// The pointer's task, in intuition's base beside `State` - which starts
-/// afresh when the front screen's board changes, while the task runs on:
-/// the task, the signal the handler wakes it with (0 while there is
-/// none), and the newest position for it, under `place_lock`.
+/// afresh when the pointer goes to another board, while the task runs
+/// on: the task, the signal the handler wakes it with (0 while there is
+/// none), and the newest position for it and its board, under
+/// `place_lock`.
 pub const Mover = extern struct {
     task: exec.Task = .{},
     mask: u32 = 0,
     place_x: i32 = 0,
     place_y: i32 = 0,
+    place_board: ?*rtg.RtgBoard = null,
     place_lock: exec.Lock = .{},
     /// Who started the task, told once it has its signal.
     starter: ?*exec.Task = null,
@@ -272,11 +276,10 @@ fn ownSurface(made: anytype, bytes: []const u8) rtg.Surface {
 
 // --- which picture ------------------------------------------------------------------
 
-/// The front screen, whose board the pointer is on.
+/// The front screen of the display the pointer is on, whose board shows
+/// it.
 fn frontScreen(ib: *IntuitionBase) ?*Screen {
-    const first = ib.screen_list.head orelse return null;
-    if (first.succ == null) return null;
-    return @ptrCast(@alignCast(first));
+    return @import("../screen/_desk.zig").pointerFront(ib);
 }
 
 /// Hand the board the picture it ought to have, and show it or not.
@@ -393,7 +396,7 @@ fn turn(ib: *IntuitionBase) void {
 }
 
 /// A pointer event on intuition's task: shown, if a mouse has now been
-/// seen and it is not yet, or if the front screen is on another board.
+/// seen and it is not yet, or if the pointer is now on another board.
 /// Under the screen semaphore.
 pub fn followed(ib: *IntuitionBase) void {
     const st = &ib.pointer;
@@ -404,23 +407,25 @@ pub fn followed(ib: *IntuitionBase) void {
     }
 }
 
-/// In the input handler: the pointer to where the event says, handed to
-/// the pointer's task - the position stored under its spinlock and the
-/// task signalled. Never waits.
-pub fn moved(ib: *IntuitionBase, x: i32, y: i32) void {
+/// In the input handler: the pointer to where the event says on `board`,
+/// handed to the pointer's task - the position stored under its spinlock
+/// and the task signalled. Never waits.
+pub fn moved(ib: *IntuitionBase, board: ?*rtg.RtgBoard, x: i32, y: i32) void {
     const st = &ib.pointer_mover;
     if (st.mask == 0) return;
     const sys = ib.sys_base;
     sys.AcquireLock(&st.place_lock);
     st.place_x = x;
     st.place_y = y;
+    st.place_board = board;
     sys.ReleaseLock(&st.place_lock);
     sys.Signal(&st.task, st.mask);
 }
 
 /// The pointer's task: the newest position the handler stored, put on the
 /// board each time it is woken. Moves that came while it was moving are
-/// one move, to the last of them.
+/// one move, to the last of them; a move on a board the picture is not
+/// on yet waits for intuition's task to take it there.
 fn pointerTask(sys: *exec.ExecBase) callconv(.c) void {
     const st: *Mover = @alignCast(@fieldParentPtr("task", sys.FindTask(null).?));
     const ib: *IntuitionBase = @alignCast(@fieldParentPtr("pointer_mover", st));
@@ -436,8 +441,10 @@ fn pointerTask(sys: *exec.ExecBase) callconv(.c) void {
         sys.AcquireLock(&st.place_lock);
         const x = st.place_x;
         const y = st.place_y;
+        const on = st.place_board;
         sys.ReleaseLock(&st.place_lock);
         const board = @as(*volatile ?*rtg.RtgBoard, &ib.pointer.board).* orelse continue;
+        if (on != board) continue;
         const rb = ib.rtg_base orelse continue;
         rb.MoveBoardPointer(board, x, y);
     }

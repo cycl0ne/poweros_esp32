@@ -32,7 +32,8 @@
 //! knows its display; the list of screens holds every display's, and a
 //! display's own are the ones on it in the list's order - so each display
 //! has a front screen and bands of its own, and changes on one leave the
-//! others as they are.
+//! others as they are. For the pointer they stand side by side on a desk
+//! (`_desk.zig`), laid again whenever one shows another front screen.
 //!
 //! **Position.** A screen's top edge may be further down its display than
 //! line 0: pulled down by its bar, or moved by MoveScreen. The display then
@@ -309,8 +310,12 @@ pub fn addDisplay(ib: *IntuitionBase, board: *rtg.RtgBoard, home: *rtg.RtgBitMap
 /// screen stays. With the screens' lock held.
 pub fn dropDisplay(ib: *IntuitionBase, display: *Display) void {
     if (frontOn(ib, display) != null) return;
+    const board = display.board;
     ib.sys_base.Remove(@ptrCast(&display.node));
     ib.sys_base.FreeMem(display, @sizeOf(Display));
+    // Off the desk; the pointer that was on it goes to one that is.
+    @import("_desk.zig").changed(ib);
+    if (ib.pointer.board == board) @import("../input/pointer.zig").update(ib);
 }
 
 /// Whether a screen draws in this buffer.
@@ -406,6 +411,8 @@ pub fn dropBlank(ib: *IntuitionBase, s: *Screen) void {
 /// own shows leave it as it is, which costs one show here and never
 /// leaves bands standing.
 pub fn showFront(ib: *IntuitionBase, display: *Display) void {
+    // What a display shows in front is what the pointer reaches there.
+    @import("_desk.zig").changed(ib);
     const rb = ib.rtg_base orelse return;
     const board = display.board;
     // An alert up keeps its display; it shows the front screen when it

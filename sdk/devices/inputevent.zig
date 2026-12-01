@@ -34,7 +34,9 @@ pub const InputEvent = extern struct {
     /// ie_TimeStamp: when, as timer.device's system time.
     time: timer.TimeVal = .{},
     /// ie_EventAddress: what the event is about, when its class says so -
-    /// the window, for the window events intuition writes.
+    /// the window, for the window events intuition writes, and the rtg
+    /// board whose display the place is on, for the IECLASS_NEWPOINTERPOS
+    /// events intuition passes on.
     address: ?*anyopaque = null,
 };
 

@@ -2,12 +2,15 @@
 //! Input: what goes down input.device's handler chain. Built against the
 //! SDK only.
 //!
-//!   Input TIMER/S,KEY/K/N,TEXT/K
+//!   Input TIMER/S,KEY/K/N,TEXT/K,BEHIND/S
 //!
 //! With nothing asked for it puts a handler on the chain and prints every
 //! event that passes it - keys, fingers, the mouse, the pointer, USB
 //! devices plugged in and pulled out - until Ctrl-C; TIMER
-//! prints the ten-a-second ticks as well. KEY sends one rawkey down the
+//! prints the ten-a-second ticks as well. BEHIND puts the handler behind
+//! intuition's: it then sees the pointer as intuition passes it on, each
+//! position on the display named after it - the board its `address`
+//! names. KEY sends one rawkey down the
 //! chain, pressed and let go, through IND_WRITEEVENT, and stops. TEXT
 //! sends a text down the chain, each of its characters an
 //! IECLASS_CHARACTER event - typed by no key, into whatever has the
@@ -33,16 +36,19 @@ const KeymapBase = sdk.interface.keymap.KeymapBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Input";
-const VERSION_STRING = "\x00$VER: Input 1.5 (12.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Input 1.6 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "TIMER/S,KEY/K/N,TEXT/K";
+const template = "TIMER/S,KEY/K/N,TEXT/K,BEHIND/S";
 const arg_timer = 0;
 const arg_key = 1;
 const arg_text = 2;
+const arg_behind = 3;
 
-/// Above where a windowing system sits, so it sees everything first.
+/// Above where a windowing system sits, so it sees everything first - or,
+/// with BEHIND, below it, to see what it passes on.
 const handler_pri = 60;
+const behind_pri = 40;
 const ring_size = 64;
 
 const MSG_NODEVICE = "No %s\n";
@@ -51,6 +57,7 @@ const MSG_KEY = "key     %02x %-4s%s\n";
 const MSG_KEY_TEXT = "key     %02x %-4s%s  \"%s\"\n";
 const MSG_TOUCH = "finger  #%-2d %-4s %4d,%-4d%s\n";
 const MSG_POINTER = "pointer %4d,%-4d %-14s%s\n";
+const MSG_POINTER_ON = "pointer %4d,%-4d %-14s%s on %s\n";
 const MSG_MOUSE = "mouse   %4d,%-4d %-14s%s\n";
 const MSG_TIMER = "timer  %s\n";
 const MSG_USB = "usb     %-8s bus %u address %u, %04x:%04x\n";
@@ -147,7 +154,7 @@ fn buttonText(code: u32) [*:0]const u8 {
     };
 }
 
-fn show(dl: *DosBase, kb: ?*KeymapBase, e: *const InputEvent) void {
+fn show(dl: *DosBase, kb: ?*KeymapBase, e: *const InputEvent, behind: bool) void {
     var qbuf: [128]u8 = undefined;
     const q = qualifierText(e.qualifier, &qbuf);
     switch (e.class) {
@@ -181,7 +188,16 @@ fn show(dl: *DosBase, kb: ?*KeymapBase, e: *const InputEvent) void {
             }
         },
         ie.IECLASS_TOUCH => _ = Printf(dl, MSG_TOUCH, .{ e.code, touchKind(e.subclass), e.x, e.y, q }),
-        ie.IECLASS_NEWPOINTERPOS => _ = Printf(dl, MSG_POINTER, .{ e.x, e.y, buttonText(e.code), q }),
+        ie.IECLASS_NEWPOINTERPOS => {
+            // Behind intuition, the address is the board the place is on.
+            const board: ?*const sdk.rtg.RtgBoard = if (behind) @ptrCast(@alignCast(e.address)) else null;
+            const name: ?[*:0]const u8 = if (board) |on| on.info.name else null;
+            if (name) |on| {
+                _ = Printf(dl, MSG_POINTER_ON, .{ e.x, e.y, buttonText(e.code), q, on });
+            } else {
+                _ = Printf(dl, MSG_POINTER, .{ e.x, e.y, buttonText(e.code), q });
+            }
+        },
         ie.IECLASS_RAWMOUSE => _ = Printf(dl, MSG_MOUSE, .{ e.x, e.y, buttonText(e.code), q }),
         ie.IECLASS_TIMER => _ = Printf(dl, MSG_TIMER, .{q}),
         ie.IECLASS_USB => {
@@ -204,7 +220,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(dos_lib);
     const dl: *DosBase = @ptrCast(dos_lib);
 
-    var argv: [3]usize = @splat(0);
+    var argv: [4]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_FAIL;
@@ -263,7 +279,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         .timer = @intFromBool(argv[arg_timer] != 0),
     };
     var int: exec.Interrupt = .{
-        .node = .{ .type = .interrupt, .pri = handler_pri, .name = COMMAND_NAME },
+        .node = .{ .type = .interrupt, .pri = if (argv[arg_behind] != 0) behind_pri else handler_pri, .name = COMMAND_NAME },
         .data = &ring,
         .code = &handler,
     };
@@ -284,7 +300,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     while (true) {
         const got = sys.Wait(ring.mask | exec.SIGBREAKF_CTRL_C);
         while (tail.* != head.*) {
-            show(dl, kb, &ring.events[tail.* % ring_size]);
+            show(dl, kb, &ring.events[tail.* % ring_size], argv[arg_behind] != 0);
             tail.* +%= 1;
             total += 1;
         }

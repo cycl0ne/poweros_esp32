@@ -311,7 +311,13 @@ pub const LIBRARY_VERSION = 1;
 /// the mode SA_BoardMode asks for where it is the board's first; with
 /// neither, on the display the pointer is on. A board that shows nothing
 /// is lit by intuition in its settings line's mode, else its monitor's.
-pub const LIBRARY_REVISION = 112;
+/// 113: the pointer is on one display at a time and goes across the
+/// desk - the displays side by side in the boards' order - past an edge
+/// another display meets, staying on its display while a button is held
+/// or a picture dragged. FrontScreen, NextWindow, the alert and a screen
+/// opened on no named board take the pointer's display; window messages
+/// and SA_MouseX count the pointer on the window's own screen.
+pub const LIBRARY_REVISION = 113;
 const BUILD_DATE = "01.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
@@ -347,6 +353,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ib.sys_base = sys_base;
     sys_base.InitLock(&ib.look_lock, "intuition look", exec.LOCKORDER_DRIVER, 0);
     sys_base.InitLock(&ib.mark_lock, "intuition marks", exec.LOCKORDER_DRIVER, 0);
+    sys_base.InitLock(&ib.desk_lock, "intuition desk", exec.LOCKORDER_DRIVER, 0);
     ib.font_height = @import("screen/_screen.zig").default_font_height;
     ib.system_fonts = @splat(null);
     sys_base.InitSemaphore(&ib.system_font_lock);
@@ -372,6 +379,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     // default screen opens the first time something asks for it.
     ib.screen_list.init();
     ib.displays.init();
+    ib.desk = .{};
     ib.pub_screens.init(.unknown);
     ib.default_pub = null;
     ib.pub_modes = 0;

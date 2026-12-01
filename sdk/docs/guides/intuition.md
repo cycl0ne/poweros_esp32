@@ -71,6 +71,20 @@ forward or covered by an alert on one display leaves the others as
 they are. `GetScreenAttrs` answers a screen's board, its name and its
 mode.
 
+The displays stand side by side on one desk, in the order `C:Rtg`
+lists their boards, their tops in line; a display with no screen on it,
+or no monitor, is not on the desk. The pointer is on one display at a
+time. Moved past an edge where another display's edge meets it, it goes
+on there, as far as it went; elsewhere it stops at the edge. While a
+mouse button is held, or a picture is dragged, it stays on its display:
+what is held - a window, a gadget, a screen's bar - is that display's.
+The display the pointer is on is where a press, the menu button and the
+screen keys go, what `FrontScreen` and an alert stand for, and where a
+screen opened on no named board opens. A screen on another display has
+the pointer counted across the desk: its `SA_MouseX`, and a window's
+`MouseX` in the messages it gets, are as far off the screen's edge as
+the pointer stands from it.
+
 A display put in a mode of another size under its screens - a monitor
 that came without their mode, a screen moved to another display - shows
 each screen scaled to its width, the same both ways, on a display that
@@ -387,12 +401,13 @@ if (ib.WindowUnderPointer()) |under| {
 - `ActiveWindow` is the window the keyboard goes to, null when none is
   active.
 - `WindowUnderPointer` is the window the pointer stands over on the
-  screen in front - the one a press would reach - null over a screen's
+  display it is on - the one a press would reach - null over a screen's
   bare ground or its bar.
 - `NextWindow(after)` walks a screen's depth order, front to back: null
-  gives the frontmost window of the screen in front, a window gives the
-  one immediately behind it, and null again ends the walk.
-- `FrontScreen` is the screen in front.
+  gives the frontmost window of the front screen of the pointer's
+  display, a window gives the one immediately behind it, and null again
+  ends the walk.
+- `FrontScreen` is the front screen of the display the pointer is on.
 - `WA_Task` is the task that opened a window, read with `GetWindowAttrs`:
   which program a window belongs to. A `dos.Process` says so in its node
   (`.process`), and its CLI names the command it runs
@@ -514,8 +529,9 @@ const target = ib.EndDrag(window, if (taken) 0 else intuition.DRAGF_FLYBACK);
 `EndDrag` answers the window under the pointer - the program's own,
 another program's, or null over the screen's ground - and with
 `DRAGF_FLYBACK` first flies the picture back to where it was taken
-from. One drag at a time; a window closed while it drags ends it.
-`C:test/Drag` drags the five default icons.
+from. One drag at a time; a window closed while it drags ends it, and
+the pointer stays on the drag's display until it ends. `C:test/Drag`
+drags the five default icons.
 
 A window that takes what is let go on it - a dock, a bin - can show
 where it would land while it is still on its way: `SA_Dragging` (read
@@ -1201,16 +1217,17 @@ screen down as before.
 A tablet - a USB one, QEMU's `usb-tablet` - says where it is across a
 surface of its own: its raw mouse events and the `IECLASS_NEWPOINTERPOS`
 after each carry `IESUBCLASS_TABLET`, `x` and `y` from 0 to
-`IETABLET_MAX`. intuition puts the pointer as far across the front
-screen, and what it passes on - to windows, to gadgets, to the input
-handlers behind it - is in that screen's pixels like any other pointer
+`IETABLET_MAX`. intuition puts the pointer as far across the display
+it is on, and what it passes on - to windows, to gadgets, to the input
+handlers behind it - is in that display's pixels like any other pointer
 event.
 
 A mouse that says only how far it went - every USB mouse - sends raw
 mouse events marked `IEQUALIFIER_RELATIVEMOUSE` and no pointer event.
 intuition adds the distance to where the pointer was, and the event goes
 on down the chain as the `IECLASS_NEWPOINTERPOS` that made, button and
-qualifiers kept. So an input handler behind intuition - console.device's,
+qualifiers kept, its `address` the board of the display it is on - as
+every pointer position intuition passes on has. So an input handler behind intuition - console.device's,
 which selects text with the pointer - reads one kind of event for every
 pointer there is, and a handler that wants the distance itself stands
 before intuition (a priority above 50).
@@ -1415,6 +1432,7 @@ requester goes to its drawer with its name in the File field
 | `C:test/Intuition` | the default screen's size and pens; `WINDOWS` refresh, `GADGETS`, `SLIDERS`, `TEXT`, `MENUS`, `REQUEST`, `REQUESTER` |
 | `C:test/Screens SWITCH` | two screens, a window on each, switched with buttons |
 | `C:test/Screens MOVE BOARD=fw.0` | a screen opened on the board named, pulled down there, beside the desktop's display |
+| `C:test/Input BEHIND` | the pointer as intuition passes it on, each position with the board of the display it is on |
 | `C:test/Layout` | weights, alignment, labels, wrapping, shapes kept in a sunk frame, and `GRID` |
 | `C:test/Gadgets` | the gadget classes in one layout, each worked by its key |
 | `C:test/Settings` | tabs along a page gadget's top, its pages framed below them (`PAGE_Tabs`), framed groups |

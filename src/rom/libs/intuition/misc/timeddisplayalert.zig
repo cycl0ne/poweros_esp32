@@ -43,8 +43,9 @@ const border_y = 3;
 /// BEHAVIOR:
 /// The alert is shown alone, on a black picture of the display's own: a
 /// box across its top, amber - red for a dead end - with the text in it,
-/// its border flashing. That is the display of the front screen; the
-/// machine's other displays go on showing their screens. Everything else
+/// its border flashing. That is the display the pointer is on (since
+/// 1.113; the front screen's before); the machine's other displays go on
+/// showing their screens. Everything else
 /// is kept as it is and shown again when the alert comes down. While it is up, the input is its own:
 /// nothing reaches a window, and presses made before it came up are not
 /// taken for an answer. A dead-end alert stays up: this returns at once
@@ -144,12 +145,11 @@ fn pen(gb: anytype, rp: *graphics.RastPort, value: graphics.Pen) void {
     gb.SetRPAttrs(rp, &tags);
 }
 
-/// The display intuition shows its screens on: the front screen's, or the
-/// one graphics.library draws on by default.
+/// The display the alert goes on: the one the pointer is on - read from
+/// the desk, as the screens' lock may be held by whatever ran into
+/// trouble - or the one graphics.library draws on by default.
 fn displayBoard(ib: *IntuitionBase) ?*rtg.RtgBoard {
-    if (ib.screen_list.head) |n| {
-        if (n.succ != null) return @as(*_screen.Screen, @ptrCast(@alignCast(n))).display.board;
-    }
+    if (@import("../screen/_desk.zig").pointerBoard(ib)) |board| return board;
     const gb = ib.graphics_base;
     const probe = gb.CreateRastPortTagList(null) orelse return null;
     defer gb.FreeRastPort(probe);

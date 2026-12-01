@@ -3033,13 +3033,13 @@ The frontmost screen, or null while none is open.
 
 **BEHAVIOR**
 
-It is the screen `ScreenToFront` last brought forward, the newest
-screen opened without `SA_Behind`, or what was left in front when one
-closed: the screen whose buffer its display shows from the top down,
-and the one the menu button and a screen's keyboard commands reach.
-With more than one display it is the front of the display that holds
-it; the others' frontmost screens are reached through their windows
-(`WA_Screen`).
+It is the front screen of the display the pointer is on (since 1.113;
+the front of every display's before): the screen `ScreenToFront` last
+brought forward there, the newest screen opened there without
+`SA_Behind`, or what was left in front when one closed - the screen
+whose buffer the display shows from the top down, and the one the
+menu button and a screen's keyboard commands reach. Another display's
+front screen is reached through a window on it (`WA_Screen`).
 
 **CONTEXT**
 
@@ -3565,7 +3565,8 @@ fn GetScreenAttrs(ib: *IntuitionBase, screen: *Screen,
   screen), `SA_Type`, `SA_ShowTitle`, `SA_RastPort`, `SA_LayerInfo`,
   `SA_BarHeight`, `SA_BarVBorder`, `SA_BarHBorder`, `SA_MouseX`,
   `SA_MouseY` (the pointer in the screen's own coordinates, wherever
-  on the display the screen is), `SA_WBorTop`, `SA_WBorLeft`,
+  on the display the screen is - counted across the desk where the
+  pointer is on another display, since 1.113), `SA_WBorTop`, `SA_WBorLeft`,
   `SA_WBorRight`, `SA_WBorBottom`, `SA_Top` (how far down its display
   the screen is now), `SA_Left` (0), `SA_Draggable`, `SA_Exclusive`,
   `SA_PixelFormat` (since 0.49), `SA_Dragging` (since 0.58: whether a
@@ -5310,7 +5311,8 @@ fn NextWindow(ib: *IntuitionBase, after: ?*Window) ?*Window
 **RESULT**
 
 The window immediately behind `after` on `after`'s screen, or - for a
-null `after` - the frontmost window of the screen in front. Null past
+null `after` - the frontmost window of the front screen of the display
+the pointer is on (since 1.113). Null past
 the backmost window, and while no screen is open.
 
 **BEHAVIOR**
@@ -7088,7 +7090,8 @@ Nothing changes hands.
 
 **NOTES**
 
-The pointer and the menu button reach the screen in front.
+The pointer and the menu button reach the screen in front of the
+display the pointer is on.
 
 **BUGS**
 
@@ -8679,8 +8682,9 @@ alert.
 
 The alert is shown alone, on a black picture of the display's own: a
 box across its top, amber - red for a dead end - with the text in it,
-its border flashing. That is the display of the front screen; the
-machine's other displays go on showing their screens. Everything else
+its border flashing. That is the display the pointer is on (since
+1.113; the front screen's before); the machine's other displays go on
+showing their screens. Everything else
 is kept as it is and shown again when the alert comes down. While it is up, the input is its own:
 nothing reaches a window, and presses made before it came up are not
 taken for an answer. A dead-end alert stays up: this returns at once
@@ -9228,7 +9232,8 @@ over the screen's ground, or while no screen is open.
 
 **BEHAVIOR**
 
-The screen at the pointer's line of the display is taken, and on it
+The screen at the pointer's line of the display it is on is taken
+(since 1.113; the display of the screen in front before), and on it
 the frontmost window whose visible part is under the pointer: what a
 press there would reach. A window covered at that point by another is
 not it, and the border counts as the window.

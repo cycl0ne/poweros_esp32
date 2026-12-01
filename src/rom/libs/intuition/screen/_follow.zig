@@ -18,7 +18,8 @@
 //!   where no screen was on it before, and shows its screens. A screen
 //!   of another size than the mode is shown scaled, on a board that
 //!   scales, until its owner opens it again;
-//! - the pointer goes to the board the front screen is on.
+//! - the pointer, where the display it was on went with them, goes to
+//!   the display that is left.
 //!
 //! A screen whose buffers the first board has no room for stays where it
 //! is, and its display shows it again; on a board that is gone it is not
@@ -135,6 +136,9 @@ pub fn follow(ib: *IntuitionBase) void {
         if (moved) display.banded = true;
         if (moved or display.board != first) _screen.showFront(ib, display);
     }
+    // A monitor that came or went puts its display on the desk or takes
+    // it off, whatever moved.
+    @import("_desk.zig").changed(ib);
 }
 
 /// The tops of a display's screens counted on the width its board is in:

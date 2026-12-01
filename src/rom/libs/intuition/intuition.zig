@@ -13139,14 +13139,17 @@ test "screens: opened on the board named, put in the mode asked for where first,
     }) == null);
     try testing.expectEqual(sc.OSERR_NOMONITOR, why);
 
-    // With no board named, the display the pointer is on: the front
-    // screen's.
+    // With no board named, the display the pointer is on: the first on
+    // the desk until a pointer event names another, whatever screen is in
+    // front of the others.
     const plain = it.OpenScreenTagList(&[_]TagItem{.{}}).?;
-    try testing.expectEqual(@intFromPtr(board), screenAttr(ib, plain, sc.SA_Board));
+    try testing.expectEqual(@intFromPtr(here.board), screenAttr(ib, plain, sc.SA_Board));
     try testing.expect(it.CloseScreen(plain));
     it.ScreenToFront(desk);
+    const ie = sdk.devices.inputevent;
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_NOBUTTON, .x = 4, .y = 4, .address = board });
     const beside = it.OpenScreenTagList(&[_]TagItem{.{}}).?;
-    try testing.expectEqual(@intFromPtr(here.board), screenAttr(ib, beside, sc.SA_Board));
+    try testing.expectEqual(@intFromPtr(board), screenAttr(ib, beside, sc.SA_Board));
     try testing.expect(it.CloseScreen(beside));
 
     // With its last screen closed, a display goes; the board goes on
@@ -13172,6 +13175,112 @@ test "screens: opened on the board named, put in the mode asked for where first,
     // the board was left showing.
     const none: sdk.rtg.RtgSettings = .{};
     try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(board, &none));
+    rb.FreeBitMap(rb.BoardDisplayBitMap(board).?);
+    here.down(ib);
+    try tearDown(ib);
+}
+
+test "the pointer across two displays: on past the edge they meet at, held with a button down or a picture dragged, the screen under it and its picture there" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const sc = intuition.screens;
+    const ie = sdk.devices.inputevent;
+    const it = ib.iface();
+    const gb: *kgraphics.GraphicsBase = @ptrCast(@alignCast(ib.graphics_base));
+    const rb: *sdk.interface.rtg.RtgBase = @ptrCast(@alignCast(gb.rtg_base));
+    const format = sdk.rtg.PixelFormat.rgb565;
+
+    // A screen on the first board, one on a second board.
+    const here = try Display.up(ib);
+    const desk = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("Desk") }, .{} }).?;
+    const state = here.state;
+    state.system_memory = true;
+    state.region_size = 16 * 1024;
+    const board = fake.makeDisplay(state, 48, 32, format) orelse return error.NoBoard;
+    state.system_memory = false;
+    state.region_size = state.region_bytes;
+    const other = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Board, .data = @intFromPtr(board) }, .{} }).?;
+    const beside: *_kscreen.Screen = @ptrCast(@alignCast(other));
+
+    // The desk: the first board's display at the left, the second's
+    // beside it, their tops in line.
+    const width: i32 = @intCast(here.board.info.width);
+    try testing.expectEqual(@as(u32, 2), ib.desk.count);
+    try testing.expectEqual(here.board, ib.desk.places[0].board.?);
+    try testing.expectEqual(board, ib.desk.places[1].board.?);
+    try testing.expectEqual(width, ib.desk.places[1].left);
+    try testing.expectEqual(@as(i32, 0), ib.desk.places[1].top);
+
+    // The pointer starts on the first display. A move past its right edge
+    // goes on to the second, as far as it went, and the position names
+    // that board.
+    const st = &ib.input;
+    var move: ie.InputEvent = .{ .class = ie.IECLASS_RAWMOUSE, .code = ie.IECODE_NOBUTTON, .qualifier = ie.IEQUALIFIER_RELATIVEMOUSE, .x = width - 1, .y = 10 };
+    var at = _input.relativeMove(ib, st, &move);
+    try testing.expectEqual(here.board, st.mouse_board.?);
+    try testing.expectEqual(width - 1, at.x);
+    move.x = 5;
+    move.y = 0;
+    at = _input.relativeMove(ib, st, &move);
+    try testing.expectEqual(board, st.mouse_board.?);
+    try testing.expectEqual(@as(i32, 4), at.x);
+    try testing.expectEqual(@as(i32, 10), at.y);
+    try testing.expectEqual(@as(?*anyopaque, board), at.address);
+
+    // Intuition's task takes it: the screen under the pointer is the
+    // second display's, which is the front screen now, and the pointer's
+    // picture is on its board. A screen on the first display has the
+    // pointer counted across the desk: as far right of its edge as it is.
+    _input.handle(ib, &at);
+    try testing.expectEqual(beside, _input.screenUnder(ib).?);
+    try testing.expectEqual(other, it.FrontScreen().?);
+    try testing.expectEqual(board, ib.pointer.board.?);
+    try testing.expectEqual(@as(usize, 4), screenAttr(ib, other, sc.SA_MouseX));
+    try testing.expectEqual(@as(usize, @intCast(width + 4)), screenAttr(ib, desk, sc.SA_MouseX));
+    try testing.expectEqual(@as(usize, 10), screenAttr(ib, desk, sc.SA_MouseY));
+
+    // With a button held it stays on its display; let go, the same move
+    // goes back across.
+    move = .{ .class = ie.IECLASS_RAWMOUSE, .code = ie.IECODE_NOBUTTON, .qualifier = ie.IEQUALIFIER_RELATIVEMOUSE | ie.IEQUALIFIER_LEFTBUTTON, .x = -10 };
+    at = _input.relativeMove(ib, st, &move);
+    try testing.expectEqual(board, st.mouse_board.?);
+    try testing.expectEqual(@as(i32, 0), at.x);
+    move.qualifier = ie.IEQUALIFIER_RELATIVEMOUSE;
+    at = _input.relativeMove(ib, st, &move);
+    try testing.expectEqual(here.board, st.mouse_board.?);
+    try testing.expectEqual(width - 10, at.x);
+
+    // A tablet is spread over the display the pointer is on; a place given
+    // with a board on the desk puts the pointer on that board.
+    const tablet: ie.InputEvent = .{ .class = ie.IECLASS_NEWPOINTERPOS, .subclass = ie.IESUBCLASS_TABLET, .code = ie.IECODE_NOBUTTON, .x = ie.IETABLET_MAX, .y = ie.IETABLET_MAX };
+    at = _input.tabletMove(ib, st, &tablet);
+    try testing.expectEqual(width - 1, at.x);
+    var put: ie.InputEvent = .{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_NOBUTTON, .x = 3, .y = 3, .address = board };
+    _input.placeAt(ib, st, &put);
+    try testing.expectEqual(board, st.mouse_board.?);
+    at = _input.tabletMove(ib, st, &tablet);
+    try testing.expectEqual(@as(i32, 47), at.x);
+    try testing.expectEqual(@as(i32, 31), at.y);
+
+    // A picture dragged keeps it on its display too.
+    ib.drag.board = board;
+    move = .{ .class = ie.IECLASS_RAWMOUSE, .code = ie.IECODE_NOBUTTON, .qualifier = ie.IEQUALIFIER_RELATIVEMOUSE, .x = -100 };
+    at = _input.relativeMove(ib, st, &move);
+    try testing.expectEqual(board, st.mouse_board.?);
+    try testing.expectEqual(@as(i32, 0), at.x);
+    ib.drag.board = null;
+
+    // The second display's last screen closed: off the desk, and the
+    // pointer's picture back on the first board; the next move is there.
+    try testing.expect(it.CloseScreen(other));
+    try testing.expectEqual(@as(u32, 1), ib.desk.count);
+    try testing.expectEqual(here.board, ib.pointer.board.?);
+    move.x = 1;
+    at = _input.relativeMove(ib, st, &move);
+    try testing.expectEqual(here.board, st.mouse_board.?);
+    try testing.expectEqual(@as(i32, 1), at.x);
+
+    try testing.expect(it.CloseScreen(desk));
     rb.FreeBitMap(rb.BoardDisplayBitMap(board).?);
     here.down(ib);
     try tearDown(ib);

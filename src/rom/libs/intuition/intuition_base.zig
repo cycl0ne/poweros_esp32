@@ -43,6 +43,10 @@ pub const IntuitionBase = extern struct {
     screen_list: exec.MinList,
     /// The displays screens are on (`Display`, screen/_screen.zig).
     displays: exec.MinList,
+    /// Where the displays stand for the pointer (screen/_desk.zig): laid
+    /// under `screen_lock`, and written and copied under `desk_lock` - the
+    /// input handler reads it on input.device's task.
+    desk: @import("screen/_desk.zig").Desk,
     /// Guards `screen_list`, `displays`, `pub_screens`, the default public
     /// screen, and every public screen's lock count.
     screen_lock: exec.SignalSemaphore,
@@ -208,6 +212,9 @@ pub const IntuitionBase = extern struct {
     /// - motion.library's among them - and taken by the input task, and
     /// `motion_base` as it is first set. A spinlock.
     mark_lock: exec.Lock,
+    /// `desk` while it is written, and while the input handler copies
+    /// it. A spinlock.
+    desk_lock: exec.Lock,
 
     /// This library as a caller sees it, to call its own functions through
     /// the jump table.

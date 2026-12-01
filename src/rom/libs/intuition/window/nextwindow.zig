@@ -24,7 +24,8 @@ const _screen = @import("../screen/_screen.zig");
 ///
 /// RESULT:
 /// The window immediately behind `after` on `after`'s screen, or - for a
-/// null `after` - the frontmost window of the screen in front. Null past
+/// null `after` - the frontmost window of the front screen of the display
+/// the pointer is on (since 1.113). Null past
 /// the backmost window, and while no screen is open.
 ///
 /// BEHAVIOR:
@@ -69,7 +70,7 @@ const _screen = @import("../screen/_screen.zig");
 pub fn NextWindow(ib: *IntuitionBase, after: ?*Window) ?*Window {
     lock(ib);
     defer unlock(ib);
-    const screen = if (after) |w| w.screen else (_screen.frontmost(ib) orelse return null);
+    const screen = if (after) |w| w.screen else (@import("../screen/_desk.zig").pointerFront(ib) orelse return null);
     // The depth order runs from the screen's ground forward, back to
     // front: the window behind `after` is the last one found before it,
     // and the frontmost is the last one found of all. A window's other

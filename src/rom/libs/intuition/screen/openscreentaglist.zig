@@ -434,8 +434,8 @@ fn boardFor(ib: *IntuitionBase, rb: *RtgBase, tags: ?[*]const TagItem) error{NoM
         if (board.info.flags & rtg.boards.RTGBF_GONE != 0) return error.NoMonitor;
         return board;
     }
-    if (_screen.frontmost(ib)) |front| {
-        const board = front.display.board;
+    if (@import("_desk.zig").pointerDisplay(ib)) |display| {
+        const board = display.board;
         if (board.info.flags & rtg.boards.RTGBF_GONE == 0) return board;
     }
     // No board at all is no display, and nothing else that follows can
