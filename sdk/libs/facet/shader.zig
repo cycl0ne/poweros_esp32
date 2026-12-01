@@ -1863,6 +1863,17 @@ pub const Fragments = extern struct {
     /// them. Not to be read or written by a function that writes
     /// 0xAARRGGBB.
     values: [*][4][4]u32 = undefined,
+    /// The quads are of the triangle's front face: SPIR-V's FrontFacing,
+    /// which llvmpipe takes of the triangle's winding (lp_setup_tri.c:
+    /// 463), and which a point or a line always has (lp_setup_point.c:
+    /// 486-491, lp_setup_line.c:648-653). Since 1.280.
+    front_facing: bool = true,
+    /// A point's coordinate, SPIR-V's PointCoord, s and t, each 0 to 1
+    /// across the point from its upper left corner, as planes over the
+    /// tile as `planes` are: llvmpipe's texcoord_coef, 1 over the point's
+    /// size a pixel and half a pixel in at the corner (lp_setup_point.c:
+    /// 107-160). Zero where the draw makes no points. Since 1.280.
+    point: [2]Plane = @splat(.{ .origin = 0, .dx = 0, .dy = 0 }),
 
     /// Where colour attachment `output`'s `count` quads of four words a
     /// pixel go, for a function that writes them (`values`). An `output`

@@ -260,7 +260,14 @@
 //! private, copied and array length cases (since 1.125) are glslc's
 //! switch, its variables of the module's own and a runtime array's
 //! length, and a struct copied by an OpCopyMemory patched in; the V3D
-//! lowers them as Mesa's vtn does (facet 1.279).
+//! lowers them as Mesa's vtn does (facet 1.279). The facing, helper and
+//! point coordinate cases (since 1.126) are glslc's FrontFacing,
+//! HelperInvocation and PointCoord, and its Position and PointSize made
+//! variables of their own by hand, as HLSL's front ends write them; the
+//! V3D reads them as Mesa does (facet 1.280). It draws a point or a line
+//! as a rectangle of two triangles, front facing by their winding under
+//! either front face, a point's carrying the two varyings the hardware
+//! gives a point primitive.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -275,7 +282,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.125 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.126 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -311,6 +318,7 @@ const glass_at = 22;
 const quad_at = 25;
 const wide_at = 31;
 const behind_at = 37;
+const points_at = 40;
 
 const geometry = [_]Vertex{
     // Clockwise on the picture, y down.
@@ -361,6 +369,13 @@ const geometry = [_]Vertex{
     .{ .p = .{ -0.61, -0.57, 0.3, 1 }, .c = red, .uv = .{ 0, 0 } },
     .{ .p = .{ 0.67, -0.49, 0.3, 1 }, .c = green, .uv = .{ 0, 0 } },
     .{ .p = .{ 0.1, 0.8, -0.5, -0.5 }, .c = blue, .uv = .{ 0, 0 } },
+    // Points, the middle of each a pixel's corner at a picture whose sides
+    // are four times a whole number: 16 pixels across at alpha 1 and 8 at
+    // a half, their edges between pixels (since 1.126).
+    at(-0.5, -0.5, 0.5, red, 0, 0),
+    at(0, 0, 0.5, green, 0, 0),
+    at(0.5, 0.5, 0.5, blue, 0, 0),
+    at(0.5, -0.5, 0.5, .{ 0.2, 0.6, 0.7, 0.5 }, 0, 0),
 };
 
 /// Index 0 to 4 of the strip, broken after the third.
@@ -978,6 +993,84 @@ fn arrayLengthFragment(fragments: *const shader.Fragments) callconv(.c) void {
         var bytes: [4]@Vector(4, u32) = undefined;
         inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
         out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// `shipped_front_facing`'s function, which the cores run and the V3D
+/// does not: the colour on the front face, and its inverse, alpha 1, on
+/// the back (`shader.Fragments.front_facing`, since 1.126).
+fn frontFacingFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    const unit: shader.Pixels = @splat(1);
+    var planes_of = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = planes_of.at(quad);
+        const over = unit / planes[0];
+        var made: [4]shader.Pixels = undefined;
+        inline for (&made, 0..) |*each, c| each.* = planes[1 + c] * over;
+        if (!fragments.front_facing) made = .{ unit - made[0], unit - made[1], unit - made[2], unit };
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// `shipped_helper`'s function, which the cores run and the V3D does not:
+/// of each pixel of a quad, 1 where the triangle does not cover it, a
+/// helper, and 0 where it does; red the colour's red halved and that,
+/// green how much it changes across the quad and blue down it, as FDX and
+/// FDY take it (since 1.126).
+fn helperFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    const unit: shader.Pixels = @splat(1);
+    var planes_of = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = planes_of.at(quad);
+        const over = unit / planes[0];
+        var helper: shader.Pixels = undefined;
+        inline for (0..4) |i| helper[i] = if (quad.covered & (@as(u8, 1) << i) != 0) 0 else 1;
+        const made = [4]shader.Pixels{ planes[1] * over * @as(shader.Pixels, @splat(0.5)) + helper, @abs(acrossOf(helper)), @abs(downOf(helper)), unit };
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// `shipped_point_coord`'s function, which the cores run and the V3D does
+/// not: the pixel's place in its point, s in red and t in green
+/// (`shader.Fragments.point`), and the colour's blue in blue (since
+/// 1.126).
+fn pointCoordFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    const unit: shader.Pixels = @splat(1);
+    const s = fragments.point[0];
+    const t = fragments.point[1];
+    var planes_of = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = planes_of.at(quad);
+        const over = unit / planes[0];
+        var made = [4]shader.Pixels{ undefined, undefined, planes[3] * over, unit };
+        inline for (0..4) |i| {
+            const x: f32 = @floatFromInt(quad.x + (i & 1));
+            const y: f32 = @floatFromInt(quad.y + (i >> 1));
+            made[0][i] = s.origin + s.dx * x + s.dy * y;
+            made[1][i] = t.origin + t.dx * x + t.dy * y;
+        }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// `shipped_point_own`'s function, which the cores run and the V3D does
+/// not: the place as it is, the colour handed on, and a point of the
+/// colour's alpha times 16 pixels (since 1.126).
+fn pointOwnVertex(vertices: *const shader.Vertices) callconv(.c) void {
+    for (0..vertices.count) |k| {
+        const p = vertices.input(@intCast(k), 0);
+        const c = vertices.input(@intCast(k), 1);
+        vertices.output(@intCast(k))[0..8].* = .{ p[0], p[1], p[2], p[3], c[0], c[1], c[2], c[3] };
+        vertices.setPointSize(@intCast(k), c[3] * 16);
     }
 }
 
@@ -5247,6 +5340,12 @@ const shipped_entries = [_]shader.Entry{
     Shipped.Private.entry("shipped private"),
     Shipped.Copied.entry("shipped copied"),
     shader.fragment("shipped array length", &arrayLengthFragment, 4),
+    // FrontFacing, HelperInvocation and PointCoord, and Position and
+    // PointSize of variables of their own (since 1.126).
+    shader.fragment("shipped front facing", &frontFacingFragment, 4),
+    shader.fragment("shipped helper", &helperFragment, 4),
+    shader.fragment("shipped point coord", &pointCoordFragment, 4),
+    shader.vertex("shipped point own", &pointOwnVertex, 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -5619,6 +5718,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_nan_compared),         shader.Spirv.of(&shipped_mod),              shader.Spirv.of(&shipped_quantize),            shader.Spirv.of(&shipped_dynamic),
     shader.Spirv.of(&shipped_dynamic_bools),        shader.Spirv.of(&shipped_carry),            shader.Spirv.of(&shipped_calls),               shader.Spirv.of(&shipped_early_return),
     shader.Spirv.of(&shipped_switch),               shader.Spirv.of(&shipped_private),          shader.Spirv.of(&shipped_copied),              shader.Spirv.of(&shipped_array_length),
+    shader.Spirv.of(&shipped_front_facing),         shader.Spirv.of(&shipped_helper),           shader.Spirv.of(&shipped_point_coord),         shader.Spirv.of(&shipped_point_own),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -10910,6 +11010,251 @@ const shipped_array_length = [_]u32{
     0x00000038, 0x00000039, 0x0004003D, 0x00000009, 0x0000003C, 0x0000003B,
     0x00070050, 0x0000000A, 0x0000003D, 0x0000002A, 0x00000034, 0x00000045,
     0x0000003C, 0x0003003E, 0x00000026, 0x0000003D, 0x000100FD, 0x00010038,
+};
+
+/// "shipped front facing", whose cores' half is `frontFacingFragment`:
+/// glslc's FrontFacing, the colour on the front face and its inverse on
+/// the back, which the V3D reads as REVF (facet 1.280; since 1.126). The
+/// V3D's host tests' glslc_front_facing.
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.280, and FacetBoth's "shipped front facing": FrontFacing, which
+/// // v3d makes ADD of -1 and REVF (nir_to_vir.c:3750-3757): the colour on
+/// // the front face, and its inverse on the back.
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     o = gl_FrontFacing ? vcolor : vec4(1.0 - vcolor.rgb, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag front_facing.frag -o front_facing.spv   # 223 words
+/// spirv-val --target-env vulkan1.0 front_facing.spv   # no output, and 0
+/// ```
+const shipped_front_facing = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000021, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000C, 0x00000013,
+    0x00030010, 0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2,
+    0x000A0004, 0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79,
+    0x656E696C, 0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47,
+    0x4C474F4F, 0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669,
+    0x00040005, 0x00000004, 0x6E69616D, 0x00000000, 0x00030005, 0x00000009,
+    0x0000006F, 0x00060005, 0x0000000C, 0x465F6C67, 0x746E6F72, 0x69636146,
+    0x0000676E, 0x00040005, 0x00000013, 0x6C6F6376, 0x0000726F, 0x00040047,
+    0x00000009, 0x0000001E, 0x00000000, 0x00040047, 0x0000000C, 0x0000000B,
+    0x00000011, 0x00040047, 0x00000013, 0x0000001E, 0x00000000, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020,
+    0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008, 0x00000009,
+    0x00000003, 0x00020014, 0x0000000A, 0x00040020, 0x0000000B, 0x00000001,
+    0x0000000A, 0x0004003B, 0x0000000B, 0x0000000C, 0x00000001, 0x00040020,
+    0x0000000E, 0x00000007, 0x00000007, 0x00040020, 0x00000012, 0x00000001,
+    0x00000007, 0x0004003B, 0x00000012, 0x00000013, 0x00000001, 0x0004002B,
+    0x00000006, 0x00000016, 0x3F800000, 0x00040017, 0x00000017, 0x00000006,
+    0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003B, 0x0000000E, 0x0000000F, 0x00000007,
+    0x0004003D, 0x0000000A, 0x0000000D, 0x0000000C, 0x000300F7, 0x00000011,
+    0x00000000, 0x000400FA, 0x0000000D, 0x00000010, 0x00000015, 0x000200F8,
+    0x00000010, 0x0004003D, 0x00000007, 0x00000014, 0x00000013, 0x0003003E,
+    0x0000000F, 0x00000014, 0x000200F9, 0x00000011, 0x000200F8, 0x00000015,
+    0x0004003D, 0x00000007, 0x00000018, 0x00000013, 0x0008004F, 0x00000017,
+    0x00000019, 0x00000018, 0x00000018, 0x00000000, 0x00000001, 0x00000002,
+    0x00060050, 0x00000017, 0x0000001A, 0x00000016, 0x00000016, 0x00000016,
+    0x00050083, 0x00000017, 0x0000001B, 0x0000001A, 0x00000019, 0x00050051,
+    0x00000006, 0x0000001C, 0x0000001B, 0x00000000, 0x00050051, 0x00000006,
+    0x0000001D, 0x0000001B, 0x00000001, 0x00050051, 0x00000006, 0x0000001E,
+    0x0000001B, 0x00000002, 0x00070050, 0x00000007, 0x0000001F, 0x0000001C,
+    0x0000001D, 0x0000001E, 0x00000016, 0x0003003E, 0x0000000F, 0x0000001F,
+    0x000200F9, 0x00000011, 0x000200F8, 0x00000011, 0x0004003D, 0x00000007,
+    0x00000020, 0x0000000F, 0x0003003E, 0x00000009, 0x00000020, 0x000100FD,
+    0x00010038,
+};
+
+/// "shipped helper", whose cores' half is `helperFragment`: glslc's
+/// HelperInvocation, which the V3D reads as MSF, seen through its
+/// derivatives across the quad and down it (facet 1.280; since 1.126).
+/// The V3D's host tests' glslc_helper_invocation.
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.280, and FacetBoth's "shipped helper": HelperInvocation, MSF
+/// // pushed as zero (nir_to_vir.c:3744-3748), seen through the derivatives
+/// // of a pixel whose neighbour in its quad is a helper: one there, and
+/// // nought where both are drawn.
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     float h = gl_HelperInvocation ? 1.0 : 0.0;
+///     o = vec4(vcolor.r * 0.5 + h, abs(dFdx(h)), abs(dFdy(h)), 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag helper.frag -o helper.spv   # 234 words
+/// spirv-val --target-env vulkan1.0 helper.spv   # no output, and 0
+/// ```
+const shipped_helper = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000025, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x00000012, 0x00000014,
+    0x00030010, 0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2,
+    0x000A0004, 0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79,
+    0x656E696C, 0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47,
+    0x4C474F4F, 0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669,
+    0x00040005, 0x00000004, 0x6E69616D, 0x00000000, 0x00030005, 0x00000008,
+    0x00000068, 0x00070005, 0x0000000B, 0x485F6C67, 0x65706C65, 0x766E4972,
+    0x7461636F, 0x006E6F69, 0x00030005, 0x00000012, 0x0000006F, 0x00040005,
+    0x00000014, 0x6C6F6376, 0x0000726F, 0x00040047, 0x0000000B, 0x0000000B,
+    0x00000017, 0x00040047, 0x00000012, 0x0000001E, 0x00000000, 0x00040047,
+    0x00000014, 0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040020,
+    0x00000007, 0x00000007, 0x00000006, 0x00020014, 0x00000009, 0x00040020,
+    0x0000000A, 0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B,
+    0x00000001, 0x0004002B, 0x00000006, 0x0000000D, 0x3F800000, 0x0004002B,
+    0x00000006, 0x0000000E, 0x00000000, 0x00040017, 0x00000010, 0x00000006,
+    0x00000004, 0x00040020, 0x00000011, 0x00000003, 0x00000010, 0x0004003B,
+    0x00000011, 0x00000012, 0x00000003, 0x00040020, 0x00000013, 0x00000001,
+    0x00000010, 0x0004003B, 0x00000013, 0x00000014, 0x00000001, 0x00040015,
+    0x00000015, 0x00000020, 0x00000000, 0x0004002B, 0x00000015, 0x00000016,
+    0x00000000, 0x00040020, 0x00000017, 0x00000001, 0x00000006, 0x0004002B,
+    0x00000006, 0x0000001A, 0x3F000000, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003B, 0x00000007,
+    0x00000008, 0x00000007, 0x0004003D, 0x00000009, 0x0000000C, 0x0000000B,
+    0x000600A9, 0x00000006, 0x0000000F, 0x0000000C, 0x0000000D, 0x0000000E,
+    0x0003003E, 0x00000008, 0x0000000F, 0x00050041, 0x00000017, 0x00000018,
+    0x00000014, 0x00000016, 0x0004003D, 0x00000006, 0x00000019, 0x00000018,
+    0x00050085, 0x00000006, 0x0000001B, 0x00000019, 0x0000001A, 0x0004003D,
+    0x00000006, 0x0000001C, 0x00000008, 0x00050081, 0x00000006, 0x0000001D,
+    0x0000001B, 0x0000001C, 0x0004003D, 0x00000006, 0x0000001E, 0x00000008,
+    0x000400CF, 0x00000006, 0x0000001F, 0x0000001E, 0x0006000C, 0x00000006,
+    0x00000020, 0x00000001, 0x00000004, 0x0000001F, 0x0004003D, 0x00000006,
+    0x00000021, 0x00000008, 0x000400D0, 0x00000006, 0x00000022, 0x00000021,
+    0x0006000C, 0x00000006, 0x00000023, 0x00000001, 0x00000004, 0x00000022,
+    0x00070050, 0x00000010, 0x00000024, 0x0000001D, 0x00000020, 0x00000023,
+    0x0000000D, 0x0003003E, 0x00000012, 0x00000024, 0x000100FD, 0x00010038,
+};
+
+/// "shipped point coord", whose cores' half is `pointCoordFragment`:
+/// glslc's PointCoord, which the V3D reads of a point's implicit
+/// varyings (facet 1.280; since 1.126). The V3D's host tests'
+/// glslc_point_coord.
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.280, and FacetBoth's "shipped point coord": PointCoord, the
+/// // implicit varyings of a draw of points (nir_to_vir.c:4931-4935), its t
+/// // 1.0 less the varying's (v3dv_pipeline.c:1002-1027).
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     o = vec4(gl_PointCoord, vcolor.b, 1.0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag point_coord.frag -o point_coord.spv   # 175 words
+/// spirv-val --target-env vulkan1.0 point_coord.spv   # no output, and 0
+/// ```
+const shipped_point_coord = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000019, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000C, 0x0000000F,
+    0x00030010, 0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2,
+    0x000A0004, 0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79,
+    0x656E696C, 0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47,
+    0x4C474F4F, 0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669,
+    0x00040005, 0x00000004, 0x6E69616D, 0x00000000, 0x00030005, 0x00000009,
+    0x0000006F, 0x00060005, 0x0000000C, 0x505F6C67, 0x746E696F, 0x726F6F43,
+    0x00000064, 0x00040005, 0x0000000F, 0x6C6F6376, 0x0000726F, 0x00040047,
+    0x00000009, 0x0000001E, 0x00000000, 0x00040047, 0x0000000C, 0x0000000B,
+    0x00000010, 0x00040047, 0x0000000F, 0x0000001E, 0x00000000, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020,
+    0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008, 0x00000009,
+    0x00000003, 0x00040017, 0x0000000A, 0x00000006, 0x00000002, 0x00040020,
+    0x0000000B, 0x00000001, 0x0000000A, 0x0004003B, 0x0000000B, 0x0000000C,
+    0x00000001, 0x00040020, 0x0000000E, 0x00000001, 0x00000007, 0x0004003B,
+    0x0000000E, 0x0000000F, 0x00000001, 0x00040015, 0x00000010, 0x00000020,
+    0x00000000, 0x0004002B, 0x00000010, 0x00000011, 0x00000002, 0x00040020,
+    0x00000012, 0x00000001, 0x00000006, 0x0004002B, 0x00000006, 0x00000015,
+    0x3F800000, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003D, 0x0000000A, 0x0000000D, 0x0000000C,
+    0x00050041, 0x00000012, 0x00000013, 0x0000000F, 0x00000011, 0x0004003D,
+    0x00000006, 0x00000014, 0x00000013, 0x00050051, 0x00000006, 0x00000016,
+    0x0000000D, 0x00000000, 0x00050051, 0x00000006, 0x00000017, 0x0000000D,
+    0x00000001, 0x00070050, 0x00000007, 0x00000018, 0x00000016, 0x00000017,
+    0x00000014, 0x00000015, 0x0003003E, 0x00000009, 0x00000018, 0x000100FD,
+    0x00010038,
+};
+
+/// "shipped point own", whose cores' half is `pointOwnVertex`: glslc's
+/// place as it is, the colour handed on and a point of the colour's alpha
+/// times 16 pixels, gl_PerVertex made a Position and a PointSize variable
+/// of their own by hand, as HLSL's front ends write them, which the V3D
+/// reads as it reads the block's members (facet 1.280; since 1.126). The
+/// V3D's host tests' glslc_point_own, where its assembly is.
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.280: the place as it is, the colour handed on, and a point of
+/// // 16 pixels at alpha 1, gl_PerVertex's members.
+/// layout(location = 0) in vec4 p;
+/// layout(location = 1) in vec4 c;
+/// layout(location = 0) out vec4 vcolor;
+/// void main() {
+///     gl_Position = p;
+///     gl_PointSize = c.a * 16.0;
+///     vcolor = c;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=vert point_block.vert -o point_block.spv
+/// spirv-dis --raw-id point_block.spv > point_own.spvasm
+/// # gl_PerVertex made a variable of its own for each of Position (%40) and
+/// # PointSize (%41), each stored as itself (by hand)
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 point_own.spvasm -o point_own.spv   # 192 words
+/// spirv-val --target-env vulkan1.0 point_own.spv   # no output, and 0
+/// ```
+const shipped_point_own = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x0000002A, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x000A000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000028, 0x00000029, 0x00000011,
+    0x00000016, 0x0000001F, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00050005, 0x00000028, 0x505F6C67,
+    0x7469736F, 0x006E6F69, 0x00060005, 0x00000029, 0x505F6C67, 0x746E696F,
+    0x657A6953, 0x00000000, 0x00030005, 0x00000011, 0x00000070, 0x00030005,
+    0x00000016, 0x00000063, 0x00040005, 0x0000001F, 0x6C6F6376, 0x0000726F,
+    0x00040047, 0x00000028, 0x0000000B, 0x00000000, 0x00040047, 0x00000029,
+    0x0000000B, 0x00000001, 0x00040047, 0x00000011, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000016, 0x0000001E, 0x00000001, 0x00040047, 0x0000001F,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040015, 0x00000008, 0x00000020, 0x00000000,
+    0x00040020, 0x00000010, 0x00000001, 0x00000007, 0x0004003B, 0x00000010,
+    0x00000011, 0x00000001, 0x00040020, 0x00000013, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000010, 0x00000016, 0x00000001, 0x0004002B, 0x00000008,
+    0x00000017, 0x00000003, 0x00040020, 0x00000018, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x0000001B, 0x41800000, 0x00040020, 0x0000001D,
+    0x00000003, 0x00000006, 0x0004003B, 0x00000013, 0x0000001F, 0x00000003,
+    0x0004003B, 0x00000013, 0x00000028, 0x00000003, 0x0004003B, 0x0000001D,
+    0x00000029, 0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x00000007, 0x00000012,
+    0x00000011, 0x0003003E, 0x00000028, 0x00000012, 0x00050041, 0x00000018,
+    0x00000019, 0x00000016, 0x00000017, 0x0004003D, 0x00000006, 0x0000001A,
+    0x00000019, 0x00050085, 0x00000006, 0x0000001C, 0x0000001A, 0x0000001B,
+    0x0003003E, 0x00000029, 0x0000001C, 0x0004003D, 0x00000007, 0x00000020,
+    0x00000016, 0x0003003E, 0x0000001F, 0x00000020, 0x000100FD, 0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -23508,6 +23853,39 @@ const Cases = struct {
         side.draw(quad_at, 6);
         side.end();
     }
+    /// The two triangles drawn by "shipped front facing", `front` the
+    /// front face: of it in their colour and of the other in the inverse;
+    /// then the strip's five corners as points and the fan's first four
+    /// as two lines, which are front facing whatever the front face. The
+    /// V3D draws each point and line as a rectangle of two triangles,
+    /// which it calls front facing by their winding (since 1.126).
+    fn shippedFrontFacing(comptime front: facet.FrontFace) *const fn (side: *Side) Failure!void {
+        return &struct {
+            fn run(side: *Side) Failure!void {
+                side.begin(.{});
+                try side.use(.{ .vertex = "as it is", .fragment = "shipped front facing", .winding = front });
+                side.draw(clockwise_at, 6);
+                try side.use(.{ .vertex = "as it is", .fragment = "shipped front facing", .topology = .point_list, .winding = front });
+                side.draw(strip_at, 5);
+                try side.use(.{ .vertex = "as it is", .fragment = "shipped front facing", .topology = .line_list, .winding = front });
+                side.draw(fan_at, 4);
+                side.end();
+            }
+        }.run;
+    }
+    /// The two triangles through "shipped point own", whose Position and
+    /// PointSize are variables of their own, and "shipped front facing";
+    /// then the four points of `points_at`, of the colour's alpha times 16
+    /// pixels, through "shipped point coord": each pixel's place in its
+    /// point in red and green (since 1.126).
+    fn shippedPointCoord(side: *Side) Failure!void {
+        side.begin(.{});
+        try side.use(.{ .vertex = "shipped point own", .fragment = "shipped front facing" });
+        side.draw(clockwise_at, 6);
+        try side.use(.{ .vertex = "shipped point own", .fragment = "shipped point coord", .topology = .point_list });
+        side.draw(points_at, 4);
+        side.end();
+    }
     /// The quad drawn as vertices 0 to 5 by "shipped robust vertex"
     /// through `robust_vertex_set`, "shipped smooth" mixing its colour:
     /// the first triangle's corners moved each by its own shift, the
@@ -25552,6 +25930,13 @@ const cases = [_]Case{
     // 1.125: a runtime array's length of the range bound, which the V3D
     // computes since facet 1.279.
     .{ .name = "shipped array length", .run = &Cases.shippedArrayLength },
+    // 1.126: FrontFacing, HelperInvocation and PointCoord, and Position
+    // and PointSize of variables of their own, which the V3D reads since
+    // facet 1.280.
+    .{ .name = "shipped front facing", .run = Cases.shippedFrontFacing(.clockwise) },
+    .{ .name = "shipped front facing, counter-clockwise the front", .run = Cases.shippedFrontFacing(.counter_clockwise) },
+    .{ .name = "shipped helper", .run = Cases.shipped("as it is", "shipped helper", false, clockwise_at) },
+    .{ .name = "shipped point coord", .run = &Cases.shippedPointCoord },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles

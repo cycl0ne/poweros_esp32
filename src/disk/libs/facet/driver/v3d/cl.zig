@@ -845,6 +845,10 @@ pub const Programs = struct {
     /// drops pixels says (v3dvx_pipeline.c:454-459). Since 1.139.
     writes_z: bool = false,
     disable_ez: bool = false,
+    /// The fragment program reads the implicit varyings of a point, which
+    /// the record then does not disable (v3dvx_pipeline.c:413-414; since
+    /// 1.280).
+    uses_implicit_point_line_varyings: bool = false,
     /// What the vertex and coordinate programs say of themselves where
     /// Mesa's back end compiled them, as pack_shader_state_record has it
     /// from their prog data (v3dvx_pipeline.c:410-432; since 1.163); null
@@ -896,7 +900,7 @@ pub fn shaderRecord(list: *List, programs: Programs) void {
     const disable_ez: u32 = @as(u32, @intFromBool(programs.disable_ez)) << 13;
     const center_w: u32 = @as(u32, @intFromBool(programs.center_w)) << 15;
     const scoreboard_on_first: u32 = @as(u32, @intFromBool(programs.lock_scoreboard_on_first_thrsw)) << 20;
-    const no_implicit_varyings: u32 = 1 << 21;
+    const no_implicit_varyings: u32 = @as(u32, @intFromBool(!programs.uses_implicit_point_line_varyings)) << 21;
     const compiled = programs.compiled_vertex;
     // What v3dv's pack_shader_state_record sets of the programs' prog data
     // (v3dvx_pipeline.c:434-439; since 1.192).
@@ -1171,6 +1175,14 @@ test "a program compiled through Mesa's back end says its threads, its W and its
     list.used = 0;
     shaderRecord(&list, drops);
     try std.testing.expectEqual(@as(u32, 1 << 1 | 1 << 12 | 1 << 13 | 1 << 21 | 3 << 24), std.mem.readInt(u32, memory[0..4], .little));
+
+    // A program that reads PointCoord: "Disable implicit point/line
+    // varyings" at 21 clear (v3dvx_pipeline.c:413-414; since 1.280).
+    var pointed = programs;
+    pointed.uses_implicit_point_line_varyings = true;
+    list.used = 0;
+    shaderRecord(&list, pointed);
+    try std.testing.expectEqual(@as(u32, 1 << 1 | 3 << 24), std.mem.readInt(u32, memory[0..4], .little));
 }
 
 test "a compiled vertex program's and coordinate program's ids lie where the Draw Index record has them, and the base instance is Mesa's packet" {

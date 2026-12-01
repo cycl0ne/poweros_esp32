@@ -246,6 +246,9 @@ pub fn draw(queue: *Queue, first: u32, count: u32, vertex_offset: ?i32, first_in
         .cull = if (wide) .none else translated.cull,
         .sample_mask = pipeline.sample_mask,
         .rectangles = wide,
+        // Of points, which have their coordinate across them (since
+        // 1.280).
+        .points = wide and _vertices.makesPoints(pipeline),
         .front = translated.front,
         .depth_test = translated.depth_test,
         .depth_write = pipeline.depth_write,

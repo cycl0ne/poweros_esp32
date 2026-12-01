@@ -152,6 +152,10 @@ pub const Key = struct {
     /// nir_lower_alpha_to_coverage, which is for a key that blends in the
     /// program (vir.c:1293-1299).
     sample_alpha_to_coverage: bool = false,
+    /// The pipeline draws points: v3dv's is_points of its topology
+    /// (v3dv_pipeline.c:1292), which has PointCoord read of the implicit
+    /// varyings (since 1.280).
+    is_points: bool = false,
     /// Each colour's alpha written as one: alpha to one, which v3dv keys
     /// whatever the samples (v3dv_pipeline.c:1326), and which the program
     /// writes into the TLB as a constant (`emitTlbColorWrite`,
@@ -223,6 +227,8 @@ pub const Program = struct {
     /// attachment is read at, the input of VARYING_SLOT_LAYER, which the
     /// vertex program writes (since 1.215).
     reads_layer: bool = false,
+    /// It reads PointCoord of the implicit varyings (since 1.280).
+    uses_implicit_point_line_varyings: bool = false,
 
     pub fn destroy(program: Program) void {
         program.c.destroy();
@@ -284,6 +290,9 @@ const Emit = struct {
     /// The program reads the payload's Z, FragCoord's z (c->reads_z,
     /// nir_to_vir.c:2991-2995), so it writes Z (:2099; since 1.214).
     reads_z: bool = false,
+    /// The program's start read the implicit varyings of a point
+    /// (since 1.280).
+    uses_implicit_point_line_varyings: bool = false,
     /// The program reads the layer, a varying of its own (since 1.215).
     reads_layer: bool = false,
     /// info.fs.early_fragment_tests, as emit_frag_end leaves it.
@@ -416,6 +425,7 @@ pub fn compileSteps(allocator: std.mem.Allocator, compiler: *const vir.Compiler,
             .flat_shade_flags = e.flat_shade_flags,
             .noperspective_flags = e.noperspective_flags,
             .reads_layer = e.reads_layer,
+            .uses_implicit_point_line_varyings = e.uses_implicit_point_line_varyings,
         };
     }
     return if (failed_register_allocation) Error.Registers else Error.Invalid;
@@ -465,7 +475,14 @@ fn nirToVir(e: *Emit) Error!void {
     e.payload_w = try c.mul(.mov, .{vir.reg(.reg, 3)});
     e.payload_w_centroid = try c.mul(.mov, .{vir.reg(.reg, 1)});
     e.payload_z = try c.mul(.mov, .{vir.reg(.reg, 2)});
-    // No primitive id, point or line coordinate is in the profile.
+    // PointCoord's two floats, the implicit varyings of a draw of points,
+    // which come before the program's own (nir_to_vir.c:4931-4935; since
+    // 1.280). No primitive id or line coordinate is in the profile.
+    if (e.key.is_points and (readsSystem(e.work, .point_x) or readsSystem(e.work, .point_y))) {
+        e.system[@intFromEnum(compile.SystemValue.point_x)] = try emitImplicitVarying(e);
+        e.system[@intFromEnum(compile.SystemValue.point_y)] = try emitImplicitVarying(e);
+        e.uses_implicit_point_line_varyings = true;
+    }
     try setupScratch(e);
     try setupFsInputs(e);
     // ntq_setup_outputs: each colour is its location's, which needs
@@ -612,6 +629,16 @@ fn emitFragmentVarying(e: *Emit, varying: u32) Error!Reg {
     return emitSmoothVarying(c, vary, e.payload_w, c_reg);
 }
 
+/// emit_fragment_varying with no variable (nir_to_vir.c:1049-1083): an
+/// implicit varying, which counts toward no input, smooth (since 1.280).
+fn emitImplicitVarying(e: *Emit) Error!Reg {
+    const c = e.c;
+    const ldvary = try c.addInst(.nop, c.undef, c.undef, c.undef);
+    ldvary.qpu.sig.ldvary = true;
+    const vary = try c.emitDef(ldvary);
+    return emitSmoothVarying(c, vary, e.payload_w, vir.reg(.reg, 0));
+}
+
 /// emit_smooth_varying (nir_to_vir.c:1027).
 fn emitSmoothVarying(c: *Compile, vary: Reg, w: Reg, c_reg: Reg) Error!Reg {
     return c.add(.fadd, .{ try c.mul(.fmul, .{ vary, w }), c_reg });
@@ -699,6 +726,17 @@ fn emitStep(e: *Emit, each: Step, at: u16) Error!void {
             .num_work_groups_x => try storeDef(e, at, 0, try c.uniform(.num_work_groups, 0)),
             .num_work_groups_y => try storeDef(e, at, 0, try c.uniform(.num_work_groups, 1)),
             .num_work_groups_z => try storeDef(e, at, 0, try c.uniform(.num_work_groups, 2)),
+            // load_front_face: the register holds 0 for the front and 1
+            // for the back, which -1 added makes NIR's bool
+            // (nir_to_vir.c:3750-3757; since 1.280).
+            .front_face => try storeDef(e, at, 0, try c.add(.add, .{ try c.uniformUi(~@as(u32, 0)), try c.add(.revf, .{}) })),
+            // load_helper_invocation: MSF, 0 in a lane no sample of which
+            // is covered, pushed as zero, and ~0 where it is not
+            // (:3744-3748; since 1.280).
+            .helper_invocation => {
+                c.setPf(try c.addDest(.msf, vir.nopReg(), .{}), .pushz);
+                try storeDef(e, at, 0, try condToBool(c, .ifa));
+            },
             else => |which| {
                 const loaded = e.system[@intFromEnum(which)];
                 // A load_input of the payload's Z (nir_to_vir.c:2991-2995;

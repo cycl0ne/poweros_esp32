@@ -8968,4 +8968,52 @@ pub const LIBRARY_VERSION = 1;
 /// spirv-opt makes a switch of a default alone; a fall from inside a
 /// case's arm; a switch in a loop; a selector of 64 bits; an OpCopyMemory
 /// with Aligned or a scope; a Private variable an OpEntryPoint names.
-pub const LIBRARY_REVISION = 279;
+///
+/// 280: **FrontFacing, HelperInvocation, PointCoord, and Position and
+/// PointSize of variables of their own** (docs/facet-vulkan10.md item 59),
+/// which the V3D's profile refused:
+/// - FrontFacing, load_front_face (vtn_variables.c:1007-1010), ADD of -1
+///   and REVF, the register's 0 on the front made NIR's bool
+///   (nir_to_vir.c:3750-3757);
+/// - HelperInvocation, load_helper_invocation (vtn_variables.c:
+///   1035-1038), MSF pushed as zero and ntq_emit_cond_to_bool's SEL of it
+///   (nir_to_vir.c:3744-3748, :1285-1293);
+/// - PointCoord, which nir_lower_sysvals_to_varyings makes the input of
+///   VARYING_SLOT_PNTC (v3dv_pipeline.c:369): a draw of points
+///   (v3dv_pipeline.c:1292) reads the two implicit varyings at the
+///   program's start, before its own (nir_to_vir.c:4931-4935, :2529-2546),
+///   t 1.0 less the second (v3d_nir_lower_point_coord, v3dv_pipeline.c:
+///   1002-1027, :2072-2075), and the shader record does not disable them
+///   (v3dvx_pipeline.c:413-414);
+/// - a vertex program's Position and PointSize of variables of their own,
+///   as HLSL's front ends write them, which vtn reads as gl_PerVertex's
+///   members (vtn_variables.c:892-898), a float of Position through a
+///   chain too.
+/// The cores' fragment functions are told the face (`shader.Fragments.
+/// front_facing`) and a point's coordinate (`shader.Fragments.point`),
+/// llvmpipe's frontfacing and texcoord_coef (lp_setup_tri.c:463,
+/// lp_setup_point.c:107-160), and a point or a line is front facing to its
+/// stencil test too (lp_setup_point.c:486-491, lp_setup_line.c:648-653),
+/// which the winding of the rectangle it is drawn as decided until now.
+/// The V3D draws a point or a line as such a rectangle of two triangles
+/// (`driver/_vertices.zig`), not as v3dv's point or line primitive, so:
+/// - each rectangle's triangles are counter-clockwise on the picture, a
+///   point's as a line's, and a draw that widens calls that the front, as
+///   v3dv's hardware has a point and a line forward facing (REVF 0,
+///   v3dvx_cmd_buffer.c:2132-2141);
+/// - the hardware gives the implicit varyings to a point primitive alone,
+///   so each vertex's record carries them before the program's own, 0 at
+///   the rectangle's left and lower edge and 1 at its right and upper,
+///   the flat and noperspective flags moved up two (V3D-only).
+/// On the CM5's first run (f312) a line came out back facing under the
+/// clockwise front, and PointCoord read off the colour.
+/// Left out: PointCoord of a draw of no points is zeros, Mesa's being
+/// registers nothing wrote and Vulkan's undefined, and so of triangles
+/// drawn as their corners, v3dv keying is_points by the topology alone
+/// (v3dv_pipeline.c:1292) (V3D-only); a pipeline of points whose
+/// program reads PointCoord and has more than 6 varyings of its own,
+/// which the cores draw, the pass-through vertex programs being made for
+/// 8 (V3D-only); a triangle drawn as its edges or corners is front facing
+/// whatever its winding, on both devices, llvmpipe's
+/// draw_will_inject_frontface not being there (facet-wide).
+pub const LIBRARY_REVISION = 280;

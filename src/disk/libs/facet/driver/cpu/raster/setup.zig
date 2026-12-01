@@ -25,7 +25,7 @@ const Edge = bins.Edge;
 const guard_pixels: f32 = 16384;
 
 /// The near plane's w, in place of 0: no vertex is projected with less.
-const least_w: f32 = 1.0 / 65536.0;
+pub const least_w: f32 = 1.0 / 65536.0;
 
 /// How a viewport maps clip space onto the surface: the pixel x and y of
 /// its top left and its size. x = -1 is its left, y = -1 its top; a

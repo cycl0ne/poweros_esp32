@@ -2211,6 +2211,122 @@ test "a point is as wide as its vertex says: PointSize, and held inside the rang
     try testing.expectEqual(clear, picture.at(32, 19));
 }
 
+/// What a fragment function is told of the face and of the point it
+/// shades (since 1.280).
+const Faced = struct {
+    /// Red where the face shaded is the front, green where it is the back:
+    /// FrontFacing.
+    fn fragment(fragments: *const shader.Fragments) callconv(.c) void {
+        shader.fill(fragments, if (fragments.front_facing) 0xFFFF_0000 else 0xFF00_FF00);
+    }
+
+    /// Each pixel's PointCoord, s in red and t in green, 256 a whole.
+    fn pointed(fragments: *const shader.Fragments) callconv(.c) void {
+        const s = fragments.point[0];
+        const t = fragments.point[1];
+        for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *colors| {
+            for (colors, 0..) |*color, i| {
+                const x: f32 = @floatFromInt(quad.x + (i & 1));
+                const y: f32 = @floatFromInt(quad.y + (i >> 1));
+                color.* = 0xFF00_0000 | @as(u32, byteOf(s.origin + s.dx * x + s.dy * y)) << 16 | @as(u32, byteOf(t.origin + t.dx * x + t.dy * y)) << 8;
+            }
+        }
+    }
+
+    fn byteOf(value: f32) u8 {
+        return @intFromFloat(@min(@max(value * 256, 0), 255));
+    }
+
+    const entries = [_]shader.Entry{
+        shader.vertex("faced", &Flat.vertex, 0),
+        shader.fragment("faced", &fragment, 0),
+        shader.vertex("pointed", &Flat.sized, 0),
+        shader.fragment("pointed", &pointed, 0),
+    };
+    const code = shader.Code{ .entry_count = entries.len, .entries = &entries };
+};
+
+test "a fragment function is told the face it shades, a point and a line being front facing, and where in a point it is: FrontFacing and PointCoord (since 1.280)" {
+    var bench = try Bench.up();
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const device = bench.device;
+    const picture = try Picture.of(&bench, 64, 64);
+    const cleared = try renderPass(&bench, .clear, false);
+    defer fb.DestroyRenderPass(device, cleared);
+    const frame = try framebuffer(&bench, cleared, &.{picture.view}, 64, 64);
+    defer fb.DestroyFramebuffer(device, frame);
+    const faced = try module(&bench, &Faced.code);
+    defer fb.DestroyShaderModule(device, faced);
+    const layout = try pipelineLayout(&bench, &.{}, 4);
+    defer fb.DestroyPipelineLayout(device, layout);
+
+    // Two triangles, the left clockwise on the picture and the right
+    // counterclockwise; a point at pixel (16, 48); a line along row 56;
+    // and a point of eight pixels whose middle is the corner (48, 16).
+    const vertices = [9][3]f32{
+        .{ -0.9, -0.9, 0 },                          .{ -0.1, -0.9, 0 },              .{ -0.9, -0.1, 0 },
+        .{ 0.1, -0.9, 0 },                           .{ 0.1, -0.1, 0 },               .{ 0.9, -0.9, 0 },
+        .{ -0.5 + 0.5 / 32.0, 0.5 + 0.5 / 32.0, 0 }, .{ -0.9, 0.75 + 0.5 / 32.0, 0 }, .{ 0.9, 0.75 + 0.5 / 32.0, 0 },
+    };
+    const sized = [1][3]f32{.{ 0.5, -0.5, 8 }};
+    const vertex_buffer, const vertex_bytes = try bench.buffer(@sizeOf(@TypeOf(vertices)) + @sizeOf(@TypeOf(sized)), facet.BUFFER_USAGE_VERTEX_BUFFER);
+    @memcpy(vertex_bytes[0..@sizeOf(@TypeOf(vertices))], std.mem.asBytes(&vertices));
+    @memcpy(vertex_bytes[@sizeOf(@TypeOf(vertices))..][0..@sizeOf(@TypeOf(sized))], std.mem.asBytes(&sized));
+    const offset: u64 = 0;
+    const red: u32 = 0xFFFF_0000;
+    const green: u32 = 0xFF00_FF00;
+
+    const drawn = struct {
+        fn drawn(on: *Bench, pass: *facet.RenderPass, into: *facet.Framebuffer, shaders: *facet.ShaderModule, by: *facet.PipelineLayout, buffer: *facet.Buffer, name: [*:0]const u8, draws: []const struct { facet.PrimitiveTopology, u32, u32 }, front: facet.FrontFace) !void {
+            const facets = on.rig.fb;
+            const commands = try on.record();
+            var pipelines: [3]?*facet.Pipeline = @splat(null);
+            defer for (pipelines) |made| if (made) |pipeline| facets.DestroyPipeline(on.device, pipeline);
+            facets.CmdBeginRenderPass(commands, &.{ .render_pass = pass, .framebuffer = into, .render_area = .{ .extent = .{ .width = 64, .height = 64 } }, .clear_value_count = 1, .clear_values = @ptrCast(&clears(0xFF00_00FF)) }, .@"inline");
+            for (draws, 0..) |each, k| {
+                const topology, const first, const count = each;
+                const result, pipelines[k] = makePipeline(on, .{ .module = shaders, .name = name, .layout = by, .pass = pass, .topology = topology, .raster = .{ .front_face = front } });
+                try testing.expectEqual(facet.Result.success, result);
+                facets.CmdBindPipeline(commands, .graphics, pipelines[k].?);
+                facets.CmdBindVertexBuffers(commands, 0, 1, @ptrCast(&buffer), @ptrCast(&offset));
+                facets.CmdDraw(commands, count, 1, first, 0);
+            }
+            facets.CmdEndRenderPass(commands);
+            try on.submit();
+        }
+    }.drawn;
+
+    // Counterclockwise the front, Vulkan's default: the right triangle is
+    // red and the left green; the point and the line are red, which the
+    // winding of the rectangles they are drawn as had made green until
+    // 1.280.
+    const faces = [_]struct { facet.PrimitiveTopology, u32, u32 }{ .{ .triangle_list, 0, 6 }, .{ .point_list, 6, 1 }, .{ .line_list, 7, 2 } };
+    try drawn(&bench, cleared, frame, faced, layout, vertex_buffer, "faced", &faces, .counter_clockwise);
+    try testing.expectEqual(green, picture.at(8, 8));
+    try testing.expectEqual(red, picture.at(41, 9));
+    try testing.expectEqual(red, picture.at(16, 48));
+    try testing.expectEqual(red, picture.at(32, 56));
+    // Clockwise the front: the triangles change colour, and the point and
+    // the line do not.
+    try drawn(&bench, cleared, frame, faced, layout, vertex_buffer, "faced", &faces, .clockwise);
+    try testing.expectEqual(red, picture.at(8, 8));
+    try testing.expectEqual(green, picture.at(41, 9));
+    try testing.expectEqual(red, picture.at(16, 48));
+    try testing.expectEqual(red, picture.at(32, 56));
+
+    // The point from (44, 12) to (52, 20): pixel (44 + i, 12 + j) is at
+    // s = (i + 0.5) / 8 and t = (j + 0.5) / 8, from its upper left.
+    try drawn(&bench, cleared, frame, faced, layout, vertex_buffer, "pointed", &.{.{ .point_list, 9, 1 }}, .counter_clockwise);
+    for (0..8) |j| for (0..8) |i| {
+        const s: u32 = @intCast(16 + 32 * i);
+        const t: u32 = @intCast(16 + 32 * j);
+        try testing.expectEqual(0xFF00_0000 | s << 16 | t << 8, picture.at(@intCast(44 + i), @intCast(12 + j)));
+    };
+    try testing.expectEqual(@as(u32, 0xFF00_00FF), picture.at(43, 16));
+    try testing.expectEqual(@as(u32, 0xFF00_00FF), picture.at(52, 16));
+}
+
 test "the stencil: marked, then drawn only where marked; a face's own test; its own attachment and with depth" {
     var bench = try Bench.up();
     defer bench.down();
