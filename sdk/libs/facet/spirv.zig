@@ -342,7 +342,7 @@ pub const Capability = enum(u32) { matrix = 0, shader = 1, geometry = 2, tessell
 pub const AddressingModel = enum(u32) { logical = 0, _ };
 pub const MemoryModel = enum(u32) { simple = 0, glsl450 = 1, _ };
 pub const ExecutionModel = enum(u32) { vertex = 0, tessellation_control = 1, tessellation_evaluation = 2, geometry = 3, fragment = 4, gl_compute = 5, _ };
-pub const ExecutionMode = enum(u32) { origin_upper_left = 7, origin_lower_left = 8, early_fragment_tests = 9, depth_replacing = 12, local_size = 17, _ };
+pub const ExecutionMode = enum(u32) { origin_upper_left = 7, origin_lower_left = 8, early_fragment_tests = 9, depth_replacing = 12, depth_greater = 14, depth_less = 15, depth_unchanged = 16, local_size = 17, _ };
 pub const StorageClass = enum(u32) { uniform_constant = 0, input = 1, uniform = 2, output = 3, workgroup = 4, cross_workgroup = 5, private = 6, function = 7, push_constant = 9, _ };
 pub const Decoration = enum(u32) { relaxed_precision = 0, spec_id = 1, block = 2, buffer_block = 3, row_major = 4, col_major = 5, array_stride = 6, matrix_stride = 7, built_in = 11, no_perspective = 13, flat = 14, non_writable = 24, non_readable = 25, location = 30, input_attachment_index = 43, binding = 33, descriptor_set = 34, offset = 35, _ };
 pub const BuiltIn = enum(u32) { position = 0, point_size = 1, clip_distance = 3, cull_distance = 4, frag_coord = 15, point_coord = 16, front_facing = 17, frag_depth = 22, helper_invocation = 23, num_workgroups = 24, workgroup_size = 25, workgroup_id = 26, local_invocation_id = 27, global_invocation_id = 28, local_invocation_index = 29, vertex_index = 42, instance_index = 43, _ };
@@ -904,6 +904,15 @@ pub const Seen = struct {
     /// Whether the body can drop a pixel (`OpKill`), which decides where
     /// a pipeline's depth is written.
     discards: bool = false,
+    /// Whether a variable is decorated FragDepth, vtn's
+    /// FRAG_RESULT_DEPTH (vtn_variables.c:1031-1034): the pixel's depth
+    /// is what the program writes, and its tests wait for it (since
+    /// 1.281).
+    writes_depth: bool = false,
+    /// Whether the entry point declares EarlyFragmentTests
+    /// (spirv_to_nir.c:5241-5244): the tests are made before the program
+    /// runs, whatever it drops or writes (since 1.281).
+    early_fragment_tests: bool = false,
     /// How many instructions the body holds, the terminators among them.
     instructions: u32 = 0,
 };
@@ -1137,6 +1146,7 @@ pub fn look(words: []const u32, profile: Profile) Outcome {
             .execution_mode => {
                 if (operands.len < 2) return .{ .fault = .truncated_instruction };
                 modes += 1;
+                if (operands[1] == @intFromEnum(ExecutionMode.early_fragment_tests)) seen.early_fragment_tests = true;
             },
             .decorate => {
                 if (operands.len < 2) return .{ .fault = .truncated_instruction };
@@ -1145,6 +1155,7 @@ pub fn look(words: []const u32, profile: Profile) Outcome {
                 // A location is a literal after the two, and a decoration
                 // without it is cut short.
                 if (which == .location and operands.len < 3) return .{ .fault = .truncated_instruction };
+                if (which == .built_in and operands.len >= 3 and operands[2] == @intFromEnum(BuiltIn.frag_depth)) seen.writes_depth = true;
             },
             .type_image => {
                 if (operands.len < 8) return .{ .fault = .truncated_instruction };

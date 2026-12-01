@@ -262,6 +262,15 @@ pub const State = struct {
     /// (`alpha_to_coverage_enable`, `Batch.coverByAlpha`). It drops what
     /// it cuts as `discards` drops a pixel. (Since 1.108.)
     alpha_to_coverage: bool = false,
+    /// The fragment function writes each pixel's depth
+    /// (`shader.Fragments.depths`), FragDepth: the tests wait for it and
+    /// are made at what it wrote (`Shading.writes_depth`, since 1.281).
+    writes_depth: bool = false,
+    /// The tests are made before the fragment function, and the depth
+    /// written there, whatever it drops or writes: SPIR-V's
+    /// EarlyFragmentTests, llvmpipe's EARLY_DEPTH_TEST | EARLY_DEPTH_WRITE
+    /// (lp_state_fs.c:767-768; since 1.281).
+    early_tests: bool = false,
     /// Each colour the function wrote is given an alpha of one, after
     /// `alpha_to_coverage` has read its own (`alpha_to_one_enable`,
     /// `Batch.alphaToOne`; since 1.265).
@@ -350,6 +359,12 @@ const Shading = struct {
     alpha_to_coverage: bool,
     /// `State.alpha_to_one`. (Since 1.265.)
     alpha_to_one: bool,
+    /// The tests are made at the depths the fragment function wrote
+    /// (`Batch.takeDepths`), and `late` (since 1.281).
+    writes_depth: bool,
+    /// The buffer's whole units, which a depth the function wrote is
+    /// taken into (`setup.Depth.unitsOf`; since 1.281).
+    units: f64,
     /// What a quad's samples are cut to at four samples a pixel, bit
     /// 4s + i sample s of its pixel i (`walk.sampleMask`): each of
     /// `State.sample_mask`'s four bits spread over its sample's four, as
@@ -508,14 +523,23 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
     // depth attachment has whether this draw tests it or not, as in
     // Vulkan.
     const has_plane = target.attachments.depth.used;
-    const by_pixel = stencil != null or clamp != null or (bounds != null and has_plane);
+    // A depth the function writes is tested once it has run, which the
+    // pixel at a time way does (`Shading.late`): llvmpipe's LATE_DEPTH_TEST
+    // | LATE_DEPTH_WRITE for a shader that writes FRAG_RESULT_DEPTH, unless
+    // it declares its tests early (lp_state_fs.c:767-791). With no depth
+    // test there is nothing to test it in (since 1.281).
+    const writes_depth = depth and state.writes_depth and !state.early_tests;
+    const by_pixel = stencil != null or clamp != null or (bounds != null and has_plane) or writes_depth;
     // The stencil is written where either face's write mask is not 0
     // (lp_state_fs.c:780-785), the masks as the pipeline gives them
     // (lvp_execute.c:1028-1029).
     const writes_stencil = if (stencil) |faces| faces[0].write_mask != 0 or faces[1].write_mask != 0 else false;
     // Alpha to coverage drops samples after the function as a form that
-    // drops pixels does (lp_state_fs.c:772-776).
-    const drops = state.discards or state.alpha_to_coverage;
+    // drops pixels does (lp_state_fs.c:772-776). Under early tests
+    // neither holds the depth back: it is tested and written before the
+    // function, a pixel it drops leaving it behind (:767-768; since
+    // 1.281).
+    const drops = (state.discards or state.alpha_to_coverage) and !state.early_tests;
     const shading = target.arena.create(Shading) orelse return error.OutOfMemory;
     shading.* = .{
         .fragment = state.fragment,
@@ -539,9 +563,11 @@ fn setUpAll(target: *Target, state: *const State, vertices: []const f32, stride:
         .clamp = clamp,
         .bounds = if (has_plane) bounds else null,
         .discards = drops,
-        .late = drops and writes_stencil,
+        .late = drops and writes_stencil or writes_depth,
         .alpha_to_coverage = state.alpha_to_coverage,
         .alpha_to_one = state.alpha_to_one,
+        .writes_depth = writes_depth,
+        .units = whole,
         .sample_bits = sampleBits(state.sample_mask),
         .samples = state.samples,
         .fragments = state.fragments,
@@ -1222,6 +1248,11 @@ const Batch = struct {
             // 1.230).
             .output_count = shading.output_count,
             .front_facing = triangle.face == 0,
+            // The batch's own depths, which hold the walk's until the
+            // function writes its own over them (`takeDepths`): at four
+            // samples a pixel the walk holds its in the tile's
+            // `batch_depths` and these are free (since 1.281).
+            .depths = @ptrCast(&batch.depths),
         };
         // A point's coordinate, moved to the tile's corner as the planes
         // are (since 1.280).
@@ -1295,6 +1326,8 @@ const Batch = struct {
         // After the coverage, which reads the alpha the function wrote
         // (lp_state_fs.c:1216-1230, after :1180-1214).
         if (batch.shading.alpha_to_one) batch.alphaToOne();
+        // The depths it wrote, which the tests are made at (since 1.281).
+        if (batch.shading.writes_depth) batch.takeDepths(samples);
         // After it, not before: the quads' `kept` is what the function left.
         if (batch.shading.late) {
             batch.testLate(samples, Kept);
@@ -1568,6 +1601,38 @@ const Batch = struct {
         const one: u32 = @bitCast(@as(f32, 1));
         for (batch.fragments.values[0..quads]) |*quad| {
             for (quad) |*words| words[3] = one;
+        }
+    }
+
+    /// The depths the fragment function wrote, its FragDepth
+    /// (`shader.Fragments.depths`), made what `testLate` tests: held to 0
+    /// to 1, and to the viewport's range where the draw clamps, as
+    /// llvmpipe's late test takes the shader's z (lp_state_fs.c:1361-1380,
+    /// `lp_build_depth_clamp` :350-404, which clamps to 0 to 1 where the
+    /// format is not of floats or the device has no
+    /// VK_EXT_depth_range_unrestricted, :4573-4575), in the buffer's units
+    /// as the walk rounds its own (`setup.Depth.of`). At four samples a
+    /// pixel each of its samples is given the pixel's, llvmpipe's z_out
+    /// being the pixel's where it is not shaded a sample at a time
+    /// (:1259-1268). A NaN is held to 0. (Since 1.281.)
+    fn takeDepths(batch: *Batch, comptime samples: u32) void {
+        @setRuntimeSafety(false);
+        const written: *const [batch_quads][4]f32 = @ptrCast(&batch.depths);
+        const whole = batch.shading.units;
+        for (0..batch.count) |k| {
+            var made: [4]u32 = undefined;
+            inline for (&made, written[k]) |*into, given| {
+                // @max takes 0 over a NaN.
+                const held_in = @min(@max(given, 0), 1);
+                var unit: u64 = @intFromFloat(@as(f64, held_in) * whole + 0.5);
+                if (batch.shading.clamp) |range| unit = @min(@max(unit, range[0]), range[1]);
+                into.* = @intCast(unit);
+            }
+            if (samples == 1) {
+                batch.depths[k] = made;
+            } else inline for (0..samples) |sample| {
+                batch.tile.batch_depths.?[k][4 * sample ..][0..4].* = made;
+            }
         }
     }
 

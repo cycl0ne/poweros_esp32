@@ -360,11 +360,17 @@ fn settle(made: *Pipeline, device: *Device, info: *const facet.GraphicsPipelineC
     const fixed_form = fragment_entry.fixed() orelse return .error_invalid_shader_nv;
     // Words the walk could not read to their end may hold an `OpKill`
     // past where it stopped: the depth waits for those too.
-    const words_discard = fragment_words.len != 0 and switch (facet.spirv.look(fragment_words, facet.spirv.facet_profile)) {
-        .seen => |seen| seen.discards,
-        .fault => true,
+    const looked: ?facet.spirv.Seen = if (fragment_words.len == 0) null else switch (facet.spirv.look(fragment_words, facet.spirv.facet_profile)) {
+        .seen => |seen| seen,
+        .fault => null,
     };
+    const words_discard = fragment_words.len != 0 and if (looked) |seen| seen.discards else true;
     const discards = fixed_form.discards() or words_discard;
+    // FragDepth, and EarlyFragmentTests, as the words say: a function of
+    // words the walk could not read to their end is taken at its word that
+    // it writes no depth (since 1.281).
+    const writes_depth = if (looked) |seen| seen.writes_depth else false;
+    const early_tests = if (looked) |seen| seen.early_fragment_tests else false;
     const pass = _objects.of(_render.RenderPass, info.render_pass);
     // VUID-VkGraphicsPipelineCreateInfo-renderPass-06046.
     if (info.subpass >= pass.subpass_count) return .error_validation_failed;
@@ -399,6 +405,8 @@ fn settle(made: *Pipeline, device: *Device, info: *const facet.GraphicsPipelineC
         .fragment_specialization = fragment_specialization,
         .vertex_specialization = vertex_specialization,
         .discards = discards,
+        .writes_depth = writes_depth,
+        .early_tests = early_tests,
         // What is drawn carries, which with tessellation is the
         // evaluation function's output and not the vertex function's: the
         // patch's own vertices are as wide as `Tessellated.vertex_varyings`

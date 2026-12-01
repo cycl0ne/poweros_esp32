@@ -306,6 +306,17 @@ test "what a module says about itself" {
 
     const dropping = seenOf(&reference.min_discard);
     try std.testing.expect(dropping.discards);
+    try std.testing.expect(!dropping.writes_depth and !dropping.early_fragment_tests);
+
+    // FragDepth decorated, and EarlyFragmentTests declared: glslc's, which
+    // the V3D compiles (since 1.281).
+    const glslc = @import("../driver/v3d/glslc_reference.zig");
+    const depth = seenOf(&glslc.glslc_frag_depth);
+    try std.testing.expect(depth.writes_depth and !depth.early_fragment_tests and !depth.discards);
+    const early = seenOf(&glslc.glslc_frag_depth_early);
+    try std.testing.expect(early.writes_depth and early.early_fragment_tests);
+    const early_dropping = seenOf(&glslc.glslc_early_discard);
+    try std.testing.expect(!early_dropping.writes_depth and early_dropping.early_fragment_tests and early_dropping.discards);
 }
 
 test "a module that is not one is refused, and says why" {

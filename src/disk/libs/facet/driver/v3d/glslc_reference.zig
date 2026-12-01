@@ -71679,6 +71679,496 @@ pub const glslc_position_own = [_]u32{
     0x00000011, 0x0003003E, 0x00000022, 0x00000023, 0x000100FD, 0x00010038,
 };
 
+/// facet 1.281, and FacetBoth's "shipped frag depth": FragDepth, which
+/// vtn makes FRAG_RESULT_DEPTH (vtn_variables.c:1031) and v3d writes to
+/// the TLB per pixel (nir_to_vir.c:2104-2110), the far triangle put in
+/// front of the near one.
+/// 166 words.
+///
+/// ```sh
+/// glslc -fshader-stage=frag frag_depth.frag -o frag_depth.spv
+/// spirv-val --target-env vulkan1.0 frag_depth.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     color = vcolor;
+///     gl_FragDepth = 1.0 - vcolor.b;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 22
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %11 %14
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpExecutionMode %4 DepthReplacing
+///                OpSource GLSL 450
+///                OpSourceExtension "GL_GOOGLE_cpp_style_line_directive"
+///                OpSourceExtension "GL_GOOGLE_include_directive"
+///                OpName %4 "main"
+///                OpName %9 "color"
+///                OpName %11 "vcolor"
+///                OpName %14 "gl_FragDepth"
+///                OpDecorate %9 Location 0
+///                OpDecorate %11 Location 0
+///                OpDecorate %14 BuiltIn FragDepth
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypePointer Input %7
+///          %11 = OpVariable %10 Input
+///          %13 = OpTypePointer Output %6
+///          %14 = OpVariable %13 Output
+///          %15 = OpConstant %6 1
+///          %16 = OpTypeInt 32 0
+///          %17 = OpConstant %16 2
+///          %18 = OpTypePointer Input %6
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %12 = OpLoad %7 %11
+///                OpStore %9 %12
+///          %19 = OpAccessChain %18 %11 %17
+///          %20 = OpLoad %6 %19
+///          %21 = OpFSub %6 %15 %20
+///                OpStore %14 %21
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_frag_depth = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000016, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000B, 0x0000000E,
+    0x00030010, 0x00000004, 0x00000007, 0x00030010, 0x00000004, 0x0000000C,
+    0x00030003, 0x00000002, 0x000001C2, 0x000A0004, 0x475F4C47, 0x4C474F4F,
+    0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C, 0x7269645F, 0x69746365,
+    0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F, 0x6E695F45, 0x64756C63,
+    0x69645F65, 0x74636572, 0x00657669, 0x00040005, 0x00000004, 0x6E69616D,
+    0x00000000, 0x00040005, 0x00000009, 0x6F6C6F63, 0x00000072, 0x00040005,
+    0x0000000B, 0x6C6F6376, 0x0000726F, 0x00060005, 0x0000000E, 0x465F6C67,
+    0x44676172, 0x68747065, 0x00000000, 0x00040047, 0x00000009, 0x0000001E,
+    0x00000000, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000, 0x00040047,
+    0x0000000E, 0x0000000B, 0x00000016, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017,
+    0x00000007, 0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003,
+    0x00000007, 0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00040020,
+    0x0000000A, 0x00000001, 0x00000007, 0x0004003B, 0x0000000A, 0x0000000B,
+    0x00000001, 0x00040020, 0x0000000D, 0x00000003, 0x00000006, 0x0004003B,
+    0x0000000D, 0x0000000E, 0x00000003, 0x0004002B, 0x00000006, 0x0000000F,
+    0x3F800000, 0x00040015, 0x00000010, 0x00000020, 0x00000000, 0x0004002B,
+    0x00000010, 0x00000011, 0x00000002, 0x00040020, 0x00000012, 0x00000001,
+    0x00000006, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003D, 0x00000007, 0x0000000C, 0x0000000B,
+    0x0003003E, 0x00000009, 0x0000000C, 0x00050041, 0x00000012, 0x00000013,
+    0x0000000B, 0x00000011, 0x0004003D, 0x00000006, 0x00000014, 0x00000013,
+    0x00050083, 0x00000006, 0x00000015, 0x0000000F, 0x00000014, 0x0003003E,
+    0x0000000E, 0x00000015, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.281, and FacetBoth's "shipped frag depth, early tests":
+/// glslc_frag_depth under EarlyFragmentTests (spirv_to_nir.c:5241-5244),
+/// whose depth is never written.
+/// 169 words.
+///
+/// ```sh
+/// glslc -fshader-stage=frag frag_depth_early.frag -o frag_depth_early.spv
+/// spirv-val --target-env vulkan1.0 frag_depth_early.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(early_fragment_tests) in;
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     color = vcolor;
+///     gl_FragDepth = 1.0 - vcolor.b;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 22
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %11 %14
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpExecutionMode %4 EarlyFragmentTests
+///                OpExecutionMode %4 DepthReplacing
+///                OpSource GLSL 450
+///                OpSourceExtension "GL_GOOGLE_cpp_style_line_directive"
+///                OpSourceExtension "GL_GOOGLE_include_directive"
+///                OpName %4 "main"
+///                OpName %9 "color"
+///                OpName %11 "vcolor"
+///                OpName %14 "gl_FragDepth"
+///                OpDecorate %9 Location 0
+///                OpDecorate %11 Location 0
+///                OpDecorate %14 BuiltIn FragDepth
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypePointer Input %7
+///          %11 = OpVariable %10 Input
+///          %13 = OpTypePointer Output %6
+///          %14 = OpVariable %13 Output
+///          %15 = OpConstant %6 1
+///          %16 = OpTypeInt 32 0
+///          %17 = OpConstant %16 2
+///          %18 = OpTypePointer Input %6
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %12 = OpLoad %7 %11
+///                OpStore %9 %12
+///          %19 = OpAccessChain %18 %11 %17
+///          %20 = OpLoad %6 %19
+///          %21 = OpFSub %6 %15 %20
+///                OpStore %14 %21
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_frag_depth_early = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000016, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000B, 0x0000000E,
+    0x00030010, 0x00000004, 0x00000007, 0x00030010, 0x00000004, 0x00000009,
+    0x00030010, 0x00000004, 0x0000000C, 0x00030003, 0x00000002, 0x000001C2,
+    0x000A0004, 0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79,
+    0x656E696C, 0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47,
+    0x4C474F4F, 0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669,
+    0x00040005, 0x00000004, 0x6E69616D, 0x00000000, 0x00040005, 0x00000009,
+    0x6F6C6F63, 0x00000072, 0x00040005, 0x0000000B, 0x6C6F6376, 0x0000726F,
+    0x00060005, 0x0000000E, 0x465F6C67, 0x44676172, 0x68747065, 0x00000000,
+    0x00040047, 0x00000009, 0x0000001E, 0x00000000, 0x00040047, 0x0000000B,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000000E, 0x0000000B, 0x00000016,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000003, 0x00040020, 0x0000000A, 0x00000001, 0x00000007,
+    0x0004003B, 0x0000000A, 0x0000000B, 0x00000001, 0x00040020, 0x0000000D,
+    0x00000003, 0x00000006, 0x0004003B, 0x0000000D, 0x0000000E, 0x00000003,
+    0x0004002B, 0x00000006, 0x0000000F, 0x3F800000, 0x00040015, 0x00000010,
+    0x00000020, 0x00000000, 0x0004002B, 0x00000010, 0x00000011, 0x00000002,
+    0x00040020, 0x00000012, 0x00000001, 0x00000006, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x00000007, 0x0000000C, 0x0000000B, 0x0003003E, 0x00000009, 0x0000000C,
+    0x00050041, 0x00000012, 0x00000013, 0x0000000B, 0x00000011, 0x0004003D,
+    0x00000006, 0x00000014, 0x00000013, 0x00050083, 0x00000006, 0x00000015,
+    0x0000000F, 0x00000014, 0x0003003E, 0x0000000E, 0x00000015, 0x000100FD,
+    0x00010038,
+};
+
+/// facet 1.281: FragDepth under DepthGreater, which vtn makes a depth
+/// layout (spirv_to_nir.c:5274-5277) and v3d does not read, of
+/// FragCoord's z.
+/// 191 words.
+///
+/// ```sh
+/// glslc -fshader-stage=frag frag_depth_greater.frag -o frag_depth_greater.spv
+/// spirv-val --target-env vulkan1.0 frag_depth_greater.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(depth_greater) out float gl_FragDepth;
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     color = vcolor;
+///     gl_FragDepth = max(gl_FragCoord.z, vcolor.b);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 24
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %11 %14 %15
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpExecutionMode %4 DepthReplacing
+///                OpExecutionMode %4 DepthGreater
+///                OpSource GLSL 450
+///                OpSourceExtension "GL_GOOGLE_cpp_style_line_directive"
+///                OpSourceExtension "GL_GOOGLE_include_directive"
+///                OpName %4 "main"
+///                OpName %9 "color"
+///                OpName %11 "vcolor"
+///                OpName %14 "gl_FragDepth"
+///                OpName %15 "gl_FragCoord"
+///                OpDecorate %9 Location 0
+///                OpDecorate %11 Location 0
+///                OpDecorate %14 BuiltIn FragDepth
+///                OpDecorate %15 BuiltIn FragCoord
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypePointer Input %7
+///          %11 = OpVariable %10 Input
+///          %13 = OpTypePointer Output %6
+///          %14 = OpVariable %13 Output
+///          %15 = OpVariable %10 Input
+///          %16 = OpTypeInt 32 0
+///          %17 = OpConstant %16 2
+///          %18 = OpTypePointer Input %6
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %12 = OpLoad %7 %11
+///                OpStore %9 %12
+///          %19 = OpAccessChain %18 %15 %17
+///          %20 = OpLoad %6 %19
+///          %21 = OpAccessChain %18 %11 %17
+///          %22 = OpLoad %6 %21
+///          %23 = OpExtInst %6 %1 FMax %20 %22
+///                OpStore %14 %23
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_frag_depth_greater = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000018, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0009000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000B, 0x0000000E,
+    0x0000000F, 0x00030010, 0x00000004, 0x00000007, 0x00030010, 0x00000004,
+    0x0000000C, 0x00030010, 0x00000004, 0x0000000E, 0x00030003, 0x00000002,
+    0x000001C2, 0x000A0004, 0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70,
+    0x5F656C79, 0x656E696C, 0x7269645F, 0x69746365, 0x00006576, 0x00080004,
+    0x475F4C47, 0x4C474F4F, 0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572,
+    0x00657669, 0x00040005, 0x00000004, 0x6E69616D, 0x00000000, 0x00040005,
+    0x00000009, 0x6F6C6F63, 0x00000072, 0x00040005, 0x0000000B, 0x6C6F6376,
+    0x0000726F, 0x00060005, 0x0000000E, 0x465F6C67, 0x44676172, 0x68747065,
+    0x00000000, 0x00060005, 0x0000000F, 0x465F6C67, 0x43676172, 0x64726F6F,
+    0x00000000, 0x00040047, 0x00000009, 0x0000001E, 0x00000000, 0x00040047,
+    0x0000000B, 0x0000001E, 0x00000000, 0x00040047, 0x0000000E, 0x0000000B,
+    0x00000016, 0x00040047, 0x0000000F, 0x0000000B, 0x0000000F, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020,
+    0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008, 0x00000009,
+    0x00000003, 0x00040020, 0x0000000A, 0x00000001, 0x00000007, 0x0004003B,
+    0x0000000A, 0x0000000B, 0x00000001, 0x00040020, 0x0000000D, 0x00000003,
+    0x00000006, 0x0004003B, 0x0000000D, 0x0000000E, 0x00000003, 0x0004003B,
+    0x0000000A, 0x0000000F, 0x00000001, 0x00040015, 0x00000010, 0x00000020,
+    0x00000000, 0x0004002B, 0x00000010, 0x00000011, 0x00000002, 0x00040020,
+    0x00000012, 0x00000001, 0x00000006, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x00000007,
+    0x0000000C, 0x0000000B, 0x0003003E, 0x00000009, 0x0000000C, 0x00050041,
+    0x00000012, 0x00000013, 0x0000000F, 0x00000011, 0x0004003D, 0x00000006,
+    0x00000014, 0x00000013, 0x00050041, 0x00000012, 0x00000015, 0x0000000B,
+    0x00000011, 0x0004003D, 0x00000006, 0x00000016, 0x00000015, 0x0007000C,
+    0x00000006, 0x00000017, 0x00000001, 0x00000028, 0x00000014, 0x00000016,
+    0x0003003E, 0x0000000E, 0x00000017, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.281: FragDepth and no colour, a depth-only pass's, whose Z is
+/// its one TLB write (nir_to_vir.c:2098-2110).
+/// 144 words.
+///
+/// ```sh
+/// glslc -fshader-stage=frag frag_depth_only.frag -o frag_depth_only.spv
+/// spirv-val --target-env vulkan1.0 frag_depth_only.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// void main() {
+///     gl_FragDepth = gl_FragCoord.z * 0.5;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 19
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %8 %11
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpExecutionMode %4 DepthReplacing
+///                OpSource GLSL 450
+///                OpSourceExtension "GL_GOOGLE_cpp_style_line_directive"
+///                OpSourceExtension "GL_GOOGLE_include_directive"
+///                OpName %4 "main"
+///                OpName %8 "gl_FragDepth"
+///                OpName %11 "gl_FragCoord"
+///                OpDecorate %8 BuiltIn FragDepth
+///                OpDecorate %11 BuiltIn FragCoord
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypePointer Output %6
+///           %8 = OpVariable %7 Output
+///           %9 = OpTypeVector %6 4
+///          %10 = OpTypePointer Input %9
+///          %11 = OpVariable %10 Input
+///          %12 = OpTypeInt 32 0
+///          %13 = OpConstant %12 2
+///          %14 = OpTypePointer Input %6
+///          %17 = OpConstant %6 0.5
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpAccessChain %14 %11 %13
+///          %16 = OpLoad %6 %15
+///          %18 = OpFMul %6 %16 %17
+///                OpStore %8 %18
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_frag_depth_only = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000013, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000008, 0x0000000B, 0x00030010,
+    0x00000004, 0x00000007, 0x00030010, 0x00000004, 0x0000000C, 0x00030003,
+    0x00000002, 0x000001C2, 0x000A0004, 0x475F4C47, 0x4C474F4F, 0x70635F45,
+    0x74735F70, 0x5F656C79, 0x656E696C, 0x7269645F, 0x69746365, 0x00006576,
+    0x00080004, 0x475F4C47, 0x4C474F4F, 0x6E695F45, 0x64756C63, 0x69645F65,
+    0x74636572, 0x00657669, 0x00040005, 0x00000004, 0x6E69616D, 0x00000000,
+    0x00060005, 0x00000008, 0x465F6C67, 0x44676172, 0x68747065, 0x00000000,
+    0x00060005, 0x0000000B, 0x465F6C67, 0x43676172, 0x64726F6F, 0x00000000,
+    0x00040047, 0x00000008, 0x0000000B, 0x00000016, 0x00040047, 0x0000000B,
+    0x0000000B, 0x0000000F, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040020, 0x00000007,
+    0x00000003, 0x00000006, 0x0004003B, 0x00000007, 0x00000008, 0x00000003,
+    0x00040017, 0x00000009, 0x00000006, 0x00000004, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000009, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x00040015, 0x0000000C, 0x00000020, 0x00000000, 0x0004002B, 0x0000000C,
+    0x0000000D, 0x00000002, 0x00040020, 0x0000000E, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x00000011, 0x3F000000, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x00050041,
+    0x0000000E, 0x0000000F, 0x0000000B, 0x0000000D, 0x0004003D, 0x00000006,
+    0x00000010, 0x0000000F, 0x00050085, 0x00000006, 0x00000012, 0x00000010,
+    0x00000011, 0x0003003E, 0x00000008, 0x00000012, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.281: EarlyFragmentTests in a program that discards, whose early
+/// tests v3d's promotion turns off (nir_to_vir.c:2073-2081).
+/// 158 words.
+///
+/// ```sh
+/// glslc -fshader-stage=frag early_discard.frag -o early_discard.spv
+/// spirv-val --target-env vulkan1.0 early_discard.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// layout(early_fragment_tests) in;
+/// layout(location = 0) in vec4 vcolor;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     if (vcolor.a < 0.5) discard;
+///     color = vcolor;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 24
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %22
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpExecutionMode %4 EarlyFragmentTests
+///                OpSource GLSL 450
+///                OpSourceExtension "GL_GOOGLE_cpp_style_line_directive"
+///                OpSourceExtension "GL_GOOGLE_include_directive"
+///                OpName %4 "main"
+///                OpName %9 "vcolor"
+///                OpName %22 "color"
+///                OpDecorate %9 Location 0
+///                OpDecorate %22 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Input %7
+///           %9 = OpVariable %8 Input
+///          %10 = OpTypeInt 32 0
+///          %11 = OpConstant %10 3
+///          %12 = OpTypePointer Input %6
+///          %15 = OpConstant %6 0.5
+///          %16 = OpTypeBool
+///          %21 = OpTypePointer Output %7
+///          %22 = OpVariable %21 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %13 = OpAccessChain %12 %9 %11
+///          %14 = OpLoad %6 %13
+///          %17 = OpFOrdLessThan %16 %14 %15
+///                OpSelectionMerge %19 None
+///                OpBranchConditional %17 %18 %19
+///          %18 = OpLabel
+///                OpKill
+///          %19 = OpLabel
+///          %23 = OpLoad %7 %9
+///                OpStore %22 %23
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_early_discard = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000018, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000016, 0x00030010,
+    0x00000004, 0x00000007, 0x00030010, 0x00000004, 0x00000009, 0x00030003,
+    0x00000002, 0x000001C2, 0x000A0004, 0x475F4C47, 0x4C474F4F, 0x70635F45,
+    0x74735F70, 0x5F656C79, 0x656E696C, 0x7269645F, 0x69746365, 0x00006576,
+    0x00080004, 0x475F4C47, 0x4C474F4F, 0x6E695F45, 0x64756C63, 0x69645F65,
+    0x74636572, 0x00657669, 0x00040005, 0x00000004, 0x6E69616D, 0x00000000,
+    0x00040005, 0x00000009, 0x6C6F6376, 0x0000726F, 0x00040005, 0x00000016,
+    0x6F6C6F63, 0x00000072, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000016, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020, 0x00000008,
+    0x00000001, 0x00000007, 0x0004003B, 0x00000008, 0x00000009, 0x00000001,
+    0x00040015, 0x0000000A, 0x00000020, 0x00000000, 0x0004002B, 0x0000000A,
+    0x0000000B, 0x00000003, 0x00040020, 0x0000000C, 0x00000001, 0x00000006,
+    0x0004002B, 0x00000006, 0x0000000F, 0x3F000000, 0x00020014, 0x00000010,
+    0x00040020, 0x00000015, 0x00000003, 0x00000007, 0x0004003B, 0x00000015,
+    0x00000016, 0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x00050041, 0x0000000C, 0x0000000D,
+    0x00000009, 0x0000000B, 0x0004003D, 0x00000006, 0x0000000E, 0x0000000D,
+    0x000500B8, 0x00000010, 0x00000011, 0x0000000E, 0x0000000F, 0x000300F7,
+    0x00000013, 0x00000000, 0x000400FA, 0x00000011, 0x00000012, 0x00000013,
+    0x000200F8, 0x00000012, 0x000100FC, 0x000200F8, 0x00000013, 0x0004003D,
+    0x00000007, 0x00000017, 0x00000009, 0x0003003E, 0x00000016, 0x00000017,
+    0x000100FD, 0x00010038,
+};
+
 /// textureSize and textureSamples of a sampler2DMSArray: the size's third
 /// integer the array's layers, which ntq_emit_txs does not minify
 /// (nir_to_vir.c:944-947; since 1.263).
