@@ -317,7 +317,12 @@ pub const LIBRARY_VERSION = 1;
 /// or a picture dragged. FrontScreen, NextWindow, the alert and a screen
 /// opened on no named board take the pointer's display; window messages
 /// and SA_MouseX count the pointer on the window's own screen.
-pub const LIBRARY_REVISION = 113;
+/// 114: at a change of the boards only the screens of a board that is
+/// gone, and those of the board that was the first when another is the
+/// first now, go to the first board; every other display keeps its
+/// screens - through a mode set on its board, and while its monitor is
+/// away.
+pub const LIBRARY_REVISION = 114;
 const BUILD_DATE = "01.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
@@ -380,6 +385,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ib.screen_list.init();
     ib.displays.init();
     ib.desk = .{};
+    ib.first_board = null;
     ib.pub_screens.init(.unknown);
     ib.default_pub = null;
     ib.pub_modes = 0;

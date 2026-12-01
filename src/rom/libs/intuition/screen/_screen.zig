@@ -303,6 +303,13 @@ pub fn addDisplay(ib: *IntuitionBase, board: *rtg.RtgBoard, home: *rtg.RtgBitMap
     const display: *Display = @ptrCast(@alignCast(memory));
     display.* = .{ .board = board, .home = home };
     ib.sys_base.AddTail(@ptrCast(&ib.displays), @ptrCast(&display.node));
+    // The first display on the machine's display: the board the screens
+    // follow from (`_follow.zig`). From then on `follow` keeps it.
+    if (ib.first_board == null) {
+        if (ib.rtg_base) |rb| {
+            if (rb.NextBoard(null) == board) ib.first_board = board;
+        }
+    }
     return display;
 }
 

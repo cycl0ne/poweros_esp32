@@ -47,6 +47,11 @@ pub const IntuitionBase = extern struct {
     /// under `screen_lock`, and written and copied under `desk_lock` - the
     /// input handler reads it on input.device's task.
     desk: @import("screen/_desk.zig").Desk,
+    /// The first board as the screens last followed it (screen/_follow.zig):
+    /// the board whose screens go to the first board when another is the
+    /// first. Under `screen_lock`; null until a display is added on the
+    /// first board or the screens follow it.
+    first_board: ?*sdk.rtg.RtgBoard,
     /// Guards `screen_list`, `displays`, `pub_screens`, the default public
     /// screen, and every public screen's lock count.
     screen_lock: exec.SignalSemaphore,

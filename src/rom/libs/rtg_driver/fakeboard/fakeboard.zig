@@ -499,6 +499,25 @@ pub fn makeDisplay(state: *State, width: u32, height: u32, format: rtg.PixelForm
     return makeBoard(state);
 }
 
+/// A device `addDevice` added taken away again, as a display that is
+/// unplugged while the machine runs (`RemRtgDevice`): each board made of
+/// it says `RTGBF_GONE` from then on, and stays the driver's until it is
+/// removed. A device the driver has not got is left alone.
+///
+/// INPUTS:
+/// - `state` - what `add` answered.
+/// - `device` - the device.
+pub fn removeDevice(state: *State, device: *rtg.RtgDevice) void {
+    for (state.devices[0..state.device_count], 0..) |one, index| {
+        if (one != device) continue;
+        state.driver.rtg_base.RemRtgDevice(device);
+        // The last one takes its place: `remove` takes away what is left.
+        state.device_count -= 1;
+        state.devices[index] = state.devices[state.device_count];
+        return;
+    }
+}
+
 /// As `makeBoard`, from a device of the test's own tags.
 ///
 /// INPUTS:

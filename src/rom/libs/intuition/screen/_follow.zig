@@ -6,8 +6,10 @@
 //! board that is listed before the one the firmware's picture was shown
 //! by, and that one may be gone with it; the settings may make another
 //! board the first. The input task is told whenever something about the
-//! boards changed, and where the first board is not the one a screen is
-//! on, the screen is moved (`follow`):
+//! boards changed (`follow`). The screens of a board that is gone, and
+//! those of the board that was the first when another is the first now -
+//! the desktop goes with the machine's display - are moved to the first
+//! board:
 //!
 //! - what the old board shows is taken down, so that none of its buffers
 //!   is in use;
@@ -24,6 +26,13 @@
 //! A screen whose buffers the first board has no room for stays where it
 //! is, and its display shows it again; on a board that is gone it is not
 //! seen until it is closed.
+//!
+//! Every other display keeps its screens, whatever changed of its board:
+//! a mode set, a monitor that came or went. A board whose monitor is away
+//! keeps them where they are - off the desk, unseen - and shows them
+//! again when a monitor is there. Which board was the first is kept in
+//! the base (`first_board`): set by the first display added on the first
+//! board, then by each `follow`.
 //!
 //! A display put in a mode of another width under its screens - a
 //! monitor that came without their mode, or one that went - has its
@@ -42,7 +51,8 @@ const _screen = @import("_screen.zig");
 const Screen = _screen.Screen;
 const Display = _screen.Display;
 
-/// Every screen that is not on the first board moved to it.
+/// The screens of a board that is gone, and of the board that was the
+/// first, moved to the first board.
 ///
 /// INPUTS:
 /// - `ib` - the library.
@@ -56,6 +66,8 @@ pub fn follow(ib: *IntuitionBase) void {
     const first = rb.NextBoard(null) orelse return;
     _screen.lock(ib);
     defer _screen.unlock(ib);
+    const old_first = ib.first_board;
+    ib.first_board = first;
     // The first board's display where it has screens. Else one is made
     // with the first screen moved there, its home the picture the board
     // shows, else what that screen brings along.
@@ -69,6 +81,9 @@ pub fn follow(ib: *IntuitionBase) void {
         const s: *Screen = @ptrCast(@alignCast(n));
         const from = s.display;
         if (from.board == first) continue;
+        // Every other display keeps its screens: only a board that is gone
+        // and the one that was the first give theirs up.
+        if (from.board.info.flags & rtg.boards.RTGBF_GONE == 0 and from.board != old_first) continue;
         // Made before anything of the screen moves, so none moves without
         // a display to go on.
         const display = to orelse (_screen.addDisplay(ib, first, showing orelse s.bitmap) orelse break);

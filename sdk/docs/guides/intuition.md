@@ -85,6 +85,15 @@ the pointer counted across the desk: its `SA_MouseX`, and a window's
 `MouseX` in the messages it gets, are as far off the screen's edge as
 the pointer stands from it.
 
+Each display keeps its screens as the boards change - a mode set on
+its board, a monitor that comes or goes: a board whose monitor is away
+keeps them, unseen and off the desk, until a monitor is there again.
+Two changes move screens, to the first board, the machine's display:
+a board that is gone gives its screens to it, and when another board is
+made the first (`C:Rtg <board> SET FIRST=YES`), the screens of the one
+that was first go with it - the desktop goes with the machine's
+display.
+
 A display put in a mode of another size under its screens - a monitor
 that came without their mode, a screen moved to another display - shows
 each screen scaled to its width, the same both ways, on a display that

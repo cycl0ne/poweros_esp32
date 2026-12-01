@@ -172,11 +172,14 @@ defer rb.RemRtgNotify(notify);
 
 **When the first board is another.** A driver loaded from the disk, or
 a settings line, makes another board the first while screens are open.
-intuition.library is told (it asks with `AddRtgNotify`), and gives
-every screen that is not on the first board to it: the old board shows
-nothing, each of the screen's buffers goes over with `RehomeBitMap`,
-and the first board shows its screens in the mode nearest their size,
-the pointer with them. The buffers' handles stay, so nothing is opened
+intuition.library is told (it asks with `AddRtgNotify`), and gives the
+screens of the board that was the first to the new one - the desktop
+goes with the machine's display -, and so the screens of a board that
+is gone: the old board shows nothing, each of the screen's buffers goes
+over with `RehomeBitMap`, and the first board shows its screens in the
+mode nearest their size, the pointer with them. Every other display
+keeps its screens, through a mode set on its board and while its
+monitor is away. The buffers' handles stay, so nothing is opened
 or drawn again. audio.device asks to be told too, and plays through the
 new display's link where that is the output it would have chosen at the
 start. A program that shows buffers of its own does the same:

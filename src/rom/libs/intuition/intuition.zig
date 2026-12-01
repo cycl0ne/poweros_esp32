@@ -13353,3 +13353,84 @@ test "depth on each display: to front, to back and pulled down within its own, t
     here.down(ib);
     try tearDown(ib);
 }
+
+test "a change of the boards: a second board keeps its screens, the desktop follows the first board, a board that goes gives its screens to the first" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const sc = intuition.screens;
+    const it = ib.iface();
+    const gb: *kgraphics.GraphicsBase = @ptrCast(@alignCast(ib.graphics_base));
+    const rb: *sdk.interface.rtg.RtgBase = @ptrCast(@alignCast(gb.rtg_base));
+    const format = sdk.rtg.PixelFormat.rgb565;
+
+    // The desktop on the first board, drawing in the buffer it shows; a
+    // screen on a second board, drawing in the first picture it was lit
+    // with.
+    const here = try Display.up(ib);
+    const desk = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("Desk") }, .{} }).?;
+    const desktop: *_kscreen.Screen = @ptrCast(@alignCast(desk));
+    try testing.expectEqual(here.board, ib.first_board.?);
+    const state = here.state;
+    state.system_memory = true;
+    state.region_size = 24 * 1024;
+    const board = fake.makeDisplay(state, 48, 32, format) orelse return error.NoBoard;
+    const device = state.devices[state.device_count - 1].?;
+    state.system_memory = false;
+    state.region_size = state.region_bytes;
+    const other = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Board, .data = @intFromPtr(board) }, .{} }).?;
+    const beside: *_kscreen.Screen = @ptrCast(@alignCast(other));
+    const lit = rb.BoardDisplayBitMap(board).?;
+    try testing.expectEqual(lit, beside.bitmap);
+    try testing.expectEqual(here.board, ib.first_board.?);
+
+    // Something of the boards changed that is neither - a mode set, a
+    // monitor come or gone: each display keeps its screens, and shows
+    // them.
+    _follow.follow(ib);
+    try testing.expectEqual(here.board, desktop.display.board);
+    try testing.expectEqual(board, beside.display.board);
+    try testing.expectEqual(desktop.bitmap, here.board.showing.?);
+    try testing.expectEqual(lit, board.showing.?);
+    try testing.expectEqual(@as(u32, 2), ib.desk.count);
+
+    // The second board made the first: the desktop goes with it, the
+    // screen that was there stays in front, and the old board is off the
+    // desk.
+    const line: sdk.rtg.RtgSettings = .{ .flags = sdk.rtg.settings.RTGSET_FIRST };
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(board, &line));
+    _follow.follow(ib);
+    try testing.expectEqual(board, ib.first_board.?);
+    try testing.expectEqual(board, desktop.display.board);
+    try testing.expectEqual(board, beside.display.board);
+    try testing.expectEqual(beside, _kscreen.frontOn(ib, beside.display).?);
+    try testing.expect(_kscreen.displayOf(ib, here.board) == null);
+    try testing.expectEqual(@as(u32, 1), ib.desk.count);
+    try testing.expectEqual(board, ib.desk.places[0].board.?);
+
+    // Its device gone: both its screens go to the first board there is,
+    // on a display whose home is the picture the front one draws in.
+    fake.removeDevice(state, device);
+    try testing.expect(board.info.flags & sdk.rtg.boards.RTGBF_GONE != 0);
+    _follow.follow(ib);
+    try testing.expectEqual(here.board, ib.first_board.?);
+    try testing.expectEqual(here.board, desktop.display.board);
+    try testing.expectEqual(here.board, beside.display.board);
+    try testing.expect(_kscreen.displayOf(ib, board) == null);
+    try testing.expectEqual(lit, beside.display.home);
+    try testing.expectEqual(@as(u32, 1), ib.desk.count);
+    try testing.expectEqual(here.board, ib.desk.places[0].board.?);
+
+    // The desktop's buffer, which its first display was brought up with,
+    // is its own after the moves, and goes as it closes; the second
+    // board's first picture stays as the board's, to be freed here.
+    try testing.expectEqual(here.bitmap, desktop.bitmap);
+    try testing.expect(desktop.own_bitmap);
+    try testing.expect(!beside.own_bitmap);
+    try testing.expect(it.CloseScreen(other));
+    try testing.expect(it.CloseScreen(desk));
+    const none: sdk.rtg.RtgSettings = .{};
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(board, &none));
+    rb.FreeBitMap(lit);
+    _ = fake.remove(state);
+    try tearDown(ib);
+}
