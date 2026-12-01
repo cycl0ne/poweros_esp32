@@ -240,13 +240,22 @@ pub const RTGCTRL_AMD_EDID: u32 = RTGCTRL_DRIVER + 39;
 /// the video BIOS's command tables, which the display controller runs,
 /// then all of it the other way - the request filled in with what was
 /// taken, how far it got and the pipe's registers before, while down
-/// and after. The controller runs (RTGCTRL_AMD_START_CONTROLLER). RTGERR_OK
+/// and after. On DisplayPort the link alone goes down and up, the timing
+/// generator running on: the stream blanked, the sink told to sleep and
+/// the PHY switched off, the front end let go; then the front end
+/// connected, the PHY switched on and the link trained again at the
+/// rate and lanes the sink had - `training` saying how - and the stream
+/// sent. The controller runs (RTGCTRL_AMD_START_CONTROLLER). RTGERR_OK
 /// once the pipe is up again; RTGERR_NOT_SUPPORTED where the controller
 /// does not run or the link is not one this takes - HDMI or DVI on a
-/// single link, up to 340 MHz, one pipe, RGB or 4:4:4;
-/// RTGERR_BAD_MODE where the mode's pixel clock is not known;
-/// RTGERR_TIMEOUT where the controller did not take a table or the
-/// timing generator did not stop, `stage` saying where.
+/// single link, up to 340 MHz, or DisplayPort at 8b/10b without
+/// repeaters on its cable; one pipe, RGB or 4:4:4; RTGERR_BAD_MODE where
+/// the mode's pixel clock is not known; RTGERR_TIMEOUT where the
+/// controller did not take a table, the timing generator or a
+/// DisplayPort stream did not stop, `stage` saying where; RTGERR_IO
+/// where a DisplayPort sink did not answer over its AUX channel, or its
+/// link did not train - the stream sent nonetheless, as some sinks show
+/// it, and `stage` left where the PHY came on.
 pub const RTGCTRL_AMD_PIPE: u32 = RTGCTRL_DRIVER + 40;
 /// `value` an `*RtgAmdPipe`: what the board's last mode set did - the
 /// pipe taken down and brought up in a mode the library asked for, as
@@ -411,10 +420,14 @@ pub const RtgAmdEdid = extern struct {
 };
 
 /// How far RTGCTRL_AMD_PIPE got: nothing done, the stream taken, the
-/// monitor muted, the timing generator stopped, the front end let go,
-/// the PHY off, the PLL powered down; then the timing generator's clocks
-/// and the PLL on, the timing generator started, the stream set up, the
-/// PHY on, the pipe up.
+/// monitor muted - on DisplayPort, the stream blanked - the timing
+/// generator stopped, the front end let go, the PHY off, the PLL powered
+/// down - on DisplayPort, the front end let go; then the timing
+/// generator's clocks and the PLL on, the timing generator started, the
+/// stream set up - on DisplayPort, the front end connected - the PHY on,
+/// a DisplayPort link trained, the pipe up. DisplayPort's link goes
+/// through the stream taken, muted, the PHY off, down, the stream set
+/// up, the PHY on, trained and up.
 pub const RTG_AMD_PIPE_NONE: u32 = 0;
 pub const RTG_AMD_PIPE_TAKEN: u32 = 1;
 pub const RTG_AMD_PIPE_MUTED: u32 = 2;
@@ -426,17 +439,56 @@ pub const RTG_AMD_PIPE_CLOCKED: u32 = 7;
 pub const RTG_AMD_PIPE_STARTED: u32 = 8;
 pub const RTG_AMD_PIPE_STREAM: u32 = 9;
 pub const RTG_AMD_PIPE_PHY_ON: u32 = 10;
-pub const RTG_AMD_PIPE_UP: u32 = 11;
+pub const RTG_AMD_PIPE_TRAINED: u32 = 11;
+pub const RTG_AMD_PIPE_UP: u32 = 12;
 
-/// The links RtgAmdPipe names: HDMI, DVI.
+/// The links RtgAmdPipe names: HDMI, DVI, DisplayPort.
 pub const RTG_AMD_LINK_HDMI: u32 = 1;
 pub const RTG_AMD_LINK_DVI: u32 = 2;
+pub const RTG_AMD_LINK_DP: u32 = 3;
 
 /// The pipe's registers RtgAmdPipe reads: the timing generator's control
 /// and its clocks' control, the front end's control and its FIFO's, the
 /// back end's control and whether it is on, the HDMI control and the
-/// general control packet's.
+/// general control packet's - on DisplayPort, the link's control and
+/// its stream's.
 pub const RTG_AMD_PIPE_REGISTERS = 8;
+
+/// How a DisplayPort link's training went, in RtgAmdTraining's `result`:
+/// not trained; trained; its clock recovery failed; its equalization
+/// failed; the link lost after it, in the status read 5 ms on.
+pub const RTG_AMD_TRAINING_NONE: u32 = 0;
+pub const RTG_AMD_TRAINING_OK: u32 = 1;
+pub const RTG_AMD_TRAINING_CLOCK: u32 = 2;
+pub const RTG_AMD_TRAINING_EQUALIZE: u32 = 3;
+pub const RTG_AMD_TRAINING_LOST: u32 = 4;
+
+/// A DisplayPort link's training, as RtgAmdPipe reports it: how it went
+/// (RTG_AMD_TRAINING_*); the link's rate as the sink is told it - in
+/// 0.27 Gbit/s a lane: 6, 10, 20 or 30 - its lanes and its down-spread
+/// control (DPCD 107h); the training pattern equalization used (2 to 4);
+/// the lanes' drive at the end, as the sink was told it (DPCD 103h: the
+/// voltage swing in bits 1:0, the pre-emphasis in bits 4:3, the bit above
+/// each set where it is at its most); the attempts, and the last's rounds
+/// of clock recovery and of equalization; the AUX transactions that did
+/// not go through; how long it took, from the PHY's first switch-on to
+/// the sink's last status; and that status (DPCD 200h-207h: its sinks,
+/// its interrupts, the lanes' status, their alignment, its own status
+/// and the lanes' adjust requests).
+pub const RtgAmdTraining = extern struct {
+    result: u32 = RTG_AMD_TRAINING_NONE,
+    rate: u32 = 0,
+    lanes: u32 = 0,
+    spread: u32 = 0,
+    pattern: u32 = 0,
+    drive: u32 = 0,
+    attempts: u32 = 0,
+    clock_rounds: u32 = 0,
+    equalize_rounds: u32 = 0,
+    aux_failures: u32 = 0,
+    us: u32 = 0,
+    status: [8]u8 = @splat(0),
+};
 
 /// The pipe taken down and up by RTGCTRL_AMD_PIPE, filled in: how far it
 /// got (RTG_AMD_PIPE_*); the pipe, the link's front and back end and the
@@ -445,7 +497,8 @@ pub const RTG_AMD_PIPE_REGISTERS = 8;
 /// the PHY's symbol clock in kHz; the revision of the BIOS's transmitter
 /// table; how long the pipe was down in microseconds; the pipe's
 /// registers (RTG_AMD_PIPE_REGISTERS) before, while down and after; for
-/// a mode set, the mode's picture and what ran short (RTG_AMD_UNDERFLOW_*).
+/// a mode set, the mode's picture and what ran short (RTG_AMD_UNDERFLOW_*);
+/// on DisplayPort, the link's training.
 pub const RtgAmdPipe = extern struct {
     stage: u32 = RTG_AMD_PIPE_NONE,
     pipe: u32 = 0,
@@ -464,6 +517,7 @@ pub const RtgAmdPipe = extern struct {
     width: u32 = 0,
     height: u32 = 0,
     underflow: u32 = 0,
+    training: RtgAmdTraining = .{},
 };
 
 /// RtgAmdPipe.underflow: the fetcher ran short of pixels, the output's

@@ -883,10 +883,28 @@ all of it the other way, the front end's
 stream set up by the encoder's table. Nothing new is chosen: the
 timing generator keeps its timing, the pixel clock is the mode's, and
 the stream's kind, deep colour and packets are put back as they were
-read; HDMI and DVI on a single link up to 340 MHz, RGB or 4:4:4. A flip
-waits while the pipe is down. `C:test/Gpu CYCLE` does it with the
-watchdog armed, the picture's checksum before and after; on the NucBox
-the pipe is down and up again in a quarter of a second.
+read; HDMI and DVI on a single link up to 340 MHz, RGB or 4:4:4. On a
+DisplayPort monitor the link alone goes down and comes up, the timing
+generator running on from the display's reference clock: the stream
+blanked at a vertical blank, the sink told to sleep and the PHY switched
+off; then the PHY on, the sink woken and the link trained again at the
+rate and lanes it had - clock recovery and equalization, the lanes'
+drive set by the transmitter's table as the sink asks for it - and the
+stream sent again with its M and N. `training` says how that went: the
+rate, lanes, pattern and drive, the attempts and their rounds, how long
+it took and the sink's status after it. A link that does not train is
+sent the stream nonetheless, as some sinks show it (`RTGERR_IO`); 8b/10b
+links without repeaters on the cable. A flip waits while the pipe is
+down. `C:test/Gpu CYCLE` does it with the watchdog armed, the picture's
+checksum before and after; on the NucBox the pipe is down and up again
+in a quarter of a second on HDMI, and a DELL U2715H's link on DisplayPort
+1 - HBR2 on four lanes - in 0.63 s, trained in one attempt of three
+rounds of clock recovery and two of equalization, the drive the
+firmware's (swing 3, no pre-emphasis), the picture the same and the
+sink's lanes locked after. 0.48 s of that is the training's 47 short
+waits - for the controller to take a table, for the sink's reply, for
+the sink's read interval - each of which lasts to the system's next
+tick.
 `RTGCTRL_AMD_MODE` fills an `RtgAmdPipe` with what the last mode set did
 (see the board below): the picture's size, the link's kind, the clocks,
 how far it got, how long the pipe was down, and whether the fetcher or
@@ -1795,9 +1813,10 @@ DisplayPort socket an adaptor for HDMI or DVI is plugged into, the link
 through it is DVI, as on a DVI connector - no faster than the adaptor
 takes, where it says it takes less - and the monitor behind it is read
 over the DDC line. A DisplayPort monitor is named from its EDID, read
-over the line's AUX channel, and its link stays the firmware's, in its
-mode: no other mode is set on it, the monitor is not put to sleep and
-its brightness is not set. A USB-C socket's DisplayPort, tunnelled
+over the line's AUX channel, and it stays in the firmware's mode: no
+other mode is set on it, the monitor is not put to sleep and its
+brightness is not set; its link is taken down and trained again only
+by `RTGCTRL_AMD_PIPE`. A USB-C socket's DisplayPort, tunnelled
 through the machine's USB4 controller, is not driven. What it does past
 the firmware's mode stands on the device's own processors, each running
 firmware from `DEVS:firmware/amdgpu/`, which `scripts/fetch-amdgpu.sh`

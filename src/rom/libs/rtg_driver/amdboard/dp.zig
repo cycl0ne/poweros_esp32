@@ -1,0 +1,802 @@
+//! DisplayPort's main link from a DIG back end: the sink's link settings
+//! read over its AUX channel, the link trained, and the stream on it
+//! blanked and sent again - as a link is taken down and brought up
+//! (link_set_dpms_off, link_set_dpms_on), for 8b/10b links.
+//!
+//! **The sink** (`readSink`): its capabilities and those of repeaters on
+//! its cable (`aux.readCapabilities`) - the training patterns it takes,
+//! how long it wants between a pattern and the read of its status - the
+//! rate, lanes and down-spread it was last trained at (DPCD 100h, 101h,
+//! 107h), which the back end's lanes must agree with, and what the source
+//! told it of itself (300h-30Bh), told it again before a training, as a
+//! sink may forget it asleep. A cable with repeaters (LTTPR) on it is not
+//! taken.
+//!
+//! **The PHY on** (`phyOn`): the back end told its lanes and to advance
+//! its scrambler, the video BIOS's transmitter table run - by the display
+//! controller - to switch the PHY on for DisplayPort at the link's symbol
+//! clock (the rate times 27 MHz), the sink told to wake (D0), and its
+//! panel mode put back to the default where it was set (10Ah) - the back
+//! end's is, as the PHY goes off. **Off** (`phyOff`): the sink told to
+//! sleep (D3) - the two go together, as a sink that loses its lock awake
+//! asks the source to look - the PHY switched off where the back end is
+//! on, and the back end's training pattern, its training's end and its
+//! panel mode cleared.
+//!
+//! **A training** (`train`): the PHY on, the sink taken out of training
+//! (102h to 0), told 8b/10b (108h) and the link's down-spread, lanes -
+//! with enhanced framing - and rate. Then **clock recovery**: the back
+//! end sends the first training pattern, and each round the lanes' drive
+//! is set by the transmitter table - once a lane, as the table is asked -
+//! and told the sink (the pattern with its scrambling off and each lane's
+//! drive, in one write at first, the drive alone after), the sink's wait
+//! let pass and its lanes' status and adjust requests read (202h-207h; a
+//! read that does not go through leaves the last), until every lane has
+//! its clock - or the swing is at its most, or the sink asked for the
+//! swing it has five rounds running, or a hundred rounds have gone. The
+//! drive is what the sink asks for, the most any lane asks for on all of
+//! them, with no more pre-emphasis than the swing leaves room for: the
+//! two add up to 3 levels at the most. Then **equalization**: the highest
+//! of the second, third and fourth patterns the source and the sink both
+//! take, six rounds at the most, until every lane is equalized with its
+//! symbols locked and the lanes are aligned - a lane that loses its clock
+//! ends it. The sink taken out of training again; where it trained - and
+//! at RBR whether or not - the back end sends the stream's idle pattern -
+//! its training done, its framing and scrambler as a stream has them -
+//! and 5 ms after a training the sink's status is read again, every lane
+//! still locked. A training that fails has the PHY switched off and the
+//! same settings tried again 100, 150 and 200 ms later, four times in
+//! all; the last leaves the PHY on.
+//!
+//! **The stream** on the front end's DisplayPort block (`blank`,
+//! `unblank`): stopped at the next vertical blank and waited for, its
+//! steering FIFO held in reset, and 60 ms let pass, sent or not - some
+//! sinks need the time to see it gone. Sent again: one pixel a clock, its M and N - N
+//! 0x8000, M the pixel clock to the link's symbol clock as N, measured
+//! on by the hardware from there - written, the stream waited for to be
+//! off, its steering FIFO reset, and the stream switched on, which the
+//! hardware does at the next frame; the front end's FIFO is started
+//! after it, by the caller.
+//!
+//! Not done: a sink that asks to adjust the drive after its training
+//! (POST_LT_ADJ_REQ) is not granted it; FEC; 128b/132b links; repeaters.
+
+const sdk = @import("sdk");
+const reg = sdk.hardware.mmio.reg;
+const tags = sdk.rtg.tags;
+const err = sdk.rtg.errors;
+const dcn = @import("dcn.zig");
+const dmub = @import("dmub.zig");
+const aux = @import("aux.zig");
+
+// --- the sink's registers (its DPCD) --------------------------------------------------
+
+const dpcd_link_rate = 0x100;
+const dpcd_lane_count = 0x101;
+const dpcd_pattern = 0x102;
+const dpcd_lane0_drive = 0x103;
+const dpcd_spread = 0x107;
+const dpcd_coding = 0x108;
+const dpcd_edp_config = 0x10a;
+const dpcd_sink_count = 0x200;
+const dpcd_lane_status = 0x202;
+const dpcd_source = 0x300;
+const dpcd_power = 0x600;
+
+/// In the receiver's capabilities: its DPCD revision, its most lanes
+/// with what it takes of training, its down-spread with the fourth
+/// pattern, and how long it wants between a pattern and its status read.
+const caps_revision = 0;
+const caps_lanes = 2;
+const caps_spread = 3;
+const caps_interval = 0xe;
+const lanes_mask: u8 = 0x1f;
+const takes_tps3: u8 = 1 << 6;
+const takes_tps4: u8 = 1 << 7;
+const interval_mask: u8 = 0x7f;
+const revision_12: u8 = 0x12;
+
+/// LANE_COUNT_SET's enhanced framing; the coding 8b/10b; the panel mode
+/// bit of the eDP configuration; the power states.
+const enhanced_framing: u8 = 1 << 7;
+const coding_8b10b: u8 = 1;
+const edp_panel_mode: u8 = 1 << 0;
+const power_d0: u8 = 1;
+const power_d3: u8 = 2;
+
+/// A training pattern's value in 102h: its number, the fourth's 7, and
+/// scrambling off - with the first three, not the fourth.
+const pattern_scrambling_off: u8 = 1 << 5;
+const pattern_values = [4]u8{ 1, 2, 3, 7 };
+
+/// A lane's status nibble: its clock recovered, equalized, its symbols
+/// locked; the lanes' alignment; a lane's drive in 103h: the swing, its
+/// most reached, the pre-emphasis, its most reached; an adjust request's
+/// swing and pre-emphasis.
+const lane_clock: u8 = 1 << 0;
+const lane_equalized: u8 = 1 << 1;
+const lane_locked: u8 = 1 << 2;
+const lanes_aligned: u8 = 1 << 0;
+const swing_most_reached: u8 = 1 << 2;
+const emphasis_shift = 3;
+const emphasis_most_reached: u8 = 1 << 5;
+const most_level: u8 = 3;
+
+/// How many bytes of the source's own the sink holds at 300h; of the
+/// status read from 200h and from 202h.
+pub const source_bytes = 12;
+const status_bytes = 8;
+const lane_status_bytes = 6;
+
+// --- the engine's registers, in 32-bit words from its third address ----------------
+
+/// A DisplayPort block, a link's stride apart: the link's control, the
+/// stream's pixel format, the lanes, the stream's control and its
+/// steering FIFO, the alternate scrambler reset, the stream's M/N timing
+/// and its N and M, the link's framing, the PHY's control, its training
+/// pattern, its PRBS and its scrambler.
+const dp_link_control = 0x2108;
+const dp_pixel_format = 0x2109;
+const dp_config = 0x210b;
+const dp_stream = 0x210c;
+const dp_steer = 0x210d;
+const dp_internal = 0x210f;
+const dp_vid_timing = 0x2110;
+const dp_vid_n = 0x2111;
+const dp_vid_m = 0x2112;
+const dp_framing = 0x2113;
+const dp_phy_control = 0x2117;
+const dp_training_pattern = 0x2118;
+const dp_prbs = 0x211d;
+const dp_scrambler = 0x211e;
+/// The back end's enable, a link's stride apart.
+const dig_back_enable = 0x20b2;
+const link_stride = 0x100;
+
+const training_complete: u32 = 1 << 4;
+const two_pixels_a_clock: u32 = 1 << 30;
+const lanes_field: u32 = 0x3;
+const stream_enable: u32 = 1 << 0;
+const stream_defer_mask: u32 = 0x3 << 8;
+const stream_defer_blank: u32 = 2 << 8;
+const stream_status: u32 = 1 << 16;
+const steer_reset: u32 = 1 << 0;
+const m_n_generate: u32 = 1 << 8;
+const n_multiply_mask: u32 = 0x3 << 10;
+const m_n_mask: u32 = 0x00ff_ffff;
+const idle_interval_mask: u32 = 0x3_ffff;
+const idle_interval: u32 = 0x2000;
+const vbid_off: u32 = 1 << 24;
+const enhanced_frames: u32 = 1 << 28;
+const phy_bypass: u32 = 1 << 16;
+const prbs_enable: u32 = 1 << 0;
+const scrambler_advance: u32 = 1 << 4;
+const scrambler_count_mask: u32 = 0x3ff << 8;
+const scrambler_count: u32 = 0x1ff << 8;
+const back_enable: u32 = 1 << 0;
+
+/// The first M/N's N, as the stream is sent.
+const n_vid: u32 = 0x8000;
+
+/// The slowest rate, RBR: a link at it sends the idle pattern after a
+/// training that failed too.
+const rate_rbr: u8 = 0x06;
+
+// --- the transmitter table's parameters -----------------------------------------------
+
+/// The transmitter's actions; DisplayPort as the table numbers links;
+/// its revision whose last bytes are reserved; the later revisions'
+/// byte for an HPO encoder, none - for DisplayPort, and for the drive,
+/// whose call names no link.
+const transmitter_off: u8 = 0;
+const transmitter_on: u8 = 1;
+const transmitter_drive: u8 = 11;
+const table_mode_dp: u8 = 0;
+const transmitter_revision_short = 6;
+const no_dp_hpo: u8 = 0xf4;
+const no_hpo: u8 = 0xf6;
+
+/// The PHY as the transmitter table is asked about it: its number, the
+/// hot-plug line as the tables number it (from 1, 0 for none), the
+/// connector's object number, and the table's revision.
+pub const Transmitter = struct {
+    phy: u32 = 0,
+    hpd_select: u8 = 0,
+    connector_object: u8 = 0,
+    revision: u32 = 0,
+};
+
+// --- the waits ----------------------------------------------------------------------
+
+/// How long the stream is waited for to stop when blanked, and when sent
+/// again; how long a blanked sink is given; the training's attempts, the
+/// first wait after a failed one and how it grows; its rounds; the wait
+/// before the status is read again after it.
+const blank_wait_us: u64 = 102_000;
+const unblank_wait_us: u64 = 50_000;
+const blank_settle_us: u64 = 60_000;
+const attempts = 4;
+const retry_wait_us: u64 = 100_000;
+const retry_wait_step_us: u64 = 50_000;
+const clock_rounds_most = 100;
+const same_swing_most = 5;
+const equalize_rounds_most = 6;
+const idle_settle_us: u64 = 5_000;
+
+// --- the link ------------------------------------------------------------------------
+
+/// The link as the sink was last trained at, read before it goes down:
+/// the AUX line, the sink's capabilities, its rate (LINK_BW_SET: 0.27
+/// Gbit/s a lane), lanes and down-spread control, and what the source
+/// told it of itself.
+pub const Link = struct {
+    line: u32 = 0,
+    caps: [aux.receiver_caps_bytes]u8 = @splat(0),
+    rate: u8 = 0,
+    lanes: u8 = 0,
+    spread: u8 = 0,
+    source: [source_bytes]u8 = @splat(0),
+};
+
+/// A lane's drive: its voltage swing and pre-emphasis levels, 0 to 3.
+pub const Drive = struct {
+    swing: u8 = 0,
+    emphasis: u8 = 0,
+};
+
+fn at(engine: dcn.Engine, link: u32, offset: u32) *volatile u32 {
+    return reg(engine.registers + (@as(usize, engine.block) + offset + link * link_stride) * 4);
+}
+
+/// Wait until `register` holds `wanted` under `mask`, for `limit_us` at
+/// the most: whether it did.
+fn until(engine: dcn.Engine, register: *volatile u32, mask: u32, wanted: u32, limit_us: u64) bool {
+    const deadline = engine.sys.UptimeUs() + limit_us;
+    while (register.* & mask != wanted) {
+        if (engine.sys.UptimeUs() > deadline) return false;
+        dcn.pause(engine.sys, 10);
+    }
+    return true;
+}
+
+/// Whether `rate` (LINK_BW_SET) is an 8b/10b rate taken here: RBR, HBR,
+/// HBR2 or HBR3.
+pub fn takesRate(rate: u8) bool {
+    return rate == 0x06 or rate == 0x0a or rate == 0x14 or rate == 0x1e;
+}
+
+/// Whether `lanes` is a lane count a link has: 1, 2 or 4.
+pub fn takesLanes(lanes: u8) bool {
+    return lanes == 1 or lanes == 2 or lanes == 4;
+}
+
+/// The link's symbol clock for `rate` in kHz: the rate times 27 MHz.
+pub fn symbolKhz(rate: u8) u32 {
+    return @as(u32, rate) * 27_000;
+}
+
+/// The sink on AUX line `line` read into `into`, for a link whose back
+/// end `back` sends: RTGERR_OK; RTGERR_IO where the sink's capabilities,
+/// link settings or source's bytes did not read; RTGERR_NOT_SUPPORTED
+/// for repeaters on its cable, a rate or lanes not taken, or lanes the
+/// back end does not send.
+pub fn readSink(engine: dcn.Engine, line: u32, back: u32, into: *Link) i32 {
+    into.* = .{ .line = line };
+    var caps: aux.Capabilities = .{};
+    aux.readCapabilities(engine, line, &caps);
+    if (!aux.went(caps.reply)) return err.RTGERR_IO;
+    if (aux.repeaters(&caps.repeaters) != 0) return err.RTGERR_NOT_SUPPORTED;
+    into.caps = caps.receiver;
+    var settings: [2]u8 = @splat(0);
+    if (!aux.went(aux.native(engine, line, aux.dpcd_read, dpcd_link_rate, &settings))) return err.RTGERR_IO;
+    var spread: [1]u8 = @splat(0);
+    if (!aux.went(aux.native(engine, line, aux.dpcd_read, dpcd_spread, &spread))) return err.RTGERR_IO;
+    if (!aux.went(aux.native(engine, line, aux.dpcd_read, dpcd_source, &into.source))) return err.RTGERR_IO;
+    into.rate = settings[0];
+    into.lanes = settings[1] & lanes_mask;
+    into.spread = spread[0];
+    if (!takesRate(into.rate) or !takesLanes(into.lanes)) return err.RTGERR_NOT_SUPPORTED;
+    if ((at(engine, back, dp_config).* & lanes_field) + 1 != into.lanes) return err.RTGERR_NOT_SUPPORTED;
+    return err.RTGERR_OK;
+}
+
+// --- the transmitter table ----------------------------------------------------------
+
+/// The transmitter table's parameters for DisplayPort: the PHY switched
+/// on with `lanes` at `rate`'s symbol clock, or off.
+pub fn switchParameters(transmitter: Transmitter, on: bool, lanes: u8, rate: u8) [dmub.table_bytes_most]u8 {
+    var parameters: [dmub.table_bytes_most]u8 = @splat(0);
+    parameters[0] = @intCast(transmitter.phy);
+    parameters[1] = if (on) transmitter_on else transmitter_off;
+    parameters[2] = table_mode_dp;
+    parameters[3] = if (on) lanes else 0;
+    putWord(&parameters, 4, if (on) symbolKhz(rate) / 10 else 0);
+    parameters[8] = transmitter.hpd_select;
+    parameters[10] = if (on) 0 else transmitter.connector_object;
+    if (transmitter.revision != transmitter_revision_short) parameters[11] = no_dp_hpo;
+    return parameters;
+}
+
+/// The transmitter table's parameters for a lane's drive `drive` on a
+/// link of `lanes` at `rate`: the swing and pre-emphasis as DPCD 103h
+/// has them, without the reached-its-most bits.
+pub fn driveParameters(transmitter: Transmitter, drive: Drive, lanes: u8, rate: u8) [dmub.table_bytes_most]u8 {
+    var parameters: [dmub.table_bytes_most]u8 = @splat(0);
+    parameters[0] = @intCast(transmitter.phy);
+    parameters[1] = transmitter_drive;
+    parameters[2] = drive.swing | drive.emphasis << emphasis_shift;
+    parameters[3] = lanes;
+    putWord(&parameters, 4, symbolKhz(rate) / 10);
+    parameters[8] = transmitter.hpd_select;
+    parameters[10] = transmitter.connector_object;
+    if (transmitter.revision != transmitter_revision_short) parameters[11] = no_hpo;
+    return parameters;
+}
+
+fn putWord(bytes: []u8, offset: usize, word: u32) void {
+    for (0..4) |index| bytes[offset + index] = @truncate(word >> @intCast(index * 8));
+}
+
+// --- the training's rules -------------------------------------------------------------
+
+/// A lane's drive as DPCD 103h-106h has it: the swing, the pre-emphasis,
+/// and each's bit for its most reached.
+pub fn driveByte(drive: Drive) u8 {
+    var byte = drive.swing | drive.emphasis << emphasis_shift;
+    if (drive.swing == most_level) byte |= swing_most_reached;
+    if (drive.emphasis == most_level) byte |= emphasis_most_reached;
+    return byte;
+}
+
+/// Lane `lane`'s nibble from `bytes`, two lanes a byte, the first low.
+fn nibble(bytes: []const u8, lane: usize) u8 {
+    return bytes[lane / 2] >> @intCast(4 * (lane % 2)) & 0xf;
+}
+
+/// The drive the sink asks for in `adjust` (206h-207h) for a link of
+/// `lanes`: the most swing and the most pre-emphasis any lane asks for,
+/// the pre-emphasis held to what the swing leaves room for.
+pub fn asked(adjust: []const u8, lanes: u8) Drive {
+    var most: Drive = .{};
+    for (0..lanes) |lane| {
+        const request = nibble(adjust, lane);
+        most.swing = @max(most.swing, request & 0x3);
+        most.emphasis = @max(most.emphasis, request >> 2 & 0x3);
+    }
+    most.emphasis = @min(most.emphasis, most_level - most.swing);
+    return most;
+}
+
+/// Whether every one of `lanes` has `bits` in the lanes' status
+/// `status` (202h-203h).
+fn everyLane(status: []const u8, lanes: u8, bits: u8) bool {
+    for (0..lanes) |lane| {
+        if (nibble(status, lane) & bits != bits) return false;
+    }
+    return true;
+}
+
+/// Whether every lane recovered its clock, from the status read at 202h.
+pub fn clocksRecovered(status: *const [lane_status_bytes]u8, lanes: u8) bool {
+    return everyLane(status[0..2], lanes, lane_clock);
+}
+
+/// Whether every lane is equalized with its symbols locked and the lanes
+/// are aligned, from the status read at 202h.
+pub fn equalized(status: *const [lane_status_bytes]u8, lanes: u8) bool {
+    return everyLane(status[0..2], lanes, lane_equalized | lane_locked) and status[2] & lanes_aligned != 0;
+}
+
+/// Whether every lane is still locked - its clock, equalized, its symbols
+/// - and the lanes aligned, from the status read at 200h.
+pub fn stillLocked(status: *const [status_bytes]u8, lanes: u8) bool {
+    return everyLane(status[2..4], lanes, lane_clock | lane_equalized | lane_locked) and status[4] & lanes_aligned != 0;
+}
+
+/// How long the sink is given between a clock recovery round and its
+/// status read, in microseconds, from its capabilities: 100, or where it
+/// names a wait (from DPCD 1.2), 400 or 4 ms a step it names.
+pub fn clockWaitUs(caps: *const [aux.receiver_caps_bytes]u8) u64 {
+    if (caps[caps_revision] < revision_12) return 100;
+    const interval = caps[caps_interval];
+    if (interval == 0) return 100;
+    if (interval & interval_mask != 0) return @as(u64, interval & interval_mask) * 4000;
+    return 400;
+}
+
+/// How long the sink is given between an equalization round and its
+/// status read, in microseconds: 400, or the wait it names (from DPCD
+/// 1.2) - 4, 8, 12, 16, 32 or 64 ms.
+pub fn equalizeWaitUs(caps: *const [aux.receiver_caps_bytes]u8) u64 {
+    if (caps[caps_revision] < revision_12) return 400;
+    return switch (caps[caps_interval] & interval_mask) {
+        1 => 4_000,
+        2 => 8_000,
+        3 => 12_000,
+        4 => 16_000,
+        5 => 32_000,
+        6 => 64_000,
+        else => 400,
+    };
+}
+
+/// The pattern equalization sends, numbered from 1: the fourth where the
+/// sink takes it, else the third where it takes that, else the second.
+/// The back end sends all three.
+pub fn equalizePattern(caps: *const [aux.receiver_caps_bytes]u8) u8 {
+    if (caps[caps_spread] & takes_tps4 != 0) return 4;
+    if (caps[caps_lanes] & takes_tps3 != 0) return 3;
+    return 2;
+}
+
+/// Pattern `pattern`'s value in 102h: scrambling off for the first three.
+pub fn patternByte(pattern: u8) u8 {
+    const value = pattern_values[pattern - 1];
+    return if (pattern < 4) value | pattern_scrambling_off else value;
+}
+
+/// The stream's M for a pixel clock of `pixel_hz` on a link at `rate`,
+/// N being 0x8000: the pixel clock to the symbol clock, as N.
+pub fn streamM(pixel_hz: u32, rate: u8) u32 {
+    const pixel_khz: u64 = pixel_hz / 100 / 10;
+    return @intCast(@as(u64, n_vid) * pixel_khz / symbolKhz(rate));
+}
+
+// --- the back end's PHY --------------------------------------------------------------
+
+/// The back end sends training pattern `pattern` (1 to 4): its training
+/// not done, the PHY not bypassed, no PRBS.
+fn sendPattern(engine: dcn.Engine, back: u32, pattern: u8) void {
+    at(engine, back, dp_training_pattern).* = pattern - 1;
+    at(engine, back, dp_link_control).* &= ~training_complete;
+    at(engine, back, dp_phy_control).* &= ~phy_bypass;
+    at(engine, back, dp_prbs).* &= ~prbs_enable;
+}
+
+/// The back end sends the stream's idle pattern, then the stream: the
+/// default panel mode, the idle pattern's interval, the stream's ID
+/// sent, enhanced framing, the scrambler's count, its training done.
+fn sendIdle(engine: dcn.Engine, back: u32) void {
+    at(engine, back, dp_internal).* = 0;
+    const framing = at(engine, back, dp_framing);
+    framing.* = (framing.* & ~(idle_interval_mask | vbid_off)) | idle_interval | enhanced_frames;
+    const scrambler = at(engine, back, dp_scrambler);
+    scrambler.* = (scrambler.* & ~scrambler_count_mask) | scrambler_count;
+    at(engine, back, dp_link_control).* |= training_complete;
+    at(engine, back, dp_phy_control).* &= ~phy_bypass;
+    at(engine, back, dp_prbs).* &= ~prbs_enable;
+}
+
+/// A DPCD write of `bytes` at `address` on the link's line: whether it
+/// went through, counted in `failures` where not.
+fn write(engine: dcn.Engine, link: *const Link, address: u32, bytes: []u8, failures: *u32) bool {
+    if (aux.went(aux.native(engine, link.line, aux.dpcd_write, address, bytes))) return true;
+    failures.* += 1;
+    return false;
+}
+
+/// A DPCD read into `bytes` from `address`, as `write`: `bytes` kept as
+/// they were where it did not go through.
+fn read(engine: dcn.Engine, link: *const Link, address: u32, bytes: []u8, failures: *u32) bool {
+    var fresh: [aux.most_bytes]u8 = undefined;
+    const into = fresh[0..bytes.len];
+    if (aux.went(aux.native(engine, link.line, aux.dpcd_read, address, into))) {
+        @memcpy(bytes, into);
+        return true;
+    }
+    failures.* += 1;
+    return false;
+}
+
+/// The PHY switched on as the file's header says, for the link `link`
+/// from back end `back`: whether the controller took the table.
+pub fn phyOn(engine: dcn.Engine, controller: *dmub.Controller, transmitter: Transmitter, back: u32, link: *const Link, failures: *u32) bool {
+    at(engine, back, dp_config).* = link.lanes - 1;
+    at(engine, back, dp_scrambler).* |= scrambler_advance;
+    const parameters = switchParameters(transmitter, true, link.lanes, link.rate);
+    if (!dmub.runTable(engine, controller, dmub.table_transmitter, &parameters)) return false;
+    var awake = [1]u8{power_d0};
+    _ = write(engine, link, dpcd_power, &awake, failures);
+    var config: [1]u8 = @splat(0);
+    if (read(engine, link, dpcd_edp_config, &config, failures) and config[0] & edp_panel_mode != 0) {
+        config[0] &= ~edp_panel_mode;
+        _ = write(engine, link, dpcd_edp_config, &config, failures);
+    }
+    return true;
+}
+
+/// The PHY switched off as the file's header says: whether the
+/// controller took the table. A back end that is not on is left as it is.
+pub fn phyOff(engine: dcn.Engine, controller: *dmub.Controller, transmitter: Transmitter, back: u32, link: *const Link, failures: *u32) bool {
+    var asleep = [1]u8{power_d3};
+    _ = write(engine, link, dpcd_power, &asleep, failures);
+    if (at(engine, back, dig_back_enable).* & back_enable == 0) return true;
+    const parameters = switchParameters(transmitter, false, 0, 0);
+    if (!dmub.runTable(engine, controller, dmub.table_transmitter, &parameters)) return false;
+    at(engine, back, dp_training_pattern).* = 0;
+    at(engine, back, dp_link_control).* &= ~training_complete;
+    at(engine, back, dp_internal).* = 0;
+    return true;
+}
+
+/// The lanes' drive `drive` set by the transmitter table, once a lane:
+/// whether the controller took every one.
+fn setDrive(engine: dcn.Engine, controller: *dmub.Controller, transmitter: Transmitter, link: *const Link, drive: Drive) bool {
+    const parameters = driveParameters(transmitter, drive, link.lanes, link.rate);
+    for (0..link.lanes) |_| {
+        if (!dmub.runTable(engine, controller, dmub.table_transmitter, &parameters)) return false;
+    }
+    return true;
+}
+
+/// The sink told pattern `pattern`, with every lane's drive (`first`),
+/// or the drive alone.
+fn tellDrive(engine: dcn.Engine, link: *const Link, pattern: u8, drive: Drive, first: bool, failures: *u32) void {
+    var bytes: [5]u8 = @splat(driveByte(drive));
+    bytes[0] = patternByte(pattern);
+    if (first) {
+        _ = write(engine, link, dpcd_pattern, bytes[0 .. 1 + link.lanes], failures);
+    } else {
+        _ = write(engine, link, dpcd_lane0_drive, bytes[1 .. 1 + link.lanes], failures);
+    }
+}
+
+/// What a training ended in.
+const Outcome = enum { trained, clock, equalize, lost, table };
+
+/// One attempt at the training, the PHY on: as the file's header says.
+fn attempt(engine: dcn.Engine, controller: *dmub.Controller, transmitter: Transmitter, back: u32, link: *const Link, report: *tags.RtgAmdTraining) Outcome {
+    var off = [1]u8{0};
+    _ = write(engine, link, dpcd_pattern, &off, &report.aux_failures);
+    var coding = [1]u8{coding_8b10b};
+    _ = write(engine, link, dpcd_coding, &coding, &report.aux_failures);
+    var spread = [1]u8{link.spread};
+    _ = write(engine, link, dpcd_spread, &spread, &report.aux_failures);
+    var lanes = [1]u8{link.lanes | enhanced_framing};
+    _ = write(engine, link, dpcd_lane_count, &lanes, &report.aux_failures);
+    var rate = [1]u8{link.rate};
+    _ = write(engine, link, dpcd_link_rate, &rate, &report.aux_failures);
+
+    var drive: Drive = .{};
+    var status: [lane_status_bytes]u8 = @splat(0);
+    report.clock_rounds = 0;
+    report.equalize_rounds = 0;
+    const recovered = recovered: {
+        sendPattern(engine, back, 1);
+        var same: u32 = 0;
+        while (same < same_swing_most and report.clock_rounds < clock_rounds_most) {
+            if (!setDrive(engine, controller, transmitter, link, drive)) return .table;
+            tellDrive(engine, link, 1, drive, report.clock_rounds == 0, &report.aux_failures);
+            dcn.pause(engine.sys, clockWaitUs(&link.caps));
+            _ = read(engine, link, dpcd_lane_status, &status, &report.aux_failures);
+            report.clock_rounds += 1;
+            if (clocksRecovered(&status, link.lanes)) break :recovered true;
+            if (drive.swing == most_level) break :recovered false;
+            same = if (drive.swing == nibble(status[4..6], 0) & 0x3) same + 1 else 0;
+            drive = asked(status[4..6], link.lanes);
+        }
+        break :recovered false;
+    };
+    report.drive = driveByte(drive);
+    var outcome: Outcome = .clock;
+    if (recovered) {
+        const pattern = equalizePattern(&link.caps);
+        report.pattern = pattern;
+        sendPattern(engine, back, pattern);
+        outcome = .equalize;
+        status = @splat(0);
+        while (report.equalize_rounds < equalize_rounds_most) {
+            if (!setDrive(engine, controller, transmitter, link, drive)) return .table;
+            tellDrive(engine, link, pattern, drive, report.equalize_rounds == 0, &report.aux_failures);
+            dcn.pause(engine.sys, equalizeWaitUs(&link.caps));
+            _ = read(engine, link, dpcd_lane_status, &status, &report.aux_failures);
+            report.equalize_rounds += 1;
+            report.drive = driveByte(drive);
+            if (!clocksRecovered(&status, link.lanes)) break;
+            if (equalized(&status, link.lanes)) {
+                outcome = .trained;
+                break;
+            }
+            drive = asked(status[4..6], link.lanes);
+        }
+    }
+    _ = write(engine, link, dpcd_pattern, &off, &report.aux_failures);
+    if (outcome != .trained and link.rate != rate_rbr) return outcome;
+    sendIdle(engine, back);
+    if (outcome != .trained) return outcome;
+    dcn.pause(engine.sys, idle_settle_us);
+    var after: [status_bytes]u8 = @splat(0);
+    _ = read(engine, link, dpcd_sink_count, &after, &report.aux_failures);
+    if (!stillLocked(&after, link.lanes)) return .lost;
+    return .trained;
+}
+
+/// The link `link` from back end `back` trained as the file's header
+/// says, `report` filled in - its count of AUX failures going on from
+/// where it was - and `stage` moved on - the PHY on, then trained:
+/// RTGERR_OK; RTGERR_IO where it did not train, the PHY left on;
+/// RTGERR_TIMEOUT where the controller did not take a table.
+pub fn train(engine: dcn.Engine, controller: *dmub.Controller, transmitter: Transmitter, back: u32, link: *const Link, report: *tags.RtgAmdTraining, stage: *u32) i32 {
+    report.* = .{ .rate = link.rate, .lanes = link.lanes, .spread = link.spread, .aux_failures = report.aux_failures };
+    const start = engine.sys.UptimeUs();
+    defer report.us = @intCast(@min(engine.sys.UptimeUs() - start, 0xffff_ffff));
+    var wait = retry_wait_us;
+    var outcome: Outcome = .clock;
+    while (report.attempts < attempts) {
+        if (!phyOn(engine, controller, transmitter, back, link, &report.aux_failures)) return err.RTGERR_TIMEOUT;
+        stage.* = tags.RTG_AMD_PIPE_PHY_ON;
+        report.attempts += 1;
+        outcome = attempt(engine, controller, transmitter, back, link, report);
+        if (outcome == .table) return err.RTGERR_TIMEOUT;
+        if (outcome == .trained or report.attempts == attempts) break;
+        if (!phyOff(engine, controller, transmitter, back, link, &report.aux_failures)) return err.RTGERR_TIMEOUT;
+        dcn.pause(engine.sys, wait);
+        wait += retry_wait_step_us;
+    }
+    var status: [status_bytes]u8 = @splat(0);
+    _ = read(engine, link, dpcd_sink_count, &status, &report.aux_failures);
+    report.status = status;
+    report.result = switch (outcome) {
+        .trained => tags.RTG_AMD_TRAINING_OK,
+        .clock, .table => tags.RTG_AMD_TRAINING_CLOCK,
+        .equalize => tags.RTG_AMD_TRAINING_EQUALIZE,
+        .lost => tags.RTG_AMD_TRAINING_LOST,
+    };
+    if (outcome != .trained) return err.RTGERR_IO;
+    stage.* = tags.RTG_AMD_PIPE_TRAINED;
+    return err.RTGERR_OK;
+}
+
+/// What the source told the sink of itself, told it again.
+pub fn tellSource(engine: dcn.Engine, link: *const Link, failures: *u32) void {
+    var source = link.source;
+    _ = write(engine, link, dpcd_source, &source, failures);
+}
+
+// --- the stream ----------------------------------------------------------------------
+
+/// The stream on front end `front` blanked as the file's header says:
+/// RTGERR_OK, RTGERR_TIMEOUT where it did not stop.
+pub fn blank(engine: dcn.Engine, front: u32) i32 {
+    const stream = at(engine, front, dp_stream);
+    var stopped = true;
+    if (stream.* & stream_enable != 0) {
+        stream.* = (stream.* & ~stream_defer_mask) | stream_defer_blank;
+        stream.* &= ~stream_enable;
+        stopped = until(engine, stream, stream_status, 0, blank_wait_us);
+        at(engine, front, dp_steer).* |= steer_reset;
+    }
+    dcn.pause(engine.sys, blank_settle_us);
+    return if (stopped) err.RTGERR_OK else err.RTGERR_TIMEOUT;
+}
+
+/// The stream on front end `front` sent again on a link at `rate` for a
+/// pixel clock of `pixel_hz`, as the file's header says: RTGERR_OK,
+/// RTGERR_TIMEOUT where it did not stop first.
+pub fn unblank(engine: dcn.Engine, front: u32, pixel_hz: u32, rate: u8) i32 {
+    const format = at(engine, front, dp_pixel_format);
+    format.* &= ~two_pixels_a_clock;
+    const timing = at(engine, front, dp_vid_timing);
+    timing.* &= ~m_n_generate;
+    const n = at(engine, front, dp_vid_n);
+    n.* = (n.* & ~m_n_mask) | n_vid;
+    const m = at(engine, front, dp_vid_m);
+    m.* = (m.* & ~m_n_mask) | streamM(pixel_hz, rate);
+    timing.* = (timing.* & ~n_multiply_mask) | m_n_generate;
+    format.* &= ~two_pixels_a_clock;
+    const stream = at(engine, front, dp_stream);
+    stream.* &= ~stream_enable;
+    const stopped = until(engine, stream, stream_status, 0, unblank_wait_us);
+    const steer = at(engine, front, dp_steer);
+    steer.* |= steer_reset;
+    dcn.pause(engine.sys, 10);
+    steer.* &= ~steer_reset;
+    dcn.pause(engine.sys, 100);
+    stream.* |= stream_enable;
+    return if (stopped) err.RTGERR_OK else err.RTGERR_TIMEOUT;
+}
+
+/// The link's control and its stream's, for RtgAmdPipe's registers: the
+/// back end's DisplayPort block's, and the front end's.
+pub fn registers(engine: dcn.Engine, front: u32, back: u32) [2]u32 {
+    return .{ at(engine, back, dp_link_control).*, at(engine, front, dp_stream).* };
+}
+
+const testing = @import("std").testing;
+
+test "a lane's drive as the sink is told it, and as the transmitter table is" {
+    // The firmware's link on a DisplayPort monitor: swing at its most, no
+    // pre-emphasis - 07h in 103h-106h.
+    try testing.expectEqual(@as(u8, 0x07), driveByte(.{ .swing = 3 }));
+    try testing.expectEqual(@as(u8, 0x00), driveByte(.{}));
+    try testing.expectEqual(@as(u8, 0x39), driveByte(.{ .swing = 1, .emphasis = 3 }));
+    try testing.expectEqual(@as(u8, 0x0a), driveByte(.{ .swing = 2, .emphasis = 1 }));
+    const transmitter: Transmitter = .{ .phy = 0, .hpd_select = 1, .connector_object = 0x13, .revision = 7 };
+    const drive = driveParameters(transmitter, .{ .swing = 2, .emphasis = 1 }, 4, 0x14);
+    try testing.expectEqual(@as(u8, 11), drive[1]);
+    try testing.expectEqual(@as(u8, 0x0a), drive[2]);
+    try testing.expectEqual(@as(u8, 4), drive[3]);
+    // HBR2's 540 MHz in 10 kHz: 54000 = 0xd2f0.
+    try testing.expectEqual(@as(u8, 0xf0), drive[4]);
+    try testing.expectEqual(@as(u8, 0xd2), drive[5]);
+    try testing.expectEqual(@as(u8, 1), drive[8]);
+    try testing.expectEqual(@as(u8, 0x13), drive[10]);
+    try testing.expectEqual(no_hpo, drive[11]);
+}
+
+test "the PHY switched on and off for DisplayPort" {
+    const transmitter: Transmitter = .{ .phy = 1, .hpd_select = 2, .connector_object = 0x13, .revision = 7 };
+    const on = switchParameters(transmitter, true, 4, 0x14);
+    try testing.expectEqualSlices(u8, &.{ 1, 1, 0, 4, 0xf0, 0xd2, 0, 0, 2, 0, 0, no_dp_hpo }, on[0..12]);
+    const off = switchParameters(transmitter, false, 0, 0);
+    try testing.expectEqualSlices(u8, &.{ 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0x13, no_dp_hpo }, off[0..12]);
+    const short = switchParameters(.{ .revision = transmitter_revision_short }, true, 2, 0x0a);
+    try testing.expectEqual(@as(u8, 0), short[11]);
+}
+
+test "the drive the sink asks for: the most of any lane, pre-emphasis held to the swing" {
+    // Every lane asks for swing 3, no pre-emphasis.
+    try testing.expectEqual(Drive{ .swing = 3 }, asked(&.{ 0x33, 0x33 }, 4));
+    // Lane 0 asks for swing 1 with pre-emphasis 2, lane 1 for swing 2 with
+    // 1: swing 2, and pre-emphasis 1 - room for no more.
+    try testing.expectEqual(Drive{ .swing = 2, .emphasis = 1 }, asked(&.{ 0x69, 0x00 }, 2));
+    // A lane past the link's lanes is not asked.
+    try testing.expectEqual(Drive{ .swing = 1 }, asked(&.{ 0x01, 0x0f }, 1));
+}
+
+test "the lanes' status: clocks recovered, equalized and aligned, still locked" {
+    // The monitor's status once trained: 77h 77h, aligned.
+    const trained = [lane_status_bytes]u8{ 0x77, 0x77, 0x01, 0x00, 0x33, 0x33 };
+    try testing.expect(clocksRecovered(&trained, 4));
+    try testing.expect(equalized(&trained, 4));
+    // Lane 3 without its clock: not for four lanes, yet for two.
+    const short = [lane_status_bytes]u8{ 0x11, 0x01, 0x00, 0x00, 0x00, 0x00 };
+    try testing.expect(!clocksRecovered(&short, 4));
+    try testing.expect(clocksRecovered(&short, 2));
+    // Equalized and locked but not aligned.
+    const unaligned = [lane_status_bytes]u8{ 0x77, 0x77, 0x00, 0x00, 0x00, 0x00 };
+    try testing.expect(!equalized(&unaligned, 4));
+    const later = [status_bytes]u8{ 0x41, 0x00, 0x77, 0x77, 0x01, 0x01, 0x33, 0x33 };
+    try testing.expect(stillLocked(&later, 4));
+    const lost = [status_bytes]u8{ 0x41, 0x00, 0x77, 0x37, 0x01, 0x01, 0x33, 0x33 };
+    try testing.expect(!stillLocked(&lost, 4));
+    try testing.expect(stillLocked(&lost, 2));
+}
+
+test "the sink's waits, its equalization pattern, the pattern's value" {
+    // The monitor's capabilities: DPCD 1.2, HBR2, four lanes with
+    // enhanced framing and the third pattern, no wait named.
+    const monitor = [aux.receiver_caps_bytes]u8{ 0x12, 0x14, 0xc4, 0x01, 0x01, 0x01, 0x01, 0x81, 0x02, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    try testing.expectEqual(@as(u64, 100), clockWaitUs(&monitor));
+    try testing.expectEqual(@as(u64, 400), equalizeWaitUs(&monitor));
+    try testing.expectEqual(@as(u8, 3), equalizePattern(&monitor));
+    var named = monitor;
+    named[caps_interval] = 0x02;
+    try testing.expectEqual(@as(u64, 8000), clockWaitUs(&named));
+    try testing.expectEqual(@as(u64, 8000), equalizeWaitUs(&named));
+    named[caps_interval] = 0x80;
+    try testing.expectEqual(@as(u64, 400), clockWaitUs(&named));
+    try testing.expectEqual(@as(u64, 400), equalizeWaitUs(&named));
+    var older = monitor;
+    older[caps_revision] = 0x11;
+    older[caps_interval] = 0x03;
+    try testing.expectEqual(@as(u64, 100), clockWaitUs(&older));
+    var fourth = monitor;
+    fourth[caps_spread] |= takes_tps4;
+    try testing.expectEqual(@as(u8, 4), equalizePattern(&fourth));
+    var second = monitor;
+    second[caps_lanes] &= ~takes_tps3;
+    try testing.expectEqual(@as(u8, 2), equalizePattern(&second));
+    try testing.expectEqual(@as(u8, 0x21), patternByte(1));
+    try testing.expectEqual(@as(u8, 0x23), patternByte(3));
+    try testing.expectEqual(@as(u8, 0x07), patternByte(4));
+}
+
+test "the stream's M, the rates and lanes taken" {
+    // 2560x1440 at 241.5 MHz on HBR2: 0x8000 * 241500 / 540000.
+    try testing.expectEqual(@as(u32, 14654), streamM(241_500_000, 0x14));
+    try testing.expectEqual(@as(u32, 540_000), symbolKhz(0x14));
+    try testing.expect(takesRate(0x06) and takesRate(0x0a) and takesRate(0x14) and takesRate(0x1e));
+    try testing.expect(!takesRate(0x00) and !takesRate(0x01));
+    try testing.expect(takesLanes(4) and !takesLanes(3) and !takesLanes(0));
+}

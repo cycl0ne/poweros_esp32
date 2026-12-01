@@ -221,7 +221,12 @@
 //! The pipe can be taken down and brought up again in its mode
 //! (`pipe.zig`), on request (RTGCTRL_AMD_PIPE) and in a mode set,
 //! through the video BIOS's command tables the controller runs: a flip
-//! waits while it is down.
+//! waits while it is down. On a DisplayPort monitor, on request, the
+//! link alone goes down and up, its stream blanked meanwhile, and is
+//! trained again at the rate and lanes the sink had (`dp.zig`); the
+//! connector's lock is held throughout, as the training talks to the
+//! sink over its AUX channel and a look at the connector meanwhile would
+//! find the link down.
 //!
 //! The buffers drawn in are the machine's RAM, taken by the library as
 //! each is allocated (RTGRF_SYSTEM_MEMORY, RTGRF_DMA_MEMORY), their rows
@@ -310,7 +315,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 44;
+const REVISION = 45;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -361,7 +366,8 @@ const Device = struct {
     hot_plug_int: exec.Interrupt = .{},
     outbox_int: exec.Interrupt = .{},
     /// The lock that keeps one reader at a time at the I2C engine and
-    /// the AUX channels.
+    /// the AUX channels - a DisplayPort link's training from its first
+    /// transaction to its last.
     ddc_lock: exec.SignalSemaphore = .{},
     /// The lock a flip, a pipe taken down and up, and the clocks take, one
     /// at a time, whichever board asks.
@@ -3587,6 +3593,8 @@ fn control(board: *rtg.RtgBoard, what: u32, value: isize) callconv(.c) isize {
             defer screen.sys.ReleaseSemaphore(&screen.device.controller_lock);
             screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
             defer screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
+            screen.sys.ObtainSemaphore(&screen.device.ddc_lock);
+            defer screen.sys.ReleaseSemaphore(&screen.device.ddc_lock);
             if (screen.asleep or (screen.own_pipe and !screen.pipe_lit)) return err.RTGERR_NO_DISPLAY;
             return pipe.cycle(screen.dcn, &screen.device.controller, screen.connector, screen.pixel_clock_hz, into);
         },

@@ -46,6 +46,21 @@
 //! the audio's own registers, the packets' contents, the power of the
 //! front end's memories.
 //!
+//! **On DisplayPort** (`cycle` alone, for now) the link goes down and
+//! up and the timing generator runs on: its pixel clock is the DP DTO's,
+//! made from the display's reference clock, which the link does not
+//! touch. The stream is taken as on HDMI - the pipe, its front and back
+//! end, the back end set up for DisplayPort - with the sink's link as it
+//! was trained (`dp.readSink`). Down: the stream blanked, the sink told to
+//! sleep and the PHY switched off (`dp.phyOff`), the front end's FIFO
+//! stopped and the front end let go of by the back end. Up: the back end
+//! told DisplayPort, the sink told the source's bytes it had, the front
+//! end taken by the back end and its FIFO started; the link trained at
+//! the rate and lanes the sink had (`dp.train`); the back end told
+//! DisplayPort and the front end taken once more, the stream sent with
+//! its M/N (`dp.unblank`) and the FIFO started after it. The stream's
+//! timing, its pixel format and the packets it sends stay as they are.
+//!
 //! **Asleep** (`sleep`, `wake`), the pipe goes down and comes up the same
 //! way in its mode: on these chips the timing generator takes its pixel
 //! clock from the PHY's PLL, so it would stop with the PHY whatever is
@@ -96,6 +111,7 @@ const dmub = @import("dmub.zig");
 const monitor = @import("monitor.zig");
 const sound = @import("sound.zig");
 const mode = @import("mode.zig");
+const dp = @import("dp.zig");
 
 // --- the registers, in 32-bit words from the engine's third address ---------------
 
@@ -246,6 +262,7 @@ const optc_underflow: u32 = 1 << 10;
 const optc_underflow_clear: u32 = 1 << 12;
 
 /// The back end's kinds of link.
+const mode_dp: u32 = 0;
 const mode_dvi: u32 = 2;
 const mode_hdmi: u32 = 3;
 
@@ -329,6 +346,8 @@ pub const Stream = struct {
     /// A mode set's: the fetcher, and the AVI infoframe sent on HDMI.
     fetcher: u32 = 0,
     avi: ?[sdk.rtg.RTG_AVI_BYTES]u8 = null,
+    /// On DisplayPort: the link as the sink was trained at.
+    display_port: ?dp.Link = null,
 };
 
 /// Where register `offset` is among those kept.
@@ -464,8 +483,13 @@ fn half(image: []const u8, offset: usize) ?u16 {
     return @as(u16, image[offset]) | @as(u16, image[offset + 1]) << 8;
 }
 
-/// The pipe's registers RtgAmdPipe holds into `into`.
+/// The pipe's registers RtgAmdPipe holds into `into`: on DisplayPort, the
+/// link's control and its stream's in place of HDMI's.
 pub fn read(engine: dcn.Engine, stream: *const Stream, into: *[tags.RTG_AMD_PIPE_REGISTERS]u32) void {
+    const last: [2]u32 = if (stream.display_port != null)
+        dp.registers(engine, stream.front, stream.back)
+    else
+        .{ linkAt(engine, stream.front, hdmi_control).*, linkAt(engine, stream.front, hdmi_gc).* };
     into.* = .{
         pipeAt(engine, stream.pipe, otg_control).*,
         pipeAt(engine, stream.pipe, otg_clock_control).*,
@@ -473,8 +497,8 @@ pub fn read(engine: dcn.Engine, stream: *const Stream, into: *[tags.RTG_AMD_PIPE
         linkAt(engine, stream.front, dig_fifo).*,
         linkAt(engine, stream.back, dig_back).*,
         linkAt(engine, stream.back, dig_back_enable).*,
-        linkAt(engine, stream.front, hdmi_control).*,
-        linkAt(engine, stream.front, hdmi_gc).*,
+        last[0],
+        last[1],
     };
 }
 
@@ -802,10 +826,12 @@ fn shortOf(engine: dcn.Engine, stream: *const Stream) u32 {
 }
 
 /// RTGCTRL_AMD_PIPE: the stream taken, the pipe down and up again,
-/// `into` filled in. The controller runs.
+/// `into` filled in - on DisplayPort, the link alone
+/// (`cycleDisplayPort`). The controller runs.
 pub fn cycle(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Connector, pixel_clock_hz: u32, into: *tags.RtgAmdPipe) i32 {
     into.* = .{};
     if (!controller.running) return err.RTGERR_NOT_SUPPORTED;
+    if (sendsDisplayPort(on)) return cycleDisplayPort(engine, controller, on, pixel_clock_hz, into);
     var stream: Stream = .{};
     const taken = take(engine, on, pixel_clock_hz, &stream);
     into.pipe = engine.pipe;
@@ -829,6 +855,125 @@ pub fn cycle(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Conne
     into.down_us = @intCast(@min(engine.sys.UptimeUs() - started, 0xffff_ffff));
     read(engine, &stream, &into.after);
     return came_up;
+}
+
+// --- DisplayPort ----------------------------------------------------------------------
+
+/// Whether connector `on` is a DisplayPort socket with a DisplayPort sink
+/// on it - no adaptor - whose AUX channel an engine drives.
+fn sendsDisplayPort(on: monitor.Connector) bool {
+    if (!on.found or on.kind != amdgpu.GPUCONNECTOR_DISPLAYPORT) return false;
+    return on.adaptor.kind == tags.RTG_AMD_ADAPTOR_NONE and monitor.readsOverAux(on);
+}
+
+/// The DisplayPort stream on the board's pipe into `into`, read off the
+/// engine, the BIOS's connector `on`, the mode's `pixel_clock_hz` and the
+/// sink (`dp.readSink`): RTGERR_OK, or why it is not one this takes.
+fn takeDisplayPort(engine: dcn.Engine, on: monitor.Connector, pixel_clock_hz: u32, into: *Stream) i32 {
+    into.* = .{};
+    if (pixel_clock_hz == 0) return err.RTGERR_BAD_MODE;
+    var listed: amdgpu.GPUConnector = .{};
+    if (!engine.gpu.GetGPUConnector(on.index, &listed) or listed.phy >= phypll_resync.len) return err.RTGERR_NOT_SUPPORTED;
+
+    const pipe = engine.pipe;
+    if (pipeAt(engine, pipe, otg_control).* & otg_master_enable == 0) return err.RTGERR_NO_DISPLAY;
+    if (outputAt(engine, pipe, optc_source).* & source_segments_mask != 0) return err.RTGERR_NOT_SUPPORTED;
+    if (outputAt(engine, pipe, optc_format).* & format_mask != 0) return err.RTGERR_NOT_SUPPORTED;
+    const front = sound.litLink(engine) orelse return err.RTGERR_NO_DISPLAY;
+    const back = backOf(engine, front) orelse return err.RTGERR_NOT_SUPPORTED;
+    const back_control = linkAt(engine, back, dig_back).*;
+    if ((back_control & back_mode_mask) >> back_mode_shift != mode_dp) return err.RTGERR_NOT_SUPPORTED;
+
+    into.pipe = pipe;
+    into.front = front;
+    into.back = back;
+    into.phy = listed.phy;
+    into.pixel_100hz = pixel_clock_hz / 100;
+    const line: u64 = engine.h_total + 1;
+    const frame: u64 = engine.v_total + 1;
+    into.frame_us = line * frame * 1_000_000 / pixel_clock_hz;
+    into.hpd_select = if (on.hpd_line == monitor.no_line) 0 else @intCast(on.hpd_line + 1);
+    into.connector_object = @truncate(listed.object);
+    into.encoder_object = @truncate(listed.encoder);
+    into.transmitter_revision = transmitterRevision(engine);
+    into.front_control = linkAt(engine, front, dig_front).*;
+    into.fifo = linkAt(engine, front, dig_fifo).*;
+    into.back_control = back_control;
+
+    var link: dp.Link = .{};
+    const sink = dp.readSink(engine, on.ddc_line, back, &link);
+    if (sink != err.RTGERR_OK) return sink;
+    into.display_port = link;
+    into.symbol_khz = dp.symbolKhz(link.rate);
+    return err.RTGERR_OK;
+}
+
+/// The front end taken by the back end, and its FIFO started.
+fn takeFront(engine: dcn.Engine, stream: *const Stream) void {
+    linkAt(engine, stream.back, dig_back).* |= @as(u32, 1) << @intCast(back_fronts_shift + stream.front);
+    startFifo(engine, stream);
+}
+
+/// RTGCTRL_AMD_PIPE on DisplayPort, as the file's header says: the
+/// stream taken, its link down and up again, `into` filled in with the
+/// link's training. A stream that did not stop when blanked or sent is
+/// gone on with, and said at the end (RTGERR_TIMEOUT); a link that did
+/// not train is sent the stream nonetheless (RTGERR_IO).
+fn cycleDisplayPort(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Connector, pixel_clock_hz: u32, into: *tags.RtgAmdPipe) i32 {
+    var stream: Stream = .{};
+    const taken = takeDisplayPort(engine, on, pixel_clock_hz, &stream);
+    into.pipe = engine.pipe;
+    if (taken != err.RTGERR_OK) return taken;
+    const link = &stream.display_port.?;
+    into.front = stream.front;
+    into.back = stream.back;
+    into.phy = stream.phy;
+    into.link = tags.RTG_AMD_LINK_DP;
+    into.pixel_khz = stream.pixel_100hz / 10;
+    into.symbol_khz = stream.symbol_khz;
+    into.transmitter_revision = stream.transmitter_revision;
+    read(engine, &stream, &into.before);
+    into.stage = tags.RTG_AMD_PIPE_TAKEN;
+
+    const transmitter: dp.Transmitter = .{
+        .phy = stream.phy,
+        .hpd_select = stream.hpd_select,
+        .connector_object = stream.connector_object,
+        .revision = stream.transmitter_revision,
+    };
+    const failures = &into.training.aux_failures;
+    const started = engine.sys.UptimeUs();
+    const blanked = dp.blank(engine, stream.front);
+    into.stage = tags.RTG_AMD_PIPE_MUTED;
+    if (!dp.phyOff(engine, controller, transmitter, stream.back, link, failures)) {
+        read(engine, &stream, &into.down);
+        return err.RTGERR_TIMEOUT;
+    }
+    into.stage = tags.RTG_AMD_PIPE_PHY_OFF;
+    linkAt(engine, stream.front, dig_fifo).* &= ~fifo_enable;
+    linkAt(engine, stream.back, dig_back).* &= ~(@as(u32, 1) << @intCast(back_fronts_shift + stream.front));
+    into.stage = tags.RTG_AMD_PIPE_DOWN;
+    read(engine, &stream, &into.down);
+
+    tellMode(engine, &stream);
+    dp.tellSource(engine, link, failures);
+    takeFront(engine, &stream);
+    into.stage = tags.RTG_AMD_PIPE_STREAM;
+    const trained = dp.train(engine, controller, transmitter, stream.back, link, &into.training, &into.stage);
+    if (trained == err.RTGERR_TIMEOUT) {
+        read(engine, &stream, &into.after);
+        return trained;
+    }
+    tellMode(engine, &stream);
+    takeFront(engine, &stream);
+    const sent = dp.unblank(engine, stream.front, pixel_clock_hz, link.rate);
+    startFifo(engine, &stream);
+    if (trained == err.RTGERR_OK) into.stage = tags.RTG_AMD_PIPE_UP;
+    into.down_us = @intCast(@min(engine.sys.UptimeUs() - started, 0xffff_ffff));
+    read(engine, &stream, &into.after);
+    if (trained != err.RTGERR_OK) return trained;
+    if (blanked != err.RTGERR_OK) return blanked;
+    return sent;
 }
 
 /// The monitor sent nothing, which it sleeps at: the stream taken into

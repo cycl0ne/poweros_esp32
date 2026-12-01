@@ -105,11 +105,17 @@
 //! again in the mode it is in (RTGCTRL_AMD_PIPE): the timing generator
 //! stopped, the link's front end let go, the PHY switched off and its PLL
 //! powered down by the video BIOS's command tables, which the display
-//! controller runs, then all of it the other way. Printed are what was taken (the pipe, the link's ends,
-//! the PHY, the link's kind, its deep colour and its clocks), how far it
-//! got and how long the pipe was down, the pipe's registers before, while
-//! down and after, and the picture's checksum before and after, which
-//! should be the same: a picture that changes by itself - a clock's
+//! controller runs, then all of it the other way - on DisplayPort the
+//! link alone, the stream blanked and the sink asleep while it is down,
+//! and the link trained again as it comes up. Printed are what was taken
+//! (the pipe, the link's ends, the PHY, the link's kind, its deep colour
+//! and its clocks), how far it got and how long the pipe was down, the
+//! pipe's registers before, while down and after, a DisplayPort link's
+//! training - how it went, its rate, lanes and down-spread, the pattern
+//! equalization used, the lanes' drive at the end, the attempts, the last
+//! one's rounds, the AUX transactions that did not go through and the
+//! sink's status after it - and the picture's checksum before and after,
+//! which should be the same: a picture that changes by itself - a clock's
 //! seconds - is first waited for to change and then to hold 100 ms (2 s
 //! at the most), and the pipe taken down right after. The watchdog is
 //! armed for it.
@@ -575,7 +581,7 @@ const graphics_library = sdk.graphics;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 
 pub const COMMAND_NAME = "Gpu";
-const VERSION_STRING = "\x00$VER: Gpu 1.44 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Gpu 1.45 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K";
@@ -1248,22 +1254,26 @@ fn pipeCycle(sys: *ExecBase, dl: *DosBase, millis: u32) i32 {
         "nothing done",                 "the stream taken",     "the monitor muted",
         "the timing generator stopped", "the front end let go", "the PHY off",
         "down",                         "the clocks on",        "the timing generator started",
-        "the stream set up",            "the PHY on",           "up",
+        "the stream set up",            "the PHY on",           "the link trained",
+        "up",
     };
-    _ = Printf(dl, "Cycle: error %ld, %s\n", .{ @as(i64, result), stages[@min(request.stage, stages.len - 1)] });
+    const display_port = request.link == rtg.tags.RTG_AMD_LINK_DP;
+    const stage = if (display_port and request.stage == rtg.tags.RTG_AMD_PIPE_MUTED) "the stream blanked" else stages[@min(request.stage, stages.len - 1)];
+    _ = Printf(dl, "Cycle: error %ld, %s\n", .{ @as(i64, result), stage });
     if (request.stage >= rtg.tags.RTG_AMD_PIPE_TAKEN) {
-        const link: [*:0]const u8 = if (request.link == rtg.tags.RTG_AMD_LINK_HDMI) "HDMI" else "DVI";
         const bits = [_]u32{ 8, 10, 12, 16 };
         _ = Printf(dl, "Pipe %u, front end %u, back end %u, PHY %c: %s, %u bits a colour, pixels %u kHz, symbols %u kHz; transmitter table revision %u\n", .{
             request.pipe,                 request.front,                request.back,      'A' + request.phy,
-            link,                         bits[request.deep_color & 3], request.pixel_khz, request.symbol_khz,
+            linkName(request.link),       bits[request.deep_color & 3], request.pixel_khz, request.symbol_khz,
             request.transmitter_revision,
         });
         _ = Printf(dl, "Down and up in %u us\n", .{request.down_us});
-        _ = Printf(dl, "         timing   clocks   front    fifo     back     on       hdmi     gc\n", .{});
+        const last = if (display_port) "link     stream" else "hdmi     gc";
+        _ = Printf(dl, "         timing   clocks   front    fifo     back     on       %s\n", .{last});
         printPipe(dl, "before", &request.before);
         if (request.stage > rtg.tags.RTG_AMD_PIPE_TAKEN) printPipe(dl, "down", &request.down);
         if (request.stage > rtg.tags.RTG_AMD_PIPE_DOWN) printPipe(dl, "after", &request.after);
+        if (display_port) printTraining(dl, &request.training);
     }
     if (waited < change_wait_ticks) {
         _ = Printf(dl, "The picture changed by itself and held %u ms after %u ms, the pipe was taken down then\n", .{ held_ticks * 20, (waited + 1) * 20 });
@@ -1355,9 +1365,8 @@ fn everyMode(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo
         if (sameAccount(&account_before, &account)) {
             _ = Printf(dl, "the mode the pipe scanned, not set; ", .{});
         } else {
-            const link: [*:0]const u8 = if (account.link == rtg.tags.RTG_AMD_LINK_HDMI) "HDMI" else "DVI";
             _ = Printf(dl, "set on %s at %u kHz, down %u us%s; ", .{
-                link,
+                linkName(account.link),
                 account.pixel_khz,
                 account.down_us,
                 @as([*:0]const u8, if (account.underflow & rtg.tags.RTG_AMD_UNDERFLOW_FETCHER != 0) ", the fetcher ran short" else if (account.underflow != 0) ", the output ran short" else ""),
@@ -4727,6 +4736,34 @@ fn kernelsReset(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, rb: *RtgBase, boa
 /// hold, in ticks of 20 ms.
 const change_wait_ticks: u32 = 100;
 const held_ticks: u32 = 5;
+
+/// What RtgAmdPipe's link is called.
+fn linkName(link: u32) [*:0]const u8 {
+    return switch (link) {
+        rtg.tags.RTG_AMD_LINK_HDMI => "HDMI",
+        rtg.tags.RTG_AMD_LINK_DVI => "DVI",
+        rtg.tags.RTG_AMD_LINK_DP => "DisplayPort",
+        else => "no link",
+    };
+}
+
+/// A DisplayPort link's training, as RtgAmdPipe reports it, on two lines:
+/// how it went, the link, the pattern, the drive, the attempts and rounds,
+/// the AUX transactions that failed and how long it took; the sink's
+/// status (200h-207h).
+fn printTraining(dl: *DosBase, training: *const rtg.tags.RtgAmdTraining) void {
+    const results = [_][*:0]const u8{ "not trained", "trained", "clock recovery failed", "equalization failed", "lost after it" };
+    _ = Printf(dl, "Training: %s; %u Mbit/s a lane on %u lanes, down-spread %02x, pattern %u, drive %02x (swing %u, pre-emphasis %u); %u attempts, the last %u rounds of clock recovery and %u of equalization; %u AUX transactions failed; %u us\n", .{
+        results[@min(training.result, results.len - 1)], training.rate * 270,      training.lanes,
+        training.spread,                                 training.pattern,         training.drive,
+        training.drive & 3,                              training.drive >> 3 & 3,  training.attempts,
+        training.clock_rounds,                           training.equalize_rounds, training.aux_failures,
+        training.us,
+    });
+    _ = Printf(dl, "Sink status", .{});
+    for (training.status) |byte| _ = Printf(dl, " %02x", .{@as(u32, byte)});
+    _ = Printf(dl, "\n", .{});
+}
 
 /// The pipe's registers as RtgAmdPipe holds them, on one line.
 fn printPipe(dl: *DosBase, name: [*:0]const u8, registers: *const [rtg.tags.RTG_AMD_PIPE_REGISTERS]u32) void {
