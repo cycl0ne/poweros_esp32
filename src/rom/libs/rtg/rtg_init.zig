@@ -161,7 +161,10 @@ pub const LIBRARY_VERSION = 1;
 /// is put on the medium before the load.
 /// 48: a board that took over a running display (RTGBF_ADOPTED) stands
 /// ahead of the boards that did not on the list.
-pub const LIBRARY_REVISION = 48;
+/// 49: the monitor task and each board's frames task run on the standard
+/// stack: a driver's `check_mode`, `show` and `flip` ran past exec's
+/// default.
+pub const LIBRARY_REVISION = 49;
 const BUILD_DATE = "01.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

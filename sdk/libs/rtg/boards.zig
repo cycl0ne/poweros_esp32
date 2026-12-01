@@ -517,6 +517,13 @@ pub const RtgBoard = extern struct {
 /// operation the board has not got. The pointer, the overlay, the engine
 /// and the video layers are each a table of their own, named here or left
 /// null.
+///
+/// An op runs on its caller's stack. The library's own tasks - the one
+/// that looks at a monitor again (`detect`, `check_mode`, and `show` for
+/// a monitor that came) and each board's that makes its pictures
+/// (`flip`) - have the standard one, as a program the shell starts has:
+/// 32 KiB on a 64-bit machine, 16 KiB on a 32-bit one. An op that needs
+/// more keeps it with the board.
 pub const RtgBoardOps = extern struct {
     /// Undo what the board's making took. DeleteBoard calls it for a board
     /// that joined the list, last, after the board has been un-shown and

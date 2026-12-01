@@ -110,6 +110,13 @@ const edid_tries = 3;
 /// below the tasks that move what is drawn.
 const task_name = "rtg monitors";
 const task_priority = 5;
+/// Its stack: the standard one, 32 KiB on a 64-bit machine and 16 KiB on
+/// a 32-bit one. It runs the drivers' `detect`, their `check_mode` for
+/// every timing a monitor names and their `show` for a monitor that came,
+/// and a display engine's sums of a mode and its bandwidth take KiBs of
+/// frames - amd's `check_mode` 7, its `show` up to 14 - where exec's
+/// default has 8.
+const task_stack = 4096 * @sizeOf(usize);
 
 /// Whether a board has a connector: its driver filled in `detect`.
 ///
@@ -534,7 +541,7 @@ fn start(rb: *RtgBase) void {
     const sys = rb.sys_base;
     if (rb.monitor_task != null) return;
     sys.BeginSystemMemory();
-    const task = sys.CreateTask(task_name, task_priority, &taskCode, 0);
+    const task = sys.CreateTask(task_name, task_priority, &taskCode, task_stack);
     sys.EndSystemMemory();
     const made = task orelse return;
     @atomicStore(?*anyopaque, &made.user_data, rb, .release);
@@ -571,6 +578,9 @@ test "a monitor's modes: made of its EDID as the board joins the list, the one i
     // the task that looks again is there.
     try testing.expectEqual(@as(u32, 1), fk.log.detects);
     try testing.expect(rb.monitor_task != null);
+    // On the standard stack, which the drivers' sums need.
+    const task = rb.monitor_task.?;
+    try testing.expect(task.sp_upper - task.sp_lower >= task_stack);
     var info = fixture.infoOf(rb, board);
     try testing.expect(info.flags & rtg.boards.RTGBF_CONNECTOR != 0);
     try testing.expect(info.caps & rtg.boards.RTGBC_MONITOR != 0);

@@ -1155,6 +1155,13 @@ A driver whose interrupts read its node or its instances sets
 where an interrupt reads them without queueing behind the display's own
 memory traffic.
 
+An op runs on its caller's stack, and the library's own tasks have the
+standard one, as a program the shell starts has: 32 KiB on a 64-bit
+machine, 16 KiB on a 32-bit one. Its monitor task calls `detect`,
+`check_mode` and `show` for a monitor that came; each board's frames
+task calls `flip`. A driver whose sums take more than that keeps the
+room for them with the board.
+
 ## `attach`: making the boards
 
 ```zig
