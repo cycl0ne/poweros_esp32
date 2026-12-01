@@ -33,7 +33,8 @@
 //! pipe of its own as it is first shown.
 //!
 //! **A board lit from cold** (`cold_ops`) takes the modes its monitor
-//! names on a TMDS link as the lit board does, worked out on the pipe it
+//! names on a TMDS link, or a DisplayPort sink's a link to it carries, as
+//! the lit board does, worked out on the pipe it
 //! would be lit on, and the library's own frames are its frames: no
 //! `frames` op, each made in the machine's memory and read through the
 //! page table, as a program's buffer is read in place of a frame. Shown
@@ -43,9 +44,19 @@
 //! mode's first frame, makes the pipe's fetcher and blender stage ready
 //! for the picture alone (`plane.lit`) and brings the pipe up for its
 //! connector (`pipe.light`), HDMI or DVI as the monitor takes it (DVI
-//! where it names nothing). Another mode takes the pipe down and lights
+//! where it names nothing) - or for a DisplayPort sink
+//! (`pipe.lightDisplayPort`), its link trained at the smallest size that
+//! carries the mode. Another mode takes the pipe down and lights
 //! one again; so does the board as it goes, the pipe left free, and a
-//! monitor that comes taking the other kind of link than the one lit.
+//! monitor that comes taking another kind of link than the one lit.
+//!
+//! **A lost link.** Shown again in the mode it runs - as the library
+//! shows a board whose monitor came back - a board whose link is
+//! DisplayPort reads its sink's lanes, and where the sink has lost the
+//! link while awake, the link is trained anew at the size the sink's
+//! capabilities now give, the pipe running on (`relink`, `pipe.relink`):
+//! a monitor plugged in again, or another in its place, gets its picture
+//! back without a mode set.
 //! While no monitor names a mode the board has one of its own, 1920 x
 //! 1080 at 60 Hz in the standard's timing, so the library keeps it in a
 //! mode as its monitor goes and the output is there for the monitor
@@ -323,7 +334,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 50;
+const REVISION = 51;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -432,8 +443,10 @@ const Screen = struct {
     own_pipe: bool = false,
     pipe_lit: bool = false,
     /// Whether that pipe's link was lit as HDMI, else as DVI, as the
-    /// monitor on it then took it (`takesHdmi`). Under `pipe_lock`.
+    /// monitor on it then took it (`takesHdmi`), or as DisplayPort for a
+    /// DisplayPort sink. Under `pipe_lock`.
     link_hdmi: bool = false,
+    link_dp: bool = false,
     /// The frame of the device's own memory the display is flipped to and
     /// from the firmware's framebuffer, whether it still is - it is given
     /// up on once a flip is not taken - the device's address of the frame
@@ -1706,13 +1719,16 @@ fn showOp(board: *rtg.RtgBoard, what: *const rtg.RtgShow) callconv(.c) i32 {
     var standard: rtg.RtgTimings = .{};
     var runs: ?*const rtg.RtgTimings = if (what.timings.pixel_clock_hz != 0) what.timings else null;
     if (screen.own_pipe) {
-        // Lit again for another mode, and for a monitor that takes the
-        // other kind of link: HDMI's packets - its sound, its infoframe -
-        // go out only on a link lit as HDMI.
-        if (!screen.pipe_lit or !scans(screen, what.timings) or screen.link_hdmi != takesHdmi(screen)) {
+        // Lit again for another mode, and for a monitor that takes
+        // another kind of link: HDMI's packets - its sound, its infoframe
+        // - go out only on a link lit as HDMI, and a DisplayPort sink
+        // takes only a DisplayPort link.
+        const display_port = pipe.sendsDisplayPort(screen.connector);
+        const hdmi = !display_port and takesHdmi(screen);
+        if (!screen.pipe_lit or !scans(screen, what.timings) or screen.link_hdmi != hdmi or screen.link_dp != display_port) {
             const code = lightPipe(screen, what.timings, start);
             if (code != err.RTGERR_OK) return code;
-        }
+        } else relink(screen);
     } else if (!scans(screen, what.timings)) {
         if (runs == null and !monitor.carriesTmds(screen.connector)) {
             // The firmware's picture on a DisplayPort socket with nothing
@@ -1735,7 +1751,7 @@ fn showOp(board: *rtg.RtgBoard, what: *const rtg.RtgShow) callconv(.c) i32 {
             const code = setMode(screen, runs.?);
             if (code != err.RTGERR_OK) return code;
         }
-    }
+    } else relink(screen);
     if (runs) |timings| screen.timings = timings.*;
     // The link's sound for the mode - its clock and the numbers the
     // monitor rebuilds it from at the mode's pixel clock, and what the
@@ -2924,27 +2940,25 @@ fn askSocket(screen: *Screen, phy: u32) ?dmub.UsbC {
 /// display's clocks a state of the power manager serves for its picture,
 /// `modeFit`) on a connector whose link is TMDS (`monitor.carriesTmds`),
 /// at a pixel clock the link the monitor takes carries - and the adaptor
-/// it goes through, where it is one on a DisplayPort socket - or, on the
-/// lit board's DisplayPort sink, at one a link to it carries
+/// it goes through, where it is one on a DisplayPort socket - or, on a
+/// DisplayPort sink, at one a link to it carries
 /// (`displayPortMost`, `dp.pick`). A board lit from cold whose pipe is
 /// not lit works a mode out on the pipe it would be lit on
-/// (`candidatePipe`), its frames the mode's own size; on DisplayPort it
-/// takes none.
+/// (`candidatePipe`), its frames the mode's own size.
 fn checkModeOp(board: *rtg.RtgBoard, timings: *const rtg.RtgTimings) callconv(.c) i32 {
     const screen = screenOf(board);
     const lit = !screen.own_pipe or screen.pipe_lit;
     if (lit and monitor.isLit(screen.dcn, timings.*)) return err.RTGERR_OK;
     if (!screen.device.controller.running) return err.RTGERR_BAD_MODE;
+    const index = if (lit) screen.dcn.fetcher else candidatePipe(screen.device) orelse return err.RTGERR_BAD_MODE;
     if (pipe.sendsDisplayPort(screen.connector)) {
-        if (screen.own_pipe) return err.RTGERR_BAD_MODE;
         const most = displayPortMost(screen) orelse return err.RTGERR_BAD_MODE;
         if (dp.pick(most, timings.pixel_clock_hz) == null) return err.RTGERR_BAD_MODE;
         var fits: [pipe_count]?Reading = undefined;
-        _ = modeFit(screen, timings, screen.dcn.fetcher, &fits) orelse return err.RTGERR_BAD_MODE;
+        _ = modeFit(screen, timings, index, &fits) orelse return err.RTGERR_BAD_MODE;
         return err.RTGERR_OK;
     }
     if (!monitor.carriesTmds(screen.connector)) return err.RTGERR_BAD_MODE;
-    const index = if (lit) screen.dcn.fetcher else candidatePipe(screen.device) orelse return err.RTGERR_BAD_MODE;
     var alone: [pipe_count]?Reading = undefined;
     _ = modeFit(screen, timings, index, &alone) orelse return err.RTGERR_BAD_MODE;
     var most_khz: u32 = if (takesHdmi(screen)) hdmi_most_khz else dvi_most_khz;
@@ -3387,18 +3401,54 @@ fn setMode(screen: *Screen, timings: *const rtg.RtgTimings) i32 {
         done.down_us,
         if (done.underflow != 0) @as([*:0]const u8, ", and it ran short of pixels") else "",
     });
-    if (display_port != null) {
-        const training = &done.training;
-        exec.kprintf(sys, "%s: its link at %d Mbit/s a lane on %d lanes %s after %d attempts, in %d us\n", .{
-            MODULE_NAME,
-            training.rate * 270,
-            training.lanes,
-            if (training.result == rtg.tags.RTG_AMD_TRAINING_OK) @as([*:0]const u8, "trained") else "NOT trained, the stream sent nonetheless,",
-            training.attempts,
-            training.us,
-        });
-    }
+    if (display_port != null) sayTraining(sys, &done.training);
     return err.RTGERR_OK;
+}
+
+/// How a DisplayPort link's training went, `training`, said on the log.
+fn sayTraining(sys: *ExecBase, training: *const rtg.tags.RtgAmdTraining) void {
+    exec.kprintf(sys, "%s: its link at %d Mbit/s a lane on %d lanes %s after %d attempts, in %d us\n", .{
+        MODULE_NAME,
+        training.rate * 270,
+        training.lanes,
+        if (training.result == rtg.tags.RTG_AMD_TRAINING_OK) @as([*:0]const u8, "trained") else "NOT trained, the stream sent nonetheless,",
+        training.attempts,
+        training.us,
+    });
+}
+
+/// The board's DisplayPort link trained anew where its sink has lost it
+/// (`pipe.relink`), as the file's header says: nothing where the link
+/// holds, the board sleeps, its pipe is not lit, its pixel clock is not
+/// known or its connector has no DisplayPort sink; a training kept
+/// (RTGCTRL_AMD_MODE) and said on the log. Takes the controller's lock,
+/// `pipe_lock` and the connector's.
+fn relink(screen: *Screen) void {
+    if (screen.asleep or (screen.own_pipe and !screen.pipe_lit) or screen.pixel_clock_hz == 0) return;
+    if (!pipe.sendsDisplayPort(screen.connector)) return;
+    const most = displayPortMost(screen) orelse return;
+    const sys = screen.sys;
+    const device = screen.device;
+    sys.ObtainSemaphore(&device.controller_lock);
+    defer sys.ReleaseSemaphore(&device.controller_lock);
+    if (!device.controller.running) return;
+    sys.ObtainSemaphore(&device.pipe_lock);
+    defer sys.ReleaseSemaphore(&device.pipe_lock);
+    sys.ObtainSemaphore(&device.ddc_lock);
+    defer sys.ReleaseSemaphore(&device.ddc_lock);
+    var done: rtg.tags.RtgAmdPipe = .{};
+    const code = pipe.relink(screen.dcn, &device.controller, screen.connector, screen.pixel_clock_hz, most, &done);
+    // The link holds, or the stream is not a DisplayPort one this takes.
+    if (code == err.RTGERR_OK and done.stage == rtg.tags.RTG_AMD_PIPE_NONE) return;
+    if (code == err.RTGERR_NO_DISPLAY or code == err.RTGERR_NOT_SUPPORTED) return;
+    screen.last_set = done;
+    const label = screen.board.info.label orelse @as([*:0]const u8, "a board");
+    if (code != err.RTGERR_OK) {
+        exec.kprintf(sys, "%s: %s's monitor lost its link, which was not trained again (%ld), stopped at stage %d\n", .{ MODULE_NAME, label, @as(i64, code), done.stage });
+        return;
+    }
+    exec.kprintf(sys, "%s: %s's monitor lost its link: down and up again in %d us\n", .{ MODULE_NAME, label, done.down_us });
+    sayTraining(sys, &done.training);
 }
 
 /// The board's own pipe lit from cold in `timings`, its first frame
@@ -3411,7 +3461,9 @@ fn setMode(screen: *Screen, timings: *const rtg.RtgTimings) i32 {
 /// buffer as the lit board's picture's, its requests and scaler copied
 /// from that - and the pipe brought up for the connector (`pipe.light`),
 /// HDMI with the mode's AVI infoframe where the monitor takes HDMI, DVI
-/// otherwise. Then the frame's server on, every other lit board's pipes'
+/// otherwise - or for a DisplayPort sink (`pipe.lightDisplayPort`) on
+/// the smallest link within the largest to it that carries the mode,
+/// the connector's lock held as it talks to the sink. Then the frame's server on, every other lit board's pipes'
 /// schedules worked out anew, and the clocks lowered to what is read.
 /// Where a step fails, what was lit goes down again, the clocks held
 /// where they were raised to. What the light did is kept
@@ -3423,7 +3475,10 @@ fn lightPipe(screen: *Screen, timings: *const rtg.RtgTimings, first: *const rtg.
     const sys = screen.sys;
     const device = screen.device;
     if (device.gart == null) return err.RTGERR_NOT_SUPPORTED;
-    const hdmi = takesHdmi(screen);
+    // On a DisplayPort sink, the largest link to it; none on HDMI or DVI.
+    var display_port: ?dp.Size = null;
+    if (pipe.sendsDisplayPort(screen.connector)) display_port = displayPortMost(screen) orelse return err.RTGERR_BAD_MODE;
+    const hdmi = display_port == null and takesHdmi(screen);
     var avi: [rtg.RTG_AVI_BYTES]u8 = @splat(0);
     var sends_avi = false;
     if (hdmi) {
@@ -3438,6 +3493,8 @@ fn lightPipe(screen: *Screen, timings: *const rtg.RtgTimings, first: *const rtg.
     if (!device.controller.running) return err.RTGERR_NOT_SUPPORTED;
     sys.ObtainSemaphore(&device.pipe_lock);
     defer sys.ReleaseSemaphore(&device.pipe_lock);
+    if (display_port != null) sys.ObtainSemaphore(&device.ddc_lock);
+    defer if (display_port != null) sys.ReleaseSemaphore(&device.ddc_lock);
     const was_asleep = screen.asleep;
     darkenOwn(screen);
     const index = coldPipe(device) orelse {
@@ -3471,7 +3528,10 @@ fn lightPipe(screen: *Screen, timings: *const rtg.RtgTimings, first: *const rtg.
     gart.reach(engine, index);
     const place: plane.Place = .{ .address = address, .pitch = first.pitch / screen.bytes, .width = new.width, .height = new.height };
     plane.lit(engine, index, index, index, picture, new.size, &new.schedule, &place, .alone);
-    var code = pipe.light(engine, &device.controller, screen.connector, &new, hdmi, if (sends_avi) &avi else null, &screen.last_set);
+    var code = if (display_port) |most|
+        pipe.lightDisplayPort(engine, &device.controller, screen.connector, &new, most, &screen.last_set)
+    else
+        pipe.light(engine, &device.controller, screen.connector, &new, hdmi, if (sends_avi) &avi else null, &screen.last_set);
     const done = &screen.last_set;
     const came_up = code == err.RTGERR_OK;
     // The hub's buffer not shared out to the pipe: the stream goes down
@@ -3493,6 +3553,7 @@ fn lightPipe(screen: *Screen, timings: *const rtg.RtgTimings, first: *const rtg.
     screen.dcn = engine;
     screen.pipe_lit = true;
     screen.link_hdmi = hdmi;
+    screen.link_dp = display_port != null;
     screen.amd_flipping = true;
     screen.flip_wanted = address;
     screen.scan_pitch = first.pitch;
@@ -3516,12 +3577,13 @@ fn lightPipe(screen: *Screen, timings: *const rtg.RtgTimings, first: *const rtg.
         new.width,
         new.height,
         timings.pixel_clock_hz / 1000,
-        if (hdmi) @as([*:0]const u8, "HDMI") else "DVI",
+        @as([*:0]const u8, if (display_port != null) "DisplayPort" else if (hdmi) "HDMI" else "DVI"),
         device.told.display_khz,
         device.told.pipes_khz,
         done.down_us,
         if (done.underflow != 0) @as([*:0]const u8, ", and it ran short of pixels") else "",
     });
+    if (display_port != null) sayTraining(sys, &done.training);
     if (was_asleep) _ = sleepLink(screen, timings.pixel_clock_hz);
     return err.RTGERR_OK;
 }
@@ -3537,6 +3599,10 @@ fn darkenOwn(screen: *Screen) void {
     if (!screen.pipe_lit) return;
     soundOff(screen);
     const device = screen.device;
+    // A DisplayPort link goes down talking to its sink.
+    const display_port = screen.link_dp;
+    if (display_port) screen.sys.ObtainSemaphore(&device.ddc_lock);
+    defer if (display_port) screen.sys.ReleaseSemaphore(&device.ddc_lock);
     const engine = screen.dcn;
     const index = engine.pipe;
     plane.darken(engine, index, index, index);
@@ -3556,6 +3622,7 @@ fn darkenOwn(screen: *Screen) void {
     screen.scan_pitch = 0;
     screen.scanning = 0;
     screen.avi_sent = null;
+    screen.link_dp = false;
     screen.dcn = unlitEngine(device);
 }
 

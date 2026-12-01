@@ -88,6 +88,15 @@
 //! firmware may light a monitor at 10 bits, and a sink told one depth
 //! and sent another shows nothing.
 //!
+//! **A lost link** (`linkLost`): the sink's status read (200h-207h), and
+//! the link lost where a lane it is sent on has lost its clock, its
+//! equalization or its symbols' lock, or the lanes are no longer aligned,
+//! while the sink is awake (600h D0) - as a sink plugged in again reads -
+//! as the vendor checks a link for its loss
+//! (hpd_rx_irq_check_link_loss_status). A link trained for a sink no one
+//! trained before says 0.5 % down-spread, as every link the firmware
+//! trains does.
+//!
 //! Not done: a sink that asks to adjust the drive after its training
 //! (POST_LT_ADJ_REQ) is not granted it; FEC; 128b/132b links; repeaters
 //! trained one by one (non-transparent mode), which a video BIOS may ask
@@ -133,12 +142,13 @@ const interval_mask: u8 = 0x7f;
 const revision_12: u8 = 0x12;
 
 /// LANE_COUNT_SET's enhanced framing; the coding 8b/10b; the panel mode
-/// bit of the eDP configuration; the power states.
+/// bit of the eDP configuration; the power states, and their field.
 const enhanced_framing: u8 = 1 << 7;
 const coding_8b10b: u8 = 1;
 const edp_panel_mode: u8 = 1 << 0;
 const power_d0: u8 = 1;
 const power_d3: u8 = 2;
+const power_mask: u8 = 0x7;
 
 /// A training pattern's value in 102h: its number, the fourth's 7, and
 /// scrambling off - with the first three, not the fourth.
@@ -243,6 +253,11 @@ const n_vid: u32 = 0x8000;
 /// The slowest rate, RBR: a link at it sends the idle pattern after a
 /// training that failed too.
 const rate_rbr: u8 = 0x06;
+
+/// DOWNSPREAD_CTRL's 0.5 % down-spread at 30 kHz (107h): what a link
+/// trained for a sink no one trained before says, as the firmware's own
+/// links do (dp_decide_lt_settings).
+pub const half_percent_spread: u8 = 0x10;
 
 // --- the transmitter table's parameters -----------------------------------------------
 
@@ -434,7 +449,23 @@ pub fn readSink(engine: dcn.Engine, line: u32, into: *Link) i32 {
 /// its lanes.
 pub fn trainedAsIs(engine: dcn.Engine, back: u32, link: *const Link) bool {
     if (!takesRate(link.rate) or !takesLanes(link.lanes)) return false;
-    return (at(engine, back, dp_config).* & lanes_field) + 1 == link.lanes;
+    return lanesSent(engine, back) == link.lanes;
+}
+
+/// How many lanes back end `back` sends.
+pub fn lanesSent(engine: dcn.Engine, back: u32) u8 {
+    return @intCast((at(engine, back, dp_config).* & lanes_field) + 1);
+}
+
+/// Whether the sink on AUX line `line` has lost a link of `lanes`, as the
+/// file's header says: false where it does not answer.
+pub fn linkLost(engine: dcn.Engine, line: u32, lanes: u8) bool {
+    var status: [status_bytes]u8 = @splat(0);
+    if (!aux.went(aux.native(engine, line, aux.dpcd_read, dpcd_sink_count, &status))) return false;
+    if (stillLocked(&status, lanes)) return false;
+    var power: [1]u8 = @splat(0);
+    if (!aux.went(aux.native(engine, line, aux.dpcd_read, dpcd_power, &power))) return false;
+    return power[0] & power_mask == power_d0;
 }
 
 // --- the transmitter table ----------------------------------------------------------
@@ -967,6 +998,11 @@ test "the lanes' status: clocks recovered, equalized and aligned, still locked" 
     const lost = [status_bytes]u8{ 0x41, 0x00, 0x77, 0x37, 0x01, 0x01, 0x33, 0x33 };
     try testing.expect(!stillLocked(&lost, 4));
     try testing.expect(stillLocked(&lost, 2));
+    // The box's USB-C screen plugged in again: nothing locked, the link
+    // status updated.
+    const plugged = [status_bytes]u8{ 0x41, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00 };
+    try testing.expect(!stillLocked(&plugged, 4));
+    try testing.expect(!stillLocked(&plugged, 1));
 }
 
 test "the sink's waits, its equalization pattern, the pattern's value" {

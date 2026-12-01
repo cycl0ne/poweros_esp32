@@ -1801,17 +1801,29 @@ link to set: there the pipe goes on as it runs, and is set for the
 monitor that comes. The others start dark, each naming the
 monitor on its connector. Where the display reads a
 program's buffers through the engine's page table (`RTGBF_DIRECT_FLIP`),
-each of them takes the modes its monitor names on an HDMI or DVI link -
-as the lit board's connector does, below - and lights a pipe of its own
+each of them takes the modes its monitor names on an HDMI or DVI link,
+or the modes a DisplayPort sink names that a link to it carries - as
+the lit board's connector does, below - and lights a pipe of its own
 as it is first shown: one no other board's picture is on and no plane
 reads, with the display's clocks raised for it beside what the other
-pipes read. Its frames are the library's own, in the machine's memory
+pipes read. On DisplayPort the link is trained as it is lit, at the
+smallest size that carries the mode, with 0.5 % down-spread as the
+firmware's links have it. Its frames are the library's own, in the machine's memory
 and read through the page table; another mode takes the pipe down and
 lights it again, and the board lets it go as it goes. While no monitor
 names a mode it has one of its own, 1920 x 1080 at 60 Hz, so it stays
 in a mode as its monitor goes, its link lit as DVI; a monitor that
 comes is handed the mode again, and where it takes HDMI the pipe is lit
-again as HDMI, with its infoframe and its speakers. Its monitor is put
+again as HDMI, with its infoframe and its speakers. A DisplayPort
+socket with no sink on it has no link to train: its board takes no
+mode there and stays dark, and one lit stays lit as its sink goes.
+Whenever a DisplayPort board is shown again in the mode it runs - as
+the library shows a board whose monitor came back - the sink's lanes
+are read, and where an awake sink has lost the link, as a monitor
+plugged in again has, the link is trained anew at the size its
+capabilities now give, the pipe running on, and the log says so; the
+firmware's picture, before the board is first put in a mode, has no
+clock to size a link by and is left as it runs. Its monitor is put
 to sleep and woken as the lit board's is - a mode set meanwhile lights
 the new pipe and puts it to sleep, without waking the monitor first -
 its brightness is asked and set over DDC/CI, its colours go out in the
@@ -1833,10 +1845,10 @@ through it is DVI, as on a DVI connector - no faster than the adaptor
 takes, where it says it takes less - and the monitor behind it is read
 over the DDC line. A DisplayPort monitor is named from its EDID, read
 over the line's AUX channel after its receiver's capabilities - the
-rate and lanes it takes - and on the board the firmware lit it takes
-every mode it names that a link to it carries (below); it is not put to
-sleep and its brightness is not set, and a DisplayPort socket's board
-lit from cold takes none of it yet. A USB-C socket's DisplayPort, tunnelled
+rate and lanes it takes - and on the board the firmware lit, as on a
+board lit from cold, it takes every mode it names that a link to it
+carries (below); it is not put to sleep and its brightness is not set.
+A USB-C socket's DisplayPort, tunnelled
 through the machine's USB4 controller, is not driven. What it does past
 the firmware's mode stands on the device's own processors, each running
 firmware from `DEVS:firmware/amdgpu/`, which `scripts/fetch-amdgpu.sh`
