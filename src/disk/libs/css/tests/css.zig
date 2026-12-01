@@ -562,3 +562,57 @@ test "colours read on their own" {
     }
     try rig.close();
 }
+
+test "the calls that read: on the library's stack, made by the first and kept for the rest, on one of their own while another task's is on it" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const sys = kexec.SysBase.iface();
+    const own = @import("../css_base.zig").cssBase(cb.lib());
+    const declarations = "color: red; margin: 0 auto";
+    const selector = "ul > li:nth-child(2n of .a)";
+    const sheet = "@media (width > 1px) { p { color: green } }";
+    var argb: u32 = 0;
+
+    // Memory left for what is read, and not for a stack.
+    const Hog = struct {
+        fn take(region: *sdk.exec.MemHeader) *anyopaque {
+            return kexec.SysBase.iface().AllocVec(region.free - 96 * 1024, sdk.exec.MEMF_ANY).?;
+        }
+    };
+
+    // No stack before the first read; without the memory for one, a read
+    // answers null.
+    try testing.expect(own.read_stack == null);
+    var hog = Hog.take(rig.region);
+    try testing.expect(cb.ParseDeclarations(declarations.ptr, declarations.len) == null);
+    try testing.expect(own.read_stack == null);
+    sys.FreeVec(hog);
+
+    // The first read makes it.
+    cb.DisposeDeclarations(cb.ParseDeclarations(declarations.ptr, declarations.len) orelse return error.NotRead);
+    const stack = own.read_stack orelse return error.NoStack;
+
+    // Made, it is the next reads' - each call's, CalcValue's deep one's
+    // too - with no more memory than what they read.
+    hog = Hog.take(rig.region);
+    cb.DisposeDeclarations(cb.ParseDeclarations(declarations.ptr, declarations.len) orelse return error.NotRead);
+    cb.DisposeSelector(cb.ParseSelector(selector.ptr, selector.len) orelse return error.NotRead);
+    cb.DisposeSheet(cb.ParseSheetTagList(sheet.ptr, sheet.len, null) orelse return error.NotRead);
+    try testing.expect(cb.ParseColour("color-mix(in srgb, red, blue)", 29, &argb));
+    try testing.expectEqual(@as(u32, 0xFF800080), argb);
+    try testing.expectEqual(stack, own.read_stack.?);
+
+    // While another task reads on it, a read takes a stack of its own:
+    // none without the memory, ...
+    own.reading = 1;
+    try testing.expect(cb.ParseDeclarations(declarations.ptr, declarations.len) == null);
+    sys.FreeVec(hog);
+    // ... one with it, the library's left as it was.
+    cb.DisposeDeclarations(cb.ParseDeclarations(declarations.ptr, declarations.len) orelse return error.NotRead);
+    try testing.expectEqual(@as(u32, 1), own.reading);
+    try testing.expectEqual(stack, own.read_stack.?);
+    own.reading = 0;
+
+    // The last closer gives it back: `close` finds the memory whole.
+    try rig.close();
+}

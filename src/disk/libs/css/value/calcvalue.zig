@@ -48,8 +48,9 @@ const CSSBase = _base.CSSBase;
 ///
 /// NOTES:
 /// A calculation no more than four nodes deep - as deep as written ones
-/// go - is worked out on the caller's stack; a deeper one on a stack of
-/// its own, 256 KiB through exec's `NewStackRun`.
+/// go - is worked out on the caller's stack; a deeper one on the stack
+/// the library reads on, 256 KiB through exec's `StackRun` - or, while
+/// another task reads on that, on one of its own through `NewStackRun`.
 ///
 /// BUGS:
 /// None known.
@@ -69,7 +70,7 @@ pub fn CalcValue(cb: *CSSBase, calc: *const css.Calc, basis: f32) f32 {
     // As deep as calculations written by hand go: here; deeper, on a
     // stack of its own.
     if (style.computed.calcDepth(calc) <= _base.calc_direct_depth) return value(calc, basis, _base.memoryOf(cb));
-    return _base.onNewStack(cb, value, .{ calc, basis, _base.memoryOf(cb) }, 0);
+    return _base.onReadStack(cb, value, .{ calc, basis, _base.memoryOf(cb) }, 0);
 }
 
 fn value(calc: *const css.Calc, basis: f32, memory: style.memory.Memory) f32 {

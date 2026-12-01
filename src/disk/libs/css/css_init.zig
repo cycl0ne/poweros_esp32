@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! css.library's ROM tag, its init, Open, Close and Expunge. Every
 //! opener shares the one base; the first opener opens utility.library,
-//! which the library sorts with, and the last closes it.
+//! which the library sorts with, and the last closes it and gives back
+//! the stack the library reads on.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -13,7 +14,9 @@ const css_lvo = @import("css_lvo.zig");
 
 pub const LIBRARY_NAME = sdk.css.CSSNAME;
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 0;
+/// 1: the calls that read run on a stack the library keeps, through
+/// exec's StackRun, rather than on one allocated for each call.
+pub const LIBRARY_REVISION = 1;
 const BUILD_DATE = "01.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
@@ -40,13 +43,16 @@ fn open(lib: *exec.Library) callconv(.c) ?*exec.Library {
     return lib;
 }
 
-/// The last closer closes utility.library again.
+/// The last closer closes utility.library again, and gives back the
+/// stack the library reads on: with no opener left, no call runs on it.
 fn close(lib: *exec.Library) callconv(.c) ?*anyopaque {
     const cb = _base.cssBase(lib);
     if (lib.open_cnt != 0) lib.open_cnt -= 1;
     if (lib.open_cnt != 0) return null;
     if (cb.utility_base) |ub| cb.sys_base.CloseLibrary(@ptrCast(@alignCast(ub)));
     cb.utility_base = null;
+    if (cb.read_stack) |stack| cb.sys_base.FreeVec(stack);
+    cb.read_stack = null;
     // A delayed expunge is CloseLibrary's, once this has answered.
     return null;
 }

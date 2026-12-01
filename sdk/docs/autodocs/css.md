@@ -148,8 +148,9 @@ lasts until `ResetCascade` or `DisposeCascade`.
 **NOTES**
 
 A calculation no more than four nodes deep - as deep as written ones
-go - is worked out on the caller's stack; a deeper one on a stack of
-its own, 256 KiB through exec's `NewStackRun`.
+go - is worked out on the caller's stack; a deeper one on the stack
+the library reads on, 256 KiB through exec's `StackRun` - or, while
+another task reads on that, on one of its own through `NewStackRun`.
 
 **BUGS**
 
@@ -947,10 +948,11 @@ The text is read here and not kept.
 
 **NOTES**
 
-It reads on a stack of its own, 256 KiB through exec's
-`NewStackRun`, however deep the text nests: of the caller's it takes
-no more than the call. Without the memory for that stack it answers
-false too.
+It reads on the library's stack, 256 KiB through exec's `StackRun`,
+however deep the text nests: of the caller's it takes no more than
+the call, and nothing is allocated for it after the first time. While
+another task reads on that stack, it reads on one of its own, through
+`NewStackRun`. Without the memory for a stack it answers false too.
 
 **BUGS**
 
@@ -1017,10 +1019,11 @@ read here and not kept.
 
 **NOTES**
 
-It reads on a stack of its own, 256 KiB through exec's
-`NewStackRun`, however deep the text nests: of the caller's it takes
-no more than the call. Without the memory for that stack it answers
-null too.
+It reads on the library's stack, 256 KiB through exec's `StackRun`,
+however deep the text nests: of the caller's it takes no more than
+the call, and nothing is allocated for it after the first time. While
+another task reads on that stack, it reads on one of its own, through
+`NewStackRun`. Without the memory for a stack it answers null too.
 
 **BUGS**
 
@@ -1086,10 +1089,11 @@ is read here and not kept.
 
 **NOTES**
 
-It reads on a stack of its own, 256 KiB through exec's
-`NewStackRun`, however deep the text nests: of the caller's it takes
-no more than the call. Without the memory for that stack it answers
-null too.
+It reads on the library's stack, 256 KiB through exec's `StackRun`,
+however deep the text nests: of the caller's it takes no more than
+the call, and nothing is allocated for it after the first time. While
+another task reads on that stack, it reads on one of its own, through
+`NewStackRun`. Without the memory for a stack it answers null too.
 
 **BUGS**
 
@@ -1173,10 +1177,11 @@ and the tags' strings are read here and not kept.
 A sheet's imports are fetched by the caller: `SheetImport` names each
 and `ImportSheet` hands it in.
 
-It reads on a stack of its own, 256 KiB through exec's
-`NewStackRun`, however deep the text nests: of the caller's it takes
-no more than the call. Without the memory for that stack it answers
-null too.
+It reads on the library's stack, 256 KiB through exec's `StackRun`,
+however deep the text nests: of the caller's it takes no more than
+the call, and nothing is allocated for it after the first time. While
+another task reads on that stack, it reads on one of its own, through
+`NewStackRun`. Without the memory for a stack it answers null too.
 
 **BUGS**
 
