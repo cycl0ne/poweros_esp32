@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+//! html.library's functions: a page's bytes read into a tree as the HTML
+//! standard reads them, or as XML, looked through, changed and written
+//! out again (sdk.html). Open it with OpenLibrary("html.library", 1).
+##include libs/html/html as html
+##include libs/utility/utility as utility
+##basetype HTMLBase
+##name html.library
+##bias 4
+##public
+// The document
+/// `length` bytes read into a document as the HTML standard reads a page, scripting off: HTMLA_Charset, HTMLA_Address, HTMLA_XML, HTMLA_Context (the element a fragment is read inside). Null without the memory.
+?*html.Document ParseHTMLTagList([*]const u8 bytes, usize length, ?[*]const utility.TagItem tags)
+/// A file read into a document as ParseHTMLTagList reads bytes; null when it cannot be read (IoErr says why), or without the memory.
+?*html.Document ReadHTMLFile([*:0]const u8 name, ?[*]const utility.TagItem tags)
+/// A document and every node in it given back. Null does nothing.
+void DisposeHTMLDocument(?*html.Document document)
+// Finding
+/// The first element of the document's tree whose id is `id`; null for none.
+?*html.Node FindHTMLElement(?*const html.Document document, [*:0]const u8 id)
+/// The first element at or under `from` that the selector names (css.library's); null for none, for a selector that is none, and without css.library 1.3.
+?*html.Node QueryHTML(?*const html.Node from, [*:0]const u8 selector)
+/// The elements at or under `from` that the selector names, in the order of the page, the first `room` of them into `into`; how many there are.
+u32 QueryHTMLAll(?*const html.Node from, [*:0]const u8 selector, ?[*]*html.Node into, u32 room)
+/// The value of an element's attribute of that qualified name (`xlink:href`); null for none.
+?[*:0]const u8 GetHTMLAttribute(?*const html.Node element, [*:0]const u8 name)
+/// A node's text as it reads, a block a line, into `buffer`, cut to `size` with a NUL; the length of the whole.
+usize HTMLText(?*const html.Node node, ?[*]u8 buffer, usize size)
+// Building
+/// A new element of HTML's in the document, placed nowhere yet, its name in lower case in an HTML document; null for a name no element can have, or without the memory.
+?*html.Node CreateHTMLElement(*html.Document document, [*:0]const u8 name)
+/// New text in the document, placed nowhere yet; null for text that is not UTF-8 or holds a NUL, or without the memory.
+?*html.Node CreateHTMLText(*html.Document document, [*]const u8 text, u32 length)
+/// An element's attribute set to `value`, or taken away for null; false for a node that is no element, a name no attribute can have, a value that is not UTF-8, or without the memory.
+bool SetHTMLAttribute(*html.Node element, [*:0]const u8 name, ?[*:0]const u8 value)
+/// A node of the same document put in `parent` before `before`, or last for null, taken from where it was; a fragment's children in its place. False where the DOM refuses it.
+bool InsertHTMLNode(*html.Node parent, *html.Node node, ?*html.Node before)
+/// A node taken out of its parent; its memory stays the document's.
+void RemoveHTMLNode(*html.Node node)
+// Writing
+/// A node written out as the standard serialises HTML (HTMLFF_CHILDREN, HTMLFF_SHADOW_ROOTS) into `buffer`, cut to `size` with a NUL; the length of the whole.
+usize FormatHTML(?*const html.Node node, ?[*]u8 buffer, usize size, u32 flags)

@@ -221,6 +221,7 @@ const inner_modules = [_]struct { name: []const u8, source: []const u8 }{
     .{ .name = "raster", .source = "libs/facet/driver/cpu/raster/raster.zig" },
     .{ .name = "vector", .source = "libs/vector/draw/draw.zig" },
     .{ .name = "css", .source = "libs/css/style/style.zig" },
+    .{ .name = "html", .source = "libs/html/engine/engine.zig" },
     .{ .name = "v3d", .source = "libs/facet/driver/v3d/v3d.zig" },
     .{ .name = "jpegdecode", .source = "classes/datatypes/jpeg/decode.zig" },
     .{ .name = "filmsound", .source = "libs/videocodec/filmsound.zig" },
@@ -279,7 +280,7 @@ const tests = [_][]const u8{
     "commodities", "filmdt",      "watchdog",    "dttime",       "names",
     "axes",        "bands",       "vchiq",       "expunge",      "dtwrite",
     "btecho",      "btgatt",      "bthiddevice", "idle",         "powerbutton",
-    "alarm",       "inspector",
+    "alarm",       "inspector",   "htmltime",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.
@@ -412,6 +413,7 @@ const modules = [_]Program{
     .{ .disk = "libs/vector.library", .source = "libs/vector/vector.zig", .name = "vector.library", .set = .gui, .imports = &.{"vector"} },
     // Beside svg.datatype, which styles through it (E26).
     .{ .disk = "libs/css.library", .source = "libs/css/css.zig", .name = "css.library", .set = .svg, .imports = &.{"css"} },
+    .{ .disk = "libs/html.library", .source = "libs/html/html.zig", .name = "html.library", .set = .svg, .imports = &.{"html"} },
     .{ .disk = "libs/asl.library", .source = "libs/asl/asl.zig", .name = "asl.library", .set = .gui },
     .{ .disk = "libs/iffparse.library", .source = "libs/iffparse/iffparse.zig", .name = "iffparse.library", .set = .gui },
     .{ .disk = "libs/commodities.library", .source = "libs/commodities/commodities.zig", .name = "commodities.library", .set = .commodities },
@@ -583,8 +585,10 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// ESP32 has, and carries the parameter-set readers it reads a stream's
 /// colours with - 60 KB for a chip that is not there. css.library is
 /// built for every chip, as svg.datatype is, which styles through it
-/// since 1.9 (the html and css plan's E26), and in its set, `svg`.
-const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector" };
+/// since 1.9 (the html and css plan's E26), and in its set, `svg`;
+/// html.library goes in that set too, but on the 64-bit disks alone
+/// (decisions D and E26).
+const rv64_only = [_][]const u8{ "html.library", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime" };
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.
@@ -616,6 +620,7 @@ const rv64_only_files = [_][]const u8{
     "tests/css/Sample.css",
     "tests/css/Colours.css",
     "tests/css/Sample.outline",
+    "tests/css/Sample.html",
 };
 
 /// What is written in Devanagari, kana, Hangul or Han characters, which
@@ -1072,6 +1077,8 @@ pub const files = [_]File{
     .{ .disk = "tests/css/Sample.css", .source = "tests/css/Sample.css" },
     .{ .disk = "tests/css/Colours.css", .source = "tests/css/Colours.css" },
     .{ .disk = "tests/css/Sample.outline", .source = "tests/css/Sample.outline" },
+    // And a page, which html.library reads.
+    .{ .disk = "tests/css/Sample.html", .source = "tests/css/Sample.html" },
     // Every nesting the library takes at its deepest: what the stacks of
     // its calls are sized for.
     .{ .disk = "tests/css/Deep.css", .source = "tests/css/Deep.css" },

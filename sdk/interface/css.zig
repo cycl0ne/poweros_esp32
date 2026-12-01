@@ -39,6 +39,8 @@ pub const LVO = struct {
     pub const ParseHints = libraries.lvo(25);
     pub const EnterShadowTree = libraries.lvo(26);
     pub const LeaveShadowTree = libraries.lvo(27);
+    pub const AddSelector = libraries.lvo(28);
+    pub const ScopeElement = libraries.lvo(29);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -68,6 +70,8 @@ pub const Fn = struct {
     pub const ParseHints = *const fn (*CSSBase, [*]const css.Hint, u32) callconv(.c) ?*css.Declarations;
     pub const EnterShadowTree = *const fn (*CSSBase, *css.Cascade, ?*const css.Style) callconv(.c) bool;
     pub const LeaveShadowTree = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
+    pub const AddSelector = *const fn (*CSSBase, *css.Cascade, *const css.Selector) callconv(.c) bool;
+    pub const ScopeElement = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -196,5 +200,15 @@ pub const CSSBase = opaque {
     /// The shadow tree entered last left.
     pub fn LeaveShadowTree(self: *CSSBase, cascade: *css.Cascade) void {
         return libraries.call(self, LVO.LeaveShadowTree, Fn.LeaveShadowTree, .{cascade});
+    }
+
+    /// A selector list whose questions about what comes after an element - `:has()` ... - the walk that looks ahead answers with the sheets', so that MatchSelector answers them; false without the memory.
+    pub fn AddSelector(self: *CSSBase, cascade: *css.Cascade, selector: *const css.Selector) bool {
+        return libraries.call(self, LVO.AddSelector, Fn.AddSelector, .{ cascade, selector });
+    }
+
+    /// The element entered last made `:scope` to MatchSelector until it is left; before it, `:scope` is the root.
+    pub fn ScopeElement(self: *CSSBase, cascade: *css.Cascade) void {
+        return libraries.call(self, LVO.ScopeElement, Fn.ScopeElement, .{cascade});
     }
 };

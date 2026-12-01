@@ -187,8 +187,27 @@ pub fn cssTestsDir(b: *std.Build) ?[]const u8 {
     return path;
 }
 
+/// Where scripts/fetch-html5lib-tests.sh put html5lib-tests, if it has:
+/// the `html` module's host tests read its tokenizer and encoding cases.
+pub fn html5libTestsDir(b: *std.Build) ?[]const u8 {
+    const io = b.graph.io;
+    const path = b.pathFromRoot("toolchain/html5lib-tests");
+    std.Io.Dir.cwd().access(io, b.pathJoin(&.{ path, "commit" }), .{}) catch return null;
+    return path;
+}
+
+/// Where scripts/fetch-xmlts.sh put the W3C's XML conformance suite, if
+/// it has: the `html` module's host tests read it with the XML reader.
+pub fn xmltsDir(b: *std.Build) ?[]const u8 {
+    const io = b.graph.io;
+    const path = b.pathFromRoot("toolchain/xmlts/xmlconf");
+    std.Io.Dir.cwd().access(io, b.pathJoin(&.{ path, "xmlconf.xml" }), .{}) catch return null;
+    return path;
+}
+
 /// Where scripts/fetch-wpt.sh put web-platform-tests, if it has: the
-/// `css` module's host tests read their parsing tests as data.
+/// `css` module's host tests read their parsing tests as data, the
+/// `html` module's the tree construction tests.
 pub fn wptDir(b: *std.Build) ?[]const u8 {
     const io = b.graph.io;
     const path = b.pathFromRoot("toolchain/wpt");

@@ -1,0 +1,3 @@
+# html5lib-tests encoding cases the library fails, one a line:
+# "<file> #<index> -- why". tests/encoding.zig fails where one fails
+# unlisted or passes listed.

@@ -37,6 +37,8 @@ const CalcValue = @import("value/calcvalue.zig").CalcValue;
 const ParseHints = @import("sheet/parsehints.zig").ParseHints;
 const EnterShadowTree = @import("cascade/entershadowtree.zig").EnterShadowTree;
 const LeaveShadowTree = @import("cascade/leaveshadowtree.zig").LeaveShadowTree;
+const AddSelector = @import("selector/addselector.zig").AddSelector;
+const ScopeElement = @import("cascade/scopeelement.zig").ScopeElement;
 
 /// css.library's interface, as the SDK generates it from sdk/fd/css_lib.fd.
 const interface = sdk.interface.css;
@@ -84,6 +86,8 @@ const contract_files = [_][]const u8{
     @embedFile("sheet/parsehints.zig"),
     @embedFile("cascade/entershadowtree.zig"),
     @embedFile("cascade/leaveshadowtree.zig"),
+    @embedFile("selector/addselector.zig"),
+    @embedFile("cascade/scopeelement.zig"),
 };
 
 fn lvoParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*css.Sheet {
@@ -158,6 +162,12 @@ fn lvoEnterShadowTree(cb: *CSSBase, cascade: *css.Cascade, host: ?*const css.Sty
 fn lvoLeaveShadowTree(cb: *CSSBase, cascade: *css.Cascade) callconv(.c) void {
     return LeaveShadowTree(cb, cascade);
 }
+fn lvoAddSelector(cb: *CSSBase, cascade: *css.Cascade, selector: *const css.Selector) callconv(.c) bool {
+    return AddSelector(cb, cascade, selector);
+}
+fn lvoScopeElement(cb: *CSSBase, cascade: *css.Cascade) callconv(.c) void {
+    return ScopeElement(cb, cascade);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(css_init.openCSS),
@@ -188,6 +198,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoParseHints),
     vec(lvoEnterShadowTree),
     vec(lvoLeaveShadowTree),
+    vec(lvoAddSelector),
+    vec(lvoScopeElement),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

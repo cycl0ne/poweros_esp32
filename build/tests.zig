@@ -18,6 +18,8 @@ const isModule = build_disk.isModule;
 const fontsDir = build_fetched.fontsDir;
 const unicodeDir = build_fetched.unicodeDir;
 const cssTestsDir = build_fetched.cssTestsDir;
+const html5libTestsDir = build_fetched.html5libTestsDir;
+const xmltsDir = build_fetched.xmltsDir;
 const wptDir = build_fetched.wptDir;
 const Image = build_kernel.Image;
 const addKernel = build_kernel.addKernel;
@@ -110,6 +112,11 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // run. No report of what failed is written (`wpt_report`).
     test_options.addOption([]const u8, "wpt_dir", wptDir(b) orelse "");
     test_options.addOption([]const u8, "wpt_report", "");
+    // And html5lib-tests and the W3C's XML conformance suite; empty when
+    // scripts/fetch-html5lib-tests.sh or scripts/fetch-xmlts.sh has not
+    // run.
+    test_options.addOption([]const u8, "html5lib_dir", html5libTestsDir(b) orelse "");
+    test_options.addOption([]const u8, "xmlts_dir", xmltsDir(b) orelse "");
     // The kernel C:test/Gpu runs, as the build makes it, for the tests of
     // the code objects amdgpu.resource loads.
     const gpu_test_code = b.createModule(.{
@@ -173,6 +180,15 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     css_mod.addImport("test_options", test_options_mod);
     disk_test_mod.addImport("css", css_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = css_mod })).step);
+    // html.library's reading, tree and writing, likewise, with the
+    // fetched suites its tests check it against; its tests of QueryHTML's
+    // walk match through the css module.
+    const html_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/html/engine/engine.zig"), .target = b.graph.host });
+    html_mod.addImport("sdk", sdk);
+    html_mod.addImport("test_options", test_options_mod);
+    html_mod.addImport("css", css_mod);
+    disk_test_mod.addImport("html", html_mod);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = html_mod })).step);
     // The V3D's control list packets and QPU instructions, on their own: the
     // rest of the driver is only of use on the board.
     const v3d_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/facet/driver/v3d/v3d.zig"), .target = b.graph.host });

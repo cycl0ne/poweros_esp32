@@ -15,11 +15,11 @@
 //! one entered and the siblings before it, so every combinator is matched
 //! without calling back into the program's tree. What only a look ahead
 //! could tell - `:has()`, `:nth-last-child(... of S)` - a first walk
-//! works out when `CascadeUsesHas` says the sheets ask it: the program
-//! hands each element to `MarkElement` instead of `StyleElement`, the
-//! library sets bits in the words the program keeps on each node
-//! (`Element.marks`, `CascadeMarkWords` of them), and reads them in the
-//! second walk.
+//! works out when `CascadeUsesHas` says the sheets ask it, or the
+//! selector lists added with `AddSelector` (1.3): the program hands each
+//! element to `MarkElement` instead of `StyleElement`, the library sets
+//! bits in the words the program keeps on each node (`Element.marks`,
+//! `CascadeMarkWords` of them), and reads them in the second walk.
 //!
 //! **Groups grow at their end.** A program reads the fields its version
 //! of this file has; a later library adds fields after them, never

@@ -1,13 +1,15 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
 # Fetch the parts of web-platform-tests - the tests the browser makers
-# share, under the 3-clause BSD licence - that the `css` module's host
-# tests read, at a pinned commit: the directories the rows of
-# docs/html-css-plan.md name, nothing else. Their `parsing` tests are
+# share, under the 3-clause BSD licence - that the `css` and `html`
+# modules' host tests read, at a pinned commit: the directories the rows
+# of docs/html-css-plan.md name, nothing else. Their `parsing` tests are
 # data in a script's clothes: each test_valid_value, test_invalid_value
 # and test_computed_value line names a property, a value written and the
 # value expected, and the host tests read them without running the
-# script (src/disk/libs/css/style/tests/wpt.zig).
+# script (src/disk/libs/css/style/tests/wpt.zig). The HTML parser's tree
+# construction tests are html5lib's, kept here since 2026:
+# html/syntax/parsing/resources/*.dat (src/disk/libs/html/engine/tests/).
 #
 # The one commit is fetched without its history and without the files
 # outside the directories, then checked out: git's hashes check what
@@ -20,7 +22,8 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # Row 1, css.library 1.0: values, colours, the cascade, custom and
 # registered properties, logical properties, @supports, media queries,
 # nesting, selectors, syntax; and the parsing tests of the properties it
-# knows - SVG's (row 2) and those of the normal flow (row 4).
+# knows - SVG's (row 2) and those of the normal flow (row 4). Row 3,
+# html.library 1.0: the parser's tree construction tests.
 paths="
 /LICENSE.md
 /css/support/
@@ -57,6 +60,7 @@ paths="
 /svg/pservers/parsing/
 /svg/styling/
 /svg/text/parsing/
+/html/syntax/parsing/
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

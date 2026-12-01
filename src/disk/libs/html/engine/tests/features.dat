@@ -1,0 +1,336 @@
+#data
+<div><template shadowrootmode="open"><p>Inside</p></template><span>Light</span></div>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       #shadow-root (open)
+|         <p>
+|           "Inside"
+|       <span>
+|         "Light"
+
+#data
+<my-card><template shadowrootmode="CLOSED" shadowrootdelegatesfocus shadowrootclonable shadowrootserializable shadowrootslotassignment="Manual"><slot></slot></template></my-card>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <my-card>
+|       #shadow-root (closed delegatesfocus serializable clonable manual)
+|         <slot>
+
+#data
+<a><template shadowrootmode="open">x</template></a>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       <template>
+|         shadowrootmode="open"
+|         content
+|           "x"
+
+#data
+<div><template shadowrootmode="open">1</template><template shadowrootmode="open">2</template></div>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       #shadow-root (open)
+|         "1"
+|       <template>
+|         shadowrootmode="open"
+|         content
+|           "2"
+
+#data
+<div><template shadowrootmode="sideways">x</template></div>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <template>
+|         shadowrootmode="sideways"
+|         content
+|           "x"
+
+#data
+<div><template shadowrootmode="open"><span><template shadowrootmode="open">deep</template></span></template></div>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       #shadow-root (open)
+|         <span>
+|           #shadow-root (open)
+|             "deep"
+
+#data
+<template shadowrootmode="open">x</template>
+#errors
+#document-fragment
+div
+#document
+| <template>
+|   shadowrootmode="open"
+|   content
+|     "x"
+
+#data
+<div><?marker name="greeting"></div><template for="greeting">Hello</template>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       "Hello"
+
+#data
+<ul><?start name="list"><li>Old</li><?end></ul><template for="list"><li>New 1</li><li>New 2</li></template>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ul>
+|       <li>
+|         "New 1"
+|       <li>
+|         "New 2"
+
+#data
+<div><?start name="a"><?start><?end>x<?end>y</div><template for="a">z</template>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       "z"
+|       "y"
+
+#data
+<div><?start name="s">old<b>old</b></div><template for="s">new</template>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       "new"
+
+#data
+<div><?marker name='a&amp;b'></div><template for="a&amp;b">x</template>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       "x"
+
+#data
+<div><?marker name="m" name="m"></div><template for="m">x</template>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <?marker name="m" name="m"?>
+|     <template>
+|       for="m"
+|       content
+|         "x"
+
+#data
+<template for="none">x</template>
+#errors
+#document
+| <html>
+|   <head>
+|     <template>
+|       for="none"
+|       content
+|         "x"
+|   <body>
+
+#data
+<div><?marker name=""></div><template for="">x</template>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <?marker name=""?>
+|     <template>
+|       for=""
+|       content
+|         "x"
+
+#data
+<head><?marker name="t"></head><body><template for="t"><title>x</title></template>
+#errors
+#document
+| <html>
+|   <head>
+|     <title>
+|       "x"
+|   <body>
+
+#data
+<select><button><selectedcontent></selectedcontent></button><option>A</option><option selected>B</option><option>C</option></select>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <button>
+|         <selectedcontent>
+|           "B"
+|       <option>
+|         "A"
+|       <option>
+|         selected=""
+|         "B"
+|       <option>
+|         "C"
+
+#data
+<select><button><selectedcontent></selectedcontent></button><option disabled>A</option><optgroup disabled><option>B</option></optgroup><option>C</option></select>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <button>
+|         <selectedcontent>
+|           "C"
+|       <option>
+|         disabled=""
+|         "A"
+|       <optgroup>
+|         disabled=""
+|         <option>
+|           "B"
+|       <option>
+|         "C"
+
+#data
+<select multiple><button><selectedcontent></selectedcontent></button><option selected>A</option></select>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       multiple=""
+|       <button>
+|         <selectedcontent>
+|       <option>
+|         selected=""
+|         "A"
+
+#data
+<select size="0"><button><selectedcontent></selectedcontent></button><option>A</option></select>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       size="0"
+|       <button>
+|         <selectedcontent>
+|       <option>
+|         "A"
+
+#data
+<select><button><selectedcontent></selectedcontent></button><option>A<script>x</script><iframe></iframe>B</option></select>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <button>
+|         <selectedcontent>
+|           "A"
+|           "B"
+|       <option>
+|         "A"
+|         <script>
+|           "x"
+|         <iframe>
+|         "B"
+
+#data
+<select><option>A<selectedcontent></selectedcontent></option></select>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <option>
+|         "A"
+|         <selectedcontent>
+
+#data
+<select><button><selectedcontent></selectedcontent></button><?marker name="m"><option>B</option></select><template for="m"><option>A</option></template>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <button>
+|         <selectedcontent>
+|           "B"
+|       <option>
+|         "A"
+|       <option>
+|         "B"
+
+#data
+<select><button><selectedcontent></selectedcontent></button><?start name="r"><option>A</option><?end><option>B</option></select><template for="r"></template>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <button>
+|         <selectedcontent>
+|           "B"
+|       <option>
+|         "B"
+
+#data
+<select><button><selectedcontent></selectedcontent></button><option>A</option></select>
+#errors
+#document-fragment
+div
+#document
+| <select>
+|   <button>
+|     <selectedcontent>
+|       "A"
+|   <option>
+|     "A"

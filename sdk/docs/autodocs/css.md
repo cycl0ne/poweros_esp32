@@ -8,10 +8,11 @@ Generated from the source by `./zig build autodoc`.
 
 ## Index
 
+- [AddSelector](#addselector) - A selector list whose questions about what comes after an element the walk that looks ahead answers with the sheets', so that `MatchSelector` answers them.
 - [AddSheet](#addsheet) - A sheet added after those added before it; false without the memory.
 - [CalcValue](#calcvalue) - A calculation of a style worked out, its percentages of `basis`, in pixels.
 - [CascadeMarkWords](#cascademarkwords) - The words of marks each element keeps for the walk that looks ahead.
-- [CascadeUsesHas](#cascadeuseshas) - Whether the sheets added ask what only a look ahead tells - `:has()` and the like - so that a tree is walked twice.
+- [CascadeUsesHas](#cascadeuseshas) - Whether the sheets added ask what only a look ahead tells - `:has()` and the like -, or the selectors added, so that a tree is walked twice.
 - [CreateCascadeTagList](#createcascadetaglist) - A cascade for a screen; null without the memory.
 - [DisposeCascade](#disposecascade) - A cascade and every style it made given back; its sheets stay the caller's. Null does nothing.
 - [DisposeDeclarations](#disposedeclarations) - A declaration block given back. Null does nothing.
@@ -29,9 +30,89 @@ Generated from the source by `./zig build autodoc`.
 - [ParseSelector](#parseselector) - A selector list read on its own; null when it is none or without the memory.
 - [ParseSheetTagList](#parsesheettaglist) - `length` bytes of CSS read into a sheet; null without the memory.
 - [ResetCascade](#resetcascade) - The styles given back and the walk begun again, the sheets kept, the settings changed by the tags given.
+- [ScopeElement](#scopeelement) - The element entered last made `:scope` to `MatchSelector` until it is left.
 - [SheetImport](#sheetimport) - The address of a sheet's `index`-th @import, from 0, as the sheet writes it; null past the last.
 - [StyleElement](#styleelement) - The element reached: matched, cascaded and computed against the one it is in; null without the memory.
 - [StylePseudo](#stylepseudo) - A pseudo-element of the element entered last (CSSPE_BEFORE ...); null when it makes none.
+
+## AddSelector
+
+A selector list whose questions about what comes after an element the walk that looks ahead answers with the sheets', so that `MatchSelector` answers them.
+
+**SYNOPSIS**
+
+```zig
+fn AddSelector(cb: *CSSBase, cascade: *css.Cascade, selector: *const css.Selector) bool
+```
+
+**SINCE**
+
+1.3. LVO -116.
+
+**INPUTS**
+
+- `cascade` - the cascade.
+- `selector` - what `ParseSelector` answered.
+
+**RESULT**
+
+True, or false when there was not the memory to add it.
+
+**BEHAVIOR**
+
+`:has()`, and `:nth-last-child()` and `:nth-last-of-type()` with
+`of`, ask what comes after an element, which only the walk that
+looks ahead (`MarkElement`) learns. A selector list added here asks
+them in that walk as the sheets' rules do: `CascadeUsesHas` says
+true, `CascadeMarkWords` counts its questions, and in the walk that
+styles after it `MatchSelector` answers them from the marks. A list
+that asks nothing ahead is matched without, and adding it does
+nothing; one added twice counts once. A program finds what
+`querySelectorAll()` would find, `:has()` and all, by adding the
+list, walking the tree twice when `CascadeUsesHas` says so, and
+asking `MatchSelector` after each `StyleElement` of the second walk.
+A list added after the walk that looks ahead counts from the next
+one on.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The selector stays the caller's, and must last until the cascade is
+given back; it is not changed. One selector may be added to several
+cascades, of several tasks.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`: of
+the caller's it takes no more than the call.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ParseSelector`, `MatchSelector`, `CascadeUsesHas`, `MarkElement`,
+`AddSheet`
+
+**EXAMPLES**
+
+```zig
+const query = cb.ParseSelector(text, text.len) orelse return error.NoSelector;
+if (!cb.AddSelector(cascade, query)) return error.NoMemory;
+if (cb.CascadeUsesHas(cascade)) {
+    giveMarks(root, cb.CascadeMarkWords(cascade));
+    markTree(cascade, root); // MarkElement ... LeaveElement
+    cb.ResetCascade(cascade, null);
+}
+findIn(cascade, root, query); // StyleElement, MatchSelector, LeaveElement
+```
 
 ## AddSheet
 
@@ -244,7 +325,7 @@ for (nodes) |*node| {
 
 ## CascadeUsesHas
 
-Whether the sheets added ask what only a look ahead tells - `:has()` and the like - so that a tree is walked twice.
+Whether the sheets added ask what only a look ahead tells - `:has()` and the like -, or the selectors added, so that a tree is walked twice.
 
 **SYNOPSIS**
 
@@ -262,10 +343,11 @@ fn CascadeUsesHas(cb: *CSSBase, cascade: *const css.Cascade) bool
 
 **RESULT**
 
-True when a rule of a sheet added asks about an element's
-descendants or later siblings: `:has()`, or `:nth-last-child()` and
-`:nth-last-of-type()` with `of`. False when none does, and when there
-was not the memory to put the sheets in order.
+True when a rule of a sheet added, or a selector list added with
+`AddSelector` (1.3), asks about an element's descendants or later
+siblings: `:has()`, or `:nth-last-child()` and `:nth-last-of-type()`
+with `of`. False when none does, and when there was not the memory
+to put the sheets in order.
 
 **BEHAVIOR**
 
@@ -299,7 +381,8 @@ None known.
 
 **SEE ALSO**
 
-`MarkElement`, `CascadeMarkWords`, `StyleElement`, `AddSheet`
+`MarkElement`, `CascadeMarkWords`, `StyleElement`, `AddSheet`,
+`AddSelector`
 
 **EXAMPLES**
 
@@ -1005,6 +1088,11 @@ The element is matched where it stands in the walk, as a sheet's
 rules are: against the open elements above it and the siblings left
 before it. A program finds the elements a selector names - as
 `querySelectorAll()` does - by asking after each `StyleElement`.
+`:has()`, and `:nth-last-child()` and `:nth-last-of-type()` with
+`of`, ask what comes after the element: they are answered from its
+marks where the list was added with `AddSelector` (1.3) before the
+walk that looked ahead, and match no element otherwise. `:scope` is
+the element `ScopeElement` (1.3) made it, else the root.
 
 **CONTEXT**
 
@@ -1024,14 +1112,13 @@ the caller's it takes no more than the call.
 
 **BUGS**
 
-`:has()`, and `:nth-last-child()` and `:nth-last-of-type()` with
-`of`, match no element here: they ask what comes after it, which
-only a walk that looks ahead learns, and that walk answers the
-sheets' questions, not a selector's read on its own.
+Before 1.3, `:has()`, and `:nth-last-child()` and
+`:nth-last-of-type()` with `of`, matched no element: there was no
+`AddSelector`.
 
 **SEE ALSO**
 
-`ParseSelector`, `StyleElement`
+`ParseSelector`, `StyleElement`, `AddSelector`, `ScopeElement`
 
 **EXAMPLES**
 
@@ -1489,6 +1576,77 @@ const tags = [_]utility.TagItem{
 };
 cb.ResetCascade(cascade, &tags);
 styleTree(cascade, root);
+```
+
+## ScopeElement
+
+The element entered last made `:scope` to `MatchSelector` until it is left.
+
+**SYNOPSIS**
+
+```zig
+fn ScopeElement(cb: *CSSBase, cascade: *css.Cascade) void
+```
+
+**SINCE**
+
+1.3. LVO -120.
+
+**INPUTS**
+
+- `cascade` - a cascade walking a tree, the element entered with
+  `StyleElement` and not yet left.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+`querySelector()` reads `:scope` as the element it is asked of:
+`:scope > p` finds that element's `p` children. A program that finds
+the elements in an element a selector names enters that element,
+calls this, and asks `MatchSelector` of each element it enters
+inside it. `:scope` is that element until `LeaveElement` leaves it,
+or another call makes another element it; before and after, it is
+the root, as in a sheet. In a shadow tree entered inside it, whose
+selectors see nothing outside it, `:scope` matches no element.
+Nothing changes in the walk that looks ahead (`MarkElement`), nor
+where the element entered last could not be entered; a sheet's
+rules are not touched: their `:scope` is `@scope`'s root, or the
+root.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing changes hands.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`: of
+the caller's it takes no more than the call.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`MatchSelector`, `StyleElement`, `LeaveElement`, `AddSelector`
+
+**EXAMPLES**
+
+```zig
+_ = cb.StyleElement(cascade, &from.element);
+cb.ScopeElement(cascade); // `:scope > p`: from's p children
+findIn(cascade, from, query); // StyleElement, MatchSelector, LeaveElement
+cb.LeaveElement(cascade);
 ```
 
 ## SheetImport

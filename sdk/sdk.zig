@@ -57,6 +57,9 @@ pub const vector = @import("libs/vector/vector.zig");
 /// Style sheets read, matched against a tree's elements and cascaded
 /// into each one's computed style, through css.library.
 pub const css = @import("libs/css/css.zig");
+/// Pages read into a tree as the HTML standard reads them, looked
+/// through, changed and written out again, through html.library.
+pub const html = @import("libs/html/html.zig");
 pub const asl = @import("libs/asl/asl.zig");
 pub const iffparse = @import("libs/iffparse/iffparse.zig");
 /// Programs that watch the input stream and act on it, through

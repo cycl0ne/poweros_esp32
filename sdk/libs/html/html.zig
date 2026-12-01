@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: MIT
+//! html.library's types: a page's bytes read into a tree, as the HTML
+//! standard reads them, looked through, changed and written out again.
+//!
+//! **A document** holds one tree: the document's node, `node`, and every
+//! node read or made for it, all from one memory pool, given back
+//! together by `DisposeHTMLDocument`. `ParseHTMLTagList` and
+//! `ReadHTMLFile` make one from bytes - as HTML with scripting off, or as
+//! XML with `HTMLA_XML` - and a fragment read with `HTMLA_Context` is one
+//! whose node holds what was read in that element.
+//!
+//! **A node** is one of the kinds `HTML_*` numbers, as the DOM numbers
+//! them. Each knows its `parent` and holds its children as a list -
+//! `first` to `last`, each with `next` and `prev` - in the order of the
+//! page. An element has its local name, its namespace and its attributes;
+//! a `template` its content, and an element a page gave a shadow root
+//! with `<template shadowrootmode>` that root (`shadow`), each a node of
+//! the kind `HTML_FRAGMENT` outside the tree. A program reads the fields
+//! as it likes; it changes the tree only through the calls, which keep
+//! the lists and the parents true.
+//!
+//! **Text** is UTF-8 throughout, whatever encoding the bytes came in:
+//! every name, value and text ends in a NUL besides its length, and none
+//! holds a NUL of its own - the standard reads one as U+FFFD or drops it.
+
+/// The name to open it by.
+pub const HTMLNAME = "html.library";
+/// The version a caller of this SDK asks for.
+pub const HTML_VERSION = 1;
+
+const utility = @import("../utility/utility.zig");
+
+// --- what a node is ----------------------------------------------------------
+
+/// An element: `name`, `space` (and `namespace`), `attributes`, children.
+pub const HTML_ELEMENT: u32 = 1;
+/// Text: `text`, `length` bytes. An XML CDATA section is text too, with
+/// `HTMLNF_CDATA`.
+pub const HTML_TEXT: u32 = 3;
+/// A processing instruction: its target in `name`, its data in `text`.
+pub const HTML_PI: u32 = 7;
+/// A comment: `text`, `length` bytes.
+pub const HTML_COMMENT: u32 = 8;
+/// The document's node: the doctype, comments, processing instructions
+/// and the root element, as its children.
+pub const HTML_DOCUMENT: u32 = 9;
+/// The doctype: `name`, and the public and system identifiers it gives,
+/// each null where it gives none.
+pub const HTML_DOCTYPE: u32 = 10;
+/// A fragment outside the tree: a `template`'s content, a shadow root.
+pub const HTML_FRAGMENT: u32 = 11;
+
+// --- namespaces --------------------------------------------------------------
+
+/// No namespace: most attributes, and an XML element that names none.
+pub const HTMLNS_NONE: u32 = 0;
+/// http://www.w3.org/1999/xhtml
+pub const HTMLNS_HTML: u32 = 1;
+/// http://www.w3.org/2000/svg
+pub const HTMLNS_SVG: u32 = 2;
+/// http://www.w3.org/1998/Math/MathML
+pub const HTMLNS_MATHML: u32 = 3;
+/// http://www.w3.org/1999/xlink
+pub const HTMLNS_XLINK: u32 = 4;
+/// http://www.w3.org/XML/1998/namespace
+pub const HTMLNS_XML: u32 = 5;
+/// http://www.w3.org/2000/xmlns/
+pub const HTMLNS_XMLNS: u32 = 6;
+/// Another namespace, which `namespace` names.
+pub const HTMLNS_OTHER: u32 = 7;
+
+// --- a node's flags ----------------------------------------------------------
+
+/// Text read from an XML CDATA section.
+pub const HTMLNF_CDATA: u32 = 1 << 0;
+/// A shadow root that is closed: a page's script would not see it.
+pub const HTMLNF_CLOSED: u32 = 1 << 1;
+/// A shadow root that hands focus to its first focusable element.
+pub const HTMLNF_DELEGATES_FOCUS: u32 = 1 << 2;
+/// A shadow root copied with its host.
+pub const HTMLNF_CLONABLE: u32 = 1 << 3;
+/// A shadow root written out with its host when asked
+/// (`HTMLFF_SHADOW_ROOTS`).
+pub const HTMLNF_SERIALIZABLE: u32 = 1 << 4;
+/// A shadow root whose slots are assigned by hand, not by name.
+pub const HTMLNF_MANUAL_SLOTS: u32 = 1 << 5;
+
+/// One node of a document. Read its fields; change them only through the
+/// calls.
+pub const Node = extern struct {
+    /// `HTML_*`.
+    kind: u32,
+    /// `HTMLNF_*`.
+    flags: u32 = 0,
+    /// The node it is in: its parent, the document's node for the root
+    /// element; null for the document's node, a fragment, and a node not
+    /// placed anywhere yet.
+    parent: ?*Node = null,
+    /// Its children, in the order of the page.
+    first: ?*Node = null,
+    last: ?*Node = null,
+    /// The nodes beside it under its parent.
+    next: ?*Node = null,
+    prev: ?*Node = null,
+    /// An element's local name - in lower case for an HTML element, as
+    /// the page wrote it for one in another namespace (`foreignObject`) -,
+    /// a doctype's name, a processing instruction's target. UTF-8 and a
+    /// NUL; null for the other kinds, and for a doctype without a name.
+    name: ?[*:0]const u8 = null,
+    /// An element's namespace (`HTMLNS_*`), the address `namespace` holds
+    /// as a number.
+    space: u32 = HTMLNS_NONE,
+    /// An HTML element's name as `Tag` numbers it; `Tag.other` for one
+    /// the list does not hold and for every other node.
+    tag: u32 = 0,
+    /// An element's namespace's address; null for none.
+    namespace: ?[*:0]const u8 = null,
+    /// An XML element's prefix as the page wrote it; null for none, and
+    /// always for one the HTML parser read.
+    prefix: ?[*:0]const u8 = null,
+    /// An element's attributes, in the order of the page; each name once.
+    attributes: ?[*]const Attribute = null,
+    attribute_count: u32 = 0,
+    /// Text's, a comment's or a processing instruction's data: UTF-8,
+    /// `length` bytes and a NUL. A doctype's public identifier.
+    text: ?[*:0]const u8 = null,
+    length: u32 = 0,
+    /// A doctype's system identifier; null where it gives none.
+    system_id: ?[*:0]const u8 = null,
+    /// A `template`'s content, the fragment its children are read into.
+    content: ?*Node = null,
+    /// The shadow root a page gave the element (`<template
+    /// shadowrootmode>`), a fragment whose `HTMLNF_*` say how it was made.
+    shadow: ?*Node = null,
+    /// A fragment's host, as the DOM has it: the element a shadow root
+    /// belongs to, the `template` whose content it is; null for every
+    /// other node.
+    host: ?*Node = null,
+    /// The document it belongs to.
+    document: ?*Document = null,
+};
+
+/// One attribute of an element.
+pub const Attribute = extern struct {
+    /// Its local name: in lower case on an HTML element, and on another
+    /// element as the standard adjusts it (`viewBox`, `xlink:href`'s
+    /// `href`).
+    name: [*:0]const u8,
+    /// Its value: UTF-8, `length` bytes and a NUL.
+    value: [*:0]const u8,
+    length: u32 = 0,
+    /// Its namespace (`HTMLNS_*`): none for most; XLink's, XML's or
+    /// XMLNS' for the attributes of foreign elements the standard puts
+    /// there, and any for an XML document's.
+    space: u32 = HTMLNS_NONE,
+    /// Its prefix as the page wrote it (`xlink`), and its namespace's
+    /// address; null for none.
+    prefix: ?[*:0]const u8 = null,
+    namespace: ?[*:0]const u8 = null,
+};
+
+// --- a document --------------------------------------------------------------
+
+/// `Document.quirks`: a page in standards mode.
+pub const HTMLQ_NONE: u32 = 0;
+/// A page in limited-quirks ("almost standards") mode.
+pub const HTMLQ_LIMITED: u32 = 1;
+/// A page in quirks mode, as its doctype (or its lack of one) asks.
+pub const HTMLQ_QUIRKS: u32 = 2;
+
+/// `Document.charset_source`: a byte order mark began the bytes.
+pub const HTMLCS_BOM: u32 = 1;
+/// The caller named the encoding (`HTMLA_Charset`: HTTP's `charset`).
+pub const HTMLCS_GIVEN: u32 = 2;
+/// The page's `<meta charset>` or `<meta http-equiv>` named it, or an
+/// XML declaration's `encoding`.
+pub const HTMLCS_META: u32 = 3;
+/// None named one, and the bytes were UTF-8 - or XML, whose own
+/// encoding it is.
+pub const HTMLCS_UTF8: u32 = 4;
+/// None named one, and the bytes were not UTF-8: windows-1252.
+pub const HTMLCS_DEFAULT: u32 = 5;
+
+/// `Document.flags`: read as XML (`HTMLA_XML`).
+pub const HTMLDF_XML: u32 = 1 << 0;
+/// A fragment read in an element (`HTMLA_Context`): the document's node
+/// holds what was read there.
+pub const HTMLDF_FRAGMENT: u32 = 1 << 1;
+/// An encoding the library cannot read was named - one of the Chinese,
+/// Japanese or Korean multi-byte ones -, and the bytes were read as
+/// windows-1252.
+pub const HTMLDF_UNREAD_CHARSET: u32 = 1 << 2;
+
+/// `Document.xml_error`: XML read to its end.
+pub const HTMLXE_OK: u32 = 0;
+/// A character where nothing of its kind can stand: markup broken, a
+/// character XML does not allow, bytes not of their encoding, an
+/// encoding declared that is not the bytes', an entity whose text does
+/// not close what it opens.
+pub const HTMLXE_SYNTAX: u32 = 1;
+/// An end tag that is not the open element's.
+pub const HTMLXE_MISMATCH: u32 = 2;
+/// The bytes end inside an element, a tag or a declaration.
+pub const HTMLXE_END: u32 = 3;
+/// A reference to an entity no declaration names - where every
+/// declaration was read -, to one that reaches itself, to an unparsed
+/// or, in an attribute, an external one; or entities that grow past
+/// what is read (a megabyte and eight times the text).
+pub const HTMLXE_ENTITY: u32 = 4;
+/// A name namespaces do not allow: a prefix no `xmlns:` declaration in
+/// scope names, a name of two colons, a prefix declared wrongly.
+pub const HTMLXE_PREFIX: u32 = 5;
+/// An attribute named twice on one element.
+pub const HTMLXE_DUPLICATE: u32 = 6;
+/// More after the root element than comments, processing instructions
+/// and blanks, or no root element at all.
+pub const HTMLXE_ROOT: u32 = 7;
+
+/// A document. Read its fields; change the tree only through the calls.
+pub const Document = extern struct {
+    /// The document's node (`HTML_DOCUMENT`), or, for a fragment, the
+    /// node that holds it.
+    node: *Node,
+    /// The root element, `<html>` for a page; null where there is none.
+    root: ?*Node = null,
+    /// `HTMLQ_*`, from the doctype; `HTMLQ_NONE` for XML.
+    quirks: u32 = HTMLQ_NONE,
+    /// `HTMLDF_*`.
+    flags: u32 = 0,
+    /// The encoding the bytes were read in, as the Encoding Standard
+    /// names it (`UTF-8`, `windows-1252` ...), and `HTMLCS_*`: what said
+    /// it.
+    charset: [*:0]const u8,
+    charset_source: u32 = HTMLCS_DEFAULT,
+    /// For XML, where reading stopped and why: `HTMLXE_*`, the byte
+    /// offset in the text decoded to UTF-8 (its line ends made LF), and
+    /// its line and column from 1, the column in characters. What was
+    /// read before it is in the tree.
+    xml_error: u32 = HTMLXE_OK,
+    error_offset: u32 = 0,
+    error_line: u32 = 0,
+    error_column: u32 = 0,
+    /// The address the page came from (`HTMLA_Address`), or null.
+    address: ?[*:0]const u8 = null,
+};
+
+// --- the names of HTML's elements --------------------------------------------
+
+/// The HTML elements the library knows by name, `Node.tag`'s numbers:
+/// the standard's, and the obsolete ones its parser or its rendering
+/// still treats as their own. A later version adds names after these and
+/// never between them.
+pub const Tag = enum(u32) {
+    other = 0,
+    a,
+    abbr,
+    acronym,
+    address,
+    applet,
+    area,
+    article,
+    aside,
+    audio,
+    b,
+    base,
+    basefont,
+    bdi,
+    bdo,
+    bgsound,
+    big,
+    blink,
+    blockquote,
+    body,
+    br,
+    button,
+    canvas,
+    caption,
+    center,
+    cite,
+    code,
+    col,
+    colgroup,
+    data,
+    datalist,
+    dd,
+    del,
+    details,
+    dfn,
+    dialog,
+    dir,
+    div,
+    dl,
+    dt,
+    em,
+    embed,
+    fieldset,
+    figcaption,
+    figure,
+    font,
+    footer,
+    form,
+    frame,
+    frameset,
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6,
+    head,
+    header,
+    hgroup,
+    hr,
+    html,
+    i,
+    iframe,
+    image,
+    img,
+    input,
+    ins,
+    isindex,
+    kbd,
+    keygen,
+    label,
+    legend,
+    li,
+    link,
+    listing,
+    main,
+    map,
+    mark,
+    marquee,
+    menu,
+    menuitem,
+    meta,
+    meter,
+    multicol,
+    nav,
+    nextid,
+    nobr,
+    noembed,
+    noframes,
+    noscript,
+    object,
+    ol,
+    optgroup,
+    option,
+    output,
+    p,
+    param,
+    picture,
+    plaintext,
+    pre,
+    progress,
+    q,
+    rb,
+    rp,
+    rt,
+    rtc,
+    ruby,
+    s,
+    samp,
+    script,
+    search,
+    section,
+    select,
+    selectedcontent,
+    slot,
+    small,
+    source,
+    spacer,
+    span,
+    strike,
+    strong,
+    style,
+    sub,
+    summary,
+    sup,
+    table,
+    tbody,
+    td,
+    template,
+    textarea,
+    tfoot,
+    th,
+    thead,
+    time,
+    title,
+    tr,
+    track,
+    tt,
+    u,
+    ul,
+    @"var",
+    video,
+    wbr,
+    xmp,
+};
+
+// --- reading -----------------------------------------------------------------
+
+pub const HTMLA_Dummy = utility.TAG_USER + 0x61700;
+/// [*:0]const u8: the encoding the bytes came in as the caller knows it -
+/// HTTP's `charset` -, a label of the Encoding Standard's. A byte order
+/// mark goes before it; a page's `<meta>` after it.
+pub const HTMLA_Charset = HTMLA_Dummy + 1;
+/// [*:0]const u8: the address the page came from, kept as the
+/// document's (`Document.address`).
+pub const HTMLA_Address = HTMLA_Dummy + 2;
+/// bool: the bytes are XML - XHTML, an e-book's page - and read as XML
+/// into the same tree.
+pub const HTMLA_XML = HTMLA_Dummy + 3;
+/// *const Node: an element the bytes are read inside, as the standard
+/// reads a fragment - `innerHTML` - in it; its name, namespace and, for
+/// a `template`, its kind of content are what count.
+pub const HTMLA_Context = HTMLA_Dummy + 4;
+
+// --- writing -----------------------------------------------------------------
+
+/// `FormatHTML`: the node's children, not the node itself - `innerHTML`
+/// where the default is `outerHTML`.
+pub const HTMLFF_CHILDREN: u32 = 1 << 0;
+/// `FormatHTML`: the shadow roots the page made serializable written
+/// out as `<template shadowrootmode>` in their hosts, as `getHTML()`
+/// writes them when asked.
+pub const HTMLFF_SHADOW_ROOTS: u32 = 1 << 1;

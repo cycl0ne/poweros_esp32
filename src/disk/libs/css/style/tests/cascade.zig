@@ -59,6 +59,12 @@ const Page = struct {
     marks: []u32 = &.{},
     words: u32 = 0,
     count: usize = 0,
+    /// Selector lists matched against each element styled, and the
+    /// matches: "<label> <the list's number>".
+    queries: []const *cascade_module.Standalone = &.{},
+    matched: std.ArrayList([]const u8) = .empty,
+    /// The element made `:scope` to the queries once entered.
+    scope_label: []const u8 = "",
 
     fn init(sheets: []const Sheet, settings: Settings) !Page {
         var page = Page{ .cascade = try Cascade.init(test_memory, settings) };
@@ -87,6 +93,8 @@ const Page = struct {
         for (page.blocks.items) |b| sheet_module.disposeDeclarations(b);
         page.blocks.deinit(testing.allocator);
         page.found.deinit(testing.allocator);
+        for (page.matched.items) |m| testing.allocator.free(m);
+        page.matched.deinit(testing.allocator);
         testing.allocator.free(page.marks);
     }
 
@@ -108,7 +116,7 @@ const Page = struct {
             page.cascade.reset(settings);
         }
         page.count = 0;
-        try page.walkList(roots, false);
+        try page.walkList(roots, true);
     }
 
     fn walkList(page: *Page, nodes: []const Node, root: bool) !void {
@@ -155,6 +163,12 @@ const Page = struct {
                     .after = try page.cascade.stylePseudo(.after),
                     .marker = try page.cascade.stylePseudo(.marker),
                 });
+                if (page.scope_label.len > 0 and std.mem.eql(u8, node.label, page.scope_label)) page.cascade.scopeElement();
+                for (page.queries, 0..) |query, n| {
+                    if (try page.cascade.matchStandalone(query)) {
+                        try page.matched.append(testing.allocator, try std.fmt.allocPrint(testing.allocator, "{s} {d}", .{ node.label, n }));
+                    }
+                }
             }
             try page.walkList(node.children, false);
             page.cascade.leave();
@@ -832,6 +846,60 @@ test ":has() and the walk that looks ahead" {
     try expectColour(&page, "first", blue);
     try expectColour(&page, "x", purple);
     try expectColour(&page, "last", red);
+}
+
+test "a selector on its own asks its :has() in the walk that looks ahead" {
+    // No sheet looks ahead: the selectors added are what the first walk
+    // answers. `.x` asks nothing ahead and is matched as it is.
+    const tree = [_]Node{
+        .{ .label = "with", .children = &.{
+            .{ .name = "p", .label = "first" },
+            .{ .name = "span" },
+            .{ .name = "p", .classes = &.{"x"}, .label = "x" },
+            .{ .name = "p", .label = "last" },
+        } },
+        .{ .label = "without", .children = &.{.{ .label = "inner", .children = &.{.{ .classes = &.{"deep"} }} }} },
+    };
+    const texts = [_][]const u8{ "div:has(> p.x)", "div:has(.deep)", "p:has(+ span), p:nth-last-child(1 of .x)", ".x" };
+    var lists: [texts.len]*cascade_module.Standalone = undefined;
+    for (texts, &lists) |text, *list| list.* = (try cascade_module.parseSelector(test_memory, text)).?;
+    defer for (lists) |list| cascade_module.disposeSelector(list);
+    var page = try Page.init(&.{.{ .text = "p { color: blue }" }}, .{});
+    defer page.deinit();
+    try testing.expect(!try page.cascade.usesLookAhead());
+    for (lists) |list| try page.cascade.addSelector(list);
+    try page.cascade.addSelector(lists[0]);
+    try testing.expectEqual(@as(usize, 3), page.cascade.added.len);
+    try testing.expect(try page.cascade.usesLookAhead());
+    page.queries = &lists;
+    try page.walk(&tree);
+    const expected = [_][]const u8{ "with 0", "first 2", "x 2", "x 3", "without 1", "inner 1" };
+    try testing.expectEqual(expected.len, page.matched.items.len);
+    for (expected, page.matched.items) |want, got| try testing.expectEqualStrings(want, got);
+}
+
+test "a selector on its own reads :scope as the element made it, until it is left" {
+    const tree = [_]Node{.{ .label = "outer", .children = &.{
+        .{ .name = "p", .label = "p1" },
+        .{ .label = "inner", .children = &.{
+            .{ .name = "p", .label = "p2" },
+            .{ .name = "section", .children = &.{.{ .name = "p", .label = "p3" }} },
+        } },
+        .{ .name = "p", .label = "p4" },
+    } }};
+    const texts = [_][]const u8{ ":scope > p", ":scope p", ":scope", "div :scope" };
+    var lists: [texts.len]*cascade_module.Standalone = undefined;
+    for (texts, &lists) |text, *list| list.* = (try cascade_module.parseSelector(test_memory, text)).?;
+    defer for (lists) |list| cascade_module.disposeSelector(list);
+    var page = try Page.init(&.{}, .{});
+    defer page.deinit();
+    page.queries = &lists;
+    page.scope_label = "inner";
+    try page.walk(&tree);
+    // Before the scope and after it, `:scope` is the root.
+    const expected = [_][]const u8{ "outer 2", "p1 0", "p1 1", "inner 2", "inner 3", "p2 0", "p2 1", "p3 1", "p4 0", "p4 1" };
+    try testing.expectEqual(expected.len, page.matched.items.len);
+    for (expected, page.matched.items) |want, got| try testing.expectEqualStrings(want, got);
 }
 
 test "styles shared by elements whose values are the same" {

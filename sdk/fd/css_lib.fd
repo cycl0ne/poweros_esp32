@@ -62,3 +62,8 @@ f32 CalcValue(*const css.Calc calc, f32 basis)
 bool EnterShadowTree(*css.Cascade cascade, ?*const css.Style host)
 /// The shadow tree entered last left.
 void LeaveShadowTree(*css.Cascade cascade)
+// Since 1.3: a selector on its own that looks ahead
+/// A selector list whose questions about what comes after an element - `:has()` ... - the walk that looks ahead answers with the sheets', so that MatchSelector answers them; false without the memory.
+bool AddSelector(*css.Cascade cascade, *const css.Selector selector)
+/// The element entered last made `:scope` to MatchSelector until it is left; before it, `:scope` is the root.
+void ScopeElement(*css.Cascade cascade)

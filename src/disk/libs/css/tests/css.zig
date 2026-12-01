@@ -55,6 +55,88 @@ const Rig = struct {
     }
 };
 
+test "a selector's :has() through the jump table: added, and answered after the walk that looks ahead" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    const text = "div:has(> p.x), p:nth-last-child(1 of .x)";
+    const query = cb.ParseSelector(text, text.len).?;
+    const plain_text = "p";
+    const plain = cb.ParseSelector(plain_text, plain_text.len).?;
+    try testing.expect(!cb.CascadeUsesHas(cascade));
+    try testing.expect(cb.AddSelector(cascade, plain));
+    try testing.expect(!cb.CascadeUsesHas(cascade));
+    try testing.expect(cb.AddSelector(cascade, query));
+    try testing.expect(cb.CascadeUsesHas(cascade));
+    try testing.expectEqual(@as(u32, 1), cb.CascadeMarkWords(cascade));
+
+    // <div><p class=x/><p/></div><div><p/></div>, each with its word.
+    var marks = [_]u32{0} ** 5;
+    const x = [_][*:0]const u8{"x"};
+    var nodes = [_]css.Element{
+        .{ .name = "div", .flags = .{ .root = true }, .index = 1, .count = 2 },
+        .{ .name = "p", .classes = &x, .class_count = 1, .index = 1, .count = 2, .type_index = 1, .type_count = 2, .flags = .{ .empty = true } },
+        .{ .name = "p", .index = 2, .count = 2, .type_index = 2, .type_count = 2, .flags = .{ .empty = true } },
+        .{ .name = "div", .flags = .{ .root = true }, .index = 2, .count = 2, .type_index = 2, .type_count = 2 },
+        .{ .name = "p", .flags = .{ .empty = true } },
+    };
+    for (&nodes, 0..) |*n, i| n.marks = marks[i..].ptr;
+    // Which nodes the walk enters inside which: 0 (1 2) 3 (4).
+    const Walk = struct {
+        fn run(base: *CSSBase, c: *css.Cascade, all: []const css.Element, styles: bool, q: *const css.Selector, found: *[5]bool) !void {
+            const shape = [_]struct { node: usize, children: []const usize }{
+                .{ .node = 0, .children = &.{ 1, 2 } },
+                .{ .node = 3, .children = &.{4} },
+            };
+            for (shape) |top| {
+                try enter(base, c, &all[top.node], styles);
+                if (styles) found[top.node] = base.MatchSelector(c, q);
+                for (top.children) |child| {
+                    try enter(base, c, &all[child], styles);
+                    if (styles) found[child] = base.MatchSelector(c, q);
+                    base.LeaveElement(c);
+                }
+                base.LeaveElement(c);
+            }
+        }
+        fn enter(base: *CSSBase, c: *css.Cascade, e: *const css.Element, styles: bool) !void {
+            if (styles) {
+                _ = base.StyleElement(c, e) orelse return error.NoStyle;
+            } else if (!base.MarkElement(c, e)) return error.NoMark;
+        }
+    };
+    var found = [_]bool{false} ** 5;
+    try Walk.run(cb, cascade, &nodes, false, query, &found);
+    cb.ResetCascade(cascade, null);
+    try Walk.run(cb, cascade, &nodes, true, query, &found);
+    // The first div has a p.x child; the p.x is the last of the .x.
+    try testing.expectEqualSlices(bool, &.{ true, true, false, false, false }, &found);
+
+    // `:scope` the element made it while it is open; before and after
+    // it, the root.
+    const scoped_text = ":scope";
+    const scoped = cb.ParseSelector(scoped_text, scoped_text.len).?;
+    cb.ResetCascade(cascade, null);
+    var scope_found = [_]bool{false} ** 3;
+    _ = cb.StyleElement(cascade, &nodes[0]).?;
+    scope_found[0] = cb.MatchSelector(cascade, scoped);
+    _ = cb.StyleElement(cascade, &nodes[1]).?;
+    cb.ScopeElement(cascade);
+    scope_found[1] = cb.MatchSelector(cascade, scoped);
+    cb.LeaveElement(cascade);
+    _ = cb.StyleElement(cascade, &nodes[2]).?;
+    scope_found[2] = cb.MatchSelector(cascade, scoped);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    try testing.expectEqualSlices(bool, &.{ true, true, false }, &scope_found);
+    cb.DisposeSelector(scoped);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSelector(query);
+    cb.DisposeSelector(plain);
+    try rig.close();
+}
+
 test "a page styled through the jump table: sheets, an import, a style attribute, a pseudo-element" {
     const rig = try Rig.open();
     const cb = rig.cb;

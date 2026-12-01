@@ -448,6 +448,13 @@ pub const Cascade = struct {
     kept: computed.Kept,
     groups: Groups = .{},
     sheets: List(*Sheet) = .{},
+    /// Selector lists on their own whose look-ahead questions the walk
+    /// that looks ahead answers as well (`AddSelector`), the caller's.
+    added: List(*const Standalone) = .{},
+    /// The level (`depth` when it was entered) of the open element that
+    /// is `:scope` to `matchStandalone` (`ScopeElement`); 0 for none,
+    /// where `:scope` is the root.
+    scope_level: usize = 0,
     names: custom.Names,
     index: Index = .{},
     // The walk.
@@ -517,6 +524,7 @@ pub const Cascade = struct {
         c.kept.deinit();
         c.arena.reset();
         c.sheets.deinit(m);
+        c.added.deinit(m);
         c.names.deinit();
         for (c.levels.items()) |*l| l.children.deinit(m);
         c.levels.deinit(m);
@@ -541,6 +549,17 @@ pub const Cascade = struct {
     /// A sheet added after those added before it.
     pub fn addSheet(c: *Cascade, sheet: *Sheet) Error!void {
         if (!c.sheets.append(c.memory, sheet)) return error.OutOfMemory;
+        c.index.built = false;
+    }
+
+    /// A selector list on its own whose look-ahead questions the walk
+    /// that looks ahead answers with the sheets', so that
+    /// `matchStandalone` answers them; one that asks none is matched
+    /// without, and is not kept.
+    pub fn addSelector(c: *Cascade, standalone: *const Standalone) Error!void {
+        if (!selectors.usesLookAhead(&standalone.list)) return;
+        for (c.added.items()) |known| if (known == standalone) return;
+        if (!c.added.append(c.memory, standalone)) return error.OutOfMemory;
         c.index.built = false;
     }
 
@@ -578,6 +597,7 @@ pub const Cascade = struct {
         while (c.shadow_depth > 0) c.closeShadow();
         c.lost = 0;
         c.lost_shadows = 0;
+        c.scope_level = 0;
         c.roots.clear();
         c.stack.release(.{ .chunk = 0, .used = 0 });
         c.bloom.clear();
@@ -619,6 +639,8 @@ pub const Cascade = struct {
                 try c.file(@intCast(o), @intCast(r), rule);
             }
         }
+        // The selector lists added on their own, after the sheets'.
+        for (c.added.items()) |standalone| try c.ask(&standalone.list);
         try c.register();
         c.index.built = true;
     }
@@ -963,6 +985,7 @@ pub const Cascade = struct {
         c.stack.release(level.mark);
         level.children.clear();
         _ = c.open.pop();
+        if (c.scope_level == c.depth) c.scope_level = 0;
         c.depth -= 1;
         // One that could not be kept is no sibling the selectors see.
         if (level.element == &nobody) return;
@@ -1291,11 +1314,35 @@ pub const Cascade = struct {
 
     /// Whether the element entered last is one a selector list read on
     /// its own names.
+    /// Whether the element entered last is one the list names: its
+    /// look-ahead questions answered from the marks where it was added
+    /// (`addSelector`) before the walk that looked ahead, else false;
+    /// `:scope` the element `scopeElement` made it, or the root.
     pub fn matchStandalone(c: *Cascade, standalone: *const Standalone) Error!bool {
         if (c.depth == 0 or c.settings.mark_walk) return false;
         const t = try c.tree(false);
-        const plain = selectors.MatchContext{};
-        return selectors.matches(&standalone.list, &t, c.placeOfLast(), plain);
+        return selectors.matches(&standalone.list, &t, c.placeOfLast(), c.matchContext(c.standaloneScope(), 0));
+    }
+
+    /// The element entered last made `:scope` to `matchStandalone` until
+    /// it is left; nothing in the walk that looks ahead, or where that
+    /// element could not be entered.
+    pub fn scopeElement(c: *Cascade) void {
+        if (c.depth == 0 or c.lost > 0 or c.settings.mark_walk) return;
+        c.scope_level = c.depth;
+    }
+
+    /// `:scope` to `matchStandalone` as `MatchContext` takes it: the
+    /// scope's depth in the tree of the element entered last; a depth no
+    /// element is at where the scope is in another tree (a shadow tree's
+    /// selectors see nothing outside it); null for the root.
+    fn standaloneScope(c: *Cascade) ?u32 {
+        if (c.scope_level == 0) return null;
+        const at = c.scope_level - 1;
+        const here = c.shadowAt(c.depth - 1);
+        if (c.shadowAt(at) != here) return std.math.maxInt(u32);
+        const base = if (here) |s| s.base else 0;
+        return @intCast(at - base);
     }
 
     // --- cascading ----------------------------------------------------------------------
