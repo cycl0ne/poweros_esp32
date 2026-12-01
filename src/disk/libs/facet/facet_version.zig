@@ -9096,4 +9096,32 @@ pub const LIBRARY_VERSION = 1;
 /// own rule); a SampleMask declared and never stored into, undefined in
 /// Vulkan, sets no SETMSF, where Mesa's temporary may write a 0
 /// (facet-wide).
-pub const LIBRARY_REVISION = 282;
+///
+/// 283: **A sampler apart from its image** (docs/facet-vulkan10.md item
+/// 59): OpTypeSampler and OpSampledImage, which the V3D's profile refused,
+/// so a texture2D and a sampler of its own, bound as SAMPLED_IMAGE and
+/// SAMPLER, and a texture2D fetched and sized with none
+/// (GL_EXT_samplerless_texture_functions).
+/// - vtn makes OpSampledImage's image and sampler one tex instruction's
+///   texture deref and sampler deref (vtn_handle_texture, spirv_to_nir.c:
+///   2979-2995, :3176-3199). lower_tex_src puts each in v3dv's texture map
+///   or its sampler map (v3dv_pipeline.c:711-808), and P0 of the one and
+///   P1 of the other are the stream's words (v3d_tex.c).
+/// - Here a unit is both, so each image and sampler put together is a
+///   unit (`compile.Sampler.sampler_from`): the image's set and binding,
+///   the sampler's, and the image's precision, which lower_sampler takes
+///   of the texture (:811-821). Its program is the combined image
+///   sampler's, to the word. One image through two samplers is two units.
+/// - An image of no sampler, fetched and sized, is a unit whose sampler
+///   state is the default an input attachment is given, as v3dv binds one
+///   for a txf (lower_sampler, :833-841, :1877-1891). A fetch of an image
+///   a sample also reads takes the sample's unit, a fetch reading no
+///   sampler state (v3d_tex.c:345-354).
+/// - The draw takes a unit's sampler from the binding the module named
+///   (`_play.sampledBy`).
+/// The cores need nothing new: a function takes a texture and a sampler
+/// from any bindings (`Resources.sampled`, `Resources.samplerOf`).
+/// Refused: a sample of an image no OpSampledImage gave a sampler, which
+/// vtn fails (spirv_to_nir.c:3183-3196), and an OpSampledImage of
+/// anything but a sampled image and a sampler of their own (facet-wide).
+pub const LIBRARY_REVISION = 283;

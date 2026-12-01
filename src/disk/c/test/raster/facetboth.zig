@@ -277,7 +277,10 @@
 //! V3D's MSF is the coverage after its early Z, which Mesa turns on for a
 //! program that reads the mask, and the cores' the coverage before the
 //! depth test, as llvmpipe's: the pixels along the nearer one's edges
-//! are apart.
+//! are apart. The sampler cases (since 1.129) are glslc's texture2D
+//! through samplers of their own, put together by OpSampledImage, and
+//! fetched with no sampler at all; the V3D makes a unit of each image and
+//! sampler, as Mesa's texture and sampler maps give them (facet 1.283).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -292,7 +295,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.128 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.129 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -1131,6 +1134,67 @@ fn sampleMaskInFragment(fragments: *const shader.Fragments) callconv(.c) void {
         var bytes: [4]@Vector(4, u32) = undefined;
         inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
         out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
+/// `shipped_sampler_apart`'s function, which the cores run and the V3D
+/// does not: the texture at binding 0 through the mirroring sampler of
+/// its own at binding 2 (`Side.apart_set`; since 1.129).
+fn samplerApartFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    shader.texturedBy(false, .{}, fragments, fragments.resources.sampled(0, 0, 0), fragments.resources.samplerOf(0, 2, 0));
+}
+
+/// `shipped_sampler_apart_two`'s function: the texture at binding 0
+/// through the repeating sampler at binding 1, its red and green, and
+/// through the mirroring one at binding 2, its blue and alpha, as
+/// `shader.texturedBy` samples each (since 1.129).
+fn samplerApartTwoFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const picture = fragments.resources.sampled(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    const repeated = fragments.resources.samplerOf(0, 1, 0) orelse return shader.fill(fragments, shader.missing);
+    const mirrored = fragments.resources.samplerOf(0, 2, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    const unit: shader.Pixels = @splat(1);
+    var planes_of = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = planes_of.at(quad);
+        const over = unit / planes[0];
+        const u: [4]f32 = planes[1] * over;
+        const v: [4]f32 = planes[2] * over;
+        var colors: [4]u32 = @splat(0);
+        for (&colors, 0..) |*color, i| {
+            if (quad.covered >> @intCast(i) & 1 == 0) continue;
+            const point: facet.texture.Point = .{ .u = u[i], .v = v[i], .du_dx = u[1] - u[0], .dv_dx = v[1] - v[0], .du_dy = u[2] - u[0], .dv_dy = v[2] - v[0] };
+            // 0xAARRGGBB: the red and green of the one, the blue and the
+            // alpha of the other.
+            color.* = (facet.texture.sampleBy(picture, repeated, 0, point) & 0x00FF_FF00) | (facet.texture.sampleBy(picture, mirrored, 0, point) & 0xFF00_00FF);
+        }
+        out.* = colors;
+    }
+}
+
+/// `shipped_sampler_apart_fetch`'s function: the texel of level 0 at the
+/// fraction of the coordinate times the level's size, a texelFetch at
+/// textureSize, with no sampler (since 1.129).
+fn samplerApartFetchFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    const picture = fragments.resources.sampled(0, 0, 0) orelse return shader.fill(fragments, shader.missing);
+    @setRuntimeSafety(false);
+    const unit: shader.Pixels = @splat(1);
+    const across: f32 = @floatFromInt(picture.layout[0].width);
+    const down: f32 = @floatFromInt(picture.layout[0].height);
+    var planes_of = shader.Rows(3).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = planes_of.at(quad);
+        const over = unit / planes[0];
+        const u: [4]f32 = planes[1] * over;
+        const v: [4]f32 = planes[2] * over;
+        var colors: [4]u32 = @splat(0);
+        for (&colors, 0..) |*color, i| {
+            if (quad.covered >> @intCast(i) & 1 == 0) continue;
+            const x: u32 = @intFromFloat((u[i] - @floor(u[i])) * across);
+            const y: u32 = @intFromFloat((v[i] - @floor(v[i])) * down);
+            color.* = picture.colorAt(0, 0, x, y);
+        }
+        out.* = colors;
     }
 }
 
@@ -5424,6 +5488,10 @@ const shipped_entries = [_]shader.Entry{
     // SampleMask, and SampleMaskIn (since 1.128).
     shader.fragment("shipped sample mask", &sampleMaskFragment, 4),
     shader.fragment("shipped sample mask in", &sampleMaskInFragment, 4),
+    // A sampler apart from its image, two of them, and none (since 1.129).
+    shader.fragment("shipped sampler apart", &samplerApartFragment, 2),
+    shader.fragment("shipped sampler apart two", &samplerApartTwoFragment, 2),
+    shader.fragment("shipped fetch of no sampler", &samplerApartFetchFragment, 2),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -5745,59 +5813,60 @@ const shipped_robust_vertex = [_]u32{
 };
 
 const shipped_words = [_]shader.Spirv{
-    .{},                                            .{},                                        .{},                                           .{},
-    Shipped.Smooth.spirv,                           Shipped.Flat.spirv,                         Shipped.Dimmed.spirv,                          Shipped.Textured.spirv,
-    Shipped.Modulated.spirv,                        Shipped.Pushed.spirv,                       Shipped.Tinted.spirv,                          Shipped.Cutout.spirv,
-    Shipped.CutoutOther.spirv,                      Shipped.Shadowed.spirv,                     Shipped.Arithmetic.spirv,                      Shipped.Called.spirv,
-    Shipped.Chosen.spirv,                           Shipped.Branched.spirv,                     shader.Spirv.of(&branch_unoptimized),          Shipped.Nested.spirv,
-    Shipped.Bools.spirv,                            Shipped.Nests.spirv,                        Shipped.Joined.spirv,                          Shipped.Collapsed.spirv,
-    shader.Spirv.of(&nested_discard),               Shipped.Uniformed.spirv,                    shader.Spirv.of(&uniform_nested),              shader.Spirv.of(&uniform_matrix),
-    shader.Spirv.of(&uniform_matrices),             shader.Spirv.of(&constant_matrix),          shader.Spirv.of(&vertex_as_it_is),             shader.Spirv.of(&storage_buffer),
-    shader.Spirv.of(&integers),                     shader.Spirv.of(&indexed),                  shader.Spirv.of(&lanes),                       shader.Spirv.of(&store_writes),
-    shader.Spirv.of(&store_reads),                  shader.Spirv.of(&store_atomics),            shader.Spirv.of(&store_counted),               Shipped.Kept.spirv,
-    Shipped.KeptPushed.spirv,                       shader.Spirv.of(&for_loop),                 shader.Spirv.of(&do_while),                    shader.Spirv.of(&float_loop),
-    Shipped.TwoTextures.spirv,                      shader.Spirv.of(&four_samples),             shader.Spirv.of(&scratch_slots),               shader.Spirv.of(&tree_pair),
-    shader.Spirv.of(&shipped_layers),               shader.Spirv.of(&shipped_cube),             shader.Spirv.of(&shipped_volume),              shader.Spirv.of(&shipped_lod),
-    shader.Spirv.of(&shipped_bias),                 Shipped.Offset.spirv,                       shader.Spirv.of(&shipped_size),                shader.Spirv.of(&shipped_size_layers),
-    shader.Spirv.of(&shipped_size_volume),          shader.Spirv.of(&shipped_fetch),            shader.Spirv.of(&shipped_fetch_layers),        shader.Spirv.of(&shipped_fetch_volume),
-    shader.Spirv.of(&shipped_fetch_offset),         shader.Spirv.of(&shipped_fetch_dependent),  shader.Spirv.of(&shipped_grad),                shader.Spirv.of(&shipped_grad_layers),
-    shader.Spirv.of(&shipped_grad_offset),          shader.Spirv.of(&shipped_grad_cube),        shader.Spirv.of(&shipped_twice),               shader.Spirv.of(&shipped_cube_negated),
-    shader.Spirv.of(&shipped_division),             shader.Spirv.of(&shipped_modulus),          shader.Spirv.of(&shipped_constant_division),   shader.Spirv.of(&shipped_constant_remainder),
-    shader.Spirv.of(&shipped_constant_signed),      shader.Spirv.of(&shipped_constant_modulus), shader.Spirv.of(&shipped_many_divisions),      shader.Spirv.of(&shipped_many_moduli),
-    shader.Spirv.of(&shipped_flat_vertex),          shader.Spirv.of(&shipped_flat_colour),      shader.Spirv.of(&shipped_flat_integer_vertex), shader.Spirv.of(&shipped_flat_integer),
-    shader.Spirv.of(&shipped_noperspective_vertex), shader.Spirv.of(&shipped_noperspective),    shader.Spirv.of(&shipped_many_ids),            shader.Spirv.of(&shipped_vertex_index),
-    shader.Spirv.of(&shipped_index_place),          shader.Spirv.of(&shipped_point_size),       shader.Spirv.of(&shipped_point_one),           shader.Spirv.of(&shipped_vertices),
-    shader.Spirv.of(&shipped_numbers),              shader.Spirv.of(&shipped_shared),           shader.Spirv.of(&shipped_readonly),            shader.Spirv.of(&shipped_inverse_trig),
-    shader.Spirv.of(&shipped_hyperbolic),           shader.Spirv.of(&shipped_geometry),         shader.Spirv.of(&shipped_bit_finds),           shader.Spirv.of(&shipped_modf_frexp),
-    shader.Spirv.of(&shipped_packing_bytes),        shader.Spirv.of(&shipped_packing_halves),   shader.Spirv.of(&shipped_packing_half),        shader.Spirv.of(&shipped_matrix_inverse),
-    shader.Spirv.of(&shipped_determinant4),         shader.Spirv.of(&shipped_bits),             shader.Spirv.of(&shipped_vertex_branch),       shader.Spirv.of(&shipped_branches),
-    shader.Spirv.of(&shipped_outputs),              shader.Spirv.of(&shipped_vertex_outputs),   Shipped.NestedKept.spirv,                      Shipped.SelectsKept.spirv,
-    Shipped.CollapsedKept.spirv,                    shader.Spirv.of(&shipped_fetch_four),       shader.Spirv.of(&shipped_subpass),             shader.Spirv.of(&shipped_stored),
-    shader.Spirv.of(&shipped_drawn_stored),         shader.Spirv.of(&shipped_two_colours),      shader.Spirv.of(&shipped_cubes),               shader.Spirv.of(&shipped_subpass_four),
-    Shipped.Fine.spirv,                             shader.Spirv.of(&shipped_fine_mediump),     shader.Spirv.of(&shipped_stencil_input),       shader.Spirv.of(&shipped_half_stored),
-    shader.Spirv.of(&shipped_float_halved),         shader.Spirv.of(&shipped_whole_numbers),    shader.Spirv.of(&shipped_place),               shader.Spirv.of(&shipped_whole_own),
-    shader.Spirv.of(&shipped_whole_shown),          shader.Spirv.of(&shipped_placed_vertex),    shader.Spirv.of(&shipped_plain),               shader.Spirv.of(&shipped_placed_shown),
-    shader.Spirv.of(&shipped_vertex_texture),       shader.Spirv.of(&shipped_vertex_image),     shader.Spirv.of(&shipped_whole_stored),        shader.Spirv.of(&shipped_extended_stored),
-    shader.Spirv.of(&shipped_extended_numbers),     Shipped.FineBlue.spirv,                     shader.Spirv.of(&shipped_fine_blue_mediump),   shader.Spirv.of(&shipped_whole_loaded),
-    shader.Spirv.of(&shipped_wide_stored),          shader.Spirv.of(&shipped_wide_numbers),     shader.Spirv.of(&shipped_narrow_stored),       shader.Spirv.of(&shipped_narrow_numbers),
-    shader.Spirv.of(&shipped_snorm_stored),         shader.Spirv.of(&shipped_snorm_numbers),    shader.Spirv.of(&shipped_ten_stored),          shader.Spirv.of(&shipped_ten_numbers),
-    shader.Spirv.of(&shipped_robust),               shader.Spirv.of(&shipped_robust_read),      shader.Spirv.of(&shipped_robust_vertex),       shader.Spirv.of(&shipped_partly_in_loop),
-    shader.Spirv.of(&shipped_size_four),            shader.Spirv.of(&shipped_shared_far),       shader.Spirv.of(&shipped_proj),                shader.Spirv.of(&shipped_proj_shadow),
-    shader.Spirv.of(&shipped_derivatives),          shader.Spirv.of(&shipped_derivatives_fine), shader.Spirv.of(&shipped_gather),              shader.Spirv.of(&shipped_gather_offset),
-    shader.Spirv.of(&shipped_gather_mediump),       shader.Spirv.of(&shipped_gather_shadow),    shader.Spirv.of(&shipped_query_lod),           shader.Spirv.of(&shipped_query_lod_mediump),
-    shader.Spirv.of(&shipped_line),                 shader.Spirv.of(&shipped_line_lod),         shader.Spirv.of(&shipped_lines),               shader.Spirv.of(&shipped_line_fetch),
-    shader.Spirv.of(&shipped_line_proj),            shader.Spirv.of(&shipped_line_grad),        shader.Spirv.of(&shipped_line_query_lod),      shader.Spirv.of(&shipped_line_plain),
-    shader.Spirv.of(&shipped_line_stored),          shader.Spirv.of(&shipped_lines_stored),     shader.Spirv.of(&shipped_texels),              shader.Spirv.of(&shipped_texels_alone),
-    shader.Spirv.of(&shipped_texels_whole),         shader.Spirv.of(&shipped_texels_size),      shader.Spirv.of(&shipped_texels_stored),       shader.Spirv.of(&shipped_texels_stored_whole),
-    shader.Spirv.of(&shipped_texels_stored_size),   shader.Spirv.of(&shipped_debug_lines),      shader.Spirv.of(&shipped_decoration_groups),   shader.Spirv.of(&shipped_zeros),
-    shader.Spirv.of(&shipped_known_bools),          shader.Spirv.of(&shipped_bool_rules),       shader.Spirv.of(&shipped_bool_loop),           shader.Spirv.of(&shipped_known_discard),
-    shader.Spirv.of(&shipped_terminate),            shader.Spirv.of(&shipped_specialized),      shader.Spirv.of(&shipped_specialized),         shader.Spirv.of(&shipped_specialized_vertex),
-    shader.Spirv.of(&shipped_specialized_vertices), shader.Spirv.of(&shipped_bool_vectors),     shader.Spirv.of(&shipped_bool_vector_branch),  shader.Spirv.of(&shipped_nan),
-    shader.Spirv.of(&shipped_nan_compared),         shader.Spirv.of(&shipped_mod),              shader.Spirv.of(&shipped_quantize),            shader.Spirv.of(&shipped_dynamic),
-    shader.Spirv.of(&shipped_dynamic_bools),        shader.Spirv.of(&shipped_carry),            shader.Spirv.of(&shipped_calls),               shader.Spirv.of(&shipped_early_return),
-    shader.Spirv.of(&shipped_switch),               shader.Spirv.of(&shipped_private),          shader.Spirv.of(&shipped_copied),              shader.Spirv.of(&shipped_array_length),
-    shader.Spirv.of(&shipped_front_facing),         shader.Spirv.of(&shipped_helper),           shader.Spirv.of(&shipped_point_coord),         shader.Spirv.of(&shipped_point_own),
-    shader.Spirv.of(&shipped_frag_depth),           shader.Spirv.of(&shipped_frag_depth_early), shader.Spirv.of(&shipped_sample_mask),         shader.Spirv.of(&shipped_sample_mask_in),
+    .{},                                            .{},                                         .{},                                           .{},
+    Shipped.Smooth.spirv,                           Shipped.Flat.spirv,                          Shipped.Dimmed.spirv,                          Shipped.Textured.spirv,
+    Shipped.Modulated.spirv,                        Shipped.Pushed.spirv,                        Shipped.Tinted.spirv,                          Shipped.Cutout.spirv,
+    Shipped.CutoutOther.spirv,                      Shipped.Shadowed.spirv,                      Shipped.Arithmetic.spirv,                      Shipped.Called.spirv,
+    Shipped.Chosen.spirv,                           Shipped.Branched.spirv,                      shader.Spirv.of(&branch_unoptimized),          Shipped.Nested.spirv,
+    Shipped.Bools.spirv,                            Shipped.Nests.spirv,                         Shipped.Joined.spirv,                          Shipped.Collapsed.spirv,
+    shader.Spirv.of(&nested_discard),               Shipped.Uniformed.spirv,                     shader.Spirv.of(&uniform_nested),              shader.Spirv.of(&uniform_matrix),
+    shader.Spirv.of(&uniform_matrices),             shader.Spirv.of(&constant_matrix),           shader.Spirv.of(&vertex_as_it_is),             shader.Spirv.of(&storage_buffer),
+    shader.Spirv.of(&integers),                     shader.Spirv.of(&indexed),                   shader.Spirv.of(&lanes),                       shader.Spirv.of(&store_writes),
+    shader.Spirv.of(&store_reads),                  shader.Spirv.of(&store_atomics),             shader.Spirv.of(&store_counted),               Shipped.Kept.spirv,
+    Shipped.KeptPushed.spirv,                       shader.Spirv.of(&for_loop),                  shader.Spirv.of(&do_while),                    shader.Spirv.of(&float_loop),
+    Shipped.TwoTextures.spirv,                      shader.Spirv.of(&four_samples),              shader.Spirv.of(&scratch_slots),               shader.Spirv.of(&tree_pair),
+    shader.Spirv.of(&shipped_layers),               shader.Spirv.of(&shipped_cube),              shader.Spirv.of(&shipped_volume),              shader.Spirv.of(&shipped_lod),
+    shader.Spirv.of(&shipped_bias),                 Shipped.Offset.spirv,                        shader.Spirv.of(&shipped_size),                shader.Spirv.of(&shipped_size_layers),
+    shader.Spirv.of(&shipped_size_volume),          shader.Spirv.of(&shipped_fetch),             shader.Spirv.of(&shipped_fetch_layers),        shader.Spirv.of(&shipped_fetch_volume),
+    shader.Spirv.of(&shipped_fetch_offset),         shader.Spirv.of(&shipped_fetch_dependent),   shader.Spirv.of(&shipped_grad),                shader.Spirv.of(&shipped_grad_layers),
+    shader.Spirv.of(&shipped_grad_offset),          shader.Spirv.of(&shipped_grad_cube),         shader.Spirv.of(&shipped_twice),               shader.Spirv.of(&shipped_cube_negated),
+    shader.Spirv.of(&shipped_division),             shader.Spirv.of(&shipped_modulus),           shader.Spirv.of(&shipped_constant_division),   shader.Spirv.of(&shipped_constant_remainder),
+    shader.Spirv.of(&shipped_constant_signed),      shader.Spirv.of(&shipped_constant_modulus),  shader.Spirv.of(&shipped_many_divisions),      shader.Spirv.of(&shipped_many_moduli),
+    shader.Spirv.of(&shipped_flat_vertex),          shader.Spirv.of(&shipped_flat_colour),       shader.Spirv.of(&shipped_flat_integer_vertex), shader.Spirv.of(&shipped_flat_integer),
+    shader.Spirv.of(&shipped_noperspective_vertex), shader.Spirv.of(&shipped_noperspective),     shader.Spirv.of(&shipped_many_ids),            shader.Spirv.of(&shipped_vertex_index),
+    shader.Spirv.of(&shipped_index_place),          shader.Spirv.of(&shipped_point_size),        shader.Spirv.of(&shipped_point_one),           shader.Spirv.of(&shipped_vertices),
+    shader.Spirv.of(&shipped_numbers),              shader.Spirv.of(&shipped_shared),            shader.Spirv.of(&shipped_readonly),            shader.Spirv.of(&shipped_inverse_trig),
+    shader.Spirv.of(&shipped_hyperbolic),           shader.Spirv.of(&shipped_geometry),          shader.Spirv.of(&shipped_bit_finds),           shader.Spirv.of(&shipped_modf_frexp),
+    shader.Spirv.of(&shipped_packing_bytes),        shader.Spirv.of(&shipped_packing_halves),    shader.Spirv.of(&shipped_packing_half),        shader.Spirv.of(&shipped_matrix_inverse),
+    shader.Spirv.of(&shipped_determinant4),         shader.Spirv.of(&shipped_bits),              shader.Spirv.of(&shipped_vertex_branch),       shader.Spirv.of(&shipped_branches),
+    shader.Spirv.of(&shipped_outputs),              shader.Spirv.of(&shipped_vertex_outputs),    Shipped.NestedKept.spirv,                      Shipped.SelectsKept.spirv,
+    Shipped.CollapsedKept.spirv,                    shader.Spirv.of(&shipped_fetch_four),        shader.Spirv.of(&shipped_subpass),             shader.Spirv.of(&shipped_stored),
+    shader.Spirv.of(&shipped_drawn_stored),         shader.Spirv.of(&shipped_two_colours),       shader.Spirv.of(&shipped_cubes),               shader.Spirv.of(&shipped_subpass_four),
+    Shipped.Fine.spirv,                             shader.Spirv.of(&shipped_fine_mediump),      shader.Spirv.of(&shipped_stencil_input),       shader.Spirv.of(&shipped_half_stored),
+    shader.Spirv.of(&shipped_float_halved),         shader.Spirv.of(&shipped_whole_numbers),     shader.Spirv.of(&shipped_place),               shader.Spirv.of(&shipped_whole_own),
+    shader.Spirv.of(&shipped_whole_shown),          shader.Spirv.of(&shipped_placed_vertex),     shader.Spirv.of(&shipped_plain),               shader.Spirv.of(&shipped_placed_shown),
+    shader.Spirv.of(&shipped_vertex_texture),       shader.Spirv.of(&shipped_vertex_image),      shader.Spirv.of(&shipped_whole_stored),        shader.Spirv.of(&shipped_extended_stored),
+    shader.Spirv.of(&shipped_extended_numbers),     Shipped.FineBlue.spirv,                      shader.Spirv.of(&shipped_fine_blue_mediump),   shader.Spirv.of(&shipped_whole_loaded),
+    shader.Spirv.of(&shipped_wide_stored),          shader.Spirv.of(&shipped_wide_numbers),      shader.Spirv.of(&shipped_narrow_stored),       shader.Spirv.of(&shipped_narrow_numbers),
+    shader.Spirv.of(&shipped_snorm_stored),         shader.Spirv.of(&shipped_snorm_numbers),     shader.Spirv.of(&shipped_ten_stored),          shader.Spirv.of(&shipped_ten_numbers),
+    shader.Spirv.of(&shipped_robust),               shader.Spirv.of(&shipped_robust_read),       shader.Spirv.of(&shipped_robust_vertex),       shader.Spirv.of(&shipped_partly_in_loop),
+    shader.Spirv.of(&shipped_size_four),            shader.Spirv.of(&shipped_shared_far),        shader.Spirv.of(&shipped_proj),                shader.Spirv.of(&shipped_proj_shadow),
+    shader.Spirv.of(&shipped_derivatives),          shader.Spirv.of(&shipped_derivatives_fine),  shader.Spirv.of(&shipped_gather),              shader.Spirv.of(&shipped_gather_offset),
+    shader.Spirv.of(&shipped_gather_mediump),       shader.Spirv.of(&shipped_gather_shadow),     shader.Spirv.of(&shipped_query_lod),           shader.Spirv.of(&shipped_query_lod_mediump),
+    shader.Spirv.of(&shipped_line),                 shader.Spirv.of(&shipped_line_lod),          shader.Spirv.of(&shipped_lines),               shader.Spirv.of(&shipped_line_fetch),
+    shader.Spirv.of(&shipped_line_proj),            shader.Spirv.of(&shipped_line_grad),         shader.Spirv.of(&shipped_line_query_lod),      shader.Spirv.of(&shipped_line_plain),
+    shader.Spirv.of(&shipped_line_stored),          shader.Spirv.of(&shipped_lines_stored),      shader.Spirv.of(&shipped_texels),              shader.Spirv.of(&shipped_texels_alone),
+    shader.Spirv.of(&shipped_texels_whole),         shader.Spirv.of(&shipped_texels_size),       shader.Spirv.of(&shipped_texels_stored),       shader.Spirv.of(&shipped_texels_stored_whole),
+    shader.Spirv.of(&shipped_texels_stored_size),   shader.Spirv.of(&shipped_debug_lines),       shader.Spirv.of(&shipped_decoration_groups),   shader.Spirv.of(&shipped_zeros),
+    shader.Spirv.of(&shipped_known_bools),          shader.Spirv.of(&shipped_bool_rules),        shader.Spirv.of(&shipped_bool_loop),           shader.Spirv.of(&shipped_known_discard),
+    shader.Spirv.of(&shipped_terminate),            shader.Spirv.of(&shipped_specialized),       shader.Spirv.of(&shipped_specialized),         shader.Spirv.of(&shipped_specialized_vertex),
+    shader.Spirv.of(&shipped_specialized_vertices), shader.Spirv.of(&shipped_bool_vectors),      shader.Spirv.of(&shipped_bool_vector_branch),  shader.Spirv.of(&shipped_nan),
+    shader.Spirv.of(&shipped_nan_compared),         shader.Spirv.of(&shipped_mod),               shader.Spirv.of(&shipped_quantize),            shader.Spirv.of(&shipped_dynamic),
+    shader.Spirv.of(&shipped_dynamic_bools),        shader.Spirv.of(&shipped_carry),             shader.Spirv.of(&shipped_calls),               shader.Spirv.of(&shipped_early_return),
+    shader.Spirv.of(&shipped_switch),               shader.Spirv.of(&shipped_private),           shader.Spirv.of(&shipped_copied),              shader.Spirv.of(&shipped_array_length),
+    shader.Spirv.of(&shipped_front_facing),         shader.Spirv.of(&shipped_helper),            shader.Spirv.of(&shipped_point_coord),         shader.Spirv.of(&shipped_point_own),
+    shader.Spirv.of(&shipped_frag_depth),           shader.Spirv.of(&shipped_frag_depth_early),  shader.Spirv.of(&shipped_sample_mask),         shader.Spirv.of(&shipped_sample_mask_in),
+    shader.Spirv.of(&shipped_sampler_apart),        shader.Spirv.of(&shipped_sampler_apart_two), shader.Spirv.of(&shipped_sampler_apart_fetch),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -11549,6 +11618,203 @@ const shipped_sample_mask_in = [_]u32{
     0x0000001E, 0x0000001D, 0x00070050, 0x00000007, 0x00000020, 0x00000016,
     0x0000001B, 0x0000001E, 0x0000001F, 0x0003003E, 0x00000009, 0x00000020,
     0x000100FD, 0x00010038,
+};
+
+/// "shipped sampler apart", whose cores' half is `samplerApartFragment`:
+/// a texture2D at binding 0 through the mirroring sampler of its own at
+/// binding 2, put together by OpSampledImage (facet 1.283; since 1.129).
+/// The V3D's host tests' glslc_sampler_apart, its sampler at binding 1.
+///
+/// ```glsl
+/// #version 450
+/// layout(set = 0, binding = 0) uniform texture2D image;
+/// layout(set = 0, binding = 2) uniform sampler mirrored;
+/// layout(location = 0) in vec2 coord;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     color = texture(sampler2D(image, mirrored), coord);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag sampler_apart.frag -o sampler_apart.spv   # 188 words
+/// spirv-val --target-env vulkan1.0 sampler_apart.spv   # no output, and 0
+/// ```
+const shipped_sampler_apart = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000019, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x00000016, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00040005, 0x00000009, 0x6F6C6F63,
+    0x00000072, 0x00040005, 0x0000000C, 0x67616D69, 0x00000065, 0x00050005,
+    0x00000010, 0x7272696D, 0x6465726F, 0x00000000, 0x00040005, 0x00000016,
+    0x726F6F63, 0x00000064, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000000C, 0x00000021, 0x00000000, 0x00040047, 0x0000000C,
+    0x00000022, 0x00000000, 0x00040047, 0x00000010, 0x00000021, 0x00000002,
+    0x00040047, 0x00000010, 0x00000022, 0x00000000, 0x00040047, 0x00000016,
+    0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00090019, 0x0000000A,
+    0x00000006, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+    0x00000000, 0x00040020, 0x0000000B, 0x00000000, 0x0000000A, 0x0004003B,
+    0x0000000B, 0x0000000C, 0x00000000, 0x0002001A, 0x0000000E, 0x00040020,
+    0x0000000F, 0x00000000, 0x0000000E, 0x0004003B, 0x0000000F, 0x00000010,
+    0x00000000, 0x0003001B, 0x00000012, 0x0000000A, 0x00040017, 0x00000014,
+    0x00000006, 0x00000002, 0x00040020, 0x00000015, 0x00000001, 0x00000014,
+    0x0004003B, 0x00000015, 0x00000016, 0x00000001, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000A, 0x0000000D, 0x0000000C, 0x0004003D, 0x0000000E, 0x00000011,
+    0x00000010, 0x00050056, 0x00000012, 0x00000013, 0x0000000D, 0x00000011,
+    0x0004003D, 0x00000014, 0x00000017, 0x00000016, 0x00050057, 0x00000007,
+    0x00000018, 0x00000013, 0x00000017, 0x0003003E, 0x00000009, 0x00000018,
+    0x000100FD, 0x00010038,
+};
+
+/// "shipped sampler apart, two", whose cores' half is
+/// `samplerApartTwoFragment`: the one texture2D through the repeating
+/// sampler at binding 1, its red and green, and through the mirroring one
+/// at binding 2, its blue and alpha: two units of one image on the V3D
+/// (facet 1.283; since 1.129). The V3D's host tests' glslc_sampler_apart_two,
+/// its samplers the other way round.
+///
+/// ```glsl
+/// #version 450
+/// layout(set = 0, binding = 0) uniform texture2D image;
+/// layout(set = 0, binding = 1) uniform sampler repeated;
+/// layout(set = 0, binding = 2) uniform sampler mirrored;
+/// layout(location = 0) in vec2 coord;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     vec4 first = texture(sampler2D(image, repeated), coord);
+///     vec4 second = texture(sampler2D(image, mirrored), coord);
+///     color = vec4(first.rg, second.ba);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag sampler_apart_two.frag -o sampler_apart_two.spv   # 302 words
+/// spirv-val --target-env vulkan1.0 sampler_apart_two.spv   # no output, and 0
+/// ```
+const shipped_sampler_apart_two = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002B, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000016, 0x00000021, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001C2, 0x000A0004,
+    0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79, 0x656E696C,
+    0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47, 0x4C474F4F,
+    0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669, 0x00040005,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00040005, 0x00000009, 0x73726966,
+    0x00000074, 0x00040005, 0x0000000C, 0x67616D69, 0x00000065, 0x00050005,
+    0x00000010, 0x65706572, 0x64657461, 0x00000000, 0x00040005, 0x00000016,
+    0x726F6F63, 0x00000064, 0x00040005, 0x00000019, 0x6F636573, 0x0000646E,
+    0x00050005, 0x0000001B, 0x7272696D, 0x6465726F, 0x00000000, 0x00040005,
+    0x00000021, 0x6F6C6F63, 0x00000072, 0x00040047, 0x0000000C, 0x00000021,
+    0x00000000, 0x00040047, 0x0000000C, 0x00000022, 0x00000000, 0x00040047,
+    0x00000010, 0x00000021, 0x00000001, 0x00040047, 0x00000010, 0x00000022,
+    0x00000000, 0x00040047, 0x00000016, 0x0000001E, 0x00000000, 0x00040047,
+    0x0000001B, 0x00000021, 0x00000002, 0x00040047, 0x0000001B, 0x00000022,
+    0x00000000, 0x00040047, 0x00000021, 0x0000001E, 0x00000000, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020,
+    0x00000008, 0x00000007, 0x00000007, 0x00090019, 0x0000000A, 0x00000006,
+    0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000,
+    0x00040020, 0x0000000B, 0x00000000, 0x0000000A, 0x0004003B, 0x0000000B,
+    0x0000000C, 0x00000000, 0x0002001A, 0x0000000E, 0x00040020, 0x0000000F,
+    0x00000000, 0x0000000E, 0x0004003B, 0x0000000F, 0x00000010, 0x00000000,
+    0x0003001B, 0x00000012, 0x0000000A, 0x00040017, 0x00000014, 0x00000006,
+    0x00000002, 0x00040020, 0x00000015, 0x00000001, 0x00000014, 0x0004003B,
+    0x00000015, 0x00000016, 0x00000001, 0x0004003B, 0x0000000F, 0x0000001B,
+    0x00000000, 0x00040020, 0x00000020, 0x00000003, 0x00000007, 0x0004003B,
+    0x00000020, 0x00000021, 0x00000003, 0x00050036, 0x00000002, 0x00000004,
+    0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003B, 0x00000008,
+    0x00000009, 0x00000007, 0x0004003B, 0x00000008, 0x00000019, 0x00000007,
+    0x0004003D, 0x0000000A, 0x0000000D, 0x0000000C, 0x0004003D, 0x0000000E,
+    0x00000011, 0x00000010, 0x00050056, 0x00000012, 0x00000013, 0x0000000D,
+    0x00000011, 0x0004003D, 0x00000014, 0x00000017, 0x00000016, 0x00050057,
+    0x00000007, 0x00000018, 0x00000013, 0x00000017, 0x0003003E, 0x00000009,
+    0x00000018, 0x0004003D, 0x0000000A, 0x0000001A, 0x0000000C, 0x0004003D,
+    0x0000000E, 0x0000001C, 0x0000001B, 0x00050056, 0x00000012, 0x0000001D,
+    0x0000001A, 0x0000001C, 0x0004003D, 0x00000014, 0x0000001E, 0x00000016,
+    0x00050057, 0x00000007, 0x0000001F, 0x0000001D, 0x0000001E, 0x0003003E,
+    0x00000019, 0x0000001F, 0x0004003D, 0x00000007, 0x00000022, 0x00000009,
+    0x0007004F, 0x00000014, 0x00000023, 0x00000022, 0x00000022, 0x00000000,
+    0x00000001, 0x0004003D, 0x00000007, 0x00000024, 0x00000019, 0x0007004F,
+    0x00000014, 0x00000025, 0x00000024, 0x00000024, 0x00000002, 0x00000003,
+    0x00050051, 0x00000006, 0x00000026, 0x00000023, 0x00000000, 0x00050051,
+    0x00000006, 0x00000027, 0x00000023, 0x00000001, 0x00050051, 0x00000006,
+    0x00000028, 0x00000025, 0x00000000, 0x00050051, 0x00000006, 0x00000029,
+    0x00000025, 0x00000001, 0x00070050, 0x00000007, 0x0000002A, 0x00000026,
+    0x00000027, 0x00000028, 0x00000029, 0x0003003E, 0x00000021, 0x0000002A,
+    0x000100FD, 0x00010038,
+};
+
+/// "shipped fetch of no sampler", whose cores' half is
+/// `samplerApartFetchFragment`: the texture2D fetched at the fraction of
+/// the coordinate times its size, with no sampler at all, which the V3D
+/// points at the view with its default sampler state (facet 1.283; since
+/// 1.129). The V3D's host tests' glslc_sampler_apart_fetch.
+///
+/// ```glsl
+/// #version 450
+/// #extension GL_EXT_samplerless_texture_functions : require
+/// layout(set = 0, binding = 0) uniform texture2D image;
+/// layout(location = 0) in vec2 coord;
+/// layout(location = 0) out vec4 color;
+/// void main() {
+///     ivec2 size = textureSize(image, 0);
+///     color = texelFetch(image, ivec2(fract(coord) * vec2(size)), 0);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -fshader-stage=frag sampler_apart_fetch.frag -o sampler_apart_fetch.spv   # 227 words
+/// spirv-val --target-env vulkan1.0 sampler_apart_fetch.spv   # no output, and 0
+/// ```
+const shipped_sampler_apart_fetch = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001F, 0x00000000, 0x00020011,
+    0x00000001, 0x00020011, 0x00000032, 0x0006000B, 0x00000001, 0x4C534C47,
+    0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
+    0x0007000F, 0x00000004, 0x00000004, 0x6E69616D, 0x00000000, 0x00000013,
+    0x00000017, 0x00030010, 0x00000004, 0x00000007, 0x00030003, 0x00000002,
+    0x000001C2, 0x000B0004, 0x455F4C47, 0x735F5458, 0x6C706D61, 0x656C7265,
+    0x745F7373, 0x75747865, 0x665F6572, 0x74636E75, 0x736E6F69, 0x00000000,
+    0x000A0004, 0x475F4C47, 0x4C474F4F, 0x70635F45, 0x74735F70, 0x5F656C79,
+    0x656E696C, 0x7269645F, 0x69746365, 0x00006576, 0x00080004, 0x475F4C47,
+    0x4C474F4F, 0x6E695F45, 0x64756C63, 0x69645F65, 0x74636572, 0x00657669,
+    0x00040005, 0x00000004, 0x6E69616D, 0x00000000, 0x00040005, 0x00000009,
+    0x657A6973, 0x00000000, 0x00040005, 0x0000000D, 0x67616D69, 0x00000065,
+    0x00040005, 0x00000013, 0x6F6C6F63, 0x00000072, 0x00040005, 0x00000017,
+    0x726F6F63, 0x00000064, 0x00040047, 0x0000000D, 0x00000021, 0x00000000,
+    0x00040047, 0x0000000D, 0x00000022, 0x00000000, 0x00040047, 0x00000013,
+    0x0000001E, 0x00000000, 0x00040047, 0x00000017, 0x0000001E, 0x00000000,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015,
+    0x00000006, 0x00000020, 0x00000001, 0x00040017, 0x00000007, 0x00000006,
+    0x00000002, 0x00040020, 0x00000008, 0x00000007, 0x00000007, 0x00030016,
+    0x0000000A, 0x00000020, 0x00090019, 0x0000000B, 0x0000000A, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x00040020,
+    0x0000000C, 0x00000000, 0x0000000B, 0x0004003B, 0x0000000C, 0x0000000D,
+    0x00000000, 0x0004002B, 0x00000006, 0x0000000F, 0x00000000, 0x00040017,
+    0x00000011, 0x0000000A, 0x00000004, 0x00040020, 0x00000012, 0x00000003,
+    0x00000011, 0x0004003B, 0x00000012, 0x00000013, 0x00000003, 0x00040017,
+    0x00000015, 0x0000000A, 0x00000002, 0x00040020, 0x00000016, 0x00000001,
+    0x00000015, 0x0004003B, 0x00000016, 0x00000017, 0x00000001, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000007, 0x0004003D, 0x0000000B,
+    0x0000000E, 0x0000000D, 0x00050067, 0x00000007, 0x00000010, 0x0000000E,
+    0x0000000F, 0x0003003E, 0x00000009, 0x00000010, 0x0004003D, 0x0000000B,
+    0x00000014, 0x0000000D, 0x0004003D, 0x00000015, 0x00000018, 0x00000017,
+    0x0006000C, 0x00000015, 0x00000019, 0x00000001, 0x0000000A, 0x00000018,
+    0x0004003D, 0x00000007, 0x0000001A, 0x00000009, 0x0004006F, 0x00000015,
+    0x0000001B, 0x0000001A, 0x00050085, 0x00000015, 0x0000001C, 0x00000019,
+    0x0000001B, 0x0004006E, 0x00000007, 0x0000001D, 0x0000001C, 0x0007005F,
+    0x00000011, 0x0000001E, 0x00000014, 0x0000001D, 0x00000002, 0x0000000F,
+    0x0003003E, 0x00000013, 0x0000001E, 0x000100FD, 0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -20586,13 +20852,17 @@ const texel_stored_formats = [3]facet.Format{ .r8g8b8a8_unorm, .r32_sint, .r32_s
 /// bytes of no pattern a channel shows, floats and halves of 0 to about
 /// 1.5, and 11-11-10 and shared-exponent words of no infinity or NaN, so
 /// that a channel is a number either side reads the same (since 1.117).
-fn fillTexels(bytes: [*]u8) void {
+/// Only the regions `bytes` holds: the stored buffer has three, and
+/// until 1.129 it was given the 11-11-10 and shared-exponent regions as
+/// well, 2 KiB past its end, which on the cores is exec's memory.
+fn fillTexels(bytes: []u8) void {
     for (0..texel_region) |i| bytes[i] = @truncate(i * 37 + (i >> 3) * 11 + 5);
     for (0..texel_count * 4) |k| {
         const value = @as(f32, @floatFromInt(k * 7 % 97)) / 64.0;
         std.mem.writeInt(u32, bytes[texel_region + k * 4 ..][0..4], @bitCast(value), .little);
         std.mem.writeInt(u16, bytes[2 * texel_region + k * 2 ..][0..2], @bitCast(@as(f16, @floatCast(value))), .little);
     }
+    if (bytes.len < texel_regions * texel_region) return;
     for (0..texel_count) |n| {
         const i: u32 = @intCast(n);
         // An exponent of 12 to 15 a channel: 1/8 to under 2.
@@ -21126,6 +21396,11 @@ const Side = struct {
     sampler_set_layout: ?*facet.DescriptorSetLayout = null,
     sampler_layout: ?*facet.PipelineLayout = null,
     sampler_set: ?*facet.DescriptorSet = null,
+    /// The first texture at binding 0, a sampled image, and samplers of
+    /// their own at 1 and 2, `sampler` and `second_sampler` (since 1.129).
+    apart_set_layout: ?*facet.DescriptorSetLayout = null,
+    apart_layout: ?*facet.PipelineLayout = null,
+    apart_set: ?*facet.DescriptorSet = null,
     /// `throughs`, each in a set of its own (`upThroughs`), and the first
     /// texture's first level alone (`Through.View.first_level`).
     through: [throughs.len]?*facet.Sampler = @splat(null),
@@ -21575,8 +21850,9 @@ const Side = struct {
         // 1.106), "texture sampled by a function"'s one (since 1.107),
         // and the two the 1D storage images are written through (since
         // 1.116), and the texel buffer cases' sets and the three their
-        // stored buffer is written through (since 1.117).
-        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 + 2 + 1 + 2 + texel_throughs.len + 3 }, &side.descriptor_pool), error.Refused);
+        // stored buffer is written through (since 1.117), and the set of
+        // a texture and samplers of their own (since 1.129).
+        try expect(fb.CreateDescriptorPool(device, &.{ .max_sets = 1 + formats.len + 10 + layered_count + throughs.len + shadow_ops.len + formats.len * 2 + 4 + 2 + 1 + 2 + 1 + 4 + 1 + 1 + 1 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 3 + 2 + 1 + 2 + texel_throughs.len + 3 }, &side.descriptor_pool), error.Refused);
         const layouts: [formats.len]?*facet.DescriptorSetLayout = @splat(side.set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = formats.len, .set_layouts = @ptrCast(&layouts) }, &side.sets), error.Refused);
         for (side.sets, side.texture_views) |set, texture_view| {
@@ -21609,6 +21885,25 @@ const Side = struct {
         const second_info = facet.DescriptorImageInfo{ .sampler = side.second_sampler, .image_view = side.texture_views[2] };
         const second_write = facet.WriteDescriptorSet{ .dst_set = side.second_set.?, .dst_binding = 0, .descriptor_type = .combined_image_sampler, .image_info = @ptrCast(&second_info) };
         fb.UpdateDescriptorSets(device, 1, @ptrCast(&second_write), 0, null);
+        // The first texture and the two samplers, each at a binding of its
+        // own (since 1.129).
+        const apart_bindings = [3]facet.DescriptorSetLayoutBinding{
+            .{ .binding = 0, .descriptor_type = .sampled_image, .stage_flags = facet.SHADER_STAGE_FRAGMENT },
+            .{ .binding = 1, .descriptor_type = .sampler, .stage_flags = facet.SHADER_STAGE_FRAGMENT },
+            .{ .binding = 2, .descriptor_type = .sampler, .stage_flags = facet.SHADER_STAGE_FRAGMENT },
+        };
+        try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 3, .bindings = &apart_bindings }, &side.apart_set_layout), error.Refused);
+        try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.apart_set_layout) }, &side.apart_layout), error.Refused);
+        var apart_sets: [1]?*facet.DescriptorSet = undefined;
+        try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = 1, .set_layouts = @ptrCast(&side.apart_set_layout) }, &apart_sets), error.Refused);
+        side.apart_set = apart_sets[0];
+        const apart_infos = [3]facet.DescriptorImageInfo{ .{ .image_view = side.texture_views[0] }, .{ .sampler = side.sampler, .image_view = null }, .{ .sampler = side.second_sampler, .image_view = null } };
+        const apart_writes = [3]facet.WriteDescriptorSet{
+            .{ .dst_set = side.apart_set.?, .dst_binding = 0, .descriptor_type = .sampled_image, .image_info = @ptrCast(&apart_infos[0]) },
+            .{ .dst_set = side.apart_set.?, .dst_binding = 1, .descriptor_type = .sampler, .image_info = @ptrCast(&apart_infos[1]) },
+            .{ .dst_set = side.apart_set.?, .dst_binding = 2, .descriptor_type = .sampler, .image_info = @ptrCast(&apart_infos[2]) },
+        };
+        fb.UpdateDescriptorSets(device, 3, &apart_writes, 0, null);
         const two_sets = [2]?*facet.DescriptorSetLayout{ side.sampler_set_layout, side.sampler_set_layout };
         try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 2, .set_layouts = @ptrCast(&two_sets) }, &side.two_layout), error.Refused);
         side.first_level = try side.view(side.textures[0].?, formats[0], facet.IMAGE_ASPECT_COLOR, 1);
@@ -22321,11 +22616,11 @@ const Side = struct {
         try expect(fb.CreateDescriptorSetLayout(device, &.{ .binding_count = 1, .bindings = @ptrCast(&storage) }, &side.texel_stored_set_layout), error.Refused);
         try expect(fb.CreatePipelineLayout(device, &.{ .set_layout_count = 1, .set_layouts = @ptrCast(&side.texel_stored_set_layout) }, &side.texel_stored_layout), error.Refused);
         const bytes = try side.buffer(texel_regions * texel_region, facet.BUFFER_USAGE_UNIFORM_TEXEL_BUFFER, &side.texel_buffer);
-        fillTexels(bytes);
+        fillTexels(bytes[0 .. texel_regions * texel_region]);
         // The stored buffer's first region is read as Rgba8, its second as
         // R32i, before each is written; its third is written alone.
         const stored = try side.buffer(3 * texel_region, facet.BUFFER_USAGE_UNIFORM_TEXEL_BUFFER | facet.BUFFER_USAGE_STORAGE_TEXEL_BUFFER, &side.texel_stored_buffer);
-        fillTexels(stored);
+        fillTexels(stored[0 .. 3 * texel_region]);
         const layouts: [texel_throughs.len]?*facet.DescriptorSetLayout = @splat(side.texel_set_layout);
         try expect(fb.AllocateDescriptorSets(device, &.{ .descriptor_pool = side.descriptor_pool.?, .descriptor_set_count = texel_throughs.len, .set_layouts = @ptrCast(&layouts) }, &side.texel_sets), error.Refused);
         for (texel_throughs, &side.texel_views, side.texel_sets) |each, *made, set| {
@@ -23338,12 +23633,14 @@ const Side = struct {
         fb.DestroyCommandPool(device, side.command_pool);
         fb.DestroyPipelineLayout(device, side.layout);
         fb.DestroyPipelineLayout(device, side.sampler_layout);
+        fb.DestroyPipelineLayout(device, side.apart_layout);
         fb.DestroyPipelineLayout(device, side.two_layout);
         fb.DestroyPipelineLayout(device, side.push_layout);
         fb.DestroyShaderModule(device, side.module);
         fb.DestroyDescriptorPool(device, side.descriptor_pool);
         fb.DestroyDescriptorSetLayout(device, side.set_layout);
         fb.DestroyDescriptorSetLayout(device, side.sampler_set_layout);
+        fb.DestroyDescriptorSetLayout(device, side.apart_set_layout);
         fb.DestroySampler(device, side.sampler);
         fb.DestroySampler(device, side.second_sampler);
         for (side.through) |each| fb.DestroySampler(device, each);
@@ -23876,7 +24173,8 @@ const Cases = struct {
     /// A texture written from a picture, then drawn. It changes the first
     /// texture, where the two sides' linear blits differ, so a case after
     /// it that samples that texture samples what it blitted: "texture
-    /// sampled by a function" runs before it (since 1.107).
+    /// sampled by a function" runs before it (since 1.107), and the cases
+    /// of a sampler apart from its image (since 1.129).
     fn intoTexture(side: *Side) Failure!void {
         try Cases.drawnPicture(side);
         const blit = facet.ImageBlit{
@@ -24232,6 +24530,22 @@ const Cases = struct {
     /// pixel the near one's edge crosses counts the samples the near one
     /// hides as well, the coverage before the depth test, as Vulkan has it
     /// without PostDepthCoverage (since 1.128).
+    /// The wide quad, its coordinates -1.25 to 2.25, through `fragment`,
+    /// a shipped shader that samples the first texture through a sampler
+    /// of its own, or fetches it with none (`Side.apart_set`; since
+    /// 1.129). The mirroring sampler and the repeating one differ past
+    /// the texture's edges.
+    fn shippedApart(comptime fragment: [*:0]const u8) *const fn (side: *Side) Failure!void {
+        return &struct {
+            fn run(side: *Side) Failure!void {
+                side.begin(.{});
+                side.fb.CmdBindDescriptorSets(side.commands.?, .graphics, side.apart_layout.?, 0, 1, @ptrCast(&side.apart_set), 0, null);
+                try side.use(.{ .vertex = "texture", .fragment = fragment, .layout = side.apart_layout.? });
+                side.draw(wide_at, 6);
+                side.end();
+            }
+        }.run;
+    }
     fn shippedSampleMaskIn(comptime way: enum { four, one, behind }) *const fn (side: *Side) Failure!void {
         return &struct {
             fn run(side: *Side) Failure!void {
@@ -26119,6 +26433,12 @@ const cases = [_]Case{
     // Before the blit into the first texture, which changes it, and where
     // the two sides' linear blits differ.
     .{ .name = "texture sampled by a function", .run = &Cases.sampledByFunction },
+    // 1.129: the first texture through a sampler of its own, and fetched
+    // with none; before the blit into it as well, so that both sides
+    // sample the same texels.
+    .{ .name = "shipped sampler apart", .run = Cases.shippedApart("shipped sampler apart") },
+    .{ .name = "shipped sampler apart, two", .run = Cases.shippedApart("shipped sampler apart two") },
+    .{ .name = "shipped fetch of no sampler", .run = Cases.shippedApart("shipped fetch of no sampler") },
     .{ .name = "blit: into a texture, then drawn", .run = &Cases.intoTexture },
     .{ .name = "indirect: two draws", .run = &Cases.indirect },
     .{ .name = "indirect: indexed, instanced", .run = &Cases.indirectIndexed },

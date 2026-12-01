@@ -1984,7 +1984,15 @@ fn sampledBy(queue: *Queue, which: compile.Sampler) ?Configuration {
     // A fragment program's storage image, as a dispatch's (since 1.219).
     if (which.storage) return storageBy(queue, which);
     const player = playerOf(queue);
-    const sampler = player.resources.samplerOf(which.set, which.binding, 0) orelse return null;
+    // The sampler bound beside the image, the one bound apart that an
+    // OpSampledImage named, or for an image of no sampler, which only a
+    // fetch and the queries read, the default an input attachment is
+    // given (`compile.SamplerFrom`; since 1.283).
+    const sampler = switch (which.sampler_from) {
+        .beside => player.resources.samplerOf(which.set, which.binding, 0),
+        .apart => player.resources.samplerOf(which.sampler_set, which.sampler_binding, 0),
+        .none => &input_sampler,
+    } orelse return null;
     // A program that compares writes the reference to TMUDREF, and the
     // sampler's comparison goes to the TMU with it (since 1.143).
     const how = tiling.samplerOf(sampler, which.compared) orelse return null;
