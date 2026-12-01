@@ -2802,8 +2802,9 @@ intuition.library/ZipWindow
 	  the screen is now), `SA_Left` (0), `SA_Draggable`, `SA_Exclusive`,
 	  `SA_PixelFormat` (since 0.49), `SA_Dragging` (since 0.58: whether a
 	  picture is being dragged across it), `SA_Board` (since 0.75: its
-	  display, an `*rtg.RtgBoard`). A tag it does not know, or a null data,
-	  is passed over.
+	  display, an `*rtg.RtgBoard`), `SA_BoardName` and `SA_BoardMode`
+	  (since 1.112: the board's name, the library's, and the mode it is
+	  in). A tag it does not know, or a null data, is passed over.
 
    RESULT
 	Nothing; the values are where the tags point.
@@ -4449,20 +4450,32 @@ intuition.library/ZipWindow
 	  TextFont the caller keeps open while the screen is), `SA_PubName`
 	  (copied; makes it public), `SA_ShowTitle` (true by default),
 	  `SA_Pens` (a `*const [NUMDRIPENS]Pen`, copied; a `DIMTEXTPEN` of 0
-	  mixed from its text and background), and `SA_ErrorCode`, a
-	  `*u32` for the reason when it fails. May be null.
+	  mixed from its text and background), `SA_Board` or `SA_BoardName`
+	  (the board it opens on, since 1.112), `SA_BoardMode` (the mode the
+	  board is put in, since 1.112), and `SA_ErrorCode`, a `*u32` for the
+	  reason when it fails. May be null.
 
    RESULT
-	The screen, or null: `OSERR_NOMONITOR` (no display), `OSERR_NOTAVAILABLE`
-	(the display's memory has no room for another screen), `OSERR_PUBNOTUNIQUE`,
-	`OSERR_BADNAME` (a public name too long), `OSERR_NOMEM`.
+	The screen, or null: `OSERR_NOMONITOR` (no display, or the board
+	named is not there or has gone), `OSERR_UNKNOWNMODE` (the board has
+	no such mode), `OSERR_NOTAVAILABLE` (the display's memory has no room
+	for another screen), `OSERR_PUBNOTUNIQUE`, `OSERR_BADNAME` (a public
+	name too long), `OSERR_NOMEM`.
 
    BEHAVIOR
-	It takes the display rtg shows first: the whole of it, in its own
-	buffer and format. The display is painted in `BACKGROUNDPEN`, and the
-	title bar - `BARBLOCKPEN`, the title in `BARDETAILPEN`, a `BARTRIMPEN`
-	line under it - is a layer at the back, so windows will cover it the
-	way they cover each other. Nothing else is drawn.
+	It opens on the board `SA_Board` or `SA_BoardName` names, else on
+	the display the pointer is on, else on the first board rtg.library
+	lists: the whole of it, in its own buffer and format. The first
+	screen on a board puts it in the mode `SA_BoardMode` asks for, else
+	the one its settings line names, else it keeps the mode it is in -
+	a board that shows nothing yet is lit in the mode its monitor
+	prefers. A board with screens on it stays in its mode: every screen
+	there is its size, whatever mode it asks for.
+
+	The display is painted in `BACKGROUNDPEN`, and the title bar -
+	`BARBLOCKPEN`, the title in `BARDETAILPEN`, a `BARTRIMPEN` line under
+	it - is a layer at the back, so windows will cover it the way they
+	cover each other. Nothing else is drawn.
 
    CONTEXT
 	- Waits: for the screen list's semaphore.

@@ -171,22 +171,38 @@ pub const SA_PixelFormat = SA_Dummy + 0x010C;
 /// go on it - a dock, a bin - shows where it would land while it is
 /// still on its way. `GetScreenAttrs` only.
 pub const SA_Dragging = SA_Dummy + 0x010D;
-/// Read only: the display it is on, an `*rtg.RtgBoard` - for a program
-/// that hands the display something of its own, a film to a video layer
-/// (`OpenVideoLayer`). `GetScreenAttrs` only.
+/// The display it is on, an `*rtg.RtgBoard`. Given to `OpenScreen`, the
+/// board it opens on - one `NextBoard` or `FindBoard` answered. Read
+/// (`GetScreenAttrs`), the board it is on - for a program that hands the
+/// display something of its own, a film to a video layer
+/// (`OpenVideoLayer`).
 pub const SA_Board = SA_Dummy + 0x010E;
+/// The board it opens on by name, a `[*:0]const u8` as `C:Rtg` lists
+/// boards ("amd.0"); `SA_Board` comes first where both are given. Read,
+/// the name of the board it is on, the library's and valid while the
+/// screen is open.
+pub const SA_BoardName = SA_Dummy + 0x010F;
+/// The mode its board is put in for it, a mode of that board as
+/// `GetBoardModes` lists them (`RtgMode.id`): where it is the first
+/// screen on the board. A board with a screen on it stays in its mode,
+/// and every screen there is that mode's size. Read, the mode the board
+/// is in.
+pub const SA_BoardMode = SA_Dummy + 0x0110;
 
 /// `SA_Type`: a screen of its program's own, or a public one.
 pub const PUBLICSCREEN: u32 = 0x0002;
 pub const CUSTOMSCREEN: u32 = 0x000F;
 
 /// What went wrong, in `SA_ErrorCode`.
-/// There is no display to open it on.
+/// There is no display to open it on: no board, or the one named is not
+/// there or has gone.
 pub const OSERR_NOMONITOR: u32 = 1;
 /// No memory.
 pub const OSERR_NOMEM: u32 = 3;
 /// A public screen of that name is already open.
 pub const OSERR_PUBNOTUNIQUE: u32 = 5;
+/// The board has no mode of that number (`SA_BoardMode`).
+pub const OSERR_UNKNOWNMODE: u32 = 6;
 /// The display's memory has no room for another screen's buffer.
 pub const OSERR_NOTAVAILABLE: u32 = 9;
 /// The public name is longer than `MAXPUBSCREENNAME`.

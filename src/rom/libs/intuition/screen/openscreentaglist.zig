@@ -58,20 +58,32 @@ const unlock = _screen.unlock;
 ///   TextFont the caller keeps open while the screen is), `SA_PubName`
 ///   (copied; makes it public), `SA_ShowTitle` (true by default),
 ///   `SA_Pens` (a `*const [NUMDRIPENS]Pen`, copied; a `DIMTEXTPEN` of 0
-///   mixed from its text and background), and `SA_ErrorCode`, a
-///   `*u32` for the reason when it fails. May be null.
+///   mixed from its text and background), `SA_Board` or `SA_BoardName`
+///   (the board it opens on, since 1.112), `SA_BoardMode` (the mode the
+///   board is put in, since 1.112), and `SA_ErrorCode`, a `*u32` for the
+///   reason when it fails. May be null.
 ///
 /// RESULT:
-/// The screen, or null: `OSERR_NOMONITOR` (no display), `OSERR_NOTAVAILABLE`
-/// (the display's memory has no room for another screen), `OSERR_PUBNOTUNIQUE`,
-/// `OSERR_BADNAME` (a public name too long), `OSERR_NOMEM`.
+/// The screen, or null: `OSERR_NOMONITOR` (no display, or the board
+/// named is not there or has gone), `OSERR_UNKNOWNMODE` (the board has
+/// no such mode), `OSERR_NOTAVAILABLE` (the display's memory has no room
+/// for another screen), `OSERR_PUBNOTUNIQUE`, `OSERR_BADNAME` (a public
+/// name too long), `OSERR_NOMEM`.
 ///
 /// BEHAVIOR:
-/// It takes the display rtg shows first: the whole of it, in its own
-/// buffer and format. The display is painted in `BACKGROUNDPEN`, and the
-/// title bar - `BARBLOCKPEN`, the title in `BARDETAILPEN`, a `BARTRIMPEN`
-/// line under it - is a layer at the back, so windows will cover it the
-/// way they cover each other. Nothing else is drawn.
+/// It opens on the board `SA_Board` or `SA_BoardName` names, else on
+/// the display the pointer is on, else on the first board rtg.library
+/// lists: the whole of it, in its own buffer and format. The first
+/// screen on a board puts it in the mode `SA_BoardMode` asks for, else
+/// the one its settings line names, else it keeps the mode it is in -
+/// a board that shows nothing yet is lit in the mode its monitor
+/// prefers. A board with screens on it stays in its mode: every screen
+/// there is its size, whatever mode it asks for.
+///
+/// The display is painted in `BACKGROUNDPEN`, and the title bar -
+/// `BARBLOCKPEN`, the title in `BARDETAILPEN`, a `BARTRIMPEN` line under
+/// it - is a layer at the back, so windows will cover it the way they
+/// cover each other. Nothing else is drawn.
 ///
 /// CONTEXT:
 /// - Waits: for the screen list's semaphore.
@@ -125,8 +137,9 @@ pub fn OpenScreenTagList(ib: *IntuitionBase, tags: ?[*]const TagItem) ?*Screen {
         if (findPublic(ib, name) != null) return fail(code_ptr, sc.OSERR_PUBNOTUNIQUE);
     }
 
-    const place = findPlace(ib) catch |why| return fail(code_ptr, switch (why) {
+    const place = findPlace(ib, tags) catch |why| return fail(code_ptr, switch (why) {
         error.NoMonitor => sc.OSERR_NOMONITOR,
+        error.UnknownMode => sc.OSERR_UNKNOWNMODE,
         error.NotAvailable => sc.OSERR_NOTAVAILABLE,
         error.NoMem => sc.OSERR_NOMEM,
     });
@@ -342,7 +355,6 @@ fn menuImage(ib: *IntuitionBase, s: *Screen, which: u32, width: i32, height: i32
     return ib.iface().NewObjectTagList(ib.sys_class, null, &tags);
 }
 
-/// No screen, with the reason where the caller asked for it.
 /// Where a new screen goes: its display, the buffer it draws in, and a
 /// RastPort over that buffer.
 const Place = struct {
@@ -354,33 +366,27 @@ const Place = struct {
     made: bool = false,
 };
 
-/// The machine's display - the first board rtg.library lists - and a
-/// buffer of it for one more screen: the display's home when no screen
+/// Where a screen opens, from its tags: the board (`boardFor`), and a
+/// buffer of it for one more screen - the display's home when no screen
 /// draws there, else a new one. A board no screen is on is made a
-/// display.
+/// display, on the picture it starts with (`firstPicture`), which is its
+/// home from then on.
 ///
-/// The first screen of a display opens on the picture the display shows,
-/// which is its home from then on. Where the display shows none - its
-/// driver came from the disk, after graphics.library looked for a
-/// display - graphics.library makes its first picture as it is asked
-/// for the display. Where its settings line names another mode than the
-/// one it is in, it is put in that.
-fn findPlace(ib: *IntuitionBase) error{ NoMonitor, NotAvailable, NoMem }!Place {
+/// A mode `SA_BoardMode` asks for is one the board must have, and it is
+/// the board's mode only where no screen is on it: a display with screens
+/// keeps the mode it is in.
+fn findPlace(ib: *IntuitionBase, tags: ?[*]const TagItem) error{ NoMonitor, UnknownMode, NotAvailable, NoMem }!Place {
     const gb = ib.graphics_base;
     const rb = ib.rtg_base orelse return error.NoMonitor;
-    // No board at all is no display, and nothing else that follows can
-    // tell the difference.
-    const board = rb.NextBoard(null) orelse return error.NoMonitor;
+    const board = try boardFor(ib, rb, tags);
+    var asked_mode: rtg.RtgMode = .{};
+    const asked: ?*const rtg.RtgMode = if (ib.utility_base.FindTagItem(sc.SA_BoardMode, tags)) |item| mode: {
+        asked_mode = try modeOf(ib, rb, board, @truncate(item.data));
+        break :mode &asked_mode;
+    } else null;
 
     const display = displayOf(ib, board) orelse {
-        // A display that shows nothing has its first picture from
-        // graphics.library, the first time the display is asked for.
-        const showing = rb.BoardDisplayBitMap(board) orelse lit: {
-            const probe = gb.CreateRastPortTagList(null) orelse return error.NoMonitor;
-            gb.FreeRastPort(probe);
-            break :lit rb.BoardDisplayBitMap(board) orelse return error.NoMonitor;
-        };
-        const picture = inSettingsMode(ib, board, showing);
+        const picture = try firstPicture(ib, board, asked);
         const made = addDisplay(ib, board, picture) orelse return error.NoMem;
         const on = [_]TagItem{ .{ .tag = graphics.RPTAG_BitMap, .data = @intFromPtr(picture) }, .{} };
         const rp = gb.CreateRastPortTagList(&on) orelse {
@@ -406,6 +412,82 @@ fn findPlace(ib: *IntuitionBase) error{ NoMonitor, NotAvailable, NoMem }!Place {
     return .{ .rp = rp, .display = display, .bitmap = bitmap, .own = true };
 }
 
+/// The board a screen opens on: `SA_Board`, else the one `SA_BoardName`
+/// names - either one rtg.library has and that has not gone - else the
+/// board the pointer is on, else the first board. The pointer is on the
+/// display of the screen in front of all: the input goes to that one.
+fn boardFor(ib: *IntuitionBase, rb: *RtgBase, tags: ?[*]const TagItem) error{NoMonitor}!*rtg.RtgBoard {
+    const ub = ib.utility_base;
+    const given = ub.GetTagData(sc.SA_Board, 0, tags);
+    if (given != 0) {
+        const asked: *rtg.RtgBoard = @ptrFromInt(given);
+        // Only a board on the library's walk: one that has gone is off it.
+        var each = rb.NextBoard(null);
+        while (each) |board| : (each = rb.NextBoard(board)) {
+            if (board == asked) return board;
+        }
+        return error.NoMonitor;
+    }
+    const name = ub.GetTagData(sc.SA_BoardName, 0, tags);
+    if (name != 0) {
+        const board = rb.FindBoard(@ptrFromInt(name)) orelse return error.NoMonitor;
+        if (board.info.flags & rtg.boards.RTGBF_GONE != 0) return error.NoMonitor;
+        return board;
+    }
+    if (_screen.frontmost(ib)) |front| {
+        const board = front.display.board;
+        if (board.info.flags & rtg.boards.RTGBF_GONE == 0) return board;
+    }
+    // No board at all is no display, and nothing else that follows can
+    // tell the difference.
+    return rb.NextBoard(null) orelse error.NoMonitor;
+}
+
+/// The mode of `board` whose number is `id`, as `GetBoardModes` lists
+/// it.
+fn modeOf(ib: *IntuitionBase, rb: *RtgBase, board: *rtg.RtgBoard, id: u32) error{ UnknownMode, NoMem }!rtg.RtgMode {
+    const sys = ib.sys_base;
+    const count = rb.GetBoardModes(board, null, 0);
+    if (count == 0) return error.UnknownMode;
+    const memory = sys.AllocVec(count * @sizeOf(rtg.RtgMode), exec.MEMF_ANY) orelse return error.NoMem;
+    defer sys.FreeVec(memory);
+    const modes: [*]rtg.RtgMode = @ptrCast(@alignCast(memory));
+    // As many as were copied: the board may have lost one meanwhile.
+    const listed = @min(count, rb.GetBoardModes(board, modes, count));
+    for (modes[0..listed]) |mode| {
+        if (mode.id == id) return mode;
+    }
+    return error.UnknownMode;
+}
+
+/// The picture a board no screen is on starts with, in the mode asked
+/// for, else the one its settings line names (`settingsMode`): the
+/// picture it shows, put in that mode (`inMode`), or a new one where it
+/// shows none. A board that shows nothing and is asked for no mode is lit
+/// in the mode its monitor prefers - the first board by
+/// graphics.library, which lights the machine's own display the way its
+/// screen runs.
+fn firstPicture(ib: *IntuitionBase, board: *rtg.RtgBoard, asked: ?*const rtg.RtgMode) error{ NoMonitor, NotAvailable }!*rtg.RtgBitMap {
+    const rb = ib.rtg_base.?;
+    var line_mode: rtg.RtgMode = .{};
+    const wanted: ?*const rtg.RtgMode = asked orelse if (settingsMode(ib, board, &line_mode)) &line_mode else null;
+    if (rb.BoardDisplayBitMap(board)) |showing| {
+        const mode = wanted orelse return showing;
+        return inMode(ib, board, showing, mode) orelse error.NotAvailable;
+    }
+    if (wanted) |mode| return pictureIn(rb, board, mode) orelse error.NoMonitor;
+    if (board == rb.NextBoard(null)) {
+        const gb = ib.graphics_base;
+        const probe = gb.CreateRastPortTagList(null) orelse return error.NoMonitor;
+        gb.FreeRastPort(probe);
+        return rb.BoardDisplayBitMap(board) orelse error.NoMonitor;
+    }
+    const any = rtg.RTG_ANY;
+    var preferred: rtg.RtgMode = .{};
+    if (rb.BestBoardMode(board, any, any, any, any, &preferred) == 0) return error.NoMonitor;
+    return pictureIn(rb, board, &preferred) orelse error.NoMonitor;
+}
+
 /// A buffer of a mode's size, black, shown in that mode. Null without
 /// room for it, and where the board refuses the show.
 fn pictureIn(rb: *RtgBase, board: *rtg.RtgBoard, mode: *const rtg.RtgMode) ?*rtg.RtgBitMap {
@@ -424,32 +506,37 @@ fn pictureIn(rb: *RtgBase, board: *rtg.RtgBoard, mode: *const rtg.RtgMode) ?*rtg
     return picture;
 }
 
-/// A display no screen is on, put in the mode its settings line names:
-/// the buffer it shows then. That is `showing` where the line names no
-/// mode or one the board has not got, where the display is in that mode
-/// already, and where it cannot be put in it - the picture it has stays.
-/// Else a new buffer of the mode's size, black, and `showing` is given
-/// back. The mode the line names is the board's default
-/// (`SetBoardSettings`), which is how it is found.
-///
-/// A display with room for one picture goes dark for the change: its
-/// picture is given back before the new one is made, and made again in
-/// the mode it was in where the new one cannot be.
-fn inSettingsMode(ib: *IntuitionBase, board: *rtg.RtgBoard, showing: *rtg.RtgBitMap) *rtg.RtgBitMap {
+/// The mode a board's settings line names, copied into `mode`: false
+/// where the line names none, or one the board has not got. The mode a
+/// line names is the board's default (`SetBoardSettings`), which is how
+/// it is found.
+fn settingsMode(ib: *IntuitionBase, board: *rtg.RtgBoard, mode: *rtg.RtgMode) bool {
     const rb = ib.rtg_base.?;
     const any = rtg.RTG_ANY;
     var line: rtg.RtgSettings = .{};
-    if (rb.GetBoardSettings(board, &line, @sizeOf(rtg.RtgSettings)) != @sizeOf(rtg.RtgSettings)) return showing;
-    if (line.flags & rtg.RTGSET_MODE == 0) return showing;
-    var wanted: rtg.RtgMode = .{};
+    if (rb.GetBoardSettings(board, &line, @sizeOf(rtg.RtgSettings)) != @sizeOf(rtg.RtgSettings)) return false;
+    if (line.flags & rtg.RTGSET_MODE == 0) return false;
+    if (rb.BestBoardMode(board, any, any, any, any, mode) == 0) return false;
+    // A mode the board has not got leaves its default its own.
+    return mode.width == line.mode_width and mode.height == line.mode_height;
+}
+
+/// A display no screen is on, put in `wanted`: the buffer it shows then.
+/// That is `showing` where the display is in that mode already, and where
+/// it cannot be put in it - the picture it has stays. Else a new buffer
+/// of the mode's size, black, and `showing` is given back.
+///
+/// A display with room for one picture goes dark for the change: its
+/// picture is given back before the new one is made, and made again in
+/// the mode it was in where the new one cannot be. Null where not even a
+/// buffer of the old size can be had again: the display shows nothing.
+fn inMode(ib: *IntuitionBase, board: *rtg.RtgBoard, showing: *rtg.RtgBitMap, wanted: *const rtg.RtgMode) ?*rtg.RtgBitMap {
+    const rb = ib.rtg_base.?;
     var info: rtg.RtgBoardInfo = .{};
     _ = rb.GetBoardInfo(board, &info, @sizeOf(rtg.RtgBoardInfo));
-    const id = rb.BestBoardMode(board, any, any, any, any, &wanted);
-    if (id == 0 or id == info.mode_id) return showing;
-    // A mode the board has not got leaves its default its own.
-    if (wanted.width != line.mode_width or wanted.height != line.mode_height) return showing;
+    if (wanted.id == info.mode_id) return showing;
 
-    if (pictureIn(rb, board, &wanted)) |picture| {
+    if (pictureIn(rb, board, wanted)) |picture| {
         rb.FreeBitMap(showing);
         return picture;
     }
@@ -458,11 +545,11 @@ fn inSettingsMode(ib: *IntuitionBase, board: *rtg.RtgBoard, showing: *rtg.RtgBit
     const before: rtg.RtgMode = .{ .id = info.mode_id, .width = showing.width, .height = showing.height, .format = showing.format };
     if (rb.ShowBitMap(board, null) != rtg.errors.RTGERR_OK) return showing;
     rb.FreeBitMap(showing);
-    if (pictureIn(rb, board, &wanted)) |picture| return picture;
+    if (pictureIn(rb, board, wanted)) |picture| return picture;
     if (pictureIn(rb, board, &before)) |picture| return picture;
     // Nothing shown and nothing to show: the screen opens on a buffer of
     // the old size, which the display is asked to show with the screen.
-    return rb.AllocBitMap(board, before.width, before.height, @intFromEnum(before.format), rtg.bitmaps.RTGBMF_DISPLAYABLE | rtg.bitmaps.PIXMAPF_SCREEN) orelse showing;
+    return rb.AllocBitMap(board, before.width, before.height, @intFromEnum(before.format), rtg.bitmaps.RTGBMF_DISPLAYABLE | rtg.bitmaps.PIXMAPF_SCREEN);
 }
 
 /// What `findPlace` took, given back.
@@ -472,6 +559,7 @@ fn dropPlace(ib: *IntuitionBase, place: Place) void {
     if (place.made) dropDisplay(ib, place.display);
 }
 
+/// No screen, with the reason where the caller asked for it.
 fn fail(code_ptr: ?*u32, code: u32) ?*Screen {
     if (code_ptr) |p| p.* = code;
     return null;

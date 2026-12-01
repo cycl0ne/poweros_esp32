@@ -12989,9 +12989,13 @@ test "two displays: a screen the first board has no room for stays on its own, e
     try testing.expect(_kscreen.displayOf(ib, board) == null);
     try testing.expectEqual(home, board.showing.?);
 
-    // A screen opened now goes on the first board: a display of its own,
-    // drawing in the picture the board showed.
-    const new = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("New") }, .{} }).?;
+    // A screen opened on the first board: a display of its own, drawing
+    // in the picture the board showed.
+    const new = it.OpenScreenTagList(&[_]TagItem{
+        .{ .tag = sc.SA_Title, .data = @intFromPtr("New") },
+        .{ .tag = sc.SA_Board, .data = @intFromPtr(board) },
+        .{},
+    }).?;
     const opened: *_kscreen.Screen = @ptrCast(@alignCast(new));
     const there = _kscreen.displayOf(ib, board).?;
     const own = _kscreen.displayOf(ib, here.board).?;
@@ -13045,6 +13049,130 @@ test "two displays: a screen the first board has no room for stays on its own, e
     const none: sdk.rtg.RtgSettings = .{};
     try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(board, &none));
     rb.FreeBitMap(home);
+    here.down(ib);
+    try tearDown(ib);
+}
+
+test "screens: opened on the board named, put in the mode asked for where first, else on the pointer's display" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const sc = intuition.screens;
+    const it = ib.iface();
+    const gb: *kgraphics.GraphicsBase = @ptrCast(@alignCast(ib.graphics_base));
+    const rb: *sdk.interface.rtg.RtgBase = @ptrCast(@alignCast(gb.rtg_base));
+    const drivers: *sdk.interface.rtgdriver.RtgDriverBase = @ptrCast(rb);
+    const format = sdk.rtg.PixelFormat.rgb565;
+    const any = sdk.rtg.RTG_ANY;
+
+    // The desktop on the first board.
+    const here = try Display.up(ib);
+    const desk = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("Desk") }, .{} }).?;
+    const desktop: *_kscreen.Screen = @ptrCast(@alignCast(desk));
+    try testing.expectEqual(@intFromPtr(here.board), screenAttr(ib, desk, sc.SA_Board));
+
+    // A second board that shows nothing, its display memory the system's,
+    // with a smaller mode beside its own that its settings line names.
+    const state = here.state;
+    state.system_memory = true;
+    state.region_size = 16 * 1024;
+    const board = fake.makeDisplay(state, 64, 40, format) orelse return error.NoBoard;
+    state.system_memory = false;
+    state.region_size = state.region_bytes;
+    const whole = rb.FindBoardMode(board, 64, 40, any, any);
+    try testing.expect(whole != 0);
+    const small_size: sdk.rtg.RtgTimings = .{ .h_active = 48, .v_active = 32 };
+    const small = drivers.AddBoardMode(board, &small_size, @intFromEnum(format), 0);
+    try testing.expect(small != 0);
+    const line: sdk.rtg.RtgSettings = .{ .flags = sdk.rtg.RTGSET_MODE, .mode_width = 48, .mode_height = 32 };
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(board, &line));
+    try testing.expect(rb.BoardDisplayBitMap(board) == null);
+    const name = board.info.name.?;
+
+    // Named, it is lit in its settings line's mode; the desktop's display
+    // goes on showing the desktop.
+    var why: u32 = 0;
+    const lit = it.OpenScreenTagList(&[_]TagItem{
+        .{ .tag = sc.SA_Title, .data = @intFromPtr("Lit") },
+        .{ .tag = sc.SA_BoardName, .data = @intFromPtr(name) },
+        .{ .tag = sc.SA_ErrorCode, .data = @intFromPtr(&why) },
+        .{},
+    }).?;
+    const on_it: *_kscreen.Screen = @ptrCast(@alignCast(lit));
+    try testing.expectEqual(@intFromPtr(board), screenAttr(ib, lit, sc.SA_Board));
+    try testing.expectEqual(@intFromPtr(name), screenAttr(ib, lit, sc.SA_BoardName));
+    try testing.expectEqual(@as(usize, small), screenAttr(ib, lit, sc.SA_BoardMode));
+    try testing.expectEqual(@as(usize, 48), screenAttr(ib, lit, sc.SA_Width));
+    try testing.expectEqual(@as(usize, 32), screenAttr(ib, lit, sc.SA_Height));
+    try testing.expectEqual(on_it.bitmap, board.showing.?);
+    try testing.expectEqual(desktop.bitmap, here.board.showing.?);
+
+    // A later screen there opens in the board's mode, whatever it asks.
+    const second = it.OpenScreenTagList(&[_]TagItem{
+        .{ .tag = sc.SA_Board, .data = @intFromPtr(board) },
+        .{ .tag = sc.SA_BoardMode, .data = whole },
+        .{},
+    }).?;
+    try testing.expectEqual(@as(usize, small), screenAttr(ib, second, sc.SA_BoardMode));
+    try testing.expectEqual(@as(usize, 48), screenAttr(ib, second, sc.SA_Width));
+    try testing.expect(it.CloseScreen(second));
+
+    // A mode the board has not got, a name no board has, and an address
+    // that is no board of the library's.
+    try testing.expect(it.OpenScreenTagList(&[_]TagItem{
+        .{ .tag = sc.SA_Board, .data = @intFromPtr(board) },
+        .{ .tag = sc.SA_BoardMode, .data = 0x7777 },
+        .{ .tag = sc.SA_ErrorCode, .data = @intFromPtr(&why) },
+        .{},
+    }) == null);
+    try testing.expectEqual(sc.OSERR_UNKNOWNMODE, why);
+    try testing.expect(it.OpenScreenTagList(&[_]TagItem{
+        .{ .tag = sc.SA_BoardName, .data = @intFromPtr("nowhere.0") },
+        .{ .tag = sc.SA_ErrorCode, .data = @intFromPtr(&why) },
+        .{},
+    }) == null);
+    try testing.expectEqual(sc.OSERR_NOMONITOR, why);
+    const stranger: u64 = 0;
+    try testing.expect(it.OpenScreenTagList(&[_]TagItem{
+        .{ .tag = sc.SA_Board, .data = @intFromPtr(&stranger) },
+        .{ .tag = sc.SA_ErrorCode, .data = @intFromPtr(&why) },
+        .{},
+    }) == null);
+    try testing.expectEqual(sc.OSERR_NOMONITOR, why);
+
+    // With no board named, the display the pointer is on: the front
+    // screen's.
+    const plain = it.OpenScreenTagList(&[_]TagItem{.{}}).?;
+    try testing.expectEqual(@intFromPtr(board), screenAttr(ib, plain, sc.SA_Board));
+    try testing.expect(it.CloseScreen(plain));
+    it.ScreenToFront(desk);
+    const beside = it.OpenScreenTagList(&[_]TagItem{.{}}).?;
+    try testing.expectEqual(@intFromPtr(here.board), screenAttr(ib, beside, sc.SA_Board));
+    try testing.expect(it.CloseScreen(beside));
+
+    // With its last screen closed, a display goes; the board goes on
+    // showing the black picture it was lit with.
+    try testing.expect(it.CloseScreen(lit));
+    try testing.expect(_kscreen.displayOf(ib, board) == null);
+    try testing.expectEqual(@as(u32, 48), rb.BoardDisplayBitMap(board).?.width);
+
+    // The first screen on a board that shows a picture puts it in the mode
+    // asked for, on a picture made again in that mode.
+    const asked = it.OpenScreenTagList(&[_]TagItem{
+        .{ .tag = sc.SA_Board, .data = @intFromPtr(board) },
+        .{ .tag = sc.SA_BoardMode, .data = whole },
+        .{},
+    }).?;
+    try testing.expectEqual(@as(usize, whole), screenAttr(ib, asked, sc.SA_BoardMode));
+    try testing.expectEqual(@as(usize, 64), screenAttr(ib, asked, sc.SA_Width));
+    try testing.expectEqual(@as(usize, 40), screenAttr(ib, asked, sc.SA_Height));
+    try testing.expect(it.CloseScreen(asked));
+    try testing.expect(it.CloseScreen(desk));
+
+    // What the test made, given back: the settings line, and the picture
+    // the board was left showing.
+    const none: sdk.rtg.RtgSettings = .{};
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(board, &none));
+    rb.FreeBitMap(rb.BoardDisplayBitMap(board).?);
     here.down(ib);
     try tearDown(ib);
 }

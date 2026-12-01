@@ -56,6 +56,21 @@ screens' and never reach a window: left-Amiga-M sends the front screen
 of the display the pointer is on to the back, and left-Amiga-N brings
 the Workbench screen to the front.
 
+Each monitor is a display of its own, one of rtg.library's boards
+(`C:Rtg` lists them). A screen opens on the board `SA_Board` names, or
+`SA_BoardName` by its name (`"amd.0"`), else on the display the
+pointer is on. The first screen on a board puts it in the mode
+`SA_BoardMode` asks for - one of the board's, as `GetBoardModes`
+numbers them - else in the one its settings line names, else the board
+stays in its mode; a board that shows nothing yet is lit in the mode
+its monitor prefers. Every later screen there opens in the board's
+mode, at its size. A board that is not there, or has gone, answers
+`OSERR_NOMONITOR`, and a mode it has not got `OSERR_UNKNOWNMODE`.
+Each display shows its own front screen: a screen pulled down, brought
+forward or covered by an alert on one display leaves the others as
+they are. `GetScreenAttrs` answers a screen's board, its name and its
+mode.
+
 A display put in a mode of another size under its screens - a monitor
 that came without their mode, a screen moved to another display - shows
 each screen scaled to its width, the same both ways, on a display that
@@ -1399,6 +1414,7 @@ requester goes to its drawer with its name in the File field
 |---|---|
 | `C:test/Intuition` | the default screen's size and pens; `WINDOWS` refresh, `GADGETS`, `SLIDERS`, `TEXT`, `MENUS`, `REQUEST`, `REQUESTER` |
 | `C:test/Screens SWITCH` | two screens, a window on each, switched with buttons |
+| `C:test/Screens MOVE BOARD=fw.0` | a screen opened on the board named, pulled down there, beside the desktop's display |
 | `C:test/Layout` | weights, alignment, labels, wrapping, shapes kept in a sunk frame, and `GRID` |
 | `C:test/Gadgets` | the gadget classes in one layout, each worked by its key |
 | `C:test/Settings` | tabs along a page gadget's top, its pages framed below them (`PAGE_Tabs`), framed groups |

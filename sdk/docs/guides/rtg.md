@@ -2344,7 +2344,8 @@ serial console.
   draws into one while it is shown.
 - `C:test/Screens` double-buffers a screen and prints the frame rate;
   `SWITCH` puts two screens on the display to drag and switch; `MOVE`
-  pulls a second screen half way down and back, which shows the bands.
+  pulls a second screen half way down and back, which shows the bands;
+  `BOARD=` opens them on the board it names.
 - `C:test/Speed2D` times how long the display takes to be drawn over
   whole - a fill, a colour laid over at half strength, a picture laid
   over by its coverage, one scaled up twice, a window's worth moved, a

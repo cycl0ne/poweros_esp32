@@ -307,7 +307,11 @@ pub const LIBRARY_VERSION = 1;
 /// where it is. One moved to another display does the same.
 /// 111: each board a screen is on is a display of its own - its home,
 /// its bands - and an alert holds only the display it is shown on.
-pub const LIBRARY_REVISION = 111;
+/// 112: a screen opens on the board SA_Board or SA_BoardName names, in
+/// the mode SA_BoardMode asks for where it is the board's first; with
+/// neither, on the display the pointer is on. A board that shows nothing
+/// is lit by intuition in its settings line's mode, else its monitor's.
+pub const LIBRARY_REVISION = 112;
 const BUILD_DATE = "01.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

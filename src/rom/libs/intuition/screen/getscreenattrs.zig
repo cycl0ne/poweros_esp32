@@ -34,8 +34,9 @@ const _window = @import("../window/_window.zig");
 ///   the screen is now), `SA_Left` (0), `SA_Draggable`, `SA_Exclusive`,
 ///   `SA_PixelFormat` (since 0.49), `SA_Dragging` (since 0.58: whether a
 ///   picture is being dragged across it), `SA_Board` (since 0.75: its
-///   display, an `*rtg.RtgBoard`). A tag it does not know, or a null data,
-///   is passed over.
+///   display, an `*rtg.RtgBoard`), `SA_BoardName` and `SA_BoardMode`
+///   (since 1.112: the board's name, the library's, and the mode it is
+///   in). A tag it does not know, or a null data, is passed over.
 ///
 /// RESULT:
 /// Nothing; the values are where the tags point.
@@ -85,6 +86,8 @@ pub fn GetScreenAttrs(ib: *IntuitionBase, screen: *Screen, tags: ?[*]const TagIt
             sc.SA_RastPort => out.* = @intFromPtr(screen.rp),
             sc.SA_PixelFormat => out.* = @intFromEnum(screen.bitmap.format),
             sc.SA_Board => out.* = @intFromPtr(screen.display.board),
+            sc.SA_BoardName => out.* = if (screen.display.board.info.name) |name| @intFromPtr(name) else 0,
+            sc.SA_BoardMode => out.* = screen.display.board.info.mode_id,
             sc.SA_LayerInfo => out.* = @intFromPtr(screen.layer_info),
             sc.SA_BarHeight => out.* = @intCast(screen.bar_height),
             sc.SA_Type => out.* = screen.screen_type,
