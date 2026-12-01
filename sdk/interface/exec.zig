@@ -165,6 +165,7 @@ pub const LVO = struct {
     pub const KillTask = libraries.lvo(153);
     pub const FindTaskById = libraries.lvo(154);
     pub const RawPutFmt = libraries.lvo(155);
+    pub const StackRun = libraries.lvo(156);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -320,6 +321,7 @@ pub const Fn = struct {
     pub const KillTask = *const fn (*ExecBase, *exec.Task) callconv(.c) bool;
     pub const FindTaskById = *const fn (*ExecBase, u32) callconv(.c) ?*exec.Task;
     pub const RawPutFmt = *const fn (*ExecBase, [*:0]const u8, ?*const anyopaque) callconv(.c) void;
+    pub const StackRun = *const fn (*ExecBase, exec.StackFn, ?*anyopaque, *anyopaque, u32) callconv(.c) i32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -1086,5 +1088,13 @@ pub const ExecBase = opaque {
     /// never mix. What kprintf and klog call.
     pub fn RawPutFmt(self: *ExecBase, format_string: [*:0]const u8, data_stream: ?*const anyopaque) void {
         return libraries.call(self, LVO.RawPutFmt, Fn.RawPutFmt, .{ format_string, data_stream });
+    }
+
+    /// `code(arg)` on the stack the caller gives, `stack_size` bytes from
+    /// `stack` (SINCE 1.49), as NewStackRun runs it on one of its own: its
+    /// answer, or -1 when the block is too small for a stack. On that stack
+    /// already, `code` runs where it is.
+    pub fn StackRun(self: *ExecBase, code: exec.StackFn, arg: ?*anyopaque, stack: *anyopaque, stack_size: u32) i32 {
+        return libraries.call(self, LVO.StackRun, Fn.StackRun, .{ code, arg, stack, stack_size });
     }
 };

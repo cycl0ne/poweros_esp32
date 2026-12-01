@@ -138,8 +138,12 @@ pub const LIBRARY_VERSION = 1;
 /// busy held the job until that task waited, and every job shared
 /// meanwhile was done by its asker alone - on the NucBox a copy of 14 MiB
 /// in 126 ms that the cores do in 10.
-pub const LIBRARY_REVISION = 48;
-const BUILD_DATE = "29.11.2026";
+/// 49: StackRun - NewStackRun on a stack the caller gives, which it keeps:
+/// nothing allocated for each call, so a library whose calls go deep (a
+/// cascade of css.library's styling a page an element at a time) runs
+/// them on a stack of its own whatever stack its caller has.
+pub const LIBRARY_REVISION = 49;
+const BUILD_DATE = "01.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

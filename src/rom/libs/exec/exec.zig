@@ -185,6 +185,7 @@ pub const LockCoreTasks = @import("task/lockcoretasks.zig").LockCoreTasks;
 pub const UnlockCoreTasks = @import("task/unlockcoretasks.zig").UnlockCoreTasks;
 pub const CreateTask = @import("task/createtask.zig").CreateTask;
 pub const NewStackRun = @import("task/newstackrun.zig").NewStackRun;
+pub const StackRun = @import("task/stackrun.zig").StackRun;
 pub const startMultitasking = _task.startMultitasking;
 pub const interruptEnter = _task.interruptEnter;
 pub const interruptExit = _task.interruptExit;
@@ -676,6 +677,7 @@ test {
     _ = @import("task/findtask.zig");
     _ = @import("task/settaskpri.zig");
     _ = @import("task/newstackrun.zig");
+    _ = @import("task/stackrun.zig");
     _ = @import("task/signal.zig");
     _ = @import("task/wait.zig");
     _ = @import("task/setsignal.zig");
@@ -3018,6 +3020,78 @@ test "tasks: a stack's guard is written by AddTask and NewStackRun, and a guard 
     try testing.expectEqual(sdk.exec.AT_DeadEnd | sdk.exec.AN_StackProbe, Probed.number);
     try testing.expectEqual(boot, SysBase.cpu().this_task);
     RemTask(SysBase, task);
+    try expectNoLeaks();
+}
+
+/// What StackRun's test sees from inside the code it runs.
+const OnBlock = struct {
+    var block: [8192]u8 align(16) = undefined;
+    var lower: usize = 0;
+    var upper: usize = 0;
+    var home: usize = 0;
+    var guarded = false;
+    var inner: i32 = 0;
+    var inner_lower: usize = 0;
+
+    /// Where it runs, and - handed the block - StackRun once more on it.
+    fn code(arg: ?*anyopaque) callconv(.c) i32 {
+        const task = FindTask(SysBase, null).?;
+        lower = task.sp_lower;
+        upper = task.sp_upper;
+        home = task.home_upper;
+        guarded = task.flags & sdk.exec.TF_GUARDED != 0;
+        if (arg) |again| inner = StackRun(SysBase, &onItAlready, null, again, block.len);
+        return 7;
+    }
+
+    fn onItAlready(_: ?*anyopaque) callconv(.c) i32 {
+        inner_lower = FindTask(SysBase, null).?.sp_lower;
+        return 3;
+    }
+
+    /// A stack run past its end: its guard written over.
+    fn overrun(_: ?*anyopaque) callconv(.c) i32 {
+        @as(*u32, @ptrFromInt(FindTask(SysBase, null).?.sp_lower)).* = 0;
+        return 0;
+    }
+};
+
+test "StackRun: the code on the caller's block with the task's bounds on it, on it already where it is, a block too small not at all, a guard written over an alert" {
+    try setUp();
+    defer deinit();
+    const task = FindTask(SysBase, null).?;
+    const own_lower = task.sp_lower;
+    const own_upper = task.sp_upper;
+    const own_flags = task.flags;
+    const start = @intFromPtr(&OnBlock.block);
+    try testing.expectEqual(@as(i32, 7), StackRun(SysBase, &OnBlock.code, &OnBlock.block, &OnBlock.block, OnBlock.block.len));
+    try testing.expectEqual(start, OnBlock.lower);
+    try testing.expectEqual(start + OnBlock.block.len, OnBlock.upper);
+    try testing.expectEqual(own_upper, OnBlock.home);
+    try testing.expect(OnBlock.guarded);
+    try testing.expect(_task.guardIntact(start, _task.guard_words));
+    // Called again with the same block from on it: run where it was.
+    try testing.expectEqual(@as(i32, 3), OnBlock.inner);
+    try testing.expectEqual(start, OnBlock.inner_lower);
+    // Back on its own stack as it was.
+    try testing.expectEqual(own_lower, task.sp_lower);
+    try testing.expectEqual(own_upper, task.sp_upper);
+    try testing.expectEqual(@as(usize, 0), task.home_upper);
+    try testing.expectEqual(own_flags, task.flags);
+
+    // Smaller than a task's smallest stack, once its ends are on 16 bytes:
+    // not run.
+    OnBlock.lower = 0;
+    try testing.expectEqual(@as(i32, -1), StackRun(SysBase, &OnBlock.code, null, &OnBlock.block, _task.min_stack_size - 1));
+    try testing.expectEqual(@as(i32, -1), StackRun(SysBase, &OnBlock.code, null, @ptrCast(&OnBlock.block[1]), _task.min_stack_size));
+    try testing.expectEqual(@as(usize, 0), OnBlock.lower);
+
+    // Its guard written over: a dead-end stack alert as it comes back.
+    Probed.number = 0;
+    alert_hook.* = Probed.caught;
+    defer alert_hook.* = _interrupt.default_alert;
+    _ = StackRun(SysBase, &OnBlock.overrun, null, &OnBlock.block, OnBlock.block.len);
+    try testing.expectEqual(sdk.exec.AT_DeadEnd | sdk.exec.AN_StackProbe, Probed.number);
     try expectNoLeaks();
 }
 

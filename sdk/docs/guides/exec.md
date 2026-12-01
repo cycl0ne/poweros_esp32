@@ -796,7 +796,7 @@ the rules exec checks and the lock order are in
 | `SetTaskAffinity`, `CoreTask`, `ReadCoreTimes`, `CoreCount` | tasks and cores: [Several cores](programs.md#several-cores) |
 | `ShareWork`, `PostWork` | a job in parts on every core, a job beside its poster: [Work on more cores](cores.md) |
 | `SetTaskEndMsg`, `AddTaskEndHook`, `RemTaskEndHook` | told when a task has ended; a library letting go of what it holds for a task - run before the task's private memory is freed, after its semaphores are let go |
-| `NewStackRun` | a function run on a bigger stack of its own, and back |
+| `NewStackRun`, `StackRun` | a function run on a bigger stack, and back: one made for the call, or one the caller keeps for calls it makes often (1.49) |
 | `RawDoFmt`, `RawPutFmt`, `RawPutChar` | formatting, and the raw serial port and the system log - formatted text there a whole line at a time, or one character; `sdk.exec.kprintf` is `RawPutFmt` with its values |
 | `CachePreDMA`, `CachePostDMA`, `CacheClearE`, `CacheClearU`, `CodeAddress` | caches around DMA, and code written as data made runnable |
 | `CreateMemHeader`, `AddMemList`, `Allocate`, `Deallocate` | a region of memory: a module's own to allocate from, or one handed to the system |
