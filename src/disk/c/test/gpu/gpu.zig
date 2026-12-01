@@ -19,7 +19,7 @@
 //!
 //!   Gpu TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,
 //!       SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,
-//!       DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S
+//!       DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K
 //!
 //! BIOS prints the device's video BIOS image (GetGPUBios): where it is
 //! and how long, its tables' header's version, the version of each of
@@ -63,8 +63,9 @@
 //! armed for it.
 //!
 //! CRC prints the checksum the display's timing generator computes over
-//! the picture (RTGCTRL_AMD_CRC), switching it on the first time: the
-//! watchdog is armed for it.
+//! the picture (RTGCTRL_AMD_CRC), switching it on the first time - the
+//! picture of the board BOARD names, where it names another of the
+//! device's boards ("amd.1"): the watchdog is armed for it.
 //!
 //! EVENTS prints what the display engine's hot-plug lines and its
 //! controller's notifications have done (RTGCTRL_AMD_EVENTS): each
@@ -113,13 +114,16 @@
 //! at the most), and the pipe taken down right after. The watchdog is
 //! armed for it.
 //!
-//! MODES puts the display's board in each mode it offers, in turn, and
-//! back in the one it was in. First the board's settings line is applied
-//! as it stands (SetBoardSettings), which has the board's modes made
-//! again of what the monitor names - all it can make while the display
-//! controller runs, the one it scans where it does not. Each mode is
-//! shown with a picture of its own size: eight bars of colour, a white
-//! frame round the edge. Printed for each are the mode, how its set went
+//! MODES puts the display's board - or the board BOARD names, another of
+//! the device's ("amd.1"), whose pipe is lit for it where it showed
+//! nothing - in each mode it offers, in turn, and back in the one it was
+//! in, showing what it showed; a board that showed nothing shows nothing
+//! again, in the last mode it was put in. First the board's settings
+//! line is applied as it stands (SetBoardSettings), which has the
+//! board's modes made again of what the monitor names - all it can make
+//! while the display controller runs, the one it scans where it does
+//! not. Each mode is shown with a picture of its own size: eight bars of
+//! colour, a white frame round the edge. Printed for each are the mode, how its set went
 //! (RTGCTRL_AMD_MODE: the link, the pixel clock, how far it got, how long
 //! the pipe was down, whether the fetcher or the output ran short of
 //! pixels) and the picture's checksum read twice, a few frames after the
@@ -129,9 +133,14 @@
 //! and the display controller's, what the power manager answered to each,
 //! and the state that serves them; and the hub's first watermark set as it
 //! holds it, with whether it lets the memory into self-refresh; then it is
-//! held HOLD seconds (2 unless given) for
-//! a look at the monitor. Ctrl-C stops after the mode shown. The watchdog
-//! is armed for it and fed after each mode.
+//! held HOLD seconds (2 unless given) for a look at the monitor. The
+//! notes the display keeps of a fetcher, or of a pipe's output, having
+//! run short of pixels - until its driver clears them, of every fetcher
+//! that fetches and every pipe that runs, the board's and the others' -
+//! are read before the hold and after it: one that came meanwhile is
+//! printed and counts as a failure, one there before is printed too.
+//! Ctrl-C stops after the mode shown. The watchdog is armed for it and
+//! fed after each mode.
 //!
 //! SLEEP puts the display's board's monitor to sleep for SLEEP seconds
 //! (SetBoardPower, RTGPWR_ASLEEP) and wakes it (RTGPWR_ON). Printed are
@@ -560,10 +569,10 @@ const graphics_library = sdk.graphics;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 
 pub const COMMAND_NAME = "Gpu";
-const VERSION_STRING = "\x00$VER: Gpu 1.42 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Gpu 1.43 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S";
+const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K";
 const arg_toc = 0;
 const arg_firmware = 1;
 const arg_frames = 2;
@@ -611,7 +620,8 @@ const arg_watchdog = 43;
 const arg_reset = 44;
 const arg_power = 45;
 const arg_whole = 46;
-const arg_count = 47;
+const arg_board = 47;
+const arg_count = 48;
 
 /// Where the files are.
 const directory = "DEVS:firmware/amdgpu/";
@@ -883,8 +893,14 @@ fn printHub(dl: *DosBase, found: *const rtg.tags.RtgAmdClocks) void {
 /// The display's board, from rtg.library opened as `base`: null with why
 /// said.
 fn amdBoard(dl: *DosBase, rb: *RtgBase) ?*rtg.RtgBoard {
-    return rb.FindBoard(amd_board) orelse {
-        _ = Printf(dl, "No board %s: the display is not driven by rtg-amd\n", .{amd_board});
+    return namedBoard(dl, rb, amd_board);
+}
+
+/// The board named `name`, from rtg.library opened as `base`: null with
+/// why said.
+fn namedBoard(dl: *DosBase, rb: *RtgBase, name: [*:0]const u8) ?*rtg.RtgBoard {
+    return rb.FindBoard(name) orelse {
+        _ = Printf(dl, "No board %s: the display is not driven by rtg-amd\n", .{name});
         return null;
     };
 }
@@ -1167,15 +1183,16 @@ fn printBytes(dl: *DosBase, name: [*:0]const u8, bytes: []const u8) void {
     _ = Printf(dl, "\n", .{});
 }
 
-/// The picture's checksum read with the watchdog armed, and printed.
-fn checksum(sys: *ExecBase, dl: *DosBase, millis: u32) i32 {
+/// The picture's checksum on the board named `name` read with the
+/// watchdog armed, and printed.
+fn checksum(sys: *ExecBase, dl: *DosBase, millis: u32, name: [*:0]const u8) i32 {
     const base = sys.OpenLibrary(rtg.RTGNAME, rtg.RTG_VERSION) orelse {
         _ = Printf(dl, "No %s\n", .{rtg.RTGNAME});
         return dos.RETURN_FAIL;
     };
     defer sys.CloseLibrary(base);
     const rb: *RtgBase = @ptrCast(base);
-    const board = amdBoard(dl, rb) orelse return dos.RETURN_WARN;
+    const board = namedBoard(dl, rb, name) orelse return dos.RETURN_WARN;
     const wb = arm(sys, dl, millis) orelse return dos.RETURN_FAIL;
     var found: rtg.tags.RtgAmdCrc = .{};
     const result = rb.BoardControl(board, rtg.tags.RTGCTRL_AMD_CRC, @bitCast(@intFromPtr(&found)));
@@ -1258,18 +1275,25 @@ fn pipeCycle(sys: *ExecBase, dl: *DosBase, millis: u32) i32 {
     return if (result == rtg.errors.RTGERR_OK) dos.RETURN_OK else dos.RETURN_ERROR;
 }
 
-/// MODES: the board put in each mode it offers, in turn, a picture of
-/// the mode's own shown in it, what the set did and the checksum printed,
-/// each held `seconds`; then back in the mode it was in, showing
-/// what it showed.
-fn everyMode(sys: *ExecBase, dl: *DosBase, millis: u32, seconds: u32) i32 {
+/// MODES: the board named `board_name` put in each mode it offers, in
+/// turn, a picture of the mode's own shown in it, what the set did and
+/// the checksum printed, each held `seconds` and the pipes' notes of
+/// running short read around the hold; then back in the mode it was in,
+/// showing what it showed - or nothing, where it showed nothing.
+fn everyMode(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo, millis: u32, seconds: u32, board_name: [*:0]const u8) i32 {
+    var block: amdgpu.GPUBlock = .{};
+    if (!ab.FindGPUBlock(amdgpu.GPUBLOCK_DISPLAY, 0, &block) or block.count < 3) {
+        _ = Printf(dl, "The device %04x:%04x names no display engine\n", .{ info.vendor, info.device });
+        return dos.RETURN_FAIL;
+    }
+    const engine = Display{ .registers = @intCast(info.registers), .segment = block.addresses[2], .pipe = 0, .fetcher = 0 };
     const base = sys.OpenLibrary(rtg.RTGNAME, rtg.RTG_VERSION) orelse {
         _ = Printf(dl, "No %s\n", .{rtg.RTGNAME});
         return dos.RETURN_FAIL;
     };
     defer sys.CloseLibrary(base);
     const rb: *RtgBase = @ptrCast(base);
-    const board = amdBoard(dl, rb) orelse return dos.RETURN_WARN;
+    const board = namedBoard(dl, rb, board_name) orelse return dos.RETURN_WARN;
     const wb = arm(sys, dl, millis) orelse return dos.RETURN_FAIL;
     defer wb.DisarmWatchdog();
 
@@ -1349,15 +1373,23 @@ fn everyMode(sys: *ExecBase, dl: *DosBase, millis: u32, seconds: u32) i32 {
             if (!same) failed += 1;
         }
         clocksLine(dl, rb, board);
+        const noted = shortNotes(engine);
         hold(dl, wb, 2 * seconds);
+        const came = shortNotes(engine) & ~noted;
+        sayShort(dl, seconds, came, noted);
+        if (came != 0) failed += 1;
     }
 
-    // The mode it was in, showing what it showed; the last picture is
+    // The mode it was in, showing what it showed - or, where it showed
+    // nothing, nothing in the mode it is in now; the last picture is
     // given back after.
     if (before) |picture| {
         const band = [_]rtg.RtgBand{.{ .bitmap = picture }};
         const back = rb.ShowBoard(board, was, &band, band.len);
         if (back != rtg.errors.RTGERR_OK) _ = Printf(dl, "Not put back: %s\n", .{rb.RtgErrorText(back)});
+    } else if (shown_before != null) {
+        const back = rb.ShowBoard(board, 0, null, 0);
+        if (back != rtg.errors.RTGERR_OK) _ = Printf(dl, "Not cleared: %s\n", .{rb.RtgErrorText(back)});
     }
     _ = Printf(dl, "%u of %u modes failed\n", .{ failed, count });
     return if (failed == 0) dos.RETURN_OK else dos.RETURN_ERROR;
@@ -4747,7 +4779,9 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const millis: u32 = @intCast(@max(1, @as(*const i32, @ptrFromInt(argv[arg_watchdog])).*));
     if (argv[arg_clocks] != 0) return clocks(sys, dl, millis);
     if (argv[arg_dmcub] != 0) return controller(sys, dl, millis);
-    if (argv[arg_crc] != 0) return checksum(sys, dl, millis);
+    // The board the step is for: the display's, or the one BOARD names.
+    const board_name: [*:0]const u8 = if (argv[arg_board] != 0) @ptrFromInt(argv[arg_board]) else amd_board;
+    if (argv[arg_crc] != 0) return checksum(sys, dl, millis, board_name);
     if (argv[arg_events] != 0) return events(sys, dl, millis, if (argv[arg_line] != 0) number(argv[arg_line]) else 0);
     if (argv[arg_aux] != 0) {
         var request: rtg.tags.RtgAmdAux = .{
@@ -4765,7 +4799,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         return edidRead(sys, dl, millis, &request);
     }
     if (argv[arg_cycle] != 0) return pipeCycle(sys, dl, millis);
-    if (argv[arg_modes] != 0 and argv[arg_sleep] == 0) return everyMode(sys, dl, millis, if (argv[arg_hold] != 0) number(argv[arg_hold]) else 2);
+    if (argv[arg_modes] != 0 and argv[arg_sleep] == 0) return everyMode(sys, dl, ab, info, millis, if (argv[arg_hold] != 0) number(argv[arg_hold]) else 2, board_name);
     if (argv[arg_range] != 0) return rangeCheck(sys, dl, millis);
     if (argv[arg_pointer] != 0) return pointerCheck(sys, dl, ab, info, millis);
     if (argv[arg_mirror] != 0) return mirrorCheck(sys, dl, millis);
@@ -6045,6 +6079,57 @@ const dchubp_control = 0x05f3;
 const mpc_out_mux = 0x0580;
 const mpcc_bottom_select = 0x0001;
 const mpcc_stride = 0x20;
+
+/// What shortNotes reads besides: in a fetcher's control, its blank bit
+/// and its note of having run short (three bits); a pipe's timing
+/// generator's control, whose lowest bit runs it; and its output's input
+/// control, a stride apart for each pipe, with the note that the output
+/// ran short. A note stays until the driver clears it.
+const hubp_blank: u32 = 1 << 0;
+const hubp_underflow: u32 = 0x7 << 28;
+const otg_control = 0x1b41;
+const otg_master_enable: u32 = 1 << 0;
+const optc_input_global = 0x1aca;
+const optc_stride = 0x10;
+const optc_underflow: u32 = 1 << 10;
+
+/// The notes of running short of pixels the display keeps, of the four
+/// fetchers that fetch and the four pipes whose timing generator runs:
+/// bit n fetcher n's, bit 8 + n pipe n's output's. Read only.
+fn shortNotes(engine: Display) u32 {
+    var notes: u32 = 0;
+    for (0..4) |index| {
+        const n: u5 = @intCast(index);
+        const control = engine.at(dchubp_control + @as(u32, n) * dcn.HUBP_STRIDE).*;
+        if (control & hubp_blank == 0 and control & hubp_underflow != 0) notes |= @as(u32, 1) << n;
+        const runs = engine.at(otg_control + @as(u32, n) * dcn.OTG_STRIDE).* & otg_master_enable != 0;
+        if (runs and engine.at(optc_input_global + @as(u32, n) * optc_stride).* & optc_underflow != 0) notes |= @as(u32, 1) << (n + 8);
+    }
+    return notes;
+}
+
+/// The notes that `came` while a mode was held `seconds`, and those
+/// `noted` before, printed.
+fn sayShort(dl: *DosBase, seconds: u32, came: u32, noted: u32) void {
+    _ = Printf(dl, "    held %u s: ", .{seconds});
+    if (came == 0) {
+        _ = Printf(dl, "none ran short", .{});
+    } else {
+        sayNotes(dl, "ran short:", came);
+    }
+    if (noted != 0) sayNotes(dl, "; noted before:", noted);
+    _ = Printf(dl, "\n", .{});
+}
+
+/// The fetchers and outputs `notes` names, after `what`.
+fn sayNotes(dl: *DosBase, what: [*:0]const u8, notes: u32) void {
+    _ = Printf(dl, "%s", .{what});
+    for (0..4) |index| {
+        const n: u5 = @intCast(index);
+        if (notes & (@as(u32, 1) << n) != 0) _ = Printf(dl, " fetcher %u", .{@as(u32, n)});
+        if (notes & (@as(u32, 1) << (n + 8)) != 0) _ = Printf(dl, " output %u", .{@as(u32, n)});
+    }
+}
 
 /// A grey block in the picture's top left quarter, so that it differs
 /// mirrored about either axis.

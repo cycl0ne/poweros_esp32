@@ -887,7 +887,10 @@ how far it got, how long the pipe was down, and whether the fetcher or
 the output ran short of pixels in the three frames after it.
 `C:test/Gpu MODES [HOLD n]` shows every mode the board offers in turn,
 each with a test picture of its size, and prints that and the picture's
-checksum for each, then puts the board back in the mode it was in.
+checksum for each, holds it `n` seconds and says whether any fetcher or
+pipe of the display ran short of pixels meanwhile, then puts the board
+back in the mode it was in. `MODES` and `CRC` take `BOARD name` for a
+board other than `amd.0`.
 
 The numbers say a lot about a picture that misbehaves. A part of the glass
 that is out of date while `refreshes` stands still was never handed on; one
@@ -1739,13 +1742,24 @@ board's name stays with its socket whatever is plugged in, and labelled
 by its kind, numbered where the BIOS lists more than one of it: on the
 NucBox K6 `amd.0` "DP 1", `amd.1` "HDMI" and `amd.2` "DP 2". The board
 of the connector the firmware lit takes over its picture
-(`RTGBF_ADOPTED`), so the library lists it first; the others are dark -
-each names the monitor on its connector, takes no mode and shows
-nothing. On the lit board's connector, if it is HDMI, it takes every
-mode the monitor names up to 340 MHz, plays the monitor's speakers,
-sends the mode's infoframe, puts the monitor to sleep and sets its
-brightness over DDC/CI; on a DVI connector the same up to 165 MHz,
-without sound or infoframe. On a DisplayPort socket an adaptor for HDMI
+(`RTGBF_ADOPTED`), so the library lists it first; the others start
+dark, each naming the monitor on its connector. Where the display reads
+a program's buffers through the engine's page table
+(`RTGBF_DIRECT_FLIP`), each of them takes the modes its monitor names
+on an HDMI or DVI link - as the lit board's connector does, below - and
+lights a pipe of its own as it is first shown: one no other board's
+picture is on and no plane reads, with the display's clocks raised for
+it beside what the other pipes read. Its frames are the library's own,
+in the machine's memory and read through the page table; another mode
+takes the pipe down and lights it again, and the board lets it go as it
+goes. Its monitor is not put to sleep - the library darkens its picture
+instead - and its brightness, sound, pointer, overlay, film and mirror
+are the library's or none. Without the page table the others stay dark,
+taking no mode and showing nothing. On the lit board's connector, if it
+is HDMI, it takes every mode the monitor names up to 340 MHz, plays the
+monitor's speakers, sends the mode's infoframe, puts the monitor to
+sleep and sets its brightness over DDC/CI; on a DVI connector the same
+up to 165 MHz, without sound or infoframe. On a DisplayPort socket an adaptor for HDMI
 or DVI is plugged into, the link through it is DVI, as on a DVI
 connector - no faster than the adaptor takes, where it says it takes
 less - and the monitor behind it is read over the DDC line. A

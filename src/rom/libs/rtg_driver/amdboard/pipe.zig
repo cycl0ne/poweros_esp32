@@ -63,6 +63,28 @@
 //! AVI infoframe from its first packet generator; the packets' contents
 //! go in before the PHY carries them. Whether the fetcher or the output
 //! ran short of pixels is read once the pipe has run three frames more.
+//!
+//! **Lit from cold** (`light`), a pipe no picture is on goes up for a
+//! connector the same way, with a stream made for it rather than read
+//! off a lit one (`fresh`): the pipe's timing generator, output and
+//! blender stage and fetcher are all of the pipe's number - the fetcher
+//! and its stage made ready by the caller (`plane.lit`) - and the link is
+//! the connector's PHY with the front end and back end of its number, the
+//! vendor's choice of a stream encoder for a link (its preferred engine).
+//! Before `up`, what it writes on a lit pipe only because it is there
+//! already (`connect`): the output takes the blender's output of its own
+//! number alone, one segment (optc314_set_odm_bypass); the timing
+//! generator stops at the end of a frame's first blank line, as the
+//! vendor starts one (optc314_enable_crtc); the output pipe's clock is on
+//! (opp_pipe_clock_control); and the front end takes the pipe's pixels,
+//! RGB at 8 bits a colour, its stereo sync from the pipe and gated
+//! (dig_connect_to_otg, setup_stereo_sync), its FIFO read from 7 on with
+//! a pixel a clock (enc314_enable_fifo, set_input_mode), its clock
+//! channel sending TMDS's pattern, which the reset's is not. The rest is
+//! `up` and the tables, as for a mode set. Where `up` stops part way the
+//! pipe goes down again (`down`); taken down for good (`darken`), the
+//! output's clock goes off and its source back to none, as the vendor
+//! leaves a timing generator it disables (optc314_disable_crtc).
 
 const sdk = @import("sdk");
 const amdgpu = sdk.resources.amdgpu;
@@ -123,6 +145,11 @@ const vpg_status = 0x206c;
 const vpg_memory_power = 0x206d;
 /// Where an output's input reports running short of pixels.
 const optc_input_global = 0x1aca;
+/// An output pipe's control, a stride apart per output; the front end's
+/// clock channel's pattern.
+const opp_pipe_control = 0x188c;
+const opp_stride = 0x5a;
+const clock_pattern = 0x208e;
 
 /// What of the front end is put back after the encoder's table: the
 /// HDMI control, the packets' controls and the general control packet,
@@ -152,13 +179,31 @@ const input_clock_enable: u32 = 1 << 1;
 const input_clock_on: u32 = 1 << 2;
 const source_segments_mask: u32 = 0x3;
 const format_mask: u32 = 0x3;
+/// The output's source: the blender's output in its first segment, its
+/// other three none; all four none. Where the timing generator stops
+/// when its master enable is cleared: at the end of a frame's first
+/// blank line.
+const source_first_shift = 16;
+const source_one: u32 = 0xfff0_0000;
+const source_none: u32 = 0xffff_0000;
+const disable_point_mask: u32 = 0x3 << 8;
+const disable_at_blank: u32 = 2 << 8;
+const opp_clock_enable: u32 = 1 << 0;
 
 const front_source_mask: u32 = 0x7;
+const front_stereo_shift = 4;
+const front_stereo_mask: u32 = 0x7 << front_stereo_shift;
+const front_stereo_gate: u32 = 1 << 8;
 const front_symclk_on: u32 = 1 << 24;
 const front_packing: u32 = 0xD000_0000;
 const fifo_enable: u32 = 1 << 0;
 const fifo_reset: u32 = 1 << 1;
+const fifo_start_mask: u32 = 0x1f << 2;
+const fifo_start_level: u32 = 7 << 2;
+const fifo_two_pixels: u32 = 1 << 8;
 const fifo_reset_done: u32 = 1 << 20;
+const tmds_clock_pattern: u32 = 0x1f;
+const clock_pattern_mask: u32 = 0x3ff;
 const hdmi_deep_color_enable: u32 = 1 << 24;
 const hdmi_deep_color_shift = 28;
 const hdmi_deep_color_mask: u32 = 0x3;
@@ -166,6 +211,7 @@ const gc_avmute: u32 = 1 << 0;
 const back_mode_shift = 16;
 const back_mode_mask: u32 = 0x7 << back_mode_shift;
 const back_fronts_shift = 8;
+const back_fronts_mask: u32 = 0x7f << back_fronts_shift;
 const back_enable: u32 = 1 << 0;
 const resync_deep_color: u32 = 0x30;
 const dentist_write_mask: u32 = 0x7f;
@@ -737,15 +783,22 @@ pub fn set(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Connect
     into.down_us = @intCast(@min(engine.sys.UptimeUs() - started, 0xffff_ffff));
     read(engine, &target, &into.after);
     if (came_up != err.RTGERR_OK) return came_up;
+    into.underflow = shortOf(engine, &target);
+    return err.RTGERR_OK;
+}
 
-    mode.clearUnderflow(engine, target.fetcher);
-    const input = outputAt(engine, target.pipe, optc_input_global);
+/// Whether the stream's fetcher or output ran short of pixels in the
+/// three frames after their notes are cleared (RTG_AMD_UNDERFLOW_*).
+fn shortOf(engine: dcn.Engine, stream: *const Stream) u32 {
+    mode.clearUnderflow(engine, stream.fetcher);
+    const input = outputAt(engine, stream.pipe, optc_input_global);
     input.* |= optc_underflow_clear;
     input.* &= ~optc_underflow_clear;
-    dcn.pause(engine.sys, 3 * target.frame_us);
-    if (mode.fetcherControl(engine, target.fetcher) & mode.hubp_underflow != 0) into.underflow |= tags.RTG_AMD_UNDERFLOW_FETCHER;
-    if (input.* & optc_underflow != 0) into.underflow |= tags.RTG_AMD_UNDERFLOW_OUTPUT;
-    return err.RTGERR_OK;
+    dcn.pause(engine.sys, 3 * stream.frame_us);
+    var short: u32 = 0;
+    if (mode.fetcherControl(engine, stream.fetcher) & mode.hubp_underflow != 0) short |= tags.RTG_AMD_UNDERFLOW_FETCHER;
+    if (input.* & optc_underflow != 0) short |= tags.RTG_AMD_UNDERFLOW_OUTPUT;
+    return short;
 }
 
 /// RTGCTRL_AMD_PIPE: the stream taken, the pipe down and up again,
@@ -803,9 +856,156 @@ pub fn wake(engine: dcn.Engine, controller: *dmub.Controller, stream: *const Str
     return up(engine, controller, stream, null, stage);
 }
 
+/// Whether timing generator `pipe` runs.
+pub fn runs(engine: dcn.Engine, pipe: u32) bool {
+    return pipeAt(engine, pipe, otg_control).* & otg_master_enable != 0;
+}
+
 /// Whether the stream's PHY is on: its back end enabled.
 pub fn phyOn(engine: dcn.Engine, stream: *const Stream) bool {
     return linkAt(engine, stream.back, dig_back_enable).* & back_enable != 0;
+}
+
+// --- a pipe lit from cold ------------------------------------------------------------
+
+/// The pipe `engine` names lit from cold for connector `on` in mode
+/// `new`, as the file's header says: the stream made (`fresh`) and turned
+/// to the mode (`retarget`) - HDMI with the AVI infoframe `avi`, or DVI -
+/// what `up` does not write written (`connect`), the pipe brought up, and
+/// three frames later whether the fetcher or the output ran short;
+/// `into` filled in as RTGCTRL_AMD_MODE has it, `down_us` the time the
+/// pipe took to come up. Where `up` stops part way, the pipe goes down
+/// again and the output's clock off (`disconnect`). The fetcher and its
+/// blender stage are the caller's, made ready before and taken down
+/// after a failure. The controller runs.
+pub fn light(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Connector, new: *const mode.Mode, hdmi: bool, avi: ?*const [sdk.rtg.RTG_AVI_BYTES]u8, into: *tags.RtgAmdPipe) i32 {
+    into.* = .{};
+    into.pipe = engine.pipe;
+    into.width = new.width;
+    into.height = new.height;
+    if (!controller.running) return err.RTGERR_NOT_SUPPORTED;
+    var stream: Stream = .{};
+    const made = fresh(engine, on, &stream);
+    if (made != err.RTGERR_OK) return made;
+    const turned = retarget(&stream, new, hdmi, avi);
+    if (turned != err.RTGERR_OK) return turned;
+    into.front = stream.front;
+    into.back = stream.back;
+    into.phy = stream.phy;
+    into.link = if (hdmi) tags.RTG_AMD_LINK_HDMI else tags.RTG_AMD_LINK_DVI;
+    into.pixel_khz = stream.pixel_100hz / 10;
+    into.symbol_khz = stream.symbol_khz;
+    into.transmitter_revision = stream.transmitter_revision;
+    read(engine, &stream, &into.before);
+    into.stage = tags.RTG_AMD_PIPE_TAKEN;
+
+    const started = engine.sys.UptimeUs();
+    connect(engine, &stream);
+    into.stage = tags.RTG_AMD_PIPE_DOWN;
+    const came_up = up(engine, controller, &stream, new, &into.stage);
+    into.down_us = @intCast(@min(engine.sys.UptimeUs() - started, 0xffff_ffff));
+    read(engine, &stream, &into.after);
+    if (came_up != err.RTGERR_OK) {
+        var back: u32 = 0;
+        _ = down(engine, controller, &stream, true, &back);
+        disconnect(engine, &stream);
+        return came_up;
+    }
+    into.underflow = shortOf(engine, &stream);
+    return err.RTGERR_OK;
+}
+
+/// The stream for a pipe lit from cold, into `into`: the engine's pipe
+/// and fetcher, and the connector `on`'s PHY with the front end and back
+/// end of its number; the front end's controls as `connect` writes them -
+/// RGB at 8 bits a colour from the pipe, the stereo sync from the pipe
+/// and gated - its FIFO's to start reading at 7 with a pixel a clock, and
+/// what else of it, of the back end and of the PHY's PLL `up` puts back,
+/// as it stands. RTGERR_OK; RTGERR_NOT_SUPPORTED for a connector whose
+/// link is not TMDS or a PHY this does not reach; RTGERR_IN_USE where the
+/// pipe's timing generator runs, the back end is on or takes a front end,
+/// or another back end takes the front end.
+fn fresh(engine: dcn.Engine, on: monitor.Connector, into: *Stream) i32 {
+    into.* = .{};
+    if (!on.found or !monitor.carriesTmds(on)) return err.RTGERR_NOT_SUPPORTED;
+    var listed: amdgpu.GPUConnector = .{};
+    if (!engine.gpu.GetGPUConnector(on.index, &listed) or listed.phy >= phypll_resync.len) return err.RTGERR_NOT_SUPPORTED;
+    const pipe = engine.pipe;
+    const link = listed.phy;
+    if (runs(engine, pipe)) return err.RTGERR_IN_USE;
+    if (linkAt(engine, link, dig_back_enable).* & back_enable != 0) return err.RTGERR_IN_USE;
+    if (linkAt(engine, link, dig_back).* & back_fronts_mask != 0) return err.RTGERR_IN_USE;
+    if (backOf(engine, link) != null) return err.RTGERR_IN_USE;
+
+    into.pipe = pipe;
+    into.front = link;
+    into.back = link;
+    into.phy = link;
+    into.fetcher = engine.fetcher;
+    into.hpd_select = if (on.hpd_line == monitor.no_line) 0 else @intCast(on.hpd_line + 1);
+    into.connector_object = @truncate(listed.object);
+    into.encoder_object = @truncate(listed.encoder);
+    into.transmitter_revision = transmitterRevision(engine);
+    into.front_control = frontFor(linkAt(engine, link, dig_front).*, pipe);
+    into.fifo = fifoFor(linkAt(engine, link, dig_fifo).*);
+    into.back_control = linkAt(engine, link, dig_back).*;
+    into.resync = clockAt(engine, phypll_resync[link]).*;
+    for (kept, &into.kept) |offset, *value| value.* = linkAt(engine, link, offset).*;
+    return err.RTGERR_OK;
+}
+
+/// A front end's control `front` as a pipe lit from cold has it: its
+/// pixels from `pipe`, RGB at 8 bits a colour, its stereo sync from the
+/// pipe and gated.
+fn frontFor(front: u32, pipe: u32) u32 {
+    return (front & ~(front_source_mask | front_stereo_mask | front_packing)) | pipe | pipe << front_stereo_shift | front_stereo_gate;
+}
+
+/// A front end's FIFO control `fifo` as a pipe lit from cold has it:
+/// read from 7 on, a pixel a clock, stopped until `up` starts it.
+fn fifoFor(fifo: u32) u32 {
+    return (fifo & ~(fifo_start_mask | fifo_two_pixels | fifo_enable | fifo_reset)) | fifo_start_level;
+}
+
+/// What a pipe lit from cold needs that `up` does not write, as the
+/// file's header says.
+fn connect(engine: dcn.Engine, stream: *const Stream) void {
+    outputAt(engine, stream.pipe, optc_source).* = source_one | stream.pipe << source_first_shift;
+    const control = pipeAt(engine, stream.pipe, otg_control);
+    control.* = (control.* & ~disable_point_mask) | disable_at_blank;
+    at(engine, opp_pipe_control + stream.pipe * opp_stride).* |= opp_clock_enable;
+    linkAt(engine, stream.front, dig_front).* = stream.front_control;
+    linkAt(engine, stream.front, dig_fifo).* = stream.fifo;
+    const pattern = linkAt(engine, stream.front, clock_pattern);
+    pattern.* = (pattern.* & ~clock_pattern_mask) | tmds_clock_pattern;
+}
+
+/// What `connect` switched on, off again once the pipe is down: the
+/// output pipe's clock, and the output's source none.
+fn disconnect(engine: dcn.Engine, stream: *const Stream) void {
+    at(engine, opp_pipe_control + stream.pipe * opp_stride).* &= ~opp_clock_enable;
+    outputAt(engine, stream.pipe, optc_source).* = source_none;
+}
+
+/// A pipe lit from cold taken down for good: the stream taken (`take`)
+/// at the board's mode's `pixel_clock_hz`, the pipe down (`down`) - an
+/// HDMI monitor muted, the timing generator stopped, the link let go of,
+/// the PHY off and its PLL powered down - and the output's clock off and
+/// its source none (`disconnect`). RTGERR_OK; why the stream is not one
+/// this takes, with nothing done; RTGERR_TIMEOUT where a step did not
+/// finish, `stage` saying how far it got. The fetcher and its blender
+/// stage are the caller's, taken down before. The controller runs.
+pub fn darken(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Connector, pixel_clock_hz: u32, stage: *u32) i32 {
+    stage.* = tags.RTG_AMD_PIPE_NONE;
+    if (!controller.running) return err.RTGERR_NOT_SUPPORTED;
+    var stream: Stream = .{};
+    const taken = take(engine, on, pixel_clock_hz, &stream);
+    if (taken != err.RTGERR_OK) return taken;
+    stage.* = tags.RTG_AMD_PIPE_TAKEN;
+    const went_down = down(engine, controller, &stream, false, stage);
+    if (went_down != err.RTGERR_OK) return went_down;
+    disconnect(engine, &stream);
+    return err.RTGERR_OK;
 }
 
 test "an infoframe's words: its header, then its checksum and body" {
@@ -865,6 +1065,19 @@ test "a stream turned to HDMI sends its infoframe each frame, one to DVI none" {
     try testing.expectEqual(mode_dvi, (stream.back_control & back_mode_mask) >> back_mode_shift);
     try testing.expectEqual(@as(u32, 0x88888888), stream.kept[keptAt(hdmi_generic)]);
     try testing.expect(stream.avi == null);
+}
+
+test "a front end as a pipe lit from cold has it" {
+    const testing = @import("std").testing;
+    // The NucBox's HDMI link, front end 1 as the firmware leaves it, for
+    // pipe 1: its pixels and its stereo sync from the pipe, the sync
+    // gated; one that packed 4:2:2 from pipe 3 goes back to RGB.
+    try testing.expectEqual(@as(u32, 0x0000_0111), frontFor(0x0000_0000, 1));
+    try testing.expectEqual(@as(u32, 0x0100_0122), frontFor(0x5100_0033, 2));
+    // Its FIFO, 0x1c as it is left: read from 7 on, stopped; one that
+    // ran with two pixels a clock from 3 on, the same.
+    try testing.expectEqual(@as(u32, 0x0000_001c), fifoFor(0x0000_001c));
+    try testing.expectEqual(@as(u32, 0x0010_001c), fifoFor(0x0010_010f));
 }
 
 test "the pixel clock grows with the deep colour" {
