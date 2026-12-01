@@ -260,7 +260,11 @@ pub const RTGCTRL_AMD_PIPE: u32 = RTGCTRL_DRIVER + 40;
 /// `value` an `*RtgAmdPipe`: what the board's last mode set did - the
 /// pipe taken down and brought up in a mode the library asked for, as
 /// RTGCTRL_AMD_PIPE fills it in, with the mode's picture and whether the
-/// fetcher or the output ran short of pixels three frames after. `stage`
+/// fetcher or the output ran short of pixels three frames after. On
+/// DisplayPort the timing generator goes down and up with the link, and
+/// the link is trained at the slowest rate that carries the mode's
+/// pixels, on the fewest lanes at that rate, `training` saying how.
+/// `stage`
 /// RTG_AMD_PIPE_NONE before the first. RTGERR_OK.
 pub const RTGCTRL_AMD_MODE: u32 = RTGCTRL_DRIVER + 41;
 /// `value` which jobs the board's engines take from now on - the graphics
@@ -453,7 +457,9 @@ pub const RtgAmdEdid = extern struct {
 /// stream set up - on DisplayPort, the front end connected - the PHY on,
 /// a DisplayPort link trained, the pipe up. DisplayPort's link goes
 /// through the stream taken, muted, the PHY off, down, the stream set
-/// up, the PHY on, trained and up.
+/// up, the PHY on, trained and up; in a mode set, through the timing
+/// generator stopped after the PHY off, and its clocks on and it started
+/// before the stream is set up.
 pub const RTG_AMD_PIPE_NONE: u32 = 0;
 pub const RTG_AMD_PIPE_TAKEN: u32 = 1;
 pub const RTG_AMD_PIPE_MUTED: u32 = 2;
@@ -517,8 +523,9 @@ pub const RtgAmdTraining = extern struct {
 };
 
 /// The pipe taken down and up by RTGCTRL_AMD_PIPE, filled in: how far it
-/// got (RTG_AMD_PIPE_*); the pipe, the link's front and back end and the
-/// PHY; the link's kind (RTG_AMD_LINK_*), its deep colour (0 for 8 bits
+/// got (RTG_AMD_PIPE_*); the pipe, the link's front and back end, the PHY
+/// and on DisplayPort the AUX channel its sink is on (RTGCTRL_AMD_AUX's
+/// `instance`); the link's kind (RTG_AMD_LINK_*), its deep colour (0 for 8 bits
 /// a colour, 1 for 10, 2 for 12, 3 for 16), the mode's pixel clock and
 /// the PHY's symbol clock in kHz; the revision of the BIOS's transmitter
 /// table; how long the pipe was down in microseconds; the pipe's
@@ -531,6 +538,7 @@ pub const RtgAmdPipe = extern struct {
     front: u32 = 0,
     back: u32 = 0,
     phy: u32 = 0,
+    aux: u32 = 0,
     link: u32 = 0,
     deep_color: u32 = 0,
     pixel_khz: u32 = 0,

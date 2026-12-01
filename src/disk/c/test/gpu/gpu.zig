@@ -26,8 +26,9 @@
 //! the command tables the display's pipe is switched with and of each
 //! data table it lists, and the display's connectors as amdgpu.resource read
 //! them from it (GetGPUConnector) - each one's kind, the PHY that drives
-//! it, its DDC line and its hot-plug pin, and whether it is a USB-C
-//! socket. Nothing is written to the device, and no watchdog is wanted.
+//! it, its DDC line and its hot-plug pin, whether it is a USB-C socket
+//! and the fastest a lane of it is wired for. Nothing is written to the
+//! device, and no watchdog is wanted.
 //!
 //! CLOCKS has the display's board ("amd.0") ask the device's power
 //! manager, through the display's own mailbox, for its firmware's
@@ -140,10 +141,13 @@
 //! board's modes made again of what the monitor names - all it can make
 //! while the display controller runs, the one it scans where it does
 //! not. Each mode is shown with a picture of its own size: eight bars of
-//! colour, a white frame round the edge. Printed for each are the mode, how its set went
-//! (RTGCTRL_AMD_MODE: the link, the pixel clock, how far it got, how long
-//! the pipe was down, whether the fetcher or the output ran short of
-//! pixels) and the picture's checksum read twice, a few frames after the
+//! colour, a white frame round the edge. Printed for each are the mode,
+//! how its set went (RTGCTRL_AMD_MODE: the link, the pixel clock, how far
+//! it got, how long the pipe was down, whether the fetcher or the output
+//! ran short of pixels - on DisplayPort the link's rate and lanes and
+//! whether it trained, a link that did not counted as a mode that
+//! failed)
+//! and the picture's checksum read twice, a few frames after the
 //! show and again more than a frame later, which should be the same; then
 //! the display's clocks (RTGCTRL_AMD_CLOCKS): the display clock as it
 //! runs, what the board asked for it, the pipes' clock, each pipe's share
@@ -155,7 +159,12 @@
 //! run short of pixels - until its driver clears them, of every fetcher
 //! that fetches and every pipe that runs, the board's and the others' -
 //! are read before the hold and after it: one that came meanwhile is
-//! printed and counts as a failure, one there before is printed too.
+//! printed and counts as a failure, one there before is printed too. On
+//! DisplayPort the sink's status (200h-207h) is read after the hold, by
+//! its AUX channel's engine: a sink whose lanes are not all locked and
+//! aligned, or whose port is not in sync with the stream, counts as a
+//! failure - a sink takes a moment to sync to a new stream, and a
+//! monitor showing another of its inputs may not sync to it at all.
 //! Ctrl-C stops after the mode shown. The watchdog is armed for it and
 //! fed after each mode.
 //!
@@ -595,7 +604,7 @@ const graphics_library = sdk.graphics;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 
 pub const COMMAND_NAME = "Gpu";
-const VERSION_STRING = "\x00$VER: Gpu 1.47 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Gpu 1.48 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K,USBC/S,PHY/K/N,SET/K/N,BITS/K/N";
@@ -814,11 +823,16 @@ fn bios(dl: *DosBase, ab: *AMDGPUBase) i32 {
     while (ab.GetGPUConnector(index, &connector)) : (index += 1) {
         const phy: u32 = if (connector.phy == amdgpu.GPULINE_NONE) '?' else 'A' + connector.phy;
         const usb_c: [*:0]const u8 = if (connector.usb_c != 0) ", a USB-C socket" else "";
-        _ = Printf(dl, "Connector %u: %s %u on PHY %c, DDC line 0x%02x, hot plug 0x%02x (object 0x%04x, encoder 0x%04x)%s\n", .{
+        _ = Printf(dl, "Connector %u: %s %u on PHY %c, DDC line 0x%02x, hot plug 0x%02x (object 0x%04x, encoder 0x%04x)%s", .{
             index,         kindName(connector.kind), connector.number, phy,
             connector.ddc, connector.hpd,            connector.object, connector.encoder,
             usb_c,
         });
+        if (connector.most_mbps != 0) {
+            _ = Printf(dl, ", up to %u Mbit/s a lane\n", .{connector.most_mbps});
+        } else {
+            _ = Printf(dl, ", no speed given\n", .{});
+        }
     }
     if (index == 0) _ = Printf(dl, "The video BIOS lists no connectors this reads\n", .{});
     return dos.RETURN_OK;
@@ -1445,6 +1459,18 @@ fn everyMode(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo
                 @as([*:0]const u8, if (account.underflow & rtg.tags.RTG_AMD_UNDERFLOW_FETCHER != 0) ", the fetcher ran short" else if (account.underflow != 0) ", the output ran short" else ""),
             });
             if (account.underflow != 0) failed += 1;
+            if (account.link == rtg.tags.RTG_AMD_LINK_DP) {
+                const training = &account.training;
+                const trained = training.result == rtg.tags.RTG_AMD_TRAINING_OK;
+                _ = Printf(dl, "link %u Mbit/s a lane on %u lanes, %s in %u attempts, %u us; ", .{
+                    training.rate * 270,
+                    training.lanes,
+                    @as([*:0]const u8, if (trained) "trained" else "NOT trained"),
+                    training.attempts,
+                    training.us,
+                });
+                if (!trained) failed += 1;
+            }
         }
         // Read a few frames on, then again more than a frame later.
         var first: rtg.tags.RtgAmdCrc = .{};
@@ -1466,6 +1492,7 @@ fn everyMode(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo
         const came = shortNotes(engine) & ~noted;
         sayShort(dl, seconds, came, noted);
         if (came != 0) failed += 1;
+        if (account.link == rtg.tags.RTG_AMD_LINK_DP and !sinkSays(dl, rb, board, &account)) failed += 1;
     }
 
     // The mode it was in, showing what it showed - or, where it showed
@@ -1512,6 +1539,47 @@ fn clocksLine(dl: *DosBase, rb: *RtgBase, board: *rtg.RtgBoard) void {
         set[6],
         @as([*:0]const u8, if (found.self_refresh != 0) "allowed" else "forbidden"),
     });
+}
+
+/// A DisplayPort sink's status (200h-207h) after a mode was held, read
+/// by the AUX engine of the channel `account` names and printed on a
+/// line: whether it takes the stream (`sinkTakes`), what it does not.
+fn sinkSays(dl: *DosBase, rb: *RtgBase, board: *rtg.RtgBoard, account: *const rtg.tags.RtgAmdPipe) bool {
+    var request: rtg.tags.RtgAmdAux = .{
+        .instance = account.aux,
+        .address = dpcd_sink_count,
+        .length = 8,
+    };
+    const asked = rb.BoardControl(board, rtg.tags.RTGCTRL_AMD_AUX, @bitCast(@intFromPtr(&request)));
+    if (asked != rtg.errors.RTGERR_OK or request.result != rtg.tags.RTG_AMD_AUX_OK or request.replied < 8) {
+        _ = Printf(dl, "    the sink's status not read (error %ld, AUX result %u)\n", .{ @as(i64, asked), request.result });
+        return false;
+    }
+    const status = request.data[0..8];
+    const takes = sinkTakes(status, account.training.lanes);
+    _ = Printf(dl, "    the sink %s: %02x %02x %02x %02x\n", .{
+        @as([*:0]const u8, if (takes) "locked and in sync" else "NOT in sync"),
+        @as(u32, status[2]),
+        @as(u32, status[3]),
+        @as(u32, status[4]),
+        @as(u32, status[5]),
+    });
+    return takes;
+}
+
+/// Where a DisplayPort sink's status starts in its DPCD.
+const dpcd_sink_count = 0x200;
+
+/// Whether a DisplayPort sink's status (200h-207h) says it takes the
+/// stream: on each of its `lanes` lanes the clock recovered, the lane
+/// equalized and its symbols locked; the lanes aligned; its port in sync.
+fn sinkTakes(status: *const [8]u8, lanes: u32) bool {
+    if (lanes == 0 or lanes > 4) return false;
+    for (0..lanes) |lane| {
+        const nibble = status[2 + lane / 2] >> @intCast(4 * (lane % 2)) & 0xf;
+        if (nibble & 0x7 != 0x7) return false;
+    }
+    return status[4] & 0x1 != 0 and status[5] & 0x1 != 0;
 }
 
 /// The most modes MODES goes through.

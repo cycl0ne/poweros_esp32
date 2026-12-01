@@ -44,30 +44,51 @@
 //! at RBR whether or not - the back end sends the stream's idle pattern -
 //! its training done, its framing and scrambler as a stream has them -
 //! and 5 ms after a training the sink's status is read again, every lane
-//! still locked. A training that fails has the PHY switched off and the
-//! same settings tried again 100, 150 and 200 ms later, four times in
-//! all; the last leaves the PHY on.
+//! still locked. A training that fails is said on the log - what it
+//! ended in, its rounds, the drive and the sink's status - and has the
+//! PHY switched off and the same settings tried again 100, 150 and 200
+//! ms later, four times in all; the last leaves the PHY on.
 //!
 //! **The stream** on the front end's DisplayPort block (`blank`,
 //! `unblank`): stopped at the next vertical blank and waited for, its
 //! steering FIFO held in reset, and 60 ms let pass, sent or not - some
-//! sinks need the time to see it gone. Sent again: one pixel a clock, its M and N - N
-//! 0x8000, M the pixel clock to the link's symbol clock as N, measured
-//! on by the hardware from there - written, the stream waited for to be
-//! off, its steering FIFO reset, and the stream switched on, which the
-//! hardware does at the next frame; the front end's FIFO is started
-//! after it, by the caller.
+//! sinks need the time to see it gone. Sent again: one pixel a clock,
+//! its M and N - N 0x8000, M the pixel clock to the link's symbol clock
+//! as N, measured on by the hardware from there - written, the stream
+//! waited for to be off, its steering FIFO reset, and the stream
+//! switched on, which the hardware does at the next frame; the front
+//! end's FIFO is started after it, by the caller.
+//!
+//! **The link's size** for a mode (`largest`, `pick`): the largest a
+//! link to the sink can be - the fastest rate and the most lanes the
+//! sink names (DPCD 001h, 002h), each rounded down to one a link has, at
+//! no more than the connector is wired for as the BIOS says it
+//! (GPUConnector): HBR3 where it says nothing or 8100 Mbit/s a lane,
+//! HBR2 where it says 5400, HBR where it says less - and
+//! within it the smallest that carries the mode's pixels at 24 bits
+//! each, the link carrying 8 bits a symbol: from one lane at RBR, the
+//! lanes doubled before the rate is raised.
+//!
+//! **The stream's attributes** (MSA, `tellTiming`): the line's and the
+//! frame's lengths, where the picture starts from the syncs, the syncs'
+//! widths and polarities - set where a pulse goes low - and the
+//! picture's size; MISC0 8 bits a colour, RGB, its range - limited
+//! (CEA) or full - as it was, which `tellRange` sets; MISC1 neither
+//! colorimetry in a VSC packet nor Y-only; the secondary data packets
+//! not split.
 //!
 //! Not done: a sink that asks to adjust the drive after its training
 //! (POST_LT_ADJ_REQ) is not granted it; FEC; 128b/132b links; repeaters.
 
 const sdk = @import("sdk");
+const exec = sdk.exec;
 const reg = sdk.hardware.mmio.reg;
 const tags = sdk.rtg.tags;
 const err = sdk.rtg.errors;
 const dcn = @import("dcn.zig");
 const dmub = @import("dmub.zig");
 const aux = @import("aux.zig");
+const mode = @import("mode.zig");
 
 // --- the sink's registers (its DPCD) --------------------------------------------------
 
@@ -83,10 +104,12 @@ const dpcd_lane_status = 0x202;
 const dpcd_source = 0x300;
 const dpcd_power = 0x600;
 
-/// In the receiver's capabilities: its DPCD revision, its most lanes
-/// with what it takes of training, its down-spread with the fourth
-/// pattern, and how long it wants between a pattern and its status read.
+/// In the receiver's capabilities: its DPCD revision, its fastest rate,
+/// its most lanes with what it takes of training, its down-spread with
+/// the fourth pattern, and how long it wants between a pattern and its
+/// status read.
 const caps_revision = 0;
+const caps_rate = 1;
 const caps_lanes = 2;
 const caps_spread = 3;
 const caps_interval = 0xe;
@@ -145,6 +168,16 @@ const dp_vid_timing = 0x2110;
 const dp_vid_n = 0x2111;
 const dp_vid_m = 0x2112;
 const dp_framing = 0x2113;
+/// The stream's attributes: MISC0 (in the colorimetry register's top
+/// byte), MISC1, the timing in four words, and the splitting of the
+/// secondary data packets.
+const dp_msa_colorimetry = 0x210a;
+const dp_msa_misc = 0x210e;
+const dp_msa_timing_totals = 0x214c;
+const dp_msa_timing_starts = 0x214d;
+const dp_msa_timing_syncs = 0x214e;
+const dp_msa_timing_size = 0x214f;
+const dp_sec_framing4 = 0x2130;
 const dp_phy_control = 0x2117;
 const dp_training_pattern = 0x2118;
 const dp_prbs = 0x211d;
@@ -174,6 +207,17 @@ const scrambler_advance: u32 = 1 << 4;
 const scrambler_count_mask: u32 = 0x3ff << 8;
 const scrambler_count: u32 = 0x1ff << 8;
 const back_enable: u32 = 1 << 0;
+/// MISC0's: 8 bits a colour, and the CEA range (limited); MISC1's:
+/// colorimetry in a VSC packet, Y-only; in the syncs' word, a pulse that
+/// goes low, the horizontal's 16 bits above the vertical's; the high
+/// half of a timing word; the secondary data packets split.
+const misc0_8_bits: u32 = 1 << 5 << 24;
+const misc0_limited: u32 = 1 << 3 << 24;
+const misc1_vsc: u32 = 1 << 6;
+const misc1_y_only: u32 = 1 << 7;
+const sync_goes_low: u32 = 1 << 15;
+const msa_high_shift = 16;
+const sdp_splitting: u32 = 1 << 0;
 
 /// The first M/N's N, as the stream is sent.
 const n_vid: u32 = 0x8000;
@@ -275,12 +319,67 @@ pub fn symbolKhz(rate: u8) u32 {
     return @as(u32, rate) * 27_000;
 }
 
-/// The sink on AUX line `line` read into `into`, for a link whose back
-/// end `back` sends: RTGERR_OK; RTGERR_IO where the sink's capabilities,
-/// link settings or source's bytes did not read; RTGERR_NOT_SUPPORTED
-/// for repeaters on its cable, a rate or lanes not taken, or lanes the
-/// back end does not send.
-pub fn readSink(engine: dcn.Engine, line: u32, back: u32, into: *Link) i32 {
+// --- the link's size -----------------------------------------------------------------
+
+/// A link's size: its rate (LINK_BW_SET) and its lanes.
+pub const Size = struct {
+    rate: u8 = 0,
+    lanes: u8 = 0,
+};
+
+/// The 8b/10b rates, slowest first - RBR, HBR, HBR2, HBR3 - and the lane
+/// counts; the speeds a connector's lanes are wired for, in Mbit/s, that
+/// HBR2 and HBR3 want.
+const rates = [_]u8{ rate_rbr, 0x0a, 0x14, 0x1e };
+const lane_counts = [_]u8{ 1, 2, 4 };
+const hbr2_mbps = 5400;
+const hbr3_mbps = 8100;
+
+/// The bits a pixel is sent in: 8 a colour, RGB.
+const pixel_bits = 24;
+
+/// The largest link to a sink with capabilities `caps`, through a
+/// connector whose lanes are wired for `most_mbps` (its GPUConnector, 0
+/// where the BIOS says nothing), as the file's header says: null where
+/// the sink names no rate or lane count a link has.
+pub fn largest(caps: *const [aux.receiver_caps_bytes]u8, most_mbps: u32) ?Size {
+    const wired: u8 = if (most_mbps == 0 or most_mbps >= hbr3_mbps) rates[3] else if (most_mbps >= hbr2_mbps) rates[2] else rates[1];
+    var size: Size = .{};
+    for (rates) |rate| {
+        if (rate <= caps[caps_rate] and rate <= wired) size.rate = rate;
+    }
+    for (lane_counts) |lanes| {
+        if (lanes <= caps[caps_lanes] & lanes_mask) size.lanes = lanes;
+    }
+    if (size.rate == 0 or size.lanes == 0) return null;
+    return size;
+}
+
+/// What a link of `size` carries, in kbit/s: its symbol clock times the
+/// 8 bits a symbol carries, on each lane.
+pub fn carriesKbps(size: Size) u64 {
+    return @as(u64, symbolKhz(size.rate)) * 8 * size.lanes;
+}
+
+/// The smallest link no larger than `most` that carries a stream at
+/// `pixel_hz`, as the file's header says: null where none does.
+pub fn pick(most: Size, pixel_hz: u32) ?Size {
+    const wanted: u64 = @as(u64, pixel_hz / 1000) * pixel_bits;
+    for (rates) |rate| {
+        if (rate > most.rate) break;
+        for (lane_counts) |lanes| {
+            if (lanes > most.lanes) break;
+            const size: Size = .{ .rate = rate, .lanes = lanes };
+            if (carriesKbps(size) >= wanted) return size;
+        }
+    }
+    return null;
+}
+
+/// The sink on AUX line `line` read into `into`: RTGERR_OK;
+/// RTGERR_IO where the sink's capabilities, link settings or source's
+/// bytes did not read; RTGERR_NOT_SUPPORTED for repeaters on its cable.
+pub fn readSink(engine: dcn.Engine, line: u32, into: *Link) i32 {
     into.* = .{ .line = line };
     var caps: aux.Capabilities = .{};
     aux.readCapabilities(engine, line, &caps);
@@ -295,9 +394,15 @@ pub fn readSink(engine: dcn.Engine, line: u32, back: u32, into: *Link) i32 {
     into.rate = settings[0];
     into.lanes = settings[1] & lanes_mask;
     into.spread = spread[0];
-    if (!takesRate(into.rate) or !takesLanes(into.lanes)) return err.RTGERR_NOT_SUPPORTED;
-    if ((at(engine, back, dp_config).* & lanes_field) + 1 != into.lanes) return err.RTGERR_NOT_SUPPORTED;
     return err.RTGERR_OK;
+}
+
+/// Whether the link `link` from back end `back` can be trained again as
+/// it was: its rate and lanes ones a link has, and the back end sending
+/// its lanes.
+pub fn trainedAsIs(engine: dcn.Engine, back: u32, link: *const Link) bool {
+    if (!takesRate(link.rate) or !takesLanes(link.lanes)) return false;
+    return (at(engine, back, dp_config).* & lanes_field) + 1 == link.lanes;
 }
 
 // --- the transmitter table ----------------------------------------------------------
@@ -628,6 +733,7 @@ pub fn train(engine: dcn.Engine, controller: *dmub.Controller, transmitter: Tran
         report.attempts += 1;
         outcome = attempt(engine, controller, transmitter, back, link, report);
         if (outcome == .table) return err.RTGERR_TIMEOUT;
+        if (outcome != .trained) sayFailed(engine, link, report, outcome);
         if (outcome == .trained or report.attempts == attempts) break;
         if (!phyOff(engine, controller, transmitter, back, link, &report.aux_failures)) return err.RTGERR_TIMEOUT;
         dcn.pause(engine.sys, wait);
@@ -645,6 +751,27 @@ pub fn train(engine: dcn.Engine, controller: *dmub.Controller, transmitter: Tran
     if (outcome != .trained) return err.RTGERR_IO;
     stage.* = tags.RTG_AMD_PIPE_TRAINED;
     return err.RTGERR_OK;
+}
+
+/// A training attempt that ended in `outcome`, not trained, said on the
+/// log: the attempt, the link, what it ended in, its rounds and the drive
+/// from `report`, and the sink's status (200h-207h) as it is read now.
+fn sayFailed(engine: dcn.Engine, link: *const Link, report: *tags.RtgAmdTraining, outcome: Outcome) void {
+    var status: [status_bytes]u8 = @splat(0);
+    _ = read(engine, link, dpcd_sink_count, &status, &report.aux_failures);
+    const ended: [*:0]const u8 = switch (outcome) {
+        .clock => "clock recovery failed",
+        .equalize => "equalization failed",
+        .lost => "the lanes were lost after it",
+        .trained, .table => "",
+    };
+    exec.kprintf(engine.sys, "%s: the link's training, attempt %d of %d at %d Mbit/s a lane on %d lanes: %s, after %d rounds of clock recovery and %d of equalization, drive %02x; the sink's status %02x %02x %02x %02x %02x %02x %02x %02x\n", .{
+        dcn.owner,            report.attempts,     @as(u32, attempts),  @as(u32, link.rate) * 270,
+        @as(u32, link.lanes), ended,               report.clock_rounds, report.equalize_rounds,
+        report.drive,         @as(u32, status[0]), @as(u32, status[1]), @as(u32, status[2]),
+        @as(u32, status[3]),  @as(u32, status[4]), @as(u32, status[5]), @as(u32, status[6]),
+        @as(u32, status[7]),
+    });
 }
 
 /// What the source told the sink of itself, told it again.
@@ -694,6 +821,29 @@ pub fn unblank(engine: dcn.Engine, front: u32, pixel_hz: u32, rate: u8) i32 {
     dcn.pause(engine.sys, 100);
     stream.* |= stream_enable;
     return if (stopped) err.RTGERR_OK else err.RTGERR_TIMEOUT;
+}
+
+/// The stream's attributes on front end `front` for a mode of
+/// `attributes`, as the file's header says: the sink reads them each
+/// frame, once the stream is sent.
+pub fn tellTiming(engine: dcn.Engine, front: u32, attributes: mode.Attributes) void {
+    const colorimetry = at(engine, front, dp_msa_colorimetry);
+    colorimetry.* = (colorimetry.* & misc0_limited) | misc0_8_bits;
+    at(engine, front, dp_msa_misc).* &= ~(misc1_vsc | misc1_y_only);
+    at(engine, front, dp_msa_timing_totals).* = attributes.h_total << msa_high_shift | attributes.v_total;
+    at(engine, front, dp_msa_timing_starts).* = attributes.h_start << msa_high_shift | attributes.v_start;
+    const h_low: u32 = if (attributes.h_sync_low) sync_goes_low else 0;
+    const v_low: u32 = if (attributes.v_sync_low) sync_goes_low else 0;
+    at(engine, front, dp_msa_timing_syncs).* = (h_low | attributes.h_sync) << msa_high_shift | v_low | attributes.v_sync;
+    at(engine, front, dp_msa_timing_size).* = attributes.width << msa_high_shift | attributes.height;
+    at(engine, front, dp_sec_framing4).* &= ~sdp_splitting;
+}
+
+/// The stream on front end `front` said to be in the limited (CEA) range,
+/// or the full, in its attributes' MISC0, from the next frame on.
+pub fn tellRange(engine: dcn.Engine, front: u32, limited: bool) void {
+    const colorimetry = at(engine, front, dp_msa_colorimetry);
+    colorimetry.* = (colorimetry.* & ~misc0_limited) | (if (limited) misc0_limited else 0);
 }
 
 /// The link's control and its stream's, for RtgAmdPipe's registers: the
@@ -799,4 +949,38 @@ test "the stream's M, the rates and lanes taken" {
     try testing.expect(takesRate(0x06) and takesRate(0x0a) and takesRate(0x14) and takesRate(0x1e));
     try testing.expect(!takesRate(0x00) and !takesRate(0x01));
     try testing.expect(takesLanes(4) and !takesLanes(3) and !takesLanes(0));
+}
+
+test "the largest link: the sink's rate and lanes rounded down, no faster than the connector" {
+    // The box's DELL U2715H: HBR2 on four lanes.
+    const monitor = [aux.receiver_caps_bytes]u8{ 0x12, 0x14, 0xc4, 0x01, 0x01, 0x01, 0x01, 0x81, 0x02, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    try testing.expectEqual(Size{ .rate = 0x14, .lanes = 4 }, largest(&monitor, 0).?);
+    try testing.expectEqual(Size{ .rate = 0x14, .lanes = 4 }, largest(&monitor, 8100).?);
+    try testing.expectEqual(Size{ .rate = 0x0a, .lanes = 4 }, largest(&monitor, 2700).?);
+    var faster = monitor;
+    faster[caps_rate] = 0x1e;
+    try testing.expectEqual(Size{ .rate = 0x1e, .lanes = 4 }, largest(&faster, 0).?);
+    try testing.expectEqual(Size{ .rate = 0x14, .lanes = 4 }, largest(&faster, 5400).?);
+    // A rate between the link's, and three lanes, rounded down.
+    var odd = monitor;
+    odd[caps_rate] = 0x0c;
+    odd[caps_lanes] = 0xc3;
+    try testing.expectEqual(Size{ .rate = 0x0a, .lanes = 2 }, largest(&odd, 0).?);
+    var slow = monitor;
+    slow[caps_rate] = 0x05;
+    try testing.expectEqual(@as(?Size, null), largest(&slow, 0));
+}
+
+test "the smallest link that carries a mode: lanes before rate" {
+    const most: Size = .{ .rate = 0x14, .lanes = 4 };
+    try testing.expectEqual(@as(u64, 17_280_000), carriesKbps(most));
+    // 2560x1440 at 241.5 MHz wants 5796 Mbit/s: more than RBR's four
+    // lanes, less than HBR's.
+    try testing.expectEqual(Size{ .rate = 0x0a, .lanes = 4 }, pick(most, 241_500_000).?);
+    try testing.expectEqual(Size{ .rate = 0x06, .lanes = 4 }, pick(most, 148_500_000).?);
+    try testing.expectEqual(Size{ .rate = 0x06, .lanes = 1 }, pick(most, 25_175_000).?);
+    try testing.expectEqual(Size{ .rate = 0x14, .lanes = 4 }, pick(most, 594_000_000).?);
+    try testing.expectEqual(@as(?Size, null), pick(most, 938_250_000));
+    // Within two lanes at HBR, 1920x1080 at 148.5 MHz goes faster.
+    try testing.expectEqual(Size{ .rate = 0x0a, .lanes = 2 }, pick(.{ .rate = 0x0a, .lanes = 2 }, 148_500_000).?);
 }

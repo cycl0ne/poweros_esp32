@@ -11,11 +11,13 @@
 //! the table of GPIO pins - another data table - turns into where the
 //! pins are: the register of the DDC's pin pair, and the hot-plug pin's
 //! register and bit. On a 1.4 table each path also points at its
-//! encoder's own records, whose capabilities record says whether the
-//! connector is a USB-C socket, its DisplayPort carried in USB-C's
-//! alternate mode; a 1.5 table has no such records. Read once, as the
-//! resource starts, into the base; GetGPUConnector answers from there.
-//! Nothing is written to the device.
+//! encoder's own records, whose capabilities record says how fast a lane
+//! of the connector is wired for - HBR3 enabled, HBR2 enabled, or
+//! neither - and whether the connector is a USB-C socket, its
+//! DisplayPort carried in USB-C's alternate mode; on a 1.5 table the
+//! speed is said in a record of the connector's own, in Mbit/s, and
+//! nothing says USB-C. Read once, as the resource starts, into the base;
+//! GetGPUConnector answers from there. Nothing is written to the device.
 //!
 //! Every offset is checked against the image's length before it is read,
 //! and a table of a version this does not know is passed over: the
@@ -100,16 +102,28 @@ const encoder_uniphy1 = 0x20;
 const encoder_uniphy2 = 0x21;
 const encoder_uniphy3 = 0x25;
 
-/// A record's kind, the kinds read, and the end of a list; where an
-/// encoder's capabilities record holds them and its size, and their bit
-/// for a USB-C socket.
+/// A record's kind, the kinds read, and the end of a list; where a
+/// connector's speed record (1.5) holds its speed, in Mbit/s a lane, and
+/// its size; where an encoder's capabilities record (1.4) holds them and
+/// its size, and their bits for HBR2 and HBR3 enabled and for a USB-C
+/// socket.
 const record_i2c = 1;
 const record_hpd = 2;
+const record_speed = 4;
 const record_encoder_caps = 20;
 const record_end = 0xFF;
+const speed_at = 2;
+const speed_record_bytes = 8;
 const caps_at = 2;
 const caps_record_bytes = 6;
+const caps_hbr2: u32 = 0x02;
+const caps_hbr3: u32 = 0x08;
 const caps_usb_c: u32 = 0x100;
+
+/// What a lane of HBR, HBR2 and HBR3 runs at, in Mbit/s.
+const hbr_mbps = 2700;
+const hbr2_mbps = 5400;
+const hbr3_mbps = 8100;
 
 /// The connectors of the device's image into the base, and on the boot's
 /// lines; nothing where there is no image.
@@ -153,7 +167,7 @@ pub fn read(image: []const u8) Read {
             .object = object,
             .encoder = encoder,
         };
-        if (records != 0) readRecords(image, table + records, &connector);
+        if (records != 0) readRecords(image, table + records, content, &connector);
         if (content == objects_older) {
             const encoder_records = half(image, path + path_encoder_records_at) orelse 0;
             if (encoder_records != 0) readEncoderRecords(image, table + encoder_records, &connector);
@@ -190,46 +204,67 @@ fn findPins(image: []const u8, table: usize, connector: *amdgpu.GPUConnector) vo
     }
 }
 
-/// What the records from `at` name: the DDC's I2C line and the hot-plug
-/// pin. A record that claims less than its own header, or runs past the
-/// image, ends the list, and so does a list that never ends.
-fn readRecords(image: []const u8, at: usize, connector: *amdgpu.GPUConnector) void {
-    var place = at;
-    var guard: u32 = 0;
-    while (guard < 64) : (guard += 1) {
-        const kind = byte(image, place) orelse return;
-        if (kind == record_end) return;
-        const size = byte(image, place + 1) orelse return;
-        if (size < 2 or place + size > image.len) return;
-        switch (kind) {
-            record_i2c => if (size >= 4) {
-                connector.ddc = image[place + 2];
+/// A record of a list: its kind, its size and where it starts.
+const Record = struct {
+    kind: u8,
+    size: u8,
+    at: usize,
+};
+
+/// The records of a list from `place`, one at a time (`next`). A record
+/// that claims less than its own header, or runs past the image, ends
+/// the list, and so does a list that never ends.
+const Records = struct {
+    image: []const u8,
+    place: usize,
+    guard: u32 = 0,
+
+    fn next(list: *Records) ?Record {
+        if (list.guard >= 64) return null;
+        list.guard += 1;
+        const kind = byte(list.image, list.place) orelse return null;
+        if (kind == record_end) return null;
+        const size = byte(list.image, list.place + 1) orelse return null;
+        if (size < 2 or list.place + size > list.image.len) return null;
+        const found: Record = .{ .kind = kind, .size = size, .at = list.place };
+        list.place += size;
+        return found;
+    }
+};
+
+/// What the connector's records from `at` name: the DDC's I2C line and
+/// the hot-plug pin, and on a 1.5 table (`content`) how fast a lane of
+/// it is wired for.
+fn readRecords(image: []const u8, at: usize, content: u8, connector: *amdgpu.GPUConnector) void {
+    var list: Records = .{ .image = image, .place = at };
+    while (list.next()) |record| {
+        switch (record.kind) {
+            record_i2c => if (record.size >= 4) {
+                connector.ddc = image[record.at + 2];
             },
-            record_hpd => if (size >= 4) {
-                connector.hpd = image[place + 2];
+            record_hpd => if (record.size >= 4) {
+                connector.hpd = image[record.at + 2];
+            },
+            record_speed => if (content == objects_newer and record.size >= speed_record_bytes) {
+                connector.most_mbps = word(image, record.at + speed_at).?;
             },
             else => {},
         }
-        place += size;
     }
 }
 
-/// What the encoder's records from `at` say, on a 1.4 table: whether the
-/// connector is a USB-C socket, in its capabilities record. A list read
-/// as `readRecords` reads one.
+/// What the encoder's records from `at` name, on a 1.4 table, from its
+/// first capabilities record: how fast a lane of its connector is wired
+/// for - HBR3 where it enables HBR3, HBR2 where it enables HBR2, HBR
+/// otherwise - and whether the connector is a USB-C socket.
 fn readEncoderRecords(image: []const u8, at: usize, connector: *amdgpu.GPUConnector) void {
-    var place = at;
-    var guard: u32 = 0;
-    while (guard < 64) : (guard += 1) {
-        const kind = byte(image, place) orelse return;
-        if (kind == record_end) return;
-        const size = byte(image, place + 1) orelse return;
-        if (size < 2 or place + size > image.len) return;
-        if (kind == record_encoder_caps and size >= caps_record_bytes) {
-            const caps = word(image, place + caps_at).?;
-            connector.usb_c = @intFromBool(caps & caps_usb_c != 0);
-        }
-        place += size;
+    var list: Records = .{ .image = image, .place = at };
+    while (list.next()) |record| {
+        if (record.kind != record_encoder_caps or record.size < caps_record_bytes) continue;
+        const caps = word(image, record.at + caps_at).?;
+        connector.most_mbps = if (caps & caps_hbr3 != 0) hbr3_mbps else if (caps & caps_hbr2 != 0) hbr2_mbps else hbr_mbps;
+        connector.usb_c = @intFromBool(caps & caps_usb_c != 0);
+        return;
     }
 }
 
@@ -297,6 +332,7 @@ fn tell(sys: *sdk.interface.exec.ExecBase, found: *const Read) void {
             connector.encoder,
             @as([*:0]const u8, if (connector.usb_c != 0) ", a USB-C socket" else ""),
         });
+        if (connector.most_mbps != 0) exec.kprintf(sys, "%s:     its lanes wired for up to %d Mbit/s\n", .{ owner, connector.most_mbps });
     }
 }
 
@@ -311,8 +347,9 @@ fn half(image: []const u8, at: usize) ?u16 {
 }
 
 fn word(image: []const u8, at: usize) ?u32 {
-    if (at + 4 > image.len) return null;
-    return @as(u32, half(image, at).?) | @as(u32, half(image, at + 2).?) << 16;
+    const low = half(image, at) orelse return null;
+    const high = half(image, at + 2) orelse return null;
+    return @as(u32, low) | @as(u32, high) << 16;
 }
 
 // --- tests ------------------------------------------------------------------------
@@ -355,7 +392,10 @@ fn makeImage(room: []u8) void {
     room[records + 4] = record_hpd;
     room[records + 5] = 4;
     room[records + 6] = 3;
-    room[records + 8] = record_end;
+    room[records + 8] = record_speed;
+    room[records + 9] = speed_record_bytes;
+    put16(room, records + 10, 5940);
+    room[records + 16] = record_end;
     // The pins: a generic one, the hot-plug pin 3, the DDC pair 0x92.
     const pins = 0x380;
     put16(room, data_tables + data_tables_first + gpio_pins_index * 2, pins);
@@ -382,9 +422,45 @@ test "the connectors are read with their PHYs, DDC lines and hot-plug pins" {
     try testing.expectEqual(@as(u32, 1), found.list[0].phy);
     try testing.expectEqual(@as(u32, 0x92), found.list[0].ddc);
     try testing.expectEqual(@as(u32, 3), found.list[0].hpd);
+    try testing.expectEqual(@as(u32, 5940), found.list[0].most_mbps);
     try testing.expectEqual(amdgpu.GPUCONNECTOR_DISPLAYPORT, found.list[1].kind);
     try testing.expectEqual(@as(u32, 2), found.list[1].phy);
     try testing.expectEqual(amdgpu.GPULINE_NONE, found.list[1].ddc);
+    try testing.expectEqual(@as(u32, 0), found.list[1].most_mbps);
+}
+
+test "on a 1.4 table the encoder's capabilities say how fast a lane is wired, not a speed record" {
+    var room: [1024]u8 = undefined;
+    makeImage(&room);
+    room[0x300 + objects_content_at] = objects_older;
+    // The connector's speed record is one of 1.5's: passed over.
+    try testing.expectEqual(@as(u32, 0), read(&room).list[0].most_mbps);
+    const first = 0x300 + objects_first_path;
+    put16(&room, first + path_encoder_records_at, 0x60);
+    const caps = 0x300 + 0x60;
+    room[caps] = record_encoder_caps;
+    room[caps + 1] = caps_record_bytes;
+    put16(&room, caps + caps_at, caps_hbr2 | caps_hbr3);
+    room[caps + caps_record_bytes] = record_end;
+    try testing.expectEqual(@as(u32, 8100), read(&room).list[0].most_mbps);
+    put16(&room, caps + caps_at, caps_hbr2);
+    try testing.expectEqual(@as(u32, 5400), read(&room).list[0].most_mbps);
+    put16(&room, caps + caps_at, 0x01);
+    try testing.expectEqual(@as(u32, 2700), read(&room).list[0].most_mbps);
+    // The other path has no encoder records.
+    try testing.expectEqual(@as(u32, 0), read(&room).list[1].most_mbps);
+    // A record too short for its capabilities is passed over.
+    room[caps + 1] = caps_record_bytes - 2;
+    room[caps + caps_record_bytes - 2] = record_end;
+    try testing.expectEqual(@as(u32, 0), read(&room).list[0].most_mbps);
+}
+
+test "a speed record shorter than its speed names none" {
+    var room: [1024]u8 = undefined;
+    makeImage(&room);
+    room[0x340 + 9] = speed_record_bytes - 2;
+    room[0x340 + 14] = record_end;
+    try testing.expectEqual(@as(u32, 0), read(&room).list[0].most_mbps);
 }
 
 test "a connector's lines are found in the table of GPIO pins" {
@@ -419,6 +495,7 @@ test "a 1.4 table's encoder records say which connector is a USB-C socket" {
     room[records + caps_record_bytes] = record_end;
     const found = read(&room);
     try testing.expectEqual(@as(u32, 1), found.list[1].usb_c);
+    try testing.expectEqual(@as(u32, 8100), found.list[1].most_mbps);
     try testing.expectEqual(@as(u32, 0), found.list[0].usb_c);
     // Capabilities without the bit: a DisplayPort socket of its own.
     put16(&room, records + caps_at, 0x0008);

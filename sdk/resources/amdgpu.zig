@@ -450,7 +450,9 @@ pub const GPUCONNECTORS_MAX = 8;
 /// engine's own layout's to say. `usb_c` is 1 where the encoder's
 /// capabilities say the connector is a USB-C socket, its DisplayPort
 /// carried in USB-C's alternate mode: a 1.4 table's encoder records say
-/// so, a 1.5 table's nothing.
+/// so, a 1.5 table's nothing. Last, the fastest a lane of the connector
+/// is wired for, in Mbit/s, as the BIOS says it - on DisplayPort 8100
+/// for HBR3, 5400 for HBR2, 2700 for HBR - or 0 where it says nothing.
 pub const GPUConnector = extern struct {
     kind: u32 = GPUCONNECTOR_OTHER,
     number: u32 = 0,
@@ -463,6 +465,7 @@ pub const GPUConnector = extern struct {
     hpd_pin: u32 = 0,
     hpd_pin_bit: u32 = 0,
     usb_c: u32 = 0,
+    most_mbps: u32 = 0,
 };
 
 pub const AMDGPUBase = @import("../interface/amdgpu.zig").AMDGPUBase;

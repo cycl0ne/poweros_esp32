@@ -51,6 +51,14 @@ pub const Connector = struct {
     ddc_line: u32 = no_line,
     hpd_line: u32 = no_line,
     adaptor: Adaptor = .{},
+    /// The fastest its lanes are wired for, in Mbit/s, as the BIOS says
+    /// (GPUConnector); 0 where it says nothing.
+    most_mbps: u32 = 0,
+    /// A DisplayPort sink's capabilities (DPCD 000h-00Fh) as `detect`
+    /// last read them - all 0 where they did not read - and whether
+    /// repeaters are on its cable.
+    receiver: [aux.receiver_caps_bytes]u8 = @splat(0),
+    repeaters: bool = false,
 };
 
 /// Connector `index` as the BIOS lists it, with its lines: not found
@@ -64,6 +72,7 @@ pub fn connector(engine: dcn.Engine, index: u32) Connector {
         .kind = listed.kind,
         .ddc_line = i2c.lineOf(engine, listed) orelse no_line,
         .hpd_line = hpd.lineOf(engine, listed) orelse no_line,
+        .most_mbps = listed.most_mbps,
     };
 }
 
@@ -166,11 +175,16 @@ pub fn readsOverAux(on: Connector) bool {
 /// whichever way it speaks - over the DDC line behind an adaptor the
 /// connector holds, over the AUX channel from a DisplayPort sink; 0 for a
 /// connector that speaks neither.
-fn readEdid(engine: dcn.Engine, on: Connector, into: []u8) u32 {
-    if (readsOverI2c(on)) return i2c.readEdid(engine, on.ddc_line, into).bytes;
-    if (readsOverAux(on)) {
+fn readEdid(engine: dcn.Engine, on: *Connector, into: []u8) u32 {
+    if (readsOverI2c(on.*)) return i2c.readEdid(engine, on.ddc_line, into).bytes;
+    if (readsOverAux(on.*)) {
         var caps: aux.Capabilities = .{};
-        return readOverAux(engine, on, &caps, into).bytes;
+        const read = readOverAux(engine, on.*, &caps, into);
+        if (aux.went(caps.reply)) {
+            on.receiver = caps.receiver;
+            on.repeaters = aux.repeaters(&caps.repeaters) != 0;
+        }
+        return read.bytes;
     }
     return 0;
 }
@@ -246,13 +260,16 @@ pub fn present(engine: dcn.Engine, on: Connector) ?bool {
 
 /// The board's `detect`: whether a monitor is on the connector, and its
 /// EDID into the library's buffer; the adaptor on a DisplayPort socket
-/// kept in `on`, none where nothing is sensed. RTGERR_NOT_SUPPORTED where
-/// the board has no connector the BIOS lists.
+/// kept in `on`, none where nothing is sensed, and a DisplayPort sink's
+/// capabilities, read before its EDID. RTGERR_NOT_SUPPORTED where the
+/// board has no connector the BIOS lists.
 pub fn detect(engine: dcn.Engine, on: *Connector, into: *rtg.modes.RtgDetect) i32 {
     if (!on.found) return err.RTGERR_NOT_SUPPORTED;
     into.edid_size = 0;
     into.present = 0;
     on.adaptor = .{};
+    on.receiver = @splat(0);
+    on.repeaters = false;
     const sensed = present(engine, on.*);
     if (sensed == false) return err.RTGERR_OK;
     on.adaptor = adaptorOn(engine, on.*);
@@ -264,7 +281,7 @@ pub fn detect(engine: dcn.Engine, on: *Connector, into: *rtg.modes.RtgDetect) i3
         into.present = @intFromBool(sensed == true);
         return err.RTGERR_OK;
     }
-    const bytes = readEdid(engine, on.*, into.edid[0..into.edid_max]);
+    const bytes = readEdid(engine, on, into.edid[0..into.edid_max]);
     into.edid_size = bytes;
     into.present = @intFromBool(sensed == true or bytes != 0);
     return err.RTGERR_OK;

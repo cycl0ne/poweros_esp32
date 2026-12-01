@@ -916,7 +916,8 @@ driver's under the system's tick is, rather than kept by the tick.
 `RTGCTRL_AMD_MODE` fills an `RtgAmdPipe` with what the last mode set did
 (see the board below): the picture's size, the link's kind, the clocks,
 how far it got, how long the pipe was down, and whether the fetcher or
-the output ran short of pixels in the three frames after it.
+the output ran short of pixels in the three frames after it - on
+DisplayPort also the link's training and the AUX channel of the sink.
 `C:test/Gpu MODES [HOLD n]` shows every mode the board offers in turn,
 each with a test picture of its size, and prints that and the picture's
 checksum for each, holds it `n` seconds and says whether any fetcher or
@@ -1821,10 +1822,11 @@ DisplayPort socket an adaptor for HDMI or DVI is plugged into, the link
 through it is DVI, as on a DVI connector - no faster than the adaptor
 takes, where it says it takes less - and the monitor behind it is read
 over the DDC line. A DisplayPort monitor is named from its EDID, read
-over the line's AUX channel, and it stays in the firmware's mode: no
-other mode is set on it, the monitor is not put to sleep and its
-brightness is not set; its link is taken down and trained again only
-by `RTGCTRL_AMD_PIPE`. A USB-C socket's DisplayPort, tunnelled
+over the line's AUX channel after its receiver's capabilities - the
+rate and lanes it takes - and on the board the firmware lit it takes
+every mode it names that a link to it carries (below); it is not put to
+sleep and its brightness is not set, and a DisplayPort socket's board
+lit from cold takes none of it yet. A USB-C socket's DisplayPort, tunnelled
 through the machine's USB4 controller, is not driven. What it does past
 the firmware's mode stands on the device's own processors, each running
 firmware from `DEVS:firmware/amdgpu/`, which `scripts/fetch-amdgpu.sh`
@@ -1889,7 +1891,22 @@ viewport and schedule, the scaler passing the picture through at its
 own size, the output's size, and the pixel clock and the stream by the
 video BIOS's tables. The link is HDMI where the monitor's EDID says it
 takes HDMI - so its sound goes on in any mode - with the mode's AVI
-infoframe sent each frame, DVI otherwise. The fetcher's schedule is
+infoframe sent each frame, DVI otherwise. On a DisplayPort monitor a
+mode is taken where a link to it carries the mode's pixels at 24 bits
+each: the largest link is the fastest rate and the most lanes the sink
+names, at no faster a rate than the BIOS says the connector is wired
+for (HBR3 where it says nothing); within it the link is set at the
+slowest rate that carries the mode, on the fewest lanes at that rate -
+from one lane at RBR, the lanes doubled before the rate is raised - as
+a slower link leaves the cable and the sink the most margin. The set
+takes the link down with the pipe - the stream
+blanked, the sink told to sleep and the PHY switched off, then the
+timing generator stopped - and brings it up after it: the timing
+generator's pixel clock the DP DTO's at the mode's clock, the sink told
+the stream's attributes (MSA: the mode's totals, start, syncs and size,
+8 bits a colour, RGB, the range), the link trained at its new size and
+the stream sent. A link that does not train is sent the stream
+nonetheless, and the set is said on the log with how its training went. The fetcher's schedule is
 worked out for one plane of 32-bit pixels, unscaled, read at the
 device's physical addresses at the clocks set: when in the blank it
 starts, how many lines ahead it fetches, and how its requests are paced

@@ -123,14 +123,16 @@
 //! make (`mode.zig`) on a link that is TMDS - an HDMI or DVI connector,
 //! or a DisplayPort socket through an adaptor, driven as DVI:
 //! progressive, no larger than the frames, up to 340 MHz on HDMI and 165
-//! MHz on DVI, no faster than the adaptor takes - and at the clocks one
-//! of the power manager's states serves for its picture. `show` with
-//! another mode sets it
-//! (`pipe.set`): the display's clocks raised first where its picture
-//! needs them faster, the link HDMI where the monitor's EDID says it
-//! takes HDMI, with the mode's AVI infoframe, DVI otherwise, and the
-//! clocks lowered to what the picture needs once it runs; what the set
-//! did is kept for RTGCTRL_AMD_MODE.
+//! MHz on DVI, no faster than the adaptor takes - or, on a DisplayPort
+//! sink, one a link to it carries (`dp.largest`, `dp.pick`) - and at the
+//! clocks one of the power manager's states serves for its picture.
+//! `show` with another mode sets it (`pipe.set`, `pipe.setDisplayPort`):
+//! the display's clocks raised first where its picture needs them
+//! faster, the link HDMI where the monitor's EDID says it takes HDMI,
+//! with the mode's AVI infoframe, DVI otherwise, or DisplayPort trained
+//! at the smallest size that carries the mode, and the clocks lowered to
+//! what the picture needs once it runs; what the set did is kept for
+//! RTGCTRL_AMD_MODE.
 //!
 //! The pipe's update is the frame: through the device's interrupt ring,
 //! its server says it to the library (`FrameDone`), and a flip and
@@ -142,7 +144,8 @@
 //! that does not let its range be chosen, else full - set in the
 //! blender's output matrix at each show, and said in the AVI infoframe,
 //! which is written into the running link where it changed, in the
-//! firmware's mode as well, which sends none.
+//! firmware's mode as well, which sends none - on DisplayPort, in the
+//! stream's attributes (`dp.tellRange`).
 //!
 //! The monitor's brightness is its own, asked for and set over its DDC
 //! with DDC/CI - its control 0x10, in per cent of its largest - by
@@ -223,10 +226,11 @@
 //! through the video BIOS's command tables the controller runs: a flip
 //! waits while it is down. On a DisplayPort monitor, on request, the
 //! link alone goes down and up, its stream blanked meanwhile, and is
-//! trained again at the rate and lanes the sink had (`dp.zig`); the
-//! connector's lock is held throughout, as the training talks to the
-//! sink over its AUX channel and a look at the connector meanwhile would
-//! find the link down.
+//! trained again at the rate and lanes the sink had (`dp.zig`); in a
+//! mode set the pipe goes down and up with it, and the link is trained
+//! at the size the mode wants. The connector's lock is held throughout,
+//! as the training talks to the sink over its AUX channel and a look at
+//! the connector meanwhile would find the link down.
 //!
 //! The buffers drawn in are the machine's RAM, taken by the library as
 //! each is allocated (RTGRF_SYSTEM_MEMORY, RTGRF_DMA_MEMORY), their rows
@@ -298,6 +302,7 @@ const colours = @import("colours.zig");
 const cursor = @import("cursor.zig");
 const plane = @import("plane.zig");
 const pipe = @import("pipe.zig");
+const dp = @import("dp.zig");
 const mode = @import("mode.zig");
 const gart = @import("gart.zig");
 const video = @import("video.zig");
@@ -315,7 +320,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 47;
+const REVISION = 48;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -2857,14 +2862,25 @@ fn detectOp(board: *rtg.RtgBoard, into: *rtg.modes.RtgDetect) callconv(.c) i32 {
 /// display's clocks a state of the power manager serves for its picture,
 /// `modeFit`) on a connector whose link is TMDS (`monitor.carriesTmds`),
 /// at a pixel clock the link the monitor takes carries - and the adaptor
-/// it goes through, where it is one on a DisplayPort socket. A board lit
-/// from cold whose pipe is not lit works a mode out on the pipe it would
-/// be lit on (`candidatePipe`), its frames the mode's own size.
+/// it goes through, where it is one on a DisplayPort socket - or, on the
+/// lit board's DisplayPort sink, at one a link to it carries
+/// (`displayPortMost`, `dp.pick`). A board lit from cold whose pipe is
+/// not lit works a mode out on the pipe it would be lit on
+/// (`candidatePipe`), its frames the mode's own size; on DisplayPort it
+/// takes none.
 fn checkModeOp(board: *rtg.RtgBoard, timings: *const rtg.RtgTimings) callconv(.c) i32 {
     const screen = screenOf(board);
     const lit = !screen.own_pipe or screen.pipe_lit;
     if (lit and monitor.isLit(screen.dcn, timings.*)) return err.RTGERR_OK;
     if (!screen.device.controller.running) return err.RTGERR_BAD_MODE;
+    if (pipe.sendsDisplayPort(screen.connector)) {
+        if (screen.own_pipe) return err.RTGERR_BAD_MODE;
+        const most = displayPortMost(screen) orelse return err.RTGERR_BAD_MODE;
+        if (dp.pick(most, timings.pixel_clock_hz) == null) return err.RTGERR_BAD_MODE;
+        var fits: [pipe_count]?Reading = undefined;
+        _ = modeFit(screen, timings, screen.dcn.fetcher, &fits) orelse return err.RTGERR_BAD_MODE;
+        return err.RTGERR_OK;
+    }
     if (!monitor.carriesTmds(screen.connector)) return err.RTGERR_BAD_MODE;
     const index = if (lit) screen.dcn.fetcher else candidatePipe(screen.device) orelse return err.RTGERR_BAD_MODE;
     var alone: [pipe_count]?Reading = undefined;
@@ -2874,6 +2890,15 @@ fn checkModeOp(board: *rtg.RtgBoard, timings: *const rtg.RtgTimings) callconv(.c
     if (adaptor.kind != rtg.tags.RTG_AMD_ADAPTOR_NONE) most_khz = @min(most_khz, adaptor.khz);
     if (timings.pixel_clock_hz / 1000 > most_khz) return err.RTGERR_BAD_MODE;
     return err.RTGERR_OK;
+}
+
+/// The largest link to the DisplayPort sink on the board's connector, as
+/// `detect` last read its capabilities, through the connector as the
+/// BIOS has it wired (`dp.largest`): null where they did not read or
+/// repeaters are on its cable.
+fn displayPortMost(screen: *const Screen) ?dp.Size {
+    if (screen.connector.repeaters) return null;
+    return dp.largest(&screen.connector.receiver, screen.connector.most_mbps);
 }
 
 /// The fastest pixel clock HDMI is set at, unscrambled, and DVI on one
@@ -2942,7 +2967,8 @@ fn aviFlags(said: *const rtg.RtgMonitorInfo, timings: *const rtg.RtgTimings, out
 
 /// The link's colours for the mode the board shows: their range set in
 /// the blender's output matrix, and on an HDMI link the AVI infoframe
-/// that says it sent where it is not the one sent last (`colours.zig`).
+/// that says it sent where it is not the one sent last (`colours.zig`) -
+/// on DisplayPort, the stream's attributes told it.
 /// A change of range is said on the log. No flip meanwhile.
 fn coloursFor(screen: *Screen) void {
     const engine = screen.dcn;
@@ -2955,12 +2981,18 @@ fn coloursFor(screen: *Screen) void {
     const out = mode.outputOf(engine, engine.pipe);
     const was = colours.rangeOf(engine, out);
     colours.setRange(engine, out, output.limited);
+    const display_port = pipe.litAsDisplayPort(engine);
     if (was == null or was.? != output.limited) {
         exec.kprintf(screen.sys, "%s: the colours go out in %s range%s\n", .{
             MODULE_NAME,
             if (output.limited) @as([*:0]const u8, "limited") else "full",
-            if (output.said) @as([*:0]const u8, ", said in the AVI infoframe") else "",
+            @as([*:0]const u8, if (display_port) ", said in the stream's attributes" else if (output.said) ", said in the AVI infoframe" else ""),
         });
+    }
+    if (display_port) {
+        const front = sound.litLink(engine) orelse return;
+        dp.tellRange(engine, front, output.limited);
+        return;
     }
     if (!pipe.litAsHdmi(engine)) return;
     const front = sound.litLink(engine) orelse return;
@@ -3196,20 +3228,26 @@ fn wakeLink(screen: *Screen) i32 {
     return err.RTGERR_OK;
 }
 
-/// The pipe set to `timings` (`pipe.set`): the display's clocks raised
-/// first where the mode's picture needs them faster (`modeFit`), the
-/// link HDMI or DVI as the monitor takes it, with the mode's AVI
-/// infoframe on HDMI, and the clocks lowered to what the picture needs
-/// once the mode runs. One asker at a time at the controller and the
-/// mailbox, and no flip meanwhile. What it did is kept (RTGCTRL_AMD_MODE)
-/// and said on the log; on success the engine is taken to scan the new
-/// mode.
+/// The pipe set to `timings` (`pipe.set`, `pipe.setDisplayPort`): the
+/// display's clocks raised first where the mode's picture needs them
+/// faster (`modeFit`), the link HDMI or DVI as the monitor takes it, with
+/// the mode's AVI infoframe on HDMI - or a DisplayPort sink's link
+/// trained at the smallest size within the largest that carries the
+/// mode - and the clocks lowered to what the picture needs once the mode
+/// runs. One asker at a time at the controller and the mailbox, and no
+/// flip meanwhile. What it did is kept (RTGCTRL_AMD_MODE) and said on the
+/// log - on DisplayPort with how the link's training went, a stream on a
+/// link that did not train being set nonetheless; on success the engine
+/// is taken to scan the new mode.
 fn setMode(screen: *Screen, timings: *const rtg.RtgTimings) i32 {
     const sys = screen.sys;
     var alone: [pipe_count]?Reading = undefined;
     const made = modeFit(screen, timings, screen.dcn.fetcher, &alone) orelse return err.RTGERR_BAD_MODE;
     const new = made.set;
-    const hdmi = takesHdmi(screen);
+    // On a DisplayPort sink, the largest link to it; none on HDMI or DVI.
+    var display_port: ?dp.Size = null;
+    if (pipe.sendsDisplayPort(screen.connector)) display_port = displayPortMost(screen) orelse return err.RTGERR_BAD_MODE;
+    const hdmi = display_port == null and takesHdmi(screen);
     var avi: [rtg.RTG_AVI_BYTES]u8 = @splat(0);
     var sends_avi = false;
     if (hdmi) {
@@ -3245,7 +3283,10 @@ fn setMode(screen: *Screen, timings: *const rtg.RtgTimings) i32 {
     dropFilm(screen);
     screen.device.setting_mode = false;
     raiseTo(screen, made.fitted, alone);
-    const code = pipe.set(screen.dcn, &screen.device.controller, screen.connector, &new, hdmi, if (sends_avi) &avi else null, screen.pixel_clock_hz, &screen.last_set);
+    const code = if (display_port) |most|
+        pipe.setDisplayPort(screen.dcn, &screen.device.controller, screen.connector, &new, most, screen.pixel_clock_hz, &screen.last_set)
+    else
+        pipe.set(screen.dcn, &screen.device.controller, screen.connector, &new, hdmi, if (sends_avi) &avi else null, screen.pixel_clock_hz, &screen.last_set);
     const done = &screen.last_set;
     if (code != err.RTGERR_OK) {
         // Held where they were raised to, for whatever runs.
@@ -3274,12 +3315,23 @@ fn setMode(screen: *Screen, timings: *const rtg.RtgTimings) i32 {
         new.width,
         new.height,
         timings.pixel_clock_hz / 1000,
-        if (hdmi) @as([*:0]const u8, "HDMI") else "DVI",
+        @as([*:0]const u8, if (display_port != null) "DisplayPort" else if (hdmi) "HDMI" else "DVI"),
         screen.device.told.display_khz,
         screen.device.told.pipes_khz,
         done.down_us,
         if (done.underflow != 0) @as([*:0]const u8, ", and it ran short of pixels") else "",
     });
+    if (display_port != null) {
+        const training = &done.training;
+        exec.kprintf(sys, "%s: its link at %d Mbit/s a lane on %d lanes %s after %d attempts, in %d us\n", .{
+            MODULE_NAME,
+            training.rate * 270,
+            training.lanes,
+            if (training.result == rtg.tags.RTG_AMD_TRAINING_OK) @as([*:0]const u8, "trained") else "NOT trained, the stream sent nonetheless,",
+            training.attempts,
+            training.us,
+        });
+    }
     return err.RTGERR_OK;
 }
 
