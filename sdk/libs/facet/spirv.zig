@@ -136,6 +136,11 @@ pub const Op = enum(u16) {
     decoration_group = 73,
     group_decorate = 74,
     group_member_decorate = 75,
+    // One float or integer of a vector at an index computed at run time,
+    // read or replaced: vtn's nir_vector_extract and nir_vector_insert
+    // (spirv_to_nir.c:4696-4705; since facet 1.277).
+    vector_extract_dynamic = 77,
+    vector_insert_dynamic = 78,
     vector_shuffle = 79,
     composite_construct = 80,
     composite_extract = 81,
@@ -192,6 +197,8 @@ pub const Op = enum(u16) {
     convert_f_to_s = 110,
     convert_s_to_f = 111,
     convert_u_to_f = 112,
+    // A float rounded to a half's precision and range (since facet 1.277).
+    quantize_to_f16 = 116,
     bitcast = 124,
     s_negate = 126,
     f_negate = 127,
@@ -207,6 +214,10 @@ pub const Op = enum(u16) {
     u_mod = 137,
     s_rem = 138,
     s_mod = 139,
+    // The remainders of a float divided by another, the quotient
+    // truncated and floored (since facet 1.277).
+    f_rem = 140,
+    f_mod = 141,
     vector_times_scalar = 142,
     matrix_times_scalar = 143,
     vector_times_matrix = 144,
@@ -214,6 +225,12 @@ pub const Op = enum(u16) {
     matrix_times_matrix = 146,
     outer_product = 147,
     dot = 148,
+    // A sum and its carry, a difference and its borrow, and a product's
+    // two words, unsigned and signed: structs of two (since facet 1.277).
+    i_add_carry = 149,
+    i_sub_borrow = 150,
+    u_mul_extended = 151,
+    s_mul_extended = 152,
     // Whether any or all of a vector of bools are true, and whether a
     // float is a NaN or an infinity (since facet 1.275).
     any = 154,

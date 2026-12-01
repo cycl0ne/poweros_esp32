@@ -248,7 +248,12 @@
 //! Mesa does (facet 1.275). The NaN cases (since 1.122) are glslc's isnan
 //! and isinf of floats finite, infinite or a NaN, and its != and == of
 //! them made the ordered not-equal and the unordered equal, which the V3D
-//! compiles as Mesa's late rules leave them (facet 1.276).
+//! compiles as Mesa's late rules leave them (facet 1.276). The remainder,
+//! quantize, dynamic and carry cases (since 1.123) are glslc's mod,
+//! uaddCarry, usubBorrow, umulExtended and imulExtended, its words patched
+//! for an OpFRem and OpQuantizeToF16s, and dynamic indexes of vectors of
+//! floats, integers and bools written by hand, which glslc never writes;
+//! the V3D lowers them as Mesa's NIR does (facet 1.277).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -263,7 +268,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.122 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.123 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -1585,6 +1590,151 @@ const Shipped = struct {
             const green_part = b.select(b.either(b.equal(floats.y, nought), nan_y), three, quarter);
             const blue_part = b.select(b.both(b.notEqual(floats.x, floats.y), b.both(number_x, number_y)), three, quarter);
             const alpha_part = b.select(b.either(b.equal(floats.x, floats.y), b.either(b.notEqual(floats.x, floats.x), nan_y)), floats.unit, floats.half);
+            b.color(b.vector(&.{ red_part, green_part, blue_part, alpha_part }));
+        }
+    });
+    /// The cell the 1.123 cases look at, for the cores: the varying's two
+    /// floats and the cell's column and row, 0 to 7 (since 1.123).
+    const Cell = struct {
+        s: u16,
+        t: u16,
+        column: u16,
+        row: u16,
+
+        fn of(b: *ir.Build) Cell {
+            const v = b.input(0, .f32x2);
+            const s = b.component(v, 0);
+            const t = b.component(v, 1);
+            const eight = b.scalar(8);
+            return .{ .s = s, .t = t, .column = b.floor(b.mul(s, eight)), .row = b.floor(b.mul(t, eight)) };
+        }
+
+        /// A whole number `whole` less `by` times its quotient by that,
+        /// down to a whole number: GLSL's `whole & (by - 1)`.
+        fn lowBits(b: *ir.Build, whole: u16, comptime by: f32) u16 {
+            return b.sub(whole, b.mul(b.floor(b.mul(whole, b.scalar(1.0 / by))), b.scalar(by)));
+        }
+    };
+    /// What `shipped_mod` computes, for the cores, of the cell: a of the
+    /// column, b of the row and c = b - 1.25; red mod(a, b), green the
+    /// frem of a and c, blue mod(a, c) and alpha mod(b, 0.53125), each
+    /// a - b * floor(a / b), of the frem trunc, scaled (since 1.123).
+    const Mod = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const cell = Cell.of(b);
+            const dividend = b.sub(b.mul(cell.column, b.scalar(1.25)), b.scalar(4.671875));
+            const divisor = b.add(b.mul(cell.row, b.scalar(0.375)), b.scalar(0.375));
+            const other = b.sub(divisor, b.scalar(1.25));
+            const quarter = b.scalar(0.25);
+            const half = b.scalar(0.5);
+            const red_part = b.mul(remainderOf(b, dividend, divisor, false), quarter);
+            const green_part = b.add(b.mul(remainderOf(b, dividend, other, true), quarter), half);
+            const blue_part = b.add(b.mul(remainderOf(b, dividend, other, false), quarter), half);
+            const alpha_part = remainderOf(b, divisor, b.scalar(0.53125), false);
+            b.color(b.vector(&.{ red_part, green_part, blue_part, alpha_part }));
+        }
+
+        fn remainderOf(b: *ir.Build, x: u16, y: u16, truncated: bool) u16 {
+            const quotient = b.div(x, y);
+            return b.sub(x, b.mul(y, if (truncated) b.trunc(quotient) else b.floor(quotient)));
+        }
+    });
+    /// What `shipped_quantize` computes, for the cores, of the cell's
+    /// number n, 8 a column and 1 a row: x = 0.5 + n / 8192, whose half is
+    /// roundEven(2048 x) / 2048, in red as x less that, times 2048 and a
+    /// half more; y = n / 2^19 in green times 8192, 0 under 2^-14; and
+    /// z = 65024 + 8 n, whose half is roundEven(z / 32) * 32 and an
+    /// infinity from 65520 on, in blue as 1 there or z less 65024 over 512,
+    /// in alpha a quarter there, else three quarters (since 1.123).
+    const Quantize = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const cell = Cell.of(b);
+            const eight = b.scalar(8);
+            const n = b.add(b.mul(cell.column, eight), cell.row);
+            const x = b.add(b.mul(n, b.scalar(1.0 / 8192.0)), b.scalar(0.5));
+            const wide = b.scalar(2048);
+            const x_half = b.mul(b.roundEven(b.mul(x, wide)), b.scalar(1.0 / 2048.0));
+            const red_part = b.add(b.mul(b.sub(x, x_half), wide), b.scalar(0.5));
+            const y = b.mul(n, b.scalar(1.0 / 524288.0));
+            const y_half = b.select(b.lessThan(y, b.scalar(1.0 / 16384.0)), b.scalar(0), y);
+            const green_part = b.mul(y_half, b.scalar(8192));
+            const z = b.add(b.mul(n, eight), b.scalar(65024));
+            const z_half = b.mul(b.roundEven(b.mul(z, b.scalar(1.0 / 32.0))), b.scalar(32));
+            const over = b.greaterEqual(z, b.scalar(65520));
+            const blue_part = b.select(over, b.scalar(1), b.mul(b.sub(z_half, b.scalar(65024)), b.scalar(1.0 / 512.0)));
+            const alpha_part = b.select(over, b.scalar(0.25), b.scalar(0.75));
+            b.color(b.vector(&.{ red_part, green_part, blue_part, alpha_part }));
+        }
+    });
+    /// What `shipped_dynamic` computes, for the cores, of the cell: i the
+    /// column's low two bits and j the row's; red v[i] of v = (t, 0.25,
+    /// 0.5, 0.75); green and alpha v.y and v.w with v[j] made s; blue
+    /// (column, row, column + row)[min(j, 2)] / 16; each picked by
+    /// comparisons (since 1.123).
+    const Dynamic = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const cell = Cell.of(b);
+            const i = Cell.lowBits(b, cell.column, 4);
+            const j = Cell.lowBits(b, cell.row, 4);
+            const half = b.scalar(0.5);
+            const one_and_half = b.scalar(1.5);
+            const red_part = b.select(b.lessThan(i, half), cell.t, b.select(b.lessThan(i, one_and_half), b.scalar(0.25), b.select(b.lessThan(i, b.scalar(2.5)), half, b.scalar(0.75))));
+            const green_part = b.select(b.equal(j, b.scalar(1)), cell.s, b.scalar(0.25));
+            const k = b.min(j, b.scalar(2));
+            const chosen = b.select(b.lessThan(k, half), cell.column, b.select(b.lessThan(k, one_and_half), cell.row, b.add(cell.column, cell.row)));
+            const blue_part = b.mul(chosen, b.scalar(0.0625));
+            const alpha_part = b.select(b.equal(j, b.scalar(3)), cell.s, b.scalar(0.75));
+            b.color(b.vector(&.{ red_part, green_part, blue_part, alpha_part }));
+        }
+    });
+    /// What `shipped_dynamic_bools` computes, for the cores, of the cell:
+    /// i the column's low bit and j the row's; of the bools s > 0.5 and
+    /// t > 0.5, the one at i in red; with the one at j made s > 0.25, the
+    /// first in green, the second in blue and the one at i in alpha; three
+    /// quarters where true, else a quarter (since 1.123).
+    const DynamicBools = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const cell = Cell.of(b);
+            const half = b.scalar(0.5);
+            const first_i = b.lessThan(Cell.lowBits(b, cell.column, 2), half);
+            const first_j = b.lessThan(Cell.lowBits(b, cell.row, 2), half);
+            const three = b.scalar(0.75);
+            const quarter = b.scalar(0.25);
+            const of_s = b.select(b.greaterThan(cell.s, half), three, quarter);
+            const of_t = b.select(b.greaterThan(cell.t, half), three, quarter);
+            const of_new = b.select(b.greaterThan(cell.s, quarter), three, quarter);
+            const green_part = b.select(first_j, of_new, of_s);
+            const blue_part = b.select(first_j, of_t, of_new);
+            b.color(b.vector(&.{ b.select(first_i, of_s, of_t), green_part, blue_part, b.select(first_i, green_part, blue_part) }));
+        }
+    });
+    /// What `shipped_carry` computes, for the cores, of the cell's column
+    /// x and row y, the words its twin's are: red the sum's low four bits,
+    /// x + y + 8 less 16 from 8 on, and 16 for its carry, over 32; green
+    /// x - y's low four bits, 16 for its borrow and 32 for y - x's, over
+    /// 64; blue ~high, 1 + x + y, and low, (1 + x)(1 + y), over 80; alpha,
+    /// of k = 1 + x, -high ceil(k / 2), low k(1 + y) and 8 for its top
+    /// bit, k odd, over 80 (since 1.123).
+    const Carry = ir.Fragment(struct {
+        pub fn body(b: *ir.Build) void {
+            const cell = Cell.of(b);
+            const eight = b.scalar(8);
+            const nought = b.scalar(0);
+            const sixteen = b.scalar(16);
+            const sum = b.add(cell.column, cell.row);
+            const carried = b.greaterEqual(sum, eight);
+            const red_part = b.mul(b.add(b.select(carried, b.sub(sum, eight), b.add(sum, eight)), b.select(carried, sixteen, nought)), b.scalar(1.0 / 32.0));
+            const d = b.sub(cell.column, cell.row);
+            const borrowed = b.lessThan(d, nought);
+            const green_part = b.mul(b.add(b.add(b.select(borrowed, b.add(d, sixteen), d), b.select(borrowed, sixteen, nought)), b.select(b.greaterThan(d, nought), b.scalar(32), nought)), b.scalar(1.0 / 64.0));
+            const unit = b.scalar(1);
+            const k = b.add(cell.column, unit);
+            const product = b.mul(k, b.add(cell.row, unit));
+            const eightieth = b.scalar(1.0 / 80.0);
+            const blue_part = b.mul(b.add(b.add(k, cell.row), product), eightieth);
+            const halved = b.mul(k, b.scalar(0.5));
+            const odd = b.sub(k, b.mul(b.floor(halved), b.scalar(2)));
+            const alpha_part = b.mul(b.add(b.add(b.ceil(halved), product), b.mul(odd, eight)), eightieth);
             b.color(b.vector(&.{ red_part, green_part, blue_part, alpha_part }));
         }
     });
@@ -4955,6 +5105,12 @@ const shipped_entries = [_]shader.Entry{
     // floats finite, infinite or a NaN (since 1.122).
     Shipped.Nan.entry("shipped nan"),
     Shipped.NanCompared.entry("shipped nan compared"),
+    // Remainders, halves, dynamic indexes and carries (since 1.123).
+    Shipped.Mod.entry("shipped mod"),
+    Shipped.Quantize.entry("shipped quantize"),
+    Shipped.Dynamic.entry("shipped dynamic"),
+    Shipped.DynamicBools.entry("shipped dynamic bools"),
+    Shipped.Carry.entry("shipped carry"),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -5324,7 +5480,8 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_known_bools),          shader.Spirv.of(&shipped_bool_rules),       shader.Spirv.of(&shipped_bool_loop),           shader.Spirv.of(&shipped_known_discard),
     shader.Spirv.of(&shipped_terminate),            shader.Spirv.of(&shipped_specialized),      shader.Spirv.of(&shipped_specialized),         shader.Spirv.of(&shipped_specialized_vertex),
     shader.Spirv.of(&shipped_specialized_vertices), shader.Spirv.of(&shipped_bool_vectors),     shader.Spirv.of(&shipped_bool_vector_branch),  shader.Spirv.of(&shipped_nan),
-    shader.Spirv.of(&shipped_nan_compared),
+    shader.Spirv.of(&shipped_nan_compared),         shader.Spirv.of(&shipped_mod),              shader.Spirv.of(&shipped_quantize),            shader.Spirv.of(&shipped_dynamic),
+    shader.Spirv.of(&shipped_dynamic_bools),        shader.Spirv.of(&shipped_carry),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -9368,6 +9525,525 @@ const shipped_nan_compared = [_]u32{
     0x000600A9, 0x00000008, 0x00000068, 0x00000066, 0x00000067, 0x00000042,
     0x00070050, 0x00000069, 0x00000070, 0x00000059, 0x0000005D, 0x00000062,
     0x00000068, 0x0003003E, 0x0000006B, 0x00000070, 0x000100FD, 0x00010038,
+};
+
+/// "shipped mod", whose cores' half is `Shipped.Mod`: glslc -O's mod of
+/// floats by the cell, of one and of a vector, and a second mod of one
+/// made an OpFRem, which GLSL has no function for (facet 1.277; since
+/// 1.123).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.277: mod of floats by the cell, of one float and of a vector,
+/// // and a second mod of one float, which the words are then patched to have
+/// // an OpFRem. Every quotient is at least 0.034 from a whole number.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec2 cell = floor(at * 8.0);
+///     float a = cell.x * 1.25 - 4.671875;
+///     float b = cell.y * 0.375 + 0.375;
+///     float c = b - 1.25;
+///     float m = mod(a, b);
+///     float r = mod(a, c);
+///     vec2 v = mod(vec2(a, b), vec2(c, 0.53125));
+///     outColor = vec4(m * 0.25, r * 0.25 + 0.5, v.x * 0.25 + 0.5, v.y);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_mod.frag -o ship_mod_glslc.spv
+/// spirv-dis --raw-id ship_mod_glslc.spv > ship_mod.spvasm
+/// # %43, the second OpFMod, made OpFRem (by hand)
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 ship_mod.spvasm -o ship_mod.spv   # 227 words
+/// spirv-val --target-env vulkan1.0 ship_mod.spv   # no output, and 0
+/// ```
+const shipped_mod = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x0000004A, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x00000036, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000036, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000007, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x0004002B, 0x00000006, 0x0000000D, 0x41000000, 0x0004002B, 0x00000006,
+    0x00000016, 0x3FA00000, 0x0004002B, 0x00000006, 0x00000018, 0x40958000,
+    0x0004002B, 0x00000006, 0x0000001E, 0x3EC00000, 0x0004002B, 0x00000006,
+    0x00000031, 0x3F080000, 0x00040017, 0x00000034, 0x00000006, 0x00000004,
+    0x00040020, 0x00000035, 0x00000003, 0x00000034, 0x0004003B, 0x00000035,
+    0x00000036, 0x00000003, 0x0004002B, 0x00000006, 0x00000038, 0x3E800000,
+    0x0004002B, 0x00000006, 0x0000003C, 0x3F000000, 0x0004002B, 0x00000006,
+    0x00000049, 0xBF600000, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x00000007, 0x0000000C,
+    0x0000000B, 0x0005008E, 0x00000007, 0x0000000E, 0x0000000C, 0x0000000D,
+    0x0006000C, 0x00000007, 0x0000000F, 0x00000001, 0x00000008, 0x0000000E,
+    0x00050051, 0x00000006, 0x00000015, 0x0000000F, 0x00000000, 0x00050085,
+    0x00000006, 0x00000017, 0x00000015, 0x00000016, 0x00050083, 0x00000006,
+    0x00000019, 0x00000017, 0x00000018, 0x00050051, 0x00000006, 0x0000001D,
+    0x0000000F, 0x00000001, 0x00050085, 0x00000006, 0x0000001F, 0x0000001D,
+    0x0000001E, 0x00050081, 0x00000006, 0x00000020, 0x0000001F, 0x0000001E,
+    0x00050081, 0x00000006, 0x00000023, 0x0000001F, 0x00000049, 0x0005008D,
+    0x00000006, 0x00000027, 0x00000019, 0x00000020, 0x0005008C, 0x00000006,
+    0x0000002B, 0x00000019, 0x00000023, 0x00050050, 0x00000007, 0x0000002F,
+    0x00000019, 0x00000020, 0x00050050, 0x00000007, 0x00000032, 0x00000023,
+    0x00000031, 0x0005008D, 0x00000007, 0x00000033, 0x0000002F, 0x00000032,
+    0x00050085, 0x00000006, 0x00000039, 0x00000027, 0x00000038, 0x00050085,
+    0x00000006, 0x0000003B, 0x0000002B, 0x00000038, 0x00050081, 0x00000006,
+    0x0000003D, 0x0000003B, 0x0000003C, 0x00050051, 0x00000006, 0x0000003F,
+    0x00000033, 0x00000000, 0x00050085, 0x00000006, 0x00000040, 0x0000003F,
+    0x00000038, 0x00050081, 0x00000006, 0x00000041, 0x00000040, 0x0000003C,
+    0x00050051, 0x00000006, 0x00000043, 0x00000033, 0x00000001, 0x00070050,
+    0x00000034, 0x00000044, 0x00000039, 0x0000003D, 0x00000041, 0x00000043,
+    0x0003003E, 0x00000036, 0x00000044, 0x000100FD, 0x00010038,
+};
+
+/// "shipped quantize", whose cores' half is `Shipped.Quantize`: glslc
+/// -O's words with each exp2 made an OpQuantizeToF16, which GLSL has no
+/// function for, of a float and of a vector by the cell (facet 1.277;
+/// since 1.123).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.277: each exp2 made an OpQuantizeToF16 in the words: of a float
+/// // by the cell just over a half, whose rounding to a half's 11 bits, ties
+/// // to even, shows in red; and of a vector of a float either side of the
+/// // least normal half, 2^-14, and of one either side of the greatest,
+/// // 65504, over which it is an infinity.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     vec2 cell = floor(at * 8.0);
+///     float n = cell.x * 8.0 + cell.y;
+///     float x = n * (1.0 / 8192.0) + 0.5;
+///     vec2 yz = vec2(n * (1.0 / 524288.0), n * 8.0 + 65024.0);
+///     float qx = exp2(x);
+///     vec2 q = exp2(yz);
+///     bool over = q.y > 65504.0;
+///     outColor = vec4((x - qx) * 2048.0 + 0.5, q.x * 8192.0, over ? 1.0 : (q.y - 65024.0) * (1.0 / 512.0), over ? 0.25 : 0.75);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_quantize.frag -o ship_quantize_glslc.spv
+/// spirv-dis --raw-id ship_quantize_glslc.spv > ship_quantize.spvasm
+/// # %44 and %47, the two OpExtInst Exp2, made OpQuantizeToF16 (by hand)
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 ship_quantize.spvasm -o ship_quantize.spv   # 283 words
+/// spirv-val --target-env vulkan1.0 ship_quantize.spv   # no output, and 0
+/// ```
+const shipped_quantize = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x0000005B, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x00000039, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000039, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000007, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x0004002B, 0x00000006, 0x0000000D, 0x41000000, 0x0004002B, 0x00000006,
+    0x0000001D, 0x39000000, 0x0004002B, 0x00000006, 0x0000001F, 0x3F000000,
+    0x0004002B, 0x00000006, 0x00000023, 0x36000000, 0x0004002B, 0x00000006,
+    0x00000027, 0x477E0000, 0x00020014, 0x00000030, 0x0004002B, 0x00000006,
+    0x00000035, 0x477FE000, 0x00040017, 0x00000037, 0x00000006, 0x00000004,
+    0x00040020, 0x00000038, 0x00000003, 0x00000037, 0x0004003B, 0x00000038,
+    0x00000039, 0x00000003, 0x0004002B, 0x00000006, 0x0000003D, 0x45000000,
+    0x0004002B, 0x00000006, 0x00000042, 0x46000000, 0x0004002B, 0x00000006,
+    0x00000048, 0x3F800000, 0x0004002B, 0x00000006, 0x0000004D, 0x3B000000,
+    0x0004002B, 0x00000006, 0x00000051, 0x3E800000, 0x0004002B, 0x00000006,
+    0x00000052, 0x3F400000, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x00000007, 0x0000000C,
+    0x0000000B, 0x0005008E, 0x00000007, 0x0000000E, 0x0000000C, 0x0000000D,
+    0x0006000C, 0x00000007, 0x0000000F, 0x00000001, 0x00000008, 0x0000000E,
+    0x00050051, 0x00000006, 0x00000015, 0x0000000F, 0x00000000, 0x00050085,
+    0x00000006, 0x00000016, 0x00000015, 0x0000000D, 0x00050051, 0x00000006,
+    0x00000019, 0x0000000F, 0x00000001, 0x00050081, 0x00000006, 0x0000001A,
+    0x00000016, 0x00000019, 0x00050085, 0x00000006, 0x0000001E, 0x0000001A,
+    0x0000001D, 0x00050081, 0x00000006, 0x00000020, 0x0000001E, 0x0000001F,
+    0x00050085, 0x00000006, 0x00000024, 0x0000001A, 0x00000023, 0x00050085,
+    0x00000006, 0x00000026, 0x0000001A, 0x0000000D, 0x00050081, 0x00000006,
+    0x00000028, 0x00000026, 0x00000027, 0x00050050, 0x00000007, 0x00000029,
+    0x00000024, 0x00000028, 0x00040074, 0x00000006, 0x0000002C, 0x00000020,
+    0x00040074, 0x00000007, 0x0000002F, 0x00000029, 0x00050051, 0x00000006,
+    0x00000034, 0x0000002F, 0x00000001, 0x000500BA, 0x00000030, 0x00000036,
+    0x00000034, 0x00000035, 0x00050083, 0x00000006, 0x0000003C, 0x00000020,
+    0x0000002C, 0x00050085, 0x00000006, 0x0000003E, 0x0000003C, 0x0000003D,
+    0x00050081, 0x00000006, 0x0000003F, 0x0000003E, 0x0000001F, 0x00050051,
+    0x00000006, 0x00000041, 0x0000002F, 0x00000000, 0x00050085, 0x00000006,
+    0x00000043, 0x00000041, 0x00000042, 0x000300F7, 0x00000047, 0x00000000,
+    0x000400FA, 0x00000036, 0x00000046, 0x00000049, 0x000200F8, 0x00000046,
+    0x000200F9, 0x00000047, 0x000200F8, 0x00000049, 0x00050083, 0x00000006,
+    0x0000004C, 0x00000034, 0x00000027, 0x00050085, 0x00000006, 0x0000004E,
+    0x0000004C, 0x0000004D, 0x000200F9, 0x00000047, 0x000200F8, 0x00000047,
+    0x000700F5, 0x00000006, 0x0000005A, 0x00000048, 0x00000046, 0x0000004E,
+    0x00000049, 0x000600A9, 0x00000006, 0x00000053, 0x00000036, 0x00000051,
+    0x00000052, 0x00070050, 0x00000037, 0x00000054, 0x0000003F, 0x00000043,
+    0x0000005A, 0x00000053, 0x0003003E, 0x00000039, 0x00000054, 0x000100FD,
+    0x00010038,
+};
+
+/// "shipped dynamic", whose cores' half is `Shipped.Dynamic`:
+/// OpVectorExtractDynamic and OpVectorInsertDynamic of floats and
+/// integers by the cell, written by hand, as glslc never writes them
+/// (facet 1.277; since 1.123).
+///
+/// ```
+/// ; facet 1.277: OpVectorExtractDynamic and OpVectorInsertDynamic of an
+/// ; index by the cell, which glslc never writes (it makes a variable and an
+/// ; OpAccessChain of each); written by hand, as GLSL would be:
+/// ;
+/// ; layout(location = 0) in vec2 at;
+/// ; layout(location = 0) out vec4 outColor;
+/// ; void main() {
+/// ;     ivec2 cell = ivec2(at * 8.0);
+/// ;     int i = cell.x & 3;
+/// ;     int j = cell.y & 3;
+/// ;     vec4 v = vec4(at.y, 0.25, 0.5, 0.75);
+/// ;     vec4 w = v;
+/// ;     w[j] = at.x;
+/// ;     ivec3 n = ivec3(cell, cell.x + cell.y);
+/// ;     outColor = vec4(v[i], w.y, float(n[min(j, 2)]) * 0.0625, w.w);
+/// ; }
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %10 %11
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %10 Location 0
+///                OpDecorate %11 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %16 = OpTypeVector %6 2
+///           %8 = OpTypePointer Input %16
+///           %9 = OpTypePointer Output %7
+///          %10 = OpVariable %8 Input
+///          %11 = OpVariable %9 Output
+///          %12 = OpTypeInt 32 1
+///          %13 = OpTypeVector %12 3
+///          %18 = OpTypeVector %12 2
+///          %14 = OpTypeBool
+///          %15 = OpTypeVector %14 2
+///          %20 = OpConstant %6 8
+///          %21 = OpConstant %6 0.25
+///          %22 = OpConstant %6 0.5
+///          %23 = OpConstant %6 0.75
+///          %24 = OpConstant %6 0.0625
+///          %25 = OpConstantComposite %16 %22 %22
+///          %30 = OpConstant %12 1
+///          %31 = OpConstant %12 2
+///          %32 = OpConstant %12 3
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %40 = OpLoad %16 %10
+///          %41 = OpVectorTimesScalar %16 %40 %20
+///          %42 = OpConvertFToS %18 %41
+///          %43 = OpCompositeExtract %12 %42 0
+///          %44 = OpCompositeExtract %12 %42 1
+///          %47 = OpCompositeExtract %6 %40 0
+///          %48 = OpCompositeExtract %6 %40 1
+///          %45 = OpBitwiseAnd %12 %43 %32
+///          %46 = OpBitwiseAnd %12 %44 %32
+///          %49 = OpCompositeConstruct %7 %48 %21 %22 %23
+///          %50 = OpVectorExtractDynamic %6 %49 %45
+///          %51 = OpVectorInsertDynamic %7 %49 %47 %46
+///          %52 = OpCompositeExtract %6 %51 1
+///          %53 = OpIAdd %12 %43 %44
+///          %54 = OpCompositeConstruct %13 %43 %44 %53
+///          %55 = OpExtInst %12 %1 SMin %46 %31
+///          %56 = OpVectorExtractDynamic %12 %54 %55
+///          %57 = OpConvertSToF %6 %56
+///          %58 = OpFMul %6 %57 %24
+///          %59 = OpCompositeExtract %6 %51 3
+///          %60 = OpCompositeConstruct %7 %50 %52 %58 %59
+///                OpStore %11 %60
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+///
+/// ```sh
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 ship_dynamic.spvasm -o ship_dynamic.spv   # 243 words
+/// spirv-val --target-env vulkan1.0 ship_dynamic.spv   # no output, and 0
+/// ```
+const shipped_dynamic = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x0000003D, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000A, 0x0000000B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000A, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000000B, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040017, 0x00000010,
+    0x00000006, 0x00000002, 0x00040020, 0x00000008, 0x00000001, 0x00000010,
+    0x00040020, 0x00000009, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x0000000A, 0x00000001, 0x0004003B, 0x00000009, 0x0000000B, 0x00000003,
+    0x00040015, 0x0000000C, 0x00000020, 0x00000001, 0x00040017, 0x0000000D,
+    0x0000000C, 0x00000003, 0x00040017, 0x00000012, 0x0000000C, 0x00000002,
+    0x00020014, 0x0000000E, 0x00040017, 0x0000000F, 0x0000000E, 0x00000002,
+    0x0004002B, 0x00000006, 0x00000014, 0x41000000, 0x0004002B, 0x00000006,
+    0x00000015, 0x3E800000, 0x0004002B, 0x00000006, 0x00000016, 0x3F000000,
+    0x0004002B, 0x00000006, 0x00000017, 0x3F400000, 0x0004002B, 0x00000006,
+    0x00000018, 0x3D800000, 0x0005002C, 0x00000010, 0x00000019, 0x00000016,
+    0x00000016, 0x0004002B, 0x0000000C, 0x0000001E, 0x00000001, 0x0004002B,
+    0x0000000C, 0x0000001F, 0x00000002, 0x0004002B, 0x0000000C, 0x00000020,
+    0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003D, 0x00000010, 0x00000028, 0x0000000A,
+    0x0005008E, 0x00000010, 0x00000029, 0x00000028, 0x00000014, 0x0004006E,
+    0x00000012, 0x0000002A, 0x00000029, 0x00050051, 0x0000000C, 0x0000002B,
+    0x0000002A, 0x00000000, 0x00050051, 0x0000000C, 0x0000002C, 0x0000002A,
+    0x00000001, 0x00050051, 0x00000006, 0x0000002F, 0x00000028, 0x00000000,
+    0x00050051, 0x00000006, 0x00000030, 0x00000028, 0x00000001, 0x000500C7,
+    0x0000000C, 0x0000002D, 0x0000002B, 0x00000020, 0x000500C7, 0x0000000C,
+    0x0000002E, 0x0000002C, 0x00000020, 0x00070050, 0x00000007, 0x00000031,
+    0x00000030, 0x00000015, 0x00000016, 0x00000017, 0x0005004D, 0x00000006,
+    0x00000032, 0x00000031, 0x0000002D, 0x0006004E, 0x00000007, 0x00000033,
+    0x00000031, 0x0000002F, 0x0000002E, 0x00050051, 0x00000006, 0x00000034,
+    0x00000033, 0x00000001, 0x00050080, 0x0000000C, 0x00000035, 0x0000002B,
+    0x0000002C, 0x00060050, 0x0000000D, 0x00000036, 0x0000002B, 0x0000002C,
+    0x00000035, 0x0007000C, 0x0000000C, 0x00000037, 0x00000001, 0x00000027,
+    0x0000002E, 0x0000001F, 0x0005004D, 0x0000000C, 0x00000038, 0x00000036,
+    0x00000037, 0x0004006F, 0x00000006, 0x00000039, 0x00000038, 0x00050085,
+    0x00000006, 0x0000003A, 0x00000039, 0x00000018, 0x00050051, 0x00000006,
+    0x0000003B, 0x00000033, 0x00000003, 0x00070050, 0x00000007, 0x0000003C,
+    0x00000032, 0x00000034, 0x0000003A, 0x0000003B, 0x0003003E, 0x0000000B,
+    0x0000003C, 0x000100FD, 0x00010038,
+};
+
+/// "shipped dynamic bools", whose cores' half is `Shipped.DynamicBools`:
+/// the same of bools (facet 1.277; since 1.123).
+///
+/// ```
+/// ; facet 1.277: OpVectorExtractDynamic and OpVectorInsertDynamic of bools,
+/// ; of an index by the cell; written by hand, as GLSL would be:
+/// ;
+/// ; layout(location = 0) in vec2 at;
+/// ; layout(location = 0) out vec4 outColor;
+/// ; void main() {
+/// ;     ivec2 cell = ivec2(at * 8.0);
+/// ;     int i = cell.x & 1;
+/// ;     int j = cell.y & 1;
+/// ;     bvec2 b = greaterThan(at, vec2(0.5));
+/// ;     bvec2 c = b;
+/// ;     c[j] = at.x > 0.25;
+/// ;     outColor = vec4(b[i] ? 0.75 : 0.25, c.x ? 0.75 : 0.25, c.y ? 0.75 : 0.25, c[i] ? 0.75 : 0.25);
+/// ; }
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %10 %11
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %10 Location 0
+///                OpDecorate %11 Location 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///          %16 = OpTypeVector %6 2
+///           %8 = OpTypePointer Input %16
+///           %9 = OpTypePointer Output %7
+///          %10 = OpVariable %8 Input
+///          %11 = OpVariable %9 Output
+///          %12 = OpTypeInt 32 1
+///          %13 = OpTypeVector %12 3
+///          %18 = OpTypeVector %12 2
+///          %14 = OpTypeBool
+///          %15 = OpTypeVector %14 2
+///          %20 = OpConstant %6 8
+///          %21 = OpConstant %6 0.25
+///          %22 = OpConstant %6 0.5
+///          %23 = OpConstant %6 0.75
+///          %24 = OpConstant %6 0.0625
+///          %25 = OpConstantComposite %16 %22 %22
+///          %30 = OpConstant %12 1
+///          %31 = OpConstant %12 2
+///          %32 = OpConstant %12 3
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %40 = OpLoad %16 %10
+///          %41 = OpVectorTimesScalar %16 %40 %20
+///          %42 = OpConvertFToS %18 %41
+///          %43 = OpCompositeExtract %12 %42 0
+///          %44 = OpCompositeExtract %12 %42 1
+///          %47 = OpCompositeExtract %6 %40 0
+///          %48 = OpCompositeExtract %6 %40 1
+///          %45 = OpBitwiseAnd %12 %43 %30
+///          %46 = OpBitwiseAnd %12 %44 %30
+///          %49 = OpFOrdGreaterThan %15 %40 %25
+///          %50 = OpVectorExtractDynamic %14 %49 %45
+///          %51 = OpFOrdGreaterThan %14 %47 %21
+///          %52 = OpVectorInsertDynamic %15 %49 %51 %46
+///          %53 = OpCompositeExtract %14 %52 0
+///          %54 = OpCompositeExtract %14 %52 1
+///          %55 = OpVectorExtractDynamic %14 %52 %45
+///          %56 = OpSelect %6 %50 %23 %21
+///          %57 = OpSelect %6 %53 %23 %21
+///          %58 = OpSelect %6 %54 %23 %21
+///          %59 = OpSelect %6 %55 %23 %21
+///          %60 = OpCompositeConstruct %7 %56 %57 %58 %59
+///                OpStore %11 %60
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+///
+/// ```sh
+/// spirv-as --preserve-numeric-ids --target-env vulkan1.0 ship_dynamic_bools.spvasm -o ship_dynamic_bools.spv   # 243 words
+/// spirv-val --target-env vulkan1.0 ship_dynamic_bools.spv   # no output, and 0
+/// ```
+const shipped_dynamic_bools = [_]u32{
+    0x07230203, 0x00010000, 0x00070000, 0x0000003D, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000A, 0x0000000B, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000A, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000000B, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040017, 0x00000010,
+    0x00000006, 0x00000002, 0x00040020, 0x00000008, 0x00000001, 0x00000010,
+    0x00040020, 0x00000009, 0x00000003, 0x00000007, 0x0004003B, 0x00000008,
+    0x0000000A, 0x00000001, 0x0004003B, 0x00000009, 0x0000000B, 0x00000003,
+    0x00040015, 0x0000000C, 0x00000020, 0x00000001, 0x00040017, 0x0000000D,
+    0x0000000C, 0x00000003, 0x00040017, 0x00000012, 0x0000000C, 0x00000002,
+    0x00020014, 0x0000000E, 0x00040017, 0x0000000F, 0x0000000E, 0x00000002,
+    0x0004002B, 0x00000006, 0x00000014, 0x41000000, 0x0004002B, 0x00000006,
+    0x00000015, 0x3E800000, 0x0004002B, 0x00000006, 0x00000016, 0x3F000000,
+    0x0004002B, 0x00000006, 0x00000017, 0x3F400000, 0x0004002B, 0x00000006,
+    0x00000018, 0x3D800000, 0x0005002C, 0x00000010, 0x00000019, 0x00000016,
+    0x00000016, 0x0004002B, 0x0000000C, 0x0000001E, 0x00000001, 0x0004002B,
+    0x0000000C, 0x0000001F, 0x00000002, 0x0004002B, 0x0000000C, 0x00000020,
+    0x00000003, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200F8, 0x00000005, 0x0004003D, 0x00000010, 0x00000028, 0x0000000A,
+    0x0005008E, 0x00000010, 0x00000029, 0x00000028, 0x00000014, 0x0004006E,
+    0x00000012, 0x0000002A, 0x00000029, 0x00050051, 0x0000000C, 0x0000002B,
+    0x0000002A, 0x00000000, 0x00050051, 0x0000000C, 0x0000002C, 0x0000002A,
+    0x00000001, 0x00050051, 0x00000006, 0x0000002F, 0x00000028, 0x00000000,
+    0x00050051, 0x00000006, 0x00000030, 0x00000028, 0x00000001, 0x000500C7,
+    0x0000000C, 0x0000002D, 0x0000002B, 0x0000001E, 0x000500C7, 0x0000000C,
+    0x0000002E, 0x0000002C, 0x0000001E, 0x000500BA, 0x0000000F, 0x00000031,
+    0x00000028, 0x00000019, 0x0005004D, 0x0000000E, 0x00000032, 0x00000031,
+    0x0000002D, 0x000500BA, 0x0000000E, 0x00000033, 0x0000002F, 0x00000015,
+    0x0006004E, 0x0000000F, 0x00000034, 0x00000031, 0x00000033, 0x0000002E,
+    0x00050051, 0x0000000E, 0x00000035, 0x00000034, 0x00000000, 0x00050051,
+    0x0000000E, 0x00000036, 0x00000034, 0x00000001, 0x0005004D, 0x0000000E,
+    0x00000037, 0x00000034, 0x0000002D, 0x000600A9, 0x00000006, 0x00000038,
+    0x00000032, 0x00000017, 0x00000015, 0x000600A9, 0x00000006, 0x00000039,
+    0x00000035, 0x00000017, 0x00000015, 0x000600A9, 0x00000006, 0x0000003A,
+    0x00000036, 0x00000017, 0x00000015, 0x000600A9, 0x00000006, 0x0000003B,
+    0x00000037, 0x00000017, 0x00000015, 0x00070050, 0x00000007, 0x0000003C,
+    0x00000038, 0x00000039, 0x0000003A, 0x0000003B, 0x0003003E, 0x0000000B,
+    0x0000003C, 0x000100FD, 0x00010038,
+};
+
+/// "shipped carry", whose cores' half is `Shipped.Carry`: glslc -O's
+/// uaddCarry, usubBorrow, umulExtended and imulExtended of words by the
+/// cell (facet 1.277; since 1.123).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.277: uaddCarry, usubBorrow, umulExtended and imulExtended of
+/// // words by the cell: a sum 8 short of 2^32 and the row, the column less the
+/// // row and the row less the column, the products of the column's and row's
+/// // complements and of -(1 + column) and 2^31 - 1 - row; each a whole number
+/// // under 80 in the colour.
+/// layout(location = 0) in vec2 at;
+/// layout(location = 0) out vec4 outColor;
+/// void main() {
+///     uvec2 cell = uvec2(at * 8.0);
+///     uint carry;
+///     uint sum = uaddCarry(0xFFFFFFF8u + cell.x, cell.y, carry);
+///     uvec2 borrow;
+///     uvec2 difference = usubBorrow(cell, cell.yx, borrow);
+///     uint high, low;
+///     umulExtended(~cell.x, ~cell.y, high, low);
+///     int shigh, slow;
+///     imulExtended(-1 - int(cell.x), 0x7FFFFFFF - int(cell.y), shigh, slow);
+///     float r = (float(sum & 15u) + float(carry) * 16.0) * (1.0 / 32.0);
+///     float g = (float(difference.x & 15u) + float(borrow.x) * 16.0 + float(borrow.y) * 32.0) * (1.0 / 64.0);
+///     float bl = (float(~high) + float(low)) * (1.0 / 80.0);
+///     float a = (float(-shigh) + float(uint(slow) & 0x7FFFFFFFu) + float(uint(slow) >> 31) * 8.0) * (1.0 / 80.0);
+///     outColor = vec4(r, g, bl, a);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag ship_carry.frag -o ship_carry.spv   # 435 words
+/// spirv-val --target-env vulkan1.0 ship_carry.spv   # no output, and 0
+/// ```
+const shipped_carry = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000089, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00000083, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000D, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000083, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000000, 0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00030016,
+    0x0000000A, 0x00000020, 0x00040017, 0x0000000B, 0x0000000A, 0x00000002,
+    0x00040020, 0x0000000C, 0x00000001, 0x0000000B, 0x0004003B, 0x0000000C,
+    0x0000000D, 0x00000001, 0x0004002B, 0x0000000A, 0x0000000F, 0x41000000,
+    0x0004002B, 0x00000006, 0x00000014, 0xFFFFFFF8, 0x0004001E, 0x0000001D,
+    0x00000006, 0x00000006, 0x0004001E, 0x00000026, 0x00000007, 0x00000007,
+    0x00040015, 0x00000035, 0x00000020, 0x00000001, 0x0004002B, 0x00000035,
+    0x00000036, 0xFFFFFFFF, 0x0004002B, 0x00000035, 0x0000003B, 0x7FFFFFFF,
+    0x0004001E, 0x00000043, 0x00000035, 0x00000035, 0x0004002B, 0x00000006,
+    0x0000004A, 0x0000000F, 0x0004002B, 0x0000000A, 0x0000004F, 0x41800000,
+    0x0004002B, 0x0000000A, 0x00000052, 0x3D000000, 0x0004002B, 0x0000000A,
+    0x00000061, 0x42000000, 0x0004002B, 0x0000000A, 0x00000064, 0x3C800000,
+    0x0004002B, 0x0000000A, 0x0000006D, 0x3C4CCCCD, 0x0004002B, 0x00000006,
+    0x00000075, 0x7FFFFFFF, 0x0004002B, 0x00000035, 0x0000007B, 0x0000001F,
+    0x00040017, 0x00000081, 0x0000000A, 0x00000004, 0x00040020, 0x00000082,
+    0x00000003, 0x00000081, 0x0004003B, 0x00000082, 0x00000083, 0x00000003,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x0000000B, 0x0000000E, 0x0000000D, 0x0005008E,
+    0x0000000B, 0x00000010, 0x0000000E, 0x0000000F, 0x0004006D, 0x00000007,
+    0x00000011, 0x00000010, 0x00050051, 0x00000006, 0x00000017, 0x00000011,
+    0x00000000, 0x00050080, 0x00000006, 0x00000018, 0x00000014, 0x00000017,
+    0x00050051, 0x00000006, 0x0000001B, 0x00000011, 0x00000001, 0x00050095,
+    0x0000001D, 0x0000001E, 0x00000018, 0x0000001B, 0x00050051, 0x00000006,
+    0x0000001F, 0x0000001E, 0x00000001, 0x00050051, 0x00000006, 0x00000020,
+    0x0000001E, 0x00000000, 0x0007004F, 0x00000007, 0x00000024, 0x00000011,
+    0x00000011, 0x00000001, 0x00000000, 0x00050096, 0x00000026, 0x00000027,
+    0x00000011, 0x00000024, 0x00050051, 0x00000007, 0x00000028, 0x00000027,
+    0x00000001, 0x00050051, 0x00000007, 0x00000029, 0x00000027, 0x00000000,
+    0x000400C8, 0x00000006, 0x0000002C, 0x00000017, 0x000400C8, 0x00000006,
+    0x0000002F, 0x0000001B, 0x00050097, 0x0000001D, 0x00000032, 0x0000002C,
+    0x0000002F, 0x00050051, 0x00000006, 0x00000033, 0x00000032, 0x00000000,
+    0x00050051, 0x00000006, 0x00000034, 0x00000032, 0x00000001, 0x0004007C,
+    0x00000035, 0x00000039, 0x00000017, 0x00050082, 0x00000035, 0x0000003A,
+    0x00000036, 0x00000039, 0x0004007C, 0x00000035, 0x0000003E, 0x0000001B,
+    0x00050082, 0x00000035, 0x0000003F, 0x0000003B, 0x0000003E, 0x00050098,
+    0x00000043, 0x00000044, 0x0000003A, 0x0000003F, 0x00050051, 0x00000035,
+    0x00000045, 0x00000044, 0x00000000, 0x00050051, 0x00000035, 0x00000046,
+    0x00000044, 0x00000001, 0x000500C7, 0x00000006, 0x0000004B, 0x00000020,
+    0x0000004A, 0x00040070, 0x0000000A, 0x0000004C, 0x0000004B, 0x00040070,
+    0x0000000A, 0x0000004E, 0x0000001F, 0x00050085, 0x0000000A, 0x00000050,
+    0x0000004E, 0x0000004F, 0x00050081, 0x0000000A, 0x00000051, 0x0000004C,
+    0x00000050, 0x00050085, 0x0000000A, 0x00000053, 0x00000051, 0x00000052,
+    0x00050051, 0x00000006, 0x00000056, 0x00000029, 0x00000000, 0x000500C7,
+    0x00000006, 0x00000057, 0x00000056, 0x0000004A, 0x00040070, 0x0000000A,
+    0x00000058, 0x00000057, 0x00050051, 0x00000006, 0x0000005A, 0x00000028,
+    0x00000000, 0x00040070, 0x0000000A, 0x0000005B, 0x0000005A, 0x00050085,
+    0x0000000A, 0x0000005C, 0x0000005B, 0x0000004F, 0x00050081, 0x0000000A,
+    0x0000005D, 0x00000058, 0x0000005C, 0x00050051, 0x00000006, 0x0000005F,
+    0x00000028, 0x00000001, 0x00040070, 0x0000000A, 0x00000060, 0x0000005F,
+    0x00050085, 0x0000000A, 0x00000062, 0x00000060, 0x00000061, 0x00050081,
+    0x0000000A, 0x00000063, 0x0000005D, 0x00000062, 0x00050085, 0x0000000A,
+    0x00000065, 0x00000063, 0x00000064, 0x000400C8, 0x00000006, 0x00000068,
+    0x00000034, 0x00040070, 0x0000000A, 0x00000069, 0x00000068, 0x00040070,
+    0x0000000A, 0x0000006B, 0x00000033, 0x00050081, 0x0000000A, 0x0000006C,
+    0x00000069, 0x0000006B, 0x00050085, 0x0000000A, 0x0000006E, 0x0000006C,
+    0x0000006D, 0x0004007E, 0x00000035, 0x00000071, 0x00000046, 0x0004006F,
+    0x0000000A, 0x00000072, 0x00000071, 0x0004007C, 0x00000006, 0x00000074,
+    0x00000045, 0x000500C7, 0x00000006, 0x00000076, 0x00000074, 0x00000075,
+    0x00040070, 0x0000000A, 0x00000077, 0x00000076, 0x00050081, 0x0000000A,
+    0x00000078, 0x00000072, 0x00000077, 0x000500C2, 0x00000006, 0x0000007C,
+    0x00000074, 0x0000007B, 0x00040070, 0x0000000A, 0x0000007D, 0x0000007C,
+    0x00050085, 0x0000000A, 0x0000007E, 0x0000007D, 0x0000000F, 0x00050081,
+    0x0000000A, 0x0000007F, 0x00000078, 0x0000007E, 0x00050085, 0x0000000A,
+    0x00000080, 0x0000007F, 0x0000006D, 0x00070050, 0x00000081, 0x00000088,
+    0x00000053, 0x00000065, 0x0000006E, 0x00000080, 0x0003003E, 0x00000083,
+    0x00000088, 0x000100FD, 0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -18535,7 +19211,50 @@ const nan_throughs = [_]Through{
     },
 };
 
-const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs ++ line_throughs ++ debug_throughs ++ truth_throughs ++ bool_vector_throughs ++ nan_throughs;
+/// Remainders, halves, dynamic indexes and carries drawn through the
+/// V3D's `shipped_mod`, `shipped_quantize`, `shipped_dynamic`,
+/// `shipped_dynamic_bools` and `shipped_carry` beside their `Shipped`
+/// twins on the cores: the texture bound is not read (facet 1.277; since
+/// 1.123).
+const remainder_throughs = [_]Through{
+    .{
+        .label = "shipped mod",
+        .what = "mod of floats and of a vector, and an OpFRem",
+        .fragment = "shipped mod",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped quantize",
+        .what = "OpQuantizeToF16 rounding to even, under 2^-14 and over 65504",
+        .fragment = "shipped quantize",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped dynamic",
+        .what = "a float and an integer of a vector at an index computed, and one replaced",
+        .fragment = "shipped dynamic",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped dynamic bools",
+        .what = "a bool of a vector at an index computed, and one replaced",
+        .fragment = "shipped dynamic bools",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+    .{
+        .label = "shipped carry",
+        .what = "uaddCarry, usubBorrow, umulExtended and imulExtended",
+        .fragment = "shipped carry",
+        .info = .{ .mag_filter = .nearest, .min_filter = .nearest },
+        .vertex = "texture",
+    },
+};
+
+const throughs = shipped_throughs ++ formed_throughs ++ layered_throughs ++ shipped_layered_throughs ++ levelled_throughs ++ sized_throughs ++ fetched_throughs ++ graded_throughs ++ negated_throughs ++ cubes_throughs ++ shipped_cubes_throughs ++ projected_throughs ++ derivative_throughs ++ gathered_throughs ++ queried_throughs ++ line_throughs ++ debug_throughs ++ truth_throughs ++ bool_vector_throughs ++ nan_throughs ++ remainder_throughs;
 
 /// What the shadow-map cases compare with (`Cases.shadowed`): the
 /// reference less than the depth, and greater (since 1.14).
