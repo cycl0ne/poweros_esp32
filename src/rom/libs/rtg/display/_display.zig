@@ -244,8 +244,10 @@ pub fn show(rb: *RtgBase, board: *rtg.RtgBoard, wanted: ?*modes.Record, bands: [
     const before = private.mode;
     const target = wanted orelse before orelse modes.defaultOf(board) orelse return err.RTGERR_NO_MODE;
     // A mode the board does not offer now - a monitor's that went - is
-    // none to put it in.
-    if (!target.offered) return err.RTGERR_BAD_MODE;
+    // none to put it in; one the board is in all the same, kept for the
+    // next monitor to move it, is shown in.
+    const staying = if (before) |mode| mode == target else false;
+    if (!target.offered and !staying) return err.RTGERR_BAD_MODE;
     const checked = check(board, &target.mode, bands);
     if (checked != err.RTGERR_OK) return checked;
 
@@ -277,8 +279,9 @@ pub fn show(rb: *RtgBase, board: *rtg.RtgBoard, wanted: ?*modes.Record, bands: [
 
     // Another mode, and the bands in it. A driver that answers an error
     // here shows nothing: what was shown is asked for again, in the mode
-    // before - and where that is no longer to be had, the board is in no
-    // mode and says so.
+    // before - one a monitor took away too, which the board stays in
+    // until a monitor moves it - and where the driver will not show that
+    // either, the board is in no mode and says so.
     const code = present(rb, board, target, bands, rtg.boards.RTGSHOW_MODE_CHANGED, old);
     if (code == err.RTGERR_OK) {
         enter(board, target);
@@ -289,7 +292,7 @@ pub fn show(rb: *RtgBase, board: *rtg.RtgBoard, wanted: ?*modes.Record, bands: [
     composer.putBack(rb, board, &kept);
     if (before) |old_mode| {
         const shown = private.bands[0..private.band_count];
-        if (old_mode.offered and present(rb, board, old_mode, shown, rtg.boards.RTGSHOW_MODE_CHANGED, shown) == err.RTGERR_OK) return code;
+        if (present(rb, board, old_mode, shown, rtg.boards.RTGSHOW_MODE_CHANGED, shown) == err.RTGERR_OK) return code;
         leave(rb, board);
         boards.changed(rb, board);
     }
@@ -298,8 +301,9 @@ pub fn show(rb: *RtgBase, board: *rtg.RtgBoard, wanted: ?*modes.Record, bands: [
 
 /// What a board shows, shown again in the mode it is in, for a monitor
 /// that came: its driver brings the link up again, with the timings the
-/// monitor gives the mode now. Where the driver cannot, the board is in
-/// no mode and shows nothing.
+/// monitor gives the mode now. Where the driver cannot, the board stays
+/// in the mode, showing what it showed - the next monitor that comes
+/// asks again - and the log says why.
 ///
 /// INPUTS:
 /// - `rb` - the library.
@@ -312,11 +316,16 @@ pub fn again(rb: *RtgBase, board: *rtg.RtgBoard) void {
     composer.obtainWhole(rb, board);
     defer composer.releaseWhole(rb, board);
     const shown = private.bands[0..private.band_count];
-    if (present(rb, board, current, shown, rtg.boards.RTGSHOW_MODE_CHANGED, shown) == err.RTGERR_OK) {
+    const code = present(rb, board, current, shown, rtg.boards.RTGSHOW_MODE_CHANGED, shown);
+    if (code == err.RTGERR_OK) {
         enter(board, current);
         return;
     }
-    leave(rb, board);
+    exec.kprintf(rb.sys_base, "rtg.library: %s not shown again in %s: %s\n", .{
+        board.node.name orelse "a board",
+        @as([*:0]const u8, @ptrCast(&current.mode.name)),
+        rb.iface().RtgErrorText(code),
+    });
 }
 
 /// What a board shows, shown in the mode its monitor now prefers, in
@@ -337,8 +346,10 @@ pub fn again(rb: *RtgBase, board: *rtg.RtgBoard) void {
 /// RESULT:
 /// Whether it is in that mode, showing what it showed: false on a board
 /// in no mode, one with no mode to offer, one that cannot scale a band,
-/// and where its driver refused. The board is then as it was, or - where
-/// the driver was asked - in no mode and showing nothing.
+/// and where its driver refused. The board is then in the mode it was
+/// in, showing what it showed - its driver asked for that again where it
+/// refused the new one - or, where the driver will not show that either,
+/// in no mode.
 pub fn elsewhere(rb: *RtgBase, board: *rtg.RtgBoard) bool {
     const private = boards.privateOf(board);
     const before = private.mode orelse return false;
@@ -483,8 +494,8 @@ pub fn light(rb: *RtgBase, board: *rtg.RtgBoard) void {
     _ = board.ops.?.set_brightness.?(board, board.info.brightness);
 }
 
-/// A board made to show nothing and put in no mode: its monitor has not
-/// got the mode it is in, or the board itself is going. Where its driver
+/// A board made to show nothing and put in no mode, as it goes or its
+/// device does. Where its driver
 /// will not show nothing, everything stays as it is: a buffer on the
 /// glass is not let go.
 ///

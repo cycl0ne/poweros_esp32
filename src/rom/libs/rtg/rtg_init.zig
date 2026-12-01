@@ -169,7 +169,11 @@ pub const LIBRARY_VERSION = 1;
 /// board in none says no size; a driver's own mode and a monitor's of the
 /// same figures are two, so the own one is there when the monitor goes;
 /// a board left dark for its monitor says why on the log.
-pub const LIBRARY_REVISION = 50;
+/// 51: a board whose move for a monitor is refused - by its driver, or
+/// for a band it cannot scale - stays in the mode it is in, showing what
+/// it showed, and so does one whose driver cannot bring the link up again
+/// for it; it is shown in that mode until a monitor moves it.
+pub const LIBRARY_REVISION = 51;
 const BUILD_DATE = "01.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

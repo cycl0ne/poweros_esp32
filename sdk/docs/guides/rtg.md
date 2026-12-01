@@ -303,8 +303,11 @@ mode that monitor prefers - with none on the connector, the board's own
 - scaled by the ratio of the two widths
 ([bands](#several-buffers-at-once-bands)), so a monitor that is there
 is not left dark; whoever showed it is told and may show again in a
-mode of its choice. A board that scales no bands shows nothing then and
-is in no mode until one is set. A board in a mode that shows nothing is
+mode of its choice. A board that scales no bands, or whose driver
+refuses that mode - or cannot bring the link up again for the mode it
+is in - stays in the mode it is in, showing what it showed, until a
+monitor that has the mode comes or it is put in another: what it shows
+is not lost to a monitor. A board in a mode that shows nothing is
 moved the same way, so its output - and the sound of a link that
 carries it - is there for the monitor that comes.
 

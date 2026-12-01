@@ -39,7 +39,8 @@ const modes = @import("../mode/_mode.zig");
 ///
 /// RESULT:
 /// `RTGERR_OK`, or: `RTGERR_BAD_MODE` for a number the board has no mode
-/// of now; `RTGERR_NO_MODE` on a board with no mode; `RTGERR_BAD_ARG` for
+/// of now - the one it is in is one, a monitor's that went too;
+/// `RTGERR_NO_MODE` on a board with no mode; `RTGERR_BAD_ARG` for
 /// more bands than a display shows, bands out of order, another board's
 /// buffer or a buffer with no pixels; `RTGERR_NOT_DISPLAYABLE` for a
 /// buffer that was not made to be shown, and for one that is not the
