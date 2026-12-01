@@ -228,6 +228,9 @@ pub const Program = struct {
     /// 985-1003; since 1.190).
     flat_shade_flags: u32 = 0,
     noperspective_flags: u32 = 0,
+    /// Its varyings interpolated at the centroid, a bit each, the first
+    /// 24 of c->centroid_flags (vir.c:1001-1002; since 1.285).
+    centroid_flags: u32 = 0,
     /// A fragment program's first varying is the layer an input
     /// attachment is read at, the input of VARYING_SLOT_LAYER, which the
     /// vertex program writes (since 1.215).
@@ -355,6 +358,9 @@ const Emit = struct {
     /// number it gave each (nir_to_vir.c:1085-1110; since 1.190).
     flat_shade_flags: u32 = 0,
     noperspective_flags: u32 = 0,
+    /// c->centroid_flags: the smooth inputs decorated Centroid
+    /// (nir_to_vir.c:1094-1097; since 1.285).
+    centroid_flags: u32 = 0,
 };
 
 /// A bit for each step (since 1.189; a u128 of the 128 steps before).
@@ -435,6 +441,7 @@ pub fn compileSteps(allocator: std.mem.Allocator, compiler: *const vir.Compiler,
             .single_seg = c.last_thrsw == null,
             .flat_shade_flags = e.flat_shade_flags,
             .noperspective_flags = e.noperspective_flags,
+            .centroid_flags = e.centroid_flags,
             .reads_layer = e.reads_layer,
             .uses_implicit_point_line_varyings = e.uses_implicit_point_line_varyings,
         };
@@ -618,8 +625,10 @@ fn emitFragcoordInput(e: *Emit) Error!void {
 /// coefficient it leaves in rf0, of the varying's interpolation: with
 /// perspective the value times W plus it, without the value plus it, and
 /// flat it alone, the input's flag set for the draw (since 1.190; with
-/// perspective alone before). A centroid one is no decoration the reading
-/// takes.
+/// perspective alone before). A smooth one decorated Centroid has its flag
+/// set as well, and is multiplied by the centroid's W, rf1's (nir_to_vir.c:
+/// 1094-1097); a flat one and one without perspective ignore Centroid, as
+/// v3d sets no flag of it there (:1103-1111; since 1.285).
 fn emitFragmentVarying(e: *Emit, varying: u32) Error!Reg {
     const c = e.c;
     const c_reg = vir.reg(.reg, 0);
@@ -636,6 +645,10 @@ fn emitFragmentVarying(e: *Emit, varying: u32) Error!Reg {
     if (e.work.noperspective_floats & bit != 0) {
         e.noperspective_flags |= @as(u32, 1) << @intCast(i);
         return emitNoperspectiveVarying(c, vary, c_reg);
+    }
+    if (e.work.centroid_floats & bit != 0) {
+        e.centroid_flags |= @as(u32, 1) << @intCast(i);
+        return emitSmoothVarying(c, vary, e.payload_w_centroid, c_reg);
     }
     return emitSmoothVarying(c, vary, e.payload_w, c_reg);
 }

@@ -312,6 +312,10 @@ pub const DrawState = struct {
     /// 1.190).
     flat_shade_flags: u32 = 0,
     noperspective_flags: u32 = 0,
+    /// Those interpolated at the centroid, which v3dv writes with the two
+    /// for each draw (cmd_buffer_emit_varyings_state, v3dvx_cmd_buffer.c:
+    /// 1823-1830; since 1.285).
+    centroid_flags: u32 = 0,
 };
 
 /// What is kept free in a part of the binner's list: a draw's packets,
@@ -365,6 +369,7 @@ pub fn writeDrawState(list: *List, frame: *const Frame, state: *const DrawState)
     cl.viewportOffset(list, state.x + state.width * 0.5, state.y + state.height * 0.5);
     cl.varyingFlags(list, cl.FLAT_SHADE_FLAGS, cl.ZERO_ALL_FLAT_SHADE_FLAGS, state.flat_shade_flags);
     cl.varyingFlags(list, cl.NON_PERSPECTIVE_FLAGS, cl.ZERO_ALL_NON_PERSPECTIVE_FLAGS, state.noperspective_flags);
+    cl.varyingFlags(list, cl.CENTROID_FLAGS, cl.ZERO_ALL_CENTROID_FLAGS, state.centroid_flags);
 }
 
 /// The channels a draw leaves alone, four bits a render target
@@ -604,27 +609,33 @@ test "a frame of four takes its tile, its multisample bit, and a mask and oversa
     try std.testing.expectEqual(@as(u64, 15), target >> 18 & 0x7F);
 }
 
-test "a draw's state writes its program's flat and non-perspective flags, or zeroes them, and at its most fits what a part of the list keeps" {
+test "a draw's state writes its program's flat, non-perspective and centroid flags, or zeroes them, and at its most fits what a part of the list keeps (since 1.190; the centroid's since 1.285)" {
     var memory: [256]u8 = undefined;
     var list = List{ .at = &memory, .address = 0x1000 };
     var frame = Frame{ .width = 100, .height = 40, .colors = .{ .{ .image = 0x10_0000, .stride = 400 }, null, null, null }, .tile_lists = 0x20_0000, .binned = false };
     const plain = DrawState{ .clip = .{ .left = 0, .top = 0, .right = 100, .bottom = 40 }, .x = 0, .y = 0, .width = 100, .height = 40 };
     writeDrawState(&list, &frame, &plain);
     // ZERO_ALL of each last, as v3dv writes them for a program of none
-    // (since 1.190).
-    try std.testing.expectEqual(cl.ZERO_ALL_FLAT_SHADE_FLAGS, memory[list.used - 2]);
-    try std.testing.expectEqual(cl.ZERO_ALL_NON_PERSPECTIVE_FLAGS, memory[list.used - 1]);
+    // (since 1.190; the centroid's since 1.285).
+    try std.testing.expectEqual(cl.ZERO_ALL_FLAT_SHADE_FLAGS, memory[list.used - 3]);
+    try std.testing.expectEqual(cl.ZERO_ALL_NON_PERSPECTIVE_FLAGS, memory[list.used - 2]);
+    try std.testing.expectEqual(cl.ZERO_ALL_CENTROID_FLAGS, memory[list.used - 1]);
     const plain_bytes = list.used;
     var flagged = plain;
     flagged.flat_shade_flags = 0x30;
     flagged.noperspective_flags = 0xC0;
+    flagged.centroid_flags = 0x0F;
     list.used = 0;
     writeDrawState(&list, &frame, &flagged);
-    try std.testing.expectEqual(plain_bytes + 8, list.used);
-    try std.testing.expectEqual(cl.FLAT_SHADE_FLAGS, memory[list.used - 10]);
-    try std.testing.expectEqual(@as(u32, 0x30 << 8 | 1 << 6), std.mem.readInt(u32, memory[list.used - 9 ..][0..4], .little));
-    try std.testing.expectEqual(cl.NON_PERSPECTIVE_FLAGS, memory[list.used - 5]);
-    try std.testing.expectEqual(@as(u32, 0xC0 << 8 | 1 << 6), std.mem.readInt(u32, memory[list.used - 4 ..][0..4], .little));
+    try std.testing.expectEqual(plain_bytes + 12, list.used);
+    try std.testing.expectEqual(cl.FLAT_SHADE_FLAGS, memory[list.used - 15]);
+    try std.testing.expectEqual(@as(u32, 0x30 << 8 | 1 << 6), std.mem.readInt(u32, memory[list.used - 14 ..][0..4], .little));
+    try std.testing.expectEqual(cl.NON_PERSPECTIVE_FLAGS, memory[list.used - 10]);
+    try std.testing.expectEqual(@as(u32, 0xC0 << 8 | 1 << 6), std.mem.readInt(u32, memory[list.used - 9 ..][0..4], .little));
+    // CENTROID_FLAGS, code 89 (v3d_packet.xml:813-818), laid out as the
+    // two are (since 1.285).
+    try std.testing.expectEqual(@as(u8, 89), memory[list.used - 5]);
+    try std.testing.expectEqual(@as(u32, 0x0F << 8 | 1 << 6), std.mem.readInt(u32, memory[list.used - 4 ..][0..4], .little));
 
     // Every packet a draw's state can have, the occlusion query's that
     // `_play.countSamples` may write after the room was asked for, and

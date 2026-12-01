@@ -1049,3 +1049,43 @@ test "an atomic on a texel of a storage texel buffer of R32_UINT or R32_SINT giv
     try testing.expectEqual(@as(u32, 0), held.atomicAt(0, .add, 1, 0));
     try testing.expectEqual(@as(u32, 8), four[0]);
 }
+
+test "a varying decorated Centroid is placed at the pixel's centre where every sample is left, else at its lowest numbered sample left; with none, at the centre where the pipeline's sample mask has every sample or none, else at its lowest numbered; at one sample a pixel at the centre (since facet 1.285)" {
+    // llvmpipe's calc_centroid_offsets and its nonecovered_pos
+    // (lp_bld_interp.c:190-257, :870-920).
+    const sdk_shader = @import("sdk").facet.shader;
+    const at = sdk_shader.sample_offsets;
+    // Bit 4s + i sample s of pixel i. Pixel 0 every sample, 1 samples 1
+    // and 3, 2 sample 2, 3 none; then pixel 0 sample 3 alone.
+    const tested = [2]u16{ 0x1111 | (1 << 5 | 1 << 13) | 1 << 10, 1 << 12 };
+    var fragments = sdk_shader.Fragments{ .quads = undefined, .count = 2, .colors = undefined, .planes = undefined, .plane_count = 0, .x = 0, .y = 0, .exact = true, .resources = undefined, .tested = &tested };
+    const first = fragments.centroidOffsets(0);
+    try testing.expectEqual([2]f32{ 0, 0 }, first[0]);
+    try testing.expectEqual(at[1], first[1]);
+    try testing.expectEqual(at[2], first[2]);
+    try testing.expectEqual([2]f32{ 0, 0 }, first[3]);
+    try testing.expectEqual(at[3], fragments.centroidOffsets(1)[0]);
+    // A pixel with none: the pipeline's mask of samples 1 and 2 says
+    // sample 1; of all four, or of none, the centre.
+    fragments.pipeline_sample_mask = 0b0110;
+    try testing.expectEqual(at[1], fragments.centroidOffsets(0)[3]);
+    try testing.expectEqual(at[1], fragments.centroidOffsets(1)[1]);
+    fragments.pipeline_sample_mask = 0;
+    try testing.expectEqual([2]f32{ 0, 0 }, fragments.centroidOffsets(0)[3]);
+    // At one sample a pixel there is nothing tested.
+    fragments.tested = null;
+    for (fragments.centroidOffsets(0)) |each| try testing.expectEqual([2]f32{ 0, 0 }, each);
+
+    // A plane taken at each pixel's offset, as llvmpipe adds it to the
+    // pixel's place: 1 + 2x + 3y at the quad at (2, 4).
+    const planes = [1]sdk_shader.Plane{.{ .origin = 1, .dx = 2, .dy = 3 }};
+    fragments.planes = &planes;
+    fragments.plane_count = 1;
+    var rows = sdk_shader.Rows(1).of(&fragments);
+    const offsets = [4][2]f32{ .{ 0, 0 }, at[1], at[2], at[3] };
+    const values: [4]f32 = rows.atOffsets(.{ .x = 2, .y = 4, .covered = 0xF, .kept = 0xF }, offsets)[0];
+    const places = [4][2]f32{ .{ 2, 4 }, .{ 3, 4 }, .{ 2, 5 }, .{ 3, 5 } };
+    for (places, offsets, 0..) |place, offset, i| {
+        try testing.expectApproxEqAbs(1 + 2 * (place[0] + offset[0]) + 3 * (place[1] + offset[1]), values[i], 1e-5);
+    }
+}

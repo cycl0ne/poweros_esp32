@@ -11009,6 +11009,239 @@ test "a fragment function that writes SampleMask keeps the samples its mask keep
     }
 }
 
+const CentroidDraw = struct {
+    /// The place and the triangle's three barycentrics times 64, the
+    /// place's x and y as they are and its third float a W the whole
+    /// vertex is multiplied by, so that the varyings are interpolated
+    /// with perspective and the triangle lies where x and y say.
+    fn vertex(vertices: *const shader.Vertices) callconv(.c) void {
+        for (0..vertices.count) |k| {
+            const p = vertices.input(@intCast(k), 0);
+            const corner = (vertices.first_vertex + @as(u32, @intCast(k))) % 3;
+            var made: [7]f32 = .{ p[0] * p[2], p[1] * p[2], 0.5 * p[2], p[2], 0, 0, 0 };
+            made[4 + corner] = 64;
+            vertices.output(@intCast(k))[0..7].* = made;
+        }
+    }
+
+    /// Each pixel's barycentrics where `centroidOffsets` puts them: green
+    /// where each is at least -1/64 of a pixel's worth, inside the
+    /// triangle, red where one is less, and as the blue which of the
+    /// samples' places it was given, 0 to 3, or 4 for the centre.
+    fn centroid(fragments: *const shader.Fragments) callconv(.c) void {
+        var rows = shader.Rows(4).of(fragments);
+        for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count], 0..) |quad, *out, k| {
+            const offsets = fragments.centroidOffsets(k);
+            const planes = rows.atOffsets(quad, offsets);
+            inline for (0..4) |i| {
+                const which: u32 = for (shader.sample_offsets, 0..) |o, s| {
+                    if (o[0] == offsets[i][0] and o[1] == offsets[i][1]) break @intCast(s);
+                } else 4;
+                out[i] = colorOf(planes, i, which);
+            }
+        }
+    }
+
+    /// The same at each pixel's centre, as a varying without Centroid is:
+    /// 5 as the blue.
+    fn centre(fragments: *const shader.Fragments) callconv(.c) void {
+        var rows = shader.Rows(4).of(fragments);
+        for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+            const planes = rows.at(quad);
+            inline for (0..4) |i| out[i] = colorOf(planes, i, 5);
+        }
+    }
+
+    /// Where each pixel's neighbour across the quad, pixel i ^ 1, is
+    /// placed when none of its samples is left: 16 + the sample's number,
+    /// or 16 + 4 for the centre; 0x80 where it has some left. A pixel with
+    /// none left runs for its neighbours' derivatives alone, which is
+    /// where its place shows.
+    fn neighbour(fragments: *const shader.Fragments) callconv(.c) void {
+        for (fragments.colors[0..fragments.count], 0..) |*out, k| {
+            const offsets = fragments.centroidOffsets(k);
+            const bits: u32 = fragments.tested.?[k];
+            inline for (0..4) |i| {
+                const j = i ^ 1;
+                const left = (bits >> j & 1) | (bits >> (4 + j) & 1) << 1 | (bits >> (8 + j) & 1) << 2 | (bits >> (12 + j) & 1) << 3;
+                const which: u32 = for (shader.sample_offsets, 0..) |o, s| {
+                    if (o[0] == offsets[j][0] and o[1] == offsets[j][1]) break @intCast(s);
+                } else 4;
+                out[i] = 0xFF00_FF00 | if (left == 0) 16 + which else 0x80;
+            }
+        }
+    }
+
+    inline fn colorOf(planes: [4]shader.Pixels, comptime i: usize, which: u32) u32 {
+        var least: f32 = std.math.inf(f32);
+        inline for (1..4) |c| least = @min(least, planes[c][i] / planes[0][i]);
+        const inside: u32 = if (least >= -1.0 / 64.0) 0x0000_FF00 else 0x00FF_0000;
+        return 0xFF00_0000 | inside | which;
+    }
+
+    const entries = [_]shader.Entry{
+        shader.vertex("centroid", &vertex, 3),
+        shader.fragment("centroid", &centroid, 3),
+        shader.vertex("centre", &vertex, 3),
+        shader.fragment("centre", &centre, 3),
+        shader.vertex("neighbour", &vertex, 3),
+        shader.fragment("neighbour", &neighbour, 3),
+    };
+    const code = shader.Code{ .entry_count = entries.len, .entries = &entries };
+};
+
+/// A blue triangle at z = 0.25 over the lower left, and then a triangle
+/// at z = 0.5 of three W's through `CentroidDraw`, at `samples` a pixel:
+/// each pixel's samples as they come out. At four, where `centre` is
+/// false, a pixel the second triangle drew takes its varyings at its
+/// centre where it drew all four samples, and at the lowest numbered it
+/// drew where it drew some - the samples the depth test left, which the
+/// blue's edge across the triangle cuts as its own edges do, as
+/// llvmpipe's mask_store holds them - and each is inside the triangle.
+/// At one, at the centre. At the centre at four, some pixel of the
+/// triangle's edges takes them outside it. As `neighbour`, at four under
+/// a pipeline sample mask of samples 1 and 2, a pixel none of whose
+/// samples is left is placed at sample 1, the mask's lowest, as llvmpipe
+/// places one (lp_bld_interp.c:870-920).
+fn centroidDraw(samples: u32, way: enum { centroid, centre, neighbour }) !void {
+    var bench = try Bench.up();
+    defer bench.down();
+    const fb = bench.rig.fb;
+    const device = bench.device;
+    const image_zig = @import("../image/_image.zig");
+
+    const side = 64;
+    const color_made, const color_view = try bench.image(.{ .format = .b8g8r8a8_unorm, .extent = .{ .width = side, .height = side, .depth = 1 }, .samples = samples, .usage = facet.IMAGE_USAGE_COLOR_ATTACHMENT }, false);
+    const colors = _objects.of(image_zig.Image, color_made);
+    _, const depth_view = try bench.image(.{ .format = .d16_unorm, .extent = .{ .width = side, .height = side, .depth = 1 }, .samples = samples, .usage = facet.IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT }, false);
+    var color = fourSamples(.clear);
+    color.samples = samples;
+    const depth = facet.AttachmentDescription{ .format = .d16_unorm, .samples = samples, .load_op = .clear, .store_op = .store, .final_layout = .depth_stencil_attachment_optimal };
+    const pass_result, const pass = samplesPass(&bench, &.{ color, depth }, null, 1);
+    defer fb.DestroyRenderPass(device, pass);
+    try testing.expectEqual(facet.Result.success, pass_result);
+    const frame = try framebuffer(&bench, pass.?, &.{ color_view, depth_view }, side, side);
+    defer fb.DestroyFramebuffer(device, frame);
+
+    const flat = try module(&bench, &Flat.code);
+    defer fb.DestroyShaderModule(device, flat);
+    const drawn = try module(&bench, &CentroidDraw.code);
+    defer fb.DestroyShaderModule(device, drawn);
+    const layout = try pipelineLayout(&bench, &.{}, 4);
+    defer fb.DestroyPipelineLayout(device, layout);
+    const middle_two = [1]u32{0b0110};
+    const multisample = facet.PipelineMultisampleStateCreateInfo{ .rasterization_samples = samples, .sample_mask = if (way == .neighbour) &middle_two else null };
+    const tested = facet.PipelineDepthStencilStateCreateInfo{ .depth_test_enable = true, .depth_write_enable = true, .depth_compare_op = .less };
+    const flat_result, const flat_pipeline = makePipeline(&bench, .{ .module = flat, .layout = layout, .pass = pass.?, .multisample = &multisample, .depth = tested, .width = side, .height = side });
+    defer fb.DestroyPipeline(device, flat_pipeline);
+    try testing.expectEqual(facet.Result.success, flat_result);
+    const drawn_result, const drawn_pipeline = makePipeline(&bench, .{ .module = drawn, .name = @tagName(way), .layout = layout, .pass = pass.?, .multisample = &multisample, .depth = tested, .width = side, .height = side });
+    defer fb.DestroyPipeline(device, drawn_pipeline);
+    try testing.expectEqual(facet.Result.success, drawn_result);
+
+    // The blue's place and z, then the triangle's place and W, its edges
+    // of three slopes.
+    const vertices = [6][3]f32{
+        .{ -1, -1, 0.25 },    .{ 0.4, -1, 0.25 },    .{ -1, 0.7, 0.25 },
+        .{ -0.83, -0.91, 1 }, .{ 0.95, -0.37, 2.5 }, .{ -0.41, 0.88, 4 },
+    };
+    const vertex_buffer, const vertex_bytes = try bench.buffer(@sizeOf(@TypeOf(vertices)), facet.BUFFER_USAGE_VERTEX_BUFFER);
+    @memcpy(vertex_bytes[0..@sizeOf(@TypeOf(vertices))], std.mem.asBytes(&vertices));
+    const offset: u64 = 0;
+    const blue: u32 = 0xFF00_00FF;
+    const black: u32 = 0xFF00_0000;
+    const values = clears(black);
+
+    const commands = try bench.record();
+    fb.CmdBeginRenderPass(commands, &.{ .render_pass = pass.?, .framebuffer = frame, .render_area = .{ .extent = .{ .width = side, .height = side } }, .clear_value_count = 2, .clear_values = &values }, .@"inline");
+    fb.CmdBindVertexBuffers(commands, 0, 1, @ptrCast(&vertex_buffer), @ptrCast(&offset));
+    fb.CmdBindPipeline(commands, .graphics, flat_pipeline.?);
+    fb.CmdPushConstants(commands, layout, facet.SHADER_STAGE_FRAGMENT, 0, 4, &blue);
+    fb.CmdDraw(commands, 3, 1, 0, 0);
+    fb.CmdBindPipeline(commands, .graphics, drawn_pipeline.?);
+    fb.CmdDraw(commands, 3, 1, 3, 0);
+    fb.CmdEndRenderPass(commands);
+    try bench.submit();
+
+    var outside: u32 = 0;
+    var some: u32 = 0;
+    var cut: u32 = 0;
+    var helpers: u32 = 0;
+    for (0..side) |row| for (0..side) |column| {
+        var left: u32 = 0;
+        var made: ?u32 = null;
+        for (0..samples) |s| {
+            const texel = sampleTexel(colors, @intCast(s), 0, @intCast(column), @intCast(row)).*;
+            if (texel == blue or texel == black) continue;
+            left |= @as(u32, 1) << @intCast(s);
+            // One invocation a pixel: every sample it drew the same.
+            if (made) |first| try testing.expectEqual(first, texel) else made = texel;
+        }
+        const texel = made orelse continue;
+        if (texel & 0x00FF_0000 != 0) outside += 1;
+        const which = texel & 0xFF;
+        if (way == .centre) {
+            try testing.expectEqual(@as(u32, 5), which);
+            continue;
+        }
+        if (way == .neighbour) {
+            if (which != 0x80) {
+                try testing.expectEqual(@as(u32, 16 + 1), which);
+                helpers += 1;
+            }
+            continue;
+        }
+        if (samples == 1 or left == 0xF) {
+            try testing.expectEqual(@as(u32, 4), which);
+        } else {
+            try testing.expectEqual(@as(u32, @ctz(left)), which);
+            some += 1;
+            // A pixel well inside the triangle, which covers all four
+            // of its samples, that the blue's edge cuts: the tests, not
+            // the coverage, say where it is taken.
+            if (wellInside(vertices[3..6], column, row)) cut += 1;
+        }
+    };
+    switch (way) {
+        .centre => try testing.expect(samples == 1 or outside > 0),
+        .neighbour => try testing.expect(helpers > 0),
+        .centroid => {
+            try testing.expectEqual(@as(u32, 0), outside);
+            try testing.expect(samples == 1 or some > 0);
+            try testing.expect(samples == 1 or cut > 0);
+        },
+    }
+}
+
+/// Whether pixel (column, row)'s centre is more than a pixel and a half
+/// inside triangle `corners`, of x and y from -1 to 1 over 64 pixels.
+fn wellInside(corners: *const [3][3]f32, column: usize, row: usize) bool {
+    const x = @as(f32, @floatFromInt(column)) + 0.5;
+    const y = @as(f32, @floatFromInt(row)) + 0.5;
+    var on: [3][2]f32 = undefined;
+    for (&on, corners) |*each, corner| each.* = .{ (corner[0] + 1) * 32, (corner[1] + 1) * 32 };
+    const area = (on[1][0] - on[0][0]) * (on[2][1] - on[0][1]) - (on[1][1] - on[0][1]) * (on[2][0] - on[0][0]);
+    for (0..3) |e| {
+        const a = on[e];
+        const b = on[(e + 1) % 3];
+        const length = @sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
+        const across = ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / length;
+        if (std.math.sign(area) * across <= 1.5) return false;
+    }
+    return true;
+}
+
+test "a varying decorated Centroid is taken at four samples a pixel at its centre where every sample is drawn, else at the lowest numbered drawn, of the samples the depth test left, always inside the triangle; at one sample, and without it, at the centre, which can lie outside (since 1.285)" {
+    for ([2]u32{ 1, 4 }) |samples| {
+        try centroidDraw(samples, .centroid);
+        try centroidDraw(samples, .centre);
+    }
+}
+
+test "a pixel of a quad none of whose samples is left, which runs for its neighbours' derivatives, takes a varying decorated Centroid at the lowest sample of the pipeline's sample mask, as llvmpipe does (since 1.285)" {
+    try centroidDraw(4, .neighbour);
+}
+
 /// What the sampler tests draw: one quad over the whole picture, with the
 /// set written with the sampler of the moment first, so that one frame a
 /// sampler shows what that sampler does.

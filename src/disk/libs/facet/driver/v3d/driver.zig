@@ -609,6 +609,9 @@ pub const Shader = struct {
     /// `frame.DrawState`; since 1.190).
     flat_shade_flags: u32 = 0,
     noperspective_flags: u32 = 0,
+    /// Those interpolated at the centroid (`compile.Code.centroid_flags`;
+    /// since 1.285).
+    centroid_flags: u32 = 0,
     /// The pipeline's vertex shader compiled for the QPU, where it shipped
     /// one that Mesa's back end compiles and the draw can run it: the
     /// vertex function is not called then (since 1.163).
@@ -973,6 +976,7 @@ fn compiled(pipeline: *Pipeline) facet.Result {
         .tmu_dirty_rcl = code.tmu_dirty_rcl,
         .flat_shade_flags = code.flat_shade_flags,
         .noperspective_flags = code.noperspective_flags,
+        .centroid_flags = code.centroid_flags,
     };
     // The stream out of `work` before it is compiled through again
     // (`compile.Code.uniforms`; since 1.191).
