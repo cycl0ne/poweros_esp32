@@ -20,7 +20,10 @@
 //! (on the NucBox K6 `amd.0` "DP 1", `amd.1` "HDMI", `amd.2` "DP 2"). The
 //! board of the connector whose PHY drives the link the firmware lit
 //! takes over its picture (`RTGBF_ADOPTED`, which the library lists ahead
-//! of the others). The rest are dark: each names the monitor on its
+//! of the others); its own mode is that picture, named by its size alone,
+//! which its pipe scans while it scans a picture of that size - so what
+//! it shows stays as it is while no monitor is on its connector. The
+//! rest are dark: each names the monitor on its
 //! connector and takes no mode (`dark_ops`) - but where the display reads
 //! the machine's memory through the engine's page table and planes can be
 //! lit, each lights a pipe of its own as it is first shown.
@@ -303,7 +306,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 42;
+const REVISION = 43;
 const BUILD_DATE = "01.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -1670,7 +1673,11 @@ fn showOp(board: *rtg.RtgBoard, what: *const rtg.RtgShow) callconv(.c) i32 {
         const code = setMode(screen, what.timings);
         if (code != err.RTGERR_OK) return code;
     }
-    screen.timings = what.timings.*;
+    // The timing the pipe runs, which the display's sums take: the
+    // firmware's picture, which names no clock, keeps the one the pipe
+    // was last shown with.
+    const timed = what.timings.pixel_clock_hz != 0;
+    if (timed) screen.timings = what.timings.*;
     // The link's sound for the mode - its clock and the numbers the
     // monitor rebuilds it from at the mode's pixel clock, and what the
     // monitor plays - or on waking where the monitor sleeps.
@@ -1680,7 +1687,7 @@ fn showOp(board: *rtg.RtgBoard, what: *const rtg.RtgShow) callconv(.c) i32 {
     // which sends none.
     if (!screen.asleep) coloursFor(screen);
     screen.mode_id = shown.id;
-    screen.pixel_clock_hz = shown.pixel_clock_hz;
+    if (timed) screen.pixel_clock_hz = shown.pixel_clock_hz;
     screen.width = shown.width;
     screen.height = shown.height;
     screen.pitch = shown.pitch;
@@ -2846,10 +2853,14 @@ fn modeFit(screen: *Screen, timings: *const rtg.RtgTimings, index: u32, alone: *
 }
 
 /// Whether the pipe scans `timings`: its picture, its line and its frame,
-/// at the pixel clock the board's mode has where both are known.
+/// at the pixel clock the board's mode has where both are known. Timings
+/// with no clock are the firmware's picture - the lit board's own mode,
+/// named by its size alone - which the pipe scans while its picture is
+/// that size.
 fn scans(screen: *const Screen, timings: *const rtg.RtgTimings) bool {
+    if (timings.pixel_clock_hz == 0) return screen.dcn.width == timings.h_active and screen.dcn.height == timings.v_active;
     if (!monitor.isLit(screen.dcn, timings.*)) return false;
-    if (screen.pixel_clock_hz == 0 or timings.pixel_clock_hz == 0) return true;
+    if (screen.pixel_clock_hz == 0) return true;
     return screen.pixel_clock_hz == timings.pixel_clock_hz;
 }
 
