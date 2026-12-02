@@ -34,7 +34,11 @@ const _ip6 = @import("../ip6/_ip6.zig");
 /// BEHAVIOR:
 /// A port is taken when another socket of the same type is bound to it on
 /// the same address, or either of them is bound to `INADDR_ANY` - unless
-/// both set `SO_REUSEADDR`. Port 0 picks the next free one from 49152 up.
+/// both set `SO_REUSEADDR`. A TCP port a socket listens on is taken even
+/// then, as on Linux: the option lets a server listen again where its
+/// last connections - which have the listener's `SO_REUSEADDR` - are
+/// still in TIME_WAIT, not two listeners share a port (Listen refuses the
+/// second likewise). Port 0 picks the next free one from 49152 up.
 /// A socket bound to one address takes only datagrams sent to it; one
 /// bound to `INADDR_ANY` takes those to any of the machine's addresses and
 /// its broadcasts.
@@ -77,12 +81,9 @@ pub fn Bind(sb: *SocketBase, descriptor: i32, address: *const bsd.sockaddr, addr
         if (!_socket.bindAnyPort(stack, socket)) return _socket.fail(sb, bsd.EADDRNOTAVAIL, "Bind");
         return 0;
     }
-    if (_socket.portTaken(stack, socket, wanted.address, wanted.port)) |other| {
-        const both_reuse = socket.flags & other.flags & _socket.reuse_address != 0;
-        if (!both_reuse) {
-            socket.local_address = .{};
-            return _socket.fail(sb, bsd.EADDRINUSE, "Bind");
-        }
+    if (_socket.portRefused(stack, socket, wanted.address, wanted.port)) {
+        socket.local_address = .{};
+        return _socket.fail(sb, bsd.EADDRINUSE, "Bind");
     }
     socket.local_port = wanted.port;
     socket.flags |= _socket.bound;

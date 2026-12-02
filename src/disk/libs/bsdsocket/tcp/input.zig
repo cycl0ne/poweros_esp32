@@ -240,7 +240,7 @@ fn listening(stack: *StackBase, listener: *Socket, seg: *const Segment, header: 
     child.v6only = listener.v6only;
     child.hop_limit = listener.hop_limit;
     child.scope = if (header.source.isLinkLocal()) header.arrived else null;
-    child.flags |= _socket.bound | _socket.connected | (listener.flags & _socket.nonblocking);
+    child.flags |= _socket.bound | _socket.connected | (listener.flags & (_socket.nonblocking | _socket.reuse_address));
     tcb.flags = _tcp.passive | (_tcp.of(listener).flags & _tcp.no_delay);
     tcb.state = .syn_received;
     tcb.irs = seg.seq;
