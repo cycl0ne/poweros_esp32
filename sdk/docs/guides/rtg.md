@@ -1847,7 +1847,8 @@ where an awake sink has lost the link - a monitor plugged in again, the
 same one the library finds unchanged and so shows nothing, or a sink
 that says so by a short pulse on its hot-plug line - the link is
 trained anew at the size its capabilities now give, the pipe running
-on, and the log says so; the
+on, and the log says so - its sound, which the engine mutes while the
+link is down, is sent again by itself once the stream runs; the
 firmware's picture, before the board is first put in a mode, has no
 clock to size a link by and is left as it runs. Its monitor is put
 to sleep and woken as the lit board's is - a mode set meanwhile lights
@@ -1865,7 +1866,9 @@ own - the machine's audio driver lists one sink for each, `HDMI`, `HDMI
 2` and so on, in the links' order - where the machine brings that one
 out and no other board's link carries it, and else from the first that
 none carries; its samples are counted out by a clock the whole display
-has one of, which follows the first pipe whose link carries sound. On a
+has one of, which follows the first pipe whose HDMI link carries sound,
+and where only DisplayPort links carry sound is divided from the
+display's DP reference clock. On a
 DisplayPort socket an adaptor for HDMI or DVI is plugged into, the link
 through it is DVI, as on a DVI connector - no faster than the adaptor
 takes, where it says it takes less - and the monitor behind it is read
@@ -1873,8 +1876,10 @@ over the DDC line. A DisplayPort monitor is named from its EDID, read
 over the line's AUX channel after its receiver's capabilities - the
 rate and lanes it takes - and on the board the firmware lit, as on a
 board lit from cold, it takes every mode it names that a link to it
-carries (below); it is put to sleep as an HDMI monitor is - its link
-alone, below - and its brightness is not set.
+carries (below); its speakers are played as an HDMI monitor's are, the
+sound in the link's secondary data packets; it is put to sleep as an
+HDMI monitor is - its link alone, below - and its brightness is not
+set.
 A USB-C socket's DisplayPort, tunnelled
 through the machine's USB4 controller, is not driven. What it does past
 the firmware's mode stands on the device's own processors, each running
@@ -1960,7 +1965,10 @@ a slower link leaves the cable and the sink the most margin. The set
 takes the link down with the pipe - the stream
 blanked, the sink told to sleep and the PHY switched off, then the
 timing generator stopped - and brings it up after it: the timing
-generator's pixel clock the DP DTO's at the mode's clock, the sink told
+generator's pixel clock the DP DTO's at the mode's clock - divided from
+the display's DP reference clock, 600 MHz less half its spread where the
+clock generator spreads it (on the NucBox 598 875 kHz), so the frames
+come at the mode's rate - the sink told
 the stream's attributes (MSA: the mode's totals, start, syncs and size,
 8 bits a colour, RGB, the range) and the encoder set to pack the pixels
 so, whatever depth the firmware sent them at, the link trained at its new size and
@@ -2012,15 +2020,23 @@ CLOCKS` prints what was asked beside what the manager answered and what
 runs, and the hub's sets; `C:test/Gpu MODES` the clocks and the hub's
 first set in each mode.
 
-The link's sound is set each time the board is put in a mode: the
-sample clock and the numbers the monitor rebuilds it from at the mode's
-pixel clock, the channels the monitor's speakers take, and the codec's
-endpoint told what the monitor plays as its EDID says - its channels,
-rates and sample sizes of uncompressed sound, less the rates the mode's
-blanking has no room for, its speakers, maker, product and name - which
-the audio driver reads from the codec when a stream starts. A monitor
-that plays no sound, and a link driven as DVI, carry none: the endpoint
-says nothing is there, and the machine plays elsewhere.
+The link's sound is set each time the board is put in a mode or woken:
+on HDMI the sample clock and the numbers the monitor rebuilds it from at
+the mode's pixel clock, the samples in packets between the pictures; on
+DisplayPort the samples, their time stamps - which the engine works out
+against the link's own clock - and the description of the sound in the
+link's secondary data packets; the channels the monitor's speakers take,
+and the codec's endpoint told which kind of link it is on and what the
+monitor plays as its EDID says - its channels, rates and sample sizes of
+uncompressed sound, on HDMI less the rates the mode's blanking has no
+room for, its speakers, maker, product and name - which the audio
+driver reads from the codec when a stream starts. The clock the samples
+are counted out by follows the first pipe whose HDMI link carries
+sound; where only DisplayPort links do, it is divided from the DP
+reference clock. A monitor that plays no sound, and a link driven as
+DVI, carry none: the endpoint says nothing is there, and the machine
+plays elsewhere. The log says each link's sound as it is set, with the
+kind of link that carries it.
 
 The pointer is the pipe's own cursor on a board in `bgra32`: the
 library's image copied into one of two images of the device's memory

@@ -193,17 +193,20 @@
 //!
 //! The sound a board's link can carry, which the firmware leaves
 //! switched off and which no other driver can reach, is set each time
-//! the board is put in a mode or woken (`soundFor`, `sound.soundUp`): at
-//! the mode's pixel clock, from an audio endpoint of the link's own - the
-//! one of its number, where the machine brings that one out and no other
-//! board's link carries it, else the first none carries - told what the
-//! monitor plays as its EDID says; none where it plays none, or the link
-//! is DVI. The clock the samples are counted out by is one for the whole
-//! display: it follows the first pipe, in pipe order, whose link carries
-//! sound, and the next as that one's sound goes (`soundOff`). The
-//! machine's audio driver has its sinks already - one an endpoint - and
-//! asks the codec what is at the far end of a link when a sink is
-//! started.
+//! the board is put in a mode or woken (`soundFor`, `sound.soundUp`): on
+//! HDMI in packets between the pictures at the mode's pixel clock, on
+//! DisplayPort in the link's secondary data packets, from an audio
+//! endpoint of the link's own - the one of its number, where the machine
+//! brings that one out and no other board's link carries it, else the
+//! first none carries - told what the monitor plays as its EDID says;
+//! none where it plays none, or the link is DVI. The clock the samples
+//! are counted out by is one for the whole display (`clockAll`): it
+//! follows the first pipe, in pipe order, whose HDMI link carries sound,
+//! and the next as that one's sound goes (`soundOff`); where only
+//! DisplayPort links carry sound, it is divided from the display's DP
+//! reference clock. The machine's audio driver has its sinks already -
+//! one an endpoint - and asks the codec what is at the far end of a link
+//! when a sink is started.
 //!
 //! The display's clocks are set for what its pipes read (`bandwidth.zig`,
 //! `clocks.zig`): the vendor's model of the engine's bandwidth works out,
@@ -345,7 +348,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 53;
+const REVISION = 54;
 const BUILD_DATE = "02.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -488,11 +491,13 @@ const Screen = struct {
     /// set for again on waking.
     timings: rtg.RtgTimings = .{},
     /// The audio endpoint whose sound the board's link carries, null for
-    /// none, and the pixel clock its sound was set for. Under
-    /// `pipe_lock`: the endpoints and the clock the samples are counted
-    /// out by are the device's (`soundFor`, `soundOff`).
+    /// none, the pixel clock its sound was set for and the kind of link
+    /// that carries it. Under `pipe_lock`: the endpoints and the clock the
+    /// samples are counted out by are the device's (`soundFor`,
+    /// `soundOff`).
     endpoint: ?u32 = null,
     sound_hz: u32 = 0,
+    sound_kind: sound.Kind = .picture,
     /// Whether the monitor is sent nothing, and the stream it is sent
     /// again on waking.
     asleep: bool = false,
@@ -1284,6 +1289,11 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
     // says of itself goes in the boot's lines.
     var found = dcn.find(sys, fb) orelse return err.RTGERR_NO_DISPLAY;
     found.rtg_base = rb;
+    // The DP reference clock as the DP DTOs divide it, at the average its
+    // spread leaves it: every board's engine is a copy of this one.
+    const mailbox = smu.find(found);
+    found.dp_reference_khz = smu.dpReferenceKhz(found, mailbox);
+    exec.kprintf(sys, "%s: the DP reference clock runs at %d kHz\n", .{ MODULE_NAME, found.dp_reference_khz });
     // The pointer the pipe's cursor, where the cursor can be had: room
     // for its two images in the device's memory.
     const cursor_memory = cursorMemory(found, format);
@@ -1299,7 +1309,7 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, device_tags: ?[*]const
         .sys = sys,
         .rtg_base = programs(rb),
         .dcn = found,
-        .smu = smu.find(found),
+        .smu = mailbox,
     };
     sys.InitSemaphore(&shared.smu_lock);
     sys.InitSemaphore(&shared.controller_lock);
@@ -3112,12 +3122,12 @@ fn sameFrame(a: *const [rtg.RTG_AVI_BYTES]u8, b: *const [rtg.RTG_AVI_BYTES]u8) b
 }
 
 /// The link's sound set for the mode the board shows and the monitor on
-/// it (`sound.soundUp`): from the endpoint of its link's own number where
-/// no other board's link carries that one, else from the first none
-/// carries; the clock the samples are counted out by following its pipe
-/// where that is the first, in pipe order, whose link carries sound, and
-/// left to the first other's where its link carried sound and carries
-/// none now. Takes `pipe_lock`: the endpoints and the clock are the
+/// it (`sound.soundUp`), as the kind of link it is (`soundKind`): from
+/// the endpoint of its link's own number where no other board's link
+/// carries that one, else from the first none carries; the clock the
+/// samples are counted out by set first where this link is to give it
+/// (`clockFor`), and for every board's sound as it stands after
+/// (`clockAll`). Takes `pipe_lock`: the endpoints and the clock are the
 /// device's.
 fn soundFor(screen: *Screen) void {
     var said: rtg.RtgMonitorInfo = .{};
@@ -3126,40 +3136,74 @@ fn soundFor(screen: *Screen) void {
     const device = screen.device;
     sys.ObtainSemaphore(&device.pipe_lock);
     defer sys.ReleaseSemaphore(&device.pipe_lock);
-    const other = soundFirst(device, screen);
-    const first = if (other) |board| screen.dcn.pipe < board.dcn.pipe else true;
+    const kind = soundKind(screen.dcn);
     const was = screen.endpoint;
-    screen.endpoint = sound.soundUp(screen.dcn, &screen.timings, &said, endpointsTaken(device, screen), was, first);
-    if (screen.endpoint != null) {
-        if (screen.timings.pixel_clock_hz != 0) screen.sound_hz = screen.timings.pixel_clock_hz;
-    } else if (was != null) {
-        if (other) |board| {
-            if (board.dcn.pipe > screen.dcn.pipe) sound.clockUp(board.dcn, board.sound_hz);
-        }
+    screen.endpoint = sound.soundUp(screen.dcn, &screen.timings, &said, kind, endpointsTaken(device, screen), was, clockFor(device, screen, kind));
+    // A mode that names no pixel clock leaves the link's sound as it was.
+    if (screen.endpoint != null and screen.timings.pixel_clock_hz != 0) {
+        screen.sound_kind = kind;
+        screen.sound_hz = screen.timings.pixel_clock_hz;
     }
+    clockAll(device);
+}
+
+/// The kind of link the board's pipe goes out on, as its sound goes:
+/// HDMI, DisplayPort, or a picture alone - DVI, or no link lit.
+fn soundKind(engine: dcn.Engine) sound.Kind {
+    if (pipe.litAsHdmi(engine)) return .hdmi;
+    if (pipe.litAsDisplayPort(engine)) return .display_port;
+    return .picture;
+}
+
+/// What the clock the samples are counted out by is to do as `screen`'s
+/// link, of `kind`, comes to carry sound, the other boards' links
+/// carrying what they do: follow its pipe where it is HDMI and no other
+/// HDMI link carrying sound is on a pipe before its; be divided from the
+/// DP reference clock where it is DisplayPort and no HDMI link carries
+/// sound; else be left as it is. Holding `pipe_lock`.
+fn clockFor(device: *const Device, screen: *const Screen, kind: sound.Kind) sound.Clock {
+    const first = soundFirst(device, screen, .hdmi);
+    return switch (kind) {
+        .hdmi => if (first == null or screen.dcn.pipe < first.?.dcn.pipe) .pipe else .kept,
+        .display_port => if (first == null) .reference else .kept,
+        .picture => .kept,
+    };
+}
+
+/// The clock the samples are counted out by set for the boards whose
+/// links carry sound: following the pipe of the first, in pipe order,
+/// whose HDMI link does - the far end's numbers are worked out at that
+/// pipe's pixel clock - else divided from the DP reference clock where a
+/// DisplayPort link does; as it is where none does. Nothing is written
+/// where it is so already (`sound.clockUp`, `sound.referenceUp`).
+/// Holding `pipe_lock`.
+fn clockAll(device: *const Device) void {
+    if (soundFirst(device, null, .hdmi)) |board| return sound.clockUp(board.dcn, board.sound_hz);
+    if (soundFirst(device, null, .display_port)) |board| sound.referenceUp(board.dcn);
 }
 
 /// The link's sound taken down (`sound.soundDown`): its samples no
 /// longer sent and its endpoint no longer answering, and the clock the
-/// samples are counted out by left to the first other board whose link
-/// carries sound, where it followed this one's pipe. Nothing where the
-/// link carries none. Holding `pipe_lock`.
+/// samples are counted out by set for the boards whose links still carry
+/// sound (`clockAll`). Nothing where the link carries none. Holding
+/// `pipe_lock`.
 fn soundOff(screen: *Screen) void {
     const endpoint = screen.endpoint orelse return;
     sound.soundDown(screen.dcn, endpoint);
     screen.endpoint = null;
-    const other = soundFirst(screen.device, screen) orelse return;
-    if (other.dcn.pipe > screen.dcn.pipe) sound.clockUp(other.dcn, other.sound_hz);
+    clockAll(screen.device);
 }
 
-/// The first board, in its pipe's order, whose link carries sound,
-/// `but` aside: the one the clock the samples are counted out by
-/// follows. Holding `pipe_lock`.
-fn soundFirst(device: *Device, but: *const Screen) ?*Screen {
+/// The first board, in its pipe's order, whose link carries sound as
+/// `kind`, `but` aside. Holding `pipe_lock`.
+fn soundFirst(device: *const Device, but: ?*const Screen, kind: sound.Kind) ?*Screen {
     var first: ?*Screen = null;
     for (device.boards) |maybe| {
         const board = maybe orelse continue;
-        if (board == but or board.endpoint == null) continue;
+        if (but) |skipped| {
+            if (board == skipped) continue;
+        }
+        if (board.endpoint == null or board.sound_kind != kind) continue;
         if (first == null or board.dcn.pipe < first.?.dcn.pipe) first = board;
     }
     return first;

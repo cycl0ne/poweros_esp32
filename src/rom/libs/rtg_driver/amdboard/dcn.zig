@@ -169,6 +169,11 @@ pub const Engine = struct {
     block: u32,
     clocks: u32,
     blender: u32 = 0,
+    /// The display's DP reference clock in kHz, at the average its spread
+    /// leaves it (`smu.dpReferenceKhz`): what the DP DTOs divide - a
+    /// DisplayPort pipe's pixel clock, and the clock the samples are
+    /// counted out by where no HDMI link carries sound.
+    dp_reference_khz: u32 = 600_000,
     /// What the engine says it is.
     major: u8,
     minor: u8,

@@ -16,7 +16,8 @@
 //! link carry none; the audio driver has its sinks already, one an
 //! endpoint, and asks the codec what is at the far end of a link when a
 //! sink is started. The clock the samples are counted out by is one for
-//! every link and follows the pipe it is told to (`clockUp`).
+//! every link: it follows the pipe it is told to (`clockUp`), or is
+//! divided from the display's DP reference clock (`referenceUp`).
 //!
 //! `tellAudio` reads the same registers back and says them on the log,
 //! with the engine's own lines (`dcn.tell`): what this writes is read on
@@ -52,6 +53,26 @@
 //! kind the audio driver makes. What is left is the audio driver's: the
 //! codec's converter and slots, which it reaches through verbs like any
 //! other codec's.
+//!
+//! ## The two kinds of link
+//!
+//! An HDMI link carries the samples in packets of its own between the
+//! pictures, beside the general control packet that keeps its blanking
+//! full, and with them the numbers its far end rebuilds the sample clock
+//! from - how many samples to how many pixels, worked out at the mode's
+//! pixel clock - so the clock the samples are counted out by follows that
+//! link's pipe. A DisplayPort link carries them in its secondary data
+//! packets - the samples', the time stamps' and the description's - in
+//! the blanking of the stream they belong to. Its far end rebuilds the
+//! sample clock from the time stamps, an M over a fixed N against the
+//! link's own clock, which the engine works out by itself from the
+//! samples as they arrive, whatever clock they are counted out by; where
+//! no HDMI link carries sound, that clock is divided from the display's
+//! DP reference clock rather than a pipe's (`referenceUp`). The endpoint
+//! is told which kind of link it is on, which is what the codec says of
+//! the pin; and on a DisplayPort link every rate the monitor plays is
+//! offered - its blanking is not held against them, as an HDMI link's is
+//! (`ratesFor`).
 
 const sdk = @import("sdk");
 const dcn = @import("dcn.zig");
@@ -126,6 +147,17 @@ const port_picture = 0x210c;
 
 const port_sound = 0x212b;
 
+/// What a DisplayPort link's time stamps are worked out with - the N
+/// their M is over, and whether the engine works M out itself - and the N
+/// and M it is sending, read back.
+const port_samples_n = 0x2131;
+
+const port_samples_n_sent = 0x2132;
+
+const port_samples_m_sent = 0x2134;
+
+const port_timestamps = 0x2135;
+
 /// The part of a link that puts packets between the pictures: whether
 /// samples are being sent, which of the controller's streams they are
 /// taken from, and what the link is told about the sound it carries.
@@ -150,6 +182,12 @@ const audio_dto_source = 0x00ab;
 const audio_dto_phase = 0x00ac;
 
 const audio_dto_module = 0x00ad;
+
+/// The second of the two clocks: the ratio it is divided down by from
+/// the display's DP reference clock rather than from a pipe's.
+const audio_dto1_phase = 0x00ae;
+
+const audio_dto1_module = 0x00af;
 
 /// The rest of a link's packet part: how the channels are laid out and
 /// how many are on, what each side's channel is called in the status that
@@ -235,15 +273,16 @@ const answering_awake: u32 = 1 << 0;
 
 /// In an endpoint's channels: which speakers the far end has, as the
 /// speaker allocation block names them; how loud the low frequencies
-/// play, which is not said; which kind of link it is on; and the first
-/// bit of what more is said of the connection, which is nothing.
+/// play, which is not said; which kind of link it is on, HDMI or
+/// DisplayPort; and the first bit of what more is said of the
+/// connection, which is nothing.
 const speakers_mask: u32 = 0x7f;
 
 const speakers_lfe_level: u32 = 0x3 << 24;
 
-const speakers_wire: u32 = 1 << 16;
+const speakers_hdmi: u32 = 1 << 16;
 
-const speakers_port: u32 = 1 << 17;
+const speakers_display_port: u32 = 1 << 17;
 
 const speakers_extra: u32 = 1 << 18;
 
@@ -325,17 +364,27 @@ const packet_general: u32 = 1 << 4;
 
 const packet_general_always: u32 = 1 << 5;
 
-/// In a link's back end: which kind of link it is driving. A wire of this
-/// shape carries either kind, and the two differ in exactly what this is
-/// about - the one has blanking with nothing in it, the other has packets
-/// there, which is where sound goes. A firmware that only wants a picture
-/// has no reason to choose the second, and leaves the first; such a link
-/// is left as the firmware drove it, and carries no sound.
-const back_kind_shift = 16;
+/// In a DisplayPort link's secondary data packets: the stream that
+/// carries them all, and among them the samples', the time stamps', the
+/// description's and the channel map's. The register holds the link's
+/// other packets as well, so the stream stays on while any of those is.
+const sec_stream: u32 = 1 << 0;
 
-const back_kind_mask: u32 = 0x7;
+const sec_samples: u32 = 1 << 4;
 
-const back_kind_with_packets = 3;
+const sec_timestamps: u32 = 1 << 8;
+
+const sec_description: u32 = 1 << 12;
+
+const sec_channel_map: u32 = 1 << 16;
+
+const sec_sound: u32 = sec_samples | sec_timestamps | sec_description | sec_channel_map;
+
+/// The N a DisplayPort link's time stamps are over, and that the engine
+/// works their M out from the samples as they arrive.
+const samples_n_fixed: u32 = 0x8000;
+
+const timestamps_worked_out: u32 = 1;
 
 /// In what tells the far end how to rebuild the sample clock: that the
 /// numbers are sent by themselves, that the engine works out the cycle
@@ -355,9 +404,12 @@ const acr_samples_shift = 0;
 
 const acr_samples_mask: u32 = 0xfffff;
 
-/// In the sample clock: which pipe it follows and which of the two is in
-/// use, and what it is divided down to - 24 MHz, in the hundreds of hertz
-/// both halves of the ratio are counted in.
+/// In the sample clock: which pipe the first of the two follows, which of
+/// the two is in use - the one that follows a pipe, or the one divided
+/// from the DP reference clock - that the clock 512 times the rate,
+/// which DisplayPort's time stamps count, is the second's, and what each
+/// is divided down to: 24 MHz, in the hundreds of hertz both halves of
+/// the ratio are counted in.
 const dto_pipe_shift = 0;
 
 const dto_pipe_mask: u32 = 0xf;
@@ -366,9 +418,17 @@ const dto_which_shift = 4;
 
 const dto_which_mask: u32 = 0x7;
 
+const dto_follows_pipe: u32 = 0;
+
+const dto_from_reference: u32 = 1;
+
+const dto_512_from_reference: u32 = 1 << 20;
+
 const dto_phase_hundreds = 240_000;
 
 const hertz_in_a_hundred = 100;
+
+const hundreds_in_a_khz = 10;
 
 /// Which endpoint's samples a link takes.
 const link_from_shift = 0;
@@ -410,7 +470,7 @@ pub fn tellAudio(engine: dcn.Engine) void {
             readLink(engine, which, port_picture),
             readLink(engine, which, port_config),
         });
-        exec.kprintf(engine.sys, "%s:   link %d sound: samples %x, from stream %x, told %x, packets %x, counted %x, on the other kind %x\n", .{
+        exec.kprintf(engine.sys, "%s:   link %d sound: samples %x, from stream %x, told %x, packets %x, counted %x, on the other kind %x, time stamps M %x over N %x\n", .{
             dcn.owner,
             which,
             readLink(engine, which, afmt_audio),
@@ -419,12 +479,16 @@ pub fn tellAudio(engine: dcn.Engine) void {
             readLink(engine, which, hdmi_audio),
             readLink(engine, which, hdmi_clock),
             readLink(engine, which, port_sound),
+            readLink(engine, which, port_samples_m_sent),
+            readLink(engine, which, port_samples_n_sent),
         });
     }
-    exec.kprintf(engine.sys, "%s:   the sample clock is %x of %x, taken from %x\n", .{
+    exec.kprintf(engine.sys, "%s:   the sample clock is %x of %x, or %x of %x from the DP reference, taken from %x\n", .{
         dcn.owner,
         readClock(engine, audio_dto_phase),
         readClock(engine, audio_dto_module),
+        readClock(engine, audio_dto1_phase),
+        readClock(engine, audio_dto1_module),
         readClock(engine, audio_dto_source),
     });
 }
@@ -439,8 +503,23 @@ fn writeRegister(engine: dcn.Engine, offset: u32, value: u32) void {
     reg(engine.registers + (engine.block + offset) * 4).* = value;
 }
 
+/// What a link carries sound as, by what its back end drives: HDMI's
+/// packets between the pictures, DisplayPort's secondary data packets,
+/// or nothing - a link driven for a picture alone. A wire of HDMI's shape
+/// carries either a picture alone or packets with it, and a firmware that
+/// only wants a picture has no reason to choose the second; such a link
+/// is left as the firmware drove it, and carries no sound.
+pub const Kind = enum { picture, hdmi, display_port };
+
+/// What the clock the samples are counted out by is set to as a link
+/// comes to carry sound: left as it is, following the link's pipe at the
+/// mode's pixel clock (`clockUp`), or divided from the display's DP
+/// reference clock (`referenceUp`).
+pub const Clock = enum { kept, pipe, reference };
+
 /// The audio side of the link the firmware lit, set for the mode
-/// `timings` and the monitor `said` - what `GetBoardMonitor` answers.
+/// `timings` and the monitor `said` - what `GetBoardMonitor` answers - on
+/// a link of `kind`.
 ///
 /// A codec answers for a display link out of what the display engine was
 /// told, and a firmware that only lit the link tells it nothing: the pin
@@ -450,23 +529,29 @@ fn writeRegister(engine: dcn.Engine, offset: u32, value: u32) void {
 /// all three are here rather than in the audio driver, because all three
 /// are registers of this engine:
 ///
-/// - the clock the samples are counted out by, set from the mode's pixel
-///   clock where the caller says it is to follow this link's pipe
-///   (`clock`): the first, in pipe order, whose link carries sound;
-/// - the link's packet part: driven as the kind of link that carries
-///   packets, its store for the samples out of its low-power state, told
-///   which endpoint's samples to carry, which channels the monitor's
-///   speakers take, what to say in the status that rides with them and
-///   how the far end is to rebuild the sample clock at the mode's pixel
-///   clock, and sending the description of the sound;
+/// - the clock the samples are counted out by, where the caller says
+///   (`clock`): following this link's pipe at the mode's pixel clock -
+///   for an HDMI link, the first in pipe order whose link carries sound -
+///   or divided from the display's DP reference clock - for a
+///   DisplayPort link, where no HDMI link carries sound;
+/// - the link's packet part: its store for the samples out of its
+///   low-power state, told which endpoint's samples to carry, which
+///   channels the monitor's speakers take and what to say in the status
+///   that rides with them; on an HDMI link, driven as the kind of link
+///   that carries packets, told how the far end is to rebuild the sample
+///   clock at the mode's pixel clock and sending the description of the
+///   sound (`linkUp`); on a DisplayPort link, sending the samples, the
+///   time stamps the engine works out and the description in its
+///   secondary data packets (`linkUpDisplayPort`);
 /// - the endpoint itself - the one of the link's own number where the
 ///   machine brings it out and no other link carries it, else the first
 ///   brought out that none does (`endpointFor`; `taken` has a bit for
-///   each other link's) - told which speakers the far end has, what it
-///   plays of uncompressed sound - the rates the mode's blanking has no
-///   room for left out (`ratesFor`) - and who it is, and then allowed to
-///   answer; the one the link carried before (`was`), where that is
-///   another, no longer answering.
+///   each other link's) - told which kind of link it is on, which
+///   speakers the far end has, what it plays of uncompressed sound - on
+///   HDMI the rates the mode's blanking has no room for left out
+///   (`ratesFor`) - and who it is, and then allowed to answer; the one
+///   the link carried before (`was`), where that is another, no longer
+///   answering.
 ///
 /// The endpoint is allowed to answer last, so that the pin never reports
 /// a monitor before the rest of the way is standing. Set again in a mode
@@ -481,11 +566,12 @@ fn writeRegister(engine: dcn.Engine, offset: u32, value: u32) void {
 ///
 /// The endpoint the link carries; null where it carries none: no link
 /// takes the pipe that is scanning, every endpoint brought out is another
-/// link's, the link is driven for a picture alone or the monitor plays no
-/// sound - the endpoint it carried then stops answering (`soundDown`).
+/// link's, the link is driven for a picture alone (`kind`) or the monitor
+/// plays no sound - the endpoint it carried then stops answering
+/// (`soundDown`).
 /// Where the mode names no pixel clock the link is left as it was, and
 /// the answer is `was`. Each is said out loud.
-pub fn soundUp(engine: dcn.Engine, timings: *const rtg.RtgTimings, said: *const rtg.RtgMonitorInfo, taken: u32, was: ?u32, clock: bool) ?u32 {
+pub fn soundUp(engine: dcn.Engine, timings: *const rtg.RtgTimings, said: *const rtg.RtgMonitorInfo, kind: Kind, taken: u32, was: ?u32, clock: Clock) ?u32 {
     const link = litLink(engine) orelse {
         exec.kprintf(engine.sys, "%s: no link takes pipe %d, so it carries no sound\n", .{ dcn.owner, engine.pipe });
         if (was) |endpoint| endpointDown(engine, endpoint);
@@ -498,7 +584,7 @@ pub fn soundUp(engine: dcn.Engine, timings: *const rtg.RtgTimings, said: *const 
     };
     // A link driven for a picture alone has blanking that carries
     // nothing: the monitor takes no packets, so it is sent no sound.
-    if (readLink(engine, link, dig_back) >> back_kind_shift & back_kind_mask != back_kind_with_packets) {
+    if (kind == .picture) {
         exec.kprintf(engine.sys, "%s: link %d is driven for a picture alone, so it carries no sound\n", .{ dcn.owner, link });
         soundDown(engine, was);
         return null;
@@ -513,17 +599,27 @@ pub fn soundUp(engine: dcn.Engine, timings: *const rtg.RtgTimings, said: *const 
         exec.kprintf(engine.sys, "%s: the mode names no pixel clock, so link %d's sound is left as it is\n", .{ dcn.owner, link });
         return was;
     }
-    const description = descriptionOf(timings, said);
-    if (clock) clockUp(engine, timings.pixel_clock_hz);
-    linkUp(engine, link, endpoint, timings.pixel_clock_hz, channelsOf(said.speakers));
-    endpointUp(engine, endpoint, description, said);
+    const description = descriptionOf(timings, said, kind);
+    switch (clock) {
+        .kept => {},
+        .pipe => clockUp(engine, timings.pixel_clock_hz),
+        .reference => referenceUp(engine),
+    }
+    const channels_on = channelsOf(said.speakers);
+    if (kind == .hdmi) {
+        linkUp(engine, link, endpoint, timings.pixel_clock_hz, channels_on);
+    } else {
+        linkUpDisplayPort(engine, link, endpoint, channels_on);
+    }
+    endpointUp(engine, endpoint, kind, description, said);
     if (was) |old| {
         if (old != endpoint) endpointDown(engine, old);
     }
 
-    exec.kprintf(engine.sys, "%s: link %d carries sound from endpoint %d at %d kHz pixels: %d channel(s), rates %x (%x in two), sizes %x, speakers %x; the pin now sees %x\n", .{
+    exec.kprintf(engine.sys, "%s: link %d (%s) carries sound from endpoint %d at %d kHz pixels: %d channel(s), rates %x (%x in two), sizes %x, speakers %x; the pin now sees %x\n", .{
         dcn.owner,
         link,
+        @as([*:0]const u8, if (kind == .hdmi) "HDMI" else "DisplayPort"),
         endpoint,
         pixel_khz,
         @as(u32, said.audio_channels),
@@ -537,13 +633,31 @@ pub fn soundUp(engine: dcn.Engine, timings: *const rtg.RtgTimings, said: *const 
 }
 
 /// The link that takes the engine's pipe carries no sound: its samples
-/// no longer sent - nothing where no link takes the pipe - and the
-/// endpoint it carried (`endpoint`, where it carried one) no longer
+/// no longer sent - on DisplayPort, nor its sound's secondary data
+/// packets (`packetsDown`); nothing where no link takes the pipe - and
+/// the endpoint it carried (`endpoint`, where it carried one) no longer
 /// answering, so that the pin says nothing is plugged in and the audio
 /// driver plays elsewhere.
 pub fn soundDown(engine: dcn.Engine, endpoint: ?u32) void {
-    if (litLink(engine)) |link| andLink(engine, link, afmt_audio, ~samples_sending);
+    if (litLink(engine)) |link| {
+        andLink(engine, link, afmt_audio, ~samples_sending);
+        packetsDown(engine, link);
+    }
     if (endpoint) |which| endpointDown(engine, which);
+}
+
+/// A DisplayPort link's sound packets no longer sent - the samples', the
+/// time stamps', the description's and the channel map's - and the
+/// secondary stream with them, unless it carries the link's other
+/// packets; then its packet part's clock stopped. Nothing where it sends
+/// none of them, as an HDMI link does not.
+fn packetsDown(engine: dcn.Engine, link: u32) void {
+    const sent = readLink(engine, link, port_sound);
+    if (sent & sec_sound == 0) return;
+    const others = sent & ~(sec_sound | sec_stream);
+    writeLink(engine, link, port_sound, others);
+    if (others != 0) writeLink(engine, link, port_sound, others | sec_stream);
+    andLink(engine, link, afmt_clock, ~link_clock_on);
 }
 
 /// One endpoint no longer answering: its pin says nothing is plugged
@@ -556,13 +670,15 @@ fn endpointDown(engine: dcn.Engine, endpoint: u32) void {
 }
 
 /// The endpoint's description of uncompressed sound for a monitor in a
-/// mode: its channels less one, its rates, its sizes, and the rates two
-/// channels take - each kind of rate only where the mode has room for
-/// it.
-fn descriptionOf(timings: *const rtg.RtgTimings, said: *const rtg.RtgMonitorInfo) u32 {
+/// mode on a link of `kind`: its channels less one, its rates, its sizes,
+/// and the rates two channels take - on HDMI each kind of rate only where
+/// the mode has room for it (`ratesFor`), on DisplayPort every one the
+/// monitor plays.
+fn descriptionOf(timings: *const rtg.RtgTimings, said: *const rtg.RtgMonitorInfo, kind: Kind) u32 {
     const channels = @max(said.audio_channels, 1);
-    const rates = ratesFor(said.audio_rates, channels, timings);
-    const stereo = ratesFor(said.audio_stereo_rates | said.audio_rates, @min(channels, 2), timings);
+    const stereo_rates = said.audio_stereo_rates | said.audio_rates;
+    const rates = if (kind == .hdmi) ratesFor(said.audio_rates, channels, timings) else said.audio_rates;
+    const stereo = if (kind == .hdmi) ratesFor(stereo_rates, @min(channels, 2), timings) else stereo_rates;
     return (@as(u32, channels) - 1) |
         @as(u32, rates) << description_rates_shift |
         @as(u32, said.audio_sizes) << description_sizes_shift |
@@ -710,18 +826,42 @@ fn pickEndpoint(out: u32, link: u32, taken: u32) ?u32 {
 /// divided out of `pixel_hz`, the pixel clock of the engine's pipe, which
 /// it follows from then on. Which pipe it follows and which of the two
 /// clocks is in use are written before the ratio, which is the order
-/// this engine wants them in. Said on the log where it follows another
-/// pipe or clock than before.
+/// this engine wants them in. Nothing is written where it is so already;
+/// said on the log where it was not.
 pub fn clockUp(engine: dcn.Engine, pixel_hz: u32) void {
     const source = readClock(engine, audio_dto_source);
-    const moved = source >> dto_pipe_shift & dto_pipe_mask != engine.pipe or
-        source >> dto_which_shift & dto_which_mask != 0 or
-        readClock(engine, audio_dto_module) != pixel_hz / hertz_in_a_hundred;
+    const module = pixel_hz / hertz_in_a_hundred;
+    if (source >> dto_pipe_shift & dto_pipe_mask == engine.pipe and
+        source >> dto_which_shift & dto_which_mask == dto_follows_pipe and
+        readClock(engine, audio_dto_module) == module and
+        readClock(engine, audio_dto_phase) == dto_phase_hundreds) return;
     setClock(engine, audio_dto_source, dto_pipe_shift, dto_pipe_mask, engine.pipe);
-    setClock(engine, audio_dto_source, dto_which_shift, dto_which_mask, 0);
-    writeClock(engine, audio_dto_module, pixel_hz / hertz_in_a_hundred);
+    setClock(engine, audio_dto_source, dto_which_shift, dto_which_mask, dto_follows_pipe);
+    writeClock(engine, audio_dto_module, module);
     writeClock(engine, audio_dto_phase, dto_phase_hundreds);
-    if (moved) exec.kprintf(engine.sys, "%s: the sample clock follows pipe %d at %d kHz\n", .{ dcn.owner, engine.pipe, pixel_hz / 1000 });
+    exec.kprintf(engine.sys, "%s: the sample clock follows pipe %d at %d kHz\n", .{ dcn.owner, engine.pipe, pixel_hz / 1000 });
+}
+
+/// The clock the samples are counted out by divided from the display's
+/// DP reference clock (`dcn.Engine.dp_reference_khz`) rather than a
+/// pipe's: the second of the two, 24 MHz out of the reference, with the
+/// clock 512 times the rate that DisplayPort's time stamps count taken
+/// from it - the clock while no HDMI link, whose far end's numbers want
+/// its own pipe's, carries sound. Which clock is in use is written before
+/// the ratio, as `clockUp` writes it. Nothing is written where it is so
+/// already; said on the log where it was not.
+pub fn referenceUp(engine: dcn.Engine) void {
+    const source = readClock(engine, audio_dto_source);
+    const module = engine.dp_reference_khz * hundreds_in_a_khz;
+    if (source >> dto_which_shift & dto_which_mask == dto_from_reference and
+        source & dto_512_from_reference != 0 and
+        readClock(engine, audio_dto1_module) == module and
+        readClock(engine, audio_dto1_phase) == dto_phase_hundreds) return;
+    setClock(engine, audio_dto_source, dto_which_shift, dto_which_mask, dto_from_reference);
+    writeClock(engine, audio_dto1_module, module);
+    writeClock(engine, audio_dto1_phase, dto_phase_hundreds);
+    writeClock(engine, audio_dto_source, readClock(engine, audio_dto_source) | dto_512_from_reference);
+    exec.kprintf(engine.sys, "%s: the sample clock is divided from the DP reference clock at %d kHz\n", .{ dcn.owner, engine.dp_reference_khz });
 }
 
 /// One link's packet part set to carry the samples of one endpoint, on a
@@ -789,17 +929,48 @@ fn linkUp(engine: dcn.Engine, link: u32, endpoint: u32, pixel_hz: u32, channels_
     orLink(engine, link, afmt_audio, samples_sending);
 }
 
-/// One endpoint told what the far end has - its speakers, the
-/// `description` of its uncompressed sound and none of any other kind,
-/// its maker, product and name - and allowed to answer. Its registers
-/// are held awake while they are written and let go of after, which is
-/// how this part wants them reached.
-fn endpointUp(engine: dcn.Engine, endpoint: u32, description: u32, said: *const rtg.RtgMonitorInfo) void {
+/// One link's packet part set to carry the samples of one endpoint in a
+/// DisplayPort link's secondary data packets, in the slots `channels_on`
+/// names, in the order this engine wants it: whose samples and which
+/// slots, the store out of its low-power state; the part's clock; the
+/// time stamps' N, the engine left to work their M out; the status that
+/// rides with the samples and the description taken up again; then the
+/// packets - the samples', then the time stamps' and the description's,
+/// then the secondary stream that carries them - and the samples sent.
+fn linkUpDisplayPort(engine: dcn.Engine, link: u32, endpoint: u32, channels_on: u32) void {
+    writeLink(engine, link, afmt_source, (endpoint & link_from_mask) << link_from_shift);
+    setLink(engine, link, afmt_layout, layout_channels_shift, layout_channels_mask, channels_on);
+    setLink(engine, link, afmt_memory, memory_force_shift, memory_force_mask, 0);
+    orLink(engine, link, afmt_memory, memory_low_power_off);
+    orLink(engine, link, afmt_clock, link_clock_on);
+    writeLink(engine, link, port_samples_n, samples_n_fixed);
+    writeLink(engine, link, port_timestamps, timestamps_worked_out);
+    // The status taken up as written, the layout the channel count
+    // gives, the description taken up again, and the clock said to be as
+    // accurate as such a clock usually is.
+    orLink(engine, link, afmt_audio, samples_status_again);
+    andLink(engine, link, afmt_layout, ~(layout_override | layout_oversampling));
+    orLink(engine, link, afmt_infoframe, description_again);
+    setLink(engine, link, afmt_status_left, status_accuracy_shift, status_accuracy_mask, 0);
+    orLink(engine, link, port_sound, sec_samples);
+    orLink(engine, link, port_sound, sec_timestamps | sec_description);
+    orLink(engine, link, port_sound, sec_stream);
+    orLink(engine, link, afmt_audio, samples_sending);
+}
+
+/// One endpoint told what the far end has - the kind of link it is on
+/// (`link_kind`), its speakers, the `description` of its uncompressed
+/// sound and none of any other kind, its maker, product and name - and
+/// allowed to answer. Its registers are held awake while they are
+/// written and let go of after, which is how this part wants them
+/// reached.
+fn endpointUp(engine: dcn.Engine, endpoint: u32, link_kind: Kind, description: u32, said: *const rtg.RtgMonitorInfo) void {
     orEndpoint(engine, endpoint, pin_hotplug, answering_awake);
 
+    const connection = if (link_kind == .display_port) speakers_display_port else speakers_hdmi;
     var speakers = readEndpoint(engine, endpoint, pin_speaker);
-    speakers = speakers & ~(speakers_mask | speakers_lfe_level | speakers_port | speakers_extra) |
-        (said.speakers & speakers_mask) | speakers_wire;
+    speakers = speakers & ~(speakers_mask | speakers_lfe_level | speakers_hdmi | speakers_display_port | speakers_extra) |
+        (said.speakers & speakers_mask) | connection;
     writeEndpoint(engine, endpoint, pin_speaker, speakers);
 
     writeEndpoint(engine, endpoint, pin_descriptor, description);
@@ -965,12 +1136,31 @@ test "the monitor's description of its sound, as the endpoint takes it" {
         .audio_sizes = 0x07,
         .speakers = rtg.modes.RTGSPEAKER_FRONT,
     };
-    try testing.expectEqual(@as(u32, 0x07070701), descriptionOf(&own, &said));
+    try testing.expectEqual(@as(u32, 0x07070701), descriptionOf(&own, &said, .hdmi));
+    try testing.expectEqual(@as(u32, 0x07070701), descriptionOf(&own, &said, .display_port));
     // Eight channels to 48 kHz, two to 192 kHz.
     var wide = said;
     wide.audio_channels = 8;
     wide.audio_stereo_rates = 0x7f;
-    try testing.expectEqual(@as(u32, 0x7f070707), descriptionOf(&own, &wide));
+    try testing.expectEqual(@as(u32, 0x7f070707), descriptionOf(&own, &wide, .hdmi));
+    // Every rate to 192 kHz in 640x480: HDMI's blanking has room for 48
+    // kHz; DisplayPort's is not held against them.
+    var every = said;
+    every.audio_rates = 0x7f;
+    every.audio_stereo_rates = 0x7f;
+    const vga: rtg.RtgTimings = .{
+        .pixel_clock_hz = 25_175_000,
+        .h_active = 640,
+        .h_front = 16,
+        .h_sync = 96,
+        .h_back = 48,
+        .v_active = 480,
+        .v_front = 10,
+        .v_sync = 2,
+        .v_back = 33,
+    };
+    try testing.expectEqual(@as(u32, 0x07070701), descriptionOf(&vga, &every, .hdmi));
+    try testing.expectEqual(@as(u32, 0x7f077f01), descriptionOf(&vga, &every, .display_port));
 }
 
 test "the slots the speakers take" {

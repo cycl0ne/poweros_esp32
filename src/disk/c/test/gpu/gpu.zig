@@ -568,9 +568,12 @@
 //! FRAMES hooks the interrupt the display's pipe PIPE (0 unless given)
 //! raises at each frame, where it takes up its double-buffered registers
 //! (AddGPUIntServer), switches it on, and counts it for three seconds
-//! beside the pipe's own count of frames; then switches it off. The first
-//! server starts the device's interrupt ring, which says so on the
-//! system's lines.
+//! beside the pipe's own count of frames; then switches it off. Each
+//! interrupt is stamped with the time it came (UptimeUs), and the frames
+//! a second are the whole frames from one stamp to the last over the time
+//! between them, to a thousandth: the pipe's own rate, against the
+//! machine's clock. The first server starts the device's interrupt ring,
+//! which says so on the system's lines.
 //!
 //! FLIP has the fetcher FETCHER (0 unless given) of that pipe read a
 //! frame of the device's own memory instead of the firmware's screen:
@@ -614,7 +617,7 @@ const graphics_library = sdk.graphics;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 
 pub const COMMAND_NAME = "Gpu";
-const VERSION_STRING = "\x00$VER: Gpu 1.51 (02.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Gpu 1.52 (02.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K,USBC/S,PHY/K/N,SET/K/N,BITS/K/N";
@@ -5134,6 +5137,8 @@ const Frames = struct {
     sys: *ExecBase,
     display: Display,
     count: u32 = 0,
+    /// When the last interrupt came, in the machine's microseconds.
+    came_us: u64 = 0,
     came: exec.Waitable = .{},
     server: exec.Interrupt = .{},
 };
@@ -5143,9 +5148,22 @@ fn frameServer(data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
     const frames: *Frames = @ptrCast(@alignCast(data.?));
     const status = frames.display.otg(dcn.OTG_GLOBAL_SYNC_STATUS);
     status.* = status.* | dcn.VUPDATE_NO_LOCK_EVENT_CLEAR;
+    @atomicStore(u64, &frames.came_us, frames.sys.UptimeUs(), .release);
     @atomicStore(u32, &frames.count, frames.count +% 1, .release);
     frames.sys.SignalWaitable(&frames.came);
     return 1;
+}
+
+/// The count of interrupts and when the last came, read together: read
+/// again where an interrupt came between the two.
+const Stamp = struct { count: u32, came_us: u64 };
+
+fn stampOf(frames: *Frames) Stamp {
+    while (true) {
+        const count = @atomicLoad(u32, &frames.count, .acquire);
+        const came_us = @atomicLoad(u64, &frames.came_us, .acquire);
+        if (@atomicLoad(u32, &frames.count, .acquire) == count) return .{ .count = count, .came_us = came_us };
+    }
 }
 
 /// The server on and the interrupt switched on at the pipe; false where
@@ -6919,16 +6937,26 @@ fn display(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo, 
     _ = dl.Flush(dl.Output());
 
     if (!flipping) {
+        // The first stamp once an interrupt has come.
+        dl.Delay(2);
         const first_frame = engine.otg(dcn.OTG_STATUS_FRAME_COUNT).*;
-        const first_count = @atomicLoad(u32, &frames.count, .acquire);
+        const first = stampOf(&frames);
         const started = micros(tb);
         hold(dl, wb, 6);
         const took = micros(tb) - started;
-        const counted = @atomicLoad(u32, &frames.count, .acquire) - first_count;
+        const last = stampOf(&frames);
+        const counted = last.count -% first.count;
         const scanned = engine.otg(dcn.OTG_STATUS_FRAME_COUNT).* -% first_frame;
         _ = Printf(dl, "%u interrupts and %u frames in %lu ms: %lu a second\n", .{
             counted, scanned, took / 1000, @as(u64, counted) * 1_000_000 / @max(took, 1),
         });
+        if (first.count != 0 and counted != 0) {
+            const between = last.came_us - first.came_us;
+            const millihertz = @as(u64, counted) * 1_000_000_000 / @max(between, 1);
+            _ = Printf(dl, "%u frames from one interrupt to the last in %lu us: %lu.%03lu frames a second\n", .{
+                counted, between, millihertz / 1000, millihertz % 1000,
+            });
+        }
         return if (counted == 0) dos.RETURN_ERROR else dos.RETURN_OK;
     }
     return flipOnce(sys, dl, ab, tb, wb, &frames);

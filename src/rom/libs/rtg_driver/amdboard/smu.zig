@@ -31,6 +31,15 @@
 //! was set (`clocks.zig`). The fabric's clock is the manager's to answer
 //! (GetFclkFrequency).
 //!
+//! **The DP reference clock** (`dpReferenceKhz`) is 600 MHz from the
+//! generator's system PLL, which the DP DTOs divide - a DisplayPort
+//! pipe's pixel clock and the clock the samples are counted out by. Where
+//! the generator spreads that PLL (its spread spectrum on), the clock is
+//! spread down by the step its second clock's bypass names - 0.375 % for
+//! the last three of its five, none for the first two - and runs on
+//! average half the step below 600 MHz, which is what a DTO dividing it
+//! is told it is: the pixels and the samples come out at their own rate.
+//!
 //! **What the display asks** (`ask`, `clocks.zig`): the least the display
 //! controller's clock runs at, and runs at in deep sleep, the display clock
 //! and the pipes' clock, each in MHz; that it is in use, with no idle
@@ -105,6 +114,17 @@ const pll_fraction_shift = 16;
 const reference_khz: u64 = 48_000;
 /// How far past its first address the generator's register is.
 const generator_reach: u64 = 0x240;
+
+/// The DP reference clock, in kHz; in the generator's first segment, its
+/// second clock's bypass and the system PLL's spread spectrum; and the
+/// step of spread each of the bypass's five selects names, in thousandths
+/// of a percent.
+const dp_reference_khz: u32 = 600_000;
+const bypass_control = 0x29c;
+const bypass_select_mask: u32 = 0x7;
+const system_pll_spread = 0x464b;
+const spread_on: u32 = 1 << 13;
+const spread_steps = [_]u32{ 0, 0, 375, 375, 375 };
 
 /// The engine's dividers: the display clock's as it runs, read back in
 /// bits 14-8.
@@ -376,6 +396,32 @@ pub fn readRunning(engine: dcn.Engine, mailbox: Mailbox, into: *rtg.tags.RtgAmdC
     into.disp_khz = dividedKhz(into.pll_khz, dividers >> read_divider_shift & divider_mask);
 }
 
+/// The display's DP reference clock in kHz as the DP DTOs divide it, as
+/// the file's header says: 600 MHz, less half the step of its spread
+/// where the generator spreads it (`spreadKhz`). 600 MHz where the
+/// generator is not known or its spread's register is past the device's
+/// registers. Read only.
+pub fn dpReferenceKhz(engine: dcn.Engine, mailbox: Mailbox) u32 {
+    if (mailbox.generator == 0) return dp_reference_khz;
+    var info: amdgpu.GPUInfo = .{};
+    if (!engine.gpu.GetGPUInfo(&info)) return dp_reference_khz;
+    if ((@as(u64, mailbox.generator) + system_pll_spread + 1) * 4 > info.registers_bytes) return dp_reference_khz;
+    const spread = reg(engine.registers + (@as(usize, mailbox.generator) + system_pll_spread) * 4).*;
+    const bypass = reg(engine.registers + (@as(usize, mailbox.generator) + bypass_control) * 4).*;
+    return spreadKhz(dp_reference_khz, spread & spread_on != 0, bypass & bypass_select_mask);
+}
+
+/// `clock_khz` at the average a spread down leaves it: less half the
+/// step the bypass's `select` names where the spread is `on`, rounded
+/// down as the clock is counted; as it is where the spread is off or the
+/// select names no step.
+pub fn spreadKhz(clock_khz: u32, on: bool, select: u32) u32 {
+    if (!on or select >= spread_steps.len) return clock_khz;
+    // Half a step in thousandths of a percent is the step over 200 000.
+    const below = (@as(u64, clock_khz) * spread_steps[select] + 199_999) / 200_000;
+    return clock_khz - @as(u32, @intCast(below));
+}
+
 /// The PLL's frequency in kHz from its request register: the reference
 /// times the multiplier, its fraction in 16 bits.
 pub fn pllKhz(request: u32) u32 {
@@ -413,6 +459,19 @@ test "the PLL's frequency is the reference times its multiplier, fraction and al
     try testing.expectEqual(@as(u32, 3_624_000), pllKhz(75 | 0x8000 << 16));
     // Bits between the whole and the fraction are not the multiplier's.
     try testing.expectEqual(@as(u32, 3_600_000), pllKhz(75 | 0xf000));
+}
+
+test "the DP reference clock at the average its spread leaves it" {
+    // The box: the spread on, the bypass's select 4 - 0.375 %, half of it
+    // below.
+    try testing.expectEqual(@as(u32, 598_875), spreadKhz(600_000, true, 4));
+    try testing.expectEqual(@as(u32, 598_875), spreadKhz(600_000, true, 2));
+    // Off, or a select that names no step: as it is.
+    try testing.expectEqual(@as(u32, 600_000), spreadKhz(600_000, false, 4));
+    try testing.expectEqual(@as(u32, 600_000), spreadKhz(600_000, true, 1));
+    try testing.expectEqual(@as(u32, 600_000), spreadKhz(600_000, true, 7));
+    // Rounded down: 100 001 less 187.502 is 99 813.498.
+    try testing.expectEqual(@as(u32, 99_813), spreadKhz(100_001, true, 3));
 }
 
 test "a clock's top is its highest level, wherever it stands" {

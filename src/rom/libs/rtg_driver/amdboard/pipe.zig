@@ -47,9 +47,10 @@
 //! front end's memories.
 //!
 //! **On DisplayPort** (`cycle`, `setDisplayPort`) the timing generator's
-//! pixel clock is the DP DTO's: the display's DP reference clock, 600
-//! MHz, times a phase over a modulo - the pixel clock and the reference,
-//! both in Hz - which the link does not touch. The stream is taken as on
+//! pixel clock is the DP DTO's: the display's DP reference clock - 600
+//! MHz, less half its spread where it is spread (`smu.dpReferenceKhz`) -
+//! times a phase over a modulo, the pixel clock and the reference both in
+//! Hz, which the link does not touch. The stream is taken as on
 //! HDMI - the pipe, its front and back end, the back end set up for
 //! DisplayPort - with the sink's link as it was trained (`dp.readSink`).
 //! Down: the stream blanked, the sink told to sleep and the PHY switched
@@ -276,9 +277,6 @@ const dentist_read_shift = 8;
 const dto_enable: u32 = 1 << 4;
 const dto_source_mask: u32 = 0x3 << 12;
 const dto_source_dp: u32 = 1 << 12;
-
-/// The display's DP reference clock, which the DP DTO divides, in Hz.
-const dp_reference_hz: u32 = 600_000_000;
 
 /// An HDMI stream's setup: in the HDMI control, the packets' generator,
 /// keep-outs, no extra null packets, no deep colour, no scrambling, the
@@ -1006,11 +1004,12 @@ fn takeFront(engine: dcn.Engine, stream: *const Stream) void {
 }
 
 /// The timing generator of pipe `pipe` clocked from the DP DTO at
-/// `pixel_hz`, as the file's header says.
+/// `pixel_hz`, as the file's header says: the modulo the display's DP
+/// reference clock as the engine has it, in Hz.
 fn clockDisplayPort(engine: dcn.Engine, pipe: u32, pixel_hz: u32) void {
     const base = pipe * pixel_rate_stride;
     clockAt(engine, base + dto_phase).* = pixel_hz;
-    clockAt(engine, base + dto_modulo).* = dp_reference_hz;
+    clockAt(engine, base + dto_modulo).* = engine.dp_reference_khz * 1000;
     const control = clockAt(engine, base + pixel_rate_control);
     control.* = (control.* & ~dto_source_mask) | dto_enable | dto_source_dp;
 }
