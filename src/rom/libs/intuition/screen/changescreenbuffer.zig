@@ -26,7 +26,9 @@ const unlock = _screen.unlock;
 /// RESULT:
 /// True when it is shown. False while the screen's menus are up: they are
 /// drawn in the screen's own buffer, and taking it away would leave them
-/// working unseen. Try again with the next frame.
+/// working unseen. Try again with the next frame. False for a buffer of
+/// another size than the screen, too: one made before the screen moved
+/// to another monitor (`ScreenToBoard`), which is made again.
 ///
 /// BEHAVIOR:
 /// The display takes the buffer up at the start of its next frame, whole,
@@ -39,6 +41,10 @@ const unlock = _screen.unlock;
 /// first (rtg.library's `RehomeBitMap`), and where that board has no
 /// room for it the call answers false and the screen shows what it
 /// showed.
+///
+/// A buffer made with `SB_SCREEN_BITMAP` is the screen's own buffer
+/// wherever that is now - a screen moved to another monitor draws in
+/// another one: its `bitmap` is brought up to date first.
 ///
 /// CONTEXT:
 /// - Waits: for the screen list's semaphore, and for the display's next
@@ -73,6 +79,8 @@ pub fn ChangeScreenBuffer(ib: *IntuitionBase, screen: *Screen, buffer: *sc.Scree
     lock(ib);
     defer unlock(ib);
     if (@import("../input/menus.zig").busy(ib)) return false;
+    if (buffer.flags & sc.SB_SCREEN_BITMAP != 0) buffer.bitmap = screen.bitmap;
+    if (buffer.bitmap.width != screen.bitmap.width or buffer.bitmap.height != screen.bitmap.height) return false;
     // A buffer made before the screen followed its display to another
     // board goes after it now.
     if (ib.rtg_base) |rb| {

@@ -325,8 +325,15 @@ pub const LIBRARY_VERSION = 1;
 /// 115: a display stands on the desk where its board's settings line
 /// puts it (PLACE=x,y), the others side by side from the desk's 0,0 in
 /// the boards' order; a line that moves one lays the desk again.
-pub const LIBRARY_REVISION = 115;
-const BUILD_DATE = "01.12.2026";
+/// 116: a screen moves to another monitor (ScreenToBoard): made again in
+/// the size of that display's screens, its RastPorts and layers carried
+/// along, its windows laid out for the new size; the screens of a gone
+/// or former first board are made again the same way where the first
+/// board has screens in another size. An SB_SCREEN_BITMAP buffer stands
+/// for the screen's own wherever it is; ChangeScreenBuffer refuses a
+/// buffer of another size than the screen.
+pub const LIBRARY_REVISION = 116;
+const BUILD_DATE = "02.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

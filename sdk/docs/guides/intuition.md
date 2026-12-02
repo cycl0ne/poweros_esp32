@@ -88,6 +88,29 @@ the pointer counted across the desk: its `SA_MouseX`, and a window's
 `MouseX` in the messages it gets, are as far off the screen's edge as
 the pointer stands from it.
 
+A program moves a screen to another monitor with
+`ScreenToBoard(screen, board)`. The screen is made again in the size of
+the screens on that board's display - one mode a board - and comes up
+in front there, its top at the display's top; a board with no screen
+on it is lit as for a screen opening there. Everything on the screen
+comes along, and every RastPort on it - its own, as `SA_RastPort`
+answers it, and each window's - goes on drawing on the new display.
+Its windows are laid out for the new size: an edge of a window on the
+screen's edge stays on it - the top edge counting as on it down to the
+bar - so a backdrop spans the new screen and a window along the bottom
+stays at the bottom, and a window on neither edge of a side keeps its
+middle where it was, as the new size is to the old. Each is then kept
+on the screen and within its limits, and its program told as for any
+size or move (`IDCMP_NEWSIZE`, `IDCMP_CHANGEWINDOW`); a largest size
+that was the old screen's is the new screen's, and a window spanning a
+side may become as small as the new span there. The display it left
+shows the screen behind it, or goes black. A screen goes only to a
+display in its own pixel format, and not while a menu is up or the
+pointer holds something of it. A buffer of its own from
+`AllocScreenBuffer` is made again after a move: one of the old size is
+not shown, and one made with `SB_SCREEN_BITMAP` stands for the screen's
+own buffer wherever that is.
+
 Each display keeps its screens as the boards change - a mode set on
 its board, a monitor that comes or goes: a board whose monitor is away
 keeps them, unseen and off the desk, until a monitor is there again.
@@ -95,13 +118,16 @@ Two changes move screens, to the first board, the machine's display:
 a board that is gone gives its screens to it, and when another board is
 made the first (`C:Rtg <board> SET FIRST=YES`), the screens of the one
 that was first go with it - the desktop goes with the machine's
-display.
+display. Where the first board has screens already, it keeps its mode,
+and each screen that comes is made again in its size, as
+`ScreenToBoard` makes one; where it has none, it is put in the mode
+nearest the front one of them, and they keep their size.
 
 A display put in a mode of another size under its screens - a monitor
-that came without their mode, a screen moved to another display - shows
-each screen scaled to its width, the same both ways, on a display that
-scales, until the screen's program opens it again; one pulled down
-stays as far down the display as it was. The pointer moves
+that came without their mode, a board that took screens over in a size
+it has no mode for - shows each screen scaled to its width, the same
+both ways, on a display that scales, until the screen's program opens
+it again; one pulled down stays as far down the display as it was. The pointer moves
 over the whole display and lands on such a screen where the display
 shows it: `SA_MouseX` and `SA_MouseY`, a window's `MouseX` and
 `MouseY`, and every click are in the screen's own pixels, wherever the

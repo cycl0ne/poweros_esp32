@@ -163,6 +163,7 @@ pub const LVO = struct {
     pub const ShowWindow = libraries.lvo(137);
     pub const HideControl = libraries.lvo(138);
     pub const ReturnActivation = libraries.lvo(139);
+    pub const ScreenToBoard = libraries.lvo(140);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -304,6 +305,7 @@ pub const Fn = struct {
     pub const ShowWindow = *const fn (*IntuitionBase, *intuition.Window) callconv(.c) void;
     pub const HideControl = *const fn (*IntuitionBase, *intuition.Window, bool) callconv(.c) bool;
     pub const ReturnActivation = *const fn (*IntuitionBase, *intuition.Window) callconv(.c) bool;
+    pub const ScreenToBoard = *const fn (*IntuitionBase, *intuition.Screen, *rtg.RtgBoard) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -1155,5 +1157,14 @@ pub const IntuitionBase = opaque {
     /// cannot be made active.
     pub fn ReturnActivation(self: *IntuitionBase, window: *intuition.Window) bool {
         return libraries.call(self, LVO.ReturnActivation, Fn.ReturnActivation, .{window});
+    }
+
+    /// A screen moved to another monitor: made again in the size of the
+    /// screens on that board's display, in front there, its windows laid out
+    /// for the new size. False, the screen where it was, for a board gone or
+    /// in another pixel format, no room or memory, a menu up, or while the
+    /// pointer holds something of the screen's.
+    pub fn ScreenToBoard(self: *IntuitionBase, screen: *intuition.Screen, board: *rtg.RtgBoard) bool {
+        return libraries.call(self, LVO.ScreenToBoard, Fn.ScreenToBoard, .{ screen, board });
     }
 };

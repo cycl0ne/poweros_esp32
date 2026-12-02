@@ -11,14 +11,18 @@
 //! the desktop goes with the machine's display - are moved to the first
 //! board:
 //!
-//! - what the old board shows is taken down, so that none of its buffers
-//!   is in use;
-//! - the screen's buffers are given to the first board (`RehomeBitMap`):
-//!   the handles stay, so every RastPort, layer and window of the screen
-//!   draws where it drew, and nothing is drawn again;
+//! - where the first board has screens already, its mode stays - one
+//!   mode a board - and a screen of another size is made again in it,
+//!   its windows laid out for its new size (`_move.onto`);
+//! - else what the old board shows is taken down, so that none of its
+//!   buffers is in use, and the screen's buffers are given to the first
+//!   board (`RehomeBitMap`): the handles stay, so every RastPort, layer
+//!   and window of the screen draws where it drew, and nothing is drawn
+//!   again;
 //! - the first board is put in the mode nearest the front screen's size,
 //!   where no screen was on it before, and shows its screens. A screen
-//!   of another size than the mode is shown scaled, on a board that
+//!   of another size than the mode - one the board has no mode for, or
+//!   one the remake had no memory for - is shown scaled, on a board that
 //!   scales, until its owner opens it again;
 //! - the pointer, where the display it was on went with them, goes to
 //!   the display that is left.
@@ -87,6 +91,15 @@ pub fn follow(ib: *IntuitionBase) void {
         // Made before anything of the screen moves, so none moves without
         // a display to go on.
         const display = to orelse (_screen.addDisplay(ib, first, showing orelse s.bitmap) orelse break);
+        // A display that had screens keeps its mode: a screen of another
+        // size is made again in it. One that cannot be goes as it is.
+        const home = display.home;
+        if (had_screens and (s.bitmap.width != home.width or s.bitmap.height != home.height) and
+            @import("_move.zig").onto(ib, s, display, false))
+        {
+            if (front_moved == null) front_moved = s;
+            continue;
+        }
         // Nothing of the old board's is shown while its buffers go.
         _ = rb.ShowBitMap(from.board, null);
         ib.layers_base.LockLayerInfo(s.layer_info);

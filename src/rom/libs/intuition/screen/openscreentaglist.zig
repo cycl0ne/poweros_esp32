@@ -467,7 +467,7 @@ fn modeOf(ib: *IntuitionBase, rb: *RtgBase, board: *rtg.RtgBoard, id: u32) error
 /// in the mode its monitor prefers - the first board by
 /// graphics.library, which lights the machine's own display the way its
 /// screen runs.
-fn firstPicture(ib: *IntuitionBase, board: *rtg.RtgBoard, asked: ?*const rtg.RtgMode) error{ NoMonitor, NotAvailable }!*rtg.RtgBitMap {
+pub fn firstPicture(ib: *IntuitionBase, board: *rtg.RtgBoard, asked: ?*const rtg.RtgMode) error{ NoMonitor, NotAvailable }!*rtg.RtgBitMap {
     const rb = ib.rtg_base.?;
     var line_mode: rtg.RtgMode = .{};
     const wanted: ?*const rtg.RtgMode = asked orelse if (settingsMode(ib, board, &line_mode)) &line_mode else null;

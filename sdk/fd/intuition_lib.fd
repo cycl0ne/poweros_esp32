@@ -458,4 +458,10 @@ bool HideControl(*intuition.Window window, bool on)
 /// nothing changed, when there was no such window, it has closed, or it
 /// cannot be made active.
 bool ReturnActivation(*intuition.Window window)
+/// A screen moved to another monitor: made again in the size of the
+/// screens on that board's display, in front there, its windows laid out
+/// for the new size. False, the screen where it was, for a board gone or
+/// in another pixel format, no room or memory, a menu up, or while the
+/// pointer holds something of the screen's.
+bool ScreenToBoard(*intuition.Screen screen, *rtg.RtgBoard board)
 ##end

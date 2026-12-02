@@ -58,7 +58,7 @@ pub fn FreeScreenBuffer(ib: *IntuitionBase, screen: *Screen, buffer: ?*sc.Screen
     const sb = buffer orelse return;
     lock(ib);
     defer unlock(ib);
-    if (sb.bitmap != screen.bitmap) {
+    if (sb.flags & sc.SB_SCREEN_BITMAP == 0) {
         if (screen.shown == sb.bitmap) {
             screen.shown = screen.bitmap;
             showFront(ib, screen.display);

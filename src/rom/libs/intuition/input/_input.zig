@@ -794,6 +794,21 @@ pub fn pointerOnDesk(ib: *IntuitionBase, desk: *const _desk.Desk, s: *const Scre
     return .{ .x = at.x, .y = at.y };
 }
 
+/// Whether the pointer holds something of a screen's with a button: a
+/// window of it dragged or sized or asked whether it may be, a border
+/// gadget of one pressed, its bar or its depth gadget. Each is worked out
+/// on the screen where it started. A gadget of a window's own being fed
+/// input works in the window's room, and holds nothing. With the screens'
+/// lock held.
+pub fn holding(ib: *IntuitionBase, s: *const Screen) bool {
+    const st = stateOf(ib);
+    return switch (st.mode) {
+        .none, .inside, .active => false,
+        .screen_drag, .screen_depth, .bar => st.screen == s,
+        .gadget, .drag, .size, .verify, .sys_gadget => if (st.window) |w| w.screen == s else false,
+    };
+}
+
 /// A screen gone: nothing is left pointing at it.
 pub fn forgetScreen(ib: *IntuitionBase, s: *Screen) void {
     const st = stateOf(ib);
