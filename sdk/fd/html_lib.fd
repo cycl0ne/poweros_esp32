@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! html.library's functions: a page's bytes read into a tree as the HTML
 //! standard reads them, or as XML, looked through, changed and written
-//! out again (sdk.html). Open it with OpenLibrary("html.library", 1).
+//! out again, and laid out and drawn as a page (sdk.html). Open it with
+//! OpenLibrary("html.library", 1).
 ##include libs/html/html as html
 ##include libs/utility/utility as utility
+##include libs/graphics/graphics as graphics
 ##basetype HTMLBase
 ##name html.library
 ##bias 4
@@ -40,3 +42,21 @@ void RemoveHTMLNode(*html.Node node)
 // Writing
 /// A node written out as the standard serialises HTML (HTMLFF_CHILDREN, HTMLFF_SHADOW_ROOTS) into `buffer`, cut to `size` with a NUL; the length of the whole.
 usize FormatHTML(?*const html.Node node, ?[*]u8 buffer, usize size, u32 flags)
+// The page (since 1.1)
+/// A document made a page, styled for HPA_Screen (its DPI, ground and colours), with HPA_Fetch (the hook that fetches what it names), HPA_UserSheet, HPA_Look; laid out by LayoutPage. Null without the memory, or without css.library 1.3, diskfont.library 1.17 or graphics.library 0.59.
+?*html.Page CreatePageTagList(*html.Document document, ?[*]const utility.TagItem tags)
+/// A page given back, its document left as it is. Null does nothing.
+void DisposePage(?*html.Page page)
+/// The page laid out for a viewport `width` by `height` pixels: HTML_OK, or HTMLERR_NOMEM.
+i32 LayoutPage(*html.Page page, u32 width, u32 height)
+/// How large the page laid out is, in pixels: the viewport at least, and as far as its content reaches.
+void PageSize(*const html.Page page, *u32 width, *u32 height)
+/// The part `area` of the page - its pixels from min to max - drawn into `rp` with the page's (0, 0) at (x, y).
+void DrawPage(*html.Page page, *graphics.RastPort rp, i32 x, i32 y, *const graphics.Rect area)
+/// What is at (x, y) on the page into `hit`; false where the point is on no element's box.
+bool HitPage(*html.Page page, i32 x, i32 y, *html.Hit hit)
+/// Where an element is on the page, as a browser's getBoundingClientRect has it, into `box`; false where it makes no box.
+bool NodeBox(*html.Page page, *const html.Node node, *graphics.Rect box)
+/// The text of the page from one place to another as it reads, a block a line, into `buffer`, cut to `size` with a NUL; the length of the whole.
+usize PageText(*html.Page page, *const html.Place from, *const html.Place to, ?[*]u8 buffer, usize size)
+

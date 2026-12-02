@@ -27,6 +27,12 @@ pub const parse = @import("parse.zig");
 pub const dom = @import("dom.zig");
 pub const states = @import("states.zig");
 pub const query = @import("query.zig");
+pub const walk = @import("walk.zig");
+/// A page styled, laid out and painted (html.library 1.1).
+pub const page = @import("page/page.zig");
+pub const page_seam = @import("page/seam.zig");
+pub const page_box = @import("page/box.zig");
+pub const page_paint = @import("page/paint.zig");
 
 test {
     _ = memory;
@@ -51,4 +57,8 @@ test {
     _ = @import("tests/encoding.zig");
     _ = @import("tests/xmlconf.zig");
     _ = @import("tests/query.zig");
+    _ = @import("page/seam.zig");
+    _ = @import("page/hints.zig");
+    _ = @import("page/counters.zig");
+    _ = @import("tests/page.zig");
 }

@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: MIT
 //! html.library: a page's bytes read into a tree as the HTML standard
 //! reads them, with scripting off - or as XML -, looked through, built
-//! and changed, and written out again. It lives in LIBS: on the 64-bit
-//! disks.
+//! and changed, and written out again; and since 1.1 styled, laid out
+//! and drawn as a page. It lives in LIBS: on the 64-bit disks.
 //!
-//! The reading, the tree and the writing are the `html` module's
-//! (engine/, tested on the host on its own); the library hands its calls
-//! to it with exec's memory. A document's nodes and strings all come
-//! from one memory pool of its own, given back in one call. Finding by a
-//! selector goes through css.library, opened for the call: the module
-//! walks the tree as a cascade walks one (engine/query.zig).
+//! The reading, the tree, the writing and the page's layout are the
+//! `html` module's (engine/, tested on the host on its own); the library
+//! hands its calls to it with exec's memory. A document's nodes and
+//! strings all come from one memory pool of its own, given back in one
+//! call. Finding by a selector goes through css.library, opened for the
+//! call: the module walks the tree as a cascade walks one
+//! (engine/query.zig). A page keeps css.library open for its styles, and
+//! diskfont.library and graphics.library for its text, through the
+//! module's seams (page/_page.zig).
 //!
 //! The jump table is html_lvo.zig, the ROM tag, init and expunge
 //! html_init.zig, the base html_base.zig. Each call is a file under its
 //! area: `document/` (a document read and given back), `find/` (an
 //! element found by id, by selector, an attribute's value, a node's
 //! text), `build/` (nodes made, attributes set, nodes put in and taken
-//! out) and `write/` (a node written out).
+//! out), `write/` (a node written out) and `page/` (a page made, laid
+//! out, drawn and asked what is where).
 
 const sdk = @import("sdk");
 const ExecBase = sdk.interface.exec.ExecBase;

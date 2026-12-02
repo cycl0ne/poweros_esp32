@@ -2,12 +2,20 @@ TABLE OF CONTENTS
 
 html.library/CreateHTMLElement
 html.library/CreateHTMLText
+html.library/CreatePageTagList
 html.library/DisposeHTMLDocument
+html.library/DisposePage
+html.library/DrawPage
 html.library/FindHTMLElement
 html.library/FormatHTML
 html.library/GetHTMLAttribute
 html.library/HTMLText
+html.library/HitPage
 html.library/InsertHTMLNode
+html.library/LayoutPage
+html.library/NodeBox
+html.library/PageSize
+html.library/PageText
 html.library/ParseHTMLTagList
 html.library/QueryHTML
 html.library/QueryHTMLAll
@@ -105,6 +113,85 @@ html.library/SetHTMLAttribute
 	    const label = "Next >";
 	    const text = hb.CreateHTMLText(document, label, label.len) orelse return error.NoMemory;
 	    _ = hb.InsertHTMLNode(button, text, null);
+html.library/CreatePageTagList                  html.library/CreatePageTagList
+
+   NAME
+	CreatePageTagList -- A document made a page, to be laid out, drawn and asked what is where.
+
+   SYNOPSIS
+	    fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const utility.TagItem) ?*html.Page
+
+   SINCE
+	1.1. LVO -76.
+
+   INPUTS
+	- `document`: the document, read by `ParseHTMLTagList` or
+	  `ReadHTMLFile`, or built.
+	- `tags`:
+	  - `HPA_Screen` - a `*const html.Screen`: what the page is shown on,
+	    its dots per inch, its ground and its colours (96, white,
+	    css.library's).
+	  - `HPA_Fetch` - a `*const html.FetchHook`: how what the page names
+	    is fetched (nothing is).
+	  - `HPA_UserSheet` - `[*:0]const u8`: a style sheet of the user's,
+	    between the system's and the page's (none).
+	  - `HPA_Look` - `HTMLLOOK_SYSTEM` or `HTMLLOOK_STANDARD`: the look
+	    of a page that brings no style sheet of its own (`SYSTEM`).
+
+   RESULT
+	The page, not yet laid out; null without the memory, or without
+	css.library 1.3, diskfont.library 1.17 or graphics.library 0.59.
+
+   BEHAVIOR
+	The page's style sheets are read: the system's - the HTML
+	standard's rendering rules, and those of quirks mode where the
+	document is in it -, the user's, and the page's own in the order of
+	its tree, each `<style>` and each `<link rel="stylesheet">` the hook
+	fetches, its address read against the page's address and its
+	`<base>`. They are styled and laid out by `LayoutPage`, which may be
+	called again for another viewport.
+
+	A ground whose brightness is below the half tells the page the user
+	prefers a dark scheme (`prefers-color-scheme: dark`); a page that
+	gives no background is drawn on the ground.
+
+   CONTEXT
+	- Waits: yes: a style sheet is fetched through the hook, and the
+	  libraries are opened.
+	- Interrupts: no.
+	- Locks: none taken; the caller keeps other tasks off the document.
+	- Process: a Process, for the libraries that load from the disk.
+
+   OWNERSHIP
+	The page is the caller's until `DisposePage`, and keeps css.library,
+	diskfont.library, graphics.library and utility.library open until
+	then. It reads the document as it is laid out: the document must
+	last as long as the page, and must not be changed while a page call
+	runs. The screen, the hook and the user's sheet are copied or
+	held as the call gives them: the hook must last as long as the page.
+
+   NOTES
+	What `HPA_Look`'s `HTMLLOOK_SYSTEM` gives a page without a style
+	sheet is, until the system's look for documents is written, the
+	standard's defaults, as `HTMLLOOK_STANDARD`'s. A page on a screen of
+	more dots to the inch is not yet drawn larger: a CSS pixel is a
+	pixel.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`DisposePage`, `LayoutPage`, `DrawPage`, `ParseHTMLTagList`
+
+   EXAMPLES
+	    const screen = html.Screen{ .ground = 0xFF101010 };
+	    const tags = [_]utility.TagItem{
+	        .{ .tag = html.HPA_Screen, .data = @intFromPtr(&screen) },
+	        .{},
+	    };
+	    const page = hb.CreatePageTagList(document, &tags) orelse return error.NoPage;
+	    defer hb.DisposePage(page);
+	    if (hb.LayoutPage(page, 800, 600) != html.HTML_OK) return error.NoMemory;
 html.library/DisposeHTMLDocument              html.library/DisposeHTMLDocument
 
    NAME
@@ -146,6 +233,112 @@ html.library/SetHTMLAttribute
    EXAMPLES
 	    const document = hb.ParseHTMLTagList(text.ptr, text.len, null) orelse return;
 	    defer hb.DisposeHTMLDocument(document);
+html.library/DisposePage                              html.library/DisposePage
+
+   NAME
+	DisposePage -- A page given back, its document left as it is.
+
+   SYNOPSIS
+	    fn DisposePage(hb: *HTMLBase, page: ?*html.Page) void
+
+   SINCE
+	1.1. LVO -80.
+
+   INPUTS
+	- `page`: what `CreatePageTagList` made, or null.
+
+   RESULT
+	None.
+
+   BEHAVIOR
+	The page's boxes, its lines and what it draws are freed, its fonts
+	closed, its style sheets and its cascade given back to css.library,
+	and the libraries it opened closed. The document is not touched.
+	Null does nothing.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none taken.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The page is gone after the call; what `HitPage` gave of it - nodes
+	- is the document's and stays.
+
+   NOTES
+	None.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`CreatePageTagList`, `DisposeHTMLDocument`
+
+   EXAMPLES
+	    hb.DisposePage(page);
+	    hb.DisposeHTMLDocument(document);
+html.library/DrawPage                                    html.library/DrawPage
+
+   NAME
+	DrawPage -- The part `area` of a page drawn into a RastPort.
+
+   SYNOPSIS
+	    fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: *const graphics.Rect) void
+
+   SINCE
+	1.1. LVO -92.
+
+   INPUTS
+	- `page`: a page `LayoutPage` laid out.
+	- `rp`: where it is drawn.
+	- `x`, `y`: where in `rp` the page's top left corner goes; the part
+	  of a page scrolled down by 300 pixels is drawn at `y` -300.
+	- `area`: the part of the page drawn, in the page's pixels, from
+	  `min` to `max` - the pixels of the window that are to be drawn
+	  again, less `x` and `y`.
+
+   RESULT
+	None.
+
+   BEHAVIOR
+	What the page draws that reaches into `area` is drawn there, in the
+	order CSS paints it: the canvas - the root's background or the
+	body's, or the screen's ground -, then each block's background and
+	borders, then the lines - the backgrounds and borders of the inline
+	boxes, the text, its decorations -, a list's markers beside them.
+	Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
+	pen, mode, font, clip and spacing are as they were after the call. A
+	page not laid out, or whose last layout ran out of memory, draws
+	nothing.
+
+	Every edge falls on a whole pixel as a browser puts it there, and
+	text is drawn by graphics in the fonts it was measured in.
+
+   CONTEXT
+	- Waits: no, but drawing text loads the glyphs it has not drawn
+	  before.
+	- Interrupts: no.
+	- Locks: none taken; the caller keeps other tasks off the page.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	None; the RastPort is the caller's.
+
+   NOTES
+	The canvas covers the page and the whole viewport: a program that
+	draws the area below a short page gets the page's ground there.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`LayoutPage`, `PageSize`, graphics.library/`Text`
+
+   EXAMPLES
+	    // The window's inner box, the page scrolled down by `top`.
+	    const area = graphics.Rect{ .min_x = 0, .min_y = top, .max_x = inner_width, .max_y = top + inner_height };
+	    hb.DrawPage(page, rp, left_edge, top_edge - top, &area);
 html.library/FindHTMLElement                      html.library/FindHTMLElement
 
    NAME
@@ -365,6 +558,63 @@ html.library/SetHTMLAttribute
    EXAMPLES
 	    var title: [256]u8 = undefined;
 	    _ = hb.HTMLText(hb.QueryHTML(document.node, "title"), &title, title.len);
+html.library/HitPage                                      html.library/HitPage
+
+   NAME
+	HitPage -- What is at a point of a page: the element, the place in its text, the link.
+
+   SYNOPSIS
+	    fn HitPage(hb: *HTMLBase, page: *html.Page, x: i32, y: i32, hit: *html.Hit) bool
+
+   SINCE
+	1.1. LVO -96.
+
+   INPUTS
+	- `page`: a page `LayoutPage` laid out.
+	- `x`, `y`: the pixel, from the page's top left corner.
+	- `hit`: where the answer goes.
+
+   RESULT
+	True with `hit` filled; false for a page not laid out, with `hit`
+	emptied.
+
+   BEHAVIOR
+	`hit.node` is the innermost element whose box holds the pixel's
+	middle - an inline element where the point is on one of its parts
+	on a line -, the root where the point is below the page's content.
+	`hit.place` is the place in the text the point is nearest on the
+	line it is at, or nearest it: a text node and the byte of it a
+	character starts at, as its white space is in the document, so that
+	a selection dragged from there begins between the two characters
+	the pointer is between; its node is null where the line has no
+	text. Generated content - a list's marker, `::before` and `::after`
+	- is no place. `hit.link` is the `<a>` with an `href` the element
+	is in, null for none.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none taken; the caller keeps other tasks off the page.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The nodes are the document's.
+
+   NOTES
+	The pointer over a link is what `hit.link` says; a press on it is
+	the program's to follow, with the address read against the page's.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`PageText`, `NodeBox`
+
+   EXAMPLES
+	    var hit: html.Hit = .{};
+	    if (hb.HitPage(page, mouse_x, mouse_y + top, &hit)) {
+	        if (hit.link) |a| follow(hb.GetHTMLAttribute(a, "href"));
+	    }
 html.library/InsertHTMLNode                        html.library/InsertHTMLNode
 
    NAME
@@ -420,6 +670,214 @@ html.library/SetHTMLAttribute
    EXAMPLES
 	    // The first item to the end of its list.
 	    _ = hb.InsertHTMLNode(list, list.first.?, null);
+html.library/LayoutPage                                html.library/LayoutPage
+
+   NAME
+	LayoutPage -- A page styled and laid out for a viewport of `width` by `height` pixels.
+
+   SYNOPSIS
+	    fn LayoutPage(hb: *HTMLBase, page: *html.Page, width: u32, height: u32) i32
+
+   SINCE
+	1.1. LVO -84.
+
+   INPUTS
+	- `page`: what `CreatePageTagList` made.
+	- `width`, `height`: the viewport, in pixels: what the page's root
+	  is as wide as, and what `vw`, `vh` and media queries are asked of.
+
+   RESULT
+	`HTML_OK`, or `HTMLERR_NOMEM` - the page then has nothing to draw
+	and nothing to ask of until it is laid out again.
+
+   BEHAVIOR
+	Every element is styled by the cascade, through css.library, and
+	made the boxes CSS makes of it; then the boxes are laid out - blocks
+	down the page in normal flow, their margins collapsing, the text in
+	lines broken where Unicode lets them, each line put at its side -
+	and what is drawn listed in the order CSS paints it. Each call styles
+	the document as it is then, so a program that changed it - a node
+	put in, an attribute set - lays the page out again to show the
+	change.
+
+   CONTEXT
+	- Waits: yes, for a font to be loaded, and for font.prefs to be
+	  read for the generic families.
+	- Interrupts: no.
+	- Locks: none taken; the caller keeps other tasks off the page and
+	  its document.
+	- Process: a Process, for the fonts that load from the disk.
+
+   OWNERSHIP
+	What it lays out is the page's.
+
+   NOTES
+	Floats, positioned boxes, tables, flex and grid come with later
+	revisions; until then each is laid out as a block in normal flow.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`CreatePageTagList`, `PageSize`, `DrawPage`
+
+   EXAMPLES
+	    if (hb.LayoutPage(page, window_width, window_height) != html.HTML_OK) return error.NoMemory;
+	    var width: u32 = 0;
+	    var height: u32 = 0;
+	    hb.PageSize(page, &width, &height);
+html.library/NodeBox                                      html.library/NodeBox
+
+   NAME
+	NodeBox -- Where an element is on a page, as a browser's `getBoundingClientRect` has it.
+
+   SYNOPSIS
+	    fn NodeBox(hb: *HTMLBase, page: *html.Page, node: *const html.Node, box: *graphics.Rect) bool
+
+   SINCE
+	1.1. LVO -100.
+
+   INPUTS
+	- `page`: a page `LayoutPage` laid out.
+	- `node`: an element of the page's document.
+	- `box`: where its place goes.
+
+   RESULT
+	True with `box` filled, in the page's pixels; false where the
+	element makes no box - `display: none`, `display: contents`, in a
+	`<head>` - or the page is not laid out.
+
+   BEHAVIOR
+	A block's or an inline block's border box; for an inline element,
+	its parts on every line joined - each the height of its font with
+	its paddings and borders -, with the blocks that split it, where it
+	holds any, in between. The edges fall on whole pixels as a browser
+	puts them when it draws.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none taken; the caller keeps other tasks off the page.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	None.
+
+   NOTES
+	What a program scrolls to for an anchor - `#top` - is the top of
+	this box.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`HitPage`, `FindHTMLElement`
+
+   EXAMPLES
+	    const target = hb.FindHTMLElement(document, "notes") orelse return;
+	    var box: graphics.Rect = .{};
+	    if (hb.NodeBox(page, target, &box)) scrollTo(box.min_y);
+html.library/PageSize                                    html.library/PageSize
+
+   NAME
+	PageSize -- How large the page laid out is, in pixels.
+
+   SYNOPSIS
+	    fn PageSize(hb: *HTMLBase, page: *const html.Page, width: *u32, height: *u32) void
+
+   SINCE
+	1.1. LVO -88.
+
+   INPUTS
+	- `page`: a page `LayoutPage` laid out.
+	- `width`, `height`: where its size goes.
+
+   RESULT
+	None; the size is in `width` and `height`: 0 by 0 for a page not
+	laid out, or whose last layout ran out of memory.
+
+   BEHAVIOR
+	The viewport it was laid out for at least, and as far right and
+	down as anything it draws reaches, a part of a pixel counted as a
+	pixel: what a program scrolls through.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none taken.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	None.
+
+   NOTES
+	None.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`LayoutPage`, `DrawPage`
+
+   EXAMPLES
+	    var width: u32 = 0;
+	    var height: u32 = 0;
+	    hb.PageSize(page, &width, &height);
+html.library/PageText                                    html.library/PageText
+
+   NAME
+	PageText -- The text of a page from one place to another, as it reads.
+
+   SYNOPSIS
+	    fn PageText(hb: *HTMLBase, page: *html.Page, from: *const html.Place, to: *const html.Place, buffer: ?[*]u8, size: usize) usize
+
+   SINCE
+	1.1. LVO -104.
+
+   INPUTS
+	- `page`: a page `LayoutPage` laid out.
+	- `from`, `to`: two places, as `HitPage` gives them, in either
+	  order; one whose node is null is the page's start for `from` and
+	  its end for `to`.
+	- `buffer`, `size`: where the text goes, and how much room there is;
+	  a null buffer, or 0, asks only how long it is.
+
+   RESULT
+	The length of the whole text in bytes, without its NUL: as much of
+	it as fits goes into `buffer`, cut at a character's start, with a
+	NUL after it. 0 for a page not laid out, a place that is not on it,
+	or without the memory.
+
+   BEHAVIOR
+	The text as the page shows it: its white space collapsed as it was
+	laid out, a line feed after each block and for each `<br>`, an
+	inline block's text where it stands. Generated content - a list's
+	markers, `::before` and `::after` - is left out, as a browser leaves
+	it out of what is copied.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none taken; the caller keeps other tasks off the page.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The buffer is the caller's.
+
+   NOTES
+	What a program copies when the user has marked text from one
+	`HitPage` to another.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`HitPage`, `HTMLText`
+
+   EXAMPLES
+	    const length = hb.PageText(page, &start.place, &end.place, null, 0);
+	    const text = allocate(length + 1);
+	    _ = hb.PageText(page, &start.place, &end.place, text.ptr, text.len);
 html.library/ParseHTMLTagList                    html.library/ParseHTMLTagList
 
    NAME

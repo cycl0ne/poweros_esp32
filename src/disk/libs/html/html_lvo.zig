@@ -9,6 +9,7 @@ const sdk = @import("sdk");
 const exec = sdk.exec;
 const html = sdk.html;
 const utility = sdk.utility;
+const graphics = sdk.graphics;
 const vec = exec.vec;
 const HTMLBase = @import("html_base.zig").HTMLBase;
 const html_init = @import("html_init.zig");
@@ -27,6 +28,14 @@ const SetHTMLAttribute = @import("build/sethtmlattribute.zig").SetHTMLAttribute;
 const InsertHTMLNode = @import("build/inserthtmlnode.zig").InsertHTMLNode;
 const RemoveHTMLNode = @import("build/removehtmlnode.zig").RemoveHTMLNode;
 const FormatHTML = @import("write/formathtml.zig").FormatHTML;
+const CreatePageTagList = @import("page/createpagetaglist.zig").CreatePageTagList;
+const DisposePage = @import("page/disposepage.zig").DisposePage;
+const LayoutPage = @import("page/layoutpage.zig").LayoutPage;
+const PageSize = @import("page/pagesize.zig").PageSize;
+const DrawPage = @import("page/drawpage.zig").DrawPage;
+const HitPage = @import("page/hitpage.zig").HitPage;
+const NodeBox = @import("page/nodebox.zig").NodeBox;
+const PageText = @import("page/pagetext.zig").PageText;
 
 /// html.library's interface, as the SDK generates it from
 /// sdk/fd/html_lib.fd.
@@ -65,6 +74,14 @@ const contract_files = [_][]const u8{
     @embedFile("build/inserthtmlnode.zig"),
     @embedFile("build/removehtmlnode.zig"),
     @embedFile("write/formathtml.zig"),
+    @embedFile("page/createpagetaglist.zig"),
+    @embedFile("page/disposepage.zig"),
+    @embedFile("page/layoutpage.zig"),
+    @embedFile("page/pagesize.zig"),
+    @embedFile("page/drawpage.zig"),
+    @embedFile("page/hitpage.zig"),
+    @embedFile("page/nodebox.zig"),
+    @embedFile("page/pagetext.zig"),
 };
 
 fn lvoParseHTMLTagList(base: *HTMLBase, bytes: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*html.Document {
@@ -109,6 +126,30 @@ fn lvoRemoveHTMLNode(base: *HTMLBase, node: *html.Node) callconv(.c) void {
 fn lvoFormatHTML(base: *HTMLBase, node: ?*const html.Node, buffer: ?[*]u8, size: usize, flags: u32) callconv(.c) usize {
     return FormatHTML(base, node, buffer, size, flags);
 }
+fn lvoCreatePageTagList(base: *HTMLBase, document: *html.Document, tags: ?[*]const utility.TagItem) callconv(.c) ?*html.Page {
+    return CreatePageTagList(base, document, tags);
+}
+fn lvoDisposePage(base: *HTMLBase, page: ?*html.Page) callconv(.c) void {
+    return DisposePage(base, page);
+}
+fn lvoLayoutPage(base: *HTMLBase, page: *html.Page, width: u32, height: u32) callconv(.c) i32 {
+    return LayoutPage(base, page, width, height);
+}
+fn lvoPageSize(base: *HTMLBase, page: *const html.Page, width: *u32, height: *u32) callconv(.c) void {
+    return PageSize(base, page, width, height);
+}
+fn lvoDrawPage(base: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: *const graphics.Rect) callconv(.c) void {
+    return DrawPage(base, page, rp, x, y, area);
+}
+fn lvoHitPage(base: *HTMLBase, page: *html.Page, x: i32, y: i32, hit: *html.Hit) callconv(.c) bool {
+    return HitPage(base, page, x, y, hit);
+}
+fn lvoNodeBox(base: *HTMLBase, page: *html.Page, node: *const html.Node, box: *graphics.Rect) callconv(.c) bool {
+    return NodeBox(base, page, node, box);
+}
+fn lvoPageText(base: *HTMLBase, page: *html.Page, from: *const html.Place, to: *const html.Place, buffer: ?[*]u8, size: usize) callconv(.c) usize {
+    return PageText(base, page, from, to, buffer, size);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -131,6 +172,14 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoInsertHTMLNode),
     vec(lvoRemoveHTMLNode),
     vec(lvoFormatHTML),
+    vec(lvoCreatePageTagList),
+    vec(lvoDisposePage),
+    vec(lvoLayoutPage),
+    vec(lvoPageSize),
+    vec(lvoDrawPage),
+    vec(lvoHitPage),
+    vec(lvoNodeBox),
+    vec(lvoPageText),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

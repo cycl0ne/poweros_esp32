@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: MIT
+//! CreatePageTagList: a document made a page.
+
+const std = @import("std");
+const mem = std.mem;
+const sdk = @import("sdk");
+const html = sdk.html;
+const utility = sdk.utility;
+const engine = @import("html");
+const _base = @import("../html_base.zig");
+const HTMLBase = _base.HTMLBase;
+const _page = @import("_page.zig");
+const Held = _page.Held;
+
+/// A document made a page, to be laid out, drawn and asked what is
+/// where.
+///
+/// SYNOPSIS:
+/// ```zig
+/// fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const utility.TagItem) ?*html.Page
+/// ```
+///
+/// SINCE: 1.1. LVO -76.
+///
+/// INPUTS:
+/// - `document`: the document, read by `ParseHTMLTagList` or
+///   `ReadHTMLFile`, or built.
+/// - `tags`:
+///   - `HPA_Screen` - a `*const html.Screen`: what the page is shown on,
+///     its dots per inch, its ground and its colours (96, white,
+///     css.library's).
+///   - `HPA_Fetch` - a `*const html.FetchHook`: how what the page names
+///     is fetched (nothing is).
+///   - `HPA_UserSheet` - `[*:0]const u8`: a style sheet of the user's,
+///     between the system's and the page's (none).
+///   - `HPA_Look` - `HTMLLOOK_SYSTEM` or `HTMLLOOK_STANDARD`: the look
+///     of a page that brings no style sheet of its own (`SYSTEM`).
+///
+/// RESULT:
+/// The page, not yet laid out; null without the memory, or without
+/// css.library 1.3, diskfont.library 1.17 or graphics.library 0.59.
+///
+/// BEHAVIOR:
+/// The page's style sheets are read: the system's - the HTML
+/// standard's rendering rules, and those of quirks mode where the
+/// document is in it -, the user's, and the page's own in the order of
+/// its tree, each `<style>` and each `<link rel="stylesheet">` the hook
+/// fetches, its address read against the page's address and its
+/// `<base>`. They are styled and laid out by `LayoutPage`, which may be
+/// called again for another viewport.
+///
+/// A ground whose brightness is below the half tells the page the user
+/// prefers a dark scheme (`prefers-color-scheme: dark`); a page that
+/// gives no background is drawn on the ground.
+///
+/// CONTEXT:
+/// - Waits: yes: a style sheet is fetched through the hook, and the
+///   libraries are opened.
+/// - Interrupts: no.
+/// - Locks: none taken; the caller keeps other tasks off the document.
+/// - Process: a Process, for the libraries that load from the disk.
+///
+/// OWNERSHIP:
+/// The page is the caller's until `DisposePage`, and keeps css.library,
+/// diskfont.library, graphics.library and utility.library open until
+/// then. It reads the document as it is laid out: the document must
+/// last as long as the page, and must not be changed while a page call
+/// runs. The screen, the hook and the user's sheet are copied or
+/// held as the call gives them: the hook must last as long as the page.
+///
+/// NOTES:
+/// What `HPA_Look`'s `HTMLLOOK_SYSTEM` gives a page without a style
+/// sheet is, until the system's look for documents is written, the
+/// standard's defaults, as `HTMLLOOK_STANDARD`'s. A page on a screen of
+/// more dots to the inch is not yet drawn larger: a CSS pixel is a
+/// pixel.
+///
+/// BUGS:
+/// None known.
+///
+/// SEE ALSO:
+/// `DisposePage`, `LayoutPage`, `DrawPage`, `ParseHTMLTagList`
+///
+/// EXAMPLES:
+/// ```zig
+/// const screen = html.Screen{ .ground = 0xFF101010 };
+/// const tags = [_]utility.TagItem{
+///     .{ .tag = html.HPA_Screen, .data = @intFromPtr(&screen) },
+///     .{},
+/// };
+/// const page = hb.CreatePageTagList(document, &tags) orelse return error.NoPage;
+/// defer hb.DisposePage(page);
+/// if (hb.LayoutPage(page, 800, 600) != html.HTML_OK) return error.NoMemory;
+/// ```
+pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const utility.TagItem) ?*html.Page {
+    const memory = _base.memoryOf(hb);
+    const h = memory.create(Held) orelse return null;
+    h.* = .{ .hb = hb, .document = document, .page = undefined, .cb = undefined, .gb = undefined, .db = undefined, .tb = null, .ub = undefined, .rp = undefined };
+    var user: ?[*:0]const u8 = null;
+    var walk = _base.Tags{ .at = tags };
+    while (walk.next()) |t| switch (t.tag) {
+        html.HPA_Screen => if (t.data != 0) {
+            h.screen = @as(*const html.Screen, @ptrFromInt(t.data)).*;
+        },
+        html.HPA_Fetch => h.fetch = if (t.data != 0) @ptrFromInt(t.data) else null,
+        html.HPA_UserSheet => user = if (t.data != 0) @ptrFromInt(t.data) else null,
+        html.HPA_Look => h.look = @truncate(t.data),
+        else => {},
+    };
+    if (!_page.openLibraries(h)) {
+        memory.destroy(Held, h);
+        return null;
+    }
+    if (!_page.makeMeasurer(h)) {
+        _page.closeLibraries(h);
+        memory.destroy(Held, h);
+        return null;
+    }
+    if (user) |text| {
+        const length = mem.len(text);
+        const copy = memory.alloc(u8, length) orelse {
+            undo(h);
+            return null;
+        };
+        @memcpy(copy, text[0..length]);
+        h.user_sheet = copy;
+    }
+    const ground = h.screen.ground;
+    const r = (ground >> 16) & 0xFF;
+    const g = (ground >> 8) & 0xFF;
+    const b = ground & 0xFF;
+    // How bright, as the eye has it: green counts most, blue least.
+    const dark = r * 299 + g * 587 + b * 114 < 128 * 1000;
+    h.page = engine.page.Page.create(memory, document, .{
+        .styler = _page.styler(h),
+        .fonts = _page.fonts(h),
+        .settings = .{
+            .dark = dark,
+            .dpi = @floatFromInt(@max(1, h.screen.dpi)),
+            .palette = h.screen.palette,
+            .font_hook = &h.font_hook,
+        },
+        .user_sheet = h.user_sheet,
+        .ground = ground,
+        .fetch = _page.fetcher(h),
+    }) catch {
+        undo(h);
+        return null;
+    };
+    return @ptrCast(h);
+}
+
+/// What was made before the page given back.
+fn undo(h: *Held) void {
+    const memory = _base.memoryOf(h.hb);
+    if (h.user_sheet) |copy| memory.free(u8, copy);
+    h.gb.FreeRastPort(h.rp);
+    _page.closeLibraries(h);
+    memory.destroy(Held, h);
+}

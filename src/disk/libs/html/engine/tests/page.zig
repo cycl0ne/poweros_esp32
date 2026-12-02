@@ -1,0 +1,547 @@
+// SPDX-License-Identifier: MIT
+//! Host tests of a page: documents read, styled by the `css` module
+//! through the styling seam, laid out with a font of fixed advances
+//! (`seam.Fixed`: every character half the em across, the ascent four
+//! fifths of it), and their boxes, lines and display lists looked at.
+
+const std = @import("std");
+const mem = std.mem;
+const testing = std.testing;
+const css_module = @import("css");
+const css = @import("sdk").css;
+const memory_mod = @import("../memory.zig");
+const tree = @import("../tree.zig");
+const parse = @import("../parse.zig");
+const seam = @import("../page/seam.zig");
+const page_mod = @import("../page/page.zig");
+const box_mod = @import("../page/box.zig");
+const paint = @import("../page/paint.zig");
+
+const Box = box_mod.Box;
+const Node = tree.Node;
+const cm = css_module.memory.test_memory;
+
+/// css.library's calls, as the `css` module answers them.
+pub const HostStyler = struct {
+    pub fn styler(h: *HostStyler) seam.Styler {
+        return .{ .context = h, .vtable = &vtable };
+    }
+
+    const vtable = seam.Styler.VTable{
+        .parseSheet = parseSheet,
+        .disposeSheet = disposeSheet,
+        .parseDeclarations = parseDeclarations,
+        .parseHints = parseHints,
+        .disposeDeclarations = disposeDeclarations,
+        .createCascade = createCascade,
+        .disposeCascade = disposeCascade,
+        .addSheet = addSheet,
+        .usesHas = usesHas,
+        .markWords = markWords,
+        .mark = mark,
+        .style = style,
+        .stylePseudo = stylePseudo,
+        .leave = leave,
+        .reset = reset,
+        .calc = calc,
+    };
+
+    fn cascadeOf(c: *css.Cascade) *css_module.cascade.Cascade {
+        return @ptrCast(@alignCast(c));
+    }
+
+    fn parseSheet(_: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8) ?*css.Sheet {
+        const sheet = css_module.sheet.parse(cm, bytes, .{
+            .origin = switch (origin) {
+                .user_agent => .user_agent,
+                .user => .user,
+                .author => .author,
+            },
+            .address = if (address) |a| mem.span(a) else null,
+            .media = media,
+        }) catch return null;
+        return @ptrCast(sheet);
+    }
+    fn disposeSheet(_: *anyopaque, sheet: *css.Sheet) void {
+        css_module.sheet.dispose(@ptrCast(@alignCast(sheet)));
+    }
+    fn parseDeclarations(_: *anyopaque, text: []const u8) ?*css.Declarations {
+        return @ptrCast(css_module.sheet.parseDeclarations(cm, text) catch return null);
+    }
+    fn hintAt(hints: []const css.Hint, i: usize) css_module.sheet.Hint {
+        return .{ .name = mem.span(hints[i].name), .value = hints[i].value[0..hints[i].length] };
+    }
+    fn parseHints(_: *anyopaque, hints: []const css.Hint) ?*css.Declarations {
+        return @ptrCast(css_module.sheet.parseHints(cm, hints.len, hints, hintAt) catch return null);
+    }
+    fn disposeDeclarations(_: *anyopaque, d: *css.Declarations) void {
+        css_module.sheet.disposeDeclarations(@ptrCast(@alignCast(d)));
+    }
+    fn settingsOf(s: *const seam.Settings) css_module.cascade.Settings {
+        return .{
+            .width = s.width,
+            .height = s.height,
+            .dark = s.dark,
+            .dpi = s.dpi,
+            .font_size = s.font_size,
+            .quirks = s.quirks,
+            .palette = s.palette,
+            .font_hook = s.font_hook,
+        };
+    }
+    fn createCascade(_: *anyopaque, settings: *const seam.Settings) ?*css.Cascade {
+        return @ptrCast(css_module.cascade.Cascade.init(cm, settingsOf(settings)) catch return null);
+    }
+    fn disposeCascade(_: *anyopaque, c: *css.Cascade) void {
+        cascadeOf(c).deinit();
+    }
+    fn addSheet(_: *anyopaque, c: *css.Cascade, sheet: *css.Sheet) bool {
+        cascadeOf(c).addSheet(@ptrCast(@alignCast(sheet))) catch return false;
+        return true;
+    }
+    fn usesHas(_: *anyopaque, c: *css.Cascade) bool {
+        return cascadeOf(c).usesLookAhead() catch false;
+    }
+    fn markWords(_: *anyopaque, c: *css.Cascade) u32 {
+        return cascadeOf(c).markWords() catch 0;
+    }
+    fn mark(_: *anyopaque, c: *css.Cascade, e: *const css.Element) bool {
+        cascadeOf(c).settings.mark_walk = true;
+        _ = cascadeOf(c).enter(e) catch return false;
+        return true;
+    }
+    fn style(_: *anyopaque, c: *css.Cascade, e: *const css.Element) ?*const css.Style {
+        return cascadeOf(c).enter(e) catch null;
+    }
+    fn stylePseudo(_: *anyopaque, c: *css.Cascade, pseudo: css.Pseudo) ?*const css.Style {
+        return cascadeOf(c).stylePseudo(pseudo) catch null;
+    }
+    fn leave(_: *anyopaque, c: *css.Cascade) void {
+        cascadeOf(c).leave();
+    }
+    fn reset(_: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) void {
+        cascadeOf(c).reset(settingsOf(settings));
+    }
+    fn calc(_: *anyopaque, e: *const css.Calc, basis: f32) f32 {
+        return @floatCast(css_module.computed.calcValue(e, basis, cm));
+    }
+};
+
+/// A page read, styled and laid out at `width` by `height`.
+const Laid = struct {
+    doc: *tree.Doc,
+    page: *page_mod.Page,
+    styler: HostStyler = .{},
+    fixed: seam.Fixed = .{},
+
+    fn init(laid: *Laid, html: []const u8, width: u32, height: u32) !void {
+        laid.* = .{ .doc = undefined, .page = undefined };
+        laid.doc = (try parse.parse(memory_mod.test_memory, html, .{})).doc;
+        errdefer laid.doc.destroy();
+        laid.page = try page_mod.Page.create(memory_mod.test_memory, &laid.doc.public, .{ .styler = laid.styler.styler(), .fonts = laid.fixed.fonts() });
+        errdefer laid.page.destroy();
+        try laid.page.layOut(width, height);
+    }
+
+    fn deinit(laid: *Laid) void {
+        laid.page.destroy();
+        laid.doc.destroy();
+        testing.expectEqual(@as(usize, 0), laid.fixed.open_count) catch unreachable;
+    }
+
+    /// The border box of the element `id`, in whole pixels.
+    fn rectOf(laid: *Laid, id: []const u8) ![4]i32 {
+        const node = tree.findId(laid.doc.public.node, id) orelse return error.NoSuchElement;
+        const r = laid.page.nodeBox(node) orelse return error.NoBox;
+        return .{ px(r.x), px(r.y), px(r.width), px(r.height) };
+    }
+};
+
+fn px(v: i32) i32 {
+    return @divFloor(v, seam.unit);
+}
+
+fn expectRect(laid: *Laid, id: []const u8, expected: [4]i32) !void {
+    const got = try laid.rectOf(id);
+    if (!mem.eql(i32, &got, &expected)) {
+        std.debug.print("#{s}: {any}, expected {any}\n", .{ id, got, expected });
+        return error.TestExpectedEqual;
+    }
+}
+
+test "blocks stacked, margins collapsing through the body's top and between siblings" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><html><head><style>
+        \\body { margin: 10px } p { margin: 20px 0 }
+        \\.box { width: 100px; padding: 5px; border: 2px solid red }
+        \\</style></head><body id=b><p id=p>Hello world</p><div id=d class=box>abc def ghi</div></body></html>
+    , 400, 300);
+    defer laid.deinit();
+    // The body's top margin and the paragraph's collapse to 20 pixels.
+    try expectRect(&laid, "b", .{ 10, 20, 380, 66 });
+    try expectRect(&laid, "p", .{ 10, 20, 380, 16 });
+    try expectRect(&laid, "d", .{ 10, 56, 114, 30 });
+    try testing.expectEqual(@as(i32, 400 * 64), laid.page.width);
+    try testing.expectEqual(@as(i32, 300 * 64), laid.page.height);
+}
+
+test "lines broken where they may be, and put at their side" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 100px }</style>
+        \\<div id=a>aaaa bbbb cccc dddd</div>
+        \\<div id=c style="text-align: center">aaaa bbbb cccc</div>
+        \\<div id=r style="text-align: right">aaaa</div>
+        \\<div id=n style="white-space: nowrap">aaaa bbbb cccc dddd</div>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "a", .{ 0, 0, 100, 32 });
+    try expectRect(&laid, "c", .{ 0, 32, 100, 32 });
+    try expectRect(&laid, "r", .{ 0, 64, 100, 16 });
+    try expectRect(&laid, "n", .{ 0, 80, 100, 16 });
+    const lines = laid.page.root.?.first.?.first.?.lines.?;
+    try testing.expectEqual(@as(usize, 2), lines.lines.len);
+    try testing.expectEqualStrings("aaaa bbbb", lines.text[lines.fragments[0].start..lines.fragments[0].end]);
+    try testing.expectEqualStrings("cccc dddd", lines.text[lines.fragments[1].start..lines.fragments[1].end]);
+    // The centred block's first line, 72 pixels of 100, 14 in.
+    const centred = laid.page.root.?.first.?.first.?.next.?.lines.?;
+    try testing.expectEqual(@as(i32, 14 * 64), centred.fragments[0].x);
+    // The right one's 32 pixels at the right.
+    const right = laid.page.root.?.first.?.first.?.next.?.next.?.lines.?;
+    try testing.expectEqual(@as(i32, 68 * 64), right.fragments[0].x);
+}
+
+test "an inline block as wide as its content, on the baseline" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px } span { display: inline-block; padding: 4px }</style>
+        \\<div id=d>ab <span id=s>cd ef</span> gh</div>
+    , 400, 300);
+    defer laid.deinit();
+    // "ab " is 24 pixels; the block's content "cd ef" 40, with its
+    // padding 48 across and 24 down.
+    try expectRect(&laid, "s", .{ 24, 0, 48, 24 });
+    // The line: the block's baseline (13 below its top, 17 with the
+    // padding) on the line's, 4 above the strut's ascent.
+    try expectRect(&laid, "d", .{ 0, 0, 400, 24 });
+}
+
+test "empty blocks' margins collapse through them; a flow root keeps its children's" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { margin: 10px 0 }</style>
+        \\<div id=a>a</div><div id=e style="margin: 30px 0"></div><div id=b>b</div>
+        \\<div id=f style="display: flow-root; margin: 0"><div id=g>g</div></div>
+        \\<div id=m>m</div><div id=n style="margin-top: -5px">n</div>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "a", .{ 0, 10, 400, 16 });
+    // The empty block's 30 pixels collapse with both neighbours'.
+    try expectRect(&laid, "b", .{ 0, 56, 400, 16 });
+    // The flow root's child keeps its margins inside it.
+    try expectRect(&laid, "f", .{ 0, 82, 400, 36 });
+    try expectRect(&laid, "g", .{ 0, 92, 400, 16 });
+    // The flow root's bottom margin of 0 and the next one's 10.
+    try expectRect(&laid, "m", .{ 0, 128, 400, 16 });
+    // 10 and -5 collapse to 5.
+    try expectRect(&laid, "n", .{ 0, 149, 400, 16 });
+}
+
+test "a block inside an inline box splits it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div id=o><span id=s>ab<div id=i>cd</div>ef</span></div>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "i", .{ 0, 16, 400, 16 });
+    try expectRect(&laid, "o", .{ 0, 0, 400, 48 });
+    // The span's two parts joined, with the block between them, as
+    // getBoundingClientRect joins them.
+    try expectRect(&laid, "s", .{ 0, 0, 400, 48 });
+}
+
+test "a list's markers, counted" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<ol><li>a<li>b<li value=7>c<li>d</ol><ul><li>x</ul>
+    , 400, 300);
+    defer laid.deinit();
+    var markers: [8][]const u8 = undefined;
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .text and item.box.pseudo == .marker) {
+            markers[n] = item.text;
+            n += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 5), n);
+    try testing.expectEqualStrings("1. ", markers[0]);
+    try testing.expectEqualStrings("2. ", markers[1]);
+    try testing.expectEqualStrings("\u{2022} ", markers[4]);
+}
+
+test "the canvas takes the body's background, and text is painted in its colour" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><body style="background-color: #00ff00; color: rgb(1, 2, 3)"><p>x</p>
+    , 100, 100);
+    defer laid.deinit();
+    const items = laid.page.display.items();
+    try testing.expect(items.len >= 3);
+    try testing.expectEqual(paint.Kind.rect, items[1].kind);
+    try testing.expectEqual(@as(u32, 0xFF00FF00), items[1].colour);
+    var text_colour: u32 = 0;
+    for (items) |item| {
+        if (item.kind == .text) text_colour = item.colour;
+    }
+    try testing.expectEqual(@as(u32, 0xFF010203), text_colour);
+}
+
+/// The lines of the `index`th block child of the body.
+fn linesOf(laid: *Laid, index: usize) *const box_mod.Lines {
+    var b = laid.page.root.?.first.?.first.?;
+    var i: usize = 0;
+    while (i < index) : (i += 1) b = b.next.?;
+    return b.lines.?;
+}
+
+fn textOf(lines: *const box_mod.Lines, fragment: usize) []const u8 {
+    const f = lines.fragments[fragment];
+    return lines.text[f.start..f.end];
+}
+
+test "a justified line spread at its spaces, its last line not" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 100px; text-align: justify }</style>
+        \\<div>aaaa bbbb cccc dddd</div><div>aaaaaaaaaa bbbb</div>
+    , 400, 300);
+    defer laid.deinit();
+    const a = linesOf(&laid, 0);
+    try testing.expectEqual(@as(usize, 2), a.lines.len);
+    // "aaaa bbbb" is 72 pixels: the one space takes the 28 left.
+    try testing.expectEqual(@as(i32, 28 * 64), a.fragments[0].word_spacing);
+    try testing.expectEqual(@as(i32, 100 * 64), a.fragments[0].width);
+    try testing.expectEqual(@as(i32, 0), a.fragments[1].word_spacing);
+    try testing.expectEqual(@as(i32, 72 * 64), a.fragments[1].width);
+    // A line of one word, too long, put at its start.
+    const b = linesOf(&laid, 1);
+    try testing.expectEqualStrings("aaaaaaaaaa", textOf(b, 0));
+    try testing.expectEqual(@as(i32, 0), b.fragments[0].x);
+}
+
+test "text-indent: the first line in, or with hanging all others" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 100px; text-indent: 16px }</style>
+        \\<div>aaaa bbbb cccc</div><div style="text-indent: 16px hanging">aaaa bbbb cccc dddd</div>
+        \\<div style="text-indent: 10%">a</div>
+    , 400, 300);
+    defer laid.deinit();
+    const a = linesOf(&laid, 0);
+    try testing.expectEqual(@as(usize, 2), a.lines.len);
+    try testing.expectEqual(@as(i32, 16 * 64), a.fragments[0].x);
+    try testing.expectEqual(@as(i32, 0), a.fragments[1].x);
+    const h = linesOf(&laid, 1);
+    try testing.expectEqual(@as(usize, 2), h.lines.len);
+    try testing.expectEqualStrings("aaaa bbbb", textOf(h, 0));
+    try testing.expectEqual(@as(i32, 0), h.fragments[0].x);
+    try testing.expectEqualStrings("cccc dddd", textOf(h, 1));
+    try testing.expectEqual(@as(i32, 16 * 64), h.fragments[1].x);
+    try testing.expectEqual(@as(i32, 10 * 64), linesOf(&laid, 2).fragments[0].x);
+}
+
+test "white space kept, lines broken where the text breaks them" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div id=p style="white-space: pre">a  b
+        \\c</div><div id=l style="white-space: pre-line">a  b  
+        \\  c</div><div id=b>a<br>b<br><br>c</div>
+    , 400, 300);
+    defer laid.deinit();
+    const p = linesOf(&laid, 0);
+    try testing.expectEqual(@as(usize, 2), p.lines.len);
+    try testing.expectEqualStrings("a  b", textOf(p, 0));
+    try testing.expectEqualStrings("c", textOf(p, 1));
+    const l = linesOf(&laid, 1);
+    try testing.expectEqual(@as(usize, 2), l.lines.len);
+    try testing.expectEqualStrings("a b", textOf(l, 0));
+    try testing.expectEqualStrings("c", textOf(l, 1));
+    // Two breaks in a row make an empty line of the strut's height.
+    try expectRect(&laid, "b", .{ 0, 64, 400, 64 });
+}
+
+test "vertical-align: super raises a box and the line grows" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div id=d>a<span style="vertical-align: super; font-size: 10px">2</span></div>
+    , 400, 300);
+    defer laid.deinit();
+    // The box: 8 above its baseline and 2 below, its baseline 16/3 + 1
+    // pixels up; the strut 13 above and 3 below.
+    const lines = linesOf(&laid, 0);
+    try testing.expectEqual(@as(i32, 917 + 192), lines.lines[0].height);
+    try testing.expectEqual(@as(i32, 917), lines.lines[0].baseline);
+}
+
+test "an inline box's borders and paddings take room at its sides" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div>ab<span id=s style="padding: 0 4px; border-left: 2px solid">cd</span>ef</div>
+        \\<ul style="list-style-position: inside; padding: 0; margin: 0"><li>x</ul>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "s", .{ 16, 0, 26, 16 });
+    const d = linesOf(&laid, 0);
+    try testing.expectEqualStrings("ef", textOf(d, 3));
+    try testing.expectEqual(@as(i32, 42 * 64), d.fragments[3].x);
+    // The marker inside, before the item's text.
+    var texts: [4]paint.Item = undefined;
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .text and n < texts.len and item.y >= 16 * 64) {
+            texts[n] = item;
+            n += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 2), n);
+    try testing.expectEqualStrings("\u{2022} ", texts[0].text);
+    try testing.expectEqualStrings("x", texts[1].text);
+    try testing.expectEqual(@as(i32, 16 * 64), texts[1].x);
+}
+
+test "what is under a point, and the text between two places" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<p id=p>Hello   <a id=a href="x.html">big <b>world</b></a></p><p id=q>Second  line<br>third</p>
+    , 400, 300);
+    defer laid.deinit();
+    // "Hello big world", 16 pixels down, the paragraph's margin: the
+    // point in the "l" of "world" (x 13 * 8 + 5), nearer its start.
+    const hit = laid.page.hit((13 * 8 + 3) * 64, 21 * 64).?;
+    const b = tree.findId(laid.doc.public.node, "a").?.first.?.next.?;
+    try testing.expectEqual(@as(?*const Node, b), hit.node);
+    try testing.expectEqual(@as(?*const Node, tree.findId(laid.doc.public.node, "a").?), hit.link);
+    try testing.expectEqual(@as(?*const Node, b.first.?), hit.place.node);
+    try testing.expectEqual(@as(u32, 3), hit.place.offset);
+    // On the space after "Hello", nearer its end: past the three spaces
+    // the one stands for in the source.
+    const after = laid.page.hit((5 * 8 + 5) * 64, 21 * 64).?;
+    const hello = tree.findId(laid.doc.public.node, "p").?.first.?;
+    try testing.expectEqual(@as(?*const Node, hello), after.place.node);
+    try testing.expectEqual(@as(u32, 8), after.place.offset);
+
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try laid.page.text(.{}, .{}, &out);
+    try testing.expectEqualStrings("Hello big world\nSecond line\nthird", out.items());
+    out.clear();
+    try laid.page.text(.{ .node = hello, .offset = 2 }, .{ .node = b.first.?, .offset = 3 }, &out);
+    try testing.expectEqualStrings("llo big wor", out.items());
+    out.clear();
+    // Backwards, and to the end of a node.
+    const third = tree.findId(laid.doc.public.node, "q").?.last.?;
+    try laid.page.text(.{ .node = third, .offset = 5 }, .{ .node = b.first.?, .offset = 4 }, &out);
+    try testing.expectEqualStrings("d\nSecond line\nthird", out.items());
+}
+
+test "a <base> is what a <link>'s address is read against" {
+    const Fetched = struct {
+        var asked: [64]u8 = undefined;
+        var asked_len: usize = 0;
+        var base: [64]u8 = undefined;
+        var base_len: usize = 0;
+        fn fetch(_: *anyopaque, address: []const u8, b: ?[]const u8) ?[]const u8 {
+            @memcpy(asked[0..address.len], address);
+            asked_len = address.len;
+            const bb = b orelse "";
+            @memcpy(base[0..bb.len], bb);
+            base_len = bb.len;
+            return "p { margin: 3px }";
+        }
+        fn release(_: *anyopaque, _: []const u8) void {}
+    };
+    var styler = HostStyler{};
+    var fixed = seam.Fixed{};
+    const doc = (try parse.parse(memory_mod.test_memory,
+        \\<!DOCTYPE html><link rel=stylesheet href="s.css"><base href="http://example.com/a/"><style>body { margin: 0 }</style><p id=p>x
+    , .{})).doc;
+    defer doc.destroy();
+    var context: u8 = 0;
+    const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{
+        .styler = styler.styler(),
+        .fonts = fixed.fonts(),
+        .fetch = .{ .context = &context, .fetch = Fetched.fetch, .release = Fetched.release },
+    });
+    defer page.destroy();
+    try page.layOut(200, 100);
+    try testing.expectEqualStrings("s.css", Fetched.asked[0..Fetched.asked_len]);
+    try testing.expectEqualStrings("http://example.com/a/", Fetched.base[0..Fetched.base_len]);
+    const r = page.nodeBox(tree.findId(doc.public.node, "p").?).?;
+    try testing.expectEqual(@as(i32, 3 * 64), r.y);
+}
+
+/// Memory that runs out after `left` blocks.
+const Failing = struct {
+    left: usize,
+
+    fn memory(f: *Failing) memory_mod.Memory {
+        return .{ .context = f, .allocFn = alloc, .freeFn = free };
+    }
+
+    fn alloc(context: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
+        const f: *Failing = @ptrCast(@alignCast(context.?));
+        if (f.left == 0) return null;
+        f.left -= 1;
+        return memory_mod.test_memory.allocFn(null, bytes);
+    }
+
+    fn free(_: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
+        memory_mod.test_memory.freeFn(null, block, bytes);
+    }
+};
+
+test "memory running out at every block: the page made or not, a layout cut short answering nothing, the next one whole" {
+    const doc = (try parse.parse(memory_mod.test_memory,
+        \\<!DOCTYPE html><style>body { margin: 0 } li::before { content: "> " }</style>
+        \\<p id=p>Some <b>bold <i>and</i></b> plain<span style="display: inline-block">box</span> text.</p>
+        \\<ul><li>one<li id=two>two <div>split</div> it</ul><p>The end
+    , .{})).doc;
+    defer doc.destroy();
+    const p = tree.findId(doc.public.node, "p").?;
+    var styler = HostStyler{};
+    var fixed = seam.Fixed{};
+    var budget: usize = 0;
+    var cut: usize = 0;
+    while (budget < 10_000) : (budget += 1) {
+        var failing = Failing{ .left = budget };
+        const page = page_mod.Page.create(failing.memory(), &doc.public, .{ .styler = styler.styler(), .fonts = fixed.fonts() }) catch continue;
+        defer page.destroy();
+        page.layOut(400, 300) catch {
+            cut += 1;
+            try testing.expect(page.hit(5 * 64, 5 * 64) == null);
+            try testing.expect(page.nodeBox(p) == null);
+            var out: memory_mod.List(u8) = .{};
+            try page.text(.{}, .{}, &out);
+            try testing.expectEqual(@as(usize, 0), out.len);
+            try testing.expectEqual(@as(usize, 0), page.display.len);
+            failing.left = std.math.maxInt(usize);
+            try page.layOut(400, 300);
+            try testing.expect(page.nodeBox(p) != null);
+            continue;
+        };
+        try testing.expect(page.nodeBox(p) != null);
+        break;
+    }
+    // Some layouts were cut short, and one was not.
+    try testing.expect(cut > 0);
+    try testing.expect(budget < 10_000);
+    try testing.expectEqual(@as(usize, 0), fixed.open_count);
+}

@@ -22,6 +22,12 @@
 //! **Text** is UTF-8 throughout, whatever encoding the bytes came in:
 //! every name, value and text ends in a NUL besides its length, and none
 //! holds a NUL of its own - the standard reads one as U+FFFD or drops it.
+//!
+//! **A page** (since 1.1) is a document styled by css.library, laid out
+//! for a viewport and drawn through graphics.library: `CreatePageTagList`
+//! makes one of a document, `LayoutPage` lays it out, `DrawPage` draws a
+//! part of it, and `HitPage`, `NodeBox` and `PageText` say what is
+//! where. Its places are pixels from the page's top left corner.
 
 /// The name to open it by.
 pub const HTMLNAME = "html.library";
@@ -29,6 +35,7 @@ pub const HTMLNAME = "html.library";
 pub const HTML_VERSION = 1;
 
 const utility = @import("../utility/utility.zig");
+const css = @import("../css/css.zig");
 
 // --- what a node is ----------------------------------------------------------
 
@@ -424,3 +431,84 @@ pub const HTMLFF_CHILDREN: u32 = 1 << 0;
 /// out as `<template shadowrootmode>` in their hosts, as `getHTML()`
 /// writes them when asked.
 pub const HTMLFF_SHADOW_ROOTS: u32 = 1 << 1;
+
+// --- the page (since 1.1) ----------------------------------------------------
+
+/// A document laid out: what `CreatePageTagList` makes and the page
+/// calls take. Private to the library.
+pub const Page = opaque {};
+
+/// What a page is shown on (`HPA_Screen`).
+pub const Screen = extern struct {
+    /// Its dots per inch: CSS's `resolution`, 96 a CSS pixel to the
+    /// pixel.
+    dpi: u32 = 96,
+    /// What the page is drawn on where it gives no background of its own,
+    /// 0xAARRGGBB. On a dark one the page is told the user prefers a dark
+    /// scheme (`prefers-color-scheme`), and drawn as the system draws a
+    /// document on it.
+    ground: u32 = 0xFFFFFFFF,
+    /// The system's colours, for CSS's `Canvas`, `LinkText` and the rest;
+    /// null for css.library's own.
+    palette: ?*const css.Palette = null,
+};
+
+/// How a page fetches what it names (`HPA_Fetch`): a style sheet a
+/// `<link rel="stylesheet">` names, from row to row of the plan its
+/// pictures and fonts.
+pub const FetchHook = extern struct {
+    /// The bytes at `address` - read against the page's address and its
+    /// `<base>` already, as a browser reads it -, their length in
+    /// `length`; null where they cannot be had. They are the hook's
+    /// until `release` is called with them.
+    fetch: *const fn (hook: *const FetchHook, address: [*:0]const u8, length: *usize) callconv(.c) ?[*]const u8,
+    release: *const fn (hook: *const FetchHook, bytes: [*]const u8, length: usize) callconv(.c) void,
+    /// The program's.
+    data: ?*anyopaque = null,
+};
+
+/// A place in a page's text: a node of text, and the byte in it a
+/// character starts at.
+pub const Place = extern struct {
+    node: ?*const Node = null,
+    offset: u32 = 0,
+};
+
+/// What is under a point of a page (`HitPage`).
+pub const Hit = extern struct {
+    /// The innermost element whose box the point is in.
+    node: ?*const Node = null,
+    /// The place in the text the point is nearest, on the line it is at:
+    /// where a selection made from there begins.
+    place: Place = .{},
+    /// The link it is in, an `<a>` with an `href`; null for none.
+    link: ?*const Node = null,
+};
+
+pub const HPA_Dummy = utility.TAG_USER + 0x61740;
+/// `*const Screen`: what the page is shown on. Without it, 96 dots to the
+/// inch, white, and css.library's colours.
+pub const HPA_Screen = HPA_Dummy + 1;
+/// `*const FetchHook`: how what the page names is fetched. Without it,
+/// nothing is.
+pub const HPA_Fetch = HPA_Dummy + 2;
+/// `[*:0]const u8`: a style sheet of the user's, in CSS, between the
+/// system's and the page's: what the user wants every page to have.
+pub const HPA_UserSheet = HPA_Dummy + 3;
+/// `HTMLLOOK_*`: the look of a page that brings no style sheet of its
+/// own. Default `HTMLLOOK_SYSTEM`.
+pub const HPA_Look = HPA_Dummy + 4;
+
+/// `HPA_Look`: a page without a style sheet of its own in the system's
+/// look for documents - the fonts font.prefs names for them, dark on a
+/// dark screen -, and one with its own on the standard's defaults it was
+/// written against.
+pub const HTMLLOOK_SYSTEM: u32 = 0;
+/// `HPA_Look`: every page on the standard's defaults, black on white,
+/// as a browser shows it.
+pub const HTMLLOOK_STANDARD: u32 = 1;
+
+/// What `LayoutPage` answers.
+pub const HTML_OK: i32 = 0;
+/// There was not the memory.
+pub const HTMLERR_NOMEM: i32 = -1;

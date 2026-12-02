@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: MIT
+//! HTML's presentational hints: what an element's attributes say about
+//! its look, as the HTML standard's rendering section maps them onto CSS
+//! properties - `bgcolor` onto `background-color`, `align` onto
+//! `text-align`, `<font size>` onto `font-size` - each read by the
+//! standard's own rules: a legacy colour, a dimension, a non-negative
+//! integer. They go to css.library as one block (`ParseHints`), which
+//! the cascade puts below every rule of the page's own.
+//!
+//! The rows of the plan add theirs as they lay out what they are for:
+//! tables', a list's numbers, pictures', forms'.
+
+const std = @import("std");
+const mem = std.mem;
+const ascii = std.ascii;
+const css = @import("sdk").css;
+const tree = @import("../tree.zig");
+
+const Node = tree.Node;
+
+/// The most hints one element gives.
+pub const most = 16;
+
+/// An element's hints: each a property's name and its value written in
+/// CSS, the values in `bytes`.
+pub const Hints = struct {
+    list: [most]css.Hint = undefined,
+    count: usize = 0,
+    bytes: [most * 64]u8 = undefined,
+    used: usize = 0,
+
+    pub fn items(h: *const Hints) []const css.Hint {
+        return h.list[0..h.count];
+    }
+
+    fn add(h: *Hints, name: [*:0]const u8, comptime format: []const u8, args: anytype) void {
+        if (h.count == most) return;
+        const written = std.fmt.bufPrint(h.bytes[h.used..], format, args) catch return;
+        h.list[h.count] = .{ .name = name, .value = written.ptr, .length = written.len };
+        h.count += 1;
+        h.used += written.len;
+    }
+
+    fn addColour(h: *Hints, name: [*:0]const u8, value: []const u8) void {
+        const c = legacyColour(value) orelse return;
+        h.add(name, "#{x:0>6}", .{c});
+    }
+
+    fn addPixels(h: *Hints, name: [*:0]const u8, px: u32) void {
+        h.add(name, "{d}px", .{px});
+    }
+
+    fn addDimension(h: *Hints, name: [*:0]const u8, value: []const u8, zero_ok: bool) void {
+        const d = dimension(value) orelse return;
+        if (d.value == 0 and !zero_ok) return;
+        if (d.percent) h.add(name, "{d}%", .{d.value}) else h.add(name, "{d}px", .{d.value});
+    }
+};
+
+/// The hints of `node`, an HTML element.
+pub fn of(node: *const Node, h: *Hints) void {
+    h.count = 0;
+    h.used = 0;
+    const tag = tree.tagIn(node);
+    switch (tag) {
+        .body => {
+            if (tree.attributeValue(node, "bgcolor")) |v| h.addColour("background-color", v);
+            if (tree.attributeValue(node, "text")) |v| h.addColour("color", v);
+            // The margins: the first of the attributes that is given.
+            const sides = [_]struct { [*:0]const u8, [2][]const u8 }{
+                .{ "margin-top", .{ "marginheight", "topmargin" } },
+                .{ "margin-bottom", .{ "marginheight", "bottommargin" } },
+                .{ "margin-left", .{ "marginwidth", "leftmargin" } },
+                .{ "margin-right", .{ "marginwidth", "rightmargin" } },
+            };
+            for (sides) |side| {
+                for (side[1]) |attribute| {
+                    const v = tree.attributeValue(node, attribute) orelse continue;
+                    if (dimension(v)) |d| {
+                        if (d.percent) h.add(side[0], "{d}%", .{d.value}) else h.add(side[0], "{d}px", .{d.value});
+                    }
+                    break;
+                }
+            }
+        },
+        .p, .div, .h1, .h2, .h3, .h4, .h5, .h6 => alignText(node, h),
+        .caption, .legend => alignText(node, h),
+        .center => h.add("text-align", "center", .{}),
+        .font => {
+            if (tree.attributeValue(node, "color")) |v| h.addColour("color", v);
+            if (tree.attributeValue(node, "face")) |v| {
+                if (v.len > 0 and v.len < 48 and mem.indexOfAny(u8, v, "\"\\;{}") == null) h.add("font-family", "{s}", .{v});
+            }
+            if (tree.attributeValue(node, "size")) |v| {
+                if (legacyFontSize(v)) |keyword| h.add("font-size", "{s}", .{keyword});
+            }
+        },
+        .hr => hrHints(node, h),
+        .img => {
+            if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, true);
+            if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, true);
+            if (tree.attributeValue(node, "hspace")) |v| {
+                h.addDimension("margin-left", v, true);
+                h.addDimension("margin-right", v, true);
+            }
+            if (tree.attributeValue(node, "vspace")) |v| {
+                h.addDimension("margin-top", v, true);
+                h.addDimension("margin-bottom", v, true);
+            }
+            if (tree.attributeValue(node, "border")) |v| {
+                if (nonNegative(v)) |n| {
+                    h.add("border-width", "{d}px", .{n});
+                    h.add("border-style", "solid", .{});
+                }
+            }
+        },
+        .ol => {
+            if (tree.attributeValue(node, "type")) |v| {
+                if (listType(v, true)) |t| h.add("list-style-type", "{s}", .{t});
+            }
+        },
+        .ul => {
+            if (tree.attributeValue(node, "type")) |v| {
+                if (listType(v, false)) |t| h.add("list-style-type", "{s}", .{t});
+            }
+        },
+        .li => {
+            if (tree.attributeValue(node, "type")) |v| {
+                if (listType(v, true) orelse listType(v, false)) |t| h.add("list-style-type", "{s}", .{t});
+            }
+        },
+        .pre => {
+            if (tree.attribute(node, "wrap") != null) h.add("white-space", "pre-wrap", .{});
+        },
+        else => {},
+    }
+}
+
+/// `align` on a block: its text's alignment.
+fn alignText(node: *const Node, h: *Hints) void {
+    const v = tree.attributeValue(node, "align") orelse return;
+    if (ascii.eqlIgnoreCase(v, "left")) h.add("text-align", "left", .{}) //
+    else if (ascii.eqlIgnoreCase(v, "right")) h.add("text-align", "right", .{}) //
+    else if (ascii.eqlIgnoreCase(v, "center") or ascii.eqlIgnoreCase(v, "middle")) h.add("text-align", "center", .{}) //
+    else if (ascii.eqlIgnoreCase(v, "justify")) h.add("text-align", "justify", .{});
+}
+
+/// Which way an element with `align` puts its block-level descendants,
+/// as the standard's "align descendants" has it; null where it says
+/// nothing.
+pub const Alignment = enum(u8) { left, right, center };
+pub fn alignsDescendants(node: *const Node) ?Alignment {
+    const tag = tree.tagIn(node);
+    if (tag == .center) return .center;
+    switch (tag) {
+        .p, .div, .h1, .h2, .h3, .h4, .h5, .h6, .caption, .legend, .thead, .tbody, .tfoot, .tr, .td, .th => {},
+        else => return null,
+    }
+    const v = tree.attributeValue(node, "align") orelse return null;
+    if (ascii.eqlIgnoreCase(v, "left")) return .left;
+    if (ascii.eqlIgnoreCase(v, "right")) return .right;
+    if (ascii.eqlIgnoreCase(v, "center") or ascii.eqlIgnoreCase(v, "middle")) return .center;
+    return null;
+}
+
+fn hrHints(node: *const Node, h: *Hints) void {
+    if (tree.attributeValue(node, "align")) |v| {
+        if (ascii.eqlIgnoreCase(v, "left")) {
+            h.add("margin-left", "0", .{});
+            h.add("margin-right", "auto", .{});
+        } else if (ascii.eqlIgnoreCase(v, "right")) {
+            h.add("margin-left", "auto", .{});
+            h.add("margin-right", "0", .{});
+        } else if (ascii.eqlIgnoreCase(v, "center")) {
+            h.add("margin-left", "auto", .{});
+            h.add("margin-right", "auto", .{});
+        }
+    }
+    const colour = tree.attributeValue(node, "color");
+    const noshade = tree.attribute(node, "noshade") != null;
+    if (colour) |v| {
+        if (legacyColour(v)) |c| {
+            h.add("color", "#{x:0>6}", .{c});
+            h.add("background-color", "#{x:0>6}", .{c});
+            h.add("border-style", "solid", .{});
+        }
+    } else if (noshade) {
+        h.add("border-style", "solid", .{});
+        h.add("background-color", "gray", .{});
+    }
+    if (tree.attributeValue(node, "size")) |v| {
+        if (nonNegative(v)) |n| {
+            if (colour != null or noshade) {
+                h.add("border-width", "{d}px", .{n / 2});
+                h.add("height", "{d}px", .{n -| 2});
+            } else if (n == 1) {
+                h.add("border-bottom-width", "0", .{});
+            } else if (n > 1) {
+                h.add("height", "{d}px", .{n - 2});
+            }
+        }
+    }
+    if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, false);
+}
+
+fn listType(v: []const u8, ordered: bool) ?[]const u8 {
+    if (ordered) {
+        if (mem.eql(u8, v, "1")) return "decimal";
+        if (mem.eql(u8, v, "a")) return "lower-alpha";
+        if (mem.eql(u8, v, "A")) return "upper-alpha";
+        if (mem.eql(u8, v, "i")) return "lower-roman";
+        if (mem.eql(u8, v, "I")) return "upper-roman";
+        return null;
+    }
+    if (ascii.eqlIgnoreCase(v, "none")) return "none";
+    if (ascii.eqlIgnoreCase(v, "disc")) return "disc";
+    if (ascii.eqlIgnoreCase(v, "circle")) return "circle";
+    if (ascii.eqlIgnoreCase(v, "square")) return "square";
+    return null;
+}
+
+/// `<font size>`: 1 to 7, or more or less than 3, as a keyword.
+fn legacyFontSize(input: []const u8) ?[]const u8 {
+    const v = mem.trim(u8, input, " \t\n\r\x0C");
+    if (v.len == 0) return null;
+    var at: usize = 0;
+    var mode: enum { absolute, plus, minus } = .absolute;
+    if (v[0] == '+') {
+        mode = .plus;
+        at = 1;
+    } else if (v[0] == '-') {
+        mode = .minus;
+        at = 1;
+    }
+    var value: i64 = 0;
+    var digits: usize = 0;
+    while (at < v.len and ascii.isDigit(v[at])) : (at += 1) {
+        value = @min(value * 10 + (v[at] - '0'), 1000);
+        digits += 1;
+    }
+    if (digits == 0) return null;
+    value = switch (mode) {
+        .absolute => value,
+        .plus => 3 + value,
+        .minus => 3 - value,
+    };
+    const size = @max(1, @min(7, value));
+    return switch (size) {
+        1 => "x-small",
+        2 => "small",
+        3 => "medium",
+        4 => "large",
+        5 => "x-large",
+        6 => "xx-large",
+        else => "xxx-large",
+    };
+}
+
+/// The standard's rules for parsing non-negative integers.
+pub fn nonNegative(input: []const u8) ?u32 {
+    const v = mem.trimStart(u8, input, " \t\n\r\x0C");
+    var at: usize = 0;
+    if (at < v.len and v[at] == '+') at += 1;
+    var value: u64 = 0;
+    const start = at;
+    while (at < v.len and ascii.isDigit(v[at])) : (at += 1) value = @min(value * 10 + (v[at] - '0'), std.math.maxInt(u31));
+    if (at == start) return null;
+    return @intCast(value);
+}
+
+pub const Dimension = struct { value: u32, percent: bool };
+
+/// The standard's rules for parsing dimension values, the fraction
+/// dropped: a length in pixels, or a percentage.
+pub fn dimension(input: []const u8) ?Dimension {
+    const v = mem.trimStart(u8, input, " \t\n\r\x0C");
+    var at: usize = 0;
+    var value: u64 = 0;
+    while (at < v.len and ascii.isDigit(v[at])) : (at += 1) value = @min(value * 10 + (v[at] - '0'), std.math.maxInt(u31));
+    if (at == 0) return null;
+    if (at < v.len and v[at] == '.') {
+        at += 1;
+        while (at < v.len and ascii.isDigit(v[at])) at += 1;
+    }
+    return .{ .value = @intCast(value), .percent = at < v.len and v[at] == '%' };
+}
+
+/// The standard's rules for parsing a legacy colour value: 0xRRGGBB, or
+/// null for none.
+pub fn legacyColour(input: []const u8) ?u32 {
+    const v = mem.trim(u8, input, " \t\n\r\x0C");
+    if (v.len == 0 or ascii.eqlIgnoreCase(v, "transparent")) return null;
+    if (namedColour(v)) |c| return c;
+    if (v.len == 4 and v[0] == '#' and ascii.isHex(v[1]) and ascii.isHex(v[2]) and ascii.isHex(v[3])) {
+        var c: u32 = 0;
+        for (v[1..4]) |d| c = (c << 8) | (hexValue(d) * 17);
+        return c;
+    }
+    // At most 128 characters, each above U+FFFF as "00", every one not a
+    // hex digit a 0.
+    var digits: [256]u8 = undefined;
+    var n: usize = 0;
+    var at: usize = if (v[0] == '#') 1 else 0;
+    var chars: usize = 0;
+    while (at < v.len and chars < 128) : (chars += 1) {
+        const len = std.unicode.utf8ByteSequenceLength(v[at]) catch 1;
+        if (len == 4) {
+            digits[n] = '0';
+            digits[n + 1] = '0';
+            n += 2;
+        } else {
+            digits[n] = if (len == 1 and ascii.isHex(v[at])) v[at] else '0';
+            n += 1;
+        }
+        at += @min(len, v.len - at);
+    }
+    while (n == 0 or n % 3 != 0) : (n += 1) digits[n] = '0';
+    var length = n / 3;
+    var parts = [3][]const u8{ digits[0..length], digits[length .. 2 * length], digits[2 * length .. 3 * length] };
+    if (length > 8) {
+        for (&parts) |*p| p.* = p.*[length - 8 ..];
+        length = 8;
+    }
+    while (length > 2 and parts[0][0] == '0' and parts[1][0] == '0' and parts[2][0] == '0') {
+        for (&parts) |*p| p.* = p.*[1..];
+        length -= 1;
+    }
+    if (length > 2) {
+        for (&parts) |*p| p.* = p.*[0..2];
+    }
+    var c: u32 = 0;
+    for (parts) |p| {
+        var component: u32 = 0;
+        for (p) |d| component = component * 16 + hexValue(d);
+        c = (c << 8) | component;
+    }
+    return c;
+}
+
+fn hexValue(d: u8) u32 {
+    return std.fmt.charToDigit(d, 16) catch 0;
+}
+
+/// CSS's named colours, as `legacyColour` takes them.
+fn namedColour(name: []const u8) ?u32 {
+    var lower: [24]u8 = undefined;
+    if (name.len > lower.len) return null;
+    const key = ascii.lowerString(&lower, name);
+    return named.get(key);
+}
+
+const named = std.StaticStringMap(u32).initComptime(.{
+    .{ "aliceblue", 0xf0f8ff },            .{ "antiquewhite", 0xfaebd7 },     .{ "aqua", 0x00ffff },
+    .{ "aquamarine", 0x7fffd4 },           .{ "azure", 0xf0ffff },            .{ "beige", 0xf5f5dc },
+    .{ "bisque", 0xffe4c4 },               .{ "black", 0x000000 },            .{ "blanchedalmond", 0xffebcd },
+    .{ "blue", 0x0000ff },                 .{ "blueviolet", 0x8a2be2 },       .{ "brown", 0xa52a2a },
+    .{ "burlywood", 0xdeb887 },            .{ "cadetblue", 0x5f9ea0 },        .{ "chartreuse", 0x7fff00 },
+    .{ "chocolate", 0xd2691e },            .{ "coral", 0xff7f50 },            .{ "cornflowerblue", 0x6495ed },
+    .{ "cornsilk", 0xfff8dc },             .{ "crimson", 0xdc143c },          .{ "cyan", 0x00ffff },
+    .{ "darkblue", 0x00008b },             .{ "darkcyan", 0x008b8b },         .{ "darkgoldenrod", 0xb8860b },
+    .{ "darkgray", 0xa9a9a9 },             .{ "darkgreen", 0x006400 },        .{ "darkgrey", 0xa9a9a9 },
+    .{ "darkkhaki", 0xbdb76b },            .{ "darkmagenta", 0x8b008b },      .{ "darkolivegreen", 0x556b2f },
+    .{ "darkorange", 0xff8c00 },           .{ "darkorchid", 0x9932cc },       .{ "darkred", 0x8b0000 },
+    .{ "darksalmon", 0xe9967a },           .{ "darkseagreen", 0x8fbc8f },     .{ "darkslateblue", 0x483d8b },
+    .{ "darkslategray", 0x2f4f4f },        .{ "darkslategrey", 0x2f4f4f },    .{ "darkturquoise", 0x00ced1 },
+    .{ "darkviolet", 0x9400d3 },           .{ "deeppink", 0xff1493 },         .{ "deepskyblue", 0x00bfff },
+    .{ "dimgray", 0x696969 },              .{ "dimgrey", 0x696969 },          .{ "dodgerblue", 0x1e90ff },
+    .{ "firebrick", 0xb22222 },            .{ "floralwhite", 0xfffaf0 },      .{ "forestgreen", 0x228b22 },
+    .{ "fuchsia", 0xff00ff },              .{ "gainsboro", 0xdcdcdc },        .{ "ghostwhite", 0xf8f8ff },
+    .{ "gold", 0xffd700 },                 .{ "goldenrod", 0xdaa520 },        .{ "gray", 0x808080 },
+    .{ "green", 0x008000 },                .{ "greenyellow", 0xadff2f },      .{ "grey", 0x808080 },
+    .{ "honeydew", 0xf0fff0 },             .{ "hotpink", 0xff69b4 },          .{ "indianred", 0xcd5c5c },
+    .{ "indigo", 0x4b0082 },               .{ "ivory", 0xfffff0 },            .{ "khaki", 0xf0e68c },
+    .{ "lavender", 0xe6e6fa },             .{ "lavenderblush", 0xfff0f5 },    .{ "lawngreen", 0x7cfc00 },
+    .{ "lemonchiffon", 0xfffacd },         .{ "lightblue", 0xadd8e6 },        .{ "lightcoral", 0xf08080 },
+    .{ "lightcyan", 0xe0ffff },            .{ "lightgoldenrodyellow", 0xfafad2 }, .{ "lightgray", 0xd3d3d3 },
+    .{ "lightgreen", 0x90ee90 },           .{ "lightgrey", 0xd3d3d3 },        .{ "lightpink", 0xffb6c1 },
+    .{ "lightsalmon", 0xffa07a },          .{ "lightseagreen", 0x20b2aa },    .{ "lightskyblue", 0x87cefa },
+    .{ "lightslategray", 0x778899 },       .{ "lightslategrey", 0x778899 },   .{ "lightsteelblue", 0xb0c4de },
+    .{ "lightyellow", 0xffffe0 },          .{ "lime", 0x00ff00 },             .{ "limegreen", 0x32cd32 },
+    .{ "linen", 0xfaf0e6 },                .{ "magenta", 0xff00ff },          .{ "maroon", 0x800000 },
+    .{ "mediumaquamarine", 0x66cdaa },     .{ "mediumblue", 0x0000cd },       .{ "mediumorchid", 0xba55d3 },
+    .{ "mediumpurple", 0x9370db },         .{ "mediumseagreen", 0x3cb371 },   .{ "mediumslateblue", 0x7b68ee },
+    .{ "mediumspringgreen", 0x00fa9a },    .{ "mediumturquoise", 0x48d1cc },  .{ "mediumvioletred", 0xc71585 },
+    .{ "midnightblue", 0x191970 },         .{ "mintcream", 0xf5fffa },        .{ "mistyrose", 0xffe4e1 },
+    .{ "moccasin", 0xffe4b5 },             .{ "navajowhite", 0xffdead },      .{ "navy", 0x000080 },
+    .{ "oldlace", 0xfdf5e6 },              .{ "olive", 0x808000 },            .{ "olivedrab", 0x6b8e23 },
+    .{ "orange", 0xffa500 },               .{ "orangered", 0xff4500 },        .{ "orchid", 0xda70d6 },
+    .{ "palegoldenrod", 0xeee8aa },        .{ "palegreen", 0x98fb98 },        .{ "paleturquoise", 0xafeeee },
+    .{ "palevioletred", 0xdb7093 },        .{ "papayawhip", 0xffefd5 },       .{ "peachpuff", 0xffdab9 },
+    .{ "peru", 0xcd853f },                 .{ "pink", 0xffc0cb },             .{ "plum", 0xdda0dd },
+    .{ "powderblue", 0xb0e0e6 },           .{ "purple", 0x800080 },           .{ "rebeccapurple", 0x663399 },
+    .{ "red", 0xff0000 },                  .{ "rosybrown", 0xbc8f8f },        .{ "royalblue", 0x4169e1 },
+    .{ "saddlebrown", 0x8b4513 },          .{ "salmon", 0xfa8072 },           .{ "sandybrown", 0xf4a460 },
+    .{ "seagreen", 0x2e8b57 },             .{ "seashell", 0xfff5ee },         .{ "sienna", 0xa0522d },
+    .{ "silver", 0xc0c0c0 },               .{ "skyblue", 0x87ceeb },          .{ "slateblue", 0x6a5acd },
+    .{ "slategray", 0x708090 },            .{ "slategrey", 0x708090 },        .{ "snow", 0xfffafa },
+    .{ "springgreen", 0x00ff7f },          .{ "steelblue", 0x4682b4 },        .{ "tan", 0xd2b48c },
+    .{ "teal", 0x008080 },                 .{ "thistle", 0xd8bfd8 },          .{ "tomato", 0xff6347 },
+    .{ "turquoise", 0x40e0d0 },            .{ "violet", 0xee82ee },           .{ "wheat", 0xf5deb3 },
+    .{ "white", 0xffffff },                .{ "whitesmoke", 0xf5f5f5 },       .{ "yellow", 0xffff00 },
+    .{ "yellowgreen", 0x9acd32 },
+});
+
+test "legacy colours, dimensions and font sizes" {
+    const t = std.testing;
+    try t.expectEqual(@as(?u32, 0xff0000), legacyColour("Red"));
+    try t.expectEqual(@as(?u32, 0xc00000), legacyColour("chucknorris"));
+    try t.expectEqual(@as(?u32, 0x00ff00), legacyColour("#0f0"));
+    try t.expectEqual(@as(?u32, 0x0f0f0f), legacyColour("fff"));
+    try t.expectEqual(@as(?u32, 0x123456), legacyColour(" #123456 "));
+    try t.expectEqual(@as(?u32, null), legacyColour("transparent"));
+    try t.expectEqual(@as(?u32, null), legacyColour(""));
+    try t.expectEqual(Dimension{ .value = 50, .percent = true }, dimension("50.5%").?);
+    try t.expectEqual(Dimension{ .value = 120, .percent = false }, dimension(" 120px").?);
+    try t.expectEqual(@as(?Dimension, null), dimension("px"));
+    try t.expectEqualStrings("x-large", legacyFontSize("+2").?);
+    try t.expectEqualStrings("x-small", legacyFontSize("-7").?);
+    try t.expectEqualStrings("xxx-large", legacyFontSize("9").?);
+    try t.expectEqual(@as(?[]const u8, null), legacyFontSize("big"));
+}

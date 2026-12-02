@@ -13,8 +13,8 @@ const html_lvo = @import("html_lvo.zig");
 
 pub const LIBRARY_NAME = html.HTMLNAME;
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 0;
-const BUILD_DATE = "01.12.2026";
+pub const LIBRARY_REVISION = 1;
+const BUILD_DATE = "02.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
