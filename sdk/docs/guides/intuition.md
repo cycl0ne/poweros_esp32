@@ -94,7 +94,9 @@ line places it - `PLACE=x,y`, its top left in pixels: `Rtg amd.2 SET
 PLACE=0,1440` puts it below a 2560x1440 display at 0,0 - and those
 whose lines name no place side by side from 0,0, in the order `C:Rtg`
 lists their boards, their tops in line; a display with no screen on it,
-or no monitor, is not on the desk. The pointer is on one display at a
+or no monitor, is not on the desk. `GetDeskPlace(board, &place)`
+answers where a board's display stands and its size, as `C:Rtg` lists
+it. The pointer is on one display at a
 time. Moved past an edge where another display's edge meets it, it goes
 on there, as far as it went; elsewhere it stops at the edge. While a
 mouse button is held, or a picture is dragged, it stays on its display:

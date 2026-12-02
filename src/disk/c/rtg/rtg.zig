@@ -9,11 +9,13 @@
 //! With nothing asked for it prints the three lists: the display drivers
 //! on rtg.library's list, the devices the machine has for them - a panel
 //! of the board, a display function on PCI - each with the driver that
-//! took it, and the boards the drivers made. Name a board and it prints
-//! that board in full - what it is, what is on its connector and the
-//! sound it plays, what it can be asked to do, the modes it has, what its display memory has been cut
-//! into and, for a display that refreshes itself, how the stream is
-//! doing.
+//! took it, and the boards the drivers made, each with where its display
+//! stands on the desk the pointer goes across (`-` while it is not on
+//! it). Name a board and it prints that board in full - what it is, what
+//! is on its connector and the sound it plays, its place on the desk,
+//! what it can be asked to do, the modes it has, what its display memory
+//! has been cut into and, for a display that refreshes itself, how the
+//! stream is doing.
 //!
 //! A board is named after the driver that made it and a number, in the
 //! order that driver made its boards: `rgb.0` an RGB panel the chip
@@ -73,11 +75,12 @@ const exec = sdk.exec;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const RtgBase = sdk.interface.rtg.RtgBase;
+const IntuitionBase = sdk.interface.intuition.IntuitionBase;
 const rtg = sdk.rtg;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Rtg";
-const VERSION_STRING = "\x00$VER: Rtg 1.17 (02.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Rtg 1.18 (02.12.2026)\r\n";
 
 const template = "BOARD,DRIVERS/S,DEVICES/S,BOARDS/S,MODES/S,MEMORY/S,STATS/S,FULL/S," ++
     "SET/S,CLEAR/S,MODE/K,MIRROR/K,BRIGHTNESS/K/N,RANGE/K,FIRST/K,PLACE/K,DEVICE/K,DRIVER/K,SAVE/S,RETRY/S,TRIED/S";
@@ -147,6 +150,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     };
     defer sys.CloseLibrary(base);
     const rb: *RtgBase = @ptrCast(base);
+    // Where the displays stand is intuition's: without it, nowhere.
+    const intuition_lib = sys.OpenLibrary(sdk.intuition.INTUITIONNAME, 0);
+    defer sys.CloseLibrary(intuition_lib);
+    const ib: ?*IntuitionBase = if (intuition_lib) |opened| @ptrCast(opened) else null;
 
     // The drivers that did not come back tried again; those that came
     // back, here or at the start, no longer named as being tried.
@@ -186,7 +193,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     if (lists == 1 and !one_section) {
         if (argv[arg_drivers] != 0) return printDrivers(dl, rb);
         if (argv[arg_devices] != 0) return printDevices(dl, rb);
-        return printBoards(dl, rb);
+        return printBoards(dl, rb, ib);
     }
 
     // A board by name: that one, in as much detail as was asked for.
@@ -202,7 +209,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
             if (want_stats) printStats(dl, rb, board);
             return dos.RETURN_OK;
         }
-        printBoard(dl, rb, board);
+        printBoard(dl, rb, ib, board);
         return dos.RETURN_OK;
     }
 
@@ -236,7 +243,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         while (board) |b| : (board = rb.NextBoard(b)) {
             if (!first) _ = dl.PutStr("\n");
             first = false;
-            printBoard(dl, rb, b);
+            printBoard(dl, rb, ib, b);
         }
         return dos.RETURN_OK;
     }
@@ -246,7 +253,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     _ = dl.PutStr("\n");
     _ = printDevices(dl, rb);
     _ = dl.PutStr("\n");
-    return printBoards(dl, rb);
+    return printBoards(dl, rb, ib);
 }
 
 // --- the lists --------------------------------------------------------------
@@ -340,13 +347,13 @@ fn whatOf(buffer: *[24]u8, device: *const rtg.RtgDeviceInfo) [*:0]const u8 {
     return @ptrCast(buffer);
 }
 
-fn printBoards(dl: *DosBase, rb: *RtgBase) i32 {
+fn printBoards(dl: *DosBase, rb: *RtgBase, ib: ?*IntuitionBase) i32 {
     var board = rb.NextBoard(null);
     if (board == null) {
         _ = dl.PutStr(MSG_NOBOARDS);
         return dos.RETURN_WARN;
     }
-    _ = dl.PutStr("Board        Driver    Mode               Memory free  Showing\n");
+    _ = dl.PutStr("Board        Driver    Mode               Memory free  Showing  Desk\n");
     while (board) |b| : (board = rb.NextBoard(b)) {
         var info: rtg.RtgBoardInfo = .{};
         const got = rb.GetBoardInfo(b, &info, @sizeOf(rtg.RtgBoardInfo));
@@ -354,25 +361,39 @@ fn printBoards(dl: *DosBase, rb: *RtgBase) i32 {
         const shown: [*:0]const u8 = if (rb.BoardDisplayBitMap(b) != null) "yes" else "no";
         // A board in no mode - one whose output is dark - says so.
         if (info.width == 0) {
-            _ = Printf(dl, "%-11s  %-8s  %-18s  %10zd  %s\n", .{ name(info.name), name(info.driver), "none", info.memory_free, shown });
-            continue;
+            _ = Printf(dl, "%-11s  %-8s  %-18s  %10zd  %-7s  ", .{ name(info.name), name(info.driver), "none", info.memory_free, shown });
+        } else {
+            _ = Printf(dl, "%-11s  %-8s  %4dx%-4d %-8s  %10zd  %-7s  ", .{
+                name(info.name),
+                name(info.driver),
+                info.width,
+                info.height,
+                formatName(info.format),
+                info.memory_free,
+                shown,
+            });
         }
-        _ = Printf(dl, "%-11s  %-8s  %4dx%-4d %-8s  %10zd  %s\n", .{
-            name(info.name),
-            name(info.driver),
-            info.width,
-            info.height,
-            formatName(info.format),
-            info.memory_free,
-            shown,
-        });
+        printPlace(dl, ib, b, "-");
     }
     return dos.RETURN_OK;
 }
 
+/// Where a board's display stands on the desk, as intuition laid it, and
+/// the end of the line: `none` where it is not on it.
+fn printPlace(dl: *DosBase, ib: ?*IntuitionBase, board: *rtg.RtgBoard, none: [*:0]const u8) void {
+    var place: sdk.intuition.screens.DeskPlace = .{};
+    if (ib) |intuition_base| {
+        if (intuition_base.GetDeskPlace(board, &place)) {
+            _ = Printf(dl, "%d,%d\n", .{ place.left, place.top });
+            return;
+        }
+    }
+    _ = Printf(dl, "%s\n", .{none});
+}
+
 // --- one board --------------------------------------------------------------
 
-fn printBoard(dl: *DosBase, rb: *RtgBase, board: *rtg.RtgBoard) void {
+fn printBoard(dl: *DosBase, rb: *RtgBase, ib: ?*IntuitionBase, board: *rtg.RtgBoard) void {
     var info: rtg.RtgBoardInfo = .{};
     const got = rb.GetBoardInfo(board, &info, @sizeOf(rtg.RtgBoardInfo));
     if (got == 0) {
@@ -410,6 +431,8 @@ fn printBoard(dl: *DosBase, rb: *RtgBase, board: *rtg.RtgBoard) void {
     }
     printMonitor(dl, rb, board);
     printSettings(dl, rb, board);
+    _ = Printf(dl, "%-12s ", .{"Desk"});
+    printPlace(dl, ib, board, "not on it");
     _ = Printf(dl, "%-12s %d at once\n", .{ "Buffers", info.buffers });
     _ = Printf(dl, "%-12s ", .{"State"});
     printFlags(dl, info.flags);

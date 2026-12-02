@@ -464,4 +464,8 @@ bool ReturnActivation(*intuition.Window window)
 /// in another pixel format, no room or memory, a menu up, or while the
 /// pointer holds something of the screen's.
 bool ScreenToBoard(*intuition.Screen screen, *rtg.RtgBoard board)
+/// Where a board's display stands on the desk the pointer goes across:
+/// its top left in pixels and its size. False while it is not on the
+/// desk - no screen on it, no monitor, or the board gone.
+bool GetDeskPlace(*rtg.RtgBoard board, *intuition.screens.DeskPlace place)
 ##end

@@ -114,6 +114,7 @@ test {
     _ = @import("screen/screentoback.zig");
     _ = @import("screen/screentofront.zig");
     _ = @import("screen/screentoboard.zig");
+    _ = @import("screen/getdeskplace.zig");
     _ = @import("screen/unlockpubscreen.zig");
     _ = @import("window/_window.zig");
     _ = @import("window/activatewindow.zig");
@@ -13855,7 +13856,7 @@ test "plain screens: a monitor with no screen shows one of intuition's own, behi
     try tearDown(ib);
 }
 
-test "the desk as the settings lines place the displays: one below, crossed at the bottom, one to the left, crossed at the left" {
+test "the desk as the settings lines place the displays: one below, crossed at the bottom, one to the left, crossed at the left; GetDeskPlace answers each" {
     const ib = try setUp();
     defer kexec.deinit();
     const sc = intuition.screens;
@@ -13875,10 +13876,18 @@ test "the desk as the settings lines place the displays: one below, crossed at t
     const board = fake.makeDisplay(state, 48, 32, format) orelse return error.NoBoard;
     state.system_memory = false;
     state.region_size = state.region_bytes;
+    // No screen on the second yet: not on the desk.
+    var place: sc.DeskPlace = .{ .left = 99 };
+    try testing.expect(!it.GetDeskPlace(board, &place));
+    try testing.expectEqual(@as(i32, 99), place.left);
     const other = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Board, .data = @intFromPtr(board) }, .{} }).?;
     try testing.expectEqual(@as(u32, 2), ib.desk.count);
     try testing.expectEqual(@as(i32, 64), ib.desk.places[1].left);
     try testing.expectEqual(@as(i32, 0), ib.desk.places[1].top);
+    try testing.expect(it.GetDeskPlace(here.board, &place));
+    try testing.expectEqual(sc.DeskPlace{ .left = 0, .top = 0, .width = 64, .height = 40 }, place);
+    try testing.expect(it.GetDeskPlace(board, &place));
+    try testing.expectEqual(sc.DeskPlace{ .left = 64, .top = 0, .width = 48, .height = 32 }, place);
 
     // Its line puts it below the first, 8 in: once rtg.library has said
     // so - the input task follows the boards - the desk is laid again. A
@@ -13890,6 +13899,8 @@ test "the desk as the settings lines place the displays: one below, crossed at t
     try testing.expectEqual(board, ib.desk.places[1].board.?);
     try testing.expectEqual(@as(i32, 8), ib.desk.places[1].left);
     try testing.expectEqual(@as(i32, 40), ib.desk.places[1].top);
+    try testing.expect(it.GetDeskPlace(board, &place));
+    try testing.expectEqual(sc.DeskPlace{ .left = 8, .top = 40, .width = 48, .height = 32 }, place);
     var spot = _desk.travel(&ib.desk, 0, 20, 44, true);
     try testing.expectEqual(@as(u32, 1), spot.place);
     try testing.expectEqual(@as(i32, 12), spot.x);

@@ -344,7 +344,8 @@ pub const LIBRARY_VERSION = 1;
 /// a screen asking for another mode, and closes with its board. The
 /// menu and middle buttons reach the active window only from its own
 /// display.
-pub const LIBRARY_REVISION = 118;
+/// 119: GetDeskPlace, where a board's display stands on the desk.
+pub const LIBRARY_REVISION = 119;
 const BUILD_DATE = "02.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

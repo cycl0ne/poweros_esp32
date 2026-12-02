@@ -2328,10 +2328,12 @@ serial console.
 
 - `C:Rtg` lists the drivers, the devices - each with the driver that
   took it, and notes: lit by the firmware, the device a framebuffer lies
-  behind, drivers from the disk off - and the boards; `Rtg fw.0` prints
-  that board in full - its device, its state and what it can do, its
-  modes, its display memory cut into buffers, and how the stream is
-  doing. `DRIVERS`, `DEVICES` and `BOARDS` print one list, `MODES`,
+  behind, drivers from the disk off - and the boards, each with where
+  its display stands on the desk the pointer goes across (intuition's
+  `GetDeskPlace`; `-` off the desk); `Rtg fw.0` prints that board in
+  full - its device, its state and what it can do, its place on the
+  desk, its modes, its display memory cut into buffers, and how the
+  stream is doing. `DRIVERS`, `DEVICES` and `BOARDS` print one list, `MODES`,
   `MEMORY` and `STATS` one section, `FULL` everything. `SET` changes a
   board's settings line key by key
   (`Rtg amd.0 SET MODE=1920x1080@60 FIRST=YES`, `Rtg amd.2 SET

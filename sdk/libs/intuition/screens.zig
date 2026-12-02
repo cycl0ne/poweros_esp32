@@ -231,6 +231,18 @@ pub const SB_SCREEN_BITMAP: u32 = 1;
 /// rather than black.
 pub const SB_COPY_BITMAP: u32 = 2;
 
+// --- the desk ---------------------------------------------------------------
+
+/// Where a display stands on the desk the pointer goes across
+/// (`GetDeskPlace`): its top left, in pixels from the desk's 0,0, and its
+/// size, its board's mode.
+pub const DeskPlace = extern struct {
+    left: i32 = 0,
+    top: i32 = 0,
+    width: i32 = 0,
+    height: i32 = 0,
+};
+
 /// `ScreenDepth`: to the front of its display, or to the back.
 pub const SDEPTH_TOFRONT: u32 = 0;
 pub const SDEPTH_TOBACK: u32 = 1;
