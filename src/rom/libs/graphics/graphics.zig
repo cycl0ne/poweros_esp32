@@ -5311,6 +5311,79 @@ test "OpenFont: the nearest font of the name, by height, style and flags" {
     try tearDown(gb);
 }
 
+test "revision 59: a font's tags weighed against a request's, and answered by AskFont" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    // Three of one name and height: a face described by a tag, the same
+    // at an em too, and the font that is no more than its name.
+    const weight_tag = sdk.utility.TAG_USER + 1;
+    const em_tag = sdk.utility.TAG_USER + 2;
+    const light_tags = [_]TagItem{ .{ .tag = weight_tag, .data = 300 }, .{} };
+    const em_tags = [_]TagItem{ .{ .tag = weight_tag, .data = 300 }, .{ .tag = em_tag, .data = 1024 }, .{} };
+    var list = [_]fonts.TextFont{
+        .{ .node = .{ .name = "faces.font" }, .image = @ptrCast(&match_8), .tags = &light_tags },
+        .{ .node = .{ .name = "faces.font" }, .image = @ptrCast(&match_8), .tags = &em_tags },
+        .{ .node = .{ .name = "faces.font" }, .image = @ptrCast(&match_8) },
+    };
+    for (&list) |*font| try testing.expect(base(gb).AddFont(font));
+
+    // Without tags the font without them, though the faces came first;
+    // with them the face they describe.
+    const plain = base(gb).OpenFont(&.{ .name = "faces.font", .y_size = 8 }).?;
+    try testing.expectEqual(&list[2], plain);
+    const light = base(gb).OpenFont(&.{ .name = "faces.font", .y_size = 8, .tags = &light_tags }).?;
+    try testing.expectEqual(&list[0], light);
+    // Alike in what they say, in another list.
+    const asked_em = [_]TagItem{ .{ .tag = em_tag, .data = 1024 }, .{ .tag = weight_tag, .data = 300 }, .{} };
+    const at_em = base(gb).OpenFont(&.{ .name = "faces.font", .y_size = 8, .tags = &asked_em }).?;
+    try testing.expectEqual(&list[1], at_em);
+
+    // The weights: a tag on one side only, or with other data, costs
+    // 1024; the lists are walked as utility.library walks them.
+    const want = graphics.TextAttr{ .name = "", .y_size = 8, .tags = &light_tags };
+    const bare = graphics.TextAttr{ .name = "", .y_size = 8 };
+    const heavier = [_]TagItem{ .{ .tag = weight_tag, .data = 400 }, .{} };
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT, base(gb).WeighTAMatch(&want, &bare, &light_tags));
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT - 1024, base(gb).WeighTAMatch(&want, &bare, null));
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT - 1024, base(gb).WeighTAMatch(&want, &bare, &heavier));
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT - 1024, base(gb).WeighTAMatch(&want, &bare, &em_tags));
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT - 2048, base(gb).WeighTAMatch(&bare, &bare, &em_tags));
+    // The target's own `tags` are not read: only `target_tags` are.
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT, base(gb).WeighTAMatch(&bare, &want, null));
+    const rest = [_]TagItem{ .{ .tag = em_tag, .data = 1024 }, .{} };
+    const chained = [_]TagItem{
+        .{ .tag = sdk.utility.TAG_IGNORE, .data = 7 },
+        .{ .tag = weight_tag, .data = 300 },
+        .{ .tag = sdk.utility.TAG_MORE, .data = @intFromPtr(&rest) },
+    };
+    const followed = graphics.TextAttr{ .name = "", .y_size = 8, .tags = &chained };
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT, base(gb).WeighTAMatch(&followed, &bare, &em_tags));
+    // Rows still count, and a tag counts for more than a few of them.
+    const taller = graphics.TextAttr{ .name = "", .y_size = 9, .tags = &light_tags };
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT - 32 - 1024, base(gb).WeighTAMatch(&taller, &bare, &em_tags));
+
+    // AskFont answers the tags, and they open the font again.
+    var pixels: [8 * 8 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 8, .height = 8, .pitch = 16, .size_bytes = pixels.len, .format = .rgb565 };
+    const tags = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(at_em) },
+        .{},
+    };
+    const rp = base(gb).CreateRastPortTagList(&tags) orelse return error.NoRastPort;
+    var asked: graphics.TextAttr = undefined;
+    base(gb).AskFont(rp, &asked);
+    try testing.expectEqual(@as(?[*]const TagItem, &em_tags), asked.tags);
+    const again = base(gb).OpenFont(&asked).?;
+    try testing.expectEqual(at_em, again);
+    base(gb).FreeRastPort(rp);
+
+    for ([_]*graphics.TextFont{ plain, light, at_em, again }) |font| base(gb).CloseFont(font);
+    for (&list) |*font| try testing.expect(base(gb).RemFont(font));
+    try tearDown(gb);
+}
+
 test "the font list: added, found, and refused while it is open" {
     const gb = try setUp();
     defer kexec.deinit();

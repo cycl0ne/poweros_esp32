@@ -119,13 +119,16 @@ pub const LIBRARY_VERSION = 0;
 /// replaced, as the library draws it. 58: letter and word spacing
 /// (`RPTAG_LetterSpacing`, `RPTAG_WordSpacing`, in 64ths of a pixel), put
 /// after each cluster and each word separator by `Text` and the calls
-/// that measure, fit and find places in a text alike. The version stays
-/// 0 until there is something to demand of it.
-pub const LIBRARY_REVISION = 58;
+/// that measure, fit and find places in a text alike. 59: a font
+/// describes itself by tags too (`TextFont.tags`), which `OpenFont`
+/// weighs against a request's and `AskFont` answers, so the faces of a
+/// family at one height are told apart. The version stays 0 until there
+/// is something to demand of it.
+pub const LIBRARY_REVISION = 59;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.
-const BUILD_DATE = "01.12.2026";
+const BUILD_DATE = "02.12.2026";
 
 /// The `$VER:` string, NUL first so that a scan of the image finds it and
 /// `id_string` can start one byte in as a plain C string.

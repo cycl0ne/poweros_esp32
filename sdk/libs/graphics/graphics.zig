@@ -248,6 +248,15 @@ pub const TextFont = extern struct {
     /// font, kept by graphics from `AddFont` to `RemFont`: graphics'
     /// own. A builder leaves it null.
     cache: ?*anyopaque = null,
+    /// More that describes the font than its name, its height, its
+    /// styles and its flags: tags `OpenFont` weighs against a request's
+    /// (`WeighTAMatch`) and `AskFont` answers - diskfont.library's
+    /// `DFA_` tags for a face of a family at an em. The builder sets
+    /// them before `AddFont` and never again, and keeps them, and what
+    /// they point to, for as long as the font is on the list or open.
+    /// Null for a font that is no more than the rest. Since
+    /// graphics.library 0.59.
+    tags: ?[*]const TagItem = null,
 
     /// Whether a text in this font may be shaped: the font, or one it
     /// falls back to, has a `shape` hook. Such a text is as wide as
@@ -393,7 +402,8 @@ pub const TextAttr = extern struct {
     /// `FPF_` flags: `FPF_DESIGNED` refuses a font scaled from another
     /// size.
     flags: FontFlags = 0,
-    /// More that describes it, or null.
+    /// More that describes it, or null: weighed against a font's own
+    /// `tags` (since graphics.library 0.59).
     tags: ?[*]const TagItem = null,
 };
 

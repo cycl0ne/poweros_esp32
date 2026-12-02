@@ -118,8 +118,9 @@ fn AddFont(gb: *GraphicsBase, font: *TextFont) bool
 
 - `font` - a font somebody built: `node.name` its name, `image` its
   glyphs, `fallback` the font with the characters it lacks, `render`
-  the hook that makes the glyphs the image does not hold. The name,
-  height and style are what `OpenFont` weighs.
+  the hook that makes the glyphs the image does not hold, `tags` more
+  that describes it (since 0.59). The name, height, style, flags and
+  tags are what `OpenFont` weighs.
 
 **RESULT**
 
@@ -156,11 +157,11 @@ libraries itself: each layer keeps to what it can do on its own.
 
 **OWNERSHIP**
 
-The font, its name, its image and its hook stay the caller's. The
-library only holds it on a list, and `RemFont` takes it off again;
-the caller frees it after that, never before. The glyphs the hook
-made are the library's, in memory of the system's, and `RemFont`
-frees them; `TextFont.cache` is the library's to write.
+The font, its name, its image, its hooks and its tags stay the
+caller's. The library only holds it on a list, and `RemFont` takes it
+off again; the caller frees it after that, never before. The glyphs
+the hook made are the library's, in memory of the system's, and
+`RemFont` frees them; `TextFont.cache` is the library's to write.
 
 **NOTES**
 
@@ -762,14 +763,15 @@ fn AskFont(_: *GraphicsBase, rp: *RastPort, text_attr: *graphics.TextAttr) void
 
 **SINCE**
 
-0.19. LVO -284.
+0.19, the font's tags since 0.59. LVO -284.
 
 **INPUTS**
 
 - `rp` - the RastPort.
 - `text_attr` - where the answer goes: the font's name, its height,
-  the styles it was drawn with, and its flags - how it was made and
-  where it came from. No tags.
+  the styles it was drawn with, its flags - how it was made and
+  where it came from - and the tags it was built with
+  (`TextFont.tags`).
 
 **RESULT**
 
@@ -781,8 +783,8 @@ Nothing; the answer is in `text_attr`. With no font set, the name is
 What comes back is what `OpenFont` needs to open the same font again,
 so a font can be handed on as a description - to a window opened
 later, or another RastPort - rather than as a pointer someone must
-keep open. The name points into the font; copy it if the font may
-close first.
+keep open. The name and the tags point into the font; copy them if
+the font may close first.
 
 **CONTEXT**
 
@@ -794,8 +796,8 @@ close first.
 
 **OWNERSHIP**
 
-Nothing is allocated. The name is the font's, for as long as the font
-is open.
+Nothing is allocated. The name and the tags are the font's, for as
+long as the font is open.
 
 **BUGS**
 
@@ -4148,13 +4150,13 @@ fn OpenFont(gb: *GraphicsBase, text_attr: *const graphics.TextAttr) ?*TextFont
 
 **SINCE**
 
-0.11. LVO -124.
+0.11, a font's tags weighed since 0.59. LVO -124.
 
 **INPUTS**
 
 - `text_attr` - the name, the height - in rows, or in points with
-  `FPF_POINTS` - the styles and the flags asked for. This ROM has
-  `POSPAZNAME` at 8 and 16 rows.
+  `FPF_POINTS` - the styles, the flags and the tags asked for. This
+  ROM has `POSPAZNAME` at 8 and 16 rows.
 
 **RESULT**
 
@@ -4164,12 +4166,16 @@ request (`FPF_DESIGNED` asked for and all of them scaled).
 
 **BEHAVIOR**
 
-Every font of the name is weighed with `WeighTAMatch`, and the
-heaviest is opened; a perfect match ends the search. So a height that
-is not there gets the nearest that is - a smaller one before a larger
+Every font of the name is weighed with `WeighTAMatch`, its own `tags`
+with it, and the heaviest is opened; a perfect match ends the search,
+and of two alike the first on the list is taken. So a height that is
+not there gets the nearest that is - a smaller one before a larger
 one the same distance off, since text short of its box reads better
-than text spilling out of it - and a style asked for is found drawn if
-a font of that style exists, or left for the soft styles to make.
+than text spilling out of it - a style asked for is found drawn if a
+font of that style exists, or left for the soft styles to make, and
+a font described by tags - a face of a family at an em - is found by
+the same tags, while a request without them takes a font without
+them first.
 
 A font is not made here: asking for 12 rows of pospaz answers pospaz
 8. diskfont.library, asked the same, can load or scale one.
@@ -5911,14 +5917,16 @@ fn WeighTAMatch(gb: *GraphicsBase, req: *const graphics.TextAttr, target: *const
 
 **SINCE**
 
-0.19. LVO -280.
+0.19, tags weighed since 0.59. LVO -280.
 
 **INPUTS**
 
-- `req` - what is asked for: height, style and flags.
+- `req` - what is asked for: height, style, flags and tags.
 - `target` - a font as it is: its height, the styles it was drawn
   with, and its flags (`FPF_ROMFONT`, `FPF_DISKFONT`, `FPF_DESIGNED`).
-- `target_tags` - more about the font, or null. None is weighed yet.
+  Its `tags` are not read.
+- `target_tags` - the font's own tags (`TextFont.tags`), or null for
+  a font of none.
 
 **RESULT**
 
@@ -5939,6 +5947,13 @@ The weight starts at `MAXFONTMATCHWEIGHT` and loses:
 - for a style the font was drawn with and not asked for - which
   nothing can take away - italic 1024, bold 512, underlined 2048,
   extended 0;
+- 1024 for each tag of the request's that the font has not, or has
+  with other data, and for each tag of the font's the request has
+  not: a font described by more than its height and style - a face
+  of a family at an em, which diskfont.library describes with its
+  `DFA_` tags - matches perfectly only a request that describes it
+  the same, and a request without tags takes a font without them
+  before one with them;
 - everything when `FPF_DESIGNED` is asked for and the font was scaled
   from another size. A font in the ROM or loaded from a disk counts
   as designed.
@@ -5947,10 +5962,16 @@ A height of 0 on either side will not do. What is left below 0 is 0.
 A height in points (`FPF_POINTS`) on either side is weighed in the
 rows it comes to.
 
+The tags are walked as utility.library's `NextTagItem` walks them,
+and a tag is found as `FindTagItem` finds it. Their data is compared
+as it is: two tags that point to the same values in two places are
+not alike.
+
 **CONTEXT**
 
 - Waits: no.
-- Interrupts: safe. It reads its arguments and nothing else.
+- Interrupts: safe. It reads its arguments and nothing else, the
+  tags through utility.library's calls, which are safe too.
 - Locks: none needed.
 - Process: a Task will do.
 

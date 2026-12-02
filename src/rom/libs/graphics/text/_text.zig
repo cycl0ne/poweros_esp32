@@ -526,8 +526,8 @@ pub fn softStyles(font: *const TextFont) graphics.FontStyle {
 }
 
 /// A font's own description, as `WeighTAMatch` compares it: its name,
-/// height and drawn styles, and its image's flags with where it came
-/// from.
+/// height and drawn styles, its image's flags with where it came from,
+/// and its tags.
 ///
 /// INPUTS:
 /// - `font` - the font.
@@ -537,6 +537,7 @@ pub fn attrOf(font: *const TextFont) graphics.TextAttr {
         .y_size = font.image.height,
         .style = font.image.style,
         .flags = font.image.flags | font.flags,
+        .tags = font.tags,
     };
 }
 
