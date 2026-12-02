@@ -51,10 +51,10 @@ const seam = engine.page_seam;
 const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 
-/// The first revisions with what a page takes: css.library's system
-/// colours (1.5), diskfont.library's faces at an em (1.17),
-/// graphics.library's fonts described by tags (0.59).
-pub const CSS_REVISION = 5;
+/// The first revisions with what a page takes: css.library's
+/// backgrounds with their pictures (1.6), diskfont.library's faces at
+/// an em (1.17), graphics.library's fonts described by tags (0.59).
+pub const CSS_REVISION = 6;
 pub const DISKFONT_REVISION = 17;
 pub const GRAPHICS_REVISION = 59;
 /// A picture made from the bytes the hook fetched (`DTST_MEMORY`).
@@ -724,17 +724,16 @@ fn fontHook(hook: *const css.FontHook, font: *const css.Font, size: f32, out: *c
 
 pub fn fetcher(h: *Held) ?engine.page.Fetch {
     if (h.fetch == null) return null;
-    return .{ .context = h, .fetch = fetch, .release = release };
+    return .{ .context = h, .fetch = fetch, .release = release, .resolve = resolve };
 }
 
-/// `address` read against the page's `<base>`, itself read against the
-/// page's own address, and fetched through the program's hook.
-fn fetch(context: *anyopaque, address: []const u8, base: ?[]const u8) ?[]const u8 {
-    const h: *Held = @ptrCast(@alignCast(context));
-    const hook = h.fetch orelse return null;
+/// `address` read against `base` - the page's `<base>`, or the address
+/// of the sheet a `url()` is in -, itself read against the page's own
+/// address, into `into`; false where it cannot be read.
+fn locate(h: *Held, address: []const u8, base: ?[]const u8, into: *http.address.Location) bool {
     var from: http.address.Location = .{};
     if (h.document.address) |a| {
-        if (!from.take(mem.span(a))) return null;
+        if (!from.take(mem.span(a))) return false;
     }
     if (base) |b| {
         var based: http.address.Location = .{};
@@ -743,14 +742,36 @@ fn fetch(context: *anyopaque, address: []const u8, base: ?[]const u8) ?[]const u
             else => {},
         }
     }
+    return switch (http.address.resolve(h.ub, &from, address, into)) {
+        .there => true,
+        else => false,
+    };
+}
+
+/// `address` read as `locate` reads it and fetched through the
+/// program's hook.
+fn fetch(context: *anyopaque, address: []const u8, base: ?[]const u8) ?[]const u8 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const hook = h.fetch orelse return null;
     var into: http.address.Location = .{};
-    switch (http.address.resolve(h.ub, &from, address, &into)) {
-        .there => {},
-        else => return null,
-    }
+    if (!locate(h, address, base, &into)) return null;
     var length: usize = 0;
     const bytes = hook.fetch(hook, into.name(), &length) orelse return null;
     return bytes[0..length];
+}
+
+/// `address` read as `locate` reads it, into `room` with a NUL after it:
+/// the address a `<link>`'s sheet has, which its `url()`s are read
+/// against.
+fn resolve(context: *anyopaque, address: []const u8, base: ?[]const u8, room: []u8) ?[:0]const u8 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    var into: http.address.Location = .{};
+    if (!locate(h, address, base, &into)) return null;
+    const name = into.slice();
+    if (name.len >= room.len) return null;
+    @memcpy(room[0..name.len], name);
+    room[name.len] = 0;
+    return room[0..name.len :0];
 }
 
 fn release(context: *anyopaque, bytes: []const u8) void {

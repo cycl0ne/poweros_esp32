@@ -12,8 +12,11 @@
 //! tree.
 //!
 //! **Its pictures**, each fetched and made once through the picture
-//! seam, as the boxes that show them are made, and kept until the page
-//! is destroyed (`pictures.zig`).
+//! seam - an `<img>`'s as its box is made, a background's as it is
+//! painted -, and kept until the page is destroyed (`pictures.zig`). A
+//! `url()` is read against the address of the sheet it is written in:
+//! a `<link>`'s, where the fetch hook found it; the page's own, and its
+//! `<base>`, for a `<style>`, a `style` attribute and a hint.
 //!
 //! **Laid out again** for another viewport: styled again first, since
 //! media queries and the viewport's units may say something else; for
@@ -49,12 +52,20 @@ pub const System = look.System;
 /// What fetches what a page names: a style sheet's bytes from its
 /// address as the page writes it, read against the page's own and
 /// against `base`, the page's `<base href>` where it has one; null where
-/// they cannot be had. `release` gives the bytes back.
+/// they cannot be had. `release` gives the bytes back. `resolve` reads
+/// an address as `fetch` does, into `into` with a NUL after it: where
+/// the sheet is, which its `url()`s are read against; null where it
+/// cannot be read or does not fit.
 pub const Fetch = struct {
     context: *anyopaque,
     fetch: *const fn (context: *anyopaque, address: []const u8, base: ?[]const u8) ?[]const u8,
     release: *const fn (context: *anyopaque, bytes: []const u8) void,
+    resolve: *const fn (context: *anyopaque, address: []const u8, base: ?[]const u8, into: []u8) ?[:0]const u8,
 };
+
+/// The longest address of a sheet a page keeps with it; a longer one's
+/// `url()`s are read against the page's.
+pub const most_address = 2048;
 
 pub const Options = struct {
     styler: seam.Styler,
@@ -131,9 +142,11 @@ pub const Page = struct {
         page.memory.destroy(Page, page);
     }
 
-    fn addSheet(page: *Page, bytes: []const u8, origin: css.Origin, media: ?[]const u8) Error!void {
+    /// A sheet read: `address` where it was fetched from, null for one
+    /// whose `url()`s are read against the page's address and `<base>`.
+    fn addSheet(page: *Page, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8) Error!void {
         const s = page.options.styler;
-        const sheet = s.vtable.parseSheet(s.context, bytes, origin, page.document.address, media) orelse return error.OutOfMemory;
+        const sheet = s.vtable.parseSheet(s.context, bytes, origin, address, media) orelse return error.OutOfMemory;
         page.sheets.append(page.memory, sheet) catch |e| {
             s.vtable.disposeSheet(s.context, sheet);
             return e;
@@ -143,19 +156,19 @@ pub const Page = struct {
     /// The system's sheets, the user's, and the page's in the order of
     /// its tree.
     fn readSheets(page: *Page) Error!void {
-        try page.addSheet(look.standard, .user_agent, null);
-        if (page.document.quirks == sdk_html.HTMLQ_QUIRKS) try page.addSheet(look.quirks, .user_agent, null);
+        try page.addSheet(look.standard, .user_agent, null, null);
+        if (page.document.quirks == sdk_html.HTMLQ_QUIRKS) try page.addSheet(look.quirks, .user_agent, null, null);
         const top = page.document.node;
         var sheet_text: List(u8) = .{};
         defer sheet_text.deinit(page.memory);
         if (page.options.system) |system| {
             if (!look.ownLook(top)) {
                 try look.writeSystem(page.memory, &sheet_text, system);
-                try page.addSheet(sheet_text.items(), .user_agent, null);
+                try page.addSheet(sheet_text.items(), .user_agent, null, null);
                 page.in_system_look = true;
             }
         }
-        if (page.options.user_sheet) |user| try page.addSheet(user, .user, null);
+        if (page.options.user_sheet) |user| try page.addSheet(user, .user, null, null);
         var at = top.first;
         while (at) |n| : (at = tree.nextInTree(n, top)) {
             if (tree.isHtml(n, .base) and page.base == null) page.base = tree.attributeValue(n, "href");
@@ -173,7 +186,7 @@ pub const Page = struct {
                 while (child) |c| : (child = c.next) {
                     if (c.kind == tree.TEXT) try sheet_text.appendSlice(page.memory, c.text.?[0..c.length]);
                 }
-                try page.addSheet(sheet_text.items(), .author, tree.attributeValue(n, "media"));
+                try page.addSheet(sheet_text.items(), .author, null, tree.attributeValue(n, "media"));
             } else if (tree.isHtml(n, .link)) {
                 try page.linkSheet(n);
             }
@@ -200,7 +213,9 @@ pub const Page = struct {
         if (href.len == 0) return;
         const bytes = f.fetch(f.context, href, page.base) orelse return;
         defer f.release(f.context, bytes);
-        try page.addSheet(bytes, .author, tree.attributeValue(n, "media"));
+        var room: [most_address]u8 = undefined;
+        const address = f.resolve(f.context, href, page.base, &room);
+        try page.addSheet(bytes, .author, if (address) |a| a.ptr else null, tree.attributeValue(n, "media"));
     }
 
     /// Styled for a viewport `width` by `height` pixels: the cascade
@@ -257,7 +272,14 @@ pub const Page = struct {
         try flow.layoutRoot(&page.layout, root, w, h);
         page.width = @max(w, root.x + root.width + root.margin[box_mod.right]);
         page.height = @max(h, root.y + root.height + root.margin[box_mod.bottom]);
-        var p = paint.Painter{ .memory = page.memory, .layout = &page.layout, .list = &page.display };
+        var p = paint.Painter{
+            .memory = page.memory,
+            .layout = &page.layout,
+            .list = &page.display,
+            .pictures = &page.pictures,
+            .viewport_width = w,
+            .viewport_height = h,
+        };
         // Under the root's background, the canvas is its scheme's
         // `Canvas` (CSS Color Adjust 1): white where the page names no
         // scheme.

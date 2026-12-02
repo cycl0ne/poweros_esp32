@@ -38,7 +38,7 @@ const Held = _page.Held;
 ///
 /// RESULT:
 /// The page, not yet laid out; null without the memory, or without
-/// css.library 1.5, diskfont.library 1.17 or graphics.library 0.59.
+/// css.library 1.6, diskfont.library 1.17 or graphics.library 0.59.
 ///
 /// BEHAVIOR:
 /// The page's style sheets are read: the system's - the HTML
@@ -46,13 +46,14 @@ const Held = _page.Held;
 /// document is in it -, the user's, and the page's own in the order of
 /// its tree, each `<style>` and each `<link rel="stylesheet">` the hook
 /// fetches, its address read against the page's address and its
-/// `<base>`. They are styled and laid out by `LayoutPage`, which may be
-/// called again for another viewport.
+/// `<base>` and kept with it: the pictures the sheet names are read
+/// against it. They are styled and laid out by `LayoutPage`, which may
+/// be called again for another viewport.
 ///
-/// The pictures its `<img>` elements name are fetched through the same
-/// hook as `LayoutPage` first lays them out, made pictures by
-/// datatypes.library - any kind it reads, from the bytes -, and kept
-/// with the page until `DisposePage`.
+/// The pictures its `<img>` elements and its backgrounds name are
+/// fetched through the same hook as `LayoutPage` first lays them out or
+/// paints them, made pictures by datatypes.library - any kind it reads,
+/// from the bytes -, and kept with the page until `DisposePage`.
 ///
 /// A page with no look of its own - no style sheet, no `style`
 /// attribute, no colour from its attributes (`bgcolor`, `text`, a

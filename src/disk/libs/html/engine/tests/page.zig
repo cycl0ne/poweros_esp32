@@ -145,6 +145,10 @@ pub const HostPictures = struct {
     made: usize = 0,
     given_back: usize = 0,
     base: ?[]const u8 = null,
+    /// The first pictures asked for, and what each was read against.
+    log: [8]Asked = undefined,
+
+    const Asked = struct { address: []const u8, base: ?[]const u8 };
 
     const Known = struct { address: []const u8, width: i32, height: i32 };
     const known = [_]Known{
@@ -159,6 +163,7 @@ pub const HostPictures = struct {
 
     fn open(context: *anyopaque, address: []const u8, base: ?[]const u8, size: *seam.Pictures.Size) ?*anyopaque {
         const h: *HostPictures = @ptrCast(@alignCast(context));
+        if (h.asked < h.log.len) h.log[h.asked] = .{ .address = address, .base = base };
         h.asked += 1;
         h.base = base;
         for (&known) |*k| {
@@ -228,6 +233,18 @@ const Laid = struct {
         var n: usize = 0;
         for (laid.page.display.items()) |item| {
             if (item.kind == .picture and n < into.len) {
+                into[n] = item;
+                n += 1;
+            }
+        }
+        return into[0..n];
+    }
+
+    /// The background pictures of the display list, in the order drawn.
+    fn tilesOf(laid: *Laid, into: []paint.Item) []paint.Item {
+        var n: usize = 0;
+        for (laid.page.display.items()) |item| {
+            if (item.kind == .tiles and n < into.len) {
                 into[n] = item;
                 n += 1;
             }
@@ -695,6 +712,9 @@ test "a <base> is what a <link>'s address is read against" {
             return "p { margin: 3px }";
         }
         fn release(_: *anyopaque, _: []const u8) void {}
+        fn resolve(_: *anyopaque, _: []const u8, _: ?[]const u8, _: []u8) ?[:0]const u8 {
+            return null;
+        }
     };
     var styler = HostStyler{};
     var fixed = seam.Fixed{};
@@ -706,7 +726,7 @@ test "a <base> is what a <link>'s address is read against" {
     const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{
         .styler = styler.styler(),
         .fonts = fixed.fonts(),
-        .fetch = .{ .context = &context, .fetch = Fetched.fetch, .release = Fetched.release },
+        .fetch = .{ .context = &context, .fetch = Fetched.fetch, .release = Fetched.release, .resolve = Fetched.resolve },
     });
     defer page.destroy();
     try page.layOut(200, 100);
@@ -714,6 +734,146 @@ test "a <base> is what a <link>'s address is read against" {
     try testing.expectEqualStrings("http://example.com/a/", Fetched.base[0..Fetched.base_len]);
     const r = page.nodeBox(tree.findId(doc.public.node, "p").?).?;
     try testing.expectEqual(@as(i32, 3 * 64), r.y);
+}
+
+/// A background picture drawn: `address`'s, within `clip` (x, y, width,
+/// height), its copies of `tile` (x, y, width, height, step across, step
+/// down) - all in 64ths.
+fn expectTiles(item: paint.Item, address: []const u8, clip: [4]i32, tile: [6]i32) !void {
+    const got_clip = [4]i32{ item.x, item.y, item.width, item.height };
+    const t = item.tile;
+    const got_tile = [6]i32{ t.x, t.y, t.width, t.height, t.step_x, t.step_y };
+    if (item.picture != HostPictures.handleOf(address) or !mem.eql(i32, &got_clip, &clip) or !mem.eql(i32, &got_tile, &tile)) {
+        std.debug.print("tiles {any} in {any}, expected {s}'s {any} in {any}\n", .{ got_tile, got_clip, address, tile, clip });
+        return error.TestExpectedEqual;
+    }
+}
+
+/// Pixels in 64ths.
+fn u(pixels: i32) i32 {
+    return pixels * seam.unit;
+}
+
+test "backgrounds' pictures: sized, placed and repeated as their properties say, the bottom layer first" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 200px; height: 100px; border: 4px solid; padding: 6px }</style>
+        \\<div style="background: red url(square.png) no-repeat right 10px bottom 5px"></div>
+        \\<div style="background: url(wide.png) 0 0 / 50% auto repeat-x content-box"></div>
+        \\<div style="background: url(square.png) no-repeat, url(wide.png) space; width: 300px"></div>
+        \\<div style="background: url(square.png) 0 0 / 30px round"></div>
+        \\<div style="background: url(wide.png) center / contain no-repeat"></div>
+        \\<div style="background: url(wide.png) center / cover no-repeat"></div>
+        \\<div style="display: none; background: url(big.png)"></div>
+        \\<div style="background: url(square.png) 0 0 / 0 auto, url(square.png) 0 0 / 40px 50px no-repeat padding-box content-box"></div>
+    , 400, 300);
+    defer laid.deinit();
+    var room: [10]paint.Item = undefined;
+    const tiles = laid.tilesOf(&room);
+    try testing.expectEqual(@as(usize, 8), tiles.len);
+    // Within the border box; placed in the padding box from its right
+    // and bottom, once.
+    try expectTiles(tiles[0], "square.png", .{ 0, 0, u(220), u(120) }, .{ u(166), u(71), u(40), u(40), 0, 0 });
+    // Its colour under it, in the border box.
+    var red = false;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.colour == 0xFFFF0000) red = item.x == 0 and item.y == 0 and item.width == u(220) and item.height == u(120);
+    }
+    try testing.expect(red);
+    // Half the content box across, the height by its ratio; across only,
+    // within the content box.
+    try expectTiles(tiles[1], "wide.png", .{ u(10), u(130), u(200), u(100) }, .{ u(10), u(130), u(100), 4266, u(100), 0 });
+    // The bottom layer first: two copies spaced to fill 312 pixels, one
+    // down where two do not fit; then the top one.
+    try expectTiles(tiles[2], "wide.png", .{ 0, u(240), u(320), u(120) }, .{ u(4), u(244), u(120), u(80), u(192), 0 });
+    try expectTiles(tiles[3], "square.png", .{ 0, u(240), u(320), u(120) }, .{ u(4), u(244), u(40), u(40), 0, 0 });
+    // Rounded to 7 copies across 212 pixels and 4 down 112.
+    try expectTiles(tiles[4], "square.png", .{ 0, u(360), u(220), u(120) }, .{ u(4), u(364), 13568 / 7, u(28), 13568 / 7, u(28) });
+    // Contained: as high as the room, centred across.
+    try expectTiles(tiles[5], "wide.png", .{ 0, u(480), u(220), u(120) }, .{ u(26), u(484), u(168), u(112), 0, 0 });
+    // Covering: as wide as the room, centred down.
+    try testing.expectEqual(@as(i32, u(212)), tiles[6].tile.width);
+    try testing.expectEqual(@as(i32, 9045), tiles[6].tile.height);
+    try testing.expectEqual(@as(i32, u(604) - 938), tiles[6].tile.y);
+    // A layer 0 across is not drawn; one placed in the padding box drawn
+    // within the content box.
+    try expectTiles(tiles[7], "square.png", .{ u(10), u(730), u(200), u(100) }, .{ u(4), u(724), u(40), u(50), 0, 0 });
+    // The box not shown asks for no picture.
+    try testing.expectEqual(@as(usize, 2), laid.pictures.asked);
+}
+
+test "the canvas takes the body's pictures, placed as the root's; an inline box's run on from part to part; one fixed to the viewport" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px } p { margin: 0; width: 100px }</style>
+        \\<body background=" square.png " style="background-position: 5px 7px">
+        \\<div style="margin-top: 50px; height: 20px; background: url(square.png) fixed"></div>
+        \\<p><span style="background: url(wide.png)">aaaa aaaa aaaa</span></p>
+    , 300, 200);
+    defer laid.deinit();
+    var room: [6]paint.Item = undefined;
+    const tiles = laid.tilesOf(&room);
+    try testing.expectEqual(@as(usize, 4), tiles.len);
+    // The canvas, all of it; the body draws none of its own.
+    try expectTiles(tiles[0], "square.png", .{ 0, 0, u(300), u(200) }, .{ u(5), u(7), u(40), u(40), u(40), u(40) });
+    try testing.expect(tiles[0].box == laid.page.root.?);
+    // Placed as if the viewport were the box, drawn within the box.
+    try expectTiles(tiles[1], "square.png", .{ 0, u(50), u(300), u(20) }, .{ 0, 0, u(40), u(40), u(40), u(40) });
+    // Two parts on two lines: the second's copies go on where the
+    // first's stop.
+    try testing.expectEqual(tiles[2].x, tiles[2].tile.x);
+    try testing.expectEqual(tiles[3].x - tiles[2].width, tiles[3].tile.x);
+    try testing.expect(tiles[3].y > tiles[2].y);
+    try testing.expectEqual(tiles[3].y, tiles[3].tile.y);
+    // The attribute's address, its spaces left out.
+    try testing.expectEqualStrings("square.png", laid.pictures.log[0].address);
+}
+
+test "a picture in a <link>'s sheet is read against the sheet's address, one elsewhere against the page's" {
+    const Fetched = struct {
+        const sheet_address = "http://example.com/css/s.css";
+        fn fetch(_: *anyopaque, address: []const u8, _: ?[]const u8) ?[]const u8 {
+            if (mem.eql(u8, address, "css/s.css")) return "p { background-image: url(wide.png) }";
+            return null;
+        }
+        fn release(_: *anyopaque, _: []const u8) void {}
+        fn resolve(_: *anyopaque, address: []const u8, _: ?[]const u8, into: []u8) ?[:0]const u8 {
+            if (!mem.eql(u8, address, "css/s.css")) return null;
+            @memcpy(into[0..sheet_address.len], sheet_address);
+            into[sheet_address.len] = 0;
+            return into[0..sheet_address.len :0];
+        }
+    };
+    var styler = HostStyler{};
+    var fixed = seam.Fixed{};
+    var pictures = HostPictures{};
+    const doc = (try parse.parse(memory_mod.test_memory,
+        \\<!DOCTYPE html><link rel=stylesheet href="css/s.css"><style>body { margin: 0 } div { background-image: url(square.png) }</style>
+        \\<p>a</p><p>b</p><div>c</div><div style="background-image: url(wide.png)">d</div>
+    , .{})).doc;
+    defer doc.destroy();
+    var context: u8 = 0;
+    const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{
+        .styler = styler.styler(),
+        .fonts = fixed.fonts(),
+        .fetch = .{ .context = &context, .fetch = Fetched.fetch, .release = Fetched.release, .resolve = Fetched.resolve },
+        .pictures = pictures.pictures(),
+    });
+    try page.layOut(200, 100);
+    // Once for the sheet's two paragraphs; the same words in a style
+    // attribute are another picture, read against the page's address.
+    try testing.expectEqual(@as(usize, 3), pictures.asked);
+    try testing.expectEqualStrings("wide.png", pictures.log[0].address);
+    try testing.expectEqualStrings(Fetched.sheet_address, pictures.log[0].base.?);
+    try testing.expectEqualStrings("square.png", pictures.log[1].address);
+    try testing.expectEqual(@as(?[]const u8, null), pictures.log[1].base);
+    try testing.expectEqualStrings("wide.png", pictures.log[2].address);
+    try testing.expectEqual(@as(?[]const u8, null), pictures.log[2].base);
+    // Laid out again: nothing fetched again.
+    try page.layOut(300, 100);
+    try testing.expectEqual(@as(usize, 3), pictures.asked);
+    page.destroy();
+    try testing.expectEqual(pictures.made, pictures.given_back);
 }
 
 /// Memory that runs out after `left` blocks.

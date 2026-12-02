@@ -621,6 +621,10 @@ const rv64_only_files = [_][]const u8{
     "tests/css/Colours.css",
     "tests/css/Sample.outline",
     "tests/css/Sample.html",
+    // html.library's backgrounds, with their sheet and tile.
+    "tests/datatypes/Backgrounds.html",
+    "tests/datatypes/styles/Backgrounds.css",
+    "tests/datatypes/Tile.png",
 };
 
 /// What is written in Devanagari, kana, Hangul or Han characters, which
@@ -1109,6 +1113,9 @@ pub const files = [_]File{
     .{ .disk = "tests/datatypes/Page.html", .source = "tests/datatypes/Page.html" },
     .{ .disk = "tests/datatypes/Reading.html", .source = "tests/datatypes/Reading.html" },
     .{ .disk = "tests/datatypes/Pictures.html", .source = "tests/datatypes/Pictures.html" },
+    .{ .disk = "tests/datatypes/Backgrounds.html", .source = "tests/datatypes/Backgrounds.html" },
+    .{ .disk = "tests/datatypes/styles/Backgrounds.css", .source = "tests/datatypes/styles/Backgrounds.css" },
+    .{ .disk = "tests/datatypes/Tile.png", .source = "tests/datatypes/Tile.png" },
     // SYS:Programs/Docs - what each program is and how it is used.
     .{ .disk = "programs/Docs/Battery.md", .source = "programs/battery/README.md" },
     .{ .disk = "programs/Docs/Dock.md", .source = "programs/dock/README.md" },

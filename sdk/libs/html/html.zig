@@ -456,17 +456,19 @@ pub const Screen = extern struct {
 };
 
 /// How a page fetches what it names (`HPA_Fetch`): a style sheet a
-/// `<link rel="stylesheet">` names, and the picture an `<img>` names
-/// (since 1.1), which datatypes.library makes from the bytes; from row
-/// to row of the plan its other pictures and its fonts. The hook is
-/// called as the page wants the bytes: by `CreatePageTagList` for the
-/// style sheets, by the first `LayoutPage` that lays out a picture for
-/// it. Each address is fetched once for the page's life.
+/// `<link rel="stylesheet">` names, and the pictures an `<img>` and a
+/// background name (since 1.1), which datatypes.library makes from the
+/// bytes; from row to row of the plan its fonts. The hook is called as
+/// the page wants the bytes: by `CreatePageTagList` for the style
+/// sheets, by the first `LayoutPage` that lays out an `<img>` or paints
+/// a background for it. Each address is fetched once for the page's
+/// life.
 pub const FetchHook = extern struct {
-    /// The bytes at `address` - read against the page's address and its
-    /// `<base>` already, as a browser reads it -, their length in
-    /// `length`; null where they cannot be had. They are the hook's
-    /// until `release` is called with them.
+    /// The bytes at `address` - read already as a browser reads it:
+    /// against the page's address and its `<base>`, or a picture a
+    /// `<link>`'s sheet names against the sheet's address -, their
+    /// length in `length`; null where they cannot be had. They are the
+    /// hook's until `release` is called with them.
     fetch: *const fn (hook: *const FetchHook, address: [*:0]const u8, length: *usize) callconv(.c) ?[*]const u8,
     release: *const fn (hook: *const FetchHook, bytes: [*]const u8, length: usize) callconv(.c) void,
     /// The program's.

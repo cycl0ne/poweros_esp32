@@ -50,6 +50,45 @@ pub const Hints = struct {
         h.add(name, "{d}px", .{px});
     }
 
+    /// The picture an attribute names, as a `url()` of its address; none
+    /// for an empty one, or one too long for the room.
+    fn addUrl(h: *Hints, name: [*:0]const u8, value: []const u8) void {
+        const address = mem.trim(u8, value, " \t\n\r\x0C");
+        if (address.len == 0 or h.count == most) return;
+        const room = h.bytes[h.used..];
+        var n: usize = 0;
+        const put = struct {
+            fn bytes(into: []u8, at: *usize, what: []const u8) bool {
+                if (at.* + what.len > into.len) return false;
+                @memcpy(into[at.*..][0..what.len], what);
+                at.* += what.len;
+                return true;
+            }
+        }.bytes;
+        if (!put(room, &n, "url(\"")) return;
+        for (address) |c| {
+            // `"` and `\` escaped, and a control by its number.
+            var one: [4]u8 = undefined;
+            const what: []const u8 = switch (c) {
+                '"', '\\' => escaped: {
+                    one[0] = '\\';
+                    one[1] = c;
+                    break :escaped one[0..2];
+                },
+                0...0x1F, 0x7F => std.fmt.bufPrint(&one, "\\{x} ", .{c}) catch return,
+                else => plain: {
+                    one[0] = c;
+                    break :plain one[0..1];
+                },
+            };
+            if (!put(room, &n, what)) return;
+        }
+        if (!put(room, &n, "\")")) return;
+        h.list[h.count] = .{ .name = name, .value = room.ptr, .length = n };
+        h.count += 1;
+        h.used += n;
+    }
+
     fn addDimension(h: *Hints, name: [*:0]const u8, value: []const u8, zero_ok: bool) void {
         const d = dimension(value) orelse return;
         if (d.value == 0 and !zero_ok) return;
@@ -65,6 +104,9 @@ pub fn of(node: *const Node, h: *Hints) void {
     switch (tag) {
         .body => {
             if (tree.attributeValue(node, "bgcolor")) |v| h.addColour("background-color", v);
+            // Its picture, read against the page's address (15.3.4);
+            // a table's and its cells' come with the tables, row 5.
+            if (tree.attributeValue(node, "background")) |v| h.addUrl("background-image", v);
             if (tree.attributeValue(node, "text")) |v| h.addColour("color", v);
             // The margins: the first of the attributes that is given.
             const sides = [_]struct { [*:0]const u8, [2][]const u8 }{

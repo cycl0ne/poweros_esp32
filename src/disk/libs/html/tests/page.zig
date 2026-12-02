@@ -337,6 +337,39 @@ test "html: a page laid out in the disk's fonts, drawn, and asked what is where 
     hb.DisposePage(null);
 }
 
+test "html: a colour that is not opaque laid over what is drawn beneath it" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    const gb = rig.graphicsLib();
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>body { margin: 0; background: #0000FF } div { height: 10px }</style>
+        \\<div style="background-color: rgba(255, 0, 0, 0.5)"></div><div style="border-top: 4px solid rgba(255, 255, 255, 0.25)"></div>
+    , null);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, null) orelse return error.NoPage;
+    defer hb.DisposePage(page);
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 40, 30));
+    var canvas: Canvas(40, 30) = .{};
+    try canvas.up(gb, 0xFF00FF00);
+    defer canvas.down(gb);
+    hb.DrawPage(page, canvas.rp, 0, 0, &.{ .max_x = 40, .max_y = 30 });
+    const near = struct {
+        fn of(pen: Pen, red: i32, green: i32, blue: i32) bool {
+            const r: i32 = @intCast(pen >> 16 & 0xFF);
+            const g: i32 = @intCast(pen >> 8 & 0xFF);
+            const b: i32 = @intCast(pen & 0xFF);
+            return @abs(r - red) <= 1 and @abs(g - green) <= 1 and @abs(b - blue) <= 1;
+        }
+    }.of;
+    // Half red over the blue canvas; a quarter white over it in the
+    // border; the canvas itself as it is.
+    try testing.expect(near(canvas.at(gb, 20, 5), 128, 0, 127));
+    try testing.expect(near(canvas.at(gb, 20, 12), 64, 64, 255));
+    try testing.expectEqual(@as(Pen, 0xFF0000FF), canvas.at(gb, 20, 25));
+}
+
 test "html: a page's style sheets fetched through the program's hook, read against its address and its base" {
     var rig: Rig = undefined;
     try rig.init();

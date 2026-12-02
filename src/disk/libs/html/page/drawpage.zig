@@ -11,6 +11,8 @@ const HTMLBase = _base.HTMLBase;
 const _page = @import("_page.zig");
 const pixels = _page.pixels;
 const rtg = sdk.rtg;
+const GraphicsBase = sdk.interface.graphics.GraphicsBase;
+const unit = engine.page_seam.unit;
 
 /// The part `area` of a page drawn into a RastPort.
 ///
@@ -43,7 +45,12 @@ const rtg = sdk.rtg;
 /// beside them. A picture is scaled to fill its box inside its border
 /// and padding, mixed over what is drawn beneath it where it is not
 /// opaque; smooth, unless the page asks for its pixels kept whole
-/// (`image-rendering: pixelated` or `crisp-edges`).
+/// (`image-rendering: pixelated` or `crisp-edges`). A background's
+/// pictures are drawn as its colour is, under the borders: each copy
+/// of one scaled to the size `background-size` gives it, as often as
+/// `background-repeat` says, within the box `background-clip` names.
+/// A colour that is not opaque - `rgba()`, a `transparent` mixed in -
+/// is laid over what is drawn beneath it.
 /// Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
 /// pen, mode, font, clip, spacing and smoothing are as they were after
 /// the call. A page not laid out, or whose last layout ran out of
@@ -72,7 +79,7 @@ const rtg = sdk.rtg;
 ///
 /// SEE ALSO:
 /// `LayoutPage`, `PageSize`, graphics.library/`Text`,
-/// graphics.library/`ScalePixelArray`
+/// graphics.library/`ScalePixelArray`, graphics.library/`RectFill`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -140,13 +147,18 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
         switch (item.kind) {
             .rect => {
                 if (right <= area.min_x or left >= area.max_x or bottom <= area.min_y or top >= area.max_y) continue;
+                // A colour that lets what is beneath show through is laid
+                // over it; an opaque one written, as the engine writes it.
+                const see_through = !graphics.penIsOpaque(item.colour);
                 const pen_tags = [_]utility.TagItem{
                     .{ .tag = graphics.RPTAG_APen, .data = item.colour },
+                    .{ .tag = graphics.RPTAG_DrMd, .data = if (see_through) graphics.DRMD_JAM1 | graphics.DRMD_BLEND else graphics.DRMD_JAM1 },
                     .{},
                 };
                 gb.SetRPAttrs(rp, &pen_tags);
                 const r = graphics.Rect{ .min_x = x + left, .min_y = y + top, .max_x = x + right, .max_y = y + bottom };
                 if (r.max_x > r.min_x and r.max_y > r.min_y) gb.RectFill(rp, &r);
+                if (see_through) gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
             },
             .text => {
                 // A glyph's ink may reach past the line's room by half
@@ -182,6 +194,62 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                     gb.ScalePixelArray(rp, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &into);
                 }
             },
+            .tiles => {
+                if (right <= area.min_x or left >= area.max_x or bottom <= area.min_y or top >= area.max_y) continue;
+                const handle = item.picture orelse continue;
+                const picture: *const _page.Picture = @ptrCast(@alignCast(handle));
+                // Its painting area, within what is drawn.
+                const painted = graphics.Rect{
+                    .min_x = @max(within.min_x, x + left),
+                    .min_y = @max(within.min_y, y + top),
+                    .max_x = @min(within.max_x, x + right),
+                    .max_y = @min(within.max_y, y + bottom),
+                };
+                if (painted.max_x <= painted.min_x or painted.max_y <= painted.min_y) continue;
+                const tile_tags = [_]utility.TagItem{
+                    .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&painted) },
+                    .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(item.smooth) },
+                    .{},
+                };
+                gb.SetRPAttrs(rp, &tile_tags);
+                drawTiles(gb, rp, picture, item.tile, x, y, painted);
+                gb.SetRPAttrs(rp, &set);
+            },
         }
     }
+}
+
+/// The copies of a background's picture that reach into `painted`, the
+/// page's top left corner at (`x`, `y`): each scaled to the tile's size,
+/// its edges on whole pixels, so that copies side by side meet.
+fn drawTiles(gb: *GraphicsBase, rp: *graphics.RastPort, picture: *const _page.Picture, tile: engine.page_paint.Tile, x: i32, y: i32, painted: graphics.Rect) void {
+    const from = graphics.Rect{ .min_x = 0, .min_y = 0, .max_x = @intCast(picture.width), .max_y = @intCast(picture.height) };
+    const columns = copiesAlong(tile.x, tile.width, tile.step_x, (painted.min_x - x) * unit, (painted.max_x - x) * unit);
+    const rows = copiesAlong(tile.y, tile.height, tile.step_y, (painted.min_y - y) * unit, (painted.max_y - y) * unit);
+    var row = rows[0];
+    while (row < rows[1]) : (row += 1) {
+        const ty = tile.y + row * tile.step_y;
+        var column = columns[0];
+        while (column < columns[1]) : (column += 1) {
+            const tx = tile.x + column * tile.step_x;
+            const into = graphics.Rect{
+                .min_x = x + pixels(tx),
+                .min_y = y + pixels(ty),
+                .max_x = x + pixels(tx + tile.width),
+                .max_y = y + pixels(ty + tile.height),
+            };
+            if (into.max_x > into.min_x and into.max_y > into.min_y) {
+                gb.ScalePixelArray(rp, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &into);
+            }
+        }
+    }
+}
+
+/// The copies along one side that reach into `min` to `max`, the copy at
+/// `at` being the 0th: the first of them and the one after the last.
+fn copiesAlong(at: i32, length: i32, step: i32, min: i32, max: i32) [2]i32 {
+    if (step <= 0) return .{ 0, if (at < max and at + length > min) 1 else 0 };
+    const first = @divFloor(min - at - length, step) + 1;
+    const end = @divFloor(max - at - 1, step) + 1;
+    return .{ first, @max(first, end) };
 }

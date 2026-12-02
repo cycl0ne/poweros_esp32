@@ -183,7 +183,7 @@ fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const ut
 **RESULT**
 
 The page, not yet laid out; null without the memory, or without
-css.library 1.5, diskfont.library 1.17 or graphics.library 0.59.
+css.library 1.6, diskfont.library 1.17 or graphics.library 0.59.
 
 **BEHAVIOR**
 
@@ -192,13 +192,14 @@ standard's rendering rules, and those of quirks mode where the
 document is in it -, the user's, and the page's own in the order of
 its tree, each `<style>` and each `<link rel="stylesheet">` the hook
 fetches, its address read against the page's address and its
-`<base>`. They are styled and laid out by `LayoutPage`, which may be
-called again for another viewport.
+`<base>` and kept with it: the pictures the sheet names are read
+against it. They are styled and laid out by `LayoutPage`, which may
+be called again for another viewport.
 
-The pictures its `<img>` elements name are fetched through the same
-hook as `LayoutPage` first lays them out, made pictures by
-datatypes.library - any kind it reads, from the bytes -, and kept
-with the page until `DisposePage`.
+The pictures its `<img>` elements and its backgrounds name are
+fetched through the same hook as `LayoutPage` first lays them out or
+paints them, made pictures by datatypes.library - any kind it reads,
+from the bytes -, and kept with the page until `DisposePage`.
 
 A page with no look of its own - no style sheet, no `style`
 attribute, no colour from its attributes (`bgcolor`, `text`, a
@@ -424,7 +425,12 @@ boxes, the text, its decorations, the pictures -, a list's markers
 beside them. A picture is scaled to fill its box inside its border
 and padding, mixed over what is drawn beneath it where it is not
 opaque; smooth, unless the page asks for its pixels kept whole
-(`image-rendering: pixelated` or `crisp-edges`).
+(`image-rendering: pixelated` or `crisp-edges`). A background's
+pictures are drawn as its colour is, under the borders: each copy
+of one scaled to the size `background-size` gives it, as often as
+`background-repeat` says, within the box `background-clip` names.
+A colour that is not opaque - `rgba()`, a `transparent` mixed in -
+is laid over what is drawn beneath it.
 Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
 pen, mode, font, clip, spacing and smoothing are as they were after
 the call. A page not laid out, or whose last layout ran out of
@@ -458,7 +464,7 @@ None known.
 **SEE ALSO**
 
 `LayoutPage`, `PageSize`, graphics.library/`Text`,
-graphics.library/`ScalePixelArray`
+graphics.library/`ScalePixelArray`, graphics.library/`RectFill`
 
 **EXAMPLES**
 
@@ -930,6 +936,16 @@ cannot be had is shown as the HTML standard says: its `alt` text in
 its place, else a box of the size the page gives it where the page
 gives both sides, else nothing.
 
+A background's pictures are sized, placed, repeated and clipped as
+CSS Backgrounds 3 says, layer by layer, each fetched through the hook
+and made the first time a box that shows it is painted - one a
+`<link>`'s sheet names read against the sheet's address -, and kept
+with the page; one that cannot be had is not drawn. The canvas takes
+the root's background, or the body's where the root's is
+transparent and has no picture, placed as the root's would be. An
+inline box's parts on several lines are painted as one box cut up:
+its pictures run on from one part into the next.
+
 **CONTEXT**
 
 - Waits: yes, for a font to be loaded, for font.prefs to be read for
@@ -949,6 +965,11 @@ What it lays out is the page's.
 
 Floats, positioned boxes, tables, flex and grid come with later
 revisions; until then each is laid out as a block in normal flow.
+A background `fixed` to the viewport is placed in it as the page is
+at its top, and one `local` to its box as `scroll`, until a later
+revision scrolls boxes; gradients come with a later css.library, and
+until then a background that names one is passed over, as a browser
+passes over what it cannot read.
 
 **BUGS**
 
