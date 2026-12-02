@@ -403,7 +403,8 @@ pub const Painter = struct {
                         const colour = colourOf(st, st.text.color);
                         var spacing = spacingOf(p.layout, st);
                         spacing.word += f.word_spacing;
-                        try p.add(.{
+                        // A tab is room, with the text's lines across it.
+                        if (!f.tab) try p.add(.{
                             .kind = .text,
                             .box = b,
                             .x = cx + f.x,

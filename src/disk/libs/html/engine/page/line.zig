@@ -27,6 +27,17 @@
 //! broken from it, when it overflows. A space at the end of a line hangs
 //! and is not counted.
 //!
+//! **A tab**, where white space is kept, is a unit of its own, as wide
+//! as it takes to reach its next stop from where it stands on its line
+//! (`Tab`, CSS Text 3's 4.2): the stops are every `tab-size` - spaces of
+//! the block's font with the block's letter and word spacing, or a
+//! length - from the start of the block's content, before the line is
+//! put at its side, and a tab that would come nearer its stop than half
+//! a `0` goes on to the next. Its width is worked out where the lines
+//! are broken, the least and greatest widths are measured, and the line
+//! is built; it hangs at a line's end as a space does, and is drawn as
+//! nothing but the room it takes.
+//!
 //! **A line** is then measured exactly - the part of each text on it in
 //! one piece, as graphics will draw it -, put at its side by
 //! `text-align` - a justified line by the word spacing graphics adds -,
@@ -37,7 +48,7 @@
 //! line of nothing that takes room - no text, no inline block, no break,
 //! no inline box with margins, borders or paddings - has no height.
 //!
-//! Not yet: bidi, tabs, soft hyphens shown, breaking inside a word
+//! Not yet: bidi, soft hyphens shown, breaking inside a word
 //! (`overflow-wrap`), `text-wrap: balance` and `pretty`, the quirks of
 //! line height.
 
@@ -306,8 +317,7 @@ const Content = struct {
                         run = .{ .source = @intCast(i), .after_space = false };
                         continue;
                     }
-                    // A tab is a space until tabs are laid out.
-                    try c.putKept(t, if (ch == '\t') ' ' else ch, i - 1);
+                    try c.putKept(t, ch, i - 1);
                     c.after_space = false;
                 },
                 .preserve_spaces => {
@@ -556,7 +566,57 @@ const Unit = struct {
     /// A line may break before it.
     break_before: bool = false,
     forced: bool = false,
+    /// A tab kept: its width is where it stands on its line makes it
+    /// (`widthAt`), and `width`, `least` and `hang` are not read.
+    tab: ?Tab = null,
 };
+
+/// A tab where white space is kept (CSS Text 3's 4.2): as wide as it
+/// takes to reach the next of its stops, every `size` from the start of
+/// the block's content box, and not nearer than `min` to it, else to
+/// the stop after.
+const Tab = struct {
+    size: i32,
+    min: i32,
+    /// It hangs at the end of a line, as a space does.
+    hangs: bool,
+
+    fn width(t: Tab, x: i32) i32 {
+        if (t.size <= 0) return 0;
+        var w = t.size - @mod(x, t.size);
+        if (w < t.min) w += t.size;
+        return w;
+    }
+};
+
+/// The tabs of text in `style`, `face` its font: `tab-size` spaces of
+/// the block's font, each with the block's letter and word spacing, or
+/// a length; none nearer its stop than half the text's own `0`.
+fn tabOf(c: *const Content, style: *const css.Style, face: *const Face) Tab {
+    const ts = style.text.tab_size;
+    const size = if (ts.is_length) seam.fromPx(ts.value) else blk: {
+        const spacing = spacingOf(c.l, c.block.style);
+        const space = c.block_face.metrics.space + spacing.letter + spacing.word;
+        break :blk seam.fromPx(ts.value * @as(f32, @floatFromInt(space)) / @as(f32, @floatFromInt(seam.unit)));
+    };
+    const zero = if (face.metrics.zero > 0) face.metrics.zero else face.metrics.space;
+    return .{ .size = size, .min = @divTrunc(zero, 2), .hangs = style.text.white_space_collapse != .break_spaces };
+}
+
+/// A unit's width where it begins `x` from the start of the block's
+/// content.
+fn widthAt(u: Unit, x: i32) i32 {
+    return if (u.tab) |t| t.width(x) else u.width;
+}
+
+/// What hangs at the end of a line that ends with `u`, `width` wide,
+/// where `before` hung at the end of the unit before: a tab, and spaces
+/// with nothing else in their unit, hang with what hung before them.
+fn hangAfter(u: Unit, width: i32, before: i32) i32 {
+    if (u.tab) |t| return if (t.hangs) before + width else 0;
+    if (u.hang > 0 and u.hang == u.width) return before + u.hang;
+    return u.hang;
+}
 
 fn spacingOf(l: *Layout, style: *const css.Style) seam.Spacing {
     const t = style.text;
@@ -664,6 +724,7 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
             .text => {
                 const face = item.face.?;
                 const spacing = spacingOf(l, item.box.style);
+                var tab: ?Tab = null;
                 var at = item.start;
                 while (at < item.end) {
                     while (next_break < breaks.len and breaks.items()[next_break] < at) next_break += 1;
@@ -681,6 +742,16 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                     var n = next_break;
                     while (n < breaks.len and breaks.items()[n] <= at) n += 1;
                     if (n < breaks.len and breaks.items()[n] < end) end = breaks.items()[n];
+                    // A tab kept is a unit of its own.
+                    if (text[at] == '\t') {
+                        if (tab == null) tab = tabOf(c, item.box.style, face);
+                        u.end = at + 1;
+                        u.tab = tab;
+                        try units.append(m, u);
+                        at += 1;
+                        continue;
+                    }
+                    if (mem.indexOfScalarPos(u8, text[0..end], at, '\t')) |t| end = @intCast(t);
                     u.end = end;
                     // Its trailing spaces hang.
                     var word_end = end;
@@ -722,32 +793,42 @@ fn breakLines(units: []const Unit, available: i32, indent: Indent, spans: *List(
     var first = true;
     var line_indent = indent.of(true);
     var x: i32 = line_indent;
+    // What hangs at the line's end if it ends here.
+    var hang: i32 = 0;
     var candidate: u32 = none;
     var i: u32 = 0;
     while (i < units.len) : (i += 1) {
         const u = units[i];
         if (i > line_start and u.break_before) candidate = i;
-        x += u.width;
+        const w = widthAt(u, x);
+        x += w;
+        hang = hangAfter(u, w, hang);
         if (u.forced) {
             try spans.append(l.memory, .{ .first = line_start, .end = i + 1, .indent = line_indent });
             line_start = i + 1;
             first = indent.each_line;
             line_indent = indent.of(first);
             x = line_indent;
+            hang = 0;
             candidate = none;
             continue;
         }
-        while (x - u.hang > available and candidate != none and candidate > line_start) {
+        while (x - hang > available and candidate != none and candidate > line_start) {
             try spans.append(l.memory, .{ .first = line_start, .end = candidate, .indent = line_indent });
             line_start = candidate;
             first = false;
             line_indent = indent.of(false);
             candidate = none;
+            // The units moved to the new line, its tabs where they stand
+            // now.
             x = line_indent;
+            hang = 0;
             var j = line_start;
             while (j <= i) : (j += 1) {
                 if (j > line_start and units[j].break_before) candidate = j;
-                x += units[j].width;
+                const wj = widthAt(units[j], x);
+                x += wj;
+                hang = hangAfter(units[j], wj, hang);
             }
         }
     }
@@ -898,21 +979,37 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
             },
             .line_break => i += 1,
             .text => {
-                // The units of this run on the line, in one piece.
+                // The units of this run on the line, in one piece - but
+                // for each tab, a piece as wide as its stop makes it.
                 var j = i;
                 while (j + 1 < units.len and units[j + 1].item == u.item) j += 1;
                 const start = u.start;
                 var end = units[j].end;
                 if (j == last_text) {
-                    // A space at the end of the line hangs.
+                    // White space at the end of the line hangs.
                     if (item.box.style.text.white_space_collapse != .break_spaces) {
-                        while (end > start and text[end - 1] == ' ') end -= 1;
+                        while (end > start and (text[end - 1] == ' ' or text[end - 1] == '\t')) end -= 1;
                     }
                 }
+                const face = item.face.?;
                 const spacing = spacingOf(l, item.box.style);
-                const w = l.fonts.width(item.face.?.font, text[start..end], spacing);
-                try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = start, .end = end });
-                x += w;
+                // A run of nothing but what hangs keeps a place in the
+                // line, for a place found there.
+                if (start == end) try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .start = start, .end = end });
+                var piece = start;
+                while (piece < end) {
+                    const tab_at: u32 = if (mem.indexOfScalarPos(u8, text[0..end], piece, '\t')) |t| @intCast(t) else end;
+                    if (tab_at > piece) {
+                        const w = l.fonts.width(face.font, text[piece..tab_at], spacing);
+                        try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at });
+                        x += w;
+                    }
+                    if (tab_at == end) break;
+                    const w = tabOf(c, item.box.style, face).width(x);
+                    try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = tab_at, .end = tab_at + 1, .tab = true });
+                    x += w;
+                    piece = tab_at + 1;
+                }
                 i = j + 1;
             },
         }
@@ -1098,11 +1195,16 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
         if (u.break_before) {
             s.min = @max(s.min, run - run_hang);
             run = 0;
+            run_hang = 0;
         }
-        run += u.least;
-        run_hang = u.hang;
-        line_width += u.width;
-        line_hang = u.hang;
+        // A tab as wide as its stop makes it: on a line of its own run
+        // for the least width, on its line for the greatest.
+        const least = if (u.tab) |t| t.width(run) else u.least;
+        run += least;
+        run_hang = hangAfter(u, least, run_hang);
+        const w = widthAt(u, line_width);
+        line_width += w;
+        line_hang = hangAfter(u, w, line_hang);
         if (u.forced) {
             s.max = @max(s.max, line_width - line_hang);
             line_width = 0;

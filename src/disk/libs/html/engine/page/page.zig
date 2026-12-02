@@ -481,6 +481,8 @@ const Hitter = struct {
     /// left.
     fn offsetIn(h: *Hitter, ls: *const box_mod.Lines, item: box_mod.Item, f: box_mod.Fragment, dx: i32) u32 {
         if (dx <= 0) return f.start;
+        // A tab: before it in its first half, after it in its second.
+        if (f.tab) return if (dx * 2 < f.width) f.start else f.end;
         const fonts = h.page.layout.fonts;
         const face = item.face orelse return f.start;
         var spacing = paint.spacingOf(&h.page.layout, item.box.style);

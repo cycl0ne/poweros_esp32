@@ -6,7 +6,8 @@
      text-transform: Unicode's full case - one character to as many as
      three, a capital sigma at a word's end lowered to a final one -,
      capitalize by Unicode's words (UAX #29) across inline boxes, full
-     width and full-size kana. -->
+     width and full-size kana. Tabs where white space is kept, each
+     going on to its next stop. -->
 <style>
 body { font: 15px sans-serif; margin: 16px; background: #f7f5f0; color: #222 }
 h1 { font-size: 22px; margin: 0 0 8px }
@@ -30,3 +31,18 @@ h2 { font-size: 15px; margin: 14px 0 6px; color: #666 }
 <div class="row"><span class="label">uppercase full-width</span><span class="box" style="text-transform: uppercase full-width">straße</span></div>
 <div class="row"><span class="label">a list's markers stay</span></div>
 <ol style="text-transform: uppercase; list-style-type: lower-roman; margin: 0 0 0 200px; padding: 0 0 0 30px"><li>first item<li>second item</ol>
+
+<h2>tab-size</h2>
+<pre style="font: 14px monospace; margin: 0 0 6px">
+file&#9;size&#9;kind
+a.out&#9;12288&#9;program
+README&#9;913&#9;text
+Lines.html&#9;4096&#9;page</pre>
+<pre style="font: 14px monospace; tab-size: 4; margin: 0 0 6px; background: white; border: 1px solid #ccc; padding: 4px; width: 420px">fn main() {
+&#9;if (ready) {
+&#9;&#9;go();&#9;// a tab before the comment
+&#9;}
+}</pre>
+<div class="row"><span class="label">tab-size: 90px</span><span style="white-space: pre; tab-size: 90px">one&#9;two&#9;three&#9;four</span></div>
+<div class="row"><span class="label">in a box, underlined</span><span style="white-space: pre; tab-size: 4; font-family: monospace"><span class="box" style="text-decoration: underline">a&#9;b</span>&#9;c</span></div>
+<div class="row"><span class="label">pre-wrap: tabs hang</span><span style="display: inline-block; white-space: pre-wrap; tab-size: 4; width: 120px; border: 1px solid #ccc; font-family: monospace; vertical-align: top">abcdefghi&#9;&#9;jk lm</span></div>

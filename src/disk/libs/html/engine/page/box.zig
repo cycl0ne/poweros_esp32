@@ -247,4 +247,7 @@ pub const Fragment = struct {
     /// A box's part has its start side here, and its end side.
     has_start: bool = true,
     has_end: bool = true,
+    /// A text's piece that is a tab kept: the room it takes, with no
+    /// glyph drawn.
+    tab: bool = false,
 };

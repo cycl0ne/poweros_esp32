@@ -681,6 +681,76 @@ test "text-transform: the full case, words across inline boxes, full width, full
     try testing.expectEqualStrings("ab c", out.items());
 }
 
+test "tab-size: a kept tab goes on to its next stop" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { white-space: pre; tab-size: 4 }</style>
+        \\<div id=t>abc&#9;y</div>
+        \\<div>abcd&#9;y</div>
+        \\<div style="tab-size: 3.25">abc&#9;y</div>
+        \\<div style="text-indent: 3px">&#9;y</div>
+        \\<div style="tab-size: 10">&#9;<span style="tab-size: 4">&#9;A</span></div>
+        \\<div style="tab-size: 10">x<span style="font-size: 10px">&#9;</span>y</div>
+        \\<div style="tab-size: 8; letter-spacing: 2px; word-spacing: 10px">&#9;A</div>
+        \\<div style="tab-size: 20px">ab&#9;y</div>
+        \\<div style="tab-size: 0">a&#9;y</div>
+        \\<div style="white-space: pre-wrap; width: 60px">abcdef&#9;&#9;y</div>
+        \\<div style="white-space: normal">a&#9;y</div>
+        \\<div style="width: max-content">ab&#9;c</div>
+    , 400, 600);
+    defer laid.deinit();
+    // The stops are every four spaces, 32 pixels: a tab after three
+    // letters is 8 wide; one right at a stop goes on to the next.
+    const tab = linesOf(&laid, 0);
+    try testing.expectEqual(@as(usize, 3), tab.fragments.len);
+    try testing.expect(tab.fragments[1].tab);
+    try testing.expectEqual(@as(i32, 24 * 64), tab.fragments[1].x);
+    try testing.expectEqual(@as(i32, 8 * 64), tab.fragments[1].width);
+    const expected = [_]i32{
+        32,
+        64,
+        // Two pixels to the stop at 26 is less than half a 0: the next.
+        52,
+        // The stops count from the content's start, not the indent's.
+        32,
+        // Each tab by its own tab-size: 80, then the next of every 32.
+        96,
+        // Spaces of the block's font, whatever the tab's own.
+        80,
+        // A space's advance with the block's letter and word spacing.
+        160,
+        // A length; four pixels to the stop is half a 0, and enough.
+        20,
+        8,
+    };
+    for (expected, 0..) |x, index| {
+        const lines = linesOf(&laid, index);
+        const last = lines.fragments[lines.fragments.len - 1];
+        try testing.expectEqual(x * 64, last.x);
+    }
+    // Where lines wrap, tabs at a line's end hang there as spaces do.
+    const wrap = linesOf(&laid, 9);
+    try testing.expectEqual(@as(usize, 2), wrap.lines.len);
+    try testing.expectEqualStrings("y", wrap.text[wrap.fragments[wrap.lines[1].first].start..wrap.fragments[wrap.lines[1].first].end]);
+    try testing.expectEqual(@as(i32, 0), wrap.fragments[wrap.lines[1].first].x);
+    // Where white space collapses, a tab is a space.
+    try testing.expectEqualStrings("a y", linesOf(&laid, 10).text);
+    // The greatest width counts the tab where the line puts it.
+    var sized = laid.page.root.?.first.?.first.?;
+    for (0..11) |_| sized = sized.next.?;
+    try testing.expectEqual(@as(i32, 40 * 64), sized.width);
+
+    // A place in a tab: before it in its first half, after it in its
+    // second; a copy has the tab.
+    const text = tree.findId(laid.doc.public.node, "t").?.first.?;
+    try testing.expectEqual(@as(u32, 3), laid.page.hit(26 * 64, 4 * 64).?.place.offset);
+    try testing.expectEqual(@as(u32, 4), laid.page.hit(30 * 64, 4 * 64).?.place.offset);
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try laid.page.text(.{ .node = text, .offset = 0 }, .{ .node = text, .offset = 5 }, &out);
+    try testing.expectEqualStrings("abc\ty", out.items());
+}
+
 test "vertical-align: super raises a box and the line grows" {
     var laid: Laid = undefined;
     try laid.init(
