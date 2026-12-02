@@ -61,6 +61,7 @@ const _kscreen = @import("screen/_screen.zig");
 const _gadget = @import("gadget/_gadget.zig");
 const _input = @import("input/_input.zig");
 const _follow = @import("screen/_follow.zig");
+const _plain = @import("screen/_plain.zig");
 const _menus = @import("input/menus.zig");
 const _menu_area = @import("menu/_menu.zig");
 const gadgetclass = @import("classes/gadgetclass.zig");
@@ -103,6 +104,7 @@ test {
     _ = @import("image/pointinimage.zig");
     _ = @import("screen/_screen.zig");
     _ = @import("screen/_move.zig");
+    _ = @import("screen/_plain.zig");
     _ = @import("screen/closescreen.zig");
     _ = @import("screen/freescreendrawinfo.zig");
     _ = @import("screen/getscreenattrs.zig");
@@ -13666,6 +13668,189 @@ test "a screen to another monitor by hand: the left command key with Shift and M
     try testing.expect(it.CloseScreen(desk));
     rb.FreeBitMap(lit);
     rb.FreeBitMap(wide_lit);
+    here.down(ib);
+    try tearDown(ib);
+}
+
+/// The plain screen on a board's display, or null.
+fn plainOn(ib: *IntuitionBase, board: *const sdk.rtg.RtgBoard) ?*_kscreen.Screen {
+    var node = ib.screen_list.head;
+    while (node) |n| : (node = n.succ) {
+        if (n.succ == null) break;
+        const s: *_kscreen.Screen = @ptrCast(@alignCast(n));
+        if (s.plain and s.display.board == board) return s;
+    }
+    return null;
+}
+
+/// How many plain screens are open.
+fn plainScreens(ib: *IntuitionBase) usize {
+    var count: usize = 0;
+    var node = ib.screen_list.head;
+    while (node) |n| : (node = n.succ) {
+        if (n.succ == null) break;
+        const s: *_kscreen.Screen = @ptrCast(@alignCast(n));
+        if (s.plain) count += 1;
+    }
+    return count;
+}
+
+test "plain screens: a monitor with no screen shows one of intuition's own, behind every screen that comes; the menu button there is its own; it gives way to one asking for another mode, and goes with its board" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const sc = intuition.screens;
+    const wn = intuition.windows;
+    const ie = sdk.devices.inputevent;
+    const it = ib.iface();
+    const gb: *kgraphics.GraphicsBase = @ptrCast(@alignCast(ib.graphics_base));
+    const rb: *sdk.interface.rtg.RtgBase = @ptrCast(@alignCast(gb.rtg_base));
+    const drivers: *sdk.interface.rtgdriver.RtgDriverBase = @ptrCast(rb);
+    const format = sdk.rtg.PixelFormat.rgb565;
+
+    // No screen up: none.
+    const here = try Display.up(ib);
+    _plain.fill(ib);
+    try testing.expectEqual(@as(usize, 0), plainScreens(ib));
+    // The desktop up on the one display: none.
+    const desk = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("Desk") }, .{} }).?;
+    const desktop: *_kscreen.Screen = @ptrCast(@alignCast(desk));
+    _plain.fill(ib);
+    try testing.expectEqual(@as(usize, 0), plainScreens(ib));
+
+    // A second board, 48 by 32, with a mode of half that as well; and a
+    // third, whose monitor is away.
+    const state = here.state;
+    state.system_memory = true;
+    state.region_size = 24 * 1024;
+    const board = fake.makeDisplay(state, 48, 32, format) orelse return error.NoBoard;
+    const board_device = state.devices[state.device_count - 1].?;
+    state.region_size = 4 * 1024;
+    const away = fake.makeDisplay(state, 16, 8, format) orelse return error.NoBoard;
+    state.system_memory = false;
+    state.region_size = state.region_bytes;
+    away.info.flags |= sdk.rtg.boards.RTGBF_NO_DISPLAY;
+    const half_size: sdk.rtg.RtgTimings = .{ .h_active = 24, .v_active = 16 };
+    const half = drivers.AddBoardMode(board, &half_size, @intFromEnum(format), 0);
+    try testing.expect(half != 0);
+
+    // Looked for: the second board shows a plain screen, its size, no
+    // bar, on the picture it is lit with and painted as the desktop's
+    // ground; the board with no monitor gets none. Looked for again,
+    // nothing more.
+    _plain.fill(ib);
+    const plain = plainOn(ib, board) orelse return error.NoPlainScreen;
+    try testing.expectEqual(@as(usize, 1), plainScreens(ib));
+    try testing.expect(_kscreen.displayOf(ib, away) == null);
+    try testing.expectEqual([3]i32{ 48, 32, 0 }, [3]i32{ plain.width, plain.height, plain.bar_height });
+    try testing.expect(!plain.own_bitmap);
+    try testing.expectEqual(plain.bitmap, board.showing.?);
+    const lit = plain.bitmap;
+    try testing.expectEqual(here.pixel(10, 20), shownPixel(board, 10, 20));
+    try testing.expectEqual(desktop, _kscreen.frontOn(ib, desktop.display).?);
+    try testing.expectEqual(@as(u32, 2), ib.desk.count);
+    _plain.fill(ib);
+    try testing.expectEqual(@as(usize, 1), plainScreens(ib));
+
+    // A program can neither close it nor move it, and brought to the
+    // front it is still behind the rest.
+    try testing.expect(!it.CloseScreen(@ptrCast(plain)));
+    try testing.expect(!it.ScreenToBoard(@ptrCast(plain), here.board));
+    it.ScreenToFront(@ptrCast(plain));
+    try testing.expectEqual(desktop, _kscreen.frontmost(ib).?);
+    try testing.expectEqual(lit, board.showing.?);
+
+    // The menu button on the plain screen's monitor is that display's: the
+    // active window, on the desktop, is not told of it. On the desktop's
+    // display it is, wherever the pointer is.
+    const trap = it.OpenWindowTagList(&[_]TagItem{
+        .{ .tag = wn.WA_CustomScreen, .data = @intFromPtr(desk) }, .{ .tag = wn.WA_Top, .data = 12 },
+        .{ .tag = wn.WA_Width, .data = 20 },                       .{ .tag = wn.WA_Height, .data = 10 },
+        .{ .tag = wn.WA_RMBTrap, .data = 1 },                      .{ .tag = wn.WA_Activate, .data = 1 },
+        .{ .tag = wn.WA_IDCMP, .data = wn.IDCMP_MOUSEBUTTONS },    .{},
+    }).?;
+    var classes: [4]u32 = undefined;
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_RBUTTON, .x = 10, .y = 10, .address = board });
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_RBUTTON | ie.IECODE_UP_PREFIX, .x = 10, .y = 10, .address = board });
+    try testing.expectEqual(@as(usize, 0), drainClasses(ib, trap, &classes));
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_RBUTTON, .x = 10, .y = 30, .address = here.board });
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_RBUTTON | ie.IECODE_UP_PREFIX, .x = 10, .y = 30, .address = here.board });
+    try testing.expectEqual(@as(usize, 2), drainClasses(ib, trap, &classes));
+    it.CloseWindow(trap);
+
+    // A screen opened there, even behind the others, comes in front of
+    // it, in the board's mode and a buffer of its own; sent to the back
+    // it stays in front; closed, the plain screen shows again.
+    const other = it.OpenScreenTagList(&[_]TagItem{
+        .{ .tag = sc.SA_Board, .data = @intFromPtr(board) }, .{ .tag = sc.SA_Behind, .data = 1 }, .{},
+    }).?;
+    const other_s: *_kscreen.Screen = @ptrCast(@alignCast(other));
+    try testing.expect(other_s.own_bitmap);
+    try testing.expectEqual(@as(i32, 48), other_s.width);
+    try testing.expectEqual(other_s.bitmap, board.showing.?);
+    it.ScreenToBack(other);
+    try testing.expectEqual(other_s.bitmap, board.showing.?);
+    try testing.expect(it.CloseScreen(other));
+    try testing.expectEqual(lit, board.showing.?);
+
+    // The desktop moved there: in front of the plain screen, in a buffer
+    // of its own. Its display, left with no screen, is shown a plain one
+    // once looked for, on the picture the desktop drew in. And back: in
+    // front of that one, which stays, the second board showing its own
+    // plain screen again.
+    try testing.expect(it.ScreenToBoard(desk, board));
+    try testing.expect(desktop.own_bitmap);
+    try testing.expectEqual(desktop.bitmap, board.showing.?);
+    try testing.expect(_kscreen.displayOf(ib, here.board) == null);
+    _plain.fill(ib);
+    const plain_here = plainOn(ib, here.board) orelse return error.NoPlainScreen;
+    try testing.expectEqual(here.bitmap, plain_here.bitmap);
+    try testing.expectEqual(here.bitmap, here.board.showing.?);
+    try testing.expectEqual(shownPixel(board, 10, 20), here.pixel(10, 20));
+    try testing.expect(it.ScreenToBoard(desk, here.board));
+    try testing.expect(desktop.own_bitmap);
+    try testing.expectEqual(@as(i32, 64), desktop.width);
+    try testing.expectEqual(desktop.bitmap, here.board.showing.?);
+    try testing.expectEqual(desktop, _kscreen.frontOn(ib, desktop.display).?);
+    try testing.expectEqual(lit, board.showing.?);
+    try testing.expectEqual(@as(usize, 2), plainScreens(ib));
+
+    // A screen asking for another mode is the board's first: the plain
+    // screen gives way, and the board is put in that mode. Closed, the
+    // board is left with none, and is shown a plain one again, in the
+    // mode it is in.
+    const small = it.OpenScreenTagList(&[_]TagItem{
+        .{ .tag = sc.SA_Board, .data = @intFromPtr(board) }, .{ .tag = sc.SA_BoardMode, .data = half }, .{},
+    }).?;
+    const small_s: *_kscreen.Screen = @ptrCast(@alignCast(small));
+    try testing.expect(plainOn(ib, board) == null);
+    try testing.expectEqual(@as(i32, 24), small_s.width);
+    try testing.expect(!small_s.own_bitmap);
+    try testing.expectEqual(half, board.info.mode_id);
+    try testing.expectEqual(small_s.bitmap, board.showing.?);
+    try testing.expect(it.CloseScreen(small));
+    try testing.expect(_kscreen.displayOf(ib, board) == null);
+    _plain.fill(ib);
+    const plain_again = plainOn(ib, board) orelse return error.NoPlainScreen;
+    try testing.expectEqual(@as(i32, 24), plain_again.width);
+    const small_lit = plain_again.bitmap;
+
+    // A board that goes takes its plain screen with it; nothing comes to
+    // the first board, where the desktop stays in front of its own.
+    fake.removeDevice(state, board_device);
+    _follow.follow(ib);
+    try testing.expect(_kscreen.displayOf(ib, board) == null);
+    try testing.expectEqual(@as(usize, 1), plainScreens(ib));
+    try testing.expectEqual(desktop.bitmap, here.board.showing.?);
+    try testing.expectEqual(plain_here, plainOn(ib, here.board).?);
+
+    // The desktop closed: the plain screen shows. Only intuition closes
+    // that one.
+    try testing.expect(it.CloseScreen(desk));
+    try testing.expectEqual(here.bitmap, here.board.showing.?);
+    plain_here.plain = false;
+    try testing.expect(it.CloseScreen(@ptrCast(plain_here)));
+    away.info.flags &= ~sdk.rtg.boards.RTGBF_NO_DISPLAY;
+    rb.FreeBitMap(small_lit);
     here.down(ib);
     try tearDown(ib);
 }

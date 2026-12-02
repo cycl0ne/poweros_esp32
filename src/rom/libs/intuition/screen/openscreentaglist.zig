@@ -78,7 +78,12 @@ const unlock = _screen.unlock;
 /// the one its settings line names, else it keeps the mode it is in -
 /// a board that shows nothing yet is lit in the mode its monitor
 /// prefers. A board with screens on it stays in its mode: every screen
-/// there is its size, whatever mode it asks for.
+/// there is its size, whatever mode it asks for. A monitor that shows
+/// only intuition's plain screen - the one it keeps on a monitor that
+/// has no other - counts as one with no screen for a screen asking for
+/// another mode: the plain screen goes, and comes back once the monitor
+/// is left with none. Without `SA_BoardMode`, a screen opens in front of
+/// it, in the board's mode.
 ///
 /// The display is painted in `BACKGROUNDPEN`, and the title bar -
 /// `BARBLOCKPEN`, the title in `BARDETAILPEN`, a `BARTRIMPEN` line under
@@ -309,6 +314,8 @@ pub fn OpenScreenTagList(ib: *IntuitionBase, tags: ?[*]const TagItem) ?*Screen {
     // asked to open behind them.
     if (ub.GetTagData(sc.SA_Behind, 0, tags) != 0) {
         ib.sys_base.AddTail(@ptrCast(&ib.screen_list), @ptrCast(&s.node));
+        // Still in front of a plain screen there.
+        @import("_plain.zig").behind(ib);
     } else {
         ib.sys_base.AddHead(@ptrCast(&ib.screen_list), @ptrCast(&s.node));
     }
@@ -374,7 +381,8 @@ const Place = struct {
 ///
 /// A mode `SA_BoardMode` asks for is one the board must have, and it is
 /// the board's mode only where no screen is on it: a display with screens
-/// keeps the mode it is in.
+/// keeps the mode it is in. One whose only screen is its plain one gives
+/// it up for another mode (`_plain.giveWay`).
 fn findPlace(ib: *IntuitionBase, tags: ?[*]const TagItem) error{ NoMonitor, UnknownMode, NotAvailable, NoMem }!Place {
     const gb = ib.graphics_base;
     const rb = ib.rtg_base orelse return error.NoMonitor;
@@ -384,6 +392,11 @@ fn findPlace(ib: *IntuitionBase, tags: ?[*]const TagItem) error{ NoMonitor, Unkn
         asked_mode = try modeOf(ib, rb, board, @truncate(item.data));
         break :mode &asked_mode;
     } else null;
+    if (asked) |mode| {
+        if (displayOf(ib, board)) |shown| {
+            if (mode.id != board.info.mode_id) _ = @import("_plain.zig").giveWay(ib, shown);
+        }
+    }
 
     const display = displayOf(ib, board) orelse {
         const picture = try firstPicture(ib, board, asked);

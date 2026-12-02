@@ -31,6 +31,13 @@
 //! is, and its display shows it again; on a board that is gone it is not
 //! seen until it is closed.
 //!
+//! A plain screen (`_plain.zig`) never follows: one on a board that is
+//! gone is closed first, one on the board that was the first stays
+//! there, and one on the first board stays behind the screens that come
+//! - which are made again in its size, as on any board with screens. The
+//! input task opens plain screens where boards are left without one
+//! once this is done.
+//!
 //! Every other display keeps its screens, whatever changed of its board:
 //! a mode set, a monitor that came or went. A board whose monitor is away
 //! keeps them where they are - off the desk, unseen - and shows them
@@ -72,6 +79,8 @@ pub fn follow(ib: *IntuitionBase) void {
     defer _screen.unlock(ib);
     const old_first = ib.first_board;
     ib.first_board = first;
+    // A gone board's plain screen goes with its board.
+    @import("_plain.zig").dropGone(ib);
     // The first board's display where it has screens. Else one is made
     // with the first screen moved there, its home the picture the board
     // shows, else what that screen brings along.
@@ -84,7 +93,7 @@ pub fn follow(ib: *IntuitionBase) void {
         if (n.succ == null) break;
         const s: *Screen = @ptrCast(@alignCast(n));
         const from = s.display;
-        if (from.board == first) continue;
+        if (from.board == first or s.plain) continue;
         // Every other display keeps its screens: only a board that is gone
         // and the one that was the first give theirs up.
         if (from.board.info.flags & rtg.boards.RTGBF_GONE == 0 and from.board != old_first) continue;

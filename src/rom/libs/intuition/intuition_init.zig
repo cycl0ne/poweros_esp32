@@ -336,7 +336,15 @@ pub const LIBRARY_VERSION = 1;
 /// sends the front screen of the pointer's display to the next monitor,
 /// the pointer with it; a screen dragged by its bar past an edge where
 /// another display meets goes over there, and the drag goes on.
-pub const LIBRARY_REVISION = 117;
+/// 118: a plain screen of intuition's own on every monitor that has no
+/// other once a screen is up (screen/_plain.zig): no bar, the screen
+/// pens' background, on the board's picture, behind every screen that
+/// comes; opened by the input task after a close, a move and a change of
+/// the boards; refused by CloseScreen and ScreenToBoard; it gives way to
+/// a screen asking for another mode, and closes with its board. The
+/// menu and middle buttons reach the active window only from its own
+/// display.
+pub const LIBRARY_REVISION = 118;
 const BUILD_DATE = "02.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

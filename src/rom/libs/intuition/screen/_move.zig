@@ -37,8 +37,14 @@
 //!
 //! **Refused**, with nothing changed: a display in another pixel format
 //! than the screen's - what the layers keep, and the pens of every
-//! RastPort on it, are in the screen's - and a board with no room or no
-//! memory for it.
+//! RastPort on it, are in the screen's - a board with no room or no
+//! memory for it, and a plain screen (`_plain.zig`), which stays on its
+//! monitor.
+//!
+//! A display left with no screen is shown a plain one: the input task is
+//! woken to open it (`_plain.owe`). One the screen comes to whose only
+//! screen is its plain one keeps it behind the screen, and the screen in
+//! a buffer of its own: it is shown in one change, drawn whole.
 //!
 //! A screen keeps the way its windows are drawn - each in a buffer of
 //! its own, or on the display - that the board it opened on chose
@@ -72,10 +78,10 @@ const held_step_us = 10_000;
 /// RESULT:
 /// True, also for a screen that is on the board already. False, with
 /// nothing changed: a board that is gone, a board that shows nothing and
-/// has no monitor to light, or what `onto` refuses.
+/// has no monitor to light, a plain screen, or what `onto` refuses.
 pub fn move(ib: *IntuitionBase, s: *Screen, board: *rtg.RtgBoard) bool {
     if (s.display.board == board) return true;
-    if (board.info.flags & rtg.boards.RTGBF_GONE != 0) return false;
+    if (s.plain or board.info.flags & rtg.boards.RTGBF_GONE != 0) return false;
     if (_screen.displayOf(ib, board)) |display| return onto(ib, s, display, true);
     const picture = @import("openscreentaglist.zig").firstPicture(ib, board, null) catch return false;
     const display = _screen.addDisplay(ib, board, picture) orelse return false;
@@ -191,10 +197,10 @@ fn along(start: i32, size: i32, near: i32, old_span: i32, new_span: i32) struct 
 
 /// The display a screen left, `old` the buffer it drew in there: the
 /// screen behind it shown, and the display off the desk with the last
-/// one. The display's home, where the screen drew in it, is painted black
-/// - no screen draws there now, and it is what the display shows with
-/// none. A board that is gone shows nothing. A buffer of the screen's
-/// own goes once nothing holds it.
+/// one - a plain screen comes there then. The display's home, where the
+/// screen drew in it, is painted black - no screen draws there now, and
+/// it is what the display shows with none. A board that is gone shows
+/// nothing. A buffer of the screen's own goes once nothing holds it.
 fn leave(ib: *IntuitionBase, from: *Display, old: *rtg.RtgBitMap, was_own: bool) void {
     const rb = ib.rtg_base orelse return;
     if (from.board.info.flags & rtg.boards.RTGBF_GONE != 0) {
@@ -205,6 +211,7 @@ fn leave(ib: *IntuitionBase, from: *Display, old: *rtg.RtgBitMap, was_own: bool)
     }
     if (was_own) letGo(ib, old);
     _screen.dropDisplay(ib, from);
+    @import("_plain.zig").owe(ib);
 }
 
 /// A buffer painted black, all of it: a display's home no screen is on.

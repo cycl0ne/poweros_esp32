@@ -32,6 +32,11 @@ const unlock = _screen.unlock;
 /// menu button and a screen's keyboard commands reach. Another display's
 /// front screen is reached through a window on it (`WA_Screen`).
 ///
+/// On a monitor that shows no screen of a program's, it is the plain
+/// screen intuition keeps there (since 1.118): no bar, no windows, always
+/// behind the others. It cannot be closed or moved, and sent to the back
+/// or brought to the front it stays where it is.
+///
 /// CONTEXT:
 /// - Waits: yes, for the screens' semaphore.
 /// - Interrupts: no.

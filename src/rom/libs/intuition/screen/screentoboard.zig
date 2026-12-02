@@ -30,8 +30,9 @@ const _move = @import("_move.zig");
 /// board that is not listed or has gone, a board that shows nothing and
 /// has no monitor to light, a display in another pixel format than the
 /// screen's, a board with no room or no memory for it, while a menu is
-/// up, and while the pointer holds something of the screen's - a window
-/// of it being dragged or sized, a border gadget pressed, its bar.
+/// up, while the pointer holds something of the screen's - a window of
+/// it being dragged or sized, a border gadget pressed, its bar - and for
+/// the plain screen intuition keeps on a monitor that has no other.
 ///
 /// BEHAVIOR:
 /// The screen is made again at the size of the screens on that display -
@@ -54,7 +55,9 @@ const _move = @import("_move.zig");
 /// smallest size was.
 ///
 /// The display it left shows the screen behind it there, or - none left
-/// - goes black and is off the desk.
+/// - goes black and is off the desk, and is shown a plain screen of
+/// intuition's own while other monitors show screens. A monitor that
+/// showed only such a screen keeps it behind the one that came.
 ///
 /// A buffer made with `SB_SCREEN_BITMAP` stands for the screen's own
 /// wherever it is: `ChangeScreenBuffer` shows the new one through it.

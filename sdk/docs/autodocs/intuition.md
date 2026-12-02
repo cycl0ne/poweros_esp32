@@ -1255,14 +1255,20 @@ fn CloseScreen(ib: *IntuitionBase, screen: ?*Screen) bool
 **RESULT**
 
 True when it closed, or `screen` was null. False, with the screen still
-open, while a public screen is locked by anyone.
+open, while a window is open on it, while a public screen is locked by
+anyone, and for a screen of
+intuition's own that a monitor with no other shows (`FrontScreen` may
+answer one).
 
 **BEHAVIOR**
 
 Its bar and LayerInfo go, and a font the screen opened for itself is
 closed. Its display shows the screen behind it, or - when it was the
 last - goes black. The buffer it drew in is given back to the display's
-memory for another screen.
+memory for another screen. A monitor left with no screen, while others
+still show one, is shown a plain screen of intuition's own - the
+screen pens' background, no bar - as soon as intuition's task gets to
+it.
 
 **CONTEXT**
 
@@ -1278,7 +1284,7 @@ LayerInfo and DrawInfo - are gone.
 
 **NOTES**
 
-- It will refuse while windows are open on it, once there are windows.
+- The windows on it are closed first, by whoever opened them.
 
 **BUGS**
 
@@ -3047,6 +3053,11 @@ brought forward there, the newest screen opened there without
 whose buffer the display shows from the top down, and the one the
 menu button and a screen's keyboard commands reach. Another display's
 front screen is reached through a window on it (`WA_Screen`).
+
+On a monitor that shows no screen of a program's, it is the plain
+screen intuition keeps there (since 1.118): no bar, no windows, always
+behind the others. It cannot be closed or moved, and sent to the back
+or brought to the front it stays where it is.
 
 **CONTEXT**
 
@@ -5728,7 +5739,12 @@ screen on a board puts it in the mode `SA_BoardMode` asks for, else
 the one its settings line names, else it keeps the mode it is in -
 a board that shows nothing yet is lit in the mode its monitor
 prefers. A board with screens on it stays in its mode: every screen
-there is its size, whatever mode it asks for.
+there is its size, whatever mode it asks for. A monitor that shows
+only intuition's plain screen - the one it keeps on a monitor that
+has no other - counts as one with no screen for a screen asking for
+another mode: the plain screen goes, and comes back once the monitor
+is left with none. Without `SA_BoardMode`, a screen opens in front of
+it, in the board's mode.
 
 The display is painted in `BACKGROUNDPEN`, and the title bar -
 `BARBLOCKPEN`, the title in `BARDETAILPEN`, a `BARTRIMPEN` line under
@@ -7022,7 +7038,8 @@ Nothing.
 It goes behind every other screen of its display, and the display shows
 the one that is now in front from the start of the next frame. Nothing
 is copied, and nothing of it is lost: it is shown as it was when it is
-brought forward again.
+brought forward again. The plain screen intuition keeps on a monitor
+stays behind it: a screen alone on its monitor stays in front.
 
 **CONTEXT**
 
@@ -7081,8 +7098,9 @@ that is there already. False, with the screen where it was, for a
 board that is not listed or has gone, a board that shows nothing and
 has no monitor to light, a display in another pixel format than the
 screen's, a board with no room or no memory for it, while a menu is
-up, and while the pointer holds something of the screen's - a window
-of it being dragged or sized, a border gadget pressed, its bar.
+up, while the pointer holds something of the screen's - a window of
+it being dragged or sized, a border gadget pressed, its bar - and for
+the plain screen intuition keeps on a monitor that has no other.
 
 **BEHAVIOR**
 
@@ -7106,7 +7124,9 @@ spanning a side may be as small as the new span there, whatever its
 smallest size was.
 
 The display it left shows the screen behind it there, or - none left
-- goes black and is off the desk.
+- goes black and is off the desk, and is shown a plain screen of
+intuition's own while other monitors show screens. A monitor that
+showed only such a screen keeps it behind the one that came.
 
 A buffer made with `SB_SCREEN_BITMAP` stands for the screen's own
 wherever it is: `ChangeScreenBuffer` shows the new one through it.

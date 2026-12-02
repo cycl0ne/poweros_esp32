@@ -151,6 +151,10 @@ pub const Screen = extern struct {
     draggable: bool = true,
     /// Whether it never shares its display (`SA_Exclusive`).
     exclusive: bool = false,
+    /// Whether it is intuition's own, on a monitor that had no other
+    /// screen (`_plain.zig`): always behind every other screen of its
+    /// display, and never closed or moved by a program.
+    plain: bool = false,
     /// A row of its background pen, as wide as its display, and a
     /// RastPort over it: what shows above it, pulled down, where no
     /// screen is behind it (`blankOf`). Made the first time it is needed.
@@ -527,11 +531,14 @@ pub fn moveTo(ib: *IntuitionBase, s: *Screen, top: i32) void {
 }
 
 /// A screen to the front of the list, or to the back, and its display
-/// showing whichever is now its front.
+/// showing whichever is now its front. A display's plain screen stays
+/// behind its others (`_plain.behind`): one brought to the front, or one
+/// sent behind it, changes nothing that shows.
 pub fn restack(ib: *IntuitionBase, s: *Screen, to_front: bool) void {
     const sys = ib.sys_base;
     sys.Remove(@ptrCast(&s.node));
     if (to_front) sys.AddHead(@ptrCast(&ib.screen_list), @ptrCast(&s.node)) else sys.AddTail(@ptrCast(&ib.screen_list), @ptrCast(&s.node));
+    @import("_plain.zig").behind(ib);
     showFront(ib, s.display);
 }
 

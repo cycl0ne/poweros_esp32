@@ -198,6 +198,9 @@ pub const State = extern struct {
     /// the first board (screen/_follow.zig).
     boards_mask: u32 = 0,
     boards_notify: ?*sdk.rtg.RtgNotify = null,
+    /// The signal the input task is woken with to look for monitors with
+    /// no screen (screen/_plain.zig): a screen closed or left a display.
+    plain_mask: u32 = 0,
     /// A gadget of a window that never takes the activation, pressed
     /// beside whatever has the input, and its window; and whether the
     /// release of a press it was done with at once is still to come.
@@ -490,10 +493,18 @@ fn inputTask(sys: *ExecBase) callconv(.c) void {
             st.boards_notify = rb.AddRtgNotify(sys.FindTask(null).?, st.boards_mask);
             if (st.boards_notify == null) st.boards_mask = 0;
         }
+        // And to see that every monitor shows a screen: at once, as the
+        // first screen is up, then whenever one may be left without.
+        const plain_signal = sys.AllocSignal(-1);
+        if (plain_signal >= 0) {
+            st.plain_mask = @as(u32, 1) << @intCast(plain_signal);
+            _ = sys.SetSignal(st.plain_mask, st.plain_mask);
+        }
     }
     while (true) {
-        const got = sys.Wait(st.mask | verify_mask | st.refresh_mask | size_mask | st.fade_mask | st.boards_mask);
+        const got = sys.Wait(st.mask | verify_mask | st.refresh_mask | size_mask | st.fade_mask | st.boards_mask | st.plain_mask);
         if (got & st.boards_mask != 0) @import("../screen/_follow.zig").follow(ib);
+        if (got & (st.boards_mask | st.plain_mask) != 0) @import("../screen/_plain.zig").fill(ib);
         if (got & verify_mask != 0) {
             _window.lock(ib);
             verify.poll(ib);
@@ -1950,14 +1961,20 @@ fn focus(ib: *IntuitionBase, o: ?*Object) void {
 }
 
 /// The menu and middle buttons: told to the active window, wherever the
-/// pointer is. The menu button pressed is the window's with WA_RMBTrap, and
-/// otherwise the menus' - unless the select button is already doing
-/// something - and let go is always told.
+/// pointer is on its display. On another display they are that one's,
+/// where no window is active, and nothing is told - the pointer stays
+/// there while one is held, so its letting go is not told either. The
+/// menu button pressed is the window's with WA_RMBTrap, and otherwise the
+/// menus' - unless the select button is already doing something - and
+/// let go is always told.
 fn otherButton(ib: *IntuitionBase, e: *const InputEvent) void {
     const code = e.code;
     const w = ib.active_window orelse return;
     // The menu button takes a popup down, and does nothing else.
     if (code == ie.IECODE_RBUTTON and dismissPopup(ib)) return;
+    if (stateOf(ib).disp_board) |board| {
+        if (board != w.screen.display.board) return;
+    }
     // A requester up takes the menu button from the window, and from its
     // menus, unless it is a noisy one.
     if (w.first_request) |req| {

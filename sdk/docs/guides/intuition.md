@@ -72,6 +72,23 @@ forward or covered by an alert on one display leaves the others as
 they are. `GetScreenAttrs` answers a screen's board, its name and its
 mode.
 
+Once a screen is up, every monitor shows one. A monitor no screen is
+on is shown a plain screen of intuition's own: no bar, nothing on it,
+the screen pens' background, in the mode a first screen there would
+take, on the picture the board already has. It keeps the monitor lit
+and makes its display a place on the desk, where the pointer can go
+and screens can be moved to. It stays behind every screen that comes
+there - one opened there, even with `SA_Behind`, or moved there, comes
+in front of it, in the board's mode and a buffer of its own, and
+`ScreenToBack` leaves a screen alone on its monitor in front - and
+shows again when they leave. A screen that asks for another mode
+(`SA_BoardMode`) is the board's first instead: the plain screen gives
+way, and comes back once the monitor is left with no screen. A
+monitor left with none - its last screen closed or moved away - is
+shown one by intuition's task a moment later. `FrontScreen` answers
+it where it is all its monitor shows; `CloseScreen` and `ScreenToBoard`
+refuse it, and it goes with its board.
+
 The displays stand on one desk. Each stands where its board's settings
 line places it - `PLACE=x,y`, its top left in pixels: `Rtg amd.2 SET
 PLACE=0,1440` puts it below a 2560x1440 display at 0,0 - and those
