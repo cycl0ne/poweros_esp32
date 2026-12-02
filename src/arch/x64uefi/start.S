@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
  * The entry point of an x86-64 machine started by UEFI firmware, the 256
- * interrupt vectors, and a call on another stack.
+ * interrupt vectors, a call on another stack and a task exception's first
+ * instructions.
  *
  * The firmware does not start this code: the stub does
  * (src/boot/uefi/stub.zig). The stub asks the firmware for the machine,
@@ -297,6 +298,21 @@ x64_call_on_stack:
     popq    %rbp
     ret
     .size x64_call_on_stack, . - x64_call_on_stack
+
+/*
+ * A task exception's first two instructions (context.zig, pushException).
+ * Its stack is the task's, below the task's frame, which the kernel was
+ * still running on while the exception's frame was made: so the return
+ * address of zero a task's code finds at the top of its stack is pushed
+ * here, and the exception's entry, in RAX, is gone on to as if called.
+ */
+    .section .text.x64_exception_start, "ax"
+    .global x64_exception_start
+    .type x64_exception_start, %function
+x64_exception_start:
+    pushq   $0
+    jmpq    *%rax
+    .size x64_exception_start, . - x64_exception_start
 
 /*
  * Another core's way in, in two pieces.

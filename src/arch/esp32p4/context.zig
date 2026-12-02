@@ -7,6 +7,7 @@
 const std = @import("std");
 const cpu = @import("cpu.zig");
 const exec = @import("../../rom/libs/exec/exec.zig");
+const exec_base = @import("../../rom/libs/exec/exec_base.zig");
 const trap = @import("trap.zig");
 
 pub const hardware: exec.TaskHardware = .{
@@ -30,6 +31,12 @@ export var task_leaving: [2]usize = .{ 0, 0 };
 fn initContext(stack_upper: usize, entry: *const anyopaque, arg: *anyopaque) *anyopaque {
     const sp = std.mem.alignBackward(usize, stack_upper, 16);
     const frame: *trap.Frame = @ptrFromInt(sp - trap.frame_offset);
+    fillContext(frame, sp, entry, arg);
+    return frame;
+}
+
+/// `frame` made a first context: `entry(arg)` on the stack from `sp` down.
+fn fillContext(frame: *trap.Frame, sp: usize, entry: *const anyopaque, arg: *anyopaque) void {
     frame.* = std.mem.zeroes(trap.Frame);
     frame.mepc = @intCast(@intFromPtr(entry));
     frame.mstatus = cpu.MSTATUS_MPP_M | cpu.MSTATUS_MPIE | cpu.MSTATUS_FS_INITIAL;
@@ -37,8 +44,11 @@ fn initContext(stack_upper: usize, entry: *const anyopaque, arg: *anyopaque) *an
     frame.x[2] = @intCast(sp);
     frame.x[1] = 0; // return address: entry never returns
     frame.x[10] = @intCast(@intFromPtr(arg));
-    return frame;
 }
+
+/// Each core's first context of a task exception (`pushException`), one a
+/// core. Internal memory (.bss).
+var exception_frames: [2]trap.Frame = undefined;
 
 extern fn riscv_call_on_stack(stack_upper: usize, code: *const anyopaque, arg: ?*anyopaque) callconv(.c) i32;
 
@@ -60,8 +70,18 @@ fn idle() void {
 /// A task exception: a first context as for a new task, whose stack starts
 /// right below the frame of where the task was, so that frame stays
 /// untouched.
+///
+/// The context itself is the core's own, not on the task's stack: exec
+/// pushes an exception on the way into a task, which this core resumes
+/// straight away, and the task may be the one the core was interrupted in
+/// - its frame is `context`, and the kernel is running right below it, on
+/// the same stack, until the resume. A context there would be written over
+/// the kernel's own frames. The resume reads every register from the
+/// context with the interrupts off, so nothing else needs it after.
 fn pushException(context: *anyopaque, entry: *const anyopaque) *anyopaque {
-    return initContext(@intFromPtr(context), entry, context);
+    const frame = &exception_frames[exec_base.coreId()];
+    fillContext(frame, std.mem.alignBackward(usize, @intFromPtr(context), 16), entry, context);
+    return frame;
 }
 
 /// The kernel drops the exception's context and resumes `context`.

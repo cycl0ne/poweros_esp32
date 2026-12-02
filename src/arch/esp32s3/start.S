@@ -491,9 +491,11 @@ _user_exception:
     and     a12, a12, a12
     rotw    4
 
-    /* The other task: its stack pointer is FRAME_OFFSET above its frame,
-       and all of its older windows are on its stack. */
-    addi    a1, a6, FRAME_OFFSET
+    /* The other task: its stack pointer is the one in its frame -
+       FRAME_OFFSET above a frame on its stack; the first frame of a task
+       exception is the core's own (context.zig) - and all of its older
+       windows are on its stack. */
+    l32i    a1, a6, F_A(1)
     mov     a4, a6
     rsr     a5, windowbase
     movi    a6, 1

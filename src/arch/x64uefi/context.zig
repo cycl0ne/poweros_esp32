@@ -11,6 +11,10 @@
 //! happened instead of wandering off - and with the stack pointer where a
 //! called function expects to find it. The frame itself sits below that,
 //! on sixteen bytes, which is what FXRSTOR wants of the SSE state in it.
+//! A task exception starts the same way, from a frame of its core's own:
+//! the stack below the task's frame is still the kernel's while that frame
+//! is made, so the exception's first instruction pushes the zero
+//! (`pushException`).
 //!
 //! **The SSE state of a task that has not run yet** is not all zeroes: a
 //! zeroed control word would leave every floating-point exception unmasked
@@ -45,12 +49,19 @@ pub var hardware: exec.TaskHardware = .{
 export var task_leaving_at: [*]usize = &one_leaving;
 var one_leaving: [1]usize = .{0};
 
+/// Each core's first context of a task exception (`pushException`), as
+/// many as the machine has cores; one core's worth until the cores' tables
+/// are laid out.
+var exception_frames_at: [*]trap.Frame = &one_exception_frame;
+var one_exception_frame: [1]trap.Frame = undefined;
+
 /// This chip's share of the cores' tables.
 pub fn layTables(bump: *coretables.Bump, count: u32) void {
     if (bump.take(usize, count)) |at| {
         task_leaving_at = at;
         hardware.leaving = at[0..count];
     }
+    if (bump.take(trap.Frame, count)) |at| exception_frames_at = at;
 }
 
 /// RFLAGS of a task that has not run yet: bit 1 is always set, and the
@@ -75,6 +86,13 @@ fn initContext(stack_upper: usize, entry: *const anyopaque, arg: *anyopaque) *an
     const sp = top - 8;
     @as(*volatile usize, @ptrFromInt(sp)).* = 0; // a return from entry faults at 0
     const frame: *trap.Frame = @ptrFromInt(std.mem.alignBackward(usize, sp - trap.frame_offset, 16));
+    fillContext(frame, sp, entry, arg);
+    return frame;
+}
+
+/// `frame` made a first context: `entry(arg)` with the stack pointer at
+/// `sp`, this core's interrupts on and the SSE state as new.
+fn fillContext(frame: *trap.Frame, sp: usize, entry: *const anyopaque, arg: *anyopaque) void {
     frame.* = std.mem.zeroes(trap.Frame);
     frame.rip = @intFromPtr(entry);
     frame.cs = desc.GDT_CODE;
@@ -85,8 +103,11 @@ fn initContext(stack_upper: usize, entry: *const anyopaque, arg: *anyopaque) *an
     frame.rbp = 0; // the frame-pointer chain ends here
     writeWord(frame, FX_FCW, FCW_START);
     writeLong(frame, FX_MXCSR, MXCSR_START);
-    return frame;
 }
+
+/// A task exception's first instructions (start.S): the return address of
+/// zero pushed, and on to the entry in RAX.
+extern const x64_exception_start: u8;
 
 fn writeWord(frame: *trap.Frame, at: usize, value: u16) void {
     frame.fx[at] = @truncate(value);
@@ -124,8 +145,25 @@ fn idle() void {
 /// A task exception: a first context as for a new task, whose stack starts
 /// right below the frame of where the task was, so that frame stays
 /// untouched.
+///
+/// The context itself is the core's own, not on the task's stack: exec
+/// pushes an exception on the way into a task, which this core resumes
+/// straight away, and the task may be the one the core was interrupted in
+/// - its frame is `context`, and the kernel is running right below it, on
+/// the same stack, until the resume. A context there would be written over
+/// the kernel's own frames, and so would the return address of zero a new
+/// task's stack starts with: until the resume, the word below the frame
+/// holds the return address of the kernel's own call. So the exception
+/// starts at x64_exception_start, which pushes the zero onto the
+/// exception's stack and goes on to `entry`, in RAX. The resume reads every
+/// register from the context with the interrupts masked - a non-maskable
+/// interrupt or a machine check comes on a stack of the core's own - so
+/// nothing else needs it after.
 fn pushException(context: *anyopaque, entry: *const anyopaque) *anyopaque {
-    return initContext(@intFromPtr(context), entry, context);
+    const frame = &exception_frames_at[exec_base.coreId()];
+    fillContext(frame, std.mem.alignBackward(usize, @intFromPtr(context), 16), &x64_exception_start, context);
+    frame.rax = @intFromPtr(entry);
+    return frame;
 }
 
 /// The kernel drops the exception's context and resumes `context`.
