@@ -589,7 +589,9 @@ pub const RtgBoardOps = extern struct {
     /// as the board joins the list, and on the library's own when the
     /// driver said `MonitorChanged` - with the board's lock held; it may
     /// wait. RTGERR_OK, or why nothing can be said: the monitor is then
-    /// taken as not there. Null: a panel, which is always there.
+    /// taken as not there. Where it senses a monitor it cannot read yet
+    /// it sets `RtgDetect.again`, and is asked again a while later. Null:
+    /// a panel, which is always there.
     detect: ?*const fn (*RtgBoard, *modes.RtgDetect) callconv(.c) i32 = null,
     /// Whether the board can make these timings - its clock, its link,
     /// what its registers hold: RTGERR_OK if it can. The library asks it

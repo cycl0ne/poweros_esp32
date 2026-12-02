@@ -131,7 +131,9 @@
 //! socket the adaptor for HDMI or DVI on it, which the board keeps. On a
 //! USB-C socket with a monitor sensed the display controller is asked
 //! first whether the socket is in DisplayPort's alternate mode, until it
-//! is, and with how many lanes (`usbSocket`). Of
+//! is, and with how many lanes (`usbSocket`); a socket not in it after
+//! 200 ms, and a monitor sensed whose EDID does not answer, have the
+//! library look again a while later (`RtgDetect.again`). Of
 //! the timings the monitor names, `check_mode` takes the one the pipe
 //! scans and, once the display controller runs, every other the pipe can
 //! make (`mode.zig`) on a link that is TMDS - an HDMI or DVI connector,
@@ -334,8 +336,8 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 51;
-const BUILD_DATE = "01.12.2026";
+const REVISION = 52;
+const BUILD_DATE = "02.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ VERSION, REVISION }) ++
@@ -2900,7 +2902,8 @@ const dp_mode_ask_us: u64 = 10_000;
 /// as a socket comes into the mode some time after its monitor's
 /// hot-plug line is up - then two lanes where USB shares the socket,
 /// four where DisplayPort has it all. Out of the mode after the 200 ms,
-/// nothing is on it, and that is said on the log, as is a wait. Four
+/// nothing is on it yet - the look asks the library to look again
+/// (`monitor.detect`) - and that is said on the log, as is a wait. Four
 /// lanes on any other connector, where nothing is sensed, and where the
 /// controller does not run or does not answer. The controller's lock is
 /// held for each question alone.

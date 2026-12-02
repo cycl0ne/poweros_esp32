@@ -873,7 +873,9 @@ is on on its socket, and then whether DisplayPort has all four lanes or
 two beside USB. The board's look at a USB-C socket with a monitor
 sensed asks the same first - a tick apart, for 200 ms at the most - until
 the socket is in DisplayPort's mode; a socket still out of it has
-nothing on it, which the log says, and a link on a socket USB shares
+nothing on it yet, which the log says, and is looked at again a while
+later, as a socket can come into the mode later than that; a link on a
+socket USB shares
 has two lanes at the most. A USB-C cable without the side-band wires still brings
 the socket into DisplayPort's mode and its hot-plug line up - both go
 over the configuration wire - but the sink's AUX channel, which runs on
@@ -1359,7 +1361,13 @@ that finds it, and the EDID of a monitor that gave none is asked for at
 three looks, not at every one (`asked.edid_max` is 0 after that). A
 monitor whose EDID the last look kept need not be read again: the
 library's buffer still holds it, and `asked.edid_known` says how many
-bytes, which the driver may answer as `asked.edid_size`. `check_mode(board, timings)` says whether the
+bytes, which the driver may answer as `asked.edid_size`. A driver that
+senses a monitor it cannot read yet - a socket not yet in the mode its
+link needs, an EDID that does not answer yet - says so (`asked.again`):
+where no frames look at the connector, the library looks again a
+quarter of a second later, then twice as long after each look, six
+times at most, and the log says when the monitor answered or that it
+never did. `check_mode(board, timings)` says whether the
 board can make a timing - its clock, what its registers hold - and is
 asked of every timing the monitor names. The description says which
 pixel format a monitor's modes are made in (`RtgBoardSpec.format`). The
@@ -1882,7 +1890,9 @@ senses a monitor and its EDID - on HDMI and DVI over the DDC line by
 the display engine's I2C engine, on DisplayPort by I2C over the line's
 AUX channel, 16 bytes at a time - so `C:Rtg` and
 `GetBoardMonitor` name the monitor; a monitor plugged in or pulled out
-raises the line's interrupt, which has the library look again. On
+raises the line's interrupt, which has the library look again, and a
+monitor the line senses whose EDID does not answer yet is looked at
+again a while later (`asked.again`). On
 DisplayPort the socket's pins are sensed first: a DisplayPort sink
 holds the DDC line's clock pin low, an adaptor for HDMI or DVI (dual
 mode) pulls it up, and behind an adaptor the monitor is read over the

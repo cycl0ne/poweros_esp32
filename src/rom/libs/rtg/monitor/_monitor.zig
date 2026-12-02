@@ -23,6 +23,18 @@
 //! try holds the connector for as long as its DDC takes to give up. A
 //! board that does not show takes every look as it is.
 //!
+//! **A monitor not ready yet**: a driver may sense a monitor it cannot
+//! read yet - a USB-C socket that comes into the mode its link needs
+//! some time after the monitor's hot-plug line is up, an EDID that does
+//! not answer yet - and say so (`RtgDetect.again`). On a connector no
+//! frames look at nothing else would look again while the line stays
+//! up, so the library does: a quarter of a second later, then twice as
+//! long after each look, six times at most - 15.75 s in all - until a
+//! look finds the monitor ready, or finds nothing. Something happening
+//! at the connector starts the looks over. The log says when such a
+//! monitor answered, or that it never did. The monitor task waits for
+//! whichever comes first: a board marked, or the next such look.
+//!
 //! **What a look does** (`look`), with the board's lock held: `detect`
 //! is called with the library's buffer, the EDID's first block is held to
 //! its header and its sum, and what the monitor says of itself is kept
@@ -99,6 +111,13 @@ pub const State = struct {
     /// monitor there gave no EDID.
     settling: u32 = 0,
     misses: u32 = 0,
+    /// The looks the driver asked to be made again (`RtgDetect.again`):
+    /// when the next is due, by the system's uptime in microseconds - 0
+    /// for none - how many have been set since the connector last
+    /// changed, and when the first look that asked was.
+    again_at_us: u64 = 0,
+    again_looks: u32 = 0,
+    again_from_us: u64 = 0,
 };
 
 /// How many looks in a row a monitor come or gone on a connector looked
@@ -107,6 +126,13 @@ const settle_looks = 2;
 /// At how many looks in a row the EDID of a monitor that gave none is
 /// asked for while its board shows.
 const edid_tries = 3;
+/// A look the driver asks to be made again is made a quarter of a second
+/// later, and each next one twice as long after the last, six at most: a
+/// socket comes into its link's mode, and an EDID answers, well within a
+/// second as a rule, and six looks reach past fifteen seconds for the
+/// slowest while asking the connector no more than seven times in all.
+const again_first_us: u64 = 250_000;
+const again_most = 6;
 
 /// The monitor task's name and priority: above the programs that draw,
 /// below the tasks that move what is drawn.
@@ -356,7 +382,8 @@ pub fn renew(rb: *RtgBase, board: *rtg.RtgBoard) void {
 /// A board's connector looked at: `detect` asked, what the monitor says
 /// of itself kept, and the modes made again of what it names. Whether
 /// anything is other than the last look found it: where it is not,
-/// nothing is touched.
+/// nothing is touched. A driver that asks to be asked again has the next
+/// look set (`lookAgain`).
 ///
 /// INPUTS:
 /// - `rb` - the library.
@@ -372,14 +399,19 @@ fn look(rb: *RtgBase, board: *rtg.RtgBoard) bool {
     const was_present = state.info.flags & monitors.RTGMON_PRESENT != 0;
     const room: u32 = if (polled and state.misses >= edid_tries) 0 else monitors.RTG_EDID_MAX;
     var present = false;
+    var again = false;
     var size: u32 = 0;
     var asked: rtg.RtgDetect = .{ .edid = state.edid, .edid_max = room, .edid_known = state.info.edid_size };
     if (detect(board, &asked) == err.RTGERR_OK) {
         present = asked.present != 0;
+        again = asked.again != 0;
         // Whole blocks, and no more than there was room for; none of a
         // monitor that is not there.
         if (present) size = @min(asked.edid_size, room) / monitors.RTG_EDID_BLOCK * monitors.RTG_EDID_BLOCK;
     }
+    // A monitor the driver could not read yet is looked at again, where
+    // no frames look.
+    lookAgain(rb, board, state, again and !polled, present);
     if (polled and present != was_present) {
         state.settling += 1;
         // What stands is answered until the change has settled. A
@@ -406,6 +438,44 @@ fn look(rb: *RtgBase, board: *rtg.RtgBoard) bool {
     }
     remake(rb, board);
     return true;
+}
+
+/// The next look a driver asked for, set (`RtgDetect.again`): a quarter
+/// of a second after the first look that asked, each next one twice as
+/// long after the last, `again_most` at most; the log says how the looks
+/// ended, with a monitor that answered or one that never did.
+///
+/// INPUTS:
+/// - `rb` - the library.
+/// - `board` - the board, its lock held.
+/// - `state` - its monitor's state.
+/// - `again` - whether the look just made asks to be made again.
+/// - `present` - whether it found a monitor.
+fn lookAgain(rb: *RtgBase, board: *rtg.RtgBoard, state: *State, again: bool, present: bool) void {
+    const sys = rb.sys_base;
+    const now = sys.UptimeUs();
+    const name = board.node.name orelse "a board";
+    if (!again) {
+        if (state.again_looks != 0 and present) {
+            exec.kprintf(sys, "rtg.library: the monitor on %s answered %u ms after the first look\n", .{ name, msSince(state.again_from_us, now) });
+        }
+        state.again_looks = 0;
+        state.again_at_us = 0;
+        return;
+    }
+    if (state.again_looks == 0) state.again_from_us = now;
+    if (state.again_looks >= again_most) {
+        exec.kprintf(sys, "rtg.library: the monitor on %s did not answer, looked at for %u ms\n", .{ name, msSince(state.again_from_us, now) });
+        state.again_at_us = 0;
+        return;
+    }
+    state.again_at_us = now + (again_first_us << @intCast(state.again_looks));
+    state.again_looks += 1;
+}
+
+/// The whole milliseconds from `from_us` to `now_us`.
+fn msSince(from_us: u64, now_us: u64) u32 {
+    return @intCast(@min((now_us -| from_us) / 1000, 0xFFFF_FFFF));
 }
 
 /// A board's monitor read for the first time, as the board joins the
@@ -452,11 +522,12 @@ pub fn free(rb: *RtgBase, board: *rtg.RtgBoard) void {
 /// - `board` - the board whose connector something happened at.
 ///
 /// CONTEXT:
-/// From an interrupt or a task: a flag written and a task signalled.
+/// From an interrupt or a task: a flag written and the task's waitable
+/// signalled.
 pub fn mark(rb: *RtgBase, board: *rtg.RtgBoard) void {
     const state = boards.privateOf(board).monitor orelse return;
     @atomicStore(bool, &state.changed, true, .release);
-    if (@atomicLoad(?*exec.Task, &rb.monitor_task, .acquire)) |task| rb.sys_base.Signal(task, exec.SIGF_SINGLE);
+    rb.sys_base.SignalWaitable(&rb.monitor_wake);
 }
 
 /// One board whose driver said its monitor changed, looked at: its
@@ -487,9 +558,9 @@ fn serve(rb: *RtgBase, board: *rtg.RtgBoard) bool {
     return true;
 }
 
-/// Every board whose driver said its monitor changed is looked at, and
-/// the tasks that asked are told of each. What the monitor task does
-/// each time it is woken.
+/// Every board whose driver said its monitor changed, and every board
+/// whose look made again is due, is looked at, and the tasks that asked
+/// are told of each. What the monitor task does each time it is woken.
 ///
 /// INPUTS:
 /// - `rb` - the library.
@@ -500,20 +571,30 @@ fn serve(rb: *RtgBase, board: *rtg.RtgBoard) bool {
 pub fn service(rb: *RtgBase) void {
     const sys = rb.sys_base;
     while (true) {
-        // The next board that was marked, found with the list held still.
-        var marked: ?*rtg.RtgBoard = null;
+        // The next board that was marked, or whose look made again is
+        // due, found with the list held still. Something that happened at
+        // the connector starts its looks made again over.
+        const now = sys.UptimeUs();
+        var picked: ?*rtg.RtgBoard = null;
         sys.ObtainSemaphore(&rb.board_lock);
         var node = rb.boards.first();
         while (node) |n| : (node = n.next()) {
             const board: *rtg.RtgBoard = @fieldParentPtr("node", n);
             const state = boards.privateOf(board).monitor orelse continue;
             if (@atomicRmw(bool, &state.changed, .Xchg, false, .acq_rel)) {
-                marked = board;
+                state.again_looks = 0;
+                state.again_at_us = 0;
+                picked = board;
+                break;
+            }
+            if (state.again_at_us != 0 and state.again_at_us <= now) {
+                state.again_at_us = 0;
+                picked = board;
                 break;
             }
         }
         sys.ReleaseSemaphore(&rb.board_lock);
-        const board = marked orelse return;
+        const board = picked orelse return;
         if (serve(rb, board)) {
             // Another monitor may have a line of its own: its mirror, its
             // brightness, its range, its place.
@@ -523,15 +604,45 @@ pub fn service(rb: *RtgBase) void {
     }
 }
 
-/// The monitor task: every board marked is looked at, then it waits to be
-/// woken again.
+/// How long the monitor task may wait before the next look a driver
+/// asked to be made again is due, in microseconds: 0 where one is due
+/// now, `exec.WAIT_FOREVER` where none is asked for.
+///
+/// INPUTS:
+/// - `rb` - the library.
+///
+/// CONTEXT:
+/// In a task; it takes the board list's lock.
+pub fn nextLookUs(rb: *RtgBase) u64 {
+    const sys = rb.sys_base;
+    var next: u64 = 0;
+    sys.ObtainSemaphore(&rb.board_lock);
+    var node = rb.boards.first();
+    while (node) |n| : (node = n.next()) {
+        const board: *rtg.RtgBoard = @fieldParentPtr("node", n);
+        const state = boards.privateOf(board).monitor orelse continue;
+        if (state.again_at_us != 0 and (next == 0 or state.again_at_us < next)) next = state.again_at_us;
+    }
+    sys.ReleaseSemaphore(&rb.board_lock);
+    if (next == 0) return exec.WAIT_FOREVER;
+    return next -| sys.UptimeUs();
+}
+
+/// The monitor task: every board marked, and every board whose look made
+/// again is due, is looked at; then it waits to be woken again, or until
+/// the next such look.
 fn taskCode(sys: *ExecBase) callconv(.c) void {
     const me = sys.FindTask(null).?;
     while (@atomicLoad(?*anyopaque, &me.user_data, .acquire) == null) _ = sys.Wait(exec.SIGF_SINGLE);
     const rb: *RtgBase = @ptrCast(@alignCast(me.user_data.?));
+    const wake = [_]*exec.Waitable{&rb.monitor_wake};
     while (true) {
+        // Reset before the boards are walked: a board marked meanwhile
+        // has the wait below answer at once.
+        sys.ResetWaitable(&rb.monitor_wake);
         service(rb);
-        _ = sys.Wait(exec.SIGF_SINGLE);
+        const wait_us = nextLookUs(rb);
+        if (wait_us != 0) _ = sys.WaitForAny(&wake, wake.len, wait_us);
     }
 }
 
@@ -823,6 +934,93 @@ test "two monitors in turn: the list made again, a mode's number kept, the task 
     try testing.expectEqual(@as(u32, 2), fixture.base(rb).GetBoardModes(board, null, 0));
 
     sys.FreeSignal(bit);
+    fixture.driverBase(rb).DeleteBoard(board);
+    try fixture.tearDown(rb);
+}
+
+test "a monitor not ready yet: looked at again a quarter second on, then twice as long, six times at most; taken once it answers" {
+    // The machine's clock, which stands still on the host: moved by the
+    // test.
+    const Clock = struct {
+        var now_us: u64 = 0;
+        fn uptimeUs() u64 {
+            return now_us;
+        }
+    };
+    const rb = try fixture.setUp();
+    defer fixture.kexec.deinit();
+    const clock_before = fixture.kexec.clock_hardware.*;
+    defer fixture.kexec.clock_hardware.* = clock_before;
+    Clock.now_us = 1_000_000;
+    fixture.kexec.clock_hardware.uptimeUs = &Clock.uptimeUs;
+    const fk = fixture.fakeOf(rb);
+    const board = try fixture.makeConnector(rb, fixture.portable_bytes, fixture.fake.mode_table.len);
+    // Nothing asked: the task waits for a mark alone.
+    try testing.expectEqual(exec.WAIT_FOREVER, nextLookUs(rb));
+
+    // The monitor taken off, and one put on that does not answer at the
+    // first two looks.
+    fk.monitor_there = false;
+    fixture.driverBase(rb).MonitorChanged(board);
+    service(rb);
+    try testing.expect(fixture.infoOf(rb, board).flags & rtg.boards.RTGBF_NO_DISPLAY != 0);
+    fk.monitor_there = true;
+    fk.not_ready_looks = 2;
+    const detects = fk.log.detects;
+    fixture.driverBase(rb).MonitorChanged(board);
+    service(rb);
+    // Not there yet, and looked at again a quarter of a second on - not
+    // a microsecond before.
+    try testing.expectEqual(detects + 1, fk.log.detects);
+    try testing.expect(fixture.infoOf(rb, board).flags & rtg.boards.RTGBF_NO_DISPLAY != 0);
+    try testing.expectEqual(@as(u64, 250_000), nextLookUs(rb));
+    Clock.now_us += 249_999;
+    service(rb);
+    try testing.expectEqual(detects + 1, fk.log.detects);
+    Clock.now_us += 1;
+    try testing.expectEqual(@as(u64, 0), nextLookUs(rb));
+
+    // Due: still not ready, and the next look twice as far on.
+    service(rb);
+    try testing.expectEqual(detects + 2, fk.log.detects);
+    try testing.expectEqual(@as(u64, 500_000), nextLookUs(rb));
+
+    // Due again: it answers, and is taken with its modes; nothing more is
+    // asked.
+    Clock.now_us += 500_000;
+    service(rb);
+    try testing.expectEqual(detects + 3, fk.log.detects);
+    try testing.expectEqual(@as(u32, 0), fixture.infoOf(rb, board).flags & rtg.boards.RTGBF_NO_DISPLAY);
+    try testing.expectEqual(@as(u32, 9), fixture.base(rb).GetBoardModes(board, null, 0));
+    try testing.expectEqual(exec.WAIT_FOREVER, nextLookUs(rb));
+
+    // One that never answers: the first look and six more, 15.75 s in
+    // all, then none until something happens at the connector, which
+    // starts them over.
+    fk.monitor_there = false;
+    fixture.driverBase(rb).MonitorChanged(board);
+    service(rb);
+    fk.monitor_there = true;
+    fk.not_ready_looks = 100;
+    const before = fk.log.detects;
+    const began = Clock.now_us;
+    fixture.driverBase(rb).MonitorChanged(board);
+    service(rb);
+    var looks: u32 = 0;
+    while (nextLookUs(rb) != exec.WAIT_FOREVER) : (looks += 1) {
+        try testing.expect(looks < again_most);
+        Clock.now_us += nextLookUs(rb);
+        service(rb);
+    }
+    try testing.expectEqual(@as(u32, again_most), looks);
+    try testing.expectEqual(before + 1 + again_most, fk.log.detects);
+    try testing.expectEqual(@as(u64, 15_750_000), Clock.now_us - began);
+    try testing.expect(fixture.infoOf(rb, board).flags & rtg.boards.RTGBF_NO_DISPLAY != 0);
+    fixture.driverBase(rb).MonitorChanged(board);
+    service(rb);
+    try testing.expectEqual(@as(u64, 250_000), nextLookUs(rb));
+
+    fk.not_ready_looks = 0;
     fixture.driverBase(rb).DeleteBoard(board);
     try fixture.tearDown(rb);
 }

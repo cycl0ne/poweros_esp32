@@ -276,17 +276,26 @@ pub fn present(engine: dcn.Engine, on: Connector) ?bool {
 /// kept in `on`, none where nothing is sensed, and a DisplayPort sink's
 /// capabilities and its repeaters', read before its EDID. Nothing is on
 /// a USB-C socket the board found out of DisplayPort's mode
-/// (`Connector.dp_off`). RTGERR_NOT_SUPPORTED where the board has no
-/// connector the BIOS lists.
+/// (`Connector.dp_off`) yet. A monitor the line senses that cannot be
+/// read yet - on such a socket, or one whose EDID does not answer - has
+/// the library look again a while later (`RtgDetect.again`).
+/// RTGERR_NOT_SUPPORTED where the board has no connector the BIOS lists.
 pub fn detect(engine: dcn.Engine, on: *Connector, into: *rtg.modes.RtgDetect) i32 {
     if (!on.found) return err.RTGERR_NOT_SUPPORTED;
     into.edid_size = 0;
     into.present = 0;
+    into.again = 0;
     on.adaptor = .{};
     on.receiver = @splat(0);
     on.repeaters = @splat(0);
     const sensed = present(engine, on.*);
-    if (sensed == false or on.dp_off) return err.RTGERR_OK;
+    if (sensed == false) return err.RTGERR_OK;
+    // A USB-C socket that senses its monitor before it is in
+    // DisplayPort's mode: nothing on it yet, and looked at again.
+    if (on.dp_off) {
+        into.again = 1;
+        return err.RTGERR_OK;
+    }
     on.adaptor = adaptorOn(engine, on.*);
     if (!readsOverI2c(on.*) and !readsOverAux(on.*)) {
         into.present = @intFromBool(sensed == true);
@@ -299,6 +308,9 @@ pub fn detect(engine: dcn.Engine, on: *Connector, into: *rtg.modes.RtgDetect) i3
     const bytes = readEdid(engine, on, into.edid[0..into.edid_max]);
     into.edid_size = bytes;
     into.present = @intFromBool(sensed == true or bytes != 0);
+    // A monitor sensed whose EDID does not answer yet - one that raises
+    // its hot-plug line before it reads - looked at again.
+    into.again = @intFromBool(sensed == true and bytes == 0);
     return err.RTGERR_OK;
 }
 

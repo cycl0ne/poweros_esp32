@@ -37,7 +37,10 @@ const _monitor = @import("_monitor.zig");
 /// the mode it is in, stays in that mode, showing what it showed, until
 /// a monitor that has the mode comes or it is shown in another. The
 /// board's `changes` are raised and the tasks that asked are told
-/// (`AddRtgNotify`).
+/// (`AddRtgNotify`). Where `detect` senses a monitor it cannot read yet
+/// (`RtgDetect.again`) and no frames look at the connector, the task
+/// looks again by itself: a quarter of a second later, then twice as long
+/// after each look, six times at most.
 ///
 /// A driver calls it from its hot-plug interrupt, or from a task of its
 /// own that looks at the port. Several calls before the task has looked
@@ -50,7 +53,7 @@ const _monitor = @import("_monitor.zig");
 ///
 /// CONTEXT:
 /// - Waits: no.
-/// - Interrupts: yes: a flag is written and a task signalled.
+/// - Interrupts: yes: a flag is written and a waitable signalled.
 /// - Locks: none taken.
 /// - Process: any, or none.
 ///

@@ -177,7 +177,12 @@ pub const LIBRARY_VERSION = 1;
 /// the pointer goes across (`RTGSET_PLACE`, `place_x`, `place_y`) - read,
 /// written and kept; a line that moves the display raises the board's
 /// changes.
-pub const LIBRARY_REVISION = 52;
+/// 53: a connector whose driver senses a monitor it cannot read yet
+/// (`RtgDetect.again`) is looked at again a quarter of a second later,
+/// then twice as long after each look, six times at most, where no
+/// frames look at it; the monitor task waits on a waitable for that, and
+/// the log says when such a monitor answered or that it never did.
+pub const LIBRARY_REVISION = 53;
 const BUILD_DATE = "02.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
@@ -238,6 +243,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     sys_base.NewList(&rb.notifies);
     sys_base.InitSemaphore(&rb.notify_lock);
     rb.monitor_task = null;
+    rb.monitor_wake = .{};
     sys_base.NewList(&rb.output_lines);
     sys_base.NewList(&rb.device_lines);
     sys_base.InitSemaphore(&rb.settings_lock);

@@ -237,6 +237,10 @@ pub const State = struct {
     monitor_there: bool = true,
     monitor_edid: ?[]const u8 = null,
     detect_answer: i32 = err.RTGERR_OK,
+    /// How many more looks find the monitor there not ready yet: `detect`
+    /// answers nothing on the connector and asks to be asked again
+    /// (`RtgDetect.again`), one look fewer each time.
+    not_ready_looks: u32 = 0,
     /// The frames between two looks at the connector of the next board
     /// made (`look_frames`), and whether its `detect` answers the EDID
     /// the library kept (`edid_known`) rather than reading it again.
@@ -1233,6 +1237,11 @@ fn detect(board: *rtg.RtgBoard, asked: *rtg.RtgDetect) callconv(.c) i32 {
     state.log.detects += 1;
     state.log.edid_room = asked.edid_max;
     if (state.detect_answer != err.RTGERR_OK) return state.detect_answer;
+    if (state.monitor_there and state.not_ready_looks != 0) {
+        state.not_ready_looks -= 1;
+        asked.again = 1;
+        return err.RTGERR_OK;
+    }
     asked.present = @intFromBool(state.monitor_there);
     if (!state.monitor_there) return err.RTGERR_OK;
     if (state.keeps_edid and asked.edid_known != 0) {

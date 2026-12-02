@@ -78,7 +78,8 @@
 //! back between two EVENTS shows as a line's changes. With LINE the
 //! line of that number is first made to raise its interrupt once, by
 //! waiting for what it already senses - the path tested without a hand
-//! at the cable.
+//! at the cable. The looks counted are at the connector of the board
+//! BOARD names, the display's without it.
 //!
 //! AUX reads LENGTH bytes (16 unless given, at most 16) at ADDRESS (0
 //! unless given) through the socket's AUX channel AUX - its DDC line's
@@ -606,7 +607,7 @@ const graphics_library = sdk.graphics;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 
 pub const COMMAND_NAME = "Gpu";
-const VERSION_STRING = "\x00$VER: Gpu 1.49 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Gpu 1.50 (02.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K,USBC/S,PHY/K/N,SET/K/N,BITS/K/N";
@@ -1066,15 +1067,16 @@ fn printCrc(dl: *DosBase, name: [*:0]const u8, result: isize, found: *const rtg.
 }
 
 /// The hot-plug lines' and the controller's events, listened to the first
-/// time with the watchdog armed, and printed.
-fn events(sys: *ExecBase, dl: *DosBase, millis: u32, line: u32) i32 {
+/// time with the watchdog armed, and printed, with the looks at the
+/// connector of the board named.
+fn events(sys: *ExecBase, dl: *DosBase, millis: u32, line: u32, board_name: [*:0]const u8) i32 {
     const base = sys.OpenLibrary(rtg.RTGNAME, rtg.RTG_VERSION) orelse {
         _ = Printf(dl, "No %s\n", .{rtg.RTGNAME});
         return dos.RETURN_FAIL;
     };
     defer sys.CloseLibrary(base);
     const rb: *RtgBase = @ptrCast(base);
-    const board = amdBoard(dl, rb) orelse return dos.RETURN_WARN;
+    const board = namedBoard(dl, rb, board_name) orelse return dos.RETURN_WARN;
     const wb = arm(sys, dl, millis) orelse return dos.RETURN_FAIL;
     var found: rtg.tags.RtgAmdEvents = .{ .poke = line };
     const result = rb.BoardControl(board, rtg.tags.RTGCTRL_AMD_EVENTS, @bitCast(@intFromPtr(&found)));
@@ -1097,7 +1099,7 @@ fn events(sys: *ExecBase, dl: *DosBase, millis: u32, line: u32) i32 {
             @as(u64, found.line_control[index]),
         });
     }
-    _ = Printf(dl, "The board's connector looked at %u times\n", .{found.connector_looks});
+    _ = Printf(dl, "%s's connector looked at %u times\n", .{ board_name, found.connector_looks });
     if (found.controller_heard == 0) {
         _ = Printf(dl, "The controller is not listened to: it does not run (DMCUB START starts it)\n", .{});
     } else {
@@ -4980,7 +4982,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     // The board the step is for: the display's, or the one BOARD names.
     const board_name: [*:0]const u8 = if (argv[arg_board] != 0) @ptrFromInt(argv[arg_board]) else amd_board;
     if (argv[arg_crc] != 0) return checksum(sys, dl, millis, board_name);
-    if (argv[arg_events] != 0) return events(sys, dl, millis, if (argv[arg_line] != 0) number(argv[arg_line]) else 0);
+    if (argv[arg_events] != 0) return events(sys, dl, millis, if (argv[arg_line] != 0) number(argv[arg_line]) else 0, board_name);
     if (argv[arg_aux] != 0) {
         var request: rtg.tags.RtgAmdAux = .{
             .instance = number(argv[arg_aux]),
