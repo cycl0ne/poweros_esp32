@@ -18,6 +18,19 @@
 //! set - which is what every name is compared by: `ß` stays `ß`, `ẞ` folds
 //! to it, `Σ`, `σ` and `ς` are one letter.
 //!
+//! A text written in another case is written in the full one: a
+//! character becomes as many as three - `ß` `SS`, `ﬃ` `FFI`, `İ` an `i`
+//! with a dot above -, as SpecialCasing.txt has it for every language
+//! (`upperFull`, `lowerFull`, `titleFull`). A capital sigma lowered at
+//! the end of a word is `ς` (`finalSigma` says where that is); the
+//! rules of a language - Turkish, Lithuanian - are not kept yet. The
+//! title case is the upper one but for the letters that are two letters
+//! (`ǅ`) and the Georgian ones that keep their form.
+//!
+//! The full-width form of a character (`fullWidth`) is what CSS's
+//! `text-transform: full-width` writes: `Ａ` for `A`, U+3000 for a space,
+//! the katakana for the half-width ones (`unicode_width.zig`).
+//!
 //! A cluster is what a reader takes for one character: a letter with
 //! its marks, a carriage return with its line feed, a syllable of
 //! Hangul written as its parts, consonants a virama joins with their
@@ -42,7 +55,9 @@
 //!
 //! Where a line may break is Unicode's line breaking algorithm (UAX #14),
 //! tailored as CSS asks: `lineBreaks` (`linebreak.zig`, its classes in
-//! `unicode_linebreak.zig`, the same tool's).
+//! `unicode_linebreak.zig`, the same tool's). Where a word begins and
+//! ends is Unicode's word boundaries (UAX #29): `wordBreaks`
+//! (`wordbreak.zig`, its properties in `unicode_word.zig`).
 //!
 //! The compares and the clusters read their bytes as text is read (`utf8.read`), so a
 //! byte that is no UTF-8 compares as U+FFFD.
@@ -56,6 +71,7 @@ const unicode_class = @import("unicode_class.zig");
 const unicode_cluster = @import("unicode_cluster.zig");
 const unicode_emoji = @import("unicode_emoji.zig");
 const linebreak = @import("linebreak.zig");
+const wordbreak = @import("wordbreak.zig");
 
 /// The Unicode version the tables are from.
 pub const version = unicode_case.unicode_version;
@@ -73,12 +89,28 @@ pub const WordBreak = linebreak.WordBreak;
 pub const LineClass = linebreak.Class;
 pub const lineProperties = linebreak.properties;
 
+/// Where the words of a text begin and end: `wordBreaks(text)` answers
+/// the places one after another (UAX #29, `wordbreak.zig`).
+pub const wordBreaks = wordbreak.wordBreaks;
+pub const WordBreaks = wordbreak.WordBreaks;
+/// What a character is to the words of a text: its Word_Break, and
+/// whether it is a pictograph.
+pub const WordProperty = wordbreak.Property;
+pub const WordProperties = wordbreak.Properties;
+pub const wordProperties = wordbreak.properties;
+
 /// The character `runs` map `char` to: the run it falls in moves it by
 /// its `delta`, and a character in none stays as it is. `runs` is an
 /// array of a run type with `first`, `count`, `stride` and `delta`,
 /// sorted by `first`.
 pub fn mapped(runs: anytype, char: u32) u32 {
-    if (char > utf8.last) return char;
+    return movedBy(runs, char) orelse char;
+}
+
+/// What the run of `runs` that `char` falls in moves it to; null for a
+/// character in none.
+fn movedBy(runs: anytype, char: u32) ?u32 {
+    if (char > utf8.last) return null;
     // The last run that starts at or before the character.
     var low: usize = 0;
     var high: usize = runs.len;
@@ -86,11 +118,11 @@ pub fn mapped(runs: anytype, char: u32) u32 {
         const middle = low + (high - low) / 2;
         if (runs[middle].first <= char) low = middle + 1 else high = middle;
     }
-    if (low == 0) return char;
+    if (low == 0) return null;
     const run = runs[low - 1];
     const distance: u32 = char - run.first;
     const stride: u32 = run.stride;
-    if (distance % stride != 0 or distance / stride >= run.count) return char;
+    if (distance % stride != 0 or distance / stride >= run.count) return null;
     const moved: i64 = @as(i64, char) + run.delta;
     return @intCast(moved);
 }
@@ -111,6 +143,116 @@ pub fn upper(char: u32) u32 {
 pub fn lower(char: u32) u32 {
     if (char < 0x80) return if (char >= 'A' and char <= 'Z') char + 32 else char;
     return mapped(&unicode_case.lower, char);
+}
+
+/// A character's title case - its upper case, but `ǅ` for `ǆ`, `ǅ` and
+/// `Ǆ`, and a Georgian letter itself -, or the character when it has
+/// none.
+pub fn title(char: u32) u32 {
+    if (char < 0x80) return upper(char);
+    return movedBy(&unicode_case.title, char) orelse upper(char);
+}
+
+/// A character's full upper case: one to three characters - `SS` for
+/// `ß`, `FFI` for `ﬃ`, `Ϊ́` for `ΐ` -, the upper case where it has no
+/// full one, the character itself where it has none. Written to `into`;
+/// the answer is the part written.
+pub fn upperFull(char: u32, into: *[3]u32) []const u32 {
+    if (special(char)) |s| return written(s.upper, into);
+    into[0] = upper(char);
+    return into[0..1];
+}
+
+/// A character's full lower case: `i` with a dot above for `İ`, the lower
+/// case where it has no full one. A capital sigma at the end of a word -
+/// `final`, as `finalSigma` answers it - is `ς`, elsewhere `σ`. Written
+/// to `into`; the answer is the part written.
+pub fn lowerFull(char: u32, final: bool, into: *[3]u32) []const u32 {
+    if (final and char == unicode_case.final_sigma[0]) {
+        into[0] = unicode_case.final_sigma[1];
+        return into[0..1];
+    }
+    if (special(char)) |s| return written(s.lower, into);
+    into[0] = lower(char);
+    return into[0..1];
+}
+
+/// A character's full title case: `Ss` for `ß`, `Fi` for `ﬁ`, `ᾼ` for
+/// `ᾳ`, the title case where it has no full one. Written to `into`; the
+/// answer is the part written.
+pub fn titleFull(char: u32, into: *[3]u32) []const u32 {
+    if (special(char)) |s| return written(s.title, into);
+    into[0] = title(char);
+    return into[0..1];
+}
+
+/// The full mappings of a character that has some.
+fn special(char: u32) ?*const unicode_case.Special {
+    const all = &unicode_case.special;
+    if (char < all[0].char or char > all[all.len - 1].char) return null;
+    var low: usize = 0;
+    var high: usize = all.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (all[middle].char < char) {
+            low = middle + 1;
+        } else if (all[middle].char > char) {
+            high = middle;
+        } else {
+            return &all[middle];
+        }
+    }
+    return null;
+}
+
+fn written(full: unicode_case.Full, into: *[3]u32) []const u32 {
+    into.* = .{ full.first, full.second, full.third };
+    const count: usize = if (full.third != 0) 3 else if (full.second != 0) 2 else 1;
+    return into[0..count];
+}
+
+/// Whether a character is cased: a letter of upper, lower or title
+/// case, or one written as one - `ª`, `ⓐ`, a modifier letter `ʰ`.
+pub fn cased(char: u32) bool {
+    return within(&unicode_case.cased, char);
+}
+
+/// Whether a character is passed over between cased ones in finding the
+/// end of a word: a mark, a format character, a modifier, the
+/// apostrophe, the full stop, the colon.
+pub fn caseIgnorable(char: u32) bool {
+    return within(&unicode_case.case_ignorable, char);
+}
+
+/// Whether a capital sigma between the texts `before` and `after` ends a
+/// word, and is lowered to `ς`: Unicode's Final_Sigma - a cased character
+/// before it, none after, the case-ignorable ones between passed over on
+/// both sides. A caller with the text round the sigma in more than one
+/// piece gives what is nearest it.
+pub fn finalSigma(before: []const u8, after: []const u8) bool {
+    var at = before.len;
+    const behind = while (at > 0) {
+        const last = utf8.readLast(before[0..at]);
+        at -= last.length;
+        if (cased(last.char)) break true;
+        if (!caseIgnorable(last.char)) break false;
+    } else false;
+    if (!behind) return false;
+    at = 0;
+    while (at < after.len) {
+        const char = utf8.next(after, &at);
+        if (cased(char)) return false;
+        if (!caseIgnorable(char)) return true;
+    }
+    return true;
+}
+
+/// A character's full-width form - `Ａ` for `A`, U+3000 for the space,
+/// `￥` for `¥`, `カ` for the half-width `ｶ` -, or the character when it
+/// has none: the character whose `<wide>` decomposition it is, or its
+/// own `<narrow>` one's, as CSS's `text-transform: full-width` asks.
+pub fn fullWidth(char: u32) u32 {
+    return mapped(&unicode_width.full_width, char);
 }
 
 /// The one character `first` and `second` are put together as - `é` for

@@ -4,11 +4,15 @@
 //! characters (Cf) but the soft hyphen, and the Hangul vowels and
 //! finals that join the syllable before them; two for what
 //! EastAsianWidth.txt calls wide or full width, emoji among them; one
-//! for the rest. Written by tools/foldgen (`foldgen width`) from the
-//! files scripts/fetch-unicode.sh fetches; never edited by hand.
+//! for the rest. And a character's full-width form, as CSS's
+//! `text-transform: full-width` takes it from UnicodeData.txt's
+//! decompositions: the character whose `<wide>` decomposition it is,
+//! or what its own `<narrow>` one names. Written by tools/foldgen
+//! (`foldgen width`) from the files scripts/fetch-unicode.sh fetches;
+//! never edited by hand.
 //!
 //! 369 ranges of no width, 123 of two cells, each `.{ first, last }`,
-//! sorted.
+//! sorted. Full-width forms: 226 in 65 runs.
 
 /// The Unicode version the tables are from.
 pub const unicode_version = "16.0.0";
@@ -143,4 +147,83 @@ pub const wide = [_][2]u32{
     .{ 0x1F90C, 0x1F93A }, .{ 0x1F93C, 0x1F945 }, .{ 0x1F947, 0x1F9FF }, .{ 0x1FA70, 0x1FA7C },
     .{ 0x1FA80, 0x1FA89 }, .{ 0x1FA8F, 0x1FAC6 }, .{ 0x1FACE, 0x1FADC }, .{ 0x1FADF, 0x1FAE9 },
     .{ 0x1FAF0, 0x1FAF8 }, .{ 0x20000, 0x2FFFD }, .{ 0x30000, 0x3FFFD },
+};
+
+/// Code points `first`, `first + stride`, ... (`count` of them) each
+/// map to themselves plus `delta`.
+pub const Run = packed struct(u64) {
+    first: u21,
+    count: u8,
+    stride: u2,
+    delta: i32,
+    reserved: u1 = 0,
+};
+
+/// A character's full-width form.
+pub const full_width = [_]Run{
+    .{ .first = 0x0020, .count = 1, .stride = 1, .delta = 12256 },
+    .{ .first = 0x0021, .count = 94, .stride = 1, .delta = 65248 },
+    .{ .first = 0x00A2, .count = 2, .stride = 1, .delta = 65342 },
+    .{ .first = 0x00A5, .count = 1, .stride = 1, .delta = 65344 },
+    .{ .first = 0x00A6, .count = 1, .stride = 1, .delta = 65342 },
+    .{ .first = 0x00AC, .count = 1, .stride = 1, .delta = 65334 },
+    .{ .first = 0x00AF, .count = 1, .stride = 1, .delta = 65332 },
+    .{ .first = 0x20A9, .count = 1, .stride = 1, .delta = 57149 },
+    .{ .first = 0x2985, .count = 2, .stride = 1, .delta = 54746 },
+    .{ .first = 0xFF61, .count = 1, .stride = 1, .delta = -53087 },
+    .{ .first = 0xFF62, .count = 2, .stride = 1, .delta = -53078 },
+    .{ .first = 0xFF64, .count = 1, .stride = 1, .delta = -53091 },
+    .{ .first = 0xFF65, .count = 1, .stride = 1, .delta = -52842 },
+    .{ .first = 0xFF66, .count = 1, .stride = 1, .delta = -52852 },
+    .{ .first = 0xFF67, .count = 1, .stride = 1, .delta = -52934 },
+    .{ .first = 0xFF68, .count = 1, .stride = 1, .delta = -52933 },
+    .{ .first = 0xFF69, .count = 1, .stride = 1, .delta = -52932 },
+    .{ .first = 0xFF6A, .count = 1, .stride = 1, .delta = -52931 },
+    .{ .first = 0xFF6B, .count = 1, .stride = 1, .delta = -52930 },
+    .{ .first = 0xFF6C, .count = 1, .stride = 1, .delta = -52873 },
+    .{ .first = 0xFF6D, .count = 1, .stride = 1, .delta = -52872 },
+    .{ .first = 0xFF6E, .count = 1, .stride = 1, .delta = -52871 },
+    .{ .first = 0xFF6F, .count = 1, .stride = 1, .delta = -52908 },
+    .{ .first = 0xFF70, .count = 1, .stride = 1, .delta = -52852 },
+    .{ .first = 0xFF71, .count = 1, .stride = 1, .delta = -52943 },
+    .{ .first = 0xFF72, .count = 1, .stride = 1, .delta = -52942 },
+    .{ .first = 0xFF73, .count = 1, .stride = 1, .delta = -52941 },
+    .{ .first = 0xFF74, .count = 1, .stride = 1, .delta = -52940 },
+    .{ .first = 0xFF75, .count = 2, .stride = 1, .delta = -52939 },
+    .{ .first = 0xFF77, .count = 1, .stride = 1, .delta = -52938 },
+    .{ .first = 0xFF78, .count = 1, .stride = 1, .delta = -52937 },
+    .{ .first = 0xFF79, .count = 1, .stride = 1, .delta = -52936 },
+    .{ .first = 0xFF7A, .count = 1, .stride = 1, .delta = -52935 },
+    .{ .first = 0xFF7B, .count = 1, .stride = 1, .delta = -52934 },
+    .{ .first = 0xFF7C, .count = 1, .stride = 1, .delta = -52933 },
+    .{ .first = 0xFF7D, .count = 1, .stride = 1, .delta = -52932 },
+    .{ .first = 0xFF7E, .count = 1, .stride = 1, .delta = -52931 },
+    .{ .first = 0xFF7F, .count = 1, .stride = 1, .delta = -52930 },
+    .{ .first = 0xFF80, .count = 1, .stride = 1, .delta = -52929 },
+    .{ .first = 0xFF81, .count = 1, .stride = 1, .delta = -52928 },
+    .{ .first = 0xFF82, .count = 1, .stride = 1, .delta = -52926 },
+    .{ .first = 0xFF83, .count = 1, .stride = 1, .delta = -52925 },
+    .{ .first = 0xFF84, .count = 1, .stride = 1, .delta = -52924 },
+    .{ .first = 0xFF85, .count = 6, .stride = 1, .delta = -52923 },
+    .{ .first = 0xFF8B, .count = 1, .stride = 1, .delta = -52921 },
+    .{ .first = 0xFF8C, .count = 1, .stride = 1, .delta = -52919 },
+    .{ .first = 0xFF8D, .count = 1, .stride = 1, .delta = -52917 },
+    .{ .first = 0xFF8E, .count = 1, .stride = 1, .delta = -52915 },
+    .{ .first = 0xFF8F, .count = 5, .stride = 1, .delta = -52913 },
+    .{ .first = 0xFF94, .count = 1, .stride = 1, .delta = -52912 },
+    .{ .first = 0xFF95, .count = 1, .stride = 1, .delta = -52911 },
+    .{ .first = 0xFF96, .count = 6, .stride = 1, .delta = -52910 },
+    .{ .first = 0xFF9C, .count = 1, .stride = 1, .delta = -52909 },
+    .{ .first = 0xFF9D, .count = 1, .stride = 1, .delta = -52906 },
+    .{ .first = 0xFF9E, .count = 2, .stride = 1, .delta = -52997 },
+    .{ .first = 0xFFA0, .count = 1, .stride = 1, .delta = -52796 },
+    .{ .first = 0xFFA1, .count = 30, .stride = 1, .delta = -52848 },
+    .{ .first = 0xFFC2, .count = 6, .stride = 1, .delta = -52851 },
+    .{ .first = 0xFFCA, .count = 6, .stride = 1, .delta = -52853 },
+    .{ .first = 0xFFD2, .count = 6, .stride = 1, .delta = -52855 },
+    .{ .first = 0xFFDA, .count = 3, .stride = 1, .delta = -52857 },
+    .{ .first = 0xFFE8, .count = 1, .stride = 1, .delta = -56038 },
+    .{ .first = 0xFFE9, .count = 4, .stride = 1, .delta = -56921 },
+    .{ .first = 0xFFED, .count = 1, .stride = 1, .delta = -55885 },
+    .{ .first = 0xFFEE, .count = 1, .stride = 1, .delta = -55843 },
 };
