@@ -240,6 +240,14 @@ fn fileHeld(dfb: *DiskfontBase, file: ?*anyopaque) bool {
     return false;
 }
 
+/// The entry an outline was opened from: its file, which font of it,
+/// its place on the file's axes, and the weight, the width and the
+/// styles it is drawn in there.
+pub fn entryOf(font: *const diskfont.OutlineFont) *const fontfile.FontContents {
+    const record: *const OutlineRecord = @fieldParentPtr("font", font);
+    return &record.entry;
+}
+
 /// One holder fewer. The caller holds the load lock.
 pub fn close(font: *diskfont.OutlineFont) void {
     const record: *OutlineRecord = @fieldParentPtr("font", font);

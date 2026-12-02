@@ -56,8 +56,9 @@ pub const DiskfontBase = opaque {
     }
 
     /// The font nearest to `text_attr`: from memory, loaded from FONTS:, or
-    /// scaled from another size unless FPF_DESIGNED is asked. Null if the
-    /// font has no size that will do.
+    /// scaled from another size unless FPF_DESIGNED is asked; with DFA_ tags
+    /// the face CSS would take, at rows or at an em. Null if the font has no
+    /// size that will do.
     pub fn OpenDiskFont(self: *DiskfontBase, text_attr: *const graphics.TextAttr) ?*graphics.TextFont {
         return libraries.call(self, LVO.OpenDiskFont, Fn.OpenDiskFont, .{text_attr});
     }

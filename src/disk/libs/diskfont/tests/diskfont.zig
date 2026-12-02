@@ -1668,6 +1668,184 @@ test "revision 9: a size made from an outline renders a character past its image
     // outlines; the leak check says whether all of it went.
 }
 
+/// The font in `bytes` given an em of `units` units: `head`'s
+/// unitsPerEm, where the table directory says `head` is.
+fn setUnitsPerEm(bytes: []u8, units: u16) !void {
+    const count = std.mem.readInt(u16, bytes[4..6], .big);
+    for (0..count) |i| {
+        const record = bytes[12 + i * 16 ..][0..16];
+        if (!std.mem.eql(u8, record[0..4], "head")) continue;
+        const at = std.mem.readInt(u32, record[8..12], .big);
+        std.mem.writeInt(u16, bytes[at + 18 ..][0..2], units, .big);
+        return;
+    }
+    return error.NoHead;
+}
+
+/// The data of `tag` among a font's own tags, or null.
+fn tagOf(font: *const graphics.TextFont, tag: sdk.utility.Tag) ?usize {
+    const tags = font.tags orelse return null;
+    var i: usize = 0;
+    while (tags[i].tag != sdk.utility.TAG_DONE) : (i += 1) {
+        if (tags[i].tag == tag) return tags[i].data;
+    }
+    return null;
+}
+
+/// A glyph as it is drawn: its box, its advance, its pitch, wherever
+/// its pixels are.
+fn boxOf(glyph: fontimage.Glyph) fontimage.Glyph {
+    var box = glyph;
+    box.data = 0;
+    return box;
+}
+
+test "revision 17: a face by its tags, at whole rows or at an em, found again by them; its glyphs, its shaping and its fallbacks at its size" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    try testing.expect(rig.dfb.lib().revision >= 17);
+    const truetype_init = @import("../../truetype/truetype_init.zig");
+    const lib = kexec.InitResident(kexec.SysBase, &truetype_init.truetype_library_tag, null) orelse return error.NoTrueType;
+    const truetype_lib: *exec.Library = @ptrCast(@alignCast(lib));
+    defer _ = rig.sysLib().RemLibrary(truetype_lib);
+    const shaping_init = @import("../../truetypeshaping/truetypeshaping_init.zig");
+    const made = kexec.InitResident(kexec.SysBase, &shaping_init.truetypeshaping_library_tag, null) orelse return error.NoShaping;
+    const shaping_lib: *exec.Library = @ptrCast(@alignCast(made));
+    defer _ = rig.sysLib().RemLibrary(shaping_lib);
+    const dfb = rig.dfb;
+    const gb = rig.graphicsLib();
+    const TagItem = sdk.utility.TagItem;
+    const TTSIZE_EM = sdk.truetype.TTSIZE_EM;
+
+    // A family of two faces, a file each: the test font with an em of
+    // 800 units, so its line of 1000 is an em and a quarter and an
+    // advance of 600 three quarters of an em. 'A' before 'B' is 50
+    // units closer.
+    const tt = @import("../../truetype/tests/truetype.zig");
+    var out: tt.Out = .{};
+    tt.buildFaceAt(&out, 0, 'A');
+    try setUnitsPerEm(out.bytes[0..out.len], 800);
+    const dir = rig.dosLib().CreateDir("FONTS:em") orelse return error.NoDir;
+    rig.dosLib().UnLock(dir);
+    try rig.write("FONTS:em/regular.ttf", out.bytes[0..out.len]);
+    try rig.write("FONTS:em/bold.ttf", out.bytes[0..out.len]);
+    try writeContents(&rig, "em.font", "Em Sans", &.{
+        fontfile.outlineEntry("em/regular.ttf", graphics.FS_NORMAL, .{}, 0, 400, 1000),
+        fontfile.outlineEntry("em/bold.ttf", graphics.FSF_BOLD, .{}, 0, 700, 1000),
+    });
+    // The families of bitmaps, ENV:, and an outline family to fall back
+    // to, of 1000 units to the em, whose glyphs are 'X' to 'Z'.
+    try rig.writeFallbackFamilies();
+    try writeOutlineFamilyAt(&rig, "ex", 0, 'X');
+    try rig.writePrefs("DEFAULT=em.font/14 FALLBACK=ex.font\n");
+
+    // 10.5 pixels to the em: the ascender's 10.5 rounded up to 11 rows,
+    // the descender's 2.625 to 3, so a line of 14; the height asked is
+    // not read.
+    const at_em = [_]TagItem{ .{ .tag = diskfont.DFA_Em, .data = 672 }, .{} };
+    const font = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &at_em }) orelse return error.NoFont;
+    try testing.expectEqualStrings("em.font", nameOf(font));
+    try testing.expectEqual(@as(u16, 14), font.image.height);
+    try testing.expectEqual(@as(u16, 11), font.image.baseline);
+
+    // Its glyphs are truetype.library's at the em, those of its image
+    // and the one its hook makes alike.
+    const tb: *sdk.interface.truetype.TrueTypeBase = @ptrCast(rig.sysLib().OpenLibrary(sdk.truetype.TRUETYPENAME, 1) orelse return error.NoTrueType);
+    defer rig.sysLib().CloseLibrary(tb.lib());
+    const outline = tb.OpenOutline(&out.bytes, out.len, null) orelse return error.NotRead;
+    defer tb.CloseOutline(outline);
+    const letters = [_]sdk.truetype.CodeRange{.{ .first = 'A', .last = 'C' }};
+    const image = tb.RenderFontImage(outline, TTSIZE_EM | 672, &letters, letters.len) orelse return error.NoImage;
+    defer rig.sysLib().FreeVec(image);
+    for ([_]u32{ 'A', 'B', 'C' }) |code| {
+        const expected = fontimage.find(image, code) orelse return error.NoGlyph;
+        const found = fontimage.find(font.image, code) orelse return error.NoGlyph;
+        try testing.expectEqual(boxOf(expected.*), boxOf(found.*));
+        const size = @as(usize, expected.pitch) * expected.rows;
+        try testing.expectEqualSlices(u8, fontimage.pixelsOf(image, expected)[0..size], fontimage.pixelsOf(font.image, found)[0..size]);
+    }
+    const square = fontimage.find(image, 'A').?;
+    var pixels: [512]u8 = undefined;
+    var request = graphics.GlyphRequest{ .which = 1, .flags = graphics.GLYPHREQ_NUMBER, .pixels = &pixels, .room = pixels.len };
+    const hook = font.render.?;
+    try testing.expectEqual(graphics.GLYPH_OK, hook.entry.?(hook, font, &request));
+    try testing.expectEqual(boxOf(square.*), boxOf(request.glyph));
+    try testing.expectEqualSlices(u8, fontimage.pixelsOf(image, square)[0..request.size], pixels[0..request.size]);
+
+    // It says what it is, as it is drawn.
+    try testing.expectEqual(@as(?usize, 400), tagOf(font, diskfont.DFA_Weight));
+    try testing.expectEqual(@as(?usize, 1000), tagOf(font, diskfont.DFA_Stretch));
+    try testing.expectEqual(@as(?usize, 0), tagOf(font, diskfont.DFA_Italic));
+    try testing.expectEqual(@as(?usize, 672), tagOf(font, diskfont.DFA_Em));
+    try testing.expectEqual(@as(?usize, null), tagOf(font, diskfont.DFA_Axes));
+
+    // Asked again, and asked by its own description - here and of
+    // graphics - it is the same font.
+    const again = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &at_em }) orelse return error.NoFont;
+    try testing.expectEqual(font, again);
+    const described = _font.attrOf(font);
+    const by_description = dfb.OpenDiskFont(&described) orelse return error.NoFont;
+    try testing.expectEqual(font, by_description);
+    const of_graphics = gb.OpenFont(&described) orelse return error.NoFont;
+    try testing.expectEqual(font, of_graphics);
+    try testing.expectEqual(@as(u32, 4), font.open_count);
+
+    // Shaped at the em: 'A' before 'B' is 550 units, 7.2 pixels, so 7;
+    // 'B' 600, 7.9, so 8.
+    try testing.expectEqual(@as(i32, 15), try lengthIn(&rig, font, "AB"));
+
+    // The height alone asks for no face: a font of its own, without
+    // tags, though the face is in memory at its height, and shaped at
+    // the rows - 550 units are 7.7 pixels there, so 8.
+    const plain = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 14 }) orelse return error.NoFont;
+    try testing.expect(plain != font);
+    try testing.expect(plain.tags == null);
+    try testing.expectEqual(@as(i32, 16), try lengthIn(&rig, plain, "AB"));
+    // A face at the rows is a font of its own too, and has no em.
+    const weight_only = [_]TagItem{ .{ .tag = diskfont.DFA_Weight, .data = 400 }, .{} };
+    const at_rows = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 14, .tags = &weight_only }) orelse return error.NoFont;
+    try testing.expect(at_rows != font and at_rows != plain);
+    try testing.expectEqual(@as(u16, 14), at_rows.image.height);
+    try testing.expectEqual(@as(?usize, 400), tagOf(at_rows, diskfont.DFA_Weight));
+    try testing.expectEqual(@as(?usize, null), tagOf(at_rows, diskfont.DFA_Em));
+    try testing.expectEqual(@as(i32, 16), try lengthIn(&rig, at_rows, "AB"));
+
+    // Bold, by its weight or by FSF_BOLD: the bold face at the em, drawn
+    // bold.
+    const heavy = [_]TagItem{ .{ .tag = diskfont.DFA_Weight, .data = 800 }, .{ .tag = diskfont.DFA_Em, .data = 672 }, .{} };
+    const bold = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &heavy }) orelse return error.NoFont;
+    try testing.expect(bold != font);
+    try testing.expectEqual(@as(?usize, 700), tagOf(bold, diskfont.DFA_Weight));
+    try testing.expect(bold.image.style & graphics.FSF_BOLD != 0);
+    const by_style = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .style = graphics.FSF_BOLD, .tags = &at_em }) orelse return error.NoFont;
+    try testing.expectEqual(bold, by_style);
+
+    // The fallback is a face like the font, at its em: ex.font's line
+    // there is 8.4 and 2.1 rounded, 10 rows, and 'X' 600 units, 6.3
+    // pixels. The bold face falls back to the same: the family has no
+    // bold of its own.
+    const ex = font.fallback orelse return error.NoFallback;
+    try testing.expectEqualStrings("ex.font", nameOf(ex));
+    try testing.expectEqual(@as(?usize, 672), tagOf(ex, diskfont.DFA_Em));
+    try testing.expectEqual(@as(?usize, 400), tagOf(ex, diskfont.DFA_Weight));
+    try testing.expectEqual(@as(u16, 10), ex.image.height);
+    try testing.expectEqual(@as(i32, 6), try lengthIn(&rig, @constCast(ex), "X"));
+    try testing.expectEqual(ex, bold.fallback.?);
+
+    // A family of bitmaps alone: its bold asked as a style, and the em's
+    // whole pixels its height.
+    const bitmap_tags = [_]TagItem{ .{ .tag = diskfont.DFA_Weight, .data = 700 }, .{ .tag = diskfont.DFA_Em, .data = 16 * 64 }, .{} };
+    const sized = dfb.OpenDiskFont(&.{ .name = "test.font", .y_size = 99, .tags = &bitmap_tags }) orelse return error.NoFont;
+    try testing.expectEqualStrings("test.font", nameOf(sized));
+    try testing.expectEqual(@as(u16, 16), sized.image.height);
+    try testing.expect(sized.tags == null);
+
+    for ([_]*graphics.TextFont{ font, again, by_description, of_graphics, plain, at_rows, bold, by_style, sized }) |one| gb.CloseFont(one);
+    // The expunge at the end closes both libraries, whose RemLibrary
+    // above then completes; the leak check says whether all of it went.
+}
+
 test "revision 10: a size made from an outline with layout tables shapes its text; one without draws a glyph for each character" {
     var rig: Rig = undefined;
     try rig.init();

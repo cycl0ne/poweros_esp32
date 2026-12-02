@@ -456,13 +456,20 @@ diskfont.library/OpenOutlineFontTagList
 
    SINCE
 	1.0, fallback fonts since 1.8, an outline's glyphs made when
-	wanted since 1.9, a variable font's own bold and italic since 1.13.
-	LVO -20.
+	wanted since 1.9, a variable font's own bold and italic since 1.13,
+	a face by its tags and a size at an em since 1.17. LVO -20.
 
    INPUTS
 	- `text_attr` - the font's name ("spleen.font", or a path to its
 	  contents file), height - in rows, or in points with `FPF_POINTS` -
-	  style and flags. A height of 0 is 1.
+	  style and flags. A height of 0 is 1. Its `tags` may ask for a face
+	  (since 1.17):
+	  - `DFA_Weight`, `DFA_Stretch`, `DFA_Italic`, `DFA_Axes` and
+	    `DFA_AxisCount` - the face, as `OpenOutlineFontTagList` takes
+	    them; the weight is 700 where it is not given and `FSF_BOLD` is
+	    asked, italic where `FSF_ITALIC` is;
+	  - `DFA_Em` (u32) - the size as the em in 64ths of a pixel, in
+	    place of the height.
 
    RESULT
 	The font, open: close it with graphics' `CloseFont`. Null if there is
@@ -470,7 +477,28 @@ diskfont.library/OpenOutlineFontTagList
 	and no size drawn.
 
    BEHAVIOR
-	**A font in memory that matches perfectly is answered at once.**
+	**A face asked by its tags** - any of the `DFA_` tags - is the face
+	`OpenOutlineFontTagList` takes for them: of the outline entries of
+	the family and of its faces' families, the nearest width, then the
+	slant, then the nearest weight, a variable font moved on its axes.
+	It is made at the height in rows, or with `DFA_Em` at that em: the
+	outline rendered so that its em is that many pixels, its ascender
+	and its descender each rounded to whole pixels and the line the two
+	together, as a browser lays out text, so the font's height is the
+	line and not the em. A face made already at that size is the one
+	answered. The font is called by the family's name and described by
+	the `DFA_` tags as it is drawn - its weight, width and slant, its
+	em, its place on its axes (`TextFont.tags`), which `AskFont` answers
+	and which open it again, here and with graphics' `OpenFont`. What
+	was asked and is not drawn - a bold the family has no face for - a
+	program draws itself with the soft styles, if it will. A family with
+	no outline at all is opened as below, its bold and italic asked as
+	styles - a weight of 600 or more is bold - and at the em's whole
+	pixels in rows. Other tags are not read.
+
+	**A font in memory that matches perfectly is answered at once**,
+	unless it is a face made by its tags: a request without them is never
+	answered with one.
 
 	**Bold and italic are the family's own faces where it has them.**
 	Asked for `FSF_BOLD` or `FSF_ITALIC`, the faces installed beside the
@@ -541,7 +569,9 @@ diskfont.library/OpenOutlineFontTagList
 	loaded for as long as that one, opened by anybody or not. A size
 	rendered from an outline keeps the outline open - its font file
 	in memory, one for all the sizes made from it and for every style
-	of a variable font - for as long as the size is loaded.
+	of a variable font - for as long as the size is loaded. The tags are
+	read during the call only; the font's own are the library's, for as
+	long as the font is open.
 
    BUGS
 	None known.
@@ -693,14 +723,15 @@ diskfont.library/OpenOutlineFontTagList
 
    NOTES
 	diskfont.library opens truetype.library for the first outline it
-	opens.
+	opens. `OpenDiskFont` makes a size of the same face, asked by the same
+	tags in `TextAttr.tags` (since 1.17).
 
    BUGS
 	None known.
 
    SEE ALSO
-	OpenOutlineFont, CloseOutlineFont, FindFamily, GenericFamily,
-	truetype.library/FontMetrics
+	OpenOutlineFont, CloseOutlineFont, OpenDiskFont, FindFamily,
+	GenericFamily, truetype.library/FontMetrics
 
    EXAMPLES
 	    const tags = [_]utility.TagItem{
