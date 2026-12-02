@@ -182,7 +182,10 @@ pub const LIBRARY_VERSION = 1;
 /// then twice as long after each look, six times at most, where no
 /// frames look at it; the monitor task waits on a waitable for that, and
 /// the log says when such a monitor answered or that it never did.
-pub const LIBRARY_REVISION = 53;
+/// 54: a settings line that names another mode raises the board's
+/// changes, as one that moves its place does: intuition.library puts the
+/// display in the mode at once.
+pub const LIBRARY_REVISION = 54;
 const BUILD_DATE = "02.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

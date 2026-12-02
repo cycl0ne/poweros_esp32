@@ -105,8 +105,6 @@ pub fn move(ib: *IntuitionBase, s: *Screen, board: *rtg.RtgBoard) bool {
 /// format, or with no room or memory for a buffer of the screen's.
 pub fn onto(ib: *IntuitionBase, s: *Screen, to: *Display, front: bool) bool {
     const rb = ib.rtg_base orelse return false;
-    const gb = ib.graphics_base;
-    const lb = ib.layers_base;
     const from = s.display;
     const home = to.home;
     const old = s.bitmap;
@@ -115,17 +113,41 @@ pub fn onto(ib: *IntuitionBase, s: *Screen, to: *Display, front: bool) bool {
     const own = _screen.inUse(ib, home);
     const fresh = if (!own) home else rb.AllocBitMap(to.board, home.width, home.height, @intFromEnum(home.format), rtg.bitmaps.RTGBMF_DISPLAYABLE | rtg.bitmaps.PIXMAPF_SCREEN) orelse
         return false;
+    const was_own = s.own_bitmap;
+    if (!remake(ib, s, to, fresh, own)) {
+        if (own) rb.FreeBitMap(fresh);
+        return false;
+    }
+    if (front) _screen.restack(ib, s, true) else _screen.showFront(ib, to);
+    leave(ib, from, old, was_own);
+    @import("../input/pointer.zig").update(ib);
+    return true;
+}
+
+/// Screen `s` made again on display `to`, drawing in `fresh` - the
+/// display's home, or a buffer of the screen's own (`own`) of the home's
+/// size: its RastPort and its layers put on `fresh` with what they show,
+/// its bar and ground sized to it, its windows laid out for it, and what
+/// a layer could not keep repaired. `to` may be the display it is on,
+/// put in another mode (`_mode.zig`). The buffer it drew in before is
+/// the caller's to give back; the display is the caller's to show.
+///
+/// RESULT:
+/// True. False, with nothing changed, where its layers cannot be moved
+/// (layers.library's `RehomeLayerInfo`, for want of memory).
+pub fn remake(ib: *IntuitionBase, s: *Screen, to: *Display, fresh: *rtg.RtgBitMap, own: bool) bool {
+    const gb = ib.graphics_base;
+    const lb = ib.layers_base;
+    const old = s.bitmap;
     lb.LockLayerInfo(s.layer_info);
     gb.SetRPAttrs(s.rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_BitMap, .data = @intFromPtr(fresh) }, .{} });
     if (!lb.RehomeLayerInfo(s.layer_info, s.rp)) {
         gb.SetRPAttrs(s.rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_BitMap, .data = @intFromPtr(old) }, .{} });
         lb.UnlockLayerInfo(s.layer_info);
-        if (own) rb.FreeBitMap(fresh);
         return false;
     }
     lb.UnlockLayerInfo(s.layer_info);
 
-    const was_own = s.own_bitmap;
     const old_width = s.width;
     const old_height = s.height;
     s.bitmap = fresh;
@@ -135,8 +157,8 @@ pub fn onto(ib: *IntuitionBase, s: *Screen, to: *Display, front: bool) bool {
     s.surface = @intFromPtr(fresh);
     s.own_bitmap = own;
     s.display = to;
-    s.width = @intCast(home.width);
-    s.height = @intCast(home.height);
+    s.width = @intCast(fresh.width);
+    s.height = @intCast(fresh.height);
     s.top = 0;
     s.laid_width = to.board.info.width;
     // The row shown above it is as wide as the display it was on.
@@ -148,10 +170,6 @@ pub fn onto(ib: *IntuitionBase, s: *Screen, to: *Display, front: bool) bool {
     // What a layer could not keep - a simple-refresh window's - is owed:
     // its border and gadgets drawn, its program told.
     _window.repairScreen(ib, s);
-
-    if (front) _screen.restack(ib, s, true) else _screen.showFront(ib, to);
-    leave(ib, from, old, was_own);
-    @import("../input/pointer.zig").update(ib);
     return true;
 }
 
@@ -227,7 +245,7 @@ fn blacken(ib: *IntuitionBase, bitmap: *rtg.RtgBitMap) void {
 /// drawing holds it (graphics.library's `BeginDraw` counts in it). One
 /// still held after a second is left, and said in the log: a buffer lost
 /// rather than one freed under a batch.
-fn letGo(ib: *IntuitionBase, bitmap: *rtg.RtgBitMap) void {
+pub fn letGo(ib: *IntuitionBase, bitmap: *rtg.RtgBitMap) void {
     const rb = ib.rtg_base orelse return;
     var waited: u32 = 0;
     while (@atomicLoad(u32, &bitmap.held, .acquire) != 0) : (waited += 1) {

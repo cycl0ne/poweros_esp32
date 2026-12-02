@@ -345,7 +345,10 @@ pub const LIBRARY_VERSION = 1;
 /// menu and middle buttons reach the active window only from its own
 /// display.
 /// 119: GetDeskPlace, where a board's display stands on the desk.
-pub const LIBRARY_REVISION = 119;
+/// 120: a display follows its board's settings line: a line that names
+/// another mode puts it in that mode at once, every screen on it made
+/// again at the new size.
+pub const LIBRARY_REVISION = 120;
 const BUILD_DATE = "02.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

@@ -860,8 +860,9 @@ pub fn applyTo(rb: *RtgBase, board: *rtg.RtgBoard) void {
 
 /// What a board's line says beside its modes, applied: the colour range,
 /// the mirror, the brightness and the board's place on the list - and
-/// where the line moves the display on the desk, the board's changes
-/// raised. For a board whose modes were just made with its line.
+/// where the line moves the display on the desk or names another mode,
+/// the board's changes raised. For a board whose modes were just made
+/// with its line.
 ///
 /// INPUTS:
 /// - `rb` - the library.
@@ -893,6 +894,16 @@ pub fn applyRest(rb: *RtgBase, board: *rtg.RtgBoard) void {
     private.placed = placed;
     private.place_x = across;
     private.place_y = down;
+    // So is the mode it names, which intuition.library puts the display
+    // in.
+    const named = settings.flags & rtg.RTGSET_MODE != 0;
+    const width: u32 = if (named) settings.mode_width else 0;
+    const height: u32 = if (named) settings.mode_height else 0;
+    const refresh: u32 = if (named) settings.mode_refresh_mhz else 0;
+    const remoded = width != private.line_mode_width or height != private.line_mode_height or refresh != private.line_mode_refresh_mhz;
+    private.line_mode_width = width;
+    private.line_mode_height = height;
+    private.line_mode_refresh_mhz = refresh;
     boards.release(rb, board);
 
     if (settings.flags & rtg.RTGSET_MIRROR != 0) {
@@ -900,7 +911,7 @@ pub fn applyRest(rb: *RtgBase, board: *rtg.RtgBoard) void {
     }
     if (settings.flags & rtg.RTGSET_BRIGHTNESS != 0) _ = rb.iface().SetBoardBrightness(board, settings.brightness);
     boards.setFirst(rb, board, settings.flags & rtg.RTGSET_FIRST != 0);
-    if (moved) boards.changed(rb, board);
+    if (moved or remoded) boards.changed(rb, board);
 }
 
 /// Every board's line applied to it.

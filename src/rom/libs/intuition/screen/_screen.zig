@@ -175,6 +175,10 @@ pub const Display = extern struct {
     /// Whether it shows its screens in bands - one pulled down - so
     /// showing the front one alone again is a change.
     banded: bool = false,
+    /// The mode its board's settings line named when last looked at: a
+    /// line that names another puts the display in that mode
+    /// (`_mode.follow`).
+    line: @import("_mode.zig").LineMode = .{},
 };
 
 /// The default pens: a grey ground, black text and edges, white shine and
@@ -305,7 +309,7 @@ pub fn displayOf(ib: *IntuitionBase, board: *const rtg.RtgBoard) ?*Display {
 pub fn addDisplay(ib: *IntuitionBase, board: *rtg.RtgBoard, home: *rtg.RtgBitMap) ?*Display {
     const memory = ib.sys_base.AllocMem(@sizeOf(Display), exec.MEMF_SYSTEM | exec.MEMF_CLEAR) orelse return null;
     const display: *Display = @ptrCast(@alignCast(memory));
-    display.* = .{ .board = board, .home = home };
+    display.* = .{ .board = board, .home = home, .line = @import("_mode.zig").lineOf(ib, board) };
     ib.sys_base.AddTail(@ptrCast(&ib.displays), @ptrCast(&display.node));
     // The first display on the machine's display: the board the screens
     // follow from (`_follow.zig`). From then on `follow` keeps it.

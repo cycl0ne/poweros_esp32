@@ -164,6 +164,16 @@ shows it: `SA_MouseX` and `SA_MouseY`, a window's `MouseX` and
 `MouseY`, and every click are in the screen's own pixels, wherever the
 display shows them.
 
+A board's settings line that names another mode - `Rtg amd.0 SET
+MODE=2560x1440`, the settings loaded again, another monitor on the
+output with a line of its own - puts its display in that mode at once:
+every screen there is made again in the new size, its windows laid out
+for it, as `ScreenToBoard` makes one, and none is shown scaled. A line
+that names a mode the board has not got leaves the display as it is;
+one that names no mode any more puts it in the mode its monitor
+prefers. A screen that asked for a mode of its own (`SA_BoardMode`)
+keeps it until the line names another.
+
 A program opens its windows on the default public screen - the
 Workbench screen, unless `SetDefaultPubScreen` named another.
 `LockPubScreen(null)` finds it, opening it the first time, and keeps it

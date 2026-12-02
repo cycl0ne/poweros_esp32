@@ -503,7 +503,10 @@ fn inputTask(sys: *ExecBase) callconv(.c) void {
     }
     while (true) {
         const got = sys.Wait(st.mask | verify_mask | st.refresh_mask | size_mask | st.fade_mask | st.boards_mask | st.plain_mask);
-        if (got & st.boards_mask != 0) @import("../screen/_follow.zig").follow(ib);
+        if (got & st.boards_mask != 0) {
+            @import("../screen/_follow.zig").follow(ib);
+            @import("../screen/_mode.zig").follow(ib);
+        }
         if (got & (st.boards_mask | st.plain_mask) != 0) @import("../screen/_plain.zig").fill(ib);
         if (got & verify_mask != 0) {
             _window.lock(ib);

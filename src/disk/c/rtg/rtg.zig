@@ -43,11 +43,10 @@
 //! NO) and PLACE (X,Y: where the display's top left stands on the desk
 //! the pointer goes across, in pixels, either below 0 where need be;
 //! NONE: beside the others) changes that one key and leaves the others.
-//! Mirror, brightness, range, which board is first and the place are in
-//! force at once; the mode with the display's next first screen. With
-//! DEVICE and DRIVER (ON or OFF) it
-//! says whether a driver from the disk is bound to that device from the
-//! next start on. SAVE writes the settings to ENV:Sys/display.prefs and
+//! Every key is in force at once: the mode puts the display in it, its
+//! screens made again in the mode's size. With DEVICE and DRIVER (ON or
+//! OFF) it says whether a driver from the disk is bound to that device
+//! from the next start on. SAVE writes the settings to ENV:Sys/display.prefs and
 //! ENVARC:Sys/display.prefs, after a SET on the same line; without it a
 //! change lasts until the machine restarts.
 //!

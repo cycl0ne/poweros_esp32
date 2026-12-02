@@ -3433,9 +3433,12 @@ Applied at once:
   nearest Hertz, or with a refresh of 0 the one the board prefers of
   that size - is the board's default, where the board has it:
   `BestBoardMode` with everything left open answers it. The mode the
-  board is in stays; intuition.library puts a display in the mode
-  its line names when the display's first screen opens. Where the
-  board has not got the mode, the default is its own.
+  board is in is intuition.library's to change: it puts a display
+  with screens on it in the mode at once, the screens made again in
+  its size, and one with none when its first screen opens - where
+  the line names another mode than before, the board's changes are
+  raised so that it is told (since 1.54). Where the board has not
+  got the mode, the default is its own.
 - `RTGSET_TIMINGS`: on a board whose monitor names no mode the board
   can make, a mode of these timings is added and is the default.
 - `RTGSET_MIRROR`: the picture is mirrored about the axes set, as
@@ -3456,8 +3459,8 @@ Applied at once:
 
 What a board cannot do - a mirror without the cap, a brightness with
 no backlight to set - stays in the line and does nothing. The tasks
-that asked are told where the board's modes or its place changed
-(`AddRtgNotify`).
+that asked are told where the board's modes, the mode its line names
+or its place changed (`AddRtgNotify`).
 
 The change is in force and is not on the disk: `SaveBoardSettings`
 writes it.

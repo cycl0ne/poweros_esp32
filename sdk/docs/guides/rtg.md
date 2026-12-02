@@ -985,8 +985,11 @@ that has no line of its own.
 
 - `MODE` makes that mode the board's default where the board has it:
   `FindBoardMode` and `BestBoardMode` with everything left open answer
-  it, and it is the mode the display is put in when its first screen
-  opens. The mode a board is in is not changed under what is shown.
+  it. intuition.library puts the display in it - at once, every screen
+  on it made again in the mode's size, and for a display with no screen
+  when its first opens. A line that names a mode the board has not got
+  leaves the display as it is; one that names none puts it in the mode
+  its monitor prefers.
 - `TIMINGS` are added as a mode, and the default, where the monitor
   names no mode the board can make.
 - `MIRROR` and `BRIGHTNESS` are set at once, as `MirrorBoard` and
@@ -2341,8 +2344,9 @@ serial console.
   have it beside the others again; `CLEAR` takes the line away first)
   or a device's driver
   (`Rtg SET DEVICE=pci.01:00.0 DRIVER=OFF`), and `SAVE` writes
-  `display.prefs` for the running system and for the next start.
-  `RETRY` loads the drivers of `DEVS:gfxdrv/` again, those that did not
+  `display.prefs` for the running system and for the next start. A
+  line's keys are in force at once: a new mode puts the display in it,
+  every screen there made again in its size. `RETRY` loads the drivers of `DEVS:gfxdrv/` again, those that did not
   come back the last time among them; `TRIED` says the drivers that
   were loaded came back.
 - `C:BindDrivers` has rtg.library load the display drivers on the disk

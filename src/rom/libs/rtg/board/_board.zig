@@ -96,6 +96,12 @@ pub const Private = struct {
     placed: bool = false,
     place_x: i32 = 0,
     place_y: i32 = 0,
+    /// The mode its settings line named the last time the line was
+    /// applied, all 0 for none: a line that names another raises the
+    /// board's changes, as intuition.library puts the display in it.
+    line_mode_width: u32 = 0,
+    line_mode_height: u32 = 0,
+    line_mode_refresh_mhz: u32 = 0,
 };
 
 /// The library's own record around a board's handle.

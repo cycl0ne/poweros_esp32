@@ -105,6 +105,7 @@ test {
     _ = @import("screen/_screen.zig");
     _ = @import("screen/_move.zig");
     _ = @import("screen/_plain.zig");
+    _ = @import("screen/_mode.zig");
     _ = @import("screen/closescreen.zig");
     _ = @import("screen/freescreendrawinfo.zig");
     _ = @import("screen/getscreenattrs.zig");
@@ -13479,22 +13480,22 @@ test "ScreenToBoard: a screen to another monitor and back, made again in its siz
     const on_desk: TagItem = .{ .tag = wn.WA_CustomScreen, .data = @intFromPtr(desk) };
     const told: TagItem = .{ .tag = wn.WA_IDCMP, .data = wn.IDCMP_NEWSIZE | wn.IDCMP_CHANGEWINDOW };
     const span = it.OpenWindowTagList(&[_]TagItem{
-        on_desk,                                     .{ .tag = wn.WA_Top, .data = 11 },
-        .{ .tag = wn.WA_Width, .data = 64 },         .{ .tag = wn.WA_Height, .data = 29 },
-        .{ .tag = wn.WA_Backdrop, .data = 1 },       .{ .tag = wn.WA_Borderless, .data = 1 },
-        told,                                        .{},
+        on_desk,                               .{ .tag = wn.WA_Top, .data = 11 },
+        .{ .tag = wn.WA_Width, .data = 64 },   .{ .tag = wn.WA_Height, .data = 29 },
+        .{ .tag = wn.WA_Backdrop, .data = 1 }, .{ .tag = wn.WA_Borderless, .data = 1 },
+        told,                                  .{},
     }).?;
     const corner = it.OpenWindowTagList(&[_]TagItem{
-        on_desk,                                     .{ .tag = wn.WA_Left, .data = 54 },
-        .{ .tag = wn.WA_Top, .data = 34 },           .{ .tag = wn.WA_Width, .data = 10 },
-        .{ .tag = wn.WA_Height, .data = 6 },         .{ .tag = wn.WA_Borderless, .data = 1 },
+        on_desk,                             .{ .tag = wn.WA_Left, .data = 54 },
+        .{ .tag = wn.WA_Top, .data = 34 },   .{ .tag = wn.WA_Width, .data = 10 },
+        .{ .tag = wn.WA_Height, .data = 6 }, .{ .tag = wn.WA_Borderless, .data = 1 },
         .{},
     }).?;
     const middle = it.OpenWindowTagList(&[_]TagItem{
-        on_desk,                                     .{ .tag = wn.WA_Left, .data = 22 },
-        .{ .tag = wn.WA_Top, .data = 16 },           .{ .tag = wn.WA_Width, .data = 20 },
-        .{ .tag = wn.WA_Height, .data = 8 },         .{ .tag = wn.WA_Borderless, .data = 1 },
-        .{ .tag = wn.WA_SmartRefresh, .data = 1 },   told,
+        on_desk,                                   .{ .tag = wn.WA_Left, .data = 22 },
+        .{ .tag = wn.WA_Top, .data = 16 },         .{ .tag = wn.WA_Width, .data = 20 },
+        .{ .tag = wn.WA_Height, .data = 8 },       .{ .tag = wn.WA_Borderless, .data = 1 },
+        .{ .tag = wn.WA_SmartRefresh, .data = 1 }, told,
         .{},
     }).?;
     const span_w: *_window.Window = @ptrCast(@alignCast(span));
@@ -13694,6 +13695,162 @@ fn plainScreens(ib: *IntuitionBase) usize {
         if (s.plain) count += 1;
     }
     return count;
+}
+
+test "a display put in another mode: each screen on it made again at the new size, its windows laid out, the old pictures given back; a mode in another format changes nothing" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const sc = intuition.screens;
+    const wn = intuition.windows;
+    const it = ib.iface();
+    const gb: *kgraphics.GraphicsBase = @ptrCast(@alignCast(ib.graphics_base));
+    const rb: *sdk.interface.rtg.RtgBase = @ptrCast(@alignCast(gb.rtg_base));
+    const drivers: *sdk.interface.rtgdriver.RtgDriverBase = @ptrCast(rb);
+    const format = sdk.rtg.PixelFormat.rgb565;
+    const any = sdk.rtg.RTG_ANY;
+    const _mode = @import("screen/_mode.zig");
+
+    // A board 48 by 32 with a mode of 24 by 16 as well, and two screens
+    // on it: the front one in its home, one behind in a buffer of its
+    // own; a window on the front one along its right edge.
+    const here = try Display.up(ib);
+    const state = here.state;
+    state.system_memory = true;
+    state.region_size = 24 * 1024;
+    const board = fake.makeDisplay(state, 48, 32, format) orelse return error.NoBoard;
+    state.system_memory = false;
+    state.region_size = state.region_bytes;
+    const half_size: sdk.rtg.RtgTimings = .{ .h_active = 24, .v_active = 16 };
+    const half = drivers.AddBoardMode(board, &half_size, @intFromEnum(format), 0);
+    try testing.expect(half != 0);
+    const front_handle = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Board, .data = @intFromPtr(board) }, .{ .tag = sc.SA_Title, .data = @intFromPtr("Front") }, .{} }).?;
+    const back_handle = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Board, .data = @intFromPtr(board) }, .{ .tag = sc.SA_Behind, .data = 1 }, .{} }).?;
+    const front: *_kscreen.Screen = @ptrCast(@alignCast(front_handle));
+    const back: *_kscreen.Screen = @ptrCast(@alignCast(back_handle));
+    try testing.expect(!front.own_bitmap and back.own_bitmap);
+    const window = it.OpenWindowTagList(&[_]TagItem{
+        .{ .tag = wn.WA_CustomScreen, .data = @intFromPtr(front_handle) }, .{ .tag = wn.WA_Left, .data = 28 },
+        .{ .tag = wn.WA_Top, .data = 14 },                                 .{ .tag = wn.WA_Width, .data = 20 },
+        .{ .tag = wn.WA_Height, .data = 10 },                              .{},
+    }).?;
+    const win: *_window.Window = @ptrCast(@alignCast(window));
+    const display = front.display;
+    const old_home = display.home;
+    const full = board.info.mode_id;
+
+    // In 24 by 16: both screens that size, the front one in the new home,
+    // which the board shows, the one behind in a new buffer of its own;
+    // the window still along the right edge, and on the screen.
+    var small: sdk.rtg.RtgMode = .{};
+    try testing.expectEqual(half, rb.BestBoardMode(board, 24, 16, any, any, &small));
+    try testing.expect(_mode.change(ib, display, &small));
+    try testing.expectEqual(half, board.info.mode_id);
+    try testing.expectEqual([4]i32{ 24, 16, 24, 16 }, [4]i32{ front.width, front.height, back.width, back.height });
+    try testing.expect(display.home != old_home);
+    try testing.expectEqual(display.home, front.bitmap);
+    try testing.expect(!front.own_bitmap and back.own_bitmap);
+    try testing.expectEqual([2]u32{ 24, 16 }, [2]u32{ back.bitmap.width, back.bitmap.height });
+    try testing.expectEqual(front.bitmap, board.showing.?);
+    try testing.expectEqual(@as(i32, 24), win.left + win.width);
+    try testing.expect(win.top >= 0 and win.top + win.height <= 16);
+    // Asked again for the mode it is in: nothing to do.
+    try testing.expect(_mode.change(ib, display, &small));
+    try testing.expectEqual(front.bitmap, display.home);
+
+    // Back in 48 by 32.
+    var whole: sdk.rtg.RtgMode = .{};
+    try testing.expectEqual(full, rb.BestBoardMode(board, 48, 32, any, any, &whole));
+    try testing.expect(_mode.change(ib, display, &whole));
+    try testing.expectEqual(full, board.info.mode_id);
+    try testing.expectEqual([4]i32{ 48, 32, 48, 32 }, [4]i32{ front.width, front.height, back.width, back.height });
+    try testing.expectEqual(@as(i32, 48), win.left + win.width);
+
+    // A mode in another pixel format: refused, nothing changed.
+    var other = small;
+    other.format = .bgra32;
+    const home_now = display.home;
+    try testing.expect(!_mode.change(ib, display, &other));
+    try testing.expectEqual(full, board.info.mode_id);
+    try testing.expectEqual(home_now, display.home);
+    try testing.expectEqual(@as(i32, 48), front.width);
+
+    it.CloseWindow(window);
+    try testing.expect(it.CloseScreen(back_handle));
+    try testing.expect(it.CloseScreen(front_handle));
+    rb.FreeBitMap(rb.BoardDisplayBitMap(board).?);
+    here.down(ib);
+    try tearDown(ib);
+}
+
+test "a display follows its board's settings line: another mode named is put in force at once, the same line again changes nothing, a mode the board has not got leaves it, none is the board's own" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const sc = intuition.screens;
+    const it = ib.iface();
+    const gb: *kgraphics.GraphicsBase = @ptrCast(@alignCast(ib.graphics_base));
+    const rb: *sdk.interface.rtg.RtgBase = @ptrCast(@alignCast(gb.rtg_base));
+    const drivers: *sdk.interface.rtgdriver.RtgDriverBase = @ptrCast(rb);
+    const format = sdk.rtg.PixelFormat.rgb565;
+    const any = sdk.rtg.RTG_ANY;
+    const ok = sdk.rtg.errors.RTGERR_OK;
+    const _mode = @import("screen/_mode.zig");
+
+    // A board 48 by 32 with a mode of 24 by 16 as well, a screen on it,
+    // and no line.
+    const here = try Display.up(ib);
+    const state = here.state;
+    state.system_memory = true;
+    state.region_size = 24 * 1024;
+    const board = fake.makeDisplay(state, 48, 32, format) orelse return error.NoBoard;
+    state.system_memory = false;
+    state.region_size = state.region_bytes;
+    const half_size: sdk.rtg.RtgTimings = .{ .h_active = 24, .v_active = 16 };
+    const half = drivers.AddBoardMode(board, &half_size, @intFromEnum(format), 0);
+    try testing.expect(half != 0);
+    const handle = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Board, .data = @intFromPtr(board) }, .{} }).?;
+    const screen: *_kscreen.Screen = @ptrCast(@alignCast(handle));
+    const display = screen.display;
+    const full = board.info.mode_id;
+    try testing.expectEqual(@as(u32, 0), display.line.width);
+
+    // The line names 24 by 16: the display is in it, and the screen that
+    // size.
+    try testing.expectEqual(ok, rb.SetBoardSettings(board, &.{ .flags = sdk.rtg.RTGSET_MODE, .mode_width = 24, .mode_height = 16 }));
+    _mode.follow(ib);
+    try testing.expectEqual(half, board.info.mode_id);
+    try testing.expectEqual([2]i32{ 24, 16 }, [2]i32{ screen.width, screen.height });
+    try testing.expectEqual([2]u32{ 24, 16 }, [2]u32{ display.line.width, display.line.height });
+
+    // Put in 48 by 32 by other means - a screen asking for it - the same
+    // line again, a brightness beside it, leaves it there.
+    var whole: sdk.rtg.RtgMode = .{};
+    try testing.expectEqual(full, rb.BestBoardMode(board, 48, 32, any, any, &whole));
+    try testing.expect(_mode.change(ib, display, &whole));
+    try testing.expectEqual(ok, rb.SetBoardSettings(board, &.{ .flags = sdk.rtg.RTGSET_MODE | sdk.rtg.RTGSET_BRIGHTNESS, .mode_width = 24, .mode_height = 16, .brightness = 50 }));
+    _mode.follow(ib);
+    try testing.expectEqual(full, board.info.mode_id);
+    try testing.expectEqual(@as(i32, 48), screen.width);
+
+    // A mode the board has not got: remembered, the display as it is.
+    try testing.expectEqual(ok, rb.SetBoardSettings(board, &.{ .flags = sdk.rtg.RTGSET_MODE, .mode_width = 20, .mode_height = 10 }));
+    _mode.follow(ib);
+    try testing.expectEqual(full, board.info.mode_id);
+    try testing.expectEqual(@as(u32, 20), display.line.width);
+
+    // 24 by 16 again, then no mode: the board's own default.
+    try testing.expectEqual(ok, rb.SetBoardSettings(board, &.{ .flags = sdk.rtg.RTGSET_MODE, .mode_width = 24, .mode_height = 16 }));
+    _mode.follow(ib);
+    try testing.expectEqual(half, board.info.mode_id);
+    try testing.expectEqual(ok, rb.SetBoardSettings(board, &.{}));
+    _mode.follow(ib);
+    try testing.expectEqual(full, board.info.mode_id);
+    try testing.expectEqual([2]i32{ 48, 32 }, [2]i32{ screen.width, screen.height });
+    try testing.expectEqual(@as(u32, 0), display.line.width);
+
+    try testing.expect(it.CloseScreen(handle));
+    rb.FreeBitMap(rb.BoardDisplayBitMap(board).?);
+    here.down(ib);
+    try tearDown(ib);
 }
 
 test "plain screens: a monitor with no screen shows one of intuition's own, behind every screen that comes; the menu button there is its own; it gives way to one asking for another mode, and goes with its board" {

@@ -42,9 +42,12 @@ const settings = @import("_settings.zig");
 ///   nearest Hertz, or with a refresh of 0 the one the board prefers of
 ///   that size - is the board's default, where the board has it:
 ///   `BestBoardMode` with everything left open answers it. The mode the
-///   board is in stays; intuition.library puts a display in the mode
-///   its line names when the display's first screen opens. Where the
-///   board has not got the mode, the default is its own.
+///   board is in is intuition.library's to change: it puts a display
+///   with screens on it in the mode at once, the screens made again in
+///   its size, and one with none when its first screen opens - where
+///   the line names another mode than before, the board's changes are
+///   raised so that it is told (since 1.54). Where the board has not
+///   got the mode, the default is its own.
 /// - `RTGSET_TIMINGS`: on a board whose monitor names no mode the board
 ///   can make, a mode of these timings is added and is the default.
 /// - `RTGSET_MIRROR`: the picture is mirrored about the axes set, as
@@ -65,8 +68,8 @@ const settings = @import("_settings.zig");
 ///
 /// What a board cannot do - a mirror without the cap, a brightness with
 /// no backlight to set - stays in the line and does nothing. The tasks
-/// that asked are told where the board's modes or its place changed
-/// (`AddRtgNotify`).
+/// that asked are told where the board's modes, the mode its line names
+/// or its place changed (`AddRtgNotify`).
 ///
 /// The change is in force and is not on the disk: `SaveBoardSettings`
 /// writes it.
@@ -271,6 +274,30 @@ test "a board's place on the desk: kept in its line, and a change said only wher
     try testing.expectEqual(@as(u32, 0), fixture.readSettings(rb, ""));
     fixture.settings.applyAll(rb);
     try testing.expectEqual(before + 5, fixture.infoOf(rb, board).changes);
+    try fixture.tearDown(rb);
+}
+
+test "a board's line naming another mode: the board's changes raised, and not for the same mode again" {
+    const rb = try fixture.setUp();
+    defer fixture.kexec.deinit();
+    const board = try fixture.makeDisplay(rb, 16, 16);
+    _ = fixture.addMode(rb, board, 8, 8);
+    const before = fixture.infoOf(rb, board).changes;
+
+    // A mode: the board's changes raised. The same again, with a
+    // brightness beside it, raises nothing.
+    try testing.expectEqual(rtg.errors.RTGERR_OK, fixture.base(rb).SetBoardSettings(board, &.{ .flags = rtg.RTGSET_MODE, .mode_width = 8, .mode_height = 8 }));
+    try testing.expectEqual(before + 1, fixture.infoOf(rb, board).changes);
+    try testing.expectEqual(@as(u32, 8), fixture.defaultMode(rb, board).width);
+    try testing.expectEqual(rtg.errors.RTGERR_OK, fixture.base(rb).SetBoardSettings(board, &.{ .flags = rtg.RTGSET_MODE | rtg.RTGSET_BRIGHTNESS, .mode_width = 8, .mode_height = 8, .brightness = 40 }));
+    try testing.expectEqual(before + 1, fixture.infoOf(rb, board).changes);
+    // Another refresh is another mode; a line without one is a change
+    // too.
+    try testing.expectEqual(rtg.errors.RTGERR_OK, fixture.base(rb).SetBoardSettings(board, &.{ .flags = rtg.RTGSET_MODE, .mode_width = 8, .mode_height = 8, .mode_refresh_mhz = 50000 }));
+    try testing.expectEqual(before + 2, fixture.infoOf(rb, board).changes);
+    try testing.expectEqual(rtg.errors.RTGERR_OK, fixture.base(rb).SetBoardSettings(board, &.{}));
+    try testing.expectEqual(before + 3, fixture.infoOf(rb, board).changes);
+    try testing.expectEqual(@as(u32, 16), fixture.defaultMode(rb, board).width);
     try fixture.tearDown(rb);
 }
 

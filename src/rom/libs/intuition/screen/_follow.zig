@@ -39,7 +39,8 @@
 //! once this is done.
 //!
 //! Every other display keeps its screens, whatever changed of its board:
-//! a mode set, a monitor that came or went. A board whose monitor is away
+//! a mode set, a monitor that came or went. One whose settings line names
+//! another mode is put in it afterwards (`_mode.follow`). A board whose monitor is away
 //! keeps them where they are - off the desk, unseen - and shows them
 //! again when a monitor is there. Which board was the first is kept in
 //! the base (`first_board`): set by the first display added on the first
