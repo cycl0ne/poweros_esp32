@@ -11,6 +11,10 @@
 //! rel="stylesheet">` the program's hook fetches - in the order of the
 //! tree.
 //!
+//! **Its pictures**, each fetched and made once through the picture
+//! seam, as the boxes that show them are made, and kept until the page
+//! is destroyed (`pictures.zig`).
+//!
 //! **Laid out again** for another viewport: styled again first, since
 //! media queries and the viewport's units may say something else; for
 //! the same one, only laid out.
@@ -32,6 +36,7 @@ const flow = @import("flow.zig");
 const paint = @import("paint.zig");
 const look = @import("look.zig");
 const line = @import("line.zig");
+const pictures_mod = @import("pictures.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -63,6 +68,9 @@ pub const Options = struct {
     /// own (decision B); null for the standard's defaults on every page.
     system: ?look.System = null,
     fetch: ?Fetch = null,
+    /// What fetches and makes the pictures the page names; none, and
+    /// every picture is missing.
+    pictures: ?seam.Pictures = null,
 };
 
 pub const Page = struct {
@@ -90,6 +98,8 @@ pub const Page = struct {
     /// Shown in the system's look: its sheet read, and `medium` the
     /// system's document font's.
     in_system_look: bool = false,
+    /// The pictures it names, kept for its life.
+    pictures: pictures_mod.Pictures,
 
     pub fn create(memory: Memory, document: *const sdk_html.Document, options: Options) Error!*Page {
         const page = memory.create(Page) orelse return error.OutOfMemory;
@@ -100,6 +110,7 @@ pub const Page = struct {
             .boxes = Pool.init(memory),
             .results = Pool.init(memory),
             .layout = undefined,
+            .pictures = .{ .memory = memory, .seam = options.pictures },
         };
         page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .styler = options.styler, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS };
         errdefer page.destroy();
@@ -113,6 +124,7 @@ pub const Page = struct {
         page.display.deinit(page.memory);
         page.boxes.deinit();
         page.results.deinit();
+        page.pictures.deinit();
         if (page.cascade) |c| s.vtable.disposeCascade(s.context, c);
         for (page.sheets.items()) |sheet| s.vtable.disposeSheet(s.context, sheet);
         page.sheets.deinit(page.memory);
@@ -222,6 +234,8 @@ pub const Page = struct {
         }
         var b = build_mod.Builder.init(page.memory, &page.boxes, s, page.cascade.?, &settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
         defer b.deinit();
+        page.pictures.base = page.base;
+        b.pictures = &page.pictures;
         page.root = try b.build(page.document.node);
     }
 

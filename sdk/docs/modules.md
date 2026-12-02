@@ -422,6 +422,7 @@ flowchart TB
     m_hid_library --> m_keyboard_device
     m_hid_library --> m_mouse_device
     m_html_library --> m_css_library
+    m_html_library --> m_datatypes_library
     m_html_library --> m_diskfont_library
     m_html_library --> m_dos_library
     m_html_library --> m_graphics_library

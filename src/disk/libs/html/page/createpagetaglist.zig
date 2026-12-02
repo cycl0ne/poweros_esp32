@@ -30,7 +30,7 @@ const Held = _page.Held;
 ///     its dots per inch, its ground and its colours (96, white,
 ///     css.library's).
 ///   - `HPA_Fetch` - a `*const html.FetchHook`: how what the page names
-///     is fetched (nothing is).
+///     - its style sheets, its pictures - is fetched (nothing is).
 ///   - `HPA_UserSheet` - `[*:0]const u8`: a style sheet of the user's,
 ///     between the system's and the page's (none).
 ///   - `HPA_Look` - `HTMLLOOK_SYSTEM` or `HTMLLOOK_STANDARD`: the look
@@ -48,6 +48,11 @@ const Held = _page.Held;
 /// fetches, its address read against the page's address and its
 /// `<base>`. They are styled and laid out by `LayoutPage`, which may be
 /// called again for another viewport.
+///
+/// The pictures its `<img>` elements name are fetched through the same
+/// hook as `LayoutPage` first lays them out, made pictures by
+/// datatypes.library - any kind it reads, from the bytes -, and kept
+/// with the page until `DisposePage`.
 ///
 /// A page with no look of its own - no style sheet, no `style`
 /// attribute, no colour from its attributes (`bgcolor`, `text`, a
@@ -79,15 +84,18 @@ const Held = _page.Held;
 /// OWNERSHIP:
 /// The page is the caller's until `DisposePage`, and keeps css.library,
 /// diskfont.library, graphics.library and utility.library open until
-/// then. It reads the document as it is laid out: the document must
-/// last as long as the page, and must not be changed while a page call
-/// runs. The screen, the hook and the user's sheet are copied or
-/// held as the call gives them: the hook must last as long as the page.
+/// then, and datatypes.library from its first picture. It reads the
+/// document as it is laid out: the document must last as long as the
+/// page, and must not be changed while a page call runs. The screen,
+/// the hook and the user's sheet are copied or held as the call gives
+/// them: the hook must last as long as the page.
 ///
 /// NOTES:
 /// A page keeps the fonts it opens, and the families it found on
 /// FONTS:, until `DisposePage`: a font installed, or font.prefs changed,
-/// while it is open is seen by the next page made.
+/// while it is open is seen by the next page made. So with its
+/// pictures: a picture changed where its address names it is seen by
+/// the next page.
 ///
 /// A page on a screen of more dots to the inch is not yet drawn larger:
 /// a CSS pixel is a pixel.
@@ -160,6 +168,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         .user_sheet = h.user_sheet,
         .system = if (h.look == html.HTMLLOOK_SYSTEM) _page.systemLook(h) else null,
         .fetch = _page.fetcher(h),
+        .pictures = _page.pictures(h),
     }) catch {
         undo(h);
         return null;

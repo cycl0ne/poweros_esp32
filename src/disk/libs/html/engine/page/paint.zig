@@ -11,12 +11,14 @@
 //! and borders of the inline boxes' parts, the text, the lines its
 //! decorations draw under, over and through it -, an inline block
 //! painted whole where it stands, as if it were a flow root of its own.
-//! A list item's marker is drawn beside its first line.
+//! A list item's marker is drawn beside its first line. A replaced
+//! box's picture is drawn where a block's lines would be (appendix E's
+//! 7.2.1), over its background and borders, scaled to its content box.
 //!
 //! Each item is at its place on the page, in 64ths of a pixel; what
 //! draws it is html.library's `DrawPage` through graphics, or a host
-//! tool. Positioned boxes, stacking by `z-index`, shadows, pictures and
-//! clips come with the rows of the plan that lay them out.
+//! tool. Positioned boxes, stacking by `z-index`, shadows, backgrounds'
+//! pictures and clips come with the rows of the plan that lay them out.
 
 const std = @import("std");
 const css = @import("sdk").css;
@@ -40,6 +42,11 @@ pub const Kind = enum(u8) {
     rect,
     /// A run of text: `text` in `font` from (`x`, `baseline`).
     text,
+    /// A picture, the picture seam's `picture`, scaled to fill `width`
+    /// by `height` from (`x`, `y`); mixed as it is scaled where it is
+    /// `smooth`, else each pixel the nearest of its own
+    /// (`image-rendering: pixelated`).
+    picture,
 };
 
 pub const Item = struct {
@@ -56,6 +63,8 @@ pub const Item = struct {
     text: []const u8 = "",
     baseline: i32 = 0,
     spacing: seam.Spacing = .{},
+    picture: ?*anyopaque = null,
+    smooth: bool = true,
 };
 
 pub const List_ = List(Item);
@@ -136,6 +145,7 @@ pub const Painter = struct {
         if (box.marker) |marker| {
             if (box.flags.marker_outside) try p.markerOf(box, marker, x, y);
         }
+        if (box.flags.replaced) return p.content(box, x, y);
         if (box.flags.lines) return p.lines(box, x, y);
         var child = box.first;
         while (child) |c| : (child = c.next) {
@@ -146,6 +156,29 @@ pub const Painter = struct {
                 try p.inlines(c, x + c.x, y + c.y);
             }
         }
+    }
+
+    /// A replaced box's content: its picture, in its content box.
+    fn content(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        if (box.flags.hidden) return;
+        const picture = box.picture orelse return;
+        const w = box.contentWidth();
+        const h = box.contentHeight();
+        if (w <= 0 or h <= 0) return;
+        const rendering = box.style.painting.image_rendering;
+        try p.add(.{
+            .kind = .picture,
+            .box = box,
+            .x = x + box.border[left] + box.padding[left],
+            .y = y + box.border[top] + box.padding[top],
+            .width = w,
+            .height = h,
+            .picture = picture.handle,
+            .smooth = switch (rendering) {
+                .pixelated, .crisp_edges, .optimizespeed => false,
+                else => true,
+            },
+        });
     }
 
     fn markerOf(p: *Painter, item: *const Box, marker: *const Box, x: i32, y: i32) Error!void {

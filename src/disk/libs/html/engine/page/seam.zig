@@ -12,7 +12,12 @@
 //! libraries up on the ROM's harness; the module's own tests take
 //! `Fixed`, a font of fixed advances.
 //!
-//! Both are tables of functions with a context, so the layout is built
+//! **The picture seam** (`Pictures`): a picture a page names fetched
+//! and made, and its natural size. In html.library the bytes come
+//! through the program's fetch hook and datatypes.library makes the
+//! picture; the module's own tests answer with sizes of their own.
+//!
+//! All are tables of functions with a context, so the layout is built
 //! once whatever stands behind them.
 
 const std = @import("std");
@@ -103,6 +108,25 @@ pub const Fonts = struct {
         if (text.len == 0) return 0;
         return f.vtable.width(f.context, font, text, spacing);
     }
+};
+
+/// The picture seam.
+pub const Pictures = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    /// A picture's natural size, in 64ths of a pixel: 0 for a side it
+    /// has none of.
+    pub const Size = struct { width: i32 = 0, height: i32 = 0 };
+
+    pub const VTable = struct {
+        /// The picture at `address` - read against the page's own
+        /// address, and against `base`, the page's `<base href>`, where
+        /// it has one -, fetched and made, and its natural size in
+        /// `size`; null where it cannot be had.
+        open: *const fn (context: *anyopaque, address: []const u8, base: ?[]const u8, size: *Size) ?*anyopaque,
+        close: *const fn (context: *anyopaque, picture: *anyopaque) void,
+    };
 };
 
 /// What a cascade is made with: the viewport in CSS pixels, the screen.

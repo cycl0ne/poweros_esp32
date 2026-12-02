@@ -36,13 +36,24 @@ const _page = @import("_page.zig");
 /// put in, an attribute set - lays the page out again to show the
 /// change.
 ///
+/// An `<img>` is as large as its picture, a side the page gives the
+/// other by the picture's ratio, held in by `min-width` and `max-width`
+/// as CSS 2 holds a replaced element, on the baseline where it is
+/// inline. Its picture is fetched through the program's hook and made
+/// the first time it is laid out, and kept with the page. One that
+/// cannot be had is shown as the HTML standard says: its `alt` text in
+/// its place, else a box of the size the page gives it where the page
+/// gives both sides, else nothing.
+///
 /// CONTEXT:
-/// - Waits: yes, for a font to be loaded, and for font.prefs to be
-///   read for the generic families.
+/// - Waits: yes, for a font to be loaded, for font.prefs to be read for
+///   the generic families, and for the program's hook to fetch a
+///   picture and datatypes.library to make it.
 /// - Interrupts: no.
 /// - Locks: none taken; the caller keeps other tasks off the page and
 ///   its document.
-/// - Process: a Process, for the fonts that load from the disk.
+/// - Process: a Process, for the fonts that load from the disk and the
+///   datatypes that read pictures.
 ///
 /// OWNERSHIP:
 /// What it lays out is the page's.

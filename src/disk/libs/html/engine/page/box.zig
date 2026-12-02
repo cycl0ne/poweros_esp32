@@ -20,6 +20,7 @@
 const css = @import("sdk").css;
 const tree = @import("../tree.zig");
 const seam = @import("seam.zig");
+const pictures = @import("pictures.zig");
 
 pub const Node = tree.Node;
 
@@ -40,7 +41,10 @@ pub const Kind = enum(u8) {
     line_break,
 };
 
-pub const Pseudo = enum(u8) { none, before, after, marker };
+/// What a box made for an element and not of its own content is: a
+/// pseudo-element's, or `alt` - the text an `<img>` shows where its
+/// picture cannot be had.
+pub const Pseudo = enum(u8) { none, before, after, marker, alt };
 
 pub const Flags = packed struct(u16) {
     /// Made by CSS around inline content, or for text: it has no
@@ -97,6 +101,8 @@ pub const Box = struct {
     /// children: laid out beside the item's first line, or as the first
     /// of its inline content where it is inside.
     marker: ?*Box = null,
+    /// A replaced element's picture: an `<img>`'s, where it was had.
+    picture: ?*const pictures.Picture = null,
 
     // --- what layout leaves ---
 

@@ -415,5 +415,21 @@ test "html: a page's style sheets fetched through the program's hook, read again
         try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 50));
         hb.DisposePage(page);
     }
+    // A picture, with no datatypes.library to make it here: not fetched,
+    // its alt text in its place.
+    {
+        Fetched.asked_len = 0;
+        const document = try rig.parse(
+            \\<!DOCTYPE html><style>body { margin: 0 }</style><p><img id=i src=a.png alt=xy>
+        , &address);
+        defer hb.DisposeHTMLDocument(document);
+        const page = hb.CreatePageTagList(document, &tags) orelse return error.NoPage;
+        try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 50));
+        try testing.expectEqual(@as(usize, 0), Fetched.asked_len);
+        var box: graphics.Rect = .{};
+        try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, "i").?, &box));
+        try testing.expect(box.max_x > box.min_x);
+        hb.DisposePage(page);
+    }
     try testing.expectEqual(@as(u32, 0), Fetched.out);
 }

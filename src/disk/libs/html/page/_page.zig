@@ -39,6 +39,11 @@ const DiskfontBase = sdk.interface.diskfont.DiskfontBase;
 const TrueTypeBase = sdk.interface.truetype.TrueTypeBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 const DosBase = sdk.interface.dos.DosBase;
+const DataTypesBase = sdk.interface.datatypes.DataTypesBase;
+const datatypes = sdk.datatypes;
+const dtc = datatypes.datatypesclass;
+const pic = datatypes.pictureclass;
+const intuition = sdk.intuition;
 const dos = sdk.dos;
 const font_prefs = sdk.prefs.font;
 const engine = @import("html");
@@ -52,6 +57,8 @@ const HTMLBase = _base.HTMLBase;
 pub const CSS_REVISION = 5;
 pub const DISKFONT_REVISION = 17;
 pub const GRAPHICS_REVISION = 59;
+/// A picture made from the bytes the hook fetched (`DTST_MEMORY`).
+pub const DATATYPES_REVISION = 2;
 
 /// A page as the library holds it.
 pub const Held = struct {
@@ -80,6 +87,10 @@ pub const Held = struct {
     /// its other fonts.
     found: Found = .{},
     font_hook: css.FontHook = .{ .function = fontHook },
+    /// datatypes.library, opened for the first picture the page names;
+    /// null before, and where it cannot be.
+    dt: ?*DataTypesBase = null,
+    dt_tried: bool = false,
 };
 
 pub fn heldOf(page: *html.Page) *Held {
@@ -130,6 +141,7 @@ pub fn openLibraries(h: *Held) bool {
 
 pub fn closeLibraries(h: *Held) void {
     const sys = h.hb.sys_base;
+    if (h.dt) |dt| sys.CloseLibrary(@ptrCast(@alignCast(dt)));
     if (h.tb) |tb| sys.CloseLibrary(@ptrCast(@alignCast(tb)));
     sys.CloseLibrary(@ptrCast(@alignCast(h.ub)));
     sys.CloseLibrary(@ptrCast(@alignCast(h.db)));
@@ -745,6 +757,105 @@ fn release(context: *anyopaque, bytes: []const u8) void {
     const h: *Held = @ptrCast(@alignCast(context));
     const hook = h.fetch orelse return;
     hook.release(hook, bytes.ptr, bytes.len);
+}
+
+// --- pictures --------------------------------------------------------------------
+
+/// A picture a page names, as the page keeps it: the object
+/// datatypes.library made of it, and its pixels, which are good while
+/// the object lives.
+pub const Picture = struct {
+    object: *intuition.Object,
+    /// Rows of `pitch` bytes, each pixel a `graphics.Pen`: `bgra32`.
+    pixels: [*]const u8,
+    pitch: u32,
+    /// Its size as kept, in pixels: smaller than the file's where
+    /// datatypes.library shrank it to fit memory.
+    width: u32,
+    height: u32,
+};
+
+/// The picture seam: a picture the page names fetched through the
+/// program's hook and made by datatypes.library; none without a hook.
+pub fn pictures(h: *Held) ?seam.Pictures {
+    if (h.fetch == null) return null;
+    return .{ .context = h, .vtable = &pictures_vtable };
+}
+
+const pictures_vtable = seam.Pictures.VTable{ .open = openPicture, .close = closePicture };
+
+/// datatypes.library, opened the first time a page wants it.
+fn datatypesOf(h: *Held) ?*DataTypesBase {
+    if (h.dt_tried) return h.dt;
+    h.dt_tried = true;
+    const sys = h.hb.sys_base;
+    const lib = sys.OpenLibrary(datatypes.DATATYPESNAME, 1) orelse return null;
+    if (lib.version == 1 and lib.revision < DATATYPES_REVISION) {
+        sys.CloseLibrary(lib);
+        return null;
+    }
+    h.dt = @ptrCast(lib);
+    return h.dt;
+}
+
+fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size: *seam.Pictures.Size) ?*anyopaque {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const dt = datatypesOf(h) orelse return null;
+    const bytes = fetch(context, address, base) orelse return null;
+    defer release(context, bytes);
+    if (bytes.len == 0) return null;
+    // datatypes.library copies the bytes as it makes the object.
+    const made_tags = [_]utility.TagItem{
+        .{ .tag = dtc.DTA_SourceType, .data = dtc.DTST_MEMORY },
+        .{ .tag = dtc.DTA_Handle, .data = @intFromPtr(bytes.ptr) },
+        .{ .tag = dtc.DTA_SourceSize, .data = bytes.len },
+        .{ .tag = dtc.DTA_GroupID, .data = datatypes.GID_PICTURE },
+        .{},
+    };
+    const object = dt.NewDTObjectA(null, &made_tags) orelse return null;
+    var header: usize = 0;
+    var pixels_at: usize = 0;
+    var pitch: usize = 0;
+    var source_width: usize = 0;
+    var source_height: usize = 0;
+    const get_tags = [_]utility.TagItem{
+        .{ .tag = pic.PDTA_BitMapHeader, .data = @intFromPtr(&header) },
+        .{ .tag = pic.PDTA_Pixels, .data = @intFromPtr(&pixels_at) },
+        .{ .tag = pic.PDTA_BytesPerRow, .data = @intFromPtr(&pitch) },
+        .{ .tag = pic.PDTA_SourceWidth, .data = @intFromPtr(&source_width) },
+        .{ .tag = pic.PDTA_SourceHeight, .data = @intFromPtr(&source_height) },
+        .{},
+    };
+    _ = dt.GetDTAttrsA(object, &get_tags);
+    const picture: *Picture = made: {
+        if (header == 0 or pixels_at == 0) break :made null;
+        const kept: *const pic.BitMapHeader = @ptrFromInt(header);
+        if (kept.width == 0 or kept.height == 0) break :made null;
+        const p = _base.memoryOf(h.hb).create(Picture) orelse break :made null;
+        p.* = .{
+            .object = object,
+            .pixels = @ptrFromInt(pixels_at),
+            .pitch = @intCast(pitch),
+            .width = kept.width,
+            .height = kept.height,
+        };
+        break :made p;
+    } orelse {
+        dt.DisposeDTObject(object);
+        return null;
+    };
+    // Its natural size is the file's, a CSS pixel for each of its own.
+    const w: i32 = @intCast(@min(if (source_width != 0) source_width else picture.width, 1 << 20));
+    const ht: i32 = @intCast(@min(if (source_height != 0) source_height else picture.height, 1 << 20));
+    size.* = .{ .width = w * seam.unit, .height = ht * seam.unit };
+    return picture;
+}
+
+fn closePicture(context: *anyopaque, handle: *anyopaque) void {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const picture: *Picture = @ptrCast(@alignCast(handle));
+    if (h.dt) |dt| dt.DisposeDTObject(picture.object);
+    _base.memoryOf(h.hb).destroy(Picture, picture);
 }
 
 /// 64ths of a pixel to whole pixels, the half up, as a browser snaps

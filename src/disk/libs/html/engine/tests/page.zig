@@ -137,12 +137,60 @@ pub const HostStyler = struct {
     }
 };
 
+/// Pictures as a host test has them: a few addresses with sizes of
+/// their own, every other one missing; how many were asked for, made
+/// and given back, and the base the last was read against.
+pub const HostPictures = struct {
+    asked: usize = 0,
+    made: usize = 0,
+    given_back: usize = 0,
+    base: ?[]const u8 = null,
+
+    const Known = struct { address: []const u8, width: i32, height: i32 };
+    const known = [_]Known{
+        .{ .address = "wide.png", .width = 120, .height = 80 },
+        .{ .address = "square.png", .width = 40, .height = 40 },
+        .{ .address = "big.png", .width = 1000, .height = 500 },
+    };
+
+    pub fn pictures(h: *HostPictures) seam.Pictures {
+        return .{ .context = h, .vtable = &.{ .open = open, .close = close } };
+    }
+
+    fn open(context: *anyopaque, address: []const u8, base: ?[]const u8, size: *seam.Pictures.Size) ?*anyopaque {
+        const h: *HostPictures = @ptrCast(@alignCast(context));
+        h.asked += 1;
+        h.base = base;
+        for (&known) |*k| {
+            if (!mem.eql(u8, k.address, address)) continue;
+            size.* = .{ .width = k.width * seam.unit, .height = k.height * seam.unit };
+            h.made += 1;
+            return @ptrCast(@constCast(k));
+        }
+        return null;
+    }
+
+    fn close(context: *anyopaque, _: *anyopaque) void {
+        const h: *HostPictures = @ptrCast(@alignCast(context));
+        h.given_back += 1;
+    }
+
+    /// The handle the seam gave for `address`.
+    fn handleOf(address: []const u8) ?*anyopaque {
+        for (&known) |*k| {
+            if (mem.eql(u8, k.address, address)) return @ptrCast(@constCast(k));
+        }
+        return null;
+    }
+};
+
 /// A page read, styled and laid out at `width` by `height`.
 const Laid = struct {
     doc: *tree.Doc,
     page: *page_mod.Page,
     styler: HostStyler = .{},
     fixed: seam.Fixed = .{},
+    pictures: HostPictures = .{},
 
     fn init(laid: *Laid, html: []const u8, width: u32, height: u32) !void {
         try laid.initWith(html, width, height, .{});
@@ -162,6 +210,7 @@ const Laid = struct {
             .fonts = laid.fixed.fonts(),
             .settings = .{ .dark = with.dark },
             .system = with.system,
+            .pictures = laid.pictures.pictures(),
         });
         errdefer laid.page.destroy();
         try laid.page.layOut(width, height);
@@ -171,6 +220,19 @@ const Laid = struct {
         laid.page.destroy();
         laid.doc.destroy();
         testing.expectEqual(@as(usize, 0), laid.fixed.open_count) catch unreachable;
+        testing.expectEqual(laid.pictures.made, laid.pictures.given_back) catch unreachable;
+    }
+
+    /// The picture items of the display list, in order.
+    fn pictureItems(laid: *Laid, into: []paint.Item) []paint.Item {
+        var n: usize = 0;
+        for (laid.page.display.items()) |item| {
+            if (item.kind == .picture and n < into.len) {
+                into[n] = item;
+                n += 1;
+            }
+        }
+        return into[0..n];
     }
 
     /// The border box of the element `id`, in whole pixels.
@@ -678,17 +740,18 @@ test "memory running out at every block: the page made or not, a layout cut shor
     const doc = (try parse.parse(memory_mod.test_memory,
         \\<!DOCTYPE html><style>body { margin: 0 } li::before { content: "> " }</style>
         \\<p id=p>Some <b>bold <i>and</i></b> plain<span style="display: inline-block">box</span> text.</p>
-        \\<ul><li>one<li id=two>two <div>split</div> it</ul><p>The end
+        \\<ul><li>one<li id=two>two <div>split</div> it</ul><p>The end <img src=wide.png width=60> <img src=gone.png alt=gone>
     , .{})).doc;
     defer doc.destroy();
     const p = tree.findId(doc.public.node, "p").?;
     var styler = HostStyler{};
     var fixed = seam.Fixed{};
+    var pictures = HostPictures{};
     var budget: usize = 0;
     var cut: usize = 0;
     while (budget < 10_000) : (budget += 1) {
         var failing = Failing{ .left = budget };
-        const page = page_mod.Page.create(failing.memory(), &doc.public, .{ .styler = styler.styler(), .fonts = fixed.fonts() }) catch continue;
+        const page = page_mod.Page.create(failing.memory(), &doc.public, .{ .styler = styler.styler(), .fonts = fixed.fonts(), .pictures = pictures.pictures() }) catch continue;
         defer page.destroy();
         page.layOut(400, 300) catch {
             cut += 1;
@@ -710,4 +773,131 @@ test "memory running out at every block: the page made or not, a layout cut shor
     try testing.expect(cut > 0);
     try testing.expect(budget < 10_000);
     try testing.expectEqual(@as(usize, 0), fixed.open_count);
+    try testing.expect(pictures.made > 0);
+    try testing.expectEqual(pictures.made, pictures.given_back);
+}
+
+test "pictures: at their natural size on the baseline, a side from the other by the ratio, held in by max-width; each made once" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><base href="pictures/"><style>body { margin: 0; font-size: 16px }</style>
+        \\<div id=d>ab <img id=a src="wide.png"> cd</div>
+        \\<p id=p2><img id=w src="wide.png" width=60></p>
+        \\<p id=p3><img id=h src=" wide.png " style="height: 40px"></p>
+        \\<div id=box style="width: 100px"><img id=m src="big.png" style="max-width: 100%"></div>
+        \\<img id=both src="wide.png" width=30 height=30>
+        \\<img id=again src="wide.png">
+    , 400, 600);
+    defer laid.deinit();
+    // "ab " is 24 pixels; the picture's bottom on the baseline, the line
+    // the font's descent below it.
+    try expectRect(&laid, "a", .{ 24, 0, 120, 80 });
+    try expectRect(&laid, "d", .{ 0, 0, 400, 83 });
+    // 60 across, so 40 down; 40 down, so 60 across.
+    try expectRect(&laid, "w", .{ 0, 99, 60, 40 });
+    try expectRect(&laid, "h", .{ 0, 158, 60, 40 });
+    // 1000 by 500 held in to 100 across, its ratio kept.
+    try expectRect(&laid, "m", .{ 0, 217, 100, 50 });
+    // Both sides given; the two on one line's baseline.
+    try expectRect(&laid, "both", .{ 0, 320, 30, 30 });
+    try expectRect(&laid, "again", .{ 38, 270, 120, 80 });
+    // Two pictures made for six boxes, read against the page's base.
+    try testing.expectEqual(@as(usize, 2), laid.pictures.asked);
+    try testing.expectEqual(@as(usize, 2), laid.pictures.made);
+    try testing.expectEqualStrings("pictures/", laid.pictures.base.?);
+    // Drawn into the content boxes, smooth.
+    var room: [8]paint.Item = undefined;
+    const items = laid.pictureItems(&room);
+    try testing.expectEqual(@as(usize, 6), items.len);
+    try testing.expectEqual(HostPictures.handleOf("wide.png"), items[0].picture);
+    try testing.expectEqual(@as(i32, 24 * 64), items[0].x);
+    try testing.expectEqual(@as(i32, 0), items[0].y);
+    try testing.expectEqual(@as(i32, 120 * 64), items[0].width);
+    try testing.expectEqual(@as(i32, 80 * 64), items[0].height);
+    try testing.expect(items[0].smooth);
+    try testing.expectEqual(HostPictures.handleOf("big.png"), items[3].picture);
+    // Laid out again at another width: nothing fetched again.
+    try laid.page.layOut(300, 600);
+    try testing.expectEqual(@as(usize, 2), laid.pictures.asked);
+    try expectRect(&laid, "m", .{ 0, 217, 100, 50 });
+}
+
+test "pictures that cannot be had: the alt text inline, else a box of the size given, else nothing" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px } p { margin: 0 }
+        \\#k::before { content: "[" } #k::after { content: "]" }</style>
+        \\<p id=p1>x<img id=t src="gone.png" alt="Alt text">y</p>
+        \\<p id=p2>x<img id=s src="gone.png" width=50 height=20>y</p>
+        \\<p id=p3>x<img id=n src="gone.png" alt="">y</p>
+        \\<p id=p4>x<img id=e alt="No source">y</p>
+        \\<p id=p5>x<img id=z src="gone.png">y</p>
+        \\<p id=p6>x<img id=k src="gone.png" alt="k">y</p>
+    , 400, 300);
+    defer laid.deinit();
+    // The text, an inline box's, 8 characters of 8 pixels.
+    try expectRect(&laid, "t", .{ 8, 0, 64, 16 });
+    // No alt and both sides: a box of that size on the baseline.
+    try expectRect(&laid, "s", .{ 8, 16, 50, 20 });
+    try expectRect(&laid, "p2", .{ 0, 16, 400, 23 });
+    // An empty alt, and none with no size: nothing.
+    try expectRect(&laid, "n", .{ 8, 39, 0, 16 });
+    try expectRect(&laid, "z", .{ 8, 71, 0, 16 });
+    // No source at all: the alt text.
+    try expectRect(&laid, "e", .{ 8, 55, 72, 16 });
+    // Not replaced: its ::before and ::after are made.
+    try expectRect(&laid, "k", .{ 8, 87, 24, 16 });
+    // The missing picture asked for once; nothing drawn as a picture.
+    try testing.expectEqual(@as(usize, 1), laid.pictures.asked);
+    var room: [4]paint.Item = undefined;
+    try testing.expectEqual(@as(usize, 0), laid.pictureItems(&room).len);
+    // The alt text is drawn, not read as the page's text.
+    try expectTexts(&laid, &.{ "Alt text", "No source", "[", "k", "]" });
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try laid.page.text(.{}, .{}, &out);
+    try testing.expectEqualStrings("xy\nxy\nxy\nxy\nxy\nxy", out.items());
+}
+
+test "pictures as blocks: centred by auto margins, held in by min-width, an aspect-ratio of their own, pixelated, sized by the border box" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } img { display: block }</style>
+        \\<img id=c src="square.png" style="margin: 0 auto">
+        \\<img id=mn src="square.png" style="min-width: 100px">
+        \\<img id=ar src="square.png" style="width: 80px; aspect-ratio: 2 / 1">
+        \\<img id=px src="square.png" style="image-rendering: pixelated">
+        \\<img id=bb src="square.png" style="width: 50px; padding: 5px; border: 2px solid; box-sizing: border-box">
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "c", .{ 180, 0, 40, 40 });
+    try expectRect(&laid, "mn", .{ 0, 40, 100, 100 });
+    try expectRect(&laid, "ar", .{ 0, 140, 80, 40 });
+    try expectRect(&laid, "px", .{ 0, 180, 40, 40 });
+    try expectRect(&laid, "bb", .{ 0, 220, 50, 50 });
+    var room: [8]paint.Item = undefined;
+    const items = laid.pictureItems(&room);
+    try testing.expectEqual(@as(usize, 5), items.len);
+    try testing.expect(items[2].smooth);
+    try testing.expect(!items[3].smooth);
+    // Inside the border and the padding.
+    try testing.expectEqual(@as(i32, 7 * 64), items[4].x);
+    try testing.expectEqual(@as(i32, 227 * 64), items[4].y);
+    try testing.expectEqual(@as(i32, 36 * 64), items[4].width);
+    try testing.expectEqual(@as(i32, 36 * 64), items[4].height);
+    try testing.expectEqual(@as(usize, 1), laid.pictures.made);
+}
+
+test "pictures in an inline block: a percentage width lets the block be narrower than the picture" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px }</style>
+        \\<div style="width: 300px"><span id=ib style="display: inline-block"><img id=i src="big.png" style="max-width: 100%"></span></div>
+        \\<div style="width: 300px"><span id=fixed style="display: inline-block"><img src="square.png"> <img src="square.png"></span></div>
+    , 400, 600);
+    defer laid.deinit();
+    try expectRect(&laid, "i", .{ 0, 0, 300, 150 });
+    try testing.expectEqual(@as(i32, 300), (try laid.rectOf("ib"))[2]);
+    // Two pictures of 40 and a space: 88 across.
+    try testing.expectEqual(@as(i32, 88), (try laid.rectOf("fixed"))[2]);
 }

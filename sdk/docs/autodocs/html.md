@@ -174,7 +174,7 @@ fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const ut
     its dots per inch, its ground and its colours (96, white,
     css.library's).
   - `HPA_Fetch` - a `*const html.FetchHook`: how what the page names
-    is fetched (nothing is).
+    - its style sheets, its pictures - is fetched (nothing is).
   - `HPA_UserSheet` - `[*:0]const u8`: a style sheet of the user's,
     between the system's and the page's (none).
   - `HPA_Look` - `HTMLLOOK_SYSTEM` or `HTMLLOOK_STANDARD`: the look
@@ -194,6 +194,11 @@ its tree, each `<style>` and each `<link rel="stylesheet">` the hook
 fetches, its address read against the page's address and its
 `<base>`. They are styled and laid out by `LayoutPage`, which may be
 called again for another viewport.
+
+The pictures its `<img>` elements name are fetched through the same
+hook as `LayoutPage` first lays them out, made pictures by
+datatypes.library - any kind it reads, from the bytes -, and kept
+with the page until `DisposePage`.
 
 A page with no look of its own - no style sheet, no `style`
 attribute, no colour from its attributes (`bgcolor`, `text`, a
@@ -227,16 +232,19 @@ scheme, the palette's dark `Canvas` on one that allows a dark scheme
 
 The page is the caller's until `DisposePage`, and keeps css.library,
 diskfont.library, graphics.library and utility.library open until
-then. It reads the document as it is laid out: the document must
-last as long as the page, and must not be changed while a page call
-runs. The screen, the hook and the user's sheet are copied or
-held as the call gives them: the hook must last as long as the page.
+then, and datatypes.library from its first picture. It reads the
+document as it is laid out: the document must last as long as the
+page, and must not be changed while a page call runs. The screen,
+the hook and the user's sheet are copied or held as the call gives
+them: the hook must last as long as the page.
 
 **NOTES**
 
 A page keeps the fonts it opens, and the families it found on
 FONTS:, until `DisposePage`: a font installed, or font.prefs changed,
-while it is open is seen by the next page made.
+while it is open is seen by the next page made. So with its
+pictures: a picture changed where its address names it is seen by
+the next page.
 
 A page on a screen of more dots to the inch is not yet drawn larger:
 a CSS pixel is a pixel.
@@ -412,11 +420,15 @@ order CSS paints it: the canvas - the root's background or the
 body's, over the `Canvas` colour of the root's colour scheme -, then
 each block's background and
 borders, then the lines - the backgrounds and borders of the inline
-boxes, the text, its decorations -, a list's markers beside them.
+boxes, the text, its decorations, the pictures -, a list's markers
+beside them. A picture is scaled to fill its box inside its border
+and padding, mixed over what is drawn beneath it where it is not
+opaque; smooth, unless the page asks for its pixels kept whole
+(`image-rendering: pixelated` or `crisp-edges`).
 Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
-pen, mode, font, clip and spacing are as they were after the call. A
-page not laid out, or whose last layout ran out of memory, draws
-nothing.
+pen, mode, font, clip, spacing and smoothing are as they were after
+the call. A page not laid out, or whose last layout ran out of
+memory, draws nothing.
 
 Every edge falls on a whole pixel as a browser puts it there, and
 text is drawn by graphics in the fonts it was measured in.
@@ -424,7 +436,8 @@ text is drawn by graphics in the fonts it was measured in.
 **CONTEXT**
 
 - Waits: no, but drawing text loads the glyphs it has not drawn
-  before.
+  before. The pictures were fetched and made as the page was laid
+  out.
 - Interrupts: no.
 - Locks: none taken; the caller keeps other tasks off the page.
 - Process: a Task will do.
@@ -444,7 +457,8 @@ None known.
 
 **SEE ALSO**
 
-`LayoutPage`, `PageSize`, graphics.library/`Text`
+`LayoutPage`, `PageSize`, graphics.library/`Text`,
+graphics.library/`ScalePixelArray`
 
 **EXAMPLES**
 
@@ -907,14 +921,25 @@ the document as it is then, so a program that changed it - a node
 put in, an attribute set - lays the page out again to show the
 change.
 
+An `<img>` is as large as its picture, a side the page gives the
+other by the picture's ratio, held in by `min-width` and `max-width`
+as CSS 2 holds a replaced element, on the baseline where it is
+inline. Its picture is fetched through the program's hook and made
+the first time it is laid out, and kept with the page. One that
+cannot be had is shown as the HTML standard says: its `alt` text in
+its place, else a box of the size the page gives it where the page
+gives both sides, else nothing.
+
 **CONTEXT**
 
-- Waits: yes, for a font to be loaded, and for font.prefs to be
-  read for the generic families.
+- Waits: yes, for a font to be loaded, for font.prefs to be read for
+  the generic families, and for the program's hook to fetch a
+  picture and datatypes.library to make it.
 - Interrupts: no.
 - Locks: none taken; the caller keeps other tasks off the page and
   its document.
-- Process: a Process, for the fonts that load from the disk.
+- Process: a Process, for the fonts that load from the disk and the
+  datatypes that read pictures.
 
 **OWNERSHIP**
 

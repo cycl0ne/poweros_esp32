@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Pictures</title>
+<!-- html.library's <img>: pictures fetched through the program's hook
+     and made by datatypes.library from the files beside this one; at
+     their own size or the size the page gives them, scaled smooth or
+     with their pixels kept whole, mixed over what is beneath them; and
+     what stands in for one that cannot be had. -->
+<style>
+body { font: 16px sans-serif; margin: 16px; background-color: #f4f1ea; color: #222 }
+h1 { font-size: 22px; margin: 0 0 6px }
+h2 { font-size: 15px; margin: 14px 0 4px; color: #666 }
+p { margin: 4px 0 }
+.under { display: inline-block; padding: 8px }
+.narrow { width: 90px; border: 1px solid #999 }
+.framed { display: block; margin: 0 auto; width: 15%; border: 4px solid #888; padding: 4px; background-color: white }
+</style>
+
+<h1>Pictures</h1>
+
+<h2>At their own size, on the baseline</h2>
+<p>PNG <img src="Colours.png" alt="Colours"> JPEG <img src="Garden.jpg" alt="Garden">
+GIF <img src="Shapes.gif" alt="Shapes"> palette <img src="Palette.png" alt="Palette">
+interlaced <img src="Interlaced.png" alt="Interlaced"> grey <img src="Grey.png" alt="Grey">
+
+<h2>Larger: smooth, and with their pixels kept whole</h2>
+<p><img src="Garden.jpg" width="240" alt="Garden">
+<img src="Mono.png" width="192" alt="Mono">
+<img src="Mono.png" width="192" style="image-rendering: pixelated" alt="Mono">
+
+<h2>Over what is beneath them</h2>
+<p><span class="under" style="background-color: #2a6"><img src="Disc.png" alt="Disc"> <img src="Disc.png" width="96" alt="Disc"></span>
+<span class="under" style="background-color: #c33"><img src="Disc.png" alt="Disc"></span>
+
+<h2>A block, centred in its frame; one held in by its box</h2>
+<img class="framed" src="Crate.png" alt="Crate">
+<div class="narrow"><img src="Garden.jpg" style="max-width: 100%" alt="Garden"></div>
+
+<h2>Not there</h2>
+<p>With alt text: <img src="Missing.png" alt="[a picture of a cat]">.
+Without, but sized: <img src="Missing.png" width="60" height="40" style="border: 1px solid #999">.
+Without anything: <img src="Missing.png">.

@@ -14,8 +14,8 @@
 //! own (`HTMLLOOK_STANDARD`); USER names a style sheet of the user's,
 //! which goes between the system's and the page's.
 //!
-//! What a page names - its style sheets - is read from the files it
-//! names, beside it; nothing comes from the web. A click on a link to a
+//! What a page names - its style sheets, its pictures - is read from
+//! the files it names, beside it; nothing comes from the web. A click on a link to a
 //! file opens that file in the window, one to a place on the page
 //! scrolls to it, and Backspace goes back the way the links came. The
 //! cursor keys scroll by 40 pixels, Page Up, Page Down and the space bar

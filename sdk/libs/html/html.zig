@@ -456,8 +456,12 @@ pub const Screen = extern struct {
 };
 
 /// How a page fetches what it names (`HPA_Fetch`): a style sheet a
-/// `<link rel="stylesheet">` names, from row to row of the plan its
-/// pictures and fonts.
+/// `<link rel="stylesheet">` names, and the picture an `<img>` names
+/// (since 1.1), which datatypes.library makes from the bytes; from row
+/// to row of the plan its other pictures and its fonts. The hook is
+/// called as the page wants the bytes: by `CreatePageTagList` for the
+/// style sheets, by the first `LayoutPage` that lays out a picture for
+/// it. Each address is fetched once for the page's life.
 pub const FetchHook = extern struct {
     /// The bytes at `address` - read against the page's address and its
     /// `<base>` already, as a browser reads it -, their length in
@@ -492,7 +496,8 @@ pub const HPA_Dummy = utility.TAG_USER + 0x61740;
 /// inch, white, and css.library's colours.
 pub const HPA_Screen = HPA_Dummy + 1;
 /// `*const FetchHook`: how what the page names is fetched. Without it,
-/// nothing is.
+/// nothing is: a picture is then shown as one that cannot be had, by
+/// its `alt` text.
 pub const HPA_Fetch = HPA_Dummy + 2;
 /// `[*:0]const u8`: a style sheet of the user's, in CSS, between the
 /// system's and the page's: what the user wants every page to have.

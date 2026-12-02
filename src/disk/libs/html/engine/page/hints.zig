@@ -99,6 +99,18 @@ pub fn of(node: *const Node, h: *Hints) void {
         .img => {
             if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, true);
             if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, true);
+            // The two its ratio until its picture gives its own (the
+            // standard's "map to the aspect-ratio property (using
+            // dimension rules)").
+            if (tree.attributeValue(node, "width")) |wv| {
+                if (tree.attributeValue(node, "height")) |hv| {
+                    const w = dimension(wv);
+                    const ht = dimension(hv);
+                    if (w != null and ht != null and !w.?.percent and !ht.?.percent and w.?.value > 0 and ht.?.value > 0) {
+                        h.add("aspect-ratio", "auto {d} / {d}", .{ w.?.value, ht.?.value });
+                    }
+                }
+            }
             if (tree.attributeValue(node, "hspace")) |v| {
                 h.addDimension("margin-left", v, true);
                 h.addDimension("margin-right", v, true);

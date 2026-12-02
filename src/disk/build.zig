@@ -1108,6 +1108,7 @@ pub const files = [_]File{
     .{ .disk = "tests/datatypes/Reading.md", .source = "tests/datatypes/Reading.md" },
     .{ .disk = "tests/datatypes/Page.html", .source = "tests/datatypes/Page.html" },
     .{ .disk = "tests/datatypes/Reading.html", .source = "tests/datatypes/Reading.html" },
+    .{ .disk = "tests/datatypes/Pictures.html", .source = "tests/datatypes/Pictures.html" },
     // SYS:Programs/Docs - what each program is and how it is used.
     .{ .disk = "programs/Docs/Battery.md", .source = "programs/battery/README.md" },
     .{ .disk = "programs/Docs/Dock.md", .source = "programs/dock/README.md" },

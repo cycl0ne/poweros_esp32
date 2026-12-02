@@ -25,6 +25,13 @@
 //! greatest widths (`intrinsic`). The HTML `align` of an element puts
 //! its block-level descendants of a set width at the side it names.
 //!
+//! **A replaced box** - a picture - is as large as CSS 2's 10.3.2 and
+//! 10.6.2 say: a size its style gives, the other side from it by its
+//! ratio, else its natural size; held in by its least and greatest
+//! sizes, by the table of 10.4 where both sides are its own; 300 by 150
+//! pixels where it has no natural size. Its `aspect-ratio`, where not
+//! `auto`, is its ratio in place of its own.
+//!
 //! In the flow's own directions: a box's start side is the left one
 //! where its containing block runs left to right, the right one where
 //! it runs right to left; the block direction is down, until row 17
@@ -40,6 +47,7 @@ const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const line = @import("line.zig");
 const hints = @import("hints.zig");
+const tree = @import("../tree.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -242,7 +250,6 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
         const room = cb.width - box.margin[left] - box.margin[right] - bp;
         width = @min(@max(s.min, room), s.max);
     }
-    if (box.flags.replaced and width == null) width = 0;
     var used = solve(box, cb, width, start_auto, end_auto, bp);
     if (st.box.max_width.kind != .none) {
         if (specified(l, box, st.box.max_width, cb.width, bp, sizes, cb.width)) |most| {
@@ -307,6 +314,152 @@ fn solve(box: *Box, cb: Containing, width: ?i32, start_auto_in: bool, end_auto_i
     return w;
 }
 
+// --- replaced boxes --------------------------------------------------
+
+/// What CSS 2 makes a box of no natural size: 300 by 150 pixels.
+const default_width: i32 = 300 * seam.unit;
+const default_height: i32 = 150 * seam.unit;
+const no_limit: i32 = std.math.maxInt(i32) / 2;
+
+/// A replaced box's natural size and ratio, in 64ths.
+const Natural = struct {
+    width: ?i32 = null,
+    height: ?i32 = null,
+    /// A width and a height.
+    ratio: ?[2]i64 = null,
+    /// Without a natural size it is 300 by 150 (a picture, a canvas, a
+    /// video, a frame); the others - form controls, whose content makes
+    /// their size, a later row's - are as large as their style says.
+    defaults: bool = false,
+};
+
+/// A picture's natural size; a `<canvas>`'s, its `width` and `height`
+/// (300 and 150 unless given). Its ratio its own, or its
+/// `aspect-ratio`'s where that is not `auto`, or where it has none of
+/// its own.
+fn naturalOf(box: *const Box) Natural {
+    var n = Natural{};
+    if (box.picture) |p| {
+        n.defaults = true;
+        if (p.width > 0) n.width = p.width;
+        if (p.height > 0) n.height = p.height;
+    } else if (box.node) |node| {
+        switch (tree.tagIn(node)) {
+            .canvas => {
+                n.defaults = true;
+                const w = if (tree.attributeValue(node, "width")) |v| hints.nonNegative(v) orelse 300 else 300;
+                const h = if (tree.attributeValue(node, "height")) |v| hints.nonNegative(v) orelse 150 else 150;
+                n.width = @as(i32, @intCast(@min(w, 1 << 20))) * seam.unit;
+                n.height = @as(i32, @intCast(@min(h, 1 << 20))) * seam.unit;
+            },
+            .img, .video, .iframe => n.defaults = true,
+            else => {},
+        }
+    }
+    if (n.width) |w| {
+        if (n.height) |h| {
+            if (w > 0 and h > 0) n.ratio = .{ w, h };
+        }
+    }
+    const ar = box.style.box.aspect_ratio;
+    const ar_w = seam.fromPx(ar.width);
+    const ar_h = seam.fromPx(ar.height);
+    if (ar_w > 0 and ar_h > 0 and (!ar.auto or n.ratio == null)) n.ratio = .{ ar_w, ar_h };
+    return n;
+}
+
+/// `v` taken through a ratio, `v` times `to` over `from`, the 64th
+/// below dropped as Blink's `LayoutUnit::MulDiv` drops it.
+fn through(v: i32, to: i64, from: i64) i32 {
+    if (from == 0) return 0;
+    const q = @divTrunc(@as(i64, v) * to, from);
+    return @intCast(std.math.clamp(q, -@as(i64, no_limit), @as(i64, no_limit)));
+}
+
+fn clampSize(v: i32, least: i32, most: i32) i32 {
+    return @max(least, @min(v, most));
+}
+
+/// A replaced box's content box, across and down (CSS 2's 10.3.2,
+/// 10.6.2 and 10.4): a side its style gives, the other from it by the
+/// box's ratio, else from its natural size; each held in by its least
+/// and greatest. `cb_width` is null for its size alone, an intrinsic
+/// width: a percentage of it is then none. `bp_w` and `bp_h` are its
+/// borders and paddings across and down.
+pub fn replacedSize(l: *Layout, box: *Box, cb_width: ?i32, cb_height: ?i32, bp_w: i32, bp_h: i32) [2]i32 {
+    const st = box.style.box;
+    const n = naturalOf(box);
+    const default_w: i32 = if (n.defaults) default_width else 0;
+    const default_h: i32 = if (n.defaults) default_height else 0;
+    const least_w = specified(l, box, st.min_width, cb_width, bp_w, null, 0) orelse 0;
+    const most_w = @max(least_w, specified(l, box, st.max_width, cb_width, bp_w, null, 0) orelse no_limit);
+    const least_h = specified(l, box, st.min_height, cb_height, bp_h, null, 0) orelse 0;
+    const most_h = @max(least_h, specified(l, box, st.max_height, cb_height, bp_h, null, 0) orelse no_limit);
+    const given_w = specified(l, box, st.width, cb_width, bp_w, null, 0);
+    const given_h = specified(l, box, st.height, cb_height, bp_h, null, 0);
+    if (given_w) |gw| {
+        const w = clampSize(gw, least_w, most_w);
+        const h = given_h orelse if (n.ratio) |r| through(w, r[1], r[0]) else n.height orelse default_h;
+        return .{ w, clampSize(h, least_h, most_h) };
+    }
+    if (given_h) |gh| {
+        const h = clampSize(gh, least_h, most_h);
+        const w = if (n.ratio) |r| through(h, r[0], r[1]) else n.width orelse default_w;
+        return .{ clampSize(w, least_w, most_w), h };
+    }
+    const r = n.ratio orelse return .{
+        clampSize(n.width orelse default_w, least_w, most_w),
+        clampSize(n.height orelse default_h, least_h, most_h),
+    };
+    // Both sides its own, by its ratio; with a ratio and no size, as wide
+    // as the room there is (CSS 2's suggestion).
+    const w = n.width orelse if (n.height) |nh| through(nh, r[0], r[1]) else if (cb_width) |cw| @max(0, cw - box.margin[left] - box.margin[right] - bp_w) else default_w;
+    const h = if (n.width == null and n.height != null) n.height.? else through(w, r[1], r[0]);
+    return heldIn(w, h, r, least_w, most_w, least_h, most_h);
+}
+
+/// CSS 2's table of 10.4: a size `w` by `h` of ratio `r` held in by its
+/// least and greatest widths and heights, the ratio kept as far as they
+/// let it be.
+fn heldIn(w: i32, h: i32, r: [2]i64, least_w: i32, most_w: i32, least_h: i32, most_h: i32) [2]i32 {
+    if (w <= 0 or h <= 0) return .{ clampSize(w, least_w, most_w), clampSize(h, least_h, most_h) };
+    const wide = @as(i64, w);
+    const high = @as(i64, h);
+    if (w > most_w and h > most_h) {
+        if (@as(i64, most_w) * high <= @as(i64, most_h) * wide) return .{ most_w, @max(least_h, through(most_w, r[1], r[0])) };
+        return .{ @max(least_w, through(most_h, r[0], r[1])), most_h };
+    }
+    if (w < least_w and h < least_h) {
+        if (@as(i64, least_w) * high <= @as(i64, least_h) * wide) return .{ @min(most_w, through(least_h, r[0], r[1])), least_h };
+        return .{ least_w, @min(most_h, through(least_w, r[1], r[0])) };
+    }
+    if (w < least_w and h > most_h) return .{ least_w, most_h };
+    if (w > most_w and h < least_h) return .{ most_w, least_h };
+    if (w > most_w) return .{ most_w, @max(through(most_w, r[1], r[0]), least_h) };
+    if (w < least_w) return .{ least_w, @min(through(least_w, r[1], r[0]), most_h) };
+    if (h > most_h) return .{ @max(through(most_h, r[0], r[1]), least_w), most_h };
+    if (h < least_h) return .{ @min(through(least_h, r[0], r[1]), most_w), least_h };
+    return .{ w, h };
+}
+
+/// The borders and fixed paddings of two sides, from the style alone,
+/// before the box's edges are resolved.
+fn fixedBorderPadding(st: *const css.Style, a: usize, b: usize) i32 {
+    var v: i32 = 0;
+    const e = st.edges;
+    for ([_]usize{ a, b }) |side| {
+        if (e.padding[side].kind == .length) v += seam.fromPx(e.padding[side].px);
+        if (e.border_style[side] != .none and e.border_style[side] != .hidden) v += seam.fromPx(e.border_width[side]);
+    }
+    return v;
+}
+
+/// A size taken of the containing block's: a percentage, or a
+/// calculation that may hold one.
+fn isPercentage(size: css.Size) bool {
+    return size.kind == .length_percentage and size.value.kind != .length;
+}
+
 /// The root element's box laid out for a viewport `width` by `height`,
 /// in 64ths.
 pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
@@ -320,15 +473,25 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
 /// place is the caller's to set.
 pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     resolveEdges(l, box, cb.width);
-    try resolveWidth(l, box, cb);
     const st = box.style;
     const anonymous = box.flags.anonymous;
+    const replaced = box.flags.replaced;
     const bp_block = borderPadding(box, top, bottom);
+    var height: ?i32 = null;
+    if (replaced) {
+        const bp = borderPadding(box, left, right);
+        const size = replacedSize(l, box, cb.width, cb.height, bp, bp_block);
+        _ = solve(box, cb, size[0], st.edges.margin[left].kind == .auto, st.edges.margin[right].kind == .auto, bp);
+        box.width = size[0] + bp;
+        height = size[1];
+    } else {
+        try resolveWidth(l, box, cb);
+        if (!anonymous) height = specified(l, box, st.box.height, cb.height, bp_block, null, 0);
+    }
     const content_width = box.contentWidth();
-    var height: ?i32 = if (anonymous or box.flags.replaced and st.box.height.kind == .auto) null else specified(l, box, st.box.height, cb.height, bp_block, null, 0);
-    if (box.flags.replaced and height == null) height = 0;
-    const least: i32 = if (anonymous) 0 else specified(l, box, st.box.min_height, cb.height, bp_block, null, 0) orelse 0;
-    const most: ?i32 = if (anonymous or st.box.max_height.kind == .none) null else specified(l, box, st.box.max_height, cb.height, bp_block, null, 0);
+    // A replaced box's size is held in already.
+    const least: i32 = if (anonymous or replaced) 0 else specified(l, box, st.box.min_height, cb.height, bp_block, null, 0) orelse 0;
+    const most: ?i32 = if (anonymous or replaced or st.box.max_height.kind == .none) null else specified(l, box, st.box.max_height, cb.height, bp_block, null, 0);
 
     const flow_root = box.flags.flow_root;
     const top_collapses = !flow_root and box.border[top] == 0 and box.padding[top] == 0;
@@ -375,7 +538,7 @@ pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
 
     out.bottom.add(box.margin[bottom]);
     if (bottom_collapses and !empty) out.bottom.merge(inner_bottom);
-    if (empty and top_collapses and bottom_collapses and used == 0 and !box.flags.replaced) {
+    if (empty and top_collapses and bottom_collapses and used == 0 and !replaced) {
         out.through = true;
         out.bottom.merge(inner_bottom);
     } else if (empty and !top_collapses and bottom_collapses) {
@@ -460,8 +623,12 @@ pub fn layoutAtomic(l: *Layout, box: *Box, cb: Containing) Error!void {
 /// max-content), its own paddings and borders not counted.
 pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
     if (box.flags.replaced) {
-        const w: i32 = if (box.style.box.width.kind == .length_percentage and box.style.box.width.value.kind == .length) seam.fromPx(box.style.box.width.value.px) else 0;
-        return .{ .min = w, .max = w };
+        const st = box.style;
+        const w = replacedSize(l, box, null, null, fixedBorderPadding(st, left, right), fixedBorderPadding(st, top, bottom))[0];
+        // A percentage width lets it be as narrow as its container
+        // (CSS Sizing 3's compressible replaced elements).
+        const compressible = isPercentage(st.box.width) or isPercentage(st.box.max_width);
+        return .{ .min = if (compressible) 0 else w, .max = w };
     }
     if (box.flags.lines) return line.intrinsic(l, box);
     var s = Sizes{};

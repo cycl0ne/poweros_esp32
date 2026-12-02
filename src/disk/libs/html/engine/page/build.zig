@@ -20,10 +20,18 @@
 //! blocks, so every block holds either blocks or lines; runs of nothing
 //! but collapsible white space there are dropped.
 //!
+//! **Pictures.** An `<img>` is a replaced element of the picture its
+//! `src` names, fetched and made through the picture seam as the walk
+//! enters it (`pictures.zig`). One whose picture cannot be had is shown
+//! as HTML's rendering section says (15.4.2): a box of the size the page
+//! gives it, where it gives both sides and has no `alt` (or the page is
+//! in quirks mode); else its `alt` text, as an element that is not
+//! replaced - inline, its `::before` and `::after` made -; else nothing.
+//!
 //! **Not yet** (later rows of the plan): tables, flex and grid are laid
-//! out as blocks; a replaced element is a box of the size its style
-//! gives; a shadow tree is not walked; `::first-line` and
-//! `::first-letter` are not made.
+//! out as blocks; a replaced element other than a picture is a box of
+//! the size its style gives; a shadow tree is not walked;
+//! `::first-line` and `::first-letter` are not made.
 
 const std = @import("std");
 const mem = std.mem;
@@ -38,6 +46,7 @@ const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const hints_mod = @import("hints.zig");
 const counters_mod = @import("counters.zig");
+const pictures_mod = @import("pictures.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -95,6 +104,8 @@ pub const Builder = struct {
     /// What the cascade was made with: it is reset with them after the
     /// first walk.
     settings: *const seam.Settings,
+    /// The page's pictures; none, and every picture is missing.
+    pictures: ?*pictures_mod.Pictures = null,
 
     pub fn init(memory: Memory, pool: *Pool, styler: seam.Styler, cascade: *css.Cascade, settings: *const seam.Settings, html_document: bool) Builder {
         return .{
@@ -224,6 +235,8 @@ pub const Builder = struct {
 
         const tag = tree.tagIn(node);
         var made: ?*Box = null;
+        // What an `<img>` whose picture is missing says in its place.
+        var alt_text: ?[]const u8 = null;
         if (display.box == .contents or b.box_depth >= max_depth) {
             made = null;
         } else if (tag == .br) {
@@ -236,7 +249,25 @@ pub const Builder = struct {
             const box = made.?;
             if (box.kind == .inline_block) box.flags.flow_root = true;
             if (box.kind == .block and establishesFlowRoot(style, parent == null)) box.flags.flow_root = true;
-            if (isReplaced(node)) {
+            var replaced = isReplaced(node);
+            if (tag == .img) {
+                box.picture = try b.pictureOf(node);
+                if (box.picture == null) {
+                    // HTML's rendering of a picture that is not there
+                    // (15.4.2): a box of the size the page gives it
+                    // where it gives one and says nothing in its place;
+                    // else the text it says, or nothing, inline.
+                    const alt = tree.attributeValue(node, "alt");
+                    const sized = style.box.width.kind != .auto and style.box.height.kind != .auto;
+                    replaced = sized and (alt == null or b.settings.quirks);
+                    if (!replaced) {
+                        if (alt) |words| {
+                            if (words.len > 0) alt_text = words;
+                        }
+                    }
+                }
+            }
+            if (replaced) {
                 box.flags.replaced = true;
                 if (box.kind == .@"inline") box.kind = .inline_block;
             }
@@ -266,6 +297,14 @@ pub const Builder = struct {
             if (box.flags.list_item) try b.makeMarker(box, node);
         }
         if (s.vtable.stylePseudo(s.context, b.cascade, .before)) |before| try b.generate(into, node, before, .before, depth);
+        if (alt_text) |words| {
+            // Its content, between its `::before` and its `::after`.
+            const run = try b.newBox(.text, node, style);
+            run.flags.anonymous = true;
+            run.pseudo = .alt;
+            run.text = words;
+            try b.attach(into, run);
+        }
         opened.after = s.vtable.stylePseudo(s.context, b.cascade, .after);
         try b.open.append(b.memory, opened);
         return true;
@@ -283,6 +322,16 @@ pub const Builder = struct {
             b.box_depth -= 1;
             if (box.kind == .block or box.kind == .inline_block) try b.finish(box);
         }
+    }
+
+    /// An `<img>`'s picture, from its `src`; null where it names none or
+    /// it cannot be had.
+    fn pictureOf(b: *Builder, node: *const Node) Error!?*const pictures_mod.Picture {
+        const p = b.pictures orelse return null;
+        const src = tree.attributeValue(node, "src") orelse return null;
+        const address = mem.trim(u8, src, " \t\n\r\x0C");
+        if (address.len == 0) return null;
+        return p.find(address);
     }
 
     fn text(b: *Builder, node: *const Node) Error!void {
