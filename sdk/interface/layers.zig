@@ -55,6 +55,7 @@ pub const LVO = struct {
     pub const HideLayer = libraries.lvo(34);
     pub const ShowLayer = libraries.lvo(35);
     pub const FlyLayer = libraries.lvo(36);
+    pub const RehomeLayerInfo = libraries.lvo(37);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -93,6 +94,7 @@ pub const Fn = struct {
     pub const HideLayer = *const fn (*LayersBase, *layers.Layer) callconv(.c) bool;
     pub const ShowLayer = *const fn (*LayersBase, *layers.Layer) callconv(.c) bool;
     pub const FlyLayer = *const fn (*LayersBase, *layers.Layer, *const graphics.Rect) callconv(.c) bool;
+    pub const RehomeLayerInfo = *const fn (*LayersBase, *layers.LayerInfo, *graphics.RastPort) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -332,5 +334,14 @@ pub const LayersBase = opaque {
     /// composed, a super layer, or one that is not hidden.
     pub fn FlyLayer(self: *LayersBase, layer: *layers.Layer, area: *const graphics.Rect) bool {
         return libraries.call(self, LVO.FlyLayer, Fn.FlyLayer, .{ layer, area });
+    }
+
+    /// Put every layer of a LayerInfo on another display: `rp` a RastPort on
+    /// it, as NewLayerInfo takes one. The layers stay where they are; what
+    /// each shows and keeps comes along, and each layer's RastPort draws on
+    /// the new display from then on. False, with the LayerInfo as it was, for
+    /// a display in another pixel format or one of no size.
+    pub fn RehomeLayerInfo(self: *LayersBase, info: *layers.LayerInfo, rp: *graphics.RastPort) bool {
+        return libraries.call(self, LVO.RehomeLayerInfo, Fn.RehomeLayerInfo, .{ info, rp });
     }
 };

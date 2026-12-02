@@ -216,6 +216,19 @@ pub fn takeBare(lb: *LayersBase, layer: *Layer) bool {
     const info = layer.info;
     const board = boardOf(info) orelse return false;
     const display = info.bitmap orelse return false;
+    paintThrough(layer, attachThrough(lb, board, display) orelse return false);
+    return true;
+}
+
+/// A handle on a display's memory, attached to its board so the engine
+/// paints there: what a layer with no buffer paints through. Null
+/// without memory.
+///
+/// INPUTS:
+/// - `lb` - the library.
+/// - `board` - the display's board.
+/// - `display` - the display's buffer.
+fn attachThrough(lb: *LayersBase, board: *rtg.RtgBoard, display: *const rtg.RtgBitMap) ?*rtg.RtgBitMap {
     const described = rtg.RtgBitMap{
         .pixels = display.pixels,
         .width = display.width,
@@ -224,11 +237,78 @@ pub fn takeBare(lb: *LayersBase, layer: *Layer) bool {
         .size_bytes = display.size_bytes,
         .format = display.format,
     };
-    const bitmap = lb.rtg_base.AttachBitMap(board, &described) orelse return false;
+    const bitmap = lb.rtg_base.AttachBitMap(board, &described) orelse return null;
+    // The layer's, not the task's that happened to make it.
     _ = lb.sys_base.SetMemOwner(bitmap, null);
+    return bitmap;
+}
+
+/// A handle made the one a layer with no buffer paints through. Its
+/// hand-on is nobody's: what is painted is handed on with the rest of
+/// what is shown.
+fn paintThrough(layer: *Layer, bitmap: *rtg.RtgBitMap) void {
     layer.watch = .{ .entry = &unwatched, .data = layer };
     bitmap.watch = &layer.watch;
     layer.through = bitmap;
+}
+
+/// Every layer's buffer given to another display's board, as it is, and
+/// what each layer with no buffer paints through made again on the other
+/// display's memory: all of it, or - false - none of it. Made first is
+/// what can run out of memory, so a refusal has nothing to undo but the
+/// buffers already given, which go back.
+///
+/// INPUTS:
+/// - `lb` - the library.
+/// - `info` - the display, every layer held.
+/// - `board` - the other display's board.
+/// - `display` - the other display's buffer.
+pub fn rehome(lb: *LayersBase, info: *LayerInfo, board: *rtg.RtgBoard, display: *rtg.RtgBitMap) bool {
+    const sys = lb.sys_base;
+    const rb = lb.rtg_base;
+    const old_board = boardOf(info) orelse return false;
+    var bare_count: usize = 0;
+    var it = info.layers.iterator();
+    while (it.next()) |node| {
+        const layer: *Layer = @fieldParentPtr("node", node);
+        if (bare(layer)) bare_count += 1;
+    }
+    const handles: []*rtg.RtgBitMap = if (bare_count == 0) &.{} else made: {
+        const memory = sys.AllocVec(bare_count * @sizeOf(*rtg.RtgBitMap), exec.MEMF_ANY) orelse return false;
+        const list: [*]*rtg.RtgBitMap = @ptrCast(@alignCast(memory));
+        break :made list[0..bare_count];
+    };
+    defer if (bare_count != 0) sys.FreeVec(@ptrCast(handles.ptr));
+    for (handles, 0..) |*handle, made| {
+        handle.* = attachThrough(lb, board, display) orelse {
+            for (handles[0..made]) |given| free(lb, .{ .bitmap = given });
+            return false;
+        };
+    }
+    it = info.layers.iterator();
+    while (it.next()) |node| {
+        const layer: *Layer = @fieldParentPtr("node", node);
+        const buffer = layer.own orelse continue;
+        if (rb.RehomeBitMap(buffer.bitmap, board) == rtg.errors.RTGERR_OK) continue;
+        var back = info.layers.iterator();
+        while (back.next()) |given_node| {
+            const given: *Layer = @fieldParentPtr("node", given_node);
+            if (given == layer) break;
+            if (given.own) |own| _ = rb.RehomeBitMap(own.bitmap, old_board);
+        }
+        for (handles) |handle| free(lb, .{ .bitmap = handle });
+        return false;
+    }
+    var next: usize = 0;
+    it = info.layers.iterator();
+    while (it.next()) |node| {
+        const layer: *Layer = @fieldParentPtr("node", node);
+        const old = layer.through orelse continue;
+        if (!bare(layer)) continue;
+        free(lb, .{ .bitmap = old });
+        paintThrough(layer, handles[next]);
+        next += 1;
+    }
     return true;
 }
 

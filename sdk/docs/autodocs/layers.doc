@@ -23,6 +23,7 @@ layers.library/MoveSizeLayer
 layers.library/NewLayerInfo
 layers.library/NewLayerInfoTagList
 layers.library/RefillLayer
+layers.library/RehomeLayerInfo
 layers.library/ScrollLayer
 layers.library/SetLayerAttrsTagList
 layers.library/ShowLayer
@@ -1197,6 +1198,84 @@ layers.library/WhichLayer
    EXAMPLES
 	    // An icon picked: the hook paints it on its plate from now on.
 	    lb.RefillLayer(ground, &icon_box);
+layers.library/RehomeLayerInfo                  layers.library/RehomeLayerInfo
+
+   NAME
+	RehomeLayerInfo -- Puts every layer of a display on another display.
+
+   SYNOPSIS
+	    fn RehomeLayerInfo(lb: *LayersBase, info: *LayerInfo, rp: *graphics.RastPort) bool
+
+   SINCE
+	0.19. LVO -152.
+
+   INPUTS
+	- `info` - the LayerInfo.
+	- `rp` - a RastPort on the new display, as `NewLayerInfo` takes one:
+	  it says how big the display is and where its pixels are.
+
+   RESULT
+	True. False, with the LayerInfo as it was, for a display of no size,
+	one in another pixel format than the old one, and - composed - one
+	with no board's buffer behind it, or without memory for what a layer
+	with no buffer paints through (`LATAG_NoBuffer`), or a board that
+	takes no layer's buffer (rtg.library's `RehomeBitMap`).
+
+   BEHAVIOR
+	The layers stay where they are, in the display's coordinates, in
+	their order and at their sizes; what of a layer is off the new
+	display is off it, as with any layer that hangs over an edge. What
+	each shows and keeps comes along, and each layer's RastPort draws on
+	the new display from then on (graphics.library's `SetRPAttrs`,
+	`RPTAG_BitMap`), its clip cut to it:
+
+	- Sharing the display, every layer's pixels are kept as a covered
+	  part of it is - a smart layer's in its keeping, a super layer's in
+	  its bitmap - and put back where it can be seen on the new display.
+	  A simple layer keeps nothing: what it can see there is painted by
+	  its backfill and owed to it (`LAYERREFRESH`), as when a layer is
+	  uncovered.
+	- Composed, each layer's buffer goes to the new display's board as
+	  it is, a layer with no buffer paints through the new display's
+	  memory, and the new display is composed again, all of it. Nothing
+	  is owed.
+
+	What no layer covers on the new display is left as it is: the one
+	who made the display covers it with a layer (a screen's ground).
+	A batch of drawing open on the old display (graphics.library's
+	`BeginDraw`) is handed on there, and goes on on the new one.
+
+   CONTEXT
+	- Waits: for every layer (`LockLayers`), which it holds throughout.
+	- Interrupts: no.
+	- Locks: no spinlock may be held.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The old display stays its owner's, and once this answers true this
+	library draws on it no more: it may go. `rp` stays the caller's; its
+	buffer must last as long as the LayerInfo is on it.
+
+   NOTES
+	- A layer that has no memory to keep its pixels in is owed them
+	  instead (`LAYERREFRESH`), and the layers move all the same.
+	- The pixel formats must be the same: what is kept, and a composed
+	  layer's buffer, is in the old display's format.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`NewLayerInfo`, `NewLayerInfoTagList`, `LockLayers`,
+	graphics.library's `SetRPAttrs`, rtg.library's `RehomeBitMap`
+
+   EXAMPLES
+	    // A screen's display made again in another buffer: the screen's
+	    // RastPort put on it first, then its layers.
+	    const on_new = [_]TagItem{ .{ .tag = graphics.RPTAG_BitMap, .data = @intFromPtr(fresh) }, .{} };
+	    gb.SetRPAttrs(screen_rp, &on_new);
+	    if (!lb.RehomeLayerInfo(info, screen_rp)) return error.NotMoved;
+	    rb.FreeBitMap(old);
 layers.library/ScrollLayer                          layers.library/ScrollLayer
 
    NAME
