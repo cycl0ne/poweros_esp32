@@ -1689,9 +1689,12 @@ mirror and the brightness are set where the line says them, and the
 board the file makes the first is the first. A board the file does
 not name gets back the default mode and the place on the list it has
 by itself, and the range its monitor asks for. The mode a board is in
-stays: the default is what `BestBoardMode` answers a caller that
-leaves everything open, and intuition.library puts a display in the
-mode its line names when the display's first screen opens.
+is intuition.library's to change, as with `SetBoardSettings`: where a
+board's line names another mode than before, its changes are raised,
+and intuition.library puts a display with screens on it in the
+board's default at once - what `BestBoardMode` answers a caller that
+leaves everything open - and one with none when its first screen
+opens (since 1.54).
 
 A device no driver has yet takes its line with it to the driver it
 is offered next: `BUFFERS` as `RTGA_Buffers` and `COMPOSE` as
