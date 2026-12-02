@@ -327,9 +327,8 @@ fn listens(socket: *Socket) bool {
 
 /// Whether `socket` may not be bound to `port` on `address`: another
 /// socket of its type is bound there, and not both of them set
-/// SO_REUSEADDR - or the other listens. As on Linux, the option shares a
-/// TCP port with connections (TIME_WAIT's among them), never with a
-/// listener.
+/// SO_REUSEADDR - or the other listens. The option shares a TCP port with
+/// connections (TIME_WAIT's among them), never with a listener.
 pub fn portRefused(stack: *StackBase, socket: *const Socket, address: Address, port: u16) bool {
     var it = stack.sockets.iterator();
     while (it.next()) |node| {
