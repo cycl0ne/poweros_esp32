@@ -620,6 +620,67 @@ test "white space kept, lines broken where the text breaks them" {
     try expectRect(&laid, "b", .{ 0, 64, 400, 64 });
 }
 
+test "text-transform: the full case, words across inline boxes, full width, full-size kana" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 400px }</style>
+        \\<div id=u style="text-transform: uppercase">straße ﬁx</div>
+        \\<div style="text-transform: capitalize">hel<b>lo</b> wor'ld don't 3rd _x ǆemal (ok) ß ⅰⅰ Ǆa ⓐⓐ</div>
+        \\<div style="text-transform: lowercase">ΟΔΟΣ ΣΑΣ Σ. ΟΔΟ<b>Σ</b> ΟΔΟΣ<b>X</b> ΟΔΟΣ<b>'</b>Α ΟΔΟΣ<br>Α</div>
+        \\<div id=f style="text-transform: full-width">ab   c</div>
+        \\<div style="text-transform: full-width; white-space: pre">a b</div>
+        \\<div style="text-transform: full-size-kana">ァィゥ ｧ</div>
+        \\<div style="text-transform: full-width full-size-kana">ｧ</div>
+        \\<div style="text-transform: capitalize">a<br>b c</div>
+        \\<ol style="text-transform: uppercase; list-style: lower-alpha inside; margin: 0; padding: 0"><li id=li>x</ol>
+    , 400, 300);
+    defer laid.deinit();
+    // One character to two and to three, laid out as they are written:
+    // eleven characters, 88 pixels.
+    const upper = linesOf(&laid, 0);
+    try testing.expectEqualStrings("STRASSE FIX", upper.text);
+    try testing.expectEqual(@as(i32, 88 * 64), upper.fragments[0].width);
+    // A word goes on across an inline box; an apostrophe between letters
+    // is inside one; a digit is the first letter of its word; a low line
+    // joins; ǆ has a title case of its own, and ß is Ss; a small Roman
+    // numeral is a letter, a capital Ǆ stays, circled letters are none.
+    try testing.expectEqualStrings("Hello Wor'ld Don't 3rd _X ǅemal (Ok) Ss Ⅰⅰ Ǆa ⓐⓐ", linesOf(&laid, 1).text);
+    // A sigma at a word's end is final, whichever box ends the word; one
+    // the next box's text goes on from, past an apostrophe, is not.
+    try testing.expectEqualStrings("οδος σας σ. οδος οδοσx οδοσ'α οδοςα", linesOf(&laid, 2).text);
+    // A space that collapses is no full-width one; one kept is.
+    try testing.expectEqualStrings("ａｂ ｃ", linesOf(&laid, 3).text);
+    try testing.expectEqualStrings("ａ\u{3000}ｂ", linesOf(&laid, 4).text);
+    try testing.expectEqualStrings("アイウ ｱ", linesOf(&laid, 5).text);
+    // Full width first, then full size.
+    try testing.expectEqualStrings("ア", linesOf(&laid, 6).text);
+    // A forced break ends a word.
+    try testing.expectEqualStrings("AB C", linesOf(&laid, 7).text);
+    // A marker is written as its list style writes it.
+    const list = laid.page.root.?.first.?.first.?.next.?.next.?.next.?.next.?.next.?.next.?.next.?.next.?.first.?;
+    try testing.expectEqual(@as(?*const Node, tree.findId(laid.doc.public.node, "li")), list.node);
+    try testing.expectEqualStrings("a. X", list.lines.?.text);
+
+    // A place in the lines is found in the source: within the two
+    // letters ß came to, at ß; after them, after it.
+    const strasse = tree.findId(laid.doc.public.node, "u").?.first.?;
+    try testing.expectEqual(@as(?*const Node, strasse), laid.page.hit(41 * 64, 4 * 64).?.place.node);
+    try testing.expectEqual(@as(u32, 4), laid.page.hit(41 * 64, 4 * 64).?.place.offset);
+    try testing.expectEqual(@as(u32, 6), laid.page.hit(45 * 64, 4 * 64).?.place.offset);
+    // The full-width div's line, below the two of the lowercase one.
+    try testing.expectEqual(@as(u32, 1), laid.page.hit(9 * 64, 4 * 16 * 64 + 4 * 64).?.place.offset);
+    // What is copied is the source's: text-transform changes nothing of
+    // it, the white space collapsed as it was laid out.
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try laid.page.text(.{ .node = strasse, .offset = 2 }, .{ .node = strasse, .offset = 8 }, &out);
+    try testing.expectEqualStrings("raße ", out.items());
+    out.clear();
+    const wide = tree.findId(laid.doc.public.node, "f").?.first.?;
+    try laid.page.text(.{ .node = wide, .offset = 0 }, .{ .node = wide, .offset = 6 }, &out);
+    try testing.expectEqualStrings("ab c", out.items());
+}
+
 test "vertical-align: super raises a box and the line grows" {
     var laid: Laid = undefined;
     try laid.init(

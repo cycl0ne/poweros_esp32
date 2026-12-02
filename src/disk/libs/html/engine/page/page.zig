@@ -474,7 +474,7 @@ const Hitter = struct {
         var at = f.end;
         if (!nearest_end) at = h.offsetIn(ls, item, f, h.x - (cx + f.x));
         h.text = item.box.node;
-        h.offset = line.sourceOf(&item, at);
+        h.offset = line.sourceOf(ls.anchors, &item, at);
     }
 
     /// The character boundary of a text fragment nearest `dx` from its
@@ -531,17 +531,32 @@ const Texter = struct {
         }
     }
 
+    /// A text item's part of the text: as its source reads, its white
+    /// space collapsed as it was laid out, its characters as they were
+    /// before `text-transform` - which must not change what is copied.
     fn textItem(t: *Texter, ls: *const box_mod.Lines, item: box_mod.Item) Error!void {
         if (item.box.pseudo != .none) return;
         const node = item.box.node;
-        const source_end = line.sourceOf(&item, item.end);
-        if (t.start == null and t.from.node != null and t.from.node == node and t.from.offset < source_end) {
-            t.start = t.out.len + (line.placeOf(&item, @max(t.from.offset, item.source)) - item.start);
+        const source_end = line.sourceOf(ls.anchors, &item, item.end);
+        const from: ?usize = if (t.start == null and t.from.node != null and t.from.node == node and t.from.offset < source_end) @max(t.from.offset, item.source) else null;
+        const to: ?usize = if (t.end == null and t.to.node != null and t.to.node == node and t.to.offset < source_end) @max(t.to.offset, item.source) else null;
+        var w = line.Walk.of(ls.anchors, &item);
+        while (true) {
+            if (from) |f| {
+                if (t.start == null and w.i >= f) t.start = t.out.len;
+            }
+            if (to) |e| {
+                if (t.end == null and w.i >= e) t.end = t.out.len;
+            }
+            const step = w.next() orelse break;
+            if (step.end == step.start) continue;
+            // White space as it was collapsed; a character as its source
+            // has it.
+            const kept = if (step.space and !step.anchored) ls.text[step.start..step.end] else item.box.text[step.from..step.to];
+            try t.out.appendSlice(t.memory, kept);
         }
-        if (t.end == null and t.to.node != null and t.to.node == node and t.to.offset < source_end) {
-            t.end = t.out.len + (line.placeOf(&item, @max(t.to.offset, item.source)) - item.start);
-        }
-        try t.out.appendSlice(t.memory, ls.text[item.start..item.end]);
+        if (from != null and t.start == null) t.start = t.out.len;
+        if (to != null and t.end == null) t.end = t.out.len;
         // A place at the very end of the node's text.
         if (t.start == null and t.from.node != null and t.from.node == node and t.from.offset >= source_end) t.start_after = t.out.len;
         if (t.end == null and t.to.node != null and t.to.node == node and t.to.offset >= source_end) t.end_after = t.out.len;

@@ -9,7 +9,13 @@
 //! it goes, as CSS Text's `white-space-collapse` says, across the edges
 //! of inline boxes: a space after a space is dropped, and so is one at
 //! the start of a line; a line feed is a space, or, where breaks are
-//! kept, a forced break.
+//! kept, a forced break. Its characters are written then as
+//! `text-transform` asks (`transform.zig`): the lines break, are measured
+//! and drawn as they are written. Where a character came to more
+//! characters, or to one of another length, an anchor keeps where it was
+//! (`box.Anchor`), so that a place in the lines is found in the source
+//! again (`sourceOf`) and what was marked is copied as the source has it
+//! (`Walk`).
 //!
 //! **Breaking.** The text's soft wrap opportunities are Unicode's (UAX
 //! #14, utility's `lineBreaks`, tailored by `line-break` and
@@ -31,9 +37,9 @@
 //! line of nothing that takes room - no text, no inline block, no break,
 //! no inline box with margins, borders or paddings - has no height.
 //!
-//! Not yet: bidi, `text-transform`, tabs, soft hyphens shown, breaking
-//! inside a word (`overflow-wrap`), `text-wrap: balance` and `pretty`,
-//! the quirks of line height.
+//! Not yet: bidi, tabs, soft hyphens shown, breaking inside a word
+//! (`overflow-wrap`), `text-wrap: balance` and `pretty`, the quirks of
+//! line height.
 
 const std = @import("std");
 const mem = std.mem;
@@ -46,6 +52,7 @@ const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const counters = @import("counters.zig");
+const transform = @import("transform.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -103,6 +110,15 @@ const Content = struct {
     stack: List(u32) = .{},
     root: Vertical = .{},
     block_face: *const Face = undefined,
+    /// The characters `text-transform` wrote otherwise.
+    anchors: List(box_mod.Anchor) = .{},
+    /// Where in the text the words go on from: after the last forced
+    /// break.
+    word_start: u32 = 0,
+    /// Where in the text a `ς` stands that `lowercase` wrote for a
+    /// capital sigma with no letter after it in its box's text: the text
+    /// that follows says whether its word ended there (`settleSigma`).
+    sigma: ?u32 = null,
 
     fn deinit(c: *Content) void {
         const m = c.l.memory;
@@ -111,6 +127,7 @@ const Content = struct {
         c.vertical.deinit(m);
         c.least.deinit(m);
         c.stack.deinit(m);
+        c.anchors.deinit(m);
     }
 
     fn parentIndex(c: *const Content) u32 {
@@ -145,6 +162,8 @@ const Content = struct {
                 const at: u32 = @intCast(c.text.len);
                 _ = try c.addItem(.{ .kind = .line_break, .box = b, .start = at, .end = at }, v);
                 c.after_space = true;
+                c.word_start = at;
+                c.sigma = null;
             },
             .@"inline" => {
                 flow.resolveEdges(c.l, b, c.inner.width);
@@ -166,6 +185,7 @@ const Content = struct {
             .inline_block => {
                 const at: u32 = @intCast(c.text.len);
                 try c.text.appendSlice(c.l.memory, "\u{FFFC}");
+                c.sigma = null;
                 var width: i32 = 0;
                 var least: i32 = 0;
                 var v = Vertical{ .parent = c.parentIndex() };
@@ -209,26 +229,49 @@ const Content = struct {
         return .{ .ascent = p.ascent, .descent = p.descent, .shift = p.shift, .font_ascent = p.font_ascent, .font_descent = p.font_descent };
     }
 
-    /// A run of text, its white space collapsed as its style says; a line
-    /// feed kept is a forced break between two runs.
+    /// A run of text, its white space collapsed and its characters
+    /// transformed as its style says; a line feed kept is a forced break
+    /// between two runs.
     fn addText(c: *Content, b: *Box) Error!void {
         const m = c.l.memory;
         const face = try c.l.face(b.style.font);
         const collapse = b.style.text.white_space_collapse;
+        const t = b.style.text.text_transform;
+        const transforming = transform.active(t);
         var v = c.textVertical();
         v.parent = c.parentIndex();
         var start: u32 = @intCast(c.text.len);
         var run = Run{ .source = 0, .after_space = c.after_space };
-        var i: usize = 0;
         const text = b.text;
-        while (i < text.len) : (i += 1) {
+        c.settleSigma(text);
+        // The letters `capitalize` puts in title case, in order.
+        var capitals: List(u32) = .{};
+        defer capitals.deinit(m);
+        if (t.kind == .capitalize) try transform.capitals(m, c.text.items()[c.word_start..], text, &capitals);
+        var next_capital: usize = 0;
+        var i: usize = 0;
+        while (i < text.len) {
             const ch = text[i];
-            const space = ch == ' ' or ch == '\t' or ch == '\n' or ch == '\r' or ch == '\x0C';
-            if (!space) {
-                try c.text.append(m, ch);
+            if (!isSpace(ch)) {
                 c.after_space = false;
+                if (!transforming) {
+                    try c.text.append(m, ch);
+                    i += 1;
+                    continue;
+                }
+                const read = utf8.read(text[i..]);
+                const length = @max(1, read.length);
+                const title = next_capital < capitals.len and capitals.items()[next_capital] == i;
+                if (title) next_capital += 1;
+                const final = t.kind == .lowercase and read.char == capital_sigma and
+                    unicode.finalSigma(c.text.items()[c.word_start..], text[i + length ..]);
+                // Its word may go on in the next box's text.
+                if (final and onlyIgnorable(text[i + length ..])) c.sigma = @intCast(c.text.len);
+                try c.putTransformed(t, text[i..][0..length], read.char, title, final, i);
+                i += length;
                 continue;
             }
+            i += 1;
             switch (collapse) {
                 .collapse => {
                     if (c.after_space) continue;
@@ -243,8 +286,9 @@ const Content = struct {
                         const at: u32 = @intCast(c.text.len);
                         _ = try c.addItem(.{ .kind = .line_break, .box = b, .start = at, .end = at }, v);
                         start = at;
+                        c.word_start = at;
                         c.after_space = true;
-                        run = .{ .source = @intCast(i + 1), .after_space = true };
+                        run = .{ .source = @intCast(i), .after_space = true };
                         continue;
                     }
                     if (c.after_space) continue;
@@ -257,21 +301,67 @@ const Content = struct {
                         const at: u32 = @intCast(c.text.len);
                         _ = try c.addItem(.{ .kind = .line_break, .box = b, .start = at, .end = at }, v);
                         start = at;
+                        c.word_start = at;
                         c.after_space = false;
-                        run = .{ .source = @intCast(i + 1), .after_space = false };
+                        run = .{ .source = @intCast(i), .after_space = false };
                         continue;
                     }
                     // A tab is a space until tabs are laid out.
-                    try c.text.append(m, if (ch == '\t') ' ' else ch);
+                    try c.putKept(t, if (ch == '\t') ' ' else ch, i - 1);
                     c.after_space = false;
                 },
                 .preserve_spaces => {
-                    try c.text.append(m, ' ');
+                    try c.putKept(t, ' ', i - 1);
                     c.after_space = false;
                 },
             }
         }
         try c.endRun(b, face, v, start, run);
+    }
+
+    /// What a box's `text` begins with decides of a `ς` before it
+    /// (`sigma`): a letter goes on with its word, so it is a `σ` after
+    /// all; anything else but what a word's case reads past ends the
+    /// word. A text of nothing but that leaves it to the text after.
+    fn settleSigma(c: *Content, text: []const u8) void {
+        const at = c.sigma orelse return;
+        var i: usize = 0;
+        while (i < text.len) {
+            const char = utf8.next(text, &i);
+            if (unicode.caseIgnorable(char)) continue;
+            c.sigma = null;
+            if (!unicode.cased(char)) return;
+            // `ς` and `σ`, U+03C2 and U+03C3, differ in their last byte.
+            const bytes = c.text.items()[at..][0..2];
+            if (bytes[0] == 0xCF and bytes[1] == 0x82) bytes[1] = 0x83;
+            return;
+        }
+    }
+
+    /// A character of a box's text, `bytes` at `source` in it, written as
+    /// `t` transforms it - `title` and `final` as `transform.apply` takes
+    /// them; where that is not one character of its own length, an anchor
+    /// keeps where it went.
+    fn putTransformed(c: *Content, t: css.TextTransform, bytes: []const u8, char: u32, title: bool, final: bool, source: usize) Error!void {
+        const m = c.l.memory;
+        var chars: [3]u32 = undefined;
+        const out = transform.apply(t, char, title, final, &chars);
+        if (out.len == 1 and out[0] == char) return c.text.appendSlice(m, bytes);
+        const start: u32 = @intCast(c.text.len);
+        var encoded: [12]u8 = undefined;
+        var length: usize = 0;
+        for (out) |o| length += utf8.encode(o, encoded[length..][0..4]);
+        try c.text.appendSlice(m, encoded[0..length]);
+        if (out.len != 1 or length != bytes.len) {
+            try c.anchors.append(m, .{ .source = @intCast(source), .source_end = @intCast(source + bytes.len), .start = start, .end = @intCast(c.text.len) });
+        }
+    }
+
+    /// White space kept, the byte `ch` at `source`: a space in full width
+    /// where `t` asks for it, which only kept white space is written in.
+    fn putKept(c: *Content, t: css.TextTransform, ch: u8, source: usize) Error!void {
+        if (t.full_width and ch == ' ') return c.putTransformed(t, " ", ' ', false, false, source);
+        try c.text.append(c.l.memory, ch);
     }
 
     /// Where a run began in its box's text, and the collapsing then.
@@ -288,68 +378,123 @@ fn isSpace(ch: u8) bool {
     return ch == ' ' or ch == '\t' or ch == '\n' or ch == '\r' or ch == '\x0C';
 }
 
-/// The byte of its box's text that the place `at` of a text item's text
-/// - a byte of the block's text, from `item.start` to `item.end` - came
-/// from: its white space collapsed again from where the item began.
-pub fn sourceOf(item: *const Item, at: u32) u32 {
-    const src = item.box.text;
-    const collapse = item.box.style.text.white_space_collapse;
-    var i: usize = item.source;
-    var out: u32 = item.start;
-    var after = item.after_space;
-    while (i < src.len and out < at) : (i += 1) {
-        const ch = src[i];
-        if (!isSpace(ch)) {
-            out += 1;
-            after = false;
-            continue;
-        }
-        switch (collapse) {
-            .collapse, .preserve_breaks => {
-                if (collapse == .preserve_breaks and ch == '\n') break;
-                if (after) continue;
-                out += 1;
-                after = true;
-            },
-            .preserve, .break_spaces => {
-                if (ch == '\n') break;
-                out += 1;
-            },
-            .preserve_spaces => out += 1,
-        }
+/// The capital sigma, which `lowercase` lowers to `ς` at a word's end.
+const capital_sigma: u32 = 0x3A3;
+
+/// Whether `text` holds nothing but what a word's case reads past
+/// (utility's `caseIgnorable`).
+fn onlyIgnorable(text: []const u8) bool {
+    var at: usize = 0;
+    while (at < text.len) {
+        if (!unicode.caseIgnorable(utf8.next(text, &at))) return false;
     }
-    // Past the spaces that went, to the character the place is at.
-    if (collapse == .collapse or collapse == .preserve_breaks) {
-        while (i < src.len and after and isSpace(src[i]) and src[i] != '\n') i += 1;
-    }
-    return @intCast(i);
+    return true;
 }
 
-/// The place in the block's text a source byte of a text item comes to:
-/// the inverse of `sourceOf`.
-pub fn placeOf(item: *const Item, source: u32) u32 {
-    const src = item.box.text;
-    const collapse = item.box.style.text.white_space_collapse;
-    var i: usize = item.source;
-    var out: u32 = item.start;
-    var after = item.after_space;
-    while (i < src.len and i < source and out < item.end) : (i += 1) {
-        const ch = src[i];
-        if (!isSpace(ch)) {
-            out += 1;
-            after = false;
-            continue;
+/// A walk through a text item's source beside the block's text it came
+/// to: its white space collapsed again from where the item began, as
+/// `addText` collapsed it, and a character `text-transform` wrote
+/// otherwise taken whole, as its anchor says.
+pub const Walk = struct {
+    src: []const u8,
+    collapse: css.WhiteSpaceCollapse,
+    /// The anchors from the first at or after the item's start.
+    anchors: []const box_mod.Anchor,
+    /// The item's end in the block's text.
+    end: u32,
+    /// The next byte of the source, the byte of the block's text it
+    /// comes to, and whether a space that collapses was put in last.
+    i: usize,
+    out: u32,
+    after: bool,
+
+    pub fn of(anchors: []const box_mod.Anchor, item: *const Item) Walk {
+        var low: usize = 0;
+        var high: usize = anchors.len;
+        while (low < high) {
+            const middle = low + (high - low) / 2;
+            if (anchors[middle].start < item.start) low = middle + 1 else high = middle;
         }
-        switch (collapse) {
-            .collapse, .preserve_breaks => {
-                if (after) continue;
-                out += 1;
-                after = true;
-            },
-            else => out += 1,
-        }
+        return .{
+            .src = item.box.text,
+            .collapse = item.box.style.text.white_space_collapse,
+            .anchors = anchors[low..],
+            .end = item.end,
+            .i = item.source,
+            .out = item.start,
+            .after = item.after_space,
+        };
     }
-    return out;
+
+    /// A byte of the source, a character an anchor holds, or a white
+    /// space, and what it came to in the block's text - nothing for a
+    /// space that collapsed.
+    pub const Step = struct {
+        from: usize,
+        to: usize,
+        start: u32,
+        end: u32,
+        /// White space, as it was collapsed or kept.
+        space: bool,
+        /// A character `text-transform` wrote otherwise.
+        anchored: bool = false,
+    };
+
+    /// The next step; null at the item's end: its end in the block's
+    /// text, a line feed kept, or the end of its source.
+    pub fn next(w: *Walk) ?Step {
+        if (w.i >= w.src.len or w.out >= w.end) return null;
+        const from = w.i;
+        const start = w.out;
+        if (w.anchors.len > 0 and w.anchors[0].source == from and w.anchors[0].start == start) {
+            const a = w.anchors[0];
+            w.anchors = w.anchors[1..];
+            w.i = a.source_end;
+            w.out = a.end;
+            w.after = false;
+            return .{ .from = from, .to = w.i, .start = start, .end = w.out, .space = isSpace(w.src[from]), .anchored = true };
+        }
+        const ch = w.src[from];
+        if (!isSpace(ch)) {
+            w.i += 1;
+            w.out += 1;
+            w.after = false;
+            return .{ .from = from, .to = w.i, .start = start, .end = w.out, .space = false };
+        }
+        switch (w.collapse) {
+            .collapse, .preserve_breaks => {
+                if (w.collapse == .preserve_breaks and ch == '\n') return null;
+                if (!w.after) {
+                    w.out += 1;
+                    w.after = true;
+                }
+            },
+            .preserve, .break_spaces => {
+                if (ch == '\n') return null;
+                w.out += 1;
+            },
+            .preserve_spaces => w.out += 1,
+        }
+        w.i += 1;
+        return .{ .from = from, .to = w.i, .start = start, .end = w.out, .space = true };
+    }
+};
+
+/// The byte of its box's text that the place `at` of a text item's text
+/// - a byte of the block's text, from `item.start` to `item.end` - came
+/// from; a place inside the characters a transformed one came to is
+/// that one's start. `anchors` are the block's.
+pub fn sourceOf(anchors: []const box_mod.Anchor, item: *const Item, at: u32) u32 {
+    var w = Walk.of(anchors, item);
+    while (w.out < at) {
+        const step = w.next() orelse break;
+        if (step.end > at) return @intCast(step.from);
+    }
+    // Past the spaces that went, to the character the place is at.
+    if (w.collapse == .collapse or w.collapse == .preserve_breaks) {
+        while (w.i < w.src.len and w.after and isSpace(w.src[w.i]) and w.src[w.i] != '\n') w.i += 1;
+    }
+    return @intCast(w.i);
 }
 
 /// The used line height of a box in `face`: `normal` the font's own,
@@ -662,6 +807,11 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     }
     out.fragments = l.pool.alloc(box_mod.Fragment, fragments.len) orelse return error.OutOfMemory;
     @memcpy(out.fragments, fragments.items());
+    if (c.anchors.len > 0) {
+        const anchors = l.pool.alloc(box_mod.Anchor, c.anchors.len) orelse return error.OutOfMemory;
+        @memcpy(anchors, c.anchors.items());
+        out.anchors = anchors;
+    }
     block.lines = out;
     result.height = y;
 

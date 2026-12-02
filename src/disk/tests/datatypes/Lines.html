@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Lines</title>
+<!-- html.library's lines, a part at a time as row 4 brings them.
+     text-transform: Unicode's full case - one character to as many as
+     three, a capital sigma at a word's end lowered to a final one -,
+     capitalize by Unicode's words (UAX #29) across inline boxes, full
+     width and full-size kana. -->
+<style>
+body { font: 15px sans-serif; margin: 16px; background: #f7f5f0; color: #222 }
+h1 { font-size: 22px; margin: 0 0 8px }
+h2 { font-size: 15px; margin: 14px 0 6px; color: #666 }
+.row { margin: 0 0 5px }
+.label { display: inline-block; width: 200px; color: #777; font-size: 13px }
+.box { border: 1px solid #ccc; background: white; padding: 1px 6px }
+</style>
+
+<h1>Lines</h1>
+
+<h2>text-transform</h2>
+<div class="row"><span class="label">none</span><span class="box">Straße, ﬁne ﬂow; İstanbul</span></div>
+<div class="row"><span class="label">uppercase</span><span class="box" style="text-transform: uppercase">Straße, ﬁne ﬂow; İstanbul</span></div>
+<div class="row"><span class="label">lowercase</span><span class="box" style="text-transform: lowercase">ΟΔΟΣ ΚΑΙ ΣΟΦΙΑ. İSTANBUL, ÉTÉ</span></div>
+<div class="row"><span class="label">capitalize</span><span class="box" style="text-transform: capitalize">the quick-brown fox's tail, don't stop at the 3rd ǆungla (or _here)</span></div>
+<div class="row"><span class="label">capitalize, across boxes</span><span class="box" style="text-transform: capitalize">hel<b>lo</b> wo<i>rld</i> and <b>a</b>gain<br>after a break</span></div>
+<div class="row"><span class="label">full-width</span><span class="box" style="text-transform: full-width">ABC xyz 123 !?</span></div>
+<div class="row"><span class="label">full-width, white space kept</span><span class="box" style="text-transform: full-width; white-space: pre">a  b  c</span></div>
+<div class="row"><span class="label">full-size-kana</span><span class="box">ァィゥェォ ッャュョ ｧｨｩ</span> <span class="box" style="text-transform: full-size-kana">ァィゥェォ ッャュョ ｧｨｩ</span></div>
+<div class="row"><span class="label">uppercase full-width</span><span class="box" style="text-transform: uppercase full-width">straße</span></div>
+<div class="row"><span class="label">a list's markers stay</span></div>
+<ol style="text-transform: uppercase; list-style-type: lower-roman; margin: 0 0 0 200px; padding: 0 0 0 30px"><li>first item<li>second item</ol>

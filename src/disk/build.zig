@@ -625,6 +625,8 @@ const rv64_only_files = [_][]const u8{
     "tests/datatypes/Backgrounds.html",
     "tests/datatypes/styles/Backgrounds.css",
     "tests/datatypes/Tile.png",
+    // html.library's lines, a part at a time.
+    "tests/datatypes/Lines.html",
 };
 
 /// What is written in Devanagari, kana, Hangul or Han characters, which
@@ -1116,6 +1118,7 @@ pub const files = [_]File{
     .{ .disk = "tests/datatypes/Backgrounds.html", .source = "tests/datatypes/Backgrounds.html" },
     .{ .disk = "tests/datatypes/styles/Backgrounds.css", .source = "tests/datatypes/styles/Backgrounds.css" },
     .{ .disk = "tests/datatypes/Tile.png", .source = "tests/datatypes/Tile.png" },
+    .{ .disk = "tests/datatypes/Lines.html", .source = "tests/datatypes/Lines.html" },
     // SYS:Programs/Docs - what each program is and how it is used.
     .{ .disk = "programs/Docs/Battery.md", .source = "programs/battery/README.md" },
     .{ .disk = "programs/Docs/Dock.md", .source = "programs/dock/README.md" },

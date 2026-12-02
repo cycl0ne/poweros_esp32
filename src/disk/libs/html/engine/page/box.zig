@@ -164,6 +164,20 @@ pub const Lines = struct {
     items: []Item = &.{},
     lines: []Line = &.{},
     fragments: []Fragment = &.{},
+    /// The characters `text-transform` made other than one character of
+    /// their own length, in the order of the text.
+    anchors: []const Anchor = &.{},
+};
+
+/// A character of a text's source that `text-transform` put in the
+/// block's text as more characters, or as one of another length: `ß`
+/// as `SS`, `a` as `ａ`. From `source` to `source_end` in its box's text,
+/// from `start` to `end` in the block's.
+pub const Anchor = struct {
+    source: u32,
+    source_end: u32,
+    start: u32,
+    end: u32,
 };
 
 pub const ItemKind = enum(u8) {

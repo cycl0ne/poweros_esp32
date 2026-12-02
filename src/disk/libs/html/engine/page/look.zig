@@ -6,9 +6,10 @@
 //! the layout itself - the `align` attribute, a `body`'s margins, a
 //! `center`'s descendants - is `hints.zig`'s and the layout's.
 //!
-//! The rules are the standard's, written out here; the parts the engine
-//! does not lay out yet (tables, forms, ruby) are read all the same, so
-//! a later row finds them in place.
+//! The rules are the standard's, written out here, with the one CSS
+//! Lists asks of every user agent for a list's markers; the parts the
+//! engine does not lay out yet (tables, forms, ruby) are read all the
+//! same, so a later row finds them in place.
 //!
 //! And the system's look for documents (`System`): text.datatype's
 //! GitHub look as a sheet, for a page with no look of its own
@@ -162,6 +163,13 @@ pub const standard =
     \\}
     \\:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) {
     \\  list-style-type: square;
+    \\}
+    \\/* CSS Lists 3, 3.1: every user agent's rule for the markers. */
+    \\::marker {
+    \\  unicode-bidi: isolate;
+    \\  font-variant-numeric: tabular-nums;
+    \\  white-space: pre;
+    \\  text-transform: none;
     \\}
     \\
     \\/* 15.3.8 Tables */
