@@ -13564,6 +13564,8 @@ test "ScreenToBoard: a screen to another monitor and back, made again in its siz
     // What it draws lands there.
     ib.graphics_base.RectFill(middle_w.rp, &.{ .min_x = 10, .min_y = 2, .max_x = 12, .max_y = 4 });
     try testing.expectEqual(@as(u16, 0xF800), shownPixel(board, 24, 14));
+    // And what its gadgets draw.
+    try testing.expectEqual(@intFromPtr(desktop.bitmap), bufferOf(ib, middle_w.gi_rp.?));
     // The display it left shows its picture, black, and is off the desk.
     try testing.expect(_kscreen.displayOf(ib, here.board) == null);
     try testing.expectEqual(here.bitmap, here.board.showing.?);
@@ -13700,7 +13702,14 @@ fn plainScreens(ib: *IntuitionBase) usize {
     return count;
 }
 
-test "a display put in another mode: each screen on it made again at the new size, its windows laid out, the old pictures given back; a mode in another format changes nothing" {
+/// The board's buffer a RastPort draws on.
+fn bufferOf(ib: *IntuitionBase, rp: *graphics.RastPort) usize {
+    var bitmap: usize = 0;
+    ib.graphics_base.GetRPAttrs(rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_BitMap, .data = @intFromPtr(&bitmap) }, .{} });
+    return bitmap;
+}
+
+test "a display put in another mode: each screen on it made again at the new size, its windows laid out, its gadgets drawing there, the old pictures given back; a mode in another format changes nothing" {
     const ib = try setUp();
     defer kexec.deinit();
     const sc = intuition.screens;
@@ -13756,6 +13765,9 @@ test "a display put in another mode: each screen on it made again at the new siz
     try testing.expectEqual(front.bitmap, board.showing.?);
     try testing.expectEqual(@as(i32, 24), win.left + win.width);
     try testing.expect(win.top >= 0 and win.top + win.height <= 16);
+    // Its gadgets draw where the window does: on the new picture.
+    try testing.expectEqual(@intFromPtr(front.bitmap), bufferOf(ib, win.rp));
+    try testing.expectEqual(@intFromPtr(front.bitmap), bufferOf(ib, win.gi_rp.?));
     // Asked again for the mode it is in: nothing to do.
     try testing.expect(_mode.change(ib, display, &small));
     try testing.expectEqual(front.bitmap, display.home);
@@ -13856,7 +13868,7 @@ test "a display follows its board's settings line: another mode named is put in 
     try tearDown(ib);
 }
 
-test "plain screens: a monitor with no screen shows one of intuition's own, behind every screen that comes; the menu button there is its own; it gives way to one asking for another mode, and goes with its board" {
+test "plain screens: a monitor with no screen shows one of intuition's own, behind every screen that comes, with the pointer that is on it; the menu button there is its own; it gives way to one asking for another mode, and goes with its board" {
     const ib = try setUp();
     defer kexec.deinit();
     const sc = intuition.screens;
@@ -13894,11 +13906,21 @@ test "plain screens: a monitor with no screen shows one of intuition's own, behi
     const half = drivers.AddBoardMode(board, &half_size, @intFromEnum(format), 0);
     try testing.expect(half != 0);
 
+    // The pointer on the second board, which shows no screen yet: shown
+    // on the first display meanwhile.
+    const pointer = @import("input/pointer.zig");
+    ib.input.disp_board = board;
+    pointer.update(ib);
+    try testing.expectEqual(here.board, ib.pointer.board.?);
+
     // Looked for: the second board shows a plain screen, its size, no
     // bar, on the picture it is lit with and painted as the desktop's
-    // ground; the board with no monitor gets none. Looked for again,
-    // nothing more.
+    // ground; the board with no monitor gets none; the pointer is shown
+    // there again. Looked for again, nothing more.
     _plain.fill(ib);
+    try testing.expectEqual(board, ib.pointer.board.?);
+    ib.input.disp_board = null;
+    pointer.update(ib);
     const plain = plainOn(ib, board) orelse return error.NoPlainScreen;
     try testing.expectEqual(@as(usize, 1), plainScreens(ib));
     try testing.expect(_kscreen.displayOf(ib, away) == null);
@@ -14016,7 +14038,7 @@ test "plain screens: a monitor with no screen shows one of intuition's own, behi
     try tearDown(ib);
 }
 
-test "the desk as the settings lines place the displays: one below, crossed at the bottom, one to the left, crossed at the left; GetDeskPlace answers each" {
+test "the desk as the settings lines place the displays: one below, crossed at the bottom, one to the left, crossed at the left, one naming none right of one placed; GetDeskPlace answers each" {
     const ib = try setUp();
     defer kexec.deinit();
     const sc = intuition.screens;
@@ -14094,6 +14116,18 @@ test "the desk as the settings lines place the displays: one below, crossed at t
     _follow.follow(ib);
     try testing.expectEqual(@as(i32, 64), ib.desk.places[1].left);
     try testing.expectEqual(@as(i32, 0), ib.desk.places[1].top);
+
+    // The first placed at 100,20 and the second naming none: right of
+    // the first, their tops in line - never over it at 0,0.
+    const away: sdk.rtg.RtgSettings = .{ .flags = sdk.rtg.settings.RTGSET_PLACE, .place_x = 100, .place_y = 20 };
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(here.board, &away));
+    _follow.follow(ib);
+    try testing.expectEqual(@as(i32, 100), ib.desk.places[0].left);
+    try testing.expectEqual(@as(i32, 20), ib.desk.places[0].top);
+    try testing.expect(it.GetDeskPlace(board, &place));
+    try testing.expectEqual(sc.DeskPlace{ .left = 164, .top = 20, .width = 48, .height = 32 }, place);
+    try testing.expectEqual(sdk.rtg.errors.RTGERR_OK, rb.SetBoardSettings(here.board, &none));
+    _follow.follow(ib);
 
     try testing.expect(it.CloseScreen(other));
     try testing.expect(it.CloseScreen(desk));

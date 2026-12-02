@@ -91,10 +91,11 @@ refuse it, and it goes with its board.
 
 The displays stand on one desk. Each stands where its board's settings
 line places it - `PLACE=x,y`, its top left in pixels: `Rtg amd.2 SET
-PLACE=0,1440` puts it below a 2560x1440 display at 0,0 - and those
-whose lines name no place side by side from 0,0, in the order `C:Rtg`
-lists their boards, their tops in line; a display with no screen on it,
-or no monitor, is not on the desk. `GetDeskPlace(board, &place)`
+PLACE=0,1440` puts it below a 2560x1440 display at 0,0. Where the line
+names no place, the first display `C:Rtg` lists - the main one - stands
+at 0,0, and each other one right of the display that ends furthest
+right, in the order `C:Rtg` lists them, its top in line with that one's.
+A display with no screen on it, or no monitor, is not on the desk. `GetDeskPlace(board, &place)`
 answers where a board's display stands and its size, as `C:Rtg` lists
 it. The pointer is on one display at a
 time. Moved past an edge where another display's edge meets it, it goes

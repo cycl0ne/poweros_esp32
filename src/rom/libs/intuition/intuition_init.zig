@@ -350,7 +350,13 @@ pub const LIBRARY_VERSION = 1;
 /// again at the new size.
 /// 121: a public screen opened without a title is called by its public
 /// name in its bar.
-pub const LIBRARY_REVISION = 121;
+/// 122: a screen made again on another display or in another mode takes
+/// its windows' gadgets along: they draw on its new picture. A display a
+/// plain screen comes to shows the pointer again where it is on it. A
+/// display other than the first whose settings line names no place
+/// stands right of the one that ends furthest right on the desk, never
+/// over a placed one.
+pub const LIBRARY_REVISION = 122;
 const BUILD_DATE = "02.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

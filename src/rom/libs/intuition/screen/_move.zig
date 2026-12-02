@@ -9,8 +9,9 @@
 //! (`SA_RastPort`), is put on the new buffer (graphics.library's
 //! `SetRPAttrs`, `RPTAG_BitMap`), and its layers go to the new display
 //! with what they show (layers.library's `RehomeLayerInfo`) - each
-//! window's RastPort with them. The bar and the ground are sized to the
-//! new size, and the bar drawn again.
+//! window's RastPort with them, and the one its gadgets draw through
+//! (`ObtainGIRPort`) put where the window's now draws. The bar and the
+//! ground are sized to the new size, and the bar drawn again.
 //!
 //! **Its windows are laid out** as for a screen whose size changed: an
 //! edge of a window on the screen's edge stays on it - the top edge
@@ -147,6 +148,7 @@ pub fn remake(ib: *IntuitionBase, s: *Screen, to: *Display, fresh: *rtg.RtgBitMa
         return false;
     }
     lb.UnlockLayerInfo(s.layer_info);
+    gadgetsAlong(ib, s);
 
     const old_width = s.width;
     const old_height = s.height;
@@ -171,6 +173,32 @@ pub fn remake(ib: *IntuitionBase, s: *Screen, to: *Display, fresh: *rtg.RtgBitMa
     // its border and gadgets drawn, its program told.
     _window.repairScreen(ib, s);
     return true;
+}
+
+/// The RastPort each window's gadgets draw through put where the window's
+/// own draws since its layers moved: the screen's new picture, or the
+/// window's buffer on a display whose windows are composed. Left behind,
+/// gadgets would draw in a picture given back.
+fn gadgetsAlong(ib: *IntuitionBase, s: *Screen) void {
+    const gb = ib.graphics_base;
+    var node = s.windows.head;
+    while (node) |n| : (node = n.succ) {
+        if (n.succ == null) break;
+        const w: *Window = @ptrCast(@alignCast(n));
+        const gi_rp = w.gi_rp orelse continue;
+        var bitmap: usize = 0;
+        var surface: usize = 0;
+        gb.GetRPAttrs(_window.innerRastPort(w), &[_]TagItem{
+            .{ .tag = graphics.RPTAG_BitMap, .data = @intFromPtr(&bitmap) },
+            .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+            .{},
+        });
+        const buffer: TagItem = if (bitmap != 0)
+            .{ .tag = graphics.RPTAG_BitMap, .data = bitmap }
+        else
+            .{ .tag = graphics.RPTAG_Surface, .data = surface };
+        gb.SetRPAttrs(gi_rp, &[_]TagItem{ buffer, .{} });
+    }
 }
 
 /// The screen's windows laid out on it at its new size, `old_width` by

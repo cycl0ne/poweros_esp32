@@ -53,7 +53,9 @@ pub fn owe(ib: *IntuitionBase) void {
 
 /// A plain screen opened on every board that should have one and has no
 /// screen, once some screen is up. A board where one cannot open - no
-/// memory, no mode - is looked at again the next time.
+/// memory, no mode - is looked at again the next time. The pointer is
+/// shown again on the display it is on: while that display had no
+/// screen it was shown on the first.
 ///
 /// CONTEXT:
 /// On the input task. Takes the screens' lock.
@@ -66,6 +68,8 @@ pub fn fill(ib: *IntuitionBase) void {
     // What they take is the system's, not the task's that asked.
     sys.BeginSystemMemory();
     defer sys.EndSystemMemory();
+    var opened_any = false;
+    defer if (opened_any) @import("../input/pointer.zig").update(ib);
     var board = rb.NextBoard(null);
     while (board) |one| : (board = rb.NextBoard(one)) {
         if (one.info.flags & rtg.boards.RTGBF_NO_DISPLAY != 0) continue;
@@ -80,6 +84,7 @@ pub fn fill(ib: *IntuitionBase) void {
         const opened = ib.iface().OpenScreenTagList(&tags) orelse continue;
         const s: *Screen = @ptrCast(@alignCast(opened));
         s.plain = true;
+        opened_any = true;
     }
 }
 

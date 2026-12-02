@@ -3,12 +3,12 @@
 //!
 //! Every display with a screen on it and a monitor on its board is a
 //! place on one desk. Its top left stands where its board's settings
-//! line puts it (`PLACE=x,y`, `RTGSET_PLACE`), in pixels; the displays
-//! whose lines name no place stand side by side from the desk's 0,0 in
-//! the order rtg.library lists the boards, their tops at 0: the first of
-//! them at the left, the next one's left edge where that one's right
-//! edge is, and so on. Displays that overlap, or stand apart, meet
-//! nowhere there. Where no display has a monitor, every display with a
+//! line puts it (`PLACE=x,y`, `RTGSET_PLACE`), in pixels. Where the line
+//! names no place, the first display in the order rtg.library lists the
+//! boards - the main one - stands at the desk's 0,0, and each other one
+//! right of the display that ends furthest right so far, in that order,
+//! its top in line with that one's, so their edges meet. Displays that
+//! overlap, or stand apart, meet nowhere there. Where no display has a monitor, every display with a
 //! screen is on the desk all the same, so the pointer is somewhere.
 //!
 //! The pointer is on one display, at a place on it. A move past an edge
@@ -82,14 +82,16 @@ pub fn changed(ib: *IntuitionBase) void {
 }
 
 /// The displays with a screen - those with a monitor alone, or all of
-/// them - each where its settings line puts it, else side by side in the
-/// boards' order.
+/// them - each where its settings line puts it; where it names no place,
+/// the first at 0,0 and each other one, in the boards' order, right of
+/// the display that ends furthest right so far - the first of them where
+/// several do - its top in line with that one's.
 fn lay(ib: *IntuitionBase, rb: *sdk.interface.rtg.RtgBase, desk: *Desk, with_monitor: bool) void {
-    // Where the next display that names no place stands.
-    var left: i32 = 0;
+    // The places of the displays that name none, a bit each.
+    var unplaced: u32 = 0;
     var board = rb.NextBoard(null);
     while (board) |one| : (board = rb.NextBoard(one)) {
-        if (desk.count == max_places) return;
+        if (desk.count == max_places) break;
         if (with_monitor and one.info.flags & rtg.boards.RTGBF_NO_DISPLAY != 0) continue;
         const display = _screen.displayOf(ib, one) orelse continue;
         const front = _screen.frontOn(ib, display) orelse continue;
@@ -100,16 +102,38 @@ fn lay(ib: *IntuitionBase, rb: *sdk.interface.rtg.RtgBase, desk: *Desk, with_mon
         const placed = line.flags & rtg.RTGSET_PLACE != 0;
         desk.places[desk.count] = .{
             .board = one,
-            .left = if (placed) line.place_x else left,
+            .left = if (placed) line.place_x else 0,
             .top = if (placed) line.place_y else 0,
             .width = width,
             .height = @intCast(one.info.height),
             .right = reach.right,
             .bottom = reach.bottom,
         };
+        if (!placed) unplaced |= placeBit(desk.count);
         desk.count += 1;
-        if (!placed) left += width;
     }
+    for (desk.places[0..desk.count], 0..) |*place, index| {
+        if (unplaced & placeBit(index) == 0) continue;
+        // The first stays at 0,0.
+        if (index > 0) {
+            var edge: ?i32 = null;
+            var top: i32 = 0;
+            for (desk.places[0..desk.count], 0..) |other, other_index| {
+                if (unplaced & placeBit(other_index) != 0) continue;
+                if (edge != null and other.left + other.width <= edge.?) continue;
+                edge = other.left + other.width;
+                top = other.top;
+            }
+            place.left = edge orelse 0;
+            place.top = top;
+        }
+        unplaced &= ~placeBit(index);
+    }
+}
+
+/// The bit of the place at `index` in a set of them.
+fn placeBit(index: usize) u32 {
+    return @as(u32, 1) << @intCast(index);
 }
 
 fn same(a: *const Desk, b: *const Desk) bool {

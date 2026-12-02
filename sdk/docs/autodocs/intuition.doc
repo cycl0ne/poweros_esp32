@@ -2714,9 +2714,11 @@ intuition.library/ZipWindow
 	The desk is where the displays stand for the pointer, which goes from
 	one to the next where their edges meet. Each stands where its board's
 	settings line places it (rtg.library's `RTGSET_PLACE`, as `C:Rtg
-	<board> SET PLACE=x,y` writes it); those whose lines name no place
-	stand side by side from 0,0, in the order rtg.library lists their
-	boards, their tops in line. Its size is its board's mode. The answer
+	<board> SET PLACE=x,y` writes it). Where the line names no place,
+	the first display in the order rtg.library lists their boards - the
+	main one - stands at 0,0, and each other one right of the display that
+	ends furthest right, in that order, its top in line with that one's.
+	Its size is its board's mode. The answer
 	is the desk as it was last laid: it is laid again as screens open,
 	close and move, and as the boards change.
 
