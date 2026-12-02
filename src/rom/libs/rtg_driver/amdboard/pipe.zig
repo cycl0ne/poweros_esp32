@@ -71,7 +71,14 @@
 //! **Asleep** (`sleep`, `wake`), the pipe goes down and comes up the same
 //! way in its mode: on these chips the timing generator takes its pixel
 //! clock from the PHY's PLL, so it would stop with the PHY whatever is
-//! kept, and the PLL is set again on waking.
+//! kept, and the PLL is set again on waking. On DisplayPort
+//! (`sleepDisplayPort`, `wakeDisplayPort`) the timing generator's clock
+//! is the DP DTO's, which the PHY does not touch: only the link sleeps.
+//! The stream is blanked and the link taken down - the sink told to
+//! sleep (D3), the PHY off - while the timing generator and the fetcher
+//! run on; on waking, the sink is read again and the link trained at the
+//! smallest size that carries the mode, as for a link lost, the sink
+//! told to wake (D0) as the PHY comes on, and the stream sent again.
 //!
 //! **A mode set** (`set`) goes down and up the same way with a new mode
 //! (`mode.zig`) in between: the fetcher is blanked once the timing
@@ -1300,12 +1307,15 @@ pub fn relink(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Conn
 /// `into` - all `wake` needs - at the pixel clock of the board's mode,
 /// and the pipe taken down (`down`): an HDMI monitor muted, the timing
 /// generator stopped, the link let go of, the PHY off and its PLL powered
-/// down. RTGERR_OK; why the stream is not one this takes, with nothing
-/// done; RTGERR_TIMEOUT where a step did not finish, `stage` saying how
-/// far it got. The controller runs.
+/// down - on a link lit as DisplayPort the DisplayPort way
+/// (`sleepDisplayPort`), which `wakeDisplayPort` wakes. RTGERR_OK; why
+/// the stream is not one this takes, with nothing done; RTGERR_TIMEOUT
+/// where a step did not finish, `stage` saying how far it got. The
+/// controller runs.
 pub fn sleep(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Connector, pixel_clock_hz: u32, into: *Stream, stage: *u32) i32 {
     stage.* = tags.RTG_AMD_PIPE_NONE;
     if (!controller.running) return err.RTGERR_NOT_SUPPORTED;
+    if (litAsDisplayPort(engine)) return sleepDisplayPort(engine, controller, on, pixel_clock_hz, into, stage);
     const taken = take(engine, on, pixel_clock_hz, into);
     if (taken != err.RTGERR_OK) return taken;
     stage.* = tags.RTG_AMD_PIPE_TAKEN;
@@ -1314,11 +1324,65 @@ pub fn sleep(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Conne
 
 /// The monitor sent the stream `stream` again, the one `sleep` took: the
 /// pipe brought up in its mode (`up`). RTGERR_OK, RTGERR_TIMEOUT where a
-/// step did not finish.
+/// step did not finish. A DisplayPort stream is woken by
+/// `wakeDisplayPort`.
 pub fn wake(engine: dcn.Engine, controller: *dmub.Controller, stream: *const Stream, stage: *u32) i32 {
     stage.* = tags.RTG_AMD_PIPE_DOWN;
     if (!controller.running) return err.RTGERR_NOT_SUPPORTED;
     return up(engine, controller, stream, null, stage);
+}
+
+/// `sleep` on DisplayPort, as the file's header says: the stream taken
+/// with its sink (`takeDisplayPort`) into `into`, blanked - one that did
+/// not stop in time gone on with - and its link taken down
+/// (`downDisplayPort`): the sink told to sleep, the PHY off, the front
+/// end let go of. The timing generator runs on.
+fn sleepDisplayPort(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Connector, pixel_clock_hz: u32, into: *Stream, stage: *u32) i32 {
+    const taken = takeDisplayPort(engine, on, pixel_clock_hz, into);
+    if (taken != err.RTGERR_OK) return taken;
+    stage.* = tags.RTG_AMD_PIPE_TAKEN;
+    _ = dp.blank(engine, into.front);
+    var went: tags.RtgAmdPipe = .{ .stage = tags.RTG_AMD_PIPE_MUTED };
+    const went_down = downDisplayPort(engine, controller, into, false, &went);
+    stage.* = went.stage;
+    return went_down;
+}
+
+/// The DisplayPort stream `stream` that `sleep` took sent again, as the
+/// file's header says: the sink on connector `on` read again (`sinkOf`;
+/// where it does not read, its link as it slept), the link trained at the
+/// smallest size within `most` that carries the stream's pixel clock
+/// (`dp.pick`; at the size it slept at where `most` is null or none
+/// within it does) and the stream sent (`upDisplayPort`), the timing
+/// generator having run on; `into` filled in as for a cycle, with the
+/// link's training. RTGERR_OK once the stream is sent - its link trained
+/// or not, as `into.training` says; RTGERR_TIMEOUT where a step did not
+/// finish, `into.stage` saying how far it got. The controller runs.
+pub fn wakeDisplayPort(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Connector, stream: *const Stream, most: ?dp.Size, into: *tags.RtgAmdPipe) i32 {
+    into.* = .{};
+    into.pipe = stream.pipe;
+    if (!controller.running) return err.RTGERR_NOT_SUPPORTED;
+    // Where the sink does not read, its link as it slept.
+    var target = stream.*;
+    _ = sinkOf(engine, on, &target);
+    const pixel_hz = stream.pixel_100hz * 100;
+    const link = &target.display_port.?;
+    const slept: dp.Size = .{ .rate = link.rate, .lanes = link.lanes };
+    const picked = if (most) |largest| dp.pick(largest, pixel_hz) else null;
+    const size = picked orelse slept;
+    target.symbol_khz = dp.symbolKhz(size.rate);
+    link.rate = size.rate;
+    link.lanes = size.lanes;
+    link.spread = dp.half_percent_spread;
+    report(engine, stream, &target, into);
+    into.stage = tags.RTG_AMD_PIPE_DOWN;
+
+    const started = engine.sys.UptimeUs();
+    const came = upDisplayPort(engine, controller, &target, pixel_hz, null, into);
+    into.down_us = @intCast(@min(engine.sys.UptimeUs() - started, 0xffff_ffff));
+    read(engine, &target, &into.after);
+    if (came.code == err.RTGERR_TIMEOUT) return came.code;
+    return err.RTGERR_OK;
 }
 
 /// Whether timing generator `pipe` runs.
@@ -1481,10 +1545,14 @@ pub fn darken(engine: dcn.Engine, controller: *dmub.Controller, on: monitor.Conn
 /// A pipe lit from cold whose monitor sleeps taken down for good: the
 /// pipe is down already, the stream `sleep` took kept in `stream`, so
 /// only the output's clock goes off and its source to none
-/// (`disconnect`). The fetcher and its blender stage are the caller's,
-/// taken down before.
-pub fn darkenAsleep(engine: dcn.Engine, stream: *const Stream) void {
+/// (`disconnect`) - on DisplayPort, whose timing generator ran on, once
+/// it has stopped. RTGERR_OK; RTGERR_TIMEOUT where it did not stop, with
+/// nothing more done. The fetcher and its blender stage are the
+/// caller's, taken down before.
+pub fn darkenAsleep(engine: dcn.Engine, stream: *const Stream) i32 {
+    if (stream.display_port != null and !stopTiming(engine, stream.pipe)) return err.RTGERR_TIMEOUT;
     disconnect(engine, stream);
+    return err.RTGERR_OK;
 }
 
 test "an infoframe's words: its header, then its checksum and body" {

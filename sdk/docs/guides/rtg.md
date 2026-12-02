@@ -855,7 +855,8 @@ after. `RTGCTRL_AMD_EVENTS` fills an `RtgAmdEvents` with what the
 engine's five hot-plug lines and the controller's notifications have
 done. The lines are listened to from the board's start - each switched
 on, its interrupt waiting for the opposite of what it senses and turned
-at each change; the controller's outbox from the first ask once the
+at each change, and a DisplayPort sink's short pulses on it counted
+apart; the controller's outbox from the first ask once the
 controller runs - its interrupt hooked and the controller told to
 notify - and it stays listened to. `poke`
 makes one line raise its interrupt at once, a test of the path without
@@ -932,7 +933,9 @@ driver's under the system's tick is, rather than kept by the tick.
 (see the board below): the picture's size, the link's kind, the clocks,
 how far it got, how long the pipe was down, and whether the fetcher or
 the output ran short of pixels in the three frames after it - on
-DisplayPort also the link's training and the AUX channel of the sink.
+DisplayPort also the link's training and the AUX channel of the sink. A
+DisplayPort link trained again since - its sink having lost it, or its
+monitor woken - answers that training instead, with no picture.
 `C:test/Gpu MODES [HOLD n]` shows every mode the board offers in turn,
 each with a test picture of its size, and prints that and the picture's
 checksum for each, holds it `n` seconds and says whether any fetcher or
@@ -1838,10 +1841,13 @@ again as HDMI, with its infoframe and its speakers. A DisplayPort
 socket with no sink on it has no link to train: its board takes no
 mode there and stays dark, and one lit stays lit as its sink goes.
 Whenever a DisplayPort board is shown again in the mode it runs - as
-the library shows a board whose monitor came back - the sink's lanes
-are read, and where an awake sink has lost the link, as a monitor
-plugged in again has, the link is trained anew at the size its
-capabilities now give, the pipe running on, and the log says so; the
+the library shows a board whose monitor came back - and after each look
+at its connector that finds a monitor, the sink's lanes are read, and
+where an awake sink has lost the link - a monitor plugged in again, the
+same one the library finds unchanged and so shows nothing, or a sink
+that says so by a short pulse on its hot-plug line - the link is
+trained anew at the size its capabilities now give, the pipe running
+on, and the log says so; the
 firmware's picture, before the board is first put in a mode, has no
 clock to size a link by and is left as it runs. Its monitor is put
 to sleep and woken as the lit board's is - a mode set meanwhile lights
@@ -1867,7 +1873,8 @@ over the DDC line. A DisplayPort monitor is named from its EDID, read
 over the line's AUX channel after its receiver's capabilities - the
 rate and lanes it takes - and on the board the firmware lit, as on a
 board lit from cold, it takes every mode it names that a link to it
-carries (below); it is not put to sleep and its brightness is not set.
+carries (below); it is put to sleep as an HDMI monitor is - its link
+alone, below - and its brightness is not set.
 A USB-C socket's DisplayPort, tunnelled
 through the machine's USB4 controller, is not driven. What it does past
 the firmware's mode stands on the device's own processors, each running
@@ -1893,7 +1900,9 @@ senses a monitor and its EDID - on HDMI and DVI over the DDC line by
 the display engine's I2C engine, on DisplayPort by I2C over the line's
 AUX channel, 16 bytes at a time - so `C:Rtg` and
 `GetBoardMonitor` name the monitor; a monitor plugged in or pulled out
-raises the line's interrupt, which has the library look again, and a
+raises the line's interrupt, which has the library look again - as does
+a DisplayPort sink's short pulse on the line (IRQ_HPD), by which it
+says, among other things, that it has lost its link - and a
 monitor the line senses whose EDID does not answer yet is looked at
 again a while later (`asked.again`). On
 DisplayPort the socket's pins are sensed first: a DisplayPort sink
@@ -2109,11 +2118,20 @@ down - and on waking comes up in that mode again, the pixel clock set
 anew, the link's sound with it. The timing generator takes its pixel
 clock from the PHY's PLL, so no frames are counted while asleep: the
 library waits by the clock, and the frame last flipped to is read once
-the pipe runs. A mode set while asleep wakes the pipe for the set and
-puts it to sleep after. Each sleep and wake is said on the log, with how
-long it took; `C:test/Gpu SLEEP n` puts the monitor to sleep for n
+the pipe runs. On DisplayPort only the link sleeps: the stream blanked,
+the sink told to sleep (D3) and the PHY switched off, the timing
+generator running on from the display's reference clock, so frames are
+counted on; waking, the sink is read again, the link trained at the
+smallest size that carries the mode - the sink told to wake (D0) as the
+PHY comes on - and the stream sent again, the training kept for
+`RTGCTRL_AMD_MODE`. A mode set while asleep wakes the pipe for the set
+and puts it to sleep after. Each sleep and wake is said on the log, with
+how long it took; `C:test/Gpu SLEEP n` puts the monitor to sleep for n
 seconds and prints the picture's checksum and the pipe's frames before,
-while asleep and after. Without the display controller the board is
+while asleep and after - on DisplayPort with the sink's power state
+while asleep and after, and its status after. On the NucBox a screen on
+the USB-C socket goes to sleep in 0.12 s and wakes in 0.12 s, its link
+trained in one attempt. Without the display controller the board is
 blank instead of asleep.
 
 **The engine on `amd`.** The lit board fills and copies on the graphics

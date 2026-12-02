@@ -71,8 +71,9 @@
 //!
 //! EVENTS prints what the display engine's hot-plug lines and its
 //! controller's notifications have done (RTGCTRL_AMD_EVENTS): each
-//! line's changes, whether it senses a monitor and whether it is on, and
-//! the controller's notifications by kind. The first time after the
+//! line's changes and DisplayPort short pulses (a sink's IRQ_HPD),
+//! whether it senses a monitor and whether it is on, and the
+//! controller's notifications by kind. The first time after the
 //! controller started it has the controller's notifications listened
 //! to, so the watchdog is armed for it; a cable pulled and put
 //! back between two EVENTS shows as a line's changes. With LINE the
@@ -174,11 +175,17 @@
 //! SLEEP puts the display's board's monitor - or that of the board BOARD
 //! names, in a mode - to sleep for SLEEP seconds (SetBoardPower,
 //! RTGPWR_ASLEEP) and wakes it (RTGPWR_ON). Printed are the picture's
-//! checksum before, while asleep - the last frame's, the timing generator
-//! stopped - and after, which should be the one before; the board's
-//! pipe's count of frames (RTGCTRL_AMD_MODE's pipe) and how many it
-//! counts in 100 ms, before, twice while asleep (none) and after; each
-//! answer and the power state the board then says it is in. A board
+//! checksum before, while asleep - on HDMI and DVI the last frame's, the
+//! timing generator stopped - and after, which should be the one before;
+//! the board's pipe's count of frames (RTGCTRL_AMD_MODE's pipe) and how
+//! many it counts in 100 ms, before, twice while asleep (none on HDMI
+//! and DVI; on DisplayPort the timing generator runs on, only the link
+//! sleeps) and after; each answer and the power state the board then
+//! says it is in. On DisplayPort the sink's power state (DPCD 600h) is
+//! read while asleep and after, by its AUX channel's engine - D3 and D0
+//! - and its status (200h-207h) after, as MODES reads it: a sink not
+//! asleep while it should be, not awake after, or not locked and in sync
+//! to the stream again counts as a failure. A board
 //! that shows nothing is shown a still picture - eight bars of colour, a
 //! white frame - for it, and nothing again after. With MODES,
 //! the board is shown in the first other mode it offers while asleep,
@@ -607,7 +614,7 @@ const graphics_library = sdk.graphics;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 
 pub const COMMAND_NAME = "Gpu";
-const VERSION_STRING = "\x00$VER: Gpu 1.50 (02.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Gpu 1.51 (02.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TOC/K,FIRMWARE/K,FRAMES/S,FLIP/S,BIOS/S,CLOCKS/S,DMCUB/S,START/S,CRC/S,EVENTS/S,LINE/K/N,AUX/K/N,ADDRESS/K/N,LENGTH/K/N,I2C/S,CONTROLLER/S,EDID/S,CONNECTOR/K/N,PIPE/K/N,FETCHER/K/N,CYCLE/S,DUMP/K/N,SEGMENT/K/N,MODES/S,HOLD/K/N,SLEEP/K/N,RANGE/S,POINTER/S,MIRROR/S,OVERLAY/S,DIRECT/S,BANDS/S,VIDEO/S,GFX/S,DMA/S,GART/S,ENGINE/S,BLITS/S,COMPUTE/S,KERNELS/S,DEVICE/S,WINDOW/S,BLOCK/K/N,WATCHDOG/K/N,RESET/S,POWER/S,WHOLE/S,BOARD/K,USBC/S,PHY/K/N,SET/K/N,BITS/K/N";
@@ -1090,11 +1097,12 @@ fn events(sys: *ExecBase, dl: *DosBase, millis: u32, line: u32, board_name: [*:0
     });
     for (0..rtg.tags.RTG_AMD_HOT_PLUG_LINES) |index| {
         const status = found.line_status[index];
-        _ = Printf(dl, "  line %u: %s, %s, %u changes (status %08lx, control %08lx)\n", .{
+        _ = Printf(dl, "  line %u: %s, %s, %u changes, %u short pulses (status %08lx, control %08lx)\n", .{
             @as(u32, @intCast(index + 1)),
             @as([*:0]const u8, if (found.line_control[index] & 1 << 28 != 0) "on" else "off"),
             @as([*:0]const u8, if (status & 1 << 4 != 0) "a monitor" else "nothing"),
             found.line_changes[index],
+            found.line_pulses[index],
             @as(u64, status),
             @as(u64, found.line_control[index]),
         });
@@ -5203,6 +5211,8 @@ fn asleepFor(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo
     // The bars on the glass before the first checksum.
     if (still != null) dl.Delay(8);
 
+    // On DisplayPort the sink is asked what it was told.
+    const display_port = account.link == rtg.tags.RTG_AMD_LINK_DP;
     printChecksum(dl, rb, board, "before");
     printFrames(dl, engine, "before");
     const slept = rb.SetBoardPower(board, rtg.boards.RTGPWR_ASLEEP);
@@ -5211,6 +5221,8 @@ fn asleepFor(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo
     dl.Delay(8);
     printChecksum(dl, rb, board, "asleep");
     printFrames(dl, engine, "asleep");
+    var sink_right = true;
+    if (display_port) sink_right = sinkPower(dl, rb, board, account.aux, "asleep", dpcd_power_d3);
     hold(dl, wb, 2 * seconds);
     printFrames(dl, engine, "later");
     var moved = true;
@@ -5221,9 +5233,46 @@ fn asleepFor(sys: *ExecBase, dl: *DosBase, ab: *AMDGPUBase, info: amdgpu.GPUInfo
     dl.Delay(8);
     printChecksum(dl, rb, board, "after");
     printFrames(dl, engine, "after");
+    if (display_port) {
+        if (!sinkPower(dl, rb, board, account.aux, "awake", dpcd_power_d0)) sink_right = false;
+        // The link as the wake trained it.
+        var woke: rtg.tags.RtgAmdPipe = .{};
+        _ = rb.BoardControl(board, rtg.tags.RTGCTRL_AMD_MODE, @bitCast(@intFromPtr(&woke)));
+        if (!sinkSays(dl, rb, board, &woke)) sink_right = false;
+    }
     if (slept != @as(i32, @intCast(rtg.boards.RTGPWR_ASLEEP)) or woken != @as(i32, @intCast(rtg.boards.RTGPWR_ON))) return dos.RETURN_WARN;
+    if (!sink_right) return dos.RETURN_WARN;
     return if (moved) dos.RETURN_OK else dos.RETURN_ERROR;
 }
+
+/// A DisplayPort sink's power state (DPCD 600h's low three bits), read
+/// by the AUX engine of channel `channel` and printed with `when`:
+/// whether it is `wanted`.
+fn sinkPower(dl: *DosBase, rb: *RtgBase, board: *rtg.RtgBoard, channel: u32, when: [*:0]const u8, wanted: u8) bool {
+    var request: rtg.tags.RtgAmdAux = .{
+        .instance = channel,
+        .address = dpcd_power,
+        .length = 1,
+    };
+    const asked = rb.BoardControl(board, rtg.tags.RTGCTRL_AMD_AUX, @bitCast(@intFromPtr(&request)));
+    if (asked != rtg.errors.RTGERR_OK or request.result != rtg.tags.RTG_AMD_AUX_OK or request.replied < 1) {
+        _ = Printf(dl, "%s: the sink's power not read (error %ld, AUX result %u)\n", .{ when, @as(i64, asked), request.result });
+        return false;
+    }
+    const state = request.data[0] & dpcd_power_mask;
+    const names = [_][*:0]const u8{ "?", "D0", "D3", "?", "?", "D3 with its AUX on", "?", "?" };
+    _ = Printf(dl, "%s: the sink in %s (600h %02x)\n", .{ when, names[state], @as(u32, request.data[0]) });
+    // A sink keeping its AUX on in D3 sleeps too.
+    if (wanted == dpcd_power_d3) return state == dpcd_power_d3 or state == dpcd_power_d3_aux;
+    return state == wanted;
+}
+
+/// A DisplayPort sink's power state in its DPCD, and the states.
+const dpcd_power = 0x600;
+const dpcd_power_mask: u8 = 0x7;
+const dpcd_power_d0: u8 = 1;
+const dpcd_power_d3: u8 = 2;
+const dpcd_power_d3_aux: u8 = 5;
 
 /// The board shown in the first mode it offers but the one it is in,
 /// with a picture of bars, the set printed and the frames counted; then

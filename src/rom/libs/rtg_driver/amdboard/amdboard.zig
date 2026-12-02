@@ -51,12 +51,16 @@
 //! monitor that comes taking another kind of link than the one lit.
 //!
 //! **A lost link.** Shown again in the mode it runs - as the library
-//! shows a board whose monitor came back - a board whose link is
-//! DisplayPort reads its sink's lanes, and where the sink has lost the
-//! link while awake, the link is trained anew at the size the sink's
-//! capabilities now give, the pipe running on (`relink`, `pipe.relink`):
-//! a monitor plugged in again, or another in its place, gets its picture
-//! back without a mode set.
+//! shows a board whose monitor came back - and after each look at its
+//! connector that finds a monitor, a board whose link is DisplayPort
+//! reads its sink's lanes, and where the sink has lost the link while
+//! awake, the link is trained anew at the size the sink's capabilities
+//! now give, the pipe running on (`relink`, `pipe.relink`): a monitor
+//! plugged in again - the same one, which the library finds unchanged,
+//! or another in its place - gets its picture back without a mode set.
+//! A sink that has lost its link says so by a short pulse on its
+//! hot-plug line (IRQ_HPD), which has the library look as a change of
+//! the line does (`hpd.zig`).
 //! While no monitor names a mode the board has one of its own, 1920 x
 //! 1080 at 60 Hz in the standard's timing, so the library keeps it in a
 //! mode as its monitor goes and the output is there for the monitor
@@ -177,10 +181,15 @@
 //! powered down - and comes up in it again on waking (`pipe.sleep`,
 //! `pipe.wake`), the link's sound with it. No frames are counted
 //! meanwhile: a flip is where the fetcher reads once it runs again, and
-//! the library waits by the clock. A mode set while asleep wakes the
-//! pipe for the set and puts it to sleep after. Without the display
-//! controller, which runs the tables the PHY is switched by, the board
-//! does not sleep.
+//! the library waits by the clock. On DisplayPort only the link sleeps:
+//! the stream blanked, the sink told to sleep (D3) and the PHY off, the
+//! timing generator running on; waking, the link is trained afresh at
+//! the smallest size that carries the mode, the sink woken (D0), and the
+//! stream sent again (`pipe.wakeDisplayPort`), the training kept as a
+//! mode set's is, the connector's lock held throughout. A mode set while
+//! asleep wakes the pipe for the set and puts it to sleep after. Without
+//! the display controller, which runs the tables the PHY is switched by,
+//! the board does not sleep.
 //!
 //! The sound a board's link can carry, which the firmware leaves
 //! switched off and which no other driver can reach, is set each time
@@ -336,7 +345,7 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 52;
+const REVISION = 53;
 const BUILD_DATE = "02.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -636,16 +645,19 @@ fn frameServer(data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
     return 1;
 }
 
-/// A hot-plug line's change, counted: the library looks again at each
-/// board whose connector's line it was.
+/// A hot-plug line's change or a sink's short pulse, counted: the
+/// library looks again at each board whose connector's line it was - a
+/// look after which a DisplayPort link the sink has lost is trained
+/// again (`detectOp`).
 fn hotPlugServer(data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
     _ = int_number;
     const device: *Device = @ptrCast(@alignCast(data.?));
     const raised = hpd.take(device.dcn, &device.lines);
+    const lines = raised.changed | raised.pulsed;
     for (device.boards) |maybe| {
         const screen = maybe orelse continue;
         const line = screen.connector.hpd_line;
-        if (line != monitor.no_line and raised & @as(u32, 1) << @intCast(line) != 0) {
+        if (line != monitor.no_line and lines & @as(u32, 1) << @intCast(line) != 0) {
             drivers(screen).MonitorChanged(screen.board);
         }
     }
@@ -2869,16 +2881,24 @@ fn dropFilm(screen: *Screen) void {
 
 /// What is on the connector (`monitor.detect`), one reader at a time at
 /// the I2C engine, on a USB-C socket once it is in DisplayPort's mode
-/// (`usbSocket`).
+/// (`usbSocket`). Then, the connector's lock let go of, a DisplayPort
+/// link the sink has lost is trained again (`relink`): a look the
+/// library takes as finding what it found before - a monitor plugged in
+/// again, a sink's short pulse - shows nothing, so the link is seen to
+/// here.
 fn detectOp(board: *rtg.RtgBoard, into: *rtg.modes.RtgDetect) callconv(.c) i32 {
     const screen = screenOf(board);
     const socket = usbSocket(screen);
-    screen.sys.ObtainSemaphore(&screen.device.ddc_lock);
-    defer screen.sys.ReleaseSemaphore(&screen.device.ddc_lock);
-    screen.looks +%= 1;
-    screen.connector.most_lanes = socket.lanes;
-    screen.connector.dp_off = socket.dp_off;
-    return monitor.detect(screen.dcn, &screen.connector, into);
+    const found = found: {
+        screen.sys.ObtainSemaphore(&screen.device.ddc_lock);
+        defer screen.sys.ReleaseSemaphore(&screen.device.ddc_lock);
+        screen.looks +%= 1;
+        screen.connector.most_lanes = socket.lanes;
+        screen.connector.dp_off = socket.dp_off;
+        break :found monitor.detect(screen.dcn, &screen.connector, into);
+    };
+    if (found == err.RTGERR_OK and into.present != 0) relink(screen);
+    return found;
 }
 
 /// The board's connector as a look finds it (`usbSocket`): the lanes it
@@ -3158,8 +3178,9 @@ fn endpointsTaken(device: *const Device, but: *const Screen) u32 {
 }
 
 /// The monitor sent nothing, which it sleeps at, or the stream again: the
-/// pipe down and up in its mode (`pipe.sleep`, `pipe.wake`), the link's
-/// sound off before and set again after. The library darkens the picture
+/// pipe down and up in its mode (`pipe.sleep`, `pipe.wake`) - on
+/// DisplayPort the link alone (`wakePipe`) - the link's sound off before
+/// and set again after. The library darkens the picture
 /// before it asks for sleep and lights it once the board is awake, each
 /// composed by its flips. RTGPWR_BLANK where the display controller does
 /// not run, which the tables the PHY is switched by need, and on a board
@@ -3255,9 +3276,13 @@ fn ddcTransfer(hook: *utility.Hook, _: ?*anyopaque, message: ?*anyopaque) callco
 
 /// The link put to sleep, the controller's and the pipe's locks held, in
 /// the mode the pipe scans at `pixel_hz`: its sound off first. A step
-/// that fails has the pipe brought up again.
+/// that fails has the pipe brought up again. On DisplayPort the link
+/// goes down talking to its sink: the connector's lock is taken too.
 fn sleepLink(screen: *Screen, pixel_hz: u32) i32 {
     if (screen.asleep) return err.RTGERR_OK;
+    const display_port = pipe.litAsDisplayPort(screen.dcn);
+    if (display_port) screen.sys.ObtainSemaphore(&screen.device.ddc_lock);
+    defer if (display_port) screen.sys.ReleaseSemaphore(&screen.device.ddc_lock);
     dropOverlay(screen);
     dropBands(screen);
     dropFilm(screen);
@@ -3269,7 +3294,7 @@ fn sleepLink(screen: *Screen, pixel_hz: u32) i32 {
         exec.kprintf(screen.sys, "%s: the monitor not put to sleep (%ld), stopped at stage %d\n", .{ MODULE_NAME, @as(i64, code), stage });
         if (stage >= rtg.tags.RTG_AMD_PIPE_MUTED) {
             var back: u32 = 0;
-            _ = pipe.wake(screen.dcn, &screen.device.controller, &screen.sleeping, &back);
+            _ = wakePipe(screen, &back);
         }
         soundFor(screen);
         showOverlay(screen);
@@ -3291,7 +3316,7 @@ fn wakeLink(screen: *Screen) i32 {
     if (!screen.asleep) return err.RTGERR_OK;
     var stage: u32 = 0;
     const started = screen.sys.UptimeUs();
-    const code = pipe.wake(screen.dcn, &screen.device.controller, &screen.sleeping, &stage);
+    const code = wakePipe(screen, &stage);
     if (code != err.RTGERR_OK) {
         exec.kprintf(screen.sys, "%s: the monitor not woken (%ld), stopped at stage %d\n", .{ MODULE_NAME, @as(i64, code), stage });
         return code;
@@ -3305,6 +3330,25 @@ fn wakeLink(screen: *Screen) i32 {
         @as([*:0]const u8, if (pipe.phyOn(screen.dcn, &screen.sleeping)) "on" else "still off"),
     });
     return err.RTGERR_OK;
+}
+
+/// The pipe `sleepLink` took down brought up again, the controller's and
+/// the pipe's locks held, `stage` saying how far it got: `pipe.wake` -
+/// on DisplayPort `pipe.wakeDisplayPort`, with the connector's lock, the
+/// link trained within the largest to the sink (`displayPortMost`), its
+/// training kept (RTGCTRL_AMD_MODE) and said on the log.
+fn wakePipe(screen: *Screen, stage: *u32) i32 {
+    const device = screen.device;
+    if (screen.sleeping.display_port == null) return pipe.wake(screen.dcn, &device.controller, &screen.sleeping, stage);
+    screen.sys.ObtainSemaphore(&device.ddc_lock);
+    defer screen.sys.ReleaseSemaphore(&device.ddc_lock);
+    var done: rtg.tags.RtgAmdPipe = .{};
+    const code = pipe.wakeDisplayPort(screen.dcn, &device.controller, screen.connector, &screen.sleeping, displayPortMost(screen), &done);
+    stage.* = done.stage;
+    if (done.stage < rtg.tags.RTG_AMD_PIPE_PHY_ON) return code;
+    screen.last_set = done;
+    sayTraining(screen.sys, &done.training);
+    return code;
 }
 
 /// The pipe set to `timings` (`pipe.set`, `pipe.setDisplayPort`): the
@@ -3612,7 +3656,8 @@ fn darkenOwn(screen: *Screen) void {
     fitWithout(screen, index, true);
     unhookFrames(screen);
     if (screen.asleep) {
-        pipe.darkenAsleep(engine, &screen.sleeping);
+        const code = pipe.darkenAsleep(engine, &screen.sleeping);
+        if (code != err.RTGERR_OK) exec.kprintf(screen.sys, "%s: pipe %d, asleep, not taken down (%ld): its timing generator did not stop\n", .{ MODULE_NAME, index, @as(i64, code) });
         screen.asleep = false;
     } else if (device.controller.running) {
         var stage: u32 = 0;
@@ -3760,6 +3805,7 @@ fn control(board: *rtg.RtgBoard, what: u32, value: isize) callconv(.c) isize {
             into.lines_heard = @intFromBool(screen.device.lines.listening);
             into.hot_plug_interrupts = screen.device.lines.interrupts;
             into.line_changes = screen.device.lines.changes;
+            into.line_pulses = screen.device.lines.pulses;
             hpd.read(screen.dcn, into);
             dmub.counts(&screen.device.controller, into);
             into.connector_looks = screen.looks;

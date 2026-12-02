@@ -263,8 +263,10 @@ pub const RTGCTRL_AMD_PIPE: u32 = RTGCTRL_DRIVER + 40;
 /// fetcher or the output ran short of pixels three frames after. On
 /// DisplayPort the timing generator goes down and up with the link, and
 /// the link is trained at the slowest rate that carries the mode's
-/// pixels, on the fewest lanes at that rate, `training` saying how.
-/// `stage`
+/// pixels, on the fewest lanes at that rate, `training` saying how. A
+/// DisplayPort link trained again since - its sink having lost it, or
+/// its monitor woken - answers that training instead, filled in as
+/// RTGCTRL_AMD_PIPE fills it in, with no picture. `stage`
 /// RTG_AMD_PIPE_NONE before the first. RTGERR_OK.
 pub const RTGCTRL_AMD_MODE: u32 = RTGCTRL_DRIVER + 41;
 /// `value` which jobs the board's engines take from now on - the graphics
@@ -311,9 +313,9 @@ pub const RTG_AMD_HOT_PLUG_LINES = 5;
 
 /// What RTGCTRL_AMD_EVENTS fills in, past the `poke` the asker gives:
 /// whether the lines and the controller are listened to; the lines'
-/// interrupts and each line's
-/// changes, status register (bit 1 senses a monitor, bit 4 the same past
-/// the line's filter) and control register (bit 28 on); the controller's
+/// interrupts and each line's changes, DisplayPort short pulses
+/// (IRQ_HPD), status register (bit 1 senses a monitor, bit 4 the same
+/// past the line's filter) and control register (bit 28 on); the controller's
 /// interrupts and notifications - all, the AUX replies, the hot plugs it
 /// saw, the others; how many times the library has looked at the board's
 /// connector (`detect`).
@@ -323,6 +325,7 @@ pub const RtgAmdEvents = extern struct {
     controller_heard: u32 = 0,
     hot_plug_interrupts: u32 = 0,
     line_changes: [RTG_AMD_HOT_PLUG_LINES]u32 = @splat(0),
+    line_pulses: [RTG_AMD_HOT_PLUG_LINES]u32 = @splat(0),
     line_status: [RTG_AMD_HOT_PLUG_LINES]u32 = @splat(0),
     line_control: [RTG_AMD_HOT_PLUG_LINES]u32 = @splat(0),
     controller_interrupts: u32 = 0,
