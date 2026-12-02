@@ -1429,9 +1429,9 @@ flashes the screen - each as `IPREFS_BeepSound` and `IPREFS_BeepFlash`
 say, from `sound.prefs` - and flashes anyway when it has a sound that
 cannot be heard.
 
-### Files and fonts
+### Files, fonts and screen modes
 
-asl.library asks for a file, a font or a screen mode. A requester is
+asl.library asks for a file, a font, a screen mode or a device. A requester is
 made once with `AllocAslRequest`, put up as often as wanted with
 `AslRequest` and freed with `FreeAslRequest`; the answer is in the
 request structure, which holds until the next `AslRequest` or until it
@@ -1465,6 +1465,42 @@ ready for `OpenDiskFont` ([Choosing and opening a font](fonts.md#choosing-and-op
 In a window of gadgets, getfile.gadget and getfont.gadget are a field
 with a button beside it that opens these requesters
 ([More than buttons](programs.md#more-than-buttons)).
+
+`ASL_ScreenModeRequest` asks for a display and a mode for a screen of
+the program's own. It lists the modes of every board with a monitor on
+it - a line each, the board's name and the mode's, such as
+`amd.1  2560x1440@60` - and under the list says what the picked one is:
+the monitor and its connector, the refresh, the colours, and whether
+the board is in that mode now. Its `ScreenModeRequester` is what
+`OpenScreen` takes:
+
+```zig
+const mode = ab.AllocAslRequest(asl.ASL_ScreenModeRequest, &[_]TagItem{
+    .{ .tag = asl.ASLSM_MinWidth, .data = 640 },
+    .{},
+}) orelse return dos.RETURN_FAIL;
+defer ab.FreeAslRequest(mode);
+if (ab.AslRequest(mode, null)) {
+    const answer: *asl.ScreenModeRequester = @ptrCast(@alignCast(mode));
+    const screen = ib.OpenScreenTagList(&[_]TagItem{
+        .{ .tag = sc.SA_Board, .data = @intFromPtr(answer.board) },
+        .{ .tag = sc.SA_BoardMode, .data = answer.mode_id },
+        .{},
+    });
+    // ...
+}
+```
+
+It starts on the mode the board of its own screen is in, or on the one
+`ASLSM_InitialBoard` and `ASLSM_InitialDisplayID` name, and next time on
+the one it was answered with. `ASLSM_MinWidth` to `ASLSM_MaxHeight`
+bound the sizes listed, `ASLSM_MinDepth` and `ASLSM_MaxDepth` the bits
+a pixel, `ASLSM_PropertyFlags` and `ASLSM_PropertyMask` the modes'
+`RTGMF_` flags (flags 0 and mask `RTGMF_INTERLACED`: no interlaced
+mode), and `ASLSM_FilterFunc`'s hook is asked about the rest, an
+`asl.DisplayMode` - the board and the mode - its message. A screen asks
+for the mode where it is the first on its board; a board with a screen
+on it stays in its mode ([Screens](#screens)).
 
 `AslRequest` holds its caller until the requester is answered. A
 program that must go on meanwhile - drawing, playing a sound - gives it
@@ -1506,7 +1542,7 @@ requester goes to its drawer with its name in the File field
 | `C:test/Gadgets` | the gadget classes in one layout, each worked by its key |
 | `C:test/Settings` | tabs along a page gadget's top, its pages framed below them (`PAGE_Tabs`), framed groups |
 | `C:test/Widgets` | meters, a canvas drawn into and queued and pressed with either button, codes, a chart |
-| `C:test/Asl` | the file and font requesters; `DRAWERS` a drawer, `ASYNC` asked without waiting, `ABORT` taken down |
+| `C:test/Asl` | the file and font requesters; `DRAWERS` a drawer, `ASYNC` asked without waiting, `ABORT` taken down; `MODE` the screen mode requester, `OPEN` a screen opened in the mode answered |
 | `SYS:Programs/Notepad` | a window object with menus, border scroll bars, a second window, requesters, a ribbon whose toggles follow the menu's check marks |
 | `SYS:Programs/Sheet` | a canvas drawn into and pressed on, a line of text with an edit hook of its own, border scroll bars telling the window |
 | `SYS:Programs/MultiView` | border scroll bars joined to a picture through a model |

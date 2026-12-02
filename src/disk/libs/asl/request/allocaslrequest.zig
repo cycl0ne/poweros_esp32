@@ -43,7 +43,11 @@ const Requester = _request.Requester;
 /// put in the middle of the screen it opens on. A device requester lists
 /// every device that says what it speaks unless `ASLDR_Speaks` names a
 /// command set, and starts on no unit unless `ASLDR_InitialDevice` names
-/// one.
+/// one. A screen mode requester lists every mode of every board with a
+/// monitor on it unless its limits (`ASLSM_MinWidth` to `ASLSM_MaxDepth`,
+/// `ASLSM_PropertyFlags`) or its hook leave some out, and starts on the
+/// mode the board of its screen is in unless `ASLSM_InitialBoard` and
+/// `ASLSM_InitialDisplayID` name another.
 ///
 /// CONTEXT:
 /// - Waits: for memory.

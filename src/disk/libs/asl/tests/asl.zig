@@ -20,6 +20,8 @@ const AbortAslRequest = @import("../request/abortaslrequest.zig").AbortAslReques
 const Requester = _request.Requester;
 const entries = @import("../file/entries.zig");
 const Entry = entries.Entry;
+const mode_ask = @import("../mode/ask.zig");
+const rtg = sdk.rtg;
 
 const testing = std.testing;
 const TagItem = utility.TagItem;
@@ -171,6 +173,76 @@ test "a reply port for every kind; taking down signals only a requester that is 
     font.asker = sys.FindTask(null);
     AbortAslRequest(&rig.base, @ptrCast(&font));
     try testing.expect(sys.SetSignal(0, exec.SIGBREAKF_CTRL_C) & exec.SIGBREAKF_CTRL_C != 0);
+}
+
+test "a screen mode requester's tags: the board and mode it starts on, its limits, its hook; which modes they let through" {
+    var rig: Rig = undefined;
+    try rig.up();
+    defer rig.down() catch {};
+
+    // Nothing given: every mode, from the board of its screen.
+    var mode = rig.requester(asl.ASL_ScreenModeRequest);
+    _request.takeTags(&mode, null);
+    try testing.expectEqual(@as(?*rtg.RtgBoard, null), mode.mode_board);
+    var big: rtg.RtgMode = .{ .id = 1, .width = 5120, .height = 1440, .format = .bgra32, .flags = rtg.modes.RTGMF_CURRENT };
+    var small: rtg.RtgMode = .{ .id = 7, .width = 640, .height = 480, .format = .rgb565, .flags = rtg.modes.RTGMF_INTERLACED };
+    try testing.expect(mode_ask.admits(&mode.mode_limits, &big));
+    try testing.expect(mode_ask.admits(&mode.mode_limits, &small));
+
+    // A board and a mode on it, the sizes and depths it lists, no
+    // interlaced mode, and a hook.
+    const board: *rtg.RtgBoard = @ptrFromInt(0x10000);
+    var hook: utility.Hook = .{};
+    _request.takeTags(&mode, &[_]TagItem{
+        .{ .tag = asl.ASLSM_InitialBoard, .data = @intFromPtr(board) },
+        .{ .tag = asl.ASLSM_InitialDisplayID, .data = 7 },
+        .{ .tag = asl.ASLSM_MinWidth, .data = 320 },
+        .{ .tag = asl.ASLSM_MaxWidth, .data = 2560 },
+        .{ .tag = asl.ASLSM_MinHeight, .data = 200 },
+        .{ .tag = asl.ASLSM_MaxHeight, .data = 1600 },
+        .{ .tag = asl.ASLSM_MinDepth, .data = 15 },
+        .{ .tag = asl.ASLSM_MaxDepth, .data = 32 },
+        .{ .tag = asl.ASLSM_PropertyFlags, .data = 0 },
+        .{ .tag = asl.ASLSM_PropertyMask, .data = rtg.modes.RTGMF_INTERLACED },
+        .{ .tag = asl.ASLSM_FilterFunc, .data = @intFromPtr(&hook) },
+        .{},
+    });
+    try testing.expectEqual(@as(?*rtg.RtgBoard, board), mode.mode_board);
+    try testing.expectEqual(@as(u32, 7), mode.mode_id);
+    // What the program reads names the same until it is answered.
+    try testing.expectEqual(@as(?*rtg.RtgBoard, board), mode.public.mode.board);
+    try testing.expectEqual(@as(u32, 7), mode.public.mode.mode_id);
+    try testing.expectEqual(@as(?*utility.Hook, &hook), mode.filter_func);
+    try testing.expect(mode.flags1 & asl.FRF_FILTERFUNC != 0);
+
+    // 5120 is too wide; 640x480 interlaced is left out by its flag, and
+    // the same mode without it is in; 8 bits a pixel is too few.
+    try testing.expect(!mode_ask.admits(&mode.mode_limits, &big));
+    try testing.expect(!mode_ask.admits(&mode.mode_limits, &small));
+    small.flags = 0;
+    try testing.expect(mode_ask.admits(&mode.mode_limits, &small));
+    small.format = .indexed8;
+    try testing.expect(!mode_ask.admits(&mode.mode_limits, &small));
+    big.width = 2560;
+    try testing.expect(mode_ask.admits(&mode.mode_limits, &big));
+
+    // Depths and colours as the answer and the line under the list give
+    // them.
+    try testing.expectEqual(@as(u32, 32), mode_ask.depthOf(.bgra32));
+    try testing.expectEqual(@as(u32, 16), mode_ask.depthOf(.argb1555));
+    try testing.expectEqualStrings("64K colours", std.mem.span(mode_ask.coloursOf(.rgb565)));
+    try testing.expectEqualStrings("16M colours", std.mem.span(mode_ask.coloursOf(.rgb24)));
+
+    // Its tags mean nothing to a file requester: ASL_TB+100 and the
+    // limits are a screen mode requester's alone.
+    var file = rig.requester(asl.ASL_FileRequest);
+    _request.takeTags(&file, &[_]TagItem{
+        .{ .tag = asl.ASLSM_InitialDisplayID, .data = 7 },
+        .{ .tag = asl.ASLSM_MinWidth, .data = 320 },
+        .{},
+    });
+    try testing.expectEqual(@as(u32, 0), file.mode_id);
+    try testing.expectEqual(@as(u32, 0), file.mode_limits.min_width);
 }
 
 fn namesOf(list: *exec.List, into: [][]const u8) usize {
