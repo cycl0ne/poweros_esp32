@@ -3,8 +3,9 @@
 //! appendix E, the plan's §3.5 step 4): the display list.
 //!
 //! **The canvas** first: the root's background - the `body`'s, where
-//! the root has none, which the body then does not draw itself -, or
-//! the screen's ground. **Then each flow root's content** in the order
+//! the root has none, which the body then does not draw itself -, over
+//! the `Canvas` colour of the root's colour scheme. **Then each flow
+//! root's content** in the order
 //! of appendix E: the backgrounds and borders of its blocks, in the
 //! order of the tree; then its lines, line by line - the backgrounds
 //! and borders of the inline boxes' parts, the text, the lines its
@@ -89,7 +90,9 @@ pub const Painter = struct {
         if (sides[right]) try p.rect(box, x + w - b[right], y + b[top], b[right], h - b[top] - b[bottom], colourOf(st, e.border_color[right]));
     }
 
-    /// The page: the canvas `width` by `height`, then the root's content.
+    /// The page: the canvas `width` by `height` - `ground` under the
+    /// root's background, the `Canvas` of its scheme -, then the root's
+    /// content.
     pub fn page(p: *Painter, root: *const Box, width: i32, height: i32, ground: u32) Error!void {
         var canvas = colourOf(root.style, root.style.background.color);
         p.canvas_from = root;

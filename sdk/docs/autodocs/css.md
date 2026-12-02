@@ -34,6 +34,7 @@ Generated from the source by `./zig build autodoc`.
 - [SheetImport](#sheetimport) - The address of a sheet's `index`-th @import, from 0, as the sheet writes it; null past the last.
 - [StyleElement](#styleelement) - The element reached: matched, cascaded and computed against the one it is in; null without the memory.
 - [StylePseudo](#stylepseudo) - A pseudo-element of the element entered last (CSSPE_BEFORE ...); null when it makes none.
+- [SystemColour](#systemcolour) - A system colour as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used.
 
 ## AddSelector
 
@@ -1882,4 +1883,79 @@ None known.
 node.style = cb.StyleElement(cascade, &node.element);
 node.before = cb.StylePseudo(cascade, css.CSSPE_BEFORE);
 node.after = cb.StylePseudo(cascade, css.CSSPE_AFTER);
+```
+
+## SystemColour
+
+A system colour as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used.
+
+**SYNOPSIS**
+
+```zig
+fn SystemColour(cb: *CSSBase, cascade: *const css.Cascade, element: ?*const css.Style, colour: u32) u32
+```
+
+**SINCE**
+
+1.5. LVO -124.
+
+**INPUTS**
+
+- `cascade` - the cascade whose palette (`CSSA_Palette`) and whose
+  user's scheme (`CSSA_Scheme`) are asked.
+- `element` - an element's style, from `StyleElement` or
+  `StylePseudo` of this cascade; null for the scheme the user
+  prefers.
+- `colour` - which: `CSSSC_CANVAS`, `CSSSC_CANVAS_TEXT`,
+  `CSSSC_LINK_TEXT` ... (`css.SystemColour`).
+
+**RESULT**
+
+The colour, 0xAARRGGBB, alpha in the top byte; 0 for a `colour` the
+library does not know.
+
+**BEHAVIOR**
+
+The colour is the one `Canvas`, `LinkText` and the rest are in the
+element's style: of the palette the cascade was made with, or the
+library's own - white `Canvas` and black `CanvasText`, `#121212`
+and white in the dark -, light or dark as CSS Color Adjust 1 uses
+the element's scheme: dark where its `color-scheme` allows `dark`
+alone, or `light` and `dark` and the user prefers dark; light for
+`normal`, which an element has unless its page says otherwise.
+
+A program that draws a page asks it for the canvas: where the root
+and the body have no background, a browser draws the root's
+scheme's `Canvas` - white on a page that names no scheme, even for a
+user who prefers dark.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing changes hands.
+
+**NOTES**
+
+It reads what the cascade and the style hold, on the caller's stack:
+nothing is allocated.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CreateCascadeTagList`, `StyleElement`, `ParseColour`
+
+**EXAMPLES**
+
+```zig
+const root_style = cb.StyleElement(cascade, &root).?;
+const canvas = cb.SystemColour(cascade, root_style, css.CSSSC_CANVAS);
 ```

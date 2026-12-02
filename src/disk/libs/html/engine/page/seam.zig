@@ -151,6 +151,9 @@ pub const Styler = struct {
         /// A calculation a style holds worked out, its percentages of
         /// `basis`, in pixels.
         calc: *const fn (context: *anyopaque, calc: *const css.Calc, basis: f32) f32,
+        /// A system colour as the element styled `element` has it, in
+        /// its colour scheme, 0xAARRGGBB.
+        systemColour: *const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Style, colour: css.SystemColour) u32,
     };
 };
 

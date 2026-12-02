@@ -38,15 +38,18 @@ const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 const DiskfontBase = sdk.interface.diskfont.DiskfontBase;
 const TrueTypeBase = sdk.interface.truetype.TrueTypeBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const DosBase = sdk.interface.dos.DosBase;
+const dos = sdk.dos;
+const font_prefs = sdk.prefs.font;
 const engine = @import("html");
 const seam = engine.page_seam;
 const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 
-/// The first revisions with what a page takes: css.library's
-/// `monospace` size (1.4), diskfont.library's faces at an em (1.17),
+/// The first revisions with what a page takes: css.library's system
+/// colours (1.5), diskfont.library's faces at an em (1.17),
 /// graphics.library's fonts described by tags (0.59).
-pub const CSS_REVISION = 4;
+pub const CSS_REVISION = 5;
 pub const DISKFONT_REVISION = 17;
 pub const GRAPHICS_REVISION = 59;
 
@@ -70,6 +73,12 @@ pub const Held = struct {
     look: u32 = html.HTMLLOOK_SYSTEM,
     /// The user's sheet, copied.
     user_sheet: ?[]u8 = null,
+    /// The families of the system's look, as font.prefs names them.
+    document_family: [font_prefs.value_len:0]u8 = @splat(0),
+    code_family: [font_prefs.value_len:0]u8 = @splat(0),
+    /// What the page found on FONTS: and the faces it opened, kept for
+    /// its other fonts.
+    found: Found = .{},
     font_hook: css.FontHook = .{ .function = fontHook },
 };
 
@@ -162,6 +171,7 @@ const styler_vtable = seam.Styler.VTable{
     .leave = leave,
     .reset = reset,
     .calc = calc,
+    .systemColour = systemColour,
 };
 
 fn cssOf(context: *anyopaque) *CSSBase {
@@ -257,6 +267,62 @@ fn reset(context: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) v
 fn calc(context: *anyopaque, e: *const css.Calc, basis: f32) f32 {
     return cssOf(context).CalcValue(e, basis);
 }
+fn systemColour(context: *anyopaque, c: *css.Cascade, element: *const css.Style, colour: css.SystemColour) u32 {
+    return cssOf(context).SystemColour(c, element, @intFromEnum(colour));
+}
+
+// --- the system's look -------------------------------------------------------------
+
+/// The system's look for documents (decision B): font.prefs' DOCUMENT
+/// and CODE fonts - DEFAULT's and FIXED's where it names neither -, each
+/// the family CSS names and its em in pixels. Where font.prefs cannot be
+/// read or names none, the generic families at the standard's sizes.
+pub fn systemLook(h: *Held) engine.page.System {
+    var system = engine.page.System{};
+    const sys = h.hb.sys_base;
+    const dos_lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return system;
+    defer sys.CloseLibrary(dos_lib);
+    const read = sdk.prefs.loadWhole(sys, @ptrCast(dos_lib), font_prefs.ENV_FILE) orelse return system;
+    defer sys.FreeVec(read.ptr);
+    var line: font_prefs.Line = .{};
+    const words = sdk.prefs.firstLine(read) orelse return system;
+    if (font_prefs.parse(h.ub, words, &line) != null) return system;
+    if (systemFont(h, &line, .document, &h.document_family)) |f| {
+        system.document = f.family;
+        system.font_size = f.em;
+    }
+    if (systemFont(h, &line, .code, &h.code_family)) |f| {
+        system.code = f.family;
+        system.monospace_size = f.em;
+    }
+    return system;
+}
+
+const SystemFont = struct { family: []const u8, em: f32 };
+
+/// One of font.prefs' fonts: its family - the contents file's name
+/// without ".font", which `FindFamily` finds - and its em, whole pixels.
+/// An outline's rows are its ascender to its descender, so its em is
+/// that share of them; a bitmap font's rows are its em.
+fn systemFont(h: *Held, line: *const font_prefs.Line, which: font_prefs.Which, name: *[font_prefs.value_len:0]u8) ?SystemFont {
+    const text = line.get(which) orelse if (font_prefs.standIn(which)) |other| line.get(other) orelse return null else return null;
+    const attr = font_prefs.attrOf(text, name) orelse return null;
+    const rows: f32 = @floatFromInt(h.gb.FontRows(&attr));
+    var em = rows;
+    if (h.tb) |tb| {
+        if (h.db.OpenOutlineFontTagList(name, null)) |outline| {
+            defer h.db.CloseOutlineFont(outline);
+            var fm: truetype.FontMetrics = .{};
+            tb.FontMetrics(outline.outline, &fm);
+            const tall = fm.ascender - fm.descender;
+            if (fm.units_per_em > 0 and tall > 0) em = rows * @as(f32, @floatFromInt(fm.units_per_em)) / @as(f32, @floatFromInt(tall));
+        }
+    }
+    const full = mem.span(@as([*:0]const u8, name));
+    const family = if (std.ascii.endsWithIgnoreCase(full, ".font")) full[0 .. full.len - ".font".len] else full;
+    if (family.len == 0) return null;
+    return .{ .family = family, .em = @max(1, @round(em)) };
+}
 
 // --- the text seam ---------------------------------------------------------------
 
@@ -307,19 +373,165 @@ fn standInOf(name: []const u8) ?u32 {
 /// The contents file of the family `font` asks for, and a NUL, into
 /// `into`; false where the disk has not even a serif.
 fn familyOf(h: *Held, font: *const css.Font, into: []u8) bool {
-    const room: u32 = @intCast(into.len);
     for (font.families[0..font.family_count]) |f| {
         if (genericOf(f.generic)) |g| {
-            if (h.db.GenericFamily(g, into.ptr, room)) return true;
+            if (h.found.family(h, null, g, into)) return true;
             continue;
         }
         if (f.generic != .none) continue;
-        if (h.db.FindFamily(f.name, into.ptr, room)) return true;
+        if (h.found.family(h, f.name, 0, into)) return true;
         if (standInOf(mem.span(f.name))) |g| {
-            if (h.db.GenericFamily(g, into.ptr, room)) return true;
+            if (h.found.family(h, null, g, into)) return true;
         }
     }
-    return h.db.GenericFamily(diskfont.GENERIC_SERIF, into.ptr, room);
+    return h.found.family(h, null, diskfont.GENERIC_SERIF, into);
+}
+
+/// What a page found on FONTS:, kept for its other fonts: `FindFamily`
+/// reads the header of every contents file at each call, `GenericFamily`
+/// reads font.prefs, an outline is opened for a face's measures, and
+/// `OpenDiskFont` reads its font each time. A page's fonts are a few
+/// families in a few faces, each asked for again by every element whose
+/// lengths are in a font's units (`ex`, `ch` ...), by every group of
+/// styles and by every layout; a family the disk does not have is kept
+/// too, as one it does not have. The faces stay open until the page is
+/// disposed of (`closeFaces`).
+pub const Found = struct {
+    families: [most]Family = undefined,
+    family_count: usize = 0,
+    outlines: [most]Outline = undefined,
+    outline_count: usize = 0,
+    faces: [face_most]*Face = undefined,
+    face_count: usize = 0,
+
+    const most = 24;
+    const face_most = 64;
+    const name_most = 64;
+    const file_most = 128;
+
+    /// A family by the name a page gives it, or a generic family, and
+    /// the contents file's name it is, empty for none.
+    const Family = struct {
+        named: bool,
+        name: [name_most]u8,
+        name_len: usize,
+        generic: u32,
+        file: [file_most]u8,
+        file_len: usize,
+    };
+
+    /// An outline's measures, in its units, at a weight, a width and a
+    /// slant; `has` false for a face that is no outline.
+    const Outline = struct {
+        file: [file_most]u8,
+        file_len: usize,
+        weight: usize,
+        stretch: usize,
+        italic: usize,
+        has: bool,
+        metrics: truetype.FontMetrics,
+    };
+
+    /// The contents file's name of the family `name` gives, or of the
+    /// generic family `g` where `name` is null, into `into`, a NUL after
+    /// it; false for none.
+    fn family(found: *Found, h: *Held, name: ?[*:0]const u8, g: u32, into: []u8) bool {
+        const asked: []const u8 = if (name) |n| mem.span(n) else "";
+        for (found.families[0..found.family_count]) |*f| {
+            const same = if (name != null)
+                f.named and std.ascii.eqlIgnoreCase(f.name[0..f.name_len], asked)
+            else
+                !f.named and f.generic == g;
+            if (!same) continue;
+            if (f.file_len == 0 or f.file_len >= into.len) return false;
+            @memcpy(into[0..f.file_len], f.file[0..f.file_len]);
+            into[f.file_len] = 0;
+            return true;
+        }
+        const room: u32 = @intCast(into.len);
+        const ok = if (name) |n| h.db.FindFamily(n, into.ptr, room) else h.db.GenericFamily(g, into.ptr, room);
+        // Kept where there is room; one too long to keep is asked again.
+        if (found.family_count == most or asked.len > name_most) return ok;
+        const file_len = if (ok) mem.indexOfScalar(u8, into, 0) orelse into.len else 0;
+        if (file_len > file_most) return ok;
+        const f = &found.families[found.family_count];
+        f.named = name != null;
+        f.generic = g;
+        f.name_len = asked.len;
+        @memcpy(f.name[0..asked.len], asked);
+        f.file_len = file_len;
+        @memcpy(f.file[0..file_len], into[0..file_len]);
+        found.family_count += 1;
+        return ok;
+    }
+
+    /// The measures of the outline `file` names at `tags`' weight, width
+    /// and slant (given again as the key they are kept under); null for
+    /// a face that is no outline.
+    fn outline(found: *Found, h: *Held, file: [*:0]const u8, tags: [*]const utility.TagItem, weight: usize, stretch: usize, italic: usize) ?truetype.FontMetrics {
+        const tb = h.tb orelse return null;
+        const name = mem.span(file);
+        for (found.outlines[0..found.outline_count]) |*o| {
+            if (o.weight == weight and o.stretch == stretch and o.italic == italic and mem.eql(u8, o.file[0..o.file_len], name)) {
+                return if (o.has) o.metrics else null;
+            }
+        }
+        var fm: truetype.FontMetrics = .{};
+        var has = false;
+        if (h.db.OpenOutlineFontTagList(file, tags)) |opened| {
+            defer h.db.CloseOutlineFont(opened);
+            tb.FontMetrics(opened.outline, &fm);
+            has = true;
+        }
+        if (found.outline_count < most and name.len <= file_most) {
+            const o = &found.outlines[found.outline_count];
+            o.file_len = name.len;
+            @memcpy(o.file[0..name.len], name);
+            o.weight = weight;
+            o.stretch = stretch;
+            o.italic = italic;
+            o.has = has;
+            o.metrics = fm;
+            found.outline_count += 1;
+        }
+        return if (has) fm else null;
+    }
+
+    /// The face kept as `key` asks; null for one not kept.
+    fn faceOf(found: *const Found, key: Face.Key) ?*Face {
+        for (found.faces[0..found.face_count]) |f| {
+            if (f.key.em == key.em and f.key.none == key.none and f.key.weight == key.weight and
+                f.key.stretch == key.stretch and f.key.italic == key.italic and
+                mem.eql(u8, f.file[0..f.file_len], key.file)) return f;
+        }
+        return null;
+    }
+
+    /// `opened`, opened as `key` asks and measured as `metrics`, kept for
+    /// the page's other fonts where there is room; one that is not is
+    /// closed when the layout lets it go.
+    fn keep(found: *Found, opened: *Face, key: Face.Key, metrics: seam.Metrics) void {
+        if (found.face_count == face_most or key.file.len > file_most) return;
+        opened.kept = true;
+        opened.key = key;
+        @memcpy(opened.file[0..key.file.len], key.file);
+        opened.file_len = key.file.len;
+        opened.key.file = opened.file[0..key.file.len];
+        opened.metrics = metrics;
+        found.faces[found.face_count] = opened;
+        found.face_count += 1;
+    }
+};
+
+/// The faces the page kept closed: when it is disposed of, after its
+/// layout has let them go.
+pub fn closeFaces(h: *Held) void {
+    const memory = _base.memoryOf(h.hb);
+    for (h.found.faces[0..h.found.face_count]) |f| {
+        h.gb.CloseFont(f.font);
+        memory.destroy(Face, f);
+    }
+    h.found.face_count = 0;
 }
 
 /// A font the page opened: diskfont's, and whether it is drawn at all
@@ -327,6 +539,25 @@ fn familyOf(h: *Held, font: *const css.Font, into: []u8) bool {
 pub const Face = struct {
     font: *graphics.TextFont,
     none: bool = false,
+    /// Kept by the page (`Found`) until it is disposed of; one that is
+    /// not is closed when the layout lets it go.
+    kept: bool = false,
+    /// What a kept face was opened as, and its measures.
+    key: Key = .{},
+    file: [Found.file_most]u8 = undefined,
+    file_len: usize = 0,
+    metrics: seam.Metrics = .{ .ascent = 0, .descent = 0 },
+
+    /// A face as `openFace` asks for it: the contents file, the em in
+    /// 64ths, and the weight, width and slant diskfont is given.
+    const Key = struct {
+        file: []const u8 = "",
+        em: u32 = 0,
+        none: bool = false,
+        weight: usize = 0,
+        stretch: usize = 0,
+        italic: usize = 0,
+    };
 };
 
 fn openFont(context: *anyopaque, font: *const css.Font, metrics: *seam.Metrics) ?*anyopaque {
@@ -349,6 +580,18 @@ fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metrics) 
         .{ .tag = diskfont.DFA_Em, .data = used },
         .{},
     };
+    const key = Face.Key{
+        .file = mem.sliceTo(&name, 0),
+        .em = used,
+        .none = none,
+        .weight = dfa[0].data,
+        .stretch = dfa[1].data,
+        .italic = dfa[2].data,
+    };
+    if (h.found.faceOf(key)) |kept| {
+        metrics.* = kept.metrics;
+        return kept;
+    }
     const attr = graphics.TextAttr{
         .name = @ptrCast(&name),
         .y_size = @intCast(std.math.clamp((used + 32) / 64, 1, std.math.maxInt(u16))),
@@ -367,33 +610,30 @@ fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metrics) 
     };
     if (none) {
         metrics.* = .{ .ascent = 0, .descent = 0 };
+        h.found.keep(face, key, metrics.*);
         return face;
     }
     // The outline's measures, at the em.
-    if (h.tb) |tb| {
-        if (h.db.OpenOutlineFontTagList(@ptrCast(&name), &dfa)) |outline| {
-            defer h.db.CloseOutlineFont(outline);
-            var fm: truetype.FontMetrics = .{};
-            tb.FontMetrics(outline.outline, &fm);
-            if (fm.units_per_em > 0) {
-                const scale = struct {
-                    fn of(v: i32, e: i32, upem: u32) i32 {
-                        return @intCast(@divTrunc(@as(i64, v) * e, upem));
-                    }
-                }.of;
-                metrics.line_gap = scale(fm.line_gap, em, fm.units_per_em);
-                metrics.x_height = scale(fm.x_height, em, fm.units_per_em);
-                metrics.cap_height = scale(fm.cap_height, em, fm.units_per_em);
-                metrics.underline_offset = -scale(fm.underline_position, em, fm.units_per_em);
-                metrics.underline_thickness = scale(fm.underline_thickness, em, fm.units_per_em);
-                metrics.strikeout_offset = scale(fm.strikeout_position, em, fm.units_per_em);
-                metrics.strikeout_thickness = scale(fm.strikeout_thickness, em, fm.units_per_em);
-            }
+    if (h.found.outline(h, @ptrCast(&name), &dfa, dfa[0].data, dfa[1].data, dfa[2].data)) |fm| {
+        if (fm.units_per_em > 0) {
+            const scale = struct {
+                fn of(v: i32, e: i32, upem: u32) i32 {
+                    return @intCast(@divTrunc(@as(i64, v) * e, upem));
+                }
+            }.of;
+            metrics.line_gap = scale(fm.line_gap, em, fm.units_per_em);
+            metrics.x_height = scale(fm.x_height, em, fm.units_per_em);
+            metrics.cap_height = scale(fm.cap_height, em, fm.units_per_em);
+            metrics.underline_offset = -scale(fm.underline_position, em, fm.units_per_em);
+            metrics.underline_thickness = scale(fm.underline_thickness, em, fm.units_per_em);
+            metrics.strikeout_offset = scale(fm.strikeout_position, em, fm.units_per_em);
+            metrics.strikeout_thickness = scale(fm.strikeout_thickness, em, fm.units_per_em);
         }
     }
     metrics.space = measure(h, face, " ", .{});
     metrics.zero = measure(h, face, "0", .{});
     metrics.ideograph = measure(h, face, "\u{6C34}", .{});
+    h.found.keep(face, key, metrics.*);
     return face;
 }
 
@@ -424,6 +664,7 @@ fn romFace(h: *Held, em: u32, none: bool, metrics: *seam.Metrics) ?*Face {
 fn closeFont(context: *anyopaque, font: *anyopaque) void {
     const h: *Held = @ptrCast(@alignCast(context));
     const face: *Face = @ptrCast(@alignCast(font));
+    if (face.kept) return;
     h.gb.CloseFont(face.font);
     _base.memoryOf(h.hb).destroy(Face, face);
 }

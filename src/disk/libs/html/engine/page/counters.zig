@@ -2,9 +2,13 @@
 //! CSS counters as the walk meets them (CSS Lists 3): each element's
 //! `counter-reset` makes counters, its `counter-increment` and
 //! `counter-set` change them, and a list item steps `list-item` by one
-//! where it names no step of its own. A counter an element makes is seen
-//! by it, by what it holds and by its siblings after it, so it is kept
-//! until the walk leaves the element's parent.
+//! where it names no step of its own - down, in a reversed list. A
+//! counter an element makes is seen by it, by what it holds and by its
+//! siblings after it, so it is kept until the walk leaves the element's
+//! parent. A reversed counter made with no value starts where the
+//! elements after it make it start, known once the walk has passed
+//! them: a text that read it before is written again then
+//! (`View.waits`).
 //!
 //! And the counter styles a counter is written in: the ones CSS Counter
 //! Styles 3 makes ready, as far as this module knows them; a name it
@@ -19,33 +23,70 @@ const List = memory_mod.List;
 
 pub const Error = memory_mod.Error;
 
-const Counter = struct {
+/// A counter as the walk keeps it.
+pub const Counter = struct {
     name: []const u8,
     value: i32,
     /// The depth of the element that made it: it is given up when the
     /// walk leaves that element's parent.
     depth: u32,
+    /// Made by `reversed()`: a list item steps it down, not up.
+    reversed: bool = false,
+    /// Made by `reversed()` with no value: its value is `value` and the
+    /// start counted for it (`Start`), until a value is set.
+    start: ?u32 = null,
+};
+
+/// The start of a reversed counter made with no value, as CSS Lists 3
+/// counts it: each element that steps or sets the counter, from the one
+/// that made it on, adds its step negated - the first one's twice - and
+/// the first that sets it adds the value it sets and ends the count. A
+/// reversed list of three items starts at 4, and its first item is 3.
+pub const Start = struct {
+    value: i32 = 0,
+    first: bool = true,
+    /// Counted to its end: a value set, or the counter's scope left.
+    known: bool = false,
+};
+
+/// What one element does to a start still counted.
+const Touch = struct {
+    start: u32,
+    step: i32 = 0,
+    set: ?i32 = null,
 };
 
 pub const Counters = struct {
     memory: Memory,
     list: List(Counter) = .{},
+    starts: List(Start) = .{},
+    touched: List(Touch) = .{},
 
     pub fn deinit(c: *Counters) void {
         c.list.deinit(c.memory);
+        c.starts.deinit(c.memory);
+        c.touched.deinit(c.memory);
     }
 
     /// What `generated` does to the counters, for an element at `depth`
     /// (its parent's depth plus one); `list_item` for a list item.
     pub fn apply(c: *Counters, generated: *const css.Generated, depth: u32, list_item: bool) Error!void {
+        c.touched.clear();
         if (generated.counter_reset) |resets| {
             for (resets[0..generated.reset_count]) |r| {
                 const name = mem.span(r.name);
+                var made = Counter{ .name = name, .value = r.value, .depth = depth, .reversed = r.reversed };
+                if (r.reversed and !r.value_given) {
+                    try c.starts.append(c.memory, .{});
+                    made.value = 0;
+                    made.start = @intCast(c.starts.len - 1);
+                }
                 // A counter of the name the element's earlier sibling
                 // made is replaced, not nested.
                 if (c.findAt(name, depth)) |found| {
-                    found.value = r.value;
-                } else try c.list.append(c.memory, .{ .name = name, .value = r.value, .depth = depth });
+                    c.close(found.*);
+                    found.* = made;
+                } else try c.list.append(c.memory, made);
             }
         }
         var stepped_list_item = false;
@@ -53,50 +94,85 @@ pub const Counters = struct {
             for (steps[0..generated.increment_count]) |s| {
                 const name = mem.span(s.name);
                 if (mem.eql(u8, name, "list-item")) stepped_list_item = true;
-                const counter = try c.innermostOrNew(name, depth);
-                counter.value +%= s.value;
+                try c.step(try c.innermostOrNew(name, depth), s.value);
             }
         }
         if (list_item and !stepped_list_item) {
+            // The items of a reversed list count down.
             const counter = try c.innermostOrNew("list-item", depth);
-            counter.value +%= 1;
+            try c.step(counter, if (counter.reversed) -1 else 1);
         }
         if (generated.counter_set) |sets| {
             for (sets[0..generated.set_count]) |s| {
                 const counter = try c.innermostOrNew(mem.span(s.name), depth);
+                if (counter.start) |at| (try c.touch(at)).set = s.value;
                 counter.value = s.value;
+                counter.start = null;
             }
+        }
+        for (c.touched.items()) |t| {
+            const start = &c.starts.items()[t.start];
+            if (start.known) continue;
+            const negated = 0 -% t.step;
+            if (start.first) {
+                start.value +%= negated;
+                start.first = false;
+            }
+            if (t.set) |v| {
+                start.value +%= v;
+                start.known = true;
+            } else start.value +%= negated;
         }
     }
 
     /// The walk left an element at `depth`: the counters its children
     /// made are given up.
     pub fn leave(c: *Counters, depth: u32) void {
-        while (c.list.len > 0 and c.list.items()[c.list.len - 1].depth > depth) c.list.len -= 1;
+        while (c.list.len > 0 and c.list.items()[c.list.len - 1].depth > depth) {
+            c.close(c.list.items()[c.list.len - 1]);
+            c.list.len -= 1;
+        }
+    }
+
+    /// The walk is done: every start is known.
+    pub fn finish(c: *Counters) void {
+        for (c.starts.items()) |*start| start.known = true;
+    }
+
+    /// The counters as they stand, for what generated content reads.
+    pub fn view(c: *const Counters) View {
+        return .{ .list = c.list.items(), .starts = c.starts.items() };
     }
 
     /// The innermost counter of `name`'s value; 0 where there is none.
     pub fn value(c: *const Counters, name: []const u8) i32 {
-        var i = c.list.len;
-        while (i > 0) {
-            i -= 1;
-            const k = c.list.items()[i];
-            if (mem.eql(u8, k.name, name)) return k.value;
-        }
-        return 0;
+        var v = c.view();
+        return v.value(name);
     }
 
     /// Every counter of `name`, outermost first, each written in `style`
     /// and `separator` between them (`counters()`).
     pub fn writeAll(c: *const Counters, name: []const u8, style: []const u8, separator: []const u8, out: *Writer) void {
-        var first = true;
-        for (c.list.items()) |k| {
-            if (!mem.eql(u8, k.name, name)) continue;
-            if (!first) out.write(separator);
-            first = false;
-            format(style, k.value, out);
+        var v = c.view();
+        v.writeAll(name, style, separator, out);
+    }
+
+    fn step(c: *Counters, counter: *Counter, by: i32) Error!void {
+        counter.value +%= by;
+        if (counter.start) |at| (try c.touch(at)).step +%= by;
+    }
+
+    fn touch(c: *Counters, at: u32) Error!*Touch {
+        for (c.touched.items()) |*t| {
+            if (t.start == at) return t;
         }
-        if (first) format(style, 0, out);
+        try c.touched.append(c.memory, .{ .start = at });
+        return &c.touched.items()[c.touched.len - 1];
+    }
+
+    /// A counter's scope ended: nothing more steps it.
+    fn close(c: *Counters, counter: Counter) void {
+        if (counter.start) |at| c.starts.items()[at].known = true;
     }
 
     fn findAt(c: *Counters, name: []const u8, depth: u32) ?*Counter {
@@ -119,6 +195,47 @@ pub const Counters = struct {
         }
         try c.list.append(c.memory, .{ .name = name, .value = 0, .depth = depth });
         return &c.list.items()[c.list.len - 1];
+    }
+};
+
+/// The counters at one moment, as generated content reads them: the
+/// walk's own, or a copy kept for a text written again once the starts
+/// of its reversed counters are known.
+pub const View = struct {
+    list: []const Counter,
+    starts: []const Start,
+    /// A value read was a reversed counter's whose start is not yet
+    /// known: the text is to be written again.
+    waits: bool = false,
+
+    /// The innermost counter of `name`'s value; 0 where there is none.
+    pub fn value(v: *View, name: []const u8) i32 {
+        var i = v.list.len;
+        while (i > 0) {
+            i -= 1;
+            if (mem.eql(u8, v.list[i].name, name)) return v.of(v.list[i]);
+        }
+        return 0;
+    }
+
+    /// Every counter of `name`, outermost first, each written in `style`
+    /// and `separator` between them (`counters()`).
+    pub fn writeAll(v: *View, name: []const u8, style: []const u8, separator: []const u8, out: *Writer) void {
+        var first = true;
+        for (v.list) |k| {
+            if (!mem.eql(u8, k.name, name)) continue;
+            if (!first) out.write(separator);
+            first = false;
+            format(style, v.of(k), out);
+        }
+        if (first) format(style, 0, out);
+    }
+
+    fn of(v: *View, k: Counter) i32 {
+        const at = k.start orelse return k.value;
+        const start = v.starts[at];
+        if (!start.known) v.waits = true;
+        return k.value +% start.value;
     }
 };
 
@@ -284,4 +401,50 @@ test "counters made, stepped and given up as the walk goes" {
     try t.expectEqual(@as(i32, 2), c.value("list-item"));
     c.leave(0);
     try t.expectEqual(@as(i32, 0), c.value("list-item"));
+}
+
+test "a reversed counter starts where its items make it start" {
+    const t = std.testing;
+    var c = Counters{ .memory = memory_mod.test_memory };
+    defer c.deinit();
+    // <ol reversed> at depth 1: three items, the second with value=6
+    // (li-value-reversed-001: 7, 6, 5).
+    const reversed = [_]css.Counter{.{ .name = "list-item", .value = 0, .reversed = true, .value_given = false }};
+    try c.apply(&.{ .reset_count = 1, .counter_reset = &reversed }, 1, false);
+    try c.apply(&.{}, 2, true);
+    var v = c.view();
+    _ = v.value("list-item");
+    try t.expect(v.waits);
+    const kept = c.list.items()[0];
+    c.leave(1);
+    const six = [_]css.Counter{.{ .name = "list-item", .value = 6 }};
+    try c.apply(&.{ .set_count = 1, .counter_set = &six }, 2, true);
+    try t.expectEqual(@as(i32, 6), c.value("list-item"));
+    c.leave(1);
+    try c.apply(&.{}, 2, true);
+    try t.expectEqual(@as(i32, 5), c.value("list-item"));
+    // The set ended the count: the first item is 7.
+    var first = View{ .list = &.{kept}, .starts = c.starts.items() };
+    try t.expectEqual(@as(i32, 7), first.value("list-item"));
+    try t.expect(!first.waits);
+
+    // Three items and no value: 3, 2, 1, known when the list is left.
+    c.leave(0);
+    try c.apply(&.{ .reset_count = 1, .counter_reset = &reversed }, 1, false);
+    var items: [3]Counter = undefined;
+    for (&items) |*item| {
+        try c.apply(&.{}, 2, true);
+        item.* = c.list.items()[c.list.len - 1];
+        c.leave(1);
+    }
+    c.leave(0);
+    for (items, 0..) |item, i| {
+        var w = View{ .list = &.{item}, .starts = c.starts.items() };
+        try t.expectEqual(@as(i32, 3) - @as(i32, @intCast(i)), w.value("list-item"));
+    }
+    // A reversed counter with a value counts down from it.
+    const from = [_]css.Counter{.{ .name = "list-item", .value = 21, .reversed = true }};
+    try c.apply(&.{ .reset_count = 1, .counter_reset = &from }, 1, false);
+    try c.apply(&.{}, 2, true);
+    try t.expectEqual(@as(i32, 20), c.value("list-item"));
 }

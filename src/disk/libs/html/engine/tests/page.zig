@@ -16,6 +16,7 @@ const seam = @import("../page/seam.zig");
 const page_mod = @import("../page/page.zig");
 const box_mod = @import("../page/box.zig");
 const paint = @import("../page/paint.zig");
+const look = @import("../page/look.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -44,6 +45,7 @@ pub const HostStyler = struct {
         .leave = leave,
         .reset = reset,
         .calc = calc,
+        .systemColour = systemColour,
     };
 
     fn cascadeOf(c: *css.Cascade) *css_module.cascade.Cascade {
@@ -126,6 +128,13 @@ pub const HostStyler = struct {
     fn calc(_: *anyopaque, e: *const css.Calc, basis: f32) f32 {
         return @floatCast(css_module.computed.calcValue(e, basis, cm));
     }
+    fn systemColour(_: *anyopaque, c: *css.Cascade, element: *const css.Style, colour: css.SystemColour) u32 {
+        const settings = cascadeOf(c).settings;
+        const dark = css_module.computed.usedDarkOf(element.text.color_scheme, settings.dark);
+        const i = @intFromEnum(colour);
+        if (settings.palette) |p| return if (dark) p.dark[i] else p.light[i];
+        return if (dark) css_module.colour.dark_palette[i] else css_module.colour.light_palette[i];
+    }
 };
 
 /// A page read, styled and laid out at `width` by `height`.
@@ -136,10 +145,24 @@ const Laid = struct {
     fixed: seam.Fixed = .{},
 
     fn init(laid: *Laid, html: []const u8, width: u32, height: u32) !void {
+        try laid.initWith(html, width, height, .{});
+    }
+
+    const With = struct {
+        system: ?look.System = null,
+        dark: bool = false,
+    };
+
+    fn initWith(laid: *Laid, html: []const u8, width: u32, height: u32, with: With) !void {
         laid.* = .{ .doc = undefined, .page = undefined };
         laid.doc = (try parse.parse(memory_mod.test_memory, html, .{})).doc;
         errdefer laid.doc.destroy();
-        laid.page = try page_mod.Page.create(memory_mod.test_memory, &laid.doc.public, .{ .styler = laid.styler.styler(), .fonts = laid.fixed.fonts() });
+        laid.page = try page_mod.Page.create(memory_mod.test_memory, &laid.doc.public, .{
+            .styler = laid.styler.styler(),
+            .fonts = laid.fixed.fonts(),
+            .settings = .{ .dark = with.dark },
+            .system = with.system,
+        });
         errdefer laid.page.destroy();
         try laid.page.layOut(width, height);
     }
@@ -281,7 +304,149 @@ test "a list's markers, counted" {
     try testing.expectEqual(@as(usize, 5), n);
     try testing.expectEqualStrings("1. ", markers[0]);
     try testing.expectEqualStrings("2. ", markers[1]);
+    try testing.expectEqualStrings("7. ", markers[2]);
+    try testing.expectEqualStrings("8. ", markers[3]);
     try testing.expectEqualStrings("\u{2022} ", markers[4]);
+}
+
+/// The texts of a page's markers and generated content, in order.
+fn generatedTexts(laid: *Laid, into: [][]const u8) []const []const u8 {
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .text and item.box.pseudo != .none and n < into.len) {
+            into[n] = item.text;
+            n += 1;
+        }
+    }
+    return into[0..n];
+}
+
+fn expectTexts(laid: *Laid, expected: []const []const u8) !void {
+    var room: [32][]const u8 = undefined;
+    const got = generatedTexts(laid, &room);
+    try testing.expectEqual(expected.len, got.len);
+    for (expected, got) |e, g| try testing.expectEqualStrings(e, g);
+}
+
+test "the system's look: a page with no look of its own in the system's fonts, spaces and inks" {
+    const system = look.System{ .document = "go", .code = "go-mono", .font_size = 20, .monospace_size = 15 };
+    const plain =
+        \\<!DOCTYPE html><h1 id=h>T</h1><p id=p>x <a href=x>l</a></p><pre id=pre>wxyz</pre>
+    ;
+    {
+        var laid: Laid = undefined;
+        try laid.initWith(plain, 400, 300, .{ .system = system });
+        defer laid.deinit();
+        // The page 1.5 of the document font's em in; a heading 2em with
+        // a line of 1.25 and its rule under it; a paragraph's space, 1em,
+        // under each block; the first block's above it dropped.
+        try expectRect(&laid, "h", .{ 30, 30, 340, 63 });
+        try expectRect(&laid, "p", .{ 30, 113, 340, 30 });
+        // A listing at 15 of 20 pixels, 1.45 lines and an em round it.
+        const pre = try laid.rectOf("pre");
+        try testing.expectEqual(@as(i32, 163), pre[1]);
+        try testing.expect(pre[3] == 61 or pre[3] == 62);
+        const items = laid.page.display.items();
+        try testing.expectEqual(@as(u32, 0xFFFFFFFF), items[1].colour);
+    }
+    {
+        // Dark where the user prefers dark.
+        var laid: Laid = undefined;
+        try laid.initWith(plain, 400, 300, .{ .system = system, .dark = true });
+        defer laid.deinit();
+        const items = laid.page.display.items();
+        try testing.expectEqual(@as(u32, 0xFF0D1117), items[1].colour);
+        var text_colour: u32 = 0;
+        var link_colour: u32 = 0;
+        var underlined = false;
+        for (items) |item| {
+            if (item.kind == .text and mem.startsWith(u8, item.text, "x")) text_colour = item.colour;
+            if (item.kind == .text and mem.eql(u8, item.text, "l")) link_colour = item.colour;
+            if (item.kind == .rect and item.colour == 0xFF4493F8) underlined = true;
+        }
+        try testing.expectEqual(@as(u32, 0xFFF0F6FC), text_colour);
+        // A link in the link ink, not underlined: the system's rule
+        // over the standard's `:link`.
+        try testing.expectEqual(@as(u32, 0xFF4493F8), link_colour);
+        try testing.expect(!underlined);
+    }
+    // A page with a look of its own keeps the standard's defaults: 8
+    // pixels round the page, a paragraph 1em from the top.
+    const own = [_][]const u8{
+        "<!DOCTYPE html><style></style><p id=p>x",
+        "<!DOCTYPE html><link rel=stylesheet href=s.css><p id=p>x",
+        "<!DOCTYPE html><p id=p style=\"\">x",
+        "<!DOCTYPE html><body bgcolor=white><p id=p>x",
+        "<!DOCTYPE html><p id=p><font color=red>x</font>",
+        "<!DOCTYPE html><table bgcolor=red></table><p id=p>x",
+    };
+    for (own) |html| {
+        var laid: Laid = undefined;
+        try laid.initWith(html, 400, 300, .{ .system = system });
+        defer laid.deinit();
+        const r = try laid.rectOf("p");
+        try testing.expectEqual(@as(i32, 8), r[0]);
+    }
+}
+
+test "the system's look as a sheet: its fonts named, a listing's share of the em" {
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try look.writeSystem(memory_mod.test_memory, &out, .{ .document = "Go \"Sans\"", .code = "go-mono", .font_size = 16, .monospace_size = 12 });
+    try testing.expect(mem.indexOf(u8, out.items(), "body { font-family: \"Go \\\"Sans\\\"\", sans-serif; }") != null);
+    try testing.expect(mem.indexOf(u8, out.items(), "font-family: \"go-mono\", monospace; font-size: 75.00%; }") != null);
+    out.clear();
+    try look.writeSystem(memory_mod.test_memory, &out, .{});
+    try testing.expect(mem.indexOf(u8, out.items(), "body { font-family: sans-serif; }") != null);
+    try testing.expect(mem.indexOf(u8, out.items(), "xmp { font-family: monospace; }") != null);
+}
+
+test "a list's numbers: start, reversed and value" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<ol start=3><li>a<li>b</ol>
+        \\<ol reversed><li>c<li>d<li>e</ol>
+        \\<ol reversed start=20><li>f<li>g</ol>
+        \\<ol reversed><li>h<li value=6>i<li>j</ol>
+        \\<ol reversed><li>k<div style="counter-increment: list-item -1"></div><li>l</ol>
+        \\<ol start="10xyz" type=i><li>m</ol>
+    , 400, 600);
+    defer laid.deinit();
+    try expectTexts(&laid, &.{
+        "3. ",  "4. ",
+        "3. ",  "2. ", "1. ",
+        "20. ", "19. ",
+        // li-value-reversed-001 and -004 of web-platform-tests.
+        "7. ",  "6. ", "5. ",
+        "3. ",  "1. ",
+        "x. ",
+    });
+}
+
+test "a reversed counter read before its items are counted" {
+    var laid: Laid = undefined;
+    // css-lists' counter-reset-reversed-list-item: seven items, the first
+    // reading the counter in its ::before.
+    try laid.init(
+        \\<!DOCTYPE html><style>
+        \\.li { display: list-item } ::marker { content: none }
+        \\.reset-reversed { counter-reset: reversed(list-item) }
+        \\.result::before { content: counter(list-item) }
+        \\</style>
+        \\<div><span class="li result reset-reversed"></span><span class="li"></span><span class="li"></span><span class="li"></span><span class="li"></span><span class="li"></span><span class="li"></span></div>
+    , 400, 300);
+    defer laid.deinit();
+    try expectTexts(&laid, &.{"7"});
+}
+
+test "quotes: q opens and closes them, nested ones in single quotes" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><p>He said <q>she said <q>no</q></q>.</p>
+    , 400, 300);
+    defer laid.deinit();
+    try expectTexts(&laid, &.{ "\u{201C}", "\u{2018}", "\u{2019}", "\u{201D}" });
 }
 
 test "the canvas takes the body's background, and text is painted in its colour" {

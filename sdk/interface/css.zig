@@ -41,6 +41,7 @@ pub const LVO = struct {
     pub const LeaveShadowTree = libraries.lvo(27);
     pub const AddSelector = libraries.lvo(28);
     pub const ScopeElement = libraries.lvo(29);
+    pub const SystemColour = libraries.lvo(30);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -72,6 +73,7 @@ pub const Fn = struct {
     pub const LeaveShadowTree = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
     pub const AddSelector = *const fn (*CSSBase, *css.Cascade, *const css.Selector) callconv(.c) bool;
     pub const ScopeElement = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
+    pub const SystemColour = *const fn (*CSSBase, *const css.Cascade, ?*const css.Style, u32) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -210,5 +212,10 @@ pub const CSSBase = opaque {
     /// The element entered last made `:scope` to MatchSelector until it is left; before it, `:scope` is the root.
     pub fn ScopeElement(self: *CSSBase, cascade: *css.Cascade) void {
         return libraries.call(self, LVO.ScopeElement, Fn.ScopeElement, .{cascade});
+    }
+
+    /// A system colour (CSSSC_CANVAS ...) as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used; null for the scheme the user prefers. 0xAARRGGBB; 0 for a colour it does not know.
+    pub fn SystemColour(self: *CSSBase, cascade: *const css.Cascade, element: ?*const css.Style, colour: u32) u32 {
+        return libraries.call(self, LVO.SystemColour, Fn.SystemColour, .{ cascade, element, colour });
     }
 };

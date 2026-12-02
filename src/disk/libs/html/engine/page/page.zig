@@ -4,10 +4,12 @@
 //! html.library's page calls are made of.
 //!
 //! **Its style sheets**, in the cascade's order: the system's (the HTML
-//! standard's rendering rules, `look.zig`, and those for quirks mode
-//! where the document is in it), the user's, and the page's own - each
-//! `<style>`, and each `<link rel="stylesheet">` the program's hook
-//! fetches - in the order of the tree.
+//! standard's rendering rules, `look.zig`, those for quirks mode where
+//! the document is in it, and for a page with no look of its own the
+//! system's look for documents where the program asks for it), the
+//! user's, and the page's own - each `<style>`, and each `<link
+//! rel="stylesheet">` the program's hook fetches - in the order of the
+//! tree.
 //!
 //! **Laid out again** for another viewport: styled again first, since
 //! media queries and the viewport's units may say something else; for
@@ -36,6 +38,9 @@ const Node = tree.Node;
 
 pub const Error = memory_mod.Error;
 
+/// The system's look for documents (`Options.system`).
+pub const System = look.System;
+
 /// What fetches what a page names: a style sheet's bytes from its
 /// address as the page writes it, read against the page's own and
 /// against `base`, the page's `<base href>` where it has one; null where
@@ -54,8 +59,9 @@ pub const Options = struct {
     settings: seam.Settings = .{},
     /// A style sheet of the user's, between the system's and the page's.
     user_sheet: ?[]const u8 = null,
-    /// What the canvas is drawn on where the page gives no background.
-    ground: u32 = 0xFFFFFFFF,
+    /// The system's look for documents, for a page with no look of its
+    /// own (decision B); null for the standard's defaults on every page.
+    system: ?look.System = null,
     fetch: ?Fetch = null,
 };
 
@@ -81,6 +87,9 @@ pub const Page = struct {
     height: i32 = 0,
     /// The first `<base>`'s `href`: what its addresses are read against.
     base: ?[]const u8 = null,
+    /// Shown in the system's look: its sheet read, and `medium` the
+    /// system's document font's.
+    in_system_look: bool = false,
 
     pub fn create(memory: Memory, document: *const sdk_html.Document, options: Options) Error!*Page {
         const page = memory.create(Page) orelse return error.OutOfMemory;
@@ -124,10 +133,17 @@ pub const Page = struct {
     fn readSheets(page: *Page) Error!void {
         try page.addSheet(look.standard, .user_agent, null);
         if (page.document.quirks == sdk_html.HTMLQ_QUIRKS) try page.addSheet(look.quirks, .user_agent, null);
-        if (page.options.user_sheet) |user| try page.addSheet(user, .user, null);
         const top = page.document.node;
         var sheet_text: List(u8) = .{};
         defer sheet_text.deinit(page.memory);
+        if (page.options.system) |system| {
+            if (!look.ownLook(top)) {
+                try look.writeSystem(page.memory, &sheet_text, system);
+                try page.addSheet(sheet_text.items(), .user_agent, null);
+                page.in_system_look = true;
+            }
+        }
+        if (page.options.user_sheet) |user| try page.addSheet(user, .user, null);
         var at = top.first;
         while (at) |n| : (at = tree.nextInTree(n, top)) {
             if (tree.isHtml(n, .base) and page.base == null) page.base = tree.attributeValue(n, "href");
@@ -183,6 +199,11 @@ pub const Page = struct {
         settings.width = @floatFromInt(width);
         settings.height = @floatFromInt(height);
         settings.quirks = page.document.quirks == sdk_html.HTMLQ_QUIRKS;
+        if (page.in_system_look) {
+            const system = page.options.system.?;
+            settings.font_size = system.font_size;
+            settings.monospace_size = system.monospace_size;
+        }
         // The fonts were opened for the styles about to be given back.
         page.layout.deinit();
         page.layout.faces = .{};
@@ -223,7 +244,12 @@ pub const Page = struct {
         page.width = @max(w, root.x + root.width + root.margin[box_mod.right]);
         page.height = @max(h, root.y + root.height + root.margin[box_mod.bottom]);
         var p = paint.Painter{ .memory = page.memory, .layout = &page.layout, .list = &page.display };
-        try p.page(root, page.width, page.height, page.options.ground);
+        // Under the root's background, the canvas is its scheme's
+        // `Canvas` (CSS Color Adjust 1): white where the page names no
+        // scheme.
+        const s = page.options.styler;
+        const ground = if (page.cascade) |c| s.vtable.systemColour(s.context, c, root.style, .canvas) else 0xFFFFFFFF;
+        try p.page(root, page.width, page.height, ground);
         for (page.display.items()) |item| {
             page.width = @max(page.width, item.x + item.width);
             page.height = @max(page.height, item.y + item.height);

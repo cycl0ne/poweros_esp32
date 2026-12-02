@@ -443,10 +443,12 @@ pub const Screen = extern struct {
     /// Its dots per inch: CSS's `resolution`, 96 a CSS pixel to the
     /// pixel.
     dpi: u32 = 96,
-    /// What the page is drawn on where it gives no background of its own,
-    /// 0xAARRGGBB. On a dark one the page is told the user prefers a dark
-    /// scheme (`prefers-color-scheme`), and drawn as the system draws a
-    /// document on it.
+    /// The screen's ground, 0xAARRGGBB. On a dark one the page is told
+    /// the user prefers a dark scheme (`prefers-color-scheme`): a page
+    /// that allows one is drawn dark, and one in the system's look
+    /// (`HTMLLOOK_SYSTEM`) as the system draws a document on it. Where a
+    /// page gives no background, its canvas is the `Canvas` colour of
+    /// its scheme, as in a browser: white for a page that names none.
     ground: u32 = 0xFFFFFFFF,
     /// The system's colours, for CSS's `Canvas`, `LinkText` and the rest;
     /// null for css.library's own.
@@ -499,10 +501,11 @@ pub const HPA_UserSheet = HPA_Dummy + 3;
 /// own. Default `HTMLLOOK_SYSTEM`.
 pub const HPA_Look = HPA_Dummy + 4;
 
-/// `HPA_Look`: a page without a style sheet of its own in the system's
-/// look for documents - the fonts font.prefs names for them, dark on a
-/// dark screen -, and one with its own on the standard's defaults it was
-/// written against.
+/// `HPA_Look`: a page with no look of its own - no style sheet, no
+/// `style` attribute, no colour attribute - in the system's look for
+/// documents: GitHub's, as text.datatype draws a Markdown file, in the
+/// fonts font.prefs names for documents, dark on a dark screen. One with
+/// a look of its own on the standard's defaults it was written against.
 pub const HTMLLOOK_SYSTEM: u32 = 0;
 /// `HPA_Look`: every page on the standard's defaults, black on white,
 /// as a browser shows it.

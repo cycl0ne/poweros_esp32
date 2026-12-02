@@ -281,6 +281,49 @@ pub const CSSPE_TARGET_TEXT: u32 = @intFromEnum(Pseudo.target_text);
 pub const CSSPE_SPELLING_ERROR: u32 = @intFromEnum(Pseudo.spelling_error);
 pub const CSSPE_GRAMMAR_ERROR: u32 = @intFromEnum(Pseudo.grammar_error);
 
+/// The system's colours `SystemColour` answers: CSSSC_CANVAS and the
+/// rest, CSS Color 4's, in its order - `Palette`'s. Since 1.5.
+pub const SystemColour = enum(u32) {
+    accent_color,
+    accent_color_text,
+    active_text,
+    button_border,
+    button_face,
+    button_text,
+    canvas,
+    canvas_text,
+    field,
+    field_text,
+    gray_text,
+    highlight,
+    highlight_text,
+    link_text,
+    mark,
+    mark_text,
+    selected_item,
+    selected_item_text,
+    visited_text,
+};
+pub const CSSSC_ACCENT_COLOR: u32 = @intFromEnum(SystemColour.accent_color);
+pub const CSSSC_ACCENT_COLOR_TEXT: u32 = @intFromEnum(SystemColour.accent_color_text);
+pub const CSSSC_ACTIVE_TEXT: u32 = @intFromEnum(SystemColour.active_text);
+pub const CSSSC_BUTTON_BORDER: u32 = @intFromEnum(SystemColour.button_border);
+pub const CSSSC_BUTTON_FACE: u32 = @intFromEnum(SystemColour.button_face);
+pub const CSSSC_BUTTON_TEXT: u32 = @intFromEnum(SystemColour.button_text);
+pub const CSSSC_CANVAS: u32 = @intFromEnum(SystemColour.canvas);
+pub const CSSSC_CANVAS_TEXT: u32 = @intFromEnum(SystemColour.canvas_text);
+pub const CSSSC_FIELD: u32 = @intFromEnum(SystemColour.field);
+pub const CSSSC_FIELD_TEXT: u32 = @intFromEnum(SystemColour.field_text);
+pub const CSSSC_GRAY_TEXT: u32 = @intFromEnum(SystemColour.gray_text);
+pub const CSSSC_HIGHLIGHT: u32 = @intFromEnum(SystemColour.highlight);
+pub const CSSSC_HIGHLIGHT_TEXT: u32 = @intFromEnum(SystemColour.highlight_text);
+pub const CSSSC_LINK_TEXT: u32 = @intFromEnum(SystemColour.link_text);
+pub const CSSSC_MARK: u32 = @intFromEnum(SystemColour.mark);
+pub const CSSSC_MARK_TEXT: u32 = @intFromEnum(SystemColour.mark_text);
+pub const CSSSC_SELECTED_ITEM: u32 = @intFromEnum(SystemColour.selected_item);
+pub const CSSSC_SELECTED_ITEM_TEXT: u32 = @intFromEnum(SystemColour.selected_item_text);
+pub const CSSSC_VISITED_TEXT: u32 = @intFromEnum(SystemColour.visited_text);
+
 // --- values -----------------------------------------------------------------------
 
 /// A colour's space, as CSS Color 4 and 5 name them.

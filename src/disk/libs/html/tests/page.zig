@@ -368,12 +368,29 @@ test "html: a page's style sheets fetched through the program's hook, read again
         // The user's sheet: 3 pixels; the fetched one: 5 more.
         try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, "p").?, &box));
         try testing.expectEqual(graphics.Rect{ .min_x = 0, .min_y = 8, .max_x = 100, .max_y = 9 }, box);
-        // The ground dark, the page drawn on it.
+        // The ground dark, the page white: it names no colour scheme,
+        // and its canvas is a light scheme's `Canvas`.
         var canvas: Canvas(100, 50) = .{};
         try canvas.up(rig.graphicsLib(), 0xFF00FF00);
         defer canvas.down(rig.graphicsLib());
         hb.DrawPage(page, canvas.rp, 0, 0, &.{ .max_x = 100, .max_y = 50 });
-        try testing.expectEqual(@as(Pen, 0xFF202020), canvas.at(rig.graphicsLib(), 50, 40));
+        try testing.expectEqual(@as(Pen, 0xFFFFFFFF), canvas.at(rig.graphicsLib(), 50, 40));
+        hb.DisposePage(page);
+    }
+    // A page that allows a dark scheme is drawn dark for a user who
+    // prefers one: css.library's dark `Canvas`.
+    {
+        const document = try rig.parse(
+            \\<!DOCTYPE html><style>:root { color-scheme: light dark }</style><p>
+        , &address);
+        defer hb.DisposeHTMLDocument(document);
+        const page = hb.CreatePageTagList(document, &tags) orelse return error.NoPage;
+        try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 100, 50));
+        var canvas: Canvas(100, 50) = .{};
+        try canvas.up(rig.graphicsLib(), 0xFF00FF00);
+        defer canvas.down(rig.graphicsLib());
+        hb.DrawPage(page, canvas.rp, 0, 0, &.{ .max_x = 100, .max_y = 50 });
+        try testing.expectEqual(@as(Pen, 0xFF121212), canvas.at(rig.graphicsLib(), 50, 40));
         hb.DisposePage(page);
     }
     // The base the page names: read against the page's address first.

@@ -64,6 +64,19 @@ const Open = struct {
     depth: u32,
 };
 
+/// A generated text that read a reversed counter before its start was
+/// known: written again when the walk is done.
+const Waiting = struct {
+    run: *Box,
+    style: *const css.Style,
+    node: *const Node,
+    /// The counters as they stood, and the quotes then open.
+    counters: []counters_mod.Counter,
+    quote_depth: u32,
+    /// A marker's number in its list's style, not a `content` list.
+    marker: bool,
+};
+
 pub const Builder = struct {
     memory: Memory,
     pool: *Pool,
@@ -77,6 +90,7 @@ pub const Builder = struct {
     box_depth: u32 = 0,
     /// Quotes opened and not yet closed, for `open-quote`.
     quote_depth: u32 = 0,
+    waiting: List(Waiting) = .{},
     root: ?*Box = null,
     /// What the cascade was made with: it is reset with them after the
     /// first walk.
@@ -98,6 +112,8 @@ pub const Builder = struct {
         b.describer.deinit();
         b.open.deinit(b.memory);
         b.counters.deinit();
+        for (b.waiting.items()) |item| b.memory.free(counters_mod.Counter, item.counters);
+        b.waiting.deinit(b.memory);
     }
 
     /// The tree under `top` - a document's node - styled and made into
@@ -145,7 +161,32 @@ pub const Builder = struct {
             .leave => try b.leave(),
             .text => |node| try b.text(node),
         };
+        b.counters.finish();
+        try b.writeWaiting();
         return b.root;
+    }
+
+    /// A text that read a reversed counter whose start was not known:
+    /// kept, with the counters as they stood, to be written again.
+    fn wait(b: *Builder, run: *Box, style: *const css.Style, node: *const Node, view: counters_mod.View, quote_depth: u32, marker: bool) Error!void {
+        const kept = b.memory.alloc(counters_mod.Counter, view.list.len) orelse return error.OutOfMemory;
+        @memcpy(kept, view.list);
+        b.waiting.append(b.memory, .{ .run = run, .style = style, .node = node, .counters = kept, .quote_depth = quote_depth, .marker = marker }) catch |e| {
+            b.memory.free(counters_mod.Counter, kept);
+            return e;
+        };
+    }
+
+    /// The texts that waited, written now that every start is known.
+    fn writeWaiting(b: *Builder) Error!void {
+        for (b.waiting.items()) |item| {
+            var view = counters_mod.View{ .list = item.counters, .starts = b.counters.starts.items() };
+            var quote_depth = item.quote_depth;
+            var room: [1024]u8 = undefined;
+            var w = counters_mod.Writer{ .buffer = &room };
+            if (item.marker) markerText(item.style, &view, &w) else contentText(item.style, item.node, &view, &quote_depth, &w);
+            item.run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
+        }
     }
 
     /// An element entered: styled, and given its box; false where it
@@ -354,19 +395,12 @@ pub const Builder = struct {
         const style = s.vtable.stylePseudo(s.context, b.cascade, .marker) orelse item.style;
         var room: [128]u8 = undefined;
         var w = counters_mod.Writer{ .buffer = &room };
+        var view = b.counters.view();
+        const quote_depth = b.quote_depth;
         switch (style.generated.content) {
             .none => return,
-            .list => b.contentText(style, node, &w),
-            .normal => {
-                const list = style.list;
-                if (list.list_style_type.kind == .none) return;
-                const name = mem.span(list.list_style_type.name);
-                if (list.list_style_type.kind == .string) {
-                    w.write(name);
-                } else {
-                    counters_mod.marker(name, b.counters.value("list-item"), &w);
-                }
-            },
+            .list => contentText(style, node, &view, &b.quote_depth, &w),
+            .normal => markerText(style, &view, &w),
         }
         if (w.len == 0) return;
         const marker = try b.newBox(.@"inline", node, style);
@@ -375,6 +409,7 @@ pub const Builder = struct {
         run.flags.anonymous = true;
         run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
         marker.append(run);
+        if (view.waits) try b.wait(run, style, node, view, quote_depth, style.generated.content == .normal);
         item.marker = marker;
         item.flags.marker_outside = item.style.list.list_style_position == .outside;
     }
@@ -389,7 +424,9 @@ pub const Builder = struct {
         defer b.counters.leave(depth);
         var room: [1024]u8 = undefined;
         var w = counters_mod.Writer{ .buffer = &room };
-        b.contentText(style, node, &w);
+        var view = b.counters.view();
+        const quote_depth = b.quote_depth;
+        contentText(style, node, &view, &b.quote_depth, &w);
         const box = try b.newBox(if (display.box == .contents) .@"inline" else kindOf(display), node, style);
         box.pseudo = which;
         if (box.kind == .inline_block) box.flags.flow_root = true;
@@ -399,36 +436,48 @@ pub const Builder = struct {
             run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
             run.pseudo = which;
             box.append(run);
+            if (view.waits) try b.wait(run, style, node, view, quote_depth, false);
         }
         try b.attach(into, box);
         if (box.kind == .block or box.kind == .inline_block) try b.finish(box);
     }
-
-    /// What a `content` list says, as text: strings, attributes,
-    /// counters and quotes; pictures are row 8's.
-    fn contentText(b: *Builder, style: *const css.Style, node: *const Node, w: *counters_mod.Writer) void {
-        const g = style.generated;
-        const items = g.content_items orelse return;
-        for (items[0..g.content_count]) |item| switch (item.kind) {
-            .string => w.write(mem.span(item.text)),
-            .attr => if (tree.attributeValue(node, mem.span(item.text))) |v| w.write(v),
-            .counter => counters_mod.format(mem.span(item.style), b.counters.value(mem.span(item.text)), w),
-            .counters => b.counters.writeAll(mem.span(item.text), mem.span(item.style), mem.span(item.separator), w),
-            .open_quote => {
-                w.write(quoteOf(style, b.quote_depth, true));
-                b.quote_depth += 1;
-            },
-            .close_quote => {
-                if (b.quote_depth == 0) continue;
-                b.quote_depth -= 1;
-                w.write(quoteOf(style, b.quote_depth, false));
-            },
-            .no_open_quote => b.quote_depth += 1,
-            .no_close_quote => b.quote_depth -|= 1,
-            .url => {},
-        };
-    }
 };
+
+/// What a `content` list says, as text: strings, attributes, counters
+/// in `view` and quotes, `quote_depth` the quotes open; pictures are row
+/// 8's.
+fn contentText(style: *const css.Style, node: *const Node, view: *counters_mod.View, quote_depth: *u32, w: *counters_mod.Writer) void {
+    const g = style.generated;
+    const items = g.content_items orelse return;
+    for (items[0..g.content_count]) |item| switch (item.kind) {
+        .string => w.write(mem.span(item.text)),
+        .attr => if (tree.attributeValue(node, mem.span(item.text))) |v| w.write(v),
+        .counter => counters_mod.format(mem.span(item.style), view.value(mem.span(item.text)), w),
+        .counters => view.writeAll(mem.span(item.text), mem.span(item.style), mem.span(item.separator), w),
+        .open_quote => {
+            w.write(quoteOf(style, quote_depth.*, true));
+            quote_depth.* += 1;
+        },
+        .close_quote => {
+            if (quote_depth.* == 0) continue;
+            quote_depth.* -= 1;
+            w.write(quoteOf(style, quote_depth.*, false));
+        },
+        .no_open_quote => quote_depth.* += 1,
+        .no_close_quote => quote_depth.* -|= 1,
+        .url => {},
+    };
+}
+
+/// A list item's marker where its `content` is `normal`: the string of
+/// its `list-style-type`, or `list-item` in that counter style.
+fn markerText(style: *const css.Style, view: *counters_mod.View, w: *counters_mod.Writer) void {
+    const kind = style.list.list_style_type.kind;
+    if (kind == .none) return;
+    const name = mem.span(style.list.list_style_type.name);
+    if (kind == .string) return w.write(name);
+    counters_mod.marker(name, view.value("list-item"), w);
+}
 
 /// The box a `display` makes.
 fn kindOf(display: css.Display) box_mod.Kind {

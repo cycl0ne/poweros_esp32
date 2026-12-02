@@ -34,11 +34,11 @@ const Held = _page.Held;
 ///   - `HPA_UserSheet` - `[*:0]const u8`: a style sheet of the user's,
 ///     between the system's and the page's (none).
 ///   - `HPA_Look` - `HTMLLOOK_SYSTEM` or `HTMLLOOK_STANDARD`: the look
-///     of a page that brings no style sheet of its own (`SYSTEM`).
+///     of a page that brings none of its own (`SYSTEM`).
 ///
 /// RESULT:
 /// The page, not yet laid out; null without the memory, or without
-/// css.library 1.3, diskfont.library 1.17 or graphics.library 0.59.
+/// css.library 1.5, diskfont.library 1.17 or graphics.library 0.59.
 ///
 /// BEHAVIOR:
 /// The page's style sheets are read: the system's - the HTML
@@ -49,13 +49,29 @@ const Held = _page.Held;
 /// `<base>`. They are styled and laid out by `LayoutPage`, which may be
 /// called again for another viewport.
 ///
+/// A page with no look of its own - no style sheet, no `style`
+/// attribute, no colour from its attributes (`bgcolor`, `text`, a
+/// link's colours, `<font color>` ...) - is shown under
+/// `HTMLLOOK_SYSTEM` in the system's look for documents, as
+/// text.datatype shows a Markdown file: GitHub's spaces and colours, in
+/// the fonts font.prefs names for documents and their listings
+/// (DOCUMENT and CODE, else DEFAULT and FIXED), `medium` the document
+/// font's em, and dark where the user prefers a dark scheme. A page
+/// with a look of its own is shown on the standard's defaults it was
+/// written against, as a browser shows it; under `HTMLLOOK_STANDARD`
+/// every page is.
+///
 /// A ground whose brightness is below the half tells the page the user
-/// prefers a dark scheme (`prefers-color-scheme: dark`); a page that
-/// gives no background is drawn on the ground.
+/// prefers a dark scheme (`prefers-color-scheme: dark`). Where the page
+/// gives no background, it is drawn on the `Canvas` colour of its
+/// root's scheme, as a browser draws it: white on a page that names no
+/// scheme, the palette's dark `Canvas` on one that allows a dark scheme
+/// (`color-scheme: light dark`) for a user who prefers it.
 ///
 /// CONTEXT:
-/// - Waits: yes: a style sheet is fetched through the hook, and the
-///   libraries are opened.
+/// - Waits: yes: a style sheet is fetched through the hook, the
+///   libraries are opened, and `ENV:Sys/font.prefs` is read for the
+///   system's look.
 /// - Interrupts: no.
 /// - Locks: none taken; the caller keeps other tasks off the document.
 /// - Process: a Process, for the libraries that load from the disk.
@@ -69,11 +85,12 @@ const Held = _page.Held;
 /// held as the call gives them: the hook must last as long as the page.
 ///
 /// NOTES:
-/// What `HPA_Look`'s `HTMLLOOK_SYSTEM` gives a page without a style
-/// sheet is, until the system's look for documents is written, the
-/// standard's defaults, as `HTMLLOOK_STANDARD`'s. A page on a screen of
-/// more dots to the inch is not yet drawn larger: a CSS pixel is a
-/// pixel.
+/// A page keeps the fonts it opens, and the families it found on
+/// FONTS:, until `DisposePage`: a font installed, or font.prefs changed,
+/// while it is open is seen by the next page made.
+///
+/// A page on a screen of more dots to the inch is not yet drawn larger:
+/// a CSS pixel is a pixel.
 ///
 /// BUGS:
 /// None known.
@@ -141,7 +158,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
             .font_hook = &h.font_hook,
         },
         .user_sheet = h.user_sheet,
-        .ground = ground,
+        .system = if (h.look == html.HTMLLOOK_SYSTEM) _page.systemLook(h) else null,
         .fetch = _page.fetcher(h),
     }) catch {
         undo(h);
@@ -154,6 +171,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
 fn undo(h: *Held) void {
     const memory = _base.memoryOf(h.hb);
     if (h.user_sheet) |copy| memory.free(u8, copy);
+    _page.closeFaces(h);
     h.gb.FreeRastPort(h.rp);
     _page.closeLibraries(h);
     memory.destroy(Held, h);

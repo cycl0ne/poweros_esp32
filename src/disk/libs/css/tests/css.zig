@@ -874,6 +874,54 @@ test "colours read on their own" {
     try rig.close();
 }
 
+test "the system's colours (1.5): the palette's, in the element's scheme" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text = "html { color-scheme: light dark } p { color-scheme: light }";
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    // The user prefers dark.
+    const tags = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Scheme, .data = @intFromEnum(css.Scheme.dark) },
+        .{},
+    };
+    const cascade = cb.CreateCascadeTagList(&tags).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const html = css.Element{ .name = "html", .flags = .{ .root = true } };
+    const p = css.Element{ .name = "p" };
+    const root_style = cb.StyleElement(cascade, &html).?;
+    try testing.expectEqual(@as(u32, 0xFF121212), cb.SystemColour(cascade, root_style, css.CSSSC_CANVAS));
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), cb.SystemColour(cascade, root_style, css.CSSSC_CANVAS_TEXT));
+    const p_style = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), cb.SystemColour(cascade, p_style, css.CSSSC_CANVAS));
+    try testing.expectEqual(@as(u32, 0xFF0000EE), cb.SystemColour(cascade, p_style, css.CSSSC_LINK_TEXT));
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    // Null: the scheme the user prefers; a colour the library does not
+    // know, 0.
+    try testing.expectEqual(@as(u32, 0xFF121212), cb.SystemColour(cascade, null, css.CSSSC_CANVAS));
+    try testing.expectEqual(@as(u32, 0), cb.SystemColour(cascade, null, 19));
+    cb.DisposeCascade(cascade);
+
+    // A page that names no scheme is light for a user who prefers dark;
+    // the caller's palette.
+    var palette = css.Palette{ .light = @splat(0xFF000001), .dark = @splat(0xFF000002) };
+    palette.light[css.CSSSC_CANVAS] = 0xFFFAFAFA;
+    const plain_tags = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Scheme, .data = @intFromEnum(css.Scheme.dark) },
+        .{ .tag = css.CSSA_Palette, .data = @intFromPtr(&palette) },
+        .{},
+    };
+    const plain = cb.CreateCascadeTagList(&plain_tags).?;
+    const plain_root = cb.StyleElement(plain, &html).?;
+    try testing.expectEqual(@as(u32, 0xFFFAFAFA), cb.SystemColour(plain, plain_root, css.CSSSC_CANVAS));
+    try testing.expectEqual(@as(u32, 0xFF000001), cb.SystemColour(plain, plain_root, css.CSSSC_LINK_TEXT));
+    try testing.expectEqual(@as(u32, 0xFF000002), cb.SystemColour(plain, null, css.CSSSC_LINK_TEXT));
+    cb.LeaveElement(plain);
+    cb.DisposeCascade(plain);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
 test "the calls that read: on the library's stack, made by the first and kept for the rest, on one of their own while another task's is on it" {
     const rig = try Rig.open();
     const cb = rig.cb;

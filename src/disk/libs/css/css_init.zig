@@ -27,7 +27,12 @@ pub const LIBRARY_VERSION = 1;
 /// walk that looks ahead, and MatchSelector answers it; ScopeElement:
 /// MatchSelector's `:scope` an element of the walk (html.library's
 /// QueryHTML).
-pub const LIBRARY_REVISION = 4;
+/// 4: `CSSA_MonospaceSize`, `medium` for `monospace` alone, and the
+/// keyword sizes as Blink has them (E27).
+/// 5: SystemColour, a system colour as an element has it - the canvas
+/// of a page (E28); `content` of a quote alone is that quote, where 1.4
+/// read it as `normal`.
+pub const LIBRARY_REVISION = 5;
 const BUILD_DATE = "02.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

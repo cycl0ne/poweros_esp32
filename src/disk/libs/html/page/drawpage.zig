@@ -35,7 +35,8 @@ const pixels = _page.pixels;
 /// BEHAVIOR:
 /// What the page draws that reaches into `area` is drawn there, in the
 /// order CSS paints it: the canvas - the root's background or the
-/// body's, or the screen's ground -, then each block's background and
+/// body's, over the `Canvas` colour of the root's colour scheme -, then
+/// each block's background and
 /// borders, then the lines - the backgrounds and borders of the inline
 /// boxes, the text, its decorations -, a list's markers beside them.
 /// Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
@@ -58,7 +59,7 @@ const pixels = _page.pixels;
 ///
 /// NOTES:
 /// The canvas covers the page and the whole viewport: a program that
-/// draws the area below a short page gets the page's ground there.
+/// draws the area below a short page gets the page's canvas there.
 ///
 /// BUGS:
 /// None known.

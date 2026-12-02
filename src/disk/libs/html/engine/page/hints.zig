@@ -118,6 +118,14 @@ pub fn of(node: *const Node, h: *Hints) void {
             if (tree.attributeValue(node, "type")) |v| {
                 if (listType(v, true)) |t| h.add("list-style-type", "{s}", .{t});
             }
+            // Its numbers (CSS Lists 3's sheet for HTML): from `start`,
+            // and down where it is `reversed`.
+            const start: ?i64 = if (tree.attributeValue(node, "start")) |v| integer(v) else null;
+            if (tree.attribute(node, "reversed") != null) {
+                if (start) |n| {
+                    h.add("counter-reset", "reversed(list-item) {d}", .{clamp(n + 1)});
+                } else h.add("counter-reset", "reversed(list-item)", .{});
+            } else if (start) |n| h.add("counter-reset", "list-item {d}", .{clamp(n - 1)});
         },
         .ul => {
             if (tree.attributeValue(node, "type")) |v| {
@@ -127,6 +135,9 @@ pub fn of(node: *const Node, h: *Hints) void {
         .li => {
             if (tree.attributeValue(node, "type")) |v| {
                 if (listType(v, true) orelse listType(v, false)) |t| h.add("list-style-type", "{s}", .{t});
+            }
+            if (tree.attributeValue(node, "value")) |v| {
+                if (integer(v)) |n| h.add("counter-set", "list-item {d}", .{clamp(n)});
             }
         },
         .pre => {
@@ -266,6 +277,29 @@ pub fn nonNegative(input: []const u8) ?u32 {
     while (at < v.len and ascii.isDigit(v[at])) : (at += 1) value = @min(value * 10 + (v[at] - '0'), std.math.maxInt(u31));
     if (at == start) return null;
     return @intCast(value);
+}
+
+/// The standard's rules for parsing integers: white space, a sign,
+/// digits, and what follows them passed over (`10xyz` and `10e10` are
+/// 10).
+pub fn integer(input: []const u8) ?i64 {
+    const v = mem.trimStart(u8, input, " \t\n\r\x0C");
+    var at: usize = 0;
+    var negative = false;
+    if (at < v.len and (v[at] == '-' or v[at] == '+')) {
+        negative = v[at] == '-';
+        at += 1;
+    }
+    var value: i64 = 0;
+    const start = at;
+    while (at < v.len and ascii.isDigit(v[at])) : (at += 1) value = @min(value * 10 + (v[at] - '0'), 1 << 40);
+    if (at == start) return null;
+    return if (negative) -value else value;
+}
+
+/// An integer as CSS holds it.
+fn clamp(n: i64) i32 {
+    return @intCast(std.math.clamp(n, std.math.minInt(i32), std.math.maxInt(i32)));
 }
 
 pub const Dimension = struct { value: u32, percent: bool };
@@ -418,4 +452,12 @@ test "legacy colours, dimensions and font sizes" {
     try t.expectEqualStrings("x-small", legacyFontSize("-7").?);
     try t.expectEqualStrings("xxx-large", legacyFontSize("9").?);
     try t.expectEqual(@as(?[]const u8, null), legacyFontSize("big"));
+    // HTML's lists-styles test: start="10xyz" and value="10e10" are 10.
+    try t.expectEqual(@as(?i64, 10), integer("10xyz"));
+    try t.expectEqual(@as(?i64, 10), integer(" 10e10"));
+    try t.expectEqual(@as(?i64, -3), integer("-3"));
+    try t.expectEqual(@as(?i64, 4), integer("+4"));
+    try t.expectEqual(@as(?i64, null), integer("x1"));
+    try t.expectEqual(@as(?i64, null), integer("-"));
+    try t.expectEqual(@as(i32, std.math.maxInt(i32)), clamp(integer("99999999999").? + 1));
 }

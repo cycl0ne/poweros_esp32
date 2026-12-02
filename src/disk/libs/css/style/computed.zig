@@ -341,13 +341,19 @@ pub const Builder = struct {
     /// Whether the element's colours are of a dark scheme: what
     /// `color-scheme` allows, and of that what the user prefers.
     pub fn usedDark(b: *const Builder) bool {
-        const scheme = b.text.color_scheme;
-        if (scheme.dark and !scheme.light) return true;
-        if (scheme.light and !scheme.dark) return false;
-        if (!scheme.light and !scheme.dark) return false;
-        return b.context.dark;
+        return usedDarkOf(b.text.color_scheme, b.context.dark);
     }
 };
+
+/// Whether colours of `scheme` are dark where the user prefers a dark
+/// scheme or not: `normal` and a scheme without `dark` are light, one
+/// without `light` dark, and one with both what the user prefers.
+pub fn usedDarkOf(scheme: css.ColorScheme, prefers_dark: bool) bool {
+    if (scheme.dark and !scheme.light) return true;
+    if (scheme.light and !scheme.dark) return false;
+    if (!scheme.light and !scheme.dark) return false;
+    return prefers_dark;
+}
 
 fn lineHeightOf(font: *const css.Font) f64 {
     return switch (font.line_height.kind) {
@@ -2016,7 +2022,11 @@ fn baselineShift(b: *Builder, s: Source) Error!void {
 
 fn content(b: *Builder, s: Source) Error!void {
     const g = &b.generated;
-    if (s.matches.len == 1 and s.matches[0].node.kind == .keyword) {
+    // `normal` and `none` alone; a quote alone is a list of one.
+    const alone = s.matches[0].node.text;
+    if (s.matches.len == 1 and s.matches[0].node.kind == .keyword and
+        (std.ascii.eqlIgnoreCase(alone, "none") or std.ascii.eqlIgnoreCase(alone, "normal")))
+    {
         g.* = .{
             .reset_count = g.reset_count,
             .counter_reset = g.counter_reset,
@@ -2386,6 +2396,16 @@ test "values computed" {
     try testing.expectEqual(@as(u32, 3), b.generated.reset_count);
     try testing.expectEqual(@as(i32, 3), b.generated.counter_reset.?[1].value);
     try testing.expect(b.generated.counter_reset.?[2].reversed);
+    try testing.expect(!b.generated.counter_reset.?[2].value_given);
+    // A quote alone is content, not `normal` (`q::before`).
+    try applyText(&b, "content", "open-quote");
+    try testing.expect(b.generated.content == .list);
+    try testing.expectEqual(@as(u32, 1), b.generated.content_count);
+    try testing.expectEqual(css.ContentKind.open_quote, b.generated.content_items.?[0].kind);
+    try applyText(&b, "content", "none");
+    try testing.expect(b.generated.content == .none);
+    try applyText(&b, "content", "normal");
+    try testing.expect(b.generated.content == .normal);
     try applyText(&b, "opacity", "150%");
     try testing.expectEqual(@as(f32, 1), b.box.opacity);
     try applyText(&b, "transform-origin", "top left");

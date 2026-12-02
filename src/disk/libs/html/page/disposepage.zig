@@ -58,6 +58,7 @@ pub fn DisposePage(hb: *HTMLBase, page: ?*html.Page) void {
     const h = _page.heldOf(p);
     const memory = _base.memoryOf(hb);
     h.page.destroy();
+    _page.closeFaces(h);
     h.gb.FreeRastPort(h.rp);
     if (h.user_sheet) |copy| memory.free(u8, copy);
     _page.closeLibraries(h);

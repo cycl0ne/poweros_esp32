@@ -39,6 +39,7 @@ const EnterShadowTree = @import("cascade/entershadowtree.zig").EnterShadowTree;
 const LeaveShadowTree = @import("cascade/leaveshadowtree.zig").LeaveShadowTree;
 const AddSelector = @import("selector/addselector.zig").AddSelector;
 const ScopeElement = @import("cascade/scopeelement.zig").ScopeElement;
+const SystemColour = @import("colour/systemcolour.zig").SystemColour;
 
 /// css.library's interface, as the SDK generates it from sdk/fd/css_lib.fd.
 const interface = sdk.interface.css;
@@ -88,6 +89,7 @@ const contract_files = [_][]const u8{
     @embedFile("cascade/leaveshadowtree.zig"),
     @embedFile("selector/addselector.zig"),
     @embedFile("cascade/scopeelement.zig"),
+    @embedFile("colour/systemcolour.zig"),
 };
 
 fn lvoParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*css.Sheet {
@@ -168,6 +170,9 @@ fn lvoAddSelector(cb: *CSSBase, cascade: *css.Cascade, selector: *const css.Sele
 fn lvoScopeElement(cb: *CSSBase, cascade: *css.Cascade) callconv(.c) void {
     return ScopeElement(cb, cascade);
 }
+fn lvoSystemColour(cb: *CSSBase, cascade: *const css.Cascade, element: ?*const css.Style, colour: u32) callconv(.c) u32 {
+    return SystemColour(cb, cascade, element, colour);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(css_init.openCSS),
@@ -200,6 +205,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoLeaveShadowTree),
     vec(lvoAddSelector),
     vec(lvoScopeElement),
+    vec(lvoSystemColour),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

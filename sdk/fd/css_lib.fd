@@ -67,3 +67,6 @@ void LeaveShadowTree(*css.Cascade cascade)
 bool AddSelector(*css.Cascade cascade, *const css.Selector selector)
 /// The element entered last made `:scope` to MatchSelector until it is left; before it, `:scope` is the root.
 void ScopeElement(*css.Cascade cascade)
+// Since 1.5: the system's colours
+/// A system colour (CSSSC_CANVAS ...) as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used; null for the scheme the user prefers. 0xAARRGGBB; 0 for a colour it does not know.
+u32 SystemColour(*const css.Cascade cascade, ?*const css.Style element, u32 colour)
