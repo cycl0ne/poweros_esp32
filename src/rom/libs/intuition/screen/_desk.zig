@@ -15,8 +15,9 @@
 //! where another display's edge meets it goes on there, as far as it went;
 //! elsewhere it stops at the edge (`travel`). While a button is held, or a
 //! picture is dragged, it stays on its display: what is held - a window,
-//! a gadget, a screen's bar, a picture laid over the board - is that
-//! display's.
+//! a gadget, a picture laid over the board - is that display's. A screen
+//! dragged by its bar goes on with the pointer, and over to the display
+//! it crosses to.
 //!
 //! The pointer's moves are worked out on input.device's task, in
 //! intuition's handler, which may not wait for the screens' lock. So the

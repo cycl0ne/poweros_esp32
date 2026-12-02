@@ -53,8 +53,9 @@ open on one display, as many as its memory holds; the display shows the
 one in front (`ScreenToFront`, `ScreenToBack`), and that one can be
 pulled down by its bar to show the one behind. Two keys are the
 screens' and never reach a window: the left command key with M sends
-the front screen of the display the pointer is on to the back, and with
-N brings the Workbench screen to the front.
+the front screen of the display the pointer is on to the back - with
+Shift as well, to the next monitor - and with N brings the Workbench
+screen to the front.
 
 Each monitor is a display of its own, one of rtg.library's boards
 (`C:Rtg` lists them). A screen opens on the board `SA_Board` names, or
@@ -80,7 +81,9 @@ or no monitor, is not on the desk. The pointer is on one display at a
 time. Moved past an edge where another display's edge meets it, it goes
 on there, as far as it went; elsewhere it stops at the edge. While a
 mouse button is held, or a picture is dragged, it stays on its display:
-what is held - a window, a gadget, a screen's bar - is that display's.
+what is held - a window, a gadget - is that display's. A screen dragged
+by its bar is the exception: it goes with the pointer past the edge,
+onto the other display, and the drag goes on there.
 The display the pointer is on is where a press, the menu button and the
 screen keys go, what `FrontScreen` and an alert stand for, and where a
 screen opened on no named board opens. A screen on another display has
@@ -110,6 +113,15 @@ pointer holds something of it. A buffer of its own from
 `AllocScreenBuffer` is made again after a move: one of the old size is
 not shown, and one made with `SB_SCREEN_BITMAP` stands for the screen's
 own buffer wherever that is.
+
+The user moves one by hand in two ways, each as `ScreenToBoard` moves
+it. Its bar dragged past an edge of its display where another display
+meets it takes it over there, in front, and the drag goes on. The left
+command key with Shift and M sends the front screen of the display the
+pointer is on to the next monitor, in the order `C:Rtg` lists the
+boards and round to the first after the last, passing over a display
+it cannot go to; the pointer goes with it, as far across and down the
+screen as it was, so the key pressed again sends the same screen on.
 
 Each display keeps its screens as the boards change - a mode set on
 its board, a monitor that comes or goes: a board whose monitor is away

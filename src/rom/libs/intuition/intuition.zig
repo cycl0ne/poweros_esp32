@@ -1622,7 +1622,7 @@ test "public screens: the default opened on first use, locks keep it open" {
     try tearDown(ib);
 }
 
-test "screens by key: left-Amiga-M sends the front one back, left-Amiga-N brings the Workbench forward" {
+test "screens by key: the left command key with M sends the front one back, with N brings the Workbench forward" {
     const ib = try setUp();
     defer kexec.deinit();
     const sc = intuition.screens;
@@ -1656,19 +1656,23 @@ test "screens by key: left-Amiga-M sends the front one back, left-Amiga-N brings
     keyEvent(ib, raw_n | ie.IECODE_UP_PREFIX, ie.IEQUALIFIER_LCOMMAND);
     try testing.expectEqual(workbench.bitmap, display.board.showing.?);
     try testing.expectEqual(@as(usize, 0), drainMessages(ib, w, &got));
-    // Left-Amiga-M: the one in front to the back, whichever it is.
+    // M: the one in front to the back, whichever it is.
     keyEvent(ib, raw_m, ie.IEQUALIFIER_LCOMMAND);
     keyEvent(ib, raw_m | ie.IECODE_UP_PREFIX, ie.IEQUALIFIER_LCOMMAND);
     try testing.expectEqual(second.bitmap, display.board.showing.?);
+    keyEvent(ib, raw_m, ie.IEQUALIFIER_LCOMMAND);
+    try testing.expectEqual(workbench.bitmap, display.board.showing.?);
+    // With Shift, to the next monitor: there is none, and it stays.
     keyEvent(ib, raw_m, ie.IEQUALIFIER_LCOMMAND | ie.IEQUALIFIER_LSHIFT);
     try testing.expectEqual(workbench.bitmap, display.board.showing.?);
+    try testing.expectEqual(display.board, workbench.display.board);
     try testing.expectEqual(@as(usize, 0), drainMessages(ib, w, &got));
     // A repeat is taken and does nothing.
     keyEvent(ib, raw_m, ie.IEQUALIFIER_LCOMMAND | ie.IEQUALIFIER_REPEAT);
     try testing.expectEqual(workbench.bitmap, display.board.showing.?);
     try testing.expectEqual(@as(usize, 0), drainMessages(ib, w, &got));
-    // M alone, right-Amiga-M and left-Amiga with another key are the
-    // window's.
+    // M alone, M with the right command key and the left one with
+    // another key are the window's.
     keyEvent(ib, raw_m, 0);
     keyEvent(ib, raw_m, ie.IEQUALIFIER_RCOMMAND);
     keyEvent(ib, 0x35, ie.IEQUALIFIER_LCOMMAND);
@@ -13589,6 +13593,76 @@ test "ScreenToBoard: a screen to another monitor and back, made again in its siz
     it.CloseWindow(corner);
     it.CloseWindow(span);
     try testing.expect(it.CloseScreen(other));
+    try testing.expect(it.CloseScreen(desk));
+    rb.FreeBitMap(lit);
+    rb.FreeBitMap(wide_lit);
+    here.down(ib);
+    try tearDown(ib);
+}
+
+test "a screen to another monitor by hand: the left command key with Shift and M sends it on, round the monitors, past another format; its bar dragged across an edge takes it over, and the drag goes on there" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const sc = intuition.screens;
+    const ie = sdk.devices.inputevent;
+    const it = ib.iface();
+    const gb: *kgraphics.GraphicsBase = @ptrCast(@alignCast(ib.graphics_base));
+    const rb: *sdk.interface.rtg.RtgBase = @ptrCast(@alignCast(gb.rtg_base));
+    // The key of M on the default keymap.
+    const raw_m = 0x37;
+    const send_on = ie.IEQUALIFIER_LCOMMAND | ie.IEQUALIFIER_LSHIFT;
+
+    // Three boards in this order: 64 by 40 with the desktop on it, 48 by
+    // 32, and one in another format.
+    const here = try Display.up(ib);
+    const desk = it.OpenScreenTagList(&[_]TagItem{ .{ .tag = sc.SA_Title, .data = @intFromPtr("Desk") }, .{} }).?;
+    const desktop: *_kscreen.Screen = @ptrCast(@alignCast(desk));
+    const state = here.state;
+    state.system_memory = true;
+    state.region_size = 24 * 1024;
+    const board = fake.makeDisplay(state, 48, 32, .rgb565) orelse return error.NoBoard;
+    state.region_size = 4 * 1024;
+    const wide = fake.makeDisplay(state, 16, 8, .bgra32) orelse return error.NoBoard;
+    state.system_memory = false;
+    state.region_size = state.region_bytes;
+
+    // Sent on: to the next board, made again in its size.
+    keyEvent(ib, raw_m, send_on);
+    keyEvent(ib, raw_m | ie.IECODE_UP_PREFIX, send_on);
+    try testing.expectEqual(board, desktop.display.board);
+    try testing.expectEqual(@as(i32, 48), desktop.width);
+    try testing.expectEqual(desktop.bitmap, board.showing.?);
+    const lit = desktop.bitmap;
+    // And on: the board in another format is passed over, and after the
+    // last board comes the first.
+    keyEvent(ib, raw_m, send_on);
+    try testing.expectEqual(here.board, desktop.display.board);
+    try testing.expectEqual(@as(i32, 64), desktop.width);
+    try testing.expectEqual(here.bitmap, desktop.bitmap);
+    try testing.expect(_kscreen.displayOf(ib, wide) == null);
+    const wide_lit = rb.BoardDisplayBitMap(wide).?;
+
+    // Its bar pressed on its display, the pointer then on the next one:
+    // the screen goes there, and goes on down with the pointer, as far
+    // as it was pulled.
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_LBUTTON, .x = 30, .y = 3, .address = here.board });
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_NOBUTTON, .x = 2, .y = 3, .address = board });
+    try testing.expectEqual(board, desktop.display.board);
+    try testing.expectEqual(@as(i32, 48), desktop.width);
+    try testing.expectEqual(@as(i32, 0), desktop.top);
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_NOBUTTON, .x = 2, .y = 8, .address = board });
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_LBUTTON | ie.IECODE_UP_PREFIX, .x = 2, .y = 8, .address = board });
+    try testing.expectEqual(@as(i32, 5), desktop.top);
+    try testing.expectEqual(@as(u32, 1), ib.desk.count);
+    // Taken onto a display it cannot go to: it stays, and the drag ends -
+    // the pointer moving on moves it no more.
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_LBUTTON, .x = 2, .y = 8, .address = board });
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_NOBUTTON, .x = 2, .y = 2, .address = wide });
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_NOBUTTON, .x = 2, .y = 20, .address = board });
+    _input.handle(ib, &.{ .class = ie.IECLASS_NEWPOINTERPOS, .code = ie.IECODE_LBUTTON | ie.IECODE_UP_PREFIX, .x = 2, .y = 20, .address = board });
+    try testing.expectEqual(board, desktop.display.board);
+    try testing.expectEqual(@as(i32, 5), desktop.top);
+
     try testing.expect(it.CloseScreen(desk));
     rb.FreeBitMap(lit);
     rb.FreeBitMap(wide_lit);

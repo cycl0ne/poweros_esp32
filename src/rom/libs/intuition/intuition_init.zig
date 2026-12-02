@@ -332,7 +332,11 @@ pub const LIBRARY_VERSION = 1;
 /// board has screens in another size. An SB_SCREEN_BITMAP buffer stands
 /// for the screen's own wherever it is; ChangeScreenBuffer refuses a
 /// buffer of another size than the screen.
-pub const LIBRARY_REVISION = 116;
+/// 117: a screen moved by hand: the left command key with Shift and M
+/// sends the front screen of the pointer's display to the next monitor,
+/// the pointer with it; a screen dragged by its bar past an edge where
+/// another display meets goes over there, and the drag goes on.
+pub const LIBRARY_REVISION = 117;
 const BUILD_DATE = "02.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
