@@ -546,7 +546,10 @@ which also clears what it found.
 `Signal` may be called from an interrupt, and is how an interrupt hands
 work to a task. `Wait` may not: an interrupt has no task to put to sleep.
 A signal in a task's exception set (`SetExcept`) runs its exception code
-wherever the task is, rather than waking a `Wait`.
+wherever the task is, rather than waking a `Wait`. `C:test/Except` sends a
+computing task signal after signal from another task - from another core
+where there is one - and checks that its exception code ran once for each
+and that the task went on as it was.
 
 ## Messages and ports
 
