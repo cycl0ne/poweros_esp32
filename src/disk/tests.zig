@@ -22,6 +22,7 @@ test {
     _ = @import("programs/terminal/tests/terminal.zig");
     _ = @import("programs/weather/tests/weather.zig");
     _ = @import("system/dashboard/tests/dashboard.zig");
+    _ = @import("system/displays/tests/displays.zig");
     _ = @import("programs/player/spectrum.zig");
     _ = @import("programs/player/visual.zig");
     _ = @import("programs/player/colours.zig");

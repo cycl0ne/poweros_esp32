@@ -2329,6 +2329,19 @@ serial console.
 
 ## Tools
 
+- `SYS:System/Displays` arranges and sets up the monitors in a window:
+  every board with a monitor drawn to scale where it stands on the
+  desk, numbered and named by its monitor; a display dragged and let go
+  is put flush against the nearest, with their tops, middles or bottoms
+  in line where they come near, and `Identify` shows each display's
+  number on it for three seconds (`SetBoardOverlay`). Under the desk,
+  the display picked: its mode - kept only when Keep is pressed within
+  fifteen seconds, else put back -, whether it is the main display, its
+  mirror, its brightness and its colour range. Each is in force at once,
+  as a key of the board's settings line (`SetBoardSettings`); Save
+  writes `display.prefs` for the running system and for the next start
+  (`SaveBoardSettings`), Use for the running system alone, and Cancel
+  puts every board's line back as it was when the window opened.
 - `C:Rtg` lists the drivers, the devices - each with the driver that
   took it, and notes: lit by the firmware, the device a framebuffer lies
   behind, drivers from the disk off - and the boards, each with where

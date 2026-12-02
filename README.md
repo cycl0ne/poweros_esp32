@@ -147,7 +147,7 @@ every module is in [the SDK's documentation](sdk/docs/README.md).
 |---|---|
 | **Kernel** | tasks on every core, message ports, memory, libraries and devices; tag lists, hooks, dates and time zones, UTF-8 strings; the board's parts, described as data ([exec](sdk/docs/guides/exec.md), [utility](sdk/docs/guides/utility.md)) |
 | **Files** | processes, handlers and the shell's arguments; posfs - journaling, copy-on-write, checksummed, with snapshots; FAT32 and exFAT on cards and sticks; `RAM:` and `PIPE:`; SMB 2 and 3 shares as volumes; partitions from an RDB or a GPT on any drive ([dos](sdk/docs/guides/dos.md), [posfs](sdk/docs/guides/posfs.md), [disks](sdk/docs/guides/rdb.md)) |
-| **Screens** | one interface for every display, from a 3.5" panel to an HDMI monitor, and several at once - screens on each, a plain one on a monitor no other is on, the displays placed as their settings say, the pointer going from one to the next, a screen taken from one to another by its bar or a key; screens, windows and gadgets in styles; animations; 3D in Vulkan's model, on the cores or a GPU ([displays](sdk/docs/guides/rtg.md), [intuition](sdk/docs/guides/intuition.md), [styles](sdk/docs/guides/styles.md), [motion](sdk/docs/guides/motion.md)) |
+| **Screens** | one interface for every display, from a 3.5" panel to an HDMI monitor, and several at once - screens on each, a plain one on a monitor no other is on, the displays placed as their settings say - or as they are dragged in Displays -, the pointer going from one to the next, a screen taken from one to another by its bar or a key; screens, windows and gadgets in styles; animations; 3D in Vulkan's model, on the cores or a GPU ([displays](sdk/docs/guides/rtg.md), [intuition](sdk/docs/guides/intuition.md), [styles](sdk/docs/guides/styles.md), [motion](sdk/docs/guides/motion.md)) |
 | **Text** | UTF-8 everywhere; bitmap and outline fonts - TrueType, OpenType, variable fonts, colour emoji - shaped with ligatures, kerning and marks, Arabic's joined forms and text of both directions, and fallback fonts, so Devanagari, Arabic, Chinese, Japanese, Korean and emoji show in any font ([fonts](sdk/docs/guides/fonts.md)) |
 | **Languages** | 47 countries and 33 languages besides English: dates, numbers, money and sorting as each country has them; programs translated through catalogs, German complete and the others as drafts; a keymap for every European layout and for Devanagari ([locale](sdk/docs/guides/locale.md)) |
 | **Sound** | up to sixteen streams mixed into an output, each output with its own volume, mute and ten-band equalizer; recording; WAV, MP3, FLAC and Ogg Vorbis, from files or internet radio ([sound](sdk/docs/guides/audio.md)) |
@@ -168,6 +168,8 @@ The programs on the disk:
   interface's addresses, DHCP or fixed, its name servers and IPv6 -
   Bluetooth - the controllers set, the devices around found, paired
   with and linked to - Update, CPULoad, NetLoad, MemMap, Clock,
+  Displays - where each monitor stands beside the others, which is the
+  main one, and each one's mode, mirror, brightness and colours -,
   Dashboard - the machine at a glance: its processor and each core's
   load, the machine as its firmware names it, the load over time, the
   memory by who holds it, the temperatures and fans, the network and the
