@@ -1611,6 +1611,9 @@ test "public screens: the default opened on first use, locks keep it open" {
     };
     const mine = ib.iface().OpenScreenTagList(&named).?;
     try testing.expectEqual(@as(usize, 0), screenAttr(ib, mine, sc.SA_BarHeight));
+    // With no title of its own, its bar says its name.
+    try testing.expectEqualStrings("Mine", std.mem.span(@as([*:0]const u8, @ptrFromInt(screenAttr(ib, mine, sc.SA_Title)))));
+    try testing.expectEqual(screenAttr(ib, mine, sc.SA_PubName), screenAttr(ib, mine, sc.SA_DefaultTitle));
     try testing.expect(ib.iface().OpenScreenTagList(&named) == null);
     try testing.expectEqual(sc.OSERR_PUBNOTUNIQUE, why);
     const long = [_]TagItem{

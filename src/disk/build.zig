@@ -258,7 +258,7 @@ const commands = [_][]const u8{
     "makelink",      "posfs",       "binddrivers", "pciinfo",       "record",
     "audio",         "temperature", "hash",        "break",         "status",
     "cpuclock",      "install",     "update",      "reboot",        "shutdown",
-    "bluetooth",     "acpi",
+    "bluetooth",     "acpi",        "pubscreen",
 };
 const tests = [_][]const u8{
     "hello",       "echoargs",    "gfx",         "anim",         "intuition",
@@ -773,6 +773,7 @@ const command_sets = [_]struct { []const u8, Set }{
     .{ "usbinfo", .usb },
     .{ "play", .media },
     .{ "screendump", .gui },
+    .{ "pubscreen", .gui },
     .{ "posfs", .storage },
     .{ "binddrivers", .storage },
     .{ "record", .media },

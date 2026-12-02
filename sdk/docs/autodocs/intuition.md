@@ -5787,7 +5787,8 @@ fn OpenScreenTagList(ib: *IntuitionBase,
 
 **INPUTS**
 
-- `tags` - the `SA_` names: `SA_Title` (not copied), `SA_Font` (a
+- `tags` - the `SA_` names: `SA_Title` (not copied; a public screen
+  without one is called by its public name, since 1.121), `SA_Font` (a
   TextFont the caller keeps open while the screen is), `SA_PubName`
   (copied; makes it public), `SA_ShowTitle` (true by default),
   `SA_Pens` (a `*const [NUMDRIPENS]Pen`, copied; a `DIMTEXTPEN` of 0

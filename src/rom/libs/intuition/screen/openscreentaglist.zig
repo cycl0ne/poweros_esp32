@@ -54,7 +54,8 @@ const unlock = _screen.unlock;
 /// SINCE: 0.4. LVO -96.
 ///
 /// INPUTS:
-/// - `tags` - the `SA_` names: `SA_Title` (not copied), `SA_Font` (a
+/// - `tags` - the `SA_` names: `SA_Title` (not copied; a public screen
+///   without one is called by its public name, since 1.121), `SA_Font` (a
 ///   TextFont the caller keeps open while the screen is), `SA_PubName`
 ///   (copied; makes it public), `SA_ShowTitle` (true by default),
 ///   `SA_Pens` (a `*const [NUMDRIPENS]Pen`, copied; a `DIMTEXTPEN` of 0
@@ -238,6 +239,12 @@ pub fn OpenScreenTagList(ib: *IntuitionBase, tags: ?[*]const TagItem) ?*Screen {
         s.public = true;
         for (0..nameLen(name)) |i| s.pub_name[i] = name[i];
         s.pub_node.node.name = @ptrCast(&s.pub_name);
+        // One with no title of its own is called by its name in its bar:
+        // the name lives as long as the screen does.
+        if (s.default_title == null) {
+            s.default_title = @ptrCast(&s.pub_name);
+            s.title = s.default_title;
+        }
         if (ub.FindTagItem(sc.SA_PubSig, tags)) |item| {
             s.pub_node.sig_bit = @truncate(item.data);
             s.pub_node.sig_task = @ptrFromInt(ub.GetTagData(sc.SA_PubTask, 0, tags));

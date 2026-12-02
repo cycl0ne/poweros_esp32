@@ -92,7 +92,7 @@ AArch64 `virt` machines and in its x86-64 q35 machine.
 flowchart TB
     subgraph programs ["Programs"]
         direction TB
-        p_shell["the shell<br/>66 commands in C:"]
+        p_shell["the shell<br/>68 commands in C:"]
         p_desktop["the desktop<br/>and its programs"]
         p_net["network tools<br/>Git, SSH, shares"]
     end
@@ -178,7 +178,7 @@ The programs on the disk:
 - **`SYS:Commodities`** - Exchange, Blanker, FKey, Emoji, AutoPoint,
   ClickToFront, MouseBlanker, NoCapsLock, NumericPad and MediaKeys - the
   media keys of keyboards and headphones from any window
-- **`C:`** - 65 commands, test programs in `C:test`, network tools in
+- **`C:`** - 68 commands, test programs in `C:test`, network tools in
   `C:net`, and in `C:dbg` the tools that list the tasks, show where one
   stands and end one that is stuck; scripts, redirection, line editing
   and file name completion

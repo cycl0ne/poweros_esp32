@@ -186,6 +186,25 @@ const screen = ib.LockPubScreen(null) orelse return dos.RETURN_FAIL; // no displ
 defer ib.UnlockPubScreen(null, screen);
 ```
 
+A public screen opened without `SA_Title` is called by its public name
+in its bar. `C:PubScreen NAME,BOARD/K,MODE/K,CLOSE/S` opens one from
+the Shell on a monitor - `BOARD` as `C:Rtg` lists it, else the one the
+pointer is on - so windows can be opened there by its name. It is an
+ordinary screen with a title bar for their menus, and stays open after
+the command has ended. `MODE` is one of the board's modes by its name or
+number as `Rtg <board> MODES` lists them; a monitor with screens on it
+keeps its mode, and the command says so. `CLOSE` is refused while a
+window is on the screen or a program holds it locked; with no name the
+command lists the public screens, their boards and sizes, how many
+programs hold each, and which is the default.
+
+```
+PubScreen Second BOARD=fw.0
+NewShell "CON:20/-1/640/400/Shell/SCREEN Second"
+PubScreen                        ; each public screen and its board
+PubScreen Second CLOSE           ; once the Shell there has ended
+```
+
 A screen is opaque: `GetScreenAttrs` reads it, each tag's data a
 `*usize` the value is written to - `SA_Width`, `SA_Height`,
 `SA_BarHeight`, `SA_Font` (its bar's and menus' font), and

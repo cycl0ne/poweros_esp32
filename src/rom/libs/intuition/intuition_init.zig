@@ -348,7 +348,9 @@ pub const LIBRARY_VERSION = 1;
 /// 120: a display follows its board's settings line: a line that names
 /// another mode puts it in that mode at once, every screen on it made
 /// again at the new size.
-pub const LIBRARY_REVISION = 120;
+/// 121: a public screen opened without a title is called by its public
+/// name in its bar.
+pub const LIBRARY_REVISION = 121;
 const BUILD_DATE = "02.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
