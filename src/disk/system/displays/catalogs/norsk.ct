@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language norsk
+## codeset 106
+; Displays' strings in Norwegian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Skjermer
+;
+; The menus.
+MSG_MENU_PROJECT
+Prosjekt
+MSG_MENU_ABOUT
+Om...
+MSG_MENU_QUIT
+Avslutt
+MSG_MENU_EDIT
+Rediger
+MSG_MENU_LAST_SAVED
+Sist lagrede
+MSG_MENU_RESTORE
+Gjenopprett
+;
+; The requester.
+MSG_ABOUT_TITLE
+Om Skjermer
+MSG_ABOUT
+%s\n\nPlassering og innstilling av skjermene: hvor hver\nstår ved siden av de andre, hvilken som er\nhovedskjermen, og hver skjerms modus, speiling,\nlysstyrke og farger.
+MSG_OK
+OK
+;
+; The buttons.
+MSG_IDENTIFY
+Identifiser
+MSG_SAVE
+Lagre
+MSG_USE
+Bruk
+MSG_CANCEL
+Avbryt
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Skjerm
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s på %s
+MSG_DETAILS_LABELLED
+%lu: %s på %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Modus
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Hz
+MSG_MAIN
+Hovedskjerm
+MSG_MIRROR
+Speiling
+MSG_MIRROR_NONE
+Ingen
+MSG_MIRROR_ACROSS
+Vannrett
+MSG_MIRROR_DOWN
+Loddrett
+MSG_MIRROR_BOTH
+Vannrett og loddrett
+MSG_BRIGHTNESS
+Lysstyrke
+MSG_RANGE
+Farger
+MSG_RANGE_AUTO
+Som skjermen ber om
+MSG_RANGE_FULL
+Fullt område
+MSG_RANGE_LIMITED
+Begrenset område
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Skjermmodus
+MSG_KEEP_QUESTION
+Beholde denne skjermmodusen?
+MSG_KEEP_SECONDS
+Går tilbake om %lu s.
+MSG_KEEP
+Behold
+MSG_GO_BACK
+Gå tilbake
+;
+; The line under the displays.
+MSG_HINT
+Dra en skjerm dit den står ved siden av de andre.
+MSG_NO_DISPLAYS
+Ingen utgang har en skjerm tilkoblet.
+MSG_PLACED
+Skjermene står som vist.
+MSG_KEPT
+Skjerm %lu viser %lux%lu.
+MSG_WENT_BACK
+Skjerm %lu viser igjen %lux%lu.
+MSG_MAIN_NOW
+Skjerm %lu er hovedskjermen.
+MSG_REFUSED
+Ikke endret: %s.
+MSG_SAVE_FAILED
+Ikke lagret: %s.
+MSG_LAST_SAVED
+De sist lagrede innstillingene gjelder.
+MSG_NOTHING_SAVED
+Ingen lagrede innstillinger: %s.
+MSG_RESTORED
+Innstillingene er som før.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: kan ikke åpne %s\n
+MSG_NOMEMORY
+%s: ikke nok minne\n
+MSG_NOWINDOW
+%s: kan ikke åpne vinduet sitt\n

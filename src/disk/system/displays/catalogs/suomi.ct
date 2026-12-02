@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language suomi
+## codeset 106
+; Displays' strings in Finnish.
+;
+; The window.
+MSG_WINDOW_TITLE
+Näytöt
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekti
+MSG_MENU_ABOUT
+Tietoja...
+MSG_MENU_QUIT
+Lopeta
+MSG_MENU_EDIT
+Muokkaa
+MSG_MENU_LAST_SAVED
+Viimeksi tallennettu
+MSG_MENU_RESTORE
+Palauta
+;
+; The requester.
+MSG_ABOUT_TITLE
+Tietoja: Näytöt
+MSG_ABOUT
+%s\n\nNäyttöjen järjestys ja asetukset: missä kukin on\nmuiden vieressä, mikä on päänäyttö, sekä kunkin\ntila, peilaus, kirkkaus ja värit.
+MSG_OK
+OK
+;
+; The buttons.
+MSG_IDENTIFY
+Tunnista
+MSG_SAVE
+Tallenna
+MSG_USE
+Käytä
+MSG_CANCEL
+Peruuta
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Näyttö
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s, näytönohjain %s
+MSG_DETAILS_LABELLED
+%lu: %s, näytönohjain %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Tila
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Hz
+MSG_MAIN
+Päänäyttö
+MSG_MIRROR
+Peilaus
+MSG_MIRROR_NONE
+Ei mitään
+MSG_MIRROR_ACROSS
+Vaakasuunnassa
+MSG_MIRROR_DOWN
+Pystysuunnassa
+MSG_MIRROR_BOTH
+Molemmat
+MSG_BRIGHTNESS
+Kirkkaus
+MSG_RANGE
+Värit
+MSG_RANGE_AUTO
+Näytön mukaan
+MSG_RANGE_FULL
+Täysi alue
+MSG_RANGE_LIMITED
+Rajoitettu alue
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Näyttötila
+MSG_KEEP_QUESTION
+Säilytetäänkö tämä näyttötila?
+MSG_KEEP_SECONDS
+Palautuu %lu s kuluttua.
+MSG_KEEP
+Säilytä
+MSG_GO_BACK
+Palauta
+;
+; The line under the displays.
+MSG_HINT
+Vedä näyttö kohtaan, jossa se on muiden vieressä.
+MSG_NO_DISPLAYS
+Yhtään näyttöä ei ole kytketty.
+MSG_PLACED
+Näytöt ovat kuten kuvassa.
+MSG_KEPT
+Näytön %lu tila on nyt %lux%lu.
+MSG_WENT_BACK
+Näyttö %lu palasi tilaan %lux%lu.
+MSG_MAIN_NOW
+Näyttö %lu on päänäyttö.
+MSG_REFUSED
+Ei muutettu: %s.
+MSG_SAVE_FAILED
+Ei tallennettu: %s.
+MSG_LAST_SAVED
+Viimeksi tallennetut asetukset ovat voimassa.
+MSG_NOTHING_SAVED
+Tallennettuja asetuksia ei ole: %s.
+MSG_RESTORED
+Asetukset ovat ennallaan.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: kirjastoa %s ei voi avata\n
+MSG_NOMEMORY
+%s: muisti ei riitä\n
+MSG_NOWINDOW
+%s: ikkunaa ei voi avata\n

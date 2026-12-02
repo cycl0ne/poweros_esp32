@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language magyar
+## codeset 106
+; Displays' strings in Hungarian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Kijelzők
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_ABOUT
+Névjegy...
+MSG_MENU_QUIT
+Kilépés
+MSG_MENU_EDIT
+Szerkesztés
+MSG_MENU_LAST_SAVED
+Utoljára mentett
+MSG_MENU_RESTORE
+Visszaállítás
+;
+; The requester.
+MSG_ABOUT_TITLE
+A Kijelzők névjegye
+MSG_ABOUT
+%s\n\nA monitorok elrendezése és beállítása: hol áll\nmindegyik a többihez képest, melyik a fő kijelző,\nvalamint mindegyik módja, tükrözése, fényereje\nés színei.
+MSG_OK
+OK
+;
+; The buttons.
+MSG_IDENTIFY
+Azonosítás
+MSG_SAVE
+Mentés
+MSG_USE
+Használat
+MSG_CANCEL
+Mégse
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Kijelző
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s ezen: %s
+MSG_DETAILS_LABELLED
+%lu: %s ezen: %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Mód
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Hz
+MSG_MAIN
+Fő kijelző
+MSG_MIRROR
+Tükrözés
+MSG_MIRROR_NONE
+Nincs
+MSG_MIRROR_ACROSS
+Vízszintes
+MSG_MIRROR_DOWN
+Függőleges
+MSG_MIRROR_BOTH
+Mindkettő
+MSG_BRIGHTNESS
+Fényerő
+MSG_RANGE
+Színek
+MSG_RANGE_AUTO
+Ahogy a monitor kéri
+MSG_RANGE_FULL
+Teljes tartomány
+MSG_RANGE_LIMITED
+Korlátozott tartomány
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Kijelzőmód
+MSG_KEEP_QUESTION
+Megtartja ezt a kijelzőmódot?
+MSG_KEEP_SECONDS
+Visszaállás %lu mp múlva.
+MSG_KEEP
+Megtartás
+MSG_GO_BACK
+Vissza
+;
+; The line under the displays.
+MSG_HINT
+Húzzon egy kijelzőt oda, ahol a többi mellett áll.
+MSG_NO_DISPLAYS
+Egyik kimenetre sincs monitor csatlakoztatva.
+MSG_PLACED
+A kijelzők úgy állnak, ahogy látható.
+MSG_KEPT
+A(z) %lu. kijelző felbontása %lux%lu.
+MSG_WENT_BACK
+A(z) %lu. kijelző visszaállt erre: %lux%lu.
+MSG_MAIN_NOW
+A(z) %lu. kijelző lett a fő kijelző.
+MSG_REFUSED
+Nem változott: %s.
+MSG_SAVE_FAILED
+Nincs mentve: %s.
+MSG_LAST_SAVED
+Az utoljára mentett beállítások vannak érvényben.
+MSG_NOTHING_SAVED
+Nincsenek mentett beállítások: %s.
+MSG_RESTORED
+A beállítások ismét a korábbiak.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: %s nem nyitható meg\n
+MSG_NOMEMORY
+%s: nincs elég memória\n
+MSG_NOWINDOW
+%s: az ablak nem nyitható meg\n

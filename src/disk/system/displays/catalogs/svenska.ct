@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language svenska
+## codeset 106
+; Displays' strings in Swedish.
+;
+; The window.
+MSG_WINDOW_TITLE
+Skärmar
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_ABOUT
+Om...
+MSG_MENU_QUIT
+Avsluta
+MSG_MENU_EDIT
+Redigera
+MSG_MENU_LAST_SAVED
+Senast sparade
+MSG_MENU_RESTORE
+Återställ
+;
+; The requester.
+MSG_ABOUT_TITLE
+Om Skärmar
+MSG_ABOUT
+%s\n\nBildskärmarna ordnade och inställda: var var och en\nstår bredvid de andra, vilken som är huvudskärmen,\noch varje skärms läge, spegelvändning, ljusstyrka\noch färger.
+MSG_OK
+OK
+;
+; The buttons.
+MSG_IDENTIFY
+Identifiera
+MSG_SAVE
+Spara
+MSG_USE
+Använd
+MSG_CANCEL
+Avbryt
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Skärm
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s på %s
+MSG_DETAILS_LABELLED
+%lu: %s på %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Läge
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Hz
+MSG_MAIN
+Huvudskärm
+MSG_MIRROR
+Spegelvändning
+MSG_MIRROR_NONE
+Ingen
+MSG_MIRROR_ACROSS
+Horisontellt
+MSG_MIRROR_DOWN
+Vertikalt
+MSG_MIRROR_BOTH
+Båda
+MSG_BRIGHTNESS
+Ljusstyrka
+MSG_RANGE
+Färger
+MSG_RANGE_AUTO
+Enligt bildskärmen
+MSG_RANGE_FULL
+Fullt omfång
+MSG_RANGE_LIMITED
+Begränsat omfång
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Skärmläge
+MSG_KEEP_QUESTION
+Vill du behålla det här skärmläget?
+MSG_KEEP_SECONDS
+Återgår om %lu s.
+MSG_KEEP
+Behåll
+MSG_GO_BACK
+Återgå
+;
+; The line under the displays.
+MSG_HINT
+Dra en skärm dit den står bredvid de andra.
+MSG_NO_DISPLAYS
+Ingen bildskärm är ansluten.
+MSG_PLACED
+Skärmarna står som de visas.
+MSG_KEPT
+Skärm %lu visar %lux%lu.
+MSG_WENT_BACK
+Skärm %lu återgick till %lux%lu.
+MSG_MAIN_NOW
+Skärm %lu är huvudskärmen.
+MSG_REFUSED
+Inte ändrat: %s.
+MSG_SAVE_FAILED
+Inte sparat: %s.
+MSG_LAST_SAVED
+De senast sparade inställningarna gäller.
+MSG_NOTHING_SAVED
+Inga inställningar har sparats: %s.
+MSG_RESTORED
+Inställningarna är som de var.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: kan inte öppna %s\n
+MSG_NOMEMORY
+%s: inte tillräckligt med minne\n
+MSG_NOWINDOW
+%s: inget fönster\n

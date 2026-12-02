@@ -1,0 +1,131 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language zhongwen
+## codeset 106
+; Displays' strings in Chinese, simplified. A draft: it waits for a
+; reader of Chinese to go through it.
+;
+; The window.
+MSG_WINDOW_TITLE
+显示器
+;
+; The menus.
+MSG_MENU_PROJECT
+项目
+MSG_MENU_ABOUT
+关于...
+MSG_MENU_QUIT
+退出
+MSG_MENU_EDIT
+编辑
+MSG_MENU_LAST_SAVED
+上次保存的设置
+MSG_MENU_RESTORE
+恢复
+;
+; The requester.
+MSG_ABOUT_TITLE
+关于显示器
+MSG_ABOUT
+%s\n\n排列和设置显示器：每台显示器在其他显示器\n旁边的位置、哪台是主显示器，以及每台的\n模式、翻转、亮度和色彩。
+MSG_OK
+确定
+;
+; The buttons.
+MSG_IDENTIFY
+标识
+MSG_SAVE
+保存
+MSG_USE
+使用
+MSG_CANCEL
+取消
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+显示器
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s，连接到 %s
+MSG_DETAILS_LABELLED
+%lu: %s，连接到 %s 的 %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+模式
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu.%02lu Hz
+MSG_MAIN
+主显示器
+MSG_MIRROR
+翻转
+MSG_MIRROR_NONE
+无
+MSG_MIRROR_ACROSS
+水平
+MSG_MIRROR_DOWN
+垂直
+MSG_MIRROR_BOTH
+水平和垂直
+MSG_BRIGHTNESS
+亮度
+MSG_RANGE
+色彩
+MSG_RANGE_AUTO
+按显示器要求
+MSG_RANGE_FULL
+完整范围
+MSG_RANGE_LIMITED
+有限范围
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+显示模式
+MSG_KEEP_QUESTION
+是否保留此显示模式？
+MSG_KEEP_SECONDS
+%lu 秒后还原。
+MSG_KEEP
+保留
+MSG_GO_BACK
+还原
+;
+; The line under the displays.
+MSG_HINT
+将显示器拖到它在其他显示器旁的实际位置。
+MSG_NO_DISPLAYS
+未连接任何显示器。
+MSG_PLACED
+显示器已按图示排列。
+MSG_KEPT
+显示器 %lu 现为 %lux%lu。
+MSG_WENT_BACK
+显示器 %lu 已恢复为 %lux%lu。
+MSG_MAIN_NOW
+显示器 %lu 现为主显示器。
+MSG_REFUSED
+未更改：%s
+MSG_SAVE_FAILED
+未保存：%s
+MSG_LAST_SAVED
+已应用上次保存的设置。
+MSG_NOTHING_SAVED
+没有已保存的设置：%s
+MSG_RESTORED
+设置已恢复原样。
+;
+; The shell.
+MSG_NOLIBRARY
+%s: 无法打开 %s\n
+MSG_NOMEMORY
+%s: 内存不足\n
+MSG_NOWINDOW
+%s: 无法打开窗口\n

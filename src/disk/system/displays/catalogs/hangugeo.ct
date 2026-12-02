@@ -1,0 +1,131 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language hangugeo
+## codeset 106
+; Displays' strings in Korean. A draft: it waits for a reader of Korean
+; to go through it.
+;
+; The window.
+MSG_WINDOW_TITLE
+디스플레이
+;
+; The menus.
+MSG_MENU_PROJECT
+프로젝트
+MSG_MENU_ABOUT
+프로그램 정보...
+MSG_MENU_QUIT
+종료
+MSG_MENU_EDIT
+편집
+MSG_MENU_LAST_SAVED
+마지막으로 저장한 설정
+MSG_MENU_RESTORE
+복원
+;
+; The requester.
+MSG_ABOUT_TITLE
+디스플레이 정보
+MSG_ABOUT
+%s\n\n모니터를 배치하고 설정합니다: 각 모니터가\n다른 모니터 옆 어디에 있는지, 어느 것이\n주 디스플레이인지, 그리고 각 모니터의\n모드, 반전, 밝기, 색.
+MSG_OK
+확인
+;
+; The buttons.
+MSG_IDENTIFY
+식별
+MSG_SAVE
+저장
+MSG_USE
+사용
+MSG_CANCEL
+취소
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+디스플레이
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s, %s에 연결됨
+MSG_DETAILS_LABELLED
+%lu: %s, %s의 %s에 연결됨
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+모드
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu.%02lu Hz
+MSG_MAIN
+주 디스플레이
+MSG_MIRROR
+반전
+MSG_MIRROR_NONE
+없음
+MSG_MIRROR_ACROSS
+좌우
+MSG_MIRROR_DOWN
+상하
+MSG_MIRROR_BOTH
+상하좌우
+MSG_BRIGHTNESS
+밝기
+MSG_RANGE
+색
+MSG_RANGE_AUTO
+모니터 요청에 따름
+MSG_RANGE_FULL
+전체 범위
+MSG_RANGE_LIMITED
+제한 범위
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+디스플레이 모드
+MSG_KEEP_QUESTION
+이 디스플레이 모드를 유지하시겠습니까?
+MSG_KEEP_SECONDS
+%lu초 후에 되돌아갑니다.
+MSG_KEEP
+유지
+MSG_GO_BACK
+되돌리기
+;
+; The line under the displays.
+MSG_HINT
+디스플레이를 다른 디스플레이 옆 실제 위치로 끌어 놓으세요.
+MSG_NO_DISPLAYS
+모니터가 연결된 디스플레이가 없습니다.
+MSG_PLACED
+디스플레이가 표시된 대로 배치되었습니다.
+MSG_KEPT
+디스플레이 %lu: %lux%lu 모드로 표시합니다.
+MSG_WENT_BACK
+디스플레이 %lu: %lux%lu 모드로 되돌아갔습니다.
+MSG_MAIN_NOW
+주 디스플레이는 이제 디스플레이 %lu입니다.
+MSG_REFUSED
+변경되지 않음: %s
+MSG_SAVE_FAILED
+저장되지 않음: %s
+MSG_LAST_SAVED
+마지막으로 저장한 설정이 적용되었습니다.
+MSG_NOTHING_SAVED
+저장된 설정 없음: %s
+MSG_RESTORED
+설정이 원래대로 돌아왔습니다.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: %s을(를) 열 수 없음\n
+MSG_NOMEMORY
+%s: 메모리 부족\n
+MSG_NOWINDOW
+%s: 창을 열 수 없음\n

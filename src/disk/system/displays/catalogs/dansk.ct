@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language dansk
+## codeset 106
+; Displays' strings in Danish.
+;
+; The window.
+MSG_WINDOW_TITLE
+Skærme
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_ABOUT
+Om...
+MSG_MENU_QUIT
+Afslut
+MSG_MENU_EDIT
+Rediger
+MSG_MENU_LAST_SAVED
+Sidst gemte
+MSG_MENU_RESTORE
+Gendan
+;
+; The requester.
+MSG_ABOUT_TITLE
+Om Skærme
+MSG_ABOUT
+%s\n\nPlacering og indstilling af skærmene: hvor hver\nenkelt står ved siden af de andre, hvilken der er\nhovedskærmen, og hver skærms tilstand, spejling,\nlysstyrke og farver.
+MSG_OK
+OK
+;
+; The buttons.
+MSG_IDENTIFY
+Identificer
+MSG_SAVE
+Gem
+MSG_USE
+Brug
+MSG_CANCEL
+Annuller
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Skærm
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s på %s
+MSG_DETAILS_LABELLED
+%lu: %s på %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Tilstand
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Hz
+MSG_MAIN
+Hovedskærm
+MSG_MIRROR
+Spejling
+MSG_MIRROR_NONE
+Ingen
+MSG_MIRROR_ACROSS
+Vandret
+MSG_MIRROR_DOWN
+Lodret
+MSG_MIRROR_BOTH
+Vandret og lodret
+MSG_BRIGHTNESS
+Lysstyrke
+MSG_RANGE
+Farver
+MSG_RANGE_AUTO
+Som skærmen ønsker
+MSG_RANGE_FULL
+Fuldt område
+MSG_RANGE_LIMITED
+Begrænset område
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Skærmtilstand
+MSG_KEEP_QUESTION
+Behold denne skærmtilstand?
+MSG_KEEP_SECONDS
+Fortrydes om %lu s.
+MSG_KEEP
+Behold
+MSG_GO_BACK
+Fortryd
+;
+; The line under the displays.
+MSG_HINT
+Træk en skærm derhen, hvor den står ved siden af de andre.
+MSG_NO_DISPLAYS
+Ingen udgang har en skærm tilsluttet.
+MSG_PLACED
+Skærmene står som vist.
+MSG_KEPT
+Skærm %lu viser %lux%lu.
+MSG_WENT_BACK
+Skærm %lu viser igen %lux%lu.
+MSG_MAIN_NOW
+Skærm %lu er hovedskærmen.
+MSG_REFUSED
+Ikke ændret: %s.
+MSG_SAVE_FAILED
+Ikke gemt: %s.
+MSG_LAST_SAVED
+De sidst gemte indstillinger gælder.
+MSG_NOTHING_SAVED
+Ingen gemte indstillinger: %s.
+MSG_RESTORED
+Indstillingerne er som før.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: kan ikke åbne %s\n
+MSG_NOMEMORY
+%s: ikke nok hukommelse\n
+MSG_NOWINDOW
+%s: intet vindue\n

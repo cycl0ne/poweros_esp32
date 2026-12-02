@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language ellinika
+## codeset 106
+; Displays' strings in Greek.
+;
+; The window.
+MSG_WINDOW_TITLE
+Οθόνες
+;
+; The menus.
+MSG_MENU_PROJECT
+Έργο
+MSG_MENU_ABOUT
+Σχετικά...
+MSG_MENU_QUIT
+Έξοδος
+MSG_MENU_EDIT
+Επεξεργασία
+MSG_MENU_LAST_SAVED
+Τελευταίες αποθηκευμένες
+MSG_MENU_RESTORE
+Επαναφορά
+;
+; The requester.
+MSG_ABOUT_TITLE
+Σχετικά με τις Οθόνες
+MSG_ABOUT
+%s\n\nΔιάταξη και ρύθμιση των οθονών: πού βρίσκεται η\nκαθεμία δίπλα στις άλλες, ποια είναι η κύρια οθόνη,\nκαθώς και η λειτουργία, η αναστροφή, η φωτεινότητα\nκαι τα χρώματα της καθεμίας.
+MSG_OK
+OK
+;
+; The buttons.
+MSG_IDENTIFY
+Αναγνώριση
+MSG_SAVE
+Αποθήκευση
+MSG_USE
+Χρήση
+MSG_CANCEL
+Άκυρο
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Οθόνη
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s σε %s
+MSG_DETAILS_LABELLED
+%lu: %s σε %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Λειτουργία
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Hz
+MSG_MAIN
+Κύρια οθόνη
+MSG_MIRROR
+Αναστροφή
+MSG_MIRROR_NONE
+Καμία
+MSG_MIRROR_ACROSS
+Οριζόντια
+MSG_MIRROR_DOWN
+Κατακόρυφη
+MSG_MIRROR_BOTH
+Και οι δύο
+MSG_BRIGHTNESS
+Φωτεινότητα
+MSG_RANGE
+Χρώματα
+MSG_RANGE_AUTO
+Όπως ζητά η οθόνη
+MSG_RANGE_FULL
+Πλήρες εύρος
+MSG_RANGE_LIMITED
+Περιορισμένο εύρος
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Λειτουργία οθόνης
+MSG_KEEP_QUESTION
+Να διατηρηθεί αυτή η λειτουργία οθόνης;
+MSG_KEEP_SECONDS
+Επιστροφή σε %lu δευτ.
+MSG_KEEP
+Διατήρηση
+MSG_GO_BACK
+Επιστροφή
+;
+; The line under the displays.
+MSG_HINT
+Σύρετε μια οθόνη εκεί όπου βρίσκεται δίπλα στις άλλες.
+MSG_NO_DISPLAYS
+Σε καμία έξοδο δεν είναι συνδεδεμένη οθόνη.
+MSG_PLACED
+Οι οθόνες βρίσκονται όπως φαίνεται.
+MSG_KEPT
+Η οθόνη %lu εμφανίζει %lux%lu.
+MSG_WENT_BACK
+Η οθόνη %lu επέστρεψε σε %lux%lu.
+MSG_MAIN_NOW
+Η οθόνη %lu είναι η κύρια οθόνη.
+MSG_REFUSED
+Δεν άλλαξε: %s.
+MSG_SAVE_FAILED
+Δεν αποθηκεύτηκε: %s.
+MSG_LAST_SAVED
+Ισχύουν οι ρυθμίσεις που αποθηκεύτηκαν τελευταία.
+MSG_NOTHING_SAVED
+Δεν έχουν αποθηκευτεί ρυθμίσεις: %s.
+MSG_RESTORED
+Οι ρυθμίσεις είναι όπως ήταν.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: δεν ανοίγει το %s\n
+MSG_NOMEMORY
+%s: δεν υπάρχει αρκετή μνήμη\n
+MSG_NOWINDOW
+%s: δεν ανοίγει το παράθυρό του\n

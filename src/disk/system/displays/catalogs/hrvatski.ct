@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language hrvatski
+## codeset 106
+; Displays' strings in Croatian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Zasloni
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_ABOUT
+O programu...
+MSG_MENU_QUIT
+Izlaz
+MSG_MENU_EDIT
+Uređivanje
+MSG_MENU_LAST_SAVED
+Zadnje spremljeno
+MSG_MENU_RESTORE
+Vrati
+;
+; The requester.
+MSG_ABOUT_TITLE
+O programu Zasloni
+MSG_ABOUT
+%s\n\nRaspored i postavke monitora: gdje koji stoji\nuz ostale, koji je glavni zaslon te način rada,\nzrcaljenje, svjetlina i boje svakoga od njih.
+MSG_OK
+U redu
+;
+; The buttons.
+MSG_IDENTIFY
+Identificiraj
+MSG_SAVE
+Spremi
+MSG_USE
+Koristi
+MSG_CANCEL
+Odustani
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Zaslon
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s na %s
+MSG_DETAILS_LABELLED
+%lu: %s na %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Način rada
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Hz
+MSG_MAIN
+Glavni zaslon
+MSG_MIRROR
+Zrcaljenje
+MSG_MIRROR_NONE
+Nema
+MSG_MIRROR_ACROSS
+Vodoravno
+MSG_MIRROR_DOWN
+Okomito
+MSG_MIRROR_BOTH
+Oboje
+MSG_BRIGHTNESS
+Svjetlina
+MSG_RANGE
+Boje
+MSG_RANGE_AUTO
+Kako traži monitor
+MSG_RANGE_FULL
+Puni raspon
+MSG_RANGE_LIMITED
+Ograničeni raspon
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Način rada zaslona
+MSG_KEEP_QUESTION
+Zadržati ovaj način rada zaslona?
+MSG_KEEP_SECONDS
+Povratak za %lu s.
+MSG_KEEP
+Zadrži
+MSG_GO_BACK
+Vrati
+;
+; The line under the displays.
+MSG_HINT
+Povucite zaslon onamo gdje stoji uz ostale.
+MSG_NO_DISPLAYS
+Ni na jedan izlaz nije priključen monitor.
+MSG_PLACED
+Zasloni stoje kako je prikazano.
+MSG_KEPT
+Zaslon %lu prikazuje %lux%lu.
+MSG_WENT_BACK
+Zaslon %lu vratio se na %lux%lu.
+MSG_MAIN_NOW
+Zaslon %lu je glavni zaslon.
+MSG_REFUSED
+Nije promijenjeno: %s.
+MSG_SAVE_FAILED
+Nije spremljeno: %s.
+MSG_LAST_SAVED
+Vrijede zadnje spremljene postavke.
+MSG_NOTHING_SAVED
+Nema spremljenih postavki: %s.
+MSG_RESTORED
+Postavke su kakve su bile.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: nije moguće otvoriti %s\n
+MSG_NOMEMORY
+%s: nema dovoljno memorije\n
+MSG_NOWINDOW
+%s: nije moguće otvoriti prozor\n
