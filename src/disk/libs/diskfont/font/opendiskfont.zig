@@ -27,7 +27,8 @@ const Contents = _font.Contents;
 ///
 /// SINCE: 1.0, fallback fonts since 1.8, an outline's glyphs made when
 /// wanted since 1.9, a variable font's own bold and italic since 1.13,
-/// a face by its tags and a size at an em since 1.17. LVO -20.
+/// a face by its tags and a size at an em since 1.17, a face's glyphs
+/// all made when wanted since 1.18. LVO -20.
 ///
 /// INPUTS:
 /// - `text_attr` - the font's name ("spleen.font", or a path to its
@@ -61,10 +62,16 @@ const Contents = _font.Contents;
 /// em, its place on its axes (`TextFont.tags`), which `AskFont` answers
 /// and which open it again, here and with graphics' `OpenFont`. What
 /// was asked and is not drawn - a bold the family has no face for - a
-/// program draws itself with the soft styles, if it will. A family with
-/// no outline at all is opened as below, its bold and italic asked as
-/// styles - a weight of 600 or more is bold - and at the em's whole
-/// pixels in rows. Other tags are not read.
+/// program draws itself with the soft styles, if it will. A face's
+/// image holds no glyph but its missing one (since 1.18): every glyph
+/// is made the first time a text draws or measures it, and kept with
+/// the face (`TextFont.render`) - a page asks for faces at many sizes
+/// and draws a few dozen characters in each. graphics' text calls draw
+/// a face like any font; a program that reads a font's image itself
+/// asks without tags, and is given a size whose image is whole. A
+/// family with no outline at all is opened as below, its bold and
+/// italic asked as styles - a weight of 600 or more is bold - and at
+/// the em's whole pixels in rows. Other tags are not read.
 ///
 /// **A font in memory that matches perfectly is answered at once**,
 /// unless it is a face made by its tags: a request without them is never
@@ -119,7 +126,8 @@ const Contents = _font.Contents;
 /// `FPF_DESIGNED` - loaded, rendered or scaled - and chained in the
 /// order written, so graphics' text calls take a character the font has
 /// no glyph for from the first of them that has one. A family of the
-/// list is itself given the families after it. A family that is not
+/// list is itself given the families after it. A face's fallbacks are
+/// faces at its size. A family that is not
 /// installed, cannot be had at the height, or is in memory as a font a
 /// program added, is passed over; a font of the ROM's at the height is
 /// taken as it is, and ends the chain. The file is read at each call

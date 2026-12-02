@@ -55,6 +55,17 @@
 //! face by its description and no plain request is answered with it. Its
 //! hooks render and shape at the size it was made at, and its fallbacks
 //! are faces like it, at its size.
+//!
+//! **A face renders nothing ahead** (since 1.18): its image holds its
+//! missing glyph alone, and its hook makes each glyph the first time a
+//! text wants it. A page asks for faces at many sizes and draws a few
+//! dozen characters in each, and a face's fallbacks - one for each
+//! family of the list, at each size - for what the face lacks, a few
+//! characters if any: an image of `outline_ranges` is a thousand glyphs
+//! made for each. Only a request by tags is answered with a face, and
+//! such a request draws through graphics, which asks the hook; a plain
+//! request - a program that reads a font's image itself - is given a
+//! size of the family's own, its image whole.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -386,7 +397,7 @@ pub fn loadSize(dfb: *DiskfontBase, dir: ?*dos.FileLock, path: [*:0]const u8, na
 /// is first drawn (`makeGlyph`). A character the outline lacks is looked
 /// for in the font's fallbacks; one they lack too is drawn as its base
 /// letter if it is a Latin, Greek or Cyrillic letter, and as the font's
-/// missing glyph if not.
+/// missing glyph if not. A face holds none of them (`renderHeld`).
 const outline_ranges = [_]truetype.CodeRange{
     .{ .first = 0x0020, .last = 0x007E }, // ASCII
     .{ .first = 0x00A0, .last = 0x036F }, // Latin-1, Latin Extended-A and -B, IPA, spacing modifiers, combining marks
@@ -459,8 +470,9 @@ fn calledSo(record: *const DiskFont, name: [*:0]const u8) bool {
 }
 
 /// A size made from `held`, an outline the caller holds once for it, at
-/// `size`: the characters of `outline_ranges` rendered into the image,
-/// which is in the styles the outline's entry says, the outline kept
+/// `size`: the characters of `outline_ranges` rendered into the image -
+/// none for a face, whose hook makes every glyph -, which is in the
+/// styles the outline's entry says, the outline kept
 /// with the record for the glyphs the image lacks and - where it has
 /// layout tables and truetypeshaping.library opens - for shaping the
 /// font's text, the size described as a face when `faced`, and the font
@@ -479,7 +491,9 @@ fn renderHeld(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const 
     const sys = dfb.sys_base;
     // Open: the outline was opened through it.
     const tb = dfb.truetype_base.?;
-    const image = tb.RenderFontImage(held.outline, size, &outline_ranges, outline_ranges.len) orelse {
+    // A face makes nothing ahead: its hook makes what its texts want.
+    const ahead: []const truetype.CodeRange = if (faced) &.{} else &outline_ranges;
+    const image = tb.RenderFontImage(held.outline, size, ahead.ptr, @intCast(ahead.len)) orelse {
         _outline.close(held);
         return null;
     };

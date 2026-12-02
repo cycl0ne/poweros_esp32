@@ -1749,8 +1749,9 @@ test "revision 17: a face by its tags, at whole rows or at an em, found again by
     try testing.expectEqual(@as(u16, 14), font.image.height);
     try testing.expectEqual(@as(u16, 11), font.image.baseline);
 
-    // Its glyphs are truetype.library's at the em, those of its image
-    // and the one its hook makes alike.
+    // Its glyphs are truetype.library's at the em, made by its hook - by
+    // character or by number - as they are wanted: its image holds the
+    // missing glyph alone (since 1.18).
     const tb: *sdk.interface.truetype.TrueTypeBase = @ptrCast(rig.sysLib().OpenLibrary(sdk.truetype.TRUETYPENAME, 1) orelse return error.NoTrueType);
     defer rig.sysLib().CloseLibrary(tb.lib());
     const outline = tb.OpenOutline(&out.bytes, out.len, null) orelse return error.NotRead;
@@ -1758,17 +1759,19 @@ test "revision 17: a face by its tags, at whole rows or at an em, found again by
     const letters = [_]sdk.truetype.CodeRange{.{ .first = 'A', .last = 'C' }};
     const image = tb.RenderFontImage(outline, TTSIZE_EM | 672, &letters, letters.len) orelse return error.NoImage;
     defer rig.sysLib().FreeVec(image);
+    try testing.expectEqual(@as(u32, 1), font.image.glyph_count);
+    const hook = font.render.?;
+    var pixels: [512]u8 = undefined;
     for ([_]u32{ 'A', 'B', 'C' }) |code| {
         const expected = fontimage.find(image, code) orelse return error.NoGlyph;
-        const found = fontimage.find(font.image, code) orelse return error.NoGlyph;
-        try testing.expectEqual(boxOf(expected.*), boxOf(found.*));
-        const size = @as(usize, expected.pitch) * expected.rows;
-        try testing.expectEqualSlices(u8, fontimage.pixelsOf(image, expected)[0..size], fontimage.pixelsOf(font.image, found)[0..size]);
+        try testing.expect(fontimage.find(font.image, code) == null);
+        var by_character = graphics.GlyphRequest{ .which = code, .pixels = &pixels, .room = pixels.len };
+        try testing.expectEqual(graphics.GLYPH_OK, hook.entry.?(hook, font, &by_character));
+        try testing.expectEqual(boxOf(expected.*), boxOf(by_character.glyph));
+        try testing.expectEqualSlices(u8, fontimage.pixelsOf(image, expected)[0..by_character.size], pixels[0..by_character.size]);
     }
     const square = fontimage.find(image, 'A').?;
-    var pixels: [512]u8 = undefined;
     var request = graphics.GlyphRequest{ .which = 1, .flags = graphics.GLYPHREQ_NUMBER, .pixels = &pixels, .room = pixels.len };
-    const hook = font.render.?;
     try testing.expectEqual(graphics.GLYPH_OK, hook.entry.?(hook, font, &request));
     try testing.expectEqual(boxOf(square.*), boxOf(request.glyph));
     try testing.expectEqualSlices(u8, fontimage.pixelsOf(image, square)[0..request.size], pixels[0..request.size]);
@@ -1844,6 +1847,76 @@ test "revision 17: a face by its tags, at whole rows or at an em, found again by
     for ([_]*graphics.TextFont{ font, again, by_description, of_graphics, plain, at_rows, bold, by_style, sized }) |one| gb.CloseFont(one);
     // The expunge at the end closes both libraries, whose RemLibrary
     // above then completes; the leak check says whether all of it went.
+}
+
+test "revision 18: a face renders nothing ahead, its glyphs made as they are wanted, and so do its fallbacks; a plain request is given a size of its own, its image whole" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    try testing.expect(rig.dfb.lib().revision >= 18);
+    const truetype_init = @import("../../truetype/truetype_init.zig");
+    const lib = kexec.InitResident(kexec.SysBase, &truetype_init.truetype_library_tag, null) orelse return error.NoTrueType;
+    const truetype_lib: *exec.Library = @ptrCast(@alignCast(lib));
+    defer _ = rig.sysLib().RemLibrary(truetype_lib);
+    const shaping_init = @import("../../truetypeshaping/truetypeshaping_init.zig");
+    const made = kexec.InitResident(kexec.SysBase, &shaping_init.truetypeshaping_library_tag, null) orelse return error.NoShaping;
+    const shaping_lib: *exec.Library = @ptrCast(@alignCast(made));
+    defer _ = rig.sysLib().RemLibrary(shaping_lib);
+    const dfb = rig.dfb;
+    const gb = rig.graphicsLib();
+    const TagItem = sdk.utility.TagItem;
+
+    // An outline family whose glyphs are 'A' to 'C', and one to fall
+    // back to whose glyphs are 'X' to 'Z', each of 1000 units to the em
+    // and 600 to an advance.
+    try rig.writeFallbackFamilies();
+    try writeOutlineFamily(&rig, "tt", 0);
+    try writeOutlineFamilyAt(&rig, "ex", 0, 'X');
+    try rig.writePrefs("DEFAULT=tt.font/20 FALLBACK=ex.font\n");
+
+    // A face at an em of 20 pixels: its image the missing glyph alone,
+    // and its fallback's.
+    const at_em = [_]TagItem{ .{ .tag = diskfont.DFA_Weight, .data = 400 }, .{ .tag = diskfont.DFA_Em, .data = 20 * 64 }, .{} };
+    const face = dfb.OpenDiskFont(&.{ .name = "tt.font", .y_size = 20, .tags = &at_em }) orelse return error.NoFont;
+    try testing.expectEqual(@as(u32, 1), face.image.glyph_count);
+    try testing.expect(fontimage.find(face.image, 'A') == null);
+    try testing.expectEqual(@as(u16, 20), face.image.height);
+    const ex = face.fallback orelse return error.NoFallback;
+    try testing.expectEqualStrings("ex.font", nameOf(ex));
+    try testing.expect(ex.tags != null);
+    try testing.expectEqual(@as(u32, 1), ex.image.glyph_count);
+    try testing.expect(fontimage.find(ex.image, 'X') == null);
+    try testing.expect(fontimage.find(ex.image, fontimage.MISSING) != null);
+    // Drawn all the same: each glyph made by its font's hook the first
+    // time it is wanted, 600 units at 20 pixels to the em - 'A' by the
+    // face's, 'X' by the fallback's, 'A' before 'B' 50 units closer.
+    try testing.expectEqual(@as(i32, 12), try lengthIn(&rig, face, "A"));
+    try testing.expectEqual(@as(i32, 12), try lengthIn(&rig, face, "X"));
+    try testing.expectEqual(@as(i32, 12 + 12), try lengthIn(&rig, face, "AX"));
+    try testing.expectEqual(@as(i32, 23), try lengthIn(&rig, face, "AB"));
+    try testing.expectEqual(@as(u32, 1), face.image.glyph_count);
+    try testing.expectEqual(@as(u32, 1), ex.image.glyph_count);
+
+    // The face asked for plainly is a size of its own, its image whole.
+    const plain_tt = dfb.OpenDiskFont(&.{ .name = "tt.font", .y_size = 20 }) orelse return error.NoFont;
+    try testing.expect(plain_tt != face);
+    try testing.expect(fontimage.find(plain_tt.image, 'A') != null);
+
+    // The family asked for plainly at the fallback's height is a size of
+    // its own, its image whole: a face answers only a request by tags.
+    const plain_ex = dfb.OpenDiskFont(&.{ .name = "ex.font", .y_size = ex.image.height }) orelse return error.NoFont;
+    try testing.expect(plain_ex != ex);
+    try testing.expect(plain_ex.tags == null);
+    try testing.expect(fontimage.find(plain_ex.image, 'X') != null);
+
+    // A plain font's fallbacks are plain sizes, their images whole, as
+    // before.
+    const plain = dfb.OpenDiskFont(&.{ .name = "tt.font", .y_size = 16 }) orelse return error.NoFont;
+    const plain_fallback = plain.fallback orelse return error.NoFallback;
+    try testing.expect(plain_fallback.tags == null);
+    try testing.expect(fontimage.find(plain_fallback.image, 'X') != null);
+
+    for ([_]*graphics.TextFont{ face, plain_tt, plain_ex, plain }) |one| gb.CloseFont(one);
 }
 
 test "revision 10: a size made from an outline with layout tables shapes its text; one without draws a glyph for each character" {
