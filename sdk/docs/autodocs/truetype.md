@@ -1460,13 +1460,16 @@ fn RenderFontImage(tb: *TrueTypeBase, outline: *truetype.Outline, rows: u32, ran
 
 1.0, ranges since 1.3, the limits since 1.4, fonts of cubic
 curves since 1.6, fonts of pictures since 1.7, heights fitted to the
-rows since 1.10. LVO -24.
+rows since 1.10, a size as the em (`TTSIZE_EM`) since 1.18. LVO -24.
 
 **INPUTS**
 
 - `outline` - what `OpenOutline` answered.
 - `rows` - how tall a line is, 1 to 4096: the font's ascender to its
-  descender is scaled to this.
+  descender is scaled to this. Or, with `TTSIZE_EM` or'd in, the em
+  in 64ths of a pixel: the glyphs are scaled so that an em is that
+  many pixels, and the line is the ascender and the descender each
+  rounded to whole pixels, as Chrome rounds them - 1 to 4096 rows.
 - `ranges` - the characters to render, as code points: `count` ranges,
   sorted, none overlapping another.
 - `count` - how many ranges.
@@ -1477,7 +1480,7 @@ A font image of coverage (`alpha4`), or of colour (`rgba32`) for a
 font of colour pictures, sound and ready for `AddFont`: every
 character of the ranges the font has a glyph for, and the font's
 missing glyph as the default character, under `fontimage.MISSING`.
-Null for a height of 0 or more than 4096, a font with neither
+Null for a line of no rows or of more than 4096, a font with neither
 outlines nor pictures, ranges out of order or past the last code
 point, an image of more than a gigabyte, or no memory.
 
@@ -1488,7 +1491,8 @@ that graphics draws it as its base letter where the image has that
 (`Ā` as `A`) and as the missing glyph otherwise; the image's own
 ranges are the runs of characters it has.
 
-Every glyph is its outline scaled so that the line is `rows` tall,
+Every glyph is its outline scaled so that the line is `rows` tall -
+or an em the size asked -,
 the curves - quadratic or cubic - made lines within a third of a
 pixel, and each pixel given how much of it the outline covers, in
 fifteenths.
@@ -1570,7 +1574,8 @@ fn RenderGlyph(tb: *TrueTypeBase, outline: *truetype.Outline, glyph: u32, rows: 
 **SINCE**
 
 1.5, fonts of cubic curves since 1.6, fonts of pictures since
-1.7, heights fitted to the rows since 1.10. LVO -64.
+1.7, heights fitted to the rows since 1.10, a size as the em
+(`TTSIZE_EM`) since 1.18. LVO -64.
 
 **INPUTS**
 
@@ -1578,7 +1583,8 @@ fn RenderGlyph(tb: *TrueTypeBase, outline: *truetype.Outline, glyph: u32, rows: 
 - `glyph` - the glyph's number: from `GlyphIndex`, `GlyphVariant`, or
   a shaped run.
 - `rows` - how tall a line is, 1 to 4096: the font's ascender to its
-  descender is scaled to this.
+  descender is scaled to this. Or, with `TTSIZE_EM` or'd in, the em
+  in 64ths of a pixel, as `RenderFontImage` takes it.
 - `image` - the caller's bytes for the pixels and how many there are;
   the rest of it is set.
 
@@ -1591,7 +1597,7 @@ fn RenderGlyph(tb: *TrueTypeBase, outline: *truetype.Outline, glyph: u32, rows: 
   bytes they take and `glyph` is set, and nothing is written.
 - `TRUETYPEERR_GLYPH` - no glyph of that number, or a font with
   neither outlines nor pictures.
-- `TRUETYPEERR_ROWS` - a height of 0 or more than 4096.
+- `TRUETYPEERR_ROWS` - a line of no rows or of more than 4096.
 - `TRUETYPEERR_NOMEM` - no memory to render it in.
 
 With every answer but the first two, `size` is 0 and `glyph` is a

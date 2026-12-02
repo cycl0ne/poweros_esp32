@@ -64,20 +64,20 @@ pub const Placed = struct {
 /// Where the picture of `glyph` goes at `scale`; null for a glyph
 /// without one, a picture of no pixels, or one out of reach.
 pub fn boxOf(font: *const Font, glyph: u32, scale: _render.Scale) ?Placed {
-    const picture = _strike.pictureOf(font, glyph, scale.rows) orelse return null;
-    return place(font, &picture, scale);
+    const picture = _strike.pictureAt(font, glyph, scale.em) orelse return null;
+    return place(&picture, scale);
 }
 
-fn place(font: *const Font, picture: *const Picture, scale: _render.Scale) ?Placed {
+fn place(picture: *const Picture, scale: _render.Scale) ?Placed {
     const m = picture.metrics;
     if (m.width == 0 or m.rows == 0) return null;
     // The line's em over the strike's, in 64 bits: exactly 1 where the
     // two are the same.
-    const line: f64 = @floatFromInt(@as(u64, scale.rows) * font.units_per_em);
-    const span: f64 = @floatFromInt(font.ascender - font.descender);
+    const line: f64 = @floatFromInt(scale.em.num);
+    const span: f64 = @floatFromInt(scale.em.den);
     const across: f32 = @floatCast(line / (span * @as(f64, @floatFromInt(picture.strike.ppem_x))));
     const down: f32 = @floatCast(line / (span * @as(f64, @floatFromInt(picture.strike.ppem_y))));
-    const baseline = @floor(scale.ascender * scale.factor + 0.5);
+    const baseline: f32 = @floatFromInt(scale.baseline_row);
     const x0 = @as(f32, @floatFromInt(m.left)) * across;
     const x1 = x0 + @as(f32, @floatFromInt(m.width)) * across;
     const y0 = baseline - @as(f32, @floatFromInt(m.top)) * down;
@@ -107,8 +107,8 @@ fn place(font: *const Font, picture: *const Picture, scale: _render.Scale) ?Plac
 /// what `boxOf` said before the picture was read. `out` as it came for a
 /// glyph without a picture; null only without memory.
 pub fn render(sys: *ExecBase, font: *const Font, glyph: u32, scale: _render.Scale, out: _render.Rendered) ?_render.Rendered {
-    const picture = _strike.pictureOf(font, glyph, scale.rows) orelse return out;
-    const placed = place(font, &picture, scale) orelse return out;
+    const picture = _strike.pictureAt(font, glyph, scale.em) orelse return out;
+    const placed = place(&picture, scale) orelse return out;
     const colour = font.strikes.colour;
     const each: u32 = if (colour) 4 else 1;
     const m = picture.metrics;

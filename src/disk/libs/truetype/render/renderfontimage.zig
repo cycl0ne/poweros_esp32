@@ -21,12 +21,15 @@ const _render = @import("_render.zig");
 ///
 /// SINCE: 1.0, ranges since 1.3, the limits since 1.4, fonts of cubic
 /// curves since 1.6, fonts of pictures since 1.7, heights fitted to the
-/// rows since 1.10. LVO -24.
+/// rows since 1.10, a size as the em (`TTSIZE_EM`) since 1.18. LVO -24.
 ///
 /// INPUTS:
 /// - `outline` - what `OpenOutline` answered.
 /// - `rows` - how tall a line is, 1 to 4096: the font's ascender to its
-///   descender is scaled to this.
+///   descender is scaled to this. Or, with `TTSIZE_EM` or'd in, the em
+///   in 64ths of a pixel: the glyphs are scaled so that an em is that
+///   many pixels, and the line is the ascender and the descender each
+///   rounded to whole pixels, as Chrome rounds them - 1 to 4096 rows.
 /// - `ranges` - the characters to render, as code points: `count` ranges,
 ///   sorted, none overlapping another.
 /// - `count` - how many ranges.
@@ -36,7 +39,7 @@ const _render = @import("_render.zig");
 /// font of colour pictures, sound and ready for `AddFont`: every
 /// character of the ranges the font has a glyph for, and the font's
 /// missing glyph as the default character, under `fontimage.MISSING`.
-/// Null for a height of 0 or more than 4096, a font with neither
+/// Null for a line of no rows or of more than 4096, a font with neither
 /// outlines nor pictures, ranges out of order or past the last code
 /// point, an image of more than a gigabyte, or no memory.
 ///
@@ -46,7 +49,8 @@ const _render = @import("_render.zig");
 /// (`Ā` as `A`) and as the missing glyph otherwise; the image's own
 /// ranges are the runs of characters it has.
 ///
-/// Every glyph is its outline scaled so that the line is `rows` tall,
+/// Every glyph is its outline scaled so that the line is `rows` tall -
+/// or an em the size asked -,
 /// the curves - quadratic or cubic - made lines within a third of a
 /// pixel, and each pixel given how much of it the outline covers, in
 /// fifteenths.
@@ -112,7 +116,7 @@ const _render = @import("_render.zig");
 pub fn RenderFontImage(tb: *TrueTypeBase, outline: *truetype.Outline, rows: u32, ranges: [*]const truetype.CodeRange, count: u32) ?*FontImage {
     const sys = tb.sys_base;
     const font: *const _outline.Font = @ptrCast(@alignCast(outline));
-    if (rows == 0 or rows > _render.most_rows) return null;
+    const scale = _render.scaleOf(font, rows) orelse return null;
     if (!_outline.hasOutlines(font) and !_outline.hasPictures(font)) return null;
     const kind = _render.kindOf(font);
     const asked = ranges[0..count];
@@ -139,8 +143,6 @@ pub fn RenderFontImage(tb: *TrueTypeBase, outline: *truetype.Outline, rows: u32,
     // The missing glyph after them all, a run of its own.
     const glyph_count = have + 1;
     const range_count = runs + 1;
-
-    const scale = _render.scaleOf(font, rows);
 
     var work = _render.Work.init(sys, font) orelse return null;
     defer work.deinit(sys);
@@ -224,13 +226,11 @@ pub fn RenderFontImage(tb: *TrueTypeBase, outline: *truetype.Outline, rows: u32,
     const zero = glyphs[zero_at orelse 0].advance;
     // The baseline within the line, whatever the font says its ascender
     // is.
-    const line: f32 = @floatFromInt(rows);
-    const baseline = @min(@max(@floor(scale.ascender * scale.factor + 0.5), 0), line);
     const header: *FontImage = @ptrCast(block);
     header.* = .{
         .size = size,
-        .height = @intCast(rows),
-        .baseline = @intFromFloat(baseline),
+        .height = @intCast(scale.rows),
+        .baseline = @intCast(scale.baseline_row),
         .x_size = @intCast(@max(zero, 1)),
         .max_width = @intCast(max_width),
         .style = font.style,
