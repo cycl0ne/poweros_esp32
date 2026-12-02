@@ -331,8 +331,8 @@ const View = view_zig.View;
 const Point = shapes.Point;
 
 pub const COMMAND_NAME = "Paint";
-const VERSION = "1.15";
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (21.11.2026)\r\n";
+const VERSION = "1.16";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (02.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while the window is active, and the own
 /// screen's title.
@@ -5891,7 +5891,10 @@ const App = struct {
             .{ .tag = sc.SA_BarHeight, .data = @intFromPtr(&bar_height) },
             .{},
         });
-        const top = bar_height + 1;
+        // Right under the bar, whose height counts its trim line: on its
+        // own screen the window is on the top and bottom edges, and is
+        // sized with the screen when the screen is made another size.
+        const top = bar_height;
         const place_tags = if (gui.own) [_]TagItem{
             .{ .tag = wn.WA_Left, .data = 0 },
             .{ .tag = wn.WA_Top, .data = top },
