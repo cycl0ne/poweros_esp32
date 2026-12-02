@@ -84,6 +84,7 @@ pub const HostStyler = struct {
             .dark = s.dark,
             .dpi = s.dpi,
             .font_size = s.font_size,
+            .monospace_size = s.monospace_size,
             .quirks = s.quirks,
             .palette = s.palette,
             .font_hook = s.font_hook,

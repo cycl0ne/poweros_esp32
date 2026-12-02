@@ -112,7 +112,7 @@ pub const CSSBase = opaque {
         return libraries.call(self, LVO.DisposeDeclarations, Fn.DisposeDeclarations, .{declarations});
     }
 
-    /// A cascade for a screen (CSSA_Width, CSSA_Height, CSSA_Scheme, CSSA_Dpi, CSSA_FontSize, CSSA_Palette, CSSA_FontHook, CSSA_Quirks, CSSA_Language); null without the memory.
+    /// A cascade for a screen (CSSA_Width, CSSA_Height, CSSA_Scheme, CSSA_Dpi, CSSA_FontSize, CSSA_MonospaceSize, CSSA_Palette, CSSA_FontHook, CSSA_Quirks, CSSA_Language); null without the memory.
     pub fn CreateCascadeTagList(self: *CSSBase, tags: ?[*]const utility.TagItem) ?*css.Cascade {
         return libraries.call(self, LVO.CreateCascadeTagList, Fn.CreateCascadeTagList, .{tags});
     }

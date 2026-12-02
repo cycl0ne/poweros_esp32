@@ -112,6 +112,8 @@ pub const Settings = struct {
     dark: bool = false,
     dpi: f32 = 96,
     font_size: f32 = 16,
+    /// `medium` for a text in `monospace` alone, as browsers keep it.
+    monospace_size: f32 = 13,
     quirks: bool = false,
     palette: ?*const css.Palette = null,
     font_hook: ?*const css.FontHook = null,

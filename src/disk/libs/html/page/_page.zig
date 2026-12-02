@@ -44,9 +44,9 @@ const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 
 /// The first revisions with what a page takes: css.library's
-/// `AddSelector` and the rest of 1.3, diskfont.library's faces at an em
-/// (1.17), graphics.library's fonts described by tags (0.59).
-pub const CSS_REVISION = 3;
+/// `monospace` size (1.4), diskfont.library's faces at an em (1.17),
+/// graphics.library's fonts described by tags (0.59).
+pub const CSS_REVISION = 4;
 pub const DISKFONT_REVISION = 17;
 pub const GRAPHICS_REVISION = 59;
 
@@ -205,13 +205,14 @@ fn disposeDeclarations(context: *anyopaque, d: *css.Declarations) void {
 }
 
 /// A cascade's tags from what the page is styled for.
-fn cascadeTags(settings: *const seam.Settings, tags: *[9]utility.TagItem) void {
+fn cascadeTags(settings: *const seam.Settings, tags: *[10]utility.TagItem) void {
     tags.* = .{
         .{ .tag = css.CSSA_Width, .data = @intFromFloat(@max(0, settings.width)) },
         .{ .tag = css.CSSA_Height, .data = @intFromFloat(@max(0, settings.height)) },
         .{ .tag = css.CSSA_Scheme, .data = @intFromEnum(if (settings.dark) css.Scheme.dark else css.Scheme.light) },
         .{ .tag = css.CSSA_Dpi, .data = @intFromFloat(@max(1, settings.dpi)) },
         .{ .tag = css.CSSA_FontSize, .data = @intFromFloat(@max(1, settings.font_size)) },
+        .{ .tag = css.CSSA_MonospaceSize, .data = @intFromFloat(@max(1, settings.monospace_size)) },
         .{ .tag = css.CSSA_Quirks, .data = @intFromBool(settings.quirks) },
         if (settings.palette) |p| .{ .tag = css.CSSA_Palette, .data = @intFromPtr(p) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
         if (settings.font_hook) |f| .{ .tag = css.CSSA_FontHook, .data = @intFromPtr(f) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
@@ -220,7 +221,7 @@ fn cascadeTags(settings: *const seam.Settings, tags: *[9]utility.TagItem) void {
 }
 
 fn createCascade(context: *anyopaque, settings: *const seam.Settings) ?*css.Cascade {
-    var tags: [9]utility.TagItem = undefined;
+    var tags: [10]utility.TagItem = undefined;
     cascadeTags(settings, &tags);
     return cssOf(context).CreateCascadeTagList(&tags);
 }
@@ -249,7 +250,7 @@ fn leave(context: *anyopaque, c: *css.Cascade) void {
     cssOf(context).LeaveElement(c);
 }
 fn reset(context: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) void {
-    var tags: [9]utility.TagItem = undefined;
+    var tags: [10]utility.TagItem = undefined;
     cascadeTags(settings, &tags);
     cssOf(context).ResetCascade(c, &tags);
 }

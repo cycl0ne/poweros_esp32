@@ -15,7 +15,7 @@ const CSSBase = _base.CSSBase;
 /// fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css.Cascade
 /// ```
 ///
-/// SINCE: 1.0. LVO -44.
+/// SINCE: 1.0, `CSSA_MonospaceSize` since 1.4. LVO -44.
 ///
 /// INPUTS:
 /// - `tags` - what the page is shown on:
@@ -27,6 +27,9 @@ const CSSBase = _base.CSSBase;
 ///     pixel), for `resolution`.
 ///   - `CSSA_FontSize` - `medium` in pixels (16), what `rem` and `em`
 ///     come to at the root.
+///   - `CSSA_MonospaceSize` - `medium` in pixels for a text whose
+///     `font-family` is `monospace` alone (13), as browsers keep it: a
+///     `<pre>` on a page that sets no size is 13 pixels.
 ///   - `CSSA_Palette` - the system's colours, a `*const css.Palette`, for
 ///     `Canvas`, `LinkText` and the rest; the library's own without it.
 ///   - `CSSA_FontHook` - a `*const css.FontHook`, which the cascade asks

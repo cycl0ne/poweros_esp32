@@ -64,6 +64,11 @@ pub const Context = struct {
     root: ?*const css.Style = null,
     /// `medium`, in pixels.
     medium: f64 = 16,
+    /// `medium` for a text in `monospace` alone, in pixels.
+    monospace: f64 = 13,
+    /// The document is in quirks mode: the keywords' sizes are the old
+    /// browsers'.
+    quirks: bool = false,
     /// The viewport, in CSS pixels.
     viewport: [2]f64 = .{ 1024, 768 },
     font_hook: ?*const css.FontHook = null,
@@ -196,7 +201,49 @@ pub const Builder = struct {
             inline else => |g| std.mem.asBytes(&@field(initial, @tagName(g))),
         };
         @memcpy(b.bytes(slot.group)[slot.offset..][0..slot.size], from[slot.offset..][0..slot.size]);
-        if (b.context.parent == null and slot.group == .font and property == properties.id("font-size")) b.font.size = @floatCast(b.context.medium);
+        if (slot.group == .font and property == properties.id("font-size")) {
+            // `medium`, for the family the element has.
+            b.font.size_keyword = 4;
+            b.font.size_absolute = false;
+            b.font.size = @floatCast(b.keywordSize(4));
+            b.metrics = null;
+        }
+    }
+
+    /// The size of the keyword `keyword` (1 for `xx-small` to 8 for
+    /// `xxx-large`) for the element's family, as Blink has it: from its
+    /// tables for a `medium` of 9 to 16 pixels - in quirks mode the old
+    /// browsers' -, and in proportion to `medium` past them.
+    fn keywordSize(b: *const Builder, keyword: u8) f64 {
+        const medium = if (isMonospace(&b.font)) b.context.monospace else b.context.medium;
+        const row = @round(medium);
+        if (row >= 9 and row <= 16) {
+            const table = if (b.context.quirks) &quirks_sizes else &strict_sizes;
+            return table[@as(usize, @intFromFloat(row)) - 9][keyword - 1];
+        }
+        return @max(size_factors[keyword - 1] * medium, 6);
+    }
+
+    /// What browsers do to a size not in absolute units when the family
+    /// turns to `monospace` alone or from it, between an element and its
+    /// parent - given in `em` or `%`, or taken from the parent: a
+    /// keyword's is the keyword's for the new family, any other is
+    /// scaled by the two `medium`s. So `<pre>` and `<code>` are 13
+    /// pixels on a page of 16 that sets no size of its own, and 16 again
+    /// in a font of another family inside them.
+    pub fn settleFontSize(b: *Builder) void {
+        if (b.font.size_absolute) return;
+        const was = if (b.context.parent) |p| isMonospace(p.font) else false;
+        const now = isMonospace(&b.font);
+        if (was == now) return;
+        if (b.font.size_keyword != 0) {
+            b.font.size = @floatCast(b.keywordSize(b.font.size_keyword));
+        } else if (b.context.medium > 0 and b.context.monospace > 0) {
+            const ratio = b.context.monospace / b.context.medium;
+            const size: f64 = b.font.size;
+            b.font.size = @floatCast(if (now) size * ratio else size / ratio);
+        }
+        b.metrics = null;
     }
 
     fn bytes(b: *Builder, group: Group) []u8 {
@@ -1132,22 +1179,72 @@ fn fontFamily(b: *Builder, s: Source) Error!void {
     b.metrics = null;
 }
 
-/// The sizes of `xx-small` to `xxx-large` as the browsers keep them for
-/// a `medium` of 16 pixels, and so in proportion to another.
-const absolute_sizes = [_]struct { []const u8, f64 }{
-    .{ "xx-small", 9 }, .{ "x-small", 10 }, .{ "small", 13 },    .{ "medium", 16 },
-    .{ "large", 18 },   .{ "x-large", 24 }, .{ "xx-large", 32 }, .{ "xxx-large", 48 },
+/// `xx-small` to `xxx-large`, 1 to 8.
+const size_keywords = [_][]const u8{ "xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large" };
+
+/// The keywords' sizes as Blink keeps them for a `medium` of 9 to 16
+/// pixels, a row each: Mozilla's and MacIE's, and in quirks mode the
+/// old browsers' for the legacy `<font size>`.
+const strict_sizes = [8][8]f64{
+    .{ 9, 9, 9, 9, 11, 14, 18, 27 },
+    .{ 9, 9, 9, 10, 12, 15, 20, 30 },
+    .{ 9, 9, 10, 11, 13, 17, 22, 33 },
+    .{ 9, 9, 10, 12, 14, 18, 24, 36 },
+    .{ 9, 10, 12, 13, 16, 20, 26, 39 },
+    .{ 9, 10, 12, 14, 17, 21, 28, 42 },
+    .{ 9, 10, 13, 15, 18, 23, 30, 45 },
+    .{ 9, 10, 13, 16, 18, 24, 32, 48 },
 };
+const quirks_sizes = [8][8]f64{
+    .{ 9, 9, 9, 9, 11, 14, 18, 28 },
+    .{ 9, 9, 9, 10, 12, 15, 20, 31 },
+    .{ 9, 9, 9, 11, 13, 17, 22, 34 },
+    .{ 9, 9, 10, 12, 14, 18, 24, 37 },
+    .{ 9, 9, 10, 13, 16, 20, 26, 40 },
+    .{ 9, 9, 11, 14, 17, 21, 28, 42 },
+    .{ 9, 10, 12, 15, 17, 23, 30, 45 },
+    .{ 9, 10, 13, 16, 18, 24, 32, 48 },
+};
+/// Past the tables, in proportion to `medium`, never below 6 pixels.
+const size_factors = [8]f64{ 0.60, 0.75, 0.89, 1.0, 1.2, 1.5, 2.0, 3.0 };
+
+/// A family of `monospace` alone, which browsers give a `medium` of its
+/// own; `monospace, monospace` is not.
+fn isMonospace(font: *const css.Font) bool {
+    return font.family_count == 1 and font.families[0].generic == .monospace;
+}
+
+/// Whether a size given in `m` is as absolute as the parent's, as Blink
+/// has it: a percentage, or a length in a font's units other than
+/// `rem`. Any other length is absolute, and so is a calculation,
+/// whatever is in it.
+fn relativeSize(s: Source, m: Match) bool {
+    if (m.is_calc) return false;
+    const t = token(s, m);
+    if (t.kind == .percentage) return true;
+    if (t.kind != .dimension) return false;
+    const unit = values_module.unitOf(s.values.string(t.value)) orelse return false;
+    const at = @intFromEnum(unit);
+    return unit != .rem and at >= @intFromEnum(Unit.em) and at <= @intFromEnum(Unit.rlh);
+}
 
 fn fontSize(b: *Builder, s: Source) Error!void {
-    const parent: f64 = if (b.context.parent) |p| p.font.size else b.context.medium;
+    const parent_font: ?*const css.Font = if (b.context.parent) |p| p.font else null;
+    const parent: f64 = if (parent_font) |f| f.size else b.context.medium;
+    const parent_absolute = if (parent_font) |f| f.size_absolute else false;
     const m = s.matches[0];
     var px: f64 = parent;
+    var keyword: u8 = 0;
+    var absolute = parent_absolute;
     if (m.node.kind == .keyword) {
         const word = m.node.text;
-        for (absolute_sizes) |entry| if (std.ascii.eqlIgnoreCase(word, entry[0])) {
-            px = entry[1] * b.context.medium / 16;
-        };
+        for (size_keywords, 1..) |name, k| {
+            if (std.ascii.eqlIgnoreCase(word, name)) keyword = @intCast(k);
+        }
+        if (keyword != 0) {
+            px = b.keywordSize(keyword);
+            absolute = false;
+        }
         if (std.ascii.eqlIgnoreCase(word, "larger")) px = parent * 1.2;
         if (std.ascii.eqlIgnoreCase(word, "smaller")) px = parent / 1.2;
         if (std.ascii.eqlIgnoreCase(word, "math")) px = parent;
@@ -1159,8 +1256,11 @@ fn fontSize(b: *Builder, s: Source) Error!void {
             .percentage, .both => lp.px + lp.percent * parent / 100,
             .expression => calcValue(lp.expression.?, parent, b.context.memory),
         };
+        absolute = parent_absolute or !relativeSize(s, m);
     }
     b.font.size = @floatCast(@max(px, 0));
+    b.font.size_keyword = keyword;
+    b.font.size_absolute = absolute;
     b.metrics = null;
 }
 
@@ -2329,4 +2429,93 @@ test "a child inherits" {
     try testing.expectEqual(@as(u32, 0xFF00FF00), child.painting.fill.colour.argb);
     try applyText(&child, "margin-top", "inherit");
     try testing.expectEqual(css.SizeKind.length_percentage, child.edges.margin[0].kind);
+}
+
+/// A builder's groups as a style, for a child to inherit from.
+fn styleOfBuilder(b: *Builder) css.Style {
+    return .{
+        .font = &b.font,
+        .text = &b.text,
+        .list = &b.list,
+        .painting = &b.painting,
+        .box = &b.box,
+        .edges = &b.edges,
+        .position = &b.position,
+        .background = &b.background,
+        .shape = &b.shape,
+        .generated = &b.generated,
+        .custom = &.{},
+    };
+}
+
+/// An element's font size, its family and size given as the cascade
+/// gives them - the family first, then the size, then settled.
+fn sizeIn(context: *const Context, family: ?[]const u8, size: ?[]const u8) !Builder {
+    var b = Builder.init(context);
+    if (family) |f| try applyText(&b, "font-family", f);
+    if (size) |s| try applyText(&b, "font-size", s);
+    b.settleFontSize();
+    return b;
+}
+
+test "monospace alone: 13 pixels where the size is the browser's, kept where the page set one (E27)" {
+    var arena = TestArena{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer arena.arena.deinit();
+    const memory = arena.memory();
+    const root_context = Context{ .memory = memory };
+    var root = try sizeIn(&root_context, null, null);
+    try testing.expectEqual(@as(f32, 16), root.font.size);
+    const page = styleOfBuilder(&root);
+    const in_page = Context{ .memory = memory, .parent = &page, .root = &page };
+
+    // <pre>: the family alone, the size taken: medium for monospace.
+    var pre = try sizeIn(&in_page, "monospace", null);
+    try testing.expectEqual(@as(f32, 13), pre.font.size);
+    // Given in em: in proportion, then scaled; a keyword: the monospace
+    // row of the table.
+    try testing.expectEqual(@as(f32, 13), (try sizeIn(&in_page, "monospace", "1em")).font.size);
+    try testing.expectEqual(@as(f32, 12), (try sizeIn(&in_page, "monospace", "small")).font.size);
+    try testing.expectEqual(@as(f32, 13), (try sizeIn(&in_page, "monospace", "initial")).font.size);
+    try testing.expectEqual(@as(f32, 13), (try sizeIn(&in_page, "monospace", "100%")).font.size);
+    // The root's line, `normal`: 19.2 pixels, and so 15.6.
+    try testing.expectEqual(@as(f32, 15.6), (try sizeIn(&in_page, "monospace", "1rlh")).font.size);
+    // Absolute: as given - a length in pixels, `rem`, and a calculation
+    // even of `em`, as Blink has them.
+    try testing.expectEqual(@as(f32, 16), (try sizeIn(&in_page, "monospace", "16px")).font.size);
+    try testing.expectEqual(@as(f32, 16), (try sizeIn(&in_page, "monospace", "1rem")).font.size);
+    try testing.expectEqual(@as(f32, 18), (try sizeIn(&in_page, "monospace", "calc(1em + 2px)")).font.size);
+    try testing.expectEqual(@as(f32, 12), (try sizeIn(&in_page, "monospace", "calc(10px + 2px)")).font.size);
+    // Not alone: the page's medium.
+    try testing.expectEqual(@as(f32, 16), (try sizeIn(&in_page, "monospace, monospace", null)).font.size);
+    try testing.expectEqual(@as(f32, 16), (try sizeIn(&in_page, "Courier, monospace", null)).font.size);
+    try testing.expectEqual(@as(f32, 13), (try sizeIn(&in_page, null, "small")).font.size);
+
+    // Inside <pre>: twice its size in em, and another family back at 16.
+    const pre_style = styleOfBuilder(&pre);
+    const in_pre = Context{ .memory = memory, .parent = &pre_style, .root = &page };
+    try testing.expectEqual(@as(f32, 26), (try sizeIn(&in_pre, null, "2em")).font.size);
+    try testing.expectEqual(@as(f32, 15.6), (try sizeIn(&in_pre, null, "larger")).font.size);
+    try testing.expectEqual(@as(f32, 16), (try sizeIn(&in_pre, "serif", null)).font.size);
+    try testing.expectEqual(@as(f32, 16), (try sizeIn(&in_pre, "serif", "1em")).font.size);
+
+    // A page that sets its size in pixels keeps it in monospace too.
+    var sized = try sizeIn(&root_context, null, "20px");
+    const sized_style = styleOfBuilder(&sized);
+    const in_sized = Context{ .memory = memory, .parent = &sized_style, .root = &sized_style };
+    try testing.expectEqual(@as(f32, 20), (try sizeIn(&in_sized, "monospace", null)).font.size);
+    try testing.expectEqual(@as(f32, 20), (try sizeIn(&in_sized, "monospace", "1em")).font.size);
+
+    // The root in monospace, another monospace medium, quirks mode's
+    // table, and a medium past the tables.
+    try testing.expectEqual(@as(f32, 13), (try sizeIn(&root_context, "monospace", null)).font.size);
+    const fifteen = Context{ .memory = memory, .monospace = 15, .parent = &page, .root = &page };
+    try testing.expectEqual(@as(f32, 15), (try sizeIn(&fifteen, "monospace", null)).font.size);
+    const quirky = Context{ .memory = memory, .quirks = true, .parent = &page, .root = &page };
+    try testing.expectEqual(@as(f32, 10), (try sizeIn(&quirky, "monospace", "small")).font.size);
+    try testing.expectEqual(@as(f32, 13), (try sizeIn(&quirky, null, "small")).font.size);
+    const twenty = Context{ .memory = memory, .medium = 20 };
+    try testing.expectEqual(@as(f32, 12), (try sizeIn(&twenty, null, "xx-small")).font.size);
+    try testing.expectEqual(@as(f32, 40), (try sizeIn(&twenty, null, "xx-large")).font.size);
+    const eight = Context{ .memory = memory, .medium = 8 };
+    try testing.expectEqual(@as(f32, 6), (try sizeIn(&eight, null, "xx-small")).font.size);
 }

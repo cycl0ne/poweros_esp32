@@ -103,6 +103,10 @@ pub const CSSA_Quirks = CSSA_Dummy + 13;
 /// root names none (HTTP's `Content-Language`, `[*:0]const u8`), for
 /// `:lang()`; it must last as long as the cascade.
 pub const CSSA_Language = CSSA_Dummy + 14;
+/// CreateCascadeTagList, ResetCascade: `medium`'s size in pixels for a
+/// text whose `font-family` is `monospace` alone (13), which browsers
+/// keep apart from `CSSA_FontSize`. Since 1.4.
+pub const CSSA_MonospaceSize = CSSA_Dummy + 15;
 
 /// Whose sheet: the system's (the user agent's), the user's, or the
 /// page's (the author's).
@@ -513,6 +517,13 @@ pub const Font = extern struct {
     variant_alternates: ?[*:0]const u8 = null,
     variation_count: u32 = 0,
     variations: ?[*]const AxisSetting = null,
+    /// How the size was given, for what an element that takes it takes
+    /// when its family turns to `monospace` alone or from it: which of
+    /// `xx-small` to `xxx-large` it is, 1 to 8 (0 for none), and whether
+    /// it is in absolute units (`px`, `pt`, `vw` ...) or in proportion to
+    /// a size that is. Since 1.4.
+    size_keyword: u8 = 4,
+    size_absolute: bool = false,
 };
 
 pub const Direction = enum(u8) { ltr, rtl };

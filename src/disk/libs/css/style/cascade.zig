@@ -61,6 +61,8 @@ pub const Settings = struct {
     dpi: f64 = 96,
     /// `medium`, in pixels.
     font_size: f64 = 16,
+    /// `medium` for a text in `monospace` alone, in pixels.
+    monospace_size: f64 = 13,
     palette: ?*const css.Palette = null,
     font_hook: ?*const css.FontHook = null,
     quirks: bool = false,
@@ -1551,6 +1553,8 @@ pub const Cascade = struct {
             .parent = parent_style,
             .root = root_style,
             .medium = c.settings.font_size,
+            .monospace = c.settings.monospace_size,
+            .quirks = c.settings.quirks,
             .viewport = .{ c.settings.width, c.settings.height },
             .font_hook = c.settings.font_hook,
             .dark = c.settings.dark,
@@ -1573,7 +1577,12 @@ pub const Cascade = struct {
         try c.decide(.horizontal_tb, .ltr, &flow);
         for (flow) |property| try c.computeOne(&b, property, customs);
         try c.decide(b.text.writing_mode, b.text.direction, null);
-        for (early) |property| try c.computeOne(&b, property, customs);
+        for (early) |property| {
+            try c.computeOne(&b, property, customs);
+            // The size a family of `monospace` alone takes, before the
+            // line height and the units of the rest are worked out.
+            if (property == properties.id("font-size")) b.settleFontSize();
+        }
         // The registered properties the element declares computed as
         // their syntaxes say, now that its font and colour are known, and
         // those that name them put together again: what the rest of its
@@ -1802,6 +1811,8 @@ pub const Cascade = struct {
         var context = computed.Context{
             .memory = c.arena.memory(),
             .medium = c.settings.font_size,
+            .monospace = c.settings.monospace_size,
+            .quirks = c.settings.quirks,
             .viewport = .{ c.settings.width, c.settings.height },
             .dark = c.settings.dark,
             .palette = c.settings.palette,

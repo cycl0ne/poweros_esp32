@@ -27,8 +27,8 @@ pub const LIBRARY_VERSION = 1;
 /// walk that looks ahead, and MatchSelector answers it; ScopeElement:
 /// MatchSelector's `:scope` an element of the walk (html.library's
 /// QueryHTML).
-pub const LIBRARY_REVISION = 3;
-const BUILD_DATE = "01.12.2026";
+pub const LIBRARY_REVISION = 4;
+const BUILD_DATE = "02.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

@@ -22,7 +22,7 @@ bool ImportSheet(*css.Sheet sheet, u32 index, *css.Sheet imported)
 /// A declaration block given back. Null does nothing.
 void DisposeDeclarations(?*css.Declarations declarations)
 // Cascades
-/// A cascade for a screen (CSSA_Width, CSSA_Height, CSSA_Scheme, CSSA_Dpi, CSSA_FontSize, CSSA_Palette, CSSA_FontHook, CSSA_Quirks, CSSA_Language); null without the memory.
+/// A cascade for a screen (CSSA_Width, CSSA_Height, CSSA_Scheme, CSSA_Dpi, CSSA_FontSize, CSSA_MonospaceSize, CSSA_Palette, CSSA_FontHook, CSSA_Quirks, CSSA_Language); null without the memory.
 ?*css.Cascade CreateCascadeTagList(?[*]const utility.TagItem tags)
 /// A cascade and every style it made given back; its sheets stay the caller's. Null does nothing.
 void DisposeCascade(?*css.Cascade cascade)

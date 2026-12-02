@@ -220,6 +220,7 @@ pub fn settingsOf(tags: ?[*]const utility.TagItem, settings: style.cascade.Setti
         css.CSSA_Scheme => s.dark = item.data == @intFromEnum(css.Scheme.dark),
         css.CSSA_Dpi => s.dpi = if (item.data == 0) 96 else @floatFromInt(item.data),
         css.CSSA_FontSize => s.font_size = if (item.data == 0) 16 else @floatFromInt(item.data),
+        css.CSSA_MonospaceSize => s.monospace_size = if (item.data == 0) 13 else @floatFromInt(item.data),
         css.CSSA_Palette => s.palette = @ptrFromInt(item.data),
         css.CSSA_FontHook => s.font_hook = @ptrFromInt(item.data),
         css.CSSA_Quirks => s.quirks = item.data != 0,
