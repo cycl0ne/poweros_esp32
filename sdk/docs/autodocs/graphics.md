@@ -4937,7 +4937,8 @@ fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 
 **SINCE**
 
-0.4, `RPTAG_TextDirection` since 0.42. LVO -32.
+0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_BitMap` and
+`RPTAG_Surface` since 0.58. LVO -32.
 
 **INPUTS**
 
@@ -4951,6 +4952,9 @@ fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
     the text drawn through the RastPort reads, which a font that
     shapes its text is told. Text is drawn from the point to the
     right either way.
+  - `RPTAG_BitMap` (`*RtgBitMap`), `RPTAG_Surface` (`*Surface`) - the
+    buffer it draws into from then on: a board's, or plain memory.
+    Null is passed over.
 
   These are the same tags that make a RastPort, so what can be set at
   birth can be changed afterwards and is spelled the same way.
@@ -4967,16 +4971,26 @@ A pen is packed into the surface's format here, once, so that the
 drawing path never converts a colour - which is the whole reason a pen
 is set through a call rather than written into a field.
 
-The buffer cannot be changed. A RastPort draws into the one it was made
-on, and `RPTAG_BitMap`, `RPTAG_Surface` and `RPTAG_Board` are passed
-over here; make another RastPort for another buffer, which is cheap and
-is what double buffering wants anyway.
+Another buffer (`RPTAG_BitMap`, `RPTAG_Surface`) is for a RastPort
+that others hold and that has to follow what it draws on to a new
+buffer - a window's, when its screen moves to another display. Its
+pens are packed again in the new buffer's format, its clip is the
+whole of the new buffer - an `RPTAG_ClipRect` after it in the same
+list narrows that - and a batch open on its own buffer (`BeginDraw`)
+goes along: what the batch gathered in the old buffer is handed on
+now, and the new one is held until its `EndDraw`. A list of clip
+targets stays as it is: it is whoever made it's to change. Where the
+pens cannot be packed in the new buffer's format, nothing changes and
+the RastPort's error is `GERR_BAD_FORMAT`. `RPTAG_Board` is passed
+over: for a buffer of one's own, a RastPort of its own is cheap, and
+it is what double buffering wants.
 
 **CONTEXT**
 
-- Waits: no.
+- Waits: for the RastPort's lock (`RPTAG_Lock`), with `RPTAG_BitMap`
+  or `RPTAG_Surface`; else no.
 - Interrupts: no; it calls utility.library to walk the list.
-- Locks: none needed.
+- Locks: none needed; no spinlock may be held for another buffer.
 - Process: a Task will do.
 
 **OWNERSHIP**

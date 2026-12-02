@@ -21,17 +21,21 @@
 //!     program has answered the last (`pace`); the inside is
 //!     IDCMP_MOUSEBUTTONS. A move with nothing held
 //!     is IDCMP_MOUSEMOVE to the active window.
-//!   - a key: IDCMP_RAWKEY to the active window, unless it is a
-//!     right-Amiga shortcut of one of its menu items. Left-Amiga-M and
-//!     left-Amiga-N are the screens': M sends the front screen of the
-//!     pointer's display to the back, N brings the Workbench screen to the
-//!     front (`screenKey`), and no window gets either.
+//!   - a key: IDCMP_RAWKEY to the active window, unless it is a shortcut
+//!     of one of its menu items with the right command key. M and N with
+//!     the left command key are the screens': M sends the front screen of
+//!     the pointer's display to the back, with Shift to the next monitor,
+//!     N brings the Workbench screen to the front (`screenKey`), and no
+//!     window gets either.
 //!   - the menu button: the active window's menus (input/menus.zig), which
 //!     take every event until they are gone.
 //!   - the tick: IDCMP_INTUITICKS to the active window, one at a time.
 //!
 //! The mouse pointer is `pointer.zig`'s: it follows in the handler itself,
-//! and its picture follows the active window.
+//! and its picture follows the active window. It is on one display at a
+//! time: the handler moves it across the desk of displays
+//! (screen/_desk.zig) and names the board in each position it passes on,
+//! which tells intuition's task the display.
 //!
 //! Every message a window gets carries where the pointer is in the window's
 //! own coordinates, the qualifiers and the time of the event being handled.
@@ -44,6 +48,7 @@ const layers = sdk.layers;
 const ie = sdk.devices.inputevent;
 const input = sdk.devices.input;
 const timer = sdk.devices.timer;
+const rtg = sdk.rtg;
 const wn = sdk.intuition.windows;
 const TagItem = utility.TagItem;
 const InputEvent = ie.InputEvent;
@@ -57,12 +62,14 @@ const _gadget = @import("../gadget/_gadget.zig");
 const menus = @import("menus.zig");
 const verify = @import("verify.zig");
 const pointer = @import("pointer.zig");
+const _desk = @import("../screen/_desk.zig");
 const rq = sdk.intuition.requesters;
 const gadgetclass = @import("../classes/gadgetclass.zig");
 const _style = @import("../style/_style.zig");
 const gc = sdk.intuition.gadgetclass;
 const Object = sdk.intuition.Object;
 const _requester = @import("../requester/_requester.zig");
+const _move = @import("../screen/_move.zig");
 
 /// Where on the chain: above anything that wants what intuition leaves.
 const handler_pri = 50;
@@ -114,9 +121,11 @@ pub const State = extern struct {
     tail: u32 = 0,
     /// Where a mouse that says only how far it went has put the pointer:
     /// the handler's, which adds each distance to it, and starts it again
-    /// from every position a finger or another mouse gives.
+    /// from every position a finger or another mouse gives - on the
+    /// display of `mouse_board`, null until the first move.
     mouse_x: i32 = 0,
     mouse_y: i32 = 0,
+    mouse_board: ?*rtg.RtgBoard = null,
     events: [ring_size]InputEvent = undefined,
 
     /// The pointer on the screen `on` - the one at its line of the
@@ -125,9 +134,12 @@ pub const State = extern struct {
     /// qualifiers and time.
     x: i32 = 0,
     y: i32 = 0,
-    /// The pointer on the display, and the screen `x` and `y` are on.
+    /// The pointer on its display; the board of that display - the one
+    /// the last pointer event named, null before the first; and the
+    /// screen `x` and `y` are on.
     disp_x: i32 = 0,
     disp_y: i32 = 0,
+    disp_board: ?*rtg.RtgBoard = null,
     on: ?*Screen = null,
     qualifier: u32 = 0,
     time: timer.TimeVal = .{},
@@ -186,6 +198,9 @@ pub const State = extern struct {
     /// the first board (screen/_follow.zig).
     boards_mask: u32 = 0,
     boards_notify: ?*sdk.rtg.RtgNotify = null,
+    /// The signal the input task is woken with to look for monitors with
+    /// no screen (screen/_plain.zig): a screen closed or left a display.
+    plain_mask: u32 = 0,
     /// A gadget of a window that never takes the activation, pressed
     /// beside whatever has the input, and its window; and whether the
     /// release of a press it was done with at once is still to come.
@@ -225,8 +240,9 @@ fn stateOf(ib: *IntuitionBase) *State {
 /// the task told, and the list passed on - as it came but for the
 /// pointer's moves that were no place on a screen: a mouse's distance and
 /// a tablet's place go on as the IECLASS_NEWPOINTERPOS they made, in the
-/// front screen's pixels, so whoever is behind intuition in the chain
-/// reads every pointer the same way.
+/// display's pixels, so whoever is behind intuition in the chain
+/// reads every pointer the same way. Every position it passes on names
+/// the board it is on in `address`.
 fn handler(events: ?*InputEvent, data: ?*anyopaque) callconv(.c) ?*InputEvent {
     const ib: *IntuitionBase = @ptrCast(@alignCast(data.?));
     const st = stateOf(ib);
@@ -246,24 +262,23 @@ fn handler(events: ?*InputEvent, data: ?*anyopaque) callconv(.c) ?*InputEvent {
                 if (ev.code != ie.IECODE_WHEEL) {
                     if (ev.qualifier & ie.IEQUALIFIER_RELATIVEMOUSE == 0) continue;
                     placed(ev, relativeMove(ib, st, ev));
-                    pointer.moved(ib, ev.x, ev.y);
+                    pointer.moved(ib, st.mouse_board, ev.x, ev.y);
                     if (push(st, ev)) any = true;
                     continue;
                 }
             },
             // The pointer follows at once, on its own task, while
             // intuition's may be busy. A tablet's place is put on the
-            // front screen first, and passed on in its pixels.
+            // pointer's display first, and passed on in its pixels.
             ie.IECLASS_NEWPOINTERPOS => {
                 if (ev.subclass == ie.IESUBCLASS_TABLET) {
                     placed(ev, tabletMove(ib, st, ev));
-                    pointer.moved(ib, ev.x, ev.y);
+                    pointer.moved(ib, st.mouse_board, ev.x, ev.y);
                     if (push(st, ev)) any = true;
                     continue;
                 }
-                st.mouse_x = ev.x;
-                st.mouse_y = ev.y;
-                pointer.moved(ib, ev.x, ev.y);
+                placeAt(ib, st, ev);
+                pointer.moved(ib, st.mouse_board, ev.x, ev.y);
             },
             else => if (!forTask(ev.class)) continue,
         }
@@ -299,16 +314,17 @@ fn placed(ev: *InputEvent, at: InputEvent) void {
     ev.next = next;
 }
 
-/// The rightmost and lowest pixel the pointer reaches: the front
-/// screen's, down to its bottom edge where it is pulled down.
-fn pointerLimits(ib: *IntuitionBase) Reach {
-    const first = ib.screen_list.head;
-    if (first == null or first.?.succ == null) return .{ .right = 0, .bottom = 0 };
-    const front: *Screen = @ptrCast(@alignCast(first.?));
-    return reachOf(front.top, front.width, front.height, @intCast(front.board.info.height));
+/// The rightmost and lowest pixel of its display the pointer reaches
+/// with `front` in front there: the screen as the display shows it -
+/// scaled, where its buffer is not the display's width - down to its
+/// bottom edge where it is pulled down. What the desk keeps for each
+/// display (screen/_desk.zig).
+pub fn reachOn(front: *const Screen) Reach {
+    const shown = _kscreen.shownAt(front);
+    return reachOf(front.top, shown.toGlass(front.width), shown.toGlass(front.height), @intCast(front.display.board.info.height));
 }
 
-const Reach = struct { right: i32, bottom: i32 };
+pub const Reach = struct { right: i32, bottom: i32 };
 
 /// The pointer's reach on a front screen `width` by `height` whose top
 /// edge is at display line `top`, on a display `glass` lines high: down
@@ -322,12 +338,15 @@ fn reachOf(top: i32, width: i32, height: i32, glass: i32) Reach {
 }
 
 /// A tablet's place as the pointer position it makes: as far across the
-/// pointer's reach as it is across the tablet, the button it carries
-/// kept. On input.device's task.
-fn tabletMove(ib: *IntuitionBase, st: *State, ev: *const InputEvent) InputEvent {
-    const limits = pointerLimits(ib);
-    st.mouse_x = tabletAcross(ev.x, limits.right);
-    st.mouse_y = tabletAcross(ev.y, limits.bottom);
+/// pointer's reach on its display as it is across the tablet, the button
+/// it carries kept. On input.device's task.
+pub fn tabletMove(ib: *IntuitionBase, st: *State, ev: *const InputEvent) InputEvent {
+    var desk: _desk.Desk = undefined;
+    _desk.copy(ib, &desk);
+    const here: _desk.Place = if (desk.count != 0) desk.places[_desk.placeOf(&desk, st.mouse_board) orelse 0] else .{};
+    st.mouse_board = here.board;
+    st.mouse_x = tabletAcross(ev.x, here.right);
+    st.mouse_y = tabletAcross(ev.y, here.bottom);
     return .{
         .class = ie.IECLASS_NEWPOINTERPOS,
         .code = ev.code,
@@ -335,6 +354,7 @@ fn tabletMove(ib: *IntuitionBase, st: *State, ev: *const InputEvent) InputEvent 
         .x = st.mouse_x,
         .y = st.mouse_y,
         .time = ev.time,
+        .address = st.mouse_board,
     };
 }
 
@@ -345,14 +365,30 @@ pub fn tabletAcross(value: i32, last: i32) i32 {
 }
 
 /// A relative mouse's event as the pointer position it makes: the
-/// distance added to where the pointer was, kept on the front screen, the
-/// button it carries kept. On input.device's task.
-fn relativeMove(ib: *IntuitionBase, st: *State, ev: *const InputEvent) InputEvent {
-    const limits = pointerLimits(ib);
-    const right = limits.right;
-    const bottom = limits.bottom;
-    st.mouse_x = @min(@max(st.mouse_x + ev.x, 0), right);
-    st.mouse_y = @min(@max(st.mouse_y + ev.y, 0), bottom);
+/// distance added to where the pointer was, on across the desk where it
+/// goes past an edge another display meets and kept on its display
+/// elsewhere (`_desk.travel`), the button it carries kept. While a button
+/// is held or a picture is dragged it stays on its display: what is held
+/// is that display's. A screen dragged by its bar is the exception: it
+/// goes where the pointer takes it, and intuition's task moves it to the
+/// display the pointer crossed to (`moved`). On input.device's task.
+pub fn relativeMove(ib: *IntuitionBase, st: *State, ev: *const InputEvent) InputEvent {
+    var desk: _desk.Desk = undefined;
+    _desk.copy(ib, &desk);
+    if (desk.count == 0) {
+        st.mouse_board = null;
+        st.mouse_x = 0;
+        st.mouse_y = 0;
+    } else {
+        const dragged = @as(*volatile ?*rtg.RtgBoard, &ib.drag.board).* != null;
+        const screen_held = @as(*volatile Mode, &st.mode).* == .screen_drag;
+        const cross = (ev.qualifier & held_buttons == 0 or screen_held) and !dragged;
+        const from = _desk.placeOf(&desk, st.mouse_board) orelse 0;
+        const spot = _desk.travel(&desk, from, st.mouse_x + ev.x, st.mouse_y + ev.y, cross);
+        st.mouse_board = desk.places[spot.place].board;
+        st.mouse_x = spot.x;
+        st.mouse_y = spot.y;
+    }
     return .{
         .class = ie.IECLASS_NEWPOINTERPOS,
         .code = ev.code,
@@ -360,7 +396,25 @@ fn relativeMove(ib: *IntuitionBase, st: *State, ev: *const InputEvent) InputEven
         .x = st.mouse_x,
         .y = st.mouse_y,
         .time = ev.time,
+        .address = st.mouse_board,
     };
+}
+
+/// The mouse's buttons, as the qualifiers carry them.
+const held_buttons = ie.IEQUALIFIER_LEFTBUTTON | ie.IEQUALIFIER_RBUTTON | ie.IEQUALIFIER_MIDBUTTON;
+
+/// A place a finger or a mouse gave on the display: on the board the
+/// event names where that is on the desk, else on the one the pointer is
+/// on, as it came - and the event names that board for whoever reads it
+/// after. On input.device's task.
+pub fn placeAt(ib: *IntuitionBase, st: *State, ev: *InputEvent) void {
+    var desk: _desk.Desk = undefined;
+    _desk.copy(ib, &desk);
+    const index = _desk.placeOf(&desk, ev.address) orelse _desk.placeOf(&desk, st.mouse_board) orelse 0;
+    st.mouse_board = if (desk.count != 0) desk.places[index].board else null;
+    st.mouse_x = ev.x;
+    st.mouse_y = ev.y;
+    ev.address = st.mouse_board;
 }
 
 /// One event into the ring: whether it went in.
@@ -439,10 +493,21 @@ fn inputTask(sys: *ExecBase) callconv(.c) void {
             st.boards_notify = rb.AddRtgNotify(sys.FindTask(null).?, st.boards_mask);
             if (st.boards_notify == null) st.boards_mask = 0;
         }
+        // And to see that every monitor shows a screen: at once, as the
+        // first screen is up, then whenever one may be left without.
+        const plain_signal = sys.AllocSignal(-1);
+        if (plain_signal >= 0) {
+            st.plain_mask = @as(u32, 1) << @intCast(plain_signal);
+            _ = sys.SetSignal(st.plain_mask, st.plain_mask);
+        }
     }
     while (true) {
-        const got = sys.Wait(st.mask | verify_mask | st.refresh_mask | size_mask | st.fade_mask | st.boards_mask);
-        if (got & st.boards_mask != 0) @import("../screen/_follow.zig").follow(ib);
+        const got = sys.Wait(st.mask | verify_mask | st.refresh_mask | size_mask | st.fade_mask | st.boards_mask | st.plain_mask);
+        if (got & st.boards_mask != 0) {
+            @import("../screen/_follow.zig").follow(ib);
+            @import("../screen/_mode.zig").follow(ib);
+        }
+        if (got & (st.boards_mask | st.plain_mask) != 0) @import("../screen/_plain.zig").fill(ib);
         if (got & verify_mask != 0) {
             _window.lock(ib);
             verify.poll(ib);
@@ -529,14 +594,38 @@ pub fn start(ib: *IntuitionBase) void {
 /// input.device is open, and it is never called from inside a handler.
 pub fn windowEvent(ib: *IntuitionBase, w: *Window, class: u32, code: u32) void {
     const st = stateOf(ib);
-    if (st.started != 1) return;
-    const sys = ib.sys_base;
-    var e: InputEvent = .{
+    writeEvent(ib, .{
         .class = class,
         .code = code,
         .qualifier = st.qualifier,
         .address = @ptrCast(w),
-    };
+    });
+}
+
+/// The pointer put at column `x` and line `y` of `board`'s display: a
+/// position written down input.device's chain, as a finger gives one on
+/// that display, which the handler takes up as the pointer's from then
+/// on. Never called from inside a handler.
+pub fn pointerTo(ib: *IntuitionBase, board: *rtg.RtgBoard, x: i32, y: i32) void {
+    const st = stateOf(ib);
+    writeEvent(ib, .{
+        .class = ie.IECLASS_NEWPOINTERPOS,
+        .code = ie.IECODE_NOBUTTON,
+        .qualifier = st.qualifier,
+        .x = x,
+        .y = y,
+        .address = board,
+    });
+}
+
+/// An event down input.device's chain, from intuition's task or a
+/// program's, through its own request. Nothing happens before
+/// input.device is open.
+fn writeEvent(ib: *IntuitionBase, event: InputEvent) void {
+    const st = stateOf(ib);
+    if (st.started != 1) return;
+    const sys = ib.sys_base;
+    var e = event;
     // The port and the request are this call's own, on the stack. It is
     // called both from this library's task and from the task of whatever
     // program opened, sized or closed a window, and a reply signals the
@@ -680,9 +769,7 @@ pub fn partAt(w: *const Window, x: i32, y: i32) Part {
 /// button is held, the one it was pressed on.
 fn screenAt(ib: *IntuitionBase) ?*Screen {
     if (stateOf(ib).on) |s| return s;
-    const first = ib.screen_list.head orelse return null;
-    if (first.succ == null) return null;
-    return @ptrCast(@alignCast(first));
+    return _desk.pointerFront(ib);
 }
 
 /// The pointer's screen and its place on it, from where it is on the
@@ -693,29 +780,76 @@ fn locate(ib: *IntuitionBase) void {
     const free = st.mode == .none and !menus.busy(ib);
     if (free or st.on == null) {
         st.on = null;
-        const first = ib.screen_list.head;
-        if (first != null and first.?.succ != null) {
-            const front: *Screen = @ptrCast(@alignCast(first.?));
-            st.on = _kscreen.screenAtLine(ib, front.board, st.disp_y) orelse front;
+        if (_desk.pointerDisplay(ib)) |display| {
+            if (_kscreen.frontOn(ib, display)) |front| st.on = _kscreen.screenAtLine(ib, display, st.disp_y) orelse front;
         }
     }
-    st.x = st.disp_x;
-    st.y = if (st.on) |s| st.disp_y - s.top else st.disp_y;
+    // The display shows a screen as wide as itself: the place on the
+    // glass is as far across and down the screen.
+    if (st.on) |s| {
+        const at = _kscreen.placeOn(s, st.disp_x, st.disp_y);
+        st.x = at.x;
+        st.y = at.y;
+    } else {
+        st.x = st.disp_x;
+        st.y = st.disp_y;
+    }
 }
 
 /// The screen the pointer stands on: the one at its line of the display
-/// the front screen is on, as `locate` finds it, without the screen a
-/// held button began on having its say. Null while no screen is open.
+/// it is on, as `locate` finds it, without the screen a held button
+/// began on having its say. Null while no screen is open.
 pub fn screenUnder(ib: *IntuitionBase) ?*Screen {
     const st = stateOf(ib);
-    const front = _kscreen.frontmost(ib) orelse return null;
-    return _kscreen.screenAtLine(ib, front.board, st.disp_y) orelse front;
+    const display = _desk.pointerDisplay(ib) orelse return null;
+    const front = _kscreen.frontOn(ib, display) orelse return null;
+    return _kscreen.screenAtLine(ib, display, st.disp_y) orelse front;
 }
 
-/// The pointer's place on `s`, wherever on the display `s` is.
-pub fn pointerOn(ib: *IntuitionBase, s: *const Screen) struct { x: i32, y: i32 } {
+/// The pointer's place on `s`, wherever on its display `s` is and at the
+/// ratio the display shows it - counted across the desk where `s` is on
+/// another display than the pointer: as far off its edges as the pointer
+/// stands from them. With the screens' lock held.
+pub fn pointerOn(ib: *IntuitionBase, s: *const Screen) Place {
+    return pointerOnDesk(ib, &ib.desk, s);
+}
+
+pub const Place = struct { x: i32, y: i32 };
+
+/// As `pointerOn`, counted on `desk` - a copy (`_desk.copy`), for what
+/// does not hold the screens' lock.
+pub fn pointerOnDesk(ib: *IntuitionBase, desk: *const _desk.Desk, s: *const Screen) Place {
     const st = stateOf(ib);
-    return .{ .x = st.disp_x, .y = st.disp_y - s.top };
+    var x = st.disp_x;
+    var y = st.disp_y;
+    if (desk.count != 0) {
+        const here = desk.places[_desk.placeOf(desk, st.disp_board) orelse 0].board;
+        if (here) |board| {
+            if (board != s.display.board) {
+                if (_desk.between(desk, board, s.display.board)) |offset| {
+                    x += offset.x;
+                    y += offset.y;
+                }
+            }
+        }
+    }
+    const at = _kscreen.placeOn(s, x, y);
+    return .{ .x = at.x, .y = at.y };
+}
+
+/// Whether the pointer holds something of a screen's with a button: a
+/// window of it dragged or sized or asked whether it may be, a border
+/// gadget of one pressed, its bar or its depth gadget. Each is worked out
+/// on the screen where it started. A gadget of a window's own being fed
+/// input works in the window's room, and holds nothing. With the screens'
+/// lock held.
+pub fn holding(ib: *IntuitionBase, s: *const Screen) bool {
+    const st = stateOf(ib);
+    return switch (st.mode) {
+        .none, .inside, .active => false,
+        .screen_drag, .screen_depth, .bar => st.screen == s,
+        .gadget, .drag, .size, .verify, .sys_gadget => if (st.window) |w| w.screen == s else false,
+    };
 }
 
 /// A screen gone: nothing is left pointing at it.
@@ -795,6 +929,8 @@ pub fn handle(ib: *IntuitionBase, e: *const InputEvent) void {
     if (e.class == ie.IECLASS_NEWPOINTERPOS) {
         st.disp_x = e.x;
         st.disp_y = e.y;
+        // The handler names the board of every position it passes on.
+        if (e.address) |board| st.disp_board = @ptrCast(@alignCast(board));
         locate(ib);
         pointer.followed(ib);
     }
@@ -1127,18 +1263,20 @@ fn onPopup(ib: *IntuitionBase) bool {
 /// The raw key Escape is.
 const raw_escape = 0x45;
 
-/// The character with left-Amiga that sends the front screen to the back.
+/// The character with the left command key that sends the front screen
+/// to the back - with Shift, to the next monitor.
 const front_to_back = 'M';
-/// The character with left-Amiga that brings the Workbench screen to the
-/// front.
+/// The character with the left command key that brings the Workbench
+/// screen to the front.
 const workbench_to_front = 'N';
 
-/// Left-Amiga-M or left-Amiga-N, by the character the key makes without
-/// the Amiga keys: M sends the front screen of the display the pointer is
-/// on to the back, N brings the Workbench screen to the front. Both keys
-/// are taken, the release as well; a repeat, or a press while a screen or
-/// a window is held by the pointer, does nothing. True when the event was
-/// one of the two.
+/// M or N with the left command key, by the character the key makes
+/// without the command keys: M sends the front screen of the display the
+/// pointer is on to the back - with Shift to the next monitor
+/// (`sendOn`) - N brings the Workbench screen to the front. Both keys
+/// are taken, the release as well; a repeat, or a press while a screen
+/// or a window is held by the pointer, does nothing. True when the event
+/// was one of the two.
 fn screenKey(ib: *IntuitionBase, e: *const InputEvent) bool {
     if (e.qualifier & ie.IEQUALIFIER_LCOMMAND == 0) return false;
     const kb = ib.keymap_base orelse return false;
@@ -1157,13 +1295,44 @@ fn screenKey(ib: *IntuitionBase, e: *const InputEvent) bool {
     const screens = sdk.intuition.screens;
     if (character == front_to_back) {
         const on = screenAt(ib) orelse return true;
-        const front = _kscreen.frontOn(ib, on.board) orelse return true;
-        ib.iface().ScreenDepth(@ptrCast(front), screens.SDEPTH_TOBACK);
+        const front = _kscreen.frontOn(ib, on.display) orelse return true;
+        if (e.qualifier & (ie.IEQUALIFIER_LSHIFT | ie.IEQUALIFIER_RSHIFT) != 0) {
+            sendOn(ib, front);
+        } else {
+            ib.iface().ScreenDepth(@ptrCast(front), screens.SDEPTH_TOBACK);
+        }
     } else {
         const workbench = _kscreen.findPublic(ib, screens.WBENCHNAME) orelse return true;
         ib.iface().ScreenDepth(@ptrCast(workbench), screens.SDEPTH_TOFRONT);
     }
     return true;
+}
+
+/// The front screen of the pointer's display sent to the next display
+/// that has a monitor, in the order rtg.library lists the boards and on
+/// from the first after the last - made again in that display's size, in
+/// front there (`_move.move`). A display it cannot go to - another pixel
+/// format, no room - is passed over. The pointer goes with it, as far
+/// across and down the screen as it was: the work goes on there, and the
+/// key pressed again sends the same screen on.
+fn sendOn(ib: *IntuitionBase, s: *Screen) void {
+    const rb = ib.rtg_base orelse return;
+    const from = s.display.board;
+    const was = pointerOn(ib, s);
+    const old_width = s.width;
+    const old_height = s.height;
+    const first = rb.NextBoard(from) orelse rb.NextBoard(null) orelse return;
+    var board = first;
+    while (board != from) {
+        if (board.info.flags & rtg.boards.RTGBF_NO_DISPLAY == 0 and _move.move(ib, s, board)) {
+            const x = @divTrunc(@as(i64, @min(@max(was.x, 0), old_width - 1)) * s.width, @max(old_width, 1));
+            const y = @divTrunc(@as(i64, @min(@max(was.y, 0), old_height - 1)) * s.height, @max(old_height, 1));
+            pointerTo(ib, board, @intCast(x), @intCast(y));
+            return;
+        }
+        board = rb.NextBoard(board) orelse rb.NextBoard(null) orelse return;
+        if (board == first) return;
+    }
 }
 
 /// A press on a gadget of the window's own: it goes active if it will.
@@ -1383,7 +1552,20 @@ fn moved(ib: *IntuitionBase, last: bool) void {
         .size => if (pacing(ib) and !last) {
             st.step_owed = 1;
         } else sizeStep(ib),
-        .screen_drag => if (st.screen) |s| _kscreen.moveTo(ib, s, st.box_top + st.disp_y - st.grab_y),
+        .screen_drag => if (st.screen) |s| {
+            // Taken past an edge of its display onto another: the screen
+            // goes there, in front, made again in that display's size,
+            // and the drag goes on there. One that cannot go - another
+            // pixel format, no room - stays, and the drag ends.
+            if (st.disp_board) |board| {
+                if (board != s.display.board and !_move.move(ib, s, board)) {
+                    st.mode = .none;
+                    st.screen = null;
+                    return;
+                }
+            }
+            _kscreen.moveTo(ib, s, st.box_top + st.disp_y - st.grab_y);
+        },
         .screen_depth => if (st.screen) |s| {
             const over: u8 = @intFromBool(_kscreen.onDepthGadget(ib, s, st.x, st.y));
             if (over != st.over) {
@@ -1782,14 +1964,20 @@ fn focus(ib: *IntuitionBase, o: ?*Object) void {
 }
 
 /// The menu and middle buttons: told to the active window, wherever the
-/// pointer is. The menu button pressed is the window's with WA_RMBTrap, and
-/// otherwise the menus' - unless the select button is already doing
-/// something - and let go is always told.
+/// pointer is on its display. On another display they are that one's,
+/// where no window is active, and nothing is told - the pointer stays
+/// there while one is held, so its letting go is not told either. The
+/// menu button pressed is the window's with WA_RMBTrap, and otherwise the
+/// menus' - unless the select button is already doing something - and
+/// let go is always told.
 fn otherButton(ib: *IntuitionBase, e: *const InputEvent) void {
     const code = e.code;
     const w = ib.active_window orelse return;
     // The menu button takes a popup down, and does nothing else.
     if (code == ie.IECODE_RBUTTON and dismissPopup(ib)) return;
+    if (stateOf(ib).disp_board) |board| {
+        if (board != w.screen.display.board) return;
+    }
     // A requester up takes the menu button from the window, and from its
     // menus, unless it is a noisy one.
     if (w.first_request) |req| {
@@ -2143,15 +2331,22 @@ fn releaseScreenDepth(ib: *IntuitionBase) void {
     if (st.over != 0) _kscreen.drawDepth(ib, s, false);
     if (!_kscreen.onDepthGadget(ib, s, st.x, st.y)) return;
     const shifted = st.qualifier & (ie.IEQUALIFIER_LSHIFT | ie.IEQUALIFIER_RSHIFT) != 0;
-    const in_front = _kscreen.frontOn(ib, s.board) == s;
+    const in_front = _kscreen.frontOn(ib, s.display) == s;
     const flags = if (in_front or shifted) sdk.intuition.screens.SDEPTH_TOBACK else sdk.intuition.screens.SDEPTH_TOFRONT;
     ib.iface().ScreenDepth(@ptrCast(s), flags);
 }
 
 const testing = @import("std").testing;
 
-test "the pointer's reach: the front screen's, and no further down than the display" {
+test "the pointer's reach: the front screen's as the display shows it, and no further down than the display" {
     try testing.expectEqual(Reach{ .right = 1919, .bottom = 1079 }, reachOf(0, 1920, 1080, 1080));
+    // 1920 by 1080 shown on a display 1280 by 720: every pixel of the
+    // display, none past it.
+    const smaller: _kscreen.Shown = .{ .glass = 1280, .buffer = 1920 };
+    try testing.expectEqual(Reach{ .right = 1279, .bottom = 719 }, reachOf(0, smaller.toGlass(1920), smaller.toGlass(1080), 720));
+    // 640 by 480 shown three times its size: as far as it goes.
+    const larger: _kscreen.Shown = .{ .glass = 1920, .buffer = 640 };
+    try testing.expectEqual(Reach{ .right = 1919, .bottom = 1079 }, reachOf(0, larger.toGlass(640), larger.toGlass(480), 1080));
     try testing.expectEqual(Reach{ .right = 1919, .bottom = 1079 }, reachOf(500, 1920, 1080, 1080));
     try testing.expectEqual(Reach{ .right = 639, .bottom = 679 }, reachOf(200, 640, 480, 1080));
     try testing.expectEqual(Reach{ .right = 639, .bottom = 479 }, reachOf(0, 640, 480, 0));

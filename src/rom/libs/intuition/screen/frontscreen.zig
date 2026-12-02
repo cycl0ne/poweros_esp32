@@ -24,13 +24,18 @@ const unlock = _screen.unlock;
 /// The frontmost screen, or null while none is open.
 ///
 /// BEHAVIOR:
-/// It is the screen `ScreenToFront` last brought forward, the newest
-/// screen opened without `SA_Behind`, or what was left in front when one
-/// closed: the screen whose buffer its display shows from the top down,
-/// and the one the menu button and a screen's keyboard commands reach.
-/// With more than one display it is the front of the display that holds
-/// it; the others' frontmost screens are reached through their windows
-/// (`WA_Screen`).
+/// It is the front screen of the display the pointer is on (since 1.113;
+/// the front of every display's before): the screen `ScreenToFront` last
+/// brought forward there, the newest screen opened there without
+/// `SA_Behind`, or what was left in front when one closed - the screen
+/// whose buffer the display shows from the top down, and the one the
+/// menu button and a screen's keyboard commands reach. Another display's
+/// front screen is reached through a window on it (`WA_Screen`).
+///
+/// On a monitor that shows no screen of a program's, it is the plain
+/// screen intuition keeps there (since 1.118): no bar, no windows, always
+/// behind the others. It cannot be closed or moved, and sent to the back
+/// or brought to the front it stays where it is.
 ///
 /// CONTEXT:
 /// - Waits: yes, for the screens' semaphore.
@@ -64,5 +69,5 @@ const unlock = _screen.unlock;
 pub fn FrontScreen(ib: *IntuitionBase) ?*Screen {
     lock(ib);
     defer unlock(ib);
-    return frontmost(ib);
+    return @import("_desk.zig").pointerFront(ib);
 }

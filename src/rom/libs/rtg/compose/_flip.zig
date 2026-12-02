@@ -99,6 +99,11 @@ const Damage = damage.Damage;
 /// intuition's tasks, which move what is drawn.
 const task_name = "rtg frames";
 const task_priority = 19;
+/// Its stack: the standard one, 32 KiB on a 64-bit machine and 16 KiB on
+/// a 32-bit one. It runs the driver's `flip`, which may give a plane back
+/// and work the display's clocks out again - amd's takes up to 7 KiB of
+/// frames, where exec's default has 8.
+const task_stack = 4096 * @sizeOf(usize);
 
 /// Where a frame of the library's own starts: on a page, which every
 /// display that reads RAM reads from.
@@ -742,7 +747,7 @@ fn start(rb: *RtgBase, board: *rtg.RtgBoard) void {
     const state = stateOf(board);
     if (state.task != null) return;
     sys.BeginSystemMemory();
-    const task = sys.CreateTask(task_name, task_priority, &taskCode, 0);
+    const task = sys.CreateTask(task_name, task_priority, &taskCode, task_stack);
     sys.EndSystemMemory();
     const made = task orelse return;
     @atomicStore(?*anyopaque, &made.user_data, board, .release);

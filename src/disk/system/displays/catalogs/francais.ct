@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language francais
+## codeset 106
+; Displays' strings in French.
+;
+; The window.
+MSG_WINDOW_TITLE
+Écrans
+;
+; The menus.
+MSG_MENU_PROJECT
+Projet
+MSG_MENU_ABOUT
+À propos...
+MSG_MENU_QUIT
+Quitter
+MSG_MENU_EDIT
+Édition
+MSG_MENU_LAST_SAVED
+Dernière sauvegarde
+MSG_MENU_RESTORE
+Restaurer
+;
+; The requester.
+MSG_ABOUT_TITLE
+À propos d'Écrans
+MSG_ABOUT
+%s\n\nDisposition et réglage des moniteurs : où chacun\nse trouve à côté des autres, lequel est l'écran\nprincipal, et le mode, la symétrie, la luminosité\net les couleurs de chacun.
+MSG_OK
+OK
+;
+; The buttons.
+MSG_IDENTIFY
+Identifier
+MSG_SAVE
+Enregistrer
+MSG_USE
+Utiliser
+MSG_CANCEL
+Annuler
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Écran
+MSG_DETAILS_BOARD
+%lu : %s
+MSG_DETAILS
+%lu : %s sur %s
+MSG_DETAILS_LABELLED
+%lu : %s sur %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Mode
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Hz
+MSG_MAIN
+Écran principal
+MSG_MIRROR
+Symétrie
+MSG_MIRROR_NONE
+Aucune
+MSG_MIRROR_ACROSS
+Horizontale
+MSG_MIRROR_DOWN
+Verticale
+MSG_MIRROR_BOTH
+Horizontale et verticale
+MSG_BRIGHTNESS
+Luminosité
+MSG_RANGE
+Couleurs
+MSG_RANGE_AUTO
+Selon le moniteur
+MSG_RANGE_FULL
+Plage complète
+MSG_RANGE_LIMITED
+Plage limitée
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Mode d'affichage
+MSG_KEEP_QUESTION
+Conserver ce mode d'affichage ?
+MSG_KEEP_SECONDS
+Retour dans %lu s.
+MSG_KEEP
+Conserver
+MSG_GO_BACK
+Revenir
+;
+; The line under the displays.
+MSG_HINT
+Faire glisser un écran là où il se trouve à côté des autres.
+MSG_NO_DISPLAYS
+Aucune sortie n'a de moniteur branché.
+MSG_PLACED
+Les écrans sont placés comme indiqué.
+MSG_KEPT
+L'écran %lu affiche %lux%lu.
+MSG_WENT_BACK
+L'écran %lu est revenu à %lux%lu.
+MSG_MAIN_NOW
+L'écran %lu est l'écran principal.
+MSG_REFUSED
+Non modifié : %s.
+MSG_SAVE_FAILED
+Non enregistré : %s.
+MSG_LAST_SAVED
+Les derniers paramètres enregistrés s'appliquent.
+MSG_NOTHING_SAVED
+Aucun paramètre enregistré : %s.
+MSG_RESTORED
+Les paramètres sont comme avant.
+;
+; The shell.
+MSG_NOLIBRARY
+%s : impossible d'ouvrir %s\n
+MSG_NOMEMORY
+%s : mémoire insuffisante\n
+MSG_NOWINDOW
+%s : pas de fenêtre\n

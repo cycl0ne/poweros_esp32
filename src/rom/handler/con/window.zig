@@ -314,7 +314,8 @@ pub fn open(ib: *IntuitionBase, spec: *const Spec, idcmp: u32) ?*wn.Window {
     var left = spec.left;
     var top = spec.top;
     if (left < 0 or left >= screen_width) left = 0;
-    if (top < 0 or top >= screen_height) top = bar + 1;
+    // Right under the bar, whose height counts its trim line.
+    if (top < 0 or top >= screen_height) top = bar;
     // A size the name did not give, or one that would hang off the screen:
     // the rest of the screen from that corner.
     var width = spec.width;

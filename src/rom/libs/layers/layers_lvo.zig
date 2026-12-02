@@ -53,6 +53,7 @@ const RefillLayer = @import("backfill/refilllayer.zig").RefillLayer;
 const HideLayer = @import("layer/hidelayer.zig").HideLayer;
 const ShowLayer = @import("layer/showlayer.zig").ShowLayer;
 const FlyLayer = @import("compose/flylayer.zig").FlyLayer;
+const RehomeLayerInfo = @import("layerinfo/rehomelayerinfo.zig").RehomeLayerInfo;
 
 /// Its functions, as the SDK has them (sdk/fd/layers_lib.fd).
 const interface = sdk.interface.layers;
@@ -114,6 +115,7 @@ const contract_files = [_][]const u8{
     @embedFile("compose/flylayer.zig"),
     @embedFile("compose/showlayerpicture.zig"),
     @embedFile("compose/setlayerattrstaglist.zig"),
+    @embedFile("layerinfo/rehomelayerinfo.zig"),
 };
 
 fn lvoNewLayerInfo(lb: *LayersBase, rp: *graphics.RastPort) callconv(.c) ?*layers.LayerInfo {
@@ -217,6 +219,9 @@ fn lvoShowLayer(lb: *LayersBase, layer: *layers.Layer) callconv(.c) bool {
 fn lvoFlyLayer(lb: *LayersBase, layer: *layers.Layer, area: *const graphics.Rect) callconv(.c) bool {
     return FlyLayer(lb, @ptrCast(@alignCast(layer)), area);
 }
+fn lvoRehomeLayerInfo(lb: *LayersBase, info: *layers.LayerInfo, rp: *graphics.RastPort) callconv(.c) bool {
+    return RehomeLayerInfo(lb, @ptrCast(@alignCast(info)), rp);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -258,6 +263,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoHideLayer),
     vec(lvoShowLayer),
     vec(lvoFlyLayer),
+    vec(lvoRehomeLayerInfo),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------
@@ -265,7 +271,7 @@ pub const vectors = [_]*const anyopaque{
 const testing = std.testing;
 
 test "the jump table: the standard four, then this library's own" {
-    try testing.expectEqual(@as(usize, 37), vectors.len);
+    try testing.expectEqual(@as(usize, 38), vectors.len);
     inline for (@typeInfo(LVO).@"struct".decls) |d| {
         const index: usize = @intCast(@divExact(-@field(LVO, d.name), exec.slot_size) - 1);
         try testing.expectEqual(vec(@field(@This(), "lvo" ++ d.name)), vectors[index]);

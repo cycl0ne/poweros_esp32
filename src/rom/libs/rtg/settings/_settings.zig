@@ -18,6 +18,9 @@
 //! and BRIGHTNESS are set through the library's own calls. RANGE is put
 //! in the board's info, and a board whose driver reads it is shown again.
 //! FIRST puts the board in front of the others on the library's list.
+//! PLACE is not the board's but intuition.library's, which lays its desk
+//! by the line in force: a line that moves the display raises the
+//! board's changes (`applyRest`), so that it is told.
 //! What a line does not say is left as it is; a board with no line has
 //! the default its driver or its monitor gave it, the range its monitor
 //! asks for, and its own place on the list.
@@ -78,7 +81,7 @@ pub const DEVSET_COMPOSE_ON: u32 = 1 << 3;
 
 /// The longest line the file is written with, its newline included, and
 /// the largest file that is read.
-pub const line_most = 288;
+pub const line_most = 320;
 pub const file_most = 64 * 1024;
 
 /// What the file starts with.
@@ -100,6 +103,7 @@ pub const header =
     \\#   MIRROR    X, Y, XY or NONE.
     \\#   BRIGHTNESS  0 to 100.
     \\#   RANGE     FULL or LIMITED: the colour range, for a television.
+    \\#   PLACE     X,Y: where its top left stands on the desk, in pixels.
     \\#   TIMINGS   for a monitor that says nothing of itself: the pixel
     \\#             clock in Hz, the width, front porch, sync and back
     \\#             porch, the same four in lines, +H or -H, +V or -V.
@@ -404,6 +408,11 @@ const Out = struct {
         }
     }
 
+    fn signed(out: *Out, figure: i32) void {
+        if (figure < 0) out.put("-");
+        out.value(@abs(figure), 1, 10);
+    }
+
     fn value(out: *Out, figure: u32, digits: usize, radix: u32) void {
         var reversed: [10]u8 = undefined;
         var count: usize = 0;
@@ -493,6 +502,31 @@ fn readTimings(value: []const u8, settings: *rtg.RtgSettings) bool {
     return true;
 }
 
+/// "2560,0" or "-1920,-120" into a line's place on the desk.
+fn readPlace(value: []const u8, settings: *rtg.RtgSettings) bool {
+    var rest = value;
+    const across = signed(part(&rest, ',')) orelse return false;
+    const down = signed(rest) orelse return false;
+    settings.place_x = across;
+    settings.place_y = down;
+    settings.flags |= rtg.RTGSET_PLACE;
+    return true;
+}
+
+/// A whole number in tens, the whole of `digits`, a minus sign in front
+/// or none; null for anything else and for one that does not fit 32
+/// bits.
+fn signed(digits: []const u8) ?i32 {
+    const negative = digits.len != 0 and digits[0] == '-';
+    const size = number(if (negative) digits[1..] else digits, 10) orelse return null;
+    if (negative) {
+        if (size > 0x8000_0000) return null;
+        return @intCast(-@as(i64, size));
+    }
+    if (size > 0x7FFF_FFFF) return null;
+    return @intCast(size);
+}
+
 /// Whether timings are a picture a clock can time: a clock, a size, and
 /// a sync pulse each way.
 pub fn timingsMakeSense(timings: *const rtg.RtgTimings) bool {
@@ -506,6 +540,7 @@ fn readOutputPair(key: []const u8, value: []const u8, settings: *rtg.RtgSettings
     if (same(key, "MONITOR")) return readMonitor(value, settings);
     if (same(key, "MODE")) return readMode(value, settings);
     if (same(key, "TIMINGS")) return readTimings(value, settings);
+    if (same(key, "PLACE")) return readPlace(value, settings);
     if (same(key, "FIRST")) {
         if (same(value, "YES")) settings.flags |= rtg.RTGSET_FIRST else if (!same(value, "NO")) return false;
         return true;
@@ -687,6 +722,12 @@ fn writeOutput(out: *Out, line: *const Line) void {
     if (settings.flags & rtg.RTGSET_RANGE != 0) {
         out.put(if (settings.flags & rtg.RTGSET_LIMITED_RANGE != 0) " RANGE=LIMITED" else " RANGE=FULL");
     }
+    if (settings.flags & rtg.RTGSET_PLACE != 0) {
+        out.put(" PLACE=");
+        out.signed(settings.place_x);
+        out.put(",");
+        out.signed(settings.place_y);
+    }
     if (settings.flags & rtg.RTGSET_TIMINGS != 0) {
         const timings = &settings.timings;
         out.put(" TIMINGS=");
@@ -818,8 +859,10 @@ pub fn applyTo(rb: *RtgBase, board: *rtg.RtgBoard) void {
 }
 
 /// What a board's line says beside its modes, applied: the colour range,
-/// the mirror, the brightness and the board's place on the list. For a
-/// board whose modes were just made with its line.
+/// the mirror, the brightness and the board's place on the list - and
+/// where the line moves the display on the desk or names another mode,
+/// the board's changes raised. For a board whose modes were just made
+/// with its line.
 ///
 /// INPUTS:
 /// - `rb` - the library.
@@ -842,6 +885,25 @@ pub fn applyRest(rb: *RtgBase, board: *rtg.RtgBoard) void {
         // The link again, with its colours in the new range.
         if (board.info.caps & rtg.boards.RTGBC_COLOR_RANGE != 0 and private.mode != null) shows.again(rb, board);
     }
+    // Where the display stands on the desk is intuition.library's to read
+    // from the line: a line that moves it is said as a change.
+    const placed = settings.flags & rtg.RTGSET_PLACE != 0;
+    const across: i32 = if (placed) settings.place_x else 0;
+    const down: i32 = if (placed) settings.place_y else 0;
+    const moved = placed != private.placed or across != private.place_x or down != private.place_y;
+    private.placed = placed;
+    private.place_x = across;
+    private.place_y = down;
+    // So is the mode it names, which intuition.library puts the display
+    // in.
+    const named = settings.flags & rtg.RTGSET_MODE != 0;
+    const width: u32 = if (named) settings.mode_width else 0;
+    const height: u32 = if (named) settings.mode_height else 0;
+    const refresh: u32 = if (named) settings.mode_refresh_mhz else 0;
+    const remoded = width != private.line_mode_width or height != private.line_mode_height or refresh != private.line_mode_refresh_mhz;
+    private.line_mode_width = width;
+    private.line_mode_height = height;
+    private.line_mode_refresh_mhz = refresh;
     boards.release(rb, board);
 
     if (settings.flags & rtg.RTGSET_MIRROR != 0) {
@@ -849,6 +911,7 @@ pub fn applyRest(rb: *RtgBase, board: *rtg.RtgBoard) void {
     }
     if (settings.flags & rtg.RTGSET_BRIGHTNESS != 0) _ = rb.iface().SetBoardBrightness(board, settings.brightness);
     boards.setFirst(rb, board, settings.flags & rtg.RTGSET_FIRST != 0);
+    if (moved or remoded) boards.changed(rb, board);
 }
 
 /// Every board's line applied to it.
@@ -964,7 +1027,9 @@ test "settings: lines read, written and read again; a line that cannot be read i
         "; a monitor that says nothing\n" ++
         "OUTPUT=jh7110.0 TIMINGS=148500000,1920,88,44,148,1080,4,5,36,+H,+V\n" ++
         "OUTPUT=amd.0 MODE=1920x1080 MIRROR=NONE RANGE=FULL\n" ++
-        "DEVICE=panel.0 COMPOSE=NO\n";
+        "DEVICE=panel.0 COMPOSE=NO\n" ++
+        "output=amd.1 place=-2560,-120 first=no\n" ++
+        "OUTPUT=amd.2 PLACE=2147483647,-2147483648\n";
     try testing.expectEqual(@as(u32, 0), fixture.readSettings(rb, file));
 
     // Written: the devices' lines, then the outputs', each in the one
@@ -977,7 +1042,9 @@ test "settings: lines read, written and read again; a line that cannot be read i
             "DEVICE=panel.0 COMPOSE=NO\n" ++
             "OUTPUT=amd.0 MONITOR=DEL:A0C4:00012345 MODE=2560x1440@60 FIRST=YES MIRROR=X BRIGHTNESS=80 RANGE=LIMITED\n" ++
             "OUTPUT=jh7110.0 TIMINGS=148500000,1920,88,44,148,1080,4,5,36,+H,+V\n" ++
-            "OUTPUT=amd.0 MODE=1920x1080 MIRROR=NONE RANGE=FULL\n",
+            "OUTPUT=amd.0 MODE=1920x1080 MIRROR=NONE RANGE=FULL\n" ++
+            "OUTPUT=amd.1 PLACE=-2560,-120\n" ++
+            "OUTPUT=amd.2 PLACE=2147483647,-2147483648\n",
         written[fixture.settings.header.len..],
     );
     // And read again, it is written the same.
@@ -996,6 +1063,10 @@ test "settings: lines read, written and read again; a line that cannot be read i
         "OUTPUT=a.0 MONITOR=DELL:1:2\n" ++
         "OUTPUT=a.0 TIMINGS=1,2,3\n" ++
         "OUTPUT=a.0 TIMINGS=148500000,1920,88,44,148,1080,4,5,36,+X\n" ++
+        "OUTPUT=a.0 PLACE=1\n" ++
+        "OUTPUT=a.0 PLACE=1,2,3\n" ++
+        "OUTPUT=a.0 PLACE=-,0\n" ++
+        "OUTPUT=a.0 PLACE=2147483648,0\n" ++
         "DEVICE=d.0 BUFFERS=0\n" ++
         "DEVICE=d.0 DRIVER=MAYBE\n" ++
         "OUTPUT=\"a.0 MODE=640x480\n" ++
@@ -1003,7 +1074,7 @@ test "settings: lines read, written and read again; a line that cannot be read i
         // A line that says nothing is no line.
         "OUTPUT=bare.0\n" ++
         "DEVICE=bare.1 DRIVER=ON\n";
-    try testing.expectEqual(@as(u32, 11), fixture.readSettings(rb, doubtful));
+    try testing.expectEqual(@as(u32, 15), fixture.readSettings(rb, doubtful));
     try testing.expectEqualStrings("OUTPUT=kept.0 MIRROR=XY\n", fixture.settingsText(rb, &second)[fixture.settings.header.len..]);
 
     // A device's driver switched off and on again; a line left saying

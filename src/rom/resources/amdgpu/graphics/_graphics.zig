@@ -415,6 +415,13 @@ pub fn gateClocks(ab: *AMDGPUBase) void {
     leaveSafeMode(ab, running);
 }
 
+/// What a register that holds `held` holds once `setting` is written to
+/// it: the bits of its mask as the setting has them, the others as they
+/// were.
+fn settled(held: u32, setting: Setting) u32 {
+    return (held & ~setting.mask) | (setting.value & setting.mask);
+}
+
 /// The block given the vendor's values once its hub is on, as the
 /// vendor's driver gives them before the RLC is resumed
 /// (gfx_v11_0_hw_init): its settings, each register read and written
@@ -429,7 +436,7 @@ pub fn gateClocks(ab: *AMDGPUBase) void {
 pub fn tune(ab: *AMDGPUBase) void {
     for (settings) |setting| {
         const register = at(ab, setting.register);
-        register.* = register.* & ~setting.mask | setting.value & setting.mask;
+        register.* = settled(register.*, setting);
     }
     at(ab, GRBM_CNTL).* = at(ab, GRBM_CNTL).* & ~READ_TIMEOUT_MASK | READ_TIMEOUT_MASK;
     at(ab, DB_RING_CONTROL).* = at(ab, DB_RING_CONTROL).* & ~COUNTER_CONTROL_MASK | counters_split;
@@ -724,8 +731,16 @@ test "the pages a range lies in" {
 test "the vendor's settings for the block: ten registers, none twice, the bits outside a mask left" {
     try testing.expectEqual(@as(usize, 10), settings.len);
     // The second-level cache's value names bits its mask does not: the
-    // vendor's sequence writes only those inside it.
-    try testing.expectEqual(@as(u32, 0x00f0_0008), settings[3].value & settings[3].mask);
+    // vendor's sequence writes only those inside it, and keeps the
+    // others as the register held them.
+    try testing.expectEqual(@as(u32, 0x00f0_0008), settled(0, settings[3]));
+    try testing.expectEqual(@as(u32, 0x00f0_ffec), settled(0xffff_ffff, settings[3]));
+    // WRITE_SET_SECTOR_FULLY_WRITTEN (bit 18) held set is cleared, as
+    // the vendor's value has it; the bits outside the mask stay.
+    try testing.expectEqual(@as(u32, 0x00f0_090c), settled(0x00f4_0904, settings[3]));
+    // The texture cache's mask is a single bit: every other is kept.
+    try testing.expectEqual(@as(u32, 0x2000_0000), settled(0, settings[9]));
+    try testing.expectEqual(@as(u32, 0x2412_3456), settled(0x0412_3456, settings[9]));
     for (settings, 0..) |setting, index| {
         for (settings[index + 1 ..]) |later| {
             try testing.expect(later.register.segment != setting.register.segment or later.register.offset != setting.register.offset);

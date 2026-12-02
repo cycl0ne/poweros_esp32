@@ -1,0 +1,131 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language hindi
+## codeset 106
+; Displays' strings in Hindi. A draft: it waits for a reader of Hindi
+; to go through it.
+;
+; The window.
+MSG_WINDOW_TITLE
+डिस्प्ले
+;
+; The menus.
+MSG_MENU_PROJECT
+प्रोजेक्ट
+MSG_MENU_ABOUT
+परिचय...
+MSG_MENU_QUIT
+बाहर निकलें
+MSG_MENU_EDIT
+संपादन
+MSG_MENU_LAST_SAVED
+अंतिम सहेजी सेटिंग्स
+MSG_MENU_RESTORE
+पुनर्स्थापित करें
+;
+; The requester.
+MSG_ABOUT_TITLE
+डिस्प्ले का परिचय
+MSG_ABOUT
+%s\n\nमॉनिटरों की व्यवस्था और सेटअप: हर एक दूसरों के\nबगल में कहाँ रखा है, मुख्य डिस्प्ले कौन-सा है, और\nहर एक का मोड, छवि पलटना, चमक और रंग।
+MSG_OK
+ठीक है
+;
+; The buttons.
+MSG_IDENTIFY
+पहचानें
+MSG_SAVE
+सहेजें
+MSG_USE
+उपयोग करें
+MSG_CANCEL
+रद्द करें
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+डिस्प्ले
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s, %s पर
+MSG_DETAILS_LABELLED
+%lu: %s, %s के %s पर
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+मोड
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu.%02lu Hz
+MSG_MAIN
+मुख्य डिस्प्ले
+MSG_MIRROR
+छवि पलटें
+MSG_MIRROR_NONE
+कोई नहीं
+MSG_MIRROR_ACROSS
+क्षैतिज
+MSG_MIRROR_DOWN
+लंबवत
+MSG_MIRROR_BOTH
+दोनों
+MSG_BRIGHTNESS
+चमक
+MSG_RANGE
+रंग
+MSG_RANGE_AUTO
+मॉनिटर के अनुसार
+MSG_RANGE_FULL
+पूरी रेंज
+MSG_RANGE_LIMITED
+सीमित रेंज
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+डिस्प्ले मोड
+MSG_KEEP_QUESTION
+यह डिस्प्ले मोड रखें?
+MSG_KEEP_SECONDS
+%lu सेकंड में वापस जाएगा।
+MSG_KEEP
+रखें
+MSG_GO_BACK
+वापस जाएँ
+;
+; The line under the displays.
+MSG_HINT
+डिस्प्ले को वहाँ खींचें जहाँ वह दूसरों के बगल में रखा है।
+MSG_NO_DISPLAYS
+किसी भी डिस्प्ले पर मॉनिटर नहीं लगा है।
+MSG_PLACED
+डिस्प्ले वैसे ही रखे हैं जैसे दिखाए गए हैं।
+MSG_KEPT
+डिस्प्ले %lu अब %lux%lu दिखाता है।
+MSG_WENT_BACK
+डिस्प्ले %lu वापस %lux%lu पर आ गया।
+MSG_MAIN_NOW
+डिस्प्ले %lu अब मुख्य डिस्प्ले है।
+MSG_REFUSED
+नहीं बदला: %s
+MSG_SAVE_FAILED
+नहीं सहेजा गया: %s
+MSG_LAST_SAVED
+अंतिम बार सहेजी गई सेटिंग्स लागू हैं।
+MSG_NOTHING_SAVED
+कोई सेटिंग सहेजी नहीं गई थी: %s
+MSG_RESTORED
+सेटिंग्स पहले जैसी हैं।
+;
+; The shell.
+MSG_NOLIBRARY
+%s: %s नहीं खुल सका\n
+MSG_NOMEMORY
+%s: पर्याप्त मेमोरी नहीं\n
+MSG_NOWINDOW
+%s: अपनी विंडो नहीं खोल सका\n

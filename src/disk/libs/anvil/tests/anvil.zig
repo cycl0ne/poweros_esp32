@@ -25,6 +25,7 @@ const information = @import("../info/information.zig");
 const startup = @import("../desktop/startup.zig");
 const work = @import("../desktop/work.zig");
 const icons = @import("../icons/_icons.zig");
+const volumes = @import("../desktop/volumes.zig");
 const kexec = @import("host_rom").exec;
 const anvil_prefs = sdk.prefs.anvil;
 const Rect = graphics.Rect;
@@ -122,6 +123,38 @@ test "a drawer's path: its parent, a name joined on, its last part" {
     try testing.expect(drawer_path.join(into[0..8], "Work:", "Pictures") == null);
     try testing.expectEqualStrings("Holiday", drawer_path.lastPart("Work:Pictures/Holiday"));
     try testing.expectEqualStrings("Work", drawer_path.lastPart("Work:"));
+}
+
+test "the desktop made another size: an icon keeps its distance from the edge it is nearer, and stays on the ground" {
+    const look = icons.Look{ .font_height = 10 };
+    var pixels: [16]u8 = @splat(0);
+    const image = sdk.icon.IconImage{ .width = 40, .height = 40, .pixels = &pixels };
+
+    // 1024 by 768 made 1280 by 1024: a disk at the right edge keeps its
+    // distance from it, one at the bottom from the bottom, one at the top
+    // left stays.
+    var disk = icons.Icon{ .picture = &image, .x = 950, .y = 30 };
+    try testing.expect(volumes.keepWithEdges(&disk, &look, 1024, 768, 1280, 1024));
+    try testing.expectEqual([2]i32{ 1206, 30 }, [2]i32{ disk.x, disk.y });
+    var low = icons.Icon{ .picture = &image, .x = 100, .y = 700 };
+    try testing.expect(volumes.keepWithEdges(&low, &look, 1024, 768, 1280, 1024));
+    try testing.expectEqual([2]i32{ 100, 956 }, [2]i32{ low.x, low.y });
+    var corner = icons.Icon{ .picture = &image, .x = 20, .y = 30 };
+    try testing.expect(!volumes.keepWithEdges(&corner, &look, 1024, 768, 1280, 1024));
+    try testing.expectEqual([2]i32{ 20, 30 }, [2]i32{ corner.x, corner.y });
+
+    // And back: where they were.
+    try testing.expect(volumes.keepWithEdges(&disk, &look, 1280, 1024, 1024, 768));
+    try testing.expectEqual([2]i32{ 950, 30 }, [2]i32{ disk.x, disk.y });
+    try testing.expect(volumes.keepWithEdges(&low, &look, 1280, 1024, 1024, 768));
+    try testing.expectEqual([2]i32{ 100, 700 }, [2]i32{ low.x, low.y });
+
+    // 2560 wide made 1024: an icon on the left half past the new width is
+    // moved in until all of it is on the ground.
+    var far = icons.Icon{ .picture = &image, .x = 1200, .y = 30 };
+    try testing.expect(volumes.keepWithEdges(&far, &look, 2560, 1440, 1024, 768));
+    try testing.expectEqual(@as(i32, 1024), far.box(&look).max_x);
+    try testing.expectEqual(@as(i32, 30), far.y);
 }
 
 test "snapping: the free cell nearest where an icon was let go, counted from the ground's own edge" {

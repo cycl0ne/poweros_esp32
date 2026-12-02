@@ -32,10 +32,15 @@ const _monitor = @import("_monitor.zig");
 /// (`show`), with the timings the new monitor gives it, where the new
 /// list has that mode; where it has not, what it showed is shown in the
 /// mode the new monitor prefers, scaled by the widths, on a board that
-/// scales its bands (`RTGBC_SCALE_BANDS`), and a board that does not
-/// shows nothing and is in no mode until it is shown in one. The
+/// scales its bands (`RTGBC_SCALE_BANDS`). A board that does not, or
+/// whose driver refuses that mode or cannot bring the link up again for
+/// the mode it is in, stays in that mode, showing what it showed, until
+/// a monitor that has the mode comes or it is shown in another. The
 /// board's `changes` are raised and the tasks that asked are told
-/// (`AddRtgNotify`).
+/// (`AddRtgNotify`). Where `detect` senses a monitor it cannot read yet
+/// (`RtgDetect.again`) and no frames look at the connector, the task
+/// looks again by itself: a quarter of a second later, then twice as long
+/// after each look, six times at most.
 ///
 /// A driver calls it from its hot-plug interrupt, or from a task of its
 /// own that looks at the port. Several calls before the task has looked
@@ -48,7 +53,7 @@ const _monitor = @import("_monitor.zig");
 ///
 /// CONTEXT:
 /// - Waits: no.
-/// - Interrupts: yes: a flag is written and a task signalled.
+/// - Interrupts: yes: a flag is written and a waitable signalled.
 /// - Locks: none taken.
 /// - Process: any, or none.
 ///

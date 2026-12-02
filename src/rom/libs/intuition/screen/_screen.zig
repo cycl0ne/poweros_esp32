@@ -26,6 +26,15 @@
 //! at a frame's start, so nothing is copied and nothing tears. When a
 //! display's last screen closes, its home is shown again, black.
 //!
+//! **Displays.** Each board a screen is on is a display (`Display`), on
+//! the base's list from the first screen opened or moved there to the last
+//! that leaves: its board, its home, and whether it shows bands. A screen
+//! knows its display; the list of screens holds every display's, and a
+//! display's own are the ones on it in the list's order - so each display
+//! has a front screen and bands of its own, and changes on one leave the
+//! others as they are. For the pointer they stand side by side on a desk
+//! (`_desk.zig`), laid again whenever one shows another front screen.
+//!
 //! **Position.** A screen's top edge may be further down its display than
 //! line 0: pulled down by its bar, or moved by MoveScreen. The display then
 //! shows it from that line, and above it the screen behind - from that
@@ -63,12 +72,11 @@ pub const Screen = extern struct {
     rp: *graphics.RastPort,
     /// The buffer it draws in, as a surface.
     surface: usize,
-    /// Its display, the buffer it draws in, and the display's home buffer.
-    /// `own_bitmap` when the buffer was allocated for it, rather than being
-    /// the home it took over.
-    board: *rtg.RtgBoard,
+    /// Its display, and the buffer it draws in. `own_bitmap` when the
+    /// buffer was allocated for it, rather than being the display's home
+    /// it took over.
+    display: *Display,
     bitmap: *rtg.RtgBitMap,
-    home: *rtg.RtgBitMap,
     own_bitmap: bool = false,
     /// What it shows while it is in front: `bitmap`, or a buffer of its
     /// own that `ChangeScreenBuffer` made the one shown.
@@ -133,15 +141,44 @@ pub const Screen = extern struct {
     hide_host: ?*Window = null,
     /// How far down its display its top edge is.
     top: i32 = 0,
+    /// The width of the display `top` is counted on: the display's when
+    /// the top was set. Where the display is now another width - put in
+    /// another mode under it, or another display - `top` is moved by the
+    /// ratio of the two (`_follow.zig`). 0 until it is on a display in a
+    /// mode.
+    laid_width: u32 = 0,
     /// Whether its bar drags it and MoveScreen moves it (`SA_Draggable`).
     draggable: bool = true,
     /// Whether it never shares its display (`SA_Exclusive`).
     exclusive: bool = false,
+    /// Whether it is intuition's own, on a monitor that had no other
+    /// screen (`_plain.zig`): always behind every other screen of its
+    /// display, and never closed or moved by a program.
+    plain: bool = false,
     /// A row of its background pen, as wide as its display, and a
     /// RastPort over it: what shows above it, pulled down, where no
     /// screen is behind it (`blankOf`). Made the first time it is needed.
     blank: ?*rtg.RtgBitMap = null,
     blank_rp: ?*graphics.RastPort = null,
+};
+
+/// A display: a board screens are shown on, and what is the display's
+/// rather than any one screen's. On the base's list while a screen is on
+/// it, under the screens' lock.
+pub const Display = extern struct {
+    /// On the base's list of displays.
+    node: exec.MinNode = .{},
+    board: *rtg.RtgBoard,
+    /// The buffer the display was brought up showing, which its first
+    /// screen draws in: what it shows, black, once no screen is up.
+    home: *rtg.RtgBitMap,
+    /// Whether it shows its screens in bands - one pulled down - so
+    /// showing the front one alone again is a change.
+    banded: bool = false,
+    /// The mode its board's settings line named when last looked at: a
+    /// line that names another puts the display in that mode
+    /// (`_mode.follow`).
+    line: @import("_mode.zig").LineMode = .{},
 };
 
 /// The default pens: a grey ground, black text and edges, white shine and
@@ -244,26 +281,56 @@ pub fn frontmost(ib: *IntuitionBase) ?*Screen {
 }
 
 /// The frontmost screen of a display, or null when it has none.
-pub fn frontOn(ib: *IntuitionBase, board: *rtg.RtgBoard) ?*Screen {
+pub fn frontOn(ib: *IntuitionBase, display: *const Display) ?*Screen {
     var node = ib.screen_list.head;
     while (node) |n| : (node = n.succ) {
         if (n.succ == null) break;
         const s: *Screen = @ptrCast(@alignCast(n));
-        if (s.board == board) return s;
+        if (s.display == display) return s;
     }
     return null;
 }
 
-/// The display's home buffer: the one it was showing when intuition first
-/// put a screen on it, which every screen of the display remembers.
-pub fn homeOf(ib: *IntuitionBase, board: *rtg.RtgBoard, showing: *rtg.RtgBitMap) *rtg.RtgBitMap {
-    var node = ib.screen_list.head;
+/// The display of a board, or null while no screen is on it. With the
+/// screens' lock held.
+pub fn displayOf(ib: *IntuitionBase, board: *const rtg.RtgBoard) ?*Display {
+    var node = ib.displays.head;
     while (node) |n| : (node = n.succ) {
         if (n.succ == null) break;
-        const s: *Screen = @ptrCast(@alignCast(n));
-        if (s.board == board) return s.home;
+        const display: *Display = @ptrCast(@alignCast(n));
+        if (display.board == board) return display;
     }
-    return showing;
+    return null;
+}
+
+/// A display for `board`, `home` the buffer it shows, put on the base's
+/// list: the system's, so it outlives the task whose screen made it. Null
+/// without memory for it. With the screens' lock held.
+pub fn addDisplay(ib: *IntuitionBase, board: *rtg.RtgBoard, home: *rtg.RtgBitMap) ?*Display {
+    const memory = ib.sys_base.AllocMem(@sizeOf(Display), exec.MEMF_SYSTEM | exec.MEMF_CLEAR) orelse return null;
+    const display: *Display = @ptrCast(@alignCast(memory));
+    display.* = .{ .board = board, .home = home, .line = @import("_mode.zig").lineOf(ib, board) };
+    ib.sys_base.AddTail(@ptrCast(&ib.displays), @ptrCast(&display.node));
+    // The first display on the machine's display: the board the screens
+    // follow from (`_follow.zig`). From then on `follow` keeps it.
+    if (ib.first_board == null) {
+        if (ib.rtg_base) |rb| {
+            if (rb.NextBoard(null) == board) ib.first_board = board;
+        }
+    }
+    return display;
+}
+
+/// A display given back, once no screen is on it: one that still has a
+/// screen stays. With the screens' lock held.
+pub fn dropDisplay(ib: *IntuitionBase, display: *Display) void {
+    if (frontOn(ib, display) != null) return;
+    const board = display.board;
+    ib.sys_base.Remove(@ptrCast(&display.node));
+    ib.sys_base.FreeMem(display, @sizeOf(Display));
+    // Off the desk; the pointer that was on it goes to one that is.
+    @import("_desk.zig").changed(ib);
+    if (ib.pointer.board == board) @import("../input/pointer.zig").update(ib);
 }
 
 /// Whether a screen draws in this buffer.
@@ -282,11 +349,11 @@ pub fn inUse(ib: *IntuitionBase, bitmap: *rtg.RtgBitMap) bool {
 /// screen only in front, and then alone; above them all the topmost
 /// one's blank row, repeated - or the home buffer, with no screen or no
 /// memory for the row. Answers how many there are.
-fn bandsOf(ib: *IntuitionBase, board: *rtg.RtgBoard, home: *rtg.RtgBitMap, into: *[rtg.RTG_MAX_BANDS]rtg.RtgBand) u32 {
+fn bandsOf(ib: *IntuitionBase, display: *const Display, into: *[rtg.RTG_MAX_BANDS]rtg.RtgBand) u32 {
     var reversed: [rtg.RTG_MAX_BANDS]rtg.RtgBand = undefined;
     var count: u32 = 0;
     // The line every screen further back is covered from.
-    var covered: i32 = @intCast(board.info.height);
+    var covered: i32 = @intCast(display.board.info.height);
     var first = true;
     // The screen at the top of what is shown so far.
     var topmost: ?*Screen = null;
@@ -294,7 +361,7 @@ fn bandsOf(ib: *IntuitionBase, board: *rtg.RtgBoard, home: *rtg.RtgBitMap, into:
     while (node) |n| : (node = n.succ) {
         if (n.succ == null) break;
         const s: *Screen = @ptrCast(@alignCast(n));
-        if (s.board != board) continue;
+        if (s.display != display) continue;
         const in_front = first;
         first = false;
         if (s.exclusive and !in_front) continue;
@@ -312,7 +379,7 @@ fn bandsOf(ib: *IntuitionBase, board: *rtg.RtgBoard, home: *rtg.RtgBitMap, into:
         reversed[count] = if (blank) |row|
             .{ .bitmap = row, .flags = rtg.RTGBANDF_REPEAT }
         else
-            .{ .bitmap = home, .line = 0, .origin = 0 };
+            .{ .bitmap = display.home, .line = 0, .origin = 0 };
         count += 1;
     }
     for (0..count) |i| into[i] = reversed[count - 1 - i];
@@ -324,7 +391,8 @@ fn bandsOf(ib: *IntuitionBase, board: *rtg.RtgBoard, home: *rtg.RtgBitMap, into:
 fn blankOf(ib: *IntuitionBase, s: *Screen) ?*rtg.RtgBitMap {
     const rb = ib.rtg_base orelse return null;
     if (s.blank == null) {
-        const row = rb.AllocBitMap(s.board, s.home.width, 1, @intFromEnum(s.home.format), rtg.bitmaps.RTGBMF_DISPLAYABLE) orelse return null;
+        const home = s.display.home;
+        const row = rb.AllocBitMap(s.display.board, home.width, 1, @intFromEnum(home.format), rtg.bitmaps.RTGBMF_DISPLAYABLE) orelse return null;
         const on = [_]TagItem{ .{ .tag = graphics.RPTAG_BitMap, .data = @intFromPtr(row) }, .{} };
         s.blank_rp = ib.graphics_base.CreateRastPortTagList(&on) orelse {
             rb.FreeBitMap(row);
@@ -333,7 +401,7 @@ fn blankOf(ib: *IntuitionBase, s: *Screen) ?*rtg.RtgBitMap {
         s.blank = row;
     }
     setPen(ib, s.blank_rp.?, s.pens[sc.BACKGROUNDPEN]);
-    ib.graphics_base.RectFill(s.blank_rp.?, &.{ .max_x = @intCast(s.home.width), .max_y = 1 });
+    ib.graphics_base.RectFill(s.blank_rp.?, &.{ .max_x = @intCast(s.display.home.width), .max_y = 1 });
     return s.blank;
 }
 
@@ -351,44 +419,47 @@ pub fn dropBlank(ib: *IntuitionBase, s: *Screen) void {
 /// list held but never with a spinlock held. A board that shows one buffer only
 /// shows the frontmost screen.
 ///
-/// A show the board refuses changes nothing on it, so `banded` - set
-/// while the display may be in bands - is written only by a show of
+/// A show the board refuses changes nothing on it, so the display's
+/// `banded` - set while it may be in bands - is written only by a show of
 /// this function that answered RTGERR_OK: a display left in its bands is
 /// asked again the next time this is called. The alert's and the beep's
 /// own shows leave it as it is, which costs one show here and never
 /// leaves bands standing.
-pub fn showFront(ib: *IntuitionBase, board: *rtg.RtgBoard, home: *rtg.RtgBitMap) void {
+pub fn showFront(ib: *IntuitionBase, display: *Display) void {
+    // What a display shows in front is what the pointer reaches there.
+    @import("_desk.zig").changed(ib);
     const rb = ib.rtg_base orelse return;
-    // An alert up keeps the display; it shows the front screen when it
-    // comes down.
-    if (ib.alert.active) return;
+    const board = display.board;
+    // An alert up keeps its display; it shows the front screen when it
+    // comes down. The others go on.
+    if (ib.alert.active and (ib.alert.board == null or ib.alert.board == board)) return;
     var bands: [rtg.RTG_MAX_BANDS]rtg.RtgBand = undefined;
-    const count = bandsOf(ib, board, home, &bands);
+    const count = bandsOf(ib, display, &bands);
     if (count == 1) {
-        if (board.showing == bands[0].bitmap and !ib.banded) return;
-        if (rb.ShowBitMap(board, bands[0].bitmap) == rtg.errors.RTGERR_OK) ib.banded = false;
+        if (board.showing == bands[0].bitmap and !display.banded) return;
+        if (rb.ShowBitMap(board, bands[0].bitmap) == rtg.errors.RTGERR_OK) display.banded = false;
         return;
     }
     if (rb.ShowBoard(board, 0, &bands, count) == rtg.errors.RTGERR_OK) {
-        ib.banded = true;
+        display.banded = true;
         return;
     }
     // No bands on this board, or none this time: the front screen alone -
     // also where it is the last of bands that are still up.
     const front = bands[count - 1].bitmap;
-    if (board.showing == front and !ib.banded) return;
-    if (rb.ShowBitMap(board, front) == rtg.errors.RTGERR_OK) ib.banded = false;
+    if (board.showing == front and !display.banded) return;
+    if (rb.ShowBitMap(board, front) == rtg.errors.RTGERR_OK) display.banded = false;
 }
 
 /// The screen display line `y` shows, as `bandsOf` lays them: null for the
 /// home buffer.
-pub fn screenAtLine(ib: *IntuitionBase, board: *rtg.RtgBoard, y: i32) ?*Screen {
+pub fn screenAtLine(ib: *IntuitionBase, display: *const Display, y: i32) ?*Screen {
     var first = true;
     var node = ib.screen_list.head;
     while (node) |n| : (node = n.succ) {
         if (n.succ == null) break;
         const s: *Screen = @ptrCast(@alignCast(n));
-        if (s.board != board) continue;
+        if (s.display != display) continue;
         const in_front = first;
         first = false;
         if (s.exclusive) {
@@ -400,13 +471,57 @@ pub fn screenAtLine(ib: *IntuitionBase, board: *rtg.RtgBoard, y: i32) ?*Screen {
     return null;
 }
 
+/// The ratio a screen is shown at on its board's display. rtg.library
+/// scales a band's buffer of another width than the mode to the mode's
+/// width, both ways the same - a screen left in a mode its board was
+/// moved out of, or moved to a board in another - so a place on the
+/// display lies as much further across and down the screen as the
+/// buffer is wider than the display.
+pub const Shown = struct {
+    /// The display's width and the buffer's: one to one on a board in no
+    /// mode.
+    glass: i64,
+    buffer: i64,
+
+    /// The screen's column or row under the middle of display column or
+    /// line `at`, counted from the screen's edge: the one the library
+    /// shows there where it mixes no pixels, and the one it gives the
+    /// most of where it mixes two - so the pointer reaches the screen's
+    /// first and last column at any ratio but a whole one smaller.
+    pub fn toScreen(shown: Shown, at: i32) i32 {
+        return @intCast(@divFloor((@as(i64, at) * 2 + 1) * shown.buffer, shown.glass * 2));
+    }
+
+    /// How many display columns or lines `length` of the screen's take:
+    /// rounded up, so the last shows something of the screen.
+    pub fn toGlass(shown: Shown, length: i32) i32 {
+        return @intCast(@divFloor(@as(i64, length) * shown.glass + shown.buffer - 1, shown.buffer));
+    }
+};
+
+/// The ratio screen `s` is shown at (`Shown`): its board's width over its
+/// buffer's.
+pub fn shownAt(s: *const Screen) Shown {
+    const glass: i64 = s.display.board.info.width;
+    const buffer: i64 = s.shown.width;
+    if (glass == 0 or buffer == 0) return .{ .glass = 1, .buffer = 1 };
+    return .{ .glass = glass, .buffer = buffer };
+}
+
+/// Where on screen `s` the display's place `x`, `y` is: as far across and
+/// down the screen, from its top line, as the display shows it.
+pub fn placeOn(s: *const Screen, x: i32, y: i32) struct { x: i32, y: i32 } {
+    const shown = shownAt(s);
+    return .{ .x = shown.toScreen(x), .y = shown.toScreen(y - s.top) };
+}
+
 /// How far down its display a screen may go: its bar stays on the glass,
-/// so it can be pulled back up - a line of it without one. An exclusive
-/// screen stays at the top.
+/// so it can be pulled back up - a line of it without one, as many lines
+/// as the display shows it in. An exclusive screen stays at the top.
 pub fn lowestTop(s: *const Screen) i32 {
     if (s.exclusive) return 0;
-    const height: i32 = @intCast(s.board.info.height);
-    return @max(height - @max(s.bar_height, 1), 0);
+    const height: i32 = @intCast(s.display.board.info.height);
+    return @max(height - shownAt(s).toGlass(@max(s.bar_height, 1)), 0);
 }
 
 /// The screen's top edge at `top`, held to where it may be, and its
@@ -415,16 +530,20 @@ pub fn moveTo(ib: *IntuitionBase, s: *Screen, top: i32) void {
     const held = @min(@max(top, 0), lowestTop(s));
     if (held == s.top) return;
     s.top = held;
-    showFront(ib, s.board, s.home);
+    s.laid_width = s.display.board.info.width;
+    showFront(ib, s.display);
 }
 
 /// A screen to the front of the list, or to the back, and its display
-/// showing whichever is now its front.
+/// showing whichever is now its front. A display's plain screen stays
+/// behind its others (`_plain.behind`): one brought to the front, or one
+/// sent behind it, changes nothing that shows.
 pub fn restack(ib: *IntuitionBase, s: *Screen, to_front: bool) void {
     const sys = ib.sys_base;
     sys.Remove(@ptrCast(&s.node));
     if (to_front) sys.AddHead(@ptrCast(&ib.screen_list), @ptrCast(&s.node)) else sys.AddTail(@ptrCast(&ib.screen_list), @ptrCast(&s.node));
-    showFront(ib, s.board, s.home);
+    @import("_plain.zig").behind(ib);
+    showFront(ib, s.display);
 }
 
 pub fn setPen(ib: *IntuitionBase, rp: *graphics.RastPort, pen: Pen) void {
@@ -569,4 +688,35 @@ pub fn fillGround(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque
 pub fn settleGround(ib: *IntuitionBase, s: *Screen) void {
     const ground = s.ground orelse return;
     if (ib.layers_base.BeginUpdate(ground)) ib.layers_base.EndUpdate(ground, true);
+}
+
+test "a screen shown at another width: a display place as far across and down it, its lengths on the display rounded up" {
+    const testing = @import("std").testing;
+    // Twice the display's width: display column 10 shows the screen's 20
+    // and 21, its middle between them - on 21.
+    const half: Shown = .{ .glass = 32, .buffer = 64 };
+    try testing.expectEqual(@as(i32, 21), half.toScreen(10));
+    try testing.expectEqual(@as(i32, 63), half.toScreen(31));
+    try testing.expectEqual(@as(i32, -1), half.toScreen(-1));
+    try testing.expectEqual(@as(i32, 32), half.toGlass(64));
+    try testing.expectEqual(@as(i32, 1), half.toGlass(1));
+    // 1920 by 1080 on a display 1280 wide: the whole screen on the glass,
+    // its first column and its last in reach.
+    const smaller: Shown = .{ .glass = 1280, .buffer = 1920 };
+    try testing.expectEqual(@as(i32, 0), smaller.toScreen(0));
+    try testing.expectEqual(@as(i32, 900), smaller.toScreen(600));
+    try testing.expectEqual(@as(i32, 1919), smaller.toScreen(1279));
+    // A third of the display's width: each screen pixel three display
+    // pixels wide, as the library shows it.
+    const larger: Shown = .{ .glass = 1920, .buffer = 640 };
+    try testing.expectEqual(@as(i32, 0), larger.toScreen(2));
+    try testing.expectEqual(@as(i32, 1), larger.toScreen(3));
+    try testing.expectEqual(@as(i32, 639), larger.toScreen(1919));
+    try testing.expectEqual(@as(i32, 1920), larger.toGlass(640));
+    try testing.expectEqual(@as(i32, 1280), smaller.toGlass(1920));
+    try testing.expectEqual(@as(i32, 720), smaller.toGlass(1080));
+    // One to one: every place where it is.
+    const same: Shown = .{ .glass = 1, .buffer = 1 };
+    try testing.expectEqual(@as(i32, 777), same.toScreen(777));
+    try testing.expectEqual(@as(i32, 777), same.toGlass(777));
 }

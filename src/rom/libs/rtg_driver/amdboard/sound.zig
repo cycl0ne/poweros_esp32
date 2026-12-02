@@ -9,11 +9,14 @@
 //! but which endpoint a link carries, the clock the samples are counted
 //! out by, the numbers the monitor rebuilds that clock from and the
 //! packets the samples go in are registers of the display engine
-//! (`dcn.zig`). `soundUp` sets them for the link the firmware lit each
-//! time the board is put in a mode - the mode's pixel clock, what the
-//! monitor plays - and `soundDown` has the link carry none; the audio
-//! driver has its sinks already and asks the codec what is at the far
-//! end of a link when a sink is started.
+//! (`dcn.zig`). `soundUp` sets them for the link that takes a board's
+//! pipe each time the board is put in a mode - the mode's pixel clock,
+//! what the monitor plays, the endpoint of the link's own number where no
+//! other link carries that one (`endpointFor`) - and `soundDown` has the
+//! link carry none; the audio driver has its sinks already, one an
+//! endpoint, and asks the codec what is at the far end of a link when a
+//! sink is started. The clock the samples are counted out by is one for
+//! every link and follows the pipe it is told to (`clockUp`).
 //!
 //! `tellAudio` reads the same registers back and says them on the log,
 //! with the engine's own lines (`dcn.tell`): what this writes is read on
@@ -214,12 +217,14 @@ const front_pipe_mask: u32 = 0x7;
 
 const front_running: u32 = 1 << 24;
 
-/// In an endpoint's socket: what it is connected to. Zero there is a
-/// socket on the machine's outside; anything else is an endpoint no
-/// socket is wired to.
+/// In an endpoint's socket: what it is connected to - a socket on the
+/// machine's outside (zero), nothing (`socket_none`), a part inside the
+/// machine, or both.
 const socket_wired_shift = 30;
 
 const socket_wired_mask: u32 = 0x3;
+
+const socket_none: u32 = 1;
 
 /// In an endpoint's answering: that it may answer at all, and that its
 /// registers are not to be clock-gated while they are written, which is
@@ -446,17 +451,22 @@ fn writeRegister(engine: dcn.Engine, offset: u32, value: u32) void {
 /// are registers of this engine:
 ///
 /// - the clock the samples are counted out by, set from the mode's pixel
-///   clock;
+///   clock where the caller says it is to follow this link's pipe
+///   (`clock`): the first, in pipe order, whose link carries sound;
 /// - the link's packet part: driven as the kind of link that carries
 ///   packets, its store for the samples out of its low-power state, told
 ///   which endpoint's samples to carry, which channels the monitor's
 ///   speakers take, what to say in the status that rides with them and
 ///   how the far end is to rebuild the sample clock at the mode's pixel
 ///   clock, and sending the description of the sound;
-/// - the endpoint itself, told which speakers the far end has, what it
+/// - the endpoint itself - the one of the link's own number where the
+///   machine brings it out and no other link carries it, else the first
+///   brought out that none does (`endpointFor`; `taken` has a bit for
+///   each other link's) - told which speakers the far end has, what it
 ///   plays of uncompressed sound - the rates the mode's blanking has no
 ///   room for left out (`ratesFor`) - and who it is, and then allowed to
-///   answer.
+///   answer; the one the link carried before (`was`), where that is
+///   another, no longer answering.
 ///
 /// The endpoint is allowed to answer last, so that the pin never reports
 /// a monitor before the rest of the way is standing. Set again in a mode
@@ -469,41 +479,47 @@ fn writeRegister(engine: dcn.Engine, offset: u32, value: u32) void {
 /// the link's slots their channels, and the samples it writes leave the
 /// machine. What the far end does with them is the far end's to say.
 ///
-/// False where the link carries no sound: no link takes the pipe that is
-/// scanning, no endpoint is wired to a socket, the link is driven for a
-/// picture alone, the monitor plays no sound - the endpoint then stops
-/// answering (`soundDown`) - or the mode names no pixel clock, which
-/// leaves the link as it was. Each is said out loud.
-pub fn soundUp(engine: dcn.Engine, timings: *const rtg.RtgTimings, said: *const rtg.RtgMonitorInfo) bool {
+/// The endpoint the link carries; null where it carries none: no link
+/// takes the pipe that is scanning, every endpoint brought out is another
+/// link's, the link is driven for a picture alone or the monitor plays no
+/// sound - the endpoint it carried then stops answering (`soundDown`).
+/// Where the mode names no pixel clock the link is left as it was, and
+/// the answer is `was`. Each is said out loud.
+pub fn soundUp(engine: dcn.Engine, timings: *const rtg.RtgTimings, said: *const rtg.RtgMonitorInfo, taken: u32, was: ?u32, clock: bool) ?u32 {
     const link = litLink(engine) orelse {
-        exec.kprintf(engine.sys, "%s: no link takes pipe %d, so its sound is left alone\n", .{ dcn.owner, engine.pipe });
-        return false;
+        exec.kprintf(engine.sys, "%s: no link takes pipe %d, so it carries no sound\n", .{ dcn.owner, engine.pipe });
+        if (was) |endpoint| endpointDown(engine, endpoint);
+        return null;
     };
-    const endpoint = wiredEndpoint(engine) orelse {
-        exec.kprintf(engine.sys, "%s: no audio endpoint is wired to a socket, so link %d's sound is left alone\n", .{ dcn.owner, link });
-        return false;
+    const endpoint = endpointFor(engine, link, taken) orelse {
+        exec.kprintf(engine.sys, "%s: every audio endpoint the machine brings out carries another link's sound, so link %d carries none\n", .{ dcn.owner, link });
+        soundDown(engine, was);
+        return null;
     };
     // A link driven for a picture alone has blanking that carries
     // nothing: the monitor takes no packets, so it is sent no sound.
     if (readLink(engine, link, dig_back) >> back_kind_shift & back_kind_mask != back_kind_with_packets) {
         exec.kprintf(engine.sys, "%s: link %d is driven for a picture alone, so it carries no sound\n", .{ dcn.owner, link });
-        soundDown(engine);
-        return false;
+        soundDown(engine, was);
+        return null;
     }
     if (said.flags & rtg.modes.RTGMON_AUDIO == 0 or said.audio_channels == 0) {
         exec.kprintf(engine.sys, "%s: the monitor plays no sound, so link %d carries none\n", .{ dcn.owner, link });
-        soundDown(engine);
-        return false;
+        soundDown(engine, was);
+        return null;
     }
     const pixel_khz = timings.pixel_clock_hz / 1000;
     if (pixel_khz == 0) {
         exec.kprintf(engine.sys, "%s: the mode names no pixel clock, so link %d's sound is left as it is\n", .{ dcn.owner, link });
-        return false;
+        return was;
     }
     const description = descriptionOf(timings, said);
-    clockUp(engine, timings.pixel_clock_hz);
+    if (clock) clockUp(engine, timings.pixel_clock_hz);
     linkUp(engine, link, endpoint, timings.pixel_clock_hz, channelsOf(said.speakers));
     endpointUp(engine, endpoint, description, said);
+    if (was) |old| {
+        if (old != endpoint) endpointDown(engine, old);
+    }
 
     exec.kprintf(engine.sys, "%s: link %d carries sound from endpoint %d at %d kHz pixels: %d channel(s), rates %x (%x in two), sizes %x, speakers %x; the pin now sees %x\n", .{
         dcn.owner,
@@ -517,16 +533,23 @@ pub fn soundUp(engine: dcn.Engine, timings: *const rtg.RtgTimings, said: *const 
         said.speakers,
         readEndpoint(engine, endpoint, pin_sense),
     });
-    return true;
+    return endpoint;
 }
 
-/// The link the firmware lit carries no sound: its samples no longer
-/// sent and its endpoint no longer answering, so that the pin says
-/// nothing is plugged in and the audio driver plays elsewhere. Nothing
-/// where no link takes the pipe or no endpoint is wired.
-pub fn soundDown(engine: dcn.Engine) void {
+/// The link that takes the engine's pipe carries no sound: its samples
+/// no longer sent - nothing where no link takes the pipe - and the
+/// endpoint it carried (`endpoint`, where it carried one) no longer
+/// answering, so that the pin says nothing is plugged in and the audio
+/// driver plays elsewhere.
+pub fn soundDown(engine: dcn.Engine, endpoint: ?u32) void {
     if (litLink(engine)) |link| andLink(engine, link, afmt_audio, ~samples_sending);
-    const endpoint = wiredEndpoint(engine) orelse return;
+    if (endpoint) |which| endpointDown(engine, which);
+}
+
+/// One endpoint no longer answering: its pin says nothing is plugged
+/// in. Its registers are held awake while they are written, as
+/// `endpointUp`'s.
+fn endpointDown(engine: dcn.Engine, endpoint: u32) void {
     orEndpoint(engine, endpoint, pin_hotplug, answering_awake);
     andEndpoint(engine, endpoint, pin_hotplug, ~answering_on);
     andEndpoint(engine, endpoint, pin_hotplug, ~answering_awake);
@@ -648,30 +671,57 @@ pub fn litLink(engine: dcn.Engine) ?u32 {
     return null;
 }
 
-/// The first audio endpoint wired to a socket on the machine's outside.
-/// An endpoint that answers nothing for its socket is one no pin of the
-/// codec is backed by; one that answers that it is wired to nothing is an
-/// endpoint the part has and the machine did not bring out.
-fn wiredEndpoint(engine: dcn.Engine) ?u32 {
+/// How many audio endpoints the machine brings out: those before the
+/// first that answers that it is connected to nothing - one the part has
+/// and the machine did not bring out - or answers nothing for its socket,
+/// which no pin of the codec backs. The machine brings them out from the
+/// first on.
+fn endpointsOut(engine: dcn.Engine) u32 {
+    var count: u32 = 0;
+    while (count < endpoints) : (count += 1) {
+        const socket = readEndpoint(engine, count, pin_default);
+        if (socket == 0 or socket >> socket_wired_shift & socket_wired_mask == socket_none) break;
+    }
+    return count;
+}
+
+/// The endpoint `link` carries the sound of: the one of its own number
+/// where the machine brings that one out and no other link carries it,
+/// else the first brought out that none carries (`pickEndpoint`). `taken`
+/// has a bit for each endpoint another link carries.
+fn endpointFor(engine: dcn.Engine, link: u32, taken: u32) ?u32 {
+    return pickEndpoint(endpointsOut(engine), link, taken);
+}
+
+/// Of the first `out` endpoints, the one link `link` carries: its own
+/// number's where that is among them and not `taken` (a bit each), else
+/// the first not taken - so each link has its own where there are as
+/// many as links. Null where every one is taken.
+fn pickEndpoint(out: u32, link: u32, taken: u32) ?u32 {
+    if (link < out and taken & @as(u32, 1) << @intCast(link) == 0) return link;
     var which: u32 = 0;
-    while (which < endpoints) : (which += 1) {
-        const socket = readEndpoint(engine, which, pin_default);
-        if (socket == 0) continue;
-        if (socket >> socket_wired_shift & socket_wired_mask != 0) continue;
-        return which;
+    while (which < out) : (which += 1) {
+        if (taken & @as(u32, 1) << @intCast(which) == 0) return which;
     }
     return null;
 }
 
-/// The clock the samples are counted out by: 24 MHz divided out of the
-/// pixel clock. Which pipe it follows and which of the two clocks is in
-/// use are written before the ratio, which is the order this engine
-/// wants them in.
-fn clockUp(engine: dcn.Engine, pixel_hz: u32) void {
+/// The clock the samples are counted out by, one for every link: 24 MHz
+/// divided out of `pixel_hz`, the pixel clock of the engine's pipe, which
+/// it follows from then on. Which pipe it follows and which of the two
+/// clocks is in use are written before the ratio, which is the order
+/// this engine wants them in. Said on the log where it follows another
+/// pipe or clock than before.
+pub fn clockUp(engine: dcn.Engine, pixel_hz: u32) void {
+    const source = readClock(engine, audio_dto_source);
+    const moved = source >> dto_pipe_shift & dto_pipe_mask != engine.pipe or
+        source >> dto_which_shift & dto_which_mask != 0 or
+        readClock(engine, audio_dto_module) != pixel_hz / hertz_in_a_hundred;
     setClock(engine, audio_dto_source, dto_pipe_shift, dto_pipe_mask, engine.pipe);
     setClock(engine, audio_dto_source, dto_which_shift, dto_which_mask, 0);
     writeClock(engine, audio_dto_module, pixel_hz / hertz_in_a_hundred);
     writeClock(engine, audio_dto_phase, dto_phase_hundreds);
+    if (moved) exec.kprintf(engine.sys, "%s: the sample clock follows pipe %d at %d kHz\n", .{ dcn.owner, engine.pipe, pixel_hz / 1000 });
 }
 
 /// One link's packet part set to carry the samples of one endpoint, on a
@@ -849,6 +899,21 @@ const own: rtg.RtgTimings = .{
     .v_sync = 5,
     .v_back = 33,
 };
+
+test "a link carries the endpoint of its own number, else the first free" {
+    // Three brought out, as many as the links: each link its own.
+    try testing.expectEqual(@as(?u32, 0), pickEndpoint(3, 0, 0));
+    try testing.expectEqual(@as(?u32, 1), pickEndpoint(3, 1, 0b001));
+    try testing.expectEqual(@as(?u32, 2), pickEndpoint(3, 2, 0b011));
+    // Its own another's: the first free.
+    try testing.expectEqual(@as(?u32, 0), pickEndpoint(3, 1, 0b010));
+    try testing.expectEqual(@as(?u32, 2), pickEndpoint(3, 1, 0b011));
+    // A link past those brought out: the first free.
+    try testing.expectEqual(@as(?u32, 1), pickEndpoint(3, 4, 0b001));
+    // Every one taken, or none brought out: none.
+    try testing.expectEqual(@as(?u32, null), pickEndpoint(3, 0, 0b111));
+    try testing.expectEqual(@as(?u32, null), pickEndpoint(0, 0, 0));
+}
 
 test "the rates a mode has room for" {
     // 2560x1440: every rate, at any count of channels.

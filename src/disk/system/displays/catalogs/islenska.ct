@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language islenska
+## codeset 106
+; Displays' strings in Icelandic.
+;
+; The window.
+MSG_WINDOW_TITLE
+Skjáir
+;
+; The menus.
+MSG_MENU_PROJECT
+Verkefni
+MSG_MENU_ABOUT
+Um...
+MSG_MENU_QUIT
+Hætta
+MSG_MENU_EDIT
+Breyta
+MSG_MENU_LAST_SAVED
+Síðast vistað
+MSG_MENU_RESTORE
+Endurheimta
+;
+; The requester.
+MSG_ABOUT_TITLE
+Um Skjái
+MSG_ABOUT
+%s\n\nUppröðun og stillingar skjáanna: hvar hver skjár\nstendur við hlið hinna, hver þeirra er aðalskjár,\nog hamur, speglun, birtustig og litir hvers og eins.
+MSG_OK
+Í lagi
+;
+; The buttons.
+MSG_IDENTIFY
+Auðkenna
+MSG_SAVE
+Vista
+MSG_USE
+Nota
+MSG_CANCEL
+Hætta við
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Skjár
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s á %s
+MSG_DETAILS_LABELLED
+%lu: %s á %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Hamur
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Hz
+MSG_MAIN
+Aðalskjár
+MSG_MIRROR
+Speglun
+MSG_MIRROR_NONE
+Engin
+MSG_MIRROR_ACROSS
+Lárétt
+MSG_MIRROR_DOWN
+Lóðrétt
+MSG_MIRROR_BOTH
+Lárétt og lóðrétt
+MSG_BRIGHTNESS
+Birtustig
+MSG_RANGE
+Litir
+MSG_RANGE_AUTO
+Samkvæmt skjánum
+MSG_RANGE_FULL
+Fullt svið
+MSG_RANGE_LIMITED
+Takmarkað svið
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Skjáhamur
+MSG_KEEP_QUESTION
+Halda þessum skjáham?
+MSG_KEEP_SECONDS
+Fer til baka eftir %lu sek.
+MSG_KEEP
+Halda
+MSG_GO_BACK
+Til baka
+;
+; The line under the displays.
+MSG_HINT
+Draga skjá þangað sem hann stendur við hlið hinna.
+MSG_NO_DISPLAYS
+Enginn skjár er tengdur.
+MSG_PLACED
+Skjáirnir standa eins og sýnt er.
+MSG_KEPT
+Skjár %lu sýnir %lux%lu.
+MSG_WENT_BACK
+Skjár %lu sýnir aftur %lux%lu.
+MSG_MAIN_NOW
+Skjár %lu er aðalskjárinn.
+MSG_REFUSED
+Ekki breytt: %s.
+MSG_SAVE_FAILED
+Ekki vistað: %s.
+MSG_LAST_SAVED
+Síðast vistuðu stillingarnar gilda.
+MSG_NOTHING_SAVED
+Engar stillingar vistaðar: %s.
+MSG_RESTORED
+Stillingarnar eru eins og þær voru.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: get ekki opnað %s\n
+MSG_NOMEMORY
+%s: ekki nóg minni\n
+MSG_NOWINDOW
+%s: get ekki opnað gluggann sinn\n

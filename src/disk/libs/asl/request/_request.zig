@@ -26,6 +26,7 @@ const utility = sdk.utility;
 const asl = sdk.asl;
 const graphics = sdk.graphics;
 const intuition = sdk.intuition;
+const rtg = sdk.rtg;
 const AslBase = @import("../asl_base.zig").AslBase;
 const TagItem = utility.TagItem;
 
@@ -63,6 +64,20 @@ pub const Box = extern struct {
     top: i32 = -1,
     width: i32 = 0,
     height: i32 = 0,
+};
+
+/// Which modes a screen mode requester lists: their size and depth
+/// between the two figures, both included, and their flags through the
+/// mask the flags asked for.
+pub const ModeLimits = extern struct {
+    min_width: u32 = 0,
+    max_width: u32 = 0xFFFF_FFFF,
+    min_height: u32 = 0,
+    max_height: u32 = 0xFFFF_FFFF,
+    min_depth: u32 = 0,
+    max_depth: u32 = 0xFFFF_FFFF,
+    property_flags: u32 = 0,
+    property_mask: u32 = 0,
 };
 
 /// A requester the library made.
@@ -111,6 +126,11 @@ pub const Requester = extern struct {
     unit_label: [dos.name_max + 1]u8 = @splat(0),
     unit: u32 = 0,
     speaks: u32 = 0,
+    /// A screen mode requester's own: the board and mode it starts on and
+    /// is answered with, and which modes it lists.
+    mode_board: ?*rtg.RtgBoard = null,
+    mode_id: u32 = 0,
+    mode_limits: ModeLimits = .{},
     /// A multi-select answer: the block holding the `WBArg`s and the
     /// names after them, and the one lock on the drawer they all name.
     /// Every pair carries that same lock, since every name picked is in
@@ -270,6 +290,32 @@ fn takeDeviceTag(r: *Requester, item: *const TagItem) void {
     }
 }
 
+/// The tags only a screen mode requester answers to. Its hook has a
+/// number of its own, so it is read here rather than with the other
+/// kinds' hooks.
+fn takeModeTag(r: *Requester, item: *const TagItem) void {
+    const v = item.data;
+    const n: u32 = @truncate(v);
+    const limits = &r.mode_limits;
+    switch (item.tag) {
+        asl.ASLSM_InitialBoard => r.mode_board = @ptrFromInt(v),
+        asl.ASLSM_InitialDisplayID => r.mode_id = n,
+        asl.ASLSM_PropertyFlags => limits.property_flags = n,
+        asl.ASLSM_PropertyMask => limits.property_mask = n,
+        asl.ASLSM_MinWidth => limits.min_width = n,
+        asl.ASLSM_MaxWidth => limits.max_width = n,
+        asl.ASLSM_MinHeight => limits.min_height = n,
+        asl.ASLSM_MaxHeight => limits.max_height = n,
+        asl.ASLSM_MinDepth => limits.min_depth = n,
+        asl.ASLSM_MaxDepth => limits.max_depth = n,
+        asl.ASLSM_FilterFunc => {
+            r.filter_func = @ptrFromInt(v);
+            setFlag(&r.flags1, asl.FRF_FILTERFUNC, v != 0);
+        },
+        else => {},
+    }
+}
+
 /// What the tags say, read by both `AllocAslRequest` and `AslRequest`.
 pub fn takeTags(r: *Requester, tags: ?[*]const TagItem) void {
     const ub = r.base.utility_base;
@@ -280,8 +326,7 @@ pub fn takeTags(r: *Requester, tags: ?[*]const TagItem) void {
             asl.ASL_FileRequest => takeFileTag(r, item),
             asl.ASL_FontRequest => takeFontTag(r, item),
             asl.ASL_DeviceRequest => takeDeviceTag(r, item),
-            // The screen mode requester reads its own in its item
-            // (`todo/asl` 7).
+            asl.ASL_ScreenModeRequest => takeModeTag(r, item),
             else => {},
         }
     }
@@ -302,6 +347,10 @@ pub fn takeTags(r: *Requester, tags: ?[*]const TagItem) void {
             r.public.device.device = @ptrCast(&r.device);
             r.public.device.unit = r.unit;
             r.public.device.label = @ptrCast(&r.unit_label);
+        },
+        asl.ASL_ScreenModeRequest => {
+            r.public.mode.board = r.mode_board;
+            r.public.mode.mode_id = r.mode_id;
         },
         else => {},
     }

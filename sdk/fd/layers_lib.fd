@@ -147,4 +147,10 @@ bool ShowLayer(*layers.Layer layer)
 /// rectangle ends it. False, and nothing shown, for a layer that is not
 /// composed, a super layer, or one that is not hidden.
 bool FlyLayer(*layers.Layer layer, *const graphics.Rect area)
+/// Put every layer of a LayerInfo on another display: `rp` a RastPort on
+/// it, as NewLayerInfo takes one. The layers stay where they are; what
+/// each shows and keeps comes along, and each layer's RastPort draws on
+/// the new display from then on. False, with the LayerInfo as it was, for
+/// a display in another pixel format or one of no size.
+bool RehomeLayerInfo(*layers.LayerInfo info, *graphics.RastPort rp)
 ##end

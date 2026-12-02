@@ -99,6 +99,7 @@ test {
     _ = @import("layerinfo/disposelayerinfo.zig");
     _ = @import("layerinfo/newlayerinfo.zig");
     _ = @import("layerinfo/newlayerinfotaglist.zig");
+    _ = @import("layerinfo/rehomelayerinfo.zig");
     _ = @import("locks/_locks.zig");
     _ = @import("locks/locklayer.zig");
     _ = @import("locks/locklayerinfo.zig");
@@ -2453,5 +2454,134 @@ test "backfill: a hook draws only in the area it is called for, and the RastPort
     base(lb).DeleteLayer(layer);
     base(lb).DisposeLayerInfo(info);
     gbase(lb).FreeRastPort(screen);
+    try tearDown(lb);
+}
+
+test "RehomeLayerInfo: shared, kept pixels come along to a bigger display and back, a simple layer is painted and owed, and another format is refused" {
+    const lb = try setUp();
+    defer kexec.deinit();
+    var surface: rtg.Surface = undefined;
+    var pixels: [32 * 16 * 2]u8 = @splat(0);
+    const screen, const info = try scene(lb, &surface, &pixels);
+    const kept_where = Rect{ .min_x = 2, .min_y = 2, .max_x = 12, .max_y = 8 };
+    const kept = try layerAt(lb, info, &kept_where, layers.LAYERSMART);
+    const simple_where = Rect{ .min_x = 14, .min_y = 2, .max_x = 24, .max_y = 8 };
+    const simple = try layerAt(lb, info, &simple_where, layers.LAYERSIMPLE);
+    // Hanging over the right edge: what is off the display has never been
+    // seen, so nothing of it is anywhere yet.
+    const over_where = Rect{ .min_x = 24, .min_y = 10, .max_x = 40, .max_y = 16 };
+    const over = try layerAt(lb, info, &over_where, layers.LAYERSMART);
+    fill(lb, kept, graphics.penRGB(255, 0, 0), .{ .max_x = 10, .max_y = 6 });
+    fill(lb, simple, graphics.penRGB(0, 255, 0), .{ .max_x = 10, .max_y = 6 });
+    fill(lb, over, graphics.penRGB(0, 0, 255), .{ .max_x = 16, .max_y = 6 });
+    try testing.expectEqual(@as(u32, 0), owed(lb, simple));
+
+    // On a display half as big again each way: the smart layers' pixels
+    // put back, the simple one painted in its background pen and owed,
+    // and so is the part of the other that was off the old display.
+    var wider_pixels: [48 * 24 * 2]u8 = @splat(0);
+    var wider = rtg.Surface{ .pixels = &wider_pixels, .width = 48, .height = 24, .pitch = 48 * 2, .size_bytes = wider_pixels.len, .format = .rgb565 };
+    const wider_rp = try display(lb, &wider);
+    try testing.expect(base(lb).RehomeLayerInfo(info, wider_rp));
+    try testing.expectEqual(red, pixelAt(&wider, 2, 2));
+    try testing.expectEqual(red, pixelAt(&wider, 11, 7));
+    try testing.expectEqual(@as(u32, 0), owed(lb, kept));
+    try testing.expectEqual(@as(u16, 0), pixelAt(&wider, 14, 2));
+    try testing.expectEqual(layers.LAYERREFRESH, owed(lb, simple));
+    try testing.expectEqual(blue, pixelAt(&wider, 31, 15));
+    try testing.expectEqual(@as(u16, 0), pixelAt(&wider, 39, 15));
+    try testing.expectEqual(layers.LAYERREFRESH, owed(lb, over));
+
+    // Drawn now, they draw there - all of a layer that is on it now - and
+    // the old display is left as it was.
+    fill(lb, over, graphics.penRGB(255, 0, 0), .{ .max_x = 16, .max_y = 6 });
+    try testing.expectEqual(red, pixelAt(&wider, 39, 15));
+    try testing.expectEqual(blue, pixelAt(&surface, 31, 15));
+
+    // Back on the first display, cleared meanwhile: what fits is put back,
+    // and what is off it now is kept, to come back on the bigger one.
+    @memset(&pixels, 0);
+    try testing.expect(base(lb).RehomeLayerInfo(info, screen));
+    try testing.expectEqual(red, pixelAt(&surface, 2, 2));
+    try testing.expectEqual(red, pixelAt(&surface, 31, 15));
+    @memset(&wider_pixels, 0);
+    try testing.expect(base(lb).RehomeLayerInfo(info, wider_rp));
+    try testing.expectEqual(red, pixelAt(&wider, 39, 15));
+    try testing.expectEqual(red, pixelAt(&wider, 2, 2));
+
+    // A display in another format is refused, and the layers stay.
+    var deep_pixels: [32 * 16 * 4]u8 = @splat(0);
+    var deep = rtg.Surface{ .pixels = &deep_pixels, .width = 32, .height = 16, .pitch = 32 * 4, .size_bytes = deep_pixels.len, .format = .bgra32 };
+    const deep_rp = try display(lb, &deep);
+    try testing.expect(!base(lb).RehomeLayerInfo(info, deep_rp));
+    fill(lb, kept, graphics.penRGB(0, 0, 255), .{ .max_x = 10, .max_y = 6 });
+    try testing.expectEqual(blue, pixelAt(&wider, 2, 2));
+
+    base(lb).DeleteLayer(over);
+    base(lb).DeleteLayer(simple);
+    base(lb).DeleteLayer(kept);
+    base(lb).DisposeLayerInfo(info);
+    gbase(lb).FreeRastPort(deep_rp);
+    gbase(lb).FreeRastPort(wider_rp);
+    gbase(lb).FreeRastPort(screen);
+    try tearDown(lb);
+}
+
+test "RehomeLayerInfo: composed, each buffer goes to the other board as it is, a bare ground paints through the other display, and all of it is composed again" {
+    const lb = try setUp();
+    defer kexec.deinit();
+    const c = try Composed.make(lb);
+    if (!compose.built) {
+        c.done(lb);
+        return tearDown(lb);
+    }
+    // A second board of the same driver, its buffers in the system's
+    // memory rather than the first one's display memory, its buffer half
+    // as big again each way.
+    const rb = lb.rtg_base;
+    c.state.system_memory = true;
+    c.state.region_size = 8 * 1024;
+    const other_board = fake.makeBoard(c.state) orelse return error.NoBoard;
+    c.state.system_memory = false;
+    c.state.region_size = c.state.region_bytes;
+    const other = rb.AllocBitMap(other_board, 48, 24, @intFromEnum(rtg.bitmaps.PixelFormat.rgb565), 0) orelse return error.NoBitMap;
+    @memset(other.pixels.?[0..other.size_bytes], 0);
+    const on_other = [_]TagItem{ .{ .tag = graphics.RPTAG_BitMap, .data = @intFromPtr(other) }, .{} };
+    const other_rp = gbase(lb).CreateRastPortTagList(&on_other) orelse return error.NoRastPort;
+
+    var rows = utility.Hook{ .entry = &rowsBackFill, .data = gbase(lb) };
+    const ground = try groundLayer(lb, c.info, &rows, false);
+    const where = Rect{ .min_x = 4, .min_y = 4, .max_x = 20, .max_y = 12 };
+    const window = try layerAt(lb, c.info, &where, layers.LAYERSMART);
+    fill(lb, window, graphics.penRGB(255, 0, 0), .{ .max_x = 16, .max_y = 8 });
+    try testing.expectEqual(red, c.at(4, 4));
+
+    try testing.expect(base(lb).RehomeLayerInfo(c.info, other_rp));
+    try testing.expectEqual(red, pixelAt(@ptrCast(other), 4, 4));
+    try testing.expectEqual(red, pixelAt(@ptrCast(other), 19, 11));
+    try testing.expectEqual(rowColour(2), pixelAt(@ptrCast(other), 25, 2));
+    // Past the ground, which is 32 by 16, the display is left as it was.
+    try testing.expectEqual(@as(u16, 0), pixelAt(@ptrCast(other), 40, 20));
+    try testing.expectEqual(@as(u32, 0), owed(lb, window));
+    // The buffer is the other board's, and the ground paints through the
+    // other display's memory.
+    const inside: *info_mod.Layer = @ptrCast(@alignCast(window));
+    try testing.expectEqual(@as(?*anyopaque, @ptrCast(other_board)), inside.own.?.bitmap.board);
+    const bare_inside: *info_mod.Layer = @ptrCast(@alignCast(ground));
+    try testing.expectEqual(other.pixels, bare_inside.through.?.pixels);
+
+    // Drawn now, it is drawn there; the first display is left as it was.
+    fill(lb, window, graphics.penRGB(0, 255, 0), .{ .max_x = 16, .max_y = 8 });
+    try testing.expectEqual(green, pixelAt(@ptrCast(other), 4, 4));
+    try testing.expectEqual(red, c.at(4, 4));
+
+    base(lb).DeleteLayer(window);
+    base(lb).DeleteLayer(ground);
+    base(lb).DisposeLayerInfo(c.info);
+    gbase(lb).FreeRastPort(other_rp);
+    gbase(lb).FreeRastPort(c.screen);
+    rb.FreeBitMap(other);
+    rb.FreeBitMap(c.bitmap);
+    _ = fake.remove(c.state);
     try tearDown(lb);
 }

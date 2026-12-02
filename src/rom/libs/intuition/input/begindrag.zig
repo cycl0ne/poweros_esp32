@@ -78,7 +78,7 @@ pub fn BeginDrag(ib: *IntuitionBase, window: *Window, image: *const rtg.Surface,
     const st = &ib.drag;
     if (st.window != null) return false;
     const rb = ib.rtg_base orelse return false;
-    const board = window.screen.board;
+    const board = window.screen.display.board;
     if (rb.SetBoardOverlay(board, image, hot_x, hot_y) != rtg.errors.RTGERR_OK) return false;
     st.* = .{
         .window = window,

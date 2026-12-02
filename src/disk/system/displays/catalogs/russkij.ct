@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language russkij
+## codeset 106
+; Displays' strings in Russian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Дисплеи
+;
+; The menus.
+MSG_MENU_PROJECT
+Проект
+MSG_MENU_ABOUT
+О программе...
+MSG_MENU_QUIT
+Выход
+MSG_MENU_EDIT
+Правка
+MSG_MENU_LAST_SAVED
+Последние сохранённые
+MSG_MENU_RESTORE
+Восстановить
+;
+; The requester.
+MSG_ABOUT_TITLE
+О программе «Дисплеи»
+MSG_ABOUT
+%s\n\nРасположение и настройка мониторов: где стоит\nкаждый рядом с другими, какой из них основной\nдисплей, а также режим, отражение, яркость\nи цвета каждого.
+MSG_OK
+OK
+;
+; The buttons.
+MSG_IDENTIFY
+Определить
+MSG_SAVE
+Сохранить
+MSG_USE
+Использовать
+MSG_CANCEL
+Отмена
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Дисплей
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s на %s
+MSG_DETAILS_LABELLED
+%lu: %s на %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Режим
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Гц
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Гц
+MSG_MAIN
+Основной дисплей
+MSG_MIRROR
+Отражение
+MSG_MIRROR_NONE
+Нет
+MSG_MIRROR_ACROSS
+По горизонтали
+MSG_MIRROR_DOWN
+По вертикали
+MSG_MIRROR_BOTH
+По обеим осям
+MSG_BRIGHTNESS
+Яркость
+MSG_RANGE
+Цвета
+MSG_RANGE_AUTO
+Как просит монитор
+MSG_RANGE_FULL
+Полный диапазон
+MSG_RANGE_LIMITED
+Ограниченный диапазон
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Режим дисплея
+MSG_KEEP_QUESTION
+Оставить этот режим дисплея?
+MSG_KEEP_SECONDS
+Возврат через %lu с.
+MSG_KEEP
+Оставить
+MSG_GO_BACK
+Вернуть
+;
+; The line under the displays.
+MSG_HINT
+Перетащите дисплей туда, где он стоит рядом с другими.
+MSG_NO_DISPLAYS
+Ни к одному выходу не подключён монитор.
+MSG_PLACED
+Дисплеи стоят так, как показано.
+MSG_KEPT
+Дисплей %lu показывает %lux%lu.
+MSG_WENT_BACK
+Дисплей %lu вернулся к %lux%lu.
+MSG_MAIN_NOW
+Дисплей %lu теперь основной.
+MSG_REFUSED
+Не изменено: %s.
+MSG_SAVE_FAILED
+Не сохранено: %s.
+MSG_LAST_SAVED
+Действуют последние сохранённые настройки.
+MSG_NOTHING_SAVED
+Сохранённых настроек нет: %s.
+MSG_RESTORED
+Настройки снова такие, какими были.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: не удаётся открыть %s\n
+MSG_NOMEMORY
+%s: недостаточно памяти\n
+MSG_NOWINDOW
+%s: не удаётся открыть окно\n

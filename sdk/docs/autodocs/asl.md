@@ -132,7 +132,11 @@ says otherwise, and with no place of its own, so the first showing is
 put in the middle of the screen it opens on. A device requester lists
 every device that says what it speaks unless `ASLDR_Speaks` names a
 command set, and starts on no unit unless `ASLDR_InitialDevice` names
-one.
+one. A screen mode requester lists every mode of every board with a
+monitor on it unless its limits (`ASLSM_MinWidth` to `ASLSM_MaxDepth`,
+`ASLSM_PropertyFlags`) or its hook leave some out, and starts on the
+mode the board of its screen is in unless `ASLSM_InitialBoard` and
+`ASLSM_InitialDisplayID` name another.
 
 **CONTEXT**
 
@@ -228,6 +232,17 @@ expansion.library's ObtainDeviceUnits answers for its command set,
 one line each - the device, the unit, and what the board calls it -
 and nothing is opened or loaded to find them.
 
+A screen mode requester lists the modes of every board rtg.library
+has with a monitor on it, a line each - the board's name and the
+mode's - the boards in rtg.library's order and each board's modes the
+largest first, those the `ASLSM_` limits and the hook let through. A
+line under the list names the monitor and its connector, the picked
+mode's refresh and colours, and whether the board is in it. It starts
+on the mode it was last answered with or `ASLSM_InitialBoard` and
+`ASLSM_InitialDisplayID` name, else on the mode the board of its
+screen is in; the answer, `board` and `mode_id`, is what `OpenScreen`
+takes as `SA_Board` and `SA_BoardMode`.
+
 What it was answered with is in the request structure and holds until
 the next call on that requester or until `FreeAslRequest`.
 
@@ -252,7 +267,9 @@ then.
 
 **NOTES**
 
-The screen mode requester is not built yet and answers false.
+A screen mode requester with no mode to list - no board with a monitor
+on it, or none the limits let through - shows an empty list and can
+only be given up.
 
 **SEE ALSO**
 

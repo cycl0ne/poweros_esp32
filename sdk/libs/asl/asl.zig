@@ -54,6 +54,7 @@ const utility = @import("../utility/utility.zig");
 const ports = @import("../exec/ports.zig");
 const dos = @import("../dos/dos.zig");
 const graphics = @import("../graphics/graphics.zig");
+const rtg = @import("../rtg/rtg.zig");
 
 /// The name to open it by.
 pub const ASLNAME = "asl.library";
@@ -288,19 +289,32 @@ pub const FOF_FILTERFUNC: u32 = 1 << 7;
 // --- the screen mode requester ----------------------------------------------
 
 /// What a screen mode requester was answered with: a board and one of its
-/// modes, as rtg names them.
+/// modes, as rtg.library lists them - what `OpenScreen` takes as
+/// `SA_Board` and `SA_BoardMode`. The library makes it and the program
+/// reads it.
 pub const ScreenModeRequester = extern struct {
-    /// The board the mode is on, and the mode's id on it.
-    board: ?*anyopaque = null,
+    /// The board, and the mode's number on it (`RtgMode.id`).
+    board: ?*rtg.RtgBoard = null,
     mode_id: u32 = 0,
+    /// The mode's size in pixels, and the bits a pixel of its format
+    /// takes.
     display_width: u32 = 0,
     display_height: u32 = 0,
     display_depth: u32 = 0,
+    /// Where the requester was and how big, when it was answered.
     left_edge: i32 = 0,
     top_edge: i32 = 0,
     width: i32 = 0,
     height: i32 = 0,
+    /// `ASLSM_UserData`.
     user_data: usize = 0,
+};
+
+/// One mode of one board: what `ASLSM_FilterFunc`'s hook is asked about,
+/// as its message, the requester being its object.
+pub const DisplayMode = extern struct {
+    board: *rtg.RtgBoard,
+    mode: *const rtg.RtgMode,
 };
 
 pub const ASLSM_Window = ASL_TB + 2;
@@ -317,9 +331,32 @@ pub const ASLSM_InitialLeftEdge = ASL_TB + 3;
 pub const ASLSM_InitialTopEdge = ASL_TB + 4;
 pub const ASLSM_InitialWidth = ASL_TB + 5;
 pub const ASLSM_InitialHeight = ASL_TB + 6;
-/// The mode the requester starts on.
-pub const ASLSM_InitialDisplayID = ASL_TB + 10;
-pub const ASLSM_FilterFunc = ASL_TB + 49;
+/// The mode the requester starts on, a number `GetBoardModes` lists for
+/// the board `ASLSM_InitialBoard` names; 0, or a number that board has no
+/// mode of, for the mode the board is in.
+pub const ASLSM_InitialDisplayID = ASL_TB + 100;
+/// The board it starts on, an `*rtg.RtgBoard`; without it, the board of
+/// the screen the requester opens on.
+pub const ASLSM_InitialBoard = ASL_TB + 124;
+/// Which modes are listed: their flags (`RtgMode.flags`, `RTGMF_*`)
+/// looked at through the mask are the flags given - flags 0 and mask
+/// `RTGMF_INTERLACED` for no interlaced mode. Both 0, every mode, unless
+/// given.
+pub const ASLSM_PropertyFlags = ASL_TB + 114;
+pub const ASLSM_PropertyMask = ASL_TB + 115;
+/// The smallest and largest mode listed, in pixels; any size unless
+/// given.
+pub const ASLSM_MinWidth = ASL_TB + 116;
+pub const ASLSM_MaxWidth = ASL_TB + 117;
+pub const ASLSM_MinHeight = ASL_TB + 118;
+pub const ASLSM_MaxHeight = ASL_TB + 119;
+/// The fewest and most bits a pixel of a mode listed takes; any unless
+/// given.
+pub const ASLSM_MinDepth = ASL_TB + 120;
+pub const ASLSM_MaxDepth = ASL_TB + 121;
+/// A `*utility.Hook` asked about every mode the other tags let through,
+/// with an `*const DisplayMode` as the message: true lists it.
+pub const ASLSM_FilterFunc = ASL_TB + 122;
 
 // --- the device requester ---------------------------------------------------
 

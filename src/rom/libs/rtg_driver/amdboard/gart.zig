@@ -34,7 +34,9 @@
 //! run goes where the last one ended, round the window, and takes the
 //! place of the runs it lands on, past any a fetcher reads: a run's
 //! pages are written again only once the window has gone round, long
-//! after any fetcher last read them.
+//! after any fetcher last read them. Which runs fetchers read is every
+//! board's to say, each map asked with all of them; the list of runs
+//! keeps those, however many others are mapped after them.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -214,7 +216,7 @@ pub fn map(table: *Table, machine: u64, bytes: u64, busy: []const u64) ?u64 {
     const entries: [*]volatile u64 = @ptrFromInt(@as(usize, @intCast(table.memory.cpu)));
     for (0..count) |index| entries[first + index] = (first_page + index) << page_shift | entry_flags;
     sdk.hardware.barrier.full();
-    const slot = freeSlot(table);
+    const slot = freeSlot(table, busy);
     slot.* = .{ .machine_page = first_page, .pages = count, .first = first, .used = table.asked };
     table.next = first + count;
     return windowAddress(first) + (machine & (page_bytes - 1));
@@ -238,11 +240,7 @@ fn place(table: *const Table, count: u32, busy: []const u64) ?u32 {
 fn readRun(table: *const Table, first: u32, count: u32, busy: []const u64) ?Run {
     for (table.runs) |run| {
         if (run.pages == 0 or !overlaps(run.first, run.pages, first, count)) continue;
-        for (busy) |address| {
-            if (address < windowAddress(0)) continue;
-            const page = (address - windowAddress(0)) >> page_shift;
-            if (page >= run.first and page < run.first + run.pages) return run;
-        }
+        if (isRead(run, busy)) return run;
     }
     return null;
 }
@@ -252,14 +250,30 @@ fn overlaps(first: u32, pages: u32, other_first: u32, other_pages: u32) bool {
 }
 
 /// A run's place in the list for a new one: an empty one, else the one
-/// asked for least lately.
-fn freeSlot(table: *Table) *Run {
-    var oldest = &table.runs[0];
+/// asked for least lately that no fetcher reads - a run read is kept in
+/// the list, so that its pages stay out of the way of the runs after it
+/// however many other buffers are mapped meanwhile; only where every run
+/// is read, the least lately asked one.
+fn freeSlot(table: *Table, busy: []const u64) *Run {
+    var oldest: ?*Run = null;
+    var oldest_read = &table.runs[0];
     for (&table.runs) |*run| {
         if (run.pages == 0) return run;
-        if (table.asked -% run.used > table.asked -% oldest.used) oldest = run;
+        if (table.asked -% run.used > table.asked -% oldest_read.used) oldest_read = run;
+        if (isRead(run.*, busy)) continue;
+        if (oldest == null or table.asked -% run.used > table.asked -% oldest.?.used) oldest = run;
     }
-    return oldest;
+    return oldest orelse oldest_read;
+}
+
+/// Whether a fetcher reads run `run`: one of `busy` is in its pages.
+fn isRead(run: Run, busy: []const u64) bool {
+    for (busy) |address| {
+        if (address < windowAddress(0)) continue;
+        const page = (address - windowAddress(0)) >> page_shift;
+        if (page >= run.first and page < run.first + run.pages) return true;
+    }
+    return false;
 }
 
 /// The device's address of the window's page `page`.
@@ -307,5 +321,13 @@ test "the least lately asked run is the one a new run takes the place of in the 
     for (&table.runs, 0..) |*run, index| run.* = .{ .machine_page = index, .pages = 1, .first = @intCast(index), .used = @intCast(index + 1) };
     table.asked = 20;
     table.runs[5].used = 0;
-    try testing.expectEqual(&table.runs[5], freeSlot(&table));
+    const none = [_]u64{};
+    try testing.expectEqual(&table.runs[5], freeSlot(&table, &none));
+    // One a fetcher reads stays: the next least lately asked goes - and
+    // where every run is read, the least lately asked all the same.
+    const read = [_]u64{windowAddress(5) + 0x40};
+    try testing.expectEqual(&table.runs[0], freeSlot(&table, &read));
+    var all: [run_count]u64 = undefined;
+    for (&all, 0..) |*address, index| address.* = windowAddress(@intCast(index));
+    try testing.expectEqual(&table.runs[5], freeSlot(&table, &all));
 }

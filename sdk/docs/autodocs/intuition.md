@@ -65,6 +65,7 @@ Generated from the source by `./zig build autodoc`.
 - [GetAttr](#getattr) - Reads one attribute of an object.
 - [GetDefPrefs](#getdefprefs) - The settings the system starts with.
 - [GetDefaultPubScreen](#getdefaultpubscreen) - Names the default public screen.
+- [GetDeskPlace](#getdeskplace) - Where a board's display stands on the desk.
 - [GetIMsg](#getimsg) - Takes the next message off a window's port.
 - [GetPrefs](#getprefs) - The system's settings as they are now.
 - [GetScreenAttrs](#getscreenattrs) - Reads a screen.
@@ -119,6 +120,7 @@ Generated from the source by `./zig build autodoc`.
 - [ScreenDepth](#screendepth) - Moves a screen to the front of its display or to the back.
 - [ScreenPositionTagList](#screenpositiontaglist) - Puts a screen at a place on its display, or moves it by an amount.
 - [ScreenToBack](#screentoback) - Puts a screen behind the others on its display.
+- [ScreenToBoard](#screentoboard) - Moves a screen to another monitor.
 - [ScreenToFront](#screentofront) - Brings a screen to the front of its display.
 - [ScrollWindowRaster](#scrollwindowraster) - Moves part of what a window shows, and clears what it leaves.
 - [SendMessage](#sendmessage) - Sends a message to an object.
@@ -965,7 +967,9 @@ fn ChangeScreenBuffer(ib: *IntuitionBase, screen: *Screen, buffer: *ScreenBuffer
 
 True when it is shown. False while the screen's menus are up: they are
 drawn in the screen's own buffer, and taking it away would leave them
-working unseen. Try again with the next frame.
+working unseen. Try again with the next frame. False for a buffer of
+another size than the screen, too: one made before the screen moved
+to another monitor (`ScreenToBoard`), which is made again.
 
 **BEHAVIOR**
 
@@ -979,6 +983,10 @@ since the buffer was made: the buffer is given to the screen's board
 first (rtg.library's `RehomeBitMap`), and where that board has no
 room for it the call answers false and the screen shows what it
 showed.
+
+A buffer made with `SB_SCREEN_BITMAP` is the screen's own buffer
+wherever that is now - a screen moved to another monitor draws in
+another one: its `bitmap` is brought up to date first.
 
 **CONTEXT**
 
@@ -1248,14 +1256,20 @@ fn CloseScreen(ib: *IntuitionBase, screen: ?*Screen) bool
 **RESULT**
 
 True when it closed, or `screen` was null. False, with the screen still
-open, while a public screen is locked by anyone.
+open, while a window is open on it, while a public screen is locked by
+anyone, and for a screen of
+intuition's own that a monitor with no other shows (`FrontScreen` may
+answer one).
 
 **BEHAVIOR**
 
 Its bar and LayerInfo go, and a font the screen opened for itself is
 closed. Its display shows the screen behind it, or - when it was the
 last - goes black. The buffer it drew in is given back to the display's
-memory for another screen.
+memory for another screen. A monitor left with no screen, while others
+still show one, is shown a plain screen of intuition's own - the
+screen pens' background, no bar - as soon as intuition's task gets to
+it.
 
 **CONTEXT**
 
@@ -1271,7 +1285,7 @@ LayerInfo and DrawInfo - are gone.
 
 **NOTES**
 
-- It will refuse while windows are open on it, once there are windows.
+- The windows on it are closed first, by whoever opened them.
 
 **BUGS**
 
@@ -3033,13 +3047,18 @@ The frontmost screen, or null while none is open.
 
 **BEHAVIOR**
 
-It is the screen `ScreenToFront` last brought forward, the newest
-screen opened without `SA_Behind`, or what was left in front when one
-closed: the screen whose buffer its display shows from the top down,
-and the one the menu button and a screen's keyboard commands reach.
-With more than one display it is the front of the display that holds
-it; the others' frontmost screens are reached through their windows
-(`WA_Screen`).
+It is the front screen of the display the pointer is on (since 1.113;
+the front of every display's before): the screen `ScreenToFront` last
+brought forward there, the newest screen opened there without
+`SA_Behind`, or what was left in front when one closed - the screen
+whose buffer the display shows from the top down, and the one the
+menu button and a screen's keyboard commands reach. Another display's
+front screen is reached through a window on it (`WA_Screen`).
+
+On a monitor that shows no screen of a program's, it is the plain
+screen intuition keeps there (since 1.118): no bar, no windows, always
+behind the others. It cannot be closed or moved, and sent to the back
+or brought to the front it stays where it is.
 
 **CONTEXT**
 
@@ -3405,6 +3424,81 @@ var name: [sc.MAXPUBSCREENNAME + 1]u8 = undefined;
 const is_default = ib.GetDefaultPubScreen(&name) == my_screen;
 ```
 
+## GetDeskPlace
+
+Where a board's display stands on the desk.
+
+**SYNOPSIS**
+
+```zig
+fn GetDeskPlace(ib: *IntuitionBase, board: *rtg.RtgBoard, place: *sc.DeskPlace) bool
+```
+
+**SINCE**
+
+1.119. LVO -568.
+
+**INPUTS**
+
+- `board` - the board, one rtg.library lists.
+- `place` - filled in: the display's top left on the desk, in
+  pixels, and its size.
+
+**RESULT**
+
+True, `place` filled in. False, `place` as it was, while the board's
+display is not on the desk: no screen is on it, it has no monitor
+while another display has one, or the board has gone.
+
+**BEHAVIOR**
+
+The desk is where the displays stand for the pointer, which goes from
+one to the next where their edges meet. Each stands where its board's
+settings line places it (rtg.library's `RTGSET_PLACE`, as `C:Rtg
+<board> SET PLACE=x,y` writes it). Where the line names no place,
+the first display in the order rtg.library lists their boards - the
+main one - stands at 0,0, and each other one right of the display that
+ends furthest right, in that order, its top in line with that one's.
+Its size is its board's mode. The answer
+is the desk as it was last laid: it is laid again as screens open,
+close and move, and as the boards change.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: no spinlock may be held.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`place` stays the caller's.
+
+**NOTES**
+
+- Once a screen is up every monitor shows one - a plain screen of
+  intuition's own where no program's is - so every board with a
+  monitor is on the desk then.
+- The desk holds six displays; a seventh is on no place of it.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ScreenToBoard`, `FrontScreen`, rtg.library's `NextBoard`,
+`GetBoardSettings`
+
+**EXAMPLES**
+
+```zig
+var place: sc.DeskPlace = .{};
+if (ib.GetDeskPlace(board, &place)) {
+    // The display's right edge on the desk: place.left + place.width.
+}
+```
+
 ## GetIMsg
 
 Takes the next message off a window's port.
@@ -3565,13 +3659,15 @@ fn GetScreenAttrs(ib: *IntuitionBase, screen: *Screen,
   screen), `SA_Type`, `SA_ShowTitle`, `SA_RastPort`, `SA_LayerInfo`,
   `SA_BarHeight`, `SA_BarVBorder`, `SA_BarHBorder`, `SA_MouseX`,
   `SA_MouseY` (the pointer in the screen's own coordinates, wherever
-  on the display the screen is), `SA_WBorTop`, `SA_WBorLeft`,
+  on the display the screen is - counted across the desk where the
+  pointer is on another display, since 1.113), `SA_WBorTop`, `SA_WBorLeft`,
   `SA_WBorRight`, `SA_WBorBottom`, `SA_Top` (how far down its display
   the screen is now), `SA_Left` (0), `SA_Draggable`, `SA_Exclusive`,
   `SA_PixelFormat` (since 0.49), `SA_Dragging` (since 0.58: whether a
   picture is being dragged across it), `SA_Board` (since 0.75: its
-  display, an `*rtg.RtgBoard`). A tag it does not know, or a null data,
-  is passed over.
+  display, an `*rtg.RtgBoard`), `SA_BoardName` and `SA_BoardMode`
+  (since 1.112: the board's name, the library's, and the mode it is
+  in). A tag it does not know, or a null data, is passed over.
 
 **RESULT**
 
@@ -5309,7 +5405,8 @@ fn NextWindow(ib: *IntuitionBase, after: ?*Window) ?*Window
 **RESULT**
 
 The window immediately behind `after` on `after`'s screen, or - for a
-null `after` - the frontmost window of the screen in front. Null past
+null `after` - the frontmost window of the front screen of the display
+the pointer is on (since 1.113). Null past
 the backmost window, and while no screen is open.
 
 **BEHAVIOR**
@@ -5692,26 +5789,44 @@ fn OpenScreenTagList(ib: *IntuitionBase,
 
 **INPUTS**
 
-- `tags` - the `SA_` names: `SA_Title` (not copied), `SA_Font` (a
+- `tags` - the `SA_` names: `SA_Title` (not copied; a public screen
+  without one is called by its public name, since 1.121), `SA_Font` (a
   TextFont the caller keeps open while the screen is), `SA_PubName`
   (copied; makes it public), `SA_ShowTitle` (true by default),
   `SA_Pens` (a `*const [NUMDRIPENS]Pen`, copied; a `DIMTEXTPEN` of 0
-  mixed from its text and background), and `SA_ErrorCode`, a
-  `*u32` for the reason when it fails. May be null.
+  mixed from its text and background), `SA_Board` or `SA_BoardName`
+  (the board it opens on, since 1.112), `SA_BoardMode` (the mode the
+  board is put in, since 1.112), and `SA_ErrorCode`, a `*u32` for the
+  reason when it fails. May be null.
 
 **RESULT**
 
-The screen, or null: `OSERR_NOMONITOR` (no display), `OSERR_NOTAVAILABLE`
-(the display's memory has no room for another screen), `OSERR_PUBNOTUNIQUE`,
-`OSERR_BADNAME` (a public name too long), `OSERR_NOMEM`.
+The screen, or null: `OSERR_NOMONITOR` (no display, or the board
+named is not there or has gone), `OSERR_UNKNOWNMODE` (the board has
+no such mode), `OSERR_NOTAVAILABLE` (the display's memory has no room
+for another screen), `OSERR_PUBNOTUNIQUE`, `OSERR_BADNAME` (a public
+name too long), `OSERR_NOMEM`.
 
 **BEHAVIOR**
 
-It takes the display rtg shows first: the whole of it, in its own
-buffer and format. The display is painted in `BACKGROUNDPEN`, and the
-title bar - `BARBLOCKPEN`, the title in `BARDETAILPEN`, a `BARTRIMPEN`
-line under it - is a layer at the back, so windows will cover it the
-way they cover each other. Nothing else is drawn.
+It opens on the board `SA_Board` or `SA_BoardName` names, else on
+the display the pointer is on, else on the first board rtg.library
+lists: the whole of it, in its own buffer and format. The first
+screen on a board puts it in the mode `SA_BoardMode` asks for, else
+the one its settings line names, else it keeps the mode it is in -
+a board that shows nothing yet is lit in the mode its monitor
+prefers. A board with screens on it stays in its mode: every screen
+there is its size, whatever mode it asks for. A monitor that shows
+only intuition's plain screen - the one it keeps on a monitor that
+has no other - counts as one with no screen for a screen asking for
+another mode: the plain screen goes, and comes back once the monitor
+is left with none. Without `SA_BoardMode`, a screen opens in front of
+it, in the board's mode.
+
+The display is painted in `BACKGROUNDPEN`, and the title bar -
+`BARBLOCKPEN`, the title in `BARDETAILPEN`, a `BARTRIMPEN` line under
+it - is a layer at the back, so windows will cover it the way they
+cover each other. Nothing else is drawn.
 
 **CONTEXT**
 
@@ -7000,7 +7115,8 @@ Nothing.
 It goes behind every other screen of its display, and the display shows
 the one that is now in front from the start of the next frame. Nothing
 is copied, and nothing of it is lost: it is shown as it was when it is
-brought forward again.
+brought forward again. The plain screen intuition keeps on a monitor
+stays behind it: a screen alone on its monitor stays in front.
 
 **CONTEXT**
 
@@ -7030,6 +7146,106 @@ None known.
 
 ```zig
 ib.ScreenToBack(screen);
+```
+
+## ScreenToBoard
+
+Moves a screen to another monitor.
+
+**SYNOPSIS**
+
+```zig
+fn ScreenToBoard(ib: *IntuitionBase, screen: *Screen, board: *rtg.RtgBoard) bool
+```
+
+**SINCE**
+
+1.116. LVO -564.
+
+**INPUTS**
+
+- `screen` - the screen.
+- `board` - the board whose display it goes to: one rtg.library lists
+  (`NextBoard`, `FindBoard`).
+
+**RESULT**
+
+True once the screen is on the board's display, also for a screen
+that is there already. False, with the screen where it was, for a
+board that is not listed or has gone, a board that shows nothing and
+has no monitor to light, a display in another pixel format than the
+screen's, a board with no room or no memory for it, while a menu is
+up, while the pointer holds something of the screen's - a window of
+it being dragged or sized, a border gadget pressed, its bar - and for
+the plain screen intuition keeps on a monitor that has no other.
+
+**BEHAVIOR**
+
+The screen is made again at the size of the screens on that display -
+as a screen opening there would be: one mode a board - and comes up in
+front there, its top at the display's top. A board with no screen on
+it shows what it showed, or is lit as for a screen opening there.
+
+Everything on it comes along: its windows and what they show, its bar,
+its ground. The RastPort `SA_RastPort` answers stays the screen's and
+draws on the new display, as each window's RastPort does. Its windows
+are laid out for the new size: an edge of a window on the screen's
+edge stays on it - the top edge counting as on it down to the bar's
+bottom - so a backdrop spans the new screen and a window along the
+bottom stays at the bottom; a window on neither edge of a side keeps
+its middle where it was, as the new size is to the old. Each is then
+kept on the screen and within its limits, and its program told as for
+any size or move (`IDCMP_NEWSIZE`, `IDCMP_CHANGEWINDOW`). A largest
+size that was the old screen's is the new screen's, and a window
+spanning a side may be as small as the new span there, whatever its
+smallest size was.
+
+The display it left shows the screen behind it there, or - none left
+- goes black and is off the desk, and is shown a plain screen of
+intuition's own while other monitors show screens. A monitor that
+showed only such a screen keeps it behind the one that came.
+
+A buffer made with `SB_SCREEN_BITMAP` stands for the screen's own
+wherever it is: `ChangeScreenBuffer` shows the new one through it.
+
+**CONTEXT**
+
+- Waits: for the screen list's semaphore, for the screen's layers, and
+  for the displays to take their new pictures up.
+- Interrupts: no.
+- Locks: no spinlock may be held.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing changes hands. A buffer the screen drew in on its old display
+is given back where it was the screen's own.
+
+**NOTES**
+
+- A screen keeps its pixel format - the pens of every RastPort on it
+  are in it - so it goes only to a display in that format.
+- A program that shows buffers of its own (`AllocScreenBuffer`) makes
+  them again after its screen moved: one of the old size is not shown
+  (`ChangeScreenBuffer` answers false), and the screen's own buffer is
+  shown meanwhile. `GetScreenAttrs` answers the new size, board and
+  mode.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`OpenScreenTagList`, `GetScreenAttrs`, `ChangeWindowBox`,
+rtg.library's `NextBoard`, `FindBoard`
+
+**EXAMPLES**
+
+```zig
+// The screen to the monitor on the second display connector.
+const board = rb.FindBoard("amd.1") orelse return;
+if (!ib.ScreenToBoard(screen, board)) return; // another format, or no room
 ```
 
 ## ScreenToFront
@@ -7075,7 +7291,8 @@ Nothing changes hands.
 
 **NOTES**
 
-The pointer and the menu button reach the screen in front.
+The pointer and the menu button reach the screen in front of the
+display the pointer is on.
 
 **BUGS**
 
@@ -8666,8 +8883,10 @@ alert.
 
 The alert is shown alone, on a black picture of the display's own: a
 box across its top, amber - red for a dead end - with the text in it,
-its border flashing. Everything else is kept as it is and shown again
-when the alert comes down. While it is up, the input is its own:
+its border flashing. That is the display the pointer is on (since
+1.113; the front screen's before); the machine's other displays go on
+showing their screens. Everything else
+is kept as it is and shown again when the alert comes down. While it is up, the input is its own:
 nothing reaches a window, and presses made before it came up are not
 taken for an answer. A dead-end alert stays up: this returns at once
 and nothing takes it down. One alert at a time; a second waits for the
@@ -9214,7 +9433,8 @@ over the screen's ground, or while no screen is open.
 
 **BEHAVIOR**
 
-The screen at the pointer's line of the display is taken, and on it
+The screen at the pointer's line of the display it is on is taken
+(since 1.113; the display of the screen in front before), and on it
 the frontmost window whose visible part is under the pointer: what a
 press there would reach. A window covered at that point by another is
 not it, and the border counts as the window.

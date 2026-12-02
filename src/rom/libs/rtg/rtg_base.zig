@@ -59,6 +59,10 @@ pub const RtgBase = extern struct {
     /// the monitor changed (`monitor/_monitor.zig`): made with the first
     /// board that has one, null until then.
     monitor_task: ?*exec.Task,
+    /// What wakes it: signalled by `MonitorChanged`, from interrupts too.
+    /// It waits on this, or until the next look a driver asked to be
+    /// made again is due.
+    monitor_wake: exec.Waitable,
     /// The settings (`settings/_settings.zig`): the outputs' lines and the
     /// devices', as `display.prefs` has them, and the semaphore held
     /// while they are read or changed. It is the last lock taken.

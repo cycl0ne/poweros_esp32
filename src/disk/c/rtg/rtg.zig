@@ -4,16 +4,18 @@
 //!
 //!   Rtg BOARD,DRIVERS/S,DEVICES/S,BOARDS/S,MODES/S,MEMORY/S,STATS/S,FULL/S,
 //!       SET/S,CLEAR/S,MODE/K,MIRROR/K,BRIGHTNESS/K/N,RANGE/K,FIRST/K,
-//!       DEVICE/K,DRIVER/K,SAVE/S,RETRY/S,TRIED/S
+//!       PLACE/K,DEVICE/K,DRIVER/K,SAVE/S,RETRY/S,TRIED/S
 //!
 //! With nothing asked for it prints the three lists: the display drivers
 //! on rtg.library's list, the devices the machine has for them - a panel
 //! of the board, a display function on PCI - each with the driver that
-//! took it, and the boards the drivers made. Name a board and it prints
-//! that board in full - what it is, what is on its connector and the
-//! sound it plays, what it can be asked to do, the modes it has, what its display memory has been cut
-//! into and, for a display that refreshes itself, how the stream is
-//! doing.
+//! took it, and the boards the drivers made, each with where its display
+//! stands on the desk the pointer goes across (`-` while it is not on
+//! it). Name a board and it prints that board in full - what it is, what
+//! is on its connector and the sound it plays, its place on the desk,
+//! what it can be asked to do, the modes it has, what its display memory
+//! has been cut into and, for a display that refreshes itself, how the
+//! stream is doing.
 //!
 //! A board is named after the driver that made it and a number, in the
 //! order that driver made its boards: `rgb.0` an RGB panel the chip
@@ -37,16 +39,19 @@
 //! With a board it changes that board's line for the monitor on it now:
 //! CLEAR takes the line away first, and each of MODE (WIDTHxHEIGHT or
 //! WIDTHxHEIGHT@HZ, the mode the board comes up in), MIRROR (X, Y, XY or
-//! NONE), BRIGHTNESS (0 to 100), RANGE (FULL or LIMITED) and FIRST (YES
-//! or NO) changes that one key and leaves the others. Mirror, brightness,
-//! range and which board is first are in force at once; the mode with the
-//! display's next first screen. With DEVICE and DRIVER (ON or OFF) it
-//! says whether a driver from the disk is bound to that device from the
-//! next start on. SAVE writes the settings to ENV:Sys/display.prefs and
+//! NONE), BRIGHTNESS (0 to 100), RANGE (FULL or LIMITED), FIRST (YES or
+//! NO) and PLACE (X,Y: where the display's top left stands on the desk
+//! the pointer goes across, in pixels, either below 0 where need be;
+//! NONE: beside the others) changes that one key and leaves the others.
+//! Every key is in force at once: the mode puts the display in it, its
+//! screens made again in the mode's size. With DEVICE and DRIVER (ON or
+//! OFF) it says whether a driver from the disk is bound to that device
+//! from the next start on. SAVE writes the settings to ENV:Sys/display.prefs and
 //! ENVARC:Sys/display.prefs, after a SET on the same line; without it a
 //! change lasts until the machine restarts.
 //!
 //!   Rtg amd.0 SET MODE=1920x1080@60 FIRST=YES SAVE
+//!   Rtg amd.2 SET PLACE=0,1440 SAVE
 //!   Rtg SET DEVICE=pci.01:00.0 DRIVER=OFF SAVE
 //!
 //! ENVARC:Sys/display.trying names the display drivers that are being
@@ -69,14 +74,15 @@ const exec = sdk.exec;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const RtgBase = sdk.interface.rtg.RtgBase;
+const IntuitionBase = sdk.interface.intuition.IntuitionBase;
 const rtg = sdk.rtg;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Rtg";
-const VERSION_STRING = "\x00$VER: Rtg 1.15 (26.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Rtg 1.18 (02.12.2026)\r\n";
 
 const template = "BOARD,DRIVERS/S,DEVICES/S,BOARDS/S,MODES/S,MEMORY/S,STATS/S,FULL/S," ++
-    "SET/S,CLEAR/S,MODE/K,MIRROR/K,BRIGHTNESS/K/N,RANGE/K,FIRST/K,DEVICE/K,DRIVER/K,SAVE/S,RETRY/S,TRIED/S";
+    "SET/S,CLEAR/S,MODE/K,MIRROR/K,BRIGHTNESS/K/N,RANGE/K,FIRST/K,PLACE/K,DEVICE/K,DRIVER/K,SAVE/S,RETRY/S,TRIED/S";
 const arg_board = 0;
 const arg_drivers = 1;
 const arg_devices = 2;
@@ -92,12 +98,13 @@ const arg_mirror = 11;
 const arg_brightness = 12;
 const arg_range = 13;
 const arg_first = 14;
-const arg_device = 15;
-const arg_driver = 16;
-const arg_save = 17;
-const arg_retry = 18;
-const arg_tried = 19;
-const arg_count = 20;
+const arg_place = 15;
+const arg_device = 16;
+const arg_driver = 17;
+const arg_save = 18;
+const arg_retry = 19;
+const arg_tried = 20;
+const arg_count = 21;
 
 const MSG_NOLIBRARY = "No %s - this machine has no display layer\n";
 const MSG_NOBOARD = "No board \"%s\"\n";
@@ -110,6 +117,7 @@ const MSG_BAD_MIRROR = "MIRROR is X, Y, XY or NONE\n";
 const MSG_BAD_BRIGHTNESS = "BRIGHTNESS is 0 to 100\n";
 const MSG_BAD_RANGE = "RANGE is FULL or LIMITED\n";
 const MSG_BAD_FIRST = "FIRST is YES or NO\n";
+const MSG_BAD_PLACE = "PLACE is X,Y in pixels, or NONE\n";
 const MSG_BAD_DRIVER = "DRIVER is ON or OFF\n";
 const MSG_NOT_SET = "The settings were not changed: %s\n";
 const MSG_NOT_SAVED = "%s was not written: %s\n";
@@ -141,6 +149,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     };
     defer sys.CloseLibrary(base);
     const rb: *RtgBase = @ptrCast(base);
+    // Where the displays stand is intuition's: without it, nowhere.
+    const intuition_lib = sys.OpenLibrary(sdk.intuition.INTUITIONNAME, 0);
+    defer sys.CloseLibrary(intuition_lib);
+    const ib: ?*IntuitionBase = if (intuition_lib) |opened| @ptrCast(opened) else null;
 
     // The drivers that did not come back tried again; those that came
     // back, here or at the start, no longer named as being tried.
@@ -180,7 +192,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     if (lists == 1 and !one_section) {
         if (argv[arg_drivers] != 0) return printDrivers(dl, rb);
         if (argv[arg_devices] != 0) return printDevices(dl, rb);
-        return printBoards(dl, rb);
+        return printBoards(dl, rb, ib);
     }
 
     // A board by name: that one, in as much detail as was asked for.
@@ -196,7 +208,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
             if (want_stats) printStats(dl, rb, board);
             return dos.RETURN_OK;
         }
-        printBoard(dl, rb, board);
+        printBoard(dl, rb, ib, board);
         return dos.RETURN_OK;
     }
 
@@ -230,7 +242,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         while (board) |b| : (board = rb.NextBoard(b)) {
             if (!first) _ = dl.PutStr("\n");
             first = false;
-            printBoard(dl, rb, b);
+            printBoard(dl, rb, ib, b);
         }
         return dos.RETURN_OK;
     }
@@ -240,7 +252,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     _ = dl.PutStr("\n");
     _ = printDevices(dl, rb);
     _ = dl.PutStr("\n");
-    return printBoards(dl, rb);
+    return printBoards(dl, rb, ib);
 }
 
 // --- the lists --------------------------------------------------------------
@@ -334,34 +346,53 @@ fn whatOf(buffer: *[24]u8, device: *const rtg.RtgDeviceInfo) [*:0]const u8 {
     return @ptrCast(buffer);
 }
 
-fn printBoards(dl: *DosBase, rb: *RtgBase) i32 {
+fn printBoards(dl: *DosBase, rb: *RtgBase, ib: ?*IntuitionBase) i32 {
     var board = rb.NextBoard(null);
     if (board == null) {
         _ = dl.PutStr(MSG_NOBOARDS);
         return dos.RETURN_WARN;
     }
-    _ = dl.PutStr("Board        Driver    Mode               Memory free  Showing\n");
+    _ = dl.PutStr("Board        Driver    Mode               Memory free  Showing  Desk\n");
     while (board) |b| : (board = rb.NextBoard(b)) {
         var info: rtg.RtgBoardInfo = .{};
         const got = rb.GetBoardInfo(b, &info, @sizeOf(rtg.RtgBoardInfo));
         if (got == 0) continue;
-        const shown = rb.BoardDisplayBitMap(b);
-        _ = Printf(dl, "%-11s  %-8s  %4dx%-4d %-8s  %10zd  %s\n", .{
-            name(info.name),
-            name(info.driver),
-            info.width,
-            info.height,
-            formatName(info.format),
-            info.memory_free,
-            if (shown != null) "yes" else "no",
-        });
+        const shown: [*:0]const u8 = if (rb.BoardDisplayBitMap(b) != null) "yes" else "no";
+        // A board in no mode - one whose output is dark - says so.
+        if (info.width == 0) {
+            _ = Printf(dl, "%-11s  %-8s  %-18s  %10zd  %-7s  ", .{ name(info.name), name(info.driver), "none", info.memory_free, shown });
+        } else {
+            _ = Printf(dl, "%-11s  %-8s  %4dx%-4d %-8s  %10zd  %-7s  ", .{
+                name(info.name),
+                name(info.driver),
+                info.width,
+                info.height,
+                formatName(info.format),
+                info.memory_free,
+                shown,
+            });
+        }
+        printPlace(dl, ib, b, "-");
     }
     return dos.RETURN_OK;
 }
 
+/// Where a board's display stands on the desk, as intuition laid it, and
+/// the end of the line: `none` where it is not on it.
+fn printPlace(dl: *DosBase, ib: ?*IntuitionBase, board: *rtg.RtgBoard, none: [*:0]const u8) void {
+    var place: sdk.intuition.screens.DeskPlace = .{};
+    if (ib) |intuition_base| {
+        if (intuition_base.GetDeskPlace(board, &place)) {
+            _ = Printf(dl, "%d,%d\n", .{ place.left, place.top });
+            return;
+        }
+    }
+    _ = Printf(dl, "%s\n", .{none});
+}
+
 // --- one board --------------------------------------------------------------
 
-fn printBoard(dl: *DosBase, rb: *RtgBase, board: *rtg.RtgBoard) void {
+fn printBoard(dl: *DosBase, rb: *RtgBase, ib: ?*IntuitionBase, board: *rtg.RtgBoard) void {
     var info: rtg.RtgBoardInfo = .{};
     const got = rb.GetBoardInfo(board, &info, @sizeOf(rtg.RtgBoardInfo));
     if (got == 0) {
@@ -377,13 +408,17 @@ fn printBoard(dl: *DosBase, rb: *RtgBase, board: *rtg.RtgBoard) void {
         if (info.device) |device| _ = Printf(dl, "%-12s %s\n", .{ "Device", device });
         if (info.label) |label| _ = Printf(dl, "%-12s %s\n", .{ "Output", label });
     }
-    _ = Printf(dl, "%-12s %dx%d %s, %d bytes a row\n", .{
-        "Mode",
-        info.width,
-        info.height,
-        formatName(info.format),
-        info.pitch,
-    });
+    if (info.width == 0) {
+        _ = Printf(dl, "%-12s none\n", .{"Mode"});
+    } else {
+        _ = Printf(dl, "%-12s %dx%d %s, %d bytes a row\n", .{
+            "Mode",
+            info.width,
+            info.height,
+            formatName(info.format),
+            info.pitch,
+        });
+    }
     if (info.refresh_mhz != 0) {
         _ = Printf(dl, "%-12s %d.%03d Hz, pixel clock %d.%03d MHz\n", .{
             "Refresh",
@@ -395,6 +430,8 @@ fn printBoard(dl: *DosBase, rb: *RtgBase, board: *rtg.RtgBoard) void {
     }
     printMonitor(dl, rb, board);
     printSettings(dl, rb, board);
+    _ = Printf(dl, "%-12s ", .{"Desk"});
+    printPlace(dl, ib, board, "not on it");
     _ = Printf(dl, "%-12s %d at once\n", .{ "Buffers", info.buffers });
     _ = Printf(dl, "%-12s ", .{"State"});
     printFlags(dl, info.flags);
@@ -452,6 +489,35 @@ fn readMode(text: [*:0]const u8, line: *rtg.RtgSettings) bool {
     line.mode_width = width;
     line.mode_height = height;
     line.mode_refresh_mhz = refresh;
+    return true;
+}
+
+/// A whole number at `text[at.*]`, a minus sign in front or none, `at`
+/// moved past it; null where none starts there or it does not fit.
+fn signedAt(text: [*:0]const u8, at: *usize) ?i32 {
+    const negative = text[at.*] == '-';
+    if (negative) at.* += 1;
+    const size = numberAt(text, at) orelse return null;
+    if (negative) {
+        if (size > 0x8000_0000) return null;
+        return @intCast(-@as(i64, size));
+    }
+    if (size > 0x7FFF_FFFF) return null;
+    return @intCast(size);
+}
+
+/// "2560,0" or "-1920,-120" into a line's place on the desk; false for
+/// anything else.
+fn readPlace(text: [*:0]const u8, line: *rtg.RtgSettings) bool {
+    var at: usize = 0;
+    const across = signedAt(text, &at) orelse return false;
+    if (text[at] != ',') return false;
+    at += 1;
+    const down = signedAt(text, &at) orelse return false;
+    if (text[at] != 0) return false;
+    line.flags |= rtg.RTGSET_PLACE;
+    line.place_x = across;
+    line.place_y = down;
     return true;
 }
 
@@ -534,6 +600,17 @@ fn set(dl: *DosBase, rb: *RtgBase, argv: *const [arg_count]usize) i32 {
             line.flags &= ~@as(u32, rtg.RTGSET_FIRST);
         } else {
             _ = dl.PutStr(MSG_BAD_FIRST);
+            return dos.RETURN_ERROR;
+        }
+    }
+    if (argv[arg_place] != 0) {
+        const text: [*:0]const u8 = @ptrFromInt(argv[arg_place]);
+        if (sameWord(text, "NONE")) {
+            line.flags &= ~@as(u32, rtg.RTGSET_PLACE);
+            line.place_x = 0;
+            line.place_y = 0;
+        } else if (!readPlace(text, &line)) {
+            _ = dl.PutStr(MSG_BAD_PLACE);
             return dos.RETURN_ERROR;
         }
     }
@@ -638,6 +715,7 @@ fn printSettings(dl: *DosBase, rb: *RtgBase, board: *rtg.RtgBoard) void {
     if (line.flags & rtg.RTGSET_RANGE != 0) {
         _ = dl.PutStr(if (line.flags & rtg.RTGSET_LIMITED_RANGE != 0) " RANGE=LIMITED" else " RANGE=FULL");
     }
+    if (line.flags & rtg.RTGSET_PLACE != 0) _ = Printf(dl, " PLACE=%d,%d", .{ line.place_x, line.place_y });
     if (line.flags & rtg.RTGSET_TIMINGS != 0) {
         _ = Printf(dl, " TIMINGS=%dx%d at %d Hz", .{ line.timings.h_active, line.timings.v_active, line.timings.pixel_clock_hz });
     }

@@ -240,18 +240,31 @@ pub const RTGCTRL_AMD_EDID: u32 = RTGCTRL_DRIVER + 39;
 /// the video BIOS's command tables, which the display controller runs,
 /// then all of it the other way - the request filled in with what was
 /// taken, how far it got and the pipe's registers before, while down
-/// and after. The controller runs (RTGCTRL_AMD_START_CONTROLLER). RTGERR_OK
+/// and after. On DisplayPort the link alone goes down and up, the timing
+/// generator running on: the stream blanked, the sink told to sleep and
+/// the PHY switched off, the front end let go; then the front end
+/// connected, the PHY switched on and the link trained again at the
+/// rate and lanes the sink had - `training` saying how - and the stream
+/// sent. The controller runs (RTGCTRL_AMD_START_CONTROLLER). RTGERR_OK
 /// once the pipe is up again; RTGERR_NOT_SUPPORTED where the controller
 /// does not run or the link is not one this takes - HDMI or DVI on a
-/// single link, up to 340 MHz, one pipe, RGB or 4:4:4;
-/// RTGERR_BAD_MODE where the mode's pixel clock is not known;
-/// RTGERR_TIMEOUT where the controller did not take a table or the
-/// timing generator did not stop, `stage` saying where.
+/// single link, up to 340 MHz, or DisplayPort at 8b/10b without
+/// repeaters on its cable; one pipe, RGB or 4:4:4; RTGERR_BAD_MODE where
+/// the mode's pixel clock is not known; RTGERR_TIMEOUT where the
+/// controller did not take a table, the timing generator or a
+/// DisplayPort stream did not stop, `stage` saying where; RTGERR_IO
+/// where a DisplayPort sink did not answer over its AUX channel, or its
+/// link did not train - the stream sent nonetheless, as some sinks show
+/// it, and `stage` left where the PHY came on.
 pub const RTGCTRL_AMD_PIPE: u32 = RTGCTRL_DRIVER + 40;
 /// `value` an `*RtgAmdPipe`: what the board's last mode set did - the
 /// pipe taken down and brought up in a mode the library asked for, as
 /// RTGCTRL_AMD_PIPE fills it in, with the mode's picture and whether the
-/// fetcher or the output ran short of pixels three frames after. `stage`
+/// fetcher or the output ran short of pixels three frames after. On
+/// DisplayPort the timing generator goes down and up with the link, and
+/// the link is trained at the slowest rate that carries the mode's
+/// pixels, on the fewest lanes at that rate, `training` saying how.
+/// `stage`
 /// RTG_AMD_PIPE_NONE before the first. RTGERR_OK.
 pub const RTGCTRL_AMD_MODE: u32 = RTGCTRL_DRIVER + 41;
 /// `value` which jobs the board's engines take from now on - the graphics
@@ -266,6 +279,32 @@ pub const RTGCTRL_AMD_ENGINE: u32 = RTGCTRL_DRIVER + 42;
 pub const RTG_AMD_ENGINE_SIZE: isize = 0;
 pub const RTG_AMD_ENGINE_ALL: isize = 1;
 pub const RTG_AMD_ENGINE_NONE: isize = 2;
+/// `value` an `*RtgAmdUsbC`: the display controller asked what a PHY's
+/// USB-C socket carries - whether DisplayPort, in USB-C's alternate
+/// mode, and on how many of its lanes - as the board asks before it
+/// looks at a USB-C connector. The controller runs
+/// (RTGCTRL_AMD_START_CONTROLLER). RTGERR_OK once it answered;
+/// RTGERR_BAD_ARG for a PHY past the seventh (G), RTGERR_NOT_SUPPORTED
+/// where the controller does not run, RTGERR_TIMEOUT where it did not
+/// take the question.
+pub const RTGCTRL_AMD_USB_C: u32 = RTGCTRL_DRIVER + 43;
+
+/// What RTGCTRL_AMD_USB_C asks about and fills in: the PHY (0 for the
+/// first, A, as GetGPUConnector's `phy`), and the display controller's
+/// answer - whether the PHY serves USB beside the display, whether
+/// DisplayPort's alternate mode is off on its socket (on, the socket
+/// carries DisplayPort), whether DisplayPort has all four of its lanes
+/// rather than two beside USB - the answer's word as it came (the PHY in
+/// its low byte, then those three a byte each), and how long the
+/// question took in microseconds.
+pub const RtgAmdUsbC = extern struct {
+    phy: u32 = 0,
+    usb: u32 = 0,
+    dp_off: u32 = 0,
+    four_lanes: u32 = 0,
+    answer: u32 = 0,
+    us: u32 = 0,
+};
 
 /// How many hot-plug lines RtgAmdEvents holds.
 pub const RTG_AMD_HOT_PLUG_LINES = 5;
@@ -306,7 +345,9 @@ pub const RTG_AMD_AUX_BY_CONTROLLER: u32 = 1;
 
 /// An RtgAmdAux's `result`: the sink replied; else why it did not - no
 /// reply that could be read, none in time, nothing plugged into the
-/// socket, the channel busy, the transaction refused, the reply broken.
+/// socket, the channel busy, the transaction refused, the reply broken,
+/// or the engine stuck: its done flag set after it was acknowledged and
+/// after the engine was reset, so that it sends nothing.
 pub const RTG_AMD_AUX_OK: u32 = 0;
 pub const RTG_AMD_AUX_UNKNOWN: u32 = 1;
 pub const RTG_AMD_AUX_BAD_REPLY: u32 = 2;
@@ -315,6 +356,7 @@ pub const RTG_AMD_AUX_UNPLUGGED: u32 = 4;
 pub const RTG_AMD_AUX_BUSY: u32 = 5;
 pub const RTG_AMD_AUX_REFUSED: u32 = 6;
 pub const RTG_AMD_AUX_PROTOCOL: u32 = 7;
+pub const RTG_AMD_AUX_STUCK: u32 = 8;
 
 /// One AUX transaction for RTGCTRL_AMD_AUX: the socket's AUX channel (its
 /// DDC line's number, GetGPUConnector's `ddc` & 0xF), the kind, a write
@@ -358,6 +400,14 @@ pub const RTG_AMD_DDC_TOO_LONG: u32 = 5;
 /// How many bytes of EDID an RtgAmdEdid holds: four blocks.
 pub const RTG_AMD_EDID_BYTES = 512;
 
+/// An RtgAmdEdid's `adaptor` on a DisplayPort connector: none - a
+/// DisplayPort sink of its own - or an adaptor for DVI, for HDMI, or for
+/// HDMI that does not give the name such an adaptor gives (dual mode).
+pub const RTG_AMD_ADAPTOR_NONE: u32 = 0;
+pub const RTG_AMD_ADAPTOR_DVI: u32 = 1;
+pub const RTG_AMD_ADAPTOR_HDMI: u32 = 2;
+pub const RTG_AMD_ADAPTOR_HDMI_UNNAMED: u32 = 3;
+
 /// One connector's monitor for RTGCTRL_AMD_EDID: the connector (its index
 /// as GetGPUConnector counts them, or RTG_AMD_BOARDS_CONNECTOR) and,
 /// filled in, its kind (GPUCONNECTOR_*), its DDC and hot-plug lines (0
@@ -368,6 +418,15 @@ pub const RTG_AMD_EDID_BYTES = 512;
 /// arbitration and status, the line's status, speed and setup, the
 /// reference's divider and the line's pads before and after - over AUX,
 /// the AUX engine's control, arbitration, status and receive registers.
+/// Over AUX also the sink's capabilities, read before the EDID, which is
+/// read only where they read: its receiver's (its first 16 DPCD bytes)
+/// and the repeaters' on its cable (10 bytes from F0000h), how their read
+/// went - an RTG_AMD_AUX_* with the sink's last answer - and how many
+/// transactions it took over how many milliseconds. On a DisplayPort
+/// connector whose pins say an adaptor for HDMI or DVI is plugged in, the
+/// `adaptor` (RTG_AMD_ADAPTOR_*) and the fastest TMDS clock it takes in
+/// kHz; the EDID is then read over the DDC line by the I2C engine, as on
+/// HDMI, and `result`, `found` and `after` are the I2C engine's.
 pub const RtgAmdEdid = extern struct {
     connector: u32 = RTG_AMD_BOARDS_CONNECTOR,
     kind: u32 = 0,
@@ -380,13 +439,27 @@ pub const RtgAmdEdid = extern struct {
     found: [8]u32 = @splat(0),
     after: [8]u32 = @splat(0),
     edid: [RTG_AMD_EDID_BYTES]u8 = @splat(0),
+    receiver_caps: [16]u8 = @splat(0),
+    repeater_caps: [10]u8 = @splat(0),
+    caps_result: u32 = 0,
+    caps_answer: u32 = 0,
+    caps_tries: u32 = 0,
+    caps_ms: u32 = 0,
+    adaptor: u32 = RTG_AMD_ADAPTOR_NONE,
+    adaptor_khz: u32 = 0,
 };
 
 /// How far RTGCTRL_AMD_PIPE got: nothing done, the stream taken, the
-/// monitor muted, the timing generator stopped, the front end let go,
-/// the PHY off, the PLL powered down; then the timing generator's clocks
-/// and the PLL on, the timing generator started, the stream set up, the
-/// PHY on, the pipe up.
+/// monitor muted - on DisplayPort, the stream blanked - the timing
+/// generator stopped, the front end let go, the PHY off, the PLL powered
+/// down - on DisplayPort, the front end let go; then the timing
+/// generator's clocks and the PLL on, the timing generator started, the
+/// stream set up - on DisplayPort, the front end connected - the PHY on,
+/// a DisplayPort link trained, the pipe up. DisplayPort's link goes
+/// through the stream taken, muted, the PHY off, down, the stream set
+/// up, the PHY on, trained and up; in a mode set, through the timing
+/// generator stopped after the PHY off, and its clocks on and it started
+/// before the stream is set up.
 pub const RTG_AMD_PIPE_NONE: u32 = 0;
 pub const RTG_AMD_PIPE_TAKEN: u32 = 1;
 pub const RTG_AMD_PIPE_MUTED: u32 = 2;
@@ -398,32 +471,77 @@ pub const RTG_AMD_PIPE_CLOCKED: u32 = 7;
 pub const RTG_AMD_PIPE_STARTED: u32 = 8;
 pub const RTG_AMD_PIPE_STREAM: u32 = 9;
 pub const RTG_AMD_PIPE_PHY_ON: u32 = 10;
-pub const RTG_AMD_PIPE_UP: u32 = 11;
+pub const RTG_AMD_PIPE_TRAINED: u32 = 11;
+pub const RTG_AMD_PIPE_UP: u32 = 12;
 
-/// The links RtgAmdPipe names: HDMI, DVI.
+/// The links RtgAmdPipe names: HDMI, DVI, DisplayPort.
 pub const RTG_AMD_LINK_HDMI: u32 = 1;
 pub const RTG_AMD_LINK_DVI: u32 = 2;
+pub const RTG_AMD_LINK_DP: u32 = 3;
 
 /// The pipe's registers RtgAmdPipe reads: the timing generator's control
 /// and its clocks' control, the front end's control and its FIFO's, the
 /// back end's control and whether it is on, the HDMI control and the
-/// general control packet's.
+/// general control packet's - on DisplayPort, the link's control and
+/// its stream's.
 pub const RTG_AMD_PIPE_REGISTERS = 8;
 
+/// How a DisplayPort link's training went, in RtgAmdTraining's `result`:
+/// not trained; trained; its clock recovery failed; its equalization
+/// failed; the link lost after it, in the status read 5 ms on.
+pub const RTG_AMD_TRAINING_NONE: u32 = 0;
+pub const RTG_AMD_TRAINING_OK: u32 = 1;
+pub const RTG_AMD_TRAINING_CLOCK: u32 = 2;
+pub const RTG_AMD_TRAINING_EQUALIZE: u32 = 3;
+pub const RTG_AMD_TRAINING_LOST: u32 = 4;
+
+/// A DisplayPort link's training, as RtgAmdPipe reports it: how it went
+/// (RTG_AMD_TRAINING_*); the link's rate as the sink is told it - in
+/// 0.27 Gbit/s a lane: 6, 10, 20 or 30 - its lanes and its down-spread
+/// control (DPCD 107h); how many repeaters on the cable it goes through,
+/// each in transparent mode (0 for none); the training pattern
+/// equalization used (2 to 4);
+/// the lanes' drive at the end, as the sink was told it (DPCD 103h: the
+/// voltage swing in bits 1:0, the pre-emphasis in bits 4:3, the bit above
+/// each set where it is at its most); the attempts, and the last's rounds
+/// of clock recovery and of equalization; the AUX transactions that did
+/// not go through; how long it took, from the PHY's first switch-on to
+/// the sink's last status; and that status (DPCD 200h-207h: its sinks,
+/// its interrupts, the lanes' status, their alignment, its own status
+/// and the lanes' adjust requests).
+pub const RtgAmdTraining = extern struct {
+    result: u32 = RTG_AMD_TRAINING_NONE,
+    rate: u32 = 0,
+    lanes: u32 = 0,
+    spread: u32 = 0,
+    repeaters: u32 = 0,
+    pattern: u32 = 0,
+    drive: u32 = 0,
+    attempts: u32 = 0,
+    clock_rounds: u32 = 0,
+    equalize_rounds: u32 = 0,
+    aux_failures: u32 = 0,
+    us: u32 = 0,
+    status: [8]u8 = @splat(0),
+};
+
 /// The pipe taken down and up by RTGCTRL_AMD_PIPE, filled in: how far it
-/// got (RTG_AMD_PIPE_*); the pipe, the link's front and back end and the
-/// PHY; the link's kind (RTG_AMD_LINK_*), its deep colour (0 for 8 bits
+/// got (RTG_AMD_PIPE_*); the pipe, the link's front and back end, the PHY
+/// and on DisplayPort the AUX channel its sink is on (RTGCTRL_AMD_AUX's
+/// `instance`); the link's kind (RTG_AMD_LINK_*), its deep colour (0 for 8 bits
 /// a colour, 1 for 10, 2 for 12, 3 for 16), the mode's pixel clock and
 /// the PHY's symbol clock in kHz; the revision of the BIOS's transmitter
 /// table; how long the pipe was down in microseconds; the pipe's
 /// registers (RTG_AMD_PIPE_REGISTERS) before, while down and after; for
-/// a mode set, the mode's picture and what ran short (RTG_AMD_UNDERFLOW_*).
+/// a mode set, the mode's picture and what ran short (RTG_AMD_UNDERFLOW_*);
+/// on DisplayPort, the link's training.
 pub const RtgAmdPipe = extern struct {
     stage: u32 = RTG_AMD_PIPE_NONE,
     pipe: u32 = 0,
     front: u32 = 0,
     back: u32 = 0,
     phy: u32 = 0,
+    aux: u32 = 0,
     link: u32 = 0,
     deep_color: u32 = 0,
     pixel_khz: u32 = 0,
@@ -436,6 +554,7 @@ pub const RtgAmdPipe = extern struct {
     width: u32 = 0,
     height: u32 = 0,
     underflow: u32 = 0,
+    training: RtgAmdTraining = .{},
 };
 
 /// RtgAmdPipe.underflow: the fetcher ran short of pixels, the output's

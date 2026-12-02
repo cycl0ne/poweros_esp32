@@ -3,23 +3,27 @@
 //! parts run at, the state the power manager holds the display
 //! controller's clock and the memory in, and the hub's watermarks -
 //! worked out as the vendor's mode library works them out for this engine
-//! (display_mode_vba_314), for what this driver lights: one timing
-//! generator with up to four planes on it, each read by a fetcher of its
-//! own from memory laid out in rows - uncompressed, unturned, through the
-//! engine's page table of one level and without a second one of the
-//! host's - and flipped at the frame's start, never at once.
+//! (display_mode_vba_314), for what this driver lights: up to four
+//! planes, each read by a fetcher of its own from memory laid out in rows
+//! - uncompressed, unturned, through the engine's page table of one level
+//! and without a second one of the host's - and flipped at the frame's
+//! start, never at once. Each plane lies on the timing generator of the
+//! picture it is part of, with that generator's timings and start
+//! (`Plane`): several on one, or one each on several - a board each.
 //!
 //! **The clocks** follow from the planes alone (`clocksOf`). The display
-//! clock is the pixel clock with the spread and the ramp's margin added,
-//! rounded up to a step the dividers make of the PLL (`dfsUp`). A pipe's
-//! clock is the pixel clock times what its scaler takes - its taps, its
+//! clock is the fastest of their pixel clocks with the spread and the
+//! ramp's margin added, rounded up to a step the dividers make of the PLL
+//! (`dfsUp`). A pipe's clock is its plane's pixel clock times what its
+//! scaler takes - its taps, its
 //! ratios over what the scaler passes on a cycle, twice the pixel clock
 //! past six taps - with the spread added; the pipes' clock is the
 //! fastest of them rounded up to a step, and each pipe's is a whole
 //! number of 255ths of it, rounded up. The controller's clock in deep
 //! sleep is what moves each plane's bytes as fast as its lines are
 //! delivered, and all of them as fast as they are read, by 64 bytes a
-//! cycle and 15% more, a sixteenth of the pixel clock and 8 MHz at least.
+//! cycle and 15% more, a sixteenth of each plane's pixel clock and 8 MHz
+//! at least.
 //!
 //! **The state** is the lowest of the power manager's (`Level`, as the
 //! vendor builds them from its table: `levelsOf`) whose controller and
@@ -42,8 +46,8 @@
 //! raised to its least residency where the planes' buffers last less long.
 //! The memory's clock changes in the active picture where every plane's
 //! line buffer and hub buffer outlast its pipe's delay, the urgent
-//! watermark and the change's; with one timing generator it changes in the
-//! blank otherwise (`changeInActive`).
+//! watermark and the change's (`changeInActive`); otherwise in a blank,
+//! which planes on several timing generators do not share.
 //!
 //! The prefetch it is checked with is the schedule's (`mode.scheduleFor`),
 //! worked out at these clocks with the wait for the memory its prefetch
@@ -58,7 +62,8 @@ const sdk = @import("sdk");
 const rtg = sdk.rtg;
 const mode = @import("mode.zig");
 
-/// The most planes one timing generator lays, and the most states.
+/// The most planes laid, on every timing generator together - the
+/// engine's pipes - and the most states.
 pub const planes_most = 4;
 pub const levels_most = 8;
 
@@ -282,18 +287,19 @@ pub fn levelsOf(into: *Facts, controller_mhz: []const u32, count_wanted: usize, 
 
 // --- what is laid -----------------------------------------------------------------------------
 
-/// A plane on the timing generator: what its fetcher reads, and the bytes
-/// of the hub's buffer it has.
+/// A plane: what its fetcher reads, the bytes of the hub's buffer it
+/// has, and the timing generator it lies on - its timings, and the line
+/// it starts its fetchers on, null for one the schedule works out. The
+/// planes of one generator have the same of both.
 pub const Plane = struct {
     fetch: mode.Fetch,
     buffer_bytes: u32,
-};
-
-/// What is laid: the timing, the line the timing generator starts its
-/// fetchers on - null for one the schedule works out - and the planes.
-pub const Load = struct {
     timings: rtg.RtgTimings,
     vstartup: ?u32 = null,
+};
+
+/// What is laid: the planes, on every timing generator.
+pub const Load = struct {
     planes: []const Plane,
 };
 
@@ -360,7 +366,8 @@ const Planar = struct {
     cursor: bool,
 };
 
-fn planarOf(plane: Plane, timings: rtg.RtgTimings) Planar {
+fn planarOf(plane: Plane) Planar {
+    const timings = plane.timings;
     const h_total: u64 = @as(u64, timings.h_active) + timings.h_front + timings.h_sync + timings.h_back;
     const line_ps = h_total * ps_a_second / timings.pixel_clock_hz;
     var luma_buffer: u64 = plane.buffer_bytes;
@@ -427,14 +434,14 @@ pub fn dfsDown(khz: u64, pll_khz: u64) u64 {
 /// the PLL and the tops in `facts`.
 pub fn clocksOf(facts: *const Facts, load: Load) Clocks {
     var clocks: Clocks = .{};
-    const pixel_khz: u64 = load.timings.pixel_clock_hz / 1000;
-    const pixel_hz: u64 = load.timings.pixel_clock_hz;
     const pll: u64 = facts.pll_khz;
 
-    // The display clock: with the ramp's margin, unless that takes it past
-    // its top.
-    const with_ramp = dfsUp(pixel_khz * spread_thousandths * ramp_hundredths / 100_000, pll);
-    const without = dfsUp(pixel_khz * spread_thousandths / 1000, pll);
+    // The display clock: for the fastest pixel clock, with the ramp's
+    // margin, unless that takes it past its top.
+    var fastest_pixel_khz: u64 = 0;
+    for (load.planes) |plane| fastest_pixel_khz = @max(fastest_pixel_khz, plane.timings.pixel_clock_hz / 1000);
+    const with_ramp = dfsUp(fastest_pixel_khz * spread_thousandths * ramp_hundredths / 100_000, pll);
+    const without = dfsUp(fastest_pixel_khz * spread_thousandths / 1000, pll);
     const most = dfsDown(facts.display_most_khz, pll);
     const display = if (without > most) without else if (with_ramp > most) most else with_ramp;
     clocks.display_khz = @intCast(@max(display, display_least_khz));
@@ -443,6 +450,7 @@ pub fn clocksOf(facts: *const Facts, load: Load) Clocks {
     var wanted: [planes_most]u64 = @splat(0);
     var fastest: u64 = 0;
     for (load.planes, 0..) |plane, index| {
+        const pixel_khz: u64 = plane.timings.pixel_clock_hz / 1000;
         var factor = factorOf(plane.fetch.luma);
         if (plane.fetch.chroma) |chroma| factor = @max(factor, factorOf(chroma));
         wanted[index] = pixel_khz * factor / ratio_one * spread_thousandths / 1000;
@@ -461,7 +469,8 @@ pub fn clocksOf(facts: *const Facts, load: Load) Clocks {
     var deep: u64 = deep_sleep_least_hz;
     var read_total: u64 = 0;
     for (load.planes, 0..) |plane, index| {
-        const planar = planarOf(plane, load.timings);
+        const pixel_hz: u64 = plane.timings.pixel_clock_hz;
+        const planar = planarOf(plane);
         read_total += readOf(planar.luma, planar.line_ps);
         if (planar.chroma) |chroma| read_total += readOf(chroma, planar.line_ps);
         const pipe_hz = @as(u64, clocks.pipe_khz[index]) * 1000;
@@ -676,7 +685,7 @@ fn watermarksOf(facts: *const Facts, load: Load, level: Level, clocks: Clocks, r
 fn stutterPs(load: Load) u64 {
     var shortest: u64 = 0;
     for (load.planes, 0..) |plane, index| {
-        const planar = planarOf(plane, load.timings);
+        const planar = planarOf(plane);
         const lines = planar.luma_buffer / planar.luma.bytes / @max(1, planar.luma.width);
         const time = lines * planar.line_ps * ratio_one / @max(1, planar.luma.v_ratio);
         if (index == 0 or time < shortest) shortest = time;
@@ -691,7 +700,7 @@ fn stutterPs(load: Load) u64 {
 fn changeInActive(load: Load, clocks: Clocks, marks: Watermarks) bool {
     const count: u64 = load.planes.len;
     for (load.planes, 0..) |plane, index| {
-        const planar = planarOf(plane, load.timings);
+        const planar = planarOf(plane);
         const delay = mode.afterScalerPs(plane.fetch, clocks.display_khz, clocks.pipe_khz[index]);
         const parts = [_]?mode.Read{ planar.luma, planar.chroma };
         const buffers = [_]u64{ planar.luma_buffer, planar.chroma_buffer };
@@ -714,7 +723,10 @@ fn changeInActive(load: Load, clocks: Clocks, marks: Watermarks) bool {
 /// where the clocks' tops, the schedule or no state serves it.
 pub fn demandOf(facts: *const Facts, load: Load) ?Demand {
     if (load.planes.len == 0 or load.planes.len > planes_most) return null;
-    if (facts.count == 0 or facts.pll_khz == 0 or load.timings.pixel_clock_hz == 0) return null;
+    if (facts.count == 0 or facts.pll_khz == 0) return null;
+    for (load.planes) |plane| {
+        if (plane.timings.pixel_clock_hz == 0) return null;
+    }
     const clocks = clocksOf(facts, load);
     if (clocks.display_khz > facts.display_most_khz) return null;
     if (clocks.pipes_khz > facts.pipes_most_khz) return null;
@@ -726,8 +738,8 @@ pub fn demandOf(facts: *const Facts, load: Load) ?Demand {
         var served = true;
         for (load.planes, 0..) |plane, index| {
             const held = heldOf(load, index, clocks, wait, 0);
-            const schedule = mode.scheduleFor(load.timings, plane.fetch, held, load.vstartup) orelse return null;
-            const planar = planarOf(plane, load.timings);
+            const schedule = mode.scheduleFor(plane.timings, plane.fetch, held, plane.vstartup) orelse return null;
+            const planar = planarOf(plane);
             reads[index] = readsOf(planar, &schedule) orelse {
                 served = false;
                 break;
@@ -806,10 +818,26 @@ const uhd: rtg.RtgTimings = .{
     .flags = rtg.modes.RTGTM_HSYNC_HIGH | rtg.modes.RTGTM_VSYNC_HIGH,
 };
 
-fn picture(width: u32) Plane {
+/// 1920x1080 at 60 Hz, as CTA-861 has it.
+const hd: rtg.RtgTimings = .{
+    .pixel_clock_hz = 148_500_000,
+    .h_active = 1920,
+    .h_front = 88,
+    .h_sync = 44,
+    .h_back = 148,
+    .v_active = 1080,
+    .v_front = 4,
+    .v_sync = 5,
+    .v_back = 36,
+    .flags = rtg.modes.RTGTM_HSYNC_HIGH | rtg.modes.RTGTM_VSYNC_HIGH,
+};
+
+/// A picture `width` wide on a timing generator at `timings`.
+fn picture(width: u32, timings: rtg.RtgTimings) Plane {
     return .{
         .fetch = .{ .out_width = width, .luma = .{ .width = width, .surface = width, .pitch = width, .bytes = 4 } },
         .buffer_bytes = 3 * 64 * 1024,
+        .timings = timings,
     };
 }
 
@@ -848,8 +876,8 @@ test "a clock rounded to the dividers' steps" {
 
 test "the clocks of the box's own mode, its picture alone" {
     const facts = boxFacts();
-    const planes = [_]Plane{picture(2560)};
-    const clocks = clocksOf(&facts, .{ .timings = own, .planes = &planes });
+    const planes = [_]Plane{picture(2560, own)};
+    const clocks = clocksOf(&facts, .{ .planes = &planes });
     // 241.5 MHz with the spread and the ramp, up to a step.
     try testing.expectEqual(@as(u32, 246_153), clocks.display_khz);
     // 242.7 MHz up to 246.15, the pipe 252 255ths of it.
@@ -871,9 +899,10 @@ test "a film made smaller needs its pipe's clock faster" {
             .cursor = false,
         },
         .buffer_bytes = 3 * 64 * 1024,
+        .timings = own,
     };
-    const two = [_]Plane{ picture(2560), halved };
-    const same = clocksOf(&facts, .{ .timings = own, .planes = &two });
+    const two = [_]Plane{ picture(2560, own), halved };
+    const same = clocksOf(&facts, .{ .planes = &two });
     try testing.expectEqual(same.pipe_khz[0], same.pipe_khz[1]);
     // A third each way with six taps: nine pixels for every four the
     // scaler passes, the pixel clock times 2.25 with its margins - the
@@ -881,17 +910,44 @@ test "a film made smaller needs its pipe's clock faster" {
     var third = halved;
     third.fetch.luma = .{ .width = 3840, .surface = 3840, .pitch = 4096, .bytes = 1, .h_ratio = 3 << 19, .v_ratio = 3 << 19, .h_taps = 6, .v_taps = 6 };
     third.fetch.chroma = .{ .width = 1920, .surface = 1920, .pitch = 2048, .bytes = 2, .h_ratio = 3 << 18, .v_ratio = 3 << 18, .h_taps = 6, .v_taps = 6 };
-    const faster = [_]Plane{ picture(2560), third };
-    const clocks = clocksOf(&facts, .{ .timings = own, .planes = &faster });
+    const faster = [_]Plane{ picture(2560, own), third };
+    const clocks = clocksOf(&facts, .{ .planes = &faster });
     try testing.expectEqual(@as(u32, 546_988), clocks.pipe_khz[1]);
     try testing.expectEqual(@as(u32, 243_598), clocks.pipe_khz[0]);
     try testing.expectEqual(clocks.pipe_khz[1], clocks.pipes_khz);
 }
 
+test "pictures on two timing generators: the display clock for the faster, each pipe for its own" {
+    const facts = boxFacts();
+    const alone = clocksOf(&facts, .{ .planes = &.{picture(2560, own)} });
+    const two = [_]Plane{ picture(2560, own), picture(1920, hd) };
+    const clocks = clocksOf(&facts, .{ .planes = &two });
+    // The display clock and the faster picture's pipe as for it alone.
+    try testing.expectEqual(alone.display_khz, clocks.display_khz);
+    try testing.expectEqual(alone.pipe_khz[0], clocks.pipe_khz[0]);
+    try testing.expectEqual(alone.pipes_khz, clocks.pipes_khz);
+    // The slower picture's pipe at its own pixel clock: less than on the
+    // faster generator.
+    const same = [_]Plane{ picture(2560, own), picture(1920, own) };
+    const shared = clocksOf(&facts, .{ .planes = &same });
+    try testing.expect(clocks.pipe_khz[1] < clocks.pipe_khz[0]);
+    try testing.expect(clocks.pipe_khz[1] < shared.pipe_khz[1]);
+    // Deep sleep moves both pictures' bytes: 1.43 GB/s and 15% more over
+    // 64 bytes a cycle, past what the faster's lines alone need.
+    try testing.expect(clocks.deep_sleep_hz > alone.deep_sleep_hz);
+    try testing.expectEqual(@as(u32, 25_651_766), clocks.deep_sleep_hz);
+    // Both served by the lowest state, each scheduled at its own timings.
+    const demand = demandOf(&facts, .{ .planes = &two }) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(u32, 0), demand.level);
+    // A plane whose timing generator has no pixel clock asks nothing.
+    const unknown = [_]Plane{ picture(2560, own), picture(1920, .{}) };
+    try testing.expectEqual(@as(?Demand, null), demandOf(&facts, .{ .planes = &unknown }));
+}
+
 test "the box's own mode is served by the lowest state, the memory changing in the active picture" {
     const facts = boxFacts();
-    const planes = [_]Plane{picture(2560)};
-    const demand = demandOf(&facts, .{ .timings = own, .planes = &planes }) orelse return error.TestUnexpectedResult;
+    const planes = [_]Plane{picture(2560, own)};
+    const demand = demandOf(&facts, .{ .planes = &planes }) orelse return error.TestUnexpectedResult;
     try testing.expectEqual(@as(u32, 0), demand.level);
     try testing.expectEqual(@as(u32, 200_000), demand.controller_khz);
     try testing.expectEqual(@as(u32, 0), demand.prefetch_mode);
@@ -915,8 +971,8 @@ test "LPDDR5 waits for its self-refresh" {
     facts.memory = memoryOf(MEMORY_LPDDR5, 0);
     try testing.expectEqual(@as(u32, 4), facts.memory.channels);
     try testing.expectEqual(@as(u32, 4), facts.memory.channel_bytes);
-    const planes = [_]Plane{picture(2560)};
-    const demand = demandOf(&facts, .{ .timings = own, .planes = &planes }) orelse return error.TestUnexpectedResult;
+    const planes = [_]Plane{picture(2560, own)};
+    const demand = demandOf(&facts, .{ .planes = &planes }) orelse return error.TestUnexpectedResult;
     try testing.expectEqual(@as(u32, 32_000), demand.wait_ns);
 }
 
@@ -924,11 +980,11 @@ test "four planes read faster than the lowest state returns take a higher one" {
     const facts = boxFacts();
     // Four pictures of 3840 at 60 Hz read 8.3 GB/s, past the 7.68 the
     // lowest state returns outside an urgent burst.
-    const planes = [_]Plane{ picture(3840), picture(3840), picture(3840), picture(3840) };
-    const demand = demandOf(&facts, .{ .timings = uhd, .planes = &planes }) orelse return error.TestUnexpectedResult;
+    const planes = [_]Plane{ picture(3840, uhd), picture(3840, uhd), picture(3840, uhd), picture(3840, uhd) };
+    const demand = demandOf(&facts, .{ .planes = &planes }) orelse return error.TestUnexpectedResult;
     try testing.expect(demand.level > 0);
     // Each pipe's chunk and group in the extra latency.
-    const one = demandOf(&facts, .{ .timings = uhd, .planes = planes[0..1] }) orelse return error.TestUnexpectedResult;
+    const one = demandOf(&facts, .{ .planes = planes[0..1] }) orelse return error.TestUnexpectedResult;
     try testing.expectEqual(@as(u32, 0), one.level);
     try testing.expect(demand.watermarks.urgent_ps > one.watermarks.urgent_ps or demand.level != one.level);
 }
@@ -959,8 +1015,8 @@ test "the memory the video BIOS names" {
 
 test "no planes, or a table without states, ask nothing" {
     var facts = boxFacts();
-    try testing.expectEqual(@as(?Demand, null), demandOf(&facts, .{ .timings = own, .planes = &.{} }));
+    try testing.expectEqual(@as(?Demand, null), demandOf(&facts, .{ .planes = &.{} }));
     facts.count = 0;
-    const planes = [_]Plane{picture(2560)};
-    try testing.expectEqual(@as(?Demand, null), demandOf(&facts, .{ .timings = own, .planes = &planes }));
+    const planes = [_]Plane{picture(2560, own)};
+    try testing.expectEqual(@as(?Demand, null), demandOf(&facts, .{ .planes = &planes }));
 }

@@ -41,8 +41,19 @@ pub const IntuitionBase = extern struct {
     /// The open screens, front to back: the first of a display's is the
     /// one it shows.
     screen_list: exec.MinList,
-    /// Guards `screen_list`, `pub_screens`, the default public screen, and
-    /// every public screen's lock count.
+    /// The displays screens are on (`Display`, screen/_screen.zig).
+    displays: exec.MinList,
+    /// Where the displays stand for the pointer (screen/_desk.zig): laid
+    /// under `screen_lock`, and written and copied under `desk_lock` - the
+    /// input handler reads it on input.device's task.
+    desk: @import("screen/_desk.zig").Desk,
+    /// The first board as the screens last followed it (screen/_follow.zig):
+    /// the board whose screens go to the first board when another is the
+    /// first. Under `screen_lock`; null until a display is added on the
+    /// first board or the screens follow it.
+    first_board: ?*sdk.rtg.RtgBoard,
+    /// Guards `screen_list`, `displays`, `pub_screens`, the default public
+    /// screen, and every public screen's lock count.
     screen_lock: exec.SignalSemaphore,
     /// The public screens, as `PubScreenNode`s, oldest first.
     pub_screens: exec.List,
@@ -73,9 +84,6 @@ pub const IntuitionBase = extern struct {
     /// The alert up, if one is; one at a time, under `alert_lock`.
     alert: @import("misc/_misc.zig").AlertState,
     alert_lock: exec.SignalSemaphore,
-    /// Whether a display shows its screens in bands - one pulled down -
-    /// so showing the front one alone again is a change.
-    banded: bool,
     /// The system's fonts by `SYSFONT_*`, each held open here, or null for
     /// pospaz; set by `SetSystemFonts` and read under `system_font_lock`.
     system_fonts: [3]?*graphics.TextFont,
@@ -209,6 +217,9 @@ pub const IntuitionBase = extern struct {
     /// - motion.library's among them - and taken by the input task, and
     /// `motion_base` as it is first set. A spinlock.
     mark_lock: exec.Lock,
+    /// `desk` while it is written, and while the input handler copies
+    /// it. A spinlock.
+    desk_lock: exec.Lock,
 
     /// This library as a caller sees it, to call its own functions through
     /// the jump table.

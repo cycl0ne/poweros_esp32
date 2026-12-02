@@ -142,7 +142,9 @@ pub const SA_LayerInfo = SA_Dummy + 0x0101;
 /// Read only: how tall the title bar is, trim line included; 0 when it
 /// has none.
 pub const SA_BarHeight = SA_Dummy + 0x0102;
-/// Read only: where the pointer is, in the screen's coordinates.
+/// Read only: where the pointer is, in the screen's coordinates - on a
+/// screen shown scaled, the pixel of it the display shows under the
+/// pointer.
 pub const SA_MouseX = SA_Dummy + 0x0103;
 pub const SA_MouseY = SA_Dummy + 0x0104;
 /// Read only: the borders a window opened on it gets - the top one with a
@@ -169,22 +171,38 @@ pub const SA_PixelFormat = SA_Dummy + 0x010C;
 /// go on it - a dock, a bin - shows where it would land while it is
 /// still on its way. `GetScreenAttrs` only.
 pub const SA_Dragging = SA_Dummy + 0x010D;
-/// Read only: the display it is on, an `*rtg.RtgBoard` - for a program
-/// that hands the display something of its own, a film to a video layer
-/// (`OpenVideoLayer`). `GetScreenAttrs` only.
+/// The display it is on, an `*rtg.RtgBoard`. Given to `OpenScreen`, the
+/// board it opens on - one `NextBoard` or `FindBoard` answered. Read
+/// (`GetScreenAttrs`), the board it is on - for a program that hands the
+/// display something of its own, a film to a video layer
+/// (`OpenVideoLayer`).
 pub const SA_Board = SA_Dummy + 0x010E;
+/// The board it opens on by name, a `[*:0]const u8` as `C:Rtg` lists
+/// boards ("amd.0"); `SA_Board` comes first where both are given. Read,
+/// the name of the board it is on, the library's and valid while the
+/// screen is open.
+pub const SA_BoardName = SA_Dummy + 0x010F;
+/// The mode its board is put in for it, a mode of that board as
+/// `GetBoardModes` lists them (`RtgMode.id`): where it is the first
+/// screen on the board. A board with a screen on it stays in its mode,
+/// and every screen there is that mode's size. Read, the mode the board
+/// is in.
+pub const SA_BoardMode = SA_Dummy + 0x0110;
 
 /// `SA_Type`: a screen of its program's own, or a public one.
 pub const PUBLICSCREEN: u32 = 0x0002;
 pub const CUSTOMSCREEN: u32 = 0x000F;
 
 /// What went wrong, in `SA_ErrorCode`.
-/// There is no display to open it on.
+/// There is no display to open it on: no board, or the one named is not
+/// there or has gone.
 pub const OSERR_NOMONITOR: u32 = 1;
 /// No memory.
 pub const OSERR_NOMEM: u32 = 3;
 /// A public screen of that name is already open.
 pub const OSERR_PUBNOTUNIQUE: u32 = 5;
+/// The board has no mode of that number (`SA_BoardMode`).
+pub const OSERR_UNKNOWNMODE: u32 = 6;
 /// The display's memory has no room for another screen's buffer.
 pub const OSERR_NOTAVAILABLE: u32 = 9;
 /// The public name is longer than `MAXPUBSCREENNAME`.
@@ -212,6 +230,18 @@ pub const SB_SCREEN_BITMAP: u32 = 1;
 /// `AllocScreenBuffer`: the new buffer starts as a copy of the screen's own
 /// rather than black.
 pub const SB_COPY_BITMAP: u32 = 2;
+
+// --- the desk ---------------------------------------------------------------
+
+/// Where a display stands on the desk the pointer goes across
+/// (`GetDeskPlace`): its top left, in pixels from the desk's 0,0, and its
+/// size, its board's mode.
+pub const DeskPlace = extern struct {
+    left: i32 = 0,
+    top: i32 = 0,
+    width: i32 = 0,
+    height: i32 = 0,
+};
 
 /// `ScreenDepth`: to the front of its display, or to the back.
 pub const SDEPTH_TOFRONT: u32 = 0;

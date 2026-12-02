@@ -6,11 +6,15 @@ const exec = sdk.exec;
 const graphics = sdk.graphics;
 const rtg = sdk.rtg;
 const TagItem = sdk.utility.TagItem;
+const Surface = rtg.Surface;
+const RtgBitMap = rtg.RtgBitMap;
 const GraphicsBase = @import("../graphics.zig").GraphicsBase;
 const _rastport = @import("_rastport.zig");
 const RastPort = _rastport.RastPort;
 const boundsOf = _rastport.boundsOf;
+const packPen = _rastport.packPen;
 const setPen = _rastport.setPen;
+const draw = @import("../draw/_draw.zig");
 
 /// Changes a RastPort.
 ///
@@ -19,7 +23,8 @@ const setPen = _rastport.setPen;
 /// fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 /// ```
 ///
-/// SINCE: 0.4, `RPTAG_TextDirection` since 0.42. LVO -32.
+/// SINCE: 0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_BitMap` and
+/// `RPTAG_Surface` since 0.58. LVO -32.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort to change.
@@ -32,6 +37,9 @@ const setPen = _rastport.setPen;
 ///     the text drawn through the RastPort reads, which a font that
 ///     shapes its text is told. Text is drawn from the point to the
 ///     right either way.
+///   - `RPTAG_BitMap` (`*RtgBitMap`), `RPTAG_Surface` (`*Surface`) - the
+///     buffer it draws into from then on: a board's, or plain memory.
+///     Null is passed over.
 ///
 ///   These are the same tags that make a RastPort, so what can be set at
 ///   birth can be changed afterwards and is spelled the same way.
@@ -46,15 +54,25 @@ const setPen = _rastport.setPen;
 /// drawing path never converts a colour - which is the whole reason a pen
 /// is set through a call rather than written into a field.
 ///
-/// The buffer cannot be changed. A RastPort draws into the one it was made
-/// on, and `RPTAG_BitMap`, `RPTAG_Surface` and `RPTAG_Board` are passed
-/// over here; make another RastPort for another buffer, which is cheap and
-/// is what double buffering wants anyway.
+/// Another buffer (`RPTAG_BitMap`, `RPTAG_Surface`) is for a RastPort
+/// that others hold and that has to follow what it draws on to a new
+/// buffer - a window's, when its screen moves to another display. Its
+/// pens are packed again in the new buffer's format, its clip is the
+/// whole of the new buffer - an `RPTAG_ClipRect` after it in the same
+/// list narrows that - and a batch open on its own buffer (`BeginDraw`)
+/// goes along: what the batch gathered in the old buffer is handed on
+/// now, and the new one is held until its `EndDraw`. A list of clip
+/// targets stays as it is: it is whoever made it's to change. Where the
+/// pens cannot be packed in the new buffer's format, nothing changes and
+/// the RastPort's error is `GERR_BAD_FORMAT`. `RPTAG_Board` is passed
+/// over: for a buffer of one's own, a RastPort of its own is cheap, and
+/// it is what double buffering wants.
 ///
 /// CONTEXT:
-/// - Waits: no.
+/// - Waits: for the RastPort's lock (`RPTAG_Lock`), with `RPTAG_BitMap`
+///   or `RPTAG_Surface`; else no.
 /// - Interrupts: no; it calls utility.library to walk the list.
-/// - Locks: none needed.
+/// - Locks: none needed; no spinlock may be held for another buffer.
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:
@@ -131,10 +149,76 @@ pub fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) voi
                 // Clamped, so a clip narrows and never opens up.
                 rp.clip = graphics.Rect.intersect(boundsOf(rp), asked.*);
             },
+            graphics.RPTAG_BitMap => if (item.data != 0) {
+                const bm: *RtgBitMap = @ptrFromInt(item.data);
+                putOn(gb, rp, @ptrCast(bm), bm);
+            },
+            graphics.RPTAG_Surface => if (item.data != 0) putOn(gb, rp, @ptrFromInt(item.data), null),
             // Anything else is not this library's to act on. A tag list is
             // often shared between calls, so an unknown tag is passed over
             // rather than refused.
             else => {},
         }
     }
+}
+
+/// The RastPort put on another buffer: its pens packed in the buffer's
+/// format, its clip the whole of it, the piece it last drew in forgotten,
+/// and a batch open on its own buffer moved along. Nothing changes where
+/// a pen cannot be packed in that format.
+///
+/// INPUTS:
+/// - `gb` - the library.
+/// - `rp` - the RastPort.
+/// - `surface` - the new buffer's pixels.
+/// - `bitmap` - the board's buffer behind them, or null for plain memory.
+fn putOn(gb: *GraphicsBase, rp: *RastPort, surface: *Surface, bitmap: ?*RtgBitMap) void {
+    const fg_packed = packPen(surface.format, rp.fg_pen);
+    const bg_packed = packPen(surface.format, rp.bg_pen);
+    if (fg_packed == null or bg_packed == null) {
+        rp.last_error = graphics.GERR_BAD_FORMAT;
+        return;
+    }
+    // Held, so no drawing call on it is half way through while its
+    // buffer changes under it.
+    const held = _rastport.hold(gb, rp);
+    defer _rastport.letGo(gb, held);
+    if (rp.draw_depth != 0) {
+        if (rp.draw_held) |old| if (old == rp.bitmap) moveBatch(gb, rp, old, bitmap);
+    }
+    rp.surface = surface;
+    rp.bitmap = bitmap;
+    rp.fg_packed = fg_packed.?;
+    rp.bg_packed = bg_packed.?;
+    rp.clip = boundsOf(rp);
+    rp.last_piece = .{ .rect = .{}, .surface = surface, .bitmap = bitmap, .dx = 0, .dy = 0 };
+}
+
+/// A batch open on a RastPort's own buffer taken to its new one: the old
+/// buffer let go of as `EndDraw` lets go of it - what is gathered there
+/// handed on once no other batch holds it - and the new one held as
+/// `BeginDraw` holds it. A RastPort put on plain memory holds nothing.
+///
+/// INPUTS:
+/// - `gb` - the library.
+/// - `rp` - the RastPort, its lock held.
+/// - `old` - the buffer the batch holds.
+/// - `new` - the buffer it is put on, or null for plain memory.
+fn moveBatch(gb: *GraphicsBase, rp: *RastPort, old: *RtgBitMap, new: ?*RtgBitMap) void {
+    const sys = gb.sys_base;
+    const area = taken: {
+        sys.AcquireLock(&gb.draw_lock);
+        defer sys.ReleaseLock(&gb.draw_lock);
+        if (old.held == 0) break :taken null;
+        old.held -= 1;
+        if (old.held != 0) break :taken null;
+        break :taken draw.takeArea(old);
+    };
+    // Sent with the lock let go: a driver may wait on its bus.
+    if (area) |gathered| draw.refresh(gb, old, gathered);
+    rp.draw_held = new;
+    const bm = new orelse return;
+    sys.AcquireLock(&gb.draw_lock);
+    defer sys.ReleaseLock(&gb.draw_lock);
+    bm.held += 1;
 }

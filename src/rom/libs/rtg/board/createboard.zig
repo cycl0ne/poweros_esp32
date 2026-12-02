@@ -51,7 +51,9 @@ const flips = @import("../compose/_flip.zig");
 /// hardware answered - before its `attach` answers. The board is on no list yet and has no name: it
 /// joins the library's list once the `attach` has answered `RTGERR_OK`,
 /// named after its driver and a number in the order the driver's boards
-/// were made ("rgb.0"), the firmware's picture last on the list. A board
+/// were made ("rgb.0"); on the list one that took over a running display
+/// (`RTGBF_ADOPTED`) stands ahead of the others, and the firmware's
+/// picture last. A board
 /// comes up in no mode and showing nothing; `ShowBoard` is what puts a
 /// picture up, and what its driver lights the output with.
 ///

@@ -13,6 +13,11 @@
 //! A volume's icon lies where its `Disk.info` says, unless it says
 //! nothing or the desktop was started to clean up; then it goes in the
 //! first free cell down the desktop's right edge.
+//!
+//! The desktop made another size - its screen put in another mode, or
+//! moved to another monitor - keeps every icon on it with the edge it is
+//! nearer (`keepEdges`): the disks down the right edge stay at that
+//! edge, and what lies near the top left stays where it is.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -150,6 +155,37 @@ pub fn place(d: *Desktop, ic: *Icon) void {
     const area = Rect{ .min_x = margin, .min_y = margin, .max_x = d.width - margin, .max_y = d.height - margin };
     const at = icons.place.firstFree(area, d.look.cell, taken[0..count], .columns_from_right);
     ic.putInCell(&d.look, at.x, at.y);
+}
+
+/// The desktop's icons kept with its edges when its window took another
+/// size, `old_width` by `old_height` before: an icon nearer the right
+/// edge than the left keeps its distance from the right edge, one nearer
+/// the bottom its distance from the bottom, and the others stay where
+/// they are. One the desktop shrank under is moved in until all of it
+/// is on the desktop, as far as it fits. Whether any moved. Where they
+/// lie is no place Snapshot would keep: it follows the desktop's size.
+pub fn keepEdges(d: *Desktop, old_width: i32, old_height: i32) bool {
+    if (d.width == old_width and d.height == old_height) return false;
+    var moved = false;
+    d.change();
+    var it = d.volumes.iterator();
+    while (it.next()) |node| {
+        if (keepWithEdges(@alignCast(@fieldParentPtr("node", node)), &d.look, old_width, old_height, d.width, d.height)) moved = true;
+    }
+    d.changed();
+    return moved;
+}
+
+/// One icon of `keepEdges`, on a ground `old_width` by `old_height` that
+/// is `new_width` by `new_height` now. Whether it moved.
+pub fn keepWithEdges(ic: *Icon, look: *const icons.Look, old_width: i32, old_height: i32, new_width: i32, new_height: i32) bool {
+    const was = icons.Origin{ .x = ic.x, .y = ic.y };
+    if (2 * ic.x + ic.width() > old_width) ic.x += new_width - old_width;
+    if (2 * ic.y + ic.height() > old_height) ic.y += new_height - old_height;
+    const whole = ic.box(look);
+    if (whole.max_x > new_width) ic.x -= @min(whole.max_x - new_width, @max(whole.min_x, 0));
+    if (whole.max_y > new_height) ic.y -= @min(whole.max_y - new_height, @max(whole.min_y, 0));
+    return ic.x != was.x or ic.y != was.y;
 }
 
 /// An icon moved on the desktop put in the free cell nearest where it was

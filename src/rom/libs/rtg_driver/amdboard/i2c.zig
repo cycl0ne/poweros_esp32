@@ -29,6 +29,15 @@
 //! between. Blocks past the second are in segments of two, the segment
 //! written to 0x30 first. The first block says how many follow. A block
 //! whose bytes do not sum to 0 is read again, three tries in all.
+//!
+//! **A DisplayPort socket's pins** tell what is plugged into it
+//! (`clockHeldLow`): a DisplayPort sink holds the line's clock pin low,
+//! an adaptor for HDMI or DVI (dual mode) pulls it up. Both pins are
+//! taken as inputs, the pads set up as for I2C - a transient on them
+//! given 3 ms to go out through their pull-downs - and the clock read up
+//! to four times, a millisecond apart, while it reads high. An adaptor
+//! gives 32 bytes of its own at 0x40 (`readAdaptor`), read as the EDID's
+//! are, four tries at the most: a passive adaptor can miss a read.
 
 const sdk = @import("sdk");
 const amdgpu = sdk.resources.amdgpu;
@@ -60,8 +69,19 @@ const pad_mask_first = 0x28d0;
 const pad_stride = 4;
 const pad_control_5 = 0x291d;
 const pad_receivers = 0x28ff;
-/// The first line's GPIO register as the BIOS's table of pins names it.
+/// The first line's GPIO register as the BIOS's table of pins names it;
+/// its pins' output enables and levels, each the clock's bit 0 and the
+/// data's bit 8.
 const pad_pins_first = 0x28d1;
+const pad_enables_first = 0x28d2;
+const pad_levels_first = 0x28d3;
+const pin_clock: u32 = 1 << 0;
+const pin_data: u32 = 1 << 8;
+/// How long a transient on a pad is given to go out through its
+/// pull-downs before the pins are read, and how long its pins are let go
+/// before it leaves AUX mode.
+const discharge_us = 3000;
+const let_go_us = 2000;
 
 /// CONTROL's bits.
 const control_go: u32 = 1 << 0;
@@ -159,6 +179,12 @@ const edid_address = 0x50;
 const segment_address = 0x30;
 pub const block_bytes = 128;
 const tries = 3;
+
+/// A DisplayPort socket's adaptor's place on the bus, the bytes of its
+/// own read there, and how many times they are asked for.
+const adaptor_address = 0x40;
+pub const adaptor_bytes = 0x20;
+const adaptor_tries = 4;
 
 /// How a transfer went.
 pub const Result = enum(u32) { ok, busy, nack, timeout, failed, too_long };
@@ -290,22 +316,72 @@ fn busy(engine: dcn.Engine, line: u32) bool {
 fn open(engine: dcn.Engine, line: u32) Held {
     const pads = at(engine, pad_mask_first + line * pad_stride);
     const found = pads.*;
-    var value = found & ~(pad_clock_mask | pad_data_mask);
-    // A transient on the pad is let out through its pull-downs.
-    if (value & pad_data_pull_down == 0 or value & pad_clock_pull_down == 0) {
-        value |= pad_data_pull_down | pad_clock_pull_down;
+    pads.* = found & ~(pad_clock_mask | pad_data_mask);
+    toI2cMode(engine, line, 0);
+    return .{ .line = line, .masks = found & (pad_clock_mask | pad_data_mask) };
+}
+
+/// Line `line`'s pads set up for I2C: their pull-downs on, which let a
+/// transient on a pad out - `settle_us` given to it where they were off -
+/// out of AUX mode, their pins let go first, and the line's I2C mode and
+/// receiver chosen.
+fn toI2cMode(engine: dcn.Engine, line: u32, settle_us: u64) void {
+    const pads = at(engine, pad_mask_first + line * pad_stride);
+    if (pads.* & pad_data_pull_down == 0 or pads.* & pad_clock_pull_down == 0) {
+        pads.* |= pad_data_pull_down | pad_clock_pull_down;
+        if (settle_us != 0) dcn.pause(engine.sys, settle_us);
     }
-    pads.* = value;
-    if (value & pad_aux_mode != 0) {
-        // Its pins let go before it changes mode.
-        dcn.pause(engine.sys, 2000);
-        pads.* = pads.* & ~pad_aux_mode;
+    if (pads.* & pad_aux_mode != 0) {
+        dcn.pause(engine.sys, let_go_us);
+        pads.* &= ~pad_aux_mode;
     }
     at(engine, pad_control_5).* |= pad_i2c_mode_first << @intCast(line);
     const receivers = at(engine, pad_receivers);
     const shift: u5 = @intCast(receiver_shift_first + 2 * line);
     receivers.* = receivers.* & ~(@as(u32, 0x3) << shift) | receiver_i2c << shift;
-    return .{ .line = line, .masks = found & (pad_clock_mask | pad_data_mask) };
+}
+
+/// Whether line `line`'s clock pin is held low - a DisplayPort sink on
+/// the socket - rather than pulled up by an adaptor for HDMI or DVI: see
+/// the file's head. The pins' masks and outputs are put back after.
+pub fn clockHeldLow(engine: dcn.Engine, line: u32) bool {
+    if (line >= lines) return true;
+    const step = line * pad_stride;
+    const pads = at(engine, pad_mask_first + step);
+    const enables = at(engine, pad_enables_first + step);
+    const masks = pad_clock_mask | pad_data_mask;
+    const pins = pin_clock | pin_data;
+    const found_masks = pads.* & masks;
+    const found_enables = enables.* & pins;
+    enables.* &= ~pins;
+    pads.* |= masks;
+    defer {
+        pads.* = pads.* & ~masks | found_masks;
+        enables.* = enables.* & ~pins | found_enables;
+    }
+    toI2cMode(engine, line, discharge_us);
+    const levels = at(engine, pad_levels_first + step);
+    var reads: u32 = 1;
+    while (levels.* & pin_clock != 0) : (reads += 1) {
+        dcn.pause(engine.sys, 1000);
+        if (reads == 4) return false;
+    }
+    return true;
+}
+
+/// The 32 bytes of the adaptor on line `line` into `into`, from its first
+/// on: whether it answered, four tries at the most.
+pub fn readAdaptor(engine: dcn.Engine, line: u32, into: *[adaptor_bytes]u8) bool {
+    var tried: u32 = 0;
+    while (tried < adaptor_tries) : (tried += 1) {
+        var offset = [1]u8{0};
+        const messages = [_]Message{
+            .{ .address = adaptor_address, .read = false, .bytes = &offset },
+            .{ .address = adaptor_address, .read = true, .bytes = into },
+        };
+        if (transfer(engine, line, &messages) == .ok) return true;
+    }
+    return false;
 }
 
 /// The pads' masks back as they were.

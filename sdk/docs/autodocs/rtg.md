@@ -1424,7 +1424,8 @@ A flag that is clear says the line leaves that alone: without
 `RTGSET_MODE` the board comes up in the mode its driver or its
 monitor prefers, without `RTGSET_MIRROR` its picture stays as it is
 turned, without `RTGSET_RANGE` the colours go out in the range the
-monitor asks for.
+monitor asks for, without `RTGSET_PLACE` the display stands beside
+the others on the desk.
 
 What the line says is what was asked, not what the board does: a
 mode the monitor has not got, a brightness on a board with no
@@ -1688,9 +1689,12 @@ mirror and the brightness are set where the line says them, and the
 board the file makes the first is the first. A board the file does
 not name gets back the default mode and the place on the list it has
 by itself, and the range its monitor asks for. The mode a board is in
-stays: the default is what `BestBoardMode` answers a caller that
-leaves everything open, and intuition.library puts a display in the
-mode its line names when the display's first screen opens.
+is intuition.library's to change, as with `SetBoardSettings`: where a
+board's line names another mode than before, its changes are raised,
+and intuition.library puts a display with screens on it in the
+board's default at once - what `BestBoardMode` answers a caller that
+leaves everything open - and one with none when its first screen
+opens (since 1.54).
 
 A device no driver has yet takes its line with it to the driver it
 is offered next: `BUFFERS` as `RTGA_Buffers` and `COMPOSE` as
@@ -3432,9 +3436,12 @@ Applied at once:
   nearest Hertz, or with a refresh of 0 the one the board prefers of
   that size - is the board's default, where the board has it:
   `BestBoardMode` with everything left open answers it. The mode the
-  board is in stays; intuition.library puts a display in the mode
-  its line names when the display's first screen opens. Where the
-  board has not got the mode, the default is its own.
+  board is in is intuition.library's to change: it puts a display
+  with screens on it in the mode at once, the screens made again in
+  its size, and one with none when its first screen opens - where
+  the line names another mode than before, the board's changes are
+  raised so that it is told (since 1.54). Where the board has not
+  got the mode, the default is its own.
 - `RTGSET_TIMINGS`: on a board whose monitor names no mode the board
   can make, a mode of these timings is added and is the default.
 - `RTGSET_MIRROR`: the picture is mirrored about the axes set, as
@@ -3447,11 +3454,16 @@ Applied at once:
 - `RTGSET_FIRST`: the board is the first of the library's list,
   `NextBoard(null)`, and no other output's line says so any more.
   Without the flag it stands where it was made.
+- `RTGSET_PLACE`: where the display stands on the desk the pointer
+  goes across. It is intuition.library's, which reads the line in
+  force (`GetBoardSettings`) to lay its desk: where the place moved,
+  the board's changes are raised so that it is told (since 1.52).
+  Without the flag the display stands beside the others.
 
 What a board cannot do - a mirror without the cap, a brightness with
 no backlight to set - stays in the line and does nothing. The tasks
-that asked are told where the board's modes or its place changed
-(`AddRtgNotify`).
+that asked are told where the board's modes, the mode its line names
+or its place changed (`AddRtgNotify`).
 
 The change is in force and is not on the disk: `SaveBoardSettings`
 writes it.
@@ -3670,7 +3682,8 @@ fn ShowBoard(rb: *RtgBase, board: *rtg.RtgBoard, mode_id: u32, bands: ?[*]const 
 **RESULT**
 
 `RTGERR_OK`, or: `RTGERR_BAD_MODE` for a number the board has no mode
-of now; `RTGERR_NO_MODE` on a board with no mode; `RTGERR_BAD_ARG` for
+of now - the one it is in is one, a monitor's that went too;
+`RTGERR_NO_MODE` on a board with no mode; `RTGERR_BAD_ARG` for
 more bands than a display shows, bands out of order, another board's
 buffer or a buffer with no pixels; `RTGERR_NOT_DISPLAYABLE` for a
 buffer that was not made to be shown, and for one that is not the

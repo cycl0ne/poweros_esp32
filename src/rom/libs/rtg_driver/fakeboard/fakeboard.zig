@@ -59,8 +59,11 @@ pub const bus: u32 = 0x7E57_0002;
 pub const max_devices = 4;
 pub const max_boards = 8;
 
+/// What each output is called, by its unit.
+const labels = [max_boards][*:0]const u8{ "Fake 0", "Fake 1", "Fake 2", "Fake 3", "Fake 4", "Fake 5", "Fake 6", "Fake 7" };
+
 /// The display memory it reports. Small on purpose: the host tests run
-/// exec on 80 KiB of test RAM and everything else has to fit beside it.
+/// exec on 96 KiB of test RAM and everything else has to fit beside it.
 pub const region_bytes: usize = 16 * 1024;
 /// How much of it a display that was already running is using, when the
 /// board is made to come up that way.
@@ -216,6 +219,9 @@ pub const State = struct {
     create_answer: i32 = err.RTGERR_OK,
     /// How many boards it makes of the next device it takes: its outputs.
     outputs: u32 = 1,
+    /// Which of them took over a running display (`RTGBF_ADOPTED`), by
+    /// its unit; null for none.
+    adopted: ?u32 = null,
     /// How many of its modes the next board made is given, from the first:
     /// all of them, unless a test says fewer - one is a panel's board.
     modes: u32 = mode_table.len,
@@ -231,6 +237,10 @@ pub const State = struct {
     monitor_there: bool = true,
     monitor_edid: ?[]const u8 = null,
     detect_answer: i32 = err.RTGERR_OK,
+    /// How many more looks find the monitor there not ready yet: `detect`
+    /// answers nothing on the connector and asks to be asked again
+    /// (`RtgDetect.again`), one look fewer each time.
+    not_ready_looks: u32 = 0,
     /// The frames between two looks at the connector of the next board
     /// made (`look_frames`), and whether its `detect` answers the EDID
     /// the library kept (`edid_known`) rather than reading it again.
@@ -491,6 +501,25 @@ pub fn makeDisplay(state: *State, width: u32, height: u32, format: rtg.PixelForm
     state.display = .{ .timings = .{ .h_active = width, .v_active = height }, .format = format, .flags = rtg.modes.RTGMF_DEFAULT };
     defer state.display = null;
     return makeBoard(state);
+}
+
+/// A device `addDevice` added taken away again, as a display that is
+/// unplugged while the machine runs (`RemRtgDevice`): each board made of
+/// it says `RTGBF_GONE` from then on, and stays the driver's until it is
+/// removed. A device the driver has not got is left alone.
+///
+/// INPUTS:
+/// - `state` - what `add` answered.
+/// - `device` - the device.
+pub fn removeDevice(state: *State, device: *rtg.RtgDevice) void {
+    for (state.devices[0..state.device_count], 0..) |one, index| {
+        if (one != device) continue;
+        state.driver.rtg_base.RemRtgDevice(device);
+        // The last one takes its place: `remove` takes away what is left.
+        state.device_count -= 1;
+        state.devices[index] = state.devices[state.device_count];
+        return;
+    }
 }
 
 /// As `makeBoard`, from a device of the test's own tags.
@@ -1208,6 +1237,11 @@ fn detect(board: *rtg.RtgBoard, asked: *rtg.RtgDetect) callconv(.c) i32 {
     state.log.detects += 1;
     state.log.edid_room = asked.edid_max;
     if (state.detect_answer != err.RTGERR_OK) return state.detect_answer;
+    if (state.monitor_there and state.not_ready_looks != 0) {
+        state.not_ready_looks -= 1;
+        asked.again = 1;
+        return err.RTGERR_OK;
+    }
     asked.present = @intFromBool(state.monitor_there);
     if (!state.monitor_there) return err.RTGERR_OK;
     if (state.keeps_edid and asked.edid_known != 0) {
@@ -1296,7 +1330,7 @@ fn attach(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, _: ?[*]const TagItem) 
 fn makeOutput(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, unit: u32) ?*rtg.RtgBoard {
     const state = stateOf(driver);
     const board = driver.rtg_base.CreateBoard(driver, device, &.{
-        .label = if (unit == 0) "Fake 0" else "Fake 1",
+        .label = labels[unit],
         .ops = if (state.flipped)
             (if (state.hardware) &flipped_hardware_ops else if (state.own_frames == .library) &flipped_ops else &own_frames_ops)
         else if (state.composed)
@@ -1313,7 +1347,8 @@ fn makeOutput(driver: *rtg.RtgDriver, device: *rtg.RtgDevice, unit: u32) ?*rtg.R
             &full_ops,
         .instance_size = @sizeOf(Instance),
         .flags = rtg.boards.RTGBF_STREAMING | (if (state.flipped and state.direct_flip) rtg.boards.RTGBF_DIRECT_FLIP else 0) |
-            (if (state.scales) rtg.boards.RTGBF_SCALES else 0),
+            (if (state.scales) rtg.boards.RTGBF_SCALES else 0) |
+            (if (state.adopted == unit) rtg.boards.RTGBF_ADOPTED else 0),
         // Every board of it is cut out of the one display memory: a test
         // takes buffers on one of them.
         .region = if (state.system_memory) .{

@@ -1,0 +1,131 @@
+; Displays' strings, in English: the program is built with these, and a
+; translation in LOCALE:Catalogs/<language>/System/Displays.catalog
+; stands in for them. A text with values is written by RawDoFmt, which
+; takes them in order: a translation keeps them so.
+#version 1
+;
+; The window.
+MSG_WINDOW_TITLE (1//)
+Displays
+;
+; The menus.
+MSG_MENU_PROJECT (//)
+Project
+MSG_MENU_ABOUT (//)
+About...
+MSG_MENU_QUIT (//)
+Quit
+MSG_MENU_EDIT (//)
+Edit
+MSG_MENU_LAST_SAVED (//)
+Last Saved
+MSG_MENU_RESTORE (//)
+Restore
+;
+; The requester.
+MSG_ABOUT_TITLE (//)
+About Displays
+MSG_ABOUT (//)
+%s\n\nThe monitors arranged and set up: where each one\nstands beside the others, which is the main display,\nand the mode, mirror, brightness and colours of each.
+MSG_OK (//)
+OK
+;
+; The buttons.
+MSG_IDENTIFY (//)
+Identify
+MSG_SAVE (//)
+Save
+MSG_USE (//)
+Use
+MSG_CANCEL (//)
+Cancel
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY (//)
+Display
+MSG_DETAILS_BOARD (//)
+%lu: %s
+MSG_DETAILS (//)
+%lu: %s on %s
+MSG_DETAILS_LABELLED (//)
+%lu: %s on %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE (//)
+Mode
+MSG_MODE_SIZE (//)
+%lux%lu%s
+MSG_MODE_WHOLE (//)
+%lux%lu%s, %lu Hz
+MSG_MODE_PART (//)
+%lux%lu%s, %lu.%02lu Hz
+MSG_MAIN (//)
+Main display
+MSG_MIRROR (//)
+Mirror
+MSG_MIRROR_NONE (//)
+None
+MSG_MIRROR_ACROSS (//)
+Left to right
+MSG_MIRROR_DOWN (//)
+Top to bottom
+MSG_MIRROR_BOTH (//)
+Both
+MSG_BRIGHTNESS (//)
+Brightness
+MSG_RANGE (//)
+Colours
+MSG_RANGE_AUTO (//)
+As the monitor asks
+MSG_RANGE_FULL (//)
+Full range
+MSG_RANGE_LIMITED (//)
+Limited range
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE (//)
+Display mode
+MSG_KEEP_QUESTION (//)
+Keep this display mode?
+MSG_KEEP_SECONDS (//)
+Going back in %lu s.
+MSG_KEEP (//)
+Keep
+MSG_GO_BACK (//)
+Go back
+;
+; The line under the displays.
+MSG_HINT (//)
+Drag a display to where it stands beside the others.
+MSG_NO_DISPLAYS (//)
+No display has a monitor on it.
+MSG_PLACED (//)
+The displays stand as shown.
+MSG_KEPT (//)
+Display %lu shows %lux%lu.
+MSG_WENT_BACK (//)
+Display %lu went back to %lux%lu.
+MSG_MAIN_NOW (//)
+Display %lu is the main display.
+MSG_REFUSED (//)
+Not changed: %s.
+MSG_SAVE_FAILED (//)
+Not saved: %s.
+MSG_LAST_SAVED (//)
+The settings last saved are in force.
+MSG_NOTHING_SAVED (//)
+No settings were saved: %s.
+MSG_RESTORED (//)
+The settings are as they were.
+;
+; The shell.
+MSG_NOLIBRARY (//)
+%s: no %s\n
+MSG_NOMEMORY (//)
+%s: not enough memory\n
+MSG_NOWINDOW (//)
+%s: no window\n

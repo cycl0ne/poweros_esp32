@@ -159,6 +159,8 @@ const HideWindow = @import("window/hidewindow.zig").HideWindow;
 const ShowWindow = @import("window/showwindow.zig").ShowWindow;
 const HideControl = @import("window/hidecontrol.zig").HideControl;
 const ReturnActivation = @import("window/returnactivation.zig").ReturnActivation;
+const ScreenToBoard = @import("screen/screentoboard.zig").ScreenToBoard;
+const GetDeskPlace = @import("screen/getdeskplace.zig").GetDeskPlace;
 
 /// Its functions, as the SDK has them (sdk/fd/intuition_lib.fd).
 const interface = sdk.interface.intuition;
@@ -294,6 +296,8 @@ const contract_files = [_][]const u8{
     @embedFile("window/showwindow.zig"),
     @embedFile("window/hidecontrol.zig"),
     @embedFile("window/returnactivation.zig"),
+    @embedFile("screen/screentoboard.zig"),
+    @embedFile("screen/getdeskplace.zig"),
     @embedFile("window/getimsg.zig"),
     @embedFile("window/replyimsg.zig"),
     @embedFile("window/waitimsg.zig"),
@@ -734,6 +738,12 @@ fn lvoHideControl(ib: *IntuitionBase, window: *intuition.Window, on: bool) callc
 fn lvoReturnActivation(ib: *IntuitionBase, window: *intuition.Window) callconv(.c) bool {
     return ReturnActivation(ib, @ptrCast(@alignCast(window)));
 }
+fn lvoScreenToBoard(ib: *IntuitionBase, screen: *intuition.Screen, board: *sdk.rtg.RtgBoard) callconv(.c) bool {
+    return ScreenToBoard(ib, @ptrCast(@alignCast(screen)), board);
+}
+fn lvoGetDeskPlace(ib: *IntuitionBase, board: *sdk.rtg.RtgBoard, place: *intuition.screens.DeskPlace) callconv(.c) bool {
+    return GetDeskPlace(ib, board, place);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(exec.libOpen),
@@ -877,6 +887,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoShowWindow),
     vec(lvoHideControl),
     vec(lvoReturnActivation),
+    vec(lvoScreenToBoard),
+    vec(lvoGetDeskPlace),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

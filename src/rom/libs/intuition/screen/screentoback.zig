@@ -27,7 +27,8 @@ const unlock = _screen.unlock;
 /// It goes behind every other screen of its display, and the display shows
 /// the one that is now in front from the start of the next frame. Nothing
 /// is copied, and nothing of it is lost: it is shown as it was when it is
-/// brought forward again.
+/// brought forward again. The plain screen intuition keeps on a monitor
+/// stays behind it: a screen alone on its monitor stays in front.
 ///
 /// CONTEXT:
 /// - Waits: for the screen list's semaphore, and for the display to take

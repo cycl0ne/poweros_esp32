@@ -299,6 +299,41 @@ pub fn of(timings: rtg.RtgTimings, frame_width: u32, frame_height: u32, held: He
     };
 }
 
+/// What a stream's attributes say of a mode's timing, as a DisplayPort
+/// sink is told it: the line's and the frame's lengths, where the picture
+/// starts in each from the start of its sync - the sync and the back
+/// porch - the syncs' widths and whether they go low, and the picture's
+/// size.
+pub const Attributes = struct {
+    h_total: u32 = 0,
+    v_total: u32 = 0,
+    h_start: u32 = 0,
+    v_start: u32 = 0,
+    h_sync: u32 = 0,
+    v_sync: u32 = 0,
+    h_sync_low: bool = false,
+    v_sync_low: bool = false,
+    width: u32 = 0,
+    height: u32 = 0,
+};
+
+/// The stream's attributes of `mode`, from what its timing generator is
+/// told: its blanking ends where the sync and the back porch end.
+pub fn attributesOf(mode: *const Mode) Attributes {
+    return .{
+        .h_total = mode.h_total + 1,
+        .v_total = mode.v_total + 1,
+        .h_start = mode.h_blank >> high_shift,
+        .v_start = mode.v_blank >> high_shift,
+        .h_sync = mode.h_sync >> high_shift,
+        .v_sync = mode.v_sync >> high_shift,
+        .h_sync_low = mode.h_sync_control & sync_low != 0,
+        .v_sync_low = mode.v_sync_control & sync_low != 0,
+        .width = mode.width,
+        .height = mode.height,
+    };
+}
+
 /// A frame's time in microseconds.
 pub fn frameUs(mode: *const Mode) u64 {
     const line: u64 = mode.h_total + 1;
@@ -837,6 +872,23 @@ test "the timing generator's registers are those the firmware wrote for its mode
     try testing.expectEqual(@as(u32, 0x05C60001), mode.vtg);
     try testing.expectEqual(@as(u32, 0x05A00A00), mode.size);
     try testing.expectEqual(@as(u32, 0x0A0005A0), mode.pattern_size);
+}
+
+test "the stream's attributes are those the firmware told the DisplayPort sink for its mode" {
+    const mode = of(own, 2560, 1440, top) orelse return error.TestUnexpectedResult;
+    const told = attributesOf(&mode);
+    // DP_MSA_TIMING_PARAM1-4 as the box's firmware left them: 0AA005C9,
+    // 00700026, 00208005, 0A0005A0.
+    try testing.expectEqual(@as(u32, 2720), told.h_total);
+    try testing.expectEqual(@as(u32, 1481), told.v_total);
+    try testing.expectEqual(@as(u32, 112), told.h_start);
+    try testing.expectEqual(@as(u32, 38), told.v_start);
+    try testing.expectEqual(@as(u32, 32), told.h_sync);
+    try testing.expectEqual(@as(u32, 5), told.v_sync);
+    try testing.expect(!told.h_sync_low);
+    try testing.expect(told.v_sync_low);
+    try testing.expectEqual(@as(u32, 2560), told.width);
+    try testing.expectEqual(@as(u32, 1440), told.height);
 }
 
 test "a mode the pipe cannot make is refused" {

@@ -339,6 +339,26 @@ test "two boards of one device: each an output, numbered as they were made, the 
     try tearDown(rb);
 }
 
+test "a board that took over a running display: ahead of its device's others, named as it was made" {
+    const rb = try setUp();
+    defer kexec.deinit();
+    const fk = fakeOf(rb);
+
+    fk.outputs = 3;
+    fk.adopted = 1;
+    _ = fake.addDevice(fk, null).?;
+    fk.adopted = null;
+    const first = base(rb).NextBoard(null).?;
+    const second = base(rb).NextBoard(first).?;
+    const third = base(rb).NextBoard(second).?;
+    try testing.expect(base(rb).NextBoard(third) == null);
+    try testing.expectEqualStrings("fake.1", std.mem.span(first.node.name.?));
+    try testing.expectEqual(@as(u32, 1), first.unit);
+    try testing.expectEqualStrings("fake.0", std.mem.span(second.node.name.?));
+    try testing.expectEqualStrings("fake.2", std.mem.span(third.node.name.?));
+    try tearDown(rb);
+}
+
 test "memory a display is already using is never handed out twice" {
     const rb = try setUp();
     defer kexec.deinit();
@@ -1284,7 +1304,7 @@ test "a band of another size is never read direct, but by planes that scale; a b
     try tearDown(rb);
 }
 
-test "a monitor changed for one without the board's mode: what was shown, scaled, in the mode the new one prefers" {
+test "a monitor changed for one without the board's mode: what was shown, scaled, in the mode the new one prefers - or kept where it cannot be" {
     const rb = try setUp();
     defer kexec.deinit();
     const fk = fakeOf(rb);
@@ -1353,15 +1373,18 @@ test "a monitor changed for one without the board's mode: what was shown, scaled
     try testing.expectEqual(red, onGlass(board, 40, 15));
 
     // A driver that cannot be put in the new monitor's mode leaves the
-    // board in none, showing nothing.
+    // board in its own, showing what it showed, the buffers in it as they
+    // are.
     fk.monitor_edid = std.mem.sliceAsBytes(&square_only);
     fk.show_answer = rtg.errors.RTGERR_NO_DISPLAY;
     driverBase(rb).MonitorChanged(board);
     monitors.service(rb);
-    try testing.expectEqual(@as(u32, 0), infoOf(rb, board).mode_id);
-    try testing.expect(base(rb).BoardDisplayBitMap(board) == null);
-    try testing.expect(back.flags & rtg.bitmaps.RTGBMF_SHOWING == 0);
+    try testing.expectEqual(wide, infoOf(rb, board).mode_id);
+    try testing.expect(back.flags & rtg.bitmaps.RTGBMF_SHOWING != 0);
+    try testing.expectEqual(green, onGlass(board, 40, 16));
+    try testing.expectEqual(red, onGlass(board, 40, 15));
 
+    try testing.expectEqual(rtg.errors.RTGERR_OK, base(rb).ShowBoard(board, 0, null, 0));
     base(rb).FreeBitMap(front);
     base(rb).FreeBitMap(back);
     driverBase(rb).DeleteBoard(board);

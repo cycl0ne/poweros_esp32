@@ -132,9 +132,12 @@ const board = rb.NextBoard(null) orelse return dos.RETURN_FAIL;
 ```
 
 `NextBoard` walks the boards in the order of their priority: as their
-drivers made them, the firmware's picture last, and the board the
-settings name first (`FIRST=YES`, below) in front of all. So a machine
-with a display of its own and the firmware's shows on its own. A board
+drivers made them, a board that took over the display the machine
+started with (`RTGBF_ADOPTED`) ahead of the rest, the firmware's picture
+last, and the board the settings name first (`FIRST=YES`, below) in
+front of all. So a machine with a display of its own and the firmware's
+shows on its own, and one whose driver makes a board of each output
+comes up on the monitor it started on. A board
 whose device has gone - a display that was unplugged, a firmware's
 picture a driver took over - says `RTGBF_GONE`: the walk passes over
 it, a show on it answers `RTGERR_NO_DISPLAY`, and whoever holds its
@@ -169,11 +172,14 @@ defer rb.RemRtgNotify(notify);
 
 **When the first board is another.** A driver loaded from the disk, or
 a settings line, makes another board the first while screens are open.
-intuition.library is told (it asks with `AddRtgNotify`), and gives
-every screen that is not on the first board to it: the old board shows
-nothing, each of the screen's buffers goes over with `RehomeBitMap`,
-and the first board shows its screens in the mode nearest their size,
-the pointer with them. The buffers' handles stay, so nothing is opened
+intuition.library is told (it asks with `AddRtgNotify`), and gives the
+screens of the board that was the first to the new one - the desktop
+goes with the machine's display -, and so the screens of a board that
+is gone: the old board shows nothing, each of the screen's buffers goes
+over with `RehomeBitMap`, and the first board shows its screens in the
+mode nearest their size, the pointer with them. Every other display
+keeps its screens, through a mode set on its board and while its
+monitor is away. The buffers' handles stay, so nothing is opened
 or drawn again. audio.device asks to be told too, and plays through the
 new display's link where that is the output it would have chosen at the
 start. A program that shows buffers of its own does the same:
@@ -292,15 +298,21 @@ names at 60 Hz, or what its driver added - so the output is there for
 the monitor that comes; the board says `RTGBF_NO_DISPLAY` meanwhile, and
 is shown on all the same.
 
-When the monitor of a board that shows is changed for another, the
-board stays in its mode where the new monitor has it - the link is
-brought up again for it, and what was shown stays shown. Where the new
-monitor has not got the mode, what was shown is shown in the mode that
-monitor prefers, scaled by the ratio of the two widths
+When the monitor of a board in a mode is changed for another, or
+pulled, the board stays in its mode where the new monitor has it - the
+link is brought up again for it, and what was shown stays shown. Where
+the new monitor has not got the mode, what was shown is shown in the
+mode that monitor prefers - with none on the connector, the board's own
+- scaled by the ratio of the two widths
 ([bands](#several-buffers-at-once-bands)), so a monitor that is there
 is not left dark; whoever showed it is told and may show again in a
-mode of its choice. A board that scales no bands shows nothing then and
-is in no mode until one is set.
+mode of its choice. A board that scales no bands, or whose driver
+refuses that mode - or cannot bring the link up again for the mode it
+is in - stays in the mode it is in, showing what it showed, until a
+monitor that has the mode comes or it is put in another: what it shows
+is not lost to a monitor. A board in a mode that shows nothing is
+moved the same way, so its output - and the sound of a link that
+carries it - is there for the monitor that comes.
 
 ## Buffers
 
@@ -854,13 +866,31 @@ mode, the engine taken at its arbitration register, the reply waited for
 `RTG_AMD_AUX_UNPLUGGED` - or, `through` `RTG_AMD_AUX_BY_CONTROLLER`,
 through the controller, waiting for its reply notification; the
 controller serves the USB4 tunnels' channels, and answers a socket's own
-channel with `RTG_AMD_AUX_REFUSED`. `C:test/Gpu EVENTS [LINE n]` and
-`AUX n [CONTROLLER]` do these.
+channel with `RTG_AMD_AUX_REFUSED`. `RTGCTRL_AMD_USB_C` asks the
+controller what a PHY's USB-C socket carries (`RtgAmdUsbC`): whether the
+PHY serves USB beside the display, whether DisplayPort's alternate mode
+is on on its socket, and then whether DisplayPort has all four lanes or
+two beside USB. The board's look at a USB-C socket with a monitor
+sensed asks the same first - a tick apart, for 200 ms at the most - until
+the socket is in DisplayPort's mode; a socket still out of it has
+nothing on it yet, which the log says, and is looked at again a while
+later, as a socket can come into the mode later than that; a link on a
+socket USB shares
+has two lanes at the most. A USB-C cable without the side-band wires still brings
+the socket into DisplayPort's mode and its hot-plug line up - both go
+over the configuration wire - but the sink's AUX channel, which runs on
+the side-band wires, never answers: no monitor is named and nothing is
+shown on it. `C:test/Gpu EVENTS [LINE n]`, `AUX n [CONTROLLER]` and
+`USBC [PHY n]` do these.
 `RTGCTRL_AMD_EDID` reads a connector's monitor as the board's `detect`
 does (`RtgAmdEdid`): whether its hot-plug line senses one, and its EDID
 - over its DDC line by the engine's I2C engine on HDMI and DVI, by I2C
-over its AUX channel on DisplayPort - with the engine's registers before
-and after; `C:test/Gpu EDID [CONNECTOR n]`. `RTGCTRL_AMD_PIPE` takes the
+over its AUX channel on DisplayPort, there after the sink's and the
+repeaters' capabilities, with how many transactions they took and how
+long; on a DisplayPort socket with an adaptor for HDMI or DVI, what the
+adaptor is and the fastest TMDS clock it takes, and the EDID over the
+DDC line by the I2C engine - with the engine's registers before and
+after; `C:test/Gpu EDID [CONNECTOR n]`. `RTGCTRL_AMD_PIPE` takes the
 board's pipe down and brings it up again in the mode it is in
 (`RtgAmdPipe`): an HDMI monitor muted, the timing generator stopped, the
 link's front end let go, then the PHY switched off and its PLL powered
@@ -870,17 +900,45 @@ all of it the other way, the front end's
 stream set up by the encoder's table. Nothing new is chosen: the
 timing generator keeps its timing, the pixel clock is the mode's, and
 the stream's kind, deep colour and packets are put back as they were
-read; HDMI and DVI on a single link up to 340 MHz, RGB or 4:4:4. A flip
-waits while the pipe is down. `C:test/Gpu CYCLE` does it with the
-watchdog armed, the picture's checksum before and after; on the NucBox
-the pipe is down and up again in a quarter of a second.
+read; HDMI and DVI on a single link up to 340 MHz, RGB or 4:4:4. On a
+DisplayPort monitor the link alone goes down and comes up, the timing
+generator running on from the display's reference clock: the stream
+blanked at a vertical blank, the sink told to sleep and the PHY switched
+off; then the PHY on, the sink woken and the link trained again at the
+rate and lanes it had - clock recovery and equalization, the lanes'
+drive set by the transmitter's table as the sink asks for it - and the
+stream sent again with its M and N. `training` says how that went: the
+rate, lanes, the repeaters it goes through, pattern and drive, the
+attempts and their rounds, how long it took and the sink's status after
+it. A link that does not train is sent the stream nonetheless, as some
+sinks show it (`RTGERR_IO`); 8b/10b links, through repeaters on the
+cable in transparent mode - the mode every repeater has, which passes
+the training through to the sink - into which each look and each
+training put them. A flip waits while the pipe is
+down. `C:test/Gpu CYCLE` does it with the watchdog armed, the picture's
+checksum before and after; on the NucBox the pipe is down and up again
+in a quarter of a second on HDMI, and a DELL U2715H's link on DisplayPort
+1 - HBR2 on four lanes - in 0.63 s, trained in one attempt of three
+rounds of clock recovery and two of equalization, the drive the
+firmware's (swing 3, no pre-emphasis), the picture the same and the
+sink's lanes locked after; a screen on the USB-C socket's, through the
+repeater on the machine's side - RBR on four lanes - in 0.15 s, trained
+in one attempt of two rounds of clock recovery and one of equalization.
+The training's short waits - for the
+controller to take a table, for the sink's reply, for the sink's read
+interval - are spun on the machine's clock, as every wait of the
+driver's under the system's tick is, rather than kept by the tick.
 `RTGCTRL_AMD_MODE` fills an `RtgAmdPipe` with what the last mode set did
 (see the board below): the picture's size, the link's kind, the clocks,
 how far it got, how long the pipe was down, and whether the fetcher or
-the output ran short of pixels in the three frames after it.
+the output ran short of pixels in the three frames after it - on
+DisplayPort also the link's training and the AUX channel of the sink.
 `C:test/Gpu MODES [HOLD n]` shows every mode the board offers in turn,
 each with a test picture of its size, and prints that and the picture's
-checksum for each, then puts the board back in the mode it was in.
+checksum for each, holds it `n` seconds and says whether any fetcher or
+pipe of the display ran short of pixels meanwhile, then puts the board
+back in the mode it was in. `MODES`, `CRC`, `SLEEP` and `RANGE` take
+`BOARD name` for a board other than `amd.0`.
 
 The numbers say a lot about a picture that misbehaves. A part of the glass
 that is out of date while `refreshes` stands still was never handed on; one
@@ -913,6 +971,7 @@ OUTPUT=jh7110.0 TIMINGS=148500000,1920,88,44,148,1080,4,5,36,+H,+V
 | `MIRROR` | output | `X`, `Y`, `XY` or `NONE` |
 | `BRIGHTNESS` | output | 0 to 100 |
 | `RANGE` | output | `FULL` or `LIMITED`: the colour range sent, for a television |
+| `PLACE` | output | `X,Y`: where the display's top left stands on the desk the pointer goes across, in pixels, either below 0 where need be |
 | `TIMINGS` | output | for a monitor that says nothing of itself: the pixel clock in Hz, the width, front porch, sync and back porch, the same four in lines, `+H` or `-H`, `+V` or `-V` |
 
 **A line is for the monitor it names.** With another monitor on that
@@ -926,8 +985,11 @@ that has no line of its own.
 
 - `MODE` makes that mode the board's default where the board has it:
   `FindBoardMode` and `BestBoardMode` with everything left open answer
-  it, and it is the mode the display is put in when its first screen
-  opens. The mode a board is in is not changed under what is shown.
+  it. intuition.library puts the display in it - at once, every screen
+  on it made again in the mode's size, and for a display with no screen
+  when its first opens. A line that names a mode the board has not got
+  leaves the display as it is; one that names none puts it in the mode
+  its monitor prefers.
 - `TIMINGS` are added as a mode, and the default, where the monitor
   names no mode the board can make.
 - `MIRROR` and `BRIGHTNESS` are set at once, as `MirrorBoard` and
@@ -938,6 +1000,11 @@ that has no line of its own.
   `RTGBC_COLOR_RANGE`, and is shown again when it changes.
 - `FIRST` puts the board in front of every other on the library's
   list, so `NextBoard(null)` answers it. One board is the first.
+- `PLACE` is where intuition.library stands the display on its desk
+  (`place_x`, `place_y` with `RTGSET_PLACE`): it reads the line in
+  force, and a line that moves the display raises the board's changes,
+  so that it is told. A display whose line has none stands beside the
+  others, from the desk's 0,0, in the order of the boards.
 - A device's line is put in front of the device's tags for the driver
   the device is offered to next; a device a driver already has keeps
   the tags it was offered with. `DRIVER=OFF` leaves the device to the
@@ -1145,6 +1212,13 @@ A driver whose interrupts read its node or its instances sets
 where an interrupt reads them without queueing behind the display's own
 memory traffic.
 
+An op runs on its caller's stack, and the library's own tasks have the
+standard one, as a program the shell starts has: 32 KiB on a 64-bit
+machine, 16 KiB on a 32-bit one. Its monitor task calls `detect`,
+`check_mode` and `show` for a monitor that came; each board's frames
+task calls `flip`. A driver whose sums take more than that keeps the
+room for them with the board.
+
 ## `attach`: making the boards
 
 ```zig
@@ -1290,7 +1364,13 @@ that finds it, and the EDID of a monitor that gave none is asked for at
 three looks, not at every one (`asked.edid_max` is 0 after that). A
 monitor whose EDID the last look kept need not be read again: the
 library's buffer still holds it, and `asked.edid_known` says how many
-bytes, which the driver may answer as `asked.edid_size`. `check_mode(board, timings)` says whether the
+bytes, which the driver may answer as `asked.edid_size`. A driver that
+senses a monitor it cannot read yet - a socket not yet in the mode its
+link needs, an EDID that does not answer yet - says so (`asked.again`):
+where no frames look at the connector, the library looks again a
+quarter of a second later, then twice as long after each look, six
+times at most, and the log says when the monitor answered or that it
+never did. `check_mode(board, timings)` says whether the
 board can make a timing - its clock, what its registers hold - and is
 asked of every timing the monitor names. The description says which
 pixel format a monitor's modes are made in (`RtgBoardSpec.format`). The
@@ -1721,27 +1801,80 @@ framebuffer is `fw.0` from the start. `amd`, loaded from the disk, is
 offered the display's function on PCI with `RTGA_Adopt`; it takes it
 where the framebuffer lies in that function's memory and the engine
 reading it is one it knows, and declines elsewhere, leaving the picture
-with `fw`. Once it has its board, `fw.0` is gone, the framebuffer is
-`amd.0`'s first frame, intuition moves the screens over, and
+with `fw`. Once it has its boards, `fw.0` is gone, the framebuffer is
+the lit board's first frame, intuition moves the screens over, and
 audio.device moves the sound to the display's link.
 
 **What `amd` drives, and what it needs.** `amd` drives a display engine
-of version 3.1.4 - the NucBox's Radeon 780M has one - as one board,
-`amd.0`, on the connector the firmware lit. On an HDMI connector it
-takes every mode the monitor names up to 340 MHz, plays the monitor's
-speakers, sends the mode's infoframe, puts the monitor to sleep and
-sets its brightness over DDC/CI; on a DVI connector the same up to 165
-MHz, without sound or infoframe. On a DisplayPort connector the monitor
-is named from its EDID, read over the line's AUX channel, and the link
-stays the firmware's, in its mode: no other mode is set on it, the
-monitor is not put to sleep and its brightness is not set. A USB-C
-socket's DisplayPort, tunnelled through the machine's USB4 controller,
-is not driven. What it does past the firmware's mode stands on the
-device's own processors, each running firmware from
-`DEVS:firmware/amdgpu/`, which `scripts/fetch-amdgpu.sh` puts on the
-x86-64 disk: every other mode and the monitor's sleep need the display
-controller's (`dcn_3_1_4_dmcub.bin`); the drawing on the device's
-engines needs the security processor's table of contents
+of version 3.1.4 - the NucBox's Radeon 780M has one - as a board of each
+connector the video BIOS lists, made in the BIOS's order so that a
+board's name stays with its socket whatever is plugged in, and labelled
+by its kind, numbered where the BIOS lists more than one of it: on the
+NucBox K6 `amd.0` "DP 1", `amd.1` "HDMI" and `amd.2` "DP 2". The board
+of the connector the firmware lit takes over its picture
+(`RTGBF_ADOPTED`), so the library lists it first; its own mode, for
+while no monitor names one, is that picture: its pipe goes on scanning
+it, or - where the board was put in a mode of another size - is set at
+the standard's timing for that size at 60 Hz, so the board stays in a
+mode as its monitor goes. A DisplayPort socket with nothing on it has no
+link to set: there the pipe goes on as it runs, and is set for the
+monitor that comes. The others start dark, each naming the
+monitor on its connector. Where the display reads a
+program's buffers through the engine's page table (`RTGBF_DIRECT_FLIP`),
+each of them takes the modes its monitor names on an HDMI or DVI link,
+or the modes a DisplayPort sink names that a link to it carries - as
+the lit board's connector does, below - and lights a pipe of its own
+as it is first shown: one no other board's picture is on and no plane
+reads, with the display's clocks raised for it beside what the other
+pipes read. On DisplayPort the link is trained as it is lit, at the
+smallest size that carries the mode, with 0.5 % down-spread as the
+firmware's links have it. Its frames are the library's own, in the machine's memory
+and read through the page table; another mode takes the pipe down and
+lights it again, and the board lets it go as it goes. While no monitor
+names a mode it has one of its own, 1920 x 1080 at 60 Hz, so it stays
+in a mode as its monitor goes, its link lit as DVI; a monitor that
+comes is handed the mode again, and where it takes HDMI the pipe is lit
+again as HDMI, with its infoframe and its speakers. A DisplayPort
+socket with no sink on it has no link to train: its board takes no
+mode there and stays dark, and one lit stays lit as its sink goes.
+Whenever a DisplayPort board is shown again in the mode it runs - as
+the library shows a board whose monitor came back - the sink's lanes
+are read, and where an awake sink has lost the link, as a monitor
+plugged in again has, the link is trained anew at the size its
+capabilities now give, the pipe running on, and the log says so; the
+firmware's picture, before the board is first put in a mode, has no
+clock to size a link by and is left as it runs. Its monitor is put
+to sleep and woken as the lit board's is - a mode set meanwhile lights
+the new pipe and puts it to sleep, without waking the monitor first -
+its brightness is asked and set over DDC/CI, its colours go out in the
+range asked for, and its monitor's speakers play as the lit board's do;
+its pointer, overlay, film and mirror are the library's or none. Without
+the page table the others stay dark, taking no mode and showing nothing.
+On the lit board's connector, if it is HDMI, it takes every mode the
+monitor names up to 340 MHz, plays the monitor's speakers, sends the
+mode's infoframe, puts the monitor to sleep and sets its brightness over
+DDC/CI; on a DVI connector the same up to 165 MHz, without sound or
+infoframe. Each board's sound comes from an audio endpoint of its link's
+own - the machine's audio driver lists one sink for each, `HDMI`, `HDMI
+2` and so on, in the links' order - where the machine brings that one
+out and no other board's link carries it, and else from the first that
+none carries; its samples are counted out by a clock the whole display
+has one of, which follows the first pipe whose link carries sound. On a
+DisplayPort socket an adaptor for HDMI or DVI is plugged into, the link
+through it is DVI, as on a DVI connector - no faster than the adaptor
+takes, where it says it takes less - and the monitor behind it is read
+over the DDC line. A DisplayPort monitor is named from its EDID, read
+over the line's AUX channel after its receiver's capabilities - the
+rate and lanes it takes - and on the board the firmware lit, as on a
+board lit from cold, it takes every mode it names that a link to it
+carries (below); it is not put to sleep and its brightness is not set.
+A USB-C socket's DisplayPort, tunnelled
+through the machine's USB4 controller, is not driven. What it does past
+the firmware's mode stands on the device's own processors, each running
+firmware from `DEVS:firmware/amdgpu/`, which `scripts/fetch-amdgpu.sh`
+puts on the x86-64 disk: every other mode and the monitor's sleep need
+the display controller's (`dcn_3_1_4_dmcub.bin`); the drawing on the
+device's engines needs the security processor's table of contents
 (`psp_13_0_4_toc.bin`) and the graphics block's eight files - its
 command processor's three (`gc_11_0_1_pfp.bin`, `gc_11_0_1_me.bin`,
 `gc_11_0_1_mec.bin`), its RLC's (`gc_11_0_1_rlc.bin`), its scheduler's
@@ -1753,14 +1886,31 @@ only what stands on it, and the log says so: without the controller's
 the board keeps the firmware's mode and is blank instead of asleep, and
 without the graphics block's every drawing is the cores'.
 
-`amd.0` has a connector: the one the video BIOS lists whose PHY drives
-the link the firmware lit, its DDC and hot-plug lines found through the
-BIOS's table of GPIO pins. Its `detect` reads whether the hot-plug line
+Each board has its connector - the lit board's the one whose PHY
+drives the link the firmware lit - with its DDC and hot-plug lines
+found through the BIOS's table of GPIO pins. Its `detect` reads whether the hot-plug line
 senses a monitor and its EDID - on HDMI and DVI over the DDC line by
 the display engine's I2C engine, on DisplayPort by I2C over the line's
 AUX channel, 16 bytes at a time - so `C:Rtg` and
 `GetBoardMonitor` name the monitor; a monitor plugged in or pulled out
-raises the line's interrupt, which has the library look again.
+raises the line's interrupt, which has the library look again, and a
+monitor the line senses whose EDID does not answer yet is looked at
+again a while later (`asked.again`). On
+DisplayPort the socket's pins are sensed first: a DisplayPort sink
+holds the DDC line's clock pin low, an adaptor for HDMI or DVI (dual
+mode) pulls it up, and behind an adaptor the monitor is read over the
+DDC line by the I2C engine, as on HDMI. A sink's capabilities are read
+first, and the EDID only where they read: the repeaters' on the cable with the reply waited for
+3.2 ms - where that does not go through, the sink woken by reading its
+power state up to ten times, a millisecond apart - and repeaters found
+put in transparent mode and told how many there are; then the
+receiver's own, each try 30 ms after the last, 20 at the most. Each read of the
+sink's registers is asked again until it is ACKed, 32 times at the
+most, half a millisecond apart; each I2C packet seven times at the
+least, more for a long one, and again for the bus's DEFERs. An AUX
+engine whose done flag stays set after it is acknowledged sends
+nothing: it is reset, and one still so ends the read at once
+(`RTG_AMD_AUX_STUCK`).
 
 The board starts the display controller as it is made, before the
 library first looks at the monitor: its firmware
@@ -1786,7 +1936,27 @@ viewport and schedule, the scaler passing the picture through at its
 own size, the output's size, and the pixel clock and the stream by the
 video BIOS's tables. The link is HDMI where the monitor's EDID says it
 takes HDMI - so its sound goes on in any mode - with the mode's AVI
-infoframe sent each frame, DVI otherwise. The fetcher's schedule is
+infoframe sent each frame, DVI otherwise. On a DisplayPort monitor a
+mode is taken where a link to it carries the mode's pixels at 24 bits
+each: the largest link is the fastest rate and the most lanes the sink
+names, at no faster a rate than the BIOS says the connector is wired
+for (HBR3 where it says nothing), on no more lanes than the socket
+leaves DisplayPort - two on a USB-C socket that USB shares - and
+through repeaters on the cable no faster and on no more lanes than
+they name, where their capabilities are of DPCD 1.4 or later (one that
+takes a 128b/132b rate holds no 8b/10b rate back); within it the link is set at the
+slowest rate that carries the mode, on the fewest lanes at that rate -
+from one lane at RBR, the lanes doubled before the rate is raised - as
+a slower link leaves the cable and the sink the most margin. The set
+takes the link down with the pipe - the stream
+blanked, the sink told to sleep and the PHY switched off, then the
+timing generator stopped - and brings it up after it: the timing
+generator's pixel clock the DP DTO's at the mode's clock, the sink told
+the stream's attributes (MSA: the mode's totals, start, syncs and size,
+8 bits a colour, RGB, the range) and the encoder set to pack the pixels
+so, whatever depth the firmware sent them at, the link trained at its new size and
+the stream sent. A link that does not train is sent the stream
+nonetheless, and the set is said on the log with how its training went. The fetcher's schedule is
 worked out for one plane of 32-bit pixels, unscaled, read at the
 device's physical addresses at the clocks set: when in the blank it
 starts, how many lines ahead it fetches, and how its requests are paced
@@ -1795,39 +1965,43 @@ firmware leaves off, used from then on. A mode set is said on the log, with how 
 frames keep their size and rows, so a mode larger than the firmware's
 is not offered. The firmware's picture stays until the board is first
 shown in another mode: the mode its settings' line names
-(`Rtg amd.0 SET MODE=1920x1080@60 SAVE`), else the one the monitor
-prefers.
+(`Rtg amd.1 SET MODE=1920x1080@60 SAVE` for the NucBox's HDMI socket),
+else the one the monitor prefers.
 
-The display's clocks are set for what the board's pipes read: the
-picture's fetcher, counted in the frames' rows whatever buffer it reads,
-and each plane lit beside it - the overlay counted at its largest, so it
-moves with the clocks as they are, a film by its scaling and taps. For
-them the board works out, as the vendor's model of the engine's
-bandwidth does, the display clock, the pipes' clock and each pipe's
-share of it, the display controller's clock in deep sleep, and the
-lowest of the power manager's states whose controller and fabric clocks
-and memory return what the pipes read, the memory's kind and channels as
-the video BIOS names them. The manager is asked for them before a change
-where one goes up, and once the pipes have taken it where one goes down;
-each pipe's divider of the pipes' clock is set in the engine, and the
-display controller is told them. Each lit pipe's schedule is worked out
-at them, the other pipes' anew where they change, with the timing
-generator's global sync, at one update. The hub's watermarks are worked
-out by the same model - urgency, a trip to the memory, self-refresh's
-entry and exit, the memory clock's change, the share of the return the
-planes read - and written into all four of the hub's sets, which the
-manager picks between by the controller's clock: before a change those
-that go up, once the pipes have taken it every one, and then the memory
-is let into self-refresh between the fetchers' bursts, which the
-firmware forbids. Every fetcher the board gives a schedule reads with
-its time to urgency, which in the blank starts from the longest of
-those watermarks the blank allows. A mode, or a plane, no state serves
-is refused. The board's first show sets the clocks and the watermarks
-for its picture, and the manager is told the display is in use, so the
-engine's idle optimizations and its deeper power states stay off while
-a monitor is driven. `C:test/Gpu CLOCKS` prints what was asked beside
-what the manager answered and what runs, and the hub's sets; `C:test/Gpu
-MODES` the clocks and the hub's first set in each mode.
+The display's clocks are the device's, set for what the pipes of every
+board on it read: each board's picture's fetcher, counted in the frames'
+rows whatever buffer it reads, and each plane lit beside it - the
+overlay counted at its largest, so it moves with the clocks as they are,
+a film by its scaling and taps - each at the timings of its board's
+timing generator. For them the driver works out, as the vendor's model
+of the engine's bandwidth does, the display clock - for the fastest
+pixel clock - the pipes' clock and each pipe's share of it, the display
+controller's clock in deep sleep, which moves every plane's bytes, and
+the lowest of the power manager's states whose controller and fabric
+clocks and memory return what the pipes read, the memory's kind and
+channels as the video BIOS names them. The manager is asked for them
+before a change where one goes up, and once the pipes have taken it
+where one goes down; each pipe's divider of the pipes' clock is set in
+the engine, and the display controller is told them. Each lit pipe's
+schedule is worked out at them, the other pipes' anew where they change,
+whichever board's they are, with each timing generator's global sync, at
+one update of that generator, and the clocks go down once a frame of
+each has passed. The hub's watermarks are worked out by the same model -
+urgency, a trip to the memory, self-refresh's entry and exit, the memory
+clock's change, the share of the return the planes read - and written
+into all four of the hub's sets, which the manager picks between by the
+controller's clock: before a change those that go up, once the pipes
+have taken it every one, and then the memory is let into self-refresh
+between the fetchers' bursts, which the firmware forbids. Every fetcher
+the board gives a schedule reads with its time to urgency, which in the
+blank starts from the longest of those watermarks the blank allows. A
+mode, or a plane, no state serves is refused. The board's first show
+sets the clocks and the watermarks for its picture, and the manager is
+told the display is in use, so the engine's idle optimizations and its
+deeper power states stay off while a monitor is driven. `C:test/Gpu
+CLOCKS` prints what was asked beside what the manager answered and what
+runs, and the hub's sets; `C:test/Gpu MODES` the clocks and the hub's
+first set in each mode.
 
 The link's sound is set each time the board is put in a mode: the
 sample clock and the numbers the monitor rebuilds it from at the mode's
@@ -1919,12 +2093,13 @@ picture on. A change of range is said on the log; `C:test/Gpu RANGE`
 shows a still picture and prints its checksum in full, limited and full
 range. The link carries RGB at 8 bits a colour, the frames' own.
 
-The monitor's brightness (`RTGBC_BRIGHTNESS`, `C:Backlight`) is its
-own, asked for and set over DDC/CI on an HDMI or DVI connector by the
-display engine's I2C engine, in per cent of its largest; the log says
-the first time whether the monitor answers, and again when that
-changes. A monitor without DDC/CI, or with it switched off in its menu,
-answers nothing, and the library keeps what was last heard or set.
+The monitor's brightness (`RTGBC_BRIGHTNESS`, `C:Backlight`) is its own,
+asked for and set over DDC/CI on an HDMI or DVI connector, or behind an
+adaptor on a DisplayPort socket, by the display engine's I2C engine, in
+per cent of its largest; the log says the first time whether the monitor
+answers, and again when that changes. A monitor without DDC/CI, or with
+it switched off in its menu, answers nothing, and the library keeps what
+was last heard or set.
 
 Asleep (`RTGBC_POWER`, the Blanker's sleep), the monitor is sent
 nothing, which it sleeps at: the pipe goes down in its mode as
@@ -1941,7 +2116,7 @@ seconds and prints the picture's checksum and the pipe's frames before,
 while asleep and after. Without the display controller the board is
 blank instead of asleep.
 
-**The engine on `amd`.** `amd.0` fills and copies on the graphics
+**The engine on `amd`.** The lit board fills and copies on the graphics
 block's DMA engine (`FillRect`, `CopyRect`, `CopyRects`), and lays,
 scales and draws shapes and tiles with kernels of its own on the block's
 compute engine (`BlendPixels`, `BlendRect`, `ScalePixels`,
@@ -2154,19 +2329,37 @@ serial console.
 
 ## Tools
 
+- `SYS:System/Displays` arranges and sets up the monitors in a window:
+  every board with a monitor drawn to scale where it stands on the
+  desk, numbered and named by its monitor; a display dragged and let go
+  is put flush against the nearest, with their tops, middles or bottoms
+  in line where they come near, and `Identify` shows each display's
+  number on it for three seconds (`SetBoardOverlay`). Under the desk,
+  the display picked: its mode - kept only when Keep is pressed within
+  fifteen seconds, else put back -, whether it is the main display, its
+  mirror, its brightness and its colour range. Each is in force at once,
+  as a key of the board's settings line (`SetBoardSettings`); Save
+  writes `display.prefs` for the running system and for the next start
+  (`SaveBoardSettings`), Use for the running system alone, and Cancel
+  puts every board's line back as it was when the window opened.
 - `C:Rtg` lists the drivers, the devices - each with the driver that
   took it, and notes: lit by the firmware, the device a framebuffer lies
-  behind, drivers from the disk off - and the boards; `Rtg fw.0` prints
-  that board in full - its device, its state and what it can do, its
-  modes, its display memory cut into buffers, and how the stream is
-  doing. `DRIVERS`, `DEVICES` and `BOARDS` print one list, `MODES`,
+  behind, drivers from the disk off - and the boards, each with where
+  its display stands on the desk the pointer goes across (intuition's
+  `GetDeskPlace`; `-` off the desk); `Rtg fw.0` prints that board in
+  full - its device, its state and what it can do, its place on the
+  desk, its modes, its display memory cut into buffers, and how the
+  stream is doing. `DRIVERS`, `DEVICES` and `BOARDS` print one list, `MODES`,
   `MEMORY` and `STATS` one section, `FULL` everything. `SET` changes a
   board's settings line key by key
-  (`Rtg amd.0 SET MODE=1920x1080@60 FIRST=YES`; `CLEAR` takes the line
-  away first) or a device's driver
+  (`Rtg amd.0 SET MODE=1920x1080@60 FIRST=YES`, `Rtg amd.2 SET
+  PLACE=0,1440` for a monitor below a 2560x1440 one, `PLACE=NONE` to
+  have it beside the others again; `CLEAR` takes the line away first)
+  or a device's driver
   (`Rtg SET DEVICE=pci.01:00.0 DRIVER=OFF`), and `SAVE` writes
-  `display.prefs` for the running system and for the next start.
-  `RETRY` loads the drivers of `DEVS:gfxdrv/` again, those that did not
+  `display.prefs` for the running system and for the next start. A
+  line's keys are in force at once: a new mode puts the display in it,
+  every screen there made again in its size. `RETRY` loads the drivers of `DEVS:gfxdrv/` again, those that did not
   come back the last time among them; `TRIED` says the drivers that
   were loaded came back.
 - `C:BindDrivers` has rtg.library load the display drivers on the disk
@@ -2191,7 +2384,8 @@ serial console.
   draws into one while it is shown.
 - `C:test/Screens` double-buffers a screen and prints the frame rate;
   `SWITCH` puts two screens on the display to drag and switch; `MOVE`
-  pulls a second screen half way down and back, which shows the bands.
+  pulls a second screen half way down and back, which shows the bands;
+  `BOARD=` opens them on the board it names.
 - `C:test/Speed2D` times how long the display takes to be drawn over
   whole - a fill, a colour laid over at half strength, a picture laid
   over by its coverage, one scaled up twice, a window's worth moved, a
