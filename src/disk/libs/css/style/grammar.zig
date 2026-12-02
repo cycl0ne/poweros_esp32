@@ -378,6 +378,12 @@ pub const Match = struct {
     is_calc: bool = false,
 };
 
+/// An item a shorthand gave a list longhand no value for: `background:
+/// url(a), red` gives its first layer no position. Its leaf is of this
+/// node, written back as the longhand's initial value and computed as
+/// that (E29).
+pub const initial_item = Node{ .kind = .keyword };
+
 /// Everything a sheet's specified values hold beyond its component
 /// values.
 pub const Store = struct {

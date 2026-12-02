@@ -1616,6 +1616,7 @@ pub const Cascade = struct {
                 .values = &part.declared.values,
                 .store = &part.declared.store,
                 .matches = part.declared.store.matches.items()[run.start..][0..run.count],
+                .address = addressOf(part.declared),
             }),
             .initial => b.reset(property),
             .wide => |w| switch (w) {
@@ -1626,6 +1627,12 @@ pub const Cascade = struct {
             },
             .pending => |pending| try c.computePending(b, property, part, pending, customs),
         }
+    }
+
+    /// The address the declarations' `url()`s are read against; null for
+    /// none.
+    fn addressOf(declared: *const sheet_module.Declared) ?[]const u8 {
+        return if (declared.address.len == 0) null else declared.address;
     }
 
     /// A value with var() in it: the custom properties put in, read as
@@ -1649,7 +1656,7 @@ pub const Cascade = struct {
                 for (out.items()) |d| {
                     if (d.property != property and !(properties.get(d.property).logical != null and physicalOf(d.property, b.text.writing_mode, b.text.direction) == property)) continue;
                     switch (d.value) {
-                        .matches => |run| return b.apply(property, .{ .values = &values, .store = &store, .matches = store.matches.items()[run.start..][0..run.count] }),
+                        .matches => |run| return b.apply(property, .{ .values = &values, .store = &store, .matches = store.matches.items()[run.start..][0..run.count], .address = addressOf(part.declared) }),
                         .initial => return b.reset(property),
                         .wide => |w| return switch (w) {
                             .inherit => b.inherit(property),

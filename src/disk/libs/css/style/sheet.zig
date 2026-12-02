@@ -81,6 +81,9 @@ pub const Declared = struct {
     store: grammar.Store = .{},
     declarations: List(properties.Declaration) = .{},
     customs: List(Custom) = .{},
+    /// The address of the sheet they are in, which their `url()`s are
+    /// read against: the sheet's own copy; empty for none.
+    address: []const u8 = "",
 
     pub fn deinit(d: *Declared) void {
         d.customs.deinit(d.memory);
@@ -363,6 +366,7 @@ pub fn parse(m: Memory, bytes: []const u8, options: Options) Error!*Sheet {
     if (options.address) |address| {
         sheet.address = m.alloc(u8, address.len) orelse return error.OutOfMemory;
         @memcpy(sheet.address, address);
+        sheet.declared.address = sheet.address;
     }
     sheet.synthetic = try syntax.read(m, synthetic_text, .{});
     var reader = Reader{ .sheet = sheet };

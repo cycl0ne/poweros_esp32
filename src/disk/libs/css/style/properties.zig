@@ -7,8 +7,9 @@
 //! The table holds what rows 1, 2 and 4 of the plan need: the colours,
 //! the font and its units, the logical properties and their physical
 //! ones, what svg.datatype styles, and the normal flow's - display, the
-//! box, text, decorations, lists, counters and generated content. Later
-//! rows add their properties at its end.
+//! box, text, decorations, lists, counters and generated content, and
+//! the backgrounds with their pictures (E29). Later rows add their
+//! properties at its end.
 //!
 //! A declaration is read here (`parse`): a CSS-wide keyword alone; a
 //! value with `var()` or `env()` in it, kept as its component values
@@ -123,6 +124,10 @@ const radii: []const []const u8 = &.{ "border-top-left-radius", "border-top-righ
 const sizes: []const []const u8 = &.{ "width", "height" };
 const min_sizes: []const []const u8 = &.{ "min-width", "min-height" };
 const max_sizes: []const []const u8 = &.{ "max-width", "max-height" };
+const background_longhands: []const []const u8 = &.{
+    "background-color",  "background-image",      "background-position-x", "background-position-y", "background-size",
+    "background-repeat", "background-attachment", "background-origin",     "background-clip",
+};
 
 /// Each logical property of a set of four sides: block-start, block-end,
 /// inline-start and inline-end.
@@ -227,6 +232,20 @@ pub const table = [_]Property{
     long("bottom", false, "auto", "auto | <length-percentage>"),
     long("left", false, "auto", "auto | <length-percentage>"),
     long("background-color", false, "transparent", "<color>"),
+    // The backgrounds' pictures (CSS Backgrounds 3, with 4's longhands of
+    // the position; E29): each a list, an item for each layer, the first
+    // on top. `fixed` and `local` are read, and drawn as `scroll` until
+    // the page scrolls a viewport of its own (rows 6 and 8); the clip to
+    // the text comes with row 8, and `border-area` not before every
+    // browser has it.
+    long("background-image", false, "none", "<bg-image>#"),
+    long("background-position-x", false, "0%", "[ center | [ left | right ] <length-percentage>? | <length-percentage> ]#"),
+    long("background-position-y", false, "0%", "[ center | [ top | bottom ] <length-percentage>? | <length-percentage> ]#"),
+    long("background-size", false, "auto", "<bg-size>#"),
+    long("background-repeat", false, "repeat", "<repeat-style>#"),
+    long("background-attachment", false, "scroll", "<attachment>#"),
+    long("background-origin", false, "padding-box", "<visual-box>#"),
+    long("background-clip", false, "border-box", "<visual-box>#"),
 
     // Text (CSS Text 4) and its decorations (CSS Text Decoration 4).
     long("text-align", true, "start", "start | end | left | right | center | justify | match-parent | justify-all | -webkit-left | -webkit-right | -webkit-center"),
@@ -434,6 +453,10 @@ pub const table = [_]Property{
     short("glyph-orientation-vertical", "auto | <angle> | <number>", &.{"text-orientation"}, .special),
     short("kerning", "auto | <length>", &.{"font-kerning"}, .special),
     short("mask", "<'mask-image'>", &.{"mask-image"}, .parts),
+    // A position split into its sides; a background's layers, each part
+    // to its longhand's list (E29).
+    short("background-position", "<bg-position>#", &.{ "background-position-x", "background-position-y" }, .special),
+    short("background", "[ <bg-layer> , ]* <final-bg-layer>", background_longhands, .special),
     // `all`: every property but direction and unicode-bidi, and only a
     // CSS-wide keyword (its longhands are filled in below).
     .{ .name = "all", .grammar = compile("<custom-ident !all>"), .longhands = &.{"all"}, .expand = .special },
@@ -499,6 +522,17 @@ const named_table = [_]struct { []const u8, Node }{
     // passed over: the colour is the one drawn, in sRGB (E25).
     .{ "paint", compile("none | <color> <icc-color()>? | <url> [ none | <color> <icc-color()>? ]? | context-fill | context-stroke") },
     .{ "icc-color()", compile("icc-color( <ident> [ ,? <number> ]+ )") },
+    // CSS Backgrounds 3's (E29). A gradient is a picture with row 8.
+    .{ "bg-image", compile("none | <image>") },
+    // Its longest forms first: an item of a list is the first way it
+    // matches.
+    .{ "bg-position", compile("[ center | [ left | right ] <length-percentage>? ] && [ center | [ top | bottom ] <length-percentage>? ] | [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] | [ left | center | right | top | bottom | <length-percentage> ]") },
+    .{ "bg-size", compile("[ <length-percentage [0,∞]> | auto ]{1,2} | cover | contain") },
+    .{ "repeat-style", compile("repeat-x | repeat-y | [ repeat | space | round | no-repeat ]{1,2}") },
+    .{ "attachment", compile("scroll | fixed | local") },
+    .{ "visual-box", compile("content-box | padding-box | border-box") },
+    .{ "bg-layer", compile("<bg-image> || <bg-position> [ / <bg-size> ]? || <repeat-style> || <attachment> || <visual-box> || <visual-box>") },
+    .{ "final-bg-layer", compile("<'background-color'> || <bg-image> || <bg-position> [ / <bg-size> ]? || <repeat-style> || <attachment> || <visual-box> || <visual-box>") },
     // CSS Transforms 1 and 2's functions, which a registered custom
     // property's syntax names. `transform` takes the two-dimensional
     // ones (E24, brought forward from row 8); the others come with row
@@ -998,11 +1032,230 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
                 } else given[slot] = .{ .matches = .{ .start = start + @as(u32, @intCast(i)) + 1, .count = match.inner } };
             }
         }
+    } else if (std.mem.eql(u8, name, "background-position")) {
+        // Each position's sides to their lists.
+        var xs: ListValue = .{};
+        defer xs.deinit(memory);
+        var ys: ListValue = .{};
+        defer ys.deinit(memory);
+        var comma = matches[0];
+        var from: usize = 0;
+        var i: usize = 0;
+        while (true) {
+            const end = i == matches.len;
+            if (end or isComma(matches[i])) {
+                const item = matches[from..i];
+                const sides = splitPosition(item);
+                try xs.item(memory, comma, matches[from], sides.x[0..sides.x_len]);
+                try ys.item(memory, comma, matches[from], sides.y[0..sides.y_len]);
+                if (end) break;
+                comma = matches[i];
+                from = i + 1;
+                i += 1;
+                continue;
+            }
+            i += 1 + innerOf(matches[i]);
+        }
+        given[0] = try xs.value(memory, store);
+        given[1] = try ys.value(memory, store);
+    } else if (std.mem.eql(u8, name, "background")) {
+        if (!try expandBackground(memory, store, p, start, matches, &given)) return false;
     }
     for (p.longhands, 0..) |longhand, i| {
         try add(memory, out, .{ .property = lookup(longhand).?, .important = important, .value = given[i] orelse .initial });
     }
     return true;
+}
+
+// --- the backgrounds ---------------------------------------------------------------
+
+/// A comma between a list's items: a `#` list's, or one the grammar
+/// writes.
+fn isComma(match: grammar.Match) bool {
+    return match.role == .separator and (match.node.kind == .repeat or match.node.text[0] == ',');
+}
+
+fn isSlash(match: grammar.Match) bool {
+    return match.role == .separator and match.node.kind == .literal and match.node.text[0] == '/';
+}
+
+/// How many matches are inside a match.
+fn innerOf(match: grammar.Match) usize {
+    return switch (match.role) {
+        .function, .property, .group, .part => match.inner,
+        else => 0,
+    };
+}
+
+/// A list longhand's value made item by item from a shorthand's: each
+/// item's matches, a comma between two.
+const ListValue = struct {
+    matches: List(grammar.Match) = .{},
+    items: u32 = 0,
+    /// How many items were given a value: the others are initial.
+    given: u32 = 0,
+
+    fn deinit(v: *ListValue, memory: Memory) void {
+        v.matches.deinit(memory);
+    }
+
+    fn put(v: *ListValue, memory: Memory, match: grammar.Match) Error!void {
+        if (!v.matches.append(memory, match)) return error.OutOfMemory;
+    }
+
+    /// An item: `parts`, or where there are none the longhand's initial
+    /// value, at `at`.
+    fn item(v: *ListValue, memory: Memory, comma: grammar.Match, at: grammar.Match, parts: []const grammar.Match) Error!void {
+        if (v.items > 0) try v.put(memory, comma);
+        v.items += 1;
+        if (parts.len == 0) return v.put(memory, .{ .node = &grammar.initial_item, .role = .leaf, .start = at.start, .end = at.start });
+        v.given += 1;
+        for (parts) |m| try v.put(memory, m);
+    }
+
+    /// The items into the store: the longhand's value.
+    fn value(v: *const ListValue, memory: Memory, store: *grammar.Store) Error!Specified {
+        const at: u32 = @intCast(store.matches.len);
+        for (v.matches.items()) |m| if (!store.matches.append(memory, m)) return error.OutOfMemory;
+        return .{ .matches = .{ .start = at, .count = @intCast(v.matches.len) } };
+    }
+};
+
+/// A `<bg-position>`'s leaves, between its sides.
+const Sides = struct {
+    x: [2]grammar.Match = undefined,
+    x_len: usize = 0,
+    y: [2]grammar.Match = undefined,
+    y_len: usize = 0,
+
+    fn put(sides: *Sides, vertical: bool, match: grammar.Match) void {
+        if (vertical) {
+            if (sides.y_len == 2) return;
+            sides.y[sides.y_len] = match;
+            sides.y_len += 1;
+        } else {
+            if (sides.x_len == 2) return;
+            sides.x[sides.x_len] = match;
+            sides.x_len += 1;
+        }
+    }
+};
+
+/// A `<bg-position>` split into its sides: two values in either order or
+/// more are a group of a part for each side; two others are across, then
+/// down; one is the side it names, `center` the other's. None is none.
+fn splitPosition(matches: []const grammar.Match) Sides {
+    var sides = Sides{};
+    for (matches, 0..) |m, i| {
+        if (m.role != .part) continue;
+        for (matches[i + 1 ..][0..m.inner]) |leaf| {
+            if (leaf.role == .leaf) sides.put(m.payload == 1, leaf);
+        }
+    }
+    if (sides.x_len + sides.y_len > 0) return sides;
+    var leaves: [2]grammar.Match = undefined;
+    var n: usize = 0;
+    for (matches) |m| {
+        if (m.role != .leaf or n == 2) continue;
+        leaves[n] = m;
+        n += 1;
+    }
+    if (n == 2) {
+        sides.put(false, leaves[0]);
+        sides.put(true, leaves[1]);
+    } else if (n == 1) {
+        const one = leaves[0];
+        const vertical = one.node.kind == .keyword and (std.ascii.eqlIgnoreCase(one.node.text, "top") or std.ascii.eqlIgnoreCase(one.node.text, "bottom"));
+        const other = if (vertical) "background-position-x" else "background-position-y";
+        const center = findKeyword(&get(lookup(other).?).grammar, "center") orelse unreachable;
+        sides.put(vertical, one);
+        sides.put(!vertical, .{ .node = center, .role = .leaf, .start = one.start, .end = one.end });
+    }
+    return sides;
+}
+
+/// `background`: its layers - the groups at the top, a comma after each
+/// but the last, which has the colour - each part to its longhand's
+/// list, one box to both the origin and the clip. With one layer, a
+/// longhand it gives nothing is initial.
+fn expandBackground(memory: Memory, store: *grammar.Store, p: *const Property, start: u32, matches: []const grammar.Match, given: *[24]?Specified) Error!bool {
+    var layers: [64]usize = undefined;
+    var commas: [64]usize = undefined;
+    var n: usize = 0;
+    var top = Top{ .items = matches };
+    while (top.next()) |entry| {
+        if (entry.match.role == .group) {
+            if (n == layers.len) return false;
+            layers[n] = entry.index;
+            n += 1;
+        } else if (isComma(entry.match) and n < commas.len) commas[n] = entry.index;
+    }
+    if (n == 0) return false;
+    const names = [_][]const u8{
+        "background-image",      "background-position-x", "background-position-y", "background-size",
+        "background-repeat",     "background-attachment", "background-origin",     "background-clip",
+    };
+    var lists: [names.len]ListValue = @splat(.{});
+    defer for (&lists) |*list| list.deinit(memory);
+    for (layers[0..n], 0..) |g, k| {
+        const final = k == n - 1;
+        var image: []const grammar.Match = &.{};
+        var position: []const grammar.Match = &.{};
+        var size: []const grammar.Match = &.{};
+        var repeat: []const grammar.Match = &.{};
+        var attachment: []const grammar.Match = &.{};
+        var boxes: [2][]const grammar.Match = .{ &.{}, &.{} };
+        var box_count: usize = 0;
+        var j = g + 1;
+        const end = g + 1 + matches[g].inner;
+        while (j < end) : (j += 1 + innerOf(matches[j])) {
+            const part = matches[j];
+            if (part.role != .part) continue;
+            const inner = matches[j + 1 ..][0..part.inner];
+            // The final layer's grammar has the colour first.
+            const kind = if (final) part.payload else part.payload + 1;
+            switch (kind) {
+                0 => {
+                    const colour = matches[j + 1];
+                    given[longhandSlot(p, "background-color")] = .{ .matches = .{ .start = start + @as(u32, @intCast(j + 2)), .count = colour.inner } };
+                },
+                1 => image = inner,
+                2 => {
+                    position = inner;
+                    for (inner, 0..) |m, slash| if (isSlash(m)) {
+                        position = inner[0..slash];
+                        size = inner[slash + 1 ..];
+                        break;
+                    };
+                },
+                3 => repeat = inner,
+                4 => attachment = inner,
+                else => if (box_count < 2) {
+                    boxes[box_count] = inner;
+                    box_count += 1;
+                },
+            }
+        }
+        const sides = splitPosition(position);
+        const at = matches[g];
+        const comma = if (k > 0) matches[commas[k]] else at;
+        const parts = [names.len][]const grammar.Match{
+            image,      sides.x[0..sides.x_len], sides.y[0..sides.y_len], size,
+            repeat,     attachment,              boxes[0],                if (box_count == 2) boxes[1] else boxes[0],
+        };
+        for (&lists, parts) |*list, item| try list.item(memory, comma, at, item);
+    }
+    for (names, &lists) |longhand, *list| {
+        if (n == 1 and list.given == 0) continue;
+        given[longhandSlot(p, longhand)] = try list.value(memory, store);
+    }
+    return true;
+}
+
+/// A longhand's place among a shorthand's.
+fn longhandSlot(shorthand: *const Property, longhand: []const u8) usize {
+    for (shorthand.longhands, 0..) |l, i| if (std.mem.eql(u8, l, longhand)) return i;
+    unreachable;
 }
 
 /// An angle's or a number's value in degrees, -1 for a math function's.

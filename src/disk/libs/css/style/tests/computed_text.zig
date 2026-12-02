@@ -97,6 +97,61 @@ fn lengthPercentage(out: *Writer, lp: css.LengthPercentage) Error!void {
     try computed.writeLengthPercentage(out, lp);
 }
 
+/// A background's list, its items a comma apart; `initial` for the
+/// initial value alone.
+fn backgroundList(comptime T: type, comptime count_name: []const u8, comptime list_name: []const u8, comptime initial: []const u8, comptime item: fn (*Writer, T) Error!void) Fn {
+    return &struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const bg = style.background;
+            const count = @field(bg, count_name);
+            if (count == 0) {
+                try out.writeAll(initial);
+                return .written;
+            }
+            for (@field(bg, list_name).?[0..count], 0..) |v, i| {
+                if (i > 0) try out.writeAll(", ");
+                try item(out, v);
+            }
+            return .written;
+        }
+    }.f;
+}
+
+fn backgroundImage(out: *Writer, image: css.BackgroundImage) Error!void {
+    const url = image.url orelse return out.writeAll("none");
+    try serialize.url(out, std.mem.span(url));
+}
+
+fn attachmentWord(out: *Writer, attachment: css.Attachment) Error!void {
+    return keyword(out, attachment);
+}
+
+fn boxWord(out: *Writer, box: css.VisualBox) Error!void {
+    return keyword(out, box);
+}
+
+/// A size: `cover`, `contain`, `auto` for two, else both sides.
+fn backgroundSize(out: *Writer, size: css.BackgroundSize) Error!void {
+    if (size.kind != .size) return keyword(out, size.kind);
+    if (size.width.kind == .auto and size.height.kind == .auto) return out.writeAll("auto");
+    for ([_]css.Size{ size.width, size.height }, 0..) |side, i| {
+        if (i > 0) try out.writeByte(' ');
+        if (side.kind == .auto) {
+            try out.writeAll("auto");
+        } else try lengthPercentage(out, side.value);
+    }
+}
+
+/// Repeats: `repeat-x` and `repeat-y` for theirs, one word for two alike.
+fn backgroundRepeat(out: *Writer, repeat: css.BackgroundRepeat) Error!void {
+    if (repeat.x == .repeat and repeat.y == .no_repeat) return out.writeAll("repeat-x");
+    if (repeat.x == .no_repeat and repeat.y == .repeat) return out.writeAll("repeat-y");
+    try keyword(out, repeat.x);
+    if (repeat.y == repeat.x) return;
+    try out.writeByte(' ');
+    try keyword(out, repeat.y);
+}
+
 /// A length-percentage whose resolved value is the used one: a length
 /// alone is that, anything else the layout's.
 fn usedLength(out: *Writer, style: *const css.Style, lp: css.LengthPercentage) Error!Written {
@@ -958,6 +1013,14 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "left", insetOf(3) },
     // The background.
     .{ "background-color", colourOf("background", "color") },
+    .{ "background-image", backgroundList(css.BackgroundImage, "image_count", "images", "none", backgroundImage) },
+    .{ "background-position-x", backgroundList(css.LengthPercentage, "position_x_count", "positions_x", "0%", lengthPercentage) },
+    .{ "background-position-y", backgroundList(css.LengthPercentage, "position_y_count", "positions_y", "0%", lengthPercentage) },
+    .{ "background-size", backgroundList(css.BackgroundSize, "size_count", "sizes", "auto", backgroundSize) },
+    .{ "background-repeat", backgroundList(css.BackgroundRepeat, "repeat_count", "repeats", "repeat", backgroundRepeat) },
+    .{ "background-attachment", backgroundList(css.Attachment, "attachment_count", "attachments", "scroll", attachmentWord) },
+    .{ "background-origin", backgroundList(css.VisualBox, "origin_count", "origins", "padding-box", boxWord) },
+    .{ "background-clip", backgroundList(css.VisualBox, "clip_count", "clips", "border-box", boxWord) },
     // SVG's shapes.
     .{ "stop-color", colourOf("shape", "stop_color") },
     .{ "stop-opacity", numberOf("shape", "stop_opacity") },

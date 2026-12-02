@@ -32,6 +32,9 @@ css/css-masking/parsing/clip-path-half-border-box-valid.html	*	row 8: clip-path'
 css/css-masking/parsing/mask-valid.sub.html	*	row 8: the mask shorthand in full
 css/css-lists/parsing/list-style-valid.html	gradient(	row 8: gradients as pictures
 css/css-lists/parsing/list-style-image-valid.html	gradient(	row 8: gradients as pictures
+css/css-backgrounds/parsing/background-image-valid.html	gradient(	row 8: gradients as pictures
+css/css-backgrounds/parsing/background-image-valid.html	light-dark(	row 8: light-dark() pictures
+css/css-backgrounds/parsing/background-clip-valid.html	"text"	row 8: a background clipped to the text
 
 # Not every browser.
 css/css-values/random-serialize.tentative.html	*	not every browser: random()
@@ -46,6 +49,13 @@ css/css-fonts/parsing/font-synthesis-valid.html	oblique-only	not every browser: 
 css/css-fonts/parsing/font-synthesis-style-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-display/parsing/tentative/display-valid.html	grid-lanes	not every browser: display: grid-lanes (masonry)
 css/css-color/parsing/opacity-auto-valid.tentative.html	auto	not every browser: opacity: auto
+css/css-backgrounds/parsing/background-image-valid.html	cross-fade(	not every browser: cross-fade()
+css/css-backgrounds/parsing/background-clip-valid.html	border-area	not every browser: background-clip: border-area
+css/css-backgrounds/parsing/background-position-x-valid.html	x-start	not every browser: background-position-x's x-start and x-end
+css/css-backgrounds/parsing/background-position-x-valid.html	x-end	not every browser: background-position-x's x-start and x-end
+css/css-backgrounds/parsing/background-position-y-valid.html	y-start	not every browser: background-position-y's y-start and y-end
+css/css-backgrounds/parsing/background-position-y-valid.html	y-end	not every browser: background-position-y's y-start and y-end
+css/css-values/urls/url-request-modifiers-serialize.sub.html	*	not every browser: url()'s request modifiers
 
 # Selectors not every browser has.
 css/selectors/parsing/parse-heading.html	*	not every browser: :heading and :heading()
@@ -57,6 +67,9 @@ css/selectors/parsing/parse-has-slotted.tentative.html	*	not every browser: :has
 # clip-path's shapes and boxes, the mask properties.
 css/css-content/parsing/content-computed.html	gradient(	row 8: gradients as pictures
 css/css-lists/parsing/list-style-image-computed.sub.html	gradient(	row 8: gradients as pictures
+css/css-backgrounds/parsing/background-image-computed.sub.html	gradient(	row 8: gradients as pictures
+css/css-backgrounds/parsing/background-image-computed.sub.html	light-dark(	row 8: light-dark() pictures
+css/css-backgrounds/parsing/background-clip-computed.html	"text"	row 8: a background clipped to the text
 css/css-masking/parsing/clip-path-computed.html	*	row 8: clip-path's shapes and boxes
 css/css-masking/parsing/mask-computed.html	*	row 8: the mask shorthand in full
 css/css-masking/parsing/mask-image-computed.html	*	row 8: mask-image's pictures and gradients
@@ -108,6 +121,13 @@ css/css-values/viewport-units-scrollbars-compute.html	needs_layout	needs layout 
 
 # Not every browser, in the computed values.
 css/css-color/parsing/opacity-auto-computed.tentative.html	auto	not every browser: opacity: auto
+css/css-backgrounds/parsing/background-clip-computed.html	border-area	not every browser: background-clip: border-area
+css/css-backgrounds/parsing/background-computed.html	border-area	not every browser: background-clip: border-area
+css/css-backgrounds/parsing/background-position-x-computed.html	x-start	not every browser: background-position-x's x-start and x-end
+css/css-backgrounds/parsing/background-position-x-computed.html	x-end	not every browser: background-position-x's x-start and x-end
+css/css-backgrounds/parsing/background-position-y-computed.html	y-start	not every browser: background-position-y's y-start and y-end
+css/css-backgrounds/parsing/background-position-y-computed.html	y-end	not every browser: background-position-y's y-start and y-end
+css/css-values/urls/url-request-modifiers-computed.sub.html	*	not every browser: url()'s request modifiers
 css/css-display/parsing/tentative/display-computed.html	grid-lanes	not every browser: display: grid-lanes (masonry)
 css/css-fonts/parsing/font-synthesis-computed.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-inline/parsing/vertical-align-computed.html	*	not every browser: vertical-align as a shorthand of baseline-source, alignment-baseline and baseline-shift

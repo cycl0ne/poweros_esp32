@@ -653,6 +653,11 @@ const Context = struct {
                     context.last = .separator;
                 }
                 try context.space();
+                // An item a shorthand gave no value: the initial one.
+                if (match.node == &grammar.initial_item) {
+                    const p = properties.get(properties.lookup(context.property) orelse return);
+                    return context.out.writeAll(p.initial);
+                }
                 try context.leaf(match);
             },
             .separator => {
@@ -954,6 +959,40 @@ fn transformOrigin(out: *Writer, memory: Memory, values: *const syntax.Values, s
     return true;
 }
 
+/// `background-size` and `background-repeat`, each item in its shortest
+/// form as browsers write it: one size is `auto` down, two `auto`s are
+/// one; two repeats alike are one, `repeat no-repeat` is `repeat-x` and
+/// `no-repeat repeat` `repeat-y`.
+fn backgroundItems(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, name: []const u8, matches: []const Match) Error!void {
+    const size = eql(name, "background-size");
+    var context = Context{ .out = out, .memory = memory, .values = values, .store = store, .property = name };
+    var from: usize = 0;
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        const end = i == matches.len;
+        if (!end and matches[i].role != .separator) continue;
+        const item = matches[from..i];
+        if (from > 0) try out.writeAll(", ");
+        context.last = .nothing;
+        if (item.len == 1 and size and item[0].node.kind != .keyword) {
+            try context.one(item, 0);
+            try out.writeAll(" auto");
+        } else if (item.len == 2 and item[0].node.kind == .keyword and item[1].node.kind == .keyword) {
+            const a = item[0].node.text;
+            const b = item[1].node.text;
+            if (std.ascii.eqlIgnoreCase(a, b)) {
+                try lowerCase(out, a);
+            } else if (!size and eql(a, "repeat") and eql(b, "no-repeat")) {
+                try out.writeAll("repeat-x");
+            } else if (!size and eql(a, "no-repeat") and eql(b, "repeat")) {
+                try out.writeAll("repeat-y");
+            } else try context.range(item, 0, item.len);
+        } else try context.range(item, 0, item.len);
+        if (end) break;
+        from = i + 1;
+    }
+}
+
 /// A longhand's specified value written back.
 pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, property: properties.Id, value: properties.Specified) Error!void {
     const p = properties.get(property);
@@ -984,6 +1023,8 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                 return counterList(out, memory, values, store, name, matches, 1);
             } else if (std.mem.eql(u8, name, "transform-origin")) {
                 if (try transformOrigin(out, memory, values, store, name, matches)) return;
+            } else if (std.mem.eql(u8, name, "background-size") or std.mem.eql(u8, name, "background-repeat")) {
+                return backgroundItems(out, memory, values, store, name, matches);
             }
             var context = Context{
                 .out = out,

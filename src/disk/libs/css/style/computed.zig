@@ -36,6 +36,9 @@ pub const Source = struct {
     values: *const syntax.Values,
     store: *const grammar.Store,
     matches: []const Match,
+    /// The address of the sheet it was written in, its `url()`s are read
+    /// against; null where it has none.
+    address: ?[]const u8 = null,
 };
 
 /// What the units that need the font are, in pixels.
@@ -98,6 +101,11 @@ pub const Kept = struct {
     transforms: intern.Lists(css.Transform) = .{},
     texts: intern.Lists([*:0]const u8) = .{},
     custom_properties: intern.Lists(css.CustomProperty) = .{},
+    background_images: intern.Lists(css.BackgroundImage) = .{},
+    background_sizes: intern.Lists(css.BackgroundSize) = .{},
+    background_repeats: intern.Lists(css.BackgroundRepeat) = .{},
+    attachments: intern.Lists(css.Attachment) = .{},
+    visual_boxes: intern.Lists(css.VisualBox) = .{},
 
     pub fn deinit(k: *Kept) void {
         k.strings.deinit(k.table);
@@ -110,7 +118,10 @@ pub const Kept = struct {
         inline for (list_fields) |name| @field(k, name).clear();
     }
 
-    const list_fields = .{ "families", "settings", "lengths", "counters", "items", "filters", "transforms", "texts", "custom_properties" };
+    const list_fields = .{
+        "families",          "settings",         "lengths",            "counters",    "items",        "filters", "transforms", "texts", "custom_properties",
+        "background_images", "background_sizes", "background_repeats", "attachments", "visual_boxes",
+    };
 
     pub fn listOf(k: *Kept, comptime T: type) *intern.Lists(T) {
         inline for (list_fields) |name| {
@@ -604,6 +615,14 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "left", sideHandler(.position, "inset", 3, .size) },
     // The background.
     .{ "background-color", field(.background, "color", colourInto(.background, "color")) },
+    .{ "background-image", fields(.background, "image_count", "images", backgroundImages) },
+    .{ "background-position-x", fields(.background, "position_x_count", "positions_x", backgroundPositions(false)) },
+    .{ "background-position-y", fields(.background, "position_y_count", "positions_y", backgroundPositions(true)) },
+    .{ "background-size", fields(.background, "size_count", "sizes", backgroundSizes) },
+    .{ "background-repeat", fields(.background, "repeat_count", "repeats", backgroundRepeats) },
+    .{ "background-attachment", fields(.background, "attachment_count", "attachments", keywordList(css.Attachment, "attachment_count", "attachments", .scroll)) },
+    .{ "background-origin", fields(.background, "origin_count", "origins", keywordList(css.VisualBox, "origin_count", "origins", .padding_box)) },
+    .{ "background-clip", fields(.background, "clip_count", "clips", keywordList(css.VisualBox, "clip_count", "clips", .border_box)) },
     // SVG's shapes.
     .{ "stop-color", field(.shape, "stop_color", colourInto(.shape, "stop_color")) },
     .{ "stop-opacity", field(.shape, "stop_opacity", opacityInto(.shape, "stop_opacity")) },
@@ -1434,6 +1453,217 @@ fn transformList(b: *Builder, s: Source) Error!void {
     }
     b.box.transform_count = @intCast(n);
     b.box.transforms = if (n == 0) null else try keepSlice(b, css.Transform, list[0..n]);
+}
+
+// --- the backgrounds ---------------------------------------------------------------
+
+/// The items of a list longhand's value: its matches between the commas
+/// at its own level.
+const Items = struct {
+    matches: []const Match,
+    at: usize = 0,
+    done: bool = false,
+
+    fn next(it: *Items) ?[]const Match {
+        if (it.done) return null;
+        const from = it.at;
+        var i = from;
+        while (i < it.matches.len) {
+            const m = it.matches[i];
+            if (m.role == .separator and (m.node.kind == .repeat or m.node.text[0] == ',')) break;
+            i += 1 + switch (m.role) {
+                .function, .property, .group, .part => m.inner,
+                else => 0,
+            };
+        }
+        if (i >= it.matches.len) {
+            it.done = true;
+            return it.matches[from..];
+        }
+        it.at = i + 1;
+        return it.matches[from..i];
+    }
+};
+
+/// The most layers a background is given: those after are passed over.
+const most_layers = 64;
+
+/// `background-image`: each item's address, with the address of the
+/// sheet it was written in; none for `none`.
+fn backgroundImages(b: *Builder, s: Source) Error!void {
+    var list: [most_layers]css.BackgroundImage = undefined;
+    var n: usize = 0;
+    var items = Items{ .matches = s.matches };
+    while (items.next()) |item| {
+        if (n == list.len) break;
+        var image = css.BackgroundImage{};
+        for (item) |m| if (m.role == .leaf and m.node.kind == .basic and (m.node.basic == .url or m.node.basic == .image)) {
+            image.url = try keep(b, grammar.urlText(s.values, m.start));
+            if (s.address) |a| image.base = try keep(b, a);
+            break;
+        };
+        list[n] = image;
+        n += 1;
+    }
+    b.background.image_count = @intCast(n);
+    b.background.images = if (n == 0) null else try keepSlice(b, css.BackgroundImage, list[0..n]);
+}
+
+/// `background-position-x` or `-y`: each item an offset from the left or
+/// the top.
+fn backgroundPositions(comptime vertical: bool) Handler {
+    return struct {
+        fn f(b: *Builder, s: Source) Error!void {
+            var list: [most_layers]css.LengthPercentage = undefined;
+            var n: usize = 0;
+            var items = Items{ .matches = s.matches };
+            while (items.next()) |item| {
+                if (n == list.len) break;
+                list[n] = try positionOf(b, s, item);
+                n += 1;
+            }
+            const kept: ?[*]const css.LengthPercentage = if (n == 0) null else try keepSlice(b, css.LengthPercentage, list[0..n]);
+            if (vertical) {
+                b.background.position_y_count = @intCast(n);
+                b.background.positions_y = kept;
+            } else {
+                b.background.position_x_count = @intCast(n);
+                b.background.positions_x = kept;
+            }
+        }
+    }.f;
+}
+
+/// One side of a background's position: the edge a keyword names and
+/// the offset from it, as an offset from the left or the top - `right
+/// 10px` is `calc(100% - 10px)`, `center` 50%.
+fn positionOf(b: *Builder, s: Source, item: []const Match) Error!css.LengthPercentage {
+    var keyword: ?[]const u8 = null;
+    var offset: ?css.LengthPercentage = null;
+    for (item) |m| {
+        if (m.role != .leaf) continue;
+        if (m.node == &grammar.initial_item) return .{ .kind = .percentage };
+        if (m.node.kind == .keyword) {
+            keyword = m.node.text;
+        } else offset = try lengthPercentage(b, s, m);
+    }
+    const word = keyword orelse return offset orelse .{ .kind = .percentage };
+    if (std.ascii.eqlIgnoreCase(word, "center")) return .{ .percent = 50, .kind = .percentage };
+    const from_edge = offset orelse css.LengthPercentage{ .kind = .percentage };
+    if (std.ascii.eqlIgnoreCase(word, "right") or std.ascii.eqlIgnoreCase(word, "bottom")) return fromFarEdge(b, from_edge);
+    return from_edge;
+}
+
+/// An offset from the right or the bottom as one from the left or the
+/// top: 100% less it.
+fn fromFarEdge(b: *Builder, lp: css.LengthPercentage) Error!css.LengthPercentage {
+    switch (lp.kind) {
+        .length => return .{ .percent = 100, .px = -lp.px, .kind = .both },
+        .percentage => return .{ .percent = 100 - lp.percent, .kind = .percentage },
+        .both => return .{ .percent = 100 - lp.percent, .px = -lp.px, .kind = .both },
+        .expression => {
+            const memory = b.context.memory;
+            const e: *const Expression = @ptrCast(@alignCast(lp.expression.?));
+            const kept = memory.create(Expression) orelse return error.OutOfMemory;
+            kept.* = .{ .tree = .{}, .root = 0 };
+            const copied = calc.simplify(&e.tree, e.root, &kept.tree, memory, .{}) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Complex => return .{},
+            };
+            const hundred = try kept.tree.add(memory, .{ .op = .value, .unit = .percent, .number = 100 }, &.{});
+            const less = try kept.tree.add(memory, .{ .op = .negate }, &.{copied});
+            kept.root = try kept.tree.add(memory, .{ .op = .sum }, &.{ hundred, less });
+            kept.depth = calc.depthOf(&kept.tree, kept.root);
+            return .{ .kind = .expression, .expression = @ptrCast(kept) };
+        },
+    }
+}
+
+/// `background-size`: `cover`, `contain`, or a width and a height, the
+/// height `auto` where only the width is given.
+fn backgroundSizes(b: *Builder, s: Source) Error!void {
+    var list: [most_layers]css.BackgroundSize = undefined;
+    var n: usize = 0;
+    var items = Items{ .matches = s.matches };
+    while (items.next()) |item| {
+        if (n == list.len) break;
+        var size = css.BackgroundSize{};
+        var sides: [2]css.Size = .{ .{}, .{} };
+        var k: usize = 0;
+        for (item) |m| {
+            if (m.role != .leaf or k == 2) continue;
+            if (m.node.kind == .keyword) {
+                if (std.ascii.eqlIgnoreCase(m.node.text, "cover")) {
+                    size.kind = .cover;
+                } else if (std.ascii.eqlIgnoreCase(m.node.text, "contain")) {
+                    size.kind = .contain;
+                } else if (m.node != &grammar.initial_item) k += 1;
+                continue;
+            }
+            sides[k] = .{ .kind = .length_percentage, .value = try lengthPercentage(b, s, m) };
+            k += 1;
+        }
+        size.width = sides[0];
+        size.height = sides[1];
+        list[n] = size;
+        n += 1;
+    }
+    b.background.size_count = @intCast(n);
+    b.background.sizes = if (n == 0) null else try keepSlice(b, css.BackgroundSize, list[0..n]);
+}
+
+/// `background-repeat`: across and down, one word for both.
+fn backgroundRepeats(b: *Builder, s: Source) Error!void {
+    var list: [most_layers]css.BackgroundRepeat = undefined;
+    var n: usize = 0;
+    var items = Items{ .matches = s.matches };
+    while (items.next()) |item| {
+        if (n == list.len) break;
+        var words: [2]css.Repeat = .{ .repeat, .repeat };
+        var k: usize = 0;
+        var repeat = css.BackgroundRepeat{};
+        for (item) |m| {
+            if (m.role != .leaf or m.node.kind != .keyword or k == 2) continue;
+            const word = m.node.text;
+            if (std.ascii.eqlIgnoreCase(word, "repeat-x")) {
+                repeat = .{ .x = .repeat, .y = .no_repeat };
+            } else if (std.ascii.eqlIgnoreCase(word, "repeat-y")) {
+                repeat = .{ .x = .no_repeat, .y = .repeat };
+            } else if (enumOf(css.Repeat, word)) |r| {
+                words[k] = r;
+                k += 1;
+            }
+        }
+        if (k == 1) repeat = .{ .x = words[0], .y = words[0] };
+        if (k == 2) repeat = .{ .x = words[0], .y = words[1] };
+        list[n] = repeat;
+        n += 1;
+    }
+    b.background.repeat_count = @intCast(n);
+    b.background.repeats = if (n == 0) null else try keepSlice(b, css.BackgroundRepeat, list[0..n]);
+}
+
+/// A list of keywords, each an enum's value; `first` - the initial
+/// value - for an item a shorthand gave none.
+fn keywordList(comptime T: type, comptime count_name: []const u8, comptime list_name: []const u8, comptime first: T) Handler {
+    return struct {
+        fn f(b: *Builder, s: Source) Error!void {
+            var list: [most_layers]T = undefined;
+            var n: usize = 0;
+            var items = Items{ .matches = s.matches };
+            while (items.next()) |item| {
+                if (n == list.len) break;
+                var v: T = first;
+                for (item) |m| if (m.role == .leaf and m.node.kind == .keyword) {
+                    if (enumOf(T, m.node.text)) |e| v = e;
+                };
+                list[n] = v;
+                n += 1;
+            }
+            @field(b.background, count_name) = @intCast(n);
+            @field(b.background, list_name) = if (n == 0) null else try keepSlice(b, T, list[0..n]);
+        }
+    }.f;
 }
 
 /// A scale's factor: a number, or a percentage as one.

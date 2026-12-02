@@ -32,7 +32,12 @@ pub const LIBRARY_VERSION = 1;
 /// 5: SystemColour, a system colour as an element has it - the canvas
 /// of a page (E28); `content` of a quote alone is that quote, where 1.4
 /// read it as `normal`.
-pub const LIBRARY_REVISION = 5;
+/// 6: the backgrounds' pictures (E29): `background-image`, `-position`
+/// with `-position-x` and `-y`, `-size`, `-repeat`, `-attachment`,
+/// `-origin` and `-clip`, and the `background` shorthand, each a list a
+/// layer; a picture's address with the address of the sheet it was
+/// written in (`css.BackgroundImage`).
+pub const LIBRARY_REVISION = 6;
 const BUILD_DATE = "02.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

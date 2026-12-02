@@ -1132,7 +1132,9 @@ css.library/SystemColour
 	  - `CSSA_Origin` - whose it is, a `css.Origin`: the system's
 	    (`user_agent`), the user's or the page's (`author`, the default).
 	  - `CSSA_Address` - the address it came from (`[*:0]const u8`), kept
-	    with it for what it names.
+	    with it for what it names: since 1.6 a background's picture has
+	    it with its own address (`css.BackgroundImage.base`), as its
+	    `url()` is read against it.
 	  - `CSSA_Media` - the media it is for (`[*:0]const u8`), a media query
 	    list as `<link media>` gives it; all when not given.
 	  - `CSSA_Charset` - the encoding the protocol names, HTTP's `charset`

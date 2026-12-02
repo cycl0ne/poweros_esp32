@@ -70,7 +70,8 @@ pub const CSSA_Dummy = utility.TAG_USER + 0x61600;
 /// ParseSheetTagList: whose sheet it is, an `Origin` (default author).
 pub const CSSA_Origin = CSSA_Dummy + 1;
 /// ParseSheetTagList: the address its `url()`s are read against
-/// (`[*:0]const u8`).
+/// (`[*:0]const u8`); since 1.6 a background's picture has it
+/// (`BackgroundImage.base`).
 pub const CSSA_Address = CSSA_Dummy + 2;
 /// ParseSheetTagList: the media it is for, a media query list as
 /// `<link media>` or `@import` gives it (`[*:0]const u8`).
@@ -814,9 +815,68 @@ pub const Position = extern struct {
     inset: [4]Size = .{ .{}, .{}, .{}, .{} },
 };
 
-/// What a box is painted with; not inherited. Pictures come with row 8.
+/// A background layer's picture (1.6): its address as written, read
+/// against `base` - the address of the style sheet it was written in -
+/// or, where that is null, against the document's (a `style` attribute,
+/// a presentational hint, a sheet given no address); `url` null for
+/// `none`.
+pub const BackgroundImage = extern struct {
+    url: ?[*:0]const u8 = null,
+    base: ?[*:0]const u8 = null,
+};
+
+pub const BackgroundSizeKind = enum(u8) { size, cover, contain };
+
+/// `background-size` (1.6): a width and a height, each `auto` or a
+/// length-percentage (`Size`'s `auto` and `length_percentage`), or
+/// `cover` or `contain`.
+pub const BackgroundSize = extern struct {
+    kind: BackgroundSizeKind = .size,
+    width: Size = .{},
+    height: Size = .{},
+};
+
+pub const Repeat = enum(u8) { repeat, space, round, no_repeat };
+
+/// `background-repeat` (1.6), across and down: `repeat-x` is repeat and
+/// no-repeat.
+pub const BackgroundRepeat = extern struct {
+    x: Repeat = .repeat,
+    y: Repeat = .repeat,
+};
+
+pub const Attachment = enum(u8) { scroll, fixed, local };
+
+/// One of an element's boxes: what `background-origin` and
+/// `background-clip` name (1.6).
+pub const VisualBox = enum(u8) { border_box, padding_box, content_box };
+
+/// What a box is painted with; not inherited. Since 1.6 its pictures:
+/// each list holds its longhand's items as written - the layers are as
+/// many as `background-image` has, the first on top, and a list with
+/// fewer items is taken again from its first (CSS Backgrounds 3 §2.1)
+/// -; a count of 0 is the initial value alone: none, 0% 0%, auto,
+/// repeat, scroll, padding-box, border-box.
 pub const Background = extern struct {
     color: Colour = .{ .argb = 0, .alpha = 0 },
+    image_count: u32 = 0,
+    images: ?[*]const BackgroundImage = null,
+    /// `background-position-x` and `-y`: each an offset from the left
+    /// or the top, a percentage of the room the picture leaves.
+    position_x_count: u32 = 0,
+    positions_x: ?[*]const LengthPercentage = null,
+    position_y_count: u32 = 0,
+    positions_y: ?[*]const LengthPercentage = null,
+    size_count: u32 = 0,
+    sizes: ?[*]const BackgroundSize = null,
+    repeat_count: u32 = 0,
+    repeats: ?[*]const BackgroundRepeat = null,
+    attachment_count: u32 = 0,
+    attachments: ?[*]const Attachment = null,
+    origin_count: u32 = 0,
+    origins: ?[*]const VisualBox = null,
+    clip_count: u32 = 0,
+    clips: ?[*]const VisualBox = null,
 };
 
 pub const PaintKind = enum(u8) { none, colour, url, context_fill, context_stroke };

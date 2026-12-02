@@ -38,6 +38,8 @@ const Sheet = struct {
     text: []const u8,
     origin: sheet_module.Origin = .author,
     media: ?[]const u8 = null,
+    /// The address its `url()`s are read against.
+    address: ?[]const u8 = null,
     /// Sheets for its imports, in order.
     imports: []const Sheet = &.{},
 };
@@ -77,7 +79,7 @@ const Page = struct {
     }
 
     fn read(page: *Page, s: Sheet) !*sheet_module.Sheet {
-        const made = try sheet_module.parse(test_memory, s.text, .{ .origin = s.origin, .media = s.media });
+        const made = try sheet_module.parse(test_memory, s.text, .{ .origin = s.origin, .media = s.media, .address = s.address });
         try page.sheets.append(testing.allocator, made);
         for (s.imports, 0..) |imported, i| {
             const sub = try sheet_module.parse(test_memory, imported.text, .{ .origin = s.origin });
@@ -294,6 +296,52 @@ test "the style attribute and the hints" {
     try expectColourIn(&.{.{ .text = "* { color: red }" }}, .{ .name = "p", .hints = "color: blue" }, red);
     // ... and over the user's and the system's.
     try expectColourIn(&.{.{ .origin = .user_agent, .text = "p { color: red }" }}, .{ .name = "p", .hints = "color: blue" }, blue);
+}
+
+test "a background's layers, its pictures with the address of the sheet they are in" {
+    const sheets = [_]Sheet{.{
+        .text = "p { background: url(dots.png) repeat-x, url(\"../pics/ground.jpg\") right 10px top 20px / cover }",
+        .address = "styles/site.css",
+    }};
+    var page = try onePage(&sheets, p_node);
+    defer page.deinit();
+    const bg = page.style("p").background;
+    try testing.expectEqual(@as(u32, 2), bg.image_count);
+    try testing.expectEqualStrings("dots.png", std.mem.span(bg.images.?[0].url.?));
+    try testing.expectEqualStrings("styles/site.css", std.mem.span(bg.images.?[0].base.?));
+    try testing.expectEqualStrings("../pics/ground.jpg", std.mem.span(bg.images.?[1].url.?));
+    // An item a layer in each list: what the first layer does not give
+    // is initial.
+    try testing.expectEqual(@as(u32, 2), bg.repeat_count);
+    try testing.expectEqual(css.BackgroundRepeat{ .x = .repeat, .y = .no_repeat }, bg.repeats.?[0]);
+    try testing.expectEqual(css.BackgroundRepeat{}, bg.repeats.?[1]);
+    try testing.expectEqual(@as(u32, 2), bg.size_count);
+    try testing.expectEqual(css.BackgroundSizeKind.size, bg.sizes.?[0].kind);
+    try testing.expectEqual(css.SizeKind.auto, bg.sizes.?[0].width.kind);
+    try testing.expectEqual(css.BackgroundSizeKind.cover, bg.sizes.?[1].kind);
+    try testing.expectEqual(@as(u32, 2), bg.position_x_count);
+    try testing.expectEqual(css.LengthPercentage{ .kind = .percentage }, bg.positions_x.?[0]);
+    try testing.expectEqual(css.LengthPercentage{ .percent = 100, .px = -10, .kind = .both }, bg.positions_x.?[1]);
+    try testing.expectEqual(css.LengthPercentage{ .px = 20, .kind = .length }, bg.positions_y.?[1]);
+    try testing.expectEqual(@as(u32, 2), bg.origin_count);
+    try testing.expectEqual(css.VisualBox.padding_box, bg.origins.?[1]);
+    try testing.expectEqual(css.VisualBox.border_box, bg.clips.?[1]);
+    // One layer: what it does not give is the initial value alone.
+    var one = try onePage(&.{.{ .text = "p { background: url(a.png) content-box }" }}, p_node);
+    defer one.deinit();
+    const alone = one.style("p").background;
+    try testing.expectEqual(@as(u32, 1), alone.image_count);
+    try testing.expectEqual(@as(?[*:0]const u8, null), alone.images.?[0].base);
+    try testing.expectEqual(@as(u32, 0), alone.repeat_count);
+    try testing.expectEqual(css.VisualBox.content_box, alone.origins.?[0]);
+    try testing.expectEqual(css.VisualBox.content_box, alone.clips.?[0]);
+    // Written in a style attribute: read against the document's address.
+    var own = try onePage(&.{}, .{ .name = "p", .style = "background-image: url(a.png), none" });
+    defer own.deinit();
+    const images = own.style("p").background.images.?;
+    try testing.expectEqualStrings("a.png", std.mem.span(images[0].url.?));
+    try testing.expectEqual(@as(?[*:0]const u8, null), images[0].base);
+    try testing.expectEqual(@as(?[*:0]const u8, null), images[1].url);
 }
 
 test "layers" {
