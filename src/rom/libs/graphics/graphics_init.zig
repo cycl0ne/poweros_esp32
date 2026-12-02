@@ -122,9 +122,13 @@ pub const LIBRARY_VERSION = 0;
 /// that measure, fit and find places in a text alike. 59: a font
 /// describes itself by tags too (`TextFont.tags`), which `OpenFont`
 /// weighs against a request's and `AskFont` answers, so the faces of a
-/// family at one height are told apart. The version stays 0 until there
+/// family at one height are told apart. 60: a picture again and again
+/// across a rectangle (`TilePixelArray`, LVO -372), its copies where a
+/// `Tiling` in 64ths of a pixel puts them: those of a few pixels made
+/// once at each size and laid by rows on every core, larger ones each
+/// as `ScalePixelArray` puts one down. The version stays 0 until there
 /// is something to demand of it.
-pub const LIBRARY_REVISION = 59;
+pub const LIBRARY_REVISION = 60;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.

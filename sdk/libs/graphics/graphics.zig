@@ -107,6 +107,29 @@ pub const Rect = extern struct {
     }
 };
 
+/// Where `TilePixelArray` (0.60) puts the copies of a picture: one
+/// copy's corner, the size of every copy, and how far it is from one
+/// copy to the next across and down - in 64ths of a pixel and the
+/// RastPort's coordinates, as a page lays a background out. Each copy's
+/// edges are rounded to the nearest pixel, a half up, so copies that
+/// meet leave no pixel between them and cover none twice.
+pub const Tiling = extern struct {
+    /// One copy's left edge; the others lie whole steps either side of
+    /// it.
+    x: i32 = 0,
+    /// Its top edge.
+    y: i32 = 0,
+    /// How wide every copy is; more than 0.
+    width: i32 = 0,
+    /// How tall every copy is; more than 0.
+    height: i32 = 0,
+    /// From one copy's left edge to the next one's. 0 or less: that copy
+    /// alone across. Less than `width` is `width`: copies never overlap.
+    step_x: i32 = 0,
+    /// From one copy's top edge to the next one's, the same way.
+    step_y: i32 = 0,
+};
+
 /// One place a drawing call may put pixels, and where those pixels go.
 ///
 /// A RastPort that has a list of these draws each part of what it is asked

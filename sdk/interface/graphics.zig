@@ -107,6 +107,7 @@ pub const LVO = struct {
     pub const BltBitMapRects = libraries.lvo(89);
     pub const BlendBitMapPixels = libraries.lvo(90);
     pub const BlendBitMapRect = libraries.lvo(91);
+    pub const TilePixelArray = libraries.lvo(92);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -200,6 +201,7 @@ pub const Fn = struct {
     pub const BltBitMapRects = *const fn (*GraphicsBase, *const rtg.Surface, *rtg.RtgBitMap, [*]const rtg.RtgCopy, u32) callconv(.c) i32;
     pub const BlendBitMapPixels = *const fn (*GraphicsBase, *rtg.RtgBitMap, *const rtg.RtgRect, *const rtg.RtgPixels, u32) callconv(.c) i32;
     pub const BlendBitMapRect = *const fn (*GraphicsBase, *rtg.RtgBitMap, *const rtg.RtgRect, graphics.Pen) callconv(.c) i32;
+    pub const TilePixelArray = *const fn (*GraphicsBase, *graphics.RastPort, [*]const u8, u32, u32, *const graphics.Rect, *const graphics.Tiling, *const graphics.Rect) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -810,5 +812,15 @@ pub const GraphicsBase = opaque {
     /// core.
     pub fn BlendBitMapRect(self: *GraphicsBase, dest: *rtg.RtgBitMap, area: *const rtg.RtgRect, pen: graphics.Pen) i32 {
         return libraries.call(self, LVO.BlendBitMapRect, Fn.BlendBitMapRect, .{ dest, area, pen });
+    }
+
+    /// A picture put down again and again across `dest_area`: each copy as
+    /// ScalePixelArray puts `src_area` of it down at the copy's size, the
+    /// copies where `tiling` lays them - one's corner, every one's size and
+    /// the step from one to the next, in 64ths of a pixel - and only what
+    /// lies in `dest_area` written. A page's background in one call: small
+    /// copies are made once at each size and laid by rows on every core.
+    pub fn TilePixelArray(self: *GraphicsBase, rp: *graphics.RastPort, pixels: [*]const u8, pitch: u32, format: u32, src_area: *const graphics.Rect, tiling: *const graphics.Tiling, dest_area: *const graphics.Rect) void {
+        return libraries.call(self, LVO.TilePixelArray, Fn.TilePixelArray, .{ rp, pixels, pitch, format, src_area, tiling, dest_area });
     }
 };

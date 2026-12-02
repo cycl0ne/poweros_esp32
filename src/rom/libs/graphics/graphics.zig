@@ -159,6 +159,7 @@ test {
     _ = @import("blit/bltbitmaprects.zig");
     _ = @import("blit/blendbitmappixels.zig");
     _ = @import("blit/blendbitmaprect.zig");
+    _ = @import("blit/tilepixelarray.zig");
     _ = @import("blit/_blit.zig");
     _ = @import("blit/bitmapscale.zig");
     _ = @import("blit/bltbitmap.zig");
@@ -6580,4 +6581,107 @@ test "a smooth scale of 32 bits a pixel: each pixel what the sampling answers, m
     base(gb).ScalePixelArray(rp, pixels, 24 * 4, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &src, &dest);
     try testing.expectEqual(drawing.over(stored, wordAt(&before, pitch, 30, 20)), wordAt(&memory, pitch, 30, 20));
     base(gb).FreeRastPort(rp);
+}
+
+test "TilePixelArray: each copy as ScalePixelArray puts one down where the tiling lays it, only within the rectangle" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    const pitch = 64 * 4;
+    var tiled: [pitch * 48]u8 align(64) = undefined;
+    var copied: [tiled.len]u8 align(64) = undefined;
+    var picture: [9 * 7]u32 = undefined;
+    var prng = std.Random.DefaultPrng.init(60);
+    prng.random().bytes(std.mem.sliceAsBytes(&picture));
+    // Some pixels that cover fully and some that cover nothing.
+    for (0..9) |i| {
+        picture[i * 7] |= 0xFF00_0000;
+        picture[i * 5 + 3] &= 0x00FF_FFFF;
+    }
+    const pixels: [*]const u8 = @ptrCast(&picture);
+    const bgra32 = @intFromEnum(rtg.bitmaps.PixelFormat.bgra32);
+    // Seven by five of the nine by seven.
+    const src = graphics.Rect{ .min_x = 1, .min_y = 1, .max_x = 8, .max_y = 6 };
+    var tiled_surface = rtg.Surface{ .pixels = &tiled, .width = 64, .height = 48, .pitch = pitch, .size_bytes = tiled.len, .format = .bgra32 };
+    var copied_surface = rtg.Surface{ .pixels = &copied, .width = 64, .height = 48, .pitch = pitch, .size_bytes = copied.len, .format = .bgra32 };
+
+    const u = 64;
+    const Case = struct { tiling: graphics.Tiling, area: graphics.Rect };
+    const cases = [_]Case{
+        // At its own size both ways, from a corner off the rectangle.
+        .{ .tiling = .{ .x = 3 * u + 20, .y = -5 * u + 7, .width = 7 * u, .height = 5 * u, .step_x = 7 * u, .step_y = 5 * u }, .area = .{ .min_x = 2, .min_y = 1, .max_x = 60, .max_y = 45 } },
+        // Made larger by fractions of a pixel: two widths and two heights.
+        .{ .tiling = .{ .x = -37, .y = 11, .width = 10 * u + 23, .height = 7 * u + 50, .step_x = 10 * u + 23, .step_y = 7 * u + 50 }, .area = .{ .max_x = 64, .max_y = 48 } },
+        // Made smaller, and spaced: room between the copies.
+        .{ .tiling = .{ .x = 5 * u, .y = 3 * u + 40, .width = 4 * u + 10, .height = 3 * u, .step_x = 6 * u + 33, .step_y = 5 * u }, .area = .{ .min_x = 4, .min_y = 2, .max_x = 57, .max_y = 40 } },
+        // One copy across; down, a step shorter than a copy is the copy.
+        .{ .tiling = .{ .x = 20 * u + 32, .width = 7 * u, .height = 5 * u, .step_y = 2 * u }, .area = .{ .min_y = 3, .max_x = 64, .max_y = 47 } },
+        // Copies of less than a pixel across, and of a little more down.
+        .{ .tiling = .{ .x = 7, .y = 3, .width = 40, .height = 70, .step_x = 40, .step_y = 70 }, .area = .{ .min_x = 10, .min_y = 10, .max_x = 30, .max_y = 25 } },
+        // Copies too large to be made once, each drawn by itself and cut.
+        .{ .tiling = .{ .x = 2 * u + 5, .y = -1000 * u + 13, .width = 5 * u + 17, .height = 3300 * u, .step_x = 5 * u + 47 }, .area = .{ .min_x = 5, .min_y = 6, .max_x = 50, .max_y = 40 } },
+    };
+    const clips = [_]?graphics.Rect{ null, .{ .min_x = 9, .min_y = 4, .max_x = 41, .max_y = 30 } };
+    for (cases) |case| for ([_]bool{ false, true }) |smooth| for (clips) |clip| {
+        prng.random().bytes(&tiled);
+        copied = tiled;
+        const shown = if (clip) |c| graphics.Rect.intersect(case.area, c) else case.area;
+        const tiler = base(gb).CreateRastPortTagList(&[_]TagItem{
+            .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&tiled_surface) },
+            .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(smooth) },
+            .{ .tag = if (clip != null) graphics.RPTAG_ClipRect else sdk.utility.TAG_IGNORE, .data = if (clip) |*c| @intFromPtr(c) else 0 },
+            .{},
+        }) orelse return error.NoRastPort;
+        defer base(gb).FreeRastPort(tiler);
+        base(gb).TilePixelArray(tiler, pixels, 9 * 4, bgra32, &src, &case.tiling, &case.area);
+
+        // The copies one by one, the rectangle the clip.
+        const copier = base(gb).CreateRastPortTagList(&[_]TagItem{
+            .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&copied_surface) },
+            .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(smooth) },
+            .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&shown) },
+            .{},
+        }) orelse return error.NoRastPort;
+        defer base(gb).FreeRastPort(copier);
+        const t = case.tiling;
+        const step_x: i64 = if (t.step_x <= 0) 0 else @max(t.step_x, t.width);
+        const step_y: i64 = if (t.step_y <= 0) 0 else @max(t.step_y, t.height);
+        var n: i64 = -100;
+        while (n <= 100) : (n += 1) {
+            if (step_y == 0 and n != 0) continue;
+            var m: i64 = -100;
+            while (m <= 100) : (m += 1) {
+                if (step_x == 0 and m != 0) continue;
+                const copy = graphics.Rect{
+                    .min_x = nearestPixel(t.x + m * step_x),
+                    .min_y = nearestPixel(t.y + n * step_y),
+                    .max_x = nearestPixel(t.x + m * step_x + t.width),
+                    .max_y = nearestPixel(t.y + n * step_y + t.height),
+                };
+                if (copy.isEmpty() or graphics.Rect.intersect(copy, shown).isEmpty()) continue;
+                base(gb).ScalePixelArray(copier, pixels, 9 * 4, bgra32, &src, &copy);
+            }
+        }
+        try testing.expectEqualSlices(u8, &copied, &tiled);
+    };
+
+    // Copies of no size are no copies; an empty rectangle is nothing to do.
+    var err: i32 = 0;
+    const rp = base(gb).CreateRastPortTagList(&[_]TagItem{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&tiled_surface) }, .{} }) orelse return error.NoRastPort;
+    defer base(gb).FreeRastPort(rp);
+    const ask = [_]TagItem{ .{ .tag = graphics.RPTAG_LastError, .data = @intFromPtr(&err) }, .{} };
+    copied = tiled;
+    base(gb).TilePixelArray(rp, pixels, 9 * 4, bgra32, &src, &.{ .width = 0, .height = 5 * u, .step_x = 7 * u }, &.{ .max_x = 64, .max_y = 48 });
+    base(gb).GetRPAttrs(rp, &ask);
+    try testing.expectEqual(graphics.GERR_BAD_SIZE, err);
+    base(gb).TilePixelArray(rp, pixels, 9 * 4, bgra32, &src, &.{ .width = 7 * u, .height = 5 * u, .step_x = 7 * u }, &.{ .min_x = 8, .max_x = 8, .max_y = 48 });
+    base(gb).GetRPAttrs(rp, &ask);
+    try testing.expectEqual(graphics.GERR_OK, err);
+    try testing.expectEqualSlices(u8, &copied, &tiled);
+}
+
+/// A place in 64ths of a pixel as the nearest whole pixel, a half up:
+/// where `TilePixelArray` puts a copy's edge.
+fn nearestPixel(at: i64) i32 {
+    return @intCast(@divFloor(at + 32, 64));
 }

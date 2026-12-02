@@ -91,6 +91,7 @@ Generated from the source by `./zig build autodoc`.
 - [TextLength](#textlength) - How wide some text would be, without drawing it.
 - [TextOffsetToX](#textoffsettox) - Where in a drawn text the place before one of its bytes is.
 - [TextXToOffset](#textxtooffset) - Which byte of a drawn text the place nearest a column is before.
+- [TilePixelArray](#tilepixelarray) - Puts a picture down again and again across a rectangle.
 - [UnlockFonts](#unlockfonts) - Lets the font list go again.
 - [WeighTAMatch](#weightamatch) - How well a font matches what is asked for.
 - [WriteLUTPixelArray](#writelutpixelarray) - Puts a rectangle of 8-bit colour numbers down through a table of 256 pens.
@@ -5849,6 +5850,95 @@ ones its font may name.
 ```zig
 // The cursor goes where the line drawn at `left` was clicked.
 cursor = gb.TextXToOffset(rp, line.ptr, line.len, mouse_x - left);
+```
+
+## TilePixelArray
+
+Puts a picture down again and again across a rectangle.
+
+**SYNOPSIS**
+
+```zig
+fn TilePixelArray(gb: *GraphicsBase, rp: *RastPort, pixels: [*]const u8, pitch: u32, format: u32, src_area: *const Rect, tiling: *const Tiling, dest_area: *const Rect) void
+```
+
+**SINCE**
+
+0.60. LVO -372.
+
+**INPUTS**
+
+- `rp` - the RastPort. Its clip and `RPTAG_Smooth` decide the result.
+- `pixels` - the picture: rows of `pitch` bytes, each pixel in
+  `format`.
+- `pitch` - bytes from one row of it to the next.
+- `format` - a `rtg.bitmaps.PixelFormat` with colours.
+- `src_area` - the part of the picture each copy is made of,
+  half-open, measured in the picture's own pixels.
+- `tiling` - where the copies lie and how big each is, in 64ths of a
+  pixel (`Tiling`).
+- `dest_area` - what the copies cover, half-open: nothing outside it
+  is written.
+
+**RESULT**
+
+Nothing. `RPTAG_LastError` says `GERR_BAD_FORMAT` for a format with
+no colours in it on either side and `GERR_BAD_SIZE` for copies of no
+size, and nothing was written; an empty `src_area` or `dest_area`
+writes nothing and is not an error.
+
+**BEHAVIOR**
+
+**Every copy is drawn as `ScalePixelArray` draws a picture into the
+copy's own rectangle** - the nearest pixel of the source, or under
+`RPTAG_Smooth` the pixels round its place mixed, laid over what is
+there by its coverage - and only what lies in `dest_area` is written.
+A copy's edges are rounded to the nearest pixel, a half up, so copies
+that meet leave no pixel between them and cover none twice; copies a
+fraction of a pixel wide come to one pixel more or less than each
+other, as their edges fall.
+
+This is what a page asks of a background's picture - repeated,
+spaced, rounded to fit - in one call rather than one a copy: a
+picture of a few pixels across a whole window is thousands of copies.
+Two copies or more of up to 16,384 pixels each are made once at each
+size they come to - two widths and two heights at the most - and
+laid row by row, the rows shared out to every core on the machines
+whose displays read their picture out of RAM. Larger ones, or one
+alone, are each drawn as `ScalePixelArray` draws one, by the board's
+engine where it takes a copy whole.
+
+**CONTEXT**
+
+- Waits: yes, while another task holds the RastPort's lock
+  (`RPTAG_Lock`), if it has one.
+- Interrupts: no. The work is unbounded, and it hands the rows it
+  wrote on to the display at the end.
+- Locks: the RastPort's own, taken here; no spinlock may be held.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The copies made at their sizes are memory of the call's own, given
+back before it returns; without it each copy is drawn as a large
+one is. The picture stays the caller's.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ScalePixelArray`, `BltPattern`
+
+**EXAMPLES**
+
+```zig
+// A 16 by 16 picture across a box, one copy's corner at (10, 20).
+const tiling = graphics.Tiling{ .x = 10 * 64, .y = 20 * 64, .width = 16 * 64,
+    .height = 16 * 64, .step_x = 16 * 64, .step_y = 16 * 64 };
+gb.TilePixelArray(rp, tile.ptr, 16 * 4, @intFromEnum(PixelFormat.bgra32),
+    &.{ .max_x = 16, .max_y = 16 }, &tiling, &box);
 ```
 
 ## UnlockFonts

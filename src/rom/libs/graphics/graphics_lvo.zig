@@ -93,6 +93,7 @@ const TextXToOffset = @import("text/textxtooffset.zig").TextXToOffset;
 const BltBitMapRects = @import("blit/bltbitmaprects.zig").BltBitMapRects;
 const BlendBitMapPixels = @import("blit/blendbitmappixels.zig").BlendBitMapPixels;
 const BlendBitMapRect = @import("blit/blendbitmaprect.zig").BlendBitMapRect;
+const TilePixelArray = @import("blit/tilepixelarray.zig").TilePixelArray;
 const DrawRoundBevel = @import("draw/drawroundbevel.zig").DrawRoundBevel;
 const WriteYUVPixelArray = @import("blit/writeyuvpixelarray.zig").WriteYUVPixelArray;
 const ScaleYUVPixelArray = @import("blit/scaleyuvpixelarray.zig").ScaleYUVPixelArray;
@@ -218,6 +219,7 @@ const contract_files = [_][]const u8{
     @embedFile("blit/bltbitmaprects.zig"),
     @embedFile("blit/blendbitmappixels.zig"),
     @embedFile("blit/blendbitmaprect.zig"),
+    @embedFile("blit/tilepixelarray.zig"),
     @embedFile("draw/drawroundbevel.zig"),
     @embedFile("blit/blendpixelarray.zig"),
     @embedFile("blit/scalepixelarray.zig"),
@@ -457,6 +459,9 @@ fn lvoBlendBitMapPixels(gb: *GraphicsBase, dest: *rtg.RtgBitMap, area: *const rt
 fn lvoBlendBitMapRect(gb: *GraphicsBase, dest: *rtg.RtgBitMap, area: *const rtg.RtgRect, pen: graphics.Pen) callconv(.c) i32 {
     return BlendBitMapRect(gb, dest, area, pen);
 }
+fn lvoTilePixelArray(gb: *GraphicsBase, rp: *graphics.RastPort, pixels: [*]const u8, pitch: u32, format: u32, src_area: *const graphics.Rect, tiling: *const graphics.Tiling, dest_area: *const graphics.Rect) callconv(.c) void {
+    TilePixelArray(gb, @ptrCast(@alignCast(rp)), pixels, pitch, format, src_area, tiling, dest_area);
+}
 fn lvoWriteLUTPixelArray(gb: *GraphicsBase, rp: *graphics.RastPort, pixels: [*]const u8, pitch: u32, table: [*]const graphics.Pen, src_x: i32, src_y: i32, area: *const graphics.Rect) callconv(.c) void {
     WriteLUTPixelArray(gb, @ptrCast(@alignCast(rp)), pixels, pitch, table, src_x, src_y, area);
 }
@@ -594,6 +599,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoBltBitMapRects),
     vec(lvoBlendBitMapPixels),
     vec(lvoBlendBitMapRect),
+    // A picture again and again
+    vec(lvoTilePixelArray),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------
