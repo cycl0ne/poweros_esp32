@@ -53,10 +53,11 @@ const HTMLBase = _base.HTMLBase;
 
 /// The first revisions with what a page takes: css.library's
 /// backgrounds with their pictures (1.6), diskfont.library's faces at
-/// an em (1.17), graphics.library's fonts described by tags (0.59).
+/// an em (1.17), graphics.library's pictures again and again
+/// (`TilePixelArray`, 0.60), with its fonts described by tags (0.59).
 pub const CSS_REVISION = 6;
 pub const DISKFONT_REVISION = 17;
-pub const GRAPHICS_REVISION = 59;
+pub const GRAPHICS_REVISION = 60;
 /// A picture made from the bytes the hook fetched (`DTST_MEMORY`).
 pub const DATATYPES_REVISION = 2;
 

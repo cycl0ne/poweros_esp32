@@ -11,8 +11,12 @@ const HTMLBase = _base.HTMLBase;
 const _page = @import("_page.zig");
 const pixels = _page.pixels;
 const rtg = sdk.rtg;
-const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 const unit = engine.page_seam.unit;
+
+comptime {
+    // A page's lengths go to graphics' tilings as they are.
+    if (unit != 64) @compileError("a page's unit is not graphics' 64th of a pixel");
+}
 
 /// The part `area` of a page drawn into a RastPort.
 ///
@@ -48,8 +52,10 @@ const unit = engine.page_seam.unit;
 /// (`image-rendering: pixelated` or `crisp-edges`). A background's
 /// pictures are drawn as its colour is, under the borders: each copy
 /// of one scaled to the size `background-size` gives it, as often as
-/// `background-repeat` says, within the box `background-clip` names.
-/// A colour that is not opaque - `rgba()`, a `transparent` mixed in -
+/// `background-repeat` says, within the box `background-clip` names -
+/// all of a layer's copies in one call of graphics' `TilePixelArray`,
+/// so a picture of a few pixels across a window costs no more than its
+/// pixels. A colour that is not opaque - `rgba()`, a `transparent` mixed in -
 /// is laid over what is drawn beneath it.
 /// Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
 /// pen, mode, font, clip, spacing and smoothing are as they were after
@@ -79,7 +85,8 @@ const unit = engine.page_seam.unit;
 ///
 /// SEE ALSO:
 /// `LayoutPage`, `PageSize`, graphics.library/`Text`,
-/// graphics.library/`ScalePixelArray`, graphics.library/`RectFill`
+/// graphics.library/`ScalePixelArray`,
+/// graphics.library/`TilePixelArray`, graphics.library/`RectFill`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -206,50 +213,21 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                     .max_y = @min(within.max_y, y + bottom),
                 };
                 if (painted.max_x <= painted.min_x or painted.max_y <= painted.min_y) continue;
-                const tile_tags = [_]utility.TagItem{
-                    .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&painted) },
-                    .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(item.smooth) },
-                    .{},
+                if (item.tile.width <= 0 or item.tile.height <= 0) continue;
+                // Every copy that reaches in, in one call: the tile is in
+                // the page's 64ths, from its corner at (x, y).
+                const tiling = graphics.Tiling{
+                    .x = x *| unit +| item.tile.x,
+                    .y = y *| unit +| item.tile.y,
+                    .width = item.tile.width,
+                    .height = item.tile.height,
+                    .step_x = item.tile.step_x,
+                    .step_y = item.tile.step_y,
                 };
-                gb.SetRPAttrs(rp, &tile_tags);
-                drawTiles(gb, rp, picture, item.tile, x, y, painted);
-                gb.SetRPAttrs(rp, &set);
+                const from = graphics.Rect{ .max_x = @intCast(picture.width), .max_y = @intCast(picture.height) };
+                gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(item.smooth) }, .{} });
+                gb.TilePixelArray(rp, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &tiling, &painted);
             },
         }
     }
-}
-
-/// The copies of a background's picture that reach into `painted`, the
-/// page's top left corner at (`x`, `y`): each scaled to the tile's size,
-/// its edges on whole pixels, so that copies side by side meet.
-fn drawTiles(gb: *GraphicsBase, rp: *graphics.RastPort, picture: *const _page.Picture, tile: engine.page_paint.Tile, x: i32, y: i32, painted: graphics.Rect) void {
-    const from = graphics.Rect{ .min_x = 0, .min_y = 0, .max_x = @intCast(picture.width), .max_y = @intCast(picture.height) };
-    const columns = copiesAlong(tile.x, tile.width, tile.step_x, (painted.min_x - x) * unit, (painted.max_x - x) * unit);
-    const rows = copiesAlong(tile.y, tile.height, tile.step_y, (painted.min_y - y) * unit, (painted.max_y - y) * unit);
-    var row = rows[0];
-    while (row < rows[1]) : (row += 1) {
-        const ty = tile.y + row * tile.step_y;
-        var column = columns[0];
-        while (column < columns[1]) : (column += 1) {
-            const tx = tile.x + column * tile.step_x;
-            const into = graphics.Rect{
-                .min_x = x + pixels(tx),
-                .min_y = y + pixels(ty),
-                .max_x = x + pixels(tx + tile.width),
-                .max_y = y + pixels(ty + tile.height),
-            };
-            if (into.max_x > into.min_x and into.max_y > into.min_y) {
-                gb.ScalePixelArray(rp, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &into);
-            }
-        }
-    }
-}
-
-/// The copies along one side that reach into `min` to `max`, the copy at
-/// `at` being the 0th: the first of them and the one after the last.
-fn copiesAlong(at: i32, length: i32, step: i32, min: i32, max: i32) [2]i32 {
-    if (step <= 0) return .{ 0, if (at < max and at + length > min) 1 else 0 };
-    const first = @divFloor(min - at - length, step) + 1;
-    const end = @divFloor(max - at - 1, step) + 1;
-    return .{ first, @max(first, end) };
 }

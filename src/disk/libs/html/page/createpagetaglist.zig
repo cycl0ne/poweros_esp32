@@ -38,7 +38,7 @@ const Held = _page.Held;
 ///
 /// RESULT:
 /// The page, not yet laid out; null without the memory, or without
-/// css.library 1.6, diskfont.library 1.17 or graphics.library 0.59.
+/// css.library 1.6, diskfont.library 1.17 or graphics.library 0.60.
 ///
 /// BEHAVIOR:
 /// The page's style sheets are read: the system's - the HTML

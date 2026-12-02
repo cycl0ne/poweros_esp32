@@ -183,7 +183,7 @@ fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const ut
 **RESULT**
 
 The page, not yet laid out; null without the memory, or without
-css.library 1.6, diskfont.library 1.17 or graphics.library 0.59.
+css.library 1.6, diskfont.library 1.17 or graphics.library 0.60.
 
 **BEHAVIOR**
 
@@ -428,8 +428,10 @@ opaque; smooth, unless the page asks for its pixels kept whole
 (`image-rendering: pixelated` or `crisp-edges`). A background's
 pictures are drawn as its colour is, under the borders: each copy
 of one scaled to the size `background-size` gives it, as often as
-`background-repeat` says, within the box `background-clip` names.
-A colour that is not opaque - `rgba()`, a `transparent` mixed in -
+`background-repeat` says, within the box `background-clip` names -
+all of a layer's copies in one call of graphics' `TilePixelArray`,
+so a picture of a few pixels across a window costs no more than its
+pixels. A colour that is not opaque - `rgba()`, a `transparent` mixed in -
 is laid over what is drawn beneath it.
 Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
 pen, mode, font, clip, spacing and smoothing are as they were after
@@ -464,7 +466,8 @@ None known.
 **SEE ALSO**
 
 `LayoutPage`, `PageSize`, graphics.library/`Text`,
-graphics.library/`ScalePixelArray`, graphics.library/`RectFill`
+graphics.library/`ScalePixelArray`,
+graphics.library/`TilePixelArray`, graphics.library/`RectFill`
 
 **EXAMPLES**
 
