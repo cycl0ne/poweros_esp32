@@ -77,9 +77,20 @@ fn idle() void {
     const cycles_before = exec_base.cycles();
     cpu.waitForInterrupt();
     const counted = exec_base.cycles() -% cycles_before;
-    const slept = (timer.now() -% time_before) * timer.cpu_hz / timer.timebase_hz;
+    const slept = cyclesIn(time_before, timer.now());
     if (slept > counted) exec.idleSlept(exec.SysBase, @intCast(@min(slept - counted, std.math.maxInt(u32))));
     cpu.enableInterrupts();
+}
+
+/// The CPU's cycles in the system counter's time from `before` to `after`:
+/// none if the counter reads lower after, and at most what 64 bits hold.
+/// The ticks times the clock's rate pass 64 bits after a sleep of some
+/// minutes, which a core's `wfi` lasts where the tick has not ended it - a
+/// virtual machine whose host slept.
+fn cyclesIn(before: u64, after: u64) u64 {
+    const ticks = if (after > before) after - before else 0;
+    const hz = timer.timebase_hz;
+    return (ticks / hz) *| timer.cpu_hz +| (ticks % hz) * timer.cpu_hz / hz;
 }
 
 /// A task exception: a first context as for a new task, whose stack starts
