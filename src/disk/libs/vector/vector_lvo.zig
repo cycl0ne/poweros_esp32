@@ -45,6 +45,7 @@ const FilterLayer = @import("canvas/filterlayer.zig").FilterLayer;
 const PathLength = @import("path/pathlength.zig").PathLength;
 const PathPointAt = @import("path/pathpointat.zig").PathPointAt;
 const PathVertices = @import("path/pathvertices.zig").PathVertices;
+const PushBackdropLayer = @import("canvas/pushbackdroplayer.zig").PushBackdropLayer;
 
 /// vector.library's interface, as the SDK generates it from
 /// sdk/fd/vector_lib.fd.
@@ -100,6 +101,7 @@ const contract_files = [_][]const u8{
     @embedFile("path/pathlength.zig"),
     @embedFile("path/pathpointat.zig"),
     @embedFile("path/pathvertices.zig"),
+    @embedFile("canvas/pushbackdroplayer.zig"),
 };
 
 fn lvoCreatePath(vb: *VectorBase) callconv(.c) ?*vector.Path {
@@ -201,6 +203,10 @@ fn lvoPathVertices(vb: *VectorBase, path: *const vector.Path, vertices: ?[*]vect
     return PathVertices(vb, path, vertices, room);
 }
 
+fn lvoPushBackdropLayer(vb: *VectorBase, canvas: *vector.Canvas, opacity: f32, mode: u32) callconv(.c) i32 {
+    return PushBackdropLayer(vb, canvas, opacity, mode);
+}
+
 pub const vectors = [_]*const anyopaque{
     vec(exec.libOpen),
     vec(exec.libClose),
@@ -237,6 +243,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoPathLength),
     vec(lvoPathPointAt),
     vec(lvoPathVertices),
+    vec(lvoPushBackdropLayer),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

@@ -18,6 +18,11 @@
 //! The stops' colours are mixed as they are, not premultiplied, as SVG
 //! 1.1 mixes them - or, for a paint that asks (`PAINTF_LINEARRGB`, since
 //! 1.5), in linear light, each colour of the ramp turned back into sRGB.
+//! A paint that names a space (`PAINTF_SPACE`, since 1.6) is mixed as
+//! CSS mixes: each stop taken into the space (`space.zig`) and
+//! premultiplied by its alpha, a hue going round as `Paint.hue` says and
+//! a grey's taking the other's, and the mix brought back into sRGB and
+//! held to it.
 //! A stop's offset is held to 0 to 1 and to no less than the one before.
 
 const sdk = @import("sdk");
@@ -26,6 +31,7 @@ const Matrix = vector.Matrix;
 const image = @import("image.zig");
 const blend = @import("blend.zig");
 const measure = @import("measure.zig");
+const space = @import("space.zig");
 
 /// A colour of the ramp: red, green and blue 0 to 255, alpha 0 to 1.
 pub const Entry = struct { r: f32, g: f32, b: f32, a: f32 };
@@ -60,13 +66,64 @@ pub fn kindOf(paint: *const vector.Paint, matrix: Matrix) Kind {
     return .{ .gradient = Sampler.of(paint, inverse) };
 }
 
-/// The paint's stops spread over 256 colours, mixed in linear light when
-/// `linear`.
-pub fn fillRamp(ramp: *Ramp, stops: []const vector.Stop, linear: bool) void {
+/// How a paint's stops are mixed: as they are written, in linear light,
+/// or in a space as CSS mixes them.
+pub const Mixing = struct {
+    linear: bool = false,
+    /// `SPACE_*`, under `PAINTF_SPACE`.
+    space: ?u32 = null,
+    hue: u32 = vector.HUE_SHORTER,
+
+    pub fn of(paint: *const vector.Paint) Mixing {
+        if (paint.flags & vector.PAINTF_SPACE != 0) return .{
+            .space = if (space.known(paint.space)) paint.space else vector.SPACE_SRGB,
+            .hue = paint.hue,
+        };
+        return .{ .linear = paint.flags & vector.PAINTF_LINEARRGB != 0 };
+    }
+};
+
+/// A stop in the space it is mixed in, and its alpha.
+const InSpace = struct {
+    c: space.Vec,
+    a: f32,
+
+    fn of(colour: vector.Colour, in: u32) InSpace {
+        return .{ .c = space.fromSrgb(in, .{ colour.r, colour.g, colour.b }), .a = channel(colour.a) };
+    }
+};
+
+/// `p` of the way from `from` to `to` in `in`, premultiplied, the hue
+/// going round `how`; back in sRGB.
+fn mixIn(in: u32, how: u32, from: InSpace, to: InSpace, p: f32) vector.Colour {
+    const a = from.a + (to.a - from.a) * p;
+    const hue = space.hueIndex(in);
+    var c: space.Vec = undefined;
+    for (0..3) |i| {
+        if (hue == i) continue;
+        const x = from.c[i] * from.a;
+        const y = to.c[i] * to.a;
+        c[i] = if (a > 0) (x + (y - x) * p) / a else from.c[i] + (to.c[i] - from.c[i]) * p;
+    }
+    if (hue) |h| {
+        const ends = space.fixHues(from.c[h], to.c[h], how);
+        c[h] = ends[0] + (ends[1] - ends[0]) * p;
+    }
+    const rgb = space.toSrgb(in, c);
+    return .{ .r = rgb[0], .g = rgb[1], .b = rgb[2], .a = a };
+}
+
+/// The paint's stops spread over 256 colours, mixed as `mixing` says.
+pub fn fillRamp(ramp: *Ramp, stops: []const vector.Stop, mixing: Mixing) void {
+    const linear = mixing.linear;
     var low: usize = 0;
     var low_offset = offsetOf(stops[0], 0);
     var high: usize = 0;
     var high_offset = low_offset;
+    // The two stops of the stretch being mixed, in the space, taken
+    // there once a stretch.
+    var taken: ?[2]usize = null;
+    var ends: [2]InSpace = undefined;
     for (ramp, 0..) |*entry, n| {
         const t = @as(f32, @floatFromInt(n)) / 255;
         while (high_offset < t and high + 1 < stops.len) {
@@ -79,7 +136,13 @@ pub fn fillRamp(ramp: *Ramp, stops: []const vector.Stop, linear: bool) void {
             stops[low].colour
         else if (t >= high_offset or high_offset == low_offset)
             stops[high].colour
-        else if (linear)
+        else if (mixing.space) |in| mixed: {
+            if (taken == null or taken.?[0] != low or taken.?[1] != high) {
+                ends = .{ InSpace.of(stops[low].colour, in), InSpace.of(stops[high].colour, in) };
+                taken = .{ low, high };
+            }
+            break :mixed mixIn(in, mixing.hue, ends[0], ends[1], (t - low_offset) / (high_offset - low_offset));
+        } else if (linear)
             mix(blend.linearColour(stops[low].colour), blend.linearColour(stops[high].colour), (t - low_offset) / (high_offset - low_offset))
         else
             mix(stops[low].colour, stops[high].colour, (t - low_offset) / (high_offset - low_offset));
@@ -104,6 +167,48 @@ fn offsetOf(stop: vector.Stop, before: f32) f32 {
 
 fn channel(v: f32) f32 {
     return if (v > 0) @min(v, 1) else 0;
+}
+
+test "a ramp mixed in a space: premultiplied, in Oklab and OkLCh, a grey taking the other's hue" {
+    var ramp: Ramp = undefined;
+    // Red to transparent: premultiplied, the red stays red as it fades;
+    // as written it turns dark on the way.
+    const fade = [_]vector.Stop{ .{ .offset = 0, .colour = red }, .{ .offset = 1, .colour = .{ .a = 0 } } };
+    fillRamp(&ramp, &fade, .{ .space = vector.SPACE_SRGB });
+    try testing.expectApproxEqAbs(@as(f32, 255), ramp[128].r, 0.5);
+    try testing.expectApproxEqAbs(@as(f32, 0.498), ramp[128].a, 0.01);
+    fillRamp(&ramp, &fade, .{});
+    try testing.expectApproxEqAbs(@as(f32, 127.5), ramp[128].r, 1);
+
+    // Red to blue in Oklab: half way is CSS's color-mix(in oklab, red,
+    // blue), rgb(140.4, 83.4, 162.1) in sRGB.
+    const two = [_]vector.Stop{ .{ .offset = 0, .colour = red }, .{ .offset = 1, .colour = blue } };
+    var mid = mixIn(vector.SPACE_OKLAB, vector.HUE_SHORTER, InSpace.of(red, vector.SPACE_OKLAB), InSpace.of(blue, vector.SPACE_OKLAB), 0.5);
+    try testing.expectApproxEqAbs(@as(f32, 140.4 / 255.0), mid.r, 0.004);
+    try testing.expectApproxEqAbs(@as(f32, 83.4 / 255.0), mid.g, 0.004);
+    try testing.expectApproxEqAbs(@as(f32, 162.1 / 255.0), mid.b, 0.004);
+    fillRamp(&ramp, &two, .{ .space = vector.SPACE_OKLAB });
+    try testing.expectEqual(@as(f32, 255), ramp[0].r);
+    try testing.expectEqual(@as(f32, 255), ramp[255].b);
+
+    // In OkLCh the shorter way from red (29 degrees) to blue (264) goes
+    // down through magenta; the longer way up through green.
+    const shorter = mixIn(vector.SPACE_OKLCH, vector.HUE_SHORTER, InSpace.of(red, vector.SPACE_OKLCH), InSpace.of(blue, vector.SPACE_OKLCH), 0.5);
+    const longer = mixIn(vector.SPACE_OKLCH, vector.HUE_LONGER, InSpace.of(red, vector.SPACE_OKLCH), InSpace.of(blue, vector.SPACE_OKLCH), 0.5);
+    try testing.expect(shorter.b > shorter.g and shorter.r > shorter.g);
+    try testing.expect(longer.g > longer.b);
+
+    // White to blue in OkLCh: white has no hue, so the way is blue's all
+    // along - no other hue on it.
+    const white = vector.Colour{ .r = 1, .g = 1, .b = 1 };
+    mid = mixIn(vector.SPACE_OKLCH, vector.HUE_SHORTER, InSpace.of(white, vector.SPACE_OKLCH), InSpace.of(blue, vector.SPACE_OKLCH), 0.5);
+    const hue_mid = space.fromSrgb(vector.SPACE_OKLCH, .{ @max(mid.r, 0), @max(mid.g, 0), @max(mid.b, 0) })[2];
+    try testing.expectApproxEqAbs(space.fromSrgb(vector.SPACE_OKLCH, .{ 0, 0, 1 })[2], hue_mid, 3);
+
+    // A space past the last is sRGB's; a paint without the flag mixes as
+    // before.
+    try testing.expectEqual(@as(?u32, vector.SPACE_SRGB), Mixing.of(&.{ .flags = vector.PAINTF_SPACE, .space = 99 }).space);
+    try testing.expectEqual(Mixing{ .linear = true }, Mixing.of(&.{ .flags = vector.PAINTF_LINEARRGB, .space = vector.SPACE_OKLAB }));
 }
 
 fn mix(a: vector.Colour, b: vector.Colour, t: f32) vector.Colour {
@@ -228,14 +333,14 @@ const blue = vector.Colour{ .b = 1 };
 test "a ramp holds its ends past the first and last stops, and mixes between" {
     var ramp: Ramp = undefined;
     const stops = [_]vector.Stop{ .{ .offset = 0.25, .colour = red }, .{ .offset = 0.75, .colour = blue } };
-    fillRamp(&ramp, &stops, false);
+    fillRamp(&ramp, &stops, .{});
     try testing.expectEqual(@as(f32, 255), ramp[0].r);
     try testing.expectEqual(@as(f32, 255), ramp[60].r);
     try testing.expectEqual(@as(f32, 255), ramp[255].b);
     try testing.expectApproxEqAbs(@as(f32, 127.5), ramp[128].r, 1.5);
     // A stop before the one before it is moved up to it: a step.
     const step = [_]vector.Stop{ .{ .offset = 0.5, .colour = red }, .{ .offset = 0.2, .colour = blue } };
-    fillRamp(&ramp, &step, false);
+    fillRamp(&ramp, &step, .{});
     try testing.expectEqual(@as(f32, 255), ramp[127].r);
     try testing.expectEqual(@as(f32, 255), ramp[128].b);
 }
