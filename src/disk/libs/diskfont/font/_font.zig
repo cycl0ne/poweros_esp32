@@ -46,6 +46,26 @@
 //! the size was made, under the load lock. An outline without such
 //! tables, and every outline while the library is not to be had, draws
 //! a glyph for each character.
+//!
+//! **A face of a family is a size too** (since 1.17). Asked by its
+//! weight, width and slant (`DFA_` tags), it is made from the outline of
+//! the face CSS takes (`outline/_face.zig`), at whole rows or at an em,
+//! and described by the same tags as it is drawn (`TextFont.tags`): the
+//! record keeps them, and graphics weighs them, so `OpenFont` finds the
+//! face by its description and no plain request is answered with it. Its
+//! hooks render and shape at the size it was made at, and its fallbacks
+//! are faces like it, at its size.
+//!
+//! **A face renders nothing ahead** (since 1.18): its image holds its
+//! missing glyph alone, and its hook makes each glyph the first time a
+//! text wants it. A page asks for faces at many sizes and draws a few
+//! dozen characters in each, and a face's fallbacks - one for each
+//! family of the list, at each size - for what the face lacks, a few
+//! characters if any: an image of `outline_ranges` is a thousand glyphs
+//! made for each. Only a request by tags is answered with a face, and
+//! such a request draws through graphics, which asks the hook; a plain
+//! request - a program that reads a font's image itself - is given a
+//! size of the family's own, its image whole.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -62,6 +82,7 @@ const TextFont = graphics.TextFont;
 const _base = @import("../diskfont_base.zig");
 const DiskfontBase = _base.DiskfontBase;
 const _outline = @import("../outline/_outline.zig");
+const _face = @import("../outline/_face.zig");
 const opendiskfont = @import("opendiskfont.zig");
 const font_prefs = sdk.prefs.font;
 
@@ -83,12 +104,23 @@ pub const DiskFont = extern struct {
     /// What `font.shape` points at when the outline has layout tables:
     /// graphics calls `shapeText` through it.
     shaper: utility.Hook = .{},
-    /// How many of the outline's units the size's rows are: its
-    /// ascender less its descender. Set with `shaper`.
-    span: i32 = 0,
+    /// What one of the outline's units is in pixels at the size, as
+    /// truetype.library scaled the image. Set with `shaper`.
+    scale: f32 = 0,
+    /// The size the outline is rendered at, in the form truetype.library
+    /// takes it: rows, or `TTSIZE_EM` and the em in 64ths of a pixel.
+    /// 0 for a size read from its file or scaled.
+    size: u32 = 0,
+    /// A face's description, which `font.tags` points at (since 1.17):
+    /// its weight, its width and its slant as drawn, its em, its place
+    /// on a variable font's axes.
+    face: [face_items]utility.TagItem = @splat(.{}),
     /// The family's name, "spleen.font"; `font.node.name` points here.
     name: [MAXFONTNAME]u8 = @splat(0),
 };
+
+/// How many tags describe a face, the last `TAG_DONE`.
+const face_items = 7;
 
 comptime {
     // The image starts right after the record, and wants 4-byte alignment.
@@ -126,13 +158,14 @@ pub fn recordOf(font: *TextFont) *DiskFont {
 }
 
 /// A font's own description, as it is opened again: its name, height,
-/// drawn styles, and its flags with where it came from.
+/// drawn styles, its flags with where it came from, and its tags.
 pub fn attrOf(font: *const TextFont) graphics.TextAttr {
     return .{
         .name = font.node.name orelse "",
         .y_size = font.image.height,
         .style = font.image.style,
         .flags = font.image.flags | font.flags,
+        .tags = font.tags,
     };
 }
 
@@ -189,9 +222,16 @@ fn freeRecord(dfb: *DiskfontBase, record: *DiskFont) void {
 /// for good. It falls back to nothing, so the chain ends with it,
 /// whatever the list names after it.
 ///
+/// A face's fallbacks are faces too (since 1.17): of each family the
+/// face nearest the weight, the width and the slant the record is drawn
+/// in, made at the record's size - at its em, whatever line the
+/// family's own ascender and descender make there. A family of bitmaps
+/// alone is opened at the record's height, as for any other font.
+///
 /// INPUTS:
 /// - `dfb` - the library.
-/// - `record` - the record, its name and image set, on no list yet.
+/// - `record` - the record, its name, image, size and tags set, on no
+///   list yet.
 ///
 /// RESULT:
 /// The font, open: the caller closes it once the record is on the
@@ -214,13 +254,27 @@ fn fallbackOf(dfb: *DiskfontBase, record: *const DiskFont) ?*TextFont {
         if (dfb.utility_base.Stricmp(family, fallbackName(dfb, index)) == 0) first = index + 1;
     }
     const height = record.font.image.height;
+    const ub = dfb.utility_base;
+    const described = record.font.tags;
+    const like = _face.Asked{
+        .weight = @intCast(@max(1, @min(1000, ub.GetTagData(diskfont.DFA_Weight, 400, described)))),
+        .stretch = @intCast(@max(1, @min(65535, ub.GetTagData(diskfont.DFA_Stretch, 1000, described)))),
+        .italic = ub.GetTagData(diskfont.DFA_Italic, 0, described) != 0,
+    };
     var next: ?*TextFont = null;
     index = dfb.fallback_count;
     while (index > first) {
         index -= 1;
         const want = graphics.TextAttr{ .name = fallbackName(dfb, index), .y_size = height };
-        const font = opendiskfont.openFamily(dfb, &want, want.name) orelse continue;
-        if (font.image.height != height or !stays(dfb, font)) {
+        const opened = if (described != null)
+            opendiskfont.openFamilyFace(dfb, want.name, &like, record.size, height)
+        else
+            opendiskfont.openFamily(dfb, &want, want.name);
+        const font = opened orelse continue;
+        // A face made at the record's size sits on the record's line,
+        // whatever its own.
+        const lined = font.image.height == height or (described != null and font.tags != null);
+        if (!lined or !stays(dfb, font)) {
             gb.CloseFont(font);
             continue;
         }
@@ -343,7 +397,7 @@ pub fn loadSize(dfb: *DiskfontBase, dir: ?*dos.FileLock, path: [*:0]const u8, na
 /// is first drawn (`makeGlyph`). A character the outline lacks is looked
 /// for in the font's fallbacks; one they lack too is drawn as its base
 /// letter if it is a Latin, Greek or Cyrillic letter, and as the font's
-/// missing glyph if not.
+/// missing glyph if not. A face holds none of them (`renderHeld`).
 const outline_ranges = [_]truetype.CodeRange{
     .{ .first = 0x0020, .last = 0x007E }, // ASCII
     .{ .first = 0x00A0, .last = 0x036F }, // Latin-1, Latin Extended-A and -B, IPA, spacing modifiers, combining marks
@@ -358,12 +412,8 @@ const outline_ranges = [_]truetype.CodeRange{
 
 /// A size made from one of a family's outlines, `rows` tall: the outline
 /// taken from the library's open ones (its font file read and opened by
-/// truetype.library, at the entry's place on its axes, the first time),
-/// the characters of `outline_ranges` rendered into the image, which is
-/// in the styles the entry says, the outline kept with the record for the
-/// glyphs the image lacks and - where it has layout tables and
-/// truetypeshaping.library opens - for shaping the font's text, and the
-/// font added and opened. The caller holds the load lock.
+/// truetype.library, at the entry's place on its axes, the first time)
+/// and rendered (`renderHeld`). The caller holds the load lock.
 ///
 /// INPUTS:
 /// - `dfb` - the library.
@@ -376,11 +426,74 @@ const outline_ranges = [_]truetype.CodeRange{
 /// RESULT:
 /// The font, open, or null if the outline cannot be read or rendered.
 pub fn renderOutline(dfb: *DiskfontBase, path: *const [256:0]u8, contents: *const Contents, entry: *const fontfile.FontContents, name: [*:0]const u8, rows: u32) ?*TextFont {
-    const sys = dfb.sys_base;
     const held = _outline.openEntry(dfb, path, contents, entry) orelse return null;
+    return renderHeld(dfb, held, name, rows, false);
+}
+
+/// A size of a face (since 1.17), made from `held` at `size`: the one
+/// made already, opened again, or `held` rendered and the size described
+/// by its tags as it is drawn (`describe`). The caller holds the load
+/// lock, and `held` once for this call: the size made keeps it, and one
+/// found gives it back.
+///
+/// INPUTS:
+/// - `dfb` - the library.
+/// - `held` - the face's outline, as `_face.openNearest` opened it.
+/// - `name` - the family's name, which the size is called by.
+/// - `size` - rows, or `TTSIZE_EM` and the em in 64ths of a pixel.
+///
+/// RESULT:
+/// The font, open, or null if the outline cannot be rendered at the
+/// size.
+pub fn faceAt(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const u8, size: u32) ?*TextFont {
+    var at = dfb.fonts.first();
+    while (at) |node| : (at = node.next()) {
+        const record: *DiskFont = @fieldParentPtr("link", node);
+        if (record.outline != held or record.size != size or record.font.tags == null) continue;
+        if (!calledSo(record, name)) continue;
+        _outline.close(held);
+        // Its own description weighs perfectly against it.
+        const attr = attrOf(&record.font);
+        return dfb.graphics_base.OpenFont(&attr);
+    }
+    return renderHeld(dfb, held, name, size, true);
+}
+
+/// Whether a record is called `name`, as far as its name holds it.
+fn calledSo(record: *const DiskFont, name: [*:0]const u8) bool {
+    var i: usize = 0;
+    while (i < MAXFONTNAME - 1) : (i += 1) {
+        if (record.name[i] != name[i]) return false;
+        if (name[i] == 0) return true;
+    }
+    return true;
+}
+
+/// A size made from `held`, an outline the caller holds once for it, at
+/// `size`: the characters of `outline_ranges` rendered into the image -
+/// none for a face, whose hook makes every glyph -, which is in the
+/// styles the outline's entry says, the outline kept
+/// with the record for the glyphs the image lacks and - where it has
+/// layout tables and truetypeshaping.library opens - for shaping the
+/// font's text, the size described as a face when `faced`, and the font
+/// added and opened. The caller holds the load lock.
+///
+/// INPUTS:
+/// - `dfb` - the library.
+/// - `held` - the outline; given back if the size is not made.
+/// - `name` - the family's name.
+/// - `size` - rows, or `TTSIZE_EM` and the em in 64ths of a pixel.
+/// - `faced` - whether the size is a face asked by its tags.
+///
+/// RESULT:
+/// The font, open, or null if the outline cannot be rendered.
+fn renderHeld(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const u8, size: u32, faced: bool) ?*TextFont {
+    const sys = dfb.sys_base;
     // Open: the outline was opened through it.
     const tb = dfb.truetype_base.?;
-    const image = tb.RenderFontImage(held.outline, rows, &outline_ranges, outline_ranges.len) orelse {
+    // A face makes nothing ahead: its hook makes what its texts want.
+    const ahead: []const truetype.CodeRange = if (faced) &.{} else &outline_ranges;
+    const image = tb.RenderFontImage(held.outline, size, ahead.ptr, @intCast(ahead.len)) orelse {
         _outline.close(held);
         return null;
     };
@@ -401,17 +514,56 @@ pub fn renderOutline(dfb: *DiskfontBase, path: *const [256:0]u8, contents: *cons
     }
     record.font.flags = graphics.FPF_DISKFONT;
     record.outline = held;
-    record.hook = .{ .entry = &makeGlyph, .data = dfb };
+    record.size = size;
     // Set before graphics has the font, and never again.
+    if (faced) describe(record);
+    record.hook = .{ .entry = &makeGlyph, .data = dfb };
     record.font.render = &record.hook;
     if (hasLayout(tb, held.outline) and shaper(dfb) != null) {
         var metrics = truetype.FontMetrics{};
         tb.FontMetrics(held.outline, &metrics);
-        record.span = metrics.ascender - metrics.descender;
+        record.scale = scaleOf(&metrics, size);
         record.shaper = .{ .entry = &shapeText, .data = dfb };
-        if (record.span > 0) record.font.shape = &record.shaper;
+        if (record.scale > 0) record.font.shape = &record.shaper;
     }
     return addAndOpen(dfb, record);
+}
+
+/// A size made of a face described by its tags as it is drawn: the
+/// weight, the width and the slant of its outline's entry, its em when
+/// it was made at one, and its place on a variable font's axes, which
+/// the outline the record holds keeps for it.
+fn describe(record: *DiskFont) void {
+    const held = record.outline.?;
+    const entry = _outline.entryOf(held);
+    const ignored = utility.TagItem{ .tag = utility.TAG_IGNORE, .data = 0 };
+    const em = record.size & truetype.TTSIZE_EM != 0;
+    const axes = entry.axis_count != 0;
+    record.face = .{
+        .{ .tag = diskfont.DFA_Weight, .data = fontfile.weightOf(entry) },
+        .{ .tag = diskfont.DFA_Stretch, .data = fontfile.stretchOf(entry) },
+        .{ .tag = diskfont.DFA_Italic, .data = @intFromBool(held.style & graphics.FSF_ITALIC != 0) },
+        if (em) utility.TagItem{ .tag = diskfont.DFA_Em, .data = record.size & ~truetype.TTSIZE_EM } else ignored,
+        if (axes) utility.TagItem{ .tag = diskfont.DFA_Axes, .data = @intFromPtr(&entry.axes) } else ignored,
+        if (axes) utility.TagItem{ .tag = diskfont.DFA_AxisCount, .data = entry.axis_count } else ignored,
+        .{ .tag = utility.TAG_DONE, .data = 0 },
+    };
+    record.font.tags = &record.face;
+}
+
+/// What one of an outline's units is in pixels at `size`, as
+/// truetype.library scales it: the em over the units of an em, or the
+/// rows over the ascender less the descender; 0 for an outline that
+/// says neither.
+fn scaleOf(metrics: *const truetype.FontMetrics, size: u32) f32 {
+    if (size & truetype.TTSIZE_EM != 0) {
+        if (metrics.units_per_em == 0) return 0;
+        const em: f32 = @floatFromInt(size & ~truetype.TTSIZE_EM);
+        return em / (64 * @as(f32, @floatFromInt(metrics.units_per_em)));
+    }
+    const span = metrics.ascender - metrics.descender;
+    if (span <= 0) return 0;
+    return @as(f32, @floatFromInt(size)) / @as(f32, @floatFromInt(span));
 }
 
 /// Whether an outline has a table a text is shaped by: glyphs replaced
@@ -425,8 +577,8 @@ fn hasLayout(tb: *sdk.interface.truetype.TrueTypeBase, outline: *truetype.Outlin
 }
 
 /// The `render` hook of a size made from an outline: one glyph the
-/// image lacks, rendered at the size's height into the room graphics
-/// gives.
+/// image lacks, rendered at the size the image was made at - rows or an
+/// em - into the room graphics gives.
 ///
 /// It runs on whichever task draws or measures, under graphics' lock of
 /// the font's kept glyphs, so it waits for nothing: no lock of the
@@ -449,7 +601,8 @@ fn makeGlyph(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) cal
     const dfb: *DiskfontBase = @ptrCast(@alignCast(hook.data orelse return graphics.GLYPH_NONE));
     const font: *TextFont = @ptrCast(@alignCast(object orelse return graphics.GLYPH_NONE));
     const request: *graphics.GlyphRequest = @ptrCast(@alignCast(message orelse return graphics.GLYPH_NONE));
-    const held = recordOf(font).outline orelse return graphics.GLYPH_NONE;
+    const record = recordOf(font);
+    const held = record.outline orelse return graphics.GLYPH_NONE;
     const tb = dfb.truetype_base orelse return graphics.GLYPH_NONE;
 
     var number = request.which;
@@ -460,7 +613,7 @@ fn makeGlyph(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) cal
         if (number == 0) return graphics.GLYPH_NONE;
     }
     var image = truetype.GlyphImage{ .pixels = request.pixels, .room = request.room };
-    const answer = tb.RenderGlyph(held.outline, number, font.image.height, &image);
+    const answer = tb.RenderGlyph(held.outline, number, record.size, &image);
     request.size = image.size;
     request.kind = image.kind;
     request.glyph = image.glyph;
@@ -482,7 +635,7 @@ comptime {
 /// The `shape` hook of a size made from an outline with layout tables:
 /// one text as the glyphs truetypeshaping.library's `ShapeText` makes
 /// of it, in the default language with the features that are on by
-/// themselves, placed in pixels at the size's height.
+/// themselves, placed in pixels at the size the image was made at.
 ///
 /// The shaper writes its glyphs into the request's own room - one of
 /// its glyphs is no larger than one of the answer's - and they are
@@ -530,7 +683,7 @@ fn shapeText(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) cal
     }
     if (answer != truetypeshaping.TTS_OK or run.count > request.room) return graphics.SHAPE_LATER;
 
-    const scale = @as(f32, @floatFromInt(font.image.height)) / @as(f32, @floatFromInt(record.span));
+    const scale = record.scale;
     const text = request.text[0..request.length];
     // A glyph that stands for several characters, whose places between
     // them the font names, is answered with a space behind it for each

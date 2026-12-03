@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: MIT
+//! Positioned boxes (CSS 2's 9.3.1, 9.4.3 and 10.1; 10.3.7, 10.3.8,
+//! 10.6.4 and 10.6.5; CSS Position 3).
+//!
+//! **Relatively**, a box is laid out where the flow puts it and moved by
+//! its insets: `left` over `right`, `top` over `bottom` - `right` over
+//! `left` where its containing block runs right to left -, a percentage
+//! of its containing block's width across and of its height down, where
+//! that is known (`relative`).
+//!
+//! **Absolutely**, a box is taken out of the flow. Where it is met as
+//! its container is laid out - the block it is in, at the place it
+//! would have had: its static position - it is put aside (`wait`), and
+//! it is laid out once its containing block is: the padding box of its
+//! nearest positioned ancestor, of the parts of an inline one put end
+//! to end, or the initial containing block - the viewport at the top of
+//! the page; one `fixed`, the viewport, which it keeps to as the page is
+//! scrolled (`paint.zig`). Its width and its place across come from
+//! CSS 2's 10.3.7 - 10.3.8 for a picture -, its height and its place
+//! down from 10.6.4 and 10.6.5: what its insets, width and margins
+//! leave, an `auto` width as wide as its content asks within the room
+//! (shrink to fit), an `auto` height as high as its content, a side
+//! neither inset gives at its static position. It begins a formatting
+//! context of its own. Its place is kept, as every box's, in the border
+//! box of the box it is in in the tree.
+//!
+//! **Sticky**, a box is laid out as one that is not positioned; how far
+//! it is moved is a matter of how far its scroll container is scrolled
+//! when it is drawn (`paint.zig`).
+
+const std = @import("std");
+const css = @import("sdk").css;
+const box_mod = @import("box.zig");
+const flow = @import("flow.zig");
+const memory_mod = @import("../memory.zig");
+
+const Box = box_mod.Box;
+const Layout = flow.Layout;
+const Error = memory_mod.Error;
+const top = box_mod.top;
+const right = box_mod.right;
+const bottom = box_mod.bottom;
+const left = box_mod.left;
+
+/// A box positioned absolutely, put aside until its containing block is
+/// laid out.
+pub const Waiting = struct {
+    box: *Box,
+    /// The box its static position is in: the block it was met in.
+    container: *Box,
+    /// Its static position: where the top left of its margin box would
+    /// have been in the flow, from the top left of the container's
+    /// border box; for a containing block that runs right to left, `x`
+    /// is where its right edge would have been.
+    x: i32,
+    y: i32,
+    /// Its containing block's box: its nearest positioned ancestor, or
+    /// one that holds what is positioned inside it; null for the initial
+    /// containing block, or the viewport.
+    cb: ?*Box,
+    /// Where its static position is an area rather than a point (`x`,
+    /// `y` its top left): a flex container's content box.
+    area: ?Area = null,
+};
+
+/// Where a box goes along one side of an area: at its start - its left
+/// or top -, in its middle, or at its end.
+pub const Share = enum { start, center, end };
+
+/// The area a box positioned absolutely is put in at its static
+/// position: a flex container's content box, where the container's only
+/// item would go (CSS Flexbox 1's 4.1) - its margin box `across` and
+/// `down` in it. Where its alignment is `safe`, `safe_across` and
+/// `safe_down` say where it goes when it is larger than the room it
+/// has in its containing block: from the area's start to the block's
+/// end, from the block's start to the area's end, or about the area's
+/// middle as far as the block lets it reach each way alike (Blink's
+/// static positions, CSS Position 3's 4.1).
+pub const Area = struct {
+    width: i32,
+    height: i32,
+    across: Share = .start,
+    down: Share = .start,
+    safe_across: ?Share = null,
+    safe_down: ?Share = null,
+
+    /// Where a margin box `outer` long goes along one side: the area at
+    /// `at`, `size` long, in a frame `frame` long.
+    fn place(share: Share, safe: ?Share, at: i32, size: i32, frame: i32, outer: i32) i32 {
+        if (safe) |fallback| {
+            var lo: i32 = 0;
+            var hi: i32 = frame;
+            switch (share) {
+                .start => lo = at,
+                .end => hi = at + size,
+                .center => {
+                    const mid = at + @divTrunc(size, 2);
+                    const half = @max(0, @min(mid, frame - mid));
+                    lo = mid - half;
+                    hi = mid + half;
+                },
+            }
+            if (outer > hi - lo) return if (fallback == .end) hi - outer else lo;
+        }
+        return switch (share) {
+            .start => at,
+            .center => at + @divTrunc(size - outer, 2),
+            .end => at + size - outer,
+        };
+    }
+};
+
+/// Whether a box is the containing block of the boxes positioned
+/// absolutely inside it (CSS Position 3's 2.1, CSS Transforms 1).
+fn holdsAbsolute(b: *const Box) bool {
+    return b.flags.positioned or holdsFixed(b) or b.style.layout.will_change.absolute_container;
+}
+
+/// Whether a box is the containing block of those positioned `fixed`
+/// inside it: a transform, a filter, `will-change` naming one.
+fn holdsFixed(b: *const Box) bool {
+    return b.style.box.transform_count > 0 or b.style.box.filter_count > 0 or b.style.layout.will_change.fixed_container;
+}
+
+/// A box positioned absolutely, met as `container` is laid out, its
+/// static position (`x`, `y`) there: put aside for its containing block.
+pub fn wait(l: *Layout, box: *Box, container: *Box, x: i32, y: i32) Error!void {
+    box.x = x;
+    box.y = y;
+    try l.waiting.append(l.memory, .{ .box = box, .container = container, .x = x, .y = y, .cb = containingBlockOf(box) });
+}
+
+/// The box whose padding box is the containing block of a box
+/// positioned absolutely or `fixed`: null for the initial containing
+/// block, or the viewport.
+pub fn containingBlockOf(box: *const Box) ?*Box {
+    var at = box.parent;
+    while (at) |a| : (at = a.parent) {
+        if (a.kind == .text) continue;
+        const holds = if (box.out == .fixed) holdsFixed(a) else holdsAbsolute(a);
+        if (holds) return a;
+    }
+    return null;
+}
+
+/// The boxes put aside from `mark` on that wait for `cb`, laid out now
+/// that it is: those whose containing block it is, and those whose
+/// containing block is an inline box on its lines (`lines`). The last
+/// put aside of a box laid out twice is the one taken.
+pub fn layOutWaiting(l: *Layout, cb: *Box, mark: usize, lines: bool) Error!void {
+    var i = l.waiting.len;
+    while (i > mark) {
+        i -= 1;
+        const w = l.waiting.items()[i];
+        const mine = if (w.cb) |c| c == cb or (lines and c.kind == .@"inline" and containerOf(c) == cb) else false;
+        if (!mine) continue;
+        l.waiting.orderedRemove(i);
+        // A box put aside again later was taken already.
+        var seen = false;
+        for (l.waiting.items()[mark..]) |other| {
+            if (other.box == w.box and other.cb == w.cb) seen = true;
+        }
+        if (seen) continue;
+        try layOut(l, w);
+    }
+}
+
+/// Those whose containing block is the initial one or the viewport, or
+/// the root: laid out after the root, which is placed.
+pub fn layOutAtRoot(l: *Layout, root: *Box) Error!void {
+    var i = l.waiting.len;
+    while (i > 0) {
+        i -= 1;
+        const w = l.waiting.items()[i];
+        if (w.cb != null and w.cb != root) continue;
+        l.waiting.orderedRemove(i);
+        var seen = false;
+        for (l.waiting.items()) |other| {
+            if (other.box == w.box) seen = true;
+        }
+        if (seen) continue;
+        try layOut(l, w);
+    }
+    l.waiting.clear();
+}
+
+/// The nearest box above `b` that is not an inline box: the one whose
+/// border box its place is kept in.
+pub fn containerOf(b: *const Box) ?*Box {
+    var at = b.parent;
+    while (at) |a| : (at = a.parent) {
+        if (a.kind != .@"inline" and a.kind != .text) return a;
+    }
+    return null;
+}
+
+/// Where the border box of `b` is in that of `ancestor`, a box above it
+/// that is not inline: its place and those of the boxes between; in the
+/// page, with the root's place, for no ancestor.
+pub fn originIn(b: *const Box, ancestor: ?*const Box) [2]i32 {
+    var x: i32 = 0;
+    var y: i32 = 0;
+    var at: ?*const Box = b;
+    while (at) |a| : (at = a.parent) {
+        if (ancestor != null and a == ancestor.?) break;
+        if (a.kind == .@"inline" or a.kind == .text) continue;
+        x += a.x;
+        y += a.y;
+    }
+    return .{ x, y };
+}
+
+/// The rectangle a box positioned in `cb` is placed in, and the box it
+/// is kept in: x, y, width and height, from the top left of `anchor`'s
+/// border box - the page's for none.
+const Frame = struct {
+    anchor: ?*const Box,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    rtl: bool,
+};
+
+fn frameOf(l: *Layout, cb: ?*Box) Frame {
+    const c = cb orelse return .{ .anchor = null, .x = 0, .y = 0, .width = l.viewport_width, .height = l.viewport_height, .rtl = if (l.root) |r| r.style.text.direction == .rtl else false };
+    const rtl = c.style.text.direction == .rtl;
+    if (c.kind == .@"inline") {
+        // The parts of the inline box on its lines, put end to end: from
+        // the padding box of the first to that of the last.
+        const block = containerOf(c) orelse return .{ .anchor = null, .x = 0, .y = 0, .width = 0, .height = 0, .rtl = rtl };
+        const ls = block.lines orelse return .{ .anchor = block, .x = 0, .y = 0, .width = 0, .height = 0, .rtl = rtl };
+        var x0: i32 = std.math.maxInt(i32);
+        var y0: i32 = std.math.maxInt(i32);
+        var x1: i32 = std.math.minInt(i32);
+        var y1: i32 = std.math.minInt(i32);
+        const cx = block.border[left] + block.padding[left];
+        const cy = block.border[top] + block.padding[top];
+        for (ls.lines) |ln| {
+            for (ls.fragments[ln.first..][0..ln.count]) |f| {
+                if (f.kind != .box or ls.items[f.item].box != c) continue;
+                const fx = cx + f.x + (if (f.left_edge) c.border[left] else 0);
+                const fy = cy + ln.top + f.y + c.border[top];
+                const fr = cx + f.x + f.width - (if (f.right_edge) c.border[right] else 0);
+                const fb = cy + ln.top + f.y + f.height - c.border[bottom];
+                x0 = @min(x0, fx);
+                y0 = @min(y0, fy);
+                x1 = @max(x1, fr);
+                y1 = @max(y1, fb);
+            }
+        }
+        if (x0 > x1) return .{ .anchor = block, .x = cx, .y = cy, .width = 0, .height = 0, .rtl = rtl };
+        return .{ .anchor = block, .x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0, .rtl = rtl };
+    }
+    return .{
+        .anchor = c,
+        .x = c.border[left],
+        .y = c.border[top],
+        .width = @max(0, c.width - c.border[left] - c.border[right]),
+        .height = @max(0, c.height - c.border[top] - c.border[bottom]),
+        .rtl = rtl,
+    };
+}
+
+/// An inset - `top`, `right`, `bottom` or `left` - of `basis`; null for
+/// `auto`.
+fn insetOf(l: *Layout, size: css.Size, basis: ?i32) ?i32 {
+    if (size.kind != .length_percentage) return null;
+    if (size.value.kind != .length and basis == null) return null;
+    return l.length(size.value, basis orelse 0);
+}
+
+/// How far a box positioned relatively is moved, its containing block
+/// `width` across and `height` down where that is known.
+pub fn relative(l: *Layout, box: *const Box, width: i32, height: ?i32, rtl: bool) [2]i32 {
+    const inset = box.style.position.inset;
+    const lx = insetOf(l, inset[left], width);
+    const rx = insetOf(l, inset[right], width);
+    const ty = insetOf(l, inset[top], height);
+    const by = insetOf(l, inset[bottom], height);
+    var dx: i32 = 0;
+    if (rtl) {
+        if (rx) |r| dx = -r else if (lx) |v| dx = v;
+    } else {
+        if (lx) |v| dx = v else if (rx) |r| dx = -r;
+    }
+    const dy: i32 = if (ty) |t| t else if (by) |b| -b else 0;
+    return .{ dx, dy };
+}
+
+/// A box positioned absolutely, laid out in its containing block and
+/// placed in its container.
+fn layOut(l: *Layout, w: Waiting) Error!void {
+    const box = w.box;
+    const frame = frameOf(l, w.cb);
+    const st = box.style;
+    const inset = st.position.inset;
+    const W = frame.width;
+    const H = frame.height;
+    flow.resolveEdges(l, box, W);
+    const bp_x = box.border[left] + box.border[right] + box.padding[left] + box.padding[right];
+    const bp_y = box.border[top] + box.border[bottom] + box.padding[top] + box.padding[bottom];
+    // The static position, in the frame.
+    const container_at = originIn(w.container, frame.anchor);
+    const static_x = container_at[0] + w.x - frame.x;
+    const static_y = container_at[1] + w.y - frame.y;
+    // The side it is at there: the start of the block it was met in
+    // (CSS 2's 10.3.7) - the left of an area it is put in.
+    const static_rtl = w.area == null and w.container.style.text.direction == .rtl;
+
+    const margins = st.edges.margin;
+    const ml_auto = margins[left].kind == .auto;
+    const mr_auto = margins[right].kind == .auto;
+    const mt_auto = margins[top].kind == .auto;
+    const mb_auto = margins[bottom].kind == .auto;
+    const l_in = insetOf(l, inset[left], W);
+    const r_in = insetOf(l, inset[right], W);
+    const t_in = insetOf(l, inset[top], H);
+    const b_in = insetOf(l, inset[bottom], H);
+
+    // --- across (10.3.7, 10.3.8) ---
+    var replaced_size: ?[2]i32 = null;
+    if (box.flags.replaced) replaced_size = flow.replacedSize(l, box, W, H, bp_x, bp_y);
+    var given_w: ?i32 = if (replaced_size) |s| s[0] else flow.specifiedSize(l, box, st.box.width, W, bp_x);
+    if (replaced_size == null and given_w == null) {
+        // A width of what it holds, and a table's: as wide as that, its
+        // margins then as if it were given (CSS Position 3's 4.4).
+        const ml: i32 = if (ml_auto) 0 else box.margin[left];
+        const mr: i32 = if (mr_auto) 0 else box.margin[right];
+        const room = W - (l_in orelse 0) - (r_in orelse 0) - ml - mr - bp_x;
+        if (flow.needsSizes(st.box.width)) {
+            given_w = flow.specified(l, box, st.box.width, W, bp_x, try flow.intrinsic(l, box), room + bp_x);
+        } else if (box.part == .wrapper and l_in != null and r_in != null) {
+            const sizes = try flow.intrinsic(l, box);
+            given_w = @min(@max(sizes.min, room), sizes.max);
+        }
+    }
+    // A ratio's width of its height: a height given, or one its insets
+    // stretch it to where its width is not stretched between its own
+    // (CSS Position 3's 4.4, CSS Sizing 4's 5.1) - no narrower than its
+    // content where its least width is `auto`.
+    const ratio = if (replaced_size == null) flow.ratioOf(box) else null;
+    var stretched_h: ?i32 = null;
+    if (ratio) |ra| {
+        if (given_w == null and st.box.width.kind == .auto) {
+            var from = flow.specifiedSize(l, box, st.box.height, H, bp_y);
+            if (from == null and st.box.height.kind == .auto and t_in != null and b_in != null and (l_in == null or r_in == null)) {
+                const mt: i32 = if (mt_auto) 0 else box.margin[top];
+                const mb: i32 = if (mb_auto) 0 else box.margin[bottom];
+                from = @max(0, H - t_in.? - b_in.? - mt - mb - bp_y);
+                stretched_h = from;
+            }
+            if (from) |h| {
+                const least_h = flow.specifiedSize(l, box, st.box.min_height, H, bp_y) orelse 0;
+                const most_h: ?i32 = if (st.box.max_height.kind != .none) flow.specifiedSize(l, box, st.box.max_height, H, bp_y) else null;
+                var held = h;
+                if (most_h) |m| held = @min(held, m);
+                held = @max(held, least_h);
+                var wide = ra.widthOf(held, bp_x, bp_y);
+                if (flow.ratioHoldsContent(box, st.box.min_width)) wide = @max(wide, (try flow.intrinsic(l, box)).min);
+                given_w = wide;
+            }
+        }
+    }
+    var across = try solveAcross(l, box, frame, given_w, l_in, r_in, ml_auto, mr_auto, static_x, static_rtl, bp_x);
+    if (replaced_size == null) {
+        var most: ?i32 = if (st.box.max_width.kind != .none) flow.specifiedSize(l, box, st.box.max_width, W, bp_x) else null;
+        var least = flow.specifiedSize(l, box, st.box.min_width, W, bp_x);
+        if (flow.transferredWidths(l, box, H)) |t| flow.withTransferred(&least, &most, t);
+        if (most) |m| {
+            if (across.width > m) {
+                given_w = m;
+                across = try solveAcross(l, box, frame, given_w, l_in, r_in, ml_auto, mr_auto, static_x, static_rtl, bp_x);
+            }
+        }
+        if (least) |m| {
+            if (across.width < m) {
+                given_w = m;
+                across = try solveAcross(l, box, frame, given_w, l_in, r_in, ml_auto, mr_auto, static_x, static_rtl, bp_x);
+            }
+        }
+    }
+
+    // Put in its area where no inset puts it.
+    if (w.area) |a| {
+        if (l_in == null and r_in == null) {
+            const outer = across.margin_left + across.width + bp_x + across.margin_right;
+            across.x = Area.place(a.across, a.safe_across, static_x, a.width, W, outer);
+        }
+    }
+
+    // --- its content, at that width; down (10.6.4, 10.6.5) ---
+    var forced: ?i32 = null;
+    const given_h: ?i32 = if (replaced_size) |s| s[1] else flow.specifiedSize(l, box, st.box.height, H, bp_y);
+    // A height of what it holds is not stretched between its insets; a
+    // ratio's only where its width was made of that: else its ratio makes
+    // it of its width.
+    if (given_h == null and t_in != null and b_in != null and replaced_size == null and !flow.needsSizes(st.box.height)) {
+        const mt: i32 = if (mt_auto) 0 else box.margin[top];
+        const mb: i32 = if (mb_auto) 0 else box.margin[bottom];
+        if (ratio == null) forced = @max(0, H - t_in.? - b_in.? - mt - mb - bp_y) else forced = stretched_h;
+    }
+    const saved_margin = box.margin;
+    if (forced != null and flow.needsSizes(st.box.max_height)) {
+        // At most as high as what it holds.
+        const waiting_mark = l.waiting.len;
+        _ = try flow.layoutBlock(l, box, .{ .width = across.width + bp_x, .exact = true, .percent_basis = W, .height = H, .rtl = st.text.direction == .rtl });
+        l.waiting.len = waiting_mark;
+        forced = @min(forced.?, box.height - bp_y);
+        box.margin = saved_margin;
+    }
+    _ = try flow.layoutBlock(l, box, .{
+        .width = across.width + bp_x,
+        .exact = true,
+        .percent_basis = W,
+        .height = H,
+        .forced_height = forced,
+        .rtl = st.text.direction == .rtl,
+    });
+    box.margin = saved_margin;
+    box.margin[left] = across.margin_left;
+    box.margin[right] = across.margin_right;
+    const h = box.height;
+    var mt: i32 = if (mt_auto) 0 else saved_margin[top];
+    var mb: i32 = if (mb_auto) 0 else saved_margin[bottom];
+    var y: i32 = 0;
+    if (t_in == null and b_in == null) {
+        y = static_y;
+        if (w.area) |a| y = Area.place(a.down, a.safe_down, static_y, a.height, H, mt + h + mb);
+    } else if (t_in == null) {
+        y = H - b_in.? - mb - h - mt;
+    } else {
+        y = t_in.?;
+        if (b_in != null and (mt_auto or mb_auto)) {
+            const left_over = H - t_in.? - b_in.? - h;
+            if (mt_auto and mb_auto) {
+                mt = @divTrunc(left_over, 2);
+                mb = left_over - mt;
+            } else if (mt_auto) {
+                mt = left_over - mb;
+            } else {
+                mb = left_over - mt;
+            }
+        }
+    }
+    box.margin[top] = mt;
+    box.margin[bottom] = mb;
+    // Placed in its container - the box its place is kept in -: the
+    // frame's place there, and its own in the frame.
+    const container_in_anchor = originIn(w.container, frame.anchor);
+    box.x = frame.x - container_in_anchor[0] + across.x + across.margin_left;
+    box.y = frame.y - container_in_anchor[1] + y + mt;
+}
+
+/// What CSS 2's 10.3.7 makes of a box positioned absolutely across its
+/// frame: its margin box's left edge from the frame's, its content width
+/// and its margins.
+const Across = struct { x: i32, width: i32, margin_left: i32, margin_right: i32 };
+
+fn solveAcross(l: *Layout, box: *Box, frame: Frame, width_in: ?i32, l_in: ?i32, r_in: ?i32, ml_auto: bool, mr_auto: bool, static_x: i32, static_rtl: bool, bp: i32) Error!Across {
+    const W = frame.width;
+    var ml: i32 = if (ml_auto) 0 else box.margin[left];
+    var mr: i32 = if (mr_auto) 0 else box.margin[right];
+    var left_v = l_in;
+    var right_v = r_in;
+    var width = width_in;
+    if (left_v == null and right_v == null and width == null) {
+        // Its static position on the side it starts at.
+        if (static_rtl) right_v = W - static_x else left_v = static_x;
+    } else if (left_v != null and right_v != null and width != null) {
+        const left_over = W - left_v.? - right_v.? - width.? - bp;
+        if (ml_auto and mr_auto) {
+            if (left_over >= 0) {
+                ml = @divTrunc(left_over, 2);
+                mr = left_over - ml;
+            } else if (frame.rtl) {
+                ml = left_over;
+                mr = 0;
+            } else {
+                ml = 0;
+                mr = left_over;
+            }
+        } else if (ml_auto) {
+            ml = left_over - mr;
+        } else if (mr_auto) {
+            mr = left_over - ml;
+        }
+        // Over-constrained: the end inset gives way.
+        const x = if (frame.rtl) W - right_v.? - mr - (width.? + bp) - ml else left_v.?;
+        return .{ .x = x, .width = width.?, .margin_left = ml, .margin_right = mr };
+    } else if (left_v == null and right_v == null) {
+        // A width given: its static position on its start side.
+        if (static_rtl) right_v = W - static_x else left_v = static_x;
+    }
+    if (width == null and left_v != null and right_v != null) {
+        // Between its insets.
+        width = @max(0, W - left_v.? - right_v.? - ml - mr - bp);
+    } else if (width == null) {
+        // Shrink to fit, in the room the inset given leaves.
+        const sizes = try flow.intrinsic(l, box);
+        const room = W - (left_v orelse 0) - (right_v orelse 0) - ml - mr - bp;
+        width = @min(@max(sizes.min, room), sizes.max);
+    }
+    const w = width.?;
+    const x = if (left_v) |v| v else W - right_v.? - mr - (w + bp) - ml;
+    return .{ .x = x, .width = w, .margin_left = ml, .margin_right = mr };
+}
+
+// --- sticky ---------------------------------------------------------------
+
+/// The boxes positioned `sticky` inside `box`, each told how it is held
+/// as its scroll container is scrolled (`Sticky`): where it is and
+/// where its containing block's content box is in the container's
+/// content, from the top left of its scrollport with nothing scrolled,
+/// and its insets, of its scrollport's size. The viewport is the scroll
+/// container of those in none (`viewport` wide and high).
+pub fn settleSticky(l: *Layout, box: *Box) Error!void {
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind == .text or c.kind == .line_break) continue;
+        if (c.style.layout.position == .sticky and c.out == .none and c.kind != .@"inline") try settleOne(l, c);
+        try settleSticky(l, c);
+    }
+}
+
+fn settleOne(l: *Layout, box: *Box) Error!void {
+    // Its scroll container: the nearest box above it that scrolls.
+    var scroller: ?*Box = null;
+    var at = box.parent;
+    while (at) |a| : (at = a.parent) {
+        if (a.flags.scrolls and a.scroll != null) {
+            scroller = a;
+            break;
+        }
+    }
+    var port = [4]i32{ 0, 0, l.viewport_width, l.viewport_height };
+    if (scroller) |s| {
+        const sp = s.scrollport();
+        const o = originIn(s, null);
+        port = .{ o[0] + sp[0], o[1] + sp[1], sp[2], sp[3] };
+    }
+    const own = originIn(box, null);
+    const cb = containerOf(box) orelse return;
+    const cbo = originIn(cb, null);
+    const s = l.pool.create(box_mod.Sticky) orelse return error.OutOfMemory;
+    s.* = .{
+        .scroller = scroller,
+        .x = own[0] - port[0],
+        .y = own[1] - port[1],
+        .width = box.width,
+        .height = box.height,
+        .cb_x = cbo[0] + cb.border[left] + cb.padding[left] - port[0],
+        .cb_y = cbo[1] + cb.border[top] + cb.padding[top] - port[1],
+        .cb_width = cb.contentWidth(),
+        .cb_height = cb.contentHeight(),
+    };
+    const inset = box.style.position.inset;
+    s.inset[top] = insetOf(l, inset[top], port[3]);
+    s.inset[bottom] = insetOf(l, inset[bottom], port[3]);
+    s.inset[left] = insetOf(l, inset[left], port[2]);
+    s.inset[right] = insetOf(l, inset[right], port[2]);
+    box.sticky = s;
+}
+
+/// How far a box positioned `sticky` is moved as its scroll container
+/// is scrolled now (CSS Position 3's 3.4): no nearer its scrollport's
+/// edges than its insets, as far as its containing block lets it go -
+/// the start side's inset over the end side's. The viewport, scrolled
+/// and as large as `viewport` says, is the container of one in none.
+pub fn stickyOffset(box: *const Box, viewport: [4]i32) [2]i32 {
+    const s = box.sticky orelse return .{ 0, 0 };
+    var scroll = [2]i32{ viewport[0], viewport[1] };
+    var port = [2]i32{ viewport[2], viewport[3] };
+    if (s.scroller) |sc| {
+        const st = sc.scroll orelse return .{ 0, 0 };
+        scroll = .{ st.x, st.y };
+        const sp = sc.scrollport();
+        port = .{ sp[2], sp[3] };
+    }
+    return .{
+        along(s.x, s.width, s.cb_x, s.cb_x + s.cb_width, scroll[0], port[0], s.inset[left], s.inset[right]),
+        along(s.y, s.height, s.cb_y, s.cb_y + s.cb_height, scroll[1], port[1], s.inset[top], s.inset[bottom]),
+    };
+}
+
+/// A sticky box's move along one side: its place `at` and length, its
+/// containing block from `from` to `to`, the scrollport `port` long and
+/// scrolled `scroll`, the insets at its start and end.
+fn along(at: i32, length: i32, from: i32, to: i32, scroll: i32, port: i32, start: ?i32, end: ?i32) i32 {
+    var d: i32 = 0;
+    if (end) |e| {
+        const limit = scroll + port - e;
+        if (at + length > limit) d = @min(0, @max(limit - (at + length), from - at));
+    }
+    if (start) |s| {
+        const limit = scroll + s;
+        if (at + d < limit) d = @max(d, @min(limit - at, to - (at + length)));
+    }
+    return d;
+}

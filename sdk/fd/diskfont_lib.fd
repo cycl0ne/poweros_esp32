@@ -12,8 +12,9 @@
 ##bias 4
 ##public
 /// The font nearest to `text_attr`: from memory, loaded from FONTS:, or
-/// scaled from another size unless FPF_DESIGNED is asked. Null if the
-/// font has no size that will do.
+/// scaled from another size unless FPF_DESIGNED is asked; with DFA_ tags
+/// the face CSS would take, at rows or at an em. Null if the font has no
+/// size that will do.
 ?*graphics.TextFont OpenDiskFont(*const graphics.TextAttr text_attr)
 /// Every font in memory and in FONTS: (flags AFF_*) into `buffer`: an
 /// AvailFontsHeader, the entries, their names. 0, or the bytes more it

@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+//! LayoutPage: a page laid out for a viewport.
+
+const sdk = @import("sdk");
+const html = sdk.html;
+const _base = @import("../html_base.zig");
+const HTMLBase = _base.HTMLBase;
+const _page = @import("_page.zig");
+
+/// A page styled and laid out for a viewport of `width` by `height`
+/// pixels.
+///
+/// SYNOPSIS:
+/// ```zig
+/// fn LayoutPage(hb: *HTMLBase, page: *html.Page, width: u32, height: u32) i32
+/// ```
+///
+/// SINCE: 1.1. LVO -84.
+///
+/// INPUTS:
+/// - `page`: what `CreatePageTagList` made.
+/// - `width`, `height`: the viewport, in pixels: what the page's root
+///   is as wide as, and what `vw`, `vh` and media queries are asked of.
+///
+/// RESULT:
+/// `HTML_OK`, or `HTMLERR_NOMEM` - the page then has nothing to draw
+/// and nothing to ask of until it is laid out again.
+///
+/// BEHAVIOR:
+/// Every element is styled by the cascade, through css.library, and
+/// made the boxes CSS makes of it; then the boxes are laid out - blocks
+/// down the page in normal flow, their margins collapsing, the text in
+/// lines broken where Unicode lets them, each line put at its side;
+/// floats at their sides, the lines beside them wrapped around their
+/// shapes; boxes positioned relatively, absolutely, fixed to the
+/// viewport or sticky; tables as CSS Tables 3 lays them out, with
+/// HTML's attributes; flex boxes as CSS Flexbox 1 does; a box whose
+/// overflow is not visible clipped, and given scroll bars where it
+/// scrolls - and what is drawn listed in the order CSS paints it,
+/// stacking context by stacking context. Each call styles the document
+/// as it is then, so a program that changed it - a node put in, an
+/// attribute set - lays the page out again to show the change; a box
+/// scrolled keeps where it was scrolled to.
+///
+/// Since 1.3 text reads in both directions (CSS Writing Modes 3's 2.4):
+/// where a block or a box in it reads from right to left, or its text
+/// has a letter that may, its characters are given their levels by
+/// Unicode's bidirectional algorithm - through truetypeshaping.library,
+/// with the controls `unicode-bidi` asks for -, and each line is put in
+/// the order it is drawn in as Blink puts it: its runs reversed by
+/// level, an inline box cut into a part for each stretch of the line
+/// that holds it together, its sides where CSS 2's 8.6 puts them; a run
+/// is measured in its direction. A line is put at its side, its indent
+/// and the mark of `text-overflow` or `block-ellipsis` at their sides,
+/// by its paragraph's direction - each paragraph's own by its first
+/// letter of a direction under `unicode-bidi: plaintext`.
+///
+/// An `<img>` is as large as its picture, a side the page gives the
+/// other by the picture's ratio, held in by `min-width` and `max-width`
+/// as CSS 2 holds a replaced element, on the baseline where it is
+/// inline. Its picture is fetched through the program's hook and made
+/// the first time it is laid out, and kept with the page. One that
+/// cannot be had is shown as the HTML standard says: its `alt` text in
+/// its place, else a box of the size the page gives it where the page
+/// gives both sides, else nothing.
+///
+/// A background's pictures are sized, placed, repeated and clipped as
+/// CSS Backgrounds 3 says, layer by layer, each fetched through the hook
+/// and made the first time a box that shows it is painted - one a
+/// `<link>`'s sheet names read against the sheet's address -, and kept
+/// with the page; one that cannot be had is not drawn. The canvas takes
+/// the root's background, or the body's where the root's is
+/// transparent and has no picture, placed as the root's would be. An
+/// inline box's parts on several lines are painted as one box cut up:
+/// its pictures run on from one part into the next.
+///
+/// CONTEXT:
+/// - Waits: yes, for a font to be loaded, for font.prefs to be read for
+///   the generic families, and for the program's hook to fetch a
+///   picture and datatypes.library to make it.
+/// - Interrupts: no.
+/// - Locks: none taken; the caller keeps other tasks off the page and
+///   its document.
+/// - Process: a Process, for the fonts that load from the disk and the
+///   datatypes that read pictures.
+///
+/// OWNERSHIP:
+/// What it lays out is the page's.
+///
+/// NOTES:
+/// A grid comes with a later revision; until then it is laid out as a
+/// block in normal flow. Text runs across the page only: the vertical
+/// writing modes come later. Without truetypeshaping.library a page's
+/// text keeps the order it is in, each line in its block's direction. A background `fixed` to the
+/// viewport is placed in it as the page is at its top, and one `local`
+/// to its box as `scroll`, until a later revision moves them as they
+/// scroll; gradients come with a later css.library, and until then a
+/// background that names one is passed over, as a browser passes over
+/// what it cannot read.
+///
+/// BUGS:
+/// None known.
+///
+/// SEE ALSO:
+/// `CreatePageTagList`, `PageSize`, `DrawPage`
+///
+/// EXAMPLES:
+/// ```zig
+/// if (hb.LayoutPage(page, window_width, window_height) != html.HTML_OK) return error.NoMemory;
+/// var width: u32 = 0;
+/// var height: u32 = 0;
+/// hb.PageSize(page, &width, &height);
+/// ```
+pub fn LayoutPage(hb: *HTMLBase, page: *html.Page, width: u32, height: u32) i32 {
+    _ = hb;
+    const h = _page.heldOf(page);
+    h.page.layOut(width, height) catch return html.HTMLERR_NOMEM;
+    return html.HTML_OK;
+}

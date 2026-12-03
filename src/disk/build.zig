@@ -222,6 +222,7 @@ const inner_modules = [_]struct { name: []const u8, source: []const u8 }{
     .{ .name = "raster", .source = "libs/facet/driver/cpu/raster/raster.zig" },
     .{ .name = "vector", .source = "libs/vector/draw/draw.zig" },
     .{ .name = "css", .source = "libs/css/style/style.zig" },
+    .{ .name = "html", .source = "libs/html/engine/engine.zig" },
     .{ .name = "v3d", .source = "libs/facet/driver/v3d/v3d.zig" },
     .{ .name = "jpegdecode", .source = "classes/datatypes/jpeg/decode.zig" },
     .{ .name = "filmsound", .source = "libs/videocodec/filmsound.zig" },
@@ -280,7 +281,7 @@ const tests = [_][]const u8{
     "commodities", "filmdt",      "watchdog",    "dttime",       "names",
     "axes",        "bands",       "vchiq",       "expunge",      "dtwrite",
     "btecho",      "btgatt",      "bthiddevice", "idle",         "powerbutton",
-    "alarm",       "inspector",   "except",
+    "alarm",       "inspector",   "htmltime",     "htmlview",     "except",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.
@@ -412,7 +413,9 @@ const modules = [_]Program{
     .{ .disk = "libs/truetype.library", .source = "libs/truetype/truetype.zig", .name = "truetype.library", .set = .gui },
     .{ .disk = "libs/truetypeshaping.library", .source = "libs/truetypeshaping/truetypeshaping.zig", .name = "truetypeshaping.library", .set = .gui },
     .{ .disk = "libs/vector.library", .source = "libs/vector/vector.zig", .name = "vector.library", .set = .gui, .imports = &.{"vector"} },
-    .{ .disk = "libs/css.library", .source = "libs/css/css.zig", .name = "css.library", .set = .gui, .imports = &.{"css"} },
+    // Beside svg.datatype, which styles through it (E26).
+    .{ .disk = "libs/css.library", .source = "libs/css/css.zig", .name = "css.library", .set = .svg, .imports = &.{"css"} },
+    .{ .disk = "libs/html.library", .source = "libs/html/html.zig", .name = "html.library", .set = .svg, .imports = &.{"html"} },
     .{ .disk = "libs/asl.library", .source = "libs/asl/asl.zig", .name = "asl.library", .set = .gui },
     .{ .disk = "libs/iffparse.library", .source = "libs/iffparse/iffparse.zig", .name = "iffparse.library", .set = .gui },
     .{ .disk = "libs/commodities.library", .source = "libs/commodities/commodities.zig", .name = "commodities.library", .set = .commodities },
@@ -486,7 +489,10 @@ const modules = [_]Program{
     .{ .disk = "classes/datatypes/text.datatype", .source = "classes/datatypes/text/text.zig", .name = "text.datatype", .set = .gui },
     .{ .disk = "classes/datatypes/ascii.datatype", .source = "classes/datatypes/ascii/ascii.zig", .name = "ascii.datatype", .set = .gui },
     .{ .disk = "classes/datatypes/markdown.datatype", .source = "classes/datatypes/markdown/markdown.zig", .name = "markdown.datatype", .set = .gui },
+    // A page as a browser shows it, on html.library, on the 64-bit disks;
+    // the ESP32s' keep 1.4, which draws one as text (decision D).
     .{ .disk = "classes/datatypes/html.datatype", .source = "classes/datatypes/html/html.zig", .name = "html.datatype", .set = .net },
+    .{ .disk = "classes/datatypes/html.datatype", .source = "classes/datatypes/html1/html.zig", .name = "html1.datatype", .set = .net },
     .{ .disk = "classes/datatypes/font.datatype", .source = "classes/datatypes/font/font.zig", .name = "font.datatype", .set = .gui },
     .{ .disk = "devs/sdcard.device", .source = "devs/sdcard/sdcard.zig", .name = "sdcard.device", .set = .storage },
     .{ .disk = "devs/rs485.device", .source = "devs/rs485/rs485.zig", .name = "rs485.device", .set = .modbus },
@@ -564,8 +570,9 @@ const mac_only = [_][]const u8{"emac.device"};
 /// Drivers of hardware both ESP32s have and a RISC-V 64 machine under SBI
 /// does not: the DWC2 USB controller, the SD host. And the dock in
 /// SYS:Programs, started by hand: on their small screens it is not
-/// wanted from the start.
-const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock" };
+/// wanted from the start. And html.datatype 1.4, which draws a page as
+/// text, without html.library: the 64-bit disks have 2, on it.
+const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock", "html1.datatype" };
 /// What the 64-bit machines - RISC-V 64 under SBI, AArch64 under PSCI,
 /// x86-64 under UEFI - have and the ESP32s do not: PCI, the command that
 /// lists it, and the USB controllers and SSDs on it; the command that lists
@@ -582,10 +589,13 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// disks nor the speed, and the 64-bit machines' disks are RAM.
 /// chip.vcodec goes with them: it drives videodec.resource, which no
 /// ESP32 has, and carries the parameter-set readers it reads a stream's
-/// colours with - 60 KB for a chip that is not there. So does
-/// css.library: the ESP32s keep html.datatype 1.4, which reads no style
-/// sheet.
-const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "css.library", "inspector" };
+/// colours with - 60 KB for a chip that is not there. css.library is
+/// built for every chip, as svg.datatype is, which styles through it
+/// since 1.9 (the html and css plan's E26), and in its set, `svg`;
+/// html.library goes in that set too, but on the 64-bit disks alone
+/// (decisions D and E26), and html.datatype 2 with it, which shows a
+/// page on it.
+const rv64_only = [_][]const u8{ "html.library", "html.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.
@@ -617,6 +627,13 @@ const rv64_only_files = [_][]const u8{
     "tests/css/Sample.css",
     "tests/css/Colours.css",
     "tests/css/Sample.outline",
+    "tests/css/Sample.html",
+    // html.library's backgrounds, with their sheet and tile.
+    "tests/datatypes/Backgrounds.html",
+    "tests/datatypes/styles/Backgrounds.css",
+    "tests/datatypes/Tile.png",
+    // html.library's lines, a part at a time.
+    "tests/datatypes/Lines.html",
 };
 
 /// What is written in Devanagari, kana, Hangul or Han characters, which
@@ -692,11 +709,12 @@ const path_sets = [_]struct { []const u8, Set }{
     .{ "tests/datatypes/Torus.mtl", .@"3d" },
     .{ "tests/datatypes/Icosahedron.obj", .@"3d" },
     .{ "devs/datatypes/OBJ", .@"3d" },
-    // svg.datatype's descriptors and test pictures, plain, packed and of
-    // text: with it.
+    // svg.datatype's descriptors and test pictures, plain, packed, of
+    // text and of styles: with it.
     .{ "devs/datatypes/SVG", .svg },
     .{ "tests/datatypes/Drawing.svg", .svg },
     .{ "tests/datatypes/Text.svg", .svg },
+    .{ "tests/datatypes/Styles.svg", .svg },
     .{ "libs/facet", .@"3d" },
     .{ "tests", .tests },
     .{ "c/test", .tests },
@@ -1073,6 +1091,8 @@ pub const files = [_]File{
     .{ .disk = "tests/css/Sample.css", .source = "tests/css/Sample.css" },
     .{ .disk = "tests/css/Colours.css", .source = "tests/css/Colours.css" },
     .{ .disk = "tests/css/Sample.outline", .source = "tests/css/Sample.outline" },
+    // And a page, which html.library reads.
+    .{ .disk = "tests/css/Sample.html", .source = "tests/css/Sample.html" },
     // Every nesting the library takes at its deepest: what the stacks of
     // its calls are sized for.
     .{ .disk = "tests/css/Deep.css", .source = "tests/css/Deep.css" },
@@ -1080,6 +1100,7 @@ pub const files = [_]File{
     .{ .disk = "tests/datatypes/Drawing.svg", .source = "tests/datatypes/Drawing.svg" },
     .{ .disk = "tests/datatypes/Drawing.svgz", .source = "tests/datatypes/Drawing.svgz" },
     .{ .disk = "tests/datatypes/Text.svg", .source = "tests/datatypes/Text.svg" },
+    .{ .disk = "tests/datatypes/Styles.svg", .source = "tests/datatypes/Styles.svg" },
     .{ .disk = "tests/datatypes/Crate.obj", .source = "tests/datatypes/Crate.obj" },
     .{ .disk = "tests/datatypes/Crate.mtl", .source = "tests/datatypes/Crate.mtl" },
     .{ .disk = "tests/datatypes/Crate.png", .source = "tests/datatypes/Crate.png" },
@@ -1100,6 +1121,12 @@ pub const files = [_]File{
     .{ .disk = "tests/datatypes/Ham.ilbm", .source = "tests/datatypes/Ham.ilbm" },
     .{ .disk = "tests/datatypes/Reading.md", .source = "tests/datatypes/Reading.md" },
     .{ .disk = "tests/datatypes/Page.html", .source = "tests/datatypes/Page.html" },
+    .{ .disk = "tests/datatypes/Reading.html", .source = "tests/datatypes/Reading.html" },
+    .{ .disk = "tests/datatypes/Pictures.html", .source = "tests/datatypes/Pictures.html" },
+    .{ .disk = "tests/datatypes/Backgrounds.html", .source = "tests/datatypes/Backgrounds.html" },
+    .{ .disk = "tests/datatypes/styles/Backgrounds.css", .source = "tests/datatypes/styles/Backgrounds.css" },
+    .{ .disk = "tests/datatypes/Tile.png", .source = "tests/datatypes/Tile.png" },
+    .{ .disk = "tests/datatypes/Lines.html", .source = "tests/datatypes/Lines.html" },
     // SYS:Programs/Docs - what each program is and how it is used.
     .{ .disk = "programs/Docs/Battery.md", .source = "programs/battery/README.md" },
     .{ .disk = "programs/Docs/Dock.md", .source = "programs/dock/README.md" },

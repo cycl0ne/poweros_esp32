@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- The Inspector's sample page: Sample.outline's elements as HTML,
+     read by html.library. Its quirks mode is the doctype's. -->
+<html lang=en>
+<head>
+<title>Inspector</title>
+</head>
+<body class=page>
+<h1 id=top>The cascade at work</h1>
+<p class=intro>A sheet, a document, and the computed style of each element.</p>
+<ul>
+  <li class=item>one
+  <li class="item done">two
+  <li>not an item
+  <li class=item>three
+</ul>
+<div class=card>
+  <h2>A card, its border from the scope</h2>
+  <div class=content>
+    <h2>Below the scope's end</h2>
+  </div>
+</div>
+<p lang=de><q>Ein Zitat</q></p>
+<a href="https://example.com/">a link</a>
+<div class=grid data-state=OPEN></div>
+<div dir=rtl>right to left</div>
+<p style="color: crimson; padding: 4px 8px">a style attribute</p>
+<svg viewBox="0 0 10 10"><circle r=4 /></svg>
+<form>
+  <input type=checkbox checked> <input type=text placeholder="a field"> <button disabled>Send</button>
+</form>
+</body>
+</html>

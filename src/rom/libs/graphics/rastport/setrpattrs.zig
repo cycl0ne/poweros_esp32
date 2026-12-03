@@ -23,8 +23,9 @@ const draw = @import("../draw/_draw.zig");
 /// fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 /// ```
 ///
-/// SINCE: 0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_BitMap` and
-/// `RPTAG_Surface` since 0.58. LVO -32.
+/// SINCE: 0.4, `RPTAG_TextDirection` since 0.42 (drawing by it since
+/// 0.61), `RPTAG_LetterSpacing` and `RPTAG_WordSpacing` since 0.58,
+/// `RPTAG_BitMap` and `RPTAG_Surface` since 0.62 (main's 0.58). LVO -32.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort to change.
@@ -34,9 +35,12 @@ const draw = @import("../draw/_draw.zig");
 ///   - `RPTAG_ClipRect` (`*const Rect`), clamped to the surface
 ///   - `RPTAG_TextDirection` (`TEXTDIR_LEFT_TO_RIGHT` or
 ///     `TEXTDIR_RIGHT_TO_LEFT`; any other value is passed over) - how
-///     the text drawn through the RastPort reads, which a font that
-///     shapes its text is told. Text is drawn from the point to the
-///     right either way.
+///     the text drawn through the RastPort reads: since 0.61 a text
+///     read from right to left is shaped so and drawn from the point to
+///     the left (`Text`), and measured so.
+///   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
+///     pixel) - what the text calls put after each cluster, and after
+///     each word separator as well.
 ///   - `RPTAG_BitMap` (`*RtgBitMap`), `RPTAG_Surface` (`*Surface`) - the
 ///     buffer it draws into from then on: a board's, or plain memory.
 ///     Null is passed over.
@@ -122,6 +126,8 @@ pub fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) voi
             graphics.RPTAG_TextDirection => {
                 if (item.data <= graphics.TEXTDIR_RIGHT_TO_LEFT) rp.text_direction = @intCast(item.data);
             },
+            graphics.RPTAG_LetterSpacing => rp.letter_spacing = @bitCast(@as(u32, @truncate(item.data))),
+            graphics.RPTAG_WordSpacing => rp.word_spacing = @bitCast(@as(u32, @truncate(item.data))),
             graphics.RPTAG_LinePattern => {
                 rp.line_pattern = @truncate(item.data);
                 // Begun again, so two lines drawn with the same pattern

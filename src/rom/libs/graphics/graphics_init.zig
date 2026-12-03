@@ -116,15 +116,32 @@ pub const LIBRARY_VERSION = 0;
 /// smooth scale of an `rgba32` picture, or on to an `rgba32` surface, is
 /// drawn by every core as one of `bgra32` is. 57: a smooth `BitMapScale`
 /// a board's engine takes is stored by it (`RTGPIXF_STORE`), each pixel
-/// replaced, as the library draws it. 58: a RastPort is put on another
-/// buffer (`SetRPAttrs`' `RPTAG_BitMap`, `RPTAG_Surface`), for a window's
-/// that follows its screen to another display. The version stays 0
-/// until there is something to demand of it.
-pub const LIBRARY_REVISION = 58;
+/// replaced, as the library draws it. 58: letter and word spacing
+/// (`RPTAG_LetterSpacing`, `RPTAG_WordSpacing`, in 64ths of a pixel), put
+/// after each cluster and each word separator by `Text` and the calls
+/// that measure, fit and find places in a text alike. 59: a font
+/// describes itself by tags too (`TextFont.tags`), which `OpenFont`
+/// weighs against a request's and `AskFont` answers, so the faces of a
+/// family at one height are told apart. 60: a picture again and again
+/// across a rectangle (`TilePixelArray`, LVO -372), its copies where a
+/// `Tiling` in 64ths of a pixel puts them: those of a few pixels made
+/// once at each size and laid by rows on every core, larger ones each
+/// as `ScalePixelArray` puts one down. 61: a text read from right to
+/// left (`RPTAG_TextDirection`) is shaped so and drawn from the point
+/// leftwards, a character Unicode mirrors drawn as its mirror image in
+/// a font that does not shape, and `TextLength`, `TextExtent`,
+/// `TextFit`, `TextOffsetToX` and `TextXToOffset` count it from its
+/// right end; a font keeps a text laid out each way apart. 62: a
+/// RastPort is put on another buffer (`SetRPAttrs`' `RPTAG_BitMap`,
+/// `RPTAG_Surface`), for a window's that follows its screen to another
+/// display - main's 0.58, made beside the css branch's 0.58 to 0.61 and
+/// joined with them. The version stays 0 until there is something to
+/// demand of it.
+pub const LIBRARY_REVISION = 62;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.
-const BUILD_DATE = "02.12.2026";
+const BUILD_DATE = "03.12.2026";
 
 /// The `$VER:` string, NUL first so that a scan of the image finds it and
 /// `id_string` can start one byte in as a plain C string.

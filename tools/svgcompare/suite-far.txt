@@ -14,6 +14,10 @@ painting/context/with-pattern-in-use.svg
 painting/context/with-pattern-objectBoundingBox-in-use.svg
 painting/context/with-pattern-on-marker.svg
 painting/context/with-viewbox.svg
+# A saturation over 100% kept, as CSS Color 4 has it (WPT's hsl-011),
+# and the colour clipped into sRGB: the browsers' green, not resvg's,
+# which holds the saturation to 100% (svg.datatype 1.9, on css.library).
+painting/fill/hsl-120-200percent-25percent.svg
 painting/fill/icc-color.svg
 painting/fill/rgba-0-127-0-50percent.svg
 painting/fill/valid-FuncIRI-with-a-fallback-ICC-color.svg

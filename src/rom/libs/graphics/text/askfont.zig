@@ -14,13 +14,14 @@ const RastPort = _text.RastPort;
 /// fn AskFont(_: *GraphicsBase, rp: *RastPort, text_attr: *graphics.TextAttr) void
 /// ```
 ///
-/// SINCE: 0.19. LVO -284.
+/// SINCE: 0.19, the font's tags since 0.59. LVO -284.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort.
 /// - `text_attr` - where the answer goes: the font's name, its height,
-///   the styles it was drawn with, and its flags - how it was made and
-///   where it came from. No tags.
+///   the styles it was drawn with, its flags - how it was made and
+///   where it came from - and the tags it was built with
+///   (`TextFont.tags`).
 ///
 /// RESULT:
 /// Nothing; the answer is in `text_attr`. With no font set, the name is
@@ -30,8 +31,8 @@ const RastPort = _text.RastPort;
 /// What comes back is what `OpenFont` needs to open the same font again,
 /// so a font can be handed on as a description - to a window opened
 /// later, or another RastPort - rather than as a pointer someone must
-/// keep open. The name points into the font; copy it if the font may
-/// close first.
+/// keep open. The name and the tags point into the font; copy them if
+/// the font may close first.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -41,8 +42,8 @@ const RastPort = _text.RastPort;
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:
-/// Nothing is allocated. The name is the font's, for as long as the font
-/// is open.
+/// Nothing is allocated. The name and the tags are the font's, for as
+/// long as the font is open.
 ///
 /// BUGS:
 /// None known.

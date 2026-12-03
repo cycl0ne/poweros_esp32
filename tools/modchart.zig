@@ -113,6 +113,14 @@ const run_time = [_][2][]const u8{
     .{ "fat-handler", "timer.device" },
 };
 
+/// A module built under a name of its own for some chips, and the name it
+/// is known by on their disks, which its code names as its own: no open.
+/// html1.datatype is html.datatype 1.4, which the ESP32s' disks have in
+/// place of 2.
+const same_module = [_][2][]const u8{
+    .{ "html1.datatype", "html.datatype" },
+};
+
 /// Where the ROM's modules are under <src dir>, and what their folder adds
 /// to their name.
 const rom_homes = [_]struct { dir: []const u8, suffix: []const u8 }{
@@ -186,6 +194,9 @@ const Graph = struct {
 
     fn add(graph: *Graph, arena: Allocator, from: []const u8, to: []const u8, is_run_time: bool) !void {
         if (mem.eql(u8, from, to) or isLeftOut(from) or isLeftOut(to)) return;
+        for (same_module) |same| {
+            if (mem.eql(u8, from, same[0]) and mem.eql(u8, to, same[1])) return;
+        }
         // Started by dos.library, which names it for that, not opened.
         if (mem.endsWith(u8, to, "-handler")) return;
         const key = try std.fmt.allocPrint(arena, "{s}\x00{s}", .{ from, to });

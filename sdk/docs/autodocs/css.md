@@ -8,27 +8,113 @@ Generated from the source by `./zig build autodoc`.
 
 ## Index
 
+- [AddSelector](#addselector) - A selector list whose questions about what comes after an element the walk that looks ahead answers with the sheets', so that `MatchSelector` answers them.
 - [AddSheet](#addsheet) - A sheet added after those added before it; false without the memory.
 - [CalcValue](#calcvalue) - A calculation of a style worked out, its percentages of `basis`, in pixels.
 - [CascadeMarkWords](#cascademarkwords) - The words of marks each element keeps for the walk that looks ahead.
-- [CascadeUsesHas](#cascadeuseshas) - Whether the sheets added ask what only a look ahead tells - `:has()` and the like - so that a tree is walked twice.
+- [CascadeUsesHas](#cascadeuseshas) - Whether the sheets added ask what only a look ahead tells - `:has()` and the like -, or the selectors added, so that a tree is walked twice.
 - [CreateCascadeTagList](#createcascadetaglist) - A cascade for a screen; null without the memory.
 - [DisposeCascade](#disposecascade) - A cascade and every style it made given back; its sheets stay the caller's. Null does nothing.
 - [DisposeDeclarations](#disposedeclarations) - A declaration block given back. Null does nothing.
 - [DisposeSelector](#disposeselector) - A selector list given back. Null does nothing.
 - [DisposeSheet](#disposesheet) - A sheet given back with the sheets imported into it. Null does nothing.
+- [EnterShadowTree](#entershadowtree) - A shadow tree entered: the elements styled until it is left are its, the selectors see nothing outside it, and its top elements inherit from its host.
 - [ImportSheet](#importsheet) - The sheet the caller fetched for a sheet's `index`-th @import, which the sheet then holds; false past the last.
 - [LeaveElement](#leaveelement) - The element entered last and not yet left, left, once its children are done.
+- [LeaveShadowTree](#leaveshadowtree) - The shadow tree entered last and not yet left, left: the walk goes on where it was entered.
 - [MarkElement](#markelement) - The element reached in the walk that looks ahead: its answers to the sheets' questions about what comes after it set in its marks.
 - [MatchSelector](#matchselector) - Whether the element entered last is one the selector list names.
 - [ParseColour](#parsecolour) - A CSS colour into `colour` as 0xAARRGGBB in sRGB; false when the text is none.
 - [ParseDeclarations](#parsedeclarations) - A declaration block on its own - a `style` attribute, an element's presentational hints - read; null without the memory.
+- [ParseHints](#parsehints) - An element's presentational hints - SVG's presentation attributes, the values HTML's attributes map to - read into a declaration block, each value on its own as its property's.
 - [ParseSelector](#parseselector) - A selector list read on its own; null when it is none or without the memory.
 - [ParseSheetTagList](#parsesheettaglist) - `length` bytes of CSS read into a sheet; null without the memory.
 - [ResetCascade](#resetcascade) - The styles given back and the walk begun again, the sheets kept, the settings changed by the tags given.
+- [ScopeElement](#scopeelement) - The element entered last made `:scope` to `MatchSelector` until it is left.
 - [SheetImport](#sheetimport) - The address of a sheet's `index`-th @import, from 0, as the sheet writes it; null past the last.
 - [StyleElement](#styleelement) - The element reached: matched, cascaded and computed against the one it is in; null without the memory.
+- [StyleOver](#styleover) - The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after` or `::selection`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
 - [StylePseudo](#stylepseudo) - A pseudo-element of the element entered last (CSSPE_BEFORE ...); null when it makes none.
+- [SystemColour](#systemcolour) - A system colour as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used.
+
+## AddSelector
+
+A selector list whose questions about what comes after an element the walk that looks ahead answers with the sheets', so that `MatchSelector` answers them.
+
+**SYNOPSIS**
+
+```zig
+fn AddSelector(cb: *CSSBase, cascade: *css.Cascade, selector: *const css.Selector) bool
+```
+
+**SINCE**
+
+1.3. LVO -116.
+
+**INPUTS**
+
+- `cascade` - the cascade.
+- `selector` - what `ParseSelector` answered.
+
+**RESULT**
+
+True, or false when there was not the memory to add it.
+
+**BEHAVIOR**
+
+`:has()`, and `:nth-last-child()` and `:nth-last-of-type()` with
+`of`, ask what comes after an element, which only the walk that
+looks ahead (`MarkElement`) learns. A selector list added here asks
+them in that walk as the sheets' rules do: `CascadeUsesHas` says
+true, `CascadeMarkWords` counts its questions, and in the walk that
+styles after it `MatchSelector` answers them from the marks. A list
+that asks nothing ahead is matched without, and adding it does
+nothing; one added twice counts once. A program finds what
+`querySelectorAll()` would find, `:has()` and all, by adding the
+list, walking the tree twice when `CascadeUsesHas` says so, and
+asking `MatchSelector` after each `StyleElement` of the second walk.
+A list added after the walk that looks ahead counts from the next
+one on.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The selector stays the caller's, and must last until the cascade is
+given back; it is not changed. One selector may be added to several
+cascades, of several tasks.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`: of
+the caller's it takes no more than the call.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ParseSelector`, `MatchSelector`, `CascadeUsesHas`, `MarkElement`,
+`AddSheet`
+
+**EXAMPLES**
+
+```zig
+const query = cb.ParseSelector(text, text.len) orelse return error.NoSelector;
+if (!cb.AddSelector(cascade, query)) return error.NoMemory;
+if (cb.CascadeUsesHas(cascade)) {
+    giveMarks(root, cb.CascadeMarkWords(cascade));
+    markTree(cascade, root); // MarkElement ... LeaveElement
+    cb.ResetCascade(cascade, null);
+}
+findIn(cascade, root, query); // StyleElement, MatchSelector, LeaveElement
+```
 
 ## AddSheet
 
@@ -148,8 +234,9 @@ lasts until `ResetCascade` or `DisposeCascade`.
 **NOTES**
 
 A calculation no more than four nodes deep - as deep as written ones
-go - is worked out on the caller's stack; a deeper one on a stack of
-its own, 256 KiB through exec's `NewStackRun`.
+go - is worked out on the caller's stack; a deeper one on the stack
+the library reads on, 256 KiB through exec's `StackRun` - or, while
+another task reads on that, on one of its own through `NewStackRun`.
 
 **BUGS**
 
@@ -240,7 +327,7 @@ for (nodes) |*node| {
 
 ## CascadeUsesHas
 
-Whether the sheets added ask what only a look ahead tells - `:has()` and the like - so that a tree is walked twice.
+Whether the sheets added ask what only a look ahead tells - `:has()` and the like -, or the selectors added, so that a tree is walked twice.
 
 **SYNOPSIS**
 
@@ -258,10 +345,11 @@ fn CascadeUsesHas(cb: *CSSBase, cascade: *const css.Cascade) bool
 
 **RESULT**
 
-True when a rule of a sheet added asks about an element's
-descendants or later siblings: `:has()`, or `:nth-last-child()` and
-`:nth-last-of-type()` with `of`. False when none does, and when there
-was not the memory to put the sheets in order.
+True when a rule of a sheet added, or a selector list added with
+`AddSelector` (1.3), asks about an element's descendants or later
+siblings: `:has()`, or `:nth-last-child()` and `:nth-last-of-type()`
+with `of`. False when none does, and when there was not the memory
+to put the sheets in order.
 
 **BEHAVIOR**
 
@@ -295,7 +383,8 @@ None known.
 
 **SEE ALSO**
 
-`MarkElement`, `CascadeMarkWords`, `StyleElement`, `AddSheet`
+`MarkElement`, `CascadeMarkWords`, `StyleElement`, `AddSheet`,
+`AddSelector`
 
 **EXAMPLES**
 
@@ -320,7 +409,7 @@ fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css.Cas
 
 **SINCE**
 
-1.0. LVO -44.
+1.0, `CSSA_MonospaceSize` since 1.4. LVO -44.
 
 **INPUTS**
 
@@ -333,6 +422,9 @@ fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css.Cas
     pixel), for `resolution`.
   - `CSSA_FontSize` - `medium` in pixels (16), what `rem` and `em`
     come to at the root.
+  - `CSSA_MonospaceSize` - `medium` in pixels for a text whose
+    `font-family` is `monospace` alone (13), as browsers keep it: a
+    `<pre>` on a page that sets no size is 13 pixels.
   - `CSSA_Palette` - the system's colours, a `*const css.Palette`, for
     `Canvas`, `LinkText` and the rest; the library's own without it.
   - `CSSA_FontHook` - a `*const css.FontHook`, which the cascade asks
@@ -617,6 +709,82 @@ cb.DisposeCascade(cascade);
 cb.DisposeSheet(sheet);
 ```
 
+## EnterShadowTree
+
+A shadow tree entered: the elements styled until it is left are its, the selectors see nothing outside it, and its top elements inherit from its host.
+
+**SYNOPSIS**
+
+```zig
+fn EnterShadowTree(cb: *CSSBase, cascade: *css.Cascade, host: ?*const css.Style) bool
+```
+
+**SINCE**
+
+1.2. LVO -108.
+
+**INPUTS**
+
+- `cascade` - the cascade.
+- `host` - the style of a host outside the walk, made by this cascade
+  or another; null for the element entered last, or for none when no
+  element is open.
+
+**RESULT**
+
+True; false without the memory, and the tree is not entered.
+
+**BEHAVIOR**
+
+The tree is walked as a document is, with `StyleElement` and
+`LeaveElement`, its top elements one after another. A selector is
+matched in it alone, as CSS Scoping 1 has it: its top elements have
+no parent nor siblings outside it, and an element outside it is no
+ancestor of one inside - a rule `g rect` does not style a `rect` at
+the top of it. The sheets are those of the cascade. Its top elements
+inherit from the host - its values and its custom properties - and
+`rem` stays of the document's root, the top element styled last
+outside a shadow tree. SVG 2 styles what a `use` draws so: a shadow
+tree of the `use`. A shadow tree may be entered in another. In a walk
+that looks ahead (`MarkElement`) it is entered the same way.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`host` is read here and must stay until the tree is left; its custom
+properties are copied.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`: of
+the caller's it takes no more than the call. `LeaveShadowTree` pairs
+with it however it answered: after false it does nothing.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`LeaveShadowTree`, `StyleElement`, `LeaveElement`
+
+**EXAMPLES**
+
+```zig
+const use_style = cb.StyleElement(cascade, &use_element);
+_ = cb.EnterShadowTree(cascade, null);
+const instance = cb.StyleElement(cascade, &referenced);
+cb.LeaveElement(cascade);
+cb.LeaveShadowTree(cascade);
+cb.LeaveElement(cascade);
+```
+
 ## ImportSheet
 
 The sheet the caller fetched for a sheet's `index`-th @import, which the sheet then holds; false past the last.
@@ -741,6 +909,68 @@ None known.
 cb.LeaveElement(cascade);
 ```
 
+## LeaveShadowTree
+
+The shadow tree entered last and not yet left, left: the walk goes on where it was entered.
+
+**SYNOPSIS**
+
+```zig
+fn LeaveShadowTree(cb: *CSSBase, cascade: *css.Cascade) void
+```
+
+**SINCE**
+
+1.2. LVO -112.
+
+**INPUTS**
+
+- `cascade` - the cascade.
+
+**RESULT**
+
+Nothing.
+
+**BEHAVIOR**
+
+Elements of the tree still open are left with it. The next
+`StyleElement` is a child of the element that was open when the tree
+was entered, after the children styled before it, and what the
+cascade kept of the tree goes back. After an `EnterShadowTree` that
+answered false, it does nothing; with no tree entered, nothing. An
+element left with a shadow tree of it still entered leaves the tree
+first.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The styles made stay the cascade's.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`: of
+the caller's it takes no more than the call.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`EnterShadowTree`, `LeaveElement`
+
+**EXAMPLES**
+
+```zig
+cb.LeaveShadowTree(cascade);
+```
+
 ## MarkElement
 
 The element reached in the walk that looks ahead: its answers to the sheets' questions about what comes after it set in its marks.
@@ -863,6 +1093,11 @@ The element is matched where it stands in the walk, as a sheet's
 rules are: against the open elements above it and the siblings left
 before it. A program finds the elements a selector names - as
 `querySelectorAll()` does - by asking after each `StyleElement`.
+`:has()`, and `:nth-last-child()` and `:nth-last-of-type()` with
+`of`, ask what comes after the element: they are answered from its
+marks where the list was added with `AddSelector` (1.3) before the
+walk that looked ahead, and match no element otherwise. `:scope` is
+the element `ScopeElement` (1.3) made it, else the root.
 
 **CONTEXT**
 
@@ -882,14 +1117,13 @@ the caller's it takes no more than the call.
 
 **BUGS**
 
-`:has()`, and `:nth-last-child()` and `:nth-last-of-type()` with
-`of`, match no element here: they ask what comes after it, which
-only a walk that looks ahead learns, and that walk answers the
-sheets' questions, not a selector's read on its own.
+Before 1.3, `:has()`, and `:nth-last-child()` and
+`:nth-last-of-type()` with `of`, matched no element: there was no
+`AddSelector`.
 
 **SEE ALSO**
 
-`ParseSelector`, `StyleElement`
+`ParseSelector`, `StyleElement`, `AddSelector`, `ScopeElement`
 
 **EXAMPLES**
 
@@ -947,10 +1181,11 @@ The text is read here and not kept.
 
 **NOTES**
 
-It reads on a stack of its own, 256 KiB through exec's
-`NewStackRun`, however deep the text nests: of the caller's it takes
-no more than the call. Without the memory for that stack it answers
-false too.
+It reads on the library's stack, 256 KiB through exec's `StackRun`,
+however deep the text nests: of the caller's it takes no more than
+the call, and nothing is allocated for it after the first time. While
+another task reads on that stack, it reads on one of its own, through
+`NewStackRun`. Without the memory for a stack it answers false too.
 
 **BUGS**
 
@@ -1017,10 +1252,11 @@ read here and not kept.
 
 **NOTES**
 
-It reads on a stack of its own, 256 KiB through exec's
-`NewStackRun`, however deep the text nests: of the caller's it takes
-no more than the call. Without the memory for that stack it answers
-null too.
+It reads on the library's stack, 256 KiB through exec's `StackRun`,
+however deep the text nests: of the caller's it takes no more than
+the call, and nothing is allocated for it after the first time. While
+another task reads on that stack, it reads on one of its own, through
+`NewStackRun`. Without the memory for a stack it answers null too.
 
 **BUGS**
 
@@ -1037,6 +1273,81 @@ const attribute = "color: red; margin: 0 auto";
 const block = cb.ParseDeclarations(attribute.ptr, attribute.len) orelse return error.NoMemory;
 defer cb.DisposeDeclarations(block);
 element.style = block;
+```
+
+## ParseHints
+
+An element's presentational hints - SVG's presentation attributes, the values HTML's attributes map to - read into a declaration block, each value on its own as its property's.
+
+**SYNOPSIS**
+
+```zig
+fn ParseHints(cb: *CSSBase, hints: [*]const css.Hint, count: u32) ?*css.Declarations
+```
+
+**SINCE**
+
+1.2. LVO -104.
+
+**INPUTS**
+
+- `hints`, `count` - the hints: each a property's name, in lower case,
+  and its value as the attribute holds it, in UTF-8 (`css.Hint`).
+
+**RESULT**
+
+The declarations, or null when there was not the memory for them.
+
+**BEHAVIOR**
+
+Each value is read as the whole value of its property, as SVG 2 reads
+a presentation attribute: without `!important`, and with a number
+without a unit a length in pixels where the property takes a length
+(`font-size="48"`, `stroke-width="2"`). A `;` in a value is no end of
+it but a value the property does not take, where `ParseDeclarations`
+would begin another declaration. A hint whose property the library
+does not know, a custom property's, or one whose value its property
+does not take is passed over; a shorthand's sets its longhands. A
+program hands the block to `StyleElement` in `css.Element.hints`,
+where it counts as the page's but below every rule of its sheets.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The block is the caller's until `DisposeDeclarations`, and may be
+handed to cascades of several tasks: it is not changed. The hints are
+read here and not kept.
+
+**NOTES**
+
+It reads on the library's stack, as `ParseDeclarations` does: of the
+caller's it takes no more than the call. Without the memory for a
+stack it answers null too.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ParseDeclarations`, `DisposeDeclarations`, `StyleElement`
+
+**EXAMPLES**
+
+```zig
+const hints = [_]css.Hint{
+    .{ .name = "fill", .value = "red", .length = 3 },
+    .{ .name = "stroke-width", .value = "2", .length = 1 },
+};
+const block = cb.ParseHints(&hints, hints.len) orelse return error.NoMemory;
+defer cb.DisposeDeclarations(block);
+element.hints = block;
 ```
 
 ## ParseSelector
@@ -1086,10 +1397,11 @@ is read here and not kept.
 
 **NOTES**
 
-It reads on a stack of its own, 256 KiB through exec's
-`NewStackRun`, however deep the text nests: of the caller's it takes
-no more than the call. Without the memory for that stack it answers
-null too.
+It reads on the library's stack, 256 KiB through exec's `StackRun`,
+however deep the text nests: of the caller's it takes no more than
+the call, and nothing is allocated for it after the first time. While
+another task reads on that stack, it reads on one of its own, through
+`NewStackRun`. Without the memory for a stack it answers null too.
 
 **BUGS**
 
@@ -1129,7 +1441,9 @@ fn ParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?[*]c
   - `CSSA_Origin` - whose it is, a `css.Origin`: the system's
     (`user_agent`), the user's or the page's (`author`, the default).
   - `CSSA_Address` - the address it came from (`[*:0]const u8`), kept
-    with it for what it names.
+    with it for what it names: since 1.6 a background's picture has
+    it with its own address (`css.BackgroundImage.base`), as its
+    `url()` is read against it.
   - `CSSA_Media` - the media it is for (`[*:0]const u8`), a media query
     list as `<link media>` gives it; all when not given.
   - `CSSA_Charset` - the encoding the protocol names, HTTP's `charset`
@@ -1173,10 +1487,11 @@ and the tags' strings are read here and not kept.
 A sheet's imports are fetched by the caller: `SheetImport` names each
 and `ImportSheet` hands it in.
 
-It reads on a stack of its own, 256 KiB through exec's
-`NewStackRun`, however deep the text nests: of the caller's it takes
-no more than the call. Without the memory for that stack it answers
-null too.
+It reads on the library's stack, 256 KiB through exec's `StackRun`,
+however deep the text nests: of the caller's it takes no more than
+the call, and nothing is allocated for it after the first time. While
+another task reads on that stack, it reads on one of its own, through
+`NewStackRun`. Without the memory for a stack it answers null too.
 
 **BUGS**
 
@@ -1268,6 +1583,77 @@ const tags = [_]utility.TagItem{
 };
 cb.ResetCascade(cascade, &tags);
 styleTree(cascade, root);
+```
+
+## ScopeElement
+
+The element entered last made `:scope` to `MatchSelector` until it is left.
+
+**SYNOPSIS**
+
+```zig
+fn ScopeElement(cb: *CSSBase, cascade: *css.Cascade) void
+```
+
+**SINCE**
+
+1.3. LVO -120.
+
+**INPUTS**
+
+- `cascade` - a cascade walking a tree, the element entered with
+  `StyleElement` and not yet left.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+`querySelector()` reads `:scope` as the element it is asked of:
+`:scope > p` finds that element's `p` children. A program that finds
+the elements in an element a selector names enters that element,
+calls this, and asks `MatchSelector` of each element it enters
+inside it. `:scope` is that element until `LeaveElement` leaves it,
+or another call makes another element it; before and after, it is
+the root, as in a sheet. In a shadow tree entered inside it, whose
+selectors see nothing outside it, `:scope` matches no element.
+Nothing changes in the walk that looks ahead (`MarkElement`), nor
+where the element entered last could not be entered; a sheet's
+rules are not touched: their `:scope` is `@scope`'s root, or the
+root.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing changes hands.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`: of
+the caller's it takes no more than the call.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`MatchSelector`, `StyleElement`, `LeaveElement`, `AddSelector`
+
+**EXAMPLES**
+
+```zig
+_ = cb.StyleElement(cascade, &from.element);
+cb.ScopeElement(cascade); // `:scope > p`: from's p children
+findIn(cascade, from, query); // StyleElement, MatchSelector, LeaveElement
+cb.LeaveElement(cascade);
 ```
 
 ## SheetImport
@@ -1428,6 +1814,108 @@ fn walk(cb: *CSSBase, cascade: *css.Cascade, node: *Node) void {
 }
 ```
 
+## StyleOver
+
+The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after` or `::selection`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
+
+**SYNOPSIS**
+
+```zig
+fn StyleOver(cb: *CSSBase, cascade: *css.Cascade, pseudo: u32, up: u32, parent: *const css.Style) ?*const css.Style
+```
+
+**SINCE**
+
+1.7. LVO -128.
+
+**INPUTS**
+
+- `cascade` - the cascade, an element entered and not yet left.
+- `pseudo` - `CSSPE_NONE` for the element itself, `CSSPE_BEFORE`,
+  `CSSPE_AFTER`, `CSSPE_SELECTION`, `CSSPE_FIRST_LINE` or
+  `CSSPE_FIRST_LETTER`.
+- `up` - which element: 0 the one entered last, 1 the one it is in
+  ...; 0 for `CSSPE_NONE`, `CSSPE_BEFORE`, `CSSPE_AFTER` and
+  `CSSPE_SELECTION`.
+- `parent` - the style it inherits from, in place of its element's
+  or its parent's: a style of this cascade.
+
+**RESULT**
+
+The style; null where no rule names that pseudo-element for that
+element - `::before` and `::after` where no rule gives them content,
+as `StylePseudo` has them; `::selection` where the sheets name none
+for it, so that a page's text is marked in the system's colours
+(`CSSSC_HIGHLIGHT`) without a style made for each element -, for
+`CSSPE_NONE` once an element has
+been left since the one entered last was, for any other `pseudo` or
+an `up` past the elements entered, in a walk that looks ahead
+(`MarkElement`), and when there was not the memory.
+
+**BEHAVIOR**
+
+What CSS Pseudo 4 asks of the first line and the first letter, as
+Blink and Gecko style them:
+- The part of an inline element on a block's first line inherits
+  from the block's `::first-line`: `CSSPE_NONE` styles the element
+  entered last again by its own rules, its `style` attribute and its
+  hints, over its parent's style on that line; `CSSPE_BEFORE` and
+  `CSSPE_AFTER` its `::before` and `::after` over its own style there.
+- A block's `::first-line` applies to the first line of the first
+  block inside it where that is its own first line, over that
+  block's style: `CSSPE_FIRST_LINE` with `up` the levels between.
+- `::first-letter` inherits from the element its letter is in, on
+  the first line its style there: `CSSPE_FIRST_LETTER` with `up`
+  from that element to the block whose pseudo-element it is.
+
+`::first-line` and `::first-letter` take only the properties that
+apply to them, as `StylePseudo` does: the fonts, the colour,
+opacity, the backgrounds, the spacing, `text-transform`, the
+decorations, `line-height`, `vertical-align` and `visibility`; the
+first letter its margins, paddings, borders and `float` besides.
+Custom properties are the element entered last's, or for
+`CSSPE_NONE` its parent's.
+
+`::after` is styled as the element is entered, as `StylePseudo`
+styles it: what the element holds is entered and left before its
+`::after` is made.
+
+**CONTEXT**
+
+- Waits: only if the font hook waits.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The style is the cascade's, as `StyleElement`'s is. For
+`CSSPE_NONE` the `style` and `hints` declarations of the element
+given to `StyleElement` are read again: they must still be there.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`, as
+`StyleElement` does.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`StyleElement`, `StylePseudo`
+
+**EXAMPLES**
+
+```zig
+// <p><em>Hello</em></p>: the em on p's first line, and the H.
+const p_line = cb.StylePseudo(cascade, css.CSSPE_FIRST_LINE);
+const em = cb.StyleElement(cascade, &em_element);
+const em_line = cb.StyleOver(cascade, css.CSSPE_NONE, 0, p_line.?);
+const letter = cb.StyleOver(cascade, css.CSSPE_FIRST_LETTER, 1, em_line.?);
+```
+
 ## StylePseudo
 
 A pseudo-element of the element entered last (CSSPE_BEFORE ...); null when it makes none.
@@ -1469,6 +1957,13 @@ element's, those its rules declare worked out over them, in its own
 still has a style: the element's inherited values, the rest initial
 - and the system's sheet's rules for it, such as `::marker`'s.
 
+Since 1.7 `::first-line` and `::first-letter` take only the
+properties that apply to them (CSS Pseudo 4), as Blink has them: the
+fonts, the colour, opacity, the backgrounds, the spacing,
+`text-transform`, the decorations, `line-height`, `vertical-align`
+and `visibility`; the first letter its margins, paddings, borders
+and `float` besides. 1.6 took every property.
+
 **CONTEXT**
 
 - Waits: only if the font hook waits.
@@ -1492,7 +1987,7 @@ None known.
 
 **SEE ALSO**
 
-`StyleElement`, `LeaveElement`
+`StyleElement`, `LeaveElement`, `StyleOver`
 
 **EXAMPLES**
 
@@ -1500,4 +1995,79 @@ None known.
 node.style = cb.StyleElement(cascade, &node.element);
 node.before = cb.StylePseudo(cascade, css.CSSPE_BEFORE);
 node.after = cb.StylePseudo(cascade, css.CSSPE_AFTER);
+```
+
+## SystemColour
+
+A system colour as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used.
+
+**SYNOPSIS**
+
+```zig
+fn SystemColour(cb: *CSSBase, cascade: *const css.Cascade, element: ?*const css.Style, colour: u32) u32
+```
+
+**SINCE**
+
+1.5. LVO -124.
+
+**INPUTS**
+
+- `cascade` - the cascade whose palette (`CSSA_Palette`) and whose
+  user's scheme (`CSSA_Scheme`) are asked.
+- `element` - an element's style, from `StyleElement` or
+  `StylePseudo` of this cascade; null for the scheme the user
+  prefers.
+- `colour` - which: `CSSSC_CANVAS`, `CSSSC_CANVAS_TEXT`,
+  `CSSSC_LINK_TEXT` ... (`css.SystemColour`).
+
+**RESULT**
+
+The colour, 0xAARRGGBB, alpha in the top byte; 0 for a `colour` the
+library does not know.
+
+**BEHAVIOR**
+
+The colour is the one `Canvas`, `LinkText` and the rest are in the
+element's style: of the palette the cascade was made with, or the
+library's own - white `Canvas` and black `CanvasText`, `#121212`
+and white in the dark -, light or dark as CSS Color Adjust 1 uses
+the element's scheme: dark where its `color-scheme` allows `dark`
+alone, or `light` and `dark` and the user prefers dark; light for
+`normal`, which an element has unless its page says otherwise.
+
+A program that draws a page asks it for the canvas: where the root
+and the body have no background, a browser draws the root's
+scheme's `Canvas` - white on a page that names no scheme, even for a
+user who prefers dark.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing changes hands.
+
+**NOTES**
+
+It reads what the cascade and the style hold, on the caller's stack:
+nothing is allocated.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CreateCascadeTagList`, `StyleElement`, `ParseColour`
+
+**EXAMPLES**
+
+```zig
+const root_style = cb.StyleElement(cascade, &root).?;
+const canvas = cb.SystemColour(cascade, root_style, css.CSSSC_CANVAS);
 ```

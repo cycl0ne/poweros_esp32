@@ -40,6 +40,12 @@ MultiView [FILE] [CLIP/K/N] [SCALE/S] [PUBSCREEN/K]
 - A Markdown document is laid out as GitHub shows one - headings over
   rules, lists under their marks, tables, quotes, code on a ground of
   its own - in the fonts the Fonts page of Prefs gives documents.
+- A web page (`.html`) is shown as a browser shows it, with its style
+  sheets and its pictures, read from beside the file or fetched from the
+  web; its title is the window's. Dragging over its text marks it. A
+  link pressed is followed, Backspace goes back, and a link to a place
+  on the page scrolls there. On the ESP32 boards a page is shown as
+  text, its parts one under another.
 
 MultiView knows no formats itself. The datatypes classes in
 SYS:classes/datatypes read the files, and the descriptors in

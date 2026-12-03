@@ -34,6 +34,13 @@ const ParseColour = @import("colour/parsecolour.zig").ParseColour;
 const MarkElement = @import("cascade/markelement.zig").MarkElement;
 const CascadeMarkWords = @import("cascade/cascademarkwords.zig").CascadeMarkWords;
 const CalcValue = @import("value/calcvalue.zig").CalcValue;
+const ParseHints = @import("sheet/parsehints.zig").ParseHints;
+const EnterShadowTree = @import("cascade/entershadowtree.zig").EnterShadowTree;
+const LeaveShadowTree = @import("cascade/leaveshadowtree.zig").LeaveShadowTree;
+const AddSelector = @import("selector/addselector.zig").AddSelector;
+const ScopeElement = @import("cascade/scopeelement.zig").ScopeElement;
+const SystemColour = @import("colour/systemcolour.zig").SystemColour;
+const StyleOver = @import("cascade/styleover.zig").StyleOver;
 
 /// css.library's interface, as the SDK generates it from sdk/fd/css_lib.fd.
 const interface = sdk.interface.css;
@@ -78,6 +85,13 @@ const contract_files = [_][]const u8{
     @embedFile("cascade/markelement.zig"),
     @embedFile("cascade/cascademarkwords.zig"),
     @embedFile("value/calcvalue.zig"),
+    @embedFile("sheet/parsehints.zig"),
+    @embedFile("cascade/entershadowtree.zig"),
+    @embedFile("cascade/leaveshadowtree.zig"),
+    @embedFile("selector/addselector.zig"),
+    @embedFile("cascade/scopeelement.zig"),
+    @embedFile("colour/systemcolour.zig"),
+    @embedFile("cascade/styleover.zig"),
 };
 
 fn lvoParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*css.Sheet {
@@ -143,6 +157,27 @@ fn lvoCascadeMarkWords(cb: *CSSBase, cascade: *const css.Cascade) callconv(.c) u
 fn lvoCalcValue(cb: *CSSBase, calc: *const css.Calc, basis: f32) callconv(.c) f32 {
     return CalcValue(cb, calc, basis);
 }
+fn lvoParseHints(cb: *CSSBase, hints: [*]const css.Hint, count: u32) callconv(.c) ?*css.Declarations {
+    return ParseHints(cb, hints, count);
+}
+fn lvoEnterShadowTree(cb: *CSSBase, cascade: *css.Cascade, host: ?*const css.Style) callconv(.c) bool {
+    return EnterShadowTree(cb, cascade, host);
+}
+fn lvoLeaveShadowTree(cb: *CSSBase, cascade: *css.Cascade) callconv(.c) void {
+    return LeaveShadowTree(cb, cascade);
+}
+fn lvoAddSelector(cb: *CSSBase, cascade: *css.Cascade, selector: *const css.Selector) callconv(.c) bool {
+    return AddSelector(cb, cascade, selector);
+}
+fn lvoScopeElement(cb: *CSSBase, cascade: *css.Cascade) callconv(.c) void {
+    return ScopeElement(cb, cascade);
+}
+fn lvoSystemColour(cb: *CSSBase, cascade: *const css.Cascade, element: ?*const css.Style, colour: u32) callconv(.c) u32 {
+    return SystemColour(cb, cascade, element, colour);
+}
+fn lvoStyleOver(cb: *CSSBase, cascade: *css.Cascade, pseudo: u32, up: u32, parent: *const css.Style) callconv(.c) ?*const css.Style {
+    return StyleOver(cb, cascade, pseudo, up, parent);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(css_init.openCSS),
@@ -170,6 +205,13 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoMarkElement),
     vec(lvoCascadeMarkWords),
     vec(lvoCalcValue),
+    vec(lvoParseHints),
+    vec(lvoEnterShadowTree),
+    vec(lvoLeaveShadowTree),
+    vec(lvoAddSelector),
+    vec(lvoScopeElement),
+    vec(lvoSystemColour),
+    vec(lvoStyleOver),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

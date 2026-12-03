@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MIT
+//! HitPage: what is at a point of a page.
+
+const sdk = @import("sdk");
+const html = sdk.html;
+const engine = @import("html");
+const _base = @import("../html_base.zig");
+const HTMLBase = _base.HTMLBase;
+const _page = @import("_page.zig");
+
+/// What is at a point of a page: the element, the place in its text,
+/// the link.
+///
+/// SYNOPSIS:
+/// ```zig
+/// fn HitPage(hb: *HTMLBase, page: *html.Page, x: i32, y: i32, hit: *html.Hit) bool
+/// ```
+///
+/// SINCE: 1.1. LVO -96.
+///
+/// INPUTS:
+/// - `page`: a page `LayoutPage` laid out.
+/// - `x`, `y`: the pixel, from the page's top left corner.
+/// - `hit`: where the answer goes.
+///
+/// RESULT:
+/// True with `hit` filled; false for a page not laid out, with `hit`
+/// emptied.
+///
+/// BEHAVIOR:
+/// `hit.node` is the innermost element whose box holds the pixel's
+/// middle - an inline element where the point is on one of its parts
+/// on a line -, the root where the point is below the page's content.
+/// What is painted over the rest is found first: a box positioned or
+/// floated over the flow, a higher `z-index` over a lower one (since
+/// 1.2). Only what is shown is found: not what a box cuts off
+/// (`overflow`), and what a box that scrolls holds where it is scrolled
+/// to (`ScrollNode`), a box `fixed` to the viewport where the viewport
+/// is; not a box hidden (`visibility`), nor one that `pointer-events:
+/// none` lets the pointer through - what is beneath it is found.
+/// `hit.place` is the place in the text the point is nearest on the
+/// line it is at, or nearest it: a text node and the byte of it a
+/// character starts at, as its white space is in the document, so that
+/// a selection dragged from there begins between the two characters
+/// the pointer is between; its node is null where the line has no
+/// text. Generated content - a list's marker, `::before` and `::after`
+/// - is no place. `hit.link` is the `<a>` with an `href` the element
+/// is in, null for none.
+///
+/// Since 1.2, `hit.scroller` is the element of the innermost box that
+/// scrolls the point is over, null where it is only the viewport; and
+/// `hit.part` what of the page the point is on: `HTMLHP_CONTENT`, or a
+/// part of `hit.scroller`'s scroll bars, which the page draws -
+/// `HTMLHP_TRACK_V` and `HTMLHP_THUMB_V` for the vertical one,
+/// `HTMLHP_TRACK_H` and `HTMLHP_THUMB_H` for the horizontal one,
+/// `HTMLHP_CORNER` where the two meet.
+///
+/// CONTEXT:
+/// - Waits: no.
+/// - Interrupts: no.
+/// - Locks: none taken; the caller keeps other tasks off the page.
+/// - Process: a Task will do.
+///
+/// OWNERSHIP:
+/// The nodes are the document's.
+///
+/// NOTES:
+/// The pointer over a link is what `hit.link` says; a press on it is
+/// the program's to follow, with the address read against the page's.
+/// A press on a scroll bar is the program's too: a thumb dragged, the
+/// track pressed a page on, with `NodeScroll` and `ScrollNode`; the
+/// wheel scrolls `hit.scroller`, the viewport where it is null or
+/// scrolled as far as it goes.
+///
+/// BUGS:
+/// None known.
+///
+/// SEE ALSO:
+/// `PageText`, `NodeBox`, `ScrollNode`, `NodeScroll`
+///
+/// EXAMPLES:
+/// ```zig
+/// var hit: html.Hit = .{};
+/// if (hb.HitPage(page, mouse_x, mouse_y + top, &hit)) {
+///     if (hit.link) |a| follow(hb.GetHTMLAttribute(a, "href"));
+/// }
+/// ```
+pub fn HitPage(hb: *HTMLBase, page: *html.Page, x: i32, y: i32, hit: *html.Hit) bool {
+    _ = hb;
+    const h = _page.heldOf(page);
+    hit.* = .{};
+    const unit = engine.page_seam.unit;
+    hit.* = h.page.hit(x * unit + unit / 2, y * unit + unit / 2) orelse return false;
+    return true;
+}

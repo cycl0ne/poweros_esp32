@@ -1,0 +1,3 @@
+# W3C XML Conformance Test Suite cases the library fails, one a line:
+# "<ID> -- why". tests/xmlconf.zig fails where one fails unlisted or
+# passes listed.

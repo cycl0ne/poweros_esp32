@@ -193,6 +193,9 @@ const image_dirs = [_][]const u8{
     // SYS:Tests - files to try the system on, a directory per subject.
     "tests",
     "tests/datatypes",
+    // A page's sheet in a drawer of its own (Backgrounds.html's): on the
+    // 64-bit disks alone, with the page.
+    "tests/datatypes/styles",
     "tests/css",
     // FONTS: - a contents file and a directory of sizes per family;
     // empty without scripts/fetch-fonts.sh, and on a disk without the
@@ -434,6 +437,7 @@ pub const uefi_loader_path = "EFI/BOOT/BOOTX64.EFI";
 /// machines' disks only, with the fonts they are written in. Whether a
 /// board's sets have it is asked apart (`poweros_userland.onDisk`).
 fn dirFor(dir: []const u8, chip: Chip) bool {
+    if (std.mem.eql(u8, dir, "tests/datatypes/styles")) return chip != .esp32s3 and chip != .esp32p4;
     const catalogs = "locale/Catalogs/";
     if (std.mem.startsWith(u8, dir, catalogs)) {
         const language = std.mem.sliceTo(dir[catalogs.len..], '/');

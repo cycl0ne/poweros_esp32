@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: MIT
+//! The system's style sheets for a page (the plan's decision B): the
+//! rules the HTML standard's rendering section (§15) gives every page,
+//! which pages are written against, and those it gives a page in quirks
+//! mode besides. What the standard says through presentational hints and
+//! the layout itself - the `align` attribute, a `body`'s margins, a
+//! `center`'s descendants - is `hints.zig`'s and the layout's.
+//!
+//! The rules are the standard's, written out here, with the one CSS
+//! Lists asks of every user agent for a list's markers; the parts the
+//! engine does not lay out yet (tables, forms, ruby) are read all the
+//! same, so a later row finds them in place.
+//!
+//! And the system's look for documents (`System`): text.datatype's
+//! GitHub look as a sheet, for a page with no look of its own
+//! (`ownLook`), in the fonts the system reads documents in.
+
+const std = @import("std");
+const mem = std.mem;
+const ascii = std.ascii;
+const memory_mod = @import("../memory.zig");
+const Memory = memory_mod.Memory;
+const List = memory_mod.List;
+const tree = @import("../tree.zig");
+
+const Node = tree.Node;
+
+/// The rules for every page.
+pub const standard =
+    \\@namespace "http://www.w3.org/1999/xhtml";
+    \\
+    \\/* 15.3.1 Hidden elements */
+    \\area, base, basefont, datalist, head, link, meta, noembed,
+    \\noframes, param, rp, script, style, template, title {
+    \\  display: none;
+    \\}
+    \\[hidden]:not([hidden=until-found i]):not(embed) { display: none; }
+    \\[hidden=until-found i]:not(embed) { content-visibility: hidden; }
+    \\embed[hidden] { display: inline; height: 0; width: 0; }
+    \\input[type=hidden i] { display: none !important; }
+    \\@media (scripting) { noscript { display: none !important; } }
+    \\
+    \\/* 15.3.2 The page */
+    \\html, body { display: block; }
+    \\body { margin: 8px; }
+    \\
+    \\/* 15.3.3 Flow content */
+    \\address, blockquote, center, dialog, div, figure, figcaption, footer, form,
+    \\header, hr, legend, listing, main, p, plaintext, pre, search, xmp {
+    \\  display: block;
+    \\}
+    \\blockquote, figure, listing, p, plaintext, pre, xmp {
+    \\  margin-block: 1em;
+    \\}
+    \\blockquote, figure { margin-inline: 40px; }
+    \\address { font-style: italic; }
+    \\listing, plaintext, pre, xmp {
+    \\  font-family: monospace; white-space: pre;
+    \\}
+    \\dialog:not([open]) { display: none; }
+    \\dialog {
+    \\  position: absolute;
+    \\  inset-inline-start: 0; inset-inline-end: 0;
+    \\  width: fit-content;
+    \\  height: fit-content;
+    \\  margin: auto;
+    \\  border: solid;
+    \\  padding: 1em;
+    \\  background-color: Canvas;
+    \\  color: CanvasText;
+    \\}
+    \\dialog:modal {
+    \\  position: fixed;
+    \\  overflow: auto;
+    \\  inset-block: 0;
+    \\  max-width: calc(100% - 6px - 2em);
+    \\  max-height: calc(100% - 6px - 2em);
+    \\}
+    \\dialog::backdrop { background: rgba(0,0,0,0.1); }
+    \\[popover]:not(:popover-open):not(dialog[open]) { display: none; }
+    \\dialog:popover-open { display: block; }
+    \\[popover] {
+    \\  position: fixed;
+    \\  inset: 0;
+    \\  width: fit-content;
+    \\  height: fit-content;
+    \\  margin: auto;
+    \\  border: solid;
+    \\  padding: 0.25em;
+    \\  overflow: auto;
+    \\  color: CanvasText;
+    \\  background-color: Canvas;
+    \\}
+    \\:popover-open:not(dialog)::backdrop { pointer-events: none !important; }
+    \\slot { display: contents; }
+    \\
+    \\/* 15.3.4 Phrasing content */
+    \\cite, dfn, em, i, var { font-style: italic; }
+    \\b, strong { font-weight: bolder; }
+    \\code, kbd, samp, tt { font-family: monospace; }
+    \\big { font-size: larger; }
+    \\small { font-size: smaller; }
+    \\sub { vertical-align: sub; }
+    \\sup { vertical-align: super; }
+    \\sub, sup { line-height: normal; font-size: smaller; }
+    \\ruby { display: ruby; }
+    \\rt { display: ruby-text; }
+    \\:link { color: #0000EE; }
+    \\:visited { color: #551A8B; }
+    \\:link:active, :visited:active { color: #FF0000; }
+    \\:link, :visited { text-decoration: underline; cursor: pointer; }
+    \\:focus-visible { outline: auto; }
+    \\mark { background: yellow; color: black; }
+    \\abbr[title], acronym[title] { text-decoration: dotted underline; }
+    \\ins, u { text-decoration: underline; }
+    \\del, s, strike { text-decoration: line-through; }
+    \\q::before { content: open-quote; }
+    \\q::after { content: close-quote; }
+    \\nobr { white-space: nowrap; }
+    \\nobr wbr { white-space: normal; }
+    \\
+    \\/* 15.3.5 Bidirectional text */
+    \\[dir]:dir(ltr), bdi:dir(ltr), input[type=tel i]:dir(ltr) { direction: ltr; }
+    \\[dir]:dir(rtl), bdi:dir(rtl) { direction: rtl; }
+    \\address, blockquote, center, div, figure, figcaption, footer, form, header, hr,
+    \\legend, listing, main, p, plaintext, pre, summary, xmp, article, aside, h1, h2,
+    \\h3, h4, h5, h6, hgroup, nav, section, search, table, caption, colgroup, col,
+    \\thead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li, bdi, output,
+    \\[dir=ltr i], [dir=rtl i], [dir=auto i] {
+    \\  unicode-bidi: isolate;
+    \\}
+    \\bdo, bdo[dir] { unicode-bidi: isolate-override; }
+    \\input[dir=auto i]:is([type=search i], [type=tel i], [type=url i],
+    \\[type=email i]), textarea[dir=auto i], pre[dir=auto i] {
+    \\  unicode-bidi: plaintext;
+    \\}
+    \\
+    \\/* 15.3.6 Sections and headings */
+    \\article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section {
+    \\  display: block;
+    \\}
+    \\h1 { margin-block: 0.67em; font-size: 2.00em; font-weight: bold; }
+    \\h2 { margin-block: 0.83em; font-size: 1.50em; font-weight: bold; }
+    \\h3 { margin-block: 1.00em; font-size: 1.17em; font-weight: bold; }
+    \\h4 { margin-block: 1.33em; font-size: 1.00em; font-weight: bold; }
+    \\h5 { margin-block: 1.67em; font-size: 0.83em; font-weight: bold; }
+    \\h6 { margin-block: 2.33em; font-size: 0.67em; font-weight: bold; }
+    \\
+    \\/* 15.3.7 Lists */
+    \\dir, dd, dl, dt, menu, ol, ul { display: block; }
+    \\li { display: list-item; text-align: match-parent; }
+    \\dir, dl, menu, ol, ul { margin-block: 1em; }
+    \\:is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) {
+    \\  margin-block: 0;
+    \\}
+    \\dd { margin-inline-start: 40px; }
+    \\dir, menu, ol, ul { padding-inline-start: 40px; }
+    \\ol, ul, menu { counter-reset: list-item; }
+    \\ol { list-style-type: decimal; }
+    \\dir, menu, ul { list-style-type: disc; }
+    \\:is(dir, menu, ol, ul) :is(dir, menu, ul) {
+    \\  list-style-type: circle;
+    \\}
+    \\:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) {
+    \\  list-style-type: square;
+    \\}
+    \\/* CSS Lists 3, 3.1: every user agent's rule for the markers. */
+    \\::marker {
+    \\  unicode-bidi: isolate;
+    \\  font-variant-numeric: tabular-nums;
+    \\  white-space: pre;
+    \\  text-transform: none;
+    \\}
+    \\
+    \\/* 15.3.8 Tables */
+    \\table { display: table; }
+    \\caption { display: table-caption; }
+    \\colgroup, colgroup[hidden] { display: table-column-group; }
+    \\col, col[hidden] { display: table-column; }
+    \\thead, thead[hidden] { display: table-header-group; }
+    \\tbody, tbody[hidden] { display: table-row-group; }
+    \\tfoot, tfoot[hidden] { display: table-footer-group; }
+    \\tr, tr[hidden] { display: table-row; }
+    \\td, th { display: table-cell; }
+    \\colgroup[hidden], col[hidden], thead[hidden], tbody[hidden],
+    \\tfoot[hidden], tr[hidden] {
+    \\  visibility: collapse;
+    \\}
+    \\table {
+    \\  box-sizing: border-box;
+    \\  border-spacing: 2px;
+    \\  border-collapse: separate;
+    \\  text-indent: initial;
+    \\}
+    \\td, th { padding: 1px; }
+    \\th { font-weight: bold; }
+    \\caption { text-align: center; }
+    \\thead, tbody, tfoot, table > tr { vertical-align: middle; }
+    \\tr, td, th { vertical-align: inherit; }
+    \\thead, tbody, tfoot, tr { border-color: inherit; }
+    \\table[rules=none i], table[rules=groups i], table[rules=rows i],
+    \\table[rules=cols i], table[rules=all i], table[frame=void i],
+    \\table[frame=above i], table[frame=below i], table[frame=hsides i],
+    \\table[frame=lhs i], table[frame=rhs i], table[frame=vsides i],
+    \\table[frame=box i], table[frame=border i] {
+    \\  border-color: black;
+    \\}
+    \\:is(table, thead, tbody, tfoot, tr) > form { display: none !important; }
+    \\
+    \\/* 15.3.10 Form controls */
+    \\input, select, button, textarea {
+    \\  letter-spacing: initial;
+    \\  word-spacing: initial;
+    \\  line-height: initial;
+    \\  text-transform: initial;
+    \\  text-indent: initial;
+    \\  text-shadow: initial;
+    \\  appearance: auto;
+    \\}
+    \\input:not([type=image i], [type=range i], [type=checkbox i], [type=radio i]) {
+    \\  overflow: clip !important;
+    \\  overflow-clip-margin: 0 !important;
+    \\}
+    \\input, select, textarea { text-align: initial; }
+    \\:autofill { field-sizing: fixed !important; }
+    \\input:is([type=reset i], [type=button i], [type=submit i]), button {
+    \\  text-align: center;
+    \\}
+    \\input, button { display: inline-block; }
+    \\input[type=hidden i], input[type=file i], input[type=image i] {
+    \\  appearance: none;
+    \\}
+    \\input:is([type=radio i], [type=checkbox i], [type=reset i], [type=button i],
+    \\[type=submit i], [type=color i], [type=search i]), select, button {
+    \\  box-sizing: border-box;
+    \\}
+    \\textarea { white-space: pre-wrap; }
+    \\
+    \\/* 15.3.11 The hr element */
+    \\hr {
+    \\  color: gray;
+    \\  border-style: inset;
+    \\  border-width: 1px;
+    \\  margin-block: 0.5em;
+    \\  margin-inline: auto;
+    \\  overflow: hidden;
+    \\}
+    \\
+    \\/* 15.3.12 The fieldset and legend elements */
+    \\fieldset {
+    \\  display: block;
+    \\  margin-inline: 2px;
+    \\  border: groove 2px ThreeDFace;
+    \\  padding-block: 0.35em 0.625em;
+    \\  padding-inline: 0.75em;
+    \\  min-inline-size: min-content;
+    \\}
+    \\legend { padding-inline: 2px; }
+    \\
+    \\/* 15.4 Replaced elements */
+    \\iframe { border: 2px inset; }
+    \\video { object-fit: contain; }
+    \\
+    \\/* 15.5.4 The details and summary elements */
+    \\details, summary { display: block; }
+    \\details > summary:first-of-type {
+    \\  display: list-item;
+    \\  counter-increment: list-item 0;
+    \\  list-style: disclosure-closed inside;
+    \\}
+    \\details[open] > summary:first-of-type {
+    \\  list-style-type: disclosure-open;
+    \\}
+    \\
+    \\/* 15.5.12 The marquee element */
+    \\marquee {
+    \\  display: inline-block;
+    \\  text-align: initial;
+    \\  overflow: hidden !important;
+    \\}
+    \\
+    \\/* 15.5.13 The meter element, 15.5.14 the progress element */
+    \\meter { appearance: auto; }
+    \\progress { appearance: auto; }
+    \\
+;
+
+/// The rules for a page in quirks mode besides.
+pub const quirks =
+    \\@namespace "http://www.w3.org/1999/xhtml";
+    \\form { margin-block-end: 1em; }
+    \\table {
+    \\  font-weight: initial;
+    \\  font-style: initial;
+    \\  font-variant: initial;
+    \\  font-size: initial;
+    \\  line-height: initial;
+    \\  white-space: initial;
+    \\  text-align: initial;
+    \\}
+    \\input:not([type=image i]), textarea { box-sizing: border-box; }
+    \\img[align=left i] { margin-right: 3px; }
+    \\img[align=right i] { margin-left: 3px; }
+    \\
+;
+
+/// The system's look for documents (decision B): what a page with no
+/// look of its own is shown in.
+pub const System = struct {
+    /// The family documents are read in and the one listings are, each
+    /// as CSS names it; null for `sans-serif` and `monospace`.
+    document: ?[]const u8 = null,
+    code: ?[]const u8 = null,
+    /// `medium` for text, and for listings, in CSS pixels: the two
+    /// fonts' ems.
+    font_size: f32 = 16,
+    monospace_size: f32 = 13,
+};
+
+/// Whether the page under `top` has a look of its own: a style sheet,
+/// a `style` attribute, or a colour its attributes give - `bgcolor`,
+/// `text`, a link's colours, a `<font color>`, a `background` -; such a
+/// page is written against the standard's defaults. SVG's and MathML's
+/// are their pictures', not the page's.
+pub fn ownLook(top: *const Node) bool {
+    var at = top.first;
+    while (at) |n| : (at = tree.nextInTree(n, top)) {
+        if (n.kind != tree.ELEMENT or n.space != tree.NS_HTML) continue;
+        if (tree.attribute(n, "style") != null) return true;
+        switch (tree.tagIn(n)) {
+            .style => return true,
+            .link => if (tree.attributeValue(n, "rel")) |rel| {
+                var words = mem.tokenizeAny(u8, rel, " \t\n\r\x0C");
+                while (words.next()) |w| {
+                    if (ascii.eqlIgnoreCase(w, "stylesheet")) return true;
+                }
+            },
+            .body => for ([_][]const u8{ "bgcolor", "text", "link", "vlink", "alink", "background" }) |name| {
+                if (tree.attribute(n, name) != null) return true;
+            },
+            .table, .thead, .tbody, .tfoot, .tr, .td, .th => {
+                if (tree.attribute(n, "bgcolor") != null or tree.attribute(n, "background") != null) return true;
+            },
+            .font, .hr => if (tree.attribute(n, "color") != null) return true,
+            .marquee => if (tree.attribute(n, "bgcolor") != null) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// The system's look as a sheet into `out`: GitHub's, as text.datatype
+/// draws a document - its spaces in the root's em, which is the
+/// document font's, its inks dark where the user prefers a dark scheme.
+pub fn writeSystem(memory: Memory, out: *List(u8), system: System) memory_mod.Error!void {
+    try out.appendSlice(memory, system_inks);
+    try out.appendSlice(memory, "body { font-family: ");
+    if (system.document) |name| {
+        try writeString(memory, out, name);
+        try out.appendSlice(memory, ", ");
+    }
+    try out.appendSlice(memory, "sans-serif; }\n");
+    // A listing in its own family at its own size; in `monospace` alone,
+    // `monospace`'s medium is its size already.
+    try out.appendSlice(memory, "code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: ");
+    if (system.code) |name| {
+        try writeString(memory, out, name);
+        var room: [48]u8 = undefined;
+        const share = if (system.font_size > 0) system.monospace_size / system.font_size * 100 else 100;
+        try out.appendSlice(memory, std.fmt.bufPrint(&room, ", monospace; font-size: {d:.2}%; }}\n", .{share}) catch unreachable);
+    } else try out.appendSlice(memory, "monospace; }\n");
+    try out.appendSlice(memory, system_spaces);
+}
+
+/// `text` as a CSS string.
+fn writeString(memory: Memory, out: *List(u8), text: []const u8) memory_mod.Error!void {
+    try out.append(memory, '"');
+    for (text) |c| switch (c) {
+        '"', '\\' => {
+            try out.append(memory, '\\');
+            try out.append(memory, c);
+        },
+        '\n', '\r', '\x0C' => try out.appendSlice(memory, "\\a "),
+        else => try out.append(memory, c),
+    };
+    try out.append(memory, '"');
+}
+
+/// text.datatype's inks: the page, its text, muted text, borders,
+/// rules, a listing's ground, code's, links.
+const system_inks =
+    \\@namespace "http://www.w3.org/1999/xhtml";
+    \\:root {
+    \\  color-scheme: light dark;
+    \\  --page: #ffffff; --text: #1f2328; --muted: #59636e; --border: #d1d9e0;
+    \\  --rule: #dde3e8; --subtle: #f6f8fa; --code: #eff1f3; --link: #0969da;
+    \\}
+    \\@media (prefers-color-scheme: dark) {
+    \\  :root {
+    \\    --page: #0d1117; --text: #f0f6fc; --muted: #9198a1; --border: #3d444d;
+    \\    --rule: #2f353d; --subtle: #151b23; --code: #1f232a; --link: #4493f8;
+    \\  }
+    \\}
+    \\html { background-color: var(--page); color: var(--text); }
+    \\
+;
+
+/// GitHub's spaces, in the document font's em.
+const system_spaces =
+    \\body { margin: 0; padding: 1.5rem; line-height: 1.5; overflow-wrap: break-word; }
+    \\body > :first-child { margin-top: 0; }
+    \\body > :last-child { margin-bottom: 0; }
+    \\h1, h2, h3, h4, h5, h6 {
+    \\  margin-top: 1.5rem; margin-bottom: 1rem; font-weight: 600; line-height: 1.25;
+    \\}
+    \\h1 { font-size: 2em; padding-bottom: .3em; border-bottom: 1px solid var(--rule); }
+    \\h2 { font-size: 1.5em; padding-bottom: .3em; border-bottom: 1px solid var(--rule); }
+    \\h3 { font-size: 1.25em; }
+    \\h4 { font-size: 1em; }
+    \\h5 { font-size: .875em; }
+    \\h6 { font-size: .85em; color: var(--muted); }
+    \\p, blockquote, ul, ol, dl, table, pre, details, figure { margin-top: 0; margin-bottom: 1rem; }
+    \\:any-link, :any-link:active { color: var(--link); text-decoration: none; }
+    \\blockquote {
+    \\  margin-left: 0; margin-right: 0; padding: 0 1rem;
+    \\  color: var(--muted); border-left: .25rem solid var(--border);
+    \\}
+    \\blockquote > :first-child { margin-top: 0; }
+    \\blockquote > :last-child { margin-bottom: 0; }
+    \\ul, ol { padding-left: 2rem; }
+    \\:is(ul, ol) :is(ul, ol) { margin-top: 0; margin-bottom: 0; }
+    \\li + li { margin-top: .25rem; }
+    \\dl { padding: 0; }
+    \\dt { margin-top: 1rem; font-style: italic; font-weight: 600; }
+    \\dd { margin-left: 0; margin-bottom: 1rem; padding: 0 1rem; }
+    \\code, tt { padding: .2em .4em; background-color: var(--code); border-radius: 6px; }
+    \\pre {
+    \\  padding: 1rem; overflow: auto; line-height: 1.45;
+    \\  background-color: var(--subtle); border-radius: 6px;
+    \\}
+    \\pre code, pre tt { padding: 0; font-size: 100%; background-color: transparent; }
+    \\hr { height: .25rem; padding: 0; margin: 1.5rem 0; background-color: var(--border); border: 0; }
+    \\table { border-spacing: 0; border-collapse: collapse; }
+    \\td, th { padding: .375rem .8125rem; border: 1px solid var(--border); }
+    \\th { font-weight: 600; }
+    \\tr:nth-child(2n) { background-color: var(--subtle); }
+    \\img { max-width: 100%; }
+    \\
+;

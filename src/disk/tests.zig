@@ -77,6 +77,7 @@ test {
     _ = @import("libs/json/tests/json.zig");
     _ = @import("libs/http/tests/http.zig");
     _ = @import("libs/http/tests/icy.zig");
+    _ = @import("libs/http/tests/address.zig");
     _ = @import("libs/crypto/tests/keys.zig");
     _ = @import("libs/tls/tests/x509.zig");
     _ = @import("libs/tls/tests/tls13.zig");
@@ -188,6 +189,8 @@ test {
     _ = @import("libs/truetypeshaping/tests/bidi.zig");
     _ = @import("libs/vector/tests/vector.zig");
     _ = @import("libs/css/tests/css.zig");
+    _ = @import("libs/html/tests/html.zig");
+    _ = @import("libs/html/tests/page.zig");
     _ = @import("libs/asl/tests/asl.zig");
     _ = @import("libs/iffparse/tests/iffparse.zig");
     _ = @import("libs/locale/tests/locale.zig");
@@ -279,11 +282,11 @@ test {
     _ = @import("classes/datatypes/bmp/icon.zig");
     _ = @import("classes/datatypes/markdown/parse.zig");
     _ = @import("classes/datatypes/text/layout.zig");
-    _ = @import("programs/multiview/tests/links.zig");
-    _ = @import("classes/datatypes/html/elements.zig");
-    _ = @import("classes/datatypes/html/tokens.zig");
-    _ = @import("classes/datatypes/html/entities.zig");
-    _ = @import("classes/datatypes/html/tests/html.zig");
+    _ = @import("classes/datatypes/html1/elements.zig");
+    _ = @import("classes/datatypes/html1/tokens.zig");
+    _ = @import("classes/datatypes/html1/entities.zig");
+    _ = @import("classes/datatypes/html1/tests/html.zig");
+    _ = @import("classes/datatypes/html/recognise.zig");
     _ = @import("classes/datatypes/font/sheet.zig");
     _ = @import("classes/gadgets/tests/classes.zig");
     _ = @import("classes/docklets/tests/docklets.zig");

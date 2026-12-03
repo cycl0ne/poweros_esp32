@@ -32,6 +32,7 @@ pub const truetype = @import("truetype.zig");
 pub const truetypeshaping = @import("truetypeshaping.zig");
 pub const vector = @import("vector.zig");
 pub const css = @import("css.zig");
+pub const html = @import("html.zig");
 pub const asl = @import("asl.zig");
 pub const iffparse = @import("iffparse.zig");
 pub const commodities = @import("commodities.zig");

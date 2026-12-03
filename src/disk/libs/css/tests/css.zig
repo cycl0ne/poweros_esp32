@@ -55,6 +55,88 @@ const Rig = struct {
     }
 };
 
+test "a selector's :has() through the jump table: added, and answered after the walk that looks ahead" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    const text = "div:has(> p.x), p:nth-last-child(1 of .x)";
+    const query = cb.ParseSelector(text, text.len).?;
+    const plain_text = "p";
+    const plain = cb.ParseSelector(plain_text, plain_text.len).?;
+    try testing.expect(!cb.CascadeUsesHas(cascade));
+    try testing.expect(cb.AddSelector(cascade, plain));
+    try testing.expect(!cb.CascadeUsesHas(cascade));
+    try testing.expect(cb.AddSelector(cascade, query));
+    try testing.expect(cb.CascadeUsesHas(cascade));
+    try testing.expectEqual(@as(u32, 1), cb.CascadeMarkWords(cascade));
+
+    // <div><p class=x/><p/></div><div><p/></div>, each with its word.
+    var marks = [_]u32{0} ** 5;
+    const x = [_][*:0]const u8{"x"};
+    var nodes = [_]css.Element{
+        .{ .name = "div", .flags = .{ .root = true }, .index = 1, .count = 2 },
+        .{ .name = "p", .classes = &x, .class_count = 1, .index = 1, .count = 2, .type_index = 1, .type_count = 2, .flags = .{ .empty = true } },
+        .{ .name = "p", .index = 2, .count = 2, .type_index = 2, .type_count = 2, .flags = .{ .empty = true } },
+        .{ .name = "div", .flags = .{ .root = true }, .index = 2, .count = 2, .type_index = 2, .type_count = 2 },
+        .{ .name = "p", .flags = .{ .empty = true } },
+    };
+    for (&nodes, 0..) |*n, i| n.marks = marks[i..].ptr;
+    // Which nodes the walk enters inside which: 0 (1 2) 3 (4).
+    const Walk = struct {
+        fn run(base: *CSSBase, c: *css.Cascade, all: []const css.Element, styles: bool, q: *const css.Selector, found: *[5]bool) !void {
+            const shape = [_]struct { node: usize, children: []const usize }{
+                .{ .node = 0, .children = &.{ 1, 2 } },
+                .{ .node = 3, .children = &.{4} },
+            };
+            for (shape) |top| {
+                try enter(base, c, &all[top.node], styles);
+                if (styles) found[top.node] = base.MatchSelector(c, q);
+                for (top.children) |child| {
+                    try enter(base, c, &all[child], styles);
+                    if (styles) found[child] = base.MatchSelector(c, q);
+                    base.LeaveElement(c);
+                }
+                base.LeaveElement(c);
+            }
+        }
+        fn enter(base: *CSSBase, c: *css.Cascade, e: *const css.Element, styles: bool) !void {
+            if (styles) {
+                _ = base.StyleElement(c, e) orelse return error.NoStyle;
+            } else if (!base.MarkElement(c, e)) return error.NoMark;
+        }
+    };
+    var found = [_]bool{false} ** 5;
+    try Walk.run(cb, cascade, &nodes, false, query, &found);
+    cb.ResetCascade(cascade, null);
+    try Walk.run(cb, cascade, &nodes, true, query, &found);
+    // The first div has a p.x child; the p.x is the last of the .x.
+    try testing.expectEqualSlices(bool, &.{ true, true, false, false, false }, &found);
+
+    // `:scope` the element made it while it is open; before and after
+    // it, the root.
+    const scoped_text = ":scope";
+    const scoped = cb.ParseSelector(scoped_text, scoped_text.len).?;
+    cb.ResetCascade(cascade, null);
+    var scope_found = [_]bool{false} ** 3;
+    _ = cb.StyleElement(cascade, &nodes[0]).?;
+    scope_found[0] = cb.MatchSelector(cascade, scoped);
+    _ = cb.StyleElement(cascade, &nodes[1]).?;
+    cb.ScopeElement(cascade);
+    scope_found[1] = cb.MatchSelector(cascade, scoped);
+    cb.LeaveElement(cascade);
+    _ = cb.StyleElement(cascade, &nodes[2]).?;
+    scope_found[2] = cb.MatchSelector(cascade, scoped);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    try testing.expectEqualSlices(bool, &.{ true, true, false }, &scope_found);
+    cb.DisposeSelector(scoped);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSelector(query);
+    cb.DisposeSelector(plain);
+    try rig.close();
+}
+
 test "a page styled through the jump table: sheets, an import, a style attribute, a pseudo-element" {
     const rig = try Rig.open();
     const cb = rig.cb;
@@ -142,6 +224,348 @@ test "a page styled through the jump table: sheets, an import, a style attribute
     cb.DisposeSheet(system_sheet);
     cb.DisposeSheet(page_sheet);
     cb.DisposeSheet(null);
+    try rig.close();
+}
+
+test "the first line and the first letter (1.7): StyleOver, and the properties they take" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\div::first-line { color: red; margin-left: 9px }
+        \\p::first-line { font-size: 24px; text-indent: 5px }
+        \\p::first-letter { font-size: 30px; margin-left: 4px; display: block; --mark: yes }
+        \\em { color: blue; font-size: 0.5em }
+        \\em::before { content: 'x'; font-weight: bold }
+    ;
+    const sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const attribute = "letter-spacing: 2px";
+    const block = cb.ParseDeclarations(attribute, attribute.len).?;
+    const div = css.Element{ .name = "div", .flags = .{ .root = true } };
+    const p = css.Element{ .name = "p" };
+    const em = css.Element{ .name = "em", .style = block };
+
+    const div_style = cb.StyleElement(cascade, &div).?;
+    // The block's own first line: its colour, but not a margin.
+    const div_line = cb.StyleOver(cascade, css.CSSPE_FIRST_LINE, 0, div_style).?;
+    try testing.expectEqual(@as(u32, 0xFFFF0000), div_line.text.color.argb);
+    try testing.expectEqual(@as(f32, 0), div_line.edges.margin[3].value.px);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_FIRST_LETTER, 0, div_style) == null);
+
+    const p_style = cb.StyleElement(cascade, &p).?;
+    // div's first line is p's: div's ::first-line over p's style, then
+    // p's own over that. Not `text-indent`, which is the block's.
+    const over_p = cb.StyleOver(cascade, css.CSSPE_FIRST_LINE, 1, p_style).?;
+    try testing.expectEqual(@as(u32, 0xFFFF0000), over_p.text.color.argb);
+    const p_line = cb.StyleOver(cascade, css.CSSPE_FIRST_LINE, 0, over_p).?;
+    try testing.expectEqual(@as(f32, 24), p_line.font.size);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), p_line.text.color.argb);
+    try testing.expectEqual(@as(f32, 0), p_line.text.text_indent.value.px);
+    // StylePseudo takes only the first line's properties as well.
+    const p_pseudo = cb.StylePseudo(cascade, css.CSSPE_FIRST_LINE).?;
+    try testing.expectEqual(@as(f32, 24), p_pseudo.font.size);
+    try testing.expectEqual(@as(f32, 0), p_pseudo.text.text_indent.value.px);
+
+    // The em on p's first line: its own rules and its style attribute,
+    // over p's first line - half of 24 pixels.
+    _ = cb.StyleElement(cascade, &em).?;
+    const em_line = cb.StyleOver(cascade, css.CSSPE_NONE, 0, p_line).?;
+    try testing.expectEqual(@as(u32, 0xFF0000FF), em_line.text.color.argb);
+    try testing.expectEqual(@as(f32, 12), em_line.font.size);
+    try testing.expectEqual(@as(f32, 2), em_line.text.letter_spacing.value.px);
+    // p's first letter, in the em: its colour the em's; its margin, but
+    // not its display.
+    const letter = cb.StyleOver(cascade, css.CSSPE_FIRST_LETTER, 1, em_line).?;
+    try testing.expectEqual(@as(f32, 30), letter.font.size);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), letter.text.color.argb);
+    try testing.expectEqual(@as(f32, 4), letter.edges.margin[3].value.px);
+    try testing.expectEqual(css.DisplayOutside.@"inline", letter.box.display.outside);
+    try testing.expectEqual(@as(u32, 1), letter.custom.count);
+    // Nothing else.
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_FIRST_LETTER, 2, em_line) == null);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_FIRST_LETTER, 3, em_line) == null);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_NONE, 1, em_line) == null);
+    // The em's ::before on the line: its own weight, the em's colour
+    // there; its ::after has no content.
+    const before = cb.StyleOver(cascade, css.CSSPE_BEFORE, 0, em_line).?;
+    try testing.expectEqual(@as(f32, 700), before.font.weight);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), before.text.color.argb);
+    try testing.expectEqual(@as(f32, 12), before.font.size);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_AFTER, 0, em_line) == null);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_BEFORE, 1, em_line) == null);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_MARKER, 0, em_line) == null);
+    try testing.expect(cb.StyleOver(cascade, 999, 0, em_line) == null);
+    cb.LeaveElement(cascade);
+    // An element left since p was entered: p is not styled again.
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_NONE, 0, over_p) == null);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_FIRST_LINE, 0, over_p) != null);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_FIRST_LINE, 0, div_style) == null);
+
+    cb.DisposeDeclarations(block);
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "a selection's colours (1.7): StyleOver styles ::selection where a rule names it, and only there" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\p::selection { color: white; background-color: navy; margin-left: 3px }
+        \\p { color: green }
+    ;
+    const sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const div = css.Element{ .name = "div", .flags = .{ .root = true } };
+    const p = css.Element{ .name = "p" };
+
+    // No rule names the div's: no style made for it.
+    const div_style = cb.StyleElement(cascade, &div).?;
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_SELECTION, 0, div_style) == null);
+    const p_style = cb.StyleElement(cascade, &p).?;
+    const marked = cb.StyleOver(cascade, css.CSSPE_SELECTION, 0, p_style).?;
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), marked.text.color.argb);
+    try testing.expectEqual(@as(u32, 0xFF000080), marked.background.color.argb);
+    // Only of the element entered last.
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_SELECTION, 1, p_style) == null);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+/// A hint of its name and value, the value's length worked out.
+fn hint(comptime name: [*:0]const u8, comptime value: []const u8) css.Hint {
+    return .{ .name = name, .value = value.ptr, .length = value.len };
+}
+
+test "an element's strings the caller's for the call only: the cascade keeps those later selectors read" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const sheet_text = "#outer > .inner + rect[width='10'] { fill: green } g:lang(de) > rect { stroke: blue }";
+    const sheet = cb.ParseSheetTagList(sheet_text, sheet_text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    // One room for every element's strings, written again for each, as
+    // svg.datatype hands them.
+    var room: [64]u8 = undefined;
+    const Strings = struct {
+        fn put(at: []u8, text: []const u8) [*:0]const u8 {
+            @memcpy(at[0..text.len], text);
+            at[text.len] = 0;
+            return @ptrCast(at.ptr);
+        }
+    };
+    var outer = css.Element{ .name = "g", .id = Strings.put(room[0..], "outer"), .lang = Strings.put(room[8..], "de-AT"), .flags = .{ .not_html = true, .root = true } };
+    _ = cb.StyleElement(cascade, &outer).?;
+    var classes = [_][*:0]const u8{Strings.put(room[0..], "inner")};
+    const inner = css.Element{ .name = "g", .classes = &classes, .class_count = 1, .index = 1, .count = 2, .flags = .{ .not_html = true } };
+    _ = cb.StyleElement(cascade, &inner).?;
+    cb.LeaveElement(cascade);
+    @memset(&room, 'x');
+    const attributes = [_]css.Attribute{.{ .name = Strings.put(room[0..], "width"), .value = Strings.put(room[8..], "10") }};
+    const rect = css.Element{ .name = "rect", .attributes = &attributes, .attribute_count = 1, .index = 2, .count = 2, .flags = .{ .not_html = true } };
+    const style = cb.StyleElement(cascade, &rect).?;
+    @memset(&room, 'x');
+    try testing.expectEqual(@as(u32, 0xFF008000), style.painting.fill.colour.argb);
+    try testing.expectEqual(css.PaintKind.colour, style.painting.stroke.kind);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), style.painting.stroke.colour.argb);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "presentational hints (1.2): each value alone, unitless lengths, SVG 1.1's words, an ICC colour" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const hints = [_]css.Hint{
+        hint("fill", "red icc-color(acmecmyk, 0.11, 0.48, 0.83, 0.00)"),
+        hint("stroke-width", "2"),
+        hint("font-size", " 48 "),
+        // A `;` is in the value, not the end of it: passed over.
+        hint("stroke", "blue; fill: green"),
+        hint("fill-opacity", "0.5 !important"),
+        hint("writing-mode", "tb"),
+        hint("glyph-orientation-vertical", "90"),
+        hint("kerning", "0"),
+        hint("letter-spacing", "3"),
+        hint("stop-color", "#00f icc-color(acmecmyk 0.1 0.2)"),
+        hint("nonsense", "1"),
+        hint("--custom", "1"),
+        hint("stroke-dashoffset", ""),
+    };
+    const block = cb.ParseHints(&hints, hints.len).?;
+    // A unitless length is no CSS: in a sheet it is passed over.
+    const sheet_text = "rect { font-size: 30 } .later { glyph-orientation-vertical: 180; writing-mode: lr-tb; kerning: 2px } .span { dominant-baseline: no-change; baseline-shift: baseline }";
+    const sheet = cb.ParseSheetTagList(sheet_text, sheet_text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+
+    const rect = css.Element{ .name = "rect", .hints = block, .flags = .{ .not_html = true, .root = true } };
+    const style = cb.StyleElement(cascade, &rect).?;
+    try testing.expectEqual(css.PaintKind.colour, style.painting.fill.kind);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), style.painting.fill.colour.argb);
+    try testing.expectEqual(@as(f32, 2), style.painting.stroke_width.px);
+    try testing.expectEqual(@as(f32, 48), style.font.size);
+    try testing.expectEqual(css.PaintKind.none, style.painting.stroke.kind);
+    try testing.expectEqual(@as(f32, 1), style.painting.fill_opacity);
+    try testing.expectEqual(css.WritingMode.vertical_rl, style.text.writing_mode);
+    try testing.expectEqual(css.TextOrientation.sideways, style.text.text_orientation);
+    try testing.expectEqual(css.OnOff.none, style.font.kerning);
+    try testing.expectEqual(@as(f32, 3), style.text.letter_spacing.value.px);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), style.shape.stop_color.argb);
+    try testing.expectEqual(@as(f32, 0), style.painting.stroke_dashoffset.px);
+
+    // The sheet's words over the hints': 180 is no orientation, lr-tb is
+    // horizontal-tb, a length not 0 kerns.
+    const classes = [_][*:0]const u8{"later"};
+    const later = css.Element{ .name = "text", .classes = &classes, .class_count = 1, .hints = block, .flags = .{ .not_html = true } };
+    const text = cb.StyleElement(cascade, &later).?;
+    try testing.expectEqual(css.TextOrientation.sideways, text.text.text_orientation);
+    try testing.expectEqual(css.WritingMode.horizontal_tb, text.text.writing_mode);
+    try testing.expectEqual(css.OnOff.normal, text.font.kerning);
+
+    // SVG 1.1's baselines and widths: `no-change` the parent's baseline,
+    // an edge the text's top, `baseline` no shift, `wider` the width
+    // after the parent's - each over a hint that would say otherwise.
+    const outer_hints = [_]css.Hint{ hint("dominant-baseline", "text-after-edge"), hint("font-stretch", "condensed") };
+    const outer_block = cb.ParseHints(&outer_hints, outer_hints.len).?;
+    const span_hints = [_]css.Hint{
+        hint("dominant-baseline", "central"),     hint("alignment-baseline", "text-before-edge"),
+        hint("baseline-shift", "super"), hint("font-stretch", "wider"),
+    };
+    const span_block = cb.ParseHints(&span_hints, span_hints.len).?;
+    const outer = css.Element{ .name = "text", .hints = outer_block, .flags = .{ .not_html = true } };
+    const outer_style = cb.StyleElement(cascade, &outer).?;
+    try testing.expectEqual(css.DominantBaseline.text_bottom, outer_style.painting.dominant_baseline);
+    try testing.expectEqual(@as(f32, 75), outer_style.font.width);
+    const span_classes = [_][*:0]const u8{"span"};
+    const span = css.Element{ .name = "tspan", .classes = &span_classes, .class_count = 1, .hints = span_block, .flags = .{ .not_html = true } };
+    const inner = cb.StyleElement(cascade, &span).?;
+    try testing.expectEqual(css.DominantBaseline.text_bottom, inner.painting.dominant_baseline);
+    try testing.expectEqual(css.AlignmentBaseline.text_top, inner.shape.alignment_baseline);
+    try testing.expectEqual(css.BaselineShiftKind.length, inner.shape.baseline_shift);
+    try testing.expectEqual(@as(f32, 0), inner.shape.baseline_shift_value.px);
+    try testing.expectEqual(@as(f32, 87.5), inner.font.width);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    cb.DisposeDeclarations(block);
+    cb.DisposeDeclarations(outer_block);
+    cb.DisposeDeclarations(span_block);
+    try rig.close();
+}
+
+test "shadow trees (1.2): selectors that see nothing outside, inheritance from the host, rem of the document's root" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const sheet_text =
+        \\g rect { fill: red }
+        \\svg rect { opacity: 0.5 }
+        \\rect { letter-spacing: 1rem }
+        \\g + rect { stroke-opacity: 0.25 }
+        \\rect + rect { stroke-width: 5px }
+        \\use { fill: green; --tone: 3px }
+        \\use + circle { fill: blue }
+        \\use { transform: translate(10px, 50%) rotate(90deg) scale(2) skewX(30deg) matrix(1, 0, 0, 1, 5, 6) }
+    ;
+    const sheet = cb.ParseSheetTagList(sheet_text, sheet_text.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const root_hints = [_]css.Hint{hint("font-size", "20")};
+    const root_block = cb.ParseHints(&root_hints, root_hints.len).?;
+
+    const svg = css.Element{ .name = "svg", .hints = root_block, .flags = .{ .not_html = true, .root = true } };
+    const g = css.Element{ .name = "g", .count = 3, .flags = .{ .not_html = true } };
+    const rect = css.Element{ .name = "rect", .flags = .{ .not_html = true } };
+    const use = css.Element{ .name = "use", .index = 2, .count = 3, .flags = .{ .not_html = true } };
+    const circle = css.Element{ .name = "circle", .index = 3, .count = 3, .flags = .{ .not_html = true } };
+
+    _ = cb.StyleElement(cascade, &svg).?;
+    _ = cb.StyleElement(cascade, &g).?;
+    const in_g = cb.StyleElement(cascade, &rect).?;
+    try testing.expectEqual(@as(u32, 0xFFFF0000), in_g.painting.fill.colour.argb);
+    try testing.expectEqual(@as(f32, 0.5), in_g.box.opacity);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    const use_style = cb.StyleElement(cascade, &use).?;
+    try testing.expectEqual(@as(u32, 5), use_style.box.transform_count);
+    const t = use_style.box.transforms.?;
+    try testing.expectEqual(css.TransformKind.translate, t[0].kind);
+    try testing.expectEqual(@as(f32, 10), t[0].x.px);
+    try testing.expectEqual(css.LengthKind.percentage, t[0].y.kind);
+    try testing.expectEqual(@as(f32, 50), t[0].y.percent);
+    try testing.expectEqual(css.TransformKind.rotate, t[1].kind);
+    try testing.expectEqual(@as(f32, 90), t[1].values[0]);
+    try testing.expectEqual(css.TransformKind.scale, t[2].kind);
+    try testing.expectEqual(@as(f32, 2), t[2].values[1]);
+    try testing.expectEqual(css.TransformKind.skew, t[3].kind);
+    try testing.expectEqual(@as(f32, 30), t[3].values[0]);
+    try testing.expectEqual(@as(f32, 0), t[3].values[1]);
+    try testing.expectEqual(css.TransformKind.matrix, t[4].kind);
+    try testing.expectEqual(@as(f32, 6), t[4].values[5]);
+
+    // What the `use` draws: no `g` nor `svg` above it, nor the `g`
+    // before it; the `use`'s fill and custom property inherited, and the
+    // root's font for rem.
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    const instance = cb.StyleElement(cascade, &rect).?;
+    try testing.expectEqual(@as(u32, 0xFF008000), instance.painting.fill.colour.argb);
+    try testing.expectEqual(@as(f32, 1), instance.box.opacity);
+    try testing.expectEqual(@as(f32, 20), instance.text.letter_spacing.value.px);
+    try testing.expectEqual(@as(f32, 1), instance.painting.stroke_opacity);
+    try testing.expectEqual(@as(f32, 1), instance.painting.stroke_width.px);
+    try testing.expectEqual(@as(u32, 1), instance.custom.count);
+    try testing.expectEqualStrings("--tone", std.mem.span(instance.custom.properties.?[0].name));
+    try testing.expectEqual(@as(u32, 0), instance.box.transform_count);
+    cb.LeaveElement(cascade);
+    // A second top element: the first one is the sibling before it.
+    const second = cb.StyleElement(cascade, &rect).?;
+    try testing.expectEqual(@as(f32, 5), second.painting.stroke_width.px);
+    // The `use` left with its tree still entered: the tree goes with it,
+    // and the circle after it has the `use` before it.
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    const after = cb.StyleElement(cascade, &circle).?;
+    try testing.expectEqual(@as(u32, 0xFF0000FF), after.painting.fill.colour.argb);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    // Nothing entered: leaving does nothing.
+    cb.LeaveShadowTree(cascade);
+
+    // A host outside the walk: its style given.
+    try testing.expect(cb.EnterShadowTree(cascade, use_style));
+    const alone = cb.StyleElement(cascade, &rect).?;
+    try testing.expectEqual(@as(u32, 0xFF008000), alone.painting.fill.colour.argb);
+    try testing.expectEqual(@as(f32, 20), alone.text.letter_spacing.value.px);
+    try testing.expectEqual(@as(u32, 1), alone.custom.count);
+    try testing.expectEqualStrings("3px", std.mem.span(alone.custom.properties.?[0].value));
+    // Two inside it, of the element entered last.
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    const nested = cb.StyleElement(cascade, &rect).?;
+    try testing.expectEqual(@as(u32, 0xFF008000), nested.painting.fill.colour.argb);
+    cb.LeaveShadowTree(cascade);
+    cb.LeaveShadowTree(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveShadowTree(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    cb.DisposeDeclarations(root_block);
     try rig.close();
 }
 
@@ -560,5 +984,107 @@ test "colours read on their own" {
             try testing.expectEqual(expected, argb);
         } else try testing.expect(!ok);
     }
+    try rig.close();
+}
+
+test "the system's colours (1.5): the palette's, in the element's scheme" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const text = "html { color-scheme: light dark } p { color-scheme: light }";
+    const sheet = cb.ParseSheetTagList(text, text.len, null).?;
+    // The user prefers dark.
+    const tags = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Scheme, .data = @intFromEnum(css.Scheme.dark) },
+        .{},
+    };
+    const cascade = cb.CreateCascadeTagList(&tags).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const html = css.Element{ .name = "html", .flags = .{ .root = true } };
+    const p = css.Element{ .name = "p" };
+    const root_style = cb.StyleElement(cascade, &html).?;
+    try testing.expectEqual(@as(u32, 0xFF121212), cb.SystemColour(cascade, root_style, css.CSSSC_CANVAS));
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), cb.SystemColour(cascade, root_style, css.CSSSC_CANVAS_TEXT));
+    const p_style = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), cb.SystemColour(cascade, p_style, css.CSSSC_CANVAS));
+    try testing.expectEqual(@as(u32, 0xFF0000EE), cb.SystemColour(cascade, p_style, css.CSSSC_LINK_TEXT));
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    // Null: the scheme the user prefers; a colour the library does not
+    // know, 0.
+    try testing.expectEqual(@as(u32, 0xFF121212), cb.SystemColour(cascade, null, css.CSSSC_CANVAS));
+    try testing.expectEqual(@as(u32, 0), cb.SystemColour(cascade, null, 19));
+    cb.DisposeCascade(cascade);
+
+    // A page that names no scheme is light for a user who prefers dark;
+    // the caller's palette.
+    var palette = css.Palette{ .light = @splat(0xFF000001), .dark = @splat(0xFF000002) };
+    palette.light[css.CSSSC_CANVAS] = 0xFFFAFAFA;
+    const plain_tags = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Scheme, .data = @intFromEnum(css.Scheme.dark) },
+        .{ .tag = css.CSSA_Palette, .data = @intFromPtr(&palette) },
+        .{},
+    };
+    const plain = cb.CreateCascadeTagList(&plain_tags).?;
+    const plain_root = cb.StyleElement(plain, &html).?;
+    try testing.expectEqual(@as(u32, 0xFFFAFAFA), cb.SystemColour(plain, plain_root, css.CSSSC_CANVAS));
+    try testing.expectEqual(@as(u32, 0xFF000001), cb.SystemColour(plain, plain_root, css.CSSSC_LINK_TEXT));
+    try testing.expectEqual(@as(u32, 0xFF000002), cb.SystemColour(plain, null, css.CSSSC_LINK_TEXT));
+    cb.LeaveElement(plain);
+    cb.DisposeCascade(plain);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "the calls that read: on the library's stack, made by the first and kept for the rest, on one of their own while another task's is on it" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const sys = kexec.SysBase.iface();
+    const own = @import("../css_base.zig").cssBase(cb.lib());
+    const declarations = "color: red; margin: 0 auto";
+    const selector = "ul > li:nth-child(2n of .a)";
+    const sheet = "@media (width > 1px) { p { color: green } }";
+    var argb: u32 = 0;
+
+    // Memory left for what is read, and not for a stack.
+    const Hog = struct {
+        fn take(region: *sdk.exec.MemHeader) *anyopaque {
+            return kexec.SysBase.iface().AllocVec(region.free - 96 * 1024, sdk.exec.MEMF_ANY).?;
+        }
+    };
+
+    // No stack before the first read; without the memory for one, a read
+    // answers null.
+    try testing.expect(own.read_stack == null);
+    var hog = Hog.take(rig.region);
+    try testing.expect(cb.ParseDeclarations(declarations.ptr, declarations.len) == null);
+    try testing.expect(own.read_stack == null);
+    sys.FreeVec(hog);
+
+    // The first read makes it.
+    cb.DisposeDeclarations(cb.ParseDeclarations(declarations.ptr, declarations.len) orelse return error.NotRead);
+    const stack = own.read_stack orelse return error.NoStack;
+
+    // Made, it is the next reads' - each call's, CalcValue's deep one's
+    // too - with no more memory than what they read.
+    hog = Hog.take(rig.region);
+    cb.DisposeDeclarations(cb.ParseDeclarations(declarations.ptr, declarations.len) orelse return error.NotRead);
+    cb.DisposeSelector(cb.ParseSelector(selector.ptr, selector.len) orelse return error.NotRead);
+    cb.DisposeSheet(cb.ParseSheetTagList(sheet.ptr, sheet.len, null) orelse return error.NotRead);
+    try testing.expect(cb.ParseColour("color-mix(in srgb, red, blue)", 29, &argb));
+    try testing.expectEqual(@as(u32, 0xFF800080), argb);
+    try testing.expectEqual(stack, own.read_stack.?);
+
+    // While another task reads on it, a read takes a stack of its own:
+    // none without the memory, ...
+    own.reading = 1;
+    try testing.expect(cb.ParseDeclarations(declarations.ptr, declarations.len) == null);
+    sys.FreeVec(hog);
+    // ... one with it, the library's left as it was.
+    cb.DisposeDeclarations(cb.ParseDeclarations(declarations.ptr, declarations.len) orelse return error.NotRead);
+    try testing.expectEqual(@as(u32, 1), own.reading);
+    try testing.expectEqual(stack, own.read_stack.?);
+    own.reading = 0;
+
+    // The last closer gives it back: `close` finds the memory whole.
     try rig.close();
 }

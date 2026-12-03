@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! css.library's ROM tag, its init, Open, Close and Expunge. Every
 //! opener shares the one base; the first opener opens utility.library,
-//! which the library sorts with, and the last closes it.
+//! which the library sorts with, and the last closes it and gives back
+//! the stack the library reads on.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -13,8 +14,42 @@ const css_lvo = @import("css_lvo.zig");
 
 pub const LIBRARY_NAME = sdk.css.CSSNAME;
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 0;
-const BUILD_DATE = "01.12.2026";
+/// 1: the calls that read run on a stack the library keeps, through
+/// exec's StackRun, rather than on one allocated for each call.
+/// 2: ParseHints, EnterShadowTree and LeaveShadowTree; `transform`;
+/// SVG 1.1's `writing-mode` words, `glyph-orientation-vertical`,
+/// `kerning`, the words of `dominant-baseline`, `alignment-baseline`
+/// (`hanging` among them), `baseline-shift` and `font-stretch` that CSS
+/// dropped, and the ICC colour after a colour (E22 to E25). The strings
+/// of the elements a walk keeps are copied: 1.0 and 1.1 kept the
+/// caller's, which a caller that reuses its room had changed.
+/// 3: AddSelector: a selector list on its own asks its `:has()` in the
+/// walk that looks ahead, and MatchSelector answers it; ScopeElement:
+/// MatchSelector's `:scope` an element of the walk (html.library's
+/// QueryHTML).
+/// 4: `CSSA_MonospaceSize`, `medium` for `monospace` alone, and the
+/// keyword sizes as Blink has them (E27).
+/// 5: SystemColour, a system colour as an element has it - the canvas
+/// of a page (E28); `content` of a quote alone is that quote, where 1.4
+/// read it as `normal`.
+/// 6: the backgrounds' pictures (E29): `background-image`, `-position`
+/// with `-position-x` and `-y`, `-size`, `-repeat`, `-attachment`,
+/// `-origin` and `-clip`, and the `background` shorthand, each a list a
+/// layer; a picture's address with the address of the sheet it was
+/// written in (`css.BackgroundImage`).
+/// 7: `css.Layout`, a group of its own at the end of `css.Style`, with
+/// the properties of positioning, floats, tables, flex boxes and their
+/// alignment, overflow and scrolling, and shapes, their shorthands, and
+/// what CSS 2's 9.7 settles between `display`, `position` and `float`;
+/// StyleOver, an element or a pseudo-element of it styled as if it
+/// inherited from another style - the first line, the first letter,
+/// `::selection` (E33).
+/// 8: `align-content`'s `safe` and `unsafe`
+/// (`css.Layout.align_content_overflow`, E36), and the display an
+/// element had before it was made a block (`css.Layout.display_before`,
+/// E37).
+pub const LIBRARY_REVISION = 8;
+const BUILD_DATE = "03.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -40,13 +75,16 @@ fn open(lib: *exec.Library) callconv(.c) ?*exec.Library {
     return lib;
 }
 
-/// The last closer closes utility.library again.
+/// The last closer closes utility.library again, and gives back the
+/// stack the library reads on: with no opener left, no call runs on it.
 fn close(lib: *exec.Library) callconv(.c) ?*anyopaque {
     const cb = _base.cssBase(lib);
     if (lib.open_cnt != 0) lib.open_cnt -= 1;
     if (lib.open_cnt != 0) return null;
     if (cb.utility_base) |ub| cb.sys_base.CloseLibrary(@ptrCast(@alignCast(ub)));
     cb.utility_base = null;
+    if (cb.read_stack) |stack| cb.sys_base.FreeVec(stack);
+    cb.read_stack = null;
     // A delayed expunge is CloseLibrary's, once this has answered.
     return null;
 }

@@ -10,8 +10,10 @@
 //! Each SVG file is drawn N by N pixels (48 if not given), or W by H,
 //! stretched to that as `rsvg-convert -w N -h N` stretches it, with svg.datatype's
 //! own reading and drawing (`classes/datatypes/svg/`) and vector.library's
-//! module: the same code as on the machine, the library's jump table
-//! left out. The PNG beside it is the other renderer's picture.
+//! module, styled by css.library's (`css`): the same code as on the
+//! machine, the libraries' jump tables left out - its media queries see
+//! the size drawn, on a light screen. The PNG beside it is the other
+//! renderer's picture.
 //!
 //! Text is drawn in the fonts of --fonts, a directory of font files -
 //! resvg's tests' - each a family by the name it gives itself, and a
@@ -65,6 +67,9 @@ const sdk = @import("sdk");
 const vector = sdk.vector;
 const module = @import("vector");
 const svg = @import("svg");
+const style_ = @import("css");
+const css = sdk.css;
+const utility = sdk.utility;
 const tt = @import("truetype");
 const shaping = @import("shaping");
 const truetype = sdk.truetype;
@@ -72,17 +77,136 @@ const tts = sdk.truetypeshaping;
 const diskfont = sdk.diskfont;
 const graphics = sdk.graphics;
 const document = svg.document;
-const decode = sdk.datatypes.png.decode;
-const gif = @import("gif");
-const lzw = @import("lzw");
-const jpeg = @import("jpeg");
-const webp = @import("webp");
+const pictures = @import("pictures");
 const Io = std.Io;
 
 fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     std.debug.print("svgcompare: " ++ fmt ++ "\n", args);
     std.process.exit(1);
 }
+
+/// css.library's calls by their names, straight onto its module, for
+/// `svg.draw` to call as it calls the library: on the caller's stack,
+/// in the host's memory, each call as the library's wrapper of it makes
+/// it.
+const DirectCss = struct {
+    const Cascade = style_.cascade.Cascade;
+
+    /// The module's memory on the host, and svg's host sort.
+    const css_memory = style_.memory.Memory{ .allocFn = alloc, .freeFn = free, .sorter = .{ .sortFn = document.host_sorter.sortFn } };
+
+    fn alloc(_: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
+        const block = std.heap.smp_allocator.alignedAlloc(u8, .@"8", bytes) catch return null;
+        return block.ptr;
+    }
+
+    fn free(_: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
+        std.heap.smp_allocator.free(block[0..bytes]);
+    }
+
+    fn cascadeOf(cascade: anytype) *Cascade {
+        return @ptrCast(@alignCast(@constCast(cascade)));
+    }
+
+    /// The tags svg.datatype gives a cascade, over `settings`.
+    fn settingsOf(tags: ?[*]const utility.TagItem, settings: style_.cascade.Settings) style_.cascade.Settings {
+        var s = settings;
+        const list = tags orelse return s;
+        var i: usize = 0;
+        while (list[i].tag != utility.TAG_DONE) : (i += 1) switch (list[i].tag) {
+            css.CSSA_Width => s.width = @floatFromInt(list[i].data),
+            css.CSSA_Height => s.height = @floatFromInt(list[i].data),
+            css.CSSA_Scheme => s.dark = list[i].data == @intFromEnum(css.Scheme.dark),
+            else => {},
+        };
+        return s;
+    }
+
+    fn textOf(data: usize) ?[]const u8 {
+        if (data == 0) return null;
+        const text: [*:0]const u8 = @ptrFromInt(data);
+        return std.mem.span(text);
+    }
+
+    pub fn CreateCascadeTagList(_: *DirectCss, tags: ?[*]const utility.TagItem) ?*css.Cascade {
+        return @ptrCast(Cascade.init(css_memory, settingsOf(tags, .{})) catch return null);
+    }
+    pub fn DisposeCascade(_: *DirectCss, cascade: ?*css.Cascade) void {
+        if (cascade) |c| cascadeOf(c).deinit();
+    }
+    pub fn AddSheet(_: *DirectCss, cascade: *css.Cascade, sheet: *css.Sheet) bool {
+        cascadeOf(cascade).addSheet(@ptrCast(@alignCast(sheet))) catch return false;
+        return true;
+    }
+    pub fn ResetCascade(_: *DirectCss, cascade: *css.Cascade, tags: ?[*]const utility.TagItem) void {
+        const c = cascadeOf(cascade);
+        var settings = settingsOf(tags, c.settings);
+        settings.mark_walk = false;
+        c.reset(settings);
+    }
+    pub fn CascadeUsesHas(_: *DirectCss, cascade: *const css.Cascade) bool {
+        return cascadeOf(cascade).usesLookAhead() catch false;
+    }
+    pub fn CascadeMarkWords(_: *DirectCss, cascade: *const css.Cascade) u32 {
+        return cascadeOf(cascade).markWords() catch 0;
+    }
+    pub fn StyleElement(_: *DirectCss, cascade: *css.Cascade, element: *const css.Element) ?*const css.Style {
+        return cascadeOf(cascade).enter(element) catch null;
+    }
+    pub fn MarkElement(_: *DirectCss, cascade: *css.Cascade, element: *const css.Element) bool {
+        const c = cascadeOf(cascade);
+        if (!c.settings.mark_walk) {
+            if (c.depth > 0 or c.roots.len > 0 or c.lost > 0) {
+                c.lost += 1;
+                return false;
+            }
+            c.settings.mark_walk = true;
+        }
+        _ = c.enter(element) catch return false;
+        return true;
+    }
+    pub fn LeaveElement(_: *DirectCss, cascade: *css.Cascade) void {
+        cascadeOf(cascade).leave();
+    }
+    pub fn EnterShadowTree(_: *DirectCss, cascade: *css.Cascade, host: ?*const css.Style) bool {
+        cascadeOf(cascade).enterShadow(host) catch return false;
+        return true;
+    }
+    pub fn LeaveShadowTree(_: *DirectCss, cascade: *css.Cascade) void {
+        cascadeOf(cascade).leaveShadow();
+    }
+    pub fn ParseSheetTagList(_: *DirectCss, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) ?*css.Sheet {
+        var options = style_.sheet.Options{};
+        if (tags) |list| {
+            var i: usize = 0;
+            while (list[i].tag != utility.TAG_DONE) : (i += 1) switch (list[i].tag) {
+                css.CSSA_Origin => options.origin = switch (list[i].data) {
+                    @intFromEnum(css.Origin.user_agent) => .user_agent,
+                    @intFromEnum(css.Origin.user) => .user,
+                    else => .author,
+                },
+                css.CSSA_Media => options.media = textOf(list[i].data),
+                else => {},
+            };
+        }
+        return @ptrCast(style_.sheet.parse(css_memory, text[0..length], options) catch return null);
+    }
+    pub fn DisposeSheet(_: *DirectCss, sheet: ?*css.Sheet) void {
+        if (sheet) |it| style_.sheet.dispose(@ptrCast(@alignCast(it)));
+    }
+    pub fn ParseDeclarations(_: *DirectCss, text: [*]const u8, length: usize) ?*css.Declarations {
+        return @ptrCast(style_.sheet.parseDeclarations(css_memory, text[0..length]) catch return null);
+    }
+    pub fn ParseHints(_: *DirectCss, hints: [*]const css.Hint, count: u32) ?*css.Declarations {
+        return @ptrCast(style_.sheet.parseHints(css_memory, count, hints, hintAt) catch return null);
+    }
+    fn hintAt(hints: [*]const css.Hint, i: usize) style_.sheet.Hint {
+        return .{ .name = std.mem.span(hints[i].name), .value = hints[i].value[0..hints[i].length] };
+    }
+    pub fn DisposeDeclarations(_: *DirectCss, declarations: ?*css.Declarations) void {
+        if (declarations) |it| style_.sheet.disposeDeclarations(@ptrCast(@alignCast(it)));
+    }
+};
 
 /// vector.library's calls by their names, straight onto its module, for
 /// `svg.draw` to call as it calls the library.
@@ -640,29 +764,6 @@ const Sources = struct {
         return imageOf(bytes);
     }
 
-    /// The bytes an address holds, as `OpenImage` reads them.
-    pub fn OpenFile(s: *Sources, href: []const u8) ?svg.Bytes {
-        const gpa = std.heap.page_allocator;
-        if (svg.data.payloadOf(href)) |payload| {
-            const room = gpa.alloc(u8, svg.data.payloadMost(payload)) catch return null;
-            const bytes = svg.data.decodePayload(payload, room) orelse {
-                gpa.free(room);
-                return null;
-            };
-            const kept = gpa.dupe(u8, bytes) catch null;
-            gpa.free(room);
-            return .{ .bytes = kept orelse return null };
-        }
-        const place = svg.address.placeOf(href) orelse return null;
-        var path_room: [4096]u8 = undefined;
-        const path = svg.address.hostPath(place, s.directory, &path_room) orelse return null;
-        const bytes = Io.Dir.cwd().readFileAlloc(s.io, path, gpa, .limited(64 << 20)) catch return null;
-        return .{ .bytes = bytes };
-    }
-    pub fn CloseFile(_: *Sources, file: svg.Bytes) void {
-        std.heap.page_allocator.free(file.bytes);
-    }
-
     /// The picture a file in memory is, as `OpenImage` gives one.
     pub fn OpenImageBytes(_: *Sources, bytes: []const u8) ?svg.Image {
         return imageOf(bytes);
@@ -685,7 +786,7 @@ const Sources = struct {
             const copy = gpa.dupe(u8, bytes) catch return null;
             return .{ .document = copy, .handle = null };
         }
-        const picture = readPng(gpa, bytes) catch readGif(gpa, bytes) catch readJpeg(gpa, bytes) catch readWebp(gpa, bytes) catch return null;
+        const picture = pictures.readPng(gpa, bytes) catch pictures.readGif(gpa, bytes) catch pictures.readJpeg(gpa, bytes) catch pictures.readWebp(gpa, bytes) catch return null;
         defer gpa.free(picture.rgba);
         const pens = gpa.alloc(graphics.Pen, @as(usize, picture.width) * picture.height) catch return null;
         for (pens, 0..) |*pen, i| {
@@ -714,12 +815,7 @@ fn hostFree(_: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
     std.heap.page_allocator.free(block[0..bytes]);
 }
 
-/// A picture as bytes of red, green, blue and coverage.
-const Picture = struct {
-    width: u32,
-    height: u32,
-    rgba: []u8,
-};
+const Picture = pictures.Picture;
 
 /// `text` drawn `size` by `size`; null when it is not SVG.
 fn drawSvg(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width: u32, height: u32) !?Picture {
@@ -749,7 +845,9 @@ fn drawSvg(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width: u3
     defer gpa.destroy(work);
     const intrinsic = svg.intrinsic(&doc);
     var direct = Direct{};
-    svg.draw(&direct, sources, &doc, @ptrCast(canvas), .{ width, height }, @ptrCast(path), work, svg.baseMatrix(intrinsic, width, height), intrinsic.viewport);
+    var direct_css = DirectCss{};
+    const media = svg.styles.Media{ .width = @floatFromInt(width), .height = @floatFromInt(height) };
+    svg.draw(&direct, sources, &direct_css, &doc, @ptrCast(canvas), .{ width, height }, @ptrCast(path), work, svg.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
     const rgba = try gpa.alloc(u8, pens.len * 4);
     for (pens, 0..) |pen, i| {
         rgba[i * 4 + 0] = @truncate(pen >> 16);
@@ -772,161 +870,6 @@ fn pensHash(rgba: []const u8) u64 {
         }
     }
     return h;
-}
-
-/// A PNG of one pass - what rsvg-convert writes - as RGBA.
-/// A GIF's first picture on its screen, what it leaves clear clear.
-fn readGif(gpa: std.mem.Allocator, file: []const u8) !Picture {
-    const screen = try gif.readScreen(file);
-    const picture = (try gif.readFirst(file, screen)) orelse return error.NoPicture;
-    const compressed = try gpa.alloc(u8, try gif.blockBytes(file, picture.data_at));
-    defer gpa.free(compressed);
-    const got = gif.gatherBlocks(file, picture.data_at, compressed);
-    const indices = try gpa.alloc(u8, @as(usize, picture.width) * picture.height);
-    defer gpa.free(indices);
-    @memset(indices, 0);
-    const work = try gpa.create(lzw.Work);
-    defer gpa.destroy(work);
-    work.* = .{};
-    const written = lzw.decode(work, picture.min_code_size, compressed[0..got], indices) catch indices.len;
-    const rgba = try gpa.alloc(u8, @as(usize, screen.width) * screen.height * 4);
-    @memset(rgba, 0);
-    var row: u32 = 0;
-    while (row < written / picture.width) : (row += 1) {
-        const y = picture.top + gif.rowOf(picture, row);
-        if (y >= screen.height) continue;
-        for (0..picture.width) |column| {
-            const x = picture.left + column;
-            if (x >= screen.width) continue;
-            const index = indices[row * picture.width + column];
-            if (picture.transparent == index or @as(usize, index) * 3 + 2 >= picture.palette.len) continue;
-            const at = rgba[(@as(usize, y) * screen.width + x) * 4 ..][0..4];
-            at.* = .{ picture.palette[@as(usize, index) * 3], picture.palette[@as(usize, index) * 3 + 1], picture.palette[@as(usize, index) * 3 + 2], 0xFF };
-        }
-    }
-    return .{ .width = screen.width, .height = screen.height, .rgba = rgba };
-}
-
-/// A JPEG as the disk's jpeg.datatype reads one, each pixel's colour
-/// from the nearest sample of each plane.
-fn readJpeg(gpa: std.mem.Allocator, file: []const u8) !Picture {
-    const work = try gpa.create(jpeg.Work);
-    defer gpa.destroy(work);
-    work.* = .{};
-    try jpeg.readHeaders(file, work);
-    var planes: [4]?[]u8 = @splat(null);
-    defer for (planes) |plane| if (plane) |held| gpa.free(held);
-    var gathered: [4]?[]i16 = @splat(null);
-    defer for (gathered) |numbers| if (numbers) |held| gpa.free(held);
-    for (work.component[0..work.count], 0..) |*component, index| {
-        component.stride = jpeg.planeStride(work, component);
-        component.lines = jpeg.planeLines(work, component);
-        const plane = try gpa.alloc(u8, @as(usize, component.stride) * component.lines);
-        @memset(plane, 0);
-        planes[index] = plane;
-        component.plane = plane.ptr;
-        if (work.in_passes) {
-            const numbers = try gpa.alloc(i16, jpeg.coefficientBytes(work, component) / 2);
-            @memset(numbers, 0);
-            gathered[index] = numbers;
-            component.coefficients = numbers.ptr;
-        }
-    }
-    try jpeg.readScan(file, work);
-    const rgba = try gpa.alloc(u8, @as(usize, work.width) * work.height * 4);
-    for (0..work.height) |y| {
-        for (0..work.width) |x| {
-            var sample: [3]u8 = undefined;
-            for (work.component[0..@min(work.count, 3)], 0..) |*component, index| {
-                const across = @min(x * component.across / work.max_across, component.stride - 1);
-                const down = @min(y * component.down / work.max_down, component.lines - 1);
-                sample[index] = component.plane[down * component.stride + across];
-            }
-            const at = rgba[(y * work.width + x) * 4 ..][0..4];
-            if (work.count < 3) {
-                at.* = .{ sample[0], sample[0], sample[0], 0xFF };
-            } else {
-                jpeg.toRGB(sample[0], sample[1], sample[2], at[0..3]);
-                at[3] = 0xFF;
-            }
-        }
-    }
-    return .{ .width = work.width, .height = work.height, .rgba = rgba };
-}
-
-/// A WebP as the disk's webp.datatype reads one: the picture, or an
-/// animation's first frame on its canvas.
-fn readWebp(gpa: std.mem.Allocator, file: []const u8) !Picture {
-    const info = try webp.readInfo(file);
-    const total = @as(usize, info.width) * info.height;
-    const words = try gpa.alloc(u32, total);
-    defer gpa.free(words);
-    @memset(words, 0);
-    if (info.image) |image| {
-        try webp.decodeImage(webp_env, image, info.width, info.height, words);
-    } else {
-        const frame = try webp.readFrame(file, &info, info.frames_at) orelse return error.NoFrame;
-        const frame_words = try gpa.alloc(u32, @as(usize, frame.width) * frame.height);
-        defer gpa.free(frame_words);
-        try webp.decodeImage(webp_env, frame.image, frame.width, frame.height, frame_words);
-        var canvas = webp.Canvas{ .pixels = words, .width = info.width, .height = info.height };
-        canvas.add(&frame, frame_words);
-    }
-    const rgba = try gpa.alloc(u8, total * 4);
-    for (words, 0..) |word, i| rgba[i * 4 ..][0..4].* = .{ @truncate(word >> 16), @truncate(word >> 8), @truncate(word), @truncate(word >> 24) };
-    return .{ .width = info.width, .height = info.height, .rgba = rgba };
-}
-
-/// The WebP decoder's memory, from the host's, on 16 bytes.
-const webp_env = webp.Env{ .ctx = undefined, .alloc = webpAlloc, .free = webpFree };
-
-fn webpAlloc(_: *anyopaque, length: usize, clear: bool) ?[*]u8 {
-    const block = std.heap.page_allocator.alignedAlloc(u8, .@"16", length) catch return null;
-    if (clear) @memset(block, 0);
-    return block.ptr;
-}
-
-fn webpFree(_: *anyopaque, block: [*]u8, length: usize) void {
-    const aligned: [*]align(16) u8 = @alignCast(block);
-    std.heap.page_allocator.free(aligned[0..length]);
-}
-
-fn readPng(gpa: std.mem.Allocator, file: []const u8) !Picture {
-    const info = try decode.readInfo(file);
-    if (info.interlace != 0) return error.Interlaced;
-    var joined: std.ArrayList(u8) = .empty;
-    defer joined.deinit(gpa);
-    var plte: []const u8 = &.{};
-    var trns: []const u8 = &.{};
-    var walk = try decode.Walk.start(file);
-    while (try walk.next()) |chunk| switch (chunk.id) {
-        decode.ID_PLTE => plte = chunk.data,
-        decode.ID_TRNS => trns = chunk.data,
-        decode.ID_IDAT => try joined.appendSlice(gpa, chunk.data),
-        decode.ID_IEND => break,
-        else => {},
-    };
-    var palette = decode.Palette{};
-    try decode.readPalette(info, &palette, plte, trns);
-    var reader: Io.Reader = .fixed(joined.items);
-    var raw: Io.Writer.Allocating = .init(gpa);
-    defer raw.deinit();
-    var unpacker: std.compress.flate.Decompress = .init(&reader, .zlib, &.{});
-    _ = try unpacker.reader.streamRemaining(&raw.writer);
-    const stride = info.rowBytes(info.width);
-    const rows = raw.written();
-    if (rows.len < @as(usize, info.height) * (stride + 1)) return error.Truncated;
-    const zero = try gpa.alloc(u8, stride);
-    defer gpa.free(zero);
-    @memset(zero, 0);
-    const rgba = try gpa.alloc(u8, @as(usize, info.width) * info.height * 4);
-    for (0..info.height) |y| {
-        const row = rows[y * (stride + 1) ..][0 .. stride + 1];
-        const above = if (y == 0) zero else rows[(y - 1) * (stride + 1) + 1 ..][0..stride];
-        try decode.unfilter(row[0], row[1..], above, info.pixelBytes());
-        decode.expand(info, &palette, row[1..], info.width, rgba[y * info.width * 4 ..][0 .. info.width * 4]);
-    }
-    return .{ .width = info.width, .height = info.height, .rgba = rgba };
 }
 
 /// How far apart two pictures of one size are.
@@ -1002,58 +945,6 @@ fn zoomed(gpa: std.mem.Allocator, rgba: []u8, width: u32, height: u32, zoom: u32
     return out;
 }
 
-/// A PNG of RGBA, its rows kept as they are (filter 0) and stored, not
-/// compressed: for looking at, not for keeping.
-fn writePng(gpa: std.mem.Allocator, io: Io, path: []const u8, width: u32, height: u32, rgba: []const u8) !void {
-    var raw: std.ArrayList(u8) = .empty;
-    defer raw.deinit(gpa);
-    for (0..height) |y| {
-        try raw.append(gpa, 0);
-        try raw.appendSlice(gpa, rgba[y * width * 4 ..][0 .. width * 4]);
-    }
-    var z: std.ArrayList(u8) = .empty;
-    defer z.deinit(gpa);
-    try z.appendSlice(gpa, &.{ 0x78, 0x01 });
-    var at: usize = 0;
-    while (true) {
-        const n: u16 = @intCast(@min(raw.items.len - at, 65535));
-        const last = at + n == raw.items.len;
-        try z.append(gpa, if (last) 1 else 0);
-        try z.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToLittle(u16, n)));
-        try z.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToLittle(u16, ~n)));
-        try z.appendSlice(gpa, raw.items[at..][0..n]);
-        at += n;
-        if (last) break;
-    }
-    try z.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToBig(u32, std.hash.Adler32.hash(raw.items))));
-
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(gpa);
-    try out.appendSlice(gpa, &decode.signature);
-    var header: [13]u8 = undefined;
-    std.mem.writeInt(u32, header[0..4], width, .big);
-    std.mem.writeInt(u32, header[4..8], height, .big);
-    header[8..13].* = .{ 8, 6, 0, 0, 0 };
-    try putChunk(gpa, &out, "IHDR", &header);
-    try putChunk(gpa, &out, "IDAT", z.items);
-    try putChunk(gpa, &out, "IEND", &.{});
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.items });
-}
-
-fn putChunk(gpa: std.mem.Allocator, out: *std.ArrayList(u8), id: *const [4]u8, data: []const u8) !void {
-    var length: [4]u8 = undefined;
-    std.mem.writeInt(u32, &length, @intCast(data.len), .big);
-    try out.appendSlice(gpa, &length);
-    try out.appendSlice(gpa, id);
-    try out.appendSlice(gpa, data);
-    var crc = std.hash.Crc32.init();
-    crc.update(id);
-    crc.update(data);
-    var sum: [4]u8 = undefined;
-    std.mem.writeInt(u32, &sum, crc.final(), .big);
-    try out.appendSlice(gpa, &sum);
-}
-
 /// --suite: every SVG file under `root`/`folder` with a PNG of its name
 /// beside it, drawn at that PNG's size and compared, a line a file into
 /// the report at `report_path`.
@@ -1081,7 +972,7 @@ fn runSuite(io: Io, arena: std.mem.Allocator, sources: *Sources, root: []const u
         // test.
         const reference = cwd.readFileAlloc(io, png_path, gpa, .limited(64 << 20)) catch continue;
         defer gpa.free(reference);
-        const theirs = readPng(gpa, reference) catch {
+        const theirs = pictures.readPng(gpa, reference) catch {
             try report.print(arena, "unread 0 0 0 {s}\n", .{relative});
             continue;
         };
@@ -1280,7 +1171,7 @@ pub fn main(init: std.process.Init) !void {
         defer gpa.free(ours.rgba);
         const reference = cwd.readFileAlloc(io, png_path, gpa, .limited(64 << 20)) catch |e| fatal("{s}: {t}", .{ png_path, e });
         defer gpa.free(reference);
-        const theirs = readPng(gpa, reference) catch |e| fatal("{s}: {t}", .{ png_path, e });
+        const theirs = pictures.readPng(gpa, reference) catch |e| fatal("{s}: {t}", .{ png_path, e });
         defer gpa.free(theirs.rgba);
         if (theirs.width != width or theirs.height != height) fatal("{s}: {d}x{d}, not {d}x{d}", .{ png_path, theirs.width, theirs.height, width, height });
         var side: ?[]u8 = null;
@@ -1315,7 +1206,7 @@ pub fn main(init: std.process.Init) !void {
             const path = try std.fmt.allocPrint(arena, "{s}/{s}.png", .{ dir, name });
             const shown = try zoomed(gpa, side.?, width * 3, height, zoom);
             defer if (zoom != 1) gpa.free(shown);
-            try writePng(gpa, io, path, width * 3 * zoom, height * zoom, shown);
+            try pictures.writePng(gpa, io, path, width * 3 * zoom, height * zoom, shown);
         }
     }
     const count = files.items.len / 2;

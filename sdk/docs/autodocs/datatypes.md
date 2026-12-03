@@ -171,8 +171,10 @@ running one is told the size changed and lays the object out again
 when it is done, which is what keeps a window being dragged to a new
 size from starting a process for every pixel.
 
-`DTSIF_LAYOUT` is set while the work is going on and the object's
-lock is held over it, so nothing disposes of an object mid-layout.
+`DTSIF_LAYOUT` is set while the work is going on, and
+`DTSIF_LAYOUTPROC` until the process has let go of the object, which
+`DisposeDTObject` waits for: nothing disposes of an object mid-layout
+(since 1.6).
 
 **CONTEXT**
 

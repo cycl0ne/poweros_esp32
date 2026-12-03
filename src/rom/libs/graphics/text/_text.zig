@@ -486,10 +486,14 @@ pub fn growBack(m: Measure, glyph: *const Glyph, extra: i32, smear: i32, lean: i
 /// - `style` - the RastPort's style; what a font already is is left out.
 /// - `string` - the text, UTF-8.
 /// - `count` - its length in bytes.
-pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontStyle, string: [*]const u8, count: u32) Measure {
-    if (shaped.wanted(font)) {
-        if (shaped.layOut(gb, font, string, count)) |line| {
+/// - `spacing` - the RastPort's letter and word spacing (`spacingOf`).
+/// - `rtl` - the text is read from right to left (`rightToLeft`): laid
+///   out so, measured from its left end as it is drawn.
+pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontStyle, string: [*]const u8, count: u32, spacing: shaped.Spacing, rtl: bool) Measure {
+    if (shaped.wanted(font) or spacing.any() or rtl) {
+        if (shaped.layOut(gb, font, string, count, rtl)) |line| {
             defer shaped.free(gb, line);
+            shaped.spaceOut(line.placed, string[0..count], spacing);
             return shaped.measure(font, style, line.placed);
         }
     }
@@ -503,6 +507,17 @@ pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontSty
         m = grow(m, found.glyph, look.extra, look.smear, look.lean);
     }
     return m;
+}
+
+/// The letter and word spacing a RastPort puts into its text.
+pub fn spacingOf(rp: *const RastPort) shaped.Spacing {
+    return .{ .letter = rp.letter_spacing, .word = rp.word_spacing };
+}
+
+/// Whether a RastPort's text is read from right to left
+/// (`RPTAG_TextDirection`).
+pub fn rightToLeft(rp: *const RastPort) bool {
+    return rp.text_direction == graphics.TEXTDIR_RIGHT_TO_LEFT;
 }
 
 /// Which styles can still be asked for: the ones the font was not already
@@ -519,8 +534,8 @@ pub fn softStyles(font: *const TextFont) graphics.FontStyle {
 }
 
 /// A font's own description, as `WeighTAMatch` compares it: its name,
-/// height and drawn styles, and its image's flags with where it came
-/// from.
+/// height and drawn styles, its image's flags with where it came from,
+/// and its tags.
 ///
 /// INPUTS:
 /// - `font` - the font.
@@ -530,6 +545,7 @@ pub fn attrOf(font: *const TextFont) graphics.TextAttr {
         .y_size = font.image.height,
         .style = font.image.style,
         .flags = font.image.flags | font.flags,
+        .tags = font.tags,
     };
 }
 

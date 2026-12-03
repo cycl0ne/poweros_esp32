@@ -11,9 +11,12 @@
 //!   file picked or typed is read into its editor; SHEET and DOCUMENT name
 //!   the first ones (SYS:Tests/css/Sample.css and Sample.outline unless
 //!   given). A sheet's `@import`s are read from beside it. The document
-//!   is an outline - one element a line, indented under its parent and
-//!   written as a compound selector (outline.zig) - until html.library
-//!   reads HTML.
+//!   is a page when its text begins with `<` - read by html.library, as
+//!   XML when its name ends in `.xhtml`, `.xml` or `.svg` (page.zig) -,
+//!   else an outline: one element a line, indented under its parent and
+//!   written as a compound selector (outline.zig). A page's `style`
+//!   attributes are read, its `<style>` sheets are not, and its quirks
+//!   mode is Quirks' too.
 //! - **Elements**: the document's tree, each element with its display,
 //!   colour, background and font, and under it its `::before`, `::after`
 //!   and `::marker` - every pseudo-element with **All pseudo-elements**.
@@ -43,11 +46,13 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const outline = @import("outline.zig");
+const page = @import("page.zig");
 const describe = @import("describe.zig");
 const highlight = @import("highlight.zig");
 const dos = sdk.dos;
 const exec = sdk.exec;
 const css = sdk.css;
+const html = sdk.html;
 const utility = sdk.utility;
 const graphics = sdk.graphics;
 const intuition = sdk.intuition;
@@ -73,13 +78,14 @@ const IntuitionBase = sdk.interface.intuition.IntuitionBase;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 const TimerBase = sdk.interface.timer.TimerBase;
 const CSSBase = sdk.interface.css.CSSBase;
+const HTMLBase = sdk.interface.html.HTMLBase;
 const Object = intuition.Object;
 const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 const Node = outline.Node;
 
 pub const COMMAND_NAME = "Inspector";
-const VERSION_STRING = "\x00$VER: Inspector 1.0 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Inspector 1.1 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SHEET,DOCUMENT";
@@ -218,6 +224,8 @@ const Inspector = struct {
     gb: *GraphicsBase,
     cb: *CSSBase,
     tb: *TimerBase,
+    /// html.library, where there is one: without it a page is not read.
+    hb: ?*HTMLBase = null,
     window: *intuition.Window = undefined,
 
     sheet_file: *Object = undefined,
@@ -242,6 +250,8 @@ const Inspector = struct {
     // What a run made, given back by the next one and at the end.
     arena: ?[*]u8 = null,
     document: outline.Document = .{ .nodes = &.{} },
+    /// The page the document's nodes point into, where it is one.
+    page: ?*html.Document = null,
     sheets: [2]?*css.Sheet = .{ null, null },
     cascade: ?*css.Cascade = null,
     marks: ?[*]u32 = null,
@@ -414,6 +424,8 @@ const Inspector = struct {
             in.cb.DisposeDeclarations(@constCast(node.element.style));
         }
         in.document = .{ .nodes = &.{} };
+        if (in.page) |p| in.hb.?.DisposeHTMLDocument(p);
+        in.page = null;
         if (in.marks) |marks| in.sys.FreeVec(marks);
         in.marks = null;
         if (in.arena) |arena| in.sys.FreeVec(arena);
@@ -451,29 +463,12 @@ const Inspector = struct {
         if (in.sheets[1] == null) return in.say("No memory for the sheet");
         const sheets_read = in.now();
 
-        // The document.
+        // The document: a page, or an outline.
         const text = in.editorText(in.document_editor) orelse return in.say("No memory for the document");
         defer in.sys.FreeVec(text.ptr);
-        var lines: usize = 1;
-        for (text) |c| {
-            if (c == '\n') lines += 1;
-        }
-        const size = lines * @sizeOf(Node) + text.len * 24 + 4096;
-        const arena: [*]u8 = @ptrCast(in.sys.AllocVec(@intCast(size), exec.MEMF_ANY) orelse return in.say("No memory for the document"));
-        in.arena = arena;
-        var fixed = std.heap.FixedBufferAllocator.init(arena[0..size]);
-        var problem = outline.Problem{};
-        in.document = outline.read(fixed.allocator(), text, &problem) catch |err| {
-            if (err != error.Syntax) return in.say("No memory for the document");
-            var t = describe.Text{};
-            t.add("Document, line ");
-            t.int(problem.line);
-            t.add(", column ");
-            t.int(problem.column);
-            t.add(": ");
-            t.add(problem.what);
-            return in.say(t.slice());
-        };
+        if (page.isPage(text)) {
+            if (!in.readPage(text)) return;
+        } else if (!in.readOutline(text)) return;
         var declarations: u32 = 0;
         for (in.document.nodes) |*node| {
             if (node.style_text.len == 0) continue;
@@ -481,6 +476,7 @@ const Inspector = struct {
             declarations += 1;
         }
         const document_read = in.now();
+        const page_quirks = if (in.page) |p| p.quirks == html.HTMLQ_QUIRKS else false;
 
         // The cascade, and the walk that looks ahead when it is needed.
         in.basis = @floatFromInt(in.number(in.width, ig.INTEGER_Number));
@@ -490,7 +486,7 @@ const Inspector = struct {
             pair(css.CSSA_Height, in.number(in.height, ig.INTEGER_Number)),
             pair(css.CSSA_FontSize, in.number(in.font_size, ig.INTEGER_Number)),
             pair(css.CSSA_Scheme, @intFromEnum(if (in.checked(in.dark)) css.Scheme.dark else css.Scheme.light)),
-            pair(css.CSSA_Quirks, @intFromBool(in.checked(in.quirks))),
+            pair(css.CSSA_Quirks, @intFromBool(in.checked(in.quirks) or page_quirks)),
             pair(css.CSSA_Language, @intFromPtr(&in.language_text)),
             .{},
         }) orelse return in.say("No memory for the cascade");
@@ -530,6 +526,77 @@ const Inspector = struct {
             .declarations = declarations,
             .words = words,
         });
+    }
+
+    /// An outline read into the document's nodes; false, said why,
+    /// where it cannot be.
+    fn readOutline(in: *Inspector, text: []const u8) bool {
+        var lines: usize = 1;
+        for (text) |c| {
+            if (c == '\n') lines += 1;
+        }
+        const size = lines * @sizeOf(Node) + text.len * 24 + 4096;
+        const arena: [*]u8 = @ptrCast(in.sys.AllocVec(@intCast(size), exec.MEMF_ANY) orelse {
+            in.say("No memory for the document");
+            return false;
+        });
+        in.arena = arena;
+        var fixed = std.heap.FixedBufferAllocator.init(arena[0..size]);
+        var problem = outline.Problem{};
+        in.document = outline.read(fixed.allocator(), text, &problem) catch |err| {
+            if (err != error.Syntax) {
+                in.say("No memory for the document");
+                return false;
+            }
+            var t = describe.Text{};
+            t.add("Document, line ");
+            t.int(problem.line);
+            t.add(", column ");
+            t.int(problem.column);
+            t.add(": ");
+            t.add(problem.what);
+            in.say(t.slice());
+            return false;
+        };
+        return true;
+    }
+
+    /// A page read by html.library, and its elements made the
+    /// document's nodes; false, said why, where it cannot be.
+    fn readPage(in: *Inspector, text: []const u8) bool {
+        const hb = in.hb orelse {
+            in.say("A page is read by html.library, and there is none");
+            return false;
+        };
+        const name = std.mem.span(@as([*:0]const u8, &in.document_path));
+        const tags = [_]TagItem{ pair(html.HTMLA_XML, @intFromBool(page.isXml(name, text))), .{} };
+        const document = hb.ParseHTMLTagList(text.ptr, text.len, &tags) orelse {
+            in.say("No memory for the page");
+            return false;
+        };
+        in.page = document;
+        const size = page.measure(document);
+        const bytes = size.elements * @sizeOf(Node) + size.bytes + 4096;
+        const arena: [*]u8 = @ptrCast(in.sys.AllocVec(@intCast(bytes), exec.MEMF_ANY) orelse {
+            in.say("No memory for the document");
+            return false;
+        });
+        in.arena = arena;
+        var fixed = std.heap.FixedBufferAllocator.init(arena[0..bytes]);
+        in.document = page.read(fixed.allocator(), document) catch {
+            in.say("No memory for the document");
+            return false;
+        };
+        if (document.xml_error != html.HTMLXE_OK) {
+            var t = describe.Text{};
+            t.add("The page's XML breaks at line ");
+            t.int(document.error_line);
+            t.add(", column ");
+            t.int(document.error_column);
+            t.add(": what comes before is shown");
+            in.say(t.slice());
+        }
+        return true;
     }
 
     fn markTree(in: *Inspector, cascade: *css.Cascade, node: *Node) void {
@@ -928,6 +995,9 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         return dos.RETURN_FAIL;
     };
     defer sys.CloseLibrary(css_lib);
+    // html.library, for a page: without it only an outline is read.
+    const html_lib = sys.OpenLibrary(html.HTMLNAME, html.HTML_VERSION);
+    defer sys.CloseLibrary(html_lib);
 
     // The class libraries, open until the window object is gone.
     const wanted = [_][*:0]const u8{
@@ -958,6 +1028,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         .gb = @ptrCast(gfx_lib),
         .cb = @ptrCast(css_lib),
         .tb = @ptrCast(clock.node.device.?),
+        .hb = if (html_lib) |l| @ptrCast(l) else null,
     };
     in.element_rows.init(.unknown);
     in.computed_rows.init(.unknown);

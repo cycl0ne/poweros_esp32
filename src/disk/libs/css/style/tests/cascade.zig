@@ -38,6 +38,8 @@ const Sheet = struct {
     text: []const u8,
     origin: sheet_module.Origin = .author,
     media: ?[]const u8 = null,
+    /// The address its `url()`s are read against.
+    address: ?[]const u8 = null,
     /// Sheets for its imports, in order.
     imports: []const Sheet = &.{},
 };
@@ -59,6 +61,12 @@ const Page = struct {
     marks: []u32 = &.{},
     words: u32 = 0,
     count: usize = 0,
+    /// Selector lists matched against each element styled, and the
+    /// matches: "<label> <the list's number>".
+    queries: []const *cascade_module.Standalone = &.{},
+    matched: std.ArrayList([]const u8) = .empty,
+    /// The element made `:scope` to the queries once entered.
+    scope_label: []const u8 = "",
 
     fn init(sheets: []const Sheet, settings: Settings) !Page {
         var page = Page{ .cascade = try Cascade.init(test_memory, settings) };
@@ -71,7 +79,7 @@ const Page = struct {
     }
 
     fn read(page: *Page, s: Sheet) !*sheet_module.Sheet {
-        const made = try sheet_module.parse(test_memory, s.text, .{ .origin = s.origin, .media = s.media });
+        const made = try sheet_module.parse(test_memory, s.text, .{ .origin = s.origin, .media = s.media, .address = s.address });
         try page.sheets.append(testing.allocator, made);
         for (s.imports, 0..) |imported, i| {
             const sub = try sheet_module.parse(test_memory, imported.text, .{ .origin = s.origin });
@@ -87,6 +95,8 @@ const Page = struct {
         for (page.blocks.items) |b| sheet_module.disposeDeclarations(b);
         page.blocks.deinit(testing.allocator);
         page.found.deinit(testing.allocator);
+        for (page.matched.items) |m| testing.allocator.free(m);
+        page.matched.deinit(testing.allocator);
         testing.allocator.free(page.marks);
     }
 
@@ -108,7 +118,7 @@ const Page = struct {
             page.cascade.reset(settings);
         }
         page.count = 0;
-        try page.walkList(roots, false);
+        try page.walkList(roots, true);
     }
 
     fn walkList(page: *Page, nodes: []const Node, root: bool) !void {
@@ -155,6 +165,12 @@ const Page = struct {
                     .after = try page.cascade.stylePseudo(.after),
                     .marker = try page.cascade.stylePseudo(.marker),
                 });
+                if (page.scope_label.len > 0 and std.mem.eql(u8, node.label, page.scope_label)) page.cascade.scopeElement();
+                for (page.queries, 0..) |query, n| {
+                    if (try page.cascade.matchStandalone(query)) {
+                        try page.matched.append(testing.allocator, try std.fmt.allocPrint(testing.allocator, "{s} {d}", .{ node.label, n }));
+                    }
+                }
             }
             try page.walkList(node.children, false);
             page.cascade.leave();
@@ -280,6 +296,52 @@ test "the style attribute and the hints" {
     try expectColourIn(&.{.{ .text = "* { color: red }" }}, .{ .name = "p", .hints = "color: blue" }, red);
     // ... and over the user's and the system's.
     try expectColourIn(&.{.{ .origin = .user_agent, .text = "p { color: red }" }}, .{ .name = "p", .hints = "color: blue" }, blue);
+}
+
+test "a background's layers, its pictures with the address of the sheet they are in" {
+    const sheets = [_]Sheet{.{
+        .text = "p { background: url(dots.png) repeat-x, url(\"../pics/ground.jpg\") right 10px top 20px / cover }",
+        .address = "styles/site.css",
+    }};
+    var page = try onePage(&sheets, p_node);
+    defer page.deinit();
+    const bg = page.style("p").background;
+    try testing.expectEqual(@as(u32, 2), bg.image_count);
+    try testing.expectEqualStrings("dots.png", std.mem.span(bg.images.?[0].url.?));
+    try testing.expectEqualStrings("styles/site.css", std.mem.span(bg.images.?[0].base.?));
+    try testing.expectEqualStrings("../pics/ground.jpg", std.mem.span(bg.images.?[1].url.?));
+    // An item a layer in each list: what the first layer does not give
+    // is initial.
+    try testing.expectEqual(@as(u32, 2), bg.repeat_count);
+    try testing.expectEqual(css.BackgroundRepeat{ .x = .repeat, .y = .no_repeat }, bg.repeats.?[0]);
+    try testing.expectEqual(css.BackgroundRepeat{}, bg.repeats.?[1]);
+    try testing.expectEqual(@as(u32, 2), bg.size_count);
+    try testing.expectEqual(css.BackgroundSizeKind.size, bg.sizes.?[0].kind);
+    try testing.expectEqual(css.SizeKind.auto, bg.sizes.?[0].width.kind);
+    try testing.expectEqual(css.BackgroundSizeKind.cover, bg.sizes.?[1].kind);
+    try testing.expectEqual(@as(u32, 2), bg.position_x_count);
+    try testing.expectEqual(css.LengthPercentage{ .kind = .percentage }, bg.positions_x.?[0]);
+    try testing.expectEqual(css.LengthPercentage{ .percent = 100, .px = -10, .kind = .both }, bg.positions_x.?[1]);
+    try testing.expectEqual(css.LengthPercentage{ .px = 20, .kind = .length }, bg.positions_y.?[1]);
+    try testing.expectEqual(@as(u32, 2), bg.origin_count);
+    try testing.expectEqual(css.VisualBox.padding_box, bg.origins.?[1]);
+    try testing.expectEqual(css.VisualBox.border_box, bg.clips.?[1]);
+    // One layer: what it does not give is the initial value alone.
+    var one = try onePage(&.{.{ .text = "p { background: url(a.png) content-box }" }}, p_node);
+    defer one.deinit();
+    const alone = one.style("p").background;
+    try testing.expectEqual(@as(u32, 1), alone.image_count);
+    try testing.expectEqual(@as(?[*:0]const u8, null), alone.images.?[0].base);
+    try testing.expectEqual(@as(u32, 0), alone.repeat_count);
+    try testing.expectEqual(css.VisualBox.content_box, alone.origins.?[0]);
+    try testing.expectEqual(css.VisualBox.content_box, alone.clips.?[0]);
+    // Written in a style attribute: read against the document's address.
+    var own = try onePage(&.{}, .{ .name = "p", .style = "background-image: url(a.png), none" });
+    defer own.deinit();
+    const images = own.style("p").background.images.?;
+    try testing.expectEqualStrings("a.png", std.mem.span(images[0].url.?));
+    try testing.expectEqual(@as(?[*:0]const u8, null), images[0].base);
+    try testing.expectEqual(@as(?[*:0]const u8, null), images[1].url);
 }
 
 test "layers" {
@@ -834,6 +896,60 @@ test ":has() and the walk that looks ahead" {
     try expectColour(&page, "last", red);
 }
 
+test "a selector on its own asks its :has() in the walk that looks ahead" {
+    // No sheet looks ahead: the selectors added are what the first walk
+    // answers. `.x` asks nothing ahead and is matched as it is.
+    const tree = [_]Node{
+        .{ .label = "with", .children = &.{
+            .{ .name = "p", .label = "first" },
+            .{ .name = "span" },
+            .{ .name = "p", .classes = &.{"x"}, .label = "x" },
+            .{ .name = "p", .label = "last" },
+        } },
+        .{ .label = "without", .children = &.{.{ .label = "inner", .children = &.{.{ .classes = &.{"deep"} }} }} },
+    };
+    const texts = [_][]const u8{ "div:has(> p.x)", "div:has(.deep)", "p:has(+ span), p:nth-last-child(1 of .x)", ".x" };
+    var lists: [texts.len]*cascade_module.Standalone = undefined;
+    for (texts, &lists) |text, *list| list.* = (try cascade_module.parseSelector(test_memory, text)).?;
+    defer for (lists) |list| cascade_module.disposeSelector(list);
+    var page = try Page.init(&.{.{ .text = "p { color: blue }" }}, .{});
+    defer page.deinit();
+    try testing.expect(!try page.cascade.usesLookAhead());
+    for (lists) |list| try page.cascade.addSelector(list);
+    try page.cascade.addSelector(lists[0]);
+    try testing.expectEqual(@as(usize, 3), page.cascade.added.len);
+    try testing.expect(try page.cascade.usesLookAhead());
+    page.queries = &lists;
+    try page.walk(&tree);
+    const expected = [_][]const u8{ "with 0", "first 2", "x 2", "x 3", "without 1", "inner 1" };
+    try testing.expectEqual(expected.len, page.matched.items.len);
+    for (expected, page.matched.items) |want, got| try testing.expectEqualStrings(want, got);
+}
+
+test "a selector on its own reads :scope as the element made it, until it is left" {
+    const tree = [_]Node{.{ .label = "outer", .children = &.{
+        .{ .name = "p", .label = "p1" },
+        .{ .label = "inner", .children = &.{
+            .{ .name = "p", .label = "p2" },
+            .{ .name = "section", .children = &.{.{ .name = "p", .label = "p3" }} },
+        } },
+        .{ .name = "p", .label = "p4" },
+    } }};
+    const texts = [_][]const u8{ ":scope > p", ":scope p", ":scope", "div :scope" };
+    var lists: [texts.len]*cascade_module.Standalone = undefined;
+    for (texts, &lists) |text, *list| list.* = (try cascade_module.parseSelector(test_memory, text)).?;
+    defer for (lists) |list| cascade_module.disposeSelector(list);
+    var page = try Page.init(&.{}, .{});
+    defer page.deinit();
+    page.queries = &lists;
+    page.scope_label = "inner";
+    try page.walk(&tree);
+    // Before the scope and after it, `:scope` is the root.
+    const expected = [_][]const u8{ "outer 2", "p1 0", "p1 1", "inner 2", "inner 3", "p2 0", "p2 1", "p3 1", "p4 0", "p4 1" };
+    try testing.expectEqual(expected.len, page.matched.items.len);
+    for (expected, page.matched.items) |want, got| try testing.expectEqualStrings(want, got);
+}
+
 test "styles shared by elements whose values are the same" {
     var nodes: [200]Node = undefined;
     for (&nodes, 0..) |*n, i| n.* = .{ .name = "p", .classes = if (i % 2 == 0) &.{"even"} else &.{} };
@@ -842,8 +958,9 @@ test "styles shared by elements whose values are the same" {
     defer page.deinit();
     try page.walk(&tree);
     const counts = page.cascade.counts();
-    // The div, an even p, an odd one, and the even ones' ::marker - red,
-    // the rest initial. The odd ones' ::marker is the div's style.
-    try testing.expectEqual(@as(usize, 4), counts.styles);
+    // The div - a block, as the root's box is (CSS Display 3 §2.7) -,
+    // an even p, an odd one, the even ones' ::marker - red - and the odd
+    // ones', the rest initial.
+    try testing.expectEqual(@as(usize, 5), counts.styles);
     try testing.expect(page.of("").marker != null);
 }

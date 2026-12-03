@@ -24,7 +24,9 @@ const CSSBase = _base.CSSBase;
 ///   - `CSSA_Origin` - whose it is, a `css.Origin`: the system's
 ///     (`user_agent`), the user's or the page's (`author`, the default).
 ///   - `CSSA_Address` - the address it came from (`[*:0]const u8`), kept
-///     with it for what it names.
+///     with it for what it names: since 1.6 a background's picture has
+///     it with its own address (`css.BackgroundImage.base`), as its
+///     `url()` is read against it.
 ///   - `CSSA_Media` - the media it is for (`[*:0]const u8`), a media query
 ///     list as `<link media>` gives it; all when not given.
 ///   - `CSSA_Charset` - the encoding the protocol names, HTTP's `charset`
@@ -63,10 +65,11 @@ const CSSBase = _base.CSSBase;
 /// A sheet's imports are fetched by the caller: `SheetImport` names each
 /// and `ImportSheet` hands it in.
 ///
-/// It reads on a stack of its own, 256 KiB through exec's
-/// `NewStackRun`, however deep the text nests: of the caller's it takes
-/// no more than the call. Without the memory for that stack it answers
-/// null too.
+/// It reads on the library's stack, 256 KiB through exec's `StackRun`,
+/// however deep the text nests: of the caller's it takes no more than
+/// the call, and nothing is allocated for it after the first time. While
+/// another task reads on that stack, it reads on one of its own, through
+/// `NewStackRun`. Without the memory for a stack it answers null too.
 ///
 /// BUGS:
 /// None known.
@@ -99,7 +102,7 @@ pub fn ParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?
         css.CSSA_DocumentCharset => options.document_charset = _base.textOf(item.data),
         else => {},
     };
-    return _base.onNewStack(cb, parse, .{ _base.memoryOf(cb), text[0..length], options }, null);
+    return _base.onReadStack(cb, parse, .{ _base.memoryOf(cb), text[0..length], options }, null);
 }
 
 fn parse(memory: style.memory.Memory, text: []const u8, options: style.sheet.Options) ?*css.Sheet {

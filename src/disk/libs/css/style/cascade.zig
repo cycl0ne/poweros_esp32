@@ -14,7 +14,9 @@
 //! keeps the open elements and the siblings before each, which is all a
 //! selector looks at, and a Bloom filter of the open elements' names,
 //! ids and classes that passes over most rules a descendant selector
-//! cannot match.
+//! cannot match. A shadow tree is walked inside its host's walk
+//! (`enterShadow`): the selectors see nothing above it, and its top
+//! elements inherit from its host (CSS Scoping 1, SVG 2's `use`).
 //!
 //! **Each element** is cascaded as CSS Cascade 5 and 6 say: the
 //! declarations that apply sorted by origin and importance, the style
@@ -59,6 +61,8 @@ pub const Settings = struct {
     dpi: f64 = 96,
     /// `medium`, in pixels.
     font_size: f64 = 16,
+    /// `medium` for a text in `monospace` alone, in pixels.
+    monospace_size: f64 = 13,
     palette: ?*const css.Palette = null,
     font_hook: ?*const css.FontHook = null,
     quirks: bool = false,
@@ -317,6 +321,28 @@ const Level = struct {
     /// Its names are in the Bloom filter, to be taken out when it is
     /// left.
     in_bloom: bool = false,
+    /// The rules its `::first-line` and `::first-letter` match: what
+    /// `styleOver` styles them by from an element inside it.
+    firsts: List(Matched) = .{},
+};
+
+/// A shadow tree the walk is in (`enterShadow`): the elements entered
+/// until it is left are its, and the selectors see nothing above them.
+const Shadow = struct {
+    /// The levels above it: the open elements outside it.
+    base: usize = 0,
+    /// Its top elements left so far: the siblings before the next.
+    roots: List(*const element.Element) = .{},
+    /// What its top elements inherit: the host's style and custom
+    /// properties.
+    host: ?*const css.Style = null,
+    customs: *const CustomMap = &empty_customs,
+    /// The walk's memory when it was entered: what its elements took is
+    /// given back when it is left.
+    mark: Stack.Mark = .{ .chunk = 0, .used = 0 },
+    /// Shadow trees entered in it that could not be opened, for
+    /// `leaveShadow` to pass over.
+    lost: usize = 0,
 };
 
 /// What stands for an element `enter` could not keep.
@@ -334,6 +360,7 @@ const Groups = struct {
     background: intern.Set(css.Background) = .{},
     shape: intern.Set(css.Shape) = .{},
     generated: intern.Set(css.Generated) = .{},
+    layout: intern.Set(css.Layout) = .{},
     custom: intern.Set(css.Custom) = .{},
     style: intern.Set(css.Style) = .{},
 
@@ -356,6 +383,185 @@ const Matched = struct {
     proximity: u32 = std.math.maxInt(u32),
     pseudo: u8,
 };
+
+const first_line_code: u8 = @intFromEnum(css.Pseudo.first_line) + 1;
+const first_letter_code: u8 = @intFromEnum(css.Pseudo.first_letter) + 1;
+
+/// Longhands, by number: those a pseudo-element takes.
+const Allowed = std.StaticBitSet(properties.table.len);
+
+/// The properties `::first-line` takes (CSS Pseudo 4's 2.1.3), as Blink
+/// has them (`valid_for_first_line`), and `font-width`, which Blink
+/// calls `font-stretch`; those not in the table are passed over, and a
+/// logical one is taken as the physical one it is.
+const first_line_names = [_][]const u8{
+    "background-attachment",
+    "background-blend-mode",
+    "background-clip",
+    "background-color",
+    "background-image",
+    "background-origin",
+    "background-position-x",
+    "background-position-y",
+    "background-repeat",
+    "background-size",
+    "box-shadow",
+    "color",
+    "font-family",
+    "font-feature-settings",
+    "font-kerning",
+    "font-optical-sizing",
+    "font-palette",
+    "font-size",
+    "font-size-adjust",
+    "font-stretch",
+    "font-style",
+    "font-synthesis-small-caps",
+    "font-synthesis-style",
+    "font-synthesis-weight",
+    "font-variant-alternates",
+    "font-variant-caps",
+    "font-variant-east-asian",
+    "font-variant-emoji",
+    "font-variant-ligatures",
+    "font-variant-numeric",
+    "font-variant-position",
+    "font-variation-settings",
+    "font-weight",
+    "font-width",
+    "letter-spacing",
+    "line-height",
+    "opacity",
+    "ruby-position",
+    "text-decoration-color",
+    "text-decoration-inset",
+    "text-decoration-line",
+    "text-decoration-skip-ink",
+    "text-decoration-skip-spaces",
+    "text-decoration-style",
+    "text-decoration-thickness",
+    "text-justify",
+    "text-shadow",
+    "text-transform",
+    "text-underline-offset",
+    "text-underline-position",
+    "vertical-align",
+    "visibility",
+    "word-spacing",
+};
+
+/// `::first-letter`'s (2.2.2): the first line's but `ruby-position`, and
+/// the box's own - margins, paddings, borders, `float` - as Blink has
+/// them (`valid_for_first_letter`).
+const first_letter_names = [_][]const u8{
+    "background-attachment",
+    "background-blend-mode",
+    "background-clip",
+    "background-color",
+    "background-image",
+    "background-origin",
+    "background-position-x",
+    "background-position-y",
+    "background-repeat",
+    "background-size",
+    "border-bottom-color",
+    "border-bottom-left-radius",
+    "border-bottom-right-radius",
+    "border-bottom-style",
+    "border-bottom-width",
+    "border-end-end-radius",
+    "border-end-start-radius",
+    "border-image-outset",
+    "border-image-repeat",
+    "border-image-slice",
+    "border-image-source",
+    "border-image-width",
+    "border-left-color",
+    "border-left-style",
+    "border-left-width",
+    "border-right-color",
+    "border-right-style",
+    "border-right-width",
+    "border-start-end-radius",
+    "border-start-start-radius",
+    "border-top-color",
+    "border-top-left-radius",
+    "border-top-right-radius",
+    "border-top-style",
+    "border-top-width",
+    "box-shadow",
+    "color",
+    "corner-bottom-left-shape",
+    "corner-bottom-right-shape",
+    "corner-end-end-shape",
+    "corner-end-start-shape",
+    "corner-start-end-shape",
+    "corner-start-start-shape",
+    "corner-top-left-shape",
+    "corner-top-right-shape",
+    "float",
+    "font-family",
+    "font-feature-settings",
+    "font-kerning",
+    "font-optical-sizing",
+    "font-palette",
+    "font-size",
+    "font-size-adjust",
+    "font-stretch",
+    "font-style",
+    "font-synthesis-small-caps",
+    "font-synthesis-style",
+    "font-synthesis-weight",
+    "font-variant-alternates",
+    "font-variant-caps",
+    "font-variant-east-asian",
+    "font-variant-emoji",
+    "font-variant-ligatures",
+    "font-variant-numeric",
+    "font-variant-position",
+    "font-variation-settings",
+    "font-weight",
+    "font-width",
+    "initial-letter",
+    "letter-spacing",
+    "line-height",
+    "margin-bottom",
+    "margin-left",
+    "margin-right",
+    "margin-top",
+    "opacity",
+    "padding-bottom",
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "text-decoration-color",
+    "text-decoration-inset",
+    "text-decoration-line",
+    "text-decoration-skip-ink",
+    "text-decoration-skip-spaces",
+    "text-decoration-style",
+    "text-decoration-thickness",
+    "text-justify",
+    "text-shadow",
+    "text-transform",
+    "text-underline-offset",
+    "text-underline-position",
+    "vertical-align",
+    "visibility",
+    "word-spacing",
+};
+
+const first_line_allowed = allowedSet(&first_line_names);
+const first_letter_allowed = allowedSet(&first_letter_names);
+
+fn allowedSet(comptime names: []const []const u8) Allowed {
+    @setEvalBranchQuota(1_000_000);
+    var set = Allowed.initEmpty();
+    for (names) |name| {
+        if (properties.lookup(name)) |property| set.set(property);
+    }
+    return set;
+}
 
 /// Where a part stands, the weakest first: class, layer and
 /// specificity, then scope's nearness and order.
@@ -427,6 +633,13 @@ pub const Cascade = struct {
     kept: computed.Kept,
     groups: Groups = .{},
     sheets: List(*Sheet) = .{},
+    /// Selector lists on their own whose look-ahead questions the walk
+    /// that looks ahead answers as well (`AddSelector`), the caller's.
+    added: List(*const Standalone) = .{},
+    /// The level (`depth` when it was entered) of the open element that
+    /// is `:scope` to `matchStandalone` (`ScopeElement`); 0 for none,
+    /// where `:scope` is the root.
+    scope_level: usize = 0,
     names: custom.Names,
     index: Index = .{},
     // The walk.
@@ -440,9 +653,25 @@ pub const Cascade = struct {
     open: List(*const element.Element) = .{},
     before: List([]const *const element.Element) = .{},
     bloom: selectors.Bloom = .{},
+    /// The shadow trees entered and not yet left, the innermost last:
+    /// `shadow_depth` of them (those after are kept for their memory).
+    shadows: List(Shadow) = .{},
+    shadow_depth: usize = 0,
+    /// Shadow trees entered outside any that could not be opened.
+    lost_shadows: usize = 0,
+    /// The document's root's style, which `rem` is of (CSS Values 4):
+    /// the top element styled last outside a shadow tree; kept for a
+    /// shadow tree walked later on its own.
+    root_style: ?*const css.Style = null,
     // What the last element matched, for its pseudo-elements.
     matched: List(Matched) = .{},
     pseudo_matched: List(Matched) = .{},
+    /// The element entered last as it was given, for `styleOver` to read
+    /// its `style` and hints again; null once an element is left.
+    last_given: ?*const css.Element = null,
+    /// The longhands a pseudo-element being styled takes, where it takes
+    /// only some (`allowedOf`).
+    allowed: ?*const Allowed = null,
     // Scratch.
     parts: List(Part) = .{},
     stamps: List(u32) = .{},
@@ -486,9 +715,15 @@ pub const Cascade = struct {
         c.kept.deinit();
         c.arena.reset();
         c.sheets.deinit(m);
+        c.added.deinit(m);
         c.names.deinit();
-        for (c.levels.items()) |*l| l.children.deinit(m);
+        for (c.levels.items()) |*l| {
+            l.children.deinit(m);
+            l.firsts.deinit(m);
+        }
         c.levels.deinit(m);
+        for (c.shadows.items()) |*s| s.roots.deinit(m);
+        c.shadows.deinit(m);
         c.roots.deinit(m);
         c.open.deinit(m);
         c.before.deinit(m);
@@ -511,6 +746,17 @@ pub const Cascade = struct {
         c.index.built = false;
     }
 
+    /// A selector list on its own whose look-ahead questions the walk
+    /// that looks ahead answers with the sheets', so that
+    /// `matchStandalone` answers them; one that asks none is matched
+    /// without, and is not kept.
+    pub fn addSelector(c: *Cascade, standalone: *const Standalone) Error!void {
+        if (!selectors.usesLookAhead(&standalone.list)) return;
+        for (c.added.items()) |known| if (known == standalone) return;
+        if (!c.added.append(c.memory, standalone)) return error.OutOfMemory;
+        c.index.built = false;
+    }
+
     /// The styles given back and the walk begun again with new settings.
     pub fn reset(c: *Cascade, settings: Settings) void {
         while (c.depth > 0) c.leave();
@@ -527,6 +773,7 @@ pub const Cascade = struct {
         c.arena.reset();
         c.initials.clear();
         c.empty_group = null;
+        c.root_style = null;
         // What the media ask, and how the quirks file ids and classes,
         // are worked out again when they changed.
         if (!sameMedia(c.settings, settings) or settings.quirks != c.settings.quirks) c.index.built = false;
@@ -541,6 +788,10 @@ pub const Cascade = struct {
 
     fn resetWalk(c: *Cascade) void {
         while (c.depth > 0) c.leave();
+        while (c.shadow_depth > 0) c.closeShadow();
+        c.lost = 0;
+        c.lost_shadows = 0;
+        c.scope_level = 0;
         c.roots.clear();
         c.stack.release(.{ .chunk = 0, .used = 0 });
         c.bloom.clear();
@@ -582,6 +833,8 @@ pub const Cascade = struct {
                 try c.file(@intCast(o), @intCast(r), rule);
             }
         }
+        // The selector lists added on their own, after the sheets'.
+        for (c.added.items()) |standalone| try c.ask(&standalone.list);
         try c.register();
         c.index.built = true;
     }
@@ -799,20 +1052,43 @@ pub const Cascade = struct {
     /// The open elements and the siblings before each, as the selectors
     /// read them; with `children`, the siblings of the next child of the
     /// last open element too.
+    /// In a shadow tree, its own: the open elements from its top down.
     fn tree(c: *Cascade, children: bool) Error!element.Tree {
         const m = c.memory;
         c.before.clear();
-        if (!c.before.append(m, c.roots.items())) return error.OutOfMemory;
+        const shadow = if (c.depth > 0) c.shadowAt(c.depth - 1) else null;
+        const base = if (shadow) |s| s.base else 0;
+        const roots = if (shadow) |s| s.roots.items() else c.roots.items();
+        if (!c.before.append(m, roots)) return error.OutOfMemory;
         const levels = if (children) c.depth else c.depth -| 1;
-        for (c.levels.items()[0..levels]) |*l| {
+        for (c.levels.items()[base..levels]) |*l| {
             if (!c.before.append(m, l.children.items())) return error.OutOfMemory;
         }
         return .{
-            .open = c.open.items(),
-            .before = c.before.items()[0 .. c.depth + @intFromBool(children)],
+            .open = c.open.items()[base..],
+            .before = c.before.items()[0 .. c.depth - base + @intFromBool(children)],
             .quirks = c.settings.quirks,
             .document_lang = c.settings.language,
         };
+    }
+
+    /// The shadow tree the open element at `index` is in: the innermost
+    /// one that begins at or above it. Null for the document.
+    fn shadowAt(c: *Cascade, index: usize) ?*Shadow {
+        var i = c.shadow_depth;
+        while (i > 0) {
+            i -= 1;
+            const s = &c.shadows.items()[i];
+            if (s.base <= index) return s;
+        }
+        return null;
+    }
+
+    /// Where the element entered last stands in its tree: its depth
+    /// below the top of its shadow tree, or of the document.
+    fn placeOfLast(c: *Cascade) element.Place {
+        const base = if (c.shadowAt(c.depth - 1)) |s| s.base else 0;
+        return .{ .depth = @intCast(c.depth - 1 - base) };
     }
 
     /// What the matching of the element entered last is asked with.
@@ -845,6 +1121,7 @@ pub const Cascade = struct {
         level.style = null;
         level.customs = &empty_customs;
         level.children.clear();
+        level.firsts.clear();
         level.in_bloom = false;
         level.mark = c.stack.mark();
         _ = c.open.append(m, &nobody);
@@ -855,7 +1132,7 @@ pub const Cascade = struct {
         level.element = kept;
         level.mark = c.stack.mark();
         c.open.items()[c.depth - 1] = kept;
-        const place = element.Place{ .depth = @intCast(c.depth - 1) };
+        const place = c.placeOfLast();
         if (c.settings.mark_walk) {
             if (c.index.uses_look_ahead) {
                 const t = try c.tree(false);
@@ -867,9 +1144,23 @@ pub const Cascade = struct {
         try c.match(&t, place);
         c.bloom.push(kept);
         level.in_bloom = true;
-        const parent: ?*const Level = if (c.depth >= 2) &c.levels.items()[c.depth - 2] else null;
-        const style = try c.styleOf(given, kept, parent, 0);
+        for (c.pseudo_matched.items()) |found| {
+            if (found.pseudo != first_line_code and found.pseudo != first_letter_code) continue;
+            if (!level.firsts.append(m, found)) return error.OutOfMemory;
+        }
+        c.last_given = given;
+        // A shadow tree's top element is its host's child; the
+        // document's top element its root.
+        var host: Level = undefined;
+        const shadow = c.shadowAt(c.depth - 1);
+        const parent: ?*const Level = if (shadow != null and shadow.?.base == c.depth - 1) blk: {
+            host = .{ .element = &nobody, .style = shadow.?.host, .customs = shadow.?.customs, .mark = c.stack.mark() };
+            break :blk &host;
+        } else if (c.depth >= 2) &c.levels.items()[c.depth - 2] else null;
+        if (shadow == null and c.depth == 1) c.root_style = null;
+        const style = try c.styleOf(given, kept, parent, c.matched.items(), 0);
         c.levels.items()[c.depth - 1].style = style;
+        if (shadow == null and c.depth == 1) c.root_style = style;
         return style;
     }
 
@@ -880,6 +1171,8 @@ pub const Cascade = struct {
             return;
         }
         if (c.depth == 0) return;
+        // A shadow tree entered in it and not left is left first.
+        while (c.shadow_depth > 0 and c.shadows.items()[c.shadow_depth - 1].base >= c.depth) c.closeShadow();
         const level = &c.levels.items()[c.depth - 1];
         if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead) {
             // Its children are all known: those that are an
@@ -887,19 +1180,124 @@ pub const Cascade = struct {
             if (c.tree(true)) |t| c.index.registry.close(&t) else |_| {}
         }
         if (level.in_bloom) c.bloom.pop(level.element);
+        c.last_given = null;
         // Its descendants given back; it stays as a sibling before the
         // next.
         c.stack.release(level.mark);
         level.children.clear();
         _ = c.open.pop();
+        if (c.scope_level == c.depth) c.scope_level = 0;
         c.depth -= 1;
         // One that could not be kept is no sibling the selectors see.
         if (level.element == &nobody) return;
-        const siblings = if (c.depth == 0) &c.roots else &c.levels.items()[c.depth - 1].children;
+        const shadow = c.shadowAt(c.depth);
+        const siblings = if (shadow != null and shadow.?.base == c.depth)
+            &shadow.?.roots
+        else if (c.depth == 0)
+            &c.roots
+        else
+            &c.levels.items()[c.depth - 1].children;
         _ = siblings.append(c.memory, level.element);
     }
 
-    /// `css.Element` as the selectors read it, kept in the walk's memory.
+    /// A shadow tree entered: the elements entered until it is left are
+    /// its, the selectors see nothing above them (CSS Scoping 1), and its
+    /// top elements inherit from `host`, a style made for a host outside
+    /// the walk, or - null - from the element entered last.
+    pub fn enterShadow(c: *Cascade, host: ?*const css.Style) Error!void {
+        const m = c.memory;
+        // What the top elements inherit worked out first: a tree that
+        // cannot be opened is passed over by `leaveShadow`.
+        var style: ?*const css.Style = null;
+        var customs: *const CustomMap = &empty_customs;
+        if (host) |given| {
+            style = given;
+            customs = c.customsOf(given) catch |err| {
+                c.lostShadow().* += 1;
+                return err;
+            };
+        } else if (c.depth > 0) {
+            const level = &c.levels.items()[c.depth - 1];
+            style = level.style;
+            customs = level.customs;
+        }
+        if (c.shadow_depth == c.shadows.len) {
+            if (!c.shadows.append(m, .{})) {
+                c.lostShadow().* += 1;
+                return error.OutOfMemory;
+            }
+        }
+        const s = &c.shadows.items()[c.shadow_depth];
+        s.base = c.depth;
+        s.roots.clear();
+        s.host = style;
+        s.customs = customs;
+        s.mark = c.stack.mark();
+        s.lost = 0;
+        c.shadow_depth += 1;
+    }
+
+    /// The shadow tree entered last left, and the elements still open in
+    /// it with it.
+    pub fn leaveShadow(c: *Cascade) void {
+        const lost = c.lostShadow();
+        if (lost.* > 0) {
+            lost.* -= 1;
+            return;
+        }
+        if (c.shadow_depth > 0) c.closeShadow();
+    }
+
+    /// Where a shadow tree that could not be opened is counted: in the
+    /// innermost one it was entered in.
+    fn lostShadow(c: *Cascade) *usize {
+        if (c.shadow_depth > 0) return &c.shadows.items()[c.shadow_depth - 1].lost;
+        return &c.lost_shadows;
+    }
+
+    fn closeShadow(c: *Cascade) void {
+        const s = &c.shadows.items()[c.shadow_depth - 1];
+        while (c.depth > s.base) c.leave();
+        if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead) {
+            // Its top level is closed, for `:nth-last-child(... of S)`
+            // among its top elements.
+            const roots = [_][]const *const element.Element{s.roots.items()};
+            const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = c.settings.quirks, .document_lang = c.settings.language };
+            c.index.registry.close(&t);
+        }
+        // What its elements took given back: the selectors see them no
+        // more.
+        c.stack.release(s.mark);
+        s.roots.clear();
+        c.shadow_depth -= 1;
+    }
+
+    /// A style's custom properties as a map, copied: what a shadow tree's
+    /// top elements inherit from a host outside the walk.
+    fn customsOf(c: *Cascade, style: *const css.Style) Error!*const CustomMap {
+        const group = style.custom;
+        if (group.count == 0) return &empty_customs;
+        const values = c.arena.memory();
+        const entries = values.alloc(CustomEntry, group.count) orelse return error.OutOfMemory;
+        for (entries, group.properties.?[0..group.count]) |*e, p| {
+            const text = std.mem.span(p.value);
+            const copy = values.alloc(u8, text.len) orelse return error.OutOfMemory;
+            @memcpy(copy, text);
+            e.* = .{ .number = try c.names.intern(std.mem.span(p.name)), .value = .{ .text = copy } };
+        }
+        c.memory.sort(CustomEntry, entries, {}, struct {
+            fn less(_: void, a: CustomEntry, b: CustomEntry) bool {
+                return a.number < b.number;
+            }
+        }.less);
+        const map = values.create(CustomMap) orelse return error.OutOfMemory;
+        map.* = .{ .entries = entries };
+        return map;
+    }
+
+    /// `css.Element` as the selectors read it, kept in the walk's memory:
+    /// its strings copied, one after another in one piece - the caller's
+    /// last only the call, and `MatchSelector` may ask of any attribute.
     fn keepElement(c: *Cascade, given: *const css.Element) Error!*element.Element {
         const e = &(try c.stack.alloc(element.Element, 1))[0];
         const classes = try c.stack.alloc([]const u8, given.class_count);
@@ -930,8 +1328,34 @@ pub const Cascade = struct {
             .type_count = given.type_count,
             .marks = given.marks,
         };
+        var size = e.name.len + e.namespace.len + e.id.len + (if (e.lang) |l| l.len else 0);
+        for (classes) |class| size += class.len;
+        for (attributes) |a| size += a.name.len + a.namespace.len + a.value.len;
+        for (states) |state| size += state.len;
+        var text = Text{ .room = try c.stack.alloc(u8, size) };
+        e.name = text.keep(e.name);
+        e.namespace = text.keep(e.namespace);
+        e.id = text.keep(e.id);
+        if (e.lang) |l| e.lang = text.keep(l);
+        for (classes) |*class| class.* = text.keep(class.*);
+        for (attributes) |*a| a.* = .{ .name = text.keep(a.name), .namespace = text.keep(a.namespace), .value = text.keep(a.value) };
+        for (states) |*state| state.* = text.keep(state.*);
         return e;
     }
+
+    /// Strings copied one after another into a piece of the walk's memory
+    /// of their size.
+    const Text = struct {
+        room: []u8,
+        used: usize = 0,
+
+        fn keep(t: *Text, given: []const u8) []const u8 {
+            const copy = t.room[t.used..][0..given.len];
+            @memcpy(copy, given);
+            t.used += given.len;
+            return copy;
+        }
+    };
 
     // --- matching -----------------------------------------------------------------------
 
@@ -1091,11 +1515,35 @@ pub const Cascade = struct {
 
     /// Whether the element entered last is one a selector list read on
     /// its own names.
+    /// Whether the element entered last is one the list names: its
+    /// look-ahead questions answered from the marks where it was added
+    /// (`addSelector`) before the walk that looked ahead, else false;
+    /// `:scope` the element `scopeElement` made it, or the root.
     pub fn matchStandalone(c: *Cascade, standalone: *const Standalone) Error!bool {
         if (c.depth == 0 or c.settings.mark_walk) return false;
         const t = try c.tree(false);
-        const plain = selectors.MatchContext{};
-        return selectors.matches(&standalone.list, &t, .{ .depth = @intCast(c.depth - 1) }, plain);
+        return selectors.matches(&standalone.list, &t, c.placeOfLast(), c.matchContext(c.standaloneScope(), 0));
+    }
+
+    /// The element entered last made `:scope` to `matchStandalone` until
+    /// it is left; nothing in the walk that looks ahead, or where that
+    /// element could not be entered.
+    pub fn scopeElement(c: *Cascade) void {
+        if (c.depth == 0 or c.lost > 0 or c.settings.mark_walk) return;
+        c.scope_level = c.depth;
+    }
+
+    /// `:scope` to `matchStandalone` as `MatchContext` takes it: the
+    /// scope's depth in the tree of the element entered last; a depth no
+    /// element is at where the scope is in another tree (a shadow tree's
+    /// selectors see nothing outside it); null for the root.
+    fn standaloneScope(c: *Cascade) ?u32 {
+        if (c.scope_level == 0) return null;
+        const at = c.scope_level - 1;
+        const here = c.shadowAt(c.depth - 1);
+        if (c.shadowAt(at) != here) return std.math.maxInt(u32);
+        const base = if (here) |s| s.base else 0;
+        return @intCast(at - base);
     }
 
     // --- cascading ----------------------------------------------------------------------
@@ -1185,6 +1633,9 @@ pub const Cascade = struct {
                     if (std.mem.indexOfScalar(properties.Id, list, property) == null) continue;
                 } else if (properties.get(property).logical != null) {
                     property = physicalOf(property, writing, direction);
+                }
+                if (c.allowed) |allowed| {
+                    if (!allowed.isSet(property)) continue;
                 }
                 const decision = &c.decisions[property];
                 if (decision.stamp != c.stamp) decision.* = .{ .stamp = c.stamp };
@@ -1291,17 +1742,53 @@ pub const Cascade = struct {
 
     const flow = [_]properties.Id{ properties.id("writing-mode"), properties.id("direction") };
 
-    fn styleOf(c: *Cascade, given: ?*const css.Element, kept: *const element.Element, parent: ?*const Level, pseudo: u8) Error!?*const css.Style {
+    /// The longhands the pseudo-element `pseudo` (its number, 0 for the
+    /// element) takes from its rules; null for all of them.
+    fn allowedOf(pseudo: u8) ?*const Allowed {
+        if (pseudo == first_line_code) return &first_line_allowed;
+        if (pseudo == first_letter_code) return &first_letter_allowed;
+        return null;
+    }
+
+    /// The style of the box an element's boxes go into, past a parent
+    /// that is `display: contents` (CSS Display 3 §2.5): the nearest open
+    /// element's above it that makes boxes. Null where that is the
+    /// parent itself.
+    fn layoutParentOf(c: *const Cascade, parent_style: ?*const css.Style) ?*const css.Style {
+        const ps = parent_style orelse return null;
+        if (ps.box.display.box != .contents) return null;
+        const levels = c.levels.items()[0..c.depth];
+        var k = levels.len;
+        while (k > 0) {
+            k -= 1;
+            if (levels[k].style == ps) break;
+        } else return null;
+        while (k > 0) {
+            k -= 1;
+            const s = levels[k].style orelse return null;
+            if (s.box.display.box != .contents) return s;
+        }
+        return null;
+    }
+
+    fn styleOf(c: *Cascade, given: ?*const css.Element, kept: *const element.Element, parent: ?*const Level, matched: []const Matched, pseudo: u8) Error!?*const css.Style {
         _ = kept;
-        const matched = if (pseudo == 0) c.matched.items() else c.pseudo_matched.items();
         try c.gatherParts(given, matched, pseudo);
+        // A pseudo-element that takes only some properties.
+        c.allowed = allowedOf(pseudo);
+        defer c.allowed = null;
         const parent_style: ?*const css.Style = if (parent) |p| p.style else null;
-        const root_style: ?*const css.Style = if (c.depth >= 2) c.levels.items()[0].style else null;
+        // The document's root's: in a shadow tree too, as `rem` is the
+        // document's (CSS Scoping 1).
+        const root_style: ?*const css.Style = if (c.depth >= 2 or c.shadowAt(c.depth - 1) != null) c.root_style else null;
         var context = computed.Context{
             .memory = c.arena.memory(),
             .parent = parent_style,
+            .layout_parent = c.layoutParentOf(parent_style),
             .root = root_style,
             .medium = c.settings.font_size,
+            .monospace = c.settings.monospace_size,
+            .quirks = c.settings.quirks,
             .viewport = .{ c.settings.width, c.settings.height },
             .font_hook = c.settings.font_hook,
             .dark = c.settings.dark,
@@ -1324,7 +1811,12 @@ pub const Cascade = struct {
         try c.decide(.horizontal_tb, .ltr, &flow);
         for (flow) |property| try c.computeOne(&b, property, customs);
         try c.decide(b.text.writing_mode, b.text.direction, null);
-        for (early) |property| try c.computeOne(&b, property, customs);
+        for (early) |property| {
+            try c.computeOne(&b, property, customs);
+            // The size a family of `monospace` alone takes, before the
+            // line height and the units of the rest are worked out.
+            if (property == properties.id("font-size")) b.settleFontSize();
+        }
         // The registered properties the element declares computed as
         // their syntaxes say, now that its font and colour are known, and
         // those that name them put together again: what the rest of its
@@ -1358,6 +1850,7 @@ pub const Cascade = struct {
                 .values = &part.declared.values,
                 .store = &part.declared.store,
                 .matches = part.declared.store.matches.items()[run.start..][0..run.count],
+                .address = addressOf(part.declared),
             }),
             .initial => b.reset(property),
             .wide => |w| switch (w) {
@@ -1368,6 +1861,12 @@ pub const Cascade = struct {
             },
             .pending => |pending| try c.computePending(b, property, part, pending, customs),
         }
+    }
+
+    /// The address the declarations' `url()`s are read against; null for
+    /// none.
+    fn addressOf(declared: *const sheet_module.Declared) ?[]const u8 {
+        return if (declared.address.len == 0) null else declared.address;
     }
 
     /// A value with var() in it: the custom properties put in, read as
@@ -1387,11 +1886,11 @@ pub const Cascade = struct {
             defer store.deinit(m);
             var out: List(properties.Declaration) = .{};
             defer out.deinit(m);
-            if (try properties.parse(m, &values, &store, pending.from, values.all(), false, &out)) {
+            if (try properties.parseWith(m, &values, &store, pending.from, values.all(), false, &out, .{ .unitless = pending.unitless })) {
                 for (out.items()) |d| {
                     if (d.property != property and !(properties.get(d.property).logical != null and physicalOf(d.property, b.text.writing_mode, b.text.direction) == property)) continue;
                     switch (d.value) {
-                        .matches => |run| return b.apply(property, .{ .values = &values, .store = &store, .matches = store.matches.items()[run.start..][0..run.count] }),
+                        .matches => |run| return b.apply(property, .{ .values = &values, .store = &store, .matches = store.matches.items()[run.start..][0..run.count], .address = addressOf(part.declared) }),
                         .initial => return b.reset(property),
                         .wide => |w| return switch (w) {
                             .inherit => b.inherit(property),
@@ -1499,6 +1998,7 @@ pub const Cascade = struct {
             .shape = try c.groups.shape.intern(table, values, &b.shape),
             .generated = try c.groups.generated.intern(table, values, &b.generated),
             .custom = custom_group,
+            .layout = try c.groups.layout.intern(table, values, &b.layout),
         };
         return c.groups.style.intern(table, values, &style);
     }
@@ -1553,6 +2053,8 @@ pub const Cascade = struct {
         var context = computed.Context{
             .memory = c.arena.memory(),
             .medium = c.settings.font_size,
+            .monospace = c.settings.monospace_size,
+            .quirks = c.settings.quirks,
             .viewport = .{ c.settings.width, c.settings.height },
             .dark = c.settings.dark,
             .palette = c.settings.palette,
@@ -1609,7 +2111,70 @@ pub const Cascade = struct {
         if (!any and (pseudo == .before or pseudo == .after)) return null;
         // Its parent is its element.
         const as_parent = Level{ .element = level.element, .style = level.style, .customs = level.customs, .mark = level.mark };
-        return c.styleOf(null, level.element, &as_parent, code);
+        return c.styleOf(null, level.element, &as_parent, c.pseudo_matched.items(), code);
+    }
+
+    /// The element entered last styled again (`pseudo` null), its
+    /// `::before`, `::after` or `::selection`, or the `::first-line` or
+    /// `::first-letter` of the element `up` levels above it, as if what
+    /// it inherits came from `parent`: CSS Pseudo 4's first line and
+    /// first letter, as
+    /// Blink styles them - the part of an inline on a block's first line
+    /// inherits from the block's `::first-line`, and so does what its
+    /// `::before` and `::after` make there; a block's `::first-line`
+    /// applies over the style of the first block inside it where its
+    /// first line is that block's; `::first-letter` inherits from the
+    /// element its letter is in; a selection's colours where a page
+    /// names them, so that one that does not costs no style. Null where
+    /// no rule names that pseudo-element - `::before` and `::after` with
+    /// no content, as `stylePseudo` has them -; for the element itself
+    /// once another has been left since it was entered.
+    pub fn styleOver(c: *Cascade, pseudo: ?css.Pseudo, up: usize, parent: *const css.Style) Error!?*const css.Style {
+        if (c.depth == 0 or c.settings.mark_walk or up >= c.depth) return null;
+        const last = &c.levels.items()[c.depth - 1];
+        const which = pseudo orelse {
+            if (up != 0) return null;
+            const given = c.last_given orelse return null;
+            // Its custom properties are still its parent's: no property
+            // of the first line is one.
+            const shadow = c.shadowAt(c.depth - 1);
+            const customs: *const CustomMap = if (shadow != null and shadow.?.base == c.depth - 1)
+                shadow.?.customs
+            else if (c.depth >= 2)
+                c.levels.items()[c.depth - 2].customs
+            else
+                &empty_customs;
+            const over = Level{ .element = last.element, .style = parent, .customs = customs, .mark = last.mark };
+            return c.styleOf(given, last.element, &over, c.matched.items(), 0);
+        };
+        if (which == .before or which == .after) {
+            if (up != 0) return null;
+            const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark };
+            return c.styleOf(null, last.element, &over, c.pseudo_matched.items(), @intCast(@intFromEnum(which) + 1));
+        }
+        if (which == .selection) {
+            if (up != 0) return null;
+            const code: u8 = @intCast(@intFromEnum(which) + 1);
+            var named = false;
+            for (c.pseudo_matched.items()) |found| {
+                if (found.pseudo == code) named = true;
+            }
+            if (!named) return null;
+            const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark };
+            return c.styleOf(null, last.element, &over, c.pseudo_matched.items(), code);
+        }
+        if (which != .first_line and which != .first_letter) return null;
+        const level = &c.levels.items()[c.depth - 1 - up];
+        const code: u8 = @intCast(@intFromEnum(which) + 1);
+        var any = false;
+        for (level.firsts.items()) |found| {
+            if (found.pseudo == code) any = true;
+        }
+        if (!any) return null;
+        // It is inside the element entered last, whose custom
+        // properties it sees.
+        const over = Level{ .element = level.element, .style = parent, .customs = last.customs, .mark = last.mark };
+        return c.styleOf(null, level.element, &over, level.firsts.items(), code);
     }
 
     /// The groups and styles made so far: how many of each, to measure

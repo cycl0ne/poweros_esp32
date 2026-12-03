@@ -319,7 +319,7 @@ pub const Arena = struct {
         var chunk = arena.last;
         while (chunk) |c| {
             chunk = c.previous;
-            const block: [*]align(8) u8 = @ptrCast(c);
+            const block: [*]align(8) u8 = @ptrCast(@alignCast(c));
             arena.backing.freeFn(arena.backing.context, block, c.size);
         }
         arena.last = null;
@@ -331,7 +331,7 @@ pub const Arena = struct {
         const size = std.mem.alignForward(usize, bytes, 8);
         if (arena.last) |chunk| {
             if (arena.used + size <= chunk.size) {
-                const base: [*]align(8) u8 = @ptrCast(chunk);
+                const base: [*]align(8) u8 = @ptrCast(@alignCast(chunk));
                 const at = base + arena.used;
                 arena.used += size;
                 return @alignCast(at);

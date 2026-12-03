@@ -17,6 +17,12 @@
 # one the tests ask of no browser: the round trip of a value its own
 # function clamps.
 
+# Row 16, three dimensions: `transform` takes the two-dimensional
+# functions (E24), the others come with the row.
+css/css-transforms/parsing/transform-valid.html	scalez(	row 16: transform's three-dimensional functions
+css/css-transforms/parsing/transform-valid.html	scale3d(	row 16: transform's three-dimensional functions
+css/css-transforms/parsing/transform-valid.html	perspective(	row 16: transform's three-dimensional functions
+
 # Row 8, pictures and paint: clip-path's shapes and boxes, the mask
 # properties and their shorthand, and gradients as pictures. Row 1
 # reads `clip-path` and `mask` as svg.datatype takes them, none or a url.
@@ -26,6 +32,9 @@ css/css-masking/parsing/clip-path-half-border-box-valid.html	*	row 8: clip-path'
 css/css-masking/parsing/mask-valid.sub.html	*	row 8: the mask shorthand in full
 css/css-lists/parsing/list-style-valid.html	gradient(	row 8: gradients as pictures
 css/css-lists/parsing/list-style-image-valid.html	gradient(	row 8: gradients as pictures
+css/css-backgrounds/parsing/background-image-valid.html	gradient(	row 8: gradients as pictures
+css/css-backgrounds/parsing/background-image-valid.html	light-dark(	row 8: light-dark() pictures
+css/css-backgrounds/parsing/background-clip-valid.html	"text"	row 8: a background clipped to the text
 
 # Not every browser.
 css/css-values/random-serialize.tentative.html	*	not every browser: random()
@@ -36,11 +45,17 @@ css/css-values/inherit-function-parsing.html	*	not every browser: inherit()
 css/css-lists/parsing/list-style-valid.html	symbols(	not every browser: symbols() (Firefox's alone)
 css/css-lists/parsing/list-style-type-valid.html	symbols(	not every browser: symbols() (Firefox's alone)
 css/css-inline/parsing/vertical-align-valid.html	*	not every browser: vertical-align as a shorthand of baseline-source, alignment-baseline and baseline-shift
-css/css-inline/parsing/alignment-baseline-valid.html	hanging	not every browser: alignment-baseline: hanging
 css/css-fonts/parsing/font-synthesis-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-fonts/parsing/font-synthesis-style-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-display/parsing/tentative/display-valid.html	grid-lanes	not every browser: display: grid-lanes (masonry)
 css/css-color/parsing/opacity-auto-valid.tentative.html	auto	not every browser: opacity: auto
+css/css-backgrounds/parsing/background-image-valid.html	cross-fade(	not every browser: cross-fade()
+css/css-backgrounds/parsing/background-clip-valid.html	border-area	not every browser: background-clip: border-area
+css/css-backgrounds/parsing/background-position-x-valid.html	x-start	not every browser: background-position-x's x-start and x-end
+css/css-backgrounds/parsing/background-position-x-valid.html	x-end	not every browser: background-position-x's x-start and x-end
+css/css-backgrounds/parsing/background-position-y-valid.html	y-start	not every browser: background-position-y's y-start and y-end
+css/css-backgrounds/parsing/background-position-y-valid.html	y-end	not every browser: background-position-y's y-start and y-end
+css/css-values/urls/url-request-modifiers-serialize.sub.html	*	not every browser: url()'s request modifiers
 
 # Selectors not every browser has.
 css/selectors/parsing/parse-heading.html	*	not every browser: :heading and :heading()
@@ -52,6 +67,9 @@ css/selectors/parsing/parse-has-slotted.tentative.html	*	not every browser: :has
 # clip-path's shapes and boxes, the mask properties.
 css/css-content/parsing/content-computed.html	gradient(	row 8: gradients as pictures
 css/css-lists/parsing/list-style-image-computed.sub.html	gradient(	row 8: gradients as pictures
+css/css-backgrounds/parsing/background-image-computed.sub.html	gradient(	row 8: gradients as pictures
+css/css-backgrounds/parsing/background-image-computed.sub.html	light-dark(	row 8: light-dark() pictures
+css/css-backgrounds/parsing/background-clip-computed.html	"text"	row 8: a background clipped to the text
 css/css-masking/parsing/clip-path-computed.html	*	row 8: clip-path's shapes and boxes
 css/css-masking/parsing/mask-computed.html	*	row 8: the mask shorthand in full
 css/css-masking/parsing/mask-image-computed.html	*	row 8: mask-image's pictures and gradients
@@ -103,9 +121,15 @@ css/css-values/viewport-units-scrollbars-compute.html	needs_layout	needs layout 
 
 # Not every browser, in the computed values.
 css/css-color/parsing/opacity-auto-computed.tentative.html	auto	not every browser: opacity: auto
+css/css-backgrounds/parsing/background-clip-computed.html	border-area	not every browser: background-clip: border-area
+css/css-backgrounds/parsing/background-computed.html	border-area	not every browser: background-clip: border-area
+css/css-backgrounds/parsing/background-position-x-computed.html	x-start	not every browser: background-position-x's x-start and x-end
+css/css-backgrounds/parsing/background-position-x-computed.html	x-end	not every browser: background-position-x's x-start and x-end
+css/css-backgrounds/parsing/background-position-y-computed.html	y-start	not every browser: background-position-y's y-start and y-end
+css/css-backgrounds/parsing/background-position-y-computed.html	y-end	not every browser: background-position-y's y-start and y-end
+css/css-values/urls/url-request-modifiers-computed.sub.html	*	not every browser: url()'s request modifiers
 css/css-display/parsing/tentative/display-computed.html	grid-lanes	not every browser: display: grid-lanes (masonry)
 css/css-fonts/parsing/font-synthesis-computed.html	oblique-only	not every browser: font-synthesis' oblique-only
-css/css-inline/parsing/alignment-baseline-computed.html	hanging	not every browser: alignment-baseline: hanging
 css/css-inline/parsing/vertical-align-computed.html	*	not every browser: vertical-align as a shorthand of baseline-source, alignment-baseline and baseline-shift
 css/css-lists/parsing/list-style-type-computed.html	symbols(	not every browser: symbols() (Firefox's alone)
 css/css-values/random-item-computed.html	*	not every browser: random-item()
@@ -116,3 +140,30 @@ css/css-values/using-font-relative-units-in-font-properties.html	ident(	not ever
 # negative lightness at parse (CSS Color 4), so the one color-mix()
 # gives cannot read back as itself.
 css/css-color/parsing/color-computed-powerless.html	computed again	a round trip CSS Color 4 does not allow: lch()'s and oklch()'s L clamped at parse
+
+# Rows 6 and 8, fetched with the layout's reftests (2026-12-03): the
+# two values of `overflow` computed together, and the basic shapes of
+# `shape-outside` and `clip-path` - `path()`, `shape()`, `rect()`,
+# `xywh()` -, which the rows bring.
+css/css-overflow/parsing/overflow-computed.html	computed("overflow",	row 6: overflow's two values computed together
+css/css-shapes/shape-functions/path-function-computed.html	*	row 6: shape-outside's and clip-path's basic shapes
+css/css-shapes/shape-functions/path-function-valid.html	*	row 6: shape-outside's and clip-path's basic shapes
+css/css-shapes/shape-functions/rect-function-computed.html	*	row 6: shape-outside's and clip-path's basic shapes
+css/css-shapes/shape-functions/rect-function-valid.html	*	row 6: shape-outside's and clip-path's basic shapes
+css/css-shapes/shape-functions/shape-function-computed.html	*	row 6: shape-outside's and clip-path's basic shapes
+css/css-shapes/shape-functions/shape-function-valid.html	*	row 6: shape-outside's and clip-path's basic shapes
+
+# Not every browser: the scroll buttons of CSS Overflow 5.
+css/css-overflow/parsing/scroll-buttons-valid.html	*	not every browser: ::scroll-button()
+
+# The layout's properties (css.library 1.7), what they do not take yet.
+css/css-flexbox/parsing/flex-computed.html	cqw	row 13: container units
+css/css-flexbox/balance/flex-flow-valid.html	*	not every browser: flex-wrap: balance
+css/css-flexbox/balance/flex-wrap-computed.html	*	not every browser: flex-wrap: balance
+css/css-flexbox/balance/flex-wrap-valid.html	*	not every browser: flex-wrap: balance
+css/css-flexbox/parsing/flex-basis-stretch-function.html	stretch(	not every browser: stretch()
+css/css-shapes/parsing/shape-outside-half-border-box-valid.html	*	not every browser: half-border-box
+css/css-shapes/shape-outside/values/shape-outside-gradient-computed.html	*	row 8: gradients as pictures
+css/css-shapes/parsing/shape-outside-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/css-shapes/parsing/shape-outside-path-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/css-shapes/parsing/shape-outside-path-invalid.html	path(	row 6: path()'s data checked as it is read

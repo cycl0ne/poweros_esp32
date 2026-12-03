@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>A document to read</title>
+<!-- Reading.md written as HTML, with no look of its own: no style
+     sheet, no style attribute, no colour. html.library shows it in the
+     system's look for documents, as markdown.datatype shows Reading.md:
+     the two set side by side should look much the same. -->
+
+<h1>A document to read</h1>
+
+<p>This file is here so that <code>html.library</code> can be tried on the
+machine itself. It is <code>Reading.md</code> written as a plain page,
+so that the system's look for documents can be set beside the Markdown
+file in MultiView - and beside the same file on GitHub.
+
+<h2>Emphasis</h2>
+
+<p>A word in <em>italic</em>, a word in <strong>bold</strong>, both at once
+in <strong><em>both</em></strong>, one <del>struck through</del>, and a name
+in <code>fixed pitch</code>. A paragraph's own line ends are spaces, so
+these lines are one paragraph and are wrapped to the window rather than
+to the file.<br>
+A <code>&lt;br&gt;</code> breaks a line where it stands.
+
+<h2>Lists</h2>
+
+<ul>
+<li>The first item.
+<li>The second, which is long enough that it has to be wrapped, so that
+  the indent of a wrapped item can be seen.
+  <ul>
+  <li>An item one level in.
+    <ul>
+    <li>And one two levels in.
+    </ul>
+  </ul>
+<li>The last.
+</ul>
+
+<ol>
+<li>A numbered item keeps its number.
+<li>And so does this one.
+  <ol type="i">
+  <li>A list inside counts in Roman numerals.
+  <li>As GitHub does.
+    <ol type="a">
+    <li>And one inside that in letters.
+    </ol>
+  </ol>
+</ol>
+
+<p>A list with paragraphs in its items is loose:
+
+<ol>
+<li><p>Its items stand apart.
+<li><p>As far apart as paragraphs.
+</ol>
+
+<h2>Headings</h2>
+
+<h3>The third level</h3>
+
+<h4>The fourth level</h4>
+
+<h5>The fifth level</h5>
+
+<h6>The sixth level</h6>
+
+<h2>A listing</h2>
+
+<pre><code>while (at &lt; from.len) : (at += 1) {
+    if (from[at] == '\n') break;
+}</code></pre>
+
+<h2>A table</h2>
+
+<table>
+<tr><th>Board<th>Processor<th>Memory<th>Screen
+<tr><td>ESP32-S3<td>Xtensa LX7<td>8 MB<td>yes
+<tr><td>VisionFive 2<td>RISC-V U74<td>8 GB<td>HDMI
+<tr><td>QEMU virt<td>Cortex-A76<td>512 MB<td>virtio
+</table>
+
+<h2>Quoting and links</h2>
+
+<blockquote>
+<p>A quote stands behind a bar, set back in a paler ink.
+<blockquote>
+<p>And a quote inside a quote behind two.
+</blockquote>
+</blockquote>
+
+<p>See <a href="Reading.md">the same document in Markdown</a>, and the
+address <a href="https://github.com/cycl0ne/poweros_esp32">https://github.com/cycl0ne/poweros_esp32</a>.
+
+<hr>
+
+<p>The rule above ends the document.

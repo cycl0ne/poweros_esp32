@@ -97,6 +97,61 @@ fn lengthPercentage(out: *Writer, lp: css.LengthPercentage) Error!void {
     try computed.writeLengthPercentage(out, lp);
 }
 
+/// A background's list, its items a comma apart; `initial` for the
+/// initial value alone.
+fn backgroundList(comptime T: type, comptime count_name: []const u8, comptime list_name: []const u8, comptime initial: []const u8, comptime item: fn (*Writer, T) Error!void) Fn {
+    return &struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const bg = style.background;
+            const count = @field(bg, count_name);
+            if (count == 0) {
+                try out.writeAll(initial);
+                return .written;
+            }
+            for (@field(bg, list_name).?[0..count], 0..) |v, i| {
+                if (i > 0) try out.writeAll(", ");
+                try item(out, v);
+            }
+            return .written;
+        }
+    }.f;
+}
+
+fn backgroundImage(out: *Writer, image: css.BackgroundImage) Error!void {
+    const url = image.url orelse return out.writeAll("none");
+    try serialize.url(out, std.mem.span(url));
+}
+
+fn attachmentWord(out: *Writer, attachment: css.Attachment) Error!void {
+    return keyword(out, attachment);
+}
+
+fn boxWord(out: *Writer, box: css.VisualBox) Error!void {
+    return keyword(out, box);
+}
+
+/// A size: `cover`, `contain`, `auto` for two, else both sides.
+fn backgroundSize(out: *Writer, size: css.BackgroundSize) Error!void {
+    if (size.kind != .size) return keyword(out, size.kind);
+    if (size.width.kind == .auto and size.height.kind == .auto) return out.writeAll("auto");
+    for ([_]css.Size{ size.width, size.height }, 0..) |side, i| {
+        if (i > 0) try out.writeByte(' ');
+        if (side.kind == .auto) {
+            try out.writeAll("auto");
+        } else try lengthPercentage(out, side.value);
+    }
+}
+
+/// Repeats: `repeat-x` and `repeat-y` for theirs, one word for two alike.
+fn backgroundRepeat(out: *Writer, repeat: css.BackgroundRepeat) Error!void {
+    if (repeat.x == .repeat and repeat.y == .no_repeat) return out.writeAll("repeat-x");
+    if (repeat.x == .no_repeat and repeat.y == .repeat) return out.writeAll("repeat-y");
+    try keyword(out, repeat.x);
+    if (repeat.y == repeat.x) return;
+    try out.writeByte(' ');
+    try keyword(out, repeat.y);
+}
+
 /// A length-percentage whose resolved value is the used one: a length
 /// alone is that, anything else the layout's.
 fn usedLength(out: *Writer, style: *const css.Style, lp: css.LengthPercentage) Error!Written {
@@ -602,6 +657,10 @@ fn aspectRatio(out: *Writer, style: *const css.Style) Error!Written {
 }
 
 fn alignContent(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.layout.align_content_overflow != .none) {
+        try keyword(out, style.layout.align_content_overflow);
+        try out.writeByte(' ');
+    }
     switch (style.box.align_content) {
         .first_baseline => try out.writeAll("baseline"),
         .last_baseline => try out.writeAll("last baseline"),
@@ -651,6 +710,47 @@ fn transformOrigin(out: *Writer, style: *const css.Style) Error!Written {
         try out.writeByte(' ');
         try px(out, o.z);
     }
+    return .written;
+}
+
+/// `none`, or the functions made one `matrix()` (CSS Transforms 1's
+/// resolved value); a translation by a percentage is of the box, which
+/// the layout knows.
+fn transform(out: *Writer, style: *const css.Style) Error!Written {
+    const box = style.box;
+    if (box.transform_count == 0) {
+        try out.writeAll("none");
+        return .written;
+    }
+    // a c e / b d f, each function multiplied in on the right.
+    var m = [6]f64{ 1, 0, 0, 1, 0, 0 };
+    for (box.transforms.?[0..box.transform_count]) |t| {
+        const radians = std.math.pi / 180.0;
+        const f: [6]f64 = switch (t.kind) {
+            .matrix => .{ t.values[0], t.values[1], t.values[2], t.values[3], t.values[4], t.values[5] },
+            .translate => blk: {
+                if (t.x.kind != .length or t.y.kind != .length) return .needs_layout;
+                break :blk .{ 1, 0, 0, 1, t.x.px, t.y.px };
+            },
+            .scale => .{ t.values[0], 0, 0, t.values[1], 0, 0 },
+            .rotate => .{ @cos(t.values[0] * radians), @sin(t.values[0] * radians), -@sin(t.values[0] * radians), @cos(t.values[0] * radians), 0, 0 },
+            .skew => .{ 1, @tan(t.values[1] * radians), @tan(t.values[0] * radians), 1, 0, 0 },
+        };
+        m = .{
+            m[0] * f[0] + m[2] * f[1],
+            m[1] * f[0] + m[3] * f[1],
+            m[0] * f[2] + m[2] * f[3],
+            m[1] * f[2] + m[3] * f[3],
+            m[0] * f[4] + m[2] * f[5] + m[4],
+            m[1] * f[4] + m[3] * f[5] + m[5],
+        };
+    }
+    try out.writeAll("matrix(");
+    for (m, 0..) |n, i| {
+        if (i > 0) try out.writeAll(", ");
+        try number(out, n);
+    }
+    try out.writeByte(')');
     return .written;
 }
 
@@ -778,6 +878,310 @@ fn countersOf(comptime count: []const u8, comptime field: []const u8) Fn {
     }.f;
 }
 
+// --- the layout (css.library 1.7) -------------------------------------------------------
+
+fn integer(out: *Writer, n: i32) Error!void {
+    try out.print("{d}", .{n});
+}
+
+fn zIndex(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.layout.z_index_auto) try out.writeAll("auto") else try integer(out, style.layout.z_index);
+    return .written;
+}
+
+fn flexOrder(out: *Writer, style: *const css.Style) Error!Written {
+    try integer(out, style.layout.order);
+    return .written;
+}
+
+fn willChange(out: *Writer, style: *const css.Style) Error!Written {
+    try out.writeAll(if (style.layout.will_change.names) |n| std.mem.span(n) else "auto");
+    return .written;
+}
+
+fn borderSpacing(out: *Writer, style: *const css.Style) Error!Written {
+    const s = style.layout.border_spacing;
+    try px(out, s[0]);
+    if (s[1] != s[0]) {
+        try out.writeByte(' ');
+        try px(out, s[1]);
+    }
+    return .written;
+}
+
+fn flexBasis(out: *Writer, style: *const css.Style) Error!Written {
+    return sizeText(out, style.layout.flex_basis);
+}
+
+fn alignmentText(out: *Writer, a: css.Alignment) Error!void {
+    if (a.legacy) try out.writeAll("legacy ");
+    if (a.overflow != .none) {
+        try keyword(out, a.overflow);
+        try out.writeByte(' ');
+    }
+    if (a.kind == .last_baseline) try out.writeAll("last baseline") else try keyword(out, a.kind);
+}
+
+fn alignmentOf(comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            try alignmentText(out, @field(style.layout.*, field));
+            return .written;
+        }
+    }.f;
+}
+
+fn gapOf(comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const gap = @field(style.layout.*, field);
+            if (gap.normal) try out.writeAll("normal") else try lengthPercentage(out, gap.value);
+            return .written;
+        }
+    }.f;
+}
+
+fn boxOrient(out: *Writer, style: *const css.Style) Error!Written {
+    try out.writeAll(if (style.layout.webkit_box_orient_vertical) "vertical" else "horizontal");
+    return .written;
+}
+
+fn textOverflowSide(out: *Writer, side: css.TextOverflow) Error!void {
+    if (side.kind == .string) try string(out, side.string orelse "") else try keyword(out, side.kind);
+}
+
+fn textOverflow(out: *Writer, style: *const css.Style) Error!Written {
+    const l = style.layout;
+    try textOverflowSide(out, l.text_overflow[0]);
+    if (l.text_overflow_pair) {
+        try out.writeByte(' ');
+        try textOverflowSide(out, l.text_overflow[1]);
+    }
+    return .written;
+}
+
+fn maxLines(out: *Writer, style: *const css.Style) Error!Written {
+    const l = style.layout;
+    if (l.max_lines == 0 and !l.max_lines_auto) {
+        try out.writeAll("none");
+        return .written;
+    }
+    if (l.max_lines != 0) try out.print("{d}", .{l.max_lines});
+    if (l.max_lines_auto) try out.writeAll(if (l.max_lines != 0) " auto" else "auto");
+    return .written;
+}
+
+fn blockEllipsis(out: *Writer, style: *const css.Style) Error!Written {
+    const e = style.layout.block_ellipsis;
+    if (e.kind == .string) try string(out, e.string orelse "") else try keyword(out, e.kind);
+    return .written;
+}
+
+fn continueText(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.layout.@"continue" == .webkit_legacy) try out.writeAll("-webkit-legacy") else try keyword(out, style.layout.@"continue");
+    return .written;
+}
+
+fn webkitLineClamp(out: *Writer, style: *const css.Style) Error!Written {
+    const n = style.layout.webkit_line_clamp;
+    if (n == 0) try out.writeAll("none") else try out.print("{d}", .{n});
+    return .written;
+}
+
+fn overflowClipMargin(out: *Writer, style: *const css.Style) Error!Written {
+    const l = style.layout;
+    if (l.overflow_clip_margin_box == .padding_box) {
+        try px(out, l.overflow_clip_margin);
+        return .written;
+    }
+    try keyword(out, l.overflow_clip_margin_box);
+    if (l.overflow_clip_margin != 0) {
+        try out.writeByte(' ');
+        try px(out, l.overflow_clip_margin);
+    }
+    return .written;
+}
+
+fn scrollbarGutter(out: *Writer, style: *const css.Style) Error!Written {
+    const g = style.layout.scrollbar_gutter;
+    try out.writeAll(if (!g.stable) "auto" else if (g.both_edges) "stable both-edges" else "stable");
+    return .written;
+}
+
+fn scrollbarColor(out: *Writer, style: *const css.Style) Error!Written {
+    const l = style.layout;
+    if (l.scrollbar_color_auto) {
+        try out.writeAll("auto");
+        return .written;
+    }
+    try colourText(out, l.scrollbar_thumb);
+    try out.writeByte(' ');
+    try colourText(out, l.scrollbar_track);
+    return .written;
+}
+
+/// A position as two length-percentages from the top left corner.
+fn positionText(out: *Writer, at: [2]css.LengthPercentage) Error!void {
+    try lengthPercentage(out, at[0]);
+    try out.writeByte(' ');
+    try lengthPercentage(out, at[1]);
+}
+
+/// `border-radius`'s radii after `round`: the horizontal ones as few as
+/// say them, and the vertical ones after a slash where they differ.
+fn cornersText(out: *Writer, round: [4]css.Radius) Error!void {
+    var h: [4]css.LengthPercentage = undefined;
+    var v: [4]css.LengthPercentage = undefined;
+    for (round, 0..) |r, i| {
+        h[i] = r.horizontal;
+        v[i] = r.vertical;
+    }
+    try fewest(out, h);
+    if (!std.meta.eql(h, v)) {
+        try out.writeAll(" / ");
+        try fewest(out, v);
+    }
+}
+
+fn fewest(out: *Writer, list: [4]css.LengthPercentage) Error!void {
+    const eq = std.meta.eql;
+    const n: usize = if (!eq(list[3], list[1])) 4 else if (!eq(list[2], list[0])) 3 else if (!eq(list[1], list[0])) 2 else 1;
+    for (list[0..n], 0..) |lp, i| {
+        if (i > 0) try out.writeByte(' ');
+        try lengthPercentage(out, lp);
+    }
+}
+
+fn radiusText(out: *Writer, kind: css.ShapeRadius, lp: css.LengthPercentage) Error!void {
+    if (kind == .length) try lengthPercentage(out, lp) else try keyword(out, kind);
+}
+
+fn shapeCommand(out: *Writer, c: css.ShapeCommand) Error!void {
+    try keyword(out, c.verb);
+    if (c.verb == .close) return;
+    try out.writeAll(if (c.by) " by " else " to ");
+    switch (c.verb) {
+        .hline, .vline => try lengthPercentage(out, c.point[0]),
+        else => try positionText(out, c.point),
+    }
+    if (c.control_count > 0) {
+        try out.writeAll(" with ");
+        for (0..c.control_count) |k| {
+            if (k > 0) try out.writeAll(" / ");
+            try positionText(out, .{ c.control[k * 2], c.control[k * 2 + 1] });
+            if (!c.control_absolute[k] and c.control_anchor[k] != .start) {
+                try out.writeAll(" from ");
+                try keyword(out, c.control_anchor[k]);
+            }
+        }
+    }
+    if (c.verb == .arc) {
+        try out.writeAll(" of ");
+        try lengthPercentage(out, c.radius[0]);
+        if (!std.meta.eql(c.radius[0], c.radius[1])) {
+            try out.writeByte(' ');
+            try lengthPercentage(out, c.radius[1]);
+        }
+        if (c.clockwise) try out.writeAll(" cw");
+        if (c.large) try out.writeAll(" large");
+        if (c.rotate != 0) {
+            try out.writeAll(" rotate ");
+            try number(out, c.rotate);
+            try out.writeAll("deg");
+        }
+    }
+}
+
+/// `shape-outside` as CSS Shapes writes a computed basic shape: `rect()`
+/// and `xywh()` as `inset()`, the reference box unless it is
+/// `margin-box`, what is left at its default left out.
+fn shapeOutside(out: *Writer, style: *const css.Style) Error!Written {
+    const shape = style.layout.shape_outside;
+    switch (shape.kind) {
+        .none => {
+            try out.writeAll("none");
+            return .written;
+        },
+        .box => {
+            try keyword(out, shape.box);
+            return .written;
+        },
+        .image => {
+            try serialize.url(out, std.mem.span(shape.image.url orelse ""));
+            return .written;
+        },
+        .inset => {
+            try out.writeAll("inset(");
+            try fewest(out, shape.lengths);
+            if (shape.round_given) {
+                const zero = [_]css.Radius{.{}} ** 4;
+                if (!std.meta.eql(shape.round, zero)) {
+                    try out.writeAll(" round ");
+                    try cornersText(out, shape.round);
+                }
+            }
+            try out.writeByte(')');
+        },
+        .circle, .ellipse => {
+            try out.writeAll(if (shape.kind == .circle) "circle(" else "ellipse(");
+            var any = false;
+            const two = shape.kind == .ellipse;
+            const default_radii = shape.radius[0] == .closest_side and (!two or shape.radius[1] == .closest_side);
+            if (!default_radii) {
+                try radiusText(out, shape.radius[0], shape.lengths[0]);
+                if (two) {
+                    try out.writeByte(' ');
+                    try radiusText(out, shape.radius[1], shape.lengths[1]);
+                }
+                any = true;
+            }
+            if (shape.at_given) {
+                if (any) try out.writeByte(' ');
+                try out.writeAll("at ");
+                try positionText(out, shape.at);
+            }
+            try out.writeByte(')');
+        },
+        .polygon => {
+            try out.writeAll("polygon(");
+            const round = shape.lengths[0].px != 0 or shape.lengths[0].kind != .length;
+            if (shape.fill_rule == .evenodd) try out.writeAll(if (round) "evenodd " else "evenodd, ");
+            if (round) {
+                try out.writeAll("round ");
+                try lengthPercentage(out, shape.lengths[0]);
+                try out.writeAll(", ");
+            }
+            if (shape.points) |points| for (0..shape.point_count) |i| {
+                if (i > 0) try out.writeAll(", ");
+                try positionText(out, .{ points[i * 2], points[i * 2 + 1] });
+            };
+            try out.writeByte(')');
+        },
+        .path => {
+            try out.writeAll("path(");
+            if (shape.fill_rule == .evenodd) try out.writeAll("evenodd, ");
+            try string(out, shape.path orelse "");
+            try out.writeByte(')');
+        },
+        .shape => {
+            try out.writeAll("shape(");
+            if (shape.fill_rule == .evenodd) try out.writeAll("evenodd ");
+            try out.writeAll("from ");
+            if (shape.points) |points| try positionText(out, .{ points[0], points[1] });
+            if (shape.commands) |commands| for (commands[0..shape.command_count]) |c| {
+                try out.writeAll(", ");
+                try shapeCommand(out, c);
+            };
+            try out.writeByte(')');
+        },
+    }
+    if (shape.box != .margin_box) {
+        try out.writeByte(' ');
+        try keyword(out, shape.box);
+    }
+    return .written;
+}
+
 const writers = std.StaticStringMap(Fn).initComptime(.{
     // The font.
     .{ "font-family", &fontFamily },
@@ -877,6 +1281,7 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "text-decoration-style", keywordOf("box", "text_decoration_style") },
     .{ "text-decoration-color", colourOf("box", "text_decoration_color") },
     .{ "text-decoration-thickness", &decorationThickness },
+    .{ "transform", &transform },
     .{ "transform-origin", &transformOrigin },
     .{ "filter", &filter },
     .{ "clip-path", urlOf("box", "clip_path") },
@@ -916,6 +1321,14 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "left", insetOf(3) },
     // The background.
     .{ "background-color", colourOf("background", "color") },
+    .{ "background-image", backgroundList(css.BackgroundImage, "image_count", "images", "none", backgroundImage) },
+    .{ "background-position-x", backgroundList(css.LengthPercentage, "position_x_count", "positions_x", "0%", lengthPercentage) },
+    .{ "background-position-y", backgroundList(css.LengthPercentage, "position_y_count", "positions_y", "0%", lengthPercentage) },
+    .{ "background-size", backgroundList(css.BackgroundSize, "size_count", "sizes", "auto", backgroundSize) },
+    .{ "background-repeat", backgroundList(css.BackgroundRepeat, "repeat_count", "repeats", "repeat", backgroundRepeat) },
+    .{ "background-attachment", backgroundList(css.Attachment, "attachment_count", "attachments", "scroll", attachmentWord) },
+    .{ "background-origin", backgroundList(css.VisualBox, "origin_count", "origins", "padding-box", boxWord) },
+    .{ "background-clip", backgroundList(css.VisualBox, "clip_count", "clips", "border-box", boxWord) },
     // SVG's shapes.
     .{ "stop-color", colourOf("shape", "stop_color") },
     .{ "stop-opacity", numberOf("shape", "stop_opacity") },
@@ -930,6 +1343,44 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "counter-reset", countersOf("reset_count", "counter_reset") },
     .{ "counter-increment", countersOf("increment_count", "counter_increment") },
     .{ "counter-set", countersOf("set_count", "counter_set") },
+    // The layout (css.library 1.7).
+    .{ "position", keywordOf("layout", "position") },
+    .{ "float", keywordOf("layout", "float") },
+    .{ "clear", keywordOf("layout", "clear") },
+    .{ "z-index", &zIndex },
+    .{ "will-change", &willChange },
+    .{ "pointer-events", keywordOf("layout", "pointer_events") },
+    .{ "table-layout", keywordOf("layout", "table_layout") },
+    .{ "border-collapse", keywordOf("layout", "border_collapse") },
+    .{ "caption-side", keywordOf("layout", "caption_side") },
+    .{ "empty-cells", keywordOf("layout", "empty_cells") },
+    .{ "border-spacing", &borderSpacing },
+    .{ "flex-direction", keywordOf("layout", "flex_direction") },
+    .{ "flex-wrap", keywordOf("layout", "flex_wrap") },
+    .{ "flex-grow", numberOf("layout", "flex_grow") },
+    .{ "flex-shrink", numberOf("layout", "flex_shrink") },
+    .{ "flex-basis", &flexBasis },
+    .{ "order", &flexOrder },
+    .{ "justify-content", alignmentOf("justify_content") },
+    .{ "align-items", alignmentOf("align_items") },
+    .{ "align-self", alignmentOf("align_self") },
+    .{ "justify-items", alignmentOf("justify_items") },
+    .{ "justify-self", alignmentOf("justify_self") },
+    .{ "row-gap", gapOf("row_gap") },
+    .{ "column-gap", gapOf("column_gap") },
+    .{ "-webkit-box-orient", &boxOrient },
+    .{ "text-overflow", &textOverflow },
+    .{ "max-lines", &maxLines },
+    .{ "block-ellipsis", &blockEllipsis },
+    .{ "continue", &continueText },
+    .{ "-webkit-line-clamp", &webkitLineClamp },
+    .{ "overflow-clip-margin", &overflowClipMargin },
+    .{ "scrollbar-width", keywordOf("layout", "scrollbar_width") },
+    .{ "scrollbar-gutter", &scrollbarGutter },
+    .{ "scrollbar-color", &scrollbarColor },
+    .{ "shape-outside", &shapeOutside },
+    .{ "shape-margin", lpOf("layout", "shape_margin") },
+    .{ "shape-image-threshold", numberOf("layout", "shape_image_threshold") },
 });
 
 comptime {

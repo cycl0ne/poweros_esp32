@@ -94,7 +94,10 @@ pub const GENERIC_MONO: u32 = 2;
 pub const GENERIC_CURSIVE: u32 = 3;
 pub const GENERIC_FANTASY: u32 = 4;
 
-/// The tags of `OpenOutlineFontTagList`: the face asked for.
+/// The tags of `OpenOutlineFontTagList`, and of `OpenDiskFont` in
+/// `TextAttr.tags` (since 1.17): the face asked for. A font
+/// `OpenDiskFont` makes of a face is described by them as it is drawn
+/// (`TextFont.tags`).
 pub const DFA_Dummy = utility.TAG_USER + 0x61300;
 /// How heavy, 1 to 1000: 400 regular, 700 bold. Default 400.
 pub const DFA_Weight = DFA_Dummy + 1;
@@ -109,6 +112,13 @@ pub const DFA_Italic = DFA_Dummy + 3;
 pub const DFA_Axes = DFA_Dummy + 4;
 /// How many values `DFA_Axes` holds. Default 0.
 pub const DFA_AxisCount = DFA_Dummy + 5;
+/// The size, for `OpenDiskFont`: the em in 64ths of a pixel, in place of
+/// `y_size`. An outline is rendered with its em that many pixels, its
+/// ascender and its descender each rounded to whole pixels and the line
+/// the two together, as a browser lays out text (truetype.library's
+/// `TTSIZE_EM`); a family of bitmaps alone is opened at the em's whole
+/// pixels in rows. 0: the size is `y_size`. Since 1.17.
+pub const DFA_Em = DFA_Dummy + 6;
 
 /// The layout of a family's contents file.
 pub const fontfile = @import("fontfile.zig");

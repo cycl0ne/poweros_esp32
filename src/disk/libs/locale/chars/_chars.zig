@@ -49,7 +49,7 @@ pub fn classesOf(character: u32) u16 {
         .digit => digit | graph | print,
         .space => space | print,
         .separator => space,
-        .format, .private, .mark, .number, .punctuation, .symbol => punct | graph | print,
+        .format, .private, .mark, .number, .punctuation, .dash, .open, .symbol => punct | graph | print,
     };
     if (character >= 0x09 and character <= 0x0D) bits |= space;
     const hexadecimal = (character >= '0' and character <= '9') or

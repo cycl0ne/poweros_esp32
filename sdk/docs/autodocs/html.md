@@ -1,0 +1,1972 @@
+# html.library
+
+html.library's functions: a page's bytes read into a tree as the HTML
+standard reads them, or as XML, looked through, changed and written
+out again, and laid out and drawn as a page (sdk.html). Open it with
+OpenLibrary("html.library", 1).
+
+Generated from the source by `./zig build autodoc`.
+
+## Index
+
+- [CreateHTMLElement](#createhtmlelement) - A new element of HTML's in a document, placed nowhere yet, as `createElement()` makes one.
+- [CreateHTMLText](#createhtmltext) - New text in a document, placed nowhere yet, as `createTextNode()` makes it.
+- [CreatePageTagList](#createpagetaglist) - A document made a page, to be laid out, drawn and asked what is where.
+- [DisposeHTMLDocument](#disposehtmldocument) - A document and every node in it given back.
+- [DisposePage](#disposepage) - A page given back, its document left as it is.
+- [DrawPage](#drawpage) - The part `area` of a page drawn into a RastPort.
+- [FindHTMLElement](#findhtmlelement) - The first element of a document's tree whose id is `id`, as `getElementById()` finds it.
+- [FormatHTML](#formathtml) - A node written out as the HTML standard serialises it, as `outerHTML`, or with `HTMLFF_CHILDREN` `innerHTML`, has it.
+- [GetHTMLAttribute](#gethtmlattribute) - The value of an element's attribute, as `getAttribute()` reads it.
+- [HTMLText](#htmltext) - A node's text as a reader of the page sees it, a block a line, as `innerText` reads it.
+- [HitPage](#hitpage) - What is at a point of a page: the element, the place in its text, the link.
+- [InsertHTMLNode](#inserthtmlnode) - A node put into a parent before another of its children, or last, as `insertBefore()` puts it.
+- [LayoutPage](#layoutpage) - A page styled and laid out for a viewport of `width` by `height` pixels.
+- [MarkPage](#markpage) - The text from one place to another marked, or nothing marked.
+- [NodeBox](#nodebox) - Where an element is on a page, as a browser's `getBoundingClientRect` has it.
+- [NodeScroll](#nodescroll) - Where a box that scrolls what it holds, or the viewport, is scrolled to, and how far it may be.
+- [PageSize](#pagesize) - How large the page laid out is, in pixels.
+- [PageText](#pagetext) - The text of a page from one place to another, as it reads.
+- [ParseHTMLTagList](#parsehtmltaglist) - `length` bytes read into a new document, as the HTML standard reads a page with scripting off, or as XML.
+- [QueryHTML](#queryhtml) - The first element at or under `from` that a CSS selector names, as `querySelector()` finds it.
+- [QueryHTMLAll](#queryhtmlall) - The elements at or under `from` that a CSS selector names, in the order of the page, as `querySelectorAll()` finds them.
+- [ReadHTMLFile](#readhtmlfile) - A file read into a new document, as `ParseHTMLTagList` reads bytes.
+- [RemoveHTMLNode](#removehtmlnode) - A node taken out of its parent, with all it holds, as `remove()` takes it.
+- [ScrollNode](#scrollnode) - A box that scrolls what it holds, or the viewport, scrolled.
+- [SetHTMLAttribute](#sethtmlattribute) - An element's attribute set to a value, as `setAttribute()` sets it, or taken away, as `removeAttribute()` takes it.
+- [SetNodeState](#setnodestate) - States given to an element, or taken from it: the one the pointer is over, the one pressed, the one with the focus, the one gone to.
+
+## CreateHTMLElement
+
+A new element of HTML's in a document, placed nowhere yet, as `createElement()` makes one.
+
+**SYNOPSIS**
+
+```zig
+fn CreateHTMLElement(hb: *HTMLBase, document: *html.Document, name: [*:0]const u8) ?*html.Node
+```
+
+**SINCE**
+
+1.0. LVO -52.
+
+**INPUTS**
+
+- `document`: the document it is made in and may go into.
+- `name`: its local name, UTF-8: `p`, `my-widget`.
+
+**RESULT**
+
+The element, with no attributes and no children; null for a name no
+element can have, and without the memory.
+
+**BEHAVIOR**
+
+The element is in HTML's namespace. Its name is put in lower case in
+a document read as HTML, and kept as given in one read as XML, as an
+XHTML page's. A name may hold any character but white space, NUL,
+`/` and `>`, and starts with an ASCII letter, or past ASCII - as the
+DOM has it now. A `template` comes with its content. It goes into
+the tree with `InsertHTMLNode`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The element is the document's, placed or not, given back with it.
+
+**BUGS**
+
+An element of SVG's or MathML's cannot be made; read it from markup
+with `ParseHTMLTagList` and `HTMLA_Context` instead.
+
+**SEE ALSO**
+
+`CreateHTMLText`, `SetHTMLAttribute`, `InsertHTMLNode`
+
+**EXAMPLES**
+
+```zig
+const item = hb.CreateHTMLElement(document, "li") orelse return error.NoMemory;
+_ = hb.InsertHTMLNode(list, item, null);
+```
+
+## CreateHTMLText
+
+New text in a document, placed nowhere yet, as `createTextNode()` makes it.
+
+**SYNOPSIS**
+
+```zig
+fn CreateHTMLText(hb: *HTMLBase, document: *html.Document, text: [*]const u8, length: u32) ?*html.Node
+```
+
+**SINCE**
+
+1.0. LVO -56.
+
+**INPUTS**
+
+- `document`: the document it is made in and may go into.
+- `text`, `length`: the text, UTF-8, as it is to read: no markup, no
+  references - `<` is a `<`.
+
+**RESULT**
+
+The text node; null for text that is not UTF-8 or holds a NUL, and
+without the memory.
+
+**BEHAVIOR**
+
+The text is copied into the document. Text put next to text by
+`InsertHTMLNode` stays two nodes, as in the DOM; `FormatHTML` writes
+them as one.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The node is the document's, placed or not, given back with it.
+Nothing of `text` is kept.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CreateHTMLElement`, `InsertHTMLNode`
+
+**EXAMPLES**
+
+```zig
+const label = "Next >";
+const text = hb.CreateHTMLText(document, label, label.len) orelse return error.NoMemory;
+_ = hb.InsertHTMLNode(button, text, null);
+```
+
+## CreatePageTagList
+
+A document made a page, to be laid out, drawn and asked what is where.
+
+**SYNOPSIS**
+
+```zig
+fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const utility.TagItem) ?*html.Page
+```
+
+**SINCE**
+
+1.1. LVO -76.
+
+**INPUTS**
+
+- `document`: the document, read by `ParseHTMLTagList` or
+  `ReadHTMLFile`, or built.
+- `tags`:
+  - `HPA_Screen` - a `*const html.Screen`: what the page is shown on,
+    its dots per inch, its ground and its colours (96, white,
+    css.library's).
+  - `HPA_Fetch` - a `*const html.FetchHook`: how what the page names
+    - its style sheets, its pictures - is fetched (nothing is).
+  - `HPA_UserSheet` - `[*:0]const u8`: a style sheet of the user's,
+    between the system's and the page's (none).
+  - `HPA_Look` - `HTMLLOOK_SYSTEM` or `HTMLLOOK_STANDARD`: the look
+    of a page that brings none of its own (`SYSTEM`).
+
+**RESULT**
+
+The page, not yet laid out; null without the memory, or without
+css.library 1.6, diskfont.library 1.17 or graphics.library 0.60.
+
+**BEHAVIOR**
+
+The page's style sheets are read: the system's - the HTML
+standard's rendering rules, and those of quirks mode where the
+document is in it -, the user's, and the page's own in the order of
+its tree, each `<style>` and each `<link rel="stylesheet">` the hook
+fetches, its address read against the page's address and its
+`<base>` and kept with it: the pictures the sheet names are read
+against it. They are styled and laid out by `LayoutPage`, which may
+be called again for another viewport.
+
+The pictures its `<img>` elements and its backgrounds name are
+fetched through the same hook as `LayoutPage` first lays them out or
+paints them, made pictures by datatypes.library - any kind it reads,
+from the bytes -, and kept with the page until `DisposePage`.
+
+A page with no look of its own - no style sheet, no `style`
+attribute, no colour from its attributes (`bgcolor`, `text`, a
+link's colours, `<font color>` ...) - is shown under
+`HTMLLOOK_SYSTEM` in the system's look for documents, as
+text.datatype shows a Markdown file: GitHub's spaces and colours, in
+the fonts font.prefs names for documents and their listings
+(DOCUMENT and CODE, else DEFAULT and FIXED), `medium` the document
+font's em, and dark where the user prefers a dark scheme. A page
+with a look of its own is shown on the standard's defaults it was
+written against, as a browser shows it; under `HTMLLOOK_STANDARD`
+every page is.
+
+A ground whose brightness is below the half tells the page the user
+prefers a dark scheme (`prefers-color-scheme: dark`). Where the page
+gives no background, it is drawn on the `Canvas` colour of its
+root's scheme, as a browser draws it: white on a page that names no
+scheme, the palette's dark `Canvas` on one that allows a dark scheme
+(`color-scheme: light dark`) for a user who prefers it.
+
+**CONTEXT**
+
+- Waits: yes: a style sheet is fetched through the hook, the
+  libraries are opened, and `ENV:Sys/font.prefs` is read for the
+  system's look.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Process, for the libraries that load from the disk.
+
+**OWNERSHIP**
+
+The page is the caller's until `DisposePage`, and keeps css.library,
+diskfont.library, graphics.library and utility.library open until
+then, and datatypes.library from its first picture. It reads the
+document as it is laid out: the document must last as long as the
+page, and must not be changed while a page call runs. The screen,
+the hook and the user's sheet are copied or held as the call gives
+them: the hook must last as long as the page.
+
+**NOTES**
+
+A page keeps the fonts it opens, and the families it found on
+FONTS:, until `DisposePage`: a font installed, or font.prefs changed,
+while it is open is seen by the next page made. So with its
+pictures: a picture changed where its address names it is seen by
+the next page.
+
+A page on a screen of more dots to the inch is not yet drawn larger:
+a CSS pixel is a pixel.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`DisposePage`, `LayoutPage`, `DrawPage`, `ParseHTMLTagList`
+
+**EXAMPLES**
+
+```zig
+const screen = html.Screen{ .ground = 0xFF101010 };
+const tags = [_]utility.TagItem{
+    .{ .tag = html.HPA_Screen, .data = @intFromPtr(&screen) },
+    .{},
+};
+const page = hb.CreatePageTagList(document, &tags) orelse return error.NoPage;
+defer hb.DisposePage(page);
+if (hb.LayoutPage(page, 800, 600) != html.HTML_OK) return error.NoMemory;
+```
+
+## DisposeHTMLDocument
+
+A document and every node in it given back.
+
+**SYNOPSIS**
+
+```zig
+fn DisposeHTMLDocument(hb: *HTMLBase, document: ?*html.Document) void
+```
+
+**SINCE**
+
+1.0. LVO -28.
+
+**INPUTS**
+
+- `document`: what `ParseHTMLTagList` or `ReadHTMLFile` answered;
+  null does nothing.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+Its pool goes in one: every node read or made for it, its strings,
+the nodes taken out of its tree and those never placed in it, the
+templates' contents and the shadow roots.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+No pointer into the document is good after it.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ParseHTMLTagList`, `ReadHTMLFile`
+
+**EXAMPLES**
+
+```zig
+const document = hb.ParseHTMLTagList(text.ptr, text.len, null) orelse return;
+defer hb.DisposeHTMLDocument(document);
+```
+
+## DisposePage
+
+A page given back, its document left as it is.
+
+**SYNOPSIS**
+
+```zig
+fn DisposePage(hb: *HTMLBase, page: ?*html.Page) void
+```
+
+**SINCE**
+
+1.1. LVO -80.
+
+**INPUTS**
+
+- `page`: what `CreatePageTagList` made, or null.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+The page's boxes, its lines and what it draws are freed, its fonts
+closed, its style sheets and its cascade given back to css.library,
+and the libraries it opened closed. The document is not touched.
+Null does nothing.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The page is gone after the call; what `HitPage` gave of it - nodes
+- is the document's and stays.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CreatePageTagList`, `DisposeHTMLDocument`
+
+**EXAMPLES**
+
+```zig
+hb.DisposePage(page);
+hb.DisposeHTMLDocument(document);
+```
+
+## DrawPage
+
+The part `area` of a page drawn into a RastPort.
+
+**SYNOPSIS**
+
+```zig
+fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: *const graphics.Rect) void
+```
+
+**SINCE**
+
+1.1. LVO -92.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `rp`: where it is drawn.
+- `x`, `y`: where in `rp` the page's top left corner goes; the part
+  of a page scrolled down by 300 pixels is drawn at `y` -300.
+- `area`: the part of the page drawn, in the page's pixels, from
+  `min` to `max` - the pixels of the window that are to be drawn
+  again, less `x` and `y`.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+What the page draws that reaches into `area` is drawn there, in the
+order CSS paints it: the canvas - the root's background or the
+body's, over the `Canvas` colour of the root's colour scheme -, then
+each block's background and
+borders, then the lines - the backgrounds and borders of the inline
+boxes, the text, its decorations, the pictures -, a list's markers
+beside them. A picture is scaled to fill its box inside its border
+and padding, mixed over what is drawn beneath it where it is not
+opaque; smooth, unless the page asks for its pixels kept whole
+(`image-rendering: pixelated` or `crisp-edges`). A background's
+pictures are drawn as its colour is, under the borders: each copy
+of one scaled to the size `background-size` gives it, as often as
+`background-repeat` says, within the box `background-clip` names -
+all of a layer's copies in one call of graphics' `TilePixelArray`,
+so a picture of a few pixels across a window costs no more than its
+pixels. A colour that is not opaque - `rgba()`, a `transparent` mixed in -
+is laid over what is drawn beneath it. Text marked with `MarkPage`
+(since 1.2) is drawn in its marked colours over its marked ground.
+Since 1.3 a run of text that reads from right to left is drawn so,
+through graphics' `RPTAG_TextDirection`: from its right end, its
+mirrored characters as their mirror images.
+Since 1.2 the page's boxes are floated, positioned and stacked as
+CSS has them; a box that cuts off what it holds (`overflow`) draws
+it within itself, one that scrolls where it is scrolled to
+(`ScrollNode`) with its scroll bars - in `scrollbar-color`, as thick
+as `scrollbar-width` says, its thumb as long and as far along as
+what is seen of what it holds -, and a box `fixed` to the viewport
+where the viewport is scrolled to.
+Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
+pen, mode, font, clip, spacing, smoothing and text direction are as
+they were after the call. A page not laid out, or whose last layout ran out of
+memory, draws nothing.
+
+Every edge falls on a whole pixel as a browser puts it there, and
+text is drawn by graphics in the fonts it was measured in.
+
+**CONTEXT**
+
+- Waits: no, but drawing text loads the glyphs it has not drawn
+  before. The pictures were fetched and made as the page was laid
+  out.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None; the RastPort is the caller's.
+
+**NOTES**
+
+The canvas covers the page and the whole viewport: a program that
+draws the area below a short page gets the page's canvas there.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`LayoutPage`, `PageSize`, graphics.library/`Text`,
+graphics.library/`ScalePixelArray`,
+graphics.library/`TilePixelArray`, graphics.library/`RectFill`
+
+**EXAMPLES**
+
+```zig
+// The window's inner box, the page scrolled down by `top`.
+const area = graphics.Rect{ .min_x = 0, .min_y = top, .max_x = inner_width, .max_y = top + inner_height };
+hb.DrawPage(page, rp, left_edge, top_edge - top, &area);
+```
+
+## FindHTMLElement
+
+The first element of a document's tree whose id is `id`, as `getElementById()` finds it.
+
+**SYNOPSIS**
+
+```zig
+fn FindHTMLElement(hb: *HTMLBase, document: ?*const html.Document, id: [*:0]const u8) ?*html.Node
+```
+
+**SINCE**
+
+1.0. LVO -32.
+
+**INPUTS**
+
+- `document`: the document; null finds nothing.
+- `id`: the id, UTF-8; empty finds nothing.
+
+**RESULT**
+
+The element; null for none.
+
+**BEHAVIOR**
+
+Ids are compared byte for byte, capitals and all, in quirks mode
+too. The tree is gone through in the order of the page from the
+document's node - a fragment's, for a fragment -, so of two elements
+with one id the first is found. A template's content and a shadow
+root are trees of their own, not looked in; nor are nodes made and
+not yet placed in the tree. Any element's `id` counts, of whatever
+namespace.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: safe in itself; nothing is allocated.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The element is the document's.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`QueryHTML`, `GetHTMLAttribute`
+
+**EXAMPLES**
+
+```zig
+const menu = hb.FindHTMLElement(document, "menu") orelse return;
+```
+
+## FormatHTML
+
+A node written out as the HTML standard serialises it, as `outerHTML`, or with `HTMLFF_CHILDREN` `innerHTML`, has it.
+
+**SYNOPSIS**
+
+```zig
+fn FormatHTML(hb: *HTMLBase, node: ?*const html.Node, buffer: ?[*]u8, size: usize, flags: u32) usize
+```
+
+**SINCE**
+
+1.0. LVO -72.
+
+**INPUTS**
+
+- `node`: any node; a document's node writes the whole page, its
+  doctype included. Null writes nothing.
+- `buffer`: where the text goes; null to only measure it.
+- `size`: the buffer's size in bytes, its NUL included.
+- `flags`: `HTMLFF_CHILDREN` - only what the node holds, not the
+  node; `HTMLFF_SHADOW_ROOTS` - the shadow roots made serialisable
+  (`shadowrootserializable`) written in their hosts as
+  `<template shadowrootmode>`, as `getHTML({ serializableShadowRoots:
+  true })` writes them. 0 for the node with what it holds.
+
+**RESULT**
+
+How long the whole text is in bytes, UTF-8, its NUL aside - more
+than fits when the buffer was too small. 0, and an empty buffer,
+without the memory.
+
+**BEHAVIOR**
+
+Elements are written by their qualified names, attributes in their
+order with values in double quotes, `&`, the no-break space, `"`, `<`
+and `>` escaped in them and all but `"` in text, but in `script`,
+`style` and the other elements whose text is raw; void
+elements without an end tag; a template's content inside it.
+Comments, processing instructions and the doctype as the standard
+writes them. The text read back by `ParseHTMLTagList` makes the same
+tree, but where the standard says it may not - a `<p>` put into
+another by `InsertHTMLNode`, say.
+
+What fits is written, and a NUL after it whenever `size` is not 0;
+a second call with a buffer of the answer plus one holds all of it.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The buffer is the caller's. The room the walk keeps its place in is
+the call's own, given back before it answers.
+
+**NOTES**
+
+The tree is walked without recursion: a page nested however deep
+takes no more of the caller's stack.
+
+**BUGS**
+
+A document read as XML is written as HTML, not as XML: an empty
+element gets an end tag, a namespace's declarations are not written,
+and a CDATA section is written as the text it holds.
+
+**SEE ALSO**
+
+`HTMLText`, `ParseHTMLTagList`
+
+**EXAMPLES**
+
+```zig
+const length = hb.FormatHTML(document.node, null, 0, 0);
+const page: [*]u8 = @ptrCast(sys.AllocVec(length + 1, exec.MEMF_ANY) orelse return);
+_ = hb.FormatHTML(document.node, page, length + 1, 0);
+```
+
+## GetHTMLAttribute
+
+The value of an element's attribute, as `getAttribute()` reads it.
+
+**SYNOPSIS**
+
+```zig
+fn GetHTMLAttribute(hb: *HTMLBase, element: ?*const html.Node, name: [*:0]const u8) ?[*:0]const u8
+```
+
+**SINCE**
+
+1.0. LVO -44.
+
+**INPUTS**
+
+- `element`: the element; null, or another kind of node, has none.
+- `name`: the attribute's qualified name, UTF-8 - `href`,
+  `xlink:href`, `xml:lang`.
+
+**RESULT**
+
+Its value, UTF-8 with a NUL; null where it has none of that name.
+
+**BEHAVIOR**
+
+The name is matched against each attribute's prefix and local name
+together, as written. On an HTML element of a document read as HTML
+it is matched in any case of ASCII letters, as the attributes'
+names there are all lower case; elsewhere - SVG's, MathML's, any of
+an XML document - as given. Where two attributes have that name,
+which only XML in two namespaces gives, the first is found. The
+value's `length` in the node's `attributes` counts a NUL it may hold.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: safe in itself; nothing is allocated.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The value is the document's, good until the attribute is set again
+or taken away, or the document is given back.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`SetHTMLAttribute`, `FindHTMLElement`
+
+**EXAMPLES**
+
+```zig
+const href = hb.GetHTMLAttribute(link, "href") orelse continue;
+```
+
+## HTMLText
+
+A node's text as a reader of the page sees it, a block a line, as `innerText` reads it.
+
+**SYNOPSIS**
+
+```zig
+fn HTMLText(hb: *HTMLBase, node: ?*const html.Node, buffer: ?[*]u8, size: usize) usize
+```
+
+**SINCE**
+
+1.0. LVO -48.
+
+**INPUTS**
+
+- `node`: an element, a document's node, a fragment or a text node;
+  null, or another kind of node, has no text.
+- `buffer`: where the text goes; null to only measure it.
+- `size`: the buffer's size in bytes, its NUL included.
+
+**RESULT**
+
+How long the whole text is in bytes, UTF-8, its NUL aside - more
+than fits when the buffer was too small. 0, and an empty buffer,
+without the memory.
+
+**BEHAVIOR**
+
+What the node holds is read as HTML's own rendering shows it, no
+page's style asked: what it does not show is left out - the `head`,
+scripts and styles, templates, `[hidden]`, a `dialog` not open, a
+closed `details` but its summary, a select but its options, what an
+image, a frame or a form control holds, SVG's text outside `<text>`.
+White space is collapsed as CSS collapses it, and kept in `pre` and
+its kin; a block is a line of its own, a paragraph has an empty line
+before and after, `<br>` ends a line, a table's cells have a tab
+between them and its rows a line each. A shadow root's slots read
+the light nodes given to them. A node that is not shown, a `title` or
+a `script`, reads as all the text in it, as it is; a text node as its
+own text.
+
+What fits is written, and a NUL after it whenever `size` is not 0,
+so a buffer too small holds the text's start, cut perhaps inside a
+character; a second call with a buffer of the answer plus one holds
+all of it.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The buffer is the caller's. The room the walk keeps its place in is
+the call's own, given back before it answers.
+
+**BUGS**
+
+html.library 1.0 knows no page's style: an element a sheet hides,
+or shows otherwise than HTML's rendering, reads as that rendering
+shows it.
+
+**SEE ALSO**
+
+`FormatHTML`, `QueryHTML`
+
+**EXAMPLES**
+
+```zig
+var title: [256]u8 = undefined;
+_ = hb.HTMLText(hb.QueryHTML(document.node, "title"), &title, title.len);
+```
+
+## HitPage
+
+What is at a point of a page: the element, the place in its text, the link.
+
+**SYNOPSIS**
+
+```zig
+fn HitPage(hb: *HTMLBase, page: *html.Page, x: i32, y: i32, hit: *html.Hit) bool
+```
+
+**SINCE**
+
+1.1. LVO -96.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `x`, `y`: the pixel, from the page's top left corner.
+- `hit`: where the answer goes.
+
+**RESULT**
+
+True with `hit` filled; false for a page not laid out, with `hit`
+emptied.
+
+**BEHAVIOR**
+
+`hit.node` is the innermost element whose box holds the pixel's
+middle - an inline element where the point is on one of its parts
+on a line -, the root where the point is below the page's content.
+What is painted over the rest is found first: a box positioned or
+floated over the flow, a higher `z-index` over a lower one (since
+1.2). Only what is shown is found: not what a box cuts off
+(`overflow`), and what a box that scrolls holds where it is scrolled
+to (`ScrollNode`), a box `fixed` to the viewport where the viewport
+is; not a box hidden (`visibility`), nor one that `pointer-events:
+none` lets the pointer through - what is beneath it is found.
+`hit.place` is the place in the text the point is nearest on the
+line it is at, or nearest it: a text node and the byte of it a
+character starts at, as its white space is in the document, so that
+a selection dragged from there begins between the two characters
+the pointer is between; its node is null where the line has no
+text. Generated content - a list's marker, `::before` and `::after`
+- is no place. `hit.link` is the `<a>` with an `href` the element
+is in, null for none.
+
+Since 1.2, `hit.scroller` is the element of the innermost box that
+scrolls the point is over, null where it is only the viewport; and
+`hit.part` what of the page the point is on: `HTMLHP_CONTENT`, or a
+part of `hit.scroller`'s scroll bars, which the page draws -
+`HTMLHP_TRACK_V` and `HTMLHP_THUMB_V` for the vertical one,
+`HTMLHP_TRACK_H` and `HTMLHP_THUMB_H` for the horizontal one,
+`HTMLHP_CORNER` where the two meet.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The nodes are the document's.
+
+**NOTES**
+
+The pointer over a link is what `hit.link` says; a press on it is
+the program's to follow, with the address read against the page's.
+A press on a scroll bar is the program's too: a thumb dragged, the
+track pressed a page on, with `NodeScroll` and `ScrollNode`; the
+wheel scrolls `hit.scroller`, the viewport where it is null or
+scrolled as far as it goes.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`PageText`, `NodeBox`, `ScrollNode`, `NodeScroll`
+
+**EXAMPLES**
+
+```zig
+var hit: html.Hit = .{};
+if (hb.HitPage(page, mouse_x, mouse_y + top, &hit)) {
+    if (hit.link) |a| follow(hb.GetHTMLAttribute(a, "href"));
+}
+```
+
+## InsertHTMLNode
+
+A node put into a parent before another of its children, or last, as `insertBefore()` puts it.
+
+**SYNOPSIS**
+
+```zig
+fn InsertHTMLNode(hb: *HTMLBase, parent: *html.Node, node: *html.Node, before: ?*html.Node) bool
+```
+
+**SINCE**
+
+1.0. LVO -64.
+
+**INPUTS**
+
+- `parent`: an element, a document's node, or a fragment - a
+  template's content too.
+- `node`: a node of the same document: made, taken out, or where it
+  stands now.
+- `before`: a child of `parent` to put it before; null for last.
+
+**RESULT**
+
+True when it is in; false where the DOM refuses it, and nothing is
+changed.
+
+**BEHAVIOR**
+
+The node is taken from where it was, with all it holds, and put in.
+A fragment's children go in its place, in their order, and the
+fragment is left empty. Refused, as the DOM refuses it: a node of
+another document; a node into itself or what it holds, a shadow
+root's host and a template's included; `before` not a child of
+`parent`; a document's node, or a doctype outside a document's node;
+text, a second element or a second doctype in a document's node, or
+an element before its doctype or a doctype after its element. The
+document's `root` follows its node's element.
+
+It does not do what the parser does: a `<p>` goes into a `<p>`, a
+`<tr>` into a `<div>`, and `FormatHTML` writes them so - read back,
+such markup makes another tree.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no; nothing is allocated.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nodes stay the document's wherever they are.
+
+**BUGS**
+
+A `select` does not choose again when options come or go.
+
+**SEE ALSO**
+
+`RemoveHTMLNode`, `CreateHTMLElement`, `CreateHTMLText`
+
+**EXAMPLES**
+
+```zig
+// The first item to the end of its list.
+_ = hb.InsertHTMLNode(list, list.first.?, null);
+```
+
+## LayoutPage
+
+A page styled and laid out for a viewport of `width` by `height` pixels.
+
+**SYNOPSIS**
+
+```zig
+fn LayoutPage(hb: *HTMLBase, page: *html.Page, width: u32, height: u32) i32
+```
+
+**SINCE**
+
+1.1. LVO -84.
+
+**INPUTS**
+
+- `page`: what `CreatePageTagList` made.
+- `width`, `height`: the viewport, in pixels: what the page's root
+  is as wide as, and what `vw`, `vh` and media queries are asked of.
+
+**RESULT**
+
+`HTML_OK`, or `HTMLERR_NOMEM` - the page then has nothing to draw
+and nothing to ask of until it is laid out again.
+
+**BEHAVIOR**
+
+Every element is styled by the cascade, through css.library, and
+made the boxes CSS makes of it; then the boxes are laid out - blocks
+down the page in normal flow, their margins collapsing, the text in
+lines broken where Unicode lets them, each line put at its side;
+floats at their sides, the lines beside them wrapped around their
+shapes; boxes positioned relatively, absolutely, fixed to the
+viewport or sticky; tables as CSS Tables 3 lays them out, with
+HTML's attributes; flex boxes as CSS Flexbox 1 does; a box whose
+overflow is not visible clipped, and given scroll bars where it
+scrolls - and what is drawn listed in the order CSS paints it,
+stacking context by stacking context. Each call styles the document
+as it is then, so a program that changed it - a node put in, an
+attribute set - lays the page out again to show the change; a box
+scrolled keeps where it was scrolled to.
+
+Since 1.3 text reads in both directions (CSS Writing Modes 3's 2.4):
+where a block or a box in it reads from right to left, or its text
+has a letter that may, its characters are given their levels by
+Unicode's bidirectional algorithm - through truetypeshaping.library,
+with the controls `unicode-bidi` asks for -, and each line is put in
+the order it is drawn in as Blink puts it: its runs reversed by
+level, an inline box cut into a part for each stretch of the line
+that holds it together, its sides where CSS 2's 8.6 puts them; a run
+is measured in its direction. A line is put at its side, its indent
+and the mark of `text-overflow` or `block-ellipsis` at their sides,
+by its paragraph's direction - each paragraph's own by its first
+letter of a direction under `unicode-bidi: plaintext`.
+
+An `<img>` is as large as its picture, a side the page gives the
+other by the picture's ratio, held in by `min-width` and `max-width`
+as CSS 2 holds a replaced element, on the baseline where it is
+inline. Its picture is fetched through the program's hook and made
+the first time it is laid out, and kept with the page. One that
+cannot be had is shown as the HTML standard says: its `alt` text in
+its place, else a box of the size the page gives it where the page
+gives both sides, else nothing.
+
+A background's pictures are sized, placed, repeated and clipped as
+CSS Backgrounds 3 says, layer by layer, each fetched through the hook
+and made the first time a box that shows it is painted - one a
+`<link>`'s sheet names read against the sheet's address -, and kept
+with the page; one that cannot be had is not drawn. The canvas takes
+the root's background, or the body's where the root's is
+transparent and has no picture, placed as the root's would be. An
+inline box's parts on several lines are painted as one box cut up:
+its pictures run on from one part into the next.
+
+**CONTEXT**
+
+- Waits: yes, for a font to be loaded, for font.prefs to be read for
+  the generic families, and for the program's hook to fetch a
+  picture and datatypes.library to make it.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page and
+  its document.
+- Process: a Process, for the fonts that load from the disk and the
+  datatypes that read pictures.
+
+**OWNERSHIP**
+
+What it lays out is the page's.
+
+**NOTES**
+
+A grid comes with a later revision; until then it is laid out as a
+block in normal flow. Text runs across the page only: the vertical
+writing modes come later. Without truetypeshaping.library a page's
+text keeps the order it is in, each line in its block's direction. A background `fixed` to the
+viewport is placed in it as the page is at its top, and one `local`
+to its box as `scroll`, until a later revision moves them as they
+scroll; gradients come with a later css.library, and until then a
+background that names one is passed over, as a browser passes over
+what it cannot read.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CreatePageTagList`, `PageSize`, `DrawPage`
+
+**EXAMPLES**
+
+```zig
+if (hb.LayoutPage(page, window_width, window_height) != html.HTML_OK) return error.NoMemory;
+var width: u32 = 0;
+var height: u32 = 0;
+hb.PageSize(page, &width, &height);
+```
+
+## MarkPage
+
+The text from one place to another marked, or nothing marked.
+
+**SYNOPSIS**
+
+```zig
+fn MarkPage(hb: *HTMLBase, page: *html.Page, from: ?*const html.Place, to: ?*const html.Place, damage: *graphics.Rect) bool
+```
+
+**SINCE**
+
+1.2. LVO -112.
+
+**INPUTS**
+
+- `page`: a page.
+- `from`, `to`: two places, as `HitPage` gives them, in either order;
+  one whose node is null is the page's start for `from` and its end
+  for `to`, as `PageText` takes them. Null for either marks nothing.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+True with `damage` set where what is drawn changed - the text marked
+before and the text marked now -; false where nothing need be drawn
+again, and without the memory, when nothing is marked.
+
+**BEHAVIOR**
+
+`DrawPage` draws the text between the two places marked: on the
+colour the page's `::selection` gives its `background-color`, in
+the one it gives its `color` - the `::selection` of the nearest
+element the text is in that a rule names one for -, and where the
+page names none, on the system's `Highlight` in `HighlightText`, as
+the element's colour scheme has them. Only the page's own text is
+marked: generated content - a list's markers, `::before` and
+`::after` - is not, as it is not copied (`PageText`). The places are
+kept with the page, and what they mark is found again each time it
+is laid out.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The places are copied; their nodes must stay in the document while
+they are marked.
+
+**NOTES**
+
+What a reader does as the pointer is dragged over a page: `HitPage`
+where the press was and where the pointer is, `MarkPage` with the
+two places, and `DrawPage` for `damage`; `PageText` with the same
+places is what it copies.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`HitPage`, `PageText`, `DrawPage`
+
+**EXAMPLES**
+
+```zig
+var damage: graphics.Rect = .{};
+if (hb.MarkPage(page, &pressed.place, &now.place, &damage)) redraw(damage);
+```
+
+## NodeBox
+
+Where an element is on a page, as a browser's `getBoundingClientRect` has it.
+
+**SYNOPSIS**
+
+```zig
+fn NodeBox(hb: *HTMLBase, page: *html.Page, node: *const html.Node, box: *graphics.Rect) bool
+```
+
+**SINCE**
+
+1.1. LVO -100.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `node`: an element of the page's document.
+- `box`: where its place goes.
+
+**RESULT**
+
+True with `box` filled, in the page's pixels; false where the
+element makes no box - `display: none`, `display: contents`, in a
+`<head>` - or the page is not laid out.
+
+**BEHAVIOR**
+
+A block's or an inline block's border box; for an inline element,
+its parts on every line joined - each the height of its font with
+its paddings and borders -, with the blocks that split it, where it
+holds any, in between. The edges fall on whole pixels as a browser
+puts them when it draws.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+What a program scrolls to for an anchor - `#top` - is the top of
+this box.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`HitPage`, `FindHTMLElement`
+
+**EXAMPLES**
+
+```zig
+const target = hb.FindHTMLElement(document, "notes") orelse return;
+var box: graphics.Rect = .{};
+if (hb.NodeBox(page, target, &box)) scrollTo(box.min_y);
+```
+
+## NodeScroll
+
+Where a box that scrolls what it holds, or the viewport, is scrolled to, and how far it may be.
+
+**SYNOPSIS**
+
+```zig
+fn NodeScroll(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, scroll: *html.Scroll) bool
+```
+
+**SINCE**
+
+1.2. LVO -120.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `node`: the element whose box scrolls; null for the viewport.
+- `scroll`: where it goes, in pixels.
+
+**RESULT**
+
+True with `scroll` set; false, and `scroll` all 0, where `node` makes
+no box that scrolls on the page, or the page is not laid out.
+
+**BEHAVIOR**
+
+`x` and `y` are how far it is scrolled, as `ScrollNode` takes them,
+`most_x` and `most_y` the most it may be - 0 along a side it is not
+scrolled along -; `view_width` and `view_height` what is seen of what
+it holds at once, its scrollport - its padding box less its scroll
+bars -, and `width` and `height` how far what it holds reaches, its
+scrollable overflow, no less than the scrollport; `view_x` and
+`view_y` where the scrollport is on the page as it is drawn now,
+moved as the boxes it is in are scrolled. For the viewport, the size
+it was laid out for, the page's size, and where it is scrolled to.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+What a program drawing scroll bars of its own reads - the page draws
+a box's own, in its `scrollbar-color` and `scrollbar-width`: a thumb
+is as long, of its track, as `view_height` is of `height`, and as far
+along it as `y` is of `most_y`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ScrollNode`, `HitPage`, `PageSize`
+
+**EXAMPLES**
+
+```zig
+var s: html.Scroll = .{};
+if (hb.NodeScroll(page, hit.scroller, &s) and s.most_y > 0) {
+    // A page down: what is seen, less a line.
+    _ = hb.ScrollNode(page, hit.scroller, s.x, s.y + @as(i32, @intCast(s.view_height)) - 16, &damage);
+}
+```
+
+## PageSize
+
+How large the page laid out is, in pixels.
+
+**SYNOPSIS**
+
+```zig
+fn PageSize(hb: *HTMLBase, page: *const html.Page, width: *u32, height: *u32) void
+```
+
+**SINCE**
+
+1.1. LVO -88.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `width`, `height`: where its size goes.
+
+**RESULT**
+
+None; the size is in `width` and `height`: 0 by 0 for a page not
+laid out, or whose last layout ran out of memory.
+
+**BEHAVIOR**
+
+The viewport it was laid out for at least, and as far right and
+down as anything it draws reaches, a part of a pixel counted as a
+pixel: what a program scrolls through.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`LayoutPage`, `DrawPage`
+
+**EXAMPLES**
+
+```zig
+var width: u32 = 0;
+var height: u32 = 0;
+hb.PageSize(page, &width, &height);
+```
+
+## PageText
+
+The text of a page from one place to another, as it reads.
+
+**SYNOPSIS**
+
+```zig
+fn PageText(hb: *HTMLBase, page: *html.Page, from: *const html.Place, to: *const html.Place, buffer: ?[*]u8, size: usize) usize
+```
+
+**SINCE**
+
+1.1. LVO -104.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `from`, `to`: two places, as `HitPage` gives them, in either
+  order; one whose node is null is the page's start for `from` and
+  its end for `to`.
+- `buffer`, `size`: where the text goes, and how much room there is;
+  a null buffer, or 0, asks only how long it is.
+
+**RESULT**
+
+The length of the whole text in bytes, without its NUL: as much of
+it as fits goes into `buffer`, cut at a character's start, with a
+NUL after it. 0 for a page not laid out, a place that is not on it,
+or without the memory.
+
+**BEHAVIOR**
+
+The text as the page shows it: its white space collapsed as it was
+laid out, a line feed after each block and for each `<br>`, an
+inline block's text where it stands. Generated content - a list's
+markers, `::before` and `::after` - is left out, as a browser leaves
+it out of what is copied.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The buffer is the caller's.
+
+**NOTES**
+
+What a program copies when the user has marked text from one
+`HitPage` to another.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`HitPage`, `HTMLText`
+
+**EXAMPLES**
+
+```zig
+const length = hb.PageText(page, &start.place, &end.place, null, 0);
+const text = allocate(length + 1);
+_ = hb.PageText(page, &start.place, &end.place, text.ptr, text.len);
+```
+
+## ParseHTMLTagList
+
+`length` bytes read into a new document, as the HTML standard reads a page with scripting off, or as XML.
+
+**SYNOPSIS**
+
+```zig
+fn ParseHTMLTagList(hb: *HTMLBase, bytes: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) ?*html.Document
+```
+
+**SINCE**
+
+1.0. LVO -20.
+
+**INPUTS**
+
+- `bytes`, `length`: the page as it came, in any encoding.
+- `tags`: `HTMLA_Charset` - the encoding the bytes came in as HTTP's
+  `charset` names it, a label of the Encoding Standard's;
+  `HTMLA_Address` - the address they came from, kept as the
+  document's; `HTMLA_XML` - true to read them as XML; `HTMLA_Context`
+  - an element of another document to read them inside, as a
+  fragment. Null for none.
+
+**RESULT**
+
+The document; null without the memory. Bytes are never refused: what
+is no HTML is read as the standard reads it, and XML that is not
+well-formed is read up to where it breaks, `xml_error` saying why and
+`error_line` and `error_column` where.
+
+**BEHAVIOR**
+
+The encoding is the byte order mark's, else the one `HTMLA_Charset`
+names, else the one a `<meta>` names that the standard's prescan
+finds in the first kilobytes - or, for XML, the XML declaration's -,
+else UTF-8 where the bytes are that, else windows-1252: `charset` and
+`charset_source` say which. A `<meta>` found later than the prescan
+reads the bytes again in its encoding, as the standard does. One of
+the Chinese, Japanese or Korean multi-byte encodings is read as
+windows-1252, with `HTMLDF_UNREAD_CHARSET`.
+
+The tree is built as the standard builds it with scripting off -
+misnested formatting closed, tables' strays fostered out, `<svg>` and
+`<math>` in their namespaces, `<noscript>`'s children read as markup -
+and a `<template shadowrootmode>` becomes its parent's shadow root.
+`quirks` is what the doctype says. With `HTMLA_Context` the document
+holds what the bytes make inside that element, as `innerHTML` reads
+them: its node is a fragment, `HTMLDF_FRAGMENT` is set, and `root` is
+null. As XML the bytes are read by XML 1.0 and its namespaces, the
+internal subset's entities and defaults included; the 2125 references
+HTML names are read in a document whose doctype names XHTML or
+MathML, as the standard asks; no external entity is fetched.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The document is the caller's, given back with
+`DisposeHTMLDocument`. Nothing of `bytes`, the tags' strings or the
+context is kept.
+
+**NOTES**
+
+It reads without recursion, in memory of its own: a page nested
+however deep takes no more of the caller's stack.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ReadHTMLFile`, `DisposeHTMLDocument`, `FormatHTML`
+
+**EXAMPLES**
+
+```zig
+const tags = [_]utility.TagItem{
+    .{ .tag = html.HTMLA_Charset, .data = @intFromPtr(charset) },
+    .{},
+};
+const document = hb.ParseHTMLTagList(body.ptr, body.len, &tags) orelse return error.NoMemory;
+defer hb.DisposeHTMLDocument(document);
+```
+
+## QueryHTML
+
+The first element at or under `from` that a CSS selector names, as `querySelector()` finds it.
+
+**SYNOPSIS**
+
+```zig
+fn QueryHTML(hb: *HTMLBase, from: ?*const html.Node, selector: [*:0]const u8) ?*html.Node
+```
+
+**SINCE**
+
+1.0. LVO -36.
+
+**INPUTS**
+
+- `from`: where to look: a document's node, a fragment, an element;
+  null, or another kind of node, finds nothing.
+- `selector`: a selector list in CSS's words, UTF-8 - `nav >
+  a[href^="https:"]`, `li:nth-child(2 of .done)`, `:has(> img)`.
+
+**RESULT**
+
+The first such element in the order of the page; null for none, for
+a selector that is none, without css.library 1.3, and without the
+memory.
+
+**BEHAVIOR**
+
+The selector is read and matched by css.library - every selector
+it reads, `:has()`, `:is()`, `:nth-child(An+B of S)` and the
+namespaces' `|` included - against the elements of the tree `from`
+is in, as each stands: its names in HTML's case or XML's, its
+attributes, its place among its siblings, `:lang()` and `:dir()`,
+and the states HTML gives a page nobody has touched (`:checked`,
+`:disabled`, `:link`, `:placeholder-shown`, `:open` ...; never
+`:hover`, `:focus`, `:target` or `:visited`). What it names may lie
+above `from` - `div p` asked of a `p`'s parent finds that `p` in any
+`div` -, but only elements at or under `from` are found, `from`
+itself among them. `:scope` is `from`, or the root where `from` is a
+document. The document's quirks make classes and ids match in any
+case, as in a browser.
+
+A template's content and a shadow root are trees of their own: asked
+of the document, nothing in them is found; asked of the content or
+the root itself, what is in it is. Where the selector asks what
+comes after an element - `:has()`, `:nth-last-child(... of S)` - the
+whole tree is walked once before, so finding takes twice as long.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The element is the document's. css.library is opened for the call,
+and what it is given closed before it answers.
+
+**NOTES**
+
+css.library's cascade does the matching: each element looked at is
+given its style with no sheet, which is most of the time a query
+takes.
+
+**BUGS**
+
+A selector that names nothing for want of memory is not told from
+one that names nothing.
+
+**SEE ALSO**
+
+`QueryHTMLAll`, `FindHTMLElement`, css.library/`MatchSelector`
+
+**EXAMPLES**
+
+```zig
+const title = hb.QueryHTML(document.node, "head > title") orelse return;
+const length = hb.HTMLText(title, &buffer, buffer.len);
+```
+
+## QueryHTMLAll
+
+The elements at or under `from` that a CSS selector names, in the order of the page, as `querySelectorAll()` finds them.
+
+**SYNOPSIS**
+
+```zig
+fn QueryHTMLAll(hb: *HTMLBase, from: ?*const html.Node, selector: [*:0]const u8, into: ?[*]*html.Node, room: u32) u32
+```
+
+**SINCE**
+
+1.0. LVO -40.
+
+**INPUTS**
+
+- `from`: where to look, as `QueryHTML` takes it.
+- `selector`: a selector list in CSS's words, UTF-8.
+- `into`: where the elements go; null to only count them.
+- `room`: how many `into` holds.
+
+**RESULT**
+
+How many elements the selector names - more than `room` where they
+did not all fit, the first `room` of them in `into`; 0 for none, for
+a selector that is none, without css.library 1.3, and without the
+memory.
+
+**BEHAVIOR**
+
+As `QueryHTML`'s, all the elements found: a second call with room
+for the answer has them all.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+`into` is the caller's; the elements are the document's.
+
+**BUGS**
+
+As `QueryHTML`'s.
+
+**SEE ALSO**
+
+`QueryHTML`, `FindHTMLElement`
+
+**EXAMPLES**
+
+```zig
+var links: [64]*html.Node = undefined;
+const count = hb.QueryHTMLAll(document.node, "a[href]", &links, links.len);
+for (links[0..@min(count, links.len)]) |link| use(hb.GetHTMLAttribute(link, "href").?);
+```
+
+## ReadHTMLFile
+
+A file read into a new document, as `ParseHTMLTagList` reads bytes.
+
+**SYNOPSIS**
+
+```zig
+fn ReadHTMLFile(hb: *HTMLBase, name: [*:0]const u8, tags: ?[*]const utility.TagItem) ?*html.Document
+```
+
+**SINCE**
+
+1.0. LVO -24.
+
+**INPUTS**
+
+- `name`: the file, as dos.library names one.
+- `tags`: as `ParseHTMLTagList` takes them.
+
+**RESULT**
+
+The document; null when the file cannot be read - `IoErr()` says
+why - or without the memory.
+
+**BEHAVIOR**
+
+The file is read to its end into memory that grows as it fills, so a
+stream with no size - a pipe, a console - is read as a file is, then
+read as `ParseHTMLTagList` reads bytes. The file's name is not the
+document's address: `HTMLA_Address` gives one.
+
+**CONTEXT**
+
+- Waits: yes: for the file's handler.
+- Interrupts: no.
+- Locks: none taken; none may be held around it, since it waits.
+- Process: a Process: dos.library's calls need one.
+
+**OWNERSHIP**
+
+The document is the caller's, given back with
+`DisposeHTMLDocument`. The file is closed and its bytes given back
+before the call answers.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ParseHTMLTagList`, `DisposeHTMLDocument`
+
+**EXAMPLES**
+
+```zig
+const book = hb.ReadHTMLFile("Work:Book/chapter1.xhtml", &.{
+    .{ .tag = html.HTMLA_XML, .data = 1 },
+    .{},
+}) orelse return error.Unreadable;
+defer hb.DisposeHTMLDocument(book);
+```
+
+## RemoveHTMLNode
+
+A node taken out of its parent, with all it holds, as `remove()` takes it.
+
+**SYNOPSIS**
+
+```zig
+fn RemoveHTMLNode(hb: *HTMLBase, node: *html.Node) void
+```
+
+**SINCE**
+
+1.0. LVO -68.
+
+**INPUTS**
+
+- `node`: the node; one in no parent stays as it is.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+The node is placed nowhere, what it holds with it, and may go in
+again with `InsertHTMLNode`. Taking out the root element leaves the
+document's `root` null.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: safe in itself; nothing is allocated.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The node stays the document's, its memory given back with the
+document's.
+
+**BUGS**
+
+A `select` does not choose again when an option goes.
+
+**SEE ALSO**
+
+`InsertHTMLNode`, `DisposeHTMLDocument`
+
+**EXAMPLES**
+
+```zig
+while (hb.QueryHTML(document.node, "script")) |script| hb.RemoveHTMLNode(script);
+```
+
+## ScrollNode
+
+A box that scrolls what it holds, or the viewport, scrolled.
+
+**SYNOPSIS**
+
+```zig
+fn ScrollNode(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, x: i32, y: i32, damage: *graphics.Rect) bool
+```
+
+**SINCE**
+
+1.2. LVO -116.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `node`: the element whose box scrolls - one whose `overflow` is
+  `auto`, `scroll` or `hidden` -; null for the viewport.
+- `x`, `y`: where it is scrolled to, in pixels: how far what it holds
+  is moved to the left and up, 0 its start.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+True with `damage` set where it moved; false where it was there
+already, or `node` makes no box that scrolls on the page.
+
+**BEHAVIOR**
+
+It is held to its content: from 0 to how far its scrollable
+overflow reaches past its scrollport - its padding box less its
+scroll bars -, along a side it may be scrolled at all. `DrawPage` and
+`HitPage` take what it holds as moved that far: `damage` is its
+scrollport and its scroll bars as they are drawn now. Where the page
+is laid out again - a new size, `SetNodeState` - each box keeps where
+its element was scrolled to, held to its new content.
+
+The viewport is the window the page is shown in: the program draws
+the part of the page it shows itself (`DrawPage`), and tells the
+page where that is with a null `node`, so that a box `fixed` to the
+viewport stays where it is in it, and one `sticky` to it keeps to it.
+Its `damage` is the whole viewport where it is now. A page laid out
+again keeps the viewport where it was, held to the page as large as
+it is then.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+Where a box is scrolled to is given as a browser's `scrollLeft` and
+`scrollTop` are, but for a box laid out right to left, which is
+scrolled by 0 at its start - its right - here, and by more to its
+left. `NodeScroll` says how far a box may be scrolled; `HitPage`
+which box is under the pointer and which part of its scroll bars.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`NodeScroll`, `HitPage`, `DrawPage`, `LayoutPage`
+
+**EXAMPLES**
+
+```zig
+// The wheel turned over a page: the box under the pointer scrolled
+// three lines down.
+var hit: html.Hit = .{};
+var s: html.Scroll = .{};
+if (hb.HitPage(page, px, py, &hit) and hb.NodeScroll(page, hit.scroller, &s)) {
+    var damage: graphics.Rect = .{};
+    if (hb.ScrollNode(page, hit.scroller, s.x, s.y + 48, &damage)) redraw(damage);
+}
+```
+
+## SetHTMLAttribute
+
+An element's attribute set to a value, as `setAttribute()` sets it, or taken away, as `removeAttribute()` takes it.
+
+**SYNOPSIS**
+
+```zig
+fn SetHTMLAttribute(hb: *HTMLBase, element: *html.Node, name: [*:0]const u8, value: ?[*:0]const u8) bool
+```
+
+**SINCE**
+
+1.0. LVO -60.
+
+**INPUTS**
+
+- `element`: the element.
+- `name`: the attribute's qualified name, UTF-8.
+- `value`: its value, UTF-8; null to take the attribute away.
+
+**RESULT**
+
+True when it is set, or is no longer there; false for a node that is
+no element, a name no attribute can have, a value that is not UTF-8,
+and without the memory.
+
+**BEHAVIOR**
+
+The attribute is found as `GetHTMLAttribute` finds it; where there is
+one, its value is replaced and it keeps its place. Where there is
+none, one in no namespace is added after the others, its name put in
+lower case on an HTML element of a document read as HTML. A name may
+hold any character but white space, NUL, `/`, `=` and `>`, as the
+DOM has it now. Taking away an attribute that is not there does
+nothing.
+
+What depends on the attribute follows at once: `FindHTMLElement`
+finds the new `id`, `QueryHTML` matches the new `class`, and a
+template's `shadowrootmode` - read only by the parser - does nothing.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the document.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The value is copied into the document; the old one's room stays the
+document's until it is given back.
+
+**BUGS**
+
+A `select` does not choose again when an option's `selected`
+changes; `:checked` follows the attributes as they are.
+
+**SEE ALSO**
+
+`GetHTMLAttribute`, `CreateHTMLElement`
+
+**EXAMPLES**
+
+```zig
+_ = hb.SetHTMLAttribute(link, "href", "https://example.org/");
+_ = hb.SetHTMLAttribute(link, "target", null);
+```
+
+## SetNodeState
+
+States given to an element, or taken from it: the one the pointer is over, the one pressed, the one with the focus, the one gone to.
+
+**SYNOPSIS**
+
+```zig
+fn SetNodeState(hb: *HTMLBase, page: *html.Page, node: *const html.Node, which: u32, set: u32, damage: *graphics.Rect) bool
+```
+
+**SINCE**
+
+1.2. LVO -108.
+
+**INPUTS**
+
+- `page`: a page of `node`'s document.
+- `node`: the element.
+- `which`: the states it is about, `HTMLSTATE_*` or'd together.
+- `set`: those of them it has from now on; the others of `which` it
+  has no more.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+True where anything changed, with `damage` set; false where nothing
+did, for a node that is not an element of the page's document, and
+without the memory - the page then has nothing to draw until it is
+laid out again.
+
+**BEHAVIOR**
+
+Each state is held by one element at a time: given to `node`, it is
+taken from the element that had it. What holds one passes a part of
+it to the elements it is in - `:hover` and `:active` are theirs too,
+and `:focus-within` and `:target-within` -, as a browser has them.
+Where anything changed, the page is styled and laid out again for
+the viewport `LayoutPage` last laid it out for, and `damage` is the
+whole page; before the first `LayoutPage` the states are kept for
+it.
+
+**CONTEXT**
+
+- Waits: as `LayoutPage` waits, where it lays the page out.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Process, as for `LayoutPage`.
+
+**OWNERSHIP**
+
+The page keeps the node until another is given the state or the
+page goes: it must stay in the document that long.
+
+**NOTES**
+
+`HTMLSTATE_TARGET` is what a reader sets as it goes to a place on a
+page - html.datatype's `DTM_GOTO` -, so a page draws its target as
+its style sheet says. Until a later revision restyles only the
+elements a state changes, the whole page is laid out again.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`LayoutPage`, `DrawPage`, `MarkPage`
+
+**EXAMPLES**
+
+```zig
+const target = hb.FindHTMLElement(document, "notes") orelse return;
+var damage: graphics.Rect = .{};
+if (hb.SetNodeState(page, target, html.HTMLSTATE_TARGET, html.HTMLSTATE_TARGET, &damage)) redraw(damage);
+```

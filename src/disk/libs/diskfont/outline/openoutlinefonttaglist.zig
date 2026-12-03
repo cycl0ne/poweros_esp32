@@ -6,23 +6,19 @@
 //! of its faces' - `sans-bold.font`, `sans-italic.font`,
 //! `sans-bolditalic.font` beside `sans.font` - and one is chosen as CSS
 //! chooses a face: the nearest width first, then the slant, then the
-//! nearest weight, each by the order CSS gives (`rankOf`). A variable
-//! font is then moved on its axes to what was asked: `wght` to the
-//! weight, `wdth` to the width, and on to the values the caller names,
-//! which come last. The outline is the library's, as `OpenOutlineFont`'s
-//! is (`_outline.openEntry`).
+//! nearest weight, each by the order CSS gives (`_face.zig`). A
+//! variable font is then moved on its axes to what was asked: `wght` to
+//! the weight, `wdth` to the width, and on to the values the caller
+//! names, which come last. The outline is the library's, as
+//! `OpenOutlineFont`'s is (`_outline.openEntry`).
 
 const sdk = @import("sdk");
 const graphics = sdk.graphics;
 const diskfont = sdk.diskfont;
-const fontfile = sdk.diskfont.fontfile;
-const truetype = sdk.truetype;
 const utility = sdk.utility;
 const _base = @import("../diskfont_base.zig");
 const DiskfontBase = _base.DiskfontBase;
-const _font = @import("../font/_font.zig");
-const opendiskfont = @import("../font/opendiskfont.zig");
-const _outline = @import("_outline.zig");
+const _face = @import("_face.zig");
 
 /// A family's outline in the face nearest the weight, width and slant
 /// asked.
@@ -91,14 +87,15 @@ const _outline = @import("_outline.zig");
 ///
 /// NOTES:
 /// diskfont.library opens truetype.library for the first outline it
-/// opens.
+/// opens. `OpenDiskFont` makes a size of the same face, asked by the same
+/// tags in `TextAttr.tags` (since 1.17).
 ///
 /// BUGS:
 /// None known.
 ///
 /// SEE ALSO:
-/// OpenOutlineFont, CloseOutlineFont, FindFamily, GenericFamily,
-/// truetype.library/FontMetrics
+/// OpenOutlineFont, CloseOutlineFont, OpenDiskFont, FindFamily,
+/// GenericFamily, truetype.library/FontMetrics
 ///
 /// EXAMPLES:
 /// ```zig
@@ -111,166 +108,9 @@ const _outline = @import("_outline.zig");
 /// defer dfb.CloseOutlineFont(font);
 /// ```
 pub fn OpenOutlineFontTagList(dfb: *DiskfontBase, name: [*:0]const u8, tags: ?[*]const utility.TagItem) ?*diskfont.OutlineFont {
-    const ub = dfb.utility_base;
-    const asked = Asked{
-        .weight = @intCast(@max(1, @min(1000, ub.GetTagData(diskfont.DFA_Weight, 400, tags)))),
-        .stretch = @intCast(@max(1, @min(65535, ub.GetTagData(diskfont.DFA_Stretch, 1000, tags)))),
-        .italic = ub.GetTagData(diskfont.DFA_Italic, 0, tags) != 0,
-        .axes = @ptrFromInt(ub.GetTagData(diskfont.DFA_Axes, 0, tags)),
-        .axis_count = @intCast(@min(256, ub.GetTagData(diskfont.DFA_AxisCount, 0, tags))),
-    };
+    const asked = _face.askedOf(dfb.utility_base, tags, graphics.FS_NORMAL);
     const sys = dfb.sys_base;
     sys.ObtainSemaphore(&dfb.load_lock);
     defer sys.ReleaseSemaphore(&dfb.load_lock);
-    return openNearest(dfb, name, &asked);
-}
-
-/// What the tags ask.
-const Asked = struct {
-    weight: u16,
-    stretch: u16,
-    italic: bool,
-    axes: ?[*]const truetype.AxisValue,
-    axis_count: u32,
-};
-
-/// The family and its faces' families: their contents files read, and
-/// where each is.
-const families = 1 + opendiskfont.faces.len;
-
-/// The face nearest `asked` of the family `name` and its faces, opened
-/// and moved to what was asked. The caller holds the load lock.
-fn openNearest(dfb: *DiskfontBase, name: [*:0]const u8, asked: *const Asked) ?*diskfont.OutlineFont {
-    var paths: [families][256:0]u8 = @splat(@splat(0));
-    var contents: [families]_font.Contents = @splat(.{});
-    defer for (&contents) |*one| one.free(dfb);
-    opendiskfont.contentsPath(dfb, name, &paths[0]);
-    contents[0] = _font.readContents(dfb, &paths[0]);
-    for (opendiskfont.faces, 1..) |face, index| {
-        var face_name: [256:0]u8 = @splat(0);
-        if (!opendiskfont.faceName(name, face.suffix, &face_name)) continue;
-        opendiskfont.contentsPath(dfb, &face_name, &paths[index]);
-        contents[index] = _font.readContents(dfb, &paths[index]);
-    }
-
-    var best: ?*const fontfile.FontContents = null;
-    var best_family: usize = 0;
-    var best_rank: u64 = 0;
-    for (&contents, 0..) |*family, index| {
-        for (family.entries()) |*entry| {
-            if (entry.outline == 0) continue;
-            const rank = rankOf(asked, entry);
-            if (best != null and rank >= best_rank) continue;
-            best = entry;
-            best_family = index;
-            best_rank = rank;
-        }
-    }
-    const entry = best orelse return null;
-    const font = _outline.openEntry(dfb, &paths[best_family], &contents[best_family], entry) orelse return null;
-    const moved = movedEntry(dfb, font.outline, entry, asked) orelse return font;
-    // The file is read once: the record moved shares it.
-    const at = _outline.openEntry(dfb, &paths[best_family], &contents[best_family], &moved) orelse return font;
-    _outline.close(font);
-    return at;
-}
-
-/// How far an entry is from what was asked, as CSS orders the faces:
-/// the width's rank first, then the slant's, then the weight's; the
-/// lowest is the nearest.
-fn rankOf(asked: *const Asked, entry: *const fontfile.FontContents) u64 {
-    const stretch: u64 = stretchRank(asked.stretch, fontfile.stretchOf(entry));
-    const leans = entry.style & graphics.FSF_ITALIC != 0;
-    const slant: u64 = if (leans == asked.italic) 0 else 1;
-    const weight: u64 = weightRank(asked.weight, fontfile.weightOf(entry));
-    return (stretch << 34) | (slant << 33) | weight;
-}
-
-/// A width's rank: for a width asked at or below normal, the narrower
-/// ones first, nearest first, then the wider ones; above normal the
-/// other way round.
-fn stretchRank(asked: u16, have: u16) u32 {
-    const narrower_first = asked <= 1000;
-    if (have == asked) return 0;
-    if ((have < asked) == narrower_first) return distance(asked, have);
-    return 0x10000 + distance(asked, have);
-}
-
-/// A weight's rank, as CSS orders them for the weight asked.
-fn weightRank(asked: u16, have: u16) u32 {
-    if (asked >= 400 and asked <= 500) {
-        if (have >= asked and have <= 500) return distance(asked, have);
-        if (have < asked) return 0x1000 + distance(asked, have);
-        return 0x2000 + distance(asked, have);
-    }
-    if (asked < 400) {
-        if (have <= asked) return distance(asked, have);
-        return 0x1000 + distance(asked, have);
-    }
-    if (have >= asked) return distance(asked, have);
-    return 0x1000 + distance(asked, have);
-}
-
-fn distance(a: u16, b: u16) u32 {
-    return if (a > b) a - b else b - a;
-}
-
-/// The entry `entry` moved on the axes of its font, `outline`, to the
-/// weight and width asked and then to the values the caller names; null
-/// for a font without axes, or one that is where it is asked already.
-fn movedEntry(dfb: *DiskfontBase, outline: *truetype.Outline, entry: *const fontfile.FontContents, asked: *const Asked) ?fontfile.FontContents {
-    const tb = _font.trueType(dfb) orelse return null;
-    var axes: [16]truetype.Axis = undefined;
-    const axis_count = tb.FontAxes(outline, &axes, axes.len);
-    if (axis_count == 0 or axis_count > axes.len) return null;
-    const own = axes[0..axis_count];
-    var place = fontfile.placeOfEntry(entry);
-    var weight = fontfile.weightOf(entry);
-    var stretch = fontfile.stretchOf(entry);
-    for (own) |*axis| {
-        if (axis.tag == truetype.tableTag("wght")) _ = fontfile.move(&place, axis, @floatFromInt(asked.weight));
-        if (axis.tag == truetype.tableTag("wdth")) _ = fontfile.move(&place, axis, @as(f32, @floatFromInt(asked.stretch)) / 10);
-    }
-    if (asked.axes) |values| {
-        for (values[0..asked.axis_count]) |value| {
-            for (own) |*axis| {
-                if (axis.tag == value.tag) _ = fontfile.move(&place, axis, value.value);
-            }
-        }
-    }
-    // The weight and width it is drawn at now, and whether it leans, as
-    // its axes say.
-    var style = entry.style & ~graphics.FSF_BOLD;
-    for (own) |*axis| {
-        const value = valueAt(&place, axis);
-        if (axis.tag == truetype.tableTag("wght")) weight = @intFromFloat(@max(1, @min(1000, @round(value))));
-        if (axis.tag == truetype.tableTag("wdth")) stretch = @intFromFloat(@max(1, @min(65535, @round(value * 10))));
-        if (axis.tag == truetype.tableTag("slnt") and value != 0) style |= graphics.FSF_ITALIC;
-        if (axis.tag == truetype.tableTag("ital") and value >= 0.5) style |= graphics.FSF_ITALIC;
-    }
-    if (weight >= 600) style |= graphics.FSF_BOLD;
-    const moved = fontfile.outlineEntry(fontfile.pathOf(entry), style, place, entry.face, weight, stretch);
-    if (sameAxes(&moved, entry) and moved.style == entry.style) return null;
-    return moved;
-}
-
-/// Where `place` is on `axis`: the value it names, or the default.
-fn valueAt(place: *const fontfile.Place, axis: *const truetype.Axis) f32 {
-    for (place.axes[0..place.count]) |one| {
-        if (one.tag == axis.tag) return one.value;
-    }
-    return axis.default;
-}
-
-/// Whether two entries are at one place: the same axes at the same
-/// values, in any order.
-fn sameAxes(a: *const fontfile.FontContents, b: *const fontfile.FontContents) bool {
-    if (a.axis_count != b.axis_count) return false;
-    for (a.axes[0..a.axis_count]) |one| {
-        const found = for (b.axes[0..b.axis_count]) |other| {
-            if (other.tag == one.tag) break other.value == one.value;
-        } else false;
-        if (!found) return false;
-    }
-    return true;
+    return _face.openNearest(dfb, name, &asked);
 }

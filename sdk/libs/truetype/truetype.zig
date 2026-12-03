@@ -198,6 +198,16 @@ pub const TRUETYPEERR_NOMEM: i32 = -3;
 /// A line of no rows, or of more than 4096. Since 1.5.
 pub const TRUETYPEERR_ROWS: i32 = -4;
 
+/// Or'd into the `rows` of `RenderFontImage` and `RenderGlyph`: the rest
+/// is the em in 64ths of a pixel, not the line. The glyphs are scaled so
+/// that an em is that many pixels, the ascender and the descender are
+/// each rounded to whole pixels - as Chrome rounds them, the half up -
+/// and the line is the two together, which must come to 1 to 4096 rows.
+/// So a page's 16 pixels are 16, where a line of whole rows from
+/// ascender to descender would make the em of a font 1.2 em tall 15.8.
+/// Since 1.18.
+pub const TTSIZE_EM: u32 = 0x8000_0000;
+
 // --- a glyph by its number (since 1.5) ------------------------------------------
 
 /// A glyph rendered for a line of some height, as `RenderGlyph` gives

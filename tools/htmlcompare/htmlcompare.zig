@@ -1,0 +1,2983 @@
+// SPDX-License-Identifier: MIT
+//! htmlcompare: web-platform-tests' reftests drawn on the host as
+//! html.library draws them, and compared.
+//!
+//! **A page** is read by the `html` module - html.library's own code -,
+//! XHTML (`.xht`, `.xhtml`) as XML; styled by the `css` module as
+//! css.library styles it, with the standard's defaults and no look of
+//! the system's; laid out and painted for WPT's viewport of 800 by 600
+//! pixels; and its display list drawn as `DrawPage` draws it: every
+//! edge on the whole pixel it rounds to, the half up, a colour that is
+//! not opaque laid over what is beneath, pictures scaled - mixed, or
+//! each pixel the nearest - and text from whole pixels, glyph after
+//! glyph, each moving the point on by its advance rounded to whole
+//! pixels, and by the letter and word spacing as graphics adds it up
+//! (`_shaped.spaceOut`). The glyphs are their outlines, read by
+//! truetype.library's code and filled by vector.library's, not hinted,
+//! and a character that is not shown - a joiner, a soft hyphen, a
+//! variation selector - takes no room.
+//!
+//! **Fonts** are the disk's Liberation families (`--fonts`, where
+//! scripts/fetch-fonts.sh puts them) and WPT's Ahem, which the tests
+//! take for installed. The generic families are Liberation's Serif,
+//! Sans and Mono, `cursive` and `fantasy` its Sans; Arial, Helvetica,
+//! Times and Courier, and the names of their stand-ins, are the generic
+//! family html.library takes them for; a list of nothing that is had is
+//! in the serif. A face is chosen as CSS chooses it - the nearest width,
+//! the slant, the nearest weight - and opened at its em in 64ths of a
+//! pixel, its ascender and its descender each rounded to whole pixels,
+//! the half up, as truetype.library opens one at an em (`TTSIZE_EM`).
+//!
+//! **What a page names** - a `<link>`'s sheet, a picture - is read from
+//! the checkout (`--wpt`): an address from `/` from its top, one with a
+//! host from its top too (the host is the tests' own server), any other
+//! against the page's file, or against its `<base>` or its sheet's
+//! address; a `data:` address is its own bytes.
+//!
+//! **A reftest** is a page with a `<link rel="match">` or
+//! `<link rel="mismatch">`. It passes when it is drawn as one of the
+//! pages it matches is - they are what may be drawn, each - and unlike
+//! every one it mismatches, as near as its `<meta name="fuzzy">` allows
+//! - a reference named there for that one alone. Not run, and said why: a page or reference with a script
+//! (one that waits for it, `reftest-wait`, or one a script changes), a
+//! page the server writes (`.sub.`), one for printing (`-print`), one
+//! for a person to look at (`-manual`), and one whose reference is not
+//! a page (an SVG, a picture). A reference that is a reftest itself is
+//! not followed further.
+//!
+//! **A check-layout test** is a page that loads WPT's check-layout-th.js
+//! and calls its `checkLayout()` on load, as most of css-flexbox's,
+//! css-tables' and css-sizing's do. No script is run: the calls are read
+//! from the page's scripts and its `onload`, and a page whose scripts do
+//! more - change the page first, wait for a frame - is not run. The page
+//! is laid out once, and the elements each call's selector finds - as
+//! `querySelectorAll` finds them, by html.library's QueryHTMLAll walk -,
+//! the parent of each and all each holds, have their `data-*` values
+//! held against the page as the script measures it: `offsetWidth` and
+//! its kin as Chrome rounds them, each within a pixel. The report counts
+//! the values that are not, and the most one is off.
+//!
+//! **Each test runs in a process of its own** (`fork`), so that one
+//! that crashes the engine - and is told by its panic and where it was
+//! - or does not end within 10 seconds is a verdict, not the end of the
+//! run.
+//!
+//! Usage:
+//! - `htmlcompare --wpt DIR [--fonts DIR] [--out DIR] [--boxes] TEST ...`
+//!   - tests by their path in the checkout, a verdict each; with `--out`,
+//!   a PNG of each reftest: the test, its first reference that failed
+//!   (or its first), and where they differ, side by side. With `--boxes`,
+//!   each runs in this process, its boxes printed, and a check-layout
+//!   test's every value that is not as the page has it.
+//! - `htmlcompare --wpt DIR [--fonts DIR] --report FILE FOLDER` - every
+//!   reftest and check-layout test under the folder, a line each into
+//!   the report: the verdict
+//!   (`pass`, `fail`, `skip`, `crash`, `timeout`, `error`), the pixels
+//!   that differ and the most a channel of one does, the test's path,
+//!   and why.
+//! - `htmlcompare --summary LIST REPORTS [--write]` - the reports in a
+//!   directory counted by folder against LIST, the tests that pass: one
+//!   on it that no longer passes fails the run; one that passes and is
+//!   not on it is named. With `--write`, LIST is written again as what
+//!   passes now.
+//! - `htmlcompare [--wpt DIR] [--fonts DIR] [--size WxH] [--boxes] --draw
+//!   FILE --out PNG` - a page drawn; with `--boxes`, its boxes printed,
+//!   where each is on the page and how large.
+//! - `htmlcompare --fonts DIR --corpus DIR [--detail [--sizes]]` - each
+//!   page of the corpus (scripts/fetch-html-corpus.py) laid out at the
+//!   size Chrome laid it out at, its text measured as Chrome measured it
+//!   there - its advances as the outline has them, added up and rounded
+//!   up to a 64th once, not kerned - and its elements' boxes held
+//!   against Chrome's: how many are within a pixel of them on every
+//!   side, and how much of what a later row lays out - floats, flex,
+//!   grid, tables - the page uses. With `--detail`, the first boxes that
+//!   are not, and where the trees part, if they do; with `--sizes` too,
+//!   the first whose size is not - not merely moved with what came
+//!   before them.
+
+const std = @import("std");
+const sdk = @import("sdk");
+const html = @import("html");
+const style_ = @import("css");
+const module = @import("vector");
+const tt = @import("truetype");
+const pictures = @import("pictures");
+const shaping = @import("shaping");
+const css = sdk.css;
+const vector = sdk.vector;
+const truetype = sdk.truetype;
+const graphics = sdk.graphics;
+const unicode = sdk.utility.unicode;
+const utf8 = sdk.utility.utf8;
+const Hook = sdk.utility.Hook;
+const linux = std.os.linux;
+const posix = std.posix;
+const Io = std.Io;
+const mem = std.mem;
+const ascii = std.ascii;
+
+const seam = html.page_seam;
+const page_mod = html.page;
+const paint = html.page_paint;
+const tree = html.tree;
+const parse = html.parse;
+const Node = tree.Node;
+
+const unit = seam.unit;
+
+/// WPT's viewport.
+const view_width = 800;
+const view_height = 600;
+
+/// How long a test may take, in milliseconds, before it is a timeout.
+const default_time = 10_000;
+
+/// The longest path the pages name that is followed.
+const most_path = 2048;
+
+fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
+    std.debug.print("htmlcompare: " ++ fmt ++ "\n", args);
+    std.process.exit(1);
+}
+
+// --- memory --------------------------------------------------------------------------
+
+const gpa = std.heap.smp_allocator;
+
+fn alloc8(_: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
+    const block = gpa.alignedAlloc(u8, .@"8", bytes) catch return null;
+    return block.ptr;
+}
+
+fn free8(_: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
+    gpa.free(block[0..bytes]);
+}
+
+/// The three modules' memory, the host's; the css module's sort the
+/// heap sort its host tests sort with, as utility.library's SortArray.
+const page_memory = html.memory.Memory{ .allocFn = alloc8, .freeFn = free8 };
+const css_memory = style_.memory.Memory{ .allocFn = alloc8, .freeFn = free8, .sorter = .{ .sortFn = heapSort } };
+const draw_memory = module.Memory{ .allocFn = alloc8, .freeFn = free8 };
+
+fn heapSort(_: ?*anyopaque, array: [*]u8, count: usize, size: usize, hook: *Hook) void {
+    const Heap = struct {
+        array: [*]u8,
+        size: usize,
+        hook: *Hook,
+
+        fn before(h: @This(), a: usize, b: usize) bool {
+            const answer: isize = @bitCast(h.hook.entry.?(h.hook, h.array + a * h.size, h.array + b * h.size));
+            return answer < 0;
+        }
+
+        fn swap(h: @This(), a: usize, b: usize) void {
+            for (h.array[a * h.size ..][0..h.size], h.array[b * h.size ..][0..h.size]) |*x, *y| mem.swap(u8, x, y);
+        }
+
+        fn siftDown(h: @This(), root: usize, end: usize) void {
+            var parent = root;
+            while (true) {
+                var child = parent * 2 + 1;
+                if (child >= end) return;
+                if (child + 1 < end and h.before(child, child + 1)) child += 1;
+                if (!h.before(parent, child)) return;
+                h.swap(parent, child);
+                parent = child;
+            }
+        }
+    };
+    const h: Heap = .{ .array = array, .size = size, .hook = hook };
+    var first = count / 2;
+    while (first > 0) {
+        first -= 1;
+        h.siftDown(first, count);
+    }
+    var end = count;
+    while (end > 1) {
+        end -= 1;
+        h.swap(0, end);
+        h.siftDown(0, end);
+    }
+}
+
+// --- styles ---------------------------------------------------------------------------
+
+/// css.library's calls, as the `css` module answers them: the engine's
+/// host tests' styler.
+const Styler = struct {
+    fn styler(s: *Styler) seam.Styler {
+        return .{ .context = s, .vtable = &vtable };
+    }
+
+    const vtable = seam.Styler.VTable{
+        .parseSheet = parseSheet,
+        .disposeSheet = disposeSheet,
+        .parseDeclarations = parseDeclarations,
+        .parseHints = parseHints,
+        .disposeDeclarations = disposeDeclarations,
+        .createCascade = createCascade,
+        .disposeCascade = disposeCascade,
+        .addSheet = addSheet,
+        .usesHas = usesHas,
+        .markWords = markWords,
+        .mark = mark,
+        .style = style,
+        .stylePseudo = stylePseudo,
+        .styleOver = styleOver,
+        .leave = leave,
+        .reset = reset,
+        .calc = calc,
+        .systemColour = systemColour,
+    };
+
+    fn cascadeOf(c: *css.Cascade) *style_.cascade.Cascade {
+        return @ptrCast(@alignCast(c));
+    }
+
+    fn parseSheet(_: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8) ?*css.Sheet {
+        const sheet = style_.sheet.parse(css_memory, bytes, .{
+            .origin = switch (origin) {
+                .user_agent => .user_agent,
+                .user => .user,
+                .author => .author,
+            },
+            .address = if (address) |a| mem.span(a) else null,
+            .media = media,
+        }) catch return null;
+        return @ptrCast(sheet);
+    }
+    fn disposeSheet(_: *anyopaque, sheet: *css.Sheet) void {
+        style_.sheet.dispose(@ptrCast(@alignCast(sheet)));
+    }
+    fn parseDeclarations(_: *anyopaque, text: []const u8) ?*css.Declarations {
+        return @ptrCast(style_.sheet.parseDeclarations(css_memory, text) catch return null);
+    }
+    fn hintAt(hints: []const css.Hint, i: usize) style_.sheet.Hint {
+        return .{ .name = mem.span(hints[i].name), .value = hints[i].value[0..hints[i].length] };
+    }
+    fn parseHints(_: *anyopaque, hints: []const css.Hint) ?*css.Declarations {
+        return @ptrCast(style_.sheet.parseHints(css_memory, hints.len, hints, hintAt) catch return null);
+    }
+    fn disposeDeclarations(_: *anyopaque, d: *css.Declarations) void {
+        style_.sheet.disposeDeclarations(@ptrCast(@alignCast(d)));
+    }
+    fn settingsOf(s: *const seam.Settings) style_.cascade.Settings {
+        return .{
+            .width = s.width,
+            .height = s.height,
+            .dark = s.dark,
+            .dpi = s.dpi,
+            .font_size = s.font_size,
+            .monospace_size = s.monospace_size,
+            .quirks = s.quirks,
+            .palette = s.palette,
+            .font_hook = s.font_hook,
+        };
+    }
+    fn createCascade(_: *anyopaque, settings: *const seam.Settings) ?*css.Cascade {
+        return @ptrCast(style_.cascade.Cascade.init(css_memory, settingsOf(settings)) catch return null);
+    }
+    fn disposeCascade(_: *anyopaque, c: *css.Cascade) void {
+        cascadeOf(c).deinit();
+    }
+    fn addSheet(_: *anyopaque, c: *css.Cascade, sheet: *css.Sheet) bool {
+        cascadeOf(c).addSheet(@ptrCast(@alignCast(sheet))) catch return false;
+        return true;
+    }
+    fn usesHas(_: *anyopaque, c: *css.Cascade) bool {
+        return cascadeOf(c).usesLookAhead() catch false;
+    }
+    fn markWords(_: *anyopaque, c: *css.Cascade) u32 {
+        return cascadeOf(c).markWords() catch 0;
+    }
+    fn mark(_: *anyopaque, c: *css.Cascade, e: *const css.Element) bool {
+        cascadeOf(c).settings.mark_walk = true;
+        _ = cascadeOf(c).enter(e) catch return false;
+        return true;
+    }
+    fn style(_: *anyopaque, c: *css.Cascade, e: *const css.Element) ?*const css.Style {
+        return cascadeOf(c).enter(e) catch null;
+    }
+    fn stylePseudo(_: *anyopaque, c: *css.Cascade, pseudo: css.Pseudo) ?*const css.Style {
+        return cascadeOf(c).stylePseudo(pseudo) catch null;
+    }
+    fn styleOver(_: *anyopaque, c: *css.Cascade, pseudo: ?css.Pseudo, up: u32, parent: *const css.Style) ?*const css.Style {
+        return cascadeOf(c).styleOver(pseudo, up, parent) catch null;
+    }
+    fn leave(_: *anyopaque, c: *css.Cascade) void {
+        cascadeOf(c).leave();
+    }
+    fn reset(_: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) void {
+        cascadeOf(c).reset(settingsOf(settings));
+    }
+    fn calc(_: *anyopaque, e: *const css.Calc, basis: f32) f32 {
+        return @floatCast(style_.computed.calcValue(e, basis, css_memory));
+    }
+    fn systemColour(_: *anyopaque, c: *css.Cascade, element: *const css.Style, colour: css.SystemColour) u32 {
+        const settings = cascadeOf(c).settings;
+        const dark = style_.computed.usedDarkOf(element.text.color_scheme, settings.dark);
+        const i = @intFromEnum(colour);
+        if (settings.palette) |p| return if (dark) p.dark[i] else p.light[i];
+        return if (dark) style_.colour.dark_palette[i] else style_.colour.light_palette[i];
+    }
+};
+
+// --- fonts ----------------------------------------------------------------------------
+
+/// A font file: the family its names give it, how heavy and how wide it
+/// is drawn, and whether it leans.
+const FontFile = struct {
+    family: []const u8,
+    font: tt.outline.Font,
+    weight: u16,
+    stretch: u16,
+    italic: bool,
+};
+
+/// A face at an em: what the text seam hands the engine.
+const Face = struct {
+    file: *const FontFile,
+    /// In 64ths of a pixel; 0 or less for text of no size, which takes
+    /// no room and is not drawn.
+    em: i32,
+    metrics: seam.Metrics,
+    /// Advances in 64ths as the outline has them, not rounded to whole
+    /// pixels: Chrome's, for the corpus.
+    fractional: bool = false,
+
+    /// The font's units to pixels.
+    fn scale(face: *const Face) f32 {
+        return @as(f32, @floatFromInt(face.em)) / (64 * @as(f32, @floatFromInt(face.file.font.units_per_em)));
+    }
+
+    /// How far `glyph` moves the point, in 64ths: whole pixels, or as
+    /// the outline has it where the face is `fractional`.
+    fn advance(face: *const Face, glyph: u32) i32 {
+        const upem: i64 = face.file.font.units_per_em;
+        const units: i64 = tt.outline.advanceOf(&face.file.font, glyph);
+        if (face.fractional) return @intCast(@divFloor(units * face.em * 2 + upem, 2 * upem));
+        const per = 64 * upem;
+        return @intCast(@divFloor(units * face.em + @divFloor(per, 2), per) * unit);
+    }
+};
+
+/// The generic families, as Liberation's.
+fn genericFamily(g: css.Generic) ?[]const u8 {
+    return switch (g) {
+        .none, .emoji => null,
+        .serif, .ui_serif, .math, .fangsong => "Liberation Serif",
+        .sans_serif, .system_ui, .ui_sans_serif, .ui_rounded, .cursive, .fantasy => "Liberation Sans",
+        .monospace, .ui_monospace => "Liberation Mono",
+    };
+}
+
+/// The names html.library takes for the generic families where the disk
+/// has no family of the name.
+const stand_ins = [_]struct { []const u8, []const u8 }{
+    .{ "arial", "Liberation Sans" },
+    .{ "arialmt", "Liberation Sans" },
+    .{ "helvetica", "Liberation Sans" },
+    .{ "helvetica neue", "Liberation Sans" },
+    .{ "arimo", "Liberation Sans" },
+    .{ "times", "Liberation Serif" },
+    .{ "times new roman", "Liberation Serif" },
+    .{ "timesnewromanpsmt", "Liberation Serif" },
+    .{ "tinos", "Liberation Serif" },
+    .{ "courier", "Liberation Mono" },
+    .{ "courier new", "Liberation Mono" },
+    .{ "couriernewpsmt", "Liberation Mono" },
+    .{ "cousine", "Liberation Mono" },
+};
+
+/// The characters that are not shown: they take no room.
+fn unseen(char: u32) bool {
+    return switch (char) {
+        0xAD, 0x34F, 0x61C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180F, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0x3164, 0xFE00...0xFE0F, 0xFEFF, 0xFFA0, 0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE0FFF => true,
+        else => false,
+    };
+}
+
+/// The word separators of CSS Text, which word spacing follows.
+fn isWordSeparator(char: u32) bool {
+    return switch (char) {
+        0x20, 0xA0, 0x1361, 0x10100, 0x10101, 0x1039F, 0x1091F => true,
+        else => false,
+    };
+}
+
+/// 64ths of a pixel as whole pixels, the half up.
+fn wholePixels(sixty_fourths: i64) i32 {
+    return @intCast(@divFloor(sixty_fourths + 32, 64));
+}
+
+const Fonts = struct {
+    files: std.ArrayList(*FontFile) = .empty,
+    faces: std.ArrayList(*Face) = .empty,
+    /// Text measured as Chrome measures it, its advances not rounded.
+    fractional: bool = false,
+    /// The cascade's hook for a font's units (`ex`, `ch` ...).
+    hook: css.FontHook = .{ .function = fontHook },
+    /// Room for a glyph's contours and its segments, for the largest of
+    /// the fonts.
+    points: []tt.outline.Point = &.{},
+    ends: []u32 = &.{},
+    flags: []u8 = &.{},
+    verbs: []u8 = &.{},
+    segment_points: []vector.Point = &.{},
+
+    /// Every TrueType and OpenType file in `dir`.
+    fn addDirectory(f: *Fonts, io: Io, dir_path: []const u8) void {
+        var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
+        defer dir.close(io);
+        var it = dir.iterate();
+        while (it.next(io) catch null) |entry| {
+            if (entry.kind != .file) continue;
+            if (!mem.endsWith(u8, entry.name, ".ttf") and !mem.endsWith(u8, entry.name, ".otf")) continue;
+            const bytes = dir.readFileAlloc(io, entry.name, gpa, .limited(32 << 20)) catch continue;
+            f.add(bytes);
+        }
+    }
+
+    fn addFile(f: *Fonts, io: Io, path: []const u8) void {
+        const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(32 << 20)) catch return;
+        f.add(bytes);
+    }
+
+    fn add(f: *Fonts, bytes: []const u8) void {
+        const file = gpa.create(FontFile) catch return;
+        if (!tt.outline.open(&file.font, bytes.ptr, @intCast(bytes.len), 0, null, 0)) return;
+        var called: [64]u8 = undefined;
+        var len = tt.names.nameOf(&file.font, truetype.TTNAME_TYPO_FAMILY, &called, called.len);
+        if (len == 0) len = tt.names.nameOf(&file.font, truetype.TTNAME_FAMILY, &called, called.len);
+        if (len == 0) return;
+        file.family = gpa.dupe(u8, called[0..@min(len, called.len - 1)]) catch return;
+        file.weight = file.font.weight;
+        file.stretch = file.font.stretch;
+        file.italic = file.font.style & graphics.FSF_ITALIC != 0;
+        f.files.append(gpa, file) catch return;
+        // Room for the largest glyph of any.
+        const verbs, const points = tt.segments.mostOf(&file.font);
+        grow(tt.outline.Point, &f.points, file.font.max_points + 1);
+        grow(u32, &f.ends, file.font.max_contours + 1);
+        grow(u8, &f.flags, file.font.max_points + 1);
+        grow(u8, &f.verbs, verbs);
+        grow(vector.Point, &f.segment_points, points);
+    }
+
+    fn grow(comptime T: type, room: *[]T, n: usize) void {
+        if (room.len >= n) return;
+        const more = gpa.alloc(T, n) catch return;
+        if (room.len != 0) gpa.free(room.*);
+        room.* = more;
+    }
+
+    fn has(f: *const Fonts, family: []const u8) bool {
+        for (f.files.items) |file| {
+            if (ascii.eqlIgnoreCase(file.family, family)) return true;
+        }
+        return false;
+    }
+
+    /// The family `font` asks for, as html.library finds it.
+    fn familyOf(f: *const Fonts, font: *const css.Font) []const u8 {
+        for (font.families[0..font.family_count]) |family| {
+            if (family.generic != .none) {
+                if (genericFamily(family.generic)) |name| {
+                    if (f.has(name)) return name;
+                }
+                continue;
+            }
+            const name = mem.span(family.name);
+            if (f.has(name)) return name;
+            for (stand_ins) |s| {
+                if (ascii.eqlIgnoreCase(s[0], name) and f.has(s[1])) return s[1];
+            }
+        }
+        return "Liberation Serif";
+    }
+
+    /// The face of `family` nearest what `font` asks: the nearest width,
+    /// then the slant, then the nearest weight.
+    fn fileOf(f: *const Fonts, font: *const css.Font) ?*const FontFile {
+        const family = f.familyOf(font);
+        const weight: u16 = @intFromFloat(std.math.clamp(font.weight, 1, 1000));
+        const stretch: u16 = @intFromFloat(std.math.clamp(font.width * 10, 500, 2000));
+        const italic = font.style.kind != .normal;
+        var best: ?*const FontFile = null;
+        var best_rank: u64 = 0;
+        for (f.files.items) |file| {
+            if (!ascii.eqlIgnoreCase(file.family, family)) continue;
+            const rank = (@as(u64, stretchRank(stretch, file.stretch)) << 34) |
+                (@as(u64, @intFromBool(file.italic != italic)) << 33) |
+                weightRank(weight, file.weight);
+            if (best != null and rank >= best_rank) continue;
+            best = file;
+            best_rank = rank;
+        }
+        return best orelse if (f.files.items.len != 0) f.files.items[0] else null;
+    }
+
+    fn stretchRank(asked: u16, have: u16) u32 {
+        if (have == asked) return 0;
+        if ((have < asked) == (asked <= 1000)) return distance(asked, have);
+        return 0x10000 + distance(asked, have);
+    }
+
+    fn weightRank(asked: u16, have: u16) u32 {
+        if (asked >= 400 and asked <= 500) {
+            if (have >= asked and have <= 500) return distance(asked, have);
+            if (have < asked) return 0x1000 + distance(asked, have);
+            return 0x2000 + distance(asked, have);
+        }
+        if (asked < 400) return if (have <= asked) distance(asked, have) else 0x1000 + distance(asked, have);
+        return if (have >= asked) distance(asked, have) else 0x1000 + distance(asked, have);
+    }
+
+    fn distance(a: u16, b: u16) u32 {
+        return if (a > b) a - b else b - a;
+    }
+
+    fn fonts(f: *Fonts) seam.Fonts {
+        return .{ .context = f, .vtable = &.{ .open = open, .close = close, .width = width, .levels = levels } };
+    }
+
+    fn open(context: *anyopaque, font: *const css.Font, metrics: *seam.Metrics) ?*anyopaque {
+        const f: *Fonts = @ptrCast(@alignCast(context));
+        const face = f.faceOf(font) orelse return null;
+        metrics.* = face.metrics;
+        return face;
+    }
+
+    fn close(_: *anyopaque, _: *anyopaque) void {}
+
+    fn width(context: *anyopaque, handle: *anyopaque, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+        _ = context;
+        const face: *const Face = @ptrCast(@alignCast(handle));
+        return measureRead(face, text, spacing, rtl);
+    }
+
+    /// The levels of a text as truetypeshaping.library's `BidiLevels`
+    /// finds them, by its own code.
+    fn levels(_: *anyopaque, text: []const u8, base: seam.Base, out: []u8) bool {
+        var context: u8 = 0;
+        const lender: shaping.buffer.Memory = .{ .context = &context, .allocFn = lend, .freeFn = giveBack };
+        return shaping.bidi.resolve(lender, text, switch (base) {
+            .left_to_right => .left_to_right,
+            .right_to_left => .right_to_left,
+            .first_strong => .first_strong,
+        }, out);
+    }
+
+    /// A block's length is kept in the 16 bytes before it.
+    const block_header = 16;
+
+    fn lend(_: *anyopaque, bytes: usize) ?[*]u8 {
+        const block = gpa.alignedAlloc(u8, .@"16", bytes + block_header) catch return null;
+        const length: *usize = @ptrCast(block.ptr);
+        length.* = block.len;
+        return block.ptr + block_header;
+    }
+
+    fn giveBack(_: *anyopaque, block: [*]u8) void {
+        const start: [*]align(16) u8 = @alignCast(block - block_header);
+        const length: *usize = @ptrCast(start);
+        gpa.free(start[0..length.*]);
+    }
+
+    /// The face `font` asks for, made the first time, kept for the run.
+    fn faceOf(f: *Fonts, font: *const css.Font) ?*Face {
+        const file = f.fileOf(font) orelse return null;
+        const em = seam.fromPx(font.size);
+        for (f.faces.items) |face| {
+            if (face.file == file and face.em == em) return face;
+        }
+        const face = gpa.create(Face) catch return null;
+        face.* = .{ .file = file, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional };
+        if (em > 0) {
+            const upem: i64 = file.font.units_per_em;
+            const per: i64 = 64 * upem;
+            const above = @divFloor(@as(i64, file.font.ascender) * em + @divFloor(per, 2), per);
+            const below = @divFloor(-@as(i64, file.font.descender) * em + @divFloor(per, 2), per);
+            const scaled = struct {
+                fn of(v: i32, e: i32, u: i64) i32 {
+                    return @intCast(@divTrunc(@as(i64, v) * e, u));
+                }
+            }.of;
+            face.metrics = .{
+                .ascent = @intCast(above * unit),
+                .descent = @intCast(below * unit),
+                .line_gap = scaled(file.font.line_gap, em, upem),
+                .x_height = scaled(file.font.x_height, em, upem),
+                .cap_height = scaled(file.font.cap_height, em, upem),
+                .underline_offset = -scaled(file.font.underline_position, em, upem),
+                .underline_thickness = scaled(file.font.underline_thickness, em, upem),
+                .strikeout_offset = scaled(file.font.strikeout_position, em, upem),
+                .strikeout_thickness = scaled(file.font.strikeout_thickness, em, upem),
+            };
+            face.metrics.space = measure(face, " ", .{});
+            face.metrics.zero = if (tt.outline.glyphIndex(&file.font, '0') != 0) measure(face, "0", .{}) else 0;
+            face.metrics.ideograph = if (tt.outline.glyphIndex(&file.font, 0x6C34) != 0) measure(face, "\u{6C34}", .{}) else 0;
+        }
+        f.faces.append(gpa, face) catch return null;
+        return face;
+    }
+
+    fn fontHook(hook: *const css.FontHook, font: *const css.Font, size: f32, out: *css.FontMetrics) callconv(.c) bool {
+        const f: *Fonts = @constCast(@fieldParentPtr("hook", hook));
+        var sized = font.*;
+        sized.size = size;
+        const face = f.faceOf(&sized) orelse return false;
+        const px = struct {
+            fn of(v: i32) f32 {
+                return @as(f32, @floatFromInt(v)) / unit;
+            }
+        }.of;
+        out.* = .{
+            .x_height = px(face.metrics.x_height),
+            .cap_height = px(face.metrics.cap_height),
+            .zero_advance = px(face.metrics.zero),
+            .ideograph_advance = px(face.metrics.ideograph),
+        };
+        return true;
+    }
+
+    /// `text` in `face`, a glyph at a time from (`x`, `baseline`) - or,
+    /// read from right to left (`rtl`), with its right end at `x`: its
+    /// clusters in the other order, the glyphs of each in theirs, a
+    /// character Unicode mirrors as its mirror image where the font has
+    /// it, as graphics.library 0.61 draws it.
+    fn draw(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, baseline: i32, colour: u32, spacing: seam.Spacing, rtl: bool) void {
+        if (face.em <= 0 or text.len == 0 or colour >> 24 == 0) return;
+        const paint_ = vector.Paint{ .kind = vector.PAINT_SOLID, .colour = .{
+            .r = @as(f32, @floatFromInt((colour >> 16) & 0xFF)) / 255,
+            .g = @as(f32, @floatFromInt((colour >> 8) & 0xFF)) / 255,
+            .b = @as(f32, @floatFromInt(colour & 0xFF)) / 255,
+            .a = @as(f32, @floatFromInt(colour >> 24)) / 255,
+        } };
+        const s = face.scale();
+        var pen = x * unit;
+        if (rtl) {
+            // Its clusters from the last to the first, from its left end
+            // rightwards, the spacing added up from the left: as
+            // graphics.library 0.61 draws the glyphs it laid out in the
+            // order they are drawn in, from `point` less how wide they are.
+            var starts: std.ArrayList(usize) = .empty;
+            defer starts.deinit(gpa);
+            var at: usize = 0;
+            while (at < text.len) {
+                starts.append(gpa, at) catch return;
+                at = @max(unicode.clusterEnd(text, at), at + 1);
+            }
+            pen -= measureRead(face, text, spacing, true);
+            var total: i64 = 0;
+            var k = starts.items.len;
+            while (k > 0) {
+                k -= 1;
+                const end = if (k + 1 < starts.items.len) starts.items[k + 1] else text.len;
+                var one = Walk{ .text = text[starts.items[k]..end], .spacing = spacing, .rtl = true, .total = total };
+                while (one.next(face)) |step| {
+                    if (step.glyph) |index| f.fillGlyph(r, &face.file.font, index, @as(f32, @floatFromInt(pen)) / unit, baseline, s, &paint_);
+                    pen += step.advance;
+                }
+                total = one.total;
+            }
+            return;
+        }
+        var walk = Walk{ .text = text, .spacing = spacing };
+        while (walk.next(face)) |step| {
+            if (step.glyph) |index| f.fillGlyph(r, &face.file.font, index, @as(f32, @floatFromInt(pen)) / unit, baseline, s, &paint_);
+            pen += step.advance;
+        }
+    }
+
+    fn fillGlyph(f: *Fonts, r: *Raster, font: *const tt.outline.Font, index: u32, x: f32, baseline: i32, s: f32, paint_: *const vector.Paint) void {
+        if (x > @as(f32, @floatFromInt(r.width)) + 64 or baseline < -64 or baseline > @as(i32, @intCast(r.height)) + 4096) return;
+        var c = tt.outline.Contours{ .points = f.points, .ends = f.ends, .flags = f.flags };
+        if (!tt.outline.contours(font, index, &c, .{ 1, 0, 0, 1, 0, 0 }, 0)) return;
+        var segments = truetype.Segments{
+            .verbs = f.verbs.ptr,
+            .points = f.segment_points.ptr,
+            .verb_room = @intCast(f.verbs.len),
+            .point_room = @intCast(f.segment_points.len),
+        };
+        if (tt.segments.write(&c, &segments) != truetype.TRUETYPE_OK or segments.verb_count == 0) return;
+        r.path.clear();
+        _ = r.path.addSegments(f.verbs[0..segments.verb_count], f.segment_points[0..segments.point_count]);
+        const m = vector.Matrix{ .a = s, .d = -s, .e = x, .f = @floatFromInt(baseline) };
+        _ = r.canvas.fill(r.path, m, paint_, vector.RULE_NONZERO);
+    }
+};
+
+/// The glyphs of a text one by one, and how far each moves the point,
+/// in 64ths: its advance, and on the last of a cluster what the spacing
+/// added up to its end comes to in whole pixels, less what it came to
+/// before - or, for a `fractional` face, the spacing itself. A cluster
+/// of nothing a text shows (`unseen`: a bidi control, a soft hyphen)
+/// has no spacing, as truetypeshaping takes such characters out and
+/// graphics spaces out the clusters left.
+const Walk = struct {
+    text: []const u8,
+    spacing: seam.Spacing,
+    /// Read from right to left: a character Unicode mirrors is its
+    /// mirror image where the font has that.
+    rtl: bool = false,
+    at: usize = 0,
+    cluster_end: usize = 0,
+    cluster_start: usize = 0,
+    /// The cluster has a character that shows.
+    seen: bool = false,
+    total: i64 = 0,
+
+    const Step = struct { glyph: ?u32, advance: i32 };
+
+    fn next(w: *Walk, face: *const Face) ?Step {
+        if (w.at >= w.text.len) return null;
+        if (w.at >= w.cluster_end) {
+            w.cluster_start = w.at;
+            w.cluster_end = @max(unicode.clusterEnd(w.text, w.at), w.at + 1);
+            w.seen = false;
+        }
+        const read = utf8.read(w.text[w.at..]);
+        w.at += @max(read.length, 1);
+        var step = Step{ .glyph = null, .advance = 0 };
+        if (!unseen(read.char)) {
+            w.seen = true;
+            var index = tt.outline.glyphIndex(&face.file.font, read.char);
+            if (w.rtl) {
+                if (unicode.mirrorOf(read.char)) |mirror| {
+                    const other = tt.outline.glyphIndex(&face.file.font, mirror);
+                    if (other != 0) index = other;
+                }
+            }
+            step = .{ .glyph = index, .advance = face.advance(index) };
+        }
+        if (w.at >= w.cluster_end and w.seen and (w.spacing.letter != 0 or w.spacing.word != 0)) {
+            const before = wholePixels(w.total);
+            var added: i64 = w.spacing.letter;
+            if (isWordSeparator(utf8.read(w.text[w.cluster_start..]).char)) added += w.spacing.word;
+            w.total += added;
+            step.advance += if (face.fractional) @intCast(added) else (wholePixels(w.total) - before) * unit;
+        }
+        return step;
+    }
+};
+
+/// How far `text` moves the point in `face`, in 64ths.
+fn measure(face: *const Face, text: []const u8, spacing: seam.Spacing) i32 {
+    return measureRead(face, text, spacing, false);
+}
+
+/// How far `text` moves the point in `face`, in 64ths, read from right
+/// to left where `rtl`: its mirrored characters as their mirror images.
+fn measureRead(face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+    if (face.em <= 0) return 0;
+    var walk = Walk{ .text = text, .spacing = spacing, .rtl = rtl };
+    if (face.fractional) {
+        // As Blink's text is measured: its advances added up as they
+        // are, the sum rounded up to a 64th once (`SnappedWidth`).
+        const upem: i64 = face.file.font.units_per_em;
+        var exact: i64 = 0;
+        var spaced: i64 = 0;
+        while (walk.next(face)) |step| {
+            if (step.glyph) |g| {
+                exact += @as(i64, tt.outline.advanceOf(&face.file.font, g)) * face.em;
+                spaced += step.advance - face.advance(g);
+            } else spaced += step.advance;
+        }
+        return @intCast(@divFloor(exact + upem - 1, upem) + spaced);
+    }
+    var x: i32 = 0;
+    while (walk.next(face)) |step| x += step.advance;
+    return x;
+}
+
+// --- drawing --------------------------------------------------------------------------
+
+/// Pens, 0xAARRGGBB, and the canvas and path that fill glyphs on them.
+const Raster = struct {
+    width: u32,
+    height: u32,
+    pens: []u32,
+    canvas: *module.Canvas,
+    path: *module.Path,
+    /// What is drawn is drawn within: left, top, right, bottom.
+    clip: [4]i32 = .{ 0, 0, 0, 0 },
+    /// The clips it is in, outermost first, and those set past them.
+    clips: [64][4]i32 = undefined,
+    depth: usize = 0,
+    beyond: usize = 0,
+
+    /// What follows drawn within the box from (`left`, `top`) to
+    /// (`right`, `bottom`) too, the canvas's glyphs as well.
+    fn pushClip(r: *Raster, left: i32, top: i32, right: i32, bottom: i32) void {
+        if (r.depth == r.clips.len) {
+            r.beyond += 1;
+            return;
+        }
+        r.clips[r.depth] = r.clip;
+        r.depth += 1;
+        r.clip = .{ @max(r.clip[0], left), @max(r.clip[1], top), @min(r.clip[2], right), @min(r.clip[3], bottom) };
+        r.clip[2] = @max(r.clip[2], r.clip[0]);
+        r.clip[3] = @max(r.clip[3], r.clip[1]);
+        r.path.clear();
+        const f = struct {
+            fn of(v: i32) f32 {
+                return @floatFromInt(v);
+            }
+        }.of;
+        r.path.moveTo(.{ .x = f(r.clip[0]), .y = f(r.clip[1]) });
+        r.path.lineTo(.{ .x = f(r.clip[2]), .y = f(r.clip[1]) });
+        r.path.lineTo(.{ .x = f(r.clip[2]), .y = f(r.clip[3]) });
+        r.path.lineTo(.{ .x = f(r.clip[0]), .y = f(r.clip[3]) });
+        r.path.close();
+        _ = r.canvas.pushClip(r.path, .{}, vector.RULE_NONZERO | vector.RULEF_ALIASED);
+    }
+
+    fn popClip(r: *Raster) void {
+        if (r.beyond > 0) {
+            r.beyond -= 1;
+            return;
+        }
+        if (r.depth == 0) return;
+        r.depth -= 1;
+        r.clip = r.clips[r.depth];
+        r.canvas.popClip();
+    }
+
+    fn init(width: u32, height: u32) !Raster {
+        const pens = try gpa.alloc(u32, @as(usize, width) * height);
+        const canvas = module.Canvas.create(draw_memory, width, height) orelse return error.OutOfMemory;
+        canvas.setPens(pens.ptr, width * 4);
+        const path = module.Path.create(draw_memory) orelse return error.OutOfMemory;
+        return .{ .width = width, .height = height, .pens = pens, .canvas = canvas, .path = path };
+    }
+
+    fn deinit(r: *Raster) void {
+        r.path.destroy();
+        r.canvas.destroy();
+        gpa.free(r.pens);
+    }
+
+    /// `colour` over the pen at `i`, both straight.
+    fn blend(r: *Raster, i: usize, colour: u32) void {
+        const a = colour >> 24;
+        if (a == 0) return;
+        if (a == 255) {
+            r.pens[i] = colour;
+            return;
+        }
+        const under = r.pens[i];
+        const keep = 255 - a;
+        var out: u32 = 0;
+        inline for (.{ 0, 8, 16 }) |shift| {
+            const s = (colour >> shift) & 0xFF;
+            const d = (under >> shift) & 0xFF;
+            out |= ((s * a + d * keep + 127) / 255) << shift;
+        }
+        const ua = under >> 24;
+        out |= (a + (ua * keep + 127) / 255) << 24;
+        r.pens[i] = out;
+    }
+
+    fn fillRect(r: *Raster, left: i32, top: i32, right: i32, bottom: i32, colour: u32) void {
+        const x0: usize = @intCast(std.math.clamp(left, r.clip[0], r.clip[2]));
+        const x1: usize = @intCast(std.math.clamp(right, r.clip[0], r.clip[2]));
+        const y0: usize = @intCast(std.math.clamp(top, r.clip[1], r.clip[3]));
+        const y1: usize = @intCast(std.math.clamp(bottom, r.clip[1], r.clip[3]));
+        if (x1 <= x0 or y1 <= y0) return;
+        for (y0..y1) |y| {
+            for (x0..x1) |x| r.blend(y * r.width + x, colour);
+        }
+    }
+
+    /// A pixel of `picture` at (`fx`, `fy`) in its pixels, their centres
+    /// at the halves: the nearest, or the four around it mixed; straight.
+    fn sample(picture: *const pictures.Picture, fx: f32, fy: f32, smooth: bool) u32 {
+        const w: i32 = @intCast(picture.width);
+        const h: i32 = @intCast(picture.height);
+        if (!smooth) {
+            const x = std.math.clamp(@as(i32, @intFromFloat(@floor(fx))), 0, w - 1);
+            const y = std.math.clamp(@as(i32, @intFromFloat(@floor(fy))), 0, h - 1);
+            return pixelOf(picture, x, y);
+        }
+        const sx = fx - 0.5;
+        const sy = fy - 0.5;
+        const x0f = @floor(sx);
+        const y0f = @floor(sy);
+        const tx = sx - x0f;
+        const ty = sy - y0f;
+        const x0 = std.math.clamp(@as(i32, @intFromFloat(x0f)), 0, w - 1);
+        const y0 = std.math.clamp(@as(i32, @intFromFloat(y0f)), 0, h - 1);
+        const x1 = std.math.clamp(@as(i32, @intFromFloat(x0f)) + 1, 0, w - 1);
+        const y1 = std.math.clamp(@as(i32, @intFromFloat(y0f)) + 1, 0, h - 1);
+        const corners = [4]u32{ pixelOf(picture, x0, y0), pixelOf(picture, x1, y0), pixelOf(picture, x0, y1), pixelOf(picture, x1, y1) };
+        const weights = [4]f32{ (1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty };
+        // Mixed with their coverage, so a clear pixel's colour is none.
+        var sums = [4]f32{ 0, 0, 0, 0 };
+        for (corners, weights) |p, wt| {
+            const a: f32 = @floatFromInt(p >> 24);
+            sums[3] += a * wt;
+            sums[0] += @as(f32, @floatFromInt((p >> 16) & 0xFF)) * a * wt;
+            sums[1] += @as(f32, @floatFromInt((p >> 8) & 0xFF)) * a * wt;
+            sums[2] += @as(f32, @floatFromInt(p & 0xFF)) * a * wt;
+        }
+        if (sums[3] < 0.5) return 0;
+        const channel = struct {
+            fn of(v: f32) u32 {
+                return @intFromFloat(std.math.clamp(@round(v), 0, 255));
+            }
+        }.of;
+        return channel(sums[3]) << 24 | channel(sums[0] / sums[3]) << 16 | channel(sums[1] / sums[3]) << 8 | channel(sums[2] / sums[3]);
+    }
+
+    fn pixelOf(picture: *const pictures.Picture, x: i32, y: i32) u32 {
+        const at = picture.rgba[(@as(usize, @intCast(y)) * picture.width + @as(usize, @intCast(x))) * 4 ..][0..4];
+        return @as(u32, at[3]) << 24 | @as(u32, at[0]) << 16 | @as(u32, at[1]) << 8 | at[2];
+    }
+
+    /// `picture` scaled into the box from (`left`, `top`) to (`right`,
+    /// `bottom`).
+    fn scaled(r: *Raster, picture: *const pictures.Picture, left: i32, top: i32, right: i32, bottom: i32, smooth: bool) void {
+        if (right <= left or bottom <= top) return;
+        const across = @as(f32, @floatFromInt(picture.width)) / @as(f32, @floatFromInt(right - left));
+        const down = @as(f32, @floatFromInt(picture.height)) / @as(f32, @floatFromInt(bottom - top));
+        const x0 = @max(left, r.clip[0]);
+        const x1 = @min(right, r.clip[2]);
+        const y0 = @max(top, r.clip[1]);
+        const y1 = @min(bottom, r.clip[3]);
+        var y = y0;
+        while (y < y1) : (y += 1) {
+            var x = x0;
+            while (x < x1) : (x += 1) {
+                const fx = (@as(f32, @floatFromInt(x - left)) + 0.5) * across;
+                const fy = (@as(f32, @floatFromInt(y - top)) + 0.5) * down;
+                r.blend(@as(usize, @intCast(y)) * r.width + @as(usize, @intCast(x)), sample(picture, fx, fy, smooth));
+            }
+        }
+    }
+
+    /// A background's copies of `picture` within the box from (`left`,
+    /// `top`) to (`right`, `bottom`), `tile` in 64ths of the page's
+    /// pixels.
+    fn tiled(r: *Raster, picture: *const pictures.Picture, left: i32, top: i32, right: i32, bottom: i32, tile: paint.Tile, smooth: bool) void {
+        if (tile.width <= 0 or tile.height <= 0) return;
+        const x0 = @max(left, r.clip[0]);
+        const x1 = @min(right, r.clip[2]);
+        const y0 = @max(top, r.clip[1]);
+        const y1 = @min(bottom, r.clip[3]);
+        var y = y0;
+        while (y < y1) : (y += 1) {
+            var ry: i64 = @as(i64, y) * unit + unit / 2 - tile.y;
+            if (tile.step_y > 0) ry = @mod(ry, tile.step_y);
+            if (ry < 0 or ry >= tile.height) continue;
+            var x = x0;
+            while (x < x1) : (x += 1) {
+                var rx: i64 = @as(i64, x) * unit + unit / 2 - tile.x;
+                if (tile.step_x > 0) rx = @mod(rx, tile.step_x);
+                if (rx < 0 or rx >= tile.width) continue;
+                const fx = @as(f32, @floatFromInt(rx)) * @as(f32, @floatFromInt(picture.width)) / @as(f32, @floatFromInt(tile.width));
+                const fy = @as(f32, @floatFromInt(ry)) * @as(f32, @floatFromInt(picture.height)) / @as(f32, @floatFromInt(tile.height));
+                r.blend(@as(usize, @intCast(y)) * r.width + @as(usize, @intCast(x)), sample(picture, fx, fy, smooth));
+            }
+        }
+    }
+};
+
+/// 64ths of a pixel as the whole pixel an edge falls on, the half up:
+/// html.library's `pixels`.
+fn pixels(v: i32) i32 {
+    return @divFloor(v +| unit / 2, unit);
+}
+
+/// The page's display list drawn as `DrawPage` draws it.
+fn drawList(r: *Raster, fonts: *Fonts, items: []const paint.Item) void {
+    r.depth = 0;
+    r.beyond = 0;
+    r.clip = .{ 0, 0, @intCast(r.width), @intCast(r.height) };
+    defer while (r.depth > 0) r.popClip();
+    // The viewport is never scrolled here.
+    var shifts = paint.Shifts{ .viewport = .{ 0, 0, @as(i32, @intCast(r.width)) * unit, @as(i32, @intCast(r.height)) * unit } };
+    for (items) |item_in| {
+        if (shifts.take(&item_in)) continue;
+        var item = item_in;
+        item.x +|= shifts.x;
+        item.y +|= shifts.y;
+        item.baseline +|= shifts.y;
+        item.tile.x +|= shifts.x;
+        item.tile.y +|= shifts.y;
+        if (item.kind == .thumb) {
+            const a = paint.thumbOf(&item_in) orelse continue;
+            r.fillRect(pixels(a.x + shifts.x), pixels(a.y + shifts.y), pixels(a.x + shifts.x + a.width), pixels(a.y + shifts.y + a.height), item.colour);
+            continue;
+        }
+        const left = pixels(item.x);
+        const top = pixels(item.y);
+        const right = pixels(item.x +| item.width);
+        const bottom = pixels(item.y +| item.height);
+        switch (item.kind) {
+            .rect => r.fillRect(left, top, right, bottom, item.colour),
+            .text => {
+                const handle = item.font orelse continue;
+                // A run read from right to left from its right end.
+                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl);
+            },
+            .picture => {
+                const handle = item.picture orelse continue;
+                r.scaled(@ptrCast(@alignCast(handle)), left, top, right, bottom, item.smooth);
+            },
+            .tiles => {
+                const handle = item.picture orelse continue;
+                r.tiled(@ptrCast(@alignCast(handle)), left, top, right, bottom, item.tile, item.smooth);
+            },
+            .clip => r.pushClip(left, top, right, bottom),
+            .unclip => r.popClip(),
+            .scroll, .fixed, .sticky, .unshift, .thumb => {},
+        }
+    }
+}
+
+// --- what a page names ----------------------------------------------------------------
+
+/// What the pages are read in.
+const Context = struct {
+    io: Io,
+    /// The checkout.
+    root: []const u8,
+    fonts: Fonts = .{},
+    /// The page being drawn: its path from the top of the checkout.
+    page: []const u8 = "/",
+    width: u32 = view_width,
+    height: u32 = view_height,
+    /// Where the pictures of the tests go: --out.
+    out: ?[]const u8 = null,
+    time: i32 = default_time,
+    /// `--boxes`: the boxes of a page drawn printed.
+    boxes: bool = false,
+
+    /// The file at `path`, from the top of the checkout.
+    fn read(ctx: *Context, path: []const u8) ?[]u8 {
+        var room: [most_path * 2]u8 = undefined;
+        const full = std.fmt.bufPrint(&room, "{s}{s}", .{ ctx.root, path }) catch return null;
+        return Io.Dir.cwd().readFileAlloc(ctx.io, full, gpa, .limited(64 << 20)) catch null;
+    }
+
+    /// `address` read against `base` - itself read against the page's own
+    /// address - as a path from the top of the checkout, into `into`;
+    /// null for one that is not in it.
+    fn locate(ctx: *Context, address: []const u8, base: ?[]const u8, into: []u8) ?[]const u8 {
+        var based_room: [most_path]u8 = undefined;
+        var dir = dirOf(ctx.page);
+        if (base) |b| {
+            if (locateIn(dir, b, &based_room)) |based| dir = dirOf(based);
+        }
+        return locateIn(dir, address, into);
+    }
+
+    fn fetcher(ctx: *Context) page_mod.Fetch {
+        return .{ .context = ctx, .fetch = fetch, .release = release, .resolve = resolve };
+    }
+
+    fn fetch(context: *anyopaque, address: []const u8, base: ?[]const u8) ?[]const u8 {
+        const ctx: *Context = @ptrCast(@alignCast(context));
+        if (dataBytes(address)) |bytes| return bytes;
+        var room: [most_path]u8 = undefined;
+        const path = ctx.locate(address, base, &room) orelse return null;
+        return ctx.read(path);
+    }
+
+    fn release(_: *anyopaque, bytes: []const u8) void {
+        gpa.free(bytes);
+    }
+
+    fn resolve(context: *anyopaque, address: []const u8, base: ?[]const u8, into: []u8) ?[:0]const u8 {
+        const ctx: *Context = @ptrCast(@alignCast(context));
+        if (into.len < 2) return null;
+        const path = ctx.locate(address, base, into[0 .. into.len - 1]) orelse return null;
+        into[path.len] = 0;
+        return into[0..path.len :0];
+    }
+
+    fn pictureSeam(ctx: *Context) seam.Pictures {
+        return .{ .context = ctx, .vtable = &.{ .open = openPicture, .close = closePicture } };
+    }
+
+    fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size: *seam.Pictures.Size) ?*anyopaque {
+        const ctx: *Context = @ptrCast(@alignCast(context));
+        const bytes = dataBytes(address) orelse blk: {
+            var room: [most_path]u8 = undefined;
+            const path = ctx.locate(address, base, &room) orelse return null;
+            break :blk ctx.read(path) orelse return null;
+        };
+        defer gpa.free(bytes);
+        const picture = pictures.read(gpa, bytes) orelse return null;
+        if (picture.width == 0 or picture.height == 0) {
+            gpa.free(picture.rgba);
+            return null;
+        }
+        const held = gpa.create(pictures.Picture) catch {
+            gpa.free(picture.rgba);
+            return null;
+        };
+        held.* = picture;
+        size.* = .{ .width = @as(i32, @intCast(picture.width)) * unit, .height = @as(i32, @intCast(picture.height)) * unit };
+        return held;
+    }
+
+    fn closePicture(_: *anyopaque, handle: *anyopaque) void {
+        const held: *pictures.Picture = @ptrCast(@alignCast(handle));
+        gpa.free(held.rgba);
+        gpa.destroy(held);
+    }
+};
+
+/// The directory of a path, with its slash.
+fn dirOf(path: []const u8) []const u8 {
+    const slash = mem.lastIndexOfScalar(u8, path, '/') orelse return "/";
+    return path[0 .. slash + 1];
+}
+
+/// `written` read against the directory `dir`, both from the top of the
+/// checkout, into `into`: an address with a scheme only when it is
+/// http's, its host left out; the query and the fragment left out.
+fn locateIn(dir: []const u8, written: []const u8, into: []u8) ?[]const u8 {
+    var address = mem.trim(u8, written, " \t\n\r\x0C");
+    if (mem.indexOfAny(u8, address, "?#")) |cut| address = address[0..cut];
+    if (address.len == 0) return null;
+    var joined: [most_path]u8 = undefined;
+    const path = if (schemeEnd(address)) |colon| blk: {
+        const scheme = address[0..colon];
+        if (!ascii.eqlIgnoreCase(scheme, "http") and !ascii.eqlIgnoreCase(scheme, "https")) return null;
+        break :blk afterHost(address[colon + 1 ..]) orelse return null;
+    } else if (mem.startsWith(u8, address, "//"))
+        afterHost(address) orelse return null
+    else if (address[0] == '/')
+        address
+    else blk: {
+        if (dir.len + address.len > joined.len) return null;
+        @memcpy(joined[0..dir.len], dir);
+        @memcpy(joined[dir.len..][0..address.len], address);
+        break :blk joined[0 .. dir.len + address.len];
+    };
+    return normalized(path, into);
+}
+
+/// Where the path starts in `//host/path`.
+fn afterHost(rest: []const u8) ?[]const u8 {
+    if (!mem.startsWith(u8, rest, "//")) return null;
+    const slash = mem.indexOfScalar(u8, rest[2..], '/') orelse return null;
+    return rest[2 + slash ..];
+}
+
+/// Where an address's scheme ends, at its colon.
+fn schemeEnd(address: []const u8) ?usize {
+    if (address.len == 0 or !ascii.isAlphabetic(address[0])) return null;
+    for (address[1..], 1..) |c, i| {
+        if (c == ':') return i;
+        if (!ascii.isAlphanumeric(c) and c != '+' and c != '-' and c != '.') return null;
+    }
+    return null;
+}
+
+/// `path` with its `.` and `..` taken out - none above the top - and its
+/// `%XX` decoded, into `into`.
+fn normalized(path: []const u8, into: []u8) ?[]const u8 {
+    var n: usize = 0;
+    var parts = mem.tokenizeAny(u8, path, "/\\");
+    const directory = path.len > 0 and (path[path.len - 1] == '/' or path[path.len - 1] == '\\');
+    var part_room: [most_path]u8 = undefined;
+    while (parts.next()) |written| {
+        const part = percentDecoded(written, &part_room) orelse return null;
+        if (mem.eql(u8, part, ".")) continue;
+        if (mem.eql(u8, part, "..")) {
+            n = mem.lastIndexOfScalar(u8, into[0..n], '/') orelse 0;
+            continue;
+        }
+        if (n + 1 + part.len > into.len) return null;
+        into[n] = '/';
+        @memcpy(into[n + 1 ..][0..part.len], part);
+        n += 1 + part.len;
+    }
+    if (n == 0 or directory) {
+        if (n + 1 > into.len) return null;
+        into[n] = '/';
+        n += 1;
+    }
+    return into[0..n];
+}
+
+fn percentDecoded(text: []const u8, into: []u8) ?[]const u8 {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) : (n += 1) {
+        if (n >= into.len) return null;
+        if (text[i] == '%' and i + 2 < text.len) {
+            if (std.fmt.parseInt(u8, text[i + 1 .. i + 3], 16)) |byte| {
+                into[n] = byte;
+                i += 3;
+                continue;
+            } else |_| {}
+        }
+        into[n] = text[i];
+        i += 1;
+    }
+    return into[0..n];
+}
+
+/// A `data:` address's bytes, decoded; null for another address.
+fn dataBytes(address: []const u8) ?[]u8 {
+    const trimmed = mem.trim(u8, address, " \t\n\r\x0C");
+    if (trimmed.len < 5 or !ascii.eqlIgnoreCase(trimmed[0..5], "data:")) return null;
+    const comma = mem.indexOfScalar(u8, trimmed, ',') orelse return null;
+    const head = mem.trim(u8, trimmed[5..comma], " ");
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(gpa);
+    var i: usize = comma + 1;
+    while (i < trimmed.len) {
+        if (trimmed[i] == '%' and i + 2 < trimmed.len) {
+            if (std.fmt.parseInt(u8, trimmed[i + 1 .. i + 3], 16)) |byte| {
+                body.append(gpa, byte) catch return null;
+                i += 3;
+                continue;
+            } else |_| {}
+        }
+        body.append(gpa, trimmed[i]) catch return null;
+        i += 1;
+    }
+    if (head.len >= 7 and ascii.eqlIgnoreCase(head[head.len - 7 ..], ";base64")) {
+        var clean: std.ArrayList(u8) = .empty;
+        defer clean.deinit(gpa);
+        for (body.items) |c| {
+            if (!ascii.isWhitespace(c)) clean.append(gpa, c) catch return null;
+        }
+        while (clean.items.len % 4 != 0) clean.append(gpa, '=') catch return null;
+        const decoder = std.base64.standard.Decoder;
+        const size = decoder.calcSizeForSlice(clean.items) catch return null;
+        const out = gpa.alloc(u8, size) catch return null;
+        decoder.decode(out, clean.items) catch {
+            gpa.free(out);
+            return null;
+        };
+        return out;
+    }
+    return body.toOwnedSlice(gpa) catch null;
+}
+
+// --- a page drawn ---------------------------------------------------------------------
+
+fn isXml(path: []const u8) bool {
+    return mem.endsWith(u8, path, ".xht") or mem.endsWith(u8, path, ".xhtml") or mem.endsWith(u8, path, ".xml");
+}
+
+fn isPage(path: []const u8) bool {
+    return isXml(path) or mem.endsWith(u8, path, ".html") or mem.endsWith(u8, path, ".htm");
+}
+
+/// `doc`, the page at `path`, laid out and drawn into `r`.
+fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
+    ctx.page = path;
+    var styler = Styler{};
+    const page = try page_mod.Page.create(page_memory, &doc.public, .{
+        .styler = styler.styler(),
+        .fonts = ctx.fonts.fonts(),
+        .settings = .{ .font_hook = &ctx.fonts.hook },
+        .fetch = ctx.fetcher(),
+        .pictures = ctx.pictureSeam(),
+    });
+    defer page.destroy();
+    try page.layOut(r.width, r.height);
+    @memset(r.pens, 0xFFFFFFFF);
+    drawList(r, &ctx.fonts, page.display.items());
+    if (ctx.boxes) {
+        if (page.root) |root| dumpBox(root, root.x, root.y, 0);
+    }
+}
+
+/// A box and those in it, a line each, its place on the page in pixels:
+/// `--boxes`.
+fn dumpBox(b: *const html.page_box.Box, x: i32, y: i32, depth: usize) void {
+    var name: []const u8 = "";
+    if (b.node) |n| {
+        if (n.kind == tree.ELEMENT) name = tree.nameOf(n);
+    }
+    const px = struct {
+        fn of(v: i32) f64 {
+            return @as(f64, @floatFromInt(v)) / 64;
+        }
+    }.of;
+    std.debug.print("{[pad]s}{[kind]s}{[part]s} {[name]s}{[anon]s} {[x]d:.2},{[y]d:.2} {[w]d:.2}x{[h]d:.2}", .{
+        .pad = ("                                                                ")[0..@min(64, depth * 2)],
+        .kind = @tagName(b.kind),
+        .part = if (b.part == .none) "" else @tagName(b.part),
+        .name = name,
+        .anon = if (b.flags.anonymous) " anon" else "",
+        .x = px(x),
+        .y = px(y),
+        .w = px(b.width),
+        .h = px(b.height),
+    });
+    if (b.kind == .text) std.debug.print(" \"{s}\"", .{b.text[b.text_from..@min(b.text.len, b.text_from + 30)]});
+    if (b.lines) |ls| std.debug.print(" lines={d}", .{ls.lines.len});
+    std.debug.print("\n", .{});
+    if (b.kind == .text) return;
+    var c = b.first;
+    while (c) |k| : (c = k.next) {
+        if (k.kind == .block or k.kind == .inline_block) dumpBox(k, x + k.x, y + k.y, depth + 1) else dumpBox(k, x, y, depth + 1);
+    }
+}
+
+/// What a page says of itself as a test.
+const Marks = struct {
+    matches: [8][]const u8 = undefined,
+    match_count: usize = 0,
+    mismatches: [8][]const u8 = undefined,
+    mismatch_count: usize = 0,
+    fuzzy: [8][]const u8 = undefined,
+    fuzzy_count: usize = 0,
+    /// It has a script.
+    scripted: bool = false,
+    /// Its root waits for a script: `reftest-wait`.
+    waits: bool = false,
+    /// What its scripts say, as a check-layout test's.
+    calls: Calls = .{},
+};
+
+/// The node after `n` in the tree under `top`, in document order.
+fn nextNode(n: *const Node, top: *const Node) ?*Node {
+    if (n.first) |child| return child;
+    var at: *const Node = n;
+    while (at != top) {
+        if (at.next) |sibling| return sibling;
+        at = at.parent orelse return null;
+    }
+    return null;
+}
+
+fn hasWord(list: []const u8, word: []const u8) bool {
+    var words = mem.tokenizeAny(u8, list, " \t\n\r\x0C");
+    while (words.next()) |w| {
+        if (ascii.eqlIgnoreCase(w, word)) return true;
+    }
+    return false;
+}
+
+fn marksOf(doc: *tree.Doc) Marks {
+    var m = Marks{};
+    const top = doc.public.node;
+    var at = nextNode(top, top);
+    while (at) |n| : (at = nextNode(n, top)) {
+        if (n.kind != tree.ELEMENT) continue;
+        const name = if (n.name) |nm| mem.span(nm) else "";
+        if (ascii.eqlIgnoreCase(name, "script")) {
+            m.scripted = true;
+            if (tree.attributeValue(n, "src")) |src| {
+                m.calls.source(src);
+            } else if (scriptText(n)) |text| {
+                m.calls.read(text, false);
+            } else m.calls.foreign = true;
+        }
+        if (tree.attributeValue(n, "onload")) |handler| m.calls.read(handler, true);
+        if (tree.isHtml(n, .link)) {
+            const rel = tree.attributeValue(n, "rel") orelse continue;
+            const href = tree.attributeValue(n, "href") orelse continue;
+            if (hasWord(rel, "match") and m.match_count < m.matches.len) {
+                m.matches[m.match_count] = href;
+                m.match_count += 1;
+            }
+            if (hasWord(rel, "mismatch") and m.mismatch_count < m.mismatches.len) {
+                m.mismatches[m.mismatch_count] = href;
+                m.mismatch_count += 1;
+            }
+        } else if (tree.isHtml(n, .meta)) {
+            const meta_name = tree.attributeValue(n, "name") orelse continue;
+            if (!ascii.eqlIgnoreCase(meta_name, "fuzzy")) continue;
+            const content = tree.attributeValue(n, "content") orelse continue;
+            if (m.fuzzy_count < m.fuzzy.len) {
+                m.fuzzy[m.fuzzy_count] = content;
+                m.fuzzy_count += 1;
+            }
+        }
+    }
+    if (doc.public.root) |root| {
+        if (tree.attributeValue(root, "class")) |class| m.waits = hasWord(class, "reftest-wait");
+    }
+    return m;
+}
+
+// --- comparing ------------------------------------------------------------------------
+
+/// How far two drawings are apart: the pixels that differ, and the most
+/// a channel of one does.
+const Difference = struct { pixels: u32 = 0, largest: u32 = 0 };
+
+fn differenceOf(a: []const u32, b: []const u32) Difference {
+    var d = Difference{};
+    for (a, b) |x, y| {
+        if (x == y) continue;
+        d.pixels += 1;
+        inline for (.{ 0, 8, 16, 24 }) |shift| {
+            const p: i32 = @intCast((x >> shift) & 0xFF);
+            const q: i32 = @intCast((y >> shift) & 0xFF);
+            d.largest = @max(d.largest, @abs(p - q));
+        }
+    }
+    return d;
+}
+
+/// What a `<meta name="fuzzy">` allows: the most a channel may differ
+/// and how many pixels may, each from and to.
+const Fuzzy = struct {
+    channel: [2]u32 = .{ 0, 0 },
+    pixels: [2]u32 = .{ 0, 0 },
+
+    fn allows(f: Fuzzy, d: Difference) bool {
+        if (d.pixels == 0) return true;
+        return d.largest >= f.channel[0] and d.largest <= f.channel[1] and d.pixels >= f.pixels[0] and d.pixels <= f.pixels[1];
+    }
+};
+
+/// A fuzzy's content - `[reference:]maxDifference=A[-B];totalPixels=C[-D]`,
+/// or the two ranges alone - and the reference it is for, if it names one.
+fn fuzzyOf(content: []const u8) ?struct { fuzzy: Fuzzy, reference: ?[]const u8 } {
+    var text = mem.trim(u8, content, " \t\n\r");
+    var reference: ?[]const u8 = null;
+    if (mem.lastIndexOfScalar(u8, text, ':')) |colon| {
+        reference = mem.trim(u8, text[0..colon], " ");
+        text = text[colon + 1 ..];
+    }
+    var f = Fuzzy{};
+    var parts = mem.splitScalar(u8, text, ';');
+    var index: usize = 0;
+    while (parts.next()) |raw| : (index += 1) {
+        const part = mem.trim(u8, raw, " ");
+        var value = part;
+        var which = index;
+        if (mem.indexOfScalar(u8, part, '=')) |eq| {
+            const key = mem.trim(u8, part[0..eq], " ");
+            value = mem.trim(u8, part[eq + 1 ..], " ");
+            if (ascii.eqlIgnoreCase(key, "maxDifference")) which = 0 else if (ascii.eqlIgnoreCase(key, "totalPixels")) which = 1 else return null;
+        }
+        const range = rangeOf(value) orelse return null;
+        switch (which) {
+            0 => f.channel = range,
+            1 => f.pixels = range,
+            else => return null,
+        }
+    }
+    return .{ .fuzzy = f, .reference = reference };
+}
+
+fn rangeOf(text: []const u8) ?[2]u32 {
+    if (mem.indexOfScalar(u8, text, '-')) |dash| {
+        const from = std.fmt.parseInt(u32, mem.trim(u8, text[0..dash], " "), 10) catch return null;
+        const to = std.fmt.parseInt(u32, mem.trim(u8, text[dash + 1 ..], " "), 10) catch return null;
+        return .{ from, to };
+    }
+    const only = std.fmt.parseInt(u32, text, 10) catch return null;
+    return .{ only, only };
+}
+
+// --- a test ---------------------------------------------------------------------------
+
+const Verdict = enum(u8) { none, pass, fail, skip, crash, timeout, @"error" };
+
+/// What a test's process answers, through a pipe.
+const Outcome = extern struct {
+    verdict: Verdict = .none,
+    pixels: u32 = 0,
+    largest: u32 = 0,
+    why_len: u32 = 0,
+    why: [160]u8 = undefined,
+
+    fn of(verdict: Verdict, why: []const u8) Outcome {
+        var o = Outcome{ .verdict = verdict };
+        o.say(why);
+        return o;
+    }
+
+    fn say(o: *Outcome, why: []const u8) void {
+        const n = @min(why.len, o.why.len);
+        @memcpy(o.why[0..n], why[0..n]);
+        o.why_len = @intCast(n);
+        for (o.why[0..n]) |*c| {
+            if (c.* == '\n' or c.* == '\r') c.* = ' ';
+        }
+    }
+
+    fn reason(o: *const Outcome) []const u8 {
+        return o.why[0..o.why_len];
+    }
+};
+
+/// The test at `path`, from the top of the checkout.
+fn runTest(ctx: *Context, path: []const u8) Outcome {
+    const name = std.fs.path.basename(path);
+    const bytes = ctx.read(path) orelse return .of(.@"error", "not read");
+    defer gpa.free(bytes);
+    const parsed = parse.parse(page_memory, bytes, .{ .xml = isXml(path) }) catch return .of(.@"error", "not parsed");
+    const doc = parsed.doc;
+    defer doc.destroy();
+    const marks = marksOf(doc);
+    // A page that names no reference: a check-layout test, or none.
+    const checks = marks.match_count + marks.mismatch_count == 0;
+    if (checks and !marks.calls.loaded) return .{};
+    if (mem.indexOf(u8, name, "-manual") != null) return .of(.skip, "manual");
+    if (mem.indexOf(u8, name, ".sub.") != null) return .of(.skip, "sub");
+    if (mem.indexOf(u8, name, "-print") != null or mem.indexOf(u8, path, "/print/") != null) return .of(.skip, "print");
+    if (checks) {
+        if (!marks.calls.runs()) return .of(.skip, "script");
+        return checkLayout(ctx, doc, path, &marks.calls);
+    }
+    if (marks.waits) return .of(.skip, "reftest-wait");
+    if (marks.scripted) return .of(.skip, "script");
+
+    var drawn = Raster.init(ctx.width, ctx.height) catch return .of(.@"error", "no memory");
+    defer drawn.deinit();
+    drawDoc(ctx, doc, path, &drawn) catch |e| return .of(.@"error", @errorName(e));
+    var reference = Raster.init(ctx.width, ctx.height) catch return .of(.@"error", "no memory");
+    defer reference.deinit();
+
+    var outcome = Outcome{ .verdict = .pass };
+    // Drawn as one of the pages it matches: the first it is unlike kept
+    // to be told where it is like none.
+    var matched = marks.match_count == 0;
+    var missed = Outcome{ .verdict = .pass };
+    var shown = false;
+    var room: [most_path]u8 = undefined;
+    for (0..marks.match_count + marks.mismatch_count) |i| {
+        const matches = i < marks.match_count;
+        const href = if (matches) marks.matches[i] else marks.mismatches[i - marks.match_count];
+        ctx.page = path;
+        const ref_path = if (ascii.eqlIgnoreCase(mem.trim(u8, href, " "), "about:blank"))
+            "about:blank"
+        else
+            ctx.locate(href, null, &room) orelse return .of(.skip, "reference not in the checkout");
+        if (!mem.eql(u8, ref_path, "about:blank") and !isPage(ref_path)) return .of(.skip, "reference not a page");
+        const kept_ref = gpa.dupe(u8, ref_path) catch return .of(.@"error", "no memory");
+        defer gpa.free(kept_ref);
+        const ref_bytes = if (mem.eql(u8, kept_ref, "about:blank")) gpa.dupe(u8, "") catch return .of(.@"error", "no memory") else ctx.read(kept_ref) orelse return .of(.@"error", "reference not read");
+        defer gpa.free(ref_bytes);
+        const ref_parsed = parse.parse(page_memory, ref_bytes, .{ .xml = isXml(kept_ref) }) catch return .of(.@"error", "reference not parsed");
+        defer ref_parsed.doc.destroy();
+        const ref_marks = marksOf(ref_parsed.doc);
+        if (ref_marks.scripted or ref_marks.waits) return .of(.skip, "script in the reference");
+        drawDoc(ctx, ref_parsed.doc, if (mem.eql(u8, kept_ref, "about:blank")) path else kept_ref, &reference) catch |e| return .of(.@"error", @errorName(e));
+        // The fuzziness for this reference.
+        var fuzzy = Fuzzy{};
+        for (marks.fuzzy[0..marks.fuzzy_count]) |content| {
+            const read = fuzzyOf(content) orelse continue;
+            if (read.reference) |named| {
+                var named_room: [most_path]u8 = undefined;
+                ctx.page = path;
+                const named_path = ctx.locate(named, null, &named_room) orelse continue;
+                if (!mem.eql(u8, named_path, kept_ref)) continue;
+            }
+            fuzzy = read.fuzzy;
+        }
+        const d = differenceOf(drawn.pens, reference.pens);
+        const same = fuzzy.allows(d);
+        if (matches and same and !matched) {
+            matched = true;
+            if (ctx.out) |out| {
+                showPair(ctx, out, name, &drawn, &reference);
+                shown = true;
+            }
+        } else if (matches and !same and !matched and missed.verdict == .pass) {
+            missed = .{ .verdict = .fail, .pixels = d.pixels, .largest = d.largest };
+            var why_room: [200]u8 = undefined;
+            missed.say(std.fmt.bufPrint(&why_room, "unlike {s}", .{std.fs.path.basename(kept_ref)}) catch "");
+            if (ctx.out) |out| {
+                showPair(ctx, out, name, &drawn, &reference);
+                shown = true;
+            }
+        } else if (!matches and same and outcome.verdict == .pass) {
+            outcome = .{ .verdict = .fail, .pixels = d.pixels, .largest = d.largest };
+            var why_room: [200]u8 = undefined;
+            outcome.say(std.fmt.bufPrint(&why_room, "like {s}", .{std.fs.path.basename(kept_ref)}) catch "");
+            if (ctx.out) |out| {
+                showPair(ctx, out, name, &drawn, &reference);
+                shown = true;
+            }
+        }
+        if (i == 0 and ctx.out != null and !shown) {
+            // The first reference, shown where the test passes too.
+            if (ctx.out) |out| showPair(ctx, out, name, &drawn, &reference);
+        }
+    }
+    if (outcome.verdict == .pass and !matched) return missed;
+    return outcome;
+}
+
+/// The test, the reference and where they differ, side by side, as
+/// `out`/`name`.png.
+fn showPair(ctx: *Context, out: []const u8, name: []const u8, drawn: *const Raster, reference: *const Raster) void {
+    const w = drawn.width;
+    const h = drawn.height;
+    const rgba = gpa.alloc(u8, @as(usize, w) * 3 * h * 4) catch return;
+    defer gpa.free(rgba);
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const a = drawn.pens[y * w + x];
+            const b = reference.pens[y * w + x];
+            const diff: u32 = if (a == b) 0xFFFFFFFF else 0xFFFF0000;
+            for ([3]u32{ a, b, diff }, 0..) |p, panel| {
+                const at = rgba[((y * w * 3) + panel * w + x) * 4 ..][0..4];
+                at.* = .{ @truncate(p >> 16), @truncate(p >> 8), @truncate(p), 0xFF };
+            }
+        }
+    }
+    var path_room: [most_path]u8 = undefined;
+    const png = std.fmt.bufPrint(&path_room, "{s}/{s}.png", .{ out, name }) catch return;
+    pictures.writePng(gpa, ctx.io, png, w * 3, h, rgba) catch {};
+}
+
+/// The test at `path` run in a process of its own: its verdict, or how
+/// its process ended.
+fn runIsolated(ctx: *Context, path: []const u8) Outcome {
+    var answer: [2]i32 = undefined;
+    var errors: [2]i32 = undefined;
+    if (linux.errno(linux.pipe(&answer)) != .SUCCESS) fatal("no pipe", .{});
+    if (linux.errno(linux.pipe(&errors)) != .SUCCESS) fatal("no pipe", .{});
+    const forked = linux.fork();
+    if (linux.errno(forked) != .SUCCESS) fatal("no fork", .{});
+    if (forked == 0) {
+        _ = linux.close(answer[0]);
+        _ = linux.close(errors[0]);
+        _ = linux.dup2(errors[1], 2);
+        const outcome = runTest(ctx, path);
+        const bytes = mem.asBytes(&outcome);
+        _ = linux.write(answer[1], bytes.ptr, bytes.len);
+        linux.exit_group(0);
+    }
+    const pid: linux.pid_t = @intCast(forked);
+    _ = linux.close(answer[1]);
+    _ = linux.close(errors[1]);
+    defer _ = linux.close(answer[0]);
+    defer _ = linux.close(errors[0]);
+    var outcome: Outcome = .{};
+    var got: usize = 0;
+    var waiting = [1]posix.pollfd{.{ .fd = answer[0], .events = posix.POLL.IN, .revents = 0 }};
+    const ready = posix.poll(&waiting, ctx.time) catch 0;
+    if (ready == 0) {
+        _ = linux.kill(pid, .KILL);
+        var status: u32 = 0;
+        _ = linux.waitpid(pid, &status, 0);
+        return .of(.timeout, "");
+    }
+    const into = mem.asBytes(&outcome);
+    while (got < into.len) {
+        const n = linux.read(answer[0], into[got..].ptr, into.len - got);
+        if (linux.errno(n) != .SUCCESS or n == 0) break;
+        got += n;
+    }
+    var status: u32 = 0;
+    _ = linux.waitpid(pid, &status, 0);
+    if (got == into.len) return outcome;
+    // It ended without an answer: what it said as it did.
+    var said: [8192]u8 = undefined;
+    var said_len: usize = 0;
+    while (said_len < said.len) {
+        const n = linux.read(errors[0], said[said_len..].ptr, said.len - said_len);
+        if (linux.errno(n) != .SUCCESS or n == 0) break;
+        said_len += n;
+    }
+    var why: [200]u8 = undefined;
+    return .of(.crash, crashReason(said[0..said_len], &why));
+}
+
+/// A panic's message and the first place of its trace outside the
+/// standard library, as `message @ file.zig:line in function`, into
+/// `room`.
+fn crashReason(said: []const u8, room: []u8) []const u8 {
+    var message: []const u8 = "";
+    var lines = mem.splitScalar(u8, said, '\n');
+    while (lines.next()) |line| {
+        if (message.len == 0) {
+            if (mem.indexOf(u8, line, "panic: ")) |at| message = line[at + "panic: ".len ..];
+            continue;
+        }
+        // `/path/file.zig:12:34: 0x... in function (htmlcompare)`
+        if (mem.indexOf(u8, line, "/lib/std/") != null) continue;
+        const zig = mem.indexOf(u8, line, ".zig:") orelse continue;
+        const in = mem.indexOf(u8, line, " in ") orelse continue;
+        const start = if (mem.lastIndexOfScalar(u8, line[0..zig], '/')) |slash| slash + 1 else 0;
+        var end = zig + ".zig:".len;
+        while (end < line.len and ascii.isDigit(line[end])) end += 1;
+        const function = line[in + " in ".len ..];
+        const function_end = mem.indexOfScalar(u8, function, ' ') orelse function.len;
+        return std.fmt.bufPrint(room, "{s} @ {s} in {s}", .{ message[0..@min(message.len, 60)], line[start..end], function[0..function_end] }) catch message;
+    }
+    if (message.len == 0) return "no answer";
+    return std.fmt.bufPrint(room, "{s}", .{message[0..@min(message.len, 100)]}) catch "";
+}
+
+// --- the layout a page checks ---------------------------------------------------------
+
+/// The `data-*` attributes check-layout-th.js reads, and the one it lets
+/// be (`anchor_polyfill`). Any other but a `data-test*` one fails the
+/// test: the script takes it for a typo.
+const Key = enum {
+    anchor_polyfill,
+    width,
+    height,
+    offset_x,
+    offset_y,
+    client_width,
+    client_height,
+    scroll_width,
+    scroll_height,
+    rect_width,
+    rect_height,
+    total_x,
+    total_y,
+    display,
+    padding_top,
+    padding_bottom,
+    padding_left,
+    padding_right,
+    margin_top,
+    margin_bottom,
+    margin_left,
+    margin_right,
+
+    const names = [_][]const u8{
+        "data-anchor-polyfill",
+        "data-expected-width",
+        "data-expected-height",
+        "data-offset-x",
+        "data-offset-y",
+        "data-expected-client-width",
+        "data-expected-client-height",
+        "data-expected-scroll-width",
+        "data-expected-scroll-height",
+        "data-expected-bounding-client-rect-width",
+        "data-expected-bounding-client-rect-height",
+        "data-total-x",
+        "data-total-y",
+        "data-expected-display",
+        "data-expected-padding-top",
+        "data-expected-padding-bottom",
+        "data-expected-padding-left",
+        "data-expected-padding-right",
+        "data-expected-margin-top",
+        "data-expected-margin-bottom",
+        "data-expected-margin-left",
+        "data-expected-margin-right",
+    };
+
+    fn of(name: []const u8) ?Key {
+        for (names, 0..) |n, i| {
+            if (mem.eql(u8, n, name)) return @enumFromInt(i);
+        }
+        return null;
+    }
+};
+
+/// What a page's scripts say, read as a check-layout test's: the
+/// selector lists its `checkLayout()` calls name. No script is run: a
+/// page whose scripts do more than call it on load - change the page
+/// first, wait for a frame, load a script the tool does not know - is
+/// `foreign`.
+const Calls = struct {
+    /// It loads check-layout-th.js.
+    loaded: bool = false,
+    lists: [16][]const u8 = undefined,
+    count: usize = 0,
+    /// The functions its scripts define that do nothing but call
+    /// `checkLayout()`, and those an `onload` calls.
+    defined: [4][]const u8 = undefined,
+    defined_count: usize = 0,
+    called: [4][]const u8 = undefined,
+    called_count: usize = 0,
+    foreign: bool = false,
+
+    /// Whether the page is a check-layout test that can be run.
+    fn runs(c: *const Calls) bool {
+        if (!c.loaded or c.foreign or c.count == 0) return false;
+        for (c.called[0..c.called_count]) |name| {
+            for (c.defined[0..c.defined_count]) |d| {
+                if (mem.eql(u8, d, name)) break;
+            } else return false;
+        }
+        return true;
+    }
+
+    /// A script's `src`: WPT's harness, check-layout-th.js, or foreign.
+    fn source(c: *Calls, src: []const u8) void {
+        const base = src[if (mem.lastIndexOfScalar(u8, src, '/')) |slash| slash + 1 else 0..];
+        if (mem.eql(u8, base, "check-layout-th.js")) {
+            c.loaded = true;
+        } else if (!mem.eql(u8, base, "testharness.js") and !mem.eql(u8, base, "testharnessreport.js")) {
+            c.foreign = true;
+        }
+    }
+
+    /// A script's text, or an `onload`'s (`handler`): its calls taken
+    /// out, and what is left - white space, semicolons, comments and
+    /// `done()` dropped - one of the few ways of making them on load.
+    fn read(c: *Calls, text: []const u8, handler: bool) void {
+        var room: [256]u8 = undefined;
+        var rest: usize = 0;
+        var i: usize = 0;
+        while (i < text.len) {
+            const at = text[i..];
+            if (mem.startsWith(u8, at, "checkLayout(")) {
+                i += "checkLayout(".len;
+                while (i < text.len and ascii.isWhitespace(text[i])) i += 1;
+                if (i == text.len or (text[i] != '\'' and text[i] != '"' and text[i] != '`')) {
+                    c.foreign = true;
+                    return;
+                }
+                const quote = text[i];
+                const start = i + 1;
+                i = start;
+                while (i < text.len and text[i] != quote) : (i += 1) {
+                    if (text[i] == '\\') i += 1;
+                }
+                if (i >= text.len or c.count == c.lists.len) {
+                    c.foreign = true;
+                    return;
+                }
+                c.lists[c.count] = text[start..i];
+                c.count += 1;
+                // Its other arguments, to its end.
+                var depth: usize = 1;
+                i += 1;
+                while (i < text.len and depth > 0) : (i += 1) {
+                    switch (text[i]) {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        else => {},
+                    }
+                }
+                continue;
+            }
+            if (mem.startsWith(u8, at, "done()")) {
+                i += "done()".len;
+                continue;
+            }
+            if (mem.startsWith(u8, at, "//")) {
+                i = mem.indexOfScalarPos(u8, text, i, '\n') orelse text.len;
+                continue;
+            }
+            if (mem.startsWith(u8, at, "/*")) {
+                i = if (mem.indexOfPos(u8, text, i + 2, "*/")) |end| end + 2 else text.len;
+                continue;
+            }
+            if (ascii.isWhitespace(text[i]) or text[i] == ';') {
+                i += 1;
+                continue;
+            }
+            if (rest == room.len) {
+                c.foreign = true;
+                return;
+            }
+            room[rest] = text[i];
+            rest += 1;
+            i += 1;
+        }
+        c.left(room[0..rest], text, handler);
+    }
+
+    /// What is left of a script, or of an `onload`, once its calls are
+    /// out (`rest`): nothing, a function of them defined or called, or
+    /// a wrapper that makes them on load, or once the fonts are.
+    fn left(c: *Calls, rest: []const u8, text: []const u8, handler: bool) void {
+        if (rest.len == 0) return;
+        if (handler and mem.endsWith(u8, rest, "()") and isIdentifier(rest[0 .. rest.len - 2])) {
+            if (c.called_count == c.called.len) {
+                c.foreign = true;
+                return;
+            }
+            c.called[c.called_count] = nameIn(text, rest[0 .. rest.len - 2]);
+            c.called_count += 1;
+            return;
+        }
+        if (!handler and mem.startsWith(u8, rest, "function") and mem.endsWith(u8, rest, "(){}")) {
+            const name = rest["function".len .. rest.len - "(){}".len];
+            if (isIdentifier(name) and c.defined_count < c.defined.len) {
+                c.defined[c.defined_count] = nameIn(text, name);
+                c.defined_count += 1;
+                return;
+            }
+        }
+        const wrappers = [_][2][]const u8{
+            .{ "document.fonts.ready.then(", ")" },
+            .{ "window.onload=", "" },
+            .{ "onload=", "" },
+            .{ "window.addEventListener('load',", ")" },
+            .{ "window.addEventListener(\"load\",", ")" },
+            .{ "addEventListener('load',", ")" },
+            .{ "addEventListener(\"load\",", ")" },
+        };
+        const functions = [_][]const u8{ "()=>", "()=>{}", "function(){}" };
+        for (wrappers) |w| {
+            if (rest.len < w[0].len + w[1].len) continue;
+            if (!mem.startsWith(u8, rest, w[0]) or !mem.endsWith(u8, rest, w[1])) continue;
+            const inner = rest[w[0].len .. rest.len - w[1].len];
+            for (functions) |f| {
+                if (mem.eql(u8, inner, f)) return;
+            }
+        }
+        c.foreign = true;
+    }
+
+    /// `name`, as the page's text holds it: what the calls' lists and
+    /// names are kept as, and not the room they were read into.
+    fn nameIn(text: []const u8, name: []const u8) []const u8 {
+        const at = mem.indexOf(u8, text, name) orelse return "";
+        return text[at..][0..name.len];
+    }
+
+    fn isIdentifier(name: []const u8) bool {
+        if (name.len == 0 or ascii.isDigit(name[0])) return false;
+        for (name) |ch| {
+            if (!ascii.isAlphanumeric(ch) and ch != '_' and ch != '$') return false;
+        }
+        return true;
+    }
+};
+
+/// A script element's text: its one text node's; null for one written
+/// in pieces.
+fn scriptText(n: *const Node) ?[]const u8 {
+    const t = n.first orelse return "";
+    if (t != n.last or t.kind != tree.TEXT) return null;
+    const text = t.text orelse return "";
+    return text[0..t.length];
+}
+
+/// The elements `selector` names in the document, as `querySelectorAll`
+/// finds them (html.library's QueryHTMLAll, on the `css` module), into
+/// `into`: how many there are. Null for a selector that is none.
+fn selectAll(doc: *tree.Doc, selector: []const u8, into: []*Node) ?u32 {
+    const list = (style_.cascade.parseSelector(css_memory, selector) catch return null) orelse return null;
+    defer style_.cascade.disposeSelector(list);
+    const c = style_.cascade.Cascade.init(css_memory, .{ .quirks = doc.public.quirks == sdk.html.HTMLQ_QUIRKS }) catch return null;
+    defer c.deinit();
+    c.addSelector(list) catch return null;
+    var found = html.query.Found{ .into = into };
+    html.query.query(page_memory, QueryCascade{ .c = c, .selector = list }, doc.public.node, &found) catch return null;
+    return found.count;
+}
+
+/// css.library's calls, as the query walk makes them, made to the
+/// module (as html.library's tests make them).
+const QueryCascade = struct {
+    c: *style_.cascade.Cascade,
+    selector: *style_.cascade.Standalone,
+
+    pub fn usesLookAhead(q: QueryCascade) bool {
+        return q.c.usesLookAhead() catch false;
+    }
+    pub fn markWords(q: QueryCascade) u32 {
+        return q.c.markWords() catch 0;
+    }
+    pub fn mark(q: QueryCascade, e: *const css.Element) bool {
+        q.c.settings.mark_walk = true;
+        _ = q.c.enter(e) catch return false;
+        return true;
+    }
+    pub fn style(q: QueryCascade, e: *const css.Element) bool {
+        return (q.c.enter(e) catch null) != null;
+    }
+    pub fn scope(q: QueryCascade) void {
+        q.c.scopeElement();
+    }
+    pub fn matches(q: QueryCascade) bool {
+        return q.c.matchStandalone(q.selector) catch false;
+    }
+    pub fn leave(q: QueryCascade) void {
+        q.c.leave();
+    }
+    pub fn reset(q: QueryCascade) void {
+        var settings = q.c.settings;
+        settings.mark_walk = false;
+        q.c.reset(settings);
+    }
+};
+
+const Box = html.page_box.Box;
+const side_top = html.page_box.top;
+const side_right = html.page_box.right;
+const side_bottom = html.page_box.bottom;
+const side_left = html.page_box.left;
+
+/// A length in 64ths in whole pixels as Chrome's `LayoutUnit` rounds it:
+/// the half up.
+fn roundPx(v: i32) i32 {
+    return @divFloor(v + 32, 64);
+}
+
+/// A size in 64ths that starts at `at`, in whole pixels as Chrome snaps
+/// `offsetWidth` and the like (`SnapSizeToPixel`): its far edge rounded
+/// less its near one, from the fraction of a pixel it starts at; a size
+/// of more than a few 64ths never 0.
+fn snapSize(size: i32, at: i32) i32 {
+    const fraction = @rem(at, 64);
+    const snapped = roundPx(fraction + size) - roundPx(fraction);
+    if (snapped == 0 and @abs(size) > 4) return if (size > 0) 1 else -1;
+    return snapped;
+}
+
+/// An element's boxes on the page, as `Page.nodeBox` finds them: its
+/// block's or atomic inline's border box, or each part of its inline
+/// box joined, with the blocks that split it.
+const Seen = struct {
+    node: *const Node,
+    rect: ?page_mod.Rect = null,
+    /// The top left of its first part.
+    first: [2]i32 = .{ 0, 0 },
+    /// Its box: its block, its atomic inline, its inline box.
+    box: ?*const Box = null,
+    done: bool = false,
+
+    fn of(page: *const page_mod.Page, node: *const Node) Seen {
+        var s = Seen{ .node = node };
+        const root = page.root orelse return s;
+        s.visit(root, root.x, root.y);
+        return s;
+    }
+
+    fn add(s: *Seen, box: ?*const Box, r: page_mod.Rect) void {
+        if (s.rect) |g| {
+            const x0 = @min(g.x, r.x);
+            const y0 = @min(g.y, r.y);
+            s.rect = .{ .x = x0, .y = y0, .width = @max(g.x + g.width, r.x + r.width) - x0, .height = @max(g.y + g.height, r.y + r.height) - y0 };
+        } else {
+            s.rect = r;
+            s.first = .{ r.x, r.y };
+        }
+        if (s.box == null) s.box = box;
+    }
+
+    fn visit(s: *Seen, box: *const Box, x: i32, y: i32) void {
+        if (s.done) return;
+        if (box.pseudo == .none and !box.flags.anonymous and box.node == s.node and (box.kind == .block or box.kind == .inline_block)) {
+            s.rect = .{ .x = x, .y = y, .width = box.width, .height = box.height };
+            s.first = .{ x, y };
+            s.box = box;
+            s.done = true;
+            return;
+        }
+        if (box.kind == .block and splits(box, s.node)) s.add(null, .{ .x = x, .y = y, .width = box.width, .height = box.height });
+        if (box.lines) |ls| {
+            const cx = x + box.border[side_left] + box.padding[side_left];
+            const cy = y + box.border[side_top] + box.padding[side_top];
+            for (ls.lines) |ln| {
+                for (ls.fragments[ln.first..][0..ln.count]) |frag| {
+                    const b = ls.items[frag.item].box;
+                    switch (frag.kind) {
+                        .atomic, .out => s.visit(b, x + b.x, y + b.y),
+                        .box => if (b.node == s.node and b.pseudo == .none) s.add(b, .{ .x = cx + frag.x, .y = cy + ln.top + frag.y, .width = frag.width, .height = frag.height }),
+                        .text => {},
+                    }
+                    if (s.done) return;
+                }
+            }
+            return;
+        }
+        var child = box.first;
+        while (child) |c| : (child = c.next) {
+            if (c.kind == .block) s.visit(c, x + c.x, y + c.y);
+            if (s.done) return;
+        }
+    }
+};
+
+/// Whether `block` splits `node`'s inline box: is in it, in a block
+/// that is not.
+fn splits(block: *const Box, node: *const Node) bool {
+    const own = block.node orelse return false;
+    if (own == node or !tree.isInclusiveAncestor(node, own)) return false;
+    const parent = block.parent orelse return false;
+    const container = parent.node orelse return false;
+    return !tree.isInclusiveAncestor(node, container);
+}
+
+/// The box a table's wrapper holds its borders in: the table box; any
+/// other box itself.
+fn edgesBox(b: *const Box) *const Box {
+    if (b.part != .wrapper) return b;
+    var child = b.first;
+    while (child) |c| : (child = c.next) {
+        if (c.part == .table) return c;
+    }
+    return b;
+}
+
+/// Whether a box is the containing block of those positioned absolutely
+/// in it, as `offsetParent` asks (layout's `holdsAbsolute`).
+fn holdsAbsolute(b: *const Box) bool {
+    const st = b.style;
+    return st.layout.position != .static or st.box.transform_count > 0 or st.box.filter_count > 0 or
+        st.layout.will_change.fixed_container or st.layout.will_change.absolute_container;
+}
+
+/// How far what `b` holds reaches on the page, right and down, its own
+/// border box first: its scrollable overflow where it does not scroll.
+fn reach(b: *const Box, x: i32, y: i32, far: *[2]i32) void {
+    far[0] = @max(far[0], x + b.width);
+    far[1] = @max(far[1], y + b.height);
+    if (b.scroll != null or b.flags.clips) return;
+    if (b.lines) |ls| {
+        const cx = x + b.border[side_left] + b.padding[side_left];
+        const cy = y + b.border[side_top] + b.padding[side_top];
+        for (ls.lines) |ln| {
+            for (ls.fragments[ln.first..][0..ln.count]) |frag| {
+                const k = ls.items[frag.item].box;
+                switch (frag.kind) {
+                    .atomic, .out => reach(k, x + k.x, y + k.y, far),
+                    .box => {
+                        far[0] = @max(far[0], cx + frag.x + frag.width);
+                        far[1] = @max(far[1], cy + ln.top + frag.y + frag.height);
+                    },
+                    .text => {
+                        far[0] = @max(far[0], cx + frag.x + frag.width);
+                        far[1] = @max(far[1], cy + ln.top + ln.height);
+                    },
+                }
+            }
+        }
+        return;
+    }
+    var child = b.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind == .block) reach(c, x + c.x, y + c.y, far);
+    }
+}
+
+/// `display` as `getComputedStyle` writes it.
+fn displayText(d: css.Display) []const u8 {
+    if (d.box == .none) return "none";
+    if (d.box == .contents) return "contents";
+    switch (d.internal) {
+        .none => {},
+        .table_row_group => return "table-row-group",
+        .table_header_group => return "table-header-group",
+        .table_footer_group => return "table-footer-group",
+        .table_row => return "table-row",
+        .table_cell => return "table-cell",
+        .table_column_group => return "table-column-group",
+        .table_column => return "table-column",
+        .table_caption => return "table-caption",
+        .ruby_base => return "ruby-base",
+        .ruby_text => return "ruby-text",
+        .ruby_base_container => return "ruby-base-container",
+        .ruby_text_container => return "ruby-text-container",
+    }
+    if (d.list_item) return if (d.outside == .block) "list-item" else "inline list-item";
+    return switch (d.outside) {
+        .block => switch (d.inside) {
+            .flow => "block",
+            .flow_root => "flow-root",
+            .table => "table",
+            .flex => "flex",
+            .grid => "grid",
+            .ruby => "block ruby",
+            .math => "block math",
+        },
+        .@"inline" => switch (d.inside) {
+            .flow => "inline",
+            .flow_root => "inline-block",
+            .table => "inline-table",
+            .flex => "inline-flex",
+            .grid => "inline-grid",
+            .ruby => "ruby",
+            .math => "math",
+        },
+        .run_in => "run-in",
+    };
+}
+
+/// A length in 64ths as `getComputedStyle` writes it, less its `px`: at
+/// most six significant digits, no zeros at the end.
+fn pxText(v: i32, room: []u8) []const u8 {
+    if (@rem(v, 64) == 0) return std.fmt.bufPrint(room, "{d}", .{@divExact(v, 64)}) catch "";
+    const f = @as(f64, @floatFromInt(v)) / 64;
+    var digits: usize = 0;
+    var w = @abs(f);
+    while (w >= 1) : (w /= 10) digits += 1;
+    var places: usize = if (digits >= 6) 0 else 6 - digits;
+    if (digits == 0) {
+        var x = @abs(f);
+        while (x < 0.1 and places < 12) : (x *= 10) places += 1;
+    }
+    var text: []const u8 = std.fmt.bufPrint(room, "{[v]d:.[p]}", .{ .v = f, .p = places }) catch return "";
+    if (mem.indexOfScalar(u8, text, '.') != null) {
+        text = mem.trimEnd(u8, text, "0");
+        text = mem.trimEnd(u8, text, ".");
+    }
+    return text;
+}
+
+/// An element as a failure names it: its name, and its id or its first
+/// class.
+fn labelOf(n: *const Node, room: []u8) []const u8 {
+    const name = tree.nameOf(n);
+    if (tree.attributeValue(n, "id")) |id| return std.fmt.bufPrint(room, "{s}#{s}", .{ name, id }) catch name;
+    if (tree.attributeValue(n, "class")) |class| {
+        var words = mem.tokenizeAny(u8, class, " \t\n\r\x0C");
+        if (words.next()) |word| return std.fmt.bufPrint(room, "{s}.{s}", .{ name, word }) catch name;
+    }
+    return name;
+}
+
+/// A check-layout test's values held against the page laid out, as
+/// check-layout-th.js measures it, the ones that are not counted.
+const Check = struct {
+    page: *page_mod.Page,
+    doc: *tree.Doc,
+    /// The values that are not as the page has them.
+    failed: u32 = 0,
+    /// The most one is off, in whole pixels.
+    largest: u32 = 0,
+    /// The first that is not, told.
+    told: [160]u8 = undefined,
+    told_len: usize = 0,
+    /// Every one that is not printed (`--boxes`).
+    verbose: bool = false,
+
+    fn outcome(c: *const Check) Outcome {
+        if (c.failed == 0) return .{ .verdict = .pass };
+        var o = Outcome{ .verdict = .fail, .pixels = c.failed, .largest = c.largest };
+        o.say(c.told[0..c.told_len]);
+        return o;
+    }
+
+    fn fail(c: *Check, n: *const Node, name: []const u8, comptime fmt: []const u8, args: anytype) void {
+        c.failed += 1;
+        var label_room: [64]u8 = undefined;
+        var room: [160]u8 = undefined;
+        const short = if (mem.startsWith(u8, name, "data-expected-")) name["data-expected-".len..] else if (mem.startsWith(u8, name, "data-")) name["data-".len..] else name;
+        var what_room: [96]u8 = undefined;
+        const what = std.fmt.bufPrint(&what_room, fmt, args) catch "";
+        const text = std.fmt.bufPrint(&room, "{s} {s} {s}", .{ labelOf(n, &label_room), short, what }) catch room[0..0];
+        if (c.told_len == 0) {
+            @memcpy(c.told[0..text.len], text);
+            c.told_len = text.len;
+        }
+        if (c.verbose) std.debug.print("{s}\n", .{text});
+    }
+
+    /// `n` and every element it holds.
+    fn subtree(c: *Check, n: *const Node) void {
+        c.element(n);
+        var child = n.first;
+        while (child) |k| : (child = k.next) {
+            if (k.kind == tree.ELEMENT) c.subtree(k);
+        }
+    }
+
+    /// `n`'s `data-*` values.
+    fn element(c: *Check, n: *const Node) void {
+        const attributes = n.attributes orelse return;
+        for (attributes[0..n.attribute_count]) |a| {
+            const name = mem.span(a.name);
+            if (!mem.startsWith(u8, name, "data-") or mem.startsWith(u8, name, "data-test")) continue;
+            const key = Key.of(name) orelse {
+                c.fail(n, name, "is no key check-layout-th.js knows", .{});
+                continue;
+            };
+            const written = a.value[0..a.length];
+            if (written.len == 0 or key == .anchor_polyfill) continue;
+            c.value(n, name, key, written);
+        }
+    }
+
+    fn value(c: *Check, n: *const Node, name: []const u8, key: Key, expected: []const u8) void {
+        switch (key) {
+            .display => {
+                const s = Seen.of(c.page, n);
+                const b = s.box orelse return c.fail(n, name, "has no box", .{});
+                const got = displayText(b.style.box.display);
+                if (!mem.eql(u8, got, expected)) c.fail(n, name, "{s} not {s}", .{ got, expected });
+                return;
+            },
+            .padding_top, .padding_bottom, .padding_left, .padding_right, .margin_top, .margin_bottom, .margin_left, .margin_right => {
+                const s = Seen.of(c.page, n);
+                const b = s.box orelse return c.fail(n, name, "has no box", .{});
+                const v = switch (key) {
+                    .padding_top => b.padding[side_top],
+                    .padding_bottom => b.padding[side_bottom],
+                    .padding_left => b.padding[side_left],
+                    .padding_right => b.padding[side_right],
+                    .margin_top => b.margin[side_top],
+                    .margin_bottom => b.margin[side_bottom],
+                    .margin_left => b.margin[side_left],
+                    else => b.margin[side_right],
+                };
+                var room: [32]u8 = undefined;
+                const got = pxText(v, &room);
+                if (!mem.eql(u8, got, expected)) c.fail(n, name, "{s} not {s}", .{ got, expected });
+                return;
+            },
+            else => {},
+        }
+        const want = std.fmt.parseFloat(f64, mem.trim(u8, expected, " \t\n\r\x0C")) catch std.math.nan(f64);
+        const got = c.measure(n, key) orelse return c.fail(n, name, "undefined not {s}", .{expected});
+        if (!std.math.isNan(want) and @abs(got - want) < 1) return;
+        if (!std.math.isNan(want)) c.largest = @max(c.largest, @as(u32, @intFromFloat(@min(1e6, @round(@abs(got - want))))));
+        c.fail(n, name, "{d} not {s}", .{ got, expected });
+    }
+
+    /// What the script reads for `key` on `n`; null where it reads
+    /// `undefined`: `offsetWidth` and its kin are an HTML element's.
+    fn measure(c: *Check, n: *const Node, key: Key) ?f64 {
+        const html_element = n.space == tree.NS_HTML;
+        const s = Seen.of(c.page, n);
+        const px = struct {
+            fn of(v: i32) f64 {
+                return @floatFromInt(v);
+            }
+        }.of;
+        switch (key) {
+            .width, .height, .offset_x, .offset_y => {
+                if (!html_element) return null;
+                const r = s.rect orelse return 0;
+                const at = c.offset(n, &s);
+                return px(switch (key) {
+                    .width => snapSize(r.width, at[0]),
+                    .height => snapSize(r.height, at[1]),
+                    .offset_x => roundPx(at[0]),
+                    else => roundPx(at[1]),
+                });
+            },
+            .client_width, .client_height => {
+                const size = c.client(n, &s);
+                return px(if (key == .client_width) size[0] else size[1]);
+            },
+            .scroll_width, .scroll_height => {
+                const size = c.scrollSize(n, &s);
+                return px(if (key == .scroll_width) size[0] else size[1]);
+            },
+            .rect_width, .rect_height => {
+                const r = s.rect orelse return 0;
+                return @as(f64, @floatFromInt(if (key == .rect_width) r.width else r.height)) / 64;
+            },
+            .total_x, .total_y => {
+                if (!html_element) return null;
+                const at = c.offset(n, &s);
+                var edge: i32 = 0;
+                if (s.box) |b| {
+                    if (b.kind != .@"inline") {
+                        const e = edgesBox(b);
+                        edge = if (key == .total_x) e.border[side_left] + barLeft(e) else e.border[side_top];
+                    }
+                }
+                return px(roundPx(edge) + roundPx(if (key == .total_x) at[0] else at[1]));
+            },
+            else => return null,
+        }
+    }
+
+    fn barLeft(b: *const Box) i32 {
+        const sc = b.scroll orelse return 0;
+        return if (sc.bar_left) sc.bar_v else 0;
+    }
+
+    /// Whether `n` is what the viewport's sizes are read from: the root,
+    /// or in quirks mode the body.
+    fn isViewport(c: *const Check, n: *const Node) bool {
+        if (c.doc.public.quirks == sdk.html.HTMLQ_QUIRKS) return tree.isHtml(n, .body);
+        return c.doc.public.root == n;
+    }
+
+    /// `offsetParent`, as Chrome finds it: the nearest element above
+    /// that holds boxes positioned absolutely, the body, or for one not
+    /// positioned a table or a cell; none for the root, the body and one
+    /// `fixed`.
+    fn offsetParent(c: *Check, n: *const Node, own: *const Seen) ?*const Node {
+        if (c.doc.public.root == n or tree.isHtml(n, .body)) return null;
+        const box = own.box orelse return null;
+        const position = box.style.layout.position;
+        if (position == .fixed) return null;
+        var at = n.parent;
+        while (at) |a| : (at = a.parent) {
+            if (a.kind != tree.ELEMENT) return null;
+            const s = Seen.of(c.page, a);
+            if (s.box) |b| {
+                if (holdsAbsolute(b)) return a;
+            }
+            if (tree.isHtml(a, .body)) return a;
+            if (position == .static and (tree.isHtml(a, .table) or tree.isHtml(a, .td) or tree.isHtml(a, .th))) return a;
+        }
+        return null;
+    }
+
+    /// `offsetLeft` and `offsetTop` in 64ths, not rounded: from the
+    /// offset parent's padding box, as Chrome has them - from the root's
+    /// border box for a body not positioned, from the first part of an
+    /// inline box.
+    fn offset(c: *Check, n: *const Node, own: *const Seen) [2]i32 {
+        if (tree.isHtml(n, .body)) return .{ 0, 0 };
+        if (own.rect == null) return .{ 0, 0 };
+        const at = own.first;
+        const parent = c.offsetParent(n, own) orelse return at;
+        const p = Seen.of(c.page, parent);
+        const pb = p.box orelse return at;
+        if (tree.isHtml(parent, .body)) {
+            if (pb.style.layout.position == .static) {
+                const root_node = c.doc.public.root orelse return at;
+                const r = Seen.of(c.page, root_node);
+                return .{ at[0] - r.first[0], at[1] - r.first[1] };
+            }
+            return .{ at[0] - p.first[0], at[1] - p.first[1] };
+        }
+        if (pb.kind == .@"inline") return .{ at[0] - p.first[0], at[1] - p.first[1] };
+        const e = edgesBox(pb);
+        return .{ at[0] - p.first[0] - e.border[side_left], at[1] - p.first[1] - e.border[side_top] };
+    }
+
+    /// `clientWidth` and `clientHeight`: the padding box less the scroll
+    /// bars, snapped; a table's border box, as Chrome has it; the
+    /// viewport's for the root.
+    fn client(c: *Check, n: *const Node, s: *const Seen) [2]i32 {
+        if (c.isViewport(n)) {
+            const v = c.page.nodeScroll(null) orelse return .{ 0, 0 };
+            return .{ roundPx(v.view_width), roundPx(v.view_height) };
+        }
+        const size = clientSize(s) orelse return .{ 0, 0 };
+        return .{ snapSize(size[0], size[2]), snapSize(size[1], size[3]) };
+    }
+
+    /// The client box's size and where it starts, in 64ths.
+    fn clientSize(s: *const Seen) ?[4]i32 {
+        const b = s.box orelse return null;
+        if (b.kind == .@"inline") return null;
+        const r = s.rect.?;
+        if (b.part == .wrapper) return .{ r.width, r.height, r.x, r.y };
+        const bar_v = if (b.scroll) |sc| sc.bar_v else 0;
+        const bar_h = if (b.scroll) |sc| sc.bar_h else 0;
+        return .{
+            b.width - b.border[side_left] - b.border[side_right] - bar_v,
+            b.height - b.border[side_top] - b.border[side_bottom] - bar_h,
+            r.x + b.border[side_left] + barLeft(b),
+            r.y + b.border[side_top],
+        };
+    }
+
+    /// `scrollWidth` and `scrollHeight`: the scrollable overflow - what
+    /// a box that scrolls keeps of it, how far what one that does not
+    /// holds reaches from its padding box -, at least its client box;
+    /// the page's for the root.
+    fn scrollSize(c: *Check, n: *const Node, s: *const Seen) [2]i32 {
+        if (c.isViewport(n)) {
+            const v = c.page.nodeScroll(null) orelse return .{ 0, 0 };
+            return .{ roundPx(v.width), roundPx(v.height) };
+        }
+        const size = clientSize(s) orelse return .{ 0, 0 };
+        const b = edgesBox(s.box.?);
+        var w = size[0];
+        var h = size[1];
+        if (b.scroll) |sc| {
+            w = @max(w, sc.width);
+            h = @max(h, sc.height);
+        } else {
+            const r = s.rect.?;
+            const bx = if (b == s.box.?) r.x else r.x + b.x;
+            const by = if (b == s.box.?) r.y else r.y + b.y;
+            var far = [2]i32{ bx + b.width, by + b.height };
+            reach(b, bx, by, &far);
+            w = @max(w, far[0] - (bx + b.border[side_left]));
+            h = @max(h, far[1] - (by + b.border[side_top]));
+        }
+        return .{ snapSize(w, size[2]), snapSize(h, size[3]) };
+    }
+};
+
+/// A check-layout test: the page laid out once, and the `data-*` values
+/// of the elements each `checkLayout()` names - each, its parent, and
+/// every element it holds - held against it. It passes when every value
+/// is within a pixel, a computed style's the same.
+fn checkLayout(ctx: *Context, doc: *tree.Doc, path: []const u8, calls: *const Calls) Outcome {
+    ctx.page = path;
+    var styler = Styler{};
+    const page = page_mod.Page.create(page_memory, &doc.public, .{
+        .styler = styler.styler(),
+        .fonts = ctx.fonts.fonts(),
+        .settings = .{ .font_hook = &ctx.fonts.hook },
+        .fetch = ctx.fetcher(),
+        .pictures = ctx.pictureSeam(),
+    }) catch |e| return .of(.@"error", @errorName(e));
+    defer page.destroy();
+    page.layOut(ctx.width, ctx.height) catch |e| return .of(.@"error", @errorName(e));
+    if (ctx.boxes) {
+        if (page.root) |root| dumpBox(root, root.x, root.y, 0);
+    }
+    var check = Check{ .page = page, .doc = doc, .verbose = ctx.boxes };
+    for (calls.lists[0..calls.count]) |list| {
+        const count = selectAll(doc, list, &.{}) orelse return .of(.@"error", "selector not read");
+        const found = gpa.alloc(*Node, count) catch return .of(.@"error", "no memory");
+        defer gpa.free(found);
+        _ = selectAll(doc, list, found);
+        for (found) |n| {
+            if (n.parent) |p| {
+                if (p.kind == tree.ELEMENT) check.element(p);
+            }
+            check.subtree(n);
+        }
+    }
+    return check.outcome();
+}
+
+// --- a folder -------------------------------------------------------------------------
+
+fn earlierName(_: void, one: []const u8, other: []const u8) bool {
+    return mem.lessThan(u8, one, other);
+}
+
+/// Whether a file is to be looked at as a test: a page outside the
+/// directories of what tests share, that names a reference or loads
+/// check-layout-th.js.
+fn maybeTest(dir_path: []const u8, name: []const u8, bytes: []const u8) bool {
+    if (!isPage(name)) return false;
+    var parts = mem.tokenizeScalar(u8, dir_path, '/');
+    while (parts.next()) |part| {
+        for ([_][]const u8{ "support", "reference", "resources", "crashtests", "tools" }) |shared| {
+            if (mem.eql(u8, part, shared)) return false;
+        }
+    }
+    return containsMatch(bytes) or mem.indexOf(u8, bytes, "check-layout-th.js") != null;
+}
+
+/// Whether `bytes` say `match` in any case: a page that names no
+/// reference does not.
+fn containsMatch(bytes: []const u8) bool {
+    if (bytes.len < 5) return false;
+    for (0..bytes.len - 4) |at| {
+        if (ascii.eqlIgnoreCase(bytes[at..][0..5], "match")) return true;
+    }
+    return false;
+}
+
+fn runFolder(ctx: *Context, arena: std.mem.Allocator, folder: []const u8, report_path: []const u8) !void {
+    const cwd = Io.Dir.cwd();
+    const start = try std.fs.path.join(arena, &.{ ctx.root, folder });
+    var dir = cwd.openDir(ctx.io, start, .{ .iterate = true }) catch |e| fatal("{s}: {t}", .{ start, e });
+    defer dir.close(ctx.io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var walker = try dir.walk(arena);
+    defer walker.deinit();
+    while (try walker.next(ctx.io)) |entry| {
+        if (entry.kind != .file or !isPage(entry.basename)) continue;
+        try names.append(arena, try arena.dupe(u8, entry.path));
+    }
+    mem.sort([]const u8, names.items, {}, earlierName);
+
+    var report: std.ArrayList(u8) = .empty;
+    try report.print(arena, "# {s}\n", .{folder});
+    for (names.items) |name| {
+        const path = try std.fmt.allocPrint(arena, "/{s}/{s}", .{ folder, name });
+        const bytes = ctx.read(path) orelse continue;
+        const candidate = maybeTest(std.fs.path.dirname(name) orelse "", std.fs.path.basename(name), bytes);
+        gpa.free(bytes);
+        if (!candidate) continue;
+        const outcome = runIsolated(ctx, path);
+        if (outcome.verdict == .none) continue;
+        try report.print(arena, "{t} {d} {d} {s} {s}\n", .{ outcome.verdict, outcome.pixels, outcome.largest, path[1..], outcome.reason() });
+    }
+    cwd.writeFile(ctx.io, .{ .sub_path = report_path, .data = report.items }) catch |e| fatal("{s}: {t}", .{ report_path, e });
+}
+
+// --- the summary ----------------------------------------------------------------------
+
+const Count = struct {
+    name: []const u8,
+    pass: u32 = 0,
+    fail: u32 = 0,
+    skip: u32 = 0,
+    broken: u32 = 0,
+
+    fn run(c: Count) u32 {
+        return c.pass + c.fail + c.broken;
+    }
+};
+
+fn earlierCount(_: void, one: Count, other: Count) bool {
+    return mem.lessThan(u8, one.name, other.name);
+}
+
+fn summarize(io: Io, arena: std.mem.Allocator, list_path: []const u8, reports_path: []const u8, write: bool) !void {
+    const cwd = Io.Dir.cwd();
+    const list = cwd.readFileAlloc(io, list_path, arena, .limited(16 << 20)) catch "";
+    var known: std.StringHashMapUnmanaged(bool) = .empty;
+    var header: std.ArrayList(u8) = .empty;
+    var lines = mem.tokenizeAny(u8, list, "\r\n");
+    while (lines.next()) |line| {
+        const path = mem.trim(u8, line, " \t");
+        if (path.len == 0) continue;
+        if (path[0] == '#') {
+            try header.appendSlice(arena, line);
+            try header.append(arena, '\n');
+            continue;
+        }
+        try known.put(arena, path, false);
+    }
+
+    var counts: std.ArrayList(Count) = .empty;
+    var worse: std.ArrayList([]const u8) = .empty;
+    var better: std.ArrayList([]const u8) = .empty;
+    var broken: std.ArrayList([]const u8) = .empty;
+    var passing: std.ArrayList([]const u8) = .empty;
+    var total = Count{ .name = "" };
+    var reports = cwd.openDir(io, reports_path, .{ .iterate = true }) catch |e| fatal("{s}: {t}", .{ reports_path, e });
+    defer reports.close(io);
+    var walker = try reports.walk(arena);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        const report = reports.readFileAlloc(io, entry.path, arena, .limited(64 << 20)) catch |e| fatal("{s}: {t}", .{ entry.path, e });
+        var report_lines = mem.tokenizeScalar(u8, report, '\n');
+        var count = Count{ .name = try arena.dupe(u8, entry.basename) };
+        while (report_lines.next()) |line| {
+            if (line[0] == '#') {
+                count.name = mem.trim(u8, line[1..], " ");
+                continue;
+            }
+            var fields = mem.splitScalar(u8, line, ' ');
+            const verdict = std.meta.stringToEnum(Verdict, fields.first()) orelse continue;
+            _ = fields.next();
+            _ = fields.next();
+            const path = fields.next() orelse continue;
+            switch (verdict) {
+                .pass => {
+                    count.pass += 1;
+                    try passing.append(arena, path);
+                },
+                .fail => count.fail += 1,
+                .skip, .none => count.skip += 1,
+                .crash, .timeout, .@"error" => {
+                    count.broken += 1;
+                    try broken.append(arena, line);
+                },
+            }
+            if (known.getPtr(path)) |seen| {
+                seen.* = true;
+                if (verdict != .pass and verdict != .skip) try worse.append(arena, line);
+            } else if (verdict == .pass) {
+                try better.append(arena, path);
+            }
+        }
+        total.pass += count.pass;
+        total.fail += count.fail;
+        total.skip += count.skip;
+        total.broken += count.broken;
+        try counts.append(arena, count);
+    }
+    mem.sort(Count, counts.items, {}, earlierCount);
+    std.debug.print("{d} of {d} reftests pass, {d} not run ({d} crashed, timed out or in error)\n", .{ total.pass, total.run(), total.skip, total.broken });
+    for (counts.items) |c| {
+        const rate = if (c.run() == 0) 0 else @as(f64, @floatFromInt(c.pass)) * 100 / @as(f64, @floatFromInt(c.run()));
+        std.debug.print("  {s:<32} {d:>5} of {d:>5}  {d:>5.1}%   {d:>4} not run\n", .{ c.name, c.pass, c.run(), rate, c.skip });
+    }
+    if (broken.items.len != 0) {
+        std.debug.print("crashed, timed out or in error:\n", .{});
+        for (broken.items) |line| std.debug.print("  {s}\n", .{line});
+    }
+    if (write) {
+        mem.sort([]const u8, passing.items, {}, earlierName);
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(arena, header.items);
+        for (passing.items) |path| try out.print(arena, "{s}\n", .{path});
+        cwd.writeFile(io, .{ .sub_path = list_path, .data = out.items }) catch |e| fatal("{s}: {t}", .{ list_path, e });
+        std.debug.print("{s}: {d} tests that pass\n", .{ list_path, passing.items.len });
+        return;
+    }
+    if (better.items.len != 0) {
+        std.debug.print("{d} pass now and are not on {s} (--write puts them there):\n", .{ better.items.len, list_path });
+        for (better.items[0..@min(better.items.len, 40)]) |path| std.debug.print("  {s}\n", .{path});
+        if (better.items.len > 40) std.debug.print("  ... and {d} more\n", .{better.items.len - 40});
+    }
+    var stale = known.iterator();
+    var named_stale = false;
+    while (stale.next()) |entry| {
+        if (entry.value_ptr.*) continue;
+        if (!named_stale) std.debug.print("on {s} and in no report:\n", .{list_path});
+        named_stale = true;
+        std.debug.print("  {s}\n", .{entry.key_ptr.*});
+    }
+    if (worse.items.len != 0) {
+        std.debug.print("on {s} and passing no more - verdict, pixels, largest difference, test, why:\n", .{list_path});
+        for (worse.items) |line| std.debug.print("  {s}\n", .{line});
+        std.process.exit(1);
+    }
+}
+
+// --- the corpus -----------------------------------------------------------------------
+
+/// An element's box as Chrome had it, in pixels.
+const Chromed = struct {
+    name: []const u8,
+    display: []const u8,
+    float: []const u8,
+    box: [4]f64,
+};
+
+/// How near a page of the corpus came to Chrome's.
+const Near = struct {
+    /// The elements in both trees, those with a box in either, and those
+    /// whose box is within a pixel of Chrome's on each side.
+    elements: u32 = 0,
+    boxed: u32 = 0,
+    within: u32 = 0,
+    /// What the page uses that a later row lays out, by Chrome's styles.
+    floats: u32 = 0,
+    flex: u32 = 0,
+    grid: u32 = 0,
+    tables: u32 = 0,
+    /// The element at which the two trees part, where they do.
+    parted: ?usize = null,
+};
+
+/// The element after `n` under `top` in document order, as Chrome's
+/// `getElementsByTagName('*')` has them: a template's contents and a
+/// shadow root's are not in the document's tree.
+fn nextElement(n: *const Node, top: *const Node) ?*Node {
+    var at: *const Node = n;
+    var down = n == top or (n.kind == tree.ELEMENT and !tree.isHtml(n, .template));
+    while (true) {
+        if (down) {
+            if (at.first) |child| {
+                if (child.kind == tree.ELEMENT) return child;
+                at = child;
+                down = false;
+                continue;
+            }
+        }
+        while (at != top) {
+            if (at.next) |sibling| {
+                at = sibling;
+                break;
+            }
+            at = at.parent orelse return null;
+        } else return null;
+        if (at.kind == tree.ELEMENT) return @constCast(at);
+        down = false;
+    }
+}
+
+/// The page in `dir` laid out as Chrome laid it out - at its size, its
+/// text measured as Chrome measured it - and its elements' boxes held
+/// against Chrome's (`boxes.txt`, scripts/fetch-html-corpus.py).
+/// `--sizes`: `--detail` names the boxes whose size is not within a
+/// pixel of Chrome's as well.
+var detail_sizes = false;
+
+fn nearOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, detail: bool) !Near {
+    const cwd = Io.Dir.cwd();
+    const boxes_path = try std.fs.path.join(arena, &.{ dir, "boxes.txt" });
+    const text = try cwd.readFileAlloc(ctx.io, boxes_path, arena, .limited(64 << 20));
+    var lines = mem.tokenizeScalar(u8, text, '\n');
+    var size = [2]u32{ 1280, 1000 };
+    var chromed: std.ArrayList(Chromed) = .empty;
+    while (lines.next()) |line| {
+        var fields = mem.tokenizeScalar(u8, line, ' ');
+        const first = fields.next() orelse continue;
+        if (mem.eql(u8, first, "#")) {
+            size[0] = std.fmt.parseInt(u32, fields.next() orelse "1280", 10) catch 1280;
+            size[1] = std.fmt.parseInt(u32, fields.next() orelse "1000", 10) catch 1000;
+            continue;
+        }
+        var c = Chromed{ .name = fields.next() orelse "", .display = fields.next() orelse "", .float = fields.next() orelse "", .box = .{ 0, 0, 0, 0 } };
+        for (&c.box) |*v| v.* = std.fmt.parseFloat(f64, fields.next() orelse "0") catch 0;
+        try chromed.append(arena, c);
+    }
+
+    ctx.root = dir;
+    ctx.page = "/page.html";
+    const bytes = ctx.read("/page.html") orelse fatal("{s}/page.html: not read", .{dir});
+    defer gpa.free(bytes);
+    const parsed = try parse.parse(page_memory, bytes, .{});
+    const doc = parsed.doc;
+    defer doc.destroy();
+    var styler = Styler{};
+    const page = try page_mod.Page.create(page_memory, &doc.public, .{
+        .styler = styler.styler(),
+        .fonts = ctx.fonts.fonts(),
+        .settings = .{ .font_hook = &ctx.fonts.hook },
+        .fetch = ctx.fetcher(),
+        .pictures = ctx.pictureSeam(),
+    });
+    defer page.destroy();
+    try page.layOut(size[0], size[1]);
+
+    var near = Near{};
+    var shown: u32 = 0;
+    var sized_shown: u32 = 0;
+    const top = doc.public.node;
+    var index: usize = 0;
+    var at = nextElement(top, top);
+    while (at) |n| : ({
+        at = nextElement(n, top);
+        index += 1;
+    }) {
+        const name = if (n.name) |nm| mem.span(nm) else "";
+        if (index >= chromed.items.len or !ascii.eqlIgnoreCase(name, chromed.items[index].name)) {
+            near.parted = index;
+            if (detail) std.debug.print("    the trees part at element {d}: ours <{s}>, Chrome's <{s}>\n", .{ index, name, if (index < chromed.items.len) chromed.items[index].name else "" });
+            break;
+        }
+        const c = chromed.items[index];
+        near.elements += 1;
+        if (mem.eql(u8, c.float, "left") or mem.eql(u8, c.float, "right")) near.floats += 1;
+        if (mem.endsWith(u8, c.display, "flex")) near.flex += 1;
+        if (mem.endsWith(u8, c.display, "grid")) near.grid += 1;
+        if (mem.eql(u8, c.display, "table")) near.tables += 1;
+        var ours = [4]f64{ 0, 0, 0, 0 };
+        if (page.nodeBox(n)) |r| {
+            for (&ours, [4]i32{ r.x, r.y, r.width, r.height }) |*o, v| o.* = @as(f64, @floatFromInt(v)) / unit;
+        }
+        const has_box = c.box[2] > 0 or c.box[3] > 0 or ours[2] > 0 or ours[3] > 0;
+        if (!has_box) continue;
+        near.boxed += 1;
+        var close = true;
+        for (ours, c.box) |o, t| {
+            if (@abs(o - t) > 1) close = false;
+        }
+        const sized = @abs(ours[2] - c.box[2]) <= 1 and @abs(ours[3] - c.box[3]) <= 1;
+        if (close) {
+            near.within += 1;
+        } else if (detail and detail_sizes and !sized and sized_shown < 40) {
+            sized_shown += 1;
+            std.debug.print("    size #{d} <{s}> {s}: ours {d:.1} {d:.1} {d:.1} {d:.1}, Chrome's {d:.1} {d:.1} {d:.1} {d:.1}\n", .{ index, name, c.display, ours[0], ours[1], ours[2], ours[3], c.box[0], c.box[1], c.box[2], c.box[3] });
+        } else if (detail and shown < 12) {
+            shown += 1;
+            std.debug.print("    #{d} <{s}> {s}: ours {d:.1} {d:.1} {d:.1} {d:.1}, Chrome's {d:.1} {d:.1} {d:.1} {d:.1}\n", .{ index, name, c.display, ours[0], ours[1], ours[2], ours[3], c.box[0], c.box[1], c.box[2], c.box[3] });
+        }
+    }
+    return near;
+}
+
+/// --corpus: every page of the corpus in `dir` that Chrome laid out, a
+/// line each: its boxes within a pixel of Chrome's, and what it uses
+/// that a later row lays out.
+fn runCorpus(ctx: *Context, arena: std.mem.Allocator, dir_path: []const u8, detail: bool) !void {
+    ctx.fonts.fractional = true;
+    const cwd = Io.Dir.cwd();
+    var dir = cwd.openDir(ctx.io, dir_path, .{ .iterate = true }) catch |e| fatal("{s}: {t} - scripts/fetch-html-corpus.py fetches the corpus", .{ dir_path, e });
+    defer dir.close(ctx.io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (try it.next(ctx.io)) |entry| {
+        if (entry.kind != .directory) continue;
+        const boxes = try std.fs.path.join(arena, &.{ dir_path, entry.name, "boxes.txt" });
+        cwd.access(ctx.io, boxes, .{}) catch continue;
+        try names.append(arena, try arena.dupe(u8, entry.name));
+    }
+    mem.sort([]const u8, names.items, {}, earlierName);
+    var total = Near{};
+    for (names.items) |name| {
+        const near = try nearOf(ctx, arena, try std.fs.path.join(arena, &.{ dir_path, name }), detail);
+        const share = if (near.boxed == 0) 0 else @as(f64, @floatFromInt(near.within)) * 100 / @as(f64, @floatFromInt(near.boxed));
+        std.debug.print("  {s:<18} {d:>5} of {d:>5} boxes within a pixel  {d:>5.1}%   floats {d}, flex {d}, grid {d}, tables {d}{s}\n", .{ name, near.within, near.boxed, share, near.floats, near.flex, near.grid, near.tables, if (near.parted != null) " - the trees part" else "" });
+        total.within += near.within;
+        total.boxed += near.boxed;
+    }
+    const share = if (total.boxed == 0) 0 else @as(f64, @floatFromInt(total.within)) * 100 / @as(f64, @floatFromInt(total.boxed));
+    std.debug.print("{d} of {d} boxes within a pixel of Chrome's ({d:.1}%)\n", .{ total.within, total.boxed, share });
+}
+
+// --- main -----------------------------------------------------------------------------
+
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    var ctx = Context{ .io = io, .root = "." };
+    var report: ?[]const u8 = null;
+    var summary: ?[]const u8 = null;
+    var draw: ?[]const u8 = null;
+    var corpus: ?[]const u8 = null;
+    var detail = false;
+    var write = false;
+    var fonts: ?[]const u8 = null;
+    var files: std.ArrayList([]const u8) = .empty;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        const has_value = i + 1 < args.len;
+        if (mem.eql(u8, arg, "--wpt") and has_value) {
+            i += 1;
+            ctx.root = mem.trimEnd(u8, args[i], "/");
+        } else if (mem.eql(u8, arg, "--fonts") and has_value) {
+            i += 1;
+            fonts = args[i];
+        } else if (mem.eql(u8, arg, "--out") and has_value) {
+            i += 1;
+            ctx.out = args[i];
+        } else if (mem.eql(u8, arg, "--report") and has_value) {
+            i += 1;
+            report = args[i];
+        } else if (mem.eql(u8, arg, "--summary") and has_value) {
+            i += 1;
+            summary = args[i];
+        } else if (mem.eql(u8, arg, "--draw") and has_value) {
+            i += 1;
+            draw = args[i];
+        } else if (mem.eql(u8, arg, "--time") and has_value) {
+            i += 1;
+            ctx.time = std.fmt.parseInt(i32, args[i], 10) catch fatal("{s}: not milliseconds", .{args[i]});
+        } else if (mem.eql(u8, arg, "--size") and has_value) {
+            i += 1;
+            var sides = mem.splitScalar(u8, args[i], 'x');
+            ctx.width = std.fmt.parseInt(u32, sides.first(), 10) catch fatal("{s}: not a size", .{args[i]});
+            ctx.height = std.fmt.parseInt(u32, sides.next() orelse "", 10) catch fatal("{s}: not a size", .{args[i]});
+            if (ctx.width == 0 or ctx.width > 8192 or ctx.height == 0 or ctx.height > 16384) fatal("{s}: not a size", .{args[i]});
+        } else if (mem.eql(u8, arg, "--corpus") and has_value) {
+            i += 1;
+            corpus = args[i];
+        } else if (mem.eql(u8, arg, "--detail")) {
+            detail = true;
+        } else if (mem.eql(u8, arg, "--sizes")) {
+            detail_sizes = true;
+        } else if (mem.eql(u8, arg, "--boxes")) {
+            ctx.boxes = true;
+        } else if (mem.eql(u8, arg, "--write")) {
+            write = true;
+        } else try files.append(arena, arg);
+    }
+    if (summary) |list| {
+        if (files.items.len != 1) fatal("usage: htmlcompare --summary LIST <directory of reports> [--write]", .{});
+        return summarize(io, arena, list, files.items[0], write);
+    }
+    if (fonts) |dir| ctx.fonts.addDirectory(io, dir);
+    const ahem = try std.fs.path.join(arena, &.{ ctx.root, "fonts/Ahem.ttf" });
+    ctx.fonts.addFile(io, ahem);
+
+    if (corpus) |dir| return runCorpus(&ctx, arena, dir, detail);
+    if (draw) |file| {
+        const out = ctx.out orelse fatal("usage: htmlcompare [--fonts DIR] [--size WxH] --draw FILE --out PNG", .{});
+        // The page's directory as the top: what it names beside it is
+        // found.
+        ctx.root = std.fs.path.dirname(file) orelse ".";
+        const path = try std.fmt.allocPrint(arena, "/{s}", .{std.fs.path.basename(file)});
+        const bytes = ctx.read(path) orelse fatal("{s}: not read", .{file});
+        const parsed = try parse.parse(page_memory, bytes, .{ .xml = isXml(path) });
+        var r = try Raster.init(ctx.width, ctx.height);
+        try drawDoc(&ctx, parsed.doc, path, &r);
+        const rgba = try gpa.alloc(u8, r.pens.len * 4);
+        for (r.pens, 0..) |p, at| rgba[at * 4 ..][0..4].* = .{ @truncate(p >> 16), @truncate(p >> 8), @truncate(p), 0xFF };
+        try pictures.writePng(gpa, io, out, r.width, r.height, rgba);
+        return;
+    }
+    if (report) |report_path| {
+        if (files.items.len != 1) fatal("usage: htmlcompare --wpt DIR [--fonts DIR] --report FILE <folder>", .{});
+        return runFolder(&ctx, arena, mem.trim(u8, files.items[0], "/"), report_path);
+    }
+    if (files.items.len == 0) fatal("usage: htmlcompare --wpt DIR [--fonts DIR] [--out DIR] <test> ...", .{});
+    var failed = false;
+    for (files.items) |file| {
+        var relative = file;
+        if (mem.startsWith(u8, relative, ctx.root)) relative = relative[ctx.root.len..];
+        const path = try std.fmt.allocPrint(arena, "/{s}", .{mem.trimStart(u8, relative, "/")});
+        // With `--boxes`, in this process, for what it prints.
+        const outcome = if (ctx.boxes) runTest(&ctx, path) else runIsolated(&ctx, path);
+        if (outcome.verdict == .none) {
+            std.debug.print("none {s}: not a reftest or a check-layout test\n", .{path[1..]});
+            continue;
+        }
+        if (outcome.verdict != .pass) failed = true;
+        std.debug.print("{t} {d} {d} {s} {s}\n", .{ outcome.verdict, outcome.pixels, outcome.largest, path[1..], outcome.reason() });
+    }
+    if (failed) std.process.exit(1);
+}

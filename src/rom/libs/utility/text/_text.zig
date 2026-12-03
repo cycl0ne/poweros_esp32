@@ -166,6 +166,9 @@ test "unicode.class: what a character is" {
         .{ .char = 0x0663, .class = .digit },        .{ .char = 0xB2, .class = .number },
         .{ .char = 0x216B, .class = .number },       .{ .char = '!', .class = .punctuation },
         .{ .char = 0x201C, .class = .punctuation },  .{ .char = 0x20AC, .class = .symbol },
+        .{ .char = ')', .class = .punctuation },     .{ .char = '(', .class = .open },
+        .{ .char = 0x201E, .class = .open },         .{ .char = '-', .class = .dash },
+        .{ .char = 0x2013, .class = .dash },         .{ .char = 0x301C, .class = .dash },
         .{ .char = 0x1F600, .class = .symbol },      .{ .char = 0x0301, .class = .mark },
         .{ .char = 0xAD, .class = .format },         .{ .char = 0x200D, .class = .format },
         .{ .char = 0xE000, .class = .private },      .{ .char = 0x10FFFD, .class = .private },
@@ -362,4 +365,269 @@ test "unicode.clusterEnd, clusterStart: every line of Unicode's GraphemeBreakTes
         checked += 1;
     }
     try testing.expectEqual(@as(usize, 1093), checked);
+}
+
+/// The places `unicode.lineBreaks` answers in `text`, tailored, and
+/// which of them must be made, as "at" or "at!" one after another.
+fn expectBreaks(text: []const u8, tailoring: @import("sdk").utility.unicode.LineTailoring, expected: []const u8) !void {
+    const unicode = @import("sdk").utility.unicode;
+    var breaks = unicode.lineBreaks(text, tailoring);
+    var written: [256]u8 = undefined;
+    var length: usize = 0;
+    while (breaks.next()) |found| {
+        const piece = try std.fmt.bufPrint(written[length..], "{s}{d}{s}", .{ if (length == 0) "" else " ", found.at, if (found.mandatory) "!" else "" });
+        length += piece.len;
+    }
+    testing.expectEqualStrings(expected, written[0..length]) catch |err| {
+        std.debug.print("lineBreaks(\"{s}\")\n", .{text});
+        return err;
+    };
+}
+
+test "unicode.lineBreaks: words, spaces, numbers, quotes, the breaks that must be made" {
+    try expectBreaks("A dog's day.", .{}, "2 8 12!");
+    try expectBreaks("", .{}, "");
+    // Behind a space, not before it; not between a number's parts, nor
+    // between the number and its sign; after a hyphen, not before a
+    // digit it is the sign of.
+    try expectBreaks("Pay $12.50 (or -3%) now", .{}, "4 11 15 20 23!");
+    // After a line feed it must; a carriage return and a line feed are
+    // one break.
+    try expectBreaks("a\nb\r\nc", .{}, "2! 5! 6!");
+    // No break round a no-break space or a word joiner; one after a
+    // zero width space.
+    try expectBreaks("a\u{A0}b\u{2060}c\u{200B}d", .{}, "11 12!");
+    // A soft hyphen is a place to break, unless hyphens are none.
+    try expectBreaks("hy\u{AD}phen", .{}, "4 8!");
+    try expectBreaks("hy\u{AD}phen", .{ .soft_hyphens = false }, "8!");
+    // A quotation mark stays with its word.
+    try expectBreaks("say \u{201C}hi\u{201D} now", .{}, "4 13 16!");
+}
+
+test "unicode.lineBreaks: ideographs, kana, Hangul, and the tailorings of CSS" {
+    // Between ideographs, not before the full stop.
+    try expectBreaks("日本語。", .{}, "3 6 12!");
+    // A small kana keeps off a line's start when breaking strictly.
+    try expectBreaks("キャ", .{}, "6!");
+    try expectBreaks("キャ", .{ .strictness = .normal }, "3 6!");
+    // Ideographs and Hangul kept together, letters broken apart.
+    try expectBreaks("日本語", .{ .word_break = .keep_all }, "9!");
+    try expectBreaks("한국어 문장", .{ .word_break = .keep_all }, "10 16!");
+    try expectBreaks("abc", .{ .word_break = .break_all }, "1 2 3!");
+    // Anywhere: between any two clusters, a letter with its mark one.
+    try expectBreaks("e\u{301}x y", .{ .strictness = .anywhere }, "3 4 5 6!");
+}
+
+test "unicode.lineBreaks: every line of Unicode's LineBreakTest.txt" {
+    const unicode = @import("sdk").utility.unicode;
+    const test_options = @import("test_options");
+    if (test_options.unicode_dir.len == 0) return error.SkipZigTest;
+    var path_buffer: [1024]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, "{s}/LineBreakTest.txt", .{test_options.unicode_dir});
+    const listing = std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(4 << 20)) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+    defer testing.allocator.free(listing);
+
+    var checked: usize = 0;
+    var lines = std.mem.splitScalar(u8, listing, '\n');
+    while (lines.next()) |raw| {
+        // "× 0041 × 0020 ÷ 0042 ÷": a line may break at each ÷.
+        const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+        if (line.len == 0) continue;
+        var text: [1024]u8 = undefined;
+        var length: usize = 0;
+        var expected: [256]usize = undefined;
+        var count: usize = 0;
+        var words = std.mem.tokenizeAny(u8, line, " \t");
+        while (words.next()) |word| {
+            if (std.mem.eql(u8, word, "×")) continue;
+            if (std.mem.eql(u8, word, "÷")) {
+                expected[count] = length;
+                count += 1;
+                continue;
+            }
+            length += utf8.encode(try std.fmt.parseInt(u21, word, 16), text[length..][0..4]);
+        }
+        var found: [256]usize = undefined;
+        var found_count: usize = 0;
+        var breaks = unicode.lineBreaks(text[0..length], .{});
+        while (breaks.next()) |at| {
+            found[found_count] = at.at;
+            found_count += 1;
+        }
+        testing.expectEqualSlices(usize, expected[0..count], found[0..found_count]) catch |err| {
+            std.debug.print("LineBreakTest.txt: {s}\n", .{raw});
+            return err;
+        };
+        checked += 1;
+    }
+    try testing.expectEqual(@as(usize, 16672), checked);
+}
+
+/// What the full mapping `of` gives `char`, as UTF-8.
+fn fullText(char: u32, comptime of: anytype, into: []u8) []const u8 {
+    var chars: [3]u32 = undefined;
+    var length: usize = 0;
+    for (of(char, &chars)) |c| length += utf8.encode(c, into[length..][0..4]);
+    return into[0..length];
+}
+
+fn lowerOf(char: u32, into: *[3]u32) []const u32 {
+    return @import("sdk").utility.unicode.lowerFull(char, false, into);
+}
+
+test "unicode.upperFull, lowerFull, titleFull, title: one character to as many as three" {
+    const unicode = @import("sdk").utility.unicode;
+    var buffer: [12]u8 = undefined;
+    try testing.expectEqualStrings("SS", fullText('ß', unicode.upperFull, &buffer));
+    try testing.expectEqualStrings("Ss", fullText('ß', unicode.titleFull, &buffer));
+    try testing.expectEqualStrings("ß", fullText('ß', lowerOf, &buffer));
+    try testing.expectEqualStrings("FFI", fullText('ﬃ', unicode.upperFull, &buffer));
+    try testing.expectEqualStrings("Fi", fullText('ﬁ', unicode.titleFull, &buffer));
+    try testing.expectEqualStrings("i\u{307}", fullText('İ', lowerOf, &buffer));
+    try testing.expectEqualStrings("\u{2BC}N", fullText('ŉ', unicode.upperFull, &buffer));
+    try testing.expectEqualStrings("\u{399}\u{308}\u{301}", fullText('ΐ', unicode.upperFull, &buffer));
+    // Iota subscript: two capitals in the upper case, one letter in the
+    // title case.
+    try testing.expectEqualStrings("ΑΙ", fullText('ᾳ', unicode.upperFull, &buffer));
+    try testing.expectEqualStrings("ᾼ", fullText('ᾳ', unicode.titleFull, &buffer));
+    // The simple mappings where there is no full one.
+    try testing.expectEqualStrings("A", fullText('a', unicode.upperFull, &buffer));
+    try testing.expectEqualStrings("é", fullText('É', lowerOf, &buffer));
+    try testing.expectEqualStrings("Ж", fullText('ж', unicode.titleFull, &buffer));
+    try testing.expectEqualStrings("1", fullText('1', unicode.titleFull, &buffer));
+    // A letter that is two letters, and the Georgian ones.
+    try testing.expectEqual(@as(u32, 'ǅ'), unicode.title('ǆ'));
+    try testing.expectEqual(@as(u32, 'ǅ'), unicode.title('Ǆ'));
+    try testing.expectEqual(@as(u32, 'Ǆ'), unicode.upper('ǆ'));
+    try testing.expectEqual(@as(u32, 0x10D0), unicode.title(0x10D0));
+    try testing.expectEqual(@as(u32, 0x1C90), unicode.upper(0x10D0));
+    try testing.expectEqual(@as(u32, 'Q'), unicode.title('q'));
+    // The final sigma.
+    var chars: [3]u32 = undefined;
+    try testing.expectEqualSlices(u32, &.{'ς'}, unicode.lowerFull('Σ', true, &chars));
+    try testing.expectEqualSlices(u32, &.{'σ'}, unicode.lowerFull('Σ', false, &chars));
+    try testing.expectEqualSlices(u32, &.{'a'}, unicode.lowerFull('A', true, &chars));
+}
+
+test "unicode.finalSigma: a cased letter before, none after, what is ignored passed over" {
+    const unicode = @import("sdk").utility.unicode;
+    try testing.expect(unicode.finalSigma("ΟΔΟ", ""));
+    try testing.expect(unicode.finalSigma("ΟΔΟ", " ΚΑΙ"));
+    try testing.expect(unicode.finalSigma("ΟΔΟ", "."));
+    // Nothing cased before it: a word of one letter.
+    try testing.expect(!unicode.finalSigma("", ""));
+    try testing.expect(!unicode.finalSigma("ΚΑΙ ", ""));
+    // A letter after it, over an apostrophe: inside a word.
+    try testing.expect(!unicode.finalSigma("ΟΔΟ", "Ι"));
+    try testing.expect(!unicode.finalSigma("ΟΔΟ", "'Ι"));
+    // A mark and an apostrophe before it are passed over.
+    try testing.expect(unicode.finalSigma("Α\u{301}'", ""));
+    // A character both cased and ignorable is the cased one.
+    try testing.expect(unicode.finalSigma("\u{345}", ""));
+}
+
+test "unicode.fullWidth: the full-width forms CSS's full-width writes" {
+    const unicode = @import("sdk").utility.unicode;
+    try testing.expectEqual(@as(u32, 'Ａ'), unicode.fullWidth('A'));
+    try testing.expectEqual(@as(u32, '～'), unicode.fullWidth('~'));
+    try testing.expectEqual(@as(u32, 0x3000), unicode.fullWidth(' '));
+    try testing.expectEqual(@as(u32, '￥'), unicode.fullWidth('¥'));
+    try testing.expectEqual(@as(u32, '￦'), unicode.fullWidth('₩'));
+    try testing.expectEqual(@as(u32, 'カ'), unicode.fullWidth('ｶ'));
+    try testing.expectEqual(@as(u32, 0x3099), unicode.fullWidth('ﾞ'));
+    try testing.expectEqual(@as(u32, 'ㄱ'), unicode.fullWidth('ﾡ'));
+    try testing.expectEqual(@as(u32, '←'), unicode.fullWidth('￩'));
+    // Those that have none.
+    try testing.expectEqual(@as(u32, 'Ａ'), unicode.fullWidth('Ａ'));
+    try testing.expectEqual(@as(u32, 'カ'), unicode.fullWidth('カ'));
+    try testing.expectEqual(@as(u32, '€'), unicode.fullWidth('€'));
+    try testing.expectEqual(@as(u32, '\n'), unicode.fullWidth('\n'));
+}
+
+/// The places `wordBreaks` answers in `text`, against `expected`: each as
+/// its byte, by spaces.
+fn expectWords(text: []const u8, expected: []const u8) !void {
+    const unicode = @import("sdk").utility.unicode;
+    var written: [256]u8 = undefined;
+    var length: usize = 0;
+    var bounds = unicode.wordBreaks(text);
+    while (bounds.next()) |at| {
+        const piece = try std.fmt.bufPrint(written[length..], "{s}{d}", .{ if (length == 0) "" else " ", at });
+        length += piece.len;
+    }
+    testing.expectEqualStrings(expected, written[0..length]) catch |err| {
+        std.debug.print("text: {s}\n", .{text});
+        return err;
+    };
+}
+
+test "unicode.wordBreaks: words, numbers, what stands between and inside them" {
+    try expectWords("Don't stop.", "5 6 10 11");
+    try expectWords("", "");
+    // A number with its point and its comma is one; its sign is not of
+    // it.
+    try expectWords("-3,141.59 m", "1 9 10 11");
+    // Letters and digits run together, joined by a low line; a hyphen
+    // parts them.
+    try expectWords("var_2x-y", "6 7 8");
+    // Spaces together are one piece; a line feed its own.
+    try expectWords("a  b\r\nc", "1 3 4 6 7");
+    // A mark goes with its letter; a joined emoji is one; a flag is two
+    // regional indicators.
+    try expectWords("e\u{301}t\u{E9} 👩\u{200D}💻 🇩🇪🇫🇷", "6 7 18 19 27 35");
+    // Ideographs one by one, katakana together.
+    try expectWords("日本カタカナ", "3 6 18");
+}
+
+test "unicode.wordBreaks: every line of Unicode's WordBreakTest.txt" {
+    const unicode = @import("sdk").utility.unicode;
+    const test_options = @import("test_options");
+    if (test_options.unicode_dir.len == 0) return error.SkipZigTest;
+    var path_buffer: [1024]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, "{s}/WordBreakTest.txt", .{test_options.unicode_dir});
+    const listing = std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(4 << 20)) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+    defer testing.allocator.free(listing);
+
+    var checked: usize = 0;
+    var lines = std.mem.splitScalar(u8, listing, '\n');
+    while (lines.next()) |raw| {
+        // "÷ 0041 × 0308 ÷ 0020 ÷": a word begins or ends at each ÷ - the
+        // one at the start is not answered.
+        const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+        if (line.len == 0) continue;
+        var text: [1024]u8 = undefined;
+        var length: usize = 0;
+        var expected: [256]usize = undefined;
+        var count: usize = 0;
+        var words = std.mem.tokenizeAny(u8, line, " \t");
+        while (words.next()) |word| {
+            if (std.mem.eql(u8, word, "×")) continue;
+            if (std.mem.eql(u8, word, "÷")) {
+                if (length == 0) continue;
+                expected[count] = length;
+                count += 1;
+                continue;
+            }
+            length += utf8.encode(try std.fmt.parseInt(u21, word, 16), text[length..][0..4]);
+        }
+        var found: [256]usize = undefined;
+        var found_count: usize = 0;
+        var bounds = unicode.wordBreaks(text[0..length]);
+        while (bounds.next()) |at| {
+            found[found_count] = at;
+            found_count += 1;
+        }
+        testing.expectEqualSlices(usize, expected[0..count], found[0..found_count]) catch |err| {
+            std.debug.print("WordBreakTest.txt: {s}\n", .{raw});
+            return err;
+        };
+        checked += 1;
+    }
+    try testing.expectEqual(@as(usize, 1826), checked);
 }

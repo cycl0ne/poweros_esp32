@@ -18,18 +18,23 @@ const utf8 = sdk.utility.utf8;
 ///     count: u32, offset: u32) i32
 /// ```
 ///
-/// SINCE: 0.42. LVO -352.
+/// SINCE: 0.42, letter and word spacing since 0.58: a place lies past
+/// the spacing of the clusters before it; a text read from right to left
+/// since 0.61. LVO -352.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font and text style decide the answer.
+/// - `rp` - the RastPort. Its font, text style and text direction decide
+///   the answer.
 /// - `string` - the whole text as `Text` is given it, UTF-8.
 /// - `count` - its length in bytes.
 /// - `offset` - the byte the place is before: where a character starts.
 ///   At `count` or past it, the place after the text.
 ///
 /// RESULT:
-/// How many pixels right of the text's starting point the place is: 0
-/// before the first character, what `TextLength` answers after the last.
+/// How many pixels the place is from the text's starting point, the way
+/// the text reads: right of its left end, or left of its right end for a
+/// text read from right to left. 0 before the first character, what
+/// `TextLength` answers after the last.
 /// With no font set the answer is 0 and the error is `GERR_NO_FONT`.
 ///
 /// BEHAVIOR:
@@ -70,8 +75,10 @@ const utf8 = sdk.utility.utf8;
 ///   are placed with this, and the text is drawn in one `Text` call. A
 ///   piece drawn by itself at the place answered here is shaped by
 ///   itself: its first letter is not kerned against the one before.
-/// - The place is counted from the starting point, the direction
-///   `RPTAG_TextDirection` names notwithstanding.
+/// - A text read from right to left (`RPTAG_TextDirection`, since 0.61)
+///   is laid out as `Text` draws it, from its right end, and the place
+///   counted leftwards from there: a cursor in it stands at the point
+///   less the answer.
 /// - Without memory for the glyphs the answer is the one of a font that
 ///   does not shape.
 ///
@@ -95,9 +102,14 @@ pub fn TextOffsetToX(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
         return 0;
     };
     const bytes = string[0..count];
-    if (shaped.wanted(font)) {
-        if (shaped.layOut(gb, font, string, count)) |line| {
+    const spacing = _text.spacingOf(rp);
+    const rtl = _text.rightToLeft(rp);
+    if (shaped.wanted(font) or spacing.any() or rtl) {
+        if (shaped.layOut(gb, font, string, count, rtl)) |line| {
             defer shaped.free(gb, line);
+            shaped.spaceOut(line.placed, bytes, spacing);
+            // Counted in the order the text is read.
+            if (rtl) shaped.reverseClusters(line.placed);
             return shaped.xOf(font, rp.text_style, line.placed, bytes, offset);
         }
     }

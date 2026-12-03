@@ -36,6 +36,13 @@ pub const LVO = struct {
     pub const MarkElement = libraries.lvo(22);
     pub const CascadeMarkWords = libraries.lvo(23);
     pub const CalcValue = libraries.lvo(24);
+    pub const ParseHints = libraries.lvo(25);
+    pub const EnterShadowTree = libraries.lvo(26);
+    pub const LeaveShadowTree = libraries.lvo(27);
+    pub const AddSelector = libraries.lvo(28);
+    pub const ScopeElement = libraries.lvo(29);
+    pub const SystemColour = libraries.lvo(30);
+    pub const StyleOver = libraries.lvo(31);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -62,6 +69,13 @@ pub const Fn = struct {
     pub const MarkElement = *const fn (*CSSBase, *css.Cascade, *const css.Element) callconv(.c) bool;
     pub const CascadeMarkWords = *const fn (*CSSBase, *const css.Cascade) callconv(.c) u32;
     pub const CalcValue = *const fn (*CSSBase, *const css.Calc, f32) callconv(.c) f32;
+    pub const ParseHints = *const fn (*CSSBase, [*]const css.Hint, u32) callconv(.c) ?*css.Declarations;
+    pub const EnterShadowTree = *const fn (*CSSBase, *css.Cascade, ?*const css.Style) callconv(.c) bool;
+    pub const LeaveShadowTree = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
+    pub const AddSelector = *const fn (*CSSBase, *css.Cascade, *const css.Selector) callconv(.c) bool;
+    pub const ScopeElement = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
+    pub const SystemColour = *const fn (*CSSBase, *const css.Cascade, ?*const css.Style, u32) callconv(.c) u32;
+    pub const StyleOver = *const fn (*CSSBase, *css.Cascade, u32, u32, *const css.Style) callconv(.c) ?*const css.Style;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -102,7 +116,7 @@ pub const CSSBase = opaque {
         return libraries.call(self, LVO.DisposeDeclarations, Fn.DisposeDeclarations, .{declarations});
     }
 
-    /// A cascade for a screen (CSSA_Width, CSSA_Height, CSSA_Scheme, CSSA_Dpi, CSSA_FontSize, CSSA_Palette, CSSA_FontHook, CSSA_Quirks, CSSA_Language); null without the memory.
+    /// A cascade for a screen (CSSA_Width, CSSA_Height, CSSA_Scheme, CSSA_Dpi, CSSA_FontSize, CSSA_MonospaceSize, CSSA_Palette, CSSA_FontHook, CSSA_Quirks, CSSA_Language); null without the memory.
     pub fn CreateCascadeTagList(self: *CSSBase, tags: ?[*]const utility.TagItem) ?*css.Cascade {
         return libraries.call(self, LVO.CreateCascadeTagList, Fn.CreateCascadeTagList, .{tags});
     }
@@ -175,5 +189,40 @@ pub const CSSBase = opaque {
     /// A calculation of a style (`min(10%, 3em)` ...) worked out, its percentages of `basis`, in pixels.
     pub fn CalcValue(self: *CSSBase, calc: *const css.Calc, basis: f32) f32 {
         return libraries.call(self, LVO.CalcValue, Fn.CalcValue, .{ calc, basis });
+    }
+
+    /// An element's presentational hints (SVG's presentation attributes ...) read into a declaration block, each value alone as its property's; null without the memory.
+    pub fn ParseHints(self: *CSSBase, hints: [*]const css.Hint, count: u32) ?*css.Declarations {
+        return libraries.call(self, LVO.ParseHints, Fn.ParseHints, .{ hints, count });
+    }
+
+    /// A shadow tree entered: the selectors see nothing outside it, its top elements inherit from `host` or the element entered last; false without the memory.
+    pub fn EnterShadowTree(self: *CSSBase, cascade: *css.Cascade, host: ?*const css.Style) bool {
+        return libraries.call(self, LVO.EnterShadowTree, Fn.EnterShadowTree, .{ cascade, host });
+    }
+
+    /// The shadow tree entered last left.
+    pub fn LeaveShadowTree(self: *CSSBase, cascade: *css.Cascade) void {
+        return libraries.call(self, LVO.LeaveShadowTree, Fn.LeaveShadowTree, .{cascade});
+    }
+
+    /// A selector list whose questions about what comes after an element - `:has()` ... - the walk that looks ahead answers with the sheets', so that MatchSelector answers them; false without the memory.
+    pub fn AddSelector(self: *CSSBase, cascade: *css.Cascade, selector: *const css.Selector) bool {
+        return libraries.call(self, LVO.AddSelector, Fn.AddSelector, .{ cascade, selector });
+    }
+
+    /// The element entered last made `:scope` to MatchSelector until it is left; before it, `:scope` is the root.
+    pub fn ScopeElement(self: *CSSBase, cascade: *css.Cascade) void {
+        return libraries.call(self, LVO.ScopeElement, Fn.ScopeElement, .{cascade});
+    }
+
+    /// A system colour (CSSSC_CANVAS ...) as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used; null for the scheme the user prefers. 0xAARRGGBB; 0 for a colour it does not know.
+    pub fn SystemColour(self: *CSSBase, cascade: *const css.Cascade, element: ?*const css.Style, colour: u32) u32 {
+        return libraries.call(self, LVO.SystemColour, Fn.SystemColour, .{ cascade, element, colour });
+    }
+
+    /// The element entered last styled again (CSSPE_NONE) or its ::before, ::after or ::selection, or the ::first-line or ::first-letter of the element `up` levels above it, as if it inherited from `parent`; null where no rule names that pseudo-element, and without the memory.
+    pub fn StyleOver(self: *CSSBase, cascade: *css.Cascade, pseudo: u32, up: u32, parent: *const css.Style) ?*const css.Style {
+        return libraries.call(self, LVO.StyleOver, Fn.StyleOver, .{ cascade, pseudo, up, parent });
     }
 };

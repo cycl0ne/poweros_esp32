@@ -359,4 +359,12 @@ i32 BlendBitMapPixels(*rtg.RtgBitMap dest, *const rtg.RtgRect area, *const rtg.R
 /// tint. By the board's engine where it takes the job, else by every
 /// core.
 i32 BlendBitMapRect(*rtg.RtgBitMap dest, *const rtg.RtgRect area, graphics.Pen pen)
+// A picture again and again
+/// A picture put down again and again across `dest_area`: each copy as
+/// ScalePixelArray puts `src_area` of it down at the copy's size, the
+/// copies where `tiling` lays them - one's corner, every one's size and
+/// the step from one to the next, in 64ths of a pixel - and only what
+/// lies in `dest_area` written. A page's background in one call: small
+/// copies are made once at each size and laid by rows on every core.
+void TilePixelArray(*graphics.RastPort rp, [*]const u8 pixels, u32 pitch, u32 format, *const graphics.Rect src_area, *const graphics.Tiling tiling, *const graphics.Rect dest_area)
 ##end

@@ -30,6 +30,10 @@ const utility = @import("../utility/utility.zig");
 /// found in it.
 pub const icy = @import("icy.zig");
 
+/// Where an address written on a page leads, read against the page's
+/// own: on the web as a browser reads it, on a disk as a file's name.
+pub const address = @import("address.zig");
+
 /// The library's name, for OpenLibrary.
 pub const HTTPNAME = "http.library";
 

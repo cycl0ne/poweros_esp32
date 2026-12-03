@@ -42,6 +42,13 @@ const CSSBase = _base.CSSBase;
 /// still has a style: the element's inherited values, the rest initial
 /// - and the system's sheet's rules for it, such as `::marker`'s.
 ///
+/// Since 1.7 `::first-line` and `::first-letter` take only the
+/// properties that apply to them (CSS Pseudo 4), as Blink has them: the
+/// fonts, the colour, opacity, the backgrounds, the spacing,
+/// `text-transform`, the decorations, `line-height`, `vertical-align`
+/// and `visibility`; the first letter its margins, paddings, borders
+/// and `float` besides. 1.6 took every property.
+///
 /// CONTEXT:
 /// - Waits: only if the font hook waits.
 /// - Interrupts: no.
@@ -60,7 +67,7 @@ const CSSBase = _base.CSSBase;
 /// None known.
 ///
 /// SEE ALSO:
-/// `StyleElement`, `LeaveElement`
+/// `StyleElement`, `LeaveElement`, `StyleOver`
 ///
 /// EXAMPLES:
 /// ```zig

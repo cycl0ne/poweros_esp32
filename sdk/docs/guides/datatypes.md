@@ -291,9 +291,15 @@ alpha`, by coverage, in the user's units or the box's - through
 vector.library 1.3's clips, `use` and `symbol`, and a nested `svg`'s
 or a symbol's viewport clips what is in it. The presentation attributes
 are read first, then the rules of the file's `<style>` sheets that are
-for the element - selectors of types, classes, ids and attributes,
-joined by descendant, child and sibling combinators, and
-`:first-child` - then its style attribute's declarations. A
+for the element, then its style attribute's declarations. Since 1.9
+css.library works them out as a browser's CSS does - every selector,
+`@media` of the size the picture is drawn at (and `prefers-color-scheme`
+dark when the ground of the screen it is for is dark), `@layer`,
+`@supports`, `@scope`, nesting, `!important` and `var()` - and what a
+`use` draws is styled as SVG 2's shadow tree: the sheets' selectors do
+not see past it, and it inherits from the `use`.
+`SYS:Tests/datatypes/Styles.svg` is forty squares, all green when the
+styles hold. Without css.library at revision 2 no picture is read. A
 file packed with gzip, an `.svgz`, is unpacked by compression.library
 and drawn the same (the SVGZ descriptor). Since 1.3 it draws text, in
 the families of `FONTS:` through diskfont.library's outlines and
@@ -378,14 +384,9 @@ place of its own a paragraph of the text's `direction`, a span's
 `unicode-bidi` the embedding, override or isolate it names; each run
 of one direction is shaped in it, Arabic's letters in their joined
 forms, and a text whose `direction` is `rtl` is anchored by its right
-end. A colour followed by an `icc-color` is the colour of the ICC profile
-the `color-profile` of that name holds - a file read as an `image`'s
-is, or a `data:` address - at its `rendering-intent`: a profile of
-tables of 8 or 16 bits or of the fourth version takes CMYK or any other
-colour space of up to eight values to the screen's, one of curves and a
-matrix RGB or grey. Each value runs from 0 to 1, a Lab colour's as Lab
-does (L 0 to 100, a and b -128 to 127). Without such a profile, or for
-a colour it does not take, the colour before it is drawn.
+end. A colour followed by an `icc-color` is drawn as the colour before
+it, as the browsers draw it - since 1.9; 1.7 and 1.8 took it through
+the ICC profile the `color-profile` of that name held.
 `systemLanguage` and `requiredExtensions` choose what is drawn, a
 DOCTYPE's entities are put in where they are named, and a clip, mask,
 pattern, filter or marker that reaches itself through what it draws

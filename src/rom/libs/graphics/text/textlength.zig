@@ -20,10 +20,13 @@ const softStyles = _text.softStyles;
 /// ```
 ///
 /// SINCE: 0.11, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-/// when wanted since 0.41, text a font shapes since 0.42. LVO -136.
+/// when wanted since 0.41, text a font shapes since 0.42, letter and
+/// word spacing since 0.58 (counted as `Text` puts it), text read from
+/// right to left since 0.61. LVO -136.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font and text style decide the answer.
+/// - `rp` - the RastPort. Its font, text style and text direction
+///   decide the answer.
 /// - `string` - the text, UTF-8, as `Text` takes it.
 /// - `count` - its length in bytes.
 ///
@@ -50,6 +53,11 @@ const softStyles = _text.softStyles;
 /// pair is narrower than its two letters measured apart, a mark adds
 /// nothing. So the lengths of a text's pieces do not add up to the
 /// length of the text; `TextOffsetToX` says where in it a piece starts.
+///
+/// A text read from right to left (`RPTAG_TextDirection`) is laid out
+/// as `Text` draws it - shaped so, its mirrored characters as their
+/// mirror images - and the answer is how far the point moves to the
+/// left.
 ///
 /// CONTEXT:
 /// - Waits: only for a font that makes glyphs or shapes its text: while
@@ -83,5 +91,5 @@ pub fn TextLength(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: 
         rp.last_error = graphics.GERR_NO_FONT;
         return 0;
     };
-    return _text.measure(gb, font, rp.text_style, string, count).width;
+    return _text.measure(gb, font, rp.text_style, string, count, _text.spacingOf(rp), _text.rightToLeft(rp)).width;
 }

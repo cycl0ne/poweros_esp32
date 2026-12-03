@@ -107,6 +107,29 @@ pub const Rect = extern struct {
     }
 };
 
+/// Where `TilePixelArray` (0.60) puts the copies of a picture: one
+/// copy's corner, the size of every copy, and how far it is from one
+/// copy to the next across and down - in 64ths of a pixel and the
+/// RastPort's coordinates, as a page lays a background out. Each copy's
+/// edges are rounded to the nearest pixel, a half up, so copies that
+/// meet leave no pixel between them and cover none twice.
+pub const Tiling = extern struct {
+    /// One copy's left edge; the others lie whole steps either side of
+    /// it.
+    x: i32 = 0,
+    /// Its top edge.
+    y: i32 = 0,
+    /// How wide every copy is; more than 0.
+    width: i32 = 0,
+    /// How tall every copy is; more than 0.
+    height: i32 = 0,
+    /// From one copy's left edge to the next one's. 0 or less: that copy
+    /// alone across. Less than `width` is `width`: copies never overlap.
+    step_x: i32 = 0,
+    /// From one copy's top edge to the next one's, the same way.
+    step_y: i32 = 0,
+};
+
 /// One place a drawing call may put pixels, and where those pixels go.
 ///
 /// A RastPort that has a list of these draws each part of what it is asked
@@ -248,6 +271,15 @@ pub const TextFont = extern struct {
     /// font, kept by graphics from `AddFont` to `RemFont`: graphics'
     /// own. A builder leaves it null.
     cache: ?*anyopaque = null,
+    /// More that describes the font than its name, its height, its
+    /// styles and its flags: tags `OpenFont` weighs against a request's
+    /// (`WeighTAMatch`) and `AskFont` answers - diskfont.library's
+    /// `DFA_` tags for a face of a family at an em. The builder sets
+    /// them before `AddFont` and never again, and keeps them, and what
+    /// they point to, for as long as the font is on the list or open.
+    /// Null for a font that is no more than the rest. Since
+    /// graphics.library 0.59.
+    tags: ?[*]const TagItem = null,
 
     /// Whether a text in this font may be shaped: the font, or one it
     /// falls back to, has a `shape` hook. Such a text is as wide as
@@ -393,7 +425,8 @@ pub const TextAttr = extern struct {
     /// `FPF_` flags: `FPF_DESIGNED` refuses a font scaled from another
     /// size.
     flags: FontFlags = 0,
-    /// More that describes it, or null.
+    /// More that describes it, or null: weighed against a font's own
+    /// `tags` (since graphics.library 0.59).
     tags: ?[*]const TagItem = null,
 };
 
@@ -743,13 +776,35 @@ pub const RPTAG_Lock = RPTAG_Dummy + 26;
 
 /// `TEXTDIR_` to set, `*u32` to get: how the text drawn through the
 /// RastPort reads. `TEXTDIR_LEFT_TO_RIGHT` is what a RastPort is made
-/// with, and how every text is drawn: `TEXTDIR_RIGHT_TO_LEFT` is kept
-/// and answered, and changes no drawing. Another value is not taken.
+/// with. `TEXTDIR_RIGHT_TO_LEFT` (acting since graphics 0.61; kept and
+/// answered only before) has `Text` shape the text from right to left
+/// and draw it from the point leftwards - the point its right end, a
+/// character Unicode mirrors drawn as its mirror image -, and the calls
+/// that measure, fit and find places in a text count it so, from its
+/// right end. A text of both directions is the caller's to cut into
+/// runs of one and put in order (truetypeshaping's `BidiLevels`).
+/// Another value is not taken.
 pub const RPTAG_TextDirection = RPTAG_Dummy + 27;
 /// A text that reads from left to right.
 pub const TEXTDIR_LEFT_TO_RIGHT: u32 = 0;
 /// A text that reads from right to left.
 pub const TEXTDIR_RIGHT_TO_LEFT: u32 = 1;
+
+/// `i32` to set, `*i32` to get: what is put after each cluster of the
+/// text drawn through the RastPort - what a reader takes for one
+/// character, a letter with its marks - in 64ths of a pixel: CSS's
+/// `letter-spacing`, the Amiga's `TxSpacing`. Less than 0 draws the
+/// letters closer. A RastPort is made with 0. Along a text the spacing
+/// is added up and each cluster moved by the whole pixels its share
+/// comes to, so `Text`, `TextLength`, `TextExtent`, `TextFit`,
+/// `TextOffsetToX` and `TextXToOffset` agree on every place in it.
+pub const RPTAG_LetterSpacing = RPTAG_Dummy + 28;
+/// `i32` to set, `*i32` to get: what is put after each word separator
+/// as well, in 64ths of a pixel - after the space, the no-break space,
+/// and the word separators of Ethiopic, Aegean, Ugaritic and
+/// Phoenician: CSS's `word-spacing`, and the room a justified line
+/// shares out between its words. A RastPort is made with 0.
+pub const RPTAG_WordSpacing = RPTAG_Dummy + 29;
 
 /// What a hook that paints an empty area is told.
 ///

@@ -378,6 +378,23 @@ pub const Match = struct {
     is_calc: bool = false,
 };
 
+/// An item a shorthand gave a list longhand no value for: `background:
+/// url(a), red` gives its first layer no position. Its leaf is of this
+/// node, written back as the longhand's initial value and computed as
+/// that (E29).
+pub const initial_item = Node{ .kind = .keyword };
+
+/// Values a shorthand gives a longhand it names none for that are not
+/// the longhand's initial value (`flex: 1` is `1 1 0%`, `flex: none` is
+/// `0 0 auto`): leaves of these nodes, written back as their text and
+/// computed as what it says.
+pub const implied = struct {
+    pub const zero = Node{ .kind = .keyword, .text = "0" };
+    pub const one = Node{ .kind = .keyword, .text = "1" };
+    pub const zero_percent = Node{ .kind = .keyword, .text = "0%" };
+    pub const auto = Node{ .kind = .keyword, .text = "auto" };
+};
+
 /// Everything a sheet's specified values hold beyond its component
 /// values.
 pub const Store = struct {
@@ -407,6 +424,9 @@ pub const Matcher = struct {
     store: *Store,
     memory: Memory,
     lookup: Lookup,
+    /// A number without a unit is a `<length>` too, in pixels: a
+    /// presentational hint's (`properties.Options`).
+    unitless: bool = false,
     steps: u32 = 0,
     /// Where the last stand-alone match of a repetition ended.
     stopped_at: u32 = 0,
@@ -666,10 +686,11 @@ pub const Matcher = struct {
         }
         const ok: bool = switch (node.basic) {
             .length => (token.kind == .dimension and isUnitOf(m.values, token, .length) and inRange(node, canonical(m.values, token))) or
-                (isZero(token) and inRange(node, 0)),
+                (isZero(token) and inRange(node, 0)) or (m.unitless and token.kind == .number and inRange(node, token.number)),
             .percentage => token.kind == .percentage and inRange(node, token.number),
             .length_percentage => (token.kind == .dimension and isUnitOf(m.values, token, .length) and inRange(node, canonical(m.values, token))) or
-                (token.kind == .percentage and inRange(node, token.number)) or (isZero(token) and inRange(node, 0)),
+                (token.kind == .percentage and inRange(node, token.number)) or (isZero(token) and inRange(node, 0)) or
+                (m.unitless and token.kind == .number and inRange(node, token.number)),
             .number => token.kind == .number and inRange(node, token.number),
             .integer => token.kind == .number and token.flags.integer and inRange(node, token.number),
             .angle => token.kind == .dimension and isUnitOf(m.values, token, .angle) and inRange(node, canonical(m.values, token)),

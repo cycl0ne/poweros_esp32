@@ -35,11 +35,14 @@ const Piece = drawing.Piece;
 ///
 /// SINCE: 0.11, UTF-8 since 0.38, fonts of 32-bit colour since 0.39,
 /// fallback fonts since 0.40, glyphs made when wanted since 0.41, text
-/// a font shapes since 0.42. LVO -132.
+/// a font shapes since 0.42, letter and word spacing since 0.58, text
+/// read from right to left since 0.61. LVO -132.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font, pens, draw mode, style and clip decide
-///   the result, and its current point is where the text starts.
+/// - `rp` - the RastPort. Its font, pens, draw mode, style, clip and
+///   text direction decide the result, and its current point is where
+///   the text starts: its left end, or its right end for a text read
+///   from right to left.
 /// - `string` - the text, UTF-8; a byte that is no UTF-8 is drawn as the
 ///   character it reads as (`utility.utf8.read`). A character the font
 ///   has no glyph for - in its image or made by its hook - is drawn
@@ -62,6 +65,21 @@ const Piece = drawing.Piece;
 /// point by its own advance, and the point ends just past the last one,
 /// so one `Text` follows another. A character's ink may reach back under
 /// the one before it, where the font says so.
+///
+/// **A text read from right to left** (`RPTAG_TextDirection` set to
+/// `TEXTDIR_RIGHT_TO_LEFT`, since 0.61) has the point at its right end:
+/// its first character is drawn at the right, the next to the left of
+/// it, and the point ends at the text's left end, so one `Text` follows
+/// another leftwards. It is laid out as a font that shapes lays one out,
+/// in any font: a font with a shape hook shapes it right to left
+/// (`ShapeRequest.direction`) and mirrors what Unicode mirrors; in one
+/// without, each character has its glyph, a bracket or another character
+/// Unicode mirrors drawn as the one it mirrors to where the font has it
+/// (`utility.unicode.mirrorOf`) - `(` as `)`. The characters are not
+/// put in order by their own directions: that is the caller's, which
+/// hands each run of one direction over by itself (truetypeshaping's
+/// `BidiLevels`). The underline runs under the whole text, and the
+/// measuring calls count the same glyphs, from the right end.
 ///
 /// The draw mode is the draw mode: `DRMD_JAM1` puts ink down and leaves
 /// the paper alone, `DRMD_JAM2` lays the background pen behind the
@@ -130,6 +148,18 @@ const Piece = drawing.Piece;
 /// for the glyphs, or when the hook cannot shape this time, this one
 /// text is drawn a glyph a character.
 ///
+/// **Letter and word spacing** (`RPTAG_LetterSpacing`,
+/// `RPTAG_WordSpacing`): what the RastPort puts after each cluster, and
+/// after each word separator as well, in 64ths of a pixel, is added up
+/// along the text, and each cluster moves the point on by the whole
+/// pixels its share comes to - so half a pixel is a pixel after every
+/// second letter, and the measuring calls count the same pixels. The
+/// underline runs under the spacing too. A text with spacing is laid
+/// out as a font that shapes lays one out, in any font: a glyph for each
+/// character where the font has no hook. Without the memory to lay it
+/// out, and for a text of more than a megabyte, the text is drawn
+/// without its spacing, a glyph a character.
+///
 /// **A text laid out is kept.** A font on the list keeps the texts last
 /// laid out in it, the ones used again the longest: a text drawn or
 /// measured again is taken from there, and the hooks are not asked
@@ -159,8 +189,9 @@ const Piece = drawing.Piece;
 /// - A text of a font that shapes is drawn in one call where its
 ///   letters are to stand as they do in the whole: a piece drawn by
 ///   itself is shaped by itself.
-/// - `RPTAG_TextDirection` is kept with the RastPort and changes
-///   nothing drawn: a text is laid out left to right.
+/// - Without the memory to lay it out, and for a text of more than a
+///   megabyte, a text read from right to left is drawn as its
+///   characters come, from its left end.
 /// - A text of more than a megabyte is not shaped.
 ///
 /// BUGS:
@@ -197,15 +228,32 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
     const style = rp.text_style & softStyles(font);
     const image = font.image;
     const top = rp.cp_y - @as(i32, image.baseline);
-    const start_x = rp.cp_x;
+    // Read from right to left, the point is the text's right end.
+    const rtl = _text.rightToLeft(rp);
+    const point = rp.cp_x;
+    var start_x = point;
     var pen_x = start_x;
 
     var done: u32 = 0;
-    // A font that shapes its text: the glyphs its hook places, in runs
-    // of one font as the characters below.
-    if (shaped.wanted(font)) {
-        if (shaped.layOut(gb, font, string, count)) |line| {
+    // A font that shapes its text, a text with spacing or one read from
+    // right to left: the glyphs its hook places, in runs of one font as
+    // the characters below.
+    const spacing = _text.spacingOf(rp);
+    if (shaped.wanted(font) or spacing.any() or rtl) {
+        if (shaped.layOut(gb, font, string, count, rtl)) |line| {
             defer shaped.free(gb, line);
+            shaped.spaceOut(line.placed, string[0..count], spacing);
+            if (rtl) {
+                var wide: i32 = 0;
+                var each: usize = 0;
+                while (each < line.placed.len) {
+                    const run = takePlaced(font, rp.text_style, line.placed[each..]);
+                    wide += run.room.width;
+                    each += run.count;
+                }
+                start_x = point - wide;
+                pen_x = start_x;
+            }
             var at: usize = 0;
             while (at < line.placed.len) {
                 const run = takePlaced(font, rp.text_style, line.placed[at..]);
@@ -226,6 +274,19 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
             }
             done = count;
         }
+    }
+    if (rtl and done < count) {
+        // No memory to lay it out: its characters as they come, from its
+        // left end.
+        var wide: i32 = 0;
+        var each: u32 = 0;
+        while (each < count) {
+            const run = takeRun(gb, font, rp.text_style, string + each, count - each);
+            wide += run.room.width;
+            each += run.count;
+        }
+        start_x = point - wide;
+        pen_x = start_x;
     }
     while (done < count) {
         const run = takeRun(gb, font, rp.text_style, string + done, count - done);
@@ -253,8 +314,9 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
         if (any) drawing.handOn(gb, rp, .{ .min_x = start_x, .min_y = y, .max_x = pen_x, .max_y = y + 1 });
     }
 
-    // The point ends after the last letter, so one Text follows another.
-    rp.cp_x = pen_x;
+    // The point ends after the last letter, so one Text follows another:
+    // read from right to left, at the text's left end.
+    rp.cp_x = if (rtl) start_x else pen_x;
 }
 
 /// As many characters as are drawn in one go, and the room they take.

@@ -7,8 +7,9 @@
 //! The table holds what rows 1, 2 and 4 of the plan need: the colours,
 //! the font and its units, the logical properties and their physical
 //! ones, what svg.datatype styles, and the normal flow's - display, the
-//! box, text, decorations, lists, counters and generated content. Later
-//! rows add their properties at its end.
+//! box, text, decorations, lists, counters and generated content, and
+//! the backgrounds with their pictures (E29). Later rows add their
+//! properties at its end.
 //!
 //! A declaration is read here (`parse`): a CSS-wide keyword alone; a
 //! value with `var()` or `env()` in it, kept as its component values
@@ -21,6 +22,7 @@ const Memory = memory_module.Memory;
 const List = memory_module.List;
 const syntax = @import("syntax.zig");
 const grammar = @import("grammar.zig");
+const values_module = @import("values.zig");
 const compile = grammar.compile;
 const Node = grammar.Node;
 
@@ -122,6 +124,10 @@ const radii: []const []const u8 = &.{ "border-top-left-radius", "border-top-righ
 const sizes: []const []const u8 = &.{ "width", "height" };
 const min_sizes: []const []const u8 = &.{ "min-width", "min-height" };
 const max_sizes: []const []const u8 = &.{ "max-width", "max-height" };
+const background_longhands: []const []const u8 = &.{
+    "background-color",  "background-image",      "background-position-x", "background-position-y", "background-size",
+    "background-repeat", "background-attachment", "background-origin",     "background-clip",
+};
 
 /// Each logical property of a set of four sides: block-start, block-end,
 /// inline-start and inline-end.
@@ -152,7 +158,9 @@ pub const table = [_]Property{
     long("font-size", true, "medium", "<absolute-size> | <relative-size> | <length-percentage [0,∞]> | math"),
     long("font-weight", true, "normal", "<font-weight-absolute> | bolder | lighter"),
     long("font-style", true, "normal", "normal | italic | oblique <angle [-90deg,90deg]>?"),
-    long("font-width", true, "normal", "normal | <percentage [0,∞]> | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded"),
+    // With SVG 1.1's `narrower` and `wider` (E25): the keyword's width
+    // next to the parent's.
+    long("font-width", true, "normal", "normal | <percentage [0,∞]> | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded | narrower | wider"),
     long("line-height", true, "normal", "normal | <number [0,∞]> | <length-percentage [0,∞]>"),
     long("font-size-adjust", true, "none", "none | [ ex-height | cap-height | ch-width | ic-width | ic-height ]? [ from-font | <number [0,∞]> ]"),
     long("font-optical-sizing", true, "auto", "auto | none"),
@@ -172,7 +180,9 @@ pub const table = [_]Property{
     // Writing modes, bidi (CSS Writing Modes 4).
     long("direction", true, "ltr", "ltr | rtl"),
     long("unicode-bidi", false, "normal", "normal | embed | isolate | bidi-override | isolate-override | plaintext"),
-    long("writing-mode", true, "horizontal-tb", "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr"),
+    // With SVG 1.1's words (Writing Modes 3 §10.1): lr, lr-tb, rl and
+    // rl-tb compute to horizontal-tb, tb and tb-rl to vertical-rl.
+    long("writing-mode", true, "horizontal-tb", "horizontal-tb | vertical-rl | vertical-lr | sideways-rl | sideways-lr | lr | lr-tb | rl | rl-tb | tb | tb-rl"),
     long("text-orientation", true, "mixed", "mixed | upright | sideways"),
 
     // Display, the box, sizes (CSS Display 3, Box 4, Sizing 4).
@@ -222,6 +232,20 @@ pub const table = [_]Property{
     long("bottom", false, "auto", "auto | <length-percentage>"),
     long("left", false, "auto", "auto | <length-percentage>"),
     long("background-color", false, "transparent", "<color>"),
+    // The backgrounds' pictures (CSS Backgrounds 3, with 4's longhands of
+    // the position; E29): each a list, an item for each layer, the first
+    // on top. `fixed` and `local` are read, and drawn as `scroll` until
+    // the page scrolls a viewport of its own (rows 6 and 8); the clip to
+    // the text comes with row 8, and `border-area` not before every
+    // browser has it.
+    long("background-image", false, "none", "<bg-image>#"),
+    long("background-position-x", false, "0%", "[ center | [ left | right ] <length-percentage>? | <length-percentage> ]#"),
+    long("background-position-y", false, "0%", "[ center | [ top | bottom ] <length-percentage>? | <length-percentage> ]#"),
+    long("background-size", false, "auto", "<bg-size>#"),
+    long("background-repeat", false, "repeat", "<repeat-style>#"),
+    long("background-attachment", false, "scroll", "<attachment>#"),
+    long("background-origin", false, "padding-box", "<visual-box>#"),
+    long("background-clip", false, "border-box", "<visual-box>#"),
 
     // Text (CSS Text 4) and its decorations (CSS Text Decoration 4).
     long("text-align", true, "start", "start | end | left | right | center | justify | match-parent | justify-all | -webkit-left | -webkit-right | -webkit-center"),
@@ -275,7 +299,10 @@ pub const table = [_]Property{
     long("marker-end", true, "none", "none | <url>"),
     long("paint-order", true, "normal", "normal | [ fill || stroke || markers ]"),
     long("text-anchor", true, "start", "start | middle | end"),
-    long("dominant-baseline", true, "auto", "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top"),
+    // With SVG 1.1's words (E25): `use-script` and `reset-size` compute
+    // to auto, `no-change` to the parent's, `text-before-edge` and
+    // `text-after-edge` to text-top and text-bottom.
+    long("dominant-baseline", true, "auto", "auto | text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging | text-top | use-script | no-change | reset-size | text-before-edge | text-after-edge"),
     long("color-interpolation", true, "srgb", "auto | sRGB | linearRGB"),
     long("color-interpolation-filters", true, "linearrgb", "auto | sRGB | linearRGB"),
     long("shape-rendering", true, "auto", "auto | optimizeSpeed | crispEdges | geometricPrecision"),
@@ -283,13 +310,17 @@ pub const table = [_]Property{
     long("clip-rule", true, "nonzero", "nonzero | evenodd"),
 
     // SVG's and the effects', not inherited.
-    long("stop-color", false, "black", "<color>"),
+    long("stop-color", false, "black", "<color> <icc-color()>?"),
     long("stop-opacity", false, "1", opacity_grammar),
-    long("flood-color", false, "black", "<color>"),
+    long("flood-color", false, "black", "<color> <icc-color()>?"),
     long("flood-opacity", false, "1", opacity_grammar),
-    long("lighting-color", false, "white", "<color>"),
-    long("alignment-baseline", false, "baseline", "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | text-top"),
-    long("baseline-shift", false, "0", "<length-percentage> | sub | super | top | center | bottom"),
+    long("lighting-color", false, "white", "<color> <icc-color()>?"),
+    // With SVG 1.1's words (E25): `hanging`, and `before-edge`,
+    // `text-before-edge`, `after-edge` and `text-after-edge` computing to
+    // text-top and text-bottom. SVG 1.1's `auto` is not one: CSS has it
+    // invalid. `baseline-shift`'s `baseline` is SVG 1.1's 0.
+    long("alignment-baseline", false, "baseline", "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | text-top | hanging | before-edge | text-before-edge | after-edge | text-after-edge"),
+    long("baseline-shift", false, "0", "<length-percentage> | sub | super | top | center | bottom | baseline"),
     long("vector-effect", false, "none", "none | non-scaling-stroke"),
     long("clip-path", false, "none", "none | <url>"),
     long("mask-image", false, "none", "none | <url>"),
@@ -297,12 +328,61 @@ pub const table = [_]Property{
     long("filter", false, "none", "none | [ <filter-function> | <url> ]+"),
     long("mix-blend-mode", false, "normal", "<blend-mode> | plus-darker | plus-lighter"),
     long("isolation", false, "auto", "auto | isolate"),
+    long("transform", false, "none", "none | <transform-function-2d>+"),
     long("transform-origin", false, "50% 50% 0", "[ [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] <length>? ] | [ [ center | left | right ] && [ center | top | bottom ] ] <length>? | [ left | center | right | top | bottom | <length-percentage> ]"),
 
     // The properties only a script's view transitions use: read, and
     // nothing done with them (§3.9).
     long("view-transition-name", false, "none", "none | auto | match-element | <custom-ident>"),
     long("view-transition-class", false, "none", "none | <custom-ident>+"),
+
+    // Positioning, floats, stacking (CSS Position 3, CSS 2.1 §9.5, CSS
+    // Will Change 1, CSS UI 4): row 6.
+    long("position", false, "static", "static | relative | absolute | sticky | fixed"),
+    long("float", false, "none", "none | left | right | inline-start | inline-end"),
+    long("clear", false, "none", "none | left | right | both | inline-start | inline-end"),
+    long("z-index", false, "auto", "auto | <integer>"),
+    long("will-change", false, "auto", "auto | <animateable-feature>#"),
+    long("pointer-events", true, "auto", "auto | none | visiblePainted | visibleFill | visibleStroke | visible | painted | fill | stroke | all | bounding-box"),
+    // Tables (CSS 2.1 §17): row 5.
+    long("table-layout", false, "auto", "auto | fixed"),
+    long("border-collapse", true, "separate", "separate | collapse"),
+    long("border-spacing", true, "0", "<length [0,∞]>{1,2}"),
+    long("caption-side", true, "top", "top | bottom"),
+    long("empty-cells", true, "show", "show | hide"),
+    // Flex boxes and the alignment of boxes (CSS Flexbox 1, CSS Box
+    // Alignment 3): row 7. A legacy flex box's direction for
+    // `-webkit-line-clamp` (CSS Overflow 4 §4.2).
+    long("flex-direction", false, "row", "row | row-reverse | column | column-reverse"),
+    long("flex-wrap", false, "nowrap", "nowrap | wrap | wrap-reverse"),
+    long("flex-grow", false, "0", "<number [0,∞]>"),
+    long("flex-shrink", false, "1", "<number [0,∞]>"),
+    long("flex-basis", false, "auto", "content | <'width'>"),
+    long("order", false, "0", "<integer>"),
+    long("justify-content", false, "normal", "normal | <content-distribution> | <overflow-position>? [ <content-position> | left | right ]"),
+    long("align-items", false, "normal", "normal | stretch | <baseline-position> | <overflow-position>? <self-position> | anchor-center"),
+    long("align-self", false, "auto", "auto | normal | stretch | <baseline-position> | <overflow-position>? <self-position> | anchor-center"),
+    long("justify-items", false, "legacy", "legacy && [ left | right | center ] | legacy | normal | stretch | <baseline-position> | <overflow-position>? [ <self-position> | left | right ] | anchor-center"),
+    long("justify-self", false, "auto", "auto | normal | stretch | <baseline-position> | <overflow-position>? [ <self-position> | left | right ] | anchor-center"),
+    long("row-gap", false, "normal", "normal | <length-percentage [0,∞]>"),
+    long("column-gap", false, "normal", "normal | <length-percentage [0,∞]>"),
+    long("-webkit-box-orient", false, "horizontal", "horizontal | vertical | inline-axis | block-axis"),
+    // What overflows (CSS Overflow 3 and 4, CSS Scrollbars 1): row 6.
+    // `max-lines` as web-platform-tests read it, `auto || <integer>`: its
+    // initial value, none, is set by `line-clamp: none` alone.
+    long("text-overflow", false, "clip", "[ clip | ellipsis | <string> ]{1,2}"),
+    long("max-lines", false, "none", "<integer [1,∞]> || auto"),
+    long("block-ellipsis", true, "no-ellipsis", "no-ellipsis | ellipsis | <string>"),
+    long("continue", false, "normal", "normal | discard | collapse | -webkit-legacy"),
+    long("-webkit-line-clamp", false, "none", "none | <integer [1,∞]>"),
+    long("overflow-clip-margin", false, "0px", "<visual-box> || <length>"),
+    long("scrollbar-width", false, "auto", "auto | thin | none"),
+    long("scrollbar-gutter", false, "auto", "auto | stable && both-edges?"),
+    long("scrollbar-color", true, "auto", "auto | <color>{2}"),
+    // The shapes floats wrap around (CSS Shapes 1 and 2): row 6.
+    long("shape-outside", false, "none", "none | [ <basic-shape> || <shape-box> ] | <image>"),
+    long("shape-margin", false, "0", "<length-percentage [0,∞]>"),
+    long("shape-image-threshold", false, "0", opacity_grammar),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -360,6 +440,14 @@ pub const table = [_]Property{
     short("border-inline-style", "<'border-top-style'>{1,2}", &.{ "border-inline-start-style", "border-inline-end-style" }, .pair),
     short("border-inline-color", "<'border-top-color'>{1,2}", &.{ "border-inline-start-color", "border-inline-end-color" }, .pair),
     short("overflow", "<'overflow-x'>{1,2}", &.{ "overflow-x", "overflow-y" }, .pair),
+    short("flex-flow", "<'flex-direction'> || <'flex-wrap'>", &.{ "flex-direction", "flex-wrap" }, .parts),
+    short("flex", "none | [ <'flex-grow'> <'flex-shrink'>? || <'flex-basis'> ]", &.{ "flex-grow", "flex-shrink", "flex-basis" }, .special),
+    short("gap", "<'row-gap'> <'column-gap'>?", &.{ "row-gap", "column-gap" }, .pair),
+    short("place-content", "<'align-content'> <'justify-content'>?", &.{ "align-content", "justify-content" }, .parts),
+    short("place-items", "<'align-items'> <'justify-items'>?", &.{ "align-items", "justify-items" }, .parts),
+    short("place-self", "<'align-self'> <'justify-self'>?", &.{ "align-self", "justify-self" }, .parts),
+    // `max-lines`' two parts each on its own: `3 ellipsis auto`.
+    short("line-clamp", "none | [ <integer [1,∞]> || auto || <'block-ellipsis'> ] -webkit-legacy?", &.{ "max-lines", "block-ellipsis", "continue" }, .special),
     borderSide("border-top", "border-top"),
     borderSide("border-right", "border-right"),
     borderSide("border-bottom", "border-bottom"),
@@ -414,13 +502,37 @@ pub const table = [_]Property{
     mapped("marker", "<'marker-start'>", &.{ "marker-start", "marker-mid", "marker-end" }, &.{
         .{ .from = "marker-start", .to = &.{ "marker-start", "marker-mid", "marker-end" } },
     }),
+    // SVG 1.1's, which CSS replaced: `glyph-orientation-vertical` as
+    // `text-orientation` (Writing Modes 3 §10.2: auto mixed, 0 and 0deg
+    // upright, 90 and 90deg sideways, nothing else), `kerning` as
+    // `font-kerning` (auto auto, a length of 0 none, another normal).
+    short("glyph-orientation-vertical", "auto | <angle> | <number>", &.{"text-orientation"}, .special),
+    short("kerning", "auto | <length>", &.{"font-kerning"}, .special),
     short("mask", "<'mask-image'>", &.{"mask-image"}, .parts),
+    // A position split into its sides; a background's layers, each part
+    // to its longhand's list (E29).
+    short("background-position", "<bg-position>#", &.{ "background-position-x", "background-position-y" }, .special),
+    short("background", "[ <bg-layer> , ]* <final-bg-layer>", background_longhands, .special),
     // `all`: every property but direction and unicode-bidi, and only a
     // CSS-wide keyword (its longhands are filled in below).
     .{ .name = "all", .grammar = compile("<custom-ident !all>"), .longhands = &.{"all"}, .expand = .special },
 
     // Old names.
     alias("word-wrap", "overflow-wrap"),
+    // The flex box's names before CSS Flexbox 1 (web-platform-tests'
+    // webkit-aliases).
+    alias("-webkit-align-content", "align-content"),
+    alias("-webkit-align-items", "align-items"),
+    alias("-webkit-align-self", "align-self"),
+    alias("-webkit-flex", "flex"),
+    alias("-webkit-flex-basis", "flex-basis"),
+    alias("-webkit-flex-direction", "flex-direction"),
+    alias("-webkit-flex-flow", "flex-flow"),
+    alias("-webkit-flex-grow", "flex-grow"),
+    alias("-webkit-flex-shrink", "flex-shrink"),
+    alias("-webkit-flex-wrap", "flex-wrap"),
+    alias("-webkit-justify-content", "justify-content"),
+    alias("-webkit-order", "order"),
     alias("font-stretch", "font-width"),
     alias("-webkit-text-decoration-line", "text-decoration-line"),
     alias("-webkit-text-decoration-color", "text-decoration-color"),
@@ -467,6 +579,28 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "content-distribution", compile("space-between | space-around | space-evenly | stretch") },
     .{ "overflow-position", compile("unsafe | safe") },
     .{ "content-position", compile("center | start | end | flex-start | flex-end") },
+    .{ "self-position", compile("center | start | end | self-start | self-end | flex-start | flex-end") },
+    .{ "animateable-feature", compile("scroll-position | contents | <custom-ident !will-change !none !all !auto !scroll-position !contents>") },
+    // CSS Values 4's <position>, its longest forms first.
+    .{ "position", compile("[ [ left | right ] <length-percentage> ] && [ [ top | bottom ] <length-percentage> ] | [ left | center | right ] && [ top | center | bottom ] | [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] | left | center | right | top | bottom | <length-percentage>") },
+    // CSS Shapes 1 and 2's.
+    .{ "shape-box", compile("<visual-box> | margin-box") },
+    .{ "basic-shape", compile("<inset()> | <rect()> | <xywh()> | <circle()> | <ellipse()> | <polygon()> | <path()> | <shape()>") },
+    .{ "inset()", compile("inset( <length-percentage>{1,4} [ round <'border-radius'> ]? )") },
+    .{ "rect()", compile("rect( [ <length-percentage> | auto ]{4} [ round <'border-radius'> ]? )") },
+    .{ "xywh()", compile("xywh( <length-percentage>{2} <length-percentage [0,∞]>{2} [ round <'border-radius'> ]? )") },
+    .{ "shape-radius", compile("<length-percentage [0,∞]> | closest-side | farthest-side | closest-corner | farthest-corner") },
+    .{ "circle()", compile("circle( <shape-radius>? [ at <position> ]? )") },
+    .{ "ellipse()", compile("ellipse( [ <shape-radius>{2} ]? [ at <position> ]? )") },
+    .{ "polygon()", compile("polygon( [ <'fill-rule'>? [ round <length [0,∞]> ]? , ]? [ <length-percentage> <length-percentage> ]# )") },
+    .{ "path()", compile("path( [ <'fill-rule'> , ]? <string> )") },
+    .{ "shape()", compile("shape( <'fill-rule'>? from <position> , <shape-command># )") },
+    .{ "shape-command", compile("move <command-end-point> | line <command-end-point> | close | hline [ to [ <length-percentage> | left | center | right | x-start | x-end ] | by <length-percentage> ] | vline [ to [ <length-percentage> | top | center | bottom | y-start | y-end ] | by <length-percentage> ] | curve [ to <position> with <control-point> [ / <control-point> ]? | by <coordinate-pair> with <relative-control-point> [ / <relative-control-point> ]? ] | smooth [ to <position> [ with <control-point> ]? | by <coordinate-pair> [ with <relative-control-point> ]? ] | arc <command-end-point> [ [ of <length-percentage>{1,2} ] && [ cw | ccw ]? && [ large | small ]? && [ rotate <angle> ]? ]") },
+    .{ "command-end-point", compile("to <position> | by <coordinate-pair>") },
+    // A pair with `from` before a <position>, which a pair alone is.
+    .{ "control-point", compile("<coordinate-pair> from [ start | end | origin ] | <position>") },
+    .{ "relative-control-point", compile("<coordinate-pair> [ from [ start | end | origin ] ]?") },
+    .{ "coordinate-pair", compile("<length-percentage>{2}") },
     .{ "counter-name", compile("<custom-ident !none>") },
     .{ "reversed-counter-name", compile("reversed( <custom-ident !none> )") },
     .{ "counter-style", compile("<custom-ident !none>") },
@@ -476,10 +610,28 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "quote", compile("open-quote | close-quote | no-open-quote | no-close-quote") },
     .{ "content-replacement", compile("<image>") },
     .{ "content-list", compile("[ <string> | <image> | <counter()> | <counters()> | <attr()> | <quote> ]+") },
-    .{ "paint", compile("none | <color> | <url> [ none | <color> ]? | context-fill | context-stroke") },
+    // A colour may have SVG 1.1's ICC colour after it, which is read and
+    // passed over: the colour is the one drawn, in sRGB (E25).
+    .{ "paint", compile("none | <color> <icc-color()>? | <url> [ none | <color> <icc-color()>? ]? | context-fill | context-stroke") },
+    .{ "icc-color()", compile("icc-color( <ident> [ ,? <number> ]+ )") },
+    // CSS Backgrounds 3's (E29). A gradient is a picture with row 8.
+    .{ "bg-image", compile("none | <image>") },
+    // Its longest forms first: an item of a list is the first way it
+    // matches.
+    .{ "bg-position", compile("[ center | [ left | right ] <length-percentage>? ] && [ center | [ top | bottom ] <length-percentage>? ] | [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] | [ left | center | right | top | bottom | <length-percentage> ]") },
+    .{ "bg-size", compile("[ <length-percentage [0,∞]> | auto ]{1,2} | cover | contain") },
+    .{ "repeat-style", compile("repeat-x | repeat-y | [ repeat | space | round | no-repeat ]{1,2}") },
+    .{ "attachment", compile("scroll | fixed | local") },
+    .{ "visual-box", compile("content-box | padding-box | border-box") },
+    .{ "bg-layer", compile("<bg-image> || <bg-position> [ / <bg-size> ]? || <repeat-style> || <attachment> || <visual-box> || <visual-box>") },
+    .{ "final-bg-layer", compile("<'background-color'> || <bg-image> || <bg-position> [ / <bg-size> ]? || <repeat-style> || <attachment> || <visual-box> || <visual-box>") },
     // CSS Transforms 1 and 2's functions, which a registered custom
-    // property's syntax names; `transform` itself comes with rows 8 (2D)
-    // and 16 (3D).
+    // property's syntax names. `transform` takes the two-dimensional
+    // ones (E24, brought forward from row 8); the others come with row
+    // 16.
+    // Their names as CSSOM writes them back (web-platform-tests'
+    // transform-valid): translateX, but scalex and skewx.
+    .{ "transform-function-2d", compile("matrix( <number>#{6} ) | translate( <length-percentage> [ , <length-percentage> ]? ) | translateX( <length-percentage> ) | translateY( <length-percentage> ) | scale( [ <number> | <percentage> ]#{1,2} ) | scalex( [ <number> | <percentage> ] ) | scaley( [ <number> | <percentage> ] ) | rotate( [ <angle> | <number [0,0]> ] ) | skew( [ <angle> | <number [0,0]> ] [ , [ <angle> | <number [0,0]> ] ]? ) | skewx( [ <angle> | <number [0,0]> ] ) | skewy( [ <angle> | <number [0,0]> ] )") },
     .{ "transform-function", compile("matrix( <number>#{6} ) | translate( <length-percentage> [ , <length-percentage> ]? ) | translateX( <length-percentage> ) | translateY( <length-percentage> ) | scale( [ <number> | <percentage> ]#{1,2} ) | scaleX( [ <number> | <percentage> ] ) | scaleY( [ <number> | <percentage> ] ) | rotate( [ <angle> | <number [0,0]> ] ) | skew( [ <angle> | <number [0,0]> ] [ , [ <angle> | <number [0,0]> ] ]? ) | skewX( [ <angle> | <number [0,0]> ] ) | skewY( [ <angle> | <number [0,0]> ] ) | matrix3d( <number>#{16} ) | translate3d( <length-percentage> , <length-percentage> , <length> ) | translateZ( <length> ) | scale3d( [ <number> | <percentage> ]#{3} ) | scaleZ( [ <number> | <percentage> ] ) | rotate3d( <number> , <number> , <number> , [ <angle> | <number [0,0]> ] ) | rotateX( [ <angle> | <number [0,0]> ] ) | rotateY( [ <angle> | <number [0,0]> ] ) | rotateZ( [ <angle> | <number [0,0]> ] ) | perspective( [ <length [0,∞]> | none ] )") },
     .{ "transform-list", compile("<transform-function>+") },
     .{ "blend-mode", compile("normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn | hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity") },
@@ -553,8 +705,9 @@ pub const Specified = union(enum) {
     initial,
     /// A value with var() or env() in it: these component values, to be
     /// read once they are substituted - as the property `from` (the
-    /// shorthand it was written in, or the longhand itself).
-    pending: struct { start: u32, end: u32, from: Id },
+    /// shorthand it was written in, or the longhand itself), and as a
+    /// presentational hint when `unitless` (`Options`).
+    pending: struct { start: u32, end: u32, from: Id, unitless: bool = false },
 };
 
 pub const Declaration = struct {
@@ -637,10 +790,23 @@ pub fn wideKeyword(values: *const syntax.Values, range: syntax.Range) ?Wide {
     return null;
 }
 
+/// How a value is read.
+pub const Options = struct {
+    /// A number without a unit is a length in pixels where the property
+    /// takes a length, as SVG 2 reads a presentation attribute
+    /// (`font-size="48"`): for presentational hints.
+    unitless: bool = false,
+};
+
 /// A declaration of the property `property` with the value `range` read
 /// into longhand declarations, added to `out`; false (and nothing added)
 /// when the value is not one the property takes.
 pub fn parse(memory: Memory, values: *const syntax.Values, store: *grammar.Store, property: Id, range: syntax.Range, important: bool, out: *List(Declaration)) Error!bool {
+    return parseWith(memory, values, store, property, range, important, out, .{});
+}
+
+/// `parse`, read as `options` say.
+pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.Store, property: Id, range: syntax.Range, important: bool, out: *List(Declaration), options: Options) Error!bool {
     var p = get(property);
     var target = property;
     if (p.alias_of) |of| {
@@ -656,11 +822,11 @@ pub fn parse(memory: Memory, values: *const syntax.Values, store: *grammar.Store
     if (hasSubstitution(values, range)) {
         if (p.alias_of == null and std.mem.eql(u8, p.name, "all")) return false;
         if (!substitutionsValid(values, range)) return false;
-        try eachLonghand(memory, target, out, .{ .pending = .{ .start = range.start, .end = range.end, .from = target } }, important);
+        try eachLonghand(memory, target, out, .{ .pending = .{ .start = range.start, .end = range.end, .from = target, .unitless = options.unitless } }, important);
         return true;
     }
     if (std.mem.eql(u8, p.name, "all")) return false;
-    var matcher = grammar.Matcher{ .values = values, .store = store, .memory = memory, .lookup = grammars };
+    var matcher = grammar.Matcher{ .values = values, .store = store, .memory = memory, .lookup = grammars, .unitless = options.unitless };
     const start: u32 = @intCast(store.matches.len);
     if (!try matcher.matchAll(&p.grammar, range)) return false;
     const count: u32 = @intCast(store.matches.len - start);
@@ -767,7 +933,6 @@ fn expandShorthand(memory: Memory, values: *const syntax.Values, store: *grammar
 
 /// The shorthands whose values are not shared by reference alone.
 fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.Store, property: Id, start: u32, count: u32, important: bool, out: *List(Declaration)) Error!bool {
-    _ = values;
     const p = get(property);
     // A copy: the matches made below move the store's list.
     const matches = memory.alloc(grammar.Match, count) orelse return error.OutOfMemory;
@@ -869,6 +1034,22 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
                 given[kind] = try keywordValue(memory, store, none_match, "list-style-type", "none");
             } else return false;
         }
+    } else if (std.mem.eql(u8, name, "glyph-orientation-vertical")) {
+        const first = matches[0];
+        const degrees = if (first.node.kind == .keyword) 0 else degreesOf(values, first);
+        const word: []const u8 = if (first.node.kind == .keyword)
+            "mixed"
+        else if (degrees == 0)
+            "upright"
+        else if (degrees == 90)
+            "sideways"
+        else
+            return false;
+        given[0] = try keywordValue(memory, store, first, "text-orientation", word);
+    } else if (std.mem.eql(u8, name, "kerning")) {
+        const first = matches[0];
+        const word: []const u8 = if (first.node.kind == .keyword) "auto" else if (!first.is_calc and values.items()[first.start].number == 0) "none" else "normal";
+        given[0] = try keywordValue(memory, store, first, "font-kerning", word);
     } else if (std.mem.eql(u8, name, "font-synthesis")) {
         // Each word names a longhand that is `auto`; the rest are `none`.
         var on: [4]bool = @splat(false);
@@ -943,11 +1124,308 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
                 } else given[slot] = .{ .matches = .{ .start = start + @as(u32, @intCast(i)) + 1, .count = match.inner } };
             }
         }
+    } else if (std.mem.eql(u8, name, "background-position")) {
+        // Each position's sides to their lists.
+        var xs: ListValue = .{};
+        defer xs.deinit(memory);
+        var ys: ListValue = .{};
+        defer ys.deinit(memory);
+        var comma = matches[0];
+        var from: usize = 0;
+        var i: usize = 0;
+        while (true) {
+            const end = i == matches.len;
+            if (end or isComma(matches[i])) {
+                const item = matches[from..i];
+                const sides = splitPosition(item);
+                try xs.item(memory, comma, matches[from], sides.x[0..sides.x_len]);
+                try ys.item(memory, comma, matches[from], sides.y[0..sides.y_len]);
+                if (end) break;
+                comma = matches[i];
+                from = i + 1;
+                i += 1;
+                continue;
+            }
+            i += 1 + innerOf(matches[i]);
+        }
+        given[0] = try xs.value(memory, store);
+        given[1] = try ys.value(memory, store);
+    } else if (std.mem.eql(u8, name, "background")) {
+        if (!try expandBackground(memory, store, p, start, matches, &given)) return false;
+    } else if (std.mem.eql(u8, name, "flex")) {
+        // CSS Flexbox 1 §7.1.1: `none` is 0 0 auto; a grow factor left
+        // out is 1, a basis 0%, a shrink factor its initial 1.
+        const first = matches[0];
+        if (matches.len == 1 and first.role == .leaf and first.node.kind == .keyword) {
+            given[0] = try impliedValue(memory, store, first, &grammar.implied.zero);
+            given[1] = try impliedValue(memory, store, first, &grammar.implied.zero);
+            given[2] = try impliedValue(memory, store, first, &grammar.implied.auto);
+        } else {
+            for (matches, 0..) |match, i| {
+                if (match.role != .property) continue;
+                // `<'width'>` inside `<'flex-basis'>` is not one of them.
+                const slot = for (p.longhands, 0..) |l, k| {
+                    if (std.mem.eql(u8, l, match.node.text)) break k;
+                } else continue;
+                given[slot] = .{ .matches = .{ .start = start + @as(u32, @intCast(i)) + 1, .count = match.inner } };
+            }
+            // A unitless 0 is a basis only after both factors (§7.2).
+            if (given[2]) |basis| {
+                const leaf = for (store.matches.items()[basis.matches.start..][0..basis.matches.count]) |m| {
+                    if (m.role == .leaf) break m;
+                } else unreachable;
+                const unitless = leaf.node.kind == .basic and !leaf.is_calc and values.items()[leaf.start].kind == .number;
+                if (unitless) {
+                    const g = given[0] orelse return false;
+                    const k = given[1] orelse return false;
+                    if (g.matches.start > basis.matches.start or k.matches.start > basis.matches.start) return false;
+                }
+            }
+            if (given[0] == null) given[0] = try impliedValue(memory, store, first, &grammar.implied.one);
+            if (given[2] == null) given[2] = try impliedValue(memory, store, first, &grammar.implied.zero_percent);
+        }
+    } else if (std.mem.eql(u8, name, "line-clamp")) {
+        // CSS Overflow 4 §4.1: `none` sets the three initial; otherwise
+        // the lines collapse past the count (`-webkit-legacy` as a legacy
+        // flex box does it), an ellipsis where none is named.
+        const first = matches[0];
+        if (!(matches.len == 1 and first.role == .leaf and first.node.kind == .keyword and std.ascii.eqlIgnoreCase(first.node.text, "none"))) {
+            var legacy = false;
+            // `max-lines`' count and `auto`, wherever they are: two
+            // matches made for it, one after the other.
+            var lines: [2]?grammar.Match = .{ null, null };
+            var depth_end: usize = 0;
+            for (matches, 0..) |match, i| {
+                if (i < depth_end) continue;
+                if (match.role == .property) {
+                    const slot = for (p.longhands, 0..) |l, k| {
+                        if (std.mem.eql(u8, l, match.node.text)) break k;
+                    } else continue;
+                    given[slot] = .{ .matches = .{ .start = start + @as(u32, @intCast(i)) + 1, .count = match.inner } };
+                    depth_end = i + 1 + match.inner;
+                } else if (match.role == .leaf and match.node.kind == .keyword) {
+                    if (std.ascii.eqlIgnoreCase(match.node.text, "-webkit-legacy")) legacy = true;
+                    if (std.ascii.eqlIgnoreCase(match.node.text, "auto")) lines[1] = match;
+                } else if (match.role == .leaf) lines[0] = match;
+            }
+            if (lines[0] != null or lines[1] != null) {
+                const at: u32 = @intCast(store.matches.len);
+                var n: u32 = 0;
+                for (lines) |one| if (one) |m| {
+                    if (!store.matches.append(memory, m)) return error.OutOfMemory;
+                    n += 1;
+                };
+                given[0] = .{ .matches = .{ .start = at, .count = n } };
+            }
+            if (given[0] == null) given[0] = try keywordValue(memory, store, first, "max-lines", "auto");
+            if (given[1] == null) given[1] = try keywordValue(memory, store, first, "block-ellipsis", "ellipsis");
+            given[2] = try keywordValue(memory, store, first, "continue", if (legacy) "-webkit-legacy" else "collapse");
+        }
     }
     for (p.longhands, 0..) |longhand, i| {
         try add(memory, out, .{ .property = lookup(longhand).?, .important = important, .value = given[i] orelse .initial });
     }
     return true;
+}
+
+// --- the backgrounds ---------------------------------------------------------------
+
+/// A comma between a list's items: a `#` list's, or one the grammar
+/// writes.
+fn isComma(match: grammar.Match) bool {
+    return match.role == .separator and (match.node.kind == .repeat or match.node.text[0] == ',');
+}
+
+fn isSlash(match: grammar.Match) bool {
+    return match.role == .separator and match.node.kind == .literal and match.node.text[0] == '/';
+}
+
+/// How many matches are inside a match.
+fn innerOf(match: grammar.Match) usize {
+    return switch (match.role) {
+        .function, .property, .group, .part => match.inner,
+        else => 0,
+    };
+}
+
+/// A list longhand's value made item by item from a shorthand's: each
+/// item's matches, a comma between two.
+const ListValue = struct {
+    matches: List(grammar.Match) = .{},
+    items: u32 = 0,
+    /// How many items were given a value: the others are initial.
+    given: u32 = 0,
+
+    fn deinit(v: *ListValue, memory: Memory) void {
+        v.matches.deinit(memory);
+    }
+
+    fn put(v: *ListValue, memory: Memory, match: grammar.Match) Error!void {
+        if (!v.matches.append(memory, match)) return error.OutOfMemory;
+    }
+
+    /// An item: `parts`, or where there are none the longhand's initial
+    /// value, at `at`.
+    fn item(v: *ListValue, memory: Memory, comma: grammar.Match, at: grammar.Match, parts: []const grammar.Match) Error!void {
+        if (v.items > 0) try v.put(memory, comma);
+        v.items += 1;
+        if (parts.len == 0) return v.put(memory, .{ .node = &grammar.initial_item, .role = .leaf, .start = at.start, .end = at.start });
+        v.given += 1;
+        for (parts) |m| try v.put(memory, m);
+    }
+
+    /// The items into the store: the longhand's value.
+    fn value(v: *const ListValue, memory: Memory, store: *grammar.Store) Error!Specified {
+        const at: u32 = @intCast(store.matches.len);
+        for (v.matches.items()) |m| if (!store.matches.append(memory, m)) return error.OutOfMemory;
+        return .{ .matches = .{ .start = at, .count = @intCast(v.matches.len) } };
+    }
+};
+
+/// A `<bg-position>`'s leaves, between its sides.
+const Sides = struct {
+    x: [2]grammar.Match = undefined,
+    x_len: usize = 0,
+    y: [2]grammar.Match = undefined,
+    y_len: usize = 0,
+
+    fn put(sides: *Sides, vertical: bool, match: grammar.Match) void {
+        if (vertical) {
+            if (sides.y_len == 2) return;
+            sides.y[sides.y_len] = match;
+            sides.y_len += 1;
+        } else {
+            if (sides.x_len == 2) return;
+            sides.x[sides.x_len] = match;
+            sides.x_len += 1;
+        }
+    }
+};
+
+/// A `<bg-position>` split into its sides: two values in either order or
+/// more are a group of a part for each side; two others are across, then
+/// down; one is the side it names, `center` the other's. None is none.
+fn splitPosition(matches: []const grammar.Match) Sides {
+    var sides = Sides{};
+    for (matches, 0..) |m, i| {
+        if (m.role != .part) continue;
+        for (matches[i + 1 ..][0..m.inner]) |leaf| {
+            if (leaf.role == .leaf) sides.put(m.payload == 1, leaf);
+        }
+    }
+    if (sides.x_len + sides.y_len > 0) return sides;
+    var leaves: [2]grammar.Match = undefined;
+    var n: usize = 0;
+    for (matches) |m| {
+        if (m.role != .leaf or n == 2) continue;
+        leaves[n] = m;
+        n += 1;
+    }
+    if (n == 2) {
+        sides.put(false, leaves[0]);
+        sides.put(true, leaves[1]);
+    } else if (n == 1) {
+        const one = leaves[0];
+        const vertical = one.node.kind == .keyword and (std.ascii.eqlIgnoreCase(one.node.text, "top") or std.ascii.eqlIgnoreCase(one.node.text, "bottom"));
+        const other = if (vertical) "background-position-x" else "background-position-y";
+        const center = findKeyword(&get(lookup(other).?).grammar, "center") orelse unreachable;
+        sides.put(vertical, one);
+        sides.put(!vertical, .{ .node = center, .role = .leaf, .start = one.start, .end = one.end });
+    }
+    return sides;
+}
+
+/// `background`: its layers - the groups at the top, a comma after each
+/// but the last, which has the colour - each part to its longhand's
+/// list, one box to both the origin and the clip. With one layer, a
+/// longhand it gives nothing is initial.
+fn expandBackground(memory: Memory, store: *grammar.Store, p: *const Property, start: u32, matches: []const grammar.Match, given: *[24]?Specified) Error!bool {
+    var layers: [64]usize = undefined;
+    var commas: [64]usize = undefined;
+    var n: usize = 0;
+    var top = Top{ .items = matches };
+    while (top.next()) |entry| {
+        if (entry.match.role == .group) {
+            if (n == layers.len) return false;
+            layers[n] = entry.index;
+            n += 1;
+        } else if (isComma(entry.match) and n < commas.len) commas[n] = entry.index;
+    }
+    if (n == 0) return false;
+    const names = [_][]const u8{
+        "background-image",      "background-position-x", "background-position-y", "background-size",
+        "background-repeat",     "background-attachment", "background-origin",     "background-clip",
+    };
+    var lists: [names.len]ListValue = @splat(.{});
+    defer for (&lists) |*list| list.deinit(memory);
+    for (layers[0..n], 0..) |g, k| {
+        const final = k == n - 1;
+        var image: []const grammar.Match = &.{};
+        var position: []const grammar.Match = &.{};
+        var size: []const grammar.Match = &.{};
+        var repeat: []const grammar.Match = &.{};
+        var attachment: []const grammar.Match = &.{};
+        var boxes: [2][]const grammar.Match = .{ &.{}, &.{} };
+        var box_count: usize = 0;
+        var j = g + 1;
+        const end = g + 1 + matches[g].inner;
+        while (j < end) : (j += 1 + innerOf(matches[j])) {
+            const part = matches[j];
+            if (part.role != .part) continue;
+            const inner = matches[j + 1 ..][0..part.inner];
+            // The final layer's grammar has the colour first.
+            const kind = if (final) part.payload else part.payload + 1;
+            switch (kind) {
+                0 => {
+                    const colour = matches[j + 1];
+                    given[longhandSlot(p, "background-color")] = .{ .matches = .{ .start = start + @as(u32, @intCast(j + 2)), .count = colour.inner } };
+                },
+                1 => image = inner,
+                2 => {
+                    position = inner;
+                    for (inner, 0..) |m, slash| if (isSlash(m)) {
+                        position = inner[0..slash];
+                        size = inner[slash + 1 ..];
+                        break;
+                    };
+                },
+                3 => repeat = inner,
+                4 => attachment = inner,
+                else => if (box_count < 2) {
+                    boxes[box_count] = inner;
+                    box_count += 1;
+                },
+            }
+        }
+        const sides = splitPosition(position);
+        const at = matches[g];
+        const comma = if (k > 0) matches[commas[k]] else at;
+        const parts = [names.len][]const grammar.Match{
+            image,      sides.x[0..sides.x_len], sides.y[0..sides.y_len], size,
+            repeat,     attachment,              boxes[0],                if (box_count == 2) boxes[1] else boxes[0],
+        };
+        for (&lists, parts) |*list, item| try list.item(memory, comma, at, item);
+    }
+    for (names, &lists) |longhand, *list| {
+        if (n == 1 and list.given == 0) continue;
+        given[longhandSlot(p, longhand)] = try list.value(memory, store);
+    }
+    return true;
+}
+
+/// A longhand's place among a shorthand's.
+fn longhandSlot(shorthand: *const Property, longhand: []const u8) usize {
+    for (shorthand.longhands, 0..) |l, i| if (std.mem.eql(u8, l, longhand)) return i;
+    unreachable;
+}
+
+/// An angle's or a number's value in degrees, -1 for a math function's.
+fn degreesOf(values: *const syntax.Values, match: grammar.Match) f64 {
+    if (match.is_calc) return -1;
+    const token = values.items()[match.start];
+    if (token.kind == .number) return token.number;
+    const unit = values_module.unitOf(values.string(token.value)) orelse return -1;
+    return token.number * (unit.canonicalFactor() orelse return -1);
 }
 
 /// The longhand a part of font-variant's group belongs to.
@@ -977,6 +1455,13 @@ fn joined(memory: Memory, store: *grammar.Store, a: anytype, b: anytype) Error!S
 /// from the shorthand's component values.
 fn keywordValue(memory: Memory, store: *grammar.Store, from: grammar.Match, longhand: []const u8, word: []const u8) Error!Specified {
     const node = findKeyword(&get(lookup(longhand).?).grammar, word) orelse unreachable;
+    const at: u32 = @intCast(store.matches.len);
+    if (!store.matches.append(memory, .{ .node = node, .role = .leaf, .start = from.start, .end = from.end })) return error.OutOfMemory;
+    return .{ .matches = .{ .start = at, .count = 1 } };
+}
+
+/// A value a shorthand implies for a longhand (`grammar.implied`).
+fn impliedValue(memory: Memory, store: *grammar.Store, from: grammar.Match, node: *const Node) Error!Specified {
     const at: u32 = @intCast(store.matches.len);
     if (!store.matches.append(memory, .{ .node = node, .role = .leaf, .start = from.start, .end = from.end })) return error.OutOfMemory;
     return .{ .matches = .{ .start = at, .count = 1 } };

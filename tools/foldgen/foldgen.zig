@@ -17,7 +17,9 @@
 //!   foldgen collate <allkeys.txt> <out.zig>
 //!   foldgen kana <allkeys.txt> <out.zig>
 //!   foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig>
-//!   foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <BidiMirroring.txt> <out.zig>
+//!   foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig>
+//!   foldgen mirror <BidiMirroring.txt> <out.zig>
+//!   foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig>
 //!
 //! `posfs` writes posfs's case fold table (sdk/libs/dos/posfs/fold1.zig):
 //! simple case folding, the file's C and S lines, one code point to one,
@@ -54,9 +56,9 @@
 //! `class` writes what each character is (sdk/libs/utility/unicode_class.zig),
 //! by its general category in UnicodeData.txt, a range's First and Last
 //! lines taken for every code point between: a letter of either case or
-//! neither, a digit, a mark, a number, punctuation, a symbol, a space, a
-//! line or paragraph separator, a control, a format character, one for
-//! private use, or none at all. The table is where the class changes,
+//! neither, a digit, a mark, a number, punctuation - opening, a dash, or
+//! other -, a symbol, a space, a line or paragraph separator, a control,
+//! a format character, one for private use, or none at all. The table is where the class changes,
 //! each entry a code point and the class from it on - a stretch of
 //! capitals each followed by its small letter (`Ā ā Ă ă ...`) one entry
 //! of its own kind. The version is CaseFolding.txt's, as `case` takes it.
@@ -185,9 +187,31 @@
 //! lines first, in their order, for the code points no line names, then
 //! its lines - where the class changes, as `class`'s table is; the
 //! paired brackets of BidiBrackets.txt, each opening one with its
-//! closing one; and BidiMirroring.txt's characters with the one each is
-//! drawn as in a text read from right to left. The version is
-//! DerivedBidiClass.txt's, and the other two must be of it.
+//! closing one. The version is DerivedBidiClass.txt's, and
+//! BidiBrackets.txt must be of it.
+//!
+//! `mirror` writes the character each mirrored one is drawn as in a
+//! text read from right to left (sdk/libs/utility/unicode_mirror.zig),
+//! BidiMirroring.txt's pairs, which `unicode.mirrorOf` answers - asked
+//! by truetypeshaping.library's shaping and by graphics.library for a
+//! font that shapes nothing.
+//!
+//! `linebreak` writes what each character is to the breaking of lines
+//! (sdk/libs/utility/unicode_linebreak.zig), which `unicode.lineBreaks`
+//! finds the places a line may break at by (UAX #14): LineBreak.txt's
+//! Line_Break, each code point it lists no line for `XX`; and what the
+//! rules read besides. A character of a South East Asian script that
+//! UnicodeData.txt makes a mark (Mn, Mc) is a combining mark, as the
+//! rules' LB1 resolves it; a quotation mark is an initial or a final one
+//! where its general category is Pi or Pf, a class of its own each;
+//! EastAsianWidth.txt's wide, full width and half width (F, W, H) are a
+//! bit beside the class, and so is a pictograph of emoji-data.txt where
+//! UnicodeData.txt has no character yet. The table is where that value
+//! changes, as `class`'s is, the Hangul syllables - one `H2`, then 27
+//! `H3` - an entry of their own kind. It stops where the files are not
+//! what the rules are written for: a reserved pictograph that is
+//! neither an ideograph nor unlisted, a syllable out of its order. The version is
+//! LineBreak.txt's, and EastAsianWidth.txt must be of it.
 //!
 //! A case table is runs: code points one or two apart that all move by the same
 //! amount (A-Z by +32; Ā, Ă, Ą... by +1 every second one), each run packed
@@ -206,7 +230,7 @@ fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     std.process.exit(1);
 }
 
-const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <BidiMirroring.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen case|base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen normal|compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig>";
+const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig> | foldgen mirror <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen normal|compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig>";
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -247,27 +271,45 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (mem.eql(u8, args[1], "case")) {
-        if (args.len != 5) fatal(usage, .{});
+        if (args.len != 7) fatal(usage, .{});
         const folding = try cwd.readFileAlloc(io, args[2], arena, limit);
         const data = try cwd.readFileAlloc(io, args[3], arena, limit);
+        const special_text = try cwd.readFileAlloc(io, args[4], arena, limit);
+        const derived = try cwd.readFileAlloc(io, args[5], arena, limit);
         const version = try versionOf(folding, args[2]);
+        const special_version = try versionNamed(special_text, "# SpecialCasing-", args[4]);
+        if (!mem.eql(u8, version, special_version)) fatal("CaseFolding.txt is of Unicode {s}, SpecialCasing.txt of {s}", .{ version, special_version });
         const fold = try foldings(arena, folding);
         const upper = try caseMappings(arena, data, 12);
         const lower = try caseMappings(arena, data, 13);
+        const title = try titleMappings(arena, data);
+        const special = try specialCasings(arena, special_text);
+        const cased = try propertyRanges(arena, derived, "Cased");
+        const ignorable = try propertyRanges(arena, derived, "Case_Ignorable");
         const fold_runs = try runsOf(arena, fold);
         const upper_runs = try runsOf(arena, upper);
         const lower_runs = try runsOf(arena, lower);
+        const title_runs = try runsOf(arena, title);
         try out.print(arena,
             \\// SPDX-License-Identifier: MIT
             \\//! The system's case tables, from Unicode {s}: simple case folding (the
             \\//! C and S lines of CaseFolding.txt) and simple upper and lower case
             \\//! (UnicodeData.txt's thirteenth and fourteenth fields), each as runs
             \\//! of code points that move by the same amount, sorted by their first
-            \\//! code point. Written by tools/foldgen (`foldgen case`) from the files
-            \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
+            \\//! code point; the title case where it is not the upper case (the
+            \\//! fifteenth field), as runs too. Then the full case: the mappings of
+            \\//! SpecialCasing.txt that hold whatever the language and the text
+            \\//! round a character - one character to as many as three -, sorted,
+            \\//! and the one sigma its Final_Sigma lowers at the end of a word; and
+            \\//! what decides that end, the characters that are cased and those
+            \\//! passed over between them (DerivedCoreProperties.txt's Cased and
+            \\//! Case_Ignorable), each as sorted ranges. Written by tools/foldgen
+            \\//! (`foldgen case`) from the files scripts/fetch-unicode.sh fetches;
+            \\//! never edited by hand.
             \\//!
             \\//! Folding: {d} mappings in {d} runs. Upper case: {d} in {d}. Lower
-            \\//! case: {d} in {d}.
+            \\//! case: {d} in {d}. Title case: {d} in {d}. Full mappings: {d}.
+            \\//! Cased: {d} ranges; case-ignorable: {d}.
             \\
             \\/// The Unicode version the tables are from.
             \\pub const unicode_version = "{s}";
@@ -275,7 +317,7 @@ pub fn main(init: std.process.Init) !void {
             \\/// Code points `first`, `first + stride`, ... (`count` of them) each
             \\/// map to themselves plus `delta`.
             \\
-        , .{ version, fold.len, fold_runs.len, upper.len, upper_runs.len, lower.len, lower_runs.len, version });
+        , .{ version, fold.len, fold_runs.len, upper.len, upper_runs.len, lower.len, lower_runs.len, title.len, title_runs.len, special.full.len, cased.len, ignorable.len, version });
         try writeRunType(arena, &out);
         try out.appendSlice(arena, "\n/// What a character folds to, for comparing without regard to case.\n");
         try writeRuns(arena, &out, "fold", fold_runs);
@@ -283,7 +325,53 @@ pub fn main(init: std.process.Init) !void {
         try writeRuns(arena, &out, "upper", upper_runs);
         try out.appendSlice(arena, "\n/// A character's lower case.\n");
         try writeRuns(arena, &out, "lower", lower_runs);
-        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
+        try out.appendSlice(arena, "\n/// A character's title case, where it is not its upper case: a letter\n/// that is two letters (`ǅ`), a Georgian one that keeps its small form.\n");
+        try writeRuns(arena, &out, "title", title_runs);
+        try out.appendSlice(arena,
+            \\
+            \\/// What a character maps to in full: one to three characters, the
+            \\/// places behind the last 0.
+            \\pub const Full = packed struct(u64) {
+            \\    first: u21,
+            \\    second: u21 = 0,
+            \\    third: u21 = 0,
+            \\    reserved: u1 = 0,
+            \\};
+            \\
+            \\/// A character's full lower, title and upper case.
+            \\pub const Special = struct {
+            \\    char: u21,
+            \\    lower: Full,
+            \\    title: Full,
+            \\    upper: Full,
+            \\};
+            \\
+            \\/// The full mappings that hold in every language, by `char`.
+            \\pub const special = [_]Special{
+            \\
+        );
+        for (special.full) |entry| {
+            try out.print(arena, "    .{{ .char = 0x{X:0>4}, .lower = ", .{entry.char});
+            try writeFull(arena, &out, entry.lower);
+            try out.appendSlice(arena, ", .title = ");
+            try writeFull(arena, &out, entry.title);
+            try out.appendSlice(arena, ", .upper = ");
+            try writeFull(arena, &out, entry.upper);
+            try out.print(arena, " }}, // {s}\n", .{entry.name});
+        }
+        try out.print(arena,
+            \\}};
+            \\
+            \\/// The capital sigma, and the small final sigma it is lowered to at the
+            \\/// end of a word (Final_Sigma).
+            \\pub const final_sigma = [2]u21{{ 0x{X:0>4}, 0x{X:0>4} }};
+            \\
+            \\
+        , .{ special.final_sigma.from, special.final_sigma.to });
+        try writeRanges(arena, &out, "The characters that are cased: of upper, lower or title case.", "cased", cased);
+        try out.appendSlice(arena, "\n");
+        try writeRanges(arena, &out, "The characters passed over between cased ones: marks, format\n/// characters, modifiers, the apostrophe and the full stop.", "case_ignorable", ignorable);
+        try cwd.writeFile(io, .{ .sub_path = args[6], .data = out.items });
         return;
     }
 
@@ -324,6 +412,8 @@ pub fn main(init: std.process.Init) !void {
         const version = try versionNamed(widths, "# EastAsianWidth-", args[3]);
         const zero = try zeroWidth(arena, data);
         const wide = try doubleWidth(arena, widths, zero);
+        const full = try fullWidthMappings(arena, data);
+        const full_runs = try runsOf(arena, full);
         try out.print(arena,
             \\// SPDX-License-Identifier: MIT
             \\//! The cells of a console a character takes, from Unicode {s}: none for
@@ -331,20 +421,28 @@ pub fn main(init: std.process.Init) !void {
             \\//! characters (Cf) but the soft hyphen, and the Hangul vowels and
             \\//! finals that join the syllable before them; two for what
             \\//! EastAsianWidth.txt calls wide or full width, emoji among them; one
-            \\//! for the rest. Written by tools/foldgen (`foldgen width`) from the
-            \\//! files scripts/fetch-unicode.sh fetches; never edited by hand.
+            \\//! for the rest. And a character's full-width form, as CSS's
+            \\//! `text-transform: full-width` takes it from UnicodeData.txt's
+            \\//! decompositions: the character whose `<wide>` decomposition it is,
+            \\//! or what its own `<narrow>` one names. Written by tools/foldgen
+            \\//! (`foldgen width`) from the files scripts/fetch-unicode.sh fetches;
+            \\//! never edited by hand.
             \\//!
             \\//! {d} ranges of no width, {d} of two cells, each `.{{ first, last }}`,
-            \\//! sorted.
+            \\//! sorted. Full-width forms: {d} in {d} runs.
             \\
             \\/// The Unicode version the tables are from.
             \\pub const unicode_version = "{s}";
             \\
             \\
-        , .{ version, zero.len, wide.len, version });
+        , .{ version, zero.len, wide.len, full.len, full_runs.len, version });
         try writeRanges(arena, &out, "The characters that take no cell.", "zero", zero);
         try out.appendSlice(arena, "\n");
         try writeRanges(arena, &out, "The characters that take two cells.", "wide", wide);
+        try out.appendSlice(arena, "\n/// Code points `first`, `first + stride`, ... (`count` of them) each\n/// map to themselves plus `delta`.\n");
+        try writeRunType(arena, &out);
+        try out.appendSlice(arena, "\n/// A character's full-width form.\n");
+        try writeRuns(arena, &out, "full_width", full_runs);
         try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
         return;
     }
@@ -399,7 +497,8 @@ pub fn main(init: std.process.Init) !void {
             \\    digit = 9,
             \\    /// Any other number (Nl, No): `²`, `½`, `Ⅻ`.
             \\    number = 10,
-            \\    /// Punctuation (Pc, Pd, Ps, Pe, Pi, Pf, Po).
+            \\    /// Punctuation but the opening ones and the dashes (Pc, Pe, Pi,
+            \\    /// Pf, Po): `.`, `)`, `»`.
             \\    punctuation = 11,
             \\    /// A symbol (Sm, Sc, Sk, So): `+`, `€`, `©`, the emoji.
             \\    symbol = 12,
@@ -407,6 +506,10 @@ pub fn main(init: std.process.Init) !void {
             \\    space = 13,
             \\    /// A line or paragraph separator (Zl, Zp).
             \\    separator = 14,
+            \\    /// A dash (Pd): `-`, `–`, `〜`.
+            \\    dash = 16,
+            \\    /// An opening punctuation (Ps): `(`, `[`, `„`, `「`.
+            \\    open = 17,
             \\}};
             \\
             \\/// The class of an entry that starts capitals and small letters by
@@ -499,6 +602,49 @@ pub fn main(init: std.process.Init) !void {
         , .{ version, starts.len, version });
         try writeStarts(arena, &out, "Where the part changes: `code << 8 | part`, sorted.", starts);
         try cwd.writeFile(io, .{ .sub_path = args[5], .data = out.items });
+        return;
+    }
+
+    if (mem.eql(u8, args[1], "word")) {
+        if (args.len != 5) fatal(usage, .{});
+        const breaks = try cwd.readFileAlloc(io, args[2], arena, limit);
+        const emoji = try cwd.readFileAlloc(io, args[3], arena, limit);
+        const version = try versionNamed(breaks, "# WordBreakProperty-", args[2]);
+        const values = try wordValues(arena, breaks, emoji);
+        const starts = try valueStarts(arena, values);
+        try out.print(arena,
+            \\// SPDX-License-Identifier: MIT
+            \\//! What each character is to the words of a text, from Unicode {s}:
+            \\//! its Word_Break (WordBreakProperty.txt, UAX #29), and whether
+            \\//! emoji-data.txt makes it a pictograph, which a zero width joiner
+            \\//! keeps with the one before. Written by tools/foldgen
+            \\//! (`foldgen word`) from the files scripts/fetch-unicode.sh fetches;
+            \\//! never edited by hand.
+            \\//!
+            \\//! `starts` is where the value changes, sorted: each entry the code
+            \\//! point it starts at shifted up by 8, the value in the low byte -
+            \\//! the property in its low five bits, `pictographic` the top one -,
+            \\//! the value good up to the next entry's code point. {d} entries.
+            \\
+            \\/// The Unicode version the table is from.
+            \\pub const unicode_version = "{s}";
+            \\
+            \\/// A character's Word_Break.
+            \\pub const Property = enum(u5) {{
+            \\
+        , .{ version, starts.len, version });
+        for (word_properties, 0..) |property, number| try out.print(arena, "    /// {s}\n    {s} = {d},\n", .{ property.doc, property.ident, number });
+        try out.print(arena,
+            \\}};
+            \\
+            \\/// The bit of a value that says the character is a pictograph
+            \\/// (Extended_Pictographic).
+            \\pub const pictographic: u8 = 0x{X:0>2};
+            \\
+            \\
+        , .{word_pictographic});
+        try writeStarts(arena, &out, "Where the value changes: `code << 8 | value`, sorted.", starts);
+        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
         return;
     }
 
@@ -721,28 +867,85 @@ pub fn main(init: std.process.Init) !void {
         try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
         return;
     }
+    if (mem.eql(u8, args[1], "linebreak")) {
+        if (args.len != 7) fatal(usage, .{});
+        const breaks = try cwd.readFileAlloc(io, args[2], arena, limit);
+        const data = try cwd.readFileAlloc(io, args[3], arena, limit);
+        const widths = try cwd.readFileAlloc(io, args[4], arena, limit);
+        const emoji = try cwd.readFileAlloc(io, args[5], arena, limit);
+        const version = try versionNamed(breaks, "# LineBreak-", args[2]);
+        const width_version = try versionNamed(widths, "# EastAsianWidth-", args[4]);
+        if (!mem.eql(u8, version, width_version)) fatal("LineBreak.txt is of Unicode {s}, EastAsianWidth.txt of {s}", .{ version, width_version });
+        const values = try lineValues(arena, breaks, data, widths, emoji);
+        const starts = try lineStarts(arena, values);
+        try out.print(arena,
+            \\// SPDX-License-Identifier: MIT
+            \\//! What each character is to the breaking of lines, from Unicode
+            \\//! {s}: its Line_Break (LineBreak.txt, UAX #14), and what the rules
+            \\//! read besides - a mark of a South East Asian script (general
+            \\//! category Mn or Mc) a combining mark, as the rules' LB1 resolves
+            \\//! it; a quotation mark an initial or a final one by its general
+            \\//! category (Pi, Pf); whether EastAsianWidth.txt makes it wide, full
+            \\//! width or half width; whether it is a pictograph emoji-data.txt
+            \\//! keeps a place for that UnicodeData.txt has no character at yet.
+            \\//! Written by tools/foldgen (`foldgen linebreak`) from the files
+            \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
+            \\//!
+            \\//! `starts` is where the value changes, sorted: each entry the code
+            \\//! point it starts at shifted up by 8, the value in the low byte -
+            \\//! the class in its low six bits, `east_asian` and
+            \\//! `reserved_pictograph` above them -, the value good up to the next
+            \\//! entry's code point. An entry of class `syllables` starts the
+            \\//! Hangul syllables: from its code point on, every 28th character
+            \\//! `h2`, the 27 behind each `h3`. {d} entries.
+            \\
+            \\/// The Unicode version the table is from.
+            \\pub const unicode_version = "{s}";
+            \\
+            \\/// A character's class for breaking lines: Line_Break's values by
+            \\/// their short names, a quotation mark split by its general category.
+            \\pub const Class = enum(u6) {{
+            \\
+        , .{ version, starts.len, version });
+        for (line_classes, 0..) |class, number| try out.print(arena, "    /// {s}\n    {s} = {d},\n", .{ class.doc, class.name, number });
+        try out.print(arena,
+            \\}};
+            \\
+            \\/// The bit of a value that says the character is wide, full width or
+            \\/// half width (East_Asian_Width F, W or H).
+            \\pub const east_asian: u8 = 0x{X:0>2};
+            \\/// The bit of a value that says the code point is a pictograph's
+            \\/// place with no character yet (Extended_Pictographic and Cn).
+            \\pub const reserved_pictograph: u8 = 0x{X:0>2};
+            \\/// The class of the entry that starts the Hangul syllables.
+            \\pub const syllables: u8 = {d};
+            \\
+            \\
+        , .{ line_east_asian, line_reserved_pictograph, line_syllables });
+        try writeStarts(arena, &out, "Where the value changes: `code << 8 | value`, sorted.", starts);
+        try cwd.writeFile(io, .{ .sub_path = args[6], .data = out.items });
+        return;
+    }
+
     if (mem.eql(u8, args[1], "bidi")) {
-        if (args.len != 6) fatal(usage, .{});
+        if (args.len != 5) fatal(usage, .{});
         const derived = try cwd.readFileAlloc(io, args[2], arena, limit);
         const bracket_lines = try cwd.readFileAlloc(io, args[3], arena, limit);
-        const mirror_lines = try cwd.readFileAlloc(io, args[4], arena, limit);
         const version = try versionNamed(derived, "# DerivedBidiClass-", args[2]);
         const bracket_version = try versionNamed(bracket_lines, "# BidiBrackets-", args[3]);
-        const mirror_version = try versionNamed(mirror_lines, "# BidiMirroring-", args[4]);
-        if (!mem.eql(u8, version, bracket_version) or !mem.eql(u8, version, mirror_version)) {
-            fatal("the three files are of Unicode {s}, {s} and {s}", .{ version, bracket_version, mirror_version });
+        if (!mem.eql(u8, version, bracket_version)) {
+            fatal("the two files are of Unicode {s} and {s}", .{ version, bracket_version });
         }
         const classes = try bidiClassesOf(arena, derived);
         const starts = try kindStarts(arena, classes);
         const brackets = try pairsOf(arena, bracket_lines, true);
-        const mirrors = try pairsOf(arena, mirror_lines, false);
         try out.print(arena,
             \\// SPDX-License-Identifier: MIT
             \\//! What the bidirectional algorithm reads, from Unicode {s}: each
-            \\//! character's Bidi_Class (DerivedBidiClass.txt), the paired
-            \\//! brackets (BidiBrackets.txt), and the character each mirrored one
-            \\//! is drawn as in a text read from right to left (BidiMirroring.txt).
-            \\//! Written by tools/foldgen (`foldgen bidi`) from the files
+            \\//! character's Bidi_Class (DerivedBidiClass.txt) and the paired
+            \\//! brackets (BidiBrackets.txt). The character each mirrored one is
+            \\//! drawn as is the SDK's (`unicode.mirrorOf`). Written by
+            \\//! tools/foldgen (`foldgen bidi`) from the files
             \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
             \\//!
             \\//! `starts` is where the class changes, sorted: each entry the code
@@ -751,6 +954,32 @@ pub fn main(init: std.process.Init) !void {
             \\//!
             \\//! `brackets` is each opening bracket shifted up by 21 with its
             \\//! closing one in the low bits, sorted. {d} entries.
+            \\
+            \\/// The Unicode version the table is from.
+            \\pub const unicode_version = "{s}";
+            \\
+            \\/// The classes, by the short names Unicode gives them.
+            \\
+        , .{ version, starts.len, brackets.len, version });
+        for (bidi_classes, 0..) |class, number| try out.print(arena, "pub const {s}: u8 = {d};\n", .{ class.short, number });
+        try out.appendSlice(arena, "\n");
+        try writeStarts(arena, &out, "Where the class changes: `code << 8 | class`, sorted.", starts);
+        try writePairs(arena, &out, "The paired brackets: `opening << 21 | closing`, sorted.", "brackets", brackets);
+        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
+        return;
+    }
+    if (mem.eql(u8, args[1], "mirror")) {
+        if (args.len != 4) fatal(usage, .{});
+        const mirror_lines = try cwd.readFileAlloc(io, args[2], arena, limit);
+        const version = try versionNamed(mirror_lines, "# BidiMirroring-", args[2]);
+        const mirrors = try pairsOf(arena, mirror_lines, false);
+        try out.print(arena,
+            \\// SPDX-License-Identifier: MIT
+            \\//! The character each mirrored one is drawn as in a text read from
+            \\//! right to left, from Unicode {s}'s BidiMirroring.txt: a bracket as
+            \\//! the one that faces the other way, `<` as `>`, `«` as `»`. Written
+            \\//! by tools/foldgen (`foldgen mirror`) from the files
+            \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
             \\//!
             \\//! `mirrors` is each mirrored character shifted up by 21 with the one
             \\//! it is drawn as in the low bits, sorted. {d} entries.
@@ -758,15 +987,9 @@ pub fn main(init: std.process.Init) !void {
             \\/// The Unicode version the table is from.
             \\pub const unicode_version = "{s}";
             \\
-            \\/// The classes, by the short names Unicode gives them.
-            \\
-        , .{ version, starts.len, brackets.len, mirrors.len, version });
-        for (bidi_classes, 0..) |class, number| try out.print(arena, "pub const {s}: u8 = {d};\n", .{ class.short, number });
-        try out.appendSlice(arena, "\n");
-        try writeStarts(arena, &out, "Where the class changes: `code << 8 | class`, sorted.", starts);
-        try writePairs(arena, &out, "The paired brackets: `opening << 21 | closing`, sorted.", "brackets", brackets);
+        , .{ version, mirrors.len, version });
         try writePairs(arena, &out, "The mirrored characters: `char << 21 | mirror`, sorted.", "mirrors", mirrors);
-        try cwd.writeFile(io, .{ .sub_path = args[5], .data = out.items });
+        try cwd.writeFile(io, .{ .sub_path = args[3], .data = out.items });
         return;
     }
     if (mem.eql(u8, args[1], "script")) {
@@ -919,6 +1142,182 @@ pub fn main(init: std.process.Init) !void {
     fatal(usage, .{});
 }
 
+/// The classes `linebreak` writes, in their order: Line_Break's values
+/// by their short names, then the two quotation marks of a general
+/// category of their own.
+const line_classes = [_]struct { short: []const u8, name: []const u8, doc: []const u8 }{
+    .{ .short = "BK", .name = "bk", .doc = "A break after it whatever follows: the form feed, the vertical tab,\n    /// the line and paragraph separators." },
+    .{ .short = "CR", .name = "cr", .doc = "The carriage return." },
+    .{ .short = "LF", .name = "lf", .doc = "The line feed." },
+    .{ .short = "NL", .name = "nl", .doc = "The next line, U+0085." },
+    .{ .short = "CM", .name = "cm", .doc = "A mark, or a control, that goes with the character before it." },
+    .{ .short = "ZWJ", .name = "zwj", .doc = "The zero width joiner." },
+    .{ .short = "SP", .name = "sp", .doc = "The space." },
+    .{ .short = "ZW", .name = "zw", .doc = "The zero width space: a line may break after it." },
+    .{ .short = "WJ", .name = "wj", .doc = "The word joiner and the zero width no-break space: no break on\n    /// either side." },
+    .{ .short = "GL", .name = "gl", .doc = "Glue - the no-break spaces, the non-breaking hyphen: no break on\n    /// either side." },
+    .{ .short = "AI", .name = "ai", .doc = "Of a width that depends on the text: alphabetic unless it is East\n    /// Asian." },
+    .{ .short = "AK", .name = "ak", .doc = "A letter of a Brahmic script that is broken between syllables." },
+    .{ .short = "AL", .name = "al", .doc = "A letter, or a symbol of no other class." },
+    .{ .short = "AP", .name = "ap", .doc = "A sign written before the letter of a syllable." },
+    .{ .short = "AS", .name = "as", .doc = "A letter that starts a syllable on its own." },
+    .{ .short = "B2", .name = "b2", .doc = "The em dash: no break between two." },
+    .{ .short = "BA", .name = "ba", .doc = "A line may break after it: a space of a set width, the soft hyphen,\n    /// a hyphen of its own script." },
+    .{ .short = "BB", .name = "bb", .doc = "A line may break before it: an accent written apart, a dictionary's\n    /// mark." },
+    .{ .short = "CB", .name = "cb", .doc = "Breaks by what stands round it: the object replacement character." },
+    .{ .short = "CJ", .name = "cj", .doc = "A small kana, the prolonged sound mark: kept off the start of a line\n    /// when breaking strictly, an ideograph otherwise." },
+    .{ .short = "CL", .name = "cl", .doc = "A closing punctuation: `}`, `」`." },
+    .{ .short = "CP", .name = "cp", .doc = "A closing parenthesis: `)`, `]`." },
+    .{ .short = "EB", .name = "eb", .doc = "An emoji that takes a skin tone." },
+    .{ .short = "EM", .name = "em", .doc = "A skin tone." },
+    .{ .short = "EX", .name = "ex", .doc = "An exclamation or a question mark." },
+    .{ .short = "H2", .name = "h2", .doc = "A Hangul syllable of a lead and a vowel." },
+    .{ .short = "H3", .name = "h3", .doc = "A Hangul syllable of a lead, a vowel and a trail." },
+    .{ .short = "HL", .name = "hl", .doc = "A Hebrew letter." },
+    .{ .short = "HY", .name = "hy", .doc = "The hyphen-minus." },
+    .{ .short = "ID", .name = "id", .doc = "An ideograph, a kana, an emoji: a line may break before and after\n    /// each." },
+    .{ .short = "IN", .name = "in", .doc = "The leaders and the ellipsis: no break between them." },
+    .{ .short = "IS", .name = "is", .doc = "A separator between digits: `.`, `,`, `:`." },
+    .{ .short = "JL", .name = "jl", .doc = "A Hangul lead." },
+    .{ .short = "JT", .name = "jt", .doc = "A Hangul trail." },
+    .{ .short = "JV", .name = "jv", .doc = "A Hangul vowel." },
+    .{ .short = "NS", .name = "ns", .doc = "Kept off the start of a line: iteration marks, the small kana of\n    /// some scripts." },
+    .{ .short = "NU", .name = "nu", .doc = "A digit." },
+    .{ .short = "OP", .name = "op", .doc = "An opening punctuation: `(`, `[`, `{`." },
+    .{ .short = "PO", .name = "po", .doc = "Written after a number: `%`, `°`, `¢`." },
+    .{ .short = "PR", .name = "pr", .doc = "Written before a number: `$`, `£`, `+`." },
+    .{ .short = "QU", .name = "qu", .doc = "A quotation mark neither initial nor final: `\"`, `'`." },
+    .{ .short = "RI", .name = "ri", .doc = "A regional indicator: two of them are a flag." },
+    .{ .short = "SA", .name = "sa", .doc = "A letter of a South East Asian script - Thai, Lao, Khmer, Myanmar -,\n    /// broken between the words a dictionary finds." },
+    .{ .short = "SG", .name = "sg", .doc = "A surrogate." },
+    .{ .short = "SY", .name = "sy", .doc = "The solidus: a line may break after it, not before." },
+    .{ .short = "VF", .name = "vf", .doc = "A virama that ends a syllable." },
+    .{ .short = "VI", .name = "vi", .doc = "A virama that joins two letters." },
+    .{ .short = "XX", .name = "xx", .doc = "No character, or one for private use." },
+    .{ .short = "QU_Pi", .name = "qu_pi", .doc = "An initial quotation mark: `“`, `‘`, `«`." },
+    .{ .short = "QU_Pf", .name = "qu_pf", .doc = "A final quotation mark: `”`, `’`, `»`." },
+};
+
+/// The bits of a value beside its class, and the class of the entry that
+/// starts the Hangul syllables.
+const line_class_mask: u8 = 0x3F;
+const line_east_asian: u8 = 0x40;
+const line_reserved_pictograph: u8 = 0x80;
+const line_syllables: u8 = 63;
+
+fn lineClassNumber(short: []const u8) u8 {
+    for (line_classes, 0..) |class, number| {
+        if (mem.eql(u8, class.short, short)) return @intCast(number);
+    }
+    fatal("unknown Line_Break {s}", .{short});
+}
+
+/// What `lineValues` needs of a general category.
+const Category = enum(u8) { unassigned, mark, initial_quote, final_quote, other };
+
+/// Every code point's general category as `lineValues` needs it, a
+/// range's First and Last lines filling the code points between them;
+/// `unassigned` for those UnicodeData.txt leaves out.
+fn categoriesOf(arena: mem.Allocator, data: []const u8) ![]Category {
+    const categories = try arena.alloc(Category, 0x110000);
+    @memset(categories, .unassigned);
+    var first: ?u21 = null;
+    var lines = mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |raw| {
+        const line = mem.trim(u8, raw, " \t\r");
+        if (line.len == 0) continue;
+        var fields = mem.splitScalar(u8, line, ';');
+        const code = try std.fmt.parseInt(u21, fields.next() orelse continue, 16);
+        const name = fields.next() orelse continue;
+        const general = fields.next() orelse continue;
+        const category: Category = if (mem.eql(u8, general, "Mn") or mem.eql(u8, general, "Mc"))
+            .mark
+        else if (mem.eql(u8, general, "Pi"))
+            .initial_quote
+        else if (mem.eql(u8, general, "Pf"))
+            .final_quote
+        else
+            .other;
+        if (mem.endsWith(u8, name, ", First>")) {
+            first = code;
+            continue;
+        }
+        if (mem.endsWith(u8, name, ", Last>")) {
+            const from = first orelse fatal("a Last line without its First: {X}", .{code});
+            @memset(categories[from .. @as(usize, code) + 1], category);
+            first = null;
+            continue;
+        }
+        categories[code] = category;
+    }
+    return categories;
+}
+
+/// Every code point's value for breaking lines: its class, with the bits
+/// `line_east_asian` and `line_reserved_pictograph`.
+fn lineValues(arena: mem.Allocator, breaks: []const u8, data: []const u8, widths: []const u8, emoji: []const u8) ![]u8 {
+    const values = try arena.alloc(u8, 0x110000);
+    @memset(values, lineClassNumber("XX"));
+    var listing: Listing = .of(breaks);
+    while (try listing.next()) |line| {
+        @memset(values[line.first .. @as(usize, line.last) + 1], lineClassNumber(line.fields[0]));
+    }
+    const categories = try categoriesOf(arena, data);
+    const sa = lineClassNumber("SA");
+    const qu = lineClassNumber("QU");
+    for (values, categories) |*value, category| {
+        if (value.* == sa and category == .mark) value.* = lineClassNumber("CM");
+        if (value.* == qu and category == .initial_quote) value.* = lineClassNumber("QU_Pi");
+        if (value.* == qu and category == .final_quote) value.* = lineClassNumber("QU_Pf");
+    }
+    listing = .of(widths);
+    while (try listing.next()) |line| {
+        const width = line.fields[0];
+        if (!mem.eql(u8, width, "F") and !mem.eql(u8, width, "W") and !mem.eql(u8, width, "H")) continue;
+        for (values[line.first .. @as(usize, line.last) + 1]) |*value| value.* |= line_east_asian;
+    }
+    listing = .of(emoji);
+    const id = lineClassNumber("ID");
+    const xx = lineClassNumber("XX");
+    while (try listing.next()) |line| {
+        if (!mem.eql(u8, line.fields[0], "Extended_Pictographic")) continue;
+        for (values[line.first .. @as(usize, line.last) + 1], line.first..) |*value, code| {
+            if (categories[code] != .unassigned) continue;
+            const class = value.* & line_class_mask;
+            if (class != id and class != xx) fatal("the reserved pictograph {X} is of a class", .{code});
+            value.* |= line_reserved_pictograph;
+        }
+    }
+    return values;
+}
+
+/// Where the value changes, as `code << 8 | value`: the Hangul syllables,
+/// one `H2` and then 27 `H3`, over and over, one `line_syllables` entry.
+fn lineStarts(arena: mem.Allocator, values: []const u8) ![]u32 {
+    const lv = lineClassNumber("H2") | line_east_asian;
+    const lvt = lineClassNumber("H3") | line_east_asian;
+    var starts: std.ArrayList(u32) = .empty;
+    var code: usize = 0;
+    while (code < values.len) {
+        const here = values[code];
+        if (here == lv) {
+            try starts.append(arena, @as(u32, @intCast(code)) << 8 | line_syllables | line_east_asian);
+            while (code < values.len and values[code] == lv) {
+                for (values[code + 1 ..][0..27], code + 1..) |value, behind| {
+                    if (value != lvt) fatal("the Hangul syllable {X} is no H3", .{behind});
+                }
+                code += 28;
+            }
+            continue;
+        }
+        if (here & line_class_mask == lvt & line_class_mask) fatal("the H3 {X} follows no H2", .{code});
+        if (here & line_class_mask == lv & line_class_mask) fatal("the H2 {X} is not wide", .{code});
+        try starts.append(arena, @as(u32, @intCast(code)) << 8 | here);
+        while (code < values.len and values[code] == here) code += 1;
+    }
+    return starts.items;
+}
+
 /// What `normal` writes.
 const Normal = struct {
     starts: []u32,
@@ -1018,8 +1417,8 @@ const class_numbers = [_]struct { category: []const u8, number: u8 }{
     .{ .category = "Mn", .number = 8 },  .{ .category = "Mc", .number = 8 },
     .{ .category = "Me", .number = 8 },  .{ .category = "Nd", .number = 9 },
     .{ .category = "Nl", .number = 10 }, .{ .category = "No", .number = 10 },
-    .{ .category = "Pc", .number = 11 }, .{ .category = "Pd", .number = 11 },
-    .{ .category = "Ps", .number = 11 }, .{ .category = "Pe", .number = 11 },
+    .{ .category = "Pc", .number = 11 }, .{ .category = "Pd", .number = 16 },
+    .{ .category = "Ps", .number = 17 }, .{ .category = "Pe", .number = 11 },
     .{ .category = "Pi", .number = 11 }, .{ .category = "Pf", .number = 11 },
     .{ .category = "Po", .number = 11 }, .{ .category = "Sm", .number = 12 },
     .{ .category = "Sc", .number = 12 }, .{ .category = "Sk", .number = 12 },
@@ -1304,6 +1703,66 @@ fn clusterParts(arena: mem.Allocator, breaks: []const u8, emoji: []const u8, der
         }
     }
     return parts;
+}
+
+/// Word_Break's values, numbered in this order: `Other` for a character
+/// WordBreakProperty.txt leaves out.
+const word_properties = [_]struct { name: []const u8, ident: []const u8, doc: []const u8 }{
+    .{ .name = "Other", .ident = "other", .doc = "Any other character: a word of its own." },
+    .{ .name = "CR", .ident = "cr", .doc = "The carriage return." },
+    .{ .name = "LF", .ident = "lf", .doc = "The line feed." },
+    .{ .name = "Newline", .ident = "newline", .doc = "Another end of a line: the vertical tab, the form feed, U+0085 and\n    /// the separators of lines and paragraphs." },
+    .{ .name = "Extend", .ident = "extend", .doc = "A mark, or another character that goes with the one before." },
+    .{ .name = "ZWJ", .ident = "zwj", .doc = "The zero width joiner." },
+    .{ .name = "Regional_Indicator", .ident = "regional_indicator", .doc = "A regional indicator: two of them are a flag." },
+    .{ .name = "Format", .ident = "format", .doc = "A format character: the soft hyphen, the marks of direction." },
+    .{ .name = "Katakana", .ident = "katakana", .doc = "Katakana, and the marks that lengthen and repeat it." },
+    .{ .name = "Hebrew_Letter", .ident = "hebrew_letter", .doc = "A Hebrew letter." },
+    .{ .name = "ALetter", .ident = "aletter", .doc = "A letter of a script that writes its words apart - Latin, Greek,\n    /// Arabic, Hangul -, but a Hebrew one." },
+    .{ .name = "Single_Quote", .ident = "single_quote", .doc = "The apostrophe `'`." },
+    .{ .name = "Double_Quote", .ident = "double_quote", .doc = "The quotation mark `\"`." },
+    .{ .name = "MidNumLet", .ident = "mid_num_letter", .doc = "Inside a word or a number: the full stop, `’`." },
+    .{ .name = "MidLetter", .ident = "mid_letter", .doc = "Inside a word: the colon, the middle dot." },
+    .{ .name = "MidNum", .ident = "mid_num", .doc = "Inside a number: the comma, the semicolon." },
+    .{ .name = "Numeric", .ident = "numeric", .doc = "A digit." },
+    .{ .name = "ExtendNumLet", .ident = "extend_num_letter", .doc = "Joins the words and numbers on its sides: the low line `_`." },
+    .{ .name = "WSegSpace", .ident = "space", .doc = "A space between words: the space, U+3000 and their like." },
+};
+
+/// The bit of a word value that says the character is a pictograph.
+const word_pictographic: u8 = 0x80;
+
+/// Every code point's value for the words: its Word_Break's number, and
+/// `word_pictographic` for an Extended_Pictographic.
+fn wordValues(arena: mem.Allocator, breaks: []const u8, emoji: []const u8) ![]u8 {
+    const values = try arena.alloc(u8, 0x110000);
+    @memset(values, 0);
+    var listing: Listing = .of(breaks);
+    while (try listing.next()) |line| {
+        const number = for (word_properties, 0..) |known, index| {
+            if (mem.eql(u8, known.name, line.fields[0])) break index;
+        } else fatal("unknown Word_Break {s}", .{line.fields[0]});
+        if (number == 0) fatal("WordBreakProperty.txt names Other", .{});
+        @memset(values[line.first .. @as(usize, line.last) + 1], @intCast(number));
+    }
+    listing = .of(emoji);
+    while (try listing.next()) |line| {
+        if (!mem.eql(u8, line.fields[0], "Extended_Pictographic")) continue;
+        for (values[line.first .. @as(usize, line.last) + 1]) |*value| value.* |= word_pictographic;
+    }
+    return values;
+}
+
+/// Where the value changes, as `code << 8 | value`.
+fn valueStarts(arena: mem.Allocator, values: []const u8) ![]u32 {
+    var starts: std.ArrayList(u32) = .empty;
+    var code: usize = 0;
+    while (code < values.len) {
+        const here = values[code];
+        try starts.append(arena, @as(u32, @intCast(code)) << 8 | here);
+        while (code < values.len and values[code] == here) code += 1;
+    }
+    return starts.items;
 }
 
 const emoji_none = 0;
@@ -1819,6 +2278,34 @@ fn zeroWidth(arena: mem.Allocator, data: []const u8) ![]Range {
     return rangesOf(arena, codes.items);
 }
 
+/// Each character's full-width form, sorted: a `<wide>` decomposition
+/// read backwards - its one character to the character it decomposes -
+/// and a `<narrow>` one forwards.
+fn fullWidthMappings(arena: mem.Allocator, data: []const u8) ![]Mapping {
+    var mappings: std.ArrayList(Mapping) = .empty;
+    var lines = mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |raw| {
+        const line = mem.trim(u8, raw, " \t\r");
+        if (line.len == 0) continue;
+        var fields = mem.splitScalar(u8, line, ';');
+        const code = try std.fmt.parseInt(u21, fields.next() orelse continue, 16);
+        for (0..4) |_| _ = fields.next(); // the name, category, combining and bidirectional classes
+        const decomposition = fields.next() orelse continue;
+        const wide = mem.startsWith(u8, decomposition, "<wide> ");
+        const narrow = mem.startsWith(u8, decomposition, "<narrow> ");
+        if (!wide and !narrow) continue;
+        const rest = decomposition[mem.indexOfScalar(u8, decomposition, ' ').? + 1 ..];
+        if (mem.indexOfScalar(u8, rest, ' ') != null) fatal("{X}: a width decomposition of more than one character", .{code});
+        const other = try std.fmt.parseInt(u21, rest, 16);
+        try mappings.append(arena, if (wide) .{ .from = other, .to = code } else .{ .from = code, .to = other });
+    }
+    sortMappings(mappings.items);
+    for (mappings.items[1..], 1..) |mapping, at| {
+        if (mapping.from == mappings.items[at - 1].from) fatal("{X} has two full-width forms", .{mapping.from});
+    }
+    return mappings.items;
+}
+
 /// The wide and full-width characters of EastAsianWidth.txt, without
 /// those in `zero`, as sorted ranges.
 fn doubleWidth(arena: mem.Allocator, widths: []const u8, zero: []const Range) ![]Range {
@@ -2008,6 +2495,121 @@ fn caseMappings(arena: mem.Allocator, data: []const u8, field: usize) ![]Mapping
     }
     sortMappings(mappings.items);
     return mappings.items;
+}
+
+/// UnicodeData.txt's simple title case (its fifteenth field) for every
+/// character whose title case is not its upper case (its thirteenth),
+/// sorted. A character with neither has none.
+fn titleMappings(arena: mem.Allocator, data: []const u8) ![]Mapping {
+    var mappings: std.ArrayList(Mapping) = .empty;
+    var lines = mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |raw| {
+        const line = mem.trim(u8, raw, " \t\r");
+        if (line.len == 0) continue;
+        var fields: [15][]const u8 = undefined;
+        var split = mem.splitScalar(u8, line, ';');
+        for (&fields) |*field| field.* = split.next() orelse fatal("UnicodeData.txt: a short line: {s}", .{line});
+        const code = try std.fmt.parseInt(u21, fields[0], 16);
+        const upper = if (fields[12].len != 0) try std.fmt.parseInt(u21, fields[12], 16) else code;
+        // An empty title case field is the upper case.
+        const title = if (fields[14].len != 0) try std.fmt.parseInt(u21, fields[14], 16) else upper;
+        if (title != upper) try mappings.append(arena, .{ .from = code, .to = title });
+    }
+    sortMappings(mappings.items);
+    return mappings.items;
+}
+
+/// One of SpecialCasing.txt's full mappings.
+const SpecialEntry = struct {
+    char: u21,
+    lower: [3]u21,
+    title: [3]u21,
+    upper: [3]u21,
+    name: []const u8,
+};
+
+/// What `specialCasings` reads.
+const Specials = struct {
+    full: []SpecialEntry,
+    final_sigma: Mapping,
+};
+
+/// SpecialCasing.txt's lines without a condition, sorted, and the lower
+/// case of its Final_Sigma line. The lines of a language are left out.
+fn specialCasings(arena: mem.Allocator, text: []const u8) !Specials {
+    var entries: std.ArrayList(SpecialEntry) = .empty;
+    var final_sigma: ?Mapping = null;
+    var lines = mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const hash = mem.indexOfScalar(u8, raw, '#');
+        const line = mem.trim(u8, raw[0 .. hash orelse raw.len], " \t\r");
+        if (line.len == 0) continue;
+        var fields = mem.splitScalar(u8, line, ';');
+        var parts: [5][]const u8 = .{ "", "", "", "", "" };
+        for (&parts) |*part| part.* = mem.trim(u8, fields.next() orelse break, " ");
+        const code = try std.fmt.parseInt(u21, parts[0], 16);
+        // A language's lines - which may map a character to nothing - are
+        // not read.
+        if (parts[4].len != 0 and !mem.eql(u8, parts[4], "Final_Sigma")) continue;
+        const entry = SpecialEntry{
+            .char = code,
+            .lower = try fullOf(parts[1]),
+            .title = try fullOf(parts[2]),
+            .upper = try fullOf(parts[3]),
+            .name = if (hash) |at| mem.trim(u8, raw[at + 1 ..], " \t\r") else "",
+        };
+        if (parts[4].len != 0) {
+            if (final_sigma != null) fatal("SpecialCasing.txt: two Final_Sigma lines", .{});
+            if (entry.lower[1] != 0) fatal("SpecialCasing.txt: a final sigma of more than one character", .{});
+            final_sigma = .{ .from = code, .to = entry.lower[0] };
+            continue;
+        }
+        try entries.append(arena, entry);
+    }
+    mem.sort(SpecialEntry, entries.items, {}, struct {
+        fn lessThan(_: void, a: SpecialEntry, b: SpecialEntry) bool {
+            return a.char < b.char;
+        }
+    }.lessThan);
+    return .{ .full = entries.items, .final_sigma = final_sigma orelse fatal("SpecialCasing.txt: no Final_Sigma line", .{}) };
+}
+
+/// A mapping's code points, as many as three, the places behind 0.
+fn fullOf(text: []const u8) ![3]u21 {
+    var full: [3]u21 = .{ 0, 0, 0 };
+    var count: usize = 0;
+    var codes = mem.tokenizeScalar(u8, text, ' ');
+    while (codes.next()) |code| : (count += 1) {
+        if (count == 3) fatal("SpecialCasing.txt: a mapping of more than three characters: {s}", .{text});
+        full[count] = try std.fmt.parseInt(u21, code, 16);
+    }
+    if (count == 0) fatal("SpecialCasing.txt: an empty mapping", .{});
+    return full;
+}
+
+fn writeFull(arena: mem.Allocator, out: *std.ArrayList(u8), full: [3]u21) !void {
+    try out.print(arena, ".{{ .first = 0x{X:0>4}", .{full[0]});
+    if (full[1] != 0) try out.print(arena, ", .second = 0x{X:0>4}", .{full[1]});
+    if (full[2] != 0) try out.print(arena, ", .third = 0x{X:0>4}", .{full[2]});
+    try out.appendSlice(arena, " }");
+}
+
+/// The code points a derived property file gives the property `name`, as
+/// sorted ranges.
+fn propertyRanges(arena: mem.Allocator, text: []const u8, name: []const u8) ![]Range {
+    var codes: std.ArrayList(u21) = .empty;
+    var listing: Listing = .of(text);
+    while (try listing.next()) |line| {
+        if (!mem.eql(u8, line.fields[0], name)) continue;
+        var code = line.first;
+        while (true) : (code += 1) {
+            try codes.append(arena, code);
+            if (code == line.last) break;
+        }
+    }
+    if (codes.items.len == 0) fatal("no code point has the property {s}", .{name});
+    mem.sort(u21, codes.items, {}, std.sort.asc(u21));
+    return rangesOf(arena, codes.items);
 }
 
 fn sortMappings(mappings: []Mapping) void {

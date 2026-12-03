@@ -20,7 +20,8 @@ const boundsOf = _rastport.boundsOf;
 /// fn GetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 /// ```
 ///
-/// SINCE: 0.4, `RPTAG_TextDirection` since 0.42. LVO -36.
+/// SINCE: 0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
+/// and `RPTAG_WordSpacing` since 0.58. LVO -36.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort to read.
@@ -28,6 +29,8 @@ const boundsOf = _rastport.boundsOf;
 ///   value goes**, not the value:
 ///   - `RPTAG_APen`, `RPTAG_BPen`, `RPTAG_DrMd`, `RPTAG_Format`,
 ///     `RPTAG_TextDirection` - `*u32`
+///   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` - `*i32`, 64ths of a
+///     pixel
 ///   - `RPTAG_ClipRect`, `RPTAG_Bounds` - `*Rect`
 ///   - `RPTAG_Surface`, `RPTAG_BitMap` - `*usize`, and `BitMap` is 0 for a
 ///     surface that is plain memory
@@ -96,6 +99,8 @@ pub fn GetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) voi
             graphics.RPTAG_Font => @as(*usize, @ptrFromInt(item.data)).* = @intFromPtr(rp.font),
             graphics.RPTAG_TextStyle => @as(*u32, @ptrFromInt(item.data)).* = rp.text_style,
             graphics.RPTAG_TextDirection => @as(*u32, @ptrFromInt(item.data)).* = rp.text_direction,
+            graphics.RPTAG_LetterSpacing => @as(*i32, @ptrFromInt(item.data)).* = rp.letter_spacing,
+            graphics.RPTAG_WordSpacing => @as(*i32, @ptrFromInt(item.data)).* = rp.word_spacing,
             graphics.RPTAG_FontHeight => @as(*u32, @ptrFromInt(item.data)).* = fonts.metric(rp, graphics.RPTAG_FontHeight),
             graphics.RPTAG_FontBaseline => @as(*u32, @ptrFromInt(item.data)).* = fonts.metric(rp, graphics.RPTAG_FontBaseline),
             graphics.RPTAG_FontWidth => @as(*u32, @ptrFromInt(item.data)).* = fonts.metric(rp, graphics.RPTAG_FontWidth),

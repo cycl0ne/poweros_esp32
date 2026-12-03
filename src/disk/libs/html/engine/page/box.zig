@@ -1,0 +1,550 @@
+// SPDX-License-Identifier: MIT
+//! The boxes a styled tree is made into, and what laying them out
+//! leaves on them (CSS 2's visual formatting model, CSS Display 3).
+//!
+//! **A box** is an element's, a run of text's, a pseudo-element's, or
+//! an anonymous one CSS makes: a block around inline content that has
+//! blocks beside it. Each holds its children as a list, in the order of
+//! the tree, and the style it is laid out by - an anonymous box its
+//! parent's, of which it takes only what is inherited.
+//!
+//! **What layout leaves** is in the box: a block-level or atomic box its
+//! border box, relative to the border box of the box it is in, and its
+//! margins, borders and paddings worked out; a block whose children are
+//! inline its lines (`Lines`), each a list of fragments - a piece of
+//! text, the part of an inline box on that line, an atomic box placed.
+//! All in 64ths of a pixel (`seam.unit`), physical: x to the right, y
+//! down. The layout itself counts in the flow's own directions, inline
+//! and block, and puts them onto the physical ones as it stores them.
+
+const std = @import("std");
+const css = @import("sdk").css;
+const tree = @import("../tree.zig");
+const seam = @import("seam.zig");
+const pictures = @import("pictures.zig");
+
+pub const Node = tree.Node;
+
+pub const Kind = enum(u8) {
+    /// A block-level box: an element's whose outside is block, or an
+    /// anonymous one around inline content.
+    block,
+    /// An atomic inline-level box: an element's whose outside is inline
+    /// and inside a flow root (`inline-block`). Laid out as a block,
+    /// placed on a line as one piece.
+    inline_block,
+    /// An inline box: what it holds is on the lines of the block it is
+    /// in.
+    @"inline",
+    /// A run of text: a text node's, or a pseudo-element's content.
+    text,
+    /// A forced break of the line: `<br>`.
+    line_break,
+};
+
+/// A box's part in a table (CSS 2's 17.2, CSS Tables 3): what lays it
+/// out and paints it. A table element makes two boxes: its wrapper, the
+/// box in the flow - its margins, its place - around its captions and
+/// its table box, which has its borders, paddings and background and
+/// holds the grid. Both have the element's style, each taking its own
+/// properties of it.
+pub const Part = enum(u8) {
+    none,
+    wrapper,
+    table,
+    row_group,
+    row,
+    cell,
+    column_group,
+    column,
+    caption,
+
+    /// A part of a table's own inside it: what goes into a table box,
+    /// a row group, a row (CSS Tables 3's internal table boxes).
+    pub fn internal(p: Part) bool {
+        return switch (p) {
+            .row_group, .row, .cell, .column_group, .column => true,
+            else => false,
+        };
+    }
+
+    /// A box a table holds where its parent is not one: a proper table
+    /// child, a row or a cell out of place.
+    pub fn tabular(p: Part) bool {
+        return p.internal() or p == .caption;
+    }
+};
+
+/// What a box made for an element and not of its own content is: a
+/// pseudo-element's, or `alt` - the text an `<img>` shows where its
+/// picture cannot be had. A first letter's box is around a text's
+/// first letter, which is the text's own.
+pub const Pseudo = enum(u8) { none, before, after, marker, alt, first_letter };
+
+pub const Flags = packed struct(u32) {
+    /// Made by CSS around inline content, or for text: it has no
+    /// element of its own, and of its style only what is inherited
+    /// counts.
+    anonymous: bool = false,
+    /// Its children are inline: it holds lines.
+    lines: bool = false,
+    /// It begins a block formatting context: margins inside it do not
+    /// collapse with its own.
+    flow_root: bool = false,
+    /// A list item: it has a marker.
+    list_item: bool = false,
+    /// The marker is outside the item's lines.
+    marker_outside: bool = false,
+    /// The root element's box.
+    root: bool = false,
+    /// Laid out but not drawn (`visibility: hidden`).
+    hidden: bool = false,
+    /// The part of an inline box after a block inside it, or before
+    /// one: its start side - margin, border, padding - is the first
+    /// part's, its end side the last part's (CSS 2's 9.2.1.1).
+    split_start: bool = false,
+    split_end: bool = false,
+    /// A replaced element's: its content is not boxes (a picture, a
+    /// field), only its size counts.
+    replaced: bool = false,
+    /// A block container with rules for `::first-line` of its own: its
+    /// `line` is the style of that line's box of its own, and decorates
+    /// the line.
+    first_line_rules: bool = false,
+    /// A block whose first formatted line is that of the block it is
+    /// in: that block's `::first-line` decorates it too.
+    continues_line: bool = false,
+    /// Its `position` is not `static`: it is offset by its insets, and
+    /// it is the containing block of the boxes positioned absolutely
+    /// inside it.
+    positioned: bool = false,
+    /// It makes a stacking context (CSS 2's 9.9.1, CSS Position 3's 4):
+    /// what is inside it is painted with it, in the order of its own
+    /// `z-index`es.
+    stacking: bool = false,
+    /// Its `overflow` is not `visible` along a side: what it holds is cut
+    /// off at its padding box - at `overflow-clip-margin` past it for
+    /// `clip`.
+    clips: bool = false,
+    /// A scroll container: `hidden`, `scroll` or `auto` along a side.
+    /// What it holds may be scrolled within it (`scroll`).
+    scrolls: bool = false,
+    /// After the last line a `line-clamp` keeps: laid out, but neither
+    /// drawn nor found, nor anything in it.
+    clamped: bool = false,
+    _: u15 = 0,
+};
+
+/// A box out of the flow (CSS 2's 9.3, 9.5 and 9.6): floated to a side
+/// of its containing block, or positioned absolutely - in the box it is
+/// positioned in, or in the viewport.
+pub const Out = enum(u8) {
+    none,
+    float_left,
+    float_right,
+    absolute,
+    fixed,
+
+    pub fn floats(o: Out) bool {
+        return o == .float_left or o == .float_right;
+    }
+
+    pub fn absolutely(o: Out) bool {
+        return o == .absolute or o == .fixed;
+    }
+};
+
+/// Whether a box lays out its children as a flex container (CSS Flexbox
+/// 1's 3): an element's block or inline block whose display is `flex`,
+/// not a picture's - nor an anonymous box in the style of one.
+pub fn isFlexContainer(box: *const Box) bool {
+    if (box.flags.replaced or box.flags.anonymous or box.part != .none) return false;
+    if (box.kind != .block and box.kind != .inline_block) return false;
+    const d = box.style.box.display;
+    return d.box == .normal and d.inside == .flex;
+}
+
+/// `overflow-x` and `overflow-y` as they are used: where one scrolls, a
+/// `visible` beside it is `auto` and a `clip` `hidden` (CSS Overflow 3's
+/// 3.1).
+pub fn usedOverflow(x: css.Overflow, y: css.Overflow) [2]css.Overflow {
+    var o = [2]css.Overflow{ x, y };
+    if (scrollsAlong(x) or scrollsAlong(y)) {
+        for (&o) |*v| {
+            if (v.* == .visible) v.* = .auto;
+            if (v.* == .clip) v.* = .hidden;
+        }
+    }
+    return o;
+}
+
+/// A side along which a box may be scrolled.
+pub fn scrollsAlong(o: css.Overflow) bool {
+    return o == .hidden or o == .scroll or o == .auto;
+}
+
+/// A scroll container's state: where it is scrolled to and how far its
+/// content reaches, in 64ths. Its scroll bars are inside its border,
+/// at its right (left, right to left) and its bottom, between its
+/// padding box and its border.
+pub const Scroll = struct {
+    /// How far its content is scrolled: to the left and up.
+    x: i32 = 0,
+    y: i32 = 0,
+    /// Its scrollable overflow: how far what it holds reaches from the
+    /// top left of its padding box, its end padding counted.
+    width: i32 = 0,
+    height: i32 = 0,
+    /// Where a scroll bar is shown, how thick it is; 0 for none.
+    bar_v: i32 = 0,
+    bar_h: i32 = 0,
+    /// The vertical bar is at its left: it runs right to left.
+    bar_left: bool = false,
+    /// It may be scrolled along a side: `hidden`, `scroll` or `auto`
+    /// there.
+    along_x: bool = false,
+    along_y: bool = false,
+
+    /// The most it may be scrolled to, its padding box `width` by
+    /// `height` less its bars.
+    pub fn most(s: *const Scroll, width: i32, height: i32) [2]i32 {
+        return .{ @max(0, s.width - width), @max(0, s.height - height) };
+    }
+};
+
+/// Four sides, physical: top, right, bottom, left.
+pub const Sides = [4]i32;
+pub const top = 0;
+pub const right = 1;
+pub const bottom = 2;
+pub const left = 3;
+
+pub const Box = struct {
+    kind: Kind,
+    flags: Flags = .{},
+    pseudo: Pseudo = .none,
+    part: Part = .none,
+    /// The element it is the box of; for text its text node; for a
+    /// pseudo-element its element; null for an anonymous block.
+    node: ?*const Node = null,
+    style: *const css.Style,
+    parent: ?*Box = null,
+    first: ?*Box = null,
+    last: ?*Box = null,
+    next: ?*Box = null,
+    /// A run of text's characters as the tree has them, before white
+    /// space is collapsed; the content a pseudo-element makes.
+    text: []const u8 = "",
+    /// Where in `text` the box's own begins: past a first letter taken
+    /// out of it into a box of its own (`::first-letter`), or what was
+    /// before that letter. Places in the text are counted from the
+    /// start of `text` still.
+    text_from: u32 = 0,
+    /// Its style on the block's first formatted line, where that differs
+    /// (`::first-line`, CSS Pseudo 4's 2.1): a block's for the root
+    /// inline box of its first line, an inline box's or a text's for
+    /// its part there. Null where it does not differ, or nothing of it
+    /// can be on that line.
+    line: ?*const css.Style = null,
+    /// Text's colours where it is marked (`MarkPage`): the `::selection`
+    /// of the nearest element above it that has one; null for the
+    /// system's.
+    selection: ?*const css.Style = null,
+    /// A list item's marker, an inline box of its text, outside the
+    /// children: laid out beside the item's first line, or as the first
+    /// of its inline content where it is inside.
+    marker: ?*Box = null,
+    /// A replaced element's picture: an `<img>`'s, where it was had.
+    picture: ?*const pictures.Picture = null,
+    /// Floated, or positioned absolutely: out of the flow.
+    out: Out = .none,
+    /// A block put out of inline boxes (CSS 2's 9.2.1.1): the innermost
+    /// of them, its part before the block - moved where they are
+    /// positioned relatively, the block with them.
+    split_from: ?*Box = null,
+
+    // --- what layout leaves ---
+
+    /// The border box: where it is in the border box of the box it is
+    /// in, and how large.
+    x: i32 = 0,
+    y: i32 = 0,
+    width: i32 = 0,
+    height: i32 = 0,
+    margin: Sides = .{ 0, 0, 0, 0 },
+    border: Sides = .{ 0, 0, 0, 0 },
+    padding: Sides = .{ 0, 0, 0, 0 },
+    /// A block's lines.
+    lines: ?*Lines = null,
+    /// Where its first line's baseline is from the top of its border
+    /// box, and its last's; null without a line.
+    first_baseline: ?i32 = null,
+    last_baseline: ?i32 = null,
+    /// A table box's grid as laid out (`table.zig`); a cell's place in
+    /// it.
+    grid: ?*Grid = null,
+    cell: Cell = .{},
+    /// A scroll container's state, kept across layouts by its element
+    /// (`Page.scrolls`).
+    scroll: ?*Scroll = null,
+    /// A box positioned `sticky`: how it is held in its scroll
+    /// container as that is scrolled (`Sticky`).
+    sticky: ?*Sticky = null,
+    /// A block whose lines a `line-clamp` cuts: how many of them are
+    /// shown, and what ends the last of those (`block-ellipsis`), null
+    /// for nothing.
+    clamp_lines: u32 = std.math.maxInt(u32),
+    clamp_ellipsis: ?[]const u8 = null,
+
+    pub fn append(parent: *Box, child: *Box) void {
+        child.parent = parent;
+        child.next = null;
+        if (parent.last) |l| l.next = child else parent.first = child;
+        parent.last = child;
+    }
+
+    pub fn isBlockLevel(box: *const Box) bool {
+        return box.kind == .block;
+    }
+
+    pub fn isInlineLevel(box: *const Box) bool {
+        return box.kind != .block;
+    }
+
+    /// The width of its content box.
+    pub fn contentWidth(box: *const Box) i32 {
+        return box.width - box.border[left] - box.border[right] - box.padding[left] - box.padding[right];
+    }
+
+    pub fn contentHeight(box: *const Box) i32 {
+        return box.height - box.border[top] - box.border[bottom] - box.padding[top] - box.padding[bottom];
+    }
+
+    /// A scroll container's scrollport: its padding box less its bars,
+    /// x, y, width and height from the top left of its border box; the
+    /// padding box for any other box.
+    pub fn scrollport(box: *const Box) [4]i32 {
+        var x = box.border[left];
+        var w = box.width - box.border[left] - box.border[right];
+        var h = box.height - box.border[top] - box.border[bottom];
+        if (box.scroll) |s| {
+            if (s.bar_left) x += s.bar_v;
+            w -= s.bar_v;
+            h -= s.bar_h;
+        }
+        return .{ x, box.border[top], @max(0, w), @max(0, h) };
+    }
+};
+
+/// A font as the layout keeps it: the seam's, and its measures.
+pub const Face = struct {
+    font: *anyopaque,
+    metrics: seam.Metrics,
+    /// The em, in 64ths.
+    size: i32,
+};
+
+/// The lines of a block whose children are inline, and the text they
+/// are cut from: the text of all its inline content, white space
+/// collapsed as CSS Text says, one string (`text`), each item of the
+/// content a range of it or a mark in it.
+pub const Lines = struct {
+    /// The block's text, and after it the hyphens its lines broken at
+    /// soft hyphens end with (`Fragment.hyphen`).
+    text: []const u8 = "",
+    items: []Item = &.{},
+    lines: []Line = &.{},
+    fragments: []Fragment = &.{},
+    /// The characters `text-transform` made other than one character of
+    /// their own length, in the order of the text.
+    anchors: []const Anchor = &.{},
+};
+
+/// A character of a text's source that `text-transform` put in the
+/// block's text as more characters, or as one of another length: `ß`
+/// as `SS`, `a` as `ａ`. From `source` to `source_end` in its box's text,
+/// from `start` to `end` in the block's.
+pub const Anchor = struct {
+    source: u32,
+    source_end: u32,
+    start: u32,
+    end: u32,
+};
+
+pub const ItemKind = enum(u8) {
+    /// A run of text in one box's font: `start` to `end` of the text.
+    text,
+    /// An inline box begins, and ends.
+    open,
+    close,
+    /// An atomic box: an inline block.
+    atomic,
+    /// A forced break.
+    line_break,
+    /// A box out of the flow where it stands in the content: a float,
+    /// placed beside the lines, or one positioned absolutely, whose
+    /// static position is where it stands. It takes no room on the line.
+    out,
+};
+
+pub const Item = struct {
+    kind: ItemKind,
+    box: *Box,
+    /// The style it was laid out in: its box's, or the box's `line` on
+    /// a block's first formatted line.
+    style: *const css.Style,
+    start: u32 = 0,
+    end: u32 = 0,
+    face: ?*const Face = null,
+    /// What it takes across besides its text: an inline box's margin,
+    /// border and padding on the side it begins or ends at; an atomic
+    /// box's margin box.
+    width: i32 = 0,
+    /// A text's: the byte of its box's text it begins at, and whether a
+    /// space before it had been put in, so that its white space can be
+    /// collapsed again to find where a place in it came from.
+    source: u32 = 0,
+    after_space: bool = false,
+};
+
+pub const Line = struct {
+    /// The line box's top, from the top of the block's content box, its
+    /// height, and its baseline from its top.
+    top: i32 = 0,
+    height: i32 = 0,
+    baseline: i32 = 0,
+    /// Its fragments: `count` from `first`.
+    first: u32 = 0,
+    count: u32 = 0,
+    /// It reads from right to left - its paragraph does: its start is
+    /// its right, and a mark `text-overflow` or `block-ellipsis` ends it
+    /// with goes at its left.
+    rtl: bool = false,
+};
+
+pub const FragmentKind = enum(u8) {
+    /// A piece of text: `start` to `end` of the text.
+    text,
+    /// The part of an inline box on the line: its border box there.
+    box,
+    /// An atomic box placed: its border box.
+    atomic,
+    /// Where a box out of the flow stands on the line (`ItemKind.out`):
+    /// `x` and `y` the top left of where it would have been, its own
+    /// place elsewhere.
+    out,
+};
+
+pub const Fragment = struct {
+    kind: FragmentKind,
+    item: u32,
+    /// From the left of the block's content box and the top of the
+    /// line: a text's left and its baseline; a box's border box's left
+    /// and top.
+    x: i32 = 0,
+    y: i32 = 0,
+    width: i32 = 0,
+    height: i32 = 0,
+    start: u32 = 0,
+    end: u32 = 0,
+    /// The word spacing a justified line adds to the text's own, in
+    /// 64ths.
+    word_spacing: i32 = 0,
+    /// A box's part: the box begins on this line, and ends on it.
+    has_start: bool = true,
+    has_end: bool = true,
+    /// A box's part has the margin, border and padding of the box's left
+    /// side, and of its right side (CSS 2's 8.6): an inline box from left
+    /// to right has its start side - its left - on the line it begins
+    /// on and its end side on the line it ends on, one from right to
+    /// left its start side, its right, where it begins; and a box that
+    /// bidi cuts into parts on a line has its left side on the leftmost
+    /// of them and its right on the rightmost.
+    left_edge: bool = true,
+    right_edge: bool = true,
+    /// A piece of text's level of the bidirectional algorithm: odd for
+    /// text read, and drawn, from right to left.
+    level: u8 = 0,
+    /// A text's piece that is a tab kept: the room it takes, with no
+    /// glyph drawn.
+    tab: bool = false,
+    /// The hyphen a line broken at a soft hyphen ends with, its text
+    /// after the block's own: of its item, but no part of its source.
+    hyphen: bool = false,
+    /// On the block's first formatted line, its boxes in their `line`
+    /// styles.
+    first_line: bool = false,
+
+    /// A piece of text read from right to left.
+    pub fn rtl(f: Fragment) bool {
+        return f.level & 1 != 0;
+    }
+};
+
+/// How a box positioned `sticky` is held as its scroll container is
+/// scrolled (CSS Position 3's 3.4): where it is in the container's
+/// content, in 64ths from the top left of the container's padding box
+/// with nothing scrolled, how far it may move each way before the box
+/// it is in stops it, and the insets that hold it - null for `auto`.
+pub const Sticky = struct {
+    /// The scroll container, or null for the viewport.
+    scroller: ?*const Box = null,
+    x: i32 = 0,
+    y: i32 = 0,
+    width: i32 = 0,
+    height: i32 = 0,
+    /// Its containing block's content box, in the same 64ths.
+    cb_x: i32 = 0,
+    cb_y: i32 = 0,
+    cb_width: i32 = 0,
+    cb_height: i32 = 0,
+    inset: [4]?i32 = .{ null, null, null, null },
+};
+
+/// Where a cell is in its table's grid, and how far it spans.
+pub const Cell = struct {
+    row: u32 = 0,
+    column: u32 = 0,
+    rows: u32 = 1,
+    columns: u32 = 1,
+    /// In a table whose borders collapse: its borders the halves of
+    /// those on its edges, `border`.
+    collapsed: bool = false,
+    /// It is not shown: it begins in a collapsed row, or all its
+    /// columns are collapsed.
+    gone: bool = false,
+    /// It spans collapsed rows or columns, and what reaches past what is
+    /// left of it is cut off.
+    clipped: bool = false,
+    border: Sides = .{ 0, 0, 0, 0 },
+};
+
+/// A border as the collapsing border model has it: its width in 64ths,
+/// its style and its colour, 0xAARRGGBB.
+pub const Border = struct {
+    width: i32 = 0,
+    style: css.BorderStyle = .none,
+    colour: u32 = 0,
+};
+
+/// A table box's grid as laid out, in 64ths: where each column begins
+/// across the table box's border box and how wide it is, where each row
+/// begins down it and how high it is; with collapsed borders, the
+/// border that won on each edge of the grid.
+pub const Grid = struct {
+    columns: u32 = 0,
+    rows: u32 = 0,
+    column_x: []i32 = &.{},
+    column_width: []i32 = &.{},
+    row_y: []i32 = &.{},
+    row_height: []i32 = &.{},
+    /// Each column's column box and column group box, where it has them.
+    column_box: []?*Box = &.{},
+    column_group: []?*Box = &.{},
+    /// The borders collapsed: `across[r * columns + c]` the one above
+    /// row `r` in column `c` (`rows + 1` rows of them), `down[r *
+    /// (columns + 1) + c]` the one left of column `c` in row `r`.
+    collapsed: bool = false,
+    across: []Border = &.{},
+    down: []Border = &.{},
+};
