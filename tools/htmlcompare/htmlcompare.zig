@@ -102,6 +102,7 @@ const style_ = @import("css");
 const module = @import("vector");
 const tt = @import("truetype");
 const pictures = @import("pictures");
+const shaping = @import("shaping");
 const css = sdk.css;
 const vector = sdk.vector;
 const truetype = sdk.truetype;
@@ -537,7 +538,7 @@ const Fonts = struct {
     }
 
     fn fonts(f: *Fonts) seam.Fonts {
-        return .{ .context = f, .vtable = &.{ .open = open, .close = close, .width = width } };
+        return .{ .context = f, .vtable = &.{ .open = open, .close = close, .width = width, .levels = levels } };
     }
 
     fn open(context: *anyopaque, font: *const css.Font, metrics: *seam.Metrics) ?*anyopaque {
@@ -549,10 +550,38 @@ const Fonts = struct {
 
     fn close(_: *anyopaque, _: *anyopaque) void {}
 
-    fn width(context: *anyopaque, handle: *anyopaque, text: []const u8, spacing: seam.Spacing) i32 {
+    fn width(context: *anyopaque, handle: *anyopaque, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
         _ = context;
         const face: *const Face = @ptrCast(@alignCast(handle));
-        return measure(face, text, spacing);
+        return measureRead(face, text, spacing, rtl);
+    }
+
+    /// The levels of a text as truetypeshaping.library's `BidiLevels`
+    /// finds them, by its own code.
+    fn levels(_: *anyopaque, text: []const u8, base: seam.Base, out: []u8) bool {
+        var context: u8 = 0;
+        const lender: shaping.buffer.Memory = .{ .context = &context, .allocFn = lend, .freeFn = giveBack };
+        return shaping.bidi.resolve(lender, text, switch (base) {
+            .left_to_right => .left_to_right,
+            .right_to_left => .right_to_left,
+            .first_strong => .first_strong,
+        }, out);
+    }
+
+    /// A block's length is kept in the 16 bytes before it.
+    const block_header = 16;
+
+    fn lend(_: *anyopaque, bytes: usize) ?[*]u8 {
+        const block = gpa.alignedAlloc(u8, .@"16", bytes + block_header) catch return null;
+        const length: *usize = @ptrCast(block.ptr);
+        length.* = block.len;
+        return block.ptr + block_header;
+    }
+
+    fn giveBack(_: *anyopaque, block: [*]u8) void {
+        const start: [*]align(16) u8 = @alignCast(block - block_header);
+        const length: *usize = @ptrCast(start);
+        gpa.free(start[0..length.*]);
     }
 
     /// The face `font` asks for, made the first time, kept for the run.
@@ -612,8 +641,12 @@ const Fonts = struct {
         return true;
     }
 
-    /// `text` in `face`, a glyph at a time from (`x`, `baseline`).
-    fn draw(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, baseline: i32, colour: u32, spacing: seam.Spacing) void {
+    /// `text` in `face`, a glyph at a time from (`x`, `baseline`) - or,
+    /// read from right to left (`rtl`), with its right end at `x`: its
+    /// clusters in the other order, the glyphs of each in theirs, a
+    /// character Unicode mirrors as its mirror image where the font has
+    /// it, as graphics.library 0.61 draws it.
+    fn draw(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, baseline: i32, colour: u32, spacing: seam.Spacing, rtl: bool) void {
         if (face.em <= 0 or text.len == 0 or colour >> 24 == 0) return;
         const paint_ = vector.Paint{ .kind = vector.PAINT_SOLID, .colour = .{
             .r = @as(f32, @floatFromInt((colour >> 16) & 0xFF)) / 255,
@@ -623,6 +656,33 @@ const Fonts = struct {
         } };
         const s = face.scale();
         var pen = x * unit;
+        if (rtl) {
+            // Its clusters from the last to the first, from its left end
+            // rightwards, the spacing added up from the left: as
+            // graphics.library 0.61 draws the glyphs it laid out in the
+            // order they are drawn in, from `point` less how wide they are.
+            var starts: std.ArrayList(usize) = .empty;
+            defer starts.deinit(gpa);
+            var at: usize = 0;
+            while (at < text.len) {
+                starts.append(gpa, at) catch return;
+                at = @max(unicode.clusterEnd(text, at), at + 1);
+            }
+            pen -= measureRead(face, text, spacing, true);
+            var total: i64 = 0;
+            var k = starts.items.len;
+            while (k > 0) {
+                k -= 1;
+                const end = if (k + 1 < starts.items.len) starts.items[k + 1] else text.len;
+                var one = Walk{ .text = text[starts.items[k]..end], .spacing = spacing, .rtl = true, .total = total };
+                while (one.next(face)) |step| {
+                    if (step.glyph) |index| f.fillGlyph(r, &face.file.font, index, @as(f32, @floatFromInt(pen)) / unit, baseline, s, &paint_);
+                    pen += step.advance;
+                }
+                total = one.total;
+            }
+            return;
+        }
         var walk = Walk{ .text = text, .spacing = spacing };
         while (walk.next(face)) |step| {
             if (step.glyph) |index| f.fillGlyph(r, &face.file.font, index, @as(f32, @floatFromInt(pen)) / unit, baseline, s, &paint_);
@@ -651,13 +711,21 @@ const Fonts = struct {
 /// The glyphs of a text one by one, and how far each moves the point,
 /// in 64ths: its advance, and on the last of a cluster what the spacing
 /// added up to its end comes to in whole pixels, less what it came to
-/// before - or, for a `fractional` face, the spacing itself.
+/// before - or, for a `fractional` face, the spacing itself. A cluster
+/// of nothing a text shows (`unseen`: a bidi control, a soft hyphen)
+/// has no spacing, as truetypeshaping takes such characters out and
+/// graphics spaces out the clusters left.
 const Walk = struct {
     text: []const u8,
     spacing: seam.Spacing,
+    /// Read from right to left: a character Unicode mirrors is its
+    /// mirror image where the font has that.
+    rtl: bool = false,
     at: usize = 0,
     cluster_end: usize = 0,
     cluster_start: usize = 0,
+    /// The cluster has a character that shows.
+    seen: bool = false,
     total: i64 = 0,
 
     const Step = struct { glyph: ?u32, advance: i32 };
@@ -667,15 +735,23 @@ const Walk = struct {
         if (w.at >= w.cluster_end) {
             w.cluster_start = w.at;
             w.cluster_end = @max(unicode.clusterEnd(w.text, w.at), w.at + 1);
+            w.seen = false;
         }
         const read = utf8.read(w.text[w.at..]);
         w.at += @max(read.length, 1);
         var step = Step{ .glyph = null, .advance = 0 };
         if (!unseen(read.char)) {
-            const index = tt.outline.glyphIndex(&face.file.font, read.char);
+            w.seen = true;
+            var index = tt.outline.glyphIndex(&face.file.font, read.char);
+            if (w.rtl) {
+                if (unicode.mirrorOf(read.char)) |mirror| {
+                    const other = tt.outline.glyphIndex(&face.file.font, mirror);
+                    if (other != 0) index = other;
+                }
+            }
             step = .{ .glyph = index, .advance = face.advance(index) };
         }
-        if (w.at >= w.cluster_end and (w.spacing.letter != 0 or w.spacing.word != 0)) {
+        if (w.at >= w.cluster_end and w.seen and (w.spacing.letter != 0 or w.spacing.word != 0)) {
             const before = wholePixels(w.total);
             var added: i64 = w.spacing.letter;
             if (isWordSeparator(utf8.read(w.text[w.cluster_start..]).char)) added += w.spacing.word;
@@ -688,8 +764,14 @@ const Walk = struct {
 
 /// How far `text` moves the point in `face`, in 64ths.
 fn measure(face: *const Face, text: []const u8, spacing: seam.Spacing) i32 {
+    return measureRead(face, text, spacing, false);
+}
+
+/// How far `text` moves the point in `face`, in 64ths, read from right
+/// to left where `rtl`: its mirrored characters as their mirror images.
+fn measureRead(face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     if (face.em <= 0) return 0;
-    var walk = Walk{ .text = text, .spacing = spacing };
+    var walk = Walk{ .text = text, .spacing = spacing, .rtl = rtl };
     if (face.fractional) {
         // As Blink's text is measured: its advances added up as they
         // are, the sum rounded up to a 64th once (`SnappedWidth`).
@@ -936,7 +1018,8 @@ fn drawList(r: *Raster, fonts: *Fonts, items: []const paint.Item) void {
             .rect => r.fillRect(left, top, right, bottom, item.colour),
             .text => {
                 const handle = item.font orelse continue;
-                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, left, pixels(item.baseline), item.colour, item.spacing);
+                // A run read from right to left from its right end.
+                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl);
             },
             .picture => {
                 const handle = item.picture orelse continue;

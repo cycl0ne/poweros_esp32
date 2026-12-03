@@ -19,8 +19,9 @@ const setPen = _rastport.setPen;
 /// fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 /// ```
 ///
-/// SINCE: 0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
-/// and `RPTAG_WordSpacing` since 0.58. LVO -32.
+/// SINCE: 0.4, `RPTAG_TextDirection` since 0.42 (drawing by it since
+/// 0.61), `RPTAG_LetterSpacing` and `RPTAG_WordSpacing` since 0.58.
+/// LVO -32.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort to change.
@@ -30,9 +31,9 @@ const setPen = _rastport.setPen;
 ///   - `RPTAG_ClipRect` (`*const Rect`), clamped to the surface
 ///   - `RPTAG_TextDirection` (`TEXTDIR_LEFT_TO_RIGHT` or
 ///     `TEXTDIR_RIGHT_TO_LEFT`; any other value is passed over) - how
-///     the text drawn through the RastPort reads, which a font that
-///     shapes its text is told. Text is drawn from the point to the
-///     right either way.
+///     the text drawn through the RastPort reads: since 0.61 a text
+///     read from right to left is shaped so and drawn from the point to
+///     the left (`Text`), and measured so.
 ///   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
 ///     pixel) - what the text calls put after each cluster, and after
 ///     each word separator as well.

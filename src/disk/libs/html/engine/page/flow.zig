@@ -1327,6 +1327,35 @@ pub fn putFloat(l: *Layout, c: *Box, inner: Containing, x0: i32, y0: i32, y: i32
     }
 }
 
+/// Whether a `display` makes an inline-level box: one a box positioned
+/// absolutely had before it was made a block (css.library 1.8's
+/// `display_before`) says where it stands (CSS 2's 10.3.7).
+pub fn inlineLevel(d: css.Display) bool {
+    return d.box == .normal and d.internal == .none and d.outside == .@"inline";
+}
+
+/// Where a box positioned absolutely that was inline-level stands among
+/// blocks, `y` down the content box: where an empty line there would
+/// begin - beside the floats at that height, put along by `text-align`
+/// as a line of nothing is -, from the content box's left. Its start
+/// side's point: the left of it, or the right in a block read from right
+/// to left. As Blink's `CalculateOutOfFlowStaticInlineLevelOffset`.
+fn inlineStatic(l: *Layout, parent: *const Box, inner: Containing, y: i32) i32 {
+    const at = inner.bfc_y + y;
+    const room = l.bfc.room(at, at, inner.bfc_x, inner.bfc_x + inner.width, true);
+    const w = room.width();
+    const rtl = inner.rtl;
+    // Blink's `LineOffsetForTextAlign` for a line of nothing.
+    const shift: i32 = switch (parent.style.text.text_align) {
+        .left => if (rtl) @min(w, 0) else 0,
+        .right => if (rtl) w else @max(w, 0),
+        .center => if (w > 0) @divTrunc(w, 2) else if (rtl) w else 0,
+        .start, .match_parent, .justify => if (rtl) w else 0,
+        .end => if (rtl) @min(w, 0) else @max(w, 0),
+    };
+    return room.left - inner.bfc_x + shift;
+}
+
 /// A block's block children stacked down its content box, each placed
 /// in the block's border box; its floats placed beside them, those
 /// positioned absolutely put aside at their static positions. Where
@@ -1352,7 +1381,10 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         }
         if (c.out.absolutely()) {
             const sy = y0 + if (at_top) 0 else y + pending.sum();
-            try position.wait(l, c, parent, if (inner.rtl) x0 + inner.width else x0, sy);
+            const sx = if (inlineLevel(c.style.layout.display_before))
+                x0 + inlineStatic(l, parent, inner, sy - y0)
+            else if (inner.rtl) x0 + inner.width else x0;
+            try position.wait(l, c, parent, sx, sy);
             continue;
         }
         // Where its border box begins, as far as is known: its own top

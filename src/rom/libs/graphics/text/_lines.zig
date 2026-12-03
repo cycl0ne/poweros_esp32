@@ -17,6 +17,10 @@
 //! the list - keeps nothing. The room for the lines is made the first
 //! time a text is kept, so a font that never lays one out has none.
 //!
+//! A line is kept with the direction it was laid out in: a text read
+//! from right to left is another line than the same text read from left
+//! to right (since 0.61).
+//!
 //! **What is kept is what a later call would lay out.** A font's hooks
 //! and its fallbacks are set before `AddFont` and never again, so a
 //! text is laid out the same every time - except where a hook could not
@@ -75,6 +79,8 @@ const Entry = extern struct {
     /// Set when the line is copied out, cleared by the hand as it
     /// passes.
     used: u32,
+    /// 1 for a text laid out from right to left.
+    rtl: u32,
 };
 
 /// Where an entry's glyphs start: behind the head, on their alignment.
@@ -95,11 +101,12 @@ fn hashOf(bytes: []const u8) u32 {
     return hash;
 }
 
-/// The line of a text, if it is kept. The caller holds the lock.
-fn find(lines: *Lines, hash: u32, bytes: []const u8) ?*Entry {
+/// The line of a text, laid out in the direction `rtl` says, if it is
+/// kept. The caller holds the lock.
+fn find(lines: *Lines, hash: u32, bytes: []const u8, rtl: bool) ?*Entry {
     for (&lines.slots) |slot| {
         const entry = slot orelse continue;
-        if (entry.hash != hash or entry.length != bytes.len) continue;
+        if (entry.hash != hash or entry.length != bytes.len or entry.rtl != @intFromBool(rtl)) continue;
         const text = textOf(entry);
         var same = true;
         for (bytes, 0..) |byte, at| {
@@ -121,17 +128,18 @@ fn find(lines: *Lines, hash: u32, bytes: []const u8) ?*Entry {
 /// - `gb` - the library.
 /// - `store` - the store of the font the text is in.
 /// - `bytes` - the text.
+/// - `rtl` - the text is read from right to left.
 ///
 /// OWNERSHIP:
 /// The caller hands the copy to `_shaped.free`.
-pub fn copyOf(gb: *GraphicsBase, store: *Store, bytes: []const u8) ?Line {
+pub fn copyOf(gb: *GraphicsBase, store: *Store, bytes: []const u8, rtl: bool) ?Line {
     if (bytes.len > most_bytes) return null;
     const lines = @atomicLoad(?*Lines, &store.lines, .acquire) orelse return null;
     const hash = hashOf(bytes);
     const sys = gb.sys_base;
     sys.ObtainSemaphore(&lines.lock);
     defer sys.ReleaseSemaphore(&lines.lock);
-    const entry = find(lines, hash, bytes) orelse return null;
+    const entry = find(lines, hash, bytes, rtl) orelse return null;
     entry.used = 1;
     const block = sys.AllocVec(@max(entry.count, 1) * @sizeOf(Placed), exec.MEMF_ANY) orelse return null;
     const placed: [*]Placed = @ptrCast(@alignCast(block));
@@ -147,7 +155,8 @@ pub fn copyOf(gb: *GraphicsBase, store: *Store, bytes: []const u8) ?Line {
 /// - `store` - the store of the font the text is in.
 /// - `bytes` - the text.
 /// - `placed` - the glyphs it was laid out into.
-pub fn keep(gb: *GraphicsBase, store: *Store, bytes: []const u8, placed: []const Placed) void {
+/// - `rtl` - from right to left.
+pub fn keep(gb: *GraphicsBase, store: *Store, bytes: []const u8, placed: []const Placed, rtl: bool) void {
     if (bytes.len > most_bytes) return;
     const whole: u64 = @as(u64, glyphs_at) + @as(u64, placed.len) * @sizeOf(Placed) + bytes.len;
     if (whole > most_kept) return;
@@ -157,14 +166,14 @@ pub fn keep(gb: *GraphicsBase, store: *Store, bytes: []const u8, placed: []const
     // The system's, not the caller's: the font outlives the task.
     const memory = sys.AllocVec(size, exec.MEMF_ANY | exec.MEMF_SYSTEM) orelse return;
     const entry: *Entry = @ptrCast(@alignCast(memory));
-    entry.* = .{ .hash = hashOf(bytes), .length = @intCast(bytes.len), .count = @intCast(placed.len), .size = size, .used = 0 };
+    entry.* = .{ .hash = hashOf(bytes), .length = @intCast(bytes.len), .count = @intCast(placed.len), .size = size, .used = 0, .rtl = @intFromBool(rtl) };
     @memcpy(glyphsOf(entry)[0..placed.len], placed);
     @memcpy(textOf(entry)[0..bytes.len], bytes);
 
     sys.ObtainSemaphore(&lines.lock);
     defer sys.ReleaseSemaphore(&lines.lock);
     // Another task may have kept it while this one laid it out.
-    if (find(lines, entry.hash, bytes) != null) {
+    if (find(lines, entry.hash, bytes, rtl) != null) {
         sys.FreeVec(memory);
         return;
     }

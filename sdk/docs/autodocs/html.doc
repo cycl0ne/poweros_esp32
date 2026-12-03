@@ -350,6 +350,9 @@ html.library/SetNodeState
 	pixels. A colour that is not opaque - `rgba()`, a `transparent` mixed in -
 	is laid over what is drawn beneath it. Text marked with `MarkPage`
 	(since 1.2) is drawn in its marked colours over its marked ground.
+	Since 1.3 a run of text that reads from right to left is drawn so,
+	through graphics' `RPTAG_TextDirection`: from its right end, its
+	mirrored characters as their mirror images.
 	Since 1.2 the page's boxes are floated, positioned and stacked as
 	CSS has them; a box that cuts off what it holds (`overflow`) draws
 	it within itself, one that scrolls where it is scrolled to
@@ -358,8 +361,8 @@ html.library/SetNodeState
 	what is seen of what it holds -, and a box `fixed` to the viewport
 	where the viewport is scrolled to.
 	Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
-	pen, mode, font, clip, spacing and smoothing are as they were after
-	the call. A page not laid out, or whose last layout ran out of
+	pen, mode, font, clip, spacing, smoothing and text direction are as
+	they were after the call. A page not laid out, or whose last layout ran out of
 	memory, draws nothing.
 
 	Every edge falls on a whole pixel as a browser puts it there, and
@@ -778,6 +781,19 @@ html.library/SetNodeState
 	attribute set - lays the page out again to show the change; a box
 	scrolled keeps where it was scrolled to.
 
+	Since 1.3 text reads in both directions (CSS Writing Modes 3's 2.4):
+	where a block or a box in it reads from right to left, or its text
+	has a letter that may, its characters are given their levels by
+	Unicode's bidirectional algorithm - through truetypeshaping.library,
+	with the controls `unicode-bidi` asks for -, and each line is put in
+	the order it is drawn in as Blink puts it: its runs reversed by
+	level, an inline box cut into a part for each stretch of the line
+	that holds it together, its sides where CSS 2's 8.6 puts them; a run
+	is measured in its direction. A line is put at its side, its indent
+	and the mark of `text-overflow` or `block-ellipsis` at their sides,
+	by its paragraph's direction - each paragraph's own by its first
+	letter of a direction under `unicode-bidi: plaintext`.
+
 	An `<img>` is as large as its picture, a side the page gives the
 	other by the picture's ratio, held in by `min-width` and `max-width`
 	as CSS 2 holds a replaced element, on the baseline where it is
@@ -812,9 +828,9 @@ html.library/SetNodeState
 
    NOTES
 	A grid comes with a later revision; until then it is laid out as a
-	block in normal flow. Text runs in its block's direction alone until
-	a later revision reorders it (bidi), and down the page only: the
-	vertical writing modes come later. A background `fixed` to the
+	block in normal flow. Text runs across the page only: the vertical
+	writing modes come later. Without truetypeshaping.library a page's
+	text keeps the order it is in, each line in its block's direction. A background `fixed` to the
 	viewport is placed in it as the page is at its top, and one `local`
 	to its box as `scroll`, until a later revision moves them as they
 	scroll; gradients come with a later css.library, and until then a

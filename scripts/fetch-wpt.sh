@@ -76,6 +76,7 @@ paths="
 /css/CSS2/fonts/
 /css/CSS2/lists/
 /css/CSS2/generated-content/
+/css/CSS2/bidi-text/
 /css/css-display/
 /css/css-sizing/
 /css/css-box/

@@ -37,8 +37,19 @@ pub const LIBRARY_VERSION = 1;
 /// `-origin` and `-clip`, and the `background` shorthand, each a list a
 /// layer; a picture's address with the address of the sheet it was
 /// written in (`css.BackgroundImage`).
-pub const LIBRARY_REVISION = 7;
-const BUILD_DATE = "02.12.2026";
+/// 7: `css.Layout`, a group of its own at the end of `css.Style`, with
+/// the properties of positioning, floats, tables, flex boxes and their
+/// alignment, overflow and scrolling, and shapes, their shorthands, and
+/// what CSS 2's 9.7 settles between `display`, `position` and `float`;
+/// StyleOver, an element or a pseudo-element of it styled as if it
+/// inherited from another style - the first line, the first letter,
+/// `::selection` (E33).
+/// 8: `align-content`'s `safe` and `unsafe`
+/// (`css.Layout.align_content_overflow`, E36), and the display an
+/// element had before it was made a block (`css.Layout.display_before`,
+/// E37).
+pub const LIBRARY_REVISION = 8;
+const BUILD_DATE = "03.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

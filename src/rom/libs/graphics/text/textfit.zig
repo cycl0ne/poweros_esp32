@@ -23,10 +23,11 @@ const utf8 = sdk.utility.utf8;
 /// SINCE: 0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 /// when wanted since 0.41, text a font shapes since 0.42, letter and
 /// word spacing since 0.58 (a piece's own, from its start, as `Text`
-/// would put it). LVO -172.
+/// would put it), text read from right to left since 0.61. LVO -172.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font and text style decide the answer.
+/// - `rp` - the RastPort. Its font, text style and text direction
+///   decide the answer.
 /// - `string` - the text, UTF-8, as `Text` takes it; with
 ///   `TEXT_BACKWARD`, its **last** byte.
 /// - `count` - its length in bytes.
@@ -64,6 +65,11 @@ const utf8 = sdk.utility.utf8;
 /// the whole text counts at the width it has as the piece's last. The
 /// text is laid out a part at a time, from the end the piece is taken
 /// from, so a long text of which little fits costs little.
+///
+/// A text read from right to left (`RPTAG_TextDirection`) is fitted as
+/// `Text` lays it out, in any font, from its start the way it reads -
+/// its first character the rightmost -, and `out` is that piece's extent
+/// as `TextExtent` gives it, from the piece's right end.
 ///
 /// This is what a label does when its box is too small for it: ask how
 /// much fits, draw that, and put an ellipsis after it.
@@ -140,15 +146,18 @@ pub fn TextFit(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32
     // A font that shapes its text, or a text with spacing: the piece
     // that fits is one that fits laid out by itself, as it will be drawn.
     const spacing = _text.spacingOf(rp);
-    if (shaped.wanted(font) or spacing.any()) {
+    const rtl = _text.rightToLeft(rp);
+    if (shaped.wanted(font) or spacing.any() or rtl) {
         var taken = _text.Measure{};
-        if (shaped.fit(gb, font, rp.text_style, bytes, backward, room_w, &taken, spacing)) |fits| {
+        if (shaped.fit(gb, font, rp.text_style, bytes, backward, room_w, &taken, spacing, rtl)) |fits| {
             const line_height: i32 = font.image.height;
             const base: i32 = font.image.baseline;
+            // Read from right to left, the point is the piece's right end.
+            const from: i32 = if (rtl) taken.width else 0;
             out.* = .{
                 .width = taken.width,
                 .height = line_height,
-                .extent = .{ .min_x = taken.min_x, .min_y = -base, .max_x = taken.max_x, .max_y = line_height - base },
+                .extent = .{ .min_x = taken.min_x - from, .min_y = -base, .max_x = taken.max_x - from, .max_y = line_height - base },
             };
             return fits;
         }

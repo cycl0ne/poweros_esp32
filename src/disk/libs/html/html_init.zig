@@ -13,7 +13,7 @@ const html_lvo = @import("html_lvo.zig");
 
 pub const LIBRARY_NAME = html.HTMLNAME;
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 2;
+pub const LIBRARY_REVISION = 3;
 const BUILD_DATE = "03.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

@@ -416,6 +416,10 @@ pub const Line = struct {
     /// Its fragments: `count` from `first`.
     first: u32 = 0,
     count: u32 = 0,
+    /// It reads from right to left - its paragraph does: its start is
+    /// its right, and a mark `text-overflow` or `block-ellipsis` ends it
+    /// with goes at its left.
+    rtl: bool = false,
 };
 
 pub const FragmentKind = enum(u8) {
@@ -446,9 +450,21 @@ pub const Fragment = struct {
     /// The word spacing a justified line adds to the text's own, in
     /// 64ths.
     word_spacing: i32 = 0,
-    /// A box's part has its start side here, and its end side.
+    /// A box's part: the box begins on this line, and ends on it.
     has_start: bool = true,
     has_end: bool = true,
+    /// A box's part has the margin, border and padding of the box's left
+    /// side, and of its right side (CSS 2's 8.6): an inline box from left
+    /// to right has its start side - its left - on the line it begins
+    /// on and its end side on the line it ends on, one from right to
+    /// left its start side, its right, where it begins; and a box that
+    /// bidi cuts into parts on a line has its left side on the leftmost
+    /// of them and its right on the rightmost.
+    left_edge: bool = true,
+    right_edge: bool = true,
+    /// A piece of text's level of the bidirectional algorithm: odd for
+    /// text read, and drawn, from right to left.
+    level: u8 = 0,
     /// A text's piece that is a tab kept: the room it takes, with no
     /// glyph drawn.
     tab: bool = false,
@@ -458,6 +474,11 @@ pub const Fragment = struct {
     /// On the block's first formatted line, its boxes in their `line`
     /// styles.
     first_line: bool = false,
+
+    /// A piece of text read from right to left.
+    pub fn rtl(f: Fragment) bool {
+        return f.level & 1 != 0;
+    }
 };
 
 /// How a box positioned `sticky` is held as its scroll container is

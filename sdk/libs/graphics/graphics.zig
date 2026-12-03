@@ -776,8 +776,14 @@ pub const RPTAG_Lock = RPTAG_Dummy + 26;
 
 /// `TEXTDIR_` to set, `*u32` to get: how the text drawn through the
 /// RastPort reads. `TEXTDIR_LEFT_TO_RIGHT` is what a RastPort is made
-/// with, and how every text is drawn: `TEXTDIR_RIGHT_TO_LEFT` is kept
-/// and answered, and changes no drawing. Another value is not taken.
+/// with. `TEXTDIR_RIGHT_TO_LEFT` (acting since graphics 0.61; kept and
+/// answered only before) has `Text` shape the text from right to left
+/// and draw it from the point leftwards - the point its right end, a
+/// character Unicode mirrors drawn as its mirror image -, and the calls
+/// that measure, fit and find places in a text count it so, from its
+/// right end. A text of both directions is the caller's to cut into
+/// runs of one and put in order (truetypeshaping's `BidiLevels`).
+/// Another value is not taken.
 pub const RPTAG_TextDirection = RPTAG_Dummy + 27;
 /// A text that reads from left to right.
 pub const TEXTDIR_LEFT_TO_RIGHT: u32 = 0;

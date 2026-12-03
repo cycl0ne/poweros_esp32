@@ -995,7 +995,10 @@ fn place(f: *Flex, content_main: i32, inner_cross: i32) void {
         // `start` and `end` are the container's own sides across, which
         // `wrap-reverse` turns from the lines'.
         const turned = axes.wrap_reverse;
-        switch (f.box.style.box.align_content) {
+        // `safe` lines that overflow put at the start (css.library 1.8).
+        const safe = f.box.style.layout.align_content_overflow == .safe;
+        const ac: css.AlignContent = if (free < 0 and safe) .start else f.box.style.box.align_content;
+        switch (ac) {
             .flex_end => offset = free,
             .end => offset = if (turned) 0 else free,
             .start => offset = if (turned) free else 0,

@@ -584,7 +584,7 @@ pub const Page = struct {
 
     /// The runs of the display list's text that the mark from `m[0]` to
     /// `m[1]` covers, each as far as it does, in the colours it is
-    /// marked in.
+    /// marked in: a run read from right to left from its right end.
     fn findMarks(page: *Page, m: [2]sdk_html.Place) Error!void {
         errdefer page.marks.clear();
         const fonts = page.layout.fonts;
@@ -621,8 +621,12 @@ pub const Page = struct {
             const begin = a orelse continue;
             if (b <= begin) continue;
             const font = item.font orelse continue;
-            const x0 = if (begin > f.start) fonts.width(font, ls.text[f.start..begin], item.spacing) else 0;
-            const x1 = if (b < f.end) fonts.width(font, ls.text[f.start..b], item.spacing) else item.width;
+            // How far the run reaches from its start to each end of the
+            // mark, read in its direction.
+            const to_begin = if (begin > f.start) fonts.widthRead(font, ls.text[f.start..begin], item.spacing, item.rtl) else 0;
+            const to_end = if (b < f.end) fonts.widthRead(font, ls.text[f.start..b], item.spacing, item.rtl) else item.width;
+            const x0 = if (item.rtl) item.width - to_end else to_begin;
+            const x1 = if (item.rtl) item.width - to_begin else to_end;
             const box = it.box;
             var ink: u32 = 0;
             var ground: u32 = 0;
@@ -957,8 +961,13 @@ const Hitter = struct {
             if (h.y >= cy + l.top) ln = l;
         }
         const frags = ls.fragments[ln.first..][0..ln.count];
-        var nearest: ?box_mod.Fragment = null;
-        var nearest_end = false;
+        // The text the point is in; else the nearest left of it, at its
+        // right end, or with none the nearest right of it, at its left -
+        // in the order they are drawn in, which in a line of
+        // bidirectional text is not the content's.
+        var in: ?box_mod.Fragment = null;
+        var before: ?box_mod.Fragment = null;
+        var after: ?box_mod.Fragment = null;
         for (frags) |f| {
             const item = ls.items[f.item];
             const fx = cx + f.x;
@@ -978,31 +987,42 @@ const Hitter = struct {
                     if (item.box.pseudo != .none or f.hyphen) continue;
                     if (item.box.style.layout.pointer_events == .none) continue;
                     if (h.x >= fx and h.x < fx + f.width) {
-                        nearest = f;
-                        nearest_end = false;
+                        in = f;
                         break;
                     }
-                    if (nearest == null or h.x >= fx + f.width) {
-                        nearest = f;
-                        nearest_end = h.x >= fx + f.width;
+                    if (h.x >= fx + f.width) {
+                        if (before == null or f.x + f.width >= before.?.x + before.?.width) before = f;
+                    } else if (after == null or f.x < after.?.x) {
+                        after = f;
                     }
                 },
             }
         }
-        const f = nearest orelse return;
+        var f: box_mod.Fragment = undefined;
+        var at: u32 = undefined;
+        if (in) |one| {
+            f = one;
+            at = h.offsetIn(ls, ls.items[f.item], f, h.x - (cx + f.x));
+        } else if (before) |one| {
+            f = one;
+            at = if (f.rtl()) f.start else f.end;
+        } else if (after) |one| {
+            f = one;
+            at = if (f.rtl()) f.end else f.start;
+        } else return;
         const item = ls.items[f.item];
-        var at = f.end;
-        if (!nearest_end) at = h.offsetIn(ls, item, f, h.x - (cx + f.x));
         h.text = item.box.node;
         h.offset = line.sourceOf(ls.anchors, &item, at);
     }
 
     /// The character boundary of a text fragment nearest `dx` from its
-    /// left.
+    /// left: from its right end where it reads from right to left.
     fn offsetIn(h: *Hitter, ls: *const box_mod.Lines, item: box_mod.Item, f: box_mod.Fragment, dx: i32) u32 {
-        if (dx <= 0) return f.start;
+        const rtl = f.rtl();
+        const along = if (rtl) f.width - dx else dx;
+        if (along <= 0) return f.start;
         // A tab: before it in its first half, after it in its second.
-        if (f.tab) return if (dx * 2 < f.width) f.start else f.end;
+        if (f.tab) return if (along * 2 < f.width) f.start else f.end;
         const fonts = h.page.layout.fonts;
         const face = item.face orelse return f.start;
         var spacing = paint.spacingOf(&h.page.layout, item.style);
@@ -1012,8 +1032,8 @@ const Hitter = struct {
         while (at < f.end) {
             var next = at + 1;
             while (next < f.end and ls.text[next] & 0xC0 == 0x80) next += 1;
-            const w = fonts.width(face.font, ls.text[f.start..next], spacing);
-            if (dx < w) return if (dx - before < w - dx) at else next;
+            const w = fonts.widthRead(face.font, ls.text[f.start..next], spacing, rtl);
+            if (along < w) return if (along - before < w - along) at else next;
             before = w;
             at = next;
         }

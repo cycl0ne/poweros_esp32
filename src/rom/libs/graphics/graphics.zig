@@ -4635,8 +4635,10 @@ const shape_font: [fontimage.imageSize(shape_spec)]u8 align(4) = fontimage.build
 /// that glyph; "fi" is glyph 30; 'm' is twelve 'i'; 'L' cannot be
 /// shaped the first time; the consonants U+0915 and U+0937 are five
 /// columns each, the virama U+094D two, the non-joiner none; anything
-/// else it does not know is glyph 0. The maker has glyphs 20 and 30,
-/// and of characters those four.
+/// else it does not know is glyph 0. Shaped from right to left, its
+/// glyphs come as they are drawn, the clusters turned round, as a real
+/// shaper's do. The maker has glyphs 20 and 30, and of characters those
+/// four.
 const Shaper = struct {
     calls: u32 = 0,
     later: u32 = 0,
@@ -4684,7 +4686,22 @@ const Shaper = struct {
             }
         }
         request.count = made;
-        return if (made > request.room) graphics.SHAPE_ROOM else graphics.SHAPE_OK;
+        if (made > request.room) return graphics.SHAPE_ROOM;
+        if (request.direction == graphics.TEXTDIR_RIGHT_TO_LEFT) turnClusters(request.glyphs[0..made]);
+        return graphics.SHAPE_OK;
+    }
+
+    /// The glyphs' clusters in the other order, each one's glyphs in
+    /// theirs.
+    fn turnClusters(glyphs: []graphics.PlacedGlyph) void {
+        std.mem.reverse(graphics.PlacedGlyph, glyphs);
+        var at: usize = 0;
+        while (at < glyphs.len) {
+            var end = at + 1;
+            while (end < glyphs.len and glyphs[end].cluster == glyphs[at].cluster) end += 1;
+            std.mem.reverse(graphics.PlacedGlyph, glyphs[at..end]);
+            at = end;
+        }
     }
 
     fn put(request: *graphics.ShapeRequest, made: *u32, glyph: graphics.PlacedGlyph) void {
@@ -4869,9 +4886,8 @@ test "a font's shape hook: text is drawn, measured and fitted as the glyphs it l
     try testing.expectEqual(@as(i32, 14), room.width);
     try testing.expectEqual(@as(u32, 6), base(gb).TextFit(rp, pairs.ptr + 5, 6, &room, null, graphics.TEXT_BACKWARD, 0, 0));
 
-    // The direction is the RastPort's to keep: left to right until it
-    // is set, only a direction there is taken, and the text is laid out
-    // left to right whichever it is.
+    // The direction is the RastPort's: left to right until it is set,
+    // and only a direction there is taken.
     var direction: u32 = 99;
     const ask_direction = [_]TagItem{ .{ .tag = graphics.RPTAG_TextDirection, .data = @intFromPtr(&direction) }, .{} };
     base(gb).GetRPAttrs(rp, &ask_direction);
@@ -4880,9 +4896,35 @@ test "a font's shape hook: text is drawn, measured and fitted as the glyphs it l
     base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextDirection, .data = 7 }, .{} });
     base(gb).GetRPAttrs(rp, &ask_direction);
     try testing.expectEqual(graphics.TEXTDIR_RIGHT_TO_LEFT, direction);
+    // A text read from right to left is shaped so - "AV" anew, the line
+    // kept of it from left to right another -, drawn from the point
+    // leftwards, its first letter the rightmost, and measured, fitted and
+    // its places counted from its right end.
     shaper.direction = 99;
-    try testing.expectEqual(@as(i32, 16), base(gb).TextLength(rp, "VA", 2));
-    try testing.expectEqual(graphics.TEXTDIR_LEFT_TO_RIGHT, shaper.direction);
+    try testing.expectEqual(@as(i32, 14), base(gb).TextLength(rp, "AV", 2));
+    try testing.expectEqual(graphics.TEXTDIR_RIGHT_TO_LEFT, shaper.direction);
+    base(gb).TextExtent(rp, "AV", 2, &room);
+    try testing.expectEqual(@as(i32, 14), room.width);
+    try testing.expectEqual(@as(i32, -14), room.extent.min_x);
+    try testing.expectEqual(@as(i32, 0), room.extent.max_x);
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 40, 10);
+    base(gb).Text(rp, "AV", 2);
+    base(gb).GetRPAttrs(rp, &ask_point);
+    try testing.expectEqual(@as(i32, 26), point.x);
+    try testing.expectEqual(@as(u32, 2), litCount(&surface));
+    // The 'V' at the left, the 'A' - narrower before the 'V' - right of it.
+    try testing.expect(pixelAt(&surface, 26, 6) != 0 and pixelAt(&surface, 34, 6) != 0);
+    for ([_]i32{ 0, 6, 14, 14 }, [_]u32{ 0, 1, 2, 5 }) |x, offset| {
+        try testing.expectEqual(x, base(gb).TextOffsetToX(rp, "AV", 2, offset));
+    }
+    for ([_]i32{ -2, 2, 4, 9, 11, 30 }, [_]u32{ 0, 0, 1, 1, 2, 2 }) |x, offset| {
+        try testing.expectEqual(offset, base(gb).TextXToOffset(rp, "AV", 2, x));
+    }
+    try testing.expectEqual(@as(u32, 2), base(gb).TextFit(rp, pairs, 6, &room, null, graphics.TEXT_FORWARD, 20, 0));
+    try testing.expectEqual(@as(i32, 14), room.width);
+    try testing.expectEqual(@as(i32, 0), room.extent.max_x);
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_LEFT_TO_RIGHT }, .{} });
     const leftward = [_]TagItem{
         .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
         .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_RIGHT_TO_LEFT },
@@ -4916,6 +4958,81 @@ test "a font's shape hook: text is drawn, measured and fitted as the glyphs it l
 
     try testing.expect(base(gb).RemFont(&line));
     base(gb).FreeRastPort(other);
+    base(gb).FreeRastPort(rp);
+    try tearDown(gb);
+}
+
+/// 8 rows, baseline 6: '(' a pixel at its left, ')' one at its right,
+/// 'a' two pixels on row 4; '?' is the default.
+const mirror_spec = fontimage.Spec{
+    .height = 8,
+    .baseline = 6,
+    .x_size = 4,
+    .default_char = '?',
+    .glyphs = &.{
+        testGlyph('?', 4, 0, 0, 4, 1, &.{0xF0}),
+        testGlyph('(', 4, 0, 2, 1, 1, &.{0x80}),
+        testGlyph(')', 4, 3, 2, 1, 1, &.{0x80}),
+        testGlyph('a', 4, 0, 4, 2, 1, &.{0xC0}),
+    },
+};
+const mirror_font: [fontimage.imageSize(mirror_spec)]u8 align(4) = fontimage.build(mirror_spec);
+
+test "a text read from right to left: drawn from the point leftwards, a bracket as its mirror image" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    var pixels: [64 * 32 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 64, .height = 32, .pitch = 128, .size_bytes = pixels.len, .format = .rgb565 };
+    const tags = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_APen, .data = graphics.penRGB(255, 255, 255) },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_RIGHT_TO_LEFT },
+        .{},
+    };
+    const rp = base(gb).CreateRastPortTagList(&tags) orelse return error.NoRastPort;
+    var plain = fonts.TextFont{ .node = .{ .name = "mirror.font" }, .image = @ptrCast(&mirror_font) };
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&plain) }, .{} });
+    var point: graphics.Point = .{};
+    const ask_point = [_]TagItem{ .{ .tag = graphics.RPTAG_Cursor, .data = @intFromPtr(&point) }, .{} };
+
+    // "a(": the 'a' at the right, the bracket left of it drawn as ')' -
+    // its pixel at its right -, and the point at the left end.
+    base(gb).Move(rp, 20, 10);
+    base(gb).Text(rp, "a(", 2);
+    base(gb).GetRPAttrs(rp, &ask_point);
+    try testing.expectEqual(@as(i32, 12), point.x);
+    try testing.expectEqual(@as(u32, 3), litCount(&surface));
+    try testing.expect(pixelAt(&surface, 15, 6) != 0);
+    try testing.expect(pixelAt(&surface, 16, 8) != 0 and pixelAt(&surface, 17, 8) != 0);
+    // Measured, and its places counted, from the right end.
+    try testing.expectEqual(@as(i32, 8), base(gb).TextLength(rp, "a(", 2));
+    try testing.expectEqual(@as(i32, 4), base(gb).TextOffsetToX(rp, "a(", 2, 1));
+    try testing.expectEqual(@as(u32, 1), base(gb).TextXToOffset(rp, "a(", 2, 5));
+    var room: graphics.TextExtent = .{};
+    base(gb).TextExtent(rp, "a(", 2, &room);
+    try testing.expectEqual(@as(i32, -8), room.extent.min_x);
+    try testing.expectEqual(@as(i32, 0), room.extent.max_x);
+    // What fits is the text's start, the way it reads: the 'a'.
+    try testing.expectEqual(@as(u32, 1), base(gb).TextFit(rp, "a(", 2, &room, null, graphics.TEXT_FORWARD, 6, 0));
+
+    // One text after another goes on leftwards.
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 20, 10);
+    base(gb).Text(rp, "a", 1);
+    base(gb).Text(rp, "(", 1);
+    base(gb).GetRPAttrs(rp, &ask_point);
+    try testing.expectEqual(@as(i32, 12), point.x);
+    try testing.expect(pixelAt(&surface, 16, 8) != 0 and pixelAt(&surface, 15, 6) != 0);
+
+    // Left to right, the bracket is itself again.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_LEFT_TO_RIGHT }, .{} });
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 20, 10);
+    base(gb).Text(rp, "(", 1);
+    try testing.expect(pixelAt(&surface, 20, 6) != 0);
+    try testing.expectEqual(@as(u32, 1), litCount(&surface));
+
     base(gb).FreeRastPort(rp);
     try tearDown(gb);
 }

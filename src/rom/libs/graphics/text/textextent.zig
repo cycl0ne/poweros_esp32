@@ -19,10 +19,12 @@ const _text = @import("_text.zig");
 ///
 /// SINCE: 0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 /// when wanted since 0.41, text a font shapes since 0.42, letter and
-/// word spacing since 0.58 (counted as `Text` puts it). LVO -168.
+/// word spacing since 0.58 (counted as `Text` puts it), text read from
+/// right to left since 0.61. LVO -168.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font and text style decide the answer.
+/// - `rp` - the RastPort. Its font, text style and text direction
+///   decide the answer.
 /// - `string` - the text, UTF-8, as `Text` takes it.
 /// - `count` - its length in bytes.
 /// - `out` - where the answer goes. All zeroes with no font set, and the
@@ -50,6 +52,11 @@ const _text = @import("_text.zig");
 /// A text its font shapes (`TextFont.shape`) is laid out as `Text` lays
 /// it out and measured as those glyphs, each where the font put it: a
 /// mark counts across where it stands on its letter.
+///
+/// A text read from right to left (`RPTAG_TextDirection`) is laid out
+/// as `Text` draws it, and its point is its right end: the extent lies
+/// left of the point, from `-width` on, and `width` is how far the
+/// point moves to the left.
 ///
 /// Half-open like every rectangle here, so the height is `max_y - min_y`
 /// and there is no `+ 1` anywhere.
@@ -95,14 +102,17 @@ pub fn TextExtent(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: 
         rp.last_error = graphics.GERR_NO_FONT;
         return;
     };
-    const room = _text.measure(gb, font, rp.text_style, string, count, _text.spacingOf(rp));
+    const rtl = _text.rightToLeft(rp);
+    const room = _text.measure(gb, font, rp.text_style, string, count, _text.spacingOf(rp), rtl);
     const height: i32 = font.image.height;
     const base: i32 = font.image.baseline;
+    // Read from right to left, the point is the text's right end.
+    const from: i32 = if (rtl) room.width else 0;
     out.* = .{
         .width = room.width,
         .height = height,
         // Where the ink lands from the point: up by the baseline, down by
         // what is left. Half-open, so the height is a subtraction.
-        .extent = .{ .min_x = room.min_x, .min_y = -base, .max_x = room.max_x, .max_y = height - base },
+        .extent = .{ .min_x = room.min_x - from, .min_y = -base, .max_x = room.max_x - from, .max_y = height - base },
     };
 }

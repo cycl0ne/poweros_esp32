@@ -17,7 +17,8 @@
 //!   foldgen collate <allkeys.txt> <out.zig>
 //!   foldgen kana <allkeys.txt> <out.zig>
 //!   foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig>
-//!   foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <BidiMirroring.txt> <out.zig>
+//!   foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig>
+//!   foldgen mirror <BidiMirroring.txt> <out.zig>
 //!   foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig>
 //!
 //! `posfs` writes posfs's case fold table (sdk/libs/dos/posfs/fold1.zig):
@@ -186,9 +187,14 @@
 //! lines first, in their order, for the code points no line names, then
 //! its lines - where the class changes, as `class`'s table is; the
 //! paired brackets of BidiBrackets.txt, each opening one with its
-//! closing one; and BidiMirroring.txt's characters with the one each is
-//! drawn as in a text read from right to left. The version is
-//! DerivedBidiClass.txt's, and the other two must be of it.
+//! closing one. The version is DerivedBidiClass.txt's, and
+//! BidiBrackets.txt must be of it.
+//!
+//! `mirror` writes the character each mirrored one is drawn as in a
+//! text read from right to left (sdk/libs/utility/unicode_mirror.zig),
+//! BidiMirroring.txt's pairs, which `unicode.mirrorOf` answers - asked
+//! by truetypeshaping.library's shaping and by graphics.library for a
+//! font that shapes nothing.
 //!
 //! `linebreak` writes what each character is to the breaking of lines
 //! (sdk/libs/utility/unicode_linebreak.zig), which `unicode.lineBreaks`
@@ -224,7 +230,7 @@ fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     std.process.exit(1);
 }
 
-const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen normal|compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig>";
+const usage = "usage: foldgen joining <ArabicShaping.txt> <UnicodeData.txt> <out.zig> | foldgen bidi <DerivedBidiClass.txt> <BidiBrackets.txt> <out.zig> | foldgen mirror <BidiMirroring.txt> <out.zig> | foldgen linebreak <LineBreak.txt> <UnicodeData.txt> <EastAsianWidth.txt> <emoji-data.txt> <out.zig> | foldgen posfs <CaseFolding.txt> <out.zig> | foldgen base <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen case <CaseFolding.txt> <UnicodeData.txt> <SpecialCasing.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen width <UnicodeData.txt> <EastAsianWidth.txt> <out.zig> | foldgen word <WordBreakProperty.txt> <emoji-data.txt> <out.zig> | foldgen class <CaseFolding.txt> <UnicodeData.txt> <out.zig> | foldgen script <Scripts.txt> <PropertyValueAliases.txt> <out.zig> | foldgen normal|compose <UnicodeData.txt> <CompositionExclusions.txt> <out.zig> | foldgen cluster <GraphemeBreakProperty.txt> <emoji-data.txt> <DerivedCoreProperties.txt> <out.zig> | foldgen emoji <emoji-data.txt> <emoji-variation-sequences.txt> <out.zig> | foldgen collate|kana <allkeys.txt> <out.zig>";
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -922,27 +928,24 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (mem.eql(u8, args[1], "bidi")) {
-        if (args.len != 6) fatal(usage, .{});
+        if (args.len != 5) fatal(usage, .{});
         const derived = try cwd.readFileAlloc(io, args[2], arena, limit);
         const bracket_lines = try cwd.readFileAlloc(io, args[3], arena, limit);
-        const mirror_lines = try cwd.readFileAlloc(io, args[4], arena, limit);
         const version = try versionNamed(derived, "# DerivedBidiClass-", args[2]);
         const bracket_version = try versionNamed(bracket_lines, "# BidiBrackets-", args[3]);
-        const mirror_version = try versionNamed(mirror_lines, "# BidiMirroring-", args[4]);
-        if (!mem.eql(u8, version, bracket_version) or !mem.eql(u8, version, mirror_version)) {
-            fatal("the three files are of Unicode {s}, {s} and {s}", .{ version, bracket_version, mirror_version });
+        if (!mem.eql(u8, version, bracket_version)) {
+            fatal("the two files are of Unicode {s} and {s}", .{ version, bracket_version });
         }
         const classes = try bidiClassesOf(arena, derived);
         const starts = try kindStarts(arena, classes);
         const brackets = try pairsOf(arena, bracket_lines, true);
-        const mirrors = try pairsOf(arena, mirror_lines, false);
         try out.print(arena,
             \\// SPDX-License-Identifier: MIT
             \\//! What the bidirectional algorithm reads, from Unicode {s}: each
-            \\//! character's Bidi_Class (DerivedBidiClass.txt), the paired
-            \\//! brackets (BidiBrackets.txt), and the character each mirrored one
-            \\//! is drawn as in a text read from right to left (BidiMirroring.txt).
-            \\//! Written by tools/foldgen (`foldgen bidi`) from the files
+            \\//! character's Bidi_Class (DerivedBidiClass.txt) and the paired
+            \\//! brackets (BidiBrackets.txt). The character each mirrored one is
+            \\//! drawn as is the SDK's (`unicode.mirrorOf`). Written by
+            \\//! tools/foldgen (`foldgen bidi`) from the files
             \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
             \\//!
             \\//! `starts` is where the class changes, sorted: each entry the code
@@ -951,6 +954,32 @@ pub fn main(init: std.process.Init) !void {
             \\//!
             \\//! `brackets` is each opening bracket shifted up by 21 with its
             \\//! closing one in the low bits, sorted. {d} entries.
+            \\
+            \\/// The Unicode version the table is from.
+            \\pub const unicode_version = "{s}";
+            \\
+            \\/// The classes, by the short names Unicode gives them.
+            \\
+        , .{ version, starts.len, brackets.len, version });
+        for (bidi_classes, 0..) |class, number| try out.print(arena, "pub const {s}: u8 = {d};\n", .{ class.short, number });
+        try out.appendSlice(arena, "\n");
+        try writeStarts(arena, &out, "Where the class changes: `code << 8 | class`, sorted.", starts);
+        try writePairs(arena, &out, "The paired brackets: `opening << 21 | closing`, sorted.", "brackets", brackets);
+        try cwd.writeFile(io, .{ .sub_path = args[4], .data = out.items });
+        return;
+    }
+    if (mem.eql(u8, args[1], "mirror")) {
+        if (args.len != 4) fatal(usage, .{});
+        const mirror_lines = try cwd.readFileAlloc(io, args[2], arena, limit);
+        const version = try versionNamed(mirror_lines, "# BidiMirroring-", args[2]);
+        const mirrors = try pairsOf(arena, mirror_lines, false);
+        try out.print(arena,
+            \\// SPDX-License-Identifier: MIT
+            \\//! The character each mirrored one is drawn as in a text read from
+            \\//! right to left, from Unicode {s}'s BidiMirroring.txt: a bracket as
+            \\//! the one that faces the other way, `<` as `>`, `«` as `»`. Written
+            \\//! by tools/foldgen (`foldgen mirror`) from the files
+            \\//! scripts/fetch-unicode.sh fetches; never edited by hand.
             \\//!
             \\//! `mirrors` is each mirrored character shifted up by 21 with the one
             \\//! it is drawn as in the low bits, sorted. {d} entries.
@@ -958,15 +987,9 @@ pub fn main(init: std.process.Init) !void {
             \\/// The Unicode version the table is from.
             \\pub const unicode_version = "{s}";
             \\
-            \\/// The classes, by the short names Unicode gives them.
-            \\
-        , .{ version, starts.len, brackets.len, mirrors.len, version });
-        for (bidi_classes, 0..) |class, number| try out.print(arena, "pub const {s}: u8 = {d};\n", .{ class.short, number });
-        try out.appendSlice(arena, "\n");
-        try writeStarts(arena, &out, "Where the class changes: `code << 8 | class`, sorted.", starts);
-        try writePairs(arena, &out, "The paired brackets: `opening << 21 | closing`, sorted.", "brackets", brackets);
+        , .{ version, mirrors.len, version });
         try writePairs(arena, &out, "The mirrored characters: `char << 21 | mirror`, sorted.", "mirrors", mirrors);
-        try cwd.writeFile(io, .{ .sub_path = args[5], .data = out.items });
+        try cwd.writeFile(io, .{ .sub_path = args[3], .data = out.items });
         return;
     }
     if (mem.eql(u8, args[1], "script")) {

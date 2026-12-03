@@ -657,6 +657,10 @@ fn aspectRatio(out: *Writer, style: *const css.Style) Error!Written {
 }
 
 fn alignContent(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.layout.align_content_overflow != .none) {
+        try keyword(out, style.layout.align_content_overflow);
+        try out.writeByte(' ');
+    }
     switch (style.box.align_content) {
         .first_baseline => try out.writeAll("baseline"),
         .last_baseline => try out.writeAll("last baseline"),

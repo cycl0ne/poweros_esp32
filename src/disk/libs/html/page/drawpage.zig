@@ -59,6 +59,9 @@ comptime {
 /// pixels. A colour that is not opaque - `rgba()`, a `transparent` mixed in -
 /// is laid over what is drawn beneath it. Text marked with `MarkPage`
 /// (since 1.2) is drawn in its marked colours over its marked ground.
+/// Since 1.3 a run of text that reads from right to left is drawn so,
+/// through graphics' `RPTAG_TextDirection`: from its right end, its
+/// mirrored characters as their mirror images.
 /// Since 1.2 the page's boxes are floated, positioned and stacked as
 /// CSS has them; a box that cuts off what it holds (`overflow`) draws
 /// it within itself, one that scrolls where it is scrolled to
@@ -67,8 +70,8 @@ comptime {
 /// what is seen of what it holds -, and a box `fixed` to the viewport
 /// where the viewport is scrolled to.
 /// Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
-/// pen, mode, font, clip, spacing and smoothing are as they were after
-/// the call. A page not laid out, or whose last layout ran out of
+/// pen, mode, font, clip, spacing, smoothing and text direction are as
+/// they were after the call. A page not laid out, or whose last layout ran out of
 /// memory, draws nothing.
 ///
 /// Every edge falls on a whole pixel as a browser puts it there, and
@@ -116,6 +119,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
     var letter: i32 = 0;
     var word: i32 = 0;
     var smooth: u32 = 0;
+    var direction: u32 = graphics.TEXTDIR_LEFT_TO_RIGHT;
     const get = [_]utility.TagItem{
         .{ .tag = graphics.RPTAG_APen, .data = @intFromPtr(&pen) },
         .{ .tag = graphics.RPTAG_DrMd, .data = @intFromPtr(&mode) },
@@ -124,6 +128,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
         .{ .tag = graphics.RPTAG_LetterSpacing, .data = @intFromPtr(&letter) },
         .{ .tag = graphics.RPTAG_WordSpacing, .data = @intFromPtr(&word) },
         .{ .tag = graphics.RPTAG_Smooth, .data = @intFromPtr(&smooth) },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = @intFromPtr(&direction) },
         .{},
     };
     gb.GetRPAttrs(rp, &get);
@@ -136,6 +141,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
             .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, letter)) },
             .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, word)) },
             .{ .tag = graphics.RPTAG_Smooth, .data = smooth },
+            .{ .tag = graphics.RPTAG_TextDirection, .data = direction },
             .{},
         };
         gb.SetRPAttrs(rp, &back);
@@ -211,10 +217,14 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                     .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(face.font) },
                     .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, item.spacing.letter)) },
                     .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, item.spacing.word)) },
+                    .{ .tag = graphics.RPTAG_TextDirection, .data = if (item.rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
                     .{},
                 };
                 gb.SetRPAttrs(rp, &text_tags);
-                gb.Move(rp, x + left, y + pixels(item.baseline));
+                // A run read from right to left is drawn from its right
+                // end (graphics.library 0.61).
+                const point = x + (if (item.rtl) right else left);
+                gb.Move(rp, point, y + pixels(item.baseline));
                 gb.Text(rp, item.text.ptr, @intCast(item.text.len));
                 // Marked: its ground over it, and the text again in its
                 // ink, there and nowhere else.
@@ -243,7 +253,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                             .{ .tag = graphics.RPTAG_APen, .data = m.ink },
                             .{},
                         });
-                        gb.Move(rp, x + left, y + pixels(item.baseline));
+                        gb.Move(rp, point, y + pixels(item.baseline));
                         gb.Text(rp, item.text.ptr, @intCast(item.text.len));
                         gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
                     }

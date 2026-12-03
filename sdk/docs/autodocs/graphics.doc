@@ -1834,7 +1834,8 @@ graphics.library/XorRegionRegion
 	    something a person can see.
 	  - `RPTAG_DrMd` (`DrawMode`) - default `.copy`.
 	  - `RPTAG_TextDirection` - how its text reads, default
-	    `TEXTDIR_LEFT_TO_RIGHT`.
+	    `TEXTDIR_LEFT_TO_RIGHT`; from right to left, drawn from the
+	    point leftwards since 0.61 (`Text`).
 	  - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
 	    pixel) - what its text calls put after each cluster and after
 	    each word separator; default 0.
@@ -3932,8 +3933,9 @@ graphics.library/XorRegionRegion
 	    fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 
    SINCE
-	0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
-	and `RPTAG_WordSpacing` since 0.58. LVO -32.
+	0.4, `RPTAG_TextDirection` since 0.42 (drawing by it since
+	0.61), `RPTAG_LetterSpacing` and `RPTAG_WordSpacing` since 0.58.
+	LVO -32.
 
    INPUTS
 	- `rp` - the RastPort to change.
@@ -3943,9 +3945,9 @@ graphics.library/XorRegionRegion
 	  - `RPTAG_ClipRect` (`*const Rect`), clamped to the surface
 	  - `RPTAG_TextDirection` (`TEXTDIR_LEFT_TO_RIGHT` or
 	    `TEXTDIR_RIGHT_TO_LEFT`; any other value is passed over) - how
-	    the text drawn through the RastPort reads, which a font that
-	    shapes its text is told. Text is drawn from the point to the
-	    right either way.
+	    the text drawn through the RastPort reads: since 0.61 a text
+	    read from right to left is shaped so and drawn from the point to
+	    the left (`Text`), and measured so.
 	  - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
 	    pixel) - what the text calls put after each cluster, and after
 	    each word separator as well.
@@ -4097,12 +4099,14 @@ graphics.library/XorRegionRegion
    SINCE
 	0.11, UTF-8 since 0.38, fonts of 32-bit colour since 0.39,
 	fallback fonts since 0.40, glyphs made when wanted since 0.41, text
-	a font shapes since 0.42, letter and word spacing since 0.58.
-	LVO -132.
+	a font shapes since 0.42, letter and word spacing since 0.58, text
+	read from right to left since 0.61. LVO -132.
 
    INPUTS
-	- `rp` - the RastPort. Its font, pens, draw mode, style and clip decide
-	  the result, and its current point is where the text starts.
+	- `rp` - the RastPort. Its font, pens, draw mode, style, clip and
+	  text direction decide the result, and its current point is where
+	  the text starts: its left end, or its right end for a text read
+	  from right to left.
 	- `string` - the text, UTF-8; a byte that is no UTF-8 is drawn as the
 	  character it reads as (`utility.utf8.read`). A character the font
 	  has no glyph for - in its image or made by its hook - is drawn
@@ -4125,6 +4129,21 @@ graphics.library/XorRegionRegion
 	point by its own advance, and the point ends just past the last one,
 	so one `Text` follows another. A character's ink may reach back under
 	the one before it, where the font says so.
+
+	**A text read from right to left** (`RPTAG_TextDirection` set to
+	`TEXTDIR_RIGHT_TO_LEFT`, since 0.61) has the point at its right end:
+	its first character is drawn at the right, the next to the left of
+	it, and the point ends at the text's left end, so one `Text` follows
+	another leftwards. It is laid out as a font that shapes lays one out,
+	in any font: a font with a shape hook shapes it right to left
+	(`ShapeRequest.direction`) and mirrors what Unicode mirrors; in one
+	without, each character has its glyph, a bracket or another character
+	Unicode mirrors drawn as the one it mirrors to where the font has it
+	(`utility.unicode.mirrorOf`) - `(` as `)`. The characters are not
+	put in order by their own directions: that is the caller's, which
+	hands each run of one direction over by itself (truetypeshaping's
+	`BidiLevels`). The underline runs under the whole text, and the
+	measuring calls count the same glyphs, from the right end.
 
 	The draw mode is the draw mode: `DRMD_JAM1` puts ink down and leaves
 	the paper alone, `DRMD_JAM2` lays the background pen behind the
@@ -4234,8 +4253,9 @@ graphics.library/XorRegionRegion
 	- A text of a font that shapes is drawn in one call where its
 	  letters are to stand as they do in the whole: a piece drawn by
 	  itself is shaped by itself.
-	- `RPTAG_TextDirection` is kept with the RastPort and changes
-	  nothing drawn: a text is laid out left to right.
+	- Without the memory to lay it out, and for a text of more than a
+	  megabyte, a text read from right to left is drawn as its
+	  characters come, from its left end.
 	- A text of more than a megabyte is not shaped.
 
    BUGS
@@ -4260,10 +4280,12 @@ graphics.library/XorRegionRegion
    SINCE
 	0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 	when wanted since 0.41, text a font shapes since 0.42, letter and
-	word spacing since 0.58 (counted as `Text` puts it). LVO -168.
+	word spacing since 0.58 (counted as `Text` puts it), text read from
+	right to left since 0.61. LVO -168.
 
    INPUTS
-	- `rp` - the RastPort. Its font and text style decide the answer.
+	- `rp` - the RastPort. Its font, text style and text direction
+	  decide the answer.
 	- `string` - the text, UTF-8, as `Text` takes it.
 	- `count` - its length in bytes.
 	- `out` - where the answer goes. All zeroes with no font set, and the
@@ -4291,6 +4313,11 @@ graphics.library/XorRegionRegion
 	A text its font shapes (`TextFont.shape`) is laid out as `Text` lays
 	it out and measured as those glyphs, each where the font put it: a
 	mark counts across where it stands on its letter.
+
+	A text read from right to left (`RPTAG_TextDirection`) is laid out
+	as `Text` draws it, and its point is its right end: the extent lies
+	left of the point, from `-width` on, and `width` is how far the
+	point moves to the left.
 
 	Half-open like every rectangle here, so the height is `max_y - min_y`
 	and there is no `+ 1` anywhere.
@@ -4339,10 +4366,11 @@ graphics.library/XorRegionRegion
 	0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 	when wanted since 0.41, text a font shapes since 0.42, letter and
 	word spacing since 0.58 (a piece's own, from its start, as `Text`
-	would put it). LVO -172.
+	would put it), text read from right to left since 0.61. LVO -172.
 
    INPUTS
-	- `rp` - the RastPort. Its font and text style decide the answer.
+	- `rp` - the RastPort. Its font, text style and text direction
+	  decide the answer.
 	- `string` - the text, UTF-8, as `Text` takes it; with
 	  `TEXT_BACKWARD`, its **last** byte.
 	- `count` - its length in bytes.
@@ -4380,6 +4408,11 @@ graphics.library/XorRegionRegion
 	the whole text counts at the width it has as the piece's last. The
 	text is laid out a part at a time, from the end the piece is taken
 	from, so a long text of which little fits costs little.
+
+	A text read from right to left (`RPTAG_TextDirection`) is fitted as
+	`Text` lays it out, in any font, from its start the way it reads -
+	its first character the rightmost -, and `out` is that piece's extent
+	as `TextExtent` gives it, from the piece's right end.
 
 	This is what a label does when its box is too small for it: ask how
 	much fits, draw that, and put an ellipsis after it.
@@ -4485,10 +4518,12 @@ graphics.library/XorRegionRegion
    SINCE
 	0.11, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
 	when wanted since 0.41, text a font shapes since 0.42, letter and
-	word spacing since 0.58 (counted as `Text` puts it). LVO -136.
+	word spacing since 0.58 (counted as `Text` puts it), text read from
+	right to left since 0.61. LVO -136.
 
    INPUTS
-	- `rp` - the RastPort. Its font and text style decide the answer.
+	- `rp` - the RastPort. Its font, text style and text direction
+	  decide the answer.
 	- `string` - the text, UTF-8, as `Text` takes it.
 	- `count` - its length in bytes.
 
@@ -4515,6 +4550,11 @@ graphics.library/XorRegionRegion
 	pair is narrower than its two letters measured apart, a mark adds
 	nothing. So the lengths of a text's pieces do not add up to the
 	length of the text; `TextOffsetToX` says where in it a piece starts.
+
+	A text read from right to left (`RPTAG_TextDirection`) is laid out
+	as `Text` draws it - shaped so, its mirrored characters as their
+	mirror images - and the answer is how far the point moves to the
+	left.
 
    CONTEXT
 	- Waits: only for a font that makes glyphs or shapes its text: while
@@ -4551,18 +4591,22 @@ graphics.library/XorRegionRegion
 
    SINCE
 	0.42, letter and word spacing since 0.58: a place lies past
-	the spacing of the clusters before it. LVO -352.
+	the spacing of the clusters before it; a text read from right to left
+	since 0.61. LVO -352.
 
    INPUTS
-	- `rp` - the RastPort. Its font and text style decide the answer.
+	- `rp` - the RastPort. Its font, text style and text direction decide
+	  the answer.
 	- `string` - the whole text as `Text` is given it, UTF-8.
 	- `count` - its length in bytes.
 	- `offset` - the byte the place is before: where a character starts.
 	  At `count` or past it, the place after the text.
 
    RESULT
-	How many pixels right of the text's starting point the place is: 0
-	before the first character, what `TextLength` answers after the last.
+	How many pixels the place is from the text's starting point, the way
+	the text reads: right of its left end, or left of its right end for a
+	text read from right to left. 0 before the first character, what
+	`TextLength` answers after the last.
 	With no font set the answer is 0 and the error is `GERR_NO_FONT`.
 
    BEHAVIOR
@@ -4603,8 +4647,10 @@ graphics.library/XorRegionRegion
 	  are placed with this, and the text is drawn in one `Text` call. A
 	  piece drawn by itself at the place answered here is shaped by
 	  itself: its first letter is not kerned against the one before.
-	- The place is counted from the starting point, the direction
-	  `RPTAG_TextDirection` names notwithstanding.
+	- A text read from right to left (`RPTAG_TextDirection`, since 0.61)
+	  is laid out as `Text` draws it, from its right end, and the place
+	  counted leftwards from there: a cursor in it stands at the point
+	  less the answer.
 	- Without memory for the glyphs the answer is the one of a font that
 	  does not shape.
 
@@ -4630,13 +4676,17 @@ graphics.library/XorRegionRegion
 
    SINCE
 	0.42, letter and word spacing since 0.58: a cluster's room
-	takes in the spacing after it. LVO -356.
+	takes in the spacing after it; a text read from right to left since
+	0.61. LVO -356.
 
    INPUTS
-	- `rp` - the RastPort. Its font and text style decide the answer.
+	- `rp` - the RastPort. Its font, text style and text direction decide
+	  the answer.
 	- `string` - the whole text as `Text` is given it, UTF-8.
 	- `count` - its length in bytes.
-	- `x` - the column, in pixels right of the text's starting point.
+	- `x` - the column, in pixels from the text's starting point the way
+	  it reads: right of its left end, or left of its right end for a
+	  text read from right to left (since 0.61).
 
    RESULT
 	The byte a character starts at, or `count` for the place after the
@@ -4675,7 +4725,8 @@ graphics.library/XorRegionRegion
 
    NOTES
 	- A click in a line of text is turned into a cursor's place with
-	  this: the column is the click's, less where the text starts.
+	  this: the column is the click's, less where the text starts - or,
+	  for a text read from right to left, its right end less the click's.
 	- Without memory for the glyphs the answer is the one of a font that
 	  does not shape.
 

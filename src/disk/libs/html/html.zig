@@ -12,7 +12,9 @@
 //! call: the module walks the tree as a cascade walks one
 //! (engine/query.zig). A page keeps css.library open for its styles, and
 //! diskfont.library and graphics.library for its text, through the
-//! module's seams (page/_page.zig).
+//! module's seams (page/_page.zig); since 1.3 truetypeshaping.library
+//! too, opened the first time a page has text that may read from right
+//! to left, for the levels of Unicode's bidirectional algorithm.
 //!
 //! The jump table is html_lvo.zig, the ROM tag, init and expunge
 //! html_init.zig, the base html_base.zig. Each call is a file under its

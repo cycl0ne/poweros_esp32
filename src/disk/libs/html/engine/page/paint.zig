@@ -130,6 +130,9 @@ pub const Item = struct {
     fragment: u32 = 0,
     /// A thumb's bar is the vertical one.
     vertical: bool = false,
+    /// A text read from right to left: drawn so, from its right end,
+    /// and its places counted from there.
+    rtl: bool = false,
 };
 
 /// How deep the shifts of a page's boxes are kept in each other.
@@ -1083,39 +1086,47 @@ pub const Painter = struct {
             // The mark in the line's style: `::first-line`'s on the first.
             const line_style = if (line_index == 0 and frags.len > 0 and frags[0].first_line) block.line orelse block.style else block.style;
             if (line_index + 1 == shown and block.clamp_lines != std.math.maxInt(u32)) {
-                if (block.clamp_ellipsis) |mark| cut = try p.cutLine(block, line_style, ls, frags, mark, false);
+                if (block.clamp_ellipsis) |mark| cut = try p.cutLine(block, line_style, ls, frags, mark, false, ln.rtl);
             } else if (overflow_mark) |mark| {
-                cut = try p.cutLine(block, line_style, ls, frags, mark, true);
+                cut = try p.cutLine(block, line_style, ls, frags, mark, true, ln.rtl);
             }
             for (frags, ln.first..) |f, index| {
                 const own = if (owners) |o| o[f.item] else no_owner;
                 if (own != want) continue;
                 const item = ls.items[f.item];
                 const b = item.box;
-                // What the ellipsis takes the place of is not shown.
+                // What the ellipsis takes the place of is not shown: on
+                // the line's end side of where it cuts, its right where
+                // the line reads from left to right, its left where from
+                // right to left.
+                var fx = f.x;
                 var width = f.width;
+                var start = f.start;
                 var end = f.end;
                 if (cut) |c| {
-                    if (f.kind != .out and f.x >= c.at) continue;
-                    if (f.kind != .out and f.x + f.width > c.at) {
-                        switch (f.kind) {
-                            .atomic => continue,
-                            .box => width = c.at - f.x,
-                            .text => {
-                                const face = item.face orelse continue;
-                                var spacing = spacingOf(p.layout, item.style);
-                                spacing.word += f.word_spacing;
-                                const fit = fitText(p.layout.fonts, face.font, ls.text[f.start..f.end], spacing, c.at - f.x, false);
-                                if (fit.len == 0) continue;
-                                end = f.start + @as(u32, @intCast(fit.len));
-                                width = fit.width;
-                            },
-                            .out => {},
+                    if (f.kind != .out) {
+                        const gone = if (c.rtl) f.x + f.width <= c.at else f.x >= c.at;
+                        if (gone) continue;
+                        const across = if (c.rtl) f.x < c.at else f.x + f.width > c.at;
+                        if (across) {
+                            const room = if (c.rtl) f.x + f.width - c.at else c.at - f.x;
+                            switch (f.kind) {
+                                .atomic => continue,
+                                .box => width = room,
+                                .text => {
+                                    const kept = p.keptOf(ls, f, room, false, c.rtl) orelse continue;
+                                    start = kept.start;
+                                    end = kept.end;
+                                    width = kept.width;
+                                },
+                                .out => {},
+                            }
+                            if (c.rtl) fx = f.x + f.width - width;
                         }
                     }
                 }
                 switch (f.kind) {
-                    .box => try p.decorate(b, fragmentStyle(b, f), cx + f.x, ly + f.y, width, f.height, .{ true, f.has_end and width == f.width, true, f.has_start }, wholeOf(ls, index, cx + f.x, ly + f.y)),
+                    .box => try p.decorate(b, fragmentStyle(b, f), cx + fx, ly + f.y, width, f.height, .{ true, f.right_edge and fx + width == f.x + f.width, true, f.left_edge and fx == f.x }, wholeOf(ls, index, cx + f.x, ly + f.y)),
                     .atomic => if (!isLayer(b)) try p.atomically(b, x + b.x, y + b.y),
                     .out => {},
                     .text => {
@@ -1129,19 +1140,20 @@ pub const Painter = struct {
                         if (!f.tab) try p.add(.{
                             .kind = .text,
                             .box = b,
-                            .x = cx + f.x,
+                            .x = cx + fx,
                             .y = ly + f.y - face.metrics.ascent,
                             .width = width,
                             .height = face.metrics.ascent + face.metrics.descent,
                             .colour = colour,
                             .font = face.font,
-                            .text = ls.text[f.start..end],
+                            .text = ls.text[start..end],
                             .baseline = ly + f.y,
                             .spacing = spacing,
                             .lines = ls,
                             .fragment = @intCast(index),
+                            .rtl = f.rtl(),
                         });
-                        try p.decorations(b, face, cx + f.x, ly + f.y, width, f.first_line);
+                        try p.decorations(b, face, cx + fx, ly + f.y, width, f.first_line);
                     },
                 }
             }
@@ -1149,19 +1161,7 @@ pub const Painter = struct {
             if (cut) |c| {
                 // In the block's font and colour, on the line's baseline.
                 if (block.flags.hidden or textHidden(line_style)) continue;
-                try p.add(.{
-                    .kind = .text,
-                    .box = block,
-                    .x = cx + c.x,
-                    .y = ly + ln.baseline - c.face.metrics.ascent,
-                    .width = c.width,
-                    .height = c.face.metrics.ascent + c.face.metrics.descent,
-                    .colour = colourOf(line_style, line_style.text.color),
-                    .font = c.face.font,
-                    .text = c.text,
-                    .baseline = ly + ln.baseline,
-                    .spacing = spacingOf(p.layout, line_style),
-                });
+                try p.addMark(c, block, line_style, cx + c.x, ly + ln.baseline);
             }
         }
     }
@@ -1172,65 +1172,171 @@ pub const Painter = struct {
     /// only a line that reaches past the edge is; a clamp's last line
     /// has the mark after its content where that leaves room for it.
     /// Characters and atomic boxes go whole, as many as the mark needs
-    /// (CSS Overflow 3's 3.1).
-    fn cutLine(p: *Painter, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, frags: []const box_mod.Fragment, mark: []const u8, overflows: bool) Error!?Cut {
-        // A line from right to left waits for bidi.
-        if (block.style.text.direction == .rtl) return null;
+    /// (CSS Overflow 3's 3.1). The end is the line's: its left where it
+    /// reads from right to left (`rtl`), as Blink's `NGLineTruncator`
+    /// takes it - each paragraph's own under `unicode-bidi: plaintext`.
+    fn cutLine(p: *Painter, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, frags: []const box_mod.Fragment, mark: []const u8, overflows: bool, rtl: bool) Error!?Cut {
         const face = try p.layout.face(st.font);
         const spacing = spacingOf(p.layout, st);
         const mark_width = p.layout.fonts.width(face.font, mark, spacing);
         const edge = block.contentWidth();
+        const far = std.math.maxInt(i32) / 4;
+        const cut = Cut{ .at = 0, .x = 0, .text = mark, .face = face, .width = mark_width, .rtl = rtl };
+        // Each fragment measured from the line's start side's edge - the
+        // left, or the right where the line reads from right to left -:
+        // how far the content reaches.
         var reach: i32 = 0;
         for (frags) |f| {
             if (f.kind == .out) continue;
-            reach = @max(reach, f.x + f.width);
+            reach = @max(reach, if (rtl) edge - f.x else f.x + f.width);
         }
         if (overflows and reach <= edge) return null;
         const limit = edge - mark_width;
-        const far = std.math.maxInt(i32) / 4;
-        if (!overflows and reach <= limit) return .{ .at = far, .x = reach, .text = mark, .face = face, .width = mark_width };
+        if (!overflows and reach <= limit) return cut.place(far, reach, edge);
         // What fits before the mark.
         var shown: i32 = 0;
         for (frags) |f| {
+            const near = if (rtl) edge - (f.x + f.width) else f.x;
+            const far_end = near + f.width;
             switch (f.kind) {
                 .out, .box => {},
-                .atomic => if (f.x + f.width <= limit) {
-                    shown = @max(shown, f.x + f.width);
+                .atomic => if (far_end <= limit) {
+                    shown = @max(shown, far_end);
                 },
                 .text => {
-                    if (f.x >= limit) continue;
-                    if (f.x + f.width <= limit) {
-                        shown = @max(shown, f.x + f.width);
+                    if (near >= limit) continue;
+                    if (far_end <= limit) {
+                        shown = @max(shown, far_end);
                         continue;
                     }
-                    const item = ls.items[f.item];
-                    const item_face = item.face orelse continue;
-                    var s = spacingOf(p.layout, item.style);
-                    s.word += f.word_spacing;
-                    const fit = fitText(p.layout.fonts, item_face.font, ls.text[f.start..f.end], s, limit - f.x, false);
-                    if (fit.len > 0) shown = @max(shown, f.x + fit.width);
+                    const kept = p.keptOf(ls, f, limit - near, false, rtl) orelse continue;
+                    shown = @max(shown, near + kept.width);
                 },
             }
         }
-        if (shown > 0) return .{ .at = limit, .x = shown, .text = mark, .face = face, .width = mark_width };
+        if (shown > 0) return cut.place(limit, shown, edge);
         // The first character or atomic box of a line is cut off, not
-        // taken away: the mark after it.
+        // taken away: the mark after it. The first is the one nearest
+        // the line's start side.
+        var first: ?box_mod.Fragment = null;
+        var first_near: i32 = far;
         for (frags) |f| {
             switch (f.kind) {
                 .out, .box => {},
-                .atomic => return .{ .at = f.x + f.width, .x = f.x + f.width, .text = mark, .face = face, .width = mark_width },
-                .text => {
-                    if (f.end == f.start) continue;
-                    const item = ls.items[f.item];
-                    const item_face = item.face orelse continue;
-                    var s = spacingOf(p.layout, item.style);
-                    s.word += f.word_spacing;
-                    const first = fitText(p.layout.fonts, item_face.font, ls.text[f.start..f.end], s, std.math.maxInt(i32) / 4, true);
-                    return .{ .at = f.x + first.width, .x = f.x + first.width, .text = mark, .face = face, .width = mark_width };
+                .atomic, .text => {
+                    if (f.kind == .text and f.end == f.start) continue;
+                    const near = if (rtl) edge - (f.x + f.width) else f.x;
+                    if (near < first_near) {
+                        first = f;
+                        first_near = near;
+                    }
                 },
             }
         }
-        return .{ .at = limit, .x = 0, .text = mark, .face = face, .width = mark_width };
+        if (first) |f| {
+            const wide = if (f.kind == .atomic) f.width else if (p.keptOf(ls, f, far, true, rtl)) |kept| kept.width else 0;
+            return cut.place(first_near + wide, first_near + wide, edge);
+        }
+        return cut.place(limit, 0, edge);
+    }
+
+    /// The mark a line is cut for (`cutLine`) from `x` on the baseline
+    /// at `baseline`: in runs of one level each, as the bidirectional
+    /// algorithm finds them in it with the line's direction its
+    /// paragraph's, put in the order they are drawn in (L2), each read
+    /// in its direction - as Blink shapes a line's ellipsis in the
+    /// line's direction.
+    fn addMark(p: *Painter, c: Cut, block: *const Box, st: *const css.Style, x: i32, baseline: i32) Error!void {
+        const fonts = p.layout.fonts;
+        const spacing = spacingOf(p.layout, st);
+        var one = Item{
+            .kind = .text,
+            .box = block,
+            .x = x,
+            .y = baseline - c.face.metrics.ascent,
+            .width = c.width,
+            .height = c.face.metrics.ascent + c.face.metrics.descent,
+            .colour = colourOf(st, st.text.color),
+            .font = c.face.font,
+            .text = c.text,
+            .baseline = baseline,
+            .spacing = spacing,
+            .rtl = c.rtl,
+        };
+        // Only a mark with a letter that may read from right to left, or
+        // in a line that does, has levels to find.
+        var bidi = c.rtl;
+        for (c.text) |byte| bidi = bidi or byte >= 0xD6;
+        if (!bidi or c.text.len == 0) {
+            one.rtl = false;
+            return p.add(one);
+        }
+        const levels = p.memory.alloc(u8, c.text.len) orelse return error.OutOfMemory;
+        defer p.memory.free(u8, levels);
+        if (!fonts.levels(c.text, if (c.rtl) .right_to_left else .left_to_right, levels)) @memset(levels, @intFromBool(c.rtl));
+        // Its runs, in the order of the text.
+        var runs: List(struct { start: u32, end: u32, level: u8 }) = .{};
+        defer runs.deinit(p.memory);
+        var start: u32 = 0;
+        for (1..c.text.len + 1) |at| {
+            if (at < c.text.len and levels[at] == levels[start]) continue;
+            try runs.append(p.memory, .{ .start = start, .end = @intCast(at), .level = levels[start] });
+            start = @intCast(at);
+        }
+        // L2: from the highest level down to the lowest odd one, each
+        // stretch at that level or above reversed.
+        const rs = runs.items();
+        var highest: u8 = 0;
+        var least: u8 = 0xFF;
+        for (rs) |r| {
+            highest = @max(highest, r.level);
+            least = @min(least, r.level);
+        }
+        var level = highest;
+        while (level >= (least | 1)) : (level -= 1) {
+            var k: usize = 0;
+            while (k < rs.len) {
+                if (rs[k].level < level) {
+                    k += 1;
+                    continue;
+                }
+                var e = k;
+                while (e < rs.len and rs[e].level >= level) e += 1;
+                mem.reverse(@TypeOf(rs[0]), rs[k..e]);
+                k = e;
+            }
+        }
+        var at = x;
+        for (rs) |r| {
+            one.x = at;
+            one.text = c.text[r.start..r.end];
+            one.rtl = r.level & 1 != 0;
+            one.width = fonts.widthRead(c.face.font, one.text, spacing, one.rtl);
+            try p.add(one);
+            at += one.width;
+        }
+    }
+
+    /// The part of text fragment `f` that shows in `room` from the side
+    /// of the line a mark leaves - its left where the line reads from
+    /// left to right (`rtl` false), its right where from right to left:
+    /// the start of its text where it reads as the line does, its end
+    /// where it reads the other way; whole characters, the first alone
+    /// where `one`. Null for none.
+    fn keptOf(p: *Painter, ls: *const box_mod.Lines, f: box_mod.Fragment, room: i32, one: bool, rtl: bool) ?Kept {
+        const item = ls.items[f.item];
+        const face = item.face orelse return null;
+        var spacing = spacingOf(p.layout, item.style);
+        spacing.word += f.word_spacing;
+        const text = ls.text[f.start..f.end];
+        if (f.rtl() == rtl) {
+            const fit = fitText(p.layout.fonts, face.font, text, spacing, room, one, f.rtl());
+            if (fit.len == 0) return null;
+            return .{ .start = f.start, .end = f.start + @as(u32, @intCast(fit.len)), .width = fit.width };
+        }
+        const tail = fitTail(p.layout.fonts, face.font, text, spacing, room, one, f.rtl());
+        if (tail.start == text.len) return null;
+        return .{ .start = f.start + @as(u32, @intCast(tail.start)), .end = f.end, .width = tail.width };
     }
 
     /// A block's first formatted line's own box (`::first-line`): its
@@ -1298,17 +1404,43 @@ pub const Painter = struct {
 /// past `at` across the block's content box is not shown, what crosses
 /// it shown as far as whole characters fit; `text` drawn from `x` in
 /// `face`, `width` wide.
+/// Where a line is cut for a mark (`Painter.cutLine`): what is on its
+/// end side of `at` is not shown, and the mark is at `x`, from the left
+/// of the block's content box. The end side is the right, or the left
+/// where the line reads from right to left (`rtl`).
 const Cut = struct {
     at: i32,
     x: i32,
     text: []const u8,
     face: *const box_mod.Face,
     width: i32,
+    rtl: bool = false,
+
+    /// The cut at `at` with the mark from `x`, both measured from the
+    /// line's start side's edge of a content box `edge` wide, put from
+    /// its left.
+    fn place(c: Cut, at: i32, x: i32, edge: i32) Cut {
+        var placed = c;
+        placed.at = if (c.rtl) edge - at else at;
+        placed.x = if (c.rtl) edge - x - c.width else x;
+        return placed;
+    }
 };
 
+/// What shows of a text fragment a mark cuts into: `start` to `end` of
+/// the text, `width` wide.
+const Kept = struct { start: u32, end: u32, width: i32 };
+
+/// Whether `char` joins the character before it where a mark cuts a
+/// text: a combining mark or the zero-width joiner.
+fn joinsBefore(char: u21) bool {
+    return (char >= 0x300 and char < 0x370) or (char >= 0x1AB0 and char < 0x1B00) or (char >= 0x20D0 and char < 0x2100) or char == 0x200D;
+}
+
 /// As much of `text` as fits in `room`, whole characters - a character
-/// and the marks that join it -: how many bytes, and how wide.
-fn fitText(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: seam.Spacing, room: i32, one: bool) struct { len: usize, width: i32 } {
+/// and the marks that join it -: how many bytes, and how wide, read
+/// from right to left where `rtl`.
+fn fitText(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: seam.Spacing, room: i32, one: bool, rtl: bool) struct { len: usize, width: i32 } {
     var best: usize = 0;
     var best_width: i32 = 0;
     var at: usize = 0;
@@ -1319,11 +1451,11 @@ fn fitText(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: seam.
             const n = std.unicode.utf8ByteSequenceLength(text[next]) catch 1;
             if (next + n > text.len) break;
             const cp = std.unicode.utf8Decode(text[next..][0..n]) catch break;
-            if (!(cp >= 0x300 and cp < 0x370) and !(cp >= 0x1AB0 and cp < 0x1B00) and !(cp >= 0x20D0 and cp < 0x2100) and cp != 0x200D) break;
+            if (!joinsBefore(cp)) break;
             next += n;
         }
         next = @min(next, text.len);
-        const w = fonts.width(font, text[0..next], spacing);
+        const w = fonts.widthRead(font, text[0..next], spacing, rtl);
         if (w > room) break;
         best = next;
         best_width = w;
@@ -1331,6 +1463,35 @@ fn fitText(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: seam.
         if (one) break;
     }
     return .{ .len = best, .width = best_width };
+}
+
+/// As much of the end of `text` as fits in `room`, whole characters -
+/// `fitText` from the other end: where it begins, and how wide it is.
+fn fitTail(fonts: seam.Fonts, font: *anyopaque, text: []const u8, spacing: seam.Spacing, room: i32, one: bool, rtl: bool) struct { start: usize, width: i32 } {
+    var best: usize = text.len;
+    var best_width: i32 = 0;
+    var at: usize = text.len;
+    while (at > 0) {
+        // The character before `at`, with the marks that join it.
+        var from = at;
+        while (from > 0) {
+            var back = from - 1;
+            while (back > 0 and text[back] & 0xC0 == 0x80) back -= 1;
+            const cp = std.unicode.utf8Decode(text[back..from]) catch {
+                from = back;
+                break;
+            };
+            from = back;
+            if (!joinsBefore(cp)) break;
+        }
+        const w = fonts.widthRead(font, text[from..], spacing, rtl);
+        if (w > room) break;
+        best = from;
+        best_width = w;
+        at = from;
+        if (one) break;
+    }
+    return .{ .start = best, .width = best_width };
 }
 
 /// The mark `text-overflow` ends a line that reaches past the end edge

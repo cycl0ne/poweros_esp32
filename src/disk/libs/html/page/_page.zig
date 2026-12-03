@@ -20,6 +20,13 @@
 //! capital and the lines a text is decorated with are its outline's,
 //! from truetype.library. Where the disk has no font for a text at all,
 //! not even a serif, it is in the ROM's font, at 8 or 16 rows.
+//!
+//! **Bidirectional text**: the levels of a block's text are
+//! truetypeshaping.library's (`BidiLevels`, 1.11), opened the first
+//! time a page has text that is not all read from left to right; a run
+//! read from right to left is measured and drawn so by graphics
+//! (`RPTAG_TextDirection`, 0.61). Without truetypeshaping.library a
+//! page's text is read from left to right.
 
 const std = @import("std");
 const mem = std.mem;
@@ -40,6 +47,8 @@ const TrueTypeBase = sdk.interface.truetype.TrueTypeBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 const DosBase = sdk.interface.dos.DosBase;
 const DataTypesBase = sdk.interface.datatypes.DataTypesBase;
+const TrueTypeShapingBase = sdk.interface.truetypeshaping.TrueTypeShapingBase;
+const truetypeshaping = sdk.truetypeshaping;
 const datatypes = sdk.datatypes;
 const dtc = datatypes.datatypesclass;
 const pic = datatypes.pictureclass;
@@ -51,15 +60,19 @@ pub const seam = engine.page_seam;
 const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 
-/// The first revisions with what a page takes: css.library's first
-/// line and first letter (`StyleOver`, 1.7), diskfont.library's faces
-/// at an em (1.17), graphics.library's pictures again and again
-/// (`TilePixelArray`, 0.60), with its fonts described by tags (0.59).
-pub const CSS_REVISION = 7;
+/// The first revisions with what a page takes: css.library's
+/// `align-content: safe` and the display before a box was made a block
+/// (1.8), diskfont.library's faces at an em (1.17), graphics.library's
+/// text read from right to left (0.61), with its pictures again and
+/// again (`TilePixelArray`, 0.60) and its fonts described by tags
+/// (0.59).
+pub const CSS_REVISION = 8;
 pub const DISKFONT_REVISION = 17;
-pub const GRAPHICS_REVISION = 60;
+pub const GRAPHICS_REVISION = 61;
 /// A picture made from the bytes the hook fetched (`DTST_MEMORY`).
 pub const DATATYPES_REVISION = 2;
+/// The levels of bidirectional text (`BidiLevels`).
+pub const TRUETYPESHAPING_REVISION = 11;
 
 /// A page as the library holds it.
 pub const Held = struct {
@@ -92,6 +105,10 @@ pub const Held = struct {
     /// null before, and where it cannot be.
     dt: ?*DataTypesBase = null,
     dt_tried: bool = false,
+    /// truetypeshaping.library, opened for the first text not all read
+    /// from left to right; null before, and where it cannot be.
+    tsb: ?*TrueTypeShapingBase = null,
+    tsb_tried: bool = false,
 };
 
 pub fn heldOf(page: *html.Page) *Held {
@@ -142,6 +159,7 @@ pub fn openLibraries(h: *Held) bool {
 
 pub fn closeLibraries(h: *Held) void {
     const sys = h.hb.sys_base;
+    if (h.tsb) |tsb| sys.CloseLibrary(@ptrCast(@alignCast(tsb)));
     if (h.dt) |dt| sys.CloseLibrary(@ptrCast(@alignCast(dt)));
     if (h.tb) |tb| sys.CloseLibrary(@ptrCast(@alignCast(tb)));
     sys.CloseLibrary(@ptrCast(@alignCast(h.ub)));
@@ -347,7 +365,7 @@ pub fn fonts(h: *Held) seam.Fonts {
     return .{ .context = h, .vtable = &fonts_vtable };
 }
 
-const fonts_vtable = seam.Fonts.VTable{ .open = openFont, .close = closeFont, .width = widthOf };
+const fonts_vtable = seam.Fonts.VTable{ .open = openFont, .close = closeFont, .width = widthOf, .levels = levelsOf };
 
 /// The generic families diskfont.library's `GenericFamily` numbers, by
 /// CSS's: `system-ui` and the `ui-` ones as the nearest of them.
@@ -647,9 +665,9 @@ fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metrics) 
             metrics.strikeout_thickness = scale(fm.strikeout_thickness, em, fm.units_per_em);
         }
     }
-    metrics.space = measure(h, face, " ", .{});
-    metrics.zero = measure(h, face, "0", .{});
-    metrics.ideograph = measure(h, face, "\u{6C34}", .{});
+    metrics.space = measure(h, face, " ", .{}, false);
+    metrics.zero = measure(h, face, "0", .{}, false);
+    metrics.ideograph = measure(h, face, "\u{6C34}", .{}, false);
     h.found.keep(face, key, metrics.*);
     return face;
 }
@@ -673,8 +691,8 @@ fn romFace(h: *Held, em: u32, none: bool, metrics: *seam.Metrics) ?*Face {
         metrics.* = .{ .ascent = 0, .descent = 0 };
         return face;
     }
-    metrics.space = measure(h, face, " ", .{});
-    metrics.zero = measure(h, face, "0", .{});
+    metrics.space = measure(h, face, " ", .{}, false);
+    metrics.zero = measure(h, face, "0", .{}, false);
     return face;
 }
 
@@ -686,23 +704,52 @@ fn closeFont(context: *anyopaque, font: *anyopaque) void {
     _base.memoryOf(h.hb).destroy(Face, face);
 }
 
-fn widthOf(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: seam.Spacing) i32 {
+fn widthOf(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     const h: *Held = @ptrCast(@alignCast(context));
-    return measure(h, @ptrCast(@alignCast(font)), text, spacing);
+    return measure(h, @ptrCast(@alignCast(font)), text, spacing, rtl);
 }
 
 /// How far `text` moves the point in `face`, in 64ths: graphics' whole
-/// pixels.
-fn measure(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spacing) i32 {
+/// pixels, read from right to left where `rtl`.
+fn measure(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     if (face.none or text.len == 0) return 0;
     const tags = [_]utility.TagItem{
         .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(face.font) },
         .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, spacing.letter)) },
         .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, spacing.word)) },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = if (rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
         .{},
     };
     h.gb.SetRPAttrs(h.rp, &tags);
     return h.gb.TextLength(h.rp, text.ptr, @intCast(text.len)) * seam.unit;
+}
+
+/// The bidirectional levels of `text` by truetypeshaping.library.
+fn levelsOf(context: *anyopaque, text: []const u8, base: seam.Base, levels: []u8) bool {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const tsb = shapingOf(h) orelse return false;
+    if (text.len > std.math.maxInt(u32)) return false;
+    const direction: u32 = switch (base) {
+        .left_to_right => truetypeshaping.TTS_LEFT_TO_RIGHT,
+        .right_to_left => truetypeshaping.TTS_RIGHT_TO_LEFT,
+        .first_strong => truetypeshaping.TTS_FIRST_STRONG,
+    };
+    return tsb.BidiLevels(text.ptr, @intCast(text.len), direction, levels.ptr) == truetypeshaping.TTS_OK;
+}
+
+/// truetypeshaping.library, opened the first time it is wanted, at the
+/// revision with `BidiLevels`; null where it cannot be.
+fn shapingOf(h: *Held) ?*TrueTypeShapingBase {
+    if (h.tsb_tried) return h.tsb;
+    h.tsb_tried = true;
+    const sys = h.hb.sys_base;
+    const lib = sys.OpenLibrary(truetypeshaping.TRUETYPESHAPINGNAME, truetypeshaping.TRUETYPESHAPING_VERSION) orelse return null;
+    if (lib.version == truetypeshaping.TRUETYPESHAPING_VERSION and lib.revision < TRUETYPESHAPING_REVISION) {
+        sys.CloseLibrary(lib);
+        return null;
+    }
+    h.tsb = @ptrCast(lib);
+    return h.tsb;
 }
 
 /// The cascade's hook for the units of a font (`ex`, `cap`, `ch`, `ic`).

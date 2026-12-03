@@ -59,6 +59,11 @@
 //! ends is Unicode's word boundaries (UAX #29): `wordBreaks`
 //! (`wordbreak.zig`, its properties in `unicode_word.zig`).
 //!
+//! A character Unicode mirrors - a bracket, a sign that points one way -
+//! is drawn in a text read from right to left as the one it mirrors to
+//! (`mirrorOf`, `unicode_mirror.zig`, BidiMirroring.txt's pairs sorted
+//! and searched): `(` as `)`, `«` as `»`.
+//!
 //! The compares and the clusters read their bytes as text is read (`utf8.read`), so a
 //! byte that is no UTF-8 compares as U+FFFD.
 
@@ -70,6 +75,7 @@ const unicode_width = @import("unicode_width.zig");
 const unicode_class = @import("unicode_class.zig");
 const unicode_cluster = @import("unicode_cluster.zig");
 const unicode_emoji = @import("unicode_emoji.zig");
+const unicode_mirror = @import("unicode_mirror.zig");
 const linebreak = @import("linebreak.zig");
 const wordbreak = @import("wordbreak.zig");
 
@@ -384,6 +390,22 @@ fn emojiEntry(char: u32) u8 {
         if (starts[middle] >> 8 <= char) low = middle + 1 else high = middle;
     }
     return @truncate(starts[low - 1]);
+}
+
+/// The character `char` is drawn as in a text read from right to left
+/// (Bidi_Mirroring_Glyph): `)` for `(`, `»` for `«`; null for one that
+/// is not mirrored, or has no character of its own to be drawn as.
+pub fn mirrorOf(char: u32) ?u32 {
+    const pairs = &unicode_mirror.mirrors;
+    var low: usize = 0;
+    var high: usize = pairs.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        const first: u32 = @intCast(pairs[middle] >> 21);
+        if (first == char) return @intCast(pairs[middle] & 0x1F_FFFF);
+        if (first < char) low = middle + 1 else high = middle;
+    }
+    return null;
 }
 
 /// How `char` stands to the emoji: none of them, one drawn as text or

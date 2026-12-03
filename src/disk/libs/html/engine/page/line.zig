@@ -81,7 +81,24 @@
 //! such a block's lines again, and its least and greatest widths are
 //! those of its own styles.
 //!
-//! Not yet: bidi, a language's own hyphenation (`hyphens: auto` is
+//! **Bidirectional text** (CSS Writing Modes 3's 2.4, UAX #9): where
+//! the block or an inline box in it reads from right to left, or its
+//! text has a character that may, the content is put to the text seam's
+//! bidirectional algorithm with the controls `unicode-bidi` asks for,
+//! and each character gets its level (`resolveLevels`). A unit is of
+//! one level, so a run of text on a line is too, measured and drawn in
+//! its direction. Each line is then put in the order it is drawn in as
+//! Blink puts it (`reorder`): an inline box's part at the level of what
+//! follows it, the white space at the line's end at the paragraph's,
+//! the stretches reversed from the highest level down; an inline box
+//! cut into a part for each stretch of the line that holds its content
+//! together, its left side on the leftmost and its right on the
+//! rightmost (CSS 2's 8.6). A line is put at its side, and its indent
+//! at its start side, by its paragraph's direction: the block's, or
+//! each paragraph's own by its first letter of a direction where the
+//! block's `unicode-bidi` is `plaintext`.
+//!
+//! Not yet: a language's own hyphenation (`hyphens: auto` is
 //! `manual`), the quirks of line height.
 
 const std = @import("std");
@@ -144,6 +161,39 @@ const Vertical = struct {
     edge: enum(u2) { no, top, bottom } = .no,
 };
 
+/// A paragraph of a block's content: from its first item to the next
+/// one's, at its level of the bidirectional algorithm.
+const Paragraph = struct { first: u32, level: u8 };
+
+/// The controls a box's `unicode-bidi` puts around its content for the
+/// bidirectional algorithm (CSS Writing Modes 3's 2.4.2).
+const Controls = struct { enter: []const u8 = "", exit: []const u8 = "" };
+
+const lre = "\u{202A}";
+const rle = "\u{202B}";
+const pdf = "\u{202C}";
+const lro = "\u{202D}";
+const rlo = "\u{202E}";
+const lri = "\u{2066}";
+const rli = "\u{2067}";
+const fsi = "\u{2068}";
+const pdi = "\u{2069}";
+
+/// An inline box's controls, by its `unicode-bidi` and `direction`, as
+/// Blink puts them in: `isolate-override` an isolate that is first
+/// strong around an override.
+fn controlsOf(st: *const css.Style) Controls {
+    const rtl = st.text.direction == .rtl;
+    return switch (st.box.unicode_bidi) {
+        .normal => .{},
+        .embed => .{ .enter = if (rtl) rle else lre, .exit = pdf },
+        .bidi_override => .{ .enter = if (rtl) rlo else lro, .exit = pdf },
+        .isolate => .{ .enter = if (rtl) rli else lri, .exit = pdi },
+        .plaintext => .{ .enter = fsi, .exit = pdi },
+        .isolate_override => if (rtl) .{ .enter = fsi ++ rlo, .exit = pdf ++ pdi } else .{ .enter = fsi ++ lro, .exit = pdf ++ pdi },
+    };
+}
+
 /// A block's inline content gathered.
 const Content = struct {
     l: *Layout,
@@ -199,6 +249,18 @@ const Content = struct {
     sigma: ?u32 = null,
     /// A float is in the content.
     has_floats: bool = false,
+    /// The lines are put in the order they are drawn in (`reorder`):
+    /// the block or an inline box in it reads from right to left, or a
+    /// text in it is not all at level 0 (`resolveLevels`).
+    bidi: bool = false,
+    /// The levels of the bidirectional algorithm (UAX #9) where `bidi`:
+    /// of each byte of the text, and of each item - a box out of the
+    /// flow's U+FFFC, a forced break's line feed.
+    levels: List(u8) = .{},
+    item_levels: List(u8) = .{},
+    /// The paragraphs - the content to a forced break, and after the
+    /// last -, each by its first item, with its level.
+    paragraphs: List(Paragraph) = .{},
 
     fn deinit(c: *Content) void {
         const m = c.l.memory;
@@ -210,6 +272,9 @@ const Content = struct {
         c.anchors.deinit(m);
         c.after.deinit(m);
         c.later.deinit(m);
+        c.levels.deinit(m);
+        c.item_levels.deinit(m);
+        c.paragraphs.deinit(m);
     }
 
     /// The style a box's content is put in now: its first line's while
@@ -233,6 +298,158 @@ const Content = struct {
         }
         try c.collect(c.block);
         if (c.first) try c.endFirst();
+        try c.resolveLevels();
+    }
+
+    /// The levels of the bidirectional algorithm of the block's text,
+    /// where anything in it may be read from right to left: the block
+    /// or an inline box in it does, or it has a character from U+0580
+    /// on. The text is put to the seam with the controls CSS Writing
+    /// Modes 3's 2.4.2 puts in for `unicode-bidi`, as Blink puts them in
+    /// (`EnterInline`, `EnterBlock`), a U+FFFC for each box out of the
+    /// flow as for an inline block, and a line feed for each forced
+    /// break, a paragraph's end, with the embeddings, overrides and
+    /// isolates open across it ended before it and begun again after.
+    /// The block's `direction` is the level of its paragraphs, or each
+    /// is at its first letter's of a direction where its `unicode-bidi`
+    /// is `plaintext`. Where the seam has no levels the text is all at
+    /// level 0 and only the paragraphs at the block's.
+    fn resolveLevels(c: *Content) Error!void {
+        const m = c.l.memory;
+        const items = c.items.items();
+        const text = c.text.items();
+        const block_style = c.block.style;
+        const block_rtl = block_style.text.direction == .rtl;
+        var rtl_box = false;
+        for (items) |item| {
+            if (item.kind == .open and item.box.style.text.direction == .rtl) rtl_box = true;
+        }
+        var wanted = block_rtl or rtl_box;
+        if (!wanted) {
+            for (text) |byte| {
+                if (byte >= 0xD6) {
+                    wanted = true;
+                    break;
+                }
+            }
+        }
+        if (!wanted) return;
+
+        // The text the algorithm reads, and where each item is in it.
+        var bidi: List(u8) = .{};
+        defer bidi.deinit(m);
+        const at = m.alloc(u32, items.len) orelse return error.OutOfMemory;
+        defer m.free(u32, at);
+        var open: List(Controls) = .{};
+        defer open.deinit(m);
+        const block_controls: Controls = switch (block_style.box.unicode_bidi) {
+            .bidi_override, .isolate_override => if (block_rtl) .{ .enter = rlo, .exit = pdf } else .{ .enter = lro, .exit = pdf },
+            else => .{},
+        };
+        try bidi.appendSlice(m, block_controls.enter);
+        for (items, 0..) |item, i| {
+            at[i] = @intCast(bidi.len);
+            switch (item.kind) {
+                .open => {
+                    const controls = controlsOf(item.box.style);
+                    try bidi.appendSlice(m, controls.enter);
+                    try open.append(m, controls);
+                },
+                .close => {
+                    const controls = open.pop() orelse Controls{};
+                    try bidi.appendSlice(m, controls.exit);
+                },
+                .text, .atomic => try bidi.appendSlice(m, text[item.start..item.end]),
+                .out => try bidi.appendSlice(m, "\u{FFFC}"),
+                .line_break => {
+                    var k = open.len;
+                    while (k > 0) {
+                        k -= 1;
+                        try bidi.appendSlice(m, open.items()[k].exit);
+                    }
+                    try bidi.appendSlice(m, block_controls.exit);
+                    at[i] = @intCast(bidi.len);
+                    try bidi.append(m, '\n');
+                    try bidi.appendSlice(m, block_controls.enter);
+                    for (open.items()) |controls| try bidi.appendSlice(m, controls.enter);
+                },
+            }
+        }
+        try bidi.appendSlice(m, block_controls.exit);
+        // Each paragraph ends with a separator, the last too: its level
+        // is the paragraph's (L1).
+        try bidi.append(m, '\n');
+
+        const levels = m.alloc(u8, bidi.len) orelse return error.OutOfMemory;
+        defer m.free(u8, levels);
+        const base: seam.Base = if (block_style.box.unicode_bidi == .plaintext) .first_strong else if (block_rtl) .right_to_left else .left_to_right;
+        const found = c.l.fonts.levels(bidi.items(), base, levels);
+        if (found) takeNextLevels(bidi.items(), levels) else @memset(levels, 0);
+        const paragraph_level: u8 = @intFromBool(block_rtl);
+
+        try c.levels.reserve(m, text.len);
+        c.levels.len = text.len;
+        @memset(c.levels.items(), 0);
+        try c.item_levels.reserve(m, items.len);
+        c.item_levels.len = items.len;
+        var nonzero = false;
+        var first: u32 = 0;
+        for (items, 0..) |item, i| {
+            const level = levels[at[i]];
+            c.item_levels.items()[i] = level;
+            switch (item.kind) {
+                .text, .atomic => @memcpy(c.levels.items()[item.start..item.end], levels[at[i]..][0 .. item.end - item.start]),
+                .line_break => {
+                    try c.paragraphs.append(m, .{ .first = first, .level = if (found) level else paragraph_level });
+                    first = @intCast(i + 1);
+                },
+                else => {},
+            }
+        }
+        try c.paragraphs.append(m, .{ .first = first, .level = if (found) levels[bidi.len - 1] else paragraph_level });
+        for (c.levels.items()) |level| nonzero = nonzero or level != 0;
+        for (c.item_levels.items()) |level| nonzero = nonzero or level != 0;
+        for (c.paragraphs.items()) |p| nonzero = nonzero or p.level != 0;
+        c.bidi = nonzero or rtl_box;
+    }
+
+    /// The level of the byte at `at` of the text: 0 where the lines keep
+    /// the content's order.
+    fn levelAt(c: *const Content, at: u32) u8 {
+        if (!c.bidi or at >= c.levels.len) return 0;
+        return c.levels.items()[at];
+    }
+
+    /// Where the level that the byte at `at` has ends, before `end`.
+    fn levelEnd(c: *const Content, at: u32, end: u32) u32 {
+        if (!c.bidi) return end;
+        const levels = c.levels.items();
+        var e = at + 1;
+        while (e < end and levels[e] == levels[at]) e += 1;
+        return e;
+    }
+
+    /// The level of item `item`: its U+FFFC's, its line feed's, a
+    /// text's first byte's.
+    fn itemLevel(c: *const Content, item: u32) u8 {
+        if (!c.bidi or item >= c.item_levels.len) return 0;
+        return c.item_levels.items()[item];
+    }
+
+    /// The level of the paragraph item `item` is in: the block's
+    /// `direction` where the lines keep the content's order.
+    fn paragraphLevel(c: *const Content, item: u32) u8 {
+        const ps = c.paragraphs.items();
+        if (ps.len == 0) return @intFromBool(c.block.style.text.direction == .rtl);
+        var k = ps.len;
+        while (k > 1 and ps[k - 1].first > item) k -= 1;
+        return ps[k - 1].level;
+    }
+
+    /// How far the text from `start` to `end`, one level's, moves the
+    /// point, read in that level's direction.
+    fn widthOf(c: *const Content, face: *const Face, start: u32, end: u32, spacing: seam.Spacing) i32 {
+        return c.l.fonts.widthRead(face.font, c.text.items()[start..end], spacing, c.levelAt(start) & 1 != 0);
     }
 
     /// The first line's content in: from here on the boxes' own styles,
@@ -326,7 +543,12 @@ const Content = struct {
                 const face = try c.l.face(st.font);
                 const v = try c.boxVertical(st, face);
                 const at: u32 = @intCast(c.text.len);
-                const start = b.margin[left] + b.border[left] + b.padding[left];
+                // Its start side is its right where it reads from right
+                // to left.
+                const rtl = b.style.text.direction == .rtl;
+                const start_side: usize = if (rtl) right else left;
+                const end_side: usize = if (rtl) left else right;
+                const start = b.margin[start_side] + b.border[start_side] + b.padding[start_side];
                 const index = try c.addItem(.{ .kind = .open, .box = b, .style = st, .start = at, .end = at, .face = face, .width = start }, v);
                 try c.stack.append(c.l.memory, index);
                 try c.collect(b);
@@ -337,7 +559,7 @@ const Content = struct {
                 const end_face = if (end_style == st) face else try c.l.face(end_style.font);
                 const end_v = if (end_style == st) v else try c.boxVertical(end_style, end_face);
                 const end_at: u32 = @intCast(c.text.len);
-                const end = b.margin[right] + b.border[right] + b.padding[right];
+                const end = b.margin[end_side] + b.border[end_side] + b.padding[end_side];
                 _ = try c.addItem(.{ .kind = .close, .box = b, .style = end_style, .start = end_at, .end = end_at, .face = end_face, .width = end }, end_v);
             },
             .inline_block => {
@@ -553,7 +775,7 @@ const Content = struct {
         var at: usize = u.start;
         while (at < word_end) {
             const next = unicode.clusterEnd(text[0..word_end], at);
-            least.* = @max(least.*, before + l.fonts.width(face.font, text[at..next], spacing));
+            least.* = @max(least.*, before + c.widthOf(face, @intCast(at), @intCast(next), spacing));
             before = 0;
             at = next;
         }
@@ -1078,6 +1300,9 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                     var n = next_break;
                     while (n < breaks.len and breaks.items()[n] <= at) n += 1;
                     if (n < breaks.len and breaks.items()[n] < end) end = breaks.items()[n];
+                    // A unit is of one level: another begins where it
+                    // changes, which is no place a line breaks for that.
+                    end = c.levelEnd(at, end);
                     // A tab kept is a unit of its own.
                     if (text[at] == '\t') {
                         if (tab == null) tab = tabOf(c, item.style, face);
@@ -1096,7 +1321,7 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                         while (word_end > at and text[word_end - 1] == ' ') word_end -= 1;
                     }
                     const spaces: i32 = @intCast(end - word_end);
-                    const word = l.fonts.width(face.font, text[at..word_end], spacing);
+                    const word = c.widthOf(face, at, word_end, spacing);
                     u.hang = spaces * (face.metrics.space + spacing.letter + spacing.word);
                     u.kept = item.style.text.white_space_collapse == .preserve;
                     u.width = word + u.hang;
@@ -1273,7 +1498,7 @@ fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_indent: i
             first = if (at == word_end)
                 .{ .unit = j, .at = u.end, .width = w }
             else
-                .{ .unit = j, .at = at, .width = l.fonts.width(face.font, text[u.start..at], spacing) };
+                .{ .unit = j, .at = at, .width = c.widthOf(face, u.start, at, spacing) };
         }
         if (start_x + w - u.hang <= available) {
             last = .{ .unit = j, .at = u.end, .width = w };
@@ -1293,7 +1518,7 @@ fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_indent: i
         var fitted: i32 = 0;
         while (low < high) {
             const middle = low + (high - low) / 2;
-            const width = l.fonts.width(face.font, text[u.start..ends.items()[middle]], spacing);
+            const width = c.widthOf(face, u.start, ends.items()[middle], spacing);
             if (start_x + width <= available) {
                 low = middle + 1;
                 fitted = width;
@@ -1320,7 +1545,7 @@ fn splitUnit(c: *Content, units: *List(Unit), b: WordBreak) Error!void {
     var rest = u;
     rest.start = b.at;
     rest.break_before = true;
-    rest.width = l.fonts.width(item.face.?.font, text[b.at..word_end], spacingOf(l, item.style)) + u.hang;
+    rest.width = c.widthOf(item.face.?, b.at, word_end, spacingOf(l, item.style)) + u.hang;
     rest.least = rest.width;
     var before = u;
     before.end = b.at;
@@ -1570,13 +1795,13 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
         for (spans.items(), 0..) |span, index| {
             const last_line = index + 1 == spans.len;
             const forced = endsForced(&c, units.items(), span.end);
-            var ln = box_mod.Line{ .top = y, .first = @intCast(fragments.len) };
+            var ln = box_mod.Line{ .top = y, .first = @intCast(fragments.len), .rtl = lineRtl(&c, units.items()[span.first..span.end]) };
             // A line its content goes on from shows the hyphen of a soft
             // hyphen it ends at.
             const used = try buildLine(l, &c, units.items()[span.first..span.end], &fragments, &open_boxes, span.indent, !last_line and !forced);
             ln.count = @as(u32, @intCast(fragments.len)) - ln.first;
             const frags = fragments.items()[ln.first..];
-            alignLine(l, &c, block, frags, width, used, last_line or forced);
+            alignLine(l, &c, block, frags, width, used, last_line or forced, ln.rtl);
             const on_first = styled_first and index == 0;
             if (on_first) {
                 for (frags) |*f| f.first_line = true;
@@ -1614,19 +1839,62 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     const x0 = block.border[left] + block.padding[left];
     const y0 = block.border[top] + block.padding[top];
     for (out.lines) |ln| {
-        for (out.fragments[ln.first..][0..ln.count]) |f| {
+        const frags = out.fragments[ln.first..][0..ln.count];
+        for (frags, 0..) |f, index| {
             const b = out.items[f.item].box;
             switch (f.kind) {
                 .atomic => {
                     b.x = x0 + f.x;
                     b.y = y0 + ln.top + f.y;
                 },
-                .out => if (b.out.absolutely()) try position.wait(l, b, block, x0 + f.x, y0 + ln.top + f.y),
+                .out => if (b.out.absolutely()) {
+                    if (flow.inlineLevel(b.style.layout.display_before)) {
+                        try position.wait(l, b, block, x0 + f.x, y0 + ln.top + f.y);
+                    } else {
+                        // One that was block-level stands where the next
+                        // line would begin, past no float: below this
+                        // one where something in the flow comes before
+                        // it on it (Blink's `PlaceOutOfFlowObjects`).
+                        const sx = if (inner.rtl) x0 + width else x0;
+                        const below = flowBefore(frags, out.items, index);
+                        try position.wait(l, b, block, sx, y0 + ln.top + if (below) ln.height else 0);
+                    }
+                },
                 else => {},
             }
         }
     }
     return result;
+}
+
+/// Whether something in the flow stands before the fragment at `index`
+/// of a line, which makes the line one of a height (CSS 2's 9.4.2):
+/// text, an inline block, or a side of an inline box with a margin, a
+/// border or padding - its start side, or the end side of one that ends
+/// before.
+fn flowBefore(frags: []const box_mod.Fragment, items: []const Item, index: usize) bool {
+    const at = frags[index].x;
+    for (frags[0..index]) |f| {
+        switch (f.kind) {
+            .text => if (f.end > f.start) return true,
+            .atomic => return true,
+            .box => {
+                const b = items[f.item].box;
+                const rtl = b.style.text.direction == .rtl;
+                const start_side: usize = if (rtl) right else left;
+                const end_side: usize = if (rtl) left else right;
+                if (f.has_start and hasEdge(b, start_side)) return true;
+                if (f.has_end and f.x + f.width <= at and hasEdge(b, end_side)) return true;
+            },
+            .out => {},
+        }
+    }
+    return false;
+}
+
+/// Whether a box has a margin, a border or padding on a side.
+fn hasEdge(b: *const Box, side: usize) bool {
+    return b.margin[side] != 0 or b.border[side] != 0 or b.padding[side] != 0;
 }
 
 /// The inline boxes and inline blocks positioned relatively moved by
@@ -1766,7 +2034,7 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
             const end = one.end;
             const last_line = end == units.len;
             const forced = endsForced(c, units.items(), end);
-            var ln = box_mod.Line{ .top = y, .first = @intCast(fragments.len) };
+            var ln = box_mod.Line{ .top = y, .first = @intCast(fragments.len), .rtl = lineRtl(c, units.items()[start..end]) };
             const used = try buildLine(l, c, units.items()[start..end], fragments, open_boxes, line_indent, !last_line and !forced);
             ln.count = @as(u32, @intCast(fragments.len)) - ln.first;
             const frags = fragments.items()[ln.first..];
@@ -1810,7 +2078,7 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
                 }
                 continue;
             }
-            alignLine(l, c, block, frags, available, used, last_line or forced);
+            alignLine(l, c, block, frags, available, used, last_line or forced, ln.rtl);
             const shift = room.left - inner.bfc_x;
             for (frags) |*f| {
                 f.x += shift;
@@ -1852,20 +2120,29 @@ fn vanishes(ch: u8) bool {
 }
 
 /// One line's fragments, from x 0 (`indent` in), in the order of the
-/// content: its text in one piece for each run, its inline boxes' parts,
-/// its inline blocks. `open_boxes` carries the inline boxes a line ends
-/// inside to the next.
+/// content: its text in one piece for each run of one level, its inline
+/// boxes' parts, its inline blocks. `open_boxes` carries the inline
+/// boxes a line ends inside to the next. A line of bidirectional text is
+/// then put in the order it is drawn in (`reorder`). Answers how far the
+/// line reaches.
 fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_mod.Fragment), open_boxes: *List(u32), indent: i32, hyphenate: bool) Error!i32 {
     const m = l.memory;
     const text = c.text.items();
     const items = c.items.items();
+    const line_first: u32 = @intCast(fragments.len);
     var x: i32 = indent;
     // The boxes open from the line before begin here, without their
     // start side.
     var starts: List(struct { item: u32, fragment: u32 }) = .{};
     defer starts.deinit(m);
+    // Each box's part and the fragment after the last of its content.
+    var ranges: List(Range) = .{};
+    defer ranges.deinit(m);
+    // The bidi controls the boxes begun and ended here put in the line.
+    var controls: List(Control) = .{};
+    defer controls.deinit(m);
     for (open_boxes.items()) |k| {
-        try fragments.append(m, .{ .kind = .box, .item = k, .x = x, .has_start = false });
+        try fragments.append(m, .{ .kind = .box, .item = k, .x = x, .has_start = false, .left_edge = false });
         try starts.append(m, .{ .item = k, .fragment = @intCast(fragments.len - 1) });
     }
     // The last unit of text, whose trailing spaces go at the line's end.
@@ -1883,6 +2160,7 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                 const b = item.box;
                 try fragments.append(m, .{ .kind = .box, .item = u.item, .x = x + b.margin[left] });
                 try starts.append(m, .{ .item = u.item, .fragment = @intCast(fragments.len - 1) });
+                if (c.bidi and controlsOf(b.style).enter.len > 0) try controls.append(m, .{ .before = @as(u32, @intCast(fragments.len)) - line_first, .level = c.itemLevel(u.item) });
                 try open_boxes.append(m, u.item);
                 x += u.width;
                 i += 1;
@@ -1890,14 +2168,17 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
             .close => {
                 const b = item.box;
                 x += u.width;
+                if (c.bidi and controlsOf(b.style).exit.len > 0) try controls.append(m, .{ .before = @as(u32, @intCast(fragments.len)) - line_first, .level = c.itemLevel(u.item) });
                 // The part ends at its end side's border edge.
                 var s = starts.len;
                 const open_index = openOf(c, u.item);
                 while (s > 0) {
                     s -= 1;
                     if (starts.items()[s].item == open_index) {
-                        const f = &fragments.items()[starts.items()[s].fragment];
+                        const fragment = starts.items()[s].fragment;
+                        const f = &fragments.items()[fragment];
                         f.width = x - b.margin[right] - f.x;
+                        try ranges.append(m, .{ .box = fragment - line_first, .end = @as(u32, @intCast(fragments.len)) - line_first });
                         _ = starts.orderedRemove(s);
                         break;
                     }
@@ -1926,8 +2207,9 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
             .text => {
                 // The units of this run on the line, in one piece - but
                 // for each tab, a piece as wide as its stop makes it.
+                const level = c.levelAt(u.start);
                 var j = i;
-                while (j + 1 < units.len and units[j + 1].item == u.item) j += 1;
+                while (j + 1 < units.len and units[j + 1].item == u.item and c.levelAt(units[j + 1].start) == level) j += 1;
                 const start = u.start;
                 var end = units[j].end;
                 if (j == last_text) {
@@ -1940,18 +2222,18 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                 const spacing = spacingOf(l, item.style);
                 // A run of nothing but what hangs keeps a place in the
                 // line, for a place found there.
-                if (start == end) try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .start = start, .end = end });
+                if (start == end) try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .start = start, .end = end, .level = level });
                 var piece = start;
                 while (piece < end) {
                     const tab_at: u32 = if (mem.indexOfScalarPos(u8, text[0..end], piece, '\t')) |t| @intCast(t) else end;
                     if (tab_at > piece) {
-                        const w = l.fonts.width(face.font, text[piece..tab_at], spacing);
-                        try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at });
+                        const w = c.widthOf(face, piece, tab_at, spacing);
+                        try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at, .level = level });
                         x += w;
                     }
                     if (tab_at == end) break;
                     const w = tabOf(c, item.style, face).width(x);
-                    try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = tab_at, .end = tab_at + 1, .tab = true });
+                    try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = tab_at, .end = tab_at + 1, .tab = true, .level = c.levelAt(tab_at) });
                     x += w;
                     piece = tab_at + 1;
                 }
@@ -1961,7 +2243,7 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                     const hyphen = hyphenOf(item.style);
                     const at: u32 = @intCast(c.text.len + c.after.len);
                     try c.after.appendSlice(m, hyphen);
-                    try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = units[j].hyphen, .start = at, .end = at + @as(u32, @intCast(hyphen.len)), .hyphen = true });
+                    try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = units[j].hyphen, .start = at, .end = at + @as(u32, @intCast(hyphen.len)), .hyphen = true, .level = level });
                     x += units[j].hyphen;
                 }
                 i = j + 1;
@@ -1973,8 +2255,259 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
         const f = &fragments.items()[s.fragment];
         f.width = x - f.x;
         f.has_end = false;
+        f.right_edge = false;
+        try ranges.append(m, .{ .box = s.fragment - line_first, .end = @as(u32, @intCast(fragments.len)) - line_first });
     }
-    return x;
+    if (!c.bidi) return x;
+    const at = if (units.len > 0) units[0].item else 0;
+    return reorder(l, c, fragments, line_first, ranges.items(), controls.items(), indent, c.paragraphLevel(at));
+}
+
+/// An inline box's part on a line being built: its fragment, and the
+/// one after the last of what is in it in the order of the content -
+/// from the line's first.
+const Range = struct { box: u32, end: u32 };
+
+/// A bidi control a box's start or end puts in a line (`controlsOf`):
+/// before the line's fragment `before` in the order of the content, at
+/// its own level - as Blink puts one in a line, a placeholder of its
+/// level, so an isolate's start and end keep what is in it apart from
+/// what is around it when the line is put in order.
+const Control = struct { before: u32, level: u8 };
+
+/// A part of an inline box on a line put in the order it is drawn in:
+/// the stretch of the line it takes (`from` to before `to`, in that
+/// order), whether it has the box's left side and its right, and where
+/// it reaches from and to, its margins with it.
+const Part = struct { range: u32, from: u32, to: u32, left_edge: bool = false, right_edge: bool = false, x: i32 = 0, x_end: i32 = 0 };
+
+/// A box's part takes the level of what follows it (`reorder`).
+const opaque_level: u8 = 0xFF;
+
+/// A line of bidirectional text put in the order it is drawn in, from
+/// the fragments of `fragments` from `first` built in the order of the
+/// content, as Blink's `BidiReorder` puts a line's items (UAX #9's L1
+/// and L2): each at its level - an inline box's part, which takes none,
+/// at that of what follows it, or the paragraph's `para` at the line's
+/// end -, with the bidi controls its boxes put in it (`controls`) at
+/// theirs, the white space that ends the line at the paragraph's, then
+/// from the highest level down to the lowest odd one each stretch at
+/// that level or above reversed. They are placed from the left in that
+/// order, the indent at the paragraph's start side. An inline box takes
+/// a part for each stretch of the line that holds what is in it
+/// together (Blink's `UpdateAfterReorder`): its left side's margin,
+/// border and padding on the leftmost, where it has them on this line,
+/// and its right side's on the rightmost (CSS 2's 8.6). The fragments
+/// stay in the order of the content, each where it is drawn now; the
+/// parts of a box past its first are put after them. Answers how far
+/// the line reaches.
+fn reorder(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u32, ranges: []const Range, controls: []const Control, indent: i32, para: u8) Error!i32 {
+    const m = l.memory;
+    const items = c.items.items();
+    const text = c.text.items();
+    const n = fragments.len - first;
+    const rtl_line = para & 1 != 0;
+    if (n == 0) return indent;
+    // The fragments and the controls in the order of the content - a
+    // control as `n` and up -, put in the order they are drawn in; then
+    // the fragments alone in that order.
+    const total = n + controls.len;
+    const room = m.alloc(u32, total + n) orelse return error.OutOfMemory;
+    defer m.free(u32, room);
+    const seq = room[0..total];
+    const order = room[total..][0..n];
+    const levels = m.alloc(u8, total) orelse return error.OutOfMemory;
+    defer m.free(u8, levels);
+    {
+        var s: usize = 0;
+        var j: usize = 0;
+        for (0..n) |k| {
+            while (j < controls.len and controls[j].before <= k) : (j += 1) {
+                seq[s] = @intCast(n + j);
+                s += 1;
+            }
+            seq[s] = @intCast(k);
+            s += 1;
+        }
+        while (j < controls.len) : (j += 1) {
+            seq[s] = @intCast(n + j);
+            s += 1;
+        }
+    }
+    {
+        const frags = fragments.items()[first..];
+        for (frags, levels[0..n]) |f, *level| {
+            level.* = switch (f.kind) {
+                .text => f.level,
+                .atomic => c.levelAt(items[f.item].start),
+                .out => c.itemLevel(f.item),
+                .box => opaque_level,
+            };
+        }
+        for (controls, levels[n..]) |control, *level| level.* = control.level;
+        // L1: the white space that ends the line, at the paragraph's.
+        var k = n;
+        while (k > 0) {
+            k -= 1;
+            const f = frags[k];
+            if (f.kind == .box or f.kind == .out) continue;
+            if (f.kind != .text or f.hyphen or !onlySpaces(text[f.start..f.end])) break;
+            levels[k] = para;
+        }
+        // A box's part at the level of what follows it.
+        var next = para;
+        var s = total;
+        while (s > 0) {
+            s -= 1;
+            if (levels[seq[s]] == opaque_level) levels[seq[s]] = next else next = levels[seq[s]];
+        }
+    }
+    // L2.
+    var highest: u8 = 0;
+    var least: u8 = opaque_level;
+    for (levels) |level| {
+        highest = @max(highest, level);
+        least = @min(least, level);
+    }
+    var level = highest;
+    while (level >= (least | 1)) : (level -= 1) {
+        var k: usize = 0;
+        while (k < total) {
+            if (levels[seq[k]] < level) {
+                k += 1;
+                continue;
+            }
+            var e = k;
+            while (e < total and levels[seq[e]] >= level) e += 1;
+            mem.reverse(u32, seq[k..e]);
+            k = e;
+        }
+    }
+    {
+        var o: usize = 0;
+        for (seq) |e| {
+            if (e >= n) continue;
+            order[o] = e;
+            o += 1;
+        }
+    }
+
+    // The boxes' parts, in the order the boxes begin in the content:
+    // one in another after it.
+    var parts: List(Part) = .{};
+    defer parts.deinit(m);
+    var sorted: List(Range) = .{};
+    defer sorted.deinit(m);
+    try sorted.appendSlice(m, ranges);
+    mem.sort(Range, sorted.items(), {}, struct {
+        fn less(_: void, a: Range, b: Range) bool {
+            return a.box < b.box;
+        }
+    }.less);
+    for (sorted.items(), 0..) |r, ri| {
+        const f = fragments.items()[first + r.box];
+        const b = items[f.item].box;
+        const rtl_box = b.style.text.direction == .rtl;
+        // Its sides on this line: its start side where it begins here,
+        // its end side where it ends.
+        const left_side = if (rtl_box) f.has_end else f.has_start;
+        const right_side = if (rtl_box) f.has_start else f.has_end;
+        const from_part = parts.len;
+        var p: u32 = 0;
+        while (p < n) {
+            const k = order[p];
+            if (k < r.box or k >= r.end) {
+                p += 1;
+                continue;
+            }
+            var e = p;
+            while (e < n and order[e] >= r.box and order[e] < r.end) e += 1;
+            try parts.append(m, .{ .range = @intCast(ri), .from = p, .to = e });
+            p = e;
+        }
+        if (parts.len > from_part) {
+            parts.items()[from_part].left_edge = left_side;
+            parts.items()[parts.len - 1].right_edge = right_side;
+        }
+    }
+
+    // Placed from the left.
+    var x: i32 = if (rtl_line) 0 else indent;
+    const ps = parts.items();
+    for (order, 0..) |k, p| {
+        // The parts that begin here, the outer first.
+        for (ps) |*part| {
+            if (part.from != p) continue;
+            part.x = x;
+            if (part.left_edge) x += sideOf(items[fragments.items()[first + sorted.items()[part.range].box].item].box, left);
+        }
+        const f = &fragments.items()[first + k];
+        switch (f.kind) {
+            .text => {
+                f.x = x;
+                x += f.width;
+            },
+            .atomic => {
+                const b = items[f.item].box;
+                f.x = x + b.margin[left];
+                x += b.margin[left] + f.width + b.margin[right];
+            },
+            .out => f.x = x,
+            .box => {},
+        }
+        // The parts that end here, the inner first.
+        var q = ps.len;
+        while (q > 0) {
+            q -= 1;
+            const part = &ps[q];
+            if (part.to != p + 1) continue;
+            if (part.right_edge) x += sideOf(items[fragments.items()[first + sorted.items()[part.range].box].item].box, right);
+            part.x_end = x;
+        }
+    }
+    // Each box's first part its fragment; the others put right after it,
+    // from the left, so each is painted before what is in the box, and
+    // its background's pictures go on from the part left of it.
+    // The parts are in the order of their boxes, each box's from the
+    // left.
+    var placed: List(struct { index: u32, fragment: box_mod.Fragment }) = .{};
+    defer placed.deinit(m);
+    for (ps) |part| {
+        const index = first + sorted.items()[part.range].box;
+        var f = fragments.items()[index];
+        const b = items[f.item].box;
+        f.x = part.x + (if (part.left_edge) b.margin[left] else 0);
+        f.width = part.x_end - (if (part.right_edge) b.margin[right] else 0) - f.x;
+        f.left_edge = part.left_edge;
+        f.right_edge = part.right_edge;
+        try placed.append(m, .{ .index = index, .fragment = f });
+    }
+    // From the last, so where each goes is not moved by those put in
+    // after it.
+    var e = placed.len;
+    while (e > 0) {
+        e -= 1;
+        const one = placed.items()[e];
+        if (e == 0 or placed.items()[e - 1].index != one.index) {
+            fragments.items()[one.index] = one.fragment;
+        } else {
+            try fragments.insert(m, one.index + 1, one.fragment);
+        }
+    }
+    return if (rtl_line) x + indent else x;
+}
+
+/// The room an inline box's margin, border and padding take on a side.
+fn sideOf(b: *const Box, side: usize) i32 {
+    return b.margin[side] + b.border[side] + b.padding[side];
+}
+
+/// Whether a text is all spaces and tabs, or nothing.
+fn onlySpaces(bytes: []const u8) bool {
+    for (bytes) |ch| {
+        if (ch != ' ' and ch != '\t') return false;
+    }
+    return true;
 }
 
 /// The `open` item of a `close` one.
@@ -1992,9 +2525,10 @@ fn openOf(c: *const Content, close: u32) u32 {
 /// A line put at its side by `text-align`; a justified one spread by
 /// the word spacing graphics adds at its spaces, or put at its start
 /// where it has none. One too long for its room is put at its start.
-fn alignLine(l: *Layout, c: *Content, block: *Box, frags: []box_mod.Fragment, width: i32, used: i32, last: bool) void {
+/// Its start is its right where it reads from right to left (`rtl`):
+/// where its paragraph does.
+fn alignLine(l: *Layout, c: *Content, block: *Box, frags: []box_mod.Fragment, width: i32, used: i32, last: bool, rtl: bool) void {
     const t = block.style.text;
-    const rtl = t.direction == .rtl;
     var how: css.TextAlign = t.text_align;
     if (last and t.text_align_last != .auto) {
         how = switch (t.text_align_last) {
@@ -2037,6 +2571,10 @@ fn justify(l: *Layout, c: *Content, frags: []box_mod.Fragment, room: i32) bool {
     }
     if (spaces == 0) return false;
     const each = @divTrunc(room, spaces);
+    if (c.bidi) {
+        justifyDrawn(l, c, frags, each);
+        return true;
+    }
     var moved: i32 = 0;
     for (frags) |*f| {
         f.x += moved;
@@ -2055,6 +2593,91 @@ fn justify(l: *Layout, c: *Content, frags: []box_mod.Fragment, room: i32) bool {
         f.width = w;
     }
     return true;
+}
+
+/// A line put in the order it is drawn in, justified: each text's
+/// spaces `each` wider, each fragment moved right by what the texts
+/// left of it grew, an inline box's part widened by what grew in it.
+/// Without the memory to, it is left as it is.
+fn justifyDrawn(l: *Layout, c: *Content, frags: []box_mod.Fragment, each: i32) void {
+    const m = l.memory;
+    const text = c.text.items();
+    const n = frags.len;
+    const room = m.alloc(i32, 3 * n) orelse return;
+    defer m.free(i32, room);
+    const grown = room[0..n];
+    const before = room[n .. 2 * n];
+    const within = room[2 * n ..];
+    for (frags, grown) |*f, *g| {
+        g.* = 0;
+        if (f.kind != .text or f.hyphen) continue;
+        var own: i32 = 0;
+        for (text[f.start..f.end]) |ch| {
+            if (ch == ' ') own += 1;
+        }
+        if (own == 0) continue;
+        const item = c.items.items()[f.item];
+        var spacing = spacingOf(l, item.style);
+        spacing.word += each;
+        f.word_spacing = each;
+        const w = l.fonts.widthRead(item.face.?.font, text[f.start..f.end], spacing, f.rtl());
+        g.* = w - f.width;
+    }
+    for (frags, before, within) |f, *b, *w| {
+        b.* = 0;
+        w.* = 0;
+        const end = f.x + f.width;
+        for (frags, grown) |o, g| {
+            if (g == 0) continue;
+            if (o.x < f.x) b.* += g;
+            if (o.x < end) w.* += g;
+        }
+    }
+    for (frags, grown, before, within) |*f, g, b, w| {
+        f.x += b;
+        if (f.kind == .text) f.width += g;
+        if (f.kind == .box) f.width += w - b;
+    }
+}
+
+/// Whether a line of `units` reads from right to left: its paragraph
+/// does.
+fn lineRtl(c: *const Content, units: []const Unit) bool {
+    if (!c.bidi) return c.block.style.text.direction == .rtl;
+    return c.paragraphLevel(if (units.len > 0) units[0].item else 0) & 1 != 0;
+}
+
+/// Each character of the text `bidi` that the bidirectional algorithm
+/// takes out (X9) at the level of the one after it, as ICU's
+/// `adjustWSLevels` puts them and so Blink, where the annex's 5.2 has
+/// the one before it: an override begun at the start of an inline box's
+/// text is drawn with that text, not apart from it. One in the white
+/// space before a separator keeps the paragraph's level (L1), as the
+/// separator and that white space have it.
+fn takeNextLevels(bidi: []const u8, levels: []u8) void {
+    var end = bidi.len;
+    var next: ?u8 = null;
+    while (end > 0) {
+        const last = utf8.readLast(bidi[0..end]);
+        const start = end - last.length;
+        if (next) |level| {
+            if (takenOut(last.char)) @memset(levels[start..end], level);
+        }
+        next = levels[start];
+        end = start;
+    }
+}
+
+/// Whether the bidirectional algorithm takes `char` out (X9): an
+/// embedding's or override's start or their end, or a boundary neutral
+/// (Bidi_Class BN in Unicode 16's DerivedBidiClass.txt).
+fn takenOut(char: u32) bool {
+    return switch (char) {
+        0x202A...0x202E => true,
+        0x0...0x8, 0xE...0x1B, 0x7F...0x84, 0x86...0x9F, 0xAD, 0x180E, 0x200B...0x200D, 0x2060...0x2065, 0x206A...0x206F, 0xFDD0...0xFDEF, 0xFEFF, 0xFFF0...0xFFF8, 0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE00FF, 0xE01F0...0xE0FFF => true,
+        // The last two code points of each plane.
+        else => char & 0xFFFE == 0xFFFE and char <= 0x10FFFF,
+    };
 }
 
 /// A line's height and baseline from what is on it; false for a line

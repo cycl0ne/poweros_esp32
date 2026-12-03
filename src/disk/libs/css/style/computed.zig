@@ -211,19 +211,29 @@ pub const Builder = struct {
     pub fn inherit(b: *Builder, property: properties.Id) void {
         const slot = slotOf(property) orelse return;
         const parent = b.context.parent orelse return b.reset(property);
-        const from: []const u8 = switch (slot.group) {
+        b.copyFrom(parent, .{ .group = slot.group, .offset = slot.offset, .size = slot.size });
+        if (slot.also) |part| b.copyFrom(parent, part);
+    }
+
+    fn copyFrom(b: *Builder, parent: *const css.Style, part: Span) void {
+        const from: []const u8 = switch (part.group) {
             inline else => |g| std.mem.asBytes(@field(parent, @tagName(g))),
         };
-        @memcpy(b.bytes(slot.group)[slot.offset..][0..slot.size], from[slot.offset..][0..slot.size]);
+        @memcpy(b.bytes(part.group)[part.offset..][0..part.size], from[part.offset..][0..part.size]);
+    }
+
+    fn copyInitial(b: *Builder, part: Span) void {
+        const from: []const u8 = switch (part.group) {
+            inline else => |g| std.mem.asBytes(&@field(initial, @tagName(g))),
+        };
+        @memcpy(b.bytes(part.group)[part.offset..][0..part.size], from[part.offset..][0..part.size]);
     }
 
     /// The longhand's initial value (`initial`).
     pub fn reset(b: *Builder, property: properties.Id) void {
         const slot = slotOf(property) orelse return;
-        const from: []const u8 = switch (slot.group) {
-            inline else => |g| std.mem.asBytes(&@field(initial, @tagName(g))),
-        };
-        @memcpy(b.bytes(slot.group)[slot.offset..][0..slot.size], from[slot.offset..][0..slot.size]);
+        b.copyInitial(.{ .group = slot.group, .offset = slot.offset, .size = slot.size });
+        if (slot.also) |part| b.copyInitial(part);
         if (slot.group == .font and property == properties.id("font-size")) {
             // `medium`, for the family the element has.
             b.font.size_keyword = 4;
@@ -308,6 +318,7 @@ pub const Builder = struct {
     /// is the parent's legacy value, or normal.
     fn settleLayout(b: *Builder) void {
         const l = &b.layout;
+        l.display_before = b.box.display;
         const absolute = l.position == .absolute or l.position == .fixed;
         if (absolute) l.float = .none;
         const clamps = l.webkit_line_clamp != 0 or (l.max_lines != 0 and (l.@"continue" == .collapse or l.@"continue" == .webkit_legacy));
@@ -434,6 +445,16 @@ const Slot = struct {
     offset: u16,
     size: u16,
     handler: Handler,
+    /// A field of another group the property's value goes into as well,
+    /// taken with the rest by `inherit` and `reset`.
+    also: ?Span = null,
+};
+
+/// Bytes of a group.
+const Span = struct {
+    group: Group,
+    offset: u16,
+    size: u16,
 };
 
 fn GroupType(comptime group: Group) type {
@@ -450,6 +471,14 @@ fn fields(comptime group: Group, comptime first: []const u8, comptime last: []co
 
 fn field(comptime group: Group, comptime name: []const u8, handler: Handler) Slot {
     return fields(group, name, name, handler);
+}
+
+/// A field, and one of another group the value goes into as well.
+fn fieldAnd(comptime group: Group, comptime name: []const u8, comptime other: Group, comptime other_name: []const u8, handler: Handler) Slot {
+    var slot = field(group, name, handler);
+    const G = GroupType(other);
+    slot.also = .{ .group = other, .offset = @offsetOf(G, other_name), .size = @sizeOf(@FieldType(G, other_name)) };
+    return slot;
 }
 
 /// One side of an array of four (`edges.margin[1]`).
@@ -602,7 +631,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "max-height", field(.box, "max_height", sizeInto(.box, "max_height")) },
     .{ "aspect-ratio", field(.box, "aspect_ratio", aspectRatio) },
     .{ "zoom", field(.box, "zoom", zoom) },
-    .{ "align-content", field(.box, "align_content", alignContent) },
+    .{ "align-content", fieldAnd(.box, "align_content", .layout, "align_content_overflow", alignContent) },
     .{ "vertical-align", field(.box, "vertical_align", verticalAlign) },
     .{ "overflow-x", keywordInto(.box, "overflow_x") },
     .{ "overflow-y", keywordInto(.box, "overflow_y") },
@@ -2219,6 +2248,7 @@ fn zoom(b: *Builder, s: Source) Error!void {
 
 fn alignContent(b: *Builder, s: Source) Error!void {
     var value = css.AlignContent.normal;
+    var overflow = css.OverflowPosition.none;
     var first_or_last: ?[]const u8 = null;
     for (s.matches) |m| {
         if (m.role != .leaf or m.node.kind != .keyword) continue;
@@ -2227,11 +2257,14 @@ fn alignContent(b: *Builder, s: Source) Error!void {
             first_or_last = word;
         } else if (std.ascii.eqlIgnoreCase(word, "baseline")) {
             value = if (first_or_last) |w| (if (std.ascii.eqlIgnoreCase(w, "last")) .last_baseline else .first_baseline) else .baseline;
-        } else if (std.ascii.eqlIgnoreCase(word, "safe") or std.ascii.eqlIgnoreCase(word, "unsafe")) {
-            // overflow position: kept by the value alone
+        } else if (std.ascii.eqlIgnoreCase(word, "safe")) {
+            overflow = .safe;
+        } else if (std.ascii.eqlIgnoreCase(word, "unsafe")) {
+            overflow = .unsafe;
         } else if (enumOf(css.AlignContent, word)) |v| value = v;
     }
     b.box.align_content = value;
+    b.layout.align_content_overflow = overflow;
 }
 
 fn verticalAlign(b: *Builder, s: Source) Error!void {

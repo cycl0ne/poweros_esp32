@@ -6,11 +6,15 @@
 //! html.library, the `css` module itself in a host test or tool.
 //!
 //! **The text seam** (`Fonts`): a font opened for each computed font
-//! group, its measures, and how far a text in it moves the point. In
-//! html.library a font is diskfont's and the width graphics' own, so the
-//! layout measures what graphics draws; a host tool brings the same
-//! libraries up on the ROM's harness; the module's own tests take
-//! `Fixed`, a font of fixed advances.
+//! group, its measures, and how far a text in it moves the point, read
+//! from left to right or from right to left; and the levels of Unicode's
+//! bidirectional algorithm (UAX #9) of a text. In html.library a font is
+//! diskfont's and the width graphics' own, so the layout measures what
+//! graphics draws, and the levels are truetypeshaping.library's
+//! (`BidiLevels`); a host tool measures with truetype.library's code and
+//! takes the levels from truetypeshaping's; the module's own tests take
+//! `Fixed`, a font of fixed advances, and no levels: every text read
+//! from left to right but where a test brings its own.
 //!
 //! **The picture seam** (`Pictures`): a picture a page names fetched
 //! and made, and its natural size. In html.library the bytes come
@@ -82,6 +86,11 @@ pub const Spacing = struct {
     word: i32 = 0,
 };
 
+/// How the paragraphs of a text the bidirectional algorithm reads get
+/// their levels: 0, 1, or each by its first letter of a direction (P2,
+/// P3), 0 where it has none.
+pub const Base = enum(u8) { left_to_right, right_to_left, first_strong };
+
 /// The text seam.
 pub const Fonts = struct {
     context: *anyopaque,
@@ -94,8 +103,15 @@ pub const Fonts = struct {
         open: *const fn (context: *anyopaque, font: *const css.Font, metrics: *Metrics) ?*anyopaque,
         close: *const fn (context: *anyopaque, font: *anyopaque) void,
         /// How far `text` moves the point in `font`, in 64ths of a
-        /// pixel.
-        width: *const fn (context: *anyopaque, font: *anyopaque, text: []const u8, spacing: Spacing) i32,
+        /// pixel: read from right to left where `rtl`, shaped and
+        /// mirrored so, as it is drawn.
+        width: *const fn (context: *anyopaque, font: *anyopaque, text: []const u8, spacing: Spacing, rtl: bool) i32,
+        /// The level of each byte of `text` (UTF-8) by Unicode's
+        /// bidirectional algorithm, its paragraphs - each ended by a
+        /// separator, a line feed - at levels as `base` says, into
+        /// `levels`, as long as the text. False where they cannot be
+        /// had; null where the seam has none.
+        levels: ?*const fn (context: *anyopaque, text: []const u8, base: Base, levels: []u8) bool = null,
     };
 
     pub fn open(f: Fonts, font: *const css.Font, metrics: *Metrics) ?*anyopaque {
@@ -104,9 +120,23 @@ pub const Fonts = struct {
     pub fn close(f: Fonts, font: *anyopaque) void {
         f.vtable.close(f.context, font);
     }
+    /// How far `text` moves the point read from left to right.
     pub fn width(f: Fonts, font: *anyopaque, text: []const u8, spacing: Spacing) i32 {
         if (text.len == 0) return 0;
-        return f.vtable.width(f.context, font, text, spacing);
+        return f.vtable.width(f.context, font, text, spacing, false);
+    }
+    /// How far `text` moves the point read from right to left where
+    /// `rtl`, else from left to right.
+    pub fn widthRead(f: Fonts, font: *anyopaque, text: []const u8, spacing: Spacing, rtl: bool) i32 {
+        if (text.len == 0) return 0;
+        return f.vtable.width(f.context, font, text, spacing, rtl);
+    }
+    /// The bidirectional levels of `text` into `out`; false where the
+    /// seam has none or they cannot be had.
+    pub fn levels(f: Fonts, text: []const u8, base: Base, out: []u8) bool {
+        const find = f.vtable.levels orelse return false;
+        if (text.len == 0) return true;
+        return find(f.context, text, base, out);
     }
 };
 
@@ -241,7 +271,8 @@ pub const Fixed = struct {
         f.open_count -= 1;
     }
 
-    fn width(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: Spacing) i32 {
+    fn width(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: Spacing, rtl: bool) i32 {
+        _ = rtl;
         const f: *Fixed = @ptrCast(@alignCast(context));
         const face: *Font = @ptrCast(@alignCast(font));
         var total: i32 = 0;

@@ -98,6 +98,7 @@ const reftest_folders = [_][]const u8{
     "css/CSS2/floats-clear",       "css/CSS2/positioning",          "css/CSS2/abspos",
     "css/CSS2/zindex",             "css/css-shapes",                "css/css-position",
     "css/css-overflow",            "css/css-scrollbars",            "css/css-flexbox",
+    "css/CSS2/bidi-text",
 };
 
 /// The `wpt-reftests` step: an `htmlcompare --report` for each folder of
@@ -372,6 +373,8 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     htmlcompare.root_module.addImport("vector", svgcompare_vector);
     htmlcompare.root_module.addImport("truetype", svgcompare_truetype);
     htmlcompare.root_module.addImport("pictures", pictures);
+    // truetypeshaping's bidirectional algorithm, html.library's levels.
+    htmlcompare.root_module.addImport("shaping", svgcompare_shaping);
     const liberation: ?[]const u8 = if (fontsDir(b)) |dir| (if (hasFontSources(b, dir, liberation_dir)) b.pathJoin(&.{ dir, liberation_dir }) else null) else null;
     const run_htmlcompare = b.addRunArtifact(htmlcompare);
     run_htmlcompare.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });

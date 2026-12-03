@@ -82,7 +82,7 @@ pub fn classOf(char: u32) u8 {
 /// The character `char` is drawn as where it is read from right to left;
 /// null for one that is not mirrored.
 pub fn mirrorOf(char: u32) ?u32 {
-    return pairedWith(&_table.mirrors, char);
+    return sdk.utility.unicode.mirrorOf(char);
 }
 
 /// The second of the pair `char` is the first of, in `pairs`.

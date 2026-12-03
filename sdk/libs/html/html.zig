@@ -30,7 +30,10 @@
 //! where. Its places are pixels from the page's top left corner. Since
 //! 1.2 a program tells it what the user does: the element pointed at,
 //! pressed, focused or gone to (`SetNodeState`), and the text marked
-//! (`MarkPage`), each drawn as the page's style sheets say.
+//! (`MarkPage`), each drawn as the page's style sheets say. Since 1.3
+//! its text reads in both directions: each line put in the order it is
+//! drawn in by Unicode's bidirectional algorithm, as `direction` and
+//! `unicode-bidi` ask.
 
 /// The name to open it by.
 pub const HTMLNAME = "html.library";

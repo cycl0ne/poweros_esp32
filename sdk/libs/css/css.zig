@@ -1249,6 +1249,16 @@ pub const Layout = extern struct {
     shape_outside: ShapeOutside = .{},
     shape_margin: LengthPercentage = .{},
     shape_image_threshold: f32 = 0,
+
+    /// `align-content`'s `safe` or `unsafe`, none where neither is
+    /// written; `Box.align_content` has the rest of the value. Since 1.8.
+    align_content_overflow: OverflowPosition = .none,
+    /// `display` as the cascade gave it, before CSS 2's 9.7 made a block
+    /// of it - for a float, a box positioned absolutely, the root, a
+    /// flex or grid item - where `Box.display` is after: a box positioned
+    /// absolutely that was inline-level has the static position of an
+    /// inline box. Blink's `OriginalDisplay`. Since 1.8.
+    display_before: Display = .{},
 };
 
 /// An element's computed style: the library's, kept until the cascade

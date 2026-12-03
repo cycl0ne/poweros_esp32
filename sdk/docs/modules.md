@@ -427,6 +427,7 @@ flowchart TB
     m_html_library --> m_dos_library
     m_html_library --> m_graphics_library
     m_html_library --> m_truetype_library
+    m_html_library --> m_truetypeshaping_library
     m_http_library --> m_compression_library
     m_http_library --> m_tls_library
     m_icon_library --> m_compression_library

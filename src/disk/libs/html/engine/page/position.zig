@@ -239,9 +239,9 @@ fn frameOf(l: *Layout, cb: ?*Box) Frame {
         for (ls.lines) |ln| {
             for (ls.fragments[ln.first..][0..ln.count]) |f| {
                 if (f.kind != .box or ls.items[f.item].box != c) continue;
-                const fx = cx + f.x + (if (f.has_start) c.border[left] else 0);
+                const fx = cx + f.x + (if (f.left_edge) c.border[left] else 0);
                 const fy = cy + ln.top + f.y + c.border[top];
-                const fr = cx + f.x + f.width - (if (f.has_end) c.border[right] else 0);
+                const fr = cx + f.x + f.width - (if (f.right_edge) c.border[right] else 0);
                 const fb = cy + ln.top + f.y + f.height - c.border[bottom];
                 x0 = @min(x0, fx);
                 y0 = @min(y0, fy);

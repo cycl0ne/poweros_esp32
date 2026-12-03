@@ -19,13 +19,17 @@ const utf8 = sdk.utility.utf8;
 /// ```
 ///
 /// SINCE: 0.42, letter and word spacing since 0.58: a cluster's room
-/// takes in the spacing after it. LVO -356.
+/// takes in the spacing after it; a text read from right to left since
+/// 0.61. LVO -356.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font and text style decide the answer.
+/// - `rp` - the RastPort. Its font, text style and text direction decide
+///   the answer.
 /// - `string` - the whole text as `Text` is given it, UTF-8.
 /// - `count` - its length in bytes.
-/// - `x` - the column, in pixels right of the text's starting point.
+/// - `x` - the column, in pixels from the text's starting point the way
+///   it reads: right of its left end, or left of its right end for a
+///   text read from right to left (since 0.61).
 ///
 /// RESULT:
 /// The byte a character starts at, or `count` for the place after the
@@ -64,7 +68,8 @@ const utf8 = sdk.utility.utf8;
 ///
 /// NOTES:
 /// - A click in a line of text is turned into a cursor's place with
-///   this: the column is the click's, less where the text starts.
+///   this: the column is the click's, less where the text starts - or,
+///   for a text read from right to left, its right end less the click's.
 /// - Without memory for the glyphs the answer is the one of a font that
 ///   does not shape.
 ///
@@ -88,10 +93,13 @@ pub fn TextXToOffset(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
     };
     const bytes = string[0..count];
     const spacing = _text.spacingOf(rp);
-    if (shaped.wanted(font) or spacing.any()) {
-        if (shaped.layOut(gb, font, string, count)) |line| {
+    const rtl = _text.rightToLeft(rp);
+    if (shaped.wanted(font) or spacing.any() or rtl) {
+        if (shaped.layOut(gb, font, string, count, rtl)) |line| {
             defer shaped.free(gb, line);
             shaped.spaceOut(line.placed, bytes, spacing);
+            // Counted in the order the text is read.
+            if (rtl) shaped.reverseClusters(line.placed);
             return shaped.offsetAt(font, rp.text_style, line.placed, bytes, x);
         }
     }

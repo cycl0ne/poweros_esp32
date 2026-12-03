@@ -39,7 +39,8 @@ const surfaceFor = _rastport.surfaceFor;
 ///     something a person can see.
 ///   - `RPTAG_DrMd` (`DrawMode`) - default `.copy`.
 ///   - `RPTAG_TextDirection` - how its text reads, default
-///     `TEXTDIR_LEFT_TO_RIGHT`.
+///     `TEXTDIR_LEFT_TO_RIGHT`; from right to left, drawn from the
+///     point leftwards since 0.61 (`Text`).
 ///   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
 ///     pixel) - what its text calls put after each cluster and after
 ///     each word separator; default 0.
