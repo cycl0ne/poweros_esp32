@@ -21,8 +21,15 @@
 //! but collapsible white space there are dropped.
 //!
 //! **Pictures.** An `<img>` is a replaced element of the picture its
-//! `src` names, fetched and made through the picture seam as the walk
-//! enters it (`pictures.zig`). One whose picture cannot be had is shown
+//! `srcset`, `src` and the `<source>`s of its `<picture>` choose
+//! (`sources.zig`), fetched and made through the picture seam as the
+//! walk enters it (`pictures.zig`), at the density it was chosen at; so
+//! are an `<embed>`'s, an `<object>`'s - one whose picture cannot be had
+//! shows what it holds -, a `<video>`'s poster, and an element's whose
+//! `content` is a picture alone. Generated content and markers show
+//! their pictures (`content`, `list-style-image`) as anonymous replaced
+//! boxes of what they inherit alone (`plainStyle`); a marker's 7 pixels
+//! from the text, as Blink sets it. An `<img>` whose picture cannot be had is shown
 //! as HTML's rendering section says (15.4.2): a box of the size the page
 //! gives it, where it gives both sides and has no `alt` (or the page is
 //! in quirks mode); else its `alt` text, as an element that is not
@@ -58,6 +65,7 @@ const Memory = memory_mod.Memory;
 const List = memory_mod.List;
 const Pool = memory_mod.Pool;
 const tree = @import("../tree.zig");
+const sources = @import("sources.zig");
 const walk = @import("../walk.zig");
 const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
@@ -144,6 +152,10 @@ const Waiting = struct {
     quote_depth: u32,
     /// A marker's number in its list's style, not a `content` list.
     marker: bool,
+    /// The items of the `content` list it is written from: those
+    /// between pictures.
+    from: usize = 0,
+    to: usize = std.math.maxInt(usize),
 };
 
 pub const Builder = struct {
@@ -246,10 +258,10 @@ pub const Builder = struct {
 
     /// A text that read a reversed counter whose start was not known:
     /// kept, with the counters as they stood, to be written again.
-    fn wait(b: *Builder, run: *Box, style: *const css.Style, node: *const Node, view: counters_mod.View, quote_depth: u32, marker: bool) Error!void {
+    fn wait(b: *Builder, run: *Box, style: *const css.Style, node: *const Node, view: counters_mod.View, quote_depth: u32, marker: bool, from: usize, to: usize) Error!void {
         const kept = b.memory.alloc(counters_mod.Counter, view.list.len) orelse return error.OutOfMemory;
         @memcpy(kept, view.list);
-        b.waiting.append(b.memory, .{ .run = run, .style = style, .node = node, .counters = kept, .quote_depth = quote_depth, .marker = marker }) catch |e| {
+        b.waiting.append(b.memory, .{ .run = run, .style = style, .node = node, .counters = kept, .quote_depth = quote_depth, .marker = marker, .from = from, .to = to }) catch |e| {
             b.memory.free(counters_mod.Counter, kept);
             return e;
         };
@@ -262,7 +274,7 @@ pub const Builder = struct {
             var quote_depth = item.quote_depth;
             var room: [1024]u8 = undefined;
             var w = counters_mod.Writer{ .buffer = &room };
-            if (item.marker) markerText(item.style, &view, &w) else contentText(item.style, item.node, &view, &quote_depth, &w);
+            if (item.marker) markerText(item.style, &view, &w) else contentText(item.style, item.node, &view, &quote_depth, &w, item.from, item.to);
             item.run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
         }
     }
@@ -339,7 +351,7 @@ pub const Builder = struct {
             }
             var replaced = isReplaced(node);
             if (tag == .img) {
-                box.picture = try b.pictureOf(node);
+                box.picture = try b.pictureOf(node, box);
                 if (box.picture == null) {
                     // HTML's rendering of a picture that is not there
                     // (15.4.2): a box of the size the page gives it
@@ -353,6 +365,25 @@ pub const Builder = struct {
                             if (words.len > 0) alt_text = words;
                         }
                     }
+                }
+            } else if (tag == .embed or tag == .object) {
+                // An `<embed>` or `<object>` of a picture shows it; an
+                // `<object>` whose picture cannot be had shows what it
+                // holds instead.
+                box.picture = try b.embeddedOf(node, if (tag == .embed) "src" else "data");
+                if (box.picture != null) replaced = true;
+            } else if (tag == .video) {
+                // A video, which is not played: its poster.
+                box.picture = try b.embeddedOf(node, "poster");
+            }
+            // An element whose `content` is a picture alone shows it in
+            // place of what it holds (CSS Content 3's §1.1).
+            const g = style.generated;
+            if (g.content == .list and g.content_count == 1 and g.content_items.?[0].kind == .url) {
+                if (try b.contentPictureOf(style)) |had| {
+                    box.picture = had.picture;
+                    box.density = had.density;
+                    replaced = true;
                 }
             }
             if (replaced) {
@@ -665,13 +696,28 @@ pub const Builder = struct {
         }
     }
 
-    /// An `<img>`'s picture, from its `src`; null where it names none or
-    /// it cannot be had.
-    fn pictureOf(b: *Builder, node: *const Node) Error!?*const pictures_mod.Picture {
+    /// An `<img>`'s picture, the one its `srcset` and `src` and the
+    /// `<source>`s of its `<picture>` choose (`sources.zig`), its density
+    /// put in `box`; null where they name none or it cannot be had.
+    fn pictureOf(b: *Builder, node: *const Node, box: *Box) Error!?*const pictures_mod.Picture {
         const p = b.pictures orelse return null;
-        const src = tree.attributeValue(node, "src") orelse return null;
-        const address = mem.trim(u8, src, " \t\n\r\x0C");
+        const choice = sources.ofImage(node, b.settings.width) orelse return null;
+        box.density = choice.density;
+        return p.find(choice.address, null);
+    }
+
+    /// An `<embed>`'s or `<object>`'s picture, from the attribute `name`
+    /// - `src`, `data` -, where its `type` is none or a picture's; null
+    /// where it names none, or what it names is no picture that can be
+    /// had.
+    fn embeddedOf(b: *Builder, node: *const Node, name: []const u8) Error!?*const pictures_mod.Picture {
+        const p = b.pictures orelse return null;
+        const given = tree.attributeValue(node, name) orelse return null;
+        const address = mem.trim(u8, given, " \t\n\r\x0C");
         if (address.len == 0) return null;
+        if (tree.attributeValue(node, "type")) |t| {
+            if (t.len > 0 and !sources.knownType(t)) return null;
+        }
         return p.find(address, null);
     }
 
@@ -767,7 +813,8 @@ pub const Builder = struct {
             if (inFlowBlock(c)) blocks = true else inlines = true;
         }
         if (!blocks) {
-            box.flags.lines = inlines;
+            // A marker inside makes a line of its own in an empty item.
+            box.flags.lines = inlines or box.marker != null and !box.flags.marker_outside;
             return;
         }
         if (!inlines) return;
@@ -1021,9 +1068,31 @@ pub const Builder = struct {
         var w = counters_mod.Writer{ .buffer = &room };
         var view = b.counters.view();
         const quote_depth = b.quote_depth;
+        item.flags.marker_outside = item.style.list.list_style_position == .outside;
+        // `list-style-image`'s picture where it can be had, in place of
+        // the counter: set off from the text by 7 pixels, as Blink sets
+        // it, inside by a margin.
+        if (style.generated.content == .normal) {
+            if (try b.markerPicture(style)) |chosen| {
+                const marker = try b.newBox(.@"inline", node, style);
+                marker.pseudo = .marker;
+                const shown = try b.newBox(.inline_block, node, try b.plainStyle(style, if (item.flags.marker_outside) 0 else 7));
+                shown.flags.anonymous = true;
+                shown.flags.replaced = true;
+                shown.pseudo = .marker;
+                shown.picture = chosen.picture;
+                shown.density = chosen.density;
+                marker.append(shown);
+                item.marker = marker;
+                return;
+            }
+        }
+        if (style.generated.content == .list and contentImage(style, firstPicture(style) orelse std.math.maxInt(usize)) != null) {
+            return b.markerOfContent(item, node, style);
+        }
         switch (style.generated.content) {
             .none => return,
-            .list => contentText(style, node, &view, &b.quote_depth, &w),
+            .list => contentText(style, node, &view, &b.quote_depth, &w, 0, std.math.maxInt(usize)),
             .normal => markerText(style, &view, &w),
         }
         if (w.len == 0) return;
@@ -1033,9 +1102,121 @@ pub const Builder = struct {
         run.flags.anonymous = true;
         run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
         marker.append(run);
-        if (view.waits) try b.wait(run, style, node, view, quote_depth, style.generated.content == .normal);
+        if (view.waits) try b.wait(run, style, node, view, quote_depth, style.generated.content == .normal, 0, std.math.maxInt(usize));
         item.marker = marker;
-        item.flags.marker_outside = item.style.list.list_style_position == .outside;
+    }
+
+    /// A marker whose `content` has pictures: its text and its pictures,
+    /// each picture an anonymous replaced box.
+    fn markerOfContent(b: *Builder, item: *Box, node: *const Node, style: *const css.Style) Error!void {
+        const marker = try b.newBox(.@"inline", node, style);
+        marker.pseudo = .marker;
+        const g = style.generated;
+        var from: usize = 0;
+        for (0..g.content_count + 1) |i| {
+            if (i < g.content_count and g.content_items.?[i].kind != .url) continue;
+            var room: [128]u8 = undefined;
+            var w = counters_mod.Writer{ .buffer = &room };
+            var view = b.counters.view();
+            const quote_depth = b.quote_depth;
+            contentText(style, node, &view, &b.quote_depth, &w, from, i);
+            if (w.len > 0) {
+                const run = try b.newBox(.text, node, style);
+                run.flags.anonymous = true;
+                run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
+                marker.append(run);
+                if (view.waits) try b.wait(run, style, node, view, quote_depth, false, from, i);
+            }
+            if (i == g.content_count) break;
+            from = i + 1;
+            if (try b.pictureOfItem(style, i)) |had| {
+                const shown = try b.newBox(.inline_block, node, try b.plainStyle(style, 0));
+                shown.flags.anonymous = true;
+                shown.flags.replaced = true;
+                shown.pseudo = .marker;
+                shown.picture = had.picture;
+                shown.density = had.density;
+                marker.append(shown);
+            }
+        }
+        if (marker.first == null) return;
+        item.marker = marker;
+    }
+
+    /// A marker's picture, `list-style-image`'s - `image-set()`'s choice
+    /// -, and its density; null where it names none or it cannot be had.
+    /// A gradient is not yet a marker.
+    fn markerPicture(b: *Builder, style: *const css.Style) Error!?struct { picture: *const pictures_mod.Picture, density: f32 } {
+        const p = b.pictures orelse return null;
+        var image = style.effects.list_style_image;
+        if (image.kind == .none) {
+            const address = style.list.list_style_image orelse return null;
+            image = .{ .kind = .url, .url = address };
+        }
+        const chosen = sources.ofImageSet(image) orelse return null;
+        if (chosen.image.kind != .url) return null;
+        const address = mem.span(chosen.image.url orelse return null);
+        if (address.len == 0) return null;
+        const sheet: ?[]const u8 = if (chosen.image.base) |s| mem.span(s) else null;
+        const had = try p.find(address, sheet) orelse return null;
+        return .{ .picture = had, .density = chosen.density };
+    }
+
+    /// The picture of an element whose `content` is one alone, and its
+    /// density; null where it cannot be had.
+    fn contentPictureOf(b: *Builder, style: *const css.Style) Error!?Had {
+        return b.pictureOfItem(style, 0);
+    }
+
+    /// A picture had, and the density it is had at.
+    const Had = struct { picture: *const pictures_mod.Picture, density: f32 };
+
+    /// The picture of item `i` of a `content` list, and its density;
+    /// null where it is none or cannot be had.
+    fn pictureOfItem(b: *Builder, style: *const css.Style, i: usize) Error!?Had {
+        const chosen = contentImage(style, i) orelse return null;
+        const p = b.pictures orelse return null;
+        const address = mem.span(chosen.image.url orelse return null);
+        if (address.len == 0) return null;
+        const sheet: ?[]const u8 = if (chosen.image.base) |s| mem.span(s) else null;
+        const had = try p.find(address, sheet) orelse return null;
+        return .{ .picture = had, .density = chosen.density };
+    }
+
+    /// What `parent` passes on and nothing else, shown inline: the style
+    /// of an anonymous picture in generated content or a marker (CSS 2's
+    /// 9.2.1.1: an anonymous box inherits; its other properties have
+    /// their initial values), with a margin of `end` pixels at its end.
+    fn plainStyle(b: *Builder, parent: *const css.Style, end: f32) Error!*const css.Style {
+        const style = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        const effects = b.pool.create(css.Effects) orelse return error.OutOfMemory;
+        effects.* = .{
+            .image_orientation_none = parent.effects.image_orientation_none,
+            .list_style_image = parent.effects.list_style_image,
+        };
+        style.* = .{
+            .font = parent.font,
+            .text = parent.text,
+            .list = parent.list,
+            .painting = parent.painting,
+            .custom = parent.custom,
+            .box = &plain_box,
+            .edges = &plain_edges,
+            .position = &plain_position,
+            .background = &plain_background,
+            .shape = &plain_shape,
+            .generated = &plain_generated,
+            .layout = &plain_layout,
+            .effects = effects,
+        };
+        if (end != 0) {
+            const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
+            edges.* = .{};
+            const side: usize = if (parent.text.direction == .rtl) 3 else 1;
+            edges.margin[side] = .{ .kind = .length_percentage, .value = .{ .px = end } };
+            style.edges = edges;
+        }
+        return style;
     }
 
     /// `::before` or `::after`: a box of the content its style makes,
@@ -1047,11 +1228,6 @@ pub const Builder = struct {
         if (display.box == .none) return;
         try b.counters.apply(style.generated, depth + 1, false);
         defer b.counters.leave(depth);
-        var room: [1024]u8 = undefined;
-        var w = counters_mod.Writer{ .buffer = &room };
-        var view = b.counters.view();
-        const quote_depth = b.quote_depth;
-        contentText(style, node, &view, &b.quote_depth, &w);
         const box = try b.newBox(if (display.box == .contents) .@"inline" else kindOf(display), node, style);
         box.pseudo = which;
         box.line = line;
@@ -1063,40 +1239,82 @@ pub const Builder = struct {
         if (outer != box) layerFlags(box, style, false, true);
         try b.attach(into, outer);
         try b.placed(outer);
-        if (w.len > 0) {
-            const run = try b.newBox(.text, node, style);
-            run.flags.anonymous = true;
-            run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
-            run.pseudo = which;
-            run.line = line;
-            if (view.waits) {
-                // Written again once the counters are known: it makes
-                // the first line, and no first letter is taken out of it
-                // or after it.
-                box.append(run);
-                try b.wait(run, style, node, view, quote_depth, false);
-                if (b.containerAt(b.open.len - 1)) |at| {
-                    b.endLetter(at);
-                    b.formLine(at);
-                }
-            } else if (box.kind == .@"inline") {
-                try b.addRun(box, run, line orelse style);
-            } else {
-                box.append(run);
-            }
+        // Its text, and the pictures between (`url()`, `image-set()`).
+        const g = style.generated;
+        const count: usize = if (g.content_items != null) g.content_count else 0;
+        var from: usize = 0;
+        for (0..count) |i| {
+            if (g.content_items.?[i].kind != .url) continue;
+            try b.contentRun(box, node, style, line, which, from, i);
+            try b.contentPicture(box, node, style, which, i);
+            from = i + 1;
         }
+        try b.contentRun(box, node, style, line, which, from, count);
         if (box.kind == .block or box.kind == .inline_block) try b.finish(box);
         if (outer != box) try b.finish(outer);
     }
+
+    /// The text of the items `from` to `to` of a `content` list, into
+    /// `box`; none where they write nothing.
+    fn contentRun(b: *Builder, box: *Box, node: *const Node, style: *const css.Style, line: ?*const css.Style, which: box_mod.Pseudo, from: usize, to: usize) Error!void {
+        var room: [1024]u8 = undefined;
+        var w = counters_mod.Writer{ .buffer = &room };
+        var view = b.counters.view();
+        const quote_depth = b.quote_depth;
+        contentText(style, node, &view, &b.quote_depth, &w, from, to);
+        if (w.len == 0) return;
+        const run = try b.newBox(.text, node, style);
+        run.flags.anonymous = true;
+        run.text = (b.pool.dupeZ(w.written()) orelse return error.OutOfMemory)[0..w.len];
+        run.pseudo = which;
+        run.line = line;
+        if (view.waits) {
+            // Written again once the counters are known: it makes the
+            // first line, and no first letter is taken out of it or
+            // after it.
+            box.append(run);
+            try b.wait(run, style, node, view, quote_depth, false, from, to);
+            if (b.containerAt(b.open.len - 1)) |at| {
+                b.endLetter(at);
+                b.formLine(at);
+            }
+        } else if (box.kind == .@"inline") {
+            try b.addRun(box, run, line orelse style);
+        } else {
+            box.append(run);
+        }
+    }
+
+    /// The picture of item `i` of a `content` list, into `box`: an
+    /// anonymous replaced box of it, inline; nothing where it cannot be
+    /// had. A gradient is not yet one.
+    fn contentPicture(b: *Builder, box: *Box, node: *const Node, style: *const css.Style, which: box_mod.Pseudo, i: usize) Error!void {
+        const chosen = contentImage(style, i) orelse return;
+        const p = b.pictures orelse return;
+        const address = mem.span(chosen.image.url orelse return);
+        if (address.len == 0) return;
+        const sheet: ?[]const u8 = if (chosen.image.base) |s| mem.span(s) else null;
+        const had = try p.find(address, sheet) orelse return;
+        const shown = try b.newBox(.inline_block, node, try b.plainStyle(style, 0));
+        shown.flags.anonymous = true;
+        shown.flags.replaced = true;
+        shown.pseudo = which;
+        shown.picture = had;
+        shown.density = chosen.density;
+        try b.attach(box, shown);
+        try b.placed(shown);
+    }
 };
 
-/// What a `content` list says, as text: strings, attributes, counters
-/// in `view` and quotes, `quote_depth` the quotes open; pictures are row
-/// 8's.
-fn contentText(style: *const css.Style, node: *const Node, view: *counters_mod.View, quote_depth: *u32, w: *counters_mod.Writer) void {
+/// What a `content` list says, as text, of its items `from` to `to`:
+/// strings, attributes, counters in `view` and quotes, `quote_depth` the
+/// quotes open; its pictures are boxes of their own.
+fn contentText(style: *const css.Style, node: *const Node, view: *counters_mod.View, quote_depth: *u32, w: *counters_mod.Writer, from: usize, to: usize) void {
     const g = style.generated;
     const items = g.content_items orelse return;
-    for (items[0..g.content_count]) |item| switch (item.kind) {
+    const end = @min(to, g.content_count);
+    if (from >= end) return;
+    for (items[from..end]) |item| switch (item.kind) {
         .string => w.write(mem.span(item.text)),
         .attr => if (tree.attributeValue(node, mem.span(item.text))) |v| w.write(v),
         .counter => counters_mod.format(mem.span(item.style), view.value(mem.span(item.text)), w),
@@ -1115,6 +1333,37 @@ fn contentText(style: *const css.Style, node: *const Node, view: *counters_mod.V
         .url => {},
     };
 }
+
+/// The picture of item `i` of a `content` list - `image-set()`'s
+/// choice - and its density; null where the item is no address.
+fn contentImage(style: *const css.Style, i: usize) ?sources.Chosen {
+    const e = style.effects;
+    const images = e.content_images orelse return null;
+    if (i >= e.content_image_count) return null;
+    const chosen = sources.ofImageSet(images[i]) orelse return null;
+    if (chosen.image.kind != .url) return null;
+    return chosen;
+}
+
+/// The first item of a `content` list that is a picture; null for none.
+fn firstPicture(style: *const css.Style) ?usize {
+    const g = style.generated;
+    const items = g.content_items orelse return null;
+    for (items[0..g.content_count], 0..) |item, i| {
+        if (item.kind == .url) return i;
+    }
+    return null;
+}
+
+/// The initial values of the groups an anonymous box does not inherit
+/// (`plainStyle`).
+const plain_box = css.Box{};
+const plain_edges = css.Edges{};
+const plain_position = css.Position{};
+const plain_background = css.Background{};
+const plain_shape = css.Shape{};
+const plain_generated = css.Generated{};
+const plain_layout = css.Layout{};
 
 /// A list item's marker where its `content` is `normal`: the string of
 /// its `list-style-type`, or `list-item` in that counter style.

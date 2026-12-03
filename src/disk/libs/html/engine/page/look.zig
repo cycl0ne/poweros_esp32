@@ -262,7 +262,7 @@ pub const standard =
     \\video { object-fit: contain; }
     \\/* A picture cut off at its content box, as the browsers have it
     \\   (CSS Overflow 3: overflow applies to replaced elements). */
-    \\img, video, canvas { overflow: clip; overflow-clip-margin: content-box; }
+    \\img, video, canvas, embed, object { overflow: clip; overflow-clip-margin: content-box; }
     \\
     \\/* 15.5.4 The details and summary elements */
     \\details, summary { display: block; }

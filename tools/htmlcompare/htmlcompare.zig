@@ -102,6 +102,7 @@ const style_ = @import("css");
 const module = @import("vector");
 const tt = @import("truetype");
 const pictures = @import("pictures");
+const svgdraw = @import("svgdraw");
 const shaping = @import("shaping");
 const css = sdk.css;
 const vector = sdk.vector;
@@ -1377,6 +1378,9 @@ const Context = struct {
     time: i32 = default_time,
     /// `--boxes`: the boxes of a page drawn printed.
     boxes: bool = false,
+    /// What SVG files named as pictures are drawn with, as svg.datatype
+    /// draws them (`tools/svgdraw`): the fonts of --fonts.
+    svg_sources: ?svgdraw.Sources = null,
 
     /// The file at `path`, from the top of the checkout.
     fn read(ctx: *Context, path: []const u8) ?[]u8 {
@@ -1427,13 +1431,24 @@ const Context = struct {
 
     fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size: *seam.Pictures.Size) ?*anyopaque {
         const ctx: *Context = @ptrCast(@alignCast(context));
+        // The directory an SVG file's own pictures are found from.
+        var directory: []const u8 = ctx.root;
+        var dir_room: [most_path * 2]u8 = undefined;
         const bytes = dataBytes(address) orelse blk: {
             var room: [most_path]u8 = undefined;
             const path = ctx.locate(address, base, &room) orelse return null;
+            directory = std.fmt.bufPrint(&dir_room, "{s}{s}", .{ ctx.root, dirOf(path) }) catch ctx.root;
             break :blk ctx.read(path) orelse return null;
         };
         defer gpa.free(bytes);
-        const picture = pictures.read(gpa, bytes) orelse return null;
+        // A PNG, GIF, JPEG or WebP; else an SVG file, drawn at its size.
+        const picture = pictures.read(gpa, bytes) orelse svg: {
+            if (ctx.svg_sources) |*sources| {
+                sources.directory = directory;
+                break :svg svgdraw.pictureOf(gpa, sources, bytes);
+            }
+            break :svg null;
+        } orelse return null;
         if (picture.width == 0 or picture.height == 0) {
             gpa.free(picture.rgba);
             return null;
@@ -3270,6 +3285,7 @@ pub fn main(init: std.process.Init) !void {
             write = true;
         } else try files.append(arena, arg);
     }
+    ctx.svg_sources = .{ .io = io, .fonts = fonts };
     if (summary) |list| {
         if (files.items.len != 1) fatal("usage: htmlcompare --summary LIST <directory of reports> [--write]", .{});
         return summarize(io, arena, list, files.items[0], write);

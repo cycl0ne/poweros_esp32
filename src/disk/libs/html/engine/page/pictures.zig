@@ -35,6 +35,20 @@ pub const Picture = struct {
         return .{ p.width, p.height };
     }
 
+    /// Its natural size as `sizeAs` gives it, had at `density` pixels of
+    /// the file to a CSS pixel (`srcset`'s, `image-set()`'s): divided
+    /// by it.
+    pub fn sizeAt(p: *const Picture, none: bool, density: f32) [2]i32 {
+        const size = p.sizeAs(none);
+        if (density == 1 or !(density > 0)) return size;
+        return .{ divided(size[0], density), divided(size[1], density) };
+    }
+
+    fn divided(side: i32, density: f32) i32 {
+        const v = @round(@as(f64, @floatFromInt(side)) / density);
+        return @intFromFloat(@max(0, @min(v, std.math.maxInt(i32) / 2)));
+    }
+
     /// How its pixels are turned as they are drawn: back to the file's
     /// under `image-orientation: none` (`none`), not at all (1)
     /// otherwise.

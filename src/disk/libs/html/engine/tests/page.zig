@@ -1710,6 +1710,52 @@ test "image-orientation: a picture stood up as its Exif says, or as the file has
     try testing.expectEqual(u(120), tiles[0].tile.height);
 }
 
+test "srcset, <picture>, image-set(), <object>, content and list-style-image: the picture chosen, at its density" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } img, object, div { display: block }</style>
+        \\<img id=one srcset="big.png 2x, wide.png 1x">
+        \\<img id=two srcset="big.png 2x">
+        \\<picture><source type="image/avif" srcset="square.png"><source media="(min-width: 1px)" srcset="square.png">
+        \\<source type="image/png" srcset="big.png 4x"><img id=three src="wide.png"></picture>
+        \\<object id=four data="square.png">words</object>
+        \\<object id=five data="missing.png" style="width: 50px">words</object>
+        \\<div id=six style="content: url(wide.png)">words</div>
+        \\<div id=seven style="height: 300px; background: image-set(url(big.png) 2x type('image/png'), url(wide.png) 1x type('image/jxl')) no-repeat"></div>
+        \\<ul style="margin: 0; padding-left: 60px"><li style="list-style-image: url(square.png)">item</li></ul>
+    , 1000, 2000);
+    defer laid.deinit();
+    // 1x of two; 2x alone, half its size; the third source - the first
+    // not of a type not known, nor with a query -, a quarter.
+    try expectRect(&laid, "one", .{ 0, 0, 120, 80 });
+    try expectRect(&laid, "two", .{ 0, 80, 500, 250 });
+    try expectRect(&laid, "three", .{ 0, 330, 250, 125 });
+    // An object of a picture shows it; one whose picture cannot be had
+    // what it holds.
+    try expectRect(&laid, "four", .{ 0, 455, 40, 40 });
+    const five = try laid.rectOf("five");
+    try testing.expectEqual(@as(i32, 50), five[2]);
+    try testing.expect(five[3] > 0 and five[3] < 40);
+    // `content` of a picture alone: replaced by it.
+    const six = try laid.rectOf("six");
+    try testing.expectEqual(@as(i32, 120), six[2]);
+    try testing.expectEqual(@as(i32, 80), six[3]);
+    // image-set()'s choice of a type known, at its density.
+    var tiles_room: [2]paint.Item = undefined;
+    const tiles = laid.tilesOf(&tiles_room);
+    try testing.expectEqual(@as(usize, 1), tiles.len);
+    try testing.expectEqual(HostPictures.handleOf("big.png"), tiles[0].picture);
+    try testing.expectEqual(u(500), tiles[0].tile.width);
+    try testing.expectEqual(u(250), tiles[0].tile.height);
+    // The marker's picture, outside: its right edge 7 pixels from the
+    // item's content.
+    var room: [8]paint.Item = undefined;
+    const pictures = laid.pictureItems(&room);
+    const marker = pictures[pictures.len - 1];
+    try testing.expectEqual(HostPictures.handleOf("square.png"), marker.picture);
+    try testing.expectEqual(u(60 - 7), marker.x + marker.width);
+}
+
 test "image-orientation: each of Exif's eight turns undone by the turn a picture is drawn with under none" {
     // A picture 3 by 2, each pixel its own number.
     const file = [6]u8{ 0, 1, 2, 3, 4, 5 };

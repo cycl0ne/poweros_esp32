@@ -351,6 +351,17 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     pictures.addImport("jpeg", svgcompare_jpeg);
     pictures.addImport("webp", svgcompare_webp);
     svgcompare.root_module.addImport("pictures", pictures);
+    // svg.datatype's drawing on the host, shared with htmlcompare.
+    const svgdraw = b.createModule(.{ .root_source_file = b.path("tools/svgdraw/svgdraw.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    svgdraw.addImport("sdk", sdk);
+    svgdraw.addImport("vector", svgcompare_vector);
+    svgdraw.addImport("svg", svgcompare_svg);
+    svgdraw.addImport("css", svgcompare_css);
+    svgdraw.addImport("truetype", svgcompare_truetype);
+    svgdraw.addImport("shaping", svgcompare_shaping);
+    svgdraw.addImport("pictures", pictures);
+    svgdraw.addImport("vectordirect", vectordirect);
+    svgcompare.root_module.addImport("svgdraw", svgdraw);
     const run_svgcompare = b.addRunArtifact(svgcompare);
     // Text in the disk's Liberation fonts, when scripts/fetch-fonts.sh
     // fetched them.
@@ -383,6 +394,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     htmlcompare.root_module.addImport("vectordirect", vectordirect);
     htmlcompare.root_module.addImport("truetype", svgcompare_truetype);
     htmlcompare.root_module.addImport("pictures", pictures);
+    htmlcompare.root_module.addImport("svgdraw", svgdraw);
     // truetypeshaping's bidirectional algorithm, html.library's levels.
     htmlcompare.root_module.addImport("shaping", svgcompare_shaping);
     const liberation: ?[]const u8 = if (fontsDir(b)) |dir| (if (hasFontSources(b, dir, liberation_dir)) b.pathJoin(&.{ dir, liberation_dir }) else null) else null;

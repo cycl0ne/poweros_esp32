@@ -264,8 +264,12 @@ pub const Box = struct {
     /// children: laid out beside the item's first line, or as the first
     /// of its inline content where it is inside.
     marker: ?*Box = null,
-    /// A replaced element's picture: an `<img>`'s, where it was had.
+    /// A replaced element's picture: an `<img>`'s, an `<embed>`'s or an
+    /// `<object>`'s, or the one `content` names, where it was had.
     picture: ?*const pictures.Picture = null,
+    /// The pixels of its file to a CSS pixel it is had at (`srcset`'s,
+    /// `image-set()`'s): its natural size is its file's divided by it.
+    density: f32 = 1,
     /// Floated, or positioned absolutely: out of the flow.
     out: Out = .none,
     /// A block put out of inline boxes (CSS 2's 9.2.1.1): the innermost

@@ -65,6 +65,7 @@ const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const pictures_mod = @import("pictures.zig");
+const sources = @import("sources.zig");
 const position = @import("position.zig");
 const fx_mod = @import("fx.zig");
 const shape_mod = @import("shape.zig");
@@ -1009,8 +1010,11 @@ pub const Painter = struct {
                 };
             }
         }.of;
-        for (list, 0..) |image, i| {
+        for (list, 0..) |given, i| {
             const at: u32 = @intCast(i);
+            // `image-set()`'s choice, at its density.
+            const chosen = sources.ofImageSet(given) orelse sources.Chosen{ .image = .{} };
+            const image = chosen.image;
             var layer = fx_mod.MaskLayer{
                 .tiles = .{ .x = 0, .y = 0 },
                 .composite = itemOf(css.MaskComposite, e.mask_composites, e.mask_composite_count, at, .add),
@@ -1029,7 +1033,7 @@ pub const Painter = struct {
                         const as_file = box.style.effects.image_orientation_none;
                         layer.tiles.picture = had.handle;
                         layer.tiles.turn = had.turnAs(as_file);
-                        natural = had.sizeAs(as_file);
+                        natural = had.sizeAt(as_file, chosen.density);
                     } else layer.none = true;
                 },
                 .gradient => if (image.gradient == null) {
@@ -1214,11 +1218,16 @@ pub const Painter = struct {
             }
             const mode = if (blends) blendOf(itemOf(css.BlendMode, e.background_blend_modes, e.background_blend_mode_count, at, .normal)) else vector.BLEND_NORMAL;
             if (mode != vector.BLEND_NORMAL) try p.openPlainGroup(box, own, mode);
-            const image = itemOf(css.Image, e.background_images, e.background_image_count, at, .{});
-            if (image.kind == .gradient) {
-                if (image.gradient) |g| try p.gradient(box, style, g, at, own, sides, whole, canvas, rounded);
-            } else if (p.pictures) |pictures| {
-                try p.picture(box, style, pictures, at, own, sides, whole, canvas);
+            // The layer's picture: `image-set()`'s choice; the address
+            // alone where the effects have none for it.
+            var image = itemOf(css.Image, e.background_images, e.background_image_count, at, .{});
+            if (image.kind == .none and bg.images != null) image = .{ .kind = .url, .url = bg.images.?[at].url, .base = bg.images.?[at].base };
+            if (sources.ofImageSet(image)) |chosen| {
+                if (chosen.image.kind == .gradient) {
+                    if (chosen.image.gradient) |g| try p.gradient(box, style, g, at, own, sides, whole, canvas, rounded);
+                } else if (chosen.image.kind == .url) {
+                    if (p.pictures) |pictures| try p.picture(box, style, pictures, at, chosen, own, sides, whole, canvas);
+                }
             }
             if (mode != vector.BLEND_NORMAL) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
         }
@@ -1319,9 +1328,9 @@ pub const Painter = struct {
     }
 
     /// The picture of a background's layer `i`, where it is had.
-    fn picture(p: *Painter, box: *const Box, style: *const css.Style, pictures: *pictures_mod.Pictures, i: u32, own: Area, sides: [4]bool, whole: Area, canvas: ?Area) Error!void {
+    fn picture(p: *Painter, box: *const Box, style: *const css.Style, pictures: *pictures_mod.Pictures, i: u32, chosen: sources.Chosen, own: Area, sides: [4]bool, whole: Area, canvas: ?Area) Error!void {
         const bg = style.background;
-        const image = bg.images.?[i];
+        const image = chosen.image;
         const address = mem.span(image.url orelse return);
         if (address.len == 0) return;
         const sheet: ?[]const u8 = if (image.base) |b| mem.span(b) else null;
@@ -1336,7 +1345,7 @@ pub const Painter = struct {
             whole.inner(box, all_sides, itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box));
         const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
         const as_file = style.effects.image_orientation_none;
-        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), had.sizeAs(as_file), room, repeat);
+        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), had.sizeAt(as_file, chosen.density), room, repeat);
         if (size[0] <= 0 or size[1] <= 0) return;
         const initial = css.LengthPercentage{ .kind = .percentage };
         const x = p.layout.length(itemOf(css.LengthPercentage, bg.positions_x, bg.position_x_count, i, initial), room.width - size[0]);
@@ -1961,7 +1970,9 @@ pub const Painter = struct {
     /// none, or its picture cannot be had: its borders are drawn then.
     fn borderImage(p: *Painter, box: *const Box, st: *const css.Style, own: Area, sides: [4]bool, whole: Area) Error!bool {
         const bi = &st.effects.border_image;
-        const image = bi.source;
+        // `image-set()`'s choice, at its density.
+        const chosen = sources.ofImageSet(bi.source) orelse return false;
+        const image = chosen.image;
         var had: ?*const pictures_mod.Picture = null;
         var g: ?*const css.Gradient = null;
         switch (image.kind) {
@@ -2006,7 +2017,7 @@ pub const Painter = struct {
         const as_file = st.effects.image_orientation_none;
         var size = [2]i32{ area.width, area.height };
         if (had) |h| {
-            const natural = h.sizeAs(as_file);
+            const natural = h.sizeAt(as_file, chosen.density);
             if (natural[0] > 0 and natural[1] > 0) size = natural;
         }
         // The slices, in the picture's pixels (64ths), none past its side.
@@ -2165,8 +2176,8 @@ pub const Painter = struct {
         const e = st.effects;
         var size = [2]i32{ w, h };
         const as_file = e.image_orientation_none;
-        const nw = shown.sizeAs(as_file)[0];
-        const nh = shown.sizeAs(as_file)[1];
+        const nw = shown.sizeAt(as_file, box.density)[0];
+        const nh = shown.sizeAt(as_file, box.density)[1];
         if (nw > 0 and nh > 0) {
             const natural = [2]i32{ nw, nh };
             const sx = @as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(nw));
@@ -2236,6 +2247,8 @@ pub const Painter = struct {
     fn markerOf(p: *Painter, item: *const Box, marker: *const Box, x: i32, y: i32) Error!void {
         if (item.flags.hidden) return;
         const run = marker.first orelse return;
+        // `list-style-image`'s picture.
+        if (run.picture != null) return p.replacedContent(run, x + marker.x + run.x, y + marker.y + run.y);
         const f = try p.layout.face(marker.style.font);
         try p.add(.{
             .kind = .text,
@@ -2821,7 +2834,7 @@ fn hasBackground(style: *const css.Style) bool {
     const e = style.effects;
     const images = e.background_images orelse return false;
     for (images[0..e.background_image_count]) |image| {
-        if (image.kind == .gradient) return true;
+        if (image.kind == .gradient or image.kind == .image_set) return true;
     }
     return false;
 }

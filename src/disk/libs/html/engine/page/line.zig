@@ -2825,12 +2825,35 @@ pub fn placeMarker(l: *Layout, item: *Box) Error!void {
     const marker = item.marker orelse return;
     if (!item.flags.marker_outside) return;
     const run = marker.first orelse return;
+    const content_start = item.border[left] + item.padding[left];
+    if (run.picture) |picture| {
+        // A picture - `list-style-image`'s, or the marker's `content` -:
+        // its natural size, its bottom on the first line's baseline;
+        // `list-style-image`'s 7 pixels from the text, as Blink sets it.
+        const size = picture.sizeAt(run.style.effects.image_orientation_none, run.density);
+        run.x = 0;
+        run.y = 0;
+        run.width = size[0];
+        run.height = size[1];
+        marker.width = size[0];
+        marker.height = size[1];
+        const offset = size[0] + if (marker.style.generated.content == .normal) 7 * seam.unit else 0;
+        marker.x = if (item.style.text.direction == .rtl) item.width - item.border[right] - item.padding[right] + offset - size[0] else content_start - offset;
+        // Without a line of its own, on the baseline of the empty line
+        // the marker makes, its strut's.
+        const baseline = item.first_baseline orelse blk: {
+            const strut = try l.face(item.style.font);
+            break :blk item.border[top] + item.padding[top] + verticalOf(l, item.style, strut).ascent;
+        };
+        marker.y = baseline - size[1];
+        marker.first_baseline = size[1];
+        return;
+    }
     const face = try l.face(marker.style.font);
     const spacing = spacingOf(l, marker.style);
     const w = l.fonts.width(face.font, run.text, spacing);
     const a = face.metrics.ascent;
     const symbol = marker.style.generated.content == .normal and marker.style.list.list_style_type.kind == .counter_style and counters.isSymbolic(mem.span(marker.style.list.list_style_type.name));
-    const content_start = item.border[left] + item.padding[left];
     const offset: i32 = if (symbol) (@divTrunc(@divTrunc(a, seam.unit) * 2, 3) + 8) * seam.unit else w;
     marker.width = w;
     marker.height = a + face.metrics.descent;

@@ -358,6 +358,12 @@ html.library/SetNodeState
 	through the glyphs and decoration lines of the box's text alone,
 	and layers that blend (`background-blend-mode`) blend with those
 	under them within the box's background, both on layers too.
+	The pictures are those the page chooses (since 1.4): of an
+	`<img>`'s `srcset` and the `<source>`s of its `<picture>`, and of an
+	`image-set()`, the one for a screen of a dot a pixel, shown its
+	file's size over its density; an `<object>`'s, an `<embed>`'s, a
+	`<video>`'s poster, `content`'s and `list-style-image`'s too, and an
+	SVG file drawn by svg.datatype.
 	A colour that is not opaque - `rgba()`, a `transparent` mixed in -
 	is laid over what is drawn beneath it. Text marked with `MarkPage`
 	(since 1.2) is drawn in its marked colours over its marked ground.

@@ -239,7 +239,9 @@ pub const Sizes = struct { min: i32 = 0, max: i32 = 0 };
 /// block's width.
 pub fn resolveEdges(l: *Layout, box: *Box, cb_width: i32) void {
     const none: box_mod.Sides = .{ 0, 0, 0, 0 };
-    if (box.flags.anonymous) {
+    // An anonymous picture - a marker's, generated content's - has a
+    // style of its own (`plainStyle`): its marker's margin.
+    if (box.flags.anonymous and !box.flags.replaced) {
         box.margin = none;
         box.border = none;
         box.padding = none;
@@ -518,7 +520,7 @@ fn naturalOf(box: *const Box) Natural {
     if (box.picture) |p| {
         n.defaults = true;
         // The file's own under `image-orientation: none`.
-        const size = p.sizeAs(box.style.effects.image_orientation_none);
+        const size = p.sizeAt(box.style.effects.image_orientation_none, box.density);
         if (size[0] > 0) n.width = size[0];
         if (size[1] > 0) n.height = size[1];
     } else if (box.node) |node| {

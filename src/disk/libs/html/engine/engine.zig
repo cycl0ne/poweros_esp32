@@ -63,6 +63,7 @@ test {
     _ = @import("page/counters.zig");
     _ = @import("page/wrap.zig");
     _ = @import("page/fx.zig");
+    _ = @import("page/sources.zig");
     _ = @import("page/build.zig");
     _ = @import("tests/page.zig");
 }
