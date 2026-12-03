@@ -22,9 +22,30 @@ pub const Picture = struct {
     /// What the seam made of it: what draws it.
     handle: *anyopaque,
     /// Its natural size, in 64ths of a pixel; 0 for a side it has none
-    /// of.
+    /// of. As it stands up: turned as its Exif says (`orientation`).
     width: i32,
     height: i32,
+    /// How its pixels were turned from the file's, Exif's 1 to 8.
+    orientation: u8 = 1,
+
+    /// Its natural size as shown: the file's own under
+    /// `image-orientation: none` (`none`), standing up otherwise.
+    pub fn sizeAs(p: *const Picture, none: bool) [2]i32 {
+        if (none and p.orientation >= 5) return .{ p.height, p.width };
+        return .{ p.width, p.height };
+    }
+
+    /// How its pixels are turned as they are drawn: back to the file's
+    /// under `image-orientation: none` (`none`), not at all (1)
+    /// otherwise.
+    pub fn turnAs(p: *const Picture, none: bool) u8 {
+        if (!none) return 1;
+        return switch (p.orientation) {
+            6 => 8,
+            8 => 6,
+            else => |o| o,
+        };
+    }
 };
 
 const Kept = struct {
@@ -66,7 +87,7 @@ pub const Pictures = struct {
         const s = p.seam orelse return null;
         var size = seam.Pictures.Size{};
         const handle = s.vtable.open(s.context, address, sheet orelse p.base, &size) orelse return null;
-        k.picture = .{ .handle = handle, .width = @max(0, size.width), .height = @max(0, size.height) };
+        k.picture = .{ .handle = handle, .width = @max(0, size.width), .height = @max(0, size.height), .orientation = if (size.orientation >= 1 and size.orientation <= 8) size.orientation else 1 };
         return &k.picture.?;
     }
 

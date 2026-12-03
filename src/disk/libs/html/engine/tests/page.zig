@@ -16,6 +16,7 @@ const seam = @import("../page/seam.zig");
 const page_mod = @import("../page/page.zig");
 const box_mod = @import("../page/box.zig");
 const paint = @import("../page/paint.zig");
+const pictures_mod = @import("../page/pictures.zig");
 const look = @import("../page/look.zig");
 
 const Box = box_mod.Box;
@@ -154,11 +155,13 @@ pub const HostPictures = struct {
 
     const Asked = struct { address: []const u8, base: ?[]const u8 };
 
-    const Known = struct { address: []const u8, width: i32, height: i32 };
+    const Known = struct { address: []const u8, width: i32, height: i32, orientation: u8 = 1 };
     const known = [_]Known{
         .{ .address = "wide.png", .width = 120, .height = 80 },
         .{ .address = "square.png", .width = 40, .height = 40 },
         .{ .address = "big.png", .width = 1000, .height = 500 },
+        // 80 by 120 in the file, turned a quarter clockwise to stand up.
+        .{ .address = "turned.jpg", .width = 120, .height = 80, .orientation = 6 },
     };
 
     pub fn pictures(h: *HostPictures) seam.Pictures {
@@ -172,7 +175,7 @@ pub const HostPictures = struct {
         h.base = base;
         for (&known) |*k| {
             if (!mem.eql(u8, k.address, address)) continue;
-            size.* = .{ .width = k.width * seam.unit, .height = k.height * seam.unit };
+            size.* = .{ .width = k.width * seam.unit, .height = k.height * seam.unit, .orientation = k.orientation };
             h.made += 1;
             return @ptrCast(@constCast(k));
         }
@@ -1598,6 +1601,56 @@ test "pictures: at their natural size on the baseline, a side from the other by 
     try laid.page.layOut(300, 600);
     try testing.expectEqual(@as(usize, 2), laid.pictures.asked);
     try expectRect(&laid, "m", .{ 0, 217, 100, 50 });
+}
+
+test "image-orientation: a picture stood up as its Exif says, or as the file has it under none - its sides swapped, turned back as drawn" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } img { display: block }</style>
+        \\<img id=up src="turned.jpg">
+        \\<img id=file src="turned.jpg" style="image-orientation: none">
+        \\<div style="height: 200px; background: url(turned.jpg) no-repeat; image-orientation: none"></div>
+    , 400, 600);
+    defer laid.deinit();
+    try expectRect(&laid, "up", .{ 0, 0, 120, 80 });
+    try expectRect(&laid, "file", .{ 0, 80, 80, 120 });
+    var room: [4]paint.Item = undefined;
+    const items = laid.pictureItems(&room);
+    try testing.expectEqual(@as(usize, 2), items.len);
+    try testing.expectEqual(@as(u8, 1), items[0].turn);
+    // Turned a quarter clockwise to stand up: a quarter the other way
+    // back.
+    try testing.expectEqual(@as(u8, 8), items[1].turn);
+    try testing.expectEqual(u(80), items[1].width);
+    var tiles_room: [2]paint.Item = undefined;
+    const tiles = laid.tilesOf(&tiles_room);
+    try testing.expectEqual(@as(usize, 1), tiles.len);
+    try testing.expectEqual(@as(u8, 8), tiles[0].turn);
+    try testing.expectEqual(u(80), tiles[0].tile.width);
+    try testing.expectEqual(u(120), tiles[0].tile.height);
+}
+
+test "image-orientation: each of Exif's eight turns undone by the turn a picture is drawn with under none" {
+    // A picture 3 by 2, each pixel its own number.
+    const file = [6]u8{ 0, 1, 2, 3, 4, 5 };
+    for (1..9) |o| {
+        const orientation: u8 = @intCast(o);
+        const across: u32 = if (orientation >= 5) 2 else 3;
+        const down: u32 = if (orientation >= 5) 3 else 2;
+        var up: [6]u8 = undefined;
+        for (0..down) |y| for (0..across) |x| {
+            const at = seam.turnedFrom(orientation, 3, 2, @intCast(x), @intCast(y));
+            up[y * across + x] = file[at[1] * 3 + at[0]];
+        };
+        const picture = pictures_mod.Picture{ .handle = undefined, .width = @intCast(across), .height = @intCast(down), .orientation = orientation };
+        try testing.expectEqual([2]i32{ 3, 2 }, picture.sizeAs(true));
+        const back = picture.turnAs(true);
+        for (0..2) |y| for (0..3) |x| {
+            const at = seam.turnedFrom(back, across, down, @intCast(x), @intCast(y));
+            try testing.expectEqual(file[y * 3 + x], up[at[1] * across + at[0]]);
+        };
+        try testing.expectEqual(@as(u8, 1), picture.turnAs(false));
+    }
 }
 
 test "pictures that cannot be had: the alt text inline, else a box of the size given, else nothing" {

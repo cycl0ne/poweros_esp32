@@ -54,7 +54,11 @@ comptime {
 /// beside them. A picture is scaled to fill its box inside its border
 /// and padding, mixed over what is drawn beneath it where it is not
 /// opaque; smooth, unless the page asks for its pixels kept whole
-/// (`image-rendering: pixelated` or `crisp-edges`). A background's
+/// (`image-rendering: pixelated` or `crisp-edges`); stood up as its
+/// Exif says the camera was held, as datatypes.library stands it up,
+/// or as the file has it under `image-orientation: none` - a copy
+/// turned back, made the first time it is drawn so; a background's and
+/// a mask's pictures too (since 1.4). A background's
 /// pictures are drawn as its colour is, under the borders: each copy
 /// of one scaled to the size `background-size` gives it, as often as
 /// `background-repeat` says, within the box `background-clip` names -
@@ -362,7 +366,9 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
             .picture => {
                 if (right <= cull.min_x or left >= cull.max_x or bottom <= cull.min_y or top >= cull.max_y) continue;
                 const handle = item.picture orelse continue;
-                const picture: *const _page.Picture = @ptrCast(@alignCast(handle));
+                const held: *_page.Picture = @ptrCast(@alignCast(handle));
+                // As it stands up, or turned back (`image-orientation`).
+                const picture = held.viewAs(h, item.turn) orelse continue;
                 const smooth_tags = [_]utility.TagItem{
                     .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(item.smooth) },
                     .{},
@@ -377,7 +383,8 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
             .tiles => {
                 if (right <= cull.min_x or left >= cull.max_x or bottom <= cull.min_y or top >= cull.max_y) continue;
                 const handle = item.picture orelse continue;
-                const picture: *const _page.Picture = @ptrCast(@alignCast(handle));
+                const held: *_page.Picture = @ptrCast(@alignCast(handle));
+                const picture = held.viewAs(h, item.turn) orelse continue;
                 // Its painting area, within what is drawn.
                 const painted = graphics.Rect{
                     .min_x = @max(current.min_x, ox + left),
@@ -460,7 +467,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 const height: u32 = @intCast(dest.max_y - dest.min_y);
                 const layer = Layer.make(e, width, height) orelse continue;
                 defer layer.free(e);
-                fx.draw(e.vb, layer.canvas, path, &h.page.fx, Images{}, h.page.fx.effects.items()[item.effect], @floatFromInt(dest.min_x - (ox + left)), @floatFromInt(dest.min_y - (oy + top)), width, height);
+                fx.draw(e.vb, layer.canvas, path, &h.page.fx, Images{ .h = h }, h.page.fx.effects.items()[item.effect], @floatFromInt(dest.min_x - (ox + left)), @floatFromInt(dest.min_y - (oy + top)), width, height);
                 layer.lay(e, to, &dest);
             },
             // A group: what follows drawn on a layer of its own - as much
@@ -574,13 +581,13 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                             .{},
                         }) orelse continue;
                         defer e.vb.DisposeCanvas(canvas);
-                        fx.drawGroup(e.vb, canvas, path, &h.page.fx, Images{}, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch, @floatFromInt(o.source[0]), @floatFromInt(o.source[1]), group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+                        fx.drawGroup(e.vb, canvas, path, &h.page.fx, Images{ .h = h }, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch, @floatFromInt(o.source[0]), @floatFromInt(o.source[1]), group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
                         continue;
                     }
                 }
                 const layer = Layer.make(e, width, height) orelse continue;
                 defer layer.free(e);
-                fx.drawGroup(e.vb, layer.canvas, path, &h.page.fx, Images{}, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch, @floatFromInt(o.source[0]), @floatFromInt(o.source[1]), group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+                fx.drawGroup(e.vb, layer.canvas, path, &h.page.fx, Images{ .h = h }, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch, @floatFromInt(o.source[0]), @floatFromInt(o.source[1]), group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
                 const r = graphics.Rect{ .min_x = ox + o.left + dest[0], .min_y = oy + o.top + dest[1], .max_x = ox + o.left + dest[2], .max_y = oy + o.top + dest[3] };
                 layer.lay(e, to, &r);
             },
@@ -607,8 +614,11 @@ fn reachOf(left: i32, top: i32, width: i32, height: i32) fx.Span {
 /// A picture's pixels for vector.library - a mask's -, as
 /// datatypes.library made them.
 const Images = struct {
-    pub fn pixelsOf(_: Images, handle: *anyopaque) ?fx.Image {
-        const picture: *const _page.Picture = @ptrCast(@alignCast(handle));
+    h: *_page.Held,
+
+    pub fn pixelsOf(i: Images, handle: *anyopaque, turn: u8) ?fx.Image {
+        const held: *_page.Picture = @ptrCast(@alignCast(handle));
+        const picture = held.viewAs(i.h, turn) orelse return null;
         if (picture.width == 0 or picture.height == 0) return null;
         return .{ .pens = @ptrCast(@alignCast(picture.pixels)), .width = picture.width, .height = picture.height, .bytes_per_row = picture.pitch };
     }

@@ -429,7 +429,11 @@ boxes, the text, its decorations, the pictures -, a list's markers
 beside them. A picture is scaled to fill its box inside its border
 and padding, mixed over what is drawn beneath it where it is not
 opaque; smooth, unless the page asks for its pixels kept whole
-(`image-rendering: pixelated` or `crisp-edges`). A background's
+(`image-rendering: pixelated` or `crisp-edges`); stood up as its
+Exif says the camera was held, as datatypes.library stands it up,
+or as the file has it under `image-orientation: none` - a copy
+turned back, made the first time it is drawn so; a background's and
+a mask's pictures too (since 1.4). A background's
 pictures are drawn as its colour is, under the borders: each copy
 of one scaled to the size `background-size` gives it, as often as
 `background-repeat` says, within the box `background-clip` names -

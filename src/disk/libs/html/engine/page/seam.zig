@@ -146,8 +146,10 @@ pub const Pictures = struct {
     vtable: *const VTable,
 
     /// A picture's natural size, in 64ths of a pixel: 0 for a side it
-    /// has none of.
-    pub const Size = struct { width: i32 = 0, height: i32 = 0 };
+    /// has none of; and how its pixels were turned from the file's to
+    /// stand up as its Exif says (`PDTA_Orientation`, 1 to 8): 1 as the
+    /// file has them.
+    pub const Size = struct { width: i32 = 0, height: i32 = 0, orientation: u8 = 1 };
 
     pub const VTable = struct {
         /// The picture at `address` - read against the page's own
@@ -158,6 +160,26 @@ pub const Pictures = struct {
         close: *const fn (context: *anyopaque, picture: *anyopaque) void,
     };
 };
+
+/// Where in a picture `width` by `height` the pixel at (`x`, `y`) of it
+/// turned by Exif's `orientation` comes from, as picture.datatype turns
+/// one to stand up: 2 mirrored across, 3 turned half round, 4 mirrored
+/// down, 5 mirrored along its diagonal, 6 turned a quarter clockwise, 7
+/// along the other diagonal, 8 a quarter the other way - from 5 on
+/// `height` wide and `width` tall. What a host turns a picture's pixels
+/// by for `Item.turn`.
+pub fn turnedFrom(orientation: u8, width: u32, height: u32, x: u32, y: u32) [2]u32 {
+    return switch (orientation) {
+        2 => .{ width - 1 - x, y },
+        3 => .{ width - 1 - x, height - 1 - y },
+        4 => .{ x, height - 1 - y },
+        5 => .{ y, x },
+        6 => .{ y, height - 1 - x },
+        7 => .{ width - 1 - y, height - 1 - x },
+        8 => .{ width - 1 - y, x },
+        else => .{ x, y },
+    };
+}
 
 /// What a cascade is made with: the viewport in CSS pixels, the screen.
 pub const Settings = struct {

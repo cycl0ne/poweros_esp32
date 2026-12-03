@@ -2,8 +2,9 @@
 //! Pictures for the host tools that compare drawings - svgcompare's and
 //! htmlcompare's: a PNG, a GIF, a JPEG or a WebP read as the disk's
 //! datatypes read them, with their own code (classes/datatypes/), into
-//! bytes of red, green, blue and coverage; and a PNG written of such
-//! bytes, to be looked at.
+//! bytes of red, green, blue and coverage, stood up as its Exif says
+//! the camera was held, as picture.datatype 1.2 stands it up; and a PNG
+//! written of such bytes, to be looked at.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -19,12 +20,106 @@ pub const Picture = struct {
     width: u32,
     height: u32,
     rgba: []u8,
+    /// How its pixels were turned from the file's: Exif's orientation,
+    /// 1 where they are as the file has them (`PDTA_Orientation`).
+    orientation: u32 = 1,
 };
 
-/// The picture `bytes` are, whichever of the four they are; null for
-/// none of them.
+/// The picture `bytes` are, whichever of the four they are, stood up as
+/// its Exif says; null for none of them.
 pub fn read(gpa: std.mem.Allocator, bytes: []const u8) ?Picture {
-    return readPng(gpa, bytes) catch readGif(gpa, bytes) catch readJpeg(gpa, bytes) catch readWebp(gpa, bytes) catch null;
+    var picture = readPng(gpa, bytes) catch readGif(gpa, bytes) catch readJpeg(gpa, bytes) catch readWebp(gpa, bytes) catch return null;
+    const orientation = orientationOf(bytes);
+    if (orientation > 1) {
+        if (turned(gpa, picture, orientation)) |up| {
+            gpa.free(picture.rgba);
+            picture = up;
+            picture.orientation = orientation;
+        }
+    }
+    return picture;
+}
+
+/// Exif's orientation in a JPEG's `APP1`, a PNG's `eXIf` or a WebP's
+/// `EXIF`, as the datatypes read it; 1 for none.
+pub fn orientationOf(bytes: []const u8) u32 {
+    if (jpeg.exifOf(bytes)) |tiff| return sdk.datatypes.exif.orientation(tiff);
+    if (webp.exifOf(bytes)) |tiff| return sdk.datatypes.exif.orientation(tiff);
+    // A PNG's before its pixels alone, an `eXIf` before a text chunk's
+    // raw profile (png.datatype 1.6's).
+    var walk = decode.Walk.start(bytes) catch return 1;
+    var profile: ?u32 = null;
+    while (walk.next() catch return 1) |chunk| switch (chunk.id) {
+        decode.ID_EXIF => return sdk.datatypes.exif.orientation(chunk.data),
+        decode.ID_TEXT, decode.ID_ZTXT, decode.ID_ITXT => if (profile == null) {
+            profile = profileOrientation(chunk);
+        },
+        decode.ID_IDAT, decode.ID_IEND => break,
+        else => {},
+    };
+    return profile orelse 1;
+}
+
+/// The orientation in a PNG text chunk's Exif raw profile, its start
+/// unpacked with std's inflate; null for a chunk that holds none.
+fn profileOrientation(chunk: decode.Chunk) ?u32 {
+    const text = decode.textOf(chunk) orelse return null;
+    if (!decode.isExifProfile(text.keyword)) return null;
+    var unpacked: [768]u8 = undefined;
+    var words: []const u8 = text.words;
+    if (text.zlib) {
+        var reader: Io.Reader = .fixed(text.words);
+        var window: [std.compress.flate.max_window_len]u8 = undefined;
+        var unpacker: std.compress.flate.Decompress = .init(&reader, .zlib, &window);
+        const got = unpacker.reader.readSliceShort(&unpacked) catch 0;
+        words = unpacked[0..got];
+    }
+    var bytes: [320]u8 = undefined;
+    return sdk.datatypes.exif.orientation(decode.rawProfile(words, &bytes));
+}
+
+/// A copy of `picture` turned as Exif's `orientation` turns a photo to
+/// stand up (picture.datatype's `turnedFrom`): from 5 on, its width and
+/// height change places. Null without the memory.
+pub fn turned(gpa: std.mem.Allocator, picture: Picture, orientation: u32) ?Picture {
+    const w = picture.width;
+    const h = picture.height;
+    const across = if (orientation >= 5) h else w;
+    const down = if (orientation >= 5) w else h;
+    const rgba = gpa.alloc(u8, @as(usize, across) * down * 4) catch return null;
+    for (0..down) |y| {
+        for (0..across) |x| {
+            const at = turnedFrom(orientation, w, h, @intCast(x), @intCast(y));
+            const from = (@as(usize, at[1]) * w + at[0]) * 4;
+            @memcpy(rgba[(y * across + x) * 4 ..][0..4], picture.rgba[from..][0..4]);
+        }
+    }
+    return .{ .width = across, .height = down, .rgba = rgba, .orientation = picture.orientation };
+}
+
+/// Where in a picture `width` by `height` the pixel at (`x`, `y`) of it
+/// turned by `orientation` comes from (picture.datatype's `turnedFrom`).
+fn turnedFrom(orientation: u32, width: u32, height: u32, x: u32, y: u32) [2]u32 {
+    return switch (orientation) {
+        2 => .{ width - 1 - x, y },
+        3 => .{ width - 1 - x, height - 1 - y },
+        4 => .{ x, height - 1 - y },
+        5 => .{ y, x },
+        6 => .{ y, height - 1 - x },
+        7 => .{ width - 1 - y, height - 1 - x },
+        8 => .{ width - 1 - y, x },
+        else => .{ x, y },
+    };
+}
+
+/// The orientation that turns a picture turned by `orientation` back:
+/// a quarter turn's the other way, the rest their own.
+pub fn undoing(orientation: u32) u32 {
+    return switch (orientation) {
+        6 => 8,
+        8 => 6,
+        else => orientation,
+    };
 }
 
 /// A GIF's first picture on its screen, what it leaves clear clear.

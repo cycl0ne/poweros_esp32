@@ -291,6 +291,8 @@ pub const Tiles = struct {
     picture: ?*anyopaque = null,
     width: f32 = 0,
     height: f32 = 0,
+    /// How the picture's pixels are turned (`Item.turn`).
+    turn: u8 = 1,
     x: f32,
     y: f32,
     step_x: f32 = 0,
@@ -303,7 +305,7 @@ pub const Tiles = struct {
 };
 
 /// A picture's pixels, as its drawer keeps them: what `images.pixelsOf`
-/// gives for a picture's handle.
+/// gives for a picture's handle, turned as `Item.turn` says.
 pub const Image = struct {
     pens: [*]const Pen,
     width: u32,
@@ -695,7 +697,7 @@ pub fn drawTiles(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store:
 fn tilesThrough(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, images: anytype, t: Tiles, to_canvas: vector.Matrix, seen: [4]f32) void {
     const size = t.size();
     if (size[0] <= 0 or size[1] <= 0) return;
-    const image: ?Image = if (t.picture) |handle| images.pixelsOf(handle) orelse return else null;
+    const image: ?Image = if (t.picture) |handle| images.pixelsOf(handle, t.turn) orelse return else null;
     var clipped = false;
     if (t.clip) |c| {
         vb.ClearPath(path);

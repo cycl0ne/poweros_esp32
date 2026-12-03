@@ -157,6 +157,10 @@ pub const Item = struct {
     spacing: seam.Spacing = .{},
     picture: ?*anyopaque = null,
     smooth: bool = true,
+    /// How the picture's pixels are turned as they are drawn, Exif's 1
+    /// to 8 (`image-orientation: none` turning them back to the file's);
+    /// 1 not at all.
+    turn: u8 = 1,
     tile: Tile = .{},
     /// A run of a page's text: the lines it is on, and the fragment of
     /// them it draws - what a mark (`MarkPage`) is found in. Null for a
@@ -978,8 +982,10 @@ pub const Painter = struct {
                     if (address.len == 0) {
                         layer.none = true;
                     } else if (try pictures.find(address, sheet)) |had| {
+                        const as_file = box.style.effects.image_orientation_none;
                         layer.tiles.picture = had.handle;
-                        natural = .{ had.width, had.height };
+                        layer.tiles.turn = had.turnAs(as_file);
+                        natural = had.sizeAs(as_file);
                     } else layer.none = true;
                 },
                 .gradient => if (image.gradient == null) {
@@ -1204,7 +1210,8 @@ pub const Painter = struct {
         else
             whole.inner(box, all_sides, itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box));
         const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
-        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), .{ had.width, had.height }, room, repeat);
+        const as_file = style.effects.image_orientation_none;
+        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), had.sizeAs(as_file), room, repeat);
         if (size[0] <= 0 or size[1] <= 0) return;
         const initial = css.LengthPercentage{ .kind = .percentage };
         const x = p.layout.length(itemOf(css.LengthPercentage, bg.positions_x, bg.position_x_count, i, initial), room.width - size[0]);
@@ -1220,6 +1227,7 @@ pub const Painter = struct {
             .height = clip.height,
             .picture = had.handle,
             .smooth = smoothOf(style),
+            .turn = had.turnAs(as_file),
             .tile = .{ .x = across[0], .y = down[0], .width = size[0], .height = size[1], .step_x = across[1], .step_y = down[1] },
         });
     }
@@ -1862,8 +1870,9 @@ pub const Painter = struct {
         const st = box.style;
         const e = st.effects;
         var size = [2]i32{ w, h };
-        const nw = shown.width;
-        const nh = shown.height;
+        const as_file = e.image_orientation_none;
+        const nw = shown.sizeAs(as_file)[0];
+        const nh = shown.sizeAs(as_file)[1];
         if (nw > 0 and nh > 0) {
             const natural = [2]i32{ nw, nh };
             const sx = @as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(nw));
@@ -1924,6 +1933,7 @@ pub const Painter = struct {
             .height = size[1],
             .picture = shown.handle,
             .smooth = smoothOf(st),
+            .turn = shown.turnAs(as_file),
         });
         if (rounded) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
         if (clipped) try p.popClip(box);

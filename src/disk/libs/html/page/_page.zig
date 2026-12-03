@@ -877,6 +877,41 @@ pub const Picture = struct {
     /// datatypes.library shrank it to fit memory.
     width: u32,
     height: u32,
+    /// How datatypes.library turned its pixels from the file's to stand
+    /// up (`PDTA_Orientation`, Exif's 1 to 8).
+    orientation: u8 = 1,
+    /// A copy turned by `turned_as`, made the first time it is drawn so
+    /// (`image-orientation: none`, since 1.4).
+    turned: ?[]u32 = null,
+    turned_as: u8 = 1,
+
+    pub const View = struct { pixels: [*]const u8, pitch: u32, width: u32, height: u32 };
+
+    /// Its pixels turned by Exif's `turn`: as kept for 1, otherwise the
+    /// turned copy, made now where it is not yet; null without the
+    /// memory for it.
+    pub fn viewAs(p: *Picture, h: *Held, turn: u8) ?View {
+        if (turn <= 1 or turn > 8) return .{ .pixels = p.pixels, .pitch = p.pitch, .width = p.width, .height = p.height };
+        const across = if (turn >= 5) p.height else p.width;
+        const down = if (turn >= 5) p.width else p.height;
+        if (p.turned == null or p.turned_as != turn) {
+            const memory = _base.memoryOf(h.hb);
+            if (p.turned) |old| memory.free(u32, old);
+            p.turned = null;
+            const copy = memory.alloc(u32, @as(usize, across) * down) orelse return null;
+            const from: [*]const u32 = @ptrCast(@alignCast(p.pixels));
+            const row = p.pitch / 4;
+            for (0..down) |y| {
+                for (0..across) |x| {
+                    const at = seam.turnedFrom(turn, p.width, p.height, @intCast(x), @intCast(y));
+                    copy[y * across + x] = from[@as(usize, at[1]) * row + at[0]];
+                }
+            }
+            p.turned = copy;
+            p.turned_as = turn;
+        }
+        return .{ .pixels = @ptrCast(p.turned.?.ptr), .pitch = across * 4, .width = across, .height = down };
+    }
 };
 
 /// The picture seam: a picture the page names fetched through the
@@ -922,7 +957,9 @@ fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size
     var pitch: usize = 0;
     var source_width: usize = 0;
     var source_height: usize = 0;
+    var orientation: usize = 1;
     const get_tags = [_]utility.TagItem{
+        .{ .tag = pic.PDTA_Orientation, .data = @intFromPtr(&orientation) },
         .{ .tag = pic.PDTA_BitMapHeader, .data = @intFromPtr(&header) },
         .{ .tag = pic.PDTA_Pixels, .data = @intFromPtr(&pixels_at) },
         .{ .tag = pic.PDTA_BytesPerRow, .data = @intFromPtr(&pitch) },
@@ -942,6 +979,7 @@ fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size
             .pitch = @intCast(pitch),
             .width = kept.width,
             .height = kept.height,
+            .orientation = if (orientation >= 1 and orientation <= 8) @intCast(orientation) else 1,
         };
         break :made p;
     } orelse {
@@ -951,7 +989,7 @@ fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size
     // Its natural size is the file's, a CSS pixel for each of its own.
     const w: i32 = @intCast(@min(if (source_width != 0) source_width else picture.width, 1 << 20));
     const ht: i32 = @intCast(@min(if (source_height != 0) source_height else picture.height, 1 << 20));
-    size.* = .{ .width = w * seam.unit, .height = ht * seam.unit };
+    size.* = .{ .width = w * seam.unit, .height = ht * seam.unit, .orientation = picture.orientation };
     return picture;
 }
 
@@ -959,6 +997,7 @@ fn closePicture(context: *anyopaque, handle: *anyopaque) void {
     const h: *Held = @ptrCast(@alignCast(context));
     const picture: *Picture = @ptrCast(@alignCast(handle));
     if (h.dt) |dt| dt.DisposeDTObject(picture.object);
+    if (picture.turned) |copy| _base.memoryOf(h.hb).free(u32, copy);
     _base.memoryOf(h.hb).destroy(Picture, picture);
 }
 

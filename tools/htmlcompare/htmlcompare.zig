@@ -1054,11 +1054,11 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
             },
             .picture => {
                 const handle = item.picture orelse continue;
-                r.scaled(@ptrCast(@alignCast(handle)), left, top, right, bottom, item.smooth);
+                r.scaled(turnedPicture(handle, item.turn) orelse continue, left, top, right, bottom, item.smooth);
             },
             .tiles => {
                 const handle = item.picture orelse continue;
-                r.tiled(@ptrCast(@alignCast(handle)), left, top, right, bottom, item.tile, item.smooth);
+                r.tiled(turnedPicture(handle, item.turn) orelse continue, left, top, right, bottom, item.tile, item.smooth);
             },
             .clip => r.pushClip(left, top, right, bottom),
             .unclip => r.popClip(),
@@ -1255,30 +1255,50 @@ const Layer = struct {
     }
 };
 
+/// The pictures drawn turned (`image-orientation: none`), each copy made
+/// the first time it is drawn.
+const TurnedCopy = struct { handle: *anyopaque, turn: u8, picture: pictures.Picture };
+var turned_copies: std.ArrayList(TurnedCopy) = .empty;
+
+/// The picture `handle` as an item draws it, turned by `turn`.
+fn turnedPicture(handle: *anyopaque, turn: u8) ?*const pictures.Picture {
+    const picture: *const pictures.Picture = @ptrCast(@alignCast(handle));
+    if (turn <= 1) return picture;
+    for (turned_copies.items) |*t| {
+        if (t.handle == handle and t.turn == turn) return &t.picture;
+    }
+    const copy = pictures.turned(gpa, picture.*, turn) orelse return null;
+    turned_copies.append(gpa, .{ .handle = handle, .turn = turn, .picture = copy }) catch {
+        gpa.free(copy.rgba);
+        return null;
+    };
+    return &turned_copies.items[turned_copies.items.len - 1].picture;
+}
+
 /// Pictures' pixels as pens, for vector's module (a mask's): made the
 /// first time each is asked for.
 const Images = struct {
     made: std.ArrayList(Made) = .empty,
 
-    const Made = struct { handle: *anyopaque, pens: []u32, width: u32, height: u32 };
+    const Made = struct { handle: *anyopaque, turn: u8, pens: []u32, width: u32, height: u32 };
 
     fn deinit(i: *Images) void {
         for (i.made.items) |m| gpa.free(m.pens);
         i.made.deinit(gpa);
     }
 
-    pub fn pixelsOf(i: *Images, handle: *anyopaque) ?effects.Image {
+    pub fn pixelsOf(i: *Images, handle: *anyopaque, turn: u8) ?effects.Image {
         for (i.made.items) |m| {
-            if (m.handle == handle) return .{ .pens = m.pens.ptr, .width = m.width, .height = m.height, .bytes_per_row = m.width * 4 };
+            if (m.handle == handle and m.turn == turn) return .{ .pens = m.pens.ptr, .width = m.width, .height = m.height, .bytes_per_row = m.width * 4 };
         }
-        const picture: *const pictures.Picture = @ptrCast(@alignCast(handle));
+        const picture = turnedPicture(handle, turn) orelse return null;
         if (picture.width == 0 or picture.height == 0) return null;
         const pens = gpa.alloc(u32, @as(usize, picture.width) * picture.height) catch return null;
         for (pens, 0..) |*pen, at| {
             const c = picture.rgba[at * 4 ..][0..4];
             pen.* = @as(u32, c[3]) << 24 | @as(u32, c[0]) << 16 | @as(u32, c[1]) << 8 | c[2];
         }
-        i.made.append(gpa, .{ .handle = handle, .pens = pens, .width = picture.width, .height = picture.height }) catch {
+        i.made.append(gpa, .{ .handle = handle, .turn = turn, .pens = pens, .width = picture.width, .height = picture.height }) catch {
             gpa.free(pens);
             return null;
         };
@@ -1406,12 +1426,22 @@ const Context = struct {
             return null;
         };
         held.* = picture;
-        size.* = .{ .width = @as(i32, @intCast(picture.width)) * unit, .height = @as(i32, @intCast(picture.height)) * unit };
+        size.* = .{ .width = @as(i32, @intCast(picture.width)) * unit, .height = @as(i32, @intCast(picture.height)) * unit, .orientation = @intCast(picture.orientation) };
         return held;
     }
 
     fn closePicture(_: *anyopaque, handle: *anyopaque) void {
         const held: *pictures.Picture = @ptrCast(@alignCast(handle));
+        var i: usize = 0;
+        while (i < turned_copies.items.len) {
+            const t = turned_copies.items[i];
+            if (t.handle != handle) {
+                i += 1;
+                continue;
+            }
+            gpa.free(t.picture.rgba);
+            _ = turned_copies.swapRemove(i);
+        }
         gpa.free(held.rgba);
         gpa.destroy(held);
     }

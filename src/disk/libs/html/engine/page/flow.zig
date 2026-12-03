@@ -517,8 +517,10 @@ fn naturalOf(box: *const Box) Natural {
     var n = Natural{};
     if (box.picture) |p| {
         n.defaults = true;
-        if (p.width > 0) n.width = p.width;
-        if (p.height > 0) n.height = p.height;
+        // The file's own under `image-orientation: none`.
+        const size = p.sizeAs(box.style.effects.image_orientation_none);
+        if (size[0] > 0) n.width = size[0];
+        if (size[1] > 0) n.height = size[1];
     } else if (box.node) |node| {
         switch (tree.tagIn(node)) {
             .canvas => {
