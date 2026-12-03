@@ -764,13 +764,36 @@ fn killEntry(task: *Task) callconv(.c) noreturn {
 }
 
 /// The task with number `id`, running, ready or waiting; null when there is
-/// none. Under Disable, which keeps the lists still: the task may end as
-/// soon as it is let go.
+/// none. The task may end as soon as it is found.
+///
+/// A task is on no core's lists between a move's two counts, and a walk
+/// may have passed both cores while it was: nothing found is believed only
+/// when no move was under way at the start or begun since, as `FindTask`
+/// has it.
 ///
 /// INPUTS:
 /// - `base` - exec: the running tasks and the lists.
 /// - `id` - a task's number (`Task.id`).
 pub fn findById(base: *ExecBase, id: u32) ?*Task {
+    while (true) {
+        const done = @atomicLoad(u32, &base.task_moves_done, .seq_cst);
+        if (walkForId(base, id)) |task| return task;
+        if (@atomicLoad(u32, &base.task_moves_begun, .seq_cst) == done) return null;
+    }
+}
+
+/// One walk of the cores for task `id`: each core's running task, then
+/// each core's lists. The caller's interrupts are masked for all of it, as
+/// `takeTasks` asks: the caller keeps its core, and is not switched out
+/// while it holds a core's lists - its core's count of them would be let
+/// go of on another core, which has none, and the lists never would.
+///
+/// INPUTS:
+/// - `base` - exec: the running tasks and the lists.
+/// - `id` - a task's number.
+fn walkForId(base: *ExecBase, id: u32) ?*Task {
+    const state = _interrupt.mask();
+    defer _interrupt.unmask(state);
     for (base.cpus_at[0..base.cores_running]) |*cpu| {
         if (cpu.this_task.id == id) return cpu.this_task;
     }
