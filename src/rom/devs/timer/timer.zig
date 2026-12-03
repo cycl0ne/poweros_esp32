@@ -36,8 +36,8 @@ pub const EClockVal = timeval.EClockVal;
 
 pub const DEVICE_NAME = sdk.devices.timer.TIMERNAME;
 const DEVICE_VERSION = 0;
-const DEVICE_REVISION = 1;
-const BUILD_DATE = "1.1.2025";
+const DEVICE_REVISION = 2;
+const BUILD_DATE = "03.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -325,8 +325,9 @@ fn newTimer(tb: *TimerBase, req: *TimeRequest) void {
     switch (unit) {
         // CalcDelay0: relative time to an E-clock target.
         UNIT_MICROHZ, UNIT_VBLANK => eclockOf(req).* = EClockVal.fromTicks(now + req.time.toMicros() * ticks_per_us),
-        // CalcUnit2: relative E-clock ticks to a target.
-        UNIT_ECLOCK => eclockOf(req).* = EClockVal.fromTicks(now + eclockOf(req).toTicks()),
+        // CalcUnit2: relative E-clock ticks to a target, saturating: a
+        // count that means "forever" waits until it is aborted.
+        UNIT_ECLOCK => eclockOf(req).* = EClockVal.fromTicks(now +| eclockOf(req).toTicks()),
         // Absolute already: a system time, an E-clock count.
         else => {},
     }
