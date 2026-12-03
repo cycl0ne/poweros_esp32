@@ -89,6 +89,18 @@ pub const PDTA_ShrunkBy = PDTA_Dummy + 26;
 /// for is still kept smaller (`PDTA_ShrunkBy`).
 pub const PDTA_WantedWidth = PDTA_Dummy + 27;
 pub const PDTA_WantedHeight = PDTA_Dummy + 28;
+/// u32, 1 to 8: which way the camera was held, as Exif says it (since
+/// 1.2 of picture.datatype; the jpeg, png and webp classes read it from
+/// a photo's Exif block, `sdk.datatypes.exif`). A format's class sets
+/// it once the pixels are in, and the picture is turned and mirrored
+/// then to stand up - its size, its source size and its pixels with it
+/// -, once: a second setting does nothing. Read, it says how the kept
+/// pixels were turned from the file's: 1 when they are as the file has
+/// them, also where there was no memory to turn them. CSS's
+/// `image-orientation: from-image`, which is what browsers do unasked;
+/// a program that wants the file's own pixels (`image-orientation:
+/// none`) turns them back by it.
+pub const PDTA_Orientation = PDTA_Dummy + 29;
 
 // --- what the pixels look like ----------------------------------------------
 

@@ -53,12 +53,14 @@ const write = @import("write.zig");
 
 /// The library the class is in; its ROM tag is `Library.resident_tag`.
 /// 1.3: a PNG written for `DTM_WRITE` with `DTWM_RAW`; made empty under
-/// `DTST_RAM`. 1.4: a palette (`PLTE`) handed to the superclass.
+/// `DTST_RAM`. 1.4: a palette (`PLTE`) handed to the superclass. 1.5:
+/// a photo stood up as its Exif (`eXIf`) says the camera was held
+/// (`PDTA_Orientation`, picture.datatype 1.2).
 pub const Library = gadgets.ClassLibrary(.{
     .name = "png.datatype",
     .version = 1,
-    .revision = 4,
-    .date = "19.11.2026",
+    .revision = 5,
+    .date = "03.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, compression.COMPRESSIONNAME },
     .Instance = Data,
@@ -114,12 +116,14 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file: []const u8) i32 {
     // there is a compressed stream at all.
     var plte: []const u8 = &.{};
     var trns: []const u8 = &.{};
+    var tiff: []const u8 = &.{};
     var idat_length: usize = 0;
     var walk = decode.Walk.start(file) catch return datatypes.DTERROR_INVALID_DATA;
     while (walk.next() catch return datatypes.DTERROR_INVALID_DATA) |chunk| {
         switch (chunk.id) {
             decode.ID_PLTE => plte = chunk.data,
             decode.ID_TRNS => trns = chunk.data,
+            decode.ID_EXIF => tiff = chunk.data,
             decode.ID_IDAT => idat_length += chunk.data.len,
             decode.ID_IEND => break,
             else => {},
@@ -183,6 +187,9 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file: []const u8) i32 {
     }
 
     unpackRows(base, cl, o, info, work, raw[0..raw_size], colour, empty[0..first_row]);
+    // The photo stood up as its Exif says the camera was held, once its
+    // pixels are in (picture.datatype 1.2).
+    subclass.setOrientation(base.intuition_base, cl, o, datatypes.exif.orientation(tiff));
     return 0;
 }
 

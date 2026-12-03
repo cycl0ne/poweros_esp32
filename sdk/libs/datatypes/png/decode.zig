@@ -50,6 +50,8 @@ pub const ID_PLTE = id("PLTE");
 pub const ID_IDAT = id("IDAT");
 pub const ID_IEND = id("IEND");
 pub const ID_TRNS = id("tRNS");
+/// The camera's Exif block, a TIFF structure (PNG 1.5).
+pub const ID_EXIF = id("eXIf");
 
 fn id(comptime text: *const [4]u8) u32 {
     return @as(u32, text[0]) << 24 | @as(u32, text[1]) << 16 |

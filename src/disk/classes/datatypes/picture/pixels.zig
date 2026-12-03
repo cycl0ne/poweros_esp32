@@ -188,3 +188,67 @@ pub fn scale(base: *Base, cl: *Class, o: *Object, new_width: u32, new_height: u3
     own.bmh.height = @truncate(new_height);
     return true;
 }
+
+/// Where in a picture `width` by `height` the pixel at (`x`, `y`) of it
+/// turned to stand up comes from, for Exif's `orientation`: 2 mirrored
+/// across, 3 turned half round, 4 mirrored down, 5 mirrored along its
+/// diagonal, 6 turned a quarter clockwise, 7 mirrored along the other
+/// diagonal, 8 a quarter the other way. From 5 on the turned picture is
+/// `height` wide and `width` tall.
+pub fn turnedFrom(orientation: u32, width: u32, height: u32, x: u32, y: u32) [2]u32 {
+    return switch (orientation) {
+        2 => .{ width - 1 - x, y },
+        3 => .{ width - 1 - x, height - 1 - y },
+        4 => .{ x, height - 1 - y },
+        5 => .{ y, x },
+        6 => .{ y, height - 1 - x },
+        7 => .{ width - 1 - y, height - 1 - x },
+        8 => .{ width - 1 - y, x },
+        else => .{ x, y },
+    };
+}
+
+/// A picture's pens turned to stand up as Exif's `orientation` says,
+/// into `into`, rows of the turned width one after another.
+pub fn turnInto(from: [*]const graphics.Pen, row_pens: u32, width: u32, height: u32, orientation: u32, into: [*]graphics.Pen) void {
+    const across = if (orientation >= 5) height else width;
+    const down = if (orientation >= 5) width else height;
+    var y: u32 = 0;
+    while (y < down) : (y += 1) {
+        const target = into + y * across;
+        var x: u32 = 0;
+        while (x < across) : (x += 1) {
+            const at = turnedFrom(orientation, width, height, x, y);
+            target[x] = from[at[1] * row_pens + at[0]];
+        }
+    }
+}
+
+/// `PDTA_Orientation` set: the picture turned to stand up, once, and its
+/// size, its source size and its pixels' shape turned with it. True when
+/// its width and height changed places. Without the memory for the
+/// turned copy it stays as the file has it, and says so (1).
+pub fn turn(base: *Base, own: *Data, orientation: u32) bool {
+    if (orientation < 2 or orientation > 8 or own.orientation != 1) return false;
+    const from = own.pens orelse return false;
+    const width: u32 = own.bmh.width;
+    const height: u32 = own.bmh.height;
+    const count = width * height;
+    const sys = base.sys_base;
+    const memory = sys.AllocVec(count * @sizeOf(graphics.Pen), exec.MEMF_ANY) orelse return false;
+    const into: [*]graphics.Pen = @ptrCast(@alignCast(memory));
+    turnInto(from, own.bytes_per_row / @sizeOf(graphics.Pen), width, height, orientation, into);
+    sys.FreeVec(from);
+    own.pens = into;
+    own.orientation = orientation;
+    if (orientation < 5) return false;
+    own.bytes_per_row = height * @sizeOf(graphics.Pen);
+    own.bmh.width = @truncate(height);
+    own.bmh.height = @truncate(width);
+    std.mem.swap(i16, &own.bmh.page_width, &own.bmh.page_height);
+    std.mem.swap(u8, &own.bmh.x_aspect, &own.bmh.y_aspect);
+    std.mem.swap(u32, &own.source_width, &own.source_height);
+    return true;
+}
+
+const std = @import("std");

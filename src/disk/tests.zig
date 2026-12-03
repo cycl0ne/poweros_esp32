@@ -278,6 +278,7 @@ test {
     _ = @import("classes/datatypes/svg/tests/svg.zig");
     _ = @import("classes/datatypes/ilbm/planes.zig");
     _ = @import("classes/datatypes/picture/tests/save.zig");
+    _ = @import("classes/datatypes/picture/tests/orientation.zig");
     _ = @import("classes/datatypes/bmp/decode.zig");
     _ = @import("classes/datatypes/bmp/icon.zig");
     _ = @import("classes/datatypes/markdown/parse.zig");

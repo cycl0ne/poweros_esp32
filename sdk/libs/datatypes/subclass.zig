@@ -198,6 +198,19 @@ pub fn setSource(ib: *IntuitionBase, cl: *Class, o: *Object, width: u32, height:
     superTell(ib, cl, o, &tags);
 }
 
+/// Which way the camera was held (Exif's orientation, 1 to 8), told to
+/// picture.datatype once the pixels are in: the picture is turned then
+/// to stand up (`PDTA_Orientation`, picture.datatype 1.2). 1 is nothing
+/// to tell.
+pub fn setOrientation(ib: *IntuitionBase, cl: *Class, o: *Object, orientation: u32) void {
+    if (orientation < 2 or orientation > 8) return;
+    const tags = [_]TagItem{
+        .{ .tag = pictureclass.PDTA_Orientation, .data = orientation },
+        .{},
+    };
+    superTell(ib, cl, o, &tags);
+}
+
 /// The picture's shape told to picture.datatype, which is what gives the
 /// object its size and the memory to hold the pixels. False when there
 /// was no memory for it.

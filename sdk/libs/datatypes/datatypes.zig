@@ -260,6 +260,9 @@ pub const textclass = @import("textclass.zig");
 pub const htmlclass = @import("htmlclass.zig");
 /// What every format's class does that is not format work.
 pub const subclass = @import("subclass.zig");
+/// Exif's orientation read out of a picture's Exif block (since
+/// picture.datatype 1.2's `PDTA_Orientation`).
+pub const exif = @import("exif.zig");
 /// A PNG file read: its chunks, its header, its rows unpacked by
 /// compression.library and turned into colour (sdk/libs/datatypes/png/).
 /// png.datatype and icon.library both read PNGs with it.
