@@ -487,7 +487,10 @@ const modules = [_]Program{
     .{ .disk = "classes/datatypes/text.datatype", .source = "classes/datatypes/text/text.zig", .name = "text.datatype", .set = .gui },
     .{ .disk = "classes/datatypes/ascii.datatype", .source = "classes/datatypes/ascii/ascii.zig", .name = "ascii.datatype", .set = .gui },
     .{ .disk = "classes/datatypes/markdown.datatype", .source = "classes/datatypes/markdown/markdown.zig", .name = "markdown.datatype", .set = .gui },
+    // A page as a browser shows it, on html.library, on the 64-bit disks;
+    // the ESP32s' keep 1.4, which draws one as text (decision D).
     .{ .disk = "classes/datatypes/html.datatype", .source = "classes/datatypes/html/html.zig", .name = "html.datatype", .set = .net },
+    .{ .disk = "classes/datatypes/html.datatype", .source = "classes/datatypes/html1/html.zig", .name = "html1.datatype", .set = .net },
     .{ .disk = "classes/datatypes/font.datatype", .source = "classes/datatypes/font/font.zig", .name = "font.datatype", .set = .gui },
     .{ .disk = "devs/sdcard.device", .source = "devs/sdcard/sdcard.zig", .name = "sdcard.device", .set = .storage },
     .{ .disk = "devs/rs485.device", .source = "devs/rs485/rs485.zig", .name = "rs485.device", .set = .modbus },
@@ -565,8 +568,9 @@ const mac_only = [_][]const u8{"emac.device"};
 /// Drivers of hardware both ESP32s have and a RISC-V 64 machine under SBI
 /// does not: the DWC2 USB controller, the SD host. And the dock in
 /// SYS:Programs, started by hand: on their small screens it is not
-/// wanted from the start.
-const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock" };
+/// wanted from the start. And html.datatype 1.4, which draws a page as
+/// text, without html.library: the 64-bit disks have 2, on it.
+const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock", "html1.datatype" };
 /// What the 64-bit machines - RISC-V 64 under SBI, AArch64 under PSCI,
 /// x86-64 under UEFI - have and the ESP32s do not: PCI, the command that
 /// lists it, and the USB controllers and SSDs on it; the command that lists
@@ -587,8 +591,9 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// built for every chip, as svg.datatype is, which styles through it
 /// since 1.9 (the html and css plan's E26), and in its set, `svg`;
 /// html.library goes in that set too, but on the 64-bit disks alone
-/// (decisions D and E26).
-const rv64_only = [_][]const u8{ "html.library", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
+/// (decisions D and E26), and html.datatype 2 with it, which shows a
+/// page on it.
+const rv64_only = [_][]const u8{ "html.library", "html.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.

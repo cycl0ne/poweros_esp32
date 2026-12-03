@@ -16,9 +16,10 @@
 //! object holds, or goes on with it, when the object says it can be
 //! (`STM_PAUSE` among its trigger methods).
 //!
-//! **A link is followed.** A press on a link in a page of text - the
-//! object says which (`TDTA_Link`) - shows where it leads in place of
-//! the page, in a window where the last one was and as large: another
+//! **A link is followed.** A press on a link in a page - the object
+//! says which (`DTA_Link`, which every class with links answers since
+//! datatypes.library 1.6; `TDTA_Link` of a text.datatype before it) -
+//! shows where it leads in place of the page, in a window where the last one was and as large: another
 //! file, read from the drawer the page is in, or a page on the web; a
 //! link to a place on the page scrolls there (`DTM_GOTO`), and one to a
 //! place on another page shows that page there. Backspace goes back the
@@ -30,6 +31,15 @@
 //! fetched whole through http.library and shown from memory, and the
 //! network is opened for the first one and not before (fetch.zig); where
 //! a link leads is the SDK's `http.address`, as html.library reads it.
+//!
+//! **A page fetches what it names through MultiView** (since 1.10): an
+//! object is told where its bytes came from (`DTA_SourceAddress`: a
+//! file's whole name, a page's address after its redirects) and how to
+//! fetch what they name (`DTA_FetchHook`) - a page's style sheets and
+//! pictures, read from beside a file or fetched from the web over the
+//! same connections as the pages. Once a window's object is to go, what
+//! it still asks for is not fetched, so it goes without waiting for the
+//! rest of its pictures.
 //!
 //! **MultiView knows no formats.** Everything it shows it shows by
 //! opening the object and adding it to a window; a new kind of file is a
@@ -77,10 +87,10 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.9";
+const VERSION = "1.10";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (03.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -316,9 +326,13 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     }));
     defer sys.FreeVec(session);
     // Cleared, it is a session with nothing shown yet and no network.
-    session.web.sys = sys;
-    session.web.agent = USER_AGENT;
+    session.web.begin(sys, USER_AGENT);
     defer session.web.close();
+    session.sys = sys;
+    session.dl = dl;
+    session.task = sys.FindTask(null);
+    session.hook = .{ .fetch = fetchNamed, .release = releaseNamed, .data = session };
+    session.fetchFor(true);
 
     const shown = Shown{ .sys = sys, .dl = dl, .ib = ib, .dt = dt, .ub = ub, .screen = screen, .scale = argv[arg_scale] != 0, .session = session };
 
@@ -330,7 +344,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     if (argv[arg_clip] != 0) {
         const unit: *const i32 = @ptrFromInt(argv[arg_clip]);
         const name = writeNumber(&unit_name, @max(unit.*, 0));
-        object = makeObject(dl, dt, name, dtc.DTST_CLIPBOARD, shown.scale) orelse {
+        object = makeObject(dl, dt, session, name, dtc.DTST_CLIPBOARD, shown.scale) orelse {
             var why: [128]u8 = @splat(0);
             _ = Printf(dl, MSG_NOOBJECT, .{ name, faultText(dl, &why) });
             return dos.RETURN_FAIL;
@@ -365,13 +379,18 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
 
 /// A file or a clipboard unit opened as a data type object; null with
 /// IoErr saying why.
-fn makeObject(dl: *DosBase, dt: *DataTypesBase, name: [*:0]const u8, source: u32, scale: bool) ?*Object {
+fn makeObject(dl: *DosBase, dt: *DataTypesBase, session: *Session, name: [*:0]const u8, source: u32, scale: bool) ?*Object {
+    // A file says where it is from its volume on, which is what the
+    // names in it are read against wherever MultiView was started.
+    const whole = if (source == dtc.DTST_FILE) wholeName(dl, name, &session.address) else false;
     // The window is titled with the file's own name, not the path it
     // was reached by: a drawer name that fills the title bar tells a
     // person nothing they did not just type. A class whose contents name
     // themselves - a page's title - says so instead.
     return dt.NewDTObjectA(@ptrCast(name), &[_]TagItem{
         .{ .tag = dtc.DTA_SourceType, .data = source },
+        .{ .tag = if (whole) dtc.DTA_SourceAddress else utility.TAG_IGNORE, .data = @intFromPtr(session.address.name()) },
+        .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(&session.hook) },
         .{ .tag = dtc.DTA_Title, .data = @intFromPtr(dl.FilePart(name)) },
         .{ .tag = gc.GA_ID, .data = ID_OBJECT },
         // The object lays itself out on a process of its own, so the
@@ -392,11 +411,13 @@ fn makeObject(dl: *DosBase, dt: *DataTypesBase, name: [*:0]const u8, source: u32
 /// their address until they name themselves. `file` is what they would
 /// be called as a file, the end of their address: when it says what they
 /// are - `README.md` - it decides, and otherwise what they hold does.
-fn memoryObject(dt: *DataTypesBase, bytes: []const u8, file: ?[*:0]const u8, address: [*:0]const u8, scale: bool) ?*Object {
+fn memoryObject(dt: *DataTypesBase, session: *Session, bytes: []const u8, file: ?[*:0]const u8, address: [*:0]const u8, scale: bool) ?*Object {
     return dt.NewDTObjectA(@ptrCast(file), &[_]TagItem{
         .{ .tag = dtc.DTA_SourceType, .data = dtc.DTST_MEMORY },
         .{ .tag = dtc.DTA_Handle, .data = @intFromPtr(bytes.ptr) },
         .{ .tag = dtc.DTA_SourceSize, .data = bytes.len },
+        .{ .tag = dtc.DTA_SourceAddress, .data = @intFromPtr(address) },
+        .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(&session.hook) },
         .{ .tag = dtc.DTA_Title, .data = @intFromPtr(address) },
         .{ .tag = gc.GA_ID, .data = ID_OBJECT },
         .{ .tag = icc.ICA_TARGET, .data = icc.ICTARGET_IDCMP },
@@ -440,6 +461,21 @@ const Session = struct {
     arrive_place: [place_most + 1]u8 = @splat(0),
     arrive_top: i32 = 0,
     web: fetch.Web,
+    /// How an object fetches what it names (`DTA_FetchHook`), and
+    /// whether it still may: only while its window is there to show it.
+    hook: dtc.FetchHook,
+    fetching: bool = true,
+    /// A file's whole name, as an object is told where it came from.
+    address: links.Location = .{},
+    sys: *ExecBase,
+    dl: *DosBase,
+    /// MultiView's own task: the one whose sockets `web` uses.
+    task: ?*exec.Task,
+
+    /// What objects ask for fetched, or no longer.
+    fn fetchFor(session: *Session, on: bool) void {
+        @atomicStore(bool, &session.fetching, on, .release);
+    }
 
     /// The page shown remembered, `top` down, before another is gone to;
     /// the oldest forgotten when there are as many as are kept.
@@ -555,6 +591,13 @@ const Shown = struct {
         // layout disposes of what is in it, and a data type object gives
         // its kind back when it goes, so this is the whole of it.
         defer ib.DisposeObject(window_object);
+        // What the object asks for is fetched while its window is there,
+        // and no longer once it is to go: it goes without waiting for
+        // every picture it still wants. The next object, made meanwhile,
+        // has fetched what it wants to be made; it fetches the rest once
+        // it is shown.
+        shown.session.fetchFor(true);
+        defer shown.session.fetchFor(false);
 
         var open = wc.WmOpen{};
         if (ib.SendMessage(window_object, @ptrCast(&open)) == 0) {
@@ -650,12 +693,12 @@ const Shown = struct {
     /// web, after which `where` names where it came from. Null when it
     /// could not be.
     fn load(shown: *const Shown, where: *links.Location) ?*Object {
-        if (!where.web) return makeObject(shown.dl, shown.dt, where.name(), dtc.DTST_FILE, shown.scale);
+        if (!where.web) return makeObject(shown.dl, shown.dt, shown.session, where.name(), dtc.DTST_FILE, shown.scale);
         const bytes = shown.session.web.fetch(shown.dl, where) orelse return null;
         defer shown.sys.FreeVec(bytes.ptr);
         var called: [dos.path_max + 1]u8 = undefined;
         const file = links.fileOf(shown.ub, where.slice(), &called);
-        return memoryObject(shown.dt, bytes, if (file.len > 0) file.ptr else null, where.name(), shown.scale);
+        return memoryObject(shown.dt, shown.session, bytes, if (file.len > 0) file.ptr else null, where.name(), shown.scale);
     }
 
     /// The page at `where` opened while the window waits, with the busy
@@ -687,13 +730,7 @@ const Shown = struct {
     /// of this one.
     fn follow(shown: *const Shown, object: *Object, window: *intuition.Window) ?*Object {
         const session = shown.session;
-        var storage: usize = 0;
-        if (shown.ib.GetAttr(tdc.TDTA_Link, object, &storage) == 0 or storage == 0) return null;
-        const pressed: [*:0]const u8 = @ptrFromInt(storage);
-        var length: usize = 0;
-        while (pressed[length] != 0) length += 1;
-        if (length == 0) return null;
-        const link = pressed[0..length];
+        const link = pressedLink(shown.ib, object) orelse return null;
         const top = ask(shown.ib, object, dtc.DTA_TopVert);
         switch (links.resolve(shown.ub, &session.now, link, &session.next)) {
             .nowhere => |why| shown.tell(window, link, switch (why) {
@@ -787,7 +824,7 @@ const Shown = struct {
         var next: ?*Object = null;
         while (target.next(shown.dl, &name)) |file| {
             if (file.is_drawer) continue;
-            const made = makeObject(shown.dl, shown.dt, file.name, dtc.DTST_FILE, shown.scale) orelse {
+            const made = makeObject(shown.dl, shown.dt, session, file.name, dtc.DTST_FILE, shown.scale) orelse {
                 var why: [128]u8 = @splat(0);
                 var length: usize = 0;
                 while (file.name[length] != 0) length += 1;
@@ -809,6 +846,90 @@ const Shown = struct {
         return next;
     }
 };
+
+/// The link last pressed in the object, as it writes it: `DTA_Link`, which
+/// every class with links answers, or a text.datatype's `TDTA_Link`
+/// where the class is older than that. Null where none was pressed.
+fn pressedLink(ib: *IntuitionBase, object: *Object) ?[]const u8 {
+    for ([_]utility.Tag{ dtc.DTA_Link, tdc.TDTA_Link }) |tag| {
+        var storage: usize = 0;
+        if (ib.GetAttr(tag, object, &storage) == 0 or storage == 0) continue;
+        const pressed: [*:0]const u8 = @ptrFromInt(storage);
+        var length: usize = 0;
+        while (pressed[length] != 0) length += 1;
+        if (length > 0) return pressed[0..length];
+    }
+    return null;
+}
+
+/// `name` as dos names it from its volume on, into `into`: what an
+/// object is told it came from, so that what it names is found beside it
+/// wherever MultiView was started. False where dos does not know it or
+/// it is too long.
+fn wholeName(dl: *DosBase, name: [*:0]const u8, into: *links.Location) bool {
+    const lock = dl.Lock(name, dos.SHARED_LOCK) orelse return false;
+    defer dl.UnLock(lock);
+    var buffer: [links.location_most + 1]u8 = undefined;
+    if (!dl.NameFromLock(lock, &buffer, buffer.len)) return false;
+    var length: usize = 0;
+    while (buffer[length] != 0) length += 1;
+    return into.take(buffer[0..length]);
+}
+
+/// What an object names, fetched for it (`DTA_FetchHook`): a file read
+/// whole, a page on the web. Called on the task that makes the object or
+/// on the process that lays it out; null once the object's window is to
+/// go.
+///
+/// A socket answers the task that opened bsdsocket.library: on
+/// MultiView's own task the session's client fetches it, over the
+/// connections it keeps; on another, a client of that task's own, made
+/// for the one fetch.
+fn fetchNamed(hook: *const dtc.FetchHook, address: [*:0]const u8, length: *usize) callconv(.c) ?[*]const u8 {
+    const session: *Session = @ptrCast(@alignCast(hook.data.?));
+    if (!@atomicLoad(bool, &session.fetching, .acquire)) return null;
+    var size: usize = 0;
+    while (address[size] != 0) size += 1;
+    if (links.isWeb(address[0..size])) {
+        var where: links.Location = .{};
+        if (!where.take(address[0..size])) return null;
+        const bytes = if (session.sys.FindTask(null) == session.task)
+            session.web.fetchNamed(session.dl, &where) orelse return null
+        else blk: {
+            var own: fetch.Web = undefined;
+            own.begin(session.sys, session.web.agent);
+            defer own.close();
+            break :blk own.fetchNamed(session.dl, &where) orelse return null;
+        };
+        length.* = bytes.len;
+        return bytes.ptr;
+    }
+    return readFile(session.sys, session.dl, address, length);
+}
+
+fn releaseNamed(hook: *const dtc.FetchHook, bytes: [*]const u8, length: usize) callconv(.c) void {
+    _ = length;
+    const session: *Session = @ptrCast(@alignCast(hook.data.?));
+    session.sys.FreeVec(@constCast(bytes));
+}
+
+/// A file's bytes in memory of their own, given back with FreeVec; null
+/// where it cannot be read.
+fn readFile(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, length: *usize) ?[*]const u8 {
+    const file = dl.Open(name, dos.MODE_OLDFILE) orelse return null;
+    defer _ = dl.Close(file);
+    // dos's Seek answers the old place: to the end, then back.
+    _ = dl.Seek(file, 0, dos.OFFSET_END);
+    const size = dl.Seek(file, 0, dos.OFFSET_BEGINNING);
+    if (size <= 0) return null;
+    const bytes: [*]u8 = @ptrCast(sys.AllocVec(@intCast(size), exec.MEMF_ANY) orelse return null);
+    if (dl.Read(file, bytes, @intCast(size)) != size) {
+        sys.FreeVec(bytes);
+        return null;
+    }
+    length.* = @intCast(size);
+    return bytes;
+}
 
 /// Whether the object has been laid out for its window: no process is
 /// laying it out any more.

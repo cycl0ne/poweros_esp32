@@ -40,6 +40,8 @@ const paint = @import("paint.zig");
 const look = @import("look.zig");
 const line = @import("line.zig");
 const pictures_mod = @import("pictures.zig");
+const walk = @import("../walk.zig");
+const position = @import("position.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -111,6 +113,27 @@ pub const Page = struct {
     in_system_look: bool = false,
     /// The pictures it names, kept for its life.
     pictures: pictures_mod.Pictures,
+    /// The states its program gave its elements (`setState`).
+    user: walk.UserStates = .{},
+    /// The viewport it was last laid out for, in pixels; null before
+    /// the first time.
+    viewport: ?[2]u32 = null,
+    /// What is marked: two places in the order of the page; and the runs
+    /// of the display list's text it covers, in the list's order.
+    mark: ?[2]sdk_html.Place = null,
+    marks: List(Mark) = .{},
+    /// The parts painted as one, in the order they are painted, and the
+    /// links each is painted within (`paint.Unit`): what `hit` looks
+    /// through, the last painted first.
+    units: List(paint.Unit) = .{},
+    unit_links: List(paint.Link) = .{},
+    /// Where its boxes that scroll were scrolled to, by their elements:
+    /// kept across layouts, each held to how far its box may be scrolled
+    /// in the next (`scrollNode`).
+    kept: List(Kept) = .{},
+    /// How far the viewport is scrolled, in 64ths: what a box `fixed` to
+    /// it keeps to, and one `sticky` in it (`scrollNode` with no node).
+    view: [2]i32 = .{ 0, 0 },
 
     pub fn create(memory: Memory, document: *const sdk_html.Document, options: Options) Error!*Page {
         const page = memory.create(Page) orelse return error.OutOfMemory;
@@ -133,6 +156,10 @@ pub const Page = struct {
         const s = page.options.styler;
         page.layout.deinit();
         page.display.deinit(page.memory);
+        page.marks.deinit(page.memory);
+        page.units.deinit(page.memory);
+        page.unit_links.deinit(page.memory);
+        page.kept.deinit(page.memory);
         page.boxes.deinit();
         page.results.deinit();
         page.pictures.deinit();
@@ -249,6 +276,7 @@ pub const Page = struct {
         }
         var b = build_mod.Builder.init(page.memory, &page.boxes, s, page.cascade.?, &settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
         defer b.deinit();
+        b.describer.user = page.user;
         page.pictures.base = page.base;
         b.pictures = &page.pictures;
         page.root = try b.build(page.document.node);
@@ -259,7 +287,11 @@ pub const Page = struct {
     pub fn layOut(page: *Page, width: u32, height: u32) Error!void {
         page.laid = false;
         page.display.clear();
+        page.marks.clear();
+        page.units.clear();
+        page.unit_links.clear();
         errdefer page.display.clear();
+        page.viewport = .{ width, height };
         try page.style(width, height);
         const w = @as(i32, @intCast(@min(width, 1 << 20))) * seam.unit;
         const h = @as(i32, @intCast(@min(height, 1 << 20))) * seam.unit;
@@ -272,6 +304,7 @@ pub const Page = struct {
         try flow.layoutRoot(&page.layout, root, w, h);
         page.width = @max(w, root.x + root.width + root.margin[box_mod.right]);
         page.height = @max(h, root.y + root.height + root.margin[box_mod.bottom]);
+        page.restoreScrolls(root);
         var p = paint.Painter{
             .memory = page.memory,
             .layout = &page.layout,
@@ -279,18 +312,329 @@ pub const Page = struct {
             .pictures = &page.pictures,
             .viewport_width = w,
             .viewport_height = h,
+            .units = &page.units,
+            .unit_links = &page.unit_links,
         };
         // Under the root's background, the canvas is its scheme's
         // `Canvas` (CSS Color Adjust 1): white where the page names no
         // scheme.
         const s = page.options.styler;
         const ground = if (page.cascade) |c| s.vtable.systemColour(s.context, c, root.style, .canvas) else 0xFFFFFFFF;
+        defer p.deinit();
         try p.page(root, page.width, page.height, ground);
-        for (page.display.items()) |item| {
-            page.width = @max(page.width, item.x + item.width);
-            page.height = @max(page.height, item.y + item.height);
-        }
+        page.reachOfDisplay();
+        // The viewport held to the page as large as it is now.
+        page.view = .{
+            std.math.clamp(page.view[0], 0, @max(0, page.width - w)),
+            std.math.clamp(page.view[1], 0, @max(0, page.height - h)),
+        };
         page.laid = true;
+        if (page.mark) |m| try page.findMarks(m);
+    }
+
+    /// The page as large as what it draws reaches - within the clips it
+    /// is drawn in, but for what is `fixed` to the viewport, which moves
+    /// with it (CSS Overflow 3's scrollable overflow).
+    fn reachOfDisplay(page: *Page) void {
+        var clips: [64][4]i32 = undefined;
+        var depth: usize = 0;
+        var beyond: usize = 0;
+        const far = std.math.maxInt(i32) / 4;
+        var current = [4]i32{ -far, -far, far, far };
+        // How deep in `fixed` it is, of the shifts open.
+        var shifts: [64]bool = undefined;
+        var shift_depth: usize = 0;
+        var fixed: usize = 0;
+        for (page.display.items()) |item| {
+            switch (item.kind) {
+                .clip => {
+                    if (depth == clips.len) {
+                        beyond += 1;
+                        continue;
+                    }
+                    clips[depth] = current;
+                    depth += 1;
+                    current = .{ @max(current[0], item.x), @max(current[1], item.y), @min(current[2], item.x +| item.width), @min(current[3], item.y +| item.height) };
+                },
+                .unclip => {
+                    if (beyond > 0) {
+                        beyond -= 1;
+                    } else if (depth > 0) {
+                        depth -= 1;
+                        current = clips[depth];
+                    }
+                },
+                .scroll, .fixed, .sticky => {
+                    if (shift_depth < shifts.len) {
+                        shifts[shift_depth] = item.kind == .fixed;
+                        shift_depth += 1;
+                    }
+                    if (item.kind == .fixed) fixed += 1;
+                },
+                .unshift => if (shift_depth > 0) {
+                    shift_depth -= 1;
+                    if (shifts[shift_depth]) fixed -= 1;
+                },
+                else => {
+                    if (fixed > 0) continue;
+                    const r = @min(current[2], item.x + item.width);
+                    const b = @min(current[3], item.y + item.height);
+                    if (r <= current[0] or b <= current[1]) continue;
+                    page.width = @max(page.width, r);
+                    page.height = @max(page.height, b);
+                },
+            }
+        }
+    }
+
+    /// Each box that scrolls scrolled where its element was before, as
+    /// far as it may be now.
+    fn restoreScrolls(page: *Page, box: *Box) void {
+        if (box.scroll) |s| {
+            if (keyOf(box)) |n| {
+                for (page.kept.items()) |k| {
+                    if (k.node != n) continue;
+                    const port = box.scrollport();
+                    const most = s.most(port[2], port[3]);
+                    s.x = if (s.along_x) std.math.clamp(k.x, 0, most[0]) else 0;
+                    s.y = if (s.along_y) std.math.clamp(k.y, 0, most[1]) else 0;
+                    break;
+                }
+            }
+        }
+        var child = box.first;
+        while (child) |c| : (child = c.next) page.restoreScrolls(c);
+    }
+
+    /// The viewport as the display list's shifts take it: how far it is
+    /// scrolled, and how large it is, in 64ths.
+    fn viewportRect(page: *const Page) [4]i32 {
+        const v = page.viewport orelse return .{ page.view[0], page.view[1], 0, 0 };
+        return .{ page.view[0], page.view[1], @as(i32, @intCast(@min(v[0], 1 << 20))) * seam.unit, @as(i32, @intCast(@min(v[1], 1 << 20))) * seam.unit };
+    }
+
+    /// `node`'s box that scrolls scrolled to (`x`, `y`) - how far what it
+    /// holds is moved to the left and up, in 64ths -, as far as it may
+    /// be; the viewport for null, which a box `fixed` to it keeps to.
+    /// Where on the page what is drawn changed, in 64ths: the box's
+    /// scrollport and its bars as they are drawn, the whole viewport for
+    /// the viewport; null where nothing moved, or `node` makes no box
+    /// that scrolls.
+    pub fn scrollNode(page: *Page, node: ?*const Node, x: i32, y: i32) Error!?Rect {
+        if (!page.laid) return null;
+        const n = node orelse {
+            const v = page.viewportRect();
+            const to = [2]i32{
+                std.math.clamp(x, 0, @max(0, page.width - v[2])),
+                std.math.clamp(y, 0, @max(0, page.height - v[3])),
+            };
+            if (to[0] == page.view[0] and to[1] == page.view[1]) return null;
+            page.view = to;
+            return .{ .x = to[0], .y = to[1], .width = v[2], .height = v[3] };
+        };
+        const root = page.root orelse return null;
+        const box = scrollerOf(root, n) orelse return null;
+        const s = box.scroll.?;
+        const port = box.scrollport();
+        const most = s.most(port[2], port[3]);
+        const to = [2]i32{
+            if (s.along_x) std.math.clamp(x, 0, most[0]) else 0,
+            if (s.along_y) std.math.clamp(y, 0, most[1]) else 0,
+        };
+        if (to[0] == s.x and to[1] == s.y) return null;
+        s.x = to[0];
+        s.y = to[1];
+        try page.keepScroll(n, to[0], to[1]);
+        return page.drawnArea(box);
+    }
+
+    /// Where `node`'s box that scrolls is scrolled to and how far it may
+    /// be, in 64ths; the viewport's for null; null where it makes no box
+    /// that scrolls, or the page is not laid out.
+    pub fn nodeScroll(page: *const Page, node: ?*const Node) ?ScrollState {
+        if (!page.laid) return null;
+        const n = node orelse {
+            const v = page.viewportRect();
+            return .{
+                .x = page.view[0],
+                .y = page.view[1],
+                .most_x = @max(0, page.width - v[2]),
+                .most_y = @max(0, page.height - v[3]),
+                .view_width = v[2],
+                .view_height = v[3],
+                .width = page.width,
+                .height = page.height,
+                .view_x = page.view[0],
+                .view_y = page.view[1],
+            };
+        };
+        const root = page.root orelse return null;
+        const box = scrollerOf(root, n) orelse return null;
+        const s = box.scroll.?;
+        const port = box.scrollport();
+        const most = s.most(port[2], port[3]);
+        const at = page.drawnPort(box);
+        return .{
+            .x = s.x,
+            .y = s.y,
+            .most_x = if (s.along_x) most[0] else 0,
+            .most_y = if (s.along_y) most[1] else 0,
+            .view_width = port[2],
+            .view_height = port[3],
+            .width = @max(port[2], s.width),
+            .height = @max(port[3], s.height),
+            .view_x = if (at) |a| a[0] else 0,
+            .view_y = if (at) |a| a[1] else 0,
+        };
+    }
+
+    /// Where `n` was scrolled to, kept for the layouts to come.
+    fn keepScroll(page: *Page, n: *const Node, x: i32, y: i32) Error!void {
+        for (page.kept.items()) |*k| {
+            if (k.node == n) {
+                k.x = x;
+                k.y = y;
+                return;
+            }
+        }
+        try page.kept.append(page.memory, .{ .node = n, .x = x, .y = y });
+    }
+
+    /// Where a box that scrolls is drawn now - its clip and its bars,
+    /// moved as what it is in is scrolled -, joined.
+    fn drawnArea(page: *const Page, box: *const Box) ?Rect {
+        var shifts = paint.Shifts{ .viewport = page.viewportRect() };
+        var area: ?Rect = null;
+        for (page.display.items()) |*item| {
+            if (shifts.take(item)) continue;
+            if (item.box != box) continue;
+            if (item.kind != .clip and item.kind != .thumb) continue;
+            const r = Rect{ .x = item.x + shifts.x, .y = item.y + shifts.y, .width = item.width, .height = item.height };
+            area = if (area) |a| join(a, r) else r;
+        }
+        return area;
+    }
+
+    /// Where a box that scrolls has its scrollport drawn now: the top
+    /// left of its clip, moved as what it is in is scrolled.
+    fn drawnPort(page: *const Page, box: *const Box) ?[2]i32 {
+        var shifts = paint.Shifts{ .viewport = page.viewportRect() };
+        for (page.display.items()) |*item| {
+            if (shifts.take(item)) continue;
+            if (item.kind == .clip and item.box == box) return .{ item.x + shifts.x, item.y + shifts.y };
+        }
+        return null;
+    }
+
+    /// `which` of the states a program gives (`HTMLSTATE_*`) given to
+    /// `node` where `set` has them, and taken from it where it does not.
+    /// Each is held by one element at a time: the one that had it before
+    /// has it no more. Where that changes anything the page is styled
+    /// and laid out again for the viewport it was laid out for - the
+    /// whole page, until row 10 restyles only what changed. Whether
+    /// anything did.
+    pub fn setState(page: *Page, node: *const Node, which: u32, set: u32) Error!bool {
+        var changed = false;
+        const slots = [_]struct { bit: u32, slot: *?*const Node }{
+            .{ .bit = sdk_html.HTMLSTATE_HOVER, .slot = &page.user.hover },
+            .{ .bit = sdk_html.HTMLSTATE_ACTIVE, .slot = &page.user.active },
+            .{ .bit = sdk_html.HTMLSTATE_FOCUS, .slot = &page.user.focus },
+            .{ .bit = sdk_html.HTMLSTATE_TARGET, .slot = &page.user.target },
+        };
+        for (slots) |s| {
+            if (which & s.bit == 0) continue;
+            const now: ?*const Node = if (set & s.bit != 0) node else if (s.slot.* == node) null else s.slot.*;
+            if (now == s.slot.*) continue;
+            s.slot.* = now;
+            changed = true;
+        }
+        if (!changed) return false;
+        if (page.viewport) |v| try page.layOut(v[0], v[1]);
+        return true;
+    }
+
+    /// The text from `from` to `to` marked - in either order; a place
+    /// with no node the page's start for `from` and its end for `to` -,
+    /// or nothing for null. Where on the page that changes what is
+    /// drawn, in 64ths: what was marked and what is; null where neither
+    /// is anything.
+    pub fn markText(page: *Page, from: ?sdk_html.Place, to: ?sdk_html.Place) Error!?Rect {
+        var damage = page.marksArea();
+        page.marks.clear();
+        page.mark = null;
+        const start = from orelse return damage;
+        const end = to orelse return damage;
+        page.mark = if (placeBefore(end, start)) .{ end, start } else .{ start, end };
+        if (page.laid) try page.findMarks(page.mark.?);
+        if (page.marksArea()) |area| damage = if (damage) |d| join(d, area) else area;
+        return damage;
+    }
+
+    /// Where the marked runs are drawn, joined; null for none.
+    fn marksArea(page: *const Page) ?Rect {
+        var area: ?Rect = null;
+        const items = page.display.items();
+        for (page.marks.items()) |m| {
+            const item = items[m.index];
+            const r = Rect{ .x = item.x + m.x0, .y = item.y, .width = m.x1 - m.x0, .height = item.height };
+            area = if (area) |a| join(a, r) else r;
+        }
+        return area;
+    }
+
+    /// The runs of the display list's text that the mark from `m[0]` to
+    /// `m[1]` covers, each as far as it does, in the colours it is
+    /// marked in.
+    fn findMarks(page: *Page, m: [2]sdk_html.Place) Error!void {
+        errdefer page.marks.clear();
+        const fonts = page.layout.fonts;
+        const s = page.options.styler;
+        for (page.display.items(), 0..) |item, index| {
+            if (item.kind != .text) continue;
+            const ls = item.lines orelse continue;
+            const f = ls.fragments[item.fragment];
+            const it = &ls.items[f.item];
+            if (it.box.pseudo != .none) continue;
+            const node = it.box.node orelse continue;
+            // The part of the node's text that is marked.
+            var low: usize = 0;
+            var high: usize = std.math.maxInt(usize);
+            if (m[0].node) |first| {
+                if (first == node) low = m[0].offset else if (!tree.precedes(first, node)) continue;
+            }
+            if (m[1].node) |last| {
+                if (last == node) high = m[1].offset else if (!tree.precedes(node, last)) continue;
+            }
+            if (high <= low) continue;
+            // That part of the run, in the block's text.
+            var a: ?u32 = null;
+            var b: u32 = f.start;
+            var w = line.Walk.of(ls.anchors, it);
+            while (w.next()) |step| {
+                if (step.end <= step.start or step.start < f.start) continue;
+                if (step.end > f.end) break;
+                if (step.from < high and step.to > low) {
+                    if (a == null) a = step.start;
+                    b = step.end;
+                }
+            }
+            const begin = a orelse continue;
+            if (b <= begin) continue;
+            const font = item.font orelse continue;
+            const x0 = if (begin > f.start) fonts.width(font, ls.text[f.start..begin], item.spacing) else 0;
+            const x1 = if (b < f.end) fonts.width(font, ls.text[f.start..b], item.spacing) else item.width;
+            const box = it.box;
+            var ink: u32 = 0;
+            var ground: u32 = 0;
+            if (box.selection) |marked| {
+                ink = marked.text.color.argb;
+                ground = marked.background.color.argb;
+            } else if (page.cascade) |c| {
+                ink = s.vtable.systemColour(s.context, c, box.style, .highlight_text);
+                ground = s.vtable.systemColour(s.context, c, box.style, .highlight);
+            }
+            try page.marks.append(page.memory, .{ .index = @intCast(index), .x0 = x0, .x1 = @max(x0, x1), .ink = ink, .ground = ground });
+        }
     }
 
     /// What is at (`x`, `y`) on the page, in 64ths: the innermost
@@ -300,10 +644,57 @@ pub const Page = struct {
     pub fn hit(page: *Page, x: i32, y: i32) ?sdk_html.Hit {
         if (!page.laid) return null;
         const root = page.root orelse return null;
-        var h = Hitter{ .page = page, .x = x, .y = y };
-        h.block(root, root.x, root.y, true);
-        const node = h.node orelse return null;
-        var out = sdk_html.Hit{ .node = node, .place = .{ .node = h.text, .offset = h.offset } };
+        const units = page.units.items();
+        const links = page.unit_links.items();
+        const viewport = page.viewportRect();
+        // The parts painted as one, the last painted - the one on top -
+        // first; each within its links, which move the point to where
+        // what is in them is laid out.
+        var found: ?Hitter = null;
+        var i = units.len;
+        while (i > 0) {
+            i -= 1;
+            const u = units[i];
+            // An inline box's part of its block's lines is found in the
+            // block's.
+            if (u.lines_of != null) continue;
+            var h = Hitter{ .page = page, .x = x, .y = y, .unit = u.box };
+            var shut = false;
+            for (links[u.chain[0]..][0..u.chain[1]]) |link| {
+                switch (link.kind) {
+                    .clip => if (h.x < link.area.x or h.y < link.area.y or h.x >= link.area.x +| link.area.width or h.y >= link.area.y +| link.area.height) {
+                        shut = true;
+                        break;
+                    },
+                    .scroll => if (link.box.scroll) |s| {
+                        h.x += s.x;
+                        h.y += s.y;
+                        h.scroller = link.box;
+                    },
+                    .fixed => {
+                        h.x -= page.view[0];
+                        h.y -= page.view[1];
+                    },
+                    .sticky => {
+                        const d = position.stickyOffset(link.box, viewport);
+                        h.x -= d[0];
+                        h.y -= d[1];
+                    },
+                }
+            }
+            if (shut) continue;
+            h.block(u.box, u.x, u.y);
+            // The root's element holds what no box does.
+            if (h.node == null and u.box == root) h.node = elementOf(root);
+            if (h.node != null) {
+                found = h;
+                break;
+            }
+        }
+        const h = found orelse return null;
+        const node = h.node.?;
+        var out = sdk_html.Hit{ .node = node, .place = .{ .node = h.text, .offset = h.offset }, .part = h.part };
+        if (h.scroller) |sb| out.scroller = elementOf(sb);
         var at: ?*const Node = node;
         while (at) |n| : (at = n.parent) {
             if ((tree.isHtml(n, .a) or tree.isHtml(n, .area)) and tree.attributeValue(n, "href") != null) {
@@ -353,6 +744,61 @@ pub const Page = struct {
 /// A rectangle on the page, in 64ths.
 pub const Rect = struct { x: i32, y: i32, width: i32, height: i32 };
 
+/// Where an element's box that scrolls was scrolled to, in 64ths.
+pub const Kept = struct { node: *const Node, x: i32, y: i32 };
+
+/// Where a box that scrolls, or the viewport, is scrolled to and how far
+/// it may be (`nodeScroll`), in 64ths: what `NodeScroll` gives.
+pub const ScrollState = struct {
+    x: i32,
+    y: i32,
+    most_x: i32,
+    most_y: i32,
+    view_width: i32,
+    view_height: i32,
+    width: i32,
+    height: i32,
+    view_x: i32,
+    view_y: i32,
+};
+
+/// The element a box that scrolls keeps its place by: its own, not a
+/// pseudo-element's or an anonymous box's.
+fn keyOf(box: *const Box) ?*const Node {
+    if (box.flags.anonymous or box.pseudo != .none) return null;
+    const n = box.node orelse return null;
+    return if (n.kind == tree.ELEMENT) n else null;
+}
+
+/// The box of `node` that scrolls, in the boxes from `box` down.
+fn scrollerOf(box: *Box, node: *const Node) ?*Box {
+    if (box.scroll != null and box.flags.scrolls and keyOf(box) == node) return box;
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        if (scrollerOf(c, node)) |b| return b;
+    }
+    return null;
+}
+
+/// A run of the display list's text, or a part of it, marked: from `x0`
+/// to `x1` after its start, in 64ths, drawn in `ink` on `ground`.
+pub const Mark = struct {
+    index: u32,
+    x0: i32,
+    x1: i32,
+    ink: u32,
+    ground: u32,
+};
+
+/// Whether place `a` comes before place `b` on the page; false where
+/// either has no node, which is the page's start or end as it is given.
+fn placeBefore(a: sdk_html.Place, b: sdk_html.Place) bool {
+    const an = a.node orelse return false;
+    const bn = b.node orelse return false;
+    if (an == bn) return a.offset < b.offset;
+    return tree.precedes(an, bn);
+}
+
 const Finder = struct {
     node: *const Node,
     found: ?Rect = null,
@@ -382,6 +828,8 @@ const Finder = struct {
                         .atomic => f.visit(b, x + b.x, y + b.y),
                         .box => if (b.node == f.node and b.pseudo == .none) f.add(.{ .x = cx + frag.x, .y = cy + ln.top + frag.y, .width = frag.width, .height = frag.height }),
                         .text => {},
+                        // Placed elsewhere: in the block it is kept in.
+                        .out => f.visit(b, x + b.x, y + b.y),
                     }
                     if (f.done) return;
                 }
@@ -409,35 +857,102 @@ fn elementOf(box: *const Box) ?*const Node {
     return null;
 }
 
+/// What is found at a point in a part painted as one (`Page.hit`).
 const Hitter = struct {
     page: *Page,
+    /// The point, where what is being looked through is laid out.
     x: i32,
     y: i32,
     node: ?*const Node = null,
     text: ?*const Node = null,
     offset: u32 = 0,
+    /// The innermost box that scrolls the point is in, and what of it
+    /// the point is on (`HTMLHP_*`).
+    scroller: ?*const Box = null,
+    part: u32 = sdk_html.HTMLHP_CONTENT,
+    /// The box of the part looked through: looked into, though it is a
+    /// layer or a float.
+    unit: ?*const Box = null,
 
     fn inside(h: *const Hitter, x: i32, y: i32, w: i32, height: i32) bool {
         return h.x >= x and h.x < x + w and h.y >= y and h.y < y + height;
     }
 
-    fn block(h: *Hitter, box: *const Box, x: i32, y: i32, root: bool) void {
-        if (!root and !h.inside(x, y, box.width, box.height)) return;
-        if (elementOf(box)) |n| h.node = n;
-        if (box.lines) |ls| return h.lines(box, ls, x, y);
+    /// A box and what is in it, its border box at (`x`, `y`): the
+    /// innermost that holds the point, what it holds within its clip and
+    /// scrolled as far as it is; not a box painted as a part of its own.
+    fn block(h: *Hitter, box: *const Box, x: i32, y: i32) void {
+        if (box != h.unit and (paint.isLayer(box) or box.out.floats())) return;
+        // Clamped away (`line-clamp`): not shown.
+        if (box.flags.clamped) return;
+        const in = h.inside(x, y, box.width, box.height);
+        if (in and !box.flags.hidden and box.style.layout.pointer_events != .none) {
+            if (elementOf(box)) |n| h.node = n;
+        }
+        if (in) {
+            if (box.scroll) |s| {
+                if (h.onBars(box, s, x, y)) return;
+            }
+        }
+        const kept = [2]i32{ h.x, h.y };
+        defer {
+            h.x = kept[0];
+            h.y = kept[1];
+        }
+        if (box.flags.clips) {
+            const a = paint.clipArea(box, x, y);
+            if (h.x < a.x or h.y < a.y or h.x >= a.x +| a.width or h.y >= a.y +| a.height) return;
+            if (box.flags.scrolls) {
+                if (box.scroll) |s| {
+                    h.x += s.x;
+                    h.y += s.y;
+                    h.scroller = box;
+                    h.part = sdk_html.HTMLHP_CONTENT;
+                }
+            }
+        }
+        if (box.lines) |ls| {
+            if (in) h.lines(box, ls, x, y);
+            return;
+        }
         var child = box.first;
         while (child) |c| : (child = c.next) {
-            if (c.kind == .block) h.block(c, x + c.x, y + c.y, false);
+            if (c.kind == .block) h.block(c, x + c.x, y + c.y);
         }
     }
 
+    /// Whether the point is on a scroll bar of `box`, its border box at
+    /// (`x`, `y`): which part of which, kept.
+    fn onBars(h: *Hitter, box: *const Box, s: *const box_mod.Scroll, x: i32, y: i32) bool {
+        if (s.bar_v == 0 and s.bar_h == 0) return false;
+        const port = box.scrollport();
+        const px = x + port[0];
+        const py = y + port[1];
+        const bx = if (s.bar_left) px - s.bar_v else px + port[2];
+        if (s.bar_v > 0 and h.inside(bx, py, s.bar_v, port[3])) {
+            const track = paint.Item{ .kind = .thumb, .box = box, .x = bx, .y = py, .width = s.bar_v, .height = port[3], .vertical = true };
+            const on_thumb = if (paint.thumbOf(&track)) |a| h.inside(a.x, a.y, a.width, a.height) else false;
+            h.part = if (on_thumb) sdk_html.HTMLHP_THUMB_V else sdk_html.HTMLHP_TRACK_V;
+        } else if (s.bar_h > 0 and h.inside(px, py + port[3], port[2], s.bar_h)) {
+            const track = paint.Item{ .kind = .thumb, .box = box, .x = px, .y = py + port[3], .width = port[2], .height = s.bar_h };
+            const on_thumb = if (paint.thumbOf(&track)) |a| h.inside(a.x, a.y, a.width, a.height) else false;
+            h.part = if (on_thumb) sdk_html.HTMLHP_THUMB_H else sdk_html.HTMLHP_TRACK_H;
+        } else if (s.bar_v > 0 and s.bar_h > 0 and h.inside(bx, py + port[3], s.bar_v, s.bar_h)) {
+            h.part = sdk_html.HTMLHP_CORNER;
+        } else return false;
+        h.scroller = box;
+        return true;
+    }
+
     fn lines(h: *Hitter, box: *const Box, ls: *const box_mod.Lines, x: i32, y: i32) void {
-        if (ls.lines.len == 0) return;
+        // Those a `line-clamp` shows.
+        const shown = ls.lines[0..@min(ls.lines.len, @as(usize, box.clamp_lines))];
+        if (shown.len == 0) return;
         const cx = x + box.border[box_mod.left] + box.padding[box_mod.left];
         const cy = y + box.border[box_mod.top] + box.padding[box_mod.top];
         // The line the point is at, or the nearest.
-        var ln = ls.lines[0];
-        for (ls.lines) |l| {
+        var ln = shown[0];
+        for (shown) |l| {
             if (l.height == 0) continue;
             if (h.y >= cy + l.top) ln = l;
         }
@@ -448,15 +963,20 @@ const Hitter = struct {
             const item = ls.items[f.item];
             const fx = cx + f.x;
             switch (f.kind) {
-                .box => if (h.x >= fx and h.x < fx + f.width) {
+                .box => if (h.x >= fx and h.x < fx + f.width and item.box.style.layout.pointer_events != .none) {
                     if (elementOf(item.box)) |n| h.node = n;
                 },
                 .atomic => {
                     const b = item.box;
-                    if (h.inside(x + b.x, y + b.y, b.width, b.height)) return h.block(b, x + b.x, y + b.y, false);
+                    if (paint.isLayer(b)) continue;
+                    if (h.inside(x + b.x, y + b.y, b.width, b.height)) return h.block(b, x + b.x, y + b.y);
                 },
+                // Placed elsewhere, and found there.
+                .out => {},
                 .text => {
-                    if (item.box.pseudo != .none) continue;
+                    // A hyphen at a line's end is after the text before it.
+                    if (item.box.pseudo != .none or f.hyphen) continue;
+                    if (item.box.style.layout.pointer_events == .none) continue;
                     if (h.x >= fx and h.x < fx + f.width) {
                         nearest = f;
                         nearest_end = false;
@@ -485,7 +1005,7 @@ const Hitter = struct {
         if (f.tab) return if (dx * 2 < f.width) f.start else f.end;
         const fonts = h.page.layout.fonts;
         const face = item.face orelse return f.start;
-        var spacing = paint.spacingOf(&h.page.layout, item.box.style);
+        var spacing = paint.spacingOf(&h.page.layout, item.style);
         spacing.word += f.word_spacing;
         var before: i32 = 0;
         var at = f.start;
@@ -520,6 +1040,9 @@ const Texter = struct {
                     .text => try t.textItem(ls, item),
                     .line_break => if (item.box.pseudo == .none) try t.out.append(t.memory, '\n'),
                     .atomic => try t.block(item.box),
+                    // A float, or a box positioned, where it stands in
+                    // the content.
+                    .out => try t.block(item.box),
                     .open, .close => {},
                 }
             }

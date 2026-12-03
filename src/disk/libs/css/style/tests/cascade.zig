@@ -958,8 +958,9 @@ test "styles shared by elements whose values are the same" {
     defer page.deinit();
     try page.walk(&tree);
     const counts = page.cascade.counts();
-    // The div, an even p, an odd one, and the even ones' ::marker - red,
-    // the rest initial. The odd ones' ::marker is the div's style.
-    try testing.expectEqual(@as(usize, 4), counts.styles);
+    // The div - a block, as the root's box is (CSS Display 3 §2.7) -,
+    // an even p, an odd one, the even ones' ::marker - red - and the odd
+    // ones', the rest initial.
+    try testing.expectEqual(@as(usize, 5), counts.styles);
     try testing.expect(page.of("").marker != null);
 }

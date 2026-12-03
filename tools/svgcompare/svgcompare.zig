@@ -77,11 +77,7 @@ const tts = sdk.truetypeshaping;
 const diskfont = sdk.diskfont;
 const graphics = sdk.graphics;
 const document = svg.document;
-const decode = sdk.datatypes.png.decode;
-const gif = @import("gif");
-const lzw = @import("lzw");
-const jpeg = @import("jpeg");
-const webp = @import("webp");
+const pictures = @import("pictures");
 const Io = std.Io;
 
 fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
@@ -790,7 +786,7 @@ const Sources = struct {
             const copy = gpa.dupe(u8, bytes) catch return null;
             return .{ .document = copy, .handle = null };
         }
-        const picture = readPng(gpa, bytes) catch readGif(gpa, bytes) catch readJpeg(gpa, bytes) catch readWebp(gpa, bytes) catch return null;
+        const picture = pictures.readPng(gpa, bytes) catch pictures.readGif(gpa, bytes) catch pictures.readJpeg(gpa, bytes) catch pictures.readWebp(gpa, bytes) catch return null;
         defer gpa.free(picture.rgba);
         const pens = gpa.alloc(graphics.Pen, @as(usize, picture.width) * picture.height) catch return null;
         for (pens, 0..) |*pen, i| {
@@ -819,12 +815,7 @@ fn hostFree(_: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
     std.heap.page_allocator.free(block[0..bytes]);
 }
 
-/// A picture as bytes of red, green, blue and coverage.
-const Picture = struct {
-    width: u32,
-    height: u32,
-    rgba: []u8,
-};
+const Picture = pictures.Picture;
 
 /// `text` drawn `size` by `size`; null when it is not SVG.
 fn drawSvg(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width: u32, height: u32) !?Picture {
@@ -879,161 +870,6 @@ fn pensHash(rgba: []const u8) u64 {
         }
     }
     return h;
-}
-
-/// A PNG of one pass - what rsvg-convert writes - as RGBA.
-/// A GIF's first picture on its screen, what it leaves clear clear.
-fn readGif(gpa: std.mem.Allocator, file: []const u8) !Picture {
-    const screen = try gif.readScreen(file);
-    const picture = (try gif.readFirst(file, screen)) orelse return error.NoPicture;
-    const compressed = try gpa.alloc(u8, try gif.blockBytes(file, picture.data_at));
-    defer gpa.free(compressed);
-    const got = gif.gatherBlocks(file, picture.data_at, compressed);
-    const indices = try gpa.alloc(u8, @as(usize, picture.width) * picture.height);
-    defer gpa.free(indices);
-    @memset(indices, 0);
-    const work = try gpa.create(lzw.Work);
-    defer gpa.destroy(work);
-    work.* = .{};
-    const written = lzw.decode(work, picture.min_code_size, compressed[0..got], indices) catch indices.len;
-    const rgba = try gpa.alloc(u8, @as(usize, screen.width) * screen.height * 4);
-    @memset(rgba, 0);
-    var row: u32 = 0;
-    while (row < written / picture.width) : (row += 1) {
-        const y = picture.top + gif.rowOf(picture, row);
-        if (y >= screen.height) continue;
-        for (0..picture.width) |column| {
-            const x = picture.left + column;
-            if (x >= screen.width) continue;
-            const index = indices[row * picture.width + column];
-            if (picture.transparent == index or @as(usize, index) * 3 + 2 >= picture.palette.len) continue;
-            const at = rgba[(@as(usize, y) * screen.width + x) * 4 ..][0..4];
-            at.* = .{ picture.palette[@as(usize, index) * 3], picture.palette[@as(usize, index) * 3 + 1], picture.palette[@as(usize, index) * 3 + 2], 0xFF };
-        }
-    }
-    return .{ .width = screen.width, .height = screen.height, .rgba = rgba };
-}
-
-/// A JPEG as the disk's jpeg.datatype reads one, each pixel's colour
-/// from the nearest sample of each plane.
-fn readJpeg(gpa: std.mem.Allocator, file: []const u8) !Picture {
-    const work = try gpa.create(jpeg.Work);
-    defer gpa.destroy(work);
-    work.* = .{};
-    try jpeg.readHeaders(file, work);
-    var planes: [4]?[]u8 = @splat(null);
-    defer for (planes) |plane| if (plane) |held| gpa.free(held);
-    var gathered: [4]?[]i16 = @splat(null);
-    defer for (gathered) |numbers| if (numbers) |held| gpa.free(held);
-    for (work.component[0..work.count], 0..) |*component, index| {
-        component.stride = jpeg.planeStride(work, component);
-        component.lines = jpeg.planeLines(work, component);
-        const plane = try gpa.alloc(u8, @as(usize, component.stride) * component.lines);
-        @memset(plane, 0);
-        planes[index] = plane;
-        component.plane = plane.ptr;
-        if (work.in_passes) {
-            const numbers = try gpa.alloc(i16, jpeg.coefficientBytes(work, component) / 2);
-            @memset(numbers, 0);
-            gathered[index] = numbers;
-            component.coefficients = numbers.ptr;
-        }
-    }
-    try jpeg.readScan(file, work);
-    const rgba = try gpa.alloc(u8, @as(usize, work.width) * work.height * 4);
-    for (0..work.height) |y| {
-        for (0..work.width) |x| {
-            var sample: [3]u8 = undefined;
-            for (work.component[0..@min(work.count, 3)], 0..) |*component, index| {
-                const across = @min(x * component.across / work.max_across, component.stride - 1);
-                const down = @min(y * component.down / work.max_down, component.lines - 1);
-                sample[index] = component.plane[down * component.stride + across];
-            }
-            const at = rgba[(y * work.width + x) * 4 ..][0..4];
-            if (work.count < 3) {
-                at.* = .{ sample[0], sample[0], sample[0], 0xFF };
-            } else {
-                jpeg.toRGB(sample[0], sample[1], sample[2], at[0..3]);
-                at[3] = 0xFF;
-            }
-        }
-    }
-    return .{ .width = work.width, .height = work.height, .rgba = rgba };
-}
-
-/// A WebP as the disk's webp.datatype reads one: the picture, or an
-/// animation's first frame on its canvas.
-fn readWebp(gpa: std.mem.Allocator, file: []const u8) !Picture {
-    const info = try webp.readInfo(file);
-    const total = @as(usize, info.width) * info.height;
-    const words = try gpa.alloc(u32, total);
-    defer gpa.free(words);
-    @memset(words, 0);
-    if (info.image) |image| {
-        try webp.decodeImage(webp_env, image, info.width, info.height, words);
-    } else {
-        const frame = try webp.readFrame(file, &info, info.frames_at) orelse return error.NoFrame;
-        const frame_words = try gpa.alloc(u32, @as(usize, frame.width) * frame.height);
-        defer gpa.free(frame_words);
-        try webp.decodeImage(webp_env, frame.image, frame.width, frame.height, frame_words);
-        var canvas = webp.Canvas{ .pixels = words, .width = info.width, .height = info.height };
-        canvas.add(&frame, frame_words);
-    }
-    const rgba = try gpa.alloc(u8, total * 4);
-    for (words, 0..) |word, i| rgba[i * 4 ..][0..4].* = .{ @truncate(word >> 16), @truncate(word >> 8), @truncate(word), @truncate(word >> 24) };
-    return .{ .width = info.width, .height = info.height, .rgba = rgba };
-}
-
-/// The WebP decoder's memory, from the host's, on 16 bytes.
-const webp_env = webp.Env{ .ctx = undefined, .alloc = webpAlloc, .free = webpFree };
-
-fn webpAlloc(_: *anyopaque, length: usize, clear: bool) ?[*]u8 {
-    const block = std.heap.page_allocator.alignedAlloc(u8, .@"16", length) catch return null;
-    if (clear) @memset(block, 0);
-    return block.ptr;
-}
-
-fn webpFree(_: *anyopaque, block: [*]u8, length: usize) void {
-    const aligned: [*]align(16) u8 = @alignCast(block);
-    std.heap.page_allocator.free(aligned[0..length]);
-}
-
-fn readPng(gpa: std.mem.Allocator, file: []const u8) !Picture {
-    const info = try decode.readInfo(file);
-    if (info.interlace != 0) return error.Interlaced;
-    var joined: std.ArrayList(u8) = .empty;
-    defer joined.deinit(gpa);
-    var plte: []const u8 = &.{};
-    var trns: []const u8 = &.{};
-    var walk = try decode.Walk.start(file);
-    while (try walk.next()) |chunk| switch (chunk.id) {
-        decode.ID_PLTE => plte = chunk.data,
-        decode.ID_TRNS => trns = chunk.data,
-        decode.ID_IDAT => try joined.appendSlice(gpa, chunk.data),
-        decode.ID_IEND => break,
-        else => {},
-    };
-    var palette = decode.Palette{};
-    try decode.readPalette(info, &palette, plte, trns);
-    var reader: Io.Reader = .fixed(joined.items);
-    var raw: Io.Writer.Allocating = .init(gpa);
-    defer raw.deinit();
-    var unpacker: std.compress.flate.Decompress = .init(&reader, .zlib, &.{});
-    _ = try unpacker.reader.streamRemaining(&raw.writer);
-    const stride = info.rowBytes(info.width);
-    const rows = raw.written();
-    if (rows.len < @as(usize, info.height) * (stride + 1)) return error.Truncated;
-    const zero = try gpa.alloc(u8, stride);
-    defer gpa.free(zero);
-    @memset(zero, 0);
-    const rgba = try gpa.alloc(u8, @as(usize, info.width) * info.height * 4);
-    for (0..info.height) |y| {
-        const row = rows[y * (stride + 1) ..][0 .. stride + 1];
-        const above = if (y == 0) zero else rows[(y - 1) * (stride + 1) + 1 ..][0..stride];
-        try decode.unfilter(row[0], row[1..], above, info.pixelBytes());
-        decode.expand(info, &palette, row[1..], info.width, rgba[y * info.width * 4 ..][0 .. info.width * 4]);
-    }
-    return .{ .width = info.width, .height = info.height, .rgba = rgba };
 }
 
 /// How far apart two pictures of one size are.
@@ -1109,58 +945,6 @@ fn zoomed(gpa: std.mem.Allocator, rgba: []u8, width: u32, height: u32, zoom: u32
     return out;
 }
 
-/// A PNG of RGBA, its rows kept as they are (filter 0) and stored, not
-/// compressed: for looking at, not for keeping.
-fn writePng(gpa: std.mem.Allocator, io: Io, path: []const u8, width: u32, height: u32, rgba: []const u8) !void {
-    var raw: std.ArrayList(u8) = .empty;
-    defer raw.deinit(gpa);
-    for (0..height) |y| {
-        try raw.append(gpa, 0);
-        try raw.appendSlice(gpa, rgba[y * width * 4 ..][0 .. width * 4]);
-    }
-    var z: std.ArrayList(u8) = .empty;
-    defer z.deinit(gpa);
-    try z.appendSlice(gpa, &.{ 0x78, 0x01 });
-    var at: usize = 0;
-    while (true) {
-        const n: u16 = @intCast(@min(raw.items.len - at, 65535));
-        const last = at + n == raw.items.len;
-        try z.append(gpa, if (last) 1 else 0);
-        try z.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToLittle(u16, n)));
-        try z.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToLittle(u16, ~n)));
-        try z.appendSlice(gpa, raw.items[at..][0..n]);
-        at += n;
-        if (last) break;
-    }
-    try z.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToBig(u32, std.hash.Adler32.hash(raw.items))));
-
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(gpa);
-    try out.appendSlice(gpa, &decode.signature);
-    var header: [13]u8 = undefined;
-    std.mem.writeInt(u32, header[0..4], width, .big);
-    std.mem.writeInt(u32, header[4..8], height, .big);
-    header[8..13].* = .{ 8, 6, 0, 0, 0 };
-    try putChunk(gpa, &out, "IHDR", &header);
-    try putChunk(gpa, &out, "IDAT", z.items);
-    try putChunk(gpa, &out, "IEND", &.{});
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.items });
-}
-
-fn putChunk(gpa: std.mem.Allocator, out: *std.ArrayList(u8), id: *const [4]u8, data: []const u8) !void {
-    var length: [4]u8 = undefined;
-    std.mem.writeInt(u32, &length, @intCast(data.len), .big);
-    try out.appendSlice(gpa, &length);
-    try out.appendSlice(gpa, id);
-    try out.appendSlice(gpa, data);
-    var crc = std.hash.Crc32.init();
-    crc.update(id);
-    crc.update(data);
-    var sum: [4]u8 = undefined;
-    std.mem.writeInt(u32, &sum, crc.final(), .big);
-    try out.appendSlice(gpa, &sum);
-}
-
 /// --suite: every SVG file under `root`/`folder` with a PNG of its name
 /// beside it, drawn at that PNG's size and compared, a line a file into
 /// the report at `report_path`.
@@ -1188,7 +972,7 @@ fn runSuite(io: Io, arena: std.mem.Allocator, sources: *Sources, root: []const u
         // test.
         const reference = cwd.readFileAlloc(io, png_path, gpa, .limited(64 << 20)) catch continue;
         defer gpa.free(reference);
-        const theirs = readPng(gpa, reference) catch {
+        const theirs = pictures.readPng(gpa, reference) catch {
             try report.print(arena, "unread 0 0 0 {s}\n", .{relative});
             continue;
         };
@@ -1387,7 +1171,7 @@ pub fn main(init: std.process.Init) !void {
         defer gpa.free(ours.rgba);
         const reference = cwd.readFileAlloc(io, png_path, gpa, .limited(64 << 20)) catch |e| fatal("{s}: {t}", .{ png_path, e });
         defer gpa.free(reference);
-        const theirs = readPng(gpa, reference) catch |e| fatal("{s}: {t}", .{ png_path, e });
+        const theirs = pictures.readPng(gpa, reference) catch |e| fatal("{s}: {t}", .{ png_path, e });
         defer gpa.free(theirs.rgba);
         if (theirs.width != width or theirs.height != height) fatal("{s}: {d}x{d}, not {d}x{d}", .{ png_path, theirs.width, theirs.height, width, height });
         var side: ?[]u8 = null;
@@ -1422,7 +1206,7 @@ pub fn main(init: std.process.Init) !void {
             const path = try std.fmt.allocPrint(arena, "{s}/{s}.png", .{ dir, name });
             const shown = try zoomed(gpa, side.?, width * 3, height, zoom);
             defer if (zoom != 1) gpa.free(shown);
-            try writePng(gpa, io, path, width * 3 * zoom, height * zoom, shown);
+            try pictures.writePng(gpa, io, path, width * 3 * zoom, height * zoom, shown);
         }
     }
     const count = files.items.len / 2;

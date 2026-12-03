@@ -30,11 +30,17 @@ const _page = @import("_page.zig");
 /// Every element is styled by the cascade, through css.library, and
 /// made the boxes CSS makes of it; then the boxes are laid out - blocks
 /// down the page in normal flow, their margins collapsing, the text in
-/// lines broken where Unicode lets them, each line put at its side -
-/// and what is drawn listed in the order CSS paints it. Each call styles
-/// the document as it is then, so a program that changed it - a node
-/// put in, an attribute set - lays the page out again to show the
-/// change.
+/// lines broken where Unicode lets them, each line put at its side;
+/// floats at their sides, the lines beside them wrapped around their
+/// shapes; boxes positioned relatively, absolutely, fixed to the
+/// viewport or sticky; tables as CSS Tables 3 lays them out, with
+/// HTML's attributes; flex boxes as CSS Flexbox 1 does; a box whose
+/// overflow is not visible clipped, and given scroll bars where it
+/// scrolls - and what is drawn listed in the order CSS paints it,
+/// stacking context by stacking context. Each call styles the document
+/// as it is then, so a program that changed it - a node put in, an
+/// attribute set - lays the page out again to show the change; a box
+/// scrolled keeps where it was scrolled to.
 ///
 /// An `<img>` is as large as its picture, a side the page gives the
 /// other by the picture's ratio, held in by `min-width` and `max-width`
@@ -69,13 +75,15 @@ const _page = @import("_page.zig");
 /// What it lays out is the page's.
 ///
 /// NOTES:
-/// Floats, positioned boxes, tables, flex and grid come with later
-/// revisions; until then each is laid out as a block in normal flow.
-/// A background `fixed` to the viewport is placed in it as the page is
-/// at its top, and one `local` to its box as `scroll`, until a later
-/// revision scrolls boxes; gradients come with a later css.library, and
-/// until then a background that names one is passed over, as a browser
-/// passes over what it cannot read.
+/// A grid comes with a later revision; until then it is laid out as a
+/// block in normal flow. Text runs in its block's direction alone until
+/// a later revision reorders it (bidi), and down the page only: the
+/// vertical writing modes come later. A background `fixed` to the
+/// viewport is placed in it as the page is at its top, and one `local`
+/// to its box as `scroll`, until a later revision moves them as they
+/// scroll; gradients come with a later css.library, and until then a
+/// background that names one is passed over, as a browser passes over
+/// what it cannot read.
 ///
 /// BUGS:
 /// None known.

@@ -37,7 +37,7 @@ pub const LIBRARY_VERSION = 1;
 /// `-origin` and `-clip`, and the `background` shorthand, each a list a
 /// layer; a picture's address with the address of the sheet it was
 /// written in (`css.BackgroundImage`).
-pub const LIBRARY_REVISION = 6;
+pub const LIBRARY_REVISION = 7;
 const BUILD_DATE = "02.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

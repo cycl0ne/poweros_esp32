@@ -394,6 +394,37 @@ pub fn isInclusiveAncestor(ancestor: *const Node, node: *const Node) bool {
     return false;
 }
 
+/// Whether `a` comes before `b` in the order of the page: earlier in
+/// the tree, or holding it. False for the same node, and for two that
+/// are in different trees.
+pub fn precedes(a: *const Node, b: *const Node) bool {
+    if (a == b) return false;
+    var depth_a: usize = 0;
+    var depth_b: usize = 0;
+    var at: ?*const Node = a.parent;
+    while (at) |n| : (at = n.parent) depth_a += 1;
+    at = b.parent;
+    while (at) |n| : (at = n.parent) depth_b += 1;
+    var x = a;
+    var y = b;
+    var i = depth_a;
+    var j = depth_b;
+    while (i > j) : (i -= 1) x = x.parent.?;
+    while (j > i) : (j -= 1) y = y.parent.?;
+    // One holds the other: the one that holds it comes first.
+    if (x == y) return depth_a < depth_b;
+    while (x.parent != y.parent) {
+        x = x.parent orelse return false;
+        y = y.parent orelse return false;
+    }
+    if (x.parent == null) return false;
+    var next = x.next;
+    while (next) |n| : (next = n.next) {
+        if (n == y) return true;
+    }
+    return false;
+}
+
 /// The node a node's tree hangs from: the document's, a fragment's, or
 /// the topmost of a tree in nothing.
 pub fn rootOf(node: *const Node) *const Node {
@@ -446,4 +477,29 @@ test "elements named, attributes set and taken away, nodes put in and out" {
     try testing.expect(nextInTree(root, root) == div);
     try testing.expect(nextInTree(div, root) == text);
     try testing.expect(nextInTree(text, root) == null);
+}
+
+test "the order of the page: earlier in the tree, or holding" {
+    const doc = Doc.create(test_memory, DOCUMENT).?;
+    defer doc.destroy();
+    const root = doc.public.node;
+    const body = doc.newElement("body", NS_HTML, null).?;
+    const p = doc.newElement("p", NS_HTML, null).?;
+    const em = doc.newElement("em", NS_HTML, null).?;
+    const one = doc.newText(TEXT, "one").?;
+    const two = doc.newText(TEXT, "two").?;
+    const three = doc.newText(TEXT, "three").?;
+    append(root, body);
+    append(body, p);
+    append(p, one);
+    append(p, em);
+    append(em, two);
+    append(body, three);
+    try testing.expect(precedes(one, two) and !precedes(two, one));
+    try testing.expect(precedes(two, three) and !precedes(three, two));
+    try testing.expect(precedes(p, two) and !precedes(two, p));
+    try testing.expect(precedes(em, three));
+    try testing.expect(!precedes(one, one));
+    const loose = doc.newText(TEXT, "loose").?;
+    try testing.expect(!precedes(loose, one) and !precedes(one, loose));
 }

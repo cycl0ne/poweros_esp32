@@ -39,6 +39,10 @@ pub const LVO = struct {
     pub const HitPage = libraries.lvo(23);
     pub const NodeBox = libraries.lvo(24);
     pub const PageText = libraries.lvo(25);
+    pub const SetNodeState = libraries.lvo(26);
+    pub const MarkPage = libraries.lvo(27);
+    pub const ScrollNode = libraries.lvo(28);
+    pub const NodeScroll = libraries.lvo(29);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -66,6 +70,10 @@ pub const Fn = struct {
     pub const HitPage = *const fn (*HTMLBase, *html.Page, i32, i32, *html.Hit) callconv(.c) bool;
     pub const NodeBox = *const fn (*HTMLBase, *html.Page, *const html.Node, *graphics.Rect) callconv(.c) bool;
     pub const PageText = *const fn (*HTMLBase, *html.Page, *const html.Place, *const html.Place, ?[*]u8, usize) callconv(.c) usize;
+    pub const SetNodeState = *const fn (*HTMLBase, *html.Page, *const html.Node, u32, u32, *graphics.Rect) callconv(.c) bool;
+    pub const MarkPage = *const fn (*HTMLBase, *html.Page, ?*const html.Place, ?*const html.Place, *graphics.Rect) callconv(.c) bool;
+    pub const ScrollNode = *const fn (*HTMLBase, *html.Page, ?*const html.Node, i32, i32, *graphics.Rect) callconv(.c) bool;
+    pub const NodeScroll = *const fn (*HTMLBase, *html.Page, ?*const html.Node, *html.Scroll) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -184,5 +192,25 @@ pub const HTMLBase = opaque {
     /// The text of the page from one place to another as it reads, a block a line, into `buffer`, cut to `size` with a NUL; the length of the whole.
     pub fn PageText(self: *HTMLBase, page: *html.Page, from: *const html.Place, to: *const html.Place, buffer: ?[*]u8, size: usize) usize {
         return libraries.call(self, LVO.PageText, Fn.PageText, .{ page, from, to, buffer, size });
+    }
+
+    /// The states `which` (HTMLSTATE_*) given to `node` where `set` has them and taken from it where it does not, each held by one element at a time; the page styled and laid out again where that changes anything, and what must be drawn again, in pixels, into `damage`. False where nothing changed, for a node not of the page's document, or without the memory.
+    pub fn SetNodeState(self: *HTMLBase, page: *html.Page, node: *const html.Node, which: u32, set: u32, damage: *graphics.Rect) bool {
+        return libraries.call(self, LVO.SetNodeState, Fn.SetNodeState, .{ page, node, which, set, damage });
+    }
+
+    /// The text from one place to another marked - in either order, as PageText takes them - and drawn in the ::selection colours the page gives it, the system's Highlight and HighlightText where it gives none; nothing marked for a null place. What must be drawn again, in pixels, into `damage`; false where nothing need be.
+    pub fn MarkPage(self: *HTMLBase, page: *html.Page, from: ?*const html.Place, to: ?*const html.Place, damage: *graphics.Rect) bool {
+        return libraries.call(self, LVO.MarkPage, Fn.MarkPage, .{ page, from, to, damage });
+    }
+
+    /// The box `node` makes that scrolls - the viewport for null - scrolled to (x, y) in pixels, as far as it may be; a box `fixed` to the viewport keeps to it, one `sticky` keeps to the box it is in. What must be drawn again, in pixels, into `damage`; false where nothing moved, or `node` makes no box that scrolls.
+    pub fn ScrollNode(self: *HTMLBase, page: *html.Page, node: ?*const html.Node, x: i32, y: i32, damage: *graphics.Rect) bool {
+        return libraries.call(self, LVO.ScrollNode, Fn.ScrollNode, .{ page, node, x, y, damage });
+    }
+
+    /// Where the box `node` makes that scrolls - the viewport for null - is scrolled to, how far it may be, what is seen of it and where, in pixels, into `scroll`; false where it makes no box that scrolls.
+    pub fn NodeScroll(self: *HTMLBase, page: *html.Page, node: ?*const html.Node, scroll: *html.Scroll) bool {
+        return libraries.call(self, LVO.NodeScroll, Fn.NodeScroll, .{ page, node, scroll });
     }
 };

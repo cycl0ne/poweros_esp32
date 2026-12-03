@@ -55,9 +55,9 @@
 //! `class` writes what each character is (sdk/libs/utility/unicode_class.zig),
 //! by its general category in UnicodeData.txt, a range's First and Last
 //! lines taken for every code point between: a letter of either case or
-//! neither, a digit, a mark, a number, punctuation, a symbol, a space, a
-//! line or paragraph separator, a control, a format character, one for
-//! private use, or none at all. The table is where the class changes,
+//! neither, a digit, a mark, a number, punctuation - opening, a dash, or
+//! other -, a symbol, a space, a line or paragraph separator, a control,
+//! a format character, one for private use, or none at all. The table is where the class changes,
 //! each entry a code point and the class from it on - a stretch of
 //! capitals each followed by its small letter (`Ā ā Ă ă ...`) one entry
 //! of its own kind. The version is CaseFolding.txt's, as `case` takes it.
@@ -491,7 +491,8 @@ pub fn main(init: std.process.Init) !void {
             \\    digit = 9,
             \\    /// Any other number (Nl, No): `²`, `½`, `Ⅻ`.
             \\    number = 10,
-            \\    /// Punctuation (Pc, Pd, Ps, Pe, Pi, Pf, Po).
+            \\    /// Punctuation but the opening ones and the dashes (Pc, Pe, Pi,
+            \\    /// Pf, Po): `.`, `)`, `»`.
             \\    punctuation = 11,
             \\    /// A symbol (Sm, Sc, Sk, So): `+`, `€`, `©`, the emoji.
             \\    symbol = 12,
@@ -499,6 +500,10 @@ pub fn main(init: std.process.Init) !void {
             \\    space = 13,
             \\    /// A line or paragraph separator (Zl, Zp).
             \\    separator = 14,
+            \\    /// A dash (Pd): `-`, `–`, `〜`.
+            \\    dash = 16,
+            \\    /// An opening punctuation (Ps): `(`, `[`, `„`, `「`.
+            \\    open = 17,
             \\}};
             \\
             \\/// The class of an entry that starts capitals and small letters by
@@ -1389,8 +1394,8 @@ const class_numbers = [_]struct { category: []const u8, number: u8 }{
     .{ .category = "Mn", .number = 8 },  .{ .category = "Mc", .number = 8 },
     .{ .category = "Me", .number = 8 },  .{ .category = "Nd", .number = 9 },
     .{ .category = "Nl", .number = 10 }, .{ .category = "No", .number = 10 },
-    .{ .category = "Pc", .number = 11 }, .{ .category = "Pd", .number = 11 },
-    .{ .category = "Ps", .number = 11 }, .{ .category = "Pe", .number = 11 },
+    .{ .category = "Pc", .number = 11 }, .{ .category = "Pd", .number = 16 },
+    .{ .category = "Ps", .number = 17 }, .{ .category = "Pe", .number = 11 },
     .{ .category = "Pi", .number = 11 }, .{ .category = "Pf", .number = 11 },
     .{ .category = "Po", .number = 11 }, .{ .category = "Sm", .number = 12 },
     .{ .category = "Sc", .number = 12 }, .{ .category = "Sk", .number = 12 },

@@ -22,7 +22,9 @@ Generated from the source by `./zig build autodoc`.
 - [HitPage](#hitpage) - What is at a point of a page: the element, the place in its text, the link.
 - [InsertHTMLNode](#inserthtmlnode) - A node put into a parent before another of its children, or last, as `insertBefore()` puts it.
 - [LayoutPage](#layoutpage) - A page styled and laid out for a viewport of `width` by `height` pixels.
+- [MarkPage](#markpage) - The text from one place to another marked, or nothing marked.
 - [NodeBox](#nodebox) - Where an element is on a page, as a browser's `getBoundingClientRect` has it.
+- [NodeScroll](#nodescroll) - Where a box that scrolls what it holds, or the viewport, is scrolled to, and how far it may be.
 - [PageSize](#pagesize) - How large the page laid out is, in pixels.
 - [PageText](#pagetext) - The text of a page from one place to another, as it reads.
 - [ParseHTMLTagList](#parsehtmltaglist) - `length` bytes read into a new document, as the HTML standard reads a page with scripting off, or as XML.
@@ -30,7 +32,9 @@ Generated from the source by `./zig build autodoc`.
 - [QueryHTMLAll](#queryhtmlall) - The elements at or under `from` that a CSS selector names, in the order of the page, as `querySelectorAll()` finds them.
 - [ReadHTMLFile](#readhtmlfile) - A file read into a new document, as `ParseHTMLTagList` reads bytes.
 - [RemoveHTMLNode](#removehtmlnode) - A node taken out of its parent, with all it holds, as `remove()` takes it.
+- [ScrollNode](#scrollnode) - A box that scrolls what it holds, or the viewport, scrolled.
 - [SetHTMLAttribute](#sethtmlattribute) - An element's attribute set to a value, as `setAttribute()` sets it, or taken away, as `removeAttribute()` takes it.
+- [SetNodeState](#setnodestate) - States given to an element, or taken from it: the one the pointer is over, the one pressed, the one with the focus, the one gone to.
 
 ## CreateHTMLElement
 
@@ -432,7 +436,15 @@ of one scaled to the size `background-size` gives it, as often as
 all of a layer's copies in one call of graphics' `TilePixelArray`,
 so a picture of a few pixels across a window costs no more than its
 pixels. A colour that is not opaque - `rgba()`, a `transparent` mixed in -
-is laid over what is drawn beneath it.
+is laid over what is drawn beneath it. Text marked with `MarkPage`
+(since 1.2) is drawn in its marked colours over its marked ground.
+Since 1.2 the page's boxes are floated, positioned and stacked as
+CSS has them; a box that cuts off what it holds (`overflow`) draws
+it within itself, one that scrolls where it is scrolled to
+(`ScrollNode`) with its scroll bars - in `scrollbar-color`, as thick
+as `scrollbar-width` says, its thumb as long and as far along as
+what is seen of what it holds -, and a box `fixed` to the viewport
+where the viewport is scrolled to.
 Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
 pen, mode, font, clip, spacing and smoothing are as they were after
 the call. A page not laid out, or whose last layout ran out of
@@ -783,6 +795,13 @@ emptied.
 `hit.node` is the innermost element whose box holds the pixel's
 middle - an inline element where the point is on one of its parts
 on a line -, the root where the point is below the page's content.
+What is painted over the rest is found first: a box positioned or
+floated over the flow, a higher `z-index` over a lower one (since
+1.2). Only what is shown is found: not what a box cuts off
+(`overflow`), and what a box that scrolls holds where it is scrolled
+to (`ScrollNode`), a box `fixed` to the viewport where the viewport
+is; not a box hidden (`visibility`), nor one that `pointer-events:
+none` lets the pointer through - what is beneath it is found.
 `hit.place` is the place in the text the point is nearest on the
 line it is at, or nearest it: a text node and the byte of it a
 character starts at, as its white space is in the document, so that
@@ -791,6 +810,14 @@ the pointer is between; its node is null where the line has no
 text. Generated content - a list's marker, `::before` and `::after`
 - is no place. `hit.link` is the `<a>` with an `href` the element
 is in, null for none.
+
+Since 1.2, `hit.scroller` is the element of the innermost box that
+scrolls the point is over, null where it is only the viewport; and
+`hit.part` what of the page the point is on: `HTMLHP_CONTENT`, or a
+part of `hit.scroller`'s scroll bars, which the page draws -
+`HTMLHP_TRACK_V` and `HTMLHP_THUMB_V` for the vertical one,
+`HTMLHP_TRACK_H` and `HTMLHP_THUMB_H` for the horizontal one,
+`HTMLHP_CORNER` where the two meet.
 
 **CONTEXT**
 
@@ -807,6 +834,10 @@ The nodes are the document's.
 
 The pointer over a link is what `hit.link` says; a press on it is
 the program's to follow, with the address read against the page's.
+A press on a scroll bar is the program's too: a thumb dragged, the
+track pressed a page on, with `NodeScroll` and `ScrollNode`; the
+wheel scrolls `hit.scroller`, the viewport where it is null or
+scrolled as far as it goes.
 
 **BUGS**
 
@@ -814,7 +845,7 @@ None known.
 
 **SEE ALSO**
 
-`PageText`, `NodeBox`
+`PageText`, `NodeBox`, `ScrollNode`, `NodeScroll`
 
 **EXAMPLES**
 
@@ -924,11 +955,17 @@ and nothing to ask of until it is laid out again.
 Every element is styled by the cascade, through css.library, and
 made the boxes CSS makes of it; then the boxes are laid out - blocks
 down the page in normal flow, their margins collapsing, the text in
-lines broken where Unicode lets them, each line put at its side -
-and what is drawn listed in the order CSS paints it. Each call styles
-the document as it is then, so a program that changed it - a node
-put in, an attribute set - lays the page out again to show the
-change.
+lines broken where Unicode lets them, each line put at its side;
+floats at their sides, the lines beside them wrapped around their
+shapes; boxes positioned relatively, absolutely, fixed to the
+viewport or sticky; tables as CSS Tables 3 lays them out, with
+HTML's attributes; flex boxes as CSS Flexbox 1 does; a box whose
+overflow is not visible clipped, and given scroll bars where it
+scrolls - and what is drawn listed in the order CSS paints it,
+stacking context by stacking context. Each call styles the document
+as it is then, so a program that changed it - a node put in, an
+attribute set - lays the page out again to show the change; a box
+scrolled keeps where it was scrolled to.
 
 An `<img>` is as large as its picture, a side the page gives the
 other by the picture's ratio, held in by `min-width` and `max-width`
@@ -966,13 +1003,15 @@ What it lays out is the page's.
 
 **NOTES**
 
-Floats, positioned boxes, tables, flex and grid come with later
-revisions; until then each is laid out as a block in normal flow.
-A background `fixed` to the viewport is placed in it as the page is
-at its top, and one `local` to its box as `scroll`, until a later
-revision scrolls boxes; gradients come with a later css.library, and
-until then a background that names one is passed over, as a browser
-passes over what it cannot read.
+A grid comes with a later revision; until then it is laid out as a
+block in normal flow. Text runs in its block's direction alone until
+a later revision reorders it (bidi), and down the page only: the
+vertical writing modes come later. A background `fixed` to the
+viewport is placed in it as the page is at its top, and one `local`
+to its box as `scroll`, until a later revision moves them as they
+scroll; gradients come with a later css.library, and until then a
+background that names one is passed over, as a browser passes over
+what it cannot read.
 
 **BUGS**
 
@@ -989,6 +1028,81 @@ if (hb.LayoutPage(page, window_width, window_height) != html.HTML_OK) return err
 var width: u32 = 0;
 var height: u32 = 0;
 hb.PageSize(page, &width, &height);
+```
+
+## MarkPage
+
+The text from one place to another marked, or nothing marked.
+
+**SYNOPSIS**
+
+```zig
+fn MarkPage(hb: *HTMLBase, page: *html.Page, from: ?*const html.Place, to: ?*const html.Place, damage: *graphics.Rect) bool
+```
+
+**SINCE**
+
+1.2. LVO -112.
+
+**INPUTS**
+
+- `page`: a page.
+- `from`, `to`: two places, as `HitPage` gives them, in either order;
+  one whose node is null is the page's start for `from` and its end
+  for `to`, as `PageText` takes them. Null for either marks nothing.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+True with `damage` set where what is drawn changed - the text marked
+before and the text marked now -; false where nothing need be drawn
+again, and without the memory, when nothing is marked.
+
+**BEHAVIOR**
+
+`DrawPage` draws the text between the two places marked: on the
+colour the page's `::selection` gives its `background-color`, in
+the one it gives its `color` - the `::selection` of the nearest
+element the text is in that a rule names one for -, and where the
+page names none, on the system's `Highlight` in `HighlightText`, as
+the element's colour scheme has them. Only the page's own text is
+marked: generated content - a list's markers, `::before` and
+`::after` - is not, as it is not copied (`PageText`). The places are
+kept with the page, and what they mark is found again each time it
+is laid out.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The places are copied; their nodes must stay in the document while
+they are marked.
+
+**NOTES**
+
+What a reader does as the pointer is dragged over a page: `HitPage`
+where the press was and where the pointer is, `MarkPage` with the
+two places, and `DrawPage` for `damage`; `PageText` with the same
+places is what it copies.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`HitPage`, `PageText`, `DrawPage`
+
+**EXAMPLES**
+
+```zig
+var damage: graphics.Rect = .{};
+if (hb.MarkPage(page, &pressed.place, &now.place, &damage)) redraw(damage);
 ```
 
 ## NodeBox
@@ -1055,6 +1169,79 @@ None known.
 const target = hb.FindHTMLElement(document, "notes") orelse return;
 var box: graphics.Rect = .{};
 if (hb.NodeBox(page, target, &box)) scrollTo(box.min_y);
+```
+
+## NodeScroll
+
+Where a box that scrolls what it holds, or the viewport, is scrolled to, and how far it may be.
+
+**SYNOPSIS**
+
+```zig
+fn NodeScroll(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, scroll: *html.Scroll) bool
+```
+
+**SINCE**
+
+1.2. LVO -120.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `node`: the element whose box scrolls; null for the viewport.
+- `scroll`: where it goes, in pixels.
+
+**RESULT**
+
+True with `scroll` set; false, and `scroll` all 0, where `node` makes
+no box that scrolls on the page, or the page is not laid out.
+
+**BEHAVIOR**
+
+`x` and `y` are how far it is scrolled, as `ScrollNode` takes them,
+`most_x` and `most_y` the most it may be - 0 along a side it is not
+scrolled along -; `view_width` and `view_height` what is seen of what
+it holds at once, its scrollport - its padding box less its scroll
+bars -, and `width` and `height` how far what it holds reaches, its
+scrollable overflow, no less than the scrollport; `view_x` and
+`view_y` where the scrollport is on the page as it is drawn now,
+moved as the boxes it is in are scrolled. For the viewport, the size
+it was laid out for, the page's size, and where it is scrolled to.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+What a program drawing scroll bars of its own reads - the page draws
+a box's own, in its `scrollbar-color` and `scrollbar-width`: a thumb
+is as long, of its track, as `view_height` is of `height`, and as far
+along it as `y` is of `most_y`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ScrollNode`, `HitPage`, `PageSize`
+
+**EXAMPLES**
+
+```zig
+var s: html.Scroll = .{};
+if (hb.NodeScroll(page, hit.scroller, &s) and s.most_y > 0) {
+    // A page down: what is seen, less a line.
+    _ = hb.ScrollNode(page, hit.scroller, s.x, s.y + @as(i32, @intCast(s.view_height)) - 16, &damage);
+}
 ```
 
 ## PageSize
@@ -1538,6 +1725,92 @@ A `select` does not choose again when an option goes.
 while (hb.QueryHTML(document.node, "script")) |script| hb.RemoveHTMLNode(script);
 ```
 
+## ScrollNode
+
+A box that scrolls what it holds, or the viewport, scrolled.
+
+**SYNOPSIS**
+
+```zig
+fn ScrollNode(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, x: i32, y: i32, damage: *graphics.Rect) bool
+```
+
+**SINCE**
+
+1.2. LVO -116.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `node`: the element whose box scrolls - one whose `overflow` is
+  `auto`, `scroll` or `hidden` -; null for the viewport.
+- `x`, `y`: where it is scrolled to, in pixels: how far what it holds
+  is moved to the left and up, 0 its start.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+True with `damage` set where it moved; false where it was there
+already, or `node` makes no box that scrolls on the page.
+
+**BEHAVIOR**
+
+It is held to its content: from 0 to how far its scrollable
+overflow reaches past its scrollport - its padding box less its
+scroll bars -, along a side it may be scrolled at all. `DrawPage` and
+`HitPage` take what it holds as moved that far: `damage` is its
+scrollport and its scroll bars as they are drawn now. Where the page
+is laid out again - a new size, `SetNodeState` - each box keeps where
+its element was scrolled to, held to its new content.
+
+The viewport is the window the page is shown in: the program draws
+the part of the page it shows itself (`DrawPage`), and tells the
+page where that is with a null `node`, so that a box `fixed` to the
+viewport stays where it is in it, and one `sticky` to it keeps to it.
+Its `damage` is the whole viewport where it is now. A page laid out
+again keeps the viewport where it was, held to the page as large as
+it is then.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+Where a box is scrolled to is given as a browser's `scrollLeft` and
+`scrollTop` are, but for a box laid out right to left, which is
+scrolled by 0 at its start - its right - here, and by more to its
+left. `NodeScroll` says how far a box may be scrolled; `HitPage`
+which box is under the pointer and which part of its scroll bars.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`NodeScroll`, `HitPage`, `DrawPage`, `LayoutPage`
+
+**EXAMPLES**
+
+```zig
+// The wheel turned over a page: the box under the pointer scrolled
+// three lines down.
+var hit: html.Hit = .{};
+var s: html.Scroll = .{};
+if (hb.HitPage(page, px, py, &hit) and hb.NodeScroll(page, hit.scroller, &s)) {
+    var damage: graphics.Rect = .{};
+    if (hb.ScrollNode(page, hit.scroller, s.x, s.y + 48, &damage)) redraw(damage);
+}
+```
+
 ## SetHTMLAttribute
 
 An element's attribute set to a value, as `setAttribute()` sets it, or taken away, as `removeAttribute()` takes it.
@@ -1604,4 +1877,80 @@ changes; `:checked` follows the attributes as they are.
 ```zig
 _ = hb.SetHTMLAttribute(link, "href", "https://example.org/");
 _ = hb.SetHTMLAttribute(link, "target", null);
+```
+
+## SetNodeState
+
+States given to an element, or taken from it: the one the pointer is over, the one pressed, the one with the focus, the one gone to.
+
+**SYNOPSIS**
+
+```zig
+fn SetNodeState(hb: *HTMLBase, page: *html.Page, node: *const html.Node, which: u32, set: u32, damage: *graphics.Rect) bool
+```
+
+**SINCE**
+
+1.2. LVO -108.
+
+**INPUTS**
+
+- `page`: a page of `node`'s document.
+- `node`: the element.
+- `which`: the states it is about, `HTMLSTATE_*` or'd together.
+- `set`: those of them it has from now on; the others of `which` it
+  has no more.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+True where anything changed, with `damage` set; false where nothing
+did, for a node that is not an element of the page's document, and
+without the memory - the page then has nothing to draw until it is
+laid out again.
+
+**BEHAVIOR**
+
+Each state is held by one element at a time: given to `node`, it is
+taken from the element that had it. What holds one passes a part of
+it to the elements it is in - `:hover` and `:active` are theirs too,
+and `:focus-within` and `:target-within` -, as a browser has them.
+Where anything changed, the page is styled and laid out again for
+the viewport `LayoutPage` last laid it out for, and `damage` is the
+whole page; before the first `LayoutPage` the states are kept for
+it.
+
+**CONTEXT**
+
+- Waits: as `LayoutPage` waits, where it lays the page out.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Process, as for `LayoutPage`.
+
+**OWNERSHIP**
+
+The page keeps the node until another is given the state or the
+page goes: it must stay in the document that long.
+
+**NOTES**
+
+`HTMLSTATE_TARGET` is what a reader sets as it goes to a place on a
+page - html.datatype's `DTM_GOTO` -, so a page draws its target as
+its style sheet says. Until a later revision restyles only the
+elements a state changes, the whole page is laid out again.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`LayoutPage`, `DrawPage`, `MarkPage`
+
+**EXAMPLES**
+
+```zig
+const target = hb.FindHTMLElement(document, "notes") orelse return;
+var damage: graphics.Rect = .{};
+if (hb.SetNodeState(page, target, html.HTMLSTATE_TARGET, html.HTMLSTATE_TARGET, &damage)) redraw(damage);
 ```

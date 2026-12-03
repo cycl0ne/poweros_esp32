@@ -62,6 +62,11 @@ pub const Context = struct {
     memory: Memory,
     /// The parent's style; null at the root.
     parent: ?*const css.Style = null,
+    /// The style of the box the element's boxes go into, where that is
+    /// not the parent's: past a parent that is `display: contents`, the
+    /// nearest element above that makes boxes (CSS Display 3 §2.5). What
+    /// makes a flex container's child a block.
+    layout_parent: ?*const css.Style = null,
     /// The root element's font size, line height and measures (`rem`,
     /// `rlh`, `rex` ...); at the root its own are taken.
     root: ?*const css.Style = null,
@@ -106,6 +111,7 @@ pub const Kept = struct {
     background_repeats: intern.Lists(css.BackgroundRepeat) = .{},
     attachments: intern.Lists(css.Attachment) = .{},
     visual_boxes: intern.Lists(css.VisualBox) = .{},
+    shape_commands: intern.Lists(css.ShapeCommand) = .{},
 
     pub fn deinit(k: *Kept) void {
         k.strings.deinit(k.table);
@@ -120,7 +126,7 @@ pub const Kept = struct {
 
     const list_fields = .{
         "families",          "settings",         "lengths",            "counters",    "items",        "filters", "transforms", "texts", "custom_properties",
-        "background_images", "background_sizes", "background_repeats", "attachments", "visual_boxes",
+        "background_images", "background_sizes", "background_repeats", "attachments", "visual_boxes", "shape_commands",
     };
 
     pub fn listOf(k: *Kept, comptime T: type) *intern.Lists(T) {
@@ -153,6 +159,7 @@ pub const Builder = struct {
     background: css.Background,
     shape: css.Shape,
     generated: css.Generated,
+    layout: css.Layout,
     /// The element's font's measures, asked of the hook when first
     /// needed.
     metrics: ?Metrics = null,
@@ -171,12 +178,17 @@ pub const Builder = struct {
             .background = initial.background,
             .shape = initial.shape,
             .generated = initial.generated,
+            .layout = initial.layout,
         };
         if (context.parent) |parent| {
             b.font = parent.font.*;
             b.text = parent.text.*;
             b.list = parent.list.*;
             b.painting = parent.painting.*;
+            // The layout group is not inherited, but some of its fields.
+            const from = std.mem.asBytes(parent.layout);
+            const to = std.mem.asBytes(&b.layout);
+            for (inherited_layout) |slot| @memcpy(to[slot.offset..][0..slot.size], from[slot.offset..][0..slot.size]);
         } else {
             b.font.size = @floatCast(context.medium);
         }
@@ -281,6 +293,33 @@ pub const Builder = struct {
         if (b.box.filters) |filters| for (filters[0..b.box.filter_count]) |*f| {
             resolveCurrent(@constCast(&f.colour), current);
         };
+        resolveCurrent(&b.layout.scrollbar_thumb, current);
+        resolveCurrent(&b.layout.scrollbar_track, current);
+        b.settleLayout();
+    }
+
+    /// What the layout's values make of each other (CSS 2.1 §9.7, CSS
+    /// Display 3 §2.7, CSS Flexbox 1 §4, CSS Overflow 4 §4.2, CSS Box
+    /// Alignment 3 §6.1): a box positioned absolutely does not float;
+    /// one that floats or is positioned so, the root's and a flex or
+    /// grid container's child are blocks; a legacy flex box laid out
+    /// vertically with `-webkit-line-clamp`, or a `line-clamp` that
+    /// clamps, is a block that clamps its lines; `justify-items: legacy`
+    /// is the parent's legacy value, or normal.
+    fn settleLayout(b: *Builder) void {
+        const l = &b.layout;
+        const absolute = l.position == .absolute or l.position == .fixed;
+        if (absolute) l.float = .none;
+        const clamps = l.webkit_line_clamp != 0 or (l.max_lines != 0 and (l.@"continue" == .collapse or l.@"continue" == .webkit_legacy));
+        if (l.webkit_box and l.webkit_box_orient_vertical and clamps) b.box.display.inside = .flow_root;
+        const container = b.context.layout_parent orelse b.context.parent;
+        const parent_box: ?css.Display = if (container) |p| p.box.display else null;
+        const item = if (parent_box) |d| d.box == .normal and (d.inside == .flex or d.inside == .grid) else false;
+        if (absolute or l.float != .none or b.context.parent == null or item) blockify(&b.box.display);
+        if (l.justify_items.kind == .legacy and !l.justify_items.legacy) {
+            const inherited = if (b.context.parent) |p| p.layout.justify_items else css.Alignment{};
+            l.justify_items = if (inherited.legacy) inherited else .{};
+        }
     }
 
     // --- what the units need -----------------------------------------------------
@@ -386,7 +425,7 @@ fn resolveCurrent(c: *css.Colour, current: css.Colour) void {
 
 // --- the slots ----------------------------------------------------------------------
 
-pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated };
+pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout };
 
 const Handler = *const fn (b: *Builder, source: Source) Error!void;
 
@@ -637,6 +676,44 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "counter-reset", fields(.generated, "reset_count", "counter_reset", countersInto("reset", 0)) },
     .{ "counter-increment", fields(.generated, "increment_count", "counter_increment", countersInto("increment", 1)) },
     .{ "counter-set", fields(.generated, "set_count", "counter_set", countersInto("set", 0)) },
+    // The layout (1.7).
+    .{ "position", keywordInto(.layout, "position") },
+    .{ "float", keywordInto(.layout, "float") },
+    .{ "clear", keywordInto(.layout, "clear") },
+    .{ "z-index", fields(.layout, "z_index_auto", "z_index", zIndex) },
+    .{ "will-change", field(.layout, "will_change", willChange) },
+    .{ "pointer-events", keywordInto(.layout, "pointer_events") },
+    .{ "table-layout", keywordInto(.layout, "table_layout") },
+    .{ "border-collapse", keywordInto(.layout, "border_collapse") },
+    .{ "caption-side", keywordInto(.layout, "caption_side") },
+    .{ "empty-cells", keywordInto(.layout, "empty_cells") },
+    .{ "border-spacing", field(.layout, "border_spacing", borderSpacing) },
+    .{ "flex-direction", keywordInto(.layout, "flex_direction") },
+    .{ "flex-wrap", keywordInto(.layout, "flex_wrap") },
+    .{ "flex-grow", field(.layout, "flex_grow", flexFactor("flex_grow")) },
+    .{ "flex-shrink", field(.layout, "flex_shrink", flexFactor("flex_shrink")) },
+    .{ "flex-basis", field(.layout, "flex_basis", flexBasis) },
+    .{ "order", field(.layout, "order", flexOrder) },
+    .{ "justify-content", field(.layout, "justify_content", alignmentInto("justify_content")) },
+    .{ "align-items", field(.layout, "align_items", alignmentInto("align_items")) },
+    .{ "align-self", field(.layout, "align_self", alignmentInto("align_self")) },
+    .{ "justify-items", field(.layout, "justify_items", alignmentInto("justify_items")) },
+    .{ "justify-self", field(.layout, "justify_self", alignmentInto("justify_self")) },
+    .{ "row-gap", field(.layout, "row_gap", gapInto("row_gap")) },
+    .{ "column-gap", field(.layout, "column_gap", gapInto("column_gap")) },
+    .{ "-webkit-box-orient", field(.layout, "webkit_box_orient_vertical", boxOrient) },
+    .{ "text-overflow", fields(.layout, "text_overflow_pair", "text_overflow", textOverflow) },
+    .{ "max-lines", fields(.layout, "max_lines", "max_lines_auto", maxLines) },
+    .{ "block-ellipsis", field(.layout, "block_ellipsis", blockEllipsis) },
+    .{ "continue", field(.layout, "continue", continueInto) },
+    .{ "-webkit-line-clamp", field(.layout, "webkit_line_clamp", webkitLineClamp) },
+    .{ "overflow-clip-margin", fields(.layout, "overflow_clip_margin_box", "overflow_clip_margin", overflowClipMargin) },
+    .{ "scrollbar-width", keywordInto(.layout, "scrollbar_width") },
+    .{ "scrollbar-gutter", field(.layout, "scrollbar_gutter", scrollbarGutter) },
+    .{ "scrollbar-color", fields(.layout, "scrollbar_color_auto", "scrollbar_track", scrollbarColor) },
+    .{ "shape-outside", field(.layout, "shape_outside", shapeOutside) },
+    .{ "shape-margin", field(.layout, "shape_margin", lpInto(.layout, "shape_margin")) },
+    .{ "shape-image-threshold", field(.layout, "shape_image_threshold", opacityInto(.layout, "shape_image_threshold")) },
 };
 
 /// Each longhand's slot, by its id; null for one with none (a logical
@@ -658,6 +735,35 @@ pub fn slotOf(property: properties.Id) ?Slot {
     return slots[property];
 }
 
+/// A box's display as a block's (CSS Display 3 §2.7): an inline box a
+/// block box of the same inside, a box of a table's or ruby's inside a
+/// block; `inline-block` is `block`.
+pub fn blockify(d: *css.Display) void {
+    if (d.box != .normal) return;
+    if (d.internal != .none) {
+        d.* = .{ .outside = .block, .inside = .flow, .list_item = d.list_item };
+        return;
+    }
+    if (d.outside == .block) return;
+    d.outside = .block;
+    if (d.inside == .flow_root) d.inside = .flow;
+}
+
+/// The slots of the layout group's inherited properties, which an
+/// element takes from its parent though the group is not inherited.
+const inherited_layout: []const Slot = build: {
+    @setEvalBranchQuota(200_000);
+    var list: []const Slot = &.{};
+    for (slot_table) |entry| {
+        if (entry[1].group != .layout) continue;
+        const inherited = for (properties.table) |p| {
+            if (std.mem.eql(u8, p.name, entry[0])) break p.inherited;
+        } else unreachable;
+        if (inherited) list = list ++ &[_]Slot{entry[1]};
+    }
+    break :build list;
+};
+
 /// The values a group starts with: CSS's initial values, computed.
 pub const initial = struct {
     const families = [_]css.Family{.{ .name = "serif", .generic = .serif }};
@@ -670,6 +776,7 @@ pub const initial = struct {
     /// it.
     pub const edges = css.Edges{ .border_width = .{ 3, 3, 3, 3 } };
     pub const position = css.Position{};
+    pub const layout = css.Layout{};
     pub const background = css.Background{};
     pub const shape = css.Shape{};
     pub const generated = css.Generated{};
@@ -1037,6 +1144,8 @@ fn sizeValue(b: *Builder, s: Source) Error!css.Size {
                 .max_content
             else if (std.ascii.eqlIgnoreCase(word, "fit-content"))
                 .fit_content
+            else if (std.ascii.eqlIgnoreCase(word, "content"))
+                .content
             else
                 .stretch;
             return result;
@@ -2056,8 +2165,12 @@ fn display(b: *Builder, s: Source) Error!void {
                 .grid
             else if (std.ascii.eqlIgnoreCase(word, "-webkit-box")) blk: {
                 outside = .block;
+                b.layout.webkit_box = true;
                 break :blk .flex;
-            } else .flex;
+            } else blk: {
+                if (std.ascii.eqlIgnoreCase(word, "-webkit-inline-box")) b.layout.webkit_box = true;
+                break :blk .flex;
+            };
         }
     }
     if (outside == null and inside == null and d.box == .normal and d.internal == .none) {
@@ -2382,6 +2495,647 @@ fn countersInto(comptime which: []const u8, comptime default: i32) Handler {
     }.f;
 }
 
+// --- the layout (1.7) ---------------------------------------------------------------
+
+fn firstLeaf(s: Source) ?Match {
+    for (s.matches) |m| if (m.role == .leaf) return m;
+    return null;
+}
+
+/// An integer, as `<integer>` rounds it, within an i32.
+fn integerOf(b: *Builder, s: Source, m: Match) Error!i32 {
+    const n = try numberOf(b, s, m);
+    return @intFromFloat(std.math.clamp(@round(n), @as(f64, std.math.minInt(i32)), @as(f64, std.math.maxInt(i32))));
+}
+
+fn zIndex(b: *Builder, s: Source) Error!void {
+    const m = firstLeaf(s) orelse return;
+    if (m.node.kind == .keyword) {
+        b.layout.z_index_auto = true;
+        b.layout.z_index = 0;
+        return;
+    }
+    b.layout.z_index_auto = false;
+    b.layout.z_index = try integerOf(b, s, m);
+}
+
+fn flexOrder(b: *Builder, s: Source) Error!void {
+    const m = firstLeaf(s) orelse return;
+    b.layout.order = try integerOf(b, s, m);
+}
+
+/// The properties whose values other than their initial ones make a box
+/// a stacking context, and those that make it the containing block of
+/// boxes positioned fixed inside it: what `will-change` naming them
+/// brings at once (CSS Will Change 1 §3).
+const stacking_names = [_][]const u8{ "opacity", "transform", "translate", "rotate", "scale", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "clip-path", "mask", "mask-image", "mask-border", "perspective", "contain", "view-transition-name", "offset-path" };
+const fixed_container_names = [_][]const u8{ "transform", "translate", "rotate", "scale", "perspective", "filter", "backdrop-filter", "contain", "offset-path" };
+
+fn named(list: []const []const u8, word: []const u8) bool {
+    for (list) |name| if (std.ascii.eqlIgnoreCase(name, word)) return true;
+    return false;
+}
+
+fn willChange(b: *Builder, s: Source) Error!void {
+    var w = css.WillChange{};
+    var names: [256]u8 = undefined;
+    var n: usize = 0;
+    for (s.matches) |m| {
+        if (m.role != .leaf) continue;
+        const word = if (m.node.kind == .keyword) m.node.text else s.values.string(token(s, m).value);
+        if (std.ascii.eqlIgnoreCase(word, "auto")) continue;
+        if (std.ascii.eqlIgnoreCase(word, "scroll-position")) {
+            w.scroll_position = true;
+        } else if (std.ascii.eqlIgnoreCase(word, "contents")) {
+            w.contents = true;
+        } else {
+            if (named(&stacking_names, word)) w.stacking = true;
+            if (named(&fixed_container_names, word)) {
+                w.fixed_container = true;
+                w.absolute_container = true;
+            }
+            if (std.ascii.eqlIgnoreCase(word, "position")) w.absolute_container = true;
+        }
+        if (n + word.len + 2 > names.len) continue;
+        if (n > 0) {
+            names[n..][0..2].* = ", ".*;
+            n += 2;
+        }
+        @memcpy(names[n..][0..word.len], word);
+        n += word.len;
+    }
+    if (n > 0) w.names = try keep(b, names[0..n]);
+    b.layout.will_change = w;
+}
+
+/// `border-spacing`: one length for both, or the horizontal and the
+/// vertical, never below 0.
+fn borderSpacing(b: *Builder, s: Source) Error!void {
+    var px: [2]f32 = .{ 0, 0 };
+    var n: usize = 0;
+    const env = b.environment();
+    for (s.matches) |m| {
+        if (m.role != .leaf) continue;
+        if (n < 2) px[n] = @floatCast(@max(0, try pixels(b, s, m, &env)));
+        n += 1;
+    }
+    if (n == 1) px[1] = px[0];
+    b.layout.border_spacing = px;
+}
+
+/// `flex-grow` and `flex-shrink`, and the 0 and 1 `flex` implies.
+fn flexFactor(comptime name: []const u8) Handler {
+    return struct {
+        fn f(b: *Builder, s: Source) Error!void {
+            const m = firstLeaf(s) orelse return;
+            @field(b.layout, name) = if (m.node.kind == .keyword)
+                std.fmt.parseFloat(f32, m.node.text) catch 0
+            else
+                @floatCast(@max(0, try numberOf(b, s, m)));
+        }
+    }.f;
+}
+
+/// `flex-basis`: `content`, `flex`'s implied 0%, or a size as `width`
+/// takes.
+fn flexBasis(b: *Builder, s: Source) Error!void {
+    if (firstLeaf(s)) |m| {
+        if (m.node == &grammar.implied.zero_percent) {
+            b.layout.flex_basis = .{ .kind = .length_percentage, .value = .{ .kind = .percentage } };
+            return;
+        }
+    }
+    b.layout.flex_basis = try sizeValue(b, s);
+}
+
+/// A box alignment value: its position, `safe` or `unsafe`, `legacy`,
+/// `last baseline`.
+fn alignmentInto(comptime name: []const u8) Handler {
+    return struct {
+        fn f(b: *Builder, s: Source) Error!void {
+            var a = css.Alignment{};
+            var last = false;
+            var legacy = false;
+            var position: ?css.AlignKind = null;
+            for (s.matches) |m| {
+                if (m.role != .leaf or m.node.kind != .keyword) continue;
+                const word = m.node.text;
+                if (std.ascii.eqlIgnoreCase(word, "safe")) {
+                    a.overflow = .safe;
+                } else if (std.ascii.eqlIgnoreCase(word, "unsafe")) {
+                    a.overflow = .unsafe;
+                } else if (std.ascii.eqlIgnoreCase(word, "first")) {
+                    last = false;
+                } else if (std.ascii.eqlIgnoreCase(word, "last")) {
+                    last = true;
+                } else if (std.ascii.eqlIgnoreCase(word, "legacy")) {
+                    legacy = true;
+                } else if (std.ascii.eqlIgnoreCase(word, "baseline")) {
+                    position = if (last) .last_baseline else .baseline;
+                } else if (enumOf(css.AlignKind, word)) |k| position = k;
+            }
+            if (legacy) {
+                if (position) |p| {
+                    a.kind = p;
+                    a.legacy = true;
+                } else a.kind = .legacy;
+            } else if (position) |p| a.kind = p;
+            @field(b.layout, name) = a;
+        }
+    }.f;
+}
+
+fn gapInto(comptime name: []const u8) Handler {
+    return struct {
+        fn f(b: *Builder, s: Source) Error!void {
+            const m = firstLeaf(s) orelse return;
+            @field(b.layout, name) = if (m.node.kind == .keyword) .{} else .{ .normal = false, .value = try lengthPercentage(b, s, m) };
+        }
+    }.f;
+}
+
+/// `-webkit-box-orient`: `vertical`, or `block-axis` in a horizontal
+/// writing mode.
+fn boxOrient(b: *Builder, s: Source) Error!void {
+    const word = firstKeyword(s) orelse return;
+    b.layout.webkit_box_orient_vertical = std.ascii.eqlIgnoreCase(word, "vertical") or std.ascii.eqlIgnoreCase(word, "block-axis");
+}
+
+fn textOverflow(b: *Builder, s: Source) Error!void {
+    var sides: [2]css.TextOverflow = .{ .{}, .{} };
+    var n: usize = 0;
+    for (s.matches) |m| {
+        if (m.role != .leaf) continue;
+        if (n == 2) break;
+        sides[n] = if (m.node.kind == .keyword)
+            .{ .kind = if (std.ascii.eqlIgnoreCase(m.node.text, "ellipsis")) .ellipsis else .clip }
+        else
+            .{ .kind = .string, .string = try keep(b, s.values.string(token(s, m).value)) };
+        n += 1;
+    }
+    b.layout.text_overflow_pair = n == 2;
+    b.layout.text_overflow = sides;
+}
+
+fn maxLines(b: *Builder, s: Source) Error!void {
+    b.layout.max_lines = 0;
+    b.layout.max_lines_auto = false;
+    for (s.matches) |m| {
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .keyword) {
+            b.layout.max_lines_auto = true;
+        } else b.layout.max_lines = @intCast(@max(1, try integerOf(b, s, m)));
+    }
+}
+
+fn blockEllipsis(b: *Builder, s: Source) Error!void {
+    const m = firstLeaf(s) orelse return;
+    b.layout.block_ellipsis = if (m.node.kind == .keyword)
+        .{ .kind = if (std.ascii.eqlIgnoreCase(m.node.text, "ellipsis")) .ellipsis else .no_ellipsis }
+    else
+        .{ .kind = .string, .string = try keep(b, s.values.string(token(s, m).value)) };
+}
+
+fn continueInto(b: *Builder, s: Source) Error!void {
+    const word = firstKeyword(s) orelse return;
+    b.layout.@"continue" = if (std.ascii.eqlIgnoreCase(word, "-webkit-legacy")) .webkit_legacy else enumOf(css.Continue, word) orelse .normal;
+}
+
+fn webkitLineClamp(b: *Builder, s: Source) Error!void {
+    const m = firstLeaf(s) orelse return;
+    b.layout.webkit_line_clamp = if (m.node.kind == .keyword) 0 else @intCast(@max(1, try integerOf(b, s, m)));
+}
+
+fn overflowClipMargin(b: *Builder, s: Source) Error!void {
+    b.layout.overflow_clip_margin_box = .padding_box;
+    b.layout.overflow_clip_margin = 0;
+    const env = b.environment();
+    for (s.matches) |m| {
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .keyword) {
+            if (enumOf(css.VisualBox, m.node.text)) |v| b.layout.overflow_clip_margin_box = v;
+        } else b.layout.overflow_clip_margin = @floatCast(try pixels(b, s, m, &env));
+    }
+}
+
+fn scrollbarGutter(b: *Builder, s: Source) Error!void {
+    b.layout.scrollbar_gutter = .{ .stable = hasKeyword(s, "stable"), .both_edges = hasKeyword(s, "both-edges") };
+}
+
+/// `scrollbar-color`: the thumb's colour and the track's, or auto.
+fn scrollbarColor(b: *Builder, s: Source) Error!void {
+    var colours: [2]css.Colour = .{ .{}, .{} };
+    var n: usize = 0;
+    for (s.matches) |m| {
+        if (m.role != .leaf or m.node.kind != .basic) continue;
+        if (n < 2) colours[n] = try colourOf(b, s, m);
+        n += 1;
+    }
+    b.layout.scrollbar_color_auto = n < 2;
+    b.layout.scrollbar_thumb = if (n < 2) .{} else colours[0];
+    b.layout.scrollbar_track = if (n < 2) .{} else colours[1];
+}
+
+// --- shapes ---------------------------------------------------------------------------
+
+/// The leaves and separators of a function's matches, in order: what a
+/// basic shape is read from.
+const ShapeReader = struct {
+    b: *Builder,
+    s: Source,
+    items: []const Match,
+    at: usize = 0,
+
+    fn skipWrappers(r: *ShapeReader) void {
+        while (r.at < r.items.len and r.items[r.at].role != .leaf and r.items[r.at].role != .separator) r.at += 1;
+    }
+
+    fn done(r: *ShapeReader) bool {
+        r.skipWrappers();
+        return r.at >= r.items.len;
+    }
+
+    fn word(r: *ShapeReader) ?[]const u8 {
+        r.skipWrappers();
+        if (r.at >= r.items.len) return null;
+        const m = r.items[r.at];
+        if (m.role != .leaf or m.node.kind != .keyword) return null;
+        return m.node.text;
+    }
+
+    fn take(r: *ShapeReader, text: []const u8) bool {
+        const w = r.word() orelse return false;
+        if (!std.ascii.eqlIgnoreCase(w, text)) return false;
+        r.at += 1;
+        return true;
+    }
+
+    /// A separator (`,` or `/`) next: passed.
+    fn separator(r: *ShapeReader) bool {
+        r.skipWrappers();
+        if (r.at >= r.items.len or r.items[r.at].role != .separator) return false;
+        r.at += 1;
+        return true;
+    }
+
+    /// The leaf next, not a keyword.
+    fn value(r: *ShapeReader) ?Match {
+        r.skipWrappers();
+        if (r.at >= r.items.len) return null;
+        const m = r.items[r.at];
+        if (m.role != .leaf or m.node.kind == .keyword) return null;
+        r.at += 1;
+        return m;
+    }
+
+    fn lp(r: *ShapeReader) Error!?css.LengthPercentage {
+        const m = r.value() orelse return null;
+        return try lengthPercentage(r.b, r.s, m);
+    }
+
+    /// A `<position>`: its keywords and offsets as an x and a y from the
+    /// top left corner.
+    fn position(r: *ShapeReader) Error![2]css.LengthPercentage {
+        const Part = struct { word: ?[]const u8 = null, offset: ?css.LengthPercentage = null };
+        var parts: [4]Part = undefined;
+        var n: usize = 0;
+        while (n < 4) {
+            if (r.word()) |w| {
+                if (!isPositionWord(w)) break;
+                r.at += 1;
+                parts[n] = .{ .word = w };
+            } else if (try r.lp()) |v| {
+                parts[n] = .{ .offset = v };
+            } else break;
+            n += 1;
+        }
+        const half = css.LengthPercentage{ .percent = 50, .kind = .percentage };
+        switch (n) {
+            0 => return .{ half, half },
+            1 => {
+                if (parts[0].word) |w| {
+                    if (isVertical(w)) return .{ half, edgeOf(w) };
+                    return .{ edgeOf(w), half };
+                }
+                return .{ parts[0].offset.?, half };
+            },
+            2 => {
+                if (parts[0].word != null and parts[1].word != null) {
+                    var x = parts[0].word.?;
+                    var y = parts[1].word.?;
+                    if (isVertical(x) or isHorizontal(y)) std.mem.swap([]const u8, &x, &y);
+                    return .{ edgeOf(x), edgeOf(y) };
+                }
+                const x = if (parts[0].word) |w| edgeOf(w) else parts[0].offset.?;
+                const y = if (parts[1].word) |w| edgeOf(w) else parts[1].offset.?;
+                return .{ x, y };
+            },
+            else => {
+                // Each keyword with the offset after it from its edge.
+                var out: [2]css.LengthPercentage = .{ half, half };
+                var i: usize = 0;
+                while (i < n) : (i += 1) {
+                    const w = parts[i].word orelse continue;
+                    const offset: ?css.LengthPercentage = if (i + 1 < n and parts[i + 1].word == null) parts[i + 1].offset else null;
+                    const axis: usize = if (isVertical(w)) 1 else 0;
+                    out[axis] = if (offset) |o|
+                        (if (isFar(w)) try fromFarEdge(r.b, o) else o)
+                    else
+                        edgeOf(w);
+                }
+                return out;
+            },
+        }
+    }
+};
+
+fn isPositionWord(w: []const u8) bool {
+    for ([_][]const u8{ "left", "right", "top", "bottom", "center", "x-start", "x-end", "y-start", "y-end" }) |known| {
+        if (std.ascii.eqlIgnoreCase(w, known)) return true;
+    }
+    return false;
+}
+
+fn isVertical(w: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(w, "top") or std.ascii.eqlIgnoreCase(w, "bottom") or std.ascii.eqlIgnoreCase(w, "y-start") or std.ascii.eqlIgnoreCase(w, "y-end");
+}
+
+fn isHorizontal(w: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(w, "left") or std.ascii.eqlIgnoreCase(w, "right") or std.ascii.eqlIgnoreCase(w, "x-start") or std.ascii.eqlIgnoreCase(w, "x-end");
+}
+
+fn isFar(w: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(w, "right") or std.ascii.eqlIgnoreCase(w, "bottom") or std.ascii.eqlIgnoreCase(w, "x-end") or std.ascii.eqlIgnoreCase(w, "y-end");
+}
+
+/// A keyword of a position as the percentage it stands for.
+fn edgeOf(w: []const u8) css.LengthPercentage {
+    if (std.ascii.eqlIgnoreCase(w, "center")) return .{ .percent = 50, .kind = .percentage };
+    if (isFar(w)) return .{ .percent = 100, .kind = .percentage };
+    return .{ .kind = .percentage };
+}
+
+/// 100% less `a` and `c`: `rect()`'s and `xywh()`'s far sides as an
+/// inset's.
+fn hundredLess(b: *Builder, a: css.LengthPercentage, c: css.LengthPercentage) Error!css.LengthPercentage {
+    if (a.kind == .expression or c.kind == .expression) return fromFarEdge(b, if (a.kind == .expression) a else c);
+    const px = a.px + c.px;
+    const percent = a.percent + c.percent;
+    return .{ .px = -px, .percent = 100 - percent, .kind = if (px == 0) .percentage else .both };
+}
+
+/// Four sides from one to four values, as `margin` has them.
+fn fourSides(list: []const css.LengthPercentage) [4]css.LengthPercentage {
+    return switch (list.len) {
+        0 => .{ .{}, .{}, .{}, .{} },
+        1 => .{ list[0], list[0], list[0], list[0] },
+        2 => .{ list[0], list[1], list[0], list[1] },
+        3 => .{ list[0], list[1], list[2], list[1] },
+        else => .{ list[0], list[1], list[2], list[3] },
+    };
+}
+
+/// `round` and what `border-radius` takes after it: the corners' radii.
+fn roundCorners(r: *ShapeReader) Error![4]css.Radius {
+    var h: [4]css.LengthPercentage = undefined;
+    var v: [4]css.LengthPercentage = undefined;
+    var nh: usize = 0;
+    var nv: usize = 0;
+    while (nh < 4) : (nh += 1) h[nh] = (try r.lp()) orelse break;
+    if (r.separator()) {
+        while (nv < 4) : (nv += 1) v[nv] = (try r.lp()) orelse break;
+    }
+    const corners = [4][4]usize{ .{ 0, 0, 0, 0 }, .{ 0, 1, 0, 1 }, .{ 0, 1, 2, 1 }, .{ 0, 1, 2, 3 } };
+    var out: [4]css.Radius = undefined;
+    for (0..4) |corner| {
+        const horizontal = if (nh == 0) css.LengthPercentage{} else h[corners[nh - 1][corner]];
+        const vertical = if (nv == 0) horizontal else v[corners[nv - 1][corner]];
+        out[corner] = .{ .horizontal = horizontal, .vertical = vertical };
+    }
+    return out;
+}
+
+fn shapeRadius(r: *ShapeReader, shape: *css.ShapeOutside, i: usize) Error!bool {
+    if (r.word()) |w| {
+        const kind = enumOf(css.ShapeRadius, w) orelse return false;
+        r.at += 1;
+        shape.radius[i] = kind;
+        return true;
+    }
+    const v = (try r.lp()) orelse return false;
+    shape.radius[i] = .length;
+    shape.lengths[i] = v;
+    return true;
+}
+
+fn fillRule(r: *ShapeReader, shape: *css.ShapeOutside) void {
+    if (r.take("evenodd")) {
+        shape.fill_rule = .evenodd;
+    } else if (!r.take("nonzero")) return;
+    _ = r.separator();
+}
+
+/// `shape()`'s commands, one between each comma and the next.
+fn shapeCommands(r: *ShapeReader, list: []css.ShapeCommand) Error!usize {
+    var n: usize = 0;
+    while (!r.done() and n < list.len) {
+        const verb_word = r.word() orelse break;
+        const verb = enumOf(css.ShapeVerb, verb_word) orelse break;
+        r.at += 1;
+        var c = css.ShapeCommand{ .verb = verb };
+        switch (verb) {
+            .close => {},
+            .move, .line, .curve, .smooth, .arc => {
+                if (r.take("by")) {
+                    c.by = true;
+                    c.point = .{ (try r.lp()) orelse .{}, (try r.lp()) orelse .{} };
+                } else if (r.take("to")) {
+                    c.point = try r.position();
+                }
+                if (verb == .curve or verb == .smooth) {
+                    if (r.take("with")) {
+                        var k: usize = 0;
+                        while (k < 2) : (k += 1) {
+                            if (k > 0 and !r.separator()) break;
+                            // A pair with `from`, else a position to the box's
+                            // corner (`to`), a pair from the start (`by`).
+                            const mark = r.at;
+                            const x = try r.lp();
+                            const y = if (x != null) try r.lp() else null;
+                            if (x != null and y != null and r.take("from")) {
+                                c.control[k * 2] = x.?;
+                                c.control[k * 2 + 1] = y.?;
+                                const anchor = r.word() orelse "start";
+                                r.at += 1;
+                                c.control_anchor[k] = enumOf(css.ShapeAnchor, anchor) orelse .start;
+                            } else if (!c.by) {
+                                r.at = mark;
+                                const p = try r.position();
+                                c.control[k * 2] = p[0];
+                                c.control[k * 2 + 1] = p[1];
+                                c.control_absolute[k] = true;
+                            } else {
+                                c.control[k * 2] = x orelse .{};
+                                c.control[k * 2 + 1] = y orelse .{};
+                            }
+                            c.control_count += 1;
+                        }
+                    }
+                }
+                if (verb == .arc) {
+                    while (true) {
+                        if (r.take("of")) {
+                            c.radius[0] = (try r.lp()) orelse .{};
+                            c.radius[1] = (try r.lp()) orelse c.radius[0];
+                        } else if (r.take("cw")) {
+                            c.clockwise = true;
+                        } else if (r.take("ccw")) {
+                            c.clockwise = false;
+                        } else if (r.take("large")) {
+                            c.large = true;
+                        } else if (r.take("small")) {
+                            c.large = false;
+                        } else if (r.take("rotate")) {
+                            if (r.value()) |m| c.rotate = @floatCast(try angleOf(r.b, r.s, m));
+                        } else break;
+                    }
+                }
+            },
+            .hline, .vline => {
+                if (r.take("by")) {
+                    c.by = true;
+                    c.point[0] = (try r.lp()) orelse .{};
+                } else if (r.take("to")) {
+                    if (r.word()) |w| {
+                        r.at += 1;
+                        c.point[0] = edgeOf(w);
+                    } else c.point[0] = (try r.lp()) orelse .{};
+                }
+            },
+        }
+        list[n] = c;
+        n += 1;
+        if (!r.separator()) break;
+    }
+    return n;
+}
+
+/// `shape-outside`: none, a picture, a basic shape on a reference box,
+/// or the box alone.
+fn shapeOutside(b: *Builder, s: Source) Error!void {
+    var shape = css.ShapeOutside{};
+    var i: usize = 0;
+    while (i < s.matches.len) : (i += 1) {
+        const m = s.matches[i];
+        if (m.role == .function) {
+            const kind = m.node.text;
+            var r = ShapeReader{ .b = b, .s = s, .items = s.matches[i + 1 ..][0..m.inner] };
+            if (std.ascii.eqlIgnoreCase(kind, "inset")) {
+                shape.kind = .inset;
+                var list: [4]css.LengthPercentage = undefined;
+                var n: usize = 0;
+                while (n < 4) : (n += 1) list[n] = (try r.lp()) orelse break;
+                shape.lengths = fourSides(list[0..n]);
+                if (r.take("round")) {
+                    shape.round = try roundCorners(&r);
+                    shape.round_given = true;
+                }
+            } else if (std.ascii.eqlIgnoreCase(kind, "rect") or std.ascii.eqlIgnoreCase(kind, "xywh")) {
+                shape.kind = .inset;
+                var list: [4]?css.LengthPercentage = .{ null, null, null, null };
+                for (&list) |*v| {
+                    if (r.take("auto")) continue;
+                    v.* = try r.lp();
+                }
+                const zero = css.LengthPercentage{ .kind = .percentage };
+                if (std.ascii.eqlIgnoreCase(kind, "rect")) {
+                    shape.lengths = .{
+                        list[0] orelse zero,
+                        if (list[1]) |v| try fromFarEdge(b, v) else zero,
+                        if (list[2]) |v| try fromFarEdge(b, v) else zero,
+                        list[3] orelse zero,
+                    };
+                } else {
+                    const x = list[0] orelse zero;
+                    const y = list[1] orelse zero;
+                    shape.lengths = .{ y, try hundredLess(b, x, list[2] orelse zero), try hundredLess(b, y, list[3] orelse zero), x };
+                }
+                if (r.take("round")) {
+                    shape.round = try roundCorners(&r);
+                    shape.round_given = true;
+                }
+            } else if (std.ascii.eqlIgnoreCase(kind, "circle") or std.ascii.eqlIgnoreCase(kind, "ellipse")) {
+                const ellipse = std.ascii.eqlIgnoreCase(kind, "ellipse");
+                shape.kind = if (ellipse) .ellipse else .circle;
+                if (try shapeRadius(&r, &shape, 0)) {
+                    if (ellipse) _ = try shapeRadius(&r, &shape, 1);
+                }
+                if (r.take("at")) {
+                    shape.at = try r.position();
+                    shape.at_given = true;
+                }
+            } else if (std.ascii.eqlIgnoreCase(kind, "polygon")) {
+                shape.kind = .polygon;
+                if (r.take("evenodd")) {
+                    shape.fill_rule = .evenodd;
+                } else _ = r.take("nonzero");
+                if (r.take("round")) shape.lengths[0] = (try r.lp()) orelse .{};
+                _ = r.separator();
+                var points: [256]css.LengthPercentage = undefined;
+                var n: usize = 0;
+                while (n + 2 <= points.len) {
+                    const x = (try r.lp()) orelse break;
+                    const y = (try r.lp()) orelse break;
+                    points[n] = x;
+                    points[n + 1] = y;
+                    n += 2;
+                    if (!r.separator()) break;
+                }
+                shape.point_count = @intCast(n / 2);
+                shape.points = if (n == 0) null else try keepSlice(b, css.LengthPercentage, points[0..n]);
+            } else if (std.ascii.eqlIgnoreCase(kind, "path")) {
+                shape.kind = .path;
+                fillRule(&r, &shape);
+                if (r.value()) |v| shape.path = try keep(b, s.values.string(token(s, v).value));
+            } else if (std.ascii.eqlIgnoreCase(kind, "shape")) {
+                shape.kind = .shape;
+                fillRule(&r, &shape);
+                if (r.take("from")) {
+                    const from = try r.position();
+                    shape.point_count = 1;
+                    shape.points = try keepSlice(b, css.LengthPercentage, &from);
+                }
+                _ = r.separator();
+                var commands: [128]css.ShapeCommand = undefined;
+                const n = try shapeCommands(&r, &commands);
+                shape.command_count = @intCast(n);
+                shape.commands = if (n == 0) null else try keepSlice(b, css.ShapeCommand, commands[0..n]);
+            }
+            i += m.inner;
+            continue;
+        }
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .keyword) {
+            const word = m.node.text;
+            if (std.ascii.eqlIgnoreCase(word, "none")) continue;
+            if (std.ascii.eqlIgnoreCase(word, "margin-box")) {
+                shape.box = .margin_box;
+            } else if (enumOf(css.VisualBox, word)) |v| shape.box = switch (v) {
+                .border_box => .border_box,
+                .padding_box => .padding_box,
+                .content_box => .content_box,
+            } else continue;
+            shape.box_given = true;
+            if (shape.kind == .none) shape.kind = .box;
+        } else if (m.node.kind == .basic and (m.node.basic == .url or m.node.basic == .image)) {
+            shape.kind = .image;
+            shape.image.url = try keep(b, grammar.urlText(s.values, m.start));
+            if (s.address) |a| shape.image.base = try keep(b, a);
+        }
+    }
+    b.layout.shape_outside = shape;
+}
+
 // --- registered custom properties ---------------------------------------------------
 
 /// A registered custom property's value as it computes (CSS Properties
@@ -2666,6 +3420,7 @@ test "a child inherits" {
         .shape = &root.shape,
         .generated = &root.generated,
         .custom = &.{},
+        .layout = &root.layout,
     };
     const child_context = Context{ .memory = arena.memory(), .parent = &style, .root = &style };
     var child = Builder.init(&child_context);
@@ -2695,6 +3450,7 @@ fn styleOfBuilder(b: *Builder) css.Style {
         .shape = &b.shape,
         .generated = &b.generated,
         .custom = &.{},
+        .layout = &b.layout,
     };
 }
 

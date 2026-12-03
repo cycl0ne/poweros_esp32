@@ -20,7 +20,8 @@
 //! element found by id, by selector, an attribute's value, a node's
 //! text), `build/` (nodes made, attributes set, nodes put in and taken
 //! out), `write/` (a node written out) and `page/` (a page made, laid
-//! out, drawn and asked what is where).
+//! out, drawn and asked what is where, and since 1.2 told what the user
+//! does: a state given an element, the text marked).
 
 const sdk = @import("sdk");
 const ExecBase = sdk.interface.exec.ExecBase;

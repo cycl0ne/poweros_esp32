@@ -169,6 +169,12 @@ pub const Styler = struct {
         /// A pseudo-element of the element entered last; null when it
         /// makes none.
         stylePseudo: *const fn (context: *anyopaque, cascade: *css.Cascade, pseudo: css.Pseudo) ?*const css.Style,
+        /// The element entered last styled again (`pseudo` null) or its
+        /// `::before` or `::after`, or the `::first-line` or
+        /// `::first-letter` of the element `up` levels above it, as if it
+        /// inherited from `parent` (css.library 1.7's `StyleOver`); null
+        /// where no rule names that pseudo-element.
+        styleOver: *const fn (context: *anyopaque, cascade: *css.Cascade, pseudo: ?css.Pseudo, up: u32, parent: *const css.Style) ?*const css.Style,
         leave: *const fn (context: *anyopaque, cascade: *css.Cascade) void,
         /// The walk begun again, the styles given back, the sheets kept.
         reset: *const fn (context: *anyopaque, cascade: *css.Cascade, settings: *const Settings) void,
@@ -183,7 +189,8 @@ pub const Styler = struct {
 
 /// A font for the module's own tests: every character a fixed share of
 /// the em across, in whole pixels as graphics advances, the ascent four
-/// fifths of the em and the descent one fifth.
+/// fifths of the em and the descent one fifth. A soft hyphen takes
+/// nothing, as a font that shapes its text does not draw one.
 pub const Fixed = struct {
     /// The advance of a character as a share of the size, in 64ths of
     /// it.
@@ -243,6 +250,7 @@ pub const Fixed = struct {
         while (at < text.len) {
             const read = utf8.read(text[at..]);
             at += @max(1, read.length);
+            if (read.char == 0xAD) continue;
             total += f.advance(face.size);
             spaced += spacing.letter;
             if (read.char == ' ' or read.char == 0xA0) spaced += spacing.word;

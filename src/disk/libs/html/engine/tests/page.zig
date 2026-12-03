@@ -42,6 +42,7 @@ pub const HostStyler = struct {
         .mark = mark,
         .style = style,
         .stylePseudo = stylePseudo,
+        .styleOver = styleOver,
         .leave = leave,
         .reset = reset,
         .calc = calc,
@@ -118,6 +119,9 @@ pub const HostStyler = struct {
     }
     fn stylePseudo(_: *anyopaque, c: *css.Cascade, pseudo: css.Pseudo) ?*const css.Style {
         return cascadeOf(c).stylePseudo(pseudo) catch null;
+    }
+    fn styleOver(_: *anyopaque, c: *css.Cascade, pseudo: ?css.Pseudo, up: u32, parent: *const css.Style) ?*const css.Style {
+        return cascadeOf(c).styleOver(pseudo, up, parent) catch null;
     }
     fn leave(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).leave();
@@ -558,6 +562,24 @@ fn textOf(lines: *const box_mod.Lines, fragment: usize) []const u8 {
     return lines.text[f.start..f.end];
 }
 
+/// Each line's text as its fragments have it, the lines apart by " / ".
+fn lineTexts(lines: *const box_mod.Lines, buf: []u8) []const u8 {
+    var n: usize = 0;
+    for (lines.lines, 0..) |ln, index| {
+        if (index > 0) {
+            @memcpy(buf[n..][0..3], " / ");
+            n += 3;
+        }
+        for (lines.fragments[ln.first..][0..ln.count]) |f| {
+            if (f.kind != .text) continue;
+            const t = lines.text[f.start..f.end];
+            @memcpy(buf[n..][0..t.len], t);
+            n += t.len;
+        }
+    }
+    return buf[0..n];
+}
+
 test "a justified line spread at its spaces, its last line not" {
     var laid: Laid = undefined;
     try laid.init(
@@ -749,6 +771,471 @@ test "tab-size: a kept tab goes on to its next stop" {
     defer out.deinit(memory_mod.test_memory);
     try laid.page.text(.{ .node = text, .offset = 0 }, .{ .node = text, .offset = 5 }, &out);
     try testing.expectEqualStrings("abc\ty", out.items());
+}
+
+test "overflow-wrap: a word too long for its line broken where its text lets it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 40px; overflow-wrap: break-word }</style>
+        \\<div>aaaaaaaaaaaa</div>
+        \\<div>aaa bbbbbbbbbbbb</div>
+        \\<div>aaa<b>bbbbbbbbbb</b></div>
+        \\<div>aaaaaaaaaa bb</div>
+        \\<div style="width: 4px">abc</div>
+        \\<div style="white-space: nowrap">aaaaaaaaaaaa</div>
+        \\<div style="text-indent: 16px">aaaaaaaaaaaa</div>
+        \\<div style="overflow-wrap: normal; word-break: break-word">aaaaaaaaaaaa</div>
+        \\<div>a<span style="overflow-wrap: normal">bbbbbbbbbb</span>cc</div>
+        \\<div>abcdefg-hijklmno</div>
+        \\<div style="overflow-wrap: normal">aaaaaaaaaaaa</div>
+        \\<div style="width: min-content; overflow-wrap: anywhere">aaaaaa bbbb</div>
+        \\<div style="width: min-content">aaaaaa bbbb</div>
+        \\<div style="width: min-content; overflow-wrap: normal; word-break: break-word">aaaaaa bbbb</div>
+    , 400, 600);
+    defer laid.deinit();
+    // Five letters to a line, each 8 pixels in 40.
+    const expected = [_][]const u8{
+        "aaaaa / aaaaa / aa",
+        // A word goes to the next line before it is broken.
+        "aaa / bbbbb / bbbbb / bb",
+        // A word across an inline box breaks where it is too long.
+        "aaabb / bbbbb / bbb",
+        // The spaces after a word stay with its rest, and hang.
+        "aaaaa / aaaaa / bb",
+        // A cluster to a line at least.
+        "a / b / c",
+        "aaaaaaaaaaaa",
+        "aaa / aaaaa / aaaa",
+        // word-break: break-word is overflow-wrap: anywhere.
+        "aaaaa / aaaaa / aa",
+        // Not inside text that lets no word break, nor after it: the
+        // line runs on to the first place after it that may.
+        "a / bbbbbbbbbbc / c",
+        // The places a line may break come first.
+        "abcde / fg- / hijkl / mno",
+        "aaaaaaaaaaaa",
+    };
+    var buf: [128]u8 = undefined;
+    for (expected, 0..) |text, index| {
+        try testing.expectEqualStrings(text, lineTexts(linesOf(&laid, index), &buf));
+    }
+    // anywhere's breaks count for the least width, break-word's do not.
+    var sized = laid.page.root.?.first.?.first.?;
+    for (0..11) |_| sized = sized.next.?;
+    try testing.expectEqual(@as(i32, 8 * 64), sized.width);
+    try testing.expectEqual(@as(i32, 48 * 64), sized.next.?.width);
+    try testing.expectEqual(@as(i32, 8 * 64), sized.next.?.next.?.width);
+}
+
+test "hyphens: a line broken at a soft hyphen ends with a hyphen" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 40px }</style>
+        \\<div id=s>aa&shy;bb&shy;cc&shy;dd</div>
+        \\<div style="hyphenate-character: '=='">aaa&shy;bbb</div>
+        \\<div style="hyphens: none">aa&shy;bb&shy;cc&shy;dd</div>
+        \\<div>aa&shy;aaa&shy;bb</div>
+        \\<div style="width: 200px">aa&shy;bb</div>
+        \\<div>aa&shy;<br>bb</div>
+        \\<div>aaaaa&shy;bb</div>
+        \\<div>aa&shy;<i>aaa&shy;</i>bb</div>
+        \\<div style="width: min-content">aaa&shy;bb</div>
+        \\<div style="width: min-content"><i>aaa&shy;</i>bb</div>
+    , 400, 600);
+    defer laid.deinit();
+    // Five letters to a line; a soft hyphen takes nothing, the hyphen a
+    // letter's room.
+    const expected = [_][]const u8{
+        "aa\u{AD}bb\u{AD}- / cc\u{AD}dd",
+        "aaa\u{AD}== / bbb",
+        // No place to break at a soft hyphen.
+        "aa\u{AD}bb\u{AD}cc\u{AD}dd",
+        // Not where the hyphen would leave the line too long.
+        "aa\u{AD}- / aaa\u{AD}bb",
+        // Nor where the line does not break.
+        "aa\u{AD}bb",
+        "aa\u{AD} / bb",
+        // Where it has no other place, the hyphen past its room.
+        "aaaaa\u{AD}- / bb",
+        // The hyphen of a box closed on a soft hyphen counts.
+        "aa\u{AD}- / aaa\u{AD}bb",
+    };
+    var buf: [128]u8 = undefined;
+    for (expected, 0..) |text, index| {
+        try testing.expectEqualStrings(text, lineTexts(linesOf(&laid, index), &buf));
+    }
+    const hyphenated = linesOf(&laid, 0);
+    try testing.expect(hyphenated.fragments[1].hyphen);
+    try testing.expectEqual(@as(i32, 32 * 64), hyphenated.fragments[1].x);
+    try testing.expectEqual(@as(i32, 8 * 64), hyphenated.fragments[1].width);
+    // The least width counts the hyphen of a piece ending at a soft
+    // hyphen.
+    var sized = laid.page.root.?.first.?.first.?;
+    for (0..8) |_| sized = sized.next.?;
+    try testing.expectEqual(@as(i32, 32 * 64), sized.width);
+    try testing.expectEqual(@as(i32, 32 * 64), sized.next.?.width);
+
+    // A place on the hyphen is after the soft hyphen; a copy has no
+    // hyphen.
+    const text = tree.findId(laid.doc.public.node, "s").?.first.?;
+    try testing.expectEqual(@as(u32, 8), laid.page.hit(34 * 64, 4 * 64).?.place.offset);
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try laid.page.text(.{ .node = text, .offset = 0 }, .{ .node = text, .offset = 14 }, &out);
+    try testing.expectEqualStrings("aa\u{AD}bb\u{AD}cc\u{AD}dd", out.items());
+}
+
+test "text-wrap: balance evens a block's lines, pretty leaves no word alone at the end" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 160px } .b { text-wrap: balance } .p { text-wrap: pretty; width: 120px }</style>
+        \\<div class=b>The quick brown fox jumps</div>
+        \\<div class=b style="text-align: center">The quick brown fox jumps</div>
+        \\<div class=b style="width: 80px">aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt uu vv ww xx yy zz a</div>
+        \\<div class=p>aaa bbb ccc ddd e</div>
+        \\<div class=p>aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp qqq rrr sss ttt u</div>
+        \\<div class=p>aaa bbb ccc ddd ee f</div>
+        \\<div class=p>aaaaaaaaaaaaaa b</div>
+        \\<div class=p>aaa bbb ccc ddd e<br>aaa bbb ccc ddd e</div>
+        \\<div>aaa bbb ccc ddd e</div>
+        \\<div class=b style="width: 64px; text-align: center">aaaaa b c</div>
+        \\<div class=b>ee ff gg hh ii jj kk ll mm nn oo pp<br>aaaa bbbb cccc dddd eeee ffff gggg</div>
+    , 400, 900);
+    defer laid.deinit();
+    const expected = [_][]const u8{
+        "The quick brown / fox jumps",
+        "The quick brown / fox jumps",
+        // Nine lines are more than balance evens.
+        "aa bb cc / dd ee ff / gg hh ii / jj kk ll / mm nn oo / pp qq rr / ss tt uu / vv ww xx / yy zz a",
+        "aaa bbb ccc / ddd e",
+        // Only the end of a long paragraph.
+        "aaa bbb ccc ddd / eee fff ggg hhh / iii jjj kkk lll / mmm nnn ooo ppp / qqq rrr sss / ttt u",
+        // Two words on the last line, or one with nothing to take down.
+        "aaa bbb ccc ddd / ee f",
+        "aaaaaaaaaaaaaa / b",
+        // Each paragraph to a forced break.
+        "aaa bbb ccc / ddd e / aaa bbb ccc / ddd e",
+        "aaa bbb ccc ddd e",
+        // Two places to break at are too few to score: the narrowest room
+        // that keeps two lines.
+        "aaaaa / b c",
+        // Only the block's first paragraph.
+        "ee ff gg hh ii jj / kk ll mm nn oo pp / aaaa bbbb cccc dddd / eeee ffff gggg",
+    };
+    var buf: [256]u8 = undefined;
+    for (expected, 0..) |text, index| {
+        try testing.expectEqualStrings(text, lineTexts(linesOf(&laid, index), &buf));
+    }
+    // Balanced, the lines are aligned in the whole room still.
+    const centred = linesOf(&laid, 1);
+    const second = centred.lines[1];
+    try testing.expectEqual(@as(i32, (160 - 9 * 8) * 64 / 2), centred.fragments[second.first].x);
+    try testing.expectEqual(@as(i32, (64 - 5 * 8) * 64 / 2), linesOf(&laid, 9).fragments[0].x);
+}
+
+/// The block a block child of the body holds first: `index`th of them.
+fn innerOf(laid: *Laid, index: usize) *Box {
+    var b = laid.page.root.?.first.?.first.?;
+    var i: usize = 0;
+    while (i < index) : (i += 1) b = b.next.?;
+    return b.first.?;
+}
+
+/// The style the piece of text `text` of `lines` was laid out in.
+fn styleOfText(lines: *const box_mod.Lines, text: []const u8) *const css.Style {
+    for (lines.fragments) |f| {
+        if (f.kind == .text and mem.eql(u8, lines.text[f.start..f.end], text)) return lines.items[f.item].style;
+    }
+    std.debug.panic("no text \"{s}\"", .{text});
+}
+
+fn colourOfText(lines: *const box_mod.Lines, text: []const u8) u32 {
+    const st = styleOfText(lines, text);
+    return paint.colourOf(st, st.text.color);
+}
+
+fn sizeOfText(lines: *const box_mod.Lines, text: []const u8) f32 {
+    return styleOfText(lines, text).font.size;
+}
+
+const red_argb: u32 = 0xFFFF0000;
+const blue_argb: u32 = 0xFF0000FF;
+const lime_argb: u32 = 0xFF00FF00;
+const black_argb: u32 = 0xFF000000;
+
+test "::first-line: the first formatted line in its styles, the rest in the boxes' own" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div, p { margin: 0; width: 160px }
+        \\.c::first-line { color: red; font-size: 32px } .c b { color: blue }
+        \\.d::first-line { color: red } .d p { color: blue }
+        \\.e::first-line { color: red } .e p::first-line { color: lime }
+        \\.f::first-line { color: red; font-size: 32px } .f span { border: 1px solid }
+        \\.h::first-line { font-size: 32px } .h span { font-size: 0.5em }
+        \\.a::first-line { color: red } .a::before { content: "bb " } .a::after { content: " cc" }
+        \\.t::first-line { text-transform: uppercase }
+        \\.i::first-line { color: red } .i span { display: inline-block }
+        \\.n::first-line { color: red }
+        \\</style>
+        \\<p class=c>aaa bbb ccc ddd <b>eee</b></p>
+        \\<div class=d><p>aaa bbb ccc ddd eee fff ggg</p></div>
+        \\<div class=e><p>aaa bbb ccc ddd eee fff ggg</p></div>
+        \\<p class=f>xx <span>aaa bbb ccc ddd</span></p>
+        \\<p class=h>aa <span>bbb ccc</span> ddd eee fff ggg <span>hh</span></p>
+        \\<p class=a>aaa</p>
+        \\<p class=a>aaa bbb ccc ddd eee fff</p>
+        \\<p class=t>stra&szlig;e bb cc dd ee ff gg</p>
+        \\<p class=i><span>xx</span> yy</p>
+        \\<div class=n><p></p>aaa<p>bbb</p></div>
+    , 400, 900);
+    defer laid.deinit();
+    var buf: [256]u8 = undefined;
+    // The first line at 32 pixels holds two words, the rest at 16 all
+    // three left: the first line's style ends with it.
+    const c = linesOf(&laid, 0);
+    try testing.expectEqualStrings("aaa bbb / ccc ddd eee", lineTexts(c, &buf));
+    try testing.expectEqual(red_argb, colourOfText(c, "aaa bbb"));
+    try testing.expectEqual(@as(f32, 32), sizeOfText(c, "aaa bbb"));
+    try testing.expectEqual(black_argb, colourOfText(c, "ccc ddd "));
+    try testing.expectEqual(@as(f32, 16), sizeOfText(c, "ccc ddd "));
+    try testing.expectEqual(blue_argb, colourOfText(c, "eee"));
+    try testing.expect(c.fragments[c.lines[0].first].first_line);
+    try testing.expect(!c.fragments[c.lines[1].first].first_line);
+    // A block's first line is that of the first block in it: its
+    // `::first-line` over the inner block's style, the inner one's own
+    // over that.
+    const d = innerOf(&laid, 1).lines.?;
+    try testing.expectEqualStrings("aaa bbb ccc ddd eee / fff ggg", lineTexts(d, &buf));
+    try testing.expectEqual(red_argb, colourOfText(d, "aaa bbb ccc ddd eee"));
+    try testing.expectEqual(blue_argb, colourOfText(d, "fff ggg"));
+    try testing.expectEqual(lime_argb, colourOfText(innerOf(&laid, 2).lines.?, "aaa bbb ccc ddd eee"));
+    // An inline box across the line goes on in its own style: its
+    // border in its colour there, the next line as high as its text.
+    const f = linesOf(&laid, 3);
+    try testing.expectEqualStrings("xx aaa / bbb ccc ddd", lineTexts(f, &buf));
+    try testing.expectEqual(@as(f32, 16), sizeOfText(f, "bbb ccc ddd"));
+    try testing.expectEqual(linesOf(&laid, 0).lines[1].height, f.lines[1].height);
+    var span: ?*const Box = null;
+    for (f.items) |item| {
+        if (item.kind == .open) span = item.box;
+    }
+    var colours: [8]u32 = undefined;
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.box == span.? and n < colours.len) {
+            colours[n] = item.colour;
+            n += 1;
+        }
+    }
+    try testing.expectEqualSlices(u32, &.{ red_argb, red_argb, red_argb, black_argb, black_argb, black_argb }, colours[0..n]);
+    // `em` against the first line's font size there.
+    const h = linesOf(&laid, 4);
+    try testing.expectEqualStrings("aa bbb ccc / ddd eee fff ggg hh", lineTexts(h, &buf));
+    try testing.expectEqual(@as(f32, 16), sizeOfText(h, "bbb ccc"));
+    try testing.expectEqual(@as(f32, 8), sizeOfText(h, "hh"));
+    try testing.expectEqual(@as(f32, 16), sizeOfText(h, "ddd eee fff ggg "));
+    // `::before` and `::after` on the first line take its style.
+    const a = linesOf(&laid, 5);
+    try testing.expectEqual(red_argb, colourOfText(a, "bb "));
+    try testing.expectEqual(red_argb, colourOfText(a, " cc"));
+    const a2 = linesOf(&laid, 6);
+    try testing.expectEqualStrings("bb aaa bbb ccc ddd / eee fff cc", lineTexts(a2, &buf));
+    try testing.expectEqual(red_argb, colourOfText(a2, "bb "));
+    try testing.expectEqual(black_argb, colourOfText(a2, " cc"));
+    // Its `text-transform` writes the text, and the line breaks after it.
+    try testing.expectEqualStrings("STRASSE BB CC DD EE / ff gg", lineTexts(linesOf(&laid, 7), &buf));
+    // An inline block keeps its own.
+    const i = linesOf(&laid, 8);
+    try testing.expectEqual(red_argb, colourOfText(i, " yy"));
+    const inline_block = innerOf(&laid, 8);
+    try testing.expectEqual(black_argb, colourOfText(inline_block.lines.?, "xx"));
+    // An empty block makes no line: the text after it has the first.
+    var n_box = innerOf(&laid, 9);
+    n_box = n_box.next.?;
+    try testing.expectEqual(red_argb, colourOfText(n_box.lines.?, "aaa"));
+    try testing.expectEqual(black_argb, colourOfText(n_box.next.?.lines.?, "bbb"));
+}
+
+/// The colours of the rectangles drawn for `box`, in order.
+fn rectColours(laid: *Laid, box: *const Box, into: []u32) []u32 {
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.box == box and n < into.len) {
+            into[n] = item.colour;
+            n += 1;
+        }
+    }
+    return into[0..n];
+}
+
+test "::first-line: its decorations and background as Blink draws them" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div, p { margin: 0; width: 160px }
+        \\.s { text-decoration: underline } .s::first-line { color: red } .s span { color: green }
+        \\.k::first-line { text-decoration: underline } .k p::first-line { color: lime }
+        \\.e { text-decoration: underline; text-decoration-color: blue } .e::first-line { color: red }
+        \\.y::first-line { background: yellow }
+        \\</style>
+        \\<p class=s>aaa <span>bbb</span> ccc ddd eee fff ggg</p>
+        \\<div class=k><p>aaa bbb ccc ddd eee fff ggg</p></div>
+        \\<p class=e>aaa bbb ccc ddd eee fff ggg</p>
+        \\<p class=y>aaa bbb ccc ddd eee fff ggg</p>
+    , 400, 900);
+    defer laid.deinit();
+    var colours: [8]u32 = undefined;
+    const body = laid.page.root.?.first.?;
+    // A block's own lines on its first line in the colour there, under
+    // an inline box of another colour too.
+    const s = body.first.?;
+    try testing.expectEqualSlices(u32, &.{ red_argb, red_argb, red_argb, black_argb }, rectColours(&laid, s, &colours));
+    // The lines of an outer block's `::first-line` in the inner one's
+    // colour there.
+    try testing.expectEqualSlices(u32, &.{lime_argb}, rectColours(&laid, s.next.?, &colours));
+    // A colour of their own they keep.
+    try testing.expectEqualSlices(u32, &.{ blue_argb, blue_argb }, rectColours(&laid, s.next.?.next.?, &colours));
+    // Its background behind the line's content, as high as its font.
+    const y = s.next.?.next.?.next.?;
+    var found = false;
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .rect or item.box != y) continue;
+        try testing.expectEqual(@as(u32, 0xFFFFFF00), item.colour);
+        try testing.expectEqual(@as(i32, 19 * 8 * 64), item.width);
+        try testing.expectEqual(@as(i32, 16 * 64), item.height);
+        try testing.expectEqual(y.y + y.lines.?.lines[0].baseline - 13 * 64, item.y);
+        found = true;
+    }
+    try testing.expect(found);
+}
+
+/// The `index`th box made for a `::first-letter`, in the order of the
+/// tree.
+fn letterBox(laid: *Laid, index: usize) ?*const Box {
+    var count: usize = 0;
+    return findLetter(laid.page.root.?, index, &count);
+}
+
+fn findLetter(box: *const Box, index: usize, count: *usize) ?*const Box {
+    if (box.pseudo == .first_letter) {
+        if (count.* == index) return box;
+        count.* += 1;
+    }
+    var child = box.first;
+    while (child) |b| : (child = b.next) {
+        if (findLetter(b, index, count)) |found| return found;
+    }
+    return null;
+}
+
+fn letterText(box: *const Box) []const u8 {
+    const run = box.first.?;
+    return run.text[run.text_from..];
+}
+
+test "::first-letter: a box of its own, styled over the style its text has" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div, p { margin: 0; width: 300px }
+        \\.a::first-letter { font-size: 32px } .a { color: lime } .a em { color: blue }
+        \\.q::first-letter { color: red }
+        \\.b::first-letter { color: red } .b::before { content: "\BB  " }
+        \\.g::first-letter { color: red } .g img { width: 10px; height: 10px }
+        \\.n::first-letter { color: red } .o::first-letter { color: red } .o p::first-letter { color: lime }
+        \\.l::first-line { color: blue; font-size: 32px } .l::first-letter { font-size: 48px }
+        \\</style>
+        \\<p class=a><em>Hello</em> world</p>
+        \\<p class=q>  "(Quoted) letter</p>
+        \\<p class=q>T-shirt</p>
+        \\<p class=b>Before</p>
+        \\<p class=g><img src="data:,">Image</p>
+        \\<div class=n><p>Inner</p></div>
+        \\<div class=o><p>Own</p></div>
+        \\<p class=l>Line</p>
+        \\<p class=q>"<b>Q</b>uote</p>
+        \\<p class=q><br>Broken</p>
+    , 400, 900);
+    defer laid.deinit();
+    var buf: [128]u8 = undefined;
+    // Inside the inline box its text is in, over that box's style.
+    const a = letterBox(&laid, 0).?;
+    try testing.expectEqualStrings("H", letterText(a));
+    try testing.expectEqual(@as(f32, 32), a.style.font.size);
+    try testing.expectEqual(blue_argb, paint.colourOf(a.style, a.style.text.color));
+    try testing.expect(a.parent.?.node == innerOf(&laid, 0).node);
+    try testing.expectEqualStrings("Hello world", lineTexts(linesOf(&laid, 0), &buf));
+    try testing.expectEqual(@as(f32, 16), sizeOfText(linesOf(&laid, 0), "ello"));
+    // The spaces and punctuation before it go with it.
+    try testing.expectEqualStrings("  \"(Q", letterText(letterBox(&laid, 1).?));
+    try testing.expectEqualStrings("\"(Quoted) letter", lineTexts(linesOf(&laid, 1), &buf));
+    try testing.expectEqualStrings("T", letterText(letterBox(&laid, 2).?));
+    // Punctuation in `::before` alone: its letter in the text after it,
+    // the first letter that punctuation.
+    const b = letterBox(&laid, 3).?;
+    try testing.expectEqualStrings("\u{BB} ", letterText(b));
+    try testing.expect(b.parent.?.pseudo == .before);
+    // A first letter for the next block in, the innermost one's rules.
+    const n = letterBox(&laid, 4).?;
+    try testing.expectEqualStrings("I", letterText(n));
+    try testing.expectEqual(red_argb, paint.colourOf(n.style, n.style.text.color));
+    const o = letterBox(&laid, 5).?;
+    try testing.expectEqualStrings("O", letterText(o));
+    try testing.expectEqual(lime_argb, paint.colourOf(o.style, o.style.text.color));
+    // Over the first line's style.
+    const l = letterBox(&laid, 6).?;
+    try testing.expectEqual(@as(f32, 48), l.style.font.size);
+    try testing.expectEqual(blue_argb, paint.colourOf(l.style, l.style.text.color));
+    // Punctuation alone in a text, its letter in the next: the first
+    // letter is the punctuation.
+    try testing.expectEqualStrings("\"", letterText(letterBox(&laid, 7).?));
+    // None after a picture or a forced break.
+    try testing.expect(letterBox(&laid, 8) == null);
+}
+
+test "spaces at a line's end hang past the end of an inline box" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 64px }</style>
+        \\<div>aaaa <i>bbb </i><b>cc</b></div>
+        \\<div>aaaa <i>bbb </i></div>
+        \\<div style="width: 72px">aaaa <i style="padding-right: 8px">bbb </i>cc</div>
+        \\<div>aaaa <i>bbb <u></u></i>cc</div>
+        \\<div style="width: min-content">aaa <i>bbbb </i>cc</div>
+        \\<div style="width: max-content">aaa <i>bbb </i></div>
+    , 400, 600);
+    defer laid.deinit();
+    const expected = [_][]const u8{ "aaaa bbb / cc", "aaaa bbb", "aaaa bbb / cc", "aaaa bbb / cc" };
+    var buf: [128]u8 = undefined;
+    for (expected, 0..) |text, index| {
+        try testing.expectEqualStrings(text, lineTexts(linesOf(&laid, index), &buf));
+    }
+    // Nor do they count in the least width or the greatest.
+    var sized = laid.page.root.?.first.?.first.?;
+    for (0..4) |_| sized = sized.next.?;
+    try testing.expectEqual(@as(i32, 32 * 64), sized.width);
+    try testing.expectEqual(@as(i32, 56 * 64), sized.next.?.width);
+}
+
+test "word-break and hyphens: each piece of text by its own box's" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 40px }</style>
+        \\<div>aa<span style="hyphens: none">bb&shy;cc</span>dd</div>
+        \\<div style="hyphens: none">aa<span style="hyphens: manual">bb&shy;cc</span>dd</div>
+        \\<div style="word-break: break-all">aaa<span style="word-break: normal">bbbbbbbb</span>cc</div>
+        \\<div>aaa<span style="word-break: break-all">bbbbbbbb</span></div>
+    , 400, 600);
+    defer laid.deinit();
+    // A place between two boxes is as the text before it has it.
+    const expected = [_][]const u8{
+        "aabb\u{AD}ccdd",
+        "aabb\u{AD}- / ccdd",
+        "aaa / bbbbbbbbc / c",
+        "aaabb / bbbbb / b",
+    };
+    var buf: [128]u8 = undefined;
+    for (expected, 0..) |text, index| {
+        try testing.expectEqualStrings(text, lineTexts(linesOf(&laid, index), &buf));
+    }
 }
 
 test "vertical-align: super raises a box and the line grows" {
@@ -1191,4 +1678,236 @@ test "pictures in an inline block: a percentage width lets the block be narrower
     try testing.expectEqual(@as(i32, 300), (try laid.rectOf("ib"))[2]);
     // Two pictures of 40 and a space: 88 across.
     try testing.expectEqual(@as(i32, 88), (try laid.rectOf("fixed"))[2]);
+}
+
+/// The texts the display list draws, in order.
+fn drawnTexts(laid: *Laid, into: [][]const u8) []const []const u8 {
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .text and n < into.len) {
+            into[n] = item.text;
+            n += 1;
+        }
+    }
+    return into[0..n];
+}
+
+fn expectDrawn(laid: *Laid, expected: []const []const u8) !void {
+    var room: [32][]const u8 = undefined;
+    const got = drawnTexts(laid, &room);
+    if (got.len != expected.len) {
+        std.debug.print("drawn: {any}\n", .{got});
+        return error.TestExpectedEqual;
+    }
+    for (expected, got) |e, g| try testing.expectEqualStrings(e, g);
+}
+
+/// The drawn text item that reads `text`.
+fn drawnItem(laid: *Laid, text: []const u8) ?paint.Item {
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .text and mem.eql(u8, item.text, text)) return item;
+    }
+    return null;
+}
+
+test "line-clamp: the lines kept, an ellipsis ending the last; the block as high as they are" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px } div { width: 200px }</style>
+        \\<div id=c style="line-clamp: 2">aaa<br>bbb<br>ccc</div>
+        \\<div id=n style="line-clamp: 3">aaa<br>bbb</div>
+        \\<div id=w style="width: 50px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1">ddd eee fff</div>
+        \\<div id=f style="height: 100px; line-clamp: 1">ggg<br>hhh</div>
+    , 400, 300);
+    defer laid.deinit();
+    // Two lines of 16 pixels; fewer lines than the clamp as they were.
+    try expectRect(&laid, "c", .{ 0, 0, 200, 32 });
+    try expectRect(&laid, "n", .{ 0, 32, 200, 32 });
+    try expectRect(&laid, "w", .{ 0, 64, 50, 16 });
+    try expectRect(&laid, "f", .{ 0, 80, 200, 100 });
+    // What comes after the last line kept is not drawn; an ellipsis
+    // after it, in the block's font, on its baseline.
+    try expectDrawn(&laid, &.{ "aaa", "bbb", "\u{2026}", "aaa", "bbb", "ddd", "\u{2026}", "ggg", "\u{2026}" });
+    const bbb = drawnItem(&laid, "bbb").?;
+    var ellipsis: ?paint.Item = null;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .text and mem.eql(u8, item.text, "\u{2026}")) {
+            ellipsis = item;
+            break;
+        }
+    }
+    try testing.expectEqual(bbb.x + 3 * 8 * 64, ellipsis.?.x);
+    try testing.expectEqual(bbb.baseline, ellipsis.?.baseline);
+    // A point on a line clamped away finds the last one kept.
+    const f = tree.findId(laid.doc.public.node, "f").?;
+    const hit = laid.page.hit(4 * 64, (80 + 16 + 4) * 64).?;
+    try testing.expectEqual(@as(?*const Node, f.first.?), hit.place.node);
+}
+
+test "text-overflow: a line past its block's end ends in the mark, what the mark covers not drawn" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px } div { width: 80px; overflow: hidden; white-space: nowrap }</style>
+        \\<div style="text-overflow: ellipsis">aaaaaaaaaaaaaaaa</div>
+        \\<div style="text-overflow: '--'">bbbbbbbbbbbbbbbb</div>
+        \\<div style="text-overflow: ellipsis">cccc</div>
+        \\<div style="text-overflow: clip">dddddddddddddddd</div>
+        \\<div style="text-overflow: ellipsis; overflow: visible">eeeeeeeeeeeeeeee</div>
+        \\<div style="text-overflow: ellipsis">fff <span>gggggggggggggggg</span></div>
+    , 400, 300);
+    defer laid.deinit();
+    // Eight pixels a character: nine and the ellipsis in 80, eight and
+    // two dashes; one that fits as it is; clipped, or not cut off, whole.
+    try expectDrawn(&laid, &.{
+        "aaaaaaaaa", "\u{2026}",
+        "bbbbbbbb", "--",
+        "cccc",
+        "dddddddddddddddd",
+        "eeeeeeeeeeeeeeee",
+        "fff ", "ggggg", "\u{2026}",
+    });
+    const a = drawnItem(&laid, "aaaaaaaaa").?;
+    try testing.expectEqual(@as(i32, 9 * 8 * 64), a.width);
+    const dashes = drawnItem(&laid, "--").?;
+    try testing.expectEqual(@as(i32, 8 * 8 * 64), dashes.x);
+}
+
+test "what is under a point: the box on top, one passed through, a scroll box's content, bars and corner, the viewport's fixed box" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px } p { margin: 0 }
+        \\#s { width: 100px; height: 50px; overflow: scroll } #s p { height: 40px }</style>
+        \\<p id=under>under under</p>
+        \\<div id=over style="position: absolute; left: 0; top: 0; width: 50px; height: 20px"></div>
+        \\<div id=ghost style="position: absolute; left: 60px; top: 0; width: 50px; height: 20px; pointer-events: none"></div>
+        \\<div id=s><p id=one>1</p><p id=two>2</p><p id=three>3</p></div>
+        \\<div style="height: 1000px"></div>
+        \\<div id=fix style="position: fixed; left: 200px; top: 0; width: 50px; height: 50px"></div>
+    , 400, 300);
+    defer laid.deinit();
+    const doc = laid.doc.public.node;
+    const id = struct {
+        fn of(root: *const Node, name: []const u8) ?*const Node {
+            return tree.findId(root, name);
+        }
+    }.of;
+    const sdk_html = @import("sdk").html;
+    // The positioned box is painted over the paragraph; the one that
+    // lets the pointer through is not found.
+    try testing.expectEqual(id(doc, "over"), laid.page.hit(10 * 64, 8 * 64).?.node);
+    try testing.expectEqual(id(doc, "under"), laid.page.hit(70 * 64, 8 * 64).?.node);
+
+    // The scroll box: below the paragraph, its scrollport 85 by 35
+    // pixels between its bars of 15; what it holds 120 pixels high.
+    const s = id(doc, "s").?;
+    const state = laid.page.nodeScroll(s).?;
+    try testing.expectEqual(@as(i32, 85 * 64), state.view_width);
+    try testing.expectEqual(@as(i32, 35 * 64), state.view_height);
+    try testing.expectEqual(@as(i32, 120 * 64), state.height);
+    try testing.expectEqual(@as(i32, 85 * 64), state.most_y);
+    try testing.expectEqual(@as(i32, 0), state.most_x);
+    var hit = laid.page.hit(10 * 64, 26 * 64).?;
+    try testing.expectEqual(id(doc, "one"), hit.node);
+    try testing.expectEqual(@as(?*const Node, s), hit.scroller);
+    try testing.expectEqual(sdk_html.HTMLHP_CONTENT, hit.part);
+    // The thumb at the top - 18 pixels, the least -, the track below
+    // it, the corner between the bars.
+    hit = laid.page.hit(92 * 64, 21 * 64).?;
+    try testing.expectEqual(sdk_html.HTMLHP_THUMB_V, hit.part);
+    try testing.expectEqual(@as(?*const Node, s), hit.scroller);
+    try testing.expectEqual(sdk_html.HTMLHP_TRACK_V, laid.page.hit(92 * 64, 46 * 64).?.part);
+    try testing.expectEqual(sdk_html.HTMLHP_TRACK_H, laid.page.hit(40 * 64, 60 * 64).?.part);
+    try testing.expectEqual(sdk_html.HTMLHP_CORNER, laid.page.hit(92 * 64, 58 * 64).?.part);
+    // Outside it: no scroller.
+    try testing.expectEqual(@as(?*const Node, null), laid.page.hit(10 * 64, 8 * 64).?.scroller);
+
+    // Scrolled down 45 pixels: the point is in the second paragraph;
+    // what is drawn again is the scrollport and its bars.
+    const damage = (try laid.page.scrollNode(s, 0, 45 * 64)).?;
+    try testing.expectEqual(page_mod.Rect{ .x = 0, .y = 16 * 64, .width = 100 * 64, .height = 50 * 64 }, damage);
+    try testing.expectEqual(@as(i32, 45 * 64), laid.page.nodeScroll(s).?.y);
+    try testing.expectEqual(id(doc, "two"), laid.page.hit(10 * 64, 26 * 64).?.node);
+    // No further than it goes, and not again where it is; nor a box
+    // that does not scroll.
+    _ = try laid.page.scrollNode(s, 0, 1000 * 64);
+    try testing.expectEqual(@as(i32, 85 * 64), laid.page.nodeScroll(s).?.y);
+    try testing.expectEqual(@as(?page_mod.Rect, null), try laid.page.scrollNode(s, 0, 85 * 64));
+    try testing.expectEqual(@as(?page_mod.Rect, null), try laid.page.scrollNode(id(doc, "under").?, 0, 10));
+    try testing.expectEqual(@as(?page_mod.ScrollState, null), laid.page.nodeScroll(id(doc, "under").?));
+    // Laid out again, it stays where it was scrolled to.
+    try laid.page.layOut(400, 300);
+    try testing.expectEqual(@as(i32, 85 * 64), laid.page.nodeScroll(s).?.y);
+
+    // The viewport scrolled down 100 pixels: the fixed box with it.
+    const view = (try laid.page.scrollNode(null, 0, 100 * 64)).?;
+    try testing.expectEqual(page_mod.Rect{ .x = 0, .y = 100 * 64, .width = 400 * 64, .height = 300 * 64 }, view);
+    const viewport = laid.page.nodeScroll(null).?;
+    try testing.expectEqual(@as(i32, 100 * 64), viewport.y);
+    try testing.expectEqual(@as(i32, (16 + 50 + 1000 - 300) * 64), viewport.most_y);
+    try testing.expectEqual(id(doc, "fix"), laid.page.hit(210 * 64, 110 * 64).?.node);
+    try testing.expect(laid.page.hit(210 * 64, 10 * 64).?.node != id(doc, "fix"));
+}
+
+test "flex rows: items grown and shrunk by their factors, wrapped onto lines, put along by justify-content and across by align-items" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div div { height: 20px }</style>
+        \\<div style="display: flex; width: 300px">
+        \\<div id=a style="flex: 1 1 50px"></div><div id=b style="flex: 2 1 50px"></div><div id=c style="width: 50px; flex: none"></div>
+        \\</div>
+        \\<div style="display: flex; width: 100px">
+        \\<div id=d style="flex: 0 1 100px"></div><div id=e style="flex: 0 3 100px"></div>
+        \\</div>
+        \\<div style="display: flex; flex-wrap: wrap; width: 100px; justify-content: space-between; align-items: flex-end">
+        \\<div id=f style="width: 40px; height: 10px"></div><div id=g style="width: 40px; height: 30px"></div><div id=h style="width: 40px"></div>
+        \\</div>
+    , 400, 300);
+    defer laid.deinit();
+    // 150 left over: a third to a, two thirds to b.
+    try expectRect(&laid, "a", .{ 0, 0, 100, 20 });
+    try expectRect(&laid, "b", .{ 100, 0, 150, 20 });
+    try expectRect(&laid, "c", .{ 250, 0, 50, 20 });
+    // 100 too much: taken back by the shrink factors times the bases.
+    try expectRect(&laid, "d", .{ 0, 20, 75, 20 });
+    try expectRect(&laid, "e", .{ 75, 20, 25, 20 });
+    // Two lines: f and g apart at the ends of the first, at its bottom;
+    // h alone on the second.
+    try expectRect(&laid, "f", .{ 0, 60, 40, 10 });
+    try expectRect(&laid, "g", .{ 60, 40, 40, 30 });
+    try expectRect(&laid, "h", .{ 0, 70, 40, 20 });
+}
+
+test "flex columns: items in their order, one flexed to fill the height, centred across; an auto margin takes the room left" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div style="display: flex; flex-direction: column; width: 200px; height: 100px; align-items: center">
+        \\<div id=p style="width: 50px; height: 20px; order: 2"></div><div id=q style="width: 80px; flex: 1 1 30px; order: 1"></div>
+        \\</div>
+        \\<div style="display: flex; flex-direction: column; width: 100px; height: 100px">
+        \\<div id=r style="width: 30px; height: 20px; margin-top: auto; margin-left: auto"></div>
+        \\</div>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "q", .{ 60, 0, 80, 80 });
+    try expectRect(&laid, "p", .{ 75, 80, 50, 20 });
+    try expectRect(&laid, "r", .{ 70, 180, 30, 20 });
+}
+
+test "aspect-ratio on boxes that are no pictures: a height of the width, a width of the height, no lower than the content, a max-height carried over to the width, a flex item's width of its stretched height" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div id=w style="width: 100px; aspect-ratio: 2 / 1"></div>
+        \\<div id=grow style="width: 100px; aspect-ratio: 4 / 1"><div style="height: 60px"></div></div>
+        \\<div id=most style="aspect-ratio: 1 / 1; max-height: 30px"></div>
+        \\<div style="display: flex; height: 50px"><div id=item style="aspect-ratio: 2 / 1"></div></div>
+        \\<div id=h style="position: absolute; top: 200px; left: 0; height: 40px; aspect-ratio: 3 / 2"></div>
+    , 400, 300);
+    defer laid.deinit();
+    try expectRect(&laid, "w", .{ 0, 0, 100, 50 });
+    try expectRect(&laid, "grow", .{ 0, 50, 100, 60 });
+    try expectRect(&laid, "most", .{ 0, 110, 30, 30 });
+    try expectRect(&laid, "item", .{ 0, 140, 100, 50 });
+    try expectRect(&laid, "h", .{ 0, 200, 60, 40 });
 }

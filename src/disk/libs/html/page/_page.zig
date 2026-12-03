@@ -47,15 +47,15 @@ const intuition = sdk.intuition;
 const dos = sdk.dos;
 const font_prefs = sdk.prefs.font;
 const engine = @import("html");
-const seam = engine.page_seam;
+pub const seam = engine.page_seam;
 const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 
-/// The first revisions with what a page takes: css.library's
-/// backgrounds with their pictures (1.6), diskfont.library's faces at
-/// an em (1.17), graphics.library's pictures again and again
+/// The first revisions with what a page takes: css.library's first
+/// line and first letter (`StyleOver`, 1.7), diskfont.library's faces
+/// at an em (1.17), graphics.library's pictures again and again
 /// (`TilePixelArray`, 0.60), with its fonts described by tags (0.59).
-pub const CSS_REVISION = 6;
+pub const CSS_REVISION = 7;
 pub const DISKFONT_REVISION = 17;
 pub const GRAPHICS_REVISION = 60;
 /// A picture made from the bytes the hook fetched (`DTST_MEMORY`).
@@ -181,6 +181,7 @@ const styler_vtable = seam.Styler.VTable{
     .mark = mark,
     .style = style,
     .stylePseudo = stylePseudo,
+    .styleOver = styleOver,
     .leave = leave,
     .reset = reset,
     .calc = calc,
@@ -268,6 +269,9 @@ fn style(context: *anyopaque, c: *css.Cascade, e: *const css.Element) ?*const cs
 }
 fn stylePseudo(context: *anyopaque, c: *css.Cascade, pseudo: css.Pseudo) ?*const css.Style {
     return cssOf(context).StylePseudo(c, @intFromEnum(pseudo));
+}
+fn styleOver(context: *anyopaque, c: *css.Cascade, pseudo: ?css.Pseudo, up: u32, parent: *const css.Style) ?*const css.Style {
+    return cssOf(context).StyleOver(c, if (pseudo) |p| @intFromEnum(p) else css.CSSPE_NONE, up, parent);
 }
 fn leave(context: *anyopaque, c: *css.Cascade) void {
     cssOf(context).LeaveElement(c);
@@ -884,4 +888,10 @@ fn closePicture(context: *anyopaque, handle: *anyopaque) void {
 /// what it draws.
 pub fn pixels(v: i32) i32 {
     return @divFloor(v + seam.unit / 2, seam.unit);
+}
+
+/// 64ths of a pixel to the whole pixel past them: the end of a part of
+/// the page that must be drawn again, so that all of it is.
+pub fn pixelsUp(v: i32) i32 {
+    return @divFloor(v + seam.unit - 1, seam.unit);
 }

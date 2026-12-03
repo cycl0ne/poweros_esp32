@@ -22,6 +22,14 @@
 //! by the window's height, Home and End to the top and the bottom, the
 //! wheel by 120 pixels a notch. Esc, the close gadget or Ctrl-C ends it.
 //!
+//! A box in the page that scrolls is worked as a browser's is: its thumb
+//! dragged, a press on its track a page of it towards the press, the
+//! wheel over it moving it - 120 pixels a notch, seven eighths of what
+//! shows of it at most - until it goes no further, and the window after
+//! that (`HitPage`'s `scroller` and `part`, `NodeScroll`, `ScrollNode`).
+//! The page's viewport is scrolled with the window, so a box fixed to it
+//! stays where it is in the window.
+//!
 //! How long each step took is printed on the shell: the document read
 //! from the file, the page made, each layout, and each page's first
 //! drawing.
@@ -59,7 +67,7 @@ const Location = address.Location;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "HTMLView";
-const VERSION_STRING = "\x00$VER: HTMLView 1.0 (02.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: HTMLView 1.1 (03.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FILE/A,WIDTH/K/N,HEIGHT/K/N,STANDARD/S,USER/K";
@@ -77,6 +85,23 @@ const min_height = 100;
 /// far as a browser's.
 const key_step = 40;
 const wheel_step = 120;
+/// A box's thumb along one of its bars, in pixels, as html.library
+/// draws it: as long against the track - what shows of the box - as
+/// what shows is against all it holds, 18 pixels at least, and as far
+/// along it as the box is scrolled; how far it may go.
+const Thumb = struct { at: i32, travel: i32 };
+
+fn thumbOf(s: html.Scroll, vertical: bool) Thumb {
+    const track: i64 = if (vertical) s.view_height else s.view_width;
+    const whole: i64 = if (vertical) s.height else s.width;
+    const most: i64 = if (vertical) s.most_y else s.most_x;
+    const at: i64 = if (vertical) s.y else s.x;
+    if (whole <= 0 or most <= 0 or track <= 0) return .{ .at = 0, .travel = 0 };
+    const length = @max(@min(track, 18), @divTrunc(track * track, whole));
+    const travel = track - length;
+    return .{ .at = @intCast(@divTrunc(travel * std.math.clamp(at, 0, most), most)), .travel = @intCast(travel) };
+}
+
 /// How many pages Backspace goes back through.
 const history_most = 8;
 /// How much of a page's `<title>` the window's title shows, in bytes.
@@ -312,6 +337,15 @@ const View = struct {
     y: i32 = 0,
     /// The page shown has not been drawn yet: its first drawing is timed.
     fresh: bool = false,
+    /// A box's thumb held: the box, along which side, where the pointer
+    /// and the box were at the press, and how far the box goes for how
+    /// far the thumb may.
+    held: ?*const html.Node = null,
+    held_vertical: bool = false,
+    held_from: i32 = 0,
+    held_at: i32 = 0,
+    held_most: i32 = 0,
+    held_travel: i32 = 0,
 
     /// The page in the file `name` read and made, in place of the one
     /// shown, and laid out; false, and the one shown kept, where it
@@ -419,6 +453,10 @@ const View = struct {
         setPen(v.gb, stage.rp, v.screen.ground);
         v.gb.RectFill(stage.rp, &.{ .max_x = stage.w, .max_y = stage.h });
         if (v.page) |p| {
+            // The page's viewport where the window is: a box fixed to it
+            // is drawn, and found, there.
+            var damage: graphics.Rect = .{};
+            _ = v.hb.ScrollNode(p, null, v.x, v.y, &damage);
             const area = graphics.Rect{ .min_x = v.x, .min_y = v.y, .max_x = v.x + stage.w, .max_y = v.y + stage.h };
             v.hb.DrawPage(p, stage.rp, -v.x, -v.y, &area);
         }
@@ -522,18 +560,103 @@ const View = struct {
         v.draw();
     }
 
-    /// A click let go at (`mouse_x`, `mouse_y`) in the window: the link
-    /// under it followed.
-    fn click(v: *View, mouse_x: i32, mouse_y: i32) void {
-        const p = v.page orelse return;
+    /// What is at (`mouse_x`, `mouse_y`) in the window, and where that
+    /// is on the page; null outside the page.
+    fn hitAt(v: *View, mouse_x: i32, mouse_y: i32) ?struct { hit: html.Hit, x: i32, y: i32 } {
+        const p = v.page orelse return null;
         const x = mouse_x - @as(i32, @intCast(wattr(v.ib, v.window, wn.WA_BorderLeft)));
         const y = mouse_y - @as(i32, @intCast(wattr(v.ib, v.window, wn.WA_BorderTop)));
-        if (x < 0 or y < 0 or x >= v.inner_w or y >= v.inner_h) return;
+        if (x < 0 or y < 0 or x >= v.inner_w or y >= v.inner_h) return null;
         var hit: html.Hit = .{};
-        if (!v.hb.HitPage(p, x + v.x, y + v.y, &hit)) return;
-        const link = hit.link orelse return;
+        if (!v.hb.HitPage(p, x + v.x, y + v.y, &hit)) return null;
+        return .{ .hit = hit, .x = x + v.x, .y = y + v.y };
+    }
+
+    /// A click let go at (`mouse_x`, `mouse_y`) in the window: a thumb
+    /// held let go, or the link under it followed.
+    fn click(v: *View, mouse_x: i32, mouse_y: i32) void {
+        if (v.held != null) {
+            v.held = null;
+            return;
+        }
+        const at = v.hitAt(mouse_x, mouse_y) orelse return;
+        if (at.hit.part != html.HTMLHP_CONTENT) return;
+        const link = at.hit.link orelse return;
         const href = attributeOf(link, "href") orelse return;
         v.follow(href);
+    }
+
+    /// The button pressed at (`mouse_x`, `mouse_y`): on a box's thumb,
+    /// the thumb held; on its track, the box a page of it towards the
+    /// press, as a browser's bar goes - seven eighths of what shows.
+    fn press(v: *View, mouse_x: i32, mouse_y: i32) void {
+        v.held = null;
+        const p = v.page orelse return;
+        const at = v.hitAt(mouse_x, mouse_y) orelse return;
+        const part = at.hit.part;
+        if (part == html.HTMLHP_CONTENT or part == html.HTMLHP_CORNER) return;
+        const scroller = at.hit.scroller orelse return;
+        var s: html.Scroll = .{};
+        if (!v.hb.NodeScroll(p, scroller, &s)) return;
+        const vertical = part == html.HTMLHP_THUMB_V or part == html.HTMLHP_TRACK_V;
+        const thumb = thumbOf(s, vertical);
+        if (part == html.HTMLHP_THUMB_V or part == html.HTMLHP_THUMB_H) {
+            v.held = scroller;
+            v.held_vertical = vertical;
+            v.held_from = if (vertical) at.y else at.x;
+            v.held_at = if (vertical) s.y else s.x;
+            v.held_most = if (vertical) s.most_y else s.most_x;
+            v.held_travel = thumb.travel;
+            return;
+        }
+        const seen: i32 = @intCast(if (vertical) s.view_height else s.view_width);
+        const step: i32 = @max(@divTrunc(seen * 7, 8), 1);
+        const start = if (vertical) s.view_y else s.view_x;
+        const by: i32 = if ((if (vertical) at.y else at.x) < start + thumb.at) -step else step;
+        var damage: graphics.Rect = .{};
+        const moved = if (vertical) v.hb.ScrollNode(p, scroller, s.x, s.y + by, &damage) else v.hb.ScrollNode(p, scroller, s.x + by, s.y, &damage);
+        if (moved) v.draw();
+    }
+
+    /// The pointer moved to (`mouse_x`, `mouse_y`) with a thumb held: the
+    /// box as far along what it holds as the thumb is along its track.
+    fn drag(v: *View, mouse_x: i32, mouse_y: i32) void {
+        const held = v.held orelse return;
+        const p = v.page orelse return;
+        if (v.held_travel <= 0) return;
+        const left: i32 = @intCast(wattr(v.ib, v.window, wn.WA_BorderLeft));
+        const top: i32 = @intCast(wattr(v.ib, v.window, wn.WA_BorderTop));
+        const along = if (v.held_vertical) mouse_y - top + v.y else mouse_x - left + v.x;
+        const to = v.held_at + @as(i32, @intCast(@divTrunc(@as(i64, along - v.held_from) * v.held_most, v.held_travel)));
+        var s: html.Scroll = .{};
+        if (!v.hb.NodeScroll(p, held, &s)) return;
+        var damage: graphics.Rect = .{};
+        const moved = if (v.held_vertical) v.hb.ScrollNode(p, held, s.x, to, &damage) else v.hb.ScrollNode(p, held, to, s.y, &damage);
+        if (moved) v.draw();
+    }
+
+    /// The wheel turned `notches` down (up negative) with the pointer at
+    /// (`mouse_x`, `mouse_y`): a box under it that scrolls moved, as far
+    /// as it goes; the window where there is none, or it goes no further.
+    fn wheel(v: *View, mouse_x: i32, mouse_y: i32, notches: i32) void {
+        if (v.page) |p| {
+            if (v.hitAt(mouse_x, mouse_y)) |at| {
+                if (at.hit.scroller) |scroller| {
+                    var s: html.Scroll = .{};
+                    if (v.hb.NodeScroll(p, scroller, &s) and s.most_y > 0) {
+                        const seen: i32 = @intCast(s.view_height);
+                        const per_notch = @max(@min(wheel_step, @divTrunc(seen * 7, 8)), 1);
+                        const to = std.math.clamp(s.y + per_notch * notches, 0, s.most_y);
+                        var damage: graphics.Rect = .{};
+                        if (to != s.y and v.hb.ScrollNode(p, scroller, s.x, to, &damage)) {
+                            v.draw();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        v.scrollTo(v.x, v.y + notches * wheel_step);
     }
 
     /// A key gone down; false for the one that ends it.
@@ -657,7 +780,9 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         .{ .tag = wn.WA_SizeGadget, .data = 1 },
         .{ .tag = wn.WA_DragBar, .data = 1 },
         .{ .tag = wn.WA_Activate, .data = 1 },
-        .{ .tag = wn.WA_IDCMP, .data = wn.IDCMP_CLOSEWINDOW | wn.IDCMP_NEWSIZE | wn.IDCMP_RAWKEY | wn.IDCMP_MOUSEWHEEL | wn.IDCMP_MOUSEBUTTONS },
+        .{ .tag = wn.WA_IDCMP, .data = wn.IDCMP_CLOSEWINDOW | wn.IDCMP_NEWSIZE | wn.IDCMP_RAWKEY | wn.IDCMP_MOUSEWHEEL | wn.IDCMP_MOUSEBUTTONS | wn.IDCMP_MOUSEMOVE },
+        // The pointer's moves told, to drag a box's thumb.
+        .{ .tag = wn.WA_ReportMouse, .data = 1 },
         .{},
     };
     const window = ib.OpenWindowTagList(&window_tags) orelse {
@@ -729,8 +854,13 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
                 wn.IDCMP_CLOSEWINDOW => return dos.RETURN_OK,
                 wn.IDCMP_NEWSIZE => sized = true,
                 wn.IDCMP_RAWKEY => if (!v.key(code)) return dos.RETURN_OK,
-                wn.IDCMP_MOUSEWHEEL => v.scrollTo(v.x, v.y + @as(i32, wn.wheelDown(code)) * wheel_step),
-                wn.IDCMP_MOUSEBUTTONS => if (code == wn.SELECTUP) v.click(mouse_x, mouse_y),
+                wn.IDCMP_MOUSEWHEEL => v.wheel(mouse_x, mouse_y, wn.wheelDown(code)),
+                wn.IDCMP_MOUSEBUTTONS => switch (code) {
+                    wn.SELECTDOWN => v.press(mouse_x, mouse_y),
+                    wn.SELECTUP => v.click(mouse_x, mouse_y),
+                    else => {},
+                },
+                wn.IDCMP_MOUSEMOVE => v.drag(mouse_x, mouse_y),
                 else => {},
             }
         }

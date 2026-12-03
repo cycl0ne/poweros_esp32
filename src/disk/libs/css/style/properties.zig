@@ -336,6 +336,54 @@ pub const table = [_]Property{
     long("view-transition-name", false, "none", "none | auto | match-element | <custom-ident>"),
     long("view-transition-class", false, "none", "none | <custom-ident>+"),
 
+    // Positioning, floats, stacking (CSS Position 3, CSS 2.1 §9.5, CSS
+    // Will Change 1, CSS UI 4): row 6.
+    long("position", false, "static", "static | relative | absolute | sticky | fixed"),
+    long("float", false, "none", "none | left | right | inline-start | inline-end"),
+    long("clear", false, "none", "none | left | right | both | inline-start | inline-end"),
+    long("z-index", false, "auto", "auto | <integer>"),
+    long("will-change", false, "auto", "auto | <animateable-feature>#"),
+    long("pointer-events", true, "auto", "auto | none | visiblePainted | visibleFill | visibleStroke | visible | painted | fill | stroke | all | bounding-box"),
+    // Tables (CSS 2.1 §17): row 5.
+    long("table-layout", false, "auto", "auto | fixed"),
+    long("border-collapse", true, "separate", "separate | collapse"),
+    long("border-spacing", true, "0", "<length [0,∞]>{1,2}"),
+    long("caption-side", true, "top", "top | bottom"),
+    long("empty-cells", true, "show", "show | hide"),
+    // Flex boxes and the alignment of boxes (CSS Flexbox 1, CSS Box
+    // Alignment 3): row 7. A legacy flex box's direction for
+    // `-webkit-line-clamp` (CSS Overflow 4 §4.2).
+    long("flex-direction", false, "row", "row | row-reverse | column | column-reverse"),
+    long("flex-wrap", false, "nowrap", "nowrap | wrap | wrap-reverse"),
+    long("flex-grow", false, "0", "<number [0,∞]>"),
+    long("flex-shrink", false, "1", "<number [0,∞]>"),
+    long("flex-basis", false, "auto", "content | <'width'>"),
+    long("order", false, "0", "<integer>"),
+    long("justify-content", false, "normal", "normal | <content-distribution> | <overflow-position>? [ <content-position> | left | right ]"),
+    long("align-items", false, "normal", "normal | stretch | <baseline-position> | <overflow-position>? <self-position> | anchor-center"),
+    long("align-self", false, "auto", "auto | normal | stretch | <baseline-position> | <overflow-position>? <self-position> | anchor-center"),
+    long("justify-items", false, "legacy", "legacy && [ left | right | center ] | legacy | normal | stretch | <baseline-position> | <overflow-position>? [ <self-position> | left | right ] | anchor-center"),
+    long("justify-self", false, "auto", "auto | normal | stretch | <baseline-position> | <overflow-position>? [ <self-position> | left | right ] | anchor-center"),
+    long("row-gap", false, "normal", "normal | <length-percentage [0,∞]>"),
+    long("column-gap", false, "normal", "normal | <length-percentage [0,∞]>"),
+    long("-webkit-box-orient", false, "horizontal", "horizontal | vertical | inline-axis | block-axis"),
+    // What overflows (CSS Overflow 3 and 4, CSS Scrollbars 1): row 6.
+    // `max-lines` as web-platform-tests read it, `auto || <integer>`: its
+    // initial value, none, is set by `line-clamp: none` alone.
+    long("text-overflow", false, "clip", "[ clip | ellipsis | <string> ]{1,2}"),
+    long("max-lines", false, "none", "<integer [1,∞]> || auto"),
+    long("block-ellipsis", true, "no-ellipsis", "no-ellipsis | ellipsis | <string>"),
+    long("continue", false, "normal", "normal | discard | collapse | -webkit-legacy"),
+    long("-webkit-line-clamp", false, "none", "none | <integer [1,∞]>"),
+    long("overflow-clip-margin", false, "0px", "<visual-box> || <length>"),
+    long("scrollbar-width", false, "auto", "auto | thin | none"),
+    long("scrollbar-gutter", false, "auto", "auto | stable && both-edges?"),
+    long("scrollbar-color", true, "auto", "auto | <color>{2}"),
+    // The shapes floats wrap around (CSS Shapes 1 and 2): row 6.
+    long("shape-outside", false, "none", "none | [ <basic-shape> || <shape-box> ] | <image>"),
+    long("shape-margin", false, "0", "<length-percentage [0,∞]>"),
+    long("shape-image-threshold", false, "0", opacity_grammar),
+
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
     logicalSides("margin-", "", "margin-top", margins)[1],
@@ -392,6 +440,14 @@ pub const table = [_]Property{
     short("border-inline-style", "<'border-top-style'>{1,2}", &.{ "border-inline-start-style", "border-inline-end-style" }, .pair),
     short("border-inline-color", "<'border-top-color'>{1,2}", &.{ "border-inline-start-color", "border-inline-end-color" }, .pair),
     short("overflow", "<'overflow-x'>{1,2}", &.{ "overflow-x", "overflow-y" }, .pair),
+    short("flex-flow", "<'flex-direction'> || <'flex-wrap'>", &.{ "flex-direction", "flex-wrap" }, .parts),
+    short("flex", "none | [ <'flex-grow'> <'flex-shrink'>? || <'flex-basis'> ]", &.{ "flex-grow", "flex-shrink", "flex-basis" }, .special),
+    short("gap", "<'row-gap'> <'column-gap'>?", &.{ "row-gap", "column-gap" }, .pair),
+    short("place-content", "<'align-content'> <'justify-content'>?", &.{ "align-content", "justify-content" }, .parts),
+    short("place-items", "<'align-items'> <'justify-items'>?", &.{ "align-items", "justify-items" }, .parts),
+    short("place-self", "<'align-self'> <'justify-self'>?", &.{ "align-self", "justify-self" }, .parts),
+    // `max-lines`' two parts each on its own: `3 ellipsis auto`.
+    short("line-clamp", "none | [ <integer [1,∞]> || auto || <'block-ellipsis'> ] -webkit-legacy?", &.{ "max-lines", "block-ellipsis", "continue" }, .special),
     borderSide("border-top", "border-top"),
     borderSide("border-right", "border-right"),
     borderSide("border-bottom", "border-bottom"),
@@ -463,6 +519,20 @@ pub const table = [_]Property{
 
     // Old names.
     alias("word-wrap", "overflow-wrap"),
+    // The flex box's names before CSS Flexbox 1 (web-platform-tests'
+    // webkit-aliases).
+    alias("-webkit-align-content", "align-content"),
+    alias("-webkit-align-items", "align-items"),
+    alias("-webkit-align-self", "align-self"),
+    alias("-webkit-flex", "flex"),
+    alias("-webkit-flex-basis", "flex-basis"),
+    alias("-webkit-flex-direction", "flex-direction"),
+    alias("-webkit-flex-flow", "flex-flow"),
+    alias("-webkit-flex-grow", "flex-grow"),
+    alias("-webkit-flex-shrink", "flex-shrink"),
+    alias("-webkit-flex-wrap", "flex-wrap"),
+    alias("-webkit-justify-content", "justify-content"),
+    alias("-webkit-order", "order"),
     alias("font-stretch", "font-width"),
     alias("-webkit-text-decoration-line", "text-decoration-line"),
     alias("-webkit-text-decoration-color", "text-decoration-color"),
@@ -509,6 +579,28 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "content-distribution", compile("space-between | space-around | space-evenly | stretch") },
     .{ "overflow-position", compile("unsafe | safe") },
     .{ "content-position", compile("center | start | end | flex-start | flex-end") },
+    .{ "self-position", compile("center | start | end | self-start | self-end | flex-start | flex-end") },
+    .{ "animateable-feature", compile("scroll-position | contents | <custom-ident !will-change !none !all !auto !scroll-position !contents>") },
+    // CSS Values 4's <position>, its longest forms first.
+    .{ "position", compile("[ [ left | right ] <length-percentage> ] && [ [ top | bottom ] <length-percentage> ] | [ left | center | right ] && [ top | center | bottom ] | [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] | left | center | right | top | bottom | <length-percentage>") },
+    // CSS Shapes 1 and 2's.
+    .{ "shape-box", compile("<visual-box> | margin-box") },
+    .{ "basic-shape", compile("<inset()> | <rect()> | <xywh()> | <circle()> | <ellipse()> | <polygon()> | <path()> | <shape()>") },
+    .{ "inset()", compile("inset( <length-percentage>{1,4} [ round <'border-radius'> ]? )") },
+    .{ "rect()", compile("rect( [ <length-percentage> | auto ]{4} [ round <'border-radius'> ]? )") },
+    .{ "xywh()", compile("xywh( <length-percentage>{2} <length-percentage [0,∞]>{2} [ round <'border-radius'> ]? )") },
+    .{ "shape-radius", compile("<length-percentage [0,∞]> | closest-side | farthest-side | closest-corner | farthest-corner") },
+    .{ "circle()", compile("circle( <shape-radius>? [ at <position> ]? )") },
+    .{ "ellipse()", compile("ellipse( [ <shape-radius>{2} ]? [ at <position> ]? )") },
+    .{ "polygon()", compile("polygon( [ <'fill-rule'>? [ round <length [0,∞]> ]? , ]? [ <length-percentage> <length-percentage> ]# )") },
+    .{ "path()", compile("path( [ <'fill-rule'> , ]? <string> )") },
+    .{ "shape()", compile("shape( <'fill-rule'>? from <position> , <shape-command># )") },
+    .{ "shape-command", compile("move <command-end-point> | line <command-end-point> | close | hline [ to [ <length-percentage> | left | center | right | x-start | x-end ] | by <length-percentage> ] | vline [ to [ <length-percentage> | top | center | bottom | y-start | y-end ] | by <length-percentage> ] | curve [ to <position> with <control-point> [ / <control-point> ]? | by <coordinate-pair> with <relative-control-point> [ / <relative-control-point> ]? ] | smooth [ to <position> [ with <control-point> ]? | by <coordinate-pair> [ with <relative-control-point> ]? ] | arc <command-end-point> [ [ of <length-percentage>{1,2} ] && [ cw | ccw ]? && [ large | small ]? && [ rotate <angle> ]? ]") },
+    .{ "command-end-point", compile("to <position> | by <coordinate-pair>") },
+    // A pair with `from` before a <position>, which a pair alone is.
+    .{ "control-point", compile("<coordinate-pair> from [ start | end | origin ] | <position>") },
+    .{ "relative-control-point", compile("<coordinate-pair> [ from [ start | end | origin ] ]?") },
+    .{ "coordinate-pair", compile("<length-percentage>{2}") },
     .{ "counter-name", compile("<custom-ident !none>") },
     .{ "reversed-counter-name", compile("reversed( <custom-ident !none> )") },
     .{ "counter-style", compile("<custom-ident !none>") },
@@ -1060,6 +1152,75 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
         given[1] = try ys.value(memory, store);
     } else if (std.mem.eql(u8, name, "background")) {
         if (!try expandBackground(memory, store, p, start, matches, &given)) return false;
+    } else if (std.mem.eql(u8, name, "flex")) {
+        // CSS Flexbox 1 §7.1.1: `none` is 0 0 auto; a grow factor left
+        // out is 1, a basis 0%, a shrink factor its initial 1.
+        const first = matches[0];
+        if (matches.len == 1 and first.role == .leaf and first.node.kind == .keyword) {
+            given[0] = try impliedValue(memory, store, first, &grammar.implied.zero);
+            given[1] = try impliedValue(memory, store, first, &grammar.implied.zero);
+            given[2] = try impliedValue(memory, store, first, &grammar.implied.auto);
+        } else {
+            for (matches, 0..) |match, i| {
+                if (match.role != .property) continue;
+                // `<'width'>` inside `<'flex-basis'>` is not one of them.
+                const slot = for (p.longhands, 0..) |l, k| {
+                    if (std.mem.eql(u8, l, match.node.text)) break k;
+                } else continue;
+                given[slot] = .{ .matches = .{ .start = start + @as(u32, @intCast(i)) + 1, .count = match.inner } };
+            }
+            // A unitless 0 is a basis only after both factors (§7.2).
+            if (given[2]) |basis| {
+                const leaf = for (store.matches.items()[basis.matches.start..][0..basis.matches.count]) |m| {
+                    if (m.role == .leaf) break m;
+                } else unreachable;
+                const unitless = leaf.node.kind == .basic and !leaf.is_calc and values.items()[leaf.start].kind == .number;
+                if (unitless) {
+                    const g = given[0] orelse return false;
+                    const k = given[1] orelse return false;
+                    if (g.matches.start > basis.matches.start or k.matches.start > basis.matches.start) return false;
+                }
+            }
+            if (given[0] == null) given[0] = try impliedValue(memory, store, first, &grammar.implied.one);
+            if (given[2] == null) given[2] = try impliedValue(memory, store, first, &grammar.implied.zero_percent);
+        }
+    } else if (std.mem.eql(u8, name, "line-clamp")) {
+        // CSS Overflow 4 §4.1: `none` sets the three initial; otherwise
+        // the lines collapse past the count (`-webkit-legacy` as a legacy
+        // flex box does it), an ellipsis where none is named.
+        const first = matches[0];
+        if (!(matches.len == 1 and first.role == .leaf and first.node.kind == .keyword and std.ascii.eqlIgnoreCase(first.node.text, "none"))) {
+            var legacy = false;
+            // `max-lines`' count and `auto`, wherever they are: two
+            // matches made for it, one after the other.
+            var lines: [2]?grammar.Match = .{ null, null };
+            var depth_end: usize = 0;
+            for (matches, 0..) |match, i| {
+                if (i < depth_end) continue;
+                if (match.role == .property) {
+                    const slot = for (p.longhands, 0..) |l, k| {
+                        if (std.mem.eql(u8, l, match.node.text)) break k;
+                    } else continue;
+                    given[slot] = .{ .matches = .{ .start = start + @as(u32, @intCast(i)) + 1, .count = match.inner } };
+                    depth_end = i + 1 + match.inner;
+                } else if (match.role == .leaf and match.node.kind == .keyword) {
+                    if (std.ascii.eqlIgnoreCase(match.node.text, "-webkit-legacy")) legacy = true;
+                    if (std.ascii.eqlIgnoreCase(match.node.text, "auto")) lines[1] = match;
+                } else if (match.role == .leaf) lines[0] = match;
+            }
+            if (lines[0] != null or lines[1] != null) {
+                const at: u32 = @intCast(store.matches.len);
+                var n: u32 = 0;
+                for (lines) |one| if (one) |m| {
+                    if (!store.matches.append(memory, m)) return error.OutOfMemory;
+                    n += 1;
+                };
+                given[0] = .{ .matches = .{ .start = at, .count = n } };
+            }
+            if (given[0] == null) given[0] = try keywordValue(memory, store, first, "max-lines", "auto");
+            if (given[1] == null) given[1] = try keywordValue(memory, store, first, "block-ellipsis", "ellipsis");
+            given[2] = try keywordValue(memory, store, first, "continue", if (legacy) "-webkit-legacy" else "collapse");
+        }
     }
     for (p.longhands, 0..) |longhand, i| {
         try add(memory, out, .{ .property = lookup(longhand).?, .important = important, .value = given[i] orelse .initial });
@@ -1294,6 +1455,13 @@ fn joined(memory: Memory, store: *grammar.Store, a: anytype, b: anytype) Error!S
 /// from the shorthand's component values.
 fn keywordValue(memory: Memory, store: *grammar.Store, from: grammar.Match, longhand: []const u8, word: []const u8) Error!Specified {
     const node = findKeyword(&get(lookup(longhand).?).grammar, word) orelse unreachable;
+    const at: u32 = @intCast(store.matches.len);
+    if (!store.matches.append(memory, .{ .node = node, .role = .leaf, .start = from.start, .end = from.end })) return error.OutOfMemory;
+    return .{ .matches = .{ .start = at, .count = 1 } };
+}
+
+/// A value a shorthand implies for a longhand (`grammar.implied`).
+fn impliedValue(memory: Memory, store: *grammar.Store, from: grammar.Match, node: *const Node) Error!Specified {
     const at: u32 = @intCast(store.matches.len);
     if (!store.matches.append(memory, .{ .node = node, .role = .leaf, .start = from.start, .end = from.end })) return error.OutOfMemory;
     return .{ .matches = .{ .start = at, .count = 1 } };

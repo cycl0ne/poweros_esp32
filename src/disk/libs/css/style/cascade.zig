@@ -321,6 +321,9 @@ const Level = struct {
     /// Its names are in the Bloom filter, to be taken out when it is
     /// left.
     in_bloom: bool = false,
+    /// The rules its `::first-line` and `::first-letter` match: what
+    /// `styleOver` styles them by from an element inside it.
+    firsts: List(Matched) = .{},
 };
 
 /// A shadow tree the walk is in (`enterShadow`): the elements entered
@@ -357,6 +360,7 @@ const Groups = struct {
     background: intern.Set(css.Background) = .{},
     shape: intern.Set(css.Shape) = .{},
     generated: intern.Set(css.Generated) = .{},
+    layout: intern.Set(css.Layout) = .{},
     custom: intern.Set(css.Custom) = .{},
     style: intern.Set(css.Style) = .{},
 
@@ -379,6 +383,185 @@ const Matched = struct {
     proximity: u32 = std.math.maxInt(u32),
     pseudo: u8,
 };
+
+const first_line_code: u8 = @intFromEnum(css.Pseudo.first_line) + 1;
+const first_letter_code: u8 = @intFromEnum(css.Pseudo.first_letter) + 1;
+
+/// Longhands, by number: those a pseudo-element takes.
+const Allowed = std.StaticBitSet(properties.table.len);
+
+/// The properties `::first-line` takes (CSS Pseudo 4's 2.1.3), as Blink
+/// has them (`valid_for_first_line`), and `font-width`, which Blink
+/// calls `font-stretch`; those not in the table are passed over, and a
+/// logical one is taken as the physical one it is.
+const first_line_names = [_][]const u8{
+    "background-attachment",
+    "background-blend-mode",
+    "background-clip",
+    "background-color",
+    "background-image",
+    "background-origin",
+    "background-position-x",
+    "background-position-y",
+    "background-repeat",
+    "background-size",
+    "box-shadow",
+    "color",
+    "font-family",
+    "font-feature-settings",
+    "font-kerning",
+    "font-optical-sizing",
+    "font-palette",
+    "font-size",
+    "font-size-adjust",
+    "font-stretch",
+    "font-style",
+    "font-synthesis-small-caps",
+    "font-synthesis-style",
+    "font-synthesis-weight",
+    "font-variant-alternates",
+    "font-variant-caps",
+    "font-variant-east-asian",
+    "font-variant-emoji",
+    "font-variant-ligatures",
+    "font-variant-numeric",
+    "font-variant-position",
+    "font-variation-settings",
+    "font-weight",
+    "font-width",
+    "letter-spacing",
+    "line-height",
+    "opacity",
+    "ruby-position",
+    "text-decoration-color",
+    "text-decoration-inset",
+    "text-decoration-line",
+    "text-decoration-skip-ink",
+    "text-decoration-skip-spaces",
+    "text-decoration-style",
+    "text-decoration-thickness",
+    "text-justify",
+    "text-shadow",
+    "text-transform",
+    "text-underline-offset",
+    "text-underline-position",
+    "vertical-align",
+    "visibility",
+    "word-spacing",
+};
+
+/// `::first-letter`'s (2.2.2): the first line's but `ruby-position`, and
+/// the box's own - margins, paddings, borders, `float` - as Blink has
+/// them (`valid_for_first_letter`).
+const first_letter_names = [_][]const u8{
+    "background-attachment",
+    "background-blend-mode",
+    "background-clip",
+    "background-color",
+    "background-image",
+    "background-origin",
+    "background-position-x",
+    "background-position-y",
+    "background-repeat",
+    "background-size",
+    "border-bottom-color",
+    "border-bottom-left-radius",
+    "border-bottom-right-radius",
+    "border-bottom-style",
+    "border-bottom-width",
+    "border-end-end-radius",
+    "border-end-start-radius",
+    "border-image-outset",
+    "border-image-repeat",
+    "border-image-slice",
+    "border-image-source",
+    "border-image-width",
+    "border-left-color",
+    "border-left-style",
+    "border-left-width",
+    "border-right-color",
+    "border-right-style",
+    "border-right-width",
+    "border-start-end-radius",
+    "border-start-start-radius",
+    "border-top-color",
+    "border-top-left-radius",
+    "border-top-right-radius",
+    "border-top-style",
+    "border-top-width",
+    "box-shadow",
+    "color",
+    "corner-bottom-left-shape",
+    "corner-bottom-right-shape",
+    "corner-end-end-shape",
+    "corner-end-start-shape",
+    "corner-start-end-shape",
+    "corner-start-start-shape",
+    "corner-top-left-shape",
+    "corner-top-right-shape",
+    "float",
+    "font-family",
+    "font-feature-settings",
+    "font-kerning",
+    "font-optical-sizing",
+    "font-palette",
+    "font-size",
+    "font-size-adjust",
+    "font-stretch",
+    "font-style",
+    "font-synthesis-small-caps",
+    "font-synthesis-style",
+    "font-synthesis-weight",
+    "font-variant-alternates",
+    "font-variant-caps",
+    "font-variant-east-asian",
+    "font-variant-emoji",
+    "font-variant-ligatures",
+    "font-variant-numeric",
+    "font-variant-position",
+    "font-variation-settings",
+    "font-weight",
+    "font-width",
+    "initial-letter",
+    "letter-spacing",
+    "line-height",
+    "margin-bottom",
+    "margin-left",
+    "margin-right",
+    "margin-top",
+    "opacity",
+    "padding-bottom",
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "text-decoration-color",
+    "text-decoration-inset",
+    "text-decoration-line",
+    "text-decoration-skip-ink",
+    "text-decoration-skip-spaces",
+    "text-decoration-style",
+    "text-decoration-thickness",
+    "text-justify",
+    "text-shadow",
+    "text-transform",
+    "text-underline-offset",
+    "text-underline-position",
+    "vertical-align",
+    "visibility",
+    "word-spacing",
+};
+
+const first_line_allowed = allowedSet(&first_line_names);
+const first_letter_allowed = allowedSet(&first_letter_names);
+
+fn allowedSet(comptime names: []const []const u8) Allowed {
+    @setEvalBranchQuota(1_000_000);
+    var set = Allowed.initEmpty();
+    for (names) |name| {
+        if (properties.lookup(name)) |property| set.set(property);
+    }
+    return set;
+}
 
 /// Where a part stands, the weakest first: class, layer and
 /// specificity, then scope's nearness and order.
@@ -483,6 +666,12 @@ pub const Cascade = struct {
     // What the last element matched, for its pseudo-elements.
     matched: List(Matched) = .{},
     pseudo_matched: List(Matched) = .{},
+    /// The element entered last as it was given, for `styleOver` to read
+    /// its `style` and hints again; null once an element is left.
+    last_given: ?*const css.Element = null,
+    /// The longhands a pseudo-element being styled takes, where it takes
+    /// only some (`allowedOf`).
+    allowed: ?*const Allowed = null,
     // Scratch.
     parts: List(Part) = .{},
     stamps: List(u32) = .{},
@@ -528,7 +717,10 @@ pub const Cascade = struct {
         c.sheets.deinit(m);
         c.added.deinit(m);
         c.names.deinit();
-        for (c.levels.items()) |*l| l.children.deinit(m);
+        for (c.levels.items()) |*l| {
+            l.children.deinit(m);
+            l.firsts.deinit(m);
+        }
         c.levels.deinit(m);
         for (c.shadows.items()) |*s| s.roots.deinit(m);
         c.shadows.deinit(m);
@@ -929,6 +1121,7 @@ pub const Cascade = struct {
         level.style = null;
         level.customs = &empty_customs;
         level.children.clear();
+        level.firsts.clear();
         level.in_bloom = false;
         level.mark = c.stack.mark();
         _ = c.open.append(m, &nobody);
@@ -951,6 +1144,11 @@ pub const Cascade = struct {
         try c.match(&t, place);
         c.bloom.push(kept);
         level.in_bloom = true;
+        for (c.pseudo_matched.items()) |found| {
+            if (found.pseudo != first_line_code and found.pseudo != first_letter_code) continue;
+            if (!level.firsts.append(m, found)) return error.OutOfMemory;
+        }
+        c.last_given = given;
         // A shadow tree's top element is its host's child; the
         // document's top element its root.
         var host: Level = undefined;
@@ -960,7 +1158,7 @@ pub const Cascade = struct {
             break :blk &host;
         } else if (c.depth >= 2) &c.levels.items()[c.depth - 2] else null;
         if (shadow == null and c.depth == 1) c.root_style = null;
-        const style = try c.styleOf(given, kept, parent, 0);
+        const style = try c.styleOf(given, kept, parent, c.matched.items(), 0);
         c.levels.items()[c.depth - 1].style = style;
         if (shadow == null and c.depth == 1) c.root_style = style;
         return style;
@@ -982,6 +1180,7 @@ pub const Cascade = struct {
             if (c.tree(true)) |t| c.index.registry.close(&t) else |_| {}
         }
         if (level.in_bloom) c.bloom.pop(level.element);
+        c.last_given = null;
         // Its descendants given back; it stays as a sibling before the
         // next.
         c.stack.release(level.mark);
@@ -1435,6 +1634,9 @@ pub const Cascade = struct {
                 } else if (properties.get(property).logical != null) {
                     property = physicalOf(property, writing, direction);
                 }
+                if (c.allowed) |allowed| {
+                    if (!allowed.isSet(property)) continue;
+                }
                 const decision = &c.decisions[property];
                 if (decision.stamp != c.stamp) decision.* = .{ .stamp = c.stamp };
                 if (c.considered(decision, part, d.value)) {
@@ -1540,10 +1742,41 @@ pub const Cascade = struct {
 
     const flow = [_]properties.Id{ properties.id("writing-mode"), properties.id("direction") };
 
-    fn styleOf(c: *Cascade, given: ?*const css.Element, kept: *const element.Element, parent: ?*const Level, pseudo: u8) Error!?*const css.Style {
+    /// The longhands the pseudo-element `pseudo` (its number, 0 for the
+    /// element) takes from its rules; null for all of them.
+    fn allowedOf(pseudo: u8) ?*const Allowed {
+        if (pseudo == first_line_code) return &first_line_allowed;
+        if (pseudo == first_letter_code) return &first_letter_allowed;
+        return null;
+    }
+
+    /// The style of the box an element's boxes go into, past a parent
+    /// that is `display: contents` (CSS Display 3 §2.5): the nearest open
+    /// element's above it that makes boxes. Null where that is the
+    /// parent itself.
+    fn layoutParentOf(c: *const Cascade, parent_style: ?*const css.Style) ?*const css.Style {
+        const ps = parent_style orelse return null;
+        if (ps.box.display.box != .contents) return null;
+        const levels = c.levels.items()[0..c.depth];
+        var k = levels.len;
+        while (k > 0) {
+            k -= 1;
+            if (levels[k].style == ps) break;
+        } else return null;
+        while (k > 0) {
+            k -= 1;
+            const s = levels[k].style orelse return null;
+            if (s.box.display.box != .contents) return s;
+        }
+        return null;
+    }
+
+    fn styleOf(c: *Cascade, given: ?*const css.Element, kept: *const element.Element, parent: ?*const Level, matched: []const Matched, pseudo: u8) Error!?*const css.Style {
         _ = kept;
-        const matched = if (pseudo == 0) c.matched.items() else c.pseudo_matched.items();
         try c.gatherParts(given, matched, pseudo);
+        // A pseudo-element that takes only some properties.
+        c.allowed = allowedOf(pseudo);
+        defer c.allowed = null;
         const parent_style: ?*const css.Style = if (parent) |p| p.style else null;
         // The document's root's: in a shadow tree too, as `rem` is the
         // document's (CSS Scoping 1).
@@ -1551,6 +1784,7 @@ pub const Cascade = struct {
         var context = computed.Context{
             .memory = c.arena.memory(),
             .parent = parent_style,
+            .layout_parent = c.layoutParentOf(parent_style),
             .root = root_style,
             .medium = c.settings.font_size,
             .monospace = c.settings.monospace_size,
@@ -1764,6 +1998,7 @@ pub const Cascade = struct {
             .shape = try c.groups.shape.intern(table, values, &b.shape),
             .generated = try c.groups.generated.intern(table, values, &b.generated),
             .custom = custom_group,
+            .layout = try c.groups.layout.intern(table, values, &b.layout),
         };
         return c.groups.style.intern(table, values, &style);
     }
@@ -1876,7 +2111,70 @@ pub const Cascade = struct {
         if (!any and (pseudo == .before or pseudo == .after)) return null;
         // Its parent is its element.
         const as_parent = Level{ .element = level.element, .style = level.style, .customs = level.customs, .mark = level.mark };
-        return c.styleOf(null, level.element, &as_parent, code);
+        return c.styleOf(null, level.element, &as_parent, c.pseudo_matched.items(), code);
+    }
+
+    /// The element entered last styled again (`pseudo` null), its
+    /// `::before`, `::after` or `::selection`, or the `::first-line` or
+    /// `::first-letter` of the element `up` levels above it, as if what
+    /// it inherits came from `parent`: CSS Pseudo 4's first line and
+    /// first letter, as
+    /// Blink styles them - the part of an inline on a block's first line
+    /// inherits from the block's `::first-line`, and so does what its
+    /// `::before` and `::after` make there; a block's `::first-line`
+    /// applies over the style of the first block inside it where its
+    /// first line is that block's; `::first-letter` inherits from the
+    /// element its letter is in; a selection's colours where a page
+    /// names them, so that one that does not costs no style. Null where
+    /// no rule names that pseudo-element - `::before` and `::after` with
+    /// no content, as `stylePseudo` has them -; for the element itself
+    /// once another has been left since it was entered.
+    pub fn styleOver(c: *Cascade, pseudo: ?css.Pseudo, up: usize, parent: *const css.Style) Error!?*const css.Style {
+        if (c.depth == 0 or c.settings.mark_walk or up >= c.depth) return null;
+        const last = &c.levels.items()[c.depth - 1];
+        const which = pseudo orelse {
+            if (up != 0) return null;
+            const given = c.last_given orelse return null;
+            // Its custom properties are still its parent's: no property
+            // of the first line is one.
+            const shadow = c.shadowAt(c.depth - 1);
+            const customs: *const CustomMap = if (shadow != null and shadow.?.base == c.depth - 1)
+                shadow.?.customs
+            else if (c.depth >= 2)
+                c.levels.items()[c.depth - 2].customs
+            else
+                &empty_customs;
+            const over = Level{ .element = last.element, .style = parent, .customs = customs, .mark = last.mark };
+            return c.styleOf(given, last.element, &over, c.matched.items(), 0);
+        };
+        if (which == .before or which == .after) {
+            if (up != 0) return null;
+            const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark };
+            return c.styleOf(null, last.element, &over, c.pseudo_matched.items(), @intCast(@intFromEnum(which) + 1));
+        }
+        if (which == .selection) {
+            if (up != 0) return null;
+            const code: u8 = @intCast(@intFromEnum(which) + 1);
+            var named = false;
+            for (c.pseudo_matched.items()) |found| {
+                if (found.pseudo == code) named = true;
+            }
+            if (!named) return null;
+            const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark };
+            return c.styleOf(null, last.element, &over, c.pseudo_matched.items(), code);
+        }
+        if (which != .first_line and which != .first_letter) return null;
+        const level = &c.levels.items()[c.depth - 1 - up];
+        const code: u8 = @intCast(@intFromEnum(which) + 1);
+        var any = false;
+        for (level.firsts.items()) |found| {
+            if (found.pseudo == code) any = true;
+        }
+        if (!any) return null;
+        // It is inside the element entered last, whose custom
+        // properties it sees.
+        const over = Level{ .element = level.element, .style = parent, .customs = last.customs, .mark = last.mark };
+        return c.styleOf(null, level.element, &over, level.firsts.items(), code);
     }
 
     /// The groups and styles made so far: how many of each, to measure

@@ -36,6 +36,10 @@ const DrawPage = @import("page/drawpage.zig").DrawPage;
 const HitPage = @import("page/hitpage.zig").HitPage;
 const NodeBox = @import("page/nodebox.zig").NodeBox;
 const PageText = @import("page/pagetext.zig").PageText;
+const SetNodeState = @import("page/setnodestate.zig").SetNodeState;
+const MarkPage = @import("page/markpage.zig").MarkPage;
+const ScrollNode = @import("page/scrollnode.zig").ScrollNode;
+const NodeScroll = @import("page/nodescroll.zig").NodeScroll;
 
 /// html.library's interface, as the SDK generates it from
 /// sdk/fd/html_lib.fd.
@@ -82,6 +86,10 @@ const contract_files = [_][]const u8{
     @embedFile("page/hitpage.zig"),
     @embedFile("page/nodebox.zig"),
     @embedFile("page/pagetext.zig"),
+    @embedFile("page/setnodestate.zig"),
+    @embedFile("page/markpage.zig"),
+    @embedFile("page/scrollnode.zig"),
+    @embedFile("page/nodescroll.zig"),
 };
 
 fn lvoParseHTMLTagList(base: *HTMLBase, bytes: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*html.Document {
@@ -150,6 +158,18 @@ fn lvoNodeBox(base: *HTMLBase, page: *html.Page, node: *const html.Node, box: *g
 fn lvoPageText(base: *HTMLBase, page: *html.Page, from: *const html.Place, to: *const html.Place, buffer: ?[*]u8, size: usize) callconv(.c) usize {
     return PageText(base, page, from, to, buffer, size);
 }
+fn lvoSetNodeState(base: *HTMLBase, page: *html.Page, node: *const html.Node, which: u32, set: u32, damage: *graphics.Rect) callconv(.c) bool {
+    return SetNodeState(base, page, node, which, set, damage);
+}
+fn lvoMarkPage(base: *HTMLBase, page: *html.Page, from: ?*const html.Place, to: ?*const html.Place, damage: *graphics.Rect) callconv(.c) bool {
+    return MarkPage(base, page, from, to, damage);
+}
+fn lvoScrollNode(base: *HTMLBase, page: *html.Page, node: ?*const html.Node, x: i32, y: i32, damage: *graphics.Rect) callconv(.c) bool {
+    return ScrollNode(base, page, node, x, y, damage);
+}
+fn lvoNodeScroll(base: *HTMLBase, page: *html.Page, node: ?*const html.Node, scroll: *html.Scroll) callconv(.c) bool {
+    return NodeScroll(base, page, node, scroll);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -180,6 +200,10 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoHitPage),
     vec(lvoNodeBox),
     vec(lvoPageText),
+    vec(lvoSetNodeState),
+    vec(lvoMarkPage),
+    vec(lvoScrollNode),
+    vec(lvoNodeScroll),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

@@ -27,7 +27,10 @@
 //! for a viewport and drawn through graphics.library: `CreatePageTagList`
 //! makes one of a document, `LayoutPage` lays it out, `DrawPage` draws a
 //! part of it, and `HitPage`, `NodeBox` and `PageText` say what is
-//! where. Its places are pixels from the page's top left corner.
+//! where. Its places are pixels from the page's top left corner. Since
+//! 1.2 a program tells it what the user does: the element pointed at,
+//! pressed, focused or gone to (`SetNodeState`), and the text marked
+//! (`MarkPage`), each drawn as the page's style sheets say.
 
 /// The name to open it by.
 pub const HTMLNAME = "html.library";
@@ -491,6 +494,47 @@ pub const Hit = extern struct {
     place: Place = .{},
     /// The link it is in, an `<a>` with an `href`; null for none.
     link: ?*const Node = null,
+    /// The innermost box under the point that scrolls what it holds, its
+    /// element; null for none but the viewport. Since 1.2.
+    scroller: ?*const Node = null,
+    /// What of the page the point is on (`HTMLHP_*`): its content, or a
+    /// scroll bar of `scroller` - its track or its thumb. Since 1.2.
+    part: u32 = HTMLHP_CONTENT,
+};
+
+/// `Hit.part`: the page's content.
+pub const HTMLHP_CONTENT: u32 = 0;
+/// `Hit.part`: the track of `scroller`'s vertical scroll bar, above or
+/// below its thumb.
+pub const HTMLHP_TRACK_V: u32 = 1;
+/// `Hit.part`: the thumb of `scroller`'s vertical scroll bar.
+pub const HTMLHP_THUMB_V: u32 = 2;
+/// `Hit.part`: the track of `scroller`'s horizontal scroll bar.
+pub const HTMLHP_TRACK_H: u32 = 3;
+/// `Hit.part`: the thumb of `scroller`'s horizontal scroll bar.
+pub const HTMLHP_THUMB_H: u32 = 4;
+/// `Hit.part`: the corner where `scroller`'s two scroll bars meet.
+pub const HTMLHP_CORNER: u32 = 5;
+
+/// Where a box that scrolls is scrolled to, and how far (`NodeScroll`),
+/// in pixels. Since 1.2.
+pub const Scroll = extern struct {
+    /// How far what it holds is scrolled: to the left and up.
+    x: i32 = 0,
+    y: i32 = 0,
+    /// How far it may be scrolled: its scrollable overflow less what is
+    /// seen of it.
+    most_x: i32 = 0,
+    most_y: i32 = 0,
+    /// What is seen of what it holds at once - its scrollport, its
+    /// padding box less its scroll bars -, and how far that reaches.
+    view_width: u32 = 0,
+    view_height: u32 = 0,
+    width: u32 = 0,
+    height: u32 = 0,
+    /// Where its scrollport is on the page, as it is drawn now.
+    view_x: i32 = 0,
+    view_y: i32 = 0,
 };
 
 pub const HPA_Dummy = utility.TAG_USER + 0x61740;
@@ -522,3 +566,19 @@ pub const HTMLLOOK_STANDARD: u32 = 1;
 pub const HTML_OK: i32 = 0;
 /// There was not the memory.
 pub const HTMLERR_NOMEM: i32 = -1;
+
+// --- what a program gives the page (since 1.2) -------------------------------
+
+/// `SetNodeState`: the element the pointer is over - `:hover`, its and
+/// that of every element it is in.
+pub const HTMLSTATE_HOVER: u32 = 1 << 0;
+/// The element being pressed - `:active`, its and that of every element
+/// it is in.
+pub const HTMLSTATE_ACTIVE: u32 = 1 << 1;
+/// The element with the focus - `:focus`; `:focus-within` for it and
+/// every element it is in.
+pub const HTMLSTATE_FOCUS: u32 = 1 << 2;
+/// The element the page's address names after its `#` - `:target`;
+/// `:target-within` for it and every element it is in. A program sets
+/// it as it goes to the place (`DTM_GOTO`).
+pub const HTMLSTATE_TARGET: u32 = 1 << 3;

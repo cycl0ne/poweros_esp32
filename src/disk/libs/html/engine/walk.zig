@@ -151,6 +151,18 @@ pub fn countElements(node: *const Node) usize {
     return n;
 }
 
+/// The states a user or a program gives elements (html.library's
+/// `SetNodeState`), each held by one element at a time: the element
+/// pointed at, the one pressed, the one with the focus, the one gone to.
+/// The elements it is in have a part of it too: `:hover` and `:active`
+/// are theirs as well, and `:focus-within` and `:target-within`.
+pub const UserStates = struct {
+    hover: ?*const Node = null,
+    active: ?*const Node = null,
+    focus: ?*const Node = null,
+    target: ?*const Node = null,
+};
+
 /// Elements described as `css.Element` has them, in room reused for
 /// each: css.library copies what it keeps.
 pub const Describer = struct {
@@ -158,6 +170,8 @@ pub const Describer = struct {
     /// The document was read as HTML: its HTML elements' names are
     /// matched in any case.
     html_document: bool,
+    /// What a page's program has given its elements.
+    user: UserStates = .{},
     bytes: List(u8) = .{},
     classes: List([*:0]const u8) = .{},
     attributes: List(css.Attribute) = .{},
@@ -166,6 +180,24 @@ pub const Describer = struct {
         d.bytes.deinit(d.memory);
         d.classes.deinit(d.memory);
         d.attributes.deinit(d.memory);
+    }
+
+    /// An element's states: those of its own, and those the program gave
+    /// it or an element in it.
+    fn stateOf(d: *const Describer, node: *const Node) css.ElementState {
+        var state = states.of(node);
+        const u = d.user;
+        if (u.hover) |n| state.hover = tree.isInclusiveAncestor(node, n);
+        if (u.active) |n| state.active = tree.isInclusiveAncestor(node, n);
+        if (u.focus) |n| {
+            state.focus = n == node;
+            state.focus_within = tree.isInclusiveAncestor(node, n);
+        }
+        if (u.target) |n| {
+            state.target = n == node;
+            state.target_within = tree.isInclusiveAncestor(node, n);
+        }
+        return state;
     }
 
     pub fn describe(d: *Describer, node: *const Node, place: Place, marks: ?[*]u32) Error!css.Element {
@@ -204,7 +236,7 @@ pub const Describer = struct {
             .attribute_count = @intCast(d.attributes.len),
             .attributes = if (d.attributes.len > 0) d.attributes.items().ptr else null,
             .lang = states.languageOf(node),
-            .state = states.of(node),
+            .state = d.stateOf(node),
             .index = place.index,
             .count = place.count,
             .type_index = place.type_index,

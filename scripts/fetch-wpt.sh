@@ -23,7 +23,10 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # registered properties, logical properties, @supports, media queries,
 # nesting, selectors, syntax; and the parsing tests of the properties it
 # knows - SVG's (row 2) and those of the normal flow (row 4). Row 3,
-# html.library 1.0: the parser's tree construction tests.
+# html.library 1.0: the parser's tree construction tests. Rows 4 to 7,
+# the layout: the reftests of the directories their checks name, which
+# tools/htmlcompare draws (`zig build wpt-reftests`), with the fonts -
+# Ahem -, the pictures and the references they share.
 paths="
 /LICENSE.md
 /css/support/
@@ -61,6 +64,40 @@ paths="
 /svg/styling/
 /svg/text/parsing/
 /html/syntax/parsing/
+/fonts/
+/images/
+/css/reference/
+/css/CSS2/support/
+/css/CSS2/reference/
+/css/CSS2/normal-flow/
+/css/CSS2/margin-padding-clear/
+/css/CSS2/linebox/
+/css/CSS2/text/
+/css/CSS2/fonts/
+/css/CSS2/lists/
+/css/CSS2/generated-content/
+/css/css-display/
+/css/css-sizing/
+/css/css-box/
+/css/css-inline/
+/css/css-text/
+/css/css-text-decor/
+/css/css-fonts/
+/css/css-lists/
+/css/css-counter-styles/
+/css/css-pseudo/
+/css/CSS2/tables/
+/css/css-tables/
+/css/CSS2/floats/
+/css/CSS2/floats-clear/
+/css/CSS2/positioning/
+/css/CSS2/abspos/
+/css/CSS2/zindex/
+/css/css-shapes/
+/css/css-position/
+/css/css-overflow/
+/css/css-scrollbars/
+/css/css-flexbox/
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

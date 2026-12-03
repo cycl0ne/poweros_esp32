@@ -96,12 +96,58 @@ pub const Hints = struct {
     }
 };
 
-/// The hints of `node`, an HTML element.
-pub fn of(node: *const Node, h: *Hints) void {
+/// The hints of `node`, an HTML element; `parent` the style of the
+/// element it is in, where it has one.
+pub fn of(node: *const Node, h: *Hints, parent: ?*const css.Style) void {
     h.count = 0;
     h.used = 0;
     const tag = tree.tagIn(node);
     switch (tag) {
+        .table => tableHints(node, h),
+        .td, .th => {
+            partHints(node, h);
+            if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, false);
+            if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, false);
+            if (tree.attribute(node, "nowrap") != null) h.add("white-space", "nowrap", .{});
+            // A header cell is centred where what it is in says nothing
+            // of its text's alignment (Blink's `-internal-center`).
+            if (tag == .th and tree.attributeValue(node, "align") == null) {
+                if (parent == null or parent.?.text.text_align == .start) h.add("text-align", "center", .{});
+            }
+            if (tableAbove(node)) |t| cellHintsOf(t, h);
+        },
+        .tr => {
+            partHints(node, h);
+            if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, true);
+            if (tableAbove(node)) |t| {
+                if (rulesOf(t) == .rows) {
+                    h.add("border-top", "1px solid", .{});
+                    h.add("border-bottom", "1px solid", .{});
+                }
+            }
+        },
+        .thead, .tbody, .tfoot => {
+            partHints(node, h);
+            if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, true);
+            if (tableAbove(node)) |t| {
+                if (rulesOf(t) == .groups) {
+                    h.add("border-top", "1px solid", .{});
+                    h.add("border-bottom", "1px solid", .{});
+                }
+            }
+        },
+        .col, .colgroup => {
+            partHints(node, h);
+            if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, true);
+            if (tag == .colgroup) {
+                if (tableAbove(node)) |t| {
+                    if (rulesOf(t) == .groups) {
+                        h.add("border-left", "1px solid", .{});
+                        h.add("border-right", "1px solid", .{});
+                    }
+                }
+            }
+        },
         .body => {
             if (tree.attributeValue(node, "bgcolor")) |v| h.addColour("background-color", v);
             // Its picture, read against the page's address (15.3.4);
@@ -126,7 +172,13 @@ pub fn of(node: *const Node, h: *Hints) void {
             }
         },
         .p, .div, .h1, .h2, .h3, .h4, .h5, .h6 => alignText(node, h),
-        .caption, .legend => alignText(node, h),
+        .caption => {
+            alignText(node, h);
+            if (tree.attributeValue(node, "align")) |v| {
+                if (ascii.eqlIgnoreCase(v, "bottom")) h.add("caption-side", "bottom", .{});
+            }
+        },
+        .legend => alignText(node, h),
         .center => h.add("text-align", "center", .{}),
         .font => {
             if (tree.attributeValue(node, "color")) |v| h.addColour("color", v);
@@ -199,6 +251,128 @@ pub fn of(node: *const Node, h: *Hints) void {
         },
         else => {},
     }
+}
+
+/// What a part of a table - a cell, a row, a row group, a column -
+/// says of its look: its colour and picture, its content's alignment
+/// across and down.
+fn partHints(node: *const Node, h: *Hints) void {
+    if (tree.attributeValue(node, "bgcolor")) |v| h.addColour("background-color", v);
+    if (tree.attributeValue(node, "background")) |v| h.addUrl("background-image", v);
+    if (tree.attributeValue(node, "valign")) |v| {
+        for ([_][]const u8{ "top", "middle", "bottom", "baseline" }) |word| {
+            if (ascii.eqlIgnoreCase(v, word)) h.add("vertical-align", "{s}", .{word});
+        }
+    }
+    if (tree.attributeValue(node, "align")) |v| {
+        if (ascii.eqlIgnoreCase(v, "absmiddle")) h.add("text-align", "center", .{}) else alignText(node, h);
+    }
+}
+
+/// A table's `border`: its width in pixels - 1 where it is given and
+/// not a number, as Blink reads it -; null where it is not given.
+fn borderOf(table: *const Node) ?u32 {
+    const v = tree.attributeValue(table, "border") orelse return null;
+    return nonNegative(v) orelse 1;
+}
+
+const Rules = enum { unset, none, groups, rows, cols, all };
+
+/// A table's `rules`, where it is one of its words.
+fn rulesOf(table: *const Node) Rules {
+    const v = tree.attributeValue(table, "rules") orelse return .unset;
+    inline for (.{ "none", "groups", "rows", "cols", "all" }) |word| {
+        if (ascii.eqlIgnoreCase(v, word)) return @field(Rules, word);
+    }
+    return .unset;
+}
+
+/// The table element a part of a table is in.
+fn tableAbove(node: *const Node) ?*const Node {
+    var at = node.parent;
+    while (at) |n| : (at = n.parent) {
+        if (tree.isHtml(n, .table)) return n;
+    }
+    return null;
+}
+
+/// A table's own hints: its colour and picture, its cells' spacing, its
+/// size, its place (`align`), its borders - `border`, `frame`,
+/// `bordercolor`, `rules`, as Blink reads them.
+fn tableHints(node: *const Node, h: *Hints) void {
+    if (tree.attributeValue(node, "bgcolor")) |v| h.addColour("background-color", v);
+    if (tree.attributeValue(node, "background")) |v| h.addUrl("background-image", v);
+    if (tree.attributeValue(node, "cellspacing")) |v| {
+        if (dimension(v)) |d| {
+            if (!d.percent) h.add("border-spacing", "{d}px", .{d.value});
+        }
+    }
+    if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, false);
+    if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, false);
+    if (tree.attributeValue(node, "align")) |v| {
+        if (ascii.eqlIgnoreCase(v, "left")) h.add("float", "left", .{}) //
+        else if (ascii.eqlIgnoreCase(v, "right")) h.add("float", "right", .{}) //
+        else if (ascii.eqlIgnoreCase(v, "center")) {
+            h.add("margin-inline-start", "auto", .{});
+            h.add("margin-inline-end", "auto", .{});
+        }
+    }
+    const border = borderOf(node);
+    if (border) |n| h.add("border-width", "{d}px", .{n});
+    const colour = tree.attributeValue(node, "bordercolor");
+    if (colour) |v| h.addColour("border-color", v);
+    const rules = rulesOf(node);
+    if (tree.attributeValue(node, "frame")) |v| {
+        const frames = [_]struct { []const u8, []const u8 }{
+            .{ "void", "hidden" },
+            .{ "above", "outset hidden hidden hidden" },
+            .{ "below", "hidden hidden outset hidden" },
+            .{ "hsides", "outset hidden outset hidden" },
+            .{ "lhs", "hidden hidden hidden outset" },
+            .{ "rhs", "hidden outset hidden hidden" },
+            .{ "vsides", "hidden outset" },
+            .{ "box", "outset" },
+            .{ "border", "outset" },
+        };
+        for (frames) |f| {
+            if (ascii.eqlIgnoreCase(v, f[0])) h.add("border-style", "{s}", .{f[1]});
+        }
+    } else if (border != null and border.? > 0) {
+        h.add("border-style", "{s}", .{if (colour != null) "solid" else "outset"});
+    } else if (rules != .unset) {
+        h.add("border-style", "hidden", .{});
+    }
+    if (rules != .unset) h.add("border-collapse", "collapse", .{});
+}
+
+/// What a table gives its cells: `cellpadding` as their paddings, and
+/// the borders its `rules` or its `border` give them, in the colour of
+/// what they are in.
+fn cellHintsOf(table: *const Node, h: *Hints) void {
+    if (tree.attributeValue(table, "cellpadding")) |v| {
+        if (dimension(v)) |d| {
+            if (!d.percent) h.add("padding", "{d}px", .{d.value});
+        }
+    }
+    switch (rulesOf(table)) {
+        .none, .groups => return,
+        .all => h.add("border", "1px solid", .{}),
+        .cols => {
+            h.add("border-left", "1px solid", .{});
+            h.add("border-right", "1px solid", .{});
+        },
+        .rows => {
+            h.add("border-top", "1px solid", .{});
+            h.add("border-bottom", "1px solid", .{});
+        },
+        .unset => {
+            const border = borderOf(table) orelse return;
+            if (border == 0) return;
+            const solid = tree.attributeValue(table, "bordercolor") != null;
+            h.add("border", "1px {s}", .{if (solid) "solid" else "inset"});
+        },
+    }
+    h.add("border-color", "inherit", .{});
 }
 
 /// `align` on a block: its text's alignment.

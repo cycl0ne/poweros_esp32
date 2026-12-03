@@ -281,6 +281,8 @@ pub const CSSPE_DETAILS_CONTENT: u32 = @intFromEnum(Pseudo.details_content);
 pub const CSSPE_TARGET_TEXT: u32 = @intFromEnum(Pseudo.target_text);
 pub const CSSPE_SPELLING_ERROR: u32 = @intFromEnum(Pseudo.spelling_error);
 pub const CSSPE_GRAMMAR_ERROR: u32 = @intFromEnum(Pseudo.grammar_error);
+/// `StyleOver`'s: the element itself, no pseudo-element of it. Since 1.7.
+pub const CSSPE_NONE: u32 = 0xFFFF_FFFF;
 
 /// The system's colours `SystemColour` answers: CSSSC_CANVAS and the
 /// rest, CSS Color 4's, in its order - `Palette`'s. Since 1.5.
@@ -402,6 +404,8 @@ pub const SizeKind = enum(u8) {
     /// `fit-content(<length-percentage>)`.
     fit_content_of,
     stretch,
+    /// `flex-basis: content`. Since 1.7.
+    content,
 };
 
 /// A box's size or a margin: `auto` or a length-percentage, or one of
@@ -1018,6 +1022,235 @@ pub const Custom = extern struct {
     properties: ?[*]const CustomProperty = null,
 };
 
+// --- the layout (1.7) ---------------------------------------------------------------
+
+/// `position` (CSS Position 3). Since 1.7.
+pub const PositionScheme = enum(u8) { static, relative, absolute, sticky, fixed };
+/// `float` and `clear` (CSS 2.1 §9.5, CSS Logical 1's sides): a logical
+/// side is kept as written; the element's direction makes it left or
+/// right. Since 1.7.
+pub const Float = enum(u8) { none, left, right, inline_start, inline_end };
+pub const Clear = enum(u8) { none, left, right, both, inline_start, inline_end };
+/// The tables' properties (CSS 2.1 §17). Since 1.7.
+pub const TableLayout = enum(u8) { auto, fixed };
+pub const BorderCollapse = enum(u8) { separate, collapse };
+pub const CaptionSide = enum(u8) { top, bottom };
+pub const EmptyCells = enum(u8) { show, hide };
+/// Flex boxes (CSS Flexbox 1). Since 1.7.
+pub const FlexDirection = enum(u8) { row, row_reverse, column, column_reverse };
+pub const FlexWrap = enum(u8) { nowrap, wrap, wrap_reverse };
+
+/// A value of `justify-content`, `align-items`, `align-self`,
+/// `justify-items` or `justify-self` (CSS Box Alignment 3). Since 1.7.
+pub const AlignKind = enum(u8) { auto, normal, stretch, baseline, last_baseline, space_between, space_around, space_evenly, center, start, end, self_start, self_end, flex_start, flex_end, left, right, anchor_center, legacy };
+pub const OverflowPosition = enum(u8) { none, safe, unsafe };
+pub const Alignment = extern struct {
+    kind: AlignKind = .normal,
+    /// `safe` or `unsafe` before a position; none where neither is
+    /// written.
+    overflow: OverflowPosition = .none,
+    /// `justify-items: legacy left` (right, center): the position in
+    /// `kind`, this set; `legacy` alone is the kind legacy.
+    legacy: bool = false,
+};
+
+/// `row-gap` and `column-gap`: `normal`, or a length-percentage.
+pub const Gap = extern struct {
+    normal: bool = true,
+    value: LengthPercentage = .{},
+};
+
+/// One edge's `text-overflow`: clipped, an ellipsis, or a string of its
+/// own.
+pub const TextOverflowKind = enum(u8) { clip, ellipsis, string };
+pub const TextOverflow = extern struct {
+    kind: TextOverflowKind = .clip,
+    string: ?[*:0]const u8 = null,
+};
+
+/// `block-ellipsis` (CSS Overflow 4): what ends the last line `line-clamp`
+/// keeps.
+pub const BlockEllipsisKind = enum(u8) { no_ellipsis, ellipsis, string };
+pub const BlockEllipsis = extern struct {
+    kind: BlockEllipsisKind = .no_ellipsis,
+    string: ?[*:0]const u8 = null,
+};
+/// `continue`: `collapse` and `-webkit-legacy` clamp the lines.
+pub const Continue = enum(u8) { normal, discard, collapse, webkit_legacy };
+
+/// `will-change`: what the names it holds bring before they are set - a
+/// stacking context, a containing block for the boxes positioned inside
+/// it -, and the two words of its own; `names` as written, one comma and
+/// space apart, null for auto.
+pub const WillChange = extern struct {
+    scroll_position: bool = false,
+    contents: bool = false,
+    /// A name whose property, set otherwise than initially, would make
+    /// the box a stacking context (`opacity`, `transform` ...).
+    stacking: bool = false,
+    /// One that would make it the containing block of the boxes
+    /// positioned fixed inside it (`transform`, `filter` ...).
+    fixed_container: bool = false,
+    /// One that would make it the containing block of those positioned
+    /// absolutely (`position`, and those of `fixed_container`).
+    absolute_container: bool = false,
+    names: ?[*:0]const u8 = null,
+};
+
+pub const ScrollbarWidth = enum(u8) { auto, thin, none };
+pub const ScrollbarGutter = extern struct {
+    stable: bool = false,
+    both_edges: bool = false,
+};
+
+/// `pointer-events` (CSS UI 4, SVG 2): which parts of a box take the
+/// pointer.
+pub const PointerEvents = enum(u8) { auto, none, visiblepainted, visiblefill, visiblestroke, visible, painted, fill, stroke, all, bounding_box };
+
+/// The box a basic shape is laid on (CSS Shapes 1's `<shape-box>`).
+pub const ShapeBox = enum(u8) { margin_box, border_box, padding_box, content_box };
+pub const ShapeKind = enum(u8) { none, box, inset, circle, ellipse, polygon, path, shape, image };
+/// A radius of `circle()` or `ellipse()`: a length-percentage, or a side
+/// of the reference box.
+pub const ShapeRadius = enum(u8) { length, closest_side, farthest_side, closest_corner, farthest_corner };
+
+/// A command of `shape()` (CSS Shapes 2): its point `to` the reference
+/// box's corner or `by` the last point, its control points, an arc's
+/// radii and turns.
+pub const ShapeVerb = enum(u8) { move, line, hline, vline, curve, smooth, arc, close };
+/// What a relative control point of `curve` or `smooth` is taken
+/// `from`: the segment's start (the default for `by`), its end, or the
+/// box's corner.
+pub const ShapeAnchor = enum(u8) { start, end, origin };
+pub const ShapeCommand = extern struct {
+    verb: ShapeVerb,
+    by: bool = false,
+    /// The end point (x, y); `hline` and `vline` the one coordinate in
+    /// [0].
+    point: [2]LengthPercentage = .{ .{}, .{} },
+    /// `curve`'s one or two control points, `smooth`'s one: x and y each.
+    control_count: u8 = 0,
+    control_anchor: [2]ShapeAnchor = .{ .start, .start },
+    /// Each control point given as a `<position>` (to the box's corner),
+    /// not relative.
+    control_absolute: [2]bool = .{ false, false },
+    control: [4]LengthPercentage = .{ .{}, .{}, .{}, .{} },
+    /// `arc`'s radii (one given: both alike), sweep, size and rotation in
+    /// degrees.
+    radius: [2]LengthPercentage = .{ .{}, .{} },
+    clockwise: bool = false,
+    large: bool = false,
+    rotate: f32 = 0,
+};
+
+/// `shape-outside`: none, a reference box alone, a basic shape on one,
+/// or a picture whose alpha makes the shape.
+pub const ShapeOutside = extern struct {
+    kind: ShapeKind = .none,
+    /// The reference box; `margin-box` where none is written.
+    box: ShapeBox = .margin_box,
+    box_given: bool = false,
+    fill_rule: FillRule = .nonzero,
+    /// `inset()` (and `rect()` and `xywh()`, which compute to it): top,
+    /// right, bottom, left. `circle()`: the radius in [0]; `ellipse()`:
+    /// the two radii in [0] and [1]; `polygon()`: the radius its corners
+    /// are rounded by (`round`) in [0].
+    lengths: [4]LengthPercentage = .{ .{}, .{}, .{}, .{} },
+    radius: [2]ShapeRadius = .{ .closest_side, .closest_side },
+    /// `circle()` and `ellipse()`: the centre, from the box's top left
+    /// corner; written with `at` or not.
+    at: [2]LengthPercentage = .{ .{ .percent = 50, .kind = .percentage }, .{ .percent = 50, .kind = .percentage } },
+    at_given: bool = false,
+    /// `inset()`'s rounded corners, top left first.
+    round: [4]Radius = .{ .{}, .{}, .{}, .{} },
+    round_given: bool = false,
+    /// `polygon()`: the points, an x and a y each; `shape()`: where it
+    /// starts, in the first two.
+    point_count: u32 = 0,
+    points: ?[*]const LengthPercentage = null,
+    /// `path()`: its data as written.
+    path: ?[*:0]const u8 = null,
+    command_count: u32 = 0,
+    commands: ?[*]const ShapeCommand = null,
+    /// The picture.
+    image: BackgroundImage = .{},
+};
+
+/// What the boxes are laid out by beyond the flow of blocks and lines:
+/// positioning, floats, tables, flex boxes and their alignment, what
+/// overflows and scrolls, shapes floats wrap around. Not inherited, but
+/// for the fields said to be, which an element takes from its parent.
+/// Since 1.7.
+pub const Layout = extern struct {
+    position: PositionScheme = .static,
+    float: Float = .none,
+    clear: Clear = .none,
+    /// `z-index`: `auto`, or the integer.
+    z_index_auto: bool = true,
+    z_index: i32 = 0,
+    will_change: WillChange = .{},
+    /// Inherited.
+    pointer_events: PointerEvents = .auto,
+
+    table_layout: TableLayout = .auto,
+    /// Inherited, the four.
+    border_collapse: BorderCollapse = .separate,
+    caption_side: CaptionSide = .top,
+    empty_cells: EmptyCells = .show,
+    /// Horizontal and vertical, in pixels.
+    border_spacing: [2]f32 = .{ 0, 0 },
+
+    flex_direction: FlexDirection = .row,
+    flex_wrap: FlexWrap = .nowrap,
+    flex_grow: f32 = 0,
+    flex_shrink: f32 = 1,
+    /// `auto`, `content` or a size as `width` takes.
+    flex_basis: Size = .{},
+    order: i32 = 0,
+    justify_content: Alignment = .{},
+    align_items: Alignment = .{},
+    align_self: Alignment = .{ .kind = .auto },
+    justify_items: Alignment = .{ .kind = .legacy },
+    justify_self: Alignment = .{ .kind = .auto },
+    row_gap: Gap = .{},
+    column_gap: Gap = .{},
+    /// `display: -webkit-box` or `-webkit-inline-box`: a legacy flex
+    /// box, a flex box whose direction `-webkit-box-orient` gives - a
+    /// column when vertical -, or, vertical and with `-webkit-line-clamp`,
+    /// a block (display `flow-root`) whose lines are clamped there.
+    webkit_box: bool = false,
+    webkit_box_orient_vertical: bool = false,
+
+    /// `text-overflow`: one value is the end edge's, in [0]; two the left
+    /// edge's and the right edge's.
+    text_overflow_pair: bool = false,
+    text_overflow: [2]TextOverflow = .{ .{}, .{} },
+    /// `max-lines`: 0 for none; `auto` clamps where the box's height ends
+    /// (with a count, whichever comes first).
+    max_lines: u32 = 0,
+    max_lines_auto: bool = false,
+    /// Inherited.
+    block_ellipsis: BlockEllipsis = .{},
+    @"continue": Continue = .normal,
+    /// `-webkit-line-clamp`: 0 for none.
+    webkit_line_clamp: u32 = 0,
+    /// `overflow-clip-margin`: the box the clip starts from, and how far
+    /// out of it, in pixels.
+    overflow_clip_margin_box: VisualBox = .padding_box,
+    overflow_clip_margin: f32 = 0,
+    scrollbar_width: ScrollbarWidth = .auto,
+    scrollbar_gutter: ScrollbarGutter = .{},
+    /// `scrollbar-color`: the thumb's and the track's, unless auto.
+    /// Inherited.
+    scrollbar_color_auto: bool = true,
+    scrollbar_thumb: Colour = .{},
+    scrollbar_track: Colour = .{},
+
+    shape_outside: ShapeOutside = .{},
+    shape_margin: LengthPercentage = .{},
+    shape_image_threshold: f32 = 0,
+};
+
 /// An element's computed style: the library's, kept until the cascade
 /// is reset or given back. Each group is shared by the elements whose
 /// values in it are the same. `custom`, the custom properties, is the
@@ -1035,4 +1268,6 @@ pub const Style = extern struct {
     shape: *const Shape,
     generated: *const Generated,
     custom: *const Custom,
+    /// Since 1.7.
+    layout: *const Layout,
 };

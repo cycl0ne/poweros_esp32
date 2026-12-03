@@ -140,3 +140,30 @@ css/css-values/using-font-relative-units-in-font-properties.html	ident(	not ever
 # negative lightness at parse (CSS Color 4), so the one color-mix()
 # gives cannot read back as itself.
 css/css-color/parsing/color-computed-powerless.html	computed again	a round trip CSS Color 4 does not allow: lch()'s and oklch()'s L clamped at parse
+
+# Rows 6 and 8, fetched with the layout's reftests (2026-12-03): the
+# two values of `overflow` computed together, and the basic shapes of
+# `shape-outside` and `clip-path` - `path()`, `shape()`, `rect()`,
+# `xywh()` -, which the rows bring.
+css/css-overflow/parsing/overflow-computed.html	computed("overflow",	row 6: overflow's two values computed together
+css/css-shapes/shape-functions/path-function-computed.html	*	row 6: shape-outside's and clip-path's basic shapes
+css/css-shapes/shape-functions/path-function-valid.html	*	row 6: shape-outside's and clip-path's basic shapes
+css/css-shapes/shape-functions/rect-function-computed.html	*	row 6: shape-outside's and clip-path's basic shapes
+css/css-shapes/shape-functions/rect-function-valid.html	*	row 6: shape-outside's and clip-path's basic shapes
+css/css-shapes/shape-functions/shape-function-computed.html	*	row 6: shape-outside's and clip-path's basic shapes
+css/css-shapes/shape-functions/shape-function-valid.html	*	row 6: shape-outside's and clip-path's basic shapes
+
+# Not every browser: the scroll buttons of CSS Overflow 5.
+css/css-overflow/parsing/scroll-buttons-valid.html	*	not every browser: ::scroll-button()
+
+# The layout's properties (css.library 1.7), what they do not take yet.
+css/css-flexbox/parsing/flex-computed.html	cqw	row 13: container units
+css/css-flexbox/balance/flex-flow-valid.html	*	not every browser: flex-wrap: balance
+css/css-flexbox/balance/flex-wrap-computed.html	*	not every browser: flex-wrap: balance
+css/css-flexbox/balance/flex-wrap-valid.html	*	not every browser: flex-wrap: balance
+css/css-flexbox/parsing/flex-basis-stretch-function.html	stretch(	not every browser: stretch()
+css/css-shapes/parsing/shape-outside-half-border-box-valid.html	*	not every browser: half-border-box
+css/css-shapes/shape-outside/values/shape-outside-gradient-computed.html	*	row 8: gradients as pictures
+css/css-shapes/parsing/shape-outside-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/css-shapes/parsing/shape-outside-path-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/css-shapes/parsing/shape-outside-path-invalid.html	path(	row 6: path()'s data checked as it is read

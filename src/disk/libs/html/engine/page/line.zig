@@ -18,14 +18,29 @@
 //! (`Walk`).
 //!
 //! **Breaking.** The text's soft wrap opportunities are Unicode's (UAX
-//! #14, utility's `lineBreaks`, tailored by `line-break` and
-//! `word-break`), none inside text that does not wrap; each inline
-//! block has one before and after it. The content is cut into units at
+//! #14, utility's `lineBreaks`, tailored by `line-break`, `word-break`
+//! and `hyphens`), none inside text that does not wrap; each inline
+//! block has one before and after it. Each is as the text before it
+//! has it, by its own box's style: CSS Text 3 leaves open which box's
+//! decides between two, and the browsers take the one before
+//! (`breaksOf`). The content is cut into units at
 //! them, each measured once through the text seam, and lines are filled
 //! as far as they go: a unit that does not fit goes to the next line
 //! with what follows it, unless nothing before it on the line could be
 //! broken from it, when it overflows. A space at the end of a line hangs
-//! and is not counted.
+//! and is not counted. A soft hyphen is a place a line may break, unless
+//! `hyphens` is `none`; a line broken there ends with a hyphen in the
+//! soft hyphen's style, `hyphenate-character`'s - `auto` is `-`: the
+//! browsers take U+2010 where the font has one, which the Go fonts do
+//! not and Liberation draws as wide -, and breaks there only where the
+//! hyphen leaves it in its room, if it has a place that does. A soft
+//! hyphen nowhere else shows (CSS Text 3's 5.4). A line that overflows
+//! so, with nowhere to break, breaks inside its word where the text lets
+//! a word break (`overflow-wrap: anywhere` or `break-word`, `word-break:
+//! break-word`): after the last cluster that fits whose text lets it, or
+//! after the first where none fits, so a line holds a cluster at least
+//! (`wordBreakOf`); `anywhere`'s breaks count for the least width too,
+//! `break-word`'s do not.
 //!
 //! **A tab**, where white space is kept, is a unit of its own, as wide
 //! as it takes to reach its next stop from where it stands on its line
@@ -48,9 +63,26 @@
 //! line of nothing that takes room - no text, no inline block, no break,
 //! no inline box with margins, borders or paddings - has no height.
 //!
-//! Not yet: bidi, soft hyphens shown, breaking inside a word
-//! (`overflow-wrap`), `text-wrap: balance` and `pretty`, the quirks of
-//! line height.
+//! **`text-wrap-style`**: `balance` and `pretty` break the greedy lines
+//! again where they score better, as Blink breaks them (`wrapStyled`,
+//! `wrap.zig`): `balance` a block's first paragraph of two to six lines
+//! to lines as even as they can be, `pretty` a paragraph's last four
+//! where the last would hold one short word.
+//!
+//! **The first formatted line** (`::first-line`): a block whose boxes
+//! have a style there (`Box.line`, made by `build.zig`) has its content
+//! put in twice - first all of it in those styles, for where that line
+//! ends, then again: up to there in them, the rest in the boxes' own
+//! (`Content.first`). An inline box open across that end is measured
+//! again in its own style for the lines after it (`Later`), and the
+//! first line ends where it ended the first time, inside a word where
+//! that was broken (`first_end`). Its height takes the block's font in
+//! its style there (`root_first`). Neither `balance` nor `pretty` breaks
+//! such a block's lines again, and its least and greatest widths are
+//! those of its own styles.
+//!
+//! Not yet: bidi, a language's own hyphenation (`hyphens: auto` is
+//! `manual`), the quirks of line height.
 
 const std = @import("std");
 const mem = std.mem;
@@ -64,6 +96,8 @@ const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const counters = @import("counters.zig");
 const transform = @import("transform.zig");
+const wrap = @import("wrap.zig");
+const position = @import("position.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -84,6 +118,14 @@ pub const Result = struct {
 };
 
 const none: u32 = std.math.maxInt(u32);
+
+/// An inline box open where the first line's content ended: its
+/// measures and font past that line.
+const Later = struct {
+    item: u32,
+    v: Vertical,
+    face: *const Face,
+};
 
 /// How an item sits on the line: its ascent and descent with their
 /// leading, and its baseline's distance below the block's.
@@ -126,10 +168,37 @@ const Content = struct {
     /// Where in the text the words go on from: after the last forced
     /// break.
     word_start: u32 = 0,
+    /// What the lines show past the text: the hyphens of lines broken at
+    /// soft hyphens, put after it in `Lines.text`.
+    after: List(u8) = .{},
+    /// A word was broken inside to fit (`splitUnit`): its lines are not
+    /// broken again for `text-wrap-style`.
+    split: bool = false,
+    /// Putting in the content of the block's first formatted line: each
+    /// box in its style there (`Box.line`), where it has one - until the
+    /// item `switch_item` is to come and the text has reached
+    /// `switch_at`, where a first putting in of it all in those styles
+    /// found that line to end.
+    first: bool = false,
+    switch_item: u32 = none,
+    switch_at: u32 = 0,
+    /// The first item in the box's own styles, once the first line's
+    /// content is in.
+    switched_item: u32 = none,
+    /// The root inline box's measures on the first line.
+    root_first: Vertical = .{},
+    /// The inline boxes open where the first line's content ended, their
+    /// measures past it in their own styles.
+    later: List(Later) = .{},
+    /// The unit the first line ends before, where it ends inside what
+    /// would not break there: its end found by a first putting in.
+    first_end: u32 = none,
     /// Where in the text a `ς` stands that `lowercase` wrote for a
     /// capital sigma with no letter after it in its box's text: the text
     /// that follows says whether its word ended there (`settleSigma`).
     sigma: ?u32 = null,
+    /// A float is in the content.
+    has_floats: bool = false,
 
     fn deinit(c: *Content) void {
         const m = c.l.memory;
@@ -139,6 +208,76 @@ const Content = struct {
         c.least.deinit(m);
         c.stack.deinit(m);
         c.anchors.deinit(m);
+        c.after.deinit(m);
+        c.later.deinit(m);
+    }
+
+    /// The style a box's content is put in now: its first line's while
+    /// that is being put in.
+    fn styleOf(c: *const Content, b: *const Box) *const css.Style {
+        if (c.first) {
+            if (b.line) |ln| return ln;
+        }
+        return b.style;
+    }
+
+    /// The block's font and its root inline box's measures, in its first
+    /// line's style while that is being put in, and its content put in.
+    fn begin(c: *Content) Error!void {
+        const st = c.styleOf(c.block);
+        c.block_face = try c.l.face(st.font);
+        c.root = verticalOf(c.l, st, c.block_face);
+        c.root_first = c.root;
+        if (c.block.marker) |marker| {
+            if (!c.block.flags.marker_outside) try c.collectOne(marker);
+        }
+        try c.collect(c.block);
+        if (c.first) try c.endFirst();
+    }
+
+    /// The first line's content in: from here on the boxes' own styles,
+    /// the inline boxes open here measured again in theirs, each against
+    /// the one it is in.
+    fn endFirst(c: *Content) Error!void {
+        c.first = false;
+        c.switched_item = @intCast(c.items.len);
+        c.root_first = c.root;
+        c.block_face = try c.l.face(c.block.style.font);
+        c.root = verticalOf(c.l, c.block.style, c.block_face);
+        for (c.stack.items(), 0..) |k, depth| {
+            const b = c.items.items()[k].box;
+            const face = try c.l.face(b.style.font);
+            const parent: Vertical = if (depth == 0) c.root else c.later.items()[depth - 1].v;
+            const parent_face = if (depth == 0) c.block_face else c.later.items()[depth - 1].face;
+            var v = verticalOf(c.l, b.style, face);
+            v.parent = if (depth == 0) none else c.stack.items()[depth - 1];
+            placeVertically(c.l, &v, b.style, &parent, parent_face);
+            try c.later.append(c.l.memory, .{ .item = k, .v = v, .face = face });
+        }
+    }
+
+    /// An inline box open where the first line's content ended, past
+    /// that line: null for any other item.
+    fn laterOf(c: *const Content, item: u32) ?*const Later {
+        for (c.later.items()) |*x| {
+            if (x.item == item) return x;
+        }
+        return null;
+    }
+
+    /// How item `index` sits on a line, the first or a later one.
+    fn verticalAt(c: *const Content, index: u32, first: bool) Vertical {
+        if (index == none) return if (first) c.root_first else c.root;
+        if (!first) {
+            if (c.laterOf(index)) |x| return x.v;
+        }
+        return c.vertical.items()[index];
+    }
+
+    /// Before an item is put in: the first line's content ends here
+    /// where it ended the first time.
+    fn reachSwitch(c: *Content) Error!void {
+        if (c.first and c.items.len >= c.switch_item and c.text.len >= c.switch_at) try c.endFirst();
     }
 
     fn parentIndex(c: *const Content) u32 {
@@ -147,7 +286,9 @@ const Content = struct {
 
     fn parentVertical(c: *const Content) *const Vertical {
         const p = c.parentIndex();
-        return if (p == none) &c.root else &c.vertical.items()[p];
+        if (p == none) return &c.root;
+        if (c.laterOf(p)) |x| return &x.v;
+        return &c.vertical.items()[p];
     }
 
     fn addItem(c: *Content, item: Item, v: Vertical) Error!u32 {
@@ -165,35 +306,42 @@ const Content = struct {
     }
 
     fn collectOne(c: *Content, b: *Box) Error!void {
+        if (b.out != .none) return c.addOut(b);
         switch (b.kind) {
             .text => try c.addText(b),
             .line_break => {
+                try c.reachSwitch();
                 var v = c.textVertical();
                 v.parent = c.parentIndex();
                 const at: u32 = @intCast(c.text.len);
-                _ = try c.addItem(.{ .kind = .line_break, .box = b, .start = at, .end = at }, v);
+                _ = try c.addItem(.{ .kind = .line_break, .box = b, .style = b.style, .start = at, .end = at }, v);
                 c.after_space = true;
                 c.word_start = at;
                 c.sigma = null;
             },
             .@"inline" => {
+                try c.reachSwitch();
                 flow.resolveEdges(c.l, b, c.inner.width);
-                const face = try c.l.face(b.style.font);
-                const parent = c.parentVertical().*;
-                var v = verticalOf(c.l, b.style, face);
-                v.parent = c.parentIndex();
-                placeVertically(c.l, &v, b.style, &parent, c.parentFace());
+                const st = c.styleOf(b);
+                const face = try c.l.face(st.font);
+                const v = try c.boxVertical(st, face);
                 const at: u32 = @intCast(c.text.len);
                 const start = b.margin[left] + b.border[left] + b.padding[left];
-                const index = try c.addItem(.{ .kind = .open, .box = b, .start = at, .end = at, .face = face, .width = start }, v);
+                const index = try c.addItem(.{ .kind = .open, .box = b, .style = st, .start = at, .end = at, .face = face, .width = start }, v);
                 try c.stack.append(c.l.memory, index);
                 try c.collect(b);
                 _ = c.stack.pop();
+                // It ends past the first line in its own style.
+                try c.reachSwitch();
+                const end_style = c.styleOf(b);
+                const end_face = if (end_style == st) face else try c.l.face(end_style.font);
+                const end_v = if (end_style == st) v else try c.boxVertical(end_style, end_face);
                 const end_at: u32 = @intCast(c.text.len);
                 const end = b.margin[right] + b.border[right] + b.padding[right];
-                _ = try c.addItem(.{ .kind = .close, .box = b, .start = end_at, .end = end_at, .face = face, .width = end }, v);
+                _ = try c.addItem(.{ .kind = .close, .box = b, .style = end_style, .start = end_at, .end = end_at, .face = end_face, .width = end }, end_v);
             },
             .inline_block => {
+                try c.reachSwitch();
                 const at: u32 = @intCast(c.text.len);
                 try c.text.appendSlice(c.l.memory, "\u{FFFC}");
                 c.sigma = null;
@@ -210,8 +358,12 @@ const Content = struct {
                     least = width;
                     const outer = b.margin[top] + b.height + b.margin[bottom];
                     // Its baseline: its last line's, else its bottom
-                    // margin edge.
-                    const baseline: i32 = if (b.last_baseline != null and b.style.box.overflow_x == .visible and b.style.box.overflow_y == .visible and !b.flags.replaced) b.margin[top] + b.last_baseline.? else outer;
+                    // margin edge - a flex container's first (CSS Flexbox
+                    // 1's 8.5), whatever its overflow, and a table's its
+                    // first row's (CSS 2's 10.8.1).
+                    const baseline: i32 = if (box_mod.isFlexContainer(b) or b.part == .wrapper)
+                        (if (b.first_baseline) |fb| b.margin[top] + fb else outer)
+                    else if (b.last_baseline != null and b.style.box.overflow_x == .visible and b.style.box.overflow_y == .visible and !b.flags.replaced) b.margin[top] + b.last_baseline.? else outer;
                     v.ascent = baseline;
                     v.descent = outer - baseline;
                     v.font_ascent = v.ascent;
@@ -219,7 +371,7 @@ const Content = struct {
                     const parent = c.parentVertical().*;
                     placeVertically(c.l, &v, b.style, &parent, c.parentFace());
                 }
-                const index = try c.addItem(.{ .kind = .atomic, .box = b, .start = at, .end = @intCast(c.text.len), .width = width }, v);
+                const index = try c.addItem(.{ .kind = .atomic, .box = b, .style = b.style, .start = at, .end = @intCast(c.text.len), .width = width }, v);
                 c.least.items()[index] = least;
                 c.after_space = false;
             },
@@ -227,11 +379,47 @@ const Content = struct {
         }
     }
 
+    /// A box out of the flow where it stands: an item that takes no
+    /// room. A float is laid out here, as wide as its content asks in
+    /// the block's room - for the least and greatest widths, its own
+    /// are kept: the least as the item's least, the greatest as its
+    /// width -; one positioned absolutely once its containing block is.
+    /// White space collapses across it.
+    fn addOut(c: *Content, b: *Box) Error!void {
+        try c.reachSwitch();
+        const at: u32 = @intCast(c.text.len);
+        var width: i32 = 0;
+        var least: i32 = 0;
+        if (b.out.floats()) {
+            c.has_floats = true;
+            if (c.sizing) {
+                const s = try flow.contributionOf(c.l, b);
+                width = s.max;
+                least = s.min;
+            } else {
+                try flow.layoutAtomic(c.l, b, c.inner);
+            }
+        }
+        const index = try c.addItem(.{ .kind = .out, .box = b, .style = b.style, .start = at, .end = at, .width = width }, .{ .parent = c.parentIndex() });
+        c.least.items()[index] = least;
+    }
+
+    /// An inline box's measures in `st`, placed against the box it is in.
+    fn boxVertical(c: *const Content, st: *const css.Style, face: *const Face) Error!Vertical {
+        const parent = c.parentVertical().*;
+        var v = verticalOf(c.l, st, face);
+        v.parent = c.parentIndex();
+        placeVertically(c.l, &v, st, &parent, c.parentFace());
+        return v;
+    }
+
     /// The font of the inline box things are put in now: the block's
     /// for its root inline box.
     fn parentFace(c: *const Content) *const Face {
         const p = c.parentIndex();
-        return if (p == none) c.block_face else c.items.items()[p].face.?;
+        if (p == none) return c.block_face;
+        if (c.laterOf(p)) |x| return x.face;
+        return c.items.items()[p].face.?;
     }
 
     /// How text in the innermost open box sits: on that box's baseline.
@@ -245,23 +433,43 @@ const Content = struct {
     /// between two runs.
     fn addText(c: *Content, b: *Box) Error!void {
         const m = c.l.memory;
-        const face = try c.l.face(b.style.font);
+        var st = c.styleOf(b);
+        var face = try c.l.face(st.font);
         const collapse = b.style.text.white_space_collapse;
-        const t = b.style.text.text_transform;
-        const transforming = transform.active(t);
+        var t = st.text.text_transform;
+        var transforming = transform.active(t);
         var v = c.textVertical();
         v.parent = c.parentIndex();
         var start: u32 = @intCast(c.text.len);
-        var run = Run{ .source = 0, .after_space = c.after_space };
+        var run = Run{ .source = b.text_from, .after_space = c.after_space };
         const text = b.text;
-        c.settleSigma(text);
+        c.settleSigma(text[b.text_from..]);
         // The letters `capitalize` puts in title case, in order.
         var capitals: List(u32) = .{};
         defer capitals.deinit(m);
         if (t.kind == .capitalize) try transform.capitals(m, c.text.items()[c.word_start..], text, &capitals);
         var next_capital: usize = 0;
-        var i: usize = 0;
+        while (next_capital < capitals.len and capitals.items()[next_capital] < b.text_from) next_capital += 1;
+        var i: usize = b.text_from;
         while (i < text.len) {
+            if (c.first and c.items.len == c.switch_item and c.text.len >= c.switch_at) {
+                // The first line ends here: the rest in the box's own
+                // style.
+                try c.endRun(b, st, face, v, start, run);
+                try c.endFirst();
+                st = b.style;
+                face = try c.l.face(st.font);
+                t = st.text.text_transform;
+                transforming = transform.active(t);
+                v = c.textVertical();
+                v.parent = c.parentIndex();
+                start = @intCast(c.text.len);
+                run = .{ .source = @intCast(i), .after_space = c.after_space };
+                capitals.len = 0;
+                next_capital = 0;
+                if (t.kind == .capitalize) try transform.capitals(m, c.text.items()[c.word_start..], text, &capitals);
+                while (next_capital < capitals.len and capitals.items()[next_capital] < i) next_capital += 1;
+            }
             const ch = text[i];
             if (!isSpace(ch)) {
                 c.after_space = false;
@@ -293,9 +501,9 @@ const Content = struct {
                     if (ch == '\n') {
                         // The spaces before a kept break go.
                         while (c.text.len > start and c.text.items()[c.text.len - 1] == ' ') c.text.len -= 1;
-                        try c.endRun(b, face, v, start, run);
+                        try c.endRun(b, st, face, v, start, run);
                         const at: u32 = @intCast(c.text.len);
-                        _ = try c.addItem(.{ .kind = .line_break, .box = b, .start = at, .end = at }, v);
+                        _ = try c.addItem(.{ .kind = .line_break, .box = b, .style = st, .start = at, .end = at }, v);
                         start = at;
                         c.word_start = at;
                         c.after_space = true;
@@ -308,9 +516,9 @@ const Content = struct {
                 },
                 .preserve, .break_spaces => {
                     if (ch == '\n') {
-                        try c.endRun(b, face, v, start, run);
+                        try c.endRun(b, st, face, v, start, run);
                         const at: u32 = @intCast(c.text.len);
-                        _ = try c.addItem(.{ .kind = .line_break, .box = b, .start = at, .end = at }, v);
+                        _ = try c.addItem(.{ .kind = .line_break, .box = b, .style = st, .start = at, .end = at }, v);
                         start = at;
                         c.word_start = at;
                         c.after_space = false;
@@ -326,7 +534,30 @@ const Content = struct {
                 },
             }
         }
-        try c.endRun(b, face, v, start, run);
+        try c.endRun(b, st, face, v, start, run);
+    }
+
+    /// For the least width: a text unit `u` whose clusters may each end a
+    /// line (`overflow-wrap: anywhere`), after a run `run` wide that
+    /// nothing ends before it. The widest piece goes into `least`; the
+    /// answer is the run after it, its spaces.
+    fn leastOfClusters(c: *Content, u: Unit, run: i32, least: *i32) i32 {
+        const l = c.l;
+        const text = c.text.items();
+        const item = c.items.items()[u.item];
+        const face = item.face.?;
+        const spacing = spacingOf(l, item.style);
+        var word_end = u.end;
+        while (word_end > u.start and text[word_end - 1] == ' ') word_end -= 1;
+        var before = run;
+        var at: usize = u.start;
+        while (at < word_end) {
+            const next = unicode.clusterEnd(text[0..word_end], at);
+            least.* = @max(least.*, before + l.fonts.width(face.font, text[at..next], spacing));
+            before = 0;
+            at = next;
+        }
+        return if (word_end == u.start) run + u.hang else u.hang;
     }
 
     /// What a box's `text` begins with decides of a `ς` before it
@@ -377,10 +608,10 @@ const Content = struct {
     /// Where a run began in its box's text, and the collapsing then.
     const Run = struct { source: u32, after_space: bool };
 
-    fn endRun(c: *Content, b: *Box, face: *const Face, v: Vertical, start: u32, run: Run) Error!void {
+    fn endRun(c: *Content, b: *Box, st: *const css.Style, face: *const Face, v: Vertical, start: u32, run: Run) Error!void {
         const end: u32 = @intCast(c.text.len);
         if (end == start) return;
-        _ = try c.addItem(.{ .kind = .text, .box = b, .start = start, .end = end, .face = face, .source = run.source, .after_space = run.after_space }, v);
+        _ = try c.addItem(.{ .kind = .text, .box = b, .style = st, .start = start, .end = end, .face = face, .source = run.source, .after_space = run.after_space }, v);
     }
 };
 
@@ -427,7 +658,7 @@ pub const Walk = struct {
         }
         return .{
             .src = item.box.text,
-            .collapse = item.box.style.text.white_space_collapse,
+            .collapse = item.style.text.white_space_collapse,
             .anchors = anchors[low..],
             .end = item.end,
             .i = item.source,
@@ -519,13 +750,14 @@ pub fn lineHeight(style: *const css.Style, face: *const Face) i32 {
 }
 
 /// A box's ascent and descent with its leading, half above and half
-/// below, the half above rounded towards zero, as Blink splits it.
+/// below, the half above down to a whole pixel, as Blink splits it
+/// (`CalculateLeadingSpace`).
 fn verticalOf(l: *Layout, style: *const css.Style, face: *const Face) Vertical {
     _ = l;
     const a = face.metrics.ascent;
     const d = face.metrics.descent;
     const lead = lineHeight(style, face) - (a + d);
-    const above = @divTrunc(lead, 2);
+    const above = @divFloor(@divTrunc(lead, 2), seam.unit) * seam.unit;
     return .{ .ascent = a + above, .descent = d + (lead - above), .font_ascent = a, .font_descent = d };
 }
 
@@ -563,13 +795,36 @@ const Unit = struct {
     least: i32 = 0,
     /// What hangs at its end if a line breaks after it: its spaces.
     hang: i32 = 0,
+    /// Those spaces are kept (`pre-wrap`, `pre`): at the end of a line
+    /// not broken they hang only where it would overflow, and count in
+    /// its greatest width (CSS Text 3's 4.1.3).
+    kept: bool = false,
     /// A line may break before it.
     break_before: bool = false,
     forced: bool = false,
     /// A tab kept: its width is where it stands on its line makes it
     /// (`widthAt`), and `width`, `least` and `hang` are not read.
     tab: ?Tab = null,
+    /// What a line that ends after it adds: the hyphen it ends with,
+    /// where its text ends with a soft hyphen - or the text before a box
+    /// it closes.
+    hyphen: i32 = 0,
+    /// An inline box's start or end: what hangs before it at a line's
+    /// end hangs past it (`hangAfter`). A box out of the flow too.
+    edge: bool = false,
+    /// A float's: placed, or put off to below its line, as its line was
+    /// broken (`layoutAround`).
+    placed: bool = false,
 };
+
+/// The soft hyphen, U+00AD, in UTF-8.
+const soft_hyphen = "\u{AD}";
+
+/// The hyphen a line broken at a soft hyphen in `style` ends with:
+/// `hyphenate-character`'s, `-` for `auto`.
+fn hyphenOf(style: *const css.Style) []const u8 {
+    return if (style.text.hyphenate_character) |h| mem.span(h) else "-";
+}
 
 /// A tab where white space is kept (CSS Text 3's 4.2): as wide as it
 /// takes to reach the next of its stops, every `size` from the start of
@@ -611,8 +866,11 @@ fn widthAt(u: Unit, x: i32) i32 {
 
 /// What hangs at the end of a line that ends with `u`, `width` wide,
 /// where `before` hung at the end of the unit before: a tab, and spaces
-/// with nothing else in their unit, hang with what hung before them.
+/// with nothing else in their unit, hang with what hung before them;
+/// past an inline box's start or end, its padding, border and margin
+/// counted, what hung before it hangs still.
 fn hangAfter(u: Unit, width: i32, before: i32) i32 {
+    if (u.edge) return before;
     if (u.tab) |t| return if (t.hangs) before + width else 0;
     if (u.hang > 0 and u.hang == u.width) return before + u.hang;
     return u.hang;
@@ -625,6 +883,67 @@ fn spacingOf(l: *Layout, style: *const css.Style) seam.Spacing {
         .letter = if (t.letter_spacing.normal) 0 else l.length(t.letter_spacing.value, size),
         .word = l.length(t.word_spacing, size),
     };
+}
+
+/// The soft wrap opportunities of the block's text, in order: each where
+/// the text item the character before it is in lets it break, by its
+/// box's `line-break`, `word-break` and `hyphens` - the block's for an
+/// inline block's character. Unicode's rules read the whole text in each
+/// tailoring the items ask for, one in most blocks.
+fn breaksOf(c: *Content, breaks: *List(u32)) Error!void {
+    const m = c.l.memory;
+    const text = c.text.items();
+    const items = c.items.items();
+    // The tailorings asked for, the block's first.
+    var tailorings: [tailoring_count]unicode.LineTailoring = undefined;
+    tailorings[0] = tailoringOf(c.block.style);
+    var count: usize = 1;
+    for (items) |item| {
+        if (item.kind == .text) _ = tailoringIndex(&tailorings, &count, tailoringOf(item.style));
+    }
+    if (count == 1) {
+        var it = unicode.lineBreaks(text, tailorings[0]);
+        while (it.next()) |br| {
+            if (br.at >= text.len) break;
+            try breaks.append(m, @intCast(br.at));
+        }
+        return;
+    }
+    // Whose tailoring each byte's character has.
+    const which = m.alloc(u8, text.len) orelse return error.OutOfMemory;
+    defer m.free(u8, which);
+    @memset(which, 0);
+    for (items) |item| {
+        if (item.kind == .text) @memset(which[item.start..item.end], tailoringIndex(&tailorings, &count, tailoringOf(item.style)));
+    }
+    const allowed = m.alloc(bool, text.len) orelse return error.OutOfMemory;
+    defer m.free(bool, allowed);
+    @memset(allowed, false);
+    for (tailorings[0..count], 0..) |t, index| {
+        var it = unicode.lineBreaks(text, t);
+        while (it.next()) |br| {
+            if (br.at >= text.len) break;
+            if (br.at > 0 and which[br.at - 1] == index) allowed[br.at] = true;
+        }
+    }
+    for (allowed, 0..) |yes, at| {
+        if (yes) try breaks.append(m, @intCast(at));
+    }
+}
+
+/// As many line break tailorings as there are: each strictness with each
+/// `word-break`, soft hyphens breaking or not.
+const tailoring_count = @typeInfo(@FieldType(unicode.LineTailoring, "strictness")).@"enum".fields.len *
+    @typeInfo(@FieldType(unicode.LineTailoring, "word_break")).@"enum".fields.len * 2;
+
+/// Where `t` is in `list`, put at its end if it is not yet there.
+fn tailoringIndex(list: *[tailoring_count]unicode.LineTailoring, count: *usize, t: unicode.LineTailoring) u8 {
+    for (list[0..count.*], 0..) |known, i| {
+        if (std.meta.eql(known, t)) return @intCast(i);
+    }
+    list[count.*] = t;
+    count.* += 1;
+    return @intCast(count.* - 1);
 }
 
 fn tailoringOf(style: *const css.Style) unicode.LineTailoring {
@@ -650,6 +969,19 @@ fn wraps(style: *const css.Style) bool {
     return style.text.text_wrap_mode == .wrap;
 }
 
+/// How text in `style` lets a word break where a line has nowhere else
+/// to: `overflow-wrap`, and `word-break: break-word`, which is
+/// `anywhere`; not at all where the text does not wrap.
+const WordBreaking = enum { no, break_word, anywhere };
+
+fn wordBreakingOf(style: *const css.Style) WordBreaking {
+    const t = style.text;
+    if (!wraps(style)) return .no;
+    if (t.word_break == .break_word or t.overflow_wrap == .anywhere) return .anywhere;
+    if (t.overflow_wrap == .break_word) return .break_word;
+    return .no;
+}
+
 /// The content cut into units, each measured.
 fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
     const l = c.l;
@@ -658,11 +990,7 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
     // The soft wrap opportunities, in order.
     var breaks: List(u32) = .{};
     defer breaks.deinit(m);
-    var it = unicode.lineBreaks(text, tailoringOf(c.block.style));
-    while (it.next()) |br| {
-        if (br.at >= text.len) break;
-        try breaks.append(m, @intCast(br.at));
-    }
+    try breaksOf(c, &breaks);
     // Those inside text that does not wrap dropped: a line may break
     // between two characters only where both may wrap - an inline
     // block's by the box it is in.
@@ -672,18 +1000,22 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
     @memset(may_wrap, wraps(c.block.style));
     for (items, 0..) |item, index| {
         const style = switch (item.kind) {
-            .text => item.box.style,
+            .text => item.style,
             .atomic => blk: {
                 const parent = c.vertical.items()[index].parent;
-                break :blk if (parent == none) c.block.style else items[parent].box.style;
+                break :blk if (parent == none) c.block.style else items[parent].style;
             },
             else => continue,
         };
         @memset(may_wrap[item.start..item.end], wraps(style));
     }
+    // A wrap opportunity after a space is the space's box's to give
+    // (CSS Text 3's 5.1): before a box that does not wrap too. One between
+    // two letters is theirs both.
     var kept: usize = 0;
     for (breaks.items()) |at| {
-        if (at == 0 or !may_wrap[at - 1] or !may_wrap[at]) continue;
+        if (at == 0 or !may_wrap[at - 1]) continue;
+        if (!may_wrap[at] and !vanishes(text[at - 1])) continue;
         breaks.items()[kept] = at;
         kept += 1;
     }
@@ -697,7 +1029,7 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
         const i: u32 = @intCast(index);
         switch (item.kind) {
             .open, .atomic => {
-                var u = Unit{ .item = i, .start = item.start, .end = item.end, .width = item.width, .least = c.least.items()[index] };
+                var u = Unit{ .item = i, .start = item.start, .end = item.end, .width = item.width, .least = c.least.items()[index], .edge = item.kind == .open };
                 while (next_break < breaks.len and breaks.items()[next_break] < item.start) next_break += 1;
                 if (next_break < breaks.len and breaks.items()[next_break] == item.start and claimed != item.start) {
                     u.break_before = true;
@@ -716,14 +1048,18 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                 force_next = item.kind == .atomic and may_wrap[item.start];
                 try units.append(m, u);
             },
-            .close => try units.append(m, .{ .item = i, .start = item.start, .end = item.end, .width = item.width, .least = item.width }),
+            // A line that ends after a box closed on a soft hyphen ends
+            // with its hyphen still.
+            .close => try units.append(m, .{ .item = i, .start = item.start, .end = item.end, .width = item.width, .least = item.width, .hyphen = if (units.len > 0) units.items()[units.len - 1].hyphen else 0, .edge = true }),
             .line_break => {
                 force_next = false;
                 try units.append(m, .{ .item = i, .start = item.start, .end = item.end, .forced = true });
             },
+            // Taking no room, and no place a line breaks.
+            .out => try units.append(m, .{ .item = i, .start = item.start, .end = item.end, .least = c.least.items()[index], .edge = true }),
             .text => {
                 const face = item.face.?;
-                const spacing = spacingOf(l, item.box.style);
+                const spacing = spacingOf(l, item.style);
                 var tab: ?Tab = null;
                 var at = item.start;
                 while (at < item.end) {
@@ -744,7 +1080,7 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                     if (n < breaks.len and breaks.items()[n] < end) end = breaks.items()[n];
                     // A tab kept is a unit of its own.
                     if (text[at] == '\t') {
-                        if (tab == null) tab = tabOf(c, item.box.style, face);
+                        if (tab == null) tab = tabOf(c, item.style, face);
                         u.end = at + 1;
                         u.tab = tab;
                         try units.append(m, u);
@@ -755,15 +1091,19 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                     u.end = end;
                     // Its trailing spaces hang.
                     var word_end = end;
-                    const hangs = item.box.style.text.white_space_collapse != .break_spaces;
+                    const hangs = item.style.text.white_space_collapse != .break_spaces;
                     if (hangs) {
                         while (word_end > at and text[word_end - 1] == ' ') word_end -= 1;
                     }
                     const spaces: i32 = @intCast(end - word_end);
                     const word = l.fonts.width(face.font, text[at..word_end], spacing);
                     u.hang = spaces * (face.metrics.space + spacing.letter + spacing.word);
+                    u.kept = item.style.text.white_space_collapse == .preserve;
                     u.width = word + u.hang;
                     u.least = u.width;
+                    if (item.style.text.hyphens != .none and mem.endsWith(u8, text[at..end], soft_hyphen)) {
+                        u.hyphen = l.fonts.width(face.font, hyphenOf(item.style), spacing);
+                    }
                     try units.append(m, u);
                     at = end;
                 }
@@ -788,7 +1128,27 @@ const Indent = struct {
     }
 };
 
-fn breakLines(units: []const Unit, available: i32, indent: Indent, spans: *List(Span), l: *Layout) Error!void {
+/// Where a line that ends at the forced break `units[i]` ends: past the
+/// ends of the boxes closed right after it, which Blink keeps on it -
+/// no box goes on to the next line with nothing of it there.
+fn pastForced(c: *const Content, units: []const Unit, i: u32) u32 {
+    const items = c.items.items();
+    var e = i + 1;
+    while (e < units.len and items[units[e].item].kind == .close) e += 1;
+    return e;
+}
+
+/// Whether the line that ends before `units[end]` ends at a forced
+/// break, the ends of boxes after it or not.
+fn endsForced(c: *const Content, units: []const Unit, end: u32) bool {
+    const items = c.items.items();
+    var k = end;
+    while (k > 0 and items[units[k - 1].item].kind == .close) k -= 1;
+    return k > 0 and units[k - 1].forced;
+}
+
+fn breakLines(c: *Content, units: *List(Unit), available: i32, indent: Indent, spans: *List(Span)) Error!void {
+    const l = c.l;
     var line_start: u32 = 0;
     var first = true;
     var line_indent = indent.of(true);
@@ -798,14 +1158,27 @@ fn breakLines(units: []const Unit, available: i32, indent: Indent, spans: *List(
     var candidate: u32 = none;
     var i: u32 = 0;
     while (i < units.len) : (i += 1) {
-        const u = units[i];
-        if (i > line_start and u.break_before) candidate = i;
+        if (i == c.first_end and line_start == 0 and i > 0) {
+            // The first line ends where its content in its own styles
+            // ended it.
+            try spans.append(l.memory, .{ .first = 0, .end = i, .indent = line_indent });
+            line_start = i;
+            first = false;
+            line_indent = indent.of(false);
+            x = line_indent;
+            hang = 0;
+            candidate = none;
+        }
+        const u = units.items()[i];
+        if (i > line_start and u.break_before and takes(units.items(), i, x - hang, available, candidate, line_start)) candidate = i;
         const w = widthAt(u, x);
         x += w;
         hang = hangAfter(u, w, hang);
         if (u.forced) {
-            try spans.append(l.memory, .{ .first = line_start, .end = i + 1, .indent = line_indent });
-            line_start = i + 1;
+            const end = pastForced(c, units.items(), i);
+            try spans.append(l.memory, .{ .first = line_start, .end = end, .indent = line_indent });
+            line_start = end;
+            i = end - 1;
             first = indent.each_line;
             line_indent = indent.of(first);
             x = line_indent;
@@ -825,26 +1198,327 @@ fn breakLines(units: []const Unit, available: i32, indent: Indent, spans: *List(
             hang = 0;
             var j = line_start;
             while (j <= i) : (j += 1) {
-                if (j > line_start and units[j].break_before) candidate = j;
-                const wj = widthAt(units[j], x);
+                const uj = units.items()[j];
+                if (j > line_start and uj.break_before and takes(units.items(), j, x - hang, available, candidate, line_start)) candidate = j;
+                const wj = widthAt(uj, x);
                 x += wj;
-                hang = hangAfter(units[j], wj, hang);
+                hang = hangAfter(uj, wj, hang);
             }
+        }
+        // Too wide still, with nowhere to break: inside a word, where its
+        // text lets it break.
+        if (x - hang > available) {
+            const b = try wordBreakOf(c, units.items()[0 .. i + 1], line_start, line_indent, available) orelse continue;
+            if (b.at < units.items()[b.unit].end) try splitUnit(c, units, b);
+            const end = b.unit + 1;
+            try spans.append(l.memory, .{ .first = line_start, .end = end, .indent = line_indent });
+            line_start = end;
+            first = false;
+            line_indent = indent.of(false);
+            candidate = none;
+            x = line_indent;
+            hang = 0;
+            // On from the rest of the word, on the next line.
+            i = end - 1;
         }
     }
     if (line_start < units.len) try spans.append(l.memory, .{ .first = line_start, .end = @intCast(units.len), .indent = line_indent });
 }
 
-/// A block's inline content laid out in lines `width` wide.
-pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error!Result {
-    var c = Content{ .l = l, .block = block, .inner = inner };
-    defer c.deinit();
-    c.block_face = try l.face(block.style.font);
-    c.root = verticalOf(l, block.style, c.block_face);
-    if (block.marker) |marker| {
-        if (!block.flags.marker_outside) try c.collectOne(marker);
+/// Whether a line breaks before unit `i` rather than where it would
+/// have, `used` wide up to it: unless the hyphen a soft hyphen before it
+/// shows there takes it past its room, and it has another place.
+fn takes(units: []const Unit, i: u32, used: i32, available: i32, candidate: u32, line_start: u32) bool {
+    const hyphen = units[i - 1].hyphen;
+    if (hyphen == 0 or used + hyphen <= available) return true;
+    return candidate == none or candidate <= line_start;
+}
+
+/// A place inside a word a line may break at: the end of a cluster of
+/// unit `unit`'s, at `at` in the text, the unit `width` wide up to it.
+const WordBreak = struct {
+    unit: u32,
+    at: u32,
+    width: i32,
+};
+
+/// Where a line from unit `line_start`, overflowing its room with
+/// nowhere to break, breaks inside a word: after the last cluster that
+/// fits of text that lets a word break - so that the place is the end of
+/// a unit when all of it fits -, or after the first of them where none
+/// fits. Null where no text on the line lets a word break.
+fn wordBreakOf(c: *Content, units: []const Unit, line_start: u32, line_indent: i32, available: i32) Error!?WordBreak {
+    const l = c.l;
+    const text = c.text.items();
+    const items = c.items.items();
+    var last: ?WordBreak = null;
+    var first: ?WordBreak = null;
+    var x = line_indent;
+    var j = line_start;
+    while (j < units.len) : (j += 1) {
+        const u = units[j];
+        const w = widthAt(u, x);
+        const start_x = x;
+        x += w;
+        const item = items[u.item];
+        if (item.kind != .text or u.tab != null or wordBreakingOf(item.style) == .no) continue;
+        // Its clusters, up to the spaces at its end.
+        var word_end = u.end;
+        while (word_end > u.start and text[word_end - 1] == ' ') word_end -= 1;
+        if (word_end == u.start) continue;
+        const face = item.face.?;
+        const spacing = spacingOf(l, item.style);
+        if (first == null) {
+            const at: u32 = @intCast(unicode.clusterEnd(text[0..word_end], u.start));
+            first = if (at == word_end)
+                .{ .unit = j, .at = u.end, .width = w }
+            else
+                .{ .unit = j, .at = at, .width = l.fonts.width(face.font, text[u.start..at], spacing) };
+        }
+        if (start_x + w - u.hang <= available) {
+            last = .{ .unit = j, .at = u.end, .width = w };
+            continue;
+        }
+        // The last of its clusters that fits, found by halves; nothing
+        // after it fits.
+        var ends: List(u32) = .{};
+        defer ends.deinit(l.memory);
+        var at: usize = u.start;
+        while (at < word_end) {
+            at = unicode.clusterEnd(text[0..word_end], at);
+            try ends.append(l.memory, @intCast(at));
+        }
+        var low: usize = 0;
+        var high: usize = ends.len;
+        var fitted: i32 = 0;
+        while (low < high) {
+            const middle = low + (high - low) / 2;
+            const width = l.fonts.width(face.font, text[u.start..ends.items()[middle]], spacing);
+            if (start_x + width <= available) {
+                low = middle + 1;
+                fitted = width;
+            } else {
+                high = middle;
+            }
+        }
+        if (low > 0) last = .{ .unit = j, .at = ends.items()[low - 1], .width = fitted };
+        break;
     }
-    try c.collect(block);
+    return last orelse first;
+}
+
+/// The unit a word breaks inside cut there (`b`): the part before ends
+/// its line, the rest - with the spaces after the word - begins the
+/// next.
+fn splitUnit(c: *Content, units: *List(Unit), b: WordBreak) Error!void {
+    const l = c.l;
+    const text = c.text.items();
+    const u = units.items()[b.unit];
+    const item = c.items.items()[u.item];
+    var word_end = u.end;
+    while (word_end > b.at and text[word_end - 1] == ' ') word_end -= 1;
+    var rest = u;
+    rest.start = b.at;
+    rest.break_before = true;
+    rest.width = l.fonts.width(item.face.?.font, text[b.at..word_end], spacingOf(l, item.style)) + u.hang;
+    rest.least = rest.width;
+    var before = u;
+    before.end = b.at;
+    before.width = b.width;
+    before.least = b.width;
+    before.hang = 0;
+    units.items()[b.unit] = before;
+    try units.insert(l.memory, b.unit + 1, rest);
+    c.split = true;
+}
+
+/// `text-wrap-style`'s `balance` and `pretty`: the greedy lines of
+/// `spans` broken again where they score better (`wrap.zig`), as Blink
+/// breaks them. A paragraph runs to a forced break. For `pretty` its
+/// last four lines, where the last is one word shorter than a third of
+/// its room, or the two before it end with hyphens. For `balance` the
+/// block's first paragraph, of two to six lines; where too few places
+/// to break at give no score and the block has no forced break, its
+/// lines are broken in the narrowest room, to a pixel, that keeps them
+/// as many (`bisect`).
+fn wrapStyled(c: *Content, units: *List(Unit), spans: *List(Span), width: i32, indent: Indent) Error!void {
+    const style = c.block.style;
+    const how = style.text.text_wrap_style;
+    if (how != .balance and how != .pretty) return;
+    if (!wraps(style) or c.split) return;
+    // A block whose lines are clamped keeps them greedy, as Blink does,
+    // where the clamp cuts them; where they all fit in it, nothing is
+    // cut, and they are broken as any are.
+    if (flow.clampOf(style)) |most_lines| {
+        if (spans.len > most_lines) return;
+    }
+    var first: usize = 0;
+    var line: usize = 0;
+    while (line < spans.len) : (line += 1) {
+        const all = spans.items();
+        const ends = line + 1 == all.len or endsForced(c, units.items(), all[line].end);
+        if (!ends) continue;
+        const count = line + 1 - first;
+        if (how == .pretty) {
+            const from = line + 1 - @min(count, wrap.most_optimal);
+            if (shouldPretty(units.items(), all[from .. line + 1], width)) _ = try rebreak(c, units.items(), all[from .. line + 1], width, .pretty);
+        } else {
+            if (count >= 2 and count <= wrap.most_balanced and !try rebreak(c, units.items(), all[first .. line + 1], width, .balance)) {
+                if (!hasForced(units.items())) try bisect(c, units, spans, width, indent, count);
+            }
+            return;
+        }
+        first = line + 1;
+    }
+}
+
+/// Whether `pretty` scores the last lines of a paragraph: the last is
+/// a single word shorter than a third of its room, or the two before it
+/// end with hyphens (Blink's `ShouldOptimize`).
+fn shouldPretty(units: []const Unit, lines: []const Span, width: i32) bool {
+    if (lines.len < 2) return false;
+    const last = lines[lines.len - 1];
+    var x: i32 = last.indent;
+    var hang: i32 = 0;
+    var inside = false;
+    for (units[last.first..last.end], last.first..) |u, i| {
+        if (i > last.first and u.break_before) inside = true;
+        const w = widthAt(u, x);
+        x += w;
+        hang = hangAfter(u, w, hang);
+    }
+    const used = x - last.indent - hang;
+    if (!inside and used * 3 < width - last.indent) return true;
+    if (lines.len >= 3) {
+        const a = lines[lines.len - 2];
+        const b = lines[lines.len - 3];
+        if (units[a.end - 1].hyphen > 0 and units[b.end - 1].hyphen > 0) return true;
+    }
+    return false;
+}
+
+fn hasForced(units: []const Unit) bool {
+    for (units) |u| {
+        if (u.forced) return true;
+    }
+    return false;
+}
+
+fn px(value: i32) f32 {
+    return @as(f32, @floatFromInt(value)) / @as(f32, @floatFromInt(seam.unit));
+}
+
+/// The lines `lines` of one paragraph broken again where `wrap` scores
+/// them best, in place; false where it found nothing better. The places
+/// are where its lines could break, along it as if it were one line; a
+/// tab's width is where it stands, which that cannot know, so a
+/// paragraph with tabs keeps its lines.
+fn rebreak(c: *Content, units: []const Unit, lines: []Span, width: i32, mode: wrap.Mode) Error!bool {
+    const m = c.l.memory;
+    const from = lines[0].first;
+    const to = lines[lines.len - 1].end;
+    for (units[from..to]) |u| {
+        if (u.tab != null) return false;
+    }
+    const most = to - from + 1;
+    const candidates = m.alloc(wrap.Candidate, most) orelse return error.OutOfMemory;
+    defer m.free(wrap.Candidate, candidates);
+    const where = m.alloc(u32, most) orelse return error.OutOfMemory;
+    defer m.free(u32, where);
+    const rooms = m.alloc(f32, lines.len) orelse return error.OutOfMemory;
+    defer m.free(f32, rooms);
+    for (lines, rooms) |line, *room| room.* = px(width - line.indent);
+    const style = c.block.style;
+    const options = wrap.Options{
+        .mode = mode,
+        .justified = style.text.text_align == .justify,
+        .font_size = style.font.size,
+        .width = px(width),
+        .rooms = rooms,
+    };
+    const hyphen_penalty = wrap.hyphenPenalty(options);
+    candidates[0] = .{ .no_break = 0, .if_break = 0 };
+    where[0] = from;
+    var count: usize = 1;
+    var x: i32 = 0;
+    var hang: i32 = 0;
+    for (units[from..to], from..) |u, i| {
+        if (i > from and u.break_before) {
+            const hyphen = units[i - 1].hyphen;
+            candidates[count] = .{
+                .no_break = px(x),
+                .if_break = px(x - hang + hyphen),
+                .penalty = if (hyphen > 0) hyphen_penalty else 0,
+                .hyphenated = hyphen > 0,
+            };
+            where[count] = @intCast(i);
+            count += 1;
+        }
+        x += u.width;
+        hang = hangAfter(u, u.width, hang);
+    }
+    candidates[count] = .{ .no_break = px(x), .if_break = px(x - hang) };
+    where[count] = to;
+    count += 1;
+    const ends = m.alloc(u32, lines.len) orelse return error.OutOfMemory;
+    defer m.free(u32, ends);
+    if (!try wrap.optimize(m, candidates[0..count], options, lines.len, ends)) return false;
+    var start = from;
+    for (lines, ends) |*line, end| {
+        line.first = start;
+        line.end = where[end];
+        start = line.end;
+    }
+    return true;
+}
+
+/// Blink's other way to `balance`: the narrowest room, to a pixel, in
+/// which the block's `count` lines stay as many, sought by halves from
+/// four fifths of their mean width up; the lines broken there, laid out
+/// in the whole room still.
+fn bisect(c: *Content, units: *List(Unit), spans: *List(Span), width: i32, indent: Indent, count: usize) Error!void {
+    const m = c.l.memory;
+    var sum: i32 = 0;
+    for (spans.items()) |line| {
+        var x: i32 = line.indent;
+        var hang: i32 = 0;
+        for (units.items()[line.first..line.end]) |u| {
+            const w = widthAt(u, x);
+            x += w;
+            hang = hangAfter(u, w, hang);
+        }
+        sum += x - line.indent - hang;
+    }
+    var lower: i32 = @divTrunc(@divTrunc(sum, @as(i32, @intCast(count))) * 8 + 5, 10);
+    var upper: i32 = width;
+    var trial: List(Span) = .{};
+    defer trial.deinit(m);
+    var copy: List(Unit) = .{};
+    defer copy.deinit(m);
+    while (lower + seam.unit < upper) {
+        const middle = @divTrunc(upper + lower, 2);
+        copy.len = 0;
+        try copy.appendSlice(m, units.items());
+        trial.len = 0;
+        const was = c.split;
+        try breakLines(c, &copy, middle, indent, &trial);
+        c.split = was;
+        if (trial.len <= count) upper = middle else lower = middle;
+    }
+    if (upper >= width) return;
+    spans.len = 0;
+    try breakLines(c, units, upper, indent, spans);
+}
+
+/// A block's inline content laid out in lines `width` wide: beside the
+/// floats of its formatting context where they reach its lines, or
+/// where floats are in it (`layoutAround`).
+pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error!Result {
+    const styled_first = block.line != null;
+    var c = Content{ .l = l, .block = block, .inner = inner, .first = styled_first };
+    defer c.deinit();
+    const floats_mark = l.bfc.mark();
+    try c.begin();
 
     var units: List(Unit) = .{};
     defer units.deinit(l.memory);
@@ -853,41 +1527,78 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     const indent = Indent{ .amount = l.length(indent_style.value, width), .hanging = indent_style.hanging, .each_line = indent_style.each_line };
     var spans: List(Span) = .{};
     defer spans.deinit(l.memory);
-    try breakLines(units.items(), width, indent, &spans, l);
+    try breakLines(&c, &units, width, indent, &spans);
+    if (styled_first and spans.len > 1) {
+        // All of it was put in in the first line's styles, for where
+        // that line ends: put in again, the rest in the boxes' own.
+        const next = units.items()[spans.items()[1].first];
+        c.deinit();
+        c = .{ .l = l, .block = block, .inner = inner, .first = true, .switch_item = next.item, .switch_at = next.start };
+        l.bfc.reset(floats_mark);
+        try c.begin();
+        units.len = 0;
+        try unitsOf(&c, &units);
+        for (units.items(), 0..) |u, k| {
+            if (u.item >= c.switched_item) {
+                c.first_end = @intCast(k);
+                break;
+            }
+        }
+        spans.len = 0;
+        try breakLines(&c, &units, width, indent, &spans);
+    }
+    const around = c.has_floats or l.bfc.nextEdge(inner.bfc_y) != null;
+    if (!styled_first and !around) try wrapStyled(&c, &units, &spans, width, indent);
 
     // What the lines leave: in the page's pool.
     const out = l.pool.create(box_mod.Lines) orelse return error.OutOfMemory;
     out.* = .{};
-    out.text = (l.pool.dupeZ(c.text.items()) orelse return error.OutOfMemory)[0..c.text.len];
     out.items = l.pool.alloc(Item, c.items.len) orelse return error.OutOfMemory;
     @memcpy(out.items, c.items.items());
-    out.lines = l.pool.alloc(box_mod.Line, spans.len) orelse return error.OutOfMemory;
+    var lines: List(box_mod.Line) = .{};
+    defer lines.deinit(l.memory);
     var fragments: List(box_mod.Fragment) = .{};
     defer fragments.deinit(l.memory);
 
     var result = Result{};
-    var y: i32 = 0;
     var open_boxes: List(u32) = .{};
     defer open_boxes.deinit(l.memory);
-    for (spans.items(), 0..) |span, index| {
-        const last_line = index + 1 == spans.len;
-        const forced = units.items()[span.end - 1].forced;
-        var ln = box_mod.Line{ .top = y, .first = @intCast(fragments.len) };
-        const used = try buildLine(l, &c, units.items()[span.first..span.end], &fragments, &open_boxes, span.indent);
-        ln.count = @as(u32, @intCast(fragments.len)) - ln.first;
-        const frags = fragments.items()[ln.first..];
-        alignLine(l, &c, block, frags, width, used, last_line or forced);
-        const taken = heightOf(&c, units.items()[span.first..span.end], frags, &ln);
-        if (taken) {
-            if (!result.nonempty) result.first_baseline = ln.top + ln.baseline;
-            result.nonempty = true;
-            result.last_baseline = ln.top + ln.baseline;
+    var y: i32 = 0;
+    if (around) {
+        y = try layoutAround(&c, &units, width, indent, &lines, &fragments, &open_boxes, &result, styled_first);
+    } else {
+        for (spans.items(), 0..) |span, index| {
+            const last_line = index + 1 == spans.len;
+            const forced = endsForced(&c, units.items(), span.end);
+            var ln = box_mod.Line{ .top = y, .first = @intCast(fragments.len) };
+            // A line its content goes on from shows the hyphen of a soft
+            // hyphen it ends at.
+            const used = try buildLine(l, &c, units.items()[span.first..span.end], &fragments, &open_boxes, span.indent, !last_line and !forced);
+            ln.count = @as(u32, @intCast(fragments.len)) - ln.first;
+            const frags = fragments.items()[ln.first..];
+            alignLine(l, &c, block, frags, width, used, last_line or forced);
+            const on_first = styled_first and index == 0;
+            if (on_first) {
+                for (frags) |*f| f.first_line = true;
+            }
+            const taken = heightOf(&c, units.items()[span.first..span.end], frags, &ln, on_first);
+            if (taken) {
+                if (!result.nonempty) result.first_baseline = ln.top + ln.baseline;
+                result.nonempty = true;
+                result.last_baseline = ln.top + ln.baseline;
+            }
+            y += ln.height;
+            try lines.append(l.memory, ln);
         }
-        y += ln.height;
-        out.lines[index] = ln;
     }
+    out.lines = l.pool.alloc(box_mod.Line, lines.len) orelse return error.OutOfMemory;
+    @memcpy(out.lines, lines.items());
     out.fragments = l.pool.alloc(box_mod.Fragment, fragments.len) orelse return error.OutOfMemory;
     @memcpy(out.fragments, fragments.items());
+    // The text, the hyphens the lines show after it.
+    const length = c.text.len + c.after.len;
+    try c.text.appendSlice(l.memory, c.after.items());
+    out.text = (l.pool.dupeZ(c.text.items()) orelse return error.OutOfMemory)[0..length];
     if (c.anchors.len > 0) {
         const anchors = l.pool.alloc(box_mod.Anchor, c.anchors.len) orelse return error.OutOfMemory;
         @memcpy(anchors, c.anchors.items());
@@ -896,25 +1607,255 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     block.lines = out;
     result.height = y;
 
-    // Inline blocks placed in the block's border box.
+    // The boxes positioned relatively moved, what is in them with them.
+    shiftRelative(&c, out);
+    // Inline blocks placed in the block's border box; the boxes
+    // positioned absolutely put aside where they stand.
     const x0 = block.border[left] + block.padding[left];
     const y0 = block.border[top] + block.padding[top];
     for (out.lines) |ln| {
         for (out.fragments[ln.first..][0..ln.count]) |f| {
-            if (f.kind != .atomic) continue;
             const b = out.items[f.item].box;
-            b.x = x0 + f.x;
-            b.y = y0 + ln.top + f.y;
+            switch (f.kind) {
+                .atomic => {
+                    b.x = x0 + f.x;
+                    b.y = y0 + ln.top + f.y;
+                },
+                .out => if (b.out.absolutely()) try position.wait(l, b, block, x0 + f.x, y0 + ln.top + f.y),
+                else => {},
+            }
         }
     }
     return result;
+}
+
+/// The inline boxes and inline blocks positioned relatively moved by
+/// their insets (CSS 2's 9.4.3), and what is on the lines inside them
+/// with them: the items from one's start to its end.
+fn shiftRelative(c: *Content, out: *box_mod.Lines) void {
+    const l = c.l;
+    for (out.items, 0..) |item, index| {
+        if (item.kind != .open and item.kind != .atomic) continue;
+        const b = item.box;
+        if (!b.flags.positioned or b.style.layout.position != .relative) continue;
+        const d = position.relative(l, b, c.inner.width, c.inner.height, c.inner.rtl);
+        if (d[0] == 0 and d[1] == 0) continue;
+        var last: usize = index;
+        if (item.kind == .open) {
+            var k = index + 1;
+            while (k < out.items.len) : (k += 1) {
+                if (out.items[k].kind == .close and out.items[k].box == b) {
+                    last = k;
+                    break;
+                }
+            }
+        }
+        for (out.fragments) |*f| {
+            if (f.item < index or f.item > last) continue;
+            // A float inside keeps its own place.
+            if (f.kind == .out) continue;
+            f.x += d[0];
+            f.y += d[1];
+        }
+    }
+}
+
+/// Where a line from unit `start`, `available` wide and `line_indent`
+/// in, ends, broken as `breakLines` breaks a line: the unit after its
+/// last. A float met on the way first, not placed yet, while what is
+/// before it fits - `float`, and `x` how far that reaches -, stops it:
+/// once it is placed, or put off to below the line, the line is broken
+/// again.
+const One = struct { end: u32, float: u32 = none, x: i32 = 0 };
+
+fn breakOne(c: *Content, units: *List(Unit), start: u32, available: i32, line_indent: i32) Error!One {
+    const items = c.items.items();
+    var x: i32 = line_indent;
+    var hang: i32 = 0;
+    var candidate: u32 = none;
+    var i: u32 = start;
+    while (i < units.len) : (i += 1) {
+        // The first line ends where its content in its own styles ended
+        // it.
+        if (i == c.first_end and start == 0 and i > 0) return .{ .end = i };
+        const u = units.items()[i];
+        const item = items[u.item];
+        if (item.kind == .out and !u.placed and item.box.out.floats() and x - hang <= available) {
+            return .{ .end = i, .float = i, .x = x - hang };
+        }
+        if (i > start and u.break_before and takes(units.items(), i, x - hang, available, candidate, start)) candidate = i;
+        const w = widthAt(u, x);
+        x += w;
+        hang = hangAfter(u, w, hang);
+        if (u.forced) return .{ .end = pastForced(c, units.items(), i) };
+        if (x - hang > available and candidate != none and candidate > start) return .{ .end = candidate };
+        if (x - hang > available) {
+            // Too wide, with nowhere to break: inside a word, where its
+            // text lets it break.
+            const b = try wordBreakOf(c, units.items()[0 .. i + 1], start, line_indent, available) orelse continue;
+            if (b.at < units.items()[b.unit].end) try splitUnit(c, units, b);
+            return .{ .end = b.unit + 1 };
+        }
+    }
+    return .{ .end = @intCast(units.len) };
+}
+
+/// The lines beside floats, one at a time (CSS 2's 9.5): each in the
+/// room the floats leave across it - over its strut's height first, and
+/// over its own where it is the higher and has less room there -,
+/// moved down to where a float ends where its content does not fit
+/// beside them; put at its side in that room. A float met on a line is
+/// placed at its top where it fits beside what is before it on the
+/// line - or nothing is -, and the line broken again in the room left;
+/// else, and after one put off so, below the line (Blink's). The height
+/// the lines take is answered.
+fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lines: *List(box_mod.Line), fragments: *List(box_mod.Fragment), open_boxes: *List(u32), result: *Result, styled_first: bool) Error!i32 {
+    const l = c.l;
+    const m = l.memory;
+    const inner = c.inner;
+    const block = c.block;
+    const items = c.items.items();
+    const x0 = block.border[left] + block.padding[left];
+    const y0 = block.border[top] + block.padding[top];
+    var y: i32 = 0;
+    var start: u32 = 0;
+    var line_indent = indent.of(true);
+    // The floats met on a line: placed at its top, or put off to below
+    // it.
+    var placed: List(u32) = .{};
+    defer placed.deinit(m);
+    var put_off: List(u32) = .{};
+    defer put_off.deinit(m);
+    var open_before: List(u32) = .{};
+    defer open_before.deinit(m);
+    const strut: i32 = @max(@max(c.root.ascent + c.root.descent, c.root_first.ascent + c.root_first.descent), seam.unit);
+    var index: usize = 0;
+    while (start < units.len) : (index += 1) {
+        var high: i32 = strut;
+        var tries: usize = 0;
+        var floats_mark = l.bfc.mark();
+        placed.len = 0;
+        put_off.len = 0;
+        open_before.len = 0;
+        try open_before.appendSlice(m, open_boxes.items());
+        const after_mark = c.after.len;
+        const fragments_mark = fragments.len;
+        while (true) : (tries += 1) {
+            const top_y = inner.bfc_y + y;
+            const room = l.bfc.room(top_y, top_y + high, inner.bfc_x, inner.bfc_x + width, true);
+            const available = room.width();
+            const one = try breakOne(c, units, start, available, line_indent);
+            if (one.float != none) {
+                const u = &units.items()[one.float];
+                u.placed = true;
+                const b = items[u.item].box;
+                const w = b.margin[left] + b.width + b.margin[right];
+                if (put_off.len == 0 and one.x <= line_indent and placed.len == 0) {
+                    // Before all on the line: placed for good, wherever
+                    // the line goes then.
+                    try flow.putFloat(l, b, inner, x0, y0, y);
+                    floats_mark = l.bfc.mark();
+                } else if (put_off.len == 0 and (one.x <= line_indent or one.x + w <= available)) {
+                    try flow.putFloat(l, b, inner, x0, y0, y);
+                    try placed.append(m, one.float);
+                } else {
+                    try put_off.append(m, one.float);
+                }
+                continue;
+            }
+            const end = one.end;
+            const last_line = end == units.len;
+            const forced = endsForced(c, units.items(), end);
+            var ln = box_mod.Line{ .top = y, .first = @intCast(fragments.len) };
+            const used = try buildLine(l, c, units.items()[start..end], fragments, open_boxes, line_indent, !last_line and !forced);
+            ln.count = @as(u32, @intCast(fragments.len)) - ln.first;
+            const frags = fragments.items()[ln.first..];
+            const on_first = styled_first and index == 0;
+            const taken = heightOf(c, units.items()[start..end], frags, &ln, on_first);
+            // Where it does not fit: lower, or in less room.
+            var lower: ?i32 = null;
+            var higher: ?i32 = null;
+            if (taken and tries < 2 * l.bfc.floats.len + 8) {
+                // Lower only past the floats there before the line: those
+                // it placed go down with it (Blink's layout opportunities,
+                // the last taken overflowing) - and only where the block
+                // wraps its lines: one that does not overflows beside them.
+                const prior = l.bfc.asAt(floats_mark);
+                const before = prior.room(top_y, top_y + high, inner.bfc_x, inner.bfc_x + width, true);
+                if (used > available and before.intruded and wraps(block.style)) {
+                    if (prior.nextEdge(top_y)) |edge| lower = edge - inner.bfc_y;
+                } else if (ln.height > high) {
+                    const across = l.bfc.room(top_y, top_y + ln.height, inner.bfc_x, inner.bfc_x + width, true);
+                    if (across.width() < available and used > across.width()) higher = ln.height;
+                    // Beside a shape the room is the line's whole
+                    // height's (Blink's lines again at their height).
+                    if (across.shaped and (across.left != room.left or across.right != room.right)) higher = ln.height;
+                }
+            }
+            if (lower != null or higher != null) {
+                fragments.len = fragments_mark;
+                open_boxes.len = 0;
+                try open_boxes.appendSlice(m, open_before.items());
+                c.after.len = after_mark;
+                l.bfc.reset(floats_mark);
+                for (placed.items()) |k| units.items()[k].placed = false;
+                for (put_off.items()) |k| units.items()[k].placed = false;
+                placed.len = 0;
+                put_off.len = 0;
+                if (lower) |to| {
+                    y = to;
+                    high = strut;
+                } else {
+                    high = higher.?;
+                }
+                continue;
+            }
+            alignLine(l, c, block, frags, available, used, last_line or forced);
+            const shift = room.left - inner.bfc_x;
+            for (frags) |*f| {
+                f.x += shift;
+                if (on_first) f.first_line = true;
+            }
+            if (taken) {
+                if (!result.nonempty) result.first_baseline = ln.top + ln.baseline;
+                result.nonempty = true;
+                result.last_baseline = ln.top + ln.baseline;
+                // No float goes above a line before it.
+                l.bfc.below(top_y);
+            }
+            y += ln.height;
+            try lines.append(m, ln);
+            // The floats put off, and those met past what did not fit:
+            // below it.
+            for (units.items()[start..end], start..) |*u, k| {
+                if (u.placed or items[u.item].kind != .out or !items[u.item].box.out.floats()) continue;
+                u.placed = true;
+                try put_off.append(m, @intCast(k));
+            }
+            for (put_off.items()) |k| try flow.putFloat(l, items[units.items()[k].item].box, inner, x0, y0, y);
+            // A forced break that clears: the next line below the floats.
+            if (forced) {
+                const br = items[units.items()[end - 1].item].box;
+                if (l.bfc.clearance(flow.clearOf(br, inner.rtl))) |low| y = @max(y, low - inner.bfc_y);
+            }
+            start = end;
+            line_indent = indent.of(forced and indent.each_line);
+            break;
+        }
+    }
+    return y;
+}
+
+/// Whether a line broken after `ch` loses it: a space, a tab.
+fn vanishes(ch: u8) bool {
+    return ch == ' ' or ch == '\t';
 }
 
 /// One line's fragments, from x 0 (`indent` in), in the order of the
 /// content: its text in one piece for each run, its inline boxes' parts,
 /// its inline blocks. `open_boxes` carries the inline boxes a line ends
 /// inside to the next.
-fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_mod.Fragment), open_boxes: *List(u32), indent: i32) Error!i32 {
+fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_mod.Fragment), open_boxes: *List(u32), indent: i32, hyphenate: bool) Error!i32 {
     const m = l.memory;
     const text = c.text.items();
     const items = c.items.items();
@@ -978,6 +1919,10 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                 i += 1;
             },
             .line_break => i += 1,
+            .out => {
+                try fragments.append(m, .{ .kind = .out, .item = u.item, .x = x });
+                i += 1;
+            },
             .text => {
                 // The units of this run on the line, in one piece - but
                 // for each tab, a piece as wide as its stop makes it.
@@ -987,12 +1932,12 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                 var end = units[j].end;
                 if (j == last_text) {
                     // White space at the end of the line hangs.
-                    if (item.box.style.text.white_space_collapse != .break_spaces) {
+                    if (item.style.text.white_space_collapse != .break_spaces) {
                         while (end > start and (text[end - 1] == ' ' or text[end - 1] == '\t')) end -= 1;
                     }
                 }
                 const face = item.face.?;
-                const spacing = spacingOf(l, item.box.style);
+                const spacing = spacingOf(l, item.style);
                 // A run of nothing but what hangs keeps a place in the
                 // line, for a place found there.
                 if (start == end) try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .start = start, .end = end });
@@ -1005,10 +1950,19 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                         x += w;
                     }
                     if (tab_at == end) break;
-                    const w = tabOf(c, item.box.style, face).width(x);
+                    const w = tabOf(c, item.style, face).width(x);
                     try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = tab_at, .end = tab_at + 1, .tab = true });
                     x += w;
                     piece = tab_at + 1;
+                }
+                // The line broken at a soft hyphen: its hyphen, in the
+                // text's font, after the block's text.
+                if (hyphenate and j == last_text and units[j].hyphen > 0) {
+                    const hyphen = hyphenOf(item.style);
+                    const at: u32 = @intCast(c.text.len + c.after.len);
+                    try c.after.appendSlice(m, hyphen);
+                    try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = units[j].hyphen, .start = at, .end = at + @as(u32, @intCast(hyphen.len)), .hyphen = true });
+                    x += units[j].hyphen;
                 }
                 i = j + 1;
             },
@@ -1076,7 +2030,7 @@ fn justify(l: *Layout, c: *Content, frags: []box_mod.Fragment, room: i32) bool {
     const text = c.text.items();
     var spaces: i32 = 0;
     for (frags) |f| {
-        if (f.kind != .text) continue;
+        if (f.kind != .text or f.hyphen) continue;
         for (text[f.start..f.end]) |ch| {
             if (ch == ' ') spaces += 1;
         }
@@ -1086,14 +2040,14 @@ fn justify(l: *Layout, c: *Content, frags: []box_mod.Fragment, room: i32) bool {
     var moved: i32 = 0;
     for (frags) |*f| {
         f.x += moved;
-        if (f.kind != .text) continue;
+        if (f.kind != .text or f.hyphen) continue;
         var own: i32 = 0;
         for (text[f.start..f.end]) |ch| {
             if (ch == ' ') own += 1;
         }
         if (own == 0) continue;
         const item = c.items.items()[f.item];
-        var spacing = spacingOf(l, item.box.style);
+        var spacing = spacingOf(l, item.style);
         spacing.word += each;
         f.word_spacing = each;
         const w = l.fonts.width(item.face.?.font, text[f.start..f.end], spacing);
@@ -1105,14 +2059,15 @@ fn justify(l: *Layout, c: *Content, frags: []box_mod.Fragment, room: i32) bool {
 
 /// A line's height and baseline from what is on it; false for a line
 /// that takes no room.
-fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *box_mod.Line) bool {
+fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *box_mod.Line, first: bool) bool {
     const items = c.items.items();
-    const vertical = c.vertical.items();
+    const root = if (first) c.root_first else c.root;
     var taken = false;
     for (units) |u| {
         const item = items[u.item];
         switch (item.kind) {
             .text, .atomic, .line_break => taken = true,
+            .out => {},
             .open, .close => {
                 const b = item.box;
                 if (b.margin[left] + b.border[left] + b.padding[left] != 0 or b.margin[right] + b.border[right] + b.padding[right] != 0) taken = true;
@@ -1125,12 +2080,12 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
         for (frags) |*f| f.y = 0;
         return false;
     }
-    var above: i32 = c.root.ascent;
-    var below: i32 = c.root.descent;
+    var above: i32 = root.ascent;
+    var below: i32 = root.descent;
     var edge_height: i32 = 0;
     for (frags) |f| {
-        const v = vertical[f.item];
-        if (f.kind == .text) continue;
+        const v = c.verticalAt(f.item, first);
+        if (f.kind == .text or f.kind == .out) continue;
         if (v.edge != .no) {
             edge_height = @max(edge_height, v.ascent + v.descent);
             continue;
@@ -1147,13 +2102,13 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
     ln.baseline = above;
     for (frags) |*f| {
         const item = items[f.item];
-        const v = vertical[f.item];
+        const v = c.verticalAt(f.item, first);
         var shift = v.shift;
         if (v.edge == .top) shift = v.ascent - above;
         if (v.edge == .bottom) shift = below - v.descent;
         switch (f.kind) {
             .text => {
-                const parent: Vertical = if (v.parent == none) c.root else vertical[v.parent];
+                const parent = c.verticalAt(v.parent, first);
                 f.y = above + parent.shift;
             },
             .box => {
@@ -1165,6 +2120,8 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
                 const b = item.box;
                 f.y = above + shift - v.ascent + b.margin[top];
             },
+            // Where a box out of the flow would have been: the line's top.
+            .out => f.y = 0,
         }
     }
     return true;
@@ -1175,46 +2132,65 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
 pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
     var c = Content{ .l = l, .block = block, .inner = .{ .width = 0 }, .sizing = true };
     defer c.deinit();
-    c.block_face = try l.face(block.style.font);
-    c.root = verticalOf(l, block.style, c.block_face);
-    if (block.marker) |marker| {
-        if (!block.flags.marker_outside) try c.collectOne(marker);
-    }
-    try c.collect(block);
+    try c.begin();
     var units: List(Unit) = .{};
     defer units.deinit(l.memory);
     try unitsOf(&c, &units);
     var s = flow.Sizes{};
     var run: i32 = 0;
     var run_hang: i32 = 0;
+    // The hyphen the run shows where a line breaks after it.
+    var run_hyphen: i32 = 0;
     var line_width: i32 = 0;
     var line_hang: i32 = 0;
+    // What of that hangs away from the greatest width: spaces not kept.
+    var line_gone: i32 = 0;
     const indent = l.length(block.style.text.text_indent.value, 0);
     line_width = indent;
     for (units.items()) |u| {
+        const out = c.items.items()[u.item];
+        if (out.kind == .out) {
+            // A float beside the line it is met on: its least width
+            // alone, its greatest on the line (Blink's).
+            if (out.box.out.floats()) {
+                s.min = @max(s.min, u.least);
+                line_width += out.width;
+            }
+            continue;
+        }
         if (u.break_before) {
-            s.min = @max(s.min, run - run_hang);
+            s.min = @max(s.min, run - run_hang + run_hyphen);
             run = 0;
             run_hang = 0;
         }
-        // A tab as wide as its stop makes it: on a line of its own run
-        // for the least width, on its line for the greatest.
-        const least = if (u.tab) |t| t.width(run) else u.least;
-        run += least;
-        run_hang = hangAfter(u, least, run_hang);
+        run_hyphen = u.hyphen;
+        const item = c.items.items()[u.item];
+        if (u.tab == null and item.kind == .text and wordBreakingOf(item.style) == .anywhere) {
+            // Each of its clusters may end a line.
+            run = c.leastOfClusters(u, run, &s.min);
+            run_hang = u.hang;
+        } else {
+            // A tab as wide as its stop makes it: on a line of its own
+            // run for the least width, on its line for the greatest.
+            const least = if (u.tab) |t| t.width(run) else u.least;
+            run += least;
+            run_hang = hangAfter(u, least, run_hang);
+        }
         const w = widthAt(u, line_width);
         line_width += w;
         line_hang = hangAfter(u, w, line_hang);
+        line_gone = if (u.kept and !u.edge) 0 else if (u.edge) line_gone else line_hang;
         if (u.forced) {
-            s.max = @max(s.max, line_width - line_hang);
+            s.max = @max(s.max, line_width - line_gone);
             line_width = 0;
             line_hang = 0;
+            line_gone = 0;
             s.min = @max(s.min, run - run_hang);
             run = 0;
         }
     }
     s.min = @max(s.min, run - run_hang);
-    s.max = @max(s.max, line_width - line_hang);
+    s.max = @max(s.max, line_width - line_gone);
     s.max = @max(s.max, s.min);
     return s;
 }

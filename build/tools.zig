@@ -27,7 +27,7 @@ pub const MadeHostTools = struct {
 
 /// The tools that run on the host and their steps: mkfs and posfsck, the
 /// icon maker, the stick maker, acpicheck, the benches of audio.device
-/// and graphics.library, and svgcompare.
+/// and graphics.library, svgcompare and htmlcompare.
 /// Where scripts/fetch-svg-suite.sh puts resvg's test suite: `tests/`,
 /// `resources/` and `fonts/` as the suite keeps them, and `commit`, the
 /// one it is.
@@ -79,6 +79,60 @@ fn addSvgSuite(b: *std.Build, step: *std.Build.Step, svgcompare: *std.Build.Step
         _ = reports.addCopyFile(report, b.fmt("{s}.txt", .{folder}));
     }
     summary.addDirectoryArg(reports.getDirectory());
+    step.dependOn(&summary.step);
+}
+
+/// Where scripts/fetch-wpt.sh puts web-platform-tests.
+const wpt_dir = "toolchain/wpt";
+
+/// The directories of reftests the plan's rows 4 to 7 check against
+/// (docs/html-css-plan.md §4), each run as a step of its own.
+const reftest_folders = [_][]const u8{
+    "css/CSS2/normal-flow",        "css/CSS2/margin-padding-clear", "css/CSS2/linebox",
+    "css/CSS2/text",               "css/CSS2/fonts",                "css/CSS2/lists",
+    "css/CSS2/generated-content",  "css/css-display",               "css/css-sizing",
+    "css/css-box",                 "css/css-inline",                "css/css-text",
+    "css/css-text-decor",          "css/css-fonts",                 "css/css-lists",
+    "css/css-counter-styles",      "css/css-pseudo",                "css/css-logical",
+    "css/CSS2/tables",             "css/css-tables",                "css/CSS2/floats",
+    "css/CSS2/floats-clear",       "css/CSS2/positioning",          "css/CSS2/abspos",
+    "css/CSS2/zindex",             "css/css-shapes",                "css/css-position",
+    "css/css-overflow",            "css/css-scrollbars",            "css/css-flexbox",
+};
+
+/// The `wpt-reftests` step: an `htmlcompare --report` for each folder of
+/// `reftest_folders`, side by side, and a `--summary` of their reports
+/// against the tests that pass today. Without web-platform-tests the step
+/// says how to fetch them.
+fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Step.Compile, fonts: ?[]const u8) void {
+    const io = b.graph.io;
+    b.build_root.handle.access(io, wpt_dir ++ "/fonts/Ahem.ttf", .{}) catch {
+        step.dependOn(&b.addFail("wpt-reftests: there is no " ++ wpt_dir ++ "/fonts - scripts/fetch-wpt.sh fetches web-platform-tests").step);
+        return;
+    };
+    const summary = b.addRunArtifact(htmlcompare);
+    summary.setName("htmlcompare --summary");
+    summary.addArg("--summary");
+    summary.addFileArg(b.path("tools/htmlcompare/wpt-pass.txt"));
+    summary.has_side_effects = true;
+    summary.stdio = .inherit;
+    const reports = b.addWriteFiles();
+    for (reftest_folders) |folder| {
+        const run = b.addRunArtifact(htmlcompare);
+        run.setName(b.fmt("htmlcompare --report {s}", .{folder}));
+        run.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
+        if (fonts) |dir| run.addArgs(&.{ "--fonts", dir });
+        run.addArg("--report");
+        const report = run.addOutputFileArg("report");
+        run.addArg(folder);
+        run.addFileInput(b.path(wpt_dir ++ "/commit"));
+        const name = b.dupe(folder);
+        std.mem.replaceScalar(u8, name, '/', '-');
+        _ = reports.addCopyFile(report, b.fmt("{s}.txt", .{name}));
+    }
+    summary.addDirectoryArg(reports.getDirectory());
+    // `-- --write`: the list written again from what passes now.
+    if (b.args) |args| summary.addArgs(args);
     step.dependOn(&summary.step);
 }
 
@@ -278,10 +332,15 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     svgcompare.root_module.addImport("css", svgcompare_css);
     svgcompare.root_module.addImport("truetype", svgcompare_truetype);
     svgcompare.root_module.addImport("shaping", svgcompare_shaping);
-    svgcompare.root_module.addImport("gif", svgcompare_gif);
-    svgcompare.root_module.addImport("lzw", svgcompare_lzw);
-    svgcompare.root_module.addImport("jpeg", svgcompare_jpeg);
-    svgcompare.root_module.addImport("webp", svgcompare_webp);
+    // The readers of the pictures a drawing names, and the PNGs the
+    // tools write, shared with htmlcompare.
+    const pictures = b.createModule(.{ .root_source_file = b.path("tools/pictures/pictures.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    pictures.addImport("sdk", sdk);
+    pictures.addImport("gif", svgcompare_gif);
+    pictures.addImport("lzw", svgcompare_lzw);
+    pictures.addImport("jpeg", svgcompare_jpeg);
+    pictures.addImport("webp", svgcompare_webp);
+    svgcompare.root_module.addImport("pictures", pictures);
     const run_svgcompare = b.addRunArtifact(svgcompare);
     // Text in the disk's Liberation fonts, when scripts/fetch-fonts.sh
     // fetched them.
@@ -291,6 +350,43 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     if (b.args) |args| run_svgcompare.addArgs(args);
     b.step("svgcompare", "Draw SVG files as svg.datatype does and compare them with PNGs of them: svgcompare [--size N] [--out DIR] <file.svg> <drawn.png> ...").dependOn(&run_svgcompare.step);
     addSvgSuite(b, b.step("svg-suite", "Draw resvg's test suite (scripts/fetch-svg-suite.sh) as svg.datatype does; fails on a file further from resvg's picture than tools/svgcompare/suite-far.txt allows"), svgcompare);
+
+    // tools/htmlcompare: web-platform-tests' reftests laid out and drawn
+    // on the host with html.library's module, styled by css.library's,
+    // their text in the disk's Liberation fonts and WPT's Ahem, read by
+    // truetype.library's code, drawn by vector.library's.
+    const htmlcompare_html = b.createModule(.{ .root_source_file = disk_dep.path("libs/html/engine/engine.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare_html.addImport("sdk", sdk);
+    htmlcompare_html.addImport("css", svgcompare_css);
+    const htmlcompare = b.addExecutable(.{
+        .name = "htmlcompare",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/htmlcompare/htmlcompare.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    htmlcompare.root_module.addImport("sdk", sdk);
+    htmlcompare.root_module.addImport("html", htmlcompare_html);
+    htmlcompare.root_module.addImport("css", svgcompare_css);
+    htmlcompare.root_module.addImport("vector", svgcompare_vector);
+    htmlcompare.root_module.addImport("truetype", svgcompare_truetype);
+    htmlcompare.root_module.addImport("pictures", pictures);
+    const liberation: ?[]const u8 = if (fontsDir(b)) |dir| (if (hasFontSources(b, dir, liberation_dir)) b.pathJoin(&.{ dir, liberation_dir }) else null) else null;
+    const run_htmlcompare = b.addRunArtifact(htmlcompare);
+    run_htmlcompare.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
+    if (liberation) |dir| run_htmlcompare.addArgs(&.{ "--fonts", dir });
+    if (b.args) |args| run_htmlcompare.addArgs(args);
+    b.step("htmlcompare", "Draw web-platform-tests' reftests as html.library does: htmlcompare --out DIR <test> ...").dependOn(&run_htmlcompare.step);
+    // The corpus of real pages against Chrome's boxes of them.
+    const run_corpus = b.addRunArtifact(htmlcompare);
+    if (liberation) |dir| run_corpus.addArgs(&.{ "--fonts", dir });
+    run_corpus.addArgs(&.{ "--corpus", b.pathFromRoot("toolchain/html-corpus") });
+    run_corpus.has_side_effects = true;
+    run_corpus.stdio = .inherit;
+    if (b.args) |args| run_corpus.addArgs(args);
+    b.step("html-corpus", "Lay out the corpus of real pages (scripts/fetch-html-corpus.py) as html.library does and hold their elements' boxes against Chrome's: how many are within a pixel; -- --detail names the first that are not").dependOn(&run_corpus.step);
+    addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 7 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation);
 
     // tools/mkicon, which makes the disk's icons from pictures.
     const mkicon = b.addExecutable(.{

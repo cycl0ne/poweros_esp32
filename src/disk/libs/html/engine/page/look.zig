@@ -198,6 +198,14 @@ pub const standard =
     \\thead, tbody, tfoot, table > tr { vertical-align: middle; }
     \\tr, td, th { vertical-align: inherit; }
     \\thead, tbody, tfoot, tr { border-color: inherit; }
+    \\table[rules=none i], table[rules=groups i], table[rules=rows i],
+    \\table[rules=cols i], table[rules=all i], table[frame=void i],
+    \\table[frame=above i], table[frame=below i], table[frame=hsides i],
+    \\table[frame=lhs i], table[frame=rhs i], table[frame=vsides i],
+    \\table[frame=box i], table[frame=border i] {
+    \\  border-color: black;
+    \\}
+    \\:is(table, thead, tbody, tfoot, tr) > form { display: none !important; }
     \\
     \\/* 15.3.10 Form controls */
     \\input, select, button, textarea {

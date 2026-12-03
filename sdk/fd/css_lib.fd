@@ -70,3 +70,6 @@ void ScopeElement(*css.Cascade cascade)
 // Since 1.5: the system's colours
 /// A system colour (CSSSC_CANVAS ...) as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used; null for the scheme the user prefers. 0xAARRGGBB; 0 for a colour it does not know.
 u32 SystemColour(*const css.Cascade cascade, ?*const css.Style element, u32 colour)
+// Since 1.7: the first line and the first letter
+/// The element entered last styled again (CSSPE_NONE) or its ::before, ::after or ::selection, or the ::first-line or ::first-letter of the element `up` levels above it, as if it inherited from `parent`; null where no rule names that pseudo-element, and without the memory.
+?*const css.Style StyleOver(*css.Cascade cascade, u32 pseudo, u32 up, *const css.Style parent)

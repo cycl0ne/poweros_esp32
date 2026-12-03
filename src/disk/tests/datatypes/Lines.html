@@ -7,7 +7,10 @@
      three, a capital sigma at a word's end lowered to a final one -,
      capitalize by Unicode's words (UAX #29) across inline boxes, full
      width and full-size kana. Tabs where white space is kept, each
-     going on to its next stop. -->
+     going on to its next stop. A word too long for its line broken
+     inside, where overflow-wrap lets it. Soft hyphens, a hyphen shown
+     where a line breaks at one. text-wrap: balance and pretty. The
+     first line in its own styles, the first letter a box of its own. -->
 <style>
 body { font: 15px sans-serif; margin: 16px; background: #f7f5f0; color: #222 }
 h1 { font-size: 22px; margin: 0 0 8px }
@@ -15,6 +18,10 @@ h2 { font-size: 15px; margin: 14px 0 6px; color: #666 }
 .row { margin: 0 0 5px }
 .label { display: inline-block; width: 200px; color: #777; font-size: 13px }
 .box { border: 1px solid #ccc; background: white; padding: 1px 6px }
+.cell { display: inline-block; width: 160px; border: 1px solid #ccc; background: white; padding: 1px 4px; vertical-align: top }
+.fl::first-line { color: #b00; font-size: 18px }
+.flu::first-line { text-transform: uppercase; background: #ffe680; letter-spacing: 1px }
+.dc::first-letter { font-size: 30px; color: #06c; font-weight: bold }
 </style>
 
 <h1>Lines</h1>
@@ -46,3 +53,30 @@ Lines.html&#9;4096&#9;page</pre>
 <div class="row"><span class="label">tab-size: 90px</span><span style="white-space: pre; tab-size: 90px">one&#9;two&#9;three&#9;four</span></div>
 <div class="row"><span class="label">in a box, underlined</span><span style="white-space: pre; tab-size: 4; font-family: monospace"><span class="box" style="text-decoration: underline">a&#9;b</span>&#9;c</span></div>
 <div class="row"><span class="label">pre-wrap: tabs hang</span><span style="display: inline-block; white-space: pre-wrap; tab-size: 4; width: 120px; border: 1px solid #ccc; font-family: monospace; vertical-align: top">abcdefghi&#9;&#9;jk lm</span></div>
+
+<h2>overflow-wrap</h2>
+<div class="row"><span class="label">normal</span><span class="cell">Donaudampfschifffahrtsgesellschaftskapitän fährt los</span></div>
+<div class="row"><span class="label">break-word</span><span class="cell" style="overflow-wrap: break-word">Donaudampfschifffahrtsgesellschaftskapitän fährt los</span></div>
+<div class="row"><span class="label">break-word, an address</span><span class="cell" style="overflow-wrap: break-word">https://example.org/ein/sehr/langer/pfad?mit=fragen&amp;und=antworten</span></div>
+<div class="row"><span class="label">word-break: break-word</span><span class="cell" style="word-break: break-word">a<b>bold</b>andplainwordthatgoesonandon</span></div>
+<div class="row"><span class="label">anywhere, min-content</span><span class="cell" style="overflow-wrap: anywhere; width: min-content">Wort</span> <span class="cell" style="overflow-wrap: break-word; width: min-content">Wort</span></div>
+
+<h2>hyphens</h2>
+<div class="row"><span class="label">soft hyphens</span><span class="cell">Donau&shy;dampf&shy;schiff&shy;fahrts&shy;gesell&shy;schafts&shy;kapitän fährt los</span></div>
+<div class="row"><span class="label">hyphenate-character: "="</span><span class="cell" style="hyphenate-character: '='">Donau&shy;dampf&shy;schiff&shy;fahrts&shy;gesell&shy;schafts&shy;kapitän</span></div>
+<div class="row"><span class="label">hyphens: none on a span</span><span class="cell">Donau&shy;dampf&shy;<span style="hyphens: none">schiff&shy;fahrts&shy;gesell</span>&shy;schafts&shy;kapitän</span></div>
+<div class="row"><span class="label">hyphens: none</span><span class="cell" style="hyphens: none; overflow-wrap: break-word">Donau&shy;dampf&shy;schiff&shy;fahrts&shy;gesell&shy;schafts&shy;kapitän</span></div>
+<div class="row"><span class="label">in a line, unbroken</span><span class="box">hy&shy;phen&shy;ation, <u>un&shy;der&shy;lined</u></span></div>
+
+<h2>text-wrap</h2>
+<div class="row"><span class="label">wrap</span><span class="cell">The quick brown fox jumps over the lazy dog</span></div>
+<div class="row"><span class="label">balance</span><span class="cell" style="text-wrap: balance">The quick brown fox jumps over the lazy dog</span></div>
+<div class="row"><span class="label">pretty</span><span class="cell" style="text-wrap: pretty">With pretty no word of this text is left all on its own</span></div>
+
+<h2>::first-line and ::first-letter</h2>
+<div class="row"><span class="label">::first-line</span><span class="cell fl">The first line in its own colour and size, the rest as it was</span></div>
+<div class="row"><span class="label">across an inline box</span><span class="cell fl">A <span style="border: 1px solid">bordered span across the line</span> goes on</span></div>
+<div class="row"><span class="label">uppercase, a background</span><span class="cell flu">Straße and the first line, then the second</span></div>
+<div class="row"><span class="label">::first-letter</span><span class="cell dc">Once upon a time a letter was set larger</span></div>
+<div class="row"><span class="label">its punctuation</span><span class="cell dc">"(Quoted) words, and T-shirts</span></div>
+<div class="row"><span class="label">both, in an inline box</span><span class="cell fl dc"><i>Both</i> pseudo-elements on one block, the letter over the line</span></div>

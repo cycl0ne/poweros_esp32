@@ -59,4 +59,13 @@ bool HitPage(*html.Page page, i32 x, i32 y, *html.Hit hit)
 bool NodeBox(*html.Page page, *const html.Node node, *graphics.Rect box)
 /// The text of the page from one place to another as it reads, a block a line, into `buffer`, cut to `size` with a NUL; the length of the whole.
 usize PageText(*html.Page page, *const html.Place from, *const html.Place to, ?[*]u8 buffer, usize size)
+// What the user does (since 1.2)
+/// The states `which` (HTMLSTATE_*) given to `node` where `set` has them and taken from it where it does not, each held by one element at a time; the page styled and laid out again where that changes anything, and what must be drawn again, in pixels, into `damage`. False where nothing changed, for a node not of the page's document, or without the memory.
+bool SetNodeState(*html.Page page, *const html.Node node, u32 which, u32 set, *graphics.Rect damage)
+/// The text from one place to another marked - in either order, as PageText takes them - and drawn in the ::selection colours the page gives it, the system's Highlight and HighlightText where it gives none; nothing marked for a null place. What must be drawn again, in pixels, into `damage`; false where nothing need be.
+bool MarkPage(*html.Page page, ?*const html.Place from, ?*const html.Place to, *graphics.Rect damage)
 
+/// The box `node` makes that scrolls - the viewport for null - scrolled to (x, y) in pixels, as far as it may be; a box `fixed` to the viewport keeps to it, one `sticky` keeps to the box it is in. What must be drawn again, in pixels, into `damage`; false where nothing moved, or `node` makes no box that scrolls.
+bool ScrollNode(*html.Page page, ?*const html.Node node, i32 x, i32 y, *graphics.Rect damage)
+/// Where the box `node` makes that scrolls - the viewport for null - is scrolled to, how far it may be, what is seen of it and where, in pixels, into `scroll`; false where it makes no box that scrolls.
+bool NodeScroll(*html.Page page, ?*const html.Node node, *html.Scroll scroll)

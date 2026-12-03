@@ -10,6 +10,7 @@ const gc = intuition.gadgetclass;
 const datatypes = sdk.datatypes;
 const dtc = datatypes.datatypesclass;
 const _base = @import("../datatypes_base.zig");
+const _class = @import("../class/_class.zig");
 const DataTypesBase = _base.DataTypesBase;
 
 /// Gives an object back.
@@ -55,6 +56,10 @@ const DataTypesBase = _base.DataTypesBase;
 /// ```
 pub fn DisposeDTObject(db: *DataTypesBase, object: ?*classusr.Object) void {
     const it = object orelse return;
+    // A layout still going on is let finish first: the class's part of
+    // the object goes before datatypesclass's has seen the message, and
+    // the layout may be working in it.
+    if (_class.dataOf(db, it)) |own| _class.waitForLayout(db, own);
     // The object gives its own kind back when it goes, so an object
     // that some other object disposes of - one in a layout, which the
     // layout takes with it - is let go as completely as one disposed of

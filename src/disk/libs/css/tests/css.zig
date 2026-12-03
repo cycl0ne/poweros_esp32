@@ -227,6 +227,119 @@ test "a page styled through the jump table: sheets, an import, a style attribute
     try rig.close();
 }
 
+test "the first line and the first letter (1.7): StyleOver, and the properties they take" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\div::first-line { color: red; margin-left: 9px }
+        \\p::first-line { font-size: 24px; text-indent: 5px }
+        \\p::first-letter { font-size: 30px; margin-left: 4px; display: block; --mark: yes }
+        \\em { color: blue; font-size: 0.5em }
+        \\em::before { content: 'x'; font-weight: bold }
+    ;
+    const sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const attribute = "letter-spacing: 2px";
+    const block = cb.ParseDeclarations(attribute, attribute.len).?;
+    const div = css.Element{ .name = "div", .flags = .{ .root = true } };
+    const p = css.Element{ .name = "p" };
+    const em = css.Element{ .name = "em", .style = block };
+
+    const div_style = cb.StyleElement(cascade, &div).?;
+    // The block's own first line: its colour, but not a margin.
+    const div_line = cb.StyleOver(cascade, css.CSSPE_FIRST_LINE, 0, div_style).?;
+    try testing.expectEqual(@as(u32, 0xFFFF0000), div_line.text.color.argb);
+    try testing.expectEqual(@as(f32, 0), div_line.edges.margin[3].value.px);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_FIRST_LETTER, 0, div_style) == null);
+
+    const p_style = cb.StyleElement(cascade, &p).?;
+    // div's first line is p's: div's ::first-line over p's style, then
+    // p's own over that. Not `text-indent`, which is the block's.
+    const over_p = cb.StyleOver(cascade, css.CSSPE_FIRST_LINE, 1, p_style).?;
+    try testing.expectEqual(@as(u32, 0xFFFF0000), over_p.text.color.argb);
+    const p_line = cb.StyleOver(cascade, css.CSSPE_FIRST_LINE, 0, over_p).?;
+    try testing.expectEqual(@as(f32, 24), p_line.font.size);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), p_line.text.color.argb);
+    try testing.expectEqual(@as(f32, 0), p_line.text.text_indent.value.px);
+    // StylePseudo takes only the first line's properties as well.
+    const p_pseudo = cb.StylePseudo(cascade, css.CSSPE_FIRST_LINE).?;
+    try testing.expectEqual(@as(f32, 24), p_pseudo.font.size);
+    try testing.expectEqual(@as(f32, 0), p_pseudo.text.text_indent.value.px);
+
+    // The em on p's first line: its own rules and its style attribute,
+    // over p's first line - half of 24 pixels.
+    _ = cb.StyleElement(cascade, &em).?;
+    const em_line = cb.StyleOver(cascade, css.CSSPE_NONE, 0, p_line).?;
+    try testing.expectEqual(@as(u32, 0xFF0000FF), em_line.text.color.argb);
+    try testing.expectEqual(@as(f32, 12), em_line.font.size);
+    try testing.expectEqual(@as(f32, 2), em_line.text.letter_spacing.value.px);
+    // p's first letter, in the em: its colour the em's; its margin, but
+    // not its display.
+    const letter = cb.StyleOver(cascade, css.CSSPE_FIRST_LETTER, 1, em_line).?;
+    try testing.expectEqual(@as(f32, 30), letter.font.size);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), letter.text.color.argb);
+    try testing.expectEqual(@as(f32, 4), letter.edges.margin[3].value.px);
+    try testing.expectEqual(css.DisplayOutside.@"inline", letter.box.display.outside);
+    try testing.expectEqual(@as(u32, 1), letter.custom.count);
+    // Nothing else.
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_FIRST_LETTER, 2, em_line) == null);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_FIRST_LETTER, 3, em_line) == null);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_NONE, 1, em_line) == null);
+    // The em's ::before on the line: its own weight, the em's colour
+    // there; its ::after has no content.
+    const before = cb.StyleOver(cascade, css.CSSPE_BEFORE, 0, em_line).?;
+    try testing.expectEqual(@as(f32, 700), before.font.weight);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), before.text.color.argb);
+    try testing.expectEqual(@as(f32, 12), before.font.size);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_AFTER, 0, em_line) == null);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_BEFORE, 1, em_line) == null);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_MARKER, 0, em_line) == null);
+    try testing.expect(cb.StyleOver(cascade, 999, 0, em_line) == null);
+    cb.LeaveElement(cascade);
+    // An element left since p was entered: p is not styled again.
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_NONE, 0, over_p) == null);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_FIRST_LINE, 0, over_p) != null);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_FIRST_LINE, 0, div_style) == null);
+
+    cb.DisposeDeclarations(block);
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
+test "a selection's colours (1.7): StyleOver styles ::selection where a rule names it, and only there" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\p::selection { color: white; background-color: navy; margin-left: 3px }
+        \\p { color: green }
+    ;
+    const sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const div = css.Element{ .name = "div", .flags = .{ .root = true } };
+    const p = css.Element{ .name = "p" };
+
+    // No rule names the div's: no style made for it.
+    const div_style = cb.StyleElement(cascade, &div).?;
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_SELECTION, 0, div_style) == null);
+    const p_style = cb.StyleElement(cascade, &p).?;
+    const marked = cb.StyleOver(cascade, css.CSSPE_SELECTION, 0, p_style).?;
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), marked.text.color.argb);
+    try testing.expectEqual(@as(u32, 0xFF000080), marked.background.color.argb);
+    // Only of the element entered last.
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_SELECTION, 1, p_style) == null);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}
+
 /// A hint of its name and value, the value's length worked out.
 fn hint(comptime name: [*:0]const u8, comptime value: []const u8) css.Hint {
     return .{ .name = name, .value = value.ptr, .length = value.len };

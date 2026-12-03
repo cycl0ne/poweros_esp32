@@ -60,5 +60,7 @@ test {
     _ = @import("page/seam.zig");
     _ = @import("page/hints.zig");
     _ = @import("page/counters.zig");
+    _ = @import("page/wrap.zig");
+    _ = @import("page/build.zig");
     _ = @import("tests/page.zig");
 }

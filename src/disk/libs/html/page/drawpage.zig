@@ -12,6 +12,7 @@ const _page = @import("_page.zig");
 const pixels = _page.pixels;
 const rtg = sdk.rtg;
 const unit = engine.page_seam.unit;
+const paint = engine.page_paint;
 
 comptime {
     // A page's lengths go to graphics' tilings as they are.
@@ -56,7 +57,15 @@ comptime {
 /// all of a layer's copies in one call of graphics' `TilePixelArray`,
 /// so a picture of a few pixels across a window costs no more than its
 /// pixels. A colour that is not opaque - `rgba()`, a `transparent` mixed in -
-/// is laid over what is drawn beneath it.
+/// is laid over what is drawn beneath it. Text marked with `MarkPage`
+/// (since 1.2) is drawn in its marked colours over its marked ground.
+/// Since 1.2 the page's boxes are floated, positioned and stacked as
+/// CSS has them; a box that cuts off what it holds (`overflow`) draws
+/// it within itself, one that scrolls where it is scrolled to
+/// (`ScrollNode`) with its scroll bars - in `scrollbar-color`, as thick
+/// as `scrollbar-width` says, its thumb as long and as far along as
+/// what is seen of what it holds -, and a box `fixed` to the viewport
+/// where the viewport is scrolled to.
 /// Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
 /// pen, mode, font, clip, spacing and smoothing are as they were after
 /// the call. A page not laid out, or whose last layout ran out of
@@ -146,7 +155,29 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
     };
     gb.SetRPAttrs(rp, &set);
 
-    for (h.page.display.items()) |item| {
+    // The clips the page's boxes set, in each other: each within the
+    // one it is in, the RastPort's clip set to the innermost. Those
+    // deeper than the stack is are taken as the deepest it holds.
+    var clips: [most_clips]graphics.Rect = undefined;
+    var depth: usize = 0;
+    var beyond: usize = 0;
+    var current = within;
+    // The marked runs, in the list's order (`MarkPage`).
+    const marks = h.page.marks.items();
+    var mark_at: usize = 0;
+    // How far what is drawn is moved: by the boxes that scroll it, the
+    // viewport for what is `fixed` to it, a box `sticky`.
+    const vp = h.page.viewport orelse [2]u32{ 0, 0 };
+    var shifts = paint.Shifts{ .viewport = .{ h.page.view[0], h.page.view[1], @as(i32, @intCast(@min(vp[0], 1 << 20))) * unit, @as(i32, @intCast(@min(vp[1], 1 << 20))) * unit } };
+
+    for (h.page.display.items(), 0..) |*listed, index| {
+        if (shifts.take(listed)) continue;
+        var item = listed.*;
+        item.x +|= shifts.x;
+        item.y +|= shifts.y;
+        item.baseline +|= shifts.y;
+        item.tile.x +|= shifts.x;
+        item.tile.y +|= shifts.y;
         const left = pixels(item.x);
         const top = pixels(item.y);
         const right = pixels(item.x + item.width);
@@ -185,6 +216,38 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 gb.SetRPAttrs(rp, &text_tags);
                 gb.Move(rp, x + left, y + pixels(item.baseline));
                 gb.Text(rp, item.text.ptr, @intCast(item.text.len));
+                // Marked: its ground over it, and the text again in its
+                // ink, there and nowhere else.
+                while (mark_at < marks.len and marks[mark_at].index < index) mark_at += 1;
+                if (mark_at < marks.len and marks[mark_at].index == index) {
+                    const m = marks[mark_at];
+                    const r = graphics.Rect{
+                        .min_x = @max(current.min_x, x + pixels(item.x + m.x0)),
+                        .min_y = @max(current.min_y, y + top),
+                        .max_x = @min(current.max_x, x + pixels(item.x + m.x1)),
+                        .max_y = @min(current.max_y, y + bottom),
+                    };
+                    if (r.max_x > r.min_x and r.max_y > r.min_y) {
+                        if (m.ground >> 24 != 0) {
+                            const see_through = !graphics.penIsOpaque(m.ground);
+                            gb.SetRPAttrs(rp, &[_]utility.TagItem{
+                                .{ .tag = graphics.RPTAG_APen, .data = m.ground },
+                                .{ .tag = graphics.RPTAG_DrMd, .data = if (see_through) graphics.DRMD_JAM1 | graphics.DRMD_BLEND else graphics.DRMD_JAM1 },
+                                .{},
+                            });
+                            gb.RectFill(rp, &r);
+                            if (see_through) gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
+                        }
+                        gb.SetRPAttrs(rp, &[_]utility.TagItem{
+                            .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&r) },
+                            .{ .tag = graphics.RPTAG_APen, .data = m.ink },
+                            .{},
+                        });
+                        gb.Move(rp, x + left, y + pixels(item.baseline));
+                        gb.Text(rp, item.text.ptr, @intCast(item.text.len));
+                        gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
+                    }
+                }
             },
             .picture => {
                 if (right <= area.min_x or left >= area.max_x or bottom <= area.min_y or top >= area.max_y) continue;
@@ -207,10 +270,10 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 const picture: *const _page.Picture = @ptrCast(@alignCast(handle));
                 // Its painting area, within what is drawn.
                 const painted = graphics.Rect{
-                    .min_x = @max(within.min_x, x + left),
-                    .min_y = @max(within.min_y, y + top),
-                    .max_x = @min(within.max_x, x + right),
-                    .max_y = @min(within.max_y, y + bottom),
+                    .min_x = @max(current.min_x, x + left),
+                    .min_y = @max(current.min_y, y + top),
+                    .max_x = @min(current.max_x, x + right),
+                    .max_y = @min(current.max_y, y + bottom),
                 };
                 if (painted.max_x <= painted.min_x or painted.max_y <= painted.min_y) continue;
                 if (item.tile.width <= 0 or item.tile.height <= 0) continue;
@@ -228,6 +291,52 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(item.smooth) }, .{} });
                 gb.TilePixelArray(rp, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &tiling, &painted);
             },
+            .clip => {
+                if (depth == most_clips) {
+                    beyond += 1;
+                    continue;
+                }
+                clips[depth] = current;
+                depth += 1;
+                current = .{
+                    .min_x = @max(current.min_x, x + left),
+                    .min_y = @max(current.min_y, y + top),
+                    .max_x = @min(current.max_x, x + right),
+                    .max_y = @min(current.max_y, y + bottom),
+                };
+                // Nothing at all where the clips do not meet.
+                if (current.max_x < current.min_x) current.max_x = current.min_x;
+                if (current.max_y < current.min_y) current.max_y = current.min_y;
+                gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
+            },
+            .unclip => {
+                if (beyond > 0) {
+                    beyond -= 1;
+                    continue;
+                }
+                if (depth == 0) continue;
+                depth -= 1;
+                current = clips[depth];
+                gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
+            },
+            // A scroll bar's thumb, where its box is scrolled to.
+            .thumb => {
+                const a = paint.thumbOf(listed) orelse continue;
+                const r = graphics.Rect{
+                    .min_x = x + pixels(a.x + shifts.x),
+                    .min_y = y + pixels(a.y + shifts.y),
+                    .max_x = x + pixels(a.x + shifts.x + a.width),
+                    .max_y = y + pixels(a.y + shifts.y + a.height),
+                };
+                if (r.max_x <= x + area.min_x or r.min_x >= x + area.max_x or r.max_y <= y + area.min_y or r.min_y >= y + area.max_y) continue;
+                gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_APen, .data = item.colour }, .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
+                if (r.max_x > r.min_x and r.max_y > r.min_y) gb.RectFill(rp, &r);
+            },
+            // Taken by the shifts.
+            .scroll, .fixed, .sticky, .unshift => {},
         }
     }
 }
+
+/// How deep the clips of a page's boxes are kept in each other.
+const most_clips = 64;

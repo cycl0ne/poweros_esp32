@@ -42,6 +42,7 @@ pub const LVO = struct {
     pub const AddSelector = libraries.lvo(28);
     pub const ScopeElement = libraries.lvo(29);
     pub const SystemColour = libraries.lvo(30);
+    pub const StyleOver = libraries.lvo(31);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -74,6 +75,7 @@ pub const Fn = struct {
     pub const AddSelector = *const fn (*CSSBase, *css.Cascade, *const css.Selector) callconv(.c) bool;
     pub const ScopeElement = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
     pub const SystemColour = *const fn (*CSSBase, *const css.Cascade, ?*const css.Style, u32) callconv(.c) u32;
+    pub const StyleOver = *const fn (*CSSBase, *css.Cascade, u32, u32, *const css.Style) callconv(.c) ?*const css.Style;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -217,5 +219,10 @@ pub const CSSBase = opaque {
     /// A system colour (CSSSC_CANVAS ...) as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used; null for the scheme the user prefers. 0xAARRGGBB; 0 for a colour it does not know.
     pub fn SystemColour(self: *CSSBase, cascade: *const css.Cascade, element: ?*const css.Style, colour: u32) u32 {
         return libraries.call(self, LVO.SystemColour, Fn.SystemColour, .{ cascade, element, colour });
+    }
+
+    /// The element entered last styled again (CSSPE_NONE) or its ::before, ::after or ::selection, or the ::first-line or ::first-letter of the element `up` levels above it, as if it inherited from `parent`; null where no rule names that pseudo-element, and without the memory.
+    pub fn StyleOver(self: *CSSBase, cascade: *css.Cascade, pseudo: u32, up: u32, parent: *const css.Style) ?*const css.Style {
+        return libraries.call(self, LVO.StyleOver, Fn.StyleOver, .{ cascade, pseudo, up, parent });
     }
 };

@@ -638,14 +638,15 @@ pub fn simplify(from: *const Tree, root: u32, to: *Tree, memory: Memory, known: 
     if (kid_count > kid_buffer.len) return error.Complex;
     @memcpy(kid_buffer[0..kid_count], from.children(root));
     for (kid_buffer[0..kid_count]) |*kid| kid.* = try simplify(from, kid.*, to, memory, known);
-    return combine(node, to, memory, kid_buffer[0..kid_count]);
+    return combine(node, to, memory, kid_buffer[0..kid_count], known.environment != null);
 }
 
 /// An operator whose children are simplified: what it comes to. A
 /// function of its own, which the recursion of `simplify` calls once its
 /// children are done: what this works with is not on the stack for each
-/// level of a tree, only their indices are.
-noinline fn combine(node: Node, to: *Tree, memory: Memory, children: []const u32) Fail!u32 {
+/// level of a tree, only their indices are. `computed`: the lengths are
+/// absolute, as a computed value's are.
+noinline fn combine(node: Node, to: *Tree, memory: Memory, children: []const u32, computed: bool) Fail!u32 {
     switch (node.op) {
         .negate => {
             const child = to.node(children[0]);
@@ -659,7 +660,7 @@ noinline fn combine(node: Node, to: *Tree, memory: Memory, children: []const u32
             if (child.op == .invert) return to.children(children[0])[0];
             return to.add(memory, .{ .op = .invert }, children);
         },
-        .sum => return simplifySum(to, memory, children),
+        .sum => return simplifySum(to, memory, children, computed),
         .product => return simplifyProduct(to, memory, children),
         .min, .max => {
             // Children of one unit are compared now; the rest wait.
@@ -726,7 +727,10 @@ fn sameUnit(tree: *const Tree, kids: []const u32) ?Unit {
     return unit orelse .none;
 }
 
-fn simplifySum(to: *Tree, memory: Memory, children: []const u32) Fail!u32 {
+/// A sum's children flattened, and those of one unit added up. In a
+/// computed value a length that comes to 0 is left out of a sum that
+/// has more, as browsers write it: `calc(200% - 0px)` is `200%`.
+fn simplifySum(to: *Tree, memory: Memory, children: []const u32, computed: bool) Fail!u32 {
     var flat: [Parser.max_terms * 4]u32 = undefined;
     var n: usize = 0;
     for (children) |kid| {
@@ -759,6 +763,17 @@ fn simplifySum(to: *Tree, memory: Memory, children: []const u32) Fail!u32 {
         }
         out[m] = kid;
         m += 1;
+    }
+    if (computed and m > 1) {
+        var kept: usize = 0;
+        for (out[0..m]) |kid| {
+            const k = to.node(kid);
+            if (k.isValue() and k.number == 0 and k.unit == .px) continue;
+            out[kept] = kid;
+            kept += 1;
+        }
+        // All of them 0: the first, which nothing was written over.
+        m = @max(kept, 1);
     }
     if (m == 1) return out[0];
     return foldDimensions(to, memory, try to.add(memory, .{ .op = .sum }, out[0..m]));
