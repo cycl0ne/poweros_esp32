@@ -62,11 +62,13 @@ const Base = gadgets.Base;
 /// The library the class is in; its ROM tag is `Library.resident_tag`.
 /// 1.3: a picture that comes in several scans, progressive or a
 /// component a scan. 1.4: a photo stood up as its Exif (`APP1`) says
-/// the camera was held (`PDTA_Orientation`, picture.datatype 1.2).
+/// the camera was held (`PDTA_Orientation`, picture.datatype 1.2). 1.5:
+/// a block's transform rounded once, at its end, not between its two
+/// passes: a photo stood up comes out as the photo turned in the file.
 pub const Library = gadgets.ClassLibrary(.{
     .name = "jpeg.datatype",
     .version = 1,
-    .revision = 4,
+    .revision = 5,
     .date = "03.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{pic.PICTURE_LIBRARY},
