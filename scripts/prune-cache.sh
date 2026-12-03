@@ -19,6 +19,10 @@
 # Nothing but o/, h/, z/ and tmp/ is touched - c/ is tiny and raster/ holds
 # the raster tests' images. Mtimes are creation times (a cache hit refreshes
 # nothing), so the oldest entries go first.
+#
+# It runs with GNU's tools (Linux) and the BSDs' (macOS) alike: sizes from
+# du -k, times from whichever stat there is, cutoffs as a time ago
+# ("-N seconds"), which both finds read.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -101,11 +105,37 @@ human() {
     }'
 }
 
+tab=$(printf '\t')
+
+# The bytes under a path, from the kibibytes du -k counts.
+size() {
+    du -sk "$1" | awk '{ print $1 * 1024 }'
+}
+
+# The modification time and path of each NUL-terminated path on stdin, a
+# tab between, by GNU's stat or the BSDs'.
+if stat -c %Y / >/dev/null 2>&1; then
+    mtimes() { xargs -0 -r stat -c "%Y$tab%n"; }
+else
+    mtimes() { xargs -0 -r stat -f "%m$tab%N"; }
+fi
+
+# Seconds since 1970 as a date, by GNU's date or the BSDs'.
+when() {
+    date -d "@$1" "$2" 2>/dev/null || date -r "$1" "$2"
+}
+
+# How long ago a moment was, in seconds; none for one still to come.
+ago() {
+    a=$(($(date +%s) - $1))
+    [ "$a" -gt 0 ] && echo "$a" || echo 0
+}
+
 max=$(bytes "$limit")
 case $max in bad | 0) echo "${0##*/}: bad size $limit" >&2; exit 2 ;; esac
 target=$((max / 100 * keep))
 
-total=$(du -s --block-size=1 "$cache" | cut -f1)
+total=$(size "$cache")
 if [ "$total" -le "$max" ]; then
     [ -n "$quiet" ] || echo "${cache##*/}: $(human "$total") of a $(human "$max") limit, nothing to prune"
     exit 0
@@ -114,16 +144,28 @@ fi
 # A build reading this cache: a compiler whose working directory is in the
 # tree the cache belongs to. A build in another checkout has its own cache
 # and does not count. Removing an entry under a running build would fail
-# that build, so the pruning waits for the next run instead.
-tree=${cache%/*}
+# that build, so the pruning waits for the next run instead. The tree is
+# its path with no symbolic links, as a process's working directory is
+# given (/tmp is /private/tmp on macOS).
+tree=$(cd "${cache%/*}" && pwd -P)
 busy() {
-    for proc in /proc/[0-9]*; do
-        exe=$(readlink "$proc/exe" 2>/dev/null) || continue
-        case ${exe##*/} in zig) ;; *) continue ;; esac
-        [ "${cache##*/}" = .zig-cache ] || return 0
-        cwd=$(readlink "$proc/cwd" 2>/dev/null) || continue
-        case $cwd in "$tree" | "$tree"/*) return 0 ;; esac
-    done
+    if [ -d /proc/self ]; then
+        for proc in /proc/[0-9]*; do
+            exe=$(readlink "$proc/exe" 2>/dev/null) || continue
+            case ${exe##*/} in zig) ;; *) continue ;; esac
+            [ "${cache##*/}" = .zig-cache ] || return 0
+            cwd=$(readlink "$proc/cwd" 2>/dev/null) || continue
+            case $cwd in "$tree" | "$tree"/*) return 0 ;; esac
+        done
+    else
+        # No /proc (macOS): the compilers by name, and each one's working
+        # directory as lsof has it.
+        for pid in $(pgrep -x zig 2>/dev/null); do
+            [ "${cache##*/}" = .zig-cache ] || return 0
+            cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+            case $cwd in "$tree" | "$tree"/*) return 0 ;; esac
+        done
+    fi
     return 1
 }
 
@@ -134,13 +176,17 @@ fi
 
 need=$((total - target))
 list=$(mktemp) || exit 1
-trap 'rm -f "$list"' EXIT
+trap 'rm -f "$list" "$list.found" "$list.sizes" "$list.times"' EXIT
 
 # size, mtime and path of every output, oldest first, down to what must go.
-find "$cache/o" -mindepth 1 -maxdepth 1 ! -newermt "-$min_age minutes" -print0 2>/dev/null |
-    xargs -0 -r du -s --block-size=1 --time --time-style=+%s -- 2>/dev/null |
-    sort -t "$(printf '\t')" -k2,2n |
-    awk -F "$(printf '\t')" -v need="$need" '
+find "$cache/o" -mindepth 1 -maxdepth 1 ! -newermt "-$min_age minutes" -print0 2>/dev/null >"$list.found"
+xargs -0 -r du -sk <"$list.found" 2>/dev/null >"$list.sizes" || :
+mtimes <"$list.found" 2>/dev/null >"$list.times" || :
+awk -F "$tab" -v OFS="$tab" '
+        NR == FNR { kib[$2] = $1; next }
+        ($2 in kib) { print kib[$2] * 1024, $1, $2 }' "$list.sizes" "$list.times" |
+    sort -t "$tab" -k2,2n |
+    awk -F "$tab" -v need="$need" '
         { freed += $1; cut = $2; print $3 }
         freed >= need { exit }
         END { printf "%d\t%d\n", freed, cut > "/dev/stderr" }' 2>"$list.cut" >"$list"
@@ -157,15 +203,16 @@ fi
 
 if [ -n "$dry" ]; then
     echo "${cache##*/}: $(human "$total") over the $(human "$max") limit"
-    echo "would remove $gone outputs written up to $(date -d "@$cut" '+%d.%m.%Y %H:%M'), $(human "$freed")"
-    echo "with the manifests and step state written up to $(date -d "@$((cut + margin))" '+%d.%m.%Y %H:%M')"
+    echo "would remove $gone outputs written up to $(when "$cut" '+%d.%m.%Y %H:%M'), $(human "$freed")"
+    echo "with the manifests and step state written up to $(when "$((cut + margin))" '+%d.%m.%Y %H:%M')"
     exit 0
 fi
 
 tr '\n' '\0' <"$list" | xargs -0 -r rm -rf --
-find "$cache/h" -maxdepth 1 -type f -name '*.txt' ! -newermt "@$((cut + margin))" -delete 2>/dev/null || :
-find "$cache/z" -maxdepth 1 -type f ! -newermt "@$((cut + margin))" -delete 2>/dev/null || :
+upto=$(ago "$((cut + margin))")
+find "$cache/h" -maxdepth 1 -type f -name '*.txt' ! -newermt "-$upto seconds" -delete 2>/dev/null || :
+find "$cache/z" -maxdepth 1 -type f ! -newermt "-$upto seconds" -delete 2>/dev/null || :
 find "$cache/tmp" -mindepth 1 -maxdepth 1 ! -newermt '-1 day' -exec rm -rf -- {} + 2>/dev/null || :
 
-left=$(du -s --block-size=1 "$cache" | cut -f1)
+left=$(size "$cache")
 echo "${cache##*/}: was $(human "$total"), over the $(human "$max") limit; removed $gone entries, now $(human "$left")"
