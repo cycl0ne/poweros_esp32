@@ -298,9 +298,13 @@ pub const Tiles = struct {
     step_x: f32 = 0,
     step_y: f32 = 0,
     clip: ?Round = null,
+    /// The part of the gradient each copy is made of, `width` by
+    /// `height` - a slice of a `border-image`: left, top, right and
+    /// bottom in the gradient's pixels. Null: all of it, at its size.
+    source: ?[4]f32 = null,
 
     fn size(t: Tiles) [2]f32 {
-        return if (t.picture != null) .{ t.width, t.height } else .{ t.gradient.width, t.gradient.height };
+        return if (t.picture != null or t.source != null) .{ t.width, t.height } else .{ t.gradient.width, t.gradient.height };
     }
 };
 
@@ -636,8 +640,14 @@ fn radialSize(g: *const css.Gradient, cx: f32, cy: f32, w: f32, h: f32, lengths:
 /// A copy of `g`, `to_canvas` taking its tile's pixels to the canvas's
 /// pens.
 pub fn drawGradient(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, g: Gradient, to_canvas: vector.Matrix) void {
+    drawGradientPart(vb, canvas, path, store, g, to_canvas, .{ 0, 0, g.width, g.height });
+}
+
+/// The part of a gradient from (`part[0]`, `part[1]`) to (`part[2]`,
+/// `part[3]`), in its pixels, drawn through `to_canvas`.
+fn drawGradientPart(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, g: Gradient, to_canvas: vector.Matrix, part: [4]f32) void {
     vb.ClearPath(path);
-    vb.AddRect(path, &.{ .x = 0, .y = 0, .width = g.width, .height = g.height }, 0, 0);
+    vb.AddRect(path, &.{ .x = part[0], .y = part[1], .width = part[2] - part[0], .height = part[3] - part[1] }, 0, 0);
     if (g.flat) |pen| {
         _ = vb.FillPath(canvas, path, &to_canvas, &.{ .colour = colourOf(pen) }, vector.RULE_NONZERO);
         return;
@@ -730,6 +740,13 @@ fn tilesThrough(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: 
                     .matrix = vector.Matrix.scale(size[0] / @as(f32, @floatFromInt(im.width)), size[1] / @as(f32, @floatFromInt(im.height))),
                 };
                 _ = vb.FillPath(canvas, path, &m, &paint, vector.RULE_NONZERO);
+            } else if (t.source) |s| {
+                // The slice scaled onto the copy.
+                const sw = s[2] - s[0];
+                const sh = s[3] - s[1];
+                if (sw <= 0 or sh <= 0) return;
+                const onto = m.then(vector.Matrix.scale(size[0] / sw, size[1] / sh)).then(vector.Matrix.translate(-s[0], -s[1]));
+                drawGradientPart(vb, canvas, path, store, t.gradient, onto, s);
             } else drawGradient(vb, canvas, path, store, t.gradient, m);
         }
     }

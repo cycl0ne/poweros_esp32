@@ -351,7 +351,10 @@ html.library/SetNodeState
 	`background-repeat` says, within the box `background-clip` names -
 	all of a layer's copies in one call of graphics' `TilePixelArray`,
 	so a picture of a few pixels across a window costs no more than its
-	pixels. A colour that is not opaque - `rgba()`, a `transparent` mixed in -
+	pixels. A `border-image` is drawn in place of the borders, its
+	picture cut in nine and each part's copies laid in one such call of
+	its slice (since 1.4; a gradient's on a layer, as the effects are).
+	A colour that is not opaque - `rgba()`, a `transparent` mixed in -
 	is laid over what is drawn beneath it. Text marked with `MarkPage`
 	(since 1.2) is drawn in its marked colours over its marked ground.
 	Since 1.3 a run of text that reads from right to left is drawn so,

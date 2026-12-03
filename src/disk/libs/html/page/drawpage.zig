@@ -64,7 +64,10 @@ comptime {
 /// `background-repeat` says, within the box `background-clip` names -
 /// all of a layer's copies in one call of graphics' `TilePixelArray`,
 /// so a picture of a few pixels across a window costs no more than its
-/// pixels. A colour that is not opaque - `rgba()`, a `transparent` mixed in -
+/// pixels. A `border-image` is drawn in place of the borders, its
+/// picture cut in nine and each part's copies laid in one such call of
+/// its slice (since 1.4; a gradient's on a layer, as the effects are).
+/// A colour that is not opaque - `rgba()`, a `transparent` mixed in -
 /// is laid over what is drawn beneath it. Text marked with `MarkPage`
 /// (since 1.2) is drawn in its marked colours over its marked ground.
 /// Since 1.3 a run of text that reads from right to left is drawn so,
@@ -404,7 +407,18 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                     .step_x = item.tile.step_x,
                     .step_y = item.tile.step_y,
                 };
-                const from = graphics.Rect{ .max_x = @intCast(picture.width), .max_y = @intCast(picture.height) };
+                // The part each copy is made of: all of it, or a slice
+                // of a border-image.
+                const s = item.source;
+                const pw: f32 = @floatFromInt(picture.width);
+                const ph: f32 = @floatFromInt(picture.height);
+                const from = graphics.Rect{
+                    .min_x = @intFromFloat(@round(s[0] * pw)),
+                    .min_y = @intFromFloat(@round(s[1] * ph)),
+                    .max_x = @intFromFloat(@round(s[2] * pw)),
+                    .max_y = @intFromFloat(@round(s[3] * ph)),
+                };
+                if (from.max_x <= from.min_x or from.max_y <= from.min_y) continue;
                 gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(item.smooth) }, .{} });
                 gb.TilePixelArray(to, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &tiling, &painted);
             },

@@ -1603,6 +1603,41 @@ test "pictures: at their natural size on the baseline, a side from the other by 
     try expectRect(&laid, "m", .{ 0, 217, 100, 50 });
 }
 
+test "border-image: a picture cut in nine, the corners in the border's corners, the sides rounded to whole copies, the middle left out; the borders not drawn" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div style="width: 100px; height: 50px; border: 10px solid red; border-image: url(square.png) 10 round"></div>
+        \\<div style="width: 100px; height: 50px; border: 10px solid red; border-image: url(square.png) 25% / 20px / 5px space stretch"></div>
+    , 400, 600);
+    defer laid.deinit();
+    var room: [20]paint.Item = undefined;
+    const tiles = laid.tilesOf(&room);
+    try testing.expectEqual(@as(usize, 16), tiles.len);
+    // The top left corner: the picture's 10 by 10 there, in the border's.
+    try expectTiles(tiles[0], "square.png", .{ 0, 0, u(10), u(10) }, .{ 0, 0, u(10), u(10), 0, 0 });
+    try testing.expectEqual([4]f32{ 0, 0, 0.25, 0.25 }, tiles[0].source);
+    // The top: the slice 20 across at the border's 10 down, five whole
+    // copies in its 100.
+    try expectTiles(tiles[1], "square.png", .{ u(10), 0, u(100), u(10) }, .{ u(10), 0, u(20), u(10), u(20), 0 });
+    try testing.expectEqual([4]f32{ 0.25, 0, 0.75, 0.25 }, tiles[1].source);
+    // The left: 2.5 copies 20 down in its 50, rounded to 3.
+    try expectTiles(tiles[3], "square.png", .{ 0, u(10), u(10), u(50) }, .{ 0, u(10), u(10), @divTrunc(u(50), 3), 0, @divTrunc(u(50), 3) });
+    try expectTiles(tiles[7], "square.png", .{ u(110), u(60), u(10), u(10) }, .{ u(110), u(60), u(10), u(10), 0, 0 });
+    // The second: 20px widths round its border box grown by 5px; the
+    // top's copies 40 across (the slice 20 at twice its size), as many
+    // as fit whole in 90 with the room left shared round them; the
+    // sides stretched.
+    const y0 = u(70) - u(5);
+    try expectTiles(tiles[8], "square.png", .{ -u(5), y0, u(20), u(20) }, .{ -u(5), y0, u(20), u(20), 0, 0 });
+    try expectTiles(tiles[9], "square.png", .{ u(15), y0, u(90), u(20) }, .{ u(15) + @divTrunc(u(10), 3), y0, u(40), u(20), u(40) + @divTrunc(u(10), 3), 0 });
+    try expectTiles(tiles[11], "square.png", .{ -u(5), y0 + u(20), u(20), u(40) }, .{ -u(5), y0 + u(20), u(20), u(40), 0, 0 });
+    // No square of the borders' red.
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect) try testing.expect(item.colour != 0xFFFF0000);
+    }
+}
+
 test "image-orientation: a picture stood up as its Exif says, or as the file has it under none - its sides swapped, turned back as drawn" {
     var laid: Laid = undefined;
     try laid.init(

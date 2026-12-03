@@ -241,7 +241,6 @@ fn webpFree(_: *anyopaque, block: [*]u8, length: usize) void {
 /// A PNG of one pass - what rsvg-convert writes - as RGBA.
 pub fn readPng(gpa: std.mem.Allocator, file: []const u8) !Picture {
     const info = try decode.readInfo(file);
-    if (info.interlace != 0) return error.Interlaced;
     var joined: std.ArrayList(u8) = .empty;
     defer joined.deinit(gpa);
     var plte: []const u8 = &.{};
@@ -261,18 +260,49 @@ pub fn readPng(gpa: std.mem.Allocator, file: []const u8) !Picture {
     defer raw.deinit();
     var unpacker: std.compress.flate.Decompress = .init(&reader, .zlib, &.{});
     _ = try unpacker.reader.streamRemaining(&raw.writer);
-    const stride = info.rowBytes(info.width);
     const rows = raw.written();
-    if (rows.len < @as(usize, info.height) * (stride + 1)) return error.Truncated;
-    const zero = try gpa.alloc(u8, stride);
+    const zero = try gpa.alloc(u8, info.rowBytes(info.width));
     defer gpa.free(zero);
     @memset(zero, 0);
     const rgba = try gpa.alloc(u8, @as(usize, info.width) * info.height * 4);
-    for (0..info.height) |y| {
-        const row = rows[y * (stride + 1) ..][0 .. stride + 1];
-        const above = if (y == 0) zero else rows[(y - 1) * (stride + 1) + 1 ..][0..stride];
-        try decode.unfilter(row[0], row[1..], above, info.pixelBytes());
-        decode.expand(info, &palette, row[1..], info.width, rgba[y * info.width * 4 ..][0 .. info.width * 4]);
+    errdefer gpa.free(rgba);
+    if (info.interlace == 0) {
+        const stride = info.rowBytes(info.width);
+        if (rows.len < @as(usize, info.height) * (stride + 1)) return error.Truncated;
+        for (0..info.height) |y| {
+            const row = rows[y * (stride + 1) ..][0 .. stride + 1];
+            const above = if (y == 0) zero else rows[(y - 1) * (stride + 1) + 1 ..][0..stride];
+            try decode.unfilter(row[0], row[1..], above, info.pixelBytes());
+            decode.expand(info, &palette, row[1..], info.width, rgba[y * info.width * 4 ..][0 .. info.width * 4]);
+        }
+        return .{ .width = info.width, .height = info.height, .rgba = rgba };
+    }
+    // Adam7: seven passes, each a smaller picture of its own rows, its
+    // pixels put where the pass says (png.datatype's).
+    const colour = try gpa.alloc(u8, @as(usize, info.width) * 4);
+    defer gpa.free(colour);
+    var at: usize = 0;
+    for (0..7) |pass| {
+        const size = decode.passSize(info, pass);
+        if (size.width == 0 or size.height == 0) continue;
+        const stride = info.rowBytes(size.width);
+        if (rows.len < at + @as(usize, size.height) * (stride + 1)) return error.Truncated;
+        const start_x = decode.passes[pass][0];
+        const start_y = decode.passes[pass][1];
+        const step_x = decode.passes[pass][2];
+        const step_y = decode.passes[pass][3];
+        for (0..size.height) |y| {
+            const row = rows[at + y * (stride + 1) ..][0 .. stride + 1];
+            const above = if (y == 0) zero[0..stride] else rows[at + (y - 1) * (stride + 1) + 1 ..][0..stride];
+            try decode.unfilter(row[0], row[1..], above, info.pixelBytes());
+            decode.expand(info, &palette, row[1..], size.width, colour[0 .. size.width * 4]);
+            const into_y = start_y + y * step_y;
+            for (0..size.width) |x| {
+                const into_x = start_x + x * step_x;
+                @memcpy(rgba[(into_y * info.width + into_x) * 4 ..][0..4], colour[x * 4 ..][0..4]);
+            }
+        }
+        at += @as(usize, size.height) * (stride + 1);
     }
     return .{ .width = info.width, .height = info.height, .rgba = rgba };
 }

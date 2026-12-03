@@ -899,11 +899,20 @@ const Raster = struct {
     /// A pixel of `picture` at (`fx`, `fy`) in its pixels, their centres
     /// at the halves: the nearest, or the four around it mixed; straight.
     fn sample(picture: *const pictures.Picture, fx: f32, fy: f32, smooth: bool) u32 {
-        const w: i32 = @intCast(picture.width);
-        const h: i32 = @intCast(picture.height);
+        return sampleIn(picture, fx, fy, smooth, .{ 0, 0, @intCast(picture.width), @intCast(picture.height) });
+    }
+
+    /// A picture's colour at (`fx`, `fy`), only its pixels within `area`
+    /// - left, top, right, bottom - read, as graphics reads within the
+    /// part of a picture it is given.
+    fn sampleIn(picture: *const pictures.Picture, fx: f32, fy: f32, smooth: bool, area: [4]i32) u32 {
+        const lo_x = area[0];
+        const lo_y = area[1];
+        const w = area[2];
+        const h = area[3];
         if (!smooth) {
-            const x = std.math.clamp(@as(i32, @intFromFloat(@floor(fx))), 0, w - 1);
-            const y = std.math.clamp(@as(i32, @intFromFloat(@floor(fy))), 0, h - 1);
+            const x = std.math.clamp(@as(i32, @intFromFloat(@floor(fx))), lo_x, w - 1);
+            const y = std.math.clamp(@as(i32, @intFromFloat(@floor(fy))), lo_y, h - 1);
             return pixelOf(picture, x, y);
         }
         const sx = fx - 0.5;
@@ -912,10 +921,10 @@ const Raster = struct {
         const y0f = @floor(sy);
         const tx = sx - x0f;
         const ty = sy - y0f;
-        const x0 = std.math.clamp(@as(i32, @intFromFloat(x0f)), 0, w - 1);
-        const y0 = std.math.clamp(@as(i32, @intFromFloat(y0f)), 0, h - 1);
-        const x1 = std.math.clamp(@as(i32, @intFromFloat(x0f)) + 1, 0, w - 1);
-        const y1 = std.math.clamp(@as(i32, @intFromFloat(y0f)) + 1, 0, h - 1);
+        const x0 = std.math.clamp(@as(i32, @intFromFloat(x0f)), lo_x, w - 1);
+        const y0 = std.math.clamp(@as(i32, @intFromFloat(y0f)), lo_y, h - 1);
+        const x1 = std.math.clamp(@as(i32, @intFromFloat(x0f)) + 1, lo_x, w - 1);
+        const y1 = std.math.clamp(@as(i32, @intFromFloat(y0f)) + 1, lo_y, h - 1);
         const corners = [4]u32{ pixelOf(picture, x0, y0), pixelOf(picture, x1, y0), pixelOf(picture, x0, y1), pixelOf(picture, x1, y1) };
         const weights = [4]f32{ (1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty };
         // Mixed with their coverage, so a clear pixel's colour is none.
@@ -965,8 +974,16 @@ const Raster = struct {
     /// A background's copies of `picture` within the box from (`left`,
     /// `top`) to (`right`, `bottom`), `tile` in 64ths of the page's
     /// pixels.
-    fn tiled(r: *Raster, picture: *const pictures.Picture, left: i32, top: i32, right: i32, bottom: i32, tile: paint.Tile, smooth: bool) void {
+    fn tiled(r: *Raster, picture: *const pictures.Picture, left: i32, top: i32, right: i32, bottom: i32, tile: paint.Tile, smooth: bool, source: [4]f32) void {
         if (tile.width <= 0 or tile.height <= 0) return;
+        // The part each copy is made of, in the picture's pixels, as
+        // DrawPage rounds it.
+        const pw: f32 = @floatFromInt(picture.width);
+        const ph: f32 = @floatFromInt(picture.height);
+        const area = [4]i32{ @intFromFloat(@round(source[0] * pw)), @intFromFloat(@round(source[1] * ph)), @intFromFloat(@round(source[2] * pw)), @intFromFloat(@round(source[3] * ph)) };
+        if (area[2] <= area[0] or area[3] <= area[1]) return;
+        const aw: f32 = @floatFromInt(area[2] - area[0]);
+        const ah: f32 = @floatFromInt(area[3] - area[1]);
         const x0 = @max(left, r.clip[0]);
         const x1 = @min(right, r.clip[2]);
         const y0 = @max(top, r.clip[1]);
@@ -981,9 +998,9 @@ const Raster = struct {
                 var rx: i64 = @as(i64, x) * unit + unit / 2 - tile.x;
                 if (tile.step_x > 0) rx = @mod(rx, tile.step_x);
                 if (rx < 0 or rx >= tile.width) continue;
-                const fx = @as(f32, @floatFromInt(rx)) * @as(f32, @floatFromInt(picture.width)) / @as(f32, @floatFromInt(tile.width));
-                const fy = @as(f32, @floatFromInt(ry)) * @as(f32, @floatFromInt(picture.height)) / @as(f32, @floatFromInt(tile.height));
-                r.blend(@as(usize, @intCast(y)) * r.width + @as(usize, @intCast(x)), sample(picture, fx, fy, smooth));
+                const fx = @as(f32, @floatFromInt(area[0])) + @as(f32, @floatFromInt(rx)) * aw / @as(f32, @floatFromInt(tile.width));
+                const fy = @as(f32, @floatFromInt(area[1])) + @as(f32, @floatFromInt(ry)) * ah / @as(f32, @floatFromInt(tile.height));
+                r.blend(@as(usize, @intCast(y)) * r.width + @as(usize, @intCast(x)), sampleIn(picture, fx, fy, smooth, area));
             }
         }
     }
@@ -1058,7 +1075,7 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
             },
             .tiles => {
                 const handle = item.picture orelse continue;
-                r.tiled(turnedPicture(handle, item.turn) orelse continue, left, top, right, bottom, item.tile, item.smooth);
+                r.tiled(turnedPicture(handle, item.turn) orelse continue, left, top, right, bottom, item.tile, item.smooth, item.source);
             },
             .clip => r.pushClip(left, top, right, bottom),
             .unclip => r.popClip(),

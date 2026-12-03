@@ -162,6 +162,10 @@ pub const Item = struct {
     /// 1 not at all.
     turn: u8 = 1,
     tile: Tile = .{},
+    /// The part of the picture each copy of `tiles` is made of: left,
+    /// top, right and bottom as shares of its width and height, as
+    /// turned - a slice of a `border-image`; the whole of it otherwise.
+    source: [4]f32 = .{ 0, 0, 1, 1 },
     /// A run of a page's text: the lines it is on, and the fragment of
     /// them it draws - what a mark (`MarkPage`) is found in. Null for a
     /// marker's.
@@ -280,6 +284,16 @@ pub const Area = struct {
             .width = a.width - cut[left] - cut[right],
             .height = a.height - cut[top] - cut[bottom],
         };
+    }
+
+    /// What two areas share; null where they share nothing.
+    fn meet(a: Area, b: Area) ?Area {
+        const l = @max(a.x, b.x);
+        const t = @max(a.y, b.y);
+        const r = @min(a.x + a.width, b.x + b.width);
+        const bt = @min(a.y + a.height, b.y + b.height);
+        if (r <= l or bt <= t) return null;
+        return .{ .x = l, .y = t, .width = r - l, .height = bt - t };
     }
 };
 
@@ -640,6 +654,7 @@ pub const Painter = struct {
         if (shadows) try p.boxShadows(box, st, own, sides, false);
         if (p.canvas_from != box) try p.background(box, st, own, sides, whole orelse own, null);
         if (shadows) try p.boxShadows(box, st, own, sides, true);
+        if (try p.borderImage(box, st, own, sides, whole orelse own)) return;
         if (p.roundOf(box, st, own, sides, false)) |r| return p.roundBorders(box, st, r);
         const b = box.border;
         const e = st.edges;
@@ -1811,12 +1826,176 @@ pub const Painter = struct {
     fn borders(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32, w: i32, h: i32, sides: [4]bool, whole: Area) Error!void {
         const own = Area{ .x = x, .y = y, .width = w, .height = h };
         if (p.canvas_from != box) try p.background(box, st, own, sides, whole, null);
+        if (try p.borderImage(box, st, own, sides, whole)) return;
         const b = box.border;
         const e = st.edges;
         if (sides[top]) try p.rect(box, x, y, w, b[top], colourOf(st, e.border_color[top]));
         if (sides[bottom]) try p.rect(box, x, y + h - b[bottom], w, b[bottom], colourOf(st, e.border_color[bottom]));
         if (sides[left]) try p.rect(box, x, y + b[top], b[left], h - b[top] - b[bottom], colourOf(st, e.border_color[left]));
         if (sides[right]) try p.rect(box, x + w - b[right], y + b[top], b[right], h - b[top] - b[bottom], colourOf(st, e.border_color[right]));
+    }
+
+    /// A box's `border-image` (CSS Backgrounds 3 §6), drawn in place of
+    /// its borders: its picture or gradient cut in nine by
+    /// `border-image-slice`, the corners and sides laid in the widths
+    /// `border-image-width` gives round its border box grown by
+    /// `border-image-outset`, the sides - and the middle, for `fill` -
+    /// stretched, repeated, rounded or spaced as `border-image-repeat`
+    /// says. A part of an inline box draws its share of the whole's
+    /// (`whole`, `box-decoration-break: slice`). False where it has
+    /// none, or its picture cannot be had: its borders are drawn then.
+    fn borderImage(p: *Painter, box: *const Box, st: *const css.Style, own: Area, sides: [4]bool, whole: Area) Error!bool {
+        const bi = &st.effects.border_image;
+        const image = bi.source;
+        var had: ?*const pictures_mod.Picture = null;
+        var g: ?*const css.Gradient = null;
+        switch (image.kind) {
+            .url => {
+                const pictures = p.pictures orelse return false;
+                const address = mem.span(image.url orelse return false);
+                if (address.len == 0) return false;
+                const sheet: ?[]const u8 = if (image.base) |b| mem.span(b) else null;
+                had = try pictures.find(address, sheet) orelse return false;
+            },
+            .gradient => {
+                if (p.fx == null) return false;
+                g = image.gradient orelse return false;
+            },
+            else => return false,
+        }
+        // The area: the border box, all of it for a part of an inline
+        // box, grown by the outsets - numbers of the border's widths, or
+        // lengths.
+        const b = box.border;
+        var grow: [4]i32 = undefined;
+        for (0..4) |i| {
+            const o = bi.outset[i];
+            grow[i] = if (o.length) seam.fromPx(o.value) else scaled(b[i], o.value);
+        }
+        const area = Area{
+            .x = whole.x - grow[left],
+            .y = whole.y - grow[top],
+            .width = whole.width + grow[left] + grow[right],
+            .height = whole.height + grow[top] + grow[bottom],
+        };
+        if (area.width <= 0 or area.height <= 0) return true;
+        // What is drawn of it: the part's own box, grown at the sides it
+        // has.
+        const shown = Area{
+            .x = if (sides[left]) own.x - grow[left] else own.x,
+            .y = if (sides[top]) own.y - grow[top] else own.y,
+            .width = own.width + (if (sides[left]) grow[left] else 0) + (if (sides[right]) grow[right] else 0),
+            .height = own.height + (if (sides[top]) grow[top] else 0) + (if (sides[bottom]) grow[bottom] else 0),
+        };
+        // The picture's size, its natural one; a gradient's the area's.
+        const as_file = st.effects.image_orientation_none;
+        var size = [2]i32{ area.width, area.height };
+        if (had) |h| {
+            const natural = h.sizeAs(as_file);
+            if (natural[0] > 0 and natural[1] > 0) size = natural;
+        }
+        // The slices, in the picture's pixels (64ths), none past its side.
+        var slice: [4]i32 = undefined;
+        for (0..4) |i| {
+            const side = if (i == top or i == bottom) size[1] else size[0];
+            const s = bi.slice[i];
+            const v = if (s.percent) scaled(side, s.value / 100) else seam.fromPx(s.value);
+            slice[i] = std.math.clamp(v, 0, side);
+        }
+        // The widths: numbers of the border's, lengths, shares of the
+        // area, or the slice's own size (`auto`; a gradient's too, cut
+        // from it at the area's size, as the browsers cut it).
+        var width: [4]i32 = undefined;
+        for (0..4) |i| {
+            const wi = bi.width[i];
+            const side = if (i == top or i == bottom) area.height else area.width;
+            width[i] = @max(0, switch (wi.kind) {
+                .number => scaled(b[i], wi.number),
+                .length_percentage => p.layout.length(wi.value, side),
+                .auto => slice[i],
+            });
+        }
+        // All scaled down alike where two opposite ones would overlap.
+        const across_sum = width[left] + width[right];
+        const down_sum = width[top] + width[bottom];
+        var f: f64 = 1;
+        if (across_sum > area.width) f = @min(f, @as(f64, @floatFromInt(area.width)) / @as(f64, @floatFromInt(across_sum)));
+        if (down_sum > area.height) f = @min(f, @as(f64, @floatFromInt(area.height)) / @as(f64, @floatFromInt(down_sum)));
+        if (f < 1) {
+            for (&width) |*w| w.* = scaled(w.*, f);
+        }
+        // The nine parts' edges, in the area and in the picture.
+        const xs = [4]i32{ area.x, area.x + width[left], area.x + area.width - width[right], area.x + area.width };
+        const ys = [4]i32{ area.y, area.y + width[top], area.y + area.height - width[bottom], area.y + area.height };
+        const sx = [4]i32{ 0, slice[left], size[0] - slice[right], size[0] };
+        const sy = [4]i32{ 0, slice[top], size[1] - slice[bottom], size[1] };
+        // How the sides' copies are scaled across them: the middle by
+        // the top's and the left's, or the bottom's and the right's where
+        // those have none, or not at all.
+        const middle_x = factorOf(width[top], slice[top]) orelse factorOf(width[bottom], slice[bottom]) orelse 1;
+        const middle_y = factorOf(width[left], slice[left]) orelse factorOf(width[right], slice[right]) orelse 1;
+        var resolved: ?fx_mod.Gradient = null;
+        if (g) |source| resolved = try fx_mod.resolveGradient(p.memory, p.fx.?, source, toPx(size[0]), toPx(size[1]), Lengths{ .layout = p.layout });
+        for (0..3) |row| {
+            for (0..3) |column| {
+                if (row == 1 and column == 1 and !bi.fill) continue;
+                const into = Area{ .x = xs[column], .y = ys[row], .width = xs[column + 1] - xs[column], .height = ys[row + 1] - ys[row] };
+                const from = [4]i32{ sx[column], sy[row], sx[column + 1], sy[row + 1] };
+                if (into.width <= 0 or into.height <= 0 or from[2] <= from[0] or from[3] <= from[1]) continue;
+                const from_w: f64 = @floatFromInt(from[2] - from[0]);
+                const from_h: f64 = @floatFromInt(from[3] - from[1]);
+                // A copy's size before it is repeated: a corner fills its
+                // part; a side keeps the slice's shape at the side's
+                // width; the middle is scaled as the sides are.
+                var copy_w = into.width;
+                var copy_h = into.height;
+                if (column == 1 and row != 1) copy_w = scaled(from[2] - from[0], @as(f64, @floatFromInt(into.height)) / from_h);
+                if (row == 1 and column != 1) copy_h = scaled(from[3] - from[1], @as(f64, @floatFromInt(into.width)) / from_w);
+                if (row == 1 and column == 1) {
+                    copy_w = scaled(from[2] - from[0], middle_x);
+                    copy_h = scaled(from[3] - from[1], middle_y);
+                }
+                const across = if (column == 1) laidAlong(bi.repeat[0], into.x, into.width, copy_w) else Laid{ .start = into.x, .size = into.width };
+                const down = if (row == 1) laidAlong(bi.repeat[1], into.y, into.height, copy_h) else Laid{ .start = into.y, .size = into.height };
+                if (across.size <= 0 or down.size <= 0) continue;
+                const clip = into.meet(shown) orelse continue;
+                if (had) |h| {
+                    const w: f32 = @floatFromInt(size[0]);
+                    const ht: f32 = @floatFromInt(size[1]);
+                    try p.add(.{
+                        .kind = .tiles,
+                        .box = box,
+                        .x = clip.x,
+                        .y = clip.y,
+                        .width = clip.width,
+                        .height = clip.height,
+                        .picture = h.handle,
+                        .smooth = smoothOf(st),
+                        .turn = h.turnAs(as_file),
+                        .tile = .{ .x = across.start, .y = down.start, .width = across.size, .height = down.size, .step_x = across.step, .step_y = down.step },
+                        .source = .{ @as(f32, @floatFromInt(from[0])) / w, @as(f32, @floatFromInt(from[1])) / ht, @as(f32, @floatFromInt(from[2])) / w, @as(f32, @floatFromInt(from[3])) / ht },
+                    });
+                } else if (resolved) |made| {
+                    const l = fx_mod.pixels(clip.x);
+                    const t = fx_mod.pixels(clip.y);
+                    const r = fx_mod.pixels(clip.x + clip.width);
+                    const bt = fx_mod.pixels(clip.y + clip.height);
+                    if (r <= l or bt <= t) continue;
+                    const index = try p.fx.?.add(p.memory, .{ .tiles = .{
+                        .gradient = made,
+                        .x = toPx(across.start) - @as(f32, @floatFromInt(l)),
+                        .y = toPx(down.start) - @as(f32, @floatFromInt(t)),
+                        .width = toPx(across.size),
+                        .height = toPx(down.size),
+                        .step_x = toPx(across.step),
+                        .step_y = toPx(down.step),
+                        .source = .{ toPx(from[0]), toPx(from[1]), toPx(from[2]), toPx(from[3]) },
+                    } });
+                    try p.add(.{ .kind = .effect, .box = box, .x = l * seam.unit, .y = t * seam.unit, .width = (r - l) * seam.unit, .height = (bt - t) * seam.unit, .effect = index });
+                }
+            }
+        }
+        return true;
     }
 
     /// A table's collapsed borders, each on its line of the grid, the
@@ -2463,11 +2642,13 @@ fn fragmentStyle(b: *const Box, f: box_mod.Fragment) *const css.Style {
 
 /// The border box an inline box's parts make put end to end, the part
 /// `index` of a block's fragments at (`x`, `y`): what its background's
-/// pictures are placed in. Null for a box with no picture.
+/// pictures are placed in, and its border-image cut from. Null for a
+/// box with neither.
 fn wholeOf(ls: *const box_mod.Lines, index: usize, x: i32, y: i32) ?Area {
     const f = ls.fragments[index];
     const b = ls.items[f.item].box;
-    if (fragmentStyle(b, f).background.image_count == 0) return null;
+    const st = fragmentStyle(b, f);
+    if (st.background.image_count == 0 and st.effects.border_image.source.kind == .none) return null;
     var before: i32 = 0;
     var length: i32 = 0;
     for (ls.fragments, 0..) |g, at| {
@@ -2543,6 +2724,41 @@ fn byRatio(side: i32, to: i32, from: i32) i32 {
     if (from <= 0) return side;
     const v: i32 = @intCast(@divTrunc(@as(i64, side) * to, from));
     return if (side >= seam.unit and v < seam.unit) seam.unit else v;
+}
+
+/// How much a slice `slice` long is scaled to be `width` long; null
+/// where it is no scale (either is 0).
+fn factorOf(width: i32, slice: i32) ?f64 {
+    if (width <= 0 or slice <= 0) return null;
+    return @as(f64, @floatFromInt(width)) / @as(f64, @floatFromInt(slice));
+}
+
+/// A border-image's copies along one side: the first's place, their
+/// size and the step from one to the next (0: that one alone).
+const Laid = struct { start: i32, size: i32, step: i32 = 0 };
+
+/// The copies of a border-image's side, `copy` long, along its part
+/// from `start` `length` long, as `border-image-repeat` lays them:
+/// stretched to fill it; repeated from its middle; scaled to a whole
+/// number of them; or as many as fit whole, the room left shared out
+/// between and round them - none where not one fits.
+fn laidAlong(repeat: css.BorderImageRepeat, start: i32, length: i32, copy: i32) Laid {
+    if (copy <= 0) return .{ .start = start, .size = 0 };
+    switch (repeat) {
+        .stretch => return .{ .start = start, .size = length },
+        .repeat => return .{ .start = start + @divTrunc(length - copy, 2), .size = copy, .step = copy },
+        .round => {
+            const n: i32 = @intFromFloat(@max(1, @round(@as(f64, @floatFromInt(length)) / @as(f64, @floatFromInt(copy)))));
+            const size = @divTrunc(length, n);
+            return .{ .start = start, .size = size, .step = size };
+        },
+        .space => {
+            const n = @divTrunc(length, copy);
+            if (n == 0) return .{ .start = start, .size = 0 };
+            const gap = @divTrunc(length - n * copy, n + 1);
+            return .{ .start = start + gap, .size = copy, .step = copy + gap };
+        },
+    }
 }
 
 /// Where the copies of a background's picture go along one side, the
