@@ -43,6 +43,8 @@ pub const LVO = struct {
     pub const ScopeElement = libraries.lvo(29);
     pub const SystemColour = libraries.lvo(30);
     pub const StyleOver = libraries.lvo(31);
+    pub const MatchMediaA = libraries.lvo(32);
+    pub const SourceSizeA = libraries.lvo(33);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -76,6 +78,8 @@ pub const Fn = struct {
     pub const ScopeElement = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
     pub const SystemColour = *const fn (*CSSBase, *const css.Cascade, ?*const css.Style, u32) callconv(.c) u32;
     pub const StyleOver = *const fn (*CSSBase, *css.Cascade, u32, u32, *const css.Style) callconv(.c) ?*const css.Style;
+    pub const MatchMediaA = *const fn (*CSSBase, *css.Cascade, [*:0]const u8) callconv(.c) bool;
+    pub const SourceSizeA = *const fn (*CSSBase, *css.Cascade, [*:0]const u8) callconv(.c) f32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -224,5 +228,15 @@ pub const CSSBase = opaque {
     /// The element entered last styled again (CSSPE_NONE) or its ::before, ::after or ::selection, or the ::first-line or ::first-letter of the element `up` levels above it, as if it inherited from `parent`; null where no rule names that pseudo-element, and without the memory.
     pub fn StyleOver(self: *CSSBase, cascade: *css.Cascade, pseudo: u32, up: u32, parent: *const css.Style) ?*const css.Style {
         return libraries.call(self, LVO.StyleOver, Fn.StyleOver, .{ cascade, pseudo, up, parent });
+    }
+
+    /// Whether a media query list, as `<source media>` or `matchMedia()` writes it, holds for the cascade's screen; an empty list does. False for one it cannot read, and without the memory.
+    pub fn MatchMediaA(self: *CSSBase, cascade: *css.Cascade, query: [*:0]const u8) bool {
+        return libraries.call(self, LVO.MatchMediaA, Fn.MatchMediaA, .{ cascade, query });
+    }
+
+    /// The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels: its first entry whose media condition holds, its length worked out; -1 where none does (the caller takes the viewport's width), and without the memory.
+    pub fn SourceSizeA(self: *CSSBase, cascade: *css.Cascade, sizes: [*:0]const u8) f32 {
+        return libraries.call(self, LVO.SourceSizeA, Fn.SourceSizeA, .{ cascade, sizes });
     }
 };

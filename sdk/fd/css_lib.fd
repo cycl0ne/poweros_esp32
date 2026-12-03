@@ -73,3 +73,8 @@ u32 SystemColour(*const css.Cascade cascade, ?*const css.Style element, u32 colo
 // Since 1.7: the first line and the first letter
 /// The element entered last styled again (CSSPE_NONE) or its ::before, ::after or ::selection, or the ::first-line or ::first-letter of the element `up` levels above it, as if it inherited from `parent`; null where no rule names that pseudo-element, and without the memory.
 ?*const css.Style StyleOver(*css.Cascade cascade, u32 pseudo, u32 up, *const css.Style parent)
+// Since 1.9: a picture's sources
+/// Whether a media query list, as `<source media>` or `matchMedia()` writes it, holds for the cascade's screen; an empty list does. False for one it cannot read, and without the memory.
+bool MatchMediaA(*css.Cascade cascade, [*:0]const u8 query)
+/// The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels: its first entry whose media condition holds, its length worked out; -1 where none does (the caller takes the viewport's width), and without the memory.
+f32 SourceSizeA(*css.Cascade cascade, [*:0]const u8 sizes)

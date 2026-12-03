@@ -476,6 +476,62 @@ pub fn parseText(memory: Memory, text: []const u8) Error!MediaList {
     return parse(memory, &values, values.all());
 }
 
+/// The width a `sizes` attribute gives a picture, in CSS pixels, read
+/// as HTML's 4.8.4.3.11 reads it: of its entries split at the commas, the
+/// first whose last value is a length that is not negative - a math
+/// function too, worked out against the screen of `env` - and whose
+/// media condition before it, where it has one, holds. Null where none
+/// does: the caller takes the viewport's width (`100vw`). `auto`, which
+/// stands for the width laid out, is passed over, as HTML has it where a
+/// picture is not loaded lazily.
+pub fn sourceSize(memory: Memory, text: []const u8, env: *const Environment) Error!?f64 {
+    const preprocessed = try input.fromText(memory, text);
+    defer memory.free(u8, preprocessed);
+    var values = try syntax.read(memory, preprocessed, .{});
+    defer values.deinit(memory);
+    const all = values.all();
+    var start = all.start;
+    var at = all.start;
+    while (true) {
+        if (at >= all.end or values.items()[at].kind == .comma) {
+            const entry = Range{ .start = start, .end = @min(at, all.end) };
+            if (try entrySize(memory, &values, entry, env)) |size| return size;
+            if (at >= all.end) break;
+            start = at + 1;
+        }
+        at = values.items()[at].end;
+    }
+    return null;
+}
+
+/// One entry of `sizes`: its length where it is one and its condition
+/// holds; null otherwise.
+fn entrySize(memory: Memory, values: *const syntax.Values, entry: Range, env: *const Environment) Error!?f64 {
+    // The last value that is not white space, and where it starts.
+    var c = Cursor.of(values, entry);
+    var last: ?u32 = null;
+    while (!c.done()) : (c.skip()) {
+        if (c.kind() != .whitespace) last = c.at;
+    }
+    const length_at = last orelse return null;
+    var list = MediaList{};
+    defer list.deinit(memory);
+    var p = Parser{ .memory = memory, .values = values, .list = &list };
+    const amount = try p.readAmount(length_at, .length) orelse return null;
+    const before = Range{ .start = entry.start, .end = length_at };
+    var rest = Cursor.of(values, before);
+    rest.skipWhitespace();
+    if (!rest.done()) {
+        const q = try p.conditionQuery(before) orelse return null;
+        if (!list.queries.append(memory, q)) return error.OutOfMemory;
+    }
+    const m = Matcher{ .list = &list, .env = env, .memory = memory, .units = unitsOf(env) };
+    if (list.queries.len > 0 and try m.query(list.queries.items()[0]) != .yes) return null;
+    const px = try m.number(amount, .length);
+    if (std.math.isNan(px) or px < 0) return null;
+    return px;
+}
+
 /// Nesting deeper than this is read as unknown, as calc.zig bounds its
 /// own: a sheet does not mean it, and the stack is the caller's.
 const max_depth = 32;
@@ -1798,4 +1854,28 @@ test "a list read from values in a sheet keeps nothing of them" {
     try testing.expect(try evaluate(&list, &.{}, test_memory));
     try testing.expect(!try evaluate(&list, &.{ .width = 100 }, test_memory));
     try testing.expect(!list.isEmpty());
+}
+
+test "sizes: the first entry whose condition holds, its length in pixels" {
+    const desktop = Environment{};
+    const narrow = Environment{ .width = 400, .height = 300 };
+    const Case = struct { text: []const u8, env: Environment, px: ?f64 };
+    const cases = [_]Case{
+        .{ .text = "", .env = desktop, .px = null },
+        .{ .text = "300px", .env = desktop, .px = 300 },
+        .{ .text = "(max-width: 600px) 200px, 50vw", .env = desktop, .px = 512 },
+        .{ .text = "(max-width: 600px) 200px, 50vw", .env = narrow, .px = 200 },
+        .{ .text = "(min-width: 1000px) and (orientation: landscape) calc(10em + 4px), 1px", .env = desktop, .px = 164 },
+        .{ .text = "screen and (min-width: 1px) 10px, 20px", .env = desktop, .px = 20 },
+        .{ .text = "-5px, 50%, auto, foo, (min-width: 1px) 7px", .env = desktop, .px = 7 },
+        .{ .text = "(bogus) 9px, 0", .env = desktop, .px = 0 },
+        .{ .text = "  2em  ", .env = desktop, .px = 32 },
+    };
+    for (cases) |case| {
+        const got = try sourceSize(test_memory, case.text, &case.env);
+        if (!std.meta.eql(got, case.px)) {
+            std.debug.print("  sizes=\"{s}\": {any}, expected {any}\n", .{ case.text, got, case.px });
+            return error.TestUnexpectedResult;
+        }
+    }
 }

@@ -62,7 +62,9 @@ pub const LIBRARY_VERSION = 1;
 /// and a `&&` group's parts that may be empty, are matched each way
 /// they can be: 1.8 took a `?` part's first match, so that
 /// `radial-gradient(10px 10px, ...)` or `box-shadow: 4px 4px green`
-/// did not read.
+/// did not read. MatchMediaA and SourceSizeA, a media query list and a
+/// `sizes` attribute answered for a cascade's screen, for a picture's
+/// sources (E41).
 pub const LIBRARY_REVISION = 9;
 const BUILD_DATE = "03.12.2026";
 pub const LIBRARY_VERSION_STRING =

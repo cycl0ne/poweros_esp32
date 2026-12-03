@@ -15,6 +15,7 @@ css.library/ImportSheet
 css.library/LeaveElement
 css.library/LeaveShadowTree
 css.library/MarkElement
+css.library/MatchMediaA
 css.library/MatchSelector
 css.library/ParseColour
 css.library/ParseDeclarations
@@ -24,6 +25,7 @@ css.library/ParseSheetTagList
 css.library/ResetCascade
 css.library/ScopeElement
 css.library/SheetImport
+css.library/SourceSizeA
 css.library/StyleElement
 css.library/StyleOver
 css.library/StylePseudo
@@ -832,6 +834,58 @@ css.library/SystemColour
 	        for (node.children) |child| markTree(cb, cascade, child);
 	        cb.LeaveElement(cascade);
 	    }
+css.library/MatchMediaA                                css.library/MatchMediaA
+
+   NAME
+	MatchMediaA -- Whether a media query list holds for the screen the cascade was made with: its width and height, its colour scheme, its dots per inch, the font size its `em` is.
+
+   SYNOPSIS
+	    fn MatchMediaA(cb: *CSSBase, cascade: *css.Cascade, query: [*:0]const u8) bool
+
+   SINCE
+	1.9. LVO -132.
+
+   INPUTS
+	- `cascade` - the cascade whose screen is asked about.
+	- `query` - a media query list as `<source media>`, `<link media>`
+	  or `matchMedia()` writes one, in UTF-8: `(min-width: 600px)`,
+	  `screen and (prefers-color-scheme: dark), print`.
+
+   RESULT
+	True where one of its queries holds, and for an empty list; false
+	where none does, for a list it cannot read, and when there was not
+	the memory.
+
+   BEHAVIOR
+	The list is read and matched as a sheet's `@media` is
+	(`CSSA_Media`): a query that comes to unknown - a feature it does not
+	know - does not hold, nor does one it cannot read, while the others
+	of the list still may. Math functions are worked out against the
+	screen: `calc(30em + 10vw)`.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none needed.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	Nothing changes hands: `query` is read during the call alone.
+
+   NOTES
+	It runs on the cascade's own stack, through exec's `StackRun`, as
+	`StyleElement` does. html.library asks it of a `<picture>`'s
+	`<source media>`.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`SourceSizeA`, `CreateCascadeTagList`, `ResetCascade`
+
+   EXAMPLES
+	    // <source media="(min-width: 800px)" srcset="wide.jpg">
+	    if (cb.MatchMediaA(cascade, "(min-width: 800px)")) choose("wide.jpg");
 css.library/MatchSelector                            css.library/MatchSelector
 
    NAME
@@ -1357,6 +1411,63 @@ css.library/SystemColour
 	        const imported = cb.ParseSheetTagList(bytes.ptr, bytes.len, null) orelse continue;
 	        if (!cb.ImportSheet(sheet, index, imported)) cb.DisposeSheet(imported);
 	    }
+css.library/SourceSizeA                                css.library/SourceSizeA
+
+   NAME
+	SourceSizeA -- The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels, as HTML's 4.8.4.3.11 reads the attribute.
+
+   SYNOPSIS
+	    fn SourceSizeA(cb: *CSSBase, cascade: *css.Cascade, sizes: [*:0]const u8) f32
+
+   SINCE
+	1.9. LVO -136.
+
+   INPUTS
+	- `cascade` - the cascade whose screen the lengths and the
+	  conditions are worked out for.
+	- `sizes` - an `<img>`'s or a `<source>`'s `sizes`, in UTF-8:
+	  `(max-width: 600px) 100vw, 50vw`.
+
+   RESULT
+	The length of the first entry whose media condition holds - or that
+	has none -, in CSS pixels; -1 where no entry does, and when there was
+	not the memory: the caller then takes the viewport's width, `100vw`,
+	as HTML does.
+
+   BEHAVIOR
+	The attribute is split at its commas. An entry is a media condition
+	- not a media type: `screen and (...)` is no entry - and a length
+	after it, or a length alone. An entry whose length is not one - a
+	percentage, a negative length, a word - is passed over, and so is
+	`auto`, which HTML gives the width the picture is laid out at only
+	where it is loaded lazily. Lengths relative to the viewport (`vw`)
+	and the font (`em`) and math functions are worked out against the
+	screen the cascade was made with.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none needed.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	Nothing changes hands: `sizes` is read during the call alone.
+
+   NOTES
+	It runs on the cascade's own stack, through exec's `StackRun`.
+	html.library divides the widths of a `srcset`'s `w` candidates by
+	it to have their densities.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`MatchMediaA`
+
+   EXAMPLES
+	    // 1024 pixels wide: 50vw is 512.
+	    const width = cb.SourceSizeA(cascade, "(max-width: 600px) 100vw, 50vw");
+	    const shown = if (width >= 0) width else viewport_width;
 css.library/StyleElement                              css.library/StyleElement
 
    NAME

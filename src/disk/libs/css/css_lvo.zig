@@ -41,6 +41,8 @@ const AddSelector = @import("selector/addselector.zig").AddSelector;
 const ScopeElement = @import("cascade/scopeelement.zig").ScopeElement;
 const SystemColour = @import("colour/systemcolour.zig").SystemColour;
 const StyleOver = @import("cascade/styleover.zig").StyleOver;
+const MatchMediaA = @import("cascade/matchmedia.zig").MatchMediaA;
+const SourceSizeA = @import("cascade/sourcesize.zig").SourceSizeA;
 
 /// css.library's interface, as the SDK generates it from sdk/fd/css_lib.fd.
 const interface = sdk.interface.css;
@@ -92,6 +94,8 @@ const contract_files = [_][]const u8{
     @embedFile("cascade/scopeelement.zig"),
     @embedFile("colour/systemcolour.zig"),
     @embedFile("cascade/styleover.zig"),
+    @embedFile("cascade/matchmedia.zig"),
+    @embedFile("cascade/sourcesize.zig"),
 };
 
 fn lvoParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*css.Sheet {
@@ -178,6 +182,12 @@ fn lvoSystemColour(cb: *CSSBase, cascade: *const css.Cascade, element: ?*const c
 fn lvoStyleOver(cb: *CSSBase, cascade: *css.Cascade, pseudo: u32, up: u32, parent: *const css.Style) callconv(.c) ?*const css.Style {
     return StyleOver(cb, cascade, pseudo, up, parent);
 }
+fn lvoMatchMediaA(cb: *CSSBase, cascade: *css.Cascade, query: [*:0]const u8) callconv(.c) bool {
+    return MatchMediaA(cb, cascade, query);
+}
+fn lvoSourceSizeA(cb: *CSSBase, cascade: *css.Cascade, sizes: [*:0]const u8) callconv(.c) f32 {
+    return SourceSizeA(cb, cascade, sizes);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(css_init.openCSS),
@@ -212,6 +222,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoScopeElement),
     vec(lvoSystemColour),
     vec(lvoStyleOver),
+    vec(lvoMatchMediaA),
+    vec(lvoSourceSizeA),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

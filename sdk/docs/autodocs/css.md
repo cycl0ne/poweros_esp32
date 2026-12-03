@@ -23,6 +23,7 @@ Generated from the source by `./zig build autodoc`.
 - [LeaveElement](#leaveelement) - The element entered last and not yet left, left, once its children are done.
 - [LeaveShadowTree](#leaveshadowtree) - The shadow tree entered last and not yet left, left: the walk goes on where it was entered.
 - [MarkElement](#markelement) - The element reached in the walk that looks ahead: its answers to the sheets' questions about what comes after it set in its marks.
+- [MatchMediaA](#matchmediaa) - Whether a media query list holds for the screen the cascade was made with: its width and height, its colour scheme, its dots per inch, the font size its `em` is.
 - [MatchSelector](#matchselector) - Whether the element entered last is one the selector list names.
 - [ParseColour](#parsecolour) - A CSS colour into `colour` as 0xAARRGGBB in sRGB; false when the text is none.
 - [ParseDeclarations](#parsedeclarations) - A declaration block on its own - a `style` attribute, an element's presentational hints - read; null without the memory.
@@ -32,6 +33,7 @@ Generated from the source by `./zig build autodoc`.
 - [ResetCascade](#resetcascade) - The styles given back and the walk begun again, the sheets kept, the settings changed by the tags given.
 - [ScopeElement](#scopeelement) - The element entered last made `:scope` to `MatchSelector` until it is left.
 - [SheetImport](#sheetimport) - The address of a sheet's `index`-th @import, from 0, as the sheet writes it; null past the last.
+- [SourceSizeA](#sourcesizea) - The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels, as HTML's 4.8.4.3.11 reads the attribute.
 - [StyleElement](#styleelement) - The element reached: matched, cascaded and computed against the one it is in; null without the memory.
 - [StyleOver](#styleover) - The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after` or `::selection`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
 - [StylePseudo](#stylepseudo) - A pseudo-element of the element entered last (CSSPE_BEFORE ...); null when it makes none.
@@ -1061,6 +1063,73 @@ fn markTree(cb: *CSSBase, cascade: *css.Cascade, node: *Node) void {
 }
 ```
 
+## MatchMediaA
+
+Whether a media query list holds for the screen the cascade was made with: its width and height, its colour scheme, its dots per inch, the font size its `em` is.
+
+**SYNOPSIS**
+
+```zig
+fn MatchMediaA(cb: *CSSBase, cascade: *css.Cascade, query: [*:0]const u8) bool
+```
+
+**SINCE**
+
+1.9. LVO -132.
+
+**INPUTS**
+
+- `cascade` - the cascade whose screen is asked about.
+- `query` - a media query list as `<source media>`, `<link media>`
+  or `matchMedia()` writes one, in UTF-8: `(min-width: 600px)`,
+  `screen and (prefers-color-scheme: dark), print`.
+
+**RESULT**
+
+True where one of its queries holds, and for an empty list; false
+where none does, for a list it cannot read, and when there was not
+the memory.
+
+**BEHAVIOR**
+
+The list is read and matched as a sheet's `@media` is
+(`CSSA_Media`): a query that comes to unknown - a feature it does not
+know - does not hold, nor does one it cannot read, while the others
+of the list still may. Math functions are worked out against the
+screen: `calc(30em + 10vw)`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing changes hands: `query` is read during the call alone.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`, as
+`StyleElement` does. html.library asks it of a `<picture>`'s
+`<source media>`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`SourceSizeA`, `CreateCascadeTagList`, `ResetCascade`
+
+**EXAMPLES**
+
+```zig
+// <source media="(min-width: 800px)" srcset="wide.jpg">
+if (cb.MatchMediaA(cascade, "(min-width: 800px)")) choose("wide.jpg");
+```
+
 ## MatchSelector
 
 Whether the element entered last is one the selector list names.
@@ -1718,6 +1787,78 @@ while (cb.SheetImport(sheet, index)) |address| : (index += 1) {
     const imported = cb.ParseSheetTagList(bytes.ptr, bytes.len, null) orelse continue;
     if (!cb.ImportSheet(sheet, index, imported)) cb.DisposeSheet(imported);
 }
+```
+
+## SourceSizeA
+
+The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels, as HTML's 4.8.4.3.11 reads the attribute.
+
+**SYNOPSIS**
+
+```zig
+fn SourceSizeA(cb: *CSSBase, cascade: *css.Cascade, sizes: [*:0]const u8) f32
+```
+
+**SINCE**
+
+1.9. LVO -136.
+
+**INPUTS**
+
+- `cascade` - the cascade whose screen the lengths and the
+  conditions are worked out for.
+- `sizes` - an `<img>`'s or a `<source>`'s `sizes`, in UTF-8:
+  `(max-width: 600px) 100vw, 50vw`.
+
+**RESULT**
+
+The length of the first entry whose media condition holds - or that
+has none -, in CSS pixels; -1 where no entry does, and when there was
+not the memory: the caller then takes the viewport's width, `100vw`,
+as HTML does.
+
+**BEHAVIOR**
+
+The attribute is split at its commas. An entry is a media condition
+- not a media type: `screen and (...)` is no entry - and a length
+after it, or a length alone. An entry whose length is not one - a
+percentage, a negative length, a word - is passed over, and so is
+`auto`, which HTML gives the width the picture is laid out at only
+where it is loaded lazily. Lengths relative to the viewport (`vw`)
+and the font (`em`) and math functions are worked out against the
+screen the cascade was made with.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing changes hands: `sizes` is read during the call alone.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`.
+html.library divides the widths of a `srcset`'s `w` candidates by
+it to have their densities.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`MatchMediaA`
+
+**EXAMPLES**
+
+```zig
+// 1024 pixels wide: 50vw is 512.
+const width = cb.SourceSizeA(cascade, "(max-width: 600px) 100vw, 50vw");
+const shown = if (width >= 0) width else viewport_width;
 ```
 
 ## StyleElement

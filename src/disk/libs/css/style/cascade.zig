@@ -949,6 +949,21 @@ pub const Cascade = struct {
         return true;
     }
 
+    /// Whether a media query list, as `<source media>` or `matchMedia()`
+    /// writes one, holds for the cascade's screen; an empty one does.
+    pub fn matchMedia(c: *const Cascade, text: []const u8) Error!bool {
+        var list = try media.parseText(c.memory, text);
+        defer list.deinit(c.memory);
+        return c.mediaHolds(&list);
+    }
+
+    /// The width a `sizes` attribute gives a picture on the cascade's
+    /// screen, in CSS pixels (`media.sourceSize`); null for none.
+    pub fn sourceSize(c: *const Cascade, text: []const u8) Error!?f64 {
+        const env = c.mediaEnvironment();
+        return media.sourceSize(c.memory, text, &env);
+    }
+
     fn mediaHolds(c: *const Cascade, queries: *const media.MediaList) Error!bool {
         const env = c.mediaEnvironment();
         return media.evaluate(queries, &env, c.memory);
