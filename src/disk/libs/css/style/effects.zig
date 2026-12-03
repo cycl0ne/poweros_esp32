@@ -134,9 +134,17 @@ fn imageSet(b: *Builder, s: Source, inner: []const Match) Error!css.Image {
                         const image = try imageOf(b, s, sub);
                         if (image.kind != .none) option.image = image;
                     }
-                    for (sub) |leaf| if (leaf.role == .leaf and leaf.node.kind == .basic and leaf.node.basic == .resolution) {
-                        option.resolution = @floatCast(try canonicalOf(b, s, leaf));
-                    };
+                    for (sub, 0..) |leaf, k| {
+                        if (leaf.role == .leaf and leaf.node.kind == .basic and leaf.node.basic == .resolution) {
+                            option.resolution = @floatCast(try canonicalOf(b, s, leaf));
+                        } else if (leaf.role == .function and eql(leaf.node.text, "type") and option.type == null) {
+                            // `type()` within the group too.
+                            for (sub[k + 1 ..][0..leaf.inner]) |t| if (t.role == .leaf) {
+                                option.type = try keep(b, s.values.string(computed.token(s, t).value));
+                                break;
+                            };
+                        }
+                    }
                 }
                 continue;
             }

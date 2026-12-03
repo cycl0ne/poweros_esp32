@@ -698,7 +698,7 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "light-dark()", compile("light-dark( [ <image> | none ] , [ <image> | none ] )") },
     .{ "image-set()", compile("image-set( <image-set-option># )") },
     .{ "-webkit-image-set()", compile("-webkit-image-set( <image-set-option># )") },
-    .{ "image-set-option", compile("[ <image> | <string> ] [ <resolution> || type( <string> ) ]?") },
+    .{ "image-set-option", compile("[ <image> | <string> ] [ <resolution [0,∞]> || type( <string> ) ]?") },
     .{ "gradient", compile("<linear-gradient()> | <repeating-linear-gradient()> | <radial-gradient()> | <repeating-radial-gradient()> | <conic-gradient()> | <repeating-conic-gradient()>") },
     .{ "linear-gradient()", compile("linear-gradient( [ <linear-gradient-head> , ]? <color-stop-list> )") },
     .{ "repeating-linear-gradient()", compile("repeating-linear-gradient( [ <linear-gradient-head> , ]? <color-stop-list> )") },

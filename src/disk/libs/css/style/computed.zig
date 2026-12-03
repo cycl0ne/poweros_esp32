@@ -3589,6 +3589,28 @@ test "values computed" {
     try testing.expectEqual(css.SizeKind.auto, b.box.width.kind);
 }
 
+test "image-set(): each choice's picture, resolution and type, the type in a choice of a resolution too" {
+    var arena = TestArena{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer arena.arena.deinit();
+    const context = Context{ .memory = arena.memory() };
+    var b = Builder.init(&context);
+    try applyText(&b, "background-image", "image-set(url(a.png) 2x type('image/png'), 'b.avif' 1x type(\"image/avif\"), linear-gradient(red, blue) 96dpi, url(c.png) type('image/jxl'))");
+    const set = b.effects.background_images.?[0];
+    try testing.expectEqual(css.ImageKind.image_set, set.kind);
+    try testing.expectEqual(@as(u32, 4), set.option_count);
+    const o = set.options.?;
+    try testing.expectEqualStrings("a.png", std.mem.span(o[0].image.url.?));
+    try testing.expectEqual(@as(f32, 2), o[0].resolution);
+    try testing.expectEqualStrings("image/png", std.mem.span(o[0].type.?));
+    try testing.expectEqualStrings("b.avif", std.mem.span(o[1].image.url.?));
+    try testing.expectEqualStrings("image/avif", std.mem.span(o[1].type.?));
+    try testing.expectEqual(css.ImageKind.gradient, o[2].image.kind);
+    try testing.expectEqual(@as(f32, 1), o[2].resolution);
+    try testing.expect(o[2].type == null);
+    try testing.expectEqual(@as(f32, 1), o[3].resolution);
+    try testing.expectEqualStrings("image/jxl", std.mem.span(o[3].type.?));
+}
+
 test "a child inherits" {
     var arena = TestArena{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
     defer arena.arena.deinit();
