@@ -89,6 +89,7 @@ pub fn SetScreenPens(ib: *IntuitionBase, screen: ?*Screen, pens: ?[*]const Pen) 
     if (screen) |s| {
         s.own_pens = pens != null;
         s.pens = _screen.drawnPens(if (pens) |given| given[0..sc.NUMDRIPENS].* else ib.system_pens);
+        _screen.syncInactive(s);
     } else {
         // Read by a prefs copy under the look's lock.
         ib.sys_base.AcquireLock(&ib.look_lock);
@@ -106,6 +107,7 @@ pub fn SetScreenPens(ib: *IntuitionBase, screen: ?*Screen, pens: ?[*]const Pen) 
         } else {
             if (s.own_pens) continue;
             s.pens = _screen.drawnPens(ib.system_pens);
+            _screen.syncInactive(s);
         }
         paint(ib, s);
     }

@@ -46,6 +46,12 @@ const d = @import("../classes/draw.zig");
 /// to. A colour is answered as it is in the style; the part's opacity is
 /// not laid on it.
 ///
+/// Through the DrawInfo of a window that is not the active one
+/// (`DRIF_INACTIVE`), a part that shows a choice or a value - an
+/// indicator, a knob, a selection, or any part pressed or checked - is
+/// answered its colours' greys, each of the colour's own lightness; a
+/// colour that is the screen's background stays.
+///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: no.

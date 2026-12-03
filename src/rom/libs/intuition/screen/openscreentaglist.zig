@@ -261,6 +261,7 @@ pub fn OpenScreenTagList(ib: *IntuitionBase, tags: ?[*]const TagItem) ?*Screen {
     // screen's worth of memory is not spent on one colour.
     graphics.SetFont(gb, rp, font);
     menuImages(ib, s);
+    _screen.syncInactive(s);
     if (ub.GetTagData(sc.SA_ShowTitle, 1, tags) != 0 and ub.GetTagData(sc.SA_Quiet, 0, tags) == 0) {
         var font_height: u32 = 0;
         const metric = [_]TagItem{ .{ .tag = graphics.RPTAG_FontHeight, .data = @intFromPtr(&font_height) }, .{} };

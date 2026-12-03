@@ -99,7 +99,10 @@ pub fn SetStyle(ib: *IntuitionBase, screen: ?*Screen, tags: ?[*]const TagItem) b
     // the old one any more.
     ib.sys_base.AcquireLock(&ib.look_lock);
     const old = if (screen) |s| @constCast(s.draw_info.style) else ib.system_style;
-    if (screen) |s| s.draw_info.style = kept else ib.system_style = kept;
+    if (screen) |s| {
+        s.draw_info.style = kept;
+        s.inactive_draw_info.style = kept;
+    } else ib.system_style = kept;
     ib.style_serial +%= 1;
     ib.sys_base.ReleaseLock(&ib.look_lock);
     _style.drop(ib, old);

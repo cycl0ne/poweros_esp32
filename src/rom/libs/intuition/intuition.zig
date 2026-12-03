@@ -3332,6 +3332,141 @@ test "SetScreenPens: the system's pens reach a screen and its window's ground; a
     try tearDown(ib);
 }
 
+test "windows: one that is not the active one draws its choices in grey, its gadgets drawn again as the activation comes and goes" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const wn = intuition.windows;
+    const sc = intuition.screens;
+    const gc = intuition.gadgetclass;
+    const pg = intuition.propgclass;
+    const style = intuition.style;
+    const _style = @import("style/_style.zig");
+    const it = ib.iface();
+    const display = try Display.sized(ib, 80, 60, .rgb565);
+
+    const bar = it.NewObjectTagList(null, classusr.PROPGCLASS, &[_]TagItem{
+        .{ .tag = gc.GA_Left, .data = 6 },
+        .{ .tag = gc.GA_Top, .data = 16 },
+        .{ .tag = gc.GA_Width, .data = 12 },
+        .{ .tag = gc.GA_Height, .data = 20 },
+        .{ .tag = pg.PGA_Freedom, .data = pg.FREEVERT },
+        .{ .tag = pg.PGA_Total, .data = 100 },
+        .{ .tag = pg.PGA_Visible, .data = 50 },
+        .{},
+    }).?;
+    const w = it.OpenWindowTagList(&[_]TagItem{
+        .{ .tag = wn.WA_Left, .data = 0 },
+        .{ .tag = wn.WA_Top, .data = 12 },
+        .{ .tag = wn.WA_Width, .data = 36 },
+        .{ .tag = wn.WA_Height, .data = 44 },
+        .{ .tag = wn.WA_Gadgets, .data = @intFromPtr(bar) },
+        .{ .tag = wn.WA_Activate, .data = 1 },
+        .{},
+    }).?;
+    const other = it.OpenWindowTagList(&[_]TagItem{
+        .{ .tag = wn.WA_Left, .data = 40 },
+        .{ .tag = wn.WA_Top, .data = 12 },
+        .{ .tag = wn.WA_Width, .data = 36 },
+        .{ .tag = wn.WA_Height, .data = 44 },
+        .{},
+    }).?;
+    const kw: *_window.Window = @ptrCast(@alignCast(w));
+    const screen = kw.screen;
+    const fill = screen.pens[sc.FILLPEN];
+    const ground = screen.pens[sc.BACKGROUNDPEN];
+    const grey = _style.greyOf(fill);
+    // The built-in fill's grey: its lightness, its alpha kept.
+    try testing.expectEqual(graphics.penRGB(0x66, 0x88, 0xBB), fill);
+    try testing.expectEqual(graphics.penRGB(0x84, 0x84, 0x84), grey);
+
+    const to565 = struct {
+        fn of(pen: graphics.Pen) u16 {
+            const red: u16 = @intCast((pen >> 16) & 0xFF);
+            const green: u16 = @intCast((pen >> 8) & 0xFF);
+            const blue: u16 = @intCast(pen & 0xFF);
+            return (red >> 3) << 11 | (green >> 2) << 5 | blue >> 3;
+        }
+    }.of;
+    const place = _gadget.box(ib, kw, bar);
+    const Count = struct {
+        fn in(d: Display, x0: i32, y0: i32, b: _gadget.Box, colour: u16) usize {
+            var n: usize = 0;
+            var y: i32 = 0;
+            while (y < b.height) : (y += 1) {
+                var x: i32 = 0;
+                while (x < b.width) : (x += 1) {
+                    if (d.pixel(@intCast(x0 + b.left + x), @intCast(y0 + b.top + y)) == colour) n += 1;
+                }
+            }
+            return n;
+        }
+    };
+
+    // Active: the screen's DrawInfo, the knob in the fill.
+    try testing.expectEqual(&screen.draw_info, _gadget.info(kw).draw_info);
+    try testing.expect(Count.in(display, kw.left, kw.top, place, to565(fill)) > 0);
+    try testing.expectEqual(@as(usize, 0), Count.in(display, kw.left, kw.top, place, to565(grey)));
+
+    // Another made active: the screen's DrawInfo for such a window, the
+    // knob drawn again in the fill's grey.
+    it.ActivateWindow(other);
+    const dri = &screen.inactive_draw_info;
+    try testing.expectEqual(dri, _gadget.info(kw).draw_info);
+    try testing.expect(dri.flags & sc.DRIF_INACTIVE != 0);
+    try testing.expectEqual(grey, dri.pens[sc.FILLPEN]);
+    try testing.expectEqual(ground, dri.pens[sc.BACKGROUNDPEN]);
+    try testing.expectEqual(@as(usize, 0), Count.in(display, kw.left, kw.top, place, to565(fill)));
+    try testing.expect(Count.in(display, kw.left, kw.top, place, to565(grey)) > 0);
+
+    // Active again: the fill again.
+    it.ActivateWindow(w);
+    try testing.expectEqual(&screen.draw_info, _gadget.info(kw).draw_info);
+    try testing.expect(Count.in(display, kw.left, kw.top, place, to565(fill)) > 0);
+    try testing.expectEqual(@as(usize, 0), Count.in(display, kw.left, kw.top, place, to565(grey)));
+
+    // Through the DrawInfo for such a window: a choice in grey, a button at
+    // rest and a checked box's ground as they are; a colour of a style's
+    // own in its grey, through the screen's own DrawInfo as it is.
+    try testing.expectEqual(@as(usize, grey), it.GetStyleAttr(dri, null, style.PART_KNOB, style.STATE_NORMAL, style.STYLE_Background));
+    try testing.expectEqual(@as(usize, grey), it.GetStyleAttr(dri, null, style.PART_MAIN, style.STATE_PRESSED, style.STYLE_Background));
+    try testing.expectEqual(@as(usize, ground), it.GetStyleAttr(dri, null, style.PART_MAIN, style.STATE_NORMAL, style.STYLE_Background));
+    try testing.expectEqual(@as(usize, ground), it.GetStyleAttr(dri, null, ic.PART_CHECK, style.STATE_CHECKED, style.STYLE_Background));
+    const own = _style.keep(ib, &[_]TagItem{
+        .{ .tag = style.STYLE_Part, .data = style.PART_SELECTION },
+        .{ .tag = style.STYLE_BackgroundRGB, .data = 0xFF2F_6FD0 },
+        .{},
+    }).?;
+    try testing.expectEqual(@as(usize, 0xFF67_6767), it.GetStyleAttr(dri, own, style.PART_SELECTION, style.STATE_NORMAL, style.STYLE_Background));
+    try testing.expectEqual(@as(usize, 0xFF2F_6FD0), it.GetStyleAttr(&screen.draw_info, own, style.PART_SELECTION, style.STATE_NORMAL, style.STYLE_Background));
+    _style.drop(ib, own);
+
+    // New pens: the DrawInfo for such a window follows them.
+    var pens = screen.pens;
+    pens[sc.FILLPEN] = graphics.penRGB(0xFF, 0, 0);
+    it.SetScreenPens(@ptrCast(screen), &pens);
+    try testing.expectEqual(_style.greyOf(graphics.penRGB(0xFF, 0, 0)), dri.pens[sc.FILLPEN]);
+    it.SetScreenPens(@ptrCast(screen), null);
+
+    // A window with no border, or one never active, keeps the screen's.
+    const plain = it.OpenWindowTagList(&[_]TagItem{
+        .{ .tag = wn.WA_Left, .data = 40 },
+        .{ .tag = wn.WA_Top, .data = 30 },
+        .{ .tag = wn.WA_Width, .data = 20 },
+        .{ .tag = wn.WA_Height, .data = 10 },
+        .{ .tag = wn.WA_Borderless, .data = 1 },
+        .{},
+    }).?;
+    try testing.expectEqual(&screen.draw_info, _gadget.info(@ptrCast(@alignCast(plain))).draw_info);
+
+    it.CloseWindow(plain);
+    it.CloseWindow(other);
+    it.CloseWindow(w);
+    it.DisposeObject(bar);
+    try testing.expect(it.CloseScreen(@ptrCast(screen)));
+    display.down(ib);
+    try tearDown(ib);
+}
+
 test "screens: the dim text is mixed from the text and the ground until a colour is given" {
     const ib = try setUp();
     defer kexec.deinit();
@@ -8646,7 +8781,7 @@ test "sliders: the flags a freedom change keeps, and one told only in fractions"
     try tearDown(ib);
 }
 
-test "sliders: in a window's border one of the new look takes the border's colours, frame or not; the old look keeps its own" {
+test "sliders: in a window's border one of the new look takes the border's colours, frame or not; the old look keeps its own, in grey while inactive" {
     const ib = try setUp();
     defer kexec.deinit();
     const wn = intuition.windows;
@@ -8708,8 +8843,11 @@ test "sliders: in a window's border one of the new look takes the border's colou
             try testing.expectEqual(@as(u16, 0xAD55), display.pixel(beside[0], beside[1]));
             try testing.expectEqual(@as(u16, 0xAD55), display.pixel(knob_inside[0], knob_inside[1]));
         } else {
-            // The old look's knob is the same whichever window is active.
-            try testing.expectEqual(active_knob, display.pixel(knob_inside[0], knob_inside[1]));
+            // The old look's knob keeps its own colour, the fill - in its
+            // grey while the window is not the active one, as a knob
+            // anywhere else in such a window is.
+            try testing.expectEqual(@as(u16, 0x6457), active_knob);
+            try testing.expectEqual(@as(u16, 0x8430), display.pixel(knob_inside[0], knob_inside[1]));
         }
         it.CloseWindow(other);
         it.CloseWindow(w);

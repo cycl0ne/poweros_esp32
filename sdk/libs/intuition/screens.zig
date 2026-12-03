@@ -339,6 +339,12 @@ pub const DRI_VERSION: u32 = 4;
 
 /// `DrawInfo.flags`: nothing on the screen moves (`SA_Animate` false).
 pub const DRIF_STILL: u32 = 1 << 0;
+/// `DrawInfo.flags`: handed to the gadgets of a window that is not the
+/// active one (`GadgetInfo.draw_info`). Its `FILLPEN` is the screen's fill
+/// in grey, and a style read through it draws what shows a choice or a
+/// value - an indicator, a knob, a selection, anything pressed or checked -
+/// in the greys of its colours (`GetStyleAttr`, `DrawPart`).
+pub const DRIF_INACTIVE: u32 = 1 << 1;
 
 /// What a screen's parts are drawn with: `GetScreenDrawInfo` hands out the
 /// screen's own. Read only.

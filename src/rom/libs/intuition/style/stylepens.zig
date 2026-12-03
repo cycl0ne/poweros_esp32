@@ -47,6 +47,9 @@ const d = @import("../classes/draw.zig");
 /// style and `style.PART_MAIN`, all seven are the screen's own pens again,
 /// so a class that draws with these instead of the screen's draws exactly
 /// as it did - and follows whatever style its screen or the gadget has.
+/// Through the DrawInfo of a window that is not the active one
+/// (`DRIF_INACTIVE`), `FILLPEN` and `FILLTEXTPEN` are the pressed look's
+/// greys, as `GetStyleAttr` answers them.
 ///
 /// CONTEXT:
 /// - Waits: no.

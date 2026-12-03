@@ -356,8 +356,14 @@ pub const LIBRARY_VERSION = 1;
 /// display other than the first whose settings line names no place
 /// stands right of the one that ends furthest right on the desk, never
 /// over a placed one.
-pub const LIBRARY_REVISION = 122;
-const BUILD_DATE = "02.12.2026";
+/// 123: a window that is not the active one draws what shows a choice or a
+/// value in grey - a knob, an indicator, a selection, anything pressed or
+/// checked: its gadgets are handed the screen's DrawInfo with
+/// DRIF_INACTIVE, and drawn again as the window gains or loses the
+/// activation. A window that never takes it or has no border keeps its
+/// colours.
+pub const LIBRARY_REVISION = 123;
+const BUILD_DATE = "03.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

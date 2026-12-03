@@ -2212,7 +2212,9 @@ its middle rather than a negative one.
 Every property is found on its own, by the order the styles header
 describes: the most particular state first, then the gadget's own style
 before the screen's before the default, then the exact part before the
-one it falls back to.
+one it falls back to. Through the DrawInfo of a window that is not the
+active one (`DRIF_INACTIVE`), a part that shows a choice or a value is
+drawn in its colours' greys, as `GetStyleAttr` answers them.
 
 What is drawn, in order:
 
@@ -3813,6 +3815,12 @@ particular state first, then the gadget's own style before the screen's
 before the default, then the exact part before the one it falls back
 to. A colour is answered as it is in the style; the part's opacity is
 not laid on it.
+
+Through the DrawInfo of a window that is not the active one
+(`DRIF_INACTIVE`), a part that shows a choice or a value - an
+indicator, a knob, a selection, or any part pressed or checked - is
+answered its colours' greys, each of the colour's own lightness; a
+colour that is the screen's background stays.
 
 **CONTEXT**
 
@@ -8743,6 +8751,9 @@ Each is found as `DrawPart` finds a property. With the system's default
 style and `style.PART_MAIN`, all seven are the screen's own pens again,
 so a class that draws with these instead of the screen's draws exactly
 as it did - and follows whatever style its screen or the gadget has.
+Through the DrawInfo of a window that is not the active one
+(`DRIF_INACTIVE`), `FILLPEN` and `FILLTEXTPEN` are the pressed look's
+greys, as `GetStyleAttr` answers them.
 
 **CONTEXT**
 

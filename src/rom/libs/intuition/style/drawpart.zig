@@ -49,7 +49,9 @@ const d = @import("../classes/draw.zig");
 /// Every property is found on its own, by the order the styles header
 /// describes: the most particular state first, then the gadget's own style
 /// before the screen's before the default, then the exact part before the
-/// one it falls back to.
+/// one it falls back to. Through the DrawInfo of a window that is not the
+/// active one (`DRIF_INACTIVE`), a part that shows a choice or a value is
+/// drawn in its colours' greys, as `GetStyleAttr` answers them.
 ///
 /// What is drawn, in order:
 ///

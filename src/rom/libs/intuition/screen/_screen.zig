@@ -123,6 +123,12 @@ pub const Screen = extern struct {
     /// for it), not the system's.
     own_pens: bool = false,
     draw_info: sc.DrawInfo,
+    /// What the gadgets of its windows that are not the active one are
+    /// handed (`_gadget.drawInfoOf`): `draw_info` with `DRIF_INACTIVE`, its
+    /// pens `inactive_pens` - the screen's, the fill in its grey. Made again
+    /// by `syncInactive` whenever the two change.
+    inactive_pens: [sc.NUMDRIPENS]Pen = undefined,
+    inactive_draw_info: sc.DrawInfo = undefined,
     /// Nonzero for a public screen: its name is in `pub_name`, and
     /// `pub_node` is on the base's list of public screens.
     public: bool = false,
@@ -213,6 +219,19 @@ pub fn drawnPens(given: [sc.NUMDRIPENS]Pen) [sc.NUMDRIPENS]Pen {
     var pens = given;
     if (pens[sc.DIMTEXTPEN] == 0) pens[sc.DIMTEXTPEN] = sc.dimText(pens[sc.TEXTPEN], pens[sc.BACKGROUNDPEN]);
     return pens;
+}
+
+/// The screen's DrawInfo for the windows that are not the active one
+/// (`inactive_draw_info`) made again from its pens and its DrawInfo: once
+/// they are complete, and after either changes. A style put in the
+/// DrawInfo goes into this one at the same time, under the look's lock
+/// (`SetStyle`), since a lookup through either reads it.
+pub fn syncInactive(s: *Screen) void {
+    s.inactive_pens = s.pens;
+    s.inactive_pens[sc.FILLPEN] = @import("../style/_style.zig").greyOf(s.pens[sc.FILLPEN]);
+    s.inactive_draw_info = s.draw_info;
+    s.inactive_draw_info.pens = &s.inactive_pens;
+    s.inactive_draw_info.flags |= sc.DRIF_INACTIVE;
 }
 
 /// Left of the title text, and above and below it inside the bar.

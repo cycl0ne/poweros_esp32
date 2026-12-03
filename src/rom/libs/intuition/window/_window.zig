@@ -1336,9 +1336,9 @@ pub fn hideLayers(ib: *IntuitionBase, w: *Window, hide: bool) void {
 }
 
 /// A window that stops being the active one: its popup goes, a gadget of
-/// it that has the input loses it, its border is drawn the way an
-/// inactive window's is, and it is told. The caller has already taken the
-/// activation off it (`ib.active_window`).
+/// it that has the input loses it, its border and its gadgets are drawn
+/// the way an inactive window's are, and it is told. The caller has
+/// already taken the activation off it (`ib.active_window`).
 pub fn deactivate(ib: *IntuitionBase, o: *Window) void {
     const requests = @import("../requester/_requester.zig");
     // A popup goes when its window stops being the active one.
@@ -1346,6 +1346,7 @@ pub fn deactivate(ib: *IntuitionBase, o: *Window) void {
     @import("../input/_input.zig").windowInactive(ib, o);
     o.flags &= ~WF_ACTIVE;
     drawBorder(ib, o);
+    _gadget.renderForActivation(ib, o);
     send(ib, o, wn.IDCMP_INACTIVEWINDOW, 0);
     @import("../input/_input.zig").windowEvent(ib, o, ie.IECLASS_INACTIVEWINDOW, 0);
 }
@@ -1385,6 +1386,7 @@ pub fn activate(ib: *IntuitionBase, w: *Window) void {
     if (old) |o| deactivate(ib, o);
     w.flags |= WF_ACTIVE;
     drawBorder(ib, w);
+    _gadget.renderForActivation(ib, w);
     @import("../input/pointer.zig").update(ib);
     send(ib, w, wn.IDCMP_ACTIVEWINDOW, 0);
     @import("../input/_input.zig").windowEvent(ib, w, ie.IECLASS_ACTIVEWINDOW, 0);
