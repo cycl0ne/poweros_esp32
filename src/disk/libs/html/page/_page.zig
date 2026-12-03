@@ -48,6 +48,8 @@ const UtilityBase = sdk.interface.utility.UtilityBase;
 const DosBase = sdk.interface.dos.DosBase;
 const DataTypesBase = sdk.interface.datatypes.DataTypesBase;
 const TrueTypeShapingBase = sdk.interface.truetypeshaping.TrueTypeShapingBase;
+const VectorBase = sdk.interface.vector.VectorBase;
+const vector = sdk.vector;
 const truetypeshaping = sdk.truetypeshaping;
 const datatypes = sdk.datatypes;
 const dtc = datatypes.datatypesclass;
@@ -73,6 +75,11 @@ pub const GRAPHICS_REVISION = 61;
 pub const DATATYPES_REVISION = 2;
 /// The levels of bidirectional text (`BidiLevels`).
 pub const TRUETYPESHAPING_REVISION = 11;
+/// A gradient's colours mixed as CSS mixes them (`PAINTF_SPACE`).
+pub const VECTOR_REVISION = 6;
+/// A layer that keeps its alpha (`BMTAG_Alpha`), for a page's effects;
+/// a page is drawn without them on graphics before it.
+pub const GRAPHICS_ALPHA_REVISION = 63;
 
 /// A page as the library holds it.
 pub const Held = struct {
@@ -109,6 +116,11 @@ pub const Held = struct {
     /// from left to right; null before, and where it cannot be.
     tsb: ?*TrueTypeShapingBase = null,
     tsb_tried: bool = false,
+    /// vector.library, opened for the first page drawn with effects -
+    /// rounded corners, gradients, shadows, groups -; null before, and
+    /// where it cannot be.
+    vb: ?*VectorBase = null,
+    vb_tried: bool = false,
 };
 
 pub fn heldOf(page: *html.Page) *Held {
@@ -159,6 +171,7 @@ pub fn openLibraries(h: *Held) bool {
 
 pub fn closeLibraries(h: *Held) void {
     const sys = h.hb.sys_base;
+    if (h.vb) |vb| sys.CloseLibrary(@ptrCast(@alignCast(vb)));
     if (h.tsb) |tsb| sys.CloseLibrary(@ptrCast(@alignCast(tsb)));
     if (h.dt) |dt| sys.CloseLibrary(@ptrCast(@alignCast(dt)));
     if (h.tb) |tb| sys.CloseLibrary(@ptrCast(@alignCast(tb)));
@@ -735,6 +748,24 @@ fn levelsOf(context: *anyopaque, text: []const u8, base: seam.Base, levels: []u8
         .first_strong => truetypeshaping.TTS_FIRST_STRONG,
     };
     return tsb.BidiLevels(text.ptr, @intCast(text.len), direction, levels.ptr) == truetypeshaping.TTS_OK;
+}
+
+/// vector.library, opened the first time a page draws an effect, at
+/// the revision that mixes gradients as CSS does; null where it cannot
+/// be, or graphics.library keeps no layer's alpha.
+pub fn vectorOf(h: *Held) ?*VectorBase {
+    if (h.vb_tried) return h.vb;
+    h.vb_tried = true;
+    const gfx = h.gb.lib();
+    if (gfx.version == graphics.GRAPHICS_VERSION and gfx.revision < GRAPHICS_ALPHA_REVISION) return null;
+    const sys = h.hb.sys_base;
+    const lib = sys.OpenLibrary(vector.VECTORNAME, vector.VECTOR_VERSION) orelse return null;
+    if (lib.version == vector.VECTOR_VERSION and lib.revision < VECTOR_REVISION) {
+        sys.CloseLibrary(lib);
+        return null;
+    }
+    h.vb = @ptrCast(lib);
+    return h.vb;
 }
 
 /// truetypeshaping.library, opened the first time it is wanted, at the

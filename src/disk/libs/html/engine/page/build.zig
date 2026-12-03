@@ -619,6 +619,9 @@ pub const Builder = struct {
         const end: u32 = run.text_from + @as(u32, @intCast(length));
         const box = try b.newBox(.@"inline", b.open.items()[block].node, style);
         box.pseudo = .first_letter;
+        // A stacking context of its own where its style makes one:
+        // less opaque, say (CSS Pseudo 4's 3.6 lets it have `opacity`).
+        layerFlags(box, style, false, false);
         const letter = try b.newBox(.text, run.node, style);
         letter.flags.anonymous = true;
         letter.pseudo = run.pseudo;

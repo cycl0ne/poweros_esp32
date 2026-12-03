@@ -13,6 +13,10 @@ const pixels = _page.pixels;
 const rtg = sdk.rtg;
 const unit = engine.page_seam.unit;
 const paint = engine.page_paint;
+const fx = engine.page_fx;
+const vector = sdk.vector;
+const GraphicsBase = sdk.interface.graphics.GraphicsBase;
+const VectorBase = sdk.interface.vector.VectorBase;
 
 comptime {
     // A page's lengths go to graphics' tilings as they are.
@@ -62,6 +66,22 @@ comptime {
 /// Since 1.3 a run of text that reads from right to left is drawn so,
 /// through graphics' `RPTAG_TextDirection`: from its right end, its
 /// mirrored characters as their mirror images.
+/// Since 1.4 a box's corners are rounded (`border-radius`), its
+/// background and borders with them and what it cuts off cut off
+/// round; a background's gradients are drawn - linear, radial and
+/// conic, repeating, their colours mixed in the space they name -, a
+/// box's shadows outside it and inset (`box-shadow`), and a stacking
+/// context less opaque (`opacity`, `::first-letter`'s and
+/// `::first-line`'s too) or moved, turned, scaled and skewed
+/// (`transform`, `translate`, `rotate`, `scale`) is drawn as one: on a
+/// layer of its own, as much of it as can show, then laid down. A
+/// picture is sized and placed in its box by `object-fit` and
+/// `object-position`, cut off at its content box as `overflow` says.
+/// These are drawn by vector.library on layers of graphics.library
+/// 0.63 that keep their alpha (`BMTAG_Alpha`), laid over the RastPort
+/// with `BlendPixelArray`; a page without them draws as before, and
+/// without the two libraries at those revisions they are not drawn - a
+/// group as if it were none.
 /// Since 1.2 the page's boxes are floated, positioned and stacked as
 /// CSS has them; a box that cuts off what it holds (`overflow`) draws
 /// it within itself, one that scrolls where it is scrolled to
@@ -79,14 +99,16 @@ comptime {
 ///
 /// CONTEXT:
 /// - Waits: no, but drawing text loads the glyphs it has not drawn
-///   before. The pictures were fetched and made as the page was laid
-///   out.
+///   before, and the first page drawn with an effect opens
+///   vector.library. The pictures were fetched and made as the page was
+///   laid out.
 /// - Interrupts: no.
 /// - Locks: none taken; the caller keeps other tasks off the page.
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:
-/// None; the RastPort is the caller's.
+/// None; the RastPort is the caller's. An effect's layers are taken
+/// from graphics.library for the call and given back before it returns.
 ///
 /// NOTES:
 /// The canvas covers the page and the whole viewport: a program that
@@ -98,7 +120,8 @@ comptime {
 /// SEE ALSO:
 /// `LayoutPage`, `PageSize`, graphics.library/`Text`,
 /// graphics.library/`ScalePixelArray`,
-/// graphics.library/`TilePixelArray`, graphics.library/`RectFill`
+/// graphics.library/`TilePixelArray`, graphics.library/`RectFill`,
+/// graphics.library/`BlendPixelArray`, vector.library/`FillPath`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -175,9 +198,46 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
     // viewport for what is `fixed` to it, a box `sticky`.
     const vp = h.page.viewport orelse [2]u32{ 0, 0 };
     var shifts = paint.Shifts{ .viewport = .{ h.page.view[0], h.page.view[1], @as(i32, @intCast(@min(vp[0], 1 << 20))) * unit, @as(i32, @intCast(@min(vp[1], 1 << 20))) * unit } };
+    // Where it draws: the RastPort, where the page's corner is in it, the
+    // clip, and the part of the page that may show - a group's layer's
+    // while one is drawn.
+    var to = rp;
+    var ox = x;
+    var oy = y;
+    var cull = area.*;
+    // The effects, where the page has any and the libraries draw them;
+    // the groups open, those past the most - or too large, or without
+    // the libraries - drawn as if they were none, and those of which
+    // nothing shows passed by.
+    var effects: ?Effects = null;
+    if (h.page.fx.effects.len > 0) {
+        if (_page.vectorOf(h)) |vb| effects = .{ .gb = gb, .vb = vb };
+    }
+    var open: [most_groups]Open = undefined;
+    var open_count: usize = 0;
+    var beyond_groups: usize = 0;
+    var hidden: usize = 0;
+    defer {
+        // Those a list left open: given back, drawn nowhere.
+        while (open_count > 0) {
+            open_count -= 1;
+            gb.FreeRastPort(open[open_count].layer_rp);
+            open[open_count].layer.free(&effects.?);
+        }
+        if (effects) |*e| e.deinit();
+    }
+    const page_width = pixels(h.page.width);
+    const page_height = pixels(h.page.height);
 
     for (h.page.display.items(), 0..) |*listed, index| {
         if (shifts.take(listed)) continue;
+        // In a group of which nothing shows: passed by, but for the
+        // groups in it.
+        if (hidden > 0) {
+            if (listed.kind == .group) hidden += 1;
+            if (listed.kind == .ungroup) hidden -= 1;
+            continue;
+        }
         var item = listed.*;
         item.x +|= shifts.x;
         item.y +|= shifts.y;
@@ -190,7 +250,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
         const bottom = pixels(item.y + item.height);
         switch (item.kind) {
             .rect => {
-                if (right <= area.min_x or left >= area.max_x or bottom <= area.min_y or top >= area.max_y) continue;
+                if (right <= cull.min_x or left >= cull.max_x or bottom <= cull.min_y or top >= cull.max_y) continue;
                 // A colour that lets what is beneath show through is laid
                 // over it; an opaque one written, as the engine writes it.
                 const see_through = !graphics.penIsOpaque(item.colour);
@@ -199,16 +259,16 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                     .{ .tag = graphics.RPTAG_DrMd, .data = if (see_through) graphics.DRMD_JAM1 | graphics.DRMD_BLEND else graphics.DRMD_JAM1 },
                     .{},
                 };
-                gb.SetRPAttrs(rp, &pen_tags);
-                const r = graphics.Rect{ .min_x = x + left, .min_y = y + top, .max_x = x + right, .max_y = y + bottom };
-                if (r.max_x > r.min_x and r.max_y > r.min_y) gb.RectFill(rp, &r);
-                if (see_through) gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
+                gb.SetRPAttrs(to, &pen_tags);
+                const r = graphics.Rect{ .min_x = ox + left, .min_y = oy + top, .max_x = ox + right, .max_y = oy + bottom };
+                if (r.max_x > r.min_x and r.max_y > r.min_y) gb.RectFill(to, &r);
+                if (see_through) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
             },
             .text => {
                 // A glyph's ink may reach past the line's room by half
                 // its height either way.
                 const reach = @divTrunc(bottom - top, 2) + 1;
-                if (right + reach <= area.min_x or left - reach >= area.max_x or bottom + reach <= area.min_y or top - reach >= area.max_y) continue;
+                if (right + reach <= cull.min_x or left - reach >= cull.max_x or bottom + reach <= cull.min_y or top - reach >= cull.max_y) continue;
                 const f = item.font orelse continue;
                 const face: *const _page.Face = @ptrCast(@alignCast(f));
                 if (face.none or item.text.len == 0) continue;
@@ -220,86 +280,86 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                     .{ .tag = graphics.RPTAG_TextDirection, .data = if (item.rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
                     .{},
                 };
-                gb.SetRPAttrs(rp, &text_tags);
+                gb.SetRPAttrs(to, &text_tags);
                 // A run read from right to left is drawn from its right
                 // end (graphics.library 0.61).
-                const point = x + (if (item.rtl) right else left);
-                gb.Move(rp, point, y + pixels(item.baseline));
-                gb.Text(rp, item.text.ptr, @intCast(item.text.len));
+                const point = ox + (if (item.rtl) right else left);
+                gb.Move(to, point, oy + pixels(item.baseline));
+                gb.Text(to, item.text.ptr, @intCast(item.text.len));
                 // Marked: its ground over it, and the text again in its
                 // ink, there and nowhere else.
                 while (mark_at < marks.len and marks[mark_at].index < index) mark_at += 1;
                 if (mark_at < marks.len and marks[mark_at].index == index) {
                     const m = marks[mark_at];
                     const r = graphics.Rect{
-                        .min_x = @max(current.min_x, x + pixels(item.x + m.x0)),
-                        .min_y = @max(current.min_y, y + top),
-                        .max_x = @min(current.max_x, x + pixels(item.x + m.x1)),
-                        .max_y = @min(current.max_y, y + bottom),
+                        .min_x = @max(current.min_x, ox + pixels(item.x + m.x0)),
+                        .min_y = @max(current.min_y, oy + top),
+                        .max_x = @min(current.max_x, ox + pixels(item.x + m.x1)),
+                        .max_y = @min(current.max_y, oy + bottom),
                     };
                     if (r.max_x > r.min_x and r.max_y > r.min_y) {
                         if (m.ground >> 24 != 0) {
                             const see_through = !graphics.penIsOpaque(m.ground);
-                            gb.SetRPAttrs(rp, &[_]utility.TagItem{
+                            gb.SetRPAttrs(to, &[_]utility.TagItem{
                                 .{ .tag = graphics.RPTAG_APen, .data = m.ground },
                                 .{ .tag = graphics.RPTAG_DrMd, .data = if (see_through) graphics.DRMD_JAM1 | graphics.DRMD_BLEND else graphics.DRMD_JAM1 },
                                 .{},
                             });
-                            gb.RectFill(rp, &r);
-                            if (see_through) gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
+                            gb.RectFill(to, &r);
+                            if (see_through) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
                         }
-                        gb.SetRPAttrs(rp, &[_]utility.TagItem{
+                        gb.SetRPAttrs(to, &[_]utility.TagItem{
                             .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&r) },
                             .{ .tag = graphics.RPTAG_APen, .data = m.ink },
                             .{},
                         });
-                        gb.Move(rp, point, y + pixels(item.baseline));
-                        gb.Text(rp, item.text.ptr, @intCast(item.text.len));
-                        gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
+                        gb.Move(to, point, oy + pixels(item.baseline));
+                        gb.Text(to, item.text.ptr, @intCast(item.text.len));
+                        gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
                     }
                 }
             },
             .picture => {
-                if (right <= area.min_x or left >= area.max_x or bottom <= area.min_y or top >= area.max_y) continue;
+                if (right <= cull.min_x or left >= cull.max_x or bottom <= cull.min_y or top >= cull.max_y) continue;
                 const handle = item.picture orelse continue;
                 const picture: *const _page.Picture = @ptrCast(@alignCast(handle));
                 const smooth_tags = [_]utility.TagItem{
                     .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(item.smooth) },
                     .{},
                 };
-                gb.SetRPAttrs(rp, &smooth_tags);
+                gb.SetRPAttrs(to, &smooth_tags);
                 const from = graphics.Rect{ .min_x = 0, .min_y = 0, .max_x = @intCast(picture.width), .max_y = @intCast(picture.height) };
-                const into = graphics.Rect{ .min_x = x + left, .min_y = y + top, .max_x = x + right, .max_y = y + bottom };
+                const into = graphics.Rect{ .min_x = ox + left, .min_y = oy + top, .max_x = ox + right, .max_y = oy + bottom };
                 if (into.max_x > into.min_x and into.max_y > into.min_y) {
-                    gb.ScalePixelArray(rp, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &into);
+                    gb.ScalePixelArray(to, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &into);
                 }
             },
             .tiles => {
-                if (right <= area.min_x or left >= area.max_x or bottom <= area.min_y or top >= area.max_y) continue;
+                if (right <= cull.min_x or left >= cull.max_x or bottom <= cull.min_y or top >= cull.max_y) continue;
                 const handle = item.picture orelse continue;
                 const picture: *const _page.Picture = @ptrCast(@alignCast(handle));
                 // Its painting area, within what is drawn.
                 const painted = graphics.Rect{
-                    .min_x = @max(current.min_x, x + left),
-                    .min_y = @max(current.min_y, y + top),
-                    .max_x = @min(current.max_x, x + right),
-                    .max_y = @min(current.max_y, y + bottom),
+                    .min_x = @max(current.min_x, ox + left),
+                    .min_y = @max(current.min_y, oy + top),
+                    .max_x = @min(current.max_x, ox + right),
+                    .max_y = @min(current.max_y, oy + bottom),
                 };
                 if (painted.max_x <= painted.min_x or painted.max_y <= painted.min_y) continue;
                 if (item.tile.width <= 0 or item.tile.height <= 0) continue;
                 // Every copy that reaches in, in one call: the tile is in
                 // the page's 64ths, from its corner at (x, y).
                 const tiling = graphics.Tiling{
-                    .x = x *| unit +| item.tile.x,
-                    .y = y *| unit +| item.tile.y,
+                    .x = ox *| unit +| item.tile.x,
+                    .y = oy *| unit +| item.tile.y,
                     .width = item.tile.width,
                     .height = item.tile.height,
                     .step_x = item.tile.step_x,
                     .step_y = item.tile.step_y,
                 };
                 const from = graphics.Rect{ .max_x = @intCast(picture.width), .max_y = @intCast(picture.height) };
-                gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(item.smooth) }, .{} });
-                gb.TilePixelArray(rp, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &tiling, &painted);
+                gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(item.smooth) }, .{} });
+                gb.TilePixelArray(to, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &tiling, &painted);
             },
             .clip => {
                 if (depth == most_clips) {
@@ -309,15 +369,15 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 clips[depth] = current;
                 depth += 1;
                 current = .{
-                    .min_x = @max(current.min_x, x + left),
-                    .min_y = @max(current.min_y, y + top),
-                    .max_x = @min(current.max_x, x + right),
-                    .max_y = @min(current.max_y, y + bottom),
+                    .min_x = @max(current.min_x, ox + left),
+                    .min_y = @max(current.min_y, oy + top),
+                    .max_x = @min(current.max_x, ox + right),
+                    .max_y = @min(current.max_y, oy + bottom),
                 };
                 // Nothing at all where the clips do not meet.
                 if (current.max_x < current.min_x) current.max_x = current.min_x;
                 if (current.max_y < current.min_y) current.max_y = current.min_y;
-                gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
+                gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
             },
             .unclip => {
                 if (beyond > 0) {
@@ -327,20 +387,118 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 if (depth == 0) continue;
                 depth -= 1;
                 current = clips[depth];
-                gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
+                gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
             },
             // A scroll bar's thumb, where its box is scrolled to.
             .thumb => {
                 const a = paint.thumbOf(listed) orelse continue;
                 const r = graphics.Rect{
-                    .min_x = x + pixels(a.x + shifts.x),
-                    .min_y = y + pixels(a.y + shifts.y),
-                    .max_x = x + pixels(a.x + shifts.x + a.width),
-                    .max_y = y + pixels(a.y + shifts.y + a.height),
+                    .min_x = ox + pixels(a.x + shifts.x),
+                    .min_y = oy + pixels(a.y + shifts.y),
+                    .max_x = ox + pixels(a.x + shifts.x + a.width),
+                    .max_y = oy + pixels(a.y + shifts.y + a.height),
                 };
-                if (r.max_x <= x + area.min_x or r.min_x >= x + area.max_x or r.max_y <= y + area.min_y or r.min_y >= y + area.max_y) continue;
-                gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_APen, .data = item.colour }, .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
-                if (r.max_x > r.min_x and r.max_y > r.min_y) gb.RectFill(rp, &r);
+                if (r.max_x <= ox + cull.min_x or r.min_x >= ox + cull.max_x or r.max_y <= oy + cull.min_y or r.min_y >= oy + cull.max_y) continue;
+                gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_APen, .data = item.colour }, .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
+                if (r.max_x > r.min_x and r.max_y > r.min_y) gb.RectFill(to, &r);
+            },
+            // Since 1.4: an effect drawn by vector.library on a layer of
+            // its own, as large as it is within the clip, laid over what
+            // is there.
+            .effect => {
+                if (right <= cull.min_x or left >= cull.max_x or bottom <= cull.min_y or top >= cull.max_y) continue;
+                const e = if (effects) |*it| it else continue;
+                const dest = graphics.Rect{
+                    .min_x = @max(current.min_x, ox + left),
+                    .min_y = @max(current.min_y, oy + top),
+                    .max_x = @min(current.max_x, ox + right),
+                    .max_y = @min(current.max_y, oy + bottom),
+                };
+                if (dest.max_x <= dest.min_x or dest.max_y <= dest.min_y) continue;
+                const path = e.pathOf() orelse continue;
+                const width: u32 = @intCast(dest.max_x - dest.min_x);
+                const height: u32 = @intCast(dest.max_y - dest.min_y);
+                const layer = Layer.make(e, width, height) orelse continue;
+                defer layer.free(e);
+                fx.draw(e.vb, layer.canvas, path, &h.page.fx, h.page.fx.effects.items()[item.effect], @floatFromInt(dest.min_x - (ox + left)), @floatFromInt(dest.min_y - (oy + top)), width, height);
+                layer.lay(e, to, &dest);
+            },
+            // A group: what follows drawn on a layer of its own - as much
+            // of it as can show within the clip -, laid down at its end.
+            .group => {
+                const e = if (effects) |*it| it else {
+                    beyond_groups += 1;
+                    continue;
+                };
+                if (open_count == most_groups) {
+                    beyond_groups += 1;
+                    continue;
+                }
+                const g = h.page.fx.effects.items()[item.effect].group;
+                const within_clip = fx.Span{ current.min_x - (ox + left), current.min_y - (oy + top), current.max_x - (ox + left), current.max_y - (oy + top) };
+                const source = fx.groupSource(g, within_clip, reachOf(left, top, page_width, page_height)) orelse {
+                    hidden += 1;
+                    continue;
+                };
+                const width: u32 = @intCast(source[2] - source[0]);
+                const height: u32 = @intCast(source[3] - source[1]);
+                // One too large for a layer is drawn as if it were none.
+                if (@as(u64, width) * height > most_layer) {
+                    beyond_groups += 1;
+                    continue;
+                }
+                const layer = Layer.make(e, width, height) orelse {
+                    beyond_groups += 1;
+                    continue;
+                };
+                const layer_rp = gb.CreateRastPortTagList(&[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(layer.surface) }, .{} }) orelse {
+                    layer.free(e);
+                    beyond_groups += 1;
+                    continue;
+                };
+                open[open_count] = .{ .rp = to, .x = ox, .y = oy, .current = current, .cull = cull, .layer = layer, .layer_rp = layer_rp, .left = left, .top = top, .source = source, .group = g };
+                open_count += 1;
+                to = layer_rp;
+                ox = -(left + source[0]);
+                oy = -(top + source[1]);
+                current = .{ .min_x = 0, .min_y = 0, .max_x = @intCast(width), .max_y = @intCast(height) };
+                cull = .{ .min_x = left + source[0], .min_y = top + source[1], .max_x = left + source[2], .max_y = top + source[3] };
+                gb.SetRPAttrs(to, &[_]utility.TagItem{
+                    .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) },
+                    .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 },
+                    .{},
+                });
+            },
+            .ungroup => {
+                if (beyond_groups > 0) {
+                    beyond_groups -= 1;
+                    continue;
+                }
+                if (open_count == 0) continue;
+                open_count -= 1;
+                const o = open[open_count];
+                const e = &effects.?;
+                defer {
+                    gb.FreeRastPort(o.layer_rp);
+                    o.layer.free(e);
+                }
+                to = o.rp;
+                ox = o.x;
+                oy = o.y;
+                current = o.current;
+                cull = o.cull;
+                // Where its pixels land within the clip.
+                const within_clip = fx.Span{ current.min_x - (ox + o.left), current.min_y - (oy + o.top), current.max_x - (ox + o.left), current.max_y - (oy + o.top) };
+                const dest = fx.groupDestination(o.group, o.source, within_clip) orelse continue;
+                const path = e.pathOf() orelse continue;
+                const width: u32 = @intCast(dest[2] - dest[0]);
+                const height: u32 = @intCast(dest[3] - dest[1]);
+                const layer = Layer.make(e, width, height) orelse continue;
+                defer layer.free(e);
+                const pens: [*]const graphics.Pen = @ptrCast(@alignCast(o.layer.surface.pixels.?));
+                fx.drawGroup(e.vb, layer.canvas, path, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch, @floatFromInt(o.source[0]), @floatFromInt(o.source[1]), o.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+                const r = graphics.Rect{ .min_x = ox + o.left + dest[0], .min_y = oy + o.top + dest[1], .max_x = ox + o.left + dest[2], .max_y = oy + o.top + dest[3] };
+                layer.lay(e, to, &r);
             },
             // Taken by the shifts.
             .scroll, .fixed, .sticky, .unshift => {},
@@ -350,3 +508,91 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
 
 /// How deep the clips of a page's boxes are kept in each other.
 const most_clips = 64;
+
+/// How deep groups are drawn in each other, and the most pixels a
+/// group's layer has.
+const most_groups = 16;
+const most_layer: u64 = 4096 * 4096;
+
+/// What a group's layer may hold, from its corner at (`left`, `top`):
+/// the page, and as much again around it.
+fn reachOf(left: i32, top: i32, width: i32, height: i32) fx.Span {
+    return .{ -width - left, -height - top, 2 * width - left, 2 * height - top };
+}
+
+/// What draws a page's effects: vector.library, on layers of
+/// graphics.library's that keep their alpha.
+const Effects = struct {
+    gb: *GraphicsBase,
+    vb: *VectorBase,
+    path: ?*vector.Path = null,
+
+    fn pathOf(e: *Effects) ?*vector.Path {
+        if (e.path == null) e.path = e.vb.CreatePath();
+        return e.path;
+    }
+
+    fn deinit(e: *Effects) void {
+        if (e.path) |path| e.vb.DisposePath(path);
+    }
+};
+
+/// Pens of their own, clear, with a canvas over them: what an effect is
+/// drawn on, or a group, before it is laid down.
+const Layer = struct {
+    surface: *rtg.Surface,
+    canvas: *vector.Canvas,
+
+    fn make(e: *Effects, width: u32, height: u32) ?Layer {
+        const surface = e.gb.AllocBitMapTagList(&[_]utility.TagItem{
+            .{ .tag = graphics.BMTAG_Width, .data = width },
+            .{ .tag = graphics.BMTAG_Height, .data = height },
+            .{ .tag = graphics.BMTAG_Alpha, .data = 1 },
+            .{},
+        }) orelse return null;
+        const pens = surface.pixels orelse {
+            e.gb.FreeBitMap(surface);
+            return null;
+        };
+        const canvas = e.vb.CreateCanvasTagList(&[_]utility.TagItem{
+            .{ .tag = vector.VCA_Pens, .data = @intFromPtr(pens) },
+            .{ .tag = vector.VCA_Width, .data = width },
+            .{ .tag = vector.VCA_Height, .data = height },
+            .{ .tag = vector.VCA_BytesPerRow, .data = surface.pitch },
+            .{},
+        }) orelse {
+            e.gb.FreeBitMap(surface);
+            return null;
+        };
+        return .{ .surface = surface, .canvas = canvas };
+    }
+
+    fn free(l: Layer, e: *Effects) void {
+        e.vb.DisposeCanvas(l.canvas);
+        e.gb.FreeBitMap(l.surface);
+    }
+
+    /// Laid over what `rp` has at `dest`, each pixel by its own
+    /// coverage.
+    fn lay(l: Layer, e: *Effects, rp: *graphics.RastPort, dest: *const graphics.Rect) void {
+        e.gb.BlendPixelArray(rp, l.surface.pixels.?, l.surface.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), 0, 0, dest);
+    }
+};
+
+/// A group being drawn: on `layer`, through `layer_rp`, laid onto `rp`
+/// at its end; `x`, `y`, `current` and `cull` as they were before it.
+/// Its corner is at the page's pixel (`left`, `top`), and its layer
+/// holds `source` from there.
+const Open = struct {
+    rp: *graphics.RastPort,
+    x: i32,
+    y: i32,
+    current: graphics.Rect,
+    cull: graphics.Rect,
+    layer: Layer,
+    layer_rp: *graphics.RastPort,
+    left: i32,
+    top: i32,
+    source: fx.Span,
+    group: fx.Group,
+};

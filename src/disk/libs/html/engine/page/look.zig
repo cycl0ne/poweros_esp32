@@ -260,6 +260,9 @@ pub const standard =
     \\/* 15.4 Replaced elements */
     \\iframe { border: 2px inset; }
     \\video { object-fit: contain; }
+    \\/* A picture cut off at its content box, as the browsers have it
+    \\   (CSS Overflow 3: overflow applies to replaced elements). */
+    \\img, video, canvas { overflow: clip; overflow-clip-margin: content-box; }
     \\
     \\/* 15.5.4 The details and summary elements */
     \\details, summary { display: block; }

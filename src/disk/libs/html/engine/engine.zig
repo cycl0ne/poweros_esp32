@@ -33,6 +33,7 @@ pub const page = @import("page/page.zig");
 pub const page_seam = @import("page/seam.zig");
 pub const page_box = @import("page/box.zig");
 pub const page_paint = @import("page/paint.zig");
+pub const page_fx = @import("page/fx.zig");
 
 test {
     _ = memory;
@@ -61,6 +62,7 @@ test {
     _ = @import("page/hints.zig");
     _ = @import("page/counters.zig");
     _ = @import("page/wrap.zig");
+    _ = @import("page/fx.zig");
     _ = @import("page/build.zig");
     _ = @import("tests/page.zig");
 }

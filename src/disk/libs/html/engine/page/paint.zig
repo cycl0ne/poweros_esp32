@@ -13,7 +13,8 @@
 //! painted whole where it stands, as if it were a flow root of its own.
 //! A list item's marker is drawn beside its first line. A replaced
 //! box's picture is drawn where a block's lines would be (appendix E's
-//! 7.2.1), over its background and borders, scaled to its content box.
+//! 7.2.1), over its background and borders, sized and placed in its
+//! content box by `object-fit` and `object-position`.
 //!
 //! **A background** (CSS Backgrounds 3) is its colour, clipped as its
 //! bottom layer is, then its pictures from the bottom layer up, then the
@@ -27,16 +28,24 @@
 //! run on from one part into the next. A picture is found as its box is
 //! painted, so one that no box shows is never fetched.
 //!
+//! **The effects** (row 8, `fx.zig`): a box with rounded corners has
+//! its background and borders rounded, and what it cuts off cut off
+//! round; a background's gradient is drawn as its picture would be; a
+//! box's shadows go under its background (outside it) and over it
+//! (inset); a stacking context less opaque or transformed is a group,
+//! drawn by itself and laid down as one. Each is an item that names
+//! its entry in the page's effects, which say what it is in pixels from
+//! the item's place.
+//!
 //! Each item is at its place on the page, in 64ths of a pixel; what
-//! draws it is html.library's `DrawPage` through graphics, or a host
-//! tool. Positioned boxes, stacking by `z-index`, shadows, gradients and
-//! clips come with the rows of the plan that lay them out; a background
-//! `fixed` to the viewport is placed in it as the page is at its top,
-//! one `local` to a box as `scroll`, until row 6 scrolls boxes.
+//! draws it is html.library's `DrawPage` through graphics and vector,
+//! or a host tool. A background `fixed` to the viewport is placed in it
+//! as the page is at its top, one `local` to a box as `scroll`.
 
 const std = @import("std");
 const mem = std.mem;
 const css = @import("sdk").css;
+const vector = @import("sdk").vector;
 const memory_mod = @import("../memory.zig");
 const Memory = memory_mod.Memory;
 const List = memory_mod.List;
@@ -46,6 +55,7 @@ const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const pictures_mod = @import("pictures.zig");
 const position = @import("position.zig");
+const fx_mod = @import("fx.zig");
 
 const Box = box_mod.Box;
 const Error = memory_mod.Error;
@@ -94,6 +104,19 @@ pub const Kind = enum(u8) {
     /// bars; put in the track as far along as the box is scrolled, as
     /// long as its scrollport is of its content (`thumbOf`).
     thumb,
+    /// What the page's effects (`fx`) hold at `effect`: a box's rounded
+    /// background or border, its shadow, a background's gradient. Its
+    /// places are in pixels from (`x`, `y`) - each a whole pixel -, and
+    /// it draws within `width` by `height` from there and nowhere else.
+    effect,
+    /// What follows, to the `ungroup` that ends it, is drawn by itself,
+    /// then laid down as the effects' group at `effect` says: less
+    /// opaque, transformed. Its places are in pixels from (`x`, `y`),
+    /// `box`'s border box's corner, a whole pixel; `width` by `height`
+    /// is the border box.
+    group,
+    /// The last `group` not ended ends.
+    ungroup,
 };
 
 /// A background picture's copies, in 64ths of a pixel.
@@ -133,6 +156,11 @@ pub const Item = struct {
     /// A text read from right to left: drawn so, from its right end,
     /// and its places counted from there.
     rtl: bool = false,
+    /// An `effect`'s or a `group`'s entry in the page's effects.
+    effect: u32 = 0,
+    /// Drawn past its box, as a shadow is: the page reaches no further
+    /// for it (CSS Overflow 3's ink overflow).
+    ink: bool = false,
 };
 
 /// How deep the shifts of a page's boxes are kept in each other.
@@ -246,8 +274,12 @@ const all_sides = [4]bool{ true, true, true, true };
 /// `fixed` keeps to, the offset of a box `sticky`.
 pub const Link = struct {
     box: *const Box,
-    kind: enum(u8) { clip, scroll, fixed, sticky },
+    /// `round`: within the rounded box of the effects' group `effect`,
+    /// its places from `area`'s corner - a box's rounded corners cutting
+    /// off what it holds (since 1.4).
+    kind: enum(u8) { clip, scroll, fixed, sticky, round },
     area: Area = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
+    effect: u32 = 0,
 };
 
 /// The most links a layer is painted within; past them, it is painted
@@ -360,6 +392,41 @@ pub fn clipArea(box: *const Box, x: i32, y: i32) Area {
 pub const List_ = List(Item);
 
 /// What paints a page into a list.
+/// A box's border box rounded, in pixels from its corner (`left`,
+/// `top`), a whole pixel of the page; its borders' and paddings'
+/// widths, top, right, bottom, left.
+const Rounded = struct {
+    left: i32,
+    top: i32,
+    outer: fx_mod.Round,
+    border: [4]f32,
+    padding: [4]f32,
+
+    /// The box `which` names, its corners as rounded as is left of them.
+    fn of(r: Rounded, which: css.VisualBox) fx_mod.Round {
+        return switch (which) {
+            .border_box => r.outer,
+            .padding_box => r.outer.inner(r.border),
+            .content_box => r.outer.inner(.{ r.border[0] + r.padding[0], r.border[1] + r.padding[1], r.border[2] + r.padding[2], r.border[3] + r.padding[3] }),
+        };
+    }
+};
+
+/// A length-percentage in pixels, its percentage of `basis` pixels: as
+/// the effects ask for one.
+const Lengths = struct {
+    layout: *flow.Layout,
+
+    pub fn px(l: Lengths, value: css.LengthPercentage, basis: f32) f32 {
+        return toPx(l.layout.length(value, seam.fromPx(basis)));
+    }
+};
+
+/// 64ths in pixels.
+fn toPx(v: i32) f32 {
+    return @as(f32, @floatFromInt(v)) / seam.unit;
+}
+
 pub const Painter = struct {
     memory: Memory,
     layout: *flow.Layout,
@@ -381,6 +448,10 @@ pub const Painter = struct {
     /// what is at a point; none kept where these are null.
     units: ?*List(Unit) = null,
     unit_links: ?*List(Link) = null,
+    /// What its effects need beyond an item: rounded boxes, gradients,
+    /// shadows, groups. None, and it paints none of them - a box with
+    /// rounded corners square, a gradient not at all.
+    fx: ?*fx_mod.Store = null,
 
     pub fn deinit(p: *Painter) void {
         p.links.deinit(p.memory);
@@ -406,13 +477,219 @@ pub const Painter = struct {
         // are drawn by the table (`table`).
         if (box.part != .none and box.part != .caption) return;
         const own = Area{ .x = x, .y = y, .width = w, .height = h };
+        // Its shadows: those outside under all, those inset over its
+        // background (CSS Backgrounds 3 §7.1).
+        const shadows = p.fx != null and st.effects.box_shadow_count > 0;
+        if (shadows) try p.boxShadows(box, st, own, sides, false);
         if (p.canvas_from != box) try p.background(box, st, own, sides, whole orelse own, null);
+        if (shadows) try p.boxShadows(box, st, own, sides, true);
+        if (p.roundOf(box, st, own, sides, false)) |r| return p.roundBorders(box, st, r);
         const b = box.border;
         const e = st.edges;
         if (sides[top]) try p.rect(box, x, y, w, b[top], colourOf(st, e.border_color[top]));
         if (sides[bottom]) try p.rect(box, x, y + h - b[bottom], w, b[bottom], colourOf(st, e.border_color[bottom]));
         if (sides[left]) try p.rect(box, x, y + b[top], b[left], h - b[top] - b[bottom], colourOf(st, e.border_color[left]));
         if (sides[right]) try p.rect(box, x + w - b[right], y + b[top], b[right], h - b[top] - b[bottom], colourOf(st, e.border_color[right]));
+    }
+
+    /// A box's border box with its corners rounded (CSS Backgrounds 3
+    /// §5): where it has radii, or for `always`; null where it has none,
+    /// or there are no effects. The corners of a part of an inline box
+    /// at the sides it lacks are square.
+    fn roundOf(p: *Painter, box: *const Box, st: *const css.Style, own: Area, sides: [4]bool, always: bool) ?Rounded {
+        if (p.fx == null) return null;
+        var radii: fx_mod.Corners = undefined;
+        var any = false;
+        // The two sides each corner is between.
+        const at = [4][2]usize{ .{ top, left }, .{ top, right }, .{ bottom, right }, .{ bottom, left } };
+        for (st.edges.radius, at, 0..) |r, between, i| {
+            radii[i] = .{ 0, 0 };
+            if (!sides[between[0]] or !sides[between[1]]) continue;
+            const across = toPx(p.layout.length(r.horizontal, own.width));
+            const down = toPx(p.layout.length(r.vertical, own.height));
+            if (across <= 0 or down <= 0) continue;
+            radii[i] = .{ across, down };
+            any = true;
+        }
+        if (!any and !always) return null;
+        const l = fx_mod.pixels(own.x);
+        const t = fx_mod.pixels(own.y);
+        const w = fx_mod.pixels(own.x + own.width) - l;
+        const h = fx_mod.pixels(own.y + own.height) - t;
+        var out = Rounded{
+            .left = l,
+            .top = t,
+            .outer = (fx_mod.Round{ .x = 0, .y = 0, .width = @floatFromInt(@max(0, w)), .height = @floatFromInt(@max(0, h)), .radii = radii }).fitted(),
+            .border = .{ 0, 0, 0, 0 },
+            .padding = .{ 0, 0, 0, 0 },
+        };
+        // The borders' and the paddings' widths as the squares of colour
+        // put their edges.
+        const near = [4]i32{ own.y, own.x + own.width, own.y + own.height, own.x };
+        const inward = [4]i32{ 1, -1, -1, 1 };
+        for (0..4) |side| {
+            if (!sides[side]) continue;
+            const b = box.border[side];
+            const pad = box.padding[side];
+            const edge = fx_mod.pixels(near[side]);
+            const border_edge = fx_mod.pixels(near[side] + inward[side] * b);
+            const padding_edge = fx_mod.pixels(near[side] + inward[side] * (b + pad));
+            out.border[side] = @floatFromInt(@abs(border_edge - edge));
+            out.padding[side] = @floatFromInt(@abs(padding_edge - border_edge));
+        }
+        return out;
+    }
+
+    /// A rounded box filled, less `hole` where there is one: each side in
+    /// its own colour of `colours`, top, right, bottom, left.
+    fn roundFill(p: *Painter, box: *const Box, r: Rounded, shape: fx_mod.Round, hole: ?fx_mod.Round, colours: [4]u32) Error!void {
+        const store = p.fx orelse return;
+        const seen = for (colours) |c| {
+            if (c >> 24 != 0) break true;
+        } else false;
+        if (!seen or shape.width <= 0 or shape.height <= 0) return;
+        const index = try store.add(p.memory, .{ .round = .{ .outer = shape, .inner = hole, .colours = colours } });
+        try p.add(.{
+            .kind = .effect,
+            .box = box,
+            .x = r.left * seam.unit,
+            .y = r.top * seam.unit,
+            .width = @as(i32, @intFromFloat(r.outer.width)) * seam.unit,
+            .height = @as(i32, @intFromFloat(r.outer.height)) * seam.unit,
+            .effect = index,
+        });
+    }
+
+    /// A box's borders, rounded: the ring between its border box and
+    /// its padding box, each side in its colour.
+    fn roundBorders(p: *Painter, box: *const Box, st: *const css.Style, r: Rounded) Error!void {
+        if (r.border[0] == 0 and r.border[1] == 0 and r.border[2] == 0 and r.border[3] == 0) return;
+        const e = st.edges;
+        var colours: [4]u32 = undefined;
+        for (&colours, 0..) |*c, side| c.* = if (r.border[side] > 0) colourOf(st, e.border_color[side]) else 0;
+        try p.roundFill(box, r, r.outer, r.of(.padding_box), colours);
+    }
+
+    /// A box's shadows (`box-shadow`), those `inset` or those not: the
+    /// first listed on top.
+    fn boxShadows(p: *Painter, box: *const Box, st: *const css.Style, own: Area, sides: [4]bool, inset: bool) Error!void {
+        const store = p.fx orelse return;
+        const list = st.effects.box_shadows orelse return;
+        const r = p.roundOf(box, st, own, sides, true) orelse return;
+        var i = st.effects.box_shadow_count;
+        while (i > 0) {
+            i -= 1;
+            const s = list[i];
+            if (s.inset != inset) continue;
+            const colour = colourOf(st, s.colour);
+            if (colour >> 24 == 0) continue;
+            const shape = if (inset) r.of(.padding_box) else r.outer;
+            if (shape.width <= 0 or shape.height <= 0) continue;
+            // Where it may draw, from the border box's corner: inside
+            // the padding box, or as far as the shadow's blur reaches.
+            var ink = [4]f32{ shape.x, shape.y, shape.x + shape.width, shape.y + shape.height };
+            if (!inset) {
+                const reach = fx_mod.blurReach(@max(0, s.blur)) + @max(0, s.spread) + 1;
+                ink = .{
+                    @min(ink[0], ink[0] + s.x - reach),
+                    @min(ink[1], ink[1] + s.y - reach),
+                    @max(ink[2], ink[2] + s.x + reach),
+                    @max(ink[3], ink[3] + s.y + reach),
+                };
+            }
+            const l: i32 = @intFromFloat(@floor(std.math.clamp(ink[0], -1e6, 1e6)));
+            const t: i32 = @intFromFloat(@floor(std.math.clamp(ink[1], -1e6, 1e6)));
+            const w: i32 = @as(i32, @intFromFloat(@ceil(std.math.clamp(ink[2], -1e6, 1e6)))) - l;
+            const h: i32 = @as(i32, @intFromFloat(@ceil(std.math.clamp(ink[3], -1e6, 1e6)))) - t;
+            const index = try store.add(p.memory, .{ .shadow = .{
+                .box = shape.moved(@floatFromInt(-l), @floatFromInt(-t)),
+                .inset = inset,
+                .x = s.x,
+                .y = s.y,
+                .blur = @max(0, s.blur),
+                .spread = s.spread,
+                .colour = colour,
+            } });
+            try p.add(.{
+                .kind = .effect,
+                .box = box,
+                .x = (r.left + l) * seam.unit,
+                .y = (r.top + t) * seam.unit,
+                .width = w * seam.unit,
+                .height = h * seam.unit,
+                .effect = index,
+                .ink = true,
+            });
+        }
+    }
+
+    /// A stacking context opened as a group, where it is one: less
+    /// opaque, or transformed - not an inline box's parts (`inline`),
+    /// which no transform moves. Whether it is.
+    fn openGroup(p: *Painter, box: *const Box, x: i32, y: i32, @"inline": bool) Error!bool {
+        const store = p.fx orelse return false;
+        const opacity = std.math.clamp(box.style.box.opacity, 0, 1);
+        const matrix = if (@"inline") null else p.transformOf(box);
+        if (opacity >= 1 and matrix == null) return false;
+        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .matrix = matrix } });
+        try p.add(.{
+            .kind = .group,
+            .box = box,
+            .x = fx_mod.pixels(x) * seam.unit,
+            .y = fx_mod.pixels(y) * seam.unit,
+            .width = box.width,
+            .height = box.height,
+            .effect = index,
+        });
+        return true;
+    }
+
+    /// A line laid down as one, less opaque, where its style says so:
+    /// `::first-line`'s `opacity`. Whether it is.
+    fn openFaded(p: *Painter, block: *const Box, st: *const css.Style, x: i32, y: i32) Error!bool {
+        const store = p.fx orelse return false;
+        const opacity = std.math.clamp(st.box.opacity, 0, 1);
+        if (opacity >= 1) return false;
+        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity } });
+        try p.add(.{ .kind = .group, .box = block, .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .effect = index });
+        return true;
+    }
+
+    /// A box's transform (CSS Transforms 1 and 2), in pixels from its
+    /// border box's corner: `translate`, `rotate` and `scale`, then
+    /// `transform`'s functions, about its `transform-origin`. Null for
+    /// none, or one that leaves it where it is. Only what is flat is
+    /// taken: a rotation about another axis than z is none.
+    fn transformOf(p: *Painter, box: *const Box) ?vector.Matrix {
+        const b = box.style.box;
+        const e = box.style.effects;
+        if (b.transform_count == 0 and e.translate.none and e.rotate.none and e.scale.none) return null;
+        const w = box.width;
+        const h = box.height;
+        const ox = toPx(p.layout.length(b.transform_origin.x, w));
+        const oy = toPx(p.layout.length(b.transform_origin.y, h));
+        var m = vector.Matrix.translate(ox, oy);
+        if (!e.translate.none) m = m.then(vector.Matrix.translate(toPx(p.layout.length(e.translate.x, w)), toPx(p.layout.length(e.translate.y, h))));
+        if (!e.rotate.none and e.rotate.axis[0] == 0 and e.rotate.axis[1] == 0 and e.rotate.axis[2] != 0) {
+            m = m.then(vector.Matrix.rotate(if (e.rotate.axis[2] < 0) -e.rotate.angle else e.rotate.angle));
+        }
+        if (!e.scale.none) m = m.then(vector.Matrix.scale(e.scale.factors[0], e.scale.factors[1]));
+        if (b.transforms) |list| {
+            for (list[0..b.transform_count]) |t| {
+                const v = t.values;
+                const f: vector.Matrix = switch (t.kind) {
+                    .matrix => .{ .a = v[0], .b = v[1], .c = v[2], .d = v[3], .e = v[4], .f = v[5] },
+                    .translate => vector.Matrix.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h))),
+                    .scale => vector.Matrix.scale(v[0], v[1]),
+                    .rotate => vector.Matrix.rotate(v[0]),
+                    .skew => .{ .c = @tan(v[0] * std.math.pi / 180), .b = @tan(v[1] * std.math.pi / 180) },
+                };
+                m = m.then(f);
+            }
+        }
+        m = m.then(vector.Matrix.translate(-ox, -oy));
+        if (m.isIdentity()) return null;
+        return m;
     }
 
     /// The page: the canvas `width` by `height` - `ground` under the
@@ -443,15 +720,65 @@ pub const Painter = struct {
         const bg = style.background;
         const layers = @max(1, bg.image_count);
         const colour = colourOf(style, bg.color);
-        const under = canvas orelse own.inner(box, sides, itemOf(css.VisualBox, bg.clips, bg.clip_count, layers - 1, .border_box));
-        try p.rect(box, under.x, under.y, under.width, under.height, colour);
+        const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, layers - 1, .border_box);
+        const rounded = if (canvas == null) p.roundOf(box, style, own, sides, false) else null;
+        if (rounded) |r| {
+            try p.roundFill(box, r, r.of(clip_box), null, .{ colour, colour, colour, colour });
+        } else {
+            const under = canvas orelse own.inner(box, sides, clip_box);
+            try p.rect(box, under.x, under.y, under.width, under.height, colour);
+        }
         if (bg.image_count == 0) return;
-        const pictures = p.pictures orelse return;
         var at = layers;
         while (at > 0) {
             at -= 1;
+            const image = itemOf(css.Image, style.effects.background_images, style.effects.background_image_count, at, .{});
+            if (image.kind == .gradient) {
+                if (image.gradient) |g| try p.gradient(box, style, g, at, own, sides, whole, canvas, rounded);
+                continue;
+            }
+            const pictures = p.pictures orelse continue;
             try p.picture(box, style, pictures, at, own, sides, whole, canvas);
         }
+    }
+
+    /// A background layer's gradient, `i`: as its picture would be, the
+    /// size of the room it is placed in where its size is `auto`, within
+    /// the box its clip names - rounded where the box is (`rounded`).
+    fn gradient(p: *Painter, box: *const Box, style: *const css.Style, g: *const css.Gradient, i: u32, own: Area, sides: [4]bool, whole: Area, canvas: ?Area, rounded: ?Rounded) Error!void {
+        const store = p.fx orelse return;
+        const bg = style.background;
+        const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, i, .border_box);
+        const clip = canvas orelse own.inner(box, sides, clip_box);
+        if (clip.width <= 0 or clip.height <= 0) return;
+        const room = if (itemOf(css.Attachment, bg.attachments, bg.attachment_count, i, .scroll) == .fixed)
+            Area{ .x = 0, .y = 0, .width = p.viewport_width, .height = p.viewport_height }
+        else
+            whole.inner(box, all_sides, itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box));
+        const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
+        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), .{ 0, 0 }, room, repeat);
+        if (size[0] <= 0 or size[1] <= 0) return;
+        const initial = css.LengthPercentage{ .kind = .percentage };
+        const x = p.layout.length(itemOf(css.LengthPercentage, bg.positions_x, bg.position_x_count, i, initial), room.width - size[0]);
+        const y = p.layout.length(itemOf(css.LengthPercentage, bg.positions_y, bg.position_y_count, i, initial), room.height - size[1]);
+        const across = along(repeat.x, room.x, room.width, size[0], x);
+        const down = along(repeat.y, room.y, room.height, size[1], y);
+        const l = fx_mod.pixels(clip.x);
+        const t = fx_mod.pixels(clip.y);
+        const r = fx_mod.pixels(clip.x + clip.width);
+        const b = fx_mod.pixels(clip.y + clip.height);
+        if (r <= l or b <= t) return;
+        const resolved = try fx_mod.resolveGradient(p.memory, store, g, toPx(size[0]), toPx(size[1]), Lengths{ .layout = p.layout });
+        var tiles = fx_mod.Tiles{
+            .gradient = resolved,
+            .x = toPx(across[0]) - @as(f32, @floatFromInt(l)),
+            .y = toPx(down[0]) - @as(f32, @floatFromInt(t)),
+            .step_x = toPx(across[1]),
+            .step_y = toPx(down[1]),
+        };
+        if (rounded) |rd| tiles.clip = rd.of(clip_box).moved(@floatFromInt(rd.left - l), @floatFromInt(rd.top - t));
+        const index = try store.add(p.memory, .{ .tiles = tiles });
+        try p.add(.{ .kind = .effect, .box = box, .x = l * seam.unit, .y = t * seam.unit, .width = (r - l) * seam.unit, .height = (b - t) * seam.unit, .effect = index });
     }
 
     /// The picture of a background's layer `i`, where it is had.
@@ -471,7 +798,7 @@ pub const Painter = struct {
         else
             whole.inner(box, all_sides, itemOf(css.VisualBox, bg.origins, bg.origin_count, i, .padding_box));
         const repeat = itemOf(css.BackgroundRepeat, bg.repeats, bg.repeat_count, i, .{});
-        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), had, room, repeat);
+        const size = p.tileSize(itemOf(css.BackgroundSize, bg.sizes, bg.size_count, i, .{}), .{ had.width, had.height }, room, repeat);
         if (size[0] <= 0 or size[1] <= 0) return;
         const initial = css.LengthPercentage{ .kind = .percentage };
         const x = p.layout.length(itemOf(css.LengthPercentage, bg.positions_x, bg.position_x_count, i, initial), room.width - size[0]);
@@ -492,10 +819,12 @@ pub const Painter = struct {
     }
 
     /// A picture's size, in 64ths, as `background-size` gives it in
-    /// `room`, and as `round` then makes a whole number of it fit.
-    fn tileSize(p: *Painter, size: css.BackgroundSize, had: *const pictures_mod.Picture, room: Area, repeat: css.BackgroundRepeat) [2]i32 {
-        const nw = had.width;
-        const nh = had.height;
+    /// `room`, and as `round` then makes a whole number of it fit; its
+    /// natural size `natural`, 0 for a side it has none of - a
+    /// gradient's two.
+    fn tileSize(p: *Painter, size: css.BackgroundSize, natural: [2]i32, room: Area, repeat: css.BackgroundRepeat) [2]i32 {
+        const nw = natural[0];
+        const nh = natural[1];
         var w: i32 = room.width;
         var h: i32 = room.height;
         // A side given a length, the other `auto`: its share by the
@@ -639,10 +968,22 @@ pub const Painter = struct {
         defer floats.deinit(p.memory);
         const mark = p.links.len;
         const base = p.walk.len;
+        try p.clampLink(box, y);
         try p.collectFloats(&floats, box, x, y);
         p.walk.len = base;
         for (floats.items()) |l| try p.paintLayer(l);
         p.links.len = mark;
+    }
+
+    /// A line-clamp container cuts the floats in it off at its
+    /// content's block-end edge, where its lines are clamped, and
+    /// nowhere else (CSS Overflow 4's `line-clamp`): onto the walk, for
+    /// one whose lines are clamped, its border box's top at `y`.
+    fn clampLink(p: *Painter, box: *const Box, y: i32) Error!void {
+        if (!box.flags.clamps) return;
+        const far = std.math.maxInt(i32) / 4;
+        const end = y + box.border[top] + box.padding[top] + box.contentHeight();
+        try p.walk.append(p.memory, .{ .box = box, .kind = .clip, .area = .{ .x = -far, .y = -far, .width = 2 * far, .height = end + far } });
     }
 
     fn collectFloats(p: *Painter, out: *List(Layer), box: *const Box, ox: i32, oy: i32) Error!void {
@@ -661,6 +1002,7 @@ pub const Painter = struct {
             if (c.kind == .inline_block or (c.kind == .block and c.flags.flow_root)) continue;
             const base = p.walk.len;
             if (!inline_) try p.pushLinksOf(c, cx, cy);
+            try p.clampLink(c, cy);
             try p.collectFloats(out, c, cx, cy);
             p.walk.len = base;
         }
@@ -756,7 +1098,9 @@ pub const Painter = struct {
         for (kept[0..n]) |link| try p.openLink(link);
         try p.unit(l.box, l.x, l.y, l.lines_of, kept[0..n]);
         if (l.box.flags.stacking) {
+            const grouped = try p.openGroup(l.box, l.x, l.y, l.lines_of != null);
             try p.context(l.box, l.x, l.y, l.lines_of);
+            if (grouped) try p.add(.{ .kind = .ungroup, .box = l.box, .x = 0, .y = 0 });
         } else if (l.lines_of) |block| {
             try p.inlineLayer(block, l.box, l.x, l.y);
         } else {
@@ -793,24 +1137,80 @@ pub const Painter = struct {
     fn pushLinksOf(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (!box.flags.clips) return;
         try p.walk.append(p.memory, .{ .box = box, .kind = .clip, .area = clipArea(box, x, y) });
+        if (try p.roundClip(box, x, y)) |link| try p.walk.append(p.memory, link);
         if (box.flags.scrolls and box.scroll != null) try p.walk.append(p.memory, .{ .box = box, .kind = .scroll });
     }
 
-    /// The links a box puts on what is inside it, opened in the list;
-    /// how many.
+    /// The links a box puts on what is inside it, opened in the list:
+    /// which, `opened_*`.
     fn openLinksOf(p: *Painter, box: *const Box, x: i32, y: i32) Error!u8 {
         if (!box.flags.clips) return 0;
+        var opened: u8 = opened_clip;
         try p.openLink(.{ .box = box, .kind = .clip, .area = clipArea(box, x, y) });
+        if (try p.roundClip(box, x, y)) |link| {
+            try p.openLink(link);
+            opened |= opened_round;
+        }
         if (box.flags.scrolls and box.scroll != null) {
             try p.openLink(.{ .box = box, .kind = .scroll });
-            return 2;
+            opened |= opened_scroll;
         }
-        return 1;
+        return opened;
     }
 
+    const opened_clip: u8 = 1;
+    const opened_round: u8 = 2;
+    const opened_scroll: u8 = 4;
+
     fn closeLinks(p: *Painter, opened: u8) Error!void {
-        if (opened >= 2) try p.add(.{ .kind = .unshift, .box = undefined, .x = 0, .y = 0 });
-        if (opened >= 1) try p.add(.{ .kind = .unclip, .box = undefined, .x = 0, .y = 0 });
+        if (opened & opened_scroll != 0) try p.add(.{ .kind = .unshift, .box = undefined, .x = 0, .y = 0 });
+        if (opened & opened_round != 0) try p.add(.{ .kind = .ungroup, .box = undefined, .x = 0, .y = 0 });
+        if (opened & opened_clip != 0) try p.add(.{ .kind = .unclip, .box = undefined, .x = 0, .y = 0 });
+    }
+
+    /// The rounded edge a box with rounded corners cuts what it holds off
+    /// at, where it cuts it off both ways (CSS Backgrounds 3 §5.3): its
+    /// padding box's, or for `overflow: clip` that grown by its
+    /// `overflow-clip-margin` (CSS Overflow 3's 3.2, shaped as a shadow's
+    /// spread is), as a link; null for none, or no effects.
+    fn roundClip(p: *Painter, box: *const Box, x: i32, y: i32) Error!?Link {
+        if (box.flags.replaced) return null;
+        return p.roundedClip(box, x, y, .padding_box);
+    }
+
+    /// A box's rounded clip, from `base` where `overflow-clip-margin`
+    /// does not say: none where an axis is `visible`.
+    fn roundedClip(p: *Painter, box: *const Box, x: i32, y: i32, base: css.VisualBox) Error!?Link {
+        const store = p.fx orelse return null;
+        const st = box.style;
+        const o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
+        if (o[0] == .visible or o[1] == .visible) return null;
+        const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
+        const r = p.roundOf(box, st, own, all_sides, false) orelse return null;
+        var shape = r.of(base);
+        if (o[0] == .clip and o[1] == .clip) {
+            const lay = st.layout;
+            const which: css.VisualBox = switch (lay.overflow_clip_margin_box) {
+                .border_box => .border_box,
+                .content_box => .content_box,
+                else => .padding_box,
+            };
+            shape = r.of(which);
+            const grow = lay.overflow_clip_margin;
+            if (grow > 0) {
+                // Its corners: within the border edge, those of the
+                // border box less how far in its edge is; past it, those
+                // of the box it is from, spread as a shadow's are - as
+                // the browsers have them.
+                var inward: f32 = 0;
+                if (which != .border_box) inward += r.border[top];
+                if (which == .content_box) inward += r.padding[top];
+                const spread = shape.spread(grow);
+                shape = if (grow < inward) (fx_mod.Round{ .x = spread.x, .y = spread.y, .width = spread.width, .height = spread.height, .radii = r.outer.spread(grow - inward).radii }).fitted() else spread.fitted();
+            }
+        }
+        const index = try store.add(p.memory, .{ .group = .{ .clip = shape } });
+        return .{ .box = box, .kind = .round, .area = .{ .x = r.left * seam.unit, .y = r.top * seam.unit, .width = box.width, .height = box.height }, .effect = index };
     }
 
     fn openLink(p: *Painter, link: Link) Error!void {
@@ -819,6 +1219,7 @@ pub const Painter = struct {
             .scroll => try p.add(.{ .kind = .scroll, .box = link.box, .x = 0, .y = 0 }),
             .fixed => try p.add(.{ .kind = .fixed, .box = link.box, .x = 0, .y = 0 }),
             .sticky => try p.add(.{ .kind = .sticky, .box = link.box, .x = 0, .y = 0 }),
+            .round => try p.add(.{ .kind = .group, .box = link.box, .x = link.area.x, .y = link.area.y, .width = link.area.width, .height = link.area.height, .effect = link.effect }),
         }
     }
 
@@ -826,6 +1227,7 @@ pub const Painter = struct {
         switch (link.kind) {
             .clip => try p.popClip(link.box),
             .scroll, .fixed, .sticky => try p.add(.{ .kind = .unshift, .box = link.box, .x = 0, .y = 0 }),
+            .round => try p.add(.{ .kind = .ungroup, .box = link.box, .x = 0, .y = 0 }),
         }
     }
 
@@ -1021,23 +1423,88 @@ pub const Painter = struct {
         }
     }
 
-    /// A replaced box's content: its picture, in its content box.
+    /// A replaced box's content: its picture, in its content box -
+    /// sized and placed there by `object-fit` and `object-position`
+    /// (CSS Images 3 §5.5, §5.6), and cut off where `overflow` says,
+    /// at the content box as the system's sheet has it; within the
+    /// content box's rounded corners where it has them (CSS Backgrounds
+    /// 3 §5.3).
     fn replacedContent(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (box.flags.hidden) return;
         const shown = box.picture orelse return;
         const w = box.contentWidth();
         const h = box.contentHeight();
         if (w <= 0 or h <= 0) return;
+        const cx = x + box.border[left] + box.padding[left];
+        const cy = y + box.border[top] + box.padding[top];
+        const st = box.style;
+        const e = st.effects;
+        var size = [2]i32{ w, h };
+        const nw = shown.width;
+        const nh = shown.height;
+        if (nw > 0 and nh > 0) {
+            const natural = [2]i32{ nw, nh };
+            const sx = @as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(nw));
+            const sy = @as(f64, @floatFromInt(h)) / @as(f64, @floatFromInt(nh));
+            const contain = [2]i32{ scaled(nw, @min(sx, sy)), scaled(nh, @min(sx, sy)) };
+            const cover = [2]i32{ scaled(nw, @max(sx, sy)), scaled(nh, @max(sx, sy)) };
+            size = switch (e.object_fit) {
+                .fill => size,
+                .contain => contain,
+                .cover => cover,
+                .none => natural,
+                // The smaller of `none` and the other.
+                .scale_down => if (nw <= contain[0]) natural else contain,
+                .cover_scale_down => if (nw <= cover[0]) natural else cover,
+            };
+        }
+        const px = cx + p.layout.length(e.object_position.x, w - size[0]);
+        const py = cy + p.layout.length(e.object_position.y, h - size[1]);
+        const o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
+        const beyond = px < cx or py < cy or px + size[0] > cx + w or py + size[1] > cy + h;
+        // Cut off where it reaches past what `overflow` lets it.
+        var clipped = false;
+        if (beyond and (o[0] != .visible or o[1] != .visible)) {
+            var from = Area{ .x = cx, .y = cy, .width = w, .height = h };
+            if (o[0] == .clip and o[1] == .clip) {
+                const lay = st.layout;
+                const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
+                from = own.inner(box, all_sides, lay.overflow_clip_margin_box);
+                const grow = seam.fromPx(lay.overflow_clip_margin);
+                from = .{ .x = from.x - grow, .y = from.y - grow, .width = from.width + 2 * grow, .height = from.height + 2 * grow };
+            }
+            // `hidden`, `scroll` and `auto` cut it off at its content box
+            // as well, with no bars.
+            const far = std.math.maxInt(i32) / 4;
+            if (o[0] == .visible) {
+                from.x = -far;
+                from.width = 2 * far;
+            }
+            if (o[1] == .visible) {
+                from.y = -far;
+                from.height = 2 * far;
+            }
+            try p.pushClip(box, from);
+            clipped = true;
+        }
+        // Within its rounded corners, where it is cut off at all.
+        var rounded = false;
+        if (try p.roundedClip(box, x, y, .content_box)) |link| {
+            try p.openLink(link);
+            rounded = true;
+        }
         try p.add(.{
             .kind = .picture,
             .box = box,
-            .x = x + box.border[left] + box.padding[left],
-            .y = y + box.border[top] + box.padding[top],
-            .width = w,
-            .height = h,
+            .x = px,
+            .y = py,
+            .width = size[0],
+            .height = size[1],
             .picture = shown.handle,
-            .smooth = smoothOf(box.style),
+            .smooth = smoothOf(st),
         });
+        if (rounded) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+        if (clipped) try p.popClip(box);
     }
 
     fn markerOf(p: *Painter, item: *const Box, marker: *const Box, x: i32, y: i32) Error!void {
@@ -1090,6 +1557,9 @@ pub const Painter = struct {
             } else if (overflow_mark) |mark| {
                 cut = try p.cutLine(block, line_style, ls, frags, mark, true, ln.rtl);
             }
+            // `::first-line`'s opacity: the line laid down as one.
+            const faded = only == null and line_index == 0 and frags.len > 0 and frags[0].first_line and block.line != null and
+                try p.openFaded(block, block.line.?, cx, ly);
             for (frags, ln.first..) |f, index| {
                 const own = if (owners) |o| o[f.item] else no_owner;
                 if (own != want) continue;
@@ -1157,6 +1627,7 @@ pub const Painter = struct {
                     },
                 }
             }
+            if (faded) try p.add(.{ .kind = .ungroup, .box = block, .x = 0, .y = 0 });
             if (want != no_owner) continue;
             if (cut) |c| {
                 // In the block's font and colour, on the line's baseline.
@@ -1604,9 +2075,15 @@ fn itemOf(comptime T: type, list: ?[*]const T, count: u32, i: u32, initial: T) T
 fn hasBackground(style: *const css.Style) bool {
     const bg = style.background;
     if (colourOf(style, bg.color) >> 24 != 0) return true;
-    const images = bg.images orelse return false;
-    for (images[0..bg.image_count]) |image| {
-        if (image.url != null) return true;
+    if (bg.images) |images| {
+        for (images[0..bg.image_count]) |image| {
+            if (image.url != null) return true;
+        }
+    }
+    const e = style.effects;
+    const images = e.background_images orelse return false;
+    for (images[0..e.background_image_count]) |image| {
+        if (image.kind == .gradient) return true;
     }
     return false;
 }

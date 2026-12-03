@@ -132,7 +132,10 @@ pub const Flags = packed struct(u32) {
     /// After the last line a `line-clamp` keeps: laid out, but neither
     /// drawn nor found, nor anything in it.
     clamped: bool = false,
-    _: u15 = 0,
+    /// A `line-clamp` container, with lines past where it clamps them or
+    /// not: what floats in it is cut off where its content ends.
+    clamps: bool = false,
+    _: u14 = 0,
 };
 
 /// A box out of the flow (CSS 2's 9.3, 9.5 and 9.6): floated to a side

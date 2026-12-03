@@ -85,20 +85,23 @@ fn addSvgSuite(b: *std.Build, step: *std.Build.Step, svgcompare: *std.Build.Step
 /// Where scripts/fetch-wpt.sh puts web-platform-tests.
 const wpt_dir = "toolchain/wpt";
 
-/// The directories of reftests the plan's rows 4 to 7 check against
+/// The directories of reftests the plan's rows 4 to 8 check against
 /// (docs/html-css-plan.md §4), each run as a step of its own.
 const reftest_folders = [_][]const u8{
-    "css/CSS2/normal-flow",        "css/CSS2/margin-padding-clear", "css/CSS2/linebox",
-    "css/CSS2/text",               "css/CSS2/fonts",                "css/CSS2/lists",
-    "css/CSS2/generated-content",  "css/css-display",               "css/css-sizing",
-    "css/css-box",                 "css/css-inline",                "css/css-text",
-    "css/css-text-decor",          "css/css-fonts",                 "css/css-lists",
-    "css/css-counter-styles",      "css/css-pseudo",                "css/css-logical",
-    "css/CSS2/tables",             "css/css-tables",                "css/CSS2/floats",
-    "css/CSS2/floats-clear",       "css/CSS2/positioning",          "css/CSS2/abspos",
-    "css/CSS2/zindex",             "css/css-shapes",                "css/css-position",
-    "css/css-overflow",            "css/css-scrollbars",            "css/css-flexbox",
-    "css/CSS2/bidi-text",
+    "css/CSS2/normal-flow",       "css/CSS2/margin-padding-clear", "css/CSS2/linebox",
+    "css/CSS2/text",              "css/CSS2/fonts",                "css/CSS2/lists",
+    "css/CSS2/generated-content", "css/css-display",               "css/css-sizing",
+    "css/css-box",                "css/css-inline",                "css/css-text",
+    "css/css-text-decor",         "css/css-fonts",                 "css/css-lists",
+    "css/css-counter-styles",     "css/css-pseudo",                "css/css-logical",
+    "css/CSS2/tables",            "css/css-tables",                "css/CSS2/floats",
+    "css/CSS2/floats-clear",      "css/CSS2/positioning",          "css/CSS2/abspos",
+    "css/CSS2/zindex",            "css/css-shapes",                "css/css-position",
+    "css/css-overflow",           "css/css-scrollbars",            "css/css-flexbox",
+    "css/CSS2/bidi-text",         "css/css-backgrounds",           "css/css-borders",
+    "css/css-images",             "css/css-transforms",            "css/css-masking",
+    "css/filter-effects",         "css/compositing",               "css/css-ui",
+    "css/motion",
 };
 
 /// The `wpt-reftests` step: an `htmlcompare --report` for each folder of
@@ -333,6 +336,12 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     svgcompare.root_module.addImport("css", svgcompare_css);
     svgcompare.root_module.addImport("truetype", svgcompare_truetype);
     svgcompare.root_module.addImport("shaping", svgcompare_shaping);
+    // vector.library's calls by their names onto its module, for code
+    // handed the library as `vb`; shared with htmlcompare.
+    const vectordirect = b.createModule(.{ .root_source_file = b.path("tools/vectordirect/direct.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    vectordirect.addImport("sdk", sdk);
+    vectordirect.addImport("vector", svgcompare_vector);
+    svgcompare.root_module.addImport("vectordirect", vectordirect);
     // The readers of the pictures a drawing names, and the PNGs the
     // tools write, shared with htmlcompare.
     const pictures = b.createModule(.{ .root_source_file = b.path("tools/pictures/pictures.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
@@ -371,6 +380,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     htmlcompare.root_module.addImport("html", htmlcompare_html);
     htmlcompare.root_module.addImport("css", svgcompare_css);
     htmlcompare.root_module.addImport("vector", svgcompare_vector);
+    htmlcompare.root_module.addImport("vectordirect", vectordirect);
     htmlcompare.root_module.addImport("truetype", svgcompare_truetype);
     htmlcompare.root_module.addImport("pictures", pictures);
     // truetypeshaping's bidirectional algorithm, html.library's levels.
@@ -389,7 +399,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     run_corpus.stdio = .inherit;
     if (b.args) |args| run_corpus.addArgs(args);
     b.step("html-corpus", "Lay out the corpus of real pages (scripts/fetch-html-corpus.py) as html.library does and hold their elements' boxes against Chrome's: how many are within a pixel; -- --detail names the first that are not").dependOn(&run_corpus.step);
-    addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 7 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation);
+    addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 8 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation);
 
     // tools/mkicon, which makes the disk's icons from pictures.
     const mkicon = b.addExecutable(.{

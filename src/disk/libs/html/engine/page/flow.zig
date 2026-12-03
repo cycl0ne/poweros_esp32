@@ -1095,16 +1095,20 @@ fn clamp(box: *Box) ?i32 {
     const at = c.last orelse return null;
     if (!c.more) {
         unclamp(box);
+        // Nothing cut, but its floats still end where its content does.
+        box.flags.clamps = true;
         return null;
     }
     at.block.clamp_lines = at.lines;
     at.block.clamp_ellipsis = ellipsisOf(box.style, at.block.style);
+    box.flags.clamps = true;
     return at.bottom;
 }
 
 /// What a clamp left from a layout before: all shown again.
 fn unclamp(box: *Box) void {
     box.clamp_lines = std.math.maxInt(u32);
+    box.flags.clamps = false;
     box.clamp_ellipsis = null;
     var child = box.first;
     while (child) |c| : (child = c.next) {

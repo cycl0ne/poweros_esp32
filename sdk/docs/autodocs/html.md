@@ -441,6 +441,22 @@ is laid over what is drawn beneath it. Text marked with `MarkPage`
 Since 1.3 a run of text that reads from right to left is drawn so,
 through graphics' `RPTAG_TextDirection`: from its right end, its
 mirrored characters as their mirror images.
+Since 1.4 a box's corners are rounded (`border-radius`), its
+background and borders with them and what it cuts off cut off
+round; a background's gradients are drawn - linear, radial and
+conic, repeating, their colours mixed in the space they name -, a
+box's shadows outside it and inset (`box-shadow`), and a stacking
+context less opaque (`opacity`, `::first-letter`'s and
+`::first-line`'s too) or moved, turned, scaled and skewed
+(`transform`, `translate`, `rotate`, `scale`) is drawn as one: on a
+layer of its own, as much of it as can show, then laid down. A
+picture is sized and placed in its box by `object-fit` and
+`object-position`, cut off at its content box as `overflow` says.
+These are drawn by vector.library on layers of graphics.library
+0.63 that keep their alpha (`BMTAG_Alpha`), laid over the RastPort
+with `BlendPixelArray`; a page without them draws as before, and
+without the two libraries at those revisions they are not drawn - a
+group as if it were none.
 Since 1.2 the page's boxes are floated, positioned and stacked as
 CSS has them; a box that cuts off what it holds (`overflow`) draws
 it within itself, one that scrolls where it is scrolled to
@@ -459,15 +475,17 @@ text is drawn by graphics in the fonts it was measured in.
 **CONTEXT**
 
 - Waits: no, but drawing text loads the glyphs it has not drawn
-  before. The pictures were fetched and made as the page was laid
-  out.
+  before, and the first page drawn with an effect opens
+  vector.library. The pictures were fetched and made as the page was
+  laid out.
 - Interrupts: no.
 - Locks: none taken; the caller keeps other tasks off the page.
 - Process: a Task will do.
 
 **OWNERSHIP**
 
-None; the RastPort is the caller's.
+None; the RastPort is the caller's. An effect's layers are taken
+from graphics.library for the call and given back before it returns.
 
 **NOTES**
 
@@ -482,7 +500,8 @@ None known.
 
 `LayoutPage`, `PageSize`, graphics.library/`Text`,
 graphics.library/`ScalePixelArray`,
-graphics.library/`TilePixelArray`, graphics.library/`RectFill`
+graphics.library/`TilePixelArray`, graphics.library/`RectFill`,
+graphics.library/`BlendPixelArray`, vector.library/`FillPath`
 
 **EXAMPLES**
 

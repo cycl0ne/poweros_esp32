@@ -37,6 +37,7 @@ const box_mod = @import("box.zig");
 const build_mod = @import("build.zig");
 const flow = @import("flow.zig");
 const paint = @import("paint.zig");
+const fx_mod = @import("fx.zig");
 const look = @import("look.zig");
 const line = @import("line.zig");
 const pictures_mod = @import("pictures.zig");
@@ -99,6 +100,8 @@ pub const Page = struct {
     layout: flow.Layout,
     root: ?*Box = null,
     display: List(paint.Item) = .{},
+    /// What its display list's effects need beyond an item.
+    fx: fx_mod.Store = .{},
     /// Whether the last layout was finished: false before the first, and
     /// after one that ran out of memory, whose boxes are not to be asked.
     laid: bool = false,
@@ -156,6 +159,7 @@ pub const Page = struct {
         const s = page.options.styler;
         page.layout.deinit();
         page.display.deinit(page.memory);
+        page.fx.deinit(page.memory);
         page.marks.deinit(page.memory);
         page.units.deinit(page.memory);
         page.unit_links.deinit(page.memory);
@@ -287,6 +291,7 @@ pub const Page = struct {
     pub fn layOut(page: *Page, width: u32, height: u32) Error!void {
         page.laid = false;
         page.display.clear();
+        page.fx.clear();
         page.marks.clear();
         page.units.clear();
         page.unit_links.clear();
@@ -314,6 +319,7 @@ pub const Page = struct {
             .viewport_height = h,
             .units = &page.units,
             .unit_links = &page.unit_links,
+            .fx = &page.fx,
         };
         // Under the root's background, the canvas is its scheme's
         // `Canvas` (CSS Color Adjust 1): white where the page names no
@@ -375,8 +381,12 @@ pub const Page = struct {
                     shift_depth -= 1;
                     if (shifts[shift_depth]) fixed -= 1;
                 },
+                // What a group holds reaches as far as it is laid out to,
+                // its transform aside (CSS Transforms 1 has it reach as
+                // far as it is moved; not yet).
+                .group, .ungroup => {},
                 else => {
-                    if (fixed > 0) continue;
+                    if (fixed > 0 or item.ink) continue;
                     const r = @min(current[2], item.x + item.width);
                     const b = @min(current[3], item.y + item.height);
                     if (r <= current[0] or b <= current[1]) continue;
@@ -684,6 +694,9 @@ pub const Page = struct {
                         h.x -= d[0];
                         h.y -= d[1];
                     },
+                    // Found within its clip's square; its corners not
+                    // yet.
+                    .round => {},
                 }
             }
             if (shut) continue;
