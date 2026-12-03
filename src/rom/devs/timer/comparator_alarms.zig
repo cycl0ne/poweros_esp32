@@ -6,6 +6,7 @@
 //! counter in microseconds, whatever its rate - which need not be a whole
 //! number of MHz.
 
+const std = @import("std");
 const sdk = @import("sdk");
 const systimer = sdk.hardware.systimer;
 const ExecBase = sdk.interface.exec.ExecBase;
@@ -33,11 +34,13 @@ pub fn uptimeUs(sys: *ExecBase) u64 {
 
 /// E-clock ticks, microseconds, in the counter's units, by the rate exec
 /// answers; the remainder is kept, for a rate that is no whole number of
-/// MHz.
+/// MHz. A time the counter cannot hold - days past what a request may
+/// mean, "forever" - is never.
 fn toTime(sys: *ExecBase, ticks: u64) u64 {
     if (ticks == parked) return systimer.never;
     const hz = sys.GetTimeBase();
-    return ticks / 1_000_000 * hz + ticks % 1_000_000 * hz / 1_000_000;
+    const whole = std.math.mul(u64, ticks / 1_000_000, hz) catch return systimer.never;
+    return std.math.add(u64, whole, ticks % 1_000_000 * hz / 1_000_000) catch systimer.never;
 }
 
 /// The micro timer set to `ticks`; one already past comes due at once.
