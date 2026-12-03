@@ -17,6 +17,7 @@ const page_mod = @import("../page/page.zig");
 const box_mod = @import("../page/box.zig");
 const paint = @import("../page/paint.zig");
 const pictures_mod = @import("../page/pictures.zig");
+const vector = @import("sdk").vector;
 const look = @import("../page/look.zig");
 
 const Box = box_mod.Box;
@@ -1636,6 +1637,50 @@ test "border-image: a picture cut in nine, the corners in the border's corners, 
     for (laid.page.display.items()) |item| {
         if (item.kind == .rect) try testing.expect(item.colour != 0xFFFF0000);
     }
+}
+
+test "background-clip: text and background-blend-mode: the background shown through the text's glyphs; a layer blended within the box's own group" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px }</style>
+        \\<div style="background: green; background-clip: text; color: transparent">ab <span style="position: relative">cd</span></div>
+        \\<div style="height: 20px; background: url(square.png) no-repeat red; background-blend-mode: multiply"></div>
+    , 400, 600);
+    defer laid.deinit();
+    const items = laid.page.display.items();
+    const groups = laid.page.fx.effects.items();
+    // A group with the text in it, opaque - the span positioned
+    // relatively's too -, and none of it found again by a mark ...
+    var at: usize = 0;
+    while (items[at].kind != .group) at += 1;
+    try testing.expectEqual(vector.BLEND_NORMAL, groups[items[at].effect].group.blend);
+    at += 1;
+    var glyphs: usize = 0;
+    while (items[at].kind == .text) : (at += 1) {
+        try testing.expectEqual(@as(u32, 0xFF000000), items[at].colour);
+        try testing.expect(items[at].lines == null);
+        glyphs += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), glyphs);
+    // ... then a group laid on only where that is, the green in it.
+    try testing.expectEqual(paint.Kind.group, items[at].kind);
+    try testing.expectEqual(vector.BLEND_SOURCE_IN, groups[items[at].effect].group.blend);
+    try testing.expectEqual(paint.Kind.rect, items[at + 1].kind);
+    try testing.expectEqual(@as(u32, 0xFF008000), items[at + 1].colour);
+    try testing.expectEqual(paint.Kind.ungroup, items[at + 2].kind);
+    try testing.expectEqual(paint.Kind.ungroup, items[at + 3].kind);
+    // The second: the red, and the picture multiplied with it, in a
+    // group of their own.
+    at += 4;
+    while (items[at].kind != .group) at += 1;
+    try testing.expectEqual(vector.BLEND_NORMAL, groups[items[at].effect].group.blend);
+    try testing.expectEqual(paint.Kind.rect, items[at + 1].kind);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), items[at + 1].colour);
+    try testing.expectEqual(paint.Kind.group, items[at + 2].kind);
+    try testing.expectEqual(vector.BLEND_MULTIPLY, groups[items[at + 2].effect].group.blend);
+    try testing.expectEqual(paint.Kind.tiles, items[at + 3].kind);
+    try testing.expectEqual(paint.Kind.ungroup, items[at + 4].kind);
+    try testing.expectEqual(paint.Kind.ungroup, items[at + 5].kind);
 }
 
 test "image-orientation: a picture stood up as its Exif says, or as the file has it under none - its sides swapped, turned back as drawn" {

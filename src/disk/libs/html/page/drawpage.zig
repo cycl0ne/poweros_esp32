@@ -67,6 +67,10 @@ comptime {
 /// pixels. A `border-image` is drawn in place of the borders, its
 /// picture cut in nine and each part's copies laid in one such call of
 /// its slice (since 1.4; a gradient's on a layer, as the effects are).
+/// A background clipped to the text (`background-clip: text`) shows
+/// through the glyphs and decoration lines of the box's text alone,
+/// and layers that blend (`background-blend-mode`) blend with those
+/// under them within the box's background, both on layers too.
 /// A colour that is not opaque - `rgba()`, a `transparent` mixed in -
 /// is laid over what is drawn beneath it. Text marked with `MarkPage`
 /// (since 1.2) is drawn in its marked colours over its marked ground.

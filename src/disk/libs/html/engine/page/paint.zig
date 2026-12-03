@@ -452,6 +452,9 @@ const Outline = struct {
     area: Area,
 };
 
+/// A block whose lines are painted, at (`x`, `y`) (`Painter.line_block`).
+const LineBlock = struct { box: *const Box, x: i32, y: i32 };
+
 /// What a text's shadow does to what is drawn of it (`Painter.tint`).
 const Tint = struct {
     dx: i32,
@@ -504,6 +507,17 @@ pub const Painter = struct {
     /// - or box painted whole - being painted, drawn over its content
     /// (`drawOutlines`).
     outlines: List(Outline) = .{},
+    /// While a background clipped to the text is painted (`background-
+    /// clip: text`): the box whose text it shows through. Only that
+    /// box's text and its descendants' is kept then, opaque, and the
+    /// clips and shifts round it (`textCoverage`).
+    coverage: ?*const Box = null,
+    /// While a text's decorations are painted as coverage: their lines
+    /// are kept too.
+    coverage_lines: bool = false,
+    /// The block whose lines are being painted, its border box's corner:
+    /// what an inline box's text is found in.
+    line_block: ?LineBlock = null,
 
     pub fn deinit(p: *Painter) void {
         p.links.deinit(p.memory);
@@ -512,6 +526,27 @@ pub const Painter = struct {
     }
 
     fn add(p: *Painter, item: Item) Error!void {
+        if (p.coverage) |owner| {
+            switch (item.kind) {
+                // The text, opaque, and nothing it is found again by.
+                .text => {
+                    if (!isAncestorOrSelf(owner, item.box)) return;
+                    var t = item;
+                    t.colour = 0xFF000000;
+                    t.lines = null;
+                    return p.list.append(p.memory, t);
+                },
+                // A decoration's line, as the text's own.
+                .rect => {
+                    if (!p.coverage_lines) return;
+                    var r = item;
+                    r.colour = 0xFF000000;
+                    return p.list.append(p.memory, r);
+                },
+                .clip, .unclip, .scroll, .fixed, .sticky, .unshift => {},
+                else => return,
+            }
+        }
         try p.list.append(p.memory, item);
     }
 
@@ -520,7 +555,8 @@ pub const Painter = struct {
             if (t.colour >> 24 == 0 or w <= 0 or h <= 0) return;
             return p.add(.{ .kind = .rect, .box = box, .x = x +| t.dx, .y = y +| t.dy, .width = w, .height = h, .colour = t.colour, .ink = true });
         }
-        if (colour >> 24 == 0 or w <= 0 or h <= 0) return;
+        // As coverage its shape counts, not its colour.
+        if (colour >> 24 == 0 and !p.coverage_lines or w <= 0 or h <= 0) return;
         try p.add(.{ .kind = .rect, .box = box, .x = x, .y = y, .width = w, .height = h, .colour = colour });
     }
 
@@ -640,7 +676,7 @@ pub const Painter = struct {
     /// `sides` -, its pictures placed in `whole`, the border box its parts
     /// make put end to end, where it is given.
     fn decorate(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32, w: i32, h: i32, sides: [4]bool, whole: ?Area) Error!void {
-        if (box.flags.anonymous or box.flags.hidden) return;
+        if (box.flags.anonymous or box.flags.hidden or p.coverage != null) return;
         // A table's wrapper draws nothing of the table's style; its parts
         // are drawn by the table (`table`).
         if (box.part != .none and box.part != .caption) return;
@@ -807,11 +843,7 @@ pub const Painter = struct {
         const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st);
         // The root's has nothing under it within the root element group.
         const backdrop: [2]u32 = if (box.parent == null) .{ 0, 0 } else try p.filtersOf(store, st.effects.backdrop_filters, st.effects.backdrop_filter_count, st);
-        const blend: u32 = switch (st.box.mix_blend_mode) {
-            .plus_darker => vector.BLEND_NORMAL,
-            .plus_lighter => vector.BLEND_PLUS_LIGHTER,
-            else => |m| @intFromEnum(m),
-        };
+        const blend = blendOf(st.box.mix_blend_mode);
         const clip_path = try p.clipPathOf(store, box, x, y);
         const masks = try p.masksOf(store, box, x, y);
         if (opacity >= 1 and matrix == null and filters[1] == 0 and backdrop[1] == 0 and blend == vector.BLEND_NORMAL and st.box.isolation != .isolate and clip_path == null and masks[1] == 0 and !backdropRoot(st)) return false;
@@ -857,11 +889,7 @@ pub const Painter = struct {
         while (i > 0) {
             i -= 1;
             const st = chain[i].style;
-            const blend: u32 = switch (st.box.mix_blend_mode) {
-                .plus_darker => vector.BLEND_NORMAL,
-                .plus_lighter => vector.BLEND_PLUS_LIGHTER,
-                else => |m| @intFromEnum(m),
-            };
+            const blend = blendOf(st.box.mix_blend_mode);
             if (blend != vector.BLEND_NORMAL) {
                 store.backdrops = true;
                 store.blending += 1;
@@ -885,6 +913,7 @@ pub const Painter = struct {
     /// its stacking context holds, nothing beyond it); `after` blend
     /// still.
     fn isolate(p: *Painter, box: *const Box, x: i32, y: i32, mark: usize, before: u32, after: u32) Error!void {
+        if (p.coverage != null) return;
         const store = p.fx orelse return;
         if (store.blending <= before) return;
         const index = try store.add(p.memory, .{ .group = .{} });
@@ -1145,28 +1174,109 @@ pub const Painter = struct {
     /// it took - covers all of `canvas`.
     fn background(p: *Painter, box: *const Box, style: *const css.Style, own: Area, sides: [4]bool, whole: Area, canvas: ?Area) Error!void {
         const bg = style.background;
+        const e = style.effects;
         const layers = @max(1, bg.image_count);
         const colour = colourOf(style, bg.color);
         const clip_box = itemOf(css.VisualBox, bg.clips, bg.clip_count, layers - 1, .border_box);
         const rounded = if (canvas == null) p.roundOf(box, style, own, sides, false) else null;
+        // Layers that blend (`background-blend-mode`) blend with those
+        // under them and the colour, within a group of their own, not
+        // with what is under the box (Compositing 1's §6).
+        const store = p.fx;
+        var blends = false;
+        if (store != null and bg.image_count > 0) {
+            for (0..layers) |i| {
+                if (blendOf(itemOf(css.BlendMode, e.background_blend_modes, e.background_blend_mode_count, @intCast(i), .normal)) != vector.BLEND_NORMAL) blends = true;
+            }
+        }
+        if (blends) try p.openPlainGroup(box, own, vector.BLEND_NORMAL);
+        // The layers clipped to the text (`background-clip: text`), each
+        // run of them one after another in one group laid over the
+        // text's glyphs: the colour with them where the bottom layer is.
+        var clipped = false;
+        if (p.textClipped(style, canvas, layers - 1)) {
+            try p.openTextClip(box, own);
+            clipped = true;
+        }
         if (rounded) |r| {
             try p.roundFill(box, r, r.of(clip_box), null, .{ colour, colour, colour, colour });
         } else {
             const under = canvas orelse own.inner(box, sides, clip_box);
             try p.rect(box, under.x, under.y, under.width, under.height, colour);
         }
-        if (bg.image_count == 0) return;
-        var at = layers;
+        var at: u32 = if (bg.image_count == 0) 0 else layers;
         while (at > 0) {
             at -= 1;
-            const image = itemOf(css.Image, style.effects.background_images, style.effects.background_image_count, at, .{});
+            const text = p.textClipped(style, canvas, at);
+            if (text != clipped) {
+                if (clipped) try p.closeTextClip(box) else try p.openTextClip(box, own);
+                clipped = text;
+            }
+            const mode = if (blends) blendOf(itemOf(css.BlendMode, e.background_blend_modes, e.background_blend_mode_count, at, .normal)) else vector.BLEND_NORMAL;
+            if (mode != vector.BLEND_NORMAL) try p.openPlainGroup(box, own, mode);
+            const image = itemOf(css.Image, e.background_images, e.background_image_count, at, .{});
             if (image.kind == .gradient) {
                 if (image.gradient) |g| try p.gradient(box, style, g, at, own, sides, whole, canvas, rounded);
-                continue;
+            } else if (p.pictures) |pictures| {
+                try p.picture(box, style, pictures, at, own, sides, whole, canvas);
             }
-            const pictures = p.pictures orelse continue;
-            try p.picture(box, style, pictures, at, own, sides, whole, canvas);
+            if (mode != vector.BLEND_NORMAL) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
         }
+        if (clipped) try p.closeTextClip(box);
+        if (blends) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+    }
+
+    /// A group of nothing but how it is laid on what is under it
+    /// (`blend`, one of vector's `BLEND_*`), its corner at a box's.
+    fn openPlainGroup(p: *Painter, box: *const Box, own: Area, blend: u32) Error!void {
+        const store = p.fx orelse return;
+        const index = try store.add(p.memory, .{ .group = .{ .blend = blend } });
+        try p.add(.{ .kind = .group, .box = box, .x = fx_mod.pixels(own.x) * seam.unit, .y = fx_mod.pixels(own.y) * seam.unit, .width = own.width, .height = own.height, .effect = index });
+    }
+
+    /// Whether a background's layer `i` is clipped to the text: where
+    /// there are groups to do it with, not for the canvas's.
+    fn textClipped(p: *const Painter, style: *const css.Style, canvas: ?Area, i: u32) bool {
+        if (p.fx == null or canvas != null) return false;
+        const e = style.effects;
+        return itemOf(css.BackgroundClip, e.background_clips, e.background_clip_count, i, .border_box) == .text;
+    }
+
+    /// What follows, to `closeTextClip`, shows only through the glyphs
+    /// of a box's text: a group with the text in it, opaque, and over it
+    /// a group laid on only where that is (`BLEND_SOURCE_IN`).
+    fn openTextClip(p: *Painter, box: *const Box, own: Area) Error!void {
+        try p.openPlainGroup(box, own, vector.BLEND_NORMAL);
+        try p.textCoverage(box, own.x, own.y);
+        try p.openPlainGroup(box, own, vector.BLEND_SOURCE_IN);
+    }
+
+    fn closeTextClip(p: *Painter, box: *const Box) Error!void {
+        try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+        try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+    }
+
+    /// The text of `box` - its border box's corner at (`x`, `y`) - and of
+    /// what flows in it: its lines, its floats', its blocks' and inline
+    /// blocks', not those positioned (CSS Backgrounds 4's
+    /// `background-clip: text`). Its content painted with nothing kept
+    /// but that text, opaque, and the clips round it (`coverage`); an
+    /// inline box's found in the lines of the block it is in.
+    fn textCoverage(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        const was = p.coverage;
+        p.coverage = box;
+        defer p.coverage = was;
+        // What it opens is not this stacking context's to blend with.
+        const before = p.blending();
+        defer if (p.fx) |store| {
+            store.blending = before;
+        };
+        if (box.kind == .@"inline") {
+            const lb = p.line_block orelse return;
+            return p.lines(lb.box, lb.x, lb.y, null);
+        }
+        try p.floatsOf(box, x, y);
+        try p.inlines(box, x, y);
     }
 
     /// A background layer's gradient, `i`: as its picture would be, the
@@ -1455,7 +1565,11 @@ pub const Painter = struct {
         if (box.flags.lines) return p.lines(box, x, y, null);
         var child = box.first;
         while (child) |c| : (child = c.next) {
-            if (c.kind != .block or isLayer(c) or c.out.floats() or c.flags.clamped) continue;
+            if (c.kind != .block or c.out.floats() or c.flags.clamped) continue;
+            // As coverage, a layer in the flow too - one positioned
+            // relatively, one a stacking context -, not one taken out
+            // of it.
+            if (isLayer(c) and (p.coverage == null or c.out.absolutely())) continue;
             const cx = x + c.x;
             const cy = y + c.y;
             if (c.flags.flow_root) {
@@ -1824,6 +1938,7 @@ pub const Painter = struct {
     /// A box's background and its borders, as `decorate` draws them, for
     /// the parts of a table it passes over.
     fn borders(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32, w: i32, h: i32, sides: [4]bool, whole: Area) Error!void {
+        if (p.coverage != null) return;
         const own = Area{ .x = x, .y = y, .width = w, .height = h };
         if (p.canvas_from != box) try p.background(box, st, own, sides, whole, null);
         if (try p.borderImage(box, st, own, sides, whole)) return;
@@ -2144,6 +2259,9 @@ pub const Painter = struct {
         const ls = block.lines orelse return;
         const cx = x + block.border[left] + block.padding[left];
         const cy = y + block.border[top] + block.padding[top];
+        const was_block = p.line_block;
+        p.line_block = .{ .box = block, .x = x, .y = y };
+        defer p.line_block = was_block;
         const owners = try ownersOf(p.memory, ls);
         defer if (owners) |o| p.memory.free(u32, o);
         if (only == null) {
@@ -2173,7 +2291,9 @@ pub const Painter = struct {
                 try p.openFaded(block, block.line.?, cx, ly);
             for (frags, ln.first..) |f, index| {
                 const own = if (owners) |o| o[f.item] else no_owner;
-                if (own != want) continue;
+                // As coverage, what is in an inline box painted as a
+                // layer of its own too: its glyphs are the block's.
+                if (own != want and p.coverage == null) continue;
                 const item = ls.items[f.item];
                 const b = item.box;
                 // What the ellipsis takes the place of is not shown: on
@@ -2208,7 +2328,7 @@ pub const Painter = struct {
                 }
                 switch (f.kind) {
                     .box => try p.decorate(b, fragmentStyle(b, f), cx + fx, ly + f.y, width, f.height, .{ true, f.right_edge and fx + width == f.x + f.width, true, f.left_edge and fx == f.x }, wholeOf(ls, index, cx + f.x, ly + f.y)),
-                    .atomic => if (!isLayer(b)) try p.atomically(b, x + b.x, y + b.y),
+                    .atomic => if (!isLayer(b) or p.coverage != null) try p.atomically(b, x + b.x, y + b.y),
                     .out => {},
                     .text => {
                         const st = item.style;
@@ -2233,9 +2353,12 @@ pub const Painter = struct {
                             .fragment = @intCast(index),
                             .rtl = f.rtl(),
                         };
-                        try p.textShadows(b, st, text, !f.tab, face, cx + fx, ly + f.y, width, f.first_line);
+                        // As coverage the glyphs and their lines, no shadow.
+                        if (p.coverage == null) try p.textShadows(b, st, text, !f.tab, face, cx + fx, ly + f.y, width, f.first_line);
                         // A tab is room, with the text's lines across it.
                         if (!f.tab) try p.add(text);
+                        p.coverage_lines = p.coverage != null;
+                        defer p.coverage_lines = false;
                         try p.decorations(b, face, cx + fx, ly + f.y, width, f.first_line);
                     },
                 }
@@ -2724,6 +2847,16 @@ fn byRatio(side: i32, to: i32, from: i32) i32 {
     if (from <= 0) return side;
     const v: i32 = @intCast(@divTrunc(@as(i64, side) * to, from));
     return if (side >= seam.unit and v < seam.unit) seam.unit else v;
+}
+
+/// vector's `BLEND_*` for a CSS blend mode; `plus-darker`, which it has
+/// none of, as normal.
+fn blendOf(mode: css.BlendMode) u32 {
+    return switch (mode) {
+        .plus_darker => vector.BLEND_NORMAL,
+        .plus_lighter => vector.BLEND_PLUS_LIGHTER,
+        else => |m| @intFromEnum(m),
+    };
 }
 
 /// How much a slice `slice` long is scaled to be `width` long; null
