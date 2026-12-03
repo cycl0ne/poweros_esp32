@@ -1140,6 +1140,9 @@ pub const ShapeCommand = extern struct {
     radius: [2]LengthPercentage = .{ .{}, .{} },
     clockwise: bool = false,
     large: bool = false,
+    /// `arc`'s two radii written, alike or not. Since 1.9, in what was
+    /// padding: a command's size is what it was.
+    radius_two: bool = false,
     rotate: f32 = 0,
 };
 
@@ -1261,6 +1264,340 @@ pub const Layout = extern struct {
     display_before: Display = .{},
 };
 
+// --- pictures and paint (1.9) --------------------------------------------------------
+
+/// A colour stop of a gradient, or the hint between two (1.9). A stop
+/// written with two positions (`red 10% 30%`) is two stops of its
+/// colour.
+pub const ColourStop = extern struct {
+    colour: Colour = .{},
+    /// Where it is on the gradient line: a length-percentage, along the
+    /// line; for a conic gradient an angle - degrees in `px` - and a
+    /// percentage of the turn. Where none is written (`given` false) the
+    /// program places it once the line is known (CSS Images 3 §3.4.3).
+    position: LengthPercentage = .{},
+    given: bool = false,
+    /// A hint, a position alone (`red, 30%, blue`): where the colours of
+    /// the stops on either side are mixed half and half. Its colour is
+    /// not used.
+    hint: bool = false,
+};
+
+pub const GradientKind = enum(u8) { linear, radial, conic };
+
+/// The corner a linear gradient runs to (`to left top`): its angle is
+/// the box's, which the layout knows.
+pub const GradientCorner = enum(u8) { none, top_left, top_right, bottom_right, bottom_left };
+
+/// How far a radial gradient's ending shape reaches: to a side or
+/// corner of the box, or a size given (`Gradient.size`).
+pub const RadialExtent = enum(u8) { farthest_corner, closest_side, closest_corner, farthest_side, size };
+
+/// How a polar space's hues are mixed (CSS Color 4 §12.4).
+pub const HueInterpolation = enum(u8) { shorter, longer, increasing, decreasing };
+
+/// A gradient (CSS Images 3 and 4), its values computed.
+pub const Gradient = extern struct {
+    kind: GradientKind = .linear,
+    repeating: bool = false,
+    /// A linear gradient's direction, in degrees, 0 up and turning
+    /// clockwise - 180, down, where none is written -, unless it runs to
+    /// a corner; a conic gradient's `from`.
+    angle: f32 = 180,
+    corner: GradientCorner = .none,
+    /// The direction was written as a side or corner (`to top`), not an
+    /// angle: as CSSOM writes it back.
+    to: bool = false,
+    /// A radial gradient: a circle, or an ellipse.
+    circle: bool = false,
+    extent: RadialExtent = .farthest_corner,
+    /// A radial gradient's size, where `extent` is `size`: a circle's
+    /// radius in [0], an ellipse's two.
+    size: [2]LengthPercentage = .{ .{}, .{} },
+    /// A radial or conic gradient's centre, from the box's top left
+    /// corner.
+    at: [2]LengthPercentage = .{ .{ .percent = 50, .kind = .percentage }, .{ .percent = 50, .kind = .percentage } },
+    /// The colour space the stops are mixed in: the one written (`in
+    /// oklch`), or where none is, sRGB for stops all of CSS's legacy
+    /// colours and Oklab for the others (CSS Images 4 §3.1).
+    space: ColourSpace = .srgb,
+    space_given: bool = false,
+    /// The hues' way in a polar space.
+    hue: HueInterpolation = .shorter,
+    stop_count: u32 = 0,
+    stops: ?[*]const ColourStop = null,
+};
+
+/// What a picture is made of.
+pub const ImageKind = enum(u8) { none, url, gradient, image_set, colour };
+
+/// A picture as CSS Images 4 computes it (1.9): an address, a gradient,
+/// `image-set()`'s choices, or a colour (`image(red)`). `light-dark()`
+/// is the one of its two the element's colour scheme picks.
+pub const Image = extern struct {
+    kind: ImageKind = .none,
+    /// `url`: the address as written, read against `base` - the address
+    /// of the sheet it was written in - or where that is null against
+    /// the document's.
+    url: ?[*:0]const u8 = null,
+    base: ?[*:0]const u8 = null,
+    gradient: ?*const Gradient = null,
+    /// `image_set`: the choices in their order, which the program picks
+    /// one of by its resolution and type.
+    option_count: u32 = 0,
+    options: ?[*]const ImageOption = null,
+    colour: Colour = .{},
+};
+
+/// A choice of `image-set()`: a picture - an address or a gradient -
+/// its resolution in dots per pixel, and the type written (`type()`),
+/// null where none is.
+pub const ImageOption = extern struct {
+    image: Image = .{},
+    resolution: f32 = 1,
+    type: ?[*:0]const u8 = null,
+};
+
+/// A box's or a text's shadow (CSS Backgrounds 3 §7.1, CSS Text
+/// Decoration 3 §4): its offset, blur and spread in pixels; a text's
+/// has no spread and is never inset.
+pub const Shadow = extern struct {
+    x: f32 = 0,
+    y: f32 = 0,
+    blur: f32 = 0,
+    spread: f32 = 0,
+    colour: Colour = .{ .current = true },
+    inset: bool = false,
+};
+
+/// `outline-style`: `auto`, or a border's style but `hidden`.
+pub const OutlineStyle = enum(u8) { none, auto, dotted, dashed, solid, double, groove, ridge, inset, outset };
+
+/// A number, or a percentage of something (`border-image-slice`).
+pub const NumberPercentage = extern struct {
+    value: f32 = 0,
+    percent: bool = false,
+};
+
+/// A number - of the border's widths - or a length (`border-image-outset`).
+pub const NumberLength = extern struct {
+    value: f32 = 0,
+    length: bool = false,
+};
+
+/// A side of `border-image-width`: a number of the border's widths, a
+/// length-percentage, or `auto`, the slice's own size.
+pub const BorderImageWidth = extern struct {
+    kind: enum(u8) { number, length_percentage, auto } = .number,
+    number: f32 = 1,
+    value: LengthPercentage = .{},
+};
+
+pub const BorderImageRepeat = enum(u8) { stretch, repeat, round, space };
+
+/// A border drawn with a picture (CSS Backgrounds 3 §6): its sides, top,
+/// right, bottom, left.
+pub const BorderImage = extern struct {
+    source: Image = .{},
+    slice: [4]NumberPercentage = @splat(.{ .value = 100, .percent = true }),
+    /// `fill`: the middle is drawn too.
+    fill: bool = false,
+    width: [4]BorderImageWidth = @splat(.{}),
+    outset: [4]NumberLength = @splat(.{}),
+    /// Across and down.
+    repeat: [2]BorderImageRepeat = .{ .stretch, .stretch },
+};
+
+/// How a picture is fitted into its box (CSS Images 4 §5.5);
+/// `cover_scale_down` is `cover scale-down`, cover but never larger
+/// than the picture.
+pub const ObjectFit = enum(u8) { fill, contain, cover, none, scale_down, cover_scale_down };
+
+/// The boxes of an element a clip, mask or motion path is laid on (CSS
+/// Masking 1's `<geometry-box>`, CSS Motion 1's `<coord-box>`): CSS's
+/// four, SVG's three, and `no-clip`, `mask-clip`'s alone.
+pub const GeometryBox = enum(u8) { border_box, padding_box, content_box, margin_box, fill_box, stroke_box, view_box, no_clip };
+
+/// `clip-path` (CSS Masking 1): none, an address, a basic shape on a
+/// box, or a box alone. `Box.clip_path` holds the address too.
+pub const ClipPath = extern struct {
+    kind: enum(u8) { none, url, shape, box } = .none,
+    url: ?[*:0]const u8 = null,
+    /// The shape, `ShapeOutside`'s fields as `shape-outside` has them
+    /// (its `box` not used).
+    shape: ShapeOutside = .{},
+    box: GeometryBox = .border_box,
+    box_given: bool = false,
+};
+
+pub const MaskMode = enum(u8) { match_source, alpha, luminance };
+pub const MaskComposite = enum(u8) { add, subtract, intersect, exclude };
+
+/// Two length-percentages: a mask layer's position, from the box's top
+/// left corner.
+pub const LengthPair = extern struct {
+    x: LengthPercentage = .{},
+    y: LengthPercentage = .{},
+};
+
+/// `translate` (CSS Transforms 2): none, or a translation, a percentage
+/// of the box's size.
+pub const Translate = extern struct {
+    none: bool = true,
+    x: LengthPercentage = .{},
+    y: LengthPercentage = .{},
+    z: f32 = 0,
+};
+
+/// `rotate`: none, or an angle in degrees about an axis - z's, `0 0 1`,
+/// for a turn in the plane.
+pub const Rotate = extern struct {
+    none: bool = true,
+    axis: [3]f32 = .{ 0, 0, 1 },
+    angle: f32 = 0,
+};
+
+/// `scale`: none, or the factors across, down and in depth.
+pub const Scale = extern struct {
+    none: bool = true,
+    factors: [3]f32 = .{ 1, 1, 1 },
+};
+
+pub const TransformBox = enum(u8) { content_box, border_box, fill_box, stroke_box, view_box };
+
+/// How far `ray()` reaches (CSS Motion 1 §2.1.1).
+pub const RaySize = enum(u8) { closest_side, closest_corner, farthest_side, farthest_corner, sides };
+
+/// `offset-path` (CSS Motion 1): none, a ray, an address, a basic shape,
+/// or a box's outline.
+pub const OffsetPath = extern struct {
+    kind: enum(u8) { none, ray, url, shape, box } = .none,
+    url: ?[*:0]const u8 = null,
+    shape: ShapeOutside = .{},
+    /// `ray()`: its angle in degrees, how far it goes, `contain`, and
+    /// where it starts where written (`at`).
+    ray_angle: f32 = 0,
+    ray_size: RaySize = .closest_side,
+    ray_contain: bool = false,
+    ray_at_given: bool = false,
+    ray_at: [2]LengthPercentage = .{ .{ .percent = 50, .kind = .percentage }, .{ .percent = 50, .kind = .percentage } },
+    box: GeometryBox = .border_box,
+    box_given: bool = false,
+};
+
+/// `offset-position` and `offset-anchor`: `normal` (the first's alone),
+/// `auto`, or a position from the box's top left corner.
+pub const OffsetPlace = extern struct {
+    kind: enum(u8) { normal, auto, position } = .auto,
+    x: LengthPercentage = .{},
+    y: LengthPercentage = .{},
+};
+
+/// `background-clip`'s value with what `Background.clips` has no word
+/// for: `text`, the backgrounds drawn in the glyphs alone.
+pub const BackgroundClip = enum(u8) { border_box, padding_box, content_box, text };
+
+/// What a box is painted with beyond its colours and borders (1.9):
+/// pictures and gradients, shadows, outlines, picture borders, how a
+/// replaced element's picture fits, clips and masks, filters of what is
+/// behind, blending, the single transforms, motion paths, stroked text.
+/// Not inherited, but for the fields marked so. The lists are a layer's
+/// items each, as `Background`'s are, a count of 0 the initial value.
+pub const Effects = extern struct {
+    /// `background-image` with its gradients: each layer's picture.
+    /// `Background.images` holds the addresses alone.
+    background_image_count: u32 = 0,
+    background_images: ?[*]const Image = null,
+    background_blend_mode_count: u32 = 0,
+    background_blend_modes: ?[*]const BlendMode = null,
+    /// `background-clip` with `text`; `Background.clips` has border-box
+    /// where this has text.
+    background_clip_count: u32 = 0,
+    background_clips: ?[*]const BackgroundClip = null,
+    /// `list-style-image` with its gradients (`List.list_style_image`
+    /// the address alone). Inherited.
+    list_style_image: Image = .{},
+    /// `content`'s pictures: an item for each of `Generated`'s items, a
+    /// picture where that item is one (its `url` kind), none for the
+    /// others.
+    content_image_count: u32 = 0,
+    content_images: ?[*]const Image = null,
+    /// `shape-outside`'s picture with its gradients
+    /// (`Layout.shape_outside.image` the address alone).
+    shape_outside_image: Image = .{},
+
+    box_shadow_count: u32 = 0,
+    box_shadows: ?[*]const Shadow = null,
+    /// Inherited.
+    text_shadow_count: u32 = 0,
+    text_shadows: ?[*]const Shadow = null,
+
+    outline_style: OutlineStyle = .none,
+    /// In pixels, snapped as a border's width; kept where the style is
+    /// none, which draws no outline.
+    outline_width: f32 = 3,
+    /// `auto` is `currentcolor`, written back as auto (`outline_color_auto`).
+    outline_color: Colour = .{ .current = true },
+    outline_color_auto: bool = true,
+    outline_offset: f32 = 0,
+    /// `outline-offset: inset`: the outline inside the border, by its
+    /// own width (`outline_offset` 0).
+    outline_offset_inset: bool = false,
+
+    border_image: BorderImage = .{},
+
+    object_fit: ObjectFit = .fill,
+    object_position: LengthPair = .{ .x = .{ .percent = 50, .kind = .percentage }, .y = .{ .percent = 50, .kind = .percentage } },
+    /// `image-orientation`: a photo turned as its Exif says, or not.
+    /// Inherited.
+    image_orientation_none: bool = false,
+
+    backdrop_filter_count: u32 = 0,
+    backdrop_filters: ?[*]const Filter = null,
+
+    clip_path: ClipPath = .{},
+    /// The mask layers (CSS Masking 1 §7): `mask-image` with its
+    /// gradients (`Box.mask_image` the first address alone), and each
+    /// longhand's items.
+    mask_image_count: u32 = 0,
+    mask_images: ?[*]const Image = null,
+    mask_mode_count: u32 = 0,
+    mask_modes: ?[*]const MaskMode = null,
+    mask_repeat_count: u32 = 0,
+    mask_repeats: ?[*]const BackgroundRepeat = null,
+    mask_position_count: u32 = 0,
+    mask_positions: ?[*]const LengthPair = null,
+    mask_clip_count: u32 = 0,
+    mask_clips: ?[*]const GeometryBox = null,
+    mask_origin_count: u32 = 0,
+    mask_origins: ?[*]const GeometryBox = null,
+    mask_size_count: u32 = 0,
+    mask_sizes: ?[*]const BackgroundSize = null,
+    mask_composite_count: u32 = 0,
+    mask_composites: ?[*]const MaskComposite = null,
+
+    translate: Translate = .{},
+    rotate: Rotate = .{},
+    scale: Scale = .{},
+    transform_box: TransformBox = .view_box,
+
+    offset_path: OffsetPath = .{},
+    offset_distance: LengthPercentage = .{},
+    offset_position: OffsetPlace = .{ .kind = .normal },
+    offset_anchor: OffsetPlace = .{},
+    /// `offset-rotate`: `auto` turns the box with the path's direction,
+    /// and `angle` more (`reverse` is auto and 180 degrees).
+    offset_rotate_auto: bool = true,
+    offset_rotate: f32 = 0,
+
+    /// `-webkit-text-stroke-width` in pixels, and its colour; the
+    /// glyphs' fill (`-webkit-text-fill-color`), `currentcolor` the
+    /// text's colour. Inherited.
+    text_stroke_width: f32 = 0,
+    text_stroke_color: Colour = .{ .current = true },
+    text_fill_color: Colour = .{ .current = true },
+};
+
 /// An element's computed style: the library's, kept until the cascade
 /// is reset or given back. Each group is shared by the elements whose
 /// values in it are the same. `custom`, the custom properties, is the
@@ -1280,4 +1617,10 @@ pub const Style = extern struct {
     custom: *const Custom,
     /// Since 1.7.
     layout: *const Layout,
+    /// Since 1.9.
+    effects: *const Effects = &no_effects,
 };
+
+/// The effects group's initial values: what a style a program makes of
+/// its own points to unless it sets one.
+pub const no_effects = Effects{};

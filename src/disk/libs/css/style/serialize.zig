@@ -622,6 +622,13 @@ const Context = struct {
     percent_as_number: bool = false,
     /// The function the values are in, if they are in one.
     function: []const u8 = "",
+    /// A keyword outside functions left out (a basic shape's
+    /// `border-box`, the box it is on anyway).
+    drop_word: ?[]const u8 = null,
+    /// In a radial gradient's arguments before its first comma, and
+    /// whether they give it a size.
+    radial_head: bool = false,
+    radial_sized: bool = false,
     /// What was last written: nothing, a separator, or a value.
     last: enum { nothing, separator, value } = .nothing,
 
@@ -648,6 +655,17 @@ const Context = struct {
         const match = matches[i];
         switch (match.role) {
             .leaf => {
+                // What is the default left out: ray()'s `closest-side`, a
+                // radial gradient's `ellipse`, `farthest-corner`, and
+                // `circle` with a radius.
+                if (eql(context.function, "ray") and isWord(match, "closest-side")) return;
+                if (context.radial_head and isRadial(context.function)) {
+                    if (isWord(match, "ellipse") or isWord(match, "farthest-corner")) return;
+                    if (isWord(match, "circle") and context.radial_sized) return;
+                }
+                if (context.drop_word) |w| {
+                    if (context.function.len == 0 and isWord(match, w)) return;
+                }
                 if (context.commas and context.last == .value) {
                     try context.out.writeAll(", ");
                     context.last = .separator;
@@ -663,6 +681,9 @@ const Context = struct {
             .separator => {
                 if (context.commas) return;
                 const is_comma = match.node.kind == .repeat or match.node.text[0] == ',';
+                if (is_comma and isRadial(context.function)) context.radial_head = false;
+                // A function's arguments all left out before it.
+                if (context.last == .nothing and context.function.len > 0) return;
                 try context.out.writeAll(if (is_comma) ", " else " / ");
                 context.last = .separator;
             },
@@ -674,11 +695,21 @@ const Context = struct {
                 try context.out.writeByte('(');
                 context.last = .nothing;
                 const outer = context.function;
+                const outer_head = context.radial_head;
+                const outer_sized = context.radial_sized;
                 context.function = match.node.text;
+                context.radial_head = isRadial(match.node.text);
+                if (context.radial_head) context.radial_sized = radialSized(matches[i + 1 ..][0..match.inner]);
                 if (isShapeFunction(match.node.text)) {
                     try context.shapeArguments(matches, i + 1, i + 1 + match.inner, match.node.text);
+                } else if (isRoundedBox(match.node.text)) {
+                    try context.roundedBoxArguments(matches, i + 1, i + 1 + match.inner);
+                } else if (eql(match.node.text, "shape")) {
+                    try context.shapeCommandArguments(matches, i + 1, i + 1 + match.inner);
                 } else try context.range(matches, i + 1, i + 1 + match.inner);
                 context.function = outer;
+                context.radial_head = outer_head;
+                context.radial_sized = outer_sized;
                 try context.out.writeByte(')');
                 context.last = .value;
             },
@@ -766,6 +797,147 @@ const Context = struct {
         for (list[k..]) |i| try context.one(matches, i);
     }
 
+    /// `shape()`'s arguments as CSS Shapes writes them: `nonzero`,
+    /// `small`, `ccw`, `rotate 0deg` and a control point's default
+    /// anchor (`origin` after `to`, `start` after `by`) left out, each
+    /// position with two values, the horizontal first.
+    fn shapeCommandArguments(context: *Context, matches: []const Match, from: usize, to: usize) Error!void {
+        var items: [256]usize = undefined;
+        var n: usize = 0;
+        for (from..to) |i| {
+            if (matches[i].role != .leaf and matches[i].role != .separator) continue;
+            if (n == items.len) return context.range(matches, from, to);
+            items[n] = i;
+            n += 1;
+        }
+        const list = items[0..n];
+        var k: usize = 0;
+        if (n > 0 and isWord(matches[list[0]], "nonzero")) k = 1;
+        var by = false;
+        var line = false;
+        // After `with`, before the next comma: a `/` is followed by the
+        // second control point.
+        var with = false;
+        while (k < n) {
+            const m = matches[list[k]];
+            if (m.role == .separator) {
+                const slash = m.node.kind != .repeat and m.node.text.len > 0 and m.node.text[0] == '/';
+                try context.one(matches, list[k]);
+                k += 1;
+                if (with and slash) k = try context.point(matches, list, k, by);
+                if (!slash) with = false;
+                continue;
+            }
+            if (m.role != .leaf or m.node.kind != .keyword) {
+                try context.one(matches, list[k]);
+                k += 1;
+                continue;
+            }
+            const next: ?Match = if (k + 1 < n) matches[list[k + 1]] else null;
+            if (isWord(m, "of")) {
+                // `arc`'s radii, then its sweep, size and rotation in the
+                // grammar's order, the defaults left out.
+                try context.one(matches, list[k]);
+                k += 1;
+                var cw: ?usize = null;
+                var large: ?usize = null;
+                var rotate: ?usize = null;
+                while (k < n and matches[list[k]].role != .separator) : (k += 1) {
+                    const a = matches[list[k]];
+                    if (isWord(a, "cw")) {
+                        cw = list[k];
+                    } else if (isWord(a, "large")) {
+                        large = list[k];
+                    } else if (isWord(a, "rotate")) {
+                        rotate = k;
+                    } else if (a.node.kind != .keyword and rotate == null) try context.one(matches, list[k]);
+                }
+                if (cw) |i| try context.one(matches, i);
+                if (large) |i| try context.one(matches, i);
+                if (rotate) |r| if (r + 1 < n) {
+                    const angle = matches[list[r + 1]];
+                    const zero = !angle.is_calc and context.values.items()[angle.start].number == 0;
+                    if (!zero) {
+                        try context.one(matches, list[r]);
+                        try context.one(matches, list[r + 1]);
+                    }
+                };
+            } else if (isWord(m, "from") and next != null and (isWord(next.?, "start") or isWord(next.?, "end") or isWord(next.?, "origin"))) {
+                // A control point's anchor.
+                if (!isWord(next.?, if (by) "start" else "origin")) {
+                    try context.one(matches, list[k]);
+                    try context.one(matches, list[k + 1]);
+                }
+                k += 2;
+            } else if (isWord(m, "by")) {
+                by = true;
+                try context.one(matches, list[k]);
+                k += 1;
+            } else if (isWord(m, "from") or isWord(m, "to") or isWord(m, "with")) {
+                if (isWord(m, "to")) by = false;
+                if (isWord(m, "with")) with = true;
+                try context.one(matches, list[k]);
+                k += 1;
+                // The position after it, unless an `hline` or `vline`'s
+                // one coordinate or a `by` command's pair.
+                k = try context.point(matches, list, k, line or (by and !isWord(m, "from")));
+            } else {
+                for ([_][]const u8{ "move", "line", "hline", "vline", "curve", "smooth", "arc", "close" }) |verb| {
+                    if (isWord(m, verb)) {
+                        by = false;
+                        line = isWord(m, "hline") or isWord(m, "vline");
+                    }
+                }
+                try context.one(matches, list[k]);
+                k += 1;
+            }
+        }
+    }
+
+    /// The leaves of a point in `shape()` from `list[k]`: a position
+    /// written with two values, or - `as_written` - as they are; the
+    /// index after them.
+    fn point(context: *Context, matches: []const Match, list: []const usize, k: usize, as_written: bool) Error!usize {
+        var end = k;
+        while (end < list.len and matches[list[end]].role == .leaf and
+            (matches[list[end]].node.kind != .keyword or isPositionWord(matches[list[end]]))) end += 1;
+        if (as_written) {
+            for (list[k..end]) |i| try context.one(matches, i);
+        } else if (end > k) try context.position(matches, list[k..end]);
+        return end;
+    }
+
+    /// The arguments of `inset()`, `rect()` or `xywh()`: `round` with
+    /// corners of 0 left out.
+    fn roundedBoxArguments(context: *Context, matches: []const Match, from: usize, to: usize) Error!void {
+        var round: ?usize = null;
+        var zero = true;
+        for (from..to) |i| {
+            const m = matches[i];
+            if (round == null) {
+                if (isWord(m, "round")) round = i;
+                continue;
+            }
+            if (m.role == .separator) zero = false;
+            if (m.role != .leaf) continue;
+            if (m.is_calc or m.node.kind == .keyword or context.values.items()[m.start].number != 0) zero = false;
+        }
+        const r = round orelse return context.range(matches, from, to);
+        if (!zero) return context.range(matches, from, to);
+        // The values before `round`, each at its level.
+        var i = from;
+        while (i < r) {
+            const m = matches[i];
+            switch (m.role) {
+                .leaf, .separator, .function => {
+                    try context.one(matches, i);
+                    i += 1 + innerOf(m);
+                },
+                else => i += 1,
+            }
+        }
+    }
+
     /// A `<position>`'s leaves, horizontal first, a single one with
     /// `center` (CSS Values 4 §8.3's serialization).
     fn position(context: *Context, matches: []const Match, list: []const usize) Error!void {
@@ -838,7 +1010,7 @@ const Context = struct {
                 try values_module.writeNumber(out, if (amount) @min(token.number, 100) else token.number);
                 return out.writeByte('%');
             },
-            .length, .length_percentage, .angle, .time, .frequency, .resolution, .flex => {
+            .length, .length_percentage, .angle, .angle_percentage, .time, .frequency, .resolution, .flex => {
                 if (token.kind == .percentage) {
                     try values_module.writeNumber(out, token.number);
                     return out.writeByte('%');
@@ -855,7 +1027,7 @@ const Context = struct {
                 return writer.colourAt(match.start);
             },
             .string, .opentype_tag => return string(out, values.string(token.value)),
-            .url, .image => return url(out, grammar.urlText(values, match.start)),
+            .url => return url(out, grammar.urlText(values, match.start)),
             .custom_ident, .dashed_ident, .ident => return identifier(out, values.string(token.value)),
             .family_name => {
                 if (token.kind == .string) return familyName(out, values.string(token.value));
@@ -1066,7 +1238,7 @@ fn transformOrigin(out: *Writer, memory: Memory, values: *const syntax.Values, s
 /// one; two repeats alike are one, `repeat no-repeat` is `repeat-x` and
 /// `no-repeat repeat` `repeat-y`.
 fn backgroundItems(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, name: []const u8, matches: []const Match) Error!void {
-    const size = eql(name, "background-size");
+    const size = std.mem.endsWith(u8, name, "-size");
     var context = Context{ .out = out, .memory = memory, .values = values, .store = store, .property = name };
     var from: usize = 0;
     var i: usize = 0;
@@ -1093,6 +1265,41 @@ fn backgroundItems(out: *Writer, memory: Memory, values: *const syntax.Values, s
         if (end) break;
         from = i + 1;
     }
+}
+
+fn isRadial(name: []const u8) bool {
+    return eql(name, "radial-gradient") or eql(name, "repeating-radial-gradient");
+}
+
+/// Whether a radial gradient's arguments give its size: a length before
+/// `at` and the first comma.
+fn radialSized(inner: []const Match) bool {
+    for (inner) |m| {
+        if (m.role == .separator or isWord(m, "at")) return false;
+        if (m.role == .leaf and m.node.kind != .keyword) return true;
+    }
+    return false;
+}
+
+fn isPositionWord(m: Match) bool {
+    for ([_][]const u8{ "left", "right", "top", "bottom", "center" }) |w| {
+        if (isWord(m, w)) return true;
+    }
+    return false;
+}
+
+fn isRoundedBox(name: []const u8) bool {
+    for ([_][]const u8{ "inset", "rect", "xywh" }) |known| {
+        if (std.ascii.eqlIgnoreCase(name, known)) return true;
+    }
+    return false;
+}
+
+fn innerOf(m: Match) usize {
+    return switch (m.role) {
+        .function, .property, .group, .part => m.inner,
+        else => 0,
+    };
 }
 
 fn isShapeFunction(name: []const u8) bool {
@@ -1151,6 +1358,139 @@ fn aspectRatio(out: *Writer, memory: Memory, values: *const syntax.Values, store
     return true;
 }
 
+/// `mask-position`, `object-position`, `offset-position` and
+/// `offset-anchor`: each position as CSS Values 4 writes it - one value
+/// with `center` as its other, the horizontal first.
+fn positionItems(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, name: []const u8, matches: []const Match) Error!void {
+    var context = Context{ .out = out, .memory = memory, .values = values, .store = store, .property = name };
+    var from: usize = 0;
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        const end = i == matches.len;
+        if (!end and matches[i].role != .separator) continue;
+        if (from > 0) {
+            try out.writeAll(", ");
+            context.last = .nothing;
+        }
+        var leaves: [4]usize = undefined;
+        var n: usize = 0;
+        var plain = true;
+        for (matches[from..i], from..) |m, j| {
+            if (m.role != .leaf) continue;
+            if (m.node == &grammar.initial_item or isWord(m, "normal") or isWord(m, "auto") or n == leaves.len) {
+                plain = false;
+                continue;
+            }
+            leaves[n] = j;
+            n += 1;
+        }
+        if (plain and n > 0) try context.position(matches, leaves[0..n]) else try context.range(matches, from, i);
+        if (end) break;
+        from = i + 1;
+    }
+}
+
+/// `rotate`: an axis along x, y or z by its letter - z left out -, the
+/// angle turned the other way for an axis pointing back (CSS Transforms
+/// 2 §5); false for what is written as it is.
+fn rotateValue(out: *Writer, values: *const syntax.Values, matches: []const Match) Error!bool {
+    var numbers: [3]f64 = undefined;
+    var n: usize = 0;
+    var axis: ?[]const u8 = null;
+    var angle: ?Match = null;
+    for (matches) |m| {
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .keyword) {
+            if (isWord(m, "none")) return false;
+            axis = m.node.text;
+        } else if (m.node.basic == .number) {
+            if (m.is_calc or n == numbers.len) return false;
+            numbers[n] = values.items()[m.start].number;
+            n += 1;
+        } else angle = m;
+    }
+    const a = angle orelse return false;
+    if (a.is_calc) return false;
+    var letter: ?[]const u8 = null;
+    var back = false;
+    if (n == 3) {
+        const x = numbers[0];
+        const y = numbers[1];
+        const z = numbers[2];
+        if (y == 0 and z == 0 and x != 0) {
+            letter = "x";
+            back = x < 0;
+        } else if (x == 0 and z == 0 and y != 0) {
+            letter = "y";
+            back = y < 0;
+        } else if (x == 0 and y == 0 and z != 0) {
+            back = z < 0;
+        } else return false;
+    } else if (axis) |w| {
+        if (!std.ascii.eqlIgnoreCase(w, "z")) letter = w;
+    }
+    const token = values.items()[a.start];
+    const unit = if (token.kind == .dimension) values_module.unitOf(values.string(token.value)) orelse return false else return false;
+    if (letter) |l| {
+        try lowerCase(out, l);
+        try out.writeByte(' ');
+    }
+    try values_module.writeDimension(out, if (back) -token.number else token.number, unit);
+    return true;
+}
+
+/// `scale`: percentages as numbers, a z of 1 left out, a y the same as
+/// x too.
+fn scaleValue(out: *Writer, values: *const syntax.Values, matches: []const Match) Error!bool {
+    var list: [3]f64 = undefined;
+    var n: usize = 0;
+    for (matches) |m| {
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .keyword or m.is_calc or n == list.len) return false;
+        const token = values.items()[m.start];
+        list[n] = if (token.kind == .percentage) token.number / 100 else token.number;
+        n += 1;
+    }
+    if (n == 0) return false;
+    if (n == 3 and list[2] == 1) n = 2;
+    if (n == 2 and list[1] == list[0]) n = 1;
+    for (list[0..n], 0..) |v, i| {
+        if (i > 0) try out.writeByte(' ');
+        try values_module.writeNumber(out, v);
+    }
+    return true;
+}
+
+/// `translate`: a z of 0 left out, then a y of 0.
+fn translateValue(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, name: []const u8, matches: []const Match) Error!bool {
+    var leaves: [3]usize = undefined;
+    var n: usize = 0;
+    for (matches, 0..) |m, i| {
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .keyword or n == leaves.len) return false;
+        leaves[n] = i;
+        n += 1;
+    }
+    const zero = struct {
+        fn length(v: *const syntax.Values, m: Match) bool {
+            if (m.is_calc) return false;
+            const token = v.items()[m.start];
+            return token.number == 0 and token.kind != .percentage;
+        }
+    };
+    if (n == 3 and zero.length(values, matches[leaves[2]])) n = 2;
+    if (n == 2 and zero.length(values, matches[leaves[1]])) n = 1;
+    var context = Context{ .out = out, .memory = memory, .values = values, .store = store, .property = name };
+    for (leaves[0..n]) |i| try context.one(matches, i);
+    return true;
+}
+
+/// Whether a value has a function in it (a basic shape).
+fn hasFunction(matches: []const Match) bool {
+    for (matches) |m| if (m.role == .function) return true;
+    return false;
+}
+
 /// A longhand's specified value written back.
 pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, property: properties.Id, value: properties.Specified) Error!void {
     const p = properties.get(property);
@@ -1181,8 +1521,34 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                 return counterList(out, memory, values, store, name, matches, 1);
             } else if (std.mem.eql(u8, name, "transform-origin")) {
                 if (try transformOrigin(out, memory, values, store, name, matches)) return;
-            } else if (std.mem.eql(u8, name, "background-size") or std.mem.eql(u8, name, "background-repeat")) {
+            } else if (std.mem.eql(u8, name, "background-size") or std.mem.eql(u8, name, "background-repeat") or
+                std.mem.eql(u8, name, "mask-size") or std.mem.eql(u8, name, "mask-repeat") or std.mem.eql(u8, name, "border-image-repeat"))
+            {
                 return backgroundItems(out, memory, values, store, name, matches);
+            } else if (std.mem.eql(u8, name, "mask-position") or std.mem.eql(u8, name, "object-position") or
+                std.mem.eql(u8, name, "offset-position") or std.mem.eql(u8, name, "offset-anchor"))
+            {
+                return positionItems(out, memory, values, store, name, matches);
+            } else if (std.mem.eql(u8, name, "rotate")) {
+                if (try rotateValue(out, values, matches)) return;
+            } else if (std.mem.eql(u8, name, "scale")) {
+                if (try scaleValue(out, values, matches)) return;
+            } else if (std.mem.eql(u8, name, "translate")) {
+                if (try translateValue(out, memory, values, store, name, matches)) return;
+            } else if (std.mem.eql(u8, name, "object-fit")) {
+                // `contain scale-down` is `scale-down`.
+                var down = false;
+                for (matches) |m| down = down or isWord(m, "scale-down");
+                if (down) for (matches) |m| if (isWord(m, "contain")) return out.writeAll("scale-down");
+            } else if (std.mem.eql(u8, name, "offset-rotate")) {
+                // An angle of 0 after `auto` or `reverse` is left out.
+                var word: ?[]const u8 = null;
+                var zero = false;
+                for (matches) |m| {
+                    if (m.role != .leaf) continue;
+                    if (m.node.kind == .keyword) word = m.node.text else zero = !m.is_calc and values.items()[m.start].number == 0;
+                }
+                if (word != null and zero) return lowerCase(out, word.?);
             } else if (std.mem.eql(u8, name, "aspect-ratio")) {
                 if (try aspectRatio(out, memory, values, store, name, matches)) return;
             } else if (std.mem.eql(u8, name, "overflow-clip-margin")) {
@@ -1197,6 +1563,7 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                 .keep_order = std.mem.eql(u8, name, "paint-order"),
                 .commas = std.mem.eql(u8, name, "stroke-dasharray"),
                 .percent_as_number = isOpacity(name),
+                .drop_word = if ((std.mem.eql(u8, name, "clip-path") or std.mem.eql(u8, name, "offset-path")) and hasFunction(matches)) "border-box" else null,
             };
             try context.range(matches, 0, matches.len);
         },

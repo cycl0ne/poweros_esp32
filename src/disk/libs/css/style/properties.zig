@@ -124,6 +124,9 @@ const radii: []const []const u8 = &.{ "border-top-left-radius", "border-top-righ
 const sizes: []const []const u8 = &.{ "width", "height" };
 const min_sizes: []const []const u8 = &.{ "min-width", "min-height" };
 const max_sizes: []const []const u8 = &.{ "max-width", "max-height" };
+const mask_longhands: []const []const u8 = &.{
+    "mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip", "mask-composite", "mask-mode",
+};
 const background_longhands: []const []const u8 = &.{
     "background-color",  "background-image",      "background-position-x", "background-position-y", "background-size",
     "background-repeat", "background-attachment", "background-origin",     "background-clip",
@@ -236,8 +239,8 @@ pub const table = [_]Property{
     // the position; E29): each a list, an item for each layer, the first
     // on top. `fixed` and `local` are read, and drawn as `scroll` until
     // the page scrolls a viewport of its own (rows 6 and 8); the clip to
-    // the text comes with row 8, and `border-area` not before every
-    // browser has it.
+    // the text since row 8 (E38), `border-area` not before every browser
+    // has it.
     long("background-image", false, "none", "<bg-image>#"),
     long("background-position-x", false, "0%", "[ center | [ left | right ] <length-percentage>? | <length-percentage> ]#"),
     long("background-position-y", false, "0%", "[ center | [ top | bottom ] <length-percentage>? | <length-percentage> ]#"),
@@ -245,7 +248,7 @@ pub const table = [_]Property{
     long("background-repeat", false, "repeat", "<repeat-style>#"),
     long("background-attachment", false, "scroll", "<attachment>#"),
     long("background-origin", false, "padding-box", "<visual-box>#"),
-    long("background-clip", false, "border-box", "<visual-box>#"),
+    long("background-clip", false, "border-box", "<bg-clip>#"),
 
     // Text (CSS Text 4) and its decorations (CSS Text Decoration 4).
     long("text-align", true, "start", "start | end | left | right | center | justify | match-parent | justify-all | -webkit-left | -webkit-right | -webkit-center"),
@@ -322,8 +325,9 @@ pub const table = [_]Property{
     long("alignment-baseline", false, "baseline", "baseline | text-bottom | alphabetic | ideographic | middle | central | mathematical | text-top | hanging | before-edge | text-before-edge | after-edge | text-after-edge"),
     long("baseline-shift", false, "0", "<length-percentage> | sub | super | top | center | bottom | baseline"),
     long("vector-effect", false, "none", "none | non-scaling-stroke"),
-    long("clip-path", false, "none", "none | <url>"),
-    long("mask-image", false, "none", "none | <url>"),
+    // A clip's shape and box, a mask's pictures: row 8 (E38).
+    long("clip-path", false, "none", "none | <url> | <basic-shape> || <geometry-box>"),
+    long("mask-image", false, "none", "<mask-reference>#"),
     long("mask-type", false, "luminance", "luminance | alpha"),
     long("filter", false, "none", "none | [ <filter-function> | <url> ]+"),
     long("mix-blend-mode", false, "normal", "<blend-mode> | plus-darker | plus-lighter"),
@@ -383,6 +387,44 @@ pub const table = [_]Property{
     long("shape-outside", false, "none", "none | [ <basic-shape> || <shape-box> ] | <image>"),
     long("shape-margin", false, "0", "<length-percentage [0,∞]>"),
     long("shape-image-threshold", false, "0", opacity_grammar),
+    // Pictures and paint (CSS Backgrounds 3, CSS Images 3 and 4, CSS UI 4,
+    // CSS Masking 1, Filter Effects 2, Compositing 1, CSS Transforms 2,
+    // CSS Motion 1, Compat's text stroke): row 8 (E38).
+    long("background-blend-mode", false, "normal", "<blend-mode>#"),
+    long("box-shadow", false, "none", "none | <box-shadow-item>#"),
+    long("text-shadow", true, "none", "none | <text-shadow-item>#"),
+    long("outline-color", false, "auto", "auto | <color>"),
+    long("outline-style", false, "none", "auto | none | dotted | dashed | solid | double | groove | ridge | inset | outset"),
+    long("outline-width", false, "medium", "<line-width>"),
+    long("outline-offset", false, "0", "<length> | inset"),
+    long("border-image-source", false, "none", "none | <image>"),
+    long("border-image-slice", false, "100%", "[ <number [0,∞]> | <percentage [0,∞]> ]{1,4} && fill?"),
+    long("border-image-width", false, "1", "[ <length-percentage [0,∞]> | <number [0,∞]> | auto ]{1,4}"),
+    long("border-image-outset", false, "0", "[ <length [0,∞]> | <number [0,∞]> ]{1,4}"),
+    long("border-image-repeat", false, "stretch", "[ stretch | repeat | round | space ]{1,2}"),
+    long("object-fit", false, "fill", "fill | none | [ contain | cover ] || scale-down"),
+    long("object-position", false, "50% 50%", "<position>"),
+    long("image-orientation", true, "from-image", "from-image | none"),
+    long("backdrop-filter", false, "none", "none | [ <filter-function> | <url> ]+"),
+    long("mask-mode", false, "match-source", "<masking-mode>#"),
+    long("mask-repeat", false, "repeat", "<repeat-style>#"),
+    long("mask-position", false, "0% 0%", "<position>#"),
+    long("mask-clip", false, "border-box", "[ <coord-box> | no-clip ]#"),
+    long("mask-origin", false, "border-box", "<coord-box>#"),
+    long("mask-size", false, "auto", "<bg-size>#"),
+    long("mask-composite", false, "add", "<compositing-operator>#"),
+    long("translate", false, "none", "none | <length-percentage> [ <length-percentage> <length>? ]?"),
+    long("rotate", false, "none", "none | <angle> | [ x | y | z | <number>{3} ] && <angle>"),
+    long("scale", false, "none", "none | [ <number> | <percentage> ]{1,3}"),
+    long("transform-box", false, "view-box", "content-box | border-box | fill-box | stroke-box | view-box"),
+    long("offset-path", false, "none", "none | <offset-path> || <coord-box>"),
+    long("offset-distance", false, "0", "<length-percentage>"),
+    long("offset-position", false, "normal", "normal | auto | <position>"),
+    long("offset-anchor", false, "auto", "auto | <position>"),
+    long("offset-rotate", false, "auto", "[ auto | reverse ] || <angle>"),
+    long("-webkit-text-stroke-width", true, "0", "<line-width>"),
+    long("-webkit-text-stroke-color", true, "currentcolor", "<color>"),
+    long("-webkit-text-fill-color", true, "currentcolor", "<color>"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -508,7 +550,17 @@ pub const table = [_]Property{
     // `font-kerning` (auto auto, a length of 0 none, another normal).
     short("glyph-orientation-vertical", "auto | <angle> | <number>", &.{"text-orientation"}, .special),
     short("kerning", "auto | <length>", &.{"font-kerning"}, .special),
-    short("mask", "<'mask-image'>", &.{"mask-image"}, .parts),
+    // A mask's layers, each part to its longhand's list, as a
+    // background's (E38).
+    short("mask", "<mask-layer>#", mask_longhands, .special),
+    short("outline", "<'outline-width'> || <'outline-style'> || <'outline-color'>", &.{ "outline-width", "outline-style", "outline-color" }, .parts),
+    short("border-image", "<'border-image-source'> || <'border-image-slice'> [ / <'border-image-width'> | / <'border-image-width'>? / <'border-image-outset'> ]? || <'border-image-repeat'>", &.{
+        "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat",
+    }, .parts),
+    short("offset", "[ <'offset-position'>? [ <'offset-path'> [ <'offset-distance'> || <'offset-rotate'> ]? ]? ]! [ / <'offset-anchor'> ]?", &.{
+        "offset-position", "offset-path", "offset-distance", "offset-rotate", "offset-anchor",
+    }, .parts),
+    mapped("-webkit-text-stroke", "<'-webkit-text-stroke-width'> || <'-webkit-text-stroke-color'>", &.{ "-webkit-text-stroke-width", "-webkit-text-stroke-color" }, &.{}),
     // A position split into its sides; a background's layers, each part
     // to its longhand's list (E29).
     short("background-position", "<bg-position>#", &.{ "background-position-x", "background-position-y" }, .special),
@@ -614,8 +666,9 @@ const named_table = [_]struct { []const u8, Node }{
     // passed over: the colour is the one drawn, in sRGB (E25).
     .{ "paint", compile("none | <color> <icc-color()>? | <url> [ none | <color> <icc-color()>? ]? | context-fill | context-stroke") },
     .{ "icc-color()", compile("icc-color( <ident> [ ,? <number> ]+ )") },
-    // CSS Backgrounds 3's (E29). A gradient is a picture with row 8.
+    // CSS Backgrounds 3's (E29).
     .{ "bg-image", compile("none | <image>") },
+    .{ "bg-clip", compile("<visual-box> | text") },
     // Its longest forms first: an item of a list is the first way it
     // matches.
     .{ "bg-position", compile("[ center | [ left | right ] <length-percentage>? ] && [ center | [ top | bottom ] <length-percentage>? ] | [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] | [ left | center | right | top | bottom | <length-percentage> ]") },
@@ -636,6 +689,58 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "transform-list", compile("<transform-function>+") },
     .{ "blend-mode", compile("normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn | hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity") },
     .{ "filter-function", compile("blur( <length [0,∞]>? ) | brightness( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | contrast( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | drop-shadow( [ <color>? && [ <length>{2} <length [0,∞]>? ] ] ) | grayscale( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | hue-rotate( [ <angle> | <number [0,0]> ]? ) | invert( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | opacity( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | saturate( [ <number [0,∞]> | <percentage [0,∞]> ]? ) | sepia( [ <number [0,∞]> | <percentage [0,∞]> ]? )") },
+    // CSS Images 3 and 4's pictures (E38): an address, a gradient,
+    // `image-set()`'s choices, or of `light-dark()`'s two the one the
+    // colour scheme picks. `image()`, `cross-fade()` and `element()` not
+    // before every browser has them.
+    .{ "image", compile("<url> | <gradient> | <image-set()> | <-webkit-image-set()> | <light-dark()> | <image()>") },
+    .{ "image()", compile("image( <color> )") },
+    .{ "light-dark()", compile("light-dark( [ <image> | none ] , [ <image> | none ] )") },
+    .{ "image-set()", compile("image-set( <image-set-option># )") },
+    .{ "-webkit-image-set()", compile("-webkit-image-set( <image-set-option># )") },
+    .{ "image-set-option", compile("[ <image> | <string> ] [ <resolution> || type( <string> ) ]?") },
+    .{ "gradient", compile("<linear-gradient()> | <repeating-linear-gradient()> | <radial-gradient()> | <repeating-radial-gradient()> | <conic-gradient()> | <repeating-conic-gradient()>") },
+    .{ "linear-gradient()", compile("linear-gradient( [ <linear-gradient-head> , ]? <color-stop-list> )") },
+    .{ "repeating-linear-gradient()", compile("repeating-linear-gradient( [ <linear-gradient-head> , ]? <color-stop-list> )") },
+    .{ "radial-gradient()", compile("radial-gradient( [ <radial-gradient-head> , ]? <color-stop-list> )") },
+    .{ "repeating-radial-gradient()", compile("repeating-radial-gradient( [ <radial-gradient-head> , ]? <color-stop-list> )") },
+    .{ "conic-gradient()", compile("conic-gradient( [ <conic-gradient-head> , ]? <angular-color-stop-list> )") },
+    .{ "repeating-conic-gradient()", compile("repeating-conic-gradient( [ <conic-gradient-head> , ]? <angular-color-stop-list> )") },
+    .{ "linear-gradient-head", compile("[ <angle> | <number [0,0]> | to <side-or-corner> ] || <color-interpolation-method>") },
+    .{ "side-or-corner", compile("[ left | right ] || [ top | bottom ]") },
+    // A circle's size one length, an ellipse's two; one length alone is a
+    // circle's, two an ellipse's (CSS Images 4 §3.2).
+    .{ "radial-gradient-head", compile("[ <radial-shape-size>? [ at <position> ]? ]! || <color-interpolation-method>") },
+    .{ "radial-shape-size", compile("[ circle | ellipse ] || <radial-extent> | circle || <length [0,∞]> | ellipse || <length-percentage [0,∞]>{2}") },
+    .{ "radial-extent", compile("closest-corner | closest-side | farthest-corner | farthest-side") },
+    .{ "conic-gradient-head", compile("[ [ from [ <angle> | <number [0,0]> ] ]? [ at <position> ]? ]! || <color-interpolation-method>") },
+    // A hint between two stops, never two hints together nor one at an
+    // end.
+    .{ "color-stop-list", compile("<linear-color-stop> [ , [ <length-percentage> , ]? <linear-color-stop> ]*") },
+    .{ "linear-color-stop", compile("<color> <length-percentage>{0,2}") },
+    .{ "angular-color-stop-list", compile("<angular-color-stop> [ , [ <angle-percentage-zero> , ]? <angular-color-stop> ]*") },
+    .{ "angular-color-stop", compile("<color> <angle-percentage-zero>{0,2}") },
+    .{ "angle-percentage-zero", compile("<angle-percentage> | <number [0,0]>") },
+    // CSS Color 4's (§12.1).
+    .{ "color-interpolation-method", compile("in [ <rectangular-color-space> | <polar-color-space> <hue-interpolation-method>? ]") },
+    .{ "rectangular-color-space", compile("srgb | srgb-linear | display-p3 | display-p3-linear | a98-rgb | prophoto-rgb | rec2020 | lab | oklab | xyz | xyz-d50 | xyz-d65") },
+    .{ "polar-color-space", compile("hsl | hwb | lch | oklch") },
+    .{ "hue-interpolation-method", compile("[ shorter | longer | increasing | decreasing ] hue") },
+    // Shadows (CSS Backgrounds 3 §7.1, CSS Text Decoration 3 §4).
+    .{ "box-shadow-item", compile("<color>? && [ <length>{2} [ <length [0,∞]> <length>? ]? ] && inset?") },
+    .{ "text-shadow-item", compile("<color>? && [ <length>{2} <length [0,∞]>? ]") },
+    // CSS Masking 1's and CSS Motion 1's.
+    .{ "geometry-box", compile("<shape-box> | fill-box | stroke-box | view-box") },
+    .{ "coord-box", compile("content-box | padding-box | border-box | fill-box | stroke-box | view-box") },
+    .{ "masking-mode", compile("alpha | luminance | match-source") },
+    .{ "compositing-operator", compile("add | subtract | intersect | exclude") },
+    .{ "mask-reference", compile("none | <image>") },
+    .{ "mask-layer", compile("<mask-reference> || <position> [ / <bg-size> ]? || <repeat-style> || <coord-box> || [ <coord-box> | no-clip ] || <compositing-operator> || <masking-mode>") },
+    .{ "offset-path", compile("<ray()> | <url> | <offset-shape>") },
+    // A basic shape without path()'s fill rule (CSS Motion 1 §2.1).
+    .{ "offset-shape", compile("<inset()> | <rect()> | <xywh()> | <circle()> | <ellipse()> | <polygon()> | path( <string> ) | <shape()>") },
+    .{ "ray()", compile("ray( <angle> && <ray-size>? && contain? && [ at <position> ]? )") },
+    .{ "ray-size", compile("closest-side | closest-corner | farthest-side | farthest-corner | sides") },
 };
 
 const named_map = std.StaticStringMap(u16).initComptime(blk: {
@@ -682,6 +787,7 @@ pub const grammars = grammar.Lookup{ .property = propertyGrammar, .named = named
 /// unicode-bidi, logical ones not counted (they share their physical
 /// ones' values).
 pub const all_longhands = blk: {
+    @setEvalBranchQuota(20_000);
     var list: []const Id = &.{};
     for (table, 0..) |p, i| {
         if (p.isShorthand() or p.alias_of != null or p.logical != null) continue;
@@ -1152,6 +1258,8 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
         given[1] = try ys.value(memory, store);
     } else if (std.mem.eql(u8, name, "background")) {
         if (!try expandBackground(memory, store, p, start, matches, &given)) return false;
+    } else if (std.mem.eql(u8, name, "mask")) {
+        if (!try expandMask(memory, store, p, matches, &given)) return false;
     } else if (std.mem.eql(u8, name, "flex")) {
         // CSS Flexbox 1 §7.1.1: `none` is 0 0 auto; a grow factor left
         // out is 1, a basis 0%, a shrink factor its initial 1.
@@ -1407,6 +1515,73 @@ fn expandBackground(memory: Memory, store: *grammar.Store, p: *const Property, s
         for (&lists, parts) |*list, item| try list.item(memory, comma, at, item);
     }
     for (names, &lists) |longhand, *list| {
+        if (n == 1 and list.given == 0) continue;
+        given[longhandSlot(p, longhand)] = try list.value(memory, store);
+    }
+    return true;
+}
+
+/// `mask`: its layers - the groups at the top, a comma between two -
+/// each part to its longhand's list, one box to both the origin and the
+/// clip, as a background's (CSS Masking 1 §7.8). With one layer, a
+/// longhand it gives nothing is initial.
+fn expandMask(memory: Memory, store: *grammar.Store, p: *const Property, matches: []const grammar.Match, given: *[24]?Specified) Error!bool {
+    var layers: [64]usize = undefined;
+    var commas: [64]usize = undefined;
+    var n: usize = 0;
+    var top = Top{ .items = matches };
+    while (top.next()) |entry| {
+        if (entry.match.role == .group) {
+            if (n == layers.len) return false;
+            layers[n] = entry.index;
+            n += 1;
+        } else if (isComma(entry.match) and n < commas.len) commas[n] = entry.index;
+    }
+    if (n == 0) return false;
+    var lists: [mask_longhands.len]ListValue = @splat(.{});
+    defer for (&lists) |*list| list.deinit(memory);
+    for (layers[0..n], 0..) |g, k| {
+        var image: []const grammar.Match = &.{};
+        var position: []const grammar.Match = &.{};
+        var size: []const grammar.Match = &.{};
+        var repeat: []const grammar.Match = &.{};
+        var composite: []const grammar.Match = &.{};
+        var mode: []const grammar.Match = &.{};
+        // `<coord-box>` and `[ <coord-box> | no-clip ]`, as matched.
+        var boxes: [2][]const grammar.Match = .{ &.{}, &.{} };
+        var j = g + 1;
+        const end = g + 1 + matches[g].inner;
+        while (j < end) : (j += 1 + innerOf(matches[j])) {
+            const part = matches[j];
+            if (part.role != .part) continue;
+            const inner = matches[j + 1 ..][0..part.inner];
+            switch (part.payload) {
+                0 => image = inner,
+                1 => {
+                    position = inner;
+                    for (inner, 0..) |m, slash| if (isSlash(m)) {
+                        position = inner[0..slash];
+                        size = inner[slash + 1 ..];
+                        break;
+                    };
+                },
+                2 => repeat = inner,
+                3 => boxes[0] = inner,
+                4 => boxes[1] = inner,
+                5 => composite = inner,
+                else => mode = inner,
+            }
+        }
+        // One box is the origin and the clip, `no-clip` the clip alone.
+        const origin = boxes[0];
+        const clip = if (boxes[1].len > 0) boxes[1] else boxes[0];
+        const at = matches[g];
+        const comma = if (k > 0) matches[commas[k]] else at;
+        // In mask_longhands' order.
+        const parts = [mask_longhands.len][]const grammar.Match{ image, position, size, repeat, origin, clip, composite, mode };
+        for (&lists, parts) |*list, item| try list.item(memory, comma, at, item);
+    }
+    for (mask_longhands, &lists) |longhand, *list| {
         if (n == 1 and list.given == 0) continue;
         given[longhandSlot(p, longhand)] = try list.value(memory, store);
     }

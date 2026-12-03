@@ -755,12 +755,15 @@ fn transform(out: *Writer, style: *const css.Style) Error!Written {
 }
 
 fn filter(out: *Writer, style: *const css.Style) Error!Written {
-    const box = style.box;
-    if (box.filter_count == 0) {
+    return filterText(out, style.box.filter_count, style.box.filters);
+}
+
+fn filterText(out: *Writer, count: u32, filters: ?[*]const css.Filter) Error!Written {
+    if (count == 0) {
         try out.writeAll("none");
         return .written;
     }
-    for (box.filters.?[0..box.filter_count], 0..) |f, i| {
+    for (filters.?[0..count], 0..) |f, i| {
         if (i > 0) try out.writeByte(' ');
         switch (f.kind) {
             .url => try serialize.url(out, std.mem.span(f.url.?)),
@@ -820,11 +823,14 @@ fn content(out: *Writer, style: *const css.Style) Error!Written {
         },
         .list => {},
     }
+    const pictures = style.effects.content_images;
     for (g.content_items.?[0..g.content_count], 0..) |item, i| {
         if (i > 0) try out.writeByte(' ');
         switch (item.kind) {
             .string => try string(out, item.text),
-            .url => try serialize.url(out, std.mem.span(item.text)),
+            .url => if (pictures != null and i < style.effects.content_image_count and pictures.?[i].kind != .none) {
+                try imageText(out, pictures.?[i]);
+            } else try serialize.url(out, std.mem.span(item.text)),
             .counter, .counters => {
                 try out.writeAll(if (item.kind == .counter) "counter(" else "counters(");
                 try serialize.identifier(out, std.mem.span(item.text));
@@ -1078,7 +1084,7 @@ fn shapeCommand(out: *Writer, c: css.ShapeCommand) Error!void {
     if (c.verb == .arc) {
         try out.writeAll(" of ");
         try lengthPercentage(out, c.radius[0]);
-        if (!std.meta.eql(c.radius[0], c.radius[1])) {
+        if (c.radius_two or !std.meta.eql(c.radius[0], c.radius[1])) {
             try out.writeByte(' ');
             try lengthPercentage(out, c.radius[1]);
         }
@@ -1107,9 +1113,26 @@ fn shapeOutside(out: *Writer, style: *const css.Style) Error!Written {
             return .written;
         },
         .image => {
-            try serialize.url(out, std.mem.span(shape.image.url orelse ""));
+            const image = style.effects.shape_outside_image;
+            if (image.kind == .none) {
+                try serialize.url(out, std.mem.span(shape.image.url orelse ""));
+            } else try imageText(out, image);
             return .written;
         },
+        else => try shapeText(out, shape),
+    }
+    if (shape.box != .margin_box) {
+        try out.writeByte(' ');
+        try keyword(out, shape.box);
+    }
+    return .written;
+}
+
+/// A basic shape as CSS Shapes writes it computed: `rect()` and `xywh()`
+/// as `inset()`, what is left at its default left out.
+fn shapeText(out: *Writer, shape: css.ShapeOutside) Error!void {
+    switch (shape.kind) {
+        .none, .box, .image => {},
         .inset => {
             try out.writeAll("inset(");
             try fewest(out, shape.lengths);
@@ -1175,10 +1198,485 @@ fn shapeOutside(out: *Writer, style: *const css.Style) Error!Written {
             try out.writeByte(')');
         },
     }
-    if (shape.box != .margin_box) {
-        try out.writeByte(' ');
-        try keyword(out, shape.box);
+}
+
+// --- the effects group (1.9) ------------------------------------------------------------
+
+/// A picture as CSS Images 4 writes it computed: an address, a gradient,
+/// `image-set()` with its resolutions in dots per pixel, `image()`.
+fn imageText(out: *Writer, image: css.Image) Error!void {
+    switch (image.kind) {
+        .none => try out.writeAll("none"),
+        .url => try serialize.url(out, std.mem.span(image.url orelse "")),
+        .gradient => try gradientText(out, image.gradient.?.*),
+        .image_set => {
+            try out.writeAll("image-set(");
+            if (image.options) |options| for (options[0..image.option_count], 0..) |option, i| {
+                if (i > 0) try out.writeAll(", ");
+                try imageText(out, option.image);
+                try out.writeByte(' ');
+                try number(out, option.resolution);
+                try out.writeAll("dppx");
+                if (option.type) |t| {
+                    try out.writeAll(" type(");
+                    try string(out, t);
+                    try out.writeByte(')');
+                }
+            };
+            try out.writeByte(')');
+        },
+        .colour => {
+            try out.writeAll("image(");
+            try colourText(out, image.colour);
+            try out.writeByte(')');
+        },
     }
+}
+
+fn isCentre(at: [2]css.LengthPercentage) bool {
+    for (at) |lp| if (lp.kind != .percentage or lp.percent != 50) return false;
+    return true;
+}
+
+/// A gradient as Blink writes it: what is the default left out - a
+/// direction down, `ellipse farthest-corner`, a centre in the middle,
+/// `from 0deg`, the space the stops would be mixed in anyway, the
+/// shorter hue.
+fn gradientText(out: *Writer, g: css.Gradient) Error!void {
+    if (g.repeating) try out.writeAll("repeating-");
+    try keyword(out, g.kind);
+    try out.writeAll("-gradient(");
+    var head = false;
+    const Space = struct {
+        fn put(o: *Writer, any: *bool) Error!void {
+            if (any.*) try o.writeByte(' ');
+            any.* = true;
+        }
+    };
+    switch (g.kind) {
+        .linear => if (g.corner != .none) {
+            try Space.put(out, &head);
+            try out.writeAll(switch (g.corner) {
+                .top_left => "to left top",
+                .top_right => "to right top",
+                .bottom_right => "to right bottom",
+                .bottom_left => "to left bottom",
+                .none => unreachable,
+            });
+        } else if (g.angle != 180) {
+            try Space.put(out, &head);
+            if (g.to and (g.angle == 0 or g.angle == 90 or g.angle == 270)) {
+                try out.writeAll(if (g.angle == 0) "to top" else if (g.angle == 90) "to right" else "to left");
+            } else {
+                try number(out, g.angle);
+                try out.writeAll("deg");
+            }
+        },
+        .radial => {
+            if (g.extent == .size) {
+                try Space.put(out, &head);
+                try lengthPercentage(out, g.size[0]);
+                if (!g.circle) {
+                    try out.writeByte(' ');
+                    try lengthPercentage(out, g.size[1]);
+                }
+            } else {
+                if (g.circle) {
+                    try Space.put(out, &head);
+                    try out.writeAll("circle");
+                }
+                if (g.extent != .farthest_corner) {
+                    try Space.put(out, &head);
+                    try keyword(out, g.extent);
+                }
+            }
+            if (!isCentre(g.at)) {
+                try Space.put(out, &head);
+                try out.writeAll("at ");
+                try positionText(out, g.at);
+            }
+        },
+        .conic => {
+            if (g.angle != 0) {
+                try Space.put(out, &head);
+                try out.writeAll("from ");
+                try number(out, g.angle);
+                try out.writeAll("deg");
+            }
+            if (!isCentre(g.at)) {
+                try Space.put(out, &head);
+                try out.writeAll("at ");
+                try positionText(out, g.at);
+            }
+        },
+    }
+    const stops = if (g.stops) |list| list[0..g.stop_count] else &[_]css.ColourStop{};
+    var legacy = true;
+    for (stops) |stop| if (!stop.hint and !stop.colour.legacy) {
+        legacy = false;
+    };
+    const default_space: css.ColourSpace = if (legacy) .srgb else .oklab;
+    if (g.space_given and (g.space != default_space or g.hue != .shorter)) {
+        try Space.put(out, &head);
+        try out.writeAll("in ");
+        try keyword(out, g.space);
+        if (g.hue != .shorter) {
+            try out.writeByte(' ');
+            try keyword(out, g.hue);
+            try out.writeAll(" hue");
+        }
+    }
+    for (stops, 0..) |stop, i| {
+        if (i > 0 or head) try out.writeAll(", ");
+        if (!stop.hint) try colourText(out, stop.colour);
+        if (stop.given) {
+            if (!stop.hint) try out.writeByte(' ');
+            try stopPositionText(out, g.kind, stop.position);
+        }
+    }
+    try out.writeByte(')');
+}
+
+fn stopPositionText(out: *Writer, kind: css.GradientKind, lp: css.LengthPercentage) Error!void {
+    if (kind != .conic) return lengthPercentage(out, lp);
+    switch (lp.kind) {
+        .percentage => {
+            try number(out, lp.percent);
+            try out.writeByte('%');
+        },
+        .both => {
+            try out.writeAll("calc(");
+            try number(out, lp.percent);
+            try out.writeAll(if (lp.px < 0) "% - " else "% + ");
+            try number(out, @abs(lp.px));
+            try out.writeAll("deg)");
+        },
+        else => {
+            try number(out, lp.px);
+            try out.writeAll("deg");
+        },
+    }
+}
+
+/// A list of the effects group, its items a comma apart; `initial` for
+/// none.
+fn effectsList(comptime T: type, comptime count_name: []const u8, comptime list_name: []const u8, comptime initial: []const u8, comptime item: fn (*Writer, T) Error!void) Fn {
+    return &struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const fx = style.effects;
+            const count = @field(fx, count_name);
+            if (count == 0) {
+                try out.writeAll(initial);
+                return .written;
+            }
+            for (@field(fx, list_name).?[0..count], 0..) |v, i| {
+                if (i > 0) try out.writeAll(", ");
+                try item(out, v);
+            }
+            return .written;
+        }
+    }.f;
+}
+
+fn keywordItem(comptime T: type) fn (*Writer, T) Error!void {
+    return struct {
+        fn f(out: *Writer, v: T) Error!void {
+            try keyword(out, v);
+        }
+    }.f;
+}
+
+fn backgroundImages(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.effects.background_image_count == 0) {
+        return backgroundList(css.BackgroundImage, "image_count", "images", "none", backgroundImage)(out, style);
+    }
+    return effectsList(css.Image, "background_image_count", "background_images", "none", imageText)(out, style);
+}
+
+fn backgroundClips(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.effects.background_clip_count == 0) {
+        return backgroundList(css.VisualBox, "clip_count", "clips", "border-box", boxWord)(out, style);
+    }
+    return effectsList(css.BackgroundClip, "background_clip_count", "background_clips", "border-box", keywordItem(css.BackgroundClip))(out, style);
+}
+
+fn listStyleImage(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.effects.list_style_image.kind == .none) return urlOrNone(out, style.list.list_style_image);
+    try imageText(out, style.effects.list_style_image);
+    return .written;
+}
+
+fn boxShadow(out: *Writer, shadow: css.Shadow) Error!void {
+    try colourText(out, shadow.colour);
+    for ([_]f32{ shadow.x, shadow.y, shadow.blur, shadow.spread }) |v| {
+        try out.writeByte(' ');
+        try px(out, v);
+    }
+    if (shadow.inset) try out.writeAll(" inset");
+}
+
+fn textShadow(out: *Writer, shadow: css.Shadow) Error!void {
+    try colourText(out, shadow.colour);
+    for ([_]f32{ shadow.x, shadow.y, shadow.blur }) |v| {
+        try out.writeByte(' ');
+        try px(out, v);
+    }
+}
+
+fn outlineColor(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.effects.outline_color_auto) {
+        try out.writeAll("auto");
+    } else try colourText(out, style.effects.outline_color);
+    return .written;
+}
+
+fn pxOfEffects(comptime name: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            try px(out, @field(style.effects.*, name));
+            return .written;
+        }
+    }.f;
+}
+
+/// Four sides written as few as say them (CSS's shorthand rule).
+fn fewestOf(comptime T: type, out: *Writer, list: [4]T, comptime item: fn (*Writer, T) Error!void) Error!void {
+    var n: usize = 4;
+    if (std.meta.eql(list[3], list[1])) {
+        n = 3;
+        if (std.meta.eql(list[2], list[0])) {
+            n = 2;
+            if (std.meta.eql(list[1], list[0])) n = 1;
+        }
+    }
+    for (list[0..n], 0..) |v, i| {
+        if (i > 0) try out.writeByte(' ');
+        try item(out, v);
+    }
+}
+
+fn slicePart(out: *Writer, v: css.NumberPercentage) Error!void {
+    try number(out, v.value);
+    if (v.percent) try out.writeByte('%');
+}
+
+fn widthPart(out: *Writer, v: css.BorderImageWidth) Error!void {
+    switch (v.kind) {
+        .number => try number(out, v.number),
+        .auto => try out.writeAll("auto"),
+        .length_percentage => try lengthPercentage(out, v.value),
+    }
+}
+
+fn outsetPart(out: *Writer, v: css.NumberLength) Error!void {
+    if (v.length) return px(out, v.value);
+    try number(out, v.value);
+}
+
+fn borderImageSource(out: *Writer, style: *const css.Style) Error!Written {
+    try imageText(out, style.effects.border_image.source);
+    return .written;
+}
+
+fn borderImageSlice(out: *Writer, style: *const css.Style) Error!Written {
+    try fewestOf(css.NumberPercentage, out, style.effects.border_image.slice, slicePart);
+    if (style.effects.border_image.fill) try out.writeAll(" fill");
+    return .written;
+}
+
+fn borderImageWidth(out: *Writer, style: *const css.Style) Error!Written {
+    try fewestOf(css.BorderImageWidth, out, style.effects.border_image.width, widthPart);
+    return .written;
+}
+
+fn borderImageOutset(out: *Writer, style: *const css.Style) Error!Written {
+    try fewestOf(css.NumberLength, out, style.effects.border_image.outset, outsetPart);
+    return .written;
+}
+
+fn borderImageRepeat(out: *Writer, style: *const css.Style) Error!Written {
+    const r = style.effects.border_image.repeat;
+    try keyword(out, r[0]);
+    if (r[1] != r[0]) {
+        try out.writeByte(' ');
+        try keyword(out, r[1]);
+    }
+    return .written;
+}
+
+fn pairText(out: *Writer, pair: css.LengthPair) Error!void {
+    try positionText(out, .{ pair.x, pair.y });
+}
+
+fn objectPosition(out: *Writer, style: *const css.Style) Error!Written {
+    try pairText(out, style.effects.object_position);
+    return .written;
+}
+
+fn imageOrientation(out: *Writer, style: *const css.Style) Error!Written {
+    try out.writeAll(if (style.effects.image_orientation_none) "none" else "from-image");
+    return .written;
+}
+
+fn backdropFilter(out: *Writer, style: *const css.Style) Error!Written {
+    return filterText(out, style.effects.backdrop_filter_count, style.effects.backdrop_filters);
+}
+
+fn clipPath(out: *Writer, style: *const css.Style) Error!Written {
+    const clip = style.effects.clip_path;
+    switch (clip.kind) {
+        .none => {
+            if (style.box.clip_path) |a| try serialize.url(out, std.mem.span(a)) else try out.writeAll("none");
+            return .written;
+        },
+        .url => try serialize.url(out, std.mem.span(clip.url orelse "")),
+        .box => try keyword(out, clip.box),
+        .shape => {
+            try shapeText(out, clip.shape);
+            if (clip.box_given and clip.box != .border_box) {
+                try out.writeByte(' ');
+                try keyword(out, clip.box);
+            }
+        },
+    }
+    return .written;
+}
+
+fn maskImages(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.effects.mask_image_count == 0) return urlOrNone(out, style.box.mask_image);
+    return effectsList(css.Image, "mask_image_count", "mask_images", "none", imageText)(out, style);
+}
+
+fn translate(out: *Writer, style: *const css.Style) Error!Written {
+    const t = style.effects.translate;
+    if (t.none) {
+        try out.writeAll("none");
+        return .written;
+    }
+    try lengthPercentage(out, t.x);
+    const y_zero = t.y.kind == .length and t.y.px == 0;
+    if (t.z != 0 or !y_zero) {
+        try out.writeByte(' ');
+        try lengthPercentage(out, t.y);
+    }
+    if (t.z != 0) {
+        try out.writeByte(' ');
+        try px(out, t.z);
+    }
+    return .written;
+}
+
+fn rotate(out: *Writer, style: *const css.Style) Error!Written {
+    const r = style.effects.rotate;
+    if (r.none) {
+        try out.writeAll("none");
+        return .written;
+    }
+    const a = r.axis;
+    var angle = r.angle;
+    if (a[0] == 0 and a[1] == 0 and a[2] != 0) {
+        if (a[2] < 0) angle = -angle;
+    } else if (a[1] == 0 and a[2] == 0 and a[0] != 0) {
+        try out.writeAll("x ");
+        if (a[0] < 0) angle = -angle;
+    } else if (a[0] == 0 and a[2] == 0 and a[1] != 0) {
+        try out.writeAll("y ");
+        if (a[1] < 0) angle = -angle;
+    } else {
+        for (a) |v| {
+            try number(out, v);
+            try out.writeByte(' ');
+        }
+    }
+    try number(out, angle);
+    try out.writeAll("deg");
+    return .written;
+}
+
+fn scale(out: *Writer, style: *const css.Style) Error!Written {
+    const sc = style.effects.scale;
+    if (sc.none) {
+        try out.writeAll("none");
+        return .written;
+    }
+    const f = sc.factors;
+    const n: usize = if (f[2] != 1) 3 else if (f[1] != f[0]) 2 else 1;
+    for (f[0..n], 0..) |v, i| {
+        if (i > 0) try out.writeByte(' ');
+        try number(out, v);
+    }
+    return .written;
+}
+
+fn offsetPath(out: *Writer, style: *const css.Style) Error!Written {
+    const path = style.effects.offset_path;
+    switch (path.kind) {
+        .none => try out.writeAll("none"),
+        .url => try serialize.url(out, std.mem.span(path.url orelse "")),
+        .box => try keyword(out, path.box),
+        .ray => {
+            try out.writeAll("ray(");
+            try number(out, path.ray_angle);
+            try out.writeAll("deg");
+            if (path.ray_size != .closest_side) {
+                try out.writeByte(' ');
+                try keyword(out, path.ray_size);
+            }
+            if (path.ray_contain) try out.writeAll(" contain");
+            if (path.ray_at_given) {
+                try out.writeAll(" at ");
+                try positionText(out, path.ray_at);
+            }
+            try out.writeByte(')');
+        },
+        .shape => try shapeText(out, path.shape),
+    }
+    if (path.kind != .box and path.kind != .none and path.box_given and path.box != .border_box) {
+        try out.writeByte(' ');
+        try keyword(out, path.box);
+    }
+    return .written;
+}
+
+fn offsetPlace(out: *Writer, place: css.OffsetPlace) Error!Written {
+    switch (place.kind) {
+        .normal, .auto => try keyword(out, place.kind),
+        .position => try positionText(out, .{ place.x, place.y }),
+    }
+    return .written;
+}
+
+fn offsetPosition(out: *Writer, style: *const css.Style) Error!Written {
+    return offsetPlace(out, style.effects.offset_position);
+}
+
+fn offsetAnchor(out: *Writer, style: *const css.Style) Error!Written {
+    return offsetPlace(out, style.effects.offset_anchor);
+}
+
+fn offsetRotate(out: *Writer, style: *const css.Style) Error!Written {
+    const fx = style.effects;
+    if (fx.offset_rotate_auto) {
+        try out.writeAll("auto");
+        if (fx.offset_rotate == 0) return .written;
+        try out.writeByte(' ');
+    }
+    try number(out, fx.offset_rotate);
+    try out.writeAll("deg");
+    return .written;
+}
+
+fn objectFit(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.effects.object_fit == .cover_scale_down) {
+        try out.writeAll("cover scale-down");
+    } else try keyword(out, style.effects.object_fit);
+    return .written;
+}
+
+fn outlineOffset(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.effects.outline_offset_inset) {
+        try out.writeAll("inset");
+    } else try px(out, style.effects.outline_offset);
     return .written;
 }
 
@@ -1234,7 +1732,7 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     // Lists.
     .{ "list-style-type", &listStyleType },
     .{ "list-style-position", keywordOf("list", "list_style_position") },
-    .{ "list-style-image", urlOf("list", "list_style_image") },
+    .{ "list-style-image", &listStyleImage },
     // SVG's painting.
     .{ "fill", paintOf("fill") },
     .{ "fill-opacity", numberOf("painting", "fill_opacity") },
@@ -1284,8 +1782,8 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "transform", &transform },
     .{ "transform-origin", &transformOrigin },
     .{ "filter", &filter },
-    .{ "clip-path", urlOf("box", "clip_path") },
-    .{ "mask-image", urlOf("box", "mask_image") },
+    .{ "clip-path", &clipPath },
+    .{ "mask-image", &maskImages },
     .{ "mask-type", keywordOf("box", "mask_type") },
     .{ "view-transition-name", identsOf("view_transition_name") },
     .{ "view-transition-class", identsOf("view_transition_class") },
@@ -1321,14 +1819,14 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "left", insetOf(3) },
     // The background.
     .{ "background-color", colourOf("background", "color") },
-    .{ "background-image", backgroundList(css.BackgroundImage, "image_count", "images", "none", backgroundImage) },
+    .{ "background-image", &backgroundImages },
     .{ "background-position-x", backgroundList(css.LengthPercentage, "position_x_count", "positions_x", "0%", lengthPercentage) },
     .{ "background-position-y", backgroundList(css.LengthPercentage, "position_y_count", "positions_y", "0%", lengthPercentage) },
     .{ "background-size", backgroundList(css.BackgroundSize, "size_count", "sizes", "auto", backgroundSize) },
     .{ "background-repeat", backgroundList(css.BackgroundRepeat, "repeat_count", "repeats", "repeat", backgroundRepeat) },
     .{ "background-attachment", backgroundList(css.Attachment, "attachment_count", "attachments", "scroll", attachmentWord) },
     .{ "background-origin", backgroundList(css.VisualBox, "origin_count", "origins", "padding-box", boxWord) },
-    .{ "background-clip", backgroundList(css.VisualBox, "clip_count", "clips", "border-box", boxWord) },
+    .{ "background-clip", &backgroundClips },
     // SVG's shapes.
     .{ "stop-color", colourOf("shape", "stop_color") },
     .{ "stop-opacity", numberOf("shape", "stop_opacity") },
@@ -1381,6 +1879,42 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "shape-outside", &shapeOutside },
     .{ "shape-margin", lpOf("layout", "shape_margin") },
     .{ "shape-image-threshold", numberOf("layout", "shape_image_threshold") },
+    // Pictures and paint (1.9).
+    .{ "background-blend-mode", effectsList(css.BlendMode, "background_blend_mode_count", "background_blend_modes", "normal", keywordItem(css.BlendMode)) },
+    .{ "box-shadow", effectsList(css.Shadow, "box_shadow_count", "box_shadows", "none", boxShadow) },
+    .{ "text-shadow", effectsList(css.Shadow, "text_shadow_count", "text_shadows", "none", textShadow) },
+    .{ "outline-color", &outlineColor },
+    .{ "outline-style", keywordOf("effects", "outline_style") },
+    .{ "outline-width", pxOfEffects("outline_width") },
+    .{ "outline-offset", &outlineOffset },
+    .{ "border-image-source", &borderImageSource },
+    .{ "border-image-slice", &borderImageSlice },
+    .{ "border-image-width", &borderImageWidth },
+    .{ "border-image-outset", &borderImageOutset },
+    .{ "border-image-repeat", &borderImageRepeat },
+    .{ "object-fit", &objectFit },
+    .{ "object-position", &objectPosition },
+    .{ "image-orientation", &imageOrientation },
+    .{ "backdrop-filter", &backdropFilter },
+    .{ "mask-mode", effectsList(css.MaskMode, "mask_mode_count", "mask_modes", "match-source", keywordItem(css.MaskMode)) },
+    .{ "mask-repeat", effectsList(css.BackgroundRepeat, "mask_repeat_count", "mask_repeats", "repeat", backgroundRepeat) },
+    .{ "mask-position", effectsList(css.LengthPair, "mask_position_count", "mask_positions", "0% 0%", pairText) },
+    .{ "mask-clip", effectsList(css.GeometryBox, "mask_clip_count", "mask_clips", "border-box", keywordItem(css.GeometryBox)) },
+    .{ "mask-origin", effectsList(css.GeometryBox, "mask_origin_count", "mask_origins", "border-box", keywordItem(css.GeometryBox)) },
+    .{ "mask-size", effectsList(css.BackgroundSize, "mask_size_count", "mask_sizes", "auto", backgroundSize) },
+    .{ "mask-composite", effectsList(css.MaskComposite, "mask_composite_count", "mask_composites", "add", keywordItem(css.MaskComposite)) },
+    .{ "translate", &translate },
+    .{ "rotate", &rotate },
+    .{ "scale", &scale },
+    .{ "transform-box", keywordOf("effects", "transform_box") },
+    .{ "offset-path", &offsetPath },
+    .{ "offset-distance", lpOf("effects", "offset_distance") },
+    .{ "offset-position", &offsetPosition },
+    .{ "offset-anchor", &offsetAnchor },
+    .{ "offset-rotate", &offsetRotate },
+    .{ "-webkit-text-stroke-width", pxOfEffects("text_stroke_width") },
+    .{ "-webkit-text-stroke-color", colourOf("effects", "text_stroke_color") },
+    .{ "-webkit-text-fill-color", colourOf("effects", "text_fill_color") },
 });
 
 comptime {

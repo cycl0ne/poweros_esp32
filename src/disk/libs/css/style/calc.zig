@@ -812,6 +812,24 @@ fn simplifyProduct(to: *Tree, memory: Memory, children: []const u32) Fail!u32 {
         out[m] = kid;
         m += 1;
     }
+    // A number and one value among what is not known (`sibling-index()`):
+    // the number multiplied into the value, as browsers do.
+    if (number_at) |at| {
+        var value_at: ?usize = null;
+        var values: usize = 0;
+        for (out[0..m], 0..) |kid, i| {
+            if (to.node(kid).isValue() and !to.node(kid).isNumber()) {
+                value_at = i;
+                values += 1;
+            }
+        }
+        if (values == 1 and m > 2) {
+            const v = to.node(out[value_at.?]);
+            out[value_at.?] = try to.value(memory, v.number * to.node(out[at]).number, v.unit);
+            std.mem.copyForwards(u32, out[at .. m - 1], out[at + 1 .. m]);
+            m -= 1;
+        }
+    }
     const factors = out[0..m];
     if (factors.len == 1) return factors[0];
     // A number times a sum of values: the sum, each value multiplied.

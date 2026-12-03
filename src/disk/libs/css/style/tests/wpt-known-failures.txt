@@ -15,7 +15,8 @@
 # "not every browser": what not every browser has (web-features'
 # Baseline, the plan's §7), which css.library leaves until they do. And
 # one the tests ask of no browser: the round trip of a value its own
-# function clamps.
+# function clamps; and where two of the tests disagree, the one
+# css.library follows named.
 
 # Row 16, three dimensions: `transform` takes the two-dimensional
 # functions (E24), the others come with the row.
@@ -23,18 +24,21 @@ css/css-transforms/parsing/transform-valid.html	scalez(	row 16: transform's thre
 css/css-transforms/parsing/transform-valid.html	scale3d(	row 16: transform's three-dimensional functions
 css/css-transforms/parsing/transform-valid.html	perspective(	row 16: transform's three-dimensional functions
 
-# Row 8, pictures and paint: clip-path's shapes and boxes, the mask
-# properties and their shorthand, and gradients as pictures. Row 1
-# reads `clip-path` and `mask` as svg.datatype takes them, none or a url.
-css/css-masking/parsing/clip-path-valid.html	*	row 8: clip-path's shapes and boxes
-css/css-masking/parsing/clip-path-shape-parsing.html	*	row 8: clip-path's shape()
-css/css-masking/parsing/clip-path-half-border-box-valid.html	*	row 8: clip-path's boxes
-css/css-masking/parsing/mask-valid.sub.html	*	row 8: the mask shorthand in full
-css/css-lists/parsing/list-style-valid.html	gradient(	row 8: gradients as pictures
-css/css-lists/parsing/list-style-image-valid.html	gradient(	row 8: gradients as pictures
-css/css-backgrounds/parsing/background-image-valid.html	gradient(	row 8: gradients as pictures
-css/css-backgrounds/parsing/background-image-valid.html	light-dark(	row 8: light-dark() pictures
-css/css-backgrounds/parsing/background-clip-valid.html	"text"	row 8: a background clipped to the text
+# Row 8, pictures and paint (css.library 1.9): path()'s data is kept as
+# it is written, neither checked nor normalized as it is read - as for
+# shape-outside since row 6 -, and ellipse() takes two radii or none.
+css/css-masking/parsing/clip-path-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/css-shapes/shape-functions/path-function-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/css-shapes/shape-functions/path-function-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/motion/parsing/offset-parsing-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/motion/parsing/offset-path-parsing-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/motion/parsing/offset-path-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/css-masking/parsing/clip-path-invalid.html	path(	row 6: path()'s data checked as it is read
+css/css-shapes/shape-functions/path-function-invalid.html	path(	row 6: path()'s data checked as it is read
+css/motion/parsing/offset-path-parsing-invalid.html	path(	row 6: path()'s data checked as it is read
+css/css-masking/parsing/clip-path-valid.html	"ellipse(3%	the tests disagree: ellipse() of one radius, invalid in css-shapes/shape-functions/ellipse-function-invalid.html
+css/css-masking/parsing/clip-path-valid.html	"ellipse(closest-side)"	the tests disagree: ellipse() of one radius, invalid in css-shapes/shape-functions/ellipse-function-invalid.html
+css/css-masking/parsing/clip-path-valid.html	"ellipse(farthest-side at	the tests disagree: ellipse() of one radius, invalid in css-shapes/shape-functions/ellipse-function-invalid.html
 
 # Not every browser.
 css/css-values/random-serialize.tentative.html	*	not every browser: random()
@@ -50,6 +54,10 @@ css/css-fonts/parsing/font-synthesis-style-valid.html	oblique-only	not every bro
 css/css-display/parsing/tentative/display-valid.html	grid-lanes	not every browser: display: grid-lanes (masonry)
 css/css-color/parsing/opacity-auto-valid.tentative.html	auto	not every browser: opacity: auto
 css/css-backgrounds/parsing/background-image-valid.html	cross-fade(	not every browser: cross-fade()
+css/css-images/parsing/image-function-valid.html	cross-fade(	not every browser: cross-fade()
+css/css-images/parsing/image-function-valid.html	image(url(	not every browser: image() of a picture
+css/css-masking/parsing/clip-path-half-border-box-valid.html	*	not every browser: half-border-box
+css/css-borders/border-width-hairline.html	*	not every browser: hairline
 css/css-backgrounds/parsing/background-clip-valid.html	border-area	not every browser: background-clip: border-area
 css/css-backgrounds/parsing/background-position-x-valid.html	x-start	not every browser: background-position-x's x-start and x-end
 css/css-backgrounds/parsing/background-position-x-valid.html	x-end	not every browser: background-position-x's x-start and x-end
@@ -63,16 +71,8 @@ css/selectors/parsing/parse-class-prefix.tentative.html	*	not every browser: cla
 css/selectors/parsing/parse-has-class-prefix.tentative.html	*	not every browser: class prefix selectors (.foo-*), a proposal
 css/selectors/parsing/parse-has-slotted.tentative.html	*	not every browser: :has-slotted()
 
-# Row 8, pictures and paint, in the computed values: gradients as pictures,
-# clip-path's shapes and boxes, the mask properties.
-css/css-content/parsing/content-computed.html	gradient(	row 8: gradients as pictures
-css/css-lists/parsing/list-style-image-computed.sub.html	gradient(	row 8: gradients as pictures
-css/css-backgrounds/parsing/background-image-computed.sub.html	gradient(	row 8: gradients as pictures
-css/css-backgrounds/parsing/background-image-computed.sub.html	light-dark(	row 8: light-dark() pictures
-css/css-backgrounds/parsing/background-clip-computed.html	"text"	row 8: a background clipped to the text
-css/css-masking/parsing/clip-path-computed.html	*	row 8: clip-path's shapes and boxes
-css/css-masking/parsing/mask-computed.html	*	row 8: the mask shorthand in full
-css/css-masking/parsing/mask-image-computed.html	*	row 8: mask-image's pictures and gradients
+# Not every browser, pictures in the computed values.
+css/css-images/cross-fade-computed-value.html	*	not every browser: cross-fade()
 
 # Row 11, fonts in full: from-font is the first available font's own
 # metric, and the test's font comes by @font-face.
@@ -94,6 +94,8 @@ css/css-lists/parsing/counter-reset-computed.html	cqw	row 13: container units
 css/css-lists/parsing/counter-set-computed.html	cqw	row 13: container units
 css/css-text/parsing/tab-size-computed.html	cqw	row 13: container units
 css/filter-effects/parsing/filter-computed.html	cqw	row 13: container units
+css/css-borders/parsing/border-image-outset-computed.html	cqw	row 13: container units
+css/css-borders/parsing/border-image-slice-computed.html	cqw	row 13: container units
 
 # Row 6, overflow and scroll bars: the root's `overflow: scroll` gives the
 # viewport scroll bars, and the viewport units are of what they leave -
@@ -141,17 +143,9 @@ css/css-values/using-font-relative-units-in-font-properties.html	ident(	not ever
 # gives cannot read back as itself.
 css/css-color/parsing/color-computed-powerless.html	computed again	a round trip CSS Color 4 does not allow: lch()'s and oklch()'s L clamped at parse
 
-# Rows 6 and 8, fetched with the layout's reftests (2026-12-03): the
-# two values of `overflow` computed together, and the basic shapes of
-# `shape-outside` and `clip-path` - `path()`, `shape()`, `rect()`,
-# `xywh()` -, which the rows bring.
+# Row 6, fetched with the layout's reftests (2026-12-03): the two
+# values of `overflow` computed together.
 css/css-overflow/parsing/overflow-computed.html	computed("overflow",	row 6: overflow's two values computed together
-css/css-shapes/shape-functions/path-function-computed.html	*	row 6: shape-outside's and clip-path's basic shapes
-css/css-shapes/shape-functions/path-function-valid.html	*	row 6: shape-outside's and clip-path's basic shapes
-css/css-shapes/shape-functions/rect-function-computed.html	*	row 6: shape-outside's and clip-path's basic shapes
-css/css-shapes/shape-functions/rect-function-valid.html	*	row 6: shape-outside's and clip-path's basic shapes
-css/css-shapes/shape-functions/shape-function-computed.html	*	row 6: shape-outside's and clip-path's basic shapes
-css/css-shapes/shape-functions/shape-function-valid.html	*	row 6: shape-outside's and clip-path's basic shapes
 
 # Not every browser: the scroll buttons of CSS Overflow 5.
 css/css-overflow/parsing/scroll-buttons-valid.html	*	not every browser: ::scroll-button()
@@ -163,7 +157,6 @@ css/css-flexbox/balance/flex-wrap-computed.html	*	not every browser: flex-wrap: 
 css/css-flexbox/balance/flex-wrap-valid.html	*	not every browser: flex-wrap: balance
 css/css-flexbox/parsing/flex-basis-stretch-function.html	stretch(	not every browser: stretch()
 css/css-shapes/parsing/shape-outside-half-border-box-valid.html	*	not every browser: half-border-box
-css/css-shapes/shape-outside/values/shape-outside-gradient-computed.html	*	row 8: gradients as pictures
 css/css-shapes/parsing/shape-outside-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
 css/css-shapes/parsing/shape-outside-path-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
 css/css-shapes/parsing/shape-outside-path-invalid.html	path(	row 6: path()'s data checked as it is read

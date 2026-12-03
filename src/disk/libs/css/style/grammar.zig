@@ -80,7 +80,8 @@ pub const Basic = enum(u8) {
     colour,
     string,
     url,
-    image,
+    /// An angle or a percentage (of a turn): a conic gradient's stops.
+    angle_percentage,
     custom_ident,
     dashed_ident,
     ident,
@@ -91,12 +92,12 @@ pub const Basic = enum(u8) {
 };
 
 const basic_names = std.StaticStringMap(Basic).initComptime(.{
-    .{ "length", .length },             .{ "percentage", .percentage }, .{ "length-percentage", .length_percentage },
-    .{ "number", .number },             .{ "integer", .integer },       .{ "angle", .angle },
-    .{ "time", .time },                 .{ "frequency", .frequency },   .{ "resolution", .resolution },
-    .{ "flex", .flex },                 .{ "color", .colour },          .{ "string", .string },
-    .{ "url", .url },                   .{ "image", .image },           .{ "custom-ident", .custom_ident },
-    .{ "dashed-ident", .dashed_ident }, .{ "ident", .ident },           .{ "family-name", .family_name },
+    .{ "length", .length },             .{ "percentage", .percentage },             .{ "length-percentage", .length_percentage },
+    .{ "number", .number },             .{ "integer", .integer },                   .{ "angle", .angle },
+    .{ "time", .time },                 .{ "frequency", .frequency },               .{ "resolution", .resolution },
+    .{ "flex", .flex },                 .{ "color", .colour },                      .{ "string", .string },
+    .{ "url", .url },                   .{ "angle-percentage", .angle_percentage }, .{ "custom-ident", .custom_ident },
+    .{ "dashed-ident", .dashed_ident }, .{ "ident", .ident },                       .{ "family-name", .family_name },
     .{ "opentype-tag", .opentype_tag },
 });
 
@@ -463,6 +464,9 @@ pub const Matcher = struct {
         /// A close frame that also checks that the function's arguments
         /// were all read.
         function: bool = false,
+        /// For a group, where the part just matched began: a part that
+        /// read nothing is no part (a `?` one is left out instead).
+        part_from: ?u32 = null,
     };
 
     fn skipSpace(m: *const Matcher, at: u32, end: u32) u32 {
@@ -490,7 +494,12 @@ pub const Matcher = struct {
                 const next = Frame{ .kind = .sequence, .node = frame.node, .next = frame.next, .index = frame.index + 1 };
                 return m.run(&kids[frame.index], at, end, &next);
             },
-            .any_order, .all_order => return m.group(frame.node, frame.kind, frame.index, frame.mark, at, end, frame.next),
+            .any_order, .all_order => {
+                if (frame.part_from) |from| {
+                    if (m.skipSpace(at, end) == from) return false;
+                }
+                return m.group(frame.node, frame.kind, frame.index, frame.mark, at, end, frame.next);
+            },
             .close => {
                 const items = m.store.matches.items();
                 items[frame.mark].inner = @intCast(m.store.matches.len - frame.mark - 1);
@@ -584,13 +593,18 @@ pub const Matcher = struct {
             if (used & bit != 0) continue;
             const start = m.skipSpace(at, end);
             const part_mark = try m.record(.{ .node = kid, .role = .part, .start = start, .end = start, .payload = @intCast(i) });
-            const after_group = Frame{ .kind = kind, .node = node, .next = k, .index = used | bit, .mark = group_mark };
+            const after_group = Frame{ .kind = kind, .node = node, .next = k, .index = used | bit, .mark = group_mark, .part_from = start };
             const after_part = Frame{ .kind = .close, .node = kid, .next = &after_group, .mark = part_mark };
             if (try m.run(kid, at, end, &after_part)) return true;
             m.store.matches.len = mark;
         }
         const all: u32 = (@as(u32, 1) << @intCast(node.kids.len)) - 1;
-        const enough = if (kind == .any_order) used != 0 else used == all;
+        // A `&&` group's parts that may be empty need not be there.
+        var may_lack: u32 = 0;
+        if (kind == .all_order) for (node.kids, 0..) |*kid, i| {
+            if (m.mayBeEmpty(kid, 0)) may_lack |= @as(u32, 1) << @intCast(i);
+        };
+        const enough = if (kind == .any_order) used != 0 else used | may_lack == all;
         if (!enough) return false;
         const items = m.store.matches.items();
         items[group_mark].inner = @intCast(m.store.matches.len - group_mark - 1);
@@ -600,10 +614,35 @@ pub const Matcher = struct {
         return false;
     }
 
+    /// Whether a node matches nothing too (`<color>?`).
+    fn mayBeEmpty(m: *const Matcher, node: *const Node, depth: u32) bool {
+        if (depth > 16) return false;
+        return switch (node.kind) {
+            .repeat => node.min == 0 or m.mayBeEmpty(&node.kids[0], depth + 1),
+            .sequence, .all_order => for (node.kids) |*kid| {
+                if (!m.mayBeEmpty(kid, depth + 1)) break false;
+            } else true,
+            .one_of => for (node.kids) |*kid| {
+                if (m.mayBeEmpty(kid, depth + 1)) break true;
+            } else false,
+            .named => if (m.lookup.named(node.text)) |target| m.mayBeEmpty(target, depth + 1) else false,
+            .property => if (m.lookup.property(node.text)) |target| m.mayBeEmpty(target, depth + 1) else false,
+            else => false,
+        };
+    }
+
     /// A repetition: as many as match one after another, then fewer while
     /// what follows does not match.
     fn repeat(m: *Matcher, node: *const Node, at: u32, end: u32, k: ?*const Frame) Error!bool {
         const kid = &node.kids[0];
+        if (node.max == 1 and !node.comma) {
+            // `?`: the part with what follows, each way it can match,
+            // then without it.
+            const mark = m.store.matches.len;
+            if (try m.run(kid, at, end, k)) return true;
+            m.store.matches.len = mark;
+            return node.min == 0 and try m.proceed(k, at, end);
+        }
         // The matches' length and the position after each count, for
         // the last counts reached: what falling back needs.
         const keep = 32;
@@ -676,7 +715,7 @@ pub const Matcher = struct {
         const items = m.values.items();
         const token = items[at];
         var match = Match{ .node = node, .role = .leaf, .start = at, .end = token.end };
-        if (token.kind == .function and node.basic != .colour and node.basic != .url and node.basic != .image and calc.isMathFunction(m.values.string(token.value))) {
+        if (token.kind == .function and node.basic != .colour and node.basic != .url and calc.isMathFunction(m.values.string(token.value))) {
             const want = wantOf(node.basic) orelse return null;
             const parsed = try calc.parse(&m.store.tree, m.memory, m.values, at, .{ .want = want }) orelse return null;
             match.payload = parsed.root;
@@ -712,7 +751,9 @@ pub const Matcher = struct {
                 for (text) |c| if (c < 0x20 or c > 0x7E) break :tag false;
                 break :tag true;
             },
-            .url, .image => urlAt(m.values, at),
+            .url => urlAt(m.values, at),
+            .angle_percentage => (token.kind == .dimension and isUnitOf(m.values, token, .angle) and inRange(node, canonical(m.values, token))) or
+                (token.kind == .percentage and inRange(node, token.number)),
             .custom_ident => token.kind == .ident and isCustomIdent(m.values.string(token.value), node.excluded),
             .dashed_ident => token.kind == .ident and syntax.isCustomName(m.values.string(token.value)),
             .ident => token.kind == .ident,
@@ -758,6 +799,7 @@ fn wantOf(b: Basic) ?Want {
         .number => Want.number,
         .integer => Want.integer_value,
         .angle => Want.angle,
+        .angle_percentage => Want.angle_percentage,
         .time => Want.time,
         .frequency => Want.frequency,
         .resolution => Want.resolution,
@@ -860,6 +902,12 @@ fn expectMatch(comptime grammar: []const u8, text: []const u8, expected: bool) !
 }
 
 test "values matched against CSS's notation" {
+    // A `?` part each way it matches (`circle || <length>` takes 10px,
+    // then what follows wants the second form), and a `&&` group's
+    // empty parts left out, in a list too.
+    try expectMatch("[ circle || <length> | ellipse || <length>{2} ]? , <color>", "10px 10px, red", true);
+    try expectMatch("[ <color>? && <length>{2} && inset? ]#", "4px 4px green, inset 1px 2px", true);
+    try expectMatch("[ <color>? && <length>{2} && inset? ]#", "green inset", false);
     try expectMatch("<length-percentage [0,∞]> | auto", "10px", true);
     try expectMatch("<length-percentage [0,∞]> | auto", "-10px", false);
     try expectMatch("<length-percentage [0,∞]> | auto", "calc(-10px)", true);

@@ -26,7 +26,10 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # html.library 1.0: the parser's tree construction tests. Rows 4 to 7,
 # the layout: the reftests of the directories their checks name, which
 # tools/htmlcompare draws (`zig build wpt-reftests`), with the fonts -
-# Ahem -, the pictures and the references they share.
+# Ahem -, the pictures and the references they share. Row 8, pictures
+# and paint: the parsing tests and reftests of backgrounds and borders,
+# pictures and gradients, masks and clips, filters, blending, 2D
+# transforms, outlines and motion paths.
 paths="
 /LICENSE.md
 /css/support/
@@ -52,13 +55,7 @@ paths="
 /css/css-display/parsing/
 /css/css-inline/parsing/
 /css/css-writing-modes/parsing/
-/css/css-backgrounds/parsing/
 /css/css-position/parsing/
-/css/css-masking/parsing/
-/css/filter-effects/parsing/
-/css/compositing/parsing/
-/css/css-transforms/parsing/
-/css/css-ui/parsing/
 /svg/painting/parsing/
 /svg/pservers/parsing/
 /svg/styling/
@@ -99,6 +96,15 @@ paths="
 /css/css-overflow/
 /css/css-scrollbars/
 /css/css-flexbox/
+/css/css-backgrounds/
+/css/css-borders/
+/css/css-images/
+/css/css-masking/
+/css/filter-effects/
+/css/compositing/
+/css/css-transforms/
+/css/css-ui/
+/css/motion/
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

@@ -27,6 +27,7 @@ const Unit = values_module.Unit;
 const colour = @import("colour.zig");
 const intern = @import("intern.zig");
 const serialize = @import("serialize.zig");
+const effects = @import("effects.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -112,6 +113,18 @@ pub const Kept = struct {
     attachments: intern.Lists(css.Attachment) = .{},
     visual_boxes: intern.Lists(css.VisualBox) = .{},
     shape_commands: intern.Lists(css.ShapeCommand) = .{},
+    // The effects group's (1.9).
+    images: intern.Lists(css.Image) = .{},
+    image_options: intern.Lists(css.ImageOption) = .{},
+    gradients: intern.Lists(css.Gradient) = .{},
+    colour_stops: intern.Lists(css.ColourStop) = .{},
+    shadows: intern.Lists(css.Shadow) = .{},
+    blend_modes: intern.Lists(css.BlendMode) = .{},
+    background_clips: intern.Lists(css.BackgroundClip) = .{},
+    geometry_boxes: intern.Lists(css.GeometryBox) = .{},
+    length_pairs: intern.Lists(css.LengthPair) = .{},
+    mask_modes: intern.Lists(css.MaskMode) = .{},
+    mask_composites: intern.Lists(css.MaskComposite) = .{},
 
     pub fn deinit(k: *Kept) void {
         k.strings.deinit(k.table);
@@ -125,8 +138,9 @@ pub const Kept = struct {
     }
 
     const list_fields = .{
-        "families",          "settings",         "lengths",            "counters",    "items",        "filters", "transforms", "texts", "custom_properties",
-        "background_images", "background_sizes", "background_repeats", "attachments", "visual_boxes", "shape_commands",
+        "families",          "settings",         "lengths",            "counters",         "items",          "filters",        "transforms", "texts",           "custom_properties",
+        "background_images", "background_sizes", "background_repeats", "attachments",      "visual_boxes",   "shape_commands", "images",     "image_options",   "gradients",
+        "colour_stops",      "shadows",          "blend_modes",        "background_clips", "geometry_boxes", "length_pairs",   "mask_modes", "mask_composites",
     };
 
     pub fn listOf(k: *Kept, comptime T: type) *intern.Lists(T) {
@@ -160,6 +174,7 @@ pub const Builder = struct {
     shape: css.Shape,
     generated: css.Generated,
     layout: css.Layout,
+    effects: css.Effects,
     /// The element's font's measures, asked of the hook when first
     /// needed.
     metrics: ?Metrics = null,
@@ -179,16 +194,16 @@ pub const Builder = struct {
             .shape = initial.shape,
             .generated = initial.generated,
             .layout = initial.layout,
+            .effects = initial.effects,
         };
         if (context.parent) |parent| {
             b.font = parent.font.*;
             b.text = parent.text.*;
             b.list = parent.list.*;
             b.painting = parent.painting.*;
-            // The layout group is not inherited, but some of its fields.
-            const from = std.mem.asBytes(parent.layout);
-            const to = std.mem.asBytes(&b.layout);
-            for (inherited_layout) |slot| @memcpy(to[slot.offset..][0..slot.size], from[slot.offset..][0..slot.size]);
+            // The layout and effects groups are not inherited, but some
+            // of their fields.
+            for (inherited_spans) |span| b.copyFrom(parent, span);
         } else {
             b.font.size = @floatCast(context.medium);
         }
@@ -287,7 +302,7 @@ pub const Builder = struct {
 
     /// What is left once every longhand is in: a border with no style
     /// has no width, and `currentcolor` is the element's colour.
-    pub fn finish(b: *Builder) void {
+    pub fn finish(b: *Builder) Error!void {
         for (0..4) |i| {
             if (b.edges.border_style[i] == .none or b.edges.border_style[i] == .hidden) b.edges.border_width[i] = 0;
         }
@@ -305,6 +320,12 @@ pub const Builder = struct {
         };
         resolveCurrent(&b.layout.scrollbar_thumb, current);
         resolveCurrent(&b.layout.scrollbar_track, current);
+        resolveCurrent(&b.effects.outline_color, current);
+        resolveCurrent(&b.effects.text_stroke_color, current);
+        resolveCurrent(&b.effects.text_fill_color, current);
+        try effects.resolveColours(css.Shadow, b, b.effects.box_shadow_count, &b.effects.box_shadows);
+        try effects.resolveColours(css.Shadow, b, b.effects.text_shadow_count, &b.effects.text_shadows);
+        try effects.resolveColours(css.Filter, b, b.effects.backdrop_filter_count, &b.effects.backdrop_filters);
         b.settleLayout();
     }
 
@@ -424,7 +445,7 @@ fn lineHeightOf(font: *const css.Font) f64 {
     };
 }
 
-fn resolveCurrent(c: *css.Colour, current: css.Colour) void {
+pub fn resolveCurrent(c: *css.Colour, current: css.Colour) void {
     if (!c.current) return;
     c.argb = current.argb;
     c.c = current.c;
@@ -436,11 +457,11 @@ fn resolveCurrent(c: *css.Colour, current: css.Colour) void {
 
 // --- the slots ----------------------------------------------------------------------
 
-pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout };
+pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects };
 
-const Handler = *const fn (b: *Builder, source: Source) Error!void;
+pub const Handler = *const fn (b: *Builder, source: Source) Error!void;
 
-const Slot = struct {
+pub const Slot = struct {
     group: Group,
     offset: u16,
     size: u16,
@@ -462,22 +483,32 @@ fn GroupType(comptime group: Group) type {
 }
 
 /// The bytes of fields `first` to `last` of a group.
-fn fields(comptime group: Group, comptime first: []const u8, comptime last: []const u8, handler: Handler) Slot {
+pub fn fields(comptime group: Group, comptime first: []const u8, comptime last: []const u8, handler: Handler) Slot {
     const G = GroupType(group);
     const start = @offsetOf(G, first);
     const end = @offsetOf(G, last) + @sizeOf(@FieldType(G, last));
     return .{ .group = group, .offset = start, .size = end - start, .handler = handler };
 }
 
-fn field(comptime group: Group, comptime name: []const u8, handler: Handler) Slot {
+pub fn field(comptime group: Group, comptime name: []const u8, handler: Handler) Slot {
     return fields(group, name, name, handler);
 }
 
 /// A field, and one of another group the value goes into as well.
-fn fieldAnd(comptime group: Group, comptime name: []const u8, comptime other: Group, comptime other_name: []const u8, handler: Handler) Slot {
+pub fn fieldAnd(comptime group: Group, comptime name: []const u8, comptime other: Group, comptime other_name: []const u8, handler: Handler) Slot {
     var slot = field(group, name, handler);
     const G = GroupType(other);
     slot.also = .{ .group = other, .offset = @offsetOf(G, other_name), .size = @sizeOf(@FieldType(G, other_name)) };
+    return slot;
+}
+
+/// Fields `first` to `last` of a group, and `other_first` to
+/// `other_last` of another the value goes into as well.
+pub fn fieldsAnd(comptime group: Group, comptime first: []const u8, comptime last: []const u8, comptime other: Group, comptime other_first: []const u8, comptime other_last: []const u8, handler: Handler) Slot {
+    var slot = fields(group, first, last, handler);
+    const G = GroupType(other);
+    const start = @offsetOf(G, other_first);
+    slot.also = .{ .group = other, .offset = start, .size = @offsetOf(G, other_last) + @sizeOf(@FieldType(G, other_last)) - start };
     return slot;
 }
 
@@ -489,7 +520,7 @@ fn side(comptime group: Group, comptime name: []const u8, comptime index: usize,
 }
 
 /// A keyword into an enum field: its words with `-` as `_`.
-fn keywordInto(comptime group: Group, comptime name: []const u8) Slot {
+pub fn keywordInto(comptime group: Group, comptime name: []const u8) Slot {
     return field(group, name, struct {
         fn f(b: *Builder, s: Source) Error!void {
             const T = @FieldType(GroupType(group), name);
@@ -596,7 +627,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     // Lists.
     .{ "list-style-type", field(.list, "list_style_type", listStyleType) },
     .{ "list-style-position", keywordInto(.list, "list_style_position") },
-    .{ "list-style-image", field(.list, "list_style_image", urlInto(.list, "list_style_image")) },
+    .{ "list-style-image", fieldAnd(.list, "list_style_image", .effects, "list_style_image", effects.listStyleImage) },
     // SVG's painting.
     .{ "fill", field(.painting, "fill", paintInto("fill")) },
     .{ "fill-opacity", field(.painting, "fill_opacity", opacityInto(.painting, "fill_opacity")) },
@@ -646,8 +677,8 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "transform", fields(.box, "transform_count", "transforms", transformList) },
     .{ "transform-origin", field(.box, "transform_origin", transformOrigin) },
     .{ "filter", fields(.box, "filter_count", "filters", filter) },
-    .{ "clip-path", field(.box, "clip_path", urlInto(.box, "clip_path")) },
-    .{ "mask-image", field(.box, "mask_image", urlInto(.box, "mask_image")) },
+    .{ "clip-path", fieldAnd(.box, "clip_path", .effects, "clip_path", effects.clipPath) },
+    .{ "mask-image", fieldsAnd(.box, "mask_image", "mask_image", .effects, "mask_image_count", "mask_images", effects.maskImages) },
     .{ "mask-type", keywordInto(.box, "mask_type") },
     .{ "view-transition-name", field(.box, "view_transition_name", identInto(.box, "view_transition_name")) },
     .{ "view-transition-class", field(.box, "view_transition_class", identInto(.box, "view_transition_class")) },
@@ -683,14 +714,14 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "left", sideHandler(.position, "inset", 3, .size) },
     // The background.
     .{ "background-color", field(.background, "color", colourInto(.background, "color")) },
-    .{ "background-image", fields(.background, "image_count", "images", backgroundImages) },
+    .{ "background-image", fieldsAnd(.background, "image_count", "images", .effects, "background_image_count", "background_images", backgroundImages) },
     .{ "background-position-x", fields(.background, "position_x_count", "positions_x", backgroundPositions(false)) },
     .{ "background-position-y", fields(.background, "position_y_count", "positions_y", backgroundPositions(true)) },
     .{ "background-size", fields(.background, "size_count", "sizes", backgroundSizes) },
     .{ "background-repeat", fields(.background, "repeat_count", "repeats", backgroundRepeats) },
     .{ "background-attachment", fields(.background, "attachment_count", "attachments", keywordList(css.Attachment, "attachment_count", "attachments", .scroll)) },
     .{ "background-origin", fields(.background, "origin_count", "origins", keywordList(css.VisualBox, "origin_count", "origins", .padding_box)) },
-    .{ "background-clip", fields(.background, "clip_count", "clips", keywordList(css.VisualBox, "clip_count", "clips", .border_box)) },
+    .{ "background-clip", fieldsAnd(.background, "clip_count", "clips", .effects, "background_clip_count", "background_clips", effects.backgroundClips) },
     // SVG's shapes.
     .{ "stop-color", field(.shape, "stop_color", colourInto(.shape, "stop_color")) },
     .{ "stop-opacity", field(.shape, "stop_opacity", opacityInto(.shape, "stop_opacity")) },
@@ -701,7 +732,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "baseline-shift", fields(.shape, "baseline_shift", "baseline_shift_value", baselineShift) },
     .{ "vector-effect", keywordInto(.shape, "vector_effect") },
     // What is generated.
-    .{ "content", fields(.generated, "content", "content_alt", content) },
+    .{ "content", fieldsAnd(.generated, "content", "content_alt", .effects, "content_image_count", "content_images", content) },
     .{ "counter-reset", fields(.generated, "reset_count", "counter_reset", countersInto("reset", 0)) },
     .{ "counter-increment", fields(.generated, "increment_count", "counter_increment", countersInto("increment", 1)) },
     .{ "counter-set", fields(.generated, "set_count", "counter_set", countersInto("set", 0)) },
@@ -740,10 +771,59 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "scrollbar-width", keywordInto(.layout, "scrollbar_width") },
     .{ "scrollbar-gutter", field(.layout, "scrollbar_gutter", scrollbarGutter) },
     .{ "scrollbar-color", fields(.layout, "scrollbar_color_auto", "scrollbar_track", scrollbarColor) },
-    .{ "shape-outside", field(.layout, "shape_outside", shapeOutside) },
+    .{ "shape-outside", fieldAnd(.layout, "shape_outside", .effects, "shape_outside_image", shapeOutside) },
     .{ "shape-margin", field(.layout, "shape_margin", lpInto(.layout, "shape_margin")) },
     .{ "shape-image-threshold", field(.layout, "shape_image_threshold", opacityInto(.layout, "shape_image_threshold")) },
+    // Pictures and paint (E38).
+    .{ "background-blend-mode", fields(.effects, "background_blend_mode_count", "background_blend_modes", keywordListIn(.effects, css.BlendMode, "background_blend_mode_count", "background_blend_modes", .normal)) },
+    .{ "box-shadow", fields(.effects, "box_shadow_count", "box_shadows", effects.boxShadows) },
+    .{ "text-shadow", fields(.effects, "text_shadow_count", "text_shadows", effects.textShadows) },
+    .{ "outline-color", fields(.effects, "outline_color", "outline_color_auto", effects.outlineColor) },
+    .{ "outline-style", keywordInto(.effects, "outline_style") },
+    .{ "outline-width", field(.effects, "outline_width", effects.outlineWidth) },
+    .{ "outline-offset", fields(.effects, "outline_offset", "outline_offset_inset", effects.outlineOffset) },
+    .{ "border-image-source", effectsField("border_image", "source", effects.borderImageSource) },
+    .{ "border-image-slice", effectsFields("border_image", "slice", "fill", effects.borderImageSlice) },
+    .{ "border-image-width", effectsField("border_image", "width", effects.borderImageWidth) },
+    .{ "border-image-outset", effectsField("border_image", "outset", effects.borderImageOutset) },
+    .{ "border-image-repeat", effectsField("border_image", "repeat", effects.borderImageRepeat) },
+    .{ "object-fit", field(.effects, "object_fit", effects.objectFit) },
+    .{ "object-position", field(.effects, "object_position", effects.objectPosition) },
+    .{ "image-orientation", field(.effects, "image_orientation_none", effects.imageOrientation) },
+    .{ "backdrop-filter", fields(.effects, "backdrop_filter_count", "backdrop_filters", effects.backdropFilter) },
+    .{ "mask-mode", fields(.effects, "mask_mode_count", "mask_modes", keywordListIn(.effects, css.MaskMode, "mask_mode_count", "mask_modes", .match_source)) },
+    .{ "mask-repeat", fields(.effects, "mask_repeat_count", "mask_repeats", effects.maskRepeats) },
+    .{ "mask-position", fields(.effects, "mask_position_count", "mask_positions", effects.maskPositions) },
+    .{ "mask-clip", fields(.effects, "mask_clip_count", "mask_clips", effects.maskClips) },
+    .{ "mask-origin", fields(.effects, "mask_origin_count", "mask_origins", effects.maskOrigins) },
+    .{ "mask-size", fields(.effects, "mask_size_count", "mask_sizes", effects.maskSizes) },
+    .{ "mask-composite", fields(.effects, "mask_composite_count", "mask_composites", keywordListIn(.effects, css.MaskComposite, "mask_composite_count", "mask_composites", .add)) },
+    .{ "translate", field(.effects, "translate", effects.translate) },
+    .{ "rotate", field(.effects, "rotate", effects.rotate) },
+    .{ "scale", field(.effects, "scale", effects.scale) },
+    .{ "transform-box", keywordInto(.effects, "transform_box") },
+    .{ "offset-path", field(.effects, "offset_path", effects.offsetPath) },
+    .{ "offset-distance", field(.effects, "offset_distance", effects.offsetDistance) },
+    .{ "offset-position", field(.effects, "offset_position", effects.offsetPosition) },
+    .{ "offset-anchor", field(.effects, "offset_anchor", effects.offsetAnchor) },
+    .{ "offset-rotate", fields(.effects, "offset_rotate_auto", "offset_rotate", effects.offsetRotate) },
+    .{ "-webkit-text-stroke-width", field(.effects, "text_stroke_width", effects.textStrokeWidth) },
+    .{ "-webkit-text-stroke-color", field(.effects, "text_stroke_color", colourInto(.effects, "text_stroke_color")) },
+    .{ "-webkit-text-fill-color", field(.effects, "text_fill_color", colourInto(.effects, "text_fill_color")) },
 };
+
+/// A field of a struct in the effects group (`border_image.slice`).
+fn effectsField(comptime outer: []const u8, comptime name: []const u8, handler: Handler) Slot {
+    return effectsFields(outer, name, name, handler);
+}
+
+fn effectsFields(comptime outer: []const u8, comptime first: []const u8, comptime last: []const u8, handler: Handler) Slot {
+    const T = @FieldType(css.Effects, outer);
+    const base = @offsetOf(css.Effects, outer);
+    const start = base + @offsetOf(T, first);
+    const end = base + @offsetOf(T, last) + @sizeOf(@FieldType(T, last));
+    return .{ .group = .effects, .offset = start, .size = end - start, .handler = handler };
+}
 
 /// Each longhand's slot, by its id; null for one with none (a logical
 /// property, which the cascade maps onto a physical one).
@@ -778,17 +858,23 @@ pub fn blockify(d: *css.Display) void {
     if (d.inside == .flow_root) d.inside = .flow;
 }
 
-/// The slots of the layout group's inherited properties, which an
-/// element takes from its parent though the group is not inherited.
-const inherited_layout: []const Slot = build: {
+/// The fields of the layout and effects groups' inherited properties,
+/// which an element takes from its parent though the groups are not
+/// inherited: each property's slot, and the field of another group its
+/// value goes into as well.
+const inherited_spans: []const Span = build: {
     @setEvalBranchQuota(200_000);
-    var list: []const Slot = &.{};
+    var list: []const Span = &.{};
     for (slot_table) |entry| {
-        if (entry[1].group != .layout) continue;
         const inherited = for (properties.table) |p| {
             if (std.mem.eql(u8, p.name, entry[0])) break p.inherited;
         } else unreachable;
-        if (inherited) list = list ++ &[_]Slot{entry[1]};
+        if (!inherited) continue;
+        const slot = entry[1];
+        if (slot.group == .layout or slot.group == .effects) list = list ++ &[_]Span{.{ .group = slot.group, .offset = slot.offset, .size = slot.size }};
+        if (slot.also) |also| {
+            if (also.group == .layout or also.group == .effects) list = list ++ &[_]Span{also};
+        }
     }
     break :build list;
 };
@@ -809,18 +895,19 @@ pub const initial = struct {
     pub const background = css.Background{};
     pub const shape = css.Shape{};
     pub const generated = css.Generated{};
+    pub const effects = css.Effects{};
 };
 
 // --- reading a value ----------------------------------------------------------------
 
-fn firstKeyword(s: Source) ?[]const u8 {
+pub fn firstKeyword(s: Source) ?[]const u8 {
     for (s.matches) |m| {
         if (m.role == .leaf and m.node.kind == .keyword) return m.node.text;
     }
     return null;
 }
 
-fn hasKeyword(s: Source, word: []const u8) bool {
+pub fn hasKeyword(s: Source, word: []const u8) bool {
     for (s.matches) |m| {
         if (m.role == .leaf and m.node.kind == .keyword and std.ascii.eqlIgnoreCase(m.node.text, word)) return true;
     }
@@ -836,12 +923,12 @@ pub fn enumOf(comptime T: type, word: []const u8) ?T {
     return std.meta.stringToEnum(T, buffer[0..word.len]);
 }
 
-fn token(s: Source, m: Match) *const syntax.Value {
+pub fn token(s: Source, m: Match) *const syntax.Value {
     return &s.values.items()[m.start];
 }
 
 /// A copy of `text` the style keeps, with a zero after it.
-fn keep(b: *Builder, text: []const u8) Error![*:0]const u8 {
+pub fn keep(b: *Builder, text: []const u8) Error![*:0]const u8 {
     if (b.context.kept) |k| return k.strings.intern(k.table, b.context.memory, text);
     const copy = b.context.memory.alloc(u8, text.len + 1) orelse return error.OutOfMemory;
     @memcpy(copy[0..text.len], text);
@@ -849,7 +936,7 @@ fn keep(b: *Builder, text: []const u8) Error![*:0]const u8 {
     return @ptrCast(copy.ptr);
 }
 
-fn keepSlice(b: *Builder, comptime T: type, items: []const T) Error![*]const T {
+pub fn keepSlice(b: *Builder, comptime T: type, items: []const T) Error![*]const T {
     if (b.context.kept) |k| return (try k.listOf(T).intern(k.table, b.context.memory, items)).ptr;
     const copy = b.context.memory.alloc(T, @max(items.len, 1)) orelse return error.OutOfMemory;
     @memcpy(copy[0..items.len], items);
@@ -857,7 +944,7 @@ fn keepSlice(b: *Builder, comptime T: type, items: []const T) Error![*]const T {
 }
 
 /// A number: the token's, or a math function's worked out.
-fn numberOf(b: *Builder, s: Source, m: Match) Error!f64 {
+pub fn numberOf(b: *Builder, s: Source, m: Match) Error!f64 {
     const env = b.environment();
     return numberIn(b, s, m, &env);
 }
@@ -889,7 +976,7 @@ fn numberIn(b: *Builder, s: Source, m: Match, env: *const calc.Environment) Erro
 /// A length in pixels: a dimension's, a plain number's (SVG's, or 0), or
 /// a math function's. `env` gives what the units that need the element
 /// are.
-fn pixels(b: *Builder, s: Source, m: Match, env: *const calc.Environment) Error!f64 {
+pub fn pixels(b: *Builder, s: Source, m: Match, env: *const calc.Environment) Error!f64 {
     if (m.is_calc) {
         const lp = try calcLength(b, s, m, env);
         return lp.px;
@@ -911,7 +998,7 @@ fn unitPixels(unit: Unit, env: *const calc.Environment) ?f64 {
 }
 
 /// A length-percentage of the element.
-fn lengthPercentage(b: *Builder, s: Source, m: Match) Error!css.LengthPercentage {
+pub fn lengthPercentage(b: *Builder, s: Source, m: Match) Error!css.LengthPercentage {
     const env = b.environment();
     return lengthPercentageIn(b, s, m, &env);
 }
@@ -933,7 +1020,7 @@ fn lengthPercentageOf(b: *Builder, s: Source) Error!css.LengthPercentage {
 
 /// A math function's length-percentage: a length, a percentage, their
 /// sum, or what neither holds, kept for the layout.
-fn calcLength(b: *Builder, s: Source, m: Match, env: *const calc.Environment) Error!css.LengthPercentage {
+pub fn calcLength(b: *Builder, s: Source, m: Match, env: *const calc.Environment) Error!css.LengthPercentage {
     const memory = b.context.memory;
     var scratch: calc.Tree = .{};
     defer scratch.deinit(memory);
@@ -1006,7 +1093,7 @@ pub fn calcValue(expression: *const css.Calc, basis: f64, memory: Memory) f64 {
 
 /// The colour a leaf is, worked out; `currentcolor` kept as itself (the
 /// element's colour, filled in by `finish`).
-fn colourOf(b: *Builder, s: Source, m: Match) Error!css.Colour {
+pub fn colourOf(b: *Builder, s: Source, m: Match) Error!css.Colour {
     const t = token(s, m);
     if (t.kind == .ident and std.ascii.eqlIgnoreCase(s.values.string(t.value), "currentcolor")) {
         return .{ .current = true };
@@ -1125,7 +1212,7 @@ fn opacityInto(comptime group: Group, comptime name: []const u8) Handler {
 }
 
 /// A percentage math function's value, in percent.
-fn percentOf(b: *Builder, s: Source, m: Match) Error!f64 {
+pub fn percentOf(b: *Builder, s: Source, m: Match) Error!f64 {
     const env = b.environment();
     return percentIn(b, s, m, &env);
 }
@@ -1196,7 +1283,7 @@ fn sizeInto(comptime group: Group, comptime name: []const u8) Handler {
 /// A border's width: thin, medium and thick as 1, 3 and 5 pixels, a
 /// length snapped as CSS snaps a border's (a whole number of device
 /// pixels, at least one when not 0).
-fn borderWidth(b: *Builder, s: Source) Error!f32 {
+pub fn borderWidth(b: *Builder, s: Source) Error!f32 {
     const m = s.matches[0];
     var px: f64 = 0;
     if (m.node.kind == .keyword) {
@@ -1232,7 +1319,7 @@ fn urlInto(comptime group: Group, comptime name: []const u8) Handler {
         fn f(b: *Builder, s: Source) Error!void {
             const target = &@field(@field(b, @tagName(group)), name);
             target.* = null;
-            for (s.matches) |m| if (m.role == .leaf and m.node.kind == .basic and (m.node.basic == .url or m.node.basic == .image)) {
+            for (s.matches) |m| if (m.role == .leaf and m.node.kind == .basic and m.node.basic == .url) {
                 target.* = try keep(b, grammar.urlText(s.values, m.start));
                 return;
             };
@@ -1597,12 +1684,12 @@ fn transformList(b: *Builder, s: Source) Error!void {
 
 /// The items of a list longhand's value: its matches between the commas
 /// at its own level.
-const Items = struct {
+pub const Items = struct {
     matches: []const Match,
     at: usize = 0,
     done: bool = false,
 
-    fn next(it: *Items) ?[]const Match {
+    pub fn next(it: *Items) ?[]const Match {
         if (it.done) return null;
         const from = it.at;
         var i = from;
@@ -1624,7 +1711,7 @@ const Items = struct {
 };
 
 /// The most layers a background is given: those after are passed over.
-const most_layers = 64;
+pub const most_layers = 64;
 
 /// `background-image`: each item's address, with the address of the
 /// sheet it was written in; none for `none`.
@@ -1635,7 +1722,7 @@ fn backgroundImages(b: *Builder, s: Source) Error!void {
     while (items.next()) |item| {
         if (n == list.len) break;
         var image = css.BackgroundImage{};
-        for (item) |m| if (m.role == .leaf and m.node.kind == .basic and (m.node.basic == .url or m.node.basic == .image)) {
+        for (item) |m| if (m.role == .leaf and m.node.kind == .basic and m.node.basic == .url) {
             image.url = try keep(b, grammar.urlText(s.values, m.start));
             if (s.address) |a| image.base = try keep(b, a);
             break;
@@ -1645,6 +1732,7 @@ fn backgroundImages(b: *Builder, s: Source) Error!void {
     }
     b.background.image_count = @intCast(n);
     b.background.images = if (n == 0) null else try keepSlice(b, css.BackgroundImage, list[0..n]);
+    try effects.backgroundImages(b, s);
 }
 
 /// `background-position-x` or `-y`: each item an offset from the left or
@@ -1694,9 +1782,9 @@ fn positionOf(b: *Builder, s: Source, item: []const Match) Error!css.LengthPerce
 
 /// An offset from the right or the bottom as one from the left or the
 /// top: 100% less it.
-fn fromFarEdge(b: *Builder, lp: css.LengthPercentage) Error!css.LengthPercentage {
+pub fn fromFarEdge(b: *Builder, lp: css.LengthPercentage) Error!css.LengthPercentage {
     switch (lp.kind) {
-        .length => return .{ .percent = 100, .px = -lp.px, .kind = .both },
+        .length => return .{ .percent = 100, .px = -lp.px, .kind = if (lp.px == 0) .percentage else .both },
         .percentage => return .{ .percent = 100 - lp.percent, .kind = .percentage },
         .both => return .{ .percent = 100 - lp.percent, .px = -lp.px, .kind = .both },
         .expression => {
@@ -1721,6 +1809,13 @@ fn fromFarEdge(b: *Builder, lp: css.LengthPercentage) Error!css.LengthPercentage
 /// height `auto` where only the width is given.
 fn backgroundSizes(b: *Builder, s: Source) Error!void {
     var list: [most_layers]css.BackgroundSize = undefined;
+    const n = try sizesOf(b, s, &list);
+    b.background.size_count = @intCast(n);
+    b.background.sizes = if (n == 0) null else try keepSlice(b, css.BackgroundSize, list[0..n]);
+}
+
+/// `<bg-size>#`'s items (`background-size`, `mask-size`).
+pub fn sizesOf(b: *Builder, s: Source, list: *[most_layers]css.BackgroundSize) Error!usize {
     var n: usize = 0;
     var items = Items{ .matches = s.matches };
     while (items.next()) |item| {
@@ -1746,13 +1841,19 @@ fn backgroundSizes(b: *Builder, s: Source) Error!void {
         list[n] = size;
         n += 1;
     }
-    b.background.size_count = @intCast(n);
-    b.background.sizes = if (n == 0) null else try keepSlice(b, css.BackgroundSize, list[0..n]);
+    return n;
 }
 
 /// `background-repeat`: across and down, one word for both.
 fn backgroundRepeats(b: *Builder, s: Source) Error!void {
     var list: [most_layers]css.BackgroundRepeat = undefined;
+    const n = repeatsOf(s, &list);
+    b.background.repeat_count = @intCast(n);
+    b.background.repeats = if (n == 0) null else try keepSlice(b, css.BackgroundRepeat, list[0..n]);
+}
+
+/// `<repeat-style>#`'s items (`background-repeat`, `mask-repeat`).
+pub fn repeatsOf(s: Source, list: *[most_layers]css.BackgroundRepeat) usize {
     var n: usize = 0;
     var items = Items{ .matches = s.matches };
     while (items.next()) |item| {
@@ -1777,13 +1878,17 @@ fn backgroundRepeats(b: *Builder, s: Source) Error!void {
         list[n] = repeat;
         n += 1;
     }
-    b.background.repeat_count = @intCast(n);
-    b.background.repeats = if (n == 0) null else try keepSlice(b, css.BackgroundRepeat, list[0..n]);
+    return n;
 }
 
 /// A list of keywords, each an enum's value; `first` - the initial
 /// value - for an item a shorthand gave none.
 fn keywordList(comptime T: type, comptime count_name: []const u8, comptime list_name: []const u8, comptime first: T) Handler {
+    return keywordListIn(.background, T, count_name, list_name, first);
+}
+
+/// A list of keywords into a group's list.
+pub fn keywordListIn(comptime group: Group, comptime T: type, comptime count_name: []const u8, comptime list_name: []const u8, comptime first: T) Handler {
     return struct {
         fn f(b: *Builder, s: Source) Error!void {
             var list: [most_layers]T = undefined;
@@ -1798,14 +1903,14 @@ fn keywordList(comptime T: type, comptime count_name: []const u8, comptime list_
                 list[n] = v;
                 n += 1;
             }
-            @field(b.background, count_name) = @intCast(n);
-            @field(b.background, list_name) = if (n == 0) null else try keepSlice(b, T, list[0..n]);
+            @field(@field(b, @tagName(group)), count_name) = @intCast(n);
+            @field(@field(b, @tagName(group)), list_name) = if (n == 0) null else try keepSlice(b, T, list[0..n]);
         }
     }.f;
 }
 
 /// A scale's factor: a number, or a percentage as one.
-fn factorOf(b: *Builder, s: Source, m: Match) Error!f64 {
+pub fn factorOf(b: *Builder, s: Source, m: Match) Error!f64 {
     if (m.node.basic == .percentage) {
         if (m.is_calc) return try percentOf(b, s, m) / 100;
         return token(s, m).number / 100;
@@ -1814,7 +1919,7 @@ fn factorOf(b: *Builder, s: Source, m: Match) Error!f64 {
 }
 
 /// An angle in degrees.
-fn angleOf(b: *Builder, s: Source, m: Match) Error!f64 {
+pub fn angleOf(b: *Builder, s: Source, m: Match) Error!f64 {
     const env = b.environment();
     return angleIn(b, s, m, &env);
 }
@@ -2334,6 +2439,13 @@ fn transformOrigin(b: *Builder, s: Source) Error!void {
 
 fn filter(b: *Builder, s: Source) Error!void {
     var list: [32]css.Filter = undefined;
+    const n = try filtersOf(b, s, &list);
+    b.box.filter_count = @intCast(n);
+    b.box.filters = if (n == 0) null else try keepSlice(b, css.Filter, list[0..n]);
+}
+
+/// The filters of `filter` or `backdrop-filter`.
+pub fn filtersOf(b: *Builder, s: Source, list: *[32]css.Filter) Error!usize {
     var n: usize = 0;
     var i: usize = 0;
     while (i < s.matches.len) : (i += 1) {
@@ -2381,8 +2493,7 @@ fn filter(b: *Builder, s: Source) Error!void {
         n += 1;
         i += m.inner;
     }
-    b.box.filter_count = @intCast(n);
-    b.box.filters = if (n == 0) null else try keepSlice(b, css.Filter, list[0..n]);
+    return n;
 }
 
 fn baselineShift(b: *Builder, s: Source) Error!void {
@@ -2412,9 +2523,14 @@ fn content(b: *Builder, s: Source) Error!void {
             .counter_set = g.counter_set,
             .content = if (std.ascii.eqlIgnoreCase(s.matches[0].node.text, "none")) .none else .normal,
         };
+        b.effects.content_image_count = 0;
+        b.effects.content_images = null;
         return;
     }
     var list: [64]css.ContentItem = undefined;
+    // Each item's picture, for the effects group: none but for a picture.
+    var images: [64]css.Image = @splat(.{});
+    var pictures: usize = 0;
     var n: usize = 0;
     var alt: ?[]const u8 = null;
     var after_slash = false;
@@ -2426,6 +2542,16 @@ fn content(b: *Builder, s: Source) Error!void {
             continue;
         }
         if (n == list.len) break;
+        if (m.role == .function and effects.isImageFunction(m.node.text)) {
+            if (!after_slash) {
+                images[n] = try effects.imageOf(b, s, s.matches[i..][0 .. m.inner + 1]);
+                pictures += 1;
+                list[n] = .{ .kind = .url, .text = if (images[n].url) |u| u else "" };
+                n += 1;
+            }
+            i += m.inner;
+            continue;
+        }
         if (m.role == .function) {
             const inner = s.matches[i + 1 ..][0..m.inner];
             var item = css.ContentItem{ .kind = .counter };
@@ -2476,9 +2602,13 @@ fn content(b: *Builder, s: Source) Error!void {
             list[n] = .{ .kind = .string, .text = try keep(b, s.values.string(t.value)) };
         } else {
             list[n] = .{ .kind = .url, .text = try keep(b, grammar.urlText(s.values, m.start)) };
+            images[n] = try effects.imageOf(b, s, s.matches[i..][0..1]);
+            pictures += 1;
         }
         n += 1;
     }
+    b.effects.content_image_count = if (pictures == 0) 0 else @intCast(n);
+    b.effects.content_images = if (pictures == 0) null else try keepSlice(b, css.Image, images[0..n]);
     g.content = .list;
     g.content_count = @intCast(n);
     g.content_items = try keepSlice(b, css.ContentItem, list[0..n]);
@@ -2773,22 +2903,22 @@ fn scrollbarColor(b: *Builder, s: Source) Error!void {
 
 /// The leaves and separators of a function's matches, in order: what a
 /// basic shape is read from.
-const ShapeReader = struct {
+pub const ShapeReader = struct {
     b: *Builder,
     s: Source,
     items: []const Match,
     at: usize = 0,
 
-    fn skipWrappers(r: *ShapeReader) void {
+    pub fn skipWrappers(r: *ShapeReader) void {
         while (r.at < r.items.len and r.items[r.at].role != .leaf and r.items[r.at].role != .separator) r.at += 1;
     }
 
-    fn done(r: *ShapeReader) bool {
+    pub fn done(r: *ShapeReader) bool {
         r.skipWrappers();
         return r.at >= r.items.len;
     }
 
-    fn word(r: *ShapeReader) ?[]const u8 {
+    pub fn word(r: *ShapeReader) ?[]const u8 {
         r.skipWrappers();
         if (r.at >= r.items.len) return null;
         const m = r.items[r.at];
@@ -2796,7 +2926,7 @@ const ShapeReader = struct {
         return m.node.text;
     }
 
-    fn take(r: *ShapeReader, text: []const u8) bool {
+    pub fn take(r: *ShapeReader, text: []const u8) bool {
         const w = r.word() orelse return false;
         if (!std.ascii.eqlIgnoreCase(w, text)) return false;
         r.at += 1;
@@ -2804,7 +2934,7 @@ const ShapeReader = struct {
     }
 
     /// A separator (`,` or `/`) next: passed.
-    fn separator(r: *ShapeReader) bool {
+    pub fn separator(r: *ShapeReader) bool {
         r.skipWrappers();
         if (r.at >= r.items.len or r.items[r.at].role != .separator) return false;
         r.at += 1;
@@ -2812,7 +2942,7 @@ const ShapeReader = struct {
     }
 
     /// The leaf next, not a keyword.
-    fn value(r: *ShapeReader) ?Match {
+    pub fn value(r: *ShapeReader) ?Match {
         r.skipWrappers();
         if (r.at >= r.items.len) return null;
         const m = r.items[r.at];
@@ -2821,14 +2951,14 @@ const ShapeReader = struct {
         return m;
     }
 
-    fn lp(r: *ShapeReader) Error!?css.LengthPercentage {
+    pub fn lp(r: *ShapeReader) Error!?css.LengthPercentage {
         const m = r.value() orelse return null;
         return try lengthPercentage(r.b, r.s, m);
     }
 
     /// A `<position>`: its keywords and offsets as an x and a y from the
     /// top left corner.
-    fn position(r: *ShapeReader) Error![2]css.LengthPercentage {
+    pub fn position(r: *ShapeReader) Error![2]css.LengthPercentage {
         const Part = struct { word: ?[]const u8 = null, offset: ?css.LengthPercentage = null };
         var parts: [4]Part = undefined;
         var n: usize = 0;
@@ -2910,7 +3040,7 @@ fn edgeOf(w: []const u8) css.LengthPercentage {
 
 /// 100% less `a` and `c`: `rect()`'s and `xywh()`'s far sides as an
 /// inset's.
-fn hundredLess(b: *Builder, a: css.LengthPercentage, c: css.LengthPercentage) Error!css.LengthPercentage {
+pub fn hundredLess(b: *Builder, a: css.LengthPercentage, c: css.LengthPercentage) Error!css.LengthPercentage {
     if (a.kind == .expression or c.kind == .expression) return fromFarEdge(b, if (a.kind == .expression) a else c);
     const px = a.px + c.px;
     const percent = a.percent + c.percent;
@@ -2918,7 +3048,7 @@ fn hundredLess(b: *Builder, a: css.LengthPercentage, c: css.LengthPercentage) Er
 }
 
 /// Four sides from one to four values, as `margin` has them.
-fn fourSides(list: []const css.LengthPercentage) [4]css.LengthPercentage {
+pub fn fourSides(list: []const css.LengthPercentage) [4]css.LengthPercentage {
     return switch (list.len) {
         0 => .{ .{}, .{}, .{}, .{} },
         1 => .{ list[0], list[0], list[0], list[0] },
@@ -2929,7 +3059,7 @@ fn fourSides(list: []const css.LengthPercentage) [4]css.LengthPercentage {
 }
 
 /// `round` and what `border-radius` takes after it: the corners' radii.
-fn roundCorners(r: *ShapeReader) Error![4]css.Radius {
+pub fn roundCorners(r: *ShapeReader) Error![4]css.Radius {
     var h: [4]css.LengthPercentage = undefined;
     var v: [4]css.LengthPercentage = undefined;
     var nh: usize = 0;
@@ -2948,7 +3078,7 @@ fn roundCorners(r: *ShapeReader) Error![4]css.Radius {
     return out;
 }
 
-fn shapeRadius(r: *ShapeReader, shape: *css.ShapeOutside, i: usize) Error!bool {
+pub fn shapeRadius(r: *ShapeReader, shape: *css.ShapeOutside, i: usize) Error!bool {
     if (r.word()) |w| {
         const kind = enumOf(css.ShapeRadius, w) orelse return false;
         r.at += 1;
@@ -2961,7 +3091,7 @@ fn shapeRadius(r: *ShapeReader, shape: *css.ShapeOutside, i: usize) Error!bool {
     return true;
 }
 
-fn fillRule(r: *ShapeReader, shape: *css.ShapeOutside) void {
+pub fn fillRule(r: *ShapeReader, shape: *css.ShapeOutside) void {
     if (r.take("evenodd")) {
         shape.fill_rule = .evenodd;
     } else if (!r.take("nonzero")) return;
@@ -2969,7 +3099,7 @@ fn fillRule(r: *ShapeReader, shape: *css.ShapeOutside) void {
 }
 
 /// `shape()`'s commands, one between each comma and the next.
-fn shapeCommands(r: *ShapeReader, list: []css.ShapeCommand) Error!usize {
+pub fn shapeCommands(r: *ShapeReader, list: []css.ShapeCommand) Error!usize {
     var n: usize = 0;
     while (!r.done() and n < list.len) {
         const verb_word = r.word() orelse break;
@@ -3001,6 +3131,9 @@ fn shapeCommands(r: *ShapeReader, list: []css.ShapeCommand) Error!usize {
                                 const anchor = r.word() orelse "start";
                                 r.at += 1;
                                 c.control_anchor[k] = enumOf(css.ShapeAnchor, anchor) orelse .start;
+                                // From the origin, a `to` command's point is
+                                // the position it is.
+                                if (!c.by and c.control_anchor[k] == .origin) c.control_absolute[k] = true;
                             } else if (!c.by) {
                                 r.at = mark;
                                 const p = try r.position();
@@ -3019,7 +3152,9 @@ fn shapeCommands(r: *ShapeReader, list: []css.ShapeCommand) Error!usize {
                     while (true) {
                         if (r.take("of")) {
                             c.radius[0] = (try r.lp()) orelse .{};
-                            c.radius[1] = (try r.lp()) orelse c.radius[0];
+                            const second = try r.lp();
+                            c.radius[1] = second orelse c.radius[0];
+                            c.radius_two = second != null;
                         } else if (r.take("cw")) {
                             c.clockwise = true;
                         } else if (r.take("ccw")) {
@@ -3061,89 +3196,16 @@ fn shapeOutside(b: *Builder, s: Source) Error!void {
     while (i < s.matches.len) : (i += 1) {
         const m = s.matches[i];
         if (m.role == .function) {
-            const kind = m.node.text;
-            var r = ShapeReader{ .b = b, .s = s, .items = s.matches[i + 1 ..][0..m.inner] };
-            if (std.ascii.eqlIgnoreCase(kind, "inset")) {
-                shape.kind = .inset;
-                var list: [4]css.LengthPercentage = undefined;
-                var n: usize = 0;
-                while (n < 4) : (n += 1) list[n] = (try r.lp()) orelse break;
-                shape.lengths = fourSides(list[0..n]);
-                if (r.take("round")) {
-                    shape.round = try roundCorners(&r);
-                    shape.round_given = true;
-                }
-            } else if (std.ascii.eqlIgnoreCase(kind, "rect") or std.ascii.eqlIgnoreCase(kind, "xywh")) {
-                shape.kind = .inset;
-                var list: [4]?css.LengthPercentage = .{ null, null, null, null };
-                for (&list) |*v| {
-                    if (r.take("auto")) continue;
-                    v.* = try r.lp();
-                }
-                const zero = css.LengthPercentage{ .kind = .percentage };
-                if (std.ascii.eqlIgnoreCase(kind, "rect")) {
-                    shape.lengths = .{
-                        list[0] orelse zero,
-                        if (list[1]) |v| try fromFarEdge(b, v) else zero,
-                        if (list[2]) |v| try fromFarEdge(b, v) else zero,
-                        list[3] orelse zero,
-                    };
-                } else {
-                    const x = list[0] orelse zero;
-                    const y = list[1] orelse zero;
-                    shape.lengths = .{ y, try hundredLess(b, x, list[2] orelse zero), try hundredLess(b, y, list[3] orelse zero), x };
-                }
-                if (r.take("round")) {
-                    shape.round = try roundCorners(&r);
-                    shape.round_given = true;
-                }
-            } else if (std.ascii.eqlIgnoreCase(kind, "circle") or std.ascii.eqlIgnoreCase(kind, "ellipse")) {
-                const ellipse = std.ascii.eqlIgnoreCase(kind, "ellipse");
-                shape.kind = if (ellipse) .ellipse else .circle;
-                if (try shapeRadius(&r, &shape, 0)) {
-                    if (ellipse) _ = try shapeRadius(&r, &shape, 1);
-                }
-                if (r.take("at")) {
-                    shape.at = try r.position();
-                    shape.at_given = true;
-                }
-            } else if (std.ascii.eqlIgnoreCase(kind, "polygon")) {
-                shape.kind = .polygon;
-                if (r.take("evenodd")) {
-                    shape.fill_rule = .evenodd;
-                } else _ = r.take("nonzero");
-                if (r.take("round")) shape.lengths[0] = (try r.lp()) orelse .{};
-                _ = r.separator();
-                var points: [256]css.LengthPercentage = undefined;
-                var n: usize = 0;
-                while (n + 2 <= points.len) {
-                    const x = (try r.lp()) orelse break;
-                    const y = (try r.lp()) orelse break;
-                    points[n] = x;
-                    points[n + 1] = y;
-                    n += 2;
-                    if (!r.separator()) break;
-                }
-                shape.point_count = @intCast(n / 2);
-                shape.points = if (n == 0) null else try keepSlice(b, css.LengthPercentage, points[0..n]);
-            } else if (std.ascii.eqlIgnoreCase(kind, "path")) {
-                shape.kind = .path;
-                fillRule(&r, &shape);
-                if (r.value()) |v| shape.path = try keep(b, s.values.string(token(s, v).value));
-            } else if (std.ascii.eqlIgnoreCase(kind, "shape")) {
-                shape.kind = .shape;
-                fillRule(&r, &shape);
-                if (r.take("from")) {
-                    const from = try r.position();
-                    shape.point_count = 1;
-                    shape.points = try keepSlice(b, css.LengthPercentage, &from);
-                }
-                _ = r.separator();
-                var commands: [128]css.ShapeCommand = undefined;
-                const n = try shapeCommands(&r, &commands);
-                shape.command_count = @intCast(n);
-                shape.commands = if (n == 0) null else try keepSlice(b, css.ShapeCommand, commands[0..n]);
+            if (effects.isImageFunction(m.node.text)) {
+                shape.kind = .image;
+                i += m.inner;
+                continue;
             }
+            const box = shape.box;
+            const box_given = shape.box_given;
+            shape = try shapeFunction(b, s, m, s.matches[i + 1 ..][0..m.inner]);
+            shape.box = box;
+            shape.box_given = box_given;
             i += m.inner;
             continue;
         }
@@ -3160,14 +3222,106 @@ fn shapeOutside(b: *Builder, s: Source) Error!void {
             } else continue;
             shape.box_given = true;
             if (shape.kind == .none) shape.kind = .box;
-        } else if (m.node.kind == .basic and (m.node.basic == .url or m.node.basic == .image)) {
+        } else if (m.node.kind == .basic and m.node.basic == .url) {
             shape.kind = .image;
             shape.image.url = try keep(b, grammar.urlText(s.values, m.start));
             if (s.address) |a| shape.image.base = try keep(b, a);
         }
     }
     b.layout.shape_outside = shape;
+    b.effects.shape_outside_image = if (shape.kind == .image) try effects.imageOf(b, s, s.matches) else .{};
 }
+
+/// A basic shape's function (`circle()`, `inset()` ...) worked out:
+/// what `shape-outside`, `clip-path` and `offset-path` have of it.
+pub fn shapeFunction(b: *Builder, s: Source, m: Match, items: []const Match) Error!css.ShapeOutside {
+    var shape = css.ShapeOutside{};
+    const kind = m.node.text;
+    var r = ShapeReader{ .b = b, .s = s, .items = items };
+    if (std.ascii.eqlIgnoreCase(kind, "inset")) {
+        shape.kind = .inset;
+        var list: [4]css.LengthPercentage = undefined;
+        var n: usize = 0;
+        while (n < 4) : (n += 1) list[n] = (try r.lp()) orelse break;
+        shape.lengths = fourSides(list[0..n]);
+        if (r.take("round")) {
+            shape.round = try roundCorners(&r);
+            shape.round_given = true;
+        }
+    } else if (std.ascii.eqlIgnoreCase(kind, "rect") or std.ascii.eqlIgnoreCase(kind, "xywh")) {
+        shape.kind = .inset;
+        var list: [4]?css.LengthPercentage = .{ null, null, null, null };
+        for (&list) |*v| {
+            if (r.take("auto")) continue;
+            v.* = try r.lp();
+        }
+        const zero = css.LengthPercentage{ .kind = .percentage };
+        if (std.ascii.eqlIgnoreCase(kind, "rect")) {
+            shape.lengths = .{
+                list[0] orelse zero,
+                if (list[1]) |v| try fromFarEdge(b, v) else zero,
+                if (list[2]) |v| try fromFarEdge(b, v) else zero,
+                list[3] orelse zero,
+            };
+        } else {
+            const x = list[0] orelse zero;
+            const y = list[1] orelse zero;
+            shape.lengths = .{ y, try hundredLess(b, x, list[2] orelse zero), try hundredLess(b, y, list[3] orelse zero), x };
+        }
+        if (r.take("round")) {
+            shape.round = try roundCorners(&r);
+            shape.round_given = true;
+        }
+    } else if (std.ascii.eqlIgnoreCase(kind, "circle") or std.ascii.eqlIgnoreCase(kind, "ellipse")) {
+        const ellipse = std.ascii.eqlIgnoreCase(kind, "ellipse");
+        shape.kind = if (ellipse) .ellipse else .circle;
+        if (try shapeRadius(&r, &shape, 0)) {
+            if (ellipse) _ = try shapeRadius(&r, &shape, 1);
+        }
+        if (r.take("at")) {
+            shape.at = try r.position();
+            shape.at_given = true;
+        }
+    } else if (std.ascii.eqlIgnoreCase(kind, "polygon")) {
+        shape.kind = .polygon;
+        if (r.take("evenodd")) {
+            shape.fill_rule = .evenodd;
+        } else _ = r.take("nonzero");
+        if (r.take("round")) shape.lengths[0] = (try r.lp()) orelse .{};
+        _ = r.separator();
+        var points: [256]css.LengthPercentage = undefined;
+        var n: usize = 0;
+        while (n + 2 <= points.len) {
+            const x = (try r.lp()) orelse break;
+            const y = (try r.lp()) orelse break;
+            points[n] = x;
+            points[n + 1] = y;
+            n += 2;
+            if (!r.separator()) break;
+        }
+        shape.point_count = @intCast(n / 2);
+        shape.points = if (n == 0) null else try keepSlice(b, css.LengthPercentage, points[0..n]);
+    } else if (std.ascii.eqlIgnoreCase(kind, "path")) {
+        shape.kind = .path;
+        fillRule(&r, &shape);
+        if (r.value()) |v| shape.path = try keep(b, s.values.string(token(s, v).value));
+    } else if (std.ascii.eqlIgnoreCase(kind, "shape")) {
+        shape.kind = .shape;
+        fillRule(&r, &shape);
+        if (r.take("from")) {
+            const from = try r.position();
+            shape.point_count = 1;
+            shape.points = try keepSlice(b, css.LengthPercentage, &from);
+        }
+        _ = r.separator();
+        var commands: [128]css.ShapeCommand = undefined;
+        const n = try shapeCommands(&r, &commands);
+        shape.command_count = @intCast(n);
+        shape.commands = if (n == 0) null else try keepSlice(b, css.ShapeCommand, commands[0..n]);
+    }
+    return shape;
+}
+
 
 // --- registered custom properties ---------------------------------------------------
 
@@ -3395,7 +3549,7 @@ test "values computed" {
     try testing.expectEqual(@as(u32, 0xFFFF0000), b.text.color.argb);
     try applyText(&b, "border", "2.5px solid currentcolor");
     try applyText(&b, "border-left-style", "none");
-    b.finish();
+    try b.finish();
     try testing.expectEqual(@as(f32, 2), b.edges.border_width[0]);
     try testing.expectEqual(@as(f32, 0), b.edges.border_width[3]);
     try testing.expectEqual(@as(u32, 0xFFFF0000), b.edges.border_color[0].argb);
@@ -3440,7 +3594,7 @@ test "a child inherits" {
     try applyText(&root, "font-size", "10px");
     try applyText(&root, "color", "blue");
     try applyText(&root, "fill", "currentcolor");
-    root.finish();
+    try root.finish();
     const style = css.Style{
         .font = &root.font,
         .text = &root.text,
@@ -3461,7 +3615,7 @@ test "a child inherits" {
     try testing.expectEqual(@as(f32, 20), child.font.size);
     try applyText(&child, "color", "lime");
     try applyText(&child, "padding-left", "2rem");
-    child.finish();
+    try child.finish();
     try testing.expectEqual(@as(f32, 20), child.edges.padding[3].px);
     // fill: currentcolor, inherited, is the child's own colour.
     try testing.expectEqual(@as(u32, 0xFF00FF00), child.painting.fill.colour.argb);

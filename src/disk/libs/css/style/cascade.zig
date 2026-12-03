@@ -361,6 +361,7 @@ const Groups = struct {
     shape: intern.Set(css.Shape) = .{},
     generated: intern.Set(css.Generated) = .{},
     layout: intern.Set(css.Layout) = .{},
+    effects: intern.Set(css.Effects) = .{},
     custom: intern.Set(css.Custom) = .{},
     style: intern.Set(css.Style) = .{},
 
@@ -1831,7 +1832,7 @@ pub const Cascade = struct {
             if (computed.slotOf(property) == null) continue;
             try c.computeOne(&b, property, customs);
         }
-        b.finish();
+        try b.finish();
         if (pseudo == @intFromEnum(css.Pseudo.before) + 1 or pseudo == @intFromEnum(css.Pseudo.after) + 1) {
             // ::before and ::after make a box only with content.
             if (b.generated.content != .list) return null;
@@ -1999,6 +2000,7 @@ pub const Cascade = struct {
             .generated = try c.groups.generated.intern(table, values, &b.generated),
             .custom = custom_group,
             .layout = try c.groups.layout.intern(table, values, &b.layout),
+            .effects = try c.groups.effects.intern(table, values, &b.effects),
         };
         return c.groups.style.intern(table, values, &style);
     }

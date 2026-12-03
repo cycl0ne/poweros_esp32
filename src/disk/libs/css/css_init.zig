@@ -48,7 +48,22 @@ pub const LIBRARY_VERSION = 1;
 /// (`css.Layout.align_content_overflow`, E36), and the display an
 /// element had before it was made a block (`css.Layout.display_before`,
 /// E37).
-pub const LIBRARY_REVISION = 8;
+/// 9: `css.Effects`, a group of its own at the end of `css.Style`, with
+/// the properties of pictures and paint (E38): gradients, `image-set()`,
+/// `light-dark()` and `image()` of a colour as pictures (`css.Image`) -
+/// of backgrounds, masks, `border-image`, `list-style-image`, `content`
+/// and `shape-outside` -, `background-blend-mode` and `background-clip:
+/// text`, `box-shadow` and `text-shadow`, the outline, `border-image`,
+/// `object-fit` and `-position`, `image-orientation`,
+/// `backdrop-filter`, `clip-path`'s shapes and boxes, the mask
+/// properties and their shorthand, `translate`, `rotate`, `scale`,
+/// `transform-box`, the motion path's `offset-*`, and
+/// `-webkit-text-stroke` and `-fill-color`. A `?` part of a grammar,
+/// and a `&&` group's parts that may be empty, are matched each way
+/// they can be: 1.8 took a `?` part's first match, so that
+/// `radial-gradient(10px 10px, ...)` or `box-shadow: 4px 4px green`
+/// did not read.
+pub const LIBRARY_REVISION = 9;
 const BUILD_DATE = "03.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
