@@ -217,6 +217,8 @@ const styler_vtable = seam.Styler.VTable{
     .reset = reset,
     .calc = calc,
     .systemColour = systemColour,
+    .matchMedia = matchMedia,
+    .sourceSize = sourceSize,
 };
 
 fn cssOf(context: *anyopaque) *CSSBase {
@@ -317,6 +319,23 @@ fn calc(context: *anyopaque, e: *const css.Calc, basis: f32) f32 {
 }
 fn systemColour(context: *anyopaque, c: *css.Cascade, element: *const css.Style, colour: css.SystemColour) u32 {
     return cssOf(context).SystemColour(c, element, @intFromEnum(colour));
+}
+/// An attribute's words ended by a NUL, for a call that takes a C
+/// string; null for one longer than `room`.
+fn terminated(text: []const u8, room: []u8) ?[*:0]const u8 {
+    if (text.len >= room.len) return null;
+    @memcpy(room[0..text.len], text);
+    room[text.len] = 0;
+    return @ptrCast(room.ptr);
+}
+fn matchMedia(context: *anyopaque, c: *css.Cascade, query: []const u8) ?bool {
+    var room: [512]u8 = undefined;
+    return cssOf(context).MatchMediaA(c, terminated(query, &room) orelse return null);
+}
+fn sourceSize(context: *anyopaque, c: *css.Cascade, sizes: []const u8) ?f32 {
+    var room: [512]u8 = undefined;
+    const width = cssOf(context).SourceSizeA(c, terminated(sizes, &room) orelse return null);
+    return if (width >= 0) width else null;
 }
 
 // --- the system's look -------------------------------------------------------------

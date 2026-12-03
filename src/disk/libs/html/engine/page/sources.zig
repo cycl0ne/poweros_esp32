@@ -10,20 +10,43 @@
 //! lowest density at least 1 is taken, the first of several of one
 //! density; where none reaches 1, the densest - as Blink picks at a
 //! device scale of 1. A `w` descriptor's density is its width over the
-//! width the picture will be shown at, which `sizes` gives; without
-//! `sizes` (or `sizes="auto"`, whose layout comes later) that is the
-//! viewport's width.
-//!
-//! **Not yet:** a `<source>` whose `media` names a query, and the media
-//! conditions of `sizes`, are passed over - css.library has no call that
-//! answers a query outside a sheet -, so a `<picture>` shows its first
-//! source without a query, or its `<img>`'s own; `sizes`' lengths are
-//! read when they are pixels or `vw`.
+//! width the picture will be shown at, which `sizes` gives - its media
+//! conditions and lengths answered by css.library 1.9's `SourceSizeA`
+//! for the page's screen -; without `sizes` (or with none of its
+//! entries holding, or `auto`, whose layout comes later) that is the
+//! viewport's width. A `<source>`'s `media` is answered by `MatchMediaA`.
 const std = @import("std");
 const mem = std.mem;
 const css = @import("sdk").css;
 const tree = @import("../tree.zig");
+const seam = @import("seam.zig");
 const Node = tree.Node;
+
+/// What a picture's sources are chosen for: the viewport's width in CSS
+/// pixels, and the styler and cascade that answer media queries and
+/// `sizes` for its screen, where there are those. Without them a
+/// `<source>` with a query is passed over and `sizes` is the viewport's
+/// width.
+pub const Screen = struct {
+    width: f32,
+    styler: ?seam.Styler = null,
+    cascade: ?*css.Cascade = null,
+
+    fn matches(s: Screen, query: []const u8) bool {
+        const st = s.styler orelse return false;
+        const ask = st.vtable.matchMedia orelse return false;
+        return ask(st.context, s.cascade orelse return false, query) orelse false;
+    }
+
+    /// The width `sizes` gives, in CSS pixels; the viewport's where it
+    /// gives none.
+    fn sourceSize(s: Screen, sizes: ?[]const u8) f32 {
+        const text = sizes orelse return s.width;
+        const st = s.styler orelse return s.width;
+        const ask = st.vtable.sourceSize orelse return s.width;
+        return ask(st.context, s.cascade orelse return s.width, text) orelse s.width;
+    }
+};
 
 /// An address chosen, as the page writes it, and the density it is had
 /// at.
@@ -136,44 +159,17 @@ fn descriptor(word: []const u8, c: *Candidate, height: *bool) bool {
     return true;
 }
 
-/// The width in CSS pixels `sizes` gives, the viewport `viewport`
-/// pixels wide: its last length without a media condition - the
-/// conditions are not read yet (see above), so an entry with one is
-/// passed over -, in pixels or `vw`; the viewport's width where it
-/// gives none of those.
-fn sourceSize(sizes: ?[]const u8, viewport: f32) f32 {
-    const text = sizes orelse return viewport;
-    var it = mem.splitScalar(u8, text, ',');
-    while (it.next()) |entry| {
-        const e = mem.trim(u8, entry, " \t\n\r\x0C");
-        if (e.len == 0 or e[e.len - 1] == ')') continue;
-        // The entry's last word is its length; anything before it is a
-        // condition.
-        const last = if (mem.lastIndexOfAny(u8, e, " \t\n\r\x0C")) |at| e[at + 1 ..] else e;
-        if (last.len != e.len) continue;
-        if (std.ascii.eqlIgnoreCase(last, "auto")) return viewport;
-        if (mem.endsWith(u8, last, "px")) {
-            const v = std.fmt.parseFloat(f32, last[0 .. last.len - 2]) catch continue;
-            if (v >= 0) return v;
-        } else if (mem.endsWith(u8, last, "vw")) {
-            const v = std.fmt.parseFloat(f32, last[0 .. last.len - 2]) catch continue;
-            if (v >= 0) return v * viewport / 100;
-        } else if (mem.eql(u8, last, "0")) return 0;
-    }
-    return viewport;
-}
-
 /// The candidate of `list` shown, with its density: as the module's
-/// head says. `src` joins them as 1x where no candidate has that
+/// head says, a width's density its width over `size`, the CSS pixels
+/// `sizes` gives. `src` joins them as 1x where no candidate has that
 /// density and none has a width.
-fn pick(list: []const Candidate, src: ?[]const u8, sizes: ?[]const u8, viewport: f32) ?Choice {
+fn pick(list: []const Candidate, src: ?[]const u8, size: f32) ?Choice {
     var room: [most_candidates + 1]Choice = undefined;
     var n: usize = 0;
     var widths = false;
     for (list) |c| if (c.width != null) {
         widths = true;
     };
-    const size = sourceSize(sizes, viewport);
     for (list) |c| {
         const density: f32 = if (c.width) |w| (if (size > 0) @as(f32, @floatFromInt(w)) / size else std.math.inf(f32)) else c.density orelse 1;
         // The first of a density is kept.
@@ -211,10 +207,10 @@ fn densest(list: []const Choice) Choice {
 
 /// The address an `<img>` shows and its density: of the `<picture>`
 /// it is in, the first `<source>` before it that is for it - a
-/// `srcset`, a `type` that is a picture's, no `media` -, else its own
-/// `srcset` and `src`; null where none names one. `viewport` is the
-/// viewport's width in CSS pixels.
-pub fn ofImage(img: *const Node, viewport: f32) ?Choice {
+/// `srcset`, a `type` that is a picture's, a `media` that holds on
+/// `screen` -, else its own `srcset` and `src`; null where none names
+/// one.
+pub fn ofImage(img: *const Node, screen: Screen) ?Choice {
     var room: [most_candidates]Candidate = undefined;
     if (img.parent) |parent| {
         if (tree.tagIn(parent) == .picture and parent.space == tree.NS_HTML) {
@@ -224,14 +220,14 @@ pub fn ofImage(img: *const Node, viewport: f32) ?Choice {
                 if (child.kind != tree.ELEMENT or tree.tagIn(child) != .source or child.space != tree.NS_HTML) continue;
                 const srcset = tree.attributeValue(child, "srcset") orelse continue;
                 if (tree.attributeValue(child, "media")) |m| {
-                    if (mem.trim(u8, m, " \t\n\r\x0C").len > 0) continue;
+                    if (mem.trim(u8, m, " \t\n\r\x0C").len > 0 and !screen.matches(m)) continue;
                 }
                 if (tree.attributeValue(child, "type")) |t| {
                     if (!knownType(t)) continue;
                 }
                 const list = parseSrcset(srcset, &room);
                 if (list.len == 0) continue;
-                return pick(list, null, tree.attributeValue(child, "sizes"), viewport);
+                return pick(list, null, screen.sourceSize(tree.attributeValue(child, "sizes")));
             }
         }
     }
@@ -242,7 +238,7 @@ pub fn ofImage(img: *const Node, viewport: f32) ?Choice {
         if (s.len == 0) return null;
         return .{ .address = s };
     }
-    return pick(list, src, tree.attributeValue(img, "sizes"), viewport);
+    return pick(list, src, screen.sourceSize(tree.attributeValue(img, "sizes")));
 }
 
 /// A picture as CSS gives it and the density it is had at: an
@@ -290,21 +286,21 @@ test "srcset: candidates and their descriptors, as HTML reads them" {
 
 test "srcset: the lowest density at least the screen's, else the densest" {
     var room: [most_candidates]Candidate = undefined;
-    const two = pick(parseSrcset("big.png 2x, small.png 0.5x", &room), null, null, 800).?;
+    const two = pick(parseSrcset("big.png 2x, small.png 0.5x", &room), null, 800).?;
     try testing.expectEqualStrings("big.png", two.address);
     try testing.expectEqual(@as(f32, 2), two.density);
-    const one = pick(parseSrcset("x2.png 2x", &room), "x1.png", null, 800).?;
+    const one = pick(parseSrcset("x2.png 2x", &room), "x1.png", 800).?;
     try testing.expectEqualStrings("x1.png", one.address);
-    const half = pick(parseSrcset("a.png 0.25x, b.png 0.5x", &room), null, null, 800).?;
+    const half = pick(parseSrcset("a.png 0.25x, b.png 0.5x", &room), null, 800).?;
     try testing.expectEqualStrings("b.png", half.address);
-    // Widths over `sizes`: 400 pixels wide, 800w is 2x, 400w is 1x.
-    const w = pick(parseSrcset("w800.png 800w, w400.png 400w", &room), "src.png", "(max-width: 10px) 5px, 400px", 1000).?;
+    // Widths over the size shown: 400 pixels wide, 800w is 2x, 400w is
+    // 1x, and `src` is not one of them.
+    const w = pick(parseSrcset("w800.png 800w, w400.png 400w", &room), "src.png", 400).?;
     try testing.expectEqualStrings("w400.png", w.address);
     try testing.expectEqual(@as(f32, 1), w.density);
-    // Without `sizes`, the viewport's width: 1000w at 500 is 2x.
-    const vw = pick(parseSrcset("w1000.png 1000w", &room), null, null, 500).?;
+    // 1000w at 500 is 2x.
+    const vw = pick(parseSrcset("w1000.png 1000w", &room), null, 500).?;
     try testing.expectEqual(@as(f32, 2), vw.density);
-    try testing.expectEqual(@as(f32, 250), sourceSize("50vw", 500));
 }
 
 test "image-set(): types known, resolutions above 0" {

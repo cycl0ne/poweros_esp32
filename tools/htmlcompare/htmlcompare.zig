@@ -230,6 +230,8 @@ const Styler = struct {
         .reset = reset,
         .calc = calc,
         .systemColour = systemColour,
+        .matchMedia = matchMedia,
+        .sourceSize = sourceSize,
     };
 
     fn cascadeOf(c: *css.Cascade) *style_.cascade.Cascade {
@@ -321,6 +323,15 @@ const Styler = struct {
         const i = @intFromEnum(colour);
         if (settings.palette) |p| return if (dark) p.dark[i] else p.light[i];
         return if (dark) style_.colour.dark_palette[i] else style_.colour.light_palette[i];
+    }
+
+    fn matchMedia(_: *anyopaque, c: *css.Cascade, query: []const u8) ?bool {
+        return cascadeOf(c).matchMedia(query) catch null;
+    }
+
+    fn sourceSize(_: *anyopaque, c: *css.Cascade, sizes: []const u8) ?f32 {
+        const size = (cascadeOf(c).sourceSize(sizes) catch return null) orelse return null;
+        return @floatCast(size);
     }
 };
 

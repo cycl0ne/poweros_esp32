@@ -701,7 +701,7 @@ pub const Builder = struct {
     /// put in `box`; null where they name none or it cannot be had.
     fn pictureOf(b: *Builder, node: *const Node, box: *Box) Error!?*const pictures_mod.Picture {
         const p = b.pictures orelse return null;
-        const choice = sources.ofImage(node, b.settings.width) orelse return null;
+        const choice = sources.ofImage(node, .{ .width = b.settings.width, .styler = b.styler, .cascade = b.cascade }) orelse return null;
         box.density = choice.density;
         return p.find(choice.address, null);
     }

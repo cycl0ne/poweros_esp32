@@ -49,6 +49,8 @@ pub const HostStyler = struct {
         .reset = reset,
         .calc = calc,
         .systemColour = systemColour,
+        .matchMedia = matchMedia,
+        .sourceSize = sourceSize,
     };
 
     fn cascadeOf(c: *css.Cascade) *css_module.cascade.Cascade {
@@ -140,6 +142,15 @@ pub const HostStyler = struct {
         const i = @intFromEnum(colour);
         if (settings.palette) |p| return if (dark) p.dark[i] else p.light[i];
         return if (dark) css_module.colour.dark_palette[i] else css_module.colour.light_palette[i];
+    }
+
+    fn matchMedia(_: *anyopaque, c: *css.Cascade, query: []const u8) ?bool {
+        return cascadeOf(c).matchMedia(query) catch null;
+    }
+
+    fn sourceSize(_: *anyopaque, c: *css.Cascade, sizes: []const u8) ?f32 {
+        const size = (cascadeOf(c).sourceSize(sizes) catch return null) orelse return null;
+        return @floatCast(size);
     }
 };
 
@@ -1716,17 +1727,18 @@ test "srcset, <picture>, image-set(), <object>, content and list-style-image: th
         \\<!DOCTYPE html><style>body { margin: 0 } img, object, div { display: block }</style>
         \\<img id=one srcset="big.png 2x, wide.png 1x">
         \\<img id=two srcset="big.png 2x">
-        \\<picture><source type="image/avif" srcset="square.png"><source media="(min-width: 1px)" srcset="square.png">
-        \\<source type="image/png" srcset="big.png 4x"><img id=three src="wide.png"></picture>
+        \\<picture><source type="image/avif" srcset="square.png"><source media="(max-width: 500px)" srcset="square.png">
+        \\<source media="(min-width: 900px)" type="image/png" srcset="big.png 4x"><img id=three src="wide.png"></picture>
         \\<object id=four data="square.png">words</object>
         \\<object id=five data="missing.png" style="width: 50px">words</object>
         \\<div id=six style="content: url(wide.png)">words</div>
         \\<div id=seven style="height: 300px; background: image-set(url(big.png) 2x type('image/png'), url(wide.png) 1x type('image/jxl')) no-repeat"></div>
         \\<ul style="margin: 0; padding-left: 60px"><li style="list-style-image: url(square.png)">item</li></ul>
+        \\<img id=eight srcset="big.png 1000w, wide.png 120w" sizes="(max-width: 100px) 10px, (min-width: 900px) calc(400px + 10vw), 1px">
     , 1000, 2000);
     defer laid.deinit();
     // 1x of two; 2x alone, half its size; the third source - the first
-    // not of a type not known, nor with a query -, a quarter.
+    // of a type known whose query holds -, a quarter.
     try expectRect(&laid, "one", .{ 0, 0, 120, 80 });
     try expectRect(&laid, "two", .{ 0, 80, 500, 250 });
     try expectRect(&laid, "three", .{ 0, 330, 250, 125 });
@@ -1747,13 +1759,17 @@ test "srcset, <picture>, image-set(), <object>, content and list-style-image: th
     try testing.expectEqual(HostPictures.handleOf("big.png"), tiles[0].picture);
     try testing.expectEqual(u(500), tiles[0].tile.width);
     try testing.expectEqual(u(250), tiles[0].tile.height);
-    // The marker's picture, outside: its right edge 7 pixels from the
-    // item's content.
+    // The marker's picture, outside, the last but `eight`: its right
+    // edge 7 pixels from the item's content.
     var room: [8]paint.Item = undefined;
     const pictures = laid.pictureItems(&room);
-    const marker = pictures[pictures.len - 1];
+    const marker = pictures[pictures.len - 2];
     try testing.expectEqual(HostPictures.handleOf("square.png"), marker.picture);
     try testing.expectEqual(u(60 - 7), marker.x + marker.width);
+    // `sizes`: the second entry holds, 500 pixels - 1000w is 2x.
+    const eight = try laid.rectOf("eight");
+    try testing.expectEqual(@as(i32, 500), eight[2]);
+    try testing.expectEqual(@as(i32, 250), eight[3]);
 }
 
 test "image-orientation: each of Exif's eight turns undone by the turn a picture is drawn with under none" {

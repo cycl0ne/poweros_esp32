@@ -236,6 +236,14 @@ pub const Styler = struct {
         /// A system colour as the element styled `element` has it, in
         /// its colour scheme, 0xAARRGGBB.
         systemColour: *const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Style, colour: css.SystemColour) u32,
+        /// Whether a media query list holds for the cascade's screen
+        /// (css.library 1.9's `MatchMediaA`): a `<source media>`; null
+        /// where the styler cannot tell, and the source is passed over.
+        matchMedia: ?*const fn (context: *anyopaque, cascade: *css.Cascade, query: []const u8) ?bool = null,
+        /// The width a `sizes` attribute gives a picture, in CSS pixels
+        /// (`SourceSizeA`); null where no entry does, or the styler
+        /// cannot tell: the viewport's width then.
+        sourceSize: ?*const fn (context: *anyopaque, cascade: *css.Cascade, sizes: []const u8) ?f32 = null,
     };
 };
 
