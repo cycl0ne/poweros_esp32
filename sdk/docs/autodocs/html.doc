@@ -364,6 +364,19 @@ html.library/SetNodeState
 	layer of its own, as much of it as can show, then laid down. A
 	picture is sized and placed in its box by `object-fit` and
 	`object-position`, cut off at its content box as `overflow` says.
+	A box's outline is drawn round it after its content (`outline`,
+	`outline-offset`, round where its corners are), a text's shadows
+	under it (`text-shadow`, blurred where they say). A stacking context
+	is drawn as one, too, where it is filtered (`filter`: `blur()`,
+	`drop-shadow()` and the colour functions), filters what is under it
+	within itself (`backdrop-filter`), blends with what is under it
+	(`mix-blend-mode` - a stacking context in which a box blends is
+	drawn on its own, as `isolation: isolate` does) or is cut to a shape
+	or a mask (`clip-path`'s basic shapes and boxes, `mask-*` of
+	gradients and pictures); a block within an inline box is drawn
+	through the inline box's opacity, filter and blend. What a box blends
+	with or filters under it is read from the page's own pixels: such a
+	page is drawn on a layer of the window's size first.
 	These are drawn by vector.library on layers of graphics.library
 	0.63 that keep their alpha (`BMTAG_Alpha`), laid over the RastPort
 	with `BlendPixelArray`; a page without them draws as before, and

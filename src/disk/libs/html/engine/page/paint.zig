@@ -32,10 +32,21 @@
 //! its background and borders rounded, and what it cuts off cut off
 //! round; a background's gradient is drawn as its picture would be; a
 //! box's shadows go under its background (outside it) and over it
-//! (inset); a stacking context less opaque or transformed is a group,
-//! drawn by itself and laid down as one. Each is an item that names
-//! its entry in the page's effects, which say what it is in pixels from
-//! the item's place.
+//! (inset), a text's under it, its decorations with it; outlines are
+//! drawn after a stacking context's content and before its layers of
+//! `z-index` 0 and up, as Chrome draws them. A stacking context less
+//! opaque, transformed, filtered, filtering what is under it
+//! (`backdrop-filter`), blended, isolated, clipped to a shape
+//! (`clip-path`) or masked is a group, drawn by itself and laid down as
+//! one - filtered, then cut, masked and faded, then transformed. A box
+//! blends with what its stacking context holds alone (Compositing 1's
+//! §3.2): one in which a box blends is made a group of its own after
+//! its content is painted, the root's with the root's background but
+//! not the canvas's ground. A block put out of an inline box (CSS 2's
+//! 9.2.1.1) is painted as a layer of its own through the inline box's
+//! opacity, filter and blend, as the inline box's parts are. Each is an
+//! item that names its entry in the page's effects, which say what it
+//! is in pixels from the item's place.
 //!
 //! Each item is at its place on the page, in 64ths of a pixel; what
 //! draws it is html.library's `DrawPage` through graphics and vector,
@@ -56,6 +67,7 @@ const flow = @import("flow.zig");
 const pictures_mod = @import("pictures.zig");
 const position = @import("position.zig");
 const fx_mod = @import("fx.zig");
+const shape_mod = @import("shape.zig");
 
 const Box = box_mod.Box;
 const Error = memory_mod.Error;
@@ -414,6 +426,21 @@ const Rounded = struct {
 
 /// A length-percentage in pixels, its percentage of `basis` pixels: as
 /// the effects ask for one.
+/// A box whose outline is still to be drawn: its style, and its border
+/// box - or its part's, for an inline box's.
+const Outline = struct {
+    box: *const Box,
+    style: *const css.Style,
+    area: Area,
+};
+
+/// What a text's shadow does to what is drawn of it (`Painter.tint`).
+const Tint = struct {
+    dx: i32,
+    dy: i32,
+    colour: u32,
+};
+
 const Lengths = struct {
     layout: *flow.Layout,
 
@@ -452,10 +479,18 @@ pub const Painter = struct {
     /// shadows, groups. None, and it paints none of them - a box with
     /// rounded corners square, a gradient not at all.
     fx: ?*fx_mod.Store = null,
+    /// While a text's shadow is drawn: how far its lines are moved, and
+    /// their colour.
+    tint: ?Tint = null,
+    /// The boxes with an outline painted so far in the stacking context
+    /// - or box painted whole - being painted, drawn over its content
+    /// (`drawOutlines`).
+    outlines: List(Outline) = .{},
 
     pub fn deinit(p: *Painter) void {
         p.links.deinit(p.memory);
         p.walk.deinit(p.memory);
+        p.outlines.deinit(p.memory);
     }
 
     fn add(p: *Painter, item: Item) Error!void {
@@ -463,8 +498,123 @@ pub const Painter = struct {
     }
 
     fn rect(p: *Painter, box: *const Box, x: i32, y: i32, w: i32, h: i32, colour: u32) Error!void {
+        if (p.tint) |t| {
+            if (t.colour >> 24 == 0 or w <= 0 or h <= 0) return;
+            return p.add(.{ .kind = .rect, .box = box, .x = x +| t.dx, .y = y +| t.dy, .width = w, .height = h, .colour = t.colour, .ink = true });
+        }
         if (colour >> 24 == 0 or w <= 0 or h <= 0) return;
         try p.add(.{ .kind = .rect, .box = box, .x = x, .y = y, .width = w, .height = h, .colour = colour });
+    }
+
+    /// The outlines of the boxes painted since `mark` (CSS UI 4's §4),
+    /// over what they hold: round the border box, `outline-offset` out
+    /// from it, its corners rounded as the box's are spread so far.
+    /// `double` is two lines a third as wide each; the other styles are
+    /// drawn solid.
+    fn drawOutlines(p: *Painter, mark: usize) Error!void {
+        defer p.outlines.len = mark;
+        var i = mark;
+        while (i < p.outlines.len) : (i += 1) {
+            const o = p.outlines.items()[i];
+            const e = o.style.effects;
+            const colour = if (e.outline_color_auto) colourOf(o.style, .{ .current = true }) else colourOf(o.style, e.outline_color);
+            if (colour >> 24 == 0) continue;
+            const width = seam.fromPx(e.outline_width);
+            // `inset`: inside the border box by its width.
+            const offset = if (e.outline_offset_inset) -width else seam.fromPx(e.outline_offset);
+            const bands: []const [2]i32 = if (e.outline_style == .double and width >= 3 * seam.unit)
+                &.{ .{ 0, @divTrunc(width, 3) }, .{ width - @divTrunc(width, 3), width } }
+            else
+                &.{.{ 0, width }};
+            for (bands) |band| {
+                // From `band[0]` out of the edge `offset` out, to
+                // `band[1]`.
+                const in = offset + band[0];
+                const out = offset + band[1];
+                if (p.roundOf(o.box, o.style, o.area, all_sides, false)) |r| {
+                    try p.ring(o.box, r, r.outer.spread(toPx(out)), r.outer.spread(toPx(in)), colour);
+                    continue;
+                }
+                const a = o.area;
+                const ox = a.x - out;
+                const oy = a.y - out;
+                const ow = a.width + 2 * out;
+                const oh = a.height + 2 * out;
+                const t = out - in;
+                if (ow <= 0 or oh <= 0) continue;
+                try p.rect(o.box, ox, oy, ow, t, colour);
+                try p.rect(o.box, ox, oy + oh - t, ow, t, colour);
+                try p.rect(o.box, ox, oy + t, t, oh - 2 * t, colour);
+                try p.rect(o.box, ox + ow - t, oy + t, t, oh - 2 * t, colour);
+            }
+        }
+    }
+
+    /// What is between two rounded shapes, `r`'s box's corner their
+    /// (0, 0), in one colour: an item as large as the outer one.
+    fn ring(p: *Painter, box: *const Box, r: Rounded, outer: fx_mod.Round, inner: fx_mod.Round, colour: u32) Error!void {
+        const store = p.fx orelse return;
+        if (outer.width <= 0 or outer.height <= 0) return;
+        const dx = @floor(outer.x);
+        const dy = @floor(outer.y);
+        const index = try store.add(p.memory, .{ .round = .{
+            .outer = outer.moved(-dx, -dy).fitted(),
+            .inner = if (inner.width > 0 and inner.height > 0) inner.moved(-dx, -dy).fitted() else null,
+            .colours = @splat(colour),
+        } });
+        try p.add(.{
+            .kind = .effect,
+            .box = box,
+            .x = (r.left + @as(i32, @intFromFloat(dx))) * seam.unit,
+            .y = (r.top + @as(i32, @intFromFloat(dy))) * seam.unit,
+            .width = @as(i32, @intFromFloat(@ceil(outer.width + outer.x - dx))) * seam.unit,
+            .height = @as(i32, @intFromFloat(@ceil(outer.height + outer.y - dy))) * seam.unit,
+            .effect = index,
+            .ink = true,
+        });
+    }
+
+    /// A text's shadows (`text-shadow`, CSS Text Decoration 3's §4),
+    /// the last listed lowest, under it: `text` - unless it is room
+    /// alone (`glyphs` false) - and its lines moved and in each shadow's
+    /// colour, blurred where it says.
+    fn textShadows(p: *Painter, b: *const Box, st: *const css.Style, text: Item, glyphs: bool, face: *const box_mod.Face, x: i32, baseline: i32, w: i32, first: bool) Error!void {
+        const e = st.effects;
+        const list = (e.text_shadows orelse return)[0..e.text_shadow_count];
+        var i = list.len;
+        while (i > 0) {
+            i -= 1;
+            const sh = list[i];
+            const colour = colourOf(st, sh.colour);
+            if (colour >> 24 == 0) continue;
+            const dx = seam.fromPx(sh.x);
+            const dy = seam.fromPx(sh.y);
+            var grouped = false;
+            if (sh.blur > 0) {
+                if (p.fx) |store| {
+                    const start: u32 = @intCast(store.filters.len);
+                    try store.filters.append(p.memory, .{ .kind = .blur, .deviation = sh.blur / 2 });
+                    const index = try store.add(p.memory, .{ .group = .{ .filters = .{ start, 1 } } });
+                    try p.add(.{ .kind = .group, .box = b, .x = fx_mod.pixels(text.x +| dx) * seam.unit, .y = fx_mod.pixels(text.y +| dy) * seam.unit, .effect = index });
+                    grouped = true;
+                }
+            }
+            if (glyphs) {
+                var shadow = text;
+                shadow.x +|= dx;
+                shadow.y +|= dy;
+                shadow.baseline +|= dy;
+                shadow.colour = colour;
+                shadow.lines = null;
+                shadow.ink = true;
+                try p.add(shadow);
+            }
+            p.tint = .{ .dx = dx, .dy = dy, .colour = colour };
+            defer p.tint = null;
+            try p.decorations(b, face, x, baseline, w, first);
+            p.tint = null;
+            if (grouped) try p.add(.{ .kind = .ungroup, .box = b, .x = 0, .y = 0 });
+        }
     }
 
     /// A box's background and borders in `st`, its style, its border box
@@ -477,6 +627,9 @@ pub const Painter = struct {
         // are drawn by the table (`table`).
         if (box.part != .none and box.part != .caption) return;
         const own = Area{ .x = x, .y = y, .width = w, .height = h };
+        if (st.effects.outline_style != .none and st.effects.outline_width > 0) {
+            try p.outlines.append(p.memory, .{ .box = box, .style = st, .area = own });
+        }
         // Its shadows: those outside under all, those inset over its
         // background (CSS Backgrounds 3 §7.1).
         const shadows = p.fx != null and st.effects.box_shadow_count > 0;
@@ -624,14 +777,34 @@ pub const Painter = struct {
     }
 
     /// A stacking context opened as a group, where it is one: less
-    /// opaque, or transformed - not an inline box's parts (`inline`),
-    /// which no transform moves. Whether it is.
+    /// opaque, transformed - not an inline box's parts (`inline`), which
+    /// no transform moves -, filtered, blended, filtering what is under
+    /// it, or isolated. Whether it is.
     fn openGroup(p: *Painter, box: *const Box, x: i32, y: i32, @"inline": bool) Error!bool {
         const store = p.fx orelse return false;
-        const opacity = std.math.clamp(box.style.box.opacity, 0, 1);
+        const st = box.style;
+        const opacity = std.math.clamp(st.box.opacity, 0, 1);
         const matrix = if (@"inline") null else p.transformOf(box);
-        if (opacity >= 1 and matrix == null) return false;
-        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .matrix = matrix } });
+        const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st);
+        // The root's has nothing under it within the root element group.
+        const backdrop: [2]u32 = if (box.parent == null) .{ 0, 0 } else try p.filtersOf(store, st.effects.backdrop_filters, st.effects.backdrop_filter_count, st);
+        const blend: u32 = switch (st.box.mix_blend_mode) {
+            .plus_darker => vector.BLEND_NORMAL,
+            .plus_lighter => vector.BLEND_PLUS_LIGHTER,
+            else => |m| @intFromEnum(m),
+        };
+        const clip_path = try p.clipPathOf(store, box, x, y);
+        const masks = try p.masksOf(store, box, x, y);
+        if (opacity >= 1 and matrix == null and filters[1] == 0 and backdrop[1] == 0 and blend == vector.BLEND_NORMAL and st.box.isolation != .isolate and clip_path == null and masks[1] == 0 and !backdropRoot(st)) return false;
+        // What is under it filtered within its border box.
+        var shape: ?fx_mod.Round = null;
+        if (backdrop[1] > 0) {
+            const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
+            if (p.roundOf(box, st, own, all_sides, true)) |r| shape = r.outer;
+        }
+        if (backdrop[1] > 0 or blend != vector.BLEND_NORMAL) store.backdrops = true;
+        if (blend != vector.BLEND_NORMAL) store.blending += 1;
+        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .matrix = matrix, .filters = filters, .blend = blend, .backdrop = if (shape != null) backdrop else .{ 0, 0 }, .shape = shape, .clip_path = clip_path, .masks = masks } });
         try p.add(.{
             .kind = .group,
             .box = box,
@@ -642,6 +815,230 @@ pub const Painter = struct {
             .effect = index,
         });
         return true;
+    }
+
+    /// A block put out of inline boxes (CSS 2's 9.2.1.1) seen through
+    /// their effects, as their parts on either side of it are: a group
+    /// for each of them that has some - `opacity`, `filter`,
+    /// `mix-blend-mode` -, the outermost first, over the block at
+    /// (`x`, `y`). How many.
+    fn openSplitGroups(p: *Painter, box: *const Box, x: i32, y: i32) Error!usize {
+        const store = p.fx orelse return 0;
+        var chain: [16]*const Box = undefined;
+        var n: usize = 0;
+        var at = box.split_from;
+        while (at) |c| : (at = c.parent) {
+            if (c.kind != .@"inline" or n == chain.len) break;
+            if (box_mod.splitEffects(c.style)) {
+                chain[n] = c;
+                n += 1;
+            }
+        }
+        var i = n;
+        while (i > 0) {
+            i -= 1;
+            const st = chain[i].style;
+            const blend: u32 = switch (st.box.mix_blend_mode) {
+                .plus_darker => vector.BLEND_NORMAL,
+                .plus_lighter => vector.BLEND_PLUS_LIGHTER,
+                else => |m| @intFromEnum(m),
+            };
+            if (blend != vector.BLEND_NORMAL) {
+                store.backdrops = true;
+                store.blending += 1;
+            }
+            const filters = try p.filtersOf(store, st.box.filters, st.box.filter_count, st);
+            const index = try store.add(p.memory, .{ .group = .{ .opacity = std.math.clamp(st.box.opacity, 0, 1), .filters = filters, .blend = blend } });
+            try p.add(.{ .kind = .group, .box = box, .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height, .effect = index });
+        }
+        return n;
+    }
+
+    /// How many groups blend and are not yet within their stacking
+    /// context's group.
+    fn blending(p: *const Painter) u32 {
+        return if (p.fx) |store| store.blending else 0;
+    }
+
+    /// A stacking context's items from `mark` on, where a group within it
+    /// blends with what is under it - more blend than `before` -, made a
+    /// group of their own (Compositing 1's §3.2: a box blends with what
+    /// its stacking context holds, nothing beyond it); `after` blend
+    /// still.
+    fn isolate(p: *Painter, box: *const Box, x: i32, y: i32, mark: usize, before: u32, after: u32) Error!void {
+        const store = p.fx orelse return;
+        if (store.blending <= before) return;
+        const index = try store.add(p.memory, .{ .group = .{} });
+        try p.list.insert(p.memory, mark, .{ .kind = .group, .box = box, .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height, .effect = index });
+        try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+        store.blending = after;
+    }
+
+    /// A box's `clip-path` - a basic shape, or a box alone - in pixels
+    /// from its group's corner, its border box's at (`x`, `y`). None for
+    /// one that names a clip path by its address, which a page has none
+    /// of, or a shape not taken yet (`path()`, `shape()`).
+    fn clipPathOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i32) Error!?fx_mod.ClipShape {
+        const cp = box.style.effects.clip_path;
+        if (cp.kind != .shape and cp.kind != .box) return null;
+        const which: css.ShapeBox = switch (cp.box) {
+            .margin_box => .margin_box,
+            .padding_box => .padding_box,
+            .content_box => .content_box,
+            else => .border_box,
+        };
+        var so = cp.shape;
+        if (cp.kind == .box) so = .{ .kind = .box };
+        const s = shape_mod.shapeOf(p.layout, box, so, which, x - box.margin[left], y - box.margin[top]) orelse return null;
+        // From the group's corner, in pixels.
+        const gx = fx_mod.pixels(x) * seam.unit;
+        const gy = fx_mod.pixels(y) * seam.unit;
+        const px = struct {
+            fn of(v: i32, from: i32) f32 {
+                return toPx(v - from);
+            }
+        }.of;
+        switch (s.kind) {
+            .rect => {
+                var radii: fx_mod.Corners = undefined;
+                for (&radii, s.radii) |*r, given| r.* = .{ toPx(given[0]), toPx(given[1]) };
+                const round = (fx_mod.Round{ .x = px(s.rect[0], gx), .y = px(s.rect[1], gy), .width = @max(0, toPx(s.rect[2] - s.rect[0])), .height = @max(0, toPx(s.rect[3] - s.rect[1])), .radii = radii }).fitted();
+                return .{ .kind = .round, .round = round, .bounds = .{ round.x, round.y, round.width, round.height } };
+            },
+            .ellipse => {
+                const cx = px(s.cx, gx);
+                const cy = px(s.cy, gy);
+                const rx = toPx(s.rx);
+                const ry = toPx(s.ry);
+                return .{ .kind = .ellipse, .cx = cx, .cy = cy, .rx = rx, .ry = ry, .bounds = .{ cx - rx, cy - ry, 2 * rx, 2 * ry } };
+            },
+            .polygon => {
+                const start: u32 = @intCast(store.points.len);
+                var lo = [2]f32{ std.math.inf(f32), std.math.inf(f32) };
+                var hi = [2]f32{ -std.math.inf(f32), -std.math.inf(f32) };
+                for (s.points) |q| {
+                    const at = [2]f32{ px(q[0], gx), px(q[1], gy) };
+                    try store.points.append(p.memory, at);
+                    lo = .{ @min(lo[0], at[0]), @min(lo[1], at[1]) };
+                    hi = .{ @max(hi[0], at[0]), @max(hi[1], at[1]) };
+                }
+                if (s.points.len == 0) lo = .{ 0, 0 };
+                if (s.points.len == 0) hi = .{ 0, 0 };
+                return .{ .kind = .polygon, .points = .{ start, @intCast(s.points.len) }, .evenodd = so.fill_rule == .evenodd, .bounds = .{ lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1] } };
+            },
+        }
+    }
+
+    /// A box's mask's layers (CSS Masking 1's §6) kept in the store, its
+    /// border box at (`x`, `y`): each a picture or a gradient placed in
+    /// its origin's box as a background's is - sized, positioned and
+    /// repeated -, shown within its clip's box, from the group's corner.
+    /// A picture that cannot be had is a layer of nothing. None at all
+    /// where a layer names a mask in the page (`url(#id)`), which is
+    /// not drawn: the box is then shown whole.
+    fn masksOf(p: *Painter, store: *fx_mod.Store, box: *const Box, x: i32, y: i32) Error![2]u32 {
+        const e = box.style.effects;
+        const list = (e.mask_images orelse return .{ 0, 0 })[0..e.mask_image_count];
+        var any = false;
+        for (list) |image| {
+            if (image.kind == .url) {
+                const address = mem.span(image.url orelse "");
+                if (address.len > 0 and address[0] == '#') return .{ 0, 0 };
+            }
+            if (image.kind != .none) any = true;
+        }
+        if (!any) return .{ 0, 0 };
+        const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
+        const gx = fx_mod.pixels(x) * seam.unit;
+        const gy = fx_mod.pixels(y) * seam.unit;
+        const start: u32 = @intCast(store.masks.len);
+        const visual = struct {
+            fn of(g: css.GeometryBox) css.VisualBox {
+                return switch (g) {
+                    .padding_box => .padding_box,
+                    .content_box => .content_box,
+                    else => .border_box,
+                };
+            }
+        }.of;
+        for (list, 0..) |image, i| {
+            const at: u32 = @intCast(i);
+            var layer = fx_mod.MaskLayer{
+                .tiles = .{ .x = 0, .y = 0 },
+                .composite = itemOf(css.MaskComposite, e.mask_composites, e.mask_composite_count, at, .add),
+                .luminance = itemOf(css.MaskMode, e.mask_modes, e.mask_mode_count, at, .match_source) == .luminance,
+            };
+            // The size it is had at, where it is a picture.
+            var natural = [2]i32{ 0, 0 };
+            switch (image.kind) {
+                .url => {
+                    const address = mem.span(image.url orelse "");
+                    const sheet: ?[]const u8 = if (image.base) |b| mem.span(b) else null;
+                    const pictures = p.pictures orelse return .{ 0, 0 };
+                    if (address.len == 0) {
+                        layer.none = true;
+                    } else if (try pictures.find(address, sheet)) |had| {
+                        layer.tiles.picture = had.handle;
+                        natural = .{ had.width, had.height };
+                    } else layer.none = true;
+                },
+                .gradient => if (image.gradient == null) {
+                    layer.none = true;
+                },
+                else => layer.none = true,
+            }
+            if (!layer.none) {
+                const room = own.inner(box, all_sides, visual(itemOf(css.GeometryBox, e.mask_origins, e.mask_origin_count, at, .border_box)));
+                const repeat = itemOf(css.BackgroundRepeat, e.mask_repeats, e.mask_repeat_count, at, .{});
+                const size = p.tileSize(itemOf(css.BackgroundSize, e.mask_sizes, e.mask_size_count, at, .{}), natural, room, repeat);
+                if (size[0] <= 0 or size[1] <= 0) {
+                    layer.none = true;
+                } else {
+                    const place = itemOf(css.LengthPair, e.mask_positions, e.mask_position_count, at, .{});
+                    const across = along(repeat.x, room.x, room.width, size[0], p.layout.length(place.x, room.width - size[0]));
+                    const down = along(repeat.y, room.y, room.height, size[1], p.layout.length(place.y, room.height - size[1]));
+                    layer.tiles.x = toPx(across[0] - gx);
+                    layer.tiles.y = toPx(down[0] - gy);
+                    layer.tiles.step_x = toPx(across[1]);
+                    layer.tiles.step_y = toPx(down[1]);
+                    if (layer.tiles.picture != null) {
+                        layer.tiles.width = toPx(size[0]);
+                        layer.tiles.height = toPx(size[1]);
+                    } else {
+                        layer.tiles.gradient = try fx_mod.resolveGradient(p.memory, store, image.gradient.?, toPx(size[0]), toPx(size[1]), Lengths{ .layout = p.layout });
+                    }
+                    const clip_box = itemOf(css.GeometryBox, e.mask_clips, e.mask_clip_count, at, .border_box);
+                    if (clip_box != .no_clip) {
+                        const c = own.inner(box, all_sides, visual(clip_box));
+                        layer.tiles.clip = .{ .x = toPx(c.x - gx), .y = toPx(c.y - gy), .width = toPx(c.width), .height = toPx(c.height) };
+                    }
+                }
+            }
+            try store.masks.append(p.memory, layer);
+        }
+        return .{ start, @intCast(list.len) };
+    }
+
+    /// A list of filter functions - `filter`'s, `backdrop-filter`'s -
+    /// kept in the store: where they start, and how many. None for a list
+    /// that names a filter by its address, which a page has none of - the
+    /// whole list is then not run.
+    fn filtersOf(p: *Painter, store: *fx_mod.Store, given: ?[*]const css.Filter, count: u32, st: *const css.Style) Error![2]u32 {
+        const list = (given orelse return .{ 0, 0 })[0..count];
+        for (list) |f| if (f.kind == .url) return .{ 0, 0 };
+        const start: u32 = @intCast(store.filters.len);
+        for (list) |f| {
+            try store.filters.append(p.memory, .{
+                .kind = f.kind,
+                .amount = f.amount,
+                .dx = f.x,
+                .dy = f.y,
+                // A shadow's blur is its deviation, as `blur()`'s is.
+                .deviation = if (f.kind == .drop_shadow) f.blur else f.amount,
+                .colour = colourOf(st, f.colour),
+            });
+        }
+        return .{ start, @intCast(list.len) };
     }
 
     /// A line laid down as one, less opaque, where its style says so:
@@ -705,10 +1102,19 @@ pub const Painter = struct {
         }
         p.canvas_from = from;
         try p.rect(root, 0, 0, width, height, ground);
+        // The root element group (Compositing 1's §3.3) starts here: the
+        // root's background in it, the canvas's own ground not.
+        const mark = p.list.len;
+        const unbounded = p.blending();
         const own = Area{ .x = root.x, .y = root.y, .width = root.width, .height = root.height };
         try p.background(root, from.style, own, all_sides, own, .{ .x = 0, .y = 0, .width = width, .height = height });
         try p.unit(root, root.x, root.y, null, &.{});
+        // Its opacity, transform and filter over what is on the canvas,
+        // not the canvas's background.
+        const grouped = try p.openGroup(root, root.x, root.y, false);
         try p.context(root, root.x, root.y, null);
+        if (grouped) try p.add(.{ .kind = .ungroup, .box = root, .x = 0, .y = 0 });
+        try p.isolate(root, root.x, root.y, mark, unbounded, unbounded);
     }
 
     /// A background: its colour within the box its bottom layer's
@@ -889,6 +1295,7 @@ pub const Painter = struct {
     /// inline box's is its part of its block's lines.
     fn context(p: *Painter, box: *const Box, x: i32, y: i32, lines_of: ?*const Box) Error!void {
         const mark = p.links.len;
+        const outlined = p.outlines.len;
         var layers: List(Layer) = .{};
         defer layers.deinit(p.memory);
         // What is in it, its own clip over it where it has one.
@@ -914,6 +1321,7 @@ pub const Painter = struct {
             for (all) |l| if (l.z < 0) try p.paintLayer(l);
             if (box.part != .table) try p.content(box, x, y);
         }
+        try p.drawOutlines(outlined);
         for (all) |l| if (l.z == 0) try p.paintLayer(l);
         for (all) |l| if (l.z > 0) try p.paintLayer(l);
         if (lines_of == null) try p.bars(box, x, y);
@@ -927,19 +1335,25 @@ pub const Painter = struct {
     /// a box positioned that makes no stacking context.
     fn atomically(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (box.part == .table) return p.table(box, x, y);
+        const outlined = p.outlines.len;
         try p.decorate(box, box.style, x, y, box.width, box.height, all_sides, null);
         try p.content(box, x, y);
+        try p.drawOutlines(outlined);
         try p.bars(box, x, y);
     }
 
     /// What a box holds, within its clip and scrolled where it is cut
     /// off: the backgrounds and borders of its blocks in the flow, its
-    /// floats, then its lines - or its picture.
+    /// floats, then its lines - or its picture -, and where it cuts them
+    /// off, their outlines.
     fn content(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         const opened = try p.openLinksOf(box, x, y);
+        const outlined = p.outlines.len;
         try p.blocks(box, x, y);
         try p.floatsOf(box, x, y);
         try p.inlines(box, x, y);
+        // Those of what it holds within its clip.
+        if (opened != 0) try p.drawOutlines(outlined);
         try p.closeLinks(opened);
     }
 
@@ -1098,9 +1512,17 @@ pub const Painter = struct {
         for (kept[0..n]) |link| try p.openLink(link);
         try p.unit(l.box, l.x, l.y, l.lines_of, kept[0..n]);
         if (l.box.flags.stacking) {
+            const wrapped = try p.openSplitGroups(l.box, l.x, l.y);
+            const mark = p.list.len;
+            const before = p.blending();
             const grouped = try p.openGroup(l.box, l.x, l.y, l.lines_of != null);
+            const own = p.blending();
             try p.context(l.box, l.x, l.y, l.lines_of);
             if (grouped) try p.add(.{ .kind = .ungroup, .box = l.box, .x = 0, .y = 0 });
+            // Its own group bounds what blends within it, or those of
+            // the inline boxes it is in.
+            if (grouped or wrapped > 0) p.fx.?.blending = own else try p.isolate(l.box, l.x, l.y, mark, before, before);
+            for (0..wrapped) |_| try p.add(.{ .kind = .ungroup, .box = l.box, .x = 0, .y = 0 });
         } else if (l.lines_of) |block| {
             try p.inlineLayer(block, l.box, l.x, l.y);
         } else {
@@ -1606,8 +2028,7 @@ pub const Painter = struct {
                         const colour = colourOf(st, st.text.color);
                         var spacing = spacingOf(p.layout, st);
                         spacing.word += f.word_spacing;
-                        // A tab is room, with the text's lines across it.
-                        if (!f.tab) try p.add(.{
+                        const text = Item{
                             .kind = .text,
                             .box = b,
                             .x = cx + fx,
@@ -1622,7 +2043,10 @@ pub const Painter = struct {
                             .lines = ls,
                             .fragment = @intCast(index),
                             .rtl = f.rtl(),
-                        });
+                        };
+                        try p.textShadows(b, st, text, !f.tab, face, cx + fx, ly + f.y, width, f.first_line);
+                        // A tab is room, with the text's lines across it.
+                        if (!f.tab) try p.add(text);
                         try p.decorations(b, face, cx + fx, ly + f.y, width, f.first_line);
                     },
                 }
@@ -2142,6 +2566,20 @@ pub fn spacingOf(l: *flow.Layout, style: *const css.Style) seam.Spacing {
 /// A colour as drawn: `currentcolor` the element's own.
 pub fn colourOf(style: *const css.Style, c: css.Colour) u32 {
     return if (c.current) style.text.color.argb else c.argb;
+}
+
+/// Whether `will-change` names a property that makes a box a backdrop
+/// root (Filter Effects 2's §3.4) - what a backdrop filter in it reads
+/// stops there, as at a group.
+fn backdropRoot(st: *const css.Style) bool {
+    const names = std.mem.span(st.layout.will_change.names orelse return false);
+    var words = std.mem.tokenizeAny(u8, names, ", ");
+    while (words.next()) |word| {
+        for ([_][]const u8{ "opacity", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "mask-border" }) |name| {
+            if (std.ascii.eqlIgnoreCase(word, name)) return true;
+        }
+    }
+    return false;
 }
 
 /// The root's `body` box, if it is the HTML one.

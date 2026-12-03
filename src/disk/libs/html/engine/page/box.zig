@@ -167,6 +167,13 @@ pub fn isFlexContainer(box: *const Box) bool {
     return d.box == .normal and d.inside == .flex;
 }
 
+/// Whether an inline box has effects a block put out of it (CSS 2's
+/// 9.2.1.1) is painted with: `opacity`, `filter`, `mix-blend-mode`.
+pub fn splitEffects(style: *const css.Style) bool {
+    const b = style.box;
+    return b.opacity < 1 or b.filter_count > 0 or b.mix_blend_mode != .normal;
+}
+
 /// `overflow-x` and `overflow-y` as they are used: where one scrolls, a
 /// `visible` beside it is `auto` and a `clip` `hidden` (CSS Overflow 3's
 /// 3.1).

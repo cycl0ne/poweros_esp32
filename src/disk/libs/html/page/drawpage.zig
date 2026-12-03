@@ -77,6 +77,19 @@ comptime {
 /// layer of its own, as much of it as can show, then laid down. A
 /// picture is sized and placed in its box by `object-fit` and
 /// `object-position`, cut off at its content box as `overflow` says.
+/// A box's outline is drawn round it after its content (`outline`,
+/// `outline-offset`, round where its corners are), a text's shadows
+/// under it (`text-shadow`, blurred where they say). A stacking context
+/// is drawn as one, too, where it is filtered (`filter`: `blur()`,
+/// `drop-shadow()` and the colour functions), filters what is under it
+/// within itself (`backdrop-filter`), blends with what is under it
+/// (`mix-blend-mode` - a stacking context in which a box blends is
+/// drawn on its own, as `isolation: isolate` does) or is cut to a shape
+/// or a mask (`clip-path`'s basic shapes and boxes, `mask-*` of
+/// gradients and pictures); a block within an inline box is drawn
+/// through the inline box's opacity, filter and blend. What a box blends
+/// with or filters under it is read from the page's own pixels: such a
+/// page is drawn on a layer of the window's size first.
 /// These are drawn by vector.library on layers of graphics.library
 /// 0.63 that keep their alpha (`BMTAG_Alpha`), laid over the RastPort
 /// with `BlendPixelArray`; a page without them draws as before, and
@@ -205,6 +218,9 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
     var ox = x;
     var oy = y;
     var cull = area.*;
+    // The pixels `to` draws on, where they are the library's own: a
+    // group's layer.
+    var surface: ?*rtg.Surface = null;
     // The effects, where the page has any and the libraries draw them;
     // the groups open, those past the most - or too large, or without
     // the libraries - drawn as if they were none, and those of which
@@ -228,6 +244,30 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
     }
     const page_width = pixels(h.page.width);
     const page_height = pixels(h.page.height);
+    // A page that blends a group with what is under it, or filters
+    // that, is drawn on a layer of its own first - what is under each
+    // is then pixels of the library's own -, laid down at the end.
+    var whole: ?Whole = null;
+    if (effects) |*e| {
+        if (h.page.fx.backdrops) whole = Whole.make(e, current);
+    }
+    defer if (whole) |w| {
+        w.layer.lay(&effects.?, rp, &w.rect);
+        gb.FreeRastPort(w.rp);
+        w.layer.free(&effects.?);
+    };
+    if (whole) |w| {
+        to = w.rp;
+        ox -= w.rect.min_x;
+        oy -= w.rect.min_y;
+        surface = w.layer.surface;
+        current = .{ .min_x = 0, .min_y = 0, .max_x = w.rect.max_x - w.rect.min_x, .max_y = w.rect.max_y - w.rect.min_y };
+        gb.SetRPAttrs(to, &[_]utility.TagItem{
+            .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) },
+            .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 },
+            .{},
+        });
+    }
 
     for (h.page.display.items(), 0..) |*listed, index| {
         if (shifts.take(listed)) continue;
@@ -420,7 +460,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 const height: u32 = @intCast(dest.max_y - dest.min_y);
                 const layer = Layer.make(e, width, height) orelse continue;
                 defer layer.free(e);
-                fx.draw(e.vb, layer.canvas, path, &h.page.fx, h.page.fx.effects.items()[item.effect], @floatFromInt(dest.min_x - (ox + left)), @floatFromInt(dest.min_y - (oy + top)), width, height);
+                fx.draw(e.vb, layer.canvas, path, &h.page.fx, Images{}, h.page.fx.effects.items()[item.effect], @floatFromInt(dest.min_x - (ox + left)), @floatFromInt(dest.min_y - (oy + top)), width, height);
                 layer.lay(e, to, &dest);
             },
             // A group: what follows drawn on a layer of its own - as much
@@ -436,7 +476,7 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 }
                 const g = h.page.fx.effects.items()[item.effect].group;
                 const within_clip = fx.Span{ current.min_x - (ox + left), current.min_y - (oy + top), current.max_x - (ox + left), current.max_y - (oy + top) };
-                const source = fx.groupSource(g, within_clip, reachOf(left, top, page_width, page_height)) orelse {
+                const source = fx.groupSource(g, within_clip, reachOf(left, top, page_width, page_height), fx.filterReach(&h.page.fx, g)) orelse {
                     hidden += 1;
                     continue;
                 };
@@ -456,9 +496,32 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                     beyond_groups += 1;
                     continue;
                 };
-                open[open_count] = .{ .rp = to, .x = ox, .y = oy, .current = current, .cull = cull, .layer = layer, .layer_rp = layer_rp, .left = left, .top = top, .source = source, .group = g };
+                // What is under it, filtered, the first it shows.
+                if (surface) |under| backdrop: {
+                    const span = fx.backdropSpan(g) orelse break :backdrop;
+                    const b = graphics.Rect{
+                        .min_x = @max(current.min_x, ox + left + span[0]),
+                        .min_y = @max(current.min_y, oy + top + span[1]),
+                        .max_x = @min(current.max_x, ox + left + span[2]),
+                        .max_y = @min(current.max_y, oy + top + span[3]),
+                    };
+                    if (b.max_x <= b.min_x or b.max_y <= b.min_y) break :backdrop;
+                    const path = e.pathOf() orelse break :backdrop;
+                    // Round it as far as the filter reads, mirrored.
+                    const spread = fx.backdropReach(&h.page.fx, g);
+                    const across = b.max_x - b.min_x;
+                    const down = b.max_y - b.min_y;
+                    const copy = Layer.make(e, @intCast(across + 2 * spread), @intCast(down + 2 * spread)) orelse break :backdrop;
+                    defer copy.free(e);
+                    copyPixels(copy.surface, @intCast(spread), @intCast(spread), under, b);
+                    const pens: [*]graphics.Pen = @ptrCast(@alignCast(copy.surface.pixels.?));
+                    fx.mirrorEdges(pens, copy.surface.width, copy.surface.height, copy.surface.pitch, .{ spread, spread, spread + across, spread + down });
+                    fx.drawBackdrop(e.vb, copy.canvas, layer.canvas, path, &h.page.fx, g, pens, copy.surface.width, copy.surface.height, copy.surface.pitch, @floatFromInt(b.min_x - spread - (ox + left)), @floatFromInt(b.min_y - spread - (oy + top)), @floatFromInt(source[0]), @floatFromInt(source[1]));
+                }
+                open[open_count] = .{ .rp = to, .surface = surface, .x = ox, .y = oy, .current = current, .cull = cull, .layer = layer, .layer_rp = layer_rp, .left = left, .top = top, .source = source, .effect = item.effect };
                 open_count += 1;
                 to = layer_rp;
+                surface = layer.surface;
                 ox = -(left + source[0]);
                 oy = -(top + source[1]);
                 current = .{ .min_x = 0, .min_y = 0, .max_x = @intCast(width), .max_y = @intCast(height) };
@@ -477,26 +540,47 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 if (open_count == 0) continue;
                 open_count -= 1;
                 const o = open[open_count];
+                const group = h.page.fx.effects.items()[o.effect].group;
                 const e = &effects.?;
                 defer {
                     gb.FreeRastPort(o.layer_rp);
                     o.layer.free(e);
                 }
                 to = o.rp;
+                surface = o.surface;
                 ox = o.x;
                 oy = o.y;
                 current = o.current;
                 cull = o.cull;
                 // Where its pixels land within the clip.
                 const within_clip = fx.Span{ current.min_x - (ox + o.left), current.min_y - (oy + o.top), current.max_x - (ox + o.left), current.max_y - (oy + o.top) };
-                const dest = fx.groupDestination(o.group, o.source, within_clip) orelse continue;
+                const dest = fx.groupDestination(group, o.source, within_clip) orelse continue;
                 const path = e.pathOf() orelse continue;
                 const width: u32 = @intCast(dest[2] - dest[0]);
                 const height: u32 = @intCast(dest[3] - dest[1]);
+                const pens: [*]const graphics.Pen = @ptrCast(@alignCast(o.layer.surface.pixels.?));
+                // Its filter first, run over its layer.
+                fx.filterGroup(e.vb, o.layer.canvas, path, &h.page.fx, group, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch);
+                // Blended: drawn onto what is under it, in its place.
+                if (group.blend != vector.BLEND_NORMAL) {
+                    if (surface) |under| {
+                        const r = graphics.Rect{ .min_x = ox + o.left + dest[0], .min_y = oy + o.top + dest[1], .max_x = ox + o.left + dest[2], .max_y = oy + o.top + dest[3] };
+                        const at = under.pixels.? + @as(usize, @intCast(r.min_y)) * under.pitch + @as(usize, @intCast(r.min_x)) * 4;
+                        const canvas = e.vb.CreateCanvasTagList(&[_]utility.TagItem{
+                            .{ .tag = vector.VCA_Pens, .data = @intFromPtr(at) },
+                            .{ .tag = vector.VCA_Width, .data = width },
+                            .{ .tag = vector.VCA_Height, .data = height },
+                            .{ .tag = vector.VCA_BytesPerRow, .data = under.pitch },
+                            .{},
+                        }) orelse continue;
+                        defer e.vb.DisposeCanvas(canvas);
+                        fx.drawGroup(e.vb, canvas, path, &h.page.fx, Images{}, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch, @floatFromInt(o.source[0]), @floatFromInt(o.source[1]), group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+                        continue;
+                    }
+                }
                 const layer = Layer.make(e, width, height) orelse continue;
                 defer layer.free(e);
-                const pens: [*]const graphics.Pen = @ptrCast(@alignCast(o.layer.surface.pixels.?));
-                fx.drawGroup(e.vb, layer.canvas, path, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch, @floatFromInt(o.source[0]), @floatFromInt(o.source[1]), o.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+                fx.drawGroup(e.vb, layer.canvas, path, &h.page.fx, Images{}, pens, o.layer.surface.width, o.layer.surface.height, o.layer.surface.pitch, @floatFromInt(o.source[0]), @floatFromInt(o.source[1]), group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
                 const r = graphics.Rect{ .min_x = ox + o.left + dest[0], .min_y = oy + o.top + dest[1], .max_x = ox + o.left + dest[2], .max_y = oy + o.top + dest[3] };
                 layer.lay(e, to, &r);
             },
@@ -519,6 +603,16 @@ const most_layer: u64 = 4096 * 4096;
 fn reachOf(left: i32, top: i32, width: i32, height: i32) fx.Span {
     return .{ -width - left, -height - top, 2 * width - left, 2 * height - top };
 }
+
+/// A picture's pixels for vector.library - a mask's -, as
+/// datatypes.library made them.
+const Images = struct {
+    pub fn pixelsOf(_: Images, handle: *anyopaque) ?fx.Image {
+        const picture: *const _page.Picture = @ptrCast(@alignCast(handle));
+        if (picture.width == 0 or picture.height == 0) return null;
+        return .{ .pens = @ptrCast(@alignCast(picture.pixels)), .width = picture.width, .height = picture.height, .bytes_per_row = picture.pitch };
+    }
+};
 
 /// What draws a page's effects: vector.library, on layers of
 /// graphics.library's that keep their alpha.
@@ -579,12 +673,46 @@ const Layer = struct {
     }
 };
 
-/// A group being drawn: on `layer`, through `layer_rp`, laid onto `rp`
-/// at its end; `x`, `y`, `current` and `cull` as they were before it.
+/// The page drawn on a layer first (`fx.Store.backdrops`): `rect` of the
+/// RastPort's, where it is laid at the end.
+const Whole = struct {
+    layer: Layer,
+    rp: *graphics.RastPort,
+    rect: graphics.Rect,
+
+    fn make(e: *Effects, rect: graphics.Rect) ?Whole {
+        if (rect.max_x <= rect.min_x or rect.max_y <= rect.min_y) return null;
+        const width: u32 = @intCast(rect.max_x - rect.min_x);
+        const height: u32 = @intCast(rect.max_y - rect.min_y);
+        if (@as(u64, width) * height > most_layer) return null;
+        const layer = Layer.make(e, width, height) orelse return null;
+        const rp = e.gb.CreateRastPortTagList(&[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(layer.surface) }, .{} }) orelse {
+            layer.free(e);
+            return null;
+        };
+        return .{ .layer = layer, .rp = rp, .rect = rect };
+    }
+};
+
+/// `from`'s pixels in `rect` copied to `to`'s at (`x`, `y`).
+fn copyPixels(to: *rtg.Surface, x: u32, y: u32, from: *const rtg.Surface, rect: graphics.Rect) void {
+    const width: usize = @intCast(rect.max_x - rect.min_x);
+    var row: i32 = rect.min_y;
+    while (row < rect.max_y) : (row += 1) {
+        const source = from.pixels.? + @as(usize, @intCast(row)) * from.pitch + @as(usize, @intCast(rect.min_x)) * 4;
+        const target = to.pixels.? + (y + @as(usize, @intCast(row - rect.min_y))) * to.pitch + x * 4;
+        @memcpy(target[0 .. width * 4], source[0 .. width * 4]);
+    }
+}
+
+/// A group being drawn: on `layer`, through `layer_rp`, laid onto `rp` -
+/// its pixels `surface`, where they are the library's own - at its end;
+/// `x`, `y`, `current` and `cull` as they were before it.
 /// Its corner is at the page's pixel (`left`, `top`), and its layer
 /// holds `source` from there.
 const Open = struct {
     rp: *graphics.RastPort,
+    surface: ?*rtg.Surface,
     x: i32,
     y: i32,
     current: graphics.Rect,
@@ -594,5 +722,7 @@ const Open = struct {
     left: i32,
     top: i32,
     source: fx.Span,
-    group: fx.Group,
+    /// Its group's entry in the page's effects: named, not copied, so
+    /// the stack of them stays small.
+    effect: u32,
 };

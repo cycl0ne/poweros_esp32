@@ -717,6 +717,12 @@ pub const Builder = struct {
         const container = at;
         container.append(child);
         if (n > 0) child.split_from = chain[0];
+        // Seen through the effects of the inline boxes it is put out of -
+        // their `opacity`, `filter`, `mix-blend-mode` -, as a layer of
+        // its own painted with them.
+        for (chain[0..n]) |c| {
+            if (box_mod.splitEffects(c.style)) child.flags.stacking = true;
+        }
         var into = container;
         var i = n;
         while (i > 0) {
@@ -1242,6 +1248,9 @@ fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) v
         (box.flags.positioned and !l.z_index_auto) or
         l.position == .fixed or l.position == .sticky or
         b.opacity < 1 or b.transform_count > 0 or b.filter_count > 0 or
+        !style.effects.translate.none or !style.effects.rotate.none or !style.effects.scale.none or
+        style.effects.backdrop_filter_count > 0 or style.effects.clip_path.kind != .none or
+        style.effects.mask_image_count > 0 and style.effects.mask_images.?[0].kind != .none or
         b.isolation == .isolate or b.mix_blend_mode != .normal or
         b.clip_path != null or b.mask_image != null or
         l.will_change.stacking;

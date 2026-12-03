@@ -2,8 +2,8 @@
 //! What a page paints beyond squares of colour, text and pictures (the
 //! plan's row 8, E39): boxes with rounded corners, gradients, shadows,
 //! and groups - what a stacking context with an effect holds, drawn by
-//! itself and then laid down as one: less opaque, transformed, cut to
-//! its rounded box.
+//! itself and then laid down as one: filtered, cut to its rounded box,
+//! its clip path and its mask, blended and less opaque, transformed.
 //!
 //! The painter keeps what each such item needs in a `Store` beside the
 //! display list; an item names its entry by its index. Each is drawn by
@@ -34,6 +34,27 @@
 //! its radii as §7.1.1 grows them -, moved by the offset, blurred by a
 //! Gaussian of half the blur radius, and seen only outside the box's
 //! border (an outer one) or inside its padding box (an inset one).
+//!
+//! **Filters** (Filter Effects 1 §5): a group's list run over its pixels
+//! as vector.library's `FilterLayer` primitives, each on the last's
+//! output - `blur()` a Gaussian of the deviation it gives,
+//! `drop-shadow()` of its third length, the colour functions as matrices
+//! and transfers in the colours as written. A filter that names an
+//! address (`url()`) draws the group unfiltered. A backdrop filter
+//! (Filter Effects 2) reads what is under the group within its border
+//! box where it lands, its pixels mirrored past the box's edges, runs
+//! there - its lengths scaled as the transform scales them -, and is
+//! the first of the group's own pixels, within its shape.
+//!
+//! **Blending** (Compositing 1): a group laid on what is under it by its
+//! `mix-blend-mode`, vector.library's `PushBlendLayer`; what it blends
+//! with are the pixels of its stacking context's group.
+//!
+//! **Clip paths and masks** (CSS Masking 1): a basic shape or a box as a
+//! path in the group's own pixels, its fill rule a polygon's; a mask's
+//! layers - gradients and pictures, laid as a background's are - drawn
+//! between `BeginMask` and `EndMask`, each put with those under it as
+//! its `mask-composite` says, seen as coverage or luminance.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -198,6 +219,65 @@ pub const Group = struct {
     opacity: f32 = 1,
     matrix: ?vector.Matrix = null,
     clip: ?Round = null,
+    /// Its `filter`: where its filter functions start in the store's,
+    /// and how many - run over it before it is cut, faded and moved.
+    filters: [2]u32 = .{ 0, 0 },
+    /// How it is laid on what is under it (`mix-blend-mode`): one of
+    /// vector's `BLEND_*`.
+    blend: u32 = vector.BLEND_NORMAL,
+    /// Its `backdrop-filter`'s functions, run over what is under it
+    /// within `shape` - its border box, from its corner - before it is
+    /// drawn.
+    backdrop: [2]u32 = .{ 0, 0 },
+    shape: ?Round = null,
+    /// Its `clip-path`: nothing of it shows outside this.
+    clip_path: ?ClipShape = null,
+    /// Its mask's layers in the store's, where they start and how many:
+    /// it shows as much as they do.
+    masks: [2]u32 = .{ 0, 0 },
+};
+
+/// A `clip-path`'s basic shape, in pixels from its group's corner: a
+/// rectangle with its corners rounded (`inset()`, a box alone), an
+/// ellipse (`circle()`, `ellipse()`), or a polygon whose corners are
+/// the store's `points`.
+pub const ClipShape = struct {
+    kind: enum { round, ellipse, polygon },
+    round: Round = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
+    cx: f32 = 0,
+    cy: f32 = 0,
+    rx: f32 = 0,
+    ry: f32 = 0,
+    points: [2]u32 = .{ 0, 0 },
+    evenodd: bool = false,
+    /// The box round it: x, y, width, height.
+    bounds: [4]f32,
+
+    fn add(c: ClipShape, vb: anytype, path: *vector.Path, store: *const Store) void {
+        switch (c.kind) {
+            .round => addRound(vb, path, c.round, 0, 0),
+            .ellipse => vb.AddEllipse(path, c.cx, c.cy, c.rx, c.ry),
+            .polygon => {
+                const points = store.points.items()[c.points[0]..][0..c.points[1]];
+                if (points.len == 0) return;
+                vb.MoveTo(path, points[0][0], points[0][1]);
+                for (points[1..]) |q| vb.LineTo(path, q[0], q[1]);
+                vb.ClosePath(path);
+            },
+        }
+    }
+};
+
+/// A filter function of a group's (Filter Effects 1's §13): its lengths
+/// in pixels, its colour a pen.
+pub const Filter = struct {
+    kind: css.FilterKind,
+    /// 1 for 100%; an angle in degrees.
+    amount: f32 = 1,
+    dx: f32 = 0,
+    dy: f32 = 0,
+    deviation: f32 = 0,
+    colour: Pen = 0,
 };
 
 /// A background's gradient: copies of it, the first with its corner at
@@ -205,12 +285,42 @@ pub const Group = struct {
 /// none more that way where a step is 0 -, each `gradient.width` by
 /// `gradient.height`; within `clip` where it is rounded.
 pub const Tiles = struct {
-    gradient: Gradient,
+    /// What each copy is: the gradient, or - where it is given - a
+    /// picture, `width` by `height` (`Image`).
+    gradient: Gradient = undefined,
+    picture: ?*anyopaque = null,
+    width: f32 = 0,
+    height: f32 = 0,
     x: f32,
     y: f32,
     step_x: f32 = 0,
     step_y: f32 = 0,
     clip: ?Round = null,
+
+    fn size(t: Tiles) [2]f32 {
+        return if (t.picture != null) .{ t.width, t.height } else .{ t.gradient.width, t.gradient.height };
+    }
+};
+
+/// A picture's pixels, as its drawer keeps them: what `images.pixelsOf`
+/// gives for a picture's handle.
+pub const Image = struct {
+    pens: [*]const Pen,
+    width: u32,
+    height: u32,
+    bytes_per_row: u32,
+};
+
+/// A layer of a group's mask (CSS Masking 1's `mask-*`): its picture or
+/// gradient laid as a background's is, from the group's corner; how it
+/// goes with the layers under it; whether what it shows is its coverage
+/// or its luminance.
+pub const MaskLayer = struct {
+    tiles: Tiles,
+    composite: css.MaskComposite = .add,
+    luminance: bool = false,
+    /// A picture that could not be had: nothing, a layer still.
+    none: bool = false,
 };
 
 pub const Effect = union(enum) {
@@ -224,15 +334,43 @@ pub const Effect = union(enum) {
 pub const Store = struct {
     effects: List(Effect) = .{},
     stops: List(vector.Stop) = .{},
+    filters: List(Filter) = .{},
+    /// The corners of the polygons groups are cut to.
+    points: List([2]f32) = .{},
+    masks: List(MaskLayer) = .{},
+    /// Whether a group is blended with what is under it, or filters it:
+    /// what is drawn under one must then be on pixels of the drawer's
+    /// own.
+    backdrops: bool = false,
+    /// How many groups blend with what is under them other than
+    /// normally (`mix-blend-mode`) and are not yet within a group of
+    /// their stacking context: one is made for it where they are.
+    blending: u32 = 0,
 
     pub fn clear(s: *Store) void {
         s.effects.clear();
         s.stops.clear();
+        s.filters.clear();
+        s.points.clear();
+        s.masks.clear();
+        s.backdrops = false;
+        s.blending = 0;
     }
 
     pub fn deinit(s: *Store, memory: Memory) void {
         s.effects.deinit(memory);
         s.stops.deinit(memory);
+        s.filters.deinit(memory);
+        s.points.deinit(memory);
+        s.masks.deinit(memory);
+    }
+
+    pub fn filtersOf(s: *const Store, g: Group) []const Filter {
+        return s.filters.items()[g.filters[0]..][0..g.filters[1]];
+    }
+
+    pub fn backdropOf(s: *const Store, g: Group) []const Filter {
+        return s.filters.items()[g.backdrop[0]..][0..g.backdrop[1]];
     }
 
     /// An effect kept: its index.
@@ -548,19 +686,26 @@ const most_copies = 4096;
 /// A background's gradient drawn on a canvas `width` by `height` pens,
 /// its pen (0, 0) at (`ox`, `oy`) from the item's corner: each copy
 /// that reaches onto it.
-pub fn drawTiles(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, t: Tiles, ox: f32, oy: f32, width: u32, height: u32) void {
-    const g = t.gradient;
-    if (g.width <= 0 or g.height <= 0) return;
+pub fn drawTiles(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, images: anytype, t: Tiles, ox: f32, oy: f32, width: u32, height: u32) void {
+    tilesThrough(vb, canvas, path, store, images, t, vector.Matrix.translate(-ox, -oy), .{ ox, oy, @floatFromInt(width), @floatFromInt(height) });
+}
+
+/// The copies of `t` that reach into `seen` - x, y, width and height,
+/// in `t`'s units -, drawn through `to_canvas`.
+fn tilesThrough(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, images: anytype, t: Tiles, to_canvas: vector.Matrix, seen: [4]f32) void {
+    const size = t.size();
+    if (size[0] <= 0 or size[1] <= 0) return;
+    const image: ?Image = if (t.picture) |handle| images.pixelsOf(handle) orelse return else null;
     var clipped = false;
     if (t.clip) |c| {
         vb.ClearPath(path);
-        addRound(vb, path, c, ox, oy);
-        if (vb.PushClip(canvas, path, null, vector.RULE_NONZERO) != 0) return;
+        addRound(vb, path, c, 0, 0);
+        if (vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO) != 0) return;
         clipped = true;
     }
     defer if (clipped) vb.PopClip(canvas);
-    const across = copies(t.x, t.step_x, g.width, ox, @floatFromInt(width));
-    const down = copies(t.y, t.step_y, g.height, oy, @floatFromInt(height));
+    const across = copies(t.x, t.step_x, size[0], seen[0], seen[2]);
+    const down = copies(t.y, t.step_y, size[1], seen[1], seen[3]);
     var drawn: u32 = 0;
     var j = down[0];
     while (j <= down[1]) : (j += 1) {
@@ -568,9 +713,22 @@ pub fn drawTiles(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store:
         while (i <= across[1]) : (i += 1) {
             if (drawn == most_copies) return;
             drawn += 1;
-            const at_x = t.x + @as(f32, @floatFromInt(i)) * t.step_x - ox;
-            const at_y = t.y + @as(f32, @floatFromInt(j)) * t.step_y - oy;
-            drawGradient(vb, canvas, path, store, g, vector.Matrix.translate(at_x, at_y));
+            const at_x = t.x + @as(f32, @floatFromInt(i)) * t.step_x;
+            const at_y = t.y + @as(f32, @floatFromInt(j)) * t.step_y;
+            const m = to_canvas.then(vector.Matrix.translate(at_x, at_y));
+            if (image) |im| {
+                vb.ClearPath(path);
+                vb.AddRect(path, &.{ .x = 0, .y = 0, .width = size[0], .height = size[1] }, 0, 0);
+                const paint = vector.Paint{
+                    .kind = vector.PAINT_IMAGE,
+                    .image = im.pens,
+                    .image_width = im.width,
+                    .image_height = im.height,
+                    .image_bytes_per_row = im.bytes_per_row,
+                    .matrix = vector.Matrix.scale(size[0] / @as(f32, @floatFromInt(im.width)), size[1] / @as(f32, @floatFromInt(im.height))),
+                };
+                _ = vb.FillPath(canvas, path, &m, &paint, vector.RULE_NONZERO);
+            } else drawGradient(vb, canvas, path, store, t.gradient, m);
         }
     }
 }
@@ -590,10 +748,10 @@ fn copies(start: f32, step: f32, size: f32, from: f32, length: f32) [2]i32 {
 /// An effect drawn on a canvas `width` by `height` pens, its pen (0, 0)
 /// at (`ox`, `oy`) from the item's corner. A group is laid down by
 /// `drawGroup`, not here.
-pub fn draw(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, e: Effect, ox: f32, oy: f32, width: u32, height: u32) void {
+pub fn draw(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, images: anytype, e: Effect, ox: f32, oy: f32, width: u32, height: u32) void {
     switch (e) {
         .round => |f| drawRound(vb, canvas, path, f, ox, oy),
-        .tiles => |t| drawTiles(vb, canvas, path, store, t, ox, oy, width, height),
+        .tiles => |t| drawTiles(vb, canvas, path, store, images, t, ox, oy, width, height),
         .shadow => |s| drawShadow(vb, canvas, path, s, ox, oy, width, height),
         .group => {},
     }
@@ -736,8 +894,10 @@ pub fn drawBlurred(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, sour
 /// A group's pens - `width` by `height`, `bytes_per_row` from one row
 /// to the next, their (0, 0) at (`sx`, `sy`) from the group's corner -
 /// laid onto `canvas`, whose (0, 0) is at (`ox`, `oy`) from it: cut to
-/// its rounded box, transformed, as opaque as it says.
-pub fn drawGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, source: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, sx: f32, sy: f32, g: Group, ox: f32, oy: f32) void {
+/// its rounded box, transformed, as opaque as it says, in its blend
+/// mode - `canvas` holding what is under it, for one other than
+/// normal.
+pub fn drawGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, images: anytype, source: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, sx: f32, sy: f32, g: Group, ox: f32, oy: f32) void {
     const to_canvas = vector.Matrix.translate(-ox, -oy).then(g.matrix orelse vector.Matrix{});
     var clipped = false;
     if (g.clip) |c| {
@@ -746,6 +906,18 @@ pub fn drawGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, source
         clipped = vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO) == 0;
     }
     defer if (clipped) vb.PopClip(canvas);
+    var cut = false;
+    if (g.clip_path) |c| {
+        vb.ClearPath(path);
+        c.add(vb, path, store);
+        cut = vb.PushClip(canvas, path, &to_canvas, if (c.evenodd) vector.RULE_EVENODD else vector.RULE_NONZERO) == 0;
+    }
+    defer if (cut) vb.PopClip(canvas);
+    const masked = g.masks[1] > 0 and drawMask(vb, canvas, path, store, images, g, to_canvas, .{ sx, sy, @floatFromInt(width), @floatFromInt(height) });
+    defer if (masked) vb.PopClip(canvas);
+    // Blended with what `canvas` holds of what is under it.
+    const blended = g.blend != vector.BLEND_NORMAL and vb.PushBlendLayer(canvas, 1, g.blend) == 0;
+    defer if (blended) vb.PopLayer(canvas);
     vb.ClearPath(path);
     vb.AddRect(path, &.{ .x = sx, .y = sy, .width = @floatFromInt(width), .height = @floatFromInt(height) }, 0, 0);
     const paint = vector.Paint{
@@ -760,22 +932,305 @@ pub fn drawGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, source
     _ = vb.FillPath(canvas, path, &to_canvas, &paint, vector.RULE_NONZERO);
 }
 
+/// A group's mask pushed as a clip on `canvas`: its layers, the last
+/// lowest, each put with those under it as its `mask-composite` says -
+/// added, taken away, where both are, where one is alone -, seen as
+/// coverage or as luminance. Whether it was pushed.
+fn drawMask(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, images: anytype, g: Group, to_canvas: vector.Matrix, seen: [4]f32) bool {
+    const layers = store.masks.items()[g.masks[0]..][0..g.masks[1]];
+    if (vb.BeginMask(canvas) != 0) return false;
+    var luminance = true;
+    var i = layers.len;
+    while (i > 0) {
+        i -= 1;
+        const l = layers[i];
+        if (!l.luminance) luminance = false;
+        const mode: u32 = if (i == layers.len - 1) vector.BLEND_NORMAL else switch (l.composite) {
+            .add => vector.BLEND_NORMAL,
+            .subtract => vector.BLEND_SOURCE_OUT,
+            .intersect => vector.BLEND_SOURCE_IN,
+            .exclude => vector.BLEND_XOR,
+        };
+        const layered = mode != vector.BLEND_NORMAL and vb.PushBlendLayer(canvas, 1, mode) == 0;
+        if (!l.none) tilesThrough(vb, canvas, path, store, images, l.tiles, to_canvas, seen);
+        if (layered) vb.PopLayer(canvas);
+    }
+    _ = vb.EndMask(canvas, if (luminance) vector.MASK_LUMINANCE else vector.MASK_ALPHA);
+    return true;
+}
+
 /// Left, top, right and bottom, in whole pixels.
 pub const Span = [4]i32;
 
+/// How far a group's filter reaches past what it is run on - a blur's
+/// three deviations, a shadow's offset besides -, in whole pixels.
+pub fn filterReach(store: *const Store, g: Group) i32 {
+    return reachOf(store.filtersOf(g));
+}
+
+/// How far filter functions reach past what they are run on.
+pub fn reachOf(list: []const Filter) i32 {
+    var reach: f32 = 0;
+    for (list) |f| {
+        switch (f.kind) {
+            .blur => reach += 3 * @max(f.deviation, 0),
+            .drop_shadow => reach += @max(@abs(f.dx), @abs(f.dy)) + 3 * @max(f.deviation, 0),
+            else => {},
+        }
+    }
+    return @intFromFloat(@min(@ceil(reach), 1 << 16));
+}
+
+/// A group's filter run over its pixels - those of `canvas`, `pens`,
+/// `width` by `height`, `bytes_per_row` from one row to the next - in
+/// their place: each function as the filter primitive Filter Effects 1
+/// makes it, in the colours as written.
+pub fn filterGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, g: Group, pens: [*]const Pen, width: u32, height: u32, bytes_per_row: u32) void {
+    runFilters(vb, canvas, path, store.filtersOf(g), pens, width, height, bytes_per_row, null, null);
+}
+
+/// A group's backdrop (`backdrop-filter`): `under` - a copy of what is
+/// under it, on `under_canvas`, `width` by `height`, its (0, 0) at
+/// (`ux`, `uy`) from the group's corner where it lands, transformed -
+/// filtered there, then drawn within its shape onto `canvas`, the
+/// group's own pixels, whose (0, 0) is at (`sx`, `sy`) from its corner
+/// before its transform: the first of what it shows, faded and blended
+/// with the rest.
+pub fn drawBackdrop(vb: anytype, under_canvas: *vector.Canvas, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, g: Group, under: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, ux: f32, uy: f32, sx: f32, sy: f32) void {
+    const shape = g.shape orelse return;
+    // Filtered where it lands, its lengths as the transform makes them.
+    runFilters(vb, under_canvas, path, store.backdropOf(g), under, width, height, bytes_per_row, null, g.matrix);
+    const to_canvas = vector.Matrix.translate(-sx, -sy);
+    vb.ClearPath(path);
+    addRound(vb, path, shape, 0, 0);
+    if (vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO) != 0) return;
+    defer vb.PopClip(canvas);
+    // Where it lands taken back to the group's own pixels.
+    var from_under = to_canvas;
+    if (g.matrix) |m| from_under = to_canvas.then(m.invert() orelse return);
+    vb.ClearPath(path);
+    vb.AddRect(path, &.{ .x = ux, .y = uy, .width = @floatFromInt(width), .height = @floatFromInt(height) }, 0, 0);
+    const paint = vector.Paint{
+        .kind = vector.PAINT_IMAGE,
+        .image = under,
+        .image_width = width,
+        .image_height = height,
+        .image_bytes_per_row = bytes_per_row,
+        .matrix = vector.Matrix.translate(ux, uy),
+    };
+    _ = vb.FillPath(canvas, path, &from_under, &paint, vector.RULE_NONZERO);
+}
+
+/// The part of what is under a group its backdrop filter reads (Filter
+/// Effects 2's §3.1: nothing past its border box): its shape where it
+/// lands, transformed, from its corner; null for none.
+pub fn backdropSpan(g: Group) ?Span {
+    const shape = g.shape orelse return null;
+    if (g.backdrop[1] == 0) return null;
+    return if (g.matrix) |m| outward(transformedBounds(m, shape.x, shape.y, shape.width, shape.height)) else outward(.{ shape.x, shape.y, shape.width, shape.height });
+}
+
+/// How far round its span a group's backdrop filter reads, the pixels
+/// there mirrored from within (`mirrorEdges`) - 512 at most, past which
+/// a blur reads its own edge pixels over again.
+pub fn backdropReach(store: *const Store, g: Group) i32 {
+    var reach: f32 = @floatFromInt(reachOf(store.backdropOf(g)));
+    // Where it lands, as long as the transform makes it.
+    if (g.matrix) |t| reach *= @max(std.math.hypot(t.a, t.b), std.math.hypot(t.c, t.d));
+    return @intFromFloat(@min(@ceil(reach), 512));
+}
+
+/// `pens`, `width` by `height`, filled round `inner` - left, top, right
+/// and bottom - by its pixels mirrored across its edges: what a backdrop
+/// filter reads past what is under it, so a blur takes in no clear
+/// pixels at the box's edges, as browsers draw it.
+pub fn mirrorEdges(pens: [*]Pen, width: u32, height: u32, bytes_per_row: u32, inner: Span) void {
+    if (inner[2] <= inner[0] or inner[3] <= inner[1]) return;
+    const w: i32 = @intCast(width);
+    const h: i32 = @intCast(height);
+    const stride = bytes_per_row / 4;
+    // Its rows across first, then those above and below whole.
+    var y: i32 = @max(0, inner[1]);
+    while (y < @min(h, inner[3])) : (y += 1) {
+        const row = pens + @as(usize, @intCast(y)) * stride;
+        var x: i32 = 0;
+        while (x < inner[0]) : (x += 1) row[@intCast(x)] = row[@intCast(mirrored(x, inner[0], inner[2]))];
+        x = inner[2];
+        while (x < w) : (x += 1) row[@intCast(x)] = row[@intCast(mirrored(x, inner[0], inner[2]))];
+    }
+    y = 0;
+    while (y < h) : (y += 1) {
+        const from_y = mirrored(y, inner[1], inner[3]);
+        if (from_y == y) continue;
+        const row = pens + @as(usize, @intCast(y)) * stride;
+        const from = pens + @as(usize, @intCast(from_y)) * stride;
+        @memcpy(row[0..width], from[0..width]);
+    }
+}
+
+/// `v` mirrored into `lo` to `hi`: the edge's own pixel next past it.
+fn mirrored(v: i32, lo: i32, hi: i32) i32 {
+    var x = v;
+    if (x < lo) x = lo + (lo - 1 - x);
+    if (x >= hi) x = hi - 1 - (x - hi);
+    return std.math.clamp(x, lo, hi - 1);
+}
+
+/// Filter functions run over `canvas`'s pens in their place - within
+/// `within` alone, where it is given.
+/// Their lengths - a blur's, a shadow's offset - taken through `m`'s
+/// scale and turn where it is given.
+fn runFilters(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, list: []const Filter, pens: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, within: ?Round, m: ?vector.Matrix) void {
+    if (list.len == 0) return;
+    const region = vector.Rect{ .x = 0, .y = 0, .width = @floatFromInt(width), .height = @floatFromInt(height) };
+    var clipped = false;
+    if (within) |w| {
+        vb.ClearPath(path);
+        addRound(vb, path, w, 0, 0);
+        if (vb.PushClip(canvas, path, &vector.Matrix{}, vector.RULE_NONZERO) != 0) return;
+        clipped = true;
+    }
+    defer if (clipped) vb.PopClip(canvas);
+    // Drawn on a layer, filtered there, and put back in its place.
+    if (vb.PushBlendLayer(canvas, 1, vector.BLEND_COPY) != 0) return;
+    defer vb.PopLayer(canvas);
+    vb.ClearPath(path);
+    vb.AddRect(path, &region, 0, 0);
+    const paint = vector.Paint{
+        .kind = vector.PAINT_IMAGE,
+        .image = pens,
+        .image_width = width,
+        .image_height = height,
+        .image_bytes_per_row = bytes_per_row,
+    };
+    _ = vb.FillPath(canvas, path, &vector.Matrix{}, &paint, vector.RULE_NONZERO);
+    // A few at a time, each run on what the last left on the layer: the
+    // primitives are large, and a program's stack is not.
+    var primitives: [filters_a_run]vector.FilterPrimitive = undefined;
+    var tables: [filters_a_run][2]f32 = undefined;
+    var start: usize = 0;
+    while (start < list.len) : (start += filters_a_run) {
+        const part = list[start..@min(list.len, start + filters_a_run)];
+        for (part, 0..) |f, i| {
+            var through = f;
+            if (m) |t| {
+                // A blur as long as the turned and scaled sides of its
+                // pixel, a shadow's offset turned and scaled with it.
+                const scale = @sqrt(@abs(t.a * t.d - t.b * t.c));
+                through.deviation = f.deviation * scale;
+                through.dx = t.a * f.dx + t.c * f.dy;
+                through.dy = t.b * f.dx + t.d * f.dy;
+            }
+            primitives[i] = primitiveOf(through, region, &tables[i]);
+            primitives[i].in = if (i == 0) vector.FILTERIN_SOURCE else @intCast(i - 1);
+        }
+        _ = vb.FilterLayer(canvas, &primitives, @intCast(part.len), &region);
+    }
+}
+
+/// How many filter functions go to `FilterLayer` at once.
+const filters_a_run = 4;
+
+/// A filter function as its primitive, over `region`; `table` what a
+/// transfer of it reads.
+fn primitiveOf(f: Filter, region: vector.Rect, table: *[2]f32) vector.FilterPrimitive {
+    var primitive = vector.FilterPrimitive{ .region = region, .flags = 0 };
+    const amount = f.amount;
+    switch (f.kind) {
+        .blur => {
+            primitive.kind = vector.FILTER_GAUSSIAN_BLUR;
+            primitive.as = .{ .blur = .{ .deviation_x = f.deviation, .deviation_y = f.deviation } };
+        },
+        .drop_shadow => {
+            primitive.kind = vector.FILTER_DROP_SHADOW;
+            primitive.as = .{ .drop_shadow = .{ .dx = f.dx, .dy = f.dy, .deviation_x = f.deviation, .deviation_y = f.deviation, .colour = colourOf(f.colour) } };
+        },
+        .grayscale, .sepia => {
+            const rest = 1 - std.math.clamp(amount, 0, 1);
+            primitive.kind = vector.FILTER_COLOUR_MATRIX;
+            primitive.as = .{ .colour_matrix = .{ .values = if (f.kind == .grayscale) .{
+                0.2126 + 0.7874 * rest, 0.7152 - 0.7152 * rest, 0.0722 - 0.0722 * rest, 0, 0,
+                0.2126 - 0.2126 * rest, 0.7152 + 0.2848 * rest, 0.0722 - 0.0722 * rest, 0, 0,
+                0.2126 - 0.2126 * rest, 0.7152 - 0.7152 * rest, 0.0722 + 0.9278 * rest, 0, 0,
+                0,                      0,                      0,                      1, 0,
+            } else .{
+                0.393 + 0.607 * rest, 0.769 - 0.769 * rest, 0.189 - 0.189 * rest, 0, 0,
+                0.349 - 0.349 * rest, 0.686 + 0.314 * rest, 0.168 - 0.168 * rest, 0, 0,
+                0.272 - 0.272 * rest, 0.534 - 0.534 * rest, 0.131 + 0.869 * rest, 0, 0,
+                0,                    0,                    0,                    1, 0,
+            } } };
+        },
+        .saturate => {
+            const level = @max(amount, 0);
+            primitive.kind = vector.FILTER_COLOUR_MATRIX;
+            primitive.as = .{ .colour_matrix = .{ .values = .{
+                0.213 + 0.787 * level, 0.715 - 0.715 * level, 0.072 - 0.072 * level, 0, 0,
+                0.213 - 0.213 * level, 0.715 + 0.285 * level, 0.072 - 0.072 * level, 0, 0,
+                0.213 - 0.213 * level, 0.715 - 0.715 * level, 0.072 + 0.928 * level, 0, 0,
+                0,                     0,                     0,                     1, 0,
+            } } };
+        },
+        .hue_rotate => {
+            const radians = amount * std.math.pi / 180;
+            const cos = @cos(radians);
+            const sin = @sin(radians);
+            primitive.kind = vector.FILTER_COLOUR_MATRIX;
+            primitive.as = .{ .colour_matrix = .{ .values = .{
+                0.213 + 0.787 * cos - 0.213 * sin, 0.715 - 0.715 * cos - 0.715 * sin, 0.072 - 0.072 * cos + 0.928 * sin, 0, 0,
+                0.213 - 0.213 * cos + 0.143 * sin, 0.715 + 0.285 * cos + 0.140 * sin, 0.072 - 0.072 * cos - 0.283 * sin, 0, 0,
+                0.213 - 0.213 * cos - 0.787 * sin, 0.715 - 0.715 * cos + 0.715 * sin, 0.072 + 0.928 * cos + 0.072 * sin, 0, 0,
+                0,                                 0,                                 0,                                 1, 0,
+            } } };
+        },
+        .invert, .opacity, .brightness, .contrast, .url => {
+            var transfer = vector.FilterComponentTransfer{};
+            switch (f.kind) {
+                .invert => {
+                    const a = std.math.clamp(amount, 0, 1);
+                    table.* = .{ a, 1 - a };
+                    for (transfer.functions[0..3]) |*channel| channel.* = .{ .kind = vector.TRANSFER_TABLE, .table = table, .table_count = 2 };
+                },
+                .opacity => {
+                    table.* = .{ 0, std.math.clamp(amount, 0, 1) };
+                    transfer.functions[3] = .{ .kind = vector.TRANSFER_TABLE, .table = table, .table_count = 2 };
+                },
+                .brightness => for (transfer.functions[0..3]) |*channel| {
+                    channel.* = .{ .kind = vector.TRANSFER_LINEAR, .slope = @max(amount, 0), .intercept = 0 };
+                },
+                .contrast => for (transfer.functions[0..3]) |*channel| {
+                    const a = @max(amount, 0);
+                    channel.* = .{ .kind = vector.TRANSFER_LINEAR, .slope = a, .intercept = -0.5 * a + 0.5 };
+                },
+                // An address no page's filter is found by: as none.
+                else => {},
+            }
+            primitive.kind = vector.FILTER_COMPONENT_TRANSFER;
+            primitive.as = .{ .transfer = transfer };
+        },
+    }
+    return primitive;
+}
+
 /// The part of a group's own pixels that can land within `clip` under
-/// its transform, within `reach` - what it may hold at all -, all from
-/// the group's corner; null where none can.
-pub fn groupSource(g: Group, clip: Span, reach: Span) ?Span {
+/// its transform - and those its filter draws in from as far as
+/// `filtered` around -, within `reach` - what it may hold at all -, all
+/// from the group's corner; null where none can.
+pub fn groupSource(g: Group, clip: Span, reach: Span, filtered: i32) ?Span {
     var out = clip;
     if (g.matrix) |m| {
         const inv = m.invert() orelse return null;
         out = outward(transformedBounds(inv, @floatFromInt(clip[0]), @floatFromInt(clip[1]), @floatFromInt(clip[2] - clip[0]), @floatFromInt(clip[3] - clip[1])));
     }
+    // What its filter draws in from around it.
+    out = .{ out[0] -| filtered, out[1] -| filtered, out[2] +| filtered, out[3] +| filtered };
     out = .{ @max(out[0], reach[0]), @max(out[1], reach[1]), @min(out[2], reach[2]), @min(out[3], reach[3]) };
-    // Nothing past its rounded box shows.
+    // Nothing past its rounded box, or its clip path, shows.
     if (g.clip) |c| {
         const b = outward(.{ c.x, c.y, c.width, c.height });
+        out = .{ @max(out[0], b[0]), @max(out[1], b[1]), @min(out[2], b[2]), @min(out[3], b[3]) };
+    }
+    if (g.clip_path) |c| {
+        const b = outward(c.bounds);
         out = .{ @max(out[0], b[0]), @max(out[1], b[1]), @min(out[2], b[2]), @min(out[3], b[3]) };
     }
     if (out[2] <= out[0] or out[3] <= out[1]) return null;
@@ -904,12 +1359,12 @@ test "the copies of a tile that reach into a span" {
 
 test "a group's pixels within the clip, through its transform and back" {
     const g = Group{ .matrix = vector.Matrix.scale(2, 2) };
-    const source = groupSource(g, .{ 0, 0, 100, 50 }, .{ -1000, -1000, 1000, 1000 }).?;
+    const source = groupSource(g, .{ 0, 0, 100, 50 }, .{ -1000, -1000, 1000, 1000 }, 0).?;
     try testing.expectEqual(Span{ 0, 0, 50, 25 }, source);
     try testing.expectEqual(Span{ 0, 0, 100, 50 }, groupDestination(g, source, .{ 0, 0, 100, 50 }).?);
     // Cut to its rounded box: nothing past it.
     const cut = Group{ .clip = .{ .x = 10, .y = 10, .width = 20, .height = 20 } };
-    try testing.expectEqual(Span{ 10, 10, 30, 30 }, groupSource(cut, .{ 0, 0, 100, 100 }, .{ -1000, -1000, 1000, 1000 }).?);
+    try testing.expectEqual(Span{ 10, 10, 30, 30 }, groupSource(cut, .{ 0, 0, 100, 100 }, .{ -1000, -1000, 1000, 1000 }, 0).?);
     // One that flattens the plane shows nothing.
-    try testing.expectEqual(@as(?Span, null), groupSource(.{ .matrix = vector.Matrix.scale(0, 1) }, .{ 0, 0, 10, 10 }, .{ -100, -100, 100, 100 }));
+    try testing.expectEqual(@as(?Span, null), groupSource(.{ .matrix = vector.Matrix.scale(0, 1) }, .{ 0, 0, 10, 10 }, .{ -100, -100, 100, 100 }, 0));
 }

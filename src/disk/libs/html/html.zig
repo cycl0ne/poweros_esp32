@@ -16,9 +16,10 @@
 //! too, opened the first time a page has text that may read from right
 //! to left, for the levels of Unicode's bidirectional algorithm; since
 //! 1.4 vector.library, opened the first time a page is drawn with an
-//! effect - rounded corners, a gradient, a shadow, a group less opaque
-//! or transformed -, which it draws on layers of graphics.library 0.63
-//! that keep their alpha (engine/page/fx.zig).
+//! effect - rounded corners, a gradient, a shadow, an outline, a group
+//! less opaque, transformed, filtered, blended, clipped or masked -,
+//! which it draws on layers of graphics.library 0.63 that keep their
+//! alpha (engine/page/fx.zig).
 //!
 //! The jump table is html_lvo.zig, the ROM tag, init and expunge
 //! html_init.zig, the base html_base.zig. Each call is a file under its

@@ -867,16 +867,21 @@ const Raster = struct {
             r.pens[i] = colour;
             return;
         }
+        // Source over, both straight: what is under weighs its own
+        // coverage less the colour's - a group's pens start clear.
         const under = r.pens[i];
-        const keep = 255 - a;
-        var out: u32 = 0;
+        const keep = ((under >> 24) * (255 - a) + 127) / 255;
+        const total = a + keep;
+        if (total == 0) {
+            r.pens[i] = 0;
+            return;
+        }
+        var out: u32 = total << 24;
         inline for (.{ 0, 8, 16 }) |shift| {
             const s = (colour >> shift) & 0xFF;
             const d = (under >> shift) & 0xFF;
-            out |= ((s * a + d * keep + 127) / 255) << shift;
+            out |= ((s * a + d * keep + total / 2) / total) << shift;
         }
-        const ua = under >> 24;
-        out |= (a + (ua * keep + 127) / 255) << 24;
         r.pens[i] = out;
     }
 
@@ -996,9 +1001,17 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
     base.beyond = 0;
     base.clip = .{ 0, 0, @intCast(base.width), @intCast(base.height) };
     defer while (base.depth > 0) base.popClip();
-    // The groups open, each drawn on a raster of its own as large as the
-    // page; those past the most drawn as if they were none.
+    // The groups open, each drawn on a raster of its own as large as
+    // what of it can show; those past the most, or too large, drawn as if
+    // they were none, and those of which nothing shows passed by. Where
+    // the page's corner is on the raster drawn on: (`ox`, `oy`).
     var groups: [most_groups]Group = undefined;
+    var hidden: usize = 0;
+    // Pictures as pens, for vector's module.
+    var images: Images = .{};
+    defer images.deinit();
+    var ox: i32 = 0;
+    var oy: i32 = 0;
     var group_depth: usize = 0;
     var group_beyond: usize = 0;
     defer while (group_depth > 0) {
@@ -1010,15 +1023,22 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
     var shifts = paint.Shifts{ .viewport = .{ 0, 0, @as(i32, @intCast(base.width)) * unit, @as(i32, @intCast(base.height)) * unit } };
     for (items) |item_in| {
         if (shifts.take(&item_in)) continue;
+        if (hidden > 0) {
+            if (item_in.kind == .group) hidden += 1;
+            if (item_in.kind == .ungroup) hidden -= 1;
+            continue;
+        }
         var item = item_in;
-        item.x +|= shifts.x;
-        item.y +|= shifts.y;
-        item.baseline +|= shifts.y;
-        item.tile.x +|= shifts.x;
-        item.tile.y +|= shifts.y;
+        const dx = shifts.x +| ox * unit;
+        const dy = shifts.y +| oy * unit;
+        item.x +|= dx;
+        item.y +|= dy;
+        item.baseline +|= dy;
+        item.tile.x +|= dx;
+        item.tile.y +|= dy;
         if (item.kind == .thumb) {
             const a = paint.thumbOf(&item_in) orelse continue;
-            r.fillRect(pixels(a.x + shifts.x), pixels(a.y + shifts.y), pixels(a.x + shifts.x + a.width), pixels(a.y + shifts.y + a.height), item.colour);
+            r.fillRect(pixels(a.x + dx), pixels(a.y + dy), pixels(a.x + dx + a.width), pixels(a.y + dy + a.height), item.colour);
             continue;
         }
         const left = pixels(item.x);
@@ -1050,7 +1070,7 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                 var layer = Layer.init(span) orelse continue;
                 defer layer.deinit();
                 var direct: Direct = .{};
-                effects.draw(&direct, layer.canvas(), layer.path(), store, store.effects.items()[item.effect], @floatFromInt(span[0] - left), @floatFromInt(span[1] - top), layer.width, layer.height);
+                effects.draw(&direct, layer.canvas(), layer.path(), store, &images, store.effects.items()[item.effect], @floatFromInt(span[0] - left), @floatFromInt(span[1] - top), layer.width, layer.height);
                 layer.lay(r);
             },
             .group => {
@@ -1058,16 +1078,48 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                     group_beyond += 1;
                     continue;
                 }
-                var inner = Raster.init(r.width, r.height) catch {
+                // Drawn on pens as large as what can show of it, as
+                // DrawPage draws it.
+                const grp = store.effects.items()[item.effect].group;
+                const source = groupSourceOf(r, store, grp, left, top, left - ox, top - oy, base) orelse {
+                    hidden += 1;
+                    continue;
+                };
+                const width: u32 = @intCast(source[2] - source[0]);
+                const height: u32 = @intCast(source[3] - source[1]);
+                if (@as(u64, width) * height > 4096 * 4096) {
+                    group_beyond += 1;
+                    continue;
+                }
+                var inner = Raster.init(width, height) catch {
                     group_beyond += 1;
                     continue;
                 };
                 @memset(inner.pens, 0);
-                inner.clip = .{ 0, 0, @intCast(r.width), @intCast(r.height) };
-                inner.pushClip(r.clip[0], r.clip[1], r.clip[2], r.clip[3]);
-                groups[group_depth] = .{ .raster = inner, .under = r, .left = left, .top = top, .group = store.effects.items()[item.effect].group };
+                inner.clip = .{ 0, 0, @intCast(width), @intCast(height) };
+                // What is under it filtered, the first it shows.
+                if (effects.backdropSpan(grp)) |under| backdrop: {
+                    const b = effects.Span{ @max(r.clip[0], left + under[0]), @max(r.clip[1], top + under[1]), @min(r.clip[2], left + under[2]), @min(r.clip[3], top + under[3]) };
+                    if (b[2] <= b[0] or b[3] <= b[1]) break :backdrop;
+                    // Round it as far as the filter reads, mirrored.
+                    const spread = effects.backdropReach(store, grp);
+                    var copy = Layer.init(.{ b[0] - spread, b[1] - spread, b[2] + spread, b[3] + spread }) orelse break :backdrop;
+                    defer copy.deinit();
+                    const across: usize = @intCast(b[2] - b[0]);
+                    for (0..@as(usize, @intCast(b[3] - b[1]))) |row| {
+                        const from = (@as(usize, @intCast(b[1])) + row) * r.width + @as(usize, @intCast(b[0]));
+                        const to = (row + @as(usize, @intCast(spread))) * copy.width + @as(usize, @intCast(spread));
+                        @memcpy(copy.pens[to..][0..across], r.pens[from..][0..across]);
+                    }
+                    effects.mirrorEdges(copy.pens.ptr, copy.width, copy.height, copy.width * 4, .{ spread, spread, spread + @as(i32, @intCast(across)), b[3] - b[1] + spread });
+                    var direct: Direct = .{};
+                    effects.drawBackdrop(&direct, copy.canvas(), @ptrCast(inner.canvas), copy.path(), store, grp, copy.pens.ptr, copy.width, copy.height, copy.width * 4, @floatFromInt(b[0] - spread - left), @floatFromInt(b[1] - spread - top), @floatFromInt(source[0]), @floatFromInt(source[1]));
+                }
+                groups[group_depth] = .{ .raster = inner, .under = r, .left = left, .top = top, .group = grp, .source = source, .ox = ox, .oy = oy };
                 group_depth += 1;
                 r = &groups[group_depth - 1].raster;
+                ox -= left + source[0];
+                oy -= top + source[1];
             },
             .ungroup => {
                 if (group_beyond > 0) {
@@ -1080,17 +1132,34 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                 defer g.raster.deinit();
                 while (g.raster.depth > 0) g.raster.popClip();
                 r = g.under;
+                ox = g.ox;
+                oy = g.oy;
                 // Its pixels laid down where they land within the clip,
                 // as DrawPage lays them.
                 const clip = effects.Span{ r.clip[0] - g.left, r.clip[1] - g.top, r.clip[2] - g.left, r.clip[3] - g.top };
-                const page_span = effects.Span{ -g.left, -g.top, @as(i32, @intCast(r.width)) - g.left, @as(i32, @intCast(r.height)) - g.top };
-                const source = effects.groupSource(g.group, clip, page_span) orelse continue;
+                const source = g.source;
                 const dest = effects.groupDestination(g.group, source, clip) orelse continue;
+                var direct: Direct = .{};
+                // Its filter first, run over its pixels where they are.
+                if (g.group.filters[1] > 0) filtered: {
+                    const made_canvas = module.Canvas.create(draw_memory, g.raster.width, g.raster.height) orelse break :filtered;
+                    defer made_canvas.destroy();
+                    made_canvas.setPens(g.raster.pens.ptr, g.raster.width * 4);
+                    const made_path = module.Path.create(draw_memory) orelse break :filtered;
+                    defer made_path.destroy();
+                    effects.filterGroup(&direct, @ptrCast(made_canvas), @ptrCast(made_path), store, g.group, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4);
+                }
+                // Blended: drawn onto what is under it, in its place.
+                if (g.group.blend != vector.BLEND_NORMAL) {
+                    var over = Over.init(r, .{ dest[0] + g.left, dest[1] + g.top, dest[2] + g.left, dest[3] + g.top }) orelse continue;
+                    defer over.deinit();
+                    effects.drawGroup(&direct, over.canvas(), over.path(), store, &images, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, @floatFromInt(source[0]), @floatFromInt(source[1]), g.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+                    continue;
+                }
                 var layer = Layer.init(.{ dest[0] + g.left, dest[1] + g.top, dest[2] + g.left, dest[3] + g.top }) orelse continue;
                 defer layer.deinit();
-                var direct: Direct = .{};
-                // The source: its raster's pens from the page's corner.
-                effects.drawGroup(&direct, layer.canvas(), layer.path(), g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, @floatFromInt(-g.left), @floatFromInt(-g.top), g.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+                // The source: its raster's pens, from `source`'s corner.
+                effects.drawGroup(&direct, layer.canvas(), layer.path(), store, &images, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, @floatFromInt(source[0]), @floatFromInt(source[1]), g.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
                 layer.lay(r);
             },
             .scroll, .fixed, .sticky, .unshift, .thumb => {},
@@ -1101,14 +1170,31 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
 /// How deep groups are drawn in each other.
 const most_groups = 16;
 
+/// What of a group with its corner at `r`'s pixel (`left`, `top`) - the
+/// page's (`page_left`, `page_top`) - can show within `r`'s clip, from
+/// that corner - with what its filter draws in -, within the page and as
+/// much again around it, as DrawPage has it.
+fn groupSourceOf(r: *const Raster, store: *const effects.Store, g: effects.Group, left: i32, top: i32, page_left: i32, page_top: i32, page: *const Raster) ?effects.Span {
+    const clip = effects.Span{ r.clip[0] - left, r.clip[1] - top, r.clip[2] - left, r.clip[3] - top };
+    const w: i32 = @intCast(page.width);
+    const h: i32 = @intCast(page.height);
+    const room = effects.Span{ -w - page_left, -h - page_top, 2 * w - page_left, 2 * h - page_top };
+    return effects.groupSource(g, clip, room, effects.filterReach(store, g));
+}
+
 /// A group being drawn: on `raster`, laid onto `under` when it ends,
-/// its corner the page's pixel (`left`, `top`).
+/// its corner `under`'s pixel (`left`, `top`).
 const Group = struct {
     raster: Raster,
     under: *Raster,
     left: i32,
     top: i32,
     group: effects.Group,
+    /// What its raster holds, from its corner.
+    source: effects.Span,
+    /// Where the page's corner was on `under`.
+    ox: i32,
+    oy: i32,
 };
 
 /// vector.library's calls onto its module, for html.library's effects.
@@ -1166,6 +1252,74 @@ const Layer = struct {
                 r.blend(ry * r.width + rx, l.pens[y * l.width + x]);
             }
         }
+    }
+};
+
+/// Pictures' pixels as pens, for vector's module (a mask's): made the
+/// first time each is asked for.
+const Images = struct {
+    made: std.ArrayList(Made) = .empty,
+
+    const Made = struct { handle: *anyopaque, pens: []u32, width: u32, height: u32 };
+
+    fn deinit(i: *Images) void {
+        for (i.made.items) |m| gpa.free(m.pens);
+        i.made.deinit(gpa);
+    }
+
+    pub fn pixelsOf(i: *Images, handle: *anyopaque) ?effects.Image {
+        for (i.made.items) |m| {
+            if (m.handle == handle) return .{ .pens = m.pens.ptr, .width = m.width, .height = m.height, .bytes_per_row = m.width * 4 };
+        }
+        const picture: *const pictures.Picture = @ptrCast(@alignCast(handle));
+        if (picture.width == 0 or picture.height == 0) return null;
+        const pens = gpa.alloc(u32, @as(usize, picture.width) * picture.height) catch return null;
+        for (pens, 0..) |*pen, at| {
+            const c = picture.rgba[at * 4 ..][0..4];
+            pen.* = @as(u32, c[3]) << 24 | @as(u32, c[0]) << 16 | @as(u32, c[1]) << 8 | c[2];
+        }
+        i.made.append(gpa, .{ .handle = handle, .pens = pens, .width = picture.width, .height = picture.height }) catch {
+            gpa.free(pens);
+            return null;
+        };
+        return .{ .pens = pens.ptr, .width = picture.width, .height = picture.height, .bytes_per_row = picture.width * 4 };
+    }
+};
+
+/// A canvas over `span` of a raster's own pens, for what is drawn in
+/// their place: a blend, a backdrop's filter.
+const Over = struct {
+    width: u32,
+    height: u32,
+    pens: [*]u32,
+    made_canvas: *module.Canvas,
+    made_path: *module.Path,
+
+    fn init(r: *Raster, span: effects.Span) ?Over {
+        if (span[2] <= span[0] or span[3] <= span[1]) return null;
+        const width: u32 = @intCast(span[2] - span[0]);
+        const height: u32 = @intCast(span[3] - span[1]);
+        const pens = r.pens.ptr + @as(usize, @intCast(span[1])) * r.width + @as(usize, @intCast(span[0]));
+        const made_canvas = module.Canvas.create(draw_memory, width, height) orelse return null;
+        made_canvas.setPens(pens, r.width * 4);
+        const made_path = module.Path.create(draw_memory) orelse {
+            made_canvas.destroy();
+            return null;
+        };
+        return .{ .width = width, .height = height, .pens = pens, .made_canvas = made_canvas, .made_path = made_path };
+    }
+
+    fn deinit(o: *Over) void {
+        o.made_path.destroy();
+        o.made_canvas.destroy();
+    }
+
+    fn canvas(o: *Over) *vector.Canvas {
+        return @ptrCast(o.made_canvas);
+    }
+
+    fn path(o: *Over) *vector.Path {
+        return @ptrCast(o.made_path);
     }
 };
 
