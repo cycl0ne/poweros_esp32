@@ -55,11 +55,14 @@ const write = @import("write.zig");
 /// 1.3: a PNG written for `DTM_WRITE` with `DTWM_RAW`; made empty under
 /// `DTST_RAM`. 1.4: a palette (`PLTE`) handed to the superclass. 1.5:
 /// a photo stood up as its Exif (`eXIf`) says the camera was held
-/// (`PDTA_Orientation`, picture.datatype 1.2).
+/// (`PDTA_Orientation`, picture.datatype 1.2). 1.6: its Exif read before
+/// the pixels alone, as the browsers read it, and from a text chunk
+/// that holds it as a raw profile too (ImageMagick's and exiftool's
+/// `Raw profile type exif`), where there is no `eXIf`.
 pub const Library = gadgets.ClassLibrary(.{
     .name = "png.datatype",
     .version = 1,
-    .revision = 5,
+    .revision = 6,
     .date = "03.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, compression.COMPRESSIONNAME },
@@ -116,14 +119,22 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file: []const u8) i32 {
     // there is a compressed stream at all.
     var plte: []const u8 = &.{};
     var trns: []const u8 = &.{};
-    var tiff: []const u8 = &.{};
+    var exif_chunk: ?u32 = null;
+    var exif_profile: ?u32 = null;
     var idat_length: usize = 0;
     var walk = decode.Walk.start(file) catch return datatypes.DTERROR_INVALID_DATA;
     while (walk.next() catch return datatypes.DTERROR_INVALID_DATA) |chunk| {
         switch (chunk.id) {
             decode.ID_PLTE => plte = chunk.data,
             decode.ID_TRNS => trns = chunk.data,
-            decode.ID_EXIF => tiff = chunk.data,
+            // Exif read before the pixels alone, as the browsers read
+            // it: after them it is too late to stand the picture up.
+            decode.ID_EXIF => if (idat_length == 0 and exif_chunk == null) {
+                exif_chunk = datatypes.exif.orientation(chunk.data);
+            },
+            decode.ID_TEXT, decode.ID_ZTXT, decode.ID_ITXT => if (idat_length == 0 and exif_profile == null) {
+                exif_profile = profileOrientation(base, chunk);
+            },
             decode.ID_IDAT => idat_length += chunk.data.len,
             decode.ID_IEND => break,
             else => {},
@@ -189,8 +200,20 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file: []const u8) i32 {
     unpackRows(base, cl, o, info, work, raw[0..raw_size], colour, empty[0..first_row]);
     // The photo stood up as its Exif says the camera was held, once its
     // pixels are in (picture.datatype 1.2).
-    subclass.setOrientation(base.intuition_base, cl, o, datatypes.exif.orientation(tiff));
+    subclass.setOrientation(base.intuition_base, cl, o, exif_chunk orelse exif_profile orelse 1);
     return 0;
+}
+
+/// The orientation in a text chunk's Exif raw profile; null for a chunk
+/// that holds none. Only its start is read: the TIFF's first directory,
+/// where the orientation is, comes first.
+fn profileOrientation(base: *Base, chunk: decode.Chunk) ?u32 {
+    const text = decode.textOf(chunk) orelse return null;
+    if (!decode.isExifProfile(text.keyword)) return null;
+    var unpacked: [768]u8 = undefined;
+    const words = if (text.zlib) decode.inflateStart(@ptrCast(base.opened[1].?), text.words, &unpacked) else text.words;
+    var bytes: [320]u8 = undefined;
+    return datatypes.exif.orientation(decode.rawProfile(words, &bytes));
 }
 
 /// The unpacked rows undone one after another and given to the
