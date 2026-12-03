@@ -142,8 +142,13 @@ pub const LIBRARY_VERSION = 1;
 /// nothing allocated for each call, so a library whose calls go deep (a
 /// cascade of css.library's styling a page an element at a time) runs
 /// them on a stack of its own whatever stack its caller has.
-pub const LIBRARY_REVISION = 49;
-const BUILD_DATE = "01.12.2026";
+/// 50: FindTaskById walks the cores with the caller's interrupts masked,
+/// each core's running task read under that core's lists, and walks again
+/// when a task was moving between cores meanwhile: a caller switched out
+/// while it held a core's lists left them held for good, and every core
+/// then waited for them.
+pub const LIBRARY_REVISION = 50;
+const BUILD_DATE = "03.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

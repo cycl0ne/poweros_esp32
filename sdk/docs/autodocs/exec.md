@@ -4367,10 +4367,11 @@ task has that number.
 
 **BEHAVIOR**
 
-The tasks running on the cores are looked at first, then each core's
-ready and waiting tasks under that core's lists. A number is given to
-one task only and never again, so a task found is the one meant, not
-a later one that took its place.
+The caller's own task is looked at first, then each core in turn under
+that core's lists: the task it runs, its ready tasks and its waiting
+ones. The caller's interrupts are masked while it holds a core's lists.
+A number is given to one task only and never again, so a task found is
+the one meant, not a later one that took its place.
 
 **CONTEXT**
 
@@ -4386,9 +4387,11 @@ FindTask answers may.
 
 **NOTES**
 
-The cores' lists are taken one after another, not at once: a task
-that moves to another core just then may be missed, and is found when
-asked again.
+The cores' lists are taken one after another, not at once, and a task
+moving to another core is on neither core's lists for a moment: when
+the walk finds nothing and a move was under way at its start or begun
+since, it is made again. So a task that is there is found, and null
+means there was none.
 
 **BUGS**
 

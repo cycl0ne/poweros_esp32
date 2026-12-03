@@ -782,11 +782,13 @@ pub fn findById(base: *ExecBase, id: u32) ?*Task {
     }
 }
 
-/// One walk of the cores for task `id`: each core's running task, then
-/// each core's lists. The caller's interrupts are masked for all of it, as
-/// `takeTasks` asks: the caller keeps its core, and is not switched out
-/// while it holds a core's lists - its core's count of them would be let
-/// go of on another core, which has none, and the lists never would.
+/// One walk of the cores for task `id`: the caller's own task, then each
+/// core's running task and its lists. A core's running task is read under
+/// that core's lists: one read before them could be started from them in
+/// between, and be neither. The caller's interrupts are masked for all of
+/// it, as `takeTasks` asks: the caller keeps its core, and is not switched
+/// out while it holds a core's lists - its core's count of them would be
+/// let go of on another core, which has none, and the lists never would.
 ///
 /// INPUTS:
 /// - `base` - exec: the running tasks and the lists.
@@ -794,13 +796,14 @@ pub fn findById(base: *ExecBase, id: u32) ?*Task {
 fn walkForId(base: *ExecBase, id: u32) ?*Task {
     const state = _interrupt.mask();
     defer _interrupt.unmask(state);
-    for (base.cpus_at[0..base.cores_running]) |*cpu| {
-        if (cpu.this_task.id == id) return cpu.this_task;
-    }
+    const own = base.cpu().this_task;
+    if (own.id == id) return own;
     for (0..base.cores_running) |number| {
         const core: u32 = @intCast(number);
         takeTasks(base, core, @returnAddress());
         defer dropTaskLists(base);
+        const there = base.cpus_at[core].this_task;
+        if (there.id == id) return there;
         for ([_]*sdk.exec.List{ &base.cpus_at[core].tasks.ready, &base.cpus_at[core].tasks.wait }) |list| {
             var it = list.iterator();
             while (it.next()) |node| {
