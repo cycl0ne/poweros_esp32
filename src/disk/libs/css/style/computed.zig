@@ -3289,7 +3289,9 @@ pub fn shapeFunction(b: *Builder, s: Source, m: Match, items: []const Match) Err
         } else _ = r.take("nonzero");
         if (r.take("round")) shape.lengths[0] = (try r.lp()) orelse .{};
         _ = r.separator();
-        var points: [256]css.LengthPercentage = undefined;
+        // In memory, not on the stack: a program's stack is 32 KB.
+        const points = b.context.memory.alloc(css.LengthPercentage, 256) orelse return error.OutOfMemory;
+        defer b.context.memory.free(css.LengthPercentage, points);
         var n: usize = 0;
         while (n + 2 <= points.len) {
             const x = (try r.lp()) orelse break;
@@ -3314,8 +3316,9 @@ pub fn shapeFunction(b: *Builder, s: Source, m: Match, items: []const Match) Err
             shape.points = try keepSlice(b, css.LengthPercentage, &from);
         }
         _ = r.separator();
-        var commands: [128]css.ShapeCommand = undefined;
-        const n = try shapeCommands(&r, &commands);
+        const commands = b.context.memory.alloc(css.ShapeCommand, 128) orelse return error.OutOfMemory;
+        defer b.context.memory.free(css.ShapeCommand, commands);
+        const n = try shapeCommands(&r, commands);
         shape.command_count = @intCast(n);
         shape.commands = if (n == 0) null else try keepSlice(b, css.ShapeCommand, commands[0..n]);
     }

@@ -173,8 +173,11 @@ const most_stops = 256;
 /// A gradient (CSS Images 3 §3, 4 §3): its line or shape and centre,
 /// the space its colours are mixed in, its stops and hints.
 fn gradientImage(b: *Builder, s: Source, kind: css.GradientKind, repeating: bool, inner: []const Match) Error!css.Image {
-    // The leaves and separators, in order, at any depth.
-    var leaves: [most_stops * 4]Match = undefined;
+    // The leaves and separators, in order, at any depth - in memory, not
+    // on the stack: a program's stack is 32 KB.
+    const memory = b.context.memory;
+    const leaves = memory.alloc(Match, @max(1, @min(inner.len, most_stops * 4))) orelse return error.OutOfMemory;
+    defer memory.free(Match, leaves);
     var count: usize = 0;
     for (inner) |m| {
         if (m.role != .leaf and m.role != .separator) continue;
@@ -190,7 +193,8 @@ fn gradientImage(b: *Builder, s: Source, kind: css.GradientKind, repeating: bool
     var g = css.Gradient{ .kind = kind, .repeating = repeating, .angle = if (kind == .conic) 0 else 180 };
     try gradientHead(b, s, &g, all[0..first_colour]);
 
-    var stops: [most_stops]css.ColourStop = undefined;
+    const stops = memory.alloc(css.ColourStop, most_stops) orelse return error.OutOfMemory;
+    defer memory.free(css.ColourStop, stops);
     var n: usize = 0;
     var legacy = true;
     var i = first_colour;
