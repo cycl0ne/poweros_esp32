@@ -288,6 +288,7 @@ fn layMade(gb: *GraphicsBase, rp: *RastPort, picture: Picture, across: Axis, dow
             .pitch = r.surface.pitch,
             .bytes = bytes,
             .format = r.surface.format,
+            .keep = drawing.keepsAlpha(r.surface),
             .left = r.rect.min_x,
             .right = r.rect.max_x,
             .dy = r.dy,
@@ -352,6 +353,8 @@ const Lay = struct {
     pitch: u32,
     bytes: u32,
     format: PixelFormat,
+    /// The surface keeps its alpha (since 0.63).
+    keep: bool,
     /// The piece's columns, in the RastPort's coordinates.
     left: i32,
     right: i32,
@@ -380,7 +383,7 @@ const Lay = struct {
                 if (to_x <= from_x) continue;
                 const made = job.copies.of(last - first, tall) orelse continue;
                 const in = made.pixels + @as(usize, @intCast(y - top)) * made.pitch + @as(usize, @intCast(from_x - first)) * 4;
-                _blit.blendRow(out + @as(usize, @intCast(from_x - job.left)) * job.bytes, job.format, in, .bgra32, @intCast(to_x - from_x));
+                _blit.blendRow(out + @as(usize, @intCast(from_x - job.left)) * job.bytes, job.format, in, .bgra32, @intCast(to_x - from_x), job.keep);
             }
         }
     }

@@ -58,6 +58,8 @@ const Lay = struct {
     alpha: u32,
     /// Every pixel covers fully: laid at `alpha` alone.
     whole: bool,
+    /// The surface keeps its alpha (`drawing.keepsAlpha`, since 0.63).
+    keep: bool,
 
     pub fn band(job: *const Lay, lo: u32, hi: u32) void {
         var y = lo;
@@ -65,9 +67,9 @@ const Lay = struct {
             const to = job.column + @as(usize, y) * job.pitch;
             const from = job.picture + @as(usize, y - job.first) * job.picture_pitch;
             if (job.alpha == 255 and !job.whole) {
-                _blit.blendRow(to, job.format, from, job.picture_format, job.count);
+                _blit.blendRow(to, job.format, from, job.picture_format, job.count, job.keep);
             } else {
-                strengthRow(to, job.format, from, job.picture_format, job.count, job.alpha, job.whole);
+                strengthRow(to, job.format, from, job.picture_format, job.count, job.alpha, job.whole, job.keep);
             }
         }
     }
@@ -76,7 +78,7 @@ const Lay = struct {
 /// A row of a picture laid over a row of a surface at a strength. The
 /// pairs of formats pictures and displays use go with both formats known
 /// and a whole pixel a load; any other pair a pixel at a time.
-fn strengthRow(to: [*]u8, to_format: PixelFormat, from: [*]const u8, from_format: PixelFormat, count: usize, alpha: u32, whole: bool) void {
+fn strengthRow(to: [*]u8, to_format: PixelFormat, from: [*]const u8, from_format: PixelFormat, count: usize, alpha: u32, whole: bool, keep: bool) void {
     inline for (.{ .bgra32, .rgb565 }) |dest| {
         inline for (.{ .rgba32, .bgra32 }) |source| {
             const D = if (dest == .bgra32) u32 else u16;
@@ -86,9 +88,9 @@ fn strengthRow(to: [*]u8, to_format: PixelFormat, from: [*]const u8, from_format
                 const out: [*]D = @ptrCast(@alignCast(to));
                 const in: [*]const u32 = @ptrCast(@alignCast(from));
                 return if (whole)
-                    strengthRowAs(dest, source, out, in, count, alpha, true)
+                    strengthRowAs(dest, source, out, in, count, alpha, true, keep)
                 else
-                    strengthRowAs(dest, source, out, in, count, alpha, false);
+                    strengthRowAs(dest, source, out, in, count, alpha, false, keep);
             }
         }
     }
@@ -96,7 +98,7 @@ fn strengthRow(to: [*]u8, to_format: PixelFormat, from: [*]const u8, from_format
     const from_bytes = @max(rastport.formatBits(from_format) / 8, 1);
     for (0..count) |i| {
         const pen = rastport.unpackPen(from_format, rows.load(from + i * from_bytes, from_bytes));
-        _blit.blendPixel(to + i * to_bytes, to_bytes, to_format, at(pen, alpha, whole));
+        _blit.blendPixel(to + i * to_bytes, to_bytes, to_format, at(pen, alpha, whole), keep);
     }
 }
 
@@ -114,13 +116,14 @@ fn strengthRowAs(
     count: usize,
     alpha: u32,
     comptime whole: bool,
+    keep: bool,
 ) void {
     @setRuntimeSafety(false);
     for (to[0..count], from[0..count]) |*pixel, colour| {
         const pen = at(@call(.always_inline, rastport.unpackPen, .{ source, colour }), alpha, whole);
         const coverage = pen >> 24;
         if (coverage == 0) continue;
-        const mixed = if (coverage == 0xFF) pen else drawing.Mix.of(pen).over(@call(.always_inline, rastport.unpackPen, .{ dest, pixel.* }));
+        const mixed = if (coverage == 0xFF) pen else drawing.Mix.on(pen, keep).over(@call(.always_inline, rastport.unpackPen, .{ dest, pixel.* }));
         pixel.* = @truncate(@call(.always_inline, rastport.packPen, .{ dest, mixed }).?);
     }
 }
@@ -155,6 +158,7 @@ pub fn lay(gb: *GraphicsBase, surface: *const rtg.Surface, on: Rect, picture: [*
         // At full strength each pixel counts by what it says itself,
         // which is all of it in a format without coverage.
         .whole = whole or (alpha < 255 and !covers(picture_format)),
+        .keep = drawing.keepsAlpha(surface),
     };
     // A picture in the rows it is laid over goes a row after another.
     const height: usize = @intCast(on.height());
@@ -183,7 +187,7 @@ pub fn tint(gb: *GraphicsBase, surface: *const rtg.Surface, on: Rect, pen: graph
         .bytes = _blit.pixelBytes(surface),
         .lay = if (blend) .blend else .put,
         .packed_pen = rastport.packPen(surface.format, pen) orelse 0,
-        .mix = if (blend) drawing.Mix.of(pen) else undefined,
+        .mix = if (blend) drawing.Mix.on(pen, drawing.keepsAlpha(surface)) else undefined,
     }, surface, on);
 }
 
@@ -241,6 +245,7 @@ test "a picture laid over: by each pixel's coverage, at a strength, whole, eithe
                     .picture_format = format,
                     .alpha = alpha,
                     .whole = whole,
+                    .keep = false,
                 };
                 const rows_of = bands.Rows.of(2, 17, pitch);
                 var part: u32 = 3;
@@ -270,7 +275,7 @@ test "a picture laid over a surface of another format takes the same sums a pixe
     // rgb24 has no pair of its own: the row goes through `blendPixel`.
     var memory: [8 * 3]u8 = @splat(0x40);
     const picture = [8]u32{ 0xFF10_2030, 0x8010_2030, 0x0010_2030, 0xFFFF_FFFF, 0x01FF_FFFF, 0xFE00_0000, 0x7F80_8080, 0xFF00_00FF };
-    strengthRow(&memory, .rgb24, @ptrCast(&picture), .bgra32, 8, 128, false);
+    strengthRow(&memory, .rgb24, @ptrCast(&picture), .bgra32, 8, 128, false, false);
     for (picture, 0..) |pen, i| {
         const coverage = (pen >> 24) * 128 >> 8;
         const expected = slowOver((pen & 0x00FF_FFFF) | coverage << 24, 0xFF40_4040);

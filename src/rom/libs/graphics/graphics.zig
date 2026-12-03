@@ -1841,6 +1841,80 @@ test "AllocBitMap: memory of one's own, and its format from a friend" {
     try tearDown(gb);
 }
 
+test "BMTAG_Alpha: a layer that keeps its alpha, drawn on and laid over a window as it would have been drawn there" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    const tags = [_]TagItem{
+        .{ .tag = graphics.BMTAG_Width, .data = 4 },
+        .{ .tag = graphics.BMTAG_Height, .data = 2 },
+        .{ .tag = graphics.BMTAG_Alpha, .data = 1 },
+        .{},
+    };
+    const layer = base(gb).AllocBitMapTagList(&tags) orelse return error.NoBitMap;
+    // bgra32, cleared to nothing, and it says it keeps its alpha.
+    try testing.expectEqual(rtg.bitmaps.PixelFormat.bgra32, layer.format);
+    try testing.expect(layer.flags & rtg.bitmaps.PIXMAPF_ALPHA != 0);
+    for (layer.pixels.?[0..layer.size_bytes]) |byte| try testing.expectEqual(@as(u8, 0), byte);
+
+    // Half red, then half blue over its left half.
+    const blend = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(layer) },
+        .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_BLEND },
+        .{ .tag = graphics.RPTAG_APen, .data = 0x80FF_0000 },
+        .{},
+    };
+    const rp = base(gb).CreateRastPortTagList(&blend) orelse return error.NoRastPort;
+    base(gb).RectFill(rp, &.{ .min_x = 0, .min_y = 0, .max_x = 4, .max_y = 1 });
+    // Over nothing a pen is itself, alpha and all - not mixed with black.
+    try testing.expectEqual(@as(u32, 0x80FF_0000), pen32At(layer, 3, 0));
+    try testing.expectEqual(@as(u32, 0), pen32At(layer, 0, 1));
+    base(gb).SetRPAttrs(rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = 0x8000_00FF }, .{} });
+    base(gb).RectFill(rp, &.{ .min_x = 0, .min_y = 0, .max_x = 2, .max_y = 2 });
+    // Two halves make three quarters; the blue on top counts the more.
+    try testing.expectEqual(@as(u32, 0xC055_00AA), pen32At(layer, 0, 0));
+    try testing.expectEqual(@as(u32, 0x8000_00FF), pen32At(layer, 1, 1));
+
+    // The same two drawn straight on to a white window, and the layer laid
+    // over another white one: the two windows come out alike, to the
+    // rounding of a step.
+    var direct_pixels: [4 * 2 * 4]u8 = @splat(0xFF);
+    var direct = sizedSurface(&direct_pixels, .bgra32, 4, 2);
+    var laid_pixels: [4 * 2 * 4]u8 = @splat(0xFF);
+    var laid = sizedSurface(&laid_pixels, .bgra32, 4, 2);
+    const window = try onMemory(gb, &direct, blend[1..].ptr);
+    base(gb).RectFill(@ptrCast(window), &.{ .min_x = 0, .min_y = 0, .max_x = 4, .max_y = 1 });
+    base(gb).SetRPAttrs(@ptrCast(window), &[_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = 0x8000_00FF }, .{} });
+    base(gb).RectFill(@ptrCast(window), &.{ .min_x = 0, .min_y = 0, .max_x = 2, .max_y = 2 });
+    const other = try onMemory(gb, &laid, null);
+    base(gb).BlendPixelArray(@ptrCast(other), layer.pixels.?, layer.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), 0, 0, &.{ .min_x = 0, .min_y = 0, .max_x = 4, .max_y = 2 });
+    for (0..2) |y| for (0..4) |x| {
+        const a = pen32At(&direct, @intCast(x), @intCast(y));
+        const b = pen32At(&laid, @intCast(x), @intCast(y));
+        inline for (.{ 0, 8, 16, 24 }) |shift| {
+            const da: i32 = @intCast(a >> shift & 0xFF);
+            const db: i32 = @intCast(b >> shift & 0xFF);
+            try testing.expect(@abs(da - db) <= 1);
+        }
+    };
+
+    // A layer in a format without an alpha is refused.
+    const bad = [_]TagItem{
+        .{ .tag = graphics.BMTAG_Width, .data = 4 },
+        .{ .tag = graphics.BMTAG_Height, .data = 4 },
+        .{ .tag = graphics.BMTAG_Alpha, .data = 1 },
+        .{ .tag = graphics.BMTAG_Format, .data = @intFromEnum(rtg.bitmaps.PixelFormat.rgb565) },
+        .{},
+    };
+    try testing.expect(base(gb).AllocBitMapTagList(&bad) == null);
+
+    base(gb).FreeRastPort(rp);
+    base(gb).FreeRastPort(@ptrCast(window));
+    base(gb).FreeRastPort(@ptrCast(other));
+    base(gb).FreeBitMap(layer);
+    try tearDown(gb);
+}
+
 test "BltRastPort: what was covered can be kept and put back" {
     const gb = try setUp();
     defer kexec.deinit();

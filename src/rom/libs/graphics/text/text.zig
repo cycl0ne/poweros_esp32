@@ -433,7 +433,7 @@ fn composePlaced(gb: *GraphicsBase, rp: *RastPort, placed: []const Placed, run: 
     while (it.next()) |piece| {
         const r = piece.rect;
         if (jam2) {
-            const ground = blits.Stencil.of(rp, piece.surface.format).clear.?;
+            const ground = blits.Stencil.of(rp, piece.surface).clear.?;
             var y: i32 = r.min_y;
             while (y < r.max_y) : (y += 1) ground.run(drawing.address(piece, r.min_x, y), ground.bytes, @intCast(r.width()));
         }
@@ -549,7 +549,7 @@ fn composeRun(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, run: Run, a
         const r = piece.rect;
         if (jam2) {
             // The ground under the letters: what a clear bit puts down.
-            const ground = blits.Stencil.of(rp, piece.surface.format).clear.?;
+            const ground = blits.Stencil.of(rp, piece.surface).clear.?;
             var y: i32 = r.min_y;
             while (y < r.max_y) : (y += 1) ground.run(drawing.address(piece, r.min_x, y), ground.bytes, @intCast(r.width()));
         }

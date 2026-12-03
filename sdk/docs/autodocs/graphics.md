@@ -197,7 +197,7 @@ fn AllocBitMapTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*Surface
 
 **SINCE**
 
-0.5. LVO -40.
+0.5, `BMTAG_Alpha` since 0.63. LVO -40.
 
 **INPUTS**
 
@@ -210,6 +210,10 @@ fn AllocBitMapTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*Surface
     is.
   - `BMTAG_Clear` (bool) - zero it. Otherwise its contents are whatever
     the memory held.
+  - `BMTAG_Alpha` (bool, since 0.63) - a layer that keeps its alpha
+    (`PIXMAPF_ALPHA`), cleared to nothing: `bgra32`, or `rgba32` where
+    `BMTAG_Format` asks for it. A Friend's format does not count for
+    it.
 
   With neither Format nor Friend it is rgb565.
 
@@ -218,7 +222,8 @@ fn AllocBitMapTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*Surface
 A `Surface` to make a RastPort on with `RPTAG_Surface`, or null: no
 memory, a zero width or height, or a format no pen can be packed for -
 which is refused here rather than handed back to fail at the first
-drawing call.
+drawing call. `BMTAG_Alpha` with a format other than `bgra32` or
+`rgba32` is refused too (`GERR_BAD_FORMAT`).
 
 **BEHAVIOR**
 
@@ -231,6 +236,12 @@ and what an RtgBitMap adds is a board.
 The header and the pixels are one allocation, the pixels on a cache-line
 boundary behind the header - so there is no second pointer and no flag
 saying who owns what.
+
+A bitmap made with `BMTAG_Alpha` starts with every pixel 0: nothing
+there. What is drawn on it lands as one layer over another (see
+`PIXMAPF_ALPHA`), so where nothing was drawn it stays clear, and
+`BlendPixelArray` lays it over a window afterwards as it is - the
+layer a page draws a group with opacity or a shadow into.
 
 **CONTEXT**
 

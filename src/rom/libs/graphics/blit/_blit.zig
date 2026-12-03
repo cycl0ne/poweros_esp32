@@ -100,6 +100,9 @@ pub fn scaleByEngine(gb: *GraphicsBase, rp: *RastPort, pixels: *const rtg.RtgPix
     if (piece.rect.min_x != dest_area.min_x or piece.rect.min_y != dest_area.min_y or
         piece.rect.max_x != dest_area.max_x or piece.rect.max_y != dest_area.max_y) return false;
     const bitmap = piece.bitmap orelse return false;
+    // The engine mixes onto what is there as if it covered: a surface
+    // that keeps its alpha is mixed here.
+    if (drawing.keepsAlpha(piece.surface)) return false;
     const target = asRtgRect(piece.on(piece.rect));
     return gb.rtg_base.ScalePixels(bitmap, &target, pixels, @intCast(src_area.width()), @intCast(src_area.height())) == rtg.errors.RTGERR_OK;
 }
@@ -138,16 +141,17 @@ pub const Stencil = struct {
     /// Bytes a pixel takes.
     bytes: u32,
 
-    /// The pens of this RastPort's mode on a surface of `format`.
+    /// The pens of this RastPort's mode on `surface`.
     ///
     /// INPUTS:
     /// - `rp` - the RastPort. Its pens and draw mode decide.
-    /// - `format` - the surface's format.
-    pub fn of(rp: *const RastPort, format: rtg.bitmaps.PixelFormat) Stencil {
+    /// - `surface` - the surface: its format, and whether it keeps its
+    ///   alpha.
+    pub fn of(rp: *const RastPort, surface: *const rtg.Surface) Stencil {
         const inverse = rp.draw_mode & graphics.DRMD_INVERSVID != 0;
         const jam2 = rp.draw_mode & graphics.DRMD_JAM2 != 0;
-        const fore = drawing.Brush.either(rp, format, false);
-        const back: ?drawing.Brush = if (jam2) drawing.Brush.either(rp, format, true) else null;
+        const fore = drawing.Brush.either(rp, surface, false);
+        const back: ?drawing.Brush = if (jam2) drawing.Brush.either(rp, surface, true) else null;
         return .{
             .set = if (inverse) back else fore,
             .clear = if (inverse) fore else back,
@@ -238,7 +242,7 @@ pub const Stencil = struct {
 /// - `from_y` - its row that lands on the piece's top.
 pub fn templateRows(gb: *GraphicsBase, rp: *const RastPort, r: drawing.Piece, bits: [*]const u8, pitch: u32, from_x: i32, from_y: i32) void {
     const on = r.on(r.rect);
-    const pens = Stencil.of(rp, r.surface.format);
+    const pens = Stencil.of(rp, r.surface);
     const job = Shape{
         .pens = pens,
         .column = r.surface.pixels.? + @as(usize, @intCast(on.min_x)) * pens.bytes,
@@ -290,7 +294,7 @@ const Shape = struct {
 /// - `height` - how tall.
 pub fn patternRows(gb: *GraphicsBase, rp: *const RastPort, r: drawing.Piece, bits: [*]const u8, pitch: u32, width: u32, height: u32) void {
     const on = r.on(r.rect);
-    const pens = Stencil.of(rp, r.surface.format);
+    const pens = Stencil.of(rp, r.surface);
     const job = Tile{
         .pens = pens,
         .column = r.surface.pixels.? + @as(usize, @intCast(on.min_x)) * pens.bytes,
@@ -607,8 +611,9 @@ fn nth(list: *graphics.ClipTarget, i: usize, backwards: bool) *graphics.ClipTarg
 ///
 /// It is here because two calls need it - a picture put down at its own
 /// size and one put down scaled - and both must mix exactly alike, or the
-/// same picture drawn the two ways would not match.
-pub fn blendPixel(to: [*]u8, to_bytes: u32, to_format: rtg.bitmaps.PixelFormat, pen: graphics.Pen) void {
+/// same picture drawn the two ways would not match. `keep` is whether the
+/// surface keeps its alpha (`drawing.keepsAlpha`, since 0.63).
+pub fn blendPixel(to: [*]u8, to_bytes: u32, to_format: rtg.bitmaps.PixelFormat, pen: graphics.Pen, keep: bool) void {
     const alpha = pen >> 24;
     if (alpha == 0) return;
     if (alpha == 0xFF) {
@@ -618,7 +623,7 @@ pub fn blendPixel(to: [*]u8, to_bytes: u32, to_format: rtg.bitmaps.PixelFormat, 
     const under = rastport.unpackPen(to_format, rows.load(to, to_bytes));
     // Rounded, so that full coverage of a colour lands on that colour and
     // no coverage leaves what was there untouched.
-    rows.store(to, to_bytes, rastport.packPen(to_format, drawing.Mix.of(pen).over(under)) orelse 0);
+    rows.store(to, to_bytes, rastport.packPen(to_format, drawing.Mix.on(pen, keep).over(under)) orelse 0);
 }
 
 /// A row of a picture laid over a row of a surface, each pixel by its own
@@ -632,14 +637,15 @@ pub fn blendPixel(to: [*]u8, to_bytes: u32, to_format: rtg.bitmaps.PixelFormat, 
 /// - `from` - the picture's row.
 /// - `from_format` - the picture's format.
 /// - `count` - how many pixels.
-pub fn blendRow(to: [*]u8, to_format: rtg.bitmaps.PixelFormat, from: [*]const u8, from_format: rtg.bitmaps.PixelFormat, count: usize) void {
+/// - `keep` - whether the surface keeps its alpha (since 0.63).
+pub fn blendRow(to: [*]u8, to_format: rtg.bitmaps.PixelFormat, from: [*]const u8, from_format: rtg.bitmaps.PixelFormat, count: usize, keep: bool) void {
     inline for (.{ .bgra32, .rgb565 }) |dest| {
         inline for (.{ .rgba32, .bgra32 }) |source| {
             const D = if (dest == .bgra32) u32 else u16;
             if (to_format == dest and from_format == source and
                 @intFromPtr(to) % @sizeOf(D) == 0 and @intFromPtr(from) % 4 == 0)
             {
-                return blendRowAs(dest, source, @ptrCast(@alignCast(to)), @ptrCast(@alignCast(from)), count);
+                return blendRowAs(dest, source, @ptrCast(@alignCast(to)), @ptrCast(@alignCast(from)), count, keep);
             }
         }
     }
@@ -647,7 +653,7 @@ pub fn blendRow(to: [*]u8, to_format: rtg.bitmaps.PixelFormat, from: [*]const u8
     const from_bytes = @max(rastport.formatBits(from_format) / 8, 1);
     for (0..count) |i| {
         const pen = rastport.unpackPen(from_format, rows.load(from + i * from_bytes, from_bytes));
-        blendPixel(to + i * to_bytes, to_bytes, to_format, pen);
+        blendPixel(to + i * to_bytes, to_bytes, to_format, pen, keep);
     }
 }
 
@@ -657,13 +663,14 @@ fn blendRowAs(
     to: [*]if (dest == .bgra32) u32 else u16,
     from: [*]const u32,
     count: usize,
+    keep: bool,
 ) void {
     @setRuntimeSafety(false);
     for (to[0..count], from[0..count]) |*pixel, colour| {
         const pen = @call(.always_inline, rastport.unpackPen, .{ source, colour });
         const alpha = pen >> 24;
         if (alpha == 0) continue;
-        const mixed = if (alpha == 0xFF) pen else drawing.Mix.of(pen).over(@call(.always_inline, rastport.unpackPen, .{ dest, pixel.* }));
+        const mixed = if (alpha == 0xFF) pen else drawing.Mix.on(pen, keep).over(@call(.always_inline, rastport.unpackPen, .{ dest, pixel.* }));
         pixel.* = @truncate(@call(.always_inline, rastport.packPen, .{ dest, mixed }).?);
     }
 }

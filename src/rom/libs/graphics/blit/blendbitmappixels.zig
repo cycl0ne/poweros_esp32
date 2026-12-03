@@ -9,6 +9,7 @@ const GraphicsBase = @import("../graphics.zig").GraphicsBase;
 const Rect = graphics.Rect;
 const rastport = @import("../rastport/_rastport.zig");
 const _lay = @import("_lay.zig");
+const drawing = @import("../draw/_draw.zig");
 
 /// Lays pixels of the caller's own over a rectangle of a buffer, each by
 /// its coverage, at a strength.
@@ -84,7 +85,7 @@ pub fn BlendBitMapPixels(gb: *GraphicsBase, dest: *rtg.RtgBitMap, area: *const r
     const picture = pixels.pixels orelse return graphics.GERR_BAD_SIZE;
     if (dest.pixels == null) return graphics.GERR_BAD_SIZE;
     if (rastport.packPen(pixels.format, 0) == null or rastport.packPen(dest.format, 0) == null) return graphics.GERR_BAD_FORMAT;
-    if (dest.board != null and gb.rtg_base.BlendPixels(dest, area, pixels, alpha) == rtg.errors.RTGERR_OK) return graphics.GERR_OK;
+    if (dest.board != null and !drawing.keepsAlpha(@ptrCast(dest)) and gb.rtg_base.BlendPixels(dest, area, pixels, alpha) == rtg.errors.RTGERR_OK) return graphics.GERR_OK;
     if (area.width <= 0 or area.height <= 0) return graphics.GERR_OK;
     // Wide, so that a rectangle near the end of the numbers cannot wrap.
     const left = @max(@as(i64, area.x), 0);

@@ -855,6 +855,12 @@ pub const BMTAG_Clear = BMTAG_Dummy + 5;
 /// `*i32`: where to write what went wrong, since this call has no RastPort
 /// to put it in.
 pub const BMTAG_ErrorPtr = BMTAG_Dummy + 6;
+/// bool: a bitmap that keeps its alpha (`PIXMAPF_ALPHA`, since 0.63),
+/// cleared to nothing - a layer to draw on and lay over another
+/// afterwards with `BlendPixelArray`. Its format is `bgra32`, or
+/// `rgba32` where `BMTAG_Format` asks for that; any other format asked
+/// for is refused (`GERR_BAD_FORMAT`).
+pub const BMTAG_Alpha = BMTAG_Dummy + 7;
 
 /// How a pen meets what is already in the surface. A set of flags rather
 /// than a choice, since they combine: `DRMD_JAM2 | DRMD_INVERSVID` is a

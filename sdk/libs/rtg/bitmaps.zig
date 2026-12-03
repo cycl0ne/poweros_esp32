@@ -37,6 +37,15 @@ pub const PixelFormat = enum(u8) {
 /// The first two are what a drawing surface already says about itself.
 pub const PIXMAPF_SCREEN: u32 = 1 << 0;
 pub const PIXMAPF_MEMORY: u32 = 1 << 1;
+/// Its alpha is how much of each pixel is covered, kept as it is drawn
+/// on (graphics.library 0.63): on a buffer of `rgba32` or `bgra32`,
+/// whatever is laid over a pixel - a pen, a glyph's edge, a picture -
+/// lands as one layer over another does, the colour mixed by both
+/// alphas and the alpha `a + under * (1 - a)`, where a buffer without
+/// it ends opaque. A layer of a page drawn on its own, to be laid over
+/// what is under it afterwards. A pen put down whole is put down whole,
+/// its alpha with it.
+pub const PIXMAPF_ALPHA: u32 = 1 << 2;
 
 /// The board can be given this buffer to show. AllocBitMap is told to make
 /// one: it then comes out of memory the board can read, laid out as the
