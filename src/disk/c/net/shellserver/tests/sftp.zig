@@ -57,7 +57,7 @@ const Rig = struct {
 
         rig.server = try testing.allocator.create(Server);
         rig.server.init(kexec.SysBase.iface(), dl, rig.db.utility_base, "admin", "/WORK");
-        rig.client = .{ .server = rig.server };
+        rig.client = .{ .server = rig.server, .process_port = &rig.proc.msg_port };
     }
 
     fn dosLib(rig: *Rig) *DosBase {
@@ -79,6 +79,9 @@ const Rig = struct {
 /// Requests built and answered, the way a client sends them.
 const Client = struct {
     server: *Server,
+    /// The test process's port, where `Disk.wait` serves what is waited
+    /// for.
+    process_port: *exec.MsgPort,
     buffer: [sftp.packet_max]u8 = undefined,
     writer: sftp.Writer = undefined,
     next_id: u32 = 1,
@@ -120,7 +123,24 @@ const Client = struct {
         writer.uint32(flags);
         (sftp.Attrs{ .flags = sftp.ATTR_PERMISSIONS, .permissions = 0o644 }).write(writer);
         var reply = try client.send();
-        return reply.handle();
+        const handle = try reply.handle();
+        client.aheadAtProcess();
+        return handle;
+    }
+
+    /// The BUF_ASYNC request of every file the server has open answered at
+    /// the test process's port, as the server reads ahead and writes behind
+    /// whenever its buffer fits: at a port of its own the request would
+    /// wait for a handler the host cannot switch to.
+    fn aheadAtProcess(client: *Client) void {
+        for (&client.server.handles) |*handle| {
+            const file = handle.file orelse continue;
+            const request = file.ahead orelse continue;
+            if (!request.own_port) continue;
+            kexec.SysBase.iface().DeleteMsgPort(request.port.?);
+            request.port = client.process_port;
+            request.own_port = false;
+        }
     }
 
     fn close(client: *Client, handle: [8]u8) !void {

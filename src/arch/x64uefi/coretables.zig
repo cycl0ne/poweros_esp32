@@ -5,9 +5,10 @@
 //! **How many cores there are is the machine's to say.** The firmware's
 //! tables name them (`sdk/hardware/acpi.zig`), and that is any number at
 //! all, so nothing here is an array of a fixed size: each piece of a
-//! core's state - the word its dispatcher leaves behind, its trap state,
-//! its timer, its task segment, its stack for a fault, its block - is laid
-//! out here, one after another, for as many cores as were found.
+//! core's state - the word its dispatcher leaves behind and the first
+//! frame of a task exception, its trap state, its timer, its task segment,
+//! its stack for a fault, its block - is laid out here, one after another,
+//! for as many cores as were found.
 //!
 //! **Why it is taken rather than allocated.** Most of it is read before
 //! exec exists: GS points at a core's block from the kernel's first

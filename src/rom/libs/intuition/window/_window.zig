@@ -963,14 +963,16 @@ pub fn post(ib: *IntuitionBase, w: *Window, class: u32, code: u32, address: ?*an
     const memory = ib.sys_base.AllocMem(@sizeOf(wn.IntuiMessage), exec.MEMF_ANY | exec.MEMF_CLEAR | exec.MEMF_SYSTEM) orelse return null;
     const m: *wn.IntuiMessage = @ptrCast(@alignCast(memory));
     const in = &ib.input;
+    // The pointer on the window's own screen, wherever on the desk it is.
+    const at = @import("../input/_input.zig").pointerOn(ib, w.screen);
     m.* = .{
         .msg = .{ .reply_port = reply_port, .length = @sizeOf(wn.IntuiMessage) },
         .class = class,
         .code = code,
         .qualifier = qualifier,
         .iaddress = address,
-        .mouse_x = in.x - w.left,
-        .mouse_y = in.y - w.top,
+        .mouse_x = at.x - w.left,
+        .mouse_y = at.y - w.top,
         .seconds = in.time.secs,
         .micros = in.time.micro,
         .window = @ptrCast(w),

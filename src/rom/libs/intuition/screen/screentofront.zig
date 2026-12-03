@@ -40,7 +40,8 @@ const unlock = _screen.unlock;
 /// Nothing changes hands.
 ///
 /// NOTES:
-/// The pointer and the menu button reach the screen in front.
+/// The pointer and the menu button reach the screen in front of the
+/// display the pointer is on.
 ///
 /// BUGS:
 /// None known.

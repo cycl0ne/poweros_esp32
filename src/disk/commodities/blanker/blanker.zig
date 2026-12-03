@@ -5,17 +5,19 @@
 //!   Blanker SECONDS/K/N,CYCLECOLORS/K,ANIMATION/K,CX_PRIORITY/K/N,CX_POPKEY/K,CX_POPUP/K
 //!
 //! After SECONDS of quiet - no key, no mouse, no finger, and no mouse
-//! button held - a screen of its own comes to the front with nothing on
-//! it, and the pointer stops being drawn. The first key, move or touch
-//! after that closes it again and goes no further, so the stroke that
-//! wakes the screen does not also land in whatever window was active.
+//! button held - a screen of its own comes to the front of every display
+//! that has a monitor, with nothing on it, and the pointer stops being
+//! drawn. The first key, move or touch after that closes them again and
+//! goes no further, so the stroke that wakes the screens does not also
+//! land in whatever window was active.
 //!
-//! ANIMATION draws a figure of straight lines that moves and leaves a
-//! trail; CYCLECOLORS walks it through the colours - or, with no
-//! animation, fills the screen with a colour that changes slowly. With
-//! neither, the screen stays black and the panel's backlight goes off
-//! as well, which is what saves a panel that is on all day; with
-//! something moving the backlight has to stay on to be seen.
+//! ANIMATION draws a figure of straight lines on each display that moves
+//! and leaves a trail; CYCLECOLORS walks them through the colours, all
+//! of them alike - or, with no animation, fills each screen with a colour
+//! that changes slowly. With neither, the screens stay black and each
+//! display is put to sleep as well - a panel's backlight off, a monitor
+//! sent to sleep - which is what saves a panel that is on all day; with
+//! something moving the display has to stay on to be seen.
 //!
 //! Its window (CX_POPKEY, "ctrl alt b" unless given; CX_POPUP=NO to start
 //! without it) holds the three settings, and changing one takes effect at
@@ -58,8 +60,8 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Blanker";
-const VERSION = "1.1";
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (16.11.2026)\r\n";
+const VERSION = "1.2";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (02.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
 
@@ -93,6 +95,8 @@ const slow_steps = 5;
 /// The points of the figure, and how many figures the trail is long.
 const points = 6;
 const trail = 24;
+/// The most displays darkened at once: any more are left as they are.
+const max_darks = 8;
 
 const ID_SECONDS = 1;
 const ID_CYCLE = 2;
@@ -120,7 +124,7 @@ const Watch = struct {
     /// Ticks of quiet so far, and how many make it dark.
     quiet: u32 = 0,
     limit: u32 = 60 * ticks_a_second,
-    /// Written by the task: whether the screen is up.
+    /// Written by the task: whether the screens are up.
     dark: bool = false,
     /// What the task is asked for: nothing, or one of the two.
     asked: enum(u8) { nothing, blank, unblank } = .nothing,
@@ -134,16 +138,25 @@ const Asked = struct {
     animation: bool = true,
 };
 
-/// The dark screen while it is up.
+/// A dark screen while it is up, one on each display, and the figure on
+/// it.
 const Dark = struct {
     screen: *intuition.Screen,
     rp: *graphics.RastPort,
     width: i32,
     height: i32,
-    /// The display it is on, and what its brightness was before: a panel
+    /// The display it is on, and whether it was put to sleep: a display
     /// with nothing to show on it is turned off as well.
     board: ?*rtg.RtgBoard = null,
     asleep: bool = false,
+    /// The figure: where its points are, where they are going, and the
+    /// figures still on the screen.
+    x: [points]i32 = @splat(0),
+    y: [points]i32 = @splat(0),
+    dx: [points]i32 = @splat(0),
+    dy: [points]i32 = @splat(0),
+    was: [trail][points][2]i32 = @splat(@splat(@splat(0))),
+    drawn: u32 = 0,
 };
 
 /// The window's gadgets and what it stands on, while it is shown.
@@ -168,17 +181,12 @@ const App = struct {
     rb: ?*RtgBase,
     cb: *CxBase,
     asked: Asked = .{},
-    dark: ?Dark = null,
+    /// The dark screens while they are up, one on each display.
+    darks: [max_darks]Dark = undefined,
+    dark_count: usize = 0,
     shown: ?Shown = null,
     place: ?Place = null,
-    /// The figure: where its points are, where they are going, the
-    /// figures still on the screen, and the colour they are drawn in.
-    x: [points]i32 = @splat(0),
-    y: [points]i32 = @splat(0),
-    dx: [points]i32 = @splat(0),
-    dy: [points]i32 = @splat(0),
-    was: [trail][points][2]i32 = @splat(@splat(@splat(0))),
-    drawn: u32 = 0,
+    /// The colour the figures are drawn in.
     red: i32 = 53,
     green: i32 = 33,
     blue: i32 = 35,
@@ -226,9 +234,9 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const rtg_lib = sys.OpenLibrary(rtg.RTGNAME, 0);
     defer sys.CloseLibrary(rtg_lib);
 
-    // The trail of figures is more than a shell's stack holds: the whole
-    // of it is allocated, cleared, and every field that is not zero set
-    // by hand.
+    // The trails of figures are more than a shell's stack holds: the
+    // whole of it is allocated, cleared, and every field that is not zero
+    // set by hand.
     const memory = sys.AllocVec(@sizeOf(App), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse {
         _ = Printf(dl, MSG_NOMEMORY, .{});
         return dos.RETURN_FAIL;
@@ -242,7 +250,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     app.rb = if (rtg_lib) |lib| @ptrCast(lib) else null;
     app.cb = @ptrCast(libraries[2].?);
     app.asked = asked;
-    app.dark = null;
+    app.dark_count = 0;
     app.shown = null;
     app.place = null;
     app.red = 53;
@@ -299,7 +307,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     }
     commodity.activate(true);
 
-    // However it ends, the screen goes and the pointer comes back.
+    // However it ends, the screens go and the pointer comes back.
     defer unblank(app);
     defer hide(app);
     if (standard.popup) show(app);
@@ -309,7 +317,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         const mask = commodity.signals() | wake | window_mask;
         // While something is being drawn the task does not wait for the
         // next event: it draws a step and looks at what has arrived.
-        const got = if (app.dark != null and drawing(app)) blk: {
+        const got = if (app.dark_count != 0 and drawing(app)) blk: {
             step(app);
             _ = dl.Delay(step_delay);
             break :blk sys.SetSignal(0, mask);
@@ -347,9 +355,9 @@ fn asBidden(app: *App) void {
         .blank => {
             watch.asked = .nothing;
             blank(app);
-            // The screen would not open: the quiet starts again rather
-            // than asking for it at every tick.
-            if (app.dark == null) watch.quiet = 0;
+            // No screen would open: the quiet starts again rather than
+            // asking for it at every tick.
+            if (app.dark_count == 0) watch.quiet = 0;
         },
         .unblank => {
             watch.asked = .nothing;
@@ -358,127 +366,150 @@ fn asBidden(app: *App) void {
     }
 }
 
-// --- the dark screen -----------------------------------------------------------------
+// --- the dark screens ---------------------------------------------------------------
 
-/// The screen opened in front of everything, the pointer hidden, and the
-/// figure started.
+/// A dark screen opened in front on every display that has a monitor -
+/// on the one the pointer is on, without the display layer - the pointer
+/// hidden, and the figures started.
 fn blank(app: *App) void {
-    if (app.dark != null) return;
+    if (app.dark_count != 0) return;
+    if (app.rb) |rb| {
+        var board = rb.NextBoard(null);
+        while (board) |one| : (board = rb.NextBoard(one)) {
+            if (app.dark_count == max_darks) break;
+            if (one.info.flags & rtg.boards.RTGBF_NO_DISPLAY != 0) continue;
+            darken(app, one);
+        }
+    }
+    if (app.dark_count == 0) darken(app, null);
+    if (app.dark_count == 0) return;
+    watch.dark = true;
+    app.ib.HidePointer(true);
+    for (app.darks[0..app.dark_count]) |*dark| {
+        paint(app, dark, 0xFF00_0000);
+        begin(app, dark);
+        // Nothing to see: the display goes off too.
+        if (!drawing(app)) dim(app, dark);
+    }
+}
+
+/// A dark screen opened in front on `board`'s display, or on the one the
+/// pointer is on for none. Nothing where it will not open.
+fn darken(app: *App, board: ?*rtg.RtgBoard) void {
     const ib = app.ib;
+    const on_board: TagItem = if (board) |one| .{ .tag = sc.SA_Board, .data = @intFromPtr(one) } else .{ .tag = utility.TAG_IGNORE };
     const screen = ib.OpenScreenTagList(&[_]TagItem{
         .{ .tag = sc.SA_Quiet, .data = 1 },
         .{ .tag = sc.SA_Title, .data = @intFromPtr(SCREEN_TITLE) },
+        on_board,
         .{},
     }) orelse return;
     var rp: usize = 0;
     var width: usize = 0;
     var height: usize = 0;
-    var board: usize = 0;
+    var on: usize = 0;
     ib.GetScreenAttrs(screen, &[_]TagItem{
         .{ .tag = sc.SA_RastPort, .data = @intFromPtr(&rp) },
         .{ .tag = sc.SA_Width, .data = @intFromPtr(&width) },
         .{ .tag = sc.SA_Height, .data = @intFromPtr(&height) },
-        .{ .tag = sc.SA_Board, .data = @intFromPtr(&board) },
+        .{ .tag = sc.SA_Board, .data = @intFromPtr(&on) },
         .{},
     });
     if (rp == 0 or width == 0 or height == 0) {
         _ = ib.CloseScreen(screen);
         return;
     }
-    app.dark = .{
+    app.darks[app.dark_count] = .{
         .screen = screen,
         .rp = @ptrFromInt(rp),
         .width = @intCast(width),
         .height = @intCast(height),
-        .board = if (board == 0) null else @ptrFromInt(board),
+        .board = if (on == 0) null else @ptrFromInt(on),
     };
-    watch.dark = true;
-    ib.HidePointer(true);
-    paint(app, 0xFF00_0000);
-    begin(app);
-    // Nothing to see: the panel goes off too.
-    if (!drawing(app)) dim(app);
+    app.dark_count += 1;
 }
 
-/// The screen closed, the pointer and the backlight back as they were.
+/// The screens closed, the pointer and the displays back as they were.
 fn unblank(app: *App) void {
-    const dark = app.dark orelse return;
-    bright(app);
+    if (app.dark_count == 0) return;
+    for (app.darks[0..app.dark_count]) |*dark| bright(app, dark);
     app.ib.HidePointer(false);
-    app.dark = null;
     watch.dark = false;
-    _ = app.ib.CloseScreen(dark.screen);
+    while (app.dark_count != 0) {
+        app.dark_count -= 1;
+        _ = app.ib.CloseScreen(app.darks[app.dark_count].screen);
+    }
 }
 
-/// The display put to sleep: its backlight off, a monitor sent to
-/// sleep. A display that does not sleep is black, which the screen is
+/// A display put to sleep: a panel's backlight off, a monitor sent to
+/// sleep. A display that does not sleep is black, which its screen is
 /// already.
-fn dim(app: *App) void {
+fn dim(app: *App, dark: *Dark) void {
     const rb = app.rb orelse return;
-    const dark = &(app.dark orelse return);
     const board = dark.board orelse return;
     if (rb.SetBoardPower(board, rtg.boards.RTGPWR_ASLEEP) < 0) return;
     dark.asleep = true;
 }
 
-/// The display on again, its backlight as it was: the board keeps it.
-fn bright(app: *App) void {
+/// A display on again, its backlight as it was: the board keeps it.
+fn bright(app: *App, dark: *Dark) void {
     const rb = app.rb orelse return;
-    const dark = &(app.dark orelse return);
     if (!dark.asleep) return;
     const board = dark.board orelse return;
     _ = rb.SetBoardPower(board, rtg.boards.RTGPWR_ON);
     dark.asleep = false;
 }
 
-/// The whole screen in one colour.
-fn paint(app: *App, colour: graphics.Pen) void {
-    const dark = app.dark orelse return;
+/// A whole screen in one colour.
+fn paint(app: *App, dark: *const Dark, colour: graphics.Pen) void {
     app.gb.SetRPAttrs(dark.rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = colour }, .{} });
     app.gb.RectFill(dark.rp, &.{ .min_x = 0, .min_y = 0, .max_x = dark.width, .max_y = dark.height });
 }
 
-/// The figure put somewhere to start from, with nothing of it drawn yet.
-fn begin(app: *App) void {
-    const dark = app.dark orelse return;
-    app.drawn = 0;
+/// A figure put somewhere to start from, with nothing of it drawn yet.
+fn begin(app: *App, dark: *Dark) void {
+    dark.drawn = 0;
     app.slow = 0;
     for (0..points) |i| {
-        app.x[i] = @intCast(random(app, @intCast(dark.width)));
-        app.y[i] = @intCast(random(app, @intCast(dark.height)));
-        app.dx[i] = 2 + @as(i32, @intCast(random(app, 4)));
-        app.dy[i] = 2 + @as(i32, @intCast(random(app, 4)));
+        dark.x[i] = @intCast(random(app, @intCast(dark.width)));
+        dark.y[i] = @intCast(random(app, @intCast(dark.height)));
+        dark.dx[i] = 2 + @as(i32, @intCast(random(app, 4)));
+        dark.dy[i] = 2 + @as(i32, @intCast(random(app, 4)));
     }
 }
 
-/// One step: the figure moved on, the oldest of the trail wiped out, and
-/// the colour walked on.
+/// One step on every display: the figures moved on, the oldest of each
+/// trail wiped out, and the colour walked on.
 fn step(app: *App) void {
     if (!app.asked.animation) {
-        // Nothing moves: the whole screen takes the colour, slowly.
+        // Nothing moves: each whole screen takes the colour, slowly.
         app.slow += 1;
         if (app.slow < slow_steps) return;
         app.slow = 0;
         walk(app);
-        paint(app, pen(app));
+        for (app.darks[0..app.dark_count]) |*dark| paint(app, dark, pen(app));
         return;
     }
     if (app.asked.cycle_colors) walk(app);
-    const dark = app.dark orelse return;
-    // The figure at the end of the trail, drawn again in black.
-    if (app.drawn >= trail) {
-        const oldest = app.was[app.drawn % trail];
-        figure(app, &oldest, 0xFF00_0000);
+    for (app.darks[0..app.dark_count]) |*dark| moveOn(app, dark);
+}
+
+/// One display's figure a step on: the figure at the end of its trail
+/// drawn again in black, and the new one in the colour.
+fn moveOn(app: *App, dark: *Dark) void {
+    if (dark.drawn >= trail) {
+        const oldest = dark.was[dark.drawn % trail];
+        figure(app, dark, &oldest, 0xFF00_0000);
     }
     for (0..points) |i| {
-        app.x[i] = bounce(&app.x[i], &app.dx[i], dark.width);
-        app.y[i] = bounce(&app.y[i], &app.dy[i], dark.height);
+        dark.x[i] = bounce(&dark.x[i], &dark.dx[i], dark.width);
+        dark.y[i] = bounce(&dark.y[i], &dark.dy[i], dark.height);
     }
     var now: [points][2]i32 = undefined;
-    for (0..points) |i| now[i] = .{ app.x[i], app.y[i] };
-    app.was[app.drawn % trail] = now;
-    figure(app, &now, pen(app));
-    app.drawn += 1;
+    for (0..points) |i| now[i] = .{ dark.x[i], dark.y[i] };
+    dark.was[dark.drawn % trail] = now;
+    figure(app, dark, &now, pen(app));
+    dark.drawn += 1;
 }
 
 /// A point moved by its step, turned round at the edges.
@@ -496,8 +527,7 @@ fn bounce(at: *i32, by: *i32, length: i32) i32 {
 }
 
 /// The lines from point to point, in one colour.
-fn figure(app: *App, at: *const [points][2]i32, pen_value: graphics.Pen) void {
-    const dark = app.dark orelse return;
+fn figure(app: *App, dark: *const Dark, at: *const [points][2]i32, pen_value: graphics.Pen) void {
     const gb = app.gb;
     gb.SetRPAttrs(dark.rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = pen_value }, .{} });
     gb.Move(dark.rp, at[0][0], at[0][1]);
@@ -525,7 +555,7 @@ fn walk(app: *App) void {
 /// been asked for: the figure starts somewhere else each time.
 fn random(app: *App, upto: u32) u32 {
     if (upto == 0) return 0;
-    if (app.seed == 0) app.seed = 0x1357_9BDF ^ watch.quiet ^ app.drawn;
+    if (app.seed == 0) app.seed = 0x1357_9BDF ^ watch.quiet;
     app.seed = app.seed *% 1_103_515_245 +% 12345;
     return (app.seed >> 16) % upto;
 }
@@ -610,12 +640,14 @@ fn gadget(app: *App, id: usize, code: u32) void {
         ID_ANIMATION => app.asked.animation = code != 0,
         else => return,
     }
-    // What is drawn has changed under the screen that is up: start again
-    // from black, and let the panel follow.
-    if (app.dark != null and id != ID_SECONDS) {
-        if (drawing(app)) bright(app) else dim(app);
-        paint(app, 0xFF00_0000);
-        begin(app);
+    // What is drawn has changed under the screens that are up: start
+    // again from black, and let the displays follow.
+    if (app.dark_count != 0 and id != ID_SECONDS) {
+        for (app.darks[0..app.dark_count]) |*dark| {
+            if (drawing(app)) bright(app, dark) else dim(app, dark);
+            paint(app, dark, 0xFF00_0000);
+            begin(app, dark);
+        }
     }
 }
 

@@ -131,9 +131,13 @@ pub const LIBRARY_VERSION = 0;
 /// leftwards, a character Unicode mirrors drawn as its mirror image in
 /// a font that does not shape, and `TextLength`, `TextExtent`,
 /// `TextFit`, `TextOffsetToX` and `TextXToOffset` count it from its
-/// right end; a font keeps a text laid out each way apart. The version
-/// stays 0 until there is something to demand of it.
-pub const LIBRARY_REVISION = 61;
+/// right end; a font keeps a text laid out each way apart. 62: a
+/// RastPort is put on another buffer (`SetRPAttrs`' `RPTAG_BitMap`,
+/// `RPTAG_Surface`), for a window's that follows its screen to another
+/// display - main's 0.58, made beside the css branch's 0.58 to 0.61 and
+/// joined with them. The version stays 0 until there is something to
+/// demand of it.
+pub const LIBRARY_REVISION = 62;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.

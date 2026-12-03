@@ -163,6 +163,8 @@ pub const LVO = struct {
     pub const ShowWindow = libraries.lvo(137);
     pub const HideControl = libraries.lvo(138);
     pub const ReturnActivation = libraries.lvo(139);
+    pub const ScreenToBoard = libraries.lvo(140);
+    pub const GetDeskPlace = libraries.lvo(141);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -304,6 +306,8 @@ pub const Fn = struct {
     pub const ShowWindow = *const fn (*IntuitionBase, *intuition.Window) callconv(.c) void;
     pub const HideControl = *const fn (*IntuitionBase, *intuition.Window, bool) callconv(.c) bool;
     pub const ReturnActivation = *const fn (*IntuitionBase, *intuition.Window) callconv(.c) bool;
+    pub const ScreenToBoard = *const fn (*IntuitionBase, *intuition.Screen, *rtg.RtgBoard) callconv(.c) bool;
+    pub const GetDeskPlace = *const fn (*IntuitionBase, *rtg.RtgBoard, *intuition.screens.DeskPlace) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -1155,5 +1159,21 @@ pub const IntuitionBase = opaque {
     /// cannot be made active.
     pub fn ReturnActivation(self: *IntuitionBase, window: *intuition.Window) bool {
         return libraries.call(self, LVO.ReturnActivation, Fn.ReturnActivation, .{window});
+    }
+
+    /// A screen moved to another monitor: made again in the size of the
+    /// screens on that board's display, in front there, its windows laid out
+    /// for the new size. False, the screen where it was, for a board gone or
+    /// in another pixel format, no room or memory, a menu up, or while the
+    /// pointer holds something of the screen's.
+    pub fn ScreenToBoard(self: *IntuitionBase, screen: *intuition.Screen, board: *rtg.RtgBoard) bool {
+        return libraries.call(self, LVO.ScreenToBoard, Fn.ScreenToBoard, .{ screen, board });
+    }
+
+    /// Where a board's display stands on the desk the pointer goes across:
+    /// its top left in pixels and its size. False while it is not on the
+    /// desk - no screen on it, no monitor, or the board gone.
+    pub fn GetDeskPlace(self: *IntuitionBase, board: *rtg.RtgBoard, place: *intuition.screens.DeskPlace) bool {
+        return libraries.call(self, LVO.GetDeskPlace, Fn.GetDeskPlace, .{ board, place });
     }
 };

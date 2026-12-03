@@ -52,9 +52,128 @@ its own, with a title bar, a font, a set of pens and a
 open on one display, as many as its memory holds; the display shows the
 one in front (`ScreenToFront`, `ScreenToBack`), and that one can be
 pulled down by its bar to show the one behind. Two keys are the
-screens' and never reach a window: left-Amiga-M sends the front screen
-of the display the pointer is on to the back, and left-Amiga-N brings
-the Workbench screen to the front.
+screens' and never reach a window: the left command key with M sends
+the front screen of the display the pointer is on to the back - with
+Shift as well, to the next monitor - and with N brings the Workbench
+screen to the front.
+
+Each monitor is a display of its own, one of rtg.library's boards
+(`C:Rtg` lists them). A screen opens on the board `SA_Board` names, or
+`SA_BoardName` by its name (`"amd.0"`), else on the display the
+pointer is on. The first screen on a board puts it in the mode
+`SA_BoardMode` asks for - one of the board's, as `GetBoardModes`
+numbers them - else in the one its settings line names, else the board
+stays in its mode; a board that shows nothing yet is lit in the mode
+its monitor prefers. Every later screen there opens in the board's
+mode, at its size. A board that is not there, or has gone, answers
+`OSERR_NOMONITOR`, and a mode it has not got `OSERR_UNKNOWNMODE`.
+Each display shows its own front screen: a screen pulled down, brought
+forward or covered by an alert on one display leaves the others as
+they are. `GetScreenAttrs` answers a screen's board, its name and its
+mode.
+
+Once a screen is up, every monitor shows one. A monitor no screen is
+on is shown a plain screen of intuition's own: no bar, nothing on it,
+the screen pens' background, in the mode a first screen there would
+take, on the picture the board already has. It keeps the monitor lit
+and makes its display a place on the desk, where the pointer can go
+and screens can be moved to. It stays behind every screen that comes
+there - one opened there, even with `SA_Behind`, or moved there, comes
+in front of it, in the board's mode and a buffer of its own, and
+`ScreenToBack` leaves a screen alone on its monitor in front - and
+shows again when they leave. A screen that asks for another mode
+(`SA_BoardMode`) is the board's first instead: the plain screen gives
+way, and comes back once the monitor is left with no screen. A
+monitor left with none - its last screen closed or moved away - is
+shown one by intuition's task a moment later. `FrontScreen` answers
+it where it is all its monitor shows; `CloseScreen` and `ScreenToBoard`
+refuse it, and it goes with its board.
+
+The displays stand on one desk. Each stands where its board's settings
+line places it - `PLACE=x,y`, its top left in pixels: `Rtg amd.2 SET
+PLACE=0,1440` puts it below a 2560x1440 display at 0,0. Where the line
+names no place, the first display `C:Rtg` lists - the main one - stands
+at 0,0, and each other one right of the display that ends furthest
+right, in the order `C:Rtg` lists them, its top in line with that one's.
+A display with no screen on it, or no monitor, is not on the desk. `GetDeskPlace(board, &place)`
+answers where a board's display stands and its size, as `C:Rtg` lists
+it. The pointer is on one display at a
+time. Moved past an edge where another display's edge meets it, it goes
+on there, as far as it went; elsewhere it stops at the edge. While a
+mouse button is held, or a picture is dragged, it stays on its display:
+what is held - a window, a gadget - is that display's. A screen dragged
+by its bar is the exception: it goes with the pointer past the edge,
+onto the other display, and the drag goes on there.
+The display the pointer is on is where a press, the menu button and the
+screen keys go, what `FrontScreen` and an alert stand for, and where a
+screen opened on no named board opens. A screen on another display has
+the pointer counted across the desk: its `SA_MouseX`, and a window's
+`MouseX` in the messages it gets, are as far off the screen's edge as
+the pointer stands from it.
+
+A program moves a screen to another monitor with
+`ScreenToBoard(screen, board)`. The screen is made again in the size of
+the screens on that board's display - one mode a board - and comes up
+in front there, its top at the display's top; a board with no screen
+on it is lit as for a screen opening there. Everything on the screen
+comes along, and every RastPort on it - its own, as `SA_RastPort`
+answers it, and each window's - goes on drawing on the new display.
+Its windows are laid out for the new size: an edge of a window on the
+screen's edge stays on it - the top edge counting as on it down to the
+bar - so a backdrop spans the new screen and a window along the bottom
+stays at the bottom, and a window on neither edge of a side keeps its
+middle where it was, as the new size is to the old. Each is then kept
+on the screen and within its limits, and its program told as for any
+size or move (`IDCMP_NEWSIZE`, `IDCMP_CHANGEWINDOW`); a largest size
+that was the old screen's is the new screen's, and a window spanning a
+side may become as small as the new span there. The display it left
+shows the screen behind it, or goes black. A screen goes only to a
+display in its own pixel format, and not while a menu is up or the
+pointer holds something of it. A buffer of its own from
+`AllocScreenBuffer` is made again after a move: one of the old size is
+not shown, and one made with `SB_SCREEN_BITMAP` stands for the screen's
+own buffer wherever that is.
+
+The user moves one by hand in two ways, each as `ScreenToBoard` moves
+it. Its bar dragged past an edge of its display where another display
+meets it takes it over there, in front, and the drag goes on. The left
+command key with Shift and M sends the front screen of the display the
+pointer is on to the next monitor, in the order `C:Rtg` lists the
+boards and round to the first after the last, passing over a display
+it cannot go to; the pointer goes with it, as far across and down the
+screen as it was, so the key pressed again sends the same screen on.
+
+Each display keeps its screens as the boards change - a mode set on
+its board, a monitor that comes or goes: a board whose monitor is away
+keeps them, unseen and off the desk, until a monitor is there again.
+Two changes move screens, to the first board, the machine's display:
+a board that is gone gives its screens to it, and when another board is
+made the first (`C:Rtg <board> SET FIRST=YES`), the screens of the one
+that was first go with it - the desktop goes with the machine's
+display. Where the first board has screens already, it keeps its mode,
+and each screen that comes is made again in its size, as
+`ScreenToBoard` makes one; where it has none, it is put in the mode
+nearest the front one of them, and they keep their size.
+
+A display put in a mode of another size under its screens - a monitor
+that came without their mode, a board that took screens over in a size
+it has no mode for - shows each screen scaled to its width, the same
+both ways, on a display that scales, until the screen's program opens
+it again; one pulled down stays as far down the display as it was. The pointer moves
+over the whole display and lands on such a screen where the display
+shows it: `SA_MouseX` and `SA_MouseY`, a window's `MouseX` and
+`MouseY`, and every click are in the screen's own pixels, wherever the
+display shows them.
+
+A board's settings line that names another mode - `Rtg amd.0 SET
+MODE=2560x1440`, the settings loaded again, another monitor on the
+output with a line of its own - puts its display in that mode at once:
+every screen there is made again in the new size, its windows laid out
+for it, as `ScreenToBoard` makes one, and none is shown scaled. A line
+that names a mode the board has not got leaves the display as it is;
+one that names no mode any more puts it in the mode its monitor
+prefers. A screen that asked for a mode of its own (`SA_BoardMode`)
+keeps it until the line names another.
 
 A program opens its windows on the default public screen - the
 Workbench screen, unless `SetDefaultPubScreen` named another.
@@ -66,6 +185,25 @@ opens its window:
 ```zig
 const screen = ib.LockPubScreen(null) orelse return dos.RETURN_FAIL; // no display
 defer ib.UnlockPubScreen(null, screen);
+```
+
+A public screen opened without `SA_Title` is called by its public name
+in its bar. `C:PubScreen NAME,BOARD/K,MODE/K,CLOSE/S` opens one from
+the Shell on a monitor - `BOARD` as `C:Rtg` lists it, else the one the
+pointer is on - so windows can be opened there by its name. It is an
+ordinary screen with a title bar for their menus, and stays open after
+the command has ended. `MODE` is one of the board's modes by its name or
+number as `Rtg <board> MODES` lists them; a monitor with screens on it
+keeps its mode, and the command says so. `CLOSE` is refused while a
+window is on the screen or a program holds it locked; with no name the
+command lists the public screens, their boards and sizes, how many
+programs hold each, and which is the default.
+
+```
+PubScreen Second BOARD=fw.0
+NewShell "CON:20/-1/640/400/Shell/SCREEN Second"
+PubScreen                        ; each public screen and its board
+PubScreen Second CLOSE           ; once the Shell there has ended
 ```
 
 A screen is opaque: `GetScreenAttrs` reads it, each tag's data a
@@ -362,12 +500,13 @@ if (ib.WindowUnderPointer()) |under| {
 - `ActiveWindow` is the window the keyboard goes to, null when none is
   active.
 - `WindowUnderPointer` is the window the pointer stands over on the
-  screen in front - the one a press would reach - null over a screen's
+  display it is on - the one a press would reach - null over a screen's
   bare ground or its bar.
 - `NextWindow(after)` walks a screen's depth order, front to back: null
-  gives the frontmost window of the screen in front, a window gives the
-  one immediately behind it, and null again ends the walk.
-- `FrontScreen` is the screen in front.
+  gives the frontmost window of the front screen of the pointer's
+  display, a window gives the one immediately behind it, and null again
+  ends the walk.
+- `FrontScreen` is the front screen of the display the pointer is on.
 - `WA_Task` is the task that opened a window, read with `GetWindowAttrs`:
   which program a window belongs to. A `dos.Process` says so in its node
   (`.process`), and its CLI names the command it runs
@@ -489,8 +628,9 @@ const target = ib.EndDrag(window, if (taken) 0 else intuition.DRAGF_FLYBACK);
 `EndDrag` answers the window under the pointer - the program's own,
 another program's, or null over the screen's ground - and with
 `DRAGF_FLYBACK` first flies the picture back to where it was taken
-from. One drag at a time; a window closed while it drags ends it.
-`C:test/Drag` drags the five default icons.
+from. One drag at a time; a window closed while it drags ends it, and
+the pointer stays on the drag's display until it ends. `C:test/Drag`
+drags the five default icons.
 
 A window that takes what is let go on it - a dock, a bin - can show
 where it would land while it is still on its way: `SA_Dragging` (read
@@ -1064,7 +1204,7 @@ _ = ib.SetMenuStrip(window, strip);
 defer ib.ClearMenuStrip(window);
 ```
 
-`comm_key` is an item's shortcut: the right-Amiga key with that
+`comm_key` is an item's shortcut: the right command key with that
 character - its first, in UTF-8, matched whatever case it is typed in -
 picks it without the menus being shown, and the panel shows it
 at the item's right (`NM_COMMANDSTRING` shows `comm_key` as words
@@ -1176,16 +1316,17 @@ screen down as before.
 A tablet - a USB one, QEMU's `usb-tablet` - says where it is across a
 surface of its own: its raw mouse events and the `IECLASS_NEWPOINTERPOS`
 after each carry `IESUBCLASS_TABLET`, `x` and `y` from 0 to
-`IETABLET_MAX`. intuition puts the pointer as far across the front
-screen, and what it passes on - to windows, to gadgets, to the input
-handlers behind it - is in that screen's pixels like any other pointer
+`IETABLET_MAX`. intuition puts the pointer as far across the display
+it is on, and what it passes on - to windows, to gadgets, to the input
+handlers behind it - is in that display's pixels like any other pointer
 event.
 
 A mouse that says only how far it went - every USB mouse - sends raw
 mouse events marked `IEQUALIFIER_RELATIVEMOUSE` and no pointer event.
 intuition adds the distance to where the pointer was, and the event goes
 on down the chain as the `IECLASS_NEWPOINTERPOS` that made, button and
-qualifiers kept. So an input handler behind intuition - console.device's,
+qualifiers kept, its `address` the board of the display it is on - as
+every pointer position intuition passes on has. So an input handler behind intuition - console.device's,
 which selects text with the pointer - reads one kind of event for every
 pointer there is, and a handler that wants the distance itself stands
 before intuition (a priority above 50).
@@ -1318,9 +1459,9 @@ flashes the screen - each as `IPREFS_BeepSound` and `IPREFS_BeepFlash`
 say, from `sound.prefs` - and flashes anyway when it has a sound that
 cannot be heard.
 
-### Files and fonts
+### Files, fonts and screen modes
 
-asl.library asks for a file, a font or a screen mode. A requester is
+asl.library asks for a file, a font, a screen mode or a device. A requester is
 made once with `AllocAslRequest`, put up as often as wanted with
 `AslRequest` and freed with `FreeAslRequest`; the answer is in the
 request structure, which holds until the next `AslRequest` or until it
@@ -1354,6 +1495,42 @@ ready for `OpenDiskFont` ([Choosing and opening a font](fonts.md#choosing-and-op
 In a window of gadgets, getfile.gadget and getfont.gadget are a field
 with a button beside it that opens these requesters
 ([More than buttons](programs.md#more-than-buttons)).
+
+`ASL_ScreenModeRequest` asks for a display and a mode for a screen of
+the program's own. It lists the modes of every board with a monitor on
+it - a line each, the board's name and the mode's, such as
+`amd.1  2560x1440@60` - and under the list says what the picked one is:
+the monitor and its connector, the refresh, the colours, and whether
+the board is in that mode now. Its `ScreenModeRequester` is what
+`OpenScreen` takes:
+
+```zig
+const mode = ab.AllocAslRequest(asl.ASL_ScreenModeRequest, &[_]TagItem{
+    .{ .tag = asl.ASLSM_MinWidth, .data = 640 },
+    .{},
+}) orelse return dos.RETURN_FAIL;
+defer ab.FreeAslRequest(mode);
+if (ab.AslRequest(mode, null)) {
+    const answer: *asl.ScreenModeRequester = @ptrCast(@alignCast(mode));
+    const screen = ib.OpenScreenTagList(&[_]TagItem{
+        .{ .tag = sc.SA_Board, .data = @intFromPtr(answer.board) },
+        .{ .tag = sc.SA_BoardMode, .data = answer.mode_id },
+        .{},
+    });
+    // ...
+}
+```
+
+It starts on the mode the board of its own screen is in, or on the one
+`ASLSM_InitialBoard` and `ASLSM_InitialDisplayID` name, and next time on
+the one it was answered with. `ASLSM_MinWidth` to `ASLSM_MaxHeight`
+bound the sizes listed, `ASLSM_MinDepth` and `ASLSM_MaxDepth` the bits
+a pixel, `ASLSM_PropertyFlags` and `ASLSM_PropertyMask` the modes'
+`RTGMF_` flags (flags 0 and mask `RTGMF_INTERLACED`: no interlaced
+mode), and `ASLSM_FilterFunc`'s hook is asked about the rest, an
+`asl.DisplayMode` - the board and the mode - its message. A screen asks
+for the mode where it is the first on its board; a board with a screen
+on it stays in its mode ([Screens](#screens)).
 
 `AslRequest` holds its caller until the requester is answered. A
 program that must go on meanwhile - drawing, playing a sound - gives it
@@ -1389,11 +1566,13 @@ requester goes to its drawer with its name in the File field
 |---|---|
 | `C:test/Intuition` | the default screen's size and pens; `WINDOWS` refresh, `GADGETS`, `SLIDERS`, `TEXT`, `MENUS`, `REQUEST`, `REQUESTER` |
 | `C:test/Screens SWITCH` | two screens, a window on each, switched with buttons |
+| `C:test/Screens MOVE BOARD=fw.0` | a screen opened on the board named, pulled down there, beside the desktop's display |
+| `C:test/Input BEHIND` | the pointer as intuition passes it on, each position with the board of the display it is on |
 | `C:test/Layout` | weights, alignment, labels, wrapping, shapes kept in a sunk frame, and `GRID` |
 | `C:test/Gadgets` | the gadget classes in one layout, each worked by its key |
 | `C:test/Settings` | tabs along a page gadget's top, its pages framed below them (`PAGE_Tabs`), framed groups |
 | `C:test/Widgets` | meters, a canvas drawn into and queued and pressed with either button, codes, a chart |
-| `C:test/Asl` | the file and font requesters; `DRAWERS` a drawer, `ASYNC` asked without waiting, `ABORT` taken down |
+| `C:test/Asl` | the file and font requesters; `DRAWERS` a drawer, `ASYNC` asked without waiting, `ABORT` taken down; `MODE` the screen mode requester, `OPEN` a screen opened in the mode answered |
 | `SYS:Programs/Notepad` | a window object with menus, border scroll bars, a second window, requesters, a ribbon whose toggles follow the menu's check marks |
 | `SYS:Programs/Sheet` | a canvas drawn into and pressed on, a line of text with an edit hook of its own, border scroll bars telling the window |
 | `SYS:Programs/MultiView` | border scroll bars joined to a picture through a model |

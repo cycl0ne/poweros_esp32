@@ -72,13 +72,15 @@ its refresh is what the timings come to, 0 where they have no clock,
 and its number is the next the board has not used. The list is kept
 with the larger picture first. The first mode added is the board's
 default until one is added with `RTGMF_DEFAULT`. A mode added again -
-the same size, format, refresh and turn - is the one that is there: it
-takes the timings handed over and keeps its number.
+the same size, format, refresh and turn as one this call added - is
+that one: it takes the timings handed over and keeps its number.
 
 On a board with a connector (`detect`) the modes are what the monitor
 names, made by the library; the ones added with this call are the
 board's own, which stand while no monitor is there or the one there
-names none the board can make.
+names none the board can make. One of the same figures as a mode the
+monitor names is a mode of its own, with a number of its own, and
+while the monitor names modes its default stays the board's.
 
 A row of a buffer of the mode is as long as `AllocBitMap` makes one:
 the width in the format, rounded up to what the board's display memory
@@ -510,7 +512,9 @@ and the bands its display reads where they were not known before the
 hardware answered - before its `attach` answers. The board is on no list yet and has no name: it
 joins the library's list once the `attach` has answered `RTGERR_OK`,
 named after its driver and a number in the order the driver's boards
-were made ("rgb.0"), the firmware's picture last on the list. A board
+were made ("rgb.0"); on the list one that took over a running display
+(`RTGBF_ADOPTED`) stands ahead of the others, and the firmware's
+picture last. A board
 comes up in no mode and showing nothing; `ShowBoard` is what puts a
 picture up, and what its driver lights the output with.
 
@@ -990,10 +994,15 @@ that shows is handed the mode it is in and what it shows again
 (`show`), with the timings the new monitor gives it, where the new
 list has that mode; where it has not, what it showed is shown in the
 mode the new monitor prefers, scaled by the widths, on a board that
-scales its bands (`RTGBC_SCALE_BANDS`), and a board that does not
-shows nothing and is in no mode until it is shown in one. The
+scales its bands (`RTGBC_SCALE_BANDS`). A board that does not, or
+whose driver refuses that mode or cannot bring the link up again for
+the mode it is in, stays in that mode, showing what it showed, until
+a monitor that has the mode comes or it is shown in another. The
 board's `changes` are raised and the tasks that asked are told
-(`AddRtgNotify`).
+(`AddRtgNotify`). Where `detect` senses a monitor it cannot read yet
+(`RtgDetect.again`) and no frames look at the connector, the task
+looks again by itself: a quarter of a second later, then twice as long
+after each look, six times at most.
 
 A driver calls it from its hot-plug interrupt, or from a task of its
 own that looks at the port. Several calls before the task has looked
@@ -1007,7 +1016,7 @@ does nothing.
 **CONTEXT**
 
 - Waits: no.
-- Interrupts: yes: a flag is written and a task signalled.
+- Interrupts: yes: a flag is written and a waitable signalled.
 - Locks: none taken.
 - Process: any, or none.
 

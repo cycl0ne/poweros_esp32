@@ -31,6 +31,13 @@
 //! lock; waited for until the stage is idle; the fetcher blanked, the
 //! clocks off and its buffer given back.
 //!
+//! **A picture's pipe** (`Blend.alone`) is lit the same way as the
+//! picture of a timing generator of its own number, lit from cold
+//! (`pipe.light`): its stage the whole of its output's tree - nothing
+//! below it, its pixels passed through (MPCC_BLEND_MODE_TOP_LAYER_
+//! PASSTHROUGH, mpc1_insert_plane) - and its fetcher left blanked, for
+//! the pipe to let go of once its timing generator runs.
+//!
 //! **Several at one update.** The parts of lighting and taking down
 //! that are written under the lock (`lit`, `writePlace`, `release`) are
 //! the caller's to put together under one (`lock`): planes lit, moved
@@ -404,9 +411,10 @@ pub fn light(engine: dcn.Engine, index: u32, pipe: u32, output: u32, picture: u3
 }
 
 /// How a plane is laid over what is below it: by its pixels' alpha, put
-/// at the top of the tree as it is lit; or whole, by its global alpha,
-/// put in the tree by the caller (`stack`).
-pub const Blend = enum { per_pixel, whole };
+/// at the top of the tree as it is lit; whole, by its global alpha, put
+/// in the tree by the caller (`stack`); or alone, the whole of its
+/// output's tree - a picture's pipe - its fetcher left blanked.
+pub const Blend = enum { per_pixel, whole, alone };
 
 /// The first part of lighting pipe `index`: its fetcher's and its
 /// scaler's clocks, and its share of the hub's buffer, as the picture's
@@ -438,7 +446,9 @@ pub fn settled(engine: dcn.Engine, index: u32, picture: u32) bool {
 }
 
 /// `light`'s writes under the timing generator's lock: pipe `index` a
-/// plane of output `output`, laid as `blend` says.
+/// plane of output `output`, laid as `blend` says. A picture's own pipe
+/// (`.alone`) is written before its timing generator starts, which takes
+/// it all at its first update.
 pub fn lit(engine: dcn.Engine, index: u32, pipe: u32, output: u32, picture: u32, picture_size: u32, schedule: *const mode.Schedule, where: *const Place, blend: Blend) void {
     const hubp = index * hubp_stride;
     const dpp = index * dpp_stride;
@@ -487,16 +497,25 @@ pub fn lit(engine: dcn.Engine, index: u32, pipe: u32, output: u32, picture: u32,
     blended(engine, stage + mpcc_output).* = output;
     blended(engine, stage + mpcc_lock_select).* = output;
     const how = switch (blend) {
-        .per_pixel => blend_per_pixel,
-        .whole => blend_global,
+        .per_pixel => top_bottom_blending | blend_per_pixel,
+        .whole => top_bottom_blending | blend_global,
+        .alone => top_layer_passthrough | blend_global,
     };
-    blended(engine, stage + mpcc_control).* = top_bottom_blending | how | alpha_premultiplied | background_12_bits | global_alpha_whole | global_gain_whole;
+    blended(engine, stage + mpcc_control).* = how | alpha_premultiplied | background_12_bits | global_alpha_whole | global_gain_whole;
     blended(engine, stage + mpcc_top_gain).* = gain_whole;
     blended(engine, stage + mpcc_bottom_inside).* = gain_whole;
     blended(engine, stage + mpcc_bottom_outside).* = gain_whole;
-    if (blend == .per_pixel) {
-        blended(engine, stage + mpcc_bottom).* = mux.* & mux_mask;
-        mux.* = (mux.* & ~mux_mask) | index;
+    switch (blend) {
+        .per_pixel => {
+            blended(engine, stage + mpcc_bottom).* = mux.* & mux_mask;
+            mux.* = (mux.* & ~mux_mask) | index;
+        },
+        .whole => {},
+        .alone => {
+            blended(engine, stage + mpcc_bottom).* = none;
+            mux.* = (mux.* & ~mux_mask) | index;
+            return;
+        },
     }
 
     control.* &= ~hubp_blank;

@@ -70,6 +70,7 @@ test {
     _ = @import("libs/rtg_driver/amdboard/i2c.zig");
     _ = @import("libs/rtg_driver/amdboard/monitor.zig");
     _ = @import("libs/rtg_driver/amdboard/pipe.zig");
+    _ = @import("libs/rtg_driver/amdboard/dp.zig");
     _ = @import("libs/rtg_driver/amdboard/mode.zig");
     _ = @import("libs/rtg_driver/amdboard/bandwidth.zig");
     _ = @import("libs/rtg_driver/amdboard/clocks.zig");

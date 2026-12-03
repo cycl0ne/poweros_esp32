@@ -77,7 +77,7 @@ pub fn AllocScreenBuffer(ib: *IntuitionBase, screen: *Screen, flags: u32) ?*sc.S
         return sb;
     }
     const own = screen.bitmap;
-    const bitmap = rb.AllocBitMap(screen.board, own.width, own.height, @intFromEnum(own.format), rtg.bitmaps.RTGBMF_DISPLAYABLE | rtg.bitmaps.PIXMAPF_SCREEN) orelse {
+    const bitmap = rb.AllocBitMap(screen.display.board, own.width, own.height, @intFromEnum(own.format), rtg.bitmaps.RTGBMF_DISPLAYABLE | rtg.bitmaps.PIXMAPF_SCREEN) orelse {
         ib.sys_base.FreeMem(memory, @sizeOf(sc.ScreenBuffer));
         return null;
     };

@@ -37,7 +37,8 @@ const settings = @import("_settings.zig");
 /// `RTGSET_MODE` the board comes up in the mode its driver or its
 /// monitor prefers, without `RTGSET_MIRROR` its picture stays as it is
 /// turned, without `RTGSET_RANGE` the colours go out in the range the
-/// monitor asks for.
+/// monitor asks for, without `RTGSET_PLACE` the display stands beside
+/// the others on the desk.
 ///
 /// What the line says is what was asked, not what the board does: a
 /// mode the monitor has not got, a brightness on a board with no

@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language nederlands
+## codeset 106
+; Displays' strings in Dutch.
+;
+; The window.
+MSG_WINDOW_TITLE
+Beeldschermen
+;
+; The menus.
+MSG_MENU_PROJECT
+Project
+MSG_MENU_ABOUT
+Over...
+MSG_MENU_QUIT
+Afsluiten
+MSG_MENU_EDIT
+Bewerken
+MSG_MENU_LAST_SAVED
+Laatst opgeslagen
+MSG_MENU_RESTORE
+Herstellen
+;
+; The requester.
+MSG_ABOUT_TITLE
+Over Beeldschermen
+MSG_ABOUT
+%s\n\nIndeling en instellingen van de monitoren: waar\nelke naast de andere staat, welke het\nhoofdbeeldscherm is, en per monitor de modus,\nspiegeling, helderheid en kleuren.
+MSG_OK
+OK
+;
+; The buttons.
+MSG_IDENTIFY
+Identificeren
+MSG_SAVE
+Opslaan
+MSG_USE
+Gebruiken
+MSG_CANCEL
+Annuleren
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Beeldscherm
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s op %s
+MSG_DETAILS_LABELLED
+%lu: %s op %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Modus
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Hz
+MSG_MAIN
+Hoofdbeeldscherm
+MSG_MIRROR
+Spiegeling
+MSG_MIRROR_NONE
+Geen
+MSG_MIRROR_ACROSS
+Horizontaal
+MSG_MIRROR_DOWN
+Verticaal
+MSG_MIRROR_BOTH
+Horizontaal en verticaal
+MSG_BRIGHTNESS
+Helderheid
+MSG_RANGE
+Kleuren
+MSG_RANGE_AUTO
+Zoals de monitor vraagt
+MSG_RANGE_FULL
+Volledig bereik
+MSG_RANGE_LIMITED
+Beperkt bereik
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Beeldschermmodus
+MSG_KEEP_QUESTION
+Deze beeldschermmodus behouden?
+MSG_KEEP_SECONDS
+Terugzetten over %lu s.
+MSG_KEEP
+Behouden
+MSG_GO_BACK
+Terugzetten
+;
+; The line under the displays.
+MSG_HINT
+Een beeldscherm slepen naar waar het naast de andere staat.
+MSG_NO_DISPLAYS
+Op geen enkele uitgang is een monitor aangesloten.
+MSG_PLACED
+De beeldschermen staan zoals getoond.
+MSG_KEPT
+Beeldscherm %lu toont %lux%lu.
+MSG_WENT_BACK
+Beeldscherm %lu toont weer %lux%lu.
+MSG_MAIN_NOW
+Beeldscherm %lu is het hoofdbeeldscherm.
+MSG_REFUSED
+Niet gewijzigd: %s.
+MSG_SAVE_FAILED
+Niet opgeslagen: %s.
+MSG_LAST_SAVED
+De laatst opgeslagen instellingen gelden.
+MSG_NOTHING_SAVED
+Geen instellingen opgeslagen: %s.
+MSG_RESTORED
+De instellingen zijn als voorheen.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: kan %s niet openen\n
+MSG_NOMEMORY
+%s: niet genoeg geheugen\n
+MSG_NOWINDOW
+%s: geen venster\n

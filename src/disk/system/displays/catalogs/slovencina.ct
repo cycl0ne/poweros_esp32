@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language slovencina
+## codeset 106
+; Displays' strings in Slovak.
+;
+; The window.
+MSG_WINDOW_TITLE
+Displeje
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_ABOUT
+O programe...
+MSG_MENU_QUIT
+Ukončiť
+MSG_MENU_EDIT
+Upraviť
+MSG_MENU_LAST_SAVED
+Naposledy uložené
+MSG_MENU_RESTORE
+Obnoviť
+;
+; The requester.
+MSG_ABOUT_TITLE
+O programe Displeje
+MSG_ABOUT
+%s\n\nUsporiadanie a nastavenie monitorov: kde ktorý stojí\nvedľa ostatných, ktorý je hlavný displej, a režim,\nprevrátenie, jas a farby každého z nich.
+MSG_OK
+OK
+;
+; The buttons.
+MSG_IDENTIFY
+Identifikovať
+MSG_SAVE
+Uložiť
+MSG_USE
+Použiť
+MSG_CANCEL
+Zrušiť
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Displej
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s na %s
+MSG_DETAILS_LABELLED
+%lu: %s na %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Režim
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Hz
+MSG_MAIN
+Hlavný displej
+MSG_MIRROR
+Prevrátenie
+MSG_MIRROR_NONE
+Žiadne
+MSG_MIRROR_ACROSS
+Vodorovne
+MSG_MIRROR_DOWN
+Zvisle
+MSG_MIRROR_BOTH
+Oboje
+MSG_BRIGHTNESS
+Jas
+MSG_RANGE
+Farby
+MSG_RANGE_AUTO
+Podľa monitora
+MSG_RANGE_FULL
+Plný rozsah
+MSG_RANGE_LIMITED
+Obmedzený rozsah
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Režim displeja
+MSG_KEEP_QUESTION
+Ponechať tento režim displeja?
+MSG_KEEP_SECONDS
+Návrat o %lu s.
+MSG_KEEP
+Ponechať
+MSG_GO_BACK
+Vrátiť späť
+;
+; The line under the displays.
+MSG_HINT
+Presuňte displej tam, kde stojí vedľa ostatných.
+MSG_NO_DISPLAYS
+Žiadny displej nemá pripojený monitor.
+MSG_PLACED
+Displeje stoja tak, ako je zobrazené.
+MSG_KEPT
+Displej %lu zobrazuje %lux%lu.
+MSG_WENT_BACK
+Displej %lu sa vrátil na %lux%lu.
+MSG_MAIN_NOW
+Displej %lu je hlavný displej.
+MSG_REFUSED
+Nezmenené: %s.
+MSG_SAVE_FAILED
+Neuložené: %s.
+MSG_LAST_SAVED
+Platia naposledy uložené nastavenia.
+MSG_NOTHING_SAVED
+Žiadne uložené nastavenia: %s.
+MSG_RESTORED
+Nastavenia sú ako predtým.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: nemožno otvoriť %s\n
+MSG_NOMEMORY
+%s: nedostatok pamäte\n
+MSG_NOWINDOW
+%s: nemožno otvoriť okno\n

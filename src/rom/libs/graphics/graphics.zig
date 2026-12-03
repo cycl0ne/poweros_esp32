@@ -1353,6 +1353,70 @@ test "BeginDraw, EndDraw: a batch is the buffer's, so another RastPort joins it"
     try tearDown(gb);
 }
 
+test "SetRPAttrs: a RastPort put on another buffer draws there, its pens in that format, its clip all of it, and its batch goes along" {
+    const gb = try setUp();
+    const gfx = base(gb);
+    // A window's RastPort on a 16-bit buffer, narrowed, in a batch that
+    // has gathered a row.
+    var first_pixels: [8 * 8 * 2]u8 = @splat(0);
+    var first = boardBitMap(&first_pixels, 8, 8);
+    const red = graphics.penRGB(255, 0, 0);
+    const rp = try onBitMap(gb, &first, &[_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = red }, .{} });
+    const narrow = graphics.Rect{ .max_x = 4, .max_y = 4 };
+    gfx.SetRPAttrs(@ptrCast(rp), &[_]TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&narrow) }, .{} });
+    gfx.BeginDraw(@ptrCast(rp));
+    gfx.RectFill(@ptrCast(rp), &.{ .max_x = 2, .max_y = 1 });
+    try testing.expectEqual(@as(u32, 1), first.held);
+    try testing.expect(first.dirty_end != 0);
+
+    // Put on a wider 32-bit buffer: the old one let go of and what it
+    // gathered handed on, the new one held; the clip all of it, the pen
+    // packed for it.
+    var second_pixels: [16 * 8 * 4]u8 = @splat(0);
+    var second = rtg.RtgBitMap{ .pixels = &second_pixels, .width = 16, .height = 8, .pitch = 16 * 4, .size_bytes = second_pixels.len, .format = .bgra32 };
+    gfx.SetRPAttrs(@ptrCast(rp), &[_]TagItem{ .{ .tag = graphics.RPTAG_BitMap, .data = @intFromPtr(&second) }, .{} });
+    try testing.expectEqual(graphics.GERR_OK, rp.last_error);
+    try testing.expectEqual(@as(u32, 0), first.held);
+    try testing.expectEqual(@as(u32, 0), first.dirty_end);
+    try testing.expectEqual(@as(u32, 1), second.held);
+    try testing.expectEqual(graphics.Rect{ .max_x = 16, .max_y = 8 }, rp.clip);
+    try testing.expectEqual(@as(u32, red), rp.fg_packed);
+    // Drawn where the old buffer had no room, and only in the new one.
+    gfx.RectFill(@ptrCast(rp), &.{ .min_x = 12, .min_y = 6, .max_x = 16, .max_y = 8 });
+    const at = 7 * 16 * 4 + 15 * 4;
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 255, 255 }, second_pixels[at .. at + 4]);
+    gfx.EndDraw(@ptrCast(rp));
+    try testing.expectEqual(@as(u32, 0), second.held);
+    try testing.expectEqual(@as(u32, 0), second.dirty_end);
+
+    // A format no pen is packed in: nothing changes, and it says so.
+    var third_pixels: [8 * 8]u8 = @splat(0);
+    var third = rtg.RtgBitMap{ .pixels = &third_pixels, .width = 8, .height = 8, .pitch = 8, .size_bytes = third_pixels.len, .format = .indexed8 };
+    gfx.SetRPAttrs(@ptrCast(rp), &[_]TagItem{ .{ .tag = graphics.RPTAG_BitMap, .data = @intFromPtr(&third) }, .{} });
+    try testing.expectEqual(graphics.GERR_BAD_FORMAT, rp.last_error);
+    try testing.expectEqual(&second, rp.bitmap.?);
+    try testing.expectEqual(@as(u32, red), rp.fg_packed);
+
+    // Plain memory, no board behind it; a clip after it in the list
+    // narrows the whole of it.
+    var plain_pixels: [8 * 4 * 2]u8 = @splat(0);
+    var plain = memorySurface(&plain_pixels, .rgb565);
+    const corner = graphics.Rect{ .min_x = 6, .min_y = 2, .max_x = 20, .max_y = 20 };
+    gfx.SetRPAttrs(@ptrCast(rp), &[_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&plain) },
+        .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&corner) },
+        .{},
+    });
+    try testing.expect(rp.bitmap == null);
+    try testing.expectEqual(graphics.Rect{ .min_x = 6, .min_y = 2, .max_x = 8, .max_y = 4 }, rp.clip);
+    gfx.RectFill(@ptrCast(rp), &.{ .max_x = 8, .max_y = 4 });
+    try testing.expectEqual(@as(u16, 0xF800), pixelAt(&plain, 7, 3));
+    try testing.expectEqual(@as(u16, 0), pixelAt(&plain, 5, 3));
+
+    gfx.FreeRastPort(@ptrCast(rp));
+    try tearDown(gb);
+}
+
 test "BeginDraw, EndDraw: a refresh from outside the batch leaves what it gathered" {
     const gb = try setUp();
     var pixels: [8 * 8 * 2]u8 = @splat(0);
@@ -1579,17 +1643,18 @@ test "SetRPAttrs: what makes a RastPort also changes one" {
     try testing.expectEqual(@as(i32, 8), rp.clip.max_x);
     try testing.expectEqual(@as(i32, 4), rp.clip.max_y);
 
-    // The buffer is not the RastPort's to change, and a tag it does not
-    // know is passed over rather than refused.
+    // A board is not a buffer to put it on - it is never looked at - and
+    // a tag it does not know is passed over rather than refused.
     var other: [32]u8 = @splat(0);
     var elsewhere = memorySurface(&other, .rgb565);
-    const moved = [_]TagItem{
-        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&elsewhere) },
+    const passed = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Board, .data = @intFromPtr(&elsewhere) },
         .{ .tag = sdk.utility.TAG_USER + 999_999, .data = 1 },
         .{},
     };
-    base(gb).SetRPAttrs(@ptrCast(rp), &moved);
+    base(gb).SetRPAttrs(@ptrCast(rp), &passed);
     try testing.expectEqual(&surface, rp.surface);
+    try testing.expectEqual(graphics.GERR_OK, rp.last_error);
 
     base(gb).FreeRastPort(@ptrCast(rp));
     try tearDown(gb);

@@ -2,7 +2,7 @@
 //! Screens: a screen's buffers shown in turn, and a second screen in front
 //! of the first. Built against the SDK only.
 //!
-//!   Screens FRAMES/N,SCREEN/S,SWITCH/S,MOVE/S
+//!   Screens FRAMES/N,SCREEN/S,SWITCH/S,MOVE/S,BOARD/K
 //!
 //! Without SCREEN it opens a screen of its own and double-buffers it: a box
 //! bounces over a black picture drawn into one of the screen's two buffers
@@ -25,6 +25,10 @@
 //! screen behind, "To front" brings it forward again, as often as wanted.
 //! Either window's close gadget, or Ctrl-C, ends it.
 //!
+//! With BOARD each screen it opens is on that board, named as `C:Rtg`
+//! lists boards (`fw.0`), in the board's mode; without it, on the display
+//! the pointer is on.
+//!
 //! The screen and its second buffer each take a picture of the display's
 //! memory: two more than the Workbench screen's.
 
@@ -43,14 +47,15 @@ const Printf = dos.stdio.Printf;
 const RastPort = graphics.RastPort;
 
 pub const COMMAND_NAME = "Screens";
-const VERSION_STRING = "\x00$VER: Screens 1.1 (10.10.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Screens 1.2 (01.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "FRAMES/N,SCREEN/S,SWITCH/S,MOVE/S";
+const template = "FRAMES/N,SCREEN/S,SWITCH/S,MOVE/S,BOARD/K";
 const arg_frames = 0;
 const arg_screen = 1;
 const arg_switch = 2;
 const arg_move = 3;
+const arg_board = 4;
 
 const MSG_NOLIBRARY = "No %s\n";
 const MSG_NOSCREEN = "No default screen - no display\n";
@@ -92,7 +97,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(dos_lib);
     const dl: *DosBase = @ptrCast(dos_lib);
 
-    var argv: [4]usize = @splat(0);
+    var argv: [5]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_FAIL;
@@ -113,18 +118,21 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(gfx_lib);
     const gb: *GraphicsBase = @ptrCast(gfx_lib);
 
-    if (argv[arg_switch] != 0) return switchScreens(dl, ib);
-    if (argv[arg_screen] != 0) return secondScreen(dl, ib, gb);
-    if (argv[arg_move] != 0) return movedScreen(dl, ib, gb);
-    return doubleBuffer(dl, ib, gb, frames);
+    // The board's name, or 0 for none: SA_BoardName passes over a 0.
+    const board = argv[arg_board];
+    if (argv[arg_switch] != 0) return switchScreens(dl, ib, board);
+    if (argv[arg_screen] != 0) return secondScreen(dl, ib, gb, board);
+    if (argv[arg_move] != 0) return movedScreen(dl, ib, gb, board);
+    return doubleBuffer(dl, ib, gb, frames, board);
 }
 
 /// A box bouncing on a screen of its own, drawn into one of its two
 /// buffers while the other is shown.
-fn doubleBuffer(dl: *DosBase, ib: *IntuitionBase, gb: *GraphicsBase, frames: u32) i32 {
+fn doubleBuffer(dl: *DosBase, ib: *IntuitionBase, gb: *GraphicsBase, frames: u32, board: usize) i32 {
     var why: u32 = 0;
     const screen = ib.OpenScreenTagList(&[_]TagItem{
         .{ .tag = sc.SA_Quiet, .data = 1 },
+        .{ .tag = sc.SA_BoardName, .data = board },
         .{ .tag = sc.SA_ErrorCode, .data = @intFromPtr(&why) },
         .{},
     }) orelse {
@@ -183,10 +191,11 @@ fn doubleBuffer(dl: *DosBase, ib: *IntuitionBase, gb: *GraphicsBase, frames: u32
 }
 
 /// A second screen, in front of the first for two seconds.
-fn secondScreen(dl: *DosBase, ib: *IntuitionBase, gb: *GraphicsBase) i32 {
+fn secondScreen(dl: *DosBase, ib: *IntuitionBase, gb: *GraphicsBase, board: usize) i32 {
     var why: u32 = 0;
     const screen = ib.OpenScreenTagList(&[_]TagItem{
         .{ .tag = sc.SA_Title, .data = @intFromPtr("A second screen") },
+        .{ .tag = sc.SA_BoardName, .data = board },
         .{ .tag = sc.SA_ErrorCode, .data = @intFromPtr(&why) },
         .{},
     }) orelse {
@@ -206,10 +215,11 @@ fn secondScreen(dl: *DosBase, ib: *IntuitionBase, gb: *GraphicsBase) i32 {
 
 /// A second screen pulled down half its display in steps, held, and put
 /// back.
-fn movedScreen(dl: *DosBase, ib: *IntuitionBase, gb: *GraphicsBase) i32 {
+fn movedScreen(dl: *DosBase, ib: *IntuitionBase, gb: *GraphicsBase, board: usize) i32 {
     var why: u32 = 0;
     const screen = ib.OpenScreenTagList(&[_]TagItem{
         .{ .tag = sc.SA_Title, .data = @intFromPtr("A screen pulled down") },
+        .{ .tag = sc.SA_BoardName, .data = board },
         .{ .tag = sc.SA_ErrorCode, .data = @intFromPtr(&why) },
         .{},
     }) orelse {
@@ -304,7 +314,7 @@ fn drain(ib: *IntuitionBase, w: *intuition.Window) Asked {
 }
 
 /// Two screens and a button on each to switch between them.
-fn switchScreens(dl: *DosBase, ib: *IntuitionBase) i32 {
+fn switchScreens(dl: *DosBase, ib: *IntuitionBase, board: usize) i32 {
     const home = ib.LockPubScreen(null) orelse {
         _ = Printf(dl, MSG_NOSCREEN, .{});
         return dos.RETURN_WARN;
@@ -313,6 +323,7 @@ fn switchScreens(dl: *DosBase, ib: *IntuitionBase) i32 {
     var why: u32 = 0;
     const second = ib.OpenScreenTagList(&[_]TagItem{
         .{ .tag = sc.SA_Title, .data = @intFromPtr("Screens - the second screen") },
+        .{ .tag = sc.SA_BoardName, .data = board },
         .{ .tag = sc.SA_ErrorCode, .data = @intFromPtr(&why) },
         .{},
     }) orelse {

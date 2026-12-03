@@ -26,13 +26,19 @@ const unlock = _screen.unlock;
 ///
 /// RESULT:
 /// True when it closed, or `screen` was null. False, with the screen still
-/// open, while a public screen is locked by anyone.
+/// open, while a window is open on it, while a public screen is locked by
+/// anyone, and for a screen of
+/// intuition's own that a monitor with no other shows (`FrontScreen` may
+/// answer one).
 ///
 /// BEHAVIOR:
 /// Its bar and LayerInfo go, and a font the screen opened for itself is
 /// closed. Its display shows the screen behind it, or - when it was the
 /// last - goes black. The buffer it drew in is given back to the display's
-/// memory for another screen.
+/// memory for another screen. A monitor left with no screen, while others
+/// still show one, is shown a plain screen of intuition's own - the
+/// screen pens' background, no bar - as soon as intuition's task gets to
+/// it.
 ///
 /// CONTEXT:
 /// - Waits: for the screen list's semaphore.
@@ -45,7 +51,7 @@ const unlock = _screen.unlock;
 /// LayerInfo and DrawInfo - are gone.
 ///
 /// NOTES:
-/// - It will refuse while windows are open on it, once there are windows.
+/// - The windows on it are closed first, by whoever opened them.
 ///
 /// BUGS:
 /// None known.
@@ -62,7 +68,7 @@ pub fn CloseScreen(ib: *IntuitionBase, screen: ?*Screen) bool {
     const gb = ib.graphics_base;
     lock(ib);
     defer unlock(ib);
-    if (s.pub_node.visitor_count != 0 or !s.windows.isEmpty()) return false;
+    if (s.plain or s.pub_node.visitor_count != 0 or !s.windows.isEmpty()) return false;
     ib.sys_base.Remove(@ptrCast(&s.node));
     @import("../input/_input.zig").forgetScreen(ib, s);
     if (s.public) ib.sys_base.Remove(&s.pub_node.node);
@@ -80,7 +86,7 @@ pub fn CloseScreen(ib: *IntuitionBase, screen: ?*Screen) bool {
     @import("../window/_fade.zig").forgetScreen(ib, s);
     ib.layers_base.DisposeLayerInfo(s.layer_info);
     s.shown = s.bitmap;
-    showFront(ib, s.board, s.home);
+    showFront(ib, s.display);
     _screen.dropBlank(ib, s);
     if (s.own_bitmap) {
         gb.FreeRastPort(s.rp);
@@ -90,6 +96,10 @@ pub fn CloseScreen(ib: *IntuitionBase, screen: ?*Screen) bool {
         gb.RectFill(s.rp, &.{ .max_x = s.width, .max_y = s.height });
         gb.FreeRastPort(s.rp);
     }
+    // Its display goes with the last screen on it, and the monitor is
+    // shown a plain screen then.
+    _screen.dropDisplay(ib, s.display);
+    @import("_plain.zig").owe(ib);
     if (s.own_font) gb.CloseFont(s.font);
     ib.sys_base.FreeMem(s, @sizeOf(Screen));
     return true;

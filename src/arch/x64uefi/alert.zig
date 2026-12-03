@@ -11,7 +11,10 @@
 //! pointers. A dead-end alert of a task that may be held is handed to
 //! exec's Software Failure (`exec.failure`): the task is held and the
 //! machine runs on. Any other dead end holds the other core still and
-//! stops the machine, for whoever reads the console. A recoverable alert
+//! stops the machine, for whoever reads the console - and has its lines
+//! drawn on the screen the firmware lit as well, from the top row over
+//! whatever the display shows there (`screentext`): a machine without a
+//! serial port has no other place they can be read. A recoverable alert
 //! is printed, and the machine runs on.
 //!
 //! Every line of an alert goes out, whatever level the log keeps.
@@ -24,6 +27,7 @@ const rawio = @import("../../rom/libs/exec/rawio/_rawio.zig");
 const rendezvous = @import("rendezvous.zig");
 const layout = @import("layout.zig");
 const ram = @import("ram.zig");
+const screentext = @import("../screentext.zig");
 const DosBase = @import("../../rom/libs/dos/dos_base.zig").DosBase;
 const segment = @import("../../rom/libs/dos/program/_program.zig");
 
@@ -49,6 +53,10 @@ pub fn show(alert_num: u32, where: usize, info: ?*const exec.TrapInfo, text: ?[*
     if (dead_end and !asking) {
         _ = cpu.disableInterrupts();
         _ = rendezvous.holdOtherWithin(hold_spins);
+        // The screen the firmware lit is the kernel's again: nothing else
+        // draws any more. Nothing is drawn where none was handed over.
+        screentext.restart();
+        exec.setBoardMirror(&screentext.hardware);
     }
     rawio.unfiltered = true;
 
@@ -92,6 +100,9 @@ pub fn show(alert_num: u32, where: usize, info: ?*const exec.TrapInfo, text: ?[*
         return;
     }
     exec.kprintf("*** system halted\n", .{});
+    // The screen's writes are gathered on their way to it: all of them out
+    // before the core stops.
+    asm volatile ("mfence" ::: .{ .memory = true });
     cpu.halt();
 }
 

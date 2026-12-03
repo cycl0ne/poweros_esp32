@@ -320,6 +320,41 @@ pub fn portTaken(stack: *StackBase, socket: *const Socket, address: Address, por
     return null;
 }
 
+/// Whether a stream socket listens.
+fn listens(socket: *Socket) bool {
+    return socket.socket_type == bsd.SOCK_STREAM and socket.tcb != null and @import("../tcp/_tcp.zig").of(socket).state == .listen;
+}
+
+/// Whether `socket` may not be bound to `port` on `address`: another
+/// socket of its type is bound there, and not both of them set
+/// SO_REUSEADDR - or the other listens. The option shares a TCP port with
+/// connections (TIME_WAIT's among them), never with a listener.
+pub fn portRefused(stack: *StackBase, socket: *const Socket, address: Address, port: u16) bool {
+    var it = stack.sockets.iterator();
+    while (it.next()) |node| {
+        const other = fromNode(node);
+        if (other == socket or other.socket_type != socket.socket_type) continue;
+        if (other.flags & bound == 0 or other.local_port != port) continue;
+        if (!overlaps(socket, address, other)) continue;
+        if (socket.flags & other.flags & reuse_address == 0 or listens(other)) return true;
+    }
+    return false;
+}
+
+/// A stream socket, not `socket`, listening on `port` where `socket`
+/// would be bound to `address`: two sockets bound with SO_REUSEADDR do not
+/// both listen.
+pub fn listenerOn(stack: *StackBase, socket: *const Socket, address: Address, port: u16) ?*Socket {
+    if (socket.socket_type != bsd.SOCK_STREAM) return null;
+    var it = stack.sockets.iterator();
+    while (it.next()) |node| {
+        const other = fromNode(node);
+        if (other == socket or other.flags & bound == 0 or other.local_port != port) continue;
+        if (listens(other) and overlaps(socket, address, other)) return other;
+    }
+    return null;
+}
+
 /// Where the ephemeral ports start, when the stack starts: anywhere in
 /// the range, from the chip's random number generator (RFC 6056). Every
 /// start began at the first, so a reboot handed out the ports the start

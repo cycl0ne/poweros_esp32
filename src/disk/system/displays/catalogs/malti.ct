@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language malti
+## codeset 106
+; Displays' strings in Maltese.
+;
+; The window.
+MSG_WINDOW_TITLE
+Skrins
+;
+; The menus.
+MSG_MENU_PROJECT
+Proġett
+MSG_MENU_ABOUT
+Dwar...
+MSG_MENU_QUIT
+Oħroġ
+MSG_MENU_EDIT
+Editja
+MSG_MENU_LAST_SAVED
+L-aħħar verżjoni ssejvjata
+MSG_MENU_RESTORE
+Irrestawra
+;
+; The requester.
+MSG_ABOUT_TITLE
+Dwar Skrins
+MSG_ABOUT
+%s\n\nKif jitqiegħdu u jiġu kkonfigurati l-monitors: fejn\njinsab kull wieħed ħdejn l-oħrajn, liema hu\nl-iskrin ewlieni, u l-modalità, il-mera,\nil-brillanza u l-kuluri ta' kull wieħed.
+MSG_OK
+OK
+;
+; The buttons.
+MSG_IDENTIFY
+Identifika
+MSG_SAVE
+Issejvja
+MSG_USE
+Uża
+MSG_CANCEL
+Ikkanċella
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Skrin
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s fuq %s
+MSG_DETAILS_LABELLED
+%lu: %s fuq %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Modalità
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu.%02lu Hz
+MSG_MAIN
+Skrin ewlieni
+MSG_MIRROR
+Mera
+MSG_MIRROR_NONE
+Xejn
+MSG_MIRROR_ACROSS
+Orizzontali
+MSG_MIRROR_DOWN
+Vertikali
+MSG_MIRROR_BOTH
+Orizzontali u vertikali
+MSG_BRIGHTNESS
+Brillanza
+MSG_RANGE
+Kuluri
+MSG_RANGE_AUTO
+Kif jitlob il-monitor
+MSG_RANGE_FULL
+Medda sħiħa
+MSG_RANGE_LIMITED
+Medda limitata
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Modalità tal-iskrin
+MSG_KEEP_QUESTION
+Iżżomm din il-modalità tal-iskrin?
+MSG_KEEP_SECONDS
+Jerġa' lura fi %lu s.
+MSG_KEEP
+Żomm
+MSG_GO_BACK
+Mur lura
+;
+; The line under the displays.
+MSG_HINT
+Kaxkar skrin sal-post fejn jinsab ħdejn l-oħrajn.
+MSG_NO_DISPLAYS
+M'hemmx monitor konness.
+MSG_PLACED
+L-iskrins qegħdin kif muri.
+MSG_KEPT
+L-iskrin %lu juri %lux%lu.
+MSG_WENT_BACK
+L-iskrin %lu reġa' lura għal %lux%lu.
+MSG_MAIN_NOW
+L-iskrin %lu hu l-iskrin ewlieni.
+MSG_REFUSED
+Ma nbidilx: %s.
+MSG_SAVE_FAILED
+Ma ġiex issejvjat: %s.
+MSG_LAST_SAVED
+Japplikaw l-aħħar impostazzjonijiet issejvjati.
+MSG_NOTHING_SAVED
+M'hemmx impostazzjonijiet issejvjati: %s.
+MSG_RESTORED
+L-impostazzjonijiet huma kif kienu.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: ma jistax jiftaħ %s\n
+MSG_NOMEMORY
+%s: m'hemmx biżżejjed memorja\n
+MSG_NOWINDOW
+%s: ma jistax jiftaħ it-tieqa tiegħu\n

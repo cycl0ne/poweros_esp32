@@ -36,6 +36,9 @@ pub const AlertState = extern struct {
     pad: [2]u8 = .{ 0, 0 },
     /// Where the right half of the display begins, for a touch.
     half: i32 = 0,
+    /// The board it is shown on, whose display it holds; null holds every
+    /// display.
+    board: ?*sdk.rtg.RtgBoard = null,
 };
 
 pub const Answer = enum(u8) { none, yes, no };

@@ -120,7 +120,7 @@ const rdargs = dos.rdargs;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "SetPrefs";
-const VERSION_STRING = "\x00$VER: SetPrefs 1.14 (17.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: SetPrefs 1.15 (02.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FROM/K,RESET/S,SHOW/S";
@@ -499,6 +499,7 @@ fn showDisplay(l: Libs) void {
         if (line.flags & rtg.RTGSET_RANGE != 0) {
             _ = l.dl.PutStr(if (line.flags & rtg.RTGSET_LIMITED_RANGE != 0) " RANGE=LIMITED" else " RANGE=FULL");
         }
+        if (line.flags & rtg.RTGSET_PLACE != 0) _ = Printf(l.dl, " PLACE=%d,%d", .{ line.place_x, line.place_y });
         if (line.flags & rtg.RTGSET_TIMINGS != 0) _ = l.dl.PutStr(" TIMINGS");
         _ = l.dl.PutStr("\n");
     }

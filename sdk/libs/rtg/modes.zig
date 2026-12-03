@@ -133,7 +133,13 @@ pub const RtgDetect = extern struct {
     edid_size: u32 = 0,
     /// Whether a monitor is on the connector.
     present: u8 = 0,
-    pad: [3]u8 = .{ 0, 0, 0 },
+    /// Whether the driver senses a monitor it cannot read yet - its
+    /// socket not yet in the mode its link needs, its EDID not answering
+    /// yet: the library looks at the connector again a while later, where
+    /// no frames look at it (`MonitorChanged`). 0 where what the driver
+    /// answers is all there is to find.
+    again: u8 = 0,
+    pad: [2]u8 = .{ 0, 0 },
     /// How many bytes of the EDID the last look kept are in `edid` still:
     /// a driver that finds a monitor on its connector may answer them
     /// (`edid_size = edid_known`) instead of reading them again, so a

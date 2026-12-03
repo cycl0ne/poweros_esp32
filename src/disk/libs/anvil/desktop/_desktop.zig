@@ -357,7 +357,10 @@ pub const Desktop = struct {
     /// inside of its own - painted by the scene's hook, on the shared
     /// port.
     fn openBackdrop(d: *Desktop) bool {
-        const top = d.bar_height + 1;
+        // Right under the bar, whose height counts its trim line: so the
+        // window is on the screen's top and bottom edges, and is sized
+        // with the screen when the screen is made another size.
+        const top = d.bar_height;
         const plain: usize = @intFromBool(!d.as_backdrop);
         const window = d.ib.OpenWindowTagList(&[_]TagItem{
             .{ .tag = wn.WA_PubScreen, .data = @intFromPtr(d.screen) },
@@ -588,12 +591,40 @@ pub const Desktop = struct {
     fn makeGround(d: *Desktop) ?*ground_area.Ground {
         var friend: usize = 0;
         d.ib.GetScreenAttrs(d.screen.?, &[_]TagItem{ .{ .tag = sc.SA_RastPort, .data = @intFromPtr(&friend) }, .{} });
-        const height = d.screen_height - d.bar_height - 1;
+        const height = d.screen_height - d.bar_height;
         return ground_area.make(d.groundLibs(), &d.prefs, d.screen_width, height, @ptrFromInt(friend), d.background);
     }
 
     fn groundLibs(d: *Desktop) ground_area.Libs {
         return .{ .sys = d.sys, .gb = d.gb, .dt = d.dt };
+    }
+
+    /// The desktop's window took another size - its screen was made
+    /// another size, or the window was sized by hand: the icons kept with
+    /// its edges (`volumes.keepEdges`), the ground made again where the
+    /// screen's size changed, and all of it drawn again.
+    fn resized(d: *Desktop) void {
+        const old_width = d.width;
+        const old_height = d.height;
+        const old_screen_width = d.screen_width;
+        const old_screen_height = d.screen_height;
+        d.measureScreen();
+        d.measureRoot();
+        _ = volumes.keepEdges(d, old_width, old_height);
+        if (d.screen_width != old_screen_width or d.screen_height != old_screen_height) d.reground();
+        d.drawWhole();
+    }
+
+    /// A ground of the screen's size in place of the one there - a
+    /// gradient runs down the whole of it, a picture is centred in it or
+    /// scaled to it. Without the memory for it the old one stays.
+    fn reground(d: *Desktop) void {
+        const fresh = d.makeGround() orelse return;
+        d.change();
+        const old_ground = d.ground;
+        d.ground = fresh;
+        d.changed();
+        ground_area.free(d.groundLibs(), old_ground);
     }
 
     /// The prefs, the font or the pens changed: the ground and the icons
@@ -793,10 +824,7 @@ pub const Desktop = struct {
         switch (said.class) {
             wn.IDCMP_MENUPICK => d.picked(said.window, said.code),
             wn.IDCMP_CLOSEWINDOW => if (in_drawer) |dr| drawer.close(d, dr),
-            wn.IDCMP_NEWSIZE => if (in_drawer) |dr| drawer.resized(d, dr) else if (said.window == d.backdrop) {
-                d.measureRoot();
-                d.drawWhole();
-            },
+            wn.IDCMP_NEWSIZE => if (in_drawer) |dr| drawer.resized(d, dr) else if (said.window == d.backdrop) d.resized(),
             wn.IDCMP_IDCMPUPDATE => if (in_drawer) |dr| drawer.scrolled(d, dr, said.gadget, said.top),
             wn.IDCMP_GADGETUP => if (in_drawer) |dr| drawer_ribbon.pressed(d, dr, said.gadget, said.code),
             wn.IDCMP_MOUSEWHEEL => if (in_drawer) |dr| drawer.wheeled(d, dr, wn.wheelAcross(said.code), wn.wheelDown(said.code)),

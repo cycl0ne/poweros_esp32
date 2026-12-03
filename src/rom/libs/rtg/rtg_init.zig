@@ -159,8 +159,34 @@ pub const LIBRARY_VERSION = 1;
 /// refuses one.
 /// 47: a driver's name, noted as being tried before its file is loaded,
 /// is put on the medium before the load.
-pub const LIBRARY_REVISION = 47;
-const BUILD_DATE = "29.11.2026";
+/// 48: a board that took over a running display (RTGBF_ADOPTED) stands
+/// ahead of the boards that did not on the list.
+/// 49: the monitor task and each board's frames task run on the standard
+/// stack: a driver's `check_mode`, `show` and `flip` ran past exec's
+/// default.
+/// 50: a board in a mode that shows nothing keeps one as its monitor goes
+/// or comes - its driver handed the mode the monitor prefers - and a
+/// board in none says no size; a driver's own mode and a monitor's of the
+/// same figures are two, so the own one is there when the monitor goes;
+/// a board left dark for its monitor says why on the log.
+/// 51: a board whose move for a monitor is refused - by its driver, or
+/// for a band it cannot scale - stays in the mode it is in, showing what
+/// it showed, and so does one whose driver cannot bring the link up again
+/// for it; it is shown in that mode until a monitor moves it.
+/// 52: a settings line's PLACE=x,y - where the display stands on the desk
+/// the pointer goes across (`RTGSET_PLACE`, `place_x`, `place_y`) - read,
+/// written and kept; a line that moves the display raises the board's
+/// changes.
+/// 53: a connector whose driver senses a monitor it cannot read yet
+/// (`RtgDetect.again`) is looked at again a quarter of a second later,
+/// then twice as long after each look, six times at most, where no
+/// frames look at it; the monitor task waits on a waitable for that, and
+/// the log says when such a monitor answered or that it never did.
+/// 54: a settings line that names another mode raises the board's
+/// changes, as one that moves its place does: intuition.library puts the
+/// display in the mode at once.
+pub const LIBRARY_REVISION = 54;
+const BUILD_DATE = "02.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -220,6 +246,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     sys_base.NewList(&rb.notifies);
     sys_base.InitSemaphore(&rb.notify_lock);
     rb.monitor_task = null;
+    rb.monitor_wake = .{};
     sys_base.NewList(&rb.output_lines);
     sys_base.NewList(&rb.device_lines);
     sys_base.InitSemaphore(&rb.settings_lock);

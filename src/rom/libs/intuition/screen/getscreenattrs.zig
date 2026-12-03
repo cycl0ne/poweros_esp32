@@ -29,13 +29,15 @@ const _window = @import("../window/_window.zig");
 ///   screen), `SA_Type`, `SA_ShowTitle`, `SA_RastPort`, `SA_LayerInfo`,
 ///   `SA_BarHeight`, `SA_BarVBorder`, `SA_BarHBorder`, `SA_MouseX`,
 ///   `SA_MouseY` (the pointer in the screen's own coordinates, wherever
-///   on the display the screen is), `SA_WBorTop`, `SA_WBorLeft`,
+///   on the display the screen is - counted across the desk where the
+///   pointer is on another display, since 1.113), `SA_WBorTop`, `SA_WBorLeft`,
 ///   `SA_WBorRight`, `SA_WBorBottom`, `SA_Top` (how far down its display
 ///   the screen is now), `SA_Left` (0), `SA_Draggable`, `SA_Exclusive`,
 ///   `SA_PixelFormat` (since 0.49), `SA_Dragging` (since 0.58: whether a
 ///   picture is being dragged across it), `SA_Board` (since 0.75: its
-///   display, an `*rtg.RtgBoard`). A tag it does not know, or a null data,
-///   is passed over.
+///   display, an `*rtg.RtgBoard`), `SA_BoardName` and `SA_BoardMode`
+///   (since 1.112: the board's name, the library's, and the mode it is
+///   in). A tag it does not know, or a null data, is passed over.
 ///
 /// RESULT:
 /// Nothing; the values are where the tags point.
@@ -84,15 +86,22 @@ pub fn GetScreenAttrs(ib: *IntuitionBase, screen: *Screen, tags: ?[*]const TagIt
             sc.SA_ShowTitle => out.* = @intFromBool(screen.bar != null),
             sc.SA_RastPort => out.* = @intFromPtr(screen.rp),
             sc.SA_PixelFormat => out.* = @intFromEnum(screen.bitmap.format),
-            sc.SA_Board => out.* = @intFromPtr(screen.board),
+            sc.SA_Board => out.* = @intFromPtr(screen.display.board),
+            sc.SA_BoardName => out.* = if (screen.display.board.info.name) |name| @intFromPtr(name) else 0,
+            sc.SA_BoardMode => out.* = screen.display.board.info.mode_id,
             sc.SA_LayerInfo => out.* = @intFromPtr(screen.layer_info),
             sc.SA_BarHeight => out.* = @intCast(screen.bar_height),
             sc.SA_Type => out.* = screen.screen_type,
             sc.SA_DefaultTitle => out.* = @intFromPtr(screen.default_title),
-            // The pointer is on the display, and a screen is the display's
-            // size: its coordinates are the screen's.
-            sc.SA_MouseX => out.* = @bitCast(@as(isize, ib.input.disp_x)),
-            sc.SA_MouseY => out.* = @bitCast(@as(isize, ib.input.disp_y - screen.top)),
+            // The pointer is on the display, which shows the screen as wide
+            // as itself: its place is as far across and down the screen.
+            sc.SA_MouseX, sc.SA_MouseY => {
+                // The desk as a copy: this takes no lock that waits.
+                var desk: @import("_desk.zig").Desk = undefined;
+                @import("_desk.zig").copy(ib, &desk);
+                const at = @import("../input/_input.zig").pointerOnDesk(ib, &desk, screen);
+                out.* = @bitCast(@as(isize, if (item.tag == sc.SA_MouseX) at.x else at.y));
+            },
             // A drag on another screen's window is not across this one.
             sc.SA_Dragging => out.* = @intFromBool(if (ib.drag.window) |w| w.screen == screen else false),
             sc.SA_Top => out.* = @bitCast(@as(isize, screen.top)),

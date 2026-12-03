@@ -45,6 +45,11 @@
 //! them behind it (`runTable`). The controller answers nothing: it has
 //! run the table once it has moved the read place past it.
 //!
+//! **A USB-C socket's mode** - whether it carries DisplayPort, in
+//! USB-C's alternate mode, and on how many lanes - is a question of the
+//! same kind (`askUsbC`): the PHY's number behind the header, and the
+//! controller's answer left in the command's slot, a byte each.
+//!
 //! **An AUX transaction** - a read or write of a DisplayPort sink's
 //! registers (DPCD) or of its I2C bus over the AUX channel - is a
 //! command naming the socket's AUX channel by its DDC line's number; the
@@ -166,10 +171,13 @@ const header_table_shift = 8;
 const header_payload_shift = 24;
 
 /// The video BIOS's command tables the controller runs, by its numbers:
-/// a front end set up, the PHY switched, the PHY's PLL set.
+/// a front end set up, the PHY switched, the PHY's PLL set; and among
+/// the same commands the question about a PHY's USB-C socket.
 pub const table_encoder: u32 = 0;
 pub const table_transmitter: u32 = 1;
 pub const table_pixel_clock: u32 = 2;
+const bios_usb_c: u32 = 26;
+const usb_c_bytes: u32 = 4;
 /// The most bytes of parameters a table is given: the command less its
 /// header.
 pub const table_bytes_most = 60;
@@ -320,11 +328,10 @@ fn waitFor(engine: dcn.Engine, comptime done: fn (dcn.Engine) bool, limit_us: u6
     return true;
 }
 
-/// `us` microseconds let pass, the task waiting.
+/// `us` microseconds let pass, as `dcn.pause` lets them: spun under a
+/// tick.
 fn pause(sys: *ExecBase, us: u64) void {
-    var never: exec.Waitable = .{};
-    const list = [_]*exec.Waitable{&never};
-    _ = sys.WaitForAny(&list, 1, us);
+    dcn.pause(sys, us);
 }
 
 fn stopTaken(engine: dcn.Engine) bool {
@@ -490,6 +497,41 @@ fn sendWithin(engine: dcn.Engine, controller: *Controller, command: *[16]u32, li
     const taken = waitFor(engine, done, limit_us);
     for (command, 0..) |*command_word, index| command_word.* = slot[index];
     return taken;
+}
+
+/// What the controller says of a PHY's USB-C socket (`askUsbC`):
+/// whether the PHY serves USB beside the display, whether DisplayPort's
+/// alternate mode is off on its socket, whether DisplayPort has all four
+/// lanes; and the answer's word as it came.
+pub const UsbC = struct {
+    usb: bool = false,
+    dp_off: bool = true,
+    four_lanes: bool = false,
+    word: u32 = 0,
+};
+
+/// The controller asked about PHY `phy`'s USB-C socket, as the vendor
+/// asks before it looks at a USB-C connector; null where the controller
+/// does not run or did not take the question.
+pub fn askUsbC(engine: dcn.Engine, controller: *Controller, phy: u32) ?UsbC {
+    if (!controller.running) return null;
+    var command: [16]u32 = @splat(0);
+    command[0] = commandHeader(bios_usb_c, usb_c_bytes);
+    command[1] = phy & 0xff;
+    if (!send(engine, controller, &command)) return null;
+    return usbCOf(command[1]);
+}
+
+/// The answer's word: the PHY in its low byte, then a byte each for
+/// whether it serves USB, whether DisplayPort's mode is off, whether
+/// DisplayPort has four lanes.
+pub fn usbCOf(answer: u32) UsbC {
+    return .{
+        .usb = answer >> 8 & 0xff != 0,
+        .dp_off = answer >> 16 & 0xff != 0,
+        .four_lanes = answer >> 24 & 0xff != 0,
+        .word = answer,
+    };
 }
 
 /// The controller told the clocks the display runs at, in kHz, as the
@@ -810,6 +852,19 @@ test "the windows are laid out on their boundaries, the whole in pages" {
     _ = layOut(&controller, 100, .{});
     try testing.expectEqual(@as(u32, 0x10000), controller.trace_bytes);
     try testing.expectEqual(@as(u32, 128), controller.bios_bytes);
+}
+
+test "a USB-C socket's answer is read from its word" {
+    // PHY C serving USB, DisplayPort's mode on, two lanes beside USB.
+    const shared = usbCOf(0x00_00_01_02);
+    try testing.expect(shared.usb and !shared.dp_off and !shared.four_lanes);
+    // DisplayPort's mode off: the socket carries USB alone.
+    try testing.expect(usbCOf(0x00_01_01_02).dp_off);
+    // All four lanes to DisplayPort.
+    try testing.expect(usbCOf(0x01_00_01_02).four_lanes);
+    try testing.expectEqual(@as(u32, 0x01_00_01_02), usbCOf(0x01_00_01_02).word);
+    // The question's header: the BIOS's kind, 26, four bytes behind it.
+    try testing.expectEqual(@as(u32, 128 | 26 << 8 | 4 << 24), commandHeader(bios_usb_c, usb_c_bytes));
 }
 
 test "an AUX reply is read into the request" {

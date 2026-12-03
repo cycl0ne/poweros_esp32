@@ -77,7 +77,9 @@ const buffer_max: u32 = 256 * 1024;
 /// stream socket it and `SO_SNDBUF` are the sizes of its rings, from 1 KiB
 /// to 64 KiB - to 1 MiB on the 64-bit boards, whose windows are scaled -
 /// and change only while the ring is empty (`EINVAL` else).
-/// `SO_REUSEADDR` must be set before Bind to count. `SO_SNDTIMEO` is kept
+/// `SO_REUSEADDR` must be set before Bind to count; it shares a port
+/// between sockets that both set it, but a TCP port only with
+/// connections, never with a listener. `SO_SNDTIMEO` is kept
 /// and changes nothing for a datagram socket, which never waits to send.
 /// `SO_EVENTMASK` with `FD_WRITE` tells of it at once, since a datagram
 /// socket can always send. `SO_BINDTODEVICE` holds a capture socket to

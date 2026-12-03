@@ -1,0 +1,49 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- SYS:System/Displays' picture, drawn in the style of the Tango icons
+     the disk's other pictures come from: two flat monitors side by side,
+     edge to edge as the tool's desk shows them - the one picked in blue,
+     the other light -, each on its stand, over a soft shadow. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <defs>
+    <radialGradient id="shadow" cx="24" cy="41" r="22" gradientTransform="matrix(1 0 0 0.16 0 34.44)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#000000" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#555753"/>
+      <stop offset="1" stop-color="#2e3436"/>
+    </linearGradient>
+    <linearGradient id="picked" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#9fc2ea"/>
+      <stop offset="1" stop-color="#3465a4"/>
+    </linearGradient>
+    <linearGradient id="other" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#babdb6"/>
+    </linearGradient>
+    <linearGradient id="stand" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#babdb6"/>
+      <stop offset="1" stop-color="#888a85"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="24" cy="41" rx="22" ry="3.5" fill="url(#shadow)"/>
+  <!-- The left one, picked, on its stand. -->
+  <rect x="10" y="26" width="4" height="9" fill="url(#stand)" stroke="#555753" stroke-width="1"/>
+  <rect x="5.5" y="34.5" width="13" height="3" rx="1.5" fill="url(#stand)" stroke="#555753" stroke-width="1"/>
+  <rect x="1.5" y="12.5" width="21" height="15" rx="2" fill="url(#bezel)" stroke="#2e3436" stroke-width="1"/>
+  <rect x="3.5" y="14.5" width="17" height="11" fill="url(#picked)"/>
+  <path d="M 3.5 14.5 L 20.5 14.5 L 20.5 18.5 C 15 20 9 20 3.5 18.5 Z" fill="url(#gloss)"/>
+  <!-- The right one, larger, on its stand. -->
+  <rect x="33" y="27" width="5" height="8" fill="url(#stand)" stroke="#555753" stroke-width="1"/>
+  <rect x="28.5" y="34.5" width="14" height="3" rx="1.5" fill="url(#stand)" stroke="#555753" stroke-width="1"/>
+  <rect x="23.5" y="8.5" width="23" height="20" rx="2" fill="url(#bezel)" stroke="#2e3436" stroke-width="1"/>
+  <rect x="25.5" y="10.5" width="19" height="16" fill="url(#other)"/>
+  <path d="M 25.5 10.5 L 44.5 10.5 L 44.5 16 C 38 18 32 18 25.5 16 Z" fill="url(#gloss)"/>
+  <!-- A light edge round each, lit from above. -->
+  <rect x="2.5" y="13.5" width="19" height="13" rx="1" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1"/>
+  <rect x="24.5" y="9.5" width="21" height="18" rx="1" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1"/>
+</svg>

@@ -26,7 +26,9 @@ const tcp_user = @import("../tcp/user.zig");
 ///
 /// RESULT:
 /// 0, or -1 with Errno(): `EBADF`, `EOPNOTSUPP` (not a stream socket),
-/// `EINVAL` (connecting or connected), `EADDRNOTAVAIL`.
+/// `EINVAL` (connecting or connected), `EADDRNOTAVAIL`, `EADDRINUSE`
+/// (another socket listens on its port and address already: two bound
+/// with `SO_REUSEADDR`, the first listening).
 ///
 /// BEHAVIOR:
 /// A socket not bound yet is bound to a port nobody has, which
@@ -65,6 +67,9 @@ pub fn Listen(sb: *SocketBase, descriptor: i32, backlog: i32) i32 {
     defer _lock.give(sb.stack, held);
     const socket = _socket.lookup(sb, descriptor) orelse return _socket.fail(sb, bsd.EBADF, "Listen");
     if (socket.socket_type != bsd.SOCK_STREAM) return _socket.fail(sb, bsd.EOPNOTSUPP, "Listen");
+    if (socket.flags & _socket.bound != 0 and _socket.listenerOn(sb.stack, socket, socket.local_address, socket.local_port) != null) {
+        return _socket.fail(sb, bsd.EADDRINUSE, "Listen");
+    }
     const refused = tcp_user.listen(sb.stack, socket, backlog);
     if (refused != 0) return _socket.fail(sb, refused, "Listen");
     return 0;

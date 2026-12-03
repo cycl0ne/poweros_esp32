@@ -1,0 +1,130 @@
+## version $VER: System/Displays.catalog 1.0 (02.12.2026)
+## language latviesu
+## codeset 106
+; Displays' strings in Latvian.
+;
+; The window.
+MSG_WINDOW_TITLE
+Displeji
+;
+; The menus.
+MSG_MENU_PROJECT
+Projekts
+MSG_MENU_ABOUT
+Par...
+MSG_MENU_QUIT
+Iziet
+MSG_MENU_EDIT
+Rediģēt
+MSG_MENU_LAST_SAVED
+Pēdējie saglabātie
+MSG_MENU_RESTORE
+Atjaunot
+;
+; The requester.
+MSG_ABOUT_TITLE
+Par Displejiem
+MSG_ABOUT
+%s\n\nMonitoru izkārtojums un iestatījumi: kur katrs\nstāv blakus citiem, kurš ir galvenais displejs, un\nkatra režīms, apvēršana, spilgtums un krāsas.
+MSG_OK
+Labi
+;
+; The buttons.
+MSG_IDENTIFY
+Identificēt
+MSG_SAVE
+Saglabāt
+MSG_USE
+Lietot
+MSG_CANCEL
+Atcelt
+;
+; The display picked: its number, and its board's name alone where it
+; knows no monitor; else its monitor's name and its board's - with what
+; the output is called on the machine where it has a name.
+MSG_DISPLAY
+Displejs
+MSG_DETAILS_BOARD
+%lu: %s
+MSG_DETAILS
+%lu: %s pie %s
+MSG_DETAILS_LABELLED
+%lu: %s pie %s, %s
+;
+; Its settings. A mode: its width, its height, an "i" behind an
+; interlaced one, and its refresh in Hertz - whole, or with two places
+; after the point; without it where the board does not know it.
+MSG_MODE
+Režīms
+MSG_MODE_SIZE
+%lux%lu%s
+MSG_MODE_WHOLE
+%lux%lu%s, %lu Hz
+MSG_MODE_PART
+%lux%lu%s, %lu,%02lu Hz
+MSG_MAIN
+Galvenais displejs
+MSG_MIRROR
+Apvēršana
+MSG_MIRROR_NONE
+Nav
+MSG_MIRROR_ACROSS
+Horizontāli
+MSG_MIRROR_DOWN
+Vertikāli
+MSG_MIRROR_BOTH
+Abos virzienos
+MSG_BRIGHTNESS
+Spilgtums
+MSG_RANGE
+Krāsas
+MSG_RANGE_AUTO
+Kā prasa monitors
+MSG_RANGE_FULL
+Pilns diapazons
+MSG_RANGE_LIMITED
+Ierobežots diapazons
+;
+; The window that asks whether a new mode is kept.
+MSG_KEEP_TITLE
+Displeja režīms
+MSG_KEEP_QUESTION
+Paturēt šo displeja režīmu?
+MSG_KEEP_SECONDS
+Atgriešanās pēc %lu sek.
+MSG_KEEP
+Paturēt
+MSG_GO_BACK
+Atgriezt
+;
+; The line under the displays.
+MSG_HINT
+Velciet displeju tur, kur tas stāv blakus citiem.
+MSG_NO_DISPLAYS
+Nevienai izejai nav pievienots monitors.
+MSG_PLACED
+Displeji stāv, kā parādīts.
+MSG_KEPT
+Displejs %lu rāda %lux%lu.
+MSG_WENT_BACK
+Displejs %lu atgriezās pie %lux%lu.
+MSG_MAIN_NOW
+Displejs %lu ir galvenais displejs.
+MSG_REFUSED
+Nav mainīts: %s.
+MSG_SAVE_FAILED
+Nav saglabāts: %s.
+MSG_LAST_SAVED
+Ir spēkā pēdējie saglabātie iestatījumi.
+MSG_NOTHING_SAVED
+Nav saglabātu iestatījumu: %s.
+MSG_RESTORED
+Iestatījumi ir tādi, kādi bija.
+;
+; The shell.
+MSG_NOLIBRARY
+%s: nevar atvērt %s\n
+MSG_NOMEMORY
+%s: nepietiek atmiņas\n
+MSG_NOWINDOW
+%s: nevar atvērt savu logu\n

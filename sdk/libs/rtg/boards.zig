@@ -110,7 +110,7 @@ pub const RtgBoardInfo = extern struct {
     /// How many modes it has (`GetBoardModes`).
     modes: u32 = 0,
     /// The mode it is in (RtgMode.id) and what that amounts to; 0 while it
-    /// is in none.
+    /// is in none, the format aside.
     mode_id: u32 = 0,
     width: u32 = 0,
     height: u32 = 0,
@@ -155,7 +155,8 @@ pub const RtgBoardInfo = extern struct {
     /// Raised whenever something of the board changed that a task told of
     /// it (`AddRtgNotify`) may want to read again: its monitor, its list
     /// of modes, the mode it is in, whether it is gone (rtg 20), its
-    /// power state and how its picture is mirrored (rtg 29).
+    /// power state and how its picture is mirrored (rtg 29), and where
+    /// its settings line puts its display on the desk (rtg 52).
     changes: u32 = 0,
     /// RTGPWR_*: whether the picture is shown, black, or the display
     /// asleep (`SetBoardPower`) (rtg 29).
@@ -188,7 +189,8 @@ pub const RTGBF_SHOWING: u32 = 1 << 3;
 /// without anybody pushing it.
 pub const RTGBF_STREAMING: u32 = 1 << 4;
 /// It took over a display that was already running, rather than bringing
-/// one up itself.
+/// one up itself. The library lists it ahead of the boards that did not
+/// (`NextBoard`): the machine started on its monitor.
 pub const RTGBF_ADOPTED: u32 = 1 << 5;
 /// Its pointer is shown (ShowBoardPointer). What is on the glass also
 /// needs an image set (SetBoardPointer).
@@ -516,6 +518,13 @@ pub const RtgBoard = extern struct {
 /// operation the board has not got. The pointer, the overlay, the engine
 /// and the video layers are each a table of their own, named here or left
 /// null.
+///
+/// An op runs on its caller's stack. The library's own tasks - the one
+/// that looks at a monitor again (`detect`, `check_mode`, and `show` for
+/// a monitor that came) and each board's that makes its pictures
+/// (`flip`) - have the standard one, as a program the shell starts has:
+/// 32 KiB on a 64-bit machine, 16 KiB on a 32-bit one. An op that needs
+/// more keeps it with the board.
 pub const RtgBoardOps = extern struct {
     /// Undo what the board's making took. DeleteBoard calls it for a board
     /// that joined the list, last, after the board has been un-shown and
@@ -580,7 +589,9 @@ pub const RtgBoardOps = extern struct {
     /// as the board joins the list, and on the library's own when the
     /// driver said `MonitorChanged` - with the board's lock held; it may
     /// wait. RTGERR_OK, or why nothing can be said: the monitor is then
-    /// taken as not there. Null: a panel, which is always there.
+    /// taken as not there. Where it senses a monitor it cannot read yet
+    /// it sets `RtgDetect.again`, and is asked again a while later. Null:
+    /// a panel, which is always there.
     detect: ?*const fn (*RtgBoard, *modes.RtgDetect) callconv(.c) i32 = null,
     /// Whether the board can make these timings - its clock, its link,
     /// what its registers hold: RTGERR_OK if it can. The library asks it

@@ -134,8 +134,9 @@ pub const HANDLER_NAME = "con-handler";
 const HANDLER_VERSION = 1;
 /// 1: Tab completes names. 9: shift with the cursor keys left, right
 /// and down; its window's console keeps the output that scrolled off.
-const HANDLER_REVISION = 10;
-const BUILD_DATE = "20.11.2026";
+/// 11: a window with no top of its own opens right under the bar.
+const HANDLER_REVISION = 11;
+const BUILD_DATE = "02.12.2026";
 const HANDLER_VERSION_STRING =
     "\x00$VER: " ++ HANDLER_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ HANDLER_VERSION, HANDLER_REVISION }) ++

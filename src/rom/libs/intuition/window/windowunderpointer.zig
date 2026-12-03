@@ -26,7 +26,8 @@ const _input = @import("../input/_input.zig");
 /// over the screen's ground, or while no screen is open.
 ///
 /// BEHAVIOR:
-/// The screen at the pointer's line of the display is taken, and on it
+/// The screen at the pointer's line of the display it is on is taken
+/// (since 1.113; the display of the screen in front before), and on it
 /// the frontmost window whose visible part is under the pointer: what a
 /// press there would reach. A window covered at that point by another is
 /// not it, and the border counts as the window.

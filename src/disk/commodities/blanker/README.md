@@ -1,7 +1,7 @@
 # Blanker
 
-Blanker darkens the screen when nothing has been typed or moved for a
-while, and the first key, move or touch brings it back.
+Blanker darkens every display when nothing has been typed or moved for a
+while, and the first key, move or touch brings them back.
 
 ## Starting it
 
@@ -28,17 +28,19 @@ settings: what the window changes holds until it ends.
 ## What it does
 
 After `SECONDS` of quiet - no key, no mouse, no finger, and no mouse
-button held - a screen of its own comes to the front with nothing on it,
-and the pointer stops being drawn. The first key, move or touch after
-that closes it again and goes no further, so the stroke that wakes the
-screen does not also land in whatever window was active.
+button held - a screen of its own comes to the front of every display
+that has a monitor, with nothing on it, and the pointer stops being
+drawn. The first key, move or touch after that closes them again and
+goes no further, so the stroke that wakes the screens does not also land
+in whatever window was active.
 
-With `ANIMATION` a figure of straight lines moves over the screen and
-leaves a trail; with `CYCLECOLORS` it walks through the colours - or,
-with no animation, the screen fills with a colour that changes slowly.
-With neither, the screen stays black and the panel's backlight goes off
-as well, which is what saves a panel that is on all day; with something
-moving the backlight has to stay on to be seen.
+With `ANIMATION` a figure of straight lines moves over each screen and
+leaves a trail; with `CYCLECOLORS` they walk through the colours together
+- or, with no animation, each screen fills with a colour that changes
+slowly. With neither, the screens stay black and each display is put to
+sleep as well - a panel's backlight off, a monitor sent to sleep - which
+is what saves a panel that is on all day; with something moving the
+displays have to stay on to be seen.
 
 ## Its window
 

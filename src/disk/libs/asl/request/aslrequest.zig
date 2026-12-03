@@ -16,6 +16,7 @@ const Requester = _request.Requester;
 const file = @import("../file/ask.zig");
 const font = @import("../font/ask.zig");
 const device = @import("../device/ask.zig");
+const mode = @import("../mode/ask.zig");
 
 /// A requester put up, and answered or given up.
 ///
@@ -68,6 +69,17 @@ const device = @import("../device/ask.zig");
 /// one line each - the device, the unit, and what the board calls it -
 /// and nothing is opened or loaded to find them.
 ///
+/// A screen mode requester lists the modes of every board rtg.library
+/// has with a monitor on it, a line each - the board's name and the
+/// mode's - the boards in rtg.library's order and each board's modes the
+/// largest first, those the `ASLSM_` limits and the hook let through. A
+/// line under the list names the monitor and its connector, the picked
+/// mode's refresh and colours, and whether the board is in it. It starts
+/// on the mode it was last answered with or `ASLSM_InitialBoard` and
+/// `ASLSM_InitialDisplayID` name, else on the mode the board of its
+/// screen is in; the answer, `board` and `mode_id`, is what `OpenScreen`
+/// takes as `SA_Board` and `SA_BoardMode`.
+///
 /// What it was answered with is in the request structure and holds until
 /// the next call on that requester or until `FreeAslRequest`.
 ///
@@ -89,7 +101,9 @@ const device = @import("../device/ask.zig");
 /// then.
 ///
 /// NOTES:
-/// The screen mode requester is not built yet and answers false.
+/// A screen mode requester with no mode to list - no board with a monitor
+/// on it, or none the limits let through - shows an empty list and can
+/// only be given up.
 ///
 /// SEE ALSO:
 /// `AllocAslRequest`, `FreeAslRequest`, `AbortAslRequest`
@@ -129,6 +143,7 @@ fn askNow(ab: *AslBase, r: *Requester) bool {
         asl.ASL_FileRequest => file.ask(ab, r),
         asl.ASL_FontRequest => font.ask(ab, r),
         asl.ASL_DeviceRequest => device.ask(ab, r),
+        asl.ASL_ScreenModeRequest => mode.ask(ab, r),
         else => false,
     };
 }

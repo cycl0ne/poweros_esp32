@@ -377,7 +377,7 @@ fn turnTo(d: *Desktop, dr: *Drawer, wanted: []const u8) void {
 /// Where a drawer opens without a box of its own: half the screen,
 /// cascading; the whole screen under its bar on a narrow one.
 fn defaultBox(d: *Desktop) Rect {
-    const top = d.bar_height + 1;
+    const top = d.bar_height;
     if (d.screen_width < 640) return .{ .min_x = 0, .min_y = top, .max_x = d.screen_width, .max_y = d.screen_height };
     var count: i32 = 0;
     var it = d.drawers.iterator();

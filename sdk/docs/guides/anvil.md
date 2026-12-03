@@ -90,6 +90,14 @@ with its name under it in `font.prefs`'s `ICON` font, black on a light
 ground and white on a dark one, with a shadow in the other. A disk put
 in, taken out or renamed is seen within two seconds.
 
+The desktop made another size - its screen put in another mode, or
+moved to another monitor - keeps each icon with the edge it is nearer:
+one nearer the right edge keeps its distance from the right edge, one
+nearer the bottom its distance from the bottom, so the disks stay down
+the right edge, and what lies near the top left stays where it is. An
+icon the desktop shrank under is moved in until all of it shows. The
+ground is made again in the new size.
+
 The system's volume opens on the drawers with icons - Programs, Prefs,
 System, WBStartup, Tests, Pictures, Fonts - and its `Trashcan`; the
 system's own drawers (`C:`, `S:`, `LIBS:`, `DEVS:`, ...) show with Show

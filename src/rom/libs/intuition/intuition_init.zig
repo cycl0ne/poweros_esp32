@@ -297,8 +297,67 @@ pub const LIBRARY_VERSION = 1;
 /// 108: a gadget drawn for a change is drawn aside into a picture of its
 /// box alone, whatever the box's size or place; a large one was drawn in
 /// place, cleared and drawn over where it shows.
-pub const LIBRARY_REVISION = 108;
-const BUILD_DATE = "25.11.2026";
+/// 109: the pointer is counted on the display and placed on a screen at
+/// the ratio the display shows it: a screen shown scaled - its board put
+/// in another mode under it - takes a click where the pointer is, and
+/// the pointer reaches the whole display and no further.
+/// 110: a screen pulled down when its display is put in a mode of another
+/// width is moved with the band rtg.library moved, by the ratio of the
+/// widths: the pointer finds it where it shows, and a drag of it starts
+/// where it is. One moved to another display does the same.
+/// 111: each board a screen is on is a display of its own - its home,
+/// its bands - and an alert holds only the display it is shown on.
+/// 112: a screen opens on the board SA_Board or SA_BoardName names, in
+/// the mode SA_BoardMode asks for where it is the board's first; with
+/// neither, on the display the pointer is on. A board that shows nothing
+/// is lit by intuition in its settings line's mode, else its monitor's.
+/// 113: the pointer is on one display at a time and goes across the
+/// desk - the displays side by side in the boards' order - past an edge
+/// another display meets, staying on its display while a button is held
+/// or a picture dragged. FrontScreen, NextWindow, the alert and a screen
+/// opened on no named board take the pointer's display; window messages
+/// and SA_MouseX count the pointer on the window's own screen.
+/// 114: at a change of the boards only the screens of a board that is
+/// gone, and those of the board that was the first when another is the
+/// first now, go to the first board; every other display keeps its
+/// screens - through a mode set on its board, and while its monitor is
+/// away.
+/// 115: a display stands on the desk where its board's settings line
+/// puts it (PLACE=x,y), the others side by side from the desk's 0,0 in
+/// the boards' order; a line that moves one lays the desk again.
+/// 116: a screen moves to another monitor (ScreenToBoard): made again in
+/// the size of that display's screens, its RastPorts and layers carried
+/// along, its windows laid out for the new size; the screens of a gone
+/// or former first board are made again the same way where the first
+/// board has screens in another size. An SB_SCREEN_BITMAP buffer stands
+/// for the screen's own wherever it is; ChangeScreenBuffer refuses a
+/// buffer of another size than the screen.
+/// 117: a screen moved by hand: the left command key with Shift and M
+/// sends the front screen of the pointer's display to the next monitor,
+/// the pointer with it; a screen dragged by its bar past an edge where
+/// another display meets goes over there, and the drag goes on.
+/// 118: a plain screen of intuition's own on every monitor that has no
+/// other once a screen is up (screen/_plain.zig): no bar, the screen
+/// pens' background, on the board's picture, behind every screen that
+/// comes; opened by the input task after a close, a move and a change of
+/// the boards; refused by CloseScreen and ScreenToBoard; it gives way to
+/// a screen asking for another mode, and closes with its board. The
+/// menu and middle buttons reach the active window only from its own
+/// display.
+/// 119: GetDeskPlace, where a board's display stands on the desk.
+/// 120: a display follows its board's settings line: a line that names
+/// another mode puts it in that mode at once, every screen on it made
+/// again at the new size.
+/// 121: a public screen opened without a title is called by its public
+/// name in its bar.
+/// 122: a screen made again on another display or in another mode takes
+/// its windows' gadgets along: they draw on its new picture. A display a
+/// plain screen comes to shows the pointer again where it is on it. A
+/// display other than the first whose settings line names no place
+/// stands right of the one that ends furthest right on the desk, never
+/// over a placed one.
+pub const LIBRARY_REVISION = 122;
+const BUILD_DATE = "02.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -333,6 +392,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ib.sys_base = sys_base;
     sys_base.InitLock(&ib.look_lock, "intuition look", exec.LOCKORDER_DRIVER, 0);
     sys_base.InitLock(&ib.mark_lock, "intuition marks", exec.LOCKORDER_DRIVER, 0);
+    sys_base.InitLock(&ib.desk_lock, "intuition desk", exec.LOCKORDER_DRIVER, 0);
     ib.font_height = @import("screen/_screen.zig").default_font_height;
     ib.system_fonts = @splat(null);
     sys_base.InitSemaphore(&ib.system_font_lock);
@@ -357,6 +417,9 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     // No screen is opened here: a machine with no display boots, and the
     // default screen opens the first time something asks for it.
     ib.screen_list.init();
+    ib.displays.init();
+    ib.desk = .{};
+    ib.first_board = null;
     ib.pub_screens.init(.unknown);
     ib.default_pub = null;
     ib.pub_modes = 0;
@@ -372,7 +435,6 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ib.beep_flash = 1;
     sys_base.InitSemaphore(&ib.beep_lock);
     ib.alert = .{};
-    ib.banded = false;
     sys_base.InitSemaphore(&ib.alert_lock);
     ib.default_edit_hook = .{ .entry = &strgclass.defaultEdit };
     ib.edit_hook = &ib.default_edit_hook;

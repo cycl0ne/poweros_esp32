@@ -117,7 +117,10 @@ const got = sb.Recv(fd, &reply, reply.len, 0);
   `SO_LINGER`, `SO_SNDBUF`, `SO_RCVBUF`, `SO_SNDTIMEO`, `SO_RCVTIMEO`,
   `SO_ERROR`, `SO_TYPE`, `SO_BINDTODEVICE`, `TCP_NODELAY`, the `IP_*`
   ones for multicast groups, and the `IPV6_*` ones for hop limits,
-  multicast groups and `IPV6_V6ONLY`.
+  multicast groups and `IPV6_V6ONLY`. `SO_REUSEADDR` shares a port
+  between sockets that both set it - a TCP port only with connections,
+  which have their listener's: a server listens again where its last
+  connections wait out TIME_WAIT, but never beside another listener.
 
 Every call runs on the caller's own task; a call that waits (a `Recv` with
 nothing there, an `Accept` with no connection) waits there too.
