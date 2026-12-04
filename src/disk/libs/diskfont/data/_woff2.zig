@@ -38,8 +38,6 @@ const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const compression = sdk.compression;
-const CompressionBase = sdk.interface.compression.CompressionBase;
-const ExecBase = sdk.interface.exec.ExecBase;
 const _sfnt = @import("_sfnt.zig");
 
 /// The file's first four bytes.
@@ -75,7 +73,12 @@ const Error = error{ NotSound, NoMemory };
 /// FreeVec: the bytes and their length. Null when it is not a sound
 /// WOFF2 file, the stream does not unpack to its length, the file would
 /// be longer than `most`, or there is not the memory.
-pub fn unpack(sys: *ExecBase, cb: *CompressionBase, data: []const u8, flags: u32, most: u32) ?[]u8 {
+///
+/// `sys` is exec.library's base, or anything with its `AllocVec` and
+/// `FreeVec`; `cb` compression.library's, or anything with its
+/// `Uncompress` for Brotli - the host's tools hand their own
+/// (`fontfiles.zig`).
+pub fn unpack(sys: anytype, cb: anytype, data: []const u8, flags: u32, most: u32) ?[]u8 {
     return unpacked(sys, cb, data, flags, most) catch null;
 }
 
@@ -112,7 +115,7 @@ const Parts = struct {
     }
 };
 
-fn unpacked(sys: *ExecBase, cb: *CompressionBase, data: []const u8, flags: u32, most: u32) Error![]u8 {
+fn unpacked(sys: anytype, cb: anytype, data: []const u8, flags: u32, most: u32) Error![]u8 {
     var reader: Reader = .{ .bytes = data };
     if (try reader.long() != signature) return error.NotSound;
     const flavor = try reader.long();

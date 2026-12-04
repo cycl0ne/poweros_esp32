@@ -27,11 +27,14 @@
 //! Input past the stream's end is left to the caller where it came with
 //! the call that ended it, as zlib leaves it: `total_in` is the
 //! stream's length, unless the end came in input kept from before.
+//!
+//! Its memory comes from `sys` - exec.library's base, or anything with
+//! its `AllocVec` and `FreeVec` -, so that the host's tools
+//! (tools/htmlcompare) unpack with this code too.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const compression = sdk.compression;
-const ExecBase = sdk.interface.exec.ExecBase;
 const tables = @import("_tables.zig");
 
 /// What `state` points at in a Stream that InitInflate set up for
@@ -88,7 +91,7 @@ pub fn begin(state: *State) void {
     state.* = .{};
 }
 
-pub fn end(state: *State, sys: *ExecBase) void {
+pub fn end(state: *State, sys: anytype) void {
     if (state.held) |held| sys.FreeVec(held);
     if (state.window) |window| sys.FreeVec(window);
     state.held = null;
@@ -96,7 +99,7 @@ pub fn end(state: *State, sys: *ExecBase) void {
 }
 
 /// As much of the stream unpacked as the call's input and output allow.
-pub fn run(state: *State, stream: *compression.Stream, finish: bool, sys: *ExecBase) i32 {
+pub fn run(state: *State, stream: *compression.Stream, finish: bool, sys: anytype) i32 {
     switch (state.phase) {
         .bad => return compression.COMPRESSERR_DATA,
         .done => {
@@ -199,7 +202,7 @@ fn give(stream: *compression.Stream, n: usize) void {
 }
 
 /// `bytes` kept after the input kept already; false without the memory.
-fn hold(state: *State, sys: *ExecBase, bytes: []const u8) bool {
+fn hold(state: *State, sys: anytype, bytes: []const u8) bool {
     const wanted = state.held_length + bytes.len;
     if (wanted > state.held_room) {
         const room = @max(wanted + wanted / 2, 4096);
@@ -545,7 +548,7 @@ fn context(mode: u8, p1: u8, p2: u8) u8 {
 /// The stream's header where it is still to be read, and one
 /// meta-block: unpacked into the window, the state moved on only when
 /// all of it was read. Whether it was the last.
-fn step(state: *State, sys: *ExecBase, r: *Reader) Error!bool {
+fn step(state: *State, sys: anytype, r: *Reader) Error!bool {
     var wbits = state.wbits;
     if (wbits == 0) {
         if (try r.take(1) == 0) {
@@ -637,7 +640,7 @@ const Ring = struct {
 /// Room for a meta-block of `length` behind the window: what is before
 /// the window dropped, the window moved to the start, or larger memory.
 /// Where the meta-block goes.
-fn makeRoom(state: *State, sys: *ExecBase, wbits: u8, length: usize) Error!usize {
+fn makeRoom(state: *State, sys: anytype, wbits: u8, length: usize) Error!usize {
     const size = @as(usize, 1) << @intCast(wbits);
     const keep = @min(size, state.window_length);
     const wanted = keep + length;
@@ -664,26 +667,28 @@ fn makeRoom(state: *State, sys: *ExecBase, wbits: u8, length: usize) Error!usize
     return keep;
 }
 
-/// Memory of the library's for the time a meta-block is read.
-const Scratch = struct {
-    sys: *ExecBase,
-    memory: ?*anyopaque = null,
+/// Memory of `Sys`'s for the time a meta-block is read.
+fn Scratch(comptime Sys: type) type {
+    return struct {
+        sys: Sys,
+        memory: ?*anyopaque = null,
 
-    fn get(s: *Scratch, bytes: usize) Error![*]u8 {
-        const memory = s.sys.AllocVec(@max(bytes, 1), exec.MEMF_ANY) orelse return error.Memory;
-        s.memory = memory;
-        return @ptrCast(memory);
-    }
+        fn get(s: *@This(), bytes: usize) Error![*]u8 {
+            const memory = s.sys.AllocVec(@max(bytes, 1), exec.MEMF_ANY) orelse return error.Memory;
+            s.memory = memory;
+            return @ptrCast(memory);
+        }
 
-    fn free(s: *Scratch) void {
-        if (s.memory) |memory| s.sys.FreeVec(memory);
-        s.memory = null;
-    }
-};
+        fn free(s: *@This()) void {
+            if (s.memory) |memory| s.sys.FreeVec(memory);
+            s.memory = null;
+        }
+    };
+}
 
 /// A compressed meta-block of `length` bytes unpacked into
 /// `window[base..]`, the window before it what its copies reach.
-fn compressed(sys: *ExecBase, r: *Reader, window: [*]u8, base: usize, length: usize, produced: u64, wbits: u8, ring: *Ring) Error!void {
+fn compressed(sys: anytype, r: *Reader, window: [*]u8, base: usize, length: usize, produced: u64, wbits: u8, ring: *Ring) Error!void {
     var literal_blocks: Blocks = .{};
     var command_blocks: Blocks = .{};
     var distance_blocks: Blocks = .{};
@@ -695,7 +700,7 @@ fn compressed(sys: *ExecBase, r: *Reader, window: [*]u8, base: usize, length: us
     var modes: [256]u8 = undefined;
     for (modes[0..literal_blocks.types]) |*m| m.* = @intCast(try r.take(2));
 
-    var maps_memory = Scratch{ .sys = sys };
+    var maps_memory = Scratch(@TypeOf(sys)){ .sys = sys };
     defer maps_memory.free();
     const literal_size = 64 * literal_blocks.types;
     const distance_size = 4 * distance_blocks.types;
@@ -708,7 +713,7 @@ fn compressed(sys: *ExecBase, r: *Reader, window: [*]u8, base: usize, length: us
     if (distance_trees >= 2) try readMap(r, distance_trees, distance_map) else @memset(distance_map, 0);
 
     const distance_size_symbols: u32 = 16 + direct + (@as(u32, 48) << postfix);
-    var codes_memory = Scratch{ .sys = sys };
+    var codes_memory = Scratch(@TypeOf(sys)){ .sys = sys };
     defer codes_memory.free();
     const code_count = literal_trees + command_blocks.types + distance_trees;
     const symbol_count = literal_trees * 256 + command_blocks.types * 704 + distance_trees * distance_size_symbols;

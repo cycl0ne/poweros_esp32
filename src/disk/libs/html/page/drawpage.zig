@@ -22,6 +22,7 @@ const truetype = sdk.truetype;
 const diskfont = sdk.diskfont;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 const VectorBase = sdk.interface.vector.VectorBase;
+const TrueTypeBase = sdk.interface.truetype.TrueTypeBase;
 
 comptime {
     // A page's lengths go to graphics' tilings as they are.
@@ -817,7 +818,7 @@ const InFace = struct {
         const path = e.pathOf() orelse return false;
         const layer = Layer.make(e, @intCast(dest.max_x - dest.min_x), @intCast(dest.max_y - dest.min_y)) orelse return false;
         defer layer.free(e);
-        var painter = colourglyph.Painter(Adder){
+        var painter = colourglyph.Painter(VectorBase, TrueTypeBase, Adder){
             .vb = e.vb,
             .tb = tb,
             .canvas = layer.canvas,

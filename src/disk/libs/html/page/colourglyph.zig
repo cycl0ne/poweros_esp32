@@ -10,8 +10,6 @@ const std = @import("std");
 const sdk = @import("sdk");
 const truetype = sdk.truetype;
 const vector = sdk.vector;
-const VectorBase = sdk.interface.vector.VectorBase;
-const TrueTypeBase = sdk.interface.truetype.TrueTypeBase;
 const engine = @import("html");
 
 /// The blend mode each of a colour glyph's ways of putting a layer down
@@ -36,10 +34,13 @@ const most_steps = 4096;
 /// What a glyph is painted on, and with: the canvas, a path, the memory
 /// for the steps, and `adder` - `fn add(adder, outline, glyph, path)
 /// bool`, a glyph's outline added to the path in the font's units, y up.
-pub fn Painter(comptime Adder: type) type {
+/// `Vb` is vector.library's base and `Tb` truetype.library's - or what
+/// answers their calls by the same names, as tools/htmlcompare hands
+/// (`tools/vectordirect`, `tools/svgdraw`'s `Sources`).
+pub fn Painter(comptime Vb: type, comptime Tb: type, comptime Adder: type) type {
     return struct {
-        vb: *VectorBase,
-        tb: *TrueTypeBase,
+        vb: *Vb,
+        tb: *Tb,
         canvas: *vector.Canvas,
         path: *vector.Path,
         memory: engine.memory.Memory,

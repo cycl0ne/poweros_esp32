@@ -13,8 +13,6 @@ const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const compression = sdk.compression;
-const CompressionBase = sdk.interface.compression.CompressionBase;
-const ExecBase = sdk.interface.exec.ExecBase;
 const _sfnt = @import("_sfnt.zig");
 
 /// The file's first four bytes.
@@ -27,7 +25,12 @@ pub const most_tables = 1024;
 /// FreeVec: the bytes and their length. Null when it is not a sound
 /// WOFF file, a table does not unpack to its length, the file would be
 /// longer than `most`, or there is not the memory.
-pub fn unpack(sys: *ExecBase, cb: *CompressionBase, data: []const u8, flags: u32, most: u32) ?[]u8 {
+///
+/// `sys` is exec.library's base, or anything with its `AllocVec` and
+/// `FreeVec`; `cb` compression.library's, or anything with its
+/// `Uncompress` for zlib - the host's tools hand their own
+/// (`fontfiles.zig`).
+pub fn unpack(sys: anytype, cb: anytype, data: []const u8, flags: u32, most: u32) ?[]u8 {
     if (data.len < 44 or long(data, 0) != signature) return null;
     const count: u32 = word(data, 12);
     if (count == 0 or count > most_tables or 44 + 20 * count > data.len) return null;
