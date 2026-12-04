@@ -43,6 +43,11 @@ pub const LVO = struct {
     pub const MarkPage = libraries.lvo(27);
     pub const ScrollNode = libraries.lvo(28);
     pub const NodeScroll = libraries.lvo(29);
+    pub const ActivateNode = libraries.lvo(30);
+    pub const PageKey = libraries.lvo(31);
+    pub const FormSubmission = libraries.lvo(32);
+    pub const FieldValue = libraries.lvo(33);
+    pub const SetFieldValue = libraries.lvo(34);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -74,6 +79,11 @@ pub const Fn = struct {
     pub const MarkPage = *const fn (*HTMLBase, *html.Page, ?*const html.Place, ?*const html.Place, *graphics.Rect) callconv(.c) bool;
     pub const ScrollNode = *const fn (*HTMLBase, *html.Page, ?*const html.Node, i32, i32, *graphics.Rect) callconv(.c) bool;
     pub const NodeScroll = *const fn (*HTMLBase, *html.Page, ?*const html.Node, *html.Scroll) callconv(.c) bool;
+    pub const ActivateNode = *const fn (*HTMLBase, *html.Page, ?*const html.Node, i32, i32, *graphics.Rect) callconv(.c) u32;
+    pub const PageKey = *const fn (*HTMLBase, *html.Page, u32, *graphics.Rect) callconv(.c) u32;
+    pub const FormSubmission = *const fn (*HTMLBase, *html.Page, *html.Submission) callconv(.c) bool;
+    pub const FieldValue = *const fn (*HTMLBase, *html.Page, *const html.Node, ?[*]u8, usize) callconv(.c) usize;
+    pub const SetFieldValue = *const fn (*HTMLBase, *html.Page, *const html.Node, [*:0]const u8, *graphics.Rect) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -212,5 +222,30 @@ pub const HTMLBase = opaque {
     /// Where the box `node` makes that scrolls - the viewport for null - is scrolled to, how far it may be, what is seen of it and where, in pixels, into `scroll`; false where it makes no box that scrolls.
     pub fn NodeScroll(self: *HTMLBase, page: *html.Page, node: ?*const html.Node, scroll: *html.Scroll) bool {
         return libraries.call(self, LVO.NodeScroll, Fn.NodeScroll, .{ page, node, scroll });
+    }
+
+    /// A press at (x, y) on `node` - HitPage's node, or null - done as a browser does it with no script: the focus moved, a box ticked, a radio button chosen, a details opened, a form reset or checked and sent, a link followed, a file field asking for files. HTMLACT_*; what must be drawn again into `damage`.
+    pub fn ActivateNode(self: *HTMLBase, page: *html.Page, node: ?*const html.Node, x: i32, y: i32, damage: *graphics.Rect) u32 {
+        return libraries.call(self, LVO.ActivateNode, Fn.ActivateNode, .{ page, node, x, y, damage });
+    }
+
+    /// A key - a code point, or HTMLKEY_* with HTMLKEYF_* - given to the element with the focus: Tab along the page's order, text typed into a field, the caret moved and text marked, Enter sending a form, Space pressing a button. HTMLACT_*, HTMLACT_NONE for a key the page left; what must be drawn again into `damage`.
+    pub fn PageKey(self: *HTMLBase, page: *html.Page, key: u32, damage: *graphics.Rect) u32 {
+        return libraries.call(self, LVO.PageKey, Fn.PageKey, .{ page, key, damage });
+    }
+
+    /// What the last ActivateNode or PageKey asks of the program - a form to send, its method, address and body; a file field that wants files; a link to follow - into `submission`; false where it asked nothing.
+    pub fn FormSubmission(self: *HTMLBase, page: *html.Page, submission: *html.Submission) bool {
+        return libraries.call(self, LVO.FormSubmission, Fn.FormSubmission, .{ page, submission });
+    }
+
+    /// A field's value as the user left it into `buffer`, cut to `size` with a NUL; the length of the whole, 0 for an element that is no field.
+    pub fn FieldValue(self: *HTMLBase, page: *html.Page, node: *const html.Node, buffer: ?[*]u8, size: usize) usize {
+        return libraries.call(self, LVO.FieldValue, Fn.FieldValue, .{ page, node, buffer, size });
+    }
+
+    /// A field's value set by the program - a file field's files, a line each -, the page laid out again; false for an element that is no field.
+    pub fn SetFieldValue(self: *HTMLBase, page: *html.Page, node: *const html.Node, value: [*:0]const u8, damage: *graphics.Rect) bool {
+        return libraries.call(self, LVO.SetFieldValue, Fn.SetFieldValue, .{ page, node, value, damage });
     }
 };

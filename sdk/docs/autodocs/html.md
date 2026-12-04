@@ -9,13 +9,16 @@ Generated from the source by `./zig build autodoc`.
 
 ## Index
 
+- [ActivateNode](#activatenode) - A press - a click, a tap - on a page: what a browser does by default with no script.
 - [CreateHTMLElement](#createhtmlelement) - A new element of HTML's in a document, placed nowhere yet, as `createElement()` makes one.
 - [CreateHTMLText](#createhtmltext) - New text in a document, placed nowhere yet, as `createTextNode()` makes it.
 - [CreatePageTagList](#createpagetaglist) - A document made a page, to be laid out, drawn and asked what is where.
 - [DisposeHTMLDocument](#disposehtmldocument) - A document and every node in it given back.
 - [DisposePage](#disposepage) - A page given back, its document left as it is.
 - [DrawPage](#drawpage) - The part `area` of a page drawn into a RastPort.
+- [FieldValue](#fieldvalue) - A field's value as the user left it.
 - [FindHTMLElement](#findhtmlelement) - The first element of a document's tree whose id is `id`, as `getElementById()` finds it.
+- [FormSubmission](#formsubmission) - What the last `ActivateNode` or `PageKey` that answered `HTMLACT_SUBMIT`, `HTMLACT_FILE` or `HTMLACT_LINK` asks of the program: a form to send, a file field that wants files, a link to follow.
 - [FormatHTML](#formathtml) - A node written out as the HTML standard serialises it, as `outerHTML`, or with `HTMLFF_CHILDREN` `innerHTML`, has it.
 - [GetHTMLAttribute](#gethtmlattribute) - The value of an element's attribute, as `getAttribute()` reads it.
 - [HTMLText](#htmltext) - A node's text as a reader of the page sees it, a block a line, as `innerText` reads it.
@@ -25,6 +28,7 @@ Generated from the source by `./zig build autodoc`.
 - [MarkPage](#markpage) - The text from one place to another marked, or nothing marked.
 - [NodeBox](#nodebox) - Where an element is on a page, as a browser's `getBoundingClientRect` has it.
 - [NodeScroll](#nodescroll) - Where a box that scrolls what it holds, or the viewport, is scrolled to, and how far it may be.
+- [PageKey](#pagekey) - A key given to the element of a page with the focus: what a browser does by default with no script.
 - [PageSize](#pagesize) - How large the page laid out is, in pixels.
 - [PageText](#pagetext) - The text of a page from one place to another, as it reads.
 - [ParseHTMLTagList](#parsehtmltaglist) - `length` bytes read into a new document, as the HTML standard reads a page with scripting off, or as XML.
@@ -33,8 +37,114 @@ Generated from the source by `./zig build autodoc`.
 - [ReadHTMLFile](#readhtmlfile) - A file read into a new document, as `ParseHTMLTagList` reads bytes.
 - [RemoveHTMLNode](#removehtmlnode) - A node taken out of its parent, with all it holds, as `remove()` takes it.
 - [ScrollNode](#scrollnode) - A box that scrolls what it holds, or the viewport, scrolled.
+- [SetFieldValue](#setfieldvalue) - A field's value set by the program: the files a file field holds, a value the program kept from before.
 - [SetHTMLAttribute](#sethtmlattribute) - An element's attribute set to a value, as `setAttribute()` sets it, or taken away, as `removeAttribute()` takes it.
 - [SetNodeState](#setnodestate) - States given to an element, or taken from it: the one the pointer is over, the one pressed, the one with the focus, the one gone to.
+
+## ActivateNode
+
+A press - a click, a tap - on a page: what a browser does by default with no script.
+
+**SYNOPSIS**
+
+```zig
+fn ActivateNode(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, x: i32, y: i32, damage: *graphics.Rect) u32
+```
+
+**SINCE**
+
+1.6. LVO -124.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `node`: what was pressed - `HitPage`'s `node`, the innermost
+  element at the point, or a text in it -; null for none.
+- `x`, `y`: where, in pixels on the page, as `HitPage` takes them.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+- `HTMLACT_NONE`: nothing happened.
+- `HTMLACT_CHANGED`: the page changed; `damage` says where.
+- `HTMLACT_SUBMIT`: a form is to be sent - `FormSubmission` says
+  where and what.
+- `HTMLACT_FILE`: a file field wants files: the program asks the
+  user for them and gives their names to `SetFieldValue`.
+- `HTMLACT_LINK`: a link is followed - `FormSubmission`'s `address`.
+
+**BEHAVIOR**
+
+The focus goes to what was pressed where that takes it - a link, a
+field, a button, a details' summary, an element with a `tabindex` -,
+else to the nearest element it is in that takes it, else nowhere;
+`:focus` matches it from now on. Then, by what was pressed:
+- a checkbox is ticked or unticked, a radio button chosen and the
+  others of its group no more; a range set to the point;
+- a text field gets the caret at the character nearest the point,
+  drawn in its `caret-color`;
+- a `<label>` does what a press on its field does, and gives it the
+  focus;
+- a `<details>`' summary opens it or closes it;
+- an option of a list is chosen - one more of a list of several;
+- a submit button sends its form: its fields are checked first, as
+  their `required`, `pattern`, `min`, `max`, `step`, `minlength` and
+  types ask, unless the form says `novalidate` or the button
+  `formnovalidate`; with one not valid nothing is sent, the focus
+  goes to the first of them and all the form's fields are shown as
+  `:user-invalid` or `:user-valid`. A form with `method=dialog`
+  closes the dialog it is in instead;
+- a reset button gives its form's fields their first values back;
+- a link is followed.
+
+Where the page changed it is styled and laid out again, and `damage`
+is the whole page.
+
+**CONTEXT**
+
+- Waits: as `LayoutPage` waits, where it lays the page out.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Process, as for `LayoutPage`.
+
+**OWNERSHIP**
+
+What `FormSubmission` gives stays the page's until the next
+`ActivateNode` or `PageKey`.
+
+**NOTES**
+
+A file field's `multiple` and `accept` say how many files, and of
+what kind, the program asks for (`GetHTMLAttribute`). Without the
+memory to lay the page out again, it has nothing to draw until the
+next `LayoutPage`, and the answer is `HTMLACT_CHANGED`. Dialogs and
+popovers opened by buttons, and a select's list opened, are not yet
+done.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`PageKey`, `FormSubmission`, `FieldValue`, `SetFieldValue`,
+`HitPage`, `SetNodeState`
+
+**EXAMPLES**
+
+```zig
+var hit: html.Hit = .{};
+_ = hb.HitPage(page, px, py, &hit);
+var damage: graphics.Rect = .{};
+switch (hb.ActivateNode(page, hit.node, px, py, &damage)) {
+    html.HTMLACT_CHANGED => redraw(damage),
+    html.HTMLACT_SUBMIT, html.HTMLACT_LINK => {
+        var s: html.Submission = .{};
+        if (hb.FormSubmission(page, &s)) go(s.address, s.body, s.body_length);
+    },
+    else => {},
+}
+```
 
 ## CreateHTMLElement
 
@@ -549,6 +659,75 @@ const area = graphics.Rect{ .min_x = 0, .min_y = top, .max_x = inner_width, .max
 hb.DrawPage(page, rp, left_edge, top_edge - top, &area);
 ```
 
+## FieldValue
+
+A field's value as the user left it.
+
+**SYNOPSIS**
+
+```zig
+fn FieldValue(hb: *HTMLBase, page: *html.Page, node: *const html.Node, buffer: ?[*]u8, size: usize) usize
+```
+
+**SINCE**
+
+1.6. LVO -136.
+
+**INPUTS**
+
+- `page`: the page.
+- `node`: an `<input>`, a `<textarea>` or a `<select>` of the page's
+  document.
+- `buffer`: where it goes, cut to `size` with a NUL - not in the
+  middle of a character -; null to ask its length.
+- `size`: how large `buffer` is.
+
+**RESULT**
+
+The length of the whole value, without its NUL; 0 for an empty one
+and for an element that is no field.
+
+**BEHAVIOR**
+
+A text's value as it is typed, sanitised as its type says - a
+number field's text that is no number is no value -; a
+`<textarea>`'s with its line ends LF; a checkbox's or a radio
+button's `value` (`on` without one) where it is checked, nothing
+where it is not; a select's chosen options' values, a line each; a
+file field's names as `SetFieldValue` gave them, a line each. Before
+the user changed it, a field's value is the page's.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`SetFieldValue`, `FormSubmission`
+
+**EXAMPLES**
+
+```zig
+const field = hb.FindHTMLElement(document, "search") orelse return;
+var words: [256]u8 = undefined;
+_ = hb.FieldValue(page, field, &words, words.len);
+```
+
 ## FindHTMLElement
 
 The first element of a document's tree whose id is `id`, as `getElementById()` finds it.
@@ -605,6 +784,84 @@ None known.
 
 ```zig
 const menu = hb.FindHTMLElement(document, "menu") orelse return;
+```
+
+## FormSubmission
+
+What the last `ActivateNode` or `PageKey` that answered `HTMLACT_SUBMIT`, `HTMLACT_FILE` or `HTMLACT_LINK` asks of the program: a form to send, a file field that wants files, a link to follow.
+
+**SYNOPSIS**
+
+```zig
+fn FormSubmission(hb: *HTMLBase, page: *html.Page, submission: *html.Submission) bool
+```
+
+**SINCE**
+
+1.6. LVO -132.
+
+**INPUTS**
+
+- `page`: the page.
+- `submission`: where it goes.
+
+**RESULT**
+
+True with `submission` filled in; false where the last press or key
+asked nothing - `submission` then `HTMLACT_NONE`.
+
+**BEHAVIOR**
+
+A form sent (HTML's §4.10.21) has as its entries each of its fields
+that has a name and is not disabled, in the order of the page: a
+text's value, a checkbox's or a radio button's where it is checked,
+a select's chosen options, a file field's files, the button that
+sent it - an image button's point as `name.x` and `name.y` -, a
+field's `dirname` with its text's direction. Its method is the
+button's `formmethod`, else the form's `method`: a GET puts the
+entries in its address's query, `application/x-www-form-urlencoded`;
+a POST has them as its body, as its `formenctype` or `enctype` says:
+`application/x-www-form-urlencoded`, `multipart/form-data` - each
+file's bytes read through dos.library -, or `text/plain`, always in
+UTF-8. Its address is the button's `formaction`, else the form's
+`action`, else the page's own, read against the page's address and
+its `<base>` - as a link's `href` is - where the page has
+`HPA_Fetch`, as it is written where it has not.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Its strings and body are the page's until the next `ActivateNode`
+or `PageKey`.
+
+**NOTES**
+
+A form's `target` and a link's are the program's to read
+(`GetHTMLAttribute` on `node`); so are a file field's `multiple` and
+`accept`. Where a file named in a file field cannot be read, it is
+sent empty.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ActivateNode`, `PageKey`, `SetFieldValue`
+
+**EXAMPLES**
+
+```zig
+var s: html.Submission = .{};
+if (hb.FormSubmission(page, &s) and s.action == html.HTMLACT_SUBMIT) {
+    post(s.method, s.address.?, s.content_type, s.body, s.body_length);
+}
 ```
 
 ## FormatHTML
@@ -1352,6 +1609,91 @@ if (hb.NodeScroll(page, hit.scroller, &s) and s.most_y > 0) {
 }
 ```
 
+## PageKey
+
+A key given to the element of a page with the focus: what a browser does by default with no script.
+
+**SYNOPSIS**
+
+```zig
+fn PageKey(hb: *HTMLBase, page: *html.Page, key: u32, damage: *graphics.Rect) u32
+```
+
+**SINCE**
+
+1.6. LVO -128.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `key`: a character typed, as its code point, or one of
+  `HTMLKEY_*`; `HTMLKEYF_SHIFT`, `_CONTROL` and `_ALT` or'd in for
+  the qualifiers held.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+`HTMLACT_*`, as `ActivateNode` answers: `HTMLACT_NONE` for a key the
+page did nothing with - which the program may use itself, to scroll
+or to go back.
+
+**BEHAVIOR**
+
+- Tab moves the focus along the page's order, Shift-Tab back: the
+  elements with a `tabindex` above 0 by it first, then the others
+  that take the focus as the page has them; none with a `tabindex`
+  below 0, none disabled, none not shown. A text field Tab comes to
+  has all its text marked.
+- In a text field: a character typed goes in at the caret, in place
+  of what is marked, as many as `maxlength` leaves room for, none
+  where it is `readonly` or disabled; Backspace and Delete take one
+  out, or what is marked; Left, Right, Home and End move the caret -
+  Up and Down too in a `<textarea>` -, marking with Shift;
+  Control-A marks all of it. Enter goes in a `<textarea>`, and in a
+  line of text sends its form: as its first submit button would,
+  or, with none, where the form has no other line of text.
+- On a button, a checkbox, a radio button, a details' summary:
+  Space does what a press does, Enter too but on a checkbox.
+- On a link, Enter follows it.
+- The arrows go round a radio button's group, choosing as they go,
+  step a range, and choose a select's next option or the one before.
+
+Where the page changed it is styled and laid out again, and `damage`
+is the whole page.
+
+**CONTEXT**
+
+- Waits: as `LayoutPage` waits, where it lays the page out.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Process, as for `LayoutPage`.
+
+**OWNERSHIP**
+
+As for `ActivateNode`.
+
+**NOTES**
+
+A program gives the page the keys a window gets while the page has
+a focus, and keeps those it answers `HTMLACT_NONE` for. Escape does
+nothing yet; it will close dialogs and popovers.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ActivateNode`, `FormSubmission`, `FieldValue`
+
+**EXAMPLES**
+
+```zig
+var damage: graphics.Rect = .{};
+const what = hb.PageKey(page, html.HTMLKEY_TAB | html.HTMLKEYF_SHIFT, &damage);
+if (what == html.HTMLACT_CHANGED) redraw(damage);
+```
+
 ## PageSize
 
 How large the page laid out is, in pixels.
@@ -1916,6 +2258,80 @@ var s: html.Scroll = .{};
 if (hb.HitPage(page, px, py, &hit) and hb.NodeScroll(page, hit.scroller, &s)) {
     var damage: graphics.Rect = .{};
     if (hb.ScrollNode(page, hit.scroller, s.x, s.y + 48, &damage)) redraw(damage);
+}
+```
+
+## SetFieldValue
+
+A field's value set by the program: the files a file field holds, a value the program kept from before.
+
+**SYNOPSIS**
+
+```zig
+fn SetFieldValue(hb: *HTMLBase, page: *html.Page, node: *const html.Node, value: [*:0]const u8, damage: *graphics.Rect) bool
+```
+
+**SINCE**
+
+1.6. LVO -140.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `node`: an `<input>`, a `<textarea>` or a `<select>` of the page's
+  document.
+- `value`: its value, UTF-8.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+True with `damage` the whole page; false for an element that is no
+field.
+
+**BEHAVIOR**
+
+A text's value is sanitised as its type says - its line ends taken
+out of a line of text, a number that is no number none, a colour
+made `#rrggbb` -; a checkbox or a radio button is checked by its own
+value (`on` without one) and unchecked by any other, a radio button
+checked unchecking its group; a select's options are chosen by their
+values, a line each, the first of them only for a select of one; a
+file field holds the files named, a line each, as the program found
+them for `HTMLACT_FILE` - `FormSubmission` reads them through
+dos.library. The field is not the user's for `:user-valid` and
+`:user-invalid`. The page is styled and laid out again.
+
+**CONTEXT**
+
+- Waits: as `LayoutPage` waits.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Process, as for `LayoutPage`.
+
+**OWNERSHIP**
+
+The page copies `value`.
+
+**NOTES**
+
+A reset button gives a field its first value back, whatever was set.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`FieldValue`, `ActivateNode`
+
+**EXAMPLES**
+
+```zig
+// HTMLACT_FILE: the user picked a file.
+var s: html.Submission = .{};
+if (hb.FormSubmission(page, &s) and s.action == html.HTMLACT_FILE) {
+    var damage: graphics.Rect = .{};
+    if (hb.SetFieldValue(page, s.node.?, "Work:notes.txt", &damage)) redraw(damage);
 }
 ```
 

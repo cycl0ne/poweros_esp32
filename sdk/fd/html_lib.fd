@@ -69,3 +69,14 @@ bool MarkPage(*html.Page page, ?*const html.Place from, ?*const html.Place to, *
 bool ScrollNode(*html.Page page, ?*const html.Node node, i32 x, i32 y, *graphics.Rect damage)
 /// Where the box `node` makes that scrolls - the viewport for null - is scrolled to, how far it may be, what is seen of it and where, in pixels, into `scroll`; false where it makes no box that scrolls.
 bool NodeScroll(*html.Page page, ?*const html.Node node, *html.Scroll scroll)
+// Forms used (since 1.6)
+/// A press at (x, y) on `node` - HitPage's node, or null - done as a browser does it with no script: the focus moved, a box ticked, a radio button chosen, a details opened, a form reset or checked and sent, a link followed, a file field asking for files. HTMLACT_*; what must be drawn again into `damage`.
+u32 ActivateNode(*html.Page page, ?*const html.Node node, i32 x, i32 y, *graphics.Rect damage)
+/// A key - a code point, or HTMLKEY_* with HTMLKEYF_* - given to the element with the focus: Tab along the page's order, text typed into a field, the caret moved and text marked, Enter sending a form, Space pressing a button. HTMLACT_*, HTMLACT_NONE for a key the page left; what must be drawn again into `damage`.
+u32 PageKey(*html.Page page, u32 key, *graphics.Rect damage)
+/// What the last ActivateNode or PageKey asks of the program - a form to send, its method, address and body; a file field that wants files; a link to follow - into `submission`; false where it asked nothing.
+bool FormSubmission(*html.Page page, *html.Submission submission)
+/// A field's value as the user left it into `buffer`, cut to `size` with a NUL; the length of the whole, 0 for an element that is no field.
+usize FieldValue(*html.Page page, *const html.Node node, ?[*]u8 buffer, usize size)
+/// A field's value set by the program - a file field's files, a line each -, the page laid out again; false for an element that is no field.
+bool SetFieldValue(*html.Page page, *const html.Node node, [*:0]const u8 value, *graphics.Rect damage)

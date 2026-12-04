@@ -32,12 +32,16 @@ const Memory = memory_mod.Memory;
 const List = memory_mod.List;
 const Pool = memory_mod.Pool;
 const tree = @import("../tree.zig");
+const states = @import("../states.zig");
 const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
 const build_mod = @import("build.zig");
 const flow = @import("flow.zig");
 const paint = @import("paint.zig");
 const fx_mod = @import("fx.zig");
+const forms_mod = @import("forms.zig");
+const submit_mod = @import("submit.zig");
+const act = @import("act.zig");
 const look = @import("look.zig");
 const line = @import("line.zig");
 const pictures_mod = @import("pictures.zig");
@@ -59,6 +63,9 @@ pub const System = look.System;
 /// an address as `fetch` does, into `into` with a NUL after it: where
 /// the sheet is, which its `url()`s are read against; null where it
 /// cannot be read or does not fit.
+/// What reads the files a file field holds (`Options.files`).
+pub const Files = submit_mod.Files;
+
 pub const Fetch = struct {
     context: *anyopaque,
     fetch: *const fn (context: *anyopaque, address: []const u8, base: ?[]const u8) ?[]const u8,
@@ -85,6 +92,9 @@ pub const Options = struct {
     /// What fetches and makes the pictures the page names; none, and
     /// every picture is missing.
     pictures: ?seam.Pictures = null,
+    /// What reads the files a file field holds, for a form sent with
+    /// them; none, and they are sent empty.
+    files: ?submit_mod.Files = null,
     /// What measures the paths boxes are moved along (`offset-path`);
     /// none, and they are moved along a ray alone.
     paths: ?seam.Paths = null,
@@ -121,6 +131,12 @@ pub const Page = struct {
     pictures: pictures_mod.Pictures,
     /// The states its program gave its elements (`setState`).
     user: walk.UserStates = .{},
+    /// What was done to its fields: their values, checkedness, options,
+    /// the caret.
+    forms: forms_mod.Forms,
+    /// What the last press or key left for the program: a form to send,
+    /// a link to follow, a file field that wants files.
+    pending: submit_mod.Pending = .{},
     /// The viewport it was last laid out for, in pixels; null before
     /// the first time.
     viewport: ?[2]u32 = null,
@@ -151,6 +167,7 @@ pub const Page = struct {
             .results = Pool.init(memory),
             .layout = undefined,
             .pictures = .{ .memory = memory, .seam = options.pictures },
+            .forms = forms_mod.Forms.init(memory),
         };
         page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .styler = options.styler, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS };
         errdefer page.destroy();
@@ -167,6 +184,8 @@ pub const Page = struct {
         page.units.deinit(page.memory);
         page.unit_links.deinit(page.memory);
         page.kept.deinit(page.memory);
+        page.forms.deinit();
+        page.pending.deinit(page.memory);
         page.boxes.deinit();
         page.results.deinit();
         page.pictures.deinit();
@@ -285,6 +304,8 @@ pub const Page = struct {
         var b = build_mod.Builder.init(page.memory, &page.boxes, s, page.cascade.?, &settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
         defer b.deinit();
         b.describer.user = page.user;
+        b.describer.forms = &page.forms;
+        b.forms = &page.forms;
         page.pictures.base = page.base;
         b.pictures = &page.pictures;
         page.root = try b.build(page.document.node);
@@ -325,6 +346,8 @@ pub const Page = struct {
             .units = &page.units,
             .unit_links = &page.unit_links,
             .fx = &page.fx,
+            .forms = &page.forms,
+            .caret = page.caretOf(),
         };
         // Under the root's background, the canvas is its scheme's
         // `Canvas` (CSS Color Adjust 1): white where the page names no
@@ -569,6 +592,31 @@ pub const Page = struct {
         return true;
     }
 
+    /// A press at (`x`, `y`), in 64ths, on `node` - the innermost element
+    /// there, or none -: what a browser does by default (`act.zig`).
+    /// `HTMLACT_*`; the page laid out again where it changed.
+    pub fn activate(page: *Page, node: ?*const Node, x: i32, y: i32) Error!u32 {
+        return act.activate(page, node, x, y);
+    }
+
+    /// A key given to the element with the focus (`HTMLKEY_*` or a
+    /// character, with `HTMLKEYF_*`). `HTMLACT_*`.
+    pub fn key(page: *Page, k: u32) Error!u32 {
+        return act.key(page, k);
+    }
+
+    /// A field's value as the program reads it, into `out`; false for an
+    /// element that is no field.
+    pub fn fieldValue(page: *Page, node: *const Node, out: *List(u8)) Error!bool {
+        return act.fieldValue(page, node, out);
+    }
+
+    /// A field's value set by the program; false for an element that is
+    /// no field.
+    pub fn setFieldValue(page: *Page, node: *const Node, value: []const u8) Error!bool {
+        return act.setFieldValue(page, node, value);
+    }
+
     /// The text from `from` to `to` marked - in either order; a place
     /// with no node the page's start for `from` and its end for `to` -,
     /// or nothing for null. Where on the page that changes what is
@@ -655,6 +703,28 @@ pub const Page = struct {
             }
             try page.marks.append(page.memory, .{ .index = @intCast(index), .x0 = x0, .x1 = @max(x0, x1), .ink = ink, .ground = ground });
         }
+    }
+
+    /// The caret to draw: in the text field with the focus, where it is
+    /// in what the field shows, and the other end of what is marked.
+    fn caretOf(page: *Page) ?paint.Caret {
+        const field = page.forms.caret_field orelse return null;
+        if (page.user.focus != field) return null;
+        var value: List(u8) = .{};
+        defer value.deinit(page.memory);
+        forms_mod.shownValue(&page.forms, field, &value, page.memory) catch return null;
+        const password = tree.isHtml(field, .input) and std.mem.eql(u8, states.inputType(field), "password");
+        var highlight: u32 = 0xFF3390FF;
+        if (page.cascade) |c| {
+            const s = page.options.styler;
+            if (page.root) |root| highlight = s.vtable.systemColour(s.context, c, root.style, .highlight);
+        }
+        return .{
+            .node = field,
+            .at = @intCast(act.shownOffset(value.items(), password, page.forms.caret)),
+            .anchor = @intCast(act.shownOffset(value.items(), password, page.forms.anchor)),
+            .highlight = highlight,
+        };
     }
 
     /// What is at (`x`, `y`) on the page, in 64ths: the innermost

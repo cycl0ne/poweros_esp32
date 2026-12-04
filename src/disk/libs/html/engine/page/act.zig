@@ -1,0 +1,899 @@
+// SPDX-License-Identifier: MIT
+//! What a press and a key do on a page by default, as a browser does it
+//! with no script (html.library 1.6, E46): the focus moved to what was
+//! pressed, or along the page's order by Tab; a checkbox ticked, a radio
+//! button chosen, a range set, a `<details>` opened and closed by its
+//! `<summary>`, a `<label>`'s field done as if pressed itself, a form
+//! reset or sent - checked first, its fields that are not valid shown
+//! so -, an option of a list chosen, a link followed, a file field
+//! asking for files; text typed into a field, the caret moved and text
+//! marked with the arrows, Home and End, Enter sending the form a field
+//! is in (§4.10.21.2's implicit submission).
+//!
+//! The page is styled and laid out again where anything changed.
+//!
+//! Not yet: dialogs and popovers (`command`, `popovertarget`), a
+//! select's list opened, a field's text scrolled to keep its caret in
+//! sight, a caret on an empty line of a text field of lines.
+
+const std = @import("std");
+const mem = std.mem;
+const sdk_html = @import("sdk").html;
+const tree = @import("../tree.zig");
+const dom = @import("../dom.zig");
+const states = @import("../states.zig");
+const memory_mod = @import("../memory.zig");
+const page_mod = @import("page.zig");
+const forms_mod = @import("forms.zig");
+const fields = @import("fields.zig");
+const submit = @import("submit.zig");
+const line = @import("line.zig");
+const seam = @import("seam.zig");
+
+const Page = page_mod.Page;
+const Node = tree.Node;
+const List = memory_mod.List;
+const isHtml = tree.isHtml;
+
+pub const Error = memory_mod.Error;
+
+const NONE = sdk_html.HTMLACT_NONE;
+const CHANGED = sdk_html.HTMLACT_CHANGED;
+
+// --- a press --------------------------------------------------------------------------
+
+/// What a press on an element does: the element it is done to.
+const Target = struct {
+    kind: enum { none, disabled, control, link, summary, option },
+    node: ?*const Node = null,
+    /// Reached through a `<label>`.
+    labelled: bool = false,
+};
+
+/// A press at (`x`, `y`) on `target` - in 64ths, the innermost element
+/// there, or none -: what it does by default. `HTMLACT_*`.
+pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
+    page.pending.clear();
+    var start = target;
+    if (start) |s| if (s.kind != tree.ELEMENT) {
+        start = s.parent;
+    };
+    const t = if (start) |s| targetOf(s) else Target{ .kind = .none };
+    if (t.kind == .disabled) return NONE;
+    // The focus: the field a label is for, else the nearest that takes
+    // it, else none.
+    const focus_to: ?*const Node = if (t.labelled) t.node else if (start) |s| focusableAncestor(s) else null;
+    var changed = try setFocus(page, focus_to, false);
+    var answer: u32 = NONE;
+    switch (t.kind) {
+        .none, .disabled => {},
+        .link => {
+            try sender(page).link(t.node.?, &page.pending);
+            answer = sdk_html.HTMLACT_LINK;
+        },
+        .summary => {
+            toggleDetails(page, t.node.?.parent.?);
+            changed = true;
+        },
+        .option => {
+            const option = t.node.?;
+            const select = selectOf(option) orelse return finish(page, changed, NONE);
+            const multiple = tree.attribute(select, "multiple") != null;
+            if (!states.of(option).disabled) {
+                try page.forms.choose(option, if (multiple) !forms_mod.selected(&page.forms, option) else true);
+                changed = true;
+            }
+        },
+        .control => {
+            const node = t.node.?;
+            const r = try press(page, node, x, y, t.labelled);
+            changed = changed or r.changed;
+            answer = r.answer;
+        },
+    }
+    return finish(page, changed, answer);
+}
+
+const Pressed = struct { changed: bool = false, answer: u32 = NONE };
+
+/// A field or a button pressed (or its label).
+fn press(page: *Page, node: *const Node, x: i32, y: i32, labelled: bool) Error!Pressed {
+    if (isHtml(node, .button)) return pressButton(page, node, buttonType(node), 0, 0);
+    if (isHtml(node, .select)) return .{};
+    if (isHtml(node, .textarea)) {
+        if (!labelled) placeCaret(page, node, x, y);
+        return .{ .changed = true };
+    }
+    if (!isHtml(node, .input)) return .{};
+    const t = states.inputType(node);
+    if (mem.eql(u8, t, "checkbox")) {
+        try page.forms.setChecked(node, !forms_mod.checked(&page.forms, node), true);
+        return .{ .changed = true };
+    }
+    if (mem.eql(u8, t, "radio")) {
+        if (forms_mod.checked(&page.forms, node)) return .{};
+        try page.forms.setChecked(node, true, true);
+        return .{ .changed = true };
+    }
+    if (mem.eql(u8, t, "range")) {
+        if (labelled) return .{};
+        const r = page.nodeBox(node) orelse return .{};
+        if (r.width <= 0) return .{};
+        const share = std.math.clamp(@as(f64, @floatFromInt(x - r.x)) / @as(f64, @floatFromInt(r.width)), 0, 1);
+        const lo = fields.number(tree.attributeValue(node, "min") orelse "0") orelse 0;
+        var hi = fields.number(tree.attributeValue(node, "max") orelse "100") orelse 100;
+        if (hi < lo) hi = lo;
+        var room: [64]u8 = undefined;
+        const text = std.fmt.bufPrint(&room, "{d}", .{lo + share * (hi - lo)}) catch return .{};
+        try page.forms.setValue(node, text, true);
+        return .{ .changed = true };
+    }
+    if (mem.eql(u8, t, "file")) {
+        page.pending.clear();
+        page.pending.action = sdk_html.HTMLACT_FILE;
+        page.pending.node = node;
+        return .{ .answer = sdk_html.HTMLACT_FILE };
+    }
+    if (mem.eql(u8, t, "submit") or mem.eql(u8, t, "reset") or mem.eql(u8, t, "button")) return pressButton(page, node, t, 0, 0);
+    if (mem.eql(u8, t, "image")) {
+        const r = page.nodeBox(node);
+        const ix = if (r) |b| @divTrunc(x - b.x, seam.unit) else 0;
+        const iy = if (r) |b| @divTrunc(y - b.y, seam.unit) else 0;
+        return pressButton(page, node, "submit", ix, iy);
+    }
+    if (isTextField(node)) {
+        if (!labelled) placeCaret(page, node, x, y);
+        return .{ .changed = true };
+    }
+    return .{};
+}
+
+/// A button pressed: a submit button sends its form, a reset button
+/// resets it.
+fn pressButton(page: *Page, node: *const Node, kind: []const u8, x: i32, y: i32) Error!Pressed {
+    const form = forms_mod.formOwner(node) orelse return .{};
+    if (std.ascii.eqlIgnoreCase(kind, "reset")) {
+        page.forms.reset(form);
+        return .{ .changed = true };
+    }
+    if (!std.ascii.eqlIgnoreCase(kind, "submit")) return .{};
+    return sendForm(page, form, node, x, y);
+}
+
+/// A form sent by `submitter`: its fields checked first where neither
+/// it nor the button says `novalidate` - one not valid stops it, all of
+/// them then shown as the user's to judge, the focus on the first.
+fn sendForm(page: *Page, form: *const Node, submitter: ?*const Node, x: i32, y: i32) Error!Pressed {
+    const skip = tree.attribute(form, "novalidate") != null or (submitter != null and tree.attribute(submitter.?, "formnovalidate") != null);
+    if (!skip) {
+        if (try firstInvalid(page, form)) |bad| {
+            try touchAll(page, form);
+            _ = try setFocus(page, bad, true);
+            return .{ .changed = true };
+        }
+    }
+    const sent = try sender(page).send(form, submitter, x, y, &page.pending);
+    if (!sent) {
+        // `method=dialog`: the dialog it is in closed.
+        var at = form.parent;
+        while (at) |a| : (at = a.parent) {
+            if (isHtml(a, .dialog)) {
+                if (tree.attribute(a, "open") != null) dom.removeAttribute(@constCast(a), "open");
+                return .{ .changed = true };
+            }
+        }
+        return .{};
+    }
+    return .{ .answer = sdk_html.HTMLACT_SUBMIT };
+}
+
+fn sender(page: *Page) submit.Sender {
+    return .{
+        .memory = page.memory,
+        .forms = &page.forms,
+        .resolve = if (page.options.fetch) |f| .{ .context = f.context, .resolve = f.resolve } else null,
+        .files = page.options.files,
+        .base = page.base,
+    };
+}
+
+fn firstInvalid(page: *Page, form: *const Node) Error!?*const Node {
+    var scratch: List(u8) = .{};
+    defer scratch.deinit(page.memory);
+    const root = tree.rootOf(form);
+    var at = root.first;
+    while (at) |n| : (at = tree.nextInTree(n, root)) {
+        if (n.kind != tree.ELEMENT or forms_mod.formOwner(n) != form or !forms_mod.candidate(n)) continue;
+        if (!(try forms_mod.validity(&page.forms, n, &scratch, page.memory)).valid()) return n;
+    }
+    return null;
+}
+
+/// Every field of a form made the user's (`:user-invalid`), as a form
+/// that could not be sent makes them.
+fn touchAll(page: *Page, form: *const Node) Error!void {
+    const root = tree.rootOf(form);
+    var at = root.first;
+    while (at) |n| : (at = tree.nextInTree(n, root)) {
+        if (n.kind != tree.ELEMENT or forms_mod.formOwner(n) != form) continue;
+        try page.forms.touch(n);
+    }
+}
+
+/// A `<details>` opened or closed.
+fn toggleDetails(page: *Page, details: *const Node) void {
+    const editable: *Node = @constCast(details);
+    if (tree.attribute(details, "open") != null) {
+        dom.removeAttribute(editable, "open");
+    } else {
+        _ = dom.setAttribute(tree.Doc.of(page.document), editable, "open", "");
+    }
+}
+
+/// The page laid out again where anything changed; `answer`, or
+/// `HTMLACT_CHANGED` for a change alone.
+fn finish(page: *Page, changed: bool, answer: u32) Error!u32 {
+    page.pending.changed = changed;
+    if (changed) {
+        if (page.viewport) |v| try page.layOut(v[0], v[1]);
+    }
+    if (answer != NONE) return answer;
+    return if (changed) CHANGED else NONE;
+}
+
+/// What a press on `start` is done to: the nearest element above it
+/// that does something pressed - a field, a button, a link, a details'
+/// summary, an option of a list -, a label's field; none.
+fn targetOf(start: *const Node) Target {
+    var at: ?*const Node = start;
+    while (at) |a| : (at = a.parent) {
+        if (a.kind != tree.ELEMENT) continue;
+        if (a.space == tree.NS_SVG) {
+            if (mem.eql(u8, tree.nameOf(a), "a") and tree.attribute(a, "href") != null) return .{ .kind = .link, .node = a };
+            continue;
+        }
+        if (a.space != tree.NS_HTML) continue;
+        switch (tree.tagIn(a)) {
+            .input => {
+                if (mem.eql(u8, states.inputType(a), "hidden")) continue;
+                return control(a, false);
+            },
+            .button, .select, .textarea => return control(a, false),
+            .option => if (selectOf(a)) |s| if (fields.isList(s)) {
+                return if (states.of(s).disabled) .{ .kind = .disabled } else .{ .kind = .option, .node = a };
+            },
+            .a, .area => if (tree.attribute(a, "href") != null) return .{ .kind = .link, .node = a },
+            .summary => if (isDetailsSummary(a)) return .{ .kind = .summary, .node = a },
+            .label => if (labelledControl(a)) |c| return control(c, true),
+            else => {},
+        }
+    }
+    return .{ .kind = .none };
+}
+
+fn control(node: *const Node, labelled: bool) Target {
+    if (states.of(node).disabled) return .{ .kind = .disabled };
+    return .{ .kind = .control, .node = node, .labelled = labelled };
+}
+
+/// A label's field: the one its `for` names, else the first field in it.
+fn labelledControl(label: *const Node) ?*const Node {
+    if (tree.attributeValue(label, "for")) |id| {
+        const found = tree.findId(tree.rootOf(label), id) orelse return null;
+        return if (labelable(found)) found else null;
+    }
+    var at = label.first;
+    while (at) |n| : (at = tree.nextInTree(n, label)) {
+        if (labelable(n)) return n;
+    }
+    return null;
+}
+
+fn labelable(node: *const Node) bool {
+    if (node.kind != tree.ELEMENT or node.space != tree.NS_HTML) return false;
+    return switch (tree.tagIn(node)) {
+        .button, .meter, .output, .progress, .select, .textarea => true,
+        .input => !mem.eql(u8, states.inputType(node), "hidden"),
+        else => false,
+    };
+}
+
+/// A details' summary: its first child `<summary>`.
+fn isDetailsSummary(summary: *const Node) bool {
+    const details = summary.parent orelse return false;
+    if (!isHtml(details, .details)) return false;
+    var child = details.first;
+    while (child) |c| : (child = c.next) {
+        if (isHtml(c, .summary)) return c == summary;
+    }
+    return false;
+}
+
+fn selectOf(option: *const Node) ?*const Node {
+    var at = option.parent;
+    while (at) |a| : (at = a.parent) {
+        if (isHtml(a, .select)) return a;
+        if (!isHtml(a, .optgroup)) return null;
+    }
+    return null;
+}
+
+/// A `<button>`'s type: `submit`, `reset` or `button`.
+fn buttonType(node: *const Node) []const u8 {
+    const t = tree.attributeValue(node, "type") orelse return "submit";
+    if (std.ascii.eqlIgnoreCase(t, "reset")) return "reset";
+    if (std.ascii.eqlIgnoreCase(t, "button")) return "button";
+    return "submit";
+}
+
+// --- the focus --------------------------------------------------------------------------
+
+/// Whether an element takes the focus (HTML's focusable areas): a link,
+/// a field or a button not disabled, a details' summary, one with a
+/// `tabindex`, an element whose text may be edited.
+fn focusable(node: *const Node) bool {
+    if (node.kind != tree.ELEMENT) return false;
+    if (node.space == tree.NS_SVG) return mem.eql(u8, tree.nameOf(node), "a") and tree.attribute(node, "href") != null;
+    if (node.space != tree.NS_HTML) return false;
+    const tag = tree.tagIn(node);
+    const is_control = tag == .input or tag == .button or tag == .select or tag == .textarea;
+    if (is_control and states.of(node).disabled) return false;
+    if (tabIndex(node) != null) return true;
+    return switch (tag) {
+        .a, .area => tree.attribute(node, "href") != null,
+        .input => !mem.eql(u8, states.inputType(node), "hidden"),
+        .button, .select, .textarea, .iframe => true,
+        .summary => isDetailsSummary(node),
+        .audio, .video => tree.attribute(node, "controls") != null,
+        else => states.of(node).read_write,
+    };
+}
+
+/// Its `tabindex`, where that is an integer.
+fn tabIndex(node: *const Node) ?i32 {
+    const text = mem.trim(u8, tree.attributeValue(node, "tabindex") orelse return null, " \t\n\r\x0C");
+    return std.fmt.parseInt(i32, text, 10) catch null;
+}
+
+fn focusableAncestor(start: *const Node) ?*const Node {
+    var at: ?*const Node = start;
+    while (at) |a| : (at = a.parent) {
+        if (focusable(a)) return a;
+    }
+    return null;
+}
+
+/// The focus given to `node`, or taken away; the caret put in a text
+/// field it comes to - at its end, its text marked where it came by the
+/// keyboard. Whether that changed anything.
+fn setFocus(page: *Page, node: ?*const Node, by_keyboard: bool) Error!bool {
+    if (page.user.focus == node) return false;
+    page.user.focus = node;
+    if (node) |n| if (isTextField(n) or isHtml(n, .textarea)) {
+        var value: List(u8) = .{};
+        defer value.deinit(page.memory);
+        try forms_mod.shownValue(&page.forms, n, &value, page.memory);
+        page.forms.caret_field = n;
+        page.forms.caret = @intCast(value.len);
+        page.forms.anchor = if (by_keyboard and !isHtml(n, .textarea)) 0 else page.forms.caret;
+        return true;
+    };
+    page.forms.caret_field = null;
+    return true;
+}
+
+/// The elements Tab goes through, in order (§6.6.3's sequential
+/// navigation): those with a `tabindex` above 0 by it, then the others
+/// that take the focus in the order of the tree; none with one below 0,
+/// none without a box.
+fn tabOrder(page: *Page, out: *List(*const Node)) Error!void {
+    const Ranked = struct { node: *const Node, rank: i32 };
+    var all: List(Ranked) = .{};
+    defer all.deinit(page.memory);
+    const root = page.document.node;
+    var at = root.first;
+    while (at) |n| : (at = tree.nextInTree(n, root)) {
+        if (!focusable(n)) continue;
+        const index = tabIndex(n) orelse 0;
+        if (index < 0) continue;
+        if (page.nodeBox(n) == null) continue;
+        try all.append(page.memory, .{ .node = n, .rank = if (index > 0) index else std.math.maxInt(i32) });
+    }
+    std.sort.insertion(Ranked, all.items(), {}, struct {
+        fn less(_: void, a: Ranked, b: Ranked) bool {
+            return a.rank < b.rank;
+        }
+    }.less);
+    for (all.items()) |r| try out.append(page.memory, r.node);
+}
+
+fn moveFocus(page: *Page, back: bool) Error!bool {
+    var order: List(*const Node) = .{};
+    defer order.deinit(page.memory);
+    try tabOrder(page, &order);
+    const list = order.items();
+    if (list.len == 0) return false;
+    const now = page.user.focus;
+    var index: ?usize = null;
+    if (now) |f| for (list, 0..) |n, i| {
+        if (n == f) index = i;
+    };
+    const next = if (index) |i|
+        (if (back) (if (i == 0) list.len - 1 else i - 1) else (i + 1) % list.len)
+    else if (back) list.len - 1 else 0;
+    return setFocus(page, list[next], true);
+}
+
+// --- a key ------------------------------------------------------------------------------
+
+/// A key given to the element with the focus. `HTMLACT_*`.
+pub fn key(page: *Page, k: u32) Error!u32 {
+    page.pending.clear();
+    const code = k & sdk_html.HTMLKEY_MASK;
+    const shift = k & sdk_html.HTMLKEYF_SHIFT != 0;
+    const control_held = k & sdk_html.HTMLKEYF_CONTROL != 0;
+    if (code == sdk_html.HTMLKEY_TAB) return finish(page, try moveFocus(page, shift), NONE);
+    const focus = page.user.focus orelse return NONE;
+    if (states.of(focus).disabled and isControl(focus)) return NONE;
+    if (isTextField(focus) or isHtml(focus, .textarea)) {
+        if (code == sdk_html.HTMLKEY_ENTER and !isHtml(focus, .textarea)) {
+            const form = forms_mod.formOwner(focus) orelse return NONE;
+            const r = try implicitSubmission(page, form);
+            return finish(page, r.changed, r.answer);
+        }
+        return finish(page, try edit(page, focus, code, shift, control_held), NONE);
+    }
+    const space = code == ' ' and !control_held;
+    const enter = code == sdk_html.HTMLKEY_ENTER;
+    if (isHtml(focus, .a) or isHtml(focus, .area) or (focus.space == tree.NS_SVG and mem.eql(u8, tree.nameOf(focus), "a"))) {
+        if (!enter) return NONE;
+        try sender(page).link(focus, &page.pending);
+        return sdk_html.HTMLACT_LINK;
+    }
+    if (isHtml(focus, .summary)) {
+        if (!space and !enter) return NONE;
+        toggleDetails(page, focus.parent.?);
+        return finish(page, true, NONE);
+    }
+    if (isHtml(focus, .button)) {
+        if (!space and !enter) return NONE;
+        const r = try pressButton(page, focus, buttonType(focus), 0, 0);
+        return finish(page, r.changed, r.answer);
+    }
+    if (isHtml(focus, .select)) return finish(page, try chooseNext(page, focus, code), NONE);
+    if (!isHtml(focus, .input)) return NONE;
+    const t = states.inputType(focus);
+    if (mem.eql(u8, t, "radio")) {
+        if (space) {
+            const r = try press(page, focus, 0, 0, false);
+            return finish(page, r.changed, NONE);
+        }
+        const step: ?bool = switch (code) {
+            sdk_html.HTMLKEY_DOWN, sdk_html.HTMLKEY_RIGHT => true,
+            sdk_html.HTMLKEY_UP, sdk_html.HTMLKEY_LEFT => false,
+            else => null,
+        };
+        const forward = step orelse return NONE;
+        const next = nextRadio(page, focus, forward) orelse return NONE;
+        _ = try setFocus(page, next, true);
+        try page.forms.setChecked(next, true, true);
+        return finish(page, true, NONE);
+    }
+    if (mem.eql(u8, t, "range")) {
+        const step: ?bool = switch (code) {
+            sdk_html.HTMLKEY_RIGHT, sdk_html.HTMLKEY_UP => true,
+            sdk_html.HTMLKEY_LEFT, sdk_html.HTMLKEY_DOWN => false,
+            else => null,
+        };
+        const up = step orelse return NONE;
+        return finish(page, try stepRange(page, focus, up), NONE);
+    }
+    if (space or (enter and !mem.eql(u8, t, "checkbox"))) {
+        const r = try press(page, focus, 0, 0, false);
+        return finish(page, r.changed, r.answer);
+    }
+    return NONE;
+}
+
+/// Enter in a field (§4.10.21.2): the form's first submit button
+/// pressed - nothing where it is disabled -, else the form sent where
+/// it has but one field that Enter sends.
+fn implicitSubmission(page: *Page, form: *const Node) Error!Pressed {
+    const root = tree.rootOf(form);
+    var blocking: usize = 0;
+    var at = root.first;
+    while (at) |n| : (at = tree.nextInTree(n, root)) {
+        if (n.kind != tree.ELEMENT or forms_mod.formOwner(n) != form) continue;
+        if (isSubmitButton(n)) {
+            if (states.of(n).disabled) return .{};
+            if (isHtml(n, .input) and mem.eql(u8, states.inputType(n), "image")) return pressButton(page, n, "submit", 0, 0);
+            return pressButton(page, n, "submit", 0, 0);
+        }
+        if (isTextField(n)) blocking += 1;
+    }
+    if (blocking > 1) return .{};
+    return sendForm(page, form, null, 0, 0);
+}
+
+fn isSubmitButton(node: *const Node) bool {
+    if (isHtml(node, .button)) return mem.eql(u8, buttonType(node), "submit");
+    if (isHtml(node, .input)) {
+        const t = states.inputType(node);
+        return mem.eql(u8, t, "submit") or mem.eql(u8, t, "image");
+    }
+    return false;
+}
+
+fn isControl(node: *const Node) bool {
+    return isHtml(node, .input) or isHtml(node, .button) or isHtml(node, .select) or isHtml(node, .textarea);
+}
+
+/// An `<input>` of a line of text: what is typed into it.
+fn isTextField(node: *const Node) bool {
+    if (!isHtml(node, .input)) return false;
+    const t = states.inputType(node);
+    inline for (.{ "text", "search", "url", "tel", "email", "password", "number" }) |one| {
+        if (mem.eql(u8, t, one)) return true;
+    }
+    return false;
+}
+
+/// A select's next option chosen, or the one before, by the arrows: the
+/// next not disabled.
+fn chooseNext(page: *Page, select: *const Node, code: u32) Error!bool {
+    const forward = switch (code) {
+        sdk_html.HTMLKEY_DOWN, sdk_html.HTMLKEY_RIGHT => true,
+        sdk_html.HTMLKEY_UP, sdk_html.HTMLKEY_LEFT => false,
+        else => return false,
+    };
+    const now = forms_mod.chosenOption(&page.forms, select);
+    var options: List(*const Node) = .{};
+    defer options.deinit(page.memory);
+    var at = fields.firstOption(select);
+    while (at) |o| : (at = fields.nextOptionOf(select, o)) {
+        if (!states.of(o).disabled) try options.append(page.memory, o);
+    }
+    const list = options.items();
+    if (list.len == 0) return false;
+    var index: ?usize = null;
+    for (list, 0..) |o, i| {
+        if (o == now) index = i;
+    }
+    const next = if (index) |i| (if (forward) @min(i + 1, list.len - 1) else i -| 1) else 0;
+    if (list[next] == now) return false;
+    try page.forms.choose(list[next], true);
+    return true;
+}
+
+/// The next radio button of a group, or the one before, round its end.
+fn nextRadio(page: *Page, radio: *const Node, forward: bool) ?*const Node {
+    const name = tree.attributeValue(radio, "name") orelse return null;
+    if (name.len == 0) return null;
+    const form = forms_mod.formOwner(radio);
+    var group: [64]*const Node = undefined;
+    var n: usize = 0;
+    var self: usize = 0;
+    const root = page.document.node;
+    var at = root.first;
+    while (at) |node| : (at = tree.nextInTree(node, root)) {
+        if (!isHtml(node, .input) or !mem.eql(u8, states.inputType(node), "radio")) continue;
+        const other = tree.attributeValue(node, "name") orelse continue;
+        if (!mem.eql(u8, other, name) or forms_mod.formOwner(node) != form or states.of(node).disabled) continue;
+        if (node == radio) self = n;
+        if (n < group.len) {
+            group[n] = node;
+            n += 1;
+        }
+    }
+    if (n < 2) return null;
+    return group[if (forward) (self + 1) % n else (self + n - 1) % n];
+}
+
+/// A range moved a step up or down.
+fn stepRange(page: *Page, range: *const Node, up: bool) Error!bool {
+    var value: List(u8) = .{};
+    defer value.deinit(page.memory);
+    try forms_mod.value(&page.forms, range, &value, page.memory);
+    const now = fields.number(value.items()) orelse return false;
+    const step_text = tree.attributeValue(range, "step") orelse "1";
+    const step = if (std.ascii.eqlIgnoreCase(mem.trim(u8, step_text, " "), "any")) 1 else fields.number(step_text) orelse 1;
+    var room: [64]u8 = undefined;
+    const text = std.fmt.bufPrint(&room, "{d}", .{if (up) now + step else now - step}) catch return false;
+    try page.forms.setValue(range, text, true);
+    var after: List(u8) = .{};
+    defer after.deinit(page.memory);
+    try forms_mod.value(&page.forms, range, &after, page.memory);
+    return !mem.eql(u8, after.items(), value.items());
+}
+
+// --- typing -----------------------------------------------------------------------------
+
+/// A key in a text field: a character typed in place of what is marked,
+/// one taken out, the caret moved - marking with Shift -, all of it
+/// marked with Control-A. Whether that changed anything.
+fn edit(page: *Page, field: *const Node, code: u32, shift: bool, control_held: bool) Error!bool {
+    const f = &page.forms;
+    var value: List(u8) = .{};
+    defer value.deinit(page.memory);
+    try forms_mod.shownValue(f, field, &value, page.memory);
+    const text = value.items();
+    if (f.caret_field != field) {
+        f.caret_field = field;
+        f.caret = @intCast(text.len);
+        f.anchor = f.caret;
+    }
+    var caret: usize = @min(f.caret, text.len);
+    var anchor: usize = @min(f.anchor, text.len);
+    const lo = @min(caret, anchor);
+    const hi = @max(caret, anchor);
+    const editable = !states.of(field).disabled and tree.attribute(field, "readonly") == null;
+    const lines = isHtml(field, .textarea);
+    var insert: ?[]const u8 = null;
+    var char_room: [4]u8 = undefined;
+    switch (code) {
+        sdk_html.HTMLKEY_LEFT, sdk_html.HTMLKEY_RIGHT => {
+            const right = code == sdk_html.HTMLKEY_RIGHT;
+            if (!shift and lo != hi) {
+                caret = if (right) hi else lo;
+            } else caret = if (right) nextChar(text, caret) else prevChar(text, caret);
+            if (!shift) anchor = caret;
+        },
+        sdk_html.HTMLKEY_HOME, sdk_html.HTMLKEY_END => {
+            const end = code == sdk_html.HTMLKEY_END;
+            caret = if (!lines) (if (end) text.len else 0) else if (end) (mem.indexOfScalarPos(u8, text, caret, '\n') orelse text.len) else if (mem.lastIndexOfScalar(u8, text[0..caret], '\n')) |nl| nl + 1 else 0;
+            if (!shift) anchor = caret;
+        },
+        sdk_html.HTMLKEY_UP, sdk_html.HTMLKEY_DOWN => {
+            if (!lines) return false;
+            caret = lineMove(text, caret, code == sdk_html.HTMLKEY_DOWN);
+            if (!shift) anchor = caret;
+        },
+        sdk_html.HTMLKEY_BACKSPACE, sdk_html.HTMLKEY_DELETE => {
+            if (!editable) return false;
+            if (lo == hi) {
+                const cut = if (code == sdk_html.HTMLKEY_BACKSPACE) prevChar(text, caret) else nextChar(text, caret);
+                if (cut == caret) return false;
+                anchor = cut;
+            }
+            insert = "";
+        },
+        sdk_html.HTMLKEY_ENTER => {
+            if (!editable or !lines) return false;
+            insert = "\n";
+        },
+        else => {
+            if (code >= 0x110000) return false;
+            if (control_held) {
+                if (code == 'a' or code == 'A') {
+                    anchor = 0;
+                    caret = text.len;
+                } else return false;
+            } else {
+                if (code < 0x20 or code == 0x7F or !editable) return false;
+                const n = std.unicode.utf8Encode(@intCast(code), &char_room) catch return false;
+                insert = char_room[0..n];
+            }
+        },
+    }
+    if (insert) |added| {
+        const a = @min(caret, anchor);
+        const b = @max(caret, anchor);
+        var kept = added;
+        // `maxlength`: no more characters than it allows.
+        if (tree.attributeValue(field, "maxlength")) |ml| if (fields.nonNegative(ml)) |most| {
+            const others = (std.unicode.utf8CountCodepoints(text[0..a]) catch a) + (std.unicode.utf8CountCodepoints(text[b..]) catch text.len - b);
+            const room = if (most > others) most - others else 0;
+            var count: usize = 0;
+            var end: usize = 0;
+            while (end < kept.len and count < room) : (count += 1) end = nextChar(kept, end);
+            kept = kept[0..end];
+        };
+        var next: List(u8) = .{};
+        defer next.deinit(page.memory);
+        try next.appendSlice(page.memory, text[0..a]);
+        try next.appendSlice(page.memory, kept);
+        try next.appendSlice(page.memory, text[b..]);
+        try f.setRaw(field, next.items(), true);
+        caret = a + kept.len;
+        anchor = caret;
+    }
+    const changed = insert != null or caret != f.caret or anchor != f.anchor;
+    f.caret = @intCast(caret);
+    f.anchor = @intCast(anchor);
+    return changed;
+}
+
+fn nextChar(text: []const u8, at: usize) usize {
+    if (at >= text.len) return text.len;
+    var i = at + 1;
+    while (i < text.len and text[i] & 0xC0 == 0x80) i += 1;
+    return i;
+}
+
+fn prevChar(text: []const u8, at: usize) usize {
+    if (at == 0) return 0;
+    var i = at - 1;
+    while (i > 0 and text[i] & 0xC0 == 0x80) i -= 1;
+    return i;
+}
+
+/// The caret a line down or up in a text field of lines, as many
+/// characters into it as it was into its own, or the line's end.
+fn lineMove(text: []const u8, caret: usize, down: bool) usize {
+    const start = if (mem.lastIndexOfScalar(u8, text[0..caret], '\n')) |nl| nl + 1 else 0;
+    const column = std.unicode.utf8CountCodepoints(text[start..caret]) catch caret - start;
+    var target: usize = undefined;
+    if (down) {
+        const end = mem.indexOfScalarPos(u8, text, caret, '\n') orelse return text.len;
+        target = end + 1;
+    } else {
+        if (start == 0) return 0;
+        target = if (mem.lastIndexOfScalar(u8, text[0 .. start - 1], '\n')) |nl| nl + 1 else 0;
+    }
+    var i = target;
+    var n: usize = 0;
+    while (n < column and i < text.len and text[i] != '\n') : (n += 1) i = nextChar(text, i);
+    return i;
+}
+
+// --- the caret --------------------------------------------------------------------------
+
+/// Where the caret goes in a field pressed at (`x`, `y`): at the place
+/// of its text nearest the point.
+fn placeCaret(page: *Page, field: *const Node, x: i32, y: i32) void {
+    const shown_at = offsetAt(page, field, x, y) orelse return;
+    var value: List(u8) = .{};
+    defer value.deinit(page.memory);
+    forms_mod.shownValue(&page.forms, field, &value, page.memory) catch return;
+    const at = valueOffset(value.items(), isPassword(field), shown_at);
+    page.forms.caret_field = field;
+    page.forms.caret = @intCast(at);
+    page.forms.anchor = page.forms.caret;
+}
+
+fn isPassword(node: *const Node) bool {
+    return isHtml(node, .input) and mem.eql(u8, states.inputType(node), "password");
+}
+
+/// A place in a field's value as a place in what it shows: a password's
+/// characters each a bullet of three bytes.
+pub fn shownOffset(value: []const u8, password: bool, at: usize) usize {
+    if (!password) return at;
+    return 3 * (std.unicode.utf8CountCodepoints(value[0..@min(at, value.len)]) catch at);
+}
+
+fn valueOffset(value: []const u8, password: bool, shown: usize) usize {
+    if (!password) return @min(shown, value.len);
+    var i: usize = 0;
+    var n: usize = 0;
+    while (n < shown / 3 and i < value.len) : (n += 1) i = nextChar(value, i);
+    return i;
+}
+
+/// The place in what a field shows nearest (`x`, `y`): in the run of
+/// its text on the line the point is at, or the nearest line.
+fn offsetAt(page: *Page, field: *const Node, x: i32, y: i32) ?usize {
+    const fonts = page.layout.fonts;
+    var best: ?usize = null;
+    var best_distance: i32 = std.math.maxInt(i32);
+    for (page.display.items()) |item| {
+        if (item.kind != .text) continue;
+        const ls = item.lines orelse continue;
+        const f = ls.fragments[item.fragment];
+        const it = &ls.items[f.item];
+        if (it.box.node != field or it.box.pseudo != .value) continue;
+        const distance: i32 = if (y < item.y) item.y - y else if (y >= item.y + item.height) y - item.y - item.height + 1 else 0;
+        if (distance > best_distance) continue;
+        const font = item.font orelse continue;
+        const want = if (item.rtl) item.x + item.width - x else x - item.x;
+        var w = line.Walk.of(ls.anchors, it);
+        var nearest: ?usize = null;
+        var nearest_gap: i32 = std.math.maxInt(i32);
+        var first = true;
+        while (w.next()) |step| {
+            if (step.end <= step.start or step.start < f.start) continue;
+            if (step.end > f.end) break;
+            if (first) {
+                const gap: i32 = @intCast(@abs(want));
+                nearest = step.from;
+                nearest_gap = gap;
+                first = false;
+            }
+            const reach = fonts.widthRead(font, ls.text[f.start..step.end], item.spacing, item.rtl);
+            const gap: i32 = @intCast(@abs(want - reach));
+            if (gap < nearest_gap) {
+                nearest = step.to;
+                nearest_gap = gap;
+            }
+        }
+        if (nearest) |n| {
+            best = n;
+            best_distance = distance;
+        }
+    }
+    // The zero-width space an empty field shows is none.
+    var value: List(u8) = .{};
+    defer value.deinit(page.memory);
+    forms_mod.shownValue(&page.forms, field, &value, page.memory) catch return best;
+    if (value.len == 0) return 0;
+    return best;
+}
+
+// --- a field's value, as the program has it -----------------------------------------------
+
+/// A field's value into `out` (`FieldValue`): an `<input>`'s,
+/// a `<textarea>`'s, a select's chosen options' values a line each, a
+/// checkbox's or a radio button's where it is checked, a file field's
+/// names a line each; false for an element that is none of them.
+pub fn fieldValue(page: *Page, node: *const Node, out: *List(u8)) Error!bool {
+    out.clear();
+    if (!isHtml(node, .input) and !isHtml(node, .textarea) and !isHtml(node, .select)) return false;
+    if (isHtml(node, .select)) {
+        var at = fields.firstOption(node);
+        var scratch: List(u8) = .{};
+        defer scratch.deinit(page.memory);
+        while (at) |o| : (at = fields.nextOptionOf(node, o)) {
+            if (!forms_mod.selected(&page.forms, o)) continue;
+            if (out.len > 0) try out.append(page.memory, '\n');
+            scratch.clear();
+            try forms_mod.optionValue(o, &scratch, page.memory);
+            try out.appendSlice(page.memory, scratch.items());
+        }
+        return true;
+    }
+    const t = if (isHtml(node, .input)) states.inputType(node) else "";
+    if (mem.eql(u8, t, "checkbox") or mem.eql(u8, t, "radio")) {
+        if (forms_mod.checked(&page.forms, node)) try forms_mod.value(&page.forms, node, out, page.memory);
+        return true;
+    }
+    if (mem.eql(u8, t, "file")) {
+        try out.appendSlice(page.memory, forms_mod.changed(&page.forms, node) orelse "");
+        return true;
+    }
+    try forms_mod.value(&page.forms, node, out, page.memory);
+    return true;
+}
+
+/// A field's value set by the program (`SetFieldValue`): an `<input>`'s
+/// or a `<textarea>`'s value, sanitised as its type says; a checkbox or
+/// a radio button checked by its value - `on` without one -, unchecked
+/// by any other; a select's options chosen by their values, a line
+/// each; a file field's names, a line each. The page laid out again
+/// where that changed anything.
+pub fn setFieldValue(page: *Page, node: *const Node, value: []const u8) Error!bool {
+    if (!isHtml(node, .input) and !isHtml(node, .textarea) and !isHtml(node, .select)) return false;
+    if (isHtml(node, .select)) {
+        var scratch: List(u8) = .{};
+        defer scratch.deinit(page.memory);
+        const multiple = tree.attribute(node, "multiple") != null;
+        var at = fields.firstOption(node);
+        var any = false;
+        while (at) |o| : (at = fields.nextOptionOf(node, o)) {
+            scratch.clear();
+            try forms_mod.optionValue(o, &scratch, page.memory);
+            var wanted = false;
+            var it = mem.splitScalar(u8, value, '\n');
+            while (it.next()) |one| {
+                if (mem.eql(u8, one, scratch.items())) wanted = true;
+            }
+            if (wanted and !multiple and any) wanted = false;
+            if (wanted) any = true;
+            try page.forms.options.put(page.memory, o, wanted);
+        }
+        _ = try finish(page, true, NONE);
+        return true;
+    }
+    const t = if (isHtml(node, .input)) states.inputType(node) else "";
+    if (mem.eql(u8, t, "checkbox") or mem.eql(u8, t, "radio")) {
+        var own: List(u8) = .{};
+        defer own.deinit(page.memory);
+        try forms_mod.value(null, node, &own, page.memory);
+        try page.forms.setChecked(node, mem.eql(u8, value, own.items()), false);
+    } else if (mem.eql(u8, t, "file")) {
+        try page.forms.setRaw(node, value, false);
+    } else {
+        try page.forms.setValue(node, value, false);
+    }
+    _ = try finish(page, true, NONE);
+    return true;
+}

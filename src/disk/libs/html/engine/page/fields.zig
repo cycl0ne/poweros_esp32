@@ -35,9 +35,10 @@ const mem = std.mem;
 const css = @import("sdk").css;
 const tree = @import("../tree.zig");
 const states = @import("../states.zig");
-const selects = @import("../selects.zig");
 const seam = @import("seam.zig");
 const box_mod = @import("box.zig");
+const forms_mod = @import("forms.zig");
+const Forms = forms_mod.Forms;
 
 const Node = tree.Node;
 const Box = box_mod.Box;
@@ -186,15 +187,14 @@ pub const file_button_label = "Choose File";
 pub const no_file_label = "No file chosen";
 
 /// What a field shows as its value, written into `out` where that is
-/// given, its length either way: an `<input>`'s value - its line ends
-/// taken out, a password's characters each a bullet -, an input
-/// button's label, a text field of lines' text, a select's chosen
-/// option's label.
-pub fn shown(node: *const Node, f: Field, out: ?[]u8) usize {
+/// given, its length either way: an `<input>`'s value (`value`, as
+/// `forms.value` has it) - its line ends taken out, a password's
+/// characters each a bullet -, an input button's label, a text field of
+/// lines' text, a select's chosen option's label.
+pub fn shown(forms: ?*const Forms, node: *const Node, f: Field, value: []const u8, out: ?[]u8) usize {
     var w = Out{ .buffer = out };
     switch (f) {
         .text => {
-            const value = tree.attributeValue(node, "value") orelse "";
             if (isPassword(node)) {
                 var it = std.unicode.Utf8View.initUnchecked(value).iterator();
                 while (it.nextCodepoint()) |c| {
@@ -208,13 +208,8 @@ pub fn shown(node: *const Node, f: Field, out: ?[]u8) usize {
             }
         },
         .button => if (isHtml(node, .input)) w.add(buttonLabel(node)),
-        .textarea => {
-            var child = node.first;
-            while (child) |c| : (child = c.next) {
-                if (c.kind == tree.TEXT) if (c.text) |t| w.add(t[0..c.length]);
-            }
-        },
-        .menu => if (chosenOption(node)) |o| labelOf(o, &w),
+        .textarea => w.add(value),
+        .menu => if (forms_mod.chosenOption(forms, node)) |o| labelOf(o, &w),
         else => {},
     }
     return w.len;
@@ -252,16 +247,6 @@ pub fn placeholderText(text: []const u8, f: Field, out: ?[]u8) usize {
         w.add(&.{c});
     }
     return w.len;
-}
-
-/// The option a select shows as chosen: its first option selected, as
-/// the page was read.
-pub fn chosenOption(select: *const Node) ?*const Node {
-    var at = firstOption(select);
-    while (at) |o| : (at = nextOptionOf(select, o)) {
-        if (selects.selectedness(o)) return o;
-    }
-    return null;
 }
 
 /// A select's options in order, those of its groups among them.
@@ -369,10 +354,9 @@ pub const bar_room: i32 = 15 * seam.unit;
 
 // --- what the drawn fields show ---------------------------------------------------------
 
-/// A checkbox or a radio button checked: its `checked`, as the page was
-/// read.
-pub fn isChecked(node: *const Node) bool {
-    return tree.attribute(node, "checked") != null;
+/// A checkbox or a radio button checked.
+pub fn isChecked(forms: ?*const Forms, node: *const Node) bool {
+    return forms_mod.checked(forms, node);
 }
 
 /// A field disabled: its own `disabled` or a disabled fieldset's.
@@ -401,11 +385,12 @@ fn numberOf(node: *const Node, name: []const u8) ?f64 {
 /// How far along a range's thumb is, 0 to 1 (HTML's §4.10.5.1.13): its
 /// value between its minimum and its maximum, the middle where it has
 /// none; its step not taken.
-pub fn rangePosition(node: *const Node) f32 {
+pub fn rangePosition(forms: ?*const Forms, node: *const Node) f32 {
     const lo = numberOf(node, "min") orelse 0;
     var hi = numberOf(node, "max") orelse 100;
     if (hi < lo) hi = lo;
-    const v = std.math.clamp(numberOf(node, "value") orelse lo + (hi - lo) / 2, lo, hi);
+    const given = if (forms_mod.changed(forms, node)) |v| number(v) else numberOf(node, "value");
+    const v = std.math.clamp(given orelse lo + (hi - lo) / 2, lo, hi);
     if (hi == lo) return 0;
     return @floatCast((v - lo) / (hi - lo));
 }
@@ -445,8 +430,8 @@ pub fn progressPosition(node: *const Node) ?f32 {
 
 /// A colour field's colour: its value where it is a valid simple colour
 /// (`#rrggbb`, any case), else black.
-pub fn colourValue(node: *const Node) u32 {
-    const v = tree.attributeValue(node, "value") orelse return 0xFF000000;
+pub fn colourValue(forms: ?*const Forms, node: *const Node) u32 {
+    const v = forms_mod.changed(forms, node) orelse tree.attributeValue(node, "value") orelse return 0xFF000000;
     if (v.len != 7 or v[0] != '#') return 0xFF000000;
     const rgb = std.fmt.parseInt(u32, v[1..], 16) catch return 0xFF000000;
     return 0xFF000000 | rgb;

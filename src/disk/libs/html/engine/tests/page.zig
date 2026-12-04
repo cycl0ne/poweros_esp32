@@ -2538,3 +2538,213 @@ test "fields: a checkbox, a range and a meter at their natural sizes, a line of 
     // open one's content below its summary.
     try expectRect(&laid, "shown", .{ 0, 112, 400, 50 });
 }
+
+const forms_mod = @import("../page/forms.zig");
+const html_api = @import("sdk").html;
+
+fn byId(laid: *Laid, id: []const u8) *const Node {
+    return tree.findId(laid.doc.public.node, id).?;
+}
+
+/// A press in the middle of the element `id`.
+fn pressOn(laid: *Laid, id: []const u8) !u32 {
+    const node = byId(laid, id);
+    const r = laid.page.nodeBox(node).?;
+    return laid.page.activate(node, r.x + @divTrunc(r.width, 2), r.y + @divTrunc(r.height, 2));
+}
+
+fn typeText(laid: *Laid, text: []const u8) !void {
+    const view = try std.unicode.Utf8View.init(text);
+    var it = view.iterator();
+    while (it.nextCodepoint()) |c| _ = try laid.page.key(c);
+}
+
+fn expectValue(laid: *Laid, id: []const u8, expected: []const u8) !void {
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try testing.expect(try laid.page.fieldValue(byId(laid, id), &out));
+    try testing.expectEqualStrings(expected, out.items());
+}
+
+fn pendingText(list: *const memory_mod.List(u8)) []const u8 {
+    const all = list.items();
+    return if (all.len > 0 and all[all.len - 1] == 0) all[0 .. all.len - 1] else all;
+}
+
+test "forms used: a checkbox ticked by a press and by its label, :checked matching it, a radio button's group, a details opened by its summary" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0 } #mark { height: 0 } #c:checked ~ #mark { height: 30px }</style>
+        \\<input id=c type=checkbox><label id=l for=c>tick</label><div id=mark></div>
+        \\<input id=r1 type=radio name=g checked><input id=r2 type=radio name=g>
+        \\<details id=d><summary id=s>s</summary><div id=inside style="height: 50px"></div></details>
+    , 400, 300);
+    defer laid.deinit();
+    const forms = &laid.page.forms;
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "c"));
+    try testing.expect(forms_mod.checked(forms, byId(&laid, "c")));
+    try testing.expectEqual(byId(&laid, "c"), laid.page.user.focus.?);
+    try expectRect(&laid, "mark", .{ 0, 16, 400, 30 });
+    // Its label unticks it.
+    _ = try pressOn(&laid, "l");
+    try testing.expect(!forms_mod.checked(forms, byId(&laid, "c")));
+    try expectRect(&laid, "mark", .{ 0, 16, 400, 0 });
+    // The second radio button chosen, the first no longer; pressed again,
+    // nothing.
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "r2"));
+    try testing.expect(forms_mod.checked(forms, byId(&laid, "r2")));
+    try testing.expect(!forms_mod.checked(forms, byId(&laid, "r1")));
+    try testing.expectEqual(html_api.HTMLACT_NONE, try pressOn(&laid, "r2"));
+    // An arrow goes round the group and chooses as it goes.
+    _ = try laid.page.key(html_api.HTMLKEY_DOWN);
+    try testing.expect(forms_mod.checked(forms, byId(&laid, "r1")));
+    try testing.expectEqual(byId(&laid, "r1"), laid.page.user.focus.?);
+    // The details opened: its content laid out.
+    try testing.expect(laid.page.nodeBox(byId(&laid, "inside")) == null);
+    _ = try pressOn(&laid, "s");
+    try testing.expect(tree.attribute(byId(&laid, "d"), "open") != null);
+    try testing.expect(laid.page.nodeBox(byId(&laid, "inside")) != null);
+    // And closed by a key on its summary, which has the focus.
+    _ = try laid.page.key(' ');
+    try testing.expect(tree.attribute(byId(&laid, "d"), "open") == null);
+}
+
+test "forms used: text typed into a field - all of it marked as Tab comes to it -, the caret moved, Backspace, maxlength; Enter sends its form as a GET" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><form id=f action="/find#top"><input id=q name=q maxlength=5 value="ab"><input name=h type=hidden value="x y"></form>
+    , 400, 300);
+    defer laid.deinit();
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.key(html_api.HTMLKEY_TAB));
+    try typeText(&laid, "cdef");
+    try expectValue(&laid, "q", "cdef");
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    _ = try laid.page.key(html_api.HTMLKEY_BACKSPACE);
+    try expectValue(&laid, "q", "cdf");
+    // Two more characters, and no more.
+    try typeText(&laid, "xyz");
+    try expectValue(&laid, "q", "cdxyf");
+    // Marked to its start and taken out.
+    _ = try laid.page.key(html_api.HTMLKEY_HOME | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_DELETE);
+    try expectValue(&laid, "q", "f");
+    try typeText(&laid, "ü ");
+    try testing.expectEqual(html_api.HTMLACT_SUBMIT, try laid.page.key(html_api.HTMLKEY_ENTER));
+    const p = &laid.page.pending;
+    try testing.expect(!p.post);
+    try testing.expectEqualStrings("/find?q=%C3%BC+f&h=x+y#top", pendingText(&p.address));
+    try testing.expectEqual(byId(&laid, "f"), p.node.?);
+}
+
+test "forms used: a form not sent while a field is not valid; sent as POST, urlencoded, text/plain and multipart; a file field asking for files" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>#n:user-invalid + #bad { height: 10px } #bad { height: 0 }</style>
+        \\<form method=post action=/go><input id=n name=n required><div id=bad></div><textarea name=t>a
+        \\b</textarea><select name=s><option>one<option selected value=2>two</select>
+        \\<input type=checkbox name=c checked><input type=checkbox name=off><button id=b name=go value=1>Go</button><button type=reset id=r>R</button></form>
+        \\<form method=post enctype=text/plain><input name=a value="1 2"><button id=pb>p</button></form>
+        \\<form method=post enctype=multipart/form-data><input name=a value=v><input type=file name=f id=file><button id=mb>m</button></form>
+    , 400, 300);
+    defer laid.deinit();
+    const p = &laid.page.pending;
+    // The empty required field stops it: it has the focus and is shown
+    // as not valid.
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "b"));
+    try testing.expectEqual(html_api.HTMLACT_NONE, p.action);
+    try testing.expectEqual(byId(&laid, "n"), laid.page.user.focus.?);
+    try testing.expectEqual(@as(i32, 10), (try laid.rectOf("bad"))[3]);
+    try testing.expect(try laid.page.setFieldValue(byId(&laid, "n"), "x y&z"));
+    try testing.expectEqual(@as(i32, 0), (try laid.rectOf("bad"))[3]);
+    try testing.expectEqual(html_api.HTMLACT_SUBMIT, try pressOn(&laid, "b"));
+    try testing.expect(p.post);
+    try testing.expectEqualStrings("/go", pendingText(&p.address));
+    try testing.expectEqualStrings("application/x-www-form-urlencoded", pendingText(&p.content_type));
+    try testing.expectEqualStrings("n=x+y%26z&t=a%0D%0Ab&s=2&c=on&go=1", p.body.items());
+    // Reset: the field empty again.
+    _ = try pressOn(&laid, "r");
+    try expectValue(&laid, "n", "");
+    try testing.expectEqual(html_api.HTMLACT_SUBMIT, try pressOn(&laid, "pb"));
+    try testing.expectEqualStrings("text/plain;charset=UTF-8", pendingText(&p.content_type));
+    try testing.expectEqualStrings("a=1 2\r\n", p.body.items());
+    // A file field pressed asks for files; given one, it is sent by its
+    // name, with nothing to read it empty.
+    try testing.expectEqual(html_api.HTMLACT_FILE, try pressOn(&laid, "file"));
+    try testing.expectEqual(byId(&laid, "file"), p.node.?);
+    try testing.expect(try laid.page.setFieldValue(byId(&laid, "file"), "Work:notes.txt"));
+    try expectValue(&laid, "file", "Work:notes.txt");
+    try testing.expectEqual(html_api.HTMLACT_SUBMIT, try pressOn(&laid, "mb"));
+    const ct = pendingText(&p.content_type);
+    try testing.expect(mem.startsWith(u8, ct, "multipart/form-data; boundary="));
+    const boundary = ct["multipart/form-data; boundary=".len..];
+    const body = p.body.items();
+    try testing.expect(mem.indexOf(u8, body, "Content-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n") != null);
+    try testing.expect(mem.indexOf(u8, body, "Content-Disposition: form-data; name=\"f\"; filename=\"notes.txt\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n") != null);
+    try testing.expect(mem.endsWith(u8, body, "--\r\n"));
+    try testing.expect(mem.indexOf(u8, body, boundary) != null);
+}
+
+test "forms used: Tab through the page's order - tabindex first, none for one disabled -, Shift-Tab back, a link followed by Enter, a range moved" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><a id=a href="next.html">a</a><input id=i1><input id=i2 tabindex=1><div id=t tabindex=0>t</div><input id=dis disabled><div tabindex=-1>no</div>
+        \\<input id=rg type=range min=0 max=10 value=5 style="margin: 0">
+    , 400, 300);
+    defer laid.deinit();
+    const order = [_][]const u8{ "i2", "a", "i1", "t", "rg", "i2" };
+    for (order) |id| {
+        _ = try laid.page.key(html_api.HTMLKEY_TAB);
+        try testing.expectEqual(byId(&laid, id), laid.page.user.focus.?);
+    }
+    _ = try laid.page.key(html_api.HTMLKEY_TAB | html_api.HTMLKEYF_SHIFT);
+    try testing.expectEqual(byId(&laid, "rg"), laid.page.user.focus.?);
+    _ = try laid.page.key(html_api.HTMLKEY_RIGHT);
+    try expectValue(&laid, "rg", "6");
+    // A press at its left end: its least.
+    const r = laid.page.nodeBox(byId(&laid, "rg")).?;
+    _ = try laid.page.activate(byId(&laid, "rg"), r.x, r.y + 1);
+    try expectValue(&laid, "rg", "0");
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT);
+    try expectValue(&laid, "rg", "0");
+    _ = try laid.page.key(html_api.HTMLKEY_TAB | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_TAB | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_TAB | html_api.HTMLKEYF_SHIFT);
+    try testing.expectEqual(byId(&laid, "a"), laid.page.user.focus.?);
+    try testing.expectEqual(html_api.HTMLACT_LINK, try laid.page.key(html_api.HTMLKEY_ENTER));
+    try testing.expectEqualStrings("next.html", pendingText(&laid.page.pending.address));
+    // Pressed, the same.
+    try testing.expectEqual(html_api.HTMLACT_LINK, try pressOn(&laid, "a"));
+    // Nothing to press: the focus taken away.
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.activate(null, 0, 0));
+    try testing.expect(laid.page.user.focus == null);
+}
+
+test "forms used: the caret drawn in the text field with the focus, a pixel wide after its text; what is marked under it" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { margin: 0; padding: 0; border: 2px solid; font: 10px/1 monospace; caret-color: rgb(255, 0, 0) }</style>
+        \\<input id=q value=abc>
+    , 400, 300);
+    defer laid.deinit();
+    const q = byId(&laid, "q");
+    // A press past its text: the caret at its end.
+    const r = laid.page.nodeBox(q).?;
+    _ = try laid.page.activate(q, r.x + r.width - seam.unit * 3, r.y + seam.unit * 5);
+    try testing.expectEqual(@as(u32, 3), laid.page.forms.caret);
+    var caret: ?paint.Item = null;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.width == seam.unit and item.colour == 0xFFFF0000) caret = item;
+    }
+    // After three characters of five pixels, past its border.
+    try testing.expectEqual(@as(i32, 17), px(caret.?.x));
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    _ = try laid.page.key(html_api.HTMLKEY_LEFT | html_api.HTMLKEYF_SHIFT);
+    var marked: ?paint.Item = null;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.box.node == q and item.width == 10 * seam.unit) marked = item;
+    }
+    try testing.expectEqual(@as(i32, 7), px(marked.?.x));
+    // A press on its first character: the caret before it.
+    _ = try laid.page.activate(q, r.x + 3 * seam.unit, r.y + seam.unit * 5);
+    try testing.expectEqual(@as(u32, 0), laid.page.forms.caret);
+}

@@ -80,9 +80,15 @@
 //!   on it that no longer passes fails the run; one that passes and is
 //!   not on it is named. With `--write`, LIST is written again as what
 //!   passes now.
-//! - `htmlcompare [--wpt DIR] [--fonts DIR] [--size WxH] [--boxes] --draw
-//!   FILE --out PNG` - a page drawn; with `--boxes`, its boxes printed,
-//!   where each is on the page and how large.
+//! - `htmlcompare [--wpt DIR] [--fonts DIR] [--size WxH] [--boxes]
+//!   [--act LIST] --draw FILE --out PNG` - a page drawn; with `--boxes`,
+//!   its boxes printed, where each is on the page and how large. With
+//!   `--act`, what a user does done to it first, as html.library's
+//!   `ActivateNode` and `PageKey` do it - LIST's steps by commas:
+//!   `press=ID` (a press in the middle of the element ID), `type=TEXT`
+//!   (its characters as keys), `key=NAME` (`tab`, `enter`, `left`,
+//!   `right`, `up`, `down`, `home`, `end`, `backspace`, `delete`,
+//!   `escape`, `space`, each with `shift-` before it for Shift).
 //! - `htmlcompare --fonts DIR --corpus DIR [--detail [--sizes]]` - each
 //!   page of the corpus (scripts/fetch-html-corpus.py) laid out at the
 //!   size Chrome laid it out at, its text measured as Chrome measured it
@@ -1405,6 +1411,8 @@ const Context = struct {
     time: i32 = default_time,
     /// `--boxes`: the boxes of a page drawn printed.
     boxes: bool = false,
+    /// `--act`: what is done to a page drawn first.
+    act: ?[]const u8 = null,
     /// What SVG files named as pictures are drawn with, as svg.datatype
     /// draws them (`tools/svgdraw`): the fonts of --fonts.
     svg_sources: ?svgdraw.Sources = null,
@@ -1700,10 +1708,49 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
     defer page.destroy();
     try page.layOut(r.width, r.height);
     try marksOf(doc).scrolls.apply(doc, page);
+    if (ctx.act) |list| try act(doc, page, list);
     @memset(r.pens, 0xFFFFFFFF);
     drawList(r, &ctx.fonts, page.display.items(), &page.fx, page.view);
     if (ctx.boxes) {
         if (page.root) |root| dumpBox(root, root.x, root.y, 0);
+    }
+}
+
+/// `--act`'s steps done to a page.
+fn act(doc: *tree.Doc, page: *page_mod.Page, list: []const u8) !void {
+    const api = sdk.html;
+    var steps = mem.splitScalar(u8, list, ',');
+    while (steps.next()) |step| {
+        const eq = mem.indexOfScalar(u8, step, '=') orelse fatal("--act: {s}: no =", .{step});
+        const what = step[0..eq];
+        const value = step[eq + 1 ..];
+        if (mem.eql(u8, what, "press")) {
+            const node = tree.findId(doc.public.node, value) orelse fatal("--act: no #{s}", .{value});
+            const r = page.nodeBox(node) orelse fatal("--act: #{s} has no box", .{value});
+            _ = try page.activate(node, r.x + @divTrunc(r.width, 2), r.y + @divTrunc(r.height, 2));
+        } else if (mem.eql(u8, what, "type")) {
+            const view = std.unicode.Utf8View.init(value) catch fatal("--act: {s}: not UTF-8", .{value});
+            var it = view.iterator();
+            while (it.nextCodepoint()) |c| _ = try page.key(c);
+        } else if (mem.eql(u8, what, "key")) {
+            var name = value;
+            var k: u32 = 0;
+            if (mem.startsWith(u8, name, "shift-")) {
+                k |= api.HTMLKEYF_SHIFT;
+                name = name["shift-".len..];
+            }
+            const keys = [_]struct { []const u8, u32 }{
+                .{ "tab", api.HTMLKEY_TAB },             .{ "enter", api.HTMLKEY_ENTER },   .{ "escape", api.HTMLKEY_ESCAPE },
+                .{ "backspace", api.HTMLKEY_BACKSPACE }, .{ "delete", api.HTMLKEY_DELETE }, .{ "left", api.HTMLKEY_LEFT },
+                .{ "right", api.HTMLKEY_RIGHT },         .{ "up", api.HTMLKEY_UP },         .{ "down", api.HTMLKEY_DOWN },
+                .{ "home", api.HTMLKEY_HOME },           .{ "end", api.HTMLKEY_END },       .{ "space", ' ' },
+            };
+            const code = for (keys) |one| {
+                if (mem.eql(u8, name, one[0])) break one[1];
+            } else fatal("--act: no key {s}", .{name});
+            k |= code;
+            _ = try page.key(k);
+        } else fatal("--act: {s}: not press, type or key", .{what});
     }
 }
 
@@ -3533,6 +3580,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--draw") and has_value) {
             i += 1;
             draw = args[i];
+        } else if (mem.eql(u8, arg, "--act") and has_value) {
+            i += 1;
+            ctx.act = args[i];
         } else if (mem.eql(u8, arg, "--time") and has_value) {
             i += 1;
             ctx.time = std.fmt.parseInt(i32, args[i], 10) catch fatal("{s}: not milliseconds", .{args[i]});

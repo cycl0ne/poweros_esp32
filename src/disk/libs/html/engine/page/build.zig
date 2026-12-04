@@ -74,6 +74,7 @@ const counters_mod = @import("counters.zig");
 const pictures_mod = @import("pictures.zig");
 const inline_svg = @import("inline_svg.zig");
 const fields = @import("fields.zig");
+const forms_mod = @import("forms.zig");
 const unicode = @import("sdk").utility.unicode;
 const utf8 = @import("sdk").utility.utf8;
 
@@ -188,6 +189,9 @@ pub const Builder = struct {
     settings: *const seam.Settings,
     /// The page's pictures; none, and every picture is missing.
     pictures: ?*pictures_mod.Pictures = null,
+    /// What was done to the page's fields; none, and they are as the
+    /// page was read.
+    forms: ?*const forms_mod.Forms = null,
     /// The elements the cascade has entered and not left: the open ones,
     /// and one being entered or left.
     entered: usize = 0,
@@ -1356,10 +1360,13 @@ pub const Builder = struct {
         var text_style = style;
         var pseudo: box_mod.Pseudo = .value;
         var shown: []const u8 = "";
-        var len = fields.shown(node, f, null);
+        var value: List(u8) = .{};
+        defer value.deinit(b.memory);
+        if (f == .text or f == .textarea) try forms_mod.shownValue(b.forms, node, &value, b.memory);
+        var len = fields.shown(b.forms, node, f, value.items(), null);
         if (len > 0) {
             const room = b.pool.alloc(u8, len) orelse return error.OutOfMemory;
-            _ = fields.shown(node, f, room);
+            _ = fields.shown(b.forms, node, f, value.items(), room);
             shown = room;
         } else if (fields.placeholderOf(node, f)) |p| {
             len = fields.placeholderText(p, f, null);
@@ -1379,7 +1386,7 @@ pub const Builder = struct {
         run.flags.anonymous = true;
         run.pseudo = pseudo;
         // A zero-width space for nothing: a line all the same.
-        run.text = if (f == .file) fields.no_file_label else if (shown.len > 0) shown else "\u{200B}";
+        run.text = if (f == .file) try b.filesLabel(node) else if (shown.len > 0) shown else "\u{200B}";
         inner.append(run);
         try b.finish(inner);
         try b.finish(box);
@@ -1401,6 +1408,24 @@ pub const Builder = struct {
         style.* = st.*;
         style.text = own;
         return style;
+    }
+
+    /// What a file field says of its files: the name of one, how many
+    /// of several, that it has none (Blink's English words).
+    fn filesLabel(b: *Builder, node: *const Node) Error![]const u8 {
+        const names = mem.trim(u8, forms_mod.changed(b.forms, node) orelse "", "\n");
+        if (names.len == 0) return fields.no_file_label;
+        const count = mem.count(u8, names, "\n") + 1;
+        if (count == 1) {
+            // The name past its path.
+            const cut = mem.lastIndexOfAny(u8, names, "/:") orelse return names;
+            return names[cut + 1 ..];
+        }
+        var room: [32]u8 = undefined;
+        const words = std.fmt.bufPrint(&room, "{d} files", .{count}) catch return fields.no_file_label;
+        const kept = b.pool.alloc(u8, words.len) orelse return error.OutOfMemory;
+        @memcpy(kept, words);
+        return kept;
     }
 
     /// The style of a field's inner block: the field's text in it, its
@@ -1559,6 +1584,7 @@ pub const Builder = struct {
             .generated = &plain_generated,
             .layout = &plain_layout,
             .effects = effects,
+            .ui = try b.inheritedUi(parent.ui),
         };
         if (end != 0) {
             const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
@@ -1568,6 +1594,31 @@ pub const Builder = struct {
             style.edges = edges;
         }
         return style;
+    }
+
+    /// The UI group as a child box that no rule styles has it: what is
+    /// inherited of it - `accent-color`, `caret-color`, `caret-shape`,
+    /// `caret-animation`, `interactivity`, `cursor` - as the parent's,
+    /// the rest initial.
+    fn inheritedUi(b: *Builder, parent: *const css.UI) Error!*const css.UI {
+        const kept: css.UI = .{
+            .accent_color_auto = parent.accent_color_auto,
+            .accent_color = parent.accent_color,
+            .caret_color_auto = parent.caret_color_auto,
+            .caret_color = parent.caret_color,
+            .caret_text_auto = parent.caret_text_auto,
+            .caret_text = parent.caret_text,
+            .caret_shape = parent.caret_shape,
+            .caret_animation = parent.caret_animation,
+            .interactivity = parent.interactivity,
+            .cursor = parent.cursor,
+            .cursor_image_count = parent.cursor_image_count,
+            .cursor_images = parent.cursor_images,
+        };
+        if (std.meta.eql(kept, css.UI{})) return &css.no_ui;
+        const ui = b.pool.create(css.UI) orelse return error.OutOfMemory;
+        ui.* = kept;
+        return ui;
     }
 
     /// `::before` or `::after`: a box of the content its style makes,

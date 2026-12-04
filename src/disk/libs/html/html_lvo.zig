@@ -40,6 +40,11 @@ const SetNodeState = @import("page/setnodestate.zig").SetNodeState;
 const MarkPage = @import("page/markpage.zig").MarkPage;
 const ScrollNode = @import("page/scrollnode.zig").ScrollNode;
 const NodeScroll = @import("page/nodescroll.zig").NodeScroll;
+const ActivateNode = @import("page/activatenode.zig").ActivateNode;
+const PageKey = @import("page/pagekey.zig").PageKey;
+const FormSubmission = @import("page/formsubmission.zig").FormSubmission;
+const FieldValue = @import("page/fieldvalue.zig").FieldValue;
+const SetFieldValue = @import("page/setfieldvalue.zig").SetFieldValue;
 
 /// html.library's interface, as the SDK generates it from
 /// sdk/fd/html_lib.fd.
@@ -90,6 +95,11 @@ const contract_files = [_][]const u8{
     @embedFile("page/markpage.zig"),
     @embedFile("page/scrollnode.zig"),
     @embedFile("page/nodescroll.zig"),
+    @embedFile("page/activatenode.zig"),
+    @embedFile("page/pagekey.zig"),
+    @embedFile("page/formsubmission.zig"),
+    @embedFile("page/fieldvalue.zig"),
+    @embedFile("page/setfieldvalue.zig"),
 };
 
 fn lvoParseHTMLTagList(base: *HTMLBase, bytes: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*html.Document {
@@ -171,6 +181,26 @@ fn lvoNodeScroll(base: *HTMLBase, page: *html.Page, node: ?*const html.Node, scr
     return NodeScroll(base, page, node, scroll);
 }
 
+fn lvoActivateNode(base: *HTMLBase, page: *html.Page, node: ?*const html.Node, x: i32, y: i32, damage: *graphics.Rect) callconv(.c) u32 {
+    return ActivateNode(base, page, node, x, y, damage);
+}
+
+fn lvoPageKey(base: *HTMLBase, page: *html.Page, key: u32, damage: *graphics.Rect) callconv(.c) u32 {
+    return PageKey(base, page, key, damage);
+}
+
+fn lvoFormSubmission(base: *HTMLBase, page: *html.Page, submission: *html.Submission) callconv(.c) bool {
+    return FormSubmission(base, page, submission);
+}
+
+fn lvoFieldValue(base: *HTMLBase, page: *html.Page, node: *const html.Node, buffer: ?[*]u8, size: usize) callconv(.c) usize {
+    return FieldValue(base, page, node, buffer, size);
+}
+
+fn lvoSetFieldValue(base: *HTMLBase, page: *html.Page, node: *const html.Node, value: [*:0]const u8, damage: *graphics.Rect) callconv(.c) bool {
+    return SetFieldValue(base, page, node, value, damage);
+}
+
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
 pub const vectors = [_]*const anyopaque{
@@ -204,6 +234,11 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoMarkPage),
     vec(lvoScrollNode),
     vec(lvoNodeScroll),
+    vec(lvoActivateNode),
+    vec(lvoPageKey),
+    vec(lvoFormSubmission),
+    vec(lvoFieldValue),
+    vec(lvoSetFieldValue),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

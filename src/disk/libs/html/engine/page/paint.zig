@@ -69,6 +69,8 @@ const sources = @import("sources.zig");
 const position = @import("position.zig");
 const fx_mod = @import("fx.zig");
 const fields = @import("fields.zig");
+const line = @import("line.zig");
+const forms_mod = @import("forms.zig");
 const shape_mod = @import("shape.zig");
 const motion = @import("motion.zig");
 
@@ -192,6 +194,16 @@ pub const Item = struct {
     ink: bool = false,
     /// A `stroke`'s width, in 64ths of a pixel.
     stroke: i32 = 0,
+};
+
+/// The caret in a text field (`Painter.caret`): the field, where the
+/// caret and the other end of what is marked are in what it shows, in
+/// bytes, and the colour that marks.
+pub const Caret = struct {
+    node: *const tree.Node,
+    at: u32,
+    anchor: u32,
+    highlight: u32,
 };
 
 /// How deep the shifts of a page's boxes are kept in each other.
@@ -587,6 +599,12 @@ pub const Painter = struct {
     /// The system's accent colour (`AccentColor`): what a field's marks
     /// are drawn in where its `accent-color` is `auto`.
     accent: u32 = 0xFF0075FF,
+    /// What was done to the page's fields; none, and they are drawn as
+    /// the page was read.
+    forms: ?*const forms_mod.Forms = null,
+    /// The caret in the text field with the focus, and what is marked in
+    /// it; none.
+    caret: ?Caret = null,
 
     pub fn deinit(p: *Painter) void {
         p.links.deinit(p.memory);
@@ -812,14 +830,14 @@ pub const Painter = struct {
         const accent = if (st.ui.accent_color_auto) p.accent else colourOf(st, st.ui.accent_color);
         var w = fx_mod.Widget{ .kind = .checkbox, .x = 0, .y = 0, .width = 0, .height = 0, .accent = accent, .on_accent = onAccent(accent) };
         switch (box.field) {
-            .checkbox => w.checked = fields.isChecked(node),
+            .checkbox => w.checked = fields.isChecked(p.forms, node),
             .radio => {
                 w.kind = .radio;
-                w.checked = fields.isChecked(node);
+                w.checked = fields.isChecked(p.forms, node);
             },
             .range => {
                 w.kind = .range;
-                w.value = fields.rangePosition(node);
+                w.value = fields.rangePosition(p.forms, node);
                 w.frame = 0xFFB2B2B2;
             },
             .meter => {
@@ -839,7 +857,7 @@ pub const Painter = struct {
             },
             .color => {
                 w.kind = .colour;
-                w.accent = fields.colourValue(node);
+                w.accent = fields.colourValue(p.forms, node);
                 w.frame = 0xFF777777;
             },
             else => return,
@@ -2614,6 +2632,57 @@ pub const Painter = struct {
         if (clipped) try p.popClip(box);
     }
 
+    /// What is marked in a text field's run (`after` false: under its
+    /// text), or its caret (`after`): a line a pixel wide in
+    /// `caret-color`, its text's colour for `auto`.
+    fn fieldMarks(p: *Painter, b: *const Box, ls: *const box_mod.Lines, f: box_mod.Fragment, text: Item, c: Caret, after: bool) Error!void {
+        const it = &ls.items[f.item];
+        const font = text.font orelse return;
+        // The run's place in what the field shows: from where to where.
+        var from: ?u32 = null;
+        var to: u32 = 0;
+        var w = line.Walk.of(ls.anchors, it);
+        while (w.next()) |step| {
+            if (step.end <= step.start or step.start < f.start) continue;
+            if (step.end > f.end) break;
+            if (from == null) from = @intCast(step.from);
+            to = @intCast(step.to);
+        }
+        const low = from orelse return;
+        const placeholder = b.pseudo == .placeholder;
+        // How far into the run a place of what the field shows is.
+        const reach = struct {
+            fn of(pp: *Painter, lss: *const box_mod.Lines, ff: box_mod.Fragment, item: *const box_mod.Item, t: Item, fnt: *anyopaque, at: u32) i32 {
+                var walk = line.Walk.of(lss.anchors, item);
+                var pos: u32 = ff.start;
+                while (walk.next()) |step| {
+                    if (step.end <= step.start or step.start < ff.start) continue;
+                    if (step.end > ff.end) break;
+                    if (step.from >= at) break;
+                    pos = step.end;
+                }
+                const width = if (pos > ff.start) pp.layout.fonts.widthRead(fnt, lss.text[ff.start..pos], t.spacing, t.rtl) else 0;
+                return if (t.rtl) t.width - width else width;
+            }
+        }.of;
+        if (!after) {
+            if (placeholder or c.at == c.anchor) return;
+            const a = @max(@min(c.at, c.anchor), low);
+            const z = @min(@max(c.at, c.anchor), to);
+            if (z <= a) return;
+            const x0 = reach(p, ls, f, it, text, font, a);
+            const x1 = reach(p, ls, f, it, text, font, z);
+            try p.add(.{ .kind = .rect, .box = b, .x = text.x + @min(x0, x1), .y = text.y, .width = @max(seam.unit, @as(i32, @intCast(@abs(x1 - x0)))), .height = text.height, .colour = c.highlight });
+            return;
+        }
+        const at: u32 = if (placeholder) low else c.at;
+        if (at < low or at > to) return;
+        const st = b.style;
+        const colour = if (st.ui.caret_color_auto) textColourOf(st) else colourOf(st, st.ui.caret_color);
+        const x = text.x + (if (placeholder) (if (text.rtl) text.width else 0) else reach(p, ls, f, it, text, font, at));
+        try p.add(.{ .kind = .rect, .box = b, .x = @min(x, text.x + text.width) - (if (text.rtl) seam.unit else 0), .y = text.y, .width = seam.unit, .height = text.height, .colour = colour });
+    }
+
     fn markerOf(p: *Painter, item: *const Box, marker: *const Box, x: i32, y: i32) Error!void {
         if (item.flags.hidden) return;
         const run = marker.first orelse return;
@@ -2753,8 +2822,11 @@ pub const Painter = struct {
                         }
                         // As coverage the glyphs and their lines, no shadow.
                         if (p.coverage == null) try p.textShadows(b, st, drawn, !f.tab, face, cx + fx, ly + f.y, width, f.first_line);
+                        const caret = if (p.caret) |c| (if (b.node == c.node and p.coverage == null and (b.pseudo == .value or b.pseudo == .placeholder)) c else null) else null;
+                        if (caret) |c| try p.fieldMarks(b, ls, f, text, c, false);
                         // A tab is room, with the text's lines across it.
                         if (!f.tab and drawn.text.len > 0) try p.addText(st, drawn);
+                        if (caret) |c| try p.fieldMarks(b, ls, f, text, c, true);
                         p.coverage_lines = p.coverage != null;
                         defer p.coverage_lines = false;
                         try p.decorations(b, face, cx + fx, ly + f.y, width, f.first_line);

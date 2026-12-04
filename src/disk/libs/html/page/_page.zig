@@ -832,6 +832,39 @@ fn fontHook(hook: *const css.FontHook, font: *const css.Font, size: f32, out: *c
 
 // --- fetching ---------------------------------------------------------------------
 
+/// The whole page laid out, in pixels: what must be drawn again where
+/// it was laid out again.
+pub fn whole(h: *const Held) graphics.Rect {
+    return .{
+        .min_x = 0,
+        .min_y = 0,
+        .max_x = pixelsUp(h.page.width),
+        .max_y = pixelsUp(h.page.height),
+    };
+}
+
+/// What reads the files a file field holds for a form sent as
+/// `multipart/form-data`: dos.library's `ReadFile`, the whole of each.
+pub fn files(h: *Held) engine.page.Files {
+    return .{ .context = h, .read = readFile, .release = releaseFile };
+}
+
+fn readFile(context: *anyopaque, name: [:0]const u8) ?[]const u8 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const sys = h.hb.sys_base;
+    const dos_lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return null;
+    defer sys.CloseLibrary(dos_lib);
+    const dl: *DosBase = @ptrCast(dos_lib);
+    var length: usize = 0;
+    const bytes = dl.ReadFile(name.ptr, ~@as(usize, 0), exec.MEMF_ANY, &length) orelse return null;
+    return bytes[0..length];
+}
+
+fn releaseFile(context: *anyopaque, bytes: []const u8) void {
+    const h: *Held = @ptrCast(@alignCast(context));
+    h.hb.sys_base.FreeVec(@ptrCast(@constCast(bytes.ptr)));
+}
+
 pub fn fetcher(h: *Held) ?engine.page.Fetch {
     if (h.fetch == null) return null;
     return .{ .context = h, .fetch = fetch, .release = release, .resolve = resolve };

@@ -587,3 +587,71 @@ pub const HTMLSTATE_FOCUS: u32 = 1 << 2;
 /// `:target-within` for it and every element it is in. A program sets
 /// it as it goes to the place (`DTM_GOTO`).
 pub const HTMLSTATE_TARGET: u32 = 1 << 3;
+
+// --- forms used (since 1.6) ----------------------------------------------------
+
+/// What a press (`ActivateNode`) or a key (`PageKey`) did. Nothing the
+/// page does with it: a key the program may use itself.
+pub const HTMLACT_NONE: u32 = 0;
+/// The page changed - the focus moved, a box ticked, text typed, a
+/// `<details>` opened -: what to draw again is in `damage`.
+pub const HTMLACT_CHANGED: u32 = 1;
+/// A form is to be sent: `FormSubmission` says where and what.
+pub const HTMLACT_SUBMIT: u32 = 2;
+/// A file field wants files: the program asks the user for them and
+/// gives their names to `SetFieldValue`. `FormSubmission`'s `node` is
+/// the field.
+pub const HTMLACT_FILE: u32 = 3;
+/// A link is followed: `FormSubmission`'s `address` is where it goes,
+/// its `node` the link.
+pub const HTMLACT_LINK: u32 = 4;
+
+/// What the last press or key that answered `HTMLACT_SUBMIT`, `_FILE`
+/// or `_LINK` asks of the program (`FormSubmission`). Its strings and
+/// body are the page's until the next `ActivateNode` or `PageKey`.
+pub const Submission = extern struct {
+    /// `HTMLACT_SUBMIT`, `_FILE` or `_LINK`.
+    action: u32 = HTMLACT_NONE,
+    /// The element it came from: the button that sent the form - the
+    /// form, for one sent by Enter with no button -, the file field, the
+    /// link.
+    node: ?*const Node = null,
+    /// `"GET"` or `"POST"`.
+    method: [*:0]const u8 = "GET",
+    /// Where it goes: the form's action or the link's address read
+    /// against the page's own and its `<base>`; a GET's entries its
+    /// query. Null for a file field.
+    address: ?[*:0]const u8 = null,
+    /// A POST's body and its `Content-Type`:
+    /// `application/x-www-form-urlencoded`, `multipart/form-data` with
+    /// its boundary, or `text/plain;charset=UTF-8`.
+    content_type: ?[*:0]const u8 = null,
+    body: ?[*]const u8 = null,
+    body_length: usize = 0,
+};
+
+/// `PageKey`'s `key`: a character typed is its code point; a key that
+/// types none is one of these, beyond them. `HTMLKEYF_*` are or'd in for
+/// the qualifiers held with it.
+pub const HTMLKEY_TAB: u32 = 0x110001;
+pub const HTMLKEY_ENTER: u32 = 0x110002;
+pub const HTMLKEY_ESCAPE: u32 = 0x110003;
+pub const HTMLKEY_BACKSPACE: u32 = 0x110004;
+pub const HTMLKEY_DELETE: u32 = 0x110005;
+pub const HTMLKEY_LEFT: u32 = 0x110006;
+pub const HTMLKEY_RIGHT: u32 = 0x110007;
+pub const HTMLKEY_UP: u32 = 0x110008;
+pub const HTMLKEY_DOWN: u32 = 0x110009;
+pub const HTMLKEY_HOME: u32 = 0x11000A;
+pub const HTMLKEY_END: u32 = 0x11000B;
+pub const HTMLKEY_PAGEUP: u32 = 0x11000C;
+pub const HTMLKEY_PAGEDOWN: u32 = 0x11000D;
+/// The key without its qualifiers.
+pub const HTMLKEY_MASK: u32 = 0x1FFFFF;
+/// Shift held: Tab goes back, the arrows mark text.
+pub const HTMLKEYF_SHIFT: u32 = 1 << 24;
+/// Control held: Control-A marks a field's whole text; a character typed
+/// with it types nothing.
+pub const HTMLKEYF_CONTROL: u32 = 1 << 25;
+/// Alt held: a character typed with it types nothing.
+pub const HTMLKEYF_ALT: u32 = 1 << 26;

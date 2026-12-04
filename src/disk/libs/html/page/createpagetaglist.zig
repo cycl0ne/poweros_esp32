@@ -170,6 +170,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         .system = if (h.look == html.HTMLLOOK_SYSTEM) _page.systemLook(h) else null,
         .fetch = _page.fetcher(h),
         .pictures = _page.pictures(h),
+        .files = _page.files(h),
         .paths = _page.paths(h),
     }) catch {
         undo(h);

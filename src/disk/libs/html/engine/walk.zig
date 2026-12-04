@@ -13,6 +13,7 @@ const Memory = memory_mod.Memory;
 const List = memory_mod.List;
 const tree = @import("tree.zig");
 const states = @import("states.zig");
+const forms_mod = @import("page/forms.zig");
 
 const Node = tree.Node;
 
@@ -181,20 +182,27 @@ pub const Describer = struct {
     html_document: bool,
     /// What a page's program has given its elements.
     user: UserStates = .{},
+    /// What was done to a page's fields: their checkedness, options,
+    /// values and validity; none, and they are as the page was read.
+    forms: ?*const forms_mod.Forms = null,
+    /// Room for a field's value as its states are found.
+    scratch: List(u8) = .{},
     bytes: List(u8) = .{},
     classes: List([*:0]const u8) = .{},
     attributes: List(css.Attribute) = .{},
 
     pub fn deinit(d: *Describer) void {
+        d.scratch.deinit(d.memory);
         d.bytes.deinit(d.memory);
         d.classes.deinit(d.memory);
         d.attributes.deinit(d.memory);
     }
 
-    /// An element's states: those of its own, and those the program gave
-    /// it or an element in it.
-    fn stateOf(d: *const Describer, node: *const Node) css.ElementState {
+    /// An element's states: those of its own, those its fields have as
+    /// they were used, and those the program gave it or an element in it.
+    fn stateOf(d: *Describer, node: *const Node) Error!css.ElementState {
         var state = states.of(node);
+        if (node.kind == tree.ELEMENT) try forms_mod.adjust(d.forms, node, &state, &d.scratch, d.memory);
         const u = d.user;
         if (u.hover) |n| state.hover = tree.isInclusiveAncestor(node, n);
         if (u.active) |n| state.active = tree.isInclusiveAncestor(node, n);
@@ -245,7 +253,7 @@ pub const Describer = struct {
             .attribute_count = @intCast(d.attributes.len),
             .attributes = if (d.attributes.len > 0) d.attributes.items().ptr else null,
             .lang = states.languageOf(node),
-            .state = d.stateOf(node),
+            .state = try d.stateOf(node),
             .index = place.index,
             .count = place.count,
             .type_index = place.type_index,
