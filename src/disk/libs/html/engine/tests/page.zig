@@ -3059,3 +3059,19 @@ test "scrolling: a box that snaps put at a snap position as the page is laid out
     // 70 pixels off: more than a third of 100.
     try testing.expectEqual(@as(i32, 0), laid.page.nodeScroll(tree.findId(root, "p").?).?.y);
 }
+
+test "the system's look: lists inside lists counted as GitHub counts them, a task's item without its marker" {
+    const system = look.System{ .document = "go", .code = "go-mono", .font_size = 20, .monospace_size = 15 };
+    var laid: Laid = undefined;
+    try laid.initWith(
+        \\<!DOCTYPE html>
+        \\<ol><li>a<ol><li>b<ol><li>c</ol></ol></ol>
+        \\<ul><li>d<ol><li>e</ol></ul>
+        \\<ol><li>f<ol type=1><li>g</ol></ol>
+        \\<ul><li><input type="checkbox" disabled=""> h</ul>
+    , 400, 600, .{ .system = system });
+    defer laid.deinit();
+    // A list in a list in Roman numerals, one in two in letters; one
+    // that says how it counts as it says; the task's item no disc.
+    try expectTexts(&laid, &.{ "1. ", "i. ", "a. ", "• ", "i. ", "1. ", "1. " });
+}

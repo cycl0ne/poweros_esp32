@@ -281,7 +281,9 @@ test {
     _ = @import("classes/datatypes/picture/tests/orientation.zig");
     _ = @import("classes/datatypes/bmp/decode.zig");
     _ = @import("classes/datatypes/bmp/icon.zig");
-    _ = @import("classes/datatypes/markdown/parse.zig");
+    _ = @import("classes/datatypes/markdown2/parse.zig");
+    _ = @import("classes/datatypes/markdown/commonmark.zig");
+    _ = @import("classes/datatypes/markdown/tests/spec.zig");
     _ = @import("classes/datatypes/text/layout.zig");
     _ = @import("classes/datatypes/html1/elements.zig");
     _ = @import("classes/datatypes/html1/tokens.zig");

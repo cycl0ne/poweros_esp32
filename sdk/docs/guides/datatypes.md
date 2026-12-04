@@ -545,7 +545,8 @@ for the text and `CODE` for `TDFONT_FIXED` (see the fonts guide).
 `DTA_TextAttr` given to the object takes the place of `DOCUMENT`. The
 other `TDFONT_` sizes are steps of it, as a heading needs them.
 
-`markdown.datatype` is that and nothing more: it reads the document as
+`markdown.datatype` 2.2, on the ESP32s' disks, is that and nothing
+more: it reads the document as
 GitHub does - CommonMark's blocks, lists inside lists and quotes, tight
 and loose lists, fenced and indented listings, tables with their
 columns' alignment, task lists, emphasis, `~~struck~~` text, code,
@@ -553,6 +554,18 @@ links, autolinks, entities and the HTML tags that say how text looks -
 and hands over the text, the runs and the blocks. A picture is not
 fetched: what its text says it is stands in its place. `ascii.datatype`
 sets a plain file in `CODE`'s font, one run, no blocks.
+
+On the 64-bit machines' disks `markdown.datatype` 3 is a subclass of
+`html.datatype` 2 instead. It makes the document the HTML CommonMark
+0.31.2 says it is - with GitHub's extensions: tables, `~~struck~~`
+text, task lists, addresses found in the text, the tags GitHub filters
+written as text - its headings named as GitHub names them, so a link to
+`#a-heading` finds its place, and hands that over as the bytes the
+object is made from (`DTST_MEMORY`). html.library lays it out and draws
+it in its look for documents: GitHub's, in `DOCUMENT`'s and `CODE`'s
+fonts, dark on a dark screen. A picture it names is fetched from beside
+it as a page's is, its first heading is its title, and it is marked,
+copied and searched as a page is.
 
 Text is UTF-8 inside the object, and a stretch is wrapped, marked and
 copied in whole characters. A stretch that is marked stays where it

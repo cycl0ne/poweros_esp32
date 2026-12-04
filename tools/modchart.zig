@@ -116,9 +116,10 @@ const run_time = [_][2][]const u8{
 /// A module built under a name of its own for some chips, and the name it
 /// is known by on their disks, which its code names as its own: no open.
 /// html1.datatype is html.datatype 1.4, which the ESP32s' disks have in
-/// place of 2.
+/// place of 2; markdown2.datatype is markdown.datatype 2.2, in place of 3.
 const same_module = [_][2][]const u8{
     .{ "html1.datatype", "html.datatype" },
+    .{ "markdown2.datatype", "markdown.datatype" },
 };
 
 /// Where the ROM's modules are under <src dir>, and what their folder adds

@@ -565,7 +565,11 @@ const system_spaces =
     \\blockquote > :first-child { margin-top: 0; }
     \\blockquote > :last-child { margin-bottom: 0; }
     \\ul, ol { padding-left: 2rem; }
+    \\li:has(> input[type=checkbox]:first-child) { list-style-type: none; }
+    \\li > input[type=checkbox]:first-child { margin: 0 .2em .25em -1.4em; vertical-align: middle; }
     \\:is(ul, ol) :is(ul, ol) { margin-top: 0; margin-bottom: 0; }
+    \\:is(ul, ol) ol { list-style-type: lower-roman; }
+    \\:is(ul, ol) :is(ul, ol) ol { list-style-type: lower-alpha; }
     \\li + li { margin-top: .25rem; }
     \\dl { padding: 0; }
     \\dt { margin-top: 1rem; font-style: italic; font-weight: 600; }

@@ -430,7 +430,7 @@ object, whatever format it came out of; see the
 | lottie.datatype | Lottie vector animations | [`animationclass.zig`](../libs/datatypes/animationclass.zig) |
 | text.datatype | every piece of text: runs in fonts, styles and pens, wrapped, marked and copied | [`textclass.zig`](../libs/datatypes/textclass.zig) |
 | ascii.datatype | plain text and IFF FTXT | [`textclass.zig`](../libs/datatypes/textclass.zig) |
-| markdown.datatype | Markdown | [`textclass.zig`](../libs/datatypes/textclass.zig) |
+| markdown.datatype | Markdown as GitHub shows it: a page on html.datatype (3, the 64-bit machines' disks), text on the ESP32s' (2.2) | [`htmlclass.zig`](../libs/datatypes/htmlclass.zig), [`textclass.zig`](../libs/datatypes/textclass.zig) |
 | html.datatype | HTML pages, by what their markup says | [`textclass.zig`](../libs/datatypes/textclass.zig) |
 
 What every format's class does the same way is in
