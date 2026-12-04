@@ -9430,4 +9430,60 @@ pub const LIBRARY_VERSION = 1;
 /// - A colour of fewer than four floats, as before (*V3D-only*).
 /// - `compile`, the hand-made path of a module without a pipeline,
 ///   refuses Component (*V3D-only*).
-pub const LIBRARY_REVISION = 290;
+/// 291: **Kept loops.** A loop nir_opt_loop_unroll leaves is a loop in
+/// the program, ntq_emit_uniform_loop's (nir_to_vir.c:4741-4757): its
+/// header's phis, the way back a branch to the header, each break a
+/// branch on all lanes of those dispatched (ntq_emit_uniform_if,
+/// :4381-4446; ntq_emit_uniform_jump, :4610-4614). Until 290 one was
+/// refused. Which loops are kept is *facet-wide*, process_loops'
+/// (nir_opt_loop_unroll.c:990): one the shader asks not to unroll
+/// (DontUnroll, :1024), one of no limiting terminator, whose count is a
+/// push constant's or a uniform buffer's, which nir_range_analysis has no
+/// case for (:1112-1114; try_find_limit, nir_loop_analyze.c:558-601),
+/// and one over the 16 trips or the cost check_unrolling_restrictions
+/// allows (:1116-1117), the walk read again from the start with it kept.
+/// - What the loop is: glslc's do-while (vtn's do_while, vtn_structured_
+///   cfg.c:1225-1236), a break in an arm, with an else either way round
+///   (opt_loop_terminator, nir_opt_loop.c:122-174; opt_if_simplification,
+///   nir_opt_if.c:741-782), a continue in an arm, a merge block glslc -O
+///   puts before the loop's last blocks, read where vtn's loop ends
+///   (structured_post_order_traversal, :275-283), and in a function, the
+///   inliner moving those blocks with the loop.
+/// - The header's phis a float each, of OpPhis and of the variables the
+///   loop stores, coalesced where they do not interfere and copied at the
+///   way in and the way back (resolve_parallel_copy, nir_from_ssa.c:
+///   718-906); the flags pushed again at the header (flags_temp, :4779);
+///   the TMU flushed at each block's end and before each jump (:4677-4689,
+///   :4658-4667).
+/// - A varying or a system value made once is made again where the walk
+///   is in no region of the first (`madeHere`), as ntq_emit_load_input
+///   makes a MOV of the varying at each load (:2960-2977): one first read
+///   in a loop's body, which a count of 0 passes over, is not read past
+///   the loop.
+/// Correction to 171: the same of a kept selection's arm. A varying or a
+/// system value first read in an arm and read again past the selection or
+/// in the other arm read the first arm's, which no lane had made where a
+/// branch passed over that arm: a vertex program's place loaded in each
+/// arm (glslc_outputs_kept_vert) is 69 instructions, not 67.
+/// Correction to 172: glslc_bounded and glslc_costly, refused since, are
+/// loops.
+/// Left out:
+/// - A divergent loop, and a break or a continue under the execute mask
+///   (ntq_emit_nonuniform_loop, :4694-4738; ntq_emit_jump) (*V3D-only*).
+/// - A loop in a loop or in a selection's arm, a return or a switch in a
+///   loop (nir_lower_returns; vtn's needs_nloop) (*facet-wide*).
+/// - A loop of a known trip count with a break besides its test, which
+///   complex_unroll unrolls (nir_opt_loop_unroll.c:337-463): refused as
+///   since 172 (*facet-wide*).
+/// - A value the breaks leave different (a phi past the loop), a header
+///   phi of bools, arrays and scratch in a kept loop (*facet-wide*).
+/// - A continue deeper than one if, a second, or in an else arm; a loop
+///   no break leaves or whose test is a constant; an if both of whose arms
+///   break, whose merge block glslc -O0 makes OpUnreachable, which the
+///   inliner refuses (*facet-wide*).
+/// - nir_opt_loop's peel_initial_break, merge_terminators and
+///   merge_break_continue, and nir_opt_gcm, on a kept loop
+///   (*facet-wide*).
+/// - `compile`, the hand-made path of a module without a pipeline, keeps
+///   no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 291;

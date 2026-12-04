@@ -122,6 +122,10 @@ const Node = struct {
     control: u32 = 0,
     yes: List = .empty,
     no: List = .empty,
+    /// `loop`: the words of its blocks past its merge block, where glslc
+    /// -O put that before them (`loopTail`; none: from == to).
+    tail_from: u32 = 0,
+    tail_to: u32 = 0,
     /// `loop`: its merge block's label. `store_result`: the value.
     /// `store_flag`: 1 for true, 0 for false. `code`: its block's label.
     /// `store_fall`: the label of the case it falls into.
@@ -590,7 +594,13 @@ fn literalAt(op: spirv.Op, k: usize) bool {
 }
 
 /// A return anywhere but in the function's last block, or an
-/// OpUnreachable.
+/// OpUnreachable. The last block is vtn's, of its structured walk, which
+/// visits a header's merge block before the rest of the construct and
+/// reverses that order, so reads the merge block past the loop
+/// (structured_post_order_traversal, vtn_structured_cfg.c:275-283): one
+/// glslc -O puts before the loop's last block, where a break alone goes
+/// to it, is the last where that loop's continue target ends the words
+/// (since 1.291).
 fn returnsEarly(m: *const Module, f: *const Function) bool {
     var last: u32 = 0;
     for (m.blocks.items) |b| if (b.at > f.at and b.at < f.end) {
@@ -599,14 +609,79 @@ fn returnsEarly(m: *const Module, f: *const Function) bool {
     for (m.blocks.items) |b| if (b.at > f.at and b.at < f.end) {
         switch (m.at(b.end).op) {
             .@"unreachable" => return true,
-            .returns, .return_value => if (b.at != last) return true,
+            .returns, .return_value => if (b.at != last and !endsLoopLast(m, f, b, last)) return true,
             else => {},
         }
     };
     return false;
 }
 
+/// Whether the block `b` is the merge block of a loop of `f` whose
+/// header is before it and whose continue target is the block at `last`,
+/// the last of the words: so every block after `b` is of that loop, and
+/// `b` follows them in vtn's walk (since 1.291).
+fn endsLoopLast(m: *const Module, f: *const Function, b: Block, last: u32) bool {
+    const label = m.words[b.at + 1];
+    const continued = m.words[last + 1];
+    for (m.blocks.items) |header| {
+        if (header.at <= f.at or header.at >= b.at or header.merge == none) continue;
+        const merge = m.at(header.merge);
+        if (merge.op != .loop_merge or merge.words.len < 3) continue;
+        if (merge.words[1] == label and merge.words[2] == continued) return true;
+    }
+    return false;
+}
+
 // --- the tree ----------------------------------------------------------------
+
+/// The words of a loop's blocks past its merge block: glslc -O puts the
+/// merge block, where a break alone goes to it, before the blocks after
+/// that break and the continue target. vtn reads them as the loop's,
+/// whatever their place (structured_post_order_traversal,
+/// vtn_structured_cfg.c:275-283), and so they go with the loop: the
+/// blocks from the merge block's end through the continue target's,
+/// where no block outside the loop branches to one of them, as no block
+/// of another construct can (since 1.291). None where the continue
+/// target is before the merge block.
+fn loopTail(m: *const Module, header: Block, after: Block, continue_label: u32) Error!struct { from: u32, to: u32 } {
+    const continued = m.blockOf(continue_label) orelse return Error.Branches;
+    if (continued.at < after.at) return .{ .from = 0, .to = 0 };
+    const from = after.end + @as(u32, @intCast(m.at(after.end).words.len));
+    const to = continued.end + @as(u32, @intCast(m.at(continued.end).words.len));
+    if (from >= m.words.len or m.at(from).op != .label) return Error.Branches;
+    for (m.blocks.items) |each| {
+        if ((each.at >= header.at and each.at < after.at) or (each.at >= from and each.at < to)) continue;
+        const terminator = m.at(each.end);
+        const operands = terminator.operands();
+        // An OpSwitch's default and the label of each (literal, label)
+        // pair: one word of literal, a selector of 32 bits.
+        var targets: [2]u32 = .{ none, none };
+        var rest: []const u32 = &.{};
+        switch (terminator.op) {
+            .branch => if (operands.len >= 1) {
+                targets[0] = operands[0];
+            },
+            .branch_conditional => if (operands.len >= 3) {
+                targets = .{ operands[1], operands[2] };
+            },
+            .switch_on => if (operands.len >= 2) {
+                targets[0] = operands[1];
+                rest = operands[2..];
+            },
+            else => {},
+        }
+        for (targets) |target| if (target != none and inTail(m, target, from, to)) return Error.Branches;
+        var k: usize = 1;
+        while (k < rest.len) : (k += 2) if (inTail(m, rest[k], from, to)) return Error.Branches;
+    }
+    return .{ .from = from, .to = to };
+}
+
+/// Whether the block `label` is in the words [from, to).
+fn inTail(m: *const Module, label: u32, from: u32, to: u32) bool {
+    const reached = m.blockOf(label) orelse return false;
+    return reached.at >= from and reached.at < to;
+}
 
 fn node(m: *Module, made: Node) Error!*Node {
     const at = try m.allocator.create(Node);
@@ -638,21 +713,28 @@ fn listOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: 
         past = b.at + 1;
         const here = next;
         if (b.merge != none and m.at(b.merge).op == .loop_merge) {
-            // A loop, read whole: its header up to its merge block. A
-            // return in it would be a break (lower_returns_in_loop).
-            const merge = m.at(b.merge).operands()[0];
+            // A loop, read whole: its header up to its merge block, and
+            // its tail past that. A return in it would be a break
+            // (lower_returns_in_loop).
+            const loop_merge = m.at(b.merge).operands();
+            if (loop_merge.len < 2) return Error.Branches;
+            const merge = loop_merge[0];
             const after = m.blockOf(merge) orelse return Error.Branches;
             if (after.at <= b.at or after.at >= stop_at) return Error.Branches;
-            var at = b.at;
-            while (at < after.at) {
-                const each = m.at(at);
-                switch (each.op) {
-                    .returns, .return_value, .@"unreachable", .switch_on => return Error.Branches,
-                    else => {},
+            const tail = try loopTail(m, b.*, after.*, loop_merge[1]);
+            if (tail.to > stop_at) return Error.Branches;
+            for ([_][2]u32{ .{ b.at, after.at }, .{ tail.from, tail.to } }) |range| {
+                var at = range[0];
+                while (at < range[1]) {
+                    const each = m.at(at);
+                    switch (each.op) {
+                        .returns, .return_value, .@"unreachable", .switch_on => return Error.Branches,
+                        else => {},
+                    }
+                    at += @intCast(each.words.len);
                 }
-                at += @intCast(each.words.len);
             }
-            try list.append(m.allocator, try node(m, .{ .kind = .loop, .from = b.at, .to = after.at, .value = merge }));
+            try list.append(m.allocator, try node(m, .{ .kind = .loop, .from = b.at, .to = after.at, .tail_from = tail.from, .tail_to = tail.to, .value = merge }));
             f.splits = true;
             next = merge;
             continue;
@@ -1254,6 +1336,7 @@ const Emit = struct {
             .loop => {
                 try e.put(&e.body, .branch, &.{instance.map(e.m, e.m.words[each.from + 1])});
                 try e.emitCode(instance, each.from, each.to, none);
+                if (each.tail_to > each.tail_from) try e.emitCode(instance, each.tail_from, each.tail_to, none);
                 try e.put(&e.body, .label, &.{instance.map(e.m, each.value)});
             },
             .ret => return Error.Branches,
