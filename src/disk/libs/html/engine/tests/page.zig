@@ -2748,3 +2748,114 @@ test "forms used: the caret drawn in the text field with the focus, a pixel wide
     _ = try laid.page.activate(q, r.x + 3 * seam.unit, r.y + seam.unit * 5);
     try testing.expectEqual(@as(u32, 0), laid.page.forms.caret);
 }
+
+fn isOpen(laid: *Laid, id: []const u8) bool {
+    return laid.page.top.has(byId(laid, id));
+}
+
+test "dialogs: one shown modal by commandfor, in the top layer above all, its backdrop over the viewport, the page under it inert, Tab kept in it, Escape closing it and the focus back" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } #d { width: 100px; height: 50px; padding: 0; border: 0 } #d::backdrop { background: rgb(255, 0, 0) } #over { position: relative; z-index: 99 }</style>
+        \\<button id=open commandfor=d command=show-modal>open</button><div id=over>over</div>
+        \\<dialog id=d><button id=inner>in</button><button id=close commandfor=d command=close>x</button></dialog>
+    , 400, 300);
+    defer laid.deinit();
+    const d = byId(&laid, "d");
+    try testing.expect(laid.page.nodeBox(d) == null);
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "open"));
+    try testing.expect(laid.page.top.isModal(d));
+    try testing.expect(tree.attribute(d, "open") != null);
+    try testing.expectEqual(byId(&laid, "inner"), laid.page.user.focus.?);
+    // In the middle of the viewport.
+    try expectRect(&laid, "d", .{ 150, 125, 100, 50 });
+    // Its backdrop drawn after what has the highest z-index.
+    var over_at: ?usize = null;
+    var backdrop_at: ?usize = null;
+    for (laid.page.display.items(), 0..) |item, i| {
+        if (item.kind == .text and item.box.node.?.parent == byId(&laid, "over")) over_at = i;
+        if (item.kind == .rect and item.colour == 0xFFFF0000) backdrop_at = i;
+    }
+    try testing.expect(backdrop_at.? > over_at.?);
+    // What is under it is found as the dialog's backdrop, and is inert.
+    try testing.expectEqual(d, laid.page.hit(10 * 64, 20 * 64).?.node);
+    try testing.expectEqual(html_api.HTMLACT_NONE, try pressOn(&laid, "over"));
+    try testing.expectEqual(byId(&laid, "inner"), laid.page.user.focus.?);
+    // Tab goes round what it holds.
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(byId(&laid, "close"), laid.page.user.focus.?);
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(byId(&laid, "inner"), laid.page.user.focus.?);
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.key(html_api.HTMLKEY_ESCAPE));
+    try testing.expect(!isOpen(&laid, "d"));
+    try testing.expect(tree.attribute(d, "open") == null);
+    try testing.expectEqual(byId(&laid, "open"), laid.page.user.focus.?);
+    try testing.expect(laid.page.nodeBox(d) == null);
+    // Shown again and closed by its button.
+    _ = try pressOn(&laid, "open");
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "close"));
+    try testing.expect(!isOpen(&laid, "d"));
+}
+
+test "dialogs: method=dialog closing it, closedby=any closing it on a press outside, closedby=none keeping it on Escape" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } dialog { width: 100px; height: 50px; padding: 0; border: 0 }</style>
+        \\<button id=o1 commandfor=d1 command=show-modal>1</button><button id=o2 commandfor=d2 command=show-modal>2</button>
+        \\<dialog id=d1 closedby=any><form method=dialog><button id=ok>ok</button></form></dialog>
+        \\<dialog id=d2 closedby=none><button id=rc commandfor=d2 command=request-close>x</button></dialog>
+    , 400, 300);
+    defer laid.deinit();
+    _ = try pressOn(&laid, "o1");
+    try testing.expect(isOpen(&laid, "d1"));
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "ok"));
+    try testing.expect(!isOpen(&laid, "d1"));
+    try testing.expectEqual(html_api.HTMLACT_NONE, laid.page.pending.action);
+    _ = try pressOn(&laid, "o1");
+    // On its backdrop, outside its box.
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.activate(byId(&laid, "d1"), 2 * 64, 2 * 64));
+    try testing.expect(!isOpen(&laid, "d1"));
+    _ = try pressOn(&laid, "o2");
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.key(html_api.HTMLKEY_ESCAPE));
+    try testing.expect(isOpen(&laid, "d2"));
+    // Nor a press outside.
+    _ = try laid.page.activate(byId(&laid, "d2"), 2 * 64, 2 * 64);
+    try testing.expect(isOpen(&laid, "d2"));
+    _ = try pressOn(&laid, "rc");
+    try testing.expect(!isOpen(&laid, "d2"));
+}
+
+test "popovers: shown and hidden by popovertarget, one shown from another kept, the others light dismissed, a manual one staying, Escape hiding the last" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } [popover] { margin: 0; inset: auto; top: 200px; left: 0 }</style>
+        \\<button id=b1 popovertarget=p1>1</button><button id=b2 popovertarget=p2>2</button><button id=bm popovertarget=m popovertargetaction=show>m</button>
+        \\<div id=p1 popover><button id=b3 popovertarget=p3>3</button></div>
+        \\<div id=p2 popover>two</div><div id=p3 popover>three</div><div id=m popover=manual>m</div>
+        \\<p id=out>outside</p>
+    , 400, 300);
+    defer laid.deinit();
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try pressOn(&laid, "b1"));
+    try testing.expect(isOpen(&laid, "p1"));
+    try testing.expect(laid.page.nodeBox(byId(&laid, "p1")) != null);
+    // One shown from inside it: both open.
+    _ = try pressOn(&laid, "b3");
+    try testing.expect(isOpen(&laid, "p1") and isOpen(&laid, "p3"));
+    // Another: those two hidden.
+    _ = try pressOn(&laid, "b2");
+    try testing.expect(!isOpen(&laid, "p1") and !isOpen(&laid, "p3") and isOpen(&laid, "p2"));
+    // A press outside hides it; a manual one shown stays.
+    _ = try pressOn(&laid, "bm");
+    try testing.expect(!isOpen(&laid, "p2") and isOpen(&laid, "m"));
+    _ = try pressOn(&laid, "out");
+    try testing.expect(isOpen(&laid, "m"));
+    try testing.expectEqual(html_api.HTMLACT_NONE, try laid.page.key(html_api.HTMLKEY_ESCAPE));
+    // Its button toggles it.
+    _ = try pressOn(&laid, "b1");
+    try testing.expect(isOpen(&laid, "p1"));
+    _ = try pressOn(&laid, "b1");
+    try testing.expect(!isOpen(&laid, "p1"));
+    _ = try pressOn(&laid, "b1");
+    try testing.expectEqual(html_api.HTMLACT_CHANGED, try laid.page.key(html_api.HTMLKEY_ESCAPE));
+    try testing.expect(!isOpen(&laid, "p1") and isOpen(&laid, "m"));
+}

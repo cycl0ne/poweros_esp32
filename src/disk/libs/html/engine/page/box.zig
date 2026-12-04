@@ -152,7 +152,11 @@ pub const Flags = packed struct(u32) {
     /// A field's inner block (`fields.zig`): anonymous, but with paddings
     /// of its own, which its style holds - a select's room for its arrow.
     field_inner: bool = false,
-    _: u13 = 0,
+    /// In the page's top layer (`top.zig`): a modal dialog, a popover
+    /// showing or the `::backdrop` of one, a child of the root's box,
+    /// drawn above all else in the order shown.
+    top_layer: bool = false,
+    _: u12 = 0,
 };
 
 /// A box out of the flow (CSS 2's 9.3, 9.5 and 9.6): floated to a side

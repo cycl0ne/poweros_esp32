@@ -95,7 +95,23 @@ else to the nearest element it is in that takes it, else nowhere;
   `:user-invalid` or `:user-valid`. A form with `method=dialog`
   closes the dialog it is in instead;
 - a reset button gives its form's fields their first values back;
+- a button with `commandfor` does its `command` to the element it
+  names - `show-modal`, `close` or `request-close` to a `<dialog>`,
+  `toggle-popover`, `show-popover` or `hide-popover` to a popover -,
+  one with `popovertarget` its `popovertargetaction`;
 - a link is followed.
+
+A modal dialog and a popover showing are in the page's top layer:
+laid out against the viewport and drawn above all the page, in the
+order shown, each over its `::backdrop`; `:modal` and
+`:popover-open` match them. A modal dialog gets the focus as shown -
+what in it says `autofocus`, else the first that takes it - and
+gives it back as it closes; the page under it is inert: a press
+there does nothing, Tab keeps to it. A press outside the `auto`
+popovers hides them - but the one it is in, or whose button it is
+on, and those that one was shown from -, and closes a modal dialog
+that says `closedby=any`; showing an `auto` popover hides the others
+but those it is in.
 
 Where the page changed it is styled and laid out again, and `damage`
 is the whole page.
@@ -117,9 +133,8 @@ What `FormSubmission` gives stays the page's until the next
 A file field's `multiple` and `accept` say how many files, and of
 what kind, the program asks for (`GetHTMLAttribute`). Without the
 memory to lay the page out again, it has nothing to draw until the
-next `LayoutPage`, and the answer is `HTMLACT_CHANGED`. Dialogs and
-popovers opened by buttons, and a select's list opened, are not yet
-done.
+next `LayoutPage`, and the answer is `HTMLACT_CHANGED`. A select's
+list opened is not yet done.
 
 **BUGS**
 
@@ -1657,6 +1672,9 @@ or to go back.
 - On a link, Enter follows it.
 - The arrows go round a radio button's group, choosing as they go,
   step a range, and choose a select's next option or the one before.
+- Escape hides the `auto` popover shown last, or closes the modal
+  dialog shown last, unless it says `closedby=none`; a `manual`
+  popover stays.
 
 Where the page changed it is styled and laid out again, and `damage`
 is the whole page.
@@ -1675,8 +1693,8 @@ As for `ActivateNode`.
 **NOTES**
 
 A program gives the page the keys a window gets while the page has
-a focus, and keeps those it answers `HTMLACT_NONE` for. Escape does
-nothing yet; it will close dialogs and popovers.
+a focus, and keeps those it answers `HTMLACT_NONE` for - Escape with
+nothing to close among them.
 
 **BUGS**
 

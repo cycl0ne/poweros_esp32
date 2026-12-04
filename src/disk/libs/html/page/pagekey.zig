@@ -49,6 +49,9 @@ const _page = @import("_page.zig");
 /// - On a link, Enter follows it.
 /// - The arrows go round a radio button's group, choosing as they go,
 ///   step a range, and choose a select's next option or the one before.
+/// - Escape hides the `auto` popover shown last, or closes the modal
+///   dialog shown last, unless it says `closedby=none`; a `manual`
+///   popover stays.
 ///
 /// Where the page changed it is styled and laid out again, and `damage`
 /// is the whole page.
@@ -64,8 +67,8 @@ const _page = @import("_page.zig");
 ///
 /// NOTES:
 /// A program gives the page the keys a window gets while the page has
-/// a focus, and keeps those it answers `HTMLACT_NONE` for. Escape does
-/// nothing yet; it will close dialogs and popovers.
+/// a focus, and keeps those it answers `HTMLACT_NONE` for - Escape with
+/// nothing to close among them.
 ///
 /// BUGS:
 /// None known.

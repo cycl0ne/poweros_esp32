@@ -75,6 +75,15 @@ const pictures_mod = @import("pictures.zig");
 const inline_svg = @import("inline_svg.zig");
 const fields = @import("fields.zig");
 const forms_mod = @import("forms.zig");
+const top_mod = @import("top.zig");
+
+/// A box of the top layer, kept until the root's box takes it, last:
+/// its `::backdrop` before it, those of the layer in the order shown.
+const TopBox = struct {
+    box: *Box,
+    backdrop: ?*Box,
+    order: usize,
+};
 const unicode = @import("sdk").utility.unicode;
 const utf8 = @import("sdk").utility.utf8;
 
@@ -192,6 +201,10 @@ pub const Builder = struct {
     /// What was done to the page's fields; none, and they are as the
     /// page was read.
     forms: ?*const forms_mod.Forms = null,
+    /// The page's top layer: the elements whose boxes go to the root's,
+    /// last, each after its `::backdrop` (`tops`).
+    top: ?*const top_mod.TopLayer = null,
+    tops: List(TopBox) = .{},
     /// The elements the cascade has entered and not left: the open ones,
     /// and one being entered or left.
     entered: usize = 0,
@@ -219,6 +232,7 @@ pub const Builder = struct {
         b.counters.deinit();
         for (b.waiting.items()) |item| b.memory.free(counters_mod.Counter, item.counters);
         b.waiting.deinit(b.memory);
+        b.tops.deinit(b.memory);
     }
 
     /// The tree under `top` - a document's node - styled and made into
@@ -485,13 +499,16 @@ pub const Builder = struct {
             const parent_style: ?*const css.Style = if (parent) |p| p.style else null;
             placeOutOfFlow(box, style, parent_style, !to_viewport);
             if (made.? != box) layerFlags(made.?, style, false, true);
-            if (parent) |p| {
+            const top_order: ?usize = if (parent != null) (if (b.top) |t| t.indexOf(node) else null) else null;
+            if (top_order) |order| {
+                try b.toTopLayer(box, node, order);
+            } else if (parent) |p| {
                 // A details's first summary before its content.
                 if (p.content != null and p.summary == node) {
                     p.box.?.insertBefore(box, p.content.?);
                 } else try b.attach(p.into, box);
             } else b.root = box;
-            if (parent != null) try b.placed(box);
+            if (parent != null and top_order == null) try b.placed(box);
         }
         // Its children are walked only where they make boxes: not those
         // of a replaced element, a `<br>`, an SVG or MathML root here,
@@ -788,6 +805,10 @@ pub const Builder = struct {
         b.counters.leave(top.depth);
         if (top.box) |box| {
             b.box_depth -= if (box.part == .table) 2 else 1;
+            // The top layer last in the root's box.
+            if (b.open.len == 0) {
+                if (b.root) |root| try b.attachTops(root);
+            }
             if (box.kind == .block or box.kind == .inline_block) {
                 try b.finish(box);
                 if (box.part == .table) try b.finish(box.parent.?);
@@ -795,6 +816,53 @@ pub const Builder = struct {
                 try b.wrapTables(box, .inline_block);
             }
         }
+    }
+
+    /// A box of the top layer (`top.zig`) kept for the root's box, not
+    /// put where its element is: out of the flow whatever its `position`
+    /// - against the page where it is not `fixed` -, a stacking context
+    /// of its own; its `::backdrop` made before it, `fixed` over the
+    /// viewport (CSS Position 4's 3.1).
+    fn toTopLayer(b: *Builder, box: *Box, node: *const Node, order: usize) Error!void {
+        if (!box.out.absolutely()) {
+            box.out = .absolute;
+            box.flags.flow_root = true;
+            if (box.kind == .inline_block or box.kind == .@"inline") box.kind = .block;
+        }
+        box.flags.positioned = true;
+        box.flags.stacking = true;
+        box.flags.top_layer = true;
+        var backdrop: ?*Box = null;
+        const s = b.styler;
+        if (s.vtable.stylePseudo(s.context, b.cascade, .backdrop)) |st| {
+            if (st.box.display.box != .none) {
+                const d = try b.newBox(.block, node, st);
+                d.pseudo = .backdrop;
+                placeOutOfFlow(d, st, box.style, true);
+                if (!d.out.absolutely()) d.out = .fixed;
+                d.flags.flow_root = true;
+                d.flags.positioned = true;
+                d.flags.stacking = true;
+                d.flags.top_layer = true;
+                backdrop = d;
+            }
+        }
+        try b.tops.append(b.memory, .{ .box = box, .backdrop = backdrop, .order = order });
+    }
+
+    /// The top layer's boxes put last into the root's, in the order they
+    /// were shown.
+    fn attachTops(b: *Builder, root: *Box) Error!void {
+        std.sort.insertion(TopBox, b.tops.items(), {}, struct {
+            fn less(_: void, x: TopBox, y: TopBox) bool {
+                return x.order < y.order;
+            }
+        }.less);
+        for (b.tops.items()) |t| {
+            if (t.backdrop) |d| root.append(d);
+            root.append(t.box);
+        }
+        b.tops.clear();
     }
 
     /// An `<img>`'s picture, the one its `srcset` and `src` and the

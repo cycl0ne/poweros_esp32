@@ -41,6 +41,7 @@ const paint = @import("paint.zig");
 const fx_mod = @import("fx.zig");
 const forms_mod = @import("forms.zig");
 const submit_mod = @import("submit.zig");
+const top_mod = @import("top.zig");
 const act = @import("act.zig");
 const look = @import("look.zig");
 const line = @import("line.zig");
@@ -137,6 +138,8 @@ pub const Page = struct {
     /// What the last press or key left for the program: a form to send,
     /// a link to follow, a file field that wants files.
     pending: submit_mod.Pending = .{},
+    /// Its top layer: the modal dialogs and popovers showing.
+    top: top_mod.TopLayer = .{},
     /// The viewport it was last laid out for, in pixels; null before
     /// the first time.
     viewport: ?[2]u32 = null,
@@ -186,6 +189,7 @@ pub const Page = struct {
         page.kept.deinit(page.memory);
         page.forms.deinit();
         page.pending.deinit(page.memory);
+        page.top.deinit(page.memory);
         page.boxes.deinit();
         page.results.deinit();
         page.pictures.deinit();
@@ -306,6 +310,8 @@ pub const Page = struct {
         b.describer.user = page.user;
         b.describer.forms = &page.forms;
         b.forms = &page.forms;
+        b.describer.top = &page.top;
+        b.top = &page.top;
         page.pictures.base = page.base;
         b.pictures = &page.pictures;
         page.root = try b.build(page.document.node);
@@ -941,6 +947,8 @@ const Finder = struct {
 fn elementOf(box: *const Box) ?*const Node {
     var at: ?*const Box = box;
     while (at) |b| : (at = b.parent) {
+        // A `::backdrop` is its element's, which it is not in.
+        if (b.pseudo == .backdrop) return b.node;
         if (!b.flags.anonymous and b.pseudo == .none) {
             if (b.node) |n| {
                 if (n.kind == tree.ELEMENT) return n;

@@ -10,11 +10,21 @@
 //! marked with the arrows, Home and End, Enter sending the form a field
 //! is in (§4.10.21.2's implicit submission).
 //!
+//! Dialogs and popovers (HTML's §4.11.4, §6.12) are shown and hidden by
+//! the buttons that name them - `commandfor` with `command`
+//! (`show-modal`, `close`, `request-close`, `toggle-popover`,
+//! `show-popover`, `hide-popover`), `popovertarget` with
+//! `popovertargetaction` -, a form of `method=dialog`, Escape (the one
+//! shown last that a close request closes) and a press outside them
+//! (light dismiss: `auto` popovers, a dialog `closedby=any`). A modal
+//! dialog leaves the page under it inert - no press, no Tab -, gets the
+//! focus as shown and gives it back as it goes.
+//!
 //! The page is styled and laid out again where anything changed.
 //!
-//! Not yet: dialogs and popovers (`command`, `popovertarget`), a
-//! select's list opened, a field's text scrolled to keep its caret in
-//! sight, a caret on an empty line of a text field of lines.
+//! Not yet: a select's list opened, a field's text scrolled to keep its
+//! caret in sight, a caret on an empty line of a text field of lines,
+//! a hint popover kept apart from auto ones.
 
 const std = @import("std");
 const mem = std.mem;
@@ -29,6 +39,7 @@ const fields = @import("fields.zig");
 const submit = @import("submit.zig");
 const line = @import("line.zig");
 const seam = @import("seam.zig");
+const top_mod = @import("top.zig");
 
 const Page = page_mod.Page;
 const Node = tree.Node;
@@ -58,12 +69,24 @@ pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
     if (start) |s| if (s.kind != tree.ELEMENT) {
         start = s.parent;
     };
+    // A press on the backdrop of an element of the top layer - outside
+    // its box - is on nothing of it.
+    if (start) |s| if (page.top.has(s) and !within(page, s, x, y)) {
+        start = null;
+    };
+    var changed = try lightDismiss(page, start);
+    // Under a modal dialog the page is inert: a press there does nothing
+    // more.
+    if (start) |s| if (inert(page, s)) {
+        start = null;
+    };
+    if (start == null and page.top.topModal() != null) return finish(page, changed, NONE);
     const t = if (start) |s| targetOf(s) else Target{ .kind = .none };
-    if (t.kind == .disabled) return NONE;
+    if (t.kind == .disabled) return finish(page, changed, NONE);
     // The focus: the field a label is for, else the nearest that takes
     // it, else none.
     const focus_to: ?*const Node = if (t.labelled) t.node else if (start) |s| focusableAncestor(s) else null;
-    var changed = try setFocus(page, focus_to, false);
+    if (try setFocus(page, focus_to, false)) changed = true;
     var answer: u32 = NONE;
     switch (t.kind) {
         .none, .disabled => {},
@@ -149,15 +172,17 @@ fn press(page: *Page, node: *const Node, x: i32, y: i32, labelled: bool) Error!P
 }
 
 /// A button pressed: a submit button sends its form, a reset button
-/// resets it.
+/// resets it; any other - and one with no form - does what its
+/// `commandfor` or `popovertarget` says.
 fn pressButton(page: *Page, node: *const Node, kind: []const u8, x: i32, y: i32) Error!Pressed {
-    const form = forms_mod.formOwner(node) orelse return .{};
-    if (std.ascii.eqlIgnoreCase(kind, "reset")) {
-        page.forms.reset(form);
-        return .{ .changed = true };
+    if (forms_mod.formOwner(node)) |form| {
+        if (std.ascii.eqlIgnoreCase(kind, "reset")) {
+            page.forms.reset(form);
+            return .{ .changed = true };
+        }
+        if (std.ascii.eqlIgnoreCase(kind, "submit")) return sendForm(page, form, node, x, y);
     }
-    if (!std.ascii.eqlIgnoreCase(kind, "submit")) return .{};
-    return sendForm(page, form, node, x, y);
+    return .{ .changed = try invoke(page, node) };
 }
 
 /// A form sent by `submitter`: its fields checked first where neither
@@ -177,10 +202,7 @@ fn sendForm(page: *Page, form: *const Node, submitter: ?*const Node, x: i32, y: 
         // `method=dialog`: the dialog it is in closed.
         var at = form.parent;
         while (at) |a| : (at = a.parent) {
-            if (isHtml(a, .dialog)) {
-                if (tree.attribute(a, "open") != null) dom.removeAttribute(@constCast(a), "open");
-                return .{ .changed = true };
-            }
+            if (isHtml(a, .dialog)) return .{ .changed = try closeDialog(page, a) };
         }
         return .{};
     }
@@ -318,11 +340,16 @@ fn selectOf(option: *const Node) ?*const Node {
     return null;
 }
 
-/// A `<button>`'s type: `submit`, `reset` or `button`.
+/// A `<button>`'s type: `submit`, `reset` or `button`; with none, or
+/// none it knows, `button` where it names a `commandfor` or a `command`,
+/// else `submit` (its Auto state).
 fn buttonType(node: *const Node) []const u8 {
-    const t = tree.attributeValue(node, "type") orelse return "submit";
-    if (std.ascii.eqlIgnoreCase(t, "reset")) return "reset";
-    if (std.ascii.eqlIgnoreCase(t, "button")) return "button";
+    if (tree.attributeValue(node, "type")) |t| {
+        if (std.ascii.eqlIgnoreCase(t, "submit")) return "submit";
+        if (std.ascii.eqlIgnoreCase(t, "reset")) return "reset";
+        if (std.ascii.eqlIgnoreCase(t, "button")) return "button";
+    }
+    if (tree.attribute(node, "commandfor") != null or tree.attribute(node, "command") != null) return "button";
     return "submit";
 }
 
@@ -391,11 +418,13 @@ fn tabOrder(page: *Page, out: *List(*const Node)) Error!void {
     var all: List(Ranked) = .{};
     defer all.deinit(page.memory);
     const root = page.document.node;
+    const modal = page.top.topModal();
     var at = root.first;
     while (at) |n| : (at = tree.nextInTree(n, root)) {
         if (!focusable(n)) continue;
         const index = tabIndex(n) orelse 0;
         if (index < 0) continue;
+        if (modal) |m| if (!page.top.holds(m, n)) continue;
         if (page.nodeBox(n) == null) continue;
         try all.append(page.memory, .{ .node = n, .rank = if (index > 0) index else std.math.maxInt(i32) });
     }
@@ -433,6 +462,10 @@ pub fn key(page: *Page, k: u32) Error!u32 {
     const shift = k & sdk_html.HTMLKEYF_SHIFT != 0;
     const control_held = k & sdk_html.HTMLKEYF_CONTROL != 0;
     if (code == sdk_html.HTMLKEY_TAB) return finish(page, try moveFocus(page, shift), NONE);
+    if (code == sdk_html.HTMLKEY_ESCAPE) {
+        const closed = try closeRequest(page);
+        return if (closed) finish(page, true, NONE) else NONE;
+    }
     const focus = page.user.focus orelse return NONE;
     if (states.of(focus).disabled and isControl(focus)) return NONE;
     if (isTextField(focus) or isHtml(focus, .textarea)) {
@@ -896,4 +929,263 @@ pub fn setFieldValue(page: *Page, node: *const Node, value: []const u8) Error!bo
     }
     _ = try finish(page, true, NONE);
     return true;
+}
+
+// --- dialogs and popovers -------------------------------------------------------------
+
+/// Whether (`x`, `y`) is in the border box of `node`.
+fn within(page: *Page, node: *const Node, x: i32, y: i32) bool {
+    const r = page.nodeBox(node) orelse return false;
+    return x >= r.x and x < r.x + r.width and y >= r.y and y < r.y + r.height;
+}
+
+/// Whether a modal dialog leaves `node` inert: it is outside the one
+/// shown last and all of the top layer above that.
+fn inert(page: *Page, node: *const Node) bool {
+    const m = page.top.topModal() orelse return false;
+    return !page.top.holds(m, node);
+}
+
+/// What a `popover` attribute makes an element: an `auto` popover - a
+/// `hint` one too -, a `manual` one - for a value it does not know as
+/// well -; none without one.
+fn popoverKind(node: *const Node) ?top_mod.Kind {
+    if (node.kind != tree.ELEMENT or node.space != tree.NS_HTML) return null;
+    const v = tree.attributeValue(node, "popover") orelse return null;
+    if (v.len == 0 or std.ascii.eqlIgnoreCase(v, "auto") or std.ascii.eqlIgnoreCase(v, "hint")) return .popover_auto;
+    return .popover_manual;
+}
+
+/// What a button with `commandfor` or `popovertarget` does to the
+/// element it names (HTML's command steps and popover target attribute
+/// activation behavior). Whether that changed anything.
+fn invoke(page: *Page, button: *const Node) Error!bool {
+    const root = tree.rootOf(button);
+    if (tree.attributeValue(button, "commandfor")) |id| {
+        const target = tree.findId(root, id) orelse return false;
+        const command = tree.attributeValue(button, "command") orelse return false;
+        const eql = std.ascii.eqlIgnoreCase;
+        if (popoverKind(target) != null) {
+            if (eql(command, "toggle-popover")) return togglePopover(page, target, button, null);
+            if (eql(command, "show-popover")) return togglePopover(page, target, button, true);
+            if (eql(command, "hide-popover")) return togglePopover(page, target, button, false);
+        }
+        if (isHtml(target, .dialog)) {
+            if (eql(command, "show-modal")) return showModal(page, target, button);
+            if (eql(command, "close") or eql(command, "request-close")) return closeDialog(page, target);
+        }
+        return false;
+    }
+    const id = tree.attributeValue(button, "popovertarget") orelse return false;
+    const target = tree.findId(root, id) orelse return false;
+    if (popoverKind(target) == null) return false;
+    const action = tree.attributeValue(button, "popovertargetaction") orelse "toggle";
+    const show: ?bool = if (std.ascii.eqlIgnoreCase(action, "show")) true else if (std.ascii.eqlIgnoreCase(action, "hide")) false else null;
+    return togglePopover(page, target, button, show);
+}
+
+/// A popover shown (`show` true), hidden (false) or the other of the
+/// two (null).
+fn togglePopover(page: *Page, popover: *const Node, invoker: ?*const Node, show: ?bool) Error!bool {
+    const showing = page.top.isPopoverOpen(popover);
+    const want = show orelse !showing;
+    if (want == showing) return false;
+    if (want) return showPopover(page, popover, invoker);
+    return hidePopover(page, popover);
+}
+
+/// The last `auto` popover of the top layer that holds `node` or the
+/// button `invoker` - what a popover shown for them stays open in -;
+/// none.
+fn popoverAncestor(page: *Page, node: *const Node, invoker: ?*const Node) ?usize {
+    const all = page.top.items();
+    var i = all.len;
+    while (i > 0) {
+        i -= 1;
+        const e = all[i];
+        if (e.kind != .popover_auto or e.node == node) continue;
+        if (tree.isInclusiveAncestor(e.node, node)) return i;
+        if (invoker) |b| if (tree.isInclusiveAncestor(e.node, b)) return i;
+    }
+    return null;
+}
+
+/// The `auto` popovers shown after the one at `until` hidden, the last
+/// first; all of them for none.
+fn hideAutoPopoversAbove(page: *Page, until: ?usize) Error!bool {
+    var changed = false;
+    while (true) {
+        const all = page.top.items();
+        var i = all.len;
+        const lowest: usize = if (until) |u| u + 1 else 0;
+        var found: ?*const Node = null;
+        while (i > lowest) {
+            i -= 1;
+            if (all[i].kind == .popover_auto) {
+                found = all[i].node;
+                break;
+            }
+        }
+        const node = found orelse return changed;
+        if (try hideOne(page, node)) changed = true;
+    }
+}
+
+fn showPopover(page: *Page, popover: *const Node, invoker: ?*const Node) Error!bool {
+    const kind = popoverKind(popover) orelse return false;
+    // A dialog shown modal or open is no popover to show.
+    if (isHtml(popover, .dialog) and tree.attribute(popover, "open") != null) return false;
+    if (kind == .popover_auto) _ = try hideAutoPopoversAbove(page, popoverAncestor(page, popover, invoker));
+    try page.top.add(page.memory, .{ .node = popover, .kind = kind, .invoker = invoker, .focus_before = page.user.focus });
+    // The focus to what in it says `autofocus`.
+    if (autofocusIn(popover)) |f| _ = try setFocus(page, f, true);
+    return true;
+}
+
+/// A popover hidden, and the `auto` ones shown after it: the focus back
+/// where it was before where it was in it.
+fn hidePopover(page: *Page, popover: *const Node) Error!bool {
+    const i = page.top.indexOf(popover) orelse return false;
+    if (page.top.items()[i].kind == .popover_auto) _ = try hideAutoPopoversAbove(page, i);
+    return hideOne(page, popover);
+}
+
+fn hideOne(page: *Page, node: *const Node) Error!bool {
+    const e = page.top.remove(node) orelse return false;
+    if (page.user.focus) |f| if (tree.isInclusiveAncestor(node, f)) {
+        _ = try setFocus(page, e.focus_before, true);
+    };
+    return true;
+}
+
+/// A dialog shown modal (`show-modal`): `open`, in the top layer, the
+/// popovers it is not in hidden, the focus in it - to what says
+/// `autofocus`, else the first that takes it, else the dialog.
+fn showModal(page: *Page, dialog: *const Node, invoker: ?*const Node) Error!bool {
+    if (tree.attribute(dialog, "open") != null) return false;
+    if (page.top.isPopoverOpen(dialog)) return false;
+    _ = dom.setAttribute(tree.Doc.of(page.document), @constCast(dialog), "open", "");
+    _ = try hideAutoPopoversAbove(page, popoverAncestor(page, dialog, null));
+    try page.top.add(page.memory, .{ .node = dialog, .kind = .modal, .invoker = invoker, .focus_before = page.user.focus });
+    const to = autofocusIn(dialog) orelse firstFocusableIn(dialog) orelse dialog;
+    _ = try setFocus(page, to, true);
+    return true;
+}
+
+/// A dialog closed: no longer `open`, out of the top layer, the focus
+/// back where it was before it was shown modal.
+fn closeDialog(page: *Page, dialog: *const Node) Error!bool {
+    if (tree.attribute(dialog, "open") == null) return false;
+    dom.removeAttribute(@constCast(dialog), "open");
+    if (page.top.remove(dialog)) |e| {
+        if (e.kind == .modal or (page.user.focus != null and tree.isInclusiveAncestor(dialog, page.user.focus.?))) {
+            _ = try setFocus(page, e.focus_before, true);
+        }
+    } else if (page.user.focus) |f| if (tree.isInclusiveAncestor(dialog, f)) {
+        _ = try setFocus(page, null, true);
+    };
+    return true;
+}
+
+/// A dialog's `closedby`: `any` (a press outside closes it too),
+/// `closerequest` (Escape does), `none`; for none it knows, a modal's is
+/// `closerequest`, any other's `none`.
+const ClosedBy = enum { any, close_request, none };
+
+fn closedBy(dialog: *const Node, modal: bool) ClosedBy {
+    if (tree.attributeValue(dialog, "closedby")) |v| {
+        if (std.ascii.eqlIgnoreCase(v, "any")) return .any;
+        if (std.ascii.eqlIgnoreCase(v, "closerequest")) return .close_request;
+        if (std.ascii.eqlIgnoreCase(v, "none")) return .none;
+    }
+    return if (modal) .close_request else .none;
+}
+
+/// Escape (a close request): the last of the top layer that one closes -
+/// an `auto` popover, a modal dialog but one `closedby=none` - closed.
+fn closeRequest(page: *Page) Error!bool {
+    const all = page.top.items();
+    var i = all.len;
+    while (i > 0) {
+        i -= 1;
+        const e = all[i];
+        switch (e.kind) {
+            .popover_manual => continue,
+            .popover_auto => return hidePopover(page, e.node),
+            .modal => {
+                if (closedBy(e.node, true) == .none) return false;
+                return closeDialog(page, e.node);
+            },
+        }
+    }
+    return false;
+}
+
+/// A press at `start` (none: on nothing) light dismisses what of the
+/// top layer it is outside: the `auto` popovers shown after the last it
+/// is in - or in the button that showed it, or one that names it -, a
+/// modal dialog `closedby=any` shown last.
+fn lightDismiss(page: *Page, start: ?*const Node) Error!bool {
+    var changed = false;
+    const all = page.top.items();
+    if (all.len > 0) {
+        const e = all[all.len - 1];
+        if (e.kind == .modal and closedBy(e.node, true) == .any) {
+            const inside = if (start) |s| tree.isInclusiveAncestor(e.node, s) else false;
+            if (!inside) changed = try closeDialog(page, e.node);
+        }
+    }
+    var until: ?usize = null;
+    if (start) |s| {
+        const now = page.top.items();
+        var i = now.len;
+        while (i > 0) {
+            i -= 1;
+            const e = now[i];
+            if (e.kind != .popover_auto) continue;
+            const named = if (invokerOf(s)) |b| namedPopover(b) == e.node else false;
+            const in_it = named or tree.isInclusiveAncestor(e.node, s) or (e.invoker != null and tree.isInclusiveAncestor(e.invoker.?, s));
+            if (in_it) {
+                until = i;
+                break;
+            }
+        }
+    }
+    if (try hideAutoPopoversAbove(page, until)) changed = true;
+    return changed;
+}
+
+/// The button a press at `node` is on; none.
+fn invokerOf(node: *const Node) ?*const Node {
+    var at: ?*const Node = node;
+    while (at) |a| : (at = a.parent) {
+        if (isHtml(a, .button) or isHtml(a, .input)) return a;
+    }
+    return null;
+}
+
+/// The popover a button names by `popovertarget` or `commandfor`; none.
+fn namedPopover(button: *const Node) ?*const Node {
+    const id = tree.attributeValue(button, "commandfor") orelse tree.attributeValue(button, "popovertarget") orelse return null;
+    const target = tree.findId(tree.rootOf(button), id) orelse return null;
+    return if (popoverKind(target) != null) target else null;
+}
+
+/// The first element in `root` - itself among them - that says
+/// `autofocus` and takes the focus.
+fn autofocusIn(root: *const Node) ?*const Node {
+    if (tree.attribute(root, "autofocus") != null and focusable(root)) return root;
+    var at = root.first;
+    while (at) |n| : (at = tree.nextInTree(n, root)) {
+        if (n.kind == tree.ELEMENT and tree.attribute(n, "autofocus") != null and focusable(n)) return n;
+    }
+    return null;
+}
+
+fn firstFocusableIn(root: *const Node) ?*const Node {
+    var at = root.first;
+    while (at) |n| : (at = tree.nextInTree(n, root)) {
+        if (focusable(n) and (tabIndex(n) orelse 0) >= 0) return n;
+    }
+    return null;
 }

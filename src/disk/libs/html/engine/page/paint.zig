@@ -2004,7 +2004,7 @@ pub const Painter = struct {
                     .y = cy,
                     .lines_of = if (inline_) container else null,
                     .chain = chain,
-                    .z = if (c.flags.stacking and !c.style.layout.z_index_auto and (c.flags.positioned or isItem(c))) c.style.layout.z_index else 0,
+                    .z = if (c.flags.top_layer) std.math.maxInt(i32) else if (c.flags.stacking and !c.style.layout.z_index_auto and (c.flags.positioned or isItem(c))) c.style.layout.z_index else 0,
                     .order = out.len,
                 });
                 if (c.flags.stacking) continue;

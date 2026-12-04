@@ -14,6 +14,7 @@ const List = memory_mod.List;
 const tree = @import("tree.zig");
 const states = @import("states.zig");
 const forms_mod = @import("page/forms.zig");
+const top_mod = @import("page/top.zig");
 
 const Node = tree.Node;
 
@@ -185,6 +186,9 @@ pub const Describer = struct {
     /// What was done to a page's fields: their checkedness, options,
     /// values and validity; none, and they are as the page was read.
     forms: ?*const forms_mod.Forms = null,
+    /// The page's top layer: its modal dialogs (`:modal`) and its
+    /// popovers showing (`:popover-open`); none.
+    top: ?*const top_mod.TopLayer = null,
     /// Room for a field's value as its states are found.
     scratch: List(u8) = .{},
     bytes: List(u8) = .{},
@@ -203,6 +207,10 @@ pub const Describer = struct {
     fn stateOf(d: *Describer, node: *const Node) Error!css.ElementState {
         var state = states.of(node);
         if (node.kind == tree.ELEMENT) try forms_mod.adjust(d.forms, node, &state, &d.scratch, d.memory);
+        if (d.top) |t| {
+            state.modal = t.isModal(node);
+            state.popover_open = t.isPopoverOpen(node);
+        }
         const u = d.user;
         if (u.hover) |n| state.hover = tree.isInclusiveAncestor(node, n);
         if (u.active) |n| state.active = tree.isInclusiveAncestor(node, n);
