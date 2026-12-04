@@ -2317,6 +2317,45 @@ fn expectMatrix(got: ?vector.Matrix, expected: [6]f32) !void {
     }
 }
 
+test "text stroked: a stroke item beside its text, after it or under it as paint-order says, in its colour and width; its shadow stroked too" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><body style="margin: 0; color: #000">
+        \\<p style="-webkit-text-stroke: 2px #0000ff">a</p>
+        \\<p style="-webkit-text-stroke: 1.5px; paint-order: stroke fill; -webkit-text-fill-color: #00ff00">b</p>
+        \\<p style="-webkit-text-stroke: 1px #ff0000; text-shadow: 1px 1px #808080">c</p>
+        \\<p>d</p>
+    , 400, 300);
+    defer laid.deinit();
+    var kinds: [16]paint.Kind = undefined;
+    var items: [16]paint.Item = undefined;
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .text and item.kind != .stroke) continue;
+        if (n == kinds.len) break;
+        kinds[n] = item.kind;
+        items[n] = item;
+        n += 1;
+    }
+    // a: its text, then its stroke 2 pixels wide in blue.
+    // b: its stroke first, in the text's colour - not the fill's -, then
+    // its text in the fill's colour.
+    // c: its shadow and the shadow's stroke, then its text and stroke.
+    // d: its text alone.
+    try testing.expectEqualSlices(paint.Kind, &.{ .text, .stroke, .stroke, .text, .text, .stroke, .text, .stroke, .text }, kinds[0..n]);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), items[1].colour);
+    try testing.expectEqual(@as(i32, 2 * seam.unit), items[1].stroke);
+    try testing.expectEqualStrings("a", items[1].text);
+    try testing.expectEqual(items[0].baseline, items[1].baseline);
+    try testing.expectEqual(@as(u32, 0xFF000000), items[2].colour);
+    try testing.expectEqual(@as(i32, 96), items[2].stroke);
+    try testing.expectEqual(@as(u32, 0xFF00FF00), items[3].colour);
+    try testing.expectEqual(@as(u32, 0xFF808080), items[4].colour);
+    try testing.expectEqual(@as(u32, 0xFF808080), items[5].colour);
+    try testing.expectEqual(items[4].baseline, items[5].baseline);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), items[7].colour);
+}
+
 test "boxes moved along offset paths: a ray from where they are, a path from their corner, a circle on the containing block's box, turned as it goes" {
     var laid: Laid = undefined;
     try laid.init(

@@ -83,6 +83,12 @@ pub const Kind = enum(u8) {
     rect,
     /// A run of text: `text` in `font` from (`x`, `baseline`).
     text,
+    /// A run of text's glyphs outlined (`-webkit-text-stroke`): as a
+    /// `text` item lays them down, their outlines stroked `stroke` wide,
+    /// half within and half without, in `colour`, the corners mitred.
+    /// Before or after the `text` item of the run, as `paint-order`
+    /// says.
+    stroke,
     /// A picture, the picture seam's `picture`, scaled to fill `width`
     /// by `height` from (`x`, `y`); mixed as it is scaled where it is
     /// `smooth`, else each pixel the nearest of its own
@@ -183,6 +189,8 @@ pub const Item = struct {
     /// Drawn past its box, as a shadow is: the page reaches no further
     /// for it (CSS Overflow 3's ink overflow).
     ink: bool = false,
+    /// A `stroke`'s width, in 64ths of a pixel.
+    stroke: i32 = 0,
 };
 
 /// How deep the shifts of a page's boxes are kept in each other.
@@ -672,6 +680,17 @@ pub const Painter = struct {
     /// the last listed lowest, under it: `text` - unless it is room
     /// alone (`glyphs` false) - and its lines moved and in each shadow's
     /// colour, blurred where it says.
+    /// A run of text: its glyphs filled, and stroked where its style
+    /// says (`-webkit-text-stroke`), the stroke under the fill where
+    /// `paint-order` puts it first. As coverage, the glyphs alone.
+    fn addText(p: *Painter, st: *const css.Style, text: Item) Error!void {
+        const stroke = if (p.coverage == null) strokeOf(st, text) else null;
+        const first = strokeFirst(st);
+        if (stroke) |s| if (first) try p.add(s);
+        try p.add(text);
+        if (stroke) |s| if (!first) try p.add(s);
+    }
+
     fn textShadows(p: *Painter, b: *const Box, st: *const css.Style, text: Item, glyphs: bool, face: *const box_mod.Face, x: i32, baseline: i32, w: i32, first: bool) Error!void {
         const e = st.effects;
         const list = (e.text_shadows orelse return)[0..e.text_shadow_count];
@@ -702,6 +721,12 @@ pub const Painter = struct {
                 shadow.lines = null;
                 shadow.ink = true;
                 try p.add(shadow);
+                // A stroked text's shadow is of its stroke too.
+                if (strokeOf(st, shadow)) |s| {
+                    var stroke = s;
+                    stroke.colour = colour;
+                    try p.add(stroke);
+                }
             }
             p.tint = .{ .dx = dx, .dy = dy, .colour = colour };
             defer p.tint = null;
@@ -2437,7 +2462,7 @@ pub const Painter = struct {
         // `list-style-image`'s picture.
         if (run.picture != null) return p.replacedContent(run, x + marker.x + run.x, y + marker.y + run.y);
         const f = try p.layout.face(marker.style.font);
-        try p.add(.{
+        try p.addText(marker.style, .{
             .kind = .text,
             .box = marker,
             .x = x + marker.x,
@@ -2556,7 +2581,7 @@ pub const Painter = struct {
                         // As coverage the glyphs and their lines, no shadow.
                         if (p.coverage == null) try p.textShadows(b, st, text, !f.tab, face, cx + fx, ly + f.y, width, f.first_line);
                         // A tab is room, with the text's lines across it.
-                        if (!f.tab) try p.add(text);
+                        if (!f.tab) try p.addText(st, text);
                         p.coverage_lines = p.coverage != null;
                         defer p.coverage_lines = false;
                         try p.decorations(b, face, cx + fx, ly + f.y, width, f.first_line);
@@ -2676,7 +2701,7 @@ pub const Painter = struct {
         for (c.text) |byte| bidi = bidi or byte >= 0xD6;
         if (!bidi or c.text.len == 0) {
             one.rtl = false;
-            return p.add(one);
+            return p.addText(st, one);
         }
         const levels = p.memory.alloc(u8, c.text.len) orelse return error.OutOfMemory;
         defer p.memory.free(u8, levels);
@@ -2719,7 +2744,7 @@ pub const Painter = struct {
             one.text = c.text[r.start..r.end];
             one.rtl = r.level & 1 != 0;
             one.width = fonts.widthRead(c.face.font, one.text, spacing, one.rtl);
-            try p.add(one);
+            try p.addText(st, one);
             at += one.width;
         }
     }
@@ -3149,6 +3174,31 @@ pub fn spacingOf(l: *flow.Layout, style: *const css.Style) seam.Spacing {
 /// What a text's glyphs are filled with: `-webkit-text-fill-color`,
 /// its `color` unless it names another (CSS Text 4's compatibility
 /// properties); its decorations keep `color`.
+/// A run of text's outline as `-webkit-text-stroke` asks for it: its
+/// `text` item as a `stroke` of the width and colour; null for none.
+fn strokeOf(style: *const css.Style, text: Item) ?Item {
+    const width = style.effects.text_stroke_width;
+    if (!(width > 0)) return null;
+    var stroke = text;
+    stroke.kind = .stroke;
+    stroke.colour = colourOf(style, style.effects.text_stroke_color);
+    stroke.stroke = seam.fromPx(width);
+    if (stroke.colour >> 24 == 0 or stroke.stroke <= 0) return null;
+    return stroke;
+}
+
+/// Whether `paint-order` puts the stroke under the fill.
+fn strokeFirst(style: *const css.Style) bool {
+    for (style.painting.paint_order) |part| {
+        switch (part) {
+            .fill => return false,
+            .stroke => return true,
+            .markers => {},
+        }
+    }
+    return false;
+}
+
 fn textColourOf(style: *const css.Style) u32 {
     return colourOf(style, style.effects.text_fill_color);
 }

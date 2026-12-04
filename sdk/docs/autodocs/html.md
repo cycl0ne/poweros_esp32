@@ -486,7 +486,13 @@ These are drawn by vector.library on layers of graphics.library
 0.63 that keep their alpha (`BMTAG_Alpha`), laid over the RastPort
 with `BlendPixelArray`; a page without them draws as before, and
 without the two libraries at those revisions they are not drawn - a
-group as if it were none.
+group as if it were none. A text stroked (`-webkit-text-stroke`,
+over its fill or under it as `paint-order` says, its shadow too) is
+its glyphs' outlines on the places `Text` puts the glyphs
+(graphics.library 0.64's `TextGlyphs`), each font's outline opened
+by diskfont.library for the call and its glyphs' segments read by
+truetype.library, stroked by vector.library; a font of bitmaps, or
+graphics before 0.64, draws the text without its stroke.
 Since 1.2 the page's boxes are floated, positioned and stacked as
 CSS has them; a box that cuts off what it holds (`overflow`) draws
 it within itself, one that scrolls where it is scrolled to
@@ -514,8 +520,9 @@ text is drawn by graphics in the fonts it was measured in.
 
 **OWNERSHIP**
 
-None; the RastPort is the caller's. An effect's layers are taken
-from graphics.library for the call and given back before it returns.
+None; the RastPort is the caller's. An effect's layers, and the
+outlines a stroked text is drawn from, are taken for the call and
+given back before it returns.
 
 **NOTES**
 
@@ -531,7 +538,8 @@ None known.
 `LayoutPage`, `PageSize`, graphics.library/`Text`,
 graphics.library/`ScalePixelArray`,
 graphics.library/`TilePixelArray`, graphics.library/`RectFill`,
-graphics.library/`BlendPixelArray`, vector.library/`FillPath`
+graphics.library/`BlendPixelArray`, graphics.library/`TextGlyphs`,
+vector.library/`FillPath`, vector.library/`StrokePath`
 
 **EXAMPLES**
 

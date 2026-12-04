@@ -7583,6 +7583,7 @@ css/css-text/text-justify/text-justify-inter-character-cursive.html
 css/css-text/text-justify/text-justify-inter-word-001.html
 css/css-text/text-spacing-trim/text-spacing-trim-end-span-001.html
 css/css-text/text-spacing-trim/text-spacing-trim-start-002.html
+css/css-text/text-stroke-width-subpixel.html
 css/css-text/text-transform/text-transform-capitalize-001.html
 css/css-text/text-transform/text-transform-capitalize-003.html
 css/css-text/text-transform/text-transform-capitalize-005.html

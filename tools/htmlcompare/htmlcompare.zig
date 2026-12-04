@@ -659,7 +659,10 @@ const Fonts = struct {
     /// clusters in the other order, the glyphs of each in theirs, a
     /// character Unicode mirrors as its mirror image where the font has
     /// it, as graphics.library 0.61 draws it.
-    fn draw(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, baseline: i32, colour: u32, spacing: seam.Spacing, rtl: bool) void {
+    /// `text` drawn from `x` on `baseline`: its glyphs filled - or with
+    /// `stroke`, their outlines stroked that many 64ths wide, mitred, as
+    /// Blink strokes `-webkit-text-stroke`.
+    fn draw(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, baseline: i32, colour: u32, spacing: seam.Spacing, rtl: bool, stroke: ?i32) void {
         if (face.em <= 0 or text.len == 0 or colour >> 24 == 0) return;
         const paint_ = vector.Paint{ .kind = vector.PAINT_SOLID, .colour = .{
             .r = @as(f32, @floatFromInt((colour >> 16) & 0xFF)) / 255,
@@ -668,6 +671,8 @@ const Fonts = struct {
             .a = @as(f32, @floatFromInt(colour >> 24)) / 255,
         } };
         const s = face.scale();
+        // The width in the glyphs' own units, which the stroke is in.
+        const how: ?vector.Stroke = if (stroke) |w| .{ .width = @as(f32, @floatFromInt(w)) / unit / s, .join = vector.JOIN_MITER, .miter_limit = 4 } else null;
         var pen = x * unit;
         if (rtl) {
             // Its clusters from the last to the first, from its left end
@@ -689,7 +694,7 @@ const Fonts = struct {
                 const end = if (k + 1 < starts.items.len) starts.items[k + 1] else text.len;
                 var one = Walk{ .text = text[starts.items[k]..end], .spacing = spacing, .rtl = true, .total = total };
                 while (one.next(face)) |step| {
-                    if (step.glyph) |index| f.fillGlyph(r, &face.file.font, index, @as(f32, @floatFromInt(pen)) / unit, baseline, s, &paint_);
+                    if (step.glyph) |index| f.paintGlyph(r, &face.file.font, index, @as(f32, @floatFromInt(pen)) / unit, baseline, s, &paint_, how);
                     pen += step.advance;
                 }
                 total = one.total;
@@ -698,12 +703,12 @@ const Fonts = struct {
         }
         var walk = Walk{ .text = text, .spacing = spacing };
         while (walk.next(face)) |step| {
-            if (step.glyph) |index| f.fillGlyph(r, &face.file.font, index, @as(f32, @floatFromInt(pen)) / unit, baseline, s, &paint_);
+            if (step.glyph) |index| f.paintGlyph(r, &face.file.font, index, @as(f32, @floatFromInt(pen)) / unit, baseline, s, &paint_, how);
             pen += step.advance;
         }
     }
 
-    fn fillGlyph(f: *Fonts, r: *Raster, font: *const tt.outline.Font, index: u32, x: f32, baseline: i32, s: f32, paint_: *const vector.Paint) void {
+    fn paintGlyph(f: *Fonts, r: *Raster, font: *const tt.outline.Font, index: u32, x: f32, baseline: i32, s: f32, paint_: *const vector.Paint, stroke: ?vector.Stroke) void {
         if (x > @as(f32, @floatFromInt(r.width)) + 64 or baseline < -64 or baseline > @as(i32, @intCast(r.height)) + 4096) return;
         var c = tt.outline.Contours{ .points = f.points, .ends = f.ends, .flags = f.flags };
         if (!tt.outline.contours(font, index, &c, .{ 1, 0, 0, 1, 0, 0 }, 0)) return;
@@ -717,7 +722,9 @@ const Fonts = struct {
         r.path.clear();
         _ = r.path.addSegments(f.verbs[0..segments.verb_count], f.segment_points[0..segments.point_count]);
         const m = vector.Matrix{ .a = s, .d = -s, .e = x, .f = @floatFromInt(baseline) };
-        _ = r.canvas.fill(r.path, m, paint_, vector.RULE_NONZERO);
+        if (stroke) |how| {
+            _ = r.canvas.stroke(r.path, m, paint_, &how);
+        } else _ = r.canvas.fill(r.path, m, paint_, vector.RULE_NONZERO);
     }
 };
 
@@ -1080,7 +1087,11 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
             .text => {
                 const handle = item.font orelse continue;
                 // A run read from right to left from its right end.
-                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl);
+                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl, null);
+            },
+            .stroke => {
+                const handle = item.font orelse continue;
+                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl, item.stroke);
             },
             .picture => {
                 const handle = item.picture orelse continue;

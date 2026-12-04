@@ -392,7 +392,7 @@ pub const Store = struct {
 
 // --- gradients ----------------------------------------------------------------------
 
-fn colourOf(pen: Pen) vector.Colour {
+pub fn colourOf(pen: Pen) vector.Colour {
     return .{
         .r = @as(f32, @floatFromInt((pen >> 16) & 0xFF)) / 255,
         .g = @as(f32, @floatFromInt((pen >> 8) & 0xFF)) / 255,

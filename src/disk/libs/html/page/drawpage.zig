@@ -15,6 +15,8 @@ const unit = engine.page_seam.unit;
 const paint = engine.page_paint;
 const fx = engine.page_fx;
 const vector = sdk.vector;
+const truetype = sdk.truetype;
+const diskfont = sdk.diskfont;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 const VectorBase = sdk.interface.vector.VectorBase;
 
@@ -111,7 +113,13 @@ comptime {
 /// 0.63 that keep their alpha (`BMTAG_Alpha`), laid over the RastPort
 /// with `BlendPixelArray`; a page without them draws as before, and
 /// without the two libraries at those revisions they are not drawn - a
-/// group as if it were none.
+/// group as if it were none. A text stroked (`-webkit-text-stroke`,
+/// over its fill or under it as `paint-order` says, its shadow too) is
+/// its glyphs' outlines on the places `Text` puts the glyphs
+/// (graphics.library 0.64's `TextGlyphs`), each font's outline opened
+/// by diskfont.library for the call and its glyphs' segments read by
+/// truetype.library, stroked by vector.library; a font of bitmaps, or
+/// graphics before 0.64, draws the text without its stroke.
 /// Since 1.2 the page's boxes are floated, positioned and stacked as
 /// CSS has them; a box that cuts off what it holds (`overflow`) draws
 /// it within itself, one that scrolls where it is scrolled to
@@ -137,8 +145,9 @@ comptime {
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:
-/// None; the RastPort is the caller's. An effect's layers are taken
-/// from graphics.library for the call and given back before it returns.
+/// None; the RastPort is the caller's. An effect's layers, and the
+/// outlines a stroked text is drawn from, are taken for the call and
+/// given back before it returns.
 ///
 /// NOTES:
 /// The canvas covers the page and the whole viewport: a program that
@@ -151,7 +160,8 @@ comptime {
 /// `LayoutPage`, `PageSize`, graphics.library/`Text`,
 /// graphics.library/`ScalePixelArray`,
 /// graphics.library/`TilePixelArray`, graphics.library/`RectFill`,
-/// graphics.library/`BlendPixelArray`, vector.library/`FillPath`
+/// graphics.library/`BlendPixelArray`, graphics.library/`TextGlyphs`,
+/// vector.library/`FillPath`, vector.library/`StrokePath`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -250,6 +260,10 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
     var open_count: usize = 0;
     var beyond_groups: usize = 0;
     var hidden: usize = 0;
+    // The outlines a stroked text's glyphs are drawn from, opened as it
+    // needs them.
+    var strokes = Strokes{ .h = h, .memory = _base.memoryOf(h.hb) };
+    defer strokes.deinit();
     defer {
         // Those a list left open: given back, drawn nowhere.
         while (open_count > 0) {
@@ -375,6 +389,66 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                         gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
                     }
                 }
+            },
+            // Since 1.4: a text's glyphs outlined, on graphics.library
+            // 0.64 - their places as `Text` lays them down, their
+            // outlines the fonts' (diskfont.library's outline of each,
+            // truetype.library's segments) - stroked by vector.library on
+            // a layer of its own, laid over what is there.
+            .stroke => {
+                const reach = @divTrunc(bottom - top, 2) + 1 + pixels(item.stroke);
+                if (right + reach <= cull.min_x or left - reach >= cull.max_x or bottom + reach <= cull.min_y or top - reach >= cull.max_y) continue;
+                const f = item.font orelse continue;
+                const face: *const _page.Face = @ptrCast(@alignCast(f));
+                if (face.none or item.text.len == 0 or item.colour >> 24 == 0) continue;
+                const gfx = gb.lib();
+                if (gfx.version == graphics.GRAPHICS_VERSION and gfx.revision < _page.GRAPHICS_GLYPHS_REVISION) continue;
+                if (effects == null) {
+                    if (_page.vectorOf(h)) |vb| effects = .{ .gb = gb, .vb = vb };
+                }
+                const e = if (effects) |*it| it else continue;
+                const dest = graphics.Rect{
+                    .min_x = @max(current.min_x, ox + left - reach),
+                    .min_y = @max(current.min_y, oy + top - reach),
+                    .max_x = @min(current.max_x, ox + right + reach),
+                    .max_y = @min(current.max_y, oy + bottom + reach),
+                };
+                if (dest.max_x <= dest.min_x or dest.max_y <= dest.min_y) continue;
+                gb.SetRPAttrs(to, &[_]utility.TagItem{
+                    .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(face.font) },
+                    .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, item.spacing.letter)) },
+                    .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, item.spacing.word)) },
+                    .{ .tag = graphics.RPTAG_TextDirection, .data = if (item.rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
+                    .{},
+                });
+                const glyphs = strokes.glyphsOf(gb, to, item.text) orelse continue;
+                const path = e.pathOf() orelse continue;
+                e.vb.ClearPath(path);
+                // The glyphs' origins on the layer: from the point `Text`
+                // draws from, on the baseline.
+                const point_x: f32 = @floatFromInt(ox + (if (item.rtl) right else left) - dest.min_x);
+                const base_y: f32 = @floatFromInt(oy + pixels(item.baseline) - dest.min_y);
+                var any = false;
+                for (glyphs) |g| {
+                    const o = strokes.outlineOf(g.font) orelse continue;
+                    const outline = o.held.?.outline;
+                    const number = if (g.flags & graphics.GLYPHREQ_NUMBER != 0) g.which else h.tb.?.GlyphIndex(outline, g.which);
+                    const segments = strokes.segmentsOf(h.tb.?, outline, number) orelse continue;
+                    const gx = point_x + @as(f32, @floatFromInt(g.x));
+                    const gy = base_y - @as(f32, @floatFromInt(g.y));
+                    for (segments.points[0..segments.point_count]) |*q| q.* = .{ .x = gx + q.x * o.scale, .y = gy - q.y * o.scale };
+                    _ = e.vb.AddSegments(path, segments.verbs, segments.verb_count, segments.points, segments.point_count);
+                    any = true;
+                }
+                if (!any) continue;
+                const width: u32 = @intCast(dest.max_x - dest.min_x);
+                const height: u32 = @intCast(dest.max_y - dest.min_y);
+                const layer = Layer.make(e, width, height) orelse continue;
+                defer layer.free(e);
+                const ink = vector.Paint{ .kind = vector.PAINT_SOLID, .colour = fx.colourOf(item.colour) };
+                const how = vector.Stroke{ .width = @as(f32, @floatFromInt(item.stroke)) / unit, .join = vector.JOIN_MITER, .miter_limit = 4 };
+                _ = e.vb.StrokePath(layer.canvas, path, null, &ink, &how);
+                layer.lay(e, to, &dest);
             },
             .picture => {
                 if (right <= cull.min_x or left >= cull.max_x or bottom <= cull.min_y or top >= cull.max_y) continue;
@@ -645,6 +719,114 @@ const Images = struct {
         const picture = held.viewAs(i.h, turn) orelse return null;
         if (picture.width == 0 or picture.height == 0) return null;
         return .{ .pens = @ptrCast(@alignCast(picture.pixels)), .width = picture.width, .height = picture.height, .bytes_per_row = picture.pitch };
+    }
+};
+
+/// What a page's stroked text is drawn from while it is drawn: the
+/// outlines of the fonts its glyphs are of, opened as it asks for them,
+/// and room for its glyphs and their segments - given back when the
+/// drawing is done, so no font closed meanwhile is taken for another.
+const Strokes = struct {
+    h: *_page.Held,
+    memory: engine.memory.Memory,
+    outlines: [most_outlines]Outline = undefined,
+    outline_count: usize = 0,
+    glyphs: []graphics.TextGlyph = &.{},
+    verbs: []u8 = &.{},
+    points: []vector.Point = &.{},
+
+    const most_outlines = 16;
+
+    /// A font's outline, and how many pixels a unit of it is; none for
+    /// a font made of no outline at an em - a font of bitmaps.
+    const Outline = struct {
+        font: *const graphics.TextFont,
+        held: ?*diskfont.OutlineFont,
+        scale: f32 = 0,
+    };
+
+    fn deinit(s: *Strokes) void {
+        for (s.outlines[0..s.outline_count]) |o| {
+            if (o.held) |held| s.h.db.CloseOutlineFont(held);
+        }
+        if (s.glyphs.len > 0) s.memory.free(graphics.TextGlyph, s.glyphs);
+        if (s.verbs.len > 0) s.memory.free(u8, s.verbs);
+        if (s.points.len > 0) s.memory.free(vector.Point, s.points);
+    }
+
+    /// `font`'s outline: the face it was made of, opened by its name and
+    /// its tags, at the em they tell.
+    fn outlineOf(s: *Strokes, font: *const graphics.TextFont) ?Outline {
+        for (s.outlines[0..s.outline_count]) |o| {
+            if (o.font == font) return if (o.held != null) o else null;
+        }
+        const tb = s.h.tb orelse return null;
+        var made = Outline{ .font = font, .held = null };
+        const em = s.h.ub.GetTagData(diskfont.DFA_Em, 0, font.tags);
+        const name = font.node.name;
+        if (font.tags != null and em != 0 and name != null) {
+            if (s.h.db.OpenOutlineFontTagList(name.?, font.tags)) |held| {
+                var metrics = truetype.FontMetrics{};
+                tb.FontMetrics(held.outline, &metrics);
+                if (metrics.units_per_em != 0) {
+                    made.held = held;
+                    made.scale = @as(f32, @floatFromInt(em)) / unit / @as(f32, @floatFromInt(metrics.units_per_em));
+                } else s.h.db.CloseOutlineFont(held);
+            }
+        }
+        if (s.outline_count == most_outlines) {
+            if (made.held) |held| s.h.db.CloseOutlineFont(held);
+            return null;
+        }
+        s.outlines[s.outline_count] = made;
+        s.outline_count += 1;
+        return if (made.held != null) made else null;
+    }
+
+    /// The glyphs `text` is drawn with on `rp`, as many as it has.
+    fn glyphsOf(s: *Strokes, gb: *GraphicsBase, rp: *graphics.RastPort, text: []const u8) ?[]graphics.TextGlyph {
+        const count: u32 = @intCast(text.len);
+        var n = gb.TextGlyphs(rp, text.ptr, count, if (s.glyphs.len > 0) s.glyphs.ptr else null, @intCast(s.glyphs.len));
+        if (n > s.glyphs.len) {
+            if (s.glyphs.len > 0) s.memory.free(graphics.TextGlyph, s.glyphs);
+            s.glyphs = s.memory.alloc(graphics.TextGlyph, @max(n, 64)) orelse {
+                s.glyphs = &.{};
+                return null;
+            };
+            n = @min(gb.TextGlyphs(rp, text.ptr, count, s.glyphs.ptr, @intCast(s.glyphs.len)), @as(u32, @intCast(s.glyphs.len)));
+        }
+        return s.glyphs[0..n];
+    }
+
+    /// A glyph's outline, in its font's units, y up; room grown for it.
+    fn segmentsOf(s: *Strokes, tb: *sdk.interface.truetype.TrueTypeBase, outline: *truetype.Outline, glyph: u32) ?truetype.Segments {
+        var tries: u32 = 0;
+        while (tries < 2) : (tries += 1) {
+            var segments = truetype.Segments{
+                .verbs = if (s.verbs.len > 0) s.verbs.ptr else undefined,
+                .points = if (s.points.len > 0) s.points.ptr else undefined,
+                .verb_room = @intCast(s.verbs.len),
+                .point_room = @intCast(s.points.len),
+            };
+            const result = tb.GlyphSegments(outline, glyph, &segments);
+            if (result == truetype.TRUETYPE_OK) return segments;
+            if (result != truetype.TRUETYPEERR_ROOM) return null;
+            if (segments.verb_count > s.verbs.len) {
+                if (s.verbs.len > 0) s.memory.free(u8, s.verbs);
+                s.verbs = s.memory.alloc(u8, @max(segments.verb_count, 256)) orelse {
+                    s.verbs = &.{};
+                    return null;
+                };
+            }
+            if (segments.point_count > s.points.len) {
+                if (s.points.len > 0) s.memory.free(vector.Point, s.points);
+                s.points = s.memory.alloc(vector.Point, @max(segments.point_count, 512)) orelse {
+                    s.points = &.{};
+                    return null;
+                };
+            }
+        }
+        return null;
     }
 };
 

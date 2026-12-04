@@ -80,6 +80,10 @@ pub const VECTOR_REVISION = 6;
 /// A layer that keeps its alpha (`BMTAG_Alpha`), for a page's effects;
 /// a page is drawn without them on graphics before it.
 pub const GRAPHICS_ALPHA_REVISION = 63;
+/// The glyphs a text is drawn with told (`TextGlyphs`), for a page's
+/// text stroked (`-webkit-text-stroke`); drawn without its stroke on
+/// graphics before it.
+pub const GRAPHICS_GLYPHS_REVISION = 64;
 
 /// A page as the library holds it.
 pub const Held = struct {
