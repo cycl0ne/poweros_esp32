@@ -85,6 +85,9 @@ pub const Options = struct {
     /// What fetches and makes the pictures the page names; none, and
     /// every picture is missing.
     pictures: ?seam.Pictures = null,
+    /// What measures the paths boxes are moved along (`offset-path`);
+    /// none, and they are moved along a ray alone.
+    paths: ?seam.Paths = null,
 };
 
 pub const Page = struct {
@@ -318,6 +321,7 @@ pub const Page = struct {
             .pictures = &page.pictures,
             .viewport_width = w,
             .viewport_height = h,
+            .paths = page.options.paths,
             .units = &page.units,
             .unit_links = &page.unit_links,
             .fx = &page.fx,

@@ -1445,6 +1445,17 @@ const Context = struct {
         return .{ .context = ctx, .vtable = &.{ .open = openPicture, .close = closePicture, .openIn = openPictureIn } };
     }
 
+    /// The paths boxes are moved along, measured by vector's module as
+    /// vector.library measures them.
+    fn pathSeam(ctx: *Context) seam.Paths {
+        return .{ .context = ctx, .vtable = &.{ .measure = measurePath } };
+    }
+
+    fn measurePath(_: *anyopaque, data: []const u8, distance: f32, share: bool, closed: bool) ?seam.Paths.Place {
+        var direct: Direct = .{};
+        return seam.measureWith(&direct, data, distance, share, closed);
+    }
+
     fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size: *seam.Pictures.Size) ?*anyopaque {
         const ctx: *Context = @ptrCast(@alignCast(context));
         // The directory an SVG file's own pictures are found from.
@@ -1673,6 +1684,7 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
         .settings = .{ .font_hook = &ctx.fonts.hook },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
+        .paths = ctx.pathSeam(),
     });
     defer page.destroy();
     try page.layOut(r.width, r.height);
@@ -3052,6 +3064,7 @@ fn checkLayout(ctx: *Context, doc: *tree.Doc, path: []const u8, calls: *const Ca
         .settings = .{ .font_hook = &ctx.fonts.hook },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
+        .paths = ctx.pathSeam(),
     }) catch |e| return .of(.@"error", @errorName(e));
     defer page.destroy();
     page.layOut(ctx.width, ctx.height) catch |e| return .of(.@"error", @errorName(e));
@@ -3351,6 +3364,7 @@ fn nearOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, detail: bool
         .settings = .{ .font_hook = &ctx.fonts.hook },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
+        .paths = ctx.pathSeam(),
     });
     defer page.destroy();
     try page.layOut(size[0], size[1]);

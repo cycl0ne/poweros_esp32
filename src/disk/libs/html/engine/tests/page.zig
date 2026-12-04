@@ -274,6 +274,7 @@ const Laid = struct {
             .settings = .{ .dark = with.dark },
             .system = with.system,
             .pictures = laid.pictures.pictures(),
+            .paths = HostPaths.paths(),
         });
         errdefer laid.page.destroy();
         try laid.page.layOut(width, height);
@@ -2238,6 +2239,109 @@ test "backgrounds local to a scroll container's content, in its scroll, and fixe
     try testing.expectEqual(@as(i32, 100 * 64), shifts.y);
     try testing.expect(shifts.take(&items[x + 1]));
     try testing.expectEqual(@as(i32, -30 * 64), shifts.y);
+}
+
+/// The host's paths for the tests: lines of absolute `M`, `L`, `H`, `V`
+/// and `Z` alone, measured as `seam.measureWith` measures them.
+const HostPaths = struct {
+    var context: u8 = 0;
+
+    fn paths() seam.Paths {
+        return .{ .context = @ptrCast(&context), .vtable = &.{ .measure = measure } };
+    }
+
+    fn measure(_: *anyopaque, text: []const u8, distance: f32, share: bool, closed: bool) ?seam.Paths.Place {
+        var points: [16][2]f32 = undefined;
+        var n: usize = 0;
+        var words = mem.tokenizeAny(u8, text, " ,");
+        var verb: u8 = 'M';
+        var at = [2]f32{ 0, 0 };
+        while (words.next()) |word| {
+            if (std.ascii.isAlphabetic(word[0])) {
+                verb = word[0];
+                if (verb == 'Z' or verb == 'z') {
+                    points[n] = points[0];
+                    n += 1;
+                }
+                continue;
+            }
+            const v = std.fmt.parseFloat(f32, word) catch return null;
+            switch (verb) {
+                'H' => at[0] = v,
+                'V' => at[1] = v,
+                else => {
+                    at[0] = v;
+                    at[1] = std.fmt.parseFloat(f32, words.next() orelse return null) catch return null;
+                },
+            }
+            points[n] = at;
+            n += 1;
+        }
+        if (n == 0) return null;
+        var length: f32 = 0;
+        for (1..n) |i| length += std.math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+        var along = if (share) distance * length else distance;
+        along = if (closed and length > 0) @mod(along, length) else std.math.clamp(along, 0, length);
+        for (1..n) |i| {
+            const a = points[i - 1];
+            const b = points[i];
+            const span = std.math.hypot(b[0] - a[0], b[1] - a[1]);
+            if (span == 0) continue;
+            if (along <= span) {
+                const t = along / span;
+                return .{ .x = a[0] + (b[0] - a[0]) * t, .y = a[1] + (b[1] - a[1]) * t, .angle = std.math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / std.math.pi, .length = length };
+            }
+            along -= span;
+        }
+        return .{ .x = points[n - 1][0], .y = points[n - 1][1], .length = length };
+    }
+};
+
+/// The matrix of the group the box of `node` is drawn in.
+fn groupMatrix(laid: *Laid, node: *const Node) ?vector.Matrix {
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .group or item.box.node != node) continue;
+        return laid.page.fx.effects.items()[item.effect].group.matrix;
+    }
+    return null;
+}
+
+fn expectMatrix(got: ?vector.Matrix, expected: [6]f32) !void {
+    const m = got orelse return error.TestExpectedEqual;
+    const values = [6]f32{ m.a, m.b, m.c, m.d, m.e, m.f };
+    for (values, expected) |v, e| {
+        if (@abs(v - e) > 0.01) {
+            std.debug.print("matrix {any}, expected {any}\n", .{ values, expected });
+            return error.TestExpectedEqual;
+        }
+    }
+}
+
+test "boxes moved along offset paths: a ray from where they are, a path from their corner, a circle on the containing block's box, turned as it goes" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div div { width: 20px; height: 20px; transform-origin: 0 0 }</style>
+        \\<div style="position: relative; width: 200px; height: 100px">
+        \\<div id=r style="position: absolute; left: 100px; top: 50px; offset-path: ray(90deg); offset-distance: 30px; offset-position: auto"></div>
+        \\<div id=p style="position: absolute; left: 10px; top: 10px; offset-path: path('M 0 0 H 100 V 100'); offset-distance: 150px"></div>
+        \\<div id=c style="position: absolute; offset-path: circle(50px at 100px 50px); offset-distance: 25%; offset-rotate: 0deg"></div>
+        \\<div id=x style="position: absolute; offset-path: inset(0 round 50%); offset-distance: 12.5%; offset-anchor: 0 0"></div>
+        \\</div>
+    , 400, 300);
+    defer laid.deinit();
+    const doc = laid.doc.public.node;
+    // Right along the ray, 30 pixels, not turned: it goes across.
+    try expectMatrix(groupMatrix(&laid, tree.findId(doc, "r").?), .{ 1, 0, 0, 1, 30, 0 });
+    // 150 pixels along the path: down its second line, turned to go down.
+    try expectMatrix(groupMatrix(&laid, tree.findId(doc, "p").?), .{ 0, 1, -1, 0, 100, 50 });
+    // A quarter round the circle from its right: at its bottom, not
+    // turned as offset-rotate says.
+    try expectMatrix(groupMatrix(&laid, tree.findId(doc, "c").?), .{ 1, 0, 0, 1, 100, 100 });
+    // An eighth round a rectangle 200 by 100 with corners of 100 by 50:
+    // round the top right corner, going down at 45 degrees there in its
+    // ellipse's own measure.
+    const x = groupMatrix(&laid, tree.findId(doc, "x").?).?;
+    try testing.expect(x.e > 100 and x.e < 200 and x.f > 0 and x.f < 50);
 }
 
 test "flex rows: items grown and shrunk by their factors, wrapped onto lines, put along by justify-content and across by align-items" {

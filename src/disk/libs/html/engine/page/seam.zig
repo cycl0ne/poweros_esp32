@@ -26,6 +26,7 @@
 
 const std = @import("std");
 const css = @import("sdk").css;
+const vector = @import("sdk").vector;
 const utf8 = @import("sdk").utility.utf8;
 
 /// The layout's unit: 64ths of a pixel, as browsers count.
@@ -170,6 +171,52 @@ pub const Pictures = struct {
         openIn: ?*const fn (context: *anyopaque, picture: *anyopaque, width: i32, height: i32) ?*anyopaque = null,
     };
 };
+
+/// The paths boxes are moved along (CSS Motion 1's `offset-path`),
+/// measured by the host: by vector.library's `PathLength` and
+/// `PathPointAt` (`measureWith`).
+pub const Paths = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    /// A place along a path, in pixels; the way the path goes there, in
+    /// degrees clockwise from across; and how long it is.
+    pub const Place = struct { x: f32 = 0, y: f32 = 0, angle: f32 = 0, length: f32 = 0 };
+
+    pub const VTable = struct {
+        /// The path SVG's path data `data` draws, in pixels: how long it
+        /// is, and where `distance` along it comes to - a share of its
+        /// length where `share` -, going round again on a `closed` one,
+        /// held to its ends on another; its start, going across, where
+        /// it has no length. Null where it draws nothing.
+        measure: *const fn (context: *anyopaque, data: []const u8, distance: f32, share: bool, closed: bool) ?Place,
+    };
+
+    pub fn measure(p: Paths, data: []const u8, distance: f32, share: bool, closed: bool) ?Place {
+        return p.vtable.measure(p.context, data, distance, share, closed);
+    }
+};
+
+/// `Paths.measure` with vector.library's calls on `vb` - its base, or
+/// what has its calls by their names (vectordirect) -: what a host
+/// answers with.
+pub fn measureWith(vb: anytype, data: []const u8, distance: f32, share: bool, closed: bool) ?Paths.Place {
+    const path = vb.CreatePath() orelse return null;
+    defer vb.DisposePath(path);
+    _ = vb.AddPathData(path, data.ptr, @intCast(data.len));
+    var first: [1]vector.Vertex = undefined;
+    if (vb.PathVertices(path, &first, 1) == 0) return null;
+    const length = vb.PathLength(path, null);
+    var along = if (share) distance * length else distance;
+    if (!std.math.isFinite(along)) along = 0;
+    if (closed and length > 0) {
+        along = @mod(along, length);
+    } else along = std.math.clamp(along, 0, length);
+    var point: vector.Point = undefined;
+    var angle: f32 = 0;
+    if (length > 0 and vb.PathPointAt(path, null, along, &point, &angle)) return .{ .x = point.x, .y = point.y, .angle = angle, .length = length };
+    return .{ .x = first[0].point.x, .y = first[0].point.y, .length = length };
+}
 
 /// Where in a picture `width` by `height` the pixel at (`x`, `y`) of it
 /// turned by Exif's `orientation` comes from, as picture.datatype turns

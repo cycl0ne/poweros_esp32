@@ -974,6 +974,20 @@ pub fn pictures(h: *Held) ?seam.Pictures {
 
 const pictures_vtable = seam.Pictures.VTable{ .open = openPicture, .close = closePicture, .openIn = openPictureIn };
 
+/// The paths boxes are moved along, measured by vector.library: none
+/// where it cannot be opened.
+pub fn paths(h: *Held) seam.Paths {
+    return .{ .context = h, .vtable = &paths_vtable };
+}
+
+const paths_vtable = seam.Paths.VTable{ .measure = measurePath };
+
+fn measurePath(context: *anyopaque, data: []const u8, distance: f32, share: bool, closed: bool) ?seam.Paths.Place {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const vb = vectorOf(h) orelse return null;
+    return seam.measureWith(vb, data, distance, share, closed);
+}
+
 /// datatypes.library, opened the first time a page wants it.
 fn datatypesOf(h: *Held) ?*DataTypesBase {
     if (h.dt_tried) return h.dt;

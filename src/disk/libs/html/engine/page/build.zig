@@ -1596,7 +1596,7 @@ fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) v
         l.position == .fixed or l.position == .sticky or
         b.opacity < 1 or b.transform_count > 0 or b.filter_count > 0 or
         !style.effects.translate.none or !style.effects.rotate.none or !style.effects.scale.none or
-        style.effects.backdrop_filter_count > 0 or style.effects.clip_path.kind != .none or
+        style.effects.offset_path.kind != .none or style.effects.backdrop_filter_count > 0 or style.effects.clip_path.kind != .none or
         style.effects.mask_image_count > 0 and style.effects.mask_images.?[0].kind != .none or
         b.isolation == .isolate or b.mix_blend_mode != .normal or
         b.clip_path != null or b.mask_image != null or

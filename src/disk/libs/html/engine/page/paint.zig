@@ -69,6 +69,7 @@ const sources = @import("sources.zig");
 const position = @import("position.zig");
 const fx_mod = @import("fx.zig");
 const shape_mod = @import("shape.zig");
+const motion = @import("motion.zig");
 
 const Box = box_mod.Box;
 const Error = memory_mod.Error;
@@ -518,6 +519,9 @@ pub const Painter = struct {
     /// in.
     viewport_width: i32 = 0,
     viewport_height: i32 = 0,
+    /// What measures the paths boxes are moved along; none, and they
+    /// are moved along a ray alone.
+    paths: ?seam.Paths = null,
     /// The box whose background the canvas took: it draws none itself.
     canvas_from: ?*const Box = null,
     /// The root's opacity is the root element group's, laid over its
@@ -1148,8 +1152,9 @@ pub const Painter = struct {
     }
 
     /// A box's transform (CSS Transforms 1 and 2), in pixels from its
-    /// border box's corner: `translate`, `rotate` and `scale`, then
-    /// `transform`'s functions, about its `transform-origin`, in the box
+    /// border box's corner: `translate`, `rotate` and `scale`, its offset
+    /// transform (`motion`), then `transform`'s functions, about its
+    /// `transform-origin`, in the box
     /// its `transform-box` names - for an HTML box its content box for
     /// `content-box` and `fill-box`, else its border box -, whose size
     /// its percentages are of. Null for none, or one that leaves it
@@ -1158,7 +1163,7 @@ pub const Painter = struct {
     fn transformOf(p: *Painter, box: *const Box) ?vector.Matrix {
         const b = box.style.box;
         const e = box.style.effects;
-        if (b.transform_count == 0 and e.translate.none and e.rotate.none and e.scale.none) return null;
+        if (b.transform_count == 0 and e.translate.none and e.rotate.none and e.scale.none and e.offset_path.kind == .none) return null;
         var w = box.width;
         var h = box.height;
         var bx: i32 = 0;
@@ -1177,6 +1182,9 @@ pub const Painter = struct {
             m = m.then(vector.Matrix.rotate(if (e.rotate.axis[2] < 0) -e.rotate.angle else e.rotate.angle));
         }
         if (!e.scale.none) m = m.then(vector.Matrix.scale(e.scale.factors[0], e.scale.factors[1]));
+        if (motion.offsetOf(p.layout, p.paths, box, .{ ox, oy }, .{ p.viewport_width, p.viewport_height })) |offset| {
+            m = m.then(vector.Matrix.translate(-ox, -oy)).then(offset).then(vector.Matrix.translate(ox, oy));
+        }
         if (b.transforms) |list| {
             for (list[0..b.transform_count]) |t| {
                 const v = t.values;
@@ -3096,7 +3104,7 @@ fn underTransform(box: *const Box) bool {
     var at: ?*const Box = box;
     while (at) |b| : (at = b.parent) {
         const e = b.style.effects;
-        if (b.style.box.transform_count > 0 or !e.translate.none or !e.rotate.none or !e.scale.none) return true;
+        if (b.style.box.transform_count > 0 or !e.translate.none or !e.rotate.none or !e.scale.none or e.offset_path.kind != .none) return true;
         if (b.style.layout.will_change.names) |names| {
             var words = mem.tokenizeAny(u8, mem.span(names), " ,\t\n");
             while (words.next()) |word| {
