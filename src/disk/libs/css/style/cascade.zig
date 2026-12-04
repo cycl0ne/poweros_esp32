@@ -2173,7 +2173,9 @@ pub const Cascade = struct {
             const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark };
             return c.styleOf(null, last.element, &over, c.pseudo_matched.items(), @intCast(@intFromEnum(which) + 1));
         }
-        if (which == .selection) {
+        // The highlights: what is marked, and a fragment's text found
+        // (`::target-text`, since 1.11).
+        if (which == .selection or which == .target_text) {
             if (up != 0) return null;
             const code: u8 = @intCast(@intFromEnum(which) + 1);
             var named = false;

@@ -1088,3 +1088,31 @@ test "the calls that read: on the library's stack, made by the first and kept fo
     // The last closer gives it back: `close` finds the memory whole.
     try rig.close();
 }
+
+test "a fragment's text found (1.11): StyleOver styles ::target-text where a rule names it, and only there" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\p::target-text { color: lime; background-color: green }
+    ;
+    const sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+    const div = css.Element{ .name = "div", .flags = .{ .root = true } };
+    const p = css.Element{ .name = "p" };
+
+    const div_style = cb.StyleElement(cascade, &div).?;
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_TARGET_TEXT, 0, div_style) == null);
+    const p_style = cb.StyleElement(cascade, &p).?;
+    const found = cb.StyleOver(cascade, css.CSSPE_TARGET_TEXT, 0, p_style).?;
+    try testing.expectEqual(@as(u32, 0xFF00FF00), found.text.color.argb);
+    try testing.expectEqual(@as(u32, 0xFF008000), found.background.color.argb);
+    // Not a selection's.
+    try testing.expect(cb.StyleOver(cascade, css.CSSPE_SELECTION, 0, p_style) == null);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}

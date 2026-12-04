@@ -35,7 +35,7 @@ Generated from the source by `./zig build autodoc`.
 - [SheetImport](#sheetimport) - The address of a sheet's `index`-th @import, from 0, as the sheet writes it; null past the last.
 - [SourceSizeA](#sourcesizea) - The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels, as HTML's 4.8.4.3.11 reads the attribute.
 - [StyleElement](#styleelement) - The element reached: matched, cascaded and computed against the one it is in; null without the memory.
-- [StyleOver](#styleover) - The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after` or `::selection`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
+- [StyleOver](#styleover) - The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after`, `::selection` or `::target-text`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
 - [StylePseudo](#stylepseudo) - A pseudo-element of the element entered last (CSSPE_BEFORE ...); null when it makes none.
 - [SystemColour](#systemcolour) - A system colour as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used.
 
@@ -1957,7 +1957,7 @@ fn walk(cb: *CSSBase, cascade: *css.Cascade, node: *Node) void {
 
 ## StyleOver
 
-The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after` or `::selection`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
+The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after`, `::selection` or `::target-text`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
 
 **SYNOPSIS**
 
@@ -1973,11 +1973,11 @@ fn StyleOver(cb: *CSSBase, cascade: *css.Cascade, pseudo: u32, up: u32, parent: 
 
 - `cascade` - the cascade, an element entered and not yet left.
 - `pseudo` - `CSSPE_NONE` for the element itself, `CSSPE_BEFORE`,
-  `CSSPE_AFTER`, `CSSPE_SELECTION`, `CSSPE_FIRST_LINE` or
-  `CSSPE_FIRST_LETTER`.
+  `CSSPE_AFTER`, `CSSPE_SELECTION`, `CSSPE_TARGET_TEXT` (since 1.11),
+  `CSSPE_FIRST_LINE` or `CSSPE_FIRST_LETTER`.
 - `up` - which element: 0 the one entered last, 1 the one it is in
-  ...; 0 for `CSSPE_NONE`, `CSSPE_BEFORE`, `CSSPE_AFTER` and
-  `CSSPE_SELECTION`.
+  ...; 0 for `CSSPE_NONE`, `CSSPE_BEFORE`, `CSSPE_AFTER`,
+  `CSSPE_SELECTION` and `CSSPE_TARGET_TEXT`.
 - `parent` - the style it inherits from, in place of its element's
   or its parent's: a style of this cascade.
 
@@ -1987,7 +1987,8 @@ The style; null where no rule names that pseudo-element for that
 element - `::before` and `::after` where no rule gives them content,
 as `StylePseudo` has them; `::selection` where the sheets name none
 for it, so that a page's text is marked in the system's colours
-(`CSSSC_HIGHLIGHT`) without a style made for each element -, for
+(`CSSSC_HIGHLIGHT`) without a style made for each element, and
+`::target-text` likewise, in `CSSSC_MARK` -, for
 `CSSPE_NONE` once an element has
 been left since the one entered last was, for any other `pseudo` or
 an `up` past the elements entered, in a walk that looks ahead

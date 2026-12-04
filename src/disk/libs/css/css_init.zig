@@ -83,7 +83,8 @@ pub const LIBRARY_VERSION = 1;
 /// spots, `touch-action`, `scroll-behavior`, `overscroll-behavior` and
 /// its longhands, `scroll-snap-type`, `-align` and `-stop`,
 /// `overflow-anchor`, `scroll-padding` and `scroll-margin` with their
-/// logical longhands and shorthands.
+/// logical longhands and shorthands. `StyleOver` styles `::target-text`
+/// as it does `::selection`.
 pub const LIBRARY_REVISION = 11;
 const BUILD_DATE = "04.12.2026";
 pub const LIBRARY_VERSION_STRING =
