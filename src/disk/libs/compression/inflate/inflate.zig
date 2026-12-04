@@ -6,6 +6,7 @@ const compression = sdk.compression;
 const Stream = compression.Stream;
 const CompressionBase = @import("../compression_base.zig").CompressionBase;
 const _inflate = @import("_inflate.zig");
+const _brotli = @import("../brotli/_brotli.zig");
 
 /// Unpacks as much of the input as the output has room for.
 ///
@@ -41,6 +42,13 @@ const _inflate = @import("_inflate.zig");
 /// to read a header sets `format` to what FORMAT_AUTO turned out to be.
 /// After COMPRESSERR_DATA every later call answers the same.
 ///
+/// A Brotli stream (FORMAT_BROTLI, since 1.2) is read a meta-block at a
+/// time: one whose input is not all there is kept in the stream's state
+/// - `next_in` moves on past it - and read when the rest comes; one read
+/// waits in the window for room in the output before the next is read.
+/// Input past the stream's end that came with the call that read the
+/// end is left at `next_in`; any kept from before is taken.
+///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: no.
@@ -75,6 +83,7 @@ const _inflate = @import("_inflate.zig");
 /// }
 /// ```
 pub fn Inflate(cb: *CompressionBase, stream: *Stream, flush: u32) i32 {
+    if (_brotli.of(stream)) |brotli| return _brotli.run(brotli, stream, flush == compression.FLUSH_FINISH, cb.sys_base);
     const state = _inflate.of(stream) orelse return compression.COMPRESSERR_STREAM;
     return _inflate.run(state, stream, flush == compression.FLUSH_FINISH, cb.sys_base);
 }

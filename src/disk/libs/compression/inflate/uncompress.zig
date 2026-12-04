@@ -20,7 +20,8 @@ const CompressionBase = _base.CompressionBase;
 /// - `stream`: made with `.{}`, not set up, with `next_in`/`avail_in`
 ///   the packed stream (more after it does no harm) and
 ///   `next_out`/`avail_out` the room for all of it unpacked.
-/// - `format`: FORMAT_RAW, FORMAT_ZLIB, FORMAT_GZIP or FORMAT_AUTO.
+/// - `format`: FORMAT_RAW, FORMAT_ZLIB, FORMAT_GZIP, FORMAT_AUTO or
+///   FORMAT_BROTLI (since 1.2).
 ///
 /// RESULT:
 /// COMPRESS_OK when the whole stream was unpacked: `total_out` is its

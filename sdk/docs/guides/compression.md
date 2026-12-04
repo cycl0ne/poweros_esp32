@@ -8,8 +8,12 @@ object or an HTTP body sent `gzip` is packed with. icon.library and
 png.datatype unpack their PNGs with it, and png.datatype packs the PNGs
 it writes.
 
-This guide is the stream first, then unpacking, packing, the calls that
-do either in one go, and the checksums.
+Since 1.2 it unpacks Brotli too (RFC 7932), on the 64-bit machines:
+what a WOFF2 font is packed with, and what a server sends as
+`Content-Encoding: br`.
+
+This guide is the stream first, then unpacking, Brotli, packing, the
+calls that do either in one go, and the checksums.
 
 ## A stream
 
@@ -92,6 +96,36 @@ pack, a zip file - finds where the next one starts.
 The state is about 10 KiB. The 32 KiB window, which a repeat in a later
 call may reach back into, is allocated by the first call that ends with
 the stream still open; a stream unpacked in one call never has one.
+
+## Brotli
+
+`FORMAT_BROTLI` unpacks a Brotli stream through the same calls -
+`InitInflate`, `Inflate`, `EndInflate`, or `Uncompress` in one go. It
+cannot be packed, and `FORMAT_AUTO` does not find it: a Brotli stream
+has no mark of its own, so the caller says what it is (a WOFF2 table, a
+body sent `br`). The library has it on the 64-bit machines, which have
+room for the 122,784 bytes of its dictionary; elsewhere `InitInflate`
+answers `COMPRESSERR_STREAM`, and a program that may run on either asks
+before it relies on it.
+
+A Brotli stream is a run of meta-blocks, each read whole: `Inflate`
+reads one only once all of its input is there, and keeps the input of
+one not yet whole in the stream's state - `next_in` moves past it all
+the same - until the rest comes. The output of a meta-block waits in
+the window until there is room for it, and the next is read once it is
+all out. The window is as large as the stream asks - up to 16 MiB - but
+never larger than what has been unpacked and the meta-block being read,
+so a font of a few hundred KiB costs about that.
+
+```zig
+var stream: compression.Stream = .{
+    .next_in = woff2_table.ptr,
+    .avail_in = @intCast(woff2_table.len),
+    .next_out = font.ptr,
+    .avail_out = @intCast(font.len),
+};
+if (cb.Uncompress(&stream, compression.FORMAT_BROTLI) != compression.COMPRESS_OK) return error.NotAFont;
+```
 
 ## Packing
 

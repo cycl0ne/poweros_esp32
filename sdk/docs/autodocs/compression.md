@@ -19,7 +19,7 @@ Generated from the source by `./zig build autodoc`.
 - [EndInflate](#endinflate) - Frees what InitInflate and Inflate allocated for a stream.
 - [Inflate](#inflate) - Unpacks as much of the input as the output has room for.
 - [InitDeflate](#initdeflate) - Sets up a stream for packing into DEFLATE data in one of its wrappings.
-- [InitInflate](#initinflate) - Sets up a stream for unpacking DEFLATE data in one of its wrappings.
+- [InitInflate](#initinflate) - Sets up a stream for unpacking DEFLATE data in one of its wrappings, or a Brotli stream (since 1.2).
 - [Uncompress](#uncompress) - Unpacks a whole stream from one buffer into another.
 
 ## Adler32
@@ -433,7 +433,7 @@ None.
 **BEHAVIOR**
 
 Frees the window, if the stream got one, and the state, and clears
-`state`. A stream InitInflate did not set up, or one already ended,
+`state`; a Brotli stream's input kept too. A stream InitInflate did not set up, or one already ended,
 is left alone.
 
 **CONTEXT**
@@ -508,6 +508,13 @@ past the stream's end is read: after COMPRESS_END, `next_in` is the
 first byte behind the stream and `total_in` its length. The first call
 to read a header sets `format` to what FORMAT_AUTO turned out to be.
 After COMPRESSERR_DATA every later call answers the same.
+
+A Brotli stream (FORMAT_BROTLI, since 1.2) is read a meta-block at a
+time: one whose input is not all there is kept in the stream's state
+- `next_in` moves on past it - and read when the rest comes; one read
+waits in the window for room in the output before the next is read.
+Input past the stream's end that came with the call that read the
+end is left at `next_in`; any kept from before is taken.
 
 **CONTEXT**
 
@@ -619,7 +626,7 @@ defer cb.EndDeflate(&stream);
 
 ## InitInflate
 
-Sets up a stream for unpacking DEFLATE data in one of its wrappings.
+Sets up a stream for unpacking DEFLATE data in one of its wrappings, or a Brotli stream (since 1.2).
 
 **SYNOPSIS**
 
@@ -635,8 +642,9 @@ fn InitInflate(cb: *CompressionBase, stream: *Stream, format: u32) i32
 
 - `stream`: the caller's, made with `.{}` so that its `size` is right;
   a stream set up before must have been ended, or its state is lost.
-- `format`: FORMAT_RAW (bare DEFLATE), FORMAT_ZLIB, FORMAT_GZIP, or
-  FORMAT_AUTO (zlib or gzip, by the first two bytes).
+- `format`: FORMAT_RAW (bare DEFLATE), FORMAT_ZLIB, FORMAT_GZIP,
+  FORMAT_AUTO (zlib or gzip, by the first two bytes), or
+  FORMAT_BROTLI (since 1.2, on the 64-bit machines).
 
 **RESULT**
 
@@ -648,7 +656,10 @@ when the state cannot be had. Either way, nothing is left to end.
 
 Allocates the stream's state (about 10 KiB; the 32 KiB window comes
 later, and only when a call returns before the stream's end), hangs
-it on `state`, and sets `total_in`, `total_out` and `format`.
+it on `state`, and sets `total_in`, `total_out` and `format`. A
+Brotli stream's state is small; its window - as large as the stream
+asks, up to 16 MiB, and no larger than what it has unpacked - and
+the input of a meta-block not yet whole are had as they are needed.
 `next_in`, `avail_in`, `next_out` and `avail_out` are not touched:
 they may be set before or after.
 
@@ -704,7 +715,8 @@ fn Uncompress(cb: *CompressionBase, stream: *Stream, format: u32) i32
 - `stream`: made with `.{}`, not set up, with `next_in`/`avail_in`
   the packed stream (more after it does no harm) and
   `next_out`/`avail_out` the room for all of it unpacked.
-- `format`: FORMAT_RAW, FORMAT_ZLIB, FORMAT_GZIP or FORMAT_AUTO.
+- `format`: FORMAT_RAW, FORMAT_ZLIB, FORMAT_GZIP, FORMAT_AUTO or
+  FORMAT_BROTLI (since 1.2).
 
 **RESULT**
 
