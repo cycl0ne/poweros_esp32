@@ -165,6 +165,9 @@ pub const Sources = struct {
     /// The directory of the SVG file being drawn, which the relative
     /// addresses of its pictures start at.
     directory: []const u8 = ".",
+    /// Made as a page's picture (`PDTA_AsImage`): a `data:` address read
+    /// alone.
+    as_image: bool = false,
     opened: std.ArrayList(Opened) = .empty,
     files: ?[]const FontFile = null,
 
@@ -578,6 +581,7 @@ pub const Sources = struct {
             defer gpa.free(room);
             return imageOf(svg.data.decodePayload(payload, room) orelse return null);
         }
+        if (s.as_image) return null;
         const place = svg.address.placeOf(href) orelse return null;
         var path_room: [4096]u8 = undefined;
         const path = svg.address.hostPath(place, s.directory, &path_room) orelse return null;
@@ -641,6 +645,13 @@ pub const Picture = pictures.Picture;
 
 /// `text` drawn `size` by `size`; null when it is not SVG.
 pub fn drawSvg(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width: u32, height: u32) !?Picture {
+    return drawInto(gpa, sources, file_text, width, height, null);
+}
+
+/// `text` drawn `width` by `height`: its own size stretched to it, or
+/// drawn into the box `box` and that stretched to it, as svg.datatype
+/// draws one at `PDTA_ViewportWidth` and `-Height` (`svg.intrinsicIn`).
+fn drawInto(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width: u32, height: u32, box: ?[2]f32) !?Picture {
     // A DOCTYPE's entities put in, as the datatype does.
     var text = file_text;
     if (svg.entity.declared(text)) |declared| {
@@ -665,11 +676,11 @@ pub fn drawSvg(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width
     defer path.destroy();
     const work = try gpa.create(svg.Work);
     defer gpa.destroy(work);
-    const intrinsic = svg.intrinsic(&doc);
+    const intrinsic = if (box) |b| svg.intrinsicIn(&doc, b[0], b[1]) else svg.intrinsic(&doc);
     var direct = Direct{};
     var direct_css = DirectCss{};
     const media = svg.styles.Media{ .width = @floatFromInt(width), .height = @floatFromInt(height) };
-    svg.draw(&direct, sources, &direct_css, &doc, @ptrCast(canvas), .{ width, height }, @ptrCast(path), work, svg.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
+    if (!intrinsic.empty) svg.draw(&direct, sources, &direct_css, &doc, @ptrCast(canvas), .{ width, height }, @ptrCast(path), work, svg.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
     const rgba = try gpa.alloc(u8, pens.len * 4);
     for (pens, 0..) |pen, i| {
         rgba[i * 4 + 0] = @truncate(pen >> 16);
@@ -686,23 +697,20 @@ pub fn drawSvg(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width
 /// 150 (`svg.wantedSize`) -, packed files (`.svgz`) unpacked; null for
 /// bytes that are no SVG.
 pub fn pictureOf(gpa: std.mem.Allocator, sources: *Sources, bytes: []const u8) ?Picture {
-    var unpacked: ?[]u8 = null;
-    defer if (unpacked) |u| gpa.free(u);
-    var text: []const u8 = bytes;
-    if (bytes.len >= 2 and bytes[0] == 0x1F and bytes[1] == 0x8B) {
-        var reader: Io.Reader = .fixed(bytes);
-        var whole: Io.Writer.Allocating = .init(gpa);
-        var unpacker: std.compress.flate.Decompress = .init(&reader, .gzip, &.{});
-        _ = unpacker.reader.streamRemaining(&whole.writer) catch {
-            whole.deinit();
-            return null;
-        };
-        unpacked = whole.toOwnedSlice() catch return null;
-        text = unpacked.?;
-    }
-    if (!document.startsSvg(text)) return null;
+    return pictureIn(gpa, sources, bytes, null);
+}
+
+/// The picture as `pictureOf` makes it, or - `box` - drawn into a box
+/// that size in pixels, a fraction of one too, as svg.datatype draws one
+/// at `PDTA_ViewportWidth` and `-Height`: a side of 0 from the other by
+/// the picture's ratio; its pixels the box's size to the nearest whole
+/// pixel, the box stretched to them.
+pub fn pictureIn(gpa: std.mem.Allocator, sources: *Sources, bytes: []const u8, box: ?[2]f32) ?Picture {
+    const text = fileText(gpa, bytes) orelse return null;
+    defer gpa.free(text);
     // Its size, read as the datatype reads it - from a copy, which the
-    // reading writes in.
+    // reading writes in -, and the box it is drawn into.
+    var boxed: ?[2]f32 = null;
     const size = size: {
         const copy = gpa.dupe(u8, text) catch return null;
         defer gpa.free(copy);
@@ -711,9 +719,54 @@ pub fn pictureOf(gpa: std.mem.Allocator, sources: *Sources, bytes: []const u8) ?
         const block = gpa.alignedAlloc(u8, .@"8", @max(doc_bytes, 8)) catch return null;
         defer gpa.free(block);
         const doc = document.build(copy, counts, block[0..doc_bytes], document.host_sorter);
-        break :size svg.wantedSize(svg.intrinsic(&doc), 0, 0);
+        const b = box orelse break :size svg.wantedSize(svg.intrinsic(&doc), 0, 0);
+        const most: f32 = svg.max_side;
+        var w: f32 = @min(b[0], most);
+        var h: f32 = @min(b[1], most);
+        if (!(w > 0) and !(h > 0)) break :size svg.wantedSize(svg.intrinsic(&doc), 0, 0);
+        if (!(w > 0) or !(h > 0)) {
+            const own = svg.intrinsic(&doc);
+            const ratio = svg.natural(&doc).ratio orelse own.width / own.height;
+            if (!(w > 0)) w = @min(h * ratio, most) else h = @min(w / ratio, most);
+        }
+        boxed = .{ w, h };
+        break :size svg.fullSize(svg.intrinsicIn(&doc, w, h));
     };
-    const copy = gpa.dupe(u8, text) catch return null;
-    defer gpa.free(copy);
-    return drawSvg(gpa, sources, copy, size[0], size[1]) catch null;
+    return drawInto(gpa, sources, text, size[0], size[1], boxed) catch null;
+}
+
+/// What CSS sizes an SVG file's picture by, as svg.datatype answers
+/// `PDTA_NaturalWidth`, `-Height` and `-Ratio`; null for bytes that are
+/// no SVG.
+pub fn naturalOf(gpa: std.mem.Allocator, bytes: []const u8) ?svg.Natural {
+    const text = fileText(gpa, bytes) orelse return null;
+    defer gpa.free(text);
+    const counts = document.count(text) orelse return null;
+    const doc_bytes = document.bytesFor(counts);
+    const block = gpa.alignedAlloc(u8, .@"8", @max(doc_bytes, 8)) catch return null;
+    defer gpa.free(block);
+    const doc = document.build(text, counts, block[0..doc_bytes], document.host_sorter);
+    return svg.natural(&doc);
+}
+
+/// An SVG file's text, of its own, unpacked when it is packed with gzip;
+/// null for bytes that are no SVG.
+fn fileText(gpa: std.mem.Allocator, bytes: []const u8) ?[]u8 {
+    if (bytes.len >= 2 and bytes[0] == 0x1F and bytes[1] == 0x8B) {
+        var reader: Io.Reader = .fixed(bytes);
+        var whole: Io.Writer.Allocating = .init(gpa);
+        var unpacker: std.compress.flate.Decompress = .init(&reader, .gzip, &.{});
+        _ = unpacker.reader.streamRemaining(&whole.writer) catch {
+            whole.deinit();
+            return null;
+        };
+        const unpacked = whole.toOwnedSlice() catch return null;
+        if (!document.startsSvg(unpacked)) {
+            gpa.free(unpacked);
+            return null;
+        }
+        return unpacked;
+    }
+    if (!document.startsSvg(bytes)) return null;
+    return gpa.dupe(u8, bytes) catch null;
 }

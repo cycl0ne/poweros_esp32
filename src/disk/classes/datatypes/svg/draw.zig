@@ -963,7 +963,76 @@ pub const Intrinsic = struct {
     view: Matrix,
     /// What the outermost element's percentages are of.
     viewport: [2]f32,
+    /// A `viewBox` of no width or no height: nothing is drawn, as SVG
+    /// 2's 8.6 has it (since 1.10).
+    empty: bool = false,
 };
+
+/// What CSS sizes an SVG picture by (CSS Images 4's 5.2, SVG 2's 8.2):
+/// the root's `width` and `height` where each is a length, not a
+/// percentage, more than 0; its ratio theirs where it has both, else its
+/// `viewBox`'s, else none.
+pub const Natural = struct {
+    width: ?f32 = null,
+    height: ?f32 = null,
+    ratio: ?f32 = null,
+};
+
+pub fn natural(doc: *const Document) Natural {
+    var n = Natural{ .width = absolute(doc.get(0, .width)), .height = absolute(doc.get(0, .height)) };
+    if (n.width != null and n.height != null) {
+        n.ratio = n.width.? / n.height.?;
+    } else if (viewBox(doc.get(0, .viewBox))) |b| {
+        n.ratio = b.width / b.height;
+    }
+    return n;
+}
+
+/// The picture drawn into a box `width` by `height` (`PDTA_ViewportWidth`
+/// and `-Height`, since 1.10), as CSS Images 4 draws an SVG picture at
+/// its concrete size: the box its viewport, the root's own `width` and
+/// `height` given way. Its `viewBox` is fitted into it as its
+/// `preserveAspectRatio` says; without one, a root with both a width and
+/// a height is scaled from them as if they were its `viewBox`, as Gecko
+/// and Blink scale it; another is drawn a unit a pixel, its percentages
+/// of the box.
+pub fn intrinsicIn(doc: *const Document, width: f32, height: f32) Intrinsic {
+    const given = viewBox(doc.get(0, .viewBox));
+    const n = natural(doc);
+    const box: ?vector.Rect = given orelse if (n.width != null and n.height != null)
+        vector.Rect{ .width = n.width.?, .height = n.height.? }
+    else
+        null;
+    const view: Matrix = if (box) |b| viewBoxMatrix(b, doc.get(0, .preserveAspectRatio) orelse "", width, height) else .{};
+    return .{
+        .width = width,
+        .height = height,
+        .view = transformed(doc, view, width, height),
+        .viewport = if (box) |b| .{ b.width, b.height } else .{ width, height },
+        .empty = zeroViewBox(doc.get(0, .viewBox)),
+    };
+}
+
+/// The root's `transform` (SVG 2) applied after `view`, about its
+/// `transform-origin` - by default the middle of the picture, `w` by `h`.
+fn transformed(doc: *const Document, view: Matrix, w: f32, h: f32) Matrix {
+    const text = doc.get(0, .transform) orelse return view;
+    const m = values.transform(text) orelse return view;
+    const origin = originOf(doc.get(0, .@"transform-origin") orelse "50% 50%", .{ w, h }) orelse [2]f32{ w / 2, h / 2 };
+    return Matrix.translate(origin[0], origin[1]).then(m).then(Matrix.translate(-origin[0], -origin[1])).then(view);
+}
+
+/// A `viewBox` of four numbers whose width or height is 0 and neither
+/// below: one that disables the drawing.
+fn zeroViewBox(text: ?[]const u8) bool {
+    var s = values.Scanner{ .text = text orelse return false };
+    var v: [4]f32 = undefined;
+    for (&v, 0..) |*n, i| {
+        if (i > 0) s.skipSeparator();
+        n.* = s.number() orelse return false;
+    }
+    return s.done() and v[2] >= 0 and v[3] >= 0 and (v[2] == 0 or v[3] == 0);
+}
 
 /// The root's `width` and `height`; what one leaves out comes from the
 /// `viewBox`'s shape, and without one from CSS's 300 by 150. Its
@@ -985,18 +1054,13 @@ pub fn intrinsic(doc: *const Document) Intrinsic {
     }
     const w = width orelse 300;
     const h = height orelse 150;
-    var view: Matrix = if (box) |given| viewBoxMatrix(given, doc.get(0, .preserveAspectRatio) orelse "", w, h) else .{};
-    if (doc.get(0, .transform)) |text| {
-        if (values.transform(text)) |m| {
-            const origin = originOf(doc.get(0, .@"transform-origin") orelse "50% 50%", .{ w, h }) orelse [2]f32{ w / 2, h / 2 };
-            view = Matrix.translate(origin[0], origin[1]).then(m).then(Matrix.translate(-origin[0], -origin[1])).then(view);
-        }
-    }
+    const view: Matrix = if (box) |given| viewBoxMatrix(given, doc.get(0, .preserveAspectRatio) orelse "", w, h) else .{};
     return .{
         .width = w,
         .height = h,
-        .view = view,
+        .view = transformed(doc, view, w, h),
         .viewport = if (box) |b| .{ b.width, b.height } else .{ w, h },
+        .empty = zeroViewBox(doc.get(0, .viewBox)),
     };
 }
 
@@ -1175,7 +1239,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             }
             const filtered = p.filterBy(&root_style, 0, base, viewport);
             if (filtered == .hidden) return;
-            p.background(base, viewport);
+            p.background();
             frames[0] = .{ .node = 0, .style = root_style, .matrix = base, .viewport = viewport };
             p.depth = 0;
             p.enter(&frames[0], base, viewport, null, filtered);
@@ -1244,17 +1308,20 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             return false;
         }
 
-        /// The root's `background-color` (since 1.7) over its `viewBox`,
-        /// under all it draws and none of its opacity or filters.
-        fn background(p: *P, base: Matrix, viewport: [2]f32) void {
+        /// The root's `background-color` (since 1.7) - over its `viewBox`
+        /// until 1.10, over all of the picture since -, under all it
+        /// draws and none of its opacity or filters.
+        fn background(p: *P) void {
             const root = p.table.get(0) orelse return;
             const given = root.background.color;
             if (!given.current and given.alpha == 0) return;
             const paint = vector.Paint{ .colour = values.fromComputed(given, values.fromComputed(root.text.color, .{})) };
-            const box = viewBox(p.doc.get(0, .viewBox)) orelse vector.Rect{ .width = viewport[0], .height = viewport[1] };
+            // The canvas's, as a browser paints the root's: all of the
+            // picture, past its `viewBox` too (since 1.10).
+            const box = vector.Rect{ .width = @floatFromInt(p.size[0]), .height = @floatFromInt(p.size[1]) };
             p.vb.ClearPath(p.path);
             p.vb.AddRect(p.path, &box, 0, 0);
-            _ = p.vb.FillPath(p.canvas, p.path, &base, &paint, vector.RULE_NONZERO);
+            _ = p.vb.FillPath(p.canvas, p.path, &Matrix{}, &paint, vector.RULE_NONZERO);
         }
 
         /// Whether `node`'s conditions hold: it asks for no extension -

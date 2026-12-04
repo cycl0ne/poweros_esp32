@@ -168,6 +168,79 @@ test "a picture's size: its width and height, from its viewBox, or CSS's" {
     try testing.expectEqual(vector.Point{ .x = 0, .y = 5 }, size.view.apply(.{}));
 }
 
+/// A document read from `text` on the host, kept until `deinit`.
+const Built = struct {
+    copy: []u8,
+    block: []align(8) u8,
+    doc: document.Document,
+
+    fn of(text: []const u8) !*Built {
+        const b = try testing.allocator.create(Built);
+        errdefer testing.allocator.destroy(b);
+        b.copy = try testing.allocator.dupe(u8, text);
+        errdefer testing.allocator.free(b.copy);
+        const counts = document.count(b.copy) orelse return error.NotSvg;
+        const bytes = document.bytesFor(counts);
+        b.block = try testing.allocator.alignedAlloc(u8, .@"8", @max(bytes, 8));
+        b.doc = document.build(b.copy, counts, b.block[0..bytes], document.host_sorter);
+        return b;
+    }
+
+    fn deinit(b: *Built) void {
+        testing.allocator.free(b.block);
+        testing.allocator.free(b.copy);
+        testing.allocator.destroy(b);
+    }
+};
+
+test "a picture's natural size for CSS: its width and height, the ratio theirs or its viewBox's, none of either" {
+    const Case = struct { text: []const u8, natural: drawing.Natural };
+    const cases = [_]Case{
+        .{ .text = "<svg width='40' height='20'/>", .natural = .{ .width = 40, .height = 20, .ratio = 2 } },
+        .{ .text = "<svg width='40' height='20' viewBox='0 0 10 10'/>", .natural = .{ .width = 40, .height = 20, .ratio = 2 } },
+        .{ .text = "<svg width='40' viewBox='0 0 4 1'/>", .natural = .{ .width = 40, .ratio = 4 } },
+        .{ .text = "<svg height='50%' viewBox='0 0 1 2'/>", .natural = .{ .ratio = 0.5 } },
+        .{ .text = "<svg/>", .natural = .{} },
+        .{ .text = "<svg width='8' viewBox='0 0 8 0'/>", .natural = .{ .width = 8 } },
+    };
+    for (cases) |case| {
+        const b = try Built.of(case.text);
+        defer b.deinit();
+        try testing.expectEqual(case.natural, drawing.natural(&b.doc));
+    }
+}
+
+test "drawn into a box: its viewBox fitted, without one scaled from its width and height, else a unit a pixel" {
+    // The viewBox stretched under `none`; the root's own size given way.
+    var b = try Built.of("<svg width='16' height='8' viewBox='0 0 16 8' preserveAspectRatio='none'/>");
+    var size = drawing.intrinsicIn(&b.doc, 20, 20);
+    try testing.expectEqual(@as(f32, 20), size.width);
+    try testing.expectEqual(vector.Point{ .x = 20, .y = 20 }, size.view.apply(.{ .x = 16, .y = 8 }));
+    try testing.expectEqual([2]f32{ 16, 8 }, size.viewport);
+    b.deinit();
+    // No viewBox: its width and height taken for one, fitted (meet).
+    b = try Built.of("<svg width='10' height='10'/>");
+    size = drawing.intrinsicIn(&b.doc, 40, 20);
+    try testing.expectEqual(vector.Point{ .x = 10, .y = 0 }, size.view.apply(.{}));
+    try testing.expectEqual(vector.Point{ .x = 30, .y = 20 }, size.view.apply(.{ .x = 10, .y = 10 }));
+    b.deinit();
+    // Neither: percentages of the box, a unit a pixel.
+    b = try Built.of("<svg/>");
+    size = drawing.intrinsicIn(&b.doc, 100, 700);
+    try testing.expectEqual([2]f32{ 100, 700 }, size.viewport);
+    try testing.expectEqual(vector.Point{ .x = 5, .y = 5 }, size.view.apply(.{ .x = 5, .y = 5 }));
+    try testing.expect(!size.empty);
+    b.deinit();
+    // A viewBox of no height draws nothing; a negative one is no viewBox.
+    b = try Built.of("<svg viewBox='0 0 8 0'/>");
+    try testing.expect(drawing.intrinsicIn(&b.doc, 10, 10).empty);
+    try testing.expect(drawing.intrinsic(&b.doc).empty);
+    b.deinit();
+    b = try Built.of("<svg viewBox='0 0 8 -1'/>");
+    defer b.deinit();
+    try testing.expect(!drawing.intrinsic(&b.doc).empty);
+}
+
 test "the size a program wants: the shape fitted inside it, one side alone, the file's own without" {
     const icon = try intrinsicOf("<svg width='48px' height='48px'/>");
     try testing.expectEqual([2]u32{ 40, 40 }, drawing.wantedSize(icon, 40, 40));
