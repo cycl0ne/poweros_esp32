@@ -299,7 +299,12 @@
 //! precise case (since 1.133) is glslc's `precise`, sums and products
 //! decorated NoContraction, which the V3D computes as they are written,
 //! where Mesa's inexact rules would have factored, cancelled and
-//! contracted them (facet 1.287).
+//! contracted them (facet 1.287). The mix case (since 1.134) is GLSL's mix
+//! of the colour, which the V3D keeps as a flrp through Mesa's rules of
+//! one and lowers after its loop of passes as nir_lower_flrp does, each
+//! way of it and each rule; its selections are continuous where the
+//! colour's red crosses a half, so the two halves agree at that edge
+//! (facet 1.288).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -314,7 +319,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.133 (03.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.134 (04.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -5087,6 +5092,21 @@ fn preciseOf(c: [4]f32) [4]f32 {
     return .{ factored * 0.5, cancelled, twice * 0.25, dotted * 0.25 };
 }
 
+/// GLSL's mix(x, y, a), x(1 - a) + ya (since 1.134).
+fn mixOf(x: f32, y: f32, a: f32) f32 {
+    return x * (1 - a) + y * a;
+}
+
+/// What `shipped_mix` computes (since 1.134).
+fn mixesOf(c: [4]f32) [4]f32 {
+    const high = c[0] > 0.5;
+    const lowered = mixOf(c[0], c[1], c[2]) + mixOf(c[1], c[3], c[0]) + mixOf(c[1], c[2], c[0]) + mixOf(1, c[3], c[1]) + mixOf(-1, c[2], c[3]);
+    const alike = mixOf(c[0], c[0] + c[3], c[1]) + mixOf(c[0] + c[1], c[2] + c[0], c[3]) + mixOf(c[1] * c[0], c[0] * c[3], c[2]) + mixOf(c[2], c[3] * c[2], c[0]);
+    const ends = mixOf(c[3], 0, c[2]) + mixOf(0, c[1], c[3]) + (1 + c[2] * (c[1] - 1)) + mixOf(c[1], c[3], if (high) 1 else 0) * (c[0] - 0.5);
+    const chosen = (if (high) mixOf(c[2], c[1], c[0]) else mixOf(c[2], c[1], 1 - c[0])) + mixOf(1, c[1], c[3]) + mixOf(c[0], c[2], c[0]);
+    return .{ (lowered + 1) * 0.125, alike * 0.125, (ends + 0.5) * 0.2, chosen * 0.25 };
+}
+
 /// What `shipped_geometry` computes, GLSL's formulas of each (since
 /// 1.60).
 fn geometryOf(color: [4]f32) [4]f32 {
@@ -5754,6 +5774,8 @@ const shipped_entries = [_]shader.Entry{
     shader.computeGroup("shipped volatile", &shippedQualified, .{ 3, 1, 1 }, 0),
     // Sums and products decorated NoContraction (since 1.133).
     shader.fragment("shipped precise", curveFragment(preciseOf), 4),
+    // GLSL's mix, flrps kept through Mesa's rules (since 1.134).
+    shader.fragment("shipped mix", curveFragment(mixesOf), 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -6131,7 +6153,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_sampler_apart),        shader.Spirv.of(&shipped_sampler_apart_two), shader.Spirv.of(&shipped_sampler_apart_fetch), shader.Spirv.of(&shipped_image_atomics),
     shader.Spirv.of(&shipped_image_atomics_drawn),  shader.Spirv.of(&shipped_atomic_words),      shader.Spirv.of(&shipped_texels_atomic),       shader.Spirv.of(&shipped_centroid_vertex),
     shader.Spirv.of(&shipped_centroid),             shader.Spirv.of(&shipped_invariant_vertex),  shader.Spirv.of(&shipped_invariant_again),     shader.Spirv.of(&shipped_restrict),
-    shader.Spirv.of(&shipped_volatile),             shader.Spirv.of(&shipped_precise),
+    shader.Spirv.of(&shipped_volatile),             shader.Spirv.of(&shipped_precise),           shader.Spirv.of(&shipped_mix),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -13232,6 +13254,121 @@ const shipped_precise = [_]u32{
     0x0000003E, 0x00070050, 0x00000009, 0x00000042, 0x0000003B, 0x00000025,
     0x0000003F, 0x00000041, 0x0003003E, 0x00000038, 0x00000042, 0x000100FD,
     0x00010038,
+};
+
+/// glslc's own output, at -O: "shipped mix", whose cores' half is
+/// `mixesOf`: fifteen mixes of the colour, which the V3D keeps as flrps
+/// through Mesa's rules of them and lowers after its loop of passes as
+/// nir_lower_flrp does (facet 1.288; since 1.134).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped mix" (facet 1.288): mixes of the colour, which the
+/// // V3D keeps as flrps through Mesa's rules of them and lowers after its loop
+/// // of passes as nir_lower_flrp does: x + t(y - x) alone, x(1 - t) + yt of
+/// // two sharing x and t, (1.0 - t) + yt from 1.0 and (-1.0 + t) + yt from
+/// // -1.0; of a sum of x, of sums and products sharing an operand, of a
+/// // product of x, to 0.0, from 0.0, 1.0 + z(y - 1.0) late, by a bool, of a
+/// // selection of two, and of a vec2 a float at a time. Each selection is
+/// // continuous where x crosses a half.
+/// layout(location = 0) in vec4 colour;
+/// layout(location = 0) out vec4 result;
+/// void main() {
+///     vec4 c = colour;
+///     bool high = c.x > 0.5;
+///     float lowered = mix(c.x, c.y, c.z) + mix(c.y, c.w, c.x) + mix(c.y, c.z, c.x) + mix(1.0, c.w, c.y) + mix(-1.0, c.z, c.w);
+///     float alike = mix(c.x, c.x + c.w, c.y) + mix(c.x + c.y, c.z + c.x, c.w) + mix(c.y * c.x, c.x * c.w, c.z) + mix(c.z, c.w * c.z, c.x);
+///     float ends = mix(c.w, 0.0, c.z) + mix(0.0, c.y, c.w) + (1.0 + c.z * (c.y - 1.0)) + mix(c.y, c.w, float(high)) * (c.x - 0.5);
+///     vec2 m = mix(vec2(1.0, c.x), c.yz, c.wx);
+///     float chosen = (high ? mix(c.z, c.y, c.x) : mix(c.z, c.y, 1.0 - c.x)) + m.x + m.y;
+///     result = vec4((lowered + 1.0) * 0.125, alike * 0.125, (ends + 0.5) * 0.2, chosen * 0.25);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag mix.frag -o mix.spv   # 473 words
+/// spirv-val --target-env vulkan1.0 mix.spv   # no output, and 0
+/// ```
+const shipped_mix = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x000000FD, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x000000BB, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00040047, 0x000000BB, 0x0000001E, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000007, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x00020014, 0x0000000D, 0x0004002B, 0x00000006, 0x00000015, 0x3F000000,
+    0x0004002B, 0x00000006, 0x00000032, 0x3F800000, 0x0004002B, 0x00000006,
+    0x00000039, 0xBF800000, 0x0004002B, 0x00000006, 0x00000075, 0x00000000,
+    0x00040017, 0x00000093, 0x00000006, 0x00000002, 0x00040020, 0x000000BA,
+    0x00000003, 0x00000007, 0x0004003B, 0x000000BA, 0x000000BB, 0x00000003,
+    0x0004002B, 0x00000006, 0x000000BE, 0x3E000000, 0x0004002B, 0x00000006,
+    0x000000C4, 0x3E4CCCCD, 0x0004002B, 0x00000006, 0x000000C7, 0x3E800000,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x00000007, 0x0000000C, 0x0000000B, 0x00050051,
+    0x00000006, 0x00000014, 0x0000000C, 0x00000000, 0x000500BA, 0x0000000D,
+    0x00000016, 0x00000014, 0x00000015, 0x00050051, 0x00000006, 0x0000001C,
+    0x0000000C, 0x00000001, 0x00050051, 0x00000006, 0x0000001F, 0x0000000C,
+    0x00000002, 0x0008000C, 0x00000006, 0x00000020, 0x00000001, 0x0000002E,
+    0x00000014, 0x0000001C, 0x0000001F, 0x00050051, 0x00000006, 0x00000025,
+    0x0000000C, 0x00000003, 0x0008000C, 0x00000006, 0x00000028, 0x00000001,
+    0x0000002E, 0x0000001C, 0x00000025, 0x00000014, 0x00050081, 0x00000006,
+    0x00000029, 0x00000020, 0x00000028, 0x0008000C, 0x00000006, 0x00000030,
+    0x00000001, 0x0000002E, 0x0000001C, 0x0000001F, 0x00000014, 0x00050081,
+    0x00000006, 0x00000031, 0x00000029, 0x00000030, 0x0008000C, 0x00000006,
+    0x00000037, 0x00000001, 0x0000002E, 0x00000032, 0x00000025, 0x0000001C,
+    0x00050081, 0x00000006, 0x00000038, 0x00000031, 0x00000037, 0x0008000C,
+    0x00000006, 0x0000003E, 0x00000001, 0x0000002E, 0x00000039, 0x0000001F,
+    0x00000025, 0x00050081, 0x00000006, 0x0000003F, 0x00000038, 0x0000003E,
+    0x00050081, 0x00000006, 0x00000047, 0x00000014, 0x00000025, 0x0008000C,
+    0x00000006, 0x0000004A, 0x00000001, 0x0000002E, 0x00000014, 0x00000047,
+    0x0000001C, 0x00050081, 0x00000006, 0x0000004F, 0x00000014, 0x0000001C,
+    0x00050081, 0x00000006, 0x00000054, 0x0000001F, 0x00000014, 0x0008000C,
+    0x00000006, 0x00000057, 0x00000001, 0x0000002E, 0x0000004F, 0x00000054,
+    0x00000025, 0x00050081, 0x00000006, 0x00000058, 0x0000004A, 0x00000057,
+    0x00050085, 0x00000006, 0x0000005D, 0x0000001C, 0x00000014, 0x00050085,
+    0x00000006, 0x00000062, 0x00000014, 0x00000025, 0x0008000C, 0x00000006,
+    0x00000065, 0x00000001, 0x0000002E, 0x0000005D, 0x00000062, 0x0000001F,
+    0x00050081, 0x00000006, 0x00000066, 0x00000058, 0x00000065, 0x00050085,
+    0x00000006, 0x0000006D, 0x00000025, 0x0000001F, 0x0008000C, 0x00000006,
+    0x00000070, 0x00000001, 0x0000002E, 0x0000001F, 0x0000006D, 0x00000014,
+    0x00050081, 0x00000006, 0x00000071, 0x00000066, 0x00000070, 0x0008000C,
+    0x00000006, 0x00000078, 0x00000001, 0x0000002E, 0x00000025, 0x00000075,
+    0x0000001F, 0x0008000C, 0x00000006, 0x0000007D, 0x00000001, 0x0000002E,
+    0x00000075, 0x0000001C, 0x00000025, 0x00050081, 0x00000006, 0x0000007E,
+    0x00000078, 0x0000007D, 0x00050083, 0x00000006, 0x00000083, 0x0000001C,
+    0x00000032, 0x00050085, 0x00000006, 0x00000084, 0x0000001F, 0x00000083,
+    0x00050081, 0x00000006, 0x00000085, 0x00000032, 0x00000084, 0x00050081,
+    0x00000006, 0x00000086, 0x0000007E, 0x00000085, 0x000600A9, 0x00000006,
+    0x0000008C, 0x00000016, 0x00000032, 0x00000075, 0x0008000C, 0x00000006,
+    0x0000008D, 0x00000001, 0x0000002E, 0x0000001C, 0x00000025, 0x0000008C,
+    0x00050083, 0x00000006, 0x00000090, 0x00000014, 0x00000015, 0x00050085,
+    0x00000006, 0x00000091, 0x0000008D, 0x00000090, 0x00050081, 0x00000006,
+    0x00000092, 0x00000086, 0x00000091, 0x00050050, 0x00000093, 0x00000098,
+    0x00000032, 0x00000014, 0x0007004F, 0x00000093, 0x0000009A, 0x0000000C,
+    0x0000000C, 0x00000001, 0x00000002, 0x0007004F, 0x00000093, 0x0000009C,
+    0x0000000C, 0x0000000C, 0x00000003, 0x00000000, 0x0008000C, 0x00000093,
+    0x0000009D, 0x00000001, 0x0000002E, 0x00000098, 0x0000009A, 0x0000009C,
+    0x000300F7, 0x000000A2, 0x00000000, 0x000400FA, 0x00000016, 0x000000A1,
+    0x000000AA, 0x000200F8, 0x000000A1, 0x0008000C, 0x00000006, 0x000000A9,
+    0x00000001, 0x0000002E, 0x0000001F, 0x0000001C, 0x00000014, 0x000200F9,
+    0x000000A2, 0x000200F8, 0x000000AA, 0x00050083, 0x00000006, 0x000000B1,
+    0x00000032, 0x00000014, 0x0008000C, 0x00000006, 0x000000B2, 0x00000001,
+    0x0000002E, 0x0000001F, 0x0000001C, 0x000000B1, 0x000200F9, 0x000000A2,
+    0x000200F8, 0x000000A2, 0x000700F5, 0x00000006, 0x000000FC, 0x000000A9,
+    0x000000A1, 0x000000B2, 0x000000AA, 0x00050051, 0x00000006, 0x000000B5,
+    0x0000009D, 0x00000000, 0x00050081, 0x00000006, 0x000000B6, 0x000000FC,
+    0x000000B5, 0x00050051, 0x00000006, 0x000000B8, 0x0000009D, 0x00000001,
+    0x00050081, 0x00000006, 0x000000B9, 0x000000B6, 0x000000B8, 0x00050081,
+    0x00000006, 0x000000BD, 0x0000003F, 0x00000032, 0x00050085, 0x00000006,
+    0x000000BF, 0x000000BD, 0x000000BE, 0x00050085, 0x00000006, 0x000000C1,
+    0x00000071, 0x000000BE, 0x00050081, 0x00000006, 0x000000C3, 0x00000092,
+    0x00000015, 0x00050085, 0x00000006, 0x000000C5, 0x000000C3, 0x000000C4,
+    0x00050085, 0x00000006, 0x000000C8, 0x000000B9, 0x000000C7, 0x00070050,
+    0x00000007, 0x000000C9, 0x000000BF, 0x000000C1, 0x000000C5, 0x000000C8,
+    0x0003003E, 0x000000BB, 0x000000C9, 0x000100FD, 0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -28183,6 +28320,9 @@ const cases = [_]Case{
     // 1.133: sums and products decorated NoContraction, which the V3D
     // computes as written since facet 1.287.
     .{ .name = "shipped precise: a factor, an fneg, a sum of a sum and a dot as written", .run = Cases.shipped("as it is", "shipped precise", false, clockwise_at) },
+    // 1.134: GLSL's mix, which the V3D keeps as a flrp through Mesa's
+    // rules of one and lowers after its loop since facet 1.288.
+    .{ .name = "shipped mix: each way of lowering a flrp and each rule of one", .run = Cases.shipped("as it is", "shipped mix", false, clockwise_at) },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles

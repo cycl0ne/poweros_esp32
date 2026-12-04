@@ -9291,4 +9291,53 @@ pub const LIBRARY_VERSION = 1;
 /// - Exactness of comparisons and conversions, which no rule here reads.
 /// Correction to 285: Mesa's tree does call nir_propagate_invariant, in
 /// vk_nir.c:347 on v3dv's path: 1.289 ports it.
-pub const LIBRARY_REVISION = 287;
+/// 288: **GLSL's mix kept a flrp through v3d's loop of passes.** vtn makes
+/// FMix a flrp (vtn_glsl450.c:177), and v3dv's lower_flrp32
+/// (v3dv_pipeline.c:196) has nir_lower_flrp lower it only after
+/// v3d_optimize_nir (vir.c:2077-2085), so the loop's rules of a flrp take
+/// it and the late ones what it is lowered to. Until 1.287 the walk
+/// lowered it, so none of them did and nir_lower_flrp's choices were not
+/// made. `compile.Tag.lerp`.
+/// - The loop's rules of a flrp, in nir_opt_algebraic's order: by 0.0,
+///   -0.0 or 1.0, of one value twice, from 0.0 or -0.0 (:317-322); of a
+///   sum of x (:325, :495), by a b2f (:493), of two sums or two products
+///   sharing an operand (:496, :519), of a product of x (:497), to 0.0
+///   (:521), and of a NaN (:3558-3561) (`compile.Order.lerpRule`). The
+///   bcsel of two flrps alike in two of their three, the flrp of the
+///   bcsel of the third (:3483-3488, `lerpsHoisted`), exact where either
+///   was (nir_search.c:423). Late, 1.0 + c(b - 1.0) is (1.0 - c) + bc
+///   (:4168, `lerpLate`).
+/// - nir_lower_flrp in full for a device without ffma (have_ffma false,
+///   nir_lower_flrp.c:335, nir.h:7774-7779; always_precise false, vir.c:
+///   2084-2085): convert_flrp_instruction's
+///   choices (:329-551), exact x(1 - t) + yt, x and y constants no more
+///   than 11 apart by frexpf's exponents x + t(y - x), x 1.0
+///   (1.0 - t) + yt and x -1.0 (-1.0 + t) + yt (replace_with_expanded_ffma_and_add,
+///   :146-178), y 1.0 or -1.0 x(1 - t) + yt, another flrp of the same
+///   t and x or y (get_similar_flrp_stats, :294-326) x(1 - t) + yt, t
+///   constant the same, else x + t(y - x); each built in its order with
+///   constants folded (constant_fold_alu, :560), and the dead flrps taken
+///   out only once all are lowered (:610-611), so the counts of the last
+///   see the first. A vector flrp is lowered whole where each float makes
+///   one choice, no operand is partly constant and no two floats would
+///   share an instruction, else a float at a time, as
+///   nir_lower_alu_to_scalar has Mesa's (v3dv_pipeline.c:404) and
+///   nir_opt_cse makes what two share one.
+/// - (('fmul(is_used_by_non_fsat)', ('fneg', a), b), ('fneg', ('fmul', a,
+///   b))) (:2409), which :521's x + (-x)t needs to be Mesa's x - xt. The
+///   cube gradient's fneg and two of the matrix test's are fsubs now.
+/// - Fixed: 1.287's left-out, a mix's flrp lowered at the walk before
+///   nir_opt_cse could give it another's exactness.
+/// Left out (each V3D-only):
+/// - The rules of two operations (:325, :495-497, :519) take a vector
+///   flrp whole, where Mesa's scalar flrps take each float that matches:
+///   a vector some of whose floats match and some not keeps them.
+/// - The hoists take flrps of a float; a vector flrp's float in a bcsel is
+///   not hoisted.
+/// - get_similar_flrp_stats compares SSA values; facet compares floats,
+///   so equal constants of two blocks, which nir_opt_cse leaves two, are
+///   one here.
+/// - :493's b2f is matched whatever its exactness; facet's b2f is never
+///   exact (1.287's left-out of an OpSelect).
+/// - The late bcsel of two fadds (:4170-4174) is still not ported.
+pub const LIBRARY_REVISION = 288;
