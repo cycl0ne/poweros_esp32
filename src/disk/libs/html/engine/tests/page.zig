@@ -2483,3 +2483,33 @@ test "grids: tracks fixed and in shares with gaps, items placed by lines, by are
     try expectRect(&laid, "ab", .{ 50, 160, 100, 10 });
     try expectRect(&laid, "ig", .{ 0, 200, 100, 10 });
 }
+
+test "subgrids: columns sized by a subgrid's items with its padding and its gaps' difference, a line named in it, rows taken from the grid" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div style="display: grid; grid-template-columns: auto 100px auto; column-gap: 10px; justify-content: start">
+        \\<div id=sg style="display: grid; grid-column: 1 / 4; grid-template-columns: subgrid [x] [] [y]; column-gap: 20px; padding-left: 5px">
+        \\<div id=s1 style="width: 40px; height: 10px"></div><div id=s2 style="grid-column: y; width: 60px; height: 10px"></div>
+        \\</div>
+        \\<div id=p style="grid-column: 3; height: 5px"></div>
+        \\</div>
+        \\<div style="display: grid; grid-template-columns: 50px 50px">
+        \\<div id=q style="grid-area: 2 / 1; height: 20px"></div>
+        \\<div id=rg style="display: grid; grid-area: 1 / 2 / 3; grid-template-rows: subgrid; padding-top: 7px">
+        \\<div id=r1 style="height: 15px"></div><div id=r2 style="height: 30px"></div>
+        \\</div>
+        \\</div>
+    , 400, 300);
+    defer laid.deinit();
+    // 40 and its padding and half the gaps' difference; 60 and that half.
+    try expectRect(&laid, "sg", .{ 0, 0, 235, 10 });
+    try expectRect(&laid, "s1", .{ 5, 0, 40, 10 });
+    try expectRect(&laid, "s2", .{ 175, 0, 60, 10 });
+    try expectRect(&laid, "p", .{ 170, 10, 65, 5 });
+    // The rows as high as the subgrid's items and its padding make them.
+    try expectRect(&laid, "rg", .{ 50, 15, 50, 52 });
+    try expectRect(&laid, "r1", .{ 50, 22, 50, 15 });
+    try expectRect(&laid, "r2", .{ 50, 37, 50, 30 });
+    try expectRect(&laid, "q", .{ 0, 37, 50, 20 });
+}

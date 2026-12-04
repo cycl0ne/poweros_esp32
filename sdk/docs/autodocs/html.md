@@ -1051,8 +1051,12 @@ and their shares (`fr`), the room left put between them by
 `justify-self` and `align-self` say - stretched, at a side, centred or
 on its row's baseline. A box positioned absolutely in a grid is held
 in the area its lines make. A grid's and a flex box's items are
-painted in their `order`. A subgrid is laid out as a grid of its own
-for now.
+painted in their `order`. A grid item whose columns or rows are
+`subgrid` takes the tracks it spans for its own there: its lines named
+as its list and the grid's name them, its items sized with the grid's
+- its margin, border and padding at its edges and half the difference
+of its gaps and the grid's within -, their baselines shared with the
+grid's items in its rows.
 
 An `<img>` is as large as its picture, a side the page gives the
 other by the picture's ratio, held in by `min-width` and `max-width`

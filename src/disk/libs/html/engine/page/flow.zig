@@ -90,6 +90,9 @@ pub const Layout = struct {
     root: ?*Box = null,
     /// Heights known as widths are found.
     measure: Measure = .{},
+    /// What the grid a subgrid is in gives it, as the subgrid is laid out
+    /// or measured (`grid.Frame`, its box named in it).
+    subgrid: ?*const grid.Frame = null,
 
     pub fn deinit(l: *Layout) void {
         for (l.face_list.items()) |f| {
