@@ -572,7 +572,22 @@ them - finds and opens a face with three calls (since 1.16):
   names after that - the later of two for an axis winning, so a
   document's own settings come last. The outline is closed with
   `CloseOutlineFont`; truetype.library's `FontMetrics` says the weight
-  and width it is drawn at.
+  and width it is drawn at. `DFA_Palette` and `DFA_PaletteColours`
+  (diskfont.library 1.19) open it in another palette of its `CPAL`
+  table, colours of it replaced - CSS's `font-palette` and
+  `@font-palette-values` -, for a program that paints its glyphs in
+  colour (`GlyphPaints`): another outline of the one file in memory.
+
+`OpenDiskFont` makes a size of the same face from the same tags in
+`TextAttr.tags`, and since 1.19 shapes its texts as CSS asks:
+`DFA_Features` and `DFA_FeatureCount` switch the font's features on or
+off (`font-feature-settings`, `font-variant-*`, `font-kerning`), and
+`DFA_Language` names the language as BCP 47 writes it (`lang`), for the
+forms a font has for it. Its `shape` hook passes both to
+truetypeshaping.library's `ShapeText`, and its fallbacks are shaped the
+same. A face asked again with the same features in the same order, a
+language of the same four letters and the same palette is the face made
+before; the face's own tags say what it was made with.
 
 ```zig
 var family: [64]u8 = undefined;

@@ -16,6 +16,9 @@
 //! each style it has, and bold or italic asked of it is the font at
 //! that place on its axes. Since 1.14 a contents file's entry names a
 //! font of a collection, and the collection's families share the file.
+//! Since 1.19 a face is asked for with the features and the language its
+//! texts are shaped in and the palette its glyphs in colour are painted
+//! in (`DFA_Features`, `DFA_Language`, `DFA_Palette`).
 
 const graphics = @import("../graphics/graphics.zig");
 const truetype = @import("../truetype/truetype.zig");
@@ -119,6 +122,34 @@ pub const DFA_AxisCount = DFA_Dummy + 5;
 /// `TTSIZE_EM`); a family of bitmaps alone is opened at the em's whole
 /// pixels in rows. 0: the size is `y_size`. Since 1.17.
 pub const DFA_Em = DFA_Dummy + 6;
+/// `[*]const truetypeshaping.Feature`: features switched on or off for
+/// every text a size of the face shapes, besides the ones a text is
+/// shaped with - `DFA_FeatureCount` of them, no ending entry needed. Of
+/// two for one tag and the same characters the later counts, and past
+/// 32 the rest are passed over. Read by `OpenDiskFont`; an outline is
+/// shaped by its caller. Default none. Since 1.19.
+pub const DFA_Features = DFA_Dummy + 7;
+/// How many features `DFA_Features` holds. Default 0. Since 1.19.
+pub const DFA_FeatureCount = DFA_Dummy + 8;
+/// `[*:0]const u8`: the language a size of the face shapes its texts
+/// in, as BCP 47 writes it - "de", "sr-Latn", "zh-Hant" -, for a font
+/// that draws some of its glyphs otherwise in a language
+/// (truetypeshaping's `languageOf`; its first 35 bytes are read). Read
+/// by `OpenDiskFont`. Default none: the script's default language.
+/// Since 1.19.
+pub const DFA_Language = DFA_Dummy + 9;
+/// u32: the palette of the font's `CPAL` table its glyphs in colour are
+/// painted in (`GlyphPaints`): its number, from 0, or
+/// `truetype.PALETTE_LIGHT` or `truetype.PALETTE_DARK`, as
+/// truetype.library's `TTA_Palette` takes it. Default 0. Since 1.19.
+pub const DFA_Palette = DFA_Dummy + 10;
+/// `[*]const truetype.PaletteColour`: colours of the palette replaced,
+/// `DFA_PaletteColourCount` of them, as truetype.library's
+/// `TTA_PaletteColours` takes them; past 256 the rest are passed over.
+/// Default none. Since 1.19.
+pub const DFA_PaletteColours = DFA_Dummy + 11;
+/// How many colours `DFA_PaletteColours` holds. Default 0. Since 1.19.
+pub const DFA_PaletteColourCount = DFA_Dummy + 12;
 
 /// The layout of a family's contents file.
 pub const fontfile = @import("fontfile.zig");

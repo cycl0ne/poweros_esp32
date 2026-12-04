@@ -56,6 +56,15 @@
 //! hooks render and shape at the size it was made at, and its fallbacks
 //! are faces like it, at its size.
 //!
+//! **A face is asked with how it shapes and paints** (since 1.19): the
+//! features its texts are shaped with and their language, which its
+//! `shape` hook passes on, and the palette its outline is opened in. The
+//! features and the language are kept behind its image, in the record's
+//! allocation, and a face is found again by them as they are - the
+//! features in their order, the language by the four letters it comes
+//! to -, by the outline for the palette. Its fallbacks are shaped with
+//! the same features and language, in their own palettes.
+//!
 //! **A face renders nothing ahead** (since 1.18): its image holds its
 //! missing glyph alone, and its hook makes each glyph the first time a
 //! text wants it. A page asks for faces at many sizes and draws a few
@@ -113,14 +122,77 @@ pub const DiskFont = extern struct {
     size: u32 = 0,
     /// A face's description, which `font.tags` points at (since 1.17):
     /// its weight, its width and its slant as drawn, its em, its place
-    /// on a variable font's axes.
+    /// on a variable font's axes, its features, language and palette.
     face: [face_items]utility.TagItem = @splat(.{}),
+    /// What a face's texts are shaped with (since 1.19): its features,
+    /// `feature_count` of them and an entry of tag 0 after them, and its
+    /// language as asked and as the four letters fonts list it under;
+    /// both behind the image.
+    features: ?[*]const truetypeshaping.Feature = null,
+    feature_count: u32 = 0,
+    language: u32 = truetypeshaping.TTS_LANGUAGE_DEFAULT,
+    language_text: ?[*:0]const u8 = null,
     /// The family's name, "spleen.font"; `font.node.name` points here.
     name: [MAXFONTNAME]u8 = @splat(0),
 };
 
 /// How many tags describe a face, the last `TAG_DONE`.
-const face_items = 7;
+const face_items = 13;
+
+/// The most features a face keeps.
+pub const most_features = 32;
+
+/// How a face shapes its texts (since 1.19): the features, as a face
+/// keeps them, and the language as it was asked.
+pub const Shaping = struct {
+    features: []const truetypeshaping.Feature = &.{},
+    language: []const u8 = "",
+};
+
+/// The features of `asked` as a face keeps them, in `into`: of two for
+/// one tag and the same characters the later, in the place of the
+/// earlier; past `most_features` the rest passed over, and an entry of
+/// tag 0 passed over too.
+pub fn keptFeatures(asked: []const truetypeshaping.Feature, into: *[most_features]truetypeshaping.Feature) []const truetypeshaping.Feature {
+    var count: usize = 0;
+    for (asked) |feature| {
+        if (feature.tag == 0) continue;
+        const twice = for (into[0..count]) |*kept| {
+            if (kept.tag == feature.tag and kept.first == feature.first and kept.last == feature.last) break kept;
+        } else null;
+        if (twice) |kept| {
+            kept.value = feature.value;
+        } else if (count < most_features) {
+            into[count] = feature;
+            count += 1;
+        }
+    }
+    return into[0..count];
+}
+
+/// Whether a record shapes with `features`, the same ones in the same
+/// order, in `language`'s four letters.
+fn sameShaping(record: *const DiskFont, features: []const truetypeshaping.Feature, language: u32) bool {
+    if (record.language != language or record.feature_count != features.len) return false;
+    const own = record.features orelse return features.len == 0;
+    for (own[0..record.feature_count], features) |a, b| {
+        if (a.tag != b.tag or a.value != b.value or a.first != b.first or a.last != b.last) return false;
+    }
+    return true;
+}
+
+/// The record's features and language as `Shaping`, for a face like
+/// it.
+pub fn shapingOf(record: *const DiskFont) Shaping {
+    var shaping: Shaping = .{};
+    if (record.features) |features| shaping.features = features[0..record.feature_count];
+    if (record.language_text) |text| {
+        var length: usize = 0;
+        while (text[length] != 0) length += 1;
+        shaping.language = text[0..length];
+    }
+    return shaping;
+}
 
 comptime {
     // The image starts right after the record, and wants 4-byte alignment.
@@ -135,9 +207,14 @@ comptime {
 /// - `name` - the family's name; cut to fit.
 /// - `size` - the image's size.
 pub fn newRecord(dfb: *DiskfontBase, name: [*:0]const u8, size: u32) ?*DiskFont {
+    return newRecordWith(dfb, name, size, 0);
+}
+
+/// The same, with `extra` bytes behind the image, from `extraArea`.
+fn newRecordWith(dfb: *DiskfontBase, name: [*:0]const u8, size: u32, extra: u32) ?*DiskFont {
     // The font is on the system's list until it is flushed: the system's, not
     // the task's that opened it first.
-    const memory = dfb.sys_base.AllocVec(@sizeOf(DiskFont) + size, exec.MEMF_ANY | exec.MEMF_SYSTEM) orelse return null;
+    const memory = dfb.sys_base.AllocVec(@sizeOf(DiskFont) + extraAt(size) + extra, exec.MEMF_ANY | exec.MEMF_SYSTEM) orelse return null;
     const record: *DiskFont = @ptrCast(@alignCast(memory));
     record.* = .{ .font = .{ .image = @ptrCast(imageArea(record)) } };
     var i: usize = 0;
@@ -150,6 +227,17 @@ pub fn newRecord(dfb: *DiskfontBase, name: [*:0]const u8, size: u32) ?*DiskFont 
 pub fn imageArea(record: *DiskFont) [*]align(4) u8 {
     const bytes: [*]align(4) u8 = @ptrCast(record);
     return bytes + @sizeOf(DiskFont);
+}
+
+/// How far past the image's start what follows an image of `size` bytes
+/// goes.
+fn extraAt(size: u32) u32 {
+    return (size + 7) & ~@as(u32, 7);
+}
+
+/// Where what follows an image of `size` bytes goes.
+fn extraArea(record: *DiskFont, size: u32) [*]align(8) u8 {
+    return @alignCast(imageArea(record) + extraAt(size));
 }
 
 /// The record a TextFont of the library's is the start of.
@@ -225,7 +313,8 @@ fn freeRecord(dfb: *DiskfontBase, record: *DiskFont) void {
 /// A face's fallbacks are faces too (since 1.17): of each family the
 /// face nearest the weight, the width and the slant the record is drawn
 /// in, made at the record's size - at its em, whatever line the
-/// family's own ascender and descender make there. A family of bitmaps
+/// family's own ascender and descender make there -, shaped with its
+/// features and in its language (since 1.19), in its own first palette. A family of bitmaps
 /// alone is opened at the record's height, as for any other font.
 ///
 /// INPUTS:
@@ -256,10 +345,13 @@ fn fallbackOf(dfb: *DiskfontBase, record: *const DiskFont) ?*TextFont {
     const height = record.font.image.height;
     const ub = dfb.utility_base;
     const described = record.font.tags;
+    const shaping = shapingOf(record);
     const like = _face.Asked{
         .weight = @intCast(@max(1, @min(1000, ub.GetTagData(diskfont.DFA_Weight, 400, described)))),
         .stretch = @intCast(@max(1, @min(65535, ub.GetTagData(diskfont.DFA_Stretch, 1000, described)))),
         .italic = ub.GetTagData(diskfont.DFA_Italic, 0, described) != 0,
+        .features = shaping.features,
+        .language = shaping.language,
     };
     var next: ?*TextFont = null;
     index = dfb.fallback_count;
@@ -426,8 +518,8 @@ const outline_ranges = [_]truetype.CodeRange{
 /// RESULT:
 /// The font, open, or null if the outline cannot be read or rendered.
 pub fn renderOutline(dfb: *DiskfontBase, path: *const [256:0]u8, contents: *const Contents, entry: *const fontfile.FontContents, name: [*:0]const u8, rows: u32) ?*TextFont {
-    const held = _outline.openEntry(dfb, path, contents, entry) orelse return null;
-    return renderHeld(dfb, held, name, rows, false);
+    const held = _outline.openEntry(dfb, path, contents, entry, &.{}) orelse return null;
+    return renderHeld(dfb, held, name, rows, null);
 }
 
 /// A size of a face (since 1.17), made from `held` at `size`: the one
@@ -441,22 +533,27 @@ pub fn renderOutline(dfb: *DiskfontBase, path: *const [256:0]u8, contents: *cons
 /// - `held` - the face's outline, as `_face.openNearest` opened it.
 /// - `name` - the family's name, which the size is called by.
 /// - `size` - rows, or `TTSIZE_EM` and the em in 64ths of a pixel.
+/// - `shaping` - the features and the language its texts are shaped
+///   with, the caller's.
 ///
 /// RESULT:
 /// The font, open, or null if the outline cannot be rendered at the
 /// size.
-pub fn faceAt(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const u8, size: u32) ?*TextFont {
+pub fn faceAt(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const u8, size: u32, shaping: *const Shaping) ?*TextFont {
+    var kept: [most_features]truetypeshaping.Feature = undefined;
+    const features = keptFeatures(shaping.features, &kept);
+    const language = truetypeshaping.languageOf(shaping.language);
     var at = dfb.fonts.first();
     while (at) |node| : (at = node.next()) {
         const record: *DiskFont = @fieldParentPtr("link", node);
         if (record.outline != held or record.size != size or record.font.tags == null) continue;
-        if (!calledSo(record, name)) continue;
+        if (!calledSo(record, name) or !sameShaping(record, features, language)) continue;
         _outline.close(held);
         // Its own description weighs perfectly against it.
         const attr = attrOf(&record.font);
         return dfb.graphics_base.OpenFont(&attr);
     }
-    return renderHeld(dfb, held, name, size, true);
+    return renderHeld(dfb, held, name, size, &.{ .features = features, .language = shaping.language });
 }
 
 /// Whether a record is called `name`, as far as its name holds it.
@@ -475,35 +572,58 @@ fn calledSo(record: *const DiskFont, name: [*:0]const u8) bool {
 /// styles the outline's entry says, the outline kept
 /// with the record for the glyphs the image lacks and - where it has
 /// layout tables and truetypeshaping.library opens - for shaping the
-/// font's text, the size described as a face when `faced`, and the font
-/// added and opened. The caller holds the load lock.
+/// font's text, the size described as a face when `faced` says how it
+/// shapes, and the font added and opened. The caller holds the load
+/// lock.
 ///
 /// INPUTS:
 /// - `dfb` - the library.
 /// - `held` - the outline; given back if the size is not made.
 /// - `name` - the family's name.
 /// - `size` - rows, or `TTSIZE_EM` and the em in 64ths of a pixel.
-/// - `faced` - whether the size is a face asked by its tags.
+/// - `faced` - for a face asked by its tags, the features - as a face
+///   keeps them - and the language it shapes with; null for a size that
+///   is no face.
 ///
 /// RESULT:
 /// The font, open, or null if the outline cannot be rendered.
-fn renderHeld(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const u8, size: u32, faced: bool) ?*TextFont {
+fn renderHeld(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const u8, size: u32, faced: ?*const Shaping) ?*TextFont {
     const sys = dfb.sys_base;
     // Open: the outline was opened through it.
     const tb = dfb.truetype_base.?;
     // A face makes nothing ahead: its hook makes what its texts want.
-    const ahead: []const truetype.CodeRange = if (faced) &.{} else &outline_ranges;
+    const ahead: []const truetype.CodeRange = if (faced != null) &.{} else &outline_ranges;
     const image = tb.RenderFontImage(held.outline, size, ahead.ptr, @intCast(ahead.len)) orelse {
         _outline.close(held);
         return null;
     };
     defer sys.FreeVec(image);
     const image_bytes: [*]const u8 = @ptrCast(image);
-    const record = newRecord(dfb, name, image.size) orelse {
+    // A face's features, with the entry that ends them, and its
+    // language follow the image.
+    const shaping: Shaping = if (faced) |given| given.* else .{};
+    const feature_bytes: u32 = if (shaping.features.len == 0) 0 else @intCast((shaping.features.len + 1) * @sizeOf(truetypeshaping.Feature));
+    const language_bytes: u32 = if (shaping.language.len == 0) 0 else @intCast(shaping.language.len + 1);
+    const record = newRecordWith(dfb, name, image.size, feature_bytes + language_bytes) orelse {
         _outline.close(held);
         return null;
     };
     @memcpy(imageArea(record)[0..image.size], image_bytes[0..image.size]);
+    const extra = extraArea(record, image.size);
+    if (feature_bytes != 0) {
+        const features: [*]truetypeshaping.Feature = @ptrCast(extra);
+        @memcpy(features[0..shaping.features.len], shaping.features);
+        features[shaping.features.len] = .{ .tag = 0 };
+        record.features = features;
+        record.feature_count = @intCast(shaping.features.len);
+    }
+    if (language_bytes != 0) {
+        const text = extra + feature_bytes;
+        @memcpy(text[0..shaping.language.len], shaping.language);
+        text[shaping.language.len] = 0;
+        record.language_text = @ptrCast(text);
+        record.language = truetypeshaping.languageOf(shaping.language);
+    }
     // The image says what the file says of itself; a place on a
     // variable font's axes is bold or italic by its entry.
     const drawn: *fontimage.FontImage = @ptrCast(@alignCast(imageArea(record)));
@@ -516,7 +636,7 @@ fn renderHeld(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const 
     record.outline = held;
     record.size = size;
     // Set before graphics has the font, and never again.
-    if (faced) describe(record);
+    if (faced != null) describe(record);
     record.hook = .{ .entry = &makeGlyph, .data = dfb };
     record.font.render = &record.hook;
     if (hasLayout(tb, held.outline) and shaper(dfb) != null) {
@@ -532,13 +652,18 @@ fn renderHeld(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const 
 /// A size made of a face described by its tags as it is drawn: the
 /// weight, the width and the slant of its outline's entry, its em when
 /// it was made at one, and its place on a variable font's axes, which
-/// the outline the record holds keeps for it.
+/// the outline the record holds keeps for it; its features and its
+/// language, which the record keeps, and its palette and the colours of
+/// it replaced, which the outline's record keeps (since 1.19).
 fn describe(record: *DiskFont) void {
     const held = record.outline.?;
     const entry = _outline.entryOf(held);
+    const look = _outline.lookOf(held);
     const ignored = utility.TagItem{ .tag = utility.TAG_IGNORE, .data = 0 };
     const em = record.size & truetype.TTSIZE_EM != 0;
     const axes = entry.axis_count != 0;
+    const features = record.feature_count != 0;
+    const colours = look.colours.len != 0;
     record.face = .{
         .{ .tag = diskfont.DFA_Weight, .data = fontfile.weightOf(entry) },
         .{ .tag = diskfont.DFA_Stretch, .data = fontfile.stretchOf(entry) },
@@ -546,6 +671,12 @@ fn describe(record: *DiskFont) void {
         if (em) utility.TagItem{ .tag = diskfont.DFA_Em, .data = record.size & ~truetype.TTSIZE_EM } else ignored,
         if (axes) utility.TagItem{ .tag = diskfont.DFA_Axes, .data = @intFromPtr(&entry.axes) } else ignored,
         if (axes) utility.TagItem{ .tag = diskfont.DFA_AxisCount, .data = entry.axis_count } else ignored,
+        if (features) utility.TagItem{ .tag = diskfont.DFA_Features, .data = @intFromPtr(record.features) } else ignored,
+        if (features) utility.TagItem{ .tag = diskfont.DFA_FeatureCount, .data = record.feature_count } else ignored,
+        if (record.language_text) |text| utility.TagItem{ .tag = diskfont.DFA_Language, .data = @intFromPtr(text) } else ignored,
+        if (look.palette != 0) utility.TagItem{ .tag = diskfont.DFA_Palette, .data = look.palette } else ignored,
+        if (colours) utility.TagItem{ .tag = diskfont.DFA_PaletteColours, .data = @intFromPtr(look.colours.ptr) } else ignored,
+        if (colours) utility.TagItem{ .tag = diskfont.DFA_PaletteColourCount, .data = look.colours.len } else ignored,
         .{ .tag = utility.TAG_DONE, .data = 0 },
     };
     record.font.tags = &record.face;
@@ -635,7 +766,8 @@ comptime {
 /// The `shape` hook of a size made from an outline with layout tables:
 /// one text as the glyphs truetypeshaping.library's `ShapeText` makes
 /// of it, in the default language with the features that are on by
-/// themselves, placed in pixels at the size the image was made at.
+/// themselves - a face's in its language with its features (since
+/// 1.19) -, placed in pixels at the size the image was made at.
 ///
 /// The shaper writes its glyphs into the request's own room - one of
 /// its glyphs is no larger than one of the answer's - and they are
@@ -675,7 +807,12 @@ fn shapeText(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) cal
         truetypeshaping.TTS_RIGHT_TO_LEFT
     else
         truetypeshaping.TTS_LEFT_TO_RIGHT;
-    const answer = shaping.ShapeText(held.outline, request.text, request.length, direction, truetypeshaping.TTS_LANGUAGE_DEFAULT, null, &run);
+    // A face's features and language (since 1.19); a list the shaper
+    // will not take - too many that hold for a part of the text - the
+    // text shaped without it.
+    const features: ?[*]const truetypeshaping.Feature = if (record.feature_count != 0) record.features else null;
+    var answer = shaping.ShapeText(held.outline, request.text, request.length, direction, record.language, features, &run);
+    if (answer == truetypeshaping.TTSERR_FEATURES) answer = shaping.ShapeText(held.outline, request.text, request.length, direction, record.language, null, &run);
     request.count = 0;
     if (answer == truetypeshaping.TTSERR_ROOM) {
         request.count = run.count;

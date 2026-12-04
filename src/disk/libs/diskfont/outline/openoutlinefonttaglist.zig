@@ -28,7 +28,7 @@ const _face = @import("_face.zig");
 /// fn OpenOutlineFontTagList(dfb: *DiskfontBase, name: [*:0]const u8, tags: ?[*]const utility.TagItem) ?*diskfont.OutlineFont
 /// ```
 ///
-/// SINCE: 1.16. LVO -60.
+/// SINCE: 1.16, the palette since 1.19. LVO -60.
 ///
 /// INPUTS:
 /// - `name` - the family, "sans.font", as `OpenOutlineFont` takes it.
@@ -39,6 +39,16 @@ const _face = @import("_face.zig");
 ///   - `DFA_Italic` (bool) - an italic face; default false.
 ///   - `DFA_Axes` (`[*]const truetype.AxisValue`) and `DFA_AxisCount`
 ///     (u32) - values on a variable font's axes; default none.
+///   - `DFA_Palette` (u32) - the palette of the font's `CPAL` table its
+///     glyphs in colour are painted in (truetype.library's
+///     `GlyphPaints`): a number, or `truetype.PALETTE_LIGHT` or
+///     `truetype.PALETTE_DARK`; default 0 (since 1.19).
+///   - `DFA_PaletteColours` (`[*]const truetype.PaletteColour`) and
+///     `DFA_PaletteColourCount` (u32) - colours of it replaced, at most
+///     256; default none (since 1.19).
+///
+///   `DFA_Features` and `DFA_Language` are not read: an outline is
+///   shaped by its caller.
 ///
 /// RESULT:
 /// The outline, for truetype.library's calls, given back with
@@ -67,6 +77,12 @@ const _face = @import("_face.zig");
 /// ranges, and then where `DFA_Axes` puts it - so a value it names wins
 /// over the weight and the width, and the later of two for one axis
 /// over the earlier. An axis the font has not is passed over.
+///
+/// The outline is opened in the palette asked, its colours replaced as
+/// asked (truetype.library's `TTA_Palette` and `TTA_PaletteColours`):
+/// an outline of the face in another palette, or with other colours, is
+/// another outline of the one file in memory. One asked in the same -
+/// the same colours in the same order - is the one answered.
 ///
 /// The outline's `style` says it is bold when it is drawn at 600 or
 /// heavier, and italic for an italic face or one leaned on its `slnt`

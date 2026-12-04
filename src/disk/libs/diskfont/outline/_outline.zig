@@ -20,6 +20,12 @@
 //! contents files side by side whose entries name the one file - read
 //! the one copy of it too.
 //!
+//! **A palette is a record too** (since 1.19). An entry opened in
+//! another palette of its font, or with colours of it replaced, is an
+//! outline of its own that reads the one copy of the file; the colours
+//! are kept behind the record, in its allocation, and a record is found
+//! again by them as they are, in their order.
+//!
 //! **A size rendered from an outline holds it** (since 1.9), for as long
 //! as the size is in memory: the glyphs its image lacks are made from
 //! the outline as they are drawn (`font/_font.zig`).
@@ -54,7 +60,22 @@ pub const OutlineRecord = extern struct {
     entry: fontfile.FontContents = .{},
     /// The family's contents file it came from: "FONTS:sans-bold.font".
     key: [256:0]u8 = @splat(0),
+    /// The palette it was opened in, and the colours of it replaced,
+    /// which follow the record (since 1.19).
+    palette: u32 = 0,
+    colours: ?[*]const truetype.PaletteColour = null,
+    colour_count: u32 = 0,
 };
+
+/// How an outline is opened besides its entry (since 1.19): the palette
+/// its glyphs in colour are painted in, and colours of it replaced.
+pub const Look = struct {
+    palette: u32 = 0,
+    colours: []const truetype.PaletteColour = &.{},
+};
+
+/// The most colours of a palette an outline is opened with.
+pub const most_colours = 256;
 
 /// The family `name`'s outline, the one of its faces drawn in the most
 /// of `style`'s bold and italic first, opened for the caller. The caller
@@ -84,28 +105,32 @@ fn openFamily(dfb: *DiskfontBase, name: [*:0]const u8, style: graphics.FontStyle
     var contents = _font.readContents(dfb, &path);
     defer contents.free(dfb);
     const entry = opendiskfont.outlineOf(&contents, style) orelse return null;
-    const font = openEntry(dfb, &path, &contents, entry) orelse return null;
+    const font = openEntry(dfb, &path, &contents, entry, &.{}) orelse return null;
     const record: *OutlineRecord = @fieldParentPtr("font", font);
     record.asked |= asked;
     return font;
 }
 
 /// The outline of one entry of the family whose contents file, at
-/// `path`, is `contents`: held already, or its file read - or taken from
-/// a record of the same file at another place - and opened at the
-/// entry's place. The caller holds the load lock, and gives the outline
-/// back with `close`.
+/// `path`, is `contents`, in `look`: held already, or its file read - or
+/// taken from a record of the same file at another place or in another
+/// look - and opened at the entry's place in that look. The caller holds
+/// the load lock, and gives the outline back with `close`.
 ///
 /// INPUTS:
 /// - `dfb` - the library.
 /// - `path` - the contents file, as `contentsPath` makes it.
 /// - `contents` - what it holds.
 /// - `entry` - one of its outline entries.
+/// - `look` - the palette and its colours replaced; `.{}` for the
+///   font's own first palette. Past `most_colours` colours the rest are
+///   passed over.
 ///
 /// RESULT:
 /// The outline, held once more; null if its file cannot be read or
 /// opened.
-pub fn openEntry(dfb: *DiskfontBase, path: *const [256:0]u8, contents: *const _font.Contents, entry: *const fontfile.FontContents) ?*diskfont.OutlineFont {
+pub fn openEntry(dfb: *DiskfontBase, path: *const [256:0]u8, contents: *const _font.Contents, entry: *const fontfile.FontContents, look: *const Look) ?*diskfont.OutlineFont {
+    const colours = look.colours[0..@min(look.colours.len, most_colours)];
     const sys = dfb.sys_base;
     var shared: ?*OutlineRecord = null;
     var at = dfb.outlines.first();
@@ -118,7 +143,7 @@ pub fn openEntry(dfb: *DiskfontBase, path: *const [256:0]u8, contents: *const _f
             if (sameDrawer(&record.key, path)) shared = record;
             continue;
         }
-        if (samePlace(&record.entry, entry)) {
+        if (samePlace(&record.entry, entry) and sameLook(record, look.palette, colours)) {
             record.holders += 1;
             return &record.font;
         }
@@ -139,13 +164,17 @@ pub fn openEntry(dfb: *DiskfontBase, path: *const [256:0]u8, contents: *const _f
         .{ .tag = truetype.TTA_FontIndex, .data = entry.face },
         .{ .tag = truetype.TTA_Axes, .data = @intFromPtr(&entry.axes) },
         .{ .tag = truetype.TTA_AxisCount, .data = entry.axis_count },
+        .{ .tag = truetype.TTA_Palette, .data = look.palette },
+        .{ .tag = truetype.TTA_PaletteColours, .data = @intFromPtr(colours.ptr) },
+        .{ .tag = truetype.TTA_PaletteColourCount, .data = colours.len },
         .{ .tag = utility.TAG_DONE, .data = 0 },
     };
     const outline = tb.OpenOutline(data.ptr, @intCast(data.len), &tags) orelse {
         if (shared == null) sys.FreeVec(data.ptr);
         return null;
     };
-    const memory = sys.AllocVec(@sizeOf(OutlineRecord), flags) orelse {
+    // The colours follow the record.
+    const memory = sys.AllocVec(@sizeOf(OutlineRecord) + colours.len * @sizeOf(truetype.PaletteColour), flags) orelse {
         tb.CloseOutline(outline);
         if (shared == null) sys.FreeVec(data.ptr);
         return null;
@@ -158,14 +187,40 @@ pub fn openEntry(dfb: *DiskfontBase, path: *const [256:0]u8, contents: *const _f
         .file_size = @intCast(data.len),
         .entry = entry.*,
         .key = path.*,
+        .palette = look.palette,
     };
+    if (colours.len != 0) {
+        const kept: [*]truetype.PaletteColour = @ptrCast(@alignCast(@as([*]u8, @ptrCast(memory)) + @sizeOf(OutlineRecord)));
+        @memcpy(kept[0..colours.len], colours);
+        record.colours = kept;
+        record.colour_count = @intCast(colours.len);
+    }
     sys.AddTail(&dfb.outlines, &record.link);
     return &record.font;
 }
 
+/// Whether a record was opened in the palette `palette` with the colours
+/// `colours` replaced, the same ones in the same order.
+fn sameLook(record: *const OutlineRecord, palette: u32, colours: []const truetype.PaletteColour) bool {
+    if (record.palette != palette or record.colour_count != colours.len) return false;
+    const own = record.colours orelse return colours.len == 0;
+    for (own[0..record.colour_count], colours) |a, b| {
+        if (a.index != b.index or a.rgba != b.rgba) return false;
+    }
+    return true;
+}
+
+/// How an outline was opened: its palette and the colours of it
+/// replaced, as the record keeps them.
+pub fn lookOf(font: *const diskfont.OutlineFont) Look {
+    const record: *const OutlineRecord = @fieldParentPtr("font", font);
+    const colours = record.colours orelse return .{ .palette = record.palette };
+    return .{ .palette = record.palette, .colours = colours[0..record.colour_count] };
+}
+
 /// The record that was the answer when the family whose contents file
 /// is at `path` was asked for the styles of the bit `asked`, if there is
-/// one.
+/// one. Such a record is in the font's own first palette.
 fn findAsked(dfb: *DiskfontBase, path: *const [256:0]u8, asked: u32) ?*OutlineRecord {
     var at = dfb.outlines.first();
     while (at) |node| : (at = node.next()) {

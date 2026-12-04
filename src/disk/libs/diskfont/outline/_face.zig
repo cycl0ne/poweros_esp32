@@ -3,13 +3,16 @@
 //! outline entries and those of its faces' families, the nearest width,
 //! then the slant, then the nearest weight, and a variable font moved
 //! to what was asked. `OpenOutlineFontTagList` answers the outline
-//! itself; `OpenDiskFont` makes a size of it (since 1.17).
+//! itself; `OpenDiskFont` makes a size of it (since 1.17). Since 1.19 a
+//! face is asked in a palette, which the outline is opened in, and with
+//! features and a language, which a size of it shapes by.
 
 const sdk = @import("sdk");
 const graphics = sdk.graphics;
 const diskfont = sdk.diskfont;
 const fontfile = sdk.diskfont.fontfile;
 const truetype = sdk.truetype;
+const truetypeshaping = sdk.truetypeshaping;
 const utility = sdk.utility;
 const _base = @import("../diskfont_base.zig");
 const DiskfontBase = _base.DiskfontBase;
@@ -24,6 +27,12 @@ pub const Asked = struct {
     italic: bool = false,
     axes: ?[*]const truetype.AxisValue = null,
     axis_count: u32 = 0,
+    /// The palette and the colours of it replaced (since 1.19).
+    look: _outline.Look = .{},
+    /// The features and the language its texts are shaped with (since
+    /// 1.19): the caller's, read during the call.
+    features: []const truetypeshaping.Feature = &.{},
+    language: []const u8 = "",
 };
 
 /// The `DFA_` tags a face is asked by, besides the size.
@@ -33,20 +42,49 @@ pub const face_tags = [_]utility.Tag{
     diskfont.DFA_Italic,
     diskfont.DFA_Axes,
     diskfont.DFA_AxisCount,
+    diskfont.DFA_Features,
+    diskfont.DFA_Language,
+    diskfont.DFA_Palette,
+    diskfont.DFA_PaletteColours,
 };
+
+/// The most features of a face's list read, and the most bytes of its
+/// language.
+const most_features_read = 256;
+pub const most_language = 35;
 
 /// What `tags` ask of a face, and what they do not say taken from
 /// `style`: bold is 700, and italic italic.
 pub fn askedOf(ub: *sdk.interface.utility.UtilityBase, tags: ?[*]const utility.TagItem, style: graphics.FontStyle) Asked {
     const weight: usize = if (style & graphics.FSF_BOLD != 0) 700 else 400;
     const italic: usize = @intFromBool(style & graphics.FSF_ITALIC != 0);
-    return .{
+    var asked: Asked = .{
         .weight = @intCast(@max(1, @min(1000, ub.GetTagData(diskfont.DFA_Weight, weight, tags)))),
         .stretch = @intCast(@max(1, @min(65535, ub.GetTagData(diskfont.DFA_Stretch, 1000, tags)))),
         .italic = ub.GetTagData(diskfont.DFA_Italic, italic, tags) != 0,
         .axes = @ptrFromInt(ub.GetTagData(diskfont.DFA_Axes, 0, tags)),
         .axis_count = @intCast(@min(256, ub.GetTagData(diskfont.DFA_AxisCount, 0, tags))),
     };
+    // A list is looked at only when it has a length.
+    const palette = ub.GetTagData(diskfont.DFA_Palette, 0, tags);
+    asked.look.palette = if (palette > 0xFFFF_FFFF) 0 else @intCast(palette);
+    const colour_count = @min(_outline.most_colours, ub.GetTagData(diskfont.DFA_PaletteColourCount, 0, tags));
+    const colours: ?[*]const truetype.PaletteColour = @ptrFromInt(ub.GetTagData(diskfont.DFA_PaletteColours, 0, tags));
+    if (colours) |list| {
+        if (colour_count != 0) asked.look.colours = list[0..colour_count];
+    }
+    const feature_count = @min(most_features_read, ub.GetTagData(diskfont.DFA_FeatureCount, 0, tags));
+    const features: ?[*]const truetypeshaping.Feature = @ptrFromInt(ub.GetTagData(diskfont.DFA_Features, 0, tags));
+    if (features) |list| {
+        if (feature_count != 0) asked.features = list[0..feature_count];
+    }
+    const language: ?[*:0]const u8 = @ptrFromInt(ub.GetTagData(diskfont.DFA_Language, 0, tags));
+    if (language) |text| {
+        var length: usize = 0;
+        while (length < most_language and text[length] != 0) length += 1;
+        asked.language = text[0..length];
+    }
+    return asked;
 }
 
 /// The family and its faces' families: their contents files read, and
@@ -84,10 +122,10 @@ pub fn openNearest(dfb: *DiskfontBase, name: [*:0]const u8, asked: *const Asked)
         }
     }
     const entry = best orelse return null;
-    const font = _outline.openEntry(dfb, &paths[best_family], &contents[best_family], entry) orelse return null;
+    const font = _outline.openEntry(dfb, &paths[best_family], &contents[best_family], entry, &asked.look) orelse return null;
     const moved = movedEntry(dfb, font.outline, entry, asked) orelse return font;
     // The file is read once: the record moved shares it.
-    const at = _outline.openEntry(dfb, &paths[best_family], &contents[best_family], &moved) orelse return font;
+    const at = _outline.openEntry(dfb, &paths[best_family], &contents[best_family], &moved, &asked.look) orelse return font;
     _outline.close(font);
     return at;
 }

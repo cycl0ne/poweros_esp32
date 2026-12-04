@@ -2005,3 +2005,147 @@ test "revision 10: a size made from an outline with layout tables shapes its tex
     // The expunge at the end closes both libraries, whose RemLibrary
     // above then completes; the leak check says whether all of it went.
 }
+
+test "revision 19: a face shaped with its features and in its language, its outline opened in its palette; found again by them as they are, its fallbacks shaped the same" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    try testing.expect(rig.dfb.lib().revision >= 19);
+    const truetype_init = @import("../../truetype/truetype_init.zig");
+    const lib = kexec.InitResident(kexec.SysBase, &truetype_init.truetype_library_tag, null) orelse return error.NoTrueType;
+    const truetype_lib: *exec.Library = @ptrCast(@alignCast(lib));
+    defer _ = rig.sysLib().RemLibrary(truetype_lib);
+    const shaping_init = @import("../../truetypeshaping/truetypeshaping_init.zig");
+    const made = kexec.InitResident(kexec.SysBase, &shaping_init.truetypeshaping_library_tag, null) orelse return error.NoShaping;
+    const shaping_lib: *exec.Library = @ptrCast(@alignCast(made));
+    defer _ = rig.sysLib().RemLibrary(shaping_lib);
+    const dfb = rig.dfb;
+    const gb = rig.graphicsLib();
+    const TagItem = sdk.utility.TagItem;
+    const Feature = sdk.truetypeshaping.Feature;
+    const kern = sdk.truetypeshaping.featureTag("kern");
+
+    // The family of revision 17: an em of 800 units, 'A' before 'B' 50
+    // closer; at an em of 10.5 pixels 'AB' is 15 kerned and 16 not. ex.font
+    // to fall back to.
+    const tt = @import("../../truetype/tests/truetype.zig");
+    var out: tt.Out = .{};
+    tt.buildFaceAt(&out, 0, 'A');
+    try setUnitsPerEm(out.bytes[0..out.len], 800);
+    const dir = rig.dosLib().CreateDir("FONTS:em") orelse return error.NoDir;
+    rig.dosLib().UnLock(dir);
+    try rig.write("FONTS:em/regular.ttf", out.bytes[0..out.len]);
+    try writeContents(&rig, "em.font", "Em Sans", &.{
+        fontfile.outlineEntry("em/regular.ttf", graphics.FS_NORMAL, .{}, 0, 400, 1000),
+    });
+    try rig.writeFallbackFamilies();
+    try writeOutlineFamilyAt(&rig, "ex", 0, 'X');
+    try rig.writePrefs("DEFAULT=em.font/14 FALLBACK=ex.font\n");
+
+    const at_em = [_]TagItem{ .{ .tag = diskfont.DFA_Em, .data = 672 }, .{} };
+    const kerned = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &at_em }) orelse return error.NoFont;
+    try testing.expectEqual(@as(i32, 15), try lengthIn(&rig, kerned, "AB"));
+
+    // Kerning switched off - asked twice, the later counting -, and an
+    // entry of tag 0 passed over.
+    var off = [_]Feature{ .{ .tag = kern, .value = 1 }, .{ .tag = 0 }, .{ .tag = kern, .value = 0 } };
+    const unkerned_tags = [_]TagItem{
+        .{ .tag = diskfont.DFA_Em, .data = 672 },
+        .{ .tag = diskfont.DFA_Features, .data = @intFromPtr(&off) },
+        .{ .tag = diskfont.DFA_FeatureCount, .data = off.len },
+        .{},
+    };
+    const unkerned = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &unkerned_tags }) orelse return error.NoFont;
+    try testing.expect(unkerned != kerned);
+    try testing.expectEqual(@as(i32, 16), try lengthIn(&rig, unkerned, "AB"));
+    // It keeps its own: the caller's list may go.
+    off = @splat(.{ .tag = 0 });
+    try testing.expectEqual(@as(i32, 16), try lengthIn(&rig, unkerned, "AB"));
+    const kept: [*]const Feature = @ptrFromInt(tagOf(unkerned, diskfont.DFA_Features) orelse return error.NoFeatures);
+    try testing.expectEqual(@as(?usize, 1), tagOf(unkerned, diskfont.DFA_FeatureCount));
+    try testing.expectEqual(Feature{ .tag = kern, .value = 0 }, kept[0]);
+    try testing.expectEqual(@as(u32, 0), kept[1].tag);
+    // Its fallback is shaped the same, at its size.
+    const ex = unkerned.fallback orelse return error.NoFallback;
+    try testing.expectEqualStrings("ex.font", nameOf(ex));
+    try testing.expectEqual(@as(?usize, 1), tagOf(ex, diskfont.DFA_FeatureCount));
+    try testing.expect(ex != kerned.fallback.?);
+
+    // The same features from another list: the same face; another value:
+    // another, kerned.
+    const again_list = [_]Feature{.{ .tag = kern, .value = 0 }};
+    const again_tags = [_]TagItem{
+        .{ .tag = diskfont.DFA_Em, .data = 672 },
+        .{ .tag = diskfont.DFA_Features, .data = @intFromPtr(&again_list) },
+        .{ .tag = diskfont.DFA_FeatureCount, .data = again_list.len },
+        .{},
+    };
+    const again = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &again_tags }) orelse return error.NoFont;
+    try testing.expectEqual(unkerned, again);
+    const on_list = [_]Feature{.{ .tag = kern, .value = 1 }};
+    const on_tags = [_]TagItem{
+        .{ .tag = diskfont.DFA_Em, .data = 672 },
+        .{ .tag = diskfont.DFA_Features, .data = @intFromPtr(&on_list) },
+        .{ .tag = diskfont.DFA_FeatureCount, .data = on_list.len },
+        .{},
+    };
+    const on = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &on_tags }) orelse return error.NoFont;
+    try testing.expect(on != unkerned and on != kerned);
+    try testing.expectEqual(@as(i32, 15), try lengthIn(&rig, on, "AB"));
+
+    // A language: a face of its own, described by the text as asked;
+    // another code of the same four letters is the same face.
+    const turkish_tags = [_]TagItem{ .{ .tag = diskfont.DFA_Em, .data = 672 }, .{ .tag = diskfont.DFA_Language, .data = @intFromPtr("tr") }, .{} };
+    const turkish = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &turkish_tags }) orelse return error.NoFont;
+    try testing.expect(turkish != kerned);
+    const text: [*:0]const u8 = @ptrFromInt(tagOf(turkish, diskfont.DFA_Language) orelse return error.NoLanguage);
+    try testing.expectEqualStrings("tr", std.mem.span(text));
+    try testing.expectEqual(@as(i32, 15), try lengthIn(&rig, turkish, "AB"));
+    const in_turkey_tags = [_]TagItem{ .{ .tag = diskfont.DFA_Em, .data = 672 }, .{ .tag = diskfont.DFA_Language, .data = @intFromPtr("TR-tr") }, .{} };
+    const in_turkey = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &in_turkey_tags }) orelse return error.NoFont;
+    try testing.expectEqual(turkish, in_turkey);
+
+    // A palette: an outline of its own of the one file, found again by
+    // equal colours from another list; the size made of it described by
+    // it.
+    const plain = dfb.OpenOutlineFontTagList("em.font", null) orelse return error.NoOutline;
+    const outlines = outlinesLoaded(&rig);
+    const swapped = [_]sdk.truetype.PaletteColour{.{ .index = 0, .rgba = 0xFF0000FF }};
+    const dark_tags = [_]TagItem{
+        .{ .tag = diskfont.DFA_Palette, .data = sdk.truetype.PALETTE_DARK },
+        .{ .tag = diskfont.DFA_PaletteColours, .data = @intFromPtr(&swapped) },
+        .{ .tag = diskfont.DFA_PaletteColourCount, .data = swapped.len },
+        .{},
+    };
+    const dark = dfb.OpenOutlineFontTagList("em.font", &dark_tags) orelse return error.NoOutline;
+    try testing.expect(dark != plain);
+    try testing.expectEqual(outlines + 1, outlinesLoaded(&rig));
+    const dark_record: *_outline.OutlineRecord = @fieldParentPtr("font", dark);
+    const plain_record: *_outline.OutlineRecord = @fieldParentPtr("font", plain);
+    try testing.expectEqual(plain_record.file, dark_record.file);
+    const same = [_]sdk.truetype.PaletteColour{.{ .index = 0, .rgba = 0xFF0000FF }};
+    const same_tags = [_]TagItem{
+        .{ .tag = diskfont.DFA_Palette, .data = sdk.truetype.PALETTE_DARK },
+        .{ .tag = diskfont.DFA_PaletteColours, .data = @intFromPtr(&same) },
+        .{ .tag = diskfont.DFA_PaletteColourCount, .data = same.len },
+        .{ .tag = diskfont.DFA_Em, .data = 672 },
+        .{},
+    };
+    try testing.expectEqual(dark, dfb.OpenOutlineFontTagList("em.font", &same_tags) orelse return error.NoOutline);
+    const painted = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .tags = &same_tags }) orelse return error.NoFont;
+    try testing.expect(painted != kerned);
+    try testing.expectEqual(@as(?usize, sdk.truetype.PALETTE_DARK), tagOf(painted, diskfont.DFA_Palette));
+    try testing.expectEqual(@as(?usize, 1), tagOf(painted, diskfont.DFA_PaletteColourCount));
+    try testing.expectEqual(@as(?usize, null), tagOf(kerned, diskfont.DFA_Palette));
+    // Its fallback is in its own palette.
+    try testing.expectEqual(@as(?usize, null), tagOf(painted.fallback.?, diskfont.DFA_Palette));
+    // Opened twice here, and held by the size made of it.
+    dfb.CloseOutlineFont(dark);
+    dfb.CloseOutlineFont(dark);
+    try testing.expectEqual(@as(u32, 1), dark_record.holders);
+    dfb.CloseOutlineFont(plain);
+
+    for ([_]*graphics.TextFont{ kerned, unkerned, again, on, turkish, in_turkey, painted }) |one| gb.CloseFont(one);
+    // The expunge at the end closes both libraries; the leak check says
+    // whether the colours and the features went with their records.
+}
