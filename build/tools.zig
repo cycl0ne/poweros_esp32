@@ -102,7 +102,7 @@ const reftest_folders = [_][]const u8{
     "css/css-images",             "css/css-transforms",            "css/css-masking",
     "css/filter-effects",         "css/compositing",               "css/css-ui",
     "css/motion",                 "css/css-grid",                  "html/rendering",
-    "html/semantics",
+    "html/semantics",             "css/css-scroll-snap",
 };
 
 /// The `wpt-reftests` step: an `htmlcompare --report` for each folder of
