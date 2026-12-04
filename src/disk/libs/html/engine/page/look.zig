@@ -25,6 +25,14 @@ const tree = @import("../tree.zig");
 
 const Node = tree.Node;
 
+/// The rules for an `<svg>`'s elements in every page, from SVG 2's sheet
+/// (its appendix): each but an `<svg>` turned about its own 0 0, and an
+/// `<svg>` in another's too.
+pub const svg =
+    \\@namespace "http://www.w3.org/2000/svg";
+    \\*:not(svg), *:not(foreignObject) > svg { transform-origin: 0 0 }
+;
+
 /// The rules for every page.
 pub const standard =
     \\@namespace "http://www.w3.org/1999/xhtml";

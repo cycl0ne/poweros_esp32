@@ -19,6 +19,7 @@ const paint = @import("../page/paint.zig");
 const pictures_mod = @import("../page/pictures.zig");
 const vector = @import("sdk").vector;
 const look = @import("../page/look.zig");
+const data = @import("../data.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -168,6 +169,10 @@ pub const HostPictures = struct {
     /// The drawn pictures made again at a size (`openIn`), in order.
     sized: [8]Sized = undefined,
     sized_count: usize = 0,
+    /// The file of the last `data:` address asked for: an inline
+    /// `<svg>`'s, drawn 40 by 20.
+    file: [2048]u8 = undefined,
+    file_len: usize = 0,
 
     const Asked = struct { address: []const u8, base: ?[]const u8 };
     const Sized = struct { from: *anyopaque, width: i32, height: i32 };
@@ -185,6 +190,12 @@ pub const HostPictures = struct {
         .{ .address = "free.svg", .width = 0, .height = 0, .drawn = true },
         .{ .address = "side.svg", .width = 50, .height = 0, .drawn = true },
     };
+
+    var inline_picture: u8 = 0;
+
+    fn fileText(h: *const HostPictures) []const u8 {
+        return h.file[0..h.file_len];
+    }
 
     pub fn pictures(h: *HostPictures) seam.Pictures {
         return .{ .context = h, .vtable = &.{ .open = open, .close = close, .openIn = openIn } };
@@ -205,6 +216,14 @@ pub const HostPictures = struct {
         if (h.asked < h.log.len) h.log[h.asked] = .{ .address = address, .base = base };
         h.asked += 1;
         h.base = base;
+        if (data.room(address)) |room| {
+            if (room > h.file.len) return null;
+            const bytes = data.decode(address, h.file[0..room]) orelse return null;
+            h.file_len = bytes.len;
+            size.* = .{ .width = 40 * seam.unit, .height = 20 * seam.unit, .drawn = true };
+            h.made += 1;
+            return @ptrCast(&inline_picture);
+        }
         for (&known) |*k| {
             if (!mem.eql(u8, k.address, address)) continue;
             size.* = .{ .width = k.width * seam.unit, .height = k.height * seam.unit, .orientation = k.orientation, .ratio = k.ratio, .drawn = k.drawn };
@@ -1846,6 +1865,49 @@ test "SVG pictures: sized by a ratio alone, by no size, by a side; made again at
         if (want.item) |i| try testing.expectEqual(@as(?*anyopaque, @ptrCast(got)), items[i].picture);
     }
     try testing.expectEqual(items[3].picture, items[4].picture);
+}
+
+test "inline SVG: its subtree written out as a picture, styled in the page's cascade, its references copied in" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; color: #123456 } .a { fill: currentColor } svg text { font-weight: bold }</style>
+        \\<svg style="display: none"><symbol id="s"><path d="M0 0h1"/></symbol></svg>
+        \\<svg id=i width="50" height="30" class="a" opacity=".5"><style>rect { stroke: red }</style><rect width="10" height="5" fill="green" style="opacity: .5"/><use href="#s"/><text>a&lt;b</text><foreignObject><p>no</p></foreignObject></svg>
+    , 400, 300);
+    defer laid.deinit();
+    // Its width and height its box's; the hidden one asks for nothing.
+    try expectRect(&laid, "i", .{ 0, 0, 50, 30 });
+    try testing.expectEqual(@as(usize, 1), laid.pictures.asked);
+    const file = laid.pictures.fileText();
+    const has = struct {
+        fn in(text: []const u8, part: []const u8) !void {
+            if (mem.indexOf(u8, text, part) == null) {
+                std.debug.print("not in the file: {s}\n{s}\n", .{ part, text });
+                return error.TestUnexpectedResult;
+            }
+        }
+    }.in;
+    // The root: its attributes but its opacity, which its box has, and
+    // the page's fill, `currentColor` worked out.
+    try has(file, "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" id=\"i\" width=\"50\" height=\"30\" class=\"a\" style=\"fill:#123456;color:#123456;");
+    try testing.expect(mem.indexOf(u8, file, "opacity=") == null);
+    // Its own declarations, then the computed values: a rule of its own
+    // `<style>`, the page's now, and its attribute; the `<style>` left
+    // out.
+    try has(file, "<rect width=\"10\" height=\"5\" fill=\"green\" style=\"opacity: .5;fill:#008000;stroke:#ff0000;opacity:0.5\"></rect>");
+    try testing.expect(mem.indexOf(u8, file, "<style") == null);
+    // Text escaped, styled by the page; nothing a foreignObject holds.
+    try has(file, "font-weight:700;font-style:normal\">a&lt;b</text>");
+    try has(file, "<foreignObject></foreignObject>");
+    // The symbol it uses, from the other `<svg>`.
+    try has(file, "<defs><symbol id=\"s\"><path d=\"M0 0h1\"></path></symbol></defs></svg>");
+    // Drawn at its box's size.
+    var room: [2]paint.Item = undefined;
+    const items = laid.pictureItems(&room);
+    try testing.expectEqual(@as(usize, 1), items.len);
+    try testing.expectEqual(@as(usize, 1), laid.pictures.sized_count);
+    try testing.expectEqual(u(50), laid.pictures.sized[0].width);
+    try testing.expectEqual(u(30), laid.pictures.sized[0].height);
 }
 
 test "image-orientation: each of Exif's eight turns undone by the turn a picture is drawn with under none" {

@@ -28,6 +28,8 @@ pub const dom = @import("dom.zig");
 pub const states = @import("states.zig");
 pub const query = @import("query.zig");
 pub const walk = @import("walk.zig");
+/// A `data:` address's bytes (html.library 1.4).
+pub const data = @import("data.zig");
 /// A page styled, laid out and painted (html.library 1.1).
 pub const page = @import("page/page.zig");
 pub const page_seam = @import("page/seam.zig");
@@ -53,6 +55,7 @@ test {
     _ = dom;
     _ = states;
     _ = query;
+    _ = data;
     _ = @import("tests/tokenizer.zig");
     _ = @import("tests/tree.zig");
     _ = @import("tests/encoding.zig");

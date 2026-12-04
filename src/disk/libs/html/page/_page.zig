@@ -98,6 +98,9 @@ pub const Held = struct {
     surface: rtg.Surface = .{},
     screen: html.Screen = .{},
     fetch: ?*const html.FetchHook = null,
+    /// The bytes of `data:` addresses fetched and not yet released,
+    /// decoded here and not by the hook.
+    decoded: [4]?[]u8 = @splat(null),
     look: u32 = html.HTMLLOOK_SYSTEM,
     /// The user's sheet, copied.
     user_sheet: ?[]u8 = null,
@@ -851,9 +854,11 @@ fn locate(h: *Held, address: []const u8, base: ?[]const u8, into: *http.address.
 }
 
 /// `address` read as `locate` reads it and fetched through the
-/// program's hook.
+/// program's hook; a `data:` address's bytes decoded here, with no hook
+/// asked (`engine.data`).
 fn fetch(context: *anyopaque, address: []const u8, base: ?[]const u8) ?[]const u8 {
     const h: *Held = @ptrCast(@alignCast(context));
+    if (engine.data.room(address)) |room| return decodedOf(h, address, room);
     const hook = h.fetch orelse return null;
     var into: http.address.Location = .{};
     if (!locate(h, address, base, &into)) return null;
@@ -876,8 +881,31 @@ fn resolve(context: *anyopaque, address: []const u8, base: ?[]const u8, room: []
     return room[0..name.len :0];
 }
 
+/// A `data:` address's bytes, in memory of the library's kept in a slot
+/// of `decoded`; null where it cannot be read or every slot is taken.
+fn decodedOf(h: *Held, address: []const u8, room: usize) ?[]const u8 {
+    const slot = for (&h.decoded) |*one| {
+        if (one.* == null) break one;
+    } else return null;
+    const memory = _base.memoryOf(h.hb);
+    const into = memory.alloc(u8, @max(room, 1)) orelse return null;
+    const bytes = engine.data.decode(address, into) orelse {
+        memory.free(u8, into);
+        return null;
+    };
+    slot.* = into;
+    return bytes;
+}
+
 fn release(context: *anyopaque, bytes: []const u8) void {
     const h: *Held = @ptrCast(@alignCast(context));
+    for (&h.decoded) |*one| {
+        const kept = one.* orelse continue;
+        if (kept.ptr != bytes.ptr) continue;
+        _base.memoryOf(h.hb).free(u8, kept);
+        one.* = null;
+        return;
+    }
     const hook = h.fetch orelse return;
     hook.release(hook, bytes.ptr, bytes.len);
 }

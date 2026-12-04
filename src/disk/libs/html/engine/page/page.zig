@@ -188,6 +188,7 @@ pub const Page = struct {
     /// its tree.
     fn readSheets(page: *Page) Error!void {
         try page.addSheet(look.standard, .user_agent, null, null);
+        try page.addSheet(look.svg, .user_agent, null, null);
         if (page.document.quirks == sdk_html.HTMLQ_QUIRKS) try page.addSheet(look.quirks, .user_agent, null, null);
         const top = page.document.node;
         var sheet_text: List(u8) = .{};

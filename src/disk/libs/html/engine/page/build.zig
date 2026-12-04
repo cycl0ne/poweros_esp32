@@ -72,6 +72,7 @@ const box_mod = @import("box.zig");
 const hints_mod = @import("hints.zig");
 const counters_mod = @import("counters.zig");
 const pictures_mod = @import("pictures.zig");
+const inline_svg = @import("inline_svg.zig");
 const unicode = @import("sdk").utility.unicode;
 const utf8 = @import("sdk").utility.utf8;
 
@@ -181,6 +182,8 @@ pub const Builder = struct {
     /// The elements the cascade has entered and not left: the open ones,
     /// and one being entered or left.
     entered: usize = 0,
+    /// The words of marks each element keeps for `:has()`; 0 for none.
+    mark_words: u32 = 0,
     /// The search for the first letter, across texts.
     letter_state: LetterState = .not_started,
     punctuation: ?Punctuation = null,
@@ -214,6 +217,7 @@ pub const Builder = struct {
         var words: u32 = 0;
         if (s.vtable.usesHas(s.context, b.cascade)) {
             words = s.vtable.markWords(s.context, b.cascade);
+            b.mark_words = words;
             marks = b.memory.alloc(u32, walk.countElements(top) * words) orelse return error.OutOfMemory;
             @memset(marks, 0);
             var w = try walk.Walk.init(b.memory, top);
@@ -279,14 +283,32 @@ pub const Builder = struct {
         }
     }
 
-    /// An element entered: styled, and given its box; false where it
-    /// has none and what it holds is not walked.
-    fn enter(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32) Error!bool {
+    /// An element's style, and the declarations it was made from, which
+    /// the cascade reads while the element is the one entered last - its
+    /// pseudo-elements', its first line's -: given back with `drop`.
+    const Styled = struct {
+        style: *const css.Style,
+        own: ?*css.Declarations = null,
+        hinted: ?*css.Declarations = null,
+    };
+
+    fn drop(b: *Builder, st: Styled) void {
         const s = b.styler;
-        var element = try b.describer.describe(node, place, marks);
+        if (st.own) |d| s.vtable.disposeDeclarations(s.context, d);
+        if (st.hinted) |d| s.vtable.disposeDeclarations(s.context, d);
+    }
+
+    /// An element entered in the cascade and styled: its `style`
+    /// attribute's declarations, and as hints HTML's presentational
+    /// attributes or SVG's presentation attributes. `element` is the
+    /// caller's: the cascade reads it again for the element's first line
+    /// while it is the one entered last.
+    fn styled(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, element: *css.Element) Error!Styled {
+        const s = b.styler;
+        element.* = try b.describer.describe(node, place, marks);
         var own: ?*css.Declarations = null;
         var hinted: ?*css.Declarations = null;
-        defer {
+        errdefer {
             if (own) |d| s.vtable.disposeDeclarations(s.context, d);
             if (hinted) |d| s.vtable.disposeDeclarations(s.context, d);
         }
@@ -303,8 +325,26 @@ pub const Builder = struct {
                 hinted = s.vtable.parseHints(s.context, h.items());
                 element.hints = hinted;
             }
+        } else if (node.space == tree.NS_SVG) {
+            var room: [inline_svg.max_hints]css.Hint = undefined;
+            const count = inline_svg.hintsOf(node, &room);
+            if (count > 0) {
+                hinted = s.vtable.parseHints(s.context, room[0..count]);
+                element.hints = hinted;
+            }
         }
-        const style = s.vtable.style(s.context, b.cascade, &element) orelse return error.OutOfMemory;
+        const style = s.vtable.style(s.context, b.cascade, element) orelse return error.OutOfMemory;
+        return .{ .style = style, .own = own, .hinted = hinted };
+    }
+
+    /// An element entered: styled, and given its box; false where it
+    /// has none and what it holds is not walked.
+    fn enter(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32) Error!bool {
+        const s = b.styler;
+        var element: css.Element = undefined;
+        const entered = try b.styled(node, place, marks, &element);
+        defer b.drop(entered);
+        const style = entered.style;
         b.entered += 1;
         const display = style.box.display;
         if (display.box == .none) return false;
@@ -350,7 +390,10 @@ pub const Builder = struct {
                 box.flags.flow_root = true;
             }
             var replaced = isReplaced(node);
-            if (tag == .img) {
+            if (replaced and node.space == tree.NS_SVG) {
+                // An `<svg>`: what it holds styled and drawn as a picture.
+                box.picture = try b.inlineSvgOf(node, style, marks);
+            } else if (tag == .img) {
                 box.picture = try b.pictureOf(node, box);
                 if (box.picture == null) {
                     // HTML's rendering of a picture that is not there
@@ -704,6 +747,61 @@ pub const Builder = struct {
         const choice = sources.ofImage(node, .{ .width = b.settings.width, .styler = b.styler, .cascade = b.cascade }) orelse return null;
         box.density = choice.density;
         return p.find(choice.address, null);
+    }
+
+    /// An `<svg>`'s picture: what it holds styled in the page's cascade
+    /// while it is the element entered, written out as an SVG file
+    /// (`inline_svg.zig`) and made from its `data:` address; null without
+    /// the picture seam, or where the picture cannot be made.
+    fn inlineSvgOf(b: *Builder, node: *const Node, style: *const css.Style, marks: ?[*]u32) Error!?*const pictures_mod.Picture {
+        const p = b.pictures orelse return null;
+        const s = b.styler;
+        var out = inline_svg.Out{ .memory = b.memory };
+        defer out.deinit();
+        try out.open(node, style, null, true);
+        var w = try walk.Walk.initUnder(b.memory, node);
+        defer w.deinit();
+        w.with_text = true;
+        // The elements open, the root's style first; their declarations
+        // kept until they are left.
+        var styles: List(Styled) = .{};
+        defer {
+            for (styles.items()[1..]) |st| b.drop(st);
+            styles.deinit(b.memory);
+        }
+        try styles.append(b.memory, .{ .style = style });
+        var order: usize = 1;
+        while (try w.next()) |event| switch (event) {
+            .enter => |e| {
+                const element_marks: ?[*]u32 = if (marks) |m| m + order * b.mark_words else null;
+                order += 1;
+                if (!inline_svg.isWritten(e.node) or !inline_svg.holdsWritten(e.node.parent.?)) {
+                    w.skipChildren();
+                    order += walk.countElements(e.node) - 1;
+                    continue;
+                }
+                var element: css.Element = undefined;
+                const st = try b.styled(e.node, e.place, element_marks, &element);
+                b.entered += 1;
+                styles.append(b.memory, st) catch |err| {
+                    b.drop(st);
+                    return err;
+                };
+                try out.open(e.node, st.style, styles.items()[styles.len - 2].style, false);
+            },
+            .leave => |n| {
+                s.vtable.leave(s.context, b.cascade);
+                b.entered -= 1;
+                b.drop(styles.pop().?);
+                try out.close(n);
+            },
+            .text => |n| if (inline_svg.holdsWritten(n.parent.?)) try out.characters(n),
+        };
+        try out.referenced(inline_svg.topOf(node));
+        try out.close(node);
+        const address = try out.address();
+        defer b.memory.free(u8, address);
+        return p.find(address, null);
     }
 
     /// An `<embed>`'s or `<object>`'s picture, from the attribute `name`

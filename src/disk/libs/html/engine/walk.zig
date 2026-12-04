@@ -76,6 +76,15 @@ pub const Walk = struct {
         return w;
     }
 
+    /// A walk of what `top` holds, `top` itself not entered: no leaving
+    /// comes for it (an inline `<svg>`'s, styled while it is entered).
+    pub fn initUnder(memory: Memory, top: *const Node) Error!Walk {
+        var w = Walk{ .memory = memory };
+        errdefer w.deinit();
+        try w.push(top.first, null);
+        return w;
+    }
+
     pub fn deinit(w: *Walk) void {
         w.frames.deinit(w.memory);
         w.places.deinit(w.memory);

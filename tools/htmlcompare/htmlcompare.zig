@@ -1642,43 +1642,14 @@ fn percentDecoded(text: []const u8, into: []u8) ?[]const u8 {
     return into[0..n];
 }
 
-/// A `data:` address's bytes, decoded; null for another address.
+/// A `data:` address's bytes, decoded as html.library decodes them
+/// (`html.data`); null for another address.
 fn dataBytes(address: []const u8) ?[]u8 {
-    const trimmed = mem.trim(u8, address, " \t\n\r\x0C");
-    if (trimmed.len < 5 or !ascii.eqlIgnoreCase(trimmed[0..5], "data:")) return null;
-    const comma = mem.indexOfScalar(u8, trimmed, ',') orelse return null;
-    const head = mem.trim(u8, trimmed[5..comma], " ");
-    var body: std.ArrayList(u8) = .empty;
-    defer body.deinit(gpa);
-    var i: usize = comma + 1;
-    while (i < trimmed.len) {
-        if (trimmed[i] == '%' and i + 2 < trimmed.len) {
-            if (std.fmt.parseInt(u8, trimmed[i + 1 .. i + 3], 16)) |byte| {
-                body.append(gpa, byte) catch return null;
-                i += 3;
-                continue;
-            } else |_| {}
-        }
-        body.append(gpa, trimmed[i]) catch return null;
-        i += 1;
-    }
-    if (head.len >= 7 and ascii.eqlIgnoreCase(head[head.len - 7 ..], ";base64")) {
-        var clean: std.ArrayList(u8) = .empty;
-        defer clean.deinit(gpa);
-        for (body.items) |c| {
-            if (!ascii.isWhitespace(c)) clean.append(gpa, c) catch return null;
-        }
-        while (clean.items.len % 4 != 0) clean.append(gpa, '=') catch return null;
-        const decoder = std.base64.standard.Decoder;
-        const size = decoder.calcSizeForSlice(clean.items) catch return null;
-        const out = gpa.alloc(u8, size) catch return null;
-        decoder.decode(out, clean.items) catch {
-            gpa.free(out);
-            return null;
-        };
-        return out;
-    }
-    return body.toOwnedSlice(gpa) catch null;
+    const room = html.data.room(address) orelse return null;
+    const into = gpa.alloc(u8, @max(room, 1)) catch return null;
+    defer gpa.free(into);
+    const bytes = html.data.decode(address, into) orelse return null;
+    return gpa.dupe(u8, bytes) catch null;
 }
 
 // --- a page drawn ---------------------------------------------------------------------
@@ -3355,7 +3326,8 @@ pub fn main(init: std.process.Init) !void {
             write = true;
         } else try files.append(arena, arg);
     }
-    ctx.svg_sources = .{ .io = io, .fonts = fonts };
+    // An SVG picture's generic families as the page's: Liberation's.
+    ctx.svg_sources = .{ .io = io, .fonts = fonts, .generic_families = &.{ "Liberation Serif", "Liberation Sans", "Liberation Mono", "Liberation Sans", "Liberation Sans" } };
     if (summary) |list| {
         if (files.items.len != 1) fatal("usage: htmlcompare --summary LIST <directory of reports> [--write]", .{});
         return summarize(io, arena, list, files.items[0], write);

@@ -168,6 +168,10 @@ pub const Sources = struct {
     /// Made as a page's picture (`PDTA_AsImage`): a `data:` address read
     /// alone.
     as_image: bool = false,
+    /// The families of CSS's generic ones - serif, sans-serif,
+    /// monospace, cursive, fantasy -: resvg's tests' unless a program
+    /// gives its own (htmlcompare: Liberation's, as its pages').
+    generic_families: []const []const u8 = &generics,
     opened: std.ArrayList(Opened) = .empty,
     files: ?[]const FontFile = null,
 
@@ -247,10 +251,11 @@ pub const Sources = struct {
         return false;
     }
 
-    /// The generic families resvg's tests are drawn with.
-    pub fn GenericFamily(_: *Sources, generic: u32, into: [*]u8, size: u32) bool {
-        if (generic >= generics.len) return false;
-        return named(generics[generic], into, size);
+    /// The generic families resvg's tests are drawn with, or the
+    /// program's.
+    pub fn GenericFamily(s: *Sources, generic: u32, into: [*]u8, size: u32) bool {
+        if (generic >= s.generic_families.len) return false;
+        return named(s.generic_families[generic], into, size);
     }
 
     fn named(family: []const u8, into: [*]u8, size: u32) bool {
