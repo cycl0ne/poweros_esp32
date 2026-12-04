@@ -304,7 +304,11 @@
 //! one and lowers after its loop of passes as nir_lower_flrp does, each
 //! way of it and each rule; its selections are continuous where the
 //! colour's red crosses a half, so the two halves agree at that edge
-//! (facet 1.288).
+//! (facet 1.288). The invariant sums case (since 1.135) is two programs
+//! of an invariant gl_Position at an equal depth, the first's a + (a + b)
+//! of an a + b read once: Mesa's nir_opt_algebraic makes that b + 2a,
+//! which is infinite here, where it is not exact, and
+//! nir_propagate_invariant makes it exact, as the V3D does (facet 1.289).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -319,7 +323,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.134 (04.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.135 (04.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -4051,6 +4055,38 @@ fn invariantAgainVertex(vertices: *const shader.Vertices) callconv(.c) void {
     }
 }
 
+/// a = 1.8e38 * w and a + b, b = -3.2e38 * alpha, as
+/// `shipped_invariant_sums` and `shipped_invariant_sums_shared` compute
+/// them: of a W and an alpha of 1, the depth (a + (a + b)) * 2e-38 is 0.8
+/// (since 1.135).
+fn invariantSums(w: f32, alpha: f32) [2]f32 {
+    const a = 1.8e38 * w;
+    return .{ a, a + -3.2e38 * alpha };
+}
+
+/// What `shipped_invariant_sums` computes, for the cores: the place at
+/// the depth of `invariantSums`, and the colour as it is (since 1.135).
+fn invariantSumsVertex(vertices: *const shader.Vertices) callconv(.c) void {
+    for (0..vertices.count) |k| {
+        const p = place(vertices, k);
+        const c = vertices.input(@intCast(k), 1);
+        const sums = invariantSums(p[3], c[3]);
+        vertices.output(@intCast(k))[0..8].* = .{ p[0], p[1], (sums[0] + sums[1]) * 2.0e-38, p[3], c[0], c[1], c[2], c[3] };
+    }
+}
+
+/// What `shipped_invariant_sums_shared` computes, for the cores: the
+/// place as `invariantSumsVertex` makes it, and the colour inverted, its
+/// alpha a + b clamped to 0 to 1 (since 1.135).
+fn invariantSumsSharedVertex(vertices: *const shader.Vertices) callconv(.c) void {
+    for (0..vertices.count) |k| {
+        const p = place(vertices, k);
+        const c = vertices.input(@intCast(k), 1);
+        const sums = invariantSums(p[3], c[3]);
+        vertices.output(@intCast(k))[0..8].* = .{ p[0], p[1], (sums[0] + sums[1]) * 2.0e-38, p[3], 1 - c[0], 1 - c[1], 1 - c[2], @min(@max(sums[1], 0.0), 1.0) };
+    }
+}
+
 /// What `shipped_image_atomics` computes, for the cores: in rows 0 to 7
 /// of the R32_UINT at set 0, binding 2, each invocation's own texel
 /// changed by eleven atomics in turn, what they hand back mixed into the
@@ -5776,6 +5812,10 @@ const shipped_entries = [_]shader.Entry{
     shader.fragment("shipped precise", curveFragment(preciseOf), 4),
     // GLSL's mix, flrps kept through Mesa's rules (since 1.134).
     shader.fragment("shipped mix", curveFragment(mixesOf), 4),
+    // Two programs of an invariant gl_Position, a sum no inexact rule
+    // takes (since 1.135).
+    shader.vertex("shipped invariant sums", &invariantSumsVertex, 4),
+    shader.vertex("shipped invariant sums, shared", &invariantSumsSharedVertex, 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -6097,63 +6137,64 @@ const shipped_robust_vertex = [_]u32{
 };
 
 const shipped_words = [_]shader.Spirv{
-    .{},                                            .{},                                         .{},                                           .{},
-    Shipped.Smooth.spirv,                           Shipped.Flat.spirv,                          Shipped.Dimmed.spirv,                          Shipped.Textured.spirv,
-    Shipped.Modulated.spirv,                        Shipped.Pushed.spirv,                        Shipped.Tinted.spirv,                          Shipped.Cutout.spirv,
-    Shipped.CutoutOther.spirv,                      Shipped.Shadowed.spirv,                      Shipped.Arithmetic.spirv,                      Shipped.Called.spirv,
-    Shipped.Chosen.spirv,                           Shipped.Branched.spirv,                      shader.Spirv.of(&branch_unoptimized),          Shipped.Nested.spirv,
-    Shipped.Bools.spirv,                            Shipped.Nests.spirv,                         Shipped.Joined.spirv,                          Shipped.Collapsed.spirv,
-    shader.Spirv.of(&nested_discard),               Shipped.Uniformed.spirv,                     shader.Spirv.of(&uniform_nested),              shader.Spirv.of(&uniform_matrix),
-    shader.Spirv.of(&uniform_matrices),             shader.Spirv.of(&constant_matrix),           shader.Spirv.of(&vertex_as_it_is),             shader.Spirv.of(&storage_buffer),
-    shader.Spirv.of(&integers),                     shader.Spirv.of(&indexed),                   shader.Spirv.of(&lanes),                       shader.Spirv.of(&store_writes),
-    shader.Spirv.of(&store_reads),                  shader.Spirv.of(&store_atomics),             shader.Spirv.of(&store_counted),               Shipped.Kept.spirv,
-    Shipped.KeptPushed.spirv,                       shader.Spirv.of(&for_loop),                  shader.Spirv.of(&do_while),                    shader.Spirv.of(&float_loop),
-    Shipped.TwoTextures.spirv,                      shader.Spirv.of(&four_samples),              shader.Spirv.of(&scratch_slots),               shader.Spirv.of(&tree_pair),
-    shader.Spirv.of(&shipped_layers),               shader.Spirv.of(&shipped_cube),              shader.Spirv.of(&shipped_volume),              shader.Spirv.of(&shipped_lod),
-    shader.Spirv.of(&shipped_bias),                 Shipped.Offset.spirv,                        shader.Spirv.of(&shipped_size),                shader.Spirv.of(&shipped_size_layers),
-    shader.Spirv.of(&shipped_size_volume),          shader.Spirv.of(&shipped_fetch),             shader.Spirv.of(&shipped_fetch_layers),        shader.Spirv.of(&shipped_fetch_volume),
-    shader.Spirv.of(&shipped_fetch_offset),         shader.Spirv.of(&shipped_fetch_dependent),   shader.Spirv.of(&shipped_grad),                shader.Spirv.of(&shipped_grad_layers),
-    shader.Spirv.of(&shipped_grad_offset),          shader.Spirv.of(&shipped_grad_cube),         shader.Spirv.of(&shipped_twice),               shader.Spirv.of(&shipped_cube_negated),
-    shader.Spirv.of(&shipped_division),             shader.Spirv.of(&shipped_modulus),           shader.Spirv.of(&shipped_constant_division),   shader.Spirv.of(&shipped_constant_remainder),
-    shader.Spirv.of(&shipped_constant_signed),      shader.Spirv.of(&shipped_constant_modulus),  shader.Spirv.of(&shipped_many_divisions),      shader.Spirv.of(&shipped_many_moduli),
-    shader.Spirv.of(&shipped_flat_vertex),          shader.Spirv.of(&shipped_flat_colour),       shader.Spirv.of(&shipped_flat_integer_vertex), shader.Spirv.of(&shipped_flat_integer),
-    shader.Spirv.of(&shipped_noperspective_vertex), shader.Spirv.of(&shipped_noperspective),     shader.Spirv.of(&shipped_many_ids),            shader.Spirv.of(&shipped_vertex_index),
-    shader.Spirv.of(&shipped_index_place),          shader.Spirv.of(&shipped_point_size),        shader.Spirv.of(&shipped_point_one),           shader.Spirv.of(&shipped_vertices),
-    shader.Spirv.of(&shipped_numbers),              shader.Spirv.of(&shipped_shared),            shader.Spirv.of(&shipped_readonly),            shader.Spirv.of(&shipped_inverse_trig),
-    shader.Spirv.of(&shipped_hyperbolic),           shader.Spirv.of(&shipped_geometry),          shader.Spirv.of(&shipped_bit_finds),           shader.Spirv.of(&shipped_modf_frexp),
-    shader.Spirv.of(&shipped_packing_bytes),        shader.Spirv.of(&shipped_packing_halves),    shader.Spirv.of(&shipped_packing_half),        shader.Spirv.of(&shipped_matrix_inverse),
-    shader.Spirv.of(&shipped_determinant4),         shader.Spirv.of(&shipped_bits),              shader.Spirv.of(&shipped_vertex_branch),       shader.Spirv.of(&shipped_branches),
-    shader.Spirv.of(&shipped_outputs),              shader.Spirv.of(&shipped_vertex_outputs),    Shipped.NestedKept.spirv,                      Shipped.SelectsKept.spirv,
-    Shipped.CollapsedKept.spirv,                    shader.Spirv.of(&shipped_fetch_four),        shader.Spirv.of(&shipped_subpass),             shader.Spirv.of(&shipped_stored),
-    shader.Spirv.of(&shipped_drawn_stored),         shader.Spirv.of(&shipped_two_colours),       shader.Spirv.of(&shipped_cubes),               shader.Spirv.of(&shipped_subpass_four),
-    Shipped.Fine.spirv,                             shader.Spirv.of(&shipped_fine_mediump),      shader.Spirv.of(&shipped_stencil_input),       shader.Spirv.of(&shipped_half_stored),
-    shader.Spirv.of(&shipped_float_halved),         shader.Spirv.of(&shipped_whole_numbers),     shader.Spirv.of(&shipped_place),               shader.Spirv.of(&shipped_whole_own),
-    shader.Spirv.of(&shipped_whole_shown),          shader.Spirv.of(&shipped_placed_vertex),     shader.Spirv.of(&shipped_plain),               shader.Spirv.of(&shipped_placed_shown),
-    shader.Spirv.of(&shipped_vertex_texture),       shader.Spirv.of(&shipped_vertex_image),      shader.Spirv.of(&shipped_whole_stored),        shader.Spirv.of(&shipped_extended_stored),
-    shader.Spirv.of(&shipped_extended_numbers),     Shipped.FineBlue.spirv,                      shader.Spirv.of(&shipped_fine_blue_mediump),   shader.Spirv.of(&shipped_whole_loaded),
-    shader.Spirv.of(&shipped_wide_stored),          shader.Spirv.of(&shipped_wide_numbers),      shader.Spirv.of(&shipped_narrow_stored),       shader.Spirv.of(&shipped_narrow_numbers),
-    shader.Spirv.of(&shipped_snorm_stored),         shader.Spirv.of(&shipped_snorm_numbers),     shader.Spirv.of(&shipped_ten_stored),          shader.Spirv.of(&shipped_ten_numbers),
-    shader.Spirv.of(&shipped_robust),               shader.Spirv.of(&shipped_robust_read),       shader.Spirv.of(&shipped_robust_vertex),       shader.Spirv.of(&shipped_partly_in_loop),
-    shader.Spirv.of(&shipped_size_four),            shader.Spirv.of(&shipped_shared_far),        shader.Spirv.of(&shipped_proj),                shader.Spirv.of(&shipped_proj_shadow),
-    shader.Spirv.of(&shipped_derivatives),          shader.Spirv.of(&shipped_derivatives_fine),  shader.Spirv.of(&shipped_gather),              shader.Spirv.of(&shipped_gather_offset),
-    shader.Spirv.of(&shipped_gather_mediump),       shader.Spirv.of(&shipped_gather_shadow),     shader.Spirv.of(&shipped_query_lod),           shader.Spirv.of(&shipped_query_lod_mediump),
-    shader.Spirv.of(&shipped_line),                 shader.Spirv.of(&shipped_line_lod),          shader.Spirv.of(&shipped_lines),               shader.Spirv.of(&shipped_line_fetch),
-    shader.Spirv.of(&shipped_line_proj),            shader.Spirv.of(&shipped_line_grad),         shader.Spirv.of(&shipped_line_query_lod),      shader.Spirv.of(&shipped_line_plain),
-    shader.Spirv.of(&shipped_line_stored),          shader.Spirv.of(&shipped_lines_stored),      shader.Spirv.of(&shipped_texels),              shader.Spirv.of(&shipped_texels_alone),
-    shader.Spirv.of(&shipped_texels_whole),         shader.Spirv.of(&shipped_texels_size),       shader.Spirv.of(&shipped_texels_stored),       shader.Spirv.of(&shipped_texels_stored_whole),
-    shader.Spirv.of(&shipped_texels_stored_size),   shader.Spirv.of(&shipped_debug_lines),       shader.Spirv.of(&shipped_decoration_groups),   shader.Spirv.of(&shipped_zeros),
-    shader.Spirv.of(&shipped_known_bools),          shader.Spirv.of(&shipped_bool_rules),        shader.Spirv.of(&shipped_bool_loop),           shader.Spirv.of(&shipped_known_discard),
-    shader.Spirv.of(&shipped_terminate),            shader.Spirv.of(&shipped_specialized),       shader.Spirv.of(&shipped_specialized),         shader.Spirv.of(&shipped_specialized_vertex),
-    shader.Spirv.of(&shipped_specialized_vertices), shader.Spirv.of(&shipped_bool_vectors),      shader.Spirv.of(&shipped_bool_vector_branch),  shader.Spirv.of(&shipped_nan),
-    shader.Spirv.of(&shipped_nan_compared),         shader.Spirv.of(&shipped_mod),               shader.Spirv.of(&shipped_quantize),            shader.Spirv.of(&shipped_dynamic),
-    shader.Spirv.of(&shipped_dynamic_bools),        shader.Spirv.of(&shipped_carry),             shader.Spirv.of(&shipped_calls),               shader.Spirv.of(&shipped_early_return),
-    shader.Spirv.of(&shipped_switch),               shader.Spirv.of(&shipped_private),           shader.Spirv.of(&shipped_copied),              shader.Spirv.of(&shipped_array_length),
-    shader.Spirv.of(&shipped_front_facing),         shader.Spirv.of(&shipped_helper),            shader.Spirv.of(&shipped_point_coord),         shader.Spirv.of(&shipped_point_own),
-    shader.Spirv.of(&shipped_frag_depth),           shader.Spirv.of(&shipped_frag_depth_early),  shader.Spirv.of(&shipped_sample_mask),         shader.Spirv.of(&shipped_sample_mask_in),
-    shader.Spirv.of(&shipped_sampler_apart),        shader.Spirv.of(&shipped_sampler_apart_two), shader.Spirv.of(&shipped_sampler_apart_fetch), shader.Spirv.of(&shipped_image_atomics),
-    shader.Spirv.of(&shipped_image_atomics_drawn),  shader.Spirv.of(&shipped_atomic_words),      shader.Spirv.of(&shipped_texels_atomic),       shader.Spirv.of(&shipped_centroid_vertex),
-    shader.Spirv.of(&shipped_centroid),             shader.Spirv.of(&shipped_invariant_vertex),  shader.Spirv.of(&shipped_invariant_again),     shader.Spirv.of(&shipped_restrict),
-    shader.Spirv.of(&shipped_volatile),             shader.Spirv.of(&shipped_precise),           shader.Spirv.of(&shipped_mix),
+    .{},                                             .{},                                         .{},                                           .{},
+    Shipped.Smooth.spirv,                            Shipped.Flat.spirv,                          Shipped.Dimmed.spirv,                          Shipped.Textured.spirv,
+    Shipped.Modulated.spirv,                         Shipped.Pushed.spirv,                        Shipped.Tinted.spirv,                          Shipped.Cutout.spirv,
+    Shipped.CutoutOther.spirv,                       Shipped.Shadowed.spirv,                      Shipped.Arithmetic.spirv,                      Shipped.Called.spirv,
+    Shipped.Chosen.spirv,                            Shipped.Branched.spirv,                      shader.Spirv.of(&branch_unoptimized),          Shipped.Nested.spirv,
+    Shipped.Bools.spirv,                             Shipped.Nests.spirv,                         Shipped.Joined.spirv,                          Shipped.Collapsed.spirv,
+    shader.Spirv.of(&nested_discard),                Shipped.Uniformed.spirv,                     shader.Spirv.of(&uniform_nested),              shader.Spirv.of(&uniform_matrix),
+    shader.Spirv.of(&uniform_matrices),              shader.Spirv.of(&constant_matrix),           shader.Spirv.of(&vertex_as_it_is),             shader.Spirv.of(&storage_buffer),
+    shader.Spirv.of(&integers),                      shader.Spirv.of(&indexed),                   shader.Spirv.of(&lanes),                       shader.Spirv.of(&store_writes),
+    shader.Spirv.of(&store_reads),                   shader.Spirv.of(&store_atomics),             shader.Spirv.of(&store_counted),               Shipped.Kept.spirv,
+    Shipped.KeptPushed.spirv,                        shader.Spirv.of(&for_loop),                  shader.Spirv.of(&do_while),                    shader.Spirv.of(&float_loop),
+    Shipped.TwoTextures.spirv,                       shader.Spirv.of(&four_samples),              shader.Spirv.of(&scratch_slots),               shader.Spirv.of(&tree_pair),
+    shader.Spirv.of(&shipped_layers),                shader.Spirv.of(&shipped_cube),              shader.Spirv.of(&shipped_volume),              shader.Spirv.of(&shipped_lod),
+    shader.Spirv.of(&shipped_bias),                  Shipped.Offset.spirv,                        shader.Spirv.of(&shipped_size),                shader.Spirv.of(&shipped_size_layers),
+    shader.Spirv.of(&shipped_size_volume),           shader.Spirv.of(&shipped_fetch),             shader.Spirv.of(&shipped_fetch_layers),        shader.Spirv.of(&shipped_fetch_volume),
+    shader.Spirv.of(&shipped_fetch_offset),          shader.Spirv.of(&shipped_fetch_dependent),   shader.Spirv.of(&shipped_grad),                shader.Spirv.of(&shipped_grad_layers),
+    shader.Spirv.of(&shipped_grad_offset),           shader.Spirv.of(&shipped_grad_cube),         shader.Spirv.of(&shipped_twice),               shader.Spirv.of(&shipped_cube_negated),
+    shader.Spirv.of(&shipped_division),              shader.Spirv.of(&shipped_modulus),           shader.Spirv.of(&shipped_constant_division),   shader.Spirv.of(&shipped_constant_remainder),
+    shader.Spirv.of(&shipped_constant_signed),       shader.Spirv.of(&shipped_constant_modulus),  shader.Spirv.of(&shipped_many_divisions),      shader.Spirv.of(&shipped_many_moduli),
+    shader.Spirv.of(&shipped_flat_vertex),           shader.Spirv.of(&shipped_flat_colour),       shader.Spirv.of(&shipped_flat_integer_vertex), shader.Spirv.of(&shipped_flat_integer),
+    shader.Spirv.of(&shipped_noperspective_vertex),  shader.Spirv.of(&shipped_noperspective),     shader.Spirv.of(&shipped_many_ids),            shader.Spirv.of(&shipped_vertex_index),
+    shader.Spirv.of(&shipped_index_place),           shader.Spirv.of(&shipped_point_size),        shader.Spirv.of(&shipped_point_one),           shader.Spirv.of(&shipped_vertices),
+    shader.Spirv.of(&shipped_numbers),               shader.Spirv.of(&shipped_shared),            shader.Spirv.of(&shipped_readonly),            shader.Spirv.of(&shipped_inverse_trig),
+    shader.Spirv.of(&shipped_hyperbolic),            shader.Spirv.of(&shipped_geometry),          shader.Spirv.of(&shipped_bit_finds),           shader.Spirv.of(&shipped_modf_frexp),
+    shader.Spirv.of(&shipped_packing_bytes),         shader.Spirv.of(&shipped_packing_halves),    shader.Spirv.of(&shipped_packing_half),        shader.Spirv.of(&shipped_matrix_inverse),
+    shader.Spirv.of(&shipped_determinant4),          shader.Spirv.of(&shipped_bits),              shader.Spirv.of(&shipped_vertex_branch),       shader.Spirv.of(&shipped_branches),
+    shader.Spirv.of(&shipped_outputs),               shader.Spirv.of(&shipped_vertex_outputs),    Shipped.NestedKept.spirv,                      Shipped.SelectsKept.spirv,
+    Shipped.CollapsedKept.spirv,                     shader.Spirv.of(&shipped_fetch_four),        shader.Spirv.of(&shipped_subpass),             shader.Spirv.of(&shipped_stored),
+    shader.Spirv.of(&shipped_drawn_stored),          shader.Spirv.of(&shipped_two_colours),       shader.Spirv.of(&shipped_cubes),               shader.Spirv.of(&shipped_subpass_four),
+    Shipped.Fine.spirv,                              shader.Spirv.of(&shipped_fine_mediump),      shader.Spirv.of(&shipped_stencil_input),       shader.Spirv.of(&shipped_half_stored),
+    shader.Spirv.of(&shipped_float_halved),          shader.Spirv.of(&shipped_whole_numbers),     shader.Spirv.of(&shipped_place),               shader.Spirv.of(&shipped_whole_own),
+    shader.Spirv.of(&shipped_whole_shown),           shader.Spirv.of(&shipped_placed_vertex),     shader.Spirv.of(&shipped_plain),               shader.Spirv.of(&shipped_placed_shown),
+    shader.Spirv.of(&shipped_vertex_texture),        shader.Spirv.of(&shipped_vertex_image),      shader.Spirv.of(&shipped_whole_stored),        shader.Spirv.of(&shipped_extended_stored),
+    shader.Spirv.of(&shipped_extended_numbers),      Shipped.FineBlue.spirv,                      shader.Spirv.of(&shipped_fine_blue_mediump),   shader.Spirv.of(&shipped_whole_loaded),
+    shader.Spirv.of(&shipped_wide_stored),           shader.Spirv.of(&shipped_wide_numbers),      shader.Spirv.of(&shipped_narrow_stored),       shader.Spirv.of(&shipped_narrow_numbers),
+    shader.Spirv.of(&shipped_snorm_stored),          shader.Spirv.of(&shipped_snorm_numbers),     shader.Spirv.of(&shipped_ten_stored),          shader.Spirv.of(&shipped_ten_numbers),
+    shader.Spirv.of(&shipped_robust),                shader.Spirv.of(&shipped_robust_read),       shader.Spirv.of(&shipped_robust_vertex),       shader.Spirv.of(&shipped_partly_in_loop),
+    shader.Spirv.of(&shipped_size_four),             shader.Spirv.of(&shipped_shared_far),        shader.Spirv.of(&shipped_proj),                shader.Spirv.of(&shipped_proj_shadow),
+    shader.Spirv.of(&shipped_derivatives),           shader.Spirv.of(&shipped_derivatives_fine),  shader.Spirv.of(&shipped_gather),              shader.Spirv.of(&shipped_gather_offset),
+    shader.Spirv.of(&shipped_gather_mediump),        shader.Spirv.of(&shipped_gather_shadow),     shader.Spirv.of(&shipped_query_lod),           shader.Spirv.of(&shipped_query_lod_mediump),
+    shader.Spirv.of(&shipped_line),                  shader.Spirv.of(&shipped_line_lod),          shader.Spirv.of(&shipped_lines),               shader.Spirv.of(&shipped_line_fetch),
+    shader.Spirv.of(&shipped_line_proj),             shader.Spirv.of(&shipped_line_grad),         shader.Spirv.of(&shipped_line_query_lod),      shader.Spirv.of(&shipped_line_plain),
+    shader.Spirv.of(&shipped_line_stored),           shader.Spirv.of(&shipped_lines_stored),      shader.Spirv.of(&shipped_texels),              shader.Spirv.of(&shipped_texels_alone),
+    shader.Spirv.of(&shipped_texels_whole),          shader.Spirv.of(&shipped_texels_size),       shader.Spirv.of(&shipped_texels_stored),       shader.Spirv.of(&shipped_texels_stored_whole),
+    shader.Spirv.of(&shipped_texels_stored_size),    shader.Spirv.of(&shipped_debug_lines),       shader.Spirv.of(&shipped_decoration_groups),   shader.Spirv.of(&shipped_zeros),
+    shader.Spirv.of(&shipped_known_bools),           shader.Spirv.of(&shipped_bool_rules),        shader.Spirv.of(&shipped_bool_loop),           shader.Spirv.of(&shipped_known_discard),
+    shader.Spirv.of(&shipped_terminate),             shader.Spirv.of(&shipped_specialized),       shader.Spirv.of(&shipped_specialized),         shader.Spirv.of(&shipped_specialized_vertex),
+    shader.Spirv.of(&shipped_specialized_vertices),  shader.Spirv.of(&shipped_bool_vectors),      shader.Spirv.of(&shipped_bool_vector_branch),  shader.Spirv.of(&shipped_nan),
+    shader.Spirv.of(&shipped_nan_compared),          shader.Spirv.of(&shipped_mod),               shader.Spirv.of(&shipped_quantize),            shader.Spirv.of(&shipped_dynamic),
+    shader.Spirv.of(&shipped_dynamic_bools),         shader.Spirv.of(&shipped_carry),             shader.Spirv.of(&shipped_calls),               shader.Spirv.of(&shipped_early_return),
+    shader.Spirv.of(&shipped_switch),                shader.Spirv.of(&shipped_private),           shader.Spirv.of(&shipped_copied),              shader.Spirv.of(&shipped_array_length),
+    shader.Spirv.of(&shipped_front_facing),          shader.Spirv.of(&shipped_helper),            shader.Spirv.of(&shipped_point_coord),         shader.Spirv.of(&shipped_point_own),
+    shader.Spirv.of(&shipped_frag_depth),            shader.Spirv.of(&shipped_frag_depth_early),  shader.Spirv.of(&shipped_sample_mask),         shader.Spirv.of(&shipped_sample_mask_in),
+    shader.Spirv.of(&shipped_sampler_apart),         shader.Spirv.of(&shipped_sampler_apart_two), shader.Spirv.of(&shipped_sampler_apart_fetch), shader.Spirv.of(&shipped_image_atomics),
+    shader.Spirv.of(&shipped_image_atomics_drawn),   shader.Spirv.of(&shipped_atomic_words),      shader.Spirv.of(&shipped_texels_atomic),       shader.Spirv.of(&shipped_centroid_vertex),
+    shader.Spirv.of(&shipped_centroid),              shader.Spirv.of(&shipped_invariant_vertex),  shader.Spirv.of(&shipped_invariant_again),     shader.Spirv.of(&shipped_restrict),
+    shader.Spirv.of(&shipped_volatile),              shader.Spirv.of(&shipped_precise),           shader.Spirv.of(&shipped_mix),                 shader.Spirv.of(&shipped_invariant_sums),
+    shader.Spirv.of(&shipped_invariant_sums_shared),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -13369,6 +13410,171 @@ const shipped_mix = [_]u32{
     0x00050085, 0x00000006, 0x000000C8, 0x000000B9, 0x000000C7, 0x00070050,
     0x00000007, 0x000000C9, 0x000000BF, 0x000000C1, 0x000000C5, 0x000000C8,
     0x0003003E, 0x000000BB, 0x000000C9, 0x000100FD, 0x00010038,
+};
+
+/// "shipped invariant sums", whose cores' half is `invariantSumsVertex`:
+/// an invariant gl_Position whose depth is a + (a + b) of an a + b read
+/// once, which nir_opt_algebraic.py:275 makes b + 2a, infinite here, where
+/// it is not exact: nir_propagate_invariant makes it exact (facet 1.289;
+/// since 1.135).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped invariant sums" (facet 1.289): the place at a depth of
+/// // (a + (a + b)) * 2e-38, a = 1.8e38 * p.w and b = -3.2e38 * c.a, invariant:
+/// // 0.8 as written, and infinite as b + 2a, which nir_opt_algebraic.py:275
+/// // makes of it where a + b is read once and not exact.
+/// layout(location = 0) in vec4 p;
+/// layout(location = 1) in vec4 c;
+/// layout(location = 3) in vec2 moved;
+/// layout(location = 0) out vec4 vcolor;
+/// invariant gl_Position;
+/// void main() {
+///     float a = 1.8e38 * p.w;
+///     float s = a + -3.2e38 * c.a;
+///     gl_Position = vec4(p.xy + moved * p.w, (a + s) * 2.0e-38, p.w);
+///     vcolor = c;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=vert invariant_sums.vert -o invariant_sums.spv   # 276 words
+/// spirv-val --target-env vulkan1.0 invariant_sums.spv   # no output, and 0
+/// ```
+const shipped_invariant_sums = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000003A, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x000A000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000C, 0x00000016, 0x0000001F,
+    0x00000026, 0x00000038, 0x00040047, 0x0000000C, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000016, 0x0000001E, 0x00000001, 0x00030047, 0x0000001D,
+    0x00000002, 0x00050048, 0x0000001D, 0x00000000, 0x0000000B, 0x00000000,
+    0x00040048, 0x0000001D, 0x00000000, 0x00000012, 0x00050048, 0x0000001D,
+    0x00000001, 0x0000000B, 0x00000001, 0x00050048, 0x0000001D, 0x00000002,
+    0x0000000B, 0x00000003, 0x00050048, 0x0000001D, 0x00000003, 0x0000000B,
+    0x00000004, 0x00040047, 0x00000026, 0x0000001E, 0x00000003, 0x00040047,
+    0x00000038, 0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x0004002B,
+    0x00000006, 0x00000009, 0x7F076ABD, 0x00040017, 0x0000000A, 0x00000006,
+    0x00000004, 0x00040020, 0x0000000B, 0x00000001, 0x0000000A, 0x0004003B,
+    0x0000000B, 0x0000000C, 0x00000001, 0x00040015, 0x0000000D, 0x00000020,
+    0x00000000, 0x0004002B, 0x0000000D, 0x0000000E, 0x00000003, 0x00040020,
+    0x0000000F, 0x00000001, 0x00000006, 0x0004002B, 0x00000006, 0x00000015,
+    0xFF70BDC2, 0x0004003B, 0x0000000B, 0x00000016, 0x00000001, 0x0004002B,
+    0x0000000D, 0x0000001B, 0x00000001, 0x0004001C, 0x0000001C, 0x00000006,
+    0x0000001B, 0x0006001E, 0x0000001D, 0x0000000A, 0x00000006, 0x0000001C,
+    0x0000001C, 0x00040020, 0x0000001E, 0x00000003, 0x0000001D, 0x0004003B,
+    0x0000001E, 0x0000001F, 0x00000003, 0x00040015, 0x00000020, 0x00000020,
+    0x00000001, 0x0004002B, 0x00000020, 0x00000021, 0x00000000, 0x00040017,
+    0x00000022, 0x00000006, 0x00000002, 0x00040020, 0x00000025, 0x00000001,
+    0x00000022, 0x0004003B, 0x00000025, 0x00000026, 0x00000001, 0x0004002B,
+    0x00000006, 0x0000002F, 0x00D9C7DD, 0x00040020, 0x00000036, 0x00000003,
+    0x0000000A, 0x0004003B, 0x00000036, 0x00000038, 0x00000003, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x00050041, 0x0000000F, 0x00000010, 0x0000000C, 0x0000000E, 0x0004003D,
+    0x00000006, 0x00000011, 0x00000010, 0x00050085, 0x00000006, 0x00000012,
+    0x00000009, 0x00000011, 0x00050041, 0x0000000F, 0x00000017, 0x00000016,
+    0x0000000E, 0x0004003D, 0x00000006, 0x00000018, 0x00000017, 0x00050085,
+    0x00000006, 0x00000019, 0x00000015, 0x00000018, 0x00050081, 0x00000006,
+    0x0000001A, 0x00000012, 0x00000019, 0x0004003D, 0x0000000A, 0x00000023,
+    0x0000000C, 0x0007004F, 0x00000022, 0x00000024, 0x00000023, 0x00000023,
+    0x00000000, 0x00000001, 0x0004003D, 0x00000022, 0x00000027, 0x00000026,
+    0x0005008E, 0x00000022, 0x0000002A, 0x00000027, 0x00000011, 0x00050081,
+    0x00000022, 0x0000002B, 0x00000024, 0x0000002A, 0x00050081, 0x00000006,
+    0x0000002E, 0x00000012, 0x0000001A, 0x00050085, 0x00000006, 0x00000030,
+    0x0000002E, 0x0000002F, 0x00050051, 0x00000006, 0x00000033, 0x0000002B,
+    0x00000000, 0x00050051, 0x00000006, 0x00000034, 0x0000002B, 0x00000001,
+    0x00070050, 0x0000000A, 0x00000035, 0x00000033, 0x00000034, 0x00000030,
+    0x00000011, 0x00050041, 0x00000036, 0x00000037, 0x0000001F, 0x00000021,
+    0x0003003E, 0x00000037, 0x00000035, 0x0004003D, 0x0000000A, 0x00000039,
+    0x00000016, 0x0003003E, 0x00000038, 0x00000039, 0x000100FD, 0x00010038,
+};
+
+/// "shipped invariant sums, shared", whose cores' half is
+/// `invariantSumsSharedVertex`: the place as `shipped_invariant_sums` makes
+/// it, its a + b also the alpha of the colour inverted, so read twice,
+/// which no rule takes (facet 1.289; since 1.135).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped invariant sums, shared" (facet 1.289): the place as
+/// // "shipped invariant sums" makes it, invariant, its a + b also clamped to
+/// // the alpha of the colour inverted, so read twice and never b + 2a.
+/// layout(location = 0) in vec4 p;
+/// layout(location = 1) in vec4 c;
+/// layout(location = 3) in vec2 moved;
+/// layout(location = 0) out vec4 vcolor;
+/// invariant gl_Position;
+/// void main() {
+///     float a = 1.8e38 * p.w;
+///     float s = a + -3.2e38 * c.a;
+///     gl_Position = vec4(p.xy + moved * p.w, (a + s) * 2.0e-38, p.w);
+///     vcolor = vec4(1.0 - c.rgb, clamp(s, 0.0, 1.0));
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=vert invariant_sums_shared.vert -o invariant_sums_shared.spv   # 337 words
+/// spirv-val --target-env vulkan1.0 invariant_sums_shared.spv   # no output, and 0
+/// ```
+const shipped_invariant_sums_shared = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000047, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x000A000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000C, 0x00000016, 0x0000001F,
+    0x00000026, 0x00000038, 0x00040047, 0x0000000C, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000016, 0x0000001E, 0x00000001, 0x00030047, 0x0000001D,
+    0x00000002, 0x00050048, 0x0000001D, 0x00000000, 0x0000000B, 0x00000000,
+    0x00040048, 0x0000001D, 0x00000000, 0x00000012, 0x00050048, 0x0000001D,
+    0x00000001, 0x0000000B, 0x00000001, 0x00050048, 0x0000001D, 0x00000002,
+    0x0000000B, 0x00000003, 0x00050048, 0x0000001D, 0x00000003, 0x0000000B,
+    0x00000004, 0x00040047, 0x00000026, 0x0000001E, 0x00000003, 0x00040047,
+    0x00000038, 0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x0004002B,
+    0x00000006, 0x00000009, 0x7F076ABD, 0x00040017, 0x0000000A, 0x00000006,
+    0x00000004, 0x00040020, 0x0000000B, 0x00000001, 0x0000000A, 0x0004003B,
+    0x0000000B, 0x0000000C, 0x00000001, 0x00040015, 0x0000000D, 0x00000020,
+    0x00000000, 0x0004002B, 0x0000000D, 0x0000000E, 0x00000003, 0x00040020,
+    0x0000000F, 0x00000001, 0x00000006, 0x0004002B, 0x00000006, 0x00000015,
+    0xFF70BDC2, 0x0004003B, 0x0000000B, 0x00000016, 0x00000001, 0x0004002B,
+    0x0000000D, 0x0000001B, 0x00000001, 0x0004001C, 0x0000001C, 0x00000006,
+    0x0000001B, 0x0006001E, 0x0000001D, 0x0000000A, 0x00000006, 0x0000001C,
+    0x0000001C, 0x00040020, 0x0000001E, 0x00000003, 0x0000001D, 0x0004003B,
+    0x0000001E, 0x0000001F, 0x00000003, 0x00040015, 0x00000020, 0x00000020,
+    0x00000001, 0x0004002B, 0x00000020, 0x00000021, 0x00000000, 0x00040017,
+    0x00000022, 0x00000006, 0x00000002, 0x00040020, 0x00000025, 0x00000001,
+    0x00000022, 0x0004003B, 0x00000025, 0x00000026, 0x00000001, 0x0004002B,
+    0x00000006, 0x0000002F, 0x00D9C7DD, 0x00040020, 0x00000036, 0x00000003,
+    0x0000000A, 0x0004003B, 0x00000036, 0x00000038, 0x00000003, 0x0004002B,
+    0x00000006, 0x00000039, 0x3F800000, 0x00040017, 0x0000003A, 0x00000006,
+    0x00000003, 0x0004002B, 0x00000006, 0x00000040, 0x00000000, 0x0006002C,
+    0x0000003A, 0x00000046, 0x00000039, 0x00000039, 0x00000039, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x00050041, 0x0000000F, 0x00000010, 0x0000000C, 0x0000000E, 0x0004003D,
+    0x00000006, 0x00000011, 0x00000010, 0x00050085, 0x00000006, 0x00000012,
+    0x00000009, 0x00000011, 0x00050041, 0x0000000F, 0x00000017, 0x00000016,
+    0x0000000E, 0x0004003D, 0x00000006, 0x00000018, 0x00000017, 0x00050085,
+    0x00000006, 0x00000019, 0x00000015, 0x00000018, 0x00050081, 0x00000006,
+    0x0000001A, 0x00000012, 0x00000019, 0x0004003D, 0x0000000A, 0x00000023,
+    0x0000000C, 0x0007004F, 0x00000022, 0x00000024, 0x00000023, 0x00000023,
+    0x00000000, 0x00000001, 0x0004003D, 0x00000022, 0x00000027, 0x00000026,
+    0x0005008E, 0x00000022, 0x0000002A, 0x00000027, 0x00000011, 0x00050081,
+    0x00000022, 0x0000002B, 0x00000024, 0x0000002A, 0x00050081, 0x00000006,
+    0x0000002E, 0x00000012, 0x0000001A, 0x00050085, 0x00000006, 0x00000030,
+    0x0000002E, 0x0000002F, 0x00050051, 0x00000006, 0x00000033, 0x0000002B,
+    0x00000000, 0x00050051, 0x00000006, 0x00000034, 0x0000002B, 0x00000001,
+    0x00070050, 0x0000000A, 0x00000035, 0x00000033, 0x00000034, 0x00000030,
+    0x00000011, 0x00050041, 0x00000036, 0x00000037, 0x0000001F, 0x00000021,
+    0x0003003E, 0x00000037, 0x00000035, 0x0004003D, 0x0000000A, 0x0000003B,
+    0x00000016, 0x0008004F, 0x0000003A, 0x0000003C, 0x0000003B, 0x0000003B,
+    0x00000000, 0x00000001, 0x00000002, 0x00050083, 0x0000003A, 0x0000003E,
+    0x00000046, 0x0000003C, 0x0008000C, 0x00000006, 0x00000041, 0x00000001,
+    0x0000002B, 0x0000001A, 0x00000040, 0x00000039, 0x00050051, 0x00000006,
+    0x00000042, 0x0000003E, 0x00000000, 0x00050051, 0x00000006, 0x00000043,
+    0x0000003E, 0x00000001, 0x00050051, 0x00000006, 0x00000044, 0x0000003E,
+    0x00000002, 0x00070050, 0x0000000A, 0x00000045, 0x00000042, 0x00000043,
+    0x00000044, 0x00000041, 0x0003003E, 0x00000038, 0x00000045, 0x000100FD,
+    0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -26157,6 +26363,20 @@ const Cases = struct {
         side.draw(clockwise_at, 6);
         side.end();
     }
+    /// The clockwise triangles through "shipped invariant sums", their
+    /// colour, and then through "shipped invariant sums, shared", the
+    /// colour inverted, at an equal depth of 0.8: the first's a + (a + b),
+    /// which b + 2a would make infinite and clip, is exact as
+    /// nir_propagate_invariant makes it, so every pixel of the first passes
+    /// the second's test and shows the inverted colour (since 1.135).
+    fn shippedInvariantSums(side: *Side) Failure!void {
+        side.begin(.{});
+        try side.use(.{ .vertex = "shipped invariant sums", .fragment = "shipped smooth", .test_depth = true, .write_depth = true });
+        side.draw(clockwise_at, 6);
+        try side.use(.{ .vertex = "shipped invariant sums, shared", .fragment = "shipped smooth", .test_depth = true, .compare = .equal });
+        side.draw(clockwise_at, 6);
+        side.end();
+    }
     /// The far triangle through "shipped sample mask in", each pixel's
     /// SampleMaskIn over 15 its red: at four samples a pixel resolved, 1
     /// inside and less at the edges; at one, 1 over 15, as llvmpipe has it
@@ -28323,6 +28543,9 @@ const cases = [_]Case{
     // 1.134: GLSL's mix, which the V3D keeps as a flrp through Mesa's
     // rules of one and lowers after its loop since facet 1.288.
     .{ .name = "shipped mix: each way of lowering a flrp and each rule of one", .run = Cases.shipped("as it is", "shipped mix", false, clockwise_at) },
+    // 1.135: an invariant gl_Position's a + (a + b), which b + 2a would
+    // make infinite, at an equal depth since facet 1.289.
+    .{ .name = "shipped invariant sums, at an equal depth", .run = &Cases.shippedInvariantSums },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles

@@ -4880,6 +4880,50 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - :493's b2f is matched whatever its exactness; facet's b2f is never exact (1.287's left-out of an OpSelect).
   - The late bcsel of two fadds (:4170-4174) is still not ported.
 
+**Done in 1.289: nir_propagate_invariant, ported** (*facet-wide*: the pass, `driver/v3d/invariance.zig`, reads the words, as a Radeon's compiler will; the walk's use of it is the V3D's). vk_spirv_to_nir runs it (vk_nir.c:347) after inlining and the passes before it (:301-325), and before nir_lower_vars_to_ssa. From each invariant output it finds the values the output is computed of, back to where they start, and makes each ALU instruction among them exact (nir_propagate_invariant.c:154-162), which no inexact rule then takes. Until 1.288 an Invariant changed nothing, so `invariant gl_Position` could be a + (a + b) in one program and b + 2a in another (nir_opt_algebraic.py:275).
+- **The pass** (`invariance.propagated`) reads the words after `functions` has inlined them, as Mesa's runs after nir_inline_functions:
+  - The seeds: each Input and Output variable decorated Invariant, and each member of a block so decorated, which nir_split_per_member_structs makes a variable of its own (vk_nir.c:325); directly or through a decoration group. Invariant is allowed nowhere else (VUID-StandaloneSpirv-Invariant-04677), so no image or buffer is a seed.
+  - add_var (:74-96): a variable an invariant value is loaded from is invariant, and so is each value stored to it. A store before the load is found by a second round: the rounds go from the last instruction to the first until nothing changes (:274-292).
+  - A float stored into a vector of a variable that is not a storage buffer is vtn_local_store's load, insert and store (vtn_variables.c:733-748), so its index is invariant too. A storage buffer's is a store of its own.
+  - Images by their modes (:127-148, :171-232): an invariant image read makes the stores to images of its kind invariant, and an atomic on a texel is both.
+  - Phis are still vtn's variables (vtn_cfg.c:539-596), so a branch's condition is not invariant. An OpSelect's is, a source of its bcsel.
+  - Values a leaf at a time, as vtn's trees hold them: a struct's members, an array's elements and a matrix's columns apart, and a vector whole, a float of it being a channel of one value (spirv_to_nir.c:4612-4686). Extracts, inserts, constructs and shuffles follow the leaves.
+  - Matrices: vtn computes a matrix's arithmetic a column at a time (vtn_alu.c:45-114), so a column that is not invariant is not exact. A product of two transposes is the transpose of the product of the originals the other way round (:69-77), and a transpose times a float the transpose of the original times it (:216-223). No id names those products, so their columns are kept beside them (`Invariance.innerColumns`). A transpose of a transpose is the matrix (spirv_to_nir.c:4486-4489), and a vector times a transpose is the original times it (:225-233).
+- **The walk** reads it as it reads NoContraction: an ALU step of an invariant id is exact; products by a float, matrix products, outer products and MatrixInverse a column at a time; ModfStruct's fraction's fsub (vtn_glsl450.c:546-562). compileVertexVir, compileComputeVir and compileVir run the pass.
+- **Corrections:**
+  - To 1.285: a member's Invariant does reach its variable (var_decoration_cb, vtn_variables.c:1749-1752, walked from the block's type at :2352-2354). spirv_to_nir.c:1720-1722 ignores it on the type alone. glslc_invariant_position's doc says otherwise.
+  - To 1.287: a bcsel is never exact. propagate_invariant_instr and the builder give an instruction only the controls its op takes (nir_op_valid_fp_math_ctrl, nir.h:1743-1746), and bcsel takes none, no type of it being a float (nir_opcodes.py:111-117, :1252-1254). An OpSelect left without is no left-out.
+  - To 1.288: nor is a b2f, which takes preserve_sz alone (nir_opcodes.py:387-388), so :493's matching any b2f is Mesa's own.
+- **The references,** 20, each through spirv-val, vertex programs at -O unless said:
+  - glslc_invariant_sums and _output: gl_PerVertex's Position and an output of its own, a product shared with an output that is not invariant, gl_PointSize's member not;
+  - glslc_invariant_local (-O0) and _local_o: a variable of the function's own, a store before its load;
+  - glslc_invariant_branch and _select: a branch's condition and an OpSelect's;
+  - glslc_invariant_matrix, _transposed, _shapes and _inverse: columns, products of transposes, a transpose of a transpose, a mat2x3 and a mat3x2 transposed, and an inverse;
+  - glslc_invariant_sampled, _buffer, _atomic and _component: a texture's coordinate, buffers, an image store, an atomic, and a float stored at a computed index (fragment programs);
+  - glslc_invariant_modf and _modf_whole: ModfStruct's members (fragment programs); glslc_invariant_struct: a struct built, inserted into, copied and shuffled (by hand, from glslc's);
+  - glslc_invariant_overflow and _overflow_shared: FacetBoth's two programs, word for word;
+  - glslc_precise_matrix: the matrix products decorated NoContraction, every column exact, which no test had.
+- **The host tests,** 10 new: 7 of the pass, by the ids it finds invariant and by which columns, through decoration groups, of a variable decorated whole and of a block with no Invariant; 3 of the walk, by the exact steps of each reference and none without Invariant, and by the sums of FacetBoth's programs, which only an inexact rule would change.
+- **FacetBoth 1.135:** "shipped invariant sums, at an equal depth", glslc's own output at -O, two programs over the clockwise triangles. The first's depth is (a + (a + b)) * 2e-38, with a = 1.8e38 * p.w and b = -3.2e38 * c.a: 0.8 as written, and infinite as b + 2a, which :275 makes of it where a + b is read once and not exact. The second's a + b is also its alpha, so read twice and never b + 2a. With the first exact, every pixel passes the second's EQUAL test and shows its colour.
+- **Mutations,** 61, each failing a test:
+  - each seed, decoration and group taken out; one round; the load's and store's rules, the component store's index and a storage buffer's exception;
+  - each rule of the walk over the leaves, marking a whole value where a part is right, or the wrong operand; each matrix rule's columns, the products no id names, and the transposes remembered;
+  - the walk's exactness taken out, given column 0's for every column, or taken from the matrix where the inner product is right; ModfStruct's fraction by another member; the pass not run, or its answer not kept.
+  - **At first 2 survived and 9 did not compile.** The 9 took out a line whose name then went unused. Written as conditions never true, or as column 0's bit for every column, they compiled, and one of two new ones survived:
+    - A transpose times a float marking the original, and a product of transposes marking all of the second original's columns: the tests' matrices were square and marked by other uses too. glslc_invariant_shapes has a computed matrix and a mat3x2 with a column more than the mat2x3 beside it.
+    - A float taken out of a matrix at once marking the whole matrix: glslc splits it into two extracts. The matrix reference, rewritten to take each float out of the product at once, tests it.
+- **The tests.** The V3D's are 639 (629 at 1.288). `zig build test` counts 5447 (5437). The gate's SPIR-V step has 653 modules, none refused (633).
+  - One fails, outside facet, as at 1.288: css.library's "web-platform-tests: values read and written back".
+- **On the CM5** f326's kernel, device tree and config.txt were f325's, so it went on without BOOT, and a plain reboot followed.
+  - FacetProbe passed its 1137 checks, each line as at 1.288.
+  - "shipped invariant sums, at an equal depth", plain and ROBUST alike: 5 of 230400 apart, all at the clockwise triangles' edge from (134,134), as "shipped invariant, at an equal depth" and the other cases over those triangles have them. The V3D's pixel there is the clear.
+  - Every other line was as at 1.288: 465 and 468 cases, against 464 and 467.
+- **Left out:**
+  - Modf and Frexp of a pointer and InterpolateAt*, which the walk refuses; the pass marks only the indexes of a pointer they are given (*V3D-only*).
+  - An array whose length is a specialization constant is one leaf, marked whole (*facet-wide*).
+  - nir_repair_ssa's phis are vtn's variables here, the same values (*facet-wide*).
+  - `compile`, the hand-made path of a module without a pipeline, reads no Invariant (*V3D-only*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim

@@ -9340,4 +9340,59 @@ pub const LIBRARY_VERSION = 1;
 /// - :493's b2f is matched whatever its exactness; facet's b2f is never
 ///   exact (1.287's left-out of an OpSelect).
 /// - The late bcsel of two fadds (:4170-4174) is still not ported.
-pub const LIBRARY_REVISION = 288;
+/// 289: **nir_propagate_invariant, ported.** vk_spirv_to_nir runs it
+/// (vk_nir.c:347) after inlining and the passes before it (:301-325),
+/// before nir_lower_vars_to_ssa, so variables are still variables and
+/// phis vtn's own (vtn_cfg.c:539-596). From each invariant output it
+/// finds the values it is computed of, back to where they start, and
+/// makes each ALU instruction among them exact (nir_propagate_invariant.c:
+/// 154-162), which no inexact rule takes. Until 1.288 an Invariant
+/// changed nothing. `driver/v3d/invariance.zig` (*facet-wide*) finds them
+/// of the words before the walk, which reads them as it reads
+/// NoContraction (`compile.Work.invariance`).
+/// - The seeds: each Input and Output variable decorated Invariant, and
+///   each member of a block so decorated, which
+///   nir_split_per_member_structs makes a variable of its own (vk_nir.c:
+///   325); through a decoration group too. Invariant is allowed only
+///   there (VUID-StandaloneSpirv-Invariant-04677), so no image or buffer
+///   is a seed.
+/// - add_var (:74-96): a variable an invariant value is loaded from is
+///   invariant, and each value stored to it, by a second round where the
+///   store comes first (:274-292). A float stored into a vector of a
+///   variable that is not a storage buffer is a load, an insert and a
+///   store (vtn_local_store, vtn_variables.c:733-748), whose index is
+///   invariant too. An image read invariant makes the image stores of
+///   its kind invariant by their modes (:127-148, :171-232).
+/// - Values a leaf at a time, as vtn's trees hold them: a struct's
+///   members, an array's elements and a matrix's columns apart, a vector
+///   whole. vtn computes a matrix a column at a time (vtn_alu.c:45-114),
+///   so a column that is not invariant is not exact. A product of
+///   transposes is the transpose of a product no id names (:69-77,
+///   :216-223), whose columns are kept beside it; a transpose of a
+///   transpose is the matrix (spirv_to_nir.c:4486-4489).
+/// - The walk: an ALU step of an invariant id is exact; a matrix's
+///   products, outer products and inverse a column at a time; ModfStruct's
+///   fraction's fsub (vtn_glsl450.c:546-562).
+/// Corrections:
+/// - To 285: a member's Invariant does reach its variable
+///   (var_decoration_cb, vtn_variables.c:1749-1752, walked from the
+///   block's type at :2352-2354); spirv_to_nir.c:1720-1722 ignores it on
+///   the type alone.
+/// - To 287: a bcsel is never exact. propagate_invariant_instr and the
+///   builder give an instruction only the controls its op takes
+///   (nir_op_valid_fp_math_ctrl, nir.h:1743-1746), and bcsel's are none,
+///   no type of it being a float (nir_opcodes.py:111-117, :1252-1254). An
+///   OpSelect left without is no left-out.
+/// - To 288: nor is a b2f, whose op takes preserve_sz alone
+///   (nir_opcodes.py:387-388): :493's matching any b2f is Mesa's own.
+/// Left out:
+/// - Modf and Frexp of a pointer and InterpolateAt*, which the walk
+///   refuses; the pass marks only the indexes of a pointer they are given
+///   (*V3D-only*).
+/// - An array whose length is a specialization constant is one leaf
+///   (*facet-wide*).
+/// - The phis nir_repair_ssa would add are vtn's variables here, the same
+///   values (*facet-wide*).
+/// - `compile`, the hand-made path of a module without a pipeline,
+///   reads no Invariant (*V3D-only*).
+pub const LIBRARY_REVISION = 289;
