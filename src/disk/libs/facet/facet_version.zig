@@ -9548,4 +9548,54 @@ pub const LIBRARY_VERSION = 1;
 ///   as since 291 (*facet-wide*); so a continue under the mask, which
 ///   ntq_emit_jump makes a MOV of the continue block's index, is never
 ///   met (*V3D-only*).
-pub const LIBRARY_REVISION = 292;
+/// 293: **Loops in loops and in arms.** Of item 3 (a return in a loop, a
+/// switch in a loop, a loop in a loop or in an arm), 293 takes the loops
+/// in loops and in arms, which vtn's needs_nloop for a break before a
+/// case's end builds on; the returns and switches in loops are 294's.
+/// - Which loops Mesa unrolls (*facet-wide*, process_loops,
+///   nir_opt_loop_unroll.c:990-1160): the inner loop first (:1008-1013).
+///   A loop with a loop left in it, of a count, is kept unless it breaks
+///   after its first trip (breaks_after_first_iteration, :1108-1114; its
+///   has_nested_loop set at `exit:`, :1159-1160), so a loop of two trips,
+///   one once peeled, is unrolled with a kept loop in each copy. A loop
+///   whose inner loop was unrolled waits a pass (:1019-1023): the walk is
+///   read again with it unrolled where no loop is left in it
+///   (`unroll_nested`).
+/// - The inner loop judged with the outer's phis not known: a start of
+///   the outer's counter has no count (nir_loop_analyze.c:1294-1300), and
+///   the inner loop is kept. The outer's test, breaks and stores are its
+///   own, not the inner loop's (`InnerLoops`).
+/// - Each kept loop's phis past it and its breaks' values kept apart
+///   from the loops around it while it is read (`kept_saves`).
+/// - A loop in a selection's arm: kept, the arm of more than one block,
+///   which nir_opt_peephole_select does not flatten (nir_opt_peephole_
+///   select.c:539-542), nor nir_opt_collapse_if through it (:413-428). An
+///   unrolled loop in an arm leaves blocks it may flatten. In nonuniform
+///   control flow the loop is ntq_emit_nonuniform_loop's (nir_to_vir.c:
+///   4787; *V3D-only*), under the selection's execute, which it leaves as
+///   it was (:4697-4700, :4733-4736): 292's path, reached now.
+/// - Divergence (*facet-wide*): a divergent inner loop in a uniform outer
+///   one has an execute of its own, a uniform inner one under a divergent
+///   outer one runs under the outer's.
+/// - The program laid out with a loop around those that begin at the
+///   same step (*V3D-only*).
+/// Correction to 172: glslc_loop_in_loop, refused since, is unrolled,
+/// both loops, the outer one of one trip once peeled.
+/// Left out:
+/// - A return or a switch in a loop, and a break before a case's end
+///   (nir_lower_returns; vtn's needs_nloop) (*facet-wide*; 294).
+/// - An outer loop's counter stepped in a loop in it, where Mesa unrolls
+///   that loop and finds the outer's count in its next pass: refused
+///   (*facet-wide*). Where the inner loop is kept, both are.
+/// - An unsigned loop from a start that is no constant, a loop in it
+///   unrolled, which only complex_unroll_single_terminator would take
+///   (:1151-1155): refused, as at the top level since 292 (*facet-wide*).
+/// - A conditional branch of no selection past a loop in an arm, refused
+///   (*facet-wide*).
+/// - As since 292: a test of a logical operation, an unsigned test from
+///   a start that is no constant, a phi of bools past a loop or one of
+///   more than four breaks, a continue deeper than one if, complex_
+///   unroll's loops of a known count, arrays and scratch in a kept loop,
+///   nir_opt_loop's other passes and nir_opt_gcm (*facet-wide*); the
+///   hand-made path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 293;
