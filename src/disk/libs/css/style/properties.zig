@@ -128,6 +128,9 @@ const max_sizes: []const []const u8 = &.{ "max-width", "max-height" };
 const mask_longhands: []const []const u8 = &.{
     "mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip", "mask-composite", "mask-mode",
 };
+const scroll_paddings = sideNames("scroll-padding-", "");
+const scroll_margins = sideNames("scroll-margin-", "");
+const overscrolls: []const []const u8 = &.{ "overscroll-behavior-x", "overscroll-behavior-y" };
 const grid_template_longhands: []const []const u8 = &.{ "grid-template-rows", "grid-template-columns", "grid-template-areas" };
 const grid_longhands: []const []const u8 = &.{ "grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-auto-rows", "grid-auto-columns", "grid-auto-flow" };
 const background_longhands: []const []const u8 = &.{
@@ -440,6 +443,35 @@ pub const table = [_]Property{
     long("grid-column-start", false, "auto", "<grid-line>"),
     long("grid-row-end", false, "auto", "<grid-line>"),
     long("grid-column-end", false, "auto", "<grid-line>"),
+    // Fields, the pointer and scrolling (CSS UI 4, CSS Scroll Snap 1, CSS
+    // Overscroll Behavior 1, CSSOM View, CSS Scroll Anchoring 1): row 10
+    // (E45).
+    long("appearance", false, "none", "none | auto | base | base-select | searchfield | textarea | checkbox | radio | menulist | listbox | meter | progress-bar | button | textfield | menulist-button"),
+    long("accent-color", true, "auto", "auto | <color>"),
+    long("caret-color", true, "auto", "auto | <color> [ auto | <color> ]?"),
+    long("caret-shape", true, "auto", "auto | bar | block | underscore"),
+    long("caret-animation", true, "auto", "auto | manual"),
+    long("field-sizing", false, "fixed", "fixed | content"),
+    long("user-select", false, "auto", "auto | text | none | contain | all"),
+    long("interactivity", true, "auto", "auto | inert"),
+    long("resize", false, "none", "none | both | horizontal | vertical | block | inline"),
+    long("cursor", true, "auto", "[ <cursor-image> , ]* <cursor-predefined>"),
+    long("touch-action", false, "auto", "auto | none | [ [ pan-x | pan-left | pan-right ] || [ pan-y | pan-up | pan-down ] || pinch-zoom ] | manipulation"),
+    long("scroll-behavior", false, "auto", "auto | smooth"),
+    long("overscroll-behavior-x", false, "auto", "contain | none | auto | chain"),
+    long("overscroll-behavior-y", false, "auto", "contain | none | auto | chain"),
+    long("scroll-snap-type", false, "none", "none | [ x | y | block | inline | both ] [ mandatory | proximity ]?"),
+    long("scroll-snap-align", false, "none", "[ none | start | end | center ]{1,2}"),
+    long("scroll-snap-stop", false, "normal", "normal | always"),
+    long("overflow-anchor", false, "auto", "auto | none"),
+    long("scroll-padding-top", false, "auto", "auto | <length-percentage [0,∞]>"),
+    long("scroll-padding-right", false, "auto", "auto | <length-percentage [0,∞]>"),
+    long("scroll-padding-bottom", false, "auto", "auto | <length-percentage [0,∞]>"),
+    long("scroll-padding-left", false, "auto", "auto | <length-percentage [0,∞]>"),
+    long("scroll-margin-top", false, "0", "<length>"),
+    long("scroll-margin-right", false, "0", "<length>"),
+    long("scroll-margin-bottom", false, "0", "<length>"),
+    long("scroll-margin-left", false, "0", "<length>"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -476,6 +508,16 @@ pub const table = [_]Property{
     logicalOf("min-block-size", "min-width", min_sizes, .block_axis),
     logicalOf("max-inline-size", "max-width", max_sizes, .inline_axis),
     logicalOf("max-block-size", "max-width", max_sizes, .block_axis),
+    logicalSides("scroll-padding-", "", "scroll-padding-top", scroll_paddings)[0],
+    logicalSides("scroll-padding-", "", "scroll-padding-top", scroll_paddings)[1],
+    logicalSides("scroll-padding-", "", "scroll-padding-top", scroll_paddings)[2],
+    logicalSides("scroll-padding-", "", "scroll-padding-top", scroll_paddings)[3],
+    logicalSides("scroll-margin-", "", "scroll-margin-top", scroll_margins)[0],
+    logicalSides("scroll-margin-", "", "scroll-margin-top", scroll_margins)[1],
+    logicalSides("scroll-margin-", "", "scroll-margin-top", scroll_margins)[2],
+    logicalSides("scroll-margin-", "", "scroll-margin-top", scroll_margins)[3],
+    logicalOf("overscroll-behavior-inline", "overscroll-behavior-x", overscrolls, .inline_axis),
+    logicalOf("overscroll-behavior-block", "overscroll-behavior-x", overscrolls, .block_axis),
 
     // Shorthands.
     short("margin", "<'margin-top'>{1,4}", margins, .sides),
@@ -497,6 +539,14 @@ pub const table = [_]Property{
     short("border-inline-style", "<'border-top-style'>{1,2}", &.{ "border-inline-start-style", "border-inline-end-style" }, .pair),
     short("border-inline-color", "<'border-top-color'>{1,2}", &.{ "border-inline-start-color", "border-inline-end-color" }, .pair),
     short("overflow", "<'overflow-x'>{1,2}", &.{ "overflow-x", "overflow-y" }, .pair),
+    short("overscroll-behavior", "<'overscroll-behavior-x'>{1,2}", overscrolls, .pair),
+    short("scroll-padding", "<'scroll-padding-top'>{1,4}", scroll_paddings, .sides),
+    short("scroll-margin", "<'scroll-margin-top'>{1,4}", scroll_margins, .sides),
+    short("scroll-padding-block", "<'scroll-padding-top'>{1,2}", &.{ "scroll-padding-block-start", "scroll-padding-block-end" }, .pair),
+    short("scroll-padding-inline", "<'scroll-padding-top'>{1,2}", &.{ "scroll-padding-inline-start", "scroll-padding-inline-end" }, .pair),
+    short("scroll-margin-block", "<'scroll-margin-top'>{1,2}", &.{ "scroll-margin-block-start", "scroll-margin-block-end" }, .pair),
+    short("scroll-margin-inline", "<'scroll-margin-top'>{1,2}", &.{ "scroll-margin-inline-start", "scroll-margin-inline-end" }, .pair),
+    short("caret", "<'caret-color'> || <'caret-animation'> || <'caret-shape'>", &.{ "caret-color", "caret-animation", "caret-shape" }, .parts),
     short("flex-flow", "<'flex-direction'> || <'flex-wrap'>", &.{ "flex-direction", "flex-wrap" }, .parts),
     short("flex", "none | [ <'flex-grow'> <'flex-shrink'>? || <'flex-basis'> ]", &.{ "flex-grow", "flex-shrink", "flex-basis" }, .special),
     short("gap", "<'row-gap'> <'column-gap'>?", &.{ "row-gap", "column-gap" }, .pair),
@@ -614,6 +664,8 @@ pub const table = [_]Property{
     alias("-webkit-text-decoration-line", "text-decoration-line"),
     alias("-webkit-text-decoration-color", "text-decoration-color"),
     alias("-webkit-text-decoration-style", "text-decoration-style"),
+    alias("-webkit-appearance", "appearance"),
+    alias("-webkit-user-select", "user-select"),
 };
 
 fn borderSide(comptime name: []const u8, comptime prefix: []const u8) Property {
@@ -742,6 +794,13 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "image-set()", compile("image-set( <image-set-option># )") },
     .{ "-webkit-image-set()", compile("-webkit-image-set( <image-set-option># )") },
     .{ "image-set-option", compile("[ <image> | <string> ] [ <resolution [0,∞]> || type( <string> ) ]?") },
+    // `cursor`'s pictures (CSS UI 4 §5.1): addresses alone, chosen among
+    // by `image-set()` and `light-dark()`, each with its hot spot.
+    .{ "cursor-image", compile("[ <url> | <cursor-image-set()> | <cursor-light-dark()> ] [ <number> <number> ]?") },
+    .{ "cursor-image-set()", compile("image-set( <cursor-image-set-option># )") },
+    .{ "cursor-image-set-option", compile("[ <url> | <string> ] [ <resolution [0,∞]> || type( <string> ) ]?") },
+    .{ "cursor-light-dark()", compile("light-dark( [ <url> | <cursor-image-set()> ] , [ <url> | <cursor-image-set()> ] )") },
+    .{ "cursor-predefined", compile("auto | default | none | context-menu | help | pointer | progress | wait | cell | crosshair | text | vertical-text | alias | copy | move | no-drop | not-allowed | grab | grabbing | e-resize | n-resize | ne-resize | nw-resize | s-resize | se-resize | sw-resize | w-resize | ew-resize | ns-resize | nesw-resize | nwse-resize | col-resize | row-resize | all-scroll | zoom-in | zoom-out") },
     .{ "gradient", compile("<linear-gradient()> | <repeating-linear-gradient()> | <radial-gradient()> | <repeating-radial-gradient()> | <conic-gradient()> | <repeating-conic-gradient()>") },
     .{ "linear-gradient()", compile("linear-gradient( [ <linear-gradient-head> , ]? <color-stop-list> )") },
     .{ "repeating-linear-gradient()", compile("repeating-linear-gradient( [ <linear-gradient-head> , ]? <color-stop-list> )") },

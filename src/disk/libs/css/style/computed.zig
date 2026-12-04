@@ -29,6 +29,7 @@ const intern = @import("intern.zig");
 const serialize = @import("serialize.zig");
 const effects = @import("effects.zig");
 const grid = @import("grid.zig");
+const ui = @import("ui.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -130,6 +131,8 @@ pub const Kept = struct {
     track_items: intern.Lists(css.TrackItem) = .{},
     track_sizes: intern.Lists(css.TrackSize) = .{},
     grid_areas: intern.Lists(css.GridArea) = .{},
+    // The UI group's (1.11).
+    cursor_images: intern.Lists(css.CursorImage) = .{},
 
     pub fn deinit(k: *Kept) void {
         k.strings.deinit(k.table);
@@ -146,7 +149,7 @@ pub const Kept = struct {
         "families",          "settings",         "lengths",            "counters",         "items",          "filters",        "transforms", "texts",           "custom_properties",
         "background_images", "background_sizes", "background_repeats", "attachments",      "visual_boxes",   "shape_commands", "images",     "image_options",   "gradients",
         "colour_stops",      "shadows",          "blend_modes",        "background_clips", "geometry_boxes", "length_pairs",   "mask_modes", "mask_composites", "track_items",
-        "track_sizes",       "grid_areas",
+        "track_sizes",       "grid_areas",       "cursor_images",
     };
 
     pub fn listOf(k: *Kept, comptime T: type) *intern.Lists(T) {
@@ -182,6 +185,7 @@ pub const Builder = struct {
     layout: css.Layout,
     effects: css.Effects,
     grid: css.Grid,
+    ui: css.UI,
     /// The element's font's measures, asked of the hook when first
     /// needed.
     metrics: ?Metrics = null,
@@ -203,6 +207,7 @@ pub const Builder = struct {
             .layout = initial.layout,
             .effects = initial.effects,
             .grid = initial.grid,
+            .ui = initial.ui,
         };
         if (context.parent) |parent| {
             b.font = parent.font.*;
@@ -331,6 +336,9 @@ pub const Builder = struct {
         resolveCurrent(&b.effects.outline_color, current);
         resolveCurrent(&b.effects.text_stroke_color, current);
         resolveCurrent(&b.effects.text_fill_color, current);
+        resolveCurrent(&b.ui.accent_color, current);
+        resolveCurrent(&b.ui.caret_color, current);
+        resolveCurrent(&b.ui.caret_text, current);
         try effects.resolveColours(css.Shadow, b, b.effects.box_shadow_count, &b.effects.box_shadows);
         try effects.resolveColours(css.Shadow, b, b.effects.text_shadow_count, &b.effects.text_shadows);
         try effects.resolveColours(css.Filter, b, b.effects.backdrop_filter_count, &b.effects.backdrop_filters);
@@ -465,7 +473,7 @@ pub fn resolveCurrent(c: *css.Colour, current: css.Colour) void {
 
 // --- the slots ----------------------------------------------------------------------
 
-pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects, grid };
+pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects, grid, ui };
 
 pub const Handler = *const fn (b: *Builder, source: Source) Error!void;
 
@@ -581,6 +589,14 @@ fn sideHandler(comptime group: Group, comptime name: []const u8, comptime index:
             }
         }
     }.f);
+}
+
+/// `scroll-padding-top` and its kin: the side's length, and its flag of
+/// `auto` as well.
+fn scrollPadding(comptime index: usize) Slot {
+    var slot = side(.ui, "scroll_padding", index, ui.paddingInto(index));
+    slot.also = .{ .group = .ui, .offset = @offsetOf(css.UI, "scroll_padding_auto") + index, .size = 1 };
+    return slot;
 }
 
 const slot_table = [_]struct { []const u8, Slot }{
@@ -829,6 +845,33 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "grid-row-end", field(.grid, "row_end", grid.lineInto("row_end")) },
     .{ "grid-column-start", field(.grid, "column_start", grid.lineInto("column_start")) },
     .{ "grid-column-end", field(.grid, "column_end", grid.lineInto("column_end")) },
+    // The UI group (1.11).
+    .{ "appearance", keywordInto(.ui, "appearance") },
+    .{ "accent-color", fields(.ui, "accent_color_auto", "accent_color", ui.accentColor) },
+    .{ "caret-color", fields(.ui, "caret_color_auto", "caret_text", ui.caretColor) },
+    .{ "caret-shape", keywordInto(.ui, "caret_shape") },
+    .{ "caret-animation", keywordInto(.ui, "caret_animation") },
+    .{ "field-sizing", keywordInto(.ui, "field_sizing") },
+    .{ "user-select", keywordInto(.ui, "user_select") },
+    .{ "interactivity", keywordInto(.ui, "interactivity") },
+    .{ "resize", keywordInto(.ui, "resize") },
+    .{ "cursor", fields(.ui, "cursor", "cursor_images", ui.cursor) },
+    .{ "touch-action", field(.ui, "touch_action", ui.touchAction) },
+    .{ "scroll-behavior", keywordInto(.ui, "scroll_behavior") },
+    .{ "overscroll-behavior-x", side(.ui, "overscroll_behavior", 0, ui.overscrollInto(0)) },
+    .{ "overscroll-behavior-y", side(.ui, "overscroll_behavior", 1, ui.overscrollInto(1)) },
+    .{ "scroll-snap-type", fields(.ui, "scroll_snap_type", "scroll_snap_mandatory", ui.snapType) },
+    .{ "scroll-snap-align", field(.ui, "scroll_snap_align", ui.snapAlign) },
+    .{ "scroll-snap-stop", field(.ui, "scroll_snap_stop_always", ui.snapStop) },
+    .{ "overflow-anchor", field(.ui, "overflow_anchor_none", ui.overflowAnchor) },
+    .{ "scroll-padding-top", scrollPadding(0) },
+    .{ "scroll-padding-right", scrollPadding(1) },
+    .{ "scroll-padding-bottom", scrollPadding(2) },
+    .{ "scroll-padding-left", scrollPadding(3) },
+    .{ "scroll-margin-top", side(.ui, "scroll_margin", 0, ui.marginInto(0)) },
+    .{ "scroll-margin-right", side(.ui, "scroll_margin", 1, ui.marginInto(1)) },
+    .{ "scroll-margin-bottom", side(.ui, "scroll_margin", 2, ui.marginInto(2)) },
+    .{ "scroll-margin-left", side(.ui, "scroll_margin", 3, ui.marginInto(3)) },
 };
 
 /// A field of a struct in the effects group (`border_image.slice`).
@@ -890,9 +933,9 @@ const inherited_spans: []const Span = build: {
         } else unreachable;
         if (!inherited) continue;
         const slot = entry[1];
-        if (slot.group == .layout or slot.group == .effects) list = list ++ &[_]Span{.{ .group = slot.group, .offset = slot.offset, .size = slot.size }};
+        if (slot.group == .layout or slot.group == .effects or slot.group == .ui) list = list ++ &[_]Span{.{ .group = slot.group, .offset = slot.offset, .size = slot.size }};
         if (slot.also) |also| {
-            if (also.group == .layout or also.group == .effects) list = list ++ &[_]Span{also};
+            if (also.group == .layout or also.group == .effects or also.group == .ui) list = list ++ &[_]Span{also};
         }
     }
     break :build list;
@@ -916,6 +959,7 @@ pub const initial = struct {
     pub const generated = css.Generated{};
     pub const effects = css.Effects{};
     pub const grid = css.Grid{};
+    pub const ui = css.UI{};
 };
 
 // --- reading a value ----------------------------------------------------------------
@@ -3634,6 +3678,64 @@ test "grid values computed (1.10): tracks with names and repeats, areas, lines a
     try testing.expectEqual(@as(u32, 5), sub.count);
     try testing.expectEqual(@as(u32, 0), sub.items.?[1].name_count);
     try testing.expectEqual(css.RepeatKind.auto_fill, sub.items.?[2].repeat);
+}
+
+test "UI values computed (1.11): fields, the caret, the pointer and scrolling" {
+    var arena = TestArena{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer arena.arena.deinit();
+    const context = Context{ .memory = arena.memory() };
+    var b = Builder.init(&context);
+    try applyText(&b, "appearance", "menulist-button");
+    try testing.expectEqual(css.Appearance.menulist_button, b.ui.appearance);
+    try applyText(&b, "-webkit-appearance", "none");
+    try testing.expectEqual(css.Appearance.none, b.ui.appearance);
+    try applyText(&b, "accent-color", "red");
+    try testing.expect(!b.ui.accent_color_auto);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), b.ui.accent_color.argb);
+    try applyText(&b, "caret-color", "currentcolor blue");
+    try testing.expect(!b.ui.caret_color_auto and b.ui.caret_color.current);
+    try testing.expect(!b.ui.caret_text_auto);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), b.ui.caret_text.argb);
+    try applyText(&b, "caret", "block manual");
+    try testing.expectEqual(css.CaretShape.block, b.ui.caret_shape);
+    try testing.expectEqual(css.CaretAnimation.manual, b.ui.caret_animation);
+    try testing.expect(b.ui.caret_color_auto);
+    try applyText(&b, "cursor", "url(a.png) 3 4, image-set(\"b.png\" 1x, \"c.png\" 2x), text");
+    try testing.expectEqual(css.Cursor.text, b.ui.cursor);
+    try testing.expectEqual(@as(u32, 2), b.ui.cursor_image_count);
+    const images = b.ui.cursor_images.?[0..2];
+    try testing.expect(images[0].hotspot and images[0].x == 3 and images[0].y == 4);
+    try testing.expectEqual(css.ImageKind.url, images[0].image.kind);
+    try testing.expect(!images[1].hotspot);
+    try testing.expectEqual(@as(u32, 2), images[1].image.option_count);
+    try applyText(&b, "cursor", "not-allowed");
+    try testing.expectEqual(css.Cursor.not_allowed, b.ui.cursor);
+    try testing.expectEqual(@as(u32, 0), b.ui.cursor_image_count);
+    try applyText(&b, "touch-action", "pan-y pinch-zoom");
+    try testing.expectEqual(css.CSSTA_PAN_Y | css.CSSTA_PINCH_ZOOM, b.ui.touch_action);
+    try applyText(&b, "overscroll-behavior", "contain none");
+    try testing.expectEqual([2]css.Overscroll{ .contain, .none }, b.ui.overscroll_behavior);
+    try applyText(&b, "scroll-snap-type", "y mandatory");
+    try testing.expectEqual(css.SnapAxis.y, b.ui.scroll_snap_type);
+    try testing.expect(b.ui.scroll_snap_mandatory);
+    try applyText(&b, "scroll-snap-align", "center");
+    try testing.expectEqual([2]css.SnapAlign{ .center, .center }, b.ui.scroll_snap_align);
+    try applyText(&b, "scroll-snap-align", "start end");
+    try testing.expectEqual([2]css.SnapAlign{ .start, .end }, b.ui.scroll_snap_align);
+    try applyText(&b, "scroll-padding", "10px auto 5%");
+    try testing.expect(!b.ui.scroll_padding_auto[0] and b.ui.scroll_padding_auto[1] and !b.ui.scroll_padding_auto[2] and b.ui.scroll_padding_auto[3]);
+    try testing.expectEqual(@as(f32, 10), b.ui.scroll_padding[0].px);
+    try testing.expectEqual(@as(f32, 5), b.ui.scroll_padding[2].percent);
+    try applyText(&b, "scroll-margin", "1em 2px");
+    try testing.expectEqual([4]f32{ 16, 2, 16, 2 }, b.ui.scroll_margin);
+    try applyText(&b, "scroll-behavior", "smooth");
+    try testing.expectEqual(css.ScrollBehavior.smooth, b.ui.scroll_behavior);
+    try applyText(&b, "overflow-anchor", "none");
+    try testing.expect(b.ui.overflow_anchor_none);
+    try applyText(&b, "user-select", "none");
+    try testing.expectEqual(css.UserSelect.none, b.ui.user_select);
+    try applyText(&b, "field-sizing", "content");
+    try testing.expectEqual(css.FieldSizing.content, b.ui.field_sizing);
 }
 
 test "values computed" {

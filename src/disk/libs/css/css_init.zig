@@ -74,7 +74,17 @@ pub const LIBRARY_VERSION = 1;
 /// `grid`, `grid-template`, `grid-area`, `grid-row` and `grid-column`;
 /// `grid-gap`, `grid-row-gap` and `grid-column-gap` as the gaps' names.
 /// A grammar writes a block in square brackets as `'[' ... ']'`.
-pub const LIBRARY_REVISION = 10;
+/// 11: `css.UI`, a group of its own at the end of `css.Style` (E45),
+/// with what fields, the pointer and scrolling read: `appearance`
+/// (`-webkit-appearance`), `accent-color`, `caret-color` with its second
+/// colour, `caret-shape`, `caret-animation` and the `caret` shorthand,
+/// `field-sizing`, `user-select` (`-webkit-user-select`),
+/// `interactivity`, `resize`, `cursor` with its pictures and their hot
+/// spots, `touch-action`, `scroll-behavior`, `overscroll-behavior` and
+/// its longhands, `scroll-snap-type`, `-align` and `-stop`,
+/// `overflow-anchor`, `scroll-padding` and `scroll-margin` with their
+/// logical longhands and shorthands.
+pub const LIBRARY_REVISION = 11;
 const BUILD_DATE = "04.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

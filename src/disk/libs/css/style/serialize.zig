@@ -1043,6 +1043,9 @@ const Context = struct {
             },
             .string, .opentype_tag => {
                 if (isAreas(context.property)) return areaString(out, values.string(token.value));
+                // A picture of `cursor`'s `image-set()` named by a string
+                // is written as its address (CSS UI 4).
+                if (eql(context.property, "cursor")) return url(out, values.string(token.value));
                 return string(out, values.string(token.value));
             },
             .url => return url(out, grammar.urlText(values, match.start)),
@@ -1591,6 +1594,23 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                     dense = dense or isWord(m, "dense");
                 }
                 return out.writeAll(if (column and dense) "column dense" else if (dense) "dense" else if (column) "column" else "row");
+            } else if (std.mem.eql(u8, name, "scroll-snap-type")) {
+                // `proximity` is left out, as it is the axis's own.
+                var list: [8][]const u8 = undefined;
+                const n = keywords(matches, &list);
+                try lowerCase(out, list[0]);
+                if (n > 1 and eql(list[1], "mandatory")) try out.writeAll(" mandatory");
+                return;
+            } else if (std.mem.eql(u8, name, "scroll-snap-align")) {
+                // Two of one are one.
+                var list: [8][]const u8 = undefined;
+                const n = keywords(matches, &list);
+                try lowerCase(out, list[0]);
+                if (n > 1 and !eql(list[0], list[1])) {
+                    try out.writeByte(' ');
+                    try lowerCase(out, list[1]);
+                }
+                return;
             } else if (std.mem.eql(u8, name, "aspect-ratio")) {
                 if (try aspectRatio(out, memory, values, store, name, matches)) return;
             } else if (std.mem.eql(u8, name, "overflow-clip-margin")) {

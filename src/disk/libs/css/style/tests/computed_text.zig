@@ -1596,6 +1596,120 @@ fn outlineColor(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+// --- the UI group (1.11) ---------------------------------------------------------------
+
+fn accentColor(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.ui.accent_color_auto) {
+        try out.writeAll("auto");
+    } else try colourText(out, style.ui.accent_color);
+    return .written;
+}
+
+/// `caret-color`: `auto` resolves to the text's colour; the second
+/// colour only where it is not auto.
+fn caretColor(out: *Writer, style: *const css.Style) Error!Written {
+    const u = style.ui;
+    try colourText(out, if (u.caret_color_auto) style.text.color else u.caret_color);
+    if (!u.caret_text_auto) {
+        try out.writeByte(' ');
+        try colourText(out, u.caret_text);
+    }
+    return .written;
+}
+
+fn cursorText(out: *Writer, style: *const css.Style) Error!Written {
+    const u = style.ui;
+    if (u.cursor_images) |images| for (images[0..u.cursor_image_count]) |c| {
+        try imageText(out, c.image);
+        if (c.hotspot) {
+            try out.writeByte(' ');
+            try number(out, c.x);
+            try out.writeByte(' ');
+            try number(out, c.y);
+        }
+        try out.writeAll(", ");
+    };
+    try keyword(out, u.cursor);
+    return .written;
+}
+
+fn touchAction(out: *Writer, style: *const css.Style) Error!Written {
+    const bits = style.ui.touch_action;
+    if (bits == 0) {
+        try out.writeAll("auto");
+        return .written;
+    }
+    const words = [_]struct { u32, []const u8 }{
+        .{ css.CSSTA_NONE, "none" },             .{ css.CSSTA_MANIPULATION, "manipulation" },
+        .{ css.CSSTA_PAN_X, "pan-x" },           .{ css.CSSTA_PAN_LEFT, "pan-left" },
+        .{ css.CSSTA_PAN_RIGHT, "pan-right" },   .{ css.CSSTA_PAN_Y, "pan-y" },
+        .{ css.CSSTA_PAN_UP, "pan-up" },         .{ css.CSSTA_PAN_DOWN, "pan-down" },
+        .{ css.CSSTA_PINCH_ZOOM, "pinch-zoom" },
+    };
+    var first = true;
+    for (words) |w| if (bits & w[0] != 0) {
+        if (!first) try out.writeByte(' ');
+        try out.writeAll(w[1]);
+        first = false;
+    };
+    return .written;
+}
+
+fn overscrollOf(comptime index: usize) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            try keyword(out, style.ui.overscroll_behavior[index]);
+            return .written;
+        }
+    }.f;
+}
+
+fn snapType(out: *Writer, style: *const css.Style) Error!Written {
+    try keyword(out, style.ui.scroll_snap_type);
+    if (style.ui.scroll_snap_type != .none and style.ui.scroll_snap_mandatory) try out.writeAll(" mandatory");
+    return .written;
+}
+
+fn snapAlign(out: *Writer, style: *const css.Style) Error!Written {
+    const a = style.ui.scroll_snap_align;
+    try keyword(out, a[0]);
+    if (a[1] != a[0]) {
+        try out.writeByte(' ');
+        try keyword(out, a[1]);
+    }
+    return .written;
+}
+
+fn snapStop(out: *Writer, style: *const css.Style) Error!Written {
+    try out.writeAll(if (style.ui.scroll_snap_stop_always) "always" else "normal");
+    return .written;
+}
+
+fn overflowAnchor(out: *Writer, style: *const css.Style) Error!Written {
+    try out.writeAll(if (style.ui.overflow_anchor_none) "none" else "auto");
+    return .written;
+}
+
+fn scrollPaddingOf(comptime index: usize) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            if (style.ui.scroll_padding_auto[index]) {
+                try out.writeAll("auto");
+            } else try lengthPercentage(out, style.ui.scroll_padding[index]);
+            return .written;
+        }
+    }.f;
+}
+
+fn scrollMarginOf(comptime index: usize) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            try px(out, style.ui.scroll_margin[index]);
+            return .written;
+        }
+    }.f;
+}
+
 fn pxOfEffects(comptime name: []const u8) Fn {
     return struct {
         fn f(out: *Writer, style: *const css.Style) Error!Written {
@@ -2042,6 +2156,33 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "grid-row-end", gridLineOf("row_end") },
     .{ "grid-column-start", gridLineOf("column_start") },
     .{ "grid-column-end", gridLineOf("column_end") },
+    // Fields, the pointer and scrolling (1.11).
+    .{ "appearance", keywordOf("ui", "appearance") },
+    .{ "accent-color", &accentColor },
+    .{ "caret-color", &caretColor },
+    .{ "caret-shape", keywordOf("ui", "caret_shape") },
+    .{ "caret-animation", keywordOf("ui", "caret_animation") },
+    .{ "field-sizing", keywordOf("ui", "field_sizing") },
+    .{ "user-select", keywordOf("ui", "user_select") },
+    .{ "interactivity", keywordOf("ui", "interactivity") },
+    .{ "resize", keywordOf("ui", "resize") },
+    .{ "cursor", &cursorText },
+    .{ "touch-action", &touchAction },
+    .{ "scroll-behavior", keywordOf("ui", "scroll_behavior") },
+    .{ "overscroll-behavior-x", overscrollOf(0) },
+    .{ "overscroll-behavior-y", overscrollOf(1) },
+    .{ "scroll-snap-type", &snapType },
+    .{ "scroll-snap-align", &snapAlign },
+    .{ "scroll-snap-stop", &snapStop },
+    .{ "overflow-anchor", &overflowAnchor },
+    .{ "scroll-padding-top", scrollPaddingOf(0) },
+    .{ "scroll-padding-right", scrollPaddingOf(1) },
+    .{ "scroll-padding-bottom", scrollPaddingOf(2) },
+    .{ "scroll-padding-left", scrollPaddingOf(3) },
+    .{ "scroll-margin-top", scrollMarginOf(0) },
+    .{ "scroll-margin-right", scrollMarginOf(1) },
+    .{ "scroll-margin-bottom", scrollMarginOf(2) },
+    .{ "scroll-margin-left", scrollMarginOf(3) },
     .{ "-webkit-box-orient", &boxOrient },
     .{ "text-overflow", &textOverflow },
     .{ "max-lines", &maxLines },

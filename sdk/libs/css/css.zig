@@ -1725,6 +1725,152 @@ pub const Grid = extern struct {
     column_end: GridLine = .{},
 };
 
+// --- fields, pointers and scrolling (1.11) -----------------------------------------------
+
+/// `appearance` (CSS UI 4): a field drawn as the system draws it (`auto`,
+/// and the old names of the widgets, `<compat-auto>`, which are `auto`
+/// for the element they suit), as its own CSS alone draws it (`none`), or
+/// as the standard's base look (`base`, `base-select`). `textfield` and
+/// `menulist-button` are the two old names that are not `auto`. Since
+/// 1.11.
+pub const Appearance = enum(u8) { none, auto, base, base_select, searchfield, textarea, checkbox, radio, menulist, listbox, meter, progress_bar, button, textfield, menulist_button };
+/// `caret-shape`. Since 1.11.
+pub const CaretShape = enum(u8) { auto, bar, block, underscore };
+/// `caret-animation`: the caret blinks (`auto`) or the page moves it
+/// itself. Since 1.11.
+pub const CaretAnimation = enum(u8) { auto, manual };
+/// `field-sizing`: a field the size the standard gives it, or of what is
+/// typed into it. Since 1.11.
+pub const FieldSizing = enum(u8) { fixed, content };
+/// `user-select`. Since 1.11.
+pub const UserSelect = enum(u8) { auto, text, none, contain, all };
+/// `cursor`'s keyword (CSS UI 4 §5.1): the pointer shown over the
+/// element where none of its pictures can be. Since 1.11.
+pub const Cursor = enum(u32) {
+    auto,
+    default,
+    none,
+    context_menu,
+    help,
+    pointer,
+    progress,
+    wait,
+    cell,
+    crosshair,
+    text,
+    vertical_text,
+    alias,
+    copy,
+    move,
+    no_drop,
+    not_allowed,
+    grab,
+    grabbing,
+    e_resize,
+    n_resize,
+    ne_resize,
+    nw_resize,
+    s_resize,
+    se_resize,
+    sw_resize,
+    w_resize,
+    ew_resize,
+    ns_resize,
+    nesw_resize,
+    nwse_resize,
+    col_resize,
+    row_resize,
+    all_scroll,
+    zoom_in,
+    zoom_out,
+};
+/// A picture of `cursor`'s, in the order written: an address,
+/// `image-set()` or `light-dark()` of them, and its hot spot - the
+/// point of it that points - unless the picture's own (`hotspot`
+/// false). Since 1.11.
+pub const CursorImage = extern struct {
+    image: Image = .{},
+    hotspot: bool = false,
+    x: f32 = 0,
+    y: f32 = 0,
+};
+/// `resize`. Since 1.11.
+pub const Resize = enum(u8) { none, both, horizontal, vertical, block, @"inline" };
+/// `scroll-behavior`. Since 1.11.
+pub const ScrollBehavior = enum(u8) { auto, smooth };
+/// `overscroll-behavior-x` and `-y`: `chain` hands a scroll on as
+/// `auto` does, without the box's own overscroll effect. Since 1.11.
+pub const Overscroll = enum(u8) { auto, contain, none, chain };
+/// `scroll-snap-type`'s axis. Since 1.11.
+pub const SnapAxis = enum(u8) { none, x, y, block, @"inline", both };
+/// `scroll-snap-align`'s two values, the block axis's first. Since 1.11.
+pub const SnapAlign = enum(u8) { none, start, end, center };
+/// `interactivity` (CSS UI 4): `inert` makes the element and what is in
+/// it as an `inert` attribute makes them. Since 1.11.
+pub const Interactivity = enum(u8) { auto, inert };
+
+/// `touch-action`'s words: 0 is `auto`, `CSSTA_NONE` `none`,
+/// `CSSTA_MANIPULATION` `manipulation`, the others together as written.
+/// Since 1.11.
+pub const CSSTA_PAN_X: u32 = 1 << 0;
+pub const CSSTA_PAN_LEFT: u32 = 1 << 1;
+pub const CSSTA_PAN_RIGHT: u32 = 1 << 2;
+pub const CSSTA_PAN_Y: u32 = 1 << 3;
+pub const CSSTA_PAN_UP: u32 = 1 << 4;
+pub const CSSTA_PAN_DOWN: u32 = 1 << 5;
+pub const CSSTA_PINCH_ZOOM: u32 = 1 << 6;
+pub const CSSTA_MANIPULATION: u32 = 1 << 7;
+pub const CSSTA_NONE: u32 = 1 << 8;
+
+/// What fields, the pointer and scrolling read (CSS UI 4, CSS Scroll
+/// Snap 1, CSS Overscroll Behavior 1, CSSOM View's `scroll-behavior`,
+/// CSS Scroll Anchoring 1): row 10's properties. The inherited ones say
+/// so. Since 1.11 (E45).
+pub const UI = extern struct {
+    appearance: Appearance = .none,
+    /// `accent-color`, unless auto: the colour of a ticked box, a chosen
+    /// radio button, a range's track. Inherited.
+    accent_color_auto: bool = true,
+    accent_color: Colour = .{},
+    /// `caret-color`'s first colour, unless auto (the text's colour),
+    /// and its second, the text under a block caret, unless auto.
+    /// Inherited, as `caret-shape` and `caret-animation` are.
+    caret_color_auto: bool = true,
+    caret_color: Colour = .{ .current = true },
+    caret_text_auto: bool = true,
+    caret_text: Colour = .{ .current = true },
+    caret_shape: CaretShape = .auto,
+    caret_animation: CaretAnimation = .auto,
+    field_sizing: FieldSizing = .fixed,
+    user_select: UserSelect = .auto,
+    interactivity: Interactivity = .auto,
+    resize: Resize = .none,
+    /// Inherited, with its pictures.
+    cursor: Cursor = .auto,
+    cursor_image_count: u32 = 0,
+    cursor_images: ?[*]const CursorImage = null,
+    /// `CSSTA_*`, 0 for auto.
+    touch_action: u32 = 0,
+    scroll_behavior: ScrollBehavior = .auto,
+    /// `overscroll-behavior-x` and `-y`.
+    overscroll_behavior: [2]Overscroll = .{ .auto, .auto },
+    /// `scroll-snap-type`: the axis, and `mandatory` where it is not
+    /// `proximity`.
+    scroll_snap_type: SnapAxis = .none,
+    scroll_snap_mandatory: bool = false,
+    /// `scroll-snap-align`: the block axis's, then the inline axis's.
+    scroll_snap_align: [2]SnapAlign = .{ .none, .none },
+    scroll_snap_stop_always: bool = false,
+    /// `overflow-anchor: none`.
+    overflow_anchor_none: bool = false,
+    /// `scroll-padding-top`, right, bottom and left; `auto` where its
+    /// flag is set (the UA's choice, 0).
+    scroll_padding_auto: [4]bool = .{ true, true, true, true },
+    scroll_padding: [4]LengthPercentage = .{ .{}, .{}, .{}, .{} },
+    /// `scroll-margin-top`, right, bottom and left, in pixels.
+    scroll_margin: [4]f32 = .{ 0, 0, 0, 0 },
+};
+
 /// An element's computed style: the library's, kept until the cascade
 /// is reset or given back. Each group is shared by the elements whose
 /// values in it are the same. `custom`, the custom properties, is the
@@ -1748,6 +1894,8 @@ pub const Style = extern struct {
     effects: *const Effects = &no_effects,
     /// Since 1.10.
     grid: *const Grid = &no_grid,
+    /// Since 1.11.
+    ui: *const UI = &no_ui,
 };
 
 /// The effects group's initial values: what a style a program makes of
@@ -1757,3 +1905,6 @@ pub const no_effects = Effects{};
 /// The grid group's initial values, as `no_effects` is the effects
 /// group's.
 pub const no_grid = Grid{};
+
+/// The UI group's initial values, as `no_effects` is the effects group's.
+pub const no_ui = UI{};

@@ -30,7 +30,10 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # and paint: the parsing tests and reftests of backgrounds and borders,
 # pictures and gradients, masks and clips, filters, blending, 2D
 # transforms, outlines and motion paths. Row 9, grids: css-grid's
-# parsing tests and reftests.
+# parsing tests and reftests. Row 10, state, forms and scrolling: the
+# parsing tests and reftests of snapping, overscroll and anchoring,
+# CSSOM View's, and HTML's semantics and rendering - its fields,
+# `<details>`, dialogs and popovers.
 paths="
 /LICENSE.md
 /css/support/
@@ -107,6 +110,12 @@ paths="
 /css/css-ui/
 /css/motion/
 /css/css-grid/
+/css/css-scroll-snap/
+/css/css-overscroll-behavior/
+/css/css-scroll-anchoring/
+/css/cssom-view/parsing/
+/html/semantics/
+/html/rendering/
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

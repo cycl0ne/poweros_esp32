@@ -363,6 +363,7 @@ const Groups = struct {
     layout: intern.Set(css.Layout) = .{},
     effects: intern.Set(css.Effects) = .{},
     grid: intern.Set(css.Grid) = .{},
+    ui: intern.Set(css.UI) = .{},
     custom: intern.Set(css.Custom) = .{},
     style: intern.Set(css.Style) = .{},
 
@@ -2018,6 +2019,7 @@ pub const Cascade = struct {
             .layout = try c.groups.layout.intern(table, values, &b.layout),
             .effects = try c.groups.effects.intern(table, values, &b.effects),
             .grid = try c.groups.grid.intern(table, values, &b.grid),
+            .ui = try c.groups.ui.intern(table, values, &b.ui),
         };
         return c.groups.style.intern(table, values, &style);
     }

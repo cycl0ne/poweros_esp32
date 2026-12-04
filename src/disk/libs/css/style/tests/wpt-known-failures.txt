@@ -177,3 +177,6 @@ css/css-shapes/parsing/shape-outside-half-border-box-valid.html	*	not every brow
 css/css-shapes/parsing/shape-outside-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
 css/css-shapes/parsing/shape-outside-path-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
 css/css-shapes/parsing/shape-outside-path-invalid.html	path(	row 6: path()'s data checked as it is read
+css/css-scroll-snap/parsing/scroll-snap-stop-before.html	*	not every browser: scroll-snap-stop: before
+css/css-scroll-snap/parsing/scroll-snap-type-pair.html	*	not every browser: scroll-snap-type's pair
+css/css-ui/parsing/cursor-computed.html	gradient(	the gradients cursor-invalid.html refuses
