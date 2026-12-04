@@ -642,8 +642,11 @@ to its ranges, its `ascent-override`, `descent-override` and
 too, is opened with the features `font-kerning`, `font-variant-*`,
 `font-variant-alternates` and `font-feature-settings` ask for - in CSS's
 order, the face's own `font-feature-settings` first -, the language of
-`font-language-override`, and the palette of `font-palette` (a
-`@font-palette-values` rule's for the faces of its families alone). Where
+`font-language-override`, the palette of `font-palette` (a
+`@font-palette-values` rule's for the faces of its families alone), and
+on its axes where it varies (`DFA_Axes`): the optical size at the font's
+size in pixels unless `font-optical-sizing` is `none`, then the face's
+own `font-variation-settings`, then the property's. Where
 a font has no small capitals of its own (`smcp`, `c2sc`, `pcap`, `c2pc`
 in its `GSUB`), they are made of its capitals at 70% of the size, unless
 `font-synthesis-small-caps` is `none`. A font with glyphs in colour

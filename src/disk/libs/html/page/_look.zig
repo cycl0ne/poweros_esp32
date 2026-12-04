@@ -2,7 +2,8 @@
 //! How a face shapes and paints its text (since 1.7): the OpenType
 //! features, the language and the palette diskfont.library 1.19 opens a
 //! face with (`DFA_Features`, `DFA_Language`, `DFA_Palette`,
-//! `DFA_PaletteColours`), as CSS Fonts 4 asks them of a font group.
+//! `DFA_PaletteColours`), and where on its axes a variable font is
+//! (`DFA_Axes`), as CSS Fonts 4 asks them of a font group.
 //!
 //! **The features**, in the order CSS Fonts 4 §7.2 lets the later win:
 //! a page's own face's `font-feature-settings` (its `@font-face`
@@ -23,6 +24,15 @@
 //! **The palette** is `font-palette`'s: `light` and `dark` the palettes
 //! the font marks so; a `@font-palette-values` rule's base palette and
 //! its colours, for the faces of the families it names alone.
+//!
+//! **The axes**, in the order CSS Fonts 4 §7.2 lets the later win, after
+//! the weight and the width diskfont moves a variable font to itself:
+//! the optical size at the font's size in pixels where
+//! `font-optical-sizing` is `auto`, and the slant `font-style` asks -
+//! `ital` for `italic`, `slnt` at an `oblique`'s angle the other way;
+//! a page's own face's `font-variation-settings`; the property's.
+//! diskfont passes over an axis the font has not, and a font that has
+//! none.
 
 const std = @import("std");
 const mem = std.mem;
@@ -37,6 +47,8 @@ const utility = sdk.utility;
 pub const most_features = 32;
 /// The most colours of a palette replaced that are given.
 pub const most_colours = 64;
+/// The most values on axes that are given.
+pub const most_axes = 16;
 
 pub const Look = struct {
     features: [most_features]truetypeshaping.Feature = undefined,
@@ -47,6 +59,8 @@ pub const Look = struct {
     palette: u32 = 0,
     colours: [most_colours]truetype.PaletteColour = undefined,
     colour_count: u32 = 0,
+    axes: [most_axes]truetype.AxisValue = undefined,
+    axis_count: u32 = 0,
 
     /// What the look is, for the faces a page keeps: two looks of one
     /// key open the same face.
@@ -56,12 +70,13 @@ pub const Look = struct {
         if (look.has_language) h.update(mem.sliceTo(&look.language, 0));
         h.update(mem.asBytes(&look.palette));
         h.update(mem.sliceAsBytes(look.colours[0..look.colour_count]));
+        h.update(mem.sliceAsBytes(look.axes[0..look.axis_count]));
         return h.final();
     }
 
     /// Whether it asks nothing of diskfont beyond a face's own.
     pub fn plain(look: *const Look) bool {
-        return look.feature_count == 0 and !look.has_language and look.palette == 0 and look.colour_count == 0;
+        return look.feature_count == 0 and !look.has_language and look.palette == 0 and look.colour_count == 0 and look.axis_count == 0;
     }
 
     /// Its tags, into `into`, to follow a face's own; the part written.
@@ -85,17 +100,37 @@ pub const Look = struct {
             into[n + 1] = .{ .tag = diskfont.DFA_PaletteColourCount, .data = look.colour_count };
             n += 2;
         }
+        if (look.axis_count > 0) {
+            into[n] = .{ .tag = diskfont.DFA_Axes, .data = @intFromPtr(&look.axes) };
+            into[n + 1] = .{ .tag = diskfont.DFA_AxisCount, .data = look.axis_count };
+            n += 2;
+        }
         return into[0..n];
     }
 
+    /// `value` on the axis `tag`, in the place of one set before; past
+    /// `most_axes` passed over.
+    fn addAxis(look: *Look, tag: u32, value: f32) void {
+        for (look.axes[0..look.axis_count]) |*a| {
+            if (a.tag == tag) {
+                a.value = value;
+                return;
+            }
+        }
+        if (look.axis_count == most_axes) return;
+        look.axes[look.axis_count] = .{ .tag = tag, .value = value };
+        look.axis_count += 1;
+    }
+
     /// The most tags `tags` writes.
-    pub const most_tags = 6;
+    pub const most_tags = 8;
 };
 
 /// The look of `font` in the face of `family` (the name the page's list
-/// gives it; null for a generic family), whose own features - a page's
-/// face's `font-feature-settings` - are `own`.
-pub fn of(font: *const css.Font, family: ?[]const u8, own: []const css.FeatureSetting) Look {
+/// gives it; null for a generic family), whose own features and axes - a
+/// page's face's `font-feature-settings` and `font-variation-settings` -
+/// are `own` and `own_axes`.
+pub fn of(font: *const css.Font, family: ?[]const u8, own: []const css.FeatureSetting, own_axes: []const css.AxisSetting) Look {
     var look: Look = .{};
     var list: Builder = .{};
     for (own) |f| list.add(tagOf(f.tag), f.value);
@@ -106,6 +141,16 @@ pub fn of(font: *const css.Font, family: ?[]const u8, own: []const css.FeatureSe
     look.feature_count = list.into(&look.features);
     if (font.language_override) |tag| look.has_language = codeOf(mem.span(tag), &look.language);
     paletteOf(font.palette, family, &look);
+    if (font.optical_sizing == .auto) look.addAxis(t("opsz"), font.size);
+    switch (font.style.kind) {
+        .normal => {},
+        .italic => look.addAxis(t("ital"), 1),
+        .oblique => look.addAxis(t("slnt"), -font.style.angle),
+    }
+    for (own_axes) |a| look.addAxis(tagOf(a.tag), a.value);
+    if (font.variations) |variations| {
+        for (variations[0..font.variation_count]) |a| look.addAxis(tagOf(a.tag), a.value);
+    }
     return look;
 }
 
@@ -278,7 +323,7 @@ test "a font group's look: features in CSS's order, the property's last; a langu
     font.language_override = "TRK";
     font.variant_caps = .small_caps;
     const own = [_]css.FeatureSetting{.{ .tag = "tnum".*, .value = 0 }};
-    const look = of(&font, "Test", &own);
+    const look = of(&font, "Test", &own, &.{});
     font.variant_caps = .normal;
     const F = truetypeshaping.Feature;
     try testing.expectEqualSlices(F, &.{
@@ -300,14 +345,45 @@ test "a font group's look: features in CSS's order, the property's last; a langu
     const rule_families = [_][*:0]const u8{"Test"};
     const replaced = [_]css.PaletteColour{.{ .index = 2, .colour = .{ .argb = 0x80FF0000 } }};
     font.palette = .{ .kind = .custom, .base_kind = .index, .base = 1, .family_count = 1, .families = &rule_families, .colour_count = 1, .colours = &replaced };
-    const painted = of(&font, "test", &.{});
+    const painted = of(&font, "test", &.{}, &.{});
     try testing.expectEqual(@as(u32, 1), painted.palette);
     try testing.expectEqualSlices(truetype.PaletteColour, &.{.{ .index = 2, .rgba = 0xFF000080 }}, painted.colours[0..painted.colour_count]);
     // Another family paints in its first palette.
-    const other = of(&font, "Other", &.{});
+    const other = of(&font, "Other", &.{}, &.{});
     try testing.expectEqual(@as(u32, 0), other.palette);
     try testing.expectEqual(@as(u32, 0), other.colour_count);
     try testing.expect(other.key() != painted.key());
     font.palette = .{ .kind = .dark };
-    try testing.expectEqual(truetype.PALETTE_DARK, of(&font, null, &.{}).palette);
+    try testing.expectEqual(truetype.PALETTE_DARK, of(&font, null, &.{}, &.{}).palette);
+}
+
+test "a font group's axes: the optical size at its size, the slant, a face's own settings, then the property's, the later winning" {
+    const families = [_]css.Family{.{ .name = "Test" }};
+    var font = css.Font{ .families = &families, .family_count = 1, .size = 24, .style = .{ .kind = .oblique, .angle = 10 } };
+    const property = [_]css.AxisSetting{ .{ .tag = "wght".*, .value = 650 }, .{ .tag = "XHGT".*, .value = 2 } };
+    font.variations = &property;
+    font.variation_count = property.len;
+    const own = [_]css.AxisSetting{ .{ .tag = "wght".*, .value = 300 }, .{ .tag = "wdth".*, .value = 80 } };
+    const look = of(&font, "Test", &.{}, &own);
+    try testing.expectEqualSlices(truetype.AxisValue, &.{
+        .{ .tag = t("opsz"), .value = 24 },
+        .{ .tag = t("slnt"), .value = -10 },
+        .{ .tag = t("wght"), .value = 650 },
+        .{ .tag = t("wdth"), .value = 80 },
+        .{ .tag = t("XHGT"), .value = 2 },
+    }, look.axes[0..look.axis_count]);
+    var tags: [Look.most_tags]utility.TagItem = undefined;
+    const written = look.tags(&tags);
+    try testing.expectEqual(@as(usize, 2), written.len);
+    try testing.expectEqual(diskfont.DFA_Axes, written[0].tag);
+    try testing.expectEqual(@as(usize, 5), written[1].data);
+    font.style = .{ .kind = .italic };
+    try testing.expectEqual(truetype.AxisValue{ .tag = t("ital"), .value = 1 }, of(&font, null, &.{}, &.{}).axes[1]);
+    // Upright, without optical sizing, and nothing set, there is
+    // nothing to ask.
+    font.style = .{};
+    font.optical_sizing = .none;
+    font.variation_count = 0;
+    font.variations = null;
+    try testing.expect(of(&font, null, &.{}, &.{}).plain());
 }

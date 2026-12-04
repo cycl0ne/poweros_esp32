@@ -664,7 +664,7 @@ pub const Face = struct {
         weight: usize = 0,
         stretch: usize = 0,
         italic: usize = 0,
-        /// Its features, language and palette (`_look.Look.key`).
+        /// Its features, language, palette and axes (`_look.Look.key`).
         look: u64 = 0,
     };
 };
@@ -725,8 +725,8 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
     const used: u32 = @intCast(if (none) seam.unit else em);
     var taken: ?[]const u8 = null;
     if (!familyOf(h, font, &name, &taken)) return romFace(h, used, none, metrics);
-    // Its features, language and palette (`_look.zig`).
-    const look = _look.of(font, taken, &.{});
+    // Its features, language, palette and axes (`_look.zig`).
+    const look = _look.of(font, taken, &.{}, &.{});
     var dfa: [5 + _look.Look.most_tags]utility.TagItem = undefined;
     dfa[0..4].* = .{
         .{ .tag = diskfont.DFA_Weight, .data = @intFromFloat(std.math.clamp(font.weight, 1, 1000)) },

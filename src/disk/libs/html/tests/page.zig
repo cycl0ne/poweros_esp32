@@ -1005,6 +1005,79 @@ test "html: glyphs in colour (1.7) painted in the palette the page asks - the fo
     hb.DisposePage(page);
 }
 
+/// A variable font, made as truetype.library's tests make theirs: 'A'
+/// glyph 1, 600 units wide, 50 wider at the most weight (900).
+const VariableFont = struct {
+    const builder = @import("../../truetype/tests/builder.zig");
+    const variation = @import("../../truetype/tests/variation.zig");
+    var file: builder.File = .{};
+    var asked: u32 = 0;
+
+    fn fetch(hook: *const html.FetchHook, address: [*:0]const u8, length: *usize) callconv(.c) ?[*]const u8 {
+        _ = hook;
+        if (!mem.eql(u8, mem.span(address), "http://example.com/variable.ttf")) return null;
+        asked += 1;
+        length.* = file.len;
+        return &file.bytes;
+    }
+
+    fn release(hook: *const html.FetchHook, bytes: [*]const u8, length: usize) callconv(.c) void {
+        _ = hook;
+        _ = bytes;
+        _ = length;
+    }
+};
+
+test "html: a variable font's axes (1.7): its weight, then a rule's font-variation-settings, then the property's, the later winning" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const hb = rig.hb;
+    VariableFont.file = .{};
+    VariableFont.variation.letteredFont(&VariableFont.file, 'A');
+
+    const address = [_]TagItem{ .{ .tag = html.HTMLA_Address, .data = @intFromPtr("http://example.com/page.html") }, .{} };
+    const hook = html.FetchHook{ .fetch = VariableFont.fetch, .release = VariableFont.release };
+    const tags = [_]TagItem{ .{ .tag = html.HPA_Fetch, .data = @intFromPtr(&hook) }, .{} };
+    const document = try rig.parse(
+        \\<!DOCTYPE html><style>
+        \\@font-face { font-family: Var; src: url(variable.ttf); font-weight: 100 900 }
+        \\@font-face { font-family: Heavy; src: url(variable.ttf); font-weight: 100 900; font-variation-settings: 'wght' 900 }
+        \\body { margin: 0; font: 100px Var } span { display: inline-block }
+        \\</style>
+        \\<div><span id=normal>AAAA</span></div>
+        \\<div><span id=bold style="font-weight: 900">AAAA</span></div>
+        \\<div><span id=property style="font-variation-settings: 'wght' 900">AAAA</span></div>
+        \\<div><span id=over style="font-weight: 900; font-variation-settings: 'wght' 400">AAAA</span></div>
+        \\<div><span id=rule style="font-family: Heavy">AAAA</span></div>
+        \\<div><span id=both style="font-family: Heavy; font-variation-settings: 'wght' 400">AAAA</span></div>
+    , &address);
+    defer hb.DisposeHTMLDocument(document);
+    const page = hb.CreatePageTagList(document, &tags) orelse return error.NoPage;
+    try testing.expectEqual(html.HTML_OK, hb.LayoutPage(page, 400, 800));
+    try testing.expectEqual(@as(u32, 1), VariableFont.asked);
+    // 'A' 60 pixels wide at 100, 65 at the most weight.
+    const cases = [_]struct { [*:0]const u8, i32 }{
+        .{ "normal", 4 * 60 },
+        .{ "bold", 4 * 65 },
+        .{ "property", 4 * 65 },
+        // The property's axis after the weight's.
+        .{ "over", 4 * 60 },
+        .{ "rule", 4 * 65 },
+        // The property's after the rule's.
+        .{ "both", 4 * 60 },
+    };
+    var box: graphics.Rect = .{};
+    for (cases) |c| {
+        try testing.expect(hb.NodeBox(page, hb.FindHTMLElement(document, c[0]).?, &box));
+        testing.expectEqual(c[1], box.max_x - box.min_x) catch |err| {
+            std.debug.print("{s}\n", .{mem.span(c[0])});
+            return err;
+        };
+    }
+    hb.DisposePage(page);
+}
+
 test {
     _ = @import("../page/_look.zig");
     _ = @import("../page/_runs.zig");

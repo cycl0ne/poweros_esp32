@@ -342,12 +342,22 @@ const Tags = struct {
     const most = 6 + _look.Look.most_tags;
 };
 
-/// A part's look: the font group's features, language and palette, its
-/// rule's features first.
+/// A part's look: the font group's features, language, palette and
+/// axes, its rule's features and axes first, the slant held to the
+/// rule's: none for an upright face, an oblique's angle to its range.
 fn lookOf(c: *const Composite, part: *const Part) _look.Look {
     const f = part.face;
     const own: []const css.FeatureSetting = if (f.features) |list| list[0..f.feature_count] else &.{};
-    return _look.of(&c.font, std.mem.span(c.name), own);
+    const own_axes: []const css.AxisSetting = if (f.variations) |list| list[0..f.variation_count] else &.{};
+    var font = c.font;
+    if (!f.auto.style) switch (f.style) {
+        .normal => font.style = .{},
+        .oblique => if (font.style.kind == .oblique) {
+            font.style.angle = std.math.clamp(font.style.angle, f.angle[0], f.angle[1]);
+        },
+        .italic => {},
+    };
+    return _look.of(&font, std.mem.span(c.name), own, own_axes);
 }
 
 /// What a part is opened with: its source's font, the em, its weight and
