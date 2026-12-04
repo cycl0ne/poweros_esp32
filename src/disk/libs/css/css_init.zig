@@ -65,8 +65,17 @@ pub const LIBRARY_VERSION = 1;
 /// did not read. MatchMediaA and SourceSizeA, a media query list and a
 /// `sizes` attribute answered for a cascade's screen, for a picture's
 /// sources (E41).
-pub const LIBRARY_REVISION = 9;
-const BUILD_DATE = "03.12.2026";
+/// 10: `css.Grid`, a group of its own at the end of `css.Style`, with the
+/// properties of grids (E44): `grid-template-columns` and `-rows` - the
+/// tracks with their lines' names, `repeat()` with a count, `auto-fill`
+/// or `auto-fit`, `minmax()`, `fit-content()`, `fr`, and `subgrid` with
+/// its names -, `grid-template-areas`, `grid-auto-columns`, `-rows` and
+/// `-flow`, the item's `grid-row-start` and its kin, and the shorthands
+/// `grid`, `grid-template`, `grid-area`, `grid-row` and `grid-column`;
+/// `grid-gap`, `grid-row-gap` and `grid-column-gap` as the gaps' names.
+/// A grammar writes a block in square brackets as `'[' ... ']'`.
+pub const LIBRARY_REVISION = 10;
+const BUILD_DATE = "04.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

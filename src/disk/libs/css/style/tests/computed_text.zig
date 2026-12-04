@@ -947,6 +947,172 @@ fn gapOf(comptime field: []const u8) Fn {
     }.f;
 }
 
+// --- grids (1.10) ----------------------------------------------------------------
+
+fn trackBreadth(out: *Writer, b: css.TrackBreadth) Error!void {
+    switch (b.kind) {
+        .auto => try out.writeAll("auto"),
+        .min_content => try out.writeAll("min-content"),
+        .max_content => try out.writeAll("max-content"),
+        .flex => {
+            try number(out, b.fr);
+            try out.writeAll("fr");
+        },
+        .length_percentage => try lengthPercentage(out, b.value),
+    }
+}
+
+fn trackSize(out: *Writer, size: css.TrackSize) Error!void {
+    switch (size.kind) {
+        .breadth => try trackBreadth(out, size.min),
+        .minmax => {
+            try out.writeAll("minmax(");
+            try trackBreadth(out, size.min);
+            try out.writeAll(", ");
+            try trackBreadth(out, size.max);
+            try out.writeByte(')');
+        },
+        .fit_content => {
+            try out.writeAll("fit-content(");
+            try trackBreadth(out, size.max);
+            try out.writeByte(')');
+        },
+    }
+}
+
+/// A track list as its computed value is written: `repeat()` kept, each
+/// length in pixels.
+fn trackList(out: *Writer, list: css.TrackList) Error!void {
+    if (list.kind == .none) return out.writeAll("none");
+    var spaced = false;
+    if (list.kind == .subgrid) {
+        try out.writeAll("subgrid");
+        spaced = true;
+    }
+    const items = if (list.items) |i| i[0..list.count] else &[_]css.TrackItem{};
+    for (items) |item| {
+        if (item.kind == .repeat_end) {
+            try out.writeByte(')');
+            spaced = true;
+            continue;
+        }
+        if (spaced) try out.writeByte(' ');
+        spaced = true;
+        switch (item.kind) {
+            .size => try trackSize(out, item.size),
+            .names => {
+                try out.writeByte('[');
+                const names = if (item.names) |n| n[0..item.name_count] else &[_][*:0]const u8{};
+                for (names, 0..) |name, i| {
+                    if (i > 0) try out.writeByte(' ');
+                    try serialize.identifier(out, std.mem.span(name));
+                }
+                try out.writeByte(']');
+            },
+            .repeat => {
+                try out.writeAll("repeat(");
+                switch (item.repeat) {
+                    .count => try out.print("{d}", .{item.times}),
+                    .auto_fill => try out.writeAll("auto-fill"),
+                    .auto_fit => try out.writeAll("auto-fit"),
+                }
+                try out.writeAll(", ");
+                spaced = false;
+            },
+            .repeat_end => unreachable,
+        }
+    }
+}
+
+/// A grid container's tracks resolve to their used sizes, which only the
+/// layout knows; another box's are its computed value.
+fn trackListOf(comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const d = style.box.display;
+            if (d.box == .normal and d.inside == .grid) return .needs_layout;
+            try trackList(out, @field(style.grid.*, field));
+            return .written;
+        }
+    }.f;
+}
+
+fn templateAreas(out: *Writer, style: *const css.Style) Error!Written {
+    const a = style.grid.template_areas;
+    if (a.rows == 0) {
+        try out.writeAll("none");
+        return .written;
+    }
+    const areas = if (a.areas) |list| list[0..a.count] else &[_]css.GridArea{};
+    for (0..a.rows) |r| {
+        if (r > 0) try out.writeByte(' ');
+        try out.writeByte('"');
+        for (0..a.columns) |c| {
+            if (c > 0) try out.writeByte(' ');
+            const line_r = r + 1;
+            const line_c = c + 1;
+            const name: []const u8 = for (areas) |area| {
+                if (line_r >= area.row_start and line_r < area.row_end and line_c >= area.column_start and line_c < area.column_end) break std.mem.span(area.name);
+            } else ".";
+            try out.writeAll(name);
+        }
+        try out.writeByte('"');
+    }
+    return .written;
+}
+
+fn autoTracksOf(comptime count: []const u8, comptime list: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const n = @field(style.grid.*, count);
+            const sizes = @field(style.grid.*, list) orelse {
+                try out.writeAll("auto");
+                return .written;
+            };
+            for (sizes[0..n], 0..) |size, i| {
+                if (i > 0) try out.writeByte(' ');
+                try trackSize(out, size);
+            }
+            return .written;
+        }
+    }.f;
+}
+
+fn autoFlow(out: *Writer, style: *const css.Style) Error!Written {
+    const g = style.grid;
+    if (g.auto_flow_column) {
+        try out.writeAll(if (g.auto_flow_dense) "column dense" else "column");
+    } else try out.writeAll(if (g.auto_flow_dense) "dense" else "row");
+    return .written;
+}
+
+fn gridLineOf(comptime field: []const u8) Fn {
+    return struct {
+        fn f(out: *Writer, style: *const css.Style) Error!Written {
+            const line: css.GridLine = @field(style.grid.*, field);
+            switch (line.kind) {
+                .auto => try out.writeAll("auto"),
+                .line => {
+                    if (line.number != 0) try out.print("{d}", .{line.number});
+                    if (line.name) |name| {
+                        if (line.number != 0) try out.writeByte(' ');
+                        try serialize.identifier(out, std.mem.span(name));
+                    }
+                },
+                .span => {
+                    try out.writeAll("span");
+                    if (line.number != 1 or line.name == null) try out.print(" {d}", .{line.number});
+                    if (line.name) |name| {
+                        try out.writeByte(' ');
+                        try serialize.identifier(out, std.mem.span(name));
+                    }
+                },
+            }
+            return .written;
+        }
+    }.f;
+}
+
 fn boxOrient(out: *Writer, style: *const css.Style) Error!Written {
     try out.writeAll(if (style.layout.webkit_box_orient_vertical) "vertical" else "horizontal");
     return .written;
@@ -1866,6 +2032,16 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "justify-self", alignmentOf("justify_self") },
     .{ "row-gap", gapOf("row_gap") },
     .{ "column-gap", gapOf("column_gap") },
+    .{ "grid-template-columns", trackListOf("template_columns") },
+    .{ "grid-template-rows", trackListOf("template_rows") },
+    .{ "grid-template-areas", &templateAreas },
+    .{ "grid-auto-columns", autoTracksOf("auto_column_count", "auto_columns") },
+    .{ "grid-auto-rows", autoTracksOf("auto_row_count", "auto_rows") },
+    .{ "grid-auto-flow", &autoFlow },
+    .{ "grid-row-start", gridLineOf("row_start") },
+    .{ "grid-row-end", gridLineOf("row_end") },
+    .{ "grid-column-start", gridLineOf("column_start") },
+    .{ "grid-column-end", gridLineOf("column_end") },
     .{ "-webkit-box-orient", &boxOrient },
     .{ "text-overflow", &textOverflow },
     .{ "max-lines", &maxLines },

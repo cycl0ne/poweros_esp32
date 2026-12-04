@@ -29,7 +29,8 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # Ahem -, the pictures and the references they share. Row 8, pictures
 # and paint: the parsing tests and reftests of backgrounds and borders,
 # pictures and gradients, masks and clips, filters, blending, 2D
-# transforms, outlines and motion paths.
+# transforms, outlines and motion paths. Row 9, grids: css-grid's
+# parsing tests and reftests.
 paths="
 /LICENSE.md
 /css/support/
@@ -105,6 +106,7 @@ paths="
 /css/css-transforms/
 /css/css-ui/
 /css/motion/
+/css/css-grid/
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

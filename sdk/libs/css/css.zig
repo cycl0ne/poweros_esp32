@@ -1598,6 +1598,133 @@ pub const Effects = extern struct {
     text_fill_color: Colour = .{ .current = true },
 };
 
+// --- grids (1.10) ---------------------------------------------------------------------
+
+/// A track's breadth (CSS Grid 2 §7.2): a length or percentage, a share
+/// of the room left (`fr`), or the size of what is in it. Since 1.10.
+pub const TrackBreadthKind = enum(u8) { auto, length_percentage, flex, min_content, max_content };
+pub const TrackBreadth = extern struct {
+    kind: TrackBreadthKind = .auto,
+    /// The length-percentage.
+    value: LengthPercentage = .{},
+    /// The share, in `fr`.
+    fr: f32 = 0,
+};
+
+/// How a track's size is written. Since 1.10.
+pub const TrackSizeKind = enum(u8) {
+    /// A breadth alone, in `min` and `max` both. A share alone (`1fr`)
+    /// is laid out as `minmax(auto, 1fr)`.
+    breadth,
+    /// `minmax(min, max)`.
+    minmax,
+    /// `fit-content(limit)`: the limit in `max`, `min` auto.
+    fit_content,
+};
+
+/// A track's size. Since 1.10.
+pub const TrackSize = extern struct {
+    kind: TrackSizeKind = .breadth,
+    min: TrackBreadth = .{},
+    max: TrackBreadth = .{},
+};
+
+/// What a piece of a track list is. Since 1.10.
+pub const TrackItemKind = enum(u8) {
+    /// A track's size.
+    size,
+    /// The names of a line, `[a b]`.
+    names,
+    /// `repeat(`: the items up to the matching `repeat_end` are
+    /// repeated.
+    repeat,
+    repeat_end,
+};
+
+/// How many times a `repeat()` repeats: a number of times, or as many as
+/// fill the grid (`auto-fill`), the empty ones then dropped
+/// (`auto-fit`). Since 1.10.
+pub const RepeatKind = enum(u8) { count, auto_fill, auto_fit };
+
+/// A piece of a track list, in the order written. Since 1.10.
+pub const TrackItem = extern struct {
+    kind: TrackItemKind = .size,
+    /// A size's.
+    size: TrackSize = .{},
+    /// The line's names; in a subgrid's list a line may have none (`[]`).
+    name_count: u32 = 0,
+    names: ?[*]const [*:0]const u8 = null,
+    /// A `repeat`'s: how, and how many times for `count`.
+    repeat: RepeatKind = .count,
+    times: u32 = 0,
+};
+
+/// `grid-template-columns` and `grid-template-rows`: none, the tracks of
+/// the grid, or `subgrid` - the parent grid's tracks - with the names of
+/// its lines (only names and `repeat()`s of names). Since 1.10.
+pub const TrackListKind = enum(u8) { none, tracks, subgrid };
+pub const TrackList = extern struct {
+    kind: TrackListKind = .none,
+    count: u32 = 0,
+    items: ?[*]const TrackItem = null,
+};
+
+/// A named area of `grid-template-areas`: its lines, each counted from
+/// 1 (the first row's top line is 1, the line after its last row
+/// `row_end`). Since 1.10.
+pub const GridArea = extern struct {
+    name: [*:0]const u8,
+    row_start: u32,
+    row_end: u32,
+    column_start: u32,
+    column_end: u32,
+};
+
+/// `grid-template-areas`: how many rows and columns its strings make
+/// (0 rows for none), and the areas they name, in the order of their
+/// first cells. Since 1.10.
+pub const GridAreas = extern struct {
+    rows: u32 = 0,
+    columns: u32 = 0,
+    count: u32 = 0,
+    areas: ?[*]const GridArea = null,
+};
+
+/// A grid item's line (`grid-row-start` and its kin): placed
+/// automatically, at a line, or spanning tracks. Since 1.10.
+pub const GridLineKind = enum(u8) { auto, line, span };
+pub const GridLine = extern struct {
+    kind: GridLineKind = .auto,
+    /// A line's number - negative counted from the end -, 0 where only
+    /// its name is given; a span's count, 1 where none is given.
+    number: i32 = 0,
+    /// The name the lines counted are of; null for any line.
+    name: ?[*:0]const u8 = null,
+};
+
+/// What a grid is laid out by (CSS Grid 2): the container's tracks,
+/// areas and how items are placed, and the item's lines. Not inherited.
+/// The gaps and the alignment are `Layout`'s. Since 1.10.
+pub const Grid = extern struct {
+    template_columns: TrackList = .{},
+    template_rows: TrackList = .{},
+    template_areas: GridAreas = .{},
+    /// `grid-auto-columns` and `grid-auto-rows`: the sizes the implicit
+    /// tracks take in turn; none for the initial `auto`.
+    auto_column_count: u32 = 0,
+    auto_columns: ?[*]const TrackSize = null,
+    auto_row_count: u32 = 0,
+    auto_rows: ?[*]const TrackSize = null,
+    /// `grid-auto-flow`: by columns rather than rows; filling holes
+    /// earlier in the grid (`dense`).
+    auto_flow_column: bool = false,
+    auto_flow_dense: bool = false,
+    row_start: GridLine = .{},
+    row_end: GridLine = .{},
+    column_start: GridLine = .{},
+    column_end: GridLine = .{},
+};
+
 /// An element's computed style: the library's, kept until the cascade
 /// is reset or given back. Each group is shared by the elements whose
 /// values in it are the same. `custom`, the custom properties, is the
@@ -1619,8 +1746,14 @@ pub const Style = extern struct {
     layout: *const Layout,
     /// Since 1.9.
     effects: *const Effects = &no_effects,
+    /// Since 1.10.
+    grid: *const Grid = &no_grid,
 };
 
 /// The effects group's initial values: what a style a program makes of
 /// its own points to unless it sets one.
 pub const no_effects = Effects{};
+
+/// The grid group's initial values, as `no_effects` is the effects
+/// group's.
+pub const no_grid = Grid{};

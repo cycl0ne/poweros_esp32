@@ -23,7 +23,9 @@
 //!
 //! Two additions to CSS's notation: `<custom-ident !none !auto>` names
 //! the words a name may not be, and a basic type `<family-name>` reads
-//! a font family's name, quoted or as words.
+//! a font family's name, quoted or as words. A block in square brackets
+//! is written as CSS Grid writes its line names, `'[' <custom-ident>*
+//! ']'`, and matched as a function named `[` is (1.10).
 
 const std = @import("std");
 const memory_module = @import("memory.zig");
@@ -190,7 +192,7 @@ const Reader = struct {
             r.space();
             if (r.at == r.text.len) break;
             const c = r.text[r.at];
-            if (c == ']' or c == ')' or c == '|' or (c == '&' and r.peek("&&"))) break;
+            if (c == ']' or c == ')' or c == '|' or (c == '&' and r.peek("&&")) or r.peek("']'")) break;
             kids = kids ++ &[_]Node{r.component()};
         }
         if (kids.len == 0) @compileError("grammar: empty sequence in '" ++ r.text ++ "'");
@@ -261,6 +263,19 @@ const Reader = struct {
     fn term(r: *Reader) Node {
         r.space();
         const c = r.text[r.at];
+        if (r.peek("'['")) {
+            // A block in square brackets: a function named `[`.
+            r.at += 3;
+            r.space();
+            if (r.peek("']'")) {
+                r.at += 3;
+                return .{ .kind = .function, .text = "[" };
+            }
+            const inner = r.alternatives();
+            r.space();
+            r.expect("']'");
+            return .{ .kind = .function, .text = "[", .kids = &[_]Node{inner} };
+        }
         if (c == '[') {
             r.at += 1;
             const inner = r.alternatives();
@@ -562,7 +577,9 @@ pub const Matcher = struct {
                 const start = m.skipSpace(at, end);
                 if (start >= end) return false;
                 const token = m.values.items()[start];
-                if (token.kind != .function or !std.ascii.eqlIgnoreCase(m.values.string(token.value), node.text)) return false;
+                const square = node.text[0] == '[';
+                if (square and token.kind != .open_square) return false;
+                if (!square and (token.kind != .function or !std.ascii.eqlIgnoreCase(m.values.string(token.value), node.text))) return false;
                 const function_mark = try m.record(.{ .node = node, .role = .function, .start = start, .end = token.end });
                 const inside = syntax.inside(m.values, start);
                 const next = Frame{

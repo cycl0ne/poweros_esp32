@@ -41,6 +41,17 @@ css/css-masking/parsing/clip-path-valid.html	"ellipse(closest-side)"	the tests d
 css/css-masking/parsing/clip-path-valid.html	"ellipse(farthest-side at	the tests disagree: ellipse() of one radius, invalid in css-shapes/shape-functions/ellipse-function-invalid.html
 
 # Not every browser.
+css/css-grid/grid-lanes/grid-lanes-grid-template-columns-computed-withcontent.html	*	not every browser: grid-lanes (masonry)
+css/css-grid/grid-lanes/tentative/parsing/grid-subgridded-to-grid-lanes/grid-lanes-row-subgrid-computed.html	*	not every browser: grid-lanes (masonry)
+css/css-grid/grid-lanes/tentative/parsing/grid-subgridded-to-grid-lanes/grid-lanes-column-subgrid-computed.html	*	not every browser: grid-lanes (masonry)
+css/css-grid/parsing/grid-template-columns-intrinsic-auto-repeat-computed.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-columns-intrinsic-auto-repeat-computed-nogrid.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-columns-intrinsic-auto-repeat-computed-withcontent.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-rows-intrinsic-auto-repeat-computed.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-rows-intrinsic-auto-repeat-computed-nogrid.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-rows-intrinsic-auto-repeat-computed-withcontent.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-columns-repeat-intrinsic-valid.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-rows-repeat-intrinsic-valid.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
 css/css-values/random-serialize.tentative.html	*	not every browser: random()
 css/css-values/random-item-valid.html	*	not every browser: random-item()
 css/css-values/random-item-serialize.html	*	not every browser: random-item()
@@ -80,6 +91,7 @@ css/css-fonts/parsing/font-size-adjust-computed.html	from-font	row 11: from-font
 
 # Row 13, container queries: cqw and the other container units are of a
 # size container's laid-out size.
+css/css-grid/parsing/grid-area-computed.html	cqw	row 13: cqw is of a size container's laid-out size
 css/css-color/parsing/color-computed-color-function.html	cqw	row 13: container units
 css/css-color/parsing/color-computed-hsl.html	cqw	row 13: container units
 css/css-color/parsing/color-computed-hwb.html	cqw	row 13: container units
@@ -104,6 +116,11 @@ css/css-borders/parsing/border-image-slice-computed.html	cqw	row 13: container u
 css/css-values/viewport-units-scrollbars-compute.html	written_differently	row 6: the root's scroll bars taken off the viewport units
 
 # Needs layout (row 4): resolved values that are used values.
+css/css-grid/parsing/grid-template-columns-computed.html	needs_layout	needs layout (row 9): a grid container's tracks resolve to their used sizes
+css/css-grid/parsing/grid-template-columns-computed-withcontent.html	needs_layout	needs layout (row 9): a grid container's tracks resolve to their used sizes
+css/css-grid/parsing/grid-template-rows-computed.html	needs_layout	needs layout (row 9): a grid container's tracks resolve to their used sizes
+css/css-grid/parsing/grid-template-rows-computed-withcontent.html	needs_layout	needs layout (row 9): a grid container's tracks resolve to their used sizes
+css/css-grid/subgrid/grid-template-computed-invalid-subgrid.html	needs_layout	needs layout (row 9): a grid that is no subgrid resolves subgrid to its used tracks
 css/css-box/parsing/margin-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
 css/css-box/parsing/padding-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
 css/css-logical/parsing/block-size-computed.html	needs_layout	needs layout (row 4): a percentage, auto or a content size

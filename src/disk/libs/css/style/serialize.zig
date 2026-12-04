@@ -13,6 +13,7 @@
 //! - `display: block flow` is `block` - as their specifications say.
 
 const std = @import("std");
+const grid = @import("grid.zig");
 const Writer = std.Io.Writer;
 const syntax = @import("syntax.zig");
 const grammar = @import("grammar.zig");
@@ -618,6 +619,9 @@ const Context = struct {
     keep_order: bool = false,
     /// Every leaf separated by a comma (`stroke-dasharray`).
     commas: bool = false,
+    /// A line without names (`[]`) written: a subgrid's lines are
+    /// counted by them; a grid's tracks' are left out (1.10).
+    empty_names: bool = false,
     /// A percentage written as the number it is (`opacity: 50%` is 0.5).
     percent_as_number: bool = false,
     /// The function the values are in, if they are in one.
@@ -688,6 +692,17 @@ const Context = struct {
                 context.last = .separator;
             },
             .function => {
+                if (match.node.text[0] == '[') {
+                    // A line's names.
+                    if (match.inner == 0 and !context.empty_names) return;
+                    try context.space();
+                    try context.out.writeByte('[');
+                    context.last = .nothing;
+                    try context.range(matches, i + 1, i + 1 + match.inner);
+                    try context.out.writeByte(']');
+                    context.last = .value;
+                    return;
+                }
                 // As the grammar writes it: `translateX` as CSS Transforms
                 // names it, the rest in lower case.
                 try context.space();
@@ -1026,7 +1041,10 @@ const Context = struct {
                 var writer = ColourWriter{ .out = out, .memory = context.memory, .values = values };
                 return writer.colourAt(match.start);
             },
-            .string, .opentype_tag => return string(out, values.string(token.value)),
+            .string, .opentype_tag => {
+                if (isAreas(context.property)) return areaString(out, values.string(token.value));
+                return string(out, values.string(token.value));
+            },
             .url => return url(out, grammar.urlText(values, match.start)),
             .custom_ident, .dashed_ident, .ident => return identifier(out, values.string(token.value)),
             .family_name => {
@@ -1549,6 +1567,30 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                     if (m.node.kind == .keyword) word = m.node.text else zero = !m.is_calc and values.items()[m.start].number == 0;
                 }
                 if (word != null and zero) return lowerCase(out, word.?);
+            } else if (isGridLine(name)) {
+                // `span 1 name` is `span name`.
+                var span = false;
+                var one = false;
+                var ident: ?Match = null;
+                for (matches) |m| {
+                    if (m.role != .leaf) continue;
+                    if (isWord(m, "span")) span = true;
+                    if (m.node.kind == .basic and m.node.basic == .integer and !m.is_calc) one = values.items()[m.start].number == 1;
+                    if (m.node.kind == .basic and m.node.basic == .custom_ident) ident = m;
+                }
+                if (span and one) if (ident) |m| {
+                    try out.writeAll("span ");
+                    return identifier(out, values.string(values.items()[m.start].value));
+                };
+            } else if (std.mem.eql(u8, name, "grid-auto-flow")) {
+                // `row` is left out beside `dense`.
+                var column = false;
+                var dense = false;
+                for (matches) |m| {
+                    column = column or isWord(m, "column");
+                    dense = dense or isWord(m, "dense");
+                }
+                return out.writeAll(if (column and dense) "column dense" else if (dense) "dense" else if (column) "column" else "row");
             } else if (std.mem.eql(u8, name, "aspect-ratio")) {
                 if (try aspectRatio(out, memory, values, store, name, matches)) return;
             } else if (std.mem.eql(u8, name, "overflow-clip-margin")) {
@@ -1563,11 +1605,35 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                 .keep_order = std.mem.eql(u8, name, "paint-order"),
                 .commas = std.mem.eql(u8, name, "stroke-dasharray"),
                 .percent_as_number = isOpacity(name),
+                .empty_names = matches.len > 0 and isWord(matches[0], "subgrid"),
                 .drop_word = if ((std.mem.eql(u8, name, "clip-path") or std.mem.eql(u8, name, "offset-path")) and hasFunction(matches)) "border-box" else null,
             };
             try context.range(matches, 0, matches.len);
         },
     }
+}
+
+fn isGridLine(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, "grid-row-") or std.mem.startsWith(u8, name, "grid-column-");
+}
+
+/// Whether a property's strings are a grid's rows of areas.
+fn isAreas(name: []const u8) bool {
+    return std.mem.eql(u8, name, "grid-template-areas") or std.mem.eql(u8, name, "grid-template") or std.mem.eql(u8, name, "grid");
+}
+
+/// A row of `grid-template-areas` as CSSOM writes it: its cells' names
+/// one space apart, a run of full stops one `.`.
+fn areaString(out: *Writer, text: []const u8) Error!void {
+    var cells = grid.Cells{ .text = text };
+    try out.writeByte('"');
+    var first = true;
+    while (cells.next()) |cell| {
+        if (!first) try out.writeByte(' ');
+        first = false;
+        try out.writeAll(if (cell.kind == .empty) "." else cell.text);
+    }
+    try out.writeByte('"');
 }
 
 // --- tests ---------------------------------------------------------------------

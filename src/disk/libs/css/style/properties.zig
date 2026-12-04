@@ -17,6 +17,7 @@
 //! the grammar, a shorthand's split among its longhands.
 
 const std = @import("std");
+const grid = @import("grid.zig");
 const memory_module = @import("memory.zig");
 const Memory = memory_module.Memory;
 const List = memory_module.List;
@@ -127,6 +128,8 @@ const max_sizes: []const []const u8 = &.{ "max-width", "max-height" };
 const mask_longhands: []const []const u8 = &.{
     "mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip", "mask-composite", "mask-mode",
 };
+const grid_template_longhands: []const []const u8 = &.{ "grid-template-rows", "grid-template-columns", "grid-template-areas" };
+const grid_longhands: []const []const u8 = &.{ "grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-auto-rows", "grid-auto-columns", "grid-auto-flow" };
 const background_longhands: []const []const u8 = &.{
     "background-color",  "background-image",      "background-position-x", "background-position-y", "background-size",
     "background-repeat", "background-attachment", "background-origin",     "background-clip",
@@ -425,6 +428,18 @@ pub const table = [_]Property{
     long("-webkit-text-stroke-width", true, "0", "<line-width>"),
     long("-webkit-text-stroke-color", true, "currentcolor", "<color>"),
     long("-webkit-text-fill-color", true, "currentcolor", "<color>"),
+    // Grids (CSS Grid 2): row 9 (E44). `masonry` and grid-lanes not
+    // before every browser has them.
+    long("grid-template-columns", false, "none", "none | <track-list> | <auto-track-list> | subgrid <line-name-list>?"),
+    long("grid-template-rows", false, "none", "none | <track-list> | <auto-track-list> | subgrid <line-name-list>?"),
+    long("grid-template-areas", false, "none", "none | <string>+"),
+    long("grid-auto-columns", false, "auto", "<track-size>+"),
+    long("grid-auto-rows", false, "auto", "<track-size>+"),
+    long("grid-auto-flow", false, "row", "[ row | column ] || dense"),
+    long("grid-row-start", false, "auto", "<grid-line>"),
+    long("grid-column-start", false, "auto", "<grid-line>"),
+    long("grid-row-end", false, "auto", "<grid-line>"),
+    long("grid-column-end", false, "auto", "<grid-line>"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -488,6 +503,11 @@ pub const table = [_]Property{
     short("place-content", "<'align-content'> <'justify-content'>?", &.{ "align-content", "justify-content" }, .parts),
     short("place-items", "<'align-items'> <'justify-items'>?", &.{ "align-items", "justify-items" }, .parts),
     short("place-self", "<'align-self'> <'justify-self'>?", &.{ "align-self", "justify-self" }, .parts),
+    short("grid-row", "<'grid-row-start'> [ / <'grid-row-end'> ]?", &.{ "grid-row-start", "grid-row-end" }, .special),
+    short("grid-column", "<'grid-column-start'> [ / <'grid-column-end'> ]?", &.{ "grid-column-start", "grid-column-end" }, .special),
+    short("grid-area", "<'grid-row-start'> [ / <'grid-column-start'> [ / <'grid-row-end'> [ / <'grid-column-end'> ]? ]? ]?", &.{ "grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end" }, .special),
+    short("grid-template", "none | <'grid-template-rows'> / <'grid-template-columns'> | [ <line-names>? <string> <track-size>? <line-names>? ]+ [ / <explicit-track-list> ]?", grid_template_longhands, .special),
+    short("grid", "<'grid-template'> | <'grid-template-rows'> / [ auto-flow && dense? ] <'grid-auto-columns'>? | [ auto-flow && dense? ] <'grid-auto-rows'>? / <'grid-template-columns'>", grid_longhands, .special),
     // `max-lines`' two parts each on its own: `3 ellipsis auto`.
     short("line-clamp", "none | [ <integer [1,∞]> || auto || <'block-ellipsis'> ] -webkit-legacy?", &.{ "max-lines", "block-ellipsis", "continue" }, .special),
     borderSide("border-top", "border-top"),
@@ -585,6 +605,11 @@ pub const table = [_]Property{
     alias("-webkit-flex-wrap", "flex-wrap"),
     alias("-webkit-justify-content", "justify-content"),
     alias("-webkit-order", "order"),
+    // The gaps' names before CSS Box Alignment 3, as every browser
+    // still reads them.
+    alias("grid-gap", "gap"),
+    alias("grid-row-gap", "row-gap"),
+    alias("grid-column-gap", "column-gap"),
     alias("font-stretch", "font-width"),
     alias("-webkit-text-decoration-line", "text-decoration-line"),
     alias("-webkit-text-decoration-color", "text-decoration-color"),
@@ -632,6 +657,24 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "overflow-position", compile("unsafe | safe") },
     .{ "content-position", compile("center | start | end | flex-start | flex-end") },
     .{ "self-position", compile("center | start | end | self-start | self-end | flex-start | flex-end") },
+    // CSS Grid 2's tracks, lines and areas (E44).
+    .{ "line-names", compile("'[' <custom-ident !span !auto>* ']'") },
+    .{ "track-breadth", compile("<length-percentage [0,∞]> | <flex [0,∞]> | min-content | max-content | auto") },
+    .{ "inflexible-breadth", compile("<length-percentage [0,∞]> | min-content | max-content | auto") },
+    .{ "fixed-breadth", compile("<length-percentage [0,∞]>") },
+    .{ "track-size", compile("<track-breadth> | minmax( <inflexible-breadth> , <track-breadth> ) | fit-content( <length-percentage [0,∞]> )") },
+    .{ "fixed-size", compile("<fixed-breadth> | minmax( <fixed-breadth> , <track-breadth> ) | minmax( <inflexible-breadth> , <fixed-breadth> )") },
+    .{ "track-repeat", compile("repeat( <integer [1,∞]> , [ <line-names>? <track-size> ]+ <line-names>? )") },
+    .{ "auto-repeat", compile("repeat( [ auto-fill | auto-fit ] , [ <line-names>? <fixed-size> ]+ <line-names>? )") },
+    .{ "fixed-repeat", compile("repeat( <integer [1,∞]> , [ <line-names>? <fixed-size> ]+ <line-names>? )") },
+    .{ "track-list", compile("[ <line-names>? [ <track-size> | <track-repeat> ] ]+ <line-names>?") },
+    .{ "auto-track-list", compile("[ <line-names>? [ <fixed-size> | <fixed-repeat> ] ]* <line-names>? <auto-repeat> [ <line-names>? [ <fixed-size> | <fixed-repeat> ] ]* <line-names>?") },
+    .{ "explicit-track-list", compile("[ <line-names>? <track-size> ]+ <line-names>?") },
+    .{ "line-name-list", compile("[ <line-names> | <name-repeat> ]+") },
+    .{ "name-repeat", compile("repeat( [ <integer [1,∞]> | auto-fill ] , <line-names>+ )") },
+    // A math function is an integer of the first range it can be: of
+    // the positive ones (`calc(1.1)` is 1).
+    .{ "grid-line", compile("auto | <custom-ident !span !auto> | [ <integer [1,∞]> | <integer [-∞,-1]> ] && <custom-ident !span !auto>? | span && [ <integer [1,∞]> || <custom-ident !span !auto> ]") },
     .{ "animateable-feature", compile("scroll-position | contents | <custom-ident !will-change !none !all !auto !scroll-position !contents>") },
     // CSS Values 4's <position>, its longest forms first.
     .{ "position", compile("[ [ left | right ] <length-percentage> ] && [ [ top | bottom ] <length-percentage> ] | [ left | center | right ] && [ top | center | bottom ] | [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] | left | center | right | top | bottom | <length-percentage>") },
@@ -764,7 +807,11 @@ pub fn lookup(name: []const u8) ?Id {
 
 /// A property's index, known at compile time.
 pub fn id(comptime name: []const u8) Id {
-    return comptime property_map.get(name) orelse @compileError("no property " ++ name);
+    return comptime find: {
+        // The names of a length alike are compared one after another.
+        @setEvalBranchQuota(10_000);
+        break :find property_map.get(name) orelse @compileError("no property " ++ name);
+    };
 }
 
 pub fn get(property: Id) *const Property {
@@ -937,6 +984,18 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
     if (!try matcher.matchAll(&p.grammar, range)) return false;
     const count: u32 = @intCast(store.matches.len - start);
     if (!p.isShorthand()) {
+        // What the grammar cannot say: a grid's areas are rectangles, a
+        // subgrid's names repeated to fill it at most once.
+        const valid = if (std.mem.eql(u8, p.name, "grid-template-areas"))
+            grid.areasValid(values, store.matches.items()[start..][0..count])
+        else if (std.mem.startsWith(u8, p.name, "grid-template-"))
+            grid.subgridValid(store.matches.items()[start..][0..count])
+        else
+            true;
+        if (!valid) {
+            store.matches.len = start;
+            return false;
+        }
         try add(memory, out, .{ .property = target, .important = important, .value = .{ .matches = .{ .start = start, .count = count } } });
         return true;
     }
@@ -1292,6 +1351,12 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
             if (given[0] == null) given[0] = try impliedValue(memory, store, first, &grammar.implied.one);
             if (given[2] == null) given[2] = try impliedValue(memory, store, first, &grammar.implied.zero_percent);
         }
+    } else if (std.mem.eql(u8, name, "grid-row") or std.mem.eql(u8, name, "grid-column") or std.mem.eql(u8, name, "grid-area")) {
+        expandGridLines(start, matches, &given);
+    } else if (std.mem.eql(u8, name, "grid-template")) {
+        if (!try expandGridTemplate(memory, values, store, start, matches, given[0..3])) return false;
+    } else if (std.mem.eql(u8, name, "grid")) {
+        if (!try expandGrid(memory, values, store, p, start, matches, &given)) return false;
     } else if (std.mem.eql(u8, name, "line-clamp")) {
         // CSS Overflow 4 §4.1: `none` sets the three initial; otherwise
         // the lines collapse past the count (`-webkit-legacy` as a legacy
@@ -1330,9 +1395,186 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
             given[2] = try keywordValue(memory, store, first, "continue", if (legacy) "-webkit-legacy" else "collapse");
         }
     }
+    if (std.mem.eql(u8, name, "grid-row") or std.mem.eql(u8, name, "grid-column") or std.mem.eql(u8, name, "grid-area")) fillGridLines(store, name, &given);
     for (p.longhands, 0..) |longhand, i| {
         try add(memory, out, .{ .property = lookup(longhand).?, .important = important, .value = given[i] orelse .initial });
     }
+    return true;
+}
+
+// --- grids --------------------------------------------------------------------------
+
+/// Whether a line's value is a name alone (`<custom-ident>`).
+fn nameAlone(store: *const grammar.Store, value: Specified) bool {
+    const list = store.matches.items()[value.matches.start..][0..value.matches.count];
+    var leaves: usize = 0;
+    var named = false;
+    for (list) |m| {
+        if (m.role != .leaf) continue;
+        leaves += 1;
+        named = m.node.kind == .basic and m.node.basic == .custom_ident;
+    }
+    return leaves == 1 and named;
+}
+
+/// `grid-row`, `grid-column` and `grid-area` (CSS Grid 2 §8.4): the
+/// lines in the order of the longhands; a line left out is the one
+/// before it in that order - the start for an end, the row's for a
+/// column's start - where that is a name alone, else `auto`.
+fn expandGridLines(start: u32, matches: []const grammar.Match, given: *[24]?Specified) void {
+    var top = Top{ .items = matches };
+    var n: usize = 0;
+    while (top.next()) |entry| {
+        if (entry.match.role != .property) continue;
+        given[n] = .{ .matches = .{ .start = start + @as(u32, @intCast(entry.index)) + 1, .count = entry.match.inner } };
+        n += 1;
+    }
+}
+
+/// The rule of `expandGridLines` for the lines left out, once the store
+/// can be looked at.
+fn fillGridLines(store: *const grammar.Store, name: []const u8, given: *[24]?Specified) void {
+    // Which given line a line left out copies.
+    const from: []const ?usize = if (std.mem.eql(u8, name, "grid-area")) &.{ null, 0, 0, 1 } else &.{ null, 0 };
+    for (from, 0..) |source, i| {
+        if (given[i] != null) continue;
+        const s = source orelse continue;
+        if (given[s]) |copied| {
+            if (nameAlone(store, copied)) given[i] = copied;
+        }
+    }
+}
+
+/// The matches of `list` copied to the store's end as one value.
+fn valueOf(memory: Memory, store: *grammar.Store, list: []const grammar.Match) Error!?Specified {
+    if (list.len == 0) return null;
+    const at: u32 = @intCast(store.matches.len);
+    for (list) |m| if (!store.matches.append(memory, m)) return error.OutOfMemory;
+    return .{ .matches = .{ .start = at, .count = @intCast(list.len) } };
+}
+
+/// `grid-template`'s value (its matches from the store's `start`) to
+/// its three longhands: rows, columns, areas. False where its areas are
+/// not rectangles.
+fn expandGridTemplate(memory: Memory, values: *const syntax.Values, store: *grammar.Store, start: u32, matches: []const grammar.Match, given: []?Specified) Error!bool {
+    if (matches.len == 1 and matches[0].role == .leaf and matches[0].node.kind == .keyword) return true;
+    // `<'grid-template-rows'> / <'grid-template-columns'>`.
+    if (matches[0].role == .property) {
+        var top = Top{ .items = matches };
+        var n: usize = 0;
+        while (top.next()) |entry| {
+            if (entry.match.role != .property or n == 2) continue;
+            given[n] = .{ .matches = .{ .start = start + @as(u32, @intCast(entry.index)) + 1, .count = entry.match.inner } };
+            n += 1;
+        }
+        return true;
+    }
+    // The rows with their strings: each row's names and size (auto
+    // where none is given) to the rows, its string to the areas, what
+    // follows the slash to the columns.
+    var rows: List(grammar.Match) = .{};
+    defer rows.deinit(memory);
+    var areas: List(grammar.Match) = .{};
+    defer areas.deinit(memory);
+    var columns: List(grammar.Match) = .{};
+    defer columns.deinit(memory);
+    var top = Top{ .items = matches };
+    var after_slash = false;
+    var row_open = false;
+    // The names block last put in the rows, while nothing has followed
+    // it: a row's names after it are the same line's (`"a" [b] [c] "d"`
+    // is `auto [b c] auto`).
+    var names_at: ?usize = null;
+    while (top.next()) |entry| {
+        const m = entry.match;
+        const inner = innerOf(m);
+        const whole = matches[entry.index..][0 .. 1 + inner];
+        if (m.role == .separator) {
+            after_slash = true;
+            continue;
+        }
+        if (after_slash) {
+            for (whole) |w| if (!columns.append(memory, w)) return error.OutOfMemory;
+            continue;
+        }
+        const is_string = m.role == .leaf and m.node.kind == .basic and m.node.basic == .string;
+        const is_names = m.role == .function and m.node.text[0] == '[';
+        // A row whose string is not followed by a size is `auto`.
+        if (row_open and (is_names or is_string)) {
+            if (!rows.append(memory, .{ .node = &grammar.implied.auto, .role = .leaf, .start = m.start, .end = m.start })) return error.OutOfMemory;
+            names_at = null;
+        }
+        row_open = false;
+        if (is_string) {
+            if (!areas.append(memory, m)) return error.OutOfMemory;
+            row_open = true;
+            continue;
+        }
+        if (is_names) {
+            if (names_at) |at| {
+                rows.items()[at].inner += m.inner;
+                for (whole[1..]) |w| if (!rows.append(memory, w)) return error.OutOfMemory;
+                continue;
+            }
+            names_at = rows.len;
+        } else names_at = null;
+        for (whole) |w| if (!rows.append(memory, w)) return error.OutOfMemory;
+    }
+    if (row_open) {
+        const last = areas.items()[areas.len - 1];
+        if (!rows.append(memory, .{ .node = &grammar.implied.auto, .role = .leaf, .start = last.start, .end = last.start })) return error.OutOfMemory;
+    }
+    if (!grid.areasValid(values, areas.items())) return false;
+    given[0] = try valueOf(memory, store, rows.items());
+    given[1] = try valueOf(memory, store, columns.items());
+    given[2] = try valueOf(memory, store, areas.items());
+    return true;
+}
+
+/// `grid`: a template (its three longhands, the implicit ones initial),
+/// or the rows or the columns with the flow and the implicit tracks of
+/// the other way.
+fn expandGrid(memory: Memory, values: *const syntax.Values, store: *grammar.Store, p: *const Property, start: u32, matches: []const grammar.Match, given: *[24]?Specified) Error!bool {
+    const first = matches[0];
+    if (first.role == .property and std.mem.eql(u8, first.node.text, "grid-template")) {
+        return expandGridTemplate(memory, values, store, start + 1, matches[1..][0..first.inner], given[0..3]);
+    }
+    var dense = false;
+    var flow_at: ?grammar.Match = null;
+    var column_flow = false;
+    var top = Top{ .items = matches };
+    var after_slash = false;
+    while (top.next()) |entry| {
+        const m = entry.match;
+        if (m.role == .separator) {
+            after_slash = true;
+            continue;
+        }
+        if (m.role == .group) {
+            // `auto-flow && dense?`: by columns after the slash.
+            for (matches[entry.index + 1 ..][0..m.inner]) |leaf| {
+                if (leaf.role != .leaf) continue;
+                if (std.ascii.eqlIgnoreCase(leaf.node.text, "dense")) dense = true;
+                if (std.ascii.eqlIgnoreCase(leaf.node.text, "auto-flow")) flow_at = leaf;
+            }
+            column_flow = after_slash;
+            continue;
+        }
+        if (m.role == .leaf and m.node.kind == .keyword) {
+            if (std.ascii.eqlIgnoreCase(m.node.text, "dense")) dense = true;
+            if (std.ascii.eqlIgnoreCase(m.node.text, "auto-flow")) {
+                flow_at = m;
+                column_flow = after_slash;
+            }
+            continue;
+        }
+        if (m.role != .property) continue;
+        const value = Specified{ .matches = .{ .start = start + @as(u32, @intCast(entry.index)) + 1, .count = m.inner } };
+        given[longhandSlot(p, m.node.text)] = value;
+    }
+    const at = flow_at orelse return false;
+    const flow = try keywordValue(memory, store, at, "grid-auto-flow", if (column_flow) "column" else "row");
+    given[5] = if (dense) try joined(memory, store, flow.matches, (try keywordValue(memory, store, at, "grid-auto-flow", "dense")).matches) else flow;
     return true;
 }
 

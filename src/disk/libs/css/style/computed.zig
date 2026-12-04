@@ -28,6 +28,7 @@ const colour = @import("colour.zig");
 const intern = @import("intern.zig");
 const serialize = @import("serialize.zig");
 const effects = @import("effects.zig");
+const grid = @import("grid.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -125,6 +126,10 @@ pub const Kept = struct {
     length_pairs: intern.Lists(css.LengthPair) = .{},
     mask_modes: intern.Lists(css.MaskMode) = .{},
     mask_composites: intern.Lists(css.MaskComposite) = .{},
+    // The grid group's (1.10).
+    track_items: intern.Lists(css.TrackItem) = .{},
+    track_sizes: intern.Lists(css.TrackSize) = .{},
+    grid_areas: intern.Lists(css.GridArea) = .{},
 
     pub fn deinit(k: *Kept) void {
         k.strings.deinit(k.table);
@@ -140,7 +145,8 @@ pub const Kept = struct {
     const list_fields = .{
         "families",          "settings",         "lengths",            "counters",         "items",          "filters",        "transforms", "texts",           "custom_properties",
         "background_images", "background_sizes", "background_repeats", "attachments",      "visual_boxes",   "shape_commands", "images",     "image_options",   "gradients",
-        "colour_stops",      "shadows",          "blend_modes",        "background_clips", "geometry_boxes", "length_pairs",   "mask_modes", "mask_composites",
+        "colour_stops",      "shadows",          "blend_modes",        "background_clips", "geometry_boxes", "length_pairs",   "mask_modes", "mask_composites", "track_items",
+        "track_sizes",       "grid_areas",
     };
 
     pub fn listOf(k: *Kept, comptime T: type) *intern.Lists(T) {
@@ -175,6 +181,7 @@ pub const Builder = struct {
     generated: css.Generated,
     layout: css.Layout,
     effects: css.Effects,
+    grid: css.Grid,
     /// The element's font's measures, asked of the hook when first
     /// needed.
     metrics: ?Metrics = null,
@@ -195,6 +202,7 @@ pub const Builder = struct {
             .generated = initial.generated,
             .layout = initial.layout,
             .effects = initial.effects,
+            .grid = initial.grid,
         };
         if (context.parent) |parent| {
             b.font = parent.font.*;
@@ -457,7 +465,7 @@ pub fn resolveCurrent(c: *css.Colour, current: css.Colour) void {
 
 // --- the slots ----------------------------------------------------------------------
 
-pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects };
+pub const Group = enum { font, text, list, painting, box, edges, position, background, shape, generated, layout, effects, grid };
 
 pub const Handler = *const fn (b: *Builder, source: Source) Error!void;
 
@@ -810,6 +818,17 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "-webkit-text-stroke-width", field(.effects, "text_stroke_width", effects.textStrokeWidth) },
     .{ "-webkit-text-stroke-color", field(.effects, "text_stroke_color", colourInto(.effects, "text_stroke_color")) },
     .{ "-webkit-text-fill-color", field(.effects, "text_fill_color", colourInto(.effects, "text_fill_color")) },
+    // The grid group (1.10).
+    .{ "grid-template-columns", field(.grid, "template_columns", grid.templateColumns) },
+    .{ "grid-template-rows", field(.grid, "template_rows", grid.templateRows) },
+    .{ "grid-template-areas", field(.grid, "template_areas", grid.templateAreas) },
+    .{ "grid-auto-columns", fields(.grid, "auto_column_count", "auto_columns", grid.autoColumns) },
+    .{ "grid-auto-rows", fields(.grid, "auto_row_count", "auto_rows", grid.autoRows) },
+    .{ "grid-auto-flow", fields(.grid, "auto_flow_column", "auto_flow_dense", grid.autoFlow) },
+    .{ "grid-row-start", field(.grid, "row_start", grid.lineInto("row_start")) },
+    .{ "grid-row-end", field(.grid, "row_end", grid.lineInto("row_end")) },
+    .{ "grid-column-start", field(.grid, "column_start", grid.lineInto("column_start")) },
+    .{ "grid-column-end", field(.grid, "column_end", grid.lineInto("column_end")) },
 };
 
 /// A field of a struct in the effects group (`border_image.slice`).
@@ -896,6 +915,7 @@ pub const initial = struct {
     pub const shape = css.Shape{};
     pub const generated = css.Generated{};
     pub const effects = css.Effects{};
+    pub const grid = css.Grid{};
 };
 
 // --- reading a value ----------------------------------------------------------------
@@ -3528,6 +3548,83 @@ fn applyText(b: *Builder, name: []const u8, text: []const u8) !void {
         },
         .pending => {},
     };
+}
+
+test "grid values computed (1.10): tracks with names and repeats, areas, lines and the shorthands" {
+    var arena = TestArena{ .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer arena.arena.deinit();
+    const context = Context{ .memory = arena.memory() };
+    var b = Builder.init(&context);
+    try applyText(&b, "grid-template", "[top] \"a a b\" 40px [mid] \"c . b\" [bottom] / 1fr [x] minmax(10px, 20%)");
+    const rows = b.grid.template_rows;
+    try testing.expectEqual(css.TrackListKind.tracks, rows.kind);
+    const r = rows.items.?[0..rows.count];
+    try testing.expectEqual(@as(usize, 5), r.len);
+    try testing.expectEqualStrings("top", std.mem.span(r[0].names.?[0]));
+    try testing.expectEqual(@as(f32, 40), r[1].size.min.value.px);
+    try testing.expectEqualStrings("mid", std.mem.span(r[2].names.?[0]));
+    try testing.expectEqual(css.TrackBreadthKind.auto, r[3].size.min.kind);
+    try testing.expectEqualStrings("bottom", std.mem.span(r[4].names.?[0]));
+    const columns = b.grid.template_columns.items.?[0..b.grid.template_columns.count];
+    try testing.expectEqual(@as(usize, 3), columns.len);
+    try testing.expectEqual(css.TrackBreadthKind.flex, columns[0].size.max.kind);
+    try testing.expectEqual(@as(f32, 1), columns[0].size.max.fr);
+    try testing.expectEqualStrings("x", std.mem.span(columns[1].names.?[0]));
+    try testing.expectEqual(css.TrackSizeKind.minmax, columns[2].size.kind);
+    try testing.expectEqual(@as(f32, 20), columns[2].size.max.value.percent);
+    const areas = b.grid.template_areas;
+    try testing.expectEqual(@as(u32, 2), areas.rows);
+    try testing.expectEqual(@as(u32, 3), areas.columns);
+    const list = areas.areas.?[0..areas.count];
+    try testing.expectEqual(@as(usize, 3), list.len);
+    try testing.expectEqualStrings("a", std.mem.span(list[0].name));
+    try testing.expectEqual([4]u32{ 1, 2, 1, 3 }, [4]u32{ list[0].row_start, list[0].row_end, list[0].column_start, list[0].column_end });
+    try testing.expectEqualStrings("b", std.mem.span(list[1].name));
+    try testing.expectEqual([4]u32{ 1, 3, 3, 4 }, [4]u32{ list[1].row_start, list[1].row_end, list[1].column_start, list[1].column_end });
+    try testing.expectEqual([4]u32{ 2, 3, 1, 2 }, [4]u32{ list[2].row_start, list[2].row_end, list[2].column_start, list[2].column_end });
+
+    try applyText(&b, "grid-template-columns", "repeat(2, [x] 10px) repeat(auto-fit, 5em)");
+    const repeats = b.grid.template_columns.items.?[0..b.grid.template_columns.count];
+    try testing.expectEqual(@as(usize, 7), repeats.len);
+    try testing.expectEqual(css.TrackItemKind.repeat, repeats[0].kind);
+    try testing.expectEqual(@as(u32, 2), repeats[0].times);
+    try testing.expectEqual(css.TrackItemKind.repeat_end, repeats[3].kind);
+    try testing.expectEqual(css.RepeatKind.auto_fit, repeats[4].repeat);
+    try testing.expectEqual(@as(f32, 80), repeats[5].size.min.value.px);
+
+    // Two names of one line are one line's (`"a" [b] [c] "d"`).
+    try applyText(&b, "grid-template", "\"a\" [b] [c] \"d\"");
+    const joined_rows = b.grid.template_rows.items.?[0..b.grid.template_rows.count];
+    try testing.expectEqual(@as(usize, 3), joined_rows.len);
+    try testing.expectEqual(@as(u32, 2), joined_rows[1].name_count);
+
+    try applyText(&b, "grid-area", "a / 2 x / span 3");
+    try testing.expectEqual(css.GridLineKind.line, b.grid.row_start.kind);
+    try testing.expectEqualStrings("a", std.mem.span(b.grid.row_start.name.?));
+    try testing.expectEqual(@as(i32, 0), b.grid.row_start.number);
+    try testing.expectEqual(@as(i32, 2), b.grid.column_start.number);
+    try testing.expectEqual(css.GridLineKind.span, b.grid.row_end.kind);
+    try testing.expectEqual(@as(i32, 3), b.grid.row_end.number);
+    // A column's end left out is its start only where that is a name alone.
+    try testing.expectEqual(css.GridLineKind.auto, b.grid.column_end.kind);
+    try applyText(&b, "grid-column", "side");
+    try testing.expectEqualStrings("side", std.mem.span(b.grid.column_end.name.?));
+
+    try applyText(&b, "grid", "auto-flow dense 30px / 100px");
+    try testing.expect(!b.grid.auto_flow_column and b.grid.auto_flow_dense);
+    try testing.expectEqual(@as(u32, 1), b.grid.auto_row_count);
+    try testing.expectEqual(@as(f32, 30), b.grid.auto_rows.?[0].min.value.px);
+    try testing.expectEqual(css.TrackListKind.none, b.grid.template_rows.kind);
+    try testing.expectEqual(@as(u32, 0), b.grid.template_areas.rows);
+    try applyText(&b, "grid", "none / auto-flow 1fr");
+    try testing.expect(b.grid.auto_flow_column and !b.grid.auto_flow_dense);
+
+    try applyText(&b, "grid-template-columns", "subgrid [a] [] repeat(auto-fill, [b])");
+    const sub = b.grid.template_columns;
+    try testing.expectEqual(css.TrackListKind.subgrid, sub.kind);
+    try testing.expectEqual(@as(u32, 5), sub.count);
+    try testing.expectEqual(@as(u32, 0), sub.items.?[1].name_count);
+    try testing.expectEqual(css.RepeatKind.auto_fill, sub.items.?[2].repeat);
 }
 
 test "values computed" {
