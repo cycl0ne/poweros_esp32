@@ -308,7 +308,12 @@ it is); `ChangeWindowBox`, `MoveWindow`, `SizeWindow`, `WindowLimits`,
 `ZipWindow`, `WindowToFront` and `ActivateWindow` move, size and order
 it; `SetWindowPointerA` with `WA_BusyPointer` shows the busy pointer
 while the program works at length, and `WA_PointerDelay` keeps it from
-showing for work that ends at once. When the active window closes, the
+showing for work that ends at once. `WA_PointerType` (since 1.123) gives
+the window one of the system's pointers by name in place of its own -
+`wn.POINTERTYPE_TEXT` the I-beam, `LINK` the hand, `CROSSHAIR`, `MOVE`,
+`NOTALLOWED`, `GRAB`, `ZOOMIN`, the arrows that size (`EWRESIZE`,
+`NWSERESIZE`, ...), the arrow with a question mark (`HELP`) or a plus
+(`COPY`): every one CSS's `cursor` names. When the active window closes, the
 window on its screen that was active before it is active again - a
 program's window when its requester goes, the desktop when a program it
 started ends.
@@ -1130,6 +1135,26 @@ notches for that way, or the other way's when its own are 0. It moves
 what it shows, draws it, and tells its target as it would after a key
 or a drag; when its value changed it answers `gc.wheelVerify(msg,
 code)`. It never becomes active for it.
+
+### The pointer over a gadget
+
+A gadget made with `GA_HoverMoves` (since 1.123) is told of the
+pointer's moves over it while nothing is held - in the window under the
+pointer, active or not, the innermost gadget, a member of a group
+itself. intuition sends it `GM_HOVER` (`gc.GpHover`) with the pointer in
+its own coordinates on each move, and once more with `gc.GMHF_LEAVE`
+when the pointer goes to another gadget, off the gadgets, to another
+window, or the gadget is taken out of its window. It answers the pointer
+to show while the pointer is over it, a `wn.POINTERTYPE_*`, or 0 for the
+window's own: a page answers the hand over a link and the I-beam over
+its text. What it answers comes before the window's own pointer, by name
+or a picture of its own, but not before a busy or a hidden one. A
+`strgclass` gadget is made with it and answers the I-beam; made with
+`GA_HoverMoves` false, it shows the window's pointer.
+
+A gadget that only changes how it looks while the pointer is over it
+needs none of this: it is drawn with `GFLG_HOVERED` set, without being
+told of each move.
 
 ## How a gadget is drawn again
 

@@ -78,8 +78,8 @@ const _fade = @import("_fade.zig");
 ///   other windows. Its menus:
 ///   `WA_Checkmark`, `WA_AmigaKey`, `WA_MenuHelp`, `WA_NewLookMenus`, and
 ///   `WA_MenuBar` for its titles kept in the screen's bar (since 0.106). Its
-///   pointer: `WA_Pointer`, `WA_BusyPointer`, `WA_HidePointer`,
-///   `WA_PointerDelay`, as
+///   pointer: `WA_Pointer`, `WA_PointerType` (since 1.123),
+///   `WA_BusyPointer`, `WA_HidePointer`, `WA_PointerDelay`, as
 ///   `SetWindowPointerA` takes them. Painted by its backfill alone, with no
 ///   buffer, on a composed screen: `WA_NoBuffer`. In front of every
 ///   ordinary window, as a dock is: `WA_StayInFront` (since 0.57). May be

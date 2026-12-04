@@ -188,7 +188,8 @@ pub const Window = extern struct {
     rpt_pending: u32 = 0,
     rpt_limit: u32 = wn.DEFAULTRPTQUEUE,
     /// Its pointer while it is active: a pointerclass object or null for
-    /// the default one, the busy pointer in place of either, or none at
+    /// the default one, one of the system's by name (`WA_PointerType`)
+    /// in place of either, the busy pointer in place of that, or none at
     /// all (`WA_HidePointer`) in place of every one.
     pointer: ?*Object = null,
     pointer_busy: u8 = 0,
@@ -198,7 +199,9 @@ pub const Window = extern struct {
     deferred_busy: u8 = 0,
     deferred_hidden: u8 = 0,
     deferred_ticks: u8 = 0,
-    pad_pointer: [3]u8 = .{ 0, 0, 0 },
+    pointer_type: u8 = 0,
+    deferred_type: u8 = 0,
+    pad_pointer: [1]u8 = .{0},
     deferred_pointer: ?*Object = null,
     /// How its layer paints a part with nothing in it yet - when it opens,
     /// grows, or is uncovered without keeping what was there: the screen's

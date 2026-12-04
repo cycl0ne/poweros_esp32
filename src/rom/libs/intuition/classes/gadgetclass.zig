@@ -424,6 +424,7 @@ fn setAttrs(ib: *IntuitionBase, g: *Data, tags: ?[*]const TagItem) usize {
             gc.GA_SysGType => g.sys_type = @truncate(v),
             gc.GA_FollowMouse => setFlag(&g.activation, GACT_FOLLOWMOUSE, v != 0),
             gc.GA_MenuButton => setFlag(&g.activation, GACT_MENUBUTTON, v != 0),
+            gc.GA_HoverMoves => setFlag(&g.flags, gc.GFLG_HOVERMOVES, v != 0),
             gc.GA_Image => {
                 g.image = @ptrFromInt(v);
                 changed = 1;
@@ -483,6 +484,7 @@ fn get(g: *Data, msg: *classusr.OpGet) bool {
         gc.GA_SysGType => out.* = g.sys_type,
         gc.GA_FollowMouse => out.* = @intFromBool(g.activation & GACT_FOLLOWMOUSE != 0),
         gc.GA_MenuButton => out.* = @intFromBool(g.activation & GACT_MENUBUTTON != 0),
+        gc.GA_HoverMoves => out.* = @intFromBool(g.flags & gc.GFLG_HOVERMOVES != 0),
         gc.GA_GadgetHelp => out.* = @intFromBool(g.flags & GFLG_GADGETHELP != 0),
         gc.GA_Image => out.* = @intFromPtr(g.image),
         gc.GA_Left, gc.GA_RelRight => out.* = @bitCast(@as(isize, g.left)),
@@ -596,6 +598,8 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
         // A gadget that moves nothing with the wheel leaves it to the
         // window.
         gc.GM_WHEEL => return 0,
+        // A gadget with no pointer of its own to show leaves the window's.
+        gc.GM_HOVER => return 0,
         // Asked about a point already known to be in the box: it is this
         // gadget's, and it has nothing more particular to say about which
         // part of itself was pointed at.
