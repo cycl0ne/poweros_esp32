@@ -36,10 +36,13 @@ Generated from the source by `./zig build autodoc`.
 - [QueryHTMLAll](#queryhtmlall) - The elements at or under `from` that a CSS selector names, in the order of the page, as `querySelectorAll()` finds them.
 - [ReadHTMLFile](#readhtmlfile) - A file read into a new document, as `ParseHTMLTagList` reads bytes.
 - [RemoveHTMLNode](#removehtmlnode) - A node taken out of its parent, with all it holds, as `remove()` takes it.
+- [RevealNode](#revealnode) - Where to scroll to show an element: the boxes inside the viewport that scroll it scrolled there now, and the viewport's place given back for the program to scroll it to.
 - [ScrollNode](#scrollnode) - A box that scrolls what it holds, or the viewport, scrolled.
+- [ScrollTarget](#scrolltarget) - What a wheel or a key scrolling by (`dx`, `dy`) at (`x`, `y`) scrolls, and where to: the place the program then scrolls it to.
 - [SetFieldValue](#setfieldvalue) - A field's value set by the program: the files a file field holds, a value the program kept from before.
 - [SetHTMLAttribute](#sethtmlattribute) - An element's attribute set to a value, as `setAttribute()` sets it, or taken away, as `removeAttribute()` takes it.
 - [SetNodeState](#setnodestate) - States given to an element, or taken from it: the one the pointer is over, the one pressed, the one with the focus, the one gone to.
+- [TargetText](#targettext) - The text a URL's text directives name (`#:~:text=`) found on the page and marked `::target-text`.
 
 ## ActivateNode
 
@@ -2197,6 +2200,79 @@ A `select` does not choose again when an option goes.
 while (hb.QueryHTML(document.node, "script")) |script| hb.RemoveHTMLNode(script);
 ```
 
+## RevealNode
+
+Where to scroll to show an element: the boxes inside the viewport that scroll it scrolled there now, and the viewport's place given back for the program to scroll it to.
+
+**SYNOPSIS**
+
+```zig
+fn RevealNode(hb: *HTMLBase, page: *html.Page, node: *const html.Node, to: *html.ScrollTo) bool
+```
+
+**SINCE**
+
+1.6. LVO -152.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `node`: an element of the page's document: a fragment's target,
+  the element the focus went to.
+- `to`: where to scroll the viewport goes, a null `node`; and in its
+  `damage` where the boxes scrolled changed what is drawn.
+
+**RESULT**
+
+True with `to` set; false where the element makes no box.
+
+**BEHAVIOR**
+
+Each box that scrolls the element, from the innermost out, is
+scrolled to show it: its border box with its `scroll-margin`, at the
+start of the box's scrollport less its `scroll-padding` - at its end
+or its middle where its `scroll-snap-align` says `end` or `center`
+-, sideways only as far as shows it, as far as the box may be
+scrolled, then snapped as its `scroll-snap-type` says. The viewport
+is not scrolled: its place is in `to`, `HTMLSCROLLF_SMOOTH` where
+the root's `scroll-behavior` is `smooth`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+A box that scrolls inside the viewport is scrolled at once, smooth
+or not.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ScrollTarget`, `ScrollNode`, `NodeBox`
+
+**EXAMPLES**
+
+```zig
+// page.html#notes: the element of that id shown.
+var to: html.ScrollTo = .{};
+if (hb.RevealNode(page, notes, &to)) {
+    var damage: graphics.Rect = .{};
+    _ = hb.ScrollNode(page, null, to.x, to.y, &damage);
+    redrawAll();
+}
+```
+
 ## ScrollNode
 
 A box that scrolls what it holds, or the viewport, scrolled.
@@ -2280,6 +2356,85 @@ var s: html.Scroll = .{};
 if (hb.HitPage(page, px, py, &hit) and hb.NodeScroll(page, hit.scroller, &s)) {
     var damage: graphics.Rect = .{};
     if (hb.ScrollNode(page, hit.scroller, s.x, s.y + 48, &damage)) redraw(damage);
+}
+```
+
+## ScrollTarget
+
+What a wheel or a key scrolling by (`dx`, `dy`) at (`x`, `y`) scrolls, and where to: the place the program then scrolls it to.
+
+**SYNOPSIS**
+
+```zig
+fn ScrollTarget(hb: *HTMLBase, page: *html.Page, x: i32, y: i32, dx: i32, dy: i32, to: *html.ScrollTo) bool
+```
+
+**SINCE**
+
+1.6. LVO -148.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `x`, `y`: the point, in pixels on the page, as `HitPage` takes it.
+- `dx`, `dy`: how far the user scrolls, in pixels: right and down
+  more than 0, left and up less.
+- `to`: the box to scroll and where to goes.
+
+**RESULT**
+
+True with `to` set; false where nothing at the point may be
+scrolled that way.
+
+**BEHAVIOR**
+
+The innermost box that scrolls at the point - `HitPage`'s
+`scroller` -, or the viewport. One the user may not scroll along an
+axis (`overflow: hidden`), or that is at its end, lets the scroll go
+on to the box that scrolls it in turn, up to the viewport, unless
+its `overscroll-behavior` there is `contain` or `none`. Where the
+box goes is snapped as its `scroll-snap-type` says (CSS Scroll Snap
+1): to the place one of its snap areas' `scroll-snap-align` makes it
+nearest where it would go, past where it is that way - at once where
+it is `mandatory`, within a third of the scrollport by `proximity`
+-, a snap area that says `scroll-snap-stop: always` not passed; with
+its `scroll-padding` and the areas' `scroll-margin`.
+`HTMLSCROLLF_SMOOTH` where its `scroll-behavior` is `smooth`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+It scrolls nothing: the program does, by `ScrollNode`, at once or a
+little at a time for `HTMLSCROLLF_SMOOTH`. `overscroll-behavior`'s
+bounce at the end is the program's; a snap's block axis is taken as
+the vertical one.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ScrollNode`, `RevealNode`, `HitPage`
+
+**EXAMPLES**
+
+```zig
+// The wheel turned down three lines at the pointer.
+var to: html.ScrollTo = .{};
+if (hb.ScrollTarget(page, px, py, 0, 48, &to)) {
+    var damage: graphics.Rect = .{};
+    if (hb.ScrollNode(page, to.node, to.x, to.y, &damage)) redraw(damage);
 }
 ```
 
@@ -2499,4 +2654,94 @@ None known.
 const target = hb.FindHTMLElement(document, "notes") orelse return;
 var damage: graphics.Rect = .{};
 if (hb.SetNodeState(page, target, html.HTMLSTATE_TARGET, html.HTMLSTATE_TARGET, &damage)) redraw(damage);
+```
+
+## TargetText
+
+The text a URL's text directives name (`#:~:text=`) found on the page and marked `::target-text`.
+
+**SYNOPSIS**
+
+```zig
+fn TargetText(hb: *HTMLBase, page: *html.Page, directives: ?[*:0]const u8, box: *graphics.Rect, damage: *graphics.Rect) u32
+```
+
+**SINCE**
+
+1.6. LVO -144.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `directives`: the URL's fragment directive, UTF-8 - what follows
+  `:~:` in its fragment; the fragment whole will do -, or null to
+  mark nothing.
+- `box`: where the first text found is drawn goes, in pixels: what
+  the program scrolls to.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+How many of the directives' texts were found: 0 for none, with
+`box` empty; `damage` where what was marked and what is are drawn,
+empty where neither is anything.
+
+**BEHAVIOR**
+
+As URL Fragment Text Directives reads them, the `text=` directives
+joined by `&` - others passed by -, each
+`text=[prefix-,]start[,end][,-suffix]` with its parts
+percent-encoded; each finds the first text on the page that fits:
+- The page's text as it is shown is searched: its white space
+  collapsed - a no-break space white space too -, generated content
+  and what is not drawn left out. A
+  block, an inline block, a float or a box positioned out of the
+  flow is a text of its own, which a start or an end does not run
+  across; the range from a start to its end may.
+- A part found begins and ends where a word does; ASCII's capitals
+  and small letters are not told apart.
+- A prefix is followed by the start, the suffix follows the range,
+  with nothing but white space between, across blocks as well.
+
+The text found is drawn in the `::target-text` colours of the
+element it is in - the system's `Mark` and `MarkText` where no rule
+names it -, under what `MarkPage` marks. It is kept as the page is
+laid out again, until `TargetText` is called once more.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The page keeps the places found, not `directives`.
+
+**NOTES**
+
+A browser scrolls the first text found to the middle of the
+viewport; the program does it with `box` and `ScrollNode`. Words
+are told apart at what is no letter or digit of ASCII: a script
+without spaces between its words is matched wherever its text is.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`MarkPage`, `ScrollNode`, `DrawPage`
+
+**EXAMPLES**
+
+```zig
+// https://example.org/page#:~:text=an%20example
+var box: graphics.Rect = .{};
+var damage: graphics.Rect = .{};
+if (hb.TargetText(page, "text=an%20example", &box, &damage) > 0) {
+    var damage2: graphics.Rect = .{};
+    _ = hb.ScrollNode(page, null, 0, box.min_y - view_height / 2, &damage2);
+}
 ```

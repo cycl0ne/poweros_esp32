@@ -42,6 +42,8 @@ const fx_mod = @import("fx.zig");
 const forms_mod = @import("forms.zig");
 const submit_mod = @import("submit.zig");
 const top_mod = @import("top.zig");
+pub const scrolling = @import("scrolling.zig");
+pub const fragment = @import("fragment.zig");
 const act = @import("act.zig");
 const look = @import("look.zig");
 const line = @import("line.zig");
@@ -153,6 +155,11 @@ pub const Page = struct {
     /// of the display list's text it covers, in the list's order.
     mark: ?[2]sdk_html.Place = null,
     marks: List(Mark) = .{},
+    /// The text a URL's text directives name, found (`TargetText`): each
+    /// range in the order of the page; and the runs it covers, marked
+    /// `::target-text`, in the list's order.
+    targets: List(fragment.Range) = .{},
+    target_marks: List(Mark) = .{},
     /// The parts painted as one, in the order they are painted, and the
     /// links each is painted within (`paint.Unit`): what `hit` looks
     /// through, the last painted first.
@@ -190,6 +197,8 @@ pub const Page = struct {
         page.display.deinit(page.memory);
         page.fx.deinit(page.memory);
         page.marks.deinit(page.memory);
+        page.targets.deinit(page.memory);
+        page.target_marks.deinit(page.memory);
         page.units.deinit(page.memory);
         page.unit_links.deinit(page.memory);
         page.kept.deinit(page.memory);
@@ -331,6 +340,7 @@ pub const Page = struct {
         page.display.clear();
         page.fx.clear();
         page.marks.clear();
+        page.target_marks.clear();
         page.units.clear();
         page.unit_links.clear();
         errdefer page.display.clear();
@@ -395,7 +405,10 @@ pub const Page = struct {
             std.math.clamp(page.view[1], 0, @max(0, page.height - h)),
         };
         page.laid = true;
-        if (page.mark) |m| try page.findMarks(m);
+        // Where a box snaps, it is at a snap position.
+        try scrolling.resnap(page);
+        if (page.mark) |m| try page.findMarks(m, &page.marks, .selection);
+        try page.findTargetMarks();
     }
 
     /// The page as large as what it draws reaches - within the clips it
@@ -478,7 +491,7 @@ pub const Page = struct {
 
     /// The viewport as the display list's shifts take it: how far it is
     /// scrolled, and how large it is, in 64ths.
-    fn viewportRect(page: *const Page) [4]i32 {
+    pub fn viewportRect(page: *const Page) [4]i32 {
         const v = page.viewport orelse return .{ page.view[0], page.view[1], 0, 0 };
         return .{ page.view[0], page.view[1], @as(i32, @intCast(@min(v[0], 1 << 20))) * seam.unit, @as(i32, @intCast(@min(v[1], 1 << 20))) * seam.unit };
     }
@@ -623,6 +636,22 @@ pub const Page = struct {
         return true;
     }
 
+    /// What a wheel or a key scrolling by (`dx`, `dy`) at (`x`, `y`)
+    /// scrolls, and where to (`scrolling.zig`), in 64ths; none where
+    /// nothing may be scrolled that way.
+    pub fn scrollTarget(page: *Page, x: i32, y: i32, dx: i32, dy: i32) Error!?scrolling.Target {
+        if (!page.laid) return null;
+        return scrolling.target(page, x, y, dx, dy);
+    }
+
+    /// Where to scroll to show `node`, the boxes that scroll it inside
+    /// the viewport scrolled there now (`scrolling.zig`); none where it
+    /// makes no box.
+    pub fn reveal(page: *Page, node: *const Node) Error!?scrolling.Target {
+        if (!page.laid) return null;
+        return scrolling.reveal(page, node);
+    }
+
     /// A press at (`x`, `y`), in 64ths, on `node` - the innermost element
     /// there, or none -: what a browser does by default (`act.zig`).
     /// `HTMLACT_*`; the page laid out again where it changed.
@@ -654,22 +683,64 @@ pub const Page = struct {
     /// drawn, in 64ths: what was marked and what is; null where neither
     /// is anything.
     pub fn markText(page: *Page, from: ?sdk_html.Place, to: ?sdk_html.Place) Error!?Rect {
-        var damage = page.marksArea();
+        var damage = page.marksArea(page.marks.items());
         page.marks.clear();
         page.mark = null;
         const start = from orelse return damage;
         const end = to orelse return damage;
         page.mark = if (placeBefore(end, start)) .{ end, start } else .{ start, end };
-        if (page.laid) try page.findMarks(page.mark.?);
-        if (page.marksArea()) |area| damage = if (damage) |d| join(d, area) else area;
+        if (page.laid) try page.findMarks(page.mark.?, &page.marks, .selection);
+        if (page.marksArea(page.marks.items())) |area| damage = if (damage) |d| join(d, area) else area;
         return damage;
     }
 
-    /// Where the marked runs are drawn, joined; null for none.
-    fn marksArea(page: *const Page) ?Rect {
+    /// What `TargetText` finds: how many of the directives' texts, where
+    /// the first is drawn, and where what is drawn changed, in 64ths.
+    pub const TargetFound = struct {
+        count: usize = 0,
+        first: ?Rect = null,
+        damage: ?Rect = null,
+    };
+
+    /// The text a URL's text directives name (`#:~:text=`,
+    /// `fragment.zig`) found on the page laid out and marked
+    /// `::target-text`, in place of what was; nothing for null. Kept as
+    /// the page is laid out again, until it is called once more.
+    pub fn targetText(page: *Page, directives: ?[]const u8) Error!TargetFound {
+        var out = TargetFound{ .damage = page.marksArea(page.target_marks.items()) };
+        page.target_marks.clear();
+        page.targets.clear();
+        const d = directives orelse return out;
+        if (!page.laid) return out;
+        const root = page.root orelse return out;
+        errdefer page.targets.clear();
+        try fragment.find(page.memory, root, d, &page.targets);
+        out.count = page.targets.len;
+        if (out.count == 0) return out;
+        // Where the first is: its runs alone, then all.
+        try page.findMarks(page.targets.items()[0], &page.target_marks, .target);
+        out.first = page.marksArea(page.target_marks.items());
+        try page.findTargetMarks();
+        if (page.marksArea(page.target_marks.items())) |area| out.damage = if (out.damage) |dm| join(dm, area) else area;
+        return out;
+    }
+
+    /// The runs the texts found cover, in the display list's order.
+    fn findTargetMarks(page: *Page) Error!void {
+        page.target_marks.clear();
+        for (page.targets.items()) |r| try page.findMarks(r, &page.target_marks, .target);
+        std.mem.sort(Mark, page.target_marks.items(), {}, struct {
+            fn less(_: void, a: Mark, b: Mark) bool {
+                return a.index < b.index;
+            }
+        }.less);
+    }
+
+    /// Where the runs `marks` are drawn, joined; null for none.
+    fn marksArea(page: *const Page, marks: []const Mark) ?Rect {
         var area: ?Rect = null;
         const items = page.display.items();
-        for (page.marks.items()) |m| {
+        for (marks) |m| {
             const item = items[m.index];
             const r = Rect{ .x = item.x + m.x0, .y = item.y, .width = m.x1 - m.x0, .height = item.height };
             area = if (area) |a| join(a, r) else r;
@@ -680,8 +751,8 @@ pub const Page = struct {
     /// The runs of the display list's text that the mark from `m[0]` to
     /// `m[1]` covers, each as far as it does, in the colours it is
     /// marked in: a run read from right to left from its right end.
-    fn findMarks(page: *Page, m: [2]sdk_html.Place) Error!void {
-        errdefer page.marks.clear();
+    fn findMarks(page: *Page, m: [2]sdk_html.Place, out: *List(Mark), which: enum { selection, target }) Error!void {
+        errdefer out.clear();
         const fonts = page.layout.fonts;
         const s = page.options.styler;
         for (page.display.items(), 0..) |item, index| {
@@ -725,14 +796,15 @@ pub const Page = struct {
             const box = it.box;
             var ink: u32 = 0;
             var ground: u32 = 0;
-            if (box.selection) |marked| {
+            const own = if (which == .selection) box.selection else box.target_text;
+            if (own) |marked| {
                 ink = marked.text.color.argb;
                 ground = marked.background.color.argb;
             } else if (page.cascade) |c| {
-                ink = s.vtable.systemColour(s.context, c, box.style, .highlight_text);
-                ground = s.vtable.systemColour(s.context, c, box.style, .highlight);
+                ink = s.vtable.systemColour(s.context, c, box.style, if (which == .selection) .highlight_text else .mark_text);
+                ground = s.vtable.systemColour(s.context, c, box.style, if (which == .selection) .highlight else .mark);
             }
-            try page.marks.append(page.memory, .{ .index = @intCast(index), .x0 = x0, .x1 = @max(x0, x1), .ink = ink, .ground = ground });
+            try out.append(page.memory, .{ .index = @intCast(index), .x0 = x0, .x1 = @max(x0, x1), .ink = ink, .ground = ground });
         }
     }
 
@@ -818,6 +890,7 @@ pub const Page = struct {
         const h = found orelse return null;
         const node = h.node.?;
         var out = sdk_html.Hit{ .node = node, .place = .{ .node = h.text, .offset = h.offset }, .part = h.part };
+        out.cursor = @intFromEnum(cursorAt(&h, node));
         if (h.scroller) |sb| out.scroller = elementOf(sb);
         var at: ?*const Node = node;
         while (at) |n| : (at = n.parent) {
@@ -895,7 +968,7 @@ fn keyOf(box: *const Box) ?*const Node {
 }
 
 /// The box of `node` that scrolls, in the boxes from `box` down.
-fn scrollerOf(box: *Box, node: *const Node) ?*Box {
+pub fn scrollerOf(box: *Box, node: *const Node) ?*Box {
     if (box.scroll != null and box.flags.scrolls and keyOf(box) == node) return box;
     var child = box.first;
     while (child) |c| : (child = c.next) {
@@ -984,6 +1057,26 @@ fn elementOf(box: *const Box) ?*const Node {
     return null;
 }
 
+/// The pointer a point asks for (`Hit.cursor`): its `cursor`, `auto`
+/// worked out as the browsers do - `text` over text that may be marked
+/// and in a field that is typed into, `default` elsewhere and over a
+/// scroll bar.
+fn cursorAt(h: *const Hitter, node: *const Node) css.Cursor {
+    if (h.part != sdk_html.HTMLHP_CONTENT) return .default;
+    const style = h.style orelse return .default;
+    const c = style.ui.cursor;
+    if (c != .auto) return c;
+    if (h.on_text and style.ui.user_select != .none) return .text;
+    if (tree.isHtml(node, .textarea)) return .text;
+    if (tree.isHtml(node, .input)) {
+        const t = states.inputType(node);
+        inline for (.{ "text", "search", "url", "tel", "email", "password", "number" }) |one| {
+            if (std.mem.eql(u8, t, one)) return .text;
+        }
+    }
+    return .default;
+}
+
 /// What is found at a point in a part painted as one (`Page.hit`).
 const Hitter = struct {
     page: *Page,
@@ -993,6 +1086,10 @@ const Hitter = struct {
     node: ?*const Node = null,
     text: ?*const Node = null,
     offset: u32 = 0,
+    /// The style of what the point is on - the box of `node`, the text
+    /// it is in -, and whether it is on text.
+    style: ?*const css.Style = null,
+    on_text: bool = false,
     /// The innermost box that scrolls the point is in, and what of it
     /// the point is on (`HTMLHP_*`).
     scroller: ?*const Box = null,
@@ -1014,7 +1111,11 @@ const Hitter = struct {
         if (box.flags.clamped) return;
         const in = h.inside(x, y, box.width, box.height);
         if (in and !box.flags.hidden and box.style.layout.pointer_events != .none) {
-            if (elementOf(box)) |n| h.node = n;
+            if (elementOf(box)) |n| {
+                h.node = n;
+                h.style = box.style;
+                h.on_text = false;
+            }
         }
         if (in) {
             if (box.scroll) |s| {
@@ -1096,7 +1197,11 @@ const Hitter = struct {
             const fx = cx + f.x;
             switch (f.kind) {
                 .box => if (h.x >= fx and h.x < fx + f.width and item.box.style.layout.pointer_events != .none) {
-                    if (elementOf(item.box)) |n| h.node = n;
+                    if (elementOf(item.box)) |n| {
+                        h.node = n;
+                        h.style = item.box.style;
+                        h.on_text = false;
+                    }
                 },
                 .atomic => {
                     const b = item.box;
@@ -1111,6 +1216,11 @@ const Hitter = struct {
                     if (item.box.style.layout.pointer_events == .none) continue;
                     if (h.x >= fx and h.x < fx + f.width) {
                         in = f;
+                        // On the text where the point is on its line.
+                        if (h.y >= cy + ln.top and h.y < cy + ln.top + ln.height and !item.box.flags.hidden) {
+                            h.style = item.box.style;
+                            h.on_text = true;
+                        }
                         break;
                     }
                     if (h.x >= fx + f.width) {

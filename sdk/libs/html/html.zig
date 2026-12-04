@@ -44,6 +44,7 @@ pub const HTML_VERSION = 1;
 
 const utility = @import("../utility/utility.zig");
 const css = @import("../css/css.zig");
+const graphics = @import("../graphics/graphics.zig");
 
 // --- what a node is ----------------------------------------------------------
 
@@ -505,6 +506,11 @@ pub const Hit = extern struct {
     /// What of the page the point is on (`HTMLHP_*`): its content, or a
     /// scroll bar of `scroller` - its track or its thumb. Since 1.2.
     part: u32 = HTMLHP_CONTENT,
+    /// The pointer the point asks for: its `cursor`, a `css.Cursor`, with
+    /// `auto` worked out - `text` over text that may be marked and in a
+    /// field that is typed into, `default` elsewhere -; `default` over a
+    /// scroll bar. Since 1.6.
+    cursor: u32 = @intFromEnum(css.Cursor.default),
 };
 
 /// `Hit.part`: the page's content.
@@ -655,3 +661,24 @@ pub const HTMLKEYF_SHIFT: u32 = 1 << 24;
 pub const HTMLKEYF_CONTROL: u32 = 1 << 25;
 /// Alt held: a character typed with it types nothing.
 pub const HTMLKEYF_ALT: u32 = 1 << 26;
+
+/// Where to scroll (`ScrollTarget`, `RevealNode`), which the program
+/// then does - with `ScrollNode`, at once or a little at a time. Since
+/// 1.6.
+pub const ScrollTo = extern struct {
+    /// The element whose box scrolls; null for the viewport.
+    node: ?*const Node = null,
+    /// Where to scroll it to, in pixels, as `ScrollNode` takes it.
+    x: i32 = 0,
+    y: i32 = 0,
+    /// `HTMLSCROLLF_*`.
+    flags: u32 = 0,
+    /// `RevealNode`: where the boxes inside the viewport that it
+    /// scrolled already changed what is drawn, in pixels; empty for
+    /// none.
+    damage: graphics.Rect = .{},
+};
+
+/// `ScrollTo.flags`: its `scroll-behavior` is `smooth`: the program
+/// moves it there a little at a time.
+pub const HTMLSCROLLF_SMOOTH: u32 = 1 << 0;

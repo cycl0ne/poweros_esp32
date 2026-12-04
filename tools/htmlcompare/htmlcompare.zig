@@ -1038,7 +1038,10 @@ fn pixels(v: i32) i32 {
 }
 
 /// The page's display list drawn as `DrawPage` draws it.
-fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *const effects.Store, view: [2]i32) void {
+fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *const effects.Store, view: [2]i32, marks: [2][]const page_mod.Mark) void {
+    // The runs marked, as DrawPage draws them: a fragment's text found,
+    // then what is marked over it.
+    var mark_at = [2]usize{ 0, 0 };
     base.depth = 0;
     base.beyond = 0;
     base.clip = .{ 0, 0, @intCast(base.width), @intCast(base.height) };
@@ -1064,7 +1067,7 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
     // The viewport scrolled to `view`: the page drawn moved up and to
     // the left by it, what is fixed to the viewport not.
     var shifts = paint.Shifts{ .viewport = .{ view[0], view[1], @as(i32, @intCast(base.width)) * unit, @as(i32, @intCast(base.height)) * unit } };
-    for (items) |item_in| {
+    for (items, 0..) |item_in, index| {
         if (shifts.take(&item_in)) continue;
         if (hidden > 0) {
             if (item_in.kind == .group) hidden += 1;
@@ -1093,8 +1096,53 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
             .text => {
                 const handle = item.font orelse continue;
                 // A run read from right to left from its right end.
-                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl, null);
+                const at_x = if (item.rtl) right else left;
+                // The runs of it marked, as DrawPage draws them: in their
+                // marks' ink alone, the rest in its own colour between
+                // them, as far up and down as its glyphs reach.
+                var spans: [16]page_mod.Mark = undefined;
+                var count: usize = 0;
+                for (marks, &mark_at) |list, *at| {
+                    while (at.* < list.len and list[at.*].index < index) at.* += 1;
+                    while (at.* < list.len and list[at.*].index == index) : (at.* += 1) {
+                        if (count == spans.len) continue;
+                        spans[count] = list[at.*];
+                        count += 1;
+                    }
+                }
+                if (count == 0) {
+                    fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, null);
+                    continue;
+                }
+                const far = 1 << 28;
+                var order: [16]u8 = undefined;
+                for (0..count) |i| order[i] = @intCast(i);
+                std.mem.sort(u8, order[0..count], spans[0..count], struct {
+                    fn less(all: []const page_mod.Mark, a: u8, b: u8) bool {
+                        return all[a].x0 < all[b].x0;
+                    }
+                }.less);
+                var from: i32 = -far;
+                for (0..count + 1) |k| {
+                    const x0: i32 = if (k == count) far else pixels(item.x + spans[order[k]].x0);
+                    if (x0 > from) {
+                        r.pushClip(from, -far, x0, far);
+                        fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, null);
+                        r.popClip();
+                    }
+                    if (k < count) from = @max(from, pixels(item.x + spans[order[k]].x1));
+                }
+                for (spans[0..count]) |m| {
+                    const x0 = pixels(item.x + m.x0);
+                    const x1 = pixels(item.x + m.x1);
+                    if (x1 <= x0) continue;
+                    r.fillRect(x0, top, x1, bottom, m.ground);
+                    r.pushClip(x0, -far, x1, far);
+                    fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, at_x, pixels(item.baseline), m.ink, item.spacing, item.rtl, null);
+                    r.popClip();
+                }
             },
+
             .stroke => {
                 const handle = item.font orelse continue;
                 fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl, item.stroke);
@@ -1710,7 +1758,7 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
     try marksOf(doc).scrolls.apply(doc, page);
     if (ctx.act) |list| try act(doc, page, list);
     @memset(r.pens, 0xFFFFFFFF);
-    drawList(r, &ctx.fonts, page.display.items(), &page.fx, page.view);
+    drawList(r, &ctx.fonts, page.display.items(), &page.fx, page.view, .{ page.target_marks.items(), page.marks.items() });
     if (ctx.boxes) {
         if (page.root) |root| dumpBox(root, root.x, root.y, 0);
     }
@@ -2438,6 +2486,9 @@ const Scrolls = struct {
     count: usize = 0,
     names: [4][2][]const u8 = undefined,
     name_count: usize = 0,
+    /// A fragment's text directives the page is shown at
+    /// (`location.hash = "#:~:text=..."`): found, marked and scrolled to.
+    fragment: ?[]const u8 = null,
 
     /// Whether `text` does nothing but scroll: its steps added where it
     /// does, none where it does not.
@@ -2498,6 +2549,16 @@ const Scrolls = struct {
             const id = s.target(st[eq + 1 ..], written) orelse return false;
             s.names[s.name_count] = .{ Calls.nameIn(written, name), id };
             s.name_count += 1;
+            return true;
+        }
+        for ([_][]const u8{ "window.location.hash=", "document.location.hash=", "location.hash=" }) |property| {
+            if (!mem.startsWith(u8, st, property)) continue;
+            const q = mem.indexOfAny(u8, written, "\"'") orelse return false;
+            const close = mem.lastIndexOfScalar(u8, written, written[q]) orelse return false;
+            if (close <= q) return false;
+            const value = written[q + 1 .. close];
+            if (mem.indexOf(u8, value, ":~:") == null) return false;
+            s.fragment = value;
             return true;
         }
         if (s.count == s.steps.len) return false;
@@ -2565,6 +2626,14 @@ const Scrolls = struct {
             const x = if (step.x) |v| @as(i32, @intFromFloat(@round(v * unit))) else now.x;
             const y = if (step.y) |v| @as(i32, @intFromFloat(@round(v * unit))) else now.y;
             _ = try page.scrollNode(node, x, y);
+        }
+        if (s.fragment) |f| {
+            const found = try page.targetText(f);
+            // Its middle to the viewport's, as a browser scrolls to it.
+            if (found.first) |r| {
+                const v = page.viewportRect();
+                _ = try page.scrollNode(null, page.view[0], r.y + @divTrunc(r.height, 2) - @divTrunc(v[3], 2));
+            }
         }
     }
 };

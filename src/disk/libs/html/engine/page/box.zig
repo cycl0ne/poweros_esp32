@@ -300,6 +300,10 @@ pub const Box = struct {
     /// of the nearest element above it that has one; null for the
     /// system's.
     selection: ?*const css.Style = null,
+    /// Text's colours where a fragment's text found is marked
+    /// (`TargetText`): the `::target-text` of the nearest element above
+    /// it that has one; null for the system's `Mark` and `MarkText`.
+    target_text: ?*const css.Style = null,
     /// A list item's marker, an inline box of its text, outside the
     /// children: laid out beside the item's first line, or as the first
     /// of its inline content where it is inside.

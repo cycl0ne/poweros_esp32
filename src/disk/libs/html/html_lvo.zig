@@ -45,6 +45,9 @@ const PageKey = @import("page/pagekey.zig").PageKey;
 const FormSubmission = @import("page/formsubmission.zig").FormSubmission;
 const FieldValue = @import("page/fieldvalue.zig").FieldValue;
 const SetFieldValue = @import("page/setfieldvalue.zig").SetFieldValue;
+const TargetText = @import("page/targettext.zig").TargetText;
+const ScrollTarget = @import("page/scrolltarget.zig").ScrollTarget;
+const RevealNode = @import("page/revealnode.zig").RevealNode;
 
 /// html.library's interface, as the SDK generates it from
 /// sdk/fd/html_lib.fd.
@@ -100,6 +103,9 @@ const contract_files = [_][]const u8{
     @embedFile("page/formsubmission.zig"),
     @embedFile("page/fieldvalue.zig"),
     @embedFile("page/setfieldvalue.zig"),
+    @embedFile("page/targettext.zig"),
+    @embedFile("page/scrolltarget.zig"),
+    @embedFile("page/revealnode.zig"),
 };
 
 fn lvoParseHTMLTagList(base: *HTMLBase, bytes: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*html.Document {
@@ -201,6 +207,18 @@ fn lvoSetFieldValue(base: *HTMLBase, page: *html.Page, node: *const html.Node, v
     return SetFieldValue(base, page, node, value, damage);
 }
 
+fn lvoTargetText(base: *HTMLBase, page: *html.Page, directives: ?[*:0]const u8, box: *graphics.Rect, damage: *graphics.Rect) callconv(.c) u32 {
+    return TargetText(base, page, directives, box, damage);
+}
+
+fn lvoScrollTarget(base: *HTMLBase, page: *html.Page, x: i32, y: i32, dx: i32, dy: i32, to: *html.ScrollTo) callconv(.c) bool {
+    return ScrollTarget(base, page, x, y, dx, dy, to);
+}
+
+fn lvoRevealNode(base: *HTMLBase, page: *html.Page, node: *const html.Node, to: *html.ScrollTo) callconv(.c) bool {
+    return RevealNode(base, page, node, to);
+}
+
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
 pub const vectors = [_]*const anyopaque{
@@ -239,6 +257,9 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoFormSubmission),
     vec(lvoFieldValue),
     vec(lvoSetFieldValue),
+    vec(lvoTargetText),
+    vec(lvoScrollTarget),
+    vec(lvoRevealNode),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

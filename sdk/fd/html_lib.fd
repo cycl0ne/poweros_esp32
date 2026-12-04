@@ -80,3 +80,9 @@ bool FormSubmission(*html.Page page, *html.Submission submission)
 usize FieldValue(*html.Page page, *const html.Node node, ?[*]u8 buffer, usize size)
 /// A field's value set by the program - a file field's files, a line each -, the page laid out again; false for an element that is no field.
 bool SetFieldValue(*html.Page page, *const html.Node node, [*:0]const u8 value, *graphics.Rect damage)
+/// The text a URL's text directives name (`#:~:text=`, what follows `:~:`) found on the page and marked ::target-text, in place of what was; null marks nothing. How many were found; where the first is into `box`, what must be drawn again into `damage`.
+u32 TargetText(*html.Page page, ?[*:0]const u8 directives, *graphics.Rect box, *graphics.Rect damage)
+/// What a wheel or a key scrolling by (dx, dy) at (x, y) scrolls - up its chain as overscroll-behavior lets it, snapped as scroll-snap-type says, smooth or not -, and where to, into `to`; false where nothing may be scrolled that way.
+bool ScrollTarget(*html.Page page, i32 x, i32 y, i32 dx, i32 dy, *html.ScrollTo to)
+/// Where to scroll to show an element, with its scroll-margin, its scrollers' scroll-padding and the snap: the boxes inside the viewport scrolled there now, the viewport's place into `to`; false where it makes no box.
+bool RevealNode(*html.Page page, *const html.Node node, *html.ScrollTo to)

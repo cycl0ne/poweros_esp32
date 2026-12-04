@@ -48,6 +48,9 @@ pub const LVO = struct {
     pub const FormSubmission = libraries.lvo(32);
     pub const FieldValue = libraries.lvo(33);
     pub const SetFieldValue = libraries.lvo(34);
+    pub const TargetText = libraries.lvo(35);
+    pub const ScrollTarget = libraries.lvo(36);
+    pub const RevealNode = libraries.lvo(37);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -84,6 +87,9 @@ pub const Fn = struct {
     pub const FormSubmission = *const fn (*HTMLBase, *html.Page, *html.Submission) callconv(.c) bool;
     pub const FieldValue = *const fn (*HTMLBase, *html.Page, *const html.Node, ?[*]u8, usize) callconv(.c) usize;
     pub const SetFieldValue = *const fn (*HTMLBase, *html.Page, *const html.Node, [*:0]const u8, *graphics.Rect) callconv(.c) bool;
+    pub const TargetText = *const fn (*HTMLBase, *html.Page, ?[*:0]const u8, *graphics.Rect, *graphics.Rect) callconv(.c) u32;
+    pub const ScrollTarget = *const fn (*HTMLBase, *html.Page, i32, i32, i32, i32, *html.ScrollTo) callconv(.c) bool;
+    pub const RevealNode = *const fn (*HTMLBase, *html.Page, *const html.Node, *html.ScrollTo) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -247,5 +253,20 @@ pub const HTMLBase = opaque {
     /// A field's value set by the program - a file field's files, a line each -, the page laid out again; false for an element that is no field.
     pub fn SetFieldValue(self: *HTMLBase, page: *html.Page, node: *const html.Node, value: [*:0]const u8, damage: *graphics.Rect) bool {
         return libraries.call(self, LVO.SetFieldValue, Fn.SetFieldValue, .{ page, node, value, damage });
+    }
+
+    /// The text a URL's text directives name (`#:~:text=`, what follows `:~:`) found on the page and marked ::target-text, in place of what was; null marks nothing. How many were found; where the first is into `box`, what must be drawn again into `damage`.
+    pub fn TargetText(self: *HTMLBase, page: *html.Page, directives: ?[*:0]const u8, box: *graphics.Rect, damage: *graphics.Rect) u32 {
+        return libraries.call(self, LVO.TargetText, Fn.TargetText, .{ page, directives, box, damage });
+    }
+
+    /// What a wheel or a key scrolling by (dx, dy) at (x, y) scrolls - up its chain as overscroll-behavior lets it, snapped as scroll-snap-type says, smooth or not -, and where to, into `to`; false where nothing may be scrolled that way.
+    pub fn ScrollTarget(self: *HTMLBase, page: *html.Page, x: i32, y: i32, dx: i32, dy: i32, to: *html.ScrollTo) bool {
+        return libraries.call(self, LVO.ScrollTarget, Fn.ScrollTarget, .{ page, x, y, dx, dy, to });
+    }
+
+    /// Where to scroll to show an element, with its scroll-margin, its scrollers' scroll-padding and the snap: the boxes inside the viewport scrolled there now, the viewport's place into `to`; false where it makes no box.
+    pub fn RevealNode(self: *HTMLBase, page: *html.Page, node: *const html.Node, to: *html.ScrollTo) bool {
+        return libraries.call(self, LVO.RevealNode, Fn.RevealNode, .{ page, node, to });
     }
 };

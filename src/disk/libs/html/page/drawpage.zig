@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! DrawPage: a part of a page drawn.
 
+const std = @import("std");
 const sdk = @import("sdk");
 const html = sdk.html;
 const graphics = sdk.graphics;
@@ -231,9 +232,10 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
     var depth: usize = 0;
     var beyond: usize = 0;
     var current = within;
-    // The marked runs, in the list's order (`MarkPage`).
-    const marks = h.page.marks.items();
-    var mark_at: usize = 0;
+    // The marked runs, in the list's order: a fragment's text found
+    // (`TargetText`), and over it what is marked (`MarkPage`).
+    const mark_lists = [2][]const engine.page.Mark{ h.page.target_marks.items(), h.page.marks.items() };
+    var mark_at = [2]usize{ 0, 0 };
     // How far what is drawn is moved: by the boxes that scroll it, the
     // viewport for what is `fixed` to it, a box `sticky`.
     const vp = h.page.viewport orelse [2]u32{ 0, 0 };
@@ -355,39 +357,59 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
                 // A run read from right to left is drawn from its right
                 // end (graphics.library 0.61).
                 const point = ox + (if (item.rtl) right else left);
-                gb.Move(to, point, oy + pixels(item.baseline));
-                gb.Text(to, item.text.ptr, @intCast(item.text.len));
-                // Marked: its ground over it, and the text again in its
-                // ink, there and nowhere else.
-                while (mark_at < marks.len and marks[mark_at].index < index) mark_at += 1;
-                if (mark_at < marks.len and marks[mark_at].index == index) {
-                    const m = marks[mark_at];
-                    const r = graphics.Rect{
-                        .min_x = @max(current.min_x, ox + pixels(item.x + m.x0)),
-                        .min_y = @max(current.min_y, oy + top),
-                        .max_x = @min(current.max_x, ox + pixels(item.x + m.x1)),
-                        .max_y = @min(current.max_y, oy + bottom),
-                    };
-                    if (r.max_x > r.min_x and r.max_y > r.min_y) {
-                        if (m.ground >> 24 != 0) {
-                            const see_through = !graphics.penIsOpaque(m.ground);
-                            gb.SetRPAttrs(to, &[_]utility.TagItem{
-                                .{ .tag = graphics.RPTAG_APen, .data = m.ground },
-                                .{ .tag = graphics.RPTAG_DrMd, .data = if (see_through) graphics.DRMD_JAM1 | graphics.DRMD_BLEND else graphics.DRMD_JAM1 },
-                                .{},
-                            });
-                            gb.RectFill(to, &r);
-                            if (see_through) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
-                        }
+                const baseline = oy + pixels(item.baseline);
+                // The runs of it marked: a fragment's text found
+                // (`TargetText`), and over it what is marked (`MarkPage`).
+                var spans: [most_spans]engine.page.Mark = undefined;
+                var count: usize = 0;
+                for (mark_lists, &mark_at) |marks, *at| {
+                    while (at.* < marks.len and marks[at.*].index < index) at.* += 1;
+                    while (at.* < marks.len and marks[at.*].index == index) : (at.* += 1) {
+                        if (count == spans.len) continue;
+                        spans[count] = marks[at.*];
+                        count += 1;
+                    }
+                }
+                if (count == 0) {
+                    gb.Move(to, point, baseline);
+                    gb.Text(to, item.text.ptr, @intCast(item.text.len));
+                    continue;
+                }
+                // Marked text is drawn in its mark's ink alone: the rest
+                // in its own colour between the marks, as far up and down
+                // as its glyphs reach.
+                var order: [most_spans]u8 = undefined;
+                for (0..count) |i| order[i] = @intCast(i);
+                std.mem.sort(u8, order[0..count], spans[0..count], struct {
+                    fn less(all: []const engine.page.Mark, a: u8, b: u8) bool {
+                        return all[a].x0 < all[b].x0;
+                    }
+                }.less);
+                var from = current.min_x;
+                for (order[0..count]) |i| {
+                    const x0 = ox + pixels(item.x + spans[i].x0);
+                    clippedText(gb, to, .{ .min_x = from, .min_y = current.min_y, .max_x = @min(current.max_x, x0), .max_y = current.max_y }, &current, point, baseline, item.text);
+                    from = @max(from, ox + pixels(item.x + spans[i].x1));
+                }
+                clippedText(gb, to, .{ .min_x = from, .min_y = current.min_y, .max_x = current.max_x, .max_y = current.max_y }, &current, point, baseline, item.text);
+                // Each mark: its ground, and the text again in its ink.
+                for (spans[0..count]) |m| {
+                    const x0 = @max(current.min_x, ox + pixels(item.x + m.x0));
+                    const x1 = @min(current.max_x, ox + pixels(item.x + m.x1));
+                    if (x1 <= x0) continue;
+                    const ground = graphics.Rect{ .min_x = x0, .min_y = @max(current.min_y, oy + top), .max_x = x1, .max_y = @min(current.max_y, oy + bottom) };
+                    if (m.ground >> 24 != 0 and ground.max_y > ground.min_y) {
+                        const see_through = !graphics.penIsOpaque(m.ground);
                         gb.SetRPAttrs(to, &[_]utility.TagItem{
-                            .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&r) },
-                            .{ .tag = graphics.RPTAG_APen, .data = m.ink },
+                            .{ .tag = graphics.RPTAG_APen, .data = m.ground },
+                            .{ .tag = graphics.RPTAG_DrMd, .data = if (see_through) graphics.DRMD_JAM1 | graphics.DRMD_BLEND else graphics.DRMD_JAM1 },
                             .{},
                         });
-                        gb.Move(to, point, oy + pixels(item.baseline));
-                        gb.Text(to, item.text.ptr, @intCast(item.text.len));
-                        gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&current) }, .{} });
+                        gb.RectFill(to, &ground);
+                        if (see_through) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
                     }
+                    gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_APen, .data = m.ink }, .{} });
+                    clippedText(gb, to, .{ .min_x = x0, .min_y = current.min_y, .max_x = x1, .max_y = current.max_y }, &current, point, baseline, item.text);
                 }
             },
             // Since 1.4: a text's glyphs outlined, on graphics.library
@@ -697,6 +719,19 @@ pub fn DrawPage(hb: *HTMLBase, page: *html.Page, rp: *graphics.RastPort, x: i32,
 
 /// How deep the clips of a page's boxes are kept in each other.
 const most_clips = 64;
+
+/// The most marks a run of text is drawn with; more are left out.
+const most_spans = 16;
+
+/// A run of text drawn at (`x`, `baseline`) within `clip` only, in the
+/// pen set; the clip `current` again after.
+fn clippedText(gb: anytype, to: anytype, clip: graphics.Rect, current: *const graphics.Rect, x: i32, baseline: i32, text: []const u8) void {
+    if (clip.max_x <= clip.min_x or clip.max_y <= clip.min_y) return;
+    gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&clip) }, .{} });
+    gb.Move(to, x, baseline);
+    gb.Text(to, text.ptr, @intCast(text.len));
+    gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(current) }, .{} });
+}
 
 /// How deep groups are drawn in each other, and the most pixels a
 /// group's layer has.

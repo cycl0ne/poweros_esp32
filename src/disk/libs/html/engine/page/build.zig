@@ -139,8 +139,10 @@ const Open = struct {
     /// was entered.
     continues: bool = false,
     /// The `::selection` its text is marked in: its own where a rule
-    /// names one, else the one of the element it is in.
+    /// names one, else the one of the element it is in; its
+    /// `::target-text` likewise.
     selection: ?*const css.Style = null,
+    target_text: ?*const css.Style = null,
     /// It has rules for `::first-line`, for `::first-letter`.
     own_line: bool = false,
     own_letter: bool = false,
@@ -539,6 +541,8 @@ pub const Builder = struct {
         // names `::selection` for it.
         opened.selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style) orelse
             if (parent) |p| p.selection else null;
+        opened.target_text = s.vtable.styleOver(s.context, b.cascade, .target_text, 0, style) orelse
+            if (parent) |p| p.target_text else null;
         if (made != null and isContainer(made.?)) {
             try b.firstsOf(&opened, made.?);
         } else if (made == null or made.?.kind == .@"inline") {
@@ -776,6 +780,7 @@ pub const Builder = struct {
         letter.flags.anonymous = true;
         letter.pseudo = run.pseudo;
         letter.selection = run.selection;
+        letter.target_text = run.target_text;
         letter.text = run.text[0..end];
         letter.text_from = run.text_from;
         box.append(letter);
@@ -1030,6 +1035,7 @@ pub const Builder = struct {
         box.flags.anonymous = true;
         box.text = node.text.?[0..node.length];
         box.selection = top.selection;
+        box.target_text = top.target_text;
         const line = b.lineOfParent();
         box.line = line;
         try b.addRun(top.into, box, line orelse top.style);

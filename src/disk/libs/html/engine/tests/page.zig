@@ -2914,3 +2914,148 @@ test "a select's list: opened by a press under the select and as wide, :open mat
     try testing.expect(laid.page.forms.picker == null);
     try testing.expect(laid.page.user.focus == null);
 }
+
+test "the pointer a point asks for: text over text and in a text field, a link's pointer, a box's own, default elsewhere and with user-select none" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 16px/20px monospace } p { margin: 0 } input { margin: 0 }</style>
+        \\<p>text</p><p><a href=x>link</a></p><input><div style="cursor: wait; height: 20px"></div><p style="user-select: none">none</p><div style="height: 20px"></div>
+    , 400, 300);
+    defer laid.deinit();
+    const at = struct {
+        fn of(l: *Laid, x: i32, y: i32) css.Cursor {
+            return @enumFromInt(l.page.hit(x * 64, y * 64).?.cursor);
+        }
+    }.of;
+    try testing.expectEqual(css.Cursor.text, at(&laid, 5, 10));
+    // Past the text, on its line: none.
+    try testing.expectEqual(css.Cursor.default, at(&laid, 200, 10));
+    try testing.expectEqual(css.Cursor.pointer, at(&laid, 5, 30));
+    try testing.expectEqual(css.Cursor.wait, at(&laid, 5, 70));
+    try testing.expectEqual(css.Cursor.default, at(&laid, 5, 90));
+    try testing.expectEqual(css.Cursor.default, at(&laid, 5, 110));
+}
+
+test "scrolling: a wheel over the viewport snapped to the next snap area, by proximity only near one; a box's scroll kept to it by overscroll-behavior or carried on to the viewport" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>html { scroll-snap-type: y mandatory } body { margin: 0 } .s { height: 300px; scroll-snap-align: start }</style>
+        \\<div class=s></div><div class=s></div><div class=s></div>
+    , 400, 300);
+    defer laid.deinit();
+    var t = (try laid.page.scrollTarget(10 * 64, 10 * 64, 0, 100 * 64)).?;
+    try testing.expect(t.node == null and t.y == 300 * 64 and !t.smooth);
+    _ = try laid.page.scrollNode(null, 0, 300 * 64);
+    t = (try laid.page.scrollTarget(10 * 64, 310 * 64, 0, -50 * 64)).?;
+    try testing.expectEqual(@as(i32, 0), t.y);
+
+    var near: Laid = undefined;
+    try near.init(
+        \\<!DOCTYPE html><style>html { scroll-snap-type: y proximity; scroll-behavior: smooth } body { margin: 0 } .s { height: 300px; scroll-snap-align: start }</style>
+        \\<div class=s></div><div class=s></div><div class=s></div>
+    , 400, 300);
+    defer near.deinit();
+    t = (try near.page.scrollTarget(10 * 64, 10 * 64, 0, 50 * 64)).?;
+    try testing.expect(t.y == 50 * 64 and t.smooth);
+    t = (try near.page.scrollTarget(10 * 64, 10 * 64, 0, 250 * 64)).?;
+    try testing.expectEqual(@as(i32, 300 * 64), t.y);
+
+    var boxes: Laid = undefined;
+    try boxes.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .b { height: 100px; overflow: auto } .b div { height: 300px }</style>
+        \\<div id=kept class=b style="overscroll-behavior-y: contain"><div></div></div><div id=on class=b><div></div></div><div style="height: 1000px"></div>
+    , 400, 300);
+    defer boxes.deinit();
+    const kept = tree.findId(boxes.doc.public.node, "kept").?;
+    const on = tree.findId(boxes.doc.public.node, "on").?;
+    t = (try boxes.page.scrollTarget(10 * 64, 10 * 64, 0, 100 * 64)).?;
+    try testing.expect(t.node == kept and t.y == 100 * 64);
+    _ = try boxes.page.scrollNode(kept, 0, 200 * 64);
+    try testing.expect((try boxes.page.scrollTarget(10 * 64, 10 * 64, 0, 100 * 64)) == null);
+    _ = try boxes.page.scrollNode(on, 0, 200 * 64);
+    t = (try boxes.page.scrollTarget(10 * 64, 110 * 64, 0, 100 * 64)).?;
+    try testing.expect(t.node == null and t.y == 100 * 64);
+}
+
+test "scrolling: an element shown - the box that scrolls it scrolled to it with its scroll-margin and the box's scroll-padding, the viewport's place given back" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } #box { height: 100px; overflow: auto; scroll-padding-top: 10px } p { margin: 0; height: 20px; scroll-margin-top: 5px }</style>
+        \\<div style="height: 50px"></div><div id=box><div style="height: 250px"></div><p id=t>t</p><div style="height: 300px"></div></div><div style="height: 1000px"></div>
+    , 400, 300);
+    defer laid.deinit();
+    const t = (try laid.page.reveal(tree.findId(laid.doc.public.node, "t").?)).?;
+    const box = laid.page.nodeScroll(tree.findId(laid.doc.public.node, "box").?).?;
+    try testing.expectEqual(@as(i32, 235 * 64), box.y);
+    // Its box's start at the viewport's top, less its margin: 50 + 10.
+    try testing.expect(t.node == null);
+    try testing.expectEqual(@as(i32, 60 * 64), t.y);
+}
+
+test "a fragment's text found: text directives read and searched as the page reads, by words, with a prefix, an end and a suffix, and marked in ::target-text's colours" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 16px/20px monospace } p { margin: 0 } em::target-text { color: lime; background-color: green }</style>
+        \\<p id=a>The quick  brown fox</p><p id=b>jumps over the <em>lazy</em> dog</p><p id=c>a foxhole, the fox</p><p id=d>THE END</p>
+    , 400, 300);
+    defer laid.deinit();
+    const root = laid.doc.public.node;
+    const text = struct {
+        fn of(id: []const u8, r: *const tree.Node) *const tree.Node {
+            return tree.findId(r, id).?.first.?;
+        }
+    }.of;
+    // Words: "fox" in a, not "foxhole"; white space collapsed.
+    var found = try laid.page.targetText("text=quick%20brown");
+    try testing.expectEqual(@as(usize, 1), found.count);
+    try testing.expect(found.first != null and found.damage != null);
+    var r = laid.page.targets.items()[0];
+    try testing.expect(r[0].node == text("a", root) and r[0].offset == 4);
+    try testing.expect(r[1].node == text("a", root) and r[1].offset == 16);
+    // A prefix across a block's end; the fox after "the" in c.
+    found = try laid.page.targetText(":~:text=foxhole%2C%20the-,fox");
+    r = laid.page.targets.items()[0];
+    try testing.expect(r[0].node == text("c", root) and r[0].offset == 15);
+    // An end, past an element, case not told apart; a suffix in the
+    // next block, not one further.
+    try testing.expectEqual(@as(usize, 0), (try laid.page.targetText("text=jumps,dog,-the%20end")).count);
+    found = try laid.page.targetText("#:~:text=jumps,DOG,-a%20foxhole");
+    try testing.expectEqual(@as(usize, 1), found.count);
+    r = laid.page.targets.items()[0];
+    try testing.expect(r[0].node == text("b", root) and r[0].offset == 0);
+    const dog = tree.findId(root, "b").?.last.?;
+    try testing.expect(r[1].node == dog and r[1].offset == 4);
+    // Two, one not there, another kind passed by; the marks in the
+    // colours of each run's element.
+    found = try laid.page.targetText("text=lazy&text=nothing&other=x&text=over");
+    try testing.expectEqual(@as(usize, 2), found.count);
+    var lime = false;
+    var system = false;
+    for (laid.page.target_marks.items()) |m| {
+        if (m.ink == 0xFF00FF00 and m.ground == 0xFF008000) lime = true;
+        if (m.ground != 0xFF008000) system = true;
+    }
+    try testing.expect(lime and system);
+    // Kept as the page is laid out again; gone for null.
+    try laid.page.layOut(400, 300);
+    try testing.expectEqual(@as(usize, 2), laid.page.target_marks.len);
+    found = try laid.page.targetText(null);
+    try testing.expect(found.count == 0 and found.damage != null and laid.page.target_marks.len == 0);
+    // Not a directive: none.
+    try testing.expectEqual(@as(usize, 0), (try laid.page.targetText("text=-,fox")).count);
+    try testing.expectEqual(@as(usize, 0), (try laid.page.targetText("text=fo")).count);
+}
+
+test "scrolling: a box that snaps put at a snap position as the page is laid out - mandatory to the nearest, by proximity only near one" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .s { height: 100px; overflow: hidden } .s > div { height: 100px } .a { scroll-snap-align: start }</style>
+        \\<div id=m class=s style="scroll-snap-type: y mandatory"><div style="height: 30px"></div><div class=a></div><div class=a></div></div>
+        \\<div id=p class=s style="scroll-snap-type: y proximity"><div style="height: 70px"></div><div class=a></div><div></div></div>
+    , 400, 300);
+    defer laid.deinit();
+    const root = laid.doc.public.node;
+    try testing.expectEqual(@as(i32, 30 * 64), laid.page.nodeScroll(tree.findId(root, "m").?).?.y);
+    // 70 pixels off: more than a third of 100.
+    try testing.expectEqual(@as(i32, 0), laid.page.nodeScroll(tree.findId(root, "p").?).?.y);
+}
