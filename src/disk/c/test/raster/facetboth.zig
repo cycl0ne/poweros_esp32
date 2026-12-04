@@ -295,7 +295,11 @@
 //! restrict and volatile cases (since 1.132) are "shipped readonly"'s
 //! triangles, a place read at one address twice between stores to the
 //! computed buffer: the V3D reads a restrict buffer the program does not
-//! write through unifa, once, and a volatile one twice (facet 1.286).
+//! write through unifa, once, and a volatile one twice (facet 1.286). The
+//! precise case (since 1.133) is glslc's `precise`, sums and products
+//! decorated NoContraction, which the V3D computes as they are written,
+//! where Mesa's inexact rules would have factored, cancelled and
+//! contracted them (facet 1.287).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -310,7 +314,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.132 (01.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.133 (03.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -5073,6 +5077,16 @@ fn hyperbolicOf(color: [4]f32) [4]f32 {
     return .{ s * 0.5 + h * 0.5, t, a * 0.5 + b * 0.5, d };
 }
 
+/// What `shipped_precise` computes, each sum and product as it is
+/// written (since 1.133).
+fn preciseOf(c: [4]f32) [4]f32 {
+    const factored = c[0] * c[1] + c[0] * c[2];
+    const cancelled = -c[1] + (c[1] + c[2]);
+    const twice = c[2] + (c[2] + c[3]);
+    const dotted = c[0] * c[2] + c[1] * c[1] + c[2] * c[0];
+    return .{ factored * 0.5, cancelled, twice * 0.25, dotted * 0.25 };
+}
+
 /// What `shipped_geometry` computes, GLSL's formulas of each (since
 /// 1.60).
 fn geometryOf(color: [4]f32) [4]f32 {
@@ -5738,6 +5752,8 @@ const shipped_entries = [_]shader.Entry{
     // (since 1.132).
     shader.computeGroup("shipped restrict", &shippedQualified, .{ 3, 1, 1 }, 0),
     shader.computeGroup("shipped volatile", &shippedQualified, .{ 3, 1, 1 }, 0),
+    // Sums and products decorated NoContraction (since 1.133).
+    shader.fragment("shipped precise", curveFragment(preciseOf), 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -6115,7 +6131,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_sampler_apart),        shader.Spirv.of(&shipped_sampler_apart_two), shader.Spirv.of(&shipped_sampler_apart_fetch), shader.Spirv.of(&shipped_image_atomics),
     shader.Spirv.of(&shipped_image_atomics_drawn),  shader.Spirv.of(&shipped_atomic_words),      shader.Spirv.of(&shipped_texels_atomic),       shader.Spirv.of(&shipped_centroid_vertex),
     shader.Spirv.of(&shipped_centroid),             shader.Spirv.of(&shipped_invariant_vertex),  shader.Spirv.of(&shipped_invariant_again),     shader.Spirv.of(&shipped_restrict),
-    shader.Spirv.of(&shipped_volatile),
+    shader.Spirv.of(&shipped_volatile),             shader.Spirv.of(&shipped_precise),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -13142,6 +13158,80 @@ const shipped_volatile = [_]u32{
     0x00000076, 0x00000024, 0x00050080, 0x00000006, 0x00000078, 0x00000076,
     0x00000077, 0x00060041, 0x00000037, 0x00000079, 0x0000002B, 0x0000001F,
     0x00000078, 0x0003003E, 0x00000079, 0x00000074, 0x000100FD, 0x00010038,
+};
+
+/// glslc's own output, at -O: "shipped precise", whose cores' half is
+/// `preciseOf`: a factor in common, an fneg that cancels, a value added to
+/// a sum of it and a dot product, each decorated NoContraction, which the
+/// V3D computes as written, the dot its first float's product first
+/// (facet 1.287; since 1.133).
+///
+/// ```glsl
+/// #version 450
+/// // FacetBoth's "shipped precise" (facet 1.287): sums and products of the
+/// // colour decorated NoContraction, which the V3D computes as written: a
+/// // factor in common, an fneg that cancels, a value added to a sum of it,
+/// // and a dot product, its first float's product first.
+/// layout(location = 0) in vec4 colour;
+/// layout(location = 0) out vec4 result;
+/// void main() {
+///     precise float factored = colour.x * colour.y + colour.x * colour.z;
+///     precise float cancelled = -colour.y + (colour.y + colour.z);
+///     precise float twice = colour.z + (colour.z + colour.w);
+///     precise float dotted = dot(colour.xyz, colour.zyx);
+///     result = vec4(factored * 0.5, cancelled, twice * 0.25, dotted * 0.25);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag precise.frag -o precise.spv   # 259 words
+/// spirv-val --target-env vulkan1.0 precise.spv   # no output, and 0
+/// ```
+const shipped_precise = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000043, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000B, 0x00000038, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00030047, 0x00000014, 0x0000002A, 0x00030047, 0x0000001A, 0x0000002A,
+    0x00030047, 0x0000001B, 0x0000002A, 0x00030047, 0x0000001F, 0x0000002A,
+    0x00030047, 0x00000024, 0x0000002A, 0x00030047, 0x00000025, 0x0000002A,
+    0x00030047, 0x0000002E, 0x0000002A, 0x00030047, 0x0000002F, 0x0000002A,
+    0x00030047, 0x00000036, 0x0000002A, 0x00040047, 0x00000038, 0x0000001E,
+    0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
+    0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000009, 0x00000006,
+    0x00000004, 0x00040020, 0x0000000A, 0x00000001, 0x00000009, 0x0004003B,
+    0x0000000A, 0x0000000B, 0x00000001, 0x00040015, 0x0000000C, 0x00000020,
+    0x00000000, 0x0004002B, 0x0000000C, 0x0000000D, 0x00000000, 0x00040020,
+    0x0000000E, 0x00000001, 0x00000006, 0x0004002B, 0x0000000C, 0x00000011,
+    0x00000001, 0x0004002B, 0x0000000C, 0x00000017, 0x00000002, 0x0004002B,
+    0x0000000C, 0x0000002B, 0x00000003, 0x00040017, 0x00000031, 0x00000006,
+    0x00000003, 0x00040020, 0x00000037, 0x00000003, 0x00000009, 0x0004003B,
+    0x00000037, 0x00000038, 0x00000003, 0x0004002B, 0x00000006, 0x0000003A,
+    0x3F000000, 0x0004002B, 0x00000006, 0x0000003E, 0x3E800000, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x00050041, 0x0000000E, 0x0000000F, 0x0000000B, 0x0000000D, 0x0004003D,
+    0x00000006, 0x00000010, 0x0000000F, 0x00050041, 0x0000000E, 0x00000012,
+    0x0000000B, 0x00000011, 0x0004003D, 0x00000006, 0x00000013, 0x00000012,
+    0x00050085, 0x00000006, 0x00000014, 0x00000010, 0x00000013, 0x00050041,
+    0x0000000E, 0x00000018, 0x0000000B, 0x00000017, 0x0004003D, 0x00000006,
+    0x00000019, 0x00000018, 0x00050085, 0x00000006, 0x0000001A, 0x00000010,
+    0x00000019, 0x00050081, 0x00000006, 0x0000001B, 0x00000014, 0x0000001A,
+    0x0004007F, 0x00000006, 0x0000001F, 0x00000013, 0x00050081, 0x00000006,
+    0x00000024, 0x00000013, 0x00000019, 0x00050081, 0x00000006, 0x00000025,
+    0x0000001F, 0x00000024, 0x00050041, 0x0000000E, 0x0000002C, 0x0000000B,
+    0x0000002B, 0x0004003D, 0x00000006, 0x0000002D, 0x0000002C, 0x00050081,
+    0x00000006, 0x0000002E, 0x00000019, 0x0000002D, 0x00050081, 0x00000006,
+    0x0000002F, 0x00000019, 0x0000002E, 0x0004003D, 0x00000009, 0x00000032,
+    0x0000000B, 0x0008004F, 0x00000031, 0x00000033, 0x00000032, 0x00000032,
+    0x00000000, 0x00000001, 0x00000002, 0x0008004F, 0x00000031, 0x00000035,
+    0x00000032, 0x00000032, 0x00000002, 0x00000001, 0x00000000, 0x00050094,
+    0x00000006, 0x00000036, 0x00000033, 0x00000035, 0x00050085, 0x00000006,
+    0x0000003B, 0x0000001B, 0x0000003A, 0x00050085, 0x00000006, 0x0000003F,
+    0x0000002F, 0x0000003E, 0x00050085, 0x00000006, 0x00000041, 0x00000036,
+    0x0000003E, 0x00070050, 0x00000009, 0x00000042, 0x0000003B, 0x00000025,
+    0x0000003F, 0x00000041, 0x0003003E, 0x00000038, 0x00000042, 0x000100FD,
+    0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -28090,6 +28180,9 @@ const cases = [_]Case{
     // through unifa once and twice since facet 1.286.
     .{ .name = "shipped compute: a restrict buffer read twice at one place", .run = Cases.shippedQualified(9) },
     .{ .name = "shipped compute: a volatile buffer read twice at one place", .run = Cases.shippedQualified(10) },
+    // 1.133: sums and products decorated NoContraction, which the V3D
+    // computes as written since facet 1.287.
+    .{ .name = "shipped precise: a factor, an fneg, a sum of a sum and a dot as written", .run = Cases.shipped("as it is", "shipped precise", false, clockwise_at) },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles

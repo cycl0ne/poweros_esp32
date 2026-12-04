@@ -4758,6 +4758,68 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - Volatile on scratch: facet's copy propagation still forwards a volatile store to a load of it, which Mesa's leaves be (nir_opt_copy_prop_vars.c:1128, :1263). No other invocation reaches that memory, so the value is the same. (*V3D-only*.)
   - Restrict telling two buffers' places apart for nir_opt_copy_prop_vars (nir_deref.c:679-684): facet forwards no store to a buffer. (*V3D-only*.)
 
+**Done in 1.287: NoContraction,** the decoration of an operation computed as it is written, which a Vulkan 1.0 module may hold and the V3D's profile refused (*facet-wide*: whatever the device). glslang gives it to each operation of a `precise` value, and to each operation that value is computed of.
+- **vtn** makes the builder nir_fp_exact for an ALU instruction or a GLSL.std.450 one whose result is decorated NoContraction (vtn_handle_fp_fast_math, vtn_alu.c:474-487, called at :772 and vtn_glsl450.c:632). Each NIR instruction it builds of it is then exact.
+  - It warns of a member's NoContraction and ignores it (spirv_to_nir.c:1705-1710), and so of a variable's or a type's (vtn_variables.c:1481-1485; spirv_to_nir.c:1920-1924).
+  - In compile.zig a step has two bits: `exact`, and of a sub `exact_negation`. A sub is vtn's fadd(a, fneg(b)), two NIR instructions, each exact or not.
+- **The rules.** nir_algebraic gives `~` and `(contract)` to every node of a pattern (nir_algebraic.py:396, :414-421, :489-495), and nir_search matches neither of an exact instruction (nir_search.c:332-335).
+  - So the rules that factor (nir_opt_algebraic.py:246), cancel (:271-272) and contract (:275) leave an exact operation be, whichever of the pattern's operations it is.
+  - What a rule builds is exact where anything it matched was (nir_search.c:423): an fneg the rule keeps stays as exact as it was.
+  - The `nsz` and `nnan` rules, which exactness does not refuse, still apply: x + -x is 0 (:267), x * 0.0 is 0 (:277).
+- **nir_opt_cse** keeps the first of two equal instructions, exact where either was (nir_instr_set.c:859-864).
+  - Two subs of other first operands share one fneg of their second in NIR, which a sub here has of its own. `Order.negationsShared` makes each fneg as exact as the first of its float that dominates it, and that one as each it dominates.
+- **nir_lower_alu_to_scalar** gives each float the vector's exactness (nir_lower_alu_width.c:113).
+- **The lowerings.**
+  - An exact fdot is summed from its first float, an inexact one from its last (lower_fdot's reverse_order, nir_lower_alu_width.c:167).
+  - An exact flrp is x(1 - t) + yt (replace_with_strict, nir_lower_flrp.c:96-118, :383-390).
+  - An exact normalize keeps its two frcps. nir_fast_normalize is fdiv(v, fsqrt(fdot(v, v))) (nir_builtin_builder.h:194-197), lowered to v times frcp(frcp(frsq(d))) (nir_opt_algebraic.py:1918, :1921), and :1919, frcp of an frcp, is `contract`.
+- **Fixed on the way.** :1919 had no port: the walk made an inexact normalize v times frsq(d) itself, and 1.0 / (1.0 / x) kept both frcps. The rule is `Order.floatRule`'s now, and a normalize is built in Mesa's shape for it to fold.
+- **The references,** 16, each through spirv-val. Each is a fragment program of `precise` values, at -O, or -O0 where spirv-opt would merge what the test needs apart:
+  - glslc_precise_factor, glslc_precise_cancel and glslc_precise_twice: x * y + x * z, -x + (x + y), and x + (x + y) beside z + (z + w) whose inner sum alone is decorated;
+  - glslc_precise_dot: dot(v.xyz, u.xyz);
+  - glslc_precise_shared: x * y in a sum with x * z, and again decorated;
+  - glslc_precise_negated: an exact fneg added to a sum it would cancel in, as it is, past `0.0 +`, and as a product by -1.0;
+  - glslc_precise_merged: y - x, and y plus an exact -x, which nir_opt_cse makes one, and x added to it;
+  - glslc_precise_fnegs and glslc_precise_arms: an exact x - y and -y + (y + z), in one block either way about, and in the two arms of a selection a sample keeps a branch;
+  - glslc_precise_vectors and glslc_precise_split: the same of vec2s, and of a vec2 a rule makes partly constant, which is then split;
+  - glslc_precise_kept and glslc_precise_doubled: -x + (x + n) and x + (x + n) of an exact fneg n, and a sum each would then cancel in;
+  - glslc_precise_reciprocal: 1.0 / (1.0 / x);
+  - assembled_exact_normalize and assembled_exact_mix: a Normalize and an FMix given an OpDecorate NoContraction.
+- **The host tests,** ten new in the V3D's module. Each holds a reference against its twin, `contractible`'s copy with chosen decorations made RelaxedPrecision, which vtn reads of no operation:
+  - the factor, the cancellation and the contraction kept, with any one operation of the pattern exact, and made with none;
+  - an exact fneg not cancelled, as an OpFAdd's fsub takes it, as the fneg a zero less it is, and as the fneg a product by -1.0 is;
+  - nir_opt_cse: an exact product's twin not factored; two fsubs made one, the fneg of one exact; fnegs of one float shared either way about, and not between two arms;
+  - an exact vector, whole and split once partly constant;
+  - what :271 and :275 keep of an exact fneg, exact;
+  - frcp(frcp(x)) folded only where neither is exact;
+  - the dot's order, the normalize's two frcps and the strict mix;
+  - the decoration's operands, on an id and on a member, and the opcodes vtn reads it of.
+- **FacetBoth 1.133:** "shipped precise: a factor, an fneg, a sum of a sum and a dot as written", glslc's own output at -O over "as it is"'s triangles, against `preciseOf`, the same sums in f32 as written.
+  - A picture cannot tell a factored sum from the one written: the two are a rounding apart. The case holds the V3D to the program, which it refused until now.
+- **The tests.** The V3D's are 611, ten new (601 at 1.286). `zig build test` counts 5083 (5073). The gate's SPIR-V step has 602 modules, none refused (586).
+  - The gate's struct step compared nothing: the PC has no vulkan_core.h since it was set up again. 1.287 changes no Vulkan struct.
+- **Mutations,** 54, all the V3D's, each failing a test:
+  - the decoration not kept, its operands not checked, a member's refused, and an opcode taken out of or put into `readsNoContraction`;
+  - the walk, `put`, Order.run, nir_lower_alu_to_scalar's copy and nir_opt_cse's union not carrying either bit, and `carriesExact` without add, mul, sub, negate or frcp;
+  - each rule asking one operation of its pattern fewer, or giving a kept fneg the matched operation's exactness;
+  - the dot's order, the mix and :1919 each way about;
+  - `negationsShared` not called, not taking the dominated fnegs' exactness or not giving it back, asking no dominance, or asking one step rather than one value.
+  - **Eight survived at first,** and four never ran, their match string found twice. Seven of the eight wanted a case, which each now has (glslc_precise_fnegs, _vectors, _split, _kept, _doubled and _reciprocal): an exact OpFSub's fneg, the copy to each float of a split vector, what :271 and :275 keep, `negationOf`, and the frcp, which no rule read until :1919 was ported.
+    - The eighth was Order.run carrying a sub's fneg into what a rule builds, which every rule that builds one sets itself: taken out.
+    - glslc_precise_arms came with `negationsShared`, for its dominance.
+  - **Two failed to compile at first:** `negationsShared` with a line taken out, which left a constant unused. Written as conditions never true, they fail the test.
+- **On the CM5** the kernel, the device tree and config.txt were f323's byte for byte, so f324 went on without BOOT, with a plain restart and no Guru.
+  - FacetProbe passed its 1137 checks, each line as at 1.286.
+  - "shipped precise", plain and ROBUST alike: 8 of 230400 apart, all at the triangle's edge from (154,70), where "shipped colour" and every other shipped case over those triangles has its 8, the V3D's pixel the clear. The 230392 inside are equal.
+  - Every other line was as at 1.286: 463 and 466 cases, against 462 and 465. glslc_arithmetic's normalize, now folded by :1919, drew the picture it drew before.
+- **Left out** (each *V3D-only*):
+  - A mix's flrp is lowered at the walk, not after v3d_optimize_nir (vir.c:2077-2085), so before nir_opt_cse could give it another's exactness: 1.288.
+  - A selection is flattened at the walk. Mesa's first round of nir_opt_cse sees its arms apart, before nir_opt_peephole_select (nir_to_vir.c:2264-2280): there an fneg or an operation exact in one arm does not yet make its twin in the other exact, and that round's rules can cancel a sum facet keeps. glslc_precise_arms at -O0 without its sample is such a selection.
+  - A vector stays whole until a rule makes one of its floats constant (item 57's left-outs), where Mesa's is an instruction a float from the first round. An exact fneg of one of its floats makes no other fneg of that float exact here.
+  - vtn leaves the builder exact after a decorated instruction until the next ALU one, so the bcsel of an OpSelect after it is exact too (vtn_handle_select, spirv_to_nir.c:5884-5932). No rule reads a bcsel's exactness; facet gives an OpSelect none.
+  - Exactness of comparisons and conversions, which no rule here reads.
+- **A correction to 1.285:** Mesa's tree does call nir_propagate_invariant, in vk_nir.c:347 on v3dv's path. 1.289 ports it.
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -7004,7 +7066,7 @@ After the V3D, facet's next device is a Radeon, ported from radv as the V3D is f
 **SPIR-V the profile refuses that a Vulkan 1.0 shader may hold.** Corrected at 1.272. From 1.266 to 1.271 this named OpImageTexelPointer and OpSpecConstant alone, measured against the image and specialization instructions and not against the whole grammar. Measured at 1.272 against SPIR-V 1.0's grammar (spirv.core.grammar.json, in Mesa's tree): each instruction, decoration, built-in, execution mode and storage class of the Shader capability, or of one Vulkan 1.0 requires of every device (Matrix, Shader, InputAttachment, Sampled1D, Image1D, SampledBuffer, ImageBuffer, ImageQuery, DerivativeControl). The V3D's profile still refuses:
 - **3 instructions** (27 until 1.275, 6 until 1.283, 4 until 1.284): OpUConvert, OpSConvert and OpFConvert, which only a module of 16 or 64 bits needs.
 - **Decorations:**
-  - Component and NoContraction (and Centroid and Invariant until 1.285; Restrict, Aliased, Volatile, Coherent and Uniform until 1.286).
+  - Component (and Centroid and Invariant until 1.285; Restrict, Aliased, Volatile, Coherent and Uniform until 1.286; NoContraction until 1.287).
   - Index, which only dualSrcBlend's second colour has, and FPRoundingMode, which Vulkan allows only on a conversion to 16-bit floats.
   - GLSLShared and GLSLPacked, which Vulkan's environment forbids in any case.
 

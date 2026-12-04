@@ -1562,6 +1562,21 @@ pub const Step = struct {
     /// A `constant`'s: a bool's, ~0 or 0, not a float of the same bits
     /// (`truthStep`; since 1.273).
     truth: bool = false,
+    /// The operation's nir_fp_exact: no rule that is inexact (`~`) or
+    /// wants contraction (`contract`) matches it (since 1.287). vtn gives
+    /// it each ALU instruction it builds of an instruction decorated
+    /// NoContraction (`Work.exact_now`), a rule each it builds of what it
+    /// matched (nir_search.c:332-335, :423), nir_lower_alu_to_scalar each
+    /// float of a vector one (nir_lower_alu_width.c:113), and nir_opt_cse
+    /// the one it keeps of two (nir_instr_set.c:859-864). Read of the
+    /// float operations alone, which are what carry it
+    /// (nir_op_valid_fp_math_ctrl, nir_opcodes.py:112-117).
+    exact: bool = false,
+    /// A `sub`'s: whether the fneg of its second is exact, the fneg of
+    /// the fadd it stands for (:2401, `addendsOf`), which is the fsub's
+    /// own where the module wrote one and the OpFNegate's where an OpFAdd
+    /// added one (since 1.287).
+    exact_negation: bool = false,
 };
 
 /// How a sample's level of detail is found, a nir_tex_instr's op: from
@@ -2386,6 +2401,15 @@ pub const Work = struct {
     centroid: std.StaticBitSet(most_ids) = .initEmpty(),
     /// A variable decorated Restrict (since 1.286).
     restrict: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// An id decorated NoContraction (since 1.287).
+    no_contraction: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// Whether the steps `put` makes are nir_fp_exact (`Step.exact`):
+    /// while the walk reads an instruction whose result is decorated
+    /// NoContraction (`step`), and while a rule or nir_lower_alu_to_scalar
+    /// builds of exact steps (since 1.287).
+    exact_now: bool = false,
+    /// And whether a `sub`'s fneg is (`Step.exact_negation`).
+    exact_negation_now: bool = false,
     /// An image type whose Sampled Type is an integer, and a sampled
     /// image type of one (since 1.240).
     whole_image: std.StaticBitSet(most_ids) = .initEmpty(),
@@ -5020,6 +5044,19 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
             if (operands.len != 2) return Error.Refused;
             return;
         },
+        // An operation to be computed as it is written: vtn makes each ALU
+        // instruction it builds of an ALU instruction or an extended one
+        // whose result is decorated so nir_fp_exact
+        // (vtn_handle_fp_fast_math, vtn_alu.c:474-487, :772;
+        // vtn_glsl450.c:632), which `step` gives the steps it makes of
+        // one. Of any other instruction vtn reads none, nor of a variable
+        // or a type, which it warns of (vtn_variables.c:1481-1485;
+        // spirv_to_nir.c:1920-1924; since 1.287).
+        .no_contraction => {
+            if (operands.len != 2) return Error.Refused;
+            work.no_contraction.set(id);
+            return;
+        },
         // A storage buffer or a storage image no other variable reaches:
         // vtn's ACCESS_RESTRICT (vtn_variables.c:1398-1399), which
         // nir_opt_access makes ACCESS_NON_WRITEABLE where the program
@@ -5285,6 +5322,12 @@ fn memberDecorate(work: *Work, operands: []const u32) Error!void {
     // giving a block's members the variable's Restrict (:1699-1716; since
     // 1.286).
     if (what == .coherent or what == .uniform or what == .restrict or what == .aliased) {
+        if (operands.len != 3) return Error.Refused;
+        return;
+    }
+    // A member's NoContraction, which vtn warns of and ignores
+    // (struct_member_decoration_cb, spirv_to_nir.c:1705-1710; since 1.287).
+    if (what == .no_contraction) {
         if (operands.len != 3) return Error.Refused;
         return;
     }
@@ -8760,6 +8803,14 @@ const Order = struct {
             if (each.kind.parts() == 1 or work.steps[operands.a].kind != each.kind) continue;
             if (operands.b) |of| if (work.steps[of].kind != each.kind and work.steps[of].kind != .f32x1) continue;
             const first_new = work.step_count;
+            // Each float the vector's exactness (nir_lower_alu_width.c:113;
+            // since 1.287).
+            work.exact_now = each.exact;
+            work.exact_negation_now = each.exact_negation;
+            defer {
+                work.exact_now = false;
+                work.exact_negation_now = false;
+            }
             const vector = (if (each.tag == .integer)
                 try channelsOf(work, Integer, @enumFromInt(each.at), operands.a, operands.b)
             else
@@ -8916,13 +8967,58 @@ const Order = struct {
                 // in its other arm (since 1.171).
                 if (!dominates(work, earlier, at)) continue;
                 if (!equalSteps(work, work.steps[earlier], work.steps[at])) continue;
+                // The one kept is exact where either was: equalSteps reads
+                // no exactness, and the union is as safe as the two
+                // (nir_instr_set.c:613, :859-864; since 1.287).
+                if (work.steps[at].exact) work.steps[earlier].exact = true;
+                if (work.steps[at].exact_negation) work.steps[earlier].exact_negation = true;
                 replaceUses(work, at, earlier);
                 list.removed[at] = true;
                 progress = true;
                 break;
             }
         }
+        list.negationsShared(work);
         return progress;
+    }
+
+    /// The fnegs nir_opt_cse makes one: a sub here is vtn's fadd(a,
+    /// fneg(b)), its fneg no step of its own, so two subs of one `b` but
+    /// another `a`, or a sub and a negate of it, are two steps where NIR
+    /// has one fneg of `b`. That fneg is the first that dominates the
+    /// others, exact where any was (nir_instr_set.c:859-864), and each
+    /// reads it: so each fneg is as exact as the first of its float that
+    /// dominates it, and that one as each it dominates (since 1.287).
+    fn negationsShared(list: *Order, work: *Work) void {
+        // The first: each dominated one's exactness in it.
+        var at = list.first;
+        while (at != none) : (at = list.next[at]) {
+            if (!list.present(at)) continue;
+            const first = list.firstNegation(work, at) orelse continue;
+            if (negationExact(work, at)) setNegationExact(work, first);
+        }
+        // Then each dominated one: the first's.
+        at = list.first;
+        while (at != none) : (at = list.next[at]) {
+            if (!list.present(at)) continue;
+            const first = list.firstNegation(work, at) orelse continue;
+            if (negationExact(work, first)) setNegationExact(work, at);
+        }
+    }
+
+    /// The first step before `at` whose fneg is of the floats `at`'s is
+    /// - one SSA value, as two components of one float are
+    /// (`sameValue`) - and that dominates it, or null where there is none
+    /// or `at` has no fneg (since 1.287).
+    fn firstNegation(list: *const Order, work: *const Work, at: u16) ?u16 {
+        const of = negatedOf(work, at) orelse return null;
+        var earlier = list.first;
+        while (earlier != at) : (earlier = list.next[earlier]) {
+            if (!list.present(earlier)) continue;
+            const other = negatedOf(work, earlier) orelse continue;
+            if (sameValue(work, other, of) and dominates(work, earlier, at)) return earlier;
+        }
+        return null;
     }
 
     /// nir_opt_uadd_carry, which v3d runs once after its late loop
@@ -9070,7 +9166,16 @@ const Order = struct {
             const each = queue[head];
             head += 1;
             if (!list.present(each)) continue;
-            const left = (if (late) try list.lateRule(work, each) else try list.rule(work, each)) orelse continue;
+            // What a rule builds is exact where what it matched is
+            // (nir_search.c:335, :423): `at` by default, and what else a
+            // rule matched it adds. A sub's fneg is a variable of each
+            // rule that builds one, so the rule gives it its own (since
+            // 1.287).
+            work.exact_now = work.steps[each].exact;
+            const found = if (late) list.lateRule(work, each) else list.rule(work, each);
+            work.exact_now = false;
+            work.exact_negation_now = false;
+            const left = (try found) orelse continue;
             progress = true;
             for (work.steps[0..work.step_count], 0..) |user, k| {
                 if (!list.present(@intCast(k)) or !computes(user.tag) or !readsStep(user, left)) continue;
@@ -9192,7 +9297,7 @@ const Order = struct {
                 }
             },
             .compare => if (try list.truthCompareRule(work, at)) |left| return left,
-            .negate, .abs, .add, .sub, .mul => if (try list.floatRule(work, at)) |left| return left,
+            .negate, .abs, .add, .sub, .mul, .recip => if (try list.floatRule(work, at)) |left| return left,
             else => {},
         }
         return null;
@@ -9328,9 +9433,11 @@ const Order = struct {
     ///
     /// A Vulkan 1.0 module has no float controls and decorates nothing
     /// FPFastMathMode, so vtn leaves every float operation
-    /// nir_fp_fast_math (vtn_handle_fp_fast_math, vtn_alu.c:472-485); the
-    /// walk refuses NoContraction, which would make one nir_fp_exact. So
-    /// the inexact (`~`), `nsz` and `nnan` rules hold of every one here.
+    /// nir_fp_fast_math (vtn_handle_fp_fast_math, vtn_alu.c:472-485) but
+    /// what NoContraction makes nir_fp_exact (:485-486): the `nsz` and
+    /// `nnan` rules hold of every one here, and the inexact (`~`) and
+    /// `contract` ones of each that is not exact (`Step.exact`; since
+    /// 1.287). Until 1.287 the walk refused NoContraction.
     /// The fcanonicalize a rule leaves is taken out by
     /// optimize_fcanonicalize (:161-163): no module asks the V3D to flush
     /// denormals. An fsub is what nir_opt_algebraic lowers to an fadd of
@@ -9351,6 +9458,11 @@ const Order = struct {
             .negate => if (try list.negatedBefore(work, at, each.a)) |inner| return list.replaced(work, at, inner),
             // (('fabs', ('fneg', a)), ('fabs', a)) (:232; since 1.186).
             .abs => if (try list.negatedBefore(work, at, each.a)) |inner| return try list.rebuilt(work, at, .{ .tag = .abs, .kind = each.kind, .a = inner }),
+            // (('frcp(contract)', ('frcp', a)), ('fcanonicalize', a))
+            // (:1919), which folds away (:161-171): `contract` of both
+            // frcps (nir_algebraic.py:414-421), so of neither exact. A
+            // normalize's two, and 1.0 / (1.0 / x)'s (since 1.287).
+            .recip => if (work.steps[each.a].tag == .recip and work.steps[each.a].kind == each.kind and !each.exact and !work.steps[each.a].exact) return list.replaced(work, at, work.steps[each.a].a),
             .add => {
                 // (('fadd(nsz)', a, 0.0), ('fcanonicalize', a)) and
                 // (('fadd', a, -0.0), ('fcanonicalize', a)) (:236-237).
@@ -9373,7 +9485,12 @@ const Order = struct {
                 // (('fadd@32', a, ('fneg', 'b')), ('fsub', 'a', 'b'),
                 // 'options->has_fsub') (:3868), late.
                 for (pairs) |pair| if (work.steps[pair[0]].kind == each.kind) {
-                    if (try list.negatedBefore(work, at, pair[1])) |inner| return try list.rebuilt(work, at, .{ .tag = .sub, .kind = each.kind, .a = pair[0], .b = inner });
+                    if (try list.negatedBefore(work, at, pair[1])) |inner| {
+                        // The fsub's fneg is the one it matched (since
+                        // 1.287).
+                        work.exact_negation_now = work.steps[negationOf(work, pair[1])].exact;
+                        return try list.rebuilt(work, at, .{ .tag = .sub, .kind = each.kind, .a = pair[0], .b = inner });
+                    }
                 };
             },
             .sub => {
@@ -9381,7 +9498,11 @@ const Order = struct {
                 if (allConstant(work, each.b, isSignedZero) and work.steps[each.a].kind == each.kind) return list.replaced(work, at, each.a);
                 // A zero less `b`: an fadd of the zero and the fneg of
                 // `b`, that fneg (:236-237).
-                if (allConstant(work, each.a, isSignedZero) and work.steps[each.b].kind == each.kind) return try list.rebuilt(work, at, .{ .tag = .negate, .kind = each.kind, .a = each.b });
+                if (allConstant(work, each.a, isSignedZero) and work.steps[each.b].kind == each.kind) {
+                    // That fneg, exact as it was (since 1.287).
+                    work.exact_now = each.exact_negation;
+                    return try list.rebuilt(work, at, .{ .tag = .negate, .kind = each.kind, .a = each.b });
+                }
                 // `a` less itself: an fadd of `a` and its fneg (:266-267).
                 if (sameValue(work, each.a, each.b)) return list.replaced(work, at, try list.splatBefore(work, at, each.kind, 0));
                 // The fadd's (:271-272, :275; since 1.175).
@@ -9415,6 +9536,10 @@ const Order = struct {
     fn factored(list: *Order, work: *Work, at: u16) Error!?u16 {
         const each = work.steps[at];
         if (work.steps[each.a].tag != .mul or work.steps[each.b].tag != .mul) return null;
+        // `~`, which every operation of the pattern takes: none of the
+        // three exact (nir_algebraic.py:379, :417-424, :489-492;
+        // nir_search.c:332; since 1.287).
+        if (each.exact or work.steps[each.a].exact or work.steps[each.b].exact) return null;
         for (0..8) |comb| {
             const left = work.steps[if (comb & 1 != 0) each.b else each.a];
             const right = work.steps[if (comb & 1 != 0) each.a else each.b];
@@ -9456,6 +9581,14 @@ const Order = struct {
                 else
                     !p.turned and sameNegated(work, i, p.at);
                 if (!matched) continue;
+                // `~`: neither fadd exact, nor the fneg, an fsub's own
+                // where it is one's second (since 1.287).
+                const negation = if (!second) p else i;
+                const negation_exact = if (negation.turned) work.steps[if (!second) at else q.at].exact_negation else work.steps[negation.at].exact;
+                if (work.steps[at].exact or work.steps[q.at].exact or negation_exact) continue;
+                // `b`, which is no operation the pattern matched: an
+                // fsub's fneg as exact as it is.
+                work.exact_now = work.steps[q.at].exact_negation;
                 const left = try list.addendBefore(work, at, kept);
                 if (work.steps[left].kind != work.steps[at].kind) return null;
                 return list.replaced(work, at, left);
@@ -9470,19 +9603,29 @@ const Order = struct {
     /// fsub the late rules make of it (:3868).
     fn contracted(list: *Order, work: *Work, at: u16) Error!?u16 {
         const each = work.steps[at];
+        // `contract`, which the inner fadd takes too: neither
+        // nir_fp_no_contract, which an exact one is (nir_algebraic.py:396,
+        // :417-424, :494-495; nir.h:1645-1647; since 1.287).
+        if (each.exact) return null;
         const outer = addendsOf(work, at) orelse return null;
         for (0..4) |comb| {
             const a = outer[if (comb & 1 != 0) 1 else 0];
             const q = outer[if (comb & 1 != 0) 0 else 1];
             if (a.turned or q.turned or list.usesOf(work, q.at) != 1) continue;
             const inner = addendsOf(work, q.at) orelse continue;
+            if (work.steps[q.at].exact) continue;
             const other = inner[if (comb & 2 != 0) 1 else 0];
             const b = inner[if (comb & 2 != 0) 0 else 1];
             if (other.turned or !sameValue(work, a.at, other.at)) continue;
             if (work.steps[a.at].kind != each.kind) return null;
             if (!b.turned and work.steps[b.at].kind != each.kind) return null;
             const doubled = try list.before(work, at, .{ .tag = .mul, .kind = each.kind, .a = a.at, .b = try list.splatBefore(work, at, .f32x1, @bitCast(@as(f32, 2))) });
-            if (b.turned) return try list.rebuilt(work, at, .{ .tag = .sub, .kind = each.kind, .a = doubled, .b = b.at });
+            if (b.turned) {
+                // `b` the inner fsub's fneg, as exact as it was (since
+                // 1.287).
+                work.exact_negation_now = work.steps[q.at].exact_negation;
+                return try list.rebuilt(work, at, .{ .tag = .sub, .kind = each.kind, .a = doubled, .b = b.at });
+            }
             return try list.rebuilt(work, at, .{ .tag = .add, .kind = each.kind, .a = b.at, .b = doubled });
         }
         return null;
@@ -9923,6 +10066,33 @@ fn addendsOf(work: *const Work, at: u16) ?[2]Addend {
         .sub => .{ .{ .at = each.a }, .{ .at = each.b, .turned = true } },
         else => null,
     };
+}
+
+/// The fneg step `negatedBefore` found `of` to be, or a float of
+/// (since 1.287).
+/// The float a step's fneg is of: a negate's, or a sub's second, of
+/// vtn's fadd(a, fneg(b)) (since 1.287).
+fn negatedOf(work: *const Work, at: u16) ?u16 {
+    return switch (work.steps[at].tag) {
+        .negate => work.steps[at].a,
+        .sub => work.steps[at].b,
+        else => null,
+    };
+}
+
+/// Whether a step's fneg is exact: a negate's own, a sub's
+/// `exact_negation` (since 1.287).
+fn negationExact(work: *const Work, at: u16) bool {
+    return if (work.steps[at].tag == .negate) work.steps[at].exact else work.steps[at].exact_negation;
+}
+
+fn setNegationExact(work: *Work, at: u16) void {
+    if (work.steps[at].tag == .negate) work.steps[at].exact = true else work.steps[at].exact_negation = true;
+}
+
+fn negationOf(work: *const Work, of: u16) u16 {
+    if (work.steps[of].tag == .negate) return of;
+    return partOf(work, of, 0).step;
 }
 
 /// Whether `of` is the fneg of the value `at`: an fneg step of it, or an
@@ -10414,9 +10584,55 @@ fn order(work: *Work) Error!void {
     }
 }
 
+/// Whether vtn reads NoContraction of an instruction's result: of those
+/// it hands vtn_handle_alu (spirv_to_nir.c:6501-6622), which
+/// vtn_handle_fp_fast_math begins with (vtn_alu.c:772), and of an
+/// extended one (vtn_glsl450.c:632). OpSelect is vtn_handle_select's,
+/// which reads none (since 1.287).
+fn readsNoContraction(op: spirv.Op) bool {
+    return switch (op) {
+        .ext_inst, .transpose, .convert_f_to_u, .convert_f_to_s, .convert_s_to_f, .convert_u_to_f, .quantize_to_f16 => true,
+        .s_negate, .f_negate, .i_add, .f_add, .i_sub, .f_sub, .i_mul, .f_mul, .u_div, .s_div, .f_div, .u_mod, .s_rem, .s_mod, .f_rem, .f_mod => true,
+        .vector_times_scalar, .matrix_times_scalar, .vector_times_matrix, .matrix_times_vector, .matrix_times_matrix, .outer_product, .dot => true,
+        .i_add_carry, .i_sub_borrow, .u_mul_extended, .s_mul_extended, .any, .all, .is_nan, .is_inf => true,
+        .logical_equal, .logical_not_equal, .logical_or, .logical_and, .logical_not => true,
+        .i_equal, .i_not_equal, .u_greater_than, .s_greater_than, .u_greater_than_equal, .s_greater_than_equal => true,
+        .u_less_than, .s_less_than, .u_less_than_equal, .s_less_than_equal => true,
+        .f_ord_equal, .f_unord_equal, .f_ord_not_equal, .f_unord_not_equal, .f_ord_less_than, .f_unord_less_than => true,
+        .f_ord_greater_than, .f_unord_greater_than, .f_ord_less_than_equal, .f_unord_less_than_equal => true,
+        .f_ord_greater_than_equal, .f_unord_greater_than_equal => true,
+        .shift_right_logical, .shift_right_arithmetic, .shift_left_logical, .bitwise_or, .bitwise_xor, .bitwise_and, .not => true,
+        .bit_field_insert, .bit_field_s_extract, .bit_field_u_extract, .bit_reverse, .bit_count => true,
+        .dpdx, .dpdy, .fwidth, .dpdx_fine, .dpdy_fine, .fwidth_fine, .dpdx_coarse, .dpdy_coarse, .fwidth_coarse => true,
+        else => false,
+    };
+}
+
+/// Whether a step carries nir_fp_exact (`Step.exact`): the float
+/// arithmetic, which is what a rule here reads it of. NIR's comparisons
+/// and conversions of floats carry it too (nir_opcodes.py:112-117), which
+/// no rule here reads (since 1.287).
+fn carriesExact(tag: Tag) bool {
+    return switch (tag) {
+        .add, .mul, .sub, .min, .max, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round => true,
+        .recip, .rsqrt, .exp2, .log2, .ddx, .ddy, .set_less => true,
+        else => false,
+    };
+}
+
 /// One instruction of the body.
 fn step(work: *Work, instruction: spirv.Instruction) Error!void {
     const operands = instruction.operands();
+    // The steps of an ALU instruction or an extended one whose result is
+    // decorated NoContraction are nir_fp_exact, each ALU instruction vtn
+    // builds of it (vtn_alu.c:772, vtn_glsl450.c:632), until the next
+    // (:776, :797; vtn_glsl450.c:677; since 1.287).
+    work.exact_now = readsNoContraction(instruction.op) and operands.len >= 2 and operands[1] != 0 and operands[1] < most_ids and work.no_contraction.isSet(operands[1]);
+    work.exact_negation_now = work.exact_now;
+    defer {
+        work.exact_now = false;
+        work.exact_negation_now = false;
+    }
     switch (instruction.op) {
         .store => {
             if (operands.len < 2) return Error.Body;
@@ -11685,12 +11901,15 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                 // `has_fsub`, v3dv_pipeline.c:207), either way round: the
                 // XOR the negation came to is then read by nothing and
                 // goes in vir_optimize.
-                .f_add => if (work.steps[b].tag == .negate)
-                    binary(work, .sub, a, work.steps[b].a)
-                else if (work.steps[a].tag == .negate)
-                    binary(work, .sub, b, work.steps[a].a)
-                else
-                    binary(work, .add, a, b),
+                // Its fneg the OpFNegate, as exact as that is (since
+                // 1.287).
+                .f_add => if (work.steps[b].tag == .negate) sub: {
+                    work.exact_negation_now = work.steps[b].exact;
+                    break :sub binary(work, .sub, a, work.steps[b].a);
+                } else if (work.steps[a].tag == .negate) sub: {
+                    work.exact_negation_now = work.steps[a].exact;
+                    break :sub binary(work, .sub, b, work.steps[a].a);
+                } else binary(work, .add, a, b),
                 .f_mul => binary(work, .mul, a, b),
                 else => binary(work, .sub, a, b),
             };
@@ -13125,9 +13344,11 @@ fn glslCall(work: *Work, instruction: u32, kind: Kind, arguments: []const u32) E
         .distance => lengthOf(work, try binary(work, .sub, x[0], x[1])),
         // fdiv(v, fsqrt(fdot(v, v))) (nir_fast_normalize,
         // nir_builtin_builder.h:194-197): lowered, v times
-        // frcp(frcp(frsq(d))), the two frcp one fcanonicalize
-        // (nir_opt_algebraic.py:1919), which folds away (:161-171).
-        .normalize => binary(work, .mul, x[0], try unary(work, .rsqrt, try dotOf(work, x[0], x[0]))),
+        // frcp(frcp(frsq(d))), whose two frcps the algebraic pass makes
+        // one fcanonicalize (nir_opt_algebraic.py:1919), which folds away
+        // (:161-171), where neither is exact (`Order.floatRule`; since
+        // 1.287, the walk making v times frsq(d) until then).
+        .normalize => binary(work, .mul, x[0], try unary(work, .recip, try lengthOf(work, x[0]))),
         // nir_op_ffma_weak (vtn_glsl450.c:152-155), split.
         .fma => binary(work, .add, try binary(work, .mul, x[0], x[1]), x[2]),
         .asin => asinOf(work, x[0], true),
@@ -13579,8 +13800,18 @@ fn double(value: f64) f32 {
 /// choice it makes for a flrp sharing its x or its y and its t with
 /// another (get_similar_flrp_stats), which shares work and changes no
 /// sum's terms but their order.
+///
+/// An exact flrp is lowered x(1 - t) + yt whatever its t, the fadd of
+/// 1.0 and the fneg of t an fsub (nir_lower_flrp.c:383-390,
+/// replace_with_strict :96-118; since 1.287).
 fn mix(work: *Work, x: u16, y: u16, t: u16) Error!u16 {
     const of_t = work.steps[t];
+    if (of_t.tag != .constant and work.exact_now) {
+        const one_less = try binary(work, .sub, try immediateOf(work, 1.0, of_t.kind), t);
+        const first = try binary(work, .mul, x, one_less);
+        const second = try binary(work, .mul, y, t);
+        return binary(work, .add, first, second);
+    }
     if (of_t.tag != .constant) {
         const product = try binary(work, .mul, t, try binary(work, .sub, y, x));
         return binary(work, .add, x, product);
@@ -13766,12 +13997,14 @@ fn roundEven(x: f32) f32 {
 /// multiply-add (lower_reduction, nir_lower_alu_width.c:96-127 and
 /// :161-173), so that the rules take a product of a zero or a one out
 /// (since 1.176). Until then it was `to_vir`'s to lower, after the rules.
+/// An exact fdot's is the first float's first (`reverse_order`, :167;
+/// since 1.287).
 fn dotOf(work: *Work, a: u16, b: u16) Error!u16 {
     const parts = work.steps[a].kind.parts();
     if (parts == 1) return binary(work, .mul, a, b);
     var last: u16 = none;
     for (0..parts) |i| {
-        const channel: u8 = @intCast(parts - 1 - i);
+        const channel: u8 = @intCast(if (work.exact_now) i else parts - 1 - i);
         const product = try binary(work, .mul, try floatOf(work, partOf(work, a, channel)), try floatOf(work, partOf(work, b, channel)));
         last = if (i == 0) product else try binary(work, .add, last, product);
     }
@@ -16115,6 +16348,10 @@ fn put(work: *Work, made: Step) Error!u16 {
     if (work.step_count == most_steps) return Error.Steps;
     work.steps[work.step_count] = made;
     const at: u16 = @intCast(work.step_count);
+    if (carriesExact(made.tag)) {
+        if (work.exact_now) work.steps[at].exact = true;
+        if (work.exact_negation_now and made.tag == .sub) work.steps[at].exact_negation = true;
+    }
     work.region[at] = work.current_region;
     work.step_count += 1;
     return at;
@@ -33783,4 +34020,214 @@ test "Restrict, Aliased, Volatile, Coherent and Uniform take no literal, on a va
     try testing.expect(work.volatile_pointer[5] and !work.volatile_pointer[6]);
     const block = findBlock(&work, 8).?;
     try testing.expect(block.member_volatile[0] and !block.member_volatile[1]);
+}
+
+/// `words` with each NoContraction decoration whose bit `which` sets, the
+/// first in the module bit 0, made RelaxedPrecision, which vtn reads of
+/// no operation (since 1.287): of all of them, the module's twin of no
+/// exact operation.
+fn contractible(comptime words: []const u32, comptime which: u32) [words.len]u32 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var copy: [words.len]u32 = words[0..words.len].*;
+        var seen: u32 = 0;
+        var k: usize = 5;
+        while (k < copy.len) : (k += copy[k] >> 16) {
+            if (copy[k] & 0xFFFF != @intFromEnum(spirv.Op.decorate) or copy[k + 2] != @intFromEnum(spirv.Decoration.no_contraction)) continue;
+            if (which & (@as(u32, 1) << seen) != 0) copy[k + 2] = @intFromEnum(spirv.Decoration.relaxed_precision);
+            seen += 1;
+        }
+        if (seen == 0) @compileError("no NoContraction to change");
+        return copy;
+    }
+}
+
+fn countedThroughMesa(words: []const u32, tag: Tag) !usize {
+    var work: Work = .{};
+    _ = try throughMesa(&work, words);
+    return stepsOf(&work, tag);
+}
+
+test "an operation decorated NoContraction is exact: no inexact rule matches it, nor the contract rule, of whichever operation of the pattern (since 1.287)" {
+    // x * y + x * z, the three decorated: not factored (:246), with any
+    // one of the three exact; of none, x * (y + z).
+    const factor = &reference.glslc_precise_factor;
+    inline for (.{ 0b000, 0b110, 0b101, 0b011 }) |patch| {
+        try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(factor, patch), .mul));
+        try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(factor, patch), .add));
+    }
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(factor, 0b111), .mul));
+    // -x + (x + y), each decorated: not cancelled (:271), with the fneg,
+    // the inner sum or the outer exact; the outer the fsub of x. Of
+    // none, y.
+    const cancel = &reference.glslc_precise_cancel;
+    inline for (.{ 0b000, 0b110, 0b101, 0b011 }) |patch| {
+        try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(cancel, patch), .add));
+        try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(cancel, patch), .sub));
+    }
+    for ([_]Tag{ .add, .sub, .negate }) |tag| try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(cancel, 0b111), tag));
+    // x + (x + y) with both decorated and z + (z + w) with the inner:
+    // neither contracted (:275), so four sums. Of the first's outer
+    // alone, or its inner alone, it is not contracted and the second
+    // is; of none, y + x * 2.0 and w + z * 2.0.
+    const twice = &reference.glslc_precise_twice;
+    try testing.expectEqual(@as(usize, 4), try countedThroughMesa(twice, .add));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(twice, .mul));
+    inline for (.{ 0b101, 0b110, 0b011 }) |patch| {
+        try testing.expectEqual(@as(usize, 3), try countedThroughMesa(&comptime contractible(twice, patch), .add));
+        try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(twice, patch), .mul));
+    }
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(twice, 0b111), .add));
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(twice, 0b111), .mul));
+}
+
+test "an exact fneg stays exact through the rules: as the OpFNegate an OpFAdd's fsub takes, the fneg a zero less it is, and the fneg a product by -1.0 is, and none is cancelled (since 1.287)" {
+    // Of the three fnegs decorated: three sums kept and three fsubs.
+    try testing.expectEqual(@as(usize, 3), try countedThroughMesa(&reference.glslc_precise_negated, .add));
+    try testing.expectEqual(@as(usize, 3), try countedThroughMesa(&reference.glslc_precise_negated, .sub));
+    // Of none: z, x and y.
+    for ([_]Tag{ .add, .sub, .negate, .mul }) |tag| try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(&reference.glslc_precise_negated, 0b111), tag));
+}
+
+test "nir_opt_cse keeps the exact one of two equal operations: x * y read in a sum with x * z and again decorated NoContraction, the sum not factored (since 1.287)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_precise_shared);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    for (work.program()) |each| if (each.tag == .add) {
+        try testing.expectEqual(Tag.mul, work.steps[each.a].tag);
+        try testing.expectEqual(Tag.mul, work.steps[each.b].tag);
+    };
+    // Not decorated, x * (y + z) beside x * y.
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.glslc_precise_shared, 0b1));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .mul));
+    var factored = false;
+    for (work.program()) |each| if (each.tag == .mul and (work.steps[each.a].tag == .add or work.steps[each.b].tag == .add)) {
+        factored = true;
+    };
+    try testing.expect(factored);
+}
+
+test "nir_opt_cse makes two fsubs one, the fneg of one exact: x added to y - x and to y plus a NoContraction -x is not cancelled (since 1.287)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_precise_merged);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    // Not decorated, x + (y - x) is y.
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.glslc_precise_merged, 0b1));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .add));
+}
+
+test "nir_opt_cse makes the fnegs of one float one: an exact OpFSub's fneg keeps an fneg of the same float, before it or after, from cancelling (since 1.287)" {
+    // Both decorated: four fsubs and the two sums.
+    const fnegs = &reference.glslc_precise_fnegs;
+    try testing.expectEqual(@as(usize, 4), try countedThroughMesa(fnegs, .sub));
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(fnegs, .add));
+    // The first alone, or the second: the sum after it, or before it,
+    // cancelled.
+    inline for (.{ 0b01, 0b10 }) |patch| {
+        try testing.expectEqual(@as(usize, 3), try countedThroughMesa(&comptime contractible(fnegs, patch), .sub));
+        try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(fnegs, patch), .add));
+    }
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(fnegs, 0b11), .sub));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(fnegs, 0b11), .add));
+    // In two arms of a selection kept a branch, neither dominating the
+    // other: the sum cancelled, z.
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.glslc_precise_arms, .sub));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&reference.glslc_precise_arms, .add));
+}
+
+test "an exact vector is exact: a sum of products of vec2s sharing a factor is not factored, nor a vec2's exact fneg cancelled; nor in each float of a vector a rule makes partly constant (since 1.287)" {
+    // Of vec2s, which a vector stays here where none of its floats is
+    // constant.
+    const vectors = &reference.glslc_precise_vectors;
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(vectors, .mul));
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(vectors, .add));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(vectors, .sub));
+    // The products' alone: xy * (zw + wx).
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(vectors, 0b0111), .mul));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(vectors, 0b0111), .sub));
+    // The fneg's alone: the sum xy.
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(vectors, 0b1000), .sub));
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(vectors, 0b1000), .mul));
+    // k = vec2(0.0, y) once a rule has made x * 0.0 0, each operation of
+    // it then a float's: y * z + y * w, and (y + z) less the exact y.
+    const split = &reference.glslc_precise_split;
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(split, .mul));
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(split, .add));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(split, .sub));
+    // The products' alone: y * (z + w).
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(split, 0b01110), .mul));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(split, 0b01110), .sub));
+    // The fneg's alone: the sum z.
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(split, 0b10000), .mul));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(split, 0b10000), .sub));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(split, 0b11111), .mul));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(split, 0b11111), .add));
+}
+
+test "what a rule keeps of an exact fneg stays exact: -x + (x - y) is the exact -y, and x + (x - y) is x * 2.0 less the exact y; y added to either is not cancelled (since 1.287)" {
+    // (y + w) - y.
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.glslc_precise_kept, .add));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.glslc_precise_kept, .sub));
+    // Not decorated, w.
+    for ([_]Tag{ .add, .sub, .negate }) |tag| try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(&reference.glslc_precise_kept, 0b1), tag));
+    // y + (x * 2.0 - y).
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.glslc_precise_doubled, .add));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.glslc_precise_doubled, .sub));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.glslc_precise_doubled, .mul));
+    // Not decorated, x * 2.0.
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(&reference.glslc_precise_doubled, 0b1), .add));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(&reference.glslc_precise_doubled, 0b1), .sub));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(&reference.glslc_precise_doubled, 0b1), .mul));
+}
+
+test "frcp(frcp(a)) is a where neither frcp is exact (nir_opt_algebraic.py:1919): 1.0 / (1.0 / x), its divisions decorated NoContraction, either or both, keeps both (since 1.287)" {
+    const reciprocal = &reference.glslc_precise_reciprocal;
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(reciprocal, .recip));
+    inline for (.{ 0b01, 0b10 }) |patch| try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(reciprocal, patch), .recip));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(reciprocal, 0b11), .recip));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(reciprocal, 0b11), .mul));
+}
+
+/// Which float of its first operand the program's first fmul reads
+/// (since 1.287).
+fn firstProductFloat(work: *const Work) u8 {
+    for (work.program()) |each| if (each.tag == .mul) return partOf(work, each.a, 0).part;
+    return 0xFF;
+}
+
+test "an exact dot product, an extended normalize and an extended mix: the first float's product first, both frcps kept, and x(1 - t) + yt (since 1.287)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_precise_dot);
+    try testing.expectEqual(@as(u8, 0), firstProductFloat(&work));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .mul));
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.glslc_precise_dot, 0b1));
+    try testing.expectEqual(@as(u8, 2), firstProductFloat(&work));
+    // normalize: v * frcp(frcp(frsq(d))), and of a plain one v *
+    // frsq(d).
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&reference.assembled_exact_normalize, .recip));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.assembled_exact_normalize, .rsqrt));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(&reference.assembled_exact_normalize, 0b1), .recip));
+    // mix: x * (1 - z) + y * z, and of a plain one x + z * (y - x).
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&reference.assembled_exact_mix, .mul));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.assembled_exact_mix, .sub));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.assembled_exact_mix, .add));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(&reference.assembled_exact_mix, 0b1), .mul));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(&reference.assembled_exact_mix, 0b1), .sub));
+}
+
+test "NoContraction takes no literal, on an id and on a member, whose is ignored; vtn reads it of an ALU instruction and an extended one alone (since 1.287)" {
+    var work: Work = .{};
+    try decorate(&work, &.{ 5, @intFromEnum(spirv.Decoration.no_contraction) });
+    try testing.expectError(Error.Refused, decorate(&work, &.{ 6, @intFromEnum(spirv.Decoration.no_contraction), 0 }));
+    try memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.no_contraction) });
+    try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 1, @intFromEnum(spirv.Decoration.no_contraction), 0 }));
+    try testing.expect(work.no_contraction.isSet(5) and !work.no_contraction.isSet(6));
+    for ([_]spirv.Op{ .f_add, .f_sub, .f_mul, .f_div, .f_negate, .dot, .vector_times_scalar, .matrix_times_vector, .ext_inst, .f_ord_less_than, .dpdx }) |op| try testing.expect(readsNoContraction(op));
+    for ([_]spirv.Op{ .load, .store, .select, .phi, .composite_construct, .composite_extract, .vector_shuffle, .image_sample_implicit_lod, .bitcast, .copy_object }) |op| try testing.expect(!readsNoContraction(op));
 }
