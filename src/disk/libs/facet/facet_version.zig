@@ -9598,4 +9598,58 @@ pub const LIBRARY_VERSION = 1;
 ///   unroll's loops of a known count, arrays and scratch in a kept loop,
 ///   nir_opt_loop's other passes and nir_opt_gcm (*facet-wide*); the
 ///   hand-made path keeps no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 293;
+/// 294: **Switches in loops.** Of item 3, 294 takes the switches in
+/// loops; a return in a loop and a break before a case's end, which both
+/// need vtn's loop around a case and a phi of bools past the loop, are
+/// 295's.
+/// - A switch in a loop's body or continue construct (*facet-wide*): no
+///   NIR node, each case an if in the loop's words on the ior of the
+///   selector's ieqs of its literals, the default's on the inot of the
+///   ior of the others' (vtn_structured_cfg.c:1697-1736, :1428-1455), as
+///   a switch outside a loop is since 279. A case's branch to the loop's
+///   continue target or merge block is the innermost loop's continue or
+///   break (:840-853), a jump in the case's if. The merge block's code
+///   goes on past the last if; where the merge block is a loop's header,
+///   the ifs branch to it. In a loop that is unrolled, each copy's ifs on
+///   a constant are taken out, and a case falling into the next is vtn's
+///   fallthrough variable (:1708-1709, :1218, :1723-1726).
+/// - In a uniform loop, a switch on a value that differs makes
+///   nonuniform ifs, ntq_emit_nonuniform_if's under the execute mask
+///   (nir_to_vir.c:4562-4570; *V3D-only*), as any if.
+/// - nir_opt_algebraic's iand of a bool and its inot, false, and ior,
+///   true (nir_opt_algebraic.py:1727, :1731; *facet-wide*): a switch's
+///   merge phi, once flattened, selects on both.
+/// Correction to 292: a selection flattened before a break, on the inot
+/// of the break's condition, has its bcsels rebuilt on the condition
+/// (bcsel(inot(a), b, c) to bcsel(a, c, b), :978), and nir_search
+/// rewrites every use of the value it replaces (nir_search.c:733). The
+/// walk left a phi past the loop naming the step it took out, which the
+/// layout renamed to none, and the compile stopped on an index out of
+/// bounds: a panic, which halts the board. glslc_loop_break_after_select
+/// is that loop.
+/// Correction to 279: glslc_switch_in_loop, refused since, is unrolled,
+/// each case an if on a constant.
+/// Left out:
+/// - A return in a loop, and a break out of a case before its end, which
+///   vtn wraps in a loop of its own (lower_returns_in_loop,
+///   nir_lower_returns.c:83; needs_nloop, vtn_structured_cfg.c:868-876):
+///   refused (*facet-wide*; 295).
+/// - A case falling into the next in a kept loop: vtn's fallthrough
+///   variable, a bool stored in a kept loop, refused (*facet-wide*).
+/// - A switch in a loop whose merge block no case reaches, OpUnreachable
+///   or not, which vtn never reads: refused (*facet-wide*).
+/// - A continue in an if in a case: a continue deeper than one if,
+///   refused as since 291 (*facet-wide*).
+/// - vtn stores a fallthrough variable's false before the switch's
+///   header block's code; the walk's inlined words store it before the
+///   first case's if. No instruction between reads it: the same program.
+/// - As since 293: an outer loop's counter stepped in a loop Mesa
+///   unrolls, an unsigned loop from a start that is no constant with a
+///   loop in it unrolled, and a conditional branch of no selection past a
+///   loop in an arm; as since 292, a test of a logical operation, an
+///   unsigned test from a start that is no constant, a phi of bools past
+///   a loop or one of more than four breaks, complex_unroll's loops of a
+///   known count, arrays and scratch in a kept loop, nir_opt_loop's other
+///   passes and nir_opt_gcm (*facet-wide*); the hand-made path keeps no
+///   loop (*V3D-only*).
+pub const LIBRARY_REVISION = 294;

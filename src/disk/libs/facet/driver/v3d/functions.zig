@@ -105,7 +105,7 @@ const private_class: u32 = 6;
 const most_copied = 256;
 const most_copy_depth = 8;
 
-const Kind = enum { code, branch, loop, ret, store_result, store_flag, kill, fall_clear, store_fall };
+const Kind = enum { code, branch, loop, ret, store_result, store_flag, kill, fall_clear, store_fall, jump, cases };
 
 /// A node of a function's control flow, as NIR's `nir_cf_node` is one,
 /// with the jumps and the stores nir_lower_returns moves as nodes of
@@ -128,8 +128,14 @@ const Node = struct {
     tail_to: u32 = 0,
     /// `loop`: its merge block's label. `store_result`: the value.
     /// `store_flag`: 1 for true, 0 for false. `code`: its block's label.
-    /// `store_fall`: the label of the case it falls into.
+    /// `store_fall`: the label of the case it falls into. `jump`: the
+    /// label of the loop's merge block or continue target it goes to.
+    /// `cases`: the switch's merge block's label.
     value: u32 = 0,
+    /// `loop`: the switches in its words, each a `cases` node, whose
+    /// `from` is the word of its OpSelectionMerge, `to` that of its merge
+    /// block's OpLabel and `yes` its case constructs' ifs (since 1.294).
+    switches: List = .empty,
     /// A case construct's `branch`, whose condition is the case's; and
     /// `fall_clear` and `store_fall`: the switch, and the case's place in
     /// `Switch.cases`.
@@ -263,6 +269,11 @@ const Module = struct {
     /// Per label: the switch whose case construct it starts (0: none).
     case_of: []u32,
     serial: u32 = 0,
+    /// Where the cases of a switch in a loop are read: the innermost
+    /// loop's continue target and merge block, which a case's block may
+    /// branch to (`none`: no loop's; since 1.294).
+    loop_continue: u32 = none,
+    loop_break: u32 = none,
     /// The words of each Private variable, and of the OpEntryPoint.
     privates: std.ArrayList(u32) = .empty,
     entry_at: u32 = none,
@@ -723,18 +734,9 @@ fn listOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: 
             if (after.at <= b.at or after.at >= stop_at) return Error.Branches;
             const tail = try loopTail(m, b.*, after.*, loop_merge[1]);
             if (tail.to > stop_at) return Error.Branches;
-            for ([_][2]u32{ .{ b.at, after.at }, .{ tail.from, tail.to } }) |range| {
-                var at = range[0];
-                while (at < range[1]) {
-                    const each = m.at(at);
-                    switch (each.op) {
-                        .returns, .return_value, .@"unreachable", .switch_on => return Error.Branches,
-                        else => {},
-                    }
-                    at += @intCast(each.words.len);
-                }
-            }
-            try list.append(m.allocator, try node(m, .{ .kind = .loop, .from = b.at, .to = after.at, .tail_from = tail.from, .tail_to = tail.to, .value = merge }));
+            const made = try node(m, .{ .kind = .loop, .from = b.at, .to = after.at, .tail_from = tail.from, .tail_to = tail.to, .value = merge });
+            try loopSwitches(m, f, made, depth);
+            try list.append(m.allocator, made);
             f.splits = true;
             next = merge;
             continue;
@@ -751,6 +753,10 @@ fn listOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: 
                 if (operands.len != 1) return Error.Branches;
                 if (operands[0] == stop) {
                     through.* = true;
+                    return list;
+                }
+                if (isJump(m, operands[0])) {
+                    try list.append(m.allocator, try node(m, .{ .kind = .jump, .value = operands[0] }));
                     return list;
                 }
                 if (operands[0] < m.bound and m.case_of[operands[0]] != 0) {
@@ -778,8 +784,8 @@ fn listOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: 
                 const made = try node(m, .{ .kind = .branch, .condition = operands[0], .control = merge_instruction[1] });
                 var yes_through = true;
                 var no_through = true;
-                if (yes != merge) made.yes = try listOf(m, f, yes, merge, after.at, depth + 1, 0, &yes_through);
-                if (no != merge) made.no = try listOf(m, f, no, merge, after.at, depth + 1, 0, &no_through);
+                if (yes != merge) made.yes = try armOf(m, f, yes, merge, after.at, depth + 1, &yes_through);
+                if (no != merge) made.no = try armOf(m, f, no, merge, after.at, depth + 1, &no_through);
                 try list.append(m.allocator, made);
                 f.splits = true;
                 if (!yes_through and !no_through) return list;
@@ -794,36 +800,11 @@ fn listOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: 
                 const merge = m.at(b.merge).operands()[0];
                 const after = m.blockOf(merge) orelse return Error.Branches;
                 if (after.at <= b.at or after.at >= stop_at) return Error.Branches;
-                const sw = try switchOf(m, terminator, merge, b.at, after.at);
-                // The merge block is reached where a target is it, the
-                // default's too, or a case breaks.
-                var reaches = sw.cases[sw.cases.len - 1].label == merge;
                 var made_cases: List = .empty;
-                for (sw.cases, 0..) |c, index| {
-                    if (c.label == merge) continue;
-                    var case_through = false;
-                    const made = try node(m, .{ .kind = .branch, .sw = sw, .case = index });
-                    made.yes = try listOf(m, f, c.label, merge, after.at, depth + 1, sw.serial, &case_through);
-                    if (case_through) reaches = true;
-                    try made_cases.append(m.allocator, made);
+                const reaches = try casesOf(m, f, b.*, terminator, merge, after.at, depth, &made_cases);
+                if (made_cases.items.len != 0 and made_cases.items[0].kind == .fall_clear) {
+                    try list.insert(m.allocator, code_index, made_cases.orderedRemove(0));
                 }
-                // needs_fallthrough (:880-889): the case each falls into,
-                // which comes after it.
-                var falls = false;
-                for (made_cases.items) |made| {
-                    const arm = made.yes.items;
-                    if (arm.len == 0 or arm[arm.len - 1].kind != .store_fall) continue;
-                    const fall = arm[arm.len - 1];
-                    const target = for (sw.cases, 0..) |c, index| {
-                        if (c.label == fall.value) break index;
-                    } else return Error.Branches;
-                    if (target <= made.case) return Error.Branches;
-                    fall.sw = sw;
-                    fall.case = target;
-                    sw.cases[target].fall = true;
-                    falls = true;
-                }
-                if (falls) try list.insert(m.allocator, code_index, try node(m, .{ .kind = .fall_clear, .sw = sw }));
                 try list.appendSlice(m.allocator, made_cases.items);
                 f.splits = true;
                 if (!reaches) return list;
@@ -844,6 +825,138 @@ fn listOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: 
             else => return Error.Branches,
         }
     }
+}
+
+/// Whether `label` is the merge block or the continue target of the
+/// loop a switch's cases are read in: a break or a continue of that loop
+/// from a case (vtn_branch_type_loop_break, _loop_continue; vtn_structured_
+/// cfg.c:840-853), a jump of NIR's in the case's if (since 1.294).
+fn isJump(m: *const Module, label: u32) bool {
+    return label != none and (label == m.loop_continue or label == m.loop_break);
+}
+
+/// An arm of a selection: its list, or the jump alone where it branches
+/// to the loop's merge block or continue target (since 1.294).
+fn armOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: u32, through: *bool) Error!List {
+    if (!isJump(m, label)) return listOf(m, f, label, stop, stop_at, depth, 0, through);
+    through.* = false;
+    var list: List = .empty;
+    try list.append(m.allocator, try node(m, .{ .kind = .jump, .value = label }));
+    return list;
+}
+
+/// A switch's case constructs, each an if, into `into`: first the
+/// clearing of the variables of the cases fallen into where there are
+/// any, then the cases' ifs. Whether its merge block is reached (since
+/// 1.279; a function of its own since 1.294).
+fn casesOf(m: *Module, f: *Function, b: Block, terminator: spirv.Instruction, merge: u32, merge_at: u32, depth: u32, into: *List) Error!bool {
+    const sw = try switchOf(m, terminator, merge, b.at, merge_at);
+    // The merge block is reached where a target is it, the
+    // default's too, or a case breaks.
+    var reaches = sw.cases[sw.cases.len - 1].label == merge;
+    var made_cases: List = .empty;
+    for (sw.cases, 0..) |c, index| {
+        if (c.label == merge) continue;
+        var case_through = false;
+        const made = try node(m, .{ .kind = .branch, .sw = sw, .case = index });
+        made.yes = try listOf(m, f, c.label, merge, merge_at, depth + 1, sw.serial, &case_through);
+        if (case_through) reaches = true;
+        try made_cases.append(m.allocator, made);
+    }
+    // needs_fallthrough (:880-889): the case each falls into,
+    // which comes after it.
+    var falls = false;
+    for (made_cases.items) |made| {
+        const arm = made.yes.items;
+        if (arm.len == 0 or arm[arm.len - 1].kind != .store_fall) continue;
+        const fall = arm[arm.len - 1];
+        const target = for (sw.cases, 0..) |c, index| {
+            if (c.label == fall.value) break index;
+        } else return Error.Branches;
+        if (target <= made.case) return Error.Branches;
+        fall.sw = sw;
+        fall.case = target;
+        sw.cases[target].fall = true;
+        falls = true;
+    }
+    if (falls) try into.append(m.allocator, try node(m, .{ .kind = .fall_clear, .sw = sw }));
+    try into.appendSlice(m.allocator, made_cases.items);
+    return reaches;
+}
+
+/// The switches in a loop's words, each a `cases` node of the loop's,
+/// which `Emit.emitCode` puts where the switch's header block ends: vtn
+/// reads a switch in a loop as anywhere else, its cases' ifs in the
+/// loop's body, and a case's branch to the innermost loop's merge block
+/// or continue target is a break or a continue in its if (since 1.294).
+/// A switch in a case of one is in that case's list. One in the loop's
+/// tail, past its merge block, is the loop's as well: glslc -O puts the
+/// blocks after a break there, a switch among them. A return in the loop
+/// would be a break (lower_returns_in_loop): refused (1.295).
+fn loopSwitches(m: *Module, f: *Function, loop: *Node, depth: u32) Error!void {
+    for ([_][2]u32{ .{ loop.from, loop.to }, .{ loop.tail_from, loop.tail_to } }) |range| {
+        var at = range[0];
+        while (at < range[1]) {
+            const each = m.at(at);
+            switch (each.op) {
+                .returns, .return_value, .@"unreachable" => return Error.Branches,
+                .switch_on => {
+                    const made = try loopSwitch(m, f, at, depth);
+                    try loop.switches.append(m.allocator, made);
+                    at = made.to;
+                    continue;
+                },
+                else => {},
+            }
+            at += @intCast(each.words.len);
+        }
+    }
+}
+
+/// The `cases` node of the OpSwitch at `switch_at`, in the words of a
+/// loop: its cases read with the innermost loop's merge block and
+/// continue target theirs to jump to.
+fn loopSwitch(m: *Module, f: *Function, switch_at: u32, depth: u32) Error!*Node {
+    const b = for (m.blocks.items) |*each| {
+        if (each.end == switch_at) break each;
+    } else return Error.Branches;
+    if (b.merge == none or m.at(b.merge).op != .selection_merge) return Error.Branches;
+    const merge = m.at(b.merge).operands()[0];
+    const after = m.blockOf(merge) orelse return Error.Branches;
+    if (after.at <= b.at) return Error.Branches;
+    // The innermost loop: of the loops whose body before their merge
+    // block, or whose tail, holds the switch, the last begun; a loop in
+    // another begins after it.
+    var innermost: ?[2]u32 = null;
+    var innermost_at: u32 = 0;
+    for (m.blocks.items) |each| {
+        if (each.at <= f.at or each.at >= b.at or each.merge == none) continue;
+        const loop_merge = m.at(each.merge);
+        if (loop_merge.op != .loop_merge) continue;
+        const operands = loop_merge.operands();
+        if (operands.len < 2) return Error.Branches;
+        const ends = m.blockOf(operands[0]) orelse return Error.Branches;
+        const tail = try loopTail(m, each, ends.*, operands[1]);
+        const in_body = after.at < ends.at;
+        const in_tail = b.at >= tail.from and after.at < tail.to;
+        if (!in_body and !in_tail) continue;
+        if (innermost == null or each.at > innermost_at) {
+            innermost = .{ operands[1], operands[0] };
+            innermost_at = each.at;
+        }
+    }
+    const targets = innermost orelse return Error.Branches;
+    const saved = [2]u32{ m.loop_continue, m.loop_break };
+    m.loop_continue = targets[0];
+    m.loop_break = targets[1];
+    defer {
+        m.loop_continue = saved[0];
+        m.loop_break = saved[1];
+    }
+    const made = try node(m, .{ .kind = .cases, .from = b.merge, .to = after.at, .value = merge });
+    // A merge block no case reaches: refused.
+    if (!try casesOf(m, f, b.*, m.at(b.end), merge, after.at, depth, &made.yes)) return Error.Branches;
+    return made;
 }
 
 /// An OpSwitch's cases in the order vtn emits their constructs in.
@@ -1212,7 +1325,7 @@ const Emit = struct {
     /// the phis that name it at its end, ahead of its merge instruction
     /// and its terminator (`label`: the block the words start in, or
     /// `none` where they start at a label).
-    fn emitCode(e: *Emit, instance: *Instance, from: u32, to: u32, label: u32) Error!void {
+    fn emitCode(e: *Emit, instance: *Instance, from: u32, to: u32, label: u32, switches: []const *Node) Error!void {
         var reader = spirv.Reader{ .words = e.m.words, .at = from };
         var header = false;
         var current = label;
@@ -1231,6 +1344,30 @@ const Emit = struct {
                 .selection_merge, .loop_merge, .branch, .branch_conditional, .returns, .return_value, .kill, .@"unreachable" => {
                     if (!stored) try e.emitStores(instance, current);
                     stored = true;
+                    // A switch in a loop: its case constructs' ifs where
+                    // its header block ends, then its merge block's code
+                    // in the block the last if ends in, as NIR's next
+                    // block is (since 1.294). A merge block that heads a
+                    // loop is branched to, its words read whole. The
+                    // variables of the cases fallen into are cleared past
+                    // the header's code, not ahead of it as vtn does
+                    // (vtn_structured_cfg.c:1698-1714): stores of false
+                    // to variables of their own, which nothing reads
+                    // before the ifs.
+                    if (instruction.op == .selection_merge) if (switchAt(switches, @intCast(start))) |made| {
+                        try e.emitList(instance, made.yes.items);
+                        const after = e.m.blockOf(made.value) orelse return Error.Branches;
+                        if (after.merge != none and e.m.at(after.merge).op == .loop_merge) {
+                            try e.put(&e.body, .branch, &.{instance.map(e.m, made.value)});
+                            reader.at = made.to;
+                        } else {
+                            reader.at = after.at + @as(u32, @intCast(e.m.at(after.at).words.len));
+                            current = made.value;
+                            header = false;
+                            stored = false;
+                        }
+                        continue;
+                    };
                     try e.copy(instance, instruction);
                 },
                 .function_call => try e.emitCall(instance, instruction, header),
@@ -1331,15 +1468,22 @@ const Emit = struct {
 
     fn emitList(e: *Emit, instance: *Instance, list: []const *Node) Error!void {
         for (list) |each| switch (each.kind) {
-            .code => try e.emitCode(instance, each.from, each.to, each.value),
+            .code => try e.emitCode(instance, each.from, each.to, each.value, &.{}),
             .branch => try e.emitBranch(instance, each),
             .loop => {
                 try e.put(&e.body, .branch, &.{instance.map(e.m, e.m.words[each.from + 1])});
-                try e.emitCode(instance, each.from, each.to, none);
-                if (each.tail_to > each.tail_from) try e.emitCode(instance, each.tail_from, each.tail_to, none);
+                try e.emitCode(instance, each.from, each.to, none, each.switches.items);
+                if (each.tail_to > each.tail_from) try e.emitCode(instance, each.tail_from, each.tail_to, none, each.switches.items);
                 try e.put(&e.body, .label, &.{instance.map(e.m, each.value)});
             },
-            .ret => return Error.Branches,
+            // A return left here is one in a case of a switch in a loop,
+            // which no lowering of the function's returns reaches:
+            // nir_lower_returns makes it a break there
+            // (lower_returns_in_loop, nir_lower_returns.c:83), refused
+            // (1.295's). A switch's cases are emitted where `emitCode`
+            // meets the switch.
+            .ret, .cases => return Error.Branches,
+            .jump => try e.put(&e.body, .branch, &.{instance.map(e.m, each.value)}),
             .store_result => if (instance.tmp != 0) {
                 try e.put(&e.body, .store, &.{ instance.tmp, instance.map(e.m, each.value) });
             } else {
@@ -1451,7 +1595,8 @@ const Emit = struct {
             if (label == merge) continue;
             try e.put(&e.body, .label, &.{label});
             try e.emitList(instance, arm.items);
-            if (arm.items[arm.items.len - 1].kind != .kill) try e.put(&e.body, .branch, &.{merge});
+            const last = arm.items[arm.items.len - 1].kind;
+            if (last != .kill and last != .jump) try e.put(&e.body, .branch, &.{merge});
         }
         try e.put(&e.body, .label, &.{merge});
     }
@@ -1564,6 +1709,13 @@ const Emit = struct {
         }
     }
 };
+
+/// The `cases` node of a loop's switch whose OpSelectionMerge is at the
+/// word `at`.
+fn switchAt(switches: []const *Node, at: u32) ?*const Node {
+    for (switches) |each| if (each.from == at) return each;
+    return null;
+}
 
 fn isParam(f: *const Function, id: u32) bool {
     return std.mem.indexOfScalar(u32, f.params.items, id) != null;

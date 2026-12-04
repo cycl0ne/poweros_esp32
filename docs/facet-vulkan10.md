@@ -5113,6 +5113,48 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - A conditional branch of no selection past a loop in an arm, refused (*facet-wide*).
   - As since 1.292: a test of a logical operation, an unsigned test from a start that is no constant, a phi of bools past a loop or one of more than four breaks, a continue deeper than one if, complex_unroll's loops of a known count, arrays and scratch in a kept loop, nir_opt_loop's other passes and nir_opt_gcm (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
 
+**Done in 1.294: switches in loops** (*facet-wide*: the switch's ifs in the loop's words, the jumps from a case, and nir_opt_algebraic's bool and its inot; *V3D-only*: a nonuniform case's if under the execute mask). Of item 3, 1.294 takes the switches in loops. A return in a loop and a break before a case's end both need vtn's loop around a case and a phi of bools past the loop: they are 1.295's.
+- **A switch in a loop** (*facet-wide*), in the loop's body or its continue construct, where spirv-opt puts one: no NIR node, each case an if in the loop's words, on the ior of the selector's ieqs of its literals, the default's on the inot of the ior of the others' (vtn_structured_cfg.c:1697-1736, :1428-1455), as a switch outside a loop is since 1.279.
+  - A case's branch to the loop's continue target or merge block is the innermost loop's continue or break (:840-853), a jump in the case's if; a loop in a case reads its own switches with its own jumps, and the case's are the outer loop's again past it.
+  - The merge block's code goes on past the last if; where the merge block is a loop's header, which SPIR-V allows, the ifs branch to it.
+  - In a loop that is unrolled, each copy's ifs on a constant are taken out, and a case falling into the next is vtn's fallthrough variable (:1708-1709, :1218, :1723-1726).
+- **A nonuniform case** (*V3D-only*): in a uniform loop, a switch on a value that differs makes nonuniform ifs, ntq_emit_nonuniform_if's under the execute mask (nir_to_vir.c:4562-4570), as any if.
+- **A bool and its inot** (*facet-wide*): nir_opt_algebraic's iand of the two is false, their ior true (nir_opt_algebraic.py:1727, :1731), either way about, as nir_search matches what commutes (nir_search.c:358-381). An optimized switch's merge phi, once flattened, selects on both.
+- **Correction** to 1.292: a selection flattened before a break, on the inot of the break's condition, has its bcsels rebuilt on the condition (bcsel(inot(a), b, c) to bcsel(a, c, b), :978), and nir_search rewrites every use of the value it replaces (nir_search.c:733). The walk left a phi past the loop naming the step it took out, which the layout renamed to none, and the compile stopped on an index out of bounds: a panic, which halts the board. 1.292's and 1.293's walks both did. glslc_loop_break_after_select is that loop, at -O and at -O0.
+- **Correction** to 1.279: glslc_switch_in_loop, refused since, is unrolled, each case an if on a constant, and its code is that of the three copies written out.
+- **The references,** 42, each through spirv-val, 13 at -O, 24 at -O0 and 5 assembled from glslc's by hand:
+  - switches in kept loops, each against its switch written as vtn's ifs: glslc_switch_in_loop_pc, _pc_o0, _pc_twin_o0, glslc_switch_continue, _o0, _twin_o0, glslc_switch_in_loops, _o0, _twin, _twin_o0 (in a loop in a loop), glslc_switch_loop_helper_o0, _twin_o0 (in a function called twice), glslc_switch_tail (in a continue construct), glslc_switch_in_loop_comp, glslc_switch_sample_in_loop;
+  - loops in cases: glslc_switch_loop_in_case_o0, _twin_o0, glslc_loop_in_case_in_loop, glslc_switch_loop_switch, _o0, _twin_o0;
+  - unrolled: glslc_switch_in_loop_unrolled_twin, glslc_switch_unrolled_o0, _twin_o0, _falls_o0, _falls_twin_o0;
+  - assembled: a case breaking out of the loop (assembled_switch_case_break), an if's arm the continue target itself (assembled_switch_jump_continue), the merge block a loop's header (glslc_switch_then_loop, assembled_switch_merge_header);
+  - the correction: glslc_loop_break_after_select, _o0; a bool and its inot: glslc_logic_inot_o0, _twin_o0;
+  - refused: glslc_switch_loop_falls_o0, glslc_switch_return_in_loop, _o0, glslc_switch_mid_break_in_loop_o0, glslc_switch_cond_continue, glslc_switch_all_continue_o0, assembled_switch_unreached_merge, _unreached_break.
+- **The host tests,** 5 new, 1 rewritten:
+  - switches in kept loops word for word with their ifs, optimized ones, in a continue construct, a compute program's, a sample in a case, unrolled ones and their falls, and a merge block that is a loop's header;
+  - a continue in a case, switches in loops in loops, in a function called twice, loops in cases, and a case's continue past a loop with its own switch;
+  - the correction: each phi past the loop reading a step that is there, and a case breaking out of the loop word for word with its ifs;
+  - a bool's iand and ior with its inot;
+  - the refusals, and the inlined words of a continue that is an if's arm itself;
+  - the test of breaks before a case's end rewritten: glslc_switch_in_loop is the code of its three copies.
+- **FacetBoth 1.140:** "shipped loop switches: a continue in a case, each pixel to its own case, a loop in a case, and a case falling through, unrolled", glslc's own output at -O, against `loopSwitchesFragment`.
+  - The first triangle to loop counts of 6 and a count of 4 for the loop in a case; the second to counts of 3 and 0, the loop in the case passed over.
+- **Mutations,** 24, each failing a test but two:
+  - the jumps (which labels are one, an arm that is one, a block that ends in one), the scan of a loop for its switches, which loop a switch's jumps are, their restoring, a merge block no case reaches, where the ifs are emitted and what follows them, the correction, and the bool and its inot.
+  - **At first 6 survived, and one did not compile.** A return in a case in a loop was refused twice, in the listing and where it is emitted: the listing's check is gone. The rest were answered by references and tests: the return at -O0, a merge block no case reaches beside a case that breaks, a bool's ior with its inot the other way about (the first had been merged with the iand's by cse), and a loop with a switch of its own in a case.
+  - The two equivalent: the scan going on into a switch's cases (a switch in a case is listed again and never met, as the emission skips past the outer switch), and where the fallthrough variable's false is stored (no instruction between reads it).
+- **The tests.** The V3D's are 663 (658 at 1.293). `zig build test` counts 5471, one of which fails, as at 1.293: the CSS web-platform-tests, which read toolchain/wpt as they run. The gate's SPIR-V step has 781 modules, none refused (739).
+- **On the CM5** f331's kernel, device tree and config.txt were f330's, so it went on without BOOT, and a plain reboot followed.
+  - FacetProbe passed its 1137 checks, each line as at 1.293.
+  - "shipped loop switches", plain and ROBUST alike: 8 of 230400 apart, 143 at worst, the first at (154,70) on the edge the two triangles share, where the V3D's pixel is the clear. 8 is the count the other loop cases have on that edge; FacetBoth names only the first pixel. None of the green's thresholds of a case showed.
+  - Every other line was as at 1.293: one case more, plain and ROBUST.
+- **Left out:**
+  - A return in a loop, and a break out of a case before its end, which vtn wraps in a loop of its own (lower_returns_in_loop, nir_lower_returns.c:83; needs_nloop, vtn_structured_cfg.c:868-876): refused (*facet-wide*; 1.295).
+  - A case falling into the next in a kept loop: vtn's fallthrough variable, a bool stored in a kept loop, refused (*facet-wide*).
+  - A switch in a loop whose merge block no case reaches, OpUnreachable or not, which vtn never reads: refused (*facet-wide*).
+  - A continue in an if in a case: a continue deeper than one if, refused as since 1.291 (*facet-wide*).
+  - vtn stores a fallthrough variable's false before the switch's header block's code; the walk's inlined words store it before the first case's if. No instruction between reads it: the same program (*facet-wide*).
+  - As since 1.293: an outer loop's counter stepped in a loop Mesa unrolls, an unsigned loop from a start that is no constant with a loop in it unrolled, and a conditional branch of no selection past a loop in an arm; as since 1.292, a test of a logical operation, an unsigned test from a start that is no constant, a phi of bools past a loop or one of more than four breaks, complex_unroll's loops of a known count, arrays and scratch in a kept loop, nir_opt_loop's other passes and nir_opt_gcm (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -7386,6 +7428,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.291, a shape rather than an instruction: a loop the unroller leaves, kept as a loop where no lane leaves it at another break than the rest. Still refused, whatever the device: a loop in a loop or in a selection's arm, a value its breaks leave different, a continue deeper than one if, and the return and the switch in a loop named at 1.278 and 1.279. The V3D refuses a loop its lanes leave apart.
 - At 1.292: a loop its lanes leave apart, which the V3D runs under its execute mask, and a value a loop's breaks leave different. Still refused, whatever the device: a loop in a loop or in a selection's arm, a test of a logical operation, a phi of bools past a loop, a continue deeper than one if, and the return and the switch in a loop named at 1.278 and 1.279.
 - At 1.293: a loop in a loop or in a selection's arm, kept or unrolled as Mesa's process_loops does it. Still refused, whatever the device: the return and the switch in a loop named at 1.278 and 1.279 (1.294's), an outer loop's counter stepped in a loop Mesa unrolls, a test of a logical operation, a phi of bools past a loop, and a continue deeper than one if.
+- At 1.294: a switch in a loop, each case an if in the loop's words as vtn makes it, a continue or break of the loop from a case. Still refused, whatever the device: a return in a loop and a break before a case's end (1.295's), a case falling through in a kept loop, a merge block no case reaches, an outer loop's counter stepped in a loop Mesa unrolls, a test of a logical operation, a phi of bools past a loop, and a continue deeper than one if.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 
