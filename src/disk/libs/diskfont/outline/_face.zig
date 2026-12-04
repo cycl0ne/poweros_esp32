@@ -5,7 +5,9 @@
 //! to what was asked. `OpenOutlineFontTagList` answers the outline
 //! itself; `OpenDiskFont` makes a size of it (since 1.17). Since 1.19 a
 //! face is asked in a palette, which the outline is opened in, and with
-//! features and a language, which a size of it shapes by.
+//! features and a language, which a size of it shapes by; and a face may
+//! be a font added from memory (`DFA_FontData`), which is the only face
+//! there is to take, moved on its axes like any other.
 
 const sdk = @import("sdk");
 const graphics = sdk.graphics;
@@ -19,6 +21,7 @@ const DiskfontBase = _base.DiskfontBase;
 const _font = @import("../font/_font.zig");
 const opendiskfont = @import("../font/opendiskfont.zig");
 const _outline = @import("_outline.zig");
+const _data = @import("../data/_data.zig");
 
 /// What is asked of a face.
 pub const Asked = struct {
@@ -33,6 +36,9 @@ pub const Asked = struct {
     /// 1.19): the caller's, read during the call.
     features: []const truetypeshaping.Feature = &.{},
     language: []const u8 = "",
+    /// The font added from memory asked for in place of the family's
+    /// files, as the caller named it (since 1.19).
+    data: ?*const anyopaque = null,
 };
 
 /// The `DFA_` tags a face is asked by, besides the size.
@@ -46,6 +52,7 @@ pub const face_tags = [_]utility.Tag{
     diskfont.DFA_Language,
     diskfont.DFA_Palette,
     diskfont.DFA_PaletteColours,
+    diskfont.DFA_FontData,
 };
 
 /// The most features of a face's list read, and the most bytes of its
@@ -64,6 +71,7 @@ pub fn askedOf(ub: *sdk.interface.utility.UtilityBase, tags: ?[*]const utility.T
         .italic = ub.GetTagData(diskfont.DFA_Italic, italic, tags) != 0,
         .axes = @ptrFromInt(ub.GetTagData(diskfont.DFA_Axes, 0, tags)),
         .axis_count = @intCast(@min(256, ub.GetTagData(diskfont.DFA_AxisCount, 0, tags))),
+        .data = @ptrFromInt(ub.GetTagData(diskfont.DFA_FontData, 0, tags)),
     };
     // A list is looked at only when it has a length.
     const palette = ub.GetTagData(diskfont.DFA_Palette, 0, tags);
@@ -96,6 +104,7 @@ const families = 1 + opendiskfont.faces.len;
 /// or the one chosen cannot be read or opened. The caller holds the
 /// load lock, and gives the outline back with `_outline.close`.
 pub fn openNearest(dfb: *DiskfontBase, name: [*:0]const u8, asked: *const Asked) ?*diskfont.OutlineFont {
+    if (asked.data) |handle| return openData(dfb, handle, asked);
     var paths: [families][256:0]u8 = @splat(@splat(0));
     var contents: [families]_font.Contents = @splat(.{});
     defer for (&contents) |*one| one.free(dfb);
@@ -126,6 +135,19 @@ pub fn openNearest(dfb: *DiskfontBase, name: [*:0]const u8, asked: *const Asked)
     const moved = movedEntry(dfb, font.outline, entry, asked) orelse return font;
     // The file is read once: the record moved shares it.
     const at = _outline.openEntry(dfb, &paths[best_family], &contents[best_family], &moved, &asked.look) orelse return font;
+    _outline.close(font);
+    return at;
+}
+
+/// The font added from memory `handle` names, opened and moved to what
+/// was asked; null for a handle the library does not have or has as
+/// removed, or a font that does not open.
+fn openData(dfb: *DiskfontBase, handle: *const anyopaque, asked: *const Asked) ?*diskfont.OutlineFont {
+    const data = _data.find(dfb, handle) orelse return null;
+    const font = _outline.openData(dfb, data, null, &asked.look) orelse return null;
+    const moved = movedEntry(dfb, font.outline, _outline.entryOf(font), asked) orelse return font;
+    // The bytes are the font's: the record moved reads them too.
+    const at = _outline.openData(dfb, data, &moved, &asked.look) orelse return font;
     _outline.close(font);
     return at;
 }

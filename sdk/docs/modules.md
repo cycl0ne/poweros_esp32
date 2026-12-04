@@ -390,6 +390,7 @@ flowchart TB
     m_disk_device -.-> m_rdb_library
     m_disk_device --> m_timer_device
     m_disk_device --> m_usb_library
+    m_diskfont_library --> m_compression_library
     m_diskfont_library --> m_dos_library
     m_diskfont_library --> m_graphics_library
     m_diskfont_library --> m_truetype_library

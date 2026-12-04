@@ -578,6 +578,31 @@ them - finds and opens a face with three calls (since 1.16):
   `@font-palette-values` -, for a program that paints its glyphs in
   colour (`GlyphPaints`): another outline of the one file in memory.
 
+**A font from memory** (diskfont.library 1.19). `AddFontData(data,
+length, tags)` adds a font a program has in memory - a page's
+`@font-face`, as TrueType, OpenType, a collection, WOFF or WOFF2 - and
+answers a handle, a `FontData`; `DFA_FontData` names it in the tags of
+`OpenDiskFont` and `OpenOutlineFontTagList` in place of a family's
+files, and the name asked only names the font made of it. The library
+keeps its own copy: WOFF's tables unpacked by zlib, WOFF2's stream by
+Brotli (compression.library 1.2) and its transformed glyphs and widths
+written out again as TrueType has them. `RemFontData` removes it: what
+nobody holds of it is freed at once, and the copy with the last size or
+outline of it.
+
+```zig
+const font = dfb.AddFontData(woff2.ptr, @intCast(woff2.len), null) orelse return error.NotAFont;
+defer dfb.RemFontData(font);
+const tags = [_]utility.TagItem{
+    .{ .tag = diskfont.DFA_FontData, .data = @intFromPtr(font) },
+    .{ .tag = diskfont.DFA_Weight, .data = 700 },
+    .{ .tag = diskfont.DFA_Em, .data = 16 * 64 },
+    .{ .tag = utility.TAG_DONE, .data = 0 },
+};
+const size = dfb.OpenDiskFont(&.{ .name = "Page Sans", .y_size = 16, .tags = &tags }) orelse return;
+defer gb.CloseFont(size);
+```
+
 `OpenDiskFont` makes a size of the same face from the same tags in
 `TextAttr.tags`, and since 1.19 shapes its texts as CSS asks:
 `DFA_Features` and `DFA_FeatureCount` switch the font's features on or

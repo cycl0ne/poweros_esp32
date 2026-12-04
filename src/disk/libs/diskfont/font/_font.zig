@@ -92,6 +92,7 @@ const _base = @import("../diskfont_base.zig");
 const DiskfontBase = _base.DiskfontBase;
 const _outline = @import("../outline/_outline.zig");
 const _face = @import("../outline/_face.zig");
+const _data = @import("../data/_data.zig");
 const opendiskfont = @import("opendiskfont.zig");
 const font_prefs = sdk.prefs.font;
 
@@ -137,7 +138,7 @@ pub const DiskFont = extern struct {
 };
 
 /// How many tags describe a face, the last `TAG_DONE`.
-const face_items = 13;
+const face_items = 14;
 
 /// The most features a face keeps.
 pub const most_features = 32;
@@ -654,7 +655,8 @@ fn renderHeld(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const 
 /// it was made at one, and its place on a variable font's axes, which
 /// the outline the record holds keeps for it; its features and its
 /// language, which the record keeps, and its palette and the colours of
-/// it replaced, which the outline's record keeps (since 1.19).
+/// it replaced, which the outline's record keeps, and the font added
+/// from memory it is of (since 1.19).
 fn describe(record: *DiskFont) void {
     const held = record.outline.?;
     const entry = _outline.entryOf(held);
@@ -677,6 +679,7 @@ fn describe(record: *DiskFont) void {
         if (look.palette != 0) utility.TagItem{ .tag = diskfont.DFA_Palette, .data = look.palette } else ignored,
         if (colours) utility.TagItem{ .tag = diskfont.DFA_PaletteColours, .data = @intFromPtr(look.colours.ptr) } else ignored,
         if (colours) utility.TagItem{ .tag = diskfont.DFA_PaletteColourCount, .data = look.colours.len } else ignored,
+        if (_outline.dataOf(held)) |data| utility.TagItem{ .tag = diskfont.DFA_FontData, .data = @intFromPtr(data) } else ignored,
         .{ .tag = utility.TAG_DONE, .data = 0 },
     };
     record.font.tags = &record.face;
@@ -1054,6 +1057,21 @@ pub fn flushFonts(data: *const exec.MemHandlerData, is_data: ?*anyopaque) callco
     if (!sys.AttemptSemaphore(&dfb.load_lock)) return exec.MEM_DID_NOTHING;
     defer sys.ReleaseSemaphore(&dfb.load_lock);
     return if (freeOne(dfb)) exec.MEM_TRY_AGAIN else exec.MEM_DID_NOTHING;
+}
+
+/// Every size of the font added from memory `data` that nobody holds,
+/// taken off graphics' list and freed. The caller holds the load lock.
+pub fn freeOf(dfb: *DiskfontBase, data: *const _data.FontDataRecord) void {
+    var at = dfb.fonts.first();
+    while (at) |node| {
+        at = node.next();
+        const record: *DiskFont = @fieldParentPtr("link", node);
+        const held = record.outline orelse continue;
+        if (_outline.dataOf(held) != data or fallenBackTo(dfb, &record.font)) continue;
+        if (!dfb.graphics_base.AttemptRemFont(&record.font)) continue;
+        dfb.sys_base.Remove(&record.link);
+        freeRecord(dfb, record);
+    }
 }
 
 /// One of the library's fonts that nobody holds, freed. The caller holds

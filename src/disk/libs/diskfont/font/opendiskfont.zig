@@ -211,6 +211,8 @@ pub fn OpenDiskFont(dfb: *DiskfontBase, text_attr: *const TextAttr) ?*TextFont {
         const em: u32 = @intCast(@min(ub.GetTagData(diskfont.DFA_Em, 0, tags), ~truetype.TTSIZE_EM));
         const size = if (em != 0) truetype.TTSIZE_EM | em else want.y_size;
         if (_face.openNearest(dfb, text_attr.name, &asked)) |held| return _font.faceAt(dfb, held, want.name, size, &.{ .features = asked.features, .language = asked.language });
+        // A font added from memory is that font or none.
+        if (asked.data != null) return null;
         // A family of bitmaps alone: the face's bold and italic are
         // styles, and the em whole pixels.
         if (asked.weight >= 600) want.style |= graphics.FSF_BOLD;
@@ -229,7 +231,8 @@ pub fn OpenDiskFont(dfb: *DiskfontBase, text_attr: *const TextAttr) ?*TextFont {
 }
 
 /// Whether `tags` ask for a face: a weight, a width, a slant, values on
-/// axes, features, a language, a palette, or a size at an em.
+/// axes, features, a language, a palette, a font added from memory, or
+/// a size at an em.
 fn asksFace(ub: *sdk.interface.utility.UtilityBase, tags: ?[*]const utility.TagItem) bool {
     if (tags == null) return false;
     for (_face.face_tags) |tag| {

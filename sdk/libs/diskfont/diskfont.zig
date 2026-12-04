@@ -18,7 +18,10 @@
 //! font of a collection, and the collection's families share the file.
 //! Since 1.19 a face is asked for with the features and the language its
 //! texts are shaped in and the palette its glyphs in colour are painted
-//! in (`DFA_Features`, `DFA_Language`, `DFA_Palette`).
+//! in (`DFA_Features`, `DFA_Language`, `DFA_Palette`), and a font is
+//! added from memory (`AddFontData`) - a page's `@font-face`, sent as
+//! TrueType, OpenType, WOFF or WOFF2 - and opened in place of a family's
+//! files (`DFA_FontData`).
 
 const graphics = @import("../graphics/graphics.zig");
 const truetype = @import("../truetype/truetype.zig");
@@ -150,6 +153,16 @@ pub const DFA_Palette = DFA_Dummy + 10;
 pub const DFA_PaletteColours = DFA_Dummy + 11;
 /// How many colours `DFA_PaletteColours` holds. Default 0. Since 1.19.
 pub const DFA_PaletteColourCount = DFA_Dummy + 12;
+/// `*FontData`: the font `AddFontData` added, opened in place of the
+/// family's files - the name only names the font made of it. A face of
+/// it is that font, moved on its axes to the weight and width asked;
+/// one removed, or a handle the library does not have, opens nothing.
+/// Default none. Since 1.19.
+pub const DFA_FontData = DFA_Dummy + 13;
+
+/// A font added from memory by `AddFontData` (since 1.19): the
+/// library's, named by `DFA_FontData`, until `RemFontData`.
+pub const FontData = opaque {};
 
 /// The layout of a family's contents file.
 pub const fontfile = @import("fontfile.zig");
