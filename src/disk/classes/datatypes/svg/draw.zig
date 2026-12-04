@@ -892,6 +892,9 @@ const Style = struct {
     /// addresses (`#id`); empty for none.
     clip: []const u8 = "",
     mask: []const u8 = "",
+    /// A `clip-path` of a basic shape or a box alone (since 1.11); null
+    /// for none.
+    clip_shape: ?*const css.ClipPath = null,
     /// A `mask` by its coverage, not its luminance.
     mask_alpha: bool = false,
     /// Whether a viewport shows what is drawn outside it: SVG 2's sheet
@@ -1277,7 +1280,10 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             for (p.work.dropped[0..p.dropped_count]) |dropped| {
                 if (dropped.node != node) continue;
                 switch (dropped.name) {
-                    .@"clip-path" => style.clip = "",
+                    .@"clip-path" => {
+                        style.clip = "";
+                        style.clip_shape = null;
+                    },
                     .mask => style.mask = "",
                     .filter => style.filter = &.{},
                     .fill => if (paints) {
@@ -1431,7 +1437,9 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const style = &frame.style;
             frame.space = space;
             frame.outer = viewport;
-            if (style.clip.len != 0) frame.clips += p.clipBy(style.clip, frame.node, space, viewport);
+            if (style.clip.len != 0) {
+                frame.clips += p.clipBy(style.clip, frame.node, space, viewport);
+            } else if (style.clip_shape) |cs| frame.clips += p.clipByShape(cs, frame.node, style, space, viewport);
             var masked = false;
             if (style.mask.len != 0) {
                 const owed = p.maskBy(style.mask, frame.node, space, viewport);
@@ -1654,7 +1662,9 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 },
                 .run => t.filtered = true,
             }
-            if (style.clip.len != 0) t.clips += p.clipBy(style.clip, node, space, viewport);
+            if (style.clip.len != 0) {
+                t.clips += p.clipBy(style.clip, node, space, viewport);
+            } else if (style.clip_shape) |cs| t.clips += p.clipByShape(cs, node, style, space, viewport);
             if (style.mask.len != 0) {
                 const owed = p.maskBy(style.mask, node, space, viewport);
                 t.clips += owed;
@@ -1872,6 +1882,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             marker_style.opacity = 1;
             marker_style.filter = &.{};
             marker_style.clip = "";
+            marker_style.clip_shape = null;
             marker_style.mask = "";
             var clips: u8 = 0;
             // A marker clips to its box unless told.
@@ -3849,6 +3860,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             style.shown = true;
             style.filter = &.{};
             style.clip = "";
+            style.clip_shape = null;
             style.mask = "";
             const content = if (content_box) space.then(boxMatrix(box)) else space;
             const saved = p.depth;
@@ -4355,15 +4367,79 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         }
 
         /// An element's `transform`: a sheet's or its `style` attribute's
-        /// over its attribute's, about its `transform-origin`. `delta` is
-        /// what its entry is of its number.
+        /// over its attribute's, after its `translate`, `rotate` and
+        /// `scale` (CSS Transforms 2's 3.1), about its `transform-origin`
+        /// in the box its `transform-box` names, the attribute's too
+        /// (since 1.11). `delta` is what its entry is of its number.
         fn transformOf(p: *P, node: u32, delta: u32, viewport: [2]f32) Matrix {
             var m = values.transform(p.doc.get(node, .transform) orelse "") orelse Matrix{};
-            if (p.table.get(node +% delta)) |computed| {
-                const box = computed.box;
-                if (box.transform_count != 0) m = transformFrom(box.transforms.?[0..box.transform_count], viewport);
+            const computed = p.table.get(node +% delta) orelse return p.aroundOrigin(node, m, viewport);
+            const box = computed.box;
+            const e = computed.effects;
+            if (box.transform_count == 0 and e.translate.none and e.rotate.none and e.scale.none and isIdentity(m)) return m;
+            const stroke = if (computed.painting.stroke.kind != .none) @max(0, computed.painting.stroke_width.of(diagonalOf(viewport))) else 0;
+            const reference = p.referenceBox(node, e.transform_box, stroke, viewport);
+            const size = [2]f32{ reference.width, reference.height };
+            if (box.transform_count != 0) m = transformFrom(box.transforms.?[0..box.transform_count], size);
+            var before = Matrix{};
+            if (!e.translate.none) before = Matrix.translate(e.translate.x.of(size[0]), e.translate.y.of(size[1]));
+            // A turn about an axis out of the picture's plane is left
+            // for the third dimension (row 16).
+            if (!e.rotate.none and e.rotate.axis[0] == 0 and e.rotate.axis[1] == 0) {
+                before = before.then(Matrix.rotate(if (e.rotate.axis[2] < 0) -e.rotate.angle else e.rotate.angle));
             }
-            return p.aroundOrigin(node, m, viewport);
+            if (!e.scale.none) before = before.then(Matrix.scale(e.scale.factors[0], e.scale.factors[1]));
+            m = before.then(m);
+            const origin = box.transform_origin;
+            const ox = reference.x + origin.x.of(size[0]);
+            const oy = reference.y + origin.y.of(size[1]);
+            return Matrix.translate(ox, oy).then(m).then(Matrix.translate(-ox, -oy));
+        }
+
+        /// The box `transform-box` names for `node`, in its own units, as
+        /// CSS Transforms 1 has it for an element of SVG's: the viewport's
+        /// size at its units' origin for `view-box`; what it draws for
+        /// `fill-box` and `content-box`, and that with half its stroke's
+        /// width `stroke` around it for `stroke-box` and `border-box`.
+        fn referenceBox(p: *P, node: u32, kind: css.TransformBox, stroke: f32, viewport: [2]f32) vector.Rect {
+            if (kind == .view_box) return .{ .x = 0, .y = 0, .width = viewport[0], .height = viewport[1] };
+            var r = p.boundsOf(node, viewport) orelse return .{ .x = 0, .y = 0, .width = 0, .height = 0 };
+            if (kind == .stroke_box or kind == .border_box) {
+                const half = stroke / 2;
+                r = .{ .x = r.x - half, .y = r.y - half, .width = r.width + 2 * half, .height = r.height + 2 * half };
+            }
+            return r;
+        }
+
+        /// A `clip-path` of a basic shape, or a box alone, pushed for
+        /// `node`, drawn through `space` (CSS Masking 1's 3.1; since
+        /// 1.11): the shape in the box it names - for an element of
+        /// SVG's `fill-box` for `content-box` and `padding-box`, and
+        /// `stroke-box` for `border-box` and `margin-box`, which is where
+        /// none is written -, its coordinates from the box's corner; how
+        /// many pops that owes. One of nothing clips everything away.
+        fn clipByShape(p: *P, cp: *const css.ClipPath, node: u32, style: *const Style, space: Matrix, viewport: [2]f32) u8 {
+            const kind: css.TransformBox = switch (cp.box) {
+                .fill_box, .content_box, .padding_box => .fill_box,
+                .view_box => .view_box,
+                else => .stroke_box,
+            };
+            const stroke = if (style.stroke != .none) @max(0, style.stroke_width.resolveAt(.other, viewport, style.font_size)) else 0;
+            const r = p.referenceBox(node, kind, stroke, viewport);
+            const vb = p.vb;
+            vb.ClearPath(p.path);
+            var rule: u32 = vector.RULE_NONZERO;
+            var at = space;
+            if (cp.kind == .box) {
+                vb.AddRect(p.path, &r, 0, 0);
+            } else {
+                const so = &cp.shape;
+                if (so.fill_rule == .evenodd) rule = vector.RULE_EVENODD;
+                const corner = addShape(vb, p.path, so, r) orelse return p.clipAll();
+                at = space.then(Matrix.translate(corner[0], corner[1]));
+            }
+            _ = vb.PushClip(p.canvas, p.path, &at, rule);
+            return 1;
         }
 
         /// A transform of `node`'s about its `transform-origin` (SVG 2;
@@ -4525,6 +4601,8 @@ fn styleFrom(s: *Style, c: *const css.Style, parent: *const Style) void {
     s.shown = box.display.box != .none;
     s.filter = filtersOf(c);
     s.clip = addressOf(box.clip_path);
+    const cp = &c.effects.clip_path;
+    s.clip_shape = if (cp.kind == .shape or cp.kind == .box) cp else null;
     s.mask = addressOf(box.mask_image);
     s.mask_alpha = box.mask_type == .alpha;
     s.overflow_visible = box.overflow_x == .visible or box.overflow_x == .auto;
@@ -4609,10 +4687,98 @@ fn genericOf(generic: css.Generic) ?text_.Generic {
     };
 }
 
+/// A percentage of a stroke's width is of the viewport's normalized
+/// diagonal.
+fn diagonalOf(viewport: [2]f32) f32 {
+    return @sqrt(viewport[0] * viewport[0] + viewport[1] * viewport[1]) / std.math.sqrt2;
+}
+
+/// A basic shape (CSS Shapes 1's) in the reference box `r` added to
+/// `path`: `inset()` - and `rect()` and `xywh()`, which compute to it -
+/// with its rounded corners, `circle()`, `ellipse()`, `polygon()`, and
+/// `path()` from the box's corner: the corner its coordinates are from,
+/// none but `path()`'s at 0 0. Null for one not taken yet (`shape()`, a
+/// picture's).
+fn addShape(vb: anytype, path: *vector.Path, so: *const css.ShapeOutside, r: vector.Rect) ?[2]f32 {
+    const w = r.width;
+    const h = r.height;
+    switch (so.kind) {
+        .inset => {
+            const t = so.lengths[0].of(h);
+            const right = so.lengths[1].of(w);
+            const b = so.lengths[2].of(h);
+            const l = so.lengths[3].of(w);
+            const inner = vector.Rect{ .x = r.x + l, .y = r.y + t, .width = @max(0, w - l - right), .height = @max(0, h - t - b) };
+            // One radius for the corners, the first's, as `AddRect`
+            // takes it.
+            const rx = if (so.round_given) @max(0, so.round[0].horizontal.of(inner.width)) else 0;
+            const ry = if (so.round_given) @max(0, so.round[0].vertical.of(inner.height)) else 0;
+            vb.AddRect(path, &inner, @min(rx, inner.width / 2), @min(ry, inner.height / 2));
+        },
+        .circle, .ellipse => {
+            const cx = so.at[0].of(w);
+            const cy = so.at[1].of(h);
+            const sides = [4]f32{ @abs(cx), @abs(w - cx), @abs(cy), @abs(h - cy) };
+            if (so.kind == .circle) {
+                const radius = radiusOf(so.radius[0], so.lengths[0], diagonalOf(.{ w, h }), sides, true);
+                vb.AddEllipse(path, r.x + cx, r.y + cy, radius, radius);
+            } else {
+                const rx = radiusOf(so.radius[0], so.lengths[0], w, .{ sides[0], sides[1], 0, 0 }, false);
+                const ry = radiusOf(so.radius[1], so.lengths[1], h, .{ sides[2], sides[3], 0, 0 }, false);
+                vb.AddEllipse(path, r.x + cx, r.y + cy, rx, ry);
+            }
+        },
+        .polygon => {
+            const given = so.points orelse return .{ 0, 0 };
+            if (so.point_count == 0) return .{ 0, 0 };
+            for (0..so.point_count) |i| {
+                const x = r.x + given[2 * i].of(w);
+                const y = r.y + given[2 * i + 1].of(h);
+                if (i == 0) vb.MoveTo(path, x, y) else vb.LineTo(path, x, y);
+            }
+            vb.ClosePath(path);
+        },
+        .path => {
+            const d = std.mem.span(so.path orelse return .{ 0, 0 });
+            _ = vb.AddPathData(path, d.ptr, @intCast(d.len));
+            return .{ r.x, r.y };
+        },
+        else => return null,
+    }
+    return .{ 0, 0 };
+}
+
+/// A radius of `circle()` or `ellipse()`: a length-percentage of
+/// `basis`, or a side or corner of the reference box - `sides` the
+/// distances from the centre to its left, right, top and bottom.
+fn radiusOf(kind: css.ShapeRadius, value: css.LengthPercentage, basis: f32, sides: [4]f32, circle: bool) f32 {
+    const n: usize = if (circle) 4 else 2;
+    var least = std.math.inf(f32);
+    var most: f32 = 0;
+    for (sides[0..n]) |d| {
+        least = @min(least, d);
+        most = @max(most, d);
+    }
+    return switch (kind) {
+        .length => @max(0, value.of(basis)),
+        .closest_side => least,
+        .farthest_side => most,
+        .closest_corner, .farthest_corner => blk: {
+            const a = if (kind == .closest_corner) @min(sides[0], sides[1]) else @max(sides[0], sides[1]);
+            const b = if (kind == .closest_corner) @min(sides[2], sides[3]) else @max(sides[2], sides[3]);
+            break :blk @sqrt(a * a + b * b);
+        },
+    };
+}
+
+fn isIdentity(m: Matrix) bool {
+    return m.a == 1 and m.b == 0 and m.c == 0 and m.d == 1 and m.e == 0 and m.f == 0;
+}
+
 /// A computed `transform`, its functions one after another - applied
 /// right to left, as SVG's - in the units of the element; a
-/// translation's percentage is of the viewport, as `transform-box:
-/// view-box` has it.
+/// translation's percentage is of the reference box `transform-box`
+/// names (`viewport`: its size).
 fn transformFrom(list: []const css.Transform, viewport: [2]f32) Matrix {
     var m = Matrix{};
     for (list) |f| {

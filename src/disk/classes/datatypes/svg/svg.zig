@@ -59,6 +59,13 @@
 //! `background-color` covers all of the picture, and a `viewBox` of no
 //! width or no height draws nothing.
 //!
+//! **Transforms as CSS has them** (since 1.11): an element's `transform`
+//! comes after its `translate`, `rotate` and `scale`, about its
+//! `transform-origin` - the attribute a presentation attribute, an
+//! element's own 0 0 by default as SVG 2's sheet has it - in the box its
+//! `transform-box` names: the viewport's, or what it draws, with its
+//! stroke or without (css.library 1.9's `css.Effects`).
+//!
 //! **.svgz** (since 1.2): a file packed with gzip is unpacked whole by
 //! compression.library first, into as much memory as gzip's trailer
 //! says it holds - one that holds more is not an SVG file.
@@ -117,8 +124,8 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 10,
-    .date = "03.12.2026",
+    .revision = 11,
+    .date = "04.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME },
     .Instance = Data,
@@ -154,8 +161,9 @@ const diskfont_revision = 16;
 /// `systemLanguage` is held to.
 const locale_revision = 7;
 /// css.library's presentational hints, shadow trees, `transform` and
-/// SVG 1.1's values (1.2: E22 to E25).
-const css_revision = 2;
+/// SVG 1.1's values (1.2: E22 to E25); `translate`, `rotate`, `scale`
+/// and `transform-box` (1.9's `css.Effects`).
+const css_revision = 9;
 
 /// How much of a file recognise reads to find its first element.
 const recognise_most = 16 << 10;
