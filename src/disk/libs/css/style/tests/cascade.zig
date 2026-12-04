@@ -964,3 +964,187 @@ test "styles shared by elements whose values are the same" {
     try testing.expectEqual(@as(usize, 5), counts.styles);
     try testing.expect(page.of("").marker != null);
 }
+
+fn expectFeatures(expected: []const css.FeatureSetting, font: *const css.Font) !void {
+    try expectFeatureList(expected, if (font.features) |list| list[0..font.feature_count] else &.{});
+}
+
+fn expectFeatureList(expected: []const css.FeatureSetting, got: []const css.FeatureSetting) !void {
+    if (got.len == expected.len) {
+        for (expected, got) |e, g| {
+            if (!std.mem.eql(u8, &e.tag, &g.tag) or e.value != g.value or e.alternate != g.alternate) break;
+        } else return;
+    }
+    std.debug.print("features:\n", .{});
+    for (got) |g| std.debug.print("  {s} {d}{s}\n", .{ g.tag, g.value, if (g.alternate) " (alternate)" else "" });
+    return error.TestExpectedEqual;
+}
+
+test "a page's own fonts (1.12): @font-face's faces in their order, each source the library answers for, their descriptors" {
+    const sheets = [_]Sheet{.{
+        .text =
+        \\@font-face { font-family: "Page Sans"; src: local("Page Sans Bold"), url(fonts/a.woff2) format("woff2"),
+        \\  url(a.eot) format(embedded-opentype), url(b.ttf) tech(color-COLRv1, palettes), url(c.otf) tech(features-aat),
+        \\  url(d.ttf) format(xyzzy), url(not a url), url(e.woff) format(woff) tech(variations);
+        \\  font-weight: 700 300; font-stretch: condensed expanded; font-style: oblique 20deg 10deg;
+        \\  unicode-range: U+0-7F, U+4??; font-display: swap; font-feature-settings: "liga" off, "ss01", "liga" on;
+        \\  font-variation-settings: "wght" 500, "opsz" 12; ascent-override: 90%; line-gap-override: normal; size-adjust: 110% }
+        \\@font-face { font-family: Page  Serif; src: url(serif.woff) }
+        \\@font-face { font-family: serif; src: url(x.ttf) }
+        \\@font-face { font-family: No Source; src: url(x.svg) format(svg), local() }
+        \\@media (max-width: 10px) { @font-face { font-family: Small; src: url(small.ttf) } }
+        \\@media (min-width: 10px) { @font-face { font-family: Wide; src: url(wide.ttf); font-weight: bold !important; font-style: italic } }
+        \\@supports (display: nonsense) { @font-face { font-family: Never; src: url(never.ttf) } }
+        \\@font-face { font-family: "Bad Range"; src: url(r.ttf); unicode-range: U+100-50; font-weight: 0; font-display: never }
+        ,
+        .address = "styles/site.css",
+    }};
+    var page = try onePage(&sheets, p_node);
+    defer page.deinit();
+    const c = page.cascade;
+
+    const sans = (try c.fontFace(0)).?;
+    try testing.expectEqualStrings("Page Sans", std.mem.span(sans.family));
+    try testing.expectEqualStrings("styles/site.css", std.mem.span(sans.base.?));
+    // The local font, the WOFF2 file, the font of COLR 1 and palettes,
+    // the WOFF file of variations: what the library does not answer for,
+    // or what is no source, left out.
+    const sources = sans.sources[0..sans.source_count];
+    try testing.expectEqual(@as(usize, 4), sources.len);
+    try testing.expectEqual(css.FontSourceKind.local, sources[0].kind);
+    try testing.expectEqualStrings("Page Sans Bold", std.mem.span(sources[0].text));
+    try testing.expectEqual(css.FontSourceKind.url, sources[1].kind);
+    try testing.expectEqualStrings("fonts/a.woff2", std.mem.span(sources[1].text));
+    try testing.expectEqual(css.FontFormat.woff2, sources[1].format);
+    try testing.expectEqualStrings("b.ttf", std.mem.span(sources[2].text));
+    try testing.expectEqual(css.FontFormat.none, sources[2].format);
+    try testing.expectEqual(css.FontTechs{ .color_colrv1 = true, .palettes = true }, sources[2].techs);
+    try testing.expectEqual(css.FontFormat.woff, sources[3].format);
+    try testing.expectEqual(css.FontTechs{ .variations = true }, sources[3].techs);
+    // The ranges in order.
+    try testing.expectEqual([2]f32{ 300, 700 }, sans.weight);
+    try testing.expectEqual([2]f32{ 75, 125 }, sans.width);
+    try testing.expectEqual(css.FontStyleKind.oblique, sans.style);
+    try testing.expectEqual([2]f32{ 10, 20 }, sans.angle);
+    try testing.expectEqual(css.FontFaceAuto{ .weight = false, .width = false, .style = false }, sans.auto);
+    try testing.expectEqual(css.FontDisplay.swap, sans.display);
+    try testing.expectEqual(@as(u32, 2), sans.range_count);
+    try testing.expectEqual(css.UnicodeRange{ .first = 0, .last = 0x7F }, sans.ranges.?[0]);
+    try testing.expectEqual(css.UnicodeRange{ .first = 0x400, .last = 0x4FF }, sans.ranges.?[1]);
+    try expectFeatureList(&.{ .{ .tag = "liga".* }, .{ .tag = "ss01".* } }, sans.features.?[0..sans.feature_count]);
+    try testing.expectEqual(@as(u32, 2), sans.variation_count);
+    try testing.expectEqual(css.AxisSetting{ .tag = "opsz".*, .value = 12 }, sans.variations.?[0]);
+    try testing.expectEqual(css.AxisSetting{ .tag = "wght".*, .value = 500 }, sans.variations.?[1]);
+    try testing.expectApproxEqAbs(@as(f32, 0.9), sans.ascent_override, 1e-6);
+    try testing.expectEqual(@as(f32, -1), sans.descent_override);
+    try testing.expectEqual(@as(f32, -1), sans.line_gap_override);
+    try testing.expectApproxEqAbs(@as(f32, 1.1), sans.size_adjust, 1e-6);
+
+    // Nothing but a family and a source: everything else as if `auto`.
+    const serif = (try c.fontFace(1)).?;
+    try testing.expectEqualStrings("Page Serif", std.mem.span(serif.family));
+    try testing.expectEqual(@as(u32, 1), serif.source_count);
+    try testing.expectEqualStrings("serif.woff", std.mem.span(serif.sources[0].text));
+    try testing.expectEqual(css.FontFaceAuto{}, serif.auto);
+    try testing.expectEqual([2]f32{ 400, 400 }, serif.weight);
+    try testing.expectEqual(@as(u32, 0), serif.range_count);
+
+    // A generic family is no family, a rule without a source no face; a
+    // rule whose media or condition do not hold is none; `!important`
+    // makes a descriptor none.
+    const wide = (try c.fontFace(2)).?;
+    try testing.expectEqualStrings("Wide", std.mem.span(wide.family));
+    try testing.expect(wide.auto.weight);
+    try testing.expect(!wide.auto.style);
+    try testing.expectEqual(css.FontStyleKind.italic, wide.style);
+
+    // A range backwards, a weight below 1 and a display there is not are
+    // as if not written.
+    const bad = (try c.fontFace(3)).?;
+    try testing.expectEqualStrings("Bad Range", std.mem.span(bad.family));
+    try testing.expectEqual(@as(u32, 0), bad.range_count);
+    try testing.expect(bad.auto.weight);
+    try testing.expectEqual(css.FontDisplay.auto, bad.display);
+    try testing.expect(try c.fontFace(4) == null);
+
+    // Read again for a screen the media of other rules hold for.
+    var settings = c.settings;
+    settings.width = 8;
+    c.reset(settings);
+    try testing.expectEqualStrings("Small", std.mem.span((try c.fontFace(2)).?.family));
+    try testing.expectEqualStrings("Bad Range", std.mem.span((try c.fontFace(3)).?.family));
+}
+
+test "a font's features (1.12): font-feature-settings, the alternates through @font-feature-values for the families, the language and the palette" {
+    const sheets = [_]Sheet{.{ .text =
+        \\@font-feature-values Page Sans, "Other Face" {
+        \\  @styleset { fancy: 2 4; } @swash { flowing: 3; } @character-variant { alpha: 5 2; beta: 7; wrong: 1 2 3 }
+        \\  @styleset { fancy: 6 } @stylistic { many: 1 2 } }
+        \\@font-feature-values Other Face { @styleset { fancy: 9 } }
+        \\@font-palette-values --warm { font-family: "Page Sans", Other Face; base-palette: dark; override-colors: 1 red, 2 currentcolor }
+        \\@font-palette-values --cool { font-family: Page Sans; base-palette: 1; override-colors: 0 red, 3 rgb(0 0 255 / 50%) }
+        \\@font-palette-values --cool { font-family: Page Sans; base-palette: 2; override-colors: 0 blue }
+        \\div { font-family: "Page Sans", serif; font-feature-settings: "swsh" 0, "kern"; font-language-override: "TRK ";
+        \\  font-variant-alternates: styleset(fancy) swash(flowing) character-variant(alpha, beta, missing) stylistic(many) historical-forms;
+        \\  font-palette: --cool }
+        \\p { font-variant-alternates: normal; font-palette: --warm }
+        \\span { font-family: Other Face; font-palette: --none; font-language-override: normal }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const tree = [_]Node{.{ .label = "div", .children = &.{ .{ .name = "p", .label = "p" }, .{ .name = "span", .label = "span" } } }};
+    try page.walk(&tree);
+
+    // The settings' own, theirs winning (`swsh`), and the alternates' for
+    // Page Sans: the last `fancy` of a block, both of `alpha`, `beta`'s
+    // one; a name no block has, or one given numbers its alternate does
+    // not take, is passed over.
+    const div = page.style("div").font;
+    try expectFeatures(&.{
+        .{ .tag = "cswh".*, .value = 3, .alternate = true },
+        .{ .tag = "cv05".*, .value = 2, .alternate = true },
+        .{ .tag = "cv07".*, .value = 1, .alternate = true },
+        .{ .tag = "hist".*, .value = 1, .alternate = true },
+        .{ .tag = "kern".*, .value = 1 },
+        .{ .tag = "ss06".*, .value = 1, .alternate = true },
+        .{ .tag = "swsh".*, .value = 0 },
+    }, div);
+    try testing.expectEqualStrings("TRK", std.mem.span(div.language_override.?));
+    // The last rule of a name.
+    try testing.expectEqual(css.FontPaletteKind.custom, div.palette.kind);
+    try testing.expectEqualStrings("--cool", std.mem.span(div.palette.name.?));
+    try testing.expectEqual(css.PaletteBase.index, div.palette.base_kind);
+    try testing.expectEqual(@as(u32, 2), div.palette.base);
+    try testing.expectEqual(@as(u32, 1), div.palette.family_count);
+    try testing.expectEqualStrings("Page Sans", std.mem.span(div.palette.families.?[0]));
+    try testing.expectEqual(@as(u32, 1), div.palette.colour_count);
+    try testing.expectEqual(@as(u32, 0), div.palette.colours.?[0].index);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), div.palette.colours.?[0].colour.argb);
+
+    // `normal` takes the alternates away, the settings inherited stay; a
+    // colour that needs an element is none, and so the colours with it.
+    const p = page.style("p").font;
+    try expectFeatures(&.{ .{ .tag = "kern".* }, .{ .tag = "swsh".*, .value = 0 } }, p);
+    try testing.expectEqual(css.PaletteBase.dark, p.palette.base_kind);
+    try testing.expectEqual(@as(u32, 2), p.palette.family_count);
+    try testing.expectEqualStrings("Other Face", std.mem.span(p.palette.families.?[1]));
+    try testing.expectEqual(@as(u32, 0), p.palette.colour_count);
+
+    // Another family, its own blocks' numbers: Other Face's last
+    // `fancy`, the first block's `flowing`.
+    const span = page.style("span").font;
+    try expectFeatures(&.{
+        .{ .tag = "cswh".*, .value = 3, .alternate = true },
+        .{ .tag = "cv05".*, .value = 2, .alternate = true },
+        .{ .tag = "cv07".*, .value = 1, .alternate = true },
+        .{ .tag = "hist".*, .value = 1, .alternate = true },
+        .{ .tag = "kern".*, .value = 1 },
+        .{ .tag = "ss09".*, .value = 1, .alternate = true },
+        .{ .tag = "swsh".*, .value = 0 },
+    }, span);
+    try testing.expect(span.language_override == null);
+    // A name no rule has: custom, of no family - the font's own palette.
+    try testing.expectEqual(css.FontPaletteKind.custom, span.palette.kind);
+    try testing.expectEqualStrings("--none", std.mem.span(span.palette.name.?));
+    try testing.expectEqual(@as(u32, 0), span.palette.family_count);
+}

@@ -185,6 +185,12 @@ pub const table = [_]Property{
     long("font-variant-east-asian", true, "normal", "normal | [ <east-asian-variant-values> || <east-asian-width-values> || ruby ]"),
     long("font-variant-position", true, "normal", "normal | sub | super"),
     long("font-variant-alternates", true, "normal", "normal | [ stylistic( <custom-ident> ) || historical-forms || styleset( <custom-ident># ) || character-variant( <custom-ident># ) || swash( <custom-ident> ) || ornaments( <custom-ident> ) || annotation( <custom-ident> ) ]"),
+    // Since 1.12: the features, the language and the palette a text is
+    // shaped and painted with. A language's tag is a string of one to
+    // four characters from U+20 to U+7E (`languageTagValid`).
+    long("font-feature-settings", true, "normal", "normal | <feature-tag-value>#"),
+    long("font-language-override", true, "normal", "normal | <string>"),
+    long("font-palette", true, "normal", "normal | light | dark | <dashed-ident>"),
 
     // Writing modes, bidi (CSS Writing Modes 4).
     long("direction", true, "ltr", "ltr | rtl"),
@@ -606,6 +612,7 @@ pub const table = [_]Property{
         "font-size",               "line-height",             "font-family",            "font-size-adjust",
         "font-kerning",            "font-optical-sizing",     "font-variant-ligatures", "font-variant-numeric",
         "font-variant-east-asian", "font-variant-alternates", "font-variant-position",  "font-variation-settings",
+        "font-feature-settings",   "font-language-override",
     }, .special),
     short("font-variant", "normal | none | [ <common-lig-values> || <discretionary-lig-values> || <historical-lig-values> || <contextual-alt-values> || [ small-caps | all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps ] || [ stylistic( <custom-ident> ) || historical-forms || styleset( <custom-ident># ) || character-variant( <custom-ident># ) || swash( <custom-ident> ) || ornaments( <custom-ident> ) || annotation( <custom-ident> ) ] || <numeric-figure-values> || <numeric-spacing-values> || <numeric-fraction-values> || ordinal || slashed-zero || <east-asian-variant-values> || <east-asian-width-values> || ruby || [ sub | super ] ]", &.{
         "font-variant-ligatures",  "font-variant-caps",     "font-variant-alternates", "font-variant-numeric",
@@ -668,6 +675,19 @@ pub const table = [_]Property{
     alias("-webkit-user-select", "user-select"),
 };
 
+/// `font-language-override`'s string: one to four characters from U+20
+/// to U+7E, as an OpenType tag's are, the spaces that pad it to four
+/// counted (CSS Fonts 4 §6.14).
+fn languageTagValid(values: *const syntax.Values, matches: []const grammar.Match) bool {
+    for (matches) |m| {
+        if (m.role != .leaf or m.node.kind != .basic or m.node.basic != .string) continue;
+        const text = values.string(values.items()[m.start].value);
+        if (text.len == 0 or text.len > 4) return false;
+        for (text) |c| if (c < 0x20 or c > 0x7E) return false;
+    }
+    return true;
+}
+
 fn borderSide(comptime name: []const u8, comptime prefix: []const u8) Property {
     return mapped(name, "<'border-top-width'> || <'border-top-style'> || <'border-top-color'>", &.{
         prefix ++ "-width", prefix ++ "-style", prefix ++ "-color",
@@ -688,6 +708,7 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "font-weight-absolute", compile("normal | bold | <number [1,1000]>") },
     .{ "font-width-css3", compile("normal | ultra-condensed | extra-condensed | condensed | semi-condensed | semi-expanded | expanded | extra-expanded | ultra-expanded") },
     .{ "font-variant-css2", compile("normal | small-caps") },
+    .{ "feature-tag-value", compile("<opentype-tag> [ <integer [0,∞]> | on | off ]?") },
     .{ "common-lig-values", compile("common-ligatures | no-common-ligatures") },
     .{ "discretionary-lig-values", compile("discretionary-ligatures | no-discretionary-ligatures") },
     .{ "historical-lig-values", compile("historical-ligatures | no-historical-ligatures") },
@@ -1049,6 +1070,8 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
             grid.areasValid(values, store.matches.items()[start..][0..count])
         else if (std.mem.startsWith(u8, p.name, "grid-template-"))
             grid.subgridValid(store.matches.items()[start..][0..count])
+        else if (std.mem.eql(u8, p.name, "font-language-override"))
+            languageTagValid(values, store.matches.items()[start..][0..count])
         else
             true;
         if (!valid) {
@@ -1975,7 +1998,7 @@ test "declarations read into longhands" {
     try expectDeclarations("margin", "1px 2px 3px 4px 5px", null);
     try expectDeclarations("border", "solid 1px red", 12);
     try expectDeclarations("border-radius", "1px 2px / 3px", 4);
-    try expectDeclarations("font", "italic bold 12px/1.5 serif", 16);
+    try expectDeclarations("font", "italic bold 12px/1.5 serif", 18);
     try expectDeclarations("font", "12px", null);
     try expectDeclarations("white-space", "pre-wrap", 2);
     try expectDeclarations("list-style", "none", 3);

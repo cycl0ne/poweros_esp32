@@ -1611,6 +1611,13 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                     try lowerCase(out, list[1]);
                 }
                 return;
+            } else if (std.mem.eql(u8, name, "font-feature-settings")) {
+                if (try featureSettings(out, memory, values, store, name, matches)) return;
+            } else if (std.mem.eql(u8, name, "font-language-override")) {
+                // The spaces that pad a tag to four are left out.
+                for (matches) |m| if (m.role == .leaf and m.node.kind == .basic) {
+                    return string(out, std.mem.trimEnd(u8, values.string(values.items()[m.start].value), " "));
+                };
             } else if (std.mem.eql(u8, name, "aspect-ratio")) {
                 if (try aspectRatio(out, memory, values, store, name, matches)) return;
             } else if (std.mem.eql(u8, name, "overflow-clip-margin")) {
@@ -1631,6 +1638,29 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
             try context.range(matches, 0, matches.len);
         },
     }
+}
+
+/// `font-feature-settings` (1.12): a feature's `1` and `on` left out,
+/// `off` written as 0; false for `normal`.
+fn featureSettings(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, name: []const u8, matches: []const Match) Error!bool {
+    var first = true;
+    for (matches, 0..) |m, i| {
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .keyword) {
+            if (isWord(m, "normal")) return false;
+            if (isWord(m, "off")) try out.writeAll(" 0");
+        } else if (m.node.kind == .basic and m.node.basic == .opentype_tag) {
+            if (!first) try out.writeAll(", ");
+            first = false;
+            try string(out, values.string(values.items()[m.start].value));
+        } else if (m.node.kind == .basic and m.node.basic == .integer) {
+            if (!m.is_calc and values.items()[m.start].number == 1) continue;
+            try out.writeByte(' ');
+            var context = Context{ .out = out, .memory = memory, .values = values, .store = store, .property = name };
+            try context.range(matches, i, i + 1);
+        }
+    }
+    return true;
 }
 
 fn isGridLine(name: []const u8) bool {

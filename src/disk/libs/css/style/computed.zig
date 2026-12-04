@@ -28,6 +28,7 @@ const colour = @import("colour.zig");
 const intern = @import("intern.zig");
 const serialize = @import("serialize.zig");
 const effects = @import("effects.zig");
+const fontrules = @import("fontrules.zig");
 const grid = @import("grid.zig");
 const ui = @import("ui.zig");
 
@@ -92,6 +93,10 @@ pub const Context = struct {
     /// Where strings and lists are kept once; without it each is a copy
     /// of its own.
     kept: ?*Kept = null,
+    /// The sheets' `@font-feature-values` and `@font-palette-values`
+    /// (1.12); without them an alternate's name and a palette's name
+    /// name nothing.
+    fonts: ?*const fontrules.FontRules = null,
 };
 
 /// The strings and lists a cascade's styles point to, each kept once, so
@@ -133,6 +138,9 @@ pub const Kept = struct {
     grid_areas: intern.Lists(css.GridArea) = .{},
     // The UI group's (1.11).
     cursor_images: intern.Lists(css.CursorImage) = .{},
+    // The font group's (1.12).
+    features: intern.Lists(css.FeatureSetting) = .{},
+    palette_colours: intern.Lists(css.PaletteColour) = .{},
 
     pub fn deinit(k: *Kept) void {
         k.strings.deinit(k.table);
@@ -149,7 +157,7 @@ pub const Kept = struct {
         "families",          "settings",         "lengths",            "counters",         "items",          "filters",        "transforms", "texts",           "custom_properties",
         "background_images", "background_sizes", "background_repeats", "attachments",      "visual_boxes",   "shape_commands", "images",     "image_options",   "gradients",
         "colour_stops",      "shadows",          "blend_modes",        "background_clips", "geometry_boxes", "length_pairs",   "mask_modes", "mask_composites", "track_items",
-        "track_sizes",       "grid_areas",       "cursor_images",
+        "track_sizes",       "grid_areas",       "cursor_images",      "features",         "palette_colours",
     };
 
     pub fn listOf(k: *Kept, comptime T: type) *intern.Lists(T) {
@@ -342,6 +350,7 @@ pub const Builder = struct {
         try effects.resolveColours(css.Shadow, b, b.effects.box_shadow_count, &b.effects.box_shadows);
         try effects.resolveColours(css.Shadow, b, b.effects.text_shadow_count, &b.effects.text_shadows);
         try effects.resolveColours(css.Filter, b, b.effects.backdrop_filter_count, &b.effects.backdrop_filters);
+        try settleFeatures(b);
         b.settleLayout();
     }
 
@@ -621,6 +630,9 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "font-variant-east-asian", field(.font, "variant_east_asian", flagsInto(.font, "variant_east_asian", css.EastAsianVariant)) },
     .{ "font-variant-alternates", field(.font, "variant_alternates", fontVariantAlternates) },
     .{ "font-variation-settings", fields(.font, "variation_count", "variations", fontVariationSettings) },
+    .{ "font-feature-settings", fields(.font, "feature_count", "features", fontFeatureSettings) },
+    .{ "font-language-override", field(.font, "language_override", fontLanguageOverride) },
+    .{ "font-palette", field(.font, "palette", fontPalette) },
     // The text.
     .{ "color", field(.text, "color", colourProperty) },
     .{ "direction", keywordInto(.text, "direction") },
@@ -2108,6 +2120,92 @@ fn fontVariationSettings(b: *Builder, s: Source) Error!void {
     }.less);
     b.font.variation_count = @intCast(n);
     b.font.variations = if (n == 0) null else try keepSlice(b, css.AxisSetting, list[0..n]);
+}
+
+/// `font-feature-settings` (1.12): each feature once, the last setting
+/// of it kept, in the order of their tags; the alternates' features are
+/// put to it once the element's values are all known (`settleFeatures`).
+fn fontFeatureSettings(b: *Builder, s: Source) Error!void {
+    var list: [fontrules.max_features]css.FeatureSetting = undefined;
+    const numbers = FontNumbers{ .b = b, .s = s };
+    const n = if (hasKeyword(s, "normal")) 0 else try fontrules.featureSettings(s.values, s.matches, numbers, &list);
+    b.font.feature_count = @intCast(n);
+    b.font.features = if (n == 0) null else try keepSlice(b, css.FeatureSetting, list[0..n]);
+}
+
+/// A feature's number: a math function worked out as a font property's.
+const FontNumbers = struct {
+    b: *Builder,
+    s: Source,
+
+    pub fn number(numbers: FontNumbers, m: Match) Error!f64 {
+        return fontNumberOf(numbers.b, numbers.s, m);
+    }
+};
+
+/// The features `font-variant-alternates` asks for put after
+/// `font-feature-settings`', which keep theirs, for the element's
+/// families, through the sheets' `@font-feature-values` (CSS Fonts 4
+/// §7.2); the list as it was where it has none and asks none.
+fn settleFeatures(b: *Builder) Error!void {
+    const f = &b.font;
+    const old: []const css.FeatureSetting = if (f.features) |list| list[0..f.feature_count] else &.{};
+    var any = false;
+    for (old) |feature| any = any or feature.alternate;
+    if (f.variant_alternates == null and !any) return;
+    var list: [fontrules.max_features]css.FeatureSetting = undefined;
+    var n: usize = 0;
+    for (old) |feature| {
+        if (feature.alternate) continue;
+        list[n] = feature;
+        n += 1;
+    }
+    if (f.variant_alternates) |written| {
+        const families = f.families[0..f.family_count];
+        n = try fontrules.alternates(b.context.fonts, b.context.memory, families, std.mem.span(written), &list, n);
+    }
+    fontrules.sortFeatures(list[0..n]);
+    f.feature_count = @intCast(n);
+    f.features = if (n == 0) null else try keepSlice(b, css.FeatureSetting, list[0..n]);
+}
+
+/// `font-language-override` (1.12): the tag as written, the spaces at
+/// its end left out.
+fn fontLanguageOverride(b: *Builder, s: Source) Error!void {
+    b.font.language_override = null;
+    for (s.matches) |m| {
+        if (m.role != .leaf or m.node.kind != .basic) continue;
+        const tag = std.mem.trimEnd(u8, s.values.string(token(s, m).value), " ");
+        b.font.language_override = try keep(b, tag);
+    }
+}
+
+/// `font-palette` (1.12): a keyword, or the `@font-palette-values` its
+/// name names - its families, base and colours copied into the style.
+fn fontPalette(b: *Builder, s: Source) Error!void {
+    var palette = css.FontPalette{};
+    for (s.matches) |m| {
+        if (m.role != .leaf) continue;
+        if (m.node.kind == .keyword) {
+            palette.kind = enumOf(css.FontPaletteKind, m.node.text) orelse .normal;
+            continue;
+        }
+        const name = s.values.string(token(s, m).value);
+        palette.kind = .custom;
+        palette.name = try keep(b, name);
+        const rules = b.context.fonts orelse continue;
+        const rule = rules.paletteNamed(name) orelse continue;
+        palette.base_kind = rule.base_kind;
+        palette.base = rule.base;
+        var families: [16][*:0]const u8 = undefined;
+        const count = @min(rule.families.len, families.len);
+        for (rule.families[0..count], 0..) |family, i| families[i] = try keep(b, std.mem.span(family));
+        palette.family_count = @intCast(count);
+        palette.families = if (count == 0) null else try keepSlice(b, [*:0]const u8, families[0..count]);
+        palette.colour_count = @intCast(rule.colours.len);
+        palette.colours = if (rule.colours.len == 0) null else try keepSlice(b, css.PaletteColour, rule.colours);
+    }
+    b.font.palette = palette;
 }
 
 /// `font-variant-alternates` as written, its words in lower case.

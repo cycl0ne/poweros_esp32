@@ -36,6 +36,7 @@ const syntax = @import("syntax.zig");
 const grammar = @import("grammar.zig");
 const properties = @import("properties.zig");
 const computed = @import("computed.zig");
+const fontrules = @import("fontrules.zig");
 const custom = @import("custom.zig");
 const intern = @import("intern.zig");
 const element = @import("element.zig");
@@ -634,6 +635,10 @@ pub const Cascade = struct {
     /// What styles are kept in until the cascade is reset.
     arena: intern.Arena,
     kept: computed.Kept,
+    /// The sheets' `@font-face`, `@font-feature-values` and
+    /// `@font-palette-values` that hold, read when the sheets are put in
+    /// order (1.12).
+    font_rules: fontrules.FontRules,
     groups: Groups = .{},
     sheets: List(*Sheet) = .{},
     /// Selector lists on their own whose look-ahead questions the walk
@@ -699,6 +704,7 @@ pub const Cascade = struct {
             .settings = settings,
             .arena = .{ .backing = m },
             .kept = .{ .table = m },
+            .font_rules = fontrules.FontRules.init(m),
             .names = .{ .memory = m },
             .stack = .{ .backing = m },
         };
@@ -714,6 +720,7 @@ pub const Cascade = struct {
         const m = c.memory;
         c.resetWalk();
         c.index.deinit(m);
+        c.font_rules.clear();
         c.groups.deinit(m);
         c.kept.deinit();
         c.arena.reset();
@@ -839,7 +846,33 @@ pub const Cascade = struct {
         // The selector lists added on their own, after the sheets'.
         for (c.added.items()) |standalone| try c.ask(&standalone.list);
         try c.register();
+        try c.readFontRules();
         c.index.built = true;
+    }
+
+    /// The sheets' rules of fonts that hold read, in the order of the
+    /// sheets (1.12).
+    fn readFontRules(c: *Cascade) Error!void {
+        c.font_rules.clear();
+        for (c.index.occurrences.items()) |*occurrence| {
+            if (!occurrence.active) continue;
+            for (occurrence.sheet.kept.items()) |*rule| {
+                switch (rule.kind) {
+                    .font_face, .font_feature_values, .font_palette_values => {},
+                    else => continue,
+                }
+                if (!c.conditionsHold(occurrence, rule.condition)) continue;
+                try c.font_rules.add(occurrence.sheet, rule, c.memory);
+            }
+        }
+    }
+
+    /// The `index`th face of the sheets' `@font-face` rules that hold,
+    /// in their order; null past the last (1.12).
+    pub fn fontFace(c: *Cascade, index: u32) Error!?*const css.FontFace {
+        try c.build();
+        if (index >= c.font_rules.faces.len) return null;
+        return &c.font_rules.faces.items()[index];
     }
 
     /// A sheet placed: its imports first, then its own rules.
@@ -943,7 +976,13 @@ pub const Cascade = struct {
     }
 
     fn ruleActive(c: *const Cascade, occurrence: *const Occurrence, rule: *const sheet_module.Rule) bool {
-        var at = rule.condition;
+        return c.conditionsHold(occurrence, rule.condition);
+    }
+
+    /// Whether the condition `first` of an occurrence's sheet holds, and
+    /// every one it is in.
+    fn conditionsHold(c: *const Cascade, occurrence: *const Occurrence, first: u32) bool {
+        var at = first;
         const conditions = occurrence.sheet.conditions.items();
         while (at != none) : (at = conditions[at].parent) {
             if (!c.index.condition_answers.items()[occurrence.conditions + at]) return false;
@@ -1812,6 +1851,7 @@ pub const Cascade = struct {
             .dark = c.settings.dark,
             .palette = c.settings.palette,
             .kept = &c.kept,
+            .fonts = &c.font_rules,
         };
         if (pseudo == 0) {
             const e = c.open.items()[c.depth - 1];

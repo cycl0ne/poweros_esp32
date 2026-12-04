@@ -85,7 +85,15 @@ pub const LIBRARY_VERSION = 1;
 /// `overflow-anchor`, `scroll-padding` and `scroll-margin` with their
 /// logical longhands and shorthands. `StyleOver` styles `::target-text`
 /// as it does `::selection`.
-pub const LIBRARY_REVISION = 11;
+/// 12: a page's own fonts (E48): `FontFace` answers the faces of the
+/// sheets' `@font-face` rules that hold (`css.FontFace`), each source of
+/// `src` the library does not answer for left out; `css.Font` gains its
+/// features - `font-feature-settings` and the alternates
+/// `font-variant-alternates` names through `@font-feature-values` -,
+/// `font-language-override` and `font-palette`, a `@font-palette-values`
+/// it names read. `@supports font-format()` answers for WOFF and WOFF2,
+/// `font-tech()` for palettes.
+pub const LIBRARY_REVISION = 12;
 const BUILD_DATE = "04.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

@@ -1116,3 +1116,44 @@ test "a fragment's text found (1.11): StyleOver styles ::target-text where a rul
     cb.DisposeSheet(sheet);
     try rig.close();
 }
+
+test "a page's own fonts (1.12): FontFace answers the sheets' @font-face faces, a style its features and palette" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\@font-face { font-family: Page Sans; src: url(a.woff2) format(woff2), url(a.eot) format(embedded-opentype); font-weight: 700 300 }
+        \\@supports font-format(woff) and font-tech(palettes) { @font-face { font-family: Page Serif; src: url(b.woff) format(woff) } }
+        \\@font-face { font-family: Page Mono }
+        \\p { font-feature-settings: "smcp", "onum" 0; font-palette: dark }
+    ;
+    const address = "styles/site.css";
+    const tags = [_]utility.TagItem{ .{ .tag = css.CSSA_Address, .data = @intFromPtr(address) }, .{} };
+    const sheet = cb.ParseSheetTagList(page, page.len, &tags).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, sheet));
+
+    // The faces in their order, the source the library does not answer
+    // for left out; a rule without a source no face.
+    const sans = cb.FontFace(cascade, 0).?;
+    try testing.expectEqualStrings("Page Sans", std.mem.span(sans.family));
+    try testing.expectEqualStrings(address, std.mem.span(sans.base.?));
+    try testing.expectEqual(@as(u32, 1), sans.source_count);
+    try testing.expectEqualStrings("a.woff2", std.mem.span(sans.sources[0].text));
+    try testing.expectEqual(css.FontFormat.woff2, sans.sources[0].format);
+    try testing.expectEqual([2]f32{ 300, 700 }, sans.weight);
+    const serif = cb.FontFace(cascade, 1).?;
+    try testing.expectEqualStrings("Page Serif", std.mem.span(serif.family));
+    try testing.expect(cb.FontFace(cascade, 2) == null);
+
+    const p = css.Element{ .name = "p", .flags = .{ .root = true } };
+    const style = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqual(@as(u32, 2), style.font.feature_count);
+    try testing.expectEqual(css.FeatureSetting{ .tag = "onum".*, .value = 0 }, style.font.features.?[0]);
+    try testing.expectEqual(css.FeatureSetting{ .tag = "smcp".* }, style.font.features.?[1]);
+    try testing.expectEqual(css.FontPaletteKind.dark, style.font.palette.kind);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(sheet);
+    try rig.close();
+}

@@ -431,6 +431,35 @@ fn variationSettings(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+/// `font-feature-settings`: its own features, not the alternates'.
+fn featureSettings(out: *Writer, style: *const css.Style) Error!Written {
+    const font = style.font;
+    var any = false;
+    if (font.features) |list| for (list[0..font.feature_count]) |feature| {
+        if (feature.alternate) continue;
+        if (any) try out.writeAll(", ");
+        any = true;
+        try serialize.string(out, &feature.tag);
+        if (feature.value != 1) try out.print(" {d}", .{feature.value});
+    };
+    if (!any) try out.writeAll("normal");
+    return .written;
+}
+
+fn languageOverride(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.font.language_override) |tag| try string(out, tag) else try out.writeAll("normal");
+    return .written;
+}
+
+fn fontPalette(out: *Writer, style: *const css.Style) Error!Written {
+    const palette = style.font.palette;
+    switch (palette.kind) {
+        .custom => try serialize.identifier(out, std.mem.span(palette.name.?)),
+        else => try keyword(out, palette.kind),
+    }
+    return .written;
+}
+
 fn textTransform(out: *Writer, style: *const css.Style) Error!Written {
     const t = style.text.text_transform;
     var any = false;
@@ -1982,6 +2011,9 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "font-variant-east-asian", &variantEastAsian },
     .{ "font-variant-alternates", &variantAlternates },
     .{ "font-variation-settings", &variationSettings },
+    .{ "font-feature-settings", &featureSettings },
+    .{ "font-language-override", &languageOverride },
+    .{ "font-palette", &fontPalette },
     // The text.
     .{ "color", colourOf("text", "color") },
     .{ "direction", keywordOf("text", "direction") },

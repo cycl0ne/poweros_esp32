@@ -45,6 +45,7 @@ pub const LVO = struct {
     pub const StyleOver = libraries.lvo(31);
     pub const MatchMediaA = libraries.lvo(32);
     pub const SourceSizeA = libraries.lvo(33);
+    pub const FontFace = libraries.lvo(34);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -80,6 +81,7 @@ pub const Fn = struct {
     pub const StyleOver = *const fn (*CSSBase, *css.Cascade, u32, u32, *const css.Style) callconv(.c) ?*const css.Style;
     pub const MatchMediaA = *const fn (*CSSBase, *css.Cascade, [*:0]const u8) callconv(.c) bool;
     pub const SourceSizeA = *const fn (*CSSBase, *css.Cascade, [*:0]const u8) callconv(.c) f32;
+    pub const FontFace = *const fn (*CSSBase, *css.Cascade, u32) callconv(.c) ?*const css.FontFace;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -238,5 +240,10 @@ pub const CSSBase = opaque {
     /// The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels: its first entry whose media condition holds, its length worked out; -1 where none does (the caller takes the viewport's width), and without the memory.
     pub fn SourceSizeA(self: *CSSBase, cascade: *css.Cascade, sizes: [*:0]const u8) f32 {
         return libraries.call(self, LVO.SourceSizeA, Fn.SourceSizeA, .{ cascade, sizes });
+    }
+
+    /// The `index`th face of the cascade's `@font-face` rules that hold, in their order, with a family and a source the library answers for; null past the last, and without the memory to put the sheets in order. The cascade's until its sheets are put in order again.
+    pub fn FontFace(self: *CSSBase, cascade: *css.Cascade, index: u32) ?*const css.FontFace {
+        return libraries.call(self, LVO.FontFace, Fn.FontFace, .{ cascade, index });
     }
 };

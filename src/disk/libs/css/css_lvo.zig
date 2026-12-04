@@ -43,6 +43,7 @@ const SystemColour = @import("colour/systemcolour.zig").SystemColour;
 const StyleOver = @import("cascade/styleover.zig").StyleOver;
 const MatchMediaA = @import("cascade/matchmedia.zig").MatchMediaA;
 const SourceSizeA = @import("cascade/sourcesize.zig").SourceSizeA;
+const FontFace = @import("cascade/fontface.zig").FontFace;
 
 /// css.library's interface, as the SDK generates it from sdk/fd/css_lib.fd.
 const interface = sdk.interface.css;
@@ -96,6 +97,7 @@ const contract_files = [_][]const u8{
     @embedFile("cascade/styleover.zig"),
     @embedFile("cascade/matchmedia.zig"),
     @embedFile("cascade/sourcesize.zig"),
+    @embedFile("cascade/fontface.zig"),
 };
 
 fn lvoParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*css.Sheet {
@@ -188,6 +190,9 @@ fn lvoMatchMediaA(cb: *CSSBase, cascade: *css.Cascade, query: [*:0]const u8) cal
 fn lvoSourceSizeA(cb: *CSSBase, cascade: *css.Cascade, sizes: [*:0]const u8) callconv(.c) f32 {
     return SourceSizeA(cb, cascade, sizes);
 }
+fn lvoFontFace(cb: *CSSBase, cascade: *css.Cascade, index: u32) callconv(.c) ?*const css.FontFace {
+    return FontFace(cb, cascade, index);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(css_init.openCSS),
@@ -224,6 +229,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoStyleOver),
     vec(lvoMatchMediaA),
     vec(lvoSourceSizeA),
+    vec(lvoFontFace),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

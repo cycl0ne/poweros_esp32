@@ -572,6 +572,79 @@ pub const Font = extern struct {
     /// a size that is. Since 1.4.
     size_keyword: u8 = 4,
     size_absolute: bool = false,
+    /// The OpenType features the text is shaped with, in the order of
+    /// their tags, each once: `font-feature-settings`, and the features
+    /// `font-variant-alternates` names - through `@font-feature-values`
+    /// for the families of `families` - (`FeatureSetting.alternate`),
+    /// `font-feature-settings` winning. What `font-kerning` and the other
+    /// `font-variant-*` ask for are their own fields; the program puts
+    /// them before these. Since 1.12.
+    feature_count: u32 = 0,
+    features: ?[*]const FeatureSetting = null,
+    /// `font-language-override`: an OpenType language system's tag as
+    /// written, its spaces at the end left out ("TRK"); null for
+    /// `normal`, the element's language. Since 1.12.
+    language_override: ?[*:0]const u8 = null,
+    /// `font-palette`, a `@font-palette-values` it names read. Since 1.12.
+    palette: FontPalette = .{},
+};
+
+/// An OpenType feature and its value: 1 on, 0 off, an alternate's number
+/// above. Since 1.12.
+pub const FeatureSetting = extern struct {
+    tag: [4]u8,
+    value: u32 = 1,
+    /// From `font-variant-alternates` through `@font-feature-values` (or
+    /// its `historical-forms`), not from `font-feature-settings`.
+    alternate: bool = false,
+};
+
+/// `font-palette`. Since 1.12.
+pub const FontPaletteKind = enum(u8) {
+    /// The font's first palette.
+    normal,
+    /// The font's first palette for a light background, or a dark one,
+    /// as its `CPAL` table marks them; the first where it marks none.
+    light,
+    dark,
+    /// A palette `@font-palette-values` makes: `FontPalette`'s other
+    /// fields.
+    custom,
+};
+
+/// The palette `@font-palette-values`' `base-palette` starts from.
+pub const PaletteBase = enum(u8) {
+    /// None given: the font's first.
+    first,
+    light,
+    dark,
+    /// The palette `FontPalette.base` numbers, from 0.
+    index,
+};
+
+/// A colour of a palette replaced (`override-colors`).
+pub const PaletteColour = extern struct {
+    index: u32,
+    colour: Colour,
+};
+
+/// The palette a text's glyphs in colour are painted in. A `custom` one
+/// is for the faces of its `families` alone; another face, and every
+/// face where no rule has `name`, paints in its first palette, as with
+/// `normal`. Since 1.12.
+pub const FontPalette = extern struct {
+    kind: FontPaletteKind = .normal,
+    base_kind: PaletteBase = .first,
+    base: u32 = 0,
+    /// `custom`: the `<dashed-ident>` as written.
+    name: ?[*:0]const u8 = null,
+    /// The families of the rule's `font-family`.
+    family_count: u32 = 0,
+    families: ?[*]const [*:0]const u8 = null,
+    /// `override-colors`, in the order written; a colour named twice
+    /// takes the last.
+    colour_count: u32 = 0,
+    colours: ?[*]const PaletteColour = null,
 };
 
 pub const Direction = enum(u8) { ltr, rtl };
@@ -1908,3 +1981,106 @@ pub const no_grid = Grid{};
 
 /// The UI group's initial values, as `no_effects` is the effects group's.
 pub const no_ui = UI{};
+
+// --- a page's own fonts (1.12) ----------------------------------------------------------
+
+/// What a `@font-face` source is. Since 1.12.
+pub const FontSourceKind = enum(u8) {
+    /// `url()`: a file to fetch, its address read against
+    /// `FontFace.base`.
+    url,
+    /// `local()`: a font of the system's by its full name or PostScript
+    /// name.
+    local,
+};
+
+/// The format a source's `format()` names; `none` where it names none.
+/// Only the formats the library answers for are kept (`@supports
+/// font-format()`): TrueType, OpenType, a collection of them, WOFF and
+/// WOFF2.
+pub const FontFormat = enum(u8) { none, collection, opentype, truetype, woff, woff2 };
+
+/// The technologies a source's `tech()` names: only sources whose every
+/// one is answered for are kept (`@supports font-tech()`).
+pub const FontTechs = packed struct(u16) {
+    features_opentype: bool = false,
+    color_colrv0: bool = false,
+    color_colrv1: bool = false,
+    color_svg: bool = false,
+    color_sbix: bool = false,
+    color_cbdt: bool = false,
+    variations: bool = false,
+    palettes: bool = false,
+    _: u8 = 0,
+};
+
+/// A source of a `@font-face`, in the order written. Since 1.12.
+pub const FontSource = extern struct {
+    kind: FontSourceKind,
+    format: FontFormat = .none,
+    techs: FontTechs = .{},
+    /// The address as written, or the font's name.
+    text: [*:0]const u8,
+};
+
+/// A range of code points of `unicode-range`, both ends in it.
+pub const UnicodeRange = extern struct {
+    first: u32,
+    last: u32,
+};
+
+/// `font-display`: what is drawn while the font is fetched.
+pub const FontDisplay = enum(u8) { auto, block, swap, fallback, optional };
+
+/// What a face's descriptors left `auto`: the face is matched as if it
+/// were the initial value (400, 100%, normal), and a variable font's
+/// axes are not held to the range.
+pub const FontFaceAuto = packed struct(u8) {
+    weight: bool = true,
+    width: bool = true,
+    style: bool = true,
+    _: u5 = 0,
+};
+
+/// A face a page's `@font-face` names, as `FontFace` answers it: one
+/// whose rule holds - in the cascade's sheets, its media and conditions
+/// true - with a family and a source the library answers for. The
+/// ranges are in order, the lower first. Since 1.12.
+pub const FontFace = extern struct {
+    /// `font-family`: the name the page's `font-family` lists it by.
+    family: [*:0]const u8,
+    /// The address its sheet's `url()`s are read against
+    /// (`CSSA_Address`); null for the document's.
+    base: ?[*:0]const u8 = null,
+    /// `src`, its entries the library does not answer for left out.
+    source_count: u32,
+    sources: [*]const FontSource,
+    /// `font-weight`, from 1 to 1000.
+    weight: [2]f32 = .{ 400, 400 },
+    /// `font-width` (`font-stretch`), a percentage.
+    width: [2]f32 = .{ 100, 100 },
+    /// `font-style`; an `oblique`'s range of angles in degrees in
+    /// `angle` (14 to 14 for `oblique` alone).
+    style: FontStyleKind = .normal,
+    angle: [2]f32 = .{ 0, 0 },
+    auto: FontFaceAuto = .{},
+    display: FontDisplay = .auto,
+    /// `unicode-range`; none for every code point.
+    range_count: u32 = 0,
+    ranges: ?[*]const UnicodeRange = null,
+    /// `font-feature-settings` of the face, in the order of their tags,
+    /// each once; put before the element's own features.
+    feature_count: u32 = 0,
+    features: ?[*]const FeatureSetting = null,
+    /// `font-variation-settings` of the face, in the order of their tags.
+    variation_count: u32 = 0,
+    variations: ?[*]const AxisSetting = null,
+    /// `ascent-override`, `descent-override`, `line-gap-override`: a
+    /// fraction of the font's size (0.9 for 90%); -1 for `normal`, the
+    /// font's own.
+    ascent_override: f32 = -1,
+    descent_override: f32 = -1,
+    line_gap_override: f32 = -1,
+    /// `size-adjust`: the outlines and measures scaled, 1 for 100%.
+    size_adjust: f32 = 1,
+};

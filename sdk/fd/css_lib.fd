@@ -78,3 +78,6 @@ u32 SystemColour(*const css.Cascade cascade, ?*const css.Style element, u32 colo
 bool MatchMediaA(*css.Cascade cascade, [*:0]const u8 query)
 /// The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels: its first entry whose media condition holds, its length worked out; -1 where none does (the caller takes the viewport's width), and without the memory.
 f32 SourceSizeA(*css.Cascade cascade, [*:0]const u8 sizes)
+// Since 1.12: a page's own fonts
+/// The `index`th face of the cascade's `@font-face` rules that hold, in their order, with a family and a source the library answers for; null past the last, and without the memory to put the sheets in order. The cascade's until its sheets are put in order again.
+?*const css.FontFace FontFace(*css.Cascade cascade, u32 index)
