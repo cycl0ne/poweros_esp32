@@ -4971,6 +4971,60 @@ vtn reads the first four into NIR otherwise than the words say, before any drive
   - A colour of fewer than four floats, as before (*V3D-only*).
   - The hand-made path of a module without a pipeline refuses Component (*V3D-only*).
 
+**Done in 1.291: loops the unroller leaves, kept as loops** (*facet-wide*: which loops are kept is process_loops' and the shapes are vtn's and nir_opt_loop's; *V3D-only*: ntq_emit_uniform_loop and what it emits). A loop nir_opt_loop_unroll leaves is a loop in the program, ntq_emit_uniform_loop's (nir_to_vir.c:4741-4757): its header's phis, the way back a branch to the header, and each break a branch on all lanes of those dispatched (ntq_emit_uniform_if, :4381-4446; ntq_emit_uniform_jump, :4610-4614). Until 1.290 a loop the unroller leaves was refused.
+- **Which loops are kept** (process_loops, nir_opt_loop_unroll.c:990):
+  - one the shader asks not to unroll (DontUnroll, :1024);
+  - one of no limiting terminator (:1112-1114): a count that is a push constant's or a uniform buffer's, which nir_range_analysis has no case for (try_find_limit, nir_loop_analyze.c:558-601), or a loop left by a break in an arm alone;
+  - one over the 16 trips or over the cost check_unrolling_restrictions allows (:1116-1117, :899-931). The walk notes the costly loop's header and reads the module again from the start with it kept (`CostlyLoops`), as it reads it again for scratch.
+- **The shapes:**
+  - glslc's do-while, its test at the way back (vtn's do_while, vtn_structured_cfg.c:1225-1236);
+  - a break alone in an arm, with an else either way round: the arm that stays moved past the if (opt_loop_terminator, nir_opt_loop.c:122-174; opt_if_simplification, nir_opt_if.c:741-782), so the break is the if's own jump, ALLA where the condition holds, ALLNA where it fails. An arm that sets a variable before it breaks brings nothing to the if's merge: past it the variable is the other arm's;
+  - a continue in an arm, its values the bcsels nir_opt_peephole_select makes of the way back;
+  - a merge block glslc -O puts before the loop's last blocks, read once the way back is, where vtn's loop ends (structured_post_order_traversal, :275-283). What is live past the loop is what that block and the blocks past the loop read, not the loop's own blocks after it (`liveAfterDeferred`);
+  - in a function: the inliner moves those last blocks with the loop (`loopTail`), and refuses a block outside the loop that branches into them, by an if, a switch's case or its default;
+  - several loops one after another.
+- **What is emitted:**
+  - the header's phis a float each, of OpPhis and of the variables the loop stores, coalesced where they do not interfere and copied at the way in and the way back (resolve_parallel_copy, nir_from_ssa.c:718-906);
+  - the flags pushed again at the header, which the way back comes to with others (flags_temp, nir_to_vir.c:4779);
+  - the TMU flushed at each block's end and before each jump (ntq_emit_block, :4677-4689; ntq_emit_instr, :4658-4667).
+- **A varying or a system value read again** (`madeHere`). The walk makes one step of a varying, and of a system value, the first time it is read, and reads that step again. One first read in a loop's body, which a count of 0 passes over, would then be read past the loop where nothing had made it: FacetBoth's case had the third loop's phi read the colour the first loop's body had loaded. Now one is made again where the walk is in no region the first was made in, as ntq_emit_load_input makes a MOV of the varying at each load (nir_to_vir.c:2960-2977). A vertex attribute's floats are those all its loads read (`readsOfMade`).
+- **Correction** to 1.171: the same of a kept selection's arm. A varying or a system value first read in an arm and read again past the selection, or in the other arm, read the first arm's, which no lane had made where all of them took the other arm and the branch passed over the first. glslc_outputs_kept_vert loads its place in each arm: 69 instructions, not 67, and its coordinate program 55, not 53.
+- **Correction** to 1.172: its "Refused still" named a loop to a push constant and a break or a continue in an arm. Since 1.291 they are kept. glslc_bounded and glslc_costly, refused since 1.172, are loops.
+- **The references,** 29, each through spirv-val, at -O unless said:
+  - kept: glslc_kept_do_while, _arm_break, _continue, _ubo, _switch (a switch beside the loop), _function (-O0), _samples, _break_else and _else_breaks (-O0), _swap, _sample_before, _stores, _flag_do_while, _yes_break_sets and _no_break_sets (-O0), _three_loops (FacetBoth's, word for word), _vertex_index (a vertex program), _invocation (a compute program); assembled_kept_deferred_merge and assembled_function_deferred_merge (-O0, the merge block moved by hand);
+  - refused: glslc_divergent_break, glslc_divergent_loop, glslc_exit_value, assembled_deferred_exit_value, assembled_loop_tail_outside, assembled_both_arms_break; and by the inliner, assembled_function_tail_outside, _case and _default.
+- **The host tests,** 4 new, 2 rewritten:
+  - the loops kept, each left on all lanes, their branches, MOVs, selects and samples;
+  - their copies and flushes: a swap's copies, a sample before the loop, stores before it, in a break's arm and at the way back, a flag over a do-while, a break that sets a variable, a merge block read past the way back, in main and in a function;
+  - the loops one after another, and a vertex and a compute program's: each varying and system value made again past the loop;
+  - the refusals;
+  - the unroller's limits, a loop now kept past them, and the loop to a push constant, now kept beside the two still refused.
+- **FacetBoth 1.137:** "shipped kept loops: a continue, a do-while's break and a swap to pushed counts", glslc's own output at -O.
+  - The first triangle to a count of 5, a limit of 2.5, the fourth trip skipped and a step of an eighth; the second to a count of 0 and a limit of -1, which passes over every loop's body but the do-while's first trip.
+  - Against `keptLoopsFragment`, which runs the three loops as written.
+- **Mutations,** 48, each failing a test but one:
+  - the walk's deferral, its breaks and ends, the uniform and exit checks, the trip and cost limits and the restart;
+  - the inliner's tail;
+  - the back end's jump, its condition and mask, the copies, flushes and flags;
+  - `madeHere` at each varying and system value, and `readsOfMade`.
+  - **At first 15 survived and 1 did not compile.** Each was answered by a reference and a test: a swap for the copies back, a sample before the loop, stores, a flag over a do-while, an O0 break that sets a variable, the merge block moved by hand, a divergent loop the uniform check alone refuses, both arms breaking with a store (which the mutant compiled to a loop that never ends: the false arm's break was left out), and the tail's checks moved into a function, where the inliner meets them. A second deferral, which no module can reach, was taken out. One that took out a line whose name then went unused was written as `msfign = .none`.
+  - The constant-test mutant dies in the full suite: "a selection on a bool known at compile time".
+  - The survivor: the TMU flush before a break's jump. In what 1.291 keeps, the only work pending at a break is a store's, whose TMUWT the scheduler puts in the jump's delay slots either way. A sample pending there would be a value past the loop, which only a break alone in its arm leaves, and that break is the if's jump.
+- **The tests.** The V3D's are 648 (644 at 1.290). `zig build test` counts 5456 (5452). The gate's SPIR-V step has 687 modules, none refused (658).
+  - One fails, outside facet, as at 1.290: css.library's "web-platform-tests: values read and written back".
+- **On the CM5** f328's kernel, device tree and config.txt were f327's, so it went on without BOOT, and a plain reboot followed.
+  - FacetProbe passed its 1137 checks, each line as at 1.290.
+  - "shipped kept loops", plain and ROBUST alike: 8 of 230400 apart, all at the edge the two triangles share from (154,70), where the V3D's pixel is the clear. "shipped kept uniform branches", which draws the same two triangles, has the same 8.
+  - Every other line was as at 1.290: 467 and 470 cases, against 466 and 469.
+- **Left out:**
+  - A divergent loop, and a break or a continue under the execute mask (ntq_emit_nonuniform_loop, :4694-4738; ntq_emit_jump) (*V3D-only*; 1.292).
+  - A loop in a loop or in a selection's arm; a return or a switch in a loop (nir_lower_returns; vtn's needs_nloop) (*facet-wide*; 1.293).
+  - A loop of a known trip count with a break besides its test, which Mesa unrolls with complex_unroll (nir_opt_loop_unroll.c:337-463), the break's if kept in each copy: refused as since 1.172 (glslc_broken; *facet-wide*).
+  - A value the breaks leave different, a phi past the loop; a header phi of bools; arrays and scratch in a kept loop (*facet-wide*).
+  - A continue deeper than one if, a second, or in an else arm; a loop no break leaves, or whose test is a constant; an if both of whose arms break, whose merge block glslc -O0 makes OpUnreachable, which the inliner refuses (*facet-wide*).
+  - nir_opt_loop's peel_initial_break, merge_terminators and merge_break_continue, and nir_opt_gcm, on a kept loop (*facet-wide*).
+  - The hand-made path of a module without a pipeline keeps no loop (*V3D-only*).
+
 ### 60. Compile SPIR-V vertex and compute stages for the V3D **[critical path]**
 
 *V3D compiler* &mdash; conformance-blocking, large, also serves the shim
@@ -7241,6 +7295,7 @@ Each is facet-wide: the profile refuses it whatever the device. Taken since 1.26
 - At 1.286: the Restrict, Aliased, Volatile, Coherent and Uniform decorations, and OpLoad's and OpStore's memory operands Volatile, Aligned and Nontemporal.
 - At 1.287: the NoContraction decoration.
 - At 1.290: the Component decoration. A member's Component is still refused, with the user I/O blocks it would be in; and the V3D refuses a colour of fewer than four floats.
+- At 1.291, a shape rather than an instruction: a loop the unroller leaves, kept as a loop where no lane leaves it at another break than the rest. Still refused, whatever the device: a loop in a loop or in a selection's arm, a value its breaks leave different, a continue deeper than one if, and the return and the switch in a loop named at 1.278 and 1.279. The V3D refuses a loop its lanes leave apart.
 
 OpImageQuerySize and OpImageQuerySamples of an image of four (1.209) were taken at 1.263. The front end makes them a `texture_size` at level 0 and a `texture_samples`, which a Radeon's back end has to answer as the V3D's draw does, from the view's sides and the image's samples.
 

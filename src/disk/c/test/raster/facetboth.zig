@@ -313,7 +313,12 @@
 //! place and the colour at Components and writes varyings at them, of
 //! which the fragment program reads all but two, by location and
 //! Component, one flat and two without perspective, and writes its colour
-//! as two vec2s at Components 0 and 2 (facet 1.290).
+//! as two vec2s at Components 0 and 2 (facet 1.290). The kept loops case
+//! (since 1.137) is three loops one after another to pushed counts and a
+//! limit, which the V3D keeps as loops: a sum that skips a trip by a
+//! continue, a do-while left by a break in an arm or by its test, and a
+//! swap; the second triangle's count of 0 passes over the first loop's
+//! body, where the colour is first read (facet 1.291).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -328,7 +333,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.136 (04.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.137 (04.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -4125,6 +4130,60 @@ fn componentsFragment(fragments: *const shader.Fragments) callconv(.c) void {
     }
 }
 
+/// The push constants of "shipped kept loops": the loops' count, the
+/// do-while's limit, the trip the first loop skips and its step (since
+/// 1.137).
+const KeptLoopsPush = extern struct { n: i32, limit: f32, skip: i32, step: f32 };
+
+/// What `shipped_kept_loops` computes, for the cores: its three loops run
+/// as written, to the pushed count and limit (since 1.137).
+fn keptLoopsOf(c: [4]f32, push: KeptLoopsPush) [4]f32 {
+    var acc: [4]f32 = @splat(0);
+    var i: i32 = 0;
+    while (i < push.n) : (i += 1) {
+        if (i == push.skip) continue;
+        for (&acc, c) |*each, v| each.* += v * push.step;
+    }
+    var t: f32 = 0;
+    var k: i32 = 0;
+    while (true) {
+        t += 0.0625;
+        k += 1;
+        if (@as(f32, @floatFromInt(k)) > push.limit or k >= push.n) break;
+    }
+    var a: [2]f32 = .{ c[0], c[1] };
+    var b: [2]f32 = @splat(0.25);
+    var j: i32 = 0;
+    while (j < push.n) : (j += 1) {
+        const swapped = a;
+        a = .{ b[0] * 0.5, b[1] * 0.5 };
+        b = swapped;
+    }
+    return .{ acc[0] + t, acc[1] + a[0], acc[2] + b[1], c[3] };
+}
+
+/// `keptLoopsOf` a pixel at a time, of the colour as it is interpolated
+/// and the draw's push constants (since 1.137).
+fn keptLoopsFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    const push = fragments.resources.constants(KeptLoopsPush).*;
+    var rows = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = rows.at(quad);
+        const over = @as(shader.Pixels, @splat(1)) / planes[0];
+        var v: [4]shader.Pixels = undefined;
+        inline for (&v, 0..) |*each, c| each.* = planes[1 + c] * over;
+        var made: [4]shader.Pixels = undefined;
+        inline for (0..4) |p| {
+            const result = keptLoopsOf(.{ v[0][p], v[1][p], v[2][p], v[3][p] }, push);
+            inline for (&made, 0..) |*each, c| each.*[p] = result[c];
+        }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
 /// What `shipped_image_atomics` computes, for the cores: in rows 0 to 7
 /// of the R32_UINT at set 0, binding 2, each invocation's own texel
 /// changed by eleven atomics in turn, what they hand back mixed into the
@@ -5859,6 +5918,8 @@ const shipped_entries = [_]shader.Entry{
     // as two vec2s (since 1.136).
     shader.vertex("shipped components vertex", &componentsVertex, 6),
     shader.fragment("shipped components", &componentsFragment, 6),
+    // Three loops kept one after another to pushed counts (since 1.137).
+    shader.fragment("shipped kept loops", &keptLoopsFragment, 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -6237,7 +6298,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_image_atomics_drawn),   shader.Spirv.of(&shipped_atomic_words),      shader.Spirv.of(&shipped_texels_atomic),       shader.Spirv.of(&shipped_centroid_vertex),
     shader.Spirv.of(&shipped_centroid),              shader.Spirv.of(&shipped_invariant_vertex),  shader.Spirv.of(&shipped_invariant_again),     shader.Spirv.of(&shipped_restrict),
     shader.Spirv.of(&shipped_volatile),              shader.Spirv.of(&shipped_precise),           shader.Spirv.of(&shipped_mix),                 shader.Spirv.of(&shipped_invariant_sums),
-    shader.Spirv.of(&shipped_invariant_sums_shared), shader.Spirv.of(&shipped_components_vertex), shader.Spirv.of(&shipped_components),
+    shader.Spirv.of(&shipped_invariant_sums_shared), shader.Spirv.of(&shipped_components_vertex), shader.Spirv.of(&shipped_components),          shader.Spirv.of(&shipped_kept_loops),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -13805,6 +13866,137 @@ const shipped_components = [_]u32{
     0x0000001D, 0x0000001C, 0x0000001C, 0x00050081, 0x00000007, 0x0000001E,
     0x00000019, 0x0000001D, 0x0003003E, 0x00000017, 0x0000001E, 0x000100FD,
     0x00010038,
+};
+
+/// "shipped kept loops", whose cores' half is `keptLoopsFragment`: three
+/// loops one after another to pushed counts and a limit, which the V3D
+/// keeps as loops, each left on all lanes at once: a sum that skips a
+/// trip by a continue, a do-while left by a break in an arm or by its
+/// test, and a swap. The colour is first read in the first loop's body
+/// and read again for the third loop's phi, where the V3D loads it again
+/// (facet 1.291; since 1.137).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.291, FacetBoth 1.137: three loops kept, each to a pushed
+/// // count or limit: a sum that skips a trip by a continue, a do-while left
+/// // by a break in an arm or by its test, and a swap of two vectors.
+/// layout(push_constant) uniform P { int n; float limit; int skip; float step; } pc;
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int i = 0; i < pc.n; i++) {
+///         if (i == pc.skip) continue;
+///         acc += c * pc.step;
+///     }
+///     float t = 0.0;
+///     int k = 0;
+///     do {
+///         t += 0.0625;
+///         k++;
+///         if (float(k) > pc.limit) break;
+///     } while (k < pc.n);
+///     vec2 a = c.xy;
+///     vec2 b = vec2(0.25);
+///     for (int j = 0; j < pc.n; j++) {
+///         vec2 s = a;
+///         a = b * 0.5;
+///         b = s;
+///     }
+///     o = vec4(acc.x + t, acc.y + a.x, acc.z + b.y, c.w);
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag kept_loops.frag -o kept_loops.spv   # 500 words
+/// spirv-val --target-env vulkan1.0 kept_loops.spv   # no output, and 0
+/// ```
+const shipped_kept_loops = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000091, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000027, 0x00000066, 0x00030010,
+    0x00000004, 0x00000007, 0x00030047, 0x00000016, 0x00000002, 0x00050048,
+    0x00000016, 0x00000000, 0x00000023, 0x00000000, 0x00050048, 0x00000016,
+    0x00000001, 0x00000023, 0x00000004, 0x00050048, 0x00000016, 0x00000002,
+    0x00000023, 0x00000008, 0x00050048, 0x00000016, 0x00000003, 0x00000023,
+    0x0000000C, 0x00040047, 0x00000027, 0x0000001E, 0x00000000, 0x00040047,
+    0x00000066, 0x0000001E, 0x00000000, 0x00020013, 0x00000002, 0x00030021,
+    0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017,
+    0x00000007, 0x00000006, 0x00000004, 0x0004002B, 0x00000006, 0x0000000A,
+    0x00000000, 0x0007002C, 0x00000007, 0x0000000B, 0x0000000A, 0x0000000A,
+    0x0000000A, 0x0000000A, 0x00040015, 0x0000000C, 0x00000020, 0x00000001,
+    0x0004002B, 0x0000000C, 0x0000000F, 0x00000000, 0x0006001E, 0x00000016,
+    0x0000000C, 0x00000006, 0x0000000C, 0x00000006, 0x00040020, 0x00000017,
+    0x00000009, 0x00000016, 0x0004003B, 0x00000017, 0x00000018, 0x00000009,
+    0x00040020, 0x00000019, 0x00000009, 0x0000000C, 0x00020014, 0x0000001C,
+    0x0004002B, 0x0000000C, 0x0000001F, 0x00000002, 0x00040020, 0x00000026,
+    0x00000001, 0x00000007, 0x0004003B, 0x00000026, 0x00000027, 0x00000001,
+    0x0004002B, 0x0000000C, 0x00000029, 0x00000003, 0x00040020, 0x0000002A,
+    0x00000009, 0x00000006, 0x0004002B, 0x0000000C, 0x00000031, 0x00000001,
+    0x0004002B, 0x00000006, 0x0000003A, 0x3D800000, 0x00040017, 0x0000004B,
+    0x00000006, 0x00000002, 0x0004002B, 0x00000006, 0x00000051, 0x3E800000,
+    0x0005002C, 0x0000004B, 0x00000052, 0x00000051, 0x00000051, 0x0004002B,
+    0x00000006, 0x00000060, 0x3F000000, 0x00040020, 0x00000065, 0x00000003,
+    0x00000007, 0x0004003B, 0x00000065, 0x00000066, 0x00000003, 0x00040015,
+    0x00000067, 0x00000020, 0x00000000, 0x0004002B, 0x00000067, 0x00000079,
+    0x00000003, 0x00040020, 0x0000007A, 0x00000001, 0x00000006, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x000200F9, 0x00000010, 0x000200F8, 0x00000010, 0x000700F5, 0x00000007,
+    0x0000008A, 0x0000000B, 0x00000005, 0x00000090, 0x00000013, 0x000700F5,
+    0x0000000C, 0x00000083, 0x0000000F, 0x00000005, 0x00000032, 0x00000013,
+    0x00050041, 0x00000019, 0x0000001A, 0x00000018, 0x0000000F, 0x0004003D,
+    0x0000000C, 0x0000001B, 0x0000001A, 0x000500B1, 0x0000001C, 0x0000001D,
+    0x00000083, 0x0000001B, 0x000400F6, 0x00000012, 0x00000013, 0x00000000,
+    0x000400FA, 0x0000001D, 0x00000011, 0x00000012, 0x000200F8, 0x00000011,
+    0x00050041, 0x00000019, 0x00000020, 0x00000018, 0x0000001F, 0x0004003D,
+    0x0000000C, 0x00000021, 0x00000020, 0x000500AA, 0x0000001C, 0x00000022,
+    0x00000083, 0x00000021, 0x000300F7, 0x00000024, 0x00000000, 0x000400FA,
+    0x00000022, 0x00000023, 0x00000024, 0x000200F8, 0x00000023, 0x000200F9,
+    0x00000013, 0x000200F8, 0x00000024, 0x0004003D, 0x00000007, 0x00000028,
+    0x00000027, 0x00050041, 0x0000002A, 0x0000002B, 0x00000018, 0x00000029,
+    0x0004003D, 0x00000006, 0x0000002C, 0x0000002B, 0x0005008E, 0x00000007,
+    0x0000002D, 0x00000028, 0x0000002C, 0x00050081, 0x00000007, 0x0000002F,
+    0x0000008A, 0x0000002D, 0x000200F9, 0x00000013, 0x000200F8, 0x00000013,
+    0x000700F5, 0x00000007, 0x00000090, 0x0000008A, 0x00000023, 0x0000002F,
+    0x00000024, 0x00050080, 0x0000000C, 0x00000032, 0x00000083, 0x00000031,
+    0x000200F9, 0x00000010, 0x000200F8, 0x00000012, 0x000200F9, 0x00000036,
+    0x000200F8, 0x00000036, 0x000700F5, 0x0000000C, 0x00000085, 0x0000000F,
+    0x00000012, 0x0000003E, 0x00000039, 0x000700F5, 0x00000006, 0x00000084,
+    0x0000000A, 0x00000012, 0x0000003C, 0x00000039, 0x000400F6, 0x00000038,
+    0x00000039, 0x00000000, 0x000200F9, 0x00000037, 0x000200F8, 0x00000037,
+    0x00050081, 0x00000006, 0x0000003C, 0x00000084, 0x0000003A, 0x00050080,
+    0x0000000C, 0x0000003E, 0x00000085, 0x00000031, 0x0004006F, 0x00000006,
+    0x00000040, 0x0000003E, 0x00050041, 0x0000002A, 0x00000041, 0x00000018,
+    0x00000031, 0x0004003D, 0x00000006, 0x00000042, 0x00000041, 0x000500BA,
+    0x0000001C, 0x00000043, 0x00000040, 0x00000042, 0x000300F7, 0x00000045,
+    0x00000000, 0x000400FA, 0x00000043, 0x00000044, 0x00000045, 0x000200F8,
+    0x00000044, 0x000200F9, 0x00000038, 0x000200F8, 0x00000045, 0x000200F9,
+    0x00000039, 0x000200F8, 0x00000039, 0x000500B1, 0x0000001C, 0x0000004A,
+    0x0000003E, 0x0000001B, 0x000400FA, 0x0000004A, 0x00000036, 0x00000038,
+    0x000200F8, 0x00000038, 0x0004003D, 0x00000007, 0x0000004E, 0x00000027,
+    0x0007004F, 0x0000004B, 0x0000004F, 0x0000004E, 0x0000004E, 0x00000000,
+    0x00000001, 0x000200F9, 0x00000054, 0x000200F8, 0x00000054, 0x000700F5,
+    0x0000004B, 0x0000008E, 0x00000052, 0x00000038, 0x0000008D, 0x00000055,
+    0x000700F5, 0x0000004B, 0x0000008D, 0x0000004F, 0x00000038, 0x00000061,
+    0x00000055, 0x000700F5, 0x0000000C, 0x00000086, 0x0000000F, 0x00000038,
+    0x00000064, 0x00000055, 0x000500B1, 0x0000001C, 0x0000005C, 0x00000086,
+    0x0000001B, 0x000400F6, 0x00000056, 0x00000055, 0x00000000, 0x000400FA,
+    0x0000005C, 0x00000055, 0x00000056, 0x000200F8, 0x00000055, 0x0005008E,
+    0x0000004B, 0x00000061, 0x0000008E, 0x00000060, 0x00050080, 0x0000000C,
+    0x00000064, 0x00000086, 0x00000031, 0x000200F9, 0x00000054, 0x000200F8,
+    0x00000056, 0x00050051, 0x00000006, 0x0000006A, 0x0000008A, 0x00000000,
+    0x00050081, 0x00000006, 0x0000006C, 0x0000006A, 0x0000003C, 0x00050051,
+    0x00000006, 0x0000006F, 0x0000008A, 0x00000001, 0x00050051, 0x00000006,
+    0x00000071, 0x0000008D, 0x00000000, 0x00050081, 0x00000006, 0x00000072,
+    0x0000006F, 0x00000071, 0x00050051, 0x00000006, 0x00000075, 0x0000008A,
+    0x00000002, 0x00050051, 0x00000006, 0x00000077, 0x0000008E, 0x00000001,
+    0x00050081, 0x00000006, 0x00000078, 0x00000075, 0x00000077, 0x00050041,
+    0x0000007A, 0x0000007B, 0x00000027, 0x00000079, 0x0004003D, 0x00000006,
+    0x0000007C, 0x0000007B, 0x00070050, 0x00000007, 0x0000007D, 0x0000006C,
+    0x00000072, 0x00000078, 0x0000007C, 0x0003003E, 0x00000066, 0x0000007D,
+    0x000100FD, 0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -27446,6 +27638,22 @@ const Cases = struct {
         side.draw(counter_at, 3);
         side.end();
     }
+    /// The shipped kept loops, to pushed counts and a limit: the first
+    /// triangle to a count of 5, a limit of 2.5, the fourth trip skipped
+    /// and a step of an eighth; the second to a count of 0 and a limit of
+    /// -1, which passes over every loop's body but the do-while's first
+    /// (since 1.137).
+    fn keptLoops(side: *Side) Failure!void {
+        side.begin(.{});
+        try side.use(.{ .vertex = "as it is", .fragment = "shipped kept loops", .layout = side.push_layout.? });
+        const first = KeptLoopsPush{ .n = 5, .limit = 2.5, .skip = 3, .step = 0.125 };
+        side.fb.CmdPushConstants(side.commands.?, side.push_layout.?, facet.SHADER_STAGE_FRAGMENT, 0, @sizeOf(KeptLoopsPush), &first);
+        side.draw(clockwise_at, 3);
+        const second = KeptLoopsPush{ .n = 0, .limit = -1.0, .skip = 1, .step = 0.125 };
+        side.fb.CmdPushConstants(side.commands.?, side.push_layout.?, facet.SHADER_STAGE_FRAGMENT, 0, @sizeOf(KeptLoopsPush), &second);
+        side.draw(counter_at, 3);
+        side.end();
+    }
     /// The vertices' colour times a pushed float, plus a pushed colour.
     fn tinted(side: *Side) Failure!void {
         side.begin(.{});
@@ -28779,6 +28987,10 @@ const cases = [_]Case{
     // 1.136: a vertex program's attributes and varyings at Components, and
     // a fragment program's varyings and colour, since facet 1.290.
     .{ .name = "shipped components: attributes, varyings and a colour at Components", .run = Cases.shipped("shipped components vertex", "shipped components", false, clockwise_at) },
+    // 1.137: three loops kept one after another to pushed counts, a
+    // continue, a do-while's break in an arm and a swap, since facet
+    // 1.291.
+    .{ .name = "shipped kept loops: a continue, a do-while's break and a swap to pushed counts", .run = &Cases.keptLoops },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles
