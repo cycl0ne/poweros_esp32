@@ -88519,3 +88519,762 @@ pub const glslc_invariant_shapes = [_]u32{
     0x0000006C, 0x0000005E, 0x00000060, 0x0003003E, 0x0000006C, 0x0000006A,
     0x000100FD, 0x00010038,
 };
+
+/// facet 1.290: attributes at Components, location 0's four floats as a
+/// vec2, a float and a float, location 1's middle two as a vec2 whose
+/// first alone is read, and location 2's last alone; and varyings at
+/// location 0 as a vec3 and a float, stored and declared the other way
+/// round. The
+/// variables of a location share its driver location
+/// (nir_linking_helpers.c:1546-1552), each read at its Component's float
+/// (ntq_emit_load_input, nir_to_vir.c:2948-2961), and the VPM is given
+/// each location's floats up to the highest read (ntq_setup_vs_inputs,
+/// :2398-2410).
+/// 298 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=vert comp_attributes.vert -o comp_attributes.spv
+/// spirv-val --target-env vulkan1.0 comp_attributes.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.290: attributes and varyings at Components: location 0's four
+/// // floats as three variables, location 1's middle two as one, of which
+/// // only the first is read, and location 2's last alone; varyings at
+/// // location 0 as a vec3 and a float, stored and declared the other way
+/// // round.
+/// layout(location = 0, component = 0) in vec2 pxy;
+/// layout(location = 0, component = 2) in float pz;
+/// layout(location = 0, component = 3) in float pw;
+/// layout(location = 1, component = 1) in vec2 cgb;
+/// layout(location = 2, component = 3) in float q;
+/// layout(location = 0, component = 1) out vec3 gba;
+/// layout(location = 0, component = 0) out float r;
+/// void main() {
+///     gl_Position = vec4(pxy, pz, pw);
+///     gba = vec3(q, pz * 2.0, 1.0);
+///     r = cgb.x;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 46
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Vertex %4 "main" %13 %18 %21 %23 %32 %33 %41 %42
+///                OpDecorate %11 Block
+///                OpMemberDecorate %11 0 BuiltIn Position
+///                OpMemberDecorate %11 1 BuiltIn PointSize
+///                OpMemberDecorate %11 2 BuiltIn ClipDistance
+///                OpMemberDecorate %11 3 BuiltIn CullDistance
+///                OpDecorate %18 Location 0
+///                OpDecorate %18 Component 0
+///                OpDecorate %21 Location 0
+///                OpDecorate %21 Component 2
+///                OpDecorate %23 Location 0
+///                OpDecorate %23 Component 3
+///                OpDecorate %32 Location 0
+///                OpDecorate %32 Component 1
+///                OpDecorate %33 Location 2
+///                OpDecorate %33 Component 3
+///                OpDecorate %41 Location 0
+///                OpDecorate %41 Component 0
+///                OpDecorate %42 Location 1
+///                OpDecorate %42 Component 1
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypeInt 32 0
+///           %9 = OpConstant %8 1
+///          %10 = OpTypeArray %6 %9
+///          %11 = OpTypeStruct %7 %6 %10 %10
+///          %12 = OpTypePointer Output %11
+///          %13 = OpVariable %12 Output
+///          %14 = OpTypeInt 32 1
+///          %15 = OpConstant %14 0
+///          %16 = OpTypeVector %6 2
+///          %17 = OpTypePointer Input %16
+///          %18 = OpVariable %17 Input
+///          %20 = OpTypePointer Input %6
+///          %21 = OpVariable %20 Input
+///          %23 = OpVariable %20 Input
+///          %28 = OpTypePointer Output %7
+///          %30 = OpTypeVector %6 3
+///          %31 = OpTypePointer Output %30
+///          %32 = OpVariable %31 Output
+///          %33 = OpVariable %20 Input
+///          %36 = OpConstant %6 2
+///          %38 = OpConstant %6 1
+///          %40 = OpTypePointer Output %6
+///          %41 = OpVariable %40 Output
+///          %42 = OpVariable %17 Input
+///          %43 = OpConstant %8 0
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %19 = OpLoad %16 %18
+///          %22 = OpLoad %6 %21
+///          %24 = OpLoad %6 %23
+///          %25 = OpCompositeExtract %6 %19 0
+///          %26 = OpCompositeExtract %6 %19 1
+///          %27 = OpCompositeConstruct %7 %25 %26 %22 %24
+///          %29 = OpAccessChain %28 %13 %15
+///                OpStore %29 %27
+///          %34 = OpLoad %6 %33
+///          %37 = OpFMul %6 %22 %36
+///          %39 = OpCompositeConstruct %30 %34 %37 %38
+///                OpStore %32 %39
+///          %44 = OpAccessChain %20 %42 %43
+///          %45 = OpLoad %6 %44
+///                OpStore %41 %45
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_component_attributes = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000002E, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x000D000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x00000012, 0x00000015,
+    0x00000017, 0x00000020, 0x00000021, 0x00000029, 0x0000002A, 0x00030047,
+    0x0000000B, 0x00000002, 0x00050048, 0x0000000B, 0x00000000, 0x0000000B,
+    0x00000000, 0x00050048, 0x0000000B, 0x00000001, 0x0000000B, 0x00000001,
+    0x00050048, 0x0000000B, 0x00000002, 0x0000000B, 0x00000003, 0x00050048,
+    0x0000000B, 0x00000003, 0x0000000B, 0x00000004, 0x00040047, 0x00000012,
+    0x0000001E, 0x00000000, 0x00040047, 0x00000012, 0x0000001F, 0x00000000,
+    0x00040047, 0x00000015, 0x0000001E, 0x00000000, 0x00040047, 0x00000015,
+    0x0000001F, 0x00000002, 0x00040047, 0x00000017, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000017, 0x0000001F, 0x00000003, 0x00040047, 0x00000020,
+    0x0000001E, 0x00000000, 0x00040047, 0x00000020, 0x0000001F, 0x00000001,
+    0x00040047, 0x00000021, 0x0000001E, 0x00000002, 0x00040047, 0x00000021,
+    0x0000001F, 0x00000003, 0x00040047, 0x00000029, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000029, 0x0000001F, 0x00000000, 0x00040047, 0x0000002A,
+    0x0000001E, 0x00000001, 0x00040047, 0x0000002A, 0x0000001F, 0x00000001,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+    0x00040015, 0x00000008, 0x00000020, 0x00000000, 0x0004002B, 0x00000008,
+    0x00000009, 0x00000001, 0x0004001C, 0x0000000A, 0x00000006, 0x00000009,
+    0x0006001E, 0x0000000B, 0x00000007, 0x00000006, 0x0000000A, 0x0000000A,
+    0x00040020, 0x0000000C, 0x00000003, 0x0000000B, 0x0004003B, 0x0000000C,
+    0x0000000D, 0x00000003, 0x00040015, 0x0000000E, 0x00000020, 0x00000001,
+    0x0004002B, 0x0000000E, 0x0000000F, 0x00000000, 0x00040017, 0x00000010,
+    0x00000006, 0x00000002, 0x00040020, 0x00000011, 0x00000001, 0x00000010,
+    0x0004003B, 0x00000011, 0x00000012, 0x00000001, 0x00040020, 0x00000014,
+    0x00000001, 0x00000006, 0x0004003B, 0x00000014, 0x00000015, 0x00000001,
+    0x0004003B, 0x00000014, 0x00000017, 0x00000001, 0x00040020, 0x0000001C,
+    0x00000003, 0x00000007, 0x00040017, 0x0000001E, 0x00000006, 0x00000003,
+    0x00040020, 0x0000001F, 0x00000003, 0x0000001E, 0x0004003B, 0x0000001F,
+    0x00000020, 0x00000003, 0x0004003B, 0x00000014, 0x00000021, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000024, 0x40000000, 0x0004002B, 0x00000006,
+    0x00000026, 0x3F800000, 0x00040020, 0x00000028, 0x00000003, 0x00000006,
+    0x0004003B, 0x00000028, 0x00000029, 0x00000003, 0x0004003B, 0x00000011,
+    0x0000002A, 0x00000001, 0x0004002B, 0x00000008, 0x0000002B, 0x00000000,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8,
+    0x00000005, 0x0004003D, 0x00000010, 0x00000013, 0x00000012, 0x0004003D,
+    0x00000006, 0x00000016, 0x00000015, 0x0004003D, 0x00000006, 0x00000018,
+    0x00000017, 0x00050051, 0x00000006, 0x00000019, 0x00000013, 0x00000000,
+    0x00050051, 0x00000006, 0x0000001A, 0x00000013, 0x00000001, 0x00070050,
+    0x00000007, 0x0000001B, 0x00000019, 0x0000001A, 0x00000016, 0x00000018,
+    0x00050041, 0x0000001C, 0x0000001D, 0x0000000D, 0x0000000F, 0x0003003E,
+    0x0000001D, 0x0000001B, 0x0004003D, 0x00000006, 0x00000022, 0x00000021,
+    0x00050085, 0x00000006, 0x00000025, 0x00000016, 0x00000024, 0x00060050,
+    0x0000001E, 0x00000027, 0x00000022, 0x00000025, 0x00000026, 0x0003003E,
+    0x00000020, 0x00000027, 0x00050041, 0x00000014, 0x0000002C, 0x0000002A,
+    0x0000002B, 0x0004003D, 0x00000006, 0x0000002D, 0x0000002C, 0x0003003E,
+    0x00000029, 0x0000002D, 0x000100FD, 0x00010038,
+};
+
+/// facet 1.290: varyings at Components: location 0's first float and its
+/// last two, its second no variable's; location 1's second alone, flat;
+/// and location 2 a vec2 without perspective, declared between them.
+/// ntq_setup_fs_inputs reads them by location and Component
+/// (driver_location_compare, nir_to_vir.c:2371-2376), a float at a time,
+/// and none of the float no variable is at. The colour is two vec2s at
+/// Components 0 and 2, which nir_opt_vectorize_io_vars makes one
+/// (v3dv_pipeline.c:383-384).
+/// 205 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag comp_varyings.frag -o comp_varyings.spv
+/// spirv-val --target-env vulkan1.0 comp_varyings.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.290: varyings at Components, location 0's second float no
+/// // variable's, location 1's second alone and flat, and location 2 a
+/// // vec2 without perspective after them; and the colour as two vec2s.
+/// layout(location = 0, component = 0) in float r;
+/// layout(location = 0, component = 2) in vec2 ba;
+/// layout(location = 1, component = 1) flat in float g;
+/// layout(location = 2) noperspective in vec2 uv;
+/// layout(location = 0, component = 0) out vec2 rg;
+/// layout(location = 0, component = 2) out vec2 ba_out;
+/// void main() {
+///     rg = vec2(r, g) * uv.x;
+///     ba_out = ba + uv.y;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 31
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %11 %13 %17 %23 %24
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %9 Component 0
+///                OpDecorate %11 Location 0
+///                OpDecorate %11 Component 0
+///                OpDecorate %13 Flat
+///                OpDecorate %13 Location 1
+///                OpDecorate %13 Component 1
+///                OpDecorate %17 NoPerspective
+///                OpDecorate %17 Location 2
+///                OpDecorate %23 Location 0
+///                OpDecorate %23 Component 2
+///                OpDecorate %24 Location 0
+///                OpDecorate %24 Component 2
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 2
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypePointer Input %6
+///          %11 = OpVariable %10 Input
+///          %13 = OpVariable %10 Input
+///          %16 = OpTypePointer Input %7
+///          %17 = OpVariable %16 Input
+///          %18 = OpTypeInt 32 0
+///          %19 = OpConstant %18 0
+///          %23 = OpVariable %8 Output
+///          %24 = OpVariable %16 Input
+///          %26 = OpConstant %18 1
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %12 = OpLoad %6 %11
+///          %14 = OpLoad %6 %13
+///          %15 = OpCompositeConstruct %7 %12 %14
+///          %20 = OpAccessChain %10 %17 %19
+///          %21 = OpLoad %6 %20
+///          %22 = OpVectorTimesScalar %7 %15 %21
+///                OpStore %9 %22
+///          %25 = OpLoad %7 %24
+///          %27 = OpAccessChain %10 %17 %26
+///          %28 = OpLoad %6 %27
+///          %29 = OpCompositeConstruct %7 %28 %28
+///          %30 = OpFAdd %7 %25 %29
+///                OpStore %23 %30
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_component_varyings = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x0000001F, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x000B000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000B, 0x0000000D,
+    0x00000011, 0x00000017, 0x00000018, 0x00030010, 0x00000004, 0x00000007,
+    0x00040047, 0x00000009, 0x0000001E, 0x00000000, 0x00040047, 0x00000009,
+    0x0000001F, 0x00000000, 0x00040047, 0x0000000B, 0x0000001E, 0x00000000,
+    0x00040047, 0x0000000B, 0x0000001F, 0x00000000, 0x00030047, 0x0000000D,
+    0x0000000E, 0x00040047, 0x0000000D, 0x0000001E, 0x00000001, 0x00040047,
+    0x0000000D, 0x0000001F, 0x00000001, 0x00030047, 0x00000011, 0x0000000D,
+    0x00040047, 0x00000011, 0x0000001E, 0x00000002, 0x00040047, 0x00000017,
+    0x0000001E, 0x00000000, 0x00040047, 0x00000017, 0x0000001F, 0x00000002,
+    0x00040047, 0x00000018, 0x0000001E, 0x00000000, 0x00040047, 0x00000018,
+    0x0000001F, 0x00000002, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000002, 0x00040020, 0x00000008, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000008, 0x00000009, 0x00000003, 0x00040020, 0x0000000A,
+    0x00000001, 0x00000006, 0x0004003B, 0x0000000A, 0x0000000B, 0x00000001,
+    0x0004003B, 0x0000000A, 0x0000000D, 0x00000001, 0x00040020, 0x00000010,
+    0x00000001, 0x00000007, 0x0004003B, 0x00000010, 0x00000011, 0x00000001,
+    0x00040015, 0x00000012, 0x00000020, 0x00000000, 0x0004002B, 0x00000012,
+    0x00000013, 0x00000000, 0x0004003B, 0x00000008, 0x00000017, 0x00000003,
+    0x0004003B, 0x00000010, 0x00000018, 0x00000001, 0x0004002B, 0x00000012,
+    0x0000001A, 0x00000001, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200F8, 0x00000005, 0x0004003D, 0x00000006, 0x0000000C,
+    0x0000000B, 0x0004003D, 0x00000006, 0x0000000E, 0x0000000D, 0x00050050,
+    0x00000007, 0x0000000F, 0x0000000C, 0x0000000E, 0x00050041, 0x0000000A,
+    0x00000014, 0x00000011, 0x00000013, 0x0004003D, 0x00000006, 0x00000015,
+    0x00000014, 0x0005008E, 0x00000007, 0x00000016, 0x0000000F, 0x00000015,
+    0x0003003E, 0x00000009, 0x00000016, 0x0004003D, 0x00000007, 0x00000019,
+    0x00000018, 0x00050041, 0x0000000A, 0x0000001B, 0x00000011, 0x0000001A,
+    0x0004003D, 0x00000006, 0x0000001C, 0x0000001B, 0x00050050, 0x00000007,
+    0x0000001D, 0x0000001C, 0x0000001C, 0x00050081, 0x00000007, 0x0000001E,
+    0x00000019, 0x0000001D, 0x0003003E, 0x00000017, 0x0000001E, 0x000100FD,
+    0x00010038,
+};
+
+/// facet 1.290: a colour of words at Components, two ivec2s, the second
+/// never stored into; a colour of floats, two vec2s, at location 1; two
+/// vec2s at location 2 neither of which is stored into; and a vec4 at 3.
+/// Each colour of several is one vector, as nir_opt_vectorize_io_vars
+/// makes it (v3dv_pipeline.c:383-384), a float none stored into its 0. A
+/// test makes the second ivec2 a vec2, which Vulkan's location aliasing
+/// forbids and glslang refuses.
+/// 212 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag comp_words.frag -o comp_words.spv
+/// spirv-val --target-env vulkan1.0 comp_words.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.290: a colour of words at Components, two ivec2s, the second
+/// // never stored into; a colour of floats, two vec2s, at location 1; two
+/// // at location 2 neither of which is stored into; and a vec4 at 3.
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0, component = 0) out ivec2 a;
+/// layout(location = 0, component = 2) out ivec2 b;
+/// layout(location = 1, component = 0) out vec2 e;
+/// layout(location = 1, component = 2) out vec2 f;
+/// layout(location = 2, component = 0) out vec2 g;
+/// layout(location = 2, component = 2) out vec2 h;
+/// layout(location = 3) out vec4 k;
+/// void main() {
+///     a = ivec2(c.xy);
+///     e = c.zw;
+///     f = c.xy;
+///     k = c.wzyx;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 32
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %13 %19 %22 %26 %29 %30 %31
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %9 Component 0
+///                OpDecorate %13 Location 0
+///                OpDecorate %19 Location 1
+///                OpDecorate %19 Component 0
+///                OpDecorate %22 Location 1
+///                OpDecorate %22 Component 2
+///                OpDecorate %26 Location 3
+///                OpDecorate %29 Location 0
+///                OpDecorate %29 Component 2
+///                OpDecorate %30 Location 2
+///                OpDecorate %30 Component 0
+///                OpDecorate %31 Location 2
+///                OpDecorate %31 Component 2
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeInt 32 1
+///           %7 = OpTypeVector %6 2
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeFloat 32
+///          %11 = OpTypeVector %10 4
+///          %12 = OpTypePointer Input %11
+///          %13 = OpVariable %12 Input
+///          %14 = OpTypeVector %10 2
+///          %18 = OpTypePointer Output %14
+///          %19 = OpVariable %18 Output
+///          %22 = OpVariable %18 Output
+///          %25 = OpTypePointer Output %11
+///          %26 = OpVariable %25 Output
+///          %29 = OpVariable %8 Output
+///          %30 = OpVariable %18 Output
+///          %31 = OpVariable %18 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %15 = OpLoad %11 %13
+///          %16 = OpVectorShuffle %14 %15 %15 0 1
+///          %17 = OpConvertFToS %7 %16
+///                OpStore %9 %17
+///          %21 = OpVectorShuffle %14 %15 %15 2 3
+///                OpStore %19 %21
+///                OpStore %22 %16
+///          %28 = OpVectorShuffle %11 %15 %15 3 2 1 0
+///                OpStore %26 %28
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_component_words = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000020, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x000D000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000D, 0x00000013,
+    0x00000016, 0x0000001A, 0x0000001D, 0x0000001E, 0x0000001F, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000009, 0x0000001F, 0x00000000, 0x00040047, 0x0000000D,
+    0x0000001E, 0x00000000, 0x00040047, 0x00000013, 0x0000001E, 0x00000001,
+    0x00040047, 0x00000013, 0x0000001F, 0x00000000, 0x00040047, 0x00000016,
+    0x0000001E, 0x00000001, 0x00040047, 0x00000016, 0x0000001F, 0x00000002,
+    0x00040047, 0x0000001A, 0x0000001E, 0x00000003, 0x00040047, 0x0000001D,
+    0x0000001E, 0x00000000, 0x00040047, 0x0000001D, 0x0000001F, 0x00000002,
+    0x00040047, 0x0000001E, 0x0000001E, 0x00000002, 0x00040047, 0x0000001E,
+    0x0000001F, 0x00000000, 0x00040047, 0x0000001F, 0x0000001E, 0x00000002,
+    0x00040047, 0x0000001F, 0x0000001F, 0x00000002, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
+    0x00000001, 0x00040017, 0x00000007, 0x00000006, 0x00000002, 0x00040020,
+    0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008, 0x00000009,
+    0x00000003, 0x00030016, 0x0000000A, 0x00000020, 0x00040017, 0x0000000B,
+    0x0000000A, 0x00000004, 0x00040020, 0x0000000C, 0x00000001, 0x0000000B,
+    0x0004003B, 0x0000000C, 0x0000000D, 0x00000001, 0x00040017, 0x0000000E,
+    0x0000000A, 0x00000002, 0x00040020, 0x00000012, 0x00000003, 0x0000000E,
+    0x0004003B, 0x00000012, 0x00000013, 0x00000003, 0x0004003B, 0x00000012,
+    0x00000016, 0x00000003, 0x00040020, 0x00000019, 0x00000003, 0x0000000B,
+    0x0004003B, 0x00000019, 0x0000001A, 0x00000003, 0x0004003B, 0x00000008,
+    0x0000001D, 0x00000003, 0x0004003B, 0x00000012, 0x0000001E, 0x00000003,
+    0x0004003B, 0x00000012, 0x0000001F, 0x00000003, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x0004003D,
+    0x0000000B, 0x0000000F, 0x0000000D, 0x0007004F, 0x0000000E, 0x00000010,
+    0x0000000F, 0x0000000F, 0x00000000, 0x00000001, 0x0004006E, 0x00000007,
+    0x00000011, 0x00000010, 0x0003003E, 0x00000009, 0x00000011, 0x0007004F,
+    0x0000000E, 0x00000015, 0x0000000F, 0x0000000F, 0x00000002, 0x00000003,
+    0x0003003E, 0x00000013, 0x00000015, 0x0003003E, 0x00000016, 0x00000010,
+    0x0009004F, 0x0000000B, 0x0000001C, 0x0000000F, 0x0000000F, 0x00000003,
+    0x00000002, 0x00000001, 0x00000000, 0x0003003E, 0x0000001A, 0x0000001C,
+    0x000100FD, 0x00010038,
+};
+
+/// facet 1.290, FacetBoth 1.136's "shipped components vertex": the place
+/// and the colour read at Components, the place times a W of 1 + 2 * the
+/// blue; and varyings at Components, stored from the last up, of which
+/// glslc_component_varyings reads all but the float at location 0's
+/// Component 1 and the one at location 1's Component 0. Each is stored at
+/// its slot of what the fragment program reads (used_outputs,
+/// v3d_nir_lower_vs_early, vir.c:1093-1130), in the order of the slots
+/// (nir_move_output_stores_to_end).
+/// 463 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=vert comp_vertex.vert -o comp_vertex.spv
+/// spirv-val --target-env vulkan1.0 comp_vertex.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.290, FacetBoth 1.136: the place and the colour read at
+/// // Components, the place times a W of 1 + 2 * the blue; and varyings at
+/// // Components, stored from the last up, of which the fragment program
+/// // comp_varyings reads all but the float at location 0's Component 1 and
+/// // the one at location 1's Component 0.
+/// layout(location = 0, component = 0) in vec2 pxy;
+/// layout(location = 0, component = 2) in float pz;
+/// layout(location = 0, component = 3) in float pw;
+/// layout(location = 1, component = 0) in vec3 rgb;
+/// layout(location = 1, component = 3) in float alpha;
+/// layout(location = 3) in vec2 moved;
+/// layout(location = 2) noperspective out vec2 uv;
+/// layout(location = 1, component = 1) flat out float g;
+/// layout(location = 0, component = 2) out vec2 ba;
+/// layout(location = 1, component = 0) flat out float unread_flat;
+/// layout(location = 0, component = 1) out float unread;
+/// layout(location = 0, component = 0) out float r;
+/// void main() {
+///     float w = 1.0 + 2.0 * rgb.b;
+///     gl_Position = vec4(pxy + moved * pw, pz, pw) * w;
+///     uv = vec2(0.5 + 0.5 * rgb.g, 0.25 * rgb.r);
+///     g = rgb.g;
+///     unread_flat = 1.0 - rgb.g;
+///     ba = vec2(rgb.b, alpha);
+///     unread = 1.0 - rgb.r;
+///     r = rgb.r;
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 81
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Vertex %4 "main" %13 %26 %31 %33 %35 %39 %50 %63 %66 %70 %73 %76 %80
+///                OpDecorate %13 Location 1
+///                OpDecorate %13 Component 0
+///                OpDecorate %24 Block
+///                OpMemberDecorate %24 0 BuiltIn Position
+///                OpMemberDecorate %24 1 BuiltIn PointSize
+///                OpMemberDecorate %24 2 BuiltIn ClipDistance
+///                OpMemberDecorate %24 3 BuiltIn CullDistance
+///                OpDecorate %31 Location 0
+///                OpDecorate %31 Component 0
+///                OpDecorate %33 Location 3
+///                OpDecorate %35 Location 0
+///                OpDecorate %35 Component 3
+///                OpDecorate %39 Location 0
+///                OpDecorate %39 Component 2
+///                OpDecorate %50 NoPerspective
+///                OpDecorate %50 Location 2
+///                OpDecorate %63 Flat
+///                OpDecorate %63 Location 1
+///                OpDecorate %63 Component 1
+///                OpDecorate %66 Flat
+///                OpDecorate %66 Location 1
+///                OpDecorate %66 Component 0
+///                OpDecorate %70 Location 0
+///                OpDecorate %70 Component 2
+///                OpDecorate %73 Location 1
+///                OpDecorate %73 Component 3
+///                OpDecorate %76 Location 0
+///                OpDecorate %76 Component 1
+///                OpDecorate %80 Location 0
+///                OpDecorate %80 Component 0
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %9 = OpConstant %6 1
+///          %10 = OpConstant %6 2
+///          %11 = OpTypeVector %6 3
+///          %12 = OpTypePointer Input %11
+///          %13 = OpVariable %12 Input
+///          %14 = OpTypeInt 32 0
+///          %15 = OpConstant %14 2
+///          %16 = OpTypePointer Input %6
+///          %21 = OpTypeVector %6 4
+///          %22 = OpConstant %14 1
+///          %23 = OpTypeArray %6 %22
+///          %24 = OpTypeStruct %21 %6 %23 %23
+///          %25 = OpTypePointer Output %24
+///          %26 = OpVariable %25 Output
+///          %27 = OpTypeInt 32 1
+///          %28 = OpConstant %27 0
+///          %29 = OpTypeVector %6 2
+///          %30 = OpTypePointer Input %29
+///          %31 = OpVariable %30 Input
+///          %33 = OpVariable %30 Input
+///          %35 = OpVariable %16 Input
+///          %39 = OpVariable %16 Input
+///          %47 = OpTypePointer Output %21
+///          %49 = OpTypePointer Output %29
+///          %50 = OpVariable %49 Output
+///          %51 = OpConstant %6 0.5
+///          %56 = OpConstant %6 0.25
+///          %57 = OpConstant %14 0
+///          %62 = OpTypePointer Output %6
+///          %63 = OpVariable %62 Output
+///          %66 = OpVariable %62 Output
+///          %70 = OpVariable %49 Output
+///          %73 = OpVariable %16 Input
+///          %76 = OpVariable %62 Output
+///          %80 = OpVariable %62 Output
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %17 = OpAccessChain %16 %13 %15
+///          %18 = OpLoad %6 %17
+///          %19 = OpFMul %6 %10 %18
+///          %20 = OpFAdd %6 %9 %19
+///          %32 = OpLoad %29 %31
+///          %34 = OpLoad %29 %33
+///          %36 = OpLoad %6 %35
+///          %37 = OpVectorTimesScalar %29 %34 %36
+///          %38 = OpFAdd %29 %32 %37
+///          %40 = OpLoad %6 %39
+///          %42 = OpCompositeExtract %6 %38 0
+///          %43 = OpCompositeExtract %6 %38 1
+///          %44 = OpCompositeConstruct %21 %42 %43 %40 %36
+///          %46 = OpVectorTimesScalar %21 %44 %20
+///          %48 = OpAccessChain %47 %26 %28
+///                OpStore %48 %46
+///          %52 = OpAccessChain %16 %13 %22
+///          %53 = OpLoad %6 %52
+///          %54 = OpFMul %6 %51 %53
+///          %55 = OpFAdd %6 %51 %54
+///          %58 = OpAccessChain %16 %13 %57
+///          %59 = OpLoad %6 %58
+///          %60 = OpFMul %6 %56 %59
+///          %61 = OpCompositeConstruct %29 %55 %60
+///                OpStore %50 %61
+///                OpStore %63 %53
+///          %69 = OpFSub %6 %9 %53
+///                OpStore %66 %69
+///          %74 = OpLoad %6 %73
+///          %75 = OpCompositeConstruct %29 %18 %74
+///                OpStore %70 %75
+///          %79 = OpFSub %6 %9 %59
+///                OpStore %76 %79
+///                OpStore %80 %59
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_component_vertex = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000051, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0012000F, 0x00000000,
+    0x00000004, 0x6E69616D, 0x00000000, 0x0000000D, 0x0000001A, 0x0000001F,
+    0x00000021, 0x00000023, 0x00000027, 0x00000032, 0x0000003F, 0x00000042,
+    0x00000046, 0x00000049, 0x0000004C, 0x00000050, 0x00040047, 0x0000000D,
+    0x0000001E, 0x00000001, 0x00040047, 0x0000000D, 0x0000001F, 0x00000000,
+    0x00030047, 0x00000018, 0x00000002, 0x00050048, 0x00000018, 0x00000000,
+    0x0000000B, 0x00000000, 0x00050048, 0x00000018, 0x00000001, 0x0000000B,
+    0x00000001, 0x00050048, 0x00000018, 0x00000002, 0x0000000B, 0x00000003,
+    0x00050048, 0x00000018, 0x00000003, 0x0000000B, 0x00000004, 0x00040047,
+    0x0000001F, 0x0000001E, 0x00000000, 0x00040047, 0x0000001F, 0x0000001F,
+    0x00000000, 0x00040047, 0x00000021, 0x0000001E, 0x00000003, 0x00040047,
+    0x00000023, 0x0000001E, 0x00000000, 0x00040047, 0x00000023, 0x0000001F,
+    0x00000003, 0x00040047, 0x00000027, 0x0000001E, 0x00000000, 0x00040047,
+    0x00000027, 0x0000001F, 0x00000002, 0x00030047, 0x00000032, 0x0000000D,
+    0x00040047, 0x00000032, 0x0000001E, 0x00000002, 0x00030047, 0x0000003F,
+    0x0000000E, 0x00040047, 0x0000003F, 0x0000001E, 0x00000001, 0x00040047,
+    0x0000003F, 0x0000001F, 0x00000001, 0x00030047, 0x00000042, 0x0000000E,
+    0x00040047, 0x00000042, 0x0000001E, 0x00000001, 0x00040047, 0x00000042,
+    0x0000001F, 0x00000000, 0x00040047, 0x00000046, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000046, 0x0000001F, 0x00000002, 0x00040047, 0x00000049,
+    0x0000001E, 0x00000001, 0x00040047, 0x00000049, 0x0000001F, 0x00000003,
+    0x00040047, 0x0000004C, 0x0000001E, 0x00000000, 0x00040047, 0x0000004C,
+    0x0000001F, 0x00000001, 0x00040047, 0x00000050, 0x0000001E, 0x00000000,
+    0x00040047, 0x00000050, 0x0000001F, 0x00000000, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+    0x0004002B, 0x00000006, 0x00000009, 0x3F800000, 0x0004002B, 0x00000006,
+    0x0000000A, 0x40000000, 0x00040017, 0x0000000B, 0x00000006, 0x00000003,
+    0x00040020, 0x0000000C, 0x00000001, 0x0000000B, 0x0004003B, 0x0000000C,
+    0x0000000D, 0x00000001, 0x00040015, 0x0000000E, 0x00000020, 0x00000000,
+    0x0004002B, 0x0000000E, 0x0000000F, 0x00000002, 0x00040020, 0x00000010,
+    0x00000001, 0x00000006, 0x00040017, 0x00000015, 0x00000006, 0x00000004,
+    0x0004002B, 0x0000000E, 0x00000016, 0x00000001, 0x0004001C, 0x00000017,
+    0x00000006, 0x00000016, 0x0006001E, 0x00000018, 0x00000015, 0x00000006,
+    0x00000017, 0x00000017, 0x00040020, 0x00000019, 0x00000003, 0x00000018,
+    0x0004003B, 0x00000019, 0x0000001A, 0x00000003, 0x00040015, 0x0000001B,
+    0x00000020, 0x00000001, 0x0004002B, 0x0000001B, 0x0000001C, 0x00000000,
+    0x00040017, 0x0000001D, 0x00000006, 0x00000002, 0x00040020, 0x0000001E,
+    0x00000001, 0x0000001D, 0x0004003B, 0x0000001E, 0x0000001F, 0x00000001,
+    0x0004003B, 0x0000001E, 0x00000021, 0x00000001, 0x0004003B, 0x00000010,
+    0x00000023, 0x00000001, 0x0004003B, 0x00000010, 0x00000027, 0x00000001,
+    0x00040020, 0x0000002F, 0x00000003, 0x00000015, 0x00040020, 0x00000031,
+    0x00000003, 0x0000001D, 0x0004003B, 0x00000031, 0x00000032, 0x00000003,
+    0x0004002B, 0x00000006, 0x00000033, 0x3F000000, 0x0004002B, 0x00000006,
+    0x00000038, 0x3E800000, 0x0004002B, 0x0000000E, 0x00000039, 0x00000000,
+    0x00040020, 0x0000003E, 0x00000003, 0x00000006, 0x0004003B, 0x0000003E,
+    0x0000003F, 0x00000003, 0x0004003B, 0x0000003E, 0x00000042, 0x00000003,
+    0x0004003B, 0x00000031, 0x00000046, 0x00000003, 0x0004003B, 0x00000010,
+    0x00000049, 0x00000001, 0x0004003B, 0x0000003E, 0x0000004C, 0x00000003,
+    0x0004003B, 0x0000003E, 0x00000050, 0x00000003, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x00050041,
+    0x00000010, 0x00000011, 0x0000000D, 0x0000000F, 0x0004003D, 0x00000006,
+    0x00000012, 0x00000011, 0x00050085, 0x00000006, 0x00000013, 0x0000000A,
+    0x00000012, 0x00050081, 0x00000006, 0x00000014, 0x00000009, 0x00000013,
+    0x0004003D, 0x0000001D, 0x00000020, 0x0000001F, 0x0004003D, 0x0000001D,
+    0x00000022, 0x00000021, 0x0004003D, 0x00000006, 0x00000024, 0x00000023,
+    0x0005008E, 0x0000001D, 0x00000025, 0x00000022, 0x00000024, 0x00050081,
+    0x0000001D, 0x00000026, 0x00000020, 0x00000025, 0x0004003D, 0x00000006,
+    0x00000028, 0x00000027, 0x00050051, 0x00000006, 0x0000002A, 0x00000026,
+    0x00000000, 0x00050051, 0x00000006, 0x0000002B, 0x00000026, 0x00000001,
+    0x00070050, 0x00000015, 0x0000002C, 0x0000002A, 0x0000002B, 0x00000028,
+    0x00000024, 0x0005008E, 0x00000015, 0x0000002E, 0x0000002C, 0x00000014,
+    0x00050041, 0x0000002F, 0x00000030, 0x0000001A, 0x0000001C, 0x0003003E,
+    0x00000030, 0x0000002E, 0x00050041, 0x00000010, 0x00000034, 0x0000000D,
+    0x00000016, 0x0004003D, 0x00000006, 0x00000035, 0x00000034, 0x00050085,
+    0x00000006, 0x00000036, 0x00000033, 0x00000035, 0x00050081, 0x00000006,
+    0x00000037, 0x00000033, 0x00000036, 0x00050041, 0x00000010, 0x0000003A,
+    0x0000000D, 0x00000039, 0x0004003D, 0x00000006, 0x0000003B, 0x0000003A,
+    0x00050085, 0x00000006, 0x0000003C, 0x00000038, 0x0000003B, 0x00050050,
+    0x0000001D, 0x0000003D, 0x00000037, 0x0000003C, 0x0003003E, 0x00000032,
+    0x0000003D, 0x0003003E, 0x0000003F, 0x00000035, 0x00050083, 0x00000006,
+    0x00000045, 0x00000009, 0x00000035, 0x0003003E, 0x00000042, 0x00000045,
+    0x0004003D, 0x00000006, 0x0000004A, 0x00000049, 0x00050050, 0x0000001D,
+    0x0000004B, 0x00000012, 0x0000004A, 0x0003003E, 0x00000046, 0x0000004B,
+    0x00050083, 0x00000006, 0x0000004F, 0x00000009, 0x0000003B, 0x0003003E,
+    0x0000004C, 0x0000004F, 0x0003003E, 0x00000050, 0x0000003B, 0x000100FD,
+    0x00010038,
+};
+
+/// facet 1.290: two smooth vec2 varyings at location 0's Components and a
+/// colour of them, which the hand-written programs would otherwise take:
+/// they refuse Component (*V3D-only*).
+/// 130 words.
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag comp_hand.frag -o comp_hand.spv
+/// spirv-val --target-env vulkan1.0 comp_hand.spv
+/// ```
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.290: two smooth vec2 varyings at location 0's Components and a
+/// // colour of them, which the hand-written programs would otherwise take.
+/// layout(location = 0, component = 0) in vec2 a;
+/// layout(location = 0, component = 2) in vec2 b;
+/// layout(location = 0) out vec4 colour;
+/// void main() {
+///     colour = vec4(a, b);
+/// }
+/// ```
+///
+/// ```
+/// ; SPIR-V
+/// ; Version: 1.0
+/// ; Generator: Google Shaderc over Glslang; 11
+/// ; Bound: 21
+/// ; Schema: 0
+///                OpCapability Shader
+///           %1 = OpExtInstImport "GLSL.std.450"
+///                OpMemoryModel Logical GLSL450
+///                OpEntryPoint Fragment %4 "main" %9 %12 %14
+///                OpExecutionMode %4 OriginUpperLeft
+///                OpDecorate %9 Location 0
+///                OpDecorate %12 Location 0
+///                OpDecorate %12 Component 0
+///                OpDecorate %14 Location 0
+///                OpDecorate %14 Component 2
+///           %2 = OpTypeVoid
+///           %3 = OpTypeFunction %2
+///           %6 = OpTypeFloat 32
+///           %7 = OpTypeVector %6 4
+///           %8 = OpTypePointer Output %7
+///           %9 = OpVariable %8 Output
+///          %10 = OpTypeVector %6 2
+///          %11 = OpTypePointer Input %10
+///          %12 = OpVariable %11 Input
+///          %14 = OpVariable %11 Input
+///           %4 = OpFunction %2 None %3
+///           %5 = OpLabel
+///          %13 = OpLoad %10 %12
+///          %15 = OpLoad %10 %14
+///          %16 = OpCompositeExtract %6 %13 0
+///          %17 = OpCompositeExtract %6 %13 1
+///          %18 = OpCompositeExtract %6 %15 0
+///          %19 = OpCompositeExtract %6 %15 1
+///          %20 = OpCompositeConstruct %7 %16 %17 %18 %19
+///                OpStore %9 %20
+///                OpReturn
+///                OpFunctionEnd
+/// ```
+pub const glslc_component_hand = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x00000015, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0008000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000009, 0x0000000C, 0x0000000E,
+    0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009, 0x0000001E,
+    0x00000000, 0x00040047, 0x0000000C, 0x0000001E, 0x00000000, 0x00040047,
+    0x0000000C, 0x0000001F, 0x00000000, 0x00040047, 0x0000000E, 0x0000001E,
+    0x00000000, 0x00040047, 0x0000000E, 0x0000001F, 0x00000002, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020,
+    0x00000008, 0x00000003, 0x00000007, 0x0004003B, 0x00000008, 0x00000009,
+    0x00000003, 0x00040017, 0x0000000A, 0x00000006, 0x00000002, 0x00040020,
+    0x0000000B, 0x00000001, 0x0000000A, 0x0004003B, 0x0000000B, 0x0000000C,
+    0x00000001, 0x0004003B, 0x0000000B, 0x0000000E, 0x00000001, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
+    0x0004003D, 0x0000000A, 0x0000000D, 0x0000000C, 0x0004003D, 0x0000000A,
+    0x0000000F, 0x0000000E, 0x00050051, 0x00000006, 0x00000010, 0x0000000D,
+    0x00000000, 0x00050051, 0x00000006, 0x00000011, 0x0000000D, 0x00000001,
+    0x00050051, 0x00000006, 0x00000012, 0x0000000F, 0x00000000, 0x00050051,
+    0x00000006, 0x00000013, 0x0000000F, 0x00000001, 0x00070050, 0x00000007,
+    0x00000014, 0x00000010, 0x00000011, 0x00000012, 0x00000013, 0x0003003E,
+    0x00000009, 0x00000014, 0x000100FD, 0x00010038,
+};
