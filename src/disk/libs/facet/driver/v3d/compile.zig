@@ -10063,8 +10063,8 @@ fn boolOf(work: *const Work, word: u32) Error!u16 {
 /// opposite, which wants the same (:745-746); the iands and iors of
 /// comparisons sharing a float (:1157-1190) and of iands and iors
 /// (:1796-1797 and others); the bcsels of two of one operation but a
-/// flrp hoisted (:3490-3496), and late of two fadds (:4170-4174); and an
-/// iand or an ior of a bool and its inot (:1727, :1731).
+/// flrp hoisted (:3490-3496), and late of two fadds (:4170-4174). An
+/// iand or an ior of a bool and its inot (:1727, :1731) is since 1.294.
 /// Of integers: an iadd of two products or shifts sharing an operand
 /// (:248-249), a shift of three iadds (:732-733), a product of a shift
 /// (:597), the products of a negation and of products reassociated
@@ -10386,6 +10386,16 @@ const Order = struct {
     fn integerBefore(list: *Order, work: *Work, at: u16, op: Integer, a: u16, b: u16) Error!u16 {
         if (try foldedInteger(work, op, a, b)) |constant| return list.link(work, at, constant);
         return list.before(work, at, integerStep(op, work.steps[a].kind, a, b));
+    }
+
+    /// A bool constant put before `at`, as `truthStep` makes one (since
+    /// 1.294).
+    fn truthBefore(list: *Order, work: *Work, at: u16, value: bool) Error!u16 {
+        if (work.pool_count == work.pool.len) return Error.Uniforms;
+        const out = work.pool_count;
+        work.pool[out] = @bitCast(@as(u32, if (value) 0xFFFF_FFFF else 0));
+        work.pool_count += 1;
+        return list.before(work, at, .{ .tag = .constant, .kind = .f32x1, .at = out, .truth = true });
     }
 
     /// A constant of `f` of each word of the constant `from`, put before
@@ -10840,6 +10850,16 @@ const Order = struct {
                     const pairs = [2][2]u16{ .{ each.a, each.b }, .{ each.b, each.a } };
                     for (pairs) |pair| if (isTruth(work, pair[1], !is_and)) return list.replaced(work, at, pair[1]);
                     for (pairs) |pair| if (isTruth(work, pair[1], is_and)) return list.replaced(work, at, pair[0]);
+                    // A bool and its inot (:1727, :1731; since 1.294): an
+                    // iand false, an ior true. vtn's default of a switch
+                    // is the inot of the other cases' ior, and a phi of
+                    // its merge block a variable each case stores.
+                    for (pairs) |pair| {
+                        const other = work.steps[pair[1]];
+                        if (other.tag == .logic and other.at == @intFromEnum(Logic.inot) and other.a == pair[0]) {
+                            return list.replaced(work, at, try list.truthBefore(work, at, !is_and));
+                        }
+                    }
                 },
             },
             .integer => if (try list.addressRule(work, at)) |left| return left,
@@ -12518,6 +12538,13 @@ fn replaceUses(work: *Work, from: u16, to: u16) void {
                 if (user.a == from) user.a = to;
                 if (user.b == from) user.b = to;
                 if (user.from[0] == from) user.from[0] = to;
+            },
+            // A phi past a kept loop reads each break's float in `from`,
+            // as `renameReads` renames them: until 1.294 a rule that put
+            // a step in place of one left the phi naming the one it took
+            // out, which `layOut` then renamed to none.
+            .exit_phi => for (user.from[0..user.at]) |*of| {
+                if (of.* == from) of.* = to;
             },
             .ssbo_store, .ssbo_atomic, .scratch_store, .shared_store, .shared_atomic => {
                 if (user.a == from) user.a = to;
@@ -23190,15 +23217,19 @@ test "a default that falls into a case is emitted right before it, a case that f
     }
 }
 
-test "a break out of a case before its end, which vtn wraps in a loop, as spirv-opt's returns merged into a switch of a default alone are, and a switch in a loop are refused" {
+test "a break out of a case before its end, which vtn wraps in a loop, as spirv-opt's returns merged into a switch of a default alone are, is refused; a switch in a loop is not since 1.294" {
     // needs_nloop (vtn_structured_cfg.c:868-876): a loop with a break,
     // which the walk refuses as every break (since 1.279).
     var work: Work = .{};
     try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_merged_returns));
     work = .{};
     try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_mid_break));
+    // A loop of three trips: process_loops' three copies, each case an
+    // if on a constant, as the copies written out make them.
     work = .{};
-    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_in_loop));
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_in_loop_unrolled_twin), try throughMesa(&work, &reference.glslc_switch_in_loop));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
 }
 
 test "a Private variable is the entry point's own, as nir_lower_global_vars_to_local makes it, its initializer stored at its top: glslc's store at main's top compiles to the code of an initializer, and both come to what glslc -O's Function variables do" {
@@ -32600,6 +32631,194 @@ test "refused in 1.293: an outer loop's counter stepped in a loop in it, where t
     work = .{};
     _ = try throughMesa(&work, &reference.glslc_loops_steps_outer_kept);
     try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
+}
+
+test "a switch in a loop of 1.294: vtn's if of each case in the loop's body, the default's on the inot of the others' ior, kept or unrolled with the loop" {
+    // A switch is no NIR node: each case an if on the ior of the
+    // selector's ieqs of its literals, the default's on the inot of the
+    // ior of the other cases' (vtn_structured_cfg.c:1697-1736,
+    // :1428-1455), in a loop as anywhere.
+    var work: Work = .{};
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_in_loop_pc_twin_o0), try throughMesa(&work, &reference.glslc_switch_in_loop_pc_o0));
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    // Optimized, the cases' values a phi of the merge block.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_in_loop_pc);
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    // spirv-opt's switch in the loop's continue construct, past the
+    // break that is the loop's test.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_tail);
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    // A compute shader's, a case reading the buffer at the counter; and
+    // a case sampling, the lookup in the loop.
+    work = .{};
+    _ = try computeThroughMesa(&work, &reference.glslc_switch_in_loop_comp);
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_if));
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_sample_in_loop);
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    var loop_at: usize = 0;
+    var sample_at: usize = 0;
+    var end_at: usize = 0;
+    for (work.program(), 0..) |each, at| switch (each.tag) {
+        .begin_loop => loop_at = at,
+        .sample => sample_at = at,
+        .end_loop => end_at = at,
+        else => {},
+    };
+    try testing.expect(loop_at < sample_at and sample_at < end_at);
+    // A loop of four trips unrolled, the switch on its counter: the
+    // copies written out, and a case falling into the next, vtn's
+    // fallthrough variable (:1708-1709, :1218, :1723-1726).
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_unrolled_twin_o0), try throughMesa(&work, &reference.glslc_switch_unrolled_o0));
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_unrolled_falls_twin_o0), try throughMesa(&work, &reference.glslc_switch_unrolled_falls_o0));
+    // A switch whose merge block is a loop's header, which SPIR-V allows:
+    // the case ifs' merge branching to it, as to the block of its own
+    // spirv-opt made before it.
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_then_loop), try throughMesa(&work, &reference.assembled_switch_merge_header));
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+}
+
+test "a bool's iand with its inot is false, its ior with its inot true (nir_opt_algebraic.py:1727, :1731; since 1.294)" {
+    var work: Work = .{};
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_logic_inot_twin_o0), try throughMesa(&work, &reference.glslc_logic_inot_o0));
+}
+
+test "a continue in a case of 1.294, and switches in loops in loops, in cases and in functions" {
+    // A continue from a case is the innermost loop's
+    // (vtn_structured_cfg.c:840-845): its if's continue, as written with
+    // ifs.
+    var work: Work = .{};
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_continue_twin_o0), try throughMesa(&work, &reference.glslc_switch_continue_o0));
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_continue);
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    // A switch in a loop in a loop, a continue of the inner from a case,
+    // and one in the outer past the inner.
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_in_loops_twin_o0), try throughMesa(&work, &reference.glslc_switch_in_loops_o0));
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+    // Optimized, a phi of each switch's merge block: its cases' bcsels,
+    // the default's on the inot of the other's condition, and their ior
+    // true (nir_opt_algebraic.py:1731), as the ifs' are.
+    work = .{};
+    twin = .{};
+    const switches = try throughMesa(&work, &reference.glslc_switch_in_loops);
+    const ifs = try throughMesa(&twin, &reference.glslc_switch_in_loops_twin);
+    try testing.expectEqual(ifs.words.len, switches.words.len);
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+    // A function called twice, a continue in a case of its loop's switch.
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_loop_helper_twin_o0), try throughMesa(&work, &reference.glslc_switch_loop_helper_o0));
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+    // A loop in a case, a switch in it; and a loop in a case of a switch
+    // in a loop.
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_loop_in_case_twin_o0), try throughMesa(&work, &reference.glslc_switch_loop_in_case_o0));
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loop_in_case_in_loop);
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .begin_if));
+    // A loop in a case, a switch in it, and the outer loop's continue
+    // past it in the case: the case's jumps the outer loop's again once
+    // the inner switch is read.
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_loop_switch_twin_o0), try throughMesa(&work, &reference.glslc_switch_loop_switch_o0));
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_loop_switch);
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+}
+
+test "a phi past a loop reads each break's float where a rule put another step in its place, as nir_search rewrites every use (corrected in 1.294), and a case breaking out of the loop" {
+    // bcsel(inot(a), b, c) is bcsel(a, c, b) (nir_opt_algebraic.py:978):
+    // a selection flattened before the break, on the inot of the break's
+    // condition, its bcsels rebuilt. nir_search rewrites every use of
+    // the replaced value (nir_search.c:733), a phi past the loop's too;
+    // until 1.294 the walk's left it naming the step taken out.
+    for ([_][]const u32{ &reference.glslc_loop_break_after_select_o0, &reference.glslc_loop_break_after_select }) |words| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, words);
+        var phis: usize = 0;
+        for (work.program()) |each| if (each.tag == .exit_phi) {
+            phis += 1;
+            for (each.from[0..each.at]) |of| try testing.expect(of < work.step_count);
+        };
+        try testing.expectEqual(@as(usize, 4), phis);
+    }
+    // A case breaking out of the loop, which SPIR-V allows and GLSL
+    // cannot write: the loop's break in the case's if (vtn_structured_cfg.c:
+    // 847-853), as an if's.
+    var work: Work = .{};
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_loop_break_after_select_o0), try throughMesa(&work, &reference.assembled_switch_case_break));
+}
+
+test "refused in 1.294: a case falling into the next in a kept loop, a return or a break before a case's end in a loop, a switch whose merge block no case reaches, and a continue in an if in a case" {
+    // vtn's fallthrough variable, a bool stored in a kept loop
+    // (vtn_structured_cfg.c:1708-1709).
+    var work: Work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_loop_falls_o0));
+    // spirv-opt's merge-return: a switch of a default alone, a loop
+    // break and a bool phi past the loop; and needs_nloop's loop
+    // (:868-876). 1.295's.
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_return_in_loop));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_return_in_loop_o0));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_mid_break_in_loop_o0));
+    // A switch each case of which continues: its merge block
+    // OpUnreachable, or a block no case reaches, which vtn never reads.
+    // With one case breaking, the walk would take the two jumps; the
+    // merge block is what is refused.
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_all_continue_o0));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_switch_unreached_merge));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_switch_unreached_break));
+    // A continue deeper than one if, as since 1.291; with the if's arm
+    // the continue target itself, the case's if is made all the same.
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_cond_continue));
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = try functions.inlined(&reference.assembled_switch_jump_continue, arena.allocator(), most_ids);
+    var reader = spirv.Reader.of(words);
+    var continue_target: u32 = 0;
+    var switches: usize = 0;
+    var continues: usize = 0;
+    while (try reader.next()) |each| switch (each.op) {
+        .loop_merge => continue_target = each.operands()[1],
+        .switch_on => switches += 1,
+        .branch => if (each.operands()[0] == continue_target) {
+            continues += 1;
+        },
+        .branch_conditional => for (each.operands()[1..3]) |label| {
+            if (label == continue_target) continues += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 0), switches);
+    try testing.expectEqual(@as(usize, 2), continues);
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_switch_jump_continue));
 }
 
 test "calculate_iterations: a count Mesa's bias test finds no exit for, a loop peeled, and an ine of no step" {
